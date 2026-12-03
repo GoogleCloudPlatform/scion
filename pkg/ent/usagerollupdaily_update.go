@@ -511,24 +511,24 @@ func (_u *UsageRollupDailyUpdate) AddCostUnpricedTokens(v int64) *UsageRollupDai
 	return _u
 }
 
-// SetCostUnmeteredEvents sets the "cost_unmetered_events" field.
-func (_u *UsageRollupDailyUpdate) SetCostUnmeteredEvents(v int64) *UsageRollupDailyUpdate {
-	_u.mutation.ResetCostUnmeteredEvents()
-	_u.mutation.SetCostUnmeteredEvents(v)
+// SetCostMeteredEvents sets the "cost_metered_events" field.
+func (_u *UsageRollupDailyUpdate) SetCostMeteredEvents(v int64) *UsageRollupDailyUpdate {
+	_u.mutation.ResetCostMeteredEvents()
+	_u.mutation.SetCostMeteredEvents(v)
 	return _u
 }
 
-// SetNillableCostUnmeteredEvents sets the "cost_unmetered_events" field if the given value is not nil.
-func (_u *UsageRollupDailyUpdate) SetNillableCostUnmeteredEvents(v *int64) *UsageRollupDailyUpdate {
+// SetNillableCostMeteredEvents sets the "cost_metered_events" field if the given value is not nil.
+func (_u *UsageRollupDailyUpdate) SetNillableCostMeteredEvents(v *int64) *UsageRollupDailyUpdate {
 	if v != nil {
-		_u.SetCostUnmeteredEvents(*v)
+		_u.SetCostMeteredEvents(*v)
 	}
 	return _u
 }
 
-// AddCostUnmeteredEvents adds value to the "cost_unmetered_events" field.
-func (_u *UsageRollupDailyUpdate) AddCostUnmeteredEvents(v int64) *UsageRollupDailyUpdate {
-	_u.mutation.AddCostUnmeteredEvents(v)
+// AddCostMeteredEvents adds value to the "cost_metered_events" field.
+func (_u *UsageRollupDailyUpdate) AddCostMeteredEvents(v int64) *UsageRollupDailyUpdate {
+	_u.mutation.AddCostMeteredEvents(v)
 	return _u
 }
 
@@ -739,11 +739,11 @@ func (_u *UsageRollupDailyUpdate) sqlSave(ctx context.Context) (_node int, err e
 	if value, ok := _u.mutation.AddedCostUnpricedTokens(); ok {
 		_spec.AddField(usagerollupdaily.FieldCostUnpricedTokens, field.TypeInt64, value)
 	}
-	if value, ok := _u.mutation.CostUnmeteredEvents(); ok {
-		_spec.SetField(usagerollupdaily.FieldCostUnmeteredEvents, field.TypeInt64, value)
+	if value, ok := _u.mutation.CostMeteredEvents(); ok {
+		_spec.SetField(usagerollupdaily.FieldCostMeteredEvents, field.TypeInt64, value)
 	}
-	if value, ok := _u.mutation.AddedCostUnmeteredEvents(); ok {
-		_spec.AddField(usagerollupdaily.FieldCostUnmeteredEvents, field.TypeInt64, value)
+	if value, ok := _u.mutation.AddedCostMeteredEvents(); ok {
+		_spec.AddField(usagerollupdaily.FieldCostMeteredEvents, field.TypeInt64, value)
 	}
 	if value, ok := _u.mutation.FirstEventTs(); ok {
 		_spec.SetField(usagerollupdaily.FieldFirstEventTs, field.TypeTime, value)
@@ -1254,24 +1254,24 @@ func (_u *UsageRollupDailyUpdateOne) AddCostUnpricedTokens(v int64) *UsageRollup
 	return _u
 }
 
-// SetCostUnmeteredEvents sets the "cost_unmetered_events" field.
-func (_u *UsageRollupDailyUpdateOne) SetCostUnmeteredEvents(v int64) *UsageRollupDailyUpdateOne {
-	_u.mutation.ResetCostUnmeteredEvents()
-	_u.mutation.SetCostUnmeteredEvents(v)
+// SetCostMeteredEvents sets the "cost_metered_events" field.
+func (_u *UsageRollupDailyUpdateOne) SetCostMeteredEvents(v int64) *UsageRollupDailyUpdateOne {
+	_u.mutation.ResetCostMeteredEvents()
+	_u.mutation.SetCostMeteredEvents(v)
 	return _u
 }
 
-// SetNillableCostUnmeteredEvents sets the "cost_unmetered_events" field if the given value is not nil.
-func (_u *UsageRollupDailyUpdateOne) SetNillableCostUnmeteredEvents(v *int64) *UsageRollupDailyUpdateOne {
+// SetNillableCostMeteredEvents sets the "cost_metered_events" field if the given value is not nil.
+func (_u *UsageRollupDailyUpdateOne) SetNillableCostMeteredEvents(v *int64) *UsageRollupDailyUpdateOne {
 	if v != nil {
-		_u.SetCostUnmeteredEvents(*v)
+		_u.SetCostMeteredEvents(*v)
 	}
 	return _u
 }
 
-// AddCostUnmeteredEvents adds value to the "cost_unmetered_events" field.
-func (_u *UsageRollupDailyUpdateOne) AddCostUnmeteredEvents(v int64) *UsageRollupDailyUpdateOne {
-	_u.mutation.AddCostUnmeteredEvents(v)
+// AddCostMeteredEvents adds value to the "cost_metered_events" field.
+func (_u *UsageRollupDailyUpdateOne) AddCostMeteredEvents(v int64) *UsageRollupDailyUpdateOne {
+	_u.mutation.AddCostMeteredEvents(v)
 	return _u
 }
 
@@ -1512,11 +1512,11 @@ func (_u *UsageRollupDailyUpdateOne) sqlSave(ctx context.Context) (_node *UsageR
 	if value, ok := _u.mutation.AddedCostUnpricedTokens(); ok {
 		_spec.AddField(usagerollupdaily.FieldCostUnpricedTokens, field.TypeInt64, value)
 	}
-	if value, ok := _u.mutation.CostUnmeteredEvents(); ok {
-		_spec.SetField(usagerollupdaily.FieldCostUnmeteredEvents, field.TypeInt64, value)
+	if value, ok := _u.mutation.CostMeteredEvents(); ok {
+		_spec.SetField(usagerollupdaily.FieldCostMeteredEvents, field.TypeInt64, value)
 	}
-	if value, ok := _u.mutation.AddedCostUnmeteredEvents(); ok {
-		_spec.AddField(usagerollupdaily.FieldCostUnmeteredEvents, field.TypeInt64, value)
+	if value, ok := _u.mutation.AddedCostMeteredEvents(); ok {
+		_spec.AddField(usagerollupdaily.FieldCostMeteredEvents, field.TypeInt64, value)
 	}
 	if value, ok := _u.mutation.FirstEventTs(); ok {
 		_spec.SetField(usagerollupdaily.FieldFirstEventTs, field.TypeTime, value)

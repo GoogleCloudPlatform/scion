@@ -125,13 +125,20 @@ func TestUsageIngest_PricingColumnsAndRollupSums(t *testing.T) {
 	ev6.Input = i64Ptr(800)
 	ev6.Output = i64Ptr(200)
 
-	// Batch 1: insert ev1, ev3, ev4, ev5, ev6.
+	// 7. Calls-only event with unmeasured tokens (token_status=not_reported, unmeasured_tokens).
+	ev7 := mkEvent("ev-unmeasured-1", "claude-sonnet-4-6", now.Add(21*time.Minute))
+	ev7.TokenStatus = telemetrycontract.TokenStatusNotReported
+	ev7.CostSource = strPtr("unpriced")
+	ev7.CostUnpricedReason = strPtr("unmeasured_tokens")
+	ev7.PricingRevision = i64Ptr(4)
+
+	// Batch 1: insert ev1, ev3, ev4, ev5, ev6, ev7.
 	res1, err := cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
 		AgentID: agentID,
-		Events:  []*store.UsageEvent{ev1, ev3, ev4, ev5, ev6},
+		Events:  []*store.UsageEvent{ev1, ev3, ev4, ev5, ev6, ev7},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, 5, res1.Accepted)
+	assert.Equal(t, 6, res1.Accepted)
 	assert.Equal(t, 0, res1.Duplicates)
 
 	// Batch 2: re-send ev1 (duplicate) + new ev2 into same rollup bucket.
@@ -185,9 +192,10 @@ func TestUsageIngest_PricingColumnsAndRollupSums(t *testing.T) {
 	require.NotNil(t, sonnet)
 	assert.Equal(t, int64(30_500_000), sonnet.CostUSDNanos, "ev1 + ev2 without double-counting duplicate ev1")
 	assert.Equal(t, int64(2), sonnet.CostPricedEvents)
-	assert.Equal(t, int64(0), sonnet.CostUnpricedEvents)
+	assert.Equal(t, int64(1), sonnet.CostUnpricedEvents, "ev7 unmeasured_tokens must increment cost_unpriced_events")
 	assert.Equal(t, int64(0), sonnet.CostUnpricedTokens)
-	assert.Equal(t, int64(0), sonnet.CostUnmeteredEvents)
+	assert.Equal(t, int64(3), sonnet.CostMeteredEvents, "ev1 + ev2 + ev7 were all metered")
+	assert.Equal(t, int64(3), sonnet.Events)
 	assert.Equal(t, int64(1), sonnet.ReportedCostKnownEvents, "only valid USD reported cost counts")
 	assert.Equal(t, int64(1200), sonnet.ReportedCostMicros, "non-USD reported cost excluded")
 
@@ -197,17 +205,19 @@ func TestUsageIngest_PricingColumnsAndRollupSums(t *testing.T) {
 	assert.Equal(t, int64(0), unknown.CostPricedEvents)
 	assert.Equal(t, int64(1), unknown.CostUnpricedEvents, "ev4 with 0 tokens must not increment cost_unpriced_events")
 	assert.Equal(t, int64(500), unknown.CostUnpricedTokens)
-	assert.Equal(t, int64(0), unknown.CostUnmeteredEvents)
+	assert.Equal(t, int64(2), unknown.CostMeteredEvents, "both ev3 and ev4 ran through pricing")
 
 	overflow := byModel["overflow-model"]
 	require.NotNil(t, overflow)
 	assert.Equal(t, int64(1), overflow.CostUnpricedEvents, "malformed cost_overflow event must increment cost_unpriced_events")
+	assert.Equal(t, int64(1), overflow.CostMeteredEvents)
 
 	haiku := byModel["claude-haiku-4-5"]
 	require.NotNil(t, haiku)
 	assert.Equal(t, int64(0), haiku.CostPricedEvents)
 	assert.Equal(t, int64(0), haiku.CostUnpricedEvents)
-	assert.Equal(t, int64(1), haiku.CostUnmeteredEvents)
+	assert.Equal(t, int64(0), haiku.CostMeteredEvents, "unmetered event leaves cost_metered_events at 0")
+	assert.Equal(t, int64(1), haiku.Events-haiku.CostMeteredEvents, "derived unmetered count is events - cost_metered_events")
 
 	// Verify QueryUsageRollups on both daily and hourly tables, including groupBy without model.
 	for _, gran := range []string{store.UsageGranularityDay, store.UsageGranularityHour} {
@@ -221,9 +231,11 @@ func TestUsageIngest_PricingColumnsAndRollupSums(t *testing.T) {
 		require.NoError(t, err, "granularity=%s", gran)
 		assert.Equal(t, int64(30_500_000), qRes.Totals.CostUSDNanos, "granularity=%s", gran)
 		assert.Equal(t, int64(2), qRes.Totals.CostPricedEvents, "granularity=%s", gran)
-		assert.Equal(t, int64(2), qRes.Totals.CostUnpricedEvents, "granularity=%s", gran)
+		assert.Equal(t, int64(3), qRes.Totals.CostUnpricedEvents, "granularity=%s", gran)
 		assert.Equal(t, int64(500), qRes.Totals.CostUnpricedTokens, "granularity=%s", gran)
-		assert.Equal(t, int64(1), qRes.Totals.CostUnmeteredEvents, "granularity=%s", gran)
+		assert.Equal(t, int64(6), qRes.Totals.CostMeteredEvents, "granularity=%s", gran)
+		assert.Equal(t, int64(7), qRes.Totals.Events, "granularity=%s", gran)
+		assert.Equal(t, int64(1), qRes.Totals.Events-qRes.Totals.CostMeteredEvents, "granularity=%s", gran)
 		assert.Equal(t, int64(1), qRes.Totals.ReportedCostKnownEvents, "granularity=%s", gran)
 
 		require.Len(t, qRes.Groups, 1, "granularity=%s", gran)
@@ -233,6 +245,44 @@ func TestUsageIngest_PricingColumnsAndRollupSums(t *testing.T) {
 		assert.Equal(t, qRes.Totals.CostPricedEvents, g.CostPricedEvents)
 		assert.Equal(t, qRes.Totals.CostUnpricedEvents, g.CostUnpricedEvents)
 		assert.Equal(t, qRes.Totals.CostUnpricedTokens, g.CostUnpricedTokens)
-		assert.Equal(t, qRes.Totals.CostUnmeteredEvents, g.CostUnmeteredEvents)
+		assert.Equal(t, qRes.Totals.CostMeteredEvents, g.CostMeteredEvents)
 	}
+
+	// Verify simulated pre-migration / older-binary rollup row (events > 0, all
+	// cost columns left at default 0) reads back with events - cost_metered_events > 0.
+	preMigAgentID := uuid.NewString()
+	_, err = client.UsageRollupDaily.Create().
+		SetBucketStart(utcDayStart(now)).
+		SetProjectID(projectID).
+		SetBillingUserID(userID).
+		SetAgentID(preMigAgentID).
+		SetHarness("claude").
+		SetModel("claude-sonnet-4-6").
+		SetUsageSource(store.UsageSourceNative).
+		SetCalls(4).
+		SetInput(4000).
+		SetOutput(1000).
+		SetEvents(4).
+		SetFirstEventTs(now).
+		SetLastEventTs(now).
+		Save(ctx)
+	require.NoError(t, err)
+
+	preMigRows, err := cs.ListUsageRollupsDailyByAgent(ctx, preMigAgentID, now, now)
+	require.NoError(t, err)
+	require.Len(t, preMigRows, 1)
+	assert.Equal(t, int64(4), preMigRows[0].Events)
+	assert.Equal(t, int64(0), preMigRows[0].CostMeteredEvents)
+	assert.Equal(t, int64(4), preMigRows[0].Events-preMigRows[0].CostMeteredEvents)
+
+	preMigQ, err := cs.QueryUsageRollups(ctx, store.UsageRollupQuery{
+		Granularity: store.UsageGranularityDay,
+		ProjectID:   projectID,
+		AgentID:     preMigAgentID,
+		Since:       now.Add(-time.Hour),
+		Until:       now.Add(time.Hour),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(4), preMigQ.Totals.Events)
+	assert.Equal(t, int64(0), preMigQ.Totals.CostMeteredEvents)
 }

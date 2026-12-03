@@ -374,25 +374,7 @@ func writeScopedUsageTable(out io.Writer, resp *hubclient.UsageSummaryResponse) 
 	}
 
 	var hasPartial, hasCostPartial, hasSaturated bool
-	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	row := formatTokenCells(resp.Tokens, &hasPartial, &hasSaturated)
-	if hasCost {
-		_, _ = fmt.Fprintln(tw, "CALLS\tERRORS\tINPUT\tOUTPUT\tCACHE READ\tCACHE WRITE\tREASONING\tSUMMABLE\tCOST (est.)")
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			formatCommaInt(resp.Calls),
-			formatCommaInt(resp.ErrorCalls),
-			row.input, row.output, row.cacheRead, row.cacheWrite, row.reasoning, row.summable,
-			formatCostCell(resp.UsageCostSummary, &hasCostPartial),
-		)
-	} else {
-		_, _ = fmt.Fprintln(tw, "CALLS\tERRORS\tINPUT\tOUTPUT\tCACHE READ\tCACHE WRITE\tREASONING\tSUMMABLE")
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			formatCommaInt(resp.Calls),
-			formatCommaInt(resp.ErrorCalls),
-			row.input, row.output, row.cacheRead, row.cacheWrite, row.reasoning, row.summable,
-		)
-	}
-	_ = tw.Flush()
+	writeUsageTotalsTable(out, resp.Calls, resp.ErrorCalls, resp.Tokens, resp.UsageCostSummary, hasCost, &hasPartial, &hasCostPartial, &hasSaturated)
 
 	if len(resp.Groups) > 0 {
 		_, _ = fmt.Fprintln(out)
@@ -430,6 +412,31 @@ func writeScopedUsageTable(out io.Writer, resp *hubclient.UsageSummaryResponse) 
 	writeUsageFootnotes(out, hasPartial, hasCostPartial, hasSaturated, resp.Truncated)
 }
 
+func writeUsageTotalsTable(
+	out io.Writer,
+	calls, errorCalls int64,
+	tokens hubclient.UsageTokens,
+	cost *hubclient.UsageCostSummary,
+	hasCost bool,
+	hasPartial, hasCostPartial, hasSaturated *bool,
+) {
+	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	headers := []string{"CALLS", "ERRORS", "INPUT", "OUTPUT", "CACHE READ", "CACHE WRITE", "REASONING", "SUMMABLE"}
+	row := formatTokenCells(tokens, hasPartial, hasSaturated)
+	cells := []string{
+		formatCommaInt(calls),
+		formatCommaInt(errorCalls),
+		row.input, row.output, row.cacheRead, row.cacheWrite, row.reasoning, row.summable,
+	}
+	if hasCost {
+		headers = append(headers, "COST (est.)")
+		cells = append(cells, formatCostCell(cost, hasCostPartial))
+	}
+	_, _ = fmt.Fprintln(tw, strings.Join(headers, "\t"))
+	_, _ = fmt.Fprintln(tw, strings.Join(cells, "\t"))
+	_ = tw.Flush()
+}
+
 func writeAgentUsageTable(out io.Writer, resp *hubclient.AgentUsageResponse) {
 	if resp == nil {
 		return
@@ -454,34 +461,16 @@ func writeAgentUsageTable(out io.Writer, resp *hubclient.AgentUsageResponse) {
 	}
 
 	var hasPartial, hasCostPartial, hasSaturated bool
-	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	row := formatTokenCells(resp.Tokens, &hasPartial, &hasSaturated)
-	if hasCost {
-		_, _ = fmt.Fprintln(tw, "CALLS\tERRORS\tINPUT\tOUTPUT\tCACHE READ\tCACHE WRITE\tREASONING\tSUMMABLE\tCOST (est.)")
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			formatCommaInt(resp.Calls),
-			formatCommaInt(resp.ErrorCalls),
-			row.input, row.output, row.cacheRead, row.cacheWrite, row.reasoning, row.summable,
-			formatCostCell(resp.UsageCostSummary, &hasCostPartial),
-		)
-	} else {
-		_, _ = fmt.Fprintln(tw, "CALLS\tERRORS\tINPUT\tOUTPUT\tCACHE READ\tCACHE WRITE\tREASONING\tSUMMABLE")
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			formatCommaInt(resp.Calls),
-			formatCommaInt(resp.ErrorCalls),
-			row.input, row.output, row.cacheRead, row.cacheWrite, row.reasoning, row.summable,
-		)
-	}
-	_ = tw.Flush()
+	writeUsageTotalsTable(out, resp.Calls, resp.ErrorCalls, resp.Tokens, resp.UsageCostSummary, hasCost, &hasPartial, &hasCostPartial, &hasSaturated)
 
 	if len(resp.ByModel) > 0 {
 		_, _ = fmt.Fprintln(out)
 		mtw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+		headers := []string{"MODEL", "HARNESS", "CALLS", "ERRORS", "INPUT", "OUTPUT", "CACHE READ", "CACHE WRITE", "REASONING", "SUMMABLE"}
 		if hasCost {
-			_, _ = fmt.Fprintln(mtw, "MODEL\tHARNESS\tCALLS\tERRORS\tINPUT\tOUTPUT\tCACHE READ\tCACHE WRITE\tREASONING\tSUMMABLE\tCOST (est.)")
-		} else {
-			_, _ = fmt.Fprintln(mtw, "MODEL\tHARNESS\tCALLS\tERRORS\tINPUT\tOUTPUT\tCACHE READ\tCACHE WRITE\tREASONING\tSUMMABLE")
+			headers = append(headers, "COST (est.)")
 		}
+		_, _ = fmt.Fprintln(mtw, strings.Join(headers, "\t"))
 		for _, m := range resp.ByModel {
 			modelName := m.Model
 			if modelName == "" {
@@ -492,24 +481,17 @@ func writeAgentUsageTable(out io.Writer, resp *hubclient.AgentUsageResponse) {
 				harnessName = usageUnknownCell
 			}
 			tcells := formatTokenCells(m.Tokens, &hasPartial, &hasSaturated)
-			if hasCost {
-				_, _ = fmt.Fprintf(mtw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-					modelName,
-					harnessName,
-					formatCommaInt(m.Calls),
-					formatCommaInt(m.ErrorCalls),
-					tcells.input, tcells.output, tcells.cacheRead, tcells.cacheWrite, tcells.reasoning, tcells.summable,
-					formatCostCell(m.UsageCostSummary, &hasCostPartial),
-				)
-			} else {
-				_, _ = fmt.Fprintf(mtw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-					modelName,
-					harnessName,
-					formatCommaInt(m.Calls),
-					formatCommaInt(m.ErrorCalls),
-					tcells.input, tcells.output, tcells.cacheRead, tcells.cacheWrite, tcells.reasoning, tcells.summable,
-				)
+			cells := []string{
+				modelName,
+				harnessName,
+				formatCommaInt(m.Calls),
+				formatCommaInt(m.ErrorCalls),
+				tcells.input, tcells.output, tcells.cacheRead, tcells.cacheWrite, tcells.reasoning, tcells.summable,
 			}
+			if hasCost {
+				cells = append(cells, formatCostCell(m.UsageCostSummary, &hasCostPartial))
+			}
+			_, _ = fmt.Fprintln(mtw, strings.Join(cells, "\t"))
 		}
 		_ = mtw.Flush()
 	}

@@ -5283,10 +5283,10 @@ func init() {
 	usagerollupdailyDescCostUnpricedTokens := usagerollupdailyFields[30].Descriptor()
 	// usagerollupdaily.DefaultCostUnpricedTokens holds the default value on creation for the cost_unpriced_tokens field.
 	usagerollupdaily.DefaultCostUnpricedTokens = usagerollupdailyDescCostUnpricedTokens.Default.(int64)
-	// usagerollupdailyDescCostUnmeteredEvents is the schema descriptor for cost_unmetered_events field.
-	usagerollupdailyDescCostUnmeteredEvents := usagerollupdailyFields[31].Descriptor()
-	// usagerollupdaily.DefaultCostUnmeteredEvents holds the default value on creation for the cost_unmetered_events field.
-	usagerollupdaily.DefaultCostUnmeteredEvents = usagerollupdailyDescCostUnmeteredEvents.Default.(int64)
+	// usagerollupdailyDescCostMeteredEvents is the schema descriptor for cost_metered_events field.
+	usagerollupdailyDescCostMeteredEvents := usagerollupdailyFields[31].Descriptor()
+	// usagerollupdaily.DefaultCostMeteredEvents holds the default value on creation for the cost_metered_events field.
+	usagerollupdaily.DefaultCostMeteredEvents = usagerollupdailyDescCostMeteredEvents.Default.(int64)
 	// usagerollupdailyDescID is the schema descriptor for id field.
 	usagerollupdailyDescID := usagerollupdailyFields[0].Descriptor()
 	// usagerollupdaily.DefaultID holds the default value on creation for the id field.
@@ -5409,10 +5409,10 @@ func init() {
 	usagerolluphourlyDescCostUnpricedTokens := usagerolluphourlyFields[30].Descriptor()
 	// usagerolluphourly.DefaultCostUnpricedTokens holds the default value on creation for the cost_unpriced_tokens field.
 	usagerolluphourly.DefaultCostUnpricedTokens = usagerolluphourlyDescCostUnpricedTokens.Default.(int64)
-	// usagerolluphourlyDescCostUnmeteredEvents is the schema descriptor for cost_unmetered_events field.
-	usagerolluphourlyDescCostUnmeteredEvents := usagerolluphourlyFields[31].Descriptor()
-	// usagerolluphourly.DefaultCostUnmeteredEvents holds the default value on creation for the cost_unmetered_events field.
-	usagerolluphourly.DefaultCostUnmeteredEvents = usagerolluphourlyDescCostUnmeteredEvents.Default.(int64)
+	// usagerolluphourlyDescCostMeteredEvents is the schema descriptor for cost_metered_events field.
+	usagerolluphourlyDescCostMeteredEvents := usagerolluphourlyFields[31].Descriptor()
+	// usagerolluphourly.DefaultCostMeteredEvents holds the default value on creation for the cost_metered_events field.
+	usagerolluphourly.DefaultCostMeteredEvents = usagerolluphourlyDescCostMeteredEvents.Default.(int64)
 	// usagerolluphourlyDescID is the schema descriptor for id field.
 	usagerolluphourlyDescID := usagerolluphourlyFields[0].Descriptor()
 	// usagerolluphourly.DefaultID holds the default value on creation for the id field.

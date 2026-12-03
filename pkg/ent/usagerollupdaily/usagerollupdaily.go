@@ -72,8 +72,8 @@ const (
 	FieldCostUnpricedEvents = "cost_unpriced_events"
 	// FieldCostUnpricedTokens holds the string denoting the cost_unpriced_tokens field in the database.
 	FieldCostUnpricedTokens = "cost_unpriced_tokens"
-	// FieldCostUnmeteredEvents holds the string denoting the cost_unmetered_events field in the database.
-	FieldCostUnmeteredEvents = "cost_unmetered_events"
+	// FieldCostMeteredEvents holds the string denoting the cost_metered_events field in the database.
+	FieldCostMeteredEvents = "cost_metered_events"
 	// FieldFirstEventTs holds the string denoting the first_event_ts field in the database.
 	FieldFirstEventTs = "first_event_ts"
 	// FieldLastEventTs holds the string denoting the last_event_ts field in the database.
@@ -115,7 +115,7 @@ var Columns = []string{
 	FieldCostPricedEvents,
 	FieldCostUnpricedEvents,
 	FieldCostUnpricedTokens,
-	FieldCostUnmeteredEvents,
+	FieldCostMeteredEvents,
 	FieldFirstEventTs,
 	FieldLastEventTs,
 }
@@ -189,8 +189,8 @@ var (
 	DefaultCostUnpricedEvents int64
 	// DefaultCostUnpricedTokens holds the default value on creation for the "cost_unpriced_tokens" field.
 	DefaultCostUnpricedTokens int64
-	// DefaultCostUnmeteredEvents holds the default value on creation for the "cost_unmetered_events" field.
-	DefaultCostUnmeteredEvents int64
+	// DefaultCostMeteredEvents holds the default value on creation for the "cost_metered_events" field.
+	DefaultCostMeteredEvents int64
 	// DefaultID holds the default value on creation for the "id" field.
 	DefaultID func() uuid.UUID
 )
@@ -353,9 +353,9 @@ func ByCostUnpricedTokens(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldCostUnpricedTokens, opts...).ToFunc()
 }
 
-// ByCostUnmeteredEvents orders the results by the cost_unmetered_events field.
-func ByCostUnmeteredEvents(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldCostUnmeteredEvents, opts...).ToFunc()
+// ByCostMeteredEvents orders the results by the cost_metered_events field.
+func ByCostMeteredEvents(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldCostMeteredEvents, opts...).ToFunc()
 }
 
 // ByFirstEventTs orders the results by the first_event_ts field.

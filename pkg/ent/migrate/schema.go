@@ -5297,7 +5297,7 @@ var (
 		{Name: "cost_priced_events", Type: field.TypeInt64, Default: 0},
 		{Name: "cost_unpriced_events", Type: field.TypeInt64, Default: 0},
 		{Name: "cost_unpriced_tokens", Type: field.TypeInt64, Default: 0},
-		{Name: "cost_unmetered_events", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_metered_events", Type: field.TypeInt64, Default: 0},
 		{Name: "first_event_ts", Type: field.TypeTime},
 		{Name: "last_event_ts", Type: field.TypeTime},
 	}
@@ -5362,7 +5362,7 @@ var (
 		{Name: "cost_priced_events", Type: field.TypeInt64, Default: 0},
 		{Name: "cost_unpriced_events", Type: field.TypeInt64, Default: 0},
 		{Name: "cost_unpriced_tokens", Type: field.TypeInt64, Default: 0},
-		{Name: "cost_unmetered_events", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_metered_events", Type: field.TypeInt64, Default: 0},
 		{Name: "first_event_ts", Type: field.TypeTime},
 		{Name: "last_event_ts", Type: field.TypeTime},
 	}

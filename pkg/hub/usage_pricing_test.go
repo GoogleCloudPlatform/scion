@@ -20,8 +20,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,6 +36,7 @@ import (
 	hubpricing "github.com/GoogleCloudPlatform/scion/pkg/hub/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 )
 
@@ -461,4 +464,264 @@ func TestUsageIngestAndRead_PricingPrecedenceProspectiveAndInvalidConfig(t *test
 			assert.Equal(t, int64(2), unpRow.CostUnpricedEvents)
 		}
 	}
+}
+
+func TestUsageRead_PreMigrationAndMixedRollupRows(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	srv.SetHubID("hub-pricing-premig")
+	setUsageLedgerExperimentForTest(t, srv, true)
+	setServerExperimentDefault(t, srv, experiments.TokenomicsPricing, true)
+	srv.reconcileUsageLedger(ctx)
+
+	untieredModel, _ := usagePricingPickModels(t)
+
+	owner := &store.User{ID: uuid.NewString(), Email: "premig-owner@example.com", DisplayName: "Owner", Role: "admin", Status: "active"}
+	require.NoError(t, s.CreateUser(ctx, owner))
+	usagePricingBindSystemRole(t, s, owner.ID, store.SystemRoleHubAdmin)
+
+	proj := &store.Project{ID: tid("premig-proj"), Name: "premig", Slug: "premig"}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	usagePricingBindProjectRole(t, s, owner.ID, proj.ID, "project-owner")
+
+	ag := &store.Agent{
+		ID:            tid("premig-agent"),
+		Slug:          "premig-agent",
+		Name:          "premig-agent",
+		ProjectID:     proj.ID,
+		OwnerID:       owner.ID,
+		CreatedBy:     owner.ID,
+		AppliedConfig: &store.AgentAppliedConfig{Harness: "claude", HarnessConfig: "claude"},
+		Template:      "default",
+		Phase:         string(state.PhaseRunning),
+	}
+	require.NoError(t, s.CreateAgent(ctx, ag))
+	_, err := s.SetAgentRunID(ctx, ag.ID, "run-premig-1", nil)
+	require.NoError(t, err)
+	agentTok := srv.generateRecordedAgentToken(t, ag.ID, proj.ID, []AgentTokenScope{ScopeAgentStatusUpdate}, nil)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+
+	// Insert a rollup row simulating pre-migration / older-binary data:
+	// events = 5, tokens > 0, all cost columns at default 0 (cost_metered_events = 0).
+	cs, ok := s.(*entadapter.CompositeStore)
+	require.True(t, ok)
+	_, err = cs.Client().UsageRollupDaily.Create().
+		SetBucketStart(dayStart).
+		SetProjectID(proj.ID).
+		SetBillingUserID(owner.ID).
+		SetAgentID(ag.ID).
+		SetHarness("claude").
+		SetModel(untieredModel).
+		SetUsageSource(store.UsageSourceNative).
+		SetCalls(5).
+		SetInput(5000).
+		SetOutput(1000).
+		SetEvents(5).
+		SetInputKnownEvents(5).
+		SetOutputKnownEvents(5).
+		SetPresenceTrackedEvents(5).
+		SetFirstEventTs(now).
+		SetLastEventTs(now).
+		Save(ctx)
+	require.NoError(t, err)
+
+	// 1. Pre-migration row alone must read as cost_usd_micros = null (never $0) at every grain.
+	recAg := usagePricingUserGET(t, srv, "/api/v1/agents/"+ag.ID+"/usage", owner)
+	require.Equal(t, http.StatusOK, recAg.Code, recAg.Body.String())
+	var agResp AgentUsageResponse
+	require.NoError(t, json.Unmarshal(recAg.Body.Bytes(), &agResp))
+	require.NotNil(t, agResp.UsageCostSummary)
+	assert.Nil(t, agResp.CostUSDMicros, "pre-migration rollup row must read as null, never $0")
+	assert.Equal(t, int64(0), agResp.CostPricedSubtotalUSDMicros)
+	require.Len(t, agResp.ByModel, 1)
+	require.NotNil(t, agResp.ByModel[0].UsageCostSummary)
+	assert.Nil(t, agResp.ByModel[0].CostUSDMicros, "pre-migration per-model row must read as null")
+
+	for _, groupBy := range []string{"agent", "model"} {
+		recProj := usagePricingUserGET(t, srv, "/api/v1/projects/"+proj.ID+"/usage?groupBy="+groupBy, owner)
+		require.Equal(t, http.StatusOK, recProj.Code)
+		var sumResp UsageSummaryResponse
+		require.NoError(t, json.Unmarshal(recProj.Body.Bytes(), &sumResp))
+		require.NotNil(t, sumResp.UsageCostSummary)
+		assert.Nil(t, sumResp.CostUSDMicros, "groupBy=%s: pre-migration total must be null", groupBy)
+		require.Len(t, sumResp.Groups, 1)
+		require.NotNil(t, sumResp.Groups[0].UsageCostSummary)
+		assert.Nil(t, sumResp.Groups[0].CostUSDMicros, "groupBy=%s: pre-migration group must be null", groupBy)
+	}
+
+	// 2. Mix a newly priced event into the same (agent, model, day) rollup bucket:
+	// events becomes 6, cost_metered_events becomes 1 => total MUST stay null with non-zero subtotal.
+	evNew := usagePricingWireEvent("hub-pricing-premig", ag.ID, proj.ID, "run-premig-1", "ev-new-1", untieredModel, 1, now, 1, 10_000, 2_000)
+	recPost := usagePricingAgentPOST(t, srv, ag.ID, agentTok, telemetrycontract.UsageIngestRequest{
+		Events: []telemetrycontract.UsageEvent{evNew}, RunID: "run-premig-1", ProducerEpoch: "ep-pricing", ProducerSeq: 1,
+	})
+	require.Equal(t, http.StatusOK, recPost.Code, recPost.Body.String())
+
+	recMixed := usagePricingUserGET(t, srv, "/api/v1/agents/"+ag.ID+"/usage", owner)
+	require.Equal(t, http.StatusOK, recMixed.Code)
+	var mixedResp AgentUsageResponse
+	require.NoError(t, json.Unmarshal(recMixed.Body.Bytes(), &mixedResp))
+	require.NotNil(t, mixedResp.UsageCostSummary)
+	assert.Nil(t, mixedResp.CostUSDMicros, "mixed old+new rollup row must keep cost_usd_micros null")
+	assert.Greater(t, mixedResp.CostPricedSubtotalUSDMicros, int64(0), "mixed old+new rollup row must report priced subtotal")
+	require.Len(t, mixedResp.ByModel, 1)
+	assert.Nil(t, mixedResp.ByModel[0].CostUSDMicros)
+	assert.Greater(t, mixedResp.ByModel[0].CostPricedSubtotalUSDMicros, int64(0))
+}
+
+type failingPricingConfigStore struct {
+	store.PricingConfigStore
+	revCalls atomic.Int32
+	err      error
+}
+
+func (f *failingPricingConfigStore) GetPricingConfigRevision(_ context.Context) (int64, error) {
+	f.revCalls.Add(1)
+	return 0, f.err
+}
+
+type countingResolverProvider struct {
+	calls atomic.Int32
+	res   *pricing.Resolver
+	rev   int64
+	err   error
+}
+
+func (c *countingResolverProvider) Current(_ context.Context) (*pricing.Resolver, int64, error) {
+	c.calls.Add(1)
+	return c.res, c.rev, c.err
+}
+
+func TestUsageIngest_PriceUsageBatchResolvesOnceAndHandlesColdFailure(t *testing.T) {
+	ctx := context.Background()
+	untieredModel, _ := usagePricingPickModels(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	mkEvents := func(n int) []*store.UsageEvent {
+		evs := make([]*store.UsageEvent, n)
+		for i := range n {
+			evs[i] = &store.UsageEvent{
+				Model:       untieredModel,
+				Calls:       1,
+				Input:       usagePricingPtrI64(1000),
+				Output:      usagePricingPtrI64(500),
+				TokenStatus: telemetrycontract.TokenStatusReported,
+				EventTS:     now,
+			}
+		}
+		return evs
+	}
+
+	// 1. Cold-start store failure with coldBackoff=0: must still make only ONE
+	// store read for a 25-event batch, mark all events pricing_unavailable, and
+	// leave PricingRevision nil (never 0).
+	failingStore := &failingPricingConfigStore{err: errors.New("db unreachable")}
+	coldProvider := hubpricing.NewProvider(failingStore, hubpricing.WithColdBackoff(0))
+	coldBatch := mkEvents(25)
+	priceUsageBatch(ctx, coldProvider, coldBatch)
+
+	assert.Equal(t, int32(1), failingStore.revCalls.Load(), "cold-start batch must hit store at most once")
+	for i, ev := range coldBatch {
+		assert.Nil(t, ev.CostUSDNanos, "event %d", i)
+		require.NotNil(t, ev.CostSource, "event %d", i)
+		assert.Equal(t, "unpriced", *ev.CostSource, "event %d", i)
+		require.NotNil(t, ev.CostUnpricedReason, "event %d", i)
+		assert.Equal(t, hubpricing.UnpricedReasonUnavailable, *ev.CostUnpricedReason, "event %d", i)
+		assert.Nil(t, ev.PricingRevision, "event %d: revision must be nil when no resolver was ever loaded", i)
+	}
+
+	// 2. Healthy provider: Current() called once for the entire batch, stamping one revision.
+	res, err := pricing.NewDefaultResolver()
+	require.NoError(t, err)
+	countingProv := &countingResolverProvider{res: res, rev: 7}
+	okBatch := mkEvents(10)
+	priceUsageBatch(ctx, countingProv, okBatch)
+
+	assert.Equal(t, int32(1), countingProv.calls.Load(), "batch must call Current() exactly once")
+	for i, ev := range okBatch {
+		require.NotNil(t, ev.CostSource, "event %d", i)
+		assert.Equal(t, "catalog", *ev.CostSource, "event %d", i)
+		require.NotNil(t, ev.PricingRevision, "event %d", i)
+		assert.Equal(t, int64(7), *ev.PricingRevision, "event %d", i)
+	}
+}
+
+func TestUsageIngest_UnmeasuredTokensAreUnpriced(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	srv.SetHubID("hub-pricing-unmeas")
+	setUsageLedgerExperimentForTest(t, srv, true)
+	setServerExperimentDefault(t, srv, experiments.TokenomicsPricing, true)
+	srv.reconcileUsageLedger(ctx)
+
+	untieredModel, _ := usagePricingPickModels(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// Unit check across all three unmeasured token statuses with calls > 0.
+	res, err := pricing.NewDefaultResolver()
+	require.NoError(t, err)
+	prov := &countingResolverProvider{res: res, rev: 2}
+	for _, status := range []string{
+		telemetrycontract.TokenStatusNotReported,
+		telemetrycontract.TokenStatusUnverified,
+		telemetrycontract.TokenStatusMalformed,
+	} {
+		ev := &store.UsageEvent{
+			Model:       untieredModel,
+			Calls:       1,
+			TokenStatus: status,
+			EventTS:     now,
+		}
+		priceUsageBatch(ctx, prov, []*store.UsageEvent{ev})
+		assert.Nil(t, ev.CostUSDNanos, "status=%s", status)
+		require.NotNil(t, ev.CostSource, "status=%s", status)
+		assert.Equal(t, "unpriced", *ev.CostSource, "status=%s", status)
+		require.NotNil(t, ev.CostUnpricedReason, "status=%s", status)
+		assert.Equal(t, "unmeasured_tokens", *ev.CostUnpricedReason, "status=%s", status)
+	}
+
+	// End-to-end HTTP ingest of a calls-only (not_reported) event for a known catalog model:
+	// must read back as cost_usd_micros: null, cost_unpriced_events: 1 (never $0.00).
+	owner := &store.User{ID: uuid.NewString(), Email: "unmeas-owner@example.com", DisplayName: "Owner", Role: "member", Status: "active"}
+	require.NoError(t, s.CreateUser(ctx, owner))
+	proj := &store.Project{ID: tid("unmeas-proj"), Name: "unmeas", Slug: "unmeas"}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	usagePricingBindProjectRole(t, s, owner.ID, proj.ID, "project-owner")
+
+	ag := &store.Agent{
+		ID:            tid("unmeas-agent"),
+		Slug:          "unmeas-agent",
+		Name:          "unmeas-agent",
+		ProjectID:     proj.ID,
+		OwnerID:       owner.ID,
+		CreatedBy:     owner.ID,
+		AppliedConfig: &store.AgentAppliedConfig{Harness: "claude", HarnessConfig: "claude"},
+		Template:      "default",
+		Phase:         string(state.PhaseRunning),
+	}
+	require.NoError(t, s.CreateAgent(ctx, ag))
+	_, err = s.SetAgentRunID(ctx, ag.ID, "run-unmeas-1", nil)
+	require.NoError(t, err)
+	agentTok := srv.generateRecordedAgentToken(t, ag.ID, proj.ID, []AgentTokenScope{ScopeAgentStatusUpdate}, nil)
+
+	evCallsOnly := usagePricingWireEvent("hub-pricing-unmeas", ag.ID, proj.ID, "run-unmeas-1", "ev-calls-only-1", untieredModel, 1, now, 1, 0, 0)
+	evCallsOnly.Input = nil
+	evCallsOnly.Output = nil
+	evCallsOnly.InputDerivation = ""
+	evCallsOnly.TokenStatus = telemetrycontract.TokenStatusNotReported
+
+	recPost := usagePricingAgentPOST(t, srv, ag.ID, agentTok, telemetrycontract.UsageIngestRequest{
+		Events: []telemetrycontract.UsageEvent{evCallsOnly}, RunID: "run-unmeas-1", ProducerEpoch: "ep-pricing", ProducerSeq: 1,
+	})
+	require.Equal(t, http.StatusOK, recPost.Code, recPost.Body.String())
+
+	recRead := usagePricingUserGET(t, srv, "/api/v1/agents/"+ag.ID+"/usage", owner)
+	require.Equal(t, http.StatusOK, recRead.Code, recRead.Body.String())
+	var agResp AgentUsageResponse
+	require.NoError(t, json.Unmarshal(recRead.Body.Bytes(), &agResp))
+	require.NotNil(t, agResp.UsageCostSummary)
+	assert.Nil(t, agResp.CostUSDMicros, "calls-only not_reported event must yield null cost_usd_micros, never $0")
+	assert.Equal(t, int64(1), agResp.CostUnpricedEvents)
 }

@@ -70,7 +70,7 @@ var rollupSumColumns = []string{
 	"cost_priced_events",
 	"cost_unpriced_events",
 	"cost_unpriced_tokens",
-	"cost_unmetered_events",
+	"cost_metered_events",
 }
 
 // ListMeterHealthByAgent implements store.UsageLedgerStore.ListMeterHealthByAgent.
@@ -1404,7 +1404,7 @@ func scanUsageRollupTotalsRow(dialectName string, rows *entsql.Rows, prefixDests
 			&dst.CostPricedEvents,
 			&dst.CostUnpricedEvents,
 			&dst.CostUnpricedTokens,
-			&dst.CostUnmeteredEvents,
+			&dst.CostMeteredEvents,
 			&sat,
 		)
 		if err := rows.Scan(dests...); err != nil {
@@ -1450,7 +1450,7 @@ func scanUsageRollupTotalsRow(dialectName string, rows *entsql.Rows, prefixDests
 		&dst.CostPricedEvents,
 		&dst.CostUnpricedEvents,
 		&dst.CostUnpricedTokens,
-		&dst.CostUnmeteredEvents,
+		&dst.CostMeteredEvents,
 	}
 	saturated := false
 	for i, ptr := range targets {
@@ -1541,7 +1541,7 @@ func entUsageRollupDailyToStore(r *ent.UsageRollupDaily) *store.UsageRollupDaily
 		CostPricedEvents:        r.CostPricedEvents,
 		CostUnpricedEvents:      r.CostUnpricedEvents,
 		CostUnpricedTokens:      r.CostUnpricedTokens,
-		CostUnmeteredEvents:     r.CostUnmeteredEvents,
+		CostMeteredEvents:       r.CostMeteredEvents,
 		FirstEventTS:            r.FirstEventTs.UTC(),
 		LastEventTS:             r.LastEventTs.UTC(),
 	}

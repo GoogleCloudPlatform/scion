@@ -553,13 +553,11 @@ func (s *Server) ingestUsageEvents(w http.ResponseWriter, r *http.Request, agent
 	}
 
 	// Price accepted events prospectively at ingest when tokenomics.pricing is
-	// enabled (Tokenomics P9.2a, C3). Events ingested while pricing is off leave
-	// cost columns NULL and increment cost_unmetered_events in rollups.
+	// enabled, resolving the provider once for the entire batch. Events ingested
+	// while pricing is off leave cost columns NULL and do not increment
+	// cost_metered_events in rollups.
 	if len(validEvents) > 0 && s.experimentEnabled(experiments.TokenomicsPricing) {
-		provider := s.PricingProvider()
-		for _, ev := range validEvents {
-			priceUsageEvent(ctx, provider, ev)
-		}
+		priceUsageBatch(ctx, s.PricingProvider(), validEvents)
 	}
 
 	res, err := s.store.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
@@ -804,16 +802,73 @@ func copyUsageInt64Ptr(v *int64) *int64 {
 	return &cp
 }
 
-// priceUsageEvent prices one validated Track 1 usage event prospectively using
-// the Hub's current pricing resolver at ev.EventTS and populates the additive
-// cost columns on ev. When provider is nil, ev is left unmetered (nil CostSource).
-// When the provider returns unpriced (e.g. unknown model, aggregated tiered
-// calls, pricing_config_invalid, or pricing_unavailable), CostSource is
-// "unpriced" and UnpricedReason is stored verbatim.
-func priceUsageEvent(ctx context.Context, provider *hubpricing.Provider, ev *store.UsageEvent) {
-	if provider == nil || ev == nil {
+// priceUsageBatch resolves the Hub's pricing provider once for the entire
+// ingest batch and prices each validated event prospectively at ev.EventTS.
+// When provider is nil, events are left unmetered (nil CostSource).
+// When the provider has never loaded a resolver (ErrPricingUnavailable),
+// PricingRevision is left nil so it is not mistaken for revision 0, and every
+// event is recorded as unpriced with reason "pricing_unavailable".
+func priceUsageBatch(ctx context.Context, provider hubpricing.ResolverProvider, events []*store.UsageEvent) {
+	if provider == nil || len(events) == 0 {
 		return
 	}
+	res, rev, err := provider.Current(ctx)
+	var revPtr *int64
+	if !errors.Is(err, hubpricing.ErrPricingUnavailable) {
+		r := rev
+		revPtr = &r
+	}
+	if err != nil || res == nil {
+		reason := hubpricing.UnpricedReasonConfigInvalid
+		if errors.Is(err, hubpricing.ErrPricingUnavailable) {
+			reason = hubpricing.UnpricedReasonUnavailable
+		}
+		for _, ev := range events {
+			if ev == nil {
+				continue
+			}
+			src := string(pricing.CostSourceUnpriced)
+			r := reason
+			ev.CostUSDNanos = nil
+			ev.CostSource = &src
+			ev.CostUnpricedReason = &r
+			ev.PricingRevision = copyUsageInt64Ptr(revPtr)
+		}
+		return
+	}
+	for _, ev := range events {
+		priceUsageEventWithResolver(res, revPtr, ev)
+	}
+}
+
+func isUnmeasuredTokenStatus(tokenStatus string) bool {
+	switch tokenStatus {
+	case telemetrycontract.TokenStatusNotReported,
+		telemetrycontract.TokenStatusUnverified,
+		telemetrycontract.TokenStatusMalformed:
+		return true
+	default:
+		return false
+	}
+}
+
+func priceUsageEventWithResolver(res *pricing.Resolver, revPtr *int64, ev *store.UsageEvent) {
+	if res == nil || ev == nil {
+		return
+	}
+	ev.PricingRevision = copyUsageInt64Ptr(revPtr)
+
+	// Calls with unmeasured or malformed token counts must never price as a
+	// confident catalog $0 estimate.
+	if ev.Calls > 0 && isUnmeasuredTokenStatus(ev.TokenStatus) {
+		src := string(pricing.CostSourceUnpriced)
+		reason := "unmeasured_tokens"
+		ev.CostUSDNanos = nil
+		ev.CostSource = &src
+		ev.CostUnpricedReason = &reason
+		return
+	}
+
 	var reportedCurrency string
 	if ev.ReportedCostCurrency != nil {
 		reportedCurrency = *ev.ReportedCostCurrency
@@ -832,9 +887,7 @@ func priceUsageEvent(ctx context.Context, provider *hubpricing.Provider, ev *sto
 		ReportedCostMicros:   ev.ReportedCostMicros,
 		ReportedCostCurrency: reportedCurrency,
 	}
-	priced, rev, _ := provider.PriceUsage(ctx, in)
-	revCopy := rev
-	ev.PricingRevision = &revCopy
+	priced := res.Price(in)
 
 	if priced.CostSource != pricing.CostSourceUnpriced && priced.TotalCostUSD != nil {
 		nanos, ok := pricing.RatToNanos(priced.TotalCostUSD)
@@ -845,7 +898,7 @@ func priceUsageEvent(ctx context.Context, provider *hubpricing.Provider, ev *sto
 			ev.CostUnpricedReason = nil
 			return
 		}
-		// C1: per-event conversion exceeding int64 is treated as malformed
+		// Per-event conversion exceeding int64 is treated as malformed
 		// (unpriced, reason cost_overflow).
 		src := string(pricing.CostSourceUnpriced)
 		reason := "cost_overflow"

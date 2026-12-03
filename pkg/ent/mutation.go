@@ -157987,8 +157987,8 @@ type UsageRollupDailyMutation struct {
 	addcost_unpriced_events        *int64
 	cost_unpriced_tokens           *int64
 	addcost_unpriced_tokens        *int64
-	cost_unmetered_events          *int64
-	addcost_unmetered_events       *int64
+	cost_metered_events            *int64
+	addcost_metered_events         *int64
 	first_event_ts                 *time.Time
 	last_event_ts                  *time.Time
 	clearedFields                  map[string]struct{}
@@ -159641,60 +159641,60 @@ func (m *UsageRollupDailyMutation) ResetCostUnpricedTokens() {
 	m.addcost_unpriced_tokens = nil
 }
 
-// SetCostUnmeteredEvents sets the "cost_unmetered_events" field.
-func (m *UsageRollupDailyMutation) SetCostUnmeteredEvents(i int64) {
-	m.cost_unmetered_events = &i
-	m.addcost_unmetered_events = nil
+// SetCostMeteredEvents sets the "cost_metered_events" field.
+func (m *UsageRollupDailyMutation) SetCostMeteredEvents(i int64) {
+	m.cost_metered_events = &i
+	m.addcost_metered_events = nil
 }
 
-// CostUnmeteredEvents returns the value of the "cost_unmetered_events" field in the mutation.
-func (m *UsageRollupDailyMutation) CostUnmeteredEvents() (r int64, exists bool) {
-	v := m.cost_unmetered_events
+// CostMeteredEvents returns the value of the "cost_metered_events" field in the mutation.
+func (m *UsageRollupDailyMutation) CostMeteredEvents() (r int64, exists bool) {
+	v := m.cost_metered_events
 	if v == nil {
 		return
 	}
 	return *v, true
 }
 
-// OldCostUnmeteredEvents returns the old "cost_unmetered_events" field's value of the UsageRollupDaily entity.
+// OldCostMeteredEvents returns the old "cost_metered_events" field's value of the UsageRollupDaily entity.
 // If the UsageRollupDaily object wasn't provided to the builder, the object is fetched from the database.
 // An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *UsageRollupDailyMutation) OldCostUnmeteredEvents(ctx context.Context) (v int64, err error) {
+func (m *UsageRollupDailyMutation) OldCostMeteredEvents(ctx context.Context) (v int64, err error) {
 	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldCostUnmeteredEvents is only allowed on UpdateOne operations")
+		return v, errors.New("OldCostMeteredEvents is only allowed on UpdateOne operations")
 	}
 	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldCostUnmeteredEvents requires an ID field in the mutation")
+		return v, errors.New("OldCostMeteredEvents requires an ID field in the mutation")
 	}
 	oldValue, err := m.oldValue(ctx)
 	if err != nil {
-		return v, fmt.Errorf("querying old value for OldCostUnmeteredEvents: %w", err)
+		return v, fmt.Errorf("querying old value for OldCostMeteredEvents: %w", err)
 	}
-	return oldValue.CostUnmeteredEvents, nil
+	return oldValue.CostMeteredEvents, nil
 }
 
-// AddCostUnmeteredEvents adds i to the "cost_unmetered_events" field.
-func (m *UsageRollupDailyMutation) AddCostUnmeteredEvents(i int64) {
-	if m.addcost_unmetered_events != nil {
-		*m.addcost_unmetered_events += i
+// AddCostMeteredEvents adds i to the "cost_metered_events" field.
+func (m *UsageRollupDailyMutation) AddCostMeteredEvents(i int64) {
+	if m.addcost_metered_events != nil {
+		*m.addcost_metered_events += i
 	} else {
-		m.addcost_unmetered_events = &i
+		m.addcost_metered_events = &i
 	}
 }
 
-// AddedCostUnmeteredEvents returns the value that was added to the "cost_unmetered_events" field in this mutation.
-func (m *UsageRollupDailyMutation) AddedCostUnmeteredEvents() (r int64, exists bool) {
-	v := m.addcost_unmetered_events
+// AddedCostMeteredEvents returns the value that was added to the "cost_metered_events" field in this mutation.
+func (m *UsageRollupDailyMutation) AddedCostMeteredEvents() (r int64, exists bool) {
+	v := m.addcost_metered_events
 	if v == nil {
 		return
 	}
 	return *v, true
 }
 
-// ResetCostUnmeteredEvents resets all changes to the "cost_unmetered_events" field.
-func (m *UsageRollupDailyMutation) ResetCostUnmeteredEvents() {
-	m.cost_unmetered_events = nil
-	m.addcost_unmetered_events = nil
+// ResetCostMeteredEvents resets all changes to the "cost_metered_events" field.
+func (m *UsageRollupDailyMutation) ResetCostMeteredEvents() {
+	m.cost_metered_events = nil
+	m.addcost_metered_events = nil
 }
 
 // SetFirstEventTs sets the "first_event_ts" field.
@@ -159894,8 +159894,8 @@ func (m *UsageRollupDailyMutation) Fields() []string {
 	if m.cost_unpriced_tokens != nil {
 		fields = append(fields, usagerollupdaily.FieldCostUnpricedTokens)
 	}
-	if m.cost_unmetered_events != nil {
-		fields = append(fields, usagerollupdaily.FieldCostUnmeteredEvents)
+	if m.cost_metered_events != nil {
+		fields = append(fields, usagerollupdaily.FieldCostMeteredEvents)
 	}
 	if m.first_event_ts != nil {
 		fields = append(fields, usagerollupdaily.FieldFirstEventTs)
@@ -159971,8 +159971,8 @@ func (m *UsageRollupDailyMutation) Field(name string) (ent.Value, bool) {
 		return m.CostUnpricedEvents()
 	case usagerollupdaily.FieldCostUnpricedTokens:
 		return m.CostUnpricedTokens()
-	case usagerollupdaily.FieldCostUnmeteredEvents:
-		return m.CostUnmeteredEvents()
+	case usagerollupdaily.FieldCostMeteredEvents:
+		return m.CostMeteredEvents()
 	case usagerollupdaily.FieldFirstEventTs:
 		return m.FirstEventTs()
 	case usagerollupdaily.FieldLastEventTs:
@@ -160046,8 +160046,8 @@ func (m *UsageRollupDailyMutation) OldField(ctx context.Context, name string) (e
 		return m.OldCostUnpricedEvents(ctx)
 	case usagerollupdaily.FieldCostUnpricedTokens:
 		return m.OldCostUnpricedTokens(ctx)
-	case usagerollupdaily.FieldCostUnmeteredEvents:
-		return m.OldCostUnmeteredEvents(ctx)
+	case usagerollupdaily.FieldCostMeteredEvents:
+		return m.OldCostMeteredEvents(ctx)
 	case usagerollupdaily.FieldFirstEventTs:
 		return m.OldFirstEventTs(ctx)
 	case usagerollupdaily.FieldLastEventTs:
@@ -160271,12 +160271,12 @@ func (m *UsageRollupDailyMutation) SetField(name string, value ent.Value) error 
 		}
 		m.SetCostUnpricedTokens(v)
 		return nil
-	case usagerollupdaily.FieldCostUnmeteredEvents:
+	case usagerollupdaily.FieldCostMeteredEvents:
 		v, ok := value.(int64)
 		if !ok {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
-		m.SetCostUnmeteredEvents(v)
+		m.SetCostMeteredEvents(v)
 		return nil
 	case usagerollupdaily.FieldFirstEventTs:
 		v, ok := value.(time.Time)
@@ -160369,8 +160369,8 @@ func (m *UsageRollupDailyMutation) AddedFields() []string {
 	if m.addcost_unpriced_tokens != nil {
 		fields = append(fields, usagerollupdaily.FieldCostUnpricedTokens)
 	}
-	if m.addcost_unmetered_events != nil {
-		fields = append(fields, usagerollupdaily.FieldCostUnmeteredEvents)
+	if m.addcost_metered_events != nil {
+		fields = append(fields, usagerollupdaily.FieldCostMeteredEvents)
 	}
 	return fields
 }
@@ -160426,8 +160426,8 @@ func (m *UsageRollupDailyMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedCostUnpricedEvents()
 	case usagerollupdaily.FieldCostUnpricedTokens:
 		return m.AddedCostUnpricedTokens()
-	case usagerollupdaily.FieldCostUnmeteredEvents:
-		return m.AddedCostUnmeteredEvents()
+	case usagerollupdaily.FieldCostMeteredEvents:
+		return m.AddedCostMeteredEvents()
 	}
 	return nil, false
 }
@@ -160598,12 +160598,12 @@ func (m *UsageRollupDailyMutation) AddField(name string, value ent.Value) error 
 		}
 		m.AddCostUnpricedTokens(v)
 		return nil
-	case usagerollupdaily.FieldCostUnmeteredEvents:
+	case usagerollupdaily.FieldCostMeteredEvents:
 		v, ok := value.(int64)
 		if !ok {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
-		m.AddCostUnmeteredEvents(v)
+		m.AddCostMeteredEvents(v)
 		return nil
 	}
 	return fmt.Errorf("unknown UsageRollupDaily numeric field %s", name)
@@ -160722,8 +160722,8 @@ func (m *UsageRollupDailyMutation) ResetField(name string) error {
 	case usagerollupdaily.FieldCostUnpricedTokens:
 		m.ResetCostUnpricedTokens()
 		return nil
-	case usagerollupdaily.FieldCostUnmeteredEvents:
-		m.ResetCostUnmeteredEvents()
+	case usagerollupdaily.FieldCostMeteredEvents:
+		m.ResetCostMeteredEvents()
 		return nil
 	case usagerollupdaily.FieldFirstEventTs:
 		m.ResetFirstEventTs()
@@ -160842,8 +160842,8 @@ type UsageRollupHourlyMutation struct {
 	addcost_unpriced_events        *int64
 	cost_unpriced_tokens           *int64
 	addcost_unpriced_tokens        *int64
-	cost_unmetered_events          *int64
-	addcost_unmetered_events       *int64
+	cost_metered_events            *int64
+	addcost_metered_events         *int64
 	first_event_ts                 *time.Time
 	last_event_ts                  *time.Time
 	clearedFields                  map[string]struct{}
@@ -162496,60 +162496,60 @@ func (m *UsageRollupHourlyMutation) ResetCostUnpricedTokens() {
 	m.addcost_unpriced_tokens = nil
 }
 
-// SetCostUnmeteredEvents sets the "cost_unmetered_events" field.
-func (m *UsageRollupHourlyMutation) SetCostUnmeteredEvents(i int64) {
-	m.cost_unmetered_events = &i
-	m.addcost_unmetered_events = nil
+// SetCostMeteredEvents sets the "cost_metered_events" field.
+func (m *UsageRollupHourlyMutation) SetCostMeteredEvents(i int64) {
+	m.cost_metered_events = &i
+	m.addcost_metered_events = nil
 }
 
-// CostUnmeteredEvents returns the value of the "cost_unmetered_events" field in the mutation.
-func (m *UsageRollupHourlyMutation) CostUnmeteredEvents() (r int64, exists bool) {
-	v := m.cost_unmetered_events
+// CostMeteredEvents returns the value of the "cost_metered_events" field in the mutation.
+func (m *UsageRollupHourlyMutation) CostMeteredEvents() (r int64, exists bool) {
+	v := m.cost_metered_events
 	if v == nil {
 		return
 	}
 	return *v, true
 }
 
-// OldCostUnmeteredEvents returns the old "cost_unmetered_events" field's value of the UsageRollupHourly entity.
+// OldCostMeteredEvents returns the old "cost_metered_events" field's value of the UsageRollupHourly entity.
 // If the UsageRollupHourly object wasn't provided to the builder, the object is fetched from the database.
 // An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *UsageRollupHourlyMutation) OldCostUnmeteredEvents(ctx context.Context) (v int64, err error) {
+func (m *UsageRollupHourlyMutation) OldCostMeteredEvents(ctx context.Context) (v int64, err error) {
 	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldCostUnmeteredEvents is only allowed on UpdateOne operations")
+		return v, errors.New("OldCostMeteredEvents is only allowed on UpdateOne operations")
 	}
 	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldCostUnmeteredEvents requires an ID field in the mutation")
+		return v, errors.New("OldCostMeteredEvents requires an ID field in the mutation")
 	}
 	oldValue, err := m.oldValue(ctx)
 	if err != nil {
-		return v, fmt.Errorf("querying old value for OldCostUnmeteredEvents: %w", err)
+		return v, fmt.Errorf("querying old value for OldCostMeteredEvents: %w", err)
 	}
-	return oldValue.CostUnmeteredEvents, nil
+	return oldValue.CostMeteredEvents, nil
 }
 
-// AddCostUnmeteredEvents adds i to the "cost_unmetered_events" field.
-func (m *UsageRollupHourlyMutation) AddCostUnmeteredEvents(i int64) {
-	if m.addcost_unmetered_events != nil {
-		*m.addcost_unmetered_events += i
+// AddCostMeteredEvents adds i to the "cost_metered_events" field.
+func (m *UsageRollupHourlyMutation) AddCostMeteredEvents(i int64) {
+	if m.addcost_metered_events != nil {
+		*m.addcost_metered_events += i
 	} else {
-		m.addcost_unmetered_events = &i
+		m.addcost_metered_events = &i
 	}
 }
 
-// AddedCostUnmeteredEvents returns the value that was added to the "cost_unmetered_events" field in this mutation.
-func (m *UsageRollupHourlyMutation) AddedCostUnmeteredEvents() (r int64, exists bool) {
-	v := m.addcost_unmetered_events
+// AddedCostMeteredEvents returns the value that was added to the "cost_metered_events" field in this mutation.
+func (m *UsageRollupHourlyMutation) AddedCostMeteredEvents() (r int64, exists bool) {
+	v := m.addcost_metered_events
 	if v == nil {
 		return
 	}
 	return *v, true
 }
 
-// ResetCostUnmeteredEvents resets all changes to the "cost_unmetered_events" field.
-func (m *UsageRollupHourlyMutation) ResetCostUnmeteredEvents() {
-	m.cost_unmetered_events = nil
-	m.addcost_unmetered_events = nil
+// ResetCostMeteredEvents resets all changes to the "cost_metered_events" field.
+func (m *UsageRollupHourlyMutation) ResetCostMeteredEvents() {
+	m.cost_metered_events = nil
+	m.addcost_metered_events = nil
 }
 
 // SetFirstEventTs sets the "first_event_ts" field.
@@ -162749,8 +162749,8 @@ func (m *UsageRollupHourlyMutation) Fields() []string {
 	if m.cost_unpriced_tokens != nil {
 		fields = append(fields, usagerolluphourly.FieldCostUnpricedTokens)
 	}
-	if m.cost_unmetered_events != nil {
-		fields = append(fields, usagerolluphourly.FieldCostUnmeteredEvents)
+	if m.cost_metered_events != nil {
+		fields = append(fields, usagerolluphourly.FieldCostMeteredEvents)
 	}
 	if m.first_event_ts != nil {
 		fields = append(fields, usagerolluphourly.FieldFirstEventTs)
@@ -162826,8 +162826,8 @@ func (m *UsageRollupHourlyMutation) Field(name string) (ent.Value, bool) {
 		return m.CostUnpricedEvents()
 	case usagerolluphourly.FieldCostUnpricedTokens:
 		return m.CostUnpricedTokens()
-	case usagerolluphourly.FieldCostUnmeteredEvents:
-		return m.CostUnmeteredEvents()
+	case usagerolluphourly.FieldCostMeteredEvents:
+		return m.CostMeteredEvents()
 	case usagerolluphourly.FieldFirstEventTs:
 		return m.FirstEventTs()
 	case usagerolluphourly.FieldLastEventTs:
@@ -162901,8 +162901,8 @@ func (m *UsageRollupHourlyMutation) OldField(ctx context.Context, name string) (
 		return m.OldCostUnpricedEvents(ctx)
 	case usagerolluphourly.FieldCostUnpricedTokens:
 		return m.OldCostUnpricedTokens(ctx)
-	case usagerolluphourly.FieldCostUnmeteredEvents:
-		return m.OldCostUnmeteredEvents(ctx)
+	case usagerolluphourly.FieldCostMeteredEvents:
+		return m.OldCostMeteredEvents(ctx)
 	case usagerolluphourly.FieldFirstEventTs:
 		return m.OldFirstEventTs(ctx)
 	case usagerolluphourly.FieldLastEventTs:
@@ -163126,12 +163126,12 @@ func (m *UsageRollupHourlyMutation) SetField(name string, value ent.Value) error
 		}
 		m.SetCostUnpricedTokens(v)
 		return nil
-	case usagerolluphourly.FieldCostUnmeteredEvents:
+	case usagerolluphourly.FieldCostMeteredEvents:
 		v, ok := value.(int64)
 		if !ok {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
-		m.SetCostUnmeteredEvents(v)
+		m.SetCostMeteredEvents(v)
 		return nil
 	case usagerolluphourly.FieldFirstEventTs:
 		v, ok := value.(time.Time)
@@ -163224,8 +163224,8 @@ func (m *UsageRollupHourlyMutation) AddedFields() []string {
 	if m.addcost_unpriced_tokens != nil {
 		fields = append(fields, usagerolluphourly.FieldCostUnpricedTokens)
 	}
-	if m.addcost_unmetered_events != nil {
-		fields = append(fields, usagerolluphourly.FieldCostUnmeteredEvents)
+	if m.addcost_metered_events != nil {
+		fields = append(fields, usagerolluphourly.FieldCostMeteredEvents)
 	}
 	return fields
 }
@@ -163281,8 +163281,8 @@ func (m *UsageRollupHourlyMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedCostUnpricedEvents()
 	case usagerolluphourly.FieldCostUnpricedTokens:
 		return m.AddedCostUnpricedTokens()
-	case usagerolluphourly.FieldCostUnmeteredEvents:
-		return m.AddedCostUnmeteredEvents()
+	case usagerolluphourly.FieldCostMeteredEvents:
+		return m.AddedCostMeteredEvents()
 	}
 	return nil, false
 }
@@ -163453,12 +163453,12 @@ func (m *UsageRollupHourlyMutation) AddField(name string, value ent.Value) error
 		}
 		m.AddCostUnpricedTokens(v)
 		return nil
-	case usagerolluphourly.FieldCostUnmeteredEvents:
+	case usagerolluphourly.FieldCostMeteredEvents:
 		v, ok := value.(int64)
 		if !ok {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
-		m.AddCostUnmeteredEvents(v)
+		m.AddCostMeteredEvents(v)
 		return nil
 	}
 	return fmt.Errorf("unknown UsageRollupHourly numeric field %s", name)
@@ -163577,8 +163577,8 @@ func (m *UsageRollupHourlyMutation) ResetField(name string) error {
 	case usagerolluphourly.FieldCostUnpricedTokens:
 		m.ResetCostUnpricedTokens()
 		return nil
-	case usagerolluphourly.FieldCostUnmeteredEvents:
-		m.ResetCostUnmeteredEvents()
+	case usagerolluphourly.FieldCostMeteredEvents:
+		m.ResetCostMeteredEvents()
 		return nil
 	case usagerolluphourly.FieldFirstEventTs:
 		m.ResetFirstEventTs()

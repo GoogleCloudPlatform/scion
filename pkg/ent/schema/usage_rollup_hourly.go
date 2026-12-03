@@ -110,7 +110,7 @@ func (UsageRollupHourly) Fields() []ent.Field {
 			Default(0),
 		field.Int64("cost_unpriced_tokens").
 			Default(0),
-		field.Int64("cost_unmetered_events").
+		field.Int64("cost_metered_events").
 			Default(0),
 		field.Time("first_event_ts"),
 		field.Time("last_event_ts"),

@@ -412,16 +412,16 @@ func (_c *UsageRollupHourlyCreate) SetNillableCostUnpricedTokens(v *int64) *Usag
 	return _c
 }
 
-// SetCostUnmeteredEvents sets the "cost_unmetered_events" field.
-func (_c *UsageRollupHourlyCreate) SetCostUnmeteredEvents(v int64) *UsageRollupHourlyCreate {
-	_c.mutation.SetCostUnmeteredEvents(v)
+// SetCostMeteredEvents sets the "cost_metered_events" field.
+func (_c *UsageRollupHourlyCreate) SetCostMeteredEvents(v int64) *UsageRollupHourlyCreate {
+	_c.mutation.SetCostMeteredEvents(v)
 	return _c
 }
 
-// SetNillableCostUnmeteredEvents sets the "cost_unmetered_events" field if the given value is not nil.
-func (_c *UsageRollupHourlyCreate) SetNillableCostUnmeteredEvents(v *int64) *UsageRollupHourlyCreate {
+// SetNillableCostMeteredEvents sets the "cost_metered_events" field if the given value is not nil.
+func (_c *UsageRollupHourlyCreate) SetNillableCostMeteredEvents(v *int64) *UsageRollupHourlyCreate {
 	if v != nil {
-		_c.SetCostUnmeteredEvents(*v)
+		_c.SetCostMeteredEvents(*v)
 	}
 	return _c
 }
@@ -591,9 +591,9 @@ func (_c *UsageRollupHourlyCreate) defaults() {
 		v := usagerolluphourly.DefaultCostUnpricedTokens
 		_c.mutation.SetCostUnpricedTokens(v)
 	}
-	if _, ok := _c.mutation.CostUnmeteredEvents(); !ok {
-		v := usagerolluphourly.DefaultCostUnmeteredEvents
-		_c.mutation.SetCostUnmeteredEvents(v)
+	if _, ok := _c.mutation.CostMeteredEvents(); !ok {
+		v := usagerolluphourly.DefaultCostMeteredEvents
+		_c.mutation.SetCostMeteredEvents(v)
 	}
 	if _, ok := _c.mutation.ID(); !ok {
 		v := usagerolluphourly.DefaultID()
@@ -708,8 +708,8 @@ func (_c *UsageRollupHourlyCreate) check() error {
 	if _, ok := _c.mutation.CostUnpricedTokens(); !ok {
 		return &ValidationError{Name: "cost_unpriced_tokens", err: errors.New(`ent: missing required field "UsageRollupHourly.cost_unpriced_tokens"`)}
 	}
-	if _, ok := _c.mutation.CostUnmeteredEvents(); !ok {
-		return &ValidationError{Name: "cost_unmetered_events", err: errors.New(`ent: missing required field "UsageRollupHourly.cost_unmetered_events"`)}
+	if _, ok := _c.mutation.CostMeteredEvents(); !ok {
+		return &ValidationError{Name: "cost_metered_events", err: errors.New(`ent: missing required field "UsageRollupHourly.cost_metered_events"`)}
 	}
 	if _, ok := _c.mutation.FirstEventTs(); !ok {
 		return &ValidationError{Name: "first_event_ts", err: errors.New(`ent: missing required field "UsageRollupHourly.first_event_ts"`)}
@@ -873,9 +873,9 @@ func (_c *UsageRollupHourlyCreate) createSpec() (*UsageRollupHourly, *sqlgraph.C
 		_spec.SetField(usagerolluphourly.FieldCostUnpricedTokens, field.TypeInt64, value)
 		_node.CostUnpricedTokens = value
 	}
-	if value, ok := _c.mutation.CostUnmeteredEvents(); ok {
-		_spec.SetField(usagerolluphourly.FieldCostUnmeteredEvents, field.TypeInt64, value)
-		_node.CostUnmeteredEvents = value
+	if value, ok := _c.mutation.CostMeteredEvents(); ok {
+		_spec.SetField(usagerolluphourly.FieldCostMeteredEvents, field.TypeInt64, value)
+		_node.CostMeteredEvents = value
 	}
 	if value, ok := _c.mutation.FirstEventTs(); ok {
 		_spec.SetField(usagerolluphourly.FieldFirstEventTs, field.TypeTime, value)
@@ -1351,21 +1351,21 @@ func (u *UsageRollupHourlyUpsert) AddCostUnpricedTokens(v int64) *UsageRollupHou
 	return u
 }
 
-// SetCostUnmeteredEvents sets the "cost_unmetered_events" field.
-func (u *UsageRollupHourlyUpsert) SetCostUnmeteredEvents(v int64) *UsageRollupHourlyUpsert {
-	u.Set(usagerolluphourly.FieldCostUnmeteredEvents, v)
+// SetCostMeteredEvents sets the "cost_metered_events" field.
+func (u *UsageRollupHourlyUpsert) SetCostMeteredEvents(v int64) *UsageRollupHourlyUpsert {
+	u.Set(usagerolluphourly.FieldCostMeteredEvents, v)
 	return u
 }
 
-// UpdateCostUnmeteredEvents sets the "cost_unmetered_events" field to the value that was provided on create.
-func (u *UsageRollupHourlyUpsert) UpdateCostUnmeteredEvents() *UsageRollupHourlyUpsert {
-	u.SetExcluded(usagerolluphourly.FieldCostUnmeteredEvents)
+// UpdateCostMeteredEvents sets the "cost_metered_events" field to the value that was provided on create.
+func (u *UsageRollupHourlyUpsert) UpdateCostMeteredEvents() *UsageRollupHourlyUpsert {
+	u.SetExcluded(usagerolluphourly.FieldCostMeteredEvents)
 	return u
 }
 
-// AddCostUnmeteredEvents adds v to the "cost_unmetered_events" field.
-func (u *UsageRollupHourlyUpsert) AddCostUnmeteredEvents(v int64) *UsageRollupHourlyUpsert {
-	u.Add(usagerolluphourly.FieldCostUnmeteredEvents, v)
+// AddCostMeteredEvents adds v to the "cost_metered_events" field.
+func (u *UsageRollupHourlyUpsert) AddCostMeteredEvents(v int64) *UsageRollupHourlyUpsert {
+	u.Add(usagerolluphourly.FieldCostMeteredEvents, v)
 	return u
 }
 
@@ -1945,24 +1945,24 @@ func (u *UsageRollupHourlyUpsertOne) UpdateCostUnpricedTokens() *UsageRollupHour
 	})
 }
 
-// SetCostUnmeteredEvents sets the "cost_unmetered_events" field.
-func (u *UsageRollupHourlyUpsertOne) SetCostUnmeteredEvents(v int64) *UsageRollupHourlyUpsertOne {
+// SetCostMeteredEvents sets the "cost_metered_events" field.
+func (u *UsageRollupHourlyUpsertOne) SetCostMeteredEvents(v int64) *UsageRollupHourlyUpsertOne {
 	return u.Update(func(s *UsageRollupHourlyUpsert) {
-		s.SetCostUnmeteredEvents(v)
+		s.SetCostMeteredEvents(v)
 	})
 }
 
-// AddCostUnmeteredEvents adds v to the "cost_unmetered_events" field.
-func (u *UsageRollupHourlyUpsertOne) AddCostUnmeteredEvents(v int64) *UsageRollupHourlyUpsertOne {
+// AddCostMeteredEvents adds v to the "cost_metered_events" field.
+func (u *UsageRollupHourlyUpsertOne) AddCostMeteredEvents(v int64) *UsageRollupHourlyUpsertOne {
 	return u.Update(func(s *UsageRollupHourlyUpsert) {
-		s.AddCostUnmeteredEvents(v)
+		s.AddCostMeteredEvents(v)
 	})
 }
 
-// UpdateCostUnmeteredEvents sets the "cost_unmetered_events" field to the value that was provided on create.
-func (u *UsageRollupHourlyUpsertOne) UpdateCostUnmeteredEvents() *UsageRollupHourlyUpsertOne {
+// UpdateCostMeteredEvents sets the "cost_metered_events" field to the value that was provided on create.
+func (u *UsageRollupHourlyUpsertOne) UpdateCostMeteredEvents() *UsageRollupHourlyUpsertOne {
 	return u.Update(func(s *UsageRollupHourlyUpsert) {
-		s.UpdateCostUnmeteredEvents()
+		s.UpdateCostMeteredEvents()
 	})
 }
 
@@ -2713,24 +2713,24 @@ func (u *UsageRollupHourlyUpsertBulk) UpdateCostUnpricedTokens() *UsageRollupHou
 	})
 }
 
-// SetCostUnmeteredEvents sets the "cost_unmetered_events" field.
-func (u *UsageRollupHourlyUpsertBulk) SetCostUnmeteredEvents(v int64) *UsageRollupHourlyUpsertBulk {
+// SetCostMeteredEvents sets the "cost_metered_events" field.
+func (u *UsageRollupHourlyUpsertBulk) SetCostMeteredEvents(v int64) *UsageRollupHourlyUpsertBulk {
 	return u.Update(func(s *UsageRollupHourlyUpsert) {
-		s.SetCostUnmeteredEvents(v)
+		s.SetCostMeteredEvents(v)
 	})
 }
 
-// AddCostUnmeteredEvents adds v to the "cost_unmetered_events" field.
-func (u *UsageRollupHourlyUpsertBulk) AddCostUnmeteredEvents(v int64) *UsageRollupHourlyUpsertBulk {
+// AddCostMeteredEvents adds v to the "cost_metered_events" field.
+func (u *UsageRollupHourlyUpsertBulk) AddCostMeteredEvents(v int64) *UsageRollupHourlyUpsertBulk {
 	return u.Update(func(s *UsageRollupHourlyUpsert) {
-		s.AddCostUnmeteredEvents(v)
+		s.AddCostMeteredEvents(v)
 	})
 }
 
-// UpdateCostUnmeteredEvents sets the "cost_unmetered_events" field to the value that was provided on create.
-func (u *UsageRollupHourlyUpsertBulk) UpdateCostUnmeteredEvents() *UsageRollupHourlyUpsertBulk {
+// UpdateCostMeteredEvents sets the "cost_metered_events" field to the value that was provided on create.
+func (u *UsageRollupHourlyUpsertBulk) UpdateCostMeteredEvents() *UsageRollupHourlyUpsertBulk {
 	return u.Update(func(s *UsageRollupHourlyUpsert) {
-		s.UpdateCostUnmeteredEvents()
+		s.UpdateCostMeteredEvents()
 	})
 }
 

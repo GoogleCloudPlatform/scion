@@ -1091,7 +1091,7 @@ func addRollupTotals(dst *store.UsageRollupTotals, src store.UsageRollupTotals) 
 	dst.CostPricedEvents = satAddInt64(dst.CostPricedEvents, src.CostPricedEvents)
 	dst.CostUnpricedEvents = satAddInt64(dst.CostUnpricedEvents, src.CostUnpricedEvents)
 	dst.CostUnpricedTokens = satAddInt64(dst.CostUnpricedTokens, src.CostUnpricedTokens)
-	dst.CostUnmeteredEvents = satAddInt64(dst.CostUnmeteredEvents, src.CostUnmeteredEvents)
+	dst.CostMeteredEvents = satAddInt64(dst.CostMeteredEvents, src.CostMeteredEvents)
 	if src.Saturated {
 		dst.Saturated = true
 	}

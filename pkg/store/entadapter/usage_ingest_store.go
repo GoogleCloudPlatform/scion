@@ -792,7 +792,7 @@ type usageRollupAgg struct {
 	costPricedEvents        int64
 	costUnpricedEvents      int64
 	costUnpricedTokens      int64
-	costUnmeteredEvents     int64
+	costMeteredEvents       int64
 	firstEventTS            time.Time
 	lastEventTS             time.Time
 }
@@ -839,7 +839,7 @@ func isUsageEventPricingMalformed(ev *store.UsageEvent, summableOverflow bool) b
 	}
 	if ev.CostUnpricedReason != nil {
 		switch *ev.CostUnpricedReason {
-		case "cost_overflow", "negative_calls", "negative_tokens", "token_count_overflow", "inconsistent_cache_write":
+		case "cost_overflow", "negative_calls", "negative_tokens", "token_count_overflow", "inconsistent_cache_write", "unmeasured_tokens":
 			return true
 		}
 	}
@@ -905,17 +905,18 @@ func upsertRollupsTx(ctx context.Context, drv dialect.Driver, dialectName, table
 			agg.reportedCostMicros = saturatingAddInt64(agg.reportedCostMicros, *ev.ReportedCostMicros)
 			agg.reportedCostKnownEvents = saturatingAddInt64(agg.reportedCostKnownEvents, 1)
 		}
-		if ev.CostSource == nil || *ev.CostSource == "" {
-			agg.costUnmeteredEvents = saturatingAddInt64(agg.costUnmeteredEvents, 1)
-		} else if *ev.CostSource != "unpriced" && ev.CostUSDNanos != nil {
-			agg.costUSDNanos = saturatingAddInt64(agg.costUSDNanos, *ev.CostUSDNanos)
-			agg.costPricedEvents = saturatingAddInt64(agg.costPricedEvents, 1)
-		} else {
-			summable, overflow := usageEventSummableTokens(ev)
-			if summable > 0 || isUsageEventPricingMalformed(ev, overflow) {
-				agg.costUnpricedEvents = saturatingAddInt64(agg.costUnpricedEvents, 1)
-				if summable > 0 {
-					agg.costUnpricedTokens = saturatingAddInt64(agg.costUnpricedTokens, summable)
+		if ev.CostSource != nil && *ev.CostSource != "" {
+			agg.costMeteredEvents = saturatingAddInt64(agg.costMeteredEvents, 1)
+			if *ev.CostSource != "unpriced" && ev.CostUSDNanos != nil {
+				agg.costUSDNanos = saturatingAddInt64(agg.costUSDNanos, *ev.CostUSDNanos)
+				agg.costPricedEvents = saturatingAddInt64(agg.costPricedEvents, 1)
+			} else {
+				summable, overflow := usageEventSummableTokens(ev)
+				if summable > 0 || isUsageEventPricingMalformed(ev, overflow) {
+					agg.costUnpricedEvents = saturatingAddInt64(agg.costUnpricedEvents, 1)
+					if summable > 0 {
+						agg.costUnpricedTokens = saturatingAddInt64(agg.costUnpricedTokens, summable)
+					}
 				}
 			}
 		}
@@ -975,7 +976,7 @@ INSERT INTO %s (
 	input_known_events, output_known_events, cache_read_known_events, cache_write_known_events,
 	cache_write_1h_known_events, reasoning_known_events, presence_tracked_events,
 	reported_cost_known_events, cost_usd_nanos, cost_priced_events,
-	cost_unpriced_events, cost_unpriced_tokens, cost_unmetered_events,
+	cost_unpriced_events, cost_unpriced_tokens, cost_metered_events,
 	first_event_ts, last_event_ts
 ) VALUES (
 	?, ?, ?, ?, ?, ?, ?, ?,
@@ -1039,7 +1040,7 @@ DO UPDATE SET
 		satAdd("cost_priced_events"),
 		satAdd("cost_unpriced_events"),
 		satAdd("cost_unpriced_tokens"),
-		satAdd("cost_unmetered_events"),
+		satAdd("cost_metered_events"),
 		tableName, tableName,
 		tableName, tableName,
 	))
@@ -1078,7 +1079,7 @@ DO UPDATE SET
 			agg.costPricedEvents,
 			agg.costUnpricedEvents,
 			agg.costUnpricedTokens,
-			agg.costUnmeteredEvents,
+			agg.costMeteredEvents,
 			agg.firstEventTS,
 			agg.lastEventTS,
 		}

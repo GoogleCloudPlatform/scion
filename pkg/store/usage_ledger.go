@@ -360,7 +360,7 @@ type UsageRollupDaily struct {
 	CostPricedEvents        int64     `json:"costPricedEvents"`
 	CostUnpricedEvents      int64     `json:"costUnpricedEvents"`
 	CostUnpricedTokens      int64     `json:"costUnpricedTokens"`
-	CostUnmeteredEvents     int64     `json:"costUnmeteredEvents"`
+	CostMeteredEvents       int64     `json:"costMeteredEvents"`
 	FirstEventTS            time.Time `json:"firstEventTs"`
 	LastEventTS             time.Time `json:"lastEventTs"`
 }
@@ -578,7 +578,7 @@ type UsageRollupTotals struct {
 	CostPricedEvents        int64
 	CostUnpricedEvents      int64
 	CostUnpricedTokens      int64
-	CostUnmeteredEvents     int64
+	CostMeteredEvents       int64
 	Saturated               bool
 }
 

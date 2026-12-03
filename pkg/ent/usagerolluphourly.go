@@ -78,8 +78,8 @@ type UsageRollupHourly struct {
 	CostUnpricedEvents int64 `json:"cost_unpriced_events,omitempty"`
 	// CostUnpricedTokens holds the value of the "cost_unpriced_tokens" field.
 	CostUnpricedTokens int64 `json:"cost_unpriced_tokens,omitempty"`
-	// CostUnmeteredEvents holds the value of the "cost_unmetered_events" field.
-	CostUnmeteredEvents int64 `json:"cost_unmetered_events,omitempty"`
+	// CostMeteredEvents holds the value of the "cost_metered_events" field.
+	CostMeteredEvents int64 `json:"cost_metered_events,omitempty"`
 	// FirstEventTs holds the value of the "first_event_ts" field.
 	FirstEventTs time.Time `json:"first_event_ts,omitempty"`
 	// LastEventTs holds the value of the "last_event_ts" field.
@@ -92,7 +92,7 @@ func (*UsageRollupHourly) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case usagerolluphourly.FieldCalls, usagerolluphourly.FieldErrorCalls, usagerolluphourly.FieldInput, usagerolluphourly.FieldOutput, usagerolluphourly.FieldCacheRead, usagerolluphourly.FieldCacheWrite, usagerolluphourly.FieldCacheWrite1h, usagerolluphourly.FieldReasoning, usagerolluphourly.FieldReportedCostMicros, usagerolluphourly.FieldEvents, usagerolluphourly.FieldNullTokenEvents, usagerolluphourly.FieldInputKnownEvents, usagerolluphourly.FieldOutputKnownEvents, usagerolluphourly.FieldCacheReadKnownEvents, usagerolluphourly.FieldCacheWriteKnownEvents, usagerolluphourly.FieldCacheWrite1hKnownEvents, usagerolluphourly.FieldReasoningKnownEvents, usagerolluphourly.FieldPresenceTrackedEvents, usagerolluphourly.FieldReportedCostKnownEvents, usagerolluphourly.FieldCostUsdNanos, usagerolluphourly.FieldCostPricedEvents, usagerolluphourly.FieldCostUnpricedEvents, usagerolluphourly.FieldCostUnpricedTokens, usagerolluphourly.FieldCostUnmeteredEvents:
+		case usagerolluphourly.FieldCalls, usagerolluphourly.FieldErrorCalls, usagerolluphourly.FieldInput, usagerolluphourly.FieldOutput, usagerolluphourly.FieldCacheRead, usagerolluphourly.FieldCacheWrite, usagerolluphourly.FieldCacheWrite1h, usagerolluphourly.FieldReasoning, usagerolluphourly.FieldReportedCostMicros, usagerolluphourly.FieldEvents, usagerolluphourly.FieldNullTokenEvents, usagerolluphourly.FieldInputKnownEvents, usagerolluphourly.FieldOutputKnownEvents, usagerolluphourly.FieldCacheReadKnownEvents, usagerolluphourly.FieldCacheWriteKnownEvents, usagerolluphourly.FieldCacheWrite1hKnownEvents, usagerolluphourly.FieldReasoningKnownEvents, usagerolluphourly.FieldPresenceTrackedEvents, usagerolluphourly.FieldReportedCostKnownEvents, usagerolluphourly.FieldCostUsdNanos, usagerolluphourly.FieldCostPricedEvents, usagerolluphourly.FieldCostUnpricedEvents, usagerolluphourly.FieldCostUnpricedTokens, usagerolluphourly.FieldCostMeteredEvents:
 			values[i] = new(sql.NullInt64)
 		case usagerolluphourly.FieldProjectID, usagerolluphourly.FieldBillingUserID, usagerolluphourly.FieldAgentID, usagerolluphourly.FieldHarness, usagerolluphourly.FieldModel, usagerolluphourly.FieldUsageSource:
 			values[i] = new(sql.NullString)
@@ -301,11 +301,11 @@ func (_m *UsageRollupHourly) assignValues(columns []string, values []any) error 
 			} else if value.Valid {
 				_m.CostUnpricedTokens = value.Int64
 			}
-		case usagerolluphourly.FieldCostUnmeteredEvents:
+		case usagerolluphourly.FieldCostMeteredEvents:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
-				return fmt.Errorf("unexpected type %T for field cost_unmetered_events", values[i])
+				return fmt.Errorf("unexpected type %T for field cost_metered_events", values[i])
 			} else if value.Valid {
-				_m.CostUnmeteredEvents = value.Int64
+				_m.CostMeteredEvents = value.Int64
 			}
 		case usagerolluphourly.FieldFirstEventTs:
 			if value, ok := values[i].(*sql.NullTime); !ok {
@@ -445,8 +445,8 @@ func (_m *UsageRollupHourly) String() string {
 	builder.WriteString("cost_unpriced_tokens=")
 	builder.WriteString(fmt.Sprintf("%v", _m.CostUnpricedTokens))
 	builder.WriteString(", ")
-	builder.WriteString("cost_unmetered_events=")
-	builder.WriteString(fmt.Sprintf("%v", _m.CostUnmeteredEvents))
+	builder.WriteString("cost_metered_events=")
+	builder.WriteString(fmt.Sprintf("%v", _m.CostMeteredEvents))
 	builder.WriteString(", ")
 	builder.WriteString("first_event_ts=")
 	builder.WriteString(_m.FirstEventTs.Format(time.ANSIC))

@@ -422,7 +422,7 @@ func (s *Server) serveScopedUsage(w http.ResponseWriter, r *http.Request, scope 
 	}
 
 	capMemo := newUsageCapabilityMemo(ctx, s)
-	resp := buildScopedUsageResponseWithPricing(scope, win, groupBy, dbNow, rollupRes, cov, capMemo.resolve, s.experimentEnabled(experiments.TokenomicsPricing))
+	resp := buildScopedUsageResponse(scope, win, groupBy, dbNow, rollupRes, cov, capMemo.resolve, s.experimentEnabled(experiments.TokenomicsPricing))
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -648,18 +648,6 @@ func buildScopedUsageResponse(
 	rollupRes *store.UsageRollupQueryResult,
 	cov *store.UsageScopeCoverage,
 	resolveCap usageCapabilityLookup,
-) UsageSummaryResponse {
-	return buildScopedUsageResponseWithPricing(scope, win, groupBy, dbNow, rollupRes, cov, resolveCap, false)
-}
-
-func buildScopedUsageResponseWithPricing(
-	scope UsageScopeRef,
-	win UsageWindow,
-	groupBy []string,
-	dbNow time.Time,
-	rollupRes *store.UsageRollupQueryResult,
-	cov *store.UsageScopeCoverage,
-	resolveCap usageCapabilityLookup,
 	pricingEnabled bool,
 ) UsageSummaryResponse {
 	if rollupRes == nil {
@@ -702,7 +690,7 @@ func buildScopedUsageResponseWithPricing(
 			var groupCost *UsageCostSummary
 			if pricingEnabled {
 				groupCost = resolveUsageCostSummary(
-					g.CostUSDNanos, g.CostUnpricedEvents, g.CostUnmeteredEvents, g.CostUnpricedTokens,
+					g.Events, g.CostUSDNanos, g.CostUnpricedEvents, g.CostMeteredEvents, g.CostUnpricedTokens,
 				)
 			}
 			row := UsageGroupRow{
@@ -752,7 +740,7 @@ func buildScopedUsageResponseWithPricing(
 	var totalCost *UsageCostSummary
 	if pricingEnabled {
 		totalCost = resolveUsageCostSummary(
-			t.CostUSDNanos, t.CostUnpricedEvents, t.CostUnmeteredEvents, t.CostUnpricedTokens,
+			t.Events, t.CostUSDNanos, t.CostUnpricedEvents, t.CostMeteredEvents, t.CostUnpricedTokens,
 		)
 	}
 
