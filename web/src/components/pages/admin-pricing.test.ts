@@ -389,8 +389,9 @@ describe('scion-page-admin-pricing', () => {
     expect(capturedIfMatch).toBe(`"${SAMPLE_ALIAS.updated_at}"`);
   });
 
-  it('runs catalog lookup and quote preview panels', async () => {
+  it('runs catalog lookup and quote preview panels with request-body assertions', async () => {
     setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+    let capturedQuoteBody: Record<string, unknown> | null = null;
     const fetchMock = makeFetchRouter({
       onCatalog: (url) => {
         if (url.includes('model=')) {
@@ -425,6 +426,21 @@ describe('scion-page-admin-pricing', () => {
           pricing_revision: 4,
         });
       },
+      onQuote: (init) => {
+        capturedQuoteBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        return jsonResponse({
+          pricing_revision: 4,
+          cost_source: 'override',
+          canonical_model: 'claude-sonnet-4-6',
+          summable_tokens: 135000,
+          total_cost_usd: '0.6615',
+          input_cost_usd: '0.27',
+          output_cost_usd: '0.3375',
+          cache_write_1h_cost_usd: '0.054',
+          cost_usd_nanos: 661500000,
+          cost_usd_micros: 661500,
+        });
+      },
     });
     vi.stubGlobal('fetch', fetchMock);
 
@@ -450,11 +466,15 @@ describe('scion-page-admin-pricing', () => {
       expect(result?.textContent).toContain('$2.70');
     });
 
-    const quoteInput = el.shadowRoot!.querySelector(
-      '[data-testid="pricing-quote-model-input"]'
-    ) as HTMLInputElement;
-    quoteInput.value = 'claude-sonnet-4-6';
-    quoteInput.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    const setQuoteField = (testId: string, value: string): void => {
+      const inp = el.shadowRoot!.querySelector(`[data-testid="${testId}"]`) as HTMLInputElement;
+      inp.value = value;
+      inp.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    };
+    setQuoteField('pricing-quote-model-input', 'claude-sonnet-4-6');
+    setQuoteField('pricing-quote-cache-write-input', '10000');
+    setQuoteField('pricing-quote-cache-write-1h-input', '10000');
+    setQuoteField('pricing-quote-context-input', '250000');
     (
       el.shadowRoot!.querySelector('[data-testid="pricing-quote-submit-btn"]') as HTMLElement
     ).click();
@@ -462,7 +482,22 @@ describe('scion-page-admin-pricing', () => {
     await vi.waitFor(() => {
       expect(
         el.shadowRoot!.querySelector('[data-testid="pricing-quote-total"]')?.textContent?.trim()
-      ).toBe('$0.61');
+      ).toBe('$0.66');
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="pricing-quote-cache-write-1h-cost"]')
+          ?.textContent
+      ).toContain('$0.054');
+    });
+    expect(capturedQuoteBody).toEqual({
+      model: 'claude-sonnet-4-6',
+      service_tier: 'default',
+      calls: 1,
+      input_tokens: 100000,
+      output_tokens: 25000,
+      cache_read_tokens: 0,
+      cache_write_tokens: 10000,
+      cache_write_1h_tokens: 10000,
+      context_input_total: 250000,
     });
   });
 });

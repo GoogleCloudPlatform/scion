@@ -92,6 +92,7 @@ interface QuoteFormState {
   cacheReadTokens: string;
   cacheWriteTokens: string;
   cacheWrite1hTokens: string;
+  contextInputTotal: string;
 }
 
 function defaultEffectiveFromUtc(): string {
@@ -214,6 +215,7 @@ export class ScionPageAdminPricing extends LitElement {
     cacheReadTokens: '0',
     cacheWriteTokens: '0',
     cacheWrite1hTokens: '0',
+    contextInputTotal: '',
   };
   @state() private quoteLoading = false;
   @state() private quoteError: string | null = null;
@@ -997,6 +999,7 @@ export class ScionPageAdminPricing extends LitElement {
     const cacheReadTokens = parseOptionalNonNegInt(this.quoteForm.cacheReadTokens);
     const cacheWriteTokens = parseOptionalNonNegInt(this.quoteForm.cacheWriteTokens);
     const cacheWrite1hTokens = parseOptionalNonNegInt(this.quoteForm.cacheWrite1hTokens);
+    const contextInputTotal = parseOptionalNonNegInt(this.quoteForm.contextInputTotal);
 
     if (
       [
@@ -1006,6 +1009,7 @@ export class ScionPageAdminPricing extends LitElement {
         cacheReadTokens,
         cacheWriteTokens,
         cacheWrite1hTokens,
+        contextInputTotal,
       ].some((v) => v !== undefined && Number.isNaN(v))
     ) {
       this.quoteError = 'Token counts and calls must be non-negative integers.';
@@ -1023,6 +1027,7 @@ export class ScionPageAdminPricing extends LitElement {
     if (cacheReadTokens !== undefined) payload.cache_read_tokens = cacheReadTokens;
     if (cacheWriteTokens !== undefined) payload.cache_write_tokens = cacheWriteTokens;
     if (cacheWrite1hTokens !== undefined) payload.cache_write_1h_tokens = cacheWrite1hTokens;
+    if (contextInputTotal !== undefined) payload.context_input_total = contextInputTotal;
 
     this.quoteLoading = true;
     this.quoteError = null;
@@ -1553,11 +1558,43 @@ export class ScionPageAdminPricing extends LitElement {
               label="Cache write tokens (total)"
               type="number"
               min="0"
+              data-testid="pricing-quote-cache-write-input"
               .value=${this.quoteForm.cacheWriteTokens}
               @sl-input=${(e: Event) => {
                 this.quoteForm = {
                   ...this.quoteForm,
                   cacheWriteTokens: (e.target as HTMLInputElement).value,
+                };
+              }}
+            ></sl-input>
+
+            <sl-input
+              size="small"
+              label="Cache write 1h tokens"
+              type="number"
+              min="0"
+              data-testid="pricing-quote-cache-write-1h-input"
+              .value=${this.quoteForm.cacheWrite1hTokens}
+              @sl-input=${(e: Event) => {
+                this.quoteForm = {
+                  ...this.quoteForm,
+                  cacheWrite1hTokens: (e.target as HTMLInputElement).value,
+                };
+              }}
+            ></sl-input>
+
+            <sl-input
+              size="small"
+              label="Context input tokens (optional)"
+              type="number"
+              min="0"
+              placeholder="e.g. 250000"
+              data-testid="pricing-quote-context-input"
+              .value=${this.quoteForm.contextInputTotal}
+              @sl-input=${(e: Event) => {
+                this.quoteForm = {
+                  ...this.quoteForm,
+                  contextInputTotal: (e.target as HTMLInputElement).value,
                 };
               }}
             ></sl-input>
@@ -1646,6 +1683,12 @@ export class ScionPageAdminPricing extends LitElement {
                       ? html`<div class="kv-item">
                           <span class="kv-label">Cache Write 5m</span>
                           <span class="kv-value mono">$${q.cache_write_5m_cost_usd}</span>
+                        </div>`
+                      : nothing}
+                    ${q.cache_write_1h_cost_usd
+                      ? html`<div class="kv-item" data-testid="pricing-quote-cache-write-1h-cost">
+                          <span class="kv-label">Cache Write 1h</span>
+                          <span class="kv-value mono">$${q.cache_write_1h_cost_usd}</span>
                         </div>`
                       : nothing}
                     ${q.cache_savings_usd
