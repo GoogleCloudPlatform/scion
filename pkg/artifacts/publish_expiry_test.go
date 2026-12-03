@@ -18,10 +18,14 @@ package artifacts
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 func TestParseExpiresIn(t *testing.T) {
@@ -479,4 +483,289 @@ func TestPublishKeyedExpiresInLengthening(t *testing.T) {
 			t.Errorf("user v3 ExpiresAt = %v, want nil", pend3.Artifact.ExpiresAt)
 		}
 	})
+}
+
+type forbidSetExpiryStore struct {
+	Store
+}
+
+func (forbidSetExpiryStore) SetExpiry(context.Context, string, *time.Time, *Actor) (*Artifact, error) {
+	return nil, errors.New("SetExpiry must not be called as a second transaction during publish")
+}
+
+// TestPublishExplicitExpiryAtomic verifies D4 across all five publish/create
+// paths on every available store backend (SQLite and Postgres): explicit
+// publish-time expires_in/expiresIn commits atomically inside CreatePublished,
+// CreatePending, AppendPublishedVersion, and CreateVersion (never via a second
+// SetExpiry transaction), sets expiry_source='manual' (or NULL for never), and
+// rejects invalid PublishExpiry without committing.
+func TestPublishExplicitExpiryAtomic(t *testing.T) {
+	ctx := context.Background()
+
+	readExpirySource := func(t *testing.T, st Store, id string) sql.NullString {
+		t.Helper()
+		sqlSt := st.(*sqlStore)
+		var src sql.NullString
+		if err := sqlSt.db.QueryRowContext(ctx, sqlSt.rebind(`SELECT expiry_source FROM artifact WHERE id = ?`), id).Scan(&src); err != nil {
+			t.Fatalf("read expiry_source for %s: %v", id, err)
+		}
+		return src
+	}
+
+	for _, b := range testBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			openStore := func(t *testing.T) (*sql.DB, Store) {
+				t.Helper()
+				db, _ := b.open(t)
+				st := NewStore(db, b.driver)
+				if err := st.Init(ctx); err != nil {
+					t.Fatalf("Init: %v", err)
+				}
+				return db, st
+			}
+
+			t.Run("single_file_CreatePublished_does_not_call_SetExpiry", func(t *testing.T) {
+				db, st := openStore(t)
+				f := newFixture(t, false)
+				f.db, f.store = db, st
+				f.svc.SetLimits(func(context.Context) Limits { return Limits{DefaultRetention: 0} })
+				f.svc.SetStore(forbidSetExpiryStore{Store: st})
+
+				before := time.Now().UTC()
+				rec := f.do(&agentA, http.MethodPost, "/api/v1/artifacts?name=ephemeral.md&expires_in=24h", []byte("temp"), nil)
+				if rec.Code != http.StatusCreated {
+					t.Fatalf("POST single-file status = %d: %s", rec.Code, rec.Body.String())
+				}
+				var resp ArtifactResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+					t.Fatal(err)
+				}
+				if resp.Artifact.ExpiresAt == nil || resp.Artifact.ExpiresAt.Before(before.Add(24*time.Hour-time.Second)) {
+					t.Fatalf("ExpiresAt = %v, want ~now+24h", resp.Artifact.ExpiresAt)
+				}
+				if src := readExpirySource(t, st, resp.Artifact.ID); !src.Valid || src.String != expirySourceManual {
+					t.Errorf("expiry_source = %+v, want %q", src, expirySourceManual)
+				}
+				events, err := st.ListEvents(ctx, resp.Artifact.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(events) != 1 || events[0].Action != EventExpirySet {
+					t.Errorf("events = %+v, want single %s", events, EventExpirySet)
+				}
+			})
+
+			t.Run("manifest_CreatePending_and_keyed_CreateVersion_do_not_call_SetExpiry", func(t *testing.T) {
+				db, st := openStore(t)
+				f := newFixture(t, false)
+				f.db, f.store = db, st
+				f.svc.SetLimits(func(context.Context) Limits { return Limits{DefaultRetention: 0} })
+				f.svc.SetStore(forbidSetExpiryStore{Store: st})
+
+				manifest := func(key, expiresIn string, body []byte) []byte {
+					b, err := json.Marshal(CreateVersionRequest{
+						Title:     "Bundle",
+						Key:       key,
+						Entry:     "doc.md",
+						ExpiresIn: expiresIn,
+						Files:     []ManifestFile{{Path: "doc.md", Size: int64(len(body)), SHA256: sha(body)}},
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return b
+				}
+
+				// CreatePending with explicit expiresIn.
+				rec := f.do(&agentA, http.MethodPost, "/api/v1/artifacts", manifest("k-atomic", "48h", []byte("v1")), map[string]string{"Content-Type": "application/json"})
+				if rec.Code != http.StatusCreated {
+					t.Fatalf("CreatePending status = %d: %s", rec.Code, rec.Body.String())
+				}
+				var pend1 PendingVersionResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &pend1); err != nil {
+					t.Fatal(err)
+				}
+				if pend1.Artifact.ExpiresAt == nil {
+					t.Fatal("CreatePending ExpiresAt is nil")
+				}
+				if src := readExpirySource(t, st, pend1.Artifact.ID); !src.Valid || src.String != expirySourceManual {
+					t.Errorf("CreatePending expiry_source = %+v, want %q", src, expirySourceManual)
+				}
+
+				// Simulate stale orphan_policy before keyed re-publish via CreateVersion.
+				sqlSt := st.(*sqlStore)
+				if _, err := sqlSt.db.ExecContext(ctx, sqlSt.rebind(`UPDATE artifact SET expiry_source = ? WHERE id = ?`),
+					expirySourceOrphanPolicy, pend1.Artifact.ID); err != nil {
+					t.Fatalf("seed orphan_policy: %v", err)
+				}
+
+				// Keyed CreateVersion with explicit expiresIn.
+				rec = f.do(&agentA, http.MethodPost, "/api/v1/artifacts", manifest("k-atomic", "24h", []byte("v2")), map[string]string{"Content-Type": "application/json"})
+				if rec.Code != http.StatusCreated {
+					t.Fatalf("CreateVersion status = %d: %s", rec.Code, rec.Body.String())
+				}
+				var pend2 PendingVersionResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &pend2); err != nil {
+					t.Fatal(err)
+				}
+				if pend2.Artifact.ExpiresAt == nil || !pend2.Artifact.ExpiresAt.Before(*pend1.Artifact.ExpiresAt) {
+					t.Errorf("CreateVersion ExpiresAt = %v, want < %v", pend2.Artifact.ExpiresAt, pend1.Artifact.ExpiresAt)
+				}
+				if src := readExpirySource(t, st, pend1.Artifact.ID); !src.Valid || src.String != expirySourceManual {
+					t.Errorf("CreateVersion expiry_source = %+v, want %q", src, expirySourceManual)
+				}
+				events, err := st.ListEvents(ctx, pend1.Artifact.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(events) != 2 || events[0].Action != EventExpirySet || events[1].Action != EventExpirySet {
+					t.Errorf("events = %+v, want 2 %s events", events, EventExpirySet)
+				}
+			})
+
+			t.Run("fromAttachment_CreatePublished_and_AppendPublishedVersion_do_not_call_SetExpiry", func(t *testing.T) {
+				db, st := openStore(t)
+				f := newAttachmentFixture(t, false)
+				f.db, f.store = db, st
+				f.svc.SetStore(st)
+				f.svc.SetLimits(func(context.Context) Limits { return Limits{DefaultRetention: 0} })
+				attID := f.send(userU, "msg-atomic-exp", []byte("attachment-bytes"))
+				f.mh.allowMessage(agentA, "msg-atomic-exp")
+				f.svc.SetStore(forbidSetExpiryStore{Store: st})
+
+				// First keyed publish from attachment (CreatePublished).
+				req1, _ := json.Marshal(map[string]any{
+					"fromAttachment": attID,
+					"key":            "att-atomic",
+					"expiresIn":      "48h",
+				})
+				rec := f.do(&agentA, http.MethodPost, "/api/v1/artifacts", req1, map[string]string{"Content-Type": "application/json"})
+				if rec.Code != http.StatusCreated {
+					t.Fatalf("fromAttachment create status = %d: %s", rec.Code, rec.Body.String())
+				}
+				var resp1 ArtifactResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &resp1); err != nil {
+					t.Fatal(err)
+				}
+				if resp1.Artifact.ExpiresAt == nil {
+					t.Fatal("fromAttachment create ExpiresAt is nil")
+				}
+				if src := readExpirySource(t, st, resp1.Artifact.ID); !src.Valid || src.String != expirySourceManual {
+					t.Errorf("fromAttachment create expiry_source = %+v, want %q", src, expirySourceManual)
+				}
+
+				// Second keyed publish from attachment (AppendPublishedVersion).
+				req2, _ := json.Marshal(map[string]any{
+					"fromAttachment": attID,
+					"key":            "att-atomic",
+					"expiresIn":      "24h",
+				})
+				rec = f.do(&agentA, http.MethodPost, "/api/v1/artifacts", req2, map[string]string{"Content-Type": "application/json"})
+				if rec.Code != http.StatusCreated {
+					t.Fatalf("fromAttachment append status = %d: %s", rec.Code, rec.Body.String())
+				}
+				var resp2 ArtifactResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &resp2); err != nil {
+					t.Fatal(err)
+				}
+				if resp2.Artifact.ID != resp1.Artifact.ID {
+					t.Fatalf("fromAttachment append created %s, want %s", resp2.Artifact.ID, resp1.Artifact.ID)
+				}
+				if resp2.Artifact.ExpiresAt == nil || !resp2.Artifact.ExpiresAt.Before(*resp1.Artifact.ExpiresAt) {
+					t.Errorf("fromAttachment append ExpiresAt = %v, want < %v", resp2.Artifact.ExpiresAt, resp1.Artifact.ExpiresAt)
+				}
+				if src := readExpirySource(t, st, resp1.Artifact.ID); !src.Valid || src.String != expirySourceManual {
+					t.Errorf("fromAttachment append expiry_source = %+v, want %q", src, expirySourceManual)
+				}
+				events, err := st.ListEvents(ctx, resp1.Artifact.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(events) != 2 || events[0].Action != EventExpirySet || events[1].Action != EventExpirySet {
+					t.Errorf("events = %+v, want 2 %s events", events, EventExpirySet)
+				}
+			})
+
+			t.Run("store_rejects_invalid_publish_expiry_without_committing", func(t *testing.T) {
+				_, st := openStore(t)
+				now := time.Now().UTC().Truncate(time.Microsecond)
+				exp := now.Add(24 * time.Hour)
+				badExp := &PublishExpiry{ExpiresAt: &exp, Actor: &Actor{}}
+
+				// CreatePublished with invalid PublishExpiry commits nothing.
+				a1 := &Artifact{
+					ID: uuid.NewString(), ScopeKind: ScopeKindProject, ScopeRef: "project-1",
+					OwnerKind: PrincipalKindAgent, OwnerRef: agentA.ref, Title: "bad-pub",
+					CurrentSeq: 1, CreatedAt: now, UpdatedAt: now,
+				}
+				v1 := &Version{
+					ID: uuid.NewString(), ArtifactID: a1.ID, Seq: 1, Kind: VersionKindPublish,
+					EntryPath: "a.md", CreatedByKind: PrincipalKindAgent, CreatedByRef: agentA.ref,
+					CreatedAt: now, State: VersionStateReady,
+				}
+				if err := st.CreatePublished(ctx, a1, v1, nil, nil, badExp); err == nil {
+					t.Fatal("CreatePublished with invalid PublishExpiry succeeded, want error")
+				}
+				if _, err := st.GetArtifact(ctx, a1.ID); !errors.Is(err, ErrNotFound) {
+					t.Fatalf("CreatePublished leaked artifact on bad PublishExpiry: err=%v", err)
+				}
+
+				// CreatePending with invalid PublishExpiry commits nothing.
+				a2 := &Artifact{
+					ID: uuid.NewString(), ScopeKind: ScopeKindProject, ScopeRef: "project-1",
+					OwnerKind: PrincipalKindAgent, OwnerRef: agentA.ref, Title: "bad-pend",
+					CreatedAt: now, UpdatedAt: now,
+				}
+				v2 := &Version{
+					ID: uuid.NewString(), ArtifactID: a2.ID, Seq: 1, Kind: VersionKindPublish,
+					EntryPath: "a.md", CreatedByKind: PrincipalKindAgent, CreatedByRef: agentA.ref,
+					CreatedAt: now, State: VersionStatePending,
+				}
+				if err := st.CreatePending(ctx, a2, v2, nil, nil, badExp); err == nil {
+					t.Fatal("CreatePending with invalid PublishExpiry succeeded, want error")
+				}
+				if _, err := st.GetArtifact(ctx, a2.ID); !errors.Is(err, ErrNotFound) {
+					t.Fatalf("CreatePending leaked artifact on bad PublishExpiry: err=%v", err)
+				}
+
+				// Seed a valid artifact and verify CreateVersion / AppendPublishedVersion with invalid PublishExpiry commit nothing.
+				live := &Artifact{
+					ID: uuid.NewString(), ScopeKind: ScopeKindProject, ScopeRef: "project-1",
+					OwnerKind: PrincipalKindAgent, OwnerRef: agentA.ref, Title: "live.md",
+					CurrentSeq: 1, CreatedAt: now, UpdatedAt: now,
+				}
+				liveV := &Version{
+					ID: uuid.NewString(), ArtifactID: live.ID, Seq: 1, Kind: VersionKindPublish,
+					EntryPath: "live.md", CreatedByKind: PrincipalKindAgent, CreatedByRef: agentA.ref,
+					CreatedAt: now, State: VersionStateReady,
+				}
+				if err := st.CreatePublished(ctx, live, liveV, nil, nil); err != nil {
+					t.Fatalf("seed live artifact: %v", err)
+				}
+				vPend := &Version{
+					ID: uuid.NewString(), ArtifactID: live.ID, Kind: VersionKindPublish,
+					EntryPath: "live.md", CreatedByKind: PrincipalKindAgent, CreatedByRef: agentA.ref,
+					CreatedAt: now, State: VersionStatePending,
+				}
+				if err := st.CreateVersion(ctx, vPend, nil, MaxPendingVersions, badExp); err == nil {
+					t.Fatal("CreateVersion with invalid PublishExpiry succeeded, want error")
+				}
+				if _, err := st.GetVersion(ctx, live.ID, 2); !errors.Is(err, ErrNotFound) {
+					t.Fatalf("CreateVersion leaked version 2 on bad PublishExpiry: err=%v", err)
+				}
+
+				vReady := &Version{
+					ID: uuid.NewString(), ArtifactID: live.ID, Kind: VersionKindPublish,
+					EntryPath: "live.md", CreatedByKind: PrincipalKindAgent, CreatedByRef: agentA.ref,
+					CreatedAt: now, State: VersionStateReady,
+				}
+				if _, err := st.AppendPublishedVersion(ctx, vReady, nil, badExp); err == nil {
+					t.Fatal("AppendPublishedVersion with invalid PublishExpiry succeeded, want error")
+				}
+				if _, err := st.GetVersion(ctx, live.ID, 2); !errors.Is(err, ErrNotFound) {
+					t.Fatalf("AppendPublishedVersion leaked version 2 on bad PublishExpiry: err=%v", err)
+				}
+			})
+		})
+	}
 }

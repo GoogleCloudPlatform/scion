@@ -290,6 +290,13 @@ type Grant struct {
 	CreatedAt    time.Time
 }
 
+// PublishExpiry carries an explicit publish-time expiry change to commit in
+// the same transaction as creating an artifact or appending a version.
+type PublishExpiry struct {
+	ExpiresAt *time.Time
+	Actor     *Actor
+}
+
 // Store is the only access point to the artifact_* tables.
 //
 // The tables are created by Init with CREATE TABLE IF NOT EXISTS, outside
@@ -305,31 +312,39 @@ type Store interface {
 
 	// CreatePublished writes a new artifact together with its first,
 	// ready version, that version's files and the given grants, in one
-	// transaction. The artifact's CurrentSeq is set to v.Seq. When another
-	// live artifact already holds a's key for the same owner and scope, it
-	// returns ErrConflict.
-	CreatePublished(ctx context.Context, a *Artifact, v *Version, files []File, grants []Grant) error
+	// transaction. The artifact's CurrentSeq is set to v.Seq. When an
+	// explicit PublishExpiry is supplied, the expiry, expiry_source, and
+	// expiry_set/expiry_cleared event commit in the same transaction. When
+	// another live artifact already holds a's key for the same owner and
+	// scope, it returns ErrConflict.
+	CreatePublished(ctx context.Context, a *Artifact, v *Version, files []File, grants []Grant, expiry ...*PublishExpiry) error
 
 	// AppendPublishedVersion appends the ready version v and its files to an
 	// existing live non-attachment artifact, assigning v.Seq (one above the
 	// artifact's highest seq) and advancing CurrentSeq to v.Seq, in one
+	// transaction. When an explicit PublishExpiry is supplied, the expiry,
+	// expiry_source, and expiry_set/expiry_cleared event commit in the same
 	// transaction. It returns ErrNotFound when the artifact is absent or
 	// deleted and ErrAttachmentNotShareable when it is an attachment.
-	AppendPublishedVersion(ctx context.Context, v *Version, files []File) (*Artifact, error)
+	AppendPublishedVersion(ctx context.Context, v *Version, files []File, expiry ...*PublishExpiry) (*Artifact, error)
 
 	// CreatePending writes a new artifact together with its first version,
 	// which must be pending, that version's manifest and the given grants,
 	// in one transaction. The artifact has no current version until the
-	// version is finalized. When another live artifact already holds a's
+	// version is finalized. When an explicit PublishExpiry is supplied, the
+	// expiry, expiry_source, and expiry_set/expiry_cleared event commit in
+	// the same transaction. When another live artifact already holds a's
 	// key for the same owner and scope, it returns ErrConflict.
-	CreatePending(ctx context.Context, a *Artifact, v *Version, files []File, grants []Grant) error
+	CreatePending(ctx context.Context, a *Artifact, v *Version, files []File, grants []Grant, expiry ...*PublishExpiry) error
 
 	// CreateVersion appends the pending version v and its manifest to an
 	// existing artifact, assigning v.Seq (one above the artifact's highest
-	// seq). It returns ErrTooManyPending when the artifact already has
-	// maxPending pending versions, and ErrNotFound when the artifact is
+	// seq). When an explicit PublishExpiry is supplied, the expiry,
+	// expiry_source, and expiry_set/expiry_cleared event commit in the same
+	// transaction. It returns ErrTooManyPending when the artifact already
+	// has maxPending pending versions, and ErrNotFound when the artifact is
 	// absent or deleted.
-	CreateVersion(ctx context.Context, v *Version, files []File, maxPending int) error
+	CreateVersion(ctx context.Context, v *Version, files []File, maxPending int, expiry ...*PublishExpiry) error
 
 	// GetArtifactByKey returns the live artifact with the given key, owner
 	// and scope, or ErrNotFound.

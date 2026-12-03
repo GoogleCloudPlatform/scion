@@ -141,21 +141,26 @@ func expiryLengthens(current, target *time.Time) bool {
 	return target.After(*current)
 }
 
-// applyPublishExpiry applies an explicit publish-time expiry to a, recording
-// the artifact_event with actor_kind = kind and authority = owner and writing
-// the decision log entry.
-func (s *Service) applyPublishExpiry(ctx context.Context, r *http.Request, b backend, a *Artifact, exp *time.Time, kind, ref string) (*Artifact, error) {
-	actor := &Actor{Kind: kind, Ref: ref, Authority: AuthorityOwner}
-	updated, err := b.store.SetExpiry(ctx, a.ID, exp, actor)
-	if err != nil {
-		return nil, err
+// publishExpiryOption returns the PublishExpiry to pass into a store create or
+// version-append call when an explicit publish-time expiry was requested.
+func publishExpiryOption(explicit bool, exp *time.Time, kind, ref string) *PublishExpiry {
+	if !explicit {
+		return nil
 	}
+	return &PublishExpiry{
+		ExpiresAt: exp,
+		Actor:     &Actor{Kind: kind, Ref: ref, Authority: AuthorityOwner},
+	}
+}
+
+// logPublishExpiry writes the decision log entry for an explicit publish-time
+// expiry that committed with the artifact or version.
+func (s *Service) logPublishExpiry(r *http.Request, a *Artifact, exp *time.Time) {
 	action := logActionExpirySet
 	if exp == nil {
 		action = logActionExpiryCleared
 	}
-	s.logAllowed(r, logEntry{action: action, artifact: updated, authority: AuthorityOwner})
-	return updated, nil
+	s.logAllowed(r, logEntry{action: action, artifact: a, authority: AuthorityOwner})
 }
 
 // HeaderContentSHA256 optionally carries the hex SHA-256 of the request
@@ -315,7 +320,7 @@ func (s *Service) handlePublish(w http.ResponseWriter, r *http.Request) {
 	a := &Artifact{
 		ID: uuid.NewString(), ScopeKind: ScopeKindProject, ScopeRef: scope,
 		OwnerKind: kind, OwnerRef: ref, Title: title, CurrentSeq: 1,
-		CreatedAt: now, UpdatedAt: now, ExpiresAt: retentionExpiry(limits, now),
+		CreatedAt: now, UpdatedAt: now, ExpiresAt: expiresAt,
 	}
 	// The delegating user of an agent creating the artifact, resolved by
 	// the host from the agent's delegation chain (ptone/scion#6028); never
@@ -338,20 +343,14 @@ func (s *Service) handlePublish(w http.ResponseWriter, r *http.Request) {
 	if sg, ok := s.sponsorReviewGrant(r, a, now); ok {
 		grants = append(grants, sg)
 	}
-	if err := b.store.CreatePublished(ctx, a, v, files, grants); err != nil {
+	if err := b.store.CreatePublished(ctx, a, v, files, grants, publishExpiryOption(explicitExpiry, expiresAt, kind, ref)); err != nil {
 		slog.ErrorContext(ctx, "artifacts: publish failed", "error", err)
 		s.logVersionError(r, a, 1, logReasonStoreError)
 		writeError(w, http.StatusInternalServerError, "internal", "could not record the artifact")
 		return
 	}
 	if explicitExpiry {
-		updated, err := s.applyPublishExpiry(ctx, r, b, a, expiresAt, kind, ref)
-		if err != nil {
-			slog.ErrorContext(ctx, "artifacts: set publish expiry failed", "error", err)
-			writeError(w, http.StatusInternalServerError, "internal", "could not set the artifact expiry")
-			return
-		}
-		a = updated
+		s.logPublishExpiry(r, a, expiresAt)
 	}
 	s.logAllowed(r, logEntry{action: logActionPublished, artifact: a, seq: 1, authority: logAuthorityOwner})
 	s.logSponsorReviewGrants(r, a, grants)
@@ -554,7 +553,7 @@ func (s *Service) handlePublishFromAttachment(w http.ResponseWriter, r *http.Req
 			SourceAttachmentID: att.ID,
 			SourceMessageID:    srcMsgID,
 		}
-		updated, aerr := b.store.AppendPublishedVersion(ctx, v, files)
+		updated, aerr := b.store.AppendPublishedVersion(ctx, v, files, publishExpiryOption(explicitExpiry, expiresAt, kind, ref))
 		switch {
 		case errors.Is(aerr, ErrAttachmentNotShareable):
 			writeAttachmentNotShareable(w)
@@ -569,13 +568,7 @@ func (s *Service) handlePublishFromAttachment(w http.ResponseWriter, r *http.Req
 			return
 		}
 		if explicitExpiry {
-			expUpdated, eerr := s.applyPublishExpiry(ctx, r, b, updated, expiresAt, kind, ref)
-			if eerr != nil {
-				slog.ErrorContext(ctx, "artifacts: set publish expiry failed", "error", eerr)
-				writeError(w, http.StatusInternalServerError, "internal", "could not set the artifact expiry")
-				return
-			}
-			updated = expUpdated
+			s.logPublishExpiry(r, updated, expiresAt)
 		}
 		s.logVersion(r, logActionVersionFinalized, updated, v.Seq, access)
 		if priorWasReview && updated.CurrentSeq == v.Seq && updated.OwnerKind == PrincipalKindUser {
@@ -632,7 +625,7 @@ func (s *Service) handlePublishFromAttachment(w http.ResponseWriter, r *http.Req
 		CurrentSeq: 1,
 		CreatedAt:  now,
 		UpdatedAt:  now,
-		ExpiresAt:  retentionExpiry(limits, now),
+		ExpiresAt:  expiresAt,
 	}
 	a.SponsorRef = s.sponsorFor(ctx, kind, ref, a.ScopeKind)
 	v := &Version{
@@ -664,7 +657,7 @@ func (s *Service) handlePublishFromAttachment(w http.ResponseWriter, r *http.Req
 	if sg, ok := s.sponsorReviewGrant(r, a, now); ok {
 		grants = append(grants, sg)
 	}
-	err = b.store.CreatePublished(ctx, a, v, files, grants)
+	err = b.store.CreatePublished(ctx, a, v, files, grants, publishExpiryOption(explicitExpiry, expiresAt, kind, ref))
 	if errors.Is(err, ErrConflict) {
 		// Another publish took the key first: append to its artifact.
 		if raced, lookErr := b.store.GetArtifactByKey(ctx, ScopeKindProject, scope, kind, ref, key); lookErr == nil {
@@ -679,13 +672,7 @@ func (s *Service) handlePublishFromAttachment(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if explicitExpiry {
-		updated, eerr := s.applyPublishExpiry(ctx, r, b, a, expiresAt, kind, ref)
-		if eerr != nil {
-			slog.ErrorContext(ctx, "artifacts: set publish expiry failed", "error", eerr)
-			writeError(w, http.StatusInternalServerError, "internal", "could not set the artifact expiry")
-			return
-		}
-		a = updated
+		s.logPublishExpiry(r, a, expiresAt)
 	}
 	s.logAllowed(r, logEntry{action: logActionPublished, artifact: a, seq: 1, authority: logAuthorityOwner})
 	s.logSponsorReviewGrants(r, a, grants)

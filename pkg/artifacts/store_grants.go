@@ -416,23 +416,7 @@ func (s *sqlStore) UpdateArtifact(ctx context.Context, artifactID string, u Arti
 		}
 	}
 	if u.SetExpiry {
-		var old dbTime
-		if err := tx.QueryRowContext(ctx, s.rebind(`SELECT expires_at FROM artifact WHERE id = ?`), artifactID).Scan(&old); err != nil {
-			return nil, fmt.Errorf("artifacts: read expiry: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE artifact SET expires_at = ? WHERE id = ?`),
-			s.nullTimeArg(u.ExpiresAt), artifactID); err != nil {
-			return nil, fmt.Errorf("artifacts: set expiry: %w", err)
-		}
-		action, detail := EventExpiryCleared, map[string]any{}
-		if old.Valid {
-			detail["oldExpiresAt"] = old.Time.UTC().Format(time.RFC3339Nano)
-		}
-		if u.ExpiresAt != nil {
-			action = EventExpirySet
-			detail["newExpiresAt"] = u.ExpiresAt.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
-		}
-		if err := s.insertEvent(ctx, tx, artifactID, action, u.Actor, now, detail); err != nil {
+		if err := s.applyExpiryTx(ctx, tx, artifactID, u.ExpiresAt, u.Actor, now); err != nil {
 			return nil, err
 		}
 	}
@@ -440,6 +424,28 @@ func (s *sqlStore) UpdateArtifact(ctx context.Context, artifactID string, u Arti
 		return nil, fmt.Errorf("artifacts: commit update: %w", err)
 	}
 	return s.GetArtifact(ctx, artifactID)
+}
+
+// applyExpiryTx updates expires_at and expiry_source on a locked artifact and
+// records the matching expiry_set or expiry_cleared event inside tx.
+func (s *sqlStore) applyExpiryTx(ctx context.Context, tx *sql.Tx, artifactID string, expiresAt *time.Time, actor *Actor, now time.Time) error {
+	var old dbTime
+	if err := tx.QueryRowContext(ctx, s.rebind(`SELECT expires_at FROM artifact WHERE id = ?`), artifactID).Scan(&old); err != nil {
+		return fmt.Errorf("artifacts: read expiry: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE artifact SET expires_at = ?, expiry_source = ? WHERE id = ?`),
+		s.nullTimeArg(expiresAt), expirySourceFor(expiresAt), artifactID); err != nil {
+		return fmt.Errorf("artifacts: set expiry: %w", err)
+	}
+	action, detail := EventExpiryCleared, map[string]any{}
+	if old.Valid {
+		detail["oldExpiresAt"] = old.Time.UTC().Format(time.RFC3339Nano)
+	}
+	if expiresAt != nil {
+		action = EventExpirySet
+		detail["newExpiresAt"] = expiresAt.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
+	}
+	return s.insertEvent(ctx, tx, artifactID, action, actor, now, detail)
 }
 
 // moveArtifact moves a locked artifact to homeGrant's scope inside tx.

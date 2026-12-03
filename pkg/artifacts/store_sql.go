@@ -256,12 +256,33 @@ func (s *sqlStore) Init(ctx context.Context) error {
 	return nil
 }
 
+func firstPublishExpiry(expiry []*PublishExpiry) (*PublishExpiry, error) {
+	var out *PublishExpiry
+	for _, e := range expiry {
+		if e == nil {
+			continue
+		}
+		if out != nil {
+			return nil, errors.New("artifacts: at most one publish expiry may be given")
+		}
+		if !e.Actor.valid() {
+			return nil, errNoActor
+		}
+		out = e
+	}
+	return out, nil
+}
+
 // CreatePublished implements Store.
-func (s *sqlStore) CreatePublished(ctx context.Context, a *Artifact, v *Version, files []File, grants []Grant) error {
+func (s *sqlStore) CreatePublished(ctx context.Context, a *Artifact, v *Version, files []File, grants []Grant, expiry ...*PublishExpiry) error {
 	if v != nil && v.State != VersionStateReady {
 		return errors.New("artifacts: CreatePublished needs a ready version")
 	}
-	err := s.createArtifact(ctx, a, v, files, grants)
+	exp, err := firstPublishExpiry(expiry)
+	if err != nil {
+		return err
+	}
+	err = s.createArtifact(ctx, a, v, files, grants, exp)
 	if err != nil && a != nil && a.Key != "" {
 		if _, lookErr := s.GetArtifactByKey(ctx, a.ScopeKind, a.ScopeRef, a.OwnerKind, a.OwnerRef, a.Key); lookErr == nil {
 			return ErrConflict
@@ -271,11 +292,15 @@ func (s *sqlStore) CreatePublished(ctx context.Context, a *Artifact, v *Version,
 }
 
 // CreatePending implements Store.
-func (s *sqlStore) CreatePending(ctx context.Context, a *Artifact, v *Version, files []File, grants []Grant) error {
+func (s *sqlStore) CreatePending(ctx context.Context, a *Artifact, v *Version, files []File, grants []Grant, expiry ...*PublishExpiry) error {
 	if v != nil && v.State != VersionStatePending {
 		return errors.New("artifacts: CreatePending needs a pending version")
 	}
-	err := s.createArtifact(ctx, a, v, files, grants)
+	exp, err := firstPublishExpiry(expiry)
+	if err != nil {
+		return err
+	}
+	err = s.createArtifact(ctx, a, v, files, grants, exp)
 	if err != nil && a.Key != "" {
 		// A concurrent publish may have taken the key first; the unique
 		// index refused this one. Report it as a conflict so the caller
@@ -291,8 +316,9 @@ func (s *sqlStore) CreatePending(ctx context.Context, a *Artifact, v *Version, f
 // files and the grants in one transaction. The artifact's current version
 // is the version when it is ready, and none otherwise. A grant created by
 // SponsorReviewCreator gets its grant_created event in the same
-// transaction.
-func (s *sqlStore) createArtifact(ctx context.Context, a *Artifact, v *Version, files []File, grants []Grant) error {
+// transaction, and an explicit PublishExpiry sets expires_at/expiry_source
+// and records its expiry event in the same transaction.
+func (s *sqlStore) createArtifact(ctx context.Context, a *Artifact, v *Version, files []File, grants []Grant, exp *PublishExpiry) error {
 	if a == nil || v == nil {
 		return errors.New("artifacts: creating an artifact needs an artifact and a version")
 	}
@@ -309,11 +335,17 @@ func (s *sqlStore) createArtifact(ctx context.Context, a *Artifact, v *Version, 
 	if v.State == VersionStateReady {
 		current = v.Seq
 	}
+	expiresAt := a.ExpiresAt
+	var expirySource any
+	if exp != nil {
+		expiresAt = exp.ExpiresAt
+		expirySource = expirySourceFor(exp.ExpiresAt)
+	}
 	if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO artifact
-		(id, scope_kind, scope_ref, owner_kind, owner_ref, "key", title, current_seq, expires_at, created_at, updated_at, sponsor_ref)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		(id, scope_kind, scope_ref, owner_kind, owner_ref, "key", title, current_seq, expires_at, expiry_source, created_at, updated_at, sponsor_ref)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		a.ID, a.ScopeKind, a.ScopeRef, a.OwnerKind, a.OwnerRef, nullString(a.Key), a.Title, nullInt(current),
-		s.nullTimeArg(a.ExpiresAt), s.timeArg(a.CreatedAt), s.timeArg(a.UpdatedAt), nullString(a.SponsorRef)); err != nil {
+		s.nullTimeArg(expiresAt), expirySource, s.timeArg(a.CreatedAt), s.timeArg(a.UpdatedAt), nullString(a.SponsorRef)); err != nil {
 		return fmt.Errorf("artifacts: insert artifact: %w", err)
 	}
 	if err := s.insertVersion(ctx, tx, v, files); err != nil {
@@ -344,10 +376,23 @@ func (s *sqlStore) createArtifact(ctx context.Context, a *Artifact, v *Version, 
 			}
 		}
 	}
+	if exp != nil {
+		action, detail := EventExpiryCleared, map[string]any{}
+		if exp.ExpiresAt != nil {
+			action = EventExpirySet
+			detail["newExpiresAt"] = exp.ExpiresAt.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
+		}
+		if err := s.insertEvent(ctx, tx, a.ID, action, exp.Actor, a.CreatedAt, detail); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("artifacts: commit publish: %w", err)
 	}
 	a.CurrentSeq = current
+	if exp != nil {
+		a.ExpiresAt = exp.ExpiresAt
+	}
 	return nil
 }
 
@@ -381,9 +426,13 @@ func (s *sqlStore) insertFiles(ctx context.Context, tx *sql.Tx, versionID string
 }
 
 // CreateVersion implements Store.
-func (s *sqlStore) CreateVersion(ctx context.Context, v *Version, files []File, maxPending int) error {
+func (s *sqlStore) CreateVersion(ctx context.Context, v *Version, files []File, maxPending int, expiry ...*PublishExpiry) error {
 	if v == nil || v.State != VersionStatePending {
 		return errors.New("artifacts: CreateVersion needs a pending version")
+	}
+	exp, err := firstPublishExpiry(expiry)
+	if err != nil {
+		return err
 	}
 	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
@@ -417,6 +466,11 @@ func (s *sqlStore) CreateVersion(ctx context.Context, v *Version, files []File, 
 	if err := s.insertVersion(ctx, tx, v, files); err != nil {
 		return err
 	}
+	if exp != nil {
+		if err := s.applyExpiryTx(ctx, tx, v.ArtifactID, exp.ExpiresAt, exp.Actor, v.CreatedAt); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("artifacts: commit version: %w", err)
 	}
@@ -424,9 +478,13 @@ func (s *sqlStore) CreateVersion(ctx context.Context, v *Version, files []File, 
 }
 
 // AppendPublishedVersion implements Store.
-func (s *sqlStore) AppendPublishedVersion(ctx context.Context, v *Version, files []File) (*Artifact, error) {
+func (s *sqlStore) AppendPublishedVersion(ctx context.Context, v *Version, files []File, expiry ...*PublishExpiry) (*Artifact, error) {
 	if v == nil || v.State != VersionStateReady {
 		return nil, errors.New("artifacts: AppendPublishedVersion needs a ready version")
+	}
+	exp, err := firstPublishExpiry(expiry)
+	if err != nil {
+		return nil, err
 	}
 	tx, err := txdiag.BeginTx(ctx, s.db, nil)
 	if err != nil {
@@ -457,6 +515,11 @@ func (s *sqlStore) AppendPublishedVersion(ctx context.Context, v *Version, files
 	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE artifact SET current_seq = ?
 		WHERE id = ? AND (current_seq IS NULL OR current_seq < ?)`), v.Seq, v.ArtifactID, v.Seq); err != nil {
 		return nil, fmt.Errorf("artifacts: advance current version: %w", err)
+	}
+	if exp != nil {
+		if err := s.applyExpiryTx(ctx, tx, v.ArtifactID, exp.ExpiresAt, exp.Actor, v.CreatedAt); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("artifacts: commit append published version: %w", err)

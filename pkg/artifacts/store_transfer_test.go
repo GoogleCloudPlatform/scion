@@ -402,3 +402,91 @@ func TestStoreTransferOwner_ConcurrentAndReconcilerRace(t *testing.T) {
 		})
 	}
 }
+
+// TestStoreTransferOwner_ManualExpiryOverridesOrphanPolicy verifies D3:
+// UpdateArtifact / SetExpiry updates expiry_source so a manual expiry set on an
+// artifact previously carrying expiry_source='orphan_policy' is preserved
+// across a subsequent TransferOwner (and clearing expiry clears expiry_source).
+func TestStoreTransferOwner_ManualExpiryOverridesOrphanPolicy(t *testing.T) {
+	for _, b := range testBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			db, _ := b.open(t)
+			st := NewStore(db, b.driver)
+			sqlSt := st.(*sqlStore)
+			ctx := context.Background()
+			if err := st.Init(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			readSource := func(id string) sql.NullString {
+				t.Helper()
+				var src sql.NullString
+				if err := db.QueryRowContext(ctx, sqlSt.rebind(`SELECT expiry_source FROM artifact WHERE id = ?`), id).Scan(&src); err != nil {
+					t.Fatalf("read expiry_source: %v", err)
+				}
+				return src
+			}
+
+			t.Run("SetExpiry_sets_manual_source_and_survives_transfer", func(t *testing.T) {
+				oldAgent := uuid.NewString()
+				newAgent := uuid.NewString()
+				a := seedAgentArtifact(t, st, oldAgent, "project-1", "", "user-s1")
+
+				orphanExp := time.Now().UTC().Add(7 * 24 * time.Hour).Truncate(time.Microsecond)
+				if _, err := db.ExecContext(ctx, sqlSt.rebind(`UPDATE artifact SET expires_at = ?, expiry_source = ? WHERE id = ?`),
+					sqlSt.timeArg(orphanExp), expirySourceOrphanPolicy, a.ID); err != nil {
+					t.Fatalf("seed orphan_policy expiry: %v", err)
+				}
+
+				manualExp := time.Now().UTC().Add(30 * 24 * time.Hour).Truncate(time.Microsecond)
+				afterManual, err := st.SetExpiry(ctx, a.ID, &manualExp, testActor)
+				if err != nil {
+					t.Fatalf("SetExpiry: %v", err)
+				}
+				if afterManual.ExpiresAt == nil || !afterManual.ExpiresAt.Equal(manualExp) {
+					t.Fatalf("ExpiresAt after SetExpiry = %v, want %v", afterManual.ExpiresAt, manualExp)
+				}
+				if src := readSource(a.ID); !src.Valid || src.String != expirySourceManual {
+					t.Fatalf("expiry_source after SetExpiry = %+v, want %q", src, expirySourceManual)
+				}
+
+				afterTransfer, _, err := st.TransferOwner(ctx, a.ID, TransferOptions{
+					ExpectOwner: Owner{Kind: PrincipalKindAgent, Ref: oldAgent},
+					To:          Owner{Kind: PrincipalKindAgent, Ref: newAgent},
+					Sponsor:     "user-s2",
+				}, testActor, time.Now().UTC())
+				if err != nil {
+					t.Fatalf("TransferOwner: %v", err)
+				}
+				if afterTransfer.ExpiresAt == nil || !afterTransfer.ExpiresAt.Equal(manualExp) {
+					t.Fatalf("ExpiresAt after TransferOwner = %v, want manual expiry %v preserved", afterTransfer.ExpiresAt, manualExp)
+				}
+				if src := readSource(a.ID); !src.Valid || src.String != expirySourceManual {
+					t.Fatalf("expiry_source after TransferOwner = %+v, want %q", src, expirySourceManual)
+				}
+			})
+
+			t.Run("SetExpiry_nil_clears_stale_orphan_policy_source", func(t *testing.T) {
+				oldAgent := uuid.NewString()
+				a := seedAgentArtifact(t, st, oldAgent, "project-1", "", "user-s1")
+
+				orphanExp := time.Now().UTC().Add(7 * 24 * time.Hour).Truncate(time.Microsecond)
+				if _, err := db.ExecContext(ctx, sqlSt.rebind(`UPDATE artifact SET expires_at = ?, expiry_source = ? WHERE id = ?`),
+					sqlSt.timeArg(orphanExp), expirySourceOrphanPolicy, a.ID); err != nil {
+					t.Fatalf("seed orphan_policy expiry: %v", err)
+				}
+
+				afterClear, err := st.SetExpiry(ctx, a.ID, nil, testActor)
+				if err != nil {
+					t.Fatalf("SetExpiry(nil): %v", err)
+				}
+				if afterClear.ExpiresAt != nil {
+					t.Fatalf("ExpiresAt after clear = %v, want nil", afterClear.ExpiresAt)
+				}
+				if src := readSource(a.ID); src.Valid {
+					t.Fatalf("expiry_source after clear = %q, want NULL", src.String)
+				}
+			})
+		})
+	}
+}
