@@ -474,6 +474,7 @@ func (s *Server) resolveMaintenanceExecutor(key string) (MaintenanceExecutor, er
 			Catalog:        s.updateReleaseCatalog(),
 			Snapshotter:    s.updateSnapshotter(context.Background()),
 			SettingsCheck:  s.requiredSettingsCheck,
+			ConfigPath:     s.config.ConfigPath,
 			PluginDir:      updatePluginDir(),
 			DowngradeFloor: downgradeFloor,
 		}), nil

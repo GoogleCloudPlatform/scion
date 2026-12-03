@@ -50,6 +50,7 @@ var (
 	preflightColocatedBrokerID string
 	preflightDBFlag            string
 	preflightConfigPath        string
+	preflightSettingsOnly      bool
 )
 
 var serverPreflightCmd = &cobra.Command{
@@ -70,6 +71,9 @@ Database:
   SCION_PREFLIGHT_DB is ignored. Without the flag the profile check does not
   apply, so a run by hand only shows that the database opens.
 
+  With --settings-only, only settings checks that require no database run;
+  no database is opened and SCION_PREFLIGHT_DB / --db are ignored.
+
 The database is opened read only, in one snapshot transaction, and no
 migration runs. The command writes no file. Put flags after
 'server preflight'.`,
@@ -77,14 +81,15 @@ migration runs. The command writes no file. Put flags after
 	Args:   cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		return runServerPreflight(cmd.Context(), preflightOptions{
-			executor:   cmd.Flags().Changed("colocated-broker-id"),
-			brokerID:   preflightColocatedBrokerID,
-			dbFlag:     preflightDBFlag,
-			configPath: preflightConfigPath,
-			envDSN:     os.Getenv(preflightDBEnv),
-			format:     outputFormat,
-			stdout:     cmd.OutOrStdout(),
-			stderr:     cmd.ErrOrStderr(),
+			executor:     cmd.Flags().Changed("colocated-broker-id"),
+			settingsOnly: preflightSettingsOnly,
+			brokerID:     preflightColocatedBrokerID,
+			dbFlag:       preflightDBFlag,
+			configPath:   preflightConfigPath,
+			envDSN:       os.Getenv(preflightDBEnv),
+			format:       outputFormat,
+			stdout:       cmd.OutOrStdout(),
+			stderr:       cmd.ErrOrStderr(),
 		})
 	},
 }
@@ -95,6 +100,7 @@ func init() {
 	f.StringVar(&preflightColocatedBrokerID, "colocated-broker-id", "", "The hub's legacy co-located Runtime Broker ID (may be empty); marks an executor-invoked run")
 	f.StringVar(&preflightDBFlag, "db", "", "Database DSN for a run by hand (ignored with --colocated-broker-id)")
 	f.StringVarP(&preflightConfigPath, "config", "c", "", "Path to the server configuration file the hub was started with")
+	f.BoolVar(&preflightSettingsOnly, "settings-only", false, "Run only settings checks that require no database")
 }
 
 // isNoWriteCommand reports whether cmd is "scion server preflight" or
@@ -136,14 +142,15 @@ func applyNoWriteGuard(cmd *cobra.Command) {
 
 // preflightOptions are the inputs of one preflight run.
 type preflightOptions struct {
-	executor   bool // --colocated-broker-id given
-	brokerID   string
-	dbFlag     string
-	configPath string
-	envDSN     string
-	format     string
-	stdout     io.Writer
-	stderr     io.Writer
+	executor     bool // --colocated-broker-id given
+	settingsOnly bool // --settings-only given
+	brokerID     string
+	dbFlag       string
+	configPath   string
+	envDSN       string
+	format       string
+	stdout       io.Writer
+	stderr       io.Writer
 }
 
 // runServerPreflight runs the preflight and prints its report.
@@ -160,7 +167,7 @@ func runServerPreflight(ctx context.Context, o preflightOptions) error {
 	}))
 	defer slog.SetDefault(prev)
 
-	if !o.executor && o.envDSN != "" {
+	if !o.executor && !o.settingsOnly && o.envDSN != "" {
 		_, _ = fmt.Fprintln(o.stderr, preflightDBEnv+" is ignored without --colocated-broker-id")
 	}
 
@@ -174,8 +181,17 @@ func runServerPreflight(ctx context.Context, o preflightOptions) error {
 }
 
 // preflightRun opens the hub database read only, in one snapshot, and
-// runs the registered checks.
+// runs the registered checks. With settingsOnly, it runs only the
+// no-database settings checks.
 func preflightRun(ctx context.Context, o preflightOptions) (preflight.Report, error) {
+	if o.settingsOnly {
+		globalDir, _ := config.GetGlobalDir()
+		env := preflight.Env{
+			GlobalDir:        globalDir,
+			ServerConfigPath: o.configPath,
+		}
+		return preflight.NewSettingsRegistry().RunAll(ctx, env), nil
+	}
 	if o.executor && o.envDSN == "" {
 		return preflight.Report{}, fmt.Errorf("%s is required when --colocated-broker-id is given", preflightDBEnv)
 	}

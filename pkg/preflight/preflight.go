@@ -116,8 +116,16 @@ func NewRegistry() *Registry { return &Registry{checks: map[string]Check{}} }
 // checks "scion server preflight" runs. It is the one list to add a check
 // to.
 func NewDefaultRegistry() *Registry {
-	r := NewRegistry()
+	r := NewSettingsRegistry()
 	r.Register(ProfilesCheck())
+	return r
+}
+
+// NewSettingsRegistry returns a registry holding every built-in check that
+// inspects server settings without opening the hub database: the checks
+// "scion server preflight --settings-only" runs.
+func NewSettingsRegistry() *Registry {
+	r := NewRegistry()
 	r.Register(TransportProxyCheck())
 	return r
 }
