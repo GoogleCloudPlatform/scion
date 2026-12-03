@@ -29,7 +29,9 @@ function view(o: Partial<DeletionInfo>): DeletionInfo {
 
 async function mount(
   deletion: DeletionInfo | null,
-  props: Partial<Pick<ScionDeletionBanner, 'canDelete' | 'compact' | 'busy' | 'live'>> = {}
+  props: Partial<
+    Pick<ScionDeletionBanner, 'canDelete' | 'canForceDelete' | 'compact' | 'busy' | 'live'>
+  > = {}
 ): Promise<ScionDeletionBanner> {
   const el = document.createElement('scion-deletion-banner');
   el.deletion = deletion;
@@ -222,5 +224,69 @@ describe('scion-deletion-banner', () => {
     expect(quiet.shadowRoot?.querySelector('[role="alert"]')).toBeNull();
     const live = await mount(view({ code: 'runtime_error' }), { live: true });
     expect(live.shadowRoot?.querySelector('[role="alert"]')).not.toBeNull();
+  });
+
+  describe('held state (ptone/scion#10611)', () => {
+    const heldView = (o: Partial<DeletionInfo> = {}): DeletionInfo =>
+      view({
+        state: 'held',
+        code: 'capture_pending',
+        error: 'awaiting trajectory capture harvest (2048 B trajectory pending)',
+        ...o,
+      });
+
+    it('renders Delete held with Force delete when viewer holds delete and force_delete, and no Retry button', async () => {
+      const el = await mount(heldView(), { canDelete: true, canForceDelete: true });
+      expect(el.hasAttribute('hidden')).toBe(false);
+      expect(text(el, '.title')).toBe('Delete held');
+      expect(text(el, '.detail')).toContain('2048 B trajectory pending');
+      expect(el.shadowRoot?.querySelector('.retry')).toBeNull();
+      const forceBtn = el.shadowRoot?.querySelector('.force') as HTMLElement | null;
+      expect(forceBtn).not.toBeNull();
+
+      let fired = false;
+      el.addEventListener('deletion-force', () => {
+        fired = true;
+      });
+      forceBtn?.click();
+      expect(fired).toBe(true);
+    });
+
+    it('hides Force delete on held rows when viewer lacks force_delete or delete', async () => {
+      const noForce = await mount(heldView({ code: undefined, error: undefined }), {
+        canDelete: true,
+        canForceDelete: false,
+      });
+      expect(noForce.hasAttribute('hidden')).toBe(false);
+      expect(text(noForce, '.title')).toBe('Delete held');
+      expect(text(noForce, '.detail')).toMatch(/awaiting trajectory capture harvest/i);
+      expect(noForce.shadowRoot?.querySelector('.force')).toBeNull();
+      expect(noForce.shadowRoot?.querySelector('.retry')).toBeNull();
+
+      const noDelete = await mount(heldView(), {
+        canDelete: false,
+        canForceDelete: true,
+      });
+      expect(noDelete.shadowRoot?.querySelector('.force')).toBeNull();
+    });
+
+    it('supports compact mode for held table rows with gated Force delete', async () => {
+      const allowed = await mount(heldView(), {
+        compact: true,
+        canDelete: true,
+        canForceDelete: true,
+      });
+      expect(allowed.hasAttribute('hidden')).toBe(false);
+      expect(allowed.shadowRoot?.querySelector('.compact.held')).not.toBeNull();
+      expect(allowed.shadowRoot?.querySelector('.retry')).toBeNull();
+      expect(allowed.shadowRoot?.querySelector('.force')).not.toBeNull();
+
+      const denied = await mount(heldView(), {
+        compact: true,
+        canDelete: true,
+        canForceDelete: false,
+      });
+      expect(denied.shadowRoot?.querySelector('.force')).toBeNull();
+    });
   });
 });

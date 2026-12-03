@@ -211,7 +211,7 @@ function mergeAgentDelta(
   base: Agent,
   rawDelta: Partial<Agent>,
   agentId: string,
-  options?: { skipPromote?: boolean }
+  options?: { skipPromote?: boolean; skipDeletionCanForceDeleteInherit?: boolean }
 ): Agent {
   let delta: Partial<Agent> = { ...rawDelta };
 
@@ -243,6 +243,17 @@ function mergeAgentDelta(
   // provide valid capabilities (SSE status deltas typically omit them).
   if (!delta._capabilities && base._capabilities) {
     updated._capabilities = base._capabilities;
+  }
+  // Preserve deletion.canForceDelete when an SSE status delta omits it:
+  // SSE payloads never carry per-caller permission bits, and held rows
+  // republish on hold and across held -> deleting -> held retry ticks.
+  if (
+    !options?.skipDeletionCanForceDeleteInherit &&
+    delta.deletion &&
+    delta.deletion.canForceDelete === undefined &&
+    base.deletion?.canForceDelete !== undefined
+  ) {
+    updated.deletion = { ...delta.deletion, canForceDelete: base.deletion.canForceDelete };
   }
   return updated;
 }
@@ -303,6 +314,12 @@ type StickyStateTable = [StickyStateEntry, StickyStateEntry, StickyStateEntry, S
 interface CompactedDelta {
   fields: Partial<Agent>;
   /**
+   * True when an explicit `deletion: null` was folded in and no subsequent
+   * delta supplied an explicit `deletion.canForceDelete`, so applying this
+   * run to a base must not inherit `base.deletion.canForceDelete`.
+   */
+  deletionCleared: boolean;
+  /**
    * 4-entry transition table indexed by `(phaseAllowsSticky(base.phase) ? 2 : 0) |
    * (baseActSticky ? 1 : 0)`, making `CompactedDelta` an exact monoid for
    * phase-aware sticky-activity suppression under both forward folding and
@@ -314,6 +331,7 @@ interface CompactedDelta {
 function emptyCompactedDelta(): CompactedDelta {
   return {
     fields: {},
+    deletionCleared: false,
     table: [
       { phaseAllows: false, activity: { fromBase: true } },
       { phaseAllows: false, activity: { fromBase: true } },
@@ -335,6 +353,20 @@ function inheritFalsyCapabilities(fields: Partial<Agent>, prevFields: Partial<Ag
   }
 }
 
+/**
+ * Carry `prevFields.deletion.canForceDelete` across a non-null `deletion`
+ * delta that omits it, matching `mergeAgentDelta`'s carry-over rule.
+ */
+function inheritDeletionCanForceDelete(fields: Partial<Agent>, prevFields: Partial<Agent>): void {
+  if (
+    fields.deletion &&
+    fields.deletion.canForceDelete === undefined &&
+    prevFields.deletion?.canForceDelete !== undefined
+  ) {
+    fields.deletion = { ...fields.deletion, canForceDelete: prevFields.deletion.canForceDelete };
+  }
+}
+
 /** Fold one more raw delta, in arrival order, into a compacted accumulator (§7, §8). */
 function foldCompactedDelta(acc: CompactedDelta, rawDelta: Partial<Agent>): CompactedDelta {
   const promoted = promoteDetailFields(rawDelta);
@@ -345,6 +377,15 @@ function foldCompactedDelta(acc: CompactedDelta, rawDelta: Partial<Agent>): Comp
   delete rest.activity;
   const fields = { ...acc.fields, ...rest };
   inheritFalsyCapabilities(fields, acc.fields);
+  inheritDeletionCanForceDelete(fields, acc.fields);
+  let deletionCleared = acc.deletionCleared;
+  if (Object.prototype.hasOwnProperty.call(rest, 'deletion')) {
+    if (rest.deletion === null) {
+      deletionCleared = true;
+    } else if (rest.deletion && rest.deletion.canForceDelete !== undefined) {
+      deletionCleared = false;
+    }
+  }
 
   const nextTable = acc.table.map((st, idx): StickyStateEntry => {
     const baseActSticky = Boolean(idx & 1);
@@ -364,7 +405,7 @@ function foldCompactedDelta(acc: CompactedDelta, rawDelta: Partial<Agent>): Comp
     return { phaseAllows: nextPhaseAllows, activity: nextActivity };
   }) as StickyStateTable;
 
-  return { fields, table: nextTable };
+  return { fields, deletionCleared, table: nextTable };
 }
 
 /**
@@ -378,6 +419,12 @@ function foldCompactedDelta(acc: CompactedDelta, rawDelta: Partial<Agent>): Comp
 function composeCompactedDeltas(a: CompactedDelta, b: CompactedDelta): CompactedDelta {
   const fields = { ...a.fields, ...b.fields };
   inheritFalsyCapabilities(fields, a.fields);
+  if (!b.deletionCleared) {
+    inheritDeletionCanForceDelete(fields, a.fields);
+  }
+  const deletionCleared =
+    b.deletionCleared ||
+    (a.deletionCleared && !(b.fields.deletion && b.fields.deletion.canForceDelete !== undefined));
 
   const nextTable = a.table.map((afterA, idx): StickyStateEntry => {
     const baseActSticky = Boolean(idx & 1);
@@ -392,7 +439,7 @@ function composeCompactedDeltas(a: CompactedDelta, b: CompactedDelta): Compacted
     };
   }) as StickyStateTable;
 
-  return { fields, table: nextTable };
+  return { fields, deletionCleared, table: nextTable };
 }
 
 /** Apply a compacted accumulator to a real base, through `mergeAgentDelta` (§7, §8). */
@@ -404,7 +451,10 @@ function applyCompactedDelta(base: Agent, acc: CompactedDelta, agentId: string):
   // CompactedDelta's doc comment) — promoting again here from the last raw
   // `detail` object would overwrite an already-correct later top-level
   // field with a stale one.
-  const updated = mergeAgentDelta(base, acc.fields, agentId, { skipPromote: true });
+  const updated = mergeAgentDelta(base, acc.fields, agentId, {
+    skipPromote: true,
+    skipDeletionCanForceDeleteInherit: acc.deletionCleared,
+  });
   if (!resolved.activity.fromBase) {
     // A resolved `undefined` (an explicit `activity: undefined` delta) must
     // still become an *own key* set to `undefined` — the same shape

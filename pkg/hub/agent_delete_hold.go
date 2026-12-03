@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
@@ -36,17 +37,18 @@ import (
 
 const (
 	deletionHoldRetryJobName          = "deletion-hold-retry"
-	deletionHoldRetryBatchLimit       = 50
 	mutationTypeTrajForceDelete       = "agent_trajectory_force_delete"
 	defaultForceDeleteHoldReason      = "force_delete_custody_hold"
 	captureHoldUnsupportedByBrokerMsg = "Runtime broker does not support trajectory capture custody hold (captureHold); upgrade the broker or force-delete with project.trajectory.force_delete permission"
 )
 
-// Backoff bounds for held-delete retries (1m exponential up to 1h).
-// Variables so tests can inspect or adjust them.
+// Backoff bounds, batch limit, and worker concurrency for held-delete retries
+// (1m exponential up to 1h). Variables so tests can inspect or adjust them.
 var (
-	deletionHoldBackoffBase = 1 * time.Minute
-	deletionHoldBackoffMax  = 1 * time.Hour
+	deletionHoldBackoffBase     = 1 * time.Minute
+	deletionHoldBackoffMax      = 1 * time.Hour
+	deletionHoldRetryBatchLimit = 50
+	deletionHoldRetryWorkers    = 5
 )
 
 // captureHoldKey marks a delete dispatch context as requesting a P6.2 custody
@@ -506,72 +508,150 @@ func (s *Server) deletionHoldRetryHandler() func(context.Context) {
 	}
 }
 
-// runDeletionHoldRetryTick scans held agents due for retry and re-dispatches
-// their deletes using the preserved deletion_request. If the broker is
+// runDeletionHoldRetryTick scans held agents (both live deletes and
+// soft-deleted rows held for retained-files purge) due for retry and
+// re-dispatches them through a small bounded worker pool. If the broker is
 // unreachable, the hold stays in place with bumped backoff and never silently
 // times out.
 func (s *Server) runDeletionHoldRetryTick(ctx context.Context) {
 	now := deleteClock()
-	agents, err := s.store.ListHeldDeletionAgents(ctx, now, deletionHoldRetryBatchLimit)
+	var softDeleteCutoff *time.Time
+	if retention, _ := s.softDeleteSettings(); retention > 0 {
+		cutoff := now.Add(-retention)
+		softDeleteCutoff = &cutoff
+	}
+	agents, err := s.store.ListHeldDeletionAgents(ctx, now, softDeleteCutoff, deletionHoldRetryBatchLimit)
 	if err != nil {
 		s.agentLifecycleLog.Warn("deletion-hold-retry: failed to list held agents", "error", err)
 		return
 	}
+	if len(agents) == 0 {
+		return
+	}
+
+	workers := deletionHoldRetryWorkers
+	if workers <= 0 {
+		workers = 1
+	}
+	if workers > len(agents) {
+		workers = len(agents)
+	}
+
+	work := make(chan *store.Agent, len(agents))
 	for i := range agents {
-		if ctx.Err() != nil {
-			return
-		}
-		ag := &agents[i]
-		// If the broker is currently unreachable, keep the hold intact and
-		// advance its backoff instead of failing the delete. The hold never
-		// silently times out; only a successful harvest or an authorized force
-		// delete clears it.
-		if !isManagedAgentRuntime(ag.Runtime) && !deleteSkipsBrokerCheck(ag) && ag.RuntimeBrokerID != "" && !s.brokerReachable(ctx, ag) {
-			s.bumpHeldDeletionBackoff(ctx, ag, now)
-			continue
-		}
-		storedReq, ok := storedDeletionRequest(ag)
-		params := agentDeleteParams{
-			deleteFiles:  true,
-			removeBranch: true,
-			requestedBy:  "deletion-hold-retry",
-		}
-		if ok {
-			params.deleteFiles = storedReq.DeleteFiles
-			params.removeBranch = storedReq.RemoveBranch
-			params.requestedBy = storedReq.RequestedBy
-		}
-		plan, err := s.claimAgentDeletion(ctx, ag.ID, params)
-		if err != nil {
-			s.agentLifecycleLog.Warn("deletion-hold-retry: failed to claim held agent",
-				"agent_id", ag.ID, "error", err)
-			continue
-		}
-		if plan == nil {
-			continue
-		}
-		s.events.PublishAgentStatus(ctx, plan.snapshot)
-		done := s.runAgentDeletion(ctx, plan)
-		select {
-		case <-done:
-		case <-ctx.Done():
-			return
-		}
+		work <- &agents[i]
+	}
+	close(work)
+
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for ag := range work {
+				if ctx.Err() != nil {
+					return
+				}
+				if !ag.DeletedAt.IsZero() {
+					s.retryHeldPurgeAgent(ctx, ag, now)
+				} else {
+					s.retryHeldLiveAgent(ctx, ag, now)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// retryHeldLiveAgent re-dispatches one live held agent delete using its
+// preserved deletion_request.
+func (s *Server) retryHeldLiveAgent(ctx context.Context, ag *store.Agent, now time.Time) {
+	// If the broker is currently unreachable, keep the hold intact and
+	// advance its backoff instead of failing the delete. The hold never
+	// silently times out; only a successful harvest or an authorized force
+	// delete clears it.
+	if !isManagedAgentRuntime(ag.Runtime) && !deleteSkipsBrokerCheck(ag) && ag.RuntimeBrokerID != "" && !s.brokerReachable(ctx, ag) {
+		s.bumpHeldDeletionBackoff(ctx, ag, now)
+		return
+	}
+	storedReq, ok := storedDeletionRequest(ag)
+	params := agentDeleteParams{
+		deleteFiles:  true,
+		removeBranch: true,
+		requestedBy:  "deletion-hold-retry",
+	}
+	if ok {
+		params.deleteFiles = storedReq.DeleteFiles
+		params.removeBranch = storedReq.RemoveBranch
+		params.requestedBy = storedReq.RequestedBy
+	}
+	plan, err := s.claimAgentDeletion(ctx, ag.ID, params)
+	if err != nil {
+		s.agentLifecycleLog.Warn("deletion-hold-retry: failed to claim held agent",
+			"agent_id", ag.ID, "error", err)
+		return
+	}
+	if plan == nil {
+		return
+	}
+	s.events.PublishAgentStatus(ctx, plan.snapshot)
+	done := s.runAgentDeletion(ctx, plan)
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
+// retryHeldPurgeAgent retries a soft-deleted agent whose retained-files purge
+// is under custody hold, using the same exponential backoff cadence as live
+// held deletes. When SoftDeleteRetention <= 0, purging is disabled (matching
+// purgeHandler), so held soft-deleted rows remain untouched until retention is
+// re-enabled.
+func (s *Server) retryHeldPurgeAgent(ctx context.Context, ag *store.Agent, now time.Time) {
+	retention, _ := s.softDeleteSettings()
+	if retention <= 0 {
+		return
+	}
+	cutoff := now.Add(-retention)
+	if s.settleRetainedFiles(ctx, ag, cutoff) != retainedPurgeRemove {
+		return
+	}
+	n, err := s.withAgentSecretCleanup(ctx, ag.ID, func(txCtx context.Context) (int, error) {
+		return s.store.PurgeDeletedAgentsByID(txCtx, []string{ag.ID}, cutoff)
+	})
+	if err != nil {
+		s.agentLifecycleLog.Warn("deletion-hold-retry: failed to purge held soft-deleted agent",
+			"agent_id", ag.ID, "error", err)
+		return
+	}
+	if n > 0 {
+		s.startAgentStorageCleanup(ag, false)
 	}
 }
 
 // bumpHeldDeletionBackoff advances a held agent's retry count and next retry
 // time without releasing the hold (used when the broker is offline/gone).
-// Also recovers a crash-expired (deleting, capture_pending) row back to held.
+// Works for both live and soft-deleted held rows, and also recovers a
+// crash-expired (deleting, capture_pending) row back to held without
+// downgrading a live in-flight deleting claim.
 func (s *Server) bumpHeldDeletionBackoff(ctx context.Context, ag *store.Agent, now time.Time) {
 	claim := ag.DeletionClaim
 	held := store.DeletionStateHeld
 	code := store.DeletionCodeCapturePending
 	pred := store.DeletionPredicate{
-		Claim:         &claim,
-		States:        []string{store.DeletionStateHeld, store.DeletionStateDeleting},
-		Codes:         []string{store.DeletionCodeCapturePending},
-		DeletedAtNull: true,
+		Claim:            &claim,
+		Codes:            []string{store.DeletionCodeCapturePending},
+		DeletedAtNull:    ag.DeletedAt.IsZero(),
+		DeletedAtNotNull: !ag.DeletedAt.IsZero(),
+	}
+	switch ag.DeletionState {
+	case store.DeletionStateHeld:
+		pred.States = []string{store.DeletionStateHeld}
+	case store.DeletionStateDeleting:
+		pred.States = []string{store.DeletionStateDeleting}
+		pred.LeaseExpiredBefore = &now
+	default:
+		return
 	}
 	set := store.DeletionFields{
 		State:        &held,

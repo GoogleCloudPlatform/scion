@@ -67,6 +67,11 @@ type DeletionInfo struct {
 	// when the hub could not compute it. Absent means unknown, not false.
 	// Mirrors store.DeletionInfo.BlocksStart.
 	BlocksStart *bool `json:"blocksStart,omitempty"`
+	// CanForceDelete is true when State is "held" and the HTTP caller holds
+	// project.trajectory.force_delete on the agent's project. Set only on
+	// caller-scoped HTTP responses (omitted on SSE events and non-held rows).
+	// Mirrors store.DeletionInfo.CanForceDelete.
+	CanForceDelete bool `json:"canForceDelete,omitempty"`
 }
 
 // DeleteResult is the outcome of a DELETE that the hub answered with 2xx.

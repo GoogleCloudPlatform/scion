@@ -44,9 +44,16 @@ export class ScionDeletionBanner extends LitElement {
   @property({ attribute: false })
   deletion: DeletionInfo | null = null;
 
-  /** Show Retry and Force (the viewer has the `delete` capability). */
+  /** Show Retry and Force on failed rows (the viewer has the `delete` capability). */
   @property({ type: Boolean, attribute: 'can-delete' })
   canDelete = false;
+
+  /**
+   * Show Force delete on a `held` row (the viewer holds
+   * `project.trajectory.force_delete` on the agent's project).
+   */
+  @property({ type: Boolean, attribute: 'can-force-delete' })
+  canForceDelete = false;
 
   /**
    * The agent's name, for the buttons' accessible labels ("Retry delete of
@@ -170,13 +177,24 @@ export class ScionDeletionBanner extends LitElement {
       font-size: 0.75rem;
     }
 
+    .banner.held {
+      border-color: var(--scion-warning-border);
+      background: var(--scion-warning-bg);
+      color: var(--scion-warning-text);
+    }
+
+    .compact.held {
+      color: var(--scion-warning-text);
+    }
+
     .compact .actions {
       margin-top: 0;
     }
   `;
 
   protected override willUpdate(): void {
-    this.toggleAttribute('hidden', this.deletion?.state !== 'failed');
+    const state = this.deletion?.state;
+    this.toggleAttribute('hidden', state !== 'failed' && state !== 'held');
   }
 
   private emit(name: 'deletion-retry' | 'deletion-force', e: Event): void {
@@ -187,7 +205,27 @@ export class ScionDeletionBanner extends LitElement {
   }
 
   private renderActions(): TemplateResult | typeof nothing {
-    if (!this.canDelete) return nothing;
+    if (!this.canDelete || !this.deletion) return nothing;
+    if (this.deletion.state === 'held') {
+      if (!this.canForceDelete) return nothing;
+      return html`
+        <div class="actions">
+          <sl-button
+            class="force"
+            size="small"
+            aria-label=${this.agentName ? `Force delete ${this.agentName}` : 'Force delete'}
+            variant="danger"
+            outline
+            ?disabled=${this.busy}
+            ?loading=${this.busy}
+            @click=${(e: Event): void => this.emit('deletion-force', e)}
+          >
+            <sl-icon slot="prefix" name="trash"></sl-icon>
+            Force delete
+          </sl-button>
+        </div>
+      `;
+    }
     const allowForce = deletionAllowsForce(this.deletion);
     return html`
       <div class="actions">
@@ -224,14 +262,21 @@ export class ScionDeletionBanner extends LitElement {
 
   override render(): TemplateResult | typeof nothing {
     const d = this.deletion;
-    if (!d || d.state !== 'failed') return nothing;
+    if (!d || (d.state !== 'failed' && d.state !== 'held')) return nothing;
+    const held = d.state === 'held';
     const { title, detail } = deletionBannerText(d);
-    const blocked = deletionBlocksStart(d);
+    const blocked = !held && deletionBlocksStart(d);
+    const icon = held ? 'clock-history' : 'exclamation-triangle';
     if (this.compact) {
       return html`
-        <div class="compact" data-code=${d.code ?? ''} title=${`${title}. ${detail}`}>
+        <div
+          class="compact ${held ? 'held' : ''}"
+          data-state=${d.state}
+          data-code=${d.code ?? ''}
+          title=${`${title}. ${detail}`}
+        >
           <span class="line">
-            <sl-icon name="exclamation-triangle"></sl-icon>
+            <sl-icon name=${icon}></sl-icon>
             <span class="title">${title}</span>
           </span>
           ${blocked ? html`<span class="hint">${DELETION_START_BLOCKED_HINT}</span>` : nothing}
@@ -241,8 +286,13 @@ export class ScionDeletionBanner extends LitElement {
       `;
     }
     return html`
-      <div class="banner" role=${this.live ? 'alert' : nothing} data-code=${d.code ?? ''}>
-        <sl-icon name="exclamation-triangle"></sl-icon>
+      <div
+        class="banner ${held ? 'held' : ''}"
+        role=${this.live ? 'alert' : nothing}
+        data-state=${d.state}
+        data-code=${d.code ?? ''}
+      >
+        <sl-icon name=${icon}></sl-icon>
         <div class="body">
           <span class="title">${title}</span>
           <span class="detail">${detail}</span>

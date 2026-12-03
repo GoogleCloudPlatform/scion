@@ -226,16 +226,34 @@ func applyAgentDeletionFields(ctx context.Context, tx *ent.Tx, row *ent.Agent, s
 }
 
 // ListHeldDeletionAgents implements store.AgentStore. It returns live rows
-// in DeletionStateHeld whose backoff timer is ready, as well as lease-expired
-// Deleting rows with DeletionCodeCapturePending (a held retry whose hub
-// crashed mid-dispatch) so they are automatically retried.
-func (s *AgentStore) ListHeldDeletionAgents(ctx context.Context, readyBefore time.Time, limit int) ([]store.Agent, error) {
+// (and, when softDeleteCutoff is non-nil, soft-deleted rows with
+// deleted_at < *softDeleteCutoff) in DeletionStateHeld whose backoff timer is
+// ready, as well as lease-expired Deleting rows with DeletionCodeCapturePending
+// (a held retry whose hub crashed mid-dispatch) so they are automatically
+// retried. Excluding soft-deleted rows when purging is disabled or when they
+// are still within the retention window prevents skipped purge-held rows from
+// occupying retry batch slots and starving live held deletes.
+func (s *AgentStore) ListHeldDeletionAgents(ctx context.Context, readyBefore time.Time, softDeleteCutoff *time.Time, limit int) ([]store.Agent, error) {
 	if limit <= 0 {
 		limit = 100
 	}
+	deletedPred := agent.DeletedAtIsNil()
+	if softDeleteCutoff != nil {
+		deletedPred = agent.Or(
+			agent.DeletedAtIsNil(),
+			agent.And(
+				agent.DeletedAtNotNil(),
+				agent.DeletedAtLT(*softDeleteCutoff),
+			),
+		)
+	}
 	rows, err := s.client.Agent.Query().
 		Where(
-			agent.DeletedAtIsNil(),
+			// Matches the partial index agent_deletion_state_retry
+			// (WHERE deletion_state <> '') so the per-minute retry scan stays
+			// O(active/held deletes) in both SQLite and PostgreSQL.
+			agent.DeletionStateNEQ(store.DeletionStateNone),
+			deletedPred,
 			agent.Or(
 				agent.And(
 					agent.DeletionStateEQ(store.DeletionStateHeld),

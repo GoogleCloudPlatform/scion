@@ -1360,20 +1360,24 @@ export class ScionPageAgentDetail extends LitElement {
     }
   }
 
-  /** Failure banner with Retry and Force, under the header. */
+  /** Failure or custody-hold banner with Retry / Force, under the header. */
   private renderDeletionBanner(): TemplateResult | typeof nothing {
     const agent = this.agent;
     const view = agent ? this.deletionLease.view(agent) : null;
-    if (!agent || view?.state !== 'failed') return nothing;
+    if (!agent || (view?.state !== 'failed' && view?.state !== 'held')) return nothing;
+    const canForceDelete =
+      view.canForceDelete === true || can(this.project?._capabilities, 'trajectory_force_delete');
     return html`<scion-deletion-banner
       class="deletion-banner"
       live
       .deletion=${view}
       agent-name=${agent.name}
       ?can-delete=${can(agent._capabilities, 'delete')}
+      ?can-force-delete=${canForceDelete}
       ?busy=${this.actionLoading['delete'] || false}
       @deletion-retry=${(): void => void this.deleteAgent({ confirm: false })}
-      @deletion-force=${(): void => void this.deleteAgent({ force: true })}
+      @deletion-force=${(): void =>
+        void this.deleteAgent({ force: true, held: view.state === 'held' })}
     ></scion-deletion-banner>`;
   }
 

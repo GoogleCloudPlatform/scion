@@ -47,6 +47,7 @@ import {
   lifecycleActionErrorMessage,
   FORCE_FALLBACK_CONFIRM_MESSAGE,
   forceDeleteConfirmMessage,
+  forceDeleteHeldConfirmMessage,
 } from './agent-delete.js';
 import { StateManager } from './state.js';
 import { extractApiError } from './api.js';
@@ -327,6 +328,22 @@ describe('runAgentDelete', () => {
       const out = await runAgentDelete({ agentId: 'a1', force: true });
       expect(out).toEqual({ kind: 'accepted', forced: true, deletion: view });
       expect(applyDeleteAccepted).toHaveBeenCalledWith('a1', view);
+    });
+
+    it('uses the custody-hold confirm message when force-deleting a held agent (ptone/scion#10611)', async () => {
+      const calls = stubFetch(noContent());
+      const out = await runAgentDelete({
+        agentId: 'a1',
+        agentName: 'held-alpha',
+        force: true,
+        held: true,
+      });
+      expect(out).toEqual({ kind: 'deleted', forced: true });
+      expect(calls).toEqual([{ url: '/api/v1/agents/a1?force=true', method: 'DELETE' }]);
+      expect(showConfirm).toHaveBeenCalledWith(
+        forceDeleteHeldConfirmMessage('held-alpha'),
+        expect.objectContaining({ confirmText: 'Force Delete', variant: 'danger' })
+      );
     });
   });
 });

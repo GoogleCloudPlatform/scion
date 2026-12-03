@@ -298,8 +298,97 @@ func TestListHeldDeletionAgents_IncludesCrashExpiredDeletingCapturePending(t *te
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 
-	listed, err := cs.ListHeldDeletionAgents(ctx, time.Now().UTC(), 10)
+	listed, err := cs.ListHeldDeletionAgents(ctx, time.Now().UTC(), nil, 10)
 	require.NoError(t, err)
 	require.Len(t, listed, 1)
 	assert.Equal(t, agID, listed[0].ID)
+}
+
+func TestListHeldDeletionAgents_IncludesSoftDeletedPurgeHeldAndRespectsNextRetryAt(t *testing.T) {
+	ctx := context.Background()
+	cs := newTestCompositeStore(t)
+	projID := uuid.NewString()
+	require.NoError(t, cs.CreateProject(ctx, &store.Project{
+		ID: projID, Name: "p-" + projID[:8], Slug: "p-" + projID[:8],
+	}))
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	deletedAt := now.Add(-2 * time.Hour)
+
+	// 1. Soft-deleted purge-held agent whose backoff is ready (due in the past).
+	dueID := uuid.NewString()
+	require.NoError(t, cs.CreateAgent(ctx, &store.Agent{
+		ID: dueID, Slug: "due-" + dueID[:8], Name: "due", ProjectID: projID, Phase: string(state.PhaseStopped),
+	}))
+	dueAt := now.Add(-time.Minute)
+	n, err := cs.UpdateAgentDeletion(ctx, dueID, store.DeletionPredicate{}, store.DeletionFields{
+		State:       strPtr(store.DeletionStateHeld),
+		Code:        strPtr(store.DeletionCodeCapturePending),
+		DeletedAt:   timePtr(deletedAt),
+		NextRetryAt: timePtr(dueAt),
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+
+	// 2. Soft-deleted purge-held agent whose backoff is in the future (not due yet).
+	futureID := uuid.NewString()
+	require.NoError(t, cs.CreateAgent(ctx, &store.Agent{
+		ID: futureID, Slug: "fut-" + futureID[:8], Name: "fut", ProjectID: projID, Phase: string(state.PhaseStopped),
+	}))
+	futureAt := now.Add(10 * time.Minute)
+	n, err = cs.UpdateAgentDeletion(ctx, futureID, store.DeletionPredicate{}, store.DeletionFields{
+		State:       strPtr(store.DeletionStateHeld),
+		Code:        strPtr(store.DeletionCodeCapturePending),
+		DeletedAt:   timePtr(deletedAt),
+		NextRetryAt: timePtr(futureAt),
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+
+	// 3. Soft-deleted row with crash-expired (deleting, capture_pending) lease.
+	expiredID := uuid.NewString()
+	require.NoError(t, cs.CreateAgent(ctx, &store.Agent{
+		ID: expiredID, Slug: "exp-" + expiredID[:8], Name: "exp", ProjectID: projID, Phase: string(state.PhaseStopped),
+	}))
+	expiredLease := now.Add(-2 * time.Minute)
+	n, err = cs.UpdateAgentDeletion(ctx, expiredID, store.DeletionPredicate{}, store.DeletionFields{
+		State:     strPtr(store.DeletionStateDeleting),
+		Code:      strPtr(store.DeletionCodeCapturePending),
+		DeletedAt: timePtr(deletedAt),
+		LeaseAt:   timePtr(expiredLease),
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+
+	// With softDeleteCutoff == nil (purging disabled), soft-deleted rows are excluded.
+	listedDisabled, err := cs.ListHeldDeletionAgents(ctx, now, nil, 10)
+	require.NoError(t, err)
+	assert.Empty(t, listedDisabled, "soft-deleted rows must be excluded when softDeleteCutoff is nil")
+
+	// With softDeleteCutoff earlier than deletedAt (within raised retention window),
+	// soft-deleted rows are excluded.
+	earlierCutoff := deletedAt.Add(-time.Hour)
+	listedWithinWindow, err := cs.ListHeldDeletionAgents(ctx, now, &earlierCutoff, 10)
+	require.NoError(t, err)
+	assert.Empty(t, listedWithinWindow, "soft-deleted rows within the retention window must be excluded")
+
+	// With softDeleteCutoff past deletedAt, due and crash-expired soft-deleted
+	// held rows are returned while future-backoff rows remain excluded.
+	cutoff := now.Add(-time.Hour)
+	listed, err := cs.ListHeldDeletionAgents(ctx, now, &cutoff, 10)
+	require.NoError(t, err)
+	gotIDs := make([]string, 0, len(listed))
+	for _, a := range listed {
+		gotIDs = append(gotIDs, a.ID)
+	}
+	assert.ElementsMatch(t, []string{dueID, expiredID}, gotIDs, "due and crash-expired soft-deleted held rows must be returned, future-backoff row excluded")
+
+	// Once readyBefore passes futureAt, futureID is included too.
+	listedLater, err := cs.ListHeldDeletionAgents(ctx, futureAt.Add(time.Second), &cutoff, 10)
+	require.NoError(t, err)
+	laterIDs := make([]string, 0, len(listedLater))
+	for _, a := range listedLater {
+		laterIDs = append(laterIDs, a.ID)
+	}
+	assert.ElementsMatch(t, []string{dueID, expiredID, futureID}, laterIDs)
 }

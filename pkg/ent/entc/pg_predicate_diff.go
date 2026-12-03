@@ -50,6 +50,10 @@ type pgPredicatePair struct {
 // update the corresponding entry here if Postgres reports a normalized form
 // that Atlas treats as drift.
 var postgresNormalizedIndexPredicates = map[pgIndexKey]pgPredicatePair{
+	{table: "agents", index: "agent_deletion_state_retry"}: {
+		desired: "deletion_state <> ''",
+		current: "((deletion_state)::text <> ''::text)",
+	},
 	{table: "agents", index: "agent_harness_config_reconcile_pending"}: {
 		desired: "harness_config IS NULL AND applied_config IS NOT NULL",
 		current: "((harness_config IS NULL) AND (applied_config IS NOT NULL))",
