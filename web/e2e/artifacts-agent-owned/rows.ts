@@ -53,7 +53,11 @@ export const ROWS: Record<string, AgentRowSpec> = {
     title: 'the runner acts for each test identity (redeem and session asserted)',
     stop: true,
   },
-  'R1B-P5': { role: 'aowner', title: 'hub.artifacts is on', stop: true },
+  'R1B-P5': {
+    role: 'aowner',
+    title: 'hub.artifacts and web.artifact_manage_access are on',
+    stop: true,
+  },
   'R1B-P6': {
     role: 'powner',
     title: 'a provider broker that can launch serves the project',
@@ -80,17 +84,19 @@ export const ROWS: Record<string, AgentRowSpec> = {
   },
   'R1B-02': {
     role: 'aowner',
-    title: 'delegating user: Retention, Delete; no Edit, Review, Share, Grant review access',
+    title:
+      'delegating user: Manage access, Delete; no Edit, Review, Share, Retention, Grant review access',
     needsAgent: true,
   },
   'R1B-03': {
     role: 'powner',
-    title: 'project owner: Retention, Delete; no Edit, Review, Share, Grant review access',
+    title:
+      'project owner: Manage access, Delete; no Edit, Review, Share, Retention, Grant review access',
     needsAgent: true,
   },
   'R1B-04': {
     role: 'padmin',
-    title: 'project admin: Delete; no Share, Retention, Grant review access',
+    title: 'project admin: Delete; no Manage access, Share, Retention, Grant review access',
     needsAgent: true,
   },
   'R1B-05': {
@@ -127,6 +133,17 @@ export const ROWS: Record<string, AgentRowSpec> = {
   'R1B-10': {
     role: 'aowner, powner',
     title: 'after the review: owner still the agent, Review on latest, controls unchanged',
+    needsAgent: true,
+  },
+  'R1B-10a': {
+    role: 'aowner, powner',
+    title: 'stewards open Manage access, create a link that opens signed out, and revoke it',
+    needsAgent: true,
+  },
+  'R1B-10b': {
+    role: 'member, padmin',
+    title:
+      'non-steward project member (and padmin) sees no Manage access and no Create link; POST /links refused',
     needsAgent: true,
   },
   'R1B-11': {

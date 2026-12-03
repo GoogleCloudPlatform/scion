@@ -22,8 +22,9 @@ The global setup:
    drop-to-shell fallback);
 2. starts a member-level test hub (class test, `--test-mode member`,
    marked database, pinned hub id, private HOME) with the co-located
-   runtime broker and the `hub.async_agent_launch` and `hub.artifacts`
-   experiments on (set through the admin experiments API and read back);
+   runtime broker and the `hub.async_agent_launch`, `hub.artifacts` and
+   `web.artifact_manage_access` experiments on (set through the admin
+   experiments API and read back);
 3. with the hub's own issuer credential, records `hub.artifacts` as read
    back and issues five member test identities and their single-use web-login
    codes (the recorded deviation: a local issuer, no workload delegation);
@@ -72,8 +73,13 @@ Environment:
 - The UI observation decides each row, and the UI and the API must agree.
   An absent (omitempty) capability flag counts as false.
 - R1B-08a and R1B-08b are graded on the API: a steward's review grant
-  answers `201`, and a project admin's `403 forbidden`. The page has no
-  Grant review access dialog.
+  answers `201`, and a project admin's `403 forbidden`.
+- R1B-10a and R1B-10b grade Manage access (`web.artifact_manage_access` on):
+  stewards (`aowner` and `powner`) open Manage access, create a share link
+  that opens signed out (`303` -> `200`), verify it is shown once, and
+  revoke it (`404` signed out); non-stewards (`member` and `padmin`) see no
+  Manage access button and no Create link, and their `POST /links` answers
+  `403 forbidden`.
 - R1B-12, and aowner's leg of R1B-16, are observations while the product
   question on the delegating user after the agent's delete is open.
 - R1B-06 and R1B-15 compare the outsider's answers with a missing id
