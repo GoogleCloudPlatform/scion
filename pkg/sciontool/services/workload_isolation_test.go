@@ -25,6 +25,31 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 )
 
+// waitForServiceExit blocks until the single sidecar started by mgr exits with
+// code 0, ensuring any redirected output file has been fully flushed and closed
+// before the test reads it.
+func waitForServiceExit(t *testing.T, mgr *Manager, timeout time.Duration) {
+	t.Helper()
+
+	mgr.mu.Lock()
+	if len(mgr.services) != 1 {
+		n := len(mgr.services)
+		mgr.mu.Unlock()
+		t.Fatalf("expected 1 managed service, got %d", n)
+	}
+	svc := mgr.services[0]
+	mgr.mu.Unlock()
+
+	select {
+	case <-svc.snapshotDone():
+	case <-time.After(timeout):
+		t.Fatalf("timed out after %s waiting for sidecar %q to exit", timeout, svc.spec.Name)
+	}
+	if code := svc.snapshotExitCode(); code != 0 {
+		t.Fatalf("sidecar %q exited with code %d, want 0", svc.spec.Name, code)
+	}
+}
+
 func TestManager_WorkloadIsolationStripsScionEnv(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -62,15 +87,11 @@ func TestManager_WorkloadIsolationStripsScionEnv(t *testing.T) {
 		_ = mgr.Shutdown(shutCtx)
 	})
 
-	var data []byte
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		var err error
-		data, err = os.ReadFile(outPath)
-		if err == nil && len(data) > 0 {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
+	waitForServiceExit(t, mgr, 3*time.Second)
+
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("failed to read env output %s: %v", outPath, err)
 	}
 	if len(data) == 0 {
 		t.Fatalf("sidecar did not write env output to %s", outPath)
@@ -127,15 +148,11 @@ func TestManager_NoWorkloadIsolationPreservesScionEnv(t *testing.T) {
 		_ = mgr.Shutdown(shutCtx)
 	})
 
-	var data []byte
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		var err error
-		data, err = os.ReadFile(outPath)
-		if err == nil && len(data) > 0 {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
+	waitForServiceExit(t, mgr, 3*time.Second)
+
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("failed to read env output %s: %v", outPath, err)
 	}
 	if len(data) == 0 {
 		t.Fatalf("sidecar did not write env output to %s", outPath)
