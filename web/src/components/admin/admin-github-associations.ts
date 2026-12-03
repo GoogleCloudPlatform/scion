@@ -274,7 +274,7 @@ export class ScionAdminGitHubAssociations extends LitElement {
                           (entry) => html`
                             <tr>
                               <td>
-                                <a href="/projects/${encodeURIComponent(entry.project_id)}/settings"
+                                <a href="/projects/${encodeURIComponent(entry.project_id)}/github"
                                   >${entry.project_name || entry.project_id}</a
                                 >
                               </td>

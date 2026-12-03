@@ -662,7 +662,7 @@ export class ScionAdminGitHubRouting extends LitElement {
                                               <a
                                                 href="/projects/${encodeURIComponent(
                                                   proj.id
-                                                )}/settings"
+                                                )}/github"
                                                 >${proj.name || proj.id}</a
                                               >
                                               ${proj.has_github_triggers

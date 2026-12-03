@@ -900,6 +900,8 @@ describe('scion-admin-github-associations', () => {
 
     const rows = queryAll(element, 'tbody tr');
     expect(rows).toHaveLength(2);
+    expect(rows[0].querySelector('td a')?.getAttribute('href')).toBe('/projects/p-1/github');
+    expect(rows[1].querySelector('td a')?.getAttribute('href')).toBe('/projects/p-2/github');
     expect(rows[0].querySelectorAll('td')[4]?.textContent?.trim()).toBe('3');
     expect(rows[1].querySelectorAll('td')[4]?.textContent?.trim()).toBe('—');
 
