@@ -505,6 +505,7 @@ func (a *execAction) dispatchExecAction(ctx context.Context, req hubfire.FireReq
 	}
 	if isTrigger {
 		run.FireID = fireID
+		run.ExpectedFireAttempts = req.FireAttempts
 	} else {
 		run.EventID = fireID
 	}
@@ -514,12 +515,13 @@ func (a *execAction) dispatchExecAction(ctx context.Context, req hubfire.FireReq
 			return hubfire.FireOutcome{}, a.skipExecFire(ctx, req, p, execReasonOverlap, "db_overlap_lease")
 		}
 		if errors.Is(err, store.ErrScheduledExecEventClosed) {
-			// Unadmitted-event recovery or shutdown already closed this event
-			// (and recorded its outcome on any parent schedule); send nothing
-			// and do not overwrite the recorded outcome (ptone/scion#8210).
+			// Unadmitted-event recovery, shutdown, or stale-attempt N10 fence
+			// already closed this event/fire; send nothing, do not overwrite
+			// the recorded outcome, and report content-free LeaseLost rather
+			// than a false Fired (ptone/scion#8210, ptone/scion#10778).
 			log.Warn("Scheduler: exec event already closed before run admission; nothing started")
 			return hubfire.FireOutcome{
-				Status:        hubfire.FireStatusFired,
+				Status:        hubfire.FireStatusLeaseLost,
 				ResultRef:     fireID,
 				TargetAgentID: target.ID,
 				Detached:      true,
@@ -587,8 +589,23 @@ func (a *execAction) dispatchExecAction(ctx context.Context, req hubfire.FireReq
 		return failRun(execReasonDispatchFailed)
 	case current.FinishedAt != nil:
 		log.Warn("Scheduler: exec run already finished before dispatch; nothing sent", "outcome", current.Outcome)
+		fireStatus, errReason := scheduledExecOutcomeToFireStatus(current.Outcome)
+		if errReason == "" {
+			reasonCtx, cancelReason := context.WithTimeout(context.WithoutCancel(ctx), scheduledEventRecordTimeout)
+			if isTrigger {
+				if tf, gErr := s.store.GetTriggerFire(reasonCtx, fireID); gErr == nil && tf != nil {
+					errReason = tf.Error
+				}
+			} else {
+				if ev, gErr := s.store.GetScheduledEvent(reasonCtx, fireID); gErr == nil && ev != nil {
+					errReason = ev.Error
+				}
+			}
+			cancelReason()
+		}
 		return hubfire.FireOutcome{
-			Status:        hubfire.FireStatusFired,
+			Status:        fireStatus,
+			Error:         errReason,
 			ResultRef:     fireID,
 			TargetAgentID: target.ID,
 			Detached:      true,

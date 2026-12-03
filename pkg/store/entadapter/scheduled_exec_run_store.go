@@ -291,13 +291,24 @@ func (s *ScheduleStore) CreateScheduledExecRun(ctx context.Context, run *store.S
 			return err
 		}
 		if fid != nil {
-			if _, err := c.TriggerFire.Update().
-				Where(triggerfire.IDEQ(*fid), triggerfire.StatusEQ(store.TriggerFireStatusFiring)).
+			firePreds := []predicate.TriggerFire{
+				triggerfire.IDEQ(*fid),
+				triggerfire.StatusEQ(store.TriggerFireStatusFiring),
+			}
+			if run.ExpectedFireAttempts != nil {
+				firePreds = append(firePreds, triggerfire.AttemptsEQ(*run.ExpectedFireAttempts))
+			}
+			affected, err := c.TriggerFire.Update().
+				Where(firePreds...).
 				SetStatus(store.TriggerFireStatusFired).
 				SetResultRef(run.FireID).
 				SetTargetAgentID(aid).
-				Save(ctx); err != nil {
+				Save(ctx)
+			if err != nil {
 				return mapError(err)
+			}
+			if affected != 1 {
+				return store.ErrScheduledExecEventClosed
 			}
 			// Bind any active unbound subject claim held by this fire so
 			// skip-mode claims stay held for the lifetime of the exec run.

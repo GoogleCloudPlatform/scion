@@ -23,6 +23,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/router"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -232,6 +233,46 @@ func (s *Server) finishScheduledExecRun(ctx context.Context, run store.Scheduled
 	return s.finishScheduledExecRunWithOutputStatus(ctx, run, outcome, res, "", eventStatus, eventError)
 }
 
+const execReasonFinishedBeforeDispatch = "exec_finished_before_dispatch"
+
+// scheduledExecEventStatusToFireStatus maps a scheduled event status
+// ("", "skipped", or "failed") to the corresponding trigger_fires status.
+func scheduledExecEventStatusToFireStatus(eventStatus string) string {
+	switch eventStatus {
+	case "":
+		return store.TriggerFireStatusFired
+	case store.ScheduledEventSkipped:
+		return store.TriggerFireStatusSkipped
+	default:
+		return store.TriggerFireStatusFailed
+	}
+}
+
+// scheduledExecOutcomeToFireStatus mirrors a recorded ScheduledExecRun.Outcome
+// onto a hubfire.FireStatus for the finished-before-dispatch guard
+// (ptone/scion#10778). Because no exec-start was dispatched on this path, an
+// outcome that maps to "fired" is treated as failed with
+// execReasonFinishedBeforeDispatch.
+func scheduledExecOutcomeToFireStatus(outcome string) (hubfire.FireStatus, string) {
+	var eventStatus string
+	switch outcome {
+	case store.ScheduledExecOutcomeOK:
+		eventStatus = ""
+	case store.ScheduledExecOutcomeSkipped:
+		eventStatus = store.ScheduledEventSkipped
+	default:
+		eventStatus = store.ScheduledEventFailed
+	}
+	switch scheduledExecEventStatusToFireStatus(eventStatus) {
+	case store.TriggerFireStatusFired:
+		return hubfire.FireStatusFailed, execReasonFinishedBeforeDispatch
+	case store.TriggerFireStatusSkipped:
+		return hubfire.FireStatusSkipped, ""
+	default:
+		return hubfire.FireStatusFailed, ""
+	}
+}
+
 func (s *Server) finishScheduledExecRunWithOutputStatus(ctx context.Context, run store.ScheduledExecRun, outcome string, res *agentcontrol.ExecResult, fallbackOutputStatus, eventStatus, eventError string) (bool, error) {
 	fin := store.ScheduledExecRunFinish{
 		FinishedAt: time.Now(),
@@ -239,14 +280,7 @@ func (s *Server) finishScheduledExecRunWithOutputStatus(ctx context.Context, run
 	}
 	if run.IsTriggerOwned() {
 		fin.FireID = run.FireID
-		switch eventStatus {
-		case "":
-			fin.FireStatus = store.TriggerFireStatusFired
-		case store.ScheduledEventSkipped:
-			fin.FireStatus = store.TriggerFireStatusSkipped
-		default:
-			fin.FireStatus = store.TriggerFireStatusFailed
-		}
+		fin.FireStatus = scheduledExecEventStatusToFireStatus(eventStatus)
 		fin.FireError = eventError
 	} else {
 		fin.EventID = run.EventID

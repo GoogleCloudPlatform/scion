@@ -75,6 +75,8 @@ const (
 	FieldDeferredAt = "deferred_at"
 	// FieldStartedAt holds the string denoting the started_at field in the database.
 	FieldStartedAt = "started_at"
+	// FieldDeliveryStartedAt holds the string denoting the delivery_started_at field in the database.
+	FieldDeliveryStartedAt = "delivery_started_at"
 	// FieldFinishedAt holds the string denoting the finished_at field in the database.
 	FieldFinishedAt = "finished_at"
 	// FieldCreated holds the string denoting the created field in the database.
@@ -125,6 +127,7 @@ var Columns = []string{
 	FieldNotBefore,
 	FieldDeferredAt,
 	FieldStartedAt,
+	FieldDeliveryStartedAt,
 	FieldFinishedAt,
 	FieldCreated,
 }
@@ -328,6 +331,11 @@ func ByDeferredAt(opts ...sql.OrderTermOption) OrderOption {
 // ByStartedAt orders the results by the started_at field.
 func ByStartedAt(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldStartedAt, opts...).ToFunc()
+}
+
+// ByDeliveryStartedAt orders the results by the delivery_started_at field.
+func ByDeliveryStartedAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldDeliveryStartedAt, opts...).ToFunc()
 }
 
 // ByFinishedAt orders the results by the finished_at field.

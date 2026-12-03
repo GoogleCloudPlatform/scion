@@ -458,6 +458,13 @@ func (s *failingFinishTriggerStore) FinishTriggerFire(ctx context.Context, id, s
 	return s.memTriggerStore.FinishTriggerFire(ctx, id, status, resultRef, targetAgentID, errMsg, finishedAt)
 }
 
+func (s *failingFinishTriggerStore) FinishClaimedTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts int) (bool, error) {
+	if s.failures.Add(1) == 1 {
+		return false, errors.New("injected: connection reset")
+	}
+	return s.memTriggerStore.FinishClaimedTriggerFire(ctx, id, status, resultRef, targetAgentID, errMsg, finishedAt, expectedAttempts)
+}
+
 type captureFireAuditSink struct {
 	mu      sync.Mutex
 	records []trigger.FireAuditRecord

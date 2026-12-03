@@ -153,7 +153,7 @@ func TestTriggerOfflineQueueStore_ParkFinishAttemptListAndCaps(t *testing.T) {
 	assert.Equal(t, 2, loaded1.Attempts)
 
 	// ReturnFiringTriggerFireToWaiting returns f1 firing -> waiting when still offline.
-	returned, err := cs.ReturnFiringTriggerFireToWaiting(ctx, f1.ID, "target not running")
+	returned, err := cs.ReturnFiringTriggerFireToWaiting(ctx, f1.ID, 2, "target not running")
 	require.NoError(t, err)
 	assert.True(t, returned)
 	loaded1, err = cs.GetTriggerFire(ctx, f1.ID)

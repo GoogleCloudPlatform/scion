@@ -166,6 +166,17 @@ const (
 // or maintenance release (Stage 2 §5.6, §18 S16).
 const TriggerSubjectAbandonedClaimTTL = 5 * time.Minute
 
+// TriggerFireExecutorKindTriggerRetryDrainer identifies the offline retry
+// drainer executor on trigger_fires rows (ptone/scion#10607).
+const TriggerFireExecutorKindTriggerRetryDrainer = "trigger_retry_drainer"
+
+// ReapTriggerFiresOptions controls optional behaviors of ReapExpiredTriggerFiresWithOptions.
+type ReapTriggerFiresOptions struct {
+	// ReclaimUndelivered enables pre-delivery marker reclaim of expired-lease
+	// retry-drainer firing rows (gated by hub.trigger_fire_reclaim, ptone/scion#10607).
+	ReclaimUndelivered bool
+}
+
 // WebhookEndpointSecretKeyPrefix returns the hub-scoped internal secret key
 // prefix for an endpoint's versioned HMAC secrets (§4.1, R1).
 func WebhookEndpointSecretKeyPrefix(projectID, endpointID string) string {
@@ -416,32 +427,33 @@ type TriggerEventFilter struct {
 
 // TriggerFire represents one per-(event, trigger) claim and history row (§4.4).
 type TriggerFire struct {
-	ID             string     `json:"id"`
-	ProjectID      string     `json:"projectId"`
-	TriggerID      string     `json:"triggerId"`
-	EventID        string     `json:"eventId"`
-	Subject        string     `json:"subject"`
-	ActionType     string     `json:"actionType"`
-	ActionIndex    int        `json:"actionIndex"`
-	Status         string     `json:"status"`
-	RateDecision   string     `json:"-"`
-	CounterFlushed bool       `json:"-"`
-	Error          string     `json:"error,omitempty"`
-	ResultRef      string     `json:"resultRef,omitempty"`
-	TargetAgentID  string     `json:"targetAgentId,omitempty"`
-	WaitUntil      *time.Time `json:"waitUntil,omitempty"`
-	Attempts       int        `json:"attempts,omitempty"`
-	MatchedThrough string     `json:"matchedThrough,omitempty"`
-	DecidedDialect string     `json:"decidedDialect,omitempty"`
-	RuleTrace      string     `json:"ruleTrace,omitempty"`
-	ExecutorKind   string     `json:"executorKind,omitempty"`
-	ExecutorID     string     `json:"executorId,omitempty"`
-	LeaseUntil     time.Time  `json:"leaseUntil"`
-	NotBefore      *time.Time `json:"notBefore,omitempty"`
-	DeferredAt     *time.Time `json:"deferredAt,omitempty"`
-	StartedAt      time.Time  `json:"startedAt"`
-	FinishedAt     *time.Time `json:"finishedAt,omitempty"`
-	CreatedAt      time.Time  `json:"createdAt"`
+	ID                string     `json:"id"`
+	ProjectID         string     `json:"projectId"`
+	TriggerID         string     `json:"triggerId"`
+	EventID           string     `json:"eventId"`
+	Subject           string     `json:"subject"`
+	ActionType        string     `json:"actionType"`
+	ActionIndex       int        `json:"actionIndex"`
+	Status            string     `json:"status"`
+	RateDecision      string     `json:"-"`
+	CounterFlushed    bool       `json:"-"`
+	Error             string     `json:"error,omitempty"`
+	ResultRef         string     `json:"resultRef,omitempty"`
+	TargetAgentID     string     `json:"targetAgentId,omitempty"`
+	WaitUntil         *time.Time `json:"waitUntil,omitempty"`
+	Attempts          int        `json:"attempts,omitempty"`
+	MatchedThrough    string     `json:"matchedThrough,omitempty"`
+	DecidedDialect    string     `json:"decidedDialect,omitempty"`
+	RuleTrace         string     `json:"ruleTrace,omitempty"`
+	ExecutorKind      string     `json:"executorKind,omitempty"`
+	ExecutorID        string     `json:"executorId,omitempty"`
+	LeaseUntil        time.Time  `json:"leaseUntil"`
+	NotBefore         *time.Time `json:"notBefore,omitempty"`
+	DeferredAt        *time.Time `json:"deferredAt,omitempty"`
+	StartedAt         time.Time  `json:"startedAt"`
+	DeliveryStartedAt *time.Time `json:"-"`
+	FinishedAt        *time.Time `json:"finishedAt,omitempty"`
+	CreatedAt         time.Time  `json:"createdAt"`
 
 	InitiatorAttribution `json:"-"`
 }
@@ -577,9 +589,11 @@ type TriggerStore interface {
 	DeferTriggerFire(ctx context.Context, id string, deferredAt, notBefore, leaseUntil time.Time, errMsg string) (bool, error)
 	FinishPendingTriggerFire(ctx context.Context, id, status, errMsg, matchedThrough, decidedDialect, ruleTrace string, finishedAt time.Time) (bool, error)
 	FinishTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time) (bool, error)
+	FinishClaimedTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, expectedAttempts int) (bool, error)
 	ParkTriggerFireWaiting(ctx context.Context, id, projectID, targetAgentID, errMsg string, waitUntil time.Time, maxPerTarget, maxPerProject int) (parked bool, capExceeded bool, err error)
 	ClaimWaitingTriggerFire(ctx context.Context, id string, attempts int, leaseUntil time.Time) (bool, error)
-	ReturnFiringTriggerFireToWaiting(ctx context.Context, id string, errMsg string) (bool, error)
+	StartTriggerFireDelivery(ctx context.Context, id string, expectedAttempts int, now time.Time) (bool, error)
+	ReturnFiringTriggerFireToWaiting(ctx context.Context, id string, expectedAttempts int, errMsg string) (bool, error)
 	FinishWaitingTriggerFire(ctx context.Context, id, status, resultRef, targetAgentID, errMsg string, finishedAt time.Time, attempts int) (bool, error)
 	ListWaitingFiresForTarget(ctx context.Context, targetAgentID string, limit int) ([]string, error)
 	GetTriggerFire(ctx context.Context, id string) (*TriggerFire, error)
@@ -612,6 +626,7 @@ type TriggerStore interface {
 	AgentHasFiredTriggerForEvent(ctx context.Context, eventID, agentID string) (bool, error)
 	EventHasTriggerFireForResultRef(ctx context.Context, eventID, resultRef string) (bool, error)
 	ReapExpiredTriggerFires(ctx context.Context, now time.Time, limit int) (int, error)
+	ReapExpiredTriggerFiresWithOptions(ctx context.Context, now time.Time, limit int, opts ReapTriggerFiresOptions) (int, error)
 	PurgeOldTriggerHistory(ctx context.Context, olderThan time.Time) (eventsDeleted int, firesDeleted int, err error)
 	// PurgeOldTriggerHistoryWithPayloadRefs purges terminal trigger_fires and
 	// trigger_events older than olderThan and returns the non-empty payload_ref

@@ -100,6 +100,15 @@ type FirePayloadValidator interface {
 	ValidatePayload(req hubfire.FireRequest) error
 }
 
+// FireDeliveryGateOwner is an optional capability implemented by FireActions
+// that invoke req.BeforeDelivery internally (after action-specific offline or
+// waiting checks and immediately before their first irreversible delivery
+// effect, ptone/scion#10607). Actions that do not implement this interface (or
+// return false) have req.BeforeDelivery invoked by the core right before Fire.
+type FireDeliveryGateOwner interface {
+	OwnsBeforeDelivery() bool
+}
+
 // FireErrorSanitizer is an optional capability implemented by FireActions that
 // supply their own allowlisted generic failure reasons and fallback text for
 // trigger_fires.error sanitization so provider-specific strings stay out of the
@@ -363,6 +372,19 @@ func (s *Server) fireActionWithRawError(ctx context.Context, req hubfire.FireReq
 				Status: hubfire.FireStatusSkipped,
 				Error:  skipReason,
 			}, nil
+		}
+	}
+	if req.BeforeDelivery != nil {
+		ownsGate := false
+		if g, ok := action.(FireDeliveryGateOwner); ok && g.OwnsBeforeDelivery() {
+			ownsGate = true
+		}
+		if !ownsGate {
+			if bdErr := req.BeforeDelivery(ctx); bdErr != nil {
+				return hubfire.FireOutcome{
+					Status: hubfire.FireStatusLeaseLost,
+				}, nil
+			}
 		}
 	}
 	out, err := action.Fire(ctx, req, authorized)

@@ -4514,12 +4514,13 @@ const (
 // the outcome group (FinishedAt, Outcome, ExitCode, DurationMS, OutputBytes)
 // is fixed at insert.
 type ScheduledExecRun struct {
-	EventID       string // non-empty for schedule-owned runs; empty for trigger-owned runs
-	FireID        string // non-empty for trigger-owned runs; empty for schedule-owned runs
-	ScheduleID    string // empty for a one-shot event or a trigger-owned run
-	OverlapKey    string // overlap scope ("schedule:<id>" or "trigger:<id>:<action_index>")
-	ProjectID     string
-	TargetAgentID string
+	EventID              string // non-empty for schedule-owned runs; empty for trigger-owned runs
+	FireID               string // non-empty for trigger-owned runs; empty for schedule-owned runs
+	ExpectedFireAttempts *int   `json:"-"` // optional attempt fence for trigger-owned firing->fired CAS (ptone/scion#10607)
+	ScheduleID           string // empty for a one-shot event or a trigger-owned run
+	OverlapKey           string // overlap scope ("schedule:<id>" or "trigger:<id>:<action_index>")
+	ProjectID            string
+	TargetAgentID        string
 
 	InitiatorPrincipalKind  string
 	InitiatorPrincipalID    string

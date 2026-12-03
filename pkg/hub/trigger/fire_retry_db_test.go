@@ -378,12 +378,12 @@ type failOnceReturnWaitingStore struct {
 	calls  atomic.Int32
 }
 
-func (s *failOnceReturnWaitingStore) ReturnFiringTriggerFireToWaiting(ctx context.Context, id, errMsg string) (bool, error) {
+func (s *failOnceReturnWaitingStore) ReturnFiringTriggerFireToWaiting(ctx context.Context, id string, expectedAttempts int, errMsg string) (bool, error) {
 	s.calls.Add(1)
 	if s.failed.CompareAndSwap(false, true) {
 		return false, errors.New("simulated transient DB error")
 	}
-	return s.TriggerStore.ReturnFiringTriggerFireToWaiting(ctx, id, errMsg)
+	return s.TriggerStore.ReturnFiringTriggerFireToWaiting(ctx, id, expectedAttempts, errMsg)
 }
 
 // failAfterCommitReturnWaitingStore commits the waiting transition on the first
@@ -394,14 +394,14 @@ type failAfterCommitReturnWaitingStore struct {
 	failed atomic.Bool
 }
 
-func (s *failAfterCommitReturnWaitingStore) ReturnFiringTriggerFireToWaiting(ctx context.Context, id, errMsg string) (bool, error) {
+func (s *failAfterCommitReturnWaitingStore) ReturnFiringTriggerFireToWaiting(ctx context.Context, id string, expectedAttempts int, errMsg string) (bool, error) {
 	if s.failed.CompareAndSwap(false, true) {
-		if _, err := s.TriggerStore.ReturnFiringTriggerFireToWaiting(ctx, id, errMsg); err != nil {
+		if _, err := s.TriggerStore.ReturnFiringTriggerFireToWaiting(ctx, id, expectedAttempts, errMsg); err != nil {
 			return false, err
 		}
 		return false, errors.New("simulated post-commit connection reset")
 	}
-	return s.TriggerStore.ReturnFiringTriggerFireToWaiting(ctx, id, errMsg)
+	return s.TriggerStore.ReturnFiringTriggerFireToWaiting(ctx, id, expectedAttempts, errMsg)
 }
 
 // failOnceThenReapReturnWaitingStore simulates a transient error on the first
@@ -414,14 +414,14 @@ type failOnceThenReapReturnWaitingStore struct {
 	failed  atomic.Bool
 }
 
-func (s *failOnceThenReapReturnWaitingStore) ReturnFiringTriggerFireToWaiting(ctx context.Context, id, errMsg string) (bool, error) {
+func (s *failOnceThenReapReturnWaitingStore) ReturnFiringTriggerFireToWaiting(ctx context.Context, id string, expectedAttempts int, errMsg string) (bool, error) {
 	if s.failed.CompareAndSwap(false, true) {
 		if _, err := s.ReapExpiredTriggerFires(ctx, s.reapNow, 100); err != nil {
 			return false, err
 		}
 		return false, errors.New("simulated transient DB error before reap")
 	}
-	return s.TriggerStore.ReturnFiringTriggerFireToWaiting(ctx, id, errMsg)
+	return s.TriggerStore.ReturnFiringTriggerFireToWaiting(ctx, id, expectedAttempts, errMsg)
 }
 
 // cancelOnFirstReturnWaitingStore cancels the caller's context on the first
@@ -433,12 +433,12 @@ type cancelOnFirstReturnWaitingStore struct {
 	failed atomic.Bool
 }
 
-func (s *cancelOnFirstReturnWaitingStore) ReturnFiringTriggerFireToWaiting(ctx context.Context, id, errMsg string) (bool, error) {
+func (s *cancelOnFirstReturnWaitingStore) ReturnFiringTriggerFireToWaiting(ctx context.Context, id string, expectedAttempts int, errMsg string) (bool, error) {
 	if s.failed.CompareAndSwap(false, true) {
 		s.cancel()
 		return false, errors.New("simulated transient DB error with concurrent cancel")
 	}
-	return s.TriggerStore.ReturnFiringTriggerFireToWaiting(ctx, id, errMsg)
+	return s.TriggerStore.ReturnFiringTriggerFireToWaiting(ctx, id, expectedAttempts, errMsg)
 }
 
 // TestHandleFireRetryItem_TransientReturnWaitingErrorRecovers verifies that a

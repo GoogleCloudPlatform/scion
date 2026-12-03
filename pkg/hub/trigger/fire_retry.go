@@ -42,17 +42,18 @@ const (
 	MaxWaitingFiresPerTarget  = 100
 	MaxWaitingFiresPerProject = 1000
 
-	ExecutorKindTriggerRetryDrainer = "trigger_retry_drainer"
+	ExecutorKindTriggerRetryDrainer = store.TriggerFireExecutorKindTriggerRetryDrainer
 	ExecutorIDPrefixTriggerFire     = "trigger_fire:"
 
 	// Content-free generic error/reason texts for offline queue outcomes (§6.2).
-	ErrFireOfflineQueueFull     = "offline queue full"
-	ErrFireOfflineQueueExpired  = "offline queue expired"
-	ErrFireDroppedByQueueLimits = "dropped by queue limits"
-	ErrFireTriggerChanged       = "trigger changed"
-	ErrFireEventDeleted         = "event deleted"
-	ErrFireTargetDeleted        = "target deleted"
-	ErrFireTargetNotRunning     = "target not running"
+	ErrFireOfflineQueueFull      = "offline queue full"
+	ErrFireOfflineQueueExpired   = "offline queue expired"
+	ErrFireDroppedByQueueLimits  = "dropped by queue limits"
+	ErrFireTriggerChanged        = "trigger changed"
+	ErrFireEventDeleted          = "event deleted"
+	ErrFireTargetDeleted         = "target deleted"
+	ErrFireTargetNotRunning      = "target not running"
+	ErrFirePriorDeliveryDetected = "prior_delivery_detected"
 )
 
 // FireRetryQueuePayload is the JSON payload stored in durable_queue_items for
@@ -248,6 +249,10 @@ func (d *Dispatcher) HandleFireRetryItem(ctx context.Context, item durablequeue.
 		return durablequeue.Result{Done: true}
 	}
 
+	if fire.DeliveryStartedAt != nil {
+		return d.failWaitingFirePriorDelivery(ctx, fire, now)
+	}
+
 	if fire.WaitUntil != nil && !now.Before(*fire.WaitUntil) {
 		if err := d.finishWaitingFire(ctx, fire, store.TriggerFireStatusExpired, "", fire.TargetAgentID, ErrFireOfflineQueueExpired, now, fire.Attempts, nil); err != nil {
 			return durablequeue.Result{Err: errors.New("trigger: expire waiting fire failed")}
@@ -335,8 +340,21 @@ func (d *Dispatcher) HandleFireRetryItem(ctx context.Context, item durablequeue.
 		return durablequeue.Result{Err: errors.New("trigger: claim waiting fire failed")}
 	}
 	if !claimed {
-		if cur, gErr := d.store.GetTriggerFire(ctx, fire.ID); gErr == nil && cur.Status == store.TriggerFireStatusFiring {
-			return durablequeue.Result{RetryAt: firingLeaseRetryAt(cur.LeaseUntil, claimNow, item.Attempts)}
+		if cur, gErr := d.store.GetTriggerFire(ctx, fire.ID); gErr == nil {
+			if cur.Status == store.TriggerFireStatusWaiting {
+				if cur.DeliveryStartedAt != nil {
+					return d.failWaitingFirePriorDelivery(ctx, cur, claimNow)
+				}
+				// Attempts moved between read and CAS (stale snapshot): re-read
+				// on the next pass rather than dropping the queue item and
+				// stranding the waiting row.
+				return durablequeue.Result{RetryAt: claimNow.Add(FireRetryBackoff(item.Attempts))}
+			}
+			if cur.Status == store.TriggerFireStatusFiring {
+				return durablequeue.Result{RetryAt: firingLeaseRetryAt(cur.LeaseUntil, claimNow, item.Attempts)}
+			}
+		} else if !errors.Is(gErr, store.ErrNotFound) {
+			return durablequeue.Result{RetryAt: claimNow.Add(FireRetryBackoff(item.Attempts))}
 		}
 		return durablequeue.Result{Done: true}
 	}
@@ -396,9 +414,11 @@ func (d *Dispatcher) HandleFireRetryItem(ctx context.Context, item durablequeue.
 			Kind: ExecutorKindTriggerRetryDrainer,
 			ID:   ExecutorIDPrefixTriggerFire + fire.ID,
 		},
-		FireAt:   ev.ReceivedAt,
-		Attempts: nextAttempts,
-		Tracked:  tracker,
+		FireAt:         ev.ReceivedAt,
+		Attempts:       nextAttempts,
+		Tracked:        tracker,
+		FireAttempts:   &nextAttempts,
+		BeforeDelivery: d.beforeDeliveryGate(fire.ID, nextAttempts),
 	}
 
 	fireCtx, cancelFire := context.WithTimeout(ctx, d.perFireTimeout)
@@ -411,24 +431,29 @@ func (d *Dispatcher) HandleFireRetryItem(ctx context.Context, item durablequeue.
 		targetID = fire.TargetAgentID
 	}
 
+	if out.Status == hubfire.FireStatusLeaseLost {
+		d.recordFireMetric(act.Type, hubfire.FireStatusLeaseLost.String(), "")
+		return d.retryResultAfterFencedOutcome(ctx, fire.ID, finishedAt, nextAttempts, item.Attempts, "trigger: fire lease lost")
+	}
+
 	if out.Status == hubfire.FireStatusWaiting {
 		// If the deadline passed during the attempt (e.g. a 90s wake), expire
 		// immediately instead of scheduling another retry.
 		if fire.WaitUntil != nil && !finishedAt.Before(*fire.WaitUntil) {
-			if fErr := d.finishFiringRetryFire(ctx, fire, store.TriggerFireStatusExpired, "", targetID, ErrFireOfflineQueueExpired, finishedAt, nil); fErr != nil {
+			if fErr := d.finishFiringRetryFire(ctx, fire, nextAttempts, store.TriggerFireStatusExpired, "", targetID, ErrFireOfflineQueueExpired, finishedAt, nil); fErr != nil {
 				return durablequeue.Result{Err: errors.New("trigger: expire waiting fire failed")}
 			}
 			return durablequeue.Result{Done: true}
 		}
 
-		returned, rErr := d.returnFiringFireToWaiting(ctx, fire.ID, out.Error)
+		returned, rErr := d.returnFiringFireToWaiting(ctx, fire.ID, nextAttempts, out.Error)
 		if rErr != nil {
 			d.logger.Warn("trigger: failed to return firing retry to waiting",
 				"fireID", fire.ID, "attempts", nextAttempts, "error", rErr)
 			return durablequeue.Result{Err: errors.New("trigger: return waiting fire failed")}
 		}
 		if !returned {
-			return durablequeue.Result{Done: true}
+			return d.retryResultAfterFencedOutcome(ctx, fire.ID, finishedAt, nextAttempts, item.Attempts, "trigger: return waiting fire fenced")
 		}
 
 		retryAt := finishedAt.Add(FireRetryBackoff(nextAttempts))
@@ -467,10 +492,106 @@ func (d *Dispatcher) HandleFireRetryItem(ctx context.Context, item durablequeue.
 	}
 
 	statusStr := normalizeFireStatus(out.Status, out.Error)
-	if fErr := d.finishFiringRetryFire(ctx, fire, statusStr, out.ResultRef, targetID, out.Error, finishedAt, out.AfterRecord); fErr != nil {
+	if out.Detached {
+		writeCtx, cancelWrite := storeWriteContext(ctx)
+		d.recordFireMetric(act.Type, statusStr, out.Error)
+		if d.fireAudit != nil {
+			d.fireAudit.RecordFire(writeCtx, FireAuditRecord{
+				ProjectID:      tr.ProjectID,
+				TriggerID:      tr.ID,
+				EventID:        ev.ID,
+				FireID:         fire.ID,
+				ActionIndex:    fire.ActionIndex,
+				ActionType:     act.Type,
+				Status:         statusStr,
+				MatchedThrough: fire.MatchedThrough,
+				DecidedDialect: fire.DecidedDialect,
+			})
+		}
+		if out.AfterRecord != nil {
+			out.AfterRecord(writeCtx)
+		}
+		cancelWrite()
+		return durablequeue.Result{Done: true}
+	}
+	if fErr := d.finishFiringRetryFire(ctx, fire, nextAttempts, statusStr, out.ResultRef, targetID, out.Error, finishedAt, out.AfterRecord); fErr != nil {
 		return durablequeue.Result{Err: errors.New("trigger: finish waiting fire failed")}
 	}
 	return durablequeue.Result{Done: true}
+}
+
+const (
+	// MaxN3Retries=2 in TriggerFireD5Complete.tla -> 1 initial attempt + at most 2 retries (3 total).
+	startDeliveryMaxAttempts = 3
+	startDeliveryBaseBackoff = 50 * time.Millisecond
+)
+
+func (d *Dispatcher) beforeDeliveryGate(fireID string, expectedAttempts int) func(context.Context) error {
+	return func(ctx context.Context) error {
+		var lastErr error
+		for attempt := 0; attempt < startDeliveryMaxAttempts; attempt++ {
+			if attempt > 0 {
+				if ctx.Err() != nil {
+					break
+				}
+				delay := startDeliveryBaseBackoff << (attempt - 1)
+				// Sleep via context.WithTimeout to satisfy TestIngress_NoBackgroundCleanupGoroutinesOrTickersOnBoundedTables.
+				delayCtx, cancelDelay := context.WithTimeout(ctx, delay)
+				<-delayCtx.Done()
+				cancelDelay()
+				if ctx.Err() != nil {
+					break
+				}
+			}
+			writeCtx, cancelWrite := storeWriteContext(ctx)
+			started, err := d.store.StartTriggerFireDelivery(writeCtx, fireID, expectedAttempts, d.now().UTC())
+			cancelWrite()
+			if err == nil {
+				if started {
+					return nil
+				}
+				// 0 rows (lease lost, row moved, or ambiguous prior commit): never retry.
+				return hubfire.ErrFireLeaseLost
+			}
+			lastErr = err
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+				break
+			}
+		}
+		d.logger.Warn("trigger: pre-delivery marker CAS failed",
+			"fireID", fireID, "attempts", expectedAttempts, "error", lastErr)
+		return lastErr
+	}
+}
+
+func (d *Dispatcher) retryResultAfterFencedOutcome(
+	ctx context.Context,
+	fireID string,
+	now time.Time,
+	nextAttempts, itemAttempts int,
+	errText string,
+) durablequeue.Result {
+	cur, gErr := d.store.GetTriggerFire(ctx, fireID)
+	if gErr != nil {
+		if errors.Is(gErr, store.ErrNotFound) || errors.Is(gErr, store.ErrInvalidInput) {
+			return durablequeue.Result{Done: true}
+		}
+		return durablequeue.Result{Err: errors.New(errText)}
+	}
+	switch cur.Status {
+	case store.TriggerFireStatusWaiting:
+		return durablequeue.Result{
+			RetryAt: now.Add(FireRetryBackoff(nextAttempts)),
+			Err:     errors.New(errText),
+		}
+	case store.TriggerFireStatusFiring:
+		return durablequeue.Result{
+			RetryAt: firingLeaseRetryAt(cur.LeaseUntil, now, itemAttempts),
+			Err:     errors.New(errText),
+		}
+	default:
+		return durablequeue.Result{Done: true}
+	}
 }
 
 const (
@@ -496,7 +617,7 @@ func firingLeaseRetryAt(leaseUntil, now time.Time, attempts int) time.Time {
 // single blip does not strand the fire in firing until the hourly reaper kills
 // it. If a retry sees affected==0, it checks whether a prior attempt already
 // committed the waiting transition so the caller does not drop the queue item.
-func (d *Dispatcher) returnFiringFireToWaiting(ctx context.Context, fireID, errMsg string) (bool, error) {
+func (d *Dispatcher) returnFiringFireToWaiting(ctx context.Context, fireID string, expectedAttempts int, errMsg string) (bool, error) {
 	var lastErr error
 	for attempt := 0; attempt < returnWaitingMaxAttempts; attempt++ {
 		if attempt > 0 {
@@ -509,7 +630,7 @@ func (d *Dispatcher) returnFiringFireToWaiting(ctx context.Context, fireID, errM
 			cancelWait()
 		}
 		writeCtx, cancelWrite := storeWriteContext(ctx)
-		returned, err := d.store.ReturnFiringTriggerFireToWaiting(writeCtx, fireID, errMsg)
+		returned, err := d.store.ReturnFiringTriggerFireToWaiting(writeCtx, fireID, expectedAttempts, errMsg)
 		if err == nil {
 			if returned || attempt == 0 {
 				cancelWrite()
@@ -518,7 +639,7 @@ func (d *Dispatcher) returnFiringFireToWaiting(ctx context.Context, fireID, errM
 			cur, gErr := d.store.GetTriggerFire(writeCtx, fireID)
 			cancelWrite()
 			if gErr == nil {
-				return cur.Status == store.TriggerFireStatusWaiting, nil
+				return cur.Status == store.TriggerFireStatusWaiting && cur.Attempts == expectedAttempts, nil
 			}
 			if errors.Is(gErr, store.ErrNotFound) || errors.Is(gErr, store.ErrInvalidInput) {
 				return false, nil
@@ -538,6 +659,7 @@ func (d *Dispatcher) returnFiringFireToWaiting(ctx context.Context, fireID, errM
 func (d *Dispatcher) finishFiringRetryFire(
 	ctx context.Context,
 	fire *store.TriggerFire,
+	expectedAttempts int,
 	status, resultRef, targetAgentID, errMsg string,
 	finishedAt time.Time,
 	afterRecord func(context.Context),
@@ -545,7 +667,7 @@ func (d *Dispatcher) finishFiringRetryFire(
 	writeCtx, cancelWrite := storeWriteContext(ctx)
 	defer cancelWrite()
 
-	finished, err := d.store.FinishTriggerFire(writeCtx, fire.ID, status, resultRef, targetAgentID, errMsg, finishedAt)
+	finished, err := d.store.FinishClaimedTriggerFire(writeCtx, fire.ID, status, resultRef, targetAgentID, errMsg, finishedAt, expectedAttempts)
 	if err != nil {
 		d.logger.Warn("trigger: failed to finish claimed retry fire",
 			"fireID", fire.ID, "triggerID", fire.TriggerID, "status", status, "error", err)
@@ -559,6 +681,15 @@ func (d *Dispatcher) finishFiringRetryFire(
 		afterRecord(writeCtx)
 	}
 	return nil
+}
+
+func (d *Dispatcher) failWaitingFirePriorDelivery(ctx context.Context, fire *store.TriggerFire, now time.Time) durablequeue.Result {
+	d.logger.Warn("trigger: waiting fire has delivery marker set; refusing re-delivery",
+		"fireID", fire.ID, "triggerID", fire.TriggerID, "eventID", fire.EventID)
+	if err := d.finishWaitingFire(ctx, fire, store.TriggerFireStatusFailed, "", fire.TargetAgentID, ErrFirePriorDeliveryDetected, now, fire.Attempts, nil); err != nil {
+		return durablequeue.Result{Err: errors.New("trigger: fail waiting fire with prior delivery failed")}
+	}
+	return durablequeue.Result{Done: true}
 }
 
 func (d *Dispatcher) finishWaitingFire(
@@ -634,7 +765,7 @@ func (d *Dispatcher) parkWaitingFire(
 			finishErr error
 		)
 		tracker.record(func() {
-			finished, finishErr = d.store.FinishTriggerFire(ctx, fire.ID, store.TriggerFireStatusSkipped, "", out.TargetAgentID, ErrFireTargetNotRunning, finishedAt)
+			finished, finishErr = d.store.FinishClaimedTriggerFire(ctx, fire.ID, store.TriggerFireStatusSkipped, "", out.TargetAgentID, ErrFireTargetNotRunning, finishedAt, fire.Attempts)
 		})
 		if finishErr != nil {
 			return finishErr
@@ -724,7 +855,7 @@ func (d *Dispatcher) parkWaitingFire(
 	}
 
 	if capExceeded {
-		finished, fErr := d.store.FinishTriggerFire(ctx, fire.ID, store.TriggerFireStatusSkipped, "", out.TargetAgentID, ErrFireOfflineQueueFull, finishedAt)
+		finished, fErr := d.store.FinishClaimedTriggerFire(ctx, fire.ID, store.TriggerFireStatusSkipped, "", out.TargetAgentID, ErrFireOfflineQueueFull, finishedAt, fire.Attempts)
 		if fErr != nil {
 			return fErr
 		}

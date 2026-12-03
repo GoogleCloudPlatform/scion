@@ -19,6 +19,7 @@ package hubfire
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
@@ -131,18 +132,33 @@ type FireRequest struct {
 	// auto-wake of hub-suspended agents), used by hub-authored failure
 	// notifications (Stage 2 §10).
 	NoWake bool
+	// FireAttempts, when non-nil, carries the trigger_fires.attempts value of
+	// the caller's active claim so detached admission paths (e.g.
+	// CreateScheduledExecRun) can fence their firing->fired transition
+	// (ptone/scion#10607).
+	FireAttempts *int
+	// BeforeDelivery, when set by an adapter, commits the pre-delivery marker
+	// strictly after offline/waiting checks and strictly before the first
+	// irreversible delivery effect (ptone/scion#10607). Returning an error
+	// aborts delivery with FireStatusLeaseLost and zero side effects.
+	BeforeDelivery func(ctx context.Context) error
 }
+
+// ErrFireLeaseLost is returned by BeforeDelivery when the pre-delivery marker
+// CAS affects 0 rows (lease lost, stale attempts, or row moved).
+var ErrFireLeaseLost = errors.New("trigger fire lease lost")
 
 // FireStatus is the terminal outcome classification of a fire.
 type FireStatus string
 
 const (
-	FireStatusFired   FireStatus = "fired"
-	FireStatusWaiting FireStatus = "waiting"
-	FireStatusFailed  FireStatus = "failed"
-	FireStatusRefused FireStatus = "refused"
-	FireStatusSkipped FireStatus = "skipped"
-	FireStatusExpired FireStatus = "expired"
+	FireStatusFired     FireStatus = "fired"
+	FireStatusWaiting   FireStatus = "waiting"
+	FireStatusFailed    FireStatus = "failed"
+	FireStatusRefused   FireStatus = "refused"
+	FireStatusSkipped   FireStatus = "skipped"
+	FireStatusExpired   FireStatus = "expired"
+	FireStatusLeaseLost FireStatus = "lease_lost"
 )
 
 // String returns the string form of s.
