@@ -17,6 +17,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/version"
 )
 
 // deleteRepairingRuntime embeds MockRuntime and implements
@@ -893,5 +894,78 @@ func TestDeleteTarget_ContainerlessRepairUsesHarnessConfigDirWithRegistry(t *tes
 	}
 	if _, statErr := os.Stat(agentDir); !errors.Is(statErr, fs.ErrNotExist) {
 		t.Errorf("expected agentDir %s to be removed, stat err = %v", agentDir, statErr)
+	}
+}
+
+// A start may also have applied an image_tag: the version default of a
+// release build, or a SCION_IMAGE_TAG value. With the container gone and only
+// the tagged image cached, the repair finds it from the bare harness image.
+func TestDeleteTarget_ContainerlessRepairAppliesImageTag(t *testing.T) {
+	for _, tc := range []struct {
+		name, binaryVersion, envTag, registry, want string
+	}{
+		{"release version default with image_registry", "nightly-20261201", "", "registry.example/scion",
+			"registry.example/scion/scion-copilot:nightly-20261201"},
+		{"SCION_IMAGE_TAG without image_registry", "", "custom-1", "",
+			"scion-copilot:custom-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setSeam(t, &version.Version, tc.binaryVersion)
+			t.Setenv("SCION_IMAGE_TAG", tc.envTag)
+			t.Setenv("SCION_IMAGE_REGISTRY", "")
+			projectDir, agentDir, homeDir := setupDeleteRepairProject(t, "alpha", "")
+			global := filepath.Join(os.Getenv("HOME"), ".scion")
+			hcDir := filepath.Join(global, "harness-configs", "copilot")
+			if err := os.MkdirAll(hcDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(hcDir, "config.yaml"), []byte("harness: copilot\nimage: scion-copilot:latest\nuser: scion\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			settings := "schema_version: \"1\"\n"
+			if tc.registry != "" {
+				settings += "image_registry: " + tc.registry + "\n"
+			}
+			if err := os.WriteFile(filepath.Join(global, "settings.yaml"), []byte(settings), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			repaired := deleteFailingUntilRepaired(t, homeDir)
+			rt := &deleteRepairingRuntime{
+				MockRuntime: &runtime.MockRuntime{},
+				localImages: map[string]bool{tc.want: true},
+				onRepair: func(runtime.AgentHomeOwnershipRepair) error {
+					*repaired = true
+					return nil
+				},
+			}
+			if _, err := NewManager(rt).DeleteTarget(context.Background(), "alpha", "", runtime.RunRef{}, true, projectDir, false); err != nil {
+				t.Fatalf("DeleteTarget failed: %v (image checks %v)", err, rt.imageChecks)
+			}
+			if len(rt.repairs) != 1 || rt.repairs[0].Image != tc.want {
+				t.Fatalf("repairs = %+v, want one on %q (image checks %v)", rt.repairs, tc.want, rt.imageChecks)
+			}
+			if _, statErr := os.Stat(agentDir); !errors.Is(statErr, fs.ErrNotExist) {
+				t.Errorf("expected agentDir %s to be removed, stat err = %v", agentDir, statErr)
+			}
+		})
+	}
+}
+
+// A development build with no image_tag set tries no tagged image.
+func TestResolveDeleteRepairImage_DevBuildTriesNoTaggedImage(t *testing.T) {
+	setSeam(t, &version.Version, "")
+	t.Setenv("SCION_IMAGE_TAG", "")
+	t.Setenv("SCION_IMAGE_REGISTRY", "registry.example/scion")
+	t.Setenv("HOME", t.TempDir())
+	settings := &config.VersionedSettings{
+		HarnessConfigs: map[string]config.HarnessConfigEntry{"copilot": {Image: "scion-copilot:latest"}},
+	}
+	rt := &deleteRepairingRuntime{MockRuntime: &runtime.MockRuntime{}}
+	if got := resolveDeleteRepairImage(context.Background(), rt, "", "", "", settings); got != "" {
+		t.Errorf("image = %q, want none", got)
+	}
+	want := []string{"scion-copilot:latest", "registry.example/scion/scion-copilot:latest"}
+	if len(rt.imageChecks) != len(want) || rt.imageChecks[0] != want[0] || rt.imageChecks[1] != want[1] {
+		t.Errorf("image checks = %v, want %v", rt.imageChecks, want)
 	}
 }

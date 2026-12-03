@@ -17,6 +17,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/rootopen"
+	"github.com/GoogleCloudPlatform/scion/pkg/version"
 )
 
 // Seams for tests to simulate foreign-owned files without root/chown.
@@ -249,12 +250,12 @@ func resolveDeleteRepairCandidateHomes(ctx context.Context, agentName, sharerKey
 // ownership repair helper (which runs with --pull=never). It checks the
 // agent's recorded image first, then the image of the agent's runtime entry
 // that the caller resolved before the entry was removed, then the project's
-// effective harness-config images (from settings, then from the project's
-// and the global harness-configs/ directories), each also with the effective
-// image_registry applied: a Hub with image_registry runs agents on
-// <registry>/<image> while harness configs name the bare image, and once the
-// entry is gone (a retried delete) that is the only way to find it. It never
-// pulls an image during delete.
+// effective harness-config images (from settings, then from the
+// harness-configs/ directories), each also with the effective image_registry
+// and image_tag applied: a Hub with image_registry runs agents on
+// <registry>/<image>[:<tag>] while harness configs name the bare image, and
+// once the entry is gone (a retried delete) that is the only way to find
+// it. It never pulls an image during delete.
 func resolveDeleteRepairImage(ctx context.Context, rt runtime.Runtime, resolvedProjectDir, preDeleteImage, runtimeImage string, settings *config.VersionedSettings) string {
 	var candidates []string
 	seen := map[string]struct{}{}
@@ -276,9 +277,23 @@ func resolveDeleteRepairImage(ctx context.Context, rt runtime.Runtime, resolvedP
 	// start (run.go). ImageRegistryLayers is nil-safe.
 	imageRegistry := config.ResolveImageRegistryLayers(
 		settings.ImageRegistryLayers("", config.ImageRegistryFromEnv())).Value
+	// The image_tag a start may have applied (ptone/scion#6625): the
+	// version default of a release build, or a SCION_IMAGE_TAG or
+	// settings-file value. A tag set only in the hub database is not
+	// visible here. Whether the hub applied it depends on its experiments,
+	// so the tagged form is tried in addition to the untagged one.
+	imageTag, err := config.EffectiveImageTag(config.ResolveImageTagLayers(
+		settings.ImageTagLayers("", config.ImageTagFromEnv())).Value, version.Version)
+	if err != nil {
+		imageTag = ""
+	}
 	addHarness := func(img string) {
 		add(img)
 		add(config.RewriteImageRegistry(img, imageRegistry))
+		if imageTag != "" {
+			add(config.RewriteImageTag(img, imageTag))
+			add(config.RewriteImageRef(img, imageRegistry, imageTag))
+		}
 	}
 	if settings != nil {
 		if settings.DefaultHarnessConfig != "" {
@@ -295,9 +310,11 @@ func resolveDeleteRepairImage(ctx context.Context, rt runtime.Runtime, resolvedP
 			addHarness(settings.HarnessConfigs[name].Image)
 		}
 	}
-	// Harness configs on disk (the project's, then the global
-	// harness-configs/ directory): a Hub keeps its harness configs there,
-	// not in settings. Their images are only checked for local presence.
+	// Harness configs on disk (ListHarnessConfigDirs: the global and the
+	// project's harness-configs/ directories, a project entry replacing a
+	// global one of the same name, in name order): a Hub keeps its harness
+	// configs there, not in settings. Their images are only checked for
+	// local presence.
 	if dirs, err := config.ListHarnessConfigDirs(resolvedProjectDir); err == nil {
 		for _, hc := range dirs {
 			addHarness(hc.Config.Image)
