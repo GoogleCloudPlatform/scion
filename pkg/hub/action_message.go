@@ -572,23 +572,10 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		return hubfire.FireOutcome{}, err
 	}
 
-	// Commit the pre-delivery marker strictly after template rendering, wake,
-	// and offline/FireStatusWaiting checks, and strictly before the first
-	// irreversible delivery effect (store.Message persistence or dispatch).
-	// A wake without delivery (since wake runs before the marker) is the
-	// accepted cost on a lost lease.
-	// On CAS failure/error, abort with content-free FireStatusLeaseLost.
-	if req.BeforeDelivery != nil {
-		if bdErr := req.BeforeDelivery(ctx); bdErr != nil {
-			return hubfire.FireOutcome{
-				Status: hubfire.FireStatusLeaseLost,
-			}, nil
-		}
-	}
-
 	// A wake fire may have spent the handler's deadline on the resume
-	// (wakeFireTarget runs on its own budget); its persist and dispatch get a
-	// fresh bound, keeping the handler's values.
+	// (wakeFireTarget runs on its own budget); its authority re-check,
+	// pre-delivery marker, persist, and dispatch get a fresh bound, keeping
+	// the handler's values.
 	var deferredEndTracking func()
 	defer func() {
 		if deferredEndTracking != nil {
@@ -609,9 +596,10 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 	retryCtx, retryCancel := context.WithTimeout(dispatchBase, scheduledMessageDispatchTimeout)
 	defer retryCancel()
 
-	// Q2 binding action-time M1/D2 re-check (ptone/scion#10466): immediately
-	// after offline/waiting/wake checks and immediately before persistence or
-	// dispatch, re-verify agent-recorded System One authority.
+	// Q2 binding action-time M1/D2 re-check (ptone/scion#10466, #10607
+	// rebase-carry): immediately after wake and offline/FireStatusWaiting
+	// checks, and strictly BEFORE #10607's BeforeDelivery marker and
+	// persistence/dispatch, re-verify agent-recorded System One authority.
 	if refused, rErr := s.recheckActionSystemOneAuthority(retryCtx, nil, req); rErr != nil {
 		return hubfire.FireOutcome{}, rErr
 	} else if refused {
@@ -620,6 +608,20 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 			Error:         trigger.ErrFireRecordedAuthorityRefused,
 			TargetAgentID: agent.ID,
 		}, nil
+	}
+
+	// Commit the pre-delivery marker strictly after template rendering, wake,
+	// offline/FireStatusWaiting checks, and authority re-check, and strictly
+	// before the first irreversible delivery effect (store.Message persistence
+	// or dispatch). A wake without delivery (since wake runs before the marker)
+	// is the accepted cost on a lost lease.
+	// On CAS failure/error, abort with content-free FireStatusLeaseLost.
+	if req.BeforeDelivery != nil {
+		if bdErr := req.BeforeDelivery(retryCtx); bdErr != nil {
+			return hubfire.FireOutcome{
+				Status: hubfire.FireStatusLeaseLost,
+			}, nil
+		}
 	}
 
 	// Persist a store.Message row before dispatch when hub.conduit_deliver is

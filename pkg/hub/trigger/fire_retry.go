@@ -377,11 +377,13 @@ func (d *Dispatcher) HandleFireRetryItem(ctx context.Context, item durablequeue.
 	}
 	retryMatchRules, matchRulesErr := MatchRules(*tr)
 	if matchRulesErr != nil {
-		// Fail closed (O3 addendum, ptone/scion#10466): a retry-time MatchRules
-		// parse error finishes the fire failed with the existing content-free
-		// evaluation-failure class (zero wake, zero provider/credential I/O, no retry).
+		// Fail closed (O3 addendum + #10607 rebase-carry, ptone/scion#10466):
+		// a retry-time MatchRules parse error finishes the fire via #10607's
+		// fenced N5 claimed-finish after the N1 claim (marker still NULL) with
+		// the content-free evaluation-failure class (zero wake, zero provider/
+		// credential I/O, no retry).
 		finishedAt := d.now().UTC()
-		if fErr := d.finishFiringRetryFire(ctx, fire, store.TriggerFireStatusFailed, "", fire.TargetAgentID, ErrFireRuleEvaluationFailed, finishedAt, nil); fErr != nil {
+		if fErr := d.finishFiringRetryFire(ctx, fire, nextAttempts, store.TriggerFireStatusFailed, "", fire.TargetAgentID, ErrFireRuleEvaluationFailed, finishedAt, nil); fErr != nil {
 			d.logger.Warn("trigger: failed to mark corrupt retry fire failed",
 				"fireID", fire.ID, "triggerID", tr.ID, "error", fErr)
 			return durablequeue.Result{Err: errors.New("trigger: fail corrupt retry fire failed")}
