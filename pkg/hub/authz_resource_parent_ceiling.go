@@ -811,6 +811,11 @@ type userSecretChain struct {
 	shapeAgentID string
 }
 
+func (c userSecretChain) Decision() ParentCeilingDecision { return c.decision }
+func (c userSecretChain) User() *store.User               { return c.user }
+func (c userSecretChain) Unrecorded() bool                { return c.unrecorded }
+func (c userSecretChain) UATIntrinsic() bool              { return c.uatIntrinsic }
+
 // Where an unrecorded chain stops (userSecretChain.shape). At depth 0 the
 // shape is the agent's own edge's; a stop further up is unrecorded_above.
 const (

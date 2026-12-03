@@ -299,3 +299,31 @@ func projectOfListItem(r Resource) (string, bool) {
 	}
 	return r.ParentID, true
 }
+
+// emitListFilterAudit writes the aggregated list-filter decision audit record
+// through the service's configured decisionAuditEmitter.
+func (a *AuthzService) emitListFilterAudit(ctx context.Context, d *DelegatedAgentIdentity, resourceType string, summary store.DecisionAuditListFilter) {
+	if a == nil || a.decisionAuditEmitter == nil || d == nil {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	request := AuthzRequest{
+		Principal:  a.principalContext(d),
+		Credential: a.credentialContext(d),
+		Resource:   Resource{Type: resourceType},
+		Action:     ActionRead,
+		Permission: summary.ItemPermission,
+	}
+	decision := Decision{
+		Allowed:         true,
+		Reason:          "agent delegation: list filter",
+		AlwaysAudit:     true,
+		AgentDelegation: buildAgentDelegationAttribution(d, ""),
+	}
+	decision = decorateDecision(decision, request, request.Principal, request.Credential, auditPermissionID(request))
+	record := buildDecisionAuditRecordWith(ctx, a.callers, request, decision)
+	record.Sampled = a.DecisionAuditSampleRate < 1.0
+	record.RecordKind = store.DecisionAuditRecordKindListFilter
+	record.ListFilter = &summary
+	a.decisionAuditEmitter.EmitDecisionAudit(ctx, record)
+}

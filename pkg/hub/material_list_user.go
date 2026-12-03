@@ -54,20 +54,20 @@ func (s *Server) agentListUserSecrets(
 	}
 	chain := s.authzService.userSecretChainVerdict(ctx, ident, nil)
 	switch {
-	case chain.decision.DenyCause == DenyCauseCeilingError:
+	case chain.Decision().DenyCause == DenyCauseCeilingError:
 		return secrets, items, false
-	case !chain.decision.Allowed && chain.unrecorded:
+	case !chain.Decision().Allowed && chain.Unrecorded():
 		s.warnUnrecordedChainRefusal(ctx, "list", agentID, chain)
 		items = append(items, materialSelectionItem(ItemResult{
 			Candidate: Candidate{Kind: MaterialKindSecret, Scope: store.ScopeUser, ScopeID: facts.Root.ID, Grant: GrantProgeny},
 			Reason:    ReasonChainUnrecorded,
-		}, "", chain.decision.Reason))
+		}, "", chain.Decision().Reason))
 		return secrets, items, true
-	case !chain.decision.Allowed:
+	case !chain.Decision().Allowed:
 		items = append(items, materialSelectionItem(ItemResult{
 			Candidate: Candidate{Kind: MaterialKindSecret, Scope: store.ScopeUser, ScopeID: facts.Root.ID, Grant: GrantProgeny},
 			Reason:    ReasonDeniedByPolicy,
-		}, "", chain.decision.Reason))
+		}, "", chain.Decision().Reason))
 		return secrets, items, true
 	}
 

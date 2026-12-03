@@ -91,7 +91,7 @@ func (s *Server) delegatedListScope(ctx context.Context, d *DelegatedAgentIdenti
 		return none, nil
 	}
 
-	issuerScope, err := a.resolveListScopesForPrincipal(ctx, st.issuerPC, permissionID)
+	issuerScope, err := a.resolveListScopesForPrincipal(ctx, st.IssuerPC(), permissionID)
 	if err != nil {
 		deny(agentDelegationCodeLookupError)
 		return none, nil
@@ -179,34 +179,8 @@ func (s *Server) flushListFilter(ctx context.Context, c *ListFilterCollector) {
 	if !due {
 		return
 	}
-	a := s.authzService
-	if a == nil || a.decisionAuditEmitter == nil {
-		return
-	}
 	d, _ := GetIdentityFromContext(ctx).(*DelegatedAgentIdentity)
-	if d == nil {
-		return
-	}
-	ctx = context.WithoutCancel(ctx)
-	request := AuthzRequest{
-		Principal:  principalContextForIdentity(d),
-		Credential: credentialContextForIdentity(d),
-		Resource:   Resource{Type: resourceType},
-		Action:     ActionRead,
-		Permission: summary.ItemPermission,
-	}
-	decision := Decision{
-		Allowed:         true,
-		Reason:          "agent delegation: list filter",
-		AlwaysAudit:     true,
-		AgentDelegation: buildAgentDelegationAttribution(d, ""),
-	}
-	decision = decorateDecision(decision, request, request.Principal, request.Credential, auditPermissionID(request))
-	record := BuildDecisionAuditRecord(ctx, request, decision)
-	record.Sampled = a.DecisionAuditSampleRate < 1.0
-	record.RecordKind = store.DecisionAuditRecordKindListFilter
-	record.ListFilter = &summary
-	a.decisionAuditEmitter.EmitDecisionAudit(ctx, record)
+	s.authzService.emitListFilterAudit(ctx, d, resourceType, summary)
 }
 
 // listDelegated pages a delegated list through listAuthorizedOrAll's

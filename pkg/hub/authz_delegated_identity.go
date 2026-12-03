@@ -199,6 +199,14 @@ func (s *DelegatedRequestState) Agent() *store.Agent {
 	return s.agent
 }
 
+// IssuerPC returns the authorizing user's principal context.
+func (s *DelegatedRequestState) IssuerPC() PrincipalContext {
+	if s == nil {
+		return PrincipalContext{}
+	}
+	return s.issuerPC
+}
+
 type delegatedRequestStateKey struct{}
 
 // ContextWithDelegatedState attaches st to ctx under a private context key.

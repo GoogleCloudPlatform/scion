@@ -40,6 +40,27 @@ type preloadedUserInputs struct {
 	err         error // per-user fail-closed error (e.g. unrecognized User.Kind)
 }
 
+func (p *preloadedUserInputs) Bindings() []*store.RoleBinding {
+	if p == nil {
+		return nil
+	}
+	return p.bindings
+}
+
+func (p *preloadedUserInputs) RawRoleDefs() map[string]*store.RoleDefinition {
+	if p == nil {
+		return nil
+	}
+	return p.rawRoleDefs
+}
+
+func (p *preloadedUserInputs) Err() error {
+	if p == nil {
+		return nil
+	}
+	return p.err
+}
+
 // preloadUserAuthzInputs loads authorization inputs for users (already fetched
 // rows, typically <=500) in a fixed number of batched queries and seeds the
 // request-local authzInputMemo (when present in ctx) so subsequent CheckAccess

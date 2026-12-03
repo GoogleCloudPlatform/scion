@@ -59,6 +59,14 @@ type ownerChainVerdict struct {
 	reason         string // withhold reason, or legacy cohort
 }
 
+func newOwnerChainVerdict(outcome ownerChainOutcome, terminalUserID, reason string) ownerChainVerdict {
+	return ownerChainVerdict{outcome: outcome, terminalUserID: terminalUserID, reason: reason}
+}
+
+func (v ownerChainVerdict) Outcome() ownerChainOutcome { return v.outcome }
+func (v ownerChainVerdict) TerminalUserID() string     { return v.terminalUserID }
+func (v ownerChainVerdict) Reason() string             { return v.reason }
+
 // ownerChainVerdictObserver is a test seam: when it holds a function, that
 // function is called with the agent ID each time ownerChainVerdict follows
 // a chain. Only tests store one; it is empty in production. It is atomic so
@@ -221,6 +229,10 @@ type ownerRowOutcome struct {
 	reason  string
 }
 
+func (o ownerRowOutcome) Deliver() bool   { return o.deliver }
+func (o ownerRowOutcome) Outcome() string { return o.outcome }
+func (o ownerRowOutcome) Reason() string  { return o.reason }
+
 // ownerChainCheck applies the rule to one agent's rows. The verdict is
 // computed on the first row. It counts and logs nothing. A nil check allows
 // every row: no authorization service is configured, the agent has no
@@ -243,6 +255,13 @@ func newOwnerChainCheck(a *AuthzService, agent *store.Agent) *ownerChainCheck {
 		return nil
 	}
 	return &ownerChainCheck{a: a, agent: agent}
+}
+
+func (c *ownerChainCheck) Agent() *store.Agent {
+	if c == nil {
+		return nil
+	}
+	return c.agent
 }
 
 // decide applies the rule to a row of rowOwner not shared with progeny:
@@ -391,6 +410,20 @@ const (
 )
 
 type ownerMaterialCounts struct{ secrets, envVars int }
+
+func (c *ownerMaterialCounts) Secrets() int {
+	if c == nil {
+		return 0
+	}
+	return c.secrets
+}
+
+func (c *ownerMaterialCounts) EnvVars() int {
+	if c == nil {
+		return 0
+	}
+	return c.envVars
+}
 
 func (c *ownerMaterialCounts) add(kind string) {
 	if kind == ownerMaterialKindEnvVar {

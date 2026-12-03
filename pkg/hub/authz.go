@@ -248,6 +248,12 @@ type Decision struct {
 	Provenance *DecisionProvenance `json:"provenance,omitempty"`
 }
 
+// AdoptionRemediable reports whether a ceiling_unrecorded denial can be
+// addressed by delegation-provenance adoption.
+func (d Decision) AdoptionRemediable() bool {
+	return d.adoptionRemediable
+}
+
 // ParentProof returns a copy of the parent authority proof attached by step 10,
 // or nil when the permission has no parent ceiling.
 func (d Decision) ParentProof() *ParentProof {
