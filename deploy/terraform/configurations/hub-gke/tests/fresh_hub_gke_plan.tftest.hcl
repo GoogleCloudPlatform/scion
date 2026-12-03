@@ -975,3 +975,17 @@ run "shared_health_check_non_covering_port_range_fails_plan" {
 
   expect_failures = [data.http.shared_health_check[0]]
 }
+
+run "shared_health_check_non_tcp_protocol_fails_plan" {
+  command = plan
+
+  override_data {
+    target = data.http.shared_health_check[0]
+    values = {
+      status_code   = 200
+      response_body = "{\"name\":\"tfha-allow-lb-hc\",\"disabled\":false,\"allowed\":[{\"IPProtocol\":\"udp\",\"ports\":[\"8080\"]}]}"
+    }
+  }
+
+  expect_failures = [data.http.shared_health_check[0]]
+}
