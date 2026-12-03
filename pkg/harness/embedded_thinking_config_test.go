@@ -49,7 +49,8 @@ func TestEmbeddedHarnessThinkingBlocks(t *testing.T) {
 			Levels: []config.HarnessThinkingLevel{
 				{Max: 25, Value: "low"},
 				{Max: 50, Value: "medium"},
-				{Max: 100, Value: "high"},
+				{Max: 75, Value: "high"},
+				{Max: 100, Value: "xhigh"},
 			},
 		},
 		// No Default: an unset level leaves Claude Code's per-model default

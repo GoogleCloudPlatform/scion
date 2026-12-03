@@ -1037,7 +1037,8 @@ ANTIGRAVITY_THINKING = {
     "levels": [
         {"max": 25, "value": "low"},
         {"max": 50, "value": "medium"},
-        {"max": 100, "value": "high"},
+        {"max": 75, "value": "high"},
+        {"max": 100, "value": "xhigh"},
     ],
 }
 
@@ -1090,16 +1091,23 @@ class ProvisionThinkingWiringTest(unittest.TestCase):
             ("50", "medium"),
             ("51", "high"),
             ("60", "high"),  # medium under the old 50/75 cut points
-            ("100", "high"),
-            ("150", "high"),
+            ("75", "high"),
+            ("76", "xhigh"),
+            ("100", "xhigh"),
+            ("150", "xhigh"),
             ("-5", "low"),  # silently dropped by the old .isdigit() check
         )
         for raw, tier in cases:
             with self.subTest(raw=raw):
                 wrapper, warnings = self._wrapper(raw)
-                self.assertIn(f"--effort {tier} ", wrapper)
                 self.assertEqual(wrapper.count("--effort"), 1)
                 self.assertEqual(warnings, [])
+                if tier != "xhigh":
+                    self.assertIn(f"--effort {tier} ", wrapper)
+                else:
+                    # xhigh is resolved per-model at runtime in agy-wrapper.sh.
+                    self.assertIn("--effort ", wrapper)
+                    self.assertIn("xhigh", wrapper)
 
     def test_effort_tier_is_shell_quoted(self) -> None:
         """Tier values come from config.yaml (any non-empty string), so a
@@ -1451,6 +1459,255 @@ class ProvisionModelEffortConflictTest(unittest.TestCase):
         self.assertEqual(
             argv,
             ["--dangerously-skip-permissions", "--effort", "low", "--model", "gemini-4-neon", "-prompt-interactive", "hi"],
+        )
+
+
+class ProvisionXhighModelSupportTest(unittest.TestCase):
+    """Covers ptone/scion#10713: `agy --effort xhigh` is only sent for model
+    families that accept it (gemini-4-neon, gemini-4-hydrogen); unsupported
+    and unknown models fall back to `high`, while other effort levels are
+    unchanged."""
+
+    def _run_wrapper_with_thinking(
+        self,
+        tmp: str,
+        wrapper_args: list[str],
+        *,
+        scion_model: str | None = None,
+        thinking_level: str | None = None,
+        harness_config: dict[str, Any] | None = None,
+    ) -> list[str]:
+        if harness_config is None:
+            harness_config = _load_shipped_config()
+            harness_config["thinking"] = ANTIGRAVITY_THINKING
+        provision_env: dict[str, str | None] = {
+            "SCION_MODEL": scion_model,
+            "SCION_THINKING_LEVEL": thinking_level,
+            "GOOGLE_CLOUD_PROJECT": "test-proj",
+            "GOOGLE_CLOUD_LOCATION": "global",
+            "GOOGLE_CLOUD_REGION": None,
+        }
+        with env_vars(**provision_env), unittest.mock.patch.object(
+            provision,
+            "_probe_agy_version",
+            return_value=provision._AgyVersionProbe((1, 5, 22), "ok", ""),
+        ):
+            _invoke(
+                tmp,
+                env_vars=["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"],
+                explicit_type="vertex-ai",
+                harness_config=harness_config,
+            )
+
+        wrapper_path = os.path.join(tmp, ".scion", "harness", "agy-wrapper.sh")
+        check = subprocess.run(["bash", "-n", wrapper_path], capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, f"bash -n failed: {check.stderr}")
+
+        stub_bin = os.path.join(tmp, "stub-bin")
+        os.makedirs(stub_bin, exist_ok=True)
+        argv_out = os.path.join(tmp, "agy-argv.json")
+        stub_agy = os.path.join(stub_bin, "agy")
+        with open(stub_agy, "w", encoding="utf-8") as f:
+            f.write(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                f"with open({argv_out!r}, 'w', encoding='utf-8') as out:\n"
+                "    json.dump(sys.argv[1:], out)\n"
+            )
+        os.chmod(stub_agy, 0o755)
+
+        run_env = {
+            "PATH": stub_bin + os.pathsep + os.environ.get("PATH", ""),
+            "HOME": tmp,
+            "GOOGLE_CLOUD_PROJECT": "test-proj",
+            "GOOGLE_CLOUD_LOCATION": "global",
+        }
+        res = subprocess.run(
+            [wrapper_path, *wrapper_args],
+            env=run_env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, f"wrapper failed: {res.stderr}")
+        with open(argv_out, "r", encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_supports_xhigh_table(self) -> None:
+        cases = (
+            ("gemini-4-neon", True),
+            ("gemini-4-hydrogen", True),
+            ("gemini-4-neon-medium", True),
+            ("gemini-4-neon-xhigh", True),
+            ("gemini-4-hydrogen-low", True),
+            ("gemini-4-neon-preview", True),
+            ("gemini-4-hydrogen-001", True),
+            ("Gemini-4-Neon", True),
+            ("GEMINI-4-HYDROGEN", True),
+            ("  gemini-4-neon  ", True),
+            ("gemini-4-carbon", False),
+            ("gemini-3.1-pro", False),
+            ("gemini-3.8-flash", False),
+            ("Gemini 3.8 Flash (Medium)", False),
+            ("claude-sonnet-4", False),
+            ("unknown-model", False),
+            ("gemini-4-neon2", False),
+            ("gemini-4-hydrogen2", False),
+            ("my-gemini-4-neon", False),
+            ("", False),
+            ("   ", False),
+        )
+        for model, want in cases:
+            with self.subTest(model=model):
+                self.assertEqual(provision._supports_xhigh(model), want)
+
+    def test_resolve_effort_for_model_table(self) -> None:
+        cases = (
+            ("xhigh", "gemini-4-neon", "xhigh"),
+            ("xhigh", "gemini-4-hydrogen", "xhigh"),
+            ("xhigh", "gemini-4-neon-preview", "xhigh"),
+            ("xhigh", "gemini-3.1-pro", "high"),
+            ("xhigh", "gemini-4-carbon", "high"),
+            ("xhigh", "unknown-model", "high"),
+            ("xhigh", "", "high"),
+            ("high", "gemini-4-neon", "high"),
+            ("high", "gemini-3.1-pro", "high"),
+            ("medium", "gemini-3.1-pro", "medium"),
+            ("low", "unknown-model", "low"),
+            ("high max", "unknown-model", "high max"),
+            (None, "gemini-3.1-pro", None),
+        )
+        for tier, model, want in cases:
+            with self.subTest(tier=tier, model=model):
+                self.assertEqual(provision._resolve_effort_for_model(tier, model), want)
+
+    def test_provision_and_wrapper_effort_by_model_and_level(self) -> None:
+        cases = (
+            # Supported models via aliases and concrete IDs -> xhigh at 76/100/150
+            ("alias_small_100", "small", "100", "xhigh", "gemini-4-hydrogen"),
+            ("alias_medium_100", "medium", "100", "xhigh", "gemini-4-hydrogen"),
+            ("alias_large_100", "large", "100", "xhigh", "gemini-4-neon"),
+            ("alias_xl_76", "extra-large", "76", "xhigh", "gemini-4-neon"),
+            ("alias_xl_150", "extra-large", "150", "xhigh", "gemini-4-neon"),
+            ("concrete_neon_100", "gemini-4-neon", "100", "xhigh", "gemini-4-neon"),
+            ("concrete_hydrogen_100", "gemini-4-hydrogen", "100", "xhigh", "gemini-4-hydrogen"),
+            ("concrete_neon_preview_100", "gemini-4-neon-preview", "100", "xhigh", "gemini-4-neon-preview"),
+            ("concrete_neon_mixed_case_100", "Gemini-4-Neon", "100", "xhigh", "Gemini-4-Neon"),
+            ("concrete_neon_suffixed_100", "gemini-4-neon-medium", "100", "xhigh", "gemini-4-neon"),
+            # Unsupported and unknown models -> fall back to high at 76/100
+            ("unsupported_31pro_100", "gemini-3.1-pro", "100", "high", "gemini-3.1-pro"),
+            ("unsupported_carbon_76", "gemini-4-carbon", "76", "high", "gemini-4-carbon"),
+            ("unknown_model_100", "unknown-future-model", "100", "high", "unknown-future-model"),
+            ("unknown_prefix_lookalike_100", "gemini-4-neon2", "100", "high", "gemini-4-neon2"),
+            # Other effort tiers unchanged for supported, unsupported, and unknown models
+            ("supported_75_high", "large", "75", "high", "gemini-4-neon"),
+            ("unsupported_75_high", "gemini-3.1-pro", "75", "high", "gemini-3.1-pro"),
+            ("unsupported_50_medium", "gemini-3.1-pro", "50", "medium", "gemini-3.1-pro"),
+            ("unknown_25_low", "unknown-future-model", "25", "low", "unknown-future-model"),
+        )
+        for label, scion_model, level, want_effort, want_model in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                argv = self._run_wrapper_with_thinking(
+                    tmp,
+                    ["-prompt-interactive", "hi"],
+                    scion_model=scion_model,
+                    thinking_level=level,
+                )
+                self.assertEqual(
+                    argv,
+                    [
+                        "--dangerously-skip-permissions",
+                        "--effort",
+                        want_effort,
+                        "--model",
+                        want_model,
+                        "-prompt-interactive",
+                        "hi",
+                    ],
+                )
+
+    def test_runtime_caller_model_flag_controls_xhigh_fallback(self) -> None:
+        cases = (
+            # Supported default provisioned, caller overrides with unsupported model (all 4 forms)
+            ("override_unsupported_long", "large", ["--model", "gemini-3.1-pro", "-prompt-interactive", "hi"], "high", ["--model", "gemini-3.1-pro", "-prompt-interactive", "hi"]),
+            ("override_unsupported_long_eq", "large", ["--model=gemini-3.1-pro", "-prompt-interactive", "hi"], "high", ["--model=gemini-3.1-pro", "-prompt-interactive", "hi"]),
+            ("override_unsupported_short", "large", ["-model", "gemini-4-carbon", "-prompt-interactive", "hi"], "high", ["-model", "gemini-4-carbon", "-prompt-interactive", "hi"]),
+            ("override_unsupported_short_eq", "large", ["-model=unknown-model", "-prompt-interactive", "hi"], "high", ["-model=unknown-model", "-prompt-interactive", "hi"]),
+            # Unsupported model provisioned, caller overrides with supported model
+            ("override_supported_from_unsupported", "gemini-3.1-pro", ["--model", "gemini-4-neon", "-prompt-interactive", "hi"], "xhigh", ["--model", "gemini-4-neon", "-prompt-interactive", "hi"]),
+            ("override_supported_suffixed", "gemini-3.1-pro", ["--model=gemini-4-hydrogen-medium", "-prompt-interactive", "hi"], "xhigh", ["--model=gemini-4-hydrogen", "-prompt-interactive", "hi"]),
+            ("override_supported_mixed_case", "gemini-3.1-pro", ["--model", "Gemini-4-Neon", "-prompt-interactive", "hi"], "xhigh", ["--model", "Gemini-4-Neon", "-prompt-interactive", "hi"]),
+            ("override_lookalike_unsupported", "large", ["--model", "gemini-4-neon2", "-prompt-interactive", "hi"], "high", ["--model", "gemini-4-neon2", "-prompt-interactive", "hi"]),
+        )
+        for label, scion_model, wrapper_args, want_effort, want_tail in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                argv = self._run_wrapper_with_thinking(
+                    tmp,
+                    wrapper_args,
+                    scion_model=scion_model,
+                    thinking_level="100",
+                )
+                self.assertEqual(
+                    argv,
+                    ["--dangerously-skip-permissions", "--effort", want_effort, *want_tail],
+                )
+
+    def test_empty_fallback_model_with_xhigh_falls_back_to_high(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            provision._generate_wrapper_script(
+                tmp, has_token=False, is_enterprise=False, is_adc=True,
+                model="", thinking_tier="xhigh",
+            )
+            wrapper_path = os.path.join(tmp, ".scion", "harness", "agy-wrapper.sh")
+            check = subprocess.run(["bash", "-n", wrapper_path], capture_output=True, text=True)
+            self.assertEqual(check.returncode, 0, f"bash -n failed: {check.stderr}")
+
+            stub_bin = os.path.join(tmp, "stub-bin")
+            os.makedirs(stub_bin, exist_ok=True)
+            argv_out = os.path.join(tmp, "agy-argv.json")
+            stub_agy = os.path.join(stub_bin, "agy")
+            with open(stub_agy, "w", encoding="utf-8") as f:
+                f.write(
+                    "#!/usr/bin/env python3\n"
+                    "import json, sys\n"
+                    f"with open({argv_out!r}, 'w', encoding='utf-8') as out:\n"
+                    "    json.dump(sys.argv[1:], out)\n"
+                )
+            os.chmod(stub_agy, 0o755)
+            res = subprocess.run(
+                [wrapper_path, "-prompt-interactive", "hi"],
+                env={"PATH": stub_bin + os.pathsep + os.environ.get("PATH", ""), "HOME": tmp},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"wrapper failed: {res.stderr}")
+            with open(argv_out, "r", encoding="utf-8") as f:
+                argv = json.load(f)
+        self.assertEqual(
+            argv,
+            ["--dangerously-skip-permissions", "--effort", "high", "-prompt-interactive", "hi"],
+        )
+
+    def test_provision_logs_xhigh_fallback_for_unsupported_model(self) -> None:
+        infos: list[str] = []
+        real_info = scion_harness.ProvisionContext.info
+
+        def capture(ctx: Any, message: str) -> None:
+            infos.append(message)
+            real_info(ctx, message)
+
+        harness_config = _load_shipped_config()
+        harness_config["thinking"] = ANTIGRAVITY_THINKING
+        with tempfile.TemporaryDirectory() as tmp, \
+                env_vars(SCION_MODEL="gemini-3.1-pro", SCION_THINKING_LEVEL="100"), \
+                unittest.mock.patch.object(scion_harness.ProvisionContext, "info", capture):
+            _invoke(tmp, env_vars=[], explicit_type="none", harness_config=harness_config)
+        self.assertTrue(
+            any("does not support effort=xhigh" in m and "high" in m for m in infos),
+            f"expected xhigh fallback info log, got: {infos}",
+        )
+        self.assertTrue(
+            any("model=gemini-3.1-pro tier=high" in m for m in infos),
+            f"expected effective tier=high info log, got: {infos}",
         )
 
 
