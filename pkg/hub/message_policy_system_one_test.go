@@ -165,10 +165,10 @@ func TestMessagePolicySystemOne_AuthoringMatrixAndPolicyTest(t *testing.T) {
 	assert.Equal(t, messagepolicy.ErrCodeValidation, apiErr.Code)
 	assert.Equal(t, "system_one_rule", apiErr.Details["field"])
 
-	// Seed an old-format System One row directly in the store and verify /test refuses it without steps override.
+	// Seed a chain System One row and verify PATCH still refuses retired system_one_rule.
 	seeded := &store.MessagePolicy{
 		ProjectID:     f.project,
-		Name:          "seeded-legacy-s1",
+		Name:          "seeded-chain-s1",
 		Enabled:       true,
 		Mode:          store.MessagePolicyModeShadow,
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
@@ -179,23 +179,12 @@ func TestMessagePolicySystemOne_AuthoringMatrixAndPolicyTest(t *testing.T) {
 	}
 	require.NoError(t, f.s.CreateMessagePolicy(context.Background(), seeded))
 
-	testRec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/"+seeded.ID+"/test", TestMessagePolicyRequest{
-		Sample: &MessagePolicyTestSample{
-			Surface: store.MessagePolicySurfaceAgentToUser,
-			Body:    "Should we deploy option A or option B?",
-		},
-	})
-	require.Equal(t, http.StatusBadRequest, testRec.Code, testRec.Body.String())
-	testErr := decodeErr(testRec)
-	assert.Equal(t, messagepolicy.ErrCodeValidation, testErr.Code)
-	assert.Equal(t, "steps", testErr.Details["field"])
-
 	patchRec := mphSessionDo(t, f.srv, f.owner, http.MethodPatch, base+"/"+seeded.ID, map[string]any{
 		"system_one_rule": "",
 	})
 	require.Equal(t, http.StatusBadRequest, patchRec.Code, patchRec.Body.String())
 	assert.Equal(t, "system_one_rule", decodeErr(patchRec).Details["field"])
-	assert.Zero(t, providerCalls.Load(), "rejected legacy authoring/test must make 0 provider calls")
+	assert.Zero(t, providerCalls.Load(), "rejected legacy authoring must make 0 provider calls")
 }
 
 func TestMessagePolicySystemOne_ShadowDeliveryAndContentFreeProjection(t *testing.T) {

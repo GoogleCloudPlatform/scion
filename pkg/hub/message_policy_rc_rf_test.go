@@ -245,22 +245,27 @@ func TestRCRF_DowngradeWriteRegressions_AndMixedVersionChainUnsupported(t *testi
 	cs, _ := openRCRFFileStore(t, dbPath)
 	proj, _, alice, sender := rcrfSeedMessagingActors(t, cs)
 
-	var activePolicies []store.MessagePolicy
-	hookStore := &hubstorefakes.HookStore{
-		Store: cs,
-		OnListMessagePolicies: func(_ context.Context, _ store.MessagePolicyFilter, _ store.ListOptions) (*store.ListResult[store.MessagePolicy], error) {
-			items := make([]store.MessagePolicy, len(activePolicies))
-			copy(items, activePolicies)
-			return &store.ListResult[store.MessagePolicy]{
-				Items:      items,
-				TotalCount: len(items),
-			}, nil
-		},
-	}
-
-	srv1, err := New(testServerConfig(), hookStore)
+	srv1, err := New(testServerConfig(), cs)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = srv1.Shutdown(context.Background()) })
+	waitUserScopedDataSweep(t, srv1)
+
+	var activePolicies []store.MessagePolicy
+	_, fault := installStoreFault(t, srv1, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnListMessagePolicies: func(_ context.Context, _ store.MessagePolicyFilter, _ store.ListOptions) (*store.ListResult[store.MessagePolicy], error) {
+				items := make([]store.MessagePolicy, len(activePolicies))
+				copy(items, activePolicies)
+				return &store.ListResult[store.MessagePolicy]{
+					Items:      items,
+					TotalCount: len(items),
+				}, nil
+			},
+		}
+	})
+	fault.Arm()
 	setServerExperimentDefault(t, srv1, experiments.MessagePolicies, true)
 	db := openTestMemorySQLite(t, "sqlite")
 	wcs := NewWebChatStore(db, "sqlite")
