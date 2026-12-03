@@ -17,6 +17,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -33,9 +34,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
+	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 )
@@ -1675,5 +1679,272 @@ func TestConversationWatch_SSEWaitFloor(t *testing.T) {
 		pollsLong, hbLong := runSSEWindow(t, "?wait=3s&filter=all", 4500*time.Millisecond)
 		assert.LessOrEqual(t, pollsLong, int64(3))
 		assert.Equal(t, 1, hbLong, "wait=3s should emit 1 heartbeat within 4.5s")
+	})
+}
+
+// TestConversationWatch_ExcludesFanoutCopies_RealProducers verifies through the
+// real message producers that GET /api/v1/conversations/{id}/watch hides only
+// fanout_copy=true duplicate rows (group @mention fan-out and default-agent
+// wake copies) while keeping sole-copy TypeMention rows (shell-primary promoted
+// posts, separate-DM fallback mentions, and unpersisted-primary fail-open
+// mentions) visible — matching GET /api/v1/conversations/{id}/messages
+// (ptone/scion#10839).
+func TestConversationWatch_ExcludesFanoutCopies_RealProducers(t *testing.T) {
+	watchConv := func(t *testing.T, srv *Server, reqCtx context.Context, convID, query string) conversationWatchResponse {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/"+convID+"/watch"+query, nil).WithContext(reqCtx)
+		rr := httptest.NewRecorder()
+		srv.handleConvWatch(rr, req, convID)
+		require.Equal(t, http.StatusOK, rr.Code, "watch body: %s", rr.Body.String())
+		var res conversationWatchResponse
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &res))
+		return res
+	}
+
+	setupWebChat := func(t *testing.T) (*Server, store.Store, *store.Project, *store.Agent, *store.Agent, *store.Agent, UserIdentity) {
+		t.Helper()
+		srv, s := testServer(t)
+		ctx := context.Background()
+		seedRoleDefinitions(ctx, s)
+		srv.SetDispatcher(&recordingDispatcher{})
+
+		project := &store.Project{
+			ID:      api.NewUUID(),
+			Slug:    "watch-fanout-" + api.NewUUID()[:8],
+			Name:    "watch-fanout",
+			Created: time.Now(),
+			Updated: time.Now(),
+		}
+		require.NoError(t, s.CreateProject(ctx, project))
+
+		shell := &store.Agent{
+			ID:            api.NewUUID(),
+			Slug:          "watch-shell",
+			Name:          "watch-shell",
+			ProjectID:     project.ID,
+			Phase:         string(state.PhaseRunning),
+			HarnessConfig: config.ShellHarnessConfigName,
+		}
+		agentA := &store.Agent{
+			ID:        api.NewUUID(),
+			Slug:      "watch-agent-a",
+			Name:      "watch-agent-a",
+			ProjectID: project.ID,
+			Phase:     string(state.PhaseRunning),
+		}
+		agentB := &store.Agent{
+			ID:        api.NewUUID(),
+			Slug:      "watch-agent-b",
+			Name:      "watch-agent-b",
+			ProjectID: project.ID,
+			Phase:     string(state.PhaseRunning),
+		}
+		for _, a := range []*store.Agent{shell, agentA, agentB} {
+			require.NoError(t, s.CreateAgent(ctx, a))
+		}
+
+		userID := api.NewUUID()
+		owner := NewAuthenticatedUser(userID, "watch-owner@test.com", "Owner", "member", "web")
+		require.NoError(t, s.CreateUser(ctx, &store.User{ID: userID, Email: "watch-owner@test.com", DisplayName: "Owner"}))
+		ensureHubMembership(ctx, s, userID)
+		srv.seedProjectCreatorMembership(ctx, project)
+		require.NoError(t, srv.createProjectOwnerRoleBinding(ctx, project.ID, userID))
+		return srv, s, project, shell, agentA, agentB, owner
+	}
+
+	t.Run("group_mention_and_default_wake_hidden_in_watch", func(t *testing.T) {
+		srv, s, project, sender, _, bystander, _, dispatcher := mentionFanoutSetup(t)
+		ctx := context.Background()
+		wireWebBrokerForMentionTests(t, srv, s, project.ID, dispatcher)
+
+		groupConv := &store.Conversation{
+			ID:             api.NewUUID(),
+			Surface:        "native",
+			Kind:           "group",
+			ExternalRef:    "",
+			ProjectID:      &project.ID,
+			DefaultAgentID: &bystander.ID,
+		}
+		require.NoError(t, s.CreateConversation(ctx, groupConv))
+		addConvParticipant(t, s, groupConv.ID, "agent", sender.ID)
+		addConvParticipant(t, s, groupConv.ID, "agent", bystander.ID)
+
+		postOutbound := func(bodyText string) {
+			t.Helper()
+			payload, err := json.Marshal(OutboundMessageRequest{
+				ConversationRef: "conv:" + groupConv.ID,
+				Msg:             bodyText,
+				Type:            messages.TypeInstruction,
+			})
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+sender.ID+"/outbound-message", bytes.NewReader(payload))
+			req.Header.Set("Content-Type", "application/json")
+			req = req.WithContext(agentCtx(ctx, sender))
+			rr := httptest.NewRecorder()
+			srv.handleAgentOutboundMessage(rr, req, sender.ID)
+			require.Equal(t, http.StatusOK, rr.Code, "outbound failed: %s", rr.Body.String())
+		}
+
+		// Post 1: explicit @mention fan-out copy in same group conversation.
+		postOutbound("hello group @" + bystander.Slug)
+		// Post 2: no @mention, triggers default-agent wake copy in same group conversation.
+		postOutbound("group status update for default agent")
+
+		// Raw store has 4 rows: 2 primaries + 1 mention copy + 1 default-agent wake copy.
+		raw, err := s.ListMessages(ctx, store.MessageFilter{ConversationID: groupConv.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		require.Equal(t, 4, raw.TotalCount)
+
+		grantAgentProjectAccess(t, s, bystander.ID, project.ID)
+		bctx := agentContextWithScopes(bystander.ID, project.ID, []AgentTokenScope{ScopeProjectRead})
+
+		// Watch with filter=all returns only the 2 primaries (no fan-out duplicates).
+		allRes := watchConv(t, srv, bctx, groupConv.ID, "?start=beginning&filter=all&wait=0")
+		require.Len(t, allRes.Events, 2)
+		assert.False(t, allRes.Truncated)
+		assert.Equal(t, "hello group @"+bystander.Slug, allRes.Events[0].Data.Msg)
+		assert.Equal(t, "group status update for default agent", allRes.Events[1].Data.Msg)
+		for _, ev := range allRes.Events {
+			assert.NotEqual(t, messages.TypeMention, ev.Data.Type)
+		}
+
+		// Watch with filter=others returns the same 2 primaries for bystander.
+		othersRes := watchConv(t, srv, bctx, groupConv.ID, "?start=beginning&filter=others&wait=0")
+		require.Len(t, othersRes.Events, 2)
+		assert.Equal(t, allRes.Events[0].EventID, othersRes.Events[0].EventID)
+		assert.Equal(t, allRes.Events[1].EventID, othersRes.Events[1].EventID)
+
+		// Watch with filter=addressed returns both fan-out copies addressed to
+		// bystander (the @mention copy and the default-agent wake copy), because
+		// the group primaries are addressed to the conversation, not to bystander.
+		addrRes := watchConv(t, srv, bctx, groupConv.ID, "?start=beginning&filter=addressed&wait=0")
+		require.Len(t, addrRes.Events, 2)
+		assert.False(t, addrRes.Truncated)
+		assert.False(t, addrRes.HasMore)
+		assert.Equal(t, "hello group @"+bystander.Slug, addrRes.Events[0].Data.Msg)
+		assert.Equal(t, "group status update for default agent", addrRes.Events[1].Data.Msg)
+		for i, ev := range addrRes.Events {
+			assert.Equal(t, messages.TypeMention, ev.Data.Type)
+			assert.Equal(t, "agent:"+bystander.Slug, ev.Data.Recipient)
+			assert.NotEqual(t, allRes.Events[i].Data.ID, ev.Data.ID)
+		}
+
+		// Parity check: /messages returns the exact same 2 message IDs (in DESC order).
+		msgReq := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/"+groupConv.ID+"/messages", nil).WithContext(bctx)
+		msgRR := httptest.NewRecorder()
+		srv.handleConvListMessages(msgRR, msgReq, groupConv.ID)
+		require.Equal(t, http.StatusOK, msgRR.Code, msgRR.Body.String())
+		var msgList struct {
+			Items []store.Message `json:"items"`
+		}
+		require.NoError(t, json.Unmarshal(msgRR.Body.Bytes(), &msgList))
+		require.Len(t, msgList.Items, 2)
+		assert.Equal(t, []string{allRes.Events[1].Data.ID, allRes.Events[0].Data.ID},
+			[]string{msgList.Items[0].ID, msgList.Items[1].ID})
+	})
+
+	t.Run("shell_primary_group_post_visible_once_in_watch", func(t *testing.T) {
+		srv, s, project, shell, agentA, agentB, owner := setupWebChat(t)
+		ctx := context.Background()
+		octx := contextWithIdentity(ctx, owner)
+		base := time.Date(2026, 6, 15, 13, 0, 0, 0, time.UTC)
+
+		// Single non-shell agent after shell primary: [shell, agentA] -> sole promoted TypeMention.
+		rr1 := httptest.NewRecorder()
+		msgID1 := writeChatSendOutcome(rr1)(srv.sendAgentRouted(octx, "topic:"+project.ID, project.ID, owner,
+			"hello @watch-shell @watch-agent-a", "watch-owner@test.com", []*store.Agent{shell, agentA}, nil, nil, nil, base, "", nil, chatSendOptions{}))
+		require.NotEmpty(t, msgID1, "send1 failed: %d %s", rr1.Code, rr1.Body.String())
+
+		// Multiple non-shell agents after shell primary: [shell, agentA, agentB] -> promoted primary + fanout copy for agentB.
+		rr2 := httptest.NewRecorder()
+		msgID2 := writeChatSendOutcome(rr2)(srv.sendAgentRouted(octx, "topic:"+project.ID, project.ID, owner,
+			"hello @watch-shell @watch-agent-a @watch-agent-b", "watch-owner@test.com", []*store.Agent{shell, agentA, agentB}, nil, nil, nil, base.Add(time.Second), "", nil, chatSendOptions{}))
+		require.NotEmpty(t, msgID2, "send2 failed: %d %s", rr2.Code, rr2.Body.String())
+
+		row1, err := s.GetMessage(ctx, msgID1)
+		require.NoError(t, err)
+		require.Equal(t, messages.TypeMention, row1.Type)
+		require.False(t, row1.FanoutCopy)
+
+		// Raw store has 3 rows: promoted primary1 + promoted primary2 + fan-out copy for agentB.
+		raw, err := s.ListMessages(ctx, store.MessageFilter{ConversationID: row1.ConversationID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		require.Equal(t, 3, raw.TotalCount)
+
+		// Watch shows both promoted TypeMention primaries once each (2 events, not 0 and not 3).
+		res := watchConv(t, srv, octx, row1.ConversationID, "?start=beginning&filter=all&wait=0")
+		require.Len(t, res.Events, 2)
+		assert.Equal(t, []string{msgID1, msgID2}, []string{res.Events[0].Data.ID, res.Events[1].Data.ID})
+	})
+
+	t.Run("dm_fallback_sole_copy_visible_in_watch", func(t *testing.T) {
+		srv, s, project, _, agentA, agentB, owner := setupWebChat(t)
+		ctx := context.Background()
+		octx := contextWithIdentity(ctx, owner)
+
+		// Empty key routes primary (agentA) and mention (agentB) into separate DM conversations;
+		// agentB's mention is the sole row in its DM conversation (FanoutCopy=false) and must stay visible.
+		rr := httptest.NewRecorder()
+		msgID := writeChatSendOutcome(rr)(srv.sendAgentRouted(octx, "", project.ID, owner,
+			"direct ping @watch-agent-a and @watch-agent-b", "watch-owner@test.com", []*store.Agent{agentA, agentB}, nil, nil, nil, time.Now(), "", nil, chatSendOptions{}))
+		require.NotEmpty(t, msgID, "send failed: %d %s", rr.Code, rr.Body.String())
+
+		primary, err := s.GetMessage(ctx, msgID)
+		require.NoError(t, err)
+		dmB, err := messaging.ResolveOrCreateDMConversation(ctx, s, s, srv.messageLog, "user", owner.ID(), "agent", agentB.ID)
+		require.NoError(t, err)
+		require.NotEqual(t, primary.ConversationID, dmB.ConversationID)
+
+		grantAgentProjectAccess(t, s, agentB.ID, project.ID)
+		bctx := agentContextWithScopes(agentB.ID, project.ID, []AgentTokenScope{ScopeProjectRead})
+
+		res := watchConv(t, srv, bctx, dmB.ConversationID, "?start=beginning&filter=all&wait=0")
+		require.Len(t, res.Events, 1)
+		assert.Equal(t, messages.TypeMention, res.Events[0].Data.Type)
+		assert.Contains(t, res.Events[0].Data.Msg, "direct ping")
+	})
+
+	t.Run("unpersisted_primary_mention_fails_open_in_watch", func(t *testing.T) {
+		srv, s, project, sender, _, bystander, _, _ := mentionFanoutSetup(t)
+		ctx := context.Background()
+
+		groupConv := &store.Conversation{
+			ID:          api.NewUUID(),
+			Surface:     "native",
+			Kind:        "group",
+			ExternalRef: "native:topic:watch-unpersisted-" + project.ID,
+			ProjectID:   &project.ID,
+		}
+		require.NoError(t, s.CreateConversation(ctx, groupConv))
+		addConvParticipant(t, s, groupConv.ID, "agent", sender.ID)
+		addConvParticipant(t, s, groupConv.ID, "agent", bystander.ID)
+
+		parentConvRes := &messaging.ConversationResult{
+			ConversationID: groupConv.ID,
+			Surface:        groupConv.Surface,
+			Kind:           groupConv.Kind,
+			ExternalRef:    groupConv.ExternalRef,
+		}
+
+		outcomes := srv.fanOutAgentMentions(ctx, agentMentionFanoutInput{
+			Sender:             sender,
+			SenderIdent:        GetAgentIdentityFromContext(agentCtx(ctx, sender)),
+			Msg:                "unpersisted primary @" + bystander.Slug,
+			Type:               messages.TypeInstruction,
+			ParentMessageID:    api.NewUUID(),
+			PrimaryPersisted:   false,
+			ParentConv:         parentConvRes,
+			ParentConvVerified: true,
+		})
+		require.Len(t, outcomes, 1)
+		require.Equal(t, "delivered", outcomes[0].Status)
+
+		grantAgentProjectAccess(t, s, bystander.ID, project.ID)
+		bctx := agentContextWithScopes(bystander.ID, project.ID, []AgentTokenScope{ScopeProjectRead})
+
+		res := watchConv(t, srv, bctx, groupConv.ID, "?start=beginning&filter=all&wait=0")
+		require.Len(t, res.Events, 1)
+		assert.Equal(t, messages.TypeMention, res.Events[0].Data.Type)
+		assert.Equal(t, "unpersisted primary @"+bystander.Slug, res.Events[0].Data.Msg)
 	})
 }

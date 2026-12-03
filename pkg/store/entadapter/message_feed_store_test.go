@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/message"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 	"github.com/google/uuid"
@@ -563,4 +564,148 @@ func TestSetMessageConversationID_ReallocatesSeqWithoutCollision(t *testing.T) {
 	headB3, err := cs.ConversationHeadSeq(ctx, convB.ID)
 	require.NoError(t, err)
 	assert.Equal(t, int64(3), headB3)
+}
+
+// TestListConversationFeed_ExcludesFanoutCopies verifies that ListConversationFeed
+// excludes fanout_copy=true rows across all feed filters while keeping sole-copy
+// TypeMention (fanout_copy=false) rows visible, and advances ScannedTo cleanly
+// past hidden copies without false gap truncation (ptone/scion#10839).
+func TestListConversationFeed_ExcludesFanoutCopies(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	projectID := uuid.NewString()
+	conv := seedFeedConversation(t, cs, projectID)
+
+	senderID := uuid.NewString()
+	agentID := uuid.NewString()
+
+	addMsg := func(msgType string, recipient, recipientID, body string, fanoutCopy bool) *store.Message {
+		m := &store.Message{
+			ID:             uuid.NewString(),
+			ProjectID:      projectID,
+			ConversationID: conv.ID,
+			Sender:         "user:alice",
+			SenderID:       senderID,
+			Recipient:      recipient,
+			RecipientID:    recipientID,
+			Msg:            body,
+			Type:           msgType,
+			FanoutCopy:     fanoutCopy,
+			DispatchState:  store.MessageDispatchDispatched,
+		}
+		require.NoError(t, cs.CreateMessage(ctx, m))
+		return m
+	}
+
+	// seq 1: primary group message
+	m1 := addMsg("chat", "group:g", conv.ID, "primary-1", false)
+	// seq 2: fan-out copy addressed to agentID (hidden under all/others, visible under addressed)
+	m2 := addMsg(messages.TypeMention, "agent:bot", agentID, "primary-1", true)
+	// seq 3: sole-copy mention addressed to agentID (FanoutCopy=false, visible under all filters)
+	m3 := addMsg(messages.TypeMention, "agent:bot", agentID, "sole-mention", false)
+	// seq 4: second primary group message
+	m4 := addMsg("chat", "group:g", conv.ID, "primary-2", false)
+	// seq 5: trailing fan-out copy addressed to agentID (hidden under all/others with ScannedTo=5, visible under addressed)
+	m5 := addMsg(messages.TypeMention, "agent:bot", agentID, "primary-2", true)
+
+	ids := func(msgs []store.Message) []string {
+		out := make([]string, len(msgs))
+		for i, m := range msgs {
+			out[i] = m.ID
+		}
+		return out
+	}
+
+	// FilterAll returns primaries and sole-copy mention, skipping fanout_copy=true rows.
+	allPage, err := cs.ListConversationFeed(ctx, store.ConversationFeedQuery{
+		ConversationID: conv.ID,
+		AfterSeq:       0,
+		Filter:         store.ConversationFeedFilterAll,
+		PrincipalKind:  "agent",
+		PrincipalID:    agentID,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{m1.ID, m3.ID, m4.ID}, ids(allPage.Messages))
+	assert.Equal(t, int64(5), allPage.ScannedTo)
+	assert.False(t, allPage.HasMore)
+	assert.False(t, allPage.Truncated)
+
+	// FilterOthers also hides fanout_copy=true rows.
+	othersPage, err := cs.ListConversationFeed(ctx, store.ConversationFeedQuery{
+		ConversationID: conv.ID,
+		AfterSeq:       0,
+		Filter:         store.ConversationFeedFilterOthers,
+		PrincipalKind:  "agent",
+		PrincipalID:    agentID,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{m1.ID, m3.ID, m4.ID}, ids(othersPage.Messages))
+	assert.Equal(t, int64(5), othersPage.ScannedTo)
+	assert.False(t, othersPage.Truncated)
+
+	// FilterAddressed keeps fan-out copies addressed to agentID (m2, m5) alongside
+	// sole-copy mention m3, because the group primaries are addressed to the
+	// conversation rather than to agentID.
+	addrPage, err := cs.ListConversationFeed(ctx, store.ConversationFeedQuery{
+		ConversationID: conv.ID,
+		AfterSeq:       0,
+		Filter:         store.ConversationFeedFilterAddressed,
+		PrincipalKind:  "agent",
+		PrincipalID:    agentID,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{m2.ID, m3.ID, m5.ID}, ids(addrPage.Messages))
+	assert.Equal(t, int64(5), addrPage.ScannedTo)
+	assert.False(t, addrPage.Truncated)
+
+	// Pagination across hidden fanout copies does not trigger false Truncated.
+	p1, err := cs.ListConversationFeed(ctx, store.ConversationFeedQuery{
+		ConversationID: conv.ID,
+		AfterSeq:       0,
+		Limit:          1,
+		Filter:         store.ConversationFeedFilterAll,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{m1.ID}, ids(p1.Messages))
+	assert.Equal(t, int64(1), p1.ScannedTo)
+	assert.True(t, p1.HasMore)
+	assert.False(t, p1.Truncated)
+
+	p2, err := cs.ListConversationFeed(ctx, store.ConversationFeedQuery{
+		ConversationID: conv.ID,
+		AfterSeq:       p1.ScannedTo,
+		Limit:          1,
+		Filter:         store.ConversationFeedFilterAll,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{m3.ID}, ids(p2.Messages))
+	assert.Equal(t, int64(3), p2.ScannedTo)
+	assert.True(t, p2.HasMore)
+	assert.False(t, p2.Truncated)
+
+	p3, err := cs.ListConversationFeed(ctx, store.ConversationFeedQuery{
+		ConversationID: conv.ID,
+		AfterSeq:       p2.ScannedTo,
+		Limit:          1,
+		Filter:         store.ConversationFeedFilterAll,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{m4.ID}, ids(p3.Messages))
+	assert.Equal(t, int64(5), p3.ScannedTo)
+	assert.False(t, p3.HasMore)
+	assert.False(t, p3.Truncated)
+
+	// Polling when only a trailing fanout_copy=true row exists after cursor returns empty and advances ScannedTo to head.
+	tailPage, err := cs.ListConversationFeed(ctx, store.ConversationFeedQuery{
+		ConversationID: conv.ID,
+		AfterSeq:       4,
+		Limit:          10,
+		Filter:         store.ConversationFeedFilterAll,
+	})
+	require.NoError(t, err)
+	assert.Empty(t, tailPage.Messages)
+	assert.Equal(t, int64(5), tailPage.ScannedTo)
+	assert.False(t, tailPage.HasMore)
+	assert.False(t, tailPage.Truncated)
 }

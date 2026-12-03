@@ -82,6 +82,12 @@ func (s *MessageStore) MessageConversationSeq(ctx context.Context, conversationI
 // ListConversationFeed returns messages in a conversation with
 // conversation_seq in (q.AfterSeq, head], ordered ascending by
 // conversation_seq, filtered in SQL according to q.Filter (ptone/scion#8136).
+// Reaction-notice dispatch rows are excluded across all filters. Mention and
+// default-agent fan-out copies (fanout_copy=true, ptone/scion#10839) are
+// excluded for others and all filters (where the primary row is already
+// visible), while addressed retains them because the group primary is
+// addressed to the conversation rather than the mentioned agent. Sole-copy
+// TypeMention rows (fanout_copy=false) stay visible across all filters.
 func (s *MessageStore) ListConversationFeed(ctx context.Context, q store.ConversationFeedQuery) (store.ConversationFeedPage, error) {
 	cid, err := parseGetID(q.ConversationID)
 	if err != nil {
@@ -150,16 +156,24 @@ func (s *MessageStore) ListConversationFeed(ctx context.Context, q store.Convers
 
 	switch filter {
 	case store.ConversationFeedFilterOthers:
+		// Exclude per-recipient fan-out copies stamped fanout_copy=true
+		// (proven duplicates of a visible primary in the same conversation),
+		// keeping sole-copy TypeMention rows (fanout_copy=false) visible
+		// (ptone/scion#8303, ptone/scion#10839).
+		query = query.Where(message.FanoutCopyEQ(false))
 		if q.PrincipalKind != "" && q.PrincipalID != "" {
 			query = query.Where(feedNotFromPrincipal(q.PrincipalKind, q.PrincipalID))
 		}
 	case store.ConversationFeedFilterAddressed:
+		// Fan-out copies are the addressed row for the mentioned or
+		// default-wake agent; the group primary is addressed to the
+		// conversation, so keep copies here.
 		query = query.Where(
 			feedNotFromPrincipal(q.PrincipalKind, q.PrincipalID),
 			feedAddressedToPrincipal(q.PrincipalKind, q.PrincipalID),
 		)
 	case store.ConversationFeedFilterAll:
-		// no additional filter
+		query = query.Where(message.FanoutCopyEQ(false))
 	}
 
 	entities, err := query.
