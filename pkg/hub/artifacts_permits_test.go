@@ -205,7 +205,7 @@ func TestLegacyChainsWithholdOnlyOptionalRoleScopes(t *testing.T) {
 // TestMigrationSentinelWithholdsOnlyArtifactRead: a backfilled edge keeps
 // its non-sensitive reads and does not gain artifact.read.
 func TestMigrationSentinelWithholdsOnlyArtifactRead(t *testing.T) {
-	a := &AuthzService{}
+	a := NewAuthzService(nil, nil)
 	edge := &store.DelegationEdge{Role: string(AgentRoleFull)}
 	allowed, reason, err := a.migrationSentinelCeiling(Resource{Type: "template", ParentType: "project", ParentID: "p"}, ActionRead, "a1", edge, "template.read", nil)
 	assert.NoError(t, err)

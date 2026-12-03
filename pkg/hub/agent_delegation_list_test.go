@@ -698,7 +698,7 @@ func TestListFilterFlush_PanicRecordsIncompleteOnce(t *testing.T) {
 // project parent, or outside the scope, drops.
 func TestListFilterCollector_AdmissionRules(t *testing.T) {
 	id := adtTestIdentity("agent-x", "project-x")
-	s := &Server{authzService: &AuthzService{}}
+	s := &Server{authzService: NewAuthzService(nil, nil)}
 
 	c := newListFilterCollector("agent.read")
 	ctx := contextWithListFilterCollector(context.Background(), c)
@@ -731,7 +731,7 @@ func TestListFilterCollector_AdmissionRules(t *testing.T) {
 func TestListDelegated_AlwaysUsesThePerItemScan(t *testing.T) {
 	sealer, err := newListCursorSealer(make([]byte, 32))
 	require.NoError(t, err)
-	s := &Server{authzService: &AuthzService{}, listCursorSealer: sealer}
+	s := &Server{authzService: NewAuthzService(nil, nil), listCursorSealer: sealer}
 	id := adtTestIdentity("agent-x", "project-x")
 	fetches := 0
 	_, err = listDelegated(context.Background(), s, id, "", 10, "binding",
@@ -760,7 +760,7 @@ func TestAgentDelegationPermissionChecks_ItemFilterOnlyOnItemPath(t *testing.T) 
 	id := adtTestIdentity("agent-x", "project-x")
 	id.ceiling.PermissionIDs = []string{"agent.list", "agent.read"}
 	st := &DelegatedRequestState{identity: id, grant: &store.AgentDelegationGrant{CeilingPermissionIDs: []string{"agent.list", "agent.read"}}}
-	a := &AuthzService{}
+	a := NewAuthzService(nil, nil)
 	a.agentDelegation.Policy = func() (opsettings.AgentDelegationPolicySettings, error) {
 		return opsettings.AgentDelegationPolicySettings{}, nil
 	}
@@ -799,7 +799,7 @@ func TestAgentsCollectionRoute_ResolvesOnlyTheExactPath(t *testing.T) {
 // TestResolveListScopesForPrincipal_UserOnly: the issuer list scope is
 // resolved only for a user principal.
 func TestResolveListScopesForPrincipal_UserOnly(t *testing.T) {
-	a := &AuthzService{}
+	a := NewAuthzService(nil, nil)
 	for _, pc := range []PrincipalContext{
 		{},
 		principalContextForIdentity(adtTestIdentity("agent-x", "project-x")),

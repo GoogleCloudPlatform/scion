@@ -1637,7 +1637,7 @@ func TestCreatorLabelEditHolds_Unit(t *testing.T) {
 		"hubDeliveryIdentity must be refused")
 
 	// creatorLabelCandidate refuses federated and delegated principals even when ID matches CreatedBy.
-	svc := &AuthzService{}
+	svc := NewAuthzService(nil, nil)
 	fed := NewFederatedAgentIdentity("https://peer.example", parentID, projID, "fed", ownerID, []string{ownerID}, nil)
 	_, ok := svc.creatorLabelCandidate(PrincipalContext{Kind: PrincipalKindFederatedAgent, ID: parentID, Identity: fed}, agentLabelsUpdateResource(child), ActionUpdate, permissionAgentUpdate)
 	assert.False(t, ok, "federated agent must be refused")

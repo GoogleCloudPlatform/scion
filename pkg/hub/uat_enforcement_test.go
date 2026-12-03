@@ -877,7 +877,7 @@ func TestEnforceUATConstraints_BrokerHubLevel(t *testing.T) {
 	// resource has no project parent, so the hub-level branch denies before
 	// the live-project-access check (which would need a real store) is
 	// ever reached.
-	authz := &AuthzService{}
+	authz := NewAuthzService(nil, nil)
 	ctx := context.Background()
 	principal := PrincipalContext{Kind: PrincipalKindUser, ID: "test-constraint-user"}
 
@@ -900,7 +900,7 @@ func TestEnforceUATConstraints_BrokerHubLevel(t *testing.T) {
 // is also exercised directly. A bare AuthzService is safe here: both denies
 // are reached before any store lookup.
 func TestDecide_TypedNilScopedUserIdentityDenied(t *testing.T) {
-	authz := &AuthzService{}
+	authz := NewAuthzService(nil, nil)
 	ctx := context.Background()
 
 	var scoped *ScopedUserIdentity
@@ -935,7 +935,7 @@ func TestEnforceUATConstraints_UserHubLevel(t *testing.T) {
 	// TestEnforceUATConstraints_BrokerHubLevel: a user resource has no
 	// project parent, so the hub-level branch denies before any store
 	// lookup is needed.
-	authz := &AuthzService{}
+	authz := NewAuthzService(nil, nil)
 	ctx := context.Background()
 	principal := PrincipalContext{Kind: PrincipalKindUser, ID: "test-constraint-user"}
 
@@ -955,7 +955,7 @@ func TestEnforceUATConstraints_GCPServiceAccountHubLevel(t *testing.T) {
 	// Bare AuthzService is safe here for the same reason as the broker/user
 	// hub-level tests above: a hub-scoped SA has no project parent, so the
 	// hub-level branch denies before any store lookup is needed.
-	authz := &AuthzService{}
+	authz := NewAuthzService(nil, nil)
 	ctx := context.Background()
 	principal := PrincipalContext{Kind: PrincipalKindUser, ID: "test-constraint-user"}
 

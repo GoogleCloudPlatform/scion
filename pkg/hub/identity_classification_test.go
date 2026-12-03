@@ -1138,7 +1138,7 @@ func TestDecide_UnmarkedAgentMockDeniesBeforeRelationshipOrDelegationChecks(t *t
 		id: tid("t7-unmarked-agent"), projectID: tid("t7-project"),
 		ancestry: []string{tid("t7-creator")},
 	}
-	authz := &AuthzService{}
+	authz := NewAuthzService(nil, nil)
 
 	t.Run("relationship grant via Decide (ancestor secret read)", func(t *testing.T) {
 		decision := authz.Decide(context.Background(), AuthzRequest{

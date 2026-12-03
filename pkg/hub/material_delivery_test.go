@@ -1582,7 +1582,7 @@ func TestMaterialAssociation_FactDefensiveBranches(t *testing.T) {
 		assert.Equal(t, "delivery item scope does not match the association", detail)
 	})
 	t.Run("store_unavailable", func(t *testing.T) {
-		holds, detail := (&AuthzService{}).materialAssociationFact(ctx, h, rule, res)
+		holds, detail := NewAuthzService(nil, nil).materialAssociationFact(ctx, h, rule, res)
 		assert.False(t, holds)
 		assert.Contains(t, detail, "store not available")
 	})
