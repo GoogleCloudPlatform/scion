@@ -20,9 +20,11 @@ package telemetrycontract
 // labels are always written ([] for none).
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 // Lifecycle transitions (the closed transition enum).
@@ -127,9 +129,85 @@ func setOf(vs ...string) map[string]bool {
 	return m
 }
 
+// maxTransitionNameLen bounds well-formed transition names accepted by
+// forward-compatible validation.
+const maxTransitionNameLen = 64
+
 // IsLifecycleTransition reports whether v is a member of the transition
 // enum.
 func IsLifecycleTransition(v string) bool { return lifecycleTransitions[v] }
+
+// IsWellFormedLifecycleTransition reports whether v is a syntactically valid
+// lifecycle transition identifier: a non-empty lowercase ASCII snake_case
+// token starting with a letter ([a-z][a-z0-9_]*, at most 64 bytes).
+func IsWellFormedLifecycleTransition(v string) bool {
+	if len(v) == 0 || len(v) > maxTransitionNameLen {
+		return false
+	}
+	if v[0] < 'a' || v[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(v); i++ {
+		c := v[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidateLifecyclePayload validates a serialized agent.lifecycle payload for
+// outbox delivery in a forward-compatible way:
+//   - Input bytes must be valid UTF-8 and a valid JSON object obeying the wire
+//     contract (safe integer numbers, exact non-null envelope keys).
+//   - The envelope must be valid with event_type == EventTypeLifecycle.
+//   - If transition is a known transition (IsLifecycleTransition), full
+//     LifecycleEvent.Validate rules apply.
+//   - If transition is unknown, it is accepted when the transition name is
+//     well-formed (IsWellFormedLifecycleTransition) and common lifecycle
+//     invariants hold (transition_revision >= 1, metadata_revision >= 1, valid
+//     metadata labels when present), so an older replica can drain payloads
+//     produced by a newer replica during a rolling upgrade or downgrade.
+func ValidateLifecyclePayload(data []byte) error {
+	if !utf8.Valid(data) {
+		return errors.New("telemetrycontract: event bytes are not valid UTF-8")
+	}
+	var ev LifecycleEvent
+	if err := json.Unmarshal(data, &ev); err != nil {
+		return fmt.Errorf("telemetrycontract: decoding event: %w", err)
+	}
+	if err := ev.AnalyticsEnvelope().Validate(); err != nil {
+		return err
+	}
+	if err := checkWire(data, ev.AnalyticsEnvelope()); err != nil {
+		return err
+	}
+	if IsLifecycleTransition(ev.Transition) {
+		return ev.Validate()
+	}
+	var errs []error
+	if ev.EventType != EventTypeLifecycle {
+		errs = append(errs, fmt.Errorf("event_type = %q, want %q", ev.EventType, EventTypeLifecycle))
+	}
+	if !IsWellFormedLifecycleTransition(ev.Transition) {
+		errs = append(errs, fmt.Errorf("transition %q is not a well-formed lifecycle transition", ev.Transition))
+	}
+	if ev.TransitionRevision < 1 {
+		errs = append(errs, fmt.Errorf("transition_revision = %d, want >= 1", ev.TransitionRevision))
+	}
+	if ev.MetadataRevision < 1 {
+		errs = append(errs, fmt.Errorf("metadata_revision = %d, want >= 1", ev.MetadataRevision))
+	}
+	if ev.Metadata != nil {
+		if err := ev.Metadata.Labels.Validate(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("telemetrycontract: invalid lifecycle event: %w", errors.Join(errs...))
+	}
+	return nil
+}
 
 // IsSnapshotTransition reports whether transition v carries a full
 // metadata snapshot.

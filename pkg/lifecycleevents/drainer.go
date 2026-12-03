@@ -67,8 +67,9 @@ type DrainerConfig struct {
 	// Now is the drainer clock; default time.Now.
 	Now func() time.Time
 	// Validate re-validates a stored payload before delivery; a failure is
-	// a permanent failure of that payload. Default: decode and validate as
-	// a telemetrycontract.LifecycleEvent.
+	// a permanent failure of that payload. Default:
+	// telemetrycontract.ValidateLifecyclePayload (forward-compatible with
+	// unknown well-formed transitions).
 	Validate func(payload []byte) error
 
 	PollInterval  time.Duration
@@ -126,10 +127,7 @@ func NewDrainer(cfg DrainerConfig) (*Drainer, error) {
 		cfg.Now = time.Now
 	}
 	if cfg.Validate == nil {
-		cfg.Validate = func(p []byte) error {
-			var ev telemetrycontract.LifecycleEvent
-			return telemetrycontract.Unmarshal(p, &ev)
-		}
+		cfg.Validate = telemetrycontract.ValidateLifecyclePayload
 	}
 	setDur := func(d *time.Duration, def time.Duration) {
 		if *d <= 0 {
