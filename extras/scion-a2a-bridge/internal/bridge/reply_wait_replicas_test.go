@@ -117,7 +117,10 @@ func (s *sharedTestReplyWaitStore) HeartbeatReplyWait(_ context.Context, key, ho
 	return nil
 }
 
-func (s *sharedTestReplyWaitStore) ReleaseReplyWait(_ context.Context, key, holder string) error {
+func (s *sharedTestReplyWaitStore) ReleaseReplyWait(ctx context.Context, key, holder string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.releaseErr != nil {
@@ -595,5 +598,30 @@ func TestReplyWait_WaitForTaskEvent_LeaseLostBeforeEmit(t *testing.T) {
 	})
 	if err == nil || ev != nil {
 		t.Fatalf("event emitted after lease loss: ev=%v err=%v", ev, err)
+	}
+}
+
+// TestReplyWait_ReleaseSucceedsWhenContextCanceled proves that releaseReplyWait
+// detaches cancellation from a canceled parent context (while keeping a bounded
+// timeout) so deferred cleanup still releases the shared lease in PostgreSQL
+// when a request is canceled or times out.
+func TestReplyWait_ReleaseSucceedsWhenContextCanceled(t *testing.T) {
+	leaseStore := newSharedTestReplyWaitStore()
+	b := &Bridge{replyWaitStore: leaseStore}
+
+	ctx := context.Background()
+	key := replyWaitKey(nil, "admin-user", pollTestAgentID)
+	ok, err := b.acquireReplyWait(ctx, key, "holder-1", "task-1", time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("acquireReplyWait = (%v, %v), want (true, nil)", ok, err)
+	}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	b.releaseReplyWait(canceledCtx, key, "holder-1")
+
+	ok, err = b.acquireReplyWait(ctx, key, "holder-2", "task-2", time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("acquireReplyWait after release with canceled ctx = (%v, %v), want (true, nil)", ok, err)
 	}
 }

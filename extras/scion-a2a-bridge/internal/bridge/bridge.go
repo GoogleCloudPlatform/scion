@@ -2312,7 +2312,7 @@ func (b *Bridge) releaseReplyWait(ctx context.Context, key, holder string) {
 		return
 	}
 	if b.replyWaitStore != nil {
-		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if err := b.replyWaitStore.ReleaseReplyWait(rctx, key, holder); err != nil && b.log != nil {
 			b.log.Error("failed to release reply wait lease", "error", err)
