@@ -232,27 +232,140 @@ func TestCreateAgent_RemoteBroker_LocalHubWorkspace_Refused409(t *testing.T) {
 		"lives on the hub's local disk, which a remote runtime broker cannot reach")
 }
 
-// TestCreateAgent_RemoteBroker_LinkedNonGitLocalHub_CarveOut pins the
-// linked non-git exception: a
-// LINKED non-git project on a local-backend hub dispatched to a remote
-// broker without a local path is NOT refused, also without a task or
-// workspace files (scion start/create, an empty directory); the broker uses
-// its own project directory, so no hub path is recorded.
-func TestCreateAgent_RemoteBroker_LinkedNonGitLocalHub_CarveOut(t *testing.T) {
-	srv, s, project, disp := setupRemoteBrokerWorkspaceServer(t)
-	require.Empty(t, project.GitRemote, "fixture check: non-git project")
-	markLinkedOrigin(t, s, project)
+// TestCreateAgent_RemoteBroker_LinkedNonGit_RefusedWhenNothingToUpload pins
+// ptone/scion#6935: a LINKED non-git project on a local-backend hub dispatched
+// to a remote broker without a linked local path requires workspace bootstrap
+// upload. When there is no task or no collected workspace files, the hub
+// refuses before dispatching with an actionable 400 validation error and leaves
+// no agent row behind.
+func TestCreateAgent_RemoteBroker_LinkedNonGit_RefusedWhenNothingToUpload(t *testing.T) {
+	const wantMsg = "This project is not a git repository and the selected broker has no local copy of it, " +
+		"so the workspace must be uploaded from your machine. " +
+		"Run `scion start <agent> \"<task>\"` from the project directory, " +
+		"link the project on that broker, or use a per-agent workspace mode."
 
-	for _, req := range []CreateAgentRequest{
-		{Name: "carve-no-task", ProjectID: project.ID},
-		{Name: "carve-task", ProjectID: project.ID, Task: "work"},
-	} {
-		disp.capturedAgent = nil
-		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", req)
-		require.Equal(t, http.StatusCreated, rec.Code, "%s: %s", req.Name, rec.Body.String())
-		require.NotNil(t, disp.capturedAgent, "dispatched")
-		assert.Empty(t, disp.capturedAgent.AppliedConfig.Workspace, "the hub's local path is not sent to a remote broker")
+	cases := []struct {
+		name string
+		req  CreateAgentRequest
+	}{
+		{
+			name: "no task and no workspace files",
+			req:  CreateAgentRequest{Name: "linked-no-task-no-files"},
+		},
+		{
+			name: "no task with workspace files",
+			req: CreateAgentRequest{
+				Name: "linked-no-task",
+				WorkspaceFiles: []transfer.FileInfo{
+					{Path: "main.go", Size: 100, Hash: "sha256:abc123"},
+				},
+			},
+		},
+		{
+			name: "task with no workspace files",
+			req:  CreateAgentRequest{Name: "linked-no-files", Task: "work"},
+		},
 	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, s, project, disp := setupRemoteBrokerWorkspaceServer(t)
+			require.Empty(t, project.GitRemote, "fixture check: non-git project")
+			markLinkedOrigin(t, s, project)
+
+			req := tc.req
+			req.ProjectID = project.ID
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", req)
+			require.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
+
+			var resp ErrorResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			assert.Equal(t, ErrCodeValidationError, resp.Error.Code)
+			assert.Equal(t, wantMsg, resp.Error.Message)
+			require.Nil(t, disp.capturedAgent, "nothing may be dispatched")
+
+			agents, err := s.ListAgents(context.Background(), store.AgentFilter{ProjectID: project.ID}, store.ListOptions{})
+			require.NoError(t, err)
+			require.Empty(t, agents.Items, "the agent row must be cleaned up")
+		})
+	}
+}
+
+// TestCreateAgent_RemoteBroker_LinkedNonGit_AllowedPaths verifies that valid
+// create paths for a linked non-git project are not blocked by ptone/scion#6935:
+//   - remote broker with a linked LocalPath proceeds normally without task/files;
+//   - remote broker without LocalPath but with both WorkspaceFiles and Task
+//     enters workspace bootstrap (201 with UploadURLs);
+//   - empty-per-agent mode proceeds normally without task/files;
+//   - embedded (co-located) broker proceeds normally without task/files.
+func TestCreateAgent_RemoteBroker_LinkedNonGit_AllowedPaths(t *testing.T) {
+	t.Run("broker with linked local path proceeds", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		disp := &createAgentDispatcher{createPhase: string(state.PhaseRunning)}
+		srv, s, project := setupCreateAgentServer(t, disp)
+		srv.SetStorage(newContentMockStorage("local"))
+		require.Empty(t, project.GitRemote, "fixture check: non-git project")
+		markLinkedOrigin(t, s, project)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name: "linked-with-local-path", ProjectID: project.ID,
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		require.NotNil(t, disp.capturedAgent, "the agent must be dispatched")
+	})
+
+	t.Run("remote broker without local path enters bootstrap with task and files", func(t *testing.T) {
+		srv, s, project, disp := setupRemoteBrokerWorkspaceServer(t)
+		require.Empty(t, project.GitRemote, "fixture check: non-git project")
+		markLinkedOrigin(t, s, project)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:      "linked-bootstrap",
+			ProjectID: project.ID,
+			Task:      "work",
+			WorkspaceFiles: []transfer.FileInfo{
+				{Path: "main.go", Size: 100, Hash: "sha256:abc123"},
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Len(t, resp.UploadURLs, 1, "workspace bootstrap should return upload URLs")
+		require.Nil(t, disp.capturedAgent, "dispatch waits for finalize")
+	})
+
+	t.Run("empty-per-agent proceeds without task or files", func(t *testing.T) {
+		srv, s, project, disp := setupRemoteBrokerWorkspaceServer(t)
+		require.Empty(t, project.GitRemote, "fixture check: non-git project")
+		markLinkedOrigin(t, s, project)
+		project.Labels[store.LabelWorkspaceMode] = string(store.SharingModeEmptyPerAgent)
+		require.NoError(t, s.UpdateProject(context.Background(), project))
+		require.True(t, project.IsEmptyPerAgent(), "fixture check: empty-per-agent")
+
+		broker, err := s.GetRuntimeBroker(context.Background(), project.DefaultRuntimeBrokerID)
+		require.NoError(t, err)
+		broker.Capabilities = &store.BrokerCapabilities{EmptyPerAgentWorkspace: true}
+		require.NoError(t, s.UpdateRuntimeBroker(context.Background(), broker))
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name: "linked-empty-per-agent", ProjectID: project.ID,
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		require.NotNil(t, disp.capturedAgent, "the agent must be dispatched")
+	})
+
+	t.Run("embedded broker proceeds without task or files", func(t *testing.T) {
+		srv, s, project, disp := setupRemoteBrokerWorkspaceServer(t)
+		require.Empty(t, project.GitRemote, "fixture check: non-git project")
+		markLinkedOrigin(t, s, project)
+		srv.SetEmbeddedBrokerID(project.DefaultRuntimeBrokerID)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name: "linked-embedded", ProjectID: project.ID,
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		require.NotNil(t, disp.capturedAgent, "the agent must be dispatched")
+	})
 }
 
 // TestProjectWorkspaceFiles_LinkedNonGitRemoteOnly_Conflict: the Files tab
