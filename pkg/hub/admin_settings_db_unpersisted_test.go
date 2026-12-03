@@ -466,3 +466,12 @@ func TestCheckSectionSchemaProperties_DetectsMissingCounterpart(t *testing.T) {
 		t.Errorf("koanf section unmapped property: got %v, want 1 error naming lifecycle.unmapped_lifecycle_key", errs)
 	}
 }
+
+func TestServerHubExperiments_NotRoutedToWorkstationFile(t *testing.T) {
+	if isWorkstationFileLeaf([]string{"server", "hub", "experiments"}) {
+		t.Error("server.hub.experiments must not be routed to settings.yaml by workstation PUT; live experiments are managed through /api/v1/admin/experiments")
+	}
+	if isWorkstationFileLeaf([]string{"server", "hub", "experiments", "hub.mcp_server"}) {
+		t.Error("nested server.hub.experiments.* keys must not be routed to settings.yaml by workstation PUT")
+	}
+}
