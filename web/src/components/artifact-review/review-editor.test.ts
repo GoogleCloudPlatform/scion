@@ -584,6 +584,33 @@ describe('scion-review-editor link card (ptone/scion#6874)', () => {
     expect(el.flush()).toBe(before);
   });
 
+  it('prevents mousedown default on Open so non-focusing browsers (Safari/Firefox macOS) keep the card and open once', async () => {
+    const { el, opened } = await mountWithLinks();
+    const view = controllerOf(el).view;
+
+    moveCursorTo(el, 'the site');
+    await el.updateComplete;
+    const openBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.link-card-open')!;
+    expect(openBtn).not.toBeNull();
+
+    // Pressing Open must prevent mousedown default so the editor does not blur.
+    const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 });
+    openBtn.dispatchEvent(down);
+    // Simulate browsers (Safari and Firefox on macOS) that do not focus a
+    // <button> on mouse press and blur the editor with relatedTarget === null
+    // whenever mousedown is not prevented.
+    if (!down.defaultPrevented) {
+      view.dom.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }));
+      await el.updateComplete;
+    }
+
+    expect(down.defaultPrevented).toBe(true);
+    expect(openBtn.isConnected).toBe(true);
+
+    openBtn.click();
+    expect(opened).toEqual([['https://example.com/page', '_blank', 'noopener,noreferrer']]);
+  });
+
   it('is keyboard reachable: Tab moves focus to Open, activating it opens once, and Escape dismisses', async () => {
     const { el, opened } = await mountWithLinks();
     const view = controllerOf(el).view;

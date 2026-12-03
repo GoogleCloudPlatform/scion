@@ -334,9 +334,8 @@ export class ReviewController {
     event.preventDefault();
     if (!followsLink(event, isMacPlatform())) return false;
     const target = linkMarkTarget(view, a, this.opts.render());
-    if (target?.kind === 'fragment') return openLinkTarget(view, target);
-    openLinkTarget(view, target);
-    return true;
+    const opened = openLinkTarget(view, target);
+    return target?.kind === 'fragment' ? opened : true;
   }
 
   /** The followable link at the current cursor position, or null. */
@@ -414,7 +413,7 @@ export class ReviewController {
           const mod = isMacPlatform() ? event.metaKey : event.ctrlKey;
           if (event.key === 'Enter' && mod && !event.shiftKey && !event.altKey) {
             const a = linkElementAt(view, event.target);
-            if ((a && this.openActiveLink(a)) || this.openLinkAtSelection()) {
+            if (a ? this.openActiveLink(a) : this.openLinkAtSelection()) {
               event.preventDefault();
               return true;
             }

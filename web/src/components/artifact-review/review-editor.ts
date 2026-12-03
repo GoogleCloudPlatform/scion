@@ -316,30 +316,21 @@ export class ScionReviewEditor extends LitElement {
     this.linkCard = { anchor: link.anchor, href: link.target.href };
   }
 
-  private refreshLinkCard(): void {
-    this.setLinkCard(this.controller?.activeLink() ?? null);
+  private syncLinkCard(target?: EventTarget | null): void {
+    if (!this.controller) return;
+    const elLink = target ? this.controller.activeLinkForElement(target) : null;
+    this.setLinkCard(elLink ?? this.controller.activeLink());
   }
 
   private onEditorClick = (e: Event): void => {
-    if (!this.controller) return;
     if (e instanceof MouseEvent && followsLink(e, isMacPlatform())) return;
-    const elLink = this.controller.activeLinkForElement(e.target);
-    if (elLink) {
-      this.setLinkCard(elLink);
-      return;
-    }
-    this.refreshLinkCard();
+    this.syncLinkCard(e.target);
   };
 
   private onEditorFocusIn = (e: Event): void => {
     this.onPointer(e);
-    if (!this.controller || this.suppressLinkCardOnFocus) return;
-    const elLink = this.controller.activeLinkForElement(e.target);
-    if (elLink) {
-      this.setLinkCard(elLink);
-      return;
-    }
-    this.refreshLinkCard();
+    if (this.suppressLinkCardOnFocus) return;
+    this.syncLinkCard(e.target);
   };
 
   private onEditorFocusOut = (e: FocusEvent): void => {
@@ -371,6 +362,13 @@ export class ScionReviewEditor extends LitElement {
       e.preventDefault();
       this.linkCard = null;
     }
+  };
+
+  private onLinkCardMouseDown = (e: MouseEvent): void => {
+    // Keep focus and selection in the editor on mouse press so browsers that
+    // do not focus <button> on click (Safari/Firefox on macOS) do not blur the
+    // editor with relatedTarget === null and unmount the card before click fires.
+    e.preventDefault();
   };
 
   private onOpenLink = (): void => {
@@ -477,6 +475,7 @@ export class ScionReviewEditor extends LitElement {
               class="link-card"
               role="group"
               aria-label="Link"
+              @mousedown=${this.onLinkCardMouseDown}
               @keydown=${this.onLinkCardKeyDown}
               @focusout=${this.onLinkCardFocusOut}
             >
