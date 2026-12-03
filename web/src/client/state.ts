@@ -729,7 +729,14 @@ export class StateManager extends EventTarget {
     this.currentUserId = userId;
     if (this.state.scope) {
       const subjects = this.subjectsForScope(this.state.scope);
-      if (subjects.length > 0) {
+      const current = this.sseClient.currentSubjects;
+      const unchanged =
+        subjects.length === current.length && subjects.every((s, i) => s === current[i]);
+      if (subjects.length > 0 && !unchanged) {
+        // `sseClient.connect()` tears the previous connection down without a
+        // `disconnected` event, so `connectedGeneration` must be reset by hand
+        // (same as `setScope`) so `sseConnected()` waits for the new stream.
+        this.connectedGeneration = null;
         this.sseClient.connect(subjects);
       }
     }
@@ -1087,6 +1094,11 @@ export class StateManager extends EventTarget {
       this.state.agents.delete(agentId);
       this.state.deletedAgentIds.add(agentId);
       this.clearPendingAgentDelta(agentId);
+      // Drop pre-delete deltas from open seed epochs so a later restore in
+      // the same epoch does not fold post-restore state on top of them.
+      for (const epoch of this.seedEpochs.values()) {
+        epoch.deltas.delete(agentId);
+      }
       this.dirty.upserted.delete(agentId);
       this.dirty.unknown.delete(agentId);
       this.pendingCreatedIds.delete(agentId);
@@ -1203,12 +1215,12 @@ export class StateManager extends EventTarget {
     // was a no-op against it, and a delta skipped here would be a gap
     // `seedAgents` could never close.
     if (pending) {
-      // The epoch already holds `pending`'s own entries, recorded in
-      // arrival order by `bufferAgentDelta`'s sibling call as each one was
-      // buffered. Compose this event's own raw delta *before* them so a
-      // later seed-time replay sees the same order live application just
-      // used: created, then each buffered delta.
-      this.recordSeedEpochDeltaFirst(agentId, data as Partial<Agent>);
+      // `pending` holds the full compacted run buffered while the agent was
+      // unknown, including any deltas that arrived before an open epoch began.
+      // Compose this event's own raw delta *before* `pending` so a later
+      // seed-time replay sees the same order live application just used:
+      // created, then every buffered delta.
+      this.recordSeedEpochDeltaFirst(agentId, data as Partial<Agent>, pending);
     } else {
       this.recordSeedEpochDelta(agentId, data as Partial<Agent>);
     }
@@ -1336,21 +1348,27 @@ export class StateManager extends EventTarget {
   }
 
   /**
-   * Like `recordSeedEpochDelta`, but composes `delta` *before* each epoch's
-   * existing entry instead of folding it in after (`composeCompactedDeltas`
-   * — see its doc comment). Used only by `handleAgentEvent`'s created
-   * branch when draining a non-empty `pendingAgentDeltas` entry: that
-   * entry's own deltas are already recorded, in arrival order, by
-   * `recordSeedEpochDelta`'s unknown-ID call site, so the created event's
-   * own raw delta must apply *before* them to match the order live
-   * application just used — created, then each buffered delta.
+   * Like `recordSeedEpochDelta`, but composes `delta` *before* `pending`
+   * (`composeCompactedDeltas` — see its doc comment). Used only by
+   * `handleAgentEvent`'s created branch when draining a non-empty
+   * `pendingAgentDeltas` entry: `pending` holds the complete compacted run
+   * buffered while the agent was unknown (including deltas that arrived
+   * before an open epoch began), so composing `delta` before `pending`
+   * matches the exact order live application just used — created, then each
+   * buffered delta.
    */
-  private recordSeedEpochDeltaFirst(agentId: string, delta: Partial<Agent>): void {
+  private recordSeedEpochDeltaFirst(
+    agentId: string,
+    delta: Partial<Agent>,
+    pending: CompactedDelta
+  ): void {
     if (this.seedEpochs.size === 0) return;
-    const createdOnly = foldCompactedDelta(emptyCompactedDelta(), delta);
+    const combined = composeCompactedDeltas(
+      foldCompactedDelta(emptyCompactedDelta(), delta),
+      pending
+    );
     for (const epoch of this.seedEpochs.values()) {
-      const prev = epoch.deltas.get(agentId) ?? emptyCompactedDelta();
-      epoch.deltas.set(agentId, composeCompactedDeltas(createdOnly, prev));
+      epoch.deltas.set(agentId, combined);
     }
   }
 

@@ -470,6 +470,46 @@ describe('StateManager resync on a stale SSE reconnect', () => {
     // listeners and timers do not outlive the test.
     (sm as unknown as { sseClient: { disconnect(): void } }).sseClient.disconnect();
   });
+
+  it('resets connectedGeneration when setCurrentUserId reopens SSE so sseConnected waits for the new stream', async () => {
+    const sm = new StateManager();
+    sm.setScope({ type: 'dashboard' });
+    expect(FakeEventSource.instances).toHaveLength(1);
+    latest().open();
+    await expect(sm.sseConnected(sm.scopeGeneration)).resolves.toBeUndefined();
+
+    sm.setCurrentUserId('user-42');
+    expect(FakeEventSource.instances).toHaveLength(2);
+    const secondStream = latest();
+    expect(secondStream.readyState).toBe(FakeEventSource.CONNECTING);
+
+    let resolved = false;
+    const waitPromise = sm.sseConnected(sm.scopeGeneration).then(() => {
+      resolved = true;
+    });
+    await Promise.resolve();
+    expect(resolved).toBe(false);
+
+    secondStream.open();
+    await waitPromise;
+    expect(resolved).toBe(true);
+
+    sm.disconnect();
+  });
+
+  it('skips SSE reconnect when setCurrentUserId leaves subjects unchanged (agent-feed)', async () => {
+    const sm = new StateManager();
+    sm.setScope({ type: 'agent-feed' });
+    expect(FakeEventSource.instances).toHaveLength(1);
+    latest().open();
+    await expect(sm.sseConnected(sm.scopeGeneration)).resolves.toBeUndefined();
+
+    sm.setCurrentUserId('user-42');
+    expect(FakeEventSource.instances).toHaveLength(1);
+    await expect(sm.sseConnected(sm.scopeGeneration)).resolves.toBeUndefined();
+
+    sm.disconnect();
+  });
 });
 
 describe('StateManager chat.message.reactions routing & reaction-row defense in depth', () => {
