@@ -432,6 +432,26 @@ func (_u *HarnessConfigUpdate) ClearSourceURL() *HarnessConfigUpdate {
 	return _u
 }
 
+// SetSourceCommit sets the "source_commit" field.
+func (_u *HarnessConfigUpdate) SetSourceCommit(v string) *HarnessConfigUpdate {
+	_u.mutation.SetSourceCommit(v)
+	return _u
+}
+
+// SetNillableSourceCommit sets the "source_commit" field if the given value is not nil.
+func (_u *HarnessConfigUpdate) SetNillableSourceCommit(v *string) *HarnessConfigUpdate {
+	if v != nil {
+		_u.SetSourceCommit(*v)
+	}
+	return _u
+}
+
+// ClearSourceCommit clears the value of the "source_commit" field.
+func (_u *HarnessConfigUpdate) ClearSourceCommit() *HarnessConfigUpdate {
+	_u.mutation.ClearSourceCommit()
+	return _u
+}
+
 // SetUpdated sets the "updated" field.
 func (_u *HarnessConfigUpdate) SetUpdated(v time.Time) *HarnessConfigUpdate {
 	_u.mutation.SetUpdated(v)
@@ -634,6 +654,12 @@ func (_u *HarnessConfigUpdate) sqlSave(ctx context.Context) (_node int, err erro
 	}
 	if _u.mutation.SourceURLCleared() {
 		_spec.ClearField(harnessconfig.FieldSourceURL, field.TypeString)
+	}
+	if value, ok := _u.mutation.SourceCommit(); ok {
+		_spec.SetField(harnessconfig.FieldSourceCommit, field.TypeString, value)
+	}
+	if _u.mutation.SourceCommitCleared() {
+		_spec.ClearField(harnessconfig.FieldSourceCommit, field.TypeString)
 	}
 	if value, ok := _u.mutation.Updated(); ok {
 		_spec.SetField(harnessconfig.FieldUpdated, field.TypeTime, value)
@@ -1062,6 +1088,26 @@ func (_u *HarnessConfigUpdateOne) ClearSourceURL() *HarnessConfigUpdateOne {
 	return _u
 }
 
+// SetSourceCommit sets the "source_commit" field.
+func (_u *HarnessConfigUpdateOne) SetSourceCommit(v string) *HarnessConfigUpdateOne {
+	_u.mutation.SetSourceCommit(v)
+	return _u
+}
+
+// SetNillableSourceCommit sets the "source_commit" field if the given value is not nil.
+func (_u *HarnessConfigUpdateOne) SetNillableSourceCommit(v *string) *HarnessConfigUpdateOne {
+	if v != nil {
+		_u.SetSourceCommit(*v)
+	}
+	return _u
+}
+
+// ClearSourceCommit clears the value of the "source_commit" field.
+func (_u *HarnessConfigUpdateOne) ClearSourceCommit() *HarnessConfigUpdateOne {
+	_u.mutation.ClearSourceCommit()
+	return _u
+}
+
 // SetUpdated sets the "updated" field.
 func (_u *HarnessConfigUpdateOne) SetUpdated(v time.Time) *HarnessConfigUpdateOne {
 	_u.mutation.SetUpdated(v)
@@ -1294,6 +1340,12 @@ func (_u *HarnessConfigUpdateOne) sqlSave(ctx context.Context) (_node *HarnessCo
 	}
 	if _u.mutation.SourceURLCleared() {
 		_spec.ClearField(harnessconfig.FieldSourceURL, field.TypeString)
+	}
+	if value, ok := _u.mutation.SourceCommit(); ok {
+		_spec.SetField(harnessconfig.FieldSourceCommit, field.TypeString, value)
+	}
+	if _u.mutation.SourceCommitCleared() {
+		_spec.ClearField(harnessconfig.FieldSourceCommit, field.TypeString)
 	}
 	if value, ok := _u.mutation.Updated(); ok {
 		_spec.SetField(harnessconfig.FieldUpdated, field.TypeTime, value)

@@ -85,3 +85,42 @@ func TestHarnessConfigService_GetAndList_DecodeCapabilities(t *testing.T) {
 	require.NotNil(t, listResp.HarnessConfigs[0].Config.Capabilities)
 	assert.Equal(t, got.Config.Capabilities, listResp.HarnessConfigs[0].Config.Capabilities)
 }
+
+func TestHarnessConfigService_GetAndList_DecodeSourceCommit(t *testing.T) {
+	const wantCommit = "0123456789abcdef0123456789abcdef01234567"
+	const hcJSON = `{
+		"id": "hc-src-1",
+		"name": "claude",
+		"slug": "claude",
+		"harness": "claude",
+		"scope": "global",
+		"status": "active",
+		"sourceUrl": "https://github.com/acme/repo/tree/main/.scion/harness-configs/claude",
+		"sourceCommit": "` + wantCommit + `"
+	}`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/harness-configs/hc-src-1":
+			_, _ = w.Write([]byte(hcJSON))
+		case "/api/v1/harness-configs":
+			_, _ = w.Write([]byte(`{"harnessConfigs":[` + hcJSON + `],"totalCount":1}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL)
+	require.NoError(t, err)
+
+	got, err := c.HarnessConfigs().Get(context.Background(), "hc-src-1")
+	require.NoError(t, err)
+	assert.Equal(t, wantCommit, got.SourceCommit)
+
+	listResp, err := c.HarnessConfigs().List(context.Background(), nil)
+	require.NoError(t, err)
+	require.Len(t, listResp.HarnessConfigs, 1)
+	assert.Equal(t, wantCommit, listResp.HarnessConfigs[0].SourceCommit)
+}

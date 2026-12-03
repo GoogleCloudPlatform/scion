@@ -308,6 +308,20 @@ func (_c *HarnessConfigCreate) SetNillableSourceURL(v *string) *HarnessConfigCre
 	return _c
 }
 
+// SetSourceCommit sets the "source_commit" field.
+func (_c *HarnessConfigCreate) SetSourceCommit(v string) *HarnessConfigCreate {
+	_c.mutation.SetSourceCommit(v)
+	return _c
+}
+
+// SetNillableSourceCommit sets the "source_commit" field if the given value is not nil.
+func (_c *HarnessConfigCreate) SetNillableSourceCommit(v *string) *HarnessConfigCreate {
+	if v != nil {
+		_c.SetSourceCommit(*v)
+	}
+	return _c
+}
+
 // SetCreated sets the "created" field.
 func (_c *HarnessConfigCreate) SetCreated(v time.Time) *HarnessConfigCreate {
 	_c.mutation.SetCreated(v)
@@ -593,6 +607,10 @@ func (_c *HarnessConfigCreate) createSpec() (*HarnessConfig, *sqlgraph.CreateSpe
 	if value, ok := _c.mutation.SourceURL(); ok {
 		_spec.SetField(harnessconfig.FieldSourceURL, field.TypeString, value)
 		_node.SourceURL = value
+	}
+	if value, ok := _c.mutation.SourceCommit(); ok {
+		_spec.SetField(harnessconfig.FieldSourceCommit, field.TypeString, value)
+		_node.SourceCommit = value
 	}
 	if value, ok := _c.mutation.Created(); ok {
 		_spec.SetField(harnessconfig.FieldCreated, field.TypeTime, value)
@@ -1011,6 +1029,24 @@ func (u *HarnessConfigUpsert) UpdateSourceURL() *HarnessConfigUpsert {
 // ClearSourceURL clears the value of the "source_url" field.
 func (u *HarnessConfigUpsert) ClearSourceURL() *HarnessConfigUpsert {
 	u.SetNull(harnessconfig.FieldSourceURL)
+	return u
+}
+
+// SetSourceCommit sets the "source_commit" field.
+func (u *HarnessConfigUpsert) SetSourceCommit(v string) *HarnessConfigUpsert {
+	u.Set(harnessconfig.FieldSourceCommit, v)
+	return u
+}
+
+// UpdateSourceCommit sets the "source_commit" field to the value that was provided on create.
+func (u *HarnessConfigUpsert) UpdateSourceCommit() *HarnessConfigUpsert {
+	u.SetExcluded(harnessconfig.FieldSourceCommit)
+	return u
+}
+
+// ClearSourceCommit clears the value of the "source_commit" field.
+func (u *HarnessConfigUpsert) ClearSourceCommit() *HarnessConfigUpsert {
+	u.SetNull(harnessconfig.FieldSourceCommit)
 	return u
 }
 
@@ -1494,6 +1530,27 @@ func (u *HarnessConfigUpsertOne) UpdateSourceURL() *HarnessConfigUpsertOne {
 func (u *HarnessConfigUpsertOne) ClearSourceURL() *HarnessConfigUpsertOne {
 	return u.Update(func(s *HarnessConfigUpsert) {
 		s.ClearSourceURL()
+	})
+}
+
+// SetSourceCommit sets the "source_commit" field.
+func (u *HarnessConfigUpsertOne) SetSourceCommit(v string) *HarnessConfigUpsertOne {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.SetSourceCommit(v)
+	})
+}
+
+// UpdateSourceCommit sets the "source_commit" field to the value that was provided on create.
+func (u *HarnessConfigUpsertOne) UpdateSourceCommit() *HarnessConfigUpsertOne {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.UpdateSourceCommit()
+	})
+}
+
+// ClearSourceCommit clears the value of the "source_commit" field.
+func (u *HarnessConfigUpsertOne) ClearSourceCommit() *HarnessConfigUpsertOne {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.ClearSourceCommit()
 	})
 }
 
@@ -2146,6 +2203,27 @@ func (u *HarnessConfigUpsertBulk) UpdateSourceURL() *HarnessConfigUpsertBulk {
 func (u *HarnessConfigUpsertBulk) ClearSourceURL() *HarnessConfigUpsertBulk {
 	return u.Update(func(s *HarnessConfigUpsert) {
 		s.ClearSourceURL()
+	})
+}
+
+// SetSourceCommit sets the "source_commit" field.
+func (u *HarnessConfigUpsertBulk) SetSourceCommit(v string) *HarnessConfigUpsertBulk {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.SetSourceCommit(v)
+	})
+}
+
+// UpdateSourceCommit sets the "source_commit" field to the value that was provided on create.
+func (u *HarnessConfigUpsertBulk) UpdateSourceCommit() *HarnessConfigUpsertBulk {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.UpdateSourceCommit()
+	})
+}
+
+// ClearSourceCommit clears the value of the "source_commit" field.
+func (u *HarnessConfigUpsertBulk) ClearSourceCommit() *HarnessConfigUpsertBulk {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.ClearSourceCommit()
 	})
 }
 

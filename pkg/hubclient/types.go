@@ -778,6 +778,7 @@ type HarnessConfig struct {
 	StoragePath   string             `json:"storagePath,omitempty"`
 	Files         []TemplateFile     `json:"files,omitempty"`
 	SourceURL     string             `json:"sourceUrl,omitempty"`
+	SourceCommit  string             `json:"sourceCommit,omitempty"`
 	Locked        bool               `json:"locked,omitempty"`
 	Status        string             `json:"status"`
 	OwnerID       string             `json:"ownerId,omitempty"`

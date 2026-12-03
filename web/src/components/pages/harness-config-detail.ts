@@ -51,7 +51,11 @@ import { showToast } from '../../utils/toast.js';
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { addLeaveGuard, navigateTo } from '../../client/navigation.js';
-import { describeSourceUrl } from '../../shared/source-url.js';
+import {
+  commitTreeUrl,
+  describeSourceUrl,
+  isTemplateSourceRefreshable,
+} from '../../shared/source-url.js';
 
 /**
  * The image to show and check for a harness-config: the image the hub last
@@ -751,6 +755,7 @@ export class ScionPageHarnessConfigDetail extends LitElement {
               ></span>`
             : ''}
           ${this.renderSourceUrl(hc.sourceUrl)}
+          ${this.renderSourceCommit(hc.sourceUrl, hc.sourceCommit)}
         </div>
         ${this.reimportStatus
           ? html`<p slot="meta" class="reimport-status success">${this.reimportStatus}</p>`
@@ -818,6 +823,30 @@ export class ScionPageHarnessConfigDetail extends LitElement {
       >Source:
       <a href=${shown.href} target="_blank" rel="noopener noreferrer">${shown.text}</a>
     </span>`;
+  }
+
+  private renderSourceCommit(
+    sourceUrl: string | undefined,
+    sourceCommit: string | undefined
+  ): unknown {
+    if (sourceCommit) {
+      const href = commitTreeUrl(sourceUrl, sourceCommit) ?? '';
+      return html`<span class="hash-meta source-commit-meta"
+        >Source commit:
+        <scion-hash-display
+          .hash=${sourceCommit}
+          .displayText=${sourceCommit.slice(0, 7)}
+          .href=${href}
+          max-width="9ch"
+        ></scion-hash-display
+      ></span>`;
+    }
+    if (isTemplateSourceRefreshable(sourceUrl)) {
+      return html`<span class="source-commit-empty"
+        >Source commit: not recorded — refresh from source to record</span
+      >`;
+    }
+    return '';
   }
 
   private renderFilesSection() {
