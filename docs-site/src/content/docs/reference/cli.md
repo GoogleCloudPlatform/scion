@@ -133,7 +133,7 @@ flight continue to be started or followed. Note that starting an existing
 
 - **Arguments:**
     - `<agent-name>`: Unique name for the agent instance.
-    - `[task]`: (Optional) The initial instruction/task for the agent.
+    - `[task]`: (Optional) The initial instruction/task for the agent. When the target workspace is checkable locally, `scion start` prints a non-blocking warning to stderr if the prompt unambiguously references a file path that does not exist (skipped when targeting a remote workspace or broker whose filesystem differs).
 - **Flags:**
     - `-b, --branch <string>`: Target branch for the agent workspace.
     - `-t, --type <string>`: Template to use (default "gemini").
