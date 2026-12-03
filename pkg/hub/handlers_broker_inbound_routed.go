@@ -69,13 +69,13 @@ const (
 )
 
 type routedDeliveryResult struct {
-	AgentSlug          string `json:"agent_slug"`
-	Type               string `json:"type"`   // "message" or "mention"
-	Status             string `json:"status"` // delivered, unauthorized, not_running, not_messageable, hold_lookup_failed, conversation_not_resolved, error, not_attempted
-	MessageID          string `json:"message_id,omitempty"`
-	Error              string `json:"error,omitempty"`
-	PersistenceWarning string `json:"persistence_warning,omitempty"`
-	conversationID     string
+	AgentSlug               string `json:"agent_slug"`
+	Type                    string `json:"type"`   // "message" or "mention"
+	Status                  string `json:"status"` // delivered, unauthorized, not_running, not_messageable, hold_lookup_failed, conversation_not_resolved, error, not_attempted
+	MessageID               string `json:"message_id,omitempty"`
+	Error                   string `json:"error,omitempty"`
+	PersistenceWarning      string `json:"persistence_warning,omitempty"`
+	persistedConversationID string
 }
 
 type routedMentionError struct {
@@ -339,17 +339,17 @@ func (s *Server) handleBrokerInboundRouted(w http.ResponseWriter, r *http.Reques
 	// --- Secondary agents: authorize, resolve, dispatch, persist each ---
 	for _, agent := range plan.Agents[1:] {
 		result := s.dispatchRoutedRecipient(r.Context(), dispatchRoutedParams{
-			agent:                 agent,
-			isPrimary:             false,
-			sender:                senderIdentity,
-			senderRecord:          senderRecord,
-			req:                   &req,
-			plan:                  &plan,
-			coAddressees:          coAddressees,
-			now:                   now,
-			primaryRecipient:      "agent:" + primaryAgent.Slug,
-			primaryMessageID:      primaryResult.MessageID,
-			primaryConversationID: primaryResult.conversationID,
+			agent:                        agent,
+			isPrimary:                    false,
+			sender:                       senderIdentity,
+			senderRecord:                 senderRecord,
+			req:                          &req,
+			plan:                         &plan,
+			coAddressees:                 coAddressees,
+			now:                          now,
+			primaryRecipient:             "agent:" + primaryAgent.Slug,
+			primaryMessageID:             primaryResult.MessageID,
+			primaryPersistedConversation: primaryResult.persistedConversationID,
 		})
 		results = append(results, result)
 	}
@@ -369,17 +369,17 @@ const routedInboundRoute = "/api/v1/broker/inbound/routed"
 
 // dispatchRoutedParams holds parameters for a single recipient dispatch.
 type dispatchRoutedParams struct {
-	agent                 *store.Agent
-	isPrimary             bool
-	sender                Identity
-	senderRecord          *store.User // loaded once per request; avoids per-recipient GetUser (#7034)
-	req                   *routedInboundRequest
-	plan                  *RoutingPlan
-	coAddressees          []messaging.Addressee
-	now                   time.Time
-	primaryRecipient      string // "agent:<slug>" of primary, for mention metadata
-	primaryMessageID      string // persisted primary message ID (T) for recipient recording
-	primaryConversationID string // primary's resolved conversation ID, to mark same-conversation fan-out copies
+	agent                        *store.Agent
+	isPrimary                    bool
+	sender                       Identity
+	senderRecord                 *store.User // loaded once per request; avoids per-recipient GetUser (#7034)
+	req                          *routedInboundRequest
+	plan                         *RoutingPlan
+	coAddressees                 []messaging.Addressee
+	now                          time.Time
+	primaryRecipient             string // "agent:<slug>" of primary, for mention metadata
+	primaryMessageID             string // persisted primary message ID (T) for recipient recording
+	primaryPersistedConversation string // primary's conversation ID only when primary persistence succeeded
 }
 
 // dispatchRoutedRecipient handles authorization, conversation resolution,
@@ -633,8 +633,7 @@ func (s *Server) dispatchRoutedRecipient(
 	}
 	if effectiveConv != nil {
 		storeMsg.ConversationID = effectiveConv.ConversationID
-		result.conversationID = effectiveConv.ConversationID
-		storeMsg.FanoutCopy = !params.isPrimary && effectiveConv.ConversationID != "" && effectiveConv.ConversationID == params.primaryConversationID
+		storeMsg.FanoutCopy = !params.isPrimary && effectiveConv.ConversationID != "" && effectiveConv.ConversationID == params.primaryPersistedConversation
 	}
 	persisted := false
 	var persistErr error
@@ -642,6 +641,7 @@ func (s *Server) dispatchRoutedRecipient(
 		err := s.store.CreateMessage(ctx, storeMsg)
 		if err == nil {
 			persisted = true
+			result.persistedConversationID = storeMsg.ConversationID
 			if params.req.Surface == "native" || (effectiveConv != nil && effectiveConv.Surface == "native") {
 				targetMsgID := storeMsg.ID
 				via := "primary"
