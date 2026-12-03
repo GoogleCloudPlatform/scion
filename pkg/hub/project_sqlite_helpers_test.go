@@ -777,7 +777,7 @@ func createTestHubManagedProject(t *testing.T, srv *Server, name string) (*store
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
-		// Clean up the external project-config directory created by initInRepoProject
+		// Clean up the external project-config directory created by config.InitProject
 		// (e.g. ~/.scion/project-configs/<slug>__<uuid>/).
 		scionDir := filepath.Join(workspacePath, ".scion")
 		if extAgentsDir, err := config.GetGitProjectExternalAgentsDir(scionDir); err == nil && extAgentsDir != "" {

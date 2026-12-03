@@ -658,7 +658,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 		// Hub-native project (no git remote): create workspace directory.
 		if err := s.initHubManagedProject(ctx, project); err != nil {
 			// Workspace storage did not respond: the workspace (and its
-			// seeded .scion/settings.yaml) cannot be created, so roll back
+			// seeded .scion configuration) cannot be created, so roll back
 			// like the clone failure above and answer 503. Other failures
 			// stay best-effort, as before.
 			if errors.Is(err, errWorkspaceStorageUnavailable) {
@@ -4215,6 +4215,7 @@ func (s *Server) migrateProjectSlug(ctx context.Context, project *store.Project,
 	// Only the local workspace backend keys it by slug
 	// (~/.scion/projects/<slug>). Derive newPath from oldPath's parent so
 	// the renamed workspace stays alongside the original.
+	var renamedWorkspacePath string
 	if !s.workspaceBackendShared() {
 		if oldPath, err := localProjectPath(oldSlug); err == nil {
 			if _, statErr := os.Stat(oldPath); statErr == nil {
@@ -4223,6 +4224,8 @@ func (s *Server) migrateProjectSlug(ctx context.Context, project *store.Project,
 					if err := os.Rename(oldPath, newPath); err != nil {
 						s.projectsLogger().Warn("failed to rename project workspace directory",
 							"project_id", project.ID, "old_path", oldPath, "new_path", newPath, "error", err)
+					} else {
+						renamedWorkspacePath = newPath
 					}
 				}
 			}
@@ -4241,6 +4244,7 @@ func (s *Server) migrateProjectSlug(ctx context.Context, project *store.Project,
 		ProjectID:   project.ID,
 		ProjectSlug: newSlug,
 	}
+	configDirRenameFailed := false
 	if oldConfigPath, err := oldMarker.ExternalProjectPath(); err == nil {
 		if newConfigPath, err := newMarker.ExternalProjectPath(); err == nil {
 			oldConfigDir := filepath.Dir(oldConfigPath)
@@ -4249,10 +4253,35 @@ func (s *Server) migrateProjectSlug(ctx context.Context, project *store.Project,
 				if _, statErr := os.Stat(newConfigDir); os.IsNotExist(statErr) {
 					if err := os.MkdirAll(filepath.Dir(newConfigDir), 0755); err == nil {
 						if err := os.Rename(oldConfigDir, newConfigDir); err != nil {
+							configDirRenameFailed = true
 							s.projectsLogger().Warn("failed to rename project config directory",
 								"project_id", project.ID, "old_path", oldConfigDir, "new_path", newConfigDir, "error", err)
 						}
 					}
+				}
+			}
+		}
+	}
+
+	// Rewrite the moved workspace's .scion marker file (local backend) so it
+	// resolves to the renamed external project-config directory. Only rewrite
+	// when the marker belongs to this project so a foreign marker is never
+	// modified.
+	if !s.workspaceBackendShared() && !configDirRenameFailed && renamedWorkspacePath != "" {
+		markerPath := filepath.Join(renamedWorkspacePath, config.DotScion)
+		if config.IsProjectMarkerFile(markerPath) {
+			if existing, err := config.ReadProjectMarker(markerPath); err != nil {
+				s.projectsLogger().Warn("failed to read project marker after slug rename",
+					"project_id", project.ID, "marker_path", markerPath, "error", err)
+			} else if existing.ProjectID == project.ID {
+				updated := &config.ProjectMarker{
+					ProjectID:   existing.ProjectID,
+					ProjectName: existing.ProjectName,
+					ProjectSlug: newSlug,
+				}
+				if err := config.WriteProjectMarker(markerPath, updated); err != nil {
+					s.projectsLogger().Warn("failed to update project marker after slug rename",
+						"project_id", project.ID, "marker_path", markerPath, "new_slug", newSlug, "error", err)
 				}
 			}
 		}

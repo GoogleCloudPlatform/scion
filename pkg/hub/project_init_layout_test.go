@@ -18,7 +18,9 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -258,4 +260,100 @@ func TestInitHubManagedProject_ConvergesAllThreePaths(t *testing.T) {
 			assert.Equal(t, tc.projectID, vs.Hub.ProjectID)
 		})
 	}
+}
+
+// TestInitHubManagedProject_SlugRenameUpdatesMarkerAndPreservesSettings is a
+// regression test for R1: renaming a hub-native project's slug on the local
+// backend must rewrite the moved workspace's .scion marker file so it resolves
+// to the renamed project-configs directory, preserving settings.yaml and
+// shared-dir resolution.
+func TestInitHubManagedProject_SlugRenameUpdatesMarkerAndPreservesSettings(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	srv, _ := testServer(t)
+
+	project, oldWorkspace := createTestHubManagedProject(t, srv, "Rename Native")
+	oldScionEntry := filepath.Join(oldWorkspace, config.DotScion)
+	require.True(t, config.IsProjectMarkerFile(oldScionEntry))
+
+	oldMarker, err := config.ReadProjectMarker(oldScionEntry)
+	require.NoError(t, err)
+
+	// Set a custom key in settings.yaml before renaming.
+	require.NoError(t, config.UpdateSetting(oldScionEntry, "default_template", "custom-pre-rename", false))
+
+	// PATCH the project slug through the API.
+	const newSlug = "rename-native-after"
+	rec := doRequest(t, srv, http.MethodPatch, "/api/v1/projects/"+project.ID, map[string]string{
+		"slug": newSlug,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+
+	var renamed store.Project
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&renamed))
+	require.Equal(t, newSlug, renamed.Slug)
+
+	newWorkspace, err := localProjectPath(renamed.Slug)
+	require.NoError(t, err)
+	newScionEntry := filepath.Join(newWorkspace, config.DotScion)
+	require.True(t, config.IsProjectMarkerFile(newScionEntry), "renamed workspace .scion must remain a marker file")
+
+	// Marker must report the new slug while keeping ProjectID and ProjectName.
+	gotMarker, err := config.ReadProjectMarker(newScionEntry)
+	require.NoError(t, err)
+	assert.Equal(t, renamed.ID, gotMarker.ProjectID)
+	assert.Equal(t, oldMarker.ProjectName, gotMarker.ProjectName)
+	assert.Equal(t, newSlug, gotMarker.ProjectSlug)
+
+	// Resolved external config dir must contain settings.yaml with hub keys and custom key intact.
+	newExtDir := config.GetProjectConfigDir(newScionEntry)
+	require.NotEqual(t, newScionEntry, newExtDir)
+	_, err = os.Stat(filepath.Join(newExtDir, "settings.yaml"))
+	require.NoError(t, err, "settings.yaml must exist in resolved external config dir after rename")
+
+	vs, err := config.LoadVersionedSettings(newExtDir)
+	require.NoError(t, err)
+	assert.Equal(t, "custom-pre-rename", vs.DefaultTemplate, "custom setting must survive slug rename")
+	require.NotNil(t, vs.Hub)
+	require.NotNil(t, vs.Hub.Enabled)
+	assert.True(t, *vs.Hub.Enabled)
+	assert.Equal(t, renamed.ID, vs.Hub.ProjectID)
+
+	// Shared-dir resolution must succeed for the renamed project record.
+	sharedDir, err := resolveHubProjectSharedDirPath(&renamed, "docs")
+	require.NoError(t, err)
+	assert.Equal(t, resolveTestSharedDirPath(t, &renamed, "docs"), sharedDir)
+}
+
+// TestInitHubManagedProject_SlugRenameSkipsForeignMarker verifies that slug
+// rename never rewrites a .scion marker whose ProjectID does not match the
+// project being renamed.
+func TestInitHubManagedProject_SlugRenameSkipsForeignMarker(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	srv, _ := testServer(t)
+
+	project, oldWorkspace := createTestHubManagedProject(t, srv, "Foreign Marker Source")
+	oldScionEntry := filepath.Join(oldWorkspace, config.DotScion)
+
+	foreignMarker := &config.ProjectMarker{
+		ProjectID:   "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+		ProjectName: "Foreign Project",
+		ProjectSlug: "foreign-slug",
+	}
+	require.NoError(t, config.WriteProjectMarker(oldScionEntry, foreignMarker))
+
+	const newSlug = "foreign-marker-renamed"
+	rec := doRequest(t, srv, http.MethodPatch, "/api/v1/projects/"+project.ID, map[string]string{
+		"slug": newSlug,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+
+	newWorkspace, err := localProjectPath(newSlug)
+	require.NoError(t, err)
+	gotMarker, err := config.ReadProjectMarker(filepath.Join(newWorkspace, config.DotScion))
+	require.NoError(t, err)
+	assert.Equal(t, foreignMarker.ProjectID, gotMarker.ProjectID)
+	assert.Equal(t, foreignMarker.ProjectName, gotMarker.ProjectName)
+	assert.Equal(t, foreignMarker.ProjectSlug, gotMarker.ProjectSlug)
 }
