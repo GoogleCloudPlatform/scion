@@ -428,5 +428,10 @@ it('patches lastActivityEvent live from agent status SSE events (ptone/scion#170
   });
   expect(metadata.get(id(1))?.agent?.lastActivityEvent).toBe('2026-11-19T12:05:30Z');
   expect(observed).toEqual(['2026-11-19T12:00:00Z', '2026-11-19T12:05:30Z']);
+
+  // A status SSE event omitting lastActivityEvent preserves the stored timestamp.
+  source.update(1, 'status', { activity: 'idle' });
+  expect(metadata.get(id(1))?.agent?.activity).toBe('idle');
+  expect(metadata.get(id(1))?.agent?.lastActivityEvent).toBe('2026-11-19T12:05:30Z');
   unsub();
 });

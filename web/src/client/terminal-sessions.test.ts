@@ -654,7 +654,9 @@ describe('connect timeouts', () => {
       expect(FakeSocket.instances).toHaveLength(1);
     }
   );
+});
 
+describe('output activity tracking', () => {
   it('tracks lastOutputAt on non-empty PTY data frames with leading/trailing throttling', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-19T12:00:00.000Z'));

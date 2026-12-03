@@ -248,6 +248,22 @@ function saveRailSort(mode: TerminalRailSort): void {
   }
 }
 
+function isOutputOnlyStateChange(prev: TerminalSessionState, next: TerminalSessionState): boolean {
+  return (
+    prev.lastOutputAt !== next.lastOutputAt &&
+    prev.key === next.key &&
+    prev.agentId === next.agentId &&
+    prev.generation === next.generation &&
+    prev.connection === next.connection &&
+    prev.agent === next.agent &&
+    prev.error === next.error &&
+    prev.disconnectReason === next.disconnectReason &&
+    prev.lastSize === next.lastSize &&
+    prev.reconnectFailed === next.reconnectFailed &&
+    prev.reconnectFailedManual === next.reconnectFailedManual
+  );
+}
+
 export class TerminalWorkspaceRoot {
   readonly element = document.createElement('div');
   private readonly header: ScionHeader = document.createElement('scion-header');
@@ -1300,7 +1316,9 @@ export class TerminalWorkspaceRoot {
         addedAt: this.entryCounter++,
       };
       entry.unsubscribeState = session.subscribe((next) => {
+        const prev = entry.state;
         entry.state = next;
+        if (this.railSort !== 'activity' && isOutputOnlyStateChange(prev, next)) return;
         this.queueRefresh();
       });
       entry.unsubscribeMetadata = this.registry!.metadata.subscribe(state.agentId, (next) => {

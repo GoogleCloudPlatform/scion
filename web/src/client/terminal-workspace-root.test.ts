@@ -5383,6 +5383,56 @@ describe('terminal rail sort (ptone/scion#1703)', () => {
     expect(railNames()).toEqual(['zeta-agent', 'alpha-agent', 'middle-agent']);
   });
 
+  it('skips rail DOM rebuilds on output-only state changes when sort mode is not activity', async () => {
+    root.layoutManager.setLayout('two-columns');
+    const sessionA = root.create(reg, AGENT_A);
+    const sessionB = root.create(reg, AGENT_B);
+    await Promise.all([sessionA.connect(), sessionB.connect()]);
+    for (const es of eventSources) es.open();
+    await vi.waitFor(() => {
+      expect(railNames()).toEqual(['zeta-agent', 'alpha-agent']);
+      expect(socketsByAgent.has(AGENT_A)).toBe(true);
+      const items = Array.from(
+        root.element.querySelectorAll('.terminal-rail-list .terminal-rail-item')
+      );
+      expect(items.every((el) => el.getAttribute('data-availability') === 'ready')).toBe(true);
+    });
+
+    const sockA = socketsByAgent.get(AGENT_A)!;
+    sockA.open();
+    // Initial empty probe moves sessionA to 'connected' (a connection change, which refreshes).
+    sockA.sendData('');
+    await flush();
+
+    // Default 'added' mode: output-only updates must not detach/recreate rail DOM nodes.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-19T19:00:00.000Z'));
+    const itemBeforeAdded = root.element.querySelector('.terminal-rail-list .terminal-rail-item');
+    expect(itemBeforeAdded).not.toBeNull();
+
+    sockA.sendData('streaming output\n');
+    await flush();
+    expect(sessionA.state.lastOutputAt).toBe(Date.parse('2026-11-19T19:00:00.000Z'));
+    expect(root.element.querySelector('.terminal-rail-list .terminal-rail-item')).toBe(
+      itemBeforeAdded
+    );
+
+    // 'alpha' mode: output-only updates still skip rail DOM rebuilds.
+    selectSort('alpha');
+    const itemBeforeAlpha = root.element.querySelector('.terminal-rail-list .terminal-rail-item');
+    vi.advanceTimersByTime(OUTPUT_ACTIVITY_THROTTLE_MS);
+    sockA.sendData('more streaming output\n');
+    await flush();
+    expect(sessionA.state.lastOutputAt).toBe(Date.parse('2026-11-19T19:00:01.000Z'));
+    expect(root.element.querySelector('.terminal-rail-list .terminal-rail-item')).toBe(
+      itemBeforeAlpha
+    );
+
+    // Switching to 'activity' immediately reflects the recorded lastOutputAt.
+    selectSort('activity');
+    expect(railNames()).toEqual(['zeta-agent', 'alpha-agent']);
+  });
+
   it('persists sort mode to localStorage and restores it on mount', async () => {
     expect(checkedSort()).toBe('added');
     expect(localStorage.getItem(RAIL_SORT_STORAGE_KEY)).toBeNull();
