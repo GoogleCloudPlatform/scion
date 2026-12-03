@@ -408,6 +408,20 @@ func (a *providerFireAction) Fire(
 		firePayload = replaced
 	}
 
+	// Q2 binding action-time M1/D2 re-check (ptone/scion#10466): run BEFORE
+	// consuming a per-project outbound rate token (N3) and before any outbound
+	// provider send or token minting. Transient lookup errors return an error
+	// so the queue retries (O2); terminal denials record FireStatusRefused.
+	if refused, rErr := a.srv.recheckActionSystemOneAuthority(ctx, nil, req); rErr != nil {
+		return hubfire.FireOutcome{}, rErr
+	} else if refused {
+		metrics.RecordProviderActionPost(kind, ProviderActionPostStatusRefused)
+		return hubfire.FireOutcome{
+			Status: hubfire.FireStatusRefused,
+			Error:  trigger.ErrFireRecordedAuthorityRefused,
+		}, nil
+	}
+
 	// Per-project outbound rate bucket.
 	if a.allowRate != nil {
 		if err := a.allowRate(pa.project.ID); err != nil {
@@ -450,23 +464,6 @@ func (a *providerFireAction) Fire(
 	attempts := req.Attempts
 	if attempts <= 0 {
 		attempts = 1
-	}
-
-	// Q2 binding action-time M1/D2 re-check (ptone/scion#10466): immediately
-	// before the outbound provider send, re-verify agent-recorded System One
-	// authority so late revocation fails closed with zero provider send.
-	if refused, rErr := a.srv.recheckActionSystemOneAuthority(ctx, nil, req); rErr != nil {
-		metrics.RecordProviderActionPost(kind, ProviderActionPostStatusFailed)
-		return hubfire.FireOutcome{
-			Status: hubfire.FireStatusFailed,
-			Error:  fallback,
-		}, nil
-	} else if refused {
-		metrics.RecordProviderActionPost(kind, ProviderActionPostStatusRefused)
-		return hubfire.FireOutcome{
-			Status: hubfire.FireStatusRefused,
-			Error:  errFireRecordedAuthorityRefusedText,
-		}, nil
 	}
 
 	res, fireErr := a.action.Fire(ctx, source.ActionFireRequest{

@@ -894,3 +894,87 @@ func TestDispatcher_ParkWaitingFallbackEmitsAuditRecord(t *testing.T) {
 	assert.Equal(t, store.TriggerFireStatusSkipped, auditSink.records[0].Status)
 	assert.Equal(t, trigger.FireSkipReasonTargetNotRunning, auditSink.records[0].Reason)
 }
+
+// TestHandleFireRetryItem_CorruptMatchRulesFailsClosed pins O3 (arch addendum,
+// ptone/scion#10466): a retry-time MatchRules parse error finishes the fire
+// failed with ErrFireRuleEvaluationFailed (content-free, zero Fire/wake/I/O,
+// no retry).
+func TestHandleFireRetryItem_CorruptMatchRulesFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
+	ms := newMemTriggerStore()
+	targetID := uuid.NewString()
+	agentID := uuid.NewString()
+
+	tr := store.Trigger{
+		ID:                uuid.NewString(),
+		ProjectID:         uuid.NewString(),
+		Name:              "corrupt-retry-trig",
+		SourceKind:        store.TriggerSourceKindWebhook,
+		SourceID:          uuid.NewString(),
+		MatchTypes:        []string{"webhook.received"},
+		MatchRulesCorrupt: true,
+		ActionType:        store.TriggerActionMessage,
+		ActionPayload:     `{"agentId":"` + targetID + `","message":"hi","offline":"queue"}`,
+		Status:            store.TriggerStatusActive,
+		InitiatorAttribution: store.InitiatorAttribution{
+			AttributionVersion:      1,
+			AuthorizationRevision:   1,
+			InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+			InitiatorPrincipalID:    agentID,
+			InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+		},
+	}
+	ms.triggers = append(ms.triggers, &tr)
+
+	ev := store.TriggerEvent{
+		ID:         uuid.NewString(),
+		ProjectID:  tr.ProjectID,
+		SourceKind: tr.SourceKind,
+		SourceID:   tr.SourceID,
+		Type:       "webhook.received",
+		Subject:    "s1",
+		ReceivedAt: now.Add(-time.Minute),
+	}
+	ms.events[ev.ID] = &ev
+
+	waitUntil := now.Add(time.Hour)
+	fire := store.TriggerFire{
+		ID:            uuid.NewString(),
+		ProjectID:     tr.ProjectID,
+		TriggerID:     tr.ID,
+		EventID:       ev.ID,
+		Subject:       "s1",
+		ActionType:    store.TriggerActionMessage,
+		Status:        store.TriggerFireStatusWaiting,
+		TargetAgentID: targetID,
+		WaitUntil:     &waitUntil,
+		Attempts:      1,
+		InitiatorAttribution: store.InitiatorAttribution{
+			AuthorizationRevision: 1,
+		},
+	}
+	ms.byFireID[fire.ID] = &fire
+
+	core := &fakeRetryCore{targetState: trigger.RetryTargetDeliverable}
+	disp, err := trigger.NewDispatcher(trigger.DispatcherConfig{
+		Core:  core,
+		Store: ms,
+		Now:   func() time.Time { return now },
+	})
+	require.NoError(t, err)
+
+	qp, _ := json.Marshal(trigger.FireRetryQueuePayload{Version: trigger.FireRetryQueuePayloadVersion, FireID: fire.ID})
+	res := disp.HandleFireRetryItem(ctx, durablequeue.Item{
+		Kind:      trigger.FireRetryQueueKind,
+		DedupKey:  trigger.FireRetryDedupPrefix + fire.ID,
+		ProjectID: tr.ProjectID,
+		Payload:   qp,
+	}, nil)
+
+	assert.True(t, res.Done, "corrupt retry fire must finish terminally (no retry)")
+	assert.NoError(t, res.Err)
+	assert.Equal(t, int32(0), core.fireCalls.Load(), "corrupt retry fire must never call Core.Fire")
+	assert.Equal(t, store.TriggerFireStatusFailed, ms.byFireID[fire.ID].Status)
+	assert.Equal(t, trigger.ErrFireRuleEvaluationFailed, ms.byFireID[fire.ID].Error)
+}

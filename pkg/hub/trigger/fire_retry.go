@@ -375,7 +375,19 @@ func (d *Dispatcher) HandleFireRetryItem(ctx context.Context, item durablequeue.
 			}
 		}
 	}
-	retryMatchRules, _ := MatchRules(*tr)
+	retryMatchRules, matchRulesErr := MatchRules(*tr)
+	if matchRulesErr != nil {
+		// Fail closed (O3 addendum, ptone/scion#10466): a retry-time MatchRules
+		// parse error finishes the fire failed with the existing content-free
+		// evaluation-failure class (zero wake, zero provider/credential I/O, no retry).
+		finishedAt := d.now().UTC()
+		if fErr := d.finishFiringRetryFire(ctx, fire, store.TriggerFireStatusFailed, "", fire.TargetAgentID, ErrFireRuleEvaluationFailed, finishedAt, nil); fErr != nil {
+			d.logger.Warn("trigger: failed to mark corrupt retry fire failed",
+				"fireID", fire.ID, "triggerID", tr.ID, "error", fErr)
+			return durablequeue.Result{Err: errors.New("trigger: fail corrupt retry fire failed")}
+		}
+		return durablequeue.Result{Done: true}
+	}
 	retryHasSystemOne := HasSystemOneMatchRule(retryMatchRules)
 	retryRuleProposalsOn := d.core != nil && d.core.Experiment(experiments.RuleProposals)
 	tracker := newTriggerFireTracker(ctx, d.core)

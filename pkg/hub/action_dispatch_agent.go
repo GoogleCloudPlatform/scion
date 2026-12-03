@@ -2227,7 +2227,7 @@ func (a *dispatchAgentAction) fireTriggerDispatchAgent(
 		if errors.Is(createErr, errActionRecordedAuthorityRefused) {
 			return hubfire.FireOutcome{
 				Status: hubfire.FireStatusRefused,
-				Error:  errFireRecordedAuthorityRefusedText,
+				Error:  trigger.ErrFireRecordedAuthorityRefused,
 			}, nil
 		}
 		var limitSkip *triggerLimitSkipError

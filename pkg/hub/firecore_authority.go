@@ -34,8 +34,7 @@ var (
 )
 
 const (
-	permissionRuleAuthorDirect          = "rule.author_direct"
-	errFireRecordedAuthorityRefusedText = "author lacks trigger.create"
+	permissionRuleAuthorDirect = "rule.author_direct"
 )
 
 // withFireHistoryCreator attaches the definition's historical CreatedBy value
@@ -511,21 +510,15 @@ func (s *Server) checkRecordedTriggerCreateAuthorityWithStore(ctx context.Contex
 		if err := requireAgentAuthoringFloor(identity); err != nil {
 			return false, nil
 		}
+		standingStore := s.store
 		if st != nil {
-			held, holdErr := st.HasActiveAgentHold(ctx, auth.PrincipalID)
-			if holdErr != nil {
-				return false, holdErr
-			}
-			if held {
+			standingStore = st
+		}
+		if standErr := s.evaluateAgentRowStandingForWithStore(maskAllAuthzMemo(ctx), standingStore, auth.agent, false, defaultStandingAdmission); standErr != nil {
+			if errors.Is(standErr, errAgentNotInStanding) {
 				return false, nil
 			}
-		} else {
-			if standErr := s.evaluateAgentStanding(maskAllAuthzMemo(ctx), auth.PrincipalID); standErr != nil {
-				if errors.Is(standErr, errAgentNotInStanding) {
-					return false, nil
-				}
-				return false, standErr
-			}
+			return false, standErr
 		}
 		ok, permErr := s.agentHasProjectPermissions(ctx, st, auth.PrincipalID, projectID, permID, permissionRuleAuthorDirect)
 		if permErr != nil {
@@ -583,13 +576,21 @@ func (s *Server) checkRecordedTriggerCreateAuthorityWithStore(ctx context.Contex
 // pre-eval OR is now off at action time (mid-fire on->off), fails closed
 // (refused=true).
 func (s *Server) recheckActionSystemOneAuthority(ctx context.Context, st store.Store, req hubfire.FireRequest) (bool, error) {
-	if req.Authority.DefinitionKind != hubfire.DefinitionKindTrigger ||
-		req.Event == nil || req.Event.Trigger == nil || !req.Event.Trigger.HasSystemOne {
+	if req.Authority.DefinitionKind != hubfire.DefinitionKindTrigger {
 		return false, nil
 	}
 	attr := req.Authority.Attribution
 	if attr.InitiatorPrincipalKind != store.DelegationPrincipalAgent &&
 		attr.InitiatorCredentialKind != store.InitiatorCredentialKindAgent {
+		return false, nil
+	}
+	// O3-structural (ptone/scion#10466, arch addendum): for agent-recorded
+	// trigger-kind fires, a missing Event or Event.Trigger must refuse rather
+	// than letting a caller-omitted struct bypass the M1/D2 fence.
+	if req.Event == nil || req.Event.Trigger == nil {
+		return true, nil
+	}
+	if !req.Event.Trigger.HasSystemOne {
 		return false, nil
 	}
 	if !req.Event.Trigger.RuleProposalsSnapshot || !s.ruleProposalsEnabled() {

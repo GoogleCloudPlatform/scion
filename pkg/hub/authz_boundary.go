@@ -608,14 +608,15 @@ func (a *AuthzService) projectScopedGrants(ctx context.Context, principalType, p
 }
 
 // projectScopedPermissionsStrict is getProjectScopedPermissions's
-// error-returning form, confined to CanMintSelector's flat-role mint path
-// (hasProjectRoleFlatPermission). It shares projectScopedGrants's group and
-// binding resolution with getProjectScopedPermissions, but applies
-// access-constraint reduction via accessConstraintRestrictions instead of
-// loadAccessConstraintRestrictions, so a transient constraint-table load
-// failure surfaces as an error. Every error this function returns is wrapped
-// in ErrProjectAccessDenied, matching every other CanMintSelector path's
-// error classification.
+// error-returning form, used by CanMintSelector's flat-role mint path
+// (hasProjectRoleFlatPermission) and Server.agentHasProjectPermissions
+// (direct rule authoring and M1 fire-time checks, ptone/scion#10466). It
+// shares projectScopedGrants's group and binding resolution with
+// getProjectScopedPermissions, but applies access-constraint reduction via
+// accessConstraintRestrictions instead of loadAccessConstraintRestrictions, so
+// a transient constraint-table load failure surfaces as an error. Every error
+// this function returns is wrapped in ErrProjectAccessDenied, matching every
+// other CanMintSelector path's error classification.
 func (a *AuthzService) projectScopedPermissionsStrict(ctx context.Context, principalType, principalID, projectID string) ([]string, error) {
 	perms, closure, err := a.projectScopedGrants(ctx, principalType, principalID, projectID)
 	if err != nil {

@@ -25,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -494,6 +495,20 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		return hubfire.FireOutcome{}, fmt.Errorf("target agent is reincarnating")
 	}
 
+	// Q2 addendum (ptone/scion#10466, arch BINDING): a wake is an authority-bearing
+	// effect, so run the live, uncached M1/D2 re-check BEFORE wakeFireTarget.
+	// Refusal -> refused, zero wake, zero send. The same live check is repeated
+	// immediately before persistence/dispatch below.
+	if refused, rErr := s.recheckActionSystemOneAuthority(ctx, nil, req); rErr != nil {
+		return hubfire.FireOutcome{}, rErr
+	} else if refused {
+		return hubfire.FireOutcome{
+			Status:        hubfire.FireStatusRefused,
+			Error:         trigger.ErrFireRecordedAuthorityRefused,
+			TargetAgentID: agent.ID,
+		}, nil
+	}
+
 	var wakeStillInitializing bool
 	if ma.wake {
 		if ma.autoWake {
@@ -601,8 +616,9 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		return hubfire.FireOutcome{}, rErr
 	} else if refused {
 		return hubfire.FireOutcome{
-			Status: hubfire.FireStatusRefused,
-			Error:  errFireRecordedAuthorityRefusedText,
+			Status:        hubfire.FireStatusRefused,
+			Error:         trigger.ErrFireRecordedAuthorityRefused,
+			TargetAgentID: agent.ID,
 		}, nil
 	}
 

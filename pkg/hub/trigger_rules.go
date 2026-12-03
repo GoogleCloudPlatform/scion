@@ -710,8 +710,27 @@ func (s *Server) reattributeTriggerRevision(
 // T2's D1 per-project instance allowlist check and D2 user-only authoring check
 // plug in here so they automatically apply only to new or changed elements and
 // never re-check unchanged byte-identical elements on PATCH.
-func (s *Server) authorizeNewOrChangedTriggerMatchElement(ctx context.Context, projectID string, elemNum int, elem store.TriggerMatchRule, isAgent bool) *triggerElementFailure {
+func makeSystemOneAuthorityFailure(elemNum int) triggerElementFailure {
+	return triggerElementFailure{
+		entry: map[string]any{
+			"element":  elemNum,
+			"dialect":  triggerDialectSystemOne,
+			"category": triggerCategorySystemOneAuthority,
+			"message":  triggerMsgSystemOneReattributionRequires,
+			"line":     1,
+			"column":   1,
+		},
+		summary: fmt.Sprintf("invalid match rule [element %d] (%s): %s", elemNum, triggerCategorySystemOneAuthority, triggerMsgSystemOneReattributionRequires),
+		kind:    ruleengine.KindFilter,
+	}
+}
+
+func (s *Server) authorizeNewOrChangedTriggerMatchElement(ctx context.Context, projectID string, elemNum int, elem store.TriggerMatchRule, isAgent, isPatch bool) *triggerElementFailure {
 	if isAgent && elem.Dialect == triggerDialectSystemOne && !s.agentHoldsDirectRuleAuthoring(ctx, projectID, "trigger.create") {
+		if isPatch && s.agentHoldsDirectRuleAuthoring(ctx, projectID, "trigger.update") {
+			f := makeSystemOneAuthorityFailure(elemNum)
+			return &f
+		}
 		f := makeAgentSystemOneNotAllowedFailure(elemNum)
 		return &f
 	}
@@ -951,7 +970,7 @@ func (s *Server) writeAndValidateTriggerMatch(
 		// resume, where unchanged is nil), enforce T2 authoring hooks (D2 agent
 		// carve-out on system_one, and D1 allowlist via compileCtx below).
 		if !isUnchanged {
-			if authzFailure := s.authorizeNewOrChangedTriggerMatchElement(ctx, projectID, elemNum, elem, isAgent); authzFailure != nil {
+			if authzFailure := s.authorizeNewOrChangedTriggerMatchElement(ctx, projectID, elemNum, elem, isAgent, opts.allowStoredAdmissionSkip); authzFailure != nil {
 				failures = append(failures, *authzFailure)
 				agentFailedElems[elemNum] = true
 				continue

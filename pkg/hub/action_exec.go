@@ -533,7 +533,7 @@ func (a *execAction) dispatchExecAction(ctx context.Context, req hubfire.FireReq
 		if errors.Is(createRunErr, errActionRecordedAuthorityRefused) {
 			return hubfire.FireOutcome{
 				Status: hubfire.FireStatusRefused,
-				Error:  errFireRecordedAuthorityRefusedText,
+				Error:  trigger.ErrFireRecordedAuthorityRefused,
 			}, nil
 		}
 		if errors.Is(createRunErr, store.ErrScheduledExecOverlap) {

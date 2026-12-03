@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -33,6 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/systemone/egress"
@@ -68,6 +70,7 @@ type ruleAuthorDirectOracleFixture struct {
 	providerCalls           *atomic.Int32
 	secretReads             *atomic.Int32
 	agentRoleBindingLookups *atomic.Int32
+	authzHook               *hubstorefakes.HookStore
 	onProviderReq           func()
 }
 
@@ -82,6 +85,8 @@ func setRuleAuthorDirectOracleExperiments(t *testing.T, srv *Server, triggersOn,
 			e.Default = systemOneOn
 		case experiments.RuleProposals:
 			e.Default = ruleProposalsOn
+		case experiments.ExecSchedules:
+			e.Default = true
 		}
 		active = append(active, e)
 	}
@@ -127,6 +132,7 @@ func setupRuleAuthorDirectOracleFixture(t *testing.T) *ruleAuthorDirectOracleFix
 		return s.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, scopeIDs)
 	}
 	srv.authzService.store = authzHook
+	f.authzHook = authzHook
 
 	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		f.providerCalls.Add(1)
@@ -774,6 +780,20 @@ func TestRuleAuthorDirect_Oracle_AuthoringDirectVsProposalAndKeepDirect(t *testi
 		"re-attribution of S1 trigger without trigger.create must fail 400 system_one_authority: %s", recNoCreatePatch.Body.String())
 	assert.Contains(t, recNoCreatePatch.Body.String(), "system_one_authority")
 
+	// 5b. O5 pin: update-only holder whose PATCH CHANGES the S1 element itself
+	// (no trigger.create) must also get 400 system_one_authority, NOT agent_not_allowed.
+	changedS1ForUpdateOnly := `{"inputs":["event.subject"],"spec":{"version":1,"binding":{"instance":"hub-judge-allowed"},"questions":[{"id":"q1","type":"binary","instructions":"Changed by update-only holder?"}],"output":{"question":"q1"}}}`
+	noCreateS1ChangeRules := []TriggerMatchRuleSpec{
+		{Dialect: "system_one", Expr: changedS1ForUpdateOnly},
+	}
+	recNoCreateS1Change := f.doTrigger(t, agNoCreatePatchIdent, s1ForUpdateOnly.ID, http.MethodPatch, UpdateTriggerRequest{
+		Match: &TriggerMatchPatchSpec{Rules: &noCreateS1ChangeRules},
+	})
+	assert.Equal(t, http.StatusBadRequest, recNoCreateS1Change.Code,
+		"update-only holder changing S1 element must fail 400 system_one_authority: %s", recNoCreateS1Change.Body.String())
+	assert.Contains(t, recNoCreateS1Change.Body.String(), "system_one_authority")
+	assert.NotContains(t, recNoCreateS1Change.Body.String(), "agent_not_allowed")
+
 	// 6. Non-holder creates CEL non-self trigger -> 202 Accepted (proposal, part-2 unchanged).
 	recNonHolderCEL := f.doTrigger(t, agNonHolderIdent, "", http.MethodPost, CreateTriggerRequest{
 		Name:   "nonholder-cel-proposal",
@@ -1051,4 +1071,639 @@ func TestRuleAuthorDirect_Oracle_MidFireFlagTransitions(t *testing.T) {
 		f.msgDisp.mu.Unlock()
 		assert.Equal(t, 0, delivered)
 	})
+}
+
+type wakeCountingOracleDispatcher struct {
+	*recordingDispatcher
+	startCalls atomic.Int32
+	onStart    func(ctx context.Context, agent *store.Agent)
+}
+
+func (d *wakeCountingOracleDispatcher) DispatchAgentStart(ctx context.Context, agent *store.Agent, task string, resume bool) error {
+	d.startCalls.Add(1)
+	if d.onStart != nil {
+		d.onStart(ctx, agent)
+	}
+	return d.recordingDispatcher.DispatchAgentStart(ctx, agent, task, resume)
+}
+
+// TestRuleAuthorDirect_Oracle_WakeGatedByAuthority pins R2 (arch Q2 addendum):
+//   - revoked holder + suspended target with wake:true => 0 resume calls, status refused, 0 sends;
+//   - revocation between pre-wake check and pre-send check => 1 resume call, status refused, 0 sends.
+func TestRuleAuthorDirect_Oracle_WakeGatedByAuthority(t *testing.T) {
+	newSuspendedTarget := func(t *testing.T, f *ruleAuthorDirectOracleFixture, tag string) *store.Agent {
+		t.Helper()
+		ctx := context.Background()
+		broker := &store.RuntimeBroker{
+			ID:     tid("rad-broker-" + tag),
+			Name:   "rad-broker-" + tag,
+			Slug:   "rad-broker-" + tag,
+			Status: store.BrokerStatusOnline,
+		}
+		require.NoError(t, f.store.CreateRuntimeBroker(ctx, broker))
+		ag := &store.Agent{
+			ID:              tid("rad-susp-" + tag),
+			Slug:            "rad-susp-" + tag,
+			Name:            "RAD Suspended " + tag,
+			ProjectID:       f.projectID,
+			OwnerID:         f.owner.ID,
+			RuntimeBrokerID: broker.ID,
+			Phase:           string(state.PhaseSuspended),
+			SuspendReason:   string(state.SuspendReasonIdle),
+		}
+		require.NoError(t, f.store.CreateAgent(ctx, ag))
+		return ag
+	}
+
+	t.Run("revoked_before_wake_zero_resume_calls", func(t *testing.T) {
+		f := setupRuleAuthorDirectOracleFixture(t)
+		ctx := context.Background()
+		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+
+		wakeDisp := &wakeCountingOracleDispatcher{recordingDispatcher: f.msgDisp}
+		f.srv.SetDispatcher(wakeDisp)
+
+		target := newSuspendedTarget(t, f, "prewake")
+		ag, agIdent, bindingID := f.newAuthoringAgent(t, "wake-pre", []string{"trigger.create", "rule.author_direct"})
+		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		require.NoError(t, err)
+
+		msgPayload, err := json.Marshal(map[string]any{
+			"agentId": target.ID,
+			"message": "wake me",
+			"wake":    true,
+		})
+		require.NoError(t, err)
+
+		req := hubfire.FireRequest{
+			ProjectID: f.projectID,
+			Authority: hubfire.RecordedAuthority{
+				Attribution: store.InitiatorAttribution{
+					AttributionVersion:      1,
+					AuthorizationRevision:   1,
+					InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+					InitiatorPrincipalID:    ag.ID,
+					InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+				},
+				Ceiling:        ceiling,
+				DefinitionKind: hubfire.DefinitionKindTrigger,
+				DefinitionID:   uuid.NewString(),
+				FireID:         uuid.NewString(),
+			},
+			ActionType: store.TriggerActionMessage,
+			Payload:    string(msgPayload),
+			Event: &hubfire.FireEvent{
+				ID:         uuid.NewString(),
+				ProjectID:  f.projectID,
+				SourceKind: store.TriggerSourceKindWebhook,
+				SourceID:   f.endpoint.ID,
+				Type:       "webhook.received",
+				Subject:    "wake-pre",
+				ReceivedAt: time.Now().UTC(),
+				Trigger: &hubfire.FireTriggerRef{
+					ID:                    uuid.NewString(),
+					Name:                  "wake-pre-trig",
+					HasSystemOne:          true,
+					RuleProposalsSnapshot: true,
+				},
+			},
+			FireAt: time.Now().UTC(),
+			BeforeFire: func(bfCtx context.Context) (string, error) {
+				return "", f.store.DeleteRoleBinding(bfCtx, bindingID)
+			},
+		}
+
+		out := serverTriggerCore{srv: f.srv}.Fire(ctx, req)
+		assert.Equal(t, hubfire.FireStatusRefused, out.Status, "pre-wake revocation must refuse (err=%q)", out.Error)
+		assert.Equal(t, trigger.ErrFireRecordedAuthorityRefused, out.Error)
+		assert.Equal(t, int32(0), wakeDisp.startCalls.Load(), "pre-wake revocation must make ZERO wake/resume calls")
+		f.msgDisp.mu.Lock()
+		delivered := len(f.msgDisp.calls)
+		f.msgDisp.mu.Unlock()
+		assert.Equal(t, 0, delivered)
+	})
+
+	t.Run("revoked_between_pre_wake_and_pre_send", func(t *testing.T) {
+		f := setupRuleAuthorDirectOracleFixture(t)
+		ctx := context.Background()
+		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+
+		target := newSuspendedTarget(t, f, "midwake")
+		ag, agIdent, bindingID := f.newAuthoringAgent(t, "wake-mid", []string{"trigger.create", "rule.author_direct"})
+		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		require.NoError(t, err)
+
+		wakeDisp := &wakeCountingOracleDispatcher{
+			recordingDispatcher: f.msgDisp,
+			onStart: func(sCtx context.Context, woken *store.Agent) {
+				// Simulate target becoming ready AND holder losing permission
+				// between the pre-wake check and the pre-send check.
+				_ = f.store.UpdateAgentStatus(sCtx, woken.ID, store.AgentStatusUpdate{
+					Phase:    string(state.PhaseRunning),
+					Activity: string(state.ActivityIdle),
+				})
+				woken.Phase = string(state.PhaseRunning)
+				woken.Activity = string(state.ActivityIdle)
+				woken.SuspendReason = ""
+				if f.srv.events != nil {
+					f.srv.events.PublishAgentStatus(sCtx, woken)
+				}
+				_ = f.store.DeleteRoleBinding(sCtx, bindingID)
+			},
+		}
+		f.srv.SetDispatcher(wakeDisp)
+
+		msgPayload, err := json.Marshal(map[string]any{
+			"agentId": target.ID,
+			"message": "wake then revoke",
+			"wake":    true,
+		})
+		require.NoError(t, err)
+
+		req := hubfire.FireRequest{
+			ProjectID: f.projectID,
+			Authority: hubfire.RecordedAuthority{
+				Attribution: store.InitiatorAttribution{
+					AttributionVersion:      1,
+					AuthorizationRevision:   1,
+					InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+					InitiatorPrincipalID:    ag.ID,
+					InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+				},
+				Ceiling:        ceiling,
+				DefinitionKind: hubfire.DefinitionKindTrigger,
+				DefinitionID:   uuid.NewString(),
+				FireID:         uuid.NewString(),
+			},
+			ActionType: store.TriggerActionMessage,
+			Payload:    string(msgPayload),
+			Event: &hubfire.FireEvent{
+				ID:         uuid.NewString(),
+				ProjectID:  f.projectID,
+				SourceKind: store.TriggerSourceKindWebhook,
+				SourceID:   f.endpoint.ID,
+				Type:       "webhook.received",
+				Subject:    "wake-mid",
+				ReceivedAt: time.Now().UTC(),
+				Trigger: &hubfire.FireTriggerRef{
+					ID:                    uuid.NewString(),
+					Name:                  "wake-mid-trig",
+					HasSystemOne:          true,
+					RuleProposalsSnapshot: true,
+				},
+			},
+			FireAt: time.Now().UTC(),
+		}
+
+		out := serverTriggerCore{srv: f.srv}.Fire(ctx, req)
+		assert.Equal(t, int32(1), wakeDisp.startCalls.Load(), "pre-wake check passed, so wake ran")
+		assert.Equal(t, hubfire.FireStatusRefused, out.Status, "post-wake/pre-send revocation must refuse (err=%q)", out.Error)
+		assert.Equal(t, trigger.ErrFireRecordedAuthorityRefused, out.Error)
+		f.msgDisp.mu.Lock()
+		delivered := len(f.msgDisp.calls)
+		f.msgDisp.mu.Unlock()
+		assert.Equal(t, 0, delivered, "post-wake revocation must deliver zero messages")
+	})
+}
+
+// TestRuleAuthorDirect_Oracle_BindingCheckDispatchAgent pins R3 (kills mutant m1):
+// dispatch_agent runs the binding M1/D2 check inside OnCommitTx; revocation
+// rolls back with zero created agent rows and zero new delegation edges, while
+// an unrevoked holder commits cleanly without SQLite deadlock.
+func TestRuleAuthorDirect_Oracle_BindingCheckDispatchAgent(t *testing.T) {
+	setupDispatchInfra := func(t *testing.T, f *ruleAuthorDirectOracleFixture, tag string) {
+		t.Helper()
+		ctx := context.Background()
+		broker := &store.RuntimeBroker{
+			ID:           tid("rad-da-broker-" + tag),
+			Name:         "rad-da-broker-" + tag,
+			Slug:         "rad-da-broker-" + tag,
+			Status:       store.BrokerStatusOnline,
+			Capabilities: &store.BrokerCapabilities{HomeFiles: true},
+		}
+		require.NoError(t, f.store.CreateRuntimeBroker(ctx, broker))
+		require.NoError(t, f.store.AddProjectProvider(ctx, &store.ProjectProvider{
+			ProjectID:  f.projectID,
+			BrokerID:   broker.ID,
+			BrokerName: broker.Name,
+			Status:     store.BrokerStatusOnline,
+		}))
+		require.NoError(t, f.store.CreateTemplate(ctx, &store.Template{
+			ID:      tid("rad-da-tmpl-" + tag),
+			Name:    "default",
+			Slug:    "default",
+			Scope:   store.TemplateScopeProject,
+			ScopeID: f.projectID,
+			Status:  store.TemplateStatusActive,
+		}))
+	}
+
+	runCase := func(t *testing.T, revoke bool) {
+		f := setupRuleAuthorDirectOracleFixture(t)
+		ctx := context.Background()
+		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+		setupDispatchInfra(t, f, fmt.Sprintf("%v", revoke))
+
+		ag, agIdent, bindingID := f.newAuthoringAgent(t, fmt.Sprintf("da-%v", revoke), []string{"trigger.create", "rule.author_direct"})
+		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		require.NoError(t, err)
+
+		beforeAgents, err := f.store.ListAgents(ctx, store.AgentFilter{ProjectID: f.projectID}, store.ListOptions{Limit: 100})
+		require.NoError(t, err)
+
+		daPayload, err := json.Marshal(DispatchAgentEventPayload{
+			Template:  "default",
+			Task:      "handle alert",
+			AgentRole: string(AgentRoleReadOnly),
+		})
+		require.NoError(t, err)
+
+		req := hubfire.FireRequest{
+			ProjectID: f.projectID,
+			Authority: hubfire.RecordedAuthority{
+				Attribution: store.InitiatorAttribution{
+					AttributionVersion:      1,
+					AuthorizationRevision:   1,
+					InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+					InitiatorPrincipalID:    ag.ID,
+					InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+				},
+				Ceiling:        ceiling,
+				DefinitionKind: hubfire.DefinitionKindTrigger,
+				DefinitionID:   uuid.NewString(),
+				FireID:         uuid.NewString(),
+			},
+			ActionType: store.TriggerActionDispatchAgent,
+			Payload:    string(daPayload),
+			Event: &hubfire.FireEvent{
+				ID:         uuid.NewString(),
+				ProjectID:  f.projectID,
+				SourceKind: store.TriggerSourceKindWebhook,
+				SourceID:   f.endpoint.ID,
+				Type:       "webhook.received",
+				Subject:    "da-subject",
+				Attributes: map[string]string{"delivery": "del-da-1"},
+				ReceivedAt: time.Now().UTC(),
+				Trigger: &hubfire.FireTriggerRef{
+					ID:                    uuid.NewString(),
+					Name:                  "da-trig",
+					HasSystemOne:          true,
+					RuleProposalsSnapshot: true,
+				},
+			},
+			FireAt: time.Now().UTC(),
+		}
+		if revoke {
+			req.BeforeFire = func(bfCtx context.Context) (string, error) {
+				return "", f.store.DeleteRoleBinding(bfCtx, bindingID)
+			}
+		}
+
+		out := serverTriggerCore{srv: f.srv}.Fire(ctx, req)
+		afterAgents, err := f.store.ListAgents(ctx, store.AgentFilter{ProjectID: f.projectID}, store.ListOptions{Limit: 100})
+		require.NoError(t, err)
+
+		if revoke {
+			assert.Equal(t, hubfire.FireStatusRefused, out.Status, "revoked dispatch_agent must refuse (err=%q)", out.Error)
+			assert.Equal(t, trigger.ErrFireRecordedAuthorityRefused, out.Error)
+			assert.Equal(t, len(beforeAgents.Items), len(afterAgents.Items), "refusal inside OnCommitTx must roll back with zero new agent rows")
+		} else {
+			assert.Equal(t, hubfire.FireStatusFired, out.Status, "holder dispatch_agent must commit cleanly through in-tx check (err=%q)", out.Error)
+			assert.Equal(t, len(beforeAgents.Items)+1, len(afterAgents.Items), "holder dispatch_agent must commit 1 new agent row")
+		}
+	}
+
+	t.Run("revoked_rolls_back_zero_effect", func(t *testing.T) { runCase(t, true) })
+	t.Run("holder_allowed_commits_agent", func(t *testing.T) { runCase(t, false) })
+}
+
+// TestRuleAuthorDirect_Oracle_BindingCheckExec pins R3 (kills mutant m2):
+// exec runs the binding M1/D2 check inside the same tx as CreateScheduledExecRun;
+// revocation rolls back with zero scheduled_exec_runs rows, while an unrevoked
+// holder admits the exec run cleanly without SQLite deadlock.
+func TestRuleAuthorDirect_Oracle_BindingCheckExec(t *testing.T) {
+	runCase := func(t *testing.T, revoke bool) {
+		f := setupRuleAuthorDirectOracleFixture(t)
+		ctx := context.Background()
+		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+
+		ag, agIdent, bindingID := f.newAuthoringAgent(t, fmt.Sprintf("exec-%v", revoke), []string{"trigger.create", "rule.author_direct"})
+		ag.Runtime = "docker"
+		ag.RunID = "run-exec-oracle"
+		require.NoError(t, f.store.UpdateAgent(ctx, ag))
+
+		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		require.NoError(t, err)
+
+		attr := store.InitiatorAttribution{
+			AttributionVersion:      1,
+			AuthorizationRevision:   1,
+			InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+			InitiatorPrincipalID:    ag.ID,
+			InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+		}
+		tr := f.insertTrigger(t, fmt.Sprintf("exec-trig-%v", revoke), attr, ceiling, []store.TriggerMatchRule{
+			{Dialect: "system_one", Expr: oracleSystemOneAllowedExpr},
+		}, ag.ID)
+		ev := &store.TriggerEvent{
+			ID:         uuid.NewString(),
+			ProjectID:  f.projectID,
+			SourceKind: store.TriggerSourceKindWebhook,
+			SourceID:   f.endpoint.ID,
+			Type:       "webhook.received",
+			Subject:    "exec-subj",
+			DedupKey:   "exec-dedup-" + uuid.NewString(),
+			ReceivedAt: time.Now().UTC(),
+		}
+		require.NoError(t, f.store.CreateTriggerEvent(ctx, ev))
+		now := time.Now().UTC()
+		tf := &store.TriggerFire{
+			ID:         uuid.NewString(),
+			ProjectID:  f.projectID,
+			TriggerID:  tr.ID,
+			EventID:    ev.ID,
+			Subject:    "exec-subj",
+			ActionType: store.TriggerActionExec,
+			Status:     store.TriggerFireStatusFiring,
+			LeaseUntil: now.Add(10 * time.Minute),
+			StartedAt:  now,
+			CreatedAt:  now,
+		}
+		claimed, _, err := f.store.ClaimTriggerFire(ctx, tf)
+		require.NoError(t, err)
+		require.True(t, claimed)
+
+		execPayload, err := json.Marshal(map[string]any{
+			"agentId": ag.ID,
+			"command": []string{"echo", "hello"},
+		})
+		require.NoError(t, err)
+
+		req := hubfire.FireRequest{
+			ProjectID: f.projectID,
+			Authority: hubfire.RecordedAuthority{
+				Attribution:    attr,
+				Ceiling:        ceiling,
+				DefinitionKind: hubfire.DefinitionKindTrigger,
+				DefinitionID:   tr.ID,
+				FireID:         tf.ID,
+			},
+			ActionType: store.TriggerActionExec,
+			Payload:    string(execPayload),
+			Event: &hubfire.FireEvent{
+				ID:         ev.ID,
+				ProjectID:  f.projectID,
+				SourceKind: store.TriggerSourceKindWebhook,
+				SourceID:   f.endpoint.ID,
+				Type:       "webhook.received",
+				Subject:    "exec-subj",
+				Attributes: map[string]string{"delivery": "del-exec-1"},
+				ReceivedAt: now,
+				Trigger: &hubfire.FireTriggerRef{
+					ID:                    tr.ID,
+					Name:                  tr.Name,
+					HasSystemOne:          true,
+					RuleProposalsSnapshot: true,
+				},
+			},
+			FireAt: now,
+		}
+		if revoke {
+			req.BeforeFire = func(bfCtx context.Context) (string, error) {
+				return "", f.store.DeleteRoleBinding(bfCtx, bindingID)
+			}
+		}
+
+		out := serverTriggerCore{srv: f.srv}.Fire(ctx, req)
+		runs, lErr := f.store.ListScheduledExecRunsByFire(ctx, []string{tf.ID})
+		require.NoError(t, lErr)
+
+		if revoke {
+			assert.Equal(t, hubfire.FireStatusRefused, out.Status, "revoked exec must refuse (err=%q)", out.Error)
+			assert.Equal(t, trigger.ErrFireRecordedAuthorityRefused, out.Error)
+			assert.Empty(t, runs, "revoked exec must roll back with zero scheduled_exec_runs rows")
+		} else {
+			assert.NotEqual(t, hubfire.FireStatusRefused, out.Status, "holder exec must pass in-tx check (err=%q)", out.Error)
+			assert.Len(t, runs, 1, "holder exec must commit 1 scheduled_exec_runs row")
+		}
+	}
+
+	t.Run("revoked_rolls_back_zero_exec_run", func(t *testing.T) { runCase(t, true) })
+	t.Run("holder_allowed_admits_exec_run", func(t *testing.T) { runCase(t, false) })
+}
+
+type fakeOracleSourceAction struct {
+	fireCalls atomic.Int32
+}
+
+func (a *fakeOracleSourceAction) Kind() string { return store.TriggerActionGitHubComment }
+func (a *fakeOracleSourceAction) Validate(_ context.Context, req source.ActionValidateRequest) (string, error) {
+	return req.Payload, nil
+}
+func (a *fakeOracleSourceAction) Fire(_ context.Context, _ source.ActionFireRequest) (source.ActionFireResult, error) {
+	a.fireCalls.Add(1)
+	return source.ActionFireResult{Status: "fired", ResultRef: "123"}, nil
+}
+
+// TestRuleAuthorDirect_Oracle_BindingCheckGitHubComment pins R3 (kills mutant m3),
+// O2 (transient re-check error returns retryable error), and N3 (zero rate
+// tokens consumed on authority refusal).
+func TestRuleAuthorDirect_Oracle_BindingCheckGitHubComment(t *testing.T) {
+	newProviderAction := func(f *ruleAuthorDirectOracleFixture, rateCalls, minterCalls *atomic.Int32, fakeAct *fakeOracleSourceAction) *providerFireAction {
+		return &providerFireAction{
+			srv:        f.srv,
+			action:     fakeAct,
+			sourceKind: store.TriggerSourceKindGitHub,
+			allowRate: func(string) error {
+				rateCalls.Add(1)
+				return nil
+			},
+			resolveTarget: func(context.Context, *store.Project) (source.Target, error) {
+				return source.Target{}, nil
+			},
+			minter: func() source.IdentityMinter {
+				minterCalls.Add(1)
+				return nil
+			},
+		}
+	}
+
+	t.Run("revoked_zero_posts_zero_minter_zero_rate_tokens", func(t *testing.T) {
+		f := setupRuleAuthorDirectOracleFixture(t)
+		ctx := context.Background()
+		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+
+		ag, agIdent, bindingID := f.newAuthoringAgent(t, "gh-rev", []string{"trigger.create", "rule.author_direct"})
+		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		require.NoError(t, err)
+		require.NoError(t, f.store.DeleteRoleBinding(ctx, bindingID))
+
+		var rateCalls, minterCalls atomic.Int32
+		fakeAct := &fakeOracleSourceAction{}
+		pfa := newProviderAction(f, &rateCalls, &minterCalls, fakeAct)
+
+		proj, err := f.store.GetProject(ctx, f.projectID)
+		require.NoError(t, err)
+		req := hubfire.FireRequest{
+			ProjectID: f.projectID,
+			Authority: hubfire.RecordedAuthority{
+				Attribution: store.InitiatorAttribution{
+					AttributionVersion:      1,
+					AuthorizationRevision:   1,
+					InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+					InitiatorPrincipalID:    ag.ID,
+					InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+				},
+				Ceiling:        ceiling,
+				DefinitionKind: hubfire.DefinitionKindTrigger,
+				DefinitionID:   uuid.NewString(),
+				FireID:         uuid.NewString(),
+			},
+			ActionType: store.TriggerActionGitHubComment,
+			Payload:    `{"body":"hi"}`,
+			Event: &hubfire.FireEvent{
+				ID:         uuid.NewString(),
+				ProjectID:  f.projectID,
+				SourceKind: store.TriggerSourceKindGitHub,
+				Type:       "github.issue_comment.created",
+				ReceivedAt: time.Now().UTC(),
+				Trigger: &hubfire.FireTriggerRef{
+					ID:                    uuid.NewString(),
+					Name:                  "gh-trig",
+					HasSystemOne:          true,
+					RuleProposalsSnapshot: true,
+				},
+			},
+		}
+
+		out, fireErr := pfa.Fire(ctx, req, &providerFireAuthorized{project: proj, rawPayload: `{"body":"hi"}`})
+		require.NoError(t, fireErr)
+		assert.Equal(t, hubfire.FireStatusRefused, out.Status)
+		assert.Equal(t, trigger.ErrFireRecordedAuthorityRefused, out.Error)
+		assert.Equal(t, int32(0), fakeAct.fireCalls.Load(), "revoked github_comment must make zero provider POSTs")
+		assert.Equal(t, int32(0), minterCalls.Load(), "revoked github_comment must make zero minter calls")
+		assert.Equal(t, int32(0), rateCalls.Load(), "revoked github_comment must consume zero rate tokens (N3)")
+	})
+
+	t.Run("transient_error_returns_retryable_error", func(t *testing.T) {
+		f := setupRuleAuthorDirectOracleFixture(t)
+		ctx := context.Background()
+		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+
+		ag, agIdent, _ := f.newAuthoringAgent(t, "gh-err", []string{"trigger.create", "rule.author_direct"})
+		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		require.NoError(t, err)
+
+		transientErr := errors.New("transient store timeout")
+		f.authzHook.OnListRoleBindingsForPrincipals = func(_ context.Context, _ []store.PrincipalRef, _, _ []string) ([]*store.RoleBinding, error) {
+			return nil, transientErr
+		}
+
+		var rateCalls, minterCalls atomic.Int32
+		fakeAct := &fakeOracleSourceAction{}
+		pfa := newProviderAction(f, &rateCalls, &minterCalls, fakeAct)
+
+		proj, err := f.store.GetProject(ctx, f.projectID)
+		require.NoError(t, err)
+		req := hubfire.FireRequest{
+			ProjectID: f.projectID,
+			Authority: hubfire.RecordedAuthority{
+				Attribution: store.InitiatorAttribution{
+					AttributionVersion:      1,
+					AuthorizationRevision:   1,
+					InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+					InitiatorPrincipalID:    ag.ID,
+					InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+				},
+				Ceiling:        ceiling,
+				DefinitionKind: hubfire.DefinitionKindTrigger,
+				DefinitionID:   uuid.NewString(),
+				FireID:         uuid.NewString(),
+			},
+			ActionType: store.TriggerActionGitHubComment,
+			Payload:    `{"body":"hi"}`,
+			Event: &hubfire.FireEvent{
+				ID:         uuid.NewString(),
+				ProjectID:  f.projectID,
+				SourceKind: store.TriggerSourceKindGitHub,
+				Type:       "github.issue_comment.created",
+				ReceivedAt: time.Now().UTC(),
+				Trigger: &hubfire.FireTriggerRef{
+					ID:                    uuid.NewString(),
+					Name:                  "gh-trig-err",
+					HasSystemOne:          true,
+					RuleProposalsSnapshot: true,
+				},
+			},
+		}
+
+		_, fireErr := pfa.Fire(ctx, req, &providerFireAuthorized{project: proj, rawPayload: `{"body":"hi"}`})
+		require.Error(t, fireErr, "O2: transient re-check error must return retryable error, not terminal FireStatusFailed")
+		assert.Equal(t, int32(0), fakeAct.fireCalls.Load())
+		assert.Equal(t, int32(0), rateCalls.Load())
+	})
+}
+
+// TestRuleAuthorDirect_Oracle_MissingEventTriggerRefused pins O3-structural:
+// for an agent-recorded DefinitionKindTrigger fire, omitting Event or
+// Event.Trigger must refuse rather than skipping the M1/D2 fence.
+func TestRuleAuthorDirect_Oracle_MissingEventTriggerRefused(t *testing.T) {
+	f := setupRuleAuthorDirectOracleFixture(t)
+	ctx := context.Background()
+	setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+
+	ag, agIdent, _ := f.newAuthoringAgent(t, "nil-trig", []string{"trigger.create", "rule.author_direct"})
+	ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+	require.NoError(t, err)
+
+	msgPayload, err := json.Marshal(map[string]any{
+		"agentId": f.targetAgent.ID,
+		"message": "missing trigger ref",
+	})
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name  string
+		event *hubfire.FireEvent
+	}{
+		{name: "nil_event", event: nil},
+		{
+			name: "nil_event_trigger",
+			event: &hubfire.FireEvent{
+				ID:         uuid.NewString(),
+				ProjectID:  f.projectID,
+				SourceKind: store.TriggerSourceKindWebhook,
+				SourceID:   f.endpoint.ID,
+				Type:       "webhook.received",
+				ReceivedAt: time.Now().UTC(),
+				Trigger:    nil,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := hubfire.FireRequest{
+				ProjectID: f.projectID,
+				Authority: hubfire.RecordedAuthority{
+					Attribution: store.InitiatorAttribution{
+						AttributionVersion:      1,
+						AuthorizationRevision:   1,
+						InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+						InitiatorPrincipalID:    ag.ID,
+						InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+					},
+					Ceiling:        ceiling,
+					DefinitionKind: hubfire.DefinitionKindTrigger,
+					DefinitionID:   uuid.NewString(),
+					FireID:         uuid.NewString(),
+				},
+				ActionType: store.TriggerActionMessage,
+				Payload:    string(msgPayload),
+				Event:      tc.event,
+				FireAt:     time.Now().UTC(),
+			}
+			out := serverTriggerCore{srv: f.srv}.Fire(ctx, req)
+			assert.Equal(t, hubfire.FireStatusRefused, out.Status, "missing Event/Event.Trigger on agent trigger fire must refuse (err=%q)", out.Error)
+			assert.Equal(t, trigger.ErrFireRecordedAuthorityRefused, out.Error)
+		})
+	}
 }
