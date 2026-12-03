@@ -34,15 +34,15 @@ import (
 )
 
 type testDeps struct {
-	st          store.Store
-	prov        *Provider
-	expEnabled  bool
-	writeAllow  bool
-	caller      CallerIdentity
+	st         store.Store
+	prov       *Provider
+	expEnabled bool
+	writeAllow bool
+	caller     CallerIdentity
 }
 
-func (d *testDeps) Store() store.Store     { return d.st }
-func (d *testDeps) Provider() *Provider    { return d.prov }
+func (d *testDeps) Store() store.Store  { return d.st }
+func (d *testDeps) Provider() *Provider { return d.prov }
 func (d *testDeps) ExperimentEnabled(name string) bool {
 	return name == experiments.TokenomicsPricing && d.expEnabled
 }
@@ -84,7 +84,7 @@ func doPricingReq(t *testing.T, handler http.HandlerFunc, method, target string,
 	return rec
 }
 
-func intPtr(v int) *int { return &v }
+func intPtr(v int) *int       { return &v }
 func strPtr(s string) *string { return &s }
 
 func TestHandlers_ExperimentDisabledReturns404(t *testing.T) {
