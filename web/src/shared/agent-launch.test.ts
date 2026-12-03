@@ -28,7 +28,12 @@
 import { describe, it, expect } from 'vitest';
 
 import type { AgentLaunch, AgentPhase } from './types.js';
-import { isAgentLaunching, isFailedStartLaunch, isIncompleteCreate } from './types.js';
+import {
+  effectiveRestingPhase,
+  isAgentLaunching,
+  isFailedStartLaunch,
+  isIncompleteCreate,
+} from './types.js';
 
 const base = { id: 'l-1', kind: 'create' };
 
@@ -162,5 +167,45 @@ describe('isFailedStartLaunch', () => {
 
   it('is false without a launch', () => {
     expect(isFailedStartLaunch({ phase: 'error' })).toBe(false);
+  });
+});
+
+describe('effectiveRestingPhase', () => {
+  const failedStart: AgentLaunch = { ...failed, kind: 'start', step: 'container_create' };
+
+  it('returns resumePhase for an error-phase agent with an ended launch memory', () => {
+    expect(
+      effectiveRestingPhase({
+        phase: 'error',
+        launch: { ...failedStart, resumePhase: 'suspended' },
+      })
+    ).toBe('suspended');
+    expect(
+      effectiveRestingPhase({
+        phase: 'error',
+        launch: { ...failedStart, resumePhase: 'created' },
+      })
+    ).toBe('created');
+  });
+
+  it('ignores resumePhase while the launch is active', () => {
+    expect(
+      effectiveRestingPhase({
+        phase: 'error',
+        launch: { ...windingDown, kind: 'start', resumePhase: 'suspended' },
+      })
+    ).toBe('error');
+  });
+
+  it('returns phase when there is no resume memory or phase is not error', () => {
+    expect(effectiveRestingPhase({ phase: 'error', launch: failedStart })).toBe('error');
+    expect(effectiveRestingPhase({ phase: 'error' })).toBe('error');
+    expect(
+      effectiveRestingPhase({
+        phase: 'stopped',
+        launch: { ...failedStart, resumePhase: 'suspended' },
+      })
+    ).toBe('stopped');
+    expect(effectiveRestingPhase({ phase: 'suspended' })).toBe('suspended');
   });
 });

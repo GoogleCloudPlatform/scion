@@ -153,6 +153,8 @@ export const KNOWN_LAUNCH_ERROR_CODES = [
   'name_in_use',
   'template_not_found',
   'harness_config_policy',
+  'harness_config_unusable',
+  'skill_resolution_failed',
   'agent_state_unavailable',
   'agent_state_conflict',
   'project_path_not_initialized',

@@ -28,6 +28,10 @@ type AgentLaunch struct {
 	Error     string `json:"error,omitempty"`
 	Cause     string `json:"cause,omitempty"` // runtime cause code behind a runtime_error, e.g. runtime_forbidden (ptone/scion#4666)
 	EndReason string `json:"endReason,omitempty"`
+	// PriorPhase is the effective resting phase a start or restart launch
+	// began from (a.LaunchPriorPhase; empty for a create launch). Clients use
+	// it to distinguish a resume (start from suspended) from a fresh start.
+	PriorPhase string `json:"priorPhase,omitempty"`
 	// ResumePhase is the resume memory of a failed start (ptone/scion#4669):
 	// the resting phase the agent is treated as being in for a later start or
 	// resume (EffectiveRestingPhase), set only when it differs from the
@@ -52,14 +56,15 @@ func ComputeAgentLaunch(a *Agent, now time.Time) *AgentLaunch {
 		return nil
 	}
 	l := &AgentLaunch{
-		ID:        a.LaunchID,
-		State:     a.LaunchState,
-		Active:    a.IsInFlight(),
-		Kind:      a.LaunchKind,
-		Step:      a.LaunchStep,
-		Error:     a.LaunchError,
-		Cause:     a.LaunchCause,
-		EndReason: a.LaunchEndReason,
+		ID:         a.LaunchID,
+		State:      a.LaunchState,
+		Active:     a.IsInFlight(),
+		Kind:       a.LaunchKind,
+		Step:       a.LaunchStep,
+		Error:      a.LaunchError,
+		Cause:      a.LaunchCause,
+		EndReason:  a.LaunchEndReason,
+		PriorPhase: a.LaunchPriorPhase,
 	}
 	if rest := EffectiveRestingPhase(a); rest != a.Phase {
 		l.ResumePhase = rest

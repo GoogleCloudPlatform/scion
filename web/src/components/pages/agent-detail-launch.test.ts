@@ -134,11 +134,16 @@ describe('agent page during an async launch', () => {
   });
 
   it.each([
-    ['start', 'Starting'],
-    ['restart', 'Restarting'],
-  ])('titles a %s launch in flight', (kind, title) => {
+    ['start', undefined, 'Starting'],
+    ['start', 'stopped', 'Starting'],
+    ['start', 'suspended', 'Resuming'],
+    ['restart', 'running', 'Restarting'],
+  ] as const)('titles a %s launch in flight (priorPhase=%s)', (kind, priorPhase, title) => {
     const host = renderBanner(
-      makeAgent({ phase: 'starting', launch: { ...activeLaunch, kind, step: 'pod_create' } })
+      makeAgent({
+        phase: 'starting',
+        launch: { ...activeLaunch, kind, priorPhase, step: 'pod_create' },
+      })
     );
 
     expect(text(host.querySelector('.launch-title'))).toBe(title);
@@ -378,12 +383,25 @@ describe('agent page for a start or restart that did not complete', () => {
       makeAgent({
         phase: 'error',
         message,
-        launch: { ...failedStart, resumePhase: 'suspended' },
+        launch: { ...failedStart, priorPhase: 'suspended', resumePhase: 'suspended' },
       })
     );
 
     expect(host.querySelector('[data-testid="failed-start-banner"]')).not.toBeNull();
     expect(host.querySelectorAll('.error-title')).toHaveLength(1);
+    expect(text(host.querySelector('.error-title'))).toBe('Agent resume did not complete');
+  });
+
+  it('titles a failed start from error as a start', () => {
+    const host = renderBanner(
+      makeAgent({
+        phase: 'error',
+        message,
+        launch: { ...failedStart, priorPhase: 'error' },
+      })
+    );
+
+    expect(host.querySelector('[data-testid="failed-start-banner"]')).not.toBeNull();
     expect(text(host.querySelector('.error-title'))).toBe('Agent start did not complete');
   });
 
@@ -412,6 +430,45 @@ describe('agent page for a start or restart that did not complete', () => {
     expect(headerButtonLabels(makeAgent({ phase: 'suspended', launch: failedStart }))).toContain(
       'Resume'
     );
+  });
+
+  it('offers Resume instead of Resume (best effort) after a failed resume from suspended', () => {
+    const labels = headerButtonLabels(
+      makeAgent({
+        phase: 'error',
+        launch: { ...failedStart, priorPhase: 'suspended', resumePhase: 'suspended' },
+      })
+    );
+
+    expect(labels).toContain('Resume');
+    expect(labels).not.toContain('Resume (best effort)');
+    expect(labels).not.toContain('Start');
+  });
+
+  it('omits Resume (best effort) after a failed start from a non-error resumePhase', () => {
+    const labels = headerButtonLabels(
+      makeAgent({
+        phase: 'error',
+        launch: { ...failedStart, priorPhase: 'created', resumePhase: 'created' },
+      })
+    );
+
+    expect(labels).toContain('Start');
+    expect(labels).not.toContain('Resume (best effort)');
+    expect(labels).not.toContain('Resume');
+  });
+
+  it('keeps Resume (best effort) and Start in phase error without resumePhase', () => {
+    const labels = headerButtonLabels(
+      makeAgent({
+        phase: 'error',
+        launch: { ...failedStart, priorPhase: 'error' },
+      })
+    );
+
+    expect(labels).toContain('Resume (best effort)');
+    expect(labels).toContain('Start');
+    expect(labels).not.toContain('Resume');
   });
 
   it('shows no failure for a start the user stopped', () => {
