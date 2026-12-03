@@ -1490,6 +1490,14 @@ export class ScionChatMessage extends LitElement {
   @property()
   dispatchState = '';
 
+  /**
+   * When true and `dispatchState === 'no_recipient'`, suppress the full inline
+   * "Not delivered to any agent" notice and render only a subtle icon
+   * indicator with a hover tooltip (ptone/scion#10880).
+   */
+  @property({ type: Boolean })
+  suppressNoRecipientNotice = false;
+
   /** A decision prompt's decisions (web.decisions; absent while off). */
   @property({ type: Array })
   decisions: DecisionView[] | undefined = undefined;
@@ -2756,6 +2764,15 @@ export class ScionChatMessage extends LitElement {
 
     .delivery-state.no-recipient sl-icon {
       color: var(--scion-warning-600, #d97706);
+    }
+
+    .delivery-state.no-recipient-subtle {
+      color: var(--scion-text-muted);
+      cursor: default;
+    }
+
+    .delivery-state.no-recipient-subtle sl-icon {
+      color: var(--scion-text-muted);
     }
 
     .delivery-state.partial {
@@ -5172,7 +5189,23 @@ export class ScionChatMessage extends LitElement {
         `;
       case 'no_recipient':
         // A thread message that resolved no agent recipient: it was saved
-        // to the thread, but no agent was given it.
+        // to the thread, but no agent was given it. When suppressed within
+        // the per-user/per-conversation deduplication window (ptone/scion#10880),
+        // render only a subtle icon with a hover tooltip so human-to-human
+        // threads stay quiet while preserving the status on hover.
+        if (this.suppressNoRecipientNotice) {
+          return html`
+            <sl-tooltip content="Not delivered to any agent — mention an agent to send it" hoist>
+              <div
+                class="delivery-state no-recipient no-recipient-subtle"
+                role="status"
+                aria-label="Not delivered to any agent — mention an agent to send it"
+              >
+                <sl-icon name="info-circle" aria-hidden="true"></sl-icon>
+              </div>
+            </sl-tooltip>
+          `;
+        }
         return html`
           <sl-tooltip content="Mention an agent to send it to that agent" hoist>
             <div class="delivery-state no-recipient">

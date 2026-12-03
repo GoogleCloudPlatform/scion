@@ -7169,6 +7169,162 @@ describe('scion-chat-thread deliveryStateFor visibility (O1, p2a-r3 review)', ()
   });
 });
 
+describe('scion-chat-thread no_recipient notice deduplication (ptone/scion#10880)', () => {
+  type ThreadMessageInternals = {
+    messages: Message[];
+  };
+
+  const BASE_MS = Date.parse('2026-06-01T10:00:00.000Z');
+
+  function makeThreadMessage(
+    id: string,
+    minuteOffset: number,
+    overrides: Partial<Message> = {}
+  ): Message {
+    return {
+      id,
+      projectId: 'proj-1',
+      sender: 'user:alice@example.com',
+      senderId: 'user-alice',
+      recipient: '',
+      recipientId: '',
+      msg: `message ${id}`,
+      type: 'chat',
+      agentId: '',
+      createdAt: new Date(BASE_MS + minuteOffset * 60 * 1000).toISOString(),
+      dispatchState: 'no_recipient',
+      ...overrides,
+    };
+  }
+
+  async function mountThread(
+    conversationKey: string,
+    currentUserId: string,
+    messages: Message[]
+  ): Promise<ScionChatThread> {
+    const el = document.createElement('scion-chat-thread') as ScionChatThread;
+    el.conversationKey = conversationKey;
+    el.currentUserId = currentUserId;
+    (el as unknown as ThreadMessageInternals).messages = messages;
+    document.body.appendChild(el);
+    await el.updateComplete;
+    return el;
+  }
+
+  function renderedMessages(el: ScionChatThread): Array<
+    HTMLElement & {
+      messageId: string;
+      dispatchState: string;
+      suppressNoRecipientNotice: boolean;
+    }
+  > {
+    return Array.from(el.shadowRoot?.querySelectorAll('scion-chat-message') ?? []) as Array<
+      HTMLElement & {
+        messageId: string;
+        dispatchState: string;
+        suppressNoRecipientNotice: boolean;
+      }
+    >;
+  }
+
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+    document.body.innerHTML = '';
+  });
+
+  it('shows the inline notice on the first unmentioned message and suppresses subsequent ones within 30 minutes', async () => {
+    const m1 = makeThreadMessage('m1', 0);
+    const el = await mountThread('thread-1', 'user-alice', [m1]);
+
+    let rows = renderedMessages(el);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].dispatchState).toBe('no_recipient');
+    expect(rows[0].suppressNoRecipientNotice).toBe(false);
+
+    // Second unmentioned message 5 minutes later: still no_recipient, but inline notice suppressed.
+    const m2 = makeThreadMessage('m2', 5);
+    (el as unknown as ThreadMessageInternals).messages = [m1, m2];
+    await el.updateComplete;
+
+    rows = renderedMessages(el);
+    expect(rows).toHaveLength(2);
+    expect(rows[1].messageId).toBe('m2');
+    expect(rows[1].dispatchState).toBe('no_recipient');
+    expect(rows[1].suppressNoRecipientNotice).toBe(true);
+  });
+
+  it('shows the inline notice again after the 30-minute window expires', async () => {
+    const m1 = makeThreadMessage('m1', 0);
+    const m2 = makeThreadMessage('m2', 10);
+    const m3 = makeThreadMessage('m3', 31);
+    const el = await mountThread('thread-2', 'user-alice', [m1, m2, m3]);
+
+    const rows = renderedMessages(el);
+    const last = rows[rows.length - 1];
+    expect(last.messageId).toBe('m3');
+    expect(last.dispatchState).toBe('no_recipient');
+    expect(last.suppressNoRecipientNotice).toBe(false);
+  });
+
+  it('resets the suppression window when the user mentions an agent', async () => {
+    const m1 = makeThreadMessage('m1', 0);
+    const m2 = makeThreadMessage('m2', 4, {
+      dispatchState: 'dispatched',
+      recipient: 'agent:coder',
+    });
+    const m3 = makeThreadMessage('m3', 7);
+    const el = await mountThread('thread-3', 'user-alice', [m1, m2, m3]);
+
+    const rows = renderedMessages(el);
+    const last = rows[rows.length - 1];
+    expect(last.messageId).toBe('m3');
+    expect(last.dispatchState).toBe('no_recipient');
+    expect(last.suppressNoRecipientNotice).toBe(false);
+  });
+
+  it('scopes suppression independently per user and per conversation', async () => {
+    const alice1 = makeThreadMessage('a1', 0, { senderId: 'user-alice' });
+    const bob1 = makeThreadMessage('b1', 2, {
+      sender: 'user:bob@example.com',
+      senderId: 'user-bob',
+    });
+
+    // Alice sees full notice in thread-a, persisting her window.
+    await mountThread('thread-a', 'user-alice', [alice1]);
+
+    // Bob's first unmentioned message in the same thread still shows the full notice.
+    const bobEl = await mountThread('thread-a', 'user-bob', [alice1, bob1]);
+    const bobRows = renderedMessages(bobEl);
+    expect(bobRows[1].dispatchState).toBe('no_recipient');
+    expect(bobRows[1].suppressNoRecipientNotice).toBe(false);
+
+    // Alice's first unmentioned message in a different thread also shows the full notice.
+    const aliceOtherThread = makeThreadMessage('a-other', 3, { senderId: 'user-alice' });
+    const otherEl = await mountThread('thread-b', 'user-alice', [aliceOtherThread]);
+    const otherRows = renderedMessages(otherEl);
+    expect(otherRows[0].dispatchState).toBe('no_recipient');
+    expect(otherRows[0].suppressNoRecipientNotice).toBe(false);
+  });
+
+  it('preserves suppression across reload when the opening message is paginated out', async () => {
+    const m1 = makeThreadMessage('m1', 0);
+    const el1 = await mountThread('thread-reload', 'user-alice', [m1]);
+    expect(renderedMessages(el1)[0].suppressNoRecipientNotice).toBe(false);
+    el1.remove();
+
+    // Simulate reload where m1 is no longer in the loaded message page, only m2 (10m later).
+    const m2 = makeThreadMessage('m2', 10);
+    const el2 = await mountThread('thread-reload', 'user-alice', [m2]);
+    const rows = renderedMessages(el2);
+    expect(rows[0].dispatchState).toBe('no_recipient');
+    expect(rows[0].suppressNoRecipientNotice).toBe(true);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Recent-files capture hooks
 // ---------------------------------------------------------------------------

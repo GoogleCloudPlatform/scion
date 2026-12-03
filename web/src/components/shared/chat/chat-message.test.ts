@@ -1676,11 +1676,35 @@ describe('scion-chat-message delivery state', () => {
     const state = deliveryState(el);
     expect(state).toBeTruthy();
     expect(state?.classList.contains('no-recipient')).toBe(true);
+    expect(state?.classList.contains('no-recipient-subtle')).toBe(false);
     expect(state?.classList.contains('dispatched')).toBe(false);
     expect(state?.textContent).toContain('Not delivered to any agent');
     expect(state?.textContent).toContain('mention an agent');
     const icon = state?.querySelector('sl-icon');
     expect(icon?.getAttribute('name')).toBe('info-circle');
+  });
+
+  it('suppresses the inline notice and renders a subtle icon + tooltip when suppressNoRecipientNotice is true', async () => {
+    const el = await mountOutbound({
+      dispatchState: 'no_recipient',
+      suppressNoRecipientNotice: true,
+    });
+
+    const state = deliveryState(el);
+    expect(state).toBeTruthy();
+    expect(state?.classList.contains('no-recipient')).toBe(true);
+    expect(state?.classList.contains('no-recipient-subtle')).toBe(true);
+    expect(state?.textContent?.trim()).toBe('');
+    expect(state?.getAttribute('role')).toBe('status');
+    expect(state?.getAttribute('aria-label')).toContain('Not delivered to any agent');
+
+    const icon = state?.querySelector('sl-icon');
+    expect(icon?.getAttribute('name')).toBe('info-circle');
+    expect(icon?.getAttribute('aria-hidden')).toBe('true');
+
+    const tooltip = state?.closest('sl-tooltip');
+    expect(tooltip?.getAttribute('content')).toContain('Not delivered to any agent');
+    expect(tooltip?.getAttribute('content')).toContain('mention an agent');
   });
 });
 

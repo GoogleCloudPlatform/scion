@@ -66,6 +66,13 @@ import {
 import type { ChatScheduleDetail, ChatSendDetail, ScionChatComposer } from './chat-composer.js';
 import { formatDeletedAgentLabel, isDeletedUnreachableReason } from './chat-message.js';
 import {
+  clearNoRecipientNoticeState,
+  evaluateNoRecipientNotice,
+  loadNoRecipientNoticeState,
+  saveNoRecipientNoticeState,
+  type NoRecipientNoticeEvaluation,
+} from './no-recipient-notice.js';
+import {
   conversationSupportsScheduledSend,
   conversationSupportsScheduledWake,
   createScheduledMessage,
@@ -2143,6 +2150,10 @@ export class ScionChatThread extends LitElement {
       this.resolveUnknownProjectSlugs();
     }
 
+    if (changedProperties.has('messages') || changedProperties.has('currentUserId')) {
+      this.syncNoRecipientNoticeStorage();
+    }
+
     this.observeBottomPin();
   }
 
@@ -3755,6 +3766,38 @@ export class ScionChatThread extends LitElement {
     if (msg.id !== lastOwnMessageId) return '';
     if (seenExpired && this.isMessageSeen(msg)) return '';
     return dispatchState;
+  }
+
+  /**
+   * Evaluate whether the newest own `no_recipient` message should suppress the
+   * full inline notice and render only the subtle icon indicator
+   * (ptone/scion#10880). Pure read; persistence runs in `updated`.
+   */
+  private evaluateNoRecipientNoticeFor(lastOwnMessageId: string): NoRecipientNoticeEvaluation {
+    const priorState = loadNoRecipientNoticeState(this.currentUserId, this.conversationKey);
+    return evaluateNoRecipientNotice({
+      messages: this.messages,
+      targetMessageId: lastOwnMessageId,
+      currentUserId: this.currentUserId,
+      priorState,
+      systemMessageTypes: SYSTEM_MESSAGE_TYPES,
+    });
+  }
+
+  /**
+   * Persist or clear the per-user, per-conversation `no_recipient` notice
+   * window in `localStorage` after settled message updates.
+   */
+  private syncNoRecipientNoticeStorage(): void {
+    if (this.filtered || !this.currentUserId || !this.conversationKey) return;
+    const evaluation = this.evaluateNoRecipientNoticeFor(this.lastOwnMessageId());
+    if (!evaluation.hasSettledOwnMessages) return;
+    if (evaluation.nextState) {
+      if (this._pendingIdempotencyKeys.has(evaluation.nextState.shownMessageId)) return;
+      saveNoRecipientNoticeState(this.currentUserId, this.conversationKey, evaluation.nextState);
+    } else {
+      clearNoRecipientNoticeState(this.currentUserId, this.conversationKey);
+    }
   }
 
   private isMessageSeen(msg: Message): boolean {
@@ -8175,6 +8218,8 @@ export class ScionChatThread extends LitElement {
     // bubble: only the newest message this user sent carries it.
     const lastOwnMessageId = this.lastOwnMessageId();
     const seenExpired = this.seenExpired;
+    const suppressNoRecipientNotice =
+      this.evaluateNoRecipientNoticeFor(lastOwnMessageId).suppressed;
 
     // Unread divider: find the position of the last-read message so we can
     // insert the divider after it.
@@ -8375,6 +8420,7 @@ export class ScionChatThread extends LitElement {
             @secret-request-jump=${this.handleSecretRequestJump}
             @command-request-jump=${this.handleCommandRequestJump}
             dispatchState=${this.deliveryStateFor(msg, lastOwnMessageId, seenExpired)}
+            ?suppressNoRecipientNotice=${msg.id === lastOwnMessageId && suppressNoRecipientNotice}
             ?seen=${msg.id === lastOwnMessageId && this.isMessageSeen(msg)}
             ?interruptDowngraded=${this.interruptDowngradedIds.has(msg.id)}
             dispatchFailureReason=${msg.dispatchFailureReason || ''}
