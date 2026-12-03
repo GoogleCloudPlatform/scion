@@ -2268,21 +2268,29 @@ export class ScionPageProjectSettings extends LitElement {
     const generation = this.saStatusGeneration;
     for (const saId of referenced) {
       if (this.saStatusCache.has(saId)) continue;
-      this.saStatusCache.set(saId, { state: 'loading' });
-      void this.fetchSAStatus(projectId, saId, generation);
+      const pending: { state: 'loading' } = { state: 'loading' };
+      this.saStatusCache.set(saId, pending);
+      void this.fetchSAStatus(projectId, saId, generation, pending);
     }
   }
 
-  private async fetchSAStatus(projectId: string, saId: string, generation: number): Promise<void> {
+  private async fetchSAStatus(
+    projectId: string,
+    saId: string,
+    generation: number,
+    pending: { state: 'loading' }
+  ): Promise<void> {
+    const isCurrent = (): boolean =>
+      this.isConnected &&
+      generation === this.saStatusGeneration &&
+      this.projectId === projectId &&
+      this.saStatusCache.get(saId) === pending;
+
     try {
       const response = await apiFetch(saStatusUrl(projectId, saId), {
         suppressAccessDeniedToast: true,
       });
-      if (
-        !this.isConnected ||
-        generation !== this.saStatusGeneration ||
-        this.projectId !== projectId
-      ) {
+      if (!isCurrent()) {
         return;
       }
       if (response.status === 401 || response.status === 403) {
@@ -2291,21 +2299,13 @@ export class ScionPageProjectSettings extends LitElement {
         this.saStatusCache.set(saId, { state: 'error' });
       } else {
         const status = (await response.json()) as GCPServiceAccountStatus;
-        if (
-          !this.isConnected ||
-          generation !== this.saStatusGeneration ||
-          this.projectId !== projectId
-        ) {
+        if (!isCurrent()) {
           return;
         }
         this.saStatusCache.set(saId, { state: 'loaded', status });
       }
     } catch {
-      if (
-        !this.isConnected ||
-        generation !== this.saStatusGeneration ||
-        this.projectId !== projectId
-      ) {
+      if (!isCurrent()) {
         return;
       }
       this.saStatusCache.set(saId, { state: 'error' });

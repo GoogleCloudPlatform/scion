@@ -100,9 +100,12 @@ interface FetchOpts {
   settings?: Record<string, unknown>;
   brokers?: unknown[];
   accounts?: Record<string, unknown>[];
-  /** Per-SA response for GET /api/v1/projects/proj-1/gcp-service-accounts/{id}/status. */
+  /** Per-SA response for GET /api/v1/projects/{pid}/gcp-service-accounts/{id}/status. */
   statusByAccount?: Record<string, StatusMockResult>;
+  /** Custom handler for status requests, taking precedence over statusByAccount. */
+  onStatusRequest?: (projectId: string, saId: string) => Promise<Response> | undefined;
   statusRequests?: string[];
+  statusRequestPairs?: Array<{ projectId: string; saId: string }>;
 }
 
 function stubFetch(opts: FetchOpts = {}): void {
@@ -124,11 +127,15 @@ function stubFetch(opts: FetchOpts = {}): void {
       const path = url.pathname;
 
       const statusMatch = path.match(
-        /^\/api\/v1\/projects\/[^/]+\/gcp-service-accounts\/([^/]+)\/status$/
+        /^\/api\/v1\/projects\/([^/]+)\/gcp-service-accounts\/([^/]+)\/status$/
       );
       if (statusMatch) {
-        const saId = decodeURIComponent(statusMatch[1]!);
+        const projectId = decodeURIComponent(statusMatch[1]!);
+        const saId = decodeURIComponent(statusMatch[2]!);
         opts.statusRequests?.push(saId);
+        opts.statusRequestPairs?.push({ projectId, saId });
+        const custom = opts.onStatusRequest?.(projectId, saId);
+        if (custom) return custom;
         const cfg = opts.statusByAccount?.[saId];
         if (cfg?.pending) {
           return new Promise<Response>(() => {});
@@ -433,5 +440,241 @@ describe('project-settings: GCP identity mapping status indicators (ptone/scion#
     expect(crRow.querySelector('.effective-mapping-badge')).toBeNull();
     // Shared cache: only one fetch for sa-a even though both flat broker rows reference it.
     expect(statusRequests).toEqual(['sa-a']);
+  });
+
+  it('renders creatable and unknown mapping badges', async () => {
+    element = await mount({
+      settings: {
+        defaultGCPIdentityMode: 'assign',
+        defaultGCPIdentityServiceAccountID: 'sa-a',
+      },
+      statusByAccount: {
+        'sa-a': {
+          body: {
+            account: { id: 'sa-a', scope: 'project', email: 'sa-a@example.com' },
+            mappings: [
+              {
+                brokerId: 'broker-1',
+                brokerName: 'broker-1',
+                profile: 'k8s-a',
+                state: 'creatable',
+              },
+              {
+                brokerId: 'broker-1',
+                brokerName: 'broker-1',
+                profile: 'k8s-b',
+                state: 'unknown',
+              },
+            ],
+          },
+        },
+      },
+    });
+
+    await vi.waitFor(async () => {
+      await element!.updateComplete;
+      const badgeA = element!.shadowRoot!.querySelector(
+        '.profile-effective-table tr[data-profile="k8s-a"] .effective-mapping-badge'
+      );
+      const badgeB = element!.shadowRoot!.querySelector(
+        '.profile-effective-table tr[data-profile="k8s-b"] .effective-mapping-badge'
+      );
+      expect(badgeA).not.toBeNull();
+      expect(badgeB).not.toBeNull();
+      expect(badgeA!.getAttribute('variant')).toBe('primary');
+      expect(badgeA!.getAttribute('data-mapping-state')).toBe('creatable');
+      expect(text(badgeA)).toBe('KSA created at start');
+
+      expect(badgeB!.getAttribute('variant')).toBe('neutral');
+      expect(badgeB!.getAttribute('data-mapping-state')).toBe('unknown');
+      expect(text(badgeB)).toBe('Unknown');
+    });
+  });
+
+  it('applies conservative multi-broker precedence (not_mapped over mapped, unknown over mapped)', async () => {
+    element = await mount({
+      settings: {
+        defaultGCPIdentityMode: 'assign',
+        defaultGCPIdentityServiceAccountID: 'sa-a',
+      },
+      statusByAccount: {
+        'sa-a': {
+          body: {
+            account: { id: 'sa-a', scope: 'project', email: 'sa-a@example.com' },
+            mappings: [
+              // k8s-a: one broker mapped, another not_mapped -> not_mapped wins
+              { brokerId: 'broker-1', brokerName: 'broker-1', profile: 'k8s-a', state: 'mapped' },
+              {
+                brokerId: 'broker-2',
+                brokerName: 'broker-2',
+                profile: 'k8s-a',
+                state: 'not_mapped',
+              },
+              // k8s-b: one broker mapped, another unknown -> unknown wins
+              { brokerId: 'broker-1', brokerName: 'broker-1', profile: 'k8s-b', state: 'mapped' },
+              { brokerId: 'broker-2', brokerName: 'broker-2', profile: 'k8s-b', state: 'unknown' },
+            ],
+          },
+        },
+      },
+    });
+
+    await vi.waitFor(async () => {
+      await element!.updateComplete;
+      const badgeA = element!.shadowRoot!.querySelector(
+        '.profile-effective-table tr[data-profile="k8s-a"] .effective-mapping-badge'
+      );
+      const badgeB = element!.shadowRoot!.querySelector(
+        '.profile-effective-table tr[data-profile="k8s-b"] .effective-mapping-badge'
+      );
+      expect(badgeA?.getAttribute('data-mapping-state')).toBe('not_mapped');
+      expect(badgeA?.getAttribute('variant')).toBe('warning');
+      expect(badgeB?.getAttribute('data-mapping-state')).toBe('unknown');
+      expect(badgeB?.getAttribute('variant')).toBe('neutral');
+    });
+  });
+
+  it('invalidates cached status on sa-list-changed and projectId change', async () => {
+    const statusRequestPairs: Array<{ projectId: string; saId: string }> = [];
+    let callCount = 0;
+    const jsonResp = (body: unknown): Response =>
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+    element = await mount({
+      settings: {
+        defaultGCPIdentityMode: 'assign',
+        defaultGCPIdentityServiceAccountID: 'sa-a',
+      },
+      statusRequestPairs,
+      onStatusRequest: (projectId, saId) => {
+        callCount++;
+        const state =
+          projectId === 'proj-2' ? 'creatable' : callCount === 1 ? 'not_mapped' : 'mapped';
+        return Promise.resolve(
+          jsonResp({
+            account: { id: saId, scope: 'project', email: `${saId}@example.com` },
+            mappings: [{ brokerId: 'broker-1', brokerName: 'broker-1', profile: 'k8s-a', state }],
+          })
+        );
+      },
+    });
+
+    await vi.waitFor(async () => {
+      await element!.updateComplete;
+      const badge = element!.shadowRoot!.querySelector(
+        '.profile-effective-table tr[data-profile="k8s-a"] .effective-mapping-badge'
+      );
+      expect(badge?.getAttribute('data-mapping-state')).toBe('not_mapped');
+    });
+
+    // Dispatch sa-list-changed -> invalidates sa-a and re-fetches, updating to mapped.
+    const saList = element.shadowRoot!.querySelector('scion-gcp-service-account-list')!;
+    saList.dispatchEvent(
+      new CustomEvent('sa-list-changed', {
+        detail: { action: 'verified', account: account('sa-a') },
+        bubbles: true,
+        composed: true,
+      })
+    );
+
+    await vi.waitFor(async () => {
+      await element!.updateComplete;
+      const badge = element!.shadowRoot!.querySelector(
+        '.profile-effective-table tr[data-profile="k8s-a"] .effective-mapping-badge'
+      );
+      expect(badge?.getAttribute('data-mapping-state')).toBe('mapped');
+    });
+
+    // Changing projectId clears the cache and re-fetches for proj-2.
+    element.projectId = 'proj-2';
+    await vi.waitFor(async () => {
+      await element!.updateComplete;
+      const badge = element!.shadowRoot!.querySelector(
+        '.profile-effective-table tr[data-profile="k8s-a"] .effective-mapping-badge'
+      );
+      expect(badge?.getAttribute('data-mapping-state')).toBe('creatable');
+    });
+
+    expect(statusRequestPairs).toEqual([
+      { projectId: 'proj-1', saId: 'sa-a' },
+      { projectId: 'proj-1', saId: 'sa-a' },
+      { projectId: 'proj-2', saId: 'sa-a' },
+    ]);
+  });
+
+  it('ignores a stale in-flight status response that settles after sa-list-changed refreshes the account', async () => {
+    let resolveFirst!: (res: Response) => void;
+    let callCount = 0;
+    const jsonResp = (body: unknown): Response =>
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+    element = await mount({
+      settings: {
+        defaultGCPIdentityMode: 'assign',
+        defaultGCPIdentityServiceAccountID: 'sa-a',
+      },
+      onStatusRequest: (_projectId, saId) => {
+        callCount++;
+        if (callCount === 1) {
+          return new Promise<Response>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return Promise.resolve(
+          jsonResp({
+            account: { id: saId, scope: 'project', email: `${saId}@example.com` },
+            mappings: [
+              { brokerId: 'broker-1', brokerName: 'broker-1', profile: 'k8s-a', state: 'mapped' },
+            ],
+          })
+        );
+      },
+    });
+
+    // Wait until the first in-flight request has been issued.
+    await vi.waitFor(() => {
+      expect(callCount).toBe(1);
+    });
+
+    // Trigger sa-list-changed while request #1 is still in flight; request #2 resolves with mapped.
+    const saList = element.shadowRoot!.querySelector('scion-gcp-service-account-list')!;
+    saList.dispatchEvent(
+      new CustomEvent('sa-list-changed', {
+        detail: { action: 'verified', account: account('sa-a') },
+        bubbles: true,
+        composed: true,
+      })
+    );
+
+    await vi.waitFor(async () => {
+      await element!.updateComplete;
+      const badge = element!.shadowRoot!.querySelector(
+        '.profile-effective-table tr[data-profile="k8s-a"] .effective-mapping-badge'
+      );
+      expect(badge?.getAttribute('data-mapping-state')).toBe('mapped');
+    });
+
+    // Now the stale first response settles with not_mapped — it must NOT overwrite mapped.
+    resolveFirst(
+      jsonResp({
+        account: { id: 'sa-a', scope: 'project', email: 'sa-a@example.com' },
+        mappings: [
+          { brokerId: 'broker-1', brokerName: 'broker-1', profile: 'k8s-a', state: 'not_mapped' },
+        ],
+      })
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    await element.updateComplete;
+
+    const badge = element.shadowRoot!.querySelector(
+      '.profile-effective-table tr[data-profile="k8s-a"] .effective-mapping-badge'
+    );
+    expect(badge?.getAttribute('data-mapping-state')).toBe('mapped');
   });
 });
