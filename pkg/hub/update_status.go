@@ -344,7 +344,7 @@ func (s *Server) reconcilePendingUpdate(ctx context.Context, running string) err
 		p = PendingUpdate{}
 	}
 
-	marker := s.newRollbackMarker(ctx)
+	marker := s.newRollbackMarker(ctx, p.RunID)
 	if found && p.RunID != "" {
 		status := updateOutcome(p, running, marker)
 		if err := s.finishPendingRun(ctx, p, status, running); err != nil {

@@ -249,7 +249,7 @@ On the **Admin → Maintenance** page, the **Server Version & Updates** card inc
 - **Audit events:** Changes and automatic runs are logged to the `hub.audit` stream with `event_type: "maintenance_auto_update"`:
   - `setting_changed`: emitted on `PUT /api/v1/admin/maintenance/auto-update` with the admin actor and old/new `enabled` and `hour_utc` values.
   - `run_started`: emitted when the job starts an `update-binary` run (actor `system:auto-update`, `from`, `target`, `run_id`).
-  - `run_outcome`: emitted when the job reconciles a terminal run outcome (`verified`, `failed`, or `rolled_back`, logged at `WARN` for `failed` and `rolled_back`). Because reconciliation happens on the next `release-auto-update` tick while automatic updates are enabled, no `run_outcome` event is recorded while automatic updates are disabled.
+  - `run_outcome`: emitted when the job reconciles a terminal run outcome (`verified`, `failed`, or `rolled_back`, logged at `WARN` for `failed` and `rolled_back`). Reconciliation runs on the next `release-auto-update` tick (about every 10 minutes) whether or not automatic updates are still enabled, so a run's outcome, its `suppressedTag`, and the `run_outcome` event are recorded even if an administrator disabled automatic updates while the run was in flight.
 
 ### Migrations
 

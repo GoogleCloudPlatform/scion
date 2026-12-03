@@ -20,6 +20,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/maintenance"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
@@ -1060,5 +1063,267 @@ func TestRunReleaseAutoUpdate_AuditEvents(t *testing.T) {
 		assert.Empty(t, ev.From)
 		assert.Equal(t, "nightly-20261124", ev.Target)
 		assert.Equal(t, run.ID, ev.RunID)
+	})
+}
+
+func TestRunReleaseAutoUpdate_ReconcilesWhenDisabled(t *testing.T) {
+	ctx := context.Background()
+	mc := MaintenanceConfig{
+		DeploymentTier: "binary",
+		ReleaseChannel: "nightly",
+		UpdatePolicy:   "notify",
+		Installer:      maintenance.NewUnsupportedInstaller("test", ""),
+	}
+	srv, s := newAutoUpdateJobTestServer(t, mc)
+	audit := &mockAuditLogger{}
+	srv.SetAuditLogger(audit)
+
+	doneAt := time.Now().UTC()
+	run := &store.MaintenanceOperationRun{
+		ID:           api.NewUUID(),
+		OperationKey: "update-binary",
+		Status:       store.MaintenanceStatusFailed,
+		StartedAt:    doneAt.Add(-time.Minute),
+		CompletedAt:  &doneAt,
+		StartedBy:    autoUpdateStartedBy,
+		Result:       `{"verification":"rolled_back"}`,
+	}
+	require.NoError(t, s.CreateMaintenanceRun(ctx, run))
+	require.NoError(t, srv.writeAutoUpdateState(ctx, AutoUpdateState{
+		LastAttemptDay: "2026-11-24",
+		LastRunID:      run.ID,
+		LastTarget:     "nightly-20261124",
+		LastOutcome:    AutoUpdateOutcomeStarted,
+	}))
+	require.NoError(t, srv.writeAutoUpdateSetting(ctx, AutoUpdateSetting{
+		Enabled:        false,
+		WindowStartUTC: 4,
+		SetBy:          "admin@example.com",
+		SetAt:          "2026-11-24T04:05:00Z",
+	}, "admin-id", 0))
+
+	p := &autoUpdateJobProbe{
+		now:         time.Date(2026, 11, 24, 4, 20, 0, 0, time.UTC),
+		running:     "nightly-20261120",
+		checkResult: releaseCheckResult(true),
+		executor:    newParamRecordingExecutor(),
+	}
+	srv.runReleaseAutoUpdate(ctx, p.deps())
+
+	stAfter, err := srv.readAutoUpdateState(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, AutoUpdateOutcomeRolledBack, stAfter.LastOutcome)
+	assert.Equal(t, "nightly-20261124", stAfter.SuppressedTag)
+	assert.Equal(t, 0, p.checks, "disabled job must not run a new catalog check")
+	assert.Equal(t, 0, p.resolved, "disabled job must not resolve an executor")
+
+	require.Len(t, audit.maintenanceAutoUpdateEvents, 1)
+	ev := audit.maintenanceAutoUpdateEvents[0]
+	assert.Equal(t, MaintenanceAutoUpdateKindRunOutcome, ev.Kind)
+	assert.Equal(t, AutoUpdateOutcomeRolledBack, ev.Outcome)
+	assert.Equal(t, run.ID, ev.RunID)
+	assert.Equal(t, "nightly-20261124", ev.Target)
+}
+
+type autoUpdateInspectingExecutor struct {
+	onRun func(ctx context.Context)
+}
+
+func (e *autoUpdateInspectingExecutor) Run(ctx context.Context, _ io.Writer, _ map[string]string) error {
+	if e.onRun != nil {
+		e.onRun(ctx)
+	}
+	return nil
+}
+
+func TestRunReleaseAutoUpdate_PersistsRunStateBeforeLaunch(t *testing.T) {
+	ctx := context.Background()
+	mc := MaintenanceConfig{
+		DeploymentTier: "binary",
+		ReleaseChannel: "nightly",
+		UpdatePolicy:   "auto",
+		Installer:      newTestInstaller(maintenance.StrategySymlink),
+	}
+
+	t.Run("executor observes persisted started state", func(t *testing.T) {
+		srv, baseStore := newAutoUpdateJobTestServer(t, mc)
+		unblockWrite := make(chan struct{})
+		secondWriteReached := make(chan struct{})
+		var writeCount atomic.Int32
+		_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: f,
+				OnUpsertHubSetting: func(ctx context.Context, section string, value json.RawMessage, updatedBy string, expectedRevision int64, origin string) (*store.HubSetting, error) {
+					if section == HubSettingSectionAutoUpdateState && writeCount.Add(1) == 2 {
+						close(secondWriteReached)
+						<-unblockWrite
+					}
+					return inner.UpsertHubSetting(ctx, section, value, updatedBy, expectedRevision, origin)
+				},
+			}
+		})
+		fault.Arm()
+
+		observedCh := make(chan AutoUpdateState, 1)
+		exec := &autoUpdateInspectingExecutor{
+			onRun: func(runCtx context.Context) {
+				var st AutoUpdateState
+				_, _ = (&Server{store: baseStore, maintenanceLog: srv.maintenanceLog}).readHubSettingJSON(runCtx, HubSettingSectionAutoUpdateState, &st)
+				observedCh <- st
+			},
+		}
+
+		doneTick := make(chan struct{})
+		go func() {
+			defer close(doneTick)
+			srv.runReleaseAutoUpdate(ctx, autoUpdateJobDeps{
+				now:     func() time.Time { return time.Date(2026, 11, 24, 4, 15, 0, 0, time.UTC) },
+				running: "nightly-20261120",
+				check: func(context.Context, maintenance.ReleaseCheckOptions) (*maintenance.ReleaseUpdateCheckResult, error) {
+					return &maintenance.ReleaseUpdateCheckResult{
+						CurrentVersion:  "nightly-20261120",
+						LatestVersion:   "nightly-20261124",
+						Channel:         "nightly",
+						UpdateAvailable: true,
+					}, nil
+				},
+				updateExecutor: func() (MaintenanceExecutor, error) { return exec, nil },
+			})
+		}()
+
+		select {
+		case <-secondWriteReached:
+		case <-time.After(3 * time.Second):
+			close(unblockWrite)
+			t.Fatal("timed out waiting for started-state write")
+		}
+
+		// While the started-state write is blocked, the executor must not have started yet.
+		select {
+		case observed := <-observedCh:
+			close(unblockWrite)
+			<-doneTick
+			t.Fatalf("executor started before auto_update_state was persisted: %+v", observed)
+		case <-time.After(50 * time.Millisecond):
+		}
+
+		close(unblockWrite)
+
+		select {
+		case observed := <-observedCh:
+			<-doneTick
+			require.NotEmpty(t, observed.LastRunID, "executor must observe persisted LastRunID")
+			assert.Equal(t, "nightly-20261124", observed.LastTarget)
+			assert.Equal(t, AutoUpdateOutcomeStarted, observed.LastOutcome)
+			waitForRunTerminal(t, baseStore, observed.LastRunID)
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for executor to run")
+		}
+	})
+
+	t.Run("state persistence failure aborts launch and marks run failed", func(t *testing.T) {
+		srv, baseStore := newAutoUpdateJobTestServer(t, mc)
+		var writeCount atomic.Int32
+		_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: f,
+				OnUpsertHubSetting: func(ctx context.Context, section string, value json.RawMessage, updatedBy string, expectedRevision int64, origin string) (*store.HubSetting, error) {
+					if section == HubSettingSectionAutoUpdateState && writeCount.Add(1) == 2 {
+						return nil, errors.New("simulated auto_update_state write failure")
+					}
+					return inner.UpsertHubSetting(ctx, section, value, updatedBy, expectedRevision, origin)
+				},
+			}
+		})
+		fault.Arm()
+
+		var execRan atomic.Bool
+		exec := &autoUpdateInspectingExecutor{
+			onRun: func(context.Context) {
+				execRan.Store(true)
+			},
+		}
+
+		srv.runReleaseAutoUpdate(ctx, autoUpdateJobDeps{
+			now:     func() time.Time { return time.Date(2026, 11, 24, 4, 15, 0, 0, time.UTC) },
+			running: "nightly-20261120",
+			check: func(context.Context, maintenance.ReleaseCheckOptions) (*maintenance.ReleaseUpdateCheckResult, error) {
+				return &maintenance.ReleaseUpdateCheckResult{
+					CurrentVersion:  "nightly-20261120",
+					LatestVersion:   "nightly-20261124",
+					Channel:         "nightly",
+					UpdateAvailable: true,
+				}, nil
+			},
+			updateExecutor: func() (MaintenanceExecutor, error) { return exec, nil },
+		})
+
+		assert.False(t, execRan.Load(), "executor must not launch when persisting started state fails")
+		runs, err := baseStore.ListMaintenanceRuns(ctx, "update-binary", 5)
+		require.NoError(t, err)
+		require.Len(t, runs, 1)
+		assert.Equal(t, store.MaintenanceStatusFailed, runs[0].Status)
+		assert.NotNil(t, runs[0].CompletedAt)
+
+		stAfter, err := srv.readAutoUpdateState(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, AutoUpdateOutcomeSkippedError, stAfter.LastOutcome)
+		assert.Empty(t, stAfter.LastRunID)
+	})
+
+	t.Run("cancelled tick context still marks aborted run failed", func(t *testing.T) {
+		srv, baseStore := newAutoUpdateJobTestServer(t, mc)
+		tickCtx, cancelTick := context.WithCancel(ctx)
+		defer cancelTick()
+
+		var writeCount atomic.Int32
+		_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: f,
+				OnUpsertHubSetting: func(callCtx context.Context, section string, value json.RawMessage, updatedBy string, expectedRevision int64, origin string) (*store.HubSetting, error) {
+					if section == HubSettingSectionAutoUpdateState && writeCount.Add(1) == 2 {
+						cancelTick()
+						return nil, tickCtx.Err()
+					}
+					return inner.UpsertHubSetting(callCtx, section, value, updatedBy, expectedRevision, origin)
+				},
+			}
+		})
+		fault.Arm()
+
+		var execRan atomic.Bool
+		exec := &autoUpdateInspectingExecutor{
+			onRun: func(context.Context) {
+				execRan.Store(true)
+			},
+		}
+
+		srv.runReleaseAutoUpdate(tickCtx, autoUpdateJobDeps{
+			now:     func() time.Time { return time.Date(2026, 11, 24, 4, 15, 0, 0, time.UTC) },
+			running: "nightly-20261120",
+			check: func(context.Context, maintenance.ReleaseCheckOptions) (*maintenance.ReleaseUpdateCheckResult, error) {
+				return &maintenance.ReleaseUpdateCheckResult{
+					CurrentVersion:  "nightly-20261120",
+					LatestVersion:   "nightly-20261124",
+					Channel:         "nightly",
+					UpdateAvailable: true,
+				}, nil
+			},
+			updateExecutor: func() (MaintenanceExecutor, error) { return exec, nil },
+		})
+
+		assert.False(t, execRan.Load(), "executor must not launch when tick context is cancelled")
+		runs, err := baseStore.ListMaintenanceRuns(ctx, "update-binary", 5)
+		require.NoError(t, err)
+		require.Len(t, runs, 1)
+		assert.Equal(t, store.MaintenanceStatusFailed, runs[0].Status)
+		assert.NotNil(t, runs[0].CompletedAt)
+
+		blocking, err := srv.maintenanceGroupInFlight(ctx, "update-binary")
+		require.NoError(t, err)
+		assert.Nil(t, blocking, "aborted run must not leave update-binary blocked")
 	})
 }

@@ -277,29 +277,20 @@ func resolveFailedAutoUpdateOutcome(last *LastUpdate, run *store.MaintenanceOper
 
 // runReleaseAutoUpdate evaluates one tick of the daily release auto-update
 // job:
-//  1. Read system.auto_update; return immediately if not effectively enabled.
-//  2. Reconcile any previously started run (recording SuppressedTag on failure/rollback).
+//  1. Read system.auto_update_state and reconcile any previously started run
+//     (recording SuppressedTag on failure/rollback and emitting the outcome
+//     audit event), even if auto-update has since been disabled.
+//  2. Read system.auto_update; return immediately if not effectively enabled.
 //  3. Check eligibility (release mode, pin=latest, channel, supported installer, unlocked).
 //  4. Check daily window [WindowStartUTC+offset, WindowStartUTC+2h) and once-per-day guard.
 //     Skip while hub maintenance mode is enabled (recording skipped:maintenance_mode).
 //  5. Persist LastAttemptDay before calling the catalog (at most one check per day).
 //  6. Refresh and check the release catalog.
 //  7. Skip when no upgrade is available or the latest tag is suppressed.
-//  8. Clear suppression if newer, and start an explicit-tag update-binary run.
+//  8. Clear suppression if newer, persist run state, and start an explicit-tag update-binary run.
 func (s *Server) runReleaseAutoUpdate(ctx context.Context, deps autoUpdateJobDeps) {
 	log := logging.Subsystem("hub.maintenance.release-auto-update")
 	mc := s.config.MaintenanceConfig
-
-	// Step 1: read operator intent; return after a single DB read when off.
-	setting, _, err := s.readAutoUpdateSetting(ctx)
-	if err != nil {
-		log.Error("Failed to read auto_update setting, skipping tick", "error", err)
-		return
-	}
-	eff := effectiveAutoUpdate(mc, setting)
-	if !eff.Enabled {
-		return
-	}
 
 	state, err := s.readAutoUpdateState(ctx)
 	if err != nil {
@@ -313,8 +304,9 @@ func (s *Server) runReleaseAutoUpdate(ctx context.Context, deps autoUpdateJobDep
 	}
 	now := nowFn().UTC()
 
-	// Step 2: reconcile the previous run before checking eligibility or window
-	// so outcomes and retry suppression are recorded promptly after restart.
+	// Step 1: reconcile any previously started run before checking enabled,
+	// eligibility, or window so outcomes and retry suppression are recorded
+	// promptly after restart even if an operator disabled auto-update.
 	reconciled, inFlight, reconciledFrom, err := s.reconcileAutoUpdateState(ctx, &state)
 	if err != nil {
 		log.Error("Failed to reconcile previous auto-update run, skipping tick", "run_id", state.LastRunID, "error", err)
@@ -344,6 +336,17 @@ func (s *Server) runReleaseAutoUpdate(ctx context.Context, deps autoUpdateJobDep
 		log.Info("Reconciled previous auto-update run",
 			"run_id", state.LastRunID, "target", state.LastTarget,
 			"outcome", state.LastOutcome, "suppressed_tag", state.SuppressedTag)
+	}
+
+	// Step 2: read operator intent; return when auto-update is off.
+	setting, _, err := s.readAutoUpdateSetting(ctx)
+	if err != nil {
+		log.Error("Failed to read auto_update setting, skipping tick", "error", err)
+		return
+	}
+	eff := effectiveAutoUpdate(mc, setting)
+	if !eff.Enabled {
+		return
 	}
 
 	// Step 3: structural eligibility.
@@ -450,11 +453,14 @@ func (s *Server) runReleaseAutoUpdate(ctx context.Context, deps autoUpdateJobDep
 		return
 	}
 
-	runID, outcome := s.autoApplyUpdate(ctx, channel, result.LatestVersion, executor)
+	runID, outcome := s.autoApplyUpdateBeforeLaunch(ctx, channel, result.LatestVersion, executor, func(runID string) error {
+		next := state
+		next.LastRunID = runID
+		next.LastTarget = result.LatestVersion
+		next.LastOutcome = AutoUpdateOutcomeStarted
+		return s.writeAutoUpdateState(ctx, next)
+	})
 	if runID != "" {
-		state.LastRunID = runID
-		state.LastTarget = result.LatestVersion
-		state.LastOutcome = AutoUpdateOutcomeStarted
 		fromVersion := result.CurrentVersion
 		if fromVersion == "" {
 			fromVersion = deps.running
@@ -470,8 +476,8 @@ func (s *Server) runReleaseAutoUpdate(ctx context.Context, deps autoUpdateJobDep
 		})
 	} else {
 		setAutoUpdateNonRunOutcome(&state, outcome)
-	}
-	if werr := s.writeAutoUpdateState(ctx, state); werr != nil {
-		log.Error("Failed to persist auto-update apply outcome", "run_id", runID, "outcome", state.LastOutcome, "error", werr)
+		if werr := s.writeAutoUpdateState(ctx, state); werr != nil {
+			log.Error("Failed to persist auto-update apply outcome", "outcome", state.LastOutcome, "error", werr)
+		}
 	}
 }
