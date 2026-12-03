@@ -249,19 +249,14 @@ function saveRailSort(mode: TerminalRailSort): void {
 }
 
 function isOutputOnlyStateChange(prev: TerminalSessionState, next: TerminalSessionState): boolean {
-  return (
-    prev.lastOutputAt !== next.lastOutputAt &&
-    prev.key === next.key &&
-    prev.agentId === next.agentId &&
-    prev.generation === next.generation &&
-    prev.connection === next.connection &&
-    prev.agent === next.agent &&
-    prev.error === next.error &&
-    prev.disconnectReason === next.disconnectReason &&
-    prev.lastSize === next.lastSize &&
-    prev.reconnectFailed === next.reconnectFailed &&
-    prev.reconnectFailedManual === next.reconnectFailedManual
-  );
+  if (prev.lastOutputAt === next.lastOutputAt) return false;
+  for (const key of Object.keys(next) as Array<keyof TerminalSessionState>) {
+    if (key !== 'lastOutputAt' && prev[key] !== next[key]) return false;
+  }
+  for (const key of Object.keys(prev) as Array<keyof TerminalSessionState>) {
+    if (key !== 'lastOutputAt' && prev[key] !== next[key]) return false;
+  }
+  return true;
 }
 
 export class TerminalWorkspaceRoot {
