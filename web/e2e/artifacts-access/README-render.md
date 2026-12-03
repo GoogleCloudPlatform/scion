@@ -98,8 +98,7 @@ in the same journey, after R2-20, so the R2 rows act as a regression check in ev
 - The member opens the references through real clicks on the linkified text (R2b-01..R2b-09): the dialog, the
   frame's sandbox against the artifact page's (R2-13), the bundle's CSS, image and relative link, the frame's
   isolation (R2b-06, one generic verdict like R2-05), closing the dialog, the pinned version, and Open in artifact
-  viewer. R2b-08a is a known-defect row (annotation `known-defect`): a pinned reference's Open in artifact viewer
-  should open that version's page (ptone/scion#5602); it is expected to fail until that is fixed.
+  viewer. R2b-08a verifies that Open in artifact viewer on a pinned reference opens that version's page.
 - R2b-10: the outsider cannot reach the thread. R2b-11: the member opens the reference to the artifact it cannot
   read and sees "Artifact unavailable", with no view minted and the same answer as for a random id. R2b-11x records
   the same for the outsider's direct message; a sender warning there depends on ptone/scion#4905.
