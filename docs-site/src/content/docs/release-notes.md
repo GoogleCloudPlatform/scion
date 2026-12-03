@@ -16,6 +16,11 @@ Scion release notes are published for each preview and stable release. Earlier n
 - [v0.3.0-preview.7](/scion/release-notes/v0-3-0-preview-7/)
 - [v0.3.0-preview.6](/scion/release-notes/v0-3-0-preview-6/)
 
+## Fixed: Trigger fire reclaim and closed `exec` fire reporting
+
+- **Pre-delivery reclaim for stranded offline-retry trigger fires (`hub.trigger_fire_reclaim`, alpha, off by default):** When enabled alongside `hub.triggers`, offline-retry trigger fires whose lease expires while stranded in `firing` (for example after a Hub crash) are reclaimed back to `waiting` if no delivery had started (or transitioned to `expired` if their offline-queue TTL has elapsed) without risking duplicate deliveries. Enable only after every Hub replica runs a release carrying this change, and disable before downgrading any Hub replica. With the experiment off, behaviour is unchanged. See [Experiments](/scion/reference/experiments/#server-experiments-with-notes).
+- **Accurate metrics and audit for closed or finished `exec` trigger fires (unconditional):** Trigger `exec` fires that were already closed or finished before dispatch are no longer reported as `fired` in metrics or audit records.
+
 ## Custom system roles contained to the global catalog
 
 System-scope catalog grants (`skill`, `template`, `harness_config`) are now contained to the `global` catalog for every non-admin system-scope role — custom system roles (bound to users or groups) no longer grant cross-user or cross-project catalog access. Only built-in `hub-admin` and `super-admin` retain cross-scope catalog visibility.
