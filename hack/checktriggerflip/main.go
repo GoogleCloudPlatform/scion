@@ -26,7 +26,6 @@
 package main
 
 import (
-	_ "embed"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -468,10 +467,14 @@ func loadAndCheck(dir string, pattern string, allow map[string]map[string]bool, 
 	return analyzePackages(selected, dir, targets, allow, checkStale), nil
 }
 
-//go:embed testdata/selftest_fixture.go.txt
-var selfTestFixtureSrc []byte
-
 func runSelfTest(repoRoot string, out io.Writer) int {
+	fixturePath := filepath.Join(repoRoot, "hack", "checktriggerflip", "testdata", "selftest_fixture.go.txt")
+	selfTestFixtureSrc, err := os.ReadFile(fixturePath)
+	if err != nil {
+		_, _ = fmt.Fprintf(out, "self-test read fixture %s: %v\n", fixturePath, err)
+		return 2
+	}
+
 	tmpDir, err := os.MkdirTemp("", "checktriggerflip-selftest-*")
 	if err != nil {
 		_, _ = fmt.Fprintf(out, "self-test tempdir: %v\n", err)
