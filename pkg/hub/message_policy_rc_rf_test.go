@@ -277,6 +277,7 @@ func TestRCRF_DowngradeWriteRegressions_AndMixedVersionChainUnsupported(t *testi
 		Mode:      store.MessagePolicyModeEnforce,
 		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
 		OnFailed:  store.MessagePolicyOutcomeReject,
+		Revision:  1,
 	}
 	activePolicies = []store.MessagePolicy{nilReject}
 
@@ -304,6 +305,7 @@ func TestRCRF_DowngradeWriteRegressions_AndMixedVersionChainUnsupported(t *testi
 		Mode:      store.MessagePolicyModeEnforce,
 		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
 		OnFailed:  store.MessagePolicyOutcomeAdmit,
+		Revision:  1,
 	}
 	activePolicies = []store.MessagePolicy{nilAdmit}
 
