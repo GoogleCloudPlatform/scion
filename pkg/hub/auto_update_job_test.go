@@ -1272,4 +1272,58 @@ func TestRunReleaseAutoUpdate_PersistsRunStateBeforeLaunch(t *testing.T) {
 		assert.Equal(t, AutoUpdateOutcomeSkippedError, stAfter.LastOutcome)
 		assert.Empty(t, stAfter.LastRunID)
 	})
+
+	t.Run("cancelled tick context still marks aborted run failed", func(t *testing.T) {
+		srv, baseStore := newAutoUpdateJobTestServer(t, mc)
+		tickCtx, cancelTick := context.WithCancel(ctx)
+		defer cancelTick()
+
+		var writeCount atomic.Int32
+		_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: f,
+				OnUpsertHubSetting: func(callCtx context.Context, section string, value json.RawMessage, updatedBy string, expectedRevision int64, origin string) (*store.HubSetting, error) {
+					if section == HubSettingSectionAutoUpdateState && writeCount.Add(1) == 2 {
+						cancelTick()
+						return nil, tickCtx.Err()
+					}
+					return inner.UpsertHubSetting(callCtx, section, value, updatedBy, expectedRevision, origin)
+				},
+			}
+		})
+		fault.Arm()
+
+		var execRan atomic.Bool
+		exec := &autoUpdateInspectingExecutor{
+			onRun: func(context.Context) {
+				execRan.Store(true)
+			},
+		}
+
+		srv.runReleaseAutoUpdate(tickCtx, autoUpdateJobDeps{
+			now:     func() time.Time { return time.Date(2026, 11, 24, 4, 15, 0, 0, time.UTC) },
+			running: "nightly-20261120",
+			check: func(context.Context, maintenance.ReleaseCheckOptions) (*maintenance.ReleaseUpdateCheckResult, error) {
+				return &maintenance.ReleaseUpdateCheckResult{
+					CurrentVersion:  "nightly-20261120",
+					LatestVersion:   "nightly-20261124",
+					Channel:         "nightly",
+					UpdateAvailable: true,
+				}, nil
+			},
+			updateExecutor: func() (MaintenanceExecutor, error) { return exec, nil },
+		})
+
+		assert.False(t, execRan.Load(), "executor must not launch when tick context is cancelled")
+		runs, err := baseStore.ListMaintenanceRuns(ctx, "update-binary", 5)
+		require.NoError(t, err)
+		require.Len(t, runs, 1)
+		assert.Equal(t, store.MaintenanceStatusFailed, runs[0].Status)
+		assert.NotNil(t, runs[0].CompletedAt)
+
+		blocking, err := srv.maintenanceGroupInFlight(ctx, "update-binary")
+		require.NoError(t, err)
+		assert.Nil(t, blocking, "aborted run must not leave update-binary blocked")
+	})
 }

@@ -453,18 +453,12 @@ func (s *Server) runReleaseAutoUpdate(ctx context.Context, deps autoUpdateJobDep
 		return
 	}
 
-	var persistedStarted bool
 	runID, outcome := s.autoApplyUpdateBeforeLaunch(ctx, channel, result.LatestVersion, executor, func(runID string) error {
 		next := state
 		next.LastRunID = runID
 		next.LastTarget = result.LatestVersion
 		next.LastOutcome = AutoUpdateOutcomeStarted
-		if err := s.writeAutoUpdateState(ctx, next); err != nil {
-			return err
-		}
-		state = next
-		persistedStarted = true
-		return nil
+		return s.writeAutoUpdateState(ctx, next)
 	})
 	if runID != "" {
 		fromVersion := result.CurrentVersion
@@ -480,7 +474,7 @@ func (s *Server) runReleaseAutoUpdate(ctx context.Context, deps autoUpdateJobDep
 			Outcome:   AutoUpdateOutcomeStarted,
 			Timestamp: now,
 		})
-	} else if !persistedStarted {
+	} else {
 		setAutoUpdateNonRunOutcome(&state, outcome)
 		if werr := s.writeAutoUpdateState(ctx, state); werr != nil {
 			log.Error("Failed to persist auto-update apply outcome", "outcome", state.LastOutcome, "error", werr)

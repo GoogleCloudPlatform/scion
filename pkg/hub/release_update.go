@@ -219,7 +219,9 @@ func (s *Server) autoApplyUpdateBeforeLaunch(ctx context.Context, channel, targe
 			if enc, eerr := encodeRunResult(map[string]any{"error": "failed to persist auto-update state before launch: " + err.Error()}); eerr == nil {
 				run.Result = enc
 			}
-			if uerr := s.store.UpdateMaintenanceRun(ctx, run); uerr != nil {
+			cleanupCtx, cleanupCancel := maintenanceCleanupContext(ctx)
+			defer cleanupCancel()
+			if uerr := s.store.UpdateMaintenanceRun(cleanupCtx, run); uerr != nil {
 				log.Error("Failed to mark aborted auto-update run as failed", "run_id", run.ID, "error", uerr)
 			}
 			return "", AutoUpdateOutcomeSkippedError
