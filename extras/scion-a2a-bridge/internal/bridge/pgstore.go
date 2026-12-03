@@ -46,8 +46,11 @@ type PostgresTaskStore struct {
 	ownsPool bool // true if this store opened the pool and should close it
 }
 
-// Compile-time check.
-var _ taskstore.Store = (*PostgresTaskStore)(nil)
+// Compile-time checks.
+var (
+	_ taskstore.Store     = (*PostgresTaskStore)(nil)
+	_ replyWaitLeaseStore = (*PostgresTaskStore)(nil)
+)
 
 // NewPostgresTaskStore connects to the Postgres database at databaseURL,
 // runs schema migrations for the a2a_sdk_tasks table, and returns a
@@ -408,6 +411,14 @@ func (s *PostgresTaskStore) migrate() error {
 		fmt.Sprintf(`CREATE INDEX IF NOT EXISTS idx_a2a_sdk_tasks_agent
 		     ON a2a_sdk_tasks(project_id, agent_slug)
 		     WHERE payload->'status'->>'state' NOT IN (%s)`, terminalStatesSQL),
+		// Shared same-caller reply-wait lease table for multi-replica standalone mode.
+		`CREATE TABLE IF NOT EXISTS a2a_reply_waits (
+			wait_key TEXT PRIMARY KEY,
+			holder TEXT NOT NULL,
+			expires_at TIMESTAMPTZ NOT NULL,
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_a2a_reply_waits_expires ON a2a_reply_waits(expires_at)`,
 	)
 
 	for _, m := range migrations {
@@ -1089,10 +1100,88 @@ func (s *PostgresTaskStore) PurgeTasksAndEvents(ctx context.Context, olderThan t
 	}
 	tasksPurged, _ = taskResult.RowsAffected()
 
+	// Clean up expired reply-wait leases left behind by crashed replicas.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM a2a_reply_waits WHERE expires_at <= NOW()`); err != nil {
+		return 0, 0, fmt.Errorf("purge expired reply wait leases: %w", err)
+	}
+
 	if err := tx.Commit(); err != nil {
 		return 0, 0, fmt.Errorf("commit purge tx: %w", err)
 	}
 	return tasksPurged, eventsPurged, nil
+}
+
+// AcquireReplyWait atomically acquires a shared same-caller reply-wait lease
+// for key with the given holder token and TTL. Returns (true, nil) if acquired,
+// (false, nil) if an unexpired lease is already held for key, or (false, err)
+// on invalid input or database error (fail closed).
+func (s *PostgresTaskStore) AcquireReplyWait(ctx context.Context, key, holder string, ttl time.Duration) (bool, error) {
+	if key == "" || holder == "" || ttl <= 0 {
+		return false, fmt.Errorf("invalid reply wait lease arguments: %w", a2a.ErrInvalidRequest)
+	}
+	ttlMs := ttl.Milliseconds()
+	if ttlMs < 1 {
+		ttlMs = 1
+	}
+	result, err := s.db.ExecContext(ctx,
+		`INSERT INTO a2a_reply_waits (wait_key, holder, expires_at, updated_at)
+		 VALUES ($1, $2, NOW() + ($3 * interval '1 millisecond'), NOW())
+		 ON CONFLICT (wait_key) DO UPDATE
+		 SET holder = EXCLUDED.holder,
+		     expires_at = EXCLUDED.expires_at,
+		     updated_at = NOW()
+		 WHERE a2a_reply_waits.expires_at <= NOW()`,
+		hashReplyWaitKey(key), holder, ttlMs,
+	)
+	if err != nil {
+		return false, fmt.Errorf("acquire reply wait lease: %w", err)
+	}
+	n, _ := result.RowsAffected()
+	return n > 0, nil
+}
+
+// HeartbeatReplyWait extends an unexpired reply-wait lease held by holder.
+// Fails closed with an error if the lease was lost, expired, or stolen.
+func (s *PostgresTaskStore) HeartbeatReplyWait(ctx context.Context, key, holder string, ttl time.Duration) error {
+	if key == "" || holder == "" || ttl <= 0 {
+		return fmt.Errorf("invalid reply wait heartbeat arguments: %w", a2a.ErrInvalidRequest)
+	}
+	ttlMs := ttl.Milliseconds()
+	if ttlMs < 1 {
+		ttlMs = 1
+	}
+	result, err := s.db.ExecContext(ctx,
+		`UPDATE a2a_reply_waits
+		 SET expires_at = NOW() + ($3 * interval '1 millisecond'),
+		     updated_at = NOW()
+		 WHERE wait_key = $1 AND holder = $2 AND expires_at > NOW()`,
+		hashReplyWaitKey(key), holder, ttlMs,
+	)
+	if err != nil {
+		return fmt.Errorf("heartbeat reply wait lease: %w", err)
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return fmt.Errorf("reply wait lease not held by %s", holder)
+	}
+	return nil
+}
+
+// ReleaseReplyWait deletes the reply-wait lease for key only if it is still
+// held by holder, preventing a stalled replica from releasing a newer call's
+// lease.
+func (s *PostgresTaskStore) ReleaseReplyWait(ctx context.Context, key, holder string) error {
+	if key == "" || holder == "" {
+		return fmt.Errorf("invalid reply wait release arguments: %w", a2a.ErrInvalidRequest)
+	}
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM a2a_reply_waits
+		 WHERE wait_key = $1 AND holder = $2`,
+		hashReplyWaitKey(key), holder,
+	)
+	if err != nil {
+		return fmt.Errorf("release reply wait lease: %w", err)
+	}
+	return nil
 }
 
 // OwnerID returns a stable identifier for this replica process, suitable

@@ -827,3 +827,77 @@ func TestPostgresTaskStoreCanarySurvival(t *testing.T) {
 	}
 	t.Logf("Canary survived: %s (test row %s was cleaned up)", canaryID, testID)
 }
+
+// TestPostgresTaskStore_ReplyWaitLease verifies the shared same-caller
+// reply-wait lease table (a2a_reply_waits) against real PostgreSQL: atomic
+// acquire, NUL-byte key safety, holder-verified heartbeat/release, fail-closed
+// input validation, and TTL expiration takeover.
+func TestPostgresTaskStore_ReplyWaitLease(t *testing.T) {
+	store := testPostgresTaskStore(t)
+	ctx := context.Background()
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	key := replyWaitKey(nil, "admin-"+suffix, "agent-"+suffix)
+	t.Cleanup(func() {
+		_, _ = store.db.ExecContext(context.Background(), `DELETE FROM a2a_reply_waits WHERE wait_key = $1`, hashReplyWaitKey(key))
+	})
+
+	// Fail closed on invalid arguments.
+	if ok, err := store.AcquireReplyWait(ctx, "", "h1", time.Second); err == nil || ok {
+		t.Fatalf("AcquireReplyWait empty key = (%v, %v), want (false, err)", ok, err)
+	}
+	if ok, err := store.AcquireReplyWait(ctx, key, "", time.Second); err == nil || ok {
+		t.Fatalf("AcquireReplyWait empty holder = (%v, %v), want (false, err)", ok, err)
+	}
+	if ok, err := store.AcquireReplyWait(ctx, key, "h1", 0); err == nil || ok {
+		t.Fatalf("AcquireReplyWait zero ttl = (%v, %v), want (false, err)", ok, err)
+	}
+
+	// Acquire succeeds for holder-1 and refuses holder-2 while unexpired.
+	ok, err := store.AcquireReplyWait(ctx, key, "holder-1", 10*time.Second)
+	if err != nil || !ok {
+		t.Fatalf("AcquireReplyWait holder-1 = (%v, %v), want (true, nil)", ok, err)
+	}
+	ok, err = store.AcquireReplyWait(ctx, key, "holder-2", 10*time.Second)
+	if err != nil || ok {
+		t.Fatalf("AcquireReplyWait holder-2 while active = (%v, %v), want (false, nil)", ok, err)
+	}
+
+	// Heartbeat succeeds for holder-1, fails for holder-2.
+	if err := store.HeartbeatReplyWait(ctx, key, "holder-1", 10*time.Second); err != nil {
+		t.Fatalf("HeartbeatReplyWait holder-1: %v", err)
+	}
+	if err := store.HeartbeatReplyWait(ctx, key, "holder-2", 10*time.Second); err == nil {
+		t.Fatalf("HeartbeatReplyWait holder-2 succeeded, want error")
+	}
+
+	// Wrong-holder release must not release holder-1's lease.
+	if err := store.ReleaseReplyWait(ctx, key, "holder-2"); err != nil {
+		t.Fatalf("ReleaseReplyWait wrong holder: %v", err)
+	}
+	ok, err = store.AcquireReplyWait(ctx, key, "holder-2", 10*time.Second)
+	if err != nil || ok {
+		t.Fatalf("AcquireReplyWait holder-2 after wrong-holder release = (%v, %v), want (false, nil)", ok, err)
+	}
+
+	// Force expiration and verify holder-2 can take over.
+	if _, err := store.db.ExecContext(ctx, `UPDATE a2a_reply_waits SET expires_at = NOW() - interval '1 second' WHERE wait_key = $1`, hashReplyWaitKey(key)); err != nil {
+		t.Fatalf("expire lease: %v", err)
+	}
+	ok, err = store.AcquireReplyWait(ctx, key, "holder-2", 10*time.Second)
+	if err != nil || !ok {
+		t.Fatalf("AcquireReplyWait holder-2 after expiry = (%v, %v), want (true, nil)", ok, err)
+	}
+	if err := store.HeartbeatReplyWait(ctx, key, "holder-1", 10*time.Second); err == nil {
+		t.Fatalf("HeartbeatReplyWait stale holder-1 succeeded, want error")
+	}
+
+	// Proper release allows re-acquire.
+	if err := store.ReleaseReplyWait(ctx, key, "holder-2"); err != nil {
+		t.Fatalf("ReleaseReplyWait holder-2: %v", err)
+	}
+	ok, err = store.AcquireReplyWait(ctx, key, "holder-3", 10*time.Second)
+	if err != nil || !ok {
+		t.Fatalf("AcquireReplyWait holder-3 after release = (%v, %v), want (true, nil)", ok, err)
+	}
+}
