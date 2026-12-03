@@ -296,13 +296,19 @@ To guarantee server stability, the Hub enforces a strict **concurrency guard** o
 The Hub requires a database to store its state.
 
 ### SQLite (Default)
-Ideal for local development or single-node deployments. The database is a single file.
+Ideal for local development or single-node deployments. The database is a single file (defaulting to `~/.scion/hub.db`).
 ```yaml
 server:
   database:
     driver: sqlite
     url: /path/to/your/hub.db
 ```
+
+:::tip[Separate storage when running a co-located Runtime Broker]
+On SQLite, the Hub serializes writes through a single database connection (`max_open_conns: 1`) and syncs its WAL to disk on commit. When a Runtime Broker runs on the same host, heavy disk I/O from agent workspaces and build caches can delay SQLite commits and cause short Hub request stalls (visible as high `commit_ms` in [Transaction diagnostics](/scion/reference/server-config/#transaction-diagnostics)).
+
+Put the Hub database on separate storage (a different disk or volume) from agent workspaces and build caches—using `server.database.url`, `SCION_SERVER_DATABASE_URL`, or `--db` on `scion server start`—or run agents on a separate host via a remote Runtime Broker.
+:::
 
 ### PostgreSQL (Production)
 Required for high-availability (multi-instance) deployments, and also usable for a single Hub. The URL is a standard Postgres connection string. The same settings can come from `SCION_SERVER_DATABASE_DRIVER` and `SCION_SERVER_DATABASE_URL`.
