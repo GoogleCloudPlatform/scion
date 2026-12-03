@@ -219,7 +219,7 @@ func (a *fakeGitHubCommandMatrixAPI) commentsOnPath(path string) []fakeGitHubCom
 
 // compileAndBuildPresetTrigger calls POST /api/v1/trigger-presets/compile and
 // translates the compiled output into a CreateTriggerRequest, applying the
-// caller's literal template and any explicit subject-mode or ephemeral overrides.
+// caller's literal template and any explicit ephemeral override.
 func compileAndBuildPresetTrigger(
 	t *testing.T,
 	f *triggerDispatchAgentFixture,
@@ -228,7 +228,6 @@ func compileAndBuildPresetTrigger(
 	fields map[string]any,
 	name string,
 	literalTemplate string,
-	subjectModeOverride string,
 	ephemeralOverride *bool,
 ) (*githubtrigger.CompiledPreset, CreateTriggerRequest) {
 	t.Helper()
@@ -249,11 +248,6 @@ func compileAndBuildPresetTrigger(
 	rules := make([]TriggerMatchRuleSpec, len(compiled.Match.Rules))
 	for i, r := range compiled.Match.Rules {
 		rules[i] = TriggerMatchRuleSpec{Dialect: r.Dialect, Expr: r.Expr}
-	}
-
-	subjectMode := compiled.Subject.Mode
-	if subjectModeOverride != "" {
-		subjectMode = subjectModeOverride
 	}
 
 	sa := compiled.SuggestedAction
@@ -278,7 +272,7 @@ func compileAndBuildPresetTrigger(
 			Form:  json.RawMessage(formRaw),
 		},
 		Subject: &TriggerSubjectSpec{
-			Mode:           subjectMode,
+			Mode:           compiled.Subject.Mode,
 			CoalesceWindow: compiled.Subject.CoalesceWindow,
 			Expr:           compiled.Subject.Expr,
 		},
@@ -536,7 +530,7 @@ func TestGitHubTriggerCommandMatrix_E2E(t *testing.T) {
 		t, f, ownerCtx,
 		githubtrigger.PresetCommand,
 		map[string]any{"command": "review", "on": "pull_request"},
-		"cmd-review", "review", "", &ephemeralTrue,
+		"cmd-review", "review", &ephemeralTrue,
 	)
 	assert.False(t, compiledReview.SuggestedAction.Ephemeral, "preset must emit ephemeral=false until ephemeral agents land")
 	recEphReview := f.doJSON(t, ownerCtx, http.MethodPost, triggersPath, reviewEphemeralReq)
@@ -547,7 +541,7 @@ func TestGitHubTriggerCommandMatrix_E2E(t *testing.T) {
 		t, f, ownerCtx,
 		githubtrigger.PresetCommand,
 		map[string]any{"command": "validate", "on": "pull_request"},
-		"cmd-validate", "validate", "", &ephemeralTrue,
+		"cmd-validate", "validate", &ephemeralTrue,
 	)
 	assert.False(t, compiledValidate.SuggestedAction.Ephemeral, "preset must emit ephemeral=false until ephemeral agents land")
 	recEphValidate := f.doJSON(t, ownerCtx, http.MethodPost, triggersPath, validateEphemeralReq)
@@ -560,7 +554,7 @@ func TestGitHubTriggerCommandMatrix_E2E(t *testing.T) {
 		name, literalTemplate string,
 	) TriggerResponse {
 		t.Helper()
-		_, req := compileAndBuildPresetTrigger(t, f, ownerCtx, presetID, fields, name, literalTemplate, "", nil)
+		_, req := compileAndBuildPresetTrigger(t, f, ownerCtx, presetID, fields, name, literalTemplate, nil)
 		rec := f.doJSON(t, ownerCtx, http.MethodPost, triggersPath, req)
 		require.Equal(t, http.StatusCreated, rec.Code, "apply preset %s (%s): %s", presetID, name, rec.Body.String())
 		var out TriggerResponse
