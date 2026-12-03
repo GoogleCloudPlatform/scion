@@ -106,6 +106,13 @@ variable "enable_http_redirect" {
   default     = true
 }
 
+variable "create_health_check_firewall" {
+  description = "Opt-in fallback. Creates a per-hub health-check firewall rule (<hub_name>-hub-allow-lb-hc). Defaults to false because configurations/shared-infra owns one shared rule (<shared_prefix>-allow-lb-hc) for all GKE hubs. Set true only temporarily if you must apply this hub before applying shared-infra; see README.md, \"Health-check firewall\"."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "nfs_uid" {
   description = "uid that owns this hub's NFS export (agent-runtime-k8s chowns it) and that the hub process runs as (hub-gke's hub_run_as_uid). One variable for both, because the hub writes workspaces that agents later read."
   type        = number

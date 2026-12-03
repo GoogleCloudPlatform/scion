@@ -36,3 +36,11 @@ output "ca_certificate" {
   # without changing its value against real infra.
   value = try(google_container_cluster.this.master_auth[0].cluster_ca_certificate, null)
 }
+
+output "pod_cidr" {
+  description = "Cluster pod IPv4 CIDR block (ip_allocation_policy[0].cluster_ipv4_cidr_block)."
+  # Same try() reason as ca_certificate above: ip_allocation_policy is a
+  # purely Computed repeated block on Autopilot, so mock-provider tests see
+  # an empty list and would error on a bare [0] index.
+  value = try(google_container_cluster.this.ip_allocation_policy[0].cluster_ipv4_cidr_block, null)
+}

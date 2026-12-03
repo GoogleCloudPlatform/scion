@@ -13,6 +13,7 @@
 mock_provider "google" {}
 mock_provider "kubernetes" {}
 mock_provider "helm" {}
+mock_provider "http" {}
 mock_provider "random" {}
 mock_provider "tls" {}
 
@@ -138,6 +139,14 @@ override_data {
   }
 }
 
+override_data {
+  target = data.http.shared_health_check[0]
+  values = {
+    status_code   = 200
+    response_body = "{\"name\":\"tfha-allow-lb-hc\",\"disabled\":false,\"allowed\":[{\"IPProtocol\":\"tcp\",\"ports\":[\"8080\"]}]}"
+  }
+}
+
 run "fresh_gke_hub_plans_clean" {
   command = plan
 
@@ -185,10 +194,20 @@ run "fresh_gke_hub_plans_clean" {
     error_message = "hub-lb must read one NEG per neg_zones zone."
   }
 
-  # O1: the health-check firewall reaches only the cluster's pod range.
+  # Shared-infra owns the health-check firewall rule by default; hub-gke does
+  # not create a per-hub duplicate unless opted into, and verifies the shared
+  # rule exists at plan time before omitting its own.
   assert {
-    condition     = module.hub_lb.firewall_destination_ranges == toset(["10.64.0.0/14"])
-    error_message = "the health-check firewall's destination must be the cluster's pod range."
+    condition     = module.hub_lb.firewall_destination_ranges == null
+    error_message = "per-hub health-check firewall must be off by default (shared-infra owns <prefix>-allow-lb-hc)."
+  }
+
+  assert {
+    condition = (
+      length(data.http.shared_health_check) == 1 &&
+      data.http.shared_health_check[0].url == "https://compute.googleapis.com/compute/v1/projects/tfha-test-project/global/firewalls/tfha-allow-lb-hc"
+    )
+    error_message = "hub-gke must look up <shared_prefix>-allow-lb-hc at plan time when create_health_check_firewall is false."
   }
 
   # The hub release.
@@ -828,4 +847,145 @@ run "relay_pdb_without_external_mode_is_rejected" {
   }
 
   expect_failures = [var.enable_relay_pdb]
+}
+
+run "per_hub_firewall_opt_in" {
+  command = plan
+
+  variables {
+    create_health_check_firewall = true
+  }
+
+  assert {
+    condition     = module.hub_lb.firewall_destination_ranges == toset(["10.64.0.0/14"])
+    error_message = "create_health_check_firewall = true must wire the cluster's pod range to the per-hub firewall rule."
+  }
+
+  assert {
+    condition     = length(data.http.shared_health_check) == 0
+    error_message = "create_health_check_firewall = true must skip the shared-infra firewall lookup."
+  }
+}
+
+run "shared_health_check_missing_fails_plan" {
+  command = plan
+
+  # Body would otherwise pass the enabled + tcp/8080 checks, proving that
+  # status_code == 200 is specifically what fails this run.
+  override_data {
+    target = data.http.shared_health_check[0]
+    values = {
+      status_code   = 404
+      response_body = "{\"name\":\"tfha-allow-lb-hc\",\"disabled\":false,\"allowed\":[{\"IPProtocol\":\"tcp\",\"ports\":[\"8080\"]}]}"
+    }
+  }
+
+  expect_failures = [data.http.shared_health_check[0]]
+}
+
+run "shared_health_check_disabled_fails_plan" {
+  command = plan
+
+  override_data {
+    target = data.http.shared_health_check[0]
+    values = {
+      status_code   = 200
+      response_body = "{\"name\":\"tfha-allow-lb-hc\",\"disabled\":true,\"allowed\":[{\"IPProtocol\":\"tcp\",\"ports\":[\"8080\"]}]}"
+    }
+  }
+
+  expect_failures = [data.http.shared_health_check[0]]
+}
+
+run "shared_health_check_wrong_port_fails_plan" {
+  command = plan
+
+  override_data {
+    target = data.http.shared_health_check[0]
+    values = {
+      status_code   = 200
+      response_body = "{\"name\":\"tfha-allow-lb-hc\",\"disabled\":false,\"allowed\":[{\"IPProtocol\":\"tcp\",\"ports\":[\"9090\"]}]}"
+    }
+  }
+
+  expect_failures = [data.http.shared_health_check[0]]
+}
+
+run "shared_health_check_tcp_all_ports_passes_plan" {
+  command = plan
+
+  override_data {
+    target = data.http.shared_health_check[0]
+    values = {
+      status_code   = 200
+      response_body = "{\"name\":\"tfha-allow-lb-hc\",\"disabled\":false,\"allowed\":[{\"IPProtocol\":\"tcp\"}]}"
+    }
+  }
+
+  assert {
+    condition     = length(data.http.shared_health_check) == 1
+    error_message = "An allowed TCP block with omitted ports allows all TCP ports and must pass the plan-time guard."
+  }
+}
+
+run "shared_health_check_protocol_all_passes_plan" {
+  command = plan
+
+  override_data {
+    target = data.http.shared_health_check[0]
+    values = {
+      status_code   = 200
+      response_body = "{\"name\":\"tfha-allow-lb-hc\",\"disabled\":false,\"allowed\":[{\"IPProtocol\":\"all\"}]}"
+    }
+  }
+
+  assert {
+    condition     = length(data.http.shared_health_check) == 1
+    error_message = "An allowed block with IPProtocol \"all\" covers tcp/8080 and must pass the plan-time guard."
+  }
+}
+
+run "shared_health_check_covering_port_range_passes_plan" {
+  command = plan
+
+  override_data {
+    target = data.http.shared_health_check[0]
+    values = {
+      status_code   = 200
+      response_body = "{\"name\":\"tfha-allow-lb-hc\",\"disabled\":false,\"allowed\":[{\"IPProtocol\":\"tcp\",\"ports\":[\"8000-9000\"]}]}"
+    }
+  }
+
+  assert {
+    condition     = length(data.http.shared_health_check) == 1
+    error_message = "An allowed TCP port range covering hub_port (8000-9000 covers 8080) must pass the plan-time guard."
+  }
+}
+
+run "shared_health_check_non_covering_port_range_fails_plan" {
+  command = plan
+
+  override_data {
+    target = data.http.shared_health_check[0]
+    values = {
+      status_code   = 200
+      response_body = "{\"name\":\"tfha-allow-lb-hc\",\"disabled\":false,\"allowed\":[{\"IPProtocol\":\"tcp\",\"ports\":[\"8000-8079\",\"8081-9000\"]}]}"
+    }
+  }
+
+  expect_failures = [data.http.shared_health_check[0]]
+}
+
+run "shared_health_check_non_tcp_protocol_fails_plan" {
+  command = plan
+
+  override_data {
+    target = data.http.shared_health_check[0]
+    values = {
+      status_code   = 200
+      response_body = "{\"name\":\"tfha-allow-lb-hc\",\"disabled\":false,\"allowed\":[{\"IPProtocol\":\"udp\",\"ports\":[\"8080\"]}]}"
+    }
+  }
+
+  expect_failures = [data.http.shared_health_check[0]]
 }

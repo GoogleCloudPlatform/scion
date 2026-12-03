@@ -315,6 +315,18 @@ impersonator from `DATA_READ`. The resource is authoritative for that one servic
 so it replaces any iamcredentials audit config set outside Terraform.
 Data-access logs are billed as log volume.
 
+## Shared GKE hub health-check firewall
+
+`configurations/shared-infra` owns one `google_compute_firewall` rule
+(`<name_prefix>-allow-lb-hc`) permitting Google's health-check and GFE source
+ranges (`35.191.0.0/16`, `130.211.0.0/22`) to the cluster's pod CIDR on the TCP
+ports in `gke_hub_health_check_ports` (default `[8080]`). Because one rule
+covers every GKE hub on the shared cluster, `configurations/hub-gke` no longer
+creates a duplicate per-hub rule by default. For existing GKE hub deployments,
+apply `shared-infra` before applying `hub-gke` so health checks are never
+interrupted; see `configurations/hub-gke/README.md` ("Health-check firewall")
+for the zero-downtime migration sequence.
+
 ## Health endpoints
 
 The hub exposes `/readyz` and `/healthz`, and `hub-cloudrun` wires up a

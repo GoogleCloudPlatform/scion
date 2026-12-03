@@ -20,3 +20,8 @@ deletion_protection = true
 # before any GKE hub enables test_runner (modules/hub-test-runner). Data-access
 # logs are billed as log volume.
 # iamcredentials_data_access_logs = true
+
+# Optional. TCP ports allowed by the shared GKE hub ALB health-check firewall
+# rule (<name_prefix>-allow-lb-hc). Defaults to [8080]; add any custom hub port
+# here before deploying a GKE hub on a non-default port.
+# gke_hub_health_check_ports = [8080]

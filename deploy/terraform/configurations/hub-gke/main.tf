@@ -40,9 +40,9 @@ module "shared_lookup" {
   share_name    = var.shared_share_name
 }
 
-# The cluster's zones (the default NEG zone list), its pod range (the
-# firewall's destination) and its control-plane version, read from the
-# cluster itself rather than restated.
+# The cluster's zones (the default NEG zone list), its control-plane version,
+# and (only when create_health_check_firewall is opted into) its pod range,
+# read from the cluster itself rather than restated.
 #
 # By default the GKE NEG controller creates a standalone NEG only in zones
 # that have nodes, while node_locations lists every zone, so a small cluster
@@ -107,8 +107,9 @@ locals {
   # version whose NEG controller honours the annotation's "zones" field.
   neg_zones_min_gke_version = [1, 36, 2, 3104000]
 
-  # The hub pod's container port: the NEG endpoints, the health check, the
-  # firewall rule and the chart's hub.webPort all use it.
+  # The hub pod's container port: the NEG endpoints, the health check and the
+  # chart's hub.webPort all use it. configurations/shared-infra's
+  # gke_hub_health_check_ports (default [8080]) must include this port.
   hub_port = 8080
 }
 
@@ -164,16 +165,17 @@ module "agent_runtime_k8s" {
 module "hub_lb" {
   source = "../../modules/hub-lb"
 
-  project_id     = var.project_id
-  project_number = module.shared_lookup.shared.project_number
-  name           = var.hub_name
-  hostname       = var.hostname
-  network        = module.shared_lookup.shared.network.name
-  port           = local.hub_port
+  project_id                   = var.project_id
+  project_number               = module.shared_lookup.shared.project_number
+  name                         = var.hub_name
+  hostname                     = var.hostname
+  port                         = local.hub_port
+  create_health_check_firewall = var.create_health_check_firewall
 
-  # The firewall rule reaches only pod IPs, not every VM and alias IP on the
-  # shared network.
-  pod_cidr = data.google_container_cluster.agents.ip_allocation_policy[0].cluster_ipv4_cidr_block
+  # Passed only when opting into the legacy per-hub firewall rule; by default
+  # configurations/shared-infra owns one shared rule for the cluster's pod CIDR.
+  network  = var.create_health_check_firewall ? module.shared_lookup.shared.network.name : null
+  pod_cidr = var.create_health_check_firewall ? data.google_container_cluster.agents.ip_allocation_policy[0].cluster_ipv4_cidr_block : null
 
   # Unknown until hub-gke's NEG Service exists, which defers the NEG reads
   # to apply on a fresh hub (see the README's NEG race note).
@@ -183,6 +185,50 @@ module "hub_lb" {
   enable_http_redirect = var.enable_http_redirect
   iap_members          = var.iap_members
   transport_sa_email   = module.hub_identity.transport_sa_email
+}
+
+# Fail closed at plan time if shared-infra has not yet created the shared
+# health-check firewall rule (or if it is disabled or omits local.hub_port).
+# This prevents manual applies and the automated daily CD pipeline from
+# destroying a live per-hub rule before the shared rule exists. Uses the GCE
+# REST API directly because hashicorp/google v8.4 has no google_compute_firewall
+# data source; requires only compute.firewalls.get, already granted by
+# roles/compute.networkViewer and roles/compute.securityAdmin.
+data "http" "shared_health_check" {
+  count = var.create_health_check_firewall ? 0 : 1
+
+  url = "https://compute.googleapis.com/compute/v1/projects/${var.project_id}/global/firewalls/${var.shared_prefix}-allow-lb-hc"
+  request_headers = {
+    Authorization = "Bearer ${data.google_client_config.me.access_token}"
+    Accept        = "application/json"
+  }
+
+  lifecycle {
+    postcondition {
+      condition = (
+        self.status_code == 200 &&
+        !coalesce(try(jsondecode(self.response_body).disabled, false), false) &&
+        anytrue(try([
+          for a in jsondecode(self.response_body).allowed : (
+            contains(["tcp", "all"], lower(try(a.IPProtocol, ""))) && (
+              try(length(a.ports), 0) == 0 ? true : anytrue([
+                for p in try(a.ports, []) : (
+                  try(tostring(p) == tostring(local.hub_port), false) ? true : (
+                    try(length(split("-", tostring(p))) == 2, false) ? try(
+                      tonumber(split("-", tostring(p))[0]) <= local.hub_port &&
+                      local.hub_port <= tonumber(split("-", tostring(p))[1]),
+                      false,
+                    ) : false
+                  )
+                )
+              ])
+            )
+          )
+        ], []))
+      )
+      error_message = "shared health-check firewall rule \"${var.shared_prefix}-allow-lb-hc\" must exist, be enabled, and allow tcp/${local.hub_port} before hub-gke can omit its per-hub rule (HTTP ${coalesce(self.status_code, 0)}). Apply configurations/shared-infra first (or temporarily set create_health_check_firewall = true); see configurations/hub-gke/README.md, \"Health-check firewall\"."
+    }
+  }
 }
 
 module "hub_gke" {

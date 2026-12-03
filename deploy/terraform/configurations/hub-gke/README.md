@@ -23,7 +23,7 @@ Terraform's control.
 | `hub-identity` | the hub, transport and agent GSAs and their IAM, plus (opt-in `hub_workload_identity_ksa`) `roles/iam.workloadIdentityUser` on the hub GSA for `<hub>-system/scion-hub` only |
 | `cloudsql-database` | the hub's database, user and password |
 | `agent-runtime-k8s` | the agent namespace `<hub>`, the agent KSA's Workload Identity binding, and the NFS PV/PVC. With `create_hub_rbac = false`, the chart owns the hub's RBAC instead |
-| `hub-lb` | global IP (`prevent_destroy`), managed cert, HTTPS proxy and forwarding rule, HTTP->HTTPS redirect, health check (`/readyz` on 8080), health-check firewall rule (destination: the pod range only), backend service (IAP, Google-managed OAuth client), and IAP accessor grants |
+| `hub-lb` | global IP (`prevent_destroy`), managed cert, HTTPS proxy and forwarding rule, HTTP->HTTPS redirect, health check (`/readyz` on 8080), backend service (IAP, Google-managed OAuth client), and IAP accessor grants (the health-check firewall rule is owned by `shared-infra` by default; optional per-hub fallback via `create_health_check_firewall = true`) |
 | `hub-gke` | namespace `<hub>-system`, the NEG Service, the session secret, the artifacts bucket and the `helm_release` (which mounts this hub's NFS export in the hub pod; see "Workspace storage") |
 | `hub-test-runner` | only with `test_runner.enabled` (off by default): service accounts `<hub>-uat` and `<hub>-issuer`, token-creator grants for the impersonators, IAP access for `<hub>-uat` on this hub's backend service, and optional alert objects. See "Test hubs (optional)" |
 
@@ -268,20 +268,71 @@ So `hub-gke` puts the marker (never the password) in a pod annotation,
 
 ## Health-check firewall
 
-`<hub>-hub-allow-lb-hc` allows `35.191.0.0/16` and `130.211.0.0/22` to TCP 8080
-on the shared network, with the cluster's pod range as the only destination
-(`destination_ranges`, from the cluster's
-`ip_allocation_policy[0].cluster_ipv4_cidr_block`). NEG endpoints are pod IPs,
-so the rule reaches the pods and no other VM or alias IP in the shared VPC.
-Autopilot nodes carry no tags Terraform controls, so the rule is scoped by
+`configurations/shared-infra` owns a single health-check firewall rule
+(`<shared_prefix>-allow-lb-hc`) for all GKE hubs on the shared cluster. It
+allows `35.191.0.0/16` and `130.211.0.0/22` to the TCP ports listed in
+`gke_hub_health_check_ports` (default `[8080]`) on the shared network, with
+the cluster's pod range as the only destination (`destination_ranges`, from the
+cluster's `ip_allocation_policy[0].cluster_ipv4_cidr_block`). NEG endpoints are
+pod IPs, so the rule reaches the pods and no other VM or alias IP in the shared
+VPC. Autopilot nodes carry no tags Terraform controls, so the rule is scoped by
 port, source range and destination range rather than by target tag.
 
-That scope is the whole pod range, not just this hub. The rule admits the
-Google health-check and GFE ranges to tcp/8080 on **every pod in the
-cluster**: every hub's pods and every agent pod, not only this hub's. This is
-accepted because Autopilot offers no tighter scope without manual steps.
-A single shared-infra rule, replacing the per-hub rules, is tracked in
-ptone/scion#3519.
+That scope is the whole pod range, not a single hub: it admits the Google
+health-check and GFE ranges to the configured TCP port(s) on **every pod in the
+cluster** (every hub's pods and every agent pod). This is accepted because
+Autopilot offers no tighter scope without manual steps, and it is why one
+shared-infra rule serves every hub instead of duplicating identical per-hub
+rules.
+
+If a hub uses a non-default `hub_port`, add that port to
+`gke_hub_health_check_ports` in `configurations/shared-infra` and apply
+`shared-infra` before deploying the hub.
+
+### Migrating existing hubs from per-hub firewall rules
+
+Older deployments created one `<hub>-hub-allow-lb-hc` rule in each hub's state.
+Because `configurations/shared-infra` and `configurations/hub-gke` use separate
+Terraform state files, a `moved` block cannot transfer a resource across them.
+Migrate with zero downtime in this order:
+
+1. **Apply `configurations/shared-infra` first.** This creates
+   `<shared_prefix>-allow-lb-hc` alongside any existing `<hub>-hub-allow-lb-hc`
+   rules with no name collision and no interruption to live traffic or health
+   checks.
+2. **Apply each existing `configurations/hub-gke` root** (keeping the default
+   `create_health_check_firewall = false`). A plan-time lookup
+   (`data.http.shared_health_check`) verifies that
+   `<shared_prefix>-allow-lb-hc` exists, is enabled, and allows `hub_port`
+   before planning any change — so running `hub-gke` (manually or via daily CD)
+   before `shared-infra` fails closed at plan time instead of destroying the
+   live per-hub rule. Once `shared-infra` is applied, the plan shows
+   `module.hub_lb.google_compute_firewall.health_check[0]` will be destroyed
+   (moved from `module.hub_lb.google_compute_firewall.health_check`); because
+   `<shared_prefix>-allow-lb-hc` is already active, health checks are never
+   blocked.
+
+**If you must apply a hub before `shared-infra` can be applied:** temporarily
+set `create_health_check_firewall = true` in that hub's `.tfvars` file. This
+skips the shared-rule lookup, and a `moved` block inside `modules/hub-lb` moves
+the existing state address to `google_compute_firewall.health_check[0]` in
+place with no destroy-then-create. Remove `create_health_check_firewall = true`
+once `shared-infra` has been applied and re-apply the hub to delete the
+redundant per-hub rule.
+
+If you ever need to stop managing a per-hub rule in `hub-gke` without deleting
+it in GCP, run:
+
+```bash
+# Before the moved block has been applied:
+terraform state rm module.hub_lb.google_compute_firewall.health_check
+
+# If the hub was already applied with create_health_check_firewall = true:
+terraform state rm 'module.hub_lb.google_compute_firewall.health_check[0]'
+```
+
+(After `shared-infra` is applied, letting `hub-gke` destroy the redundant
+per-hub rule in step 2 is preferred so no orphaned rule remains in GCP.)
 
 ## Test hubs (optional)
 
@@ -462,9 +513,9 @@ terraform test
 The tests run with mock providers and need no credentials. They prove the root
 composes and plans, the front-door contract, the LB's timeout and health check,
 the digest pin, `auth=password`, `create_hub_rbac = false`, both
-first-install states, the NEG zones (from `node_locations`) and the GKE version
-check, the firewall's pod-range destination, that the test-hub settings add
-nothing by default, the `test_runner` module wiring and
+first-install states, the NEG zones (from `node_locations`) and the GKE version check, that the
+per-hub health-check firewall is off by default and opts in cleanly, that the
+test-hub settings add nothing by default, the `test_runner` module wiring and
 pass-through outputs, and the `hub.testIdentities.enabled` chart value (the
 `test_runner.impersonators` validations are tested in the module). They
 cannot prove the APIs accept the resources, the NEG timing, or that the hub

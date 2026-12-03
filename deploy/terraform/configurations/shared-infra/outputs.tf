@@ -58,6 +58,11 @@ output "gke_endpoint" {
   value = module.gke_autopilot.endpoint
 }
 
+output "gke_hub_health_check_firewall_name" {
+  description = "Name of the shared GKE hub ALB health-check firewall rule (<name_prefix>-allow-lb-hc)."
+  value       = google_compute_firewall.gke_hub_health_check.name
+}
+
 output "artifact_registry_repo_url" {
   value = module.artifact_registry.repo_url
 }

@@ -115,3 +115,8 @@ output "relay_sa_email" {
   description = "Email of <hub>-relay GSA (modules/hub-identity). null unless conduit_relay_mode is \"external\"."
   value       = module.hub_identity.relay_sa_email
 }
+
+output "health_check_firewall" {
+  description = "Health-check firewall rule serving this hub: shared-infra's <shared_prefix>-allow-lb-hc (verified at plan time) by default, or the opt-in per-hub <hub_name>-hub-allow-lb-hc."
+  value       = length(data.http.shared_health_check) == 1 ? "${var.shared_prefix}-allow-lb-hc" : "${var.hub_name}-hub-allow-lb-hc"
+}

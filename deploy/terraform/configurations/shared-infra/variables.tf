@@ -101,3 +101,17 @@ variable "iamcredentials_data_access_logs" {
   default     = false
   nullable    = false
 }
+
+variable "gke_hub_health_check_ports" {
+  description = "TCP ports allowed by the shared GKE hub ALB health-check and GFE firewall rule (<name_prefix>-allow-lb-hc). Defaults to [8080] (configurations/hub-gke's hub_port). Add any custom hub port here before deploying a GKE hub on a non-default port."
+  type        = list(number)
+  default     = [8080]
+  nullable    = false
+
+  validation {
+    condition = length(var.gke_hub_health_check_ports) > 0 && alltrue([
+      for p in var.gke_hub_health_check_ports : p == null ? false : (p >= 1 && p <= 65535 && floor(p) == p)
+    ])
+    error_message = "gke_hub_health_check_ports must contain at least one integer TCP port between 1 and 65535."
+  }
+}

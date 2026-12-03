@@ -148,7 +148,7 @@ After `shared-infra` creates the `<shared_prefix>-scion` Artifact Registry repos
 | Project | `roles/iam.serviceAccountAdmin` | Project | Manage `<hub>-{hub,transport,agent}` GSAs and Workload Identity / token-creator bindings. |
 | Project | `roles/resourcemanager.projectIamAdmin` | Project | Manage additive `google_project_iam_member` bindings in `modules/hub-identity`. |
 | Project | `roles/compute.loadBalancerAdmin` | Project | Manage `hub-lb` global IP, managed SSL cert, health check, backend service, URL maps, proxies, forwarding rules, and read zonal NEGs. |
-| Project | `roles/compute.securityAdmin` | Project | Manage `<hub>-hub-allow-lb-hc` health-check firewall rule and SSL certs. |
+| Project | `roles/compute.securityAdmin` | Project | Manage SSL certs (and the optional per-hub `<hub>-hub-allow-lb-hc` firewall rule if enabled; the shared `<prefix>-allow-lb-hc` rule is managed by `shared-infra`). |
 | Project | `roles/compute.networkViewer` | Project | Read `<prefix>-vpc` and `<prefix>-subnet` via `shared-lookup`. |
 | Project | `roles/file.viewer` | Project | Read `<prefix>-nfs` Filestore IP via `shared-lookup`. |
 | Project | `roles/iap.admin` | Project | Enable IAP on `<hub>-hub-backend` and manage `iap_members` bindings. |

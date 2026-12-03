@@ -33,23 +33,37 @@ variable "hostname" {
   }
 }
 
+variable "create_health_check_firewall" {
+  description = "Whether this module creates a per-hub health-check firewall rule (<name>-hub-allow-lb-hc). Defaults to false because configurations/shared-infra owns one shared rule (<prefix>-allow-lb-hc) for all GKE hubs on the cluster. Set true only when deploying outside shared-infra or temporarily during migration before shared-infra is applied."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "network" {
-  description = "The shared VPC network (name or self link) the GKE cluster's pods live on. The health-check firewall rule is created on it."
+  description = "The shared VPC network (name or self link) the GKE cluster's pods live on. Required only when create_health_check_firewall is true."
   type        = string
+  default     = null
+
+  validation {
+    condition     = !var.create_health_check_firewall ? true : (var.network == null ? false : trimspace(var.network) != "")
+    error_message = "network must be set when create_health_check_firewall is true."
+  }
 }
 
 variable "pod_cidr" {
-  description = "The GKE cluster's pod IPv4 range (ip_allocation_policy[0].cluster_ipv4_cidr_block). The NEG endpoints are pod IPs, so the health-check firewall rule allows traffic only to this range."
+  description = "The GKE cluster's pod IPv4 range (ip_allocation_policy[0].cluster_ipv4_cidr_block). Required only when create_health_check_firewall is true."
   type        = string
+  default     = null
 
   validation {
-    condition     = can(cidrhost(var.pod_cidr, 0)) && !startswith(var.pod_cidr, "0.0.0.0/")
-    error_message = "pod_cidr must be an IPv4 CIDR block (the cluster's pod range), not empty and not 0.0.0.0/N."
+    condition     = !var.create_health_check_firewall ? true : (var.pod_cidr == null ? false : can(cidrhost(var.pod_cidr, 0)) && !startswith(var.pod_cidr, "0.0.0.0/"))
+    error_message = "pod_cidr must be an IPv4 CIDR block (the cluster's pod range), not empty and not 0.0.0.0/N, when create_health_check_firewall is true."
   }
 }
 
 variable "port" {
-  description = "The hub pod's container port. The NEG endpoints are pod IP:port, so the health check and the firewall rule both target this port directly, not a Service port."
+  description = "The hub pod's container port. The NEG endpoints are pod IP:port, so the health check (and the optional per-hub firewall rule when create_health_check_firewall is true) targets this port directly, not a Service port. When create_health_check_firewall is false, configurations/shared-infra's gke_hub_health_check_ports must include this port."
   type        = number
   default     = 8080
 }

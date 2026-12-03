@@ -78,6 +78,50 @@ module "gke_autopilot" {
   ]
 }
 
+# --- Shared GKE hub health-check firewall ---
+#
+# Health checks and the global external ALB's proxies reach GKE hub NEG
+# endpoints (pod IP:port) from Google's documented ranges. Autopilot nodes
+# carry no tags Terraform controls, so the rule is scoped by port, source
+# range and destination range (the cluster's pod CIDR) rather than by target
+# tag. Because that scope already covers every pod in the shared cluster,
+# shared-infra owns this single rule for all GKE hubs instead of each hub-gke
+# root creating an identical duplicate.
+locals {
+  # Google's documented source ranges for health checks and for the global
+  # external ALB's proxies reaching NEG endpoints.
+  gke_hub_health_check_source_ranges = ["35.191.0.0/16", "130.211.0.0/22"]
+}
+
+resource "google_compute_firewall" "gke_hub_health_check" {
+  project   = var.project_id
+  name      = "${var.name_prefix}-allow-lb-hc"
+  network   = module.network.network_name
+  direction = "INGRESS"
+
+  source_ranges = local.gke_hub_health_check_source_ranges
+  # Valid on INGRESS: https://docs.cloud.google.com/firewall/docs/firewalls ("Destinations for ingress rules").
+  destination_ranges = [module.gke_autopilot.pod_cidr]
+
+  allow {
+    protocol = "tcp"
+    ports    = sort([for p in distinct(var.gke_hub_health_check_ports) : tostring(p)])
+  }
+
+  # Fail closed if the cluster pod CIDR is null, empty, or 0.0.0.0/N: an
+  # INGRESS rule with empty destination_ranges matches every VM and alias IP
+  # in the VPC. Deferred to apply on a fresh cluster (when pod_cidr is unknown).
+  lifecycle {
+    precondition {
+      condition = module.gke_autopilot.pod_cidr == null ? false : (
+        can(cidrhost(module.gke_autopilot.pod_cidr, 0)) &&
+        !startswith(module.gke_autopilot.pod_cidr, "0.0.0.0/")
+      )
+      error_message = "gke_hub_health_check: cluster pod CIDR must be a non-empty IPv4 CIDR (not 0.0.0.0/N); refusing to create an ingress firewall rule without a pod-range destination."
+    }
+  }
+}
+
 module "artifact_registry" {
   source = "../../modules/artifact-registry"
 
