@@ -180,9 +180,10 @@ import {
   decisionsEnabled,
   isFeatureEnabled,
   messagePoliciesEnabled,
+  tokenBudgetsEnabled,
+  tokenomicsPricingEnabled,
   triggersEnabled,
   usageLedgerEnabled,
-  tokenBudgetsEnabled,
 } from '../../utils/feature-flags.js';
 import {
   budgetStateDisplay,
@@ -211,8 +212,11 @@ import type {
 } from '../../shared/types.js';
 import {
   formatCompactUsageToken,
+  formatUsageCostDisplay,
+  formatUsageCostWindowLabel,
   formatUsageWindowLabel,
   hasPartialDashboardTotals,
+  hasUsageCostFields,
   isMeasurementPartial,
   summableUnknownEvents,
 } from '../../utils/usage-format.js';
@@ -640,6 +644,9 @@ export class ScionPageProjectDetail extends LitElement {
   private tokenBudgetsFlagEnabled = false;
 
   @state()
+  private pricingFlagEnabled = false;
+
+  @state()
   private projectBudgets: UsageBudgetEntry[] = [];
 
   @state()
@@ -651,6 +658,7 @@ export class ScionPageProjectDetail extends LitElement {
   private boundOnFeatureFlagsChanged = (): void => {
     this.triggersEnabled = triggersEnabled();
     this.messagePoliciesEnabled = messagePoliciesEnabled();
+    this.pricingFlagEnabled = tokenomicsPricingEnabled();
     this.requestUpdate();
     const nextUsage = usageLedgerEnabled();
     if (nextUsage !== this.usageLedgerEnabled) {
@@ -1585,6 +1593,7 @@ export class ScionPageProjectDetail extends LitElement {
     this.messagePoliciesEnabled = messagePoliciesEnabled();
     this.usageLedgerEnabled = usageLedgerEnabled();
     this.tokenBudgetsFlagEnabled = tokenBudgetsEnabled();
+    this.pricingFlagEnabled = tokenomicsPricingEnabled();
 
     // Set SSE scope to this project (receives all agent events within
     // project) before the first load: a drain belongs to the scope
@@ -3741,6 +3750,38 @@ export class ScionPageProjectDetail extends LitElement {
                     ></scion-measurement-status-badge>`
                   : nothing}
               </div>
+              ${(() => {
+                if (
+                  !this.usageLedgerEnabled ||
+                  !this.pricingFlagEnabled ||
+                  !this.projectUsage ||
+                  !hasUsageCostFields(this.projectUsage)
+                ) {
+                  return nothing;
+                }
+                const costDisplay = formatUsageCostDisplay(this.projectUsage, {
+                  saturated: Boolean(this.projectUsage.tokens.saturated),
+                });
+                if (!costDisplay) return nothing;
+                return html`
+                  <div class="stat" data-testid="project-est-cost-stat">
+                    <span class="stat-label" data-testid="project-est-cost-label"
+                      >${formatUsageCostWindowLabel(this.projectUsage.window)}</span
+                    >
+                    <span class="stat-value" data-testid="project-est-cost"
+                      >${costDisplay.value}</span
+                    >
+                    ${costDisplay.detail
+                      ? html`<span
+                          class="stat-detail"
+                          style="font-size: 0.75rem; color: var(--scion-text-muted);"
+                          data-testid="project-est-cost-detail"
+                          >${costDisplay.detail}</span
+                        >`
+                      : nothing}
+                  </div>
+                `;
+              })()}
               <div class="stat">
                 <span class="stat-label">Active Agents</span>
                 <span class="stat-value">${this.sessionMetricsSummary.activeAgents}</span>

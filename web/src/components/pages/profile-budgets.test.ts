@@ -18,6 +18,7 @@ import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import {
   resetServerFlagStateForTests,
   setFeatureFlag,
+  TOKENOMICS_PRICING_FLAG,
   TOKENOMICS_TOKEN_BUDGETS_FLAG,
   TOKENOMICS_USAGE_LEDGER_FLAG,
 } from '../../utils/feature-flags.js';
@@ -140,5 +141,134 @@ describe('scion-page-profile-budgets', () => {
       const panels = element?.shadowRoot?.querySelectorAll('scion-token-budgets-panel');
       expect(panels?.length).toBe(2);
     });
+  });
+
+  it('shows My Usage & Estimated Cost card when tokenomics.pricing is enabled and /api/v1/me/usage returns cost fields', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+    const fetchMock = vi.fn((input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url === '/api/v1/me/usage') {
+        return Promise.resolve(
+          jsonResponse({
+            scope: { kind: 'user', id: 'u-1' },
+            window: {
+              since: '2026-11-03T00:00:00Z',
+              until: '2026-12-03T03:00:00Z',
+              granularity: 'day',
+            },
+            calls: 42,
+            error_calls: 0,
+            events: 42,
+            null_token_events: 0,
+            tokens: {
+              input: 100_000,
+              output: 20_000,
+              cache_read: 0,
+              cache_write: 0,
+              cache_write_1h: 0,
+              reasoning: 0,
+              summable_tokens: 120_000,
+            },
+            cost_usd_micros: 1_850_000,
+            cost_priced_subtotal_usd_micros: 1_850_000,
+            cost_unpriced_tokens: 0,
+            cost_unpriced_events: 0,
+            truncated: false,
+            measurement_status: 'measured',
+            unmeasured_agents: 0,
+            stale_agents: 0,
+            as_of: '2026-12-03T03:00:00Z',
+            last_receipt_at: '2026-12-03T02:59:00Z',
+          })
+        );
+      }
+      return Promise.resolve(
+        jsonResponse({
+          scope: { kind: 'user', id: 'u-1' },
+          as_of: '2026-12-03T03:00:00Z',
+          budgets: [],
+        })
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    element = document.createElement('scion-page-profile-budgets') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    document.body.appendChild(element);
+
+    await vi.waitFor(() => {
+      expect(
+        element?.shadowRoot
+          ?.querySelector('[data-testid="profile-usage-est-cost"]')
+          ?.textContent?.trim()
+      ).toBe('$1.85');
+    });
+  });
+
+  it('still renders My Usage & Estimated Cost card when token_budgets is off but usage_ledger and pricing are on', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, false);
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+    const fetchMock = vi.fn((input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url === '/api/v1/me/usage') {
+        return Promise.resolve(
+          jsonResponse({
+            scope: { kind: 'user', id: 'u-1' },
+            window: {
+              since: '2026-11-03T00:00:00Z',
+              until: '2026-12-03T03:00:00Z',
+              granularity: 'day',
+            },
+            calls: 18,
+            error_calls: 0,
+            events: 18,
+            null_token_events: 0,
+            tokens: {
+              input: 50_000,
+              output: 10_000,
+              cache_read: 0,
+              cache_write: 0,
+              cache_write_1h: 0,
+              reasoning: 0,
+              summable_tokens: 60_000,
+            },
+            cost_usd_micros: 920_000,
+            cost_priced_subtotal_usd_micros: 920_000,
+            cost_unpriced_tokens: 0,
+            cost_unpriced_events: 0,
+            truncated: false,
+            measurement_status: 'measured',
+            unmeasured_agents: 0,
+            stale_agents: 0,
+            as_of: '2026-12-03T03:00:00Z',
+            last_receipt_at: '2026-12-03T02:59:00Z',
+          })
+        );
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    element = document.createElement('scion-page-profile-budgets') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    document.body.appendChild(element);
+
+    await vi.waitFor(() => {
+      expect(
+        element?.shadowRoot
+          ?.querySelector('[data-testid="profile-usage-est-cost"]')
+          ?.textContent?.trim()
+      ).toBe('$0.92');
+    });
+    expect(fetchMock).toHaveBeenCalledWith('/api/v1/me/usage', expect.anything());
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/v1/me/usage/budgets', expect.anything());
+    expect(
+      element.shadowRoot?.querySelector('[data-testid="profile-budgets-disabled"]')?.textContent
+    ).toContain('Token budgets are not enabled');
   });
 });

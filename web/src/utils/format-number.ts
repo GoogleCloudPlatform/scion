@@ -28,6 +28,6 @@
 import { FORMAT_LOCALE } from './time.js';
 
 /** Formats `n` with `FORMAT_LOCALE`'s grouping and decimal conventions. */
-export function formatNumber(n: number): string {
+export function formatNumber(n: number | bigint): string {
   return new Intl.NumberFormat(FORMAT_LOCALE).format(n);
 }

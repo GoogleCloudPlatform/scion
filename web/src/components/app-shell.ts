@@ -101,6 +101,7 @@ const PAGE_TITLES: Record<string, string> = {
   '/admin/role-bindings': 'Role Bindings',
   '/admin/access-boundaries': 'Access Constraints',
   '/admin/quotas': 'Quotas',
+  '/admin/pricing': 'Pricing',
   '/admin/monitoring': 'Monitoring',
   '/admin/monitoring/health': 'Monitoring',
   '/admin/monitoring/metrics': 'Monitoring',

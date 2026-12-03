@@ -45,6 +45,7 @@ import {
   isFeatureEnabled,
   isInboxDashboardEnabled,
   SYSTEM_ONE_FLAG,
+  TOKENOMICS_PRICING_FLAG,
 } from '../../utils/feature-flags.js';
 import {
   type AdminStatus,
@@ -177,6 +178,12 @@ const ADMIN_GROUPS: AdminGroup[] = [
         flag: SYSTEM_ONE_FLAG,
       },
       { path: '/admin/quotas', label: 'Quotas', icon: 'speedometer2' },
+      {
+        path: '/admin/pricing',
+        label: 'Pricing',
+        icon: 'currency-dollar',
+        flag: TOKENOMICS_PRICING_FLAG,
+      },
     ],
   },
   {

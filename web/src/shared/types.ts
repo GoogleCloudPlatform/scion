@@ -2907,9 +2907,23 @@ export interface AgentUsageTokens {
 }
 
 /**
+ * Estimated USD cost fields embedded on usage read API responses when
+ * `tokenomics.pricing` is enabled (C3). Omitted completely when pricing is off.
+ * When present, `cost_usd_micros` is `null` if any event in the group is
+ * unpriced or unmetered (all-or-nothing), while `cost_priced_subtotal_usd_micros`
+ * still carries the priced subset.
+ */
+export interface UsageCostSummary {
+  cost_usd_micros?: number | null;
+  cost_priced_subtotal_usd_micros?: number;
+  cost_unpriced_tokens?: number;
+  cost_unpriced_events?: number;
+}
+
+/**
  * Per-model usage breakdown returned by GET /api/v1/agents/{id}/usage.
  */
-export interface AgentUsageModelBreakdown {
+export interface AgentUsageModelBreakdown extends UsageCostSummary {
   model: string;
   harness?: string;
   usage_source?: string;
@@ -3089,7 +3103,7 @@ export interface TrajectorySessionATIFDownloadResponse {
  * Track 1 operational token usage summary for a single agent.
  * Response from GET /api/v1/agents/{id}/usage (behind tokenomics.usage_ledger).
  */
-export interface AgentUsageResponse {
+export interface AgentUsageResponse extends UsageCostSummary {
   agent_id: string;
   project_id: string;
   window: AgentUsageWindow;
@@ -3115,10 +3129,28 @@ export interface UsageScopeRef {
 }
 
 /**
- * Track 1 scoped operational token usage summary (P2.1a).
- * Response from GET /api/v1/projects/{id}/usage (behind tokenomics.usage_ledger).
+ * One grouped aggregation row in ScopedUsageResponse.
  */
-export interface ScopedUsageResponse {
+export interface UsageGroupRow extends UsageCostSummary {
+  bucket_start?: string;
+  project_id?: string;
+  user_id?: string;
+  agent_id?: string;
+  harness?: string;
+  model?: string;
+  calls: number;
+  error_calls: number;
+  events: number;
+  null_token_events: number;
+  tokens: AgentUsageTokens;
+}
+
+/**
+ * Track 1 scoped operational token usage summary (P2.1a).
+ * Response from GET /api/v1/projects/{id}/usage, /users/{id}/usage, /me/usage, /usage
+ * (behind tokenomics.usage_ledger).
+ */
+export interface ScopedUsageResponse extends UsageCostSummary {
   scope: UsageScopeRef;
   window: AgentUsageWindow & { granularity: 'hour' | 'day' };
   group_by?: string[];
@@ -3127,12 +3159,171 @@ export interface ScopedUsageResponse {
   events: number;
   null_token_events: number;
   tokens: AgentUsageTokens;
+  groups?: UsageGroupRow[];
   truncated: boolean;
   measurement_status: UsageMeasurementStatus;
   unmeasured_agents: number;
   stale_agents: number;
   as_of: string;
   last_receipt_at: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Tokenomics Pricing Admin API DTOs (behind tokenomics.pricing, C2)
+// ---------------------------------------------------------------------------
+
+/** Canonical service tier values accepted by pricing overrides and lookups. */
+export type PricingServiceTier = 'default' | 'priority' | 'flex';
+
+/** One Hub-managed operator pricing override (pkg/store/pricing_config.go). */
+export interface PricingOverride {
+  id: string;
+  model_key: string;
+  provider: string;
+  service_tier: string;
+  context_tier_threshold_tokens: number;
+  effective_from: string;
+  effective_to?: string | null;
+  input_per_1m: string;
+  output_per_1m: string;
+  cache_read_per_1m?: string | null;
+  cache_write_5m_per_1m?: string | null;
+  cache_write_1h_per_1m?: string | null;
+  speed_multiplier?: string | null;
+  priority: number;
+  pricing_source: string;
+  notes?: string;
+  created_by?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Request payload for POST/PUT /api/v1/admin/pricing/overrides. */
+export interface PricingOverrideRequest {
+  model_key: string;
+  provider: string;
+  service_tier: string;
+  context_tier_threshold_tokens: number;
+  effective_from: string;
+  effective_to?: string | null;
+  input_per_1m: string;
+  output_per_1m: string;
+  cache_read_per_1m?: string | null;
+  cache_write_5m_per_1m?: string | null;
+  cache_write_1h_per_1m?: string | null;
+  speed_multiplier?: string | null;
+  priority?: number;
+  pricing_source?: string;
+  notes?: string;
+}
+
+/** Response from GET /api/v1/admin/pricing/overrides. */
+export interface ListPricingOverridesResponse {
+  overrides: PricingOverride[];
+  total_count: number;
+  pricing_revision: number;
+  config_error?: string;
+}
+
+/** One Hub-managed operator model alias (pkg/store/pricing_config.go). */
+export interface PricingAlias {
+  id: string;
+  alias: string;
+  model_key: string;
+  notes?: string;
+  created_by?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Request payload for POST/PUT /api/v1/admin/pricing/aliases. */
+export interface PricingAliasRequest {
+  alias: string;
+  model_key: string;
+  notes?: string;
+}
+
+/** Response from GET /api/v1/admin/pricing/aliases. */
+export interface ListPricingAliasesResponse {
+  aliases: PricingAlias[];
+  total_count: number;
+  pricing_revision: number;
+  config_error?: string;
+}
+
+/** Matched price row returned by catalog lookup and quote (pkg/pricing/catalog.go). */
+export interface PricingPriceRow {
+  model_key: string;
+  provider: string;
+  service_tier: string;
+  context_tier_threshold_tokens: number;
+  effective_from?: string;
+  effective_to?: string | null;
+  input: string;
+  output: string;
+  cache_read: string | null;
+  cache_write_5m: string | null;
+  cache_write_1h: string | null;
+  speed_multiplier?: string | null;
+  pricing_source: string;
+  priority: number;
+}
+
+/** Resolution outcome from GET /api/v1/admin/pricing/catalog?model=... */
+export interface PricingCatalogResolution {
+  status: string;
+  canonical_model?: string;
+  snapshot_date?: string;
+  source?: string;
+  reason?: string;
+  row?: PricingPriceRow | null;
+}
+
+/** Response from GET /api/v1/admin/pricing/catalog. */
+export interface PricingCatalogResponse {
+  snapshot_dates: string[];
+  active_snapshot_date?: string;
+  pricing_revision: number;
+  config_error?: string;
+  resolution?: PricingCatalogResolution | null;
+}
+
+/** Request payload for POST /api/v1/admin/pricing/quote. */
+export interface PricingQuoteRequest {
+  model: string;
+  at?: string;
+  service_tier?: string;
+  calls?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
+  cache_write_1h_tokens?: number;
+  context_input_total?: number;
+  reported_cost_micros?: number;
+  reported_cost_currency?: string;
+}
+
+/** Response from POST /api/v1/admin/pricing/quote. */
+export interface PricingQuoteResponse {
+  pricing_revision: number;
+  config_error?: string;
+  cost_source: string;
+  unpriced_reason?: string;
+  malformed?: boolean;
+  canonical_model?: string;
+  matched_row?: PricingPriceRow | null;
+  summable_tokens: number;
+  unpriced_tokens?: number;
+  total_cost_usd?: string;
+  input_cost_usd?: string;
+  output_cost_usd?: string;
+  cache_read_cost_usd?: string;
+  cache_write_5m_cost_usd?: string;
+  cache_write_1h_cost_usd?: string;
+  cache_savings_usd?: string;
+  cost_usd_nanos?: number | null;
+  cost_usd_micros?: number | null;
 }
 
 /**

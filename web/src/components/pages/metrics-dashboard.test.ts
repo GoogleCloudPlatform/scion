@@ -28,6 +28,7 @@ import { DISPLAY_TIMEZONE_CHANGED_EVENT, setPreferredTimeZone } from '../../util
 import {
   resetServerFlagStateForTests,
   setFeatureFlag,
+  TOKENOMICS_PRICING_FLAG,
   TOKENOMICS_USAGE_LEDGER_FLAG,
 } from '../../utils/feature-flags.js';
 
@@ -1131,5 +1132,74 @@ describe('scion-page-metrics — HubRollupSource tokenomics UI & CM fallback', (
     await settle(element);
     expect(root.querySelector('[data-testid="metrics-source-indicator"]')).toBeNull();
     expect(root.querySelector('[data-testid="metrics-summary-cache-hit-rate"]')).toBeNull();
+  });
+
+  it('shows Est. Cost card in Summary tab when tokenomics.pricing is ON and hides it when OFF', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+    const fetchMock = vi.fn((input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.startsWith('/api/v1/usage?')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              scope: { kind: 'global' },
+              window: {
+                since: '2026-11-26T00:00:00Z',
+                until: '2026-12-03T03:00:00Z',
+                granularity: 'day',
+              },
+              calls: 100,
+              error_calls: 0,
+              events: 100,
+              null_token_events: 0,
+              tokens: {
+                input: 100_000,
+                output: 50_000,
+                cache_read: 0,
+                cache_write: 0,
+                cache_write_1h: 0,
+                reasoning: 0,
+                summable_tokens: 150_000,
+              },
+              cost_usd_micros: 42_680_000,
+              cost_priced_subtotal_usd_micros: 42_680_000,
+              cost_unpriced_tokens: 0,
+              cost_unpriced_events: 0,
+              truncated: false,
+              measurement_status: 'measured',
+              unmeasured_agents: 0,
+              stale_agents: 0,
+              as_of: '2026-12-03T03:00:00Z',
+              last_receipt_at: '2026-12-03T02:59:00Z',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ ...SUMMARY, timeZone: 'UTC' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    element = document.createElement('scion-page-metrics') as MetricsPage;
+    document.body.appendChild(element);
+    await vi.waitFor(() => {
+      expect(
+        element?.shadowRoot
+          ?.querySelector('[data-testid="metrics-summary-est-cost"]')
+          ?.textContent?.trim()
+      ).toBe('$42.68');
+    });
+
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, false);
+    await settle(element);
+    expect(
+      element.shadowRoot?.querySelector('[data-testid="metrics-summary-est-cost-card"]')
+    ).toBeNull();
   });
 });

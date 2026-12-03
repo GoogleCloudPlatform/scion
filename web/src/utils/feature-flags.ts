@@ -647,6 +647,21 @@ export function telemetryEnforcementEnabled(): boolean {
 export const TERMINAL_KEY_BAR_FLAG = 'web.terminal_key_bar';
 
 /**
+ * Tokenomics pricing (tokenomics.pricing, ptone/scion#9266):
+ * shows the Admin Pricing page (/admin/pricing) and estimated USD cost
+ * displays across agent, project, user/profile, and metrics usage views.
+ * Presentation only: the hub enforces `tokenomics.pricing` on all
+ * /api/v1/admin/pricing/* routes (404 while off) and omits cost fields from
+ * usage API responses while off. Default OFF.
+ */
+export const TOKENOMICS_PRICING_FLAG = 'tokenomics.pricing';
+
+/** Whether Tokenomics pricing UI surfaces are enabled in this session. */
+export function tokenomicsPricingEnabled(): boolean {
+  return isFeatureEnabled(TOKENOMICS_PRICING_FLAG);
+}
+
+/**
  * Tokenomics raw-token budgets (tokenomics.token_budgets, ptone/scion#9243):
  * shows raw-token limits/entitlements in Admin Quotas, project/user/group
  * budget status and override controls, and the project unmeasured-harness

@@ -585,6 +585,11 @@ const ROUTES: RouteConfig[] = [
     load: () => import('../components/pages/admin-quotas.js'),
   },
   {
+    pattern: /^\/admin\/pricing$/,
+    tag: 'scion-page-admin-pricing',
+    load: () => import('../components/pages/admin-pricing.js'),
+  },
+  {
     pattern: /^\/admin\/groups\/[^/]+$/,
     tag: 'scion-page-admin-group-detail',
     load: () => import('../components/pages/admin-group-detail.js'),
@@ -962,6 +967,7 @@ const ADMIN_ROUTES = new Set([
   'scion-page-admin-access-boundary-editor',
   'scion-page-admin-group-detail',
   'scion-page-admin-quotas',
+  'scion-page-admin-pricing',
   'scion-page-admin-server-config',
   'scion-page-admin-access-settings',
   'scion-page-admin-operations-settings',

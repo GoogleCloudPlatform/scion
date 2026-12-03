@@ -31,11 +31,17 @@ import type { AgentUsageResponse } from '../../shared/types.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
+import {
+  FEATURE_FLAGS_CHANGED_EVENT,
+  tokenomicsPricingEnabled,
+} from '../../utils/feature-flags.js';
 import { formatNumber } from '../../utils/format-number.js';
 import {
   formatCacheHitRate,
+  formatUsageCostDisplay,
   formatUsageToken,
   hasPartialTokenBuckets,
+  hasUsageCostFields,
   summableUnknownEvents,
 } from '../../utils/usage-format.js';
 import './measurement-status-badge.js';
@@ -60,6 +66,16 @@ export class ScionAgentUsagePanel extends LitElement {
 
   @state()
   private usage: AgentUsageResponse | null = null;
+
+  @state()
+  private pricingEnabled = tokenomicsPricingEnabled();
+
+  private readonly boundOnFeatureFlagsChanged = (): void => {
+    const next = tokenomicsPricingEnabled();
+    if (next !== this.pricingEnabled) {
+      this.pricingEnabled = next;
+    }
+  };
 
   private loadGeneration = 0;
   /** Agent ID that last completed a successful load. */
@@ -159,6 +175,12 @@ export class ScionAgentUsagePanel extends LitElement {
       font-variant-numeric: tabular-nums;
     }
 
+    .cost-detail {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+      line-height: 1.3;
+    }
+
     .error-count {
       color: var(--scion-danger-500);
       font-size: 0.875rem;
@@ -248,6 +270,17 @@ export class ScionAgentUsagePanel extends LitElement {
       font-size: 0.875rem;
     }
   `;
+
+  override connectedCallback(): void {
+    super.connectedCallback();
+    this.pricingEnabled = tokenomicsPricingEnabled();
+    window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
+  }
 
   override updated(changed: PropertyValues): void {
     // Only auto-reload on agentId change if the panel has already been
@@ -366,6 +399,10 @@ export class ScionAgentUsagePanel extends LitElement {
     const t = u.tokens;
     const unk = t.unknown_events;
     const showPartialNotice = u.null_token_events > 0 || hasPartialTokenBuckets(t);
+    const showCost = this.pricingEnabled && hasUsageCostFields(u);
+    const totalCostDisplay = showCost
+      ? formatUsageCostDisplay(u, { saturated: Boolean(t.saturated) })
+      : null;
 
     return html`
       <div class="toolbar">
@@ -474,6 +511,21 @@ export class ScionAgentUsagePanel extends LitElement {
               ${formatUsageToken(t.reasoning, unk?.reasoning ?? 0)}
             </span>
           </div>
+          ${totalCostDisplay
+            ? html`
+                <div class="info-item" data-testid="usage-est-cost-item">
+                  <span class="info-label">Est. Cost</span>
+                  <span class="info-value" data-testid="usage-est-cost">
+                    ${totalCostDisplay.value}
+                  </span>
+                  ${totalCostDisplay.detail
+                    ? html`<span class="cost-detail" data-testid="usage-est-cost-detail">
+                        ${totalCostDisplay.detail}
+                      </span>`
+                    : nothing}
+                </div>
+              `
+            : nothing}
         </div>
       </div>
 
@@ -496,11 +548,15 @@ export class ScionAgentUsagePanel extends LitElement {
                       <th class="num">Cache Write</th>
                       <th class="num">Cache Hit Rate</th>
                       <th class="num">Summable</th>
+                      ${showCost ? html`<th class="num">Est. Cost</th>` : nothing}
                     </tr>
                   </thead>
                   <tbody>
-                    ${u.by_model.map(
-                      (row) => html`
+                    ${u.by_model.map((row) => {
+                      const rowCost = showCost
+                        ? formatUsageCostDisplay(row, { saturated: Boolean(row.tokens.saturated) })
+                        : null;
+                      return html`
                         <tr data-testid="usage-model-row">
                           <td class="model-name">${row.model}</td>
                           <td class="num">
@@ -541,9 +597,19 @@ export class ScionAgentUsagePanel extends LitElement {
                               summableUnknownEvents(row.tokens, row.null_token_events)
                             )}
                           </td>
+                          ${showCost
+                            ? html`
+                                <td class="num" data-testid="usage-model-est-cost">
+                                  <div>${rowCost ? rowCost.value : '—'}</div>
+                                  ${rowCost?.detail
+                                    ? html`<div class="cost-detail">${rowCost.detail}</div>`
+                                    : nothing}
+                                </td>
+                              `
+                            : nothing}
                         </tr>
-                      `
-                    )}
+                      `;
+                    })}
                   </tbody>
                 </table>
               </div>
