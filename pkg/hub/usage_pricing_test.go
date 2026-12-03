@@ -503,28 +503,22 @@ func TestUsageRead_PreMigrationAndMixedRollupRows(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 
-	// Insert a rollup row simulating pre-migration / older-binary data:
-	// events = 5, tokens > 0, all cost columns at default 0 (cost_metered_events = 0).
+	// Insert a rollup row via raw SQL using only pre-migration columns so all
+	// new cost_* columns take their SQL DEFAULT 0 (simulating a pre-migration
+	// row or an older-binary writer).
 	cs, ok := s.(*entadapter.CompositeStore)
 	require.True(t, ok)
-	_, err = cs.Client().UsageRollupDaily.Create().
-		SetBucketStart(dayStart).
-		SetProjectID(proj.ID).
-		SetBillingUserID(owner.ID).
-		SetAgentID(ag.ID).
-		SetHarness("claude").
-		SetModel(untieredModel).
-		SetUsageSource(store.UsageSourceNative).
-		SetCalls(5).
-		SetInput(5000).
-		SetOutput(1000).
-		SetEvents(5).
-		SetInputKnownEvents(5).
-		SetOutputKnownEvents(5).
-		SetPresenceTrackedEvents(5).
-		SetFirstEventTs(now).
-		SetLastEventTs(now).
-		Save(ctx)
+	_, err = cs.DB().ExecContext(ctx, `
+INSERT INTO usage_rollups_daily (
+	id, bucket_start, project_id, billing_user_id, agent_id, harness, model, usage_source,
+	calls, error_calls, input, output, cache_read, cache_write, cache_write_1h, reasoning,
+	reported_cost_micros, events, null_token_events,
+	input_known_events, output_known_events, cache_read_known_events, cache_write_known_events,
+	cache_write_1h_known_events, reasoning_known_events, presence_tracked_events,
+	first_event_ts, last_event_ts
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 5, 0, 5000, 1000, 0, 0, 0, 0, 0, 5, 0, 5, 5, 0, 0, 0, 0, 5, ?, ?)`,
+		uuid.NewString(), dayStart, proj.ID, owner.ID, ag.ID, "claude", untieredModel, store.UsageSourceNative, now, now,
+	)
 	require.NoError(t, err)
 
 	// 1. Pre-migration row alone must read as cost_usd_micros = null (never $0) at every grain.
