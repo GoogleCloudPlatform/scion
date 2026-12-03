@@ -149,14 +149,14 @@ type UsageGroupRow struct {
 
 // UsageSummaryResponse mirrors hub.UsageSummaryResponse for scoped usage APIs.
 type UsageSummaryResponse struct {
-	Scope             UsageScopeRef   `json:"scope"`
-	Window            UsageWindow     `json:"window"`
-	GroupBy           []string        `json:"group_by,omitempty"`
-	Calls             int64           `json:"calls"`
-	ErrorCalls        int64           `json:"error_calls"`
-	Events            int64           `json:"events"`
-	NullTokenEvents   int64           `json:"null_token_events"`
-	Tokens            UsageTokens     `json:"tokens"`
+	Scope           UsageScopeRef `json:"scope"`
+	Window          UsageWindow   `json:"window"`
+	GroupBy         []string      `json:"group_by,omitempty"`
+	Calls           int64         `json:"calls"`
+	ErrorCalls      int64         `json:"error_calls"`
+	Events          int64         `json:"events"`
+	NullTokenEvents int64         `json:"null_token_events"`
+	Tokens          UsageTokens   `json:"tokens"`
 	*UsageCostSummary
 	Groups            []UsageGroupRow `json:"groups,omitempty"`
 	Truncated         bool            `json:"truncated"`
@@ -195,14 +195,14 @@ type AgentUsageRunSummary struct {
 
 // AgentUsageResponse mirrors hub.AgentUsageResponse for GET /api/v1/agents/{id}/usage.
 type AgentUsageResponse struct {
-	AgentID           string                     `json:"agent_id"`
-	ProjectID         string                     `json:"project_id"`
-	Window            UsageWindow                `json:"window"`
-	Calls             int64                      `json:"calls"`
-	ErrorCalls        int64                      `json:"error_calls"`
-	Events            int64                      `json:"events"`
-	NullTokenEvents   int64                      `json:"null_token_events"`
-	Tokens            UsageTokens                `json:"tokens"`
+	AgentID         string      `json:"agent_id"`
+	ProjectID       string      `json:"project_id"`
+	Window          UsageWindow `json:"window"`
+	Calls           int64       `json:"calls"`
+	ErrorCalls      int64       `json:"error_calls"`
+	Events          int64       `json:"events"`
+	NullTokenEvents int64       `json:"null_token_events"`
+	Tokens          UsageTokens `json:"tokens"`
 	*UsageCostSummary
 	ByModel           []AgentUsageModelBreakdown `json:"by_model"`
 	Runs              []AgentUsageRunSummary     `json:"runs,omitempty"`

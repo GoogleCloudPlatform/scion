@@ -142,14 +142,14 @@ type AgentUsageWindow struct {
 
 // AgentUsageResponse is returned by GET /api/v1/agents/{id}/usage (§4.6).
 type AgentUsageResponse struct {
-	AgentID           string                     `json:"agent_id"`
-	ProjectID         string                     `json:"project_id"`
-	Window            AgentUsageWindow           `json:"window"`
-	Calls             int64                      `json:"calls"`
-	ErrorCalls        int64                      `json:"error_calls"`
-	Events            int64                      `json:"events"`
-	NullTokenEvents   int64                      `json:"null_token_events"`
-	Tokens            AgentUsageTokens           `json:"tokens"`
+	AgentID         string           `json:"agent_id"`
+	ProjectID       string           `json:"project_id"`
+	Window          AgentUsageWindow `json:"window"`
+	Calls           int64            `json:"calls"`
+	ErrorCalls      int64            `json:"error_calls"`
+	Events          int64            `json:"events"`
+	NullTokenEvents int64            `json:"null_token_events"`
+	Tokens          AgentUsageTokens `json:"tokens"`
 	*UsageCostSummary
 	ByModel           []AgentUsageModelBreakdown `json:"by_model"`
 	Runs              []AgentUsageRunSummary     `json:"runs,omitempty"`
@@ -424,17 +424,17 @@ func presenceFromTotals(t store.UsageRollupTotals) usageBucketPresence {
 }
 
 type modelRollupAgg struct {
-	model           string
-	harness         string
-	usageSource     string
-	calls           int64
-	errorCalls      int64
-	input           int64
-	output          int64
-	cacheRead       int64
-	cacheWrite      int64
-	cacheWrite1h    int64
-	reasoning       int64
+	model               string
+	harness             string
+	usageSource         string
+	calls               int64
+	errorCalls          int64
+	input               int64
+	output              int64
+	cacheRead           int64
+	cacheWrite          int64
+	cacheWrite1h        int64
+	reasoning           int64
 	events              int64
 	nullTokenEvents     int64
 	costUSDNanos        int64

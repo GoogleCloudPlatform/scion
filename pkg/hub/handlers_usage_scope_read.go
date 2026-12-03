@@ -72,22 +72,22 @@ type UsageGroupRow struct {
 //   - GET /api/v1/me/usage
 //   - GET /api/v1/usage
 type UsageSummaryResponse struct {
-	Scope             UsageScopeRef    `json:"scope"`
-	Window            UsageWindow      `json:"window"`
-	GroupBy           []string         `json:"group_by,omitempty"`
-	Calls             int64            `json:"calls"`
-	ErrorCalls        int64            `json:"error_calls"`
-	Events            int64            `json:"events"`
-	NullTokenEvents   int64            `json:"null_token_events"`
-	Tokens            AgentUsageTokens `json:"tokens"`
+	Scope           UsageScopeRef    `json:"scope"`
+	Window          UsageWindow      `json:"window"`
+	GroupBy         []string         `json:"group_by,omitempty"`
+	Calls           int64            `json:"calls"`
+	ErrorCalls      int64            `json:"error_calls"`
+	Events          int64            `json:"events"`
+	NullTokenEvents int64            `json:"null_token_events"`
+	Tokens          AgentUsageTokens `json:"tokens"`
 	*UsageCostSummary
-	Groups            []UsageGroupRow  `json:"groups,omitempty"`
-	Truncated         bool             `json:"truncated"`
-	MeasurementStatus string           `json:"measurement_status"`
-	UnmeasuredAgents  int              `json:"unmeasured_agents"`
-	StaleAgents       int              `json:"stale_agents"`
-	AsOf              time.Time        `json:"as_of"`
-	LastReceiptAt     *time.Time       `json:"last_receipt_at"`
+	Groups            []UsageGroupRow `json:"groups,omitempty"`
+	Truncated         bool            `json:"truncated"`
+	MeasurementStatus string          `json:"measurement_status"`
+	UnmeasuredAgents  int             `json:"unmeasured_agents"`
+	StaleAgents       int             `json:"stale_agents"`
+	AsOf              time.Time       `json:"as_of"`
+	LastReceiptAt     *time.Time      `json:"last_receipt_at"`
 }
 
 // handleProjectUsage serves GET /api/v1/projects/{id}/usage.

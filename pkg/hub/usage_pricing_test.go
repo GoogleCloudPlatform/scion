@@ -257,8 +257,8 @@ func TestUsageIngestAndRead_PricingPrecedenceProspectiveAndInvalidConfig(t *test
 		Provider:      "test-provider",
 		ServiceTier:   pricing.ServiceTierDefault,
 		EffectiveFrom: effFrom,
-		InputPer1M:    "10",  // $10/1M
-		OutputPer1M:   "20",  // $20/1M
+		InputPer1M:    "10", // $10/1M
+		OutputPer1M:   "20", // $20/1M
 		PricingSource: pricing.PricingSourceOverride,
 		Priority:      pricing.PriorityOverride,
 		CreatedBy:     owner.ID,
