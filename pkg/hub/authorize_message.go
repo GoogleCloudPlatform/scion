@@ -853,7 +853,7 @@ func (s *Server) validateCrossProjectOrigin(ctx context.Context, agentIdent Agen
 			Reason:       "origin user record is nil",
 		}
 	}
-	if originUser.Status != "active" {
+	if !userAccountActive(originUser) {
 		return "", &MessageDecision{
 			CrossProject: true,
 			Code:         MessageDenialCrossProjectUntrusted,

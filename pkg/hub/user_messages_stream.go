@@ -253,7 +253,7 @@ func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 				return false
 			}
 			u, err := s.store.GetUser(ctx, userID)
-			if err != nil || u == nil || u.Status != store.UserStatusActive {
+			if err != nil || !userAccountActive(u) {
 				return false
 			}
 			return s.visitorHasActiveGrant(ctx, userID)
