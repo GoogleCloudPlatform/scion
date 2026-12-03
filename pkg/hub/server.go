@@ -4399,6 +4399,7 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	// (ptone/scion#3433).
 	srv.membershipService.onMembershipLoss = srv.kickMembershipLossChecks
 	srv.membershipService.userAdmitted = srv.userAdmissionByIDOn
+	srv.membershipService.onGroupMembershipChanged = srv.InvalidatePooledGroupCacheForUser
 
 	// RS3: Initialize the project deletion domain service.
 	srv.deletionService = NewProjectDeletionService(

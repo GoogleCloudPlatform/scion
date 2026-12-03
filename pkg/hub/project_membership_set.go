@@ -1014,6 +1014,7 @@ func (svc *ProjectMembershipService) SetMemberRoles(ctx context.Context, req Set
 
 	result := SetMemberRolesResult{Created: len(current0) == 0}
 	lossEnqueued := false
+	membersGroupChanged := false
 	txErr := svc.store.WithTx(ctx, func(tx store.Store) error {
 		lossEnqueued = false
 		// A request that touches a role carrying access_constraint.admin
@@ -1272,6 +1273,12 @@ func (svc *ProjectMembershipService) SetMemberRoles(ctx context.Context, req Set
 			}
 		}
 
+		if changed, syncErr := syncProjectMembersGroupPrincipalTx(ctx, tx, req.ProjectID, req.PrincipalType, req.PrincipalID, svc.nowFunc()); syncErr != nil {
+			return syncErr
+		} else if changed {
+			membersGroupChanged = true
+		}
+
 		after, _, err := svc.loadProjectPrincipalBindings(ctx, tx, req.PrincipalType, req.PrincipalID, req.ProjectID)
 		if err != nil {
 			return fmt.Errorf("load after-state under lock: %w", err)
@@ -1312,6 +1319,9 @@ func (svc *ProjectMembershipService) SetMemberRoles(ctx context.Context, req Set
 
 	if lossEnqueued {
 		svc.notifyMembershipLoss()
+	}
+	if membersGroupChanged {
+		svc.notifyGroupMembershipChanged(req.PrincipalType, req.PrincipalID)
 	}
 
 	svc.logger.Info("project member roles set via service",

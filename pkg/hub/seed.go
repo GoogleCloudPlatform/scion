@@ -1369,6 +1369,12 @@ func BackfillRoleBindings(ctx context.Context, s store.Store) error {
 	// group. Each removal is handled independently of the owner clear above.
 	removeProjectMembersGroupReferences(ctx, s, membersGroups)
 
+	// Reconcile project members group rows against active project-scoped role
+	// bindings (ptone/scion#2723): removes stale members (including removed
+	// creators), adds missing members, and normalizes legacy role=owner rows
+	// to role=member.
+	reconcileProjectMembersGroups(ctx, s, membersGroups)
+
 	if listErr != nil {
 		errs = append(errs, fmt.Errorf("list project members groups: %w", listErr))
 	}

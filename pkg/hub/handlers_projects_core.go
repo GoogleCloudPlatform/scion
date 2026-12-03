@@ -1080,19 +1080,16 @@ func (s *Server) createProjectMembersGroup(ctx context.Context, project *store.P
 	} else {
 		s.projectsLogger().Info("created project members group",
 			"project_id", project.ID, "group", membersGroup.ID, "slug", membersSlug)
-	}
-
-	// Add the creating user to the collaboration group (best-effort).
-	if project.CreatedBy != "" {
-		if err := s.store.AddGroupMember(ctx, &store.GroupMember{
-			GroupID:    membersGroup.ID,
-			MemberType: store.GroupMemberTypeUser,
-			MemberID:   project.CreatedBy,
-			Role:       store.GroupMemberRoleOwner,
-		}); err != nil && !errors.Is(err, store.ErrAlreadyExists) {
-			s.projectsLogger().Warn("failed to add creator to project members group",
-				"project_id", project.ID, "user", project.CreatedBy, "error", err.Error())
-		} else if err == nil {
+		// Populate the newly created collaboration group from the project's
+		// active membership-conferring role bindings (ptone/scion#2723).
+		// Existing groups adopted above are not re-populated from
+		// project.CreatedBy so a removed creator is never re-added on GET,
+		// register, or idempotent re-create; all membership rows use
+		// role=member (no stale role=owner semantics).
+		if added, _, _, syncErr := reconcileProjectMembersGroup(ctx, s.store, project.ID, membersGroup, time.Now()); syncErr != nil {
+			s.projectsLogger().Warn("failed to sync newly created project members group",
+				"project_id", project.ID, "group", membersGroup.ID, "error", syncErr.Error())
+		} else if added > 0 && project.CreatedBy != "" {
 			s.InvalidatePooledGroupCacheForUser(project.CreatedBy)
 		}
 	}

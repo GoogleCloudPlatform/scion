@@ -65,12 +65,27 @@ type ProjectMembershipService struct {
 	// LeaveProject takes the remaining access after a leave from it
 	// (ptone/scion#7494). Unset, a leave counts only group bindings.
 	userAdmitted func(ctx context.Context, st store.Store, userID, projectID string) (ProjectAdmissionResult, error)
+
+	// onGroupMembershipChanged, when set, is called post-commit when a
+	// user's membership in a project:<slug>:members group changed
+	// (ptone/scion#2723). The hub server wires this to
+	// InvalidatePooledGroupCacheForUser.
+	onGroupMembershipChanged func(userID string)
 }
 
 // notifyMembershipLoss runs the post-commit membership loss callback.
 func (svc *ProjectMembershipService) notifyMembershipLoss() {
 	if svc != nil && svc.onMembershipLoss != nil {
 		svc.onMembershipLoss()
+	}
+}
+
+// notifyGroupMembershipChanged runs the post-commit group cache invalidation
+// callback for user principals.
+func (svc *ProjectMembershipService) notifyGroupMembershipChanged(principalType, principalID string) {
+	if svc != nil && svc.onGroupMembershipChanged != nil &&
+		principalType == store.RoleBindingPrincipalUser && principalID != "" {
+		svc.onGroupMembershipChanged(principalID)
 	}
 }
 
@@ -988,6 +1003,7 @@ func (svc *ProjectMembershipService) AddMember(ctx context.Context, req Membersh
 	// suspension, access constraint) could commit between the pre-tx
 	// governance check and the locked decision point.
 	var result *MembershipResult
+	var membersGroupChanged bool
 	txErr := svc.store.WithTx(ctx, func(tx store.Store) error {
 		// Acquire project-scoped membership lock.
 		if err := tx.LockProjectForMembership(ctx, req.ProjectID); err != nil {
@@ -1072,6 +1088,11 @@ func (svc *ProjectMembershipService) AddMember(ctx context.Context, req Membersh
 
 			// Idempotent: same role and single binding → return existing.
 			if oldRoleDef.Name == roleDef.Name && len(existingBindings) == 1 {
+				if changed, syncErr := syncProjectMembersGroupPrincipalTx(ctx, tx, req.ProjectID, req.PrincipalType, req.PrincipalID, svc.nowFunc()); syncErr != nil {
+					return syncErr
+				} else if changed {
+					membersGroupChanged = true
+				}
 				result = &MembershipResult{Binding: primary, NewRole: roleDef.Name, Op: MembershipOpAdd, Replaced: false}
 				return nil
 			}
@@ -1116,6 +1137,11 @@ func (svc *ProjectMembershipService) AddMember(ctx context.Context, req Membersh
 					return err
 				}
 			}
+			if changed, syncErr := syncProjectMembersGroupPrincipalTx(ctx, tx, req.ProjectID, req.PrincipalType, req.PrincipalID, now); syncErr != nil {
+				return syncErr
+			} else if changed {
+				membersGroupChanged = true
+			}
 			if aErr := svc.createAuditRecord(ctx, tx, &store.MutationAuditRecord{
 				MutationType: "project_member_role_change",
 				TargetType:   "project_membership",
@@ -1149,6 +1175,11 @@ func (svc *ProjectMembershipService) AddMember(ctx context.Context, req Membersh
 		if cErr != nil {
 			return cErr
 		}
+		if changed, syncErr := syncProjectMembersGroupPrincipalTx(ctx, tx, req.ProjectID, req.PrincipalType, req.PrincipalID, svc.nowFunc()); syncErr != nil {
+			return syncErr
+		} else if changed {
+			membersGroupChanged = true
+		}
 		if aErr := svc.createAuditRecord(ctx, tx, &store.MutationAuditRecord{
 			MutationType: "project_member_add",
 			TargetType:   "project_membership",
@@ -1179,6 +1210,10 @@ func (svc *ProjectMembershipService) AddMember(ctx context.Context, req Membersh
 			return nil, &gdErr.decision
 		}
 		return nil, &MembershipDecision{Allowed: false, DenialCode: "internal_error", Reason: "failed to create binding: " + txErr.Error(), HTTPStatus: 500}
+	}
+
+	if membersGroupChanged {
+		svc.notifyGroupMembershipChanged(req.PrincipalType, req.PrincipalID)
 	}
 
 	svc.logger.Info("project member added via service",
@@ -1276,6 +1311,7 @@ func (svc *ProjectMembershipService) UpdateMemberRole(ctx context.Context, req M
 	// R4 O-1: re-evaluate actor authority and re-fetch target inside the lock.
 	// R2-1: hub authority is re-evaluated inside the tx to close the TOCTOU window.
 	var created *store.RoleBinding
+	var membersGroupChanged bool
 	txErr := svc.store.WithTx(ctx, func(tx store.Store) error {
 		// A change that drops access_constraint.admin takes the
 		// admin-guard lock before the project lock, the order user
@@ -1398,6 +1434,11 @@ func (svc *ProjectMembershipService) UpdateMemberRole(ctx context.Context, req M
 		if err := enqueueMembershipLossForPrincipalTx(ctx, tx, existing.PrincipalType, existing.PrincipalID, req.ProjectID, store.MembershipLossTriggerMemberRoleChange, auditActorFromContext(ctx)); err != nil {
 			return err
 		}
+		if changed, syncErr := syncProjectMembersGroupPrincipalTx(ctx, tx, req.ProjectID, existing.PrincipalType, existing.PrincipalID, now); syncErr != nil {
+			return syncErr
+		} else if changed {
+			membersGroupChanged = true
+		}
 		return svc.createAuditRecord(ctx, tx, &store.MutationAuditRecord{
 			MutationType: "project_member_role_change",
 			TargetType:   "project_membership",
@@ -1430,6 +1471,9 @@ func (svc *ProjectMembershipService) UpdateMemberRole(ctx context.Context, req M
 	}
 
 	svc.notifyMembershipLoss()
+	if membersGroupChanged {
+		svc.notifyGroupMembershipChanged(existing.PrincipalType, existing.PrincipalID)
+	}
 
 	svc.logger.Info("project member role changed via service",
 		"project_id", req.ProjectID, "old_role", oldRoleDef.Name,
@@ -1481,6 +1525,7 @@ func (svc *ProjectMembershipService) RemoveMember(ctx context.Context, req Membe
 	// R2-R1: the last-owner check MUST be inside the transaction.
 	// R4 O-1: re-evaluate actor authority and re-fetch target inside the lock.
 	// R2-1: hub authority is re-evaluated inside the tx to close the TOCTOU window.
+	var membersGroupChanged bool
 	txErr := svc.store.WithTx(ctx, func(tx store.Store) error {
 		// Removing a constraint-admin binding takes the admin-guard lock
 		// before the project lock, the order user delete uses.
@@ -1568,6 +1613,11 @@ func (svc *ProjectMembershipService) RemoveMember(ctx context.Context, req Membe
 		if err := enqueueMembershipLossForPrincipalTx(ctx, tx, binding.PrincipalType, binding.PrincipalID, req.ProjectID, lossTrigger, auditActorFromContext(ctx)); err != nil {
 			return err
 		}
+		if changed, syncErr := syncProjectMembersGroupPrincipalTx(ctx, tx, req.ProjectID, binding.PrincipalType, binding.PrincipalID, svc.nowFunc()); syncErr != nil {
+			return syncErr
+		} else if changed {
+			membersGroupChanged = true
+		}
 		return svc.createAuditRecord(ctx, tx, &store.MutationAuditRecord{
 			MutationType: "project_member_remove",
 			TargetType:   "project_membership",
@@ -1596,6 +1646,9 @@ func (svc *ProjectMembershipService) RemoveMember(ctx context.Context, req Membe
 	}
 
 	svc.notifyMembershipLoss()
+	if membersGroupChanged {
+		svc.notifyGroupMembershipChanged(binding.PrincipalType, binding.PrincipalID)
+	}
 
 	svc.logger.Info("project member removed via service",
 		"project_id", req.ProjectID, "binding_id", req.BindingID,
@@ -1777,6 +1830,7 @@ func (svc *ProjectMembershipService) TransferOwnership(ctx context.Context, req 
 	// transaction. If anything fails, the entire transfer is rolled back.
 	// R4 O-1: re-verify actor is still a direct owner after acquiring the lock.
 	var newOwnerBinding, oldActorBinding *store.RoleBinding
+	var newOwnerGroupChanged, oldOwnerGroupChanged bool
 	txErr := svc.store.WithTx(ctx, func(tx store.Store) error {
 		// R3-1: acquire project-scoped membership lock.
 		if err := tx.LockProjectForMembership(ctx, req.ProjectID); err != nil {
@@ -1875,6 +1929,18 @@ func (svc *ProjectMembershipService) TransferOwnership(ctx context.Context, req 
 			return err
 		}
 
+		syncNow := svc.nowFunc()
+		if changed, syncErr := syncProjectMembersGroupPrincipalTx(ctx, tx, req.ProjectID, store.RoleBindingPrincipalUser, req.NewOwnerID, syncNow); syncErr != nil {
+			return syncErr
+		} else if changed {
+			newOwnerGroupChanged = true
+		}
+		if changed, syncErr := syncProjectMembersGroupPrincipalTx(ctx, tx, req.ProjectID, store.RoleBindingPrincipalUser, req.Actor.ID(), syncNow); syncErr != nil {
+			return syncErr
+		} else if changed {
+			oldOwnerGroupChanged = true
+		}
+
 		// Audit record inside the same transaction.
 		return svc.createAuditRecord(ctx, tx, &store.MutationAuditRecord{
 			MutationType: "project_ownership_transfer",
@@ -1902,6 +1968,12 @@ func (svc *ProjectMembershipService) TransferOwnership(ctx context.Context, req 
 	}
 
 	svc.notifyMembershipLoss()
+	if newOwnerGroupChanged {
+		svc.notifyGroupMembershipChanged(store.RoleBindingPrincipalUser, req.NewOwnerID)
+	}
+	if oldOwnerGroupChanged {
+		svc.notifyGroupMembershipChanged(store.RoleBindingPrincipalUser, req.Actor.ID())
+	}
 
 	svc.logger.Info("project ownership transferred via service",
 		"project_id", req.ProjectID,

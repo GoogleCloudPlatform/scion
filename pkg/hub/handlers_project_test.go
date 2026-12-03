@@ -1329,12 +1329,12 @@ func TestProjectRegister_CreatesMembershipGroup(t *testing.T) {
 	require.NoError(t, err, "members group should have been created")
 	assert.Equal(t, resp.Project.ID, group.ProjectID)
 
-	// The dev user should be an owner
+	// The dev user should be a flat collaboration member (no role=owner semantics, ptone/scion#2723)
 	members, err := s.GetGroupMembers(ctx, group.ID)
 	require.NoError(t, err)
 	require.Len(t, members, 1, "should have exactly one member (the creator)")
 	assert.Equal(t, DevUserID, members[0].MemberID)
-	assert.Equal(t, store.GroupMemberRoleOwner, members[0].Role)
+	assert.Equal(t, store.GroupMemberRoleMember, members[0].Role)
 }
 
 // TestProjectRegister_ExistingProject_BackfillsGroupWithoutAddingCaller
@@ -1348,8 +1348,8 @@ func TestProjectRegister_ExistingProject_BackfillsGroupWithoutAddingCaller(t *te
 	ctx := context.Background()
 
 	// Create a project directly in the store (simulating one created before
-	// membership group support was added — no group exists yet). The creator is
-	// backfilled as a group owner, so it must reference an existing user.
+	// membership group support was added — no group exists yet), with its
+	// canonical project-owner role binding for the original creator.
 	creatorID := tid("original-creator-id")
 	permSeedUser(t, ctx, s, creatorID)
 	project := &store.Project{
@@ -1360,6 +1360,7 @@ func TestProjectRegister_ExistingProject_BackfillsGroupWithoutAddingCaller(t *te
 		CreatedBy: creatorID,
 	}
 	require.NoError(t, s.CreateProject(ctx, project))
+	require.NoError(t, srv.createProjectOwnerRoleBinding(ctx, project.ID, creatorID))
 
 	// Verify no members group exists yet
 	_, err := s.GetGroupBySlug(ctx, "project:"+project.Slug+":members")
@@ -1384,19 +1385,19 @@ func TestProjectRegister_ExistingProject_BackfillsGroupWithoutAddingCaller(t *te
 	require.NoError(t, err, "members group should have been created on link")
 	assert.Equal(t, project.ID, group.ProjectID)
 
-	// Only the original creator should be an owner — the caller who merely
-	// linked the already-existing project is not granted membership.
+	// Only the original creator (who holds the project role binding) should be
+	// synced as a collaboration member — the caller who merely linked the
+	// already-existing project is not granted membership.
 	members, err := s.GetGroupMembers(ctx, group.ID)
 	require.NoError(t, err)
 
-	ownerIDs := make(map[string]bool)
+	memberRoles := make(map[string]string)
 	for _, m := range members {
-		if m.Role == store.GroupMemberRoleOwner {
-			ownerIDs[m.MemberID] = true
-		}
+		memberRoles[m.MemberID] = m.Role
 	}
-	assert.True(t, ownerIDs[creatorID], "original creator should be an owner")
-	assert.False(t, ownerIDs[DevUserID], "linking caller should not be granted membership")
+	assert.Equal(t, store.GroupMemberRoleMember, memberRoles[creatorID], "original creator should be synced as a flat member")
+	_, devAdded := memberRoles[DevUserID]
+	assert.False(t, devAdded, "linking caller should not be granted membership")
 }
 
 // ==========================================================================

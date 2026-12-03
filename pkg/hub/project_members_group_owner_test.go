@@ -870,9 +870,8 @@ func TestProjectMembersGroup_LegacyMarkerAdoptedAfterMigration(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, groupBindings, "adoption must not create a role binding naming the members group as principal")
 
-	// As for any canonical members group, re-ensure re-adds the creator as a
-	// group owner member (no project authority under PM1).
-	membership, err := s.GetGroupMembership(ctx, legacy.ID, store.GroupMemberTypeUser, creator.ID)
-	require.NoError(t, err)
-	assert.Equal(t, store.GroupMemberRoleOwner, membership.Role)
+	// Adopting an existing members group must not re-add a creator who holds
+	// no project role binding (ptone/scion#2723).
+	_, err = s.GetGroupMembership(ctx, legacy.ID, store.GroupMemberTypeUser, creator.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound)
 }
