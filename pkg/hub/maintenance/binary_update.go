@@ -199,9 +199,14 @@ type RestartingExecutor interface {
 // the documented defaults.
 type BinaryUpdateOptions struct {
 	// SettingsCheck, when set, lists the required settings that are unset
-	// (preflight.LoadRequiredSettingsFindings); Run writes them to the log
-	// as warnings and goes on. nil skips the section.
+	// (preflight.LoadRequiredSettingsFindings); used as a warn-only fallback
+	// when the target binary does not support `server preflight --settings-only`.
+	// nil skips the fallback section.
 	SettingsCheck func() []preflight.Finding
+	// ConfigPath is the server configuration file the hub was started with
+	// ("" uses the default location). Passed to the target binary's
+	// `server preflight --settings-only` check.
+	ConfigPath string
 	// GitHubRepo is the release repository (owner/name); default
 	// DefaultGitHubRepo.
 	GitHubRepo string
@@ -284,13 +289,17 @@ type BinaryUpdateExecutor struct {
 	snapshots  DBSnapshotter
 	floor      string
 	settings   func() []preflight.Finding
+	configPath string
 	pluginDir  string
 
 	// Per-step deadlines after the download phase.
-	preflightTimeout time.Duration
-	installTimeout   time.Duration
-	hookTimeout      time.Duration
-	restartTimeout   time.Duration
+	preflightTimeout          time.Duration
+	installTimeout            time.Duration
+	hookTimeout               time.Duration
+	restartTimeout            time.Duration
+	settingsCheckProbeTimeout time.Duration
+	settingsCheckTimeout      time.Duration
+	settingsCheckWaitDelay    time.Duration
 }
 
 // Deadlines for the steps of an update outside the download phase.
@@ -316,6 +325,7 @@ func NewBinaryUpdateExecutor(opts BinaryUpdateOptions) *BinaryUpdateExecutor {
 		snapshots:  opts.Snapshotter,
 		floor:      opts.DowngradeFloor,
 		settings:   opts.SettingsCheck,
+		configPath: opts.ConfigPath,
 		pluginDir:  opts.PluginDir,
 	}
 	if e.repo == "" {
@@ -544,11 +554,6 @@ func (e *BinaryUpdateExecutor) RunWithBeforeRestart(ctx context.Context, logger 
 		return fmt.Errorf("installer preflight failed (%s): %w", e.installer.Name(), err)
 	}
 	_, _ = fmt.Fprintln(logger, "Preflight passed.")
-	// Warnings only: an unset required setting never stops the update.
-	if e.settings != nil {
-		_, _ = fmt.Fprintln(logger)
-		preflight.WriteSettingsCheck(logger, e.settings())
-	}
 
 	dlCtx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
@@ -615,6 +620,11 @@ func (e *BinaryUpdateExecutor) RunWithBeforeRestart(ctx context.Context, logger 
 
 	snapshot, err := snap.finish(ctx, logger, dlErr)
 	if err != nil {
+		return err
+	}
+
+	// ── Target binary settings check (warn-only) ────────────────────────
+	if err := e.runCandidateSettingsCheck(ctx, logger, bin); err != nil {
 		return err
 	}
 

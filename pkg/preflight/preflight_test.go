@@ -248,3 +248,14 @@ func TestNewDefaultRegistry(t *testing.T) {
 		t.Fatalf("checks = %v, want exactly [%s %s]", rep.Checks, ProfilesCheckName, TransportProxyCheckName)
 	}
 }
+
+// TestNewSettingsRegistry pins the no-database settings check list.
+func TestNewSettingsRegistry(t *testing.T) {
+	rep := NewSettingsRegistry().RunAll(context.Background(), Env{})
+	if len(rep.Checks) != 1 || rep.Checks[0] != TransportProxyCheckName {
+		t.Fatalf("checks = %v, want exactly [%s]", rep.Checks, TransportProxyCheckName)
+	}
+	if rep.Blocking != 0 {
+		t.Fatalf("blocking = %d, want 0 (findings: %+v)", rep.Blocking, rep.Findings)
+	}
+}

@@ -53,22 +53,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 )
 
-// runPreflightForTest is the one way a cmd test runs the preflight: it
-// isolates the process-wide no-write switch (internal/writesonread) first,
-// so the switch the run sets is off again when the test ends. Tests that
-// call it must not run in parallel.
-func runPreflightForTest(t *testing.T, o preflightOptions) (stdout, stderr string, err error) {
-	t.Helper()
-	writesonread.IsolateForTest(t)
-	var out, errOut bytes.Buffer
-	o.stdout, o.stderr = &out, &errOut
-	if o.format == "" {
-		o.format = "json"
-	}
-	err = runServerPreflight(context.Background(), o)
-	return out.String(), errOut.String(), err
-}
-
 // preflightHub is a hub fixture: an isolated HOME and working directory,
 // the global settings (active_profile a, profile a on docker, which is also
 // the bootstrap material), and a migrated SQLite hub database at

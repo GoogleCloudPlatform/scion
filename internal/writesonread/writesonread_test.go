@@ -66,18 +66,20 @@ func TestIsolateForTest_NestedRestoresParent(t *testing.T) {
 
 // cmdNoWriteTestFiles are the cmd test files that may call IsolateForTest.
 // The intent is one choke point for resetting the process-wide switch in
-// cmd: server_preflight_test.go (runPreflightForTest and the root-hook
-// test). runtime-broker convert is a second no-write command, and its tests
-// cannot reach a helper there: that file is //go:build !no_sqlite, while
-// the convert tests, and the outside-project gate test that runs the root
-// hook for convert, are untagged and also run under -tags no_sqlite. They
-// are named here instead. Every other cmd test file still may not call it.
-// They are matched by their path from the module root, so a file with the
-// same name in a cmd subdirectory is not allowed.
+// cmd: server_preflight_settings_only_test.go (untagged, holds the shared
+// runPreflightForTest helper so --settings-only tests also run under
+// -tags no_sqlite) and server_preflight_test.go (//go:build !no_sqlite,
+// root-hook tests). runtime-broker convert is a second no-write command,
+// and its tests (broker_convert_test.go, plus project_gate_test.go which
+// runs the root hook for convert) are also untagged and named here. Every
+// other cmd test file still may not call it. They are matched by their
+// path from the module root, so a file with the same name in a cmd
+// subdirectory is not allowed.
 var cmdNoWriteTestFiles = map[string]bool{
-	filepath.Join("cmd", "server_preflight_test.go"): true,
-	filepath.Join("cmd", "broker_convert_test.go"):   true,
-	filepath.Join("cmd", "project_gate_test.go"):     true,
+	filepath.Join("cmd", "server_preflight_test.go"):               true,
+	filepath.Join("cmd", "server_preflight_settings_only_test.go"): true,
+	filepath.Join("cmd", "broker_convert_test.go"):                 true,
+	filepath.Join("cmd", "project_gate_test.go"):                   true,
 }
 
 // isolateCallRE matches a call of IsolateForTest, qualified or not.
@@ -85,8 +87,8 @@ var isolateCallRE = regexp.MustCompile(`\bIsolateForTest\(`)
 
 // TestIsolateForTest_NoProductionCallers checks that only tests call
 // IsolateForTest: no non-test Go file in the module calls it (its own file
-// holds only the declaration), and in cmd only server_preflight_test.go
-// does (runPreflightForTest and the root-hook test).
+// holds only the declaration), and in cmd only the files in
+// cmdNoWriteTestFiles do.
 func TestIsolateForTest_NoProductionCallers(t *testing.T) {
 	root, err := filepath.Abs("../..")
 	if err != nil {
