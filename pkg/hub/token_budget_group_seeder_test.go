@@ -124,6 +124,7 @@ func TestPooledGroupSeeder_MidMonthD6AndIdempotency(t *testing.T) {
 	now := tPre
 	srv.TokenBudgetEvaluator().nowFn = func() time.Time { return now }
 	srv.PooledGroupResolver().nowFn = func() time.Time { return now }
+	srv.usageIngestNowFn = func() time.Time { return now }
 	seeder := srv.GroupBudgetSeeder()
 	require.NotNil(t, seeder)
 	seeder.nowFn = func() time.Time { return now }
@@ -351,6 +352,7 @@ func TestPooledGroupSeeder_ReconcileStep2AndProjectScopeE2E(t *testing.T) {
 	now := tPre
 	srv.TokenBudgetEvaluator().nowFn = func() time.Time { return now }
 	srv.PooledGroupResolver().nowFn = func() time.Time { return now }
+	srv.usageIngestNowFn = func() time.Time { return now }
 	seeder := srv.GroupBudgetSeeder()
 	require.NotNil(t, seeder)
 	seeder.nowFn = func() time.Time { return now }
@@ -442,6 +444,7 @@ func TestPooledGroupSeeder_MultiReplicaConcurrency(t *testing.T) {
 
 	tPre := time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)
 	tAct := time.Date(2026, 11, 15, 10, 0, 0, 0, time.UTC)
+	srv.usageIngestNowFn = func() time.Time { return tPre }
 	monthStart, monthEnd := utcMonthWindow(tAct)
 
 	proj := &store.Project{ID: uuid.NewString(), Name: "p-multi", Slug: "p-multi"}
@@ -799,4 +802,117 @@ func TestPutEntitlement_MovePooledGroupPersistsSubjectAndHandsOffEpisode(t *test
 	assert.ErrorIs(t, err, store.ErrNotFound, "groupB episode must be closed after If-Match move")
 	_, err = st.GetOpenUsageGroupChargingEpisode(ctx, groupC.ID)
 	assert.NoError(t, err, "groupC episode must be opened after If-Match move")
+}
+
+// TestPooledGroupSeeder_ReconcileMissingSeedsPriorMonthBinding verifies that
+// ReconcileMissingSeeds Step 2 recovers active pooled group bindings created
+// before the start of the current UTC month (e.g. created inactive and later
+// activated, or pre-existing when token budgets are enabled) rather than
+// skipping them, and anchors the recovered episode at now so mid-month
+// uncharged usage is seeded.
+func TestPooledGroupSeeder_ReconcileMissingSeedsPriorMonthBinding(t *testing.T) {
+	srv, st := testServer(t)
+	ctx := context.Background()
+	setTokenomicsExperimentsForTest(t, srv, true, true)
+	srv.reconcileTokenBudgets(ctx)
+	srv.stopGroupBudgetSeedDrainer(ctx)
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "p-prior-month", Slug: "p-prior-month"}
+	require.NoError(t, st.CreateProject(ctx, proj))
+
+	groupG := createTestGroupForBudgets(t, st, "prior-month-g", store.GroupTypeExplicit, "")
+	userA := createTestUserForBudgets(t, st, "prior-month-a@example.com")
+	require.NoError(t, st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: groupG.ID, MemberType: store.GroupMemberTypeUser, MemberID: userA.ID, Role: store.GroupMemberRoleMember,
+	}))
+
+	monthDef, err := st.GetLimitDefinitionByName(ctx, store.LimitLLMTokensPerGroupMonth)
+	require.NoError(t, err)
+
+	// Binding created in an earlier UTC month (value=0 -> inactive), then raised to active
+	// (value=500) directly in the store so no charging episode exists yet.
+	created, err := st.CreateEntitlementBinding(ctx, &store.EntitlementBinding{
+		ID:                uuid.NewString(),
+		LimitDefinitionID: monthDef.ID,
+		SubjectType:       store.EntitlementSubjectGroup,
+		SubjectID:         groupG.ID,
+		ScopeType:         store.QuotaScopeSystem,
+		Value:             0,
+	})
+	require.NoError(t, err)
+
+	created.Value = 500
+	_, err = st.UpdateEntitlementBinding(ctx, created)
+	require.NoError(t, err)
+
+	// Advance seeder clock to the next UTC month so binding.CreatedAt < monthStart.
+	nextMonth := created.CreatedAt.UTC().AddDate(0, 1, 5).Truncate(time.Microsecond)
+	monthStart, monthEnd := utcMonthWindow(nextMonth)
+
+	// Record uncharged member usage earlier in nextMonth (after monthStart + 2m,
+	// before nextMonth) to verify the recovered episode covers mid-month spend.
+	runID := "run-prior-month-" + uuid.NewString()
+	agID := uuid.NewString()
+	_, err = st.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID:         runID,
+		AgentID:       agID,
+		ProjectID:     proj.ID,
+		BillingUserID: &userA.ID,
+		Harness:       "claude",
+		CreatedAt:     monthStart,
+	})
+	require.NoError(t, err)
+	evTS := monthStart.Add(48 * time.Hour)
+	inTok, outTok := int64(200), int64(100)
+	_, err = st.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID: agID,
+		Events: []*store.UsageEvent{
+			{
+				HubID:         "hub-prior-month",
+				EventID:       "ev-prior-month-1",
+				RunID:         runID,
+				ProjectID:     proj.ID,
+				AgentID:       agID,
+				BillingUserID: &userA.ID,
+				Harness:       "claude",
+				Model:         "claude-sonnet-4-6",
+				ModelSource:   telemetrycontract.ModelSourceEvent,
+				UsageSource:   telemetrycontract.UsageSourceNative,
+				Status:        telemetrycontract.StatusSuccess,
+				Calls:         1,
+				Input:         &inTok,
+				Output:        &outTok,
+				TokenStatus:   telemetrycontract.TokenStatusReported,
+				EventTS:       evTS,
+				ReceivedAt:    evTS,
+				ProducerEpoch: "ep-prior-month",
+				ProducerSeq:   1,
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	seeder := srv.GroupBudgetSeeder()
+	require.NotNil(t, seeder)
+	seeder.nowFn = func() time.Time { return nextMonth }
+
+	enq, err := seeder.ReconcileMissingSeeds(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, enq, "ReconcileMissingSeeds must recover active prior-month binding")
+
+	ep, err := st.GetOpenUsageGroupChargingEpisode(ctx, groupG.ID)
+	require.NoError(t, err)
+	assert.Equal(t, monthStart, ep.SeedFromUTC)
+	assert.Equal(t, nextMonth, ep.ActivatedAt)
+
+	// Drain the enqueued final pass at ep.CutoffAt and verify mid-month spend was seeded.
+	assert.Equal(t, 1, drainGroupSeedQueueAt(t, ctx, st, seeder, ep.CutoffAt))
+	total, err := st.SumUsageGroupRollupTokens(ctx, groupG.ID, "", monthStart, monthEnd)
+	require.NoError(t, err)
+	assert.Equal(t, int64(300), total, "recovered episode must seed uncharged spend from earlier in the month")
+
+	// Second reconcile must be a no-op once the episode is open and finalized.
+	enq2, err := seeder.ReconcileMissingSeeds(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 0, enq2, "second reconcile must not re-enqueue an already open/finalized episode")
 }

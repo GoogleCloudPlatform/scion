@@ -499,11 +499,25 @@ func (h *BudgetBreachHandler) claimAndSendNotifications(
 		if row.OverrideUntil != nil && row.OverrideUntil.After(now) {
 			return
 		}
+		// Reject stale async crossings after the budget was re-evaluated
+		// (e.g., cap raised, lowered, or removed) so a delayed goroutine cannot
+		// stamp ThresholdsNotified on a reset row or emit a false alert.
+		if row.State != store.UsageBudgetStateWarn && row.State != store.UsageBudgetStateExhausted {
+			return
+		}
+		if row.CapAtEval <= 0 || (crossing.Cap > 0 && row.CapAtEval != crossing.Cap) {
+			return
+		}
+		stillMetBits := budgetThresholdBitsForRatio(row.ConsumedAtEval, row.CapAtEval)
+		if row.State == store.UsageBudgetStateWarn {
+			stillMetBits &^= store.UsageBudgetThresholdBit100
+		}
 
-		bitsToClaim = crossedBits &^ row.ThresholdsNotified
+		bitsToClaim = (crossedBits & stillMetBits) &^ row.ThresholdsNotified
 		if bitsToClaim == 0 {
 			// Already notified (another concurrent crossing won, or an override
-			// preserved thresholds_notified without clearing bits).
+			// preserved thresholds_notified without clearing bits), or no longer
+			// crossed under the current row state.
 			return
 		}
 

@@ -165,7 +165,7 @@ func computeUnchargedGroupEpisodeRollupSeedWithDriver(
 		memberClause = "billing_user_id IN (SELECT jsonb_array_elements_text(CAST(? AS jsonb)))"
 	}
 
-	args := []any{fromUTC, toUTC, string(membersJSON), groupParam}
+	args := []any{fromUTC, toUTC, toUTC, string(membersJSON), groupParam}
 
 	query := fmt.Sprintf(`
 SELECT
@@ -180,6 +180,7 @@ SELECT
 	%s AS events_cnt
 FROM usage_events
 WHERE event_ts >= ? AND event_ts < ?
+  AND received_at <= ?
   AND %s
   AND %s
 GROUP BY %s, COALESCE(project_id, '')

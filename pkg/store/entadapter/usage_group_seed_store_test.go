@@ -573,3 +573,133 @@ func TestUsageGroupSeedStore_ConcurrentOpenAndPasses(t *testing.T) {
 	assert.True(t, got2.Finalized)
 	assert.Equal(t, []string{u2.ID}, got2.FrozenMemberIDs)
 }
+
+// TestUsageGroupSeedRollup_RespectsReceivedAtCutoff verifies that
+// computeUnchargedGroupEpisodeRollupSeedWithDriver enforces received_at <= ep.CutoffAt
+// just like QueryGroupMemberUsageBreakdown, so late-arriving uncharged events
+// (event_ts < ep.CutoffAt, received_at > ep.CutoffAt) do not diverge the pool
+// rollup sum from the member usage breakdown.
+func TestUsageGroupSeedRollup_RespectsReceivedAtCutoff(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	proj := uuid.NewString()
+	agentID := uuid.NewString()
+	runID := "run-cutoff-" + uuid.NewString()
+	userA := &store.User{
+		ID:     uuid.NewString(),
+		Email:  "seed-cutoff@example.com",
+		Role:   store.UserRoleMember,
+		Status: "active",
+	}
+	require.NoError(t, cs.CreateUser(ctx, userA))
+
+	_, err := cs.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID:         runID,
+		AgentID:       agentID,
+		ProjectID:     proj,
+		BillingUserID: &userA.ID,
+		Harness:       "claude",
+		CreatedAt:     time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
+	})
+	require.NoError(t, err)
+
+	g := &store.Group{
+		ID:        uuid.NewString(),
+		Name:      "seed-cutoff-group",
+		Slug:      "seed-cutoff-group-" + uuid.NewString()[:8],
+		GroupType: store.GroupTypeExplicit,
+	}
+	require.NoError(t, cs.CreateGroup(ctx, g))
+	require.NoError(t, cs.AddGroupMember(ctx, &store.GroupMember{
+		GroupID:    g.ID,
+		MemberType: store.GroupMemberTypeUser,
+		MemberID:   userA.ID,
+		Role:       store.GroupMemberRoleMember,
+	}))
+
+	nov01 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	dec01 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	t0 := time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)
+
+	ep, opened, err := cs.OpenUsageGroupChargingEpisode(ctx, g.ID, t0)
+	require.NoError(t, err)
+	require.True(t, opened)
+
+	// Ingest one on-time uncharged event (received_at <= ep.CutoffAt) and one
+	// late uncharged event (event_ts < ep.CutoffAt, received_at > ep.CutoffAt).
+	_, err = cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID: agentID,
+		Events: []*store.UsageEvent{
+			{
+				HubID:         "hub-1",
+				EventID:       "cutoff-ontime-ev",
+				RunID:         runID,
+				ProjectID:     proj,
+				AgentID:       agentID,
+				BillingUserID: &userA.ID,
+				Harness:       "claude",
+				Model:         "claude-sonnet-4-6",
+				ModelSource:   telemetrycontract.ModelSourceEvent,
+				UsageSource:   telemetrycontract.UsageSourceNative,
+				Status:        telemetrycontract.StatusSuccess,
+				Calls:         1,
+				Input:         i64Ptr(250),
+				Output:        i64Ptr(150),
+				TokenStatus:   telemetrycontract.TokenStatusReported,
+				EventTS:       t0.Add(15 * time.Second),
+				ReceivedAt:    ep.CutoffAt,
+				ProducerEpoch: "ep-cutoff",
+				ProducerSeq:   1,
+			},
+			{
+				HubID:         "hub-1",
+				EventID:       "cutoff-late-ev",
+				RunID:         runID,
+				ProjectID:     proj,
+				AgentID:       agentID,
+				BillingUserID: &userA.ID,
+				Harness:       "claude",
+				Model:         "claude-sonnet-4-6",
+				ModelSource:   telemetrycontract.ModelSourceEvent,
+				UsageSource:   telemetrycontract.UsageSourceNative,
+				Status:        telemetrycontract.StatusSuccess,
+				Calls:         1,
+				Input:         i64Ptr(700),
+				Output:        i64Ptr(300),
+				TokenStatus:   telemetrycontract.TokenStatusReported,
+				EventTS:       t0.Add(30 * time.Second),
+				ReceivedAt:    ep.CutoffAt.Add(1 * time.Minute),
+				ProducerEpoch: "ep-cutoff",
+				ProducerSeq:   2,
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	// Final ttl_cover seed pass runs after ep.CutoffAt.
+	_, err = cs.ExecuteUsageGroupEpisodeSeedPass(ctx, store.UsageGroupEpisodeSeedPassInput{
+		EpisodeID:   ep.ID,
+		GroupID:     g.ID,
+		Now:         ep.CutoffAt.Add(2 * time.Minute),
+		IsFinalPass: true,
+	})
+	require.NoError(t, err)
+
+	poolSum, err := cs.SumUsageGroupRollupTokens(ctx, g.ID, "", nov01, dec01)
+	require.NoError(t, err)
+	eps, err := cs.ListUsageGroupSeedEpisodesOverlapping(ctx, g.ID, nov01, dec01)
+	require.NoError(t, err)
+	bd, err := cs.QueryGroupMemberUsageBreakdown(ctx, g.ID, "", eps, nov01, dec01)
+	require.NoError(t, err)
+
+	var breakdownSum int64
+	for _, m := range bd {
+		breakdownSum += m.TokensSummable
+	}
+	assert.Equal(t, int64(400), poolSum, "seed rollup must exclude late event with received_at > ep.CutoffAt")
+	assert.Equal(t, int64(400), breakdownSum, "member breakdown must include only on-time event")
+	assert.Equal(t, breakdownSum, poolSum, "pool rollup sum and member breakdown sum must match")
+}

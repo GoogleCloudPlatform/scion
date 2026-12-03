@@ -191,7 +191,11 @@ func (s *Server) ingestUsageEvents(w http.ResponseWriter, r *http.Request, agent
 		return
 	}
 
-	receivedAt := time.Now().UTC().Truncate(time.Microsecond)
+	nowFn := s.usageIngestNowFn
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	receivedAt := nowFn().UTC().Truncate(time.Microsecond)
 	maxFuture := receivedAt.Add(telemetrycontract.UsageIngestMaxFutureSkew)
 
 	var lastSourceActivity *time.Time

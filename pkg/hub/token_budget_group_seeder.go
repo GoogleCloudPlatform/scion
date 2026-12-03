@@ -344,12 +344,20 @@ func (gs *GroupBudgetSeeder) ReconcileMissingSeeds(ctx context.Context) (int, er
 			if b == nil || b.SubjectType != store.EntitlementSubjectGroup || b.SubjectID == "" || b.Value <= 0 {
 				continue
 			}
-			createdAt := b.CreatedAt.UTC().Truncate(time.Microsecond)
-			if createdAt.Before(monthStart) || !createdAt.Before(monthEnd) {
+			actAt := b.CreatedAt.UTC().Truncate(time.Microsecond)
+			if !actAt.Before(monthEnd) {
 				continue
 			}
-			if prev, ok := earliestCreatedByGroup[b.SubjectID]; !ok || createdAt.Before(prev) {
-				earliestCreatedByGroup[b.SubjectID] = createdAt
+			if actAt.Before(monthStart) {
+				// Active binding created in an earlier UTC month (e.g. created
+				// inactive and activated later, reactivated, or pre-existing
+				// when token budgets were enabled). Anchor recovery at now so
+				// [seed_from_utc, cutoff_at) covers uncharged spend in the
+				// current UTC month through now + TTL cover delay.
+				actAt = now
+			}
+			if prev, ok := earliestCreatedByGroup[b.SubjectID]; !ok || actAt.Before(prev) {
+				earliestCreatedByGroup[b.SubjectID] = actAt
 			}
 		}
 	}
