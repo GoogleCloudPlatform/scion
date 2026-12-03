@@ -923,6 +923,9 @@ type AgentLaunch struct {
 	Error     string `json:"error,omitempty"` // launch error code, e.g. image_pull_failed
 	Cause     string `json:"cause,omitempty"` // runtime cause code behind a runtime_error, e.g. runtime_forbidden
 	EndReason string `json:"endReason,omitempty"`
+	// PriorPhase is the effective resting phase a start or restart launch
+	// began from (empty for a create launch).
+	PriorPhase string `json:"priorPhase,omitempty"`
 	// ResumePhase is the resume memory of a failed start (ptone/scion#4669):
 	// the resting phase the agent is treated as being in for a later start or
 	// resume (store.EffectiveRestingPhase), set only when it differs from the

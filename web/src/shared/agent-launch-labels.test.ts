@@ -145,12 +145,15 @@ describe('launch labels', () => {
   });
 
   it.each([
-    ['create', 'Launching', 'Agent create did not complete'],
-    ['start', 'Starting', 'Agent start did not complete'],
-    ['restart', 'Restarting', 'Agent restart did not complete'],
-    ['', 'Launching', 'Agent create did not complete'],
-  ])('titles a %s launch', (kind, inFlight, failed) => {
-    expect(launchKindTitle(kind)).toBe(inFlight);
-    expect(launchFailedTitle(kind)).toBe(failed);
+    ['create', undefined, 'Launching', 'Agent create did not complete'],
+    ['start', undefined, 'Starting', 'Agent start did not complete'],
+    ['start', 'stopped', 'Starting', 'Agent start did not complete'],
+    ['start', 'created', 'Starting', 'Agent start did not complete'],
+    ['start', 'suspended', 'Resuming', 'Agent resume did not complete'],
+    ['restart', 'running', 'Restarting', 'Agent restart did not complete'],
+    ['', undefined, 'Launching', 'Agent create did not complete'],
+  ])('titles a %s launch (priorPhase=%s)', (kind, priorPhase, inFlight, failed) => {
+    expect(launchKindTitle(kind, priorPhase)).toBe(inFlight);
+    expect(launchFailedTitle(kind, priorPhase)).toBe(failed);
   });
 });

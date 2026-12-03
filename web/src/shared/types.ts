@@ -679,6 +679,12 @@ export interface AgentLaunch {
   /** succeeded | running_observed | failed | timed_out | lost | not_launched | superseded */
   endReason?: string;
   /**
+   * The effective resting phase a start or restart launch began from
+   * (omitted for a create launch). Used to distinguish a resume (start from
+   * suspended) from a fresh start.
+   */
+  priorPhase?: AgentPhase;
+  /**
    * The resume memory of a failed start (ptone/scion#4669): the resting
    * phase a later start or resume treats the agent as being in, sent only
    * when it differs from the agent's phase.
@@ -749,6 +755,19 @@ export function isFailedStartLaunch(agent: AgentLaunchFields): boolean {
     default:
       return false;
   }
+}
+
+/**
+ * The resting phase the hub treats this agent as being in for a start or
+ * resume (store.EffectiveRestingPhase, ptone/scion#4669): launch.resumePhase
+ * when the hub reports a resume memory for a failed start (only sent for an
+ * ended launch in phase error), else agent.phase.
+ */
+export function effectiveRestingPhase(agent: AgentLaunchFields): AgentPhase | undefined {
+  if (agent.phase === 'error' && agent.launch?.resumePhase && agent.launch.state !== 'active') {
+    return agent.launch.resumePhase;
+  }
+  return agent.phase;
 }
 
 /**

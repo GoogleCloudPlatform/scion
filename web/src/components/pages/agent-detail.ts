@@ -45,6 +45,7 @@ import {
   can,
   canLifecycle,
   canMessageAgent,
+  effectiveRestingPhase,
   isTerminalAvailable,
   isAgentRunning,
   isAgentLaunching,
@@ -2098,7 +2099,9 @@ export class ScionPageAgentDetail extends LitElement {
         <div class="agent-launch-banner" data-testid="agent-launch-banner">
           <sl-spinner></sl-spinner>
           <div class="launch-content">
-            <div class="launch-title">${launchKindTitle(agent.launch?.kind)}</div>
+            <div class="launch-title">
+              ${launchKindTitle(agent.launch?.kind, agent.launch?.priorPhase)}
+            </div>
             ${stepEl} ${messageEl}
           </div>
         </div>
@@ -2135,7 +2138,9 @@ export class ScionPageAgentDetail extends LitElement {
       <div class="agent-error-banner" data-testid="incomplete-create-banner">
         <sl-icon name="exclamation-octagon"></sl-icon>
         <div class="error-content">
-          <div class="error-title">${launchFailedTitle(launch.kind)}</div>
+          <div class="error-title">
+            ${launchFailedTitle(launch.kind, launch.priorPhase ?? launch.resumePhase)}
+          </div>
           ${this.renderLaunchFailureDetails(launch, reason, message)}
           <div class="error-hint">
             This agent cannot be started or resumed. Delete it and create it again.
@@ -2237,7 +2242,9 @@ export class ScionPageAgentDetail extends LitElement {
       <div class="agent-error-banner" data-testid="failed-start-banner">
         <sl-icon name="exclamation-octagon"></sl-icon>
         <div class="error-content">
-          <div class="error-title">${launchFailedTitle(launch.kind)}</div>
+          <div class="error-title">
+            ${launchFailedTitle(launch.kind, launch.priorPhase ?? launch.resumePhase)}
+          </div>
           ${this.renderLaunchFailureDetails(
             launch,
             launchEndReasonLabel(launch.endReason),
@@ -2656,6 +2663,11 @@ export class ScionPageAgentDetail extends LitElement {
     // complete, which the hub refuses to start or resume (409
     // agent_create_incomplete); the launch banner offers delete instead.
     const startOk = lifecycleOk && !isAgentLaunching(agent) && !isIncompleteCreate(agent);
+    // Effective resting phase for start/resume decisions (matching the CLI's
+    // resume-phase rule): after a failed resume from suspended, phase is
+    // "error" with launch.resumePhase === "suspended", so offer Resume rather
+    // than Resume (best effort).
+    const restingPhase = effectiveRestingPhase(agent);
     return html`
       <scion-detail-header heading=${agent.name}>
         <scion-breadcrumb
@@ -2802,7 +2814,7 @@ export class ScionPageAgentDetail extends LitElement {
                     `
                   : nothing}
               `
-            : agent.phase === 'suspended'
+            : restingPhase === 'suspended'
               ? html`${startOk
                   ? html`
                       <sl-button
@@ -2817,10 +2829,12 @@ export class ScionPageAgentDetail extends LitElement {
                         Resume
                       </sl-button>
                     `
-                  : nothing}${lifecycleOk ? this.renderKeepSuspended(agent) : nothing}`
+                  : nothing}${lifecycleOk && agent.phase === 'suspended'
+                  ? this.renderKeepSuspended(agent)
+                  : nothing}`
               : startOk
                 ? html`
-                    ${agent.phase === 'error'
+                    ${restingPhase === 'error'
                       ? html`
                           <sl-button
                             variant="default"

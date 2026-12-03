@@ -126,15 +126,17 @@ export function launchCodeLabel(code: string | null | undefined): string {
 }
 
 /**
- * The launch banner title for a launch in flight, by launch kind. A missing
- * kind reads as a create, the only kind before start launches.
+ * The launch banner title for a launch in flight, by launch kind and prior
+ * phase. A start launch from suspended is a resume; a missing kind reads as
+ * a create, the only kind before start launches.
  */
-export function launchKindTitle(kind: string | null | undefined): string {
+export function launchKindTitle(
+  kind: string | null | undefined,
+  priorPhase?: string | null
+): string {
   switch (kind) {
     case 'start':
-      // A resume is a start launch too: the launch view does not say
-      // which phase the agent started from.
-      return 'Starting';
+      return priorPhase === 'suspended' ? 'Resuming' : 'Starting';
     case 'restart':
       return 'Restarting';
     default:
@@ -142,11 +144,16 @@ export function launchKindTitle(kind: string | null | undefined): string {
   }
 }
 
-/** The failed-launch banner title, by launch kind. */
-export function launchFailedTitle(kind: string | null | undefined): string {
+/** The failed-launch banner title, by launch kind and prior phase. */
+export function launchFailedTitle(
+  kind: string | null | undefined,
+  priorPhase?: string | null
+): string {
   switch (kind) {
     case 'start':
-      return 'Agent start did not complete';
+      return priorPhase === 'suspended'
+        ? 'Agent resume did not complete'
+        : 'Agent start did not complete';
     case 'restart':
       return 'Agent restart did not complete';
     default:

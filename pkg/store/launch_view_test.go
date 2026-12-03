@@ -193,3 +193,35 @@ func TestComputeAgentLaunch_ResumePhase(t *testing.T) {
 		})
 	}
 }
+
+func TestComputeAgentLaunch_PriorPhase(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		name string
+		a    Agent
+		want string
+	}{
+		{"start from suspended (resume)", Agent{Phase: "starting", LaunchID: "l1", LaunchState: LaunchStateActive, LaunchKind: LaunchKindStart, LaunchPriorPhase: "suspended"}, "suspended"},
+		{"start from stopped", Agent{Phase: "starting", LaunchID: "l1", LaunchState: LaunchStateActive, LaunchKind: LaunchKindStart, LaunchPriorPhase: "stopped"}, "stopped"},
+		{"create omits priorPhase", Agent{Phase: "provisioning", LaunchID: "l1", LaunchState: LaunchStateActive, LaunchKind: LaunchKindCreate}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := ComputeAgentLaunch(&tc.a, now)
+			if l == nil {
+				t.Fatal("expected a launch view")
+			}
+			if l.PriorPhase != tc.want {
+				t.Fatalf("PriorPhase = %q, want %q", l.PriorPhase, tc.want)
+			}
+			raw, err := json.Marshal(l)
+			if err != nil {
+				t.Fatal(err)
+			}
+			has := strings.Contains(string(raw), `"priorPhase"`)
+			if has != (tc.want != "") {
+				t.Fatalf("priorPhase in JSON = %v, want %v: %s", has, tc.want != "", raw)
+			}
+		})
+	}
+}

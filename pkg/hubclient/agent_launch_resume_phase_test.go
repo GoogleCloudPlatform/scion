@@ -51,3 +51,25 @@ func TestAgentLaunch_ResumePhaseJSON(t *testing.T) {
 		t.Fatalf("empty resumePhase must be omitted: %s", raw)
 	}
 }
+
+func TestAgentLaunch_PriorPhaseJSON(t *testing.T) {
+	var a Agent
+	if err := json.Unmarshal([]byte(`{"id":"a1","phase":"starting","launch":{"id":"l1","state":"active","active":true,"kind":"start","priorPhase":"suspended"}}`), &a); err != nil {
+		t.Fatal(err)
+	}
+	if a.Launch == nil || a.Launch.PriorPhase != "suspended" {
+		t.Fatalf("launch.priorPhase not decoded: %+v", a.Launch)
+	}
+
+	raw, err := json.Marshal(AgentLaunch{ID: "l1", State: "active", Active: true, Kind: "create"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m["priorPhase"]; ok {
+		t.Fatalf("empty priorPhase must be omitted: %s", raw)
+	}
+}
