@@ -29,7 +29,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/migrate"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // seedAllRemainingEntTables reflectively seeds at least one row into every Ent
@@ -123,10 +125,24 @@ func seedOneEntRow(
 	entityType := allM.Type.Out(0).Elem().Elem()
 
 	// Table-specific field overrides to satisfy cross-column SQL CHECK
-	// constraints declared in pkg/ent/schema (only 3 tables have them).
+	// constraints and required non-nullable pointer JSON fields declared in
+	// pkg/ent/schema.
 	checkOverrides := map[string]map[string]any{
 		"agent_delegation_grants": {
 			"boundary_kind": "hub",
+		},
+		"message_policies": {
+			"chain": store.MessagePolicyChain{
+				Version: store.MessagePolicyChainVersion,
+				Steps: []store.MessagePolicyStep{
+					{
+						ID:      "v1",
+						Role:    store.MessagePolicyStepRoleViolation,
+						Dialect: store.MessagePolicyStepDialectCEL,
+						Expr:    "false",
+					},
+				},
+			},
 		},
 		"user_access_tokens": {
 			"boundary_kind": "hub",
@@ -345,5 +361,31 @@ func synthesizeFieldValue(t *testing.T, table string, sf reflect.StructField, co
 	default:
 		t.Fatalf("reflective seeder: unsupported field type %s on %s.%s", sf.Type, table, sf.Name)
 		return nil
+	}
+}
+
+// TestReflectiveSeeder_AllEntTables_SQLite exercises seedAllTablesSQLiteSource
+// without requiring PostgreSQL so every Ent table (including required pointer
+// JSON fields such as message_policies.chain) is verified to seed cleanly.
+func TestReflectiveSeeder_AllEntTables_SQLite(t *testing.T) {
+	ctx := context.Background()
+	srcPath := t.TempDir() + "/seed.db"
+	_ = seedAllTablesSQLiteSource(t, ctx, srcPath)
+
+	c, err := entc.OpenSQLiteReadOnly("file:" + srcPath + "?cache=shared")
+	if err != nil {
+		t.Fatalf("open seeded sqlite: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+
+	pols, err := c.MessagePolicy.Query().All(ctx)
+	if err != nil {
+		t.Fatalf("query message_policies: %v", err)
+	}
+	if len(pols) != 1 {
+		t.Fatalf("expected 1 seeded message_policies row, got %d", len(pols))
+	}
+	if pols[0].Chain == nil || pols[0].Chain.Version != store.MessagePolicyChainVersion || len(pols[0].Chain.Steps) != 1 {
+		t.Fatalf("expected valid step-based chain on seeded message_policy, got %+v", pols[0].Chain)
 	}
 }
