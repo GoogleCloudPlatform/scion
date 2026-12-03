@@ -20,9 +20,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1399,4 +1401,151 @@ func TestFederatedWorkloads_ReadOnlyAuthzCannotRegister(t *testing.T) {
 		DisplayName: "Allowed RW UAT",
 	})
 	assert.Equal(t, http.StatusCreated, rec.Code, "read+write UAT must be allowed on POST: %s", rec.Body.String())
+}
+
+// TestListFederatedWorkloads_Pagination verifies cursor/limit pagination on
+// GET /api/v1/admin/federated-workloads (ptone/scion#10667): empty list,
+// multi-page walk with deterministic ordering (including timestamp ties),
+// exact page boundary, limit cap, deletion stability across pages, invalid
+// limit/cursor rejection, and unchanged admin authorization.
+func TestListFederatedWorkloads_Pagination(t *testing.T) {
+	srv, st := testServer(t)
+	ctx := context.Background()
+	setupWorkloadIssuers(t, srv)
+	visitorSetExperiment(t, srv, true)
+
+	type paginatedListResp = ListFederatedWorkloadsResponse
+
+	// 1. Empty store returns empty slice, totalCount=0, no nextCursor.
+	rec := doRequest(t, srv, http.MethodGet, "/api/v1/admin/federated-workloads", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "nextCursor")
+	var emptyResp paginatedListResp
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &emptyResp))
+	assert.Empty(t, emptyResp.Workloads)
+	assert.Equal(t, 0, emptyResp.TotalCount)
+	assert.Empty(t, emptyResp.NextCursor)
+
+	// 2. Invalid limit values return 400 validation_error.
+	for _, bad := range []string{"0", "-1", "-50", "abc", "1.5"} {
+		r := doRequest(t, srv, http.MethodGet, "/api/v1/admin/federated-workloads?limit="+url.QueryEscape(bad), nil)
+		assert.Equal(t, http.StatusBadRequest, r.Code, "limit=%q should return 400: %s", bad, r.Body.String())
+	}
+
+	// 3. Invalid cursor returns 400 invalid_cursor.
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/admin/federated-workloads?cursor=not-a-valid-cursor", nil)
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assertInvalidCursorBody(t, rec)
+
+	// 4. Non-admin caller still gets 403 even with pagination params.
+	member := &store.User{ID: tid("wl-page-member"), Email: "wl-page-member@test.com", DisplayName: "Member", Role: store.UserRoleMember, Status: store.UserStatusActive}
+	require.NoError(t, st.CreateUser(ctx, member))
+	rec = doRequestAsUser(t, srv, member, http.MethodGet, "/api/v1/admin/federated-workloads?limit=1&cursor=bad", nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+	// 5. Seed 5 workloads directly with deterministic timestamps, including two
+	// sharing the exact same Created timestamp to exercise ID tie-breaking.
+	base := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	specs := []struct {
+		id      string
+		created time.Time
+		sub     string
+	}{
+		{"00000000-0000-4000-8000-000000000001", base.Add(1 * time.Second), "sub-1"},
+		{"00000000-0000-4000-8000-000000000002", base.Add(2 * time.Second), "sub-2-tie-a"},
+		{"00000000-0000-4000-8000-000000000003", base.Add(2 * time.Second), "sub-3-tie-b"},
+		{"00000000-0000-4000-8000-000000000004", base.Add(3 * time.Second), "sub-4"},
+		{"00000000-0000-4000-8000-000000000005", base.Add(4 * time.Second), "sub-5"},
+	}
+	wantOrder := make([]string, 0, len(specs))
+	for i, sp := range specs {
+		marker, err := store.FederatedWorkloadMarkerEmail(workloadTestSAIssuer, sp.sub)
+		require.NoError(t, err)
+		issuer := workloadTestSAIssuer
+		u := &store.User{
+			ID:             sp.id,
+			DisplayName:    fmt.Sprintf("Workload %d", i+1),
+			Kind:           store.UserKindFederated,
+			Status:         store.UserStatusActive,
+			Created:        sp.created,
+			HomeIssuer:     &issuer,
+			FederatedEmail: &marker,
+		}
+		require.NoError(t, st.CreateFederatedUser(ctx, u))
+		_, err = st.LinkFederatedIdentity(ctx, u.ID, workloadTestSAIssuer, sp.sub, "")
+		require.NoError(t, err)
+		wantOrder = append(wantOrder, sp.id)
+	}
+
+	// 6. Default (no limit/cursor): backward compatible, returns all 5 with totalCount=5 and no nextCursor.
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/admin/federated-workloads", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "nextCursor")
+	var defaultResp paginatedListResp
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &defaultResp))
+	require.Len(t, defaultResp.Workloads, 5)
+	assert.Equal(t, 5, defaultResp.TotalCount)
+	assert.Empty(t, defaultResp.NextCursor)
+	for i, id := range wantOrder {
+		assert.Equal(t, id, defaultResp.Workloads[i].ID)
+	}
+
+	// 7. Page through all 5 items with limit=2 (breaks right across the timestamp tie between #2 and #3!).
+	var collected []string
+	var cursors []string
+	cursor := ""
+	for pageNum := 1; pageNum <= 5; pageNum++ {
+		path := "/api/v1/admin/federated-workloads?limit=2"
+		if cursor != "" {
+			path += "&cursor=" + url.QueryEscape(cursor)
+		}
+		r := doRequest(t, srv, http.MethodGet, path, nil)
+		require.Equal(t, http.StatusOK, r.Code, "page %d: %s", pageNum, r.Body.String())
+		var p paginatedListResp
+		require.NoError(t, json.Unmarshal(r.Body.Bytes(), &p))
+		assert.Equal(t, 5, p.TotalCount)
+		for _, w := range p.Workloads {
+			collected = append(collected, w.ID)
+		}
+		if p.NextCursor == "" {
+			assert.NotContains(t, r.Body.String(), "nextCursor", "last page omits nextCursor")
+			break
+		}
+		cursors = append(cursors, p.NextCursor)
+		cursor = p.NextCursor
+	}
+	assert.Equal(t, wantOrder, collected)
+	require.Len(t, cursors, 2, "expected 3 pages (2+2+1) -> 2 nextCursors")
+
+	// 8. Exact page boundary (limit=5 with 5 items): no nextCursor.
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/admin/federated-workloads?limit=5", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var exactResp paginatedListResp
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &exactResp))
+	assert.Len(t, exactResp.Workloads, 5)
+	assert.Equal(t, 5, exactResp.TotalCount)
+	assert.Empty(t, exactResp.NextCursor)
+
+	// 9. Over-max limit (limit=999) is clamped rather than rejected.
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/admin/federated-workloads?limit=999", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var capResp paginatedListResp
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &capResp))
+	assert.Len(t, capResp.Workloads, 5)
+	assert.Equal(t, 5, capResp.TotalCount)
+	assert.Empty(t, capResp.NextCursor)
+
+	// 10. Deletion stability: delete item #2 (the last item of page 1), then
+	// resume with page 1's cursor; page 2 must still start at #3 (the tie item)
+	// and continue to #4 without skipping or duplicating.
+	require.NoError(t, st.DeleteUser(ctx, specs[1].id))
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/admin/federated-workloads?limit=2&cursor="+url.QueryEscape(cursors[0]), nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var afterDel paginatedListResp
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &afterDel))
+	require.Len(t, afterDel.Workloads, 2)
+	assert.Equal(t, specs[2].id, afterDel.Workloads[0].ID)
+	assert.Equal(t, specs[3].id, afterDel.Workloads[1].ID)
+	assert.Equal(t, 4, afterDel.TotalCount)
+	assert.NotEmpty(t, afterDel.NextCursor)
 }

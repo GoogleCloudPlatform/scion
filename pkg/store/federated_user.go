@@ -37,6 +37,9 @@ const (
 	// deterministic reserved FederatedEmail stored on federated workload
 	// accounts.
 	FederatedWorkloadMarkerPrefix = "fed+wl-"
+	// FederatedWorkloadMarkerSuffix is the reserved TLD suffix of the
+	// deterministic FederatedEmail stored on federated workload accounts.
+	FederatedWorkloadMarkerSuffix = federatedEmailTLD
 	federatedEmailTLD             = ".invalid"
 )
 

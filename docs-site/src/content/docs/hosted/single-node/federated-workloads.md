@@ -23,7 +23,7 @@ Subjects are stored and matched **byte-exact** (after trimming surrounding white
 | Action | Route | Who |
 | :--- | :--- | :--- |
 | Register workload | `POST /api/v1/admin/federated-workloads` `{issuer, subject, display_name}` | Hub admin (`hub.config.update`) |
-| List workloads | `GET /api/v1/admin/federated-workloads` | Hub admin (`hub.config.read`) |
+| List workloads | `GET /api/v1/admin/federated-workloads` (`?limit=50&cursor=...`, max `limit` 200) | Hub admin (`hub.config.read`) |
 | Get one workload | `GET /api/v1/admin/federated-workloads/{id}` | Hub admin (`hub.config.read`) |
 | Suspend / reactivate | `PATCH /api/v1/users/{id}` `{status: "suspended" \| "active"}` | Hub admin |
 | Delete workload | `DELETE /api/v1/users/{id}` | Hub admin (cascades binding and grants) |
