@@ -249,7 +249,7 @@ func TestClampAllWith_CombinedEqualsSplit(t *testing.T) {
 				adminTier: func(string) bool { return tc.tierOn },
 				now:       func() time.Time { return now },
 			}
-			clamp := &testFixtureGrantClamp{Store: srv.store, cache: cache}
+			clamp := &testFixtureGrantClamp{Store: srv.store, cache: cache, callers: baseDeps{}}
 			kindOf := func(_ context.Context, _ string) (principalKind, error) {
 				return classifyUserKind(tc.user)
 			}

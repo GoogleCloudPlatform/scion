@@ -707,7 +707,14 @@ func clampTestIdentityBindings(ctx context.Context, st store.Store, authz *Authz
 		cache.adminTier, cache.now = src.adminTier, src.now
 		src.mu.Unlock()
 	}
-	c := &testFixtureGrantClamp{Store: st, cache: cache}
+	// Hub-side helper (callable without an authorization service): the
+	// view-as-member marker is read through the service's Callers seam, or the
+	// hub's own when there is none.
+	var callers hubdeps.Callers = baseDeps{}
+	if authz != nil && authz.callers != nil {
+		callers = authz.callers
+	}
+	c := &testFixtureGrantClamp{Store: st, cache: cache, callers: callers}
 	if memo := authzInputMemoFromContext(ctx); memo != nil && ctx.Err() == nil {
 		return c.clampAllWith(ctx, principals, bindings, func(ctx context.Context, userID string) (principalKind, error) {
 			u, err := memo.getUser(ctx, st, userID)
