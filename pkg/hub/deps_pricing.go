@@ -52,7 +52,7 @@ func (d pricingDeps) RequirePricingWrite(w http.ResponseWriter, r *http.Request)
 	decision := d.s.authzService.Decide(r.Context(), AuthzRequest{
 		Principal:  principalContextForIdentity(user),
 		Credential: credentialContextForIdentity(user),
-		Resource:   hubScopedResource("hub", "hub"),
+		Resource:   Resource{Type: "hub", ID: "hub"},
 		Action:     ActionUpdate,
 		Permission: "hub.config.update",
 	})
