@@ -594,3 +594,89 @@ func TestCheckImage_BareOnHubRuntime(t *testing.T) {
 		t.Fatalf("got status %q source %q, want %q from %q", status, source, store.HarnessConfigImageStatusValid, "local")
 	}
 }
+
+// A bare harness image (like bundled "scion-antigravity:latest") built locally
+// under the configured registry (e.g. "localhost/scion-uat/scion-antigravity:latest")
+// must be found locally on a node-bound broker and reported as valid/local
+// without probing the registry (ptone/scion#7536).
+func TestCheckImage_BareImageLocalWithConfiguredRegistry_OnBroker(t *testing.T) {
+	srv, db, hc, reg := setupCheckImageTest(t, "scion-antigravity:latest", http.StatusNotFound)
+	srv.config.NodeImageRegistry = "localhost/scion-uat"
+
+	const wantLong = "localhost/scion-uat/scion-antigravity:latest"
+	var gotShort, gotLong string
+	brokerTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotShort = r.URL.Query().Get("short")
+		gotLong = r.URL.Query().Get("long")
+		w.Header().Set("Content-Type", "application/json")
+		resp := BrokerImageStatusResponse{
+			LocalShort: &BrokerImageEntityState{Exists: false},
+			LocalLong:  &BrokerImageEntityState{Exists: gotLong == wantLong, Hash: "sha256:local-uat"},
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer brokerTS.Close()
+
+	createTestBroker(t, db, "broker1", "docker-broker", brokerTS.URL, []store.BrokerProfile{{Type: "docker"}}, nil)
+	useHTTPBrokerClient(srv)
+
+	status, source := doCheckImage(t, srv, hc)
+	if gotShort != "scion-antigravity:latest" || gotLong != wantLong {
+		t.Fatalf("broker query got short=%q long=%q, want short=%q long=%q", gotShort, gotLong, "scion-antigravity:latest", wantLong)
+	}
+	if status != store.HarnessConfigImageStatusValid || source != "local" {
+		t.Fatalf("got status %q source %q, want %q from %q", status, source, store.HarnessConfigImageStatusValid, "local")
+	}
+	if n := reg.calls.Load(); n != 0 {
+		t.Errorf("registry probed %d times for an image present locally, want 0", n)
+	}
+}
+
+// Same scenario on the hub's co-located runtime (workstation mode with no
+// node-bound broker): a bare image built locally under the configured registry
+// must be reported as valid/local (ptone/scion#7536).
+func TestCheckImage_BareImageLocalWithConfiguredRegistry_OnHubRuntime(t *testing.T) {
+	srv, _, hc, reg := setupCheckImageTest(t, "scion-antigravity:latest", http.StatusNotFound)
+	srv.config.NodeImageRegistry = "localhost/scion-uat"
+	srv.imageManager = &fakeImageManager{
+		exists: map[string]bool{"localhost/scion-uat/scion-antigravity:latest": true},
+	}
+
+	status, source := doCheckImage(t, srv, hc)
+	if status != store.HarnessConfigImageStatusValid || source != "local" {
+		t.Fatalf("got status %q source %q, want %q from %q", status, source, store.HarnessConfigImageStatusValid, "local")
+	}
+	if n := reg.calls.Load(); n != 0 {
+		t.Errorf("registry probed %d times for an image present locally, want 0", n)
+	}
+}
+
+// A bare harness image that has already been pulled from a remote registry
+// (present locally under the registry-qualified name) must report source
+// "local" rather than falling through to "registry".
+func TestCheckImage_BareImagePulledFromRemoteRegistry_ReportsLocal(t *testing.T) {
+	srv, db, hc, reg := setupCheckImageTest(t, "scion-claude:latest", http.StatusOK)
+	srv.config.NodeImageRegistry = "ghcr.io/example"
+
+	const wantLong = "ghcr.io/example/scion-claude:latest"
+	brokerTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		resp := BrokerImageStatusResponse{
+			LocalShort: &BrokerImageEntityState{Exists: false},
+			LocalLong:  &BrokerImageEntityState{Exists: r.URL.Query().Get("long") == wantLong, Hash: "sha256:pulled"},
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer brokerTS.Close()
+
+	createTestBroker(t, db, "broker1", "docker-broker", brokerTS.URL, []store.BrokerProfile{{Type: "docker"}}, nil)
+	useHTTPBrokerClient(srv)
+
+	status, source := doCheckImage(t, srv, hc)
+	if status != store.HarnessConfigImageStatusValid || source != "local" {
+		t.Fatalf("got status %q source %q, want %q from %q", status, source, store.HarnessConfigImageStatusValid, "local")
+	}
+	if n := reg.calls.Load(); n != 0 {
+		t.Errorf("registry probed %d times for an image present locally, want 0", n)
+	}
+}
