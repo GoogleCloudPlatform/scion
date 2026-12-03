@@ -127,7 +127,7 @@ func TestDoctorRuntimeSection_GCPIdentityTextAndJSON(t *testing.T) {
 			{
 				Name:    "gcp-identity",
 				Status:  "info",
-				Message: "service account=agent@proj.iam.gserviceaccount.com\x1b[31m, project=proj, workload identity binding=present (agent@proj.iam.gserviceaccount.com) on ServiceAccount \"default\" in namespace \"agents\"",
+				Message: "GCP identity of the doctor pod (not agent pods): service account=doctor@proj.iam.gserviceaccount.com\x1b[31m, project=proj; namespace \"agents\" ServiceAccount \"default\" workload identity binding=present (wi@other.iam.gserviceaccount.com)",
 			},
 		},
 	}
@@ -136,7 +136,7 @@ func TestDoctorRuntimeSection_GCPIdentityTextAndJSON(t *testing.T) {
 	tr := &doctorReport{stdout: &textBuf}
 	tr.runtimeSection("kubernetes", diag, scionruntime.DiagnosticOpts{Namespace: "agents"})
 	assert.Contains(t, textBuf.String(), "gcp-identity:")
-	assert.Contains(t, textBuf.String(), "agent@proj.iam.gserviceaccount.com")
+	assert.Contains(t, textBuf.String(), "doctor@proj.iam.gserviceaccount.com")
 	assert.NotContains(t, textBuf.String(), "\x1b")
 
 	var jsonBuf bytes.Buffer
@@ -156,7 +156,7 @@ func TestDoctorRuntimeSection_GCPIdentityTextAndJSON(t *testing.T) {
 	}
 	if assert.NotNil(t, found) {
 		assert.Equal(t, "info", found.Status)
-		assert.Contains(t, found.Message, "agent@proj.iam.gserviceaccount.com")
+		assert.Contains(t, found.Message, "doctor@proj.iam.gserviceaccount.com")
 		assert.NotContains(t, found.Message, "\x1b")
 	}
 }

@@ -155,7 +155,7 @@ type KubernetesRuntime struct {
 	volumeHealthProbeTimeout time.Duration
 
 	// gcpMetadataBaseURL, gcpMetadataClient, and gcpMetadataTimeout override
-	// the GCE metadata server probe in checkPodGCPIdentity (see
+	// the GCE metadata server probe in checkDoctorGCPIdentity (see
 	// k8s_doctor_gcp_identity.go). Zero values use the default link-local
 	// endpoint with a bounded, no-proxy HTTP client; tests inject a fake
 	// metadata server.
