@@ -38,15 +38,16 @@ import (
 // only attach holders (see TestSSEHandler_AgentMessagesFollowHistoryRule).
 func TestSSEHandler_DMMessagesScopedToParticipants(t *testing.T) {
 	agentID, projectID := tid("sse-dm-agent"), tid("sse-dm-project")
+	dmConvID := tid("sse-dm-conv")
 	const participant, member, other, owner = "user-dm-participant", "user-dm-member", "user-dm-other", "user-owner"
 	dmKey := "dm:agent:" + agentID + ":user:" + participant
 
 	messages := []*store.Message{
 		// Agent reply in the DM: agent, project and user subjects.
-		{ID: "dm-reply", ProjectID: projectID, AgentID: agentID, Channel: "web", ThreadID: dmKey,
+		{ID: "dm-reply", ProjectID: projectID, AgentID: agentID, Channel: "web", ConversationID: dmConvID,
 			Sender: "agent:a", SenderID: agentID, Recipient: "user:" + participant, RecipientID: participant, Msg: "private reply"},
 		// User prompt in the DM: agent subject only.
-		{ID: "dm-prompt", ProjectID: projectID, AgentID: agentID, Channel: "web", ThreadID: dmKey,
+		{ID: "dm-prompt", ProjectID: projectID, AgentID: agentID, Channel: "web", ConversationID: dmConvID,
 			Sender: "user:" + participant, SenderID: participant, Recipient: "agent:a", RecipientID: agentID, Msg: "private prompt"},
 		// Non-DM agent message to another user.
 		{ID: "plain", ProjectID: projectID, AgentID: agentID,
@@ -79,9 +80,15 @@ func TestSSEHandler_DMMessagesScopedToParticipants(t *testing.T) {
 							projectID + ":" + owner:       {ProjectID: projectID, UserID: owner, Role: store.ProjectRoleMember},
 						},
 					}
-					s := &sseAgentStore{mockAuthzStore: ms, agents: map[string]*store.Agent{
-						agentID: {ID: agentID, ProjectID: projectID, OwnerID: "user-owner"},
-					}}
+					s := &sseAgentStore{
+						mockAuthzStore: ms,
+						agents: map[string]*store.Agent{
+							agentID: {ID: agentID, ProjectID: projectID, OwnerID: "user-owner"},
+						},
+						conversations: map[string]*store.Conversation{
+							dmConvID: {ID: dmConvID, Kind: "direct", Surface: "native", ExternalRef: dmKey},
+						},
+					}
 					pub := NewChannelEventPublisher()
 					defer pub.Close()
 					ws := &WebServer{store: s, events: pub, authzService: NewAuthzService(s, slog.Default())}
@@ -242,26 +249,43 @@ func TestPublishUserMessage_DMSubjectsScoped(t *testing.T) {
 	agentDM := "dm:agent:" + agentID + ":user:" + userA
 	userDM := "dm:user:" + userA + ":user:" + userB
 
-	var cases []*store.Message
+	type dmCase struct {
+		msg   *store.Message
+		dmKey string
+	}
+	var cases []dmCase
 	for _, channel := range []string{"web", "", "slack"} {
 		for _, projID := range []string{projectID, ""} {
 			cases = append(cases,
 				// Agent reply in an agent DM.
-				&store.Message{ID: "reply", ProjectID: projID, AgentID: agentID, Channel: channel, ThreadID: agentDM,
-					Sender: "agent:a", SenderID: agentID, Recipient: "user:" + userA, RecipientID: userA},
+				dmCase{
+					msg: &store.Message{ID: "reply", ProjectID: projID, AgentID: agentID, Channel: channel,
+						Sender: "agent:a", SenderID: agentID, Recipient: "user:" + userA, RecipientID: userA},
+					dmKey: agentDM,
+				},
 				// User prompt in an agent DM.
-				&store.Message{ID: "prompt", ProjectID: projID, AgentID: agentID, Channel: channel, ThreadID: agentDM,
-					Sender: "user:" + userA, SenderID: userA, Recipient: "agent:a", RecipientID: agentID},
+				dmCase{
+					msg: &store.Message{ID: "prompt", ProjectID: projID, AgentID: agentID, Channel: channel,
+						Sender: "user:" + userA, SenderID: userA, Recipient: "agent:a", RecipientID: agentID},
+					dmKey: agentDM,
+				},
 				// User-to-user DM, with and without an agent id.
-				&store.Message{ID: "u2u", ProjectID: projID, Channel: channel, ThreadID: userDM,
-					Sender: "user:" + userA, SenderID: userA, Recipient: "user:" + userB, RecipientID: userB},
-				&store.Message{ID: "u2u-agent", ProjectID: projID, AgentID: agentID, Channel: channel, ThreadID: userDM,
-					Sender: "user:" + userB, SenderID: userB, Recipient: "user:" + userA, RecipientID: userA},
+				dmCase{
+					msg: &store.Message{ID: "u2u", ProjectID: projID, Channel: channel,
+						Sender: "user:" + userA, SenderID: userA, Recipient: "user:" + userB, RecipientID: userB},
+					dmKey: userDM,
+				},
+				dmCase{
+					msg: &store.Message{ID: "u2u-agent", ProjectID: projID, AgentID: agentID, Channel: channel,
+						Sender: "user:" + userB, SenderID: userB, Recipient: "user:" + userA, RecipientID: userA},
+					dmKey: userDM,
+				},
 			)
 		}
 	}
 
-	for _, msg := range cases {
+	for _, tc := range cases {
+		msg := tc.msg
 		t.Run(msg.ID+"/"+msg.Channel+"/"+msg.ProjectID, func(t *testing.T) {
 			var subjects []string
 			var payloads [][]byte
@@ -272,14 +296,14 @@ func TestPublishUserMessage_DMSubjectsScoped(t *testing.T) {
 				payloads = append(payloads, data)
 			}}
 			msg.CreatedAt = time.Unix(0, 0)
-			b.PublishUserMessage(context.Background(), msg, nil, nil)
+			b.PublishUserMessage(context.Background(), msg, nil, nil, WithChatConversationKey(tc.dmKey), WithChatConversationKind("direct"))
 			require.NotEmpty(t, subjects)
 
-			participants := dmUserParticipants(msg.ThreadID)
+			participants := dmUserParticipants(tc.dmKey)
 			// user.<id>.* subjects are scoped to the session user with that
 			// id. The chat.dm fan-out names both DM key slots, so the agent
 			// slot of an agent DM also gets one; no web session has that id.
-			keyParts := strings.Split(msg.ThreadID, ":")
+			keyParts := strings.Split(tc.dmKey, ":")
 			keyIDs := []string{keyParts[2], keyParts[4]}
 			for i, subject := range subjects {
 				tokens := strings.Split(subject, ".")
@@ -302,13 +326,15 @@ func TestPublishUserMessage_DMSubjectsScoped(t *testing.T) {
 	}
 }
 
-// TestSSEViewer_DMThreadIDWithGroupConversationDenied checks O1: while
-// thread_id is dual-written, a UserMessageEvent with a dm: threadId naming
-// user A and a group conversationId must NOT be delivered to attach-holder B.
-func TestSSEViewer_DMThreadIDWithGroupConversationDenied(t *testing.T) {
+// TestSSEViewer_GroupConversationAuthoritativeOverThreadID verifies P5e:
+// when conversationId is present, dmAllows checks the conversation's kind and
+// participants (decideDM) rather than the retired threadId prefix.
+func TestSSEViewer_GroupConversationAuthoritativeOverThreadID(t *testing.T) {
 	const userA, userB, agentID, groupConvID = "user-a", "user-b", "agent-1", "conv-group-1"
 	viewerB := &sseMessageViewer{
-		userID: userB,
+		userID:    userB,
+		attach:    map[string]bool{},
+		dmAllowed: map[string]bool{},
 		decideDM: func(convID string) (bool, bool) {
 			// Group conversation allows non-participants through the conversation check.
 			return convID == groupConvID, true
@@ -320,5 +346,5 @@ func TestSSEViewer_DMThreadIDWithGroupConversationDenied(t *testing.T) {
 	}
 	payload := `{"id":"m1","agentId":"` + agentID + `","threadId":"dm:agent:` + agentID + `:user:` + userA + `","conversationId":"` + groupConvID + `","senderId":"` + agentID + `","recipientId":"` + userA + `"}`
 	evt := Event{Subject: "agent." + agentID + ".message", Data: []byte(payload)}
-	assert.False(t, viewerB.visible(evt), "dm: threadId naming user A must block delivery to attach-holder B even with a group conversationId")
+	assert.True(t, viewerB.visible(evt), "group conversationId must be authoritative over threadId prefix")
 }

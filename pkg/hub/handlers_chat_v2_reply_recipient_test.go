@@ -248,7 +248,7 @@ func TestReplyRecipient_DeletedSender_Unreachable(t *testing.T) {
 	// deleted failure reason and code as well.
 	pub := NewChannelEventPublisher()
 	t.Cleanup(pub.Close)
-	srv.events = pub
+	srv.SetEventPublisher(pub)
 	sseCh, sseUnsub := pub.Subscribe("project." + proj.ID + ".chat.message")
 	defer sseUnsub()
 
@@ -495,7 +495,7 @@ func TestReplyRecipient_HardDeletedSender_Unreachable(t *testing.T) {
 	// deleted failure reason and code as well.
 	pub := NewChannelEventPublisher()
 	t.Cleanup(pub.Close)
-	srv.events = pub
+	srv.SetEventPublisher(pub)
 	sseCh, sseUnsub := pub.Subscribe("project." + proj.ID + ".chat.message")
 	defer sseUnsub()
 

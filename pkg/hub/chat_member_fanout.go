@@ -82,7 +82,7 @@ func (s *Server) fanOutThreadMessageToMembersAsync(ctx context.Context, msg *sto
 		defer func() {
 			if rec := recover(); rec != nil {
 				s.messageLog.Error("chat member fan-out: panic",
-					"thread", msg.ThreadID, "panic_type", fmt.Sprintf("%T", rec))
+					"conversation_id", msg.ConversationID, "panic_type", fmt.Sprintf("%T", rec))
 			}
 		}()
 		ctx, cancel := context.WithTimeout(ctx, s.chatMemberFanout.withDefaults().timeout)
@@ -259,7 +259,7 @@ func (s *Server) fanOutThreadMessageToMembers(ctx context.Context, msg *store.Me
 	participants, err := s.store.ListParticipants(ctx, conv.ID)
 	if err != nil {
 		s.messageLog.Warn("chat member fan-out: participant lookup failed",
-			"thread", msg.ThreadID, "error", err)
+			"conversation_id", msg.ConversationID, "error", err)
 		return
 	}
 	if len(participants) == 0 {
@@ -268,7 +268,7 @@ func (s *Server) fanOutThreadMessageToMembers(ctx context.Context, msg *store.Me
 	project, err := s.store.GetProject(ctx, msg.ProjectID)
 	if err != nil || project == nil {
 		s.messageLog.Warn("chat member fan-out: project lookup failed",
-			"thread", msg.ThreadID, "error", err)
+			"conversation_id", msg.ConversationID, "error", err)
 		return
 	}
 	resource := projectResource(project)
@@ -285,7 +285,7 @@ func (s *Server) fanOutThreadMessageToMembers(ctx context.Context, msg *store.Me
 		// say so rather than silently skipping the remaining members.
 		if err := ctx.Err(); err != nil {
 			s.messageLog.Warn("chat member fan-out: ran out of time; publishing to members found so far",
-				"thread", msg.ThreadID, "recipients", len(recipients), "error", err)
+				"conversation_id", msg.ConversationID, "recipients", len(recipients), "error", err)
 			break
 		}
 		u, err := s.store.GetUser(ctx, p.PrincipalID)
@@ -298,7 +298,7 @@ func (s *Server) fanOutThreadMessageToMembers(ctx context.Context, msg *store.Me
 		}
 		if len(recipients) >= bound {
 			s.messageLog.Warn("chat member fan-out: members over bound; truncating",
-				"thread", msg.ThreadID, "bound", bound)
+				"conversation_id", msg.ConversationID, "bound", bound)
 			break
 		}
 		recipients = append(recipients, u.ID)

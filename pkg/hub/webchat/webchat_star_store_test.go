@@ -310,8 +310,12 @@ func TestMessageStarStore_SQLite(t *testing.T) {
 		addMsg: func(t *testing.T, id, channel, threadID, conversationID string, created time.Time) {
 			require.NoError(t, s.CreateMessage(context.Background(), &store.Message{
 				ID: id, ProjectID: projectID, Sender: "user:x@test.com", Recipient: "chat", Msg: "m " + id,
-				Type: "chat", Channel: channel, ThreadID: threadID, ConversationID: conversationID, CreatedAt: created,
+				Type: "chat", Channel: channel, ConversationID: conversationID, CreatedAt: created,
 			}))
+			if threadID != "" {
+				_, err := db.Exec(`UPDATE messages SET thread_id = ? WHERE id = ?`, threadID, id)
+				require.NoError(t, err)
+			}
 		},
 		moveMsg: func(t *testing.T, id, threadID string) {
 			_, err := db.Exec(`UPDATE messages SET thread_id = ?, conversation_id = COALESCE((SELECT conversation_id FROM webchat_topic WHERE id = ?), conversation_id) WHERE id = ?`, threadID, threadID, id)

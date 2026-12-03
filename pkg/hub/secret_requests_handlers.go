@@ -251,10 +251,24 @@ func (s *Server) loadSecretRequestCard(w http.ResponseWriter, ctx context.Contex
 	var promptMsg *store.Message
 	if m, merr := s.store.GetMessage(ctx, msgID); merr == nil && m != nil {
 		promptMsg = m
+	} else if merr != nil && !errors.Is(merr, store.ErrNotFound) {
+		writeErrorFromErr(w, merr, "")
+		return nil, "", nil, false
 	}
 	chatKey := rows[0].ChatKey
-	if chatKey == "" && promptMsg != nil {
-		chatKey = promptMsg.ThreadID
+	if chatKey == "" {
+		convID := rows[0].ConversationID
+		if convID == "" && promptMsg != nil {
+			convID = promptMsg.ConversationID
+		}
+		if convID != "" {
+			derived, cerr := s.chatKeyForConversationID(ctx, convID)
+			if cerr != nil {
+				writeErrorFromErr(w, cerr, "")
+				return nil, "", nil, false
+			}
+			chatKey = derived
+		}
 	}
 	return rows, chatKey, promptMsg, true
 }
@@ -386,8 +400,14 @@ func (s *Server) publishSecretRequestRowUpdated(ctx context.Context, row *store.
 	}
 	chatKey := row.ChatKey
 	if chatKey == "" {
-		if prompt, err := s.store.GetMessage(ctx, row.MessageID); err == nil && prompt != nil {
-			chatKey = prompt.ThreadID
+		convID := row.ConversationID
+		if convID == "" && row.MessageID != "" {
+			if prompt, err := s.store.GetMessage(ctx, row.MessageID); err == nil && prompt != nil {
+				convID = prompt.ConversationID
+			}
+		}
+		if convID != "" {
+			chatKey, _ = s.chatKeyForConversationID(ctx, convID)
 		}
 	}
 	if chatKey == "" {
@@ -818,7 +838,6 @@ func (s *Server) handleSecretRequestFulfill(w http.ResponseWriter, r *http.Reque
 		ID:             api.NewUUID(),
 		ProjectID:      rows[0].ProjectID,
 		ConversationID: rows[0].ConversationID,
-		ThreadID:       chatKey,
 		Sender:         userSenderAddress(user),
 		SenderID:       user.ID(),
 		Recipient:      "agent:" + rows[0].AgentName,
@@ -1064,7 +1083,6 @@ func (s *Server) handleSecretRequestDismiss(w http.ResponseWriter, r *http.Reque
 		ID:             api.NewUUID(),
 		ProjectID:      rows[0].ProjectID,
 		ConversationID: rows[0].ConversationID,
-		ThreadID:       chatKey,
 		Sender:         userSenderAddress(user),
 		SenderID:       user.ID(),
 		Recipient:      "agent:" + rows[0].AgentName,

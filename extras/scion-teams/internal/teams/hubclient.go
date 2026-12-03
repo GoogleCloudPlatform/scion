@@ -109,6 +109,31 @@ func teamsInboundConversation(msg *messages.StructuredMessage) plugin.InboundCon
 	return ic
 }
 
+// stripPrivateMetadata returns a shallow copy of msg with key removed from a
+// cloned Metadata map so plugin-private keys used to derive InboundConversation
+// do not leak into the agent delivery envelope.
+func stripPrivateMetadata(msg *messages.StructuredMessage, key string) *messages.StructuredMessage {
+	if msg == nil || len(msg.Metadata) == 0 {
+		return msg
+	}
+	if _, ok := msg.Metadata[key]; !ok {
+		return msg
+	}
+	cp := *msg
+	meta := make(map[string]string, len(msg.Metadata)-1)
+	for k, v := range msg.Metadata {
+		if k != key {
+			meta[k] = v
+		}
+	}
+	if len(meta) > 0 {
+		cp.Metadata = meta
+	} else {
+		cp.Metadata = nil
+	}
+	return &cp
+}
+
 // DeliverInbound sends a structured message to the hub's inbound endpoint.
 func (c *HubClient) DeliverInbound(ctx context.Context, topic string, msg *messages.StructuredMessage) error {
 	c.mu.RLock()
@@ -117,7 +142,7 @@ func (c *HubClient) DeliverInbound(ctx context.Context, topic string, msg *messa
 
 	payload := inboundPayload{
 		Topic:   topic,
-		Message: msg,
+		Message: stripPrivateMetadata(msg, "teams_legacy_ref"),
 	}
 	if hubInboundConv {
 		payload.InboundConversation = teamsInboundConversation(msg)

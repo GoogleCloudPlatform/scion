@@ -546,6 +546,10 @@ type eventBuilder struct {
 	// receive waiting inbox hints for an agent in projectID owned by ownerID
 	// (owner plus project members, ptone/scion#9300).
 	inboxWaitingRecipients atomic.Pointer[func(ctx context.Context, projectID, ownerID string) []string]
+	// conversationResolver, when set, resolves a conversation's kind and
+	// native web chat projection key ("dm:..." or topic UUID) from its
+	// conversation ID for PublishUserMessage / PublishChatMemberMessage.
+	conversationResolver atomic.Pointer[func(ctx context.Context, conversationID string) (kind, chatKey string)]
 	// waitingMu guards waitingAgents, which tracks agent IDs whose last
 	// published status had activity == waiting_for_input so PublishAgentStatus
 	// resolves project members and fans out waiting hints whenever the current
@@ -567,6 +571,13 @@ type inboxWaitingRecipientsSetter interface {
 	SetInboxWaitingRecipients(fn func(ctx context.Context, projectID, ownerID string) []string)
 }
 
+// conversationResolverSetter is implemented by event publishers backed by
+// eventBuilder so Server.SetEventPublisher can wire conversation-based SSE
+// subject fan-out and projection keys.
+type conversationResolverSetter interface {
+	SetConversationResolver(fn func(ctx context.Context, conversationID string) (kind, chatKey string))
+}
+
 // SetInboxHintEnabled sets the gate checked by PublishAgentStatus before
 // emitting user.<userID>.inbox waiting hints. Passing nil disables hints.
 func (p *eventBuilder) SetInboxHintEnabled(fn func() bool) {
@@ -586,6 +597,28 @@ func (p *eventBuilder) SetInboxWaitingRecipients(fn func(ctx context.Context, pr
 		return
 	}
 	p.inboxWaitingRecipients.Store(&fn)
+}
+
+// SetConversationResolver sets the resolver used by PublishUserMessage and
+// PublishChatMemberMessage to derive conversation kind and native chat key
+// from store.Message.ConversationID.
+func (p *eventBuilder) SetConversationResolver(fn func(ctx context.Context, conversationID string) (kind, chatKey string)) {
+	if fn == nil {
+		p.conversationResolver.Store(nil)
+		return
+	}
+	p.conversationResolver.Store(&fn)
+}
+
+func (p *eventBuilder) resolveConversation(ctx context.Context, conversationID string) (kind, chatKey string) {
+	if conversationID == "" {
+		return "", ""
+	}
+	fn := p.conversationResolver.Load()
+	if fn == nil {
+		return "", ""
+	}
+	return (*fn)(ctx, conversationID)
 }
 
 func (p *eventBuilder) shouldEmitInboxHint() bool {
@@ -1468,9 +1501,20 @@ func (p *eventBuilder) PublishUserMessage(ctx context.Context, msg *store.Messag
 	// project.<id>.user.message carry the AttachmentStore's attachments only:
 	// the hub's agent messages stream, which a user access token may open,
 	// reads agent.<id>.message (ptone/scion#4596).
-	evt := userMessageEvent(msg, legacyAttachmentRefs(attachments))
 	chatOpts := chatEventOptionsOf(opts)
-	chatEvt := withChatDecisionPayload(withChatArtifactRefs(userMessageEvent(msg, attachments), artifactRefs), chatOpts.decision)
+	convKind := chatOpts.conversationKind
+	chatKey := chatOpts.conversationKey
+	if (convKind == "" || chatKey == "") && msg.ConversationID != "" {
+		rKind, rKey := p.resolveConversation(ctx, msg.ConversationID)
+		if convKind == "" {
+			convKind = rKind
+		}
+		if chatKey == "" {
+			chatKey = rKey
+		}
+	}
+	evt := userMessageEvent(msg, legacyAttachmentRefs(attachments), chatKey)
+	chatEvt := withChatDecisionPayload(withChatArtifactRefs(userMessageEvent(msg, attachments, chatKey), artifactRefs), chatOpts.decision)
 	// Only fan out to user-inbox and project-level subjects when the
 	// recipient is actually a human user. For user→agent messages the
 	// RecipientID is the agent UUID, so publishing to user.<agentID>
@@ -1486,38 +1530,37 @@ func (p *eventBuilder) PublishUserMessage(ctx context.Context, msg *store.Messag
 	if msg.AgentID != "" {
 		p.sink("agent."+msg.AgentID+".message", evt)
 	}
-	// Fan out to project-scoped chat subject for web-channel messages with
-	// topic thread_ids (UUID, not dm: prefixed). This enables shared-space
-	// SSE: all project members see the message, not just the direct
-	// recipient. Wave-2 §4.4.
-	if msg.Channel == "web" && msg.ProjectID != "" && msg.ThreadID != "" &&
-		!strings.HasPrefix(msg.ThreadID, "dm:") &&
-		!strings.HasPrefix(msg.ThreadID, "agent:") {
+	// Fan out to project-scoped chat subject for web-channel native topic
+	// conversations (not direct/DM). This enables shared-space SSE: all project
+	// members see the message, not just the direct recipient. Wave-2 §4.4.
+	if msg.Channel == "web" && msg.ProjectID != "" && chatKey != "" &&
+		convKind != "direct" &&
+		!strings.HasPrefix(chatKey, "dm:") &&
+		!strings.HasPrefix(chatKey, "agent:") {
 		p.sink("project."+msg.ProjectID+".chat.message", chatEvt)
 	}
 	// Fan out DM messages to user.<id>.chat.dm for both participants so the
 	// v2 frontend (which subscribes to user.<self>.chat.>) receives real-time
 	// DM updates. The wave-1 user.<id>.message subject above is kept for
 	// backward compat. Wave-2 §4.4.
-	if msg.Channel == "web" && msg.ThreadID != "" && strings.HasPrefix(msg.ThreadID, "dm:") {
-		// Publish to both participants extracted from the DM key.
-		dmParts := strings.Split(msg.ThreadID, ":")
-		if len(dmParts) >= 5 {
-			id1, id2 := dmParts[2], dmParts[4]
-			p.sink("user."+id1+".chat.dm", chatEvt)
-			if id2 != id1 {
-				p.sink("user."+id2+".chat.dm", chatEvt)
+	if msg.Channel == "web" && (convKind == "direct" || strings.HasPrefix(chatKey, "dm:")) {
+		if strings.HasPrefix(chatKey, "dm:") {
+			// Publish to both participants extracted from the DM key.
+			dmParts := strings.Split(chatKey, ":")
+			if len(dmParts) >= 5 {
+				id1, id2 := dmParts[2], dmParts[4]
+				p.sink("user."+id1+".chat.dm", chatEvt)
+				if id2 != id1 {
+					p.sink("user."+id2+".chat.dm", chatEvt)
+				}
 			}
-		}
-	} else if msg.Channel == "web" && msg.ThreadID == "" && msg.ConversationID != "" &&
-		chatOpts.conversationKind == "direct" &&
-		msg.SenderID != "" && msg.RecipientID != "" &&
-		(strings.HasPrefix(msg.Sender, "user:") || strings.HasPrefix(msg.Recipient, "user:")) {
-		// P5d: web DMs sent via /agents/{id}/message no longer carry wire ThreadID;
-		// fan out to user.<id>.chat.dm only when the conversation is kind=direct.
-		p.sink("user."+msg.SenderID+".chat.dm", chatEvt)
-		if msg.RecipientID != msg.SenderID {
-			p.sink("user."+msg.RecipientID+".chat.dm", chatEvt)
+		} else if msg.ConversationID != "" &&
+			msg.SenderID != "" && msg.RecipientID != "" &&
+			(strings.HasPrefix(msg.Sender, "user:") || strings.HasPrefix(msg.Recipient, "user:")) {
+			p.sink("user."+msg.SenderID+".chat.dm", chatEvt)
+			if msg.RecipientID != msg.SenderID {
+				p.sink("user."+msg.RecipientID+".chat.dm", chatEvt)
+			}
 		}
 	}
 }
@@ -1551,9 +1594,11 @@ type chatEventOptions struct {
 	// decision is a decision prompt's decisions or a decision response.
 	decision *decisionEventPayload
 	// conversationKind is the resolved conversation kind ("direct", "group",
-	// etc.) when known by the caller, used to gate DM SSE fan-out when
-	// storeMsg.ThreadID is empty.
+	// etc.) when known by the caller.
 	conversationKind string
+	// conversationKey is the native web chat projection key ("dm:..." or
+	// topic UUID) when already known by the caller.
+	conversationKey string
 }
 
 // WithChatConversationKind records the resolved conversation kind on a
@@ -1561,6 +1606,14 @@ type chatEventOptions struct {
 func WithChatConversationKind(kind string) ChatEventOption {
 	return func(o *chatEventOptions) {
 		o.conversationKind = kind
+	}
+}
+
+// WithChatConversationKey records the native chat projection key ("dm:..." or
+// topic UUID) on a PublishUserMessage / PublishChatMemberMessage call.
+func WithChatConversationKey(key string) ChatEventOption {
+	return func(o *chatEventOptions) {
+		o.conversationKey = key
 	}
 }
 
@@ -1593,7 +1646,7 @@ func withChatDecisionPayload(evt UserMessageEvent, p *decisionEventPayload) User
 }
 
 // userMessageEvent builds the UserMessageEvent payload for msg.
-func userMessageEvent(msg *store.Message, attachments []AttachmentRef) UserMessageEvent {
+func userMessageEvent(msg *store.Message, attachments []AttachmentRef, chatKey string) UserMessageEvent {
 	evt := UserMessageEvent{
 		ID:             msg.ID,
 		ProjectID:      msg.ProjectID,
@@ -1608,7 +1661,7 @@ func userMessageEvent(msg *store.Message, attachments []AttachmentRef) UserMessa
 		AgentID:        msg.AgentID,
 		CreatedAt:      msg.CreatedAt.UTC().Format(time.RFC3339Nano),
 		Channel:        msg.Channel,
-		ThreadID:       msg.ThreadID,
+		ThreadID:       chatKey,
 		GroupID:        msg.GroupID,
 		ConversationID: msg.ConversationID,
 		Read:           msg.Read,
@@ -1639,7 +1692,12 @@ func (p *eventBuilder) PublishChatMemberMessage(ctx context.Context, msg *store.
 	if msg == nil || len(userIDs) == 0 {
 		return
 	}
-	evt := withChatDecisionPayload(withChatArtifactRefs(userMessageEvent(msg, attachments), artifactRefs), chatEventOptionsOf(opts).decision)
+	chatOpts := chatEventOptionsOf(opts)
+	chatKey := chatOpts.conversationKey
+	if chatKey == "" && msg.ConversationID != "" {
+		_, chatKey = p.resolveConversation(ctx, msg.ConversationID)
+	}
+	evt := withChatDecisionPayload(withChatArtifactRefs(userMessageEvent(msg, attachments, chatKey), artifactRefs), chatOpts.decision)
 	seen := make(map[string]bool, len(userIDs))
 	for _, id := range userIDs {
 		if id == "" || seen[id] {

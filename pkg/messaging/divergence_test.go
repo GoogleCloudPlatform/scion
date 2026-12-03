@@ -35,9 +35,7 @@ type mockQueryStore struct {
 func (m *mockQueryStore) ListMessages(_ context.Context, filter store.MessageFilter, _ store.ListOptions) (*store.ListResult[store.Message], error) {
 	var matched []store.Message
 	for _, msg := range m.messages {
-		if filter.ThreadID != "" && msg.ThreadID == filter.ThreadID {
-			matched = append(matched, msg)
-		} else if filter.SenderID != "" && filter.RecipientID != "" &&
+		if filter.SenderID != "" && filter.RecipientID != "" &&
 			msg.SenderID == filter.SenderID && msg.RecipientID == filter.RecipientID {
 			matched = append(matched, msg)
 		}
@@ -462,7 +460,7 @@ func TestCheckConversationConsistency_NoTotalCount(t *testing.T) {
 	ctx := context.Background()
 
 	thread := &countingQueryStore{mockQueryStore: mockQueryStore{messages: []store.Message{
-		{ID: "prior-thread", ThreadID: "t1", ConversationID: "conv-1"},
+		{ID: "prior-thread", ConversationID: "conv-1"},
 	}}}
 	if !CheckConversationConsistency(ctx, thread, "new-1", "conv-1", "t1", userID, agentID, logger) {
 		t.Fatal("thread lookup: expected consistent")

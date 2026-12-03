@@ -4092,7 +4092,6 @@ type Message struct {
 	AgentID        string    `json:"agentId"` // The agent involved (sender or recipient)
 	GroupID        string    `json:"groupId,omitempty"`
 	Channel        string    `json:"channel,omitempty"`
-	ThreadID       string    `json:"threadId,omitempty"`
 	ConversationID string    `json:"conversationId,omitempty"`
 	CreatedAt      time.Time `json:"createdAt"`
 	// Cross-project provenance (Phase 2, D4).
@@ -4258,7 +4257,6 @@ type MessageFilter struct {
 	// keeping sole-copy mention rows visible (ptone/scion#8303).
 	ExcludeFanoutCopies bool
 	Channel             string    // Filter by channel (e.g. "web", "discord")
-	ThreadID            string    // Filter by thread_id (wave-2 conversation key)
 	ConversationID      string    // Filter by conversation_id (S4 conversation model)
 	Before              time.Time // Upper bound for created_at (exclusive)
 	After               time.Time // Lower bound for created_at (exclusive)

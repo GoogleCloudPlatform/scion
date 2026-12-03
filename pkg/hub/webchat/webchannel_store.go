@@ -308,10 +308,6 @@ type WebChatStore interface {
 	// MessageCount populated.
 	PromoteDM(ctx context.Context, topic WebChatTopic, keys PromoteKeys) (*WebChatTopic, error)
 
-	// UpdateThreadID re-keys all messages from oldThreadID to newThreadID.
-	// Returns the number of rows affected.
-	UpdateThreadID(ctx context.Context, oldThreadID, newThreadID string) (int, error)
-
 	// SoftDeleteDM atomically soft-deletes a native DM's live conversation row
 	// (when present), removes its thread-group membership, and clears its
 	// webchat_dm, webchat_read_state, and webchat_mention rows.
@@ -2436,9 +2432,6 @@ func (s *SqliteWebChatStore) GetTopicConversationIDIncludingDeleted(ctx context.
 
 // runMigrations executes idempotent data migrations.
 func (s *SqliteWebChatStore) runMigrations() error {
-	if err := s.migrateThreadIDs(DefaultMigrationBatchSize); err != nil {
-		return fmt.Errorf("thread_id backfill: %w", err)
-	}
 	if err := s.seedFromWave1(); err != nil {
 		return fmt.Errorf("wave-1 seed: %w", err)
 	}
@@ -2892,62 +2885,6 @@ func (s *SqliteWebChatStore) markMigrationCompleted(name string) error {
 	const query = `INSERT INTO webchat_migrations (name, completed_at) VALUES (?, ?)`
 	_, err := s.db.Exec(query, name, time.Now().UTC().Format(time.RFC3339Nano))
 	return err
-}
-
-// migrateThreadIDs backfills thread_id from "agent:<id>" to "dm:agent:<aid>:user:<uid>"
-// for web channel messages. Processes in batches to avoid locking.
-func (s *SqliteWebChatStore) migrateThreadIDs(batchSize int) error {
-	done, err := s.migrationCompleted("thread_id_backfill")
-	if err != nil {
-		return err
-	}
-	if done {
-		return nil
-	}
-
-	// messages is Ent-managed and may not exist yet. With no table there is
-	// nothing to backfill, so leave the migration unrecorded: the next Init
-	// runs it once the table exists.
-	tableExists, err := s.tableExists(context.Background(), "messages")
-	if err != nil {
-		return err
-	}
-	if !tableExists {
-		slog.Debug("Webchat thread_id backfill deferred: messages table does not exist yet")
-		return nil
-	}
-
-	for {
-		res, err := s.db.Exec(`
-UPDATE messages SET thread_id = 'dm:agent:' ||
-    CASE
-        WHEN sender LIKE 'agent:%' THEN sender_id
-        ELSE recipient_id
-    END || ':user:' ||
-    CASE
-        WHEN sender LIKE 'agent:%' THEN
-            CASE WHEN recipient_id != '' THEN recipient_id ELSE REPLACE(recipient, 'user:', '') END
-        ELSE
-            CASE WHEN sender_id != '' THEN sender_id ELSE REPLACE(sender, 'user:', '') END
-    END
-WHERE channel = 'web'
-  AND thread_id LIKE 'agent:%'
-  AND rowid IN (
-      SELECT rowid FROM messages
-       WHERE channel = 'web' AND thread_id LIKE 'agent:%'
-       LIMIT ?
-  )
-`, batchSize)
-		if err != nil {
-			return fmt.Errorf("batch update: %w", err)
-		}
-		n, _ := res.RowsAffected()
-		if n == 0 {
-			break
-		}
-	}
-
-	return s.markMigrationCompleted("thread_id_backfill")
 }
 
 // seedFromWave1 populates webchat_dm and webchat_read_state from the wave-1
@@ -3412,17 +3349,6 @@ func (s *SqliteWebChatStore) UpdateMessageContent(ctx context.Context, messageID
 // DM-to-Space Promotion methods (SQLite)
 // ---------------------------------------------------------------------------
 
-// UpdateThreadID re-keys all messages from oldThreadID to newThreadID.
-func (s *SqliteWebChatStore) UpdateThreadID(ctx context.Context, oldThreadID, newThreadID string) (int, error) {
-	const query = `UPDATE messages SET thread_id = ? WHERE thread_id = ?`
-	res, err := s.db.ExecContext(ctx, query, newThreadID, oldThreadID)
-	if err != nil {
-		return 0, fmt.Errorf("webchat store: update thread_id: %w", err)
-	}
-	n, _ := res.RowsAffected()
-	return int(n), nil
-}
-
 // DeleteTopicOptions configures DeleteTopicWithOptions.
 type DeleteTopicOptions struct {
 	// ArchivedAware enables the last-active-thread rule (archived threads do
@@ -3659,19 +3585,14 @@ func (s *SqliteWebChatStore) PromoteDM(ctx context.Context, topic WebChatTopic, 
 		}
 	}
 
-	// Step 2: Re-key all messages — set thread_id AND conversation_id in a
-	// single UPDATE so there is no window where one has moved and the other
-	// has not.
+	// Step 2: Re-point all messages to topic.ConversationID (P5e: messages.thread_id
+	// is no longer written).
 	//
 	// The WHERE uses two arms:
-	//   1. conversation_id = directConvID (modern population — 99.7% of DM rows)
-	//   2. thread_id = dmKey (legacy arm — pre-conversation-stamp rows)
+	//   1. conversation_id = directConvID (modern population)
+	//   2. thread_id = dmKey (legacy arm — pre-P5e unbackfilled rows)
 	// The ? <> '' guard on arm 1 prevents an empty directConvID from matching
 	// every unstamped message on the hub (design §3.1 C2).
-	//
-	// C2a guard: if topic.ConversationID is empty (hasConversationsTable()
-	// returned false), set only thread_id to avoid blanking conversation_id
-	// on moved rows (design §3.1 C2a).
 	var res sql.Result
 	if topic.ConversationID != "" {
 		if hasMsgSeq {
@@ -3680,10 +3601,10 @@ func (s *SqliteWebChatStore) PromoteDM(ctx context.Context, topic WebChatTopic, 
 			// contiguous seqs in (created, id) order and update
 			// conversations.last_message_seq in the same tx (ptone/scion#8136).
 			res, err = tx.ExecContext(ctx,
-				`UPDATE messages SET thread_id = ?, conversation_id = ?, conversation_seq = NULL
+				`UPDATE messages SET conversation_id = ?, conversation_seq = NULL
 				 WHERE (? <> '' AND conversation_id = ?)
-				    OR thread_id = ?`,
-				topic.ID, topic.ConversationID,
+				    OR ((conversation_id IS NULL OR conversation_id = '') AND thread_id = ?)`,
+				topic.ConversationID,
 				directConvID, directConvID,
 				dmKey)
 			if err != nil {
@@ -3696,48 +3617,38 @@ func (s *SqliteWebChatStore) PromoteDM(ctx context.Context, topic WebChatTopic, 
 			}
 		} else {
 			res, err = tx.ExecContext(ctx,
-				`UPDATE messages SET thread_id = ?, conversation_id = ?
+				`UPDATE messages SET conversation_id = ?
 				 WHERE (? <> '' AND conversation_id = ?)
-				    OR thread_id = ?`,
-				topic.ID, topic.ConversationID,
+				    OR ((conversation_id IS NULL OR conversation_id = '') AND thread_id = ?)`,
+				topic.ConversationID,
 				directConvID, directConvID,
 				dmKey)
+			if err != nil {
+				return nil, fmt.Errorf("webchat store: re-key messages in promote: %w", err)
+			}
 		}
-	} else {
-		res, err = tx.ExecContext(ctx,
-			`UPDATE messages SET thread_id = ?
-			 WHERE (? <> '' AND conversation_id = ?)
-			    OR thread_id = ?`,
-			topic.ID,
-			directConvID, directConvID,
-			dmKey)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("webchat store: re-key messages in promote: %w", err)
-	}
 
-	// Step 2b: Stars follow the messages actually moved (both arms above):
-	// the new topic is the only conversation with thread_id = topic.ID, so
-	// this join selects exactly the re-keyed rows. Owner, message and save
-	// time stay; access is checked again on every read.
-	if _, err = tx.ExecContext(ctx,
-		`UPDATE webchat_message_star SET conversation_key = ?, project_id = ?
-		 WHERE message_id IN (SELECT id FROM messages WHERE thread_id = ?)`,
-		topic.ID, NullableString(topic.ProjectID), topic.ID); err != nil {
-		return nil, fmt.Errorf("webchat store: move stars in promote: %w", err)
-	}
+		// Step 2b: Stars follow the messages actually moved into topic.ConversationID.
+		// Owner, message and save time stay; access is checked again on every read.
+		if _, err = tx.ExecContext(ctx,
+			`UPDATE webchat_message_star SET conversation_key = ?, project_id = ?
+			 WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = ?)`,
+			topic.ID, NullableString(topic.ProjectID), topic.ConversationID); err != nil {
+			return nil, fmt.Errorf("webchat store: move stars in promote: %w", err)
+		}
 
-	// Step 2c: Reactions follow the messages actually moved in the same
-	// transaction so denormalized conversation_key, conversation_id, and
-	// project_id stay aligned with the promoted topic.
-	if _, err = tx.ExecContext(ctx,
-		`UPDATE webchat_message_reaction
-		 SET conversation_key = ?,
-		     conversation_id = CASE WHEN ? <> '' THEN ? ELSE conversation_id END,
-		     project_id = ?
-		 WHERE message_id IN (SELECT id FROM messages WHERE thread_id = ?)`,
-		topic.ID, topic.ConversationID, topic.ConversationID, NullableString(topic.ProjectID), topic.ID); err != nil {
-		return nil, fmt.Errorf("webchat store: move reactions in promote: %w", err)
+		// Step 2c: Reactions follow the messages actually moved into topic.ConversationID
+		// so denormalized conversation_key, conversation_id, and project_id stay aligned
+		// with the promoted topic.
+		if _, err = tx.ExecContext(ctx,
+			`UPDATE webchat_message_reaction
+			 SET conversation_key = ?,
+			     conversation_id = CASE WHEN ? <> '' THEN ? ELSE conversation_id END,
+			     project_id = ?
+			 WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = ?)`,
+			topic.ID, topic.ConversationID, topic.ConversationID, NullableString(topic.ProjectID), topic.ConversationID); err != nil {
+			return nil, fmt.Errorf("webchat store: move reactions in promote: %w", err)
+		}
 	}
 
 	// Step 3: Migrate read state
@@ -3761,8 +3672,10 @@ func (s *SqliteWebChatStore) PromoteDM(ctx context.Context, topic WebChatTopic, 
 	}
 
 	// Populate topic with the message count for the response
-	n, _ := res.RowsAffected()
-	topic.MessageCount = int(n)
+	if res != nil {
+		n, _ := res.RowsAffected()
+		topic.MessageCount = int(n)
+	}
 	return &topic, nil
 }
 

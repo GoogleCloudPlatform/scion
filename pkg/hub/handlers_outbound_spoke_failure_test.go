@@ -459,7 +459,7 @@ func TestHandleAgentOutboundMessage_ReservedChannelIsBadRequest(t *testing.T) {
 	f.proxy.Start()
 	t.Cleanup(f.proxy.Stop)
 
-	rr := f.sendRequest(t, OutboundMessageRequest{
+	rr := postLegacyOutboundRequest(t, f.srv, f.project.ID, f.agent.ID, legacyOutboundWireRequest{
 		Recipient: "user:" + f.user.Email,
 		Msg:       "hello on a reserved channel",
 		Channel:   eventbus.InProcessBusName,

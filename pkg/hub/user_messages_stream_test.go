@@ -331,7 +331,6 @@ func TestUserMeMessagesStream_DeliveryDedupAndBoundary(t *testing.T) {
 		Msg:             "hello dm",
 		Type:            "instruction",
 		Channel:         "web",
-		ThreadID:        "dm:agent:" + f.agentA.ID + ":user:" + f.member,
 		ConversationID:  dmConvA.ID,
 		ConversationSeq: 3,
 		CreatedAt:       now,
@@ -808,7 +807,6 @@ func TestUserMeMessagesStream_VisitorOwnDMAndRevocation(t *testing.T) {
 		Msg:             "hello visitor",
 		Type:            "instruction",
 		Channel:         "web",
-		ThreadID:        ownDMKey,
 		ConversationID:  ownDMConv.ID,
 		ConversationSeq: 5,
 		CreatedAt:       now,
@@ -1501,11 +1499,10 @@ func TestUserMeMessagesStream_ArtifactAttachmentStripping(t *testing.T) {
 			Msg:             "with artifact for visitor",
 			Type:            "instruction",
 			Channel:         "web",
-			ThreadID:        visitorDMKey,
 			ConversationID:  visitorDMConv.ID,
 			ConversationSeq: 1,
 			CreatedAt:       time.Now().UTC(),
-		}, []AttachmentRef{artifactRef})
+		}, []AttachmentRef{artifactRef}, visitorDMConv.ExternalRef)
 		ep.publish("user."+visitorID+".chat.dm", chatEvt)
 
 		fr, ok := waitUserSSEFrame(t, frames, 5*time.Second)

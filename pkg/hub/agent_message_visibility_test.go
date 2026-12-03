@@ -54,10 +54,10 @@ func TestSSEHandler_AgentMessagesFollowHistoryRule(t *testing.T) {
 		{ID: "to-other", ProjectID: projectID, AgentID: agentID, Channel: "web",
 			Sender: "agent:a", SenderID: agentID, Recipient: "user:" + other, RecipientID: other},
 		// Legacy agent:<slug> thread with another user.
-		{ID: "legacy-thread", ProjectID: projectID, AgentID: agentID, Channel: "web", ThreadID: "agent:a",
+		{ID: "legacy-thread", ProjectID: projectID, AgentID: agentID, Channel: "web",
 			Sender: "agent:a", SenderID: agentID, Recipient: "user:" + other, RecipientID: other},
 		// DM with another user relayed from another channel.
-		{ID: "relayed-dm", ProjectID: projectID, AgentID: agentID, Channel: "slack", ThreadID: "C123:1700000000.0001",
+		{ID: "relayed-dm", ProjectID: projectID, AgentID: agentID, Channel: "slack",
 			Sender: "user:" + other, SenderID: other, Recipient: "agent:a", RecipientID: agentID},
 		{ID: "relayed-reply", ProjectID: projectID, AgentID: agentID, Channel: "slack",
 			Sender: "agent:a", SenderID: agentID, Recipient: "user:" + other, RecipientID: other},

@@ -2061,13 +2061,17 @@ func TestHandleAgentOutboundMessage_DMSyncBackfill(t *testing.T) {
 	expectedKey, err := messages.DMConversationKey("agent", agent.ID, "user", user.ID)
 	require.NoError(t, err)
 
-	// 1. Verify the persisted message has Channel="web" and the correct ThreadID.
+	// 1. Verify the persisted message has Channel="web" and a direct ConversationID.
 	storedMsg, err := s.GetMessage(ctx, msgID)
 	require.NoError(t, err)
 	require.Equal(t, "web", storedMsg.Channel,
 		"persisted message must have Channel='web' for native-chat visibility")
-	require.Equal(t, expectedKey, storedMsg.ThreadID,
-		"persisted message must have ThreadID set to the derived dm: key")
+	require.NotEmpty(t, storedMsg.ConversationID,
+		"persisted message must have ConversationID set")
+	conv, err := s.GetConversation(ctx, storedMsg.ConversationID)
+	require.NoError(t, err)
+	require.Equal(t, expectedKey, conv.ExternalRef,
+		"persisted message's conversation must have ExternalRef set to the derived dm: key")
 
 	// 2. Verify webchat_dm rows were created for both participants.
 	agentDMs, err := wcs.ListDMs(ctx, agent.ID)
@@ -2098,12 +2102,10 @@ func TestHandleAgentOutboundMessage_DMSyncBackfill(t *testing.T) {
 	require.NotNil(t, userDM, "expected webchat_dm row with correct conversation key for user")
 	require.Equal(t, agent.ID, userDM.PeerID, "user's DM row should have agent as peer")
 
-	// 3. Verify the SSE fan-out guard would fire: Channel="web" and ThreadID
-	//    starts with "dm:". This is a structural assertion — if both fields
-	//    are correctly set, the condition at events.go:768 evaluates true.
+	// 3. Verify the SSE fan-out guard would fire: Channel="web" and direct conversation.
 	require.Equal(t, "web", storedMsg.Channel)
-	require.True(t, strings.HasPrefix(storedMsg.ThreadID, "dm:"),
-		"ThreadID must start with 'dm:' for SSE DM fan-out")
+	require.Equal(t, "direct", conv.Kind,
+		"conversation must have kind 'direct' for SSE DM fan-out")
 }
 
 // TestHandleAgentOutboundMessage_DMSyncBrokerPath verifies that when the broker
@@ -3277,8 +3279,6 @@ func TestOutboundMessage_NativeGroupConvRef(t *testing.T) {
 		"native group conversation should have conv:<id> recipient")
 	require.Equal(t, nativeConv.ID, storedMsg.RecipientID,
 		"native group conversation should have conversationID as recipientID")
-	require.Empty(t, storedMsg.ThreadID,
-		"native group conversation should have no thread ID")
 }
 
 // TestOutboundMessage_LegacyGroupConvRef verifies that sending an agent
@@ -3356,8 +3356,6 @@ func TestOutboundMessage_LegacyGroupConvRef(t *testing.T) {
 		"legacy group conversation must have thread-key recipient")
 	require.Equal(t, threadID, storedMsg.RecipientID,
 		"legacy group conversation must have threadID as recipientID")
-	require.Equal(t, threadID, storedMsg.ThreadID,
-		"legacy group conversation must have threadID backfilled")
 
 	// Verify channel was derived from surface "native" → "web" (DEF-158).
 	require.Equal(t, "web", storedMsg.Channel,

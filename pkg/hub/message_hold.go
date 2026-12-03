@@ -316,7 +316,6 @@ func (s *Server) persistScheduledMessageEvent(
 		Urgent:             payload.Interrupt,
 		AgentID:            agent.ID,
 		Channel:            reservedSchedulerChannel,
-		ThreadID:           scheduledEventID,
 		ScheduledEventID:   scheduledEventID,
 		DispatchState:      store.MessageDispatchDispatched,
 		CreatedAt:          createdAt,

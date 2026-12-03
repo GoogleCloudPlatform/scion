@@ -114,7 +114,7 @@ func (e *dmPeerEnv) sendDirect(t *testing.T, as *store.User, key string) *httpte
 func (e *dmPeerEnv) assertNothingStored(t *testing.T, sender *store.User, key string) {
 	t.Helper()
 	ctx := context.Background()
-	res, err := e.s.ListMessages(ctx, store.MessageFilter{ThreadID: key}, store.ListOptions{Limit: 10})
+	res, err := e.s.ListMessages(ctx, store.MessageFilter{ConversationID: testConvIDForKey(t, e.s, "", key)}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
 	require.Empty(t, res.Items, "refused send must not persist a message")
 	dms, err := e.wcs.ListDMs(ctx, sender.ID)

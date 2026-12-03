@@ -172,8 +172,6 @@ func TestCreateConversation_GroupMessageReachesThreadHistory(t *testing.T) {
 
 	stored, err := s.GetMessage(ctx, msgID)
 	require.NoError(t, err)
-	require.Equal(t, topicID, stored.ThreadID,
-		"ThreadID must equal the topic ID: group routing sets it from the thread: external_ref (handlers_agent_messaging.go DEF-160 branch)")
 	require.Equal(t, "web", stored.Channel,
 		"Channel must be 'web' so live SSE fan-out and the read-switch-OFF history filter both see it")
 	require.Equal(t, created.ID, stored.ConversationID)
@@ -245,7 +243,6 @@ func TestCreateThread_AgentOutboundConvRefAcceptsTopicID(t *testing.T) {
 
 	stored, err := s.GetMessage(ctx, msgID)
 	require.NoError(t, err)
-	require.Equal(t, createdTopic.ID, stored.ThreadID)
 	require.Equal(t, "web", stored.Channel)
 	require.Equal(t, linkedConvID, stored.ConversationID)
 

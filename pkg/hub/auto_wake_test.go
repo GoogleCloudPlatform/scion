@@ -1089,7 +1089,7 @@ func TestAutoWake_ChatSecondary(t *testing.T) {
 	}
 	mentionRow := func(t *testing.T, f *chatWakeFixture, agentID string) *store.Message {
 		t.Helper()
-		res, err := f.s.ListMessages(t.Context(), store.MessageFilter{ThreadID: f.topic}, store.ListOptions{Limit: 100})
+		res, err := f.s.ListMessages(t.Context(), store.MessageFilter{ConversationID: testConvIDForKey(t, f.s, f.proj.ID, f.topic)}, store.ListOptions{Limit: 100})
 		require.NoError(t, err)
 		for i := range res.Items {
 			if res.Items[i].RecipientID == agentID && res.Items[i].Type == messages.TypeMention {

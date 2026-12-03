@@ -156,20 +156,11 @@ func TestDirectConversation_ThreadID_RecipientMismatch_SameOnBothPaths(t *testin
 	})
 	require.NoError(t, err)
 
-	// The thread_id names a DM key between the agent and `user` — this
-	// matches the supplied recipient, so the pre-existing thread_id/recipient
-	// ownership check (S1) passes and does not mask the DEF-161 check.
-	threadDMKey, err := messages.DMConversationKey("agent", agent.ID, "user", user.ID)
-	require.NoError(t, err)
-
-	// Raw conversation_id (naming the agent/otherUser DM) + thread_id (naming
-	// the agent/user DM) + recipient user.Email.
+	// Raw conversation_id (naming the agent/otherUser DM) + recipient user.Email.
 	rawRR := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
 		Recipient:      "user:" + user.Email,
 		Msg:            "raw with thread",
 		ConversationID: dmConv.ID,
-		ThreadID:       threadDMKey,
-		Channel:        "web",
 	})
 	require.Equal(t, http.StatusBadRequest, rawRR.Code,
 		"raw conversation_id + thread_id: mismatched recipient must be rejected: %s",
@@ -180,8 +171,6 @@ func TestDirectConversation_ThreadID_RecipientMismatch_SameOnBothPaths(t *testin
 		Recipient:       "user:" + user.Email,
 		Msg:             "ref with thread",
 		ConversationRef: "conv:" + dmConv.ID,
-		ThreadID:        threadDMKey,
-		Channel:         "web",
 	})
 	require.Equal(t, http.StatusBadRequest, refRR.Code,
 		"conversation_ref + thread_id: mismatched recipient must be rejected: %s",

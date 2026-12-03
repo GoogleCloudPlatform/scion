@@ -185,8 +185,14 @@ func (k *secretRequestActionInboxKind) CardsFor(ctx context.Context, sc *actionI
 		first := b.rawRows[0]
 		chatKey := first.ChatKey
 		promptMsg := sc.getPromptMessage(ctx, b.msgID)
-		if chatKey == "" && promptMsg != nil {
-			chatKey = promptMsg.ThreadID
+		if chatKey == "" {
+			convID := first.ConversationID
+			if convID == "" && promptMsg != nil {
+				convID = promptMsg.ConversationID
+			}
+			if convID != "" {
+				chatKey, _ = k.srv.chatKeyForConversationID(ctx, convID)
+			}
 		}
 		intro := ""
 		if promptMsg != nil && first.IntroLength > 0 && first.IntroLength <= len(promptMsg.Msg) {

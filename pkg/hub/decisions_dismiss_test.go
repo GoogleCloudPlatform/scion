@@ -58,7 +58,7 @@ func TestDecisionPromptDismiss_Authorization(t *testing.T) {
 		require.NoError(t, err)
 		msg := &store.Message{
 			ID: api.NewUUID(), ProjectID: f.projA, Sender: "agent:" + f.agentA.Slug, SenderID: f.agentA.ID,
-			Recipient: "chat", ThreadID: f.topicA, Channel: "web", CreatedAt: createdAt,
+			Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.s, f.projA, f.topicA), Channel: "web", CreatedAt: createdAt,
 		}
 		_, err = f.s.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: msg, Intro: "Topic intro", AskerAgentID: f.agentA.ID, AskerAgentName: f.agentA.Slug, Decisions: decs,
@@ -73,7 +73,7 @@ func TestDecisionPromptDismiss_Authorization(t *testing.T) {
 		require.NoError(t, err)
 		msg := &store.Message{
 			ID: api.NewUUID(), ProjectID: f.projA, Sender: "agent:" + f.agentA.Slug, SenderID: f.agentA.ID,
-			Recipient: "user:" + f.owner, ThreadID: dmKey, Channel: "web", CreatedAt: createdAt,
+			Recipient: "user:" + f.owner, ConversationID: testEnsureConvForKey(t, f.s, f.projA, dmKey), Channel: "web", CreatedAt: createdAt,
 		}
 		_, err = f.s.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: msg, Intro: "DM intro", AskerAgentID: f.agentA.ID, AskerAgentName: f.agentA.Slug, Decisions: decs,
@@ -808,7 +808,7 @@ func TestDecisionPromptDismiss_TestModeMinAge(t *testing.T) {
 		require.NoError(t, err)
 		msg := &store.Message{
 			ID: api.NewUUID(), ProjectID: f.projA, Sender: "agent:" + f.agentA.Slug, SenderID: f.agentA.ID,
-			Recipient: "chat", ThreadID: f.topicA, Channel: "web",
+			Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.s, f.projA, f.topicA), Channel: "web",
 		}
 		res, err := f.s.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: msg, Intro: "Pick", AskerAgentID: f.agentA.ID, AskerAgentName: f.agentA.Slug, Decisions: decs,

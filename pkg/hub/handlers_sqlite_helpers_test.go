@@ -2220,7 +2220,6 @@ func seedAgentMessage(t *testing.T, s store.Store, proj *store.Project, topicID 
 		Msg:            content,
 		Type:           "chat",
 		AgentID:        agent.ID,
-		ThreadID:       topicID,
 		ConversationID: convID,
 		CreatedAt:      time.Now().UTC(),
 	}); err != nil {
@@ -2250,7 +2249,6 @@ func seedHumanMessage(t *testing.T, s store.Store, proj *store.Project, topicID,
 		Recipient:      "thread:" + topicID,
 		Msg:            content,
 		Type:           "chat",
-		ThreadID:       topicID,
 		ConversationID: convID,
 		CreatedAt:      time.Now().UTC(),
 	}); err != nil {
@@ -2574,13 +2572,18 @@ func enableWriteDenySwitch(t *testing.T, srv *Server) {
 // rather than narrowing it.
 type readStateAtPublishSpy struct {
 	noopEventPublisher
-	wcs WebChatStore
+	wcs         WebChatStore
+	resolveConv func(ctx context.Context, conversationID string) (string, string)
 
 	called                 bool
 	messageID              string
 	readStateAtPublish     *WebChatReadState
 	lastMessageIDAtPublish string
 	hasUnreadAtPublish     bool
+}
+
+func (p *readStateAtPublishSpy) SetConversationResolver(fn func(ctx context.Context, conversationID string) (string, string)) {
+	p.resolveConv = fn
 }
 
 // unreachableTestSetup creates a project and a topic whose default agent has
@@ -3731,22 +3734,33 @@ func testOIDCServerWithRoutes(t *testing.T) *Server {
 // marshalTestOutboundRequest marshals r for HTTP outbound-message tests,
 // preserving any test-populated Channel or ThreadID on the wire even though
 // production OutboundMessageRequest marks both json:"-" (P5d R1).
-func marshalTestOutboundRequest(r OutboundMessageRequest) ([]byte, error) {
-	return json.Marshal(struct {
-		OutboundMessageRequest
-		Channel  string `json:"channel,omitempty"`
-		ThreadID string `json:"thread_id,omitempty"`
-	}{
-		OutboundMessageRequest: r,
-		Channel:                r.Channel,
-		ThreadID:               r.ThreadID,
-	})
+// legacyOutboundWireRequest mirrors OutboundMessageRequest plus the removed
+// legacy wire fields (channel, thread_id) so tests can still post legacy JSON
+// payloads and verify ErrCodeLegacyMessageField rejection.
+type legacyOutboundWireRequest struct {
+	Recipient       string                        `json:"recipient,omitempty"`
+	RecipientID     string                        `json:"recipient_id,omitempty"`
+	Msg             string                        `json:"msg"`
+	Type            string                        `json:"type,omitempty"`
+	Urgent          bool                          `json:"urgent,omitempty"`
+	Broadcasted     bool                          `json:"broadcasted,omitempty"`
+	Channel         string                        `json:"channel,omitempty"`
+	ThreadID        string                        `json:"thread_id,omitempty"`
+	ConversationID  string                        `json:"conversation_id,omitempty"`
+	ConversationRef string                        `json:"conversation_ref,omitempty"`
+	Metadata        map[string]string             `json:"metadata,omitempty"`
+	Attachments     []string                      `json:"attachments,omitempty"`
+	Decisions       []messages.DecisionInput      `json:"decisions,omitempty"`
+	SecretRequests  []messages.SecretRequestInput `json:"secret_requests,omitempty"`
+	CommandRequest  *messages.CommandRequestInput `json:"command_request,omitempty"`
 }
 
-func postOutboundRequest(t *testing.T, srv *Server, projectID, agentID string, r OutboundMessageRequest) *httptest.ResponseRecorder {
+func marshalTestOutboundRequest(r OutboundMessageRequest) ([]byte, error) {
+	return json.Marshal(r)
+}
+
+func postOutboundRawJSON(t *testing.T, srv *Server, projectID, agentID string, body []byte) *httptest.ResponseRecorder {
 	t.Helper()
-	body, err := marshalTestOutboundRequest(r)
-	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agentID+"/outbound-message", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req = req.WithContext(contextWithIdentity(req.Context(), &agentIdentityWrapper{&AgentTokenClaims{
@@ -3757,6 +3771,20 @@ func postOutboundRequest(t *testing.T, srv *Server, projectID, agentID string, r
 	rr := httptest.NewRecorder()
 	srv.handleAgentOutboundMessage(rr, req, agentID)
 	return rr
+}
+
+func postLegacyOutboundRequest(t *testing.T, srv *Server, projectID, agentID string, r legacyOutboundWireRequest) *httptest.ResponseRecorder {
+	t.Helper()
+	body, err := json.Marshal(r)
+	require.NoError(t, err)
+	return postOutboundRawJSON(t, srv, projectID, agentID, body)
+}
+
+func postOutboundRequest(t *testing.T, srv *Server, projectID, agentID string, r OutboundMessageRequest) *httptest.ResponseRecorder {
+	t.Helper()
+	body, err := marshalTestOutboundRequest(r)
+	require.NoError(t, err)
+	return postOutboundRawJSON(t, srv, projectID, agentID, body)
 }
 
 // setupWebChannelBroker registers a "web" channel on srv so requests carrying
@@ -6098,7 +6126,7 @@ func (f *unreadFixture) dmWith(userID, peerKind, peer string) (key, msgID string
 	m := &store.Message{
 		ID: api.NewUUID(), ProjectID: f.proj.ID, Sender: peerKind + ":peer", SenderID: peer,
 		Recipient: "user:me", RecipientID: userID, Msg: "hello",
-		Type: messages.TypeInstruction, Channel: "web", ThreadID: key, ConversationID: convID,
+		Type: messages.TypeInstruction, Channel: "web", ConversationID: convID,
 		CreatedAt: time.Now().UTC().Add(time.Duration(f.seq) * time.Second),
 	}
 	require.NoError(f.t, f.s.CreateMessage(ctx, m))
@@ -6121,20 +6149,24 @@ func sortedTo(to []string) []string {
 	return c
 }
 
-func (p *readStateAtPublishSpy) PublishUserMessage(ctx context.Context, msg *store.Message, _ []AttachmentRef, _ []artifacts.MessageRef, _ ...ChatEventOption) {
+func (p *readStateAtPublishSpy) PublishUserMessage(ctx context.Context, msg *store.Message, _ []AttachmentRef, _ []artifacts.MessageRef, opts ...ChatEventOption) {
 	p.called = true
 	p.messageID = msg.ID
-	p.readStateAtPublish, _ = p.wcs.GetReadState(ctx, msg.SenderID, msg.ThreadID)
+	chatKey := chatEventOptionsOf(opts).conversationKey
+	if chatKey == "" && p.resolveConv != nil && msg.ConversationID != "" {
+		_, chatKey = p.resolveConv(ctx, msg.ConversationID)
+	}
+	p.readStateAtPublish, _ = p.wcs.GetReadState(ctx, msg.SenderID, chatKey)
 
-	if strings.HasPrefix(msg.ThreadID, "dm:") {
+	if strings.HasPrefix(chatKey, "dm:") {
 		dms, _ := p.wcs.ListDMs(ctx, msg.SenderID)
 		for _, dm := range dms {
-			if dm.ConversationKey == msg.ThreadID {
+			if dm.ConversationKey == chatKey {
 				p.lastMessageIDAtPublish = dm.LastMessageID
 				break
 			}
 		}
-	} else if topic, _ := p.wcs.GetTopic(ctx, msg.ThreadID); topic != nil {
+	} else if topic, _ := p.wcs.GetTopic(ctx, chatKey); topic != nil {
 		p.lastMessageIDAtPublish = topic.LastMessageID
 	}
 

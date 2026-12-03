@@ -465,7 +465,7 @@ func TestArtifactHostMessageRoute(t *testing.T) {
 		CreatedAt: now,
 	}))
 
-	// 1. Topic message (ThreadID -> topic in webChatStore).
+	// 1. Topic message without ConversationID (legacy thread_id only -> returns false).
 	require.NoError(t, s.CreateMessage(ctx, &store.Message{
 		ID:        msgTopicID,
 		ProjectID: projID,
@@ -473,11 +473,11 @@ func TestArtifactHostMessageRoute(t *testing.T) {
 		Recipient: "project:" + projID,
 		Msg:       "hello topic",
 		Type:      "instruction",
-		ThreadID:  topicID,
 		CreatedAt: now,
 	}))
+	testSetLegacyMessageThreadID(t, s, msgTopicID, topicID)
 
-	// 2. DM thread message (ThreadID starts with "dm:").
+	// 2. DM thread message without ConversationID (legacy thread_id only -> returns false).
 	require.NoError(t, s.CreateMessage(ctx, &store.Message{
 		ID:        msgDMThreadID,
 		ProjectID: projID,
@@ -485,9 +485,9 @@ func TestArtifactHostMessageRoute(t *testing.T) {
 		Recipient: "user:u2",
 		Msg:       "hello dm",
 		Type:      "instruction",
-		ThreadID:  dmKey,
 		CreatedAt: now,
 	}))
+	testSetLegacyMessageThreadID(t, s, msgDMThreadID, dmKey)
 
 	// 3. Direct conversation without ThreadID.
 	convDM := &store.Conversation{

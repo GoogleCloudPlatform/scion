@@ -57,7 +57,6 @@ func TestConversationMessageAttachment_GetMessagePayload(t *testing.T) {
 		Type:           "instruction",
 		Channel:        "web",
 		ConversationID: dm.ID,
-		ThreadID:       dm.ExternalRef,
 		DispatchState:  store.MessageDispatchDispatched,
 		CreatedAt:      time.Now().UTC(),
 	}
@@ -96,7 +95,6 @@ func TestConversationMessageAttachment_GetMessagePayload(t *testing.T) {
 		Type:           "instruction",
 		Channel:        "web",
 		ConversationID: dm.ID,
-		ThreadID:       dm.ExternalRef,
 		DispatchState:  store.MessageDispatchDeferred,
 		CreatedAt:      time.Now().UTC(),
 	}
@@ -164,7 +162,6 @@ func TestConversationMessageAttachment_DownloadAuthz(t *testing.T) {
 		Type:           "instruction",
 		Channel:        "web",
 		ConversationID: dm.ID,
-		ThreadID:       dm.ExternalRef,
 		CreatedAt:      time.Now().UTC(),
 	}
 	require.NoError(t, f.st.CreateMessage(ctx, dmMsg))
@@ -229,7 +226,6 @@ func TestConversationMessageAttachment_DownloadAuthz(t *testing.T) {
 		Type:               "instruction",
 		Channel:            "web",
 		ConversationID:     xpDM.ID,
-		ThreadID:           xpDM.ExternalRef,
 		CreatedAt:          time.Now().UTC(),
 	}
 	require.NoError(t, f.st.CreateMessage(ctx, xpMsg))
@@ -332,7 +328,6 @@ func TestConversationMessageAttachment_AgentE2E(t *testing.T) {
 		Type:           "instruction",
 		Channel:        "web",
 		ConversationID: dm.ID,
-		ThreadID:       dm.ExternalRef,
 		CreatedAt:      time.Now().UTC(),
 	}
 	require.NoError(t, f.st.CreateMessage(ctx, msg))
@@ -402,7 +397,6 @@ func TestConversationMessageAttachment_ListMessagesPayload(t *testing.T) {
 		Type:           "instruction",
 		Channel:        "web",
 		ConversationID: dm.ID,
-		ThreadID:       dm.ExternalRef,
 		DispatchState:  store.MessageDispatchDispatched,
 		CreatedAt:      t0,
 	}
@@ -420,7 +414,6 @@ func TestConversationMessageAttachment_ListMessagesPayload(t *testing.T) {
 		Type:           "instruction",
 		Channel:        "web",
 		ConversationID: dm.ID,
-		ThreadID:       dm.ExternalRef,
 		DispatchState:  store.MessageDispatchDispatched,
 		CreatedAt:      t0.Add(time.Minute),
 	}
@@ -458,7 +451,6 @@ func TestConversationMessageAttachment_ListMessagesPayload(t *testing.T) {
 		Type:           "instruction",
 		Channel:        "web",
 		ConversationID: dm.ID,
-		ThreadID:       dm.ExternalRef,
 		DispatchState:  store.MessageDispatchDeferred,
 		CreatedAt:      t0.Add(2 * time.Minute),
 	}
@@ -566,7 +558,6 @@ func TestConversationMessageAttachment_PublishedAs(t *testing.T) {
 		Type:           "instruction",
 		Channel:        "web",
 		ConversationID: dm.ID,
-		ThreadID:       dm.ExternalRef,
 		DispatchState:  store.MessageDispatchDispatched,
 		CreatedAt:      time.Now().UTC(),
 	}
@@ -693,7 +684,6 @@ func TestConversationMessageAttachment_MayReadAttachmentsRefused(t *testing.T) {
 		Type:           "instruction",
 		Channel:        "web",
 		ConversationID: dm.ID,
-		ThreadID:       dm.ExternalRef,
 		DispatchState:  store.MessageDispatchDispatched,
 		CreatedAt:      time.Now().UTC(),
 	}

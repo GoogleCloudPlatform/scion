@@ -33,23 +33,23 @@ func TestGate_ResolveOutboundRoutingDelegation(t *testing.T) {
 	}
 }
 
-// TestGate_ParseDMKeyIDsInResolveOutboundRouting verifies that removing
-// parseDMKeyIDs from resolveOutboundRouting causes a gate failure.
-func TestGate_ParseDMKeyIDsInResolveOutboundRouting(t *testing.T) {
+// TestGate_CheckDMParticipantKeyInResolveOutboundRouting verifies that removing
+// CheckDMParticipantKey from resolveOutboundRouting causes a gate failure.
+func TestGate_CheckDMParticipantKeyInResolveOutboundRouting(t *testing.T) {
 	hamPath := repoRelPath(t, "pkg/hub/handlers_agent_messaging.go")
 	fset := token.NewFileSet()
 	f := mustParseTest(t, fset, hamPath)
 
 	// Positive: the call exists in resolveOutboundRouting.
-	if n := countIdentsInFunc(f, "resolveOutboundRouting", "parseDMKeyIDs"); n < 1 {
-		t.Fatalf("expected parseDMKeyIDs in resolveOutboundRouting, found x%d", n)
+	if n := countIdentsInFunc(f, "resolveOutboundRouting", "CheckDMParticipantKey"); n < 1 {
+		t.Fatalf("expected CheckDMParticipantKey in resolveOutboundRouting, found x%d", n)
 	}
 
-	// Mutation: remove parseDMKeyIDs and verify the count drops.
-	mutated := removeIdentFromFunc(t, hamPath, "resolveOutboundRouting", "parseDMKeyIDs")
+	// Mutation: remove CheckDMParticipantKey and verify the count drops.
+	mutated := removeIdentFromFunc(t, hamPath, "resolveOutboundRouting", "CheckDMParticipantKey")
 	mf := mustParseSource(t, fset, mutated)
-	if n := countIdentsInFunc(mf, "resolveOutboundRouting", "parseDMKeyIDs"); n != 0 {
-		t.Fatalf("mutated file should have 0 parseDMKeyIDs in resolveOutboundRouting, found x%d", n)
+	if n := countIdentsInFunc(mf, "resolveOutboundRouting", "CheckDMParticipantKey"); n != 0 {
+		t.Fatalf("mutated file should have 0 CheckDMParticipantKey in resolveOutboundRouting, found x%d", n)
 	}
 }
 
@@ -101,12 +101,12 @@ func TestGate_FullBinaryMutationDelegation(t *testing.T) {
 		"handleAgentOutboundMessage", "resolveOutboundRouting")
 }
 
-// TestGate_FullBinaryMutationParseDMKeyIDs runs the actual gate-checker binary
-// against a mutated codebase where parseDMKeyIDs is removed from
+// TestGate_FullBinaryMutationCheckDMParticipantKey runs the actual gate-checker
+// binary against a mutated codebase where CheckDMParticipantKey is removed from
 // resolveOutboundRouting. The binary must exit non-zero.
-func TestGate_FullBinaryMutationParseDMKeyIDs(t *testing.T) {
+func TestGate_FullBinaryMutationCheckDMParticipantKey(t *testing.T) {
 	runMutationBinaryTest(t, "pkg/hub/handlers_agent_messaging.go",
-		"resolveOutboundRouting", "parseDMKeyIDs")
+		"resolveOutboundRouting", "CheckDMParticipantKey")
 }
 
 // TestGate_FullBinaryMutationValidateStructured runs the actual gate-checker

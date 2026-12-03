@@ -40,7 +40,7 @@ func seedOldSettledDecision(t *testing.T, ctx context.Context, cs *entadapter.Co
 	msgID = uuid.NewString()
 	res, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: &store.Message{
-			ID: msgID, ProjectID: projID, ThreadID: "topic-ret-hub",
+			ID: msgID, ProjectID: projID, ConversationID: testEnsureConvForKey(t, cs, projID, "topic-ret-hub"),
 			Sender: "agent:bot", SenderID: agentID, Recipient: "user:" + userID, RecipientID: userID,
 		},
 		AskerAgentID:   agentID,
@@ -62,8 +62,7 @@ func seedOldSettledDecision(t *testing.T, ctx context.Context, cs *entadapter.Co
 		Provenance:       store.DecisionProvenanceDirect,
 		Surface:          store.DecisionSurfaceNative,
 		ResponseMessage: &store.Message{
-			ID: uuid.NewString(), ProjectID: projID, ThreadID: "topic-ret-hub",
-			Sender: "user:" + userID, SenderID: userID, Recipient: "agent:bot", RecipientID: agentID,
+			ID: uuid.NewString(), ProjectID: projID, Sender: "user:" + userID, SenderID: userID, Recipient: "agent:bot", RecipientID: agentID,
 		},
 	})
 	require.NoError(t, err)
@@ -454,7 +453,7 @@ func TestDecisionRetentionJob_CursorDoesNotResetBeforeReachingCutoff(t *testing.
 		msgID := uuid.NewString()
 		res, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
-				ID: msgID, ProjectID: projID, ThreadID: "topic-ret-backlog",
+				ID: msgID, ProjectID: projID, ConversationID: testEnsureConvForKey(t, s, projID, "topic-ret-backlog"),
 				Sender: "agent:bot", SenderID: backlogAgentID, Recipient: "user:" + userID, RecipientID: userID,
 			},
 			AskerAgentID:   backlogAgentID,
@@ -472,8 +471,7 @@ func TestDecisionRetentionJob_CursorDoesNotResetBeforeReachingCutoff(t *testing.
 			AnsweredByUserID: userID, AnsweredByName: "Alice", AnsweredByEmail: "alice@test.com",
 			Provenance: store.DecisionProvenanceDirect, Surface: store.DecisionSurfaceNative,
 			ResponseMessage: &store.Message{
-				ID: uuid.NewString(), ProjectID: projID, ThreadID: "topic-ret-backlog",
-				Sender: "user:" + userID, SenderID: userID, Recipient: "agent:bot", RecipientID: backlogAgentID,
+				ID: uuid.NewString(), ProjectID: projID, Sender: "user:" + userID, SenderID: userID, Recipient: "agent:bot", RecipientID: backlogAgentID,
 			},
 		})
 		require.NoError(t, err)

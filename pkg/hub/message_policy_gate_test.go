@@ -2002,10 +2002,8 @@ func TestMessagePolicyGate_DeriveH2FactSnapshot_Classification(t *testing.T) {
 		snap := deriveH2FactSnapshot(&h2PolicyInput{
 			agent: agent,
 			req: &OutboundMessageRequest{
-				Channel:  "slack",
-				ThreadID: "1700000000.123",
-				Msg:      "hello",
-				Type:     "input-needed",
+				Msg:  "hello",
+				Type: "input-needed",
 			},
 			routing: &routingResult{
 				Recipient:      "user:alice@example.com",
@@ -2033,9 +2031,7 @@ func TestMessagePolicyGate_DeriveH2FactSnapshot_Classification(t *testing.T) {
 		spoofedPrefixSnap := deriveH2FactSnapshot(&h2PolicyInput{
 			agent: agent,
 			req: &OutboundMessageRequest{
-				Channel:  "slack",
-				ThreadID: "1700000000.123",
-				Msg:      "hello",
+				Msg: "hello",
 			},
 			routing: &routingResult{
 				Recipient:    "thread:spoofed",
@@ -2142,8 +2138,7 @@ func TestMessagePolicyGate_DeriveH2FactSnapshot_Classification(t *testing.T) {
 		snap := deriveH2FactSnapshot(&h2PolicyInput{
 			agent: agent,
 			req: &OutboundMessageRequest{
-				ThreadID: dmKey,
-				Msg:      "hello group",
+				Msg: "hello group",
 			},
 			routing: &routingResult{
 				Recipient:      "user:alice@example.com",
@@ -2167,11 +2162,10 @@ func TestMessagePolicyGate_DeriveH2FactSnapshot_Classification(t *testing.T) {
 		groupByThread := deriveH2FactSnapshot(&h2PolicyInput{
 			agent: agent,
 			req: &OutboundMessageRequest{
-				ThreadID: "1700000000.123",
-				Msg:      "thread fallback",
+				Msg: "thread fallback",
 			},
 			routing: &routingResult{
-				Recipient:   "user:alice@example.com",
+				Recipient:   "conv:t-conv",
 				RecipientID: "t-conv",
 			},
 		})
@@ -2182,8 +2176,7 @@ func TestMessagePolicyGate_DeriveH2FactSnapshot_Classification(t *testing.T) {
 		directFallback := deriveH2FactSnapshot(&h2PolicyInput{
 			agent: agent,
 			req: &OutboundMessageRequest{
-				ThreadID: dmKey,
-				Msg:      "dm fallback",
+				Msg: "dm fallback",
 			},
 			routing: &routingResult{
 				Recipient:    "user:alice@example.com",

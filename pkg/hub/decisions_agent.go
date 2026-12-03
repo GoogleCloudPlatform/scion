@@ -419,8 +419,6 @@ func (s *Server) fallbackConversationsForDecisions(ctx context.Context, ds []*st
 		}
 		if m.ConversationID != "" {
 			out[id] = m.ConversationID
-		} else {
-			out[id] = m.ThreadID
 		}
 	}
 	return out
@@ -560,13 +558,7 @@ func (s *Server) handleAgentDecisionInterpreted(w http.ResponseWriter, r *http.R
 	// rule-proposal decision cards (would hide the card while leaving the
 	// proposal pending).
 	for _, d := range resolved {
-		ck := d.ChatKey
-		if ck == "" && d.MessageID != "" {
-			if msg, merr := s.store.GetMessage(ctx, d.MessageID); merr == nil && msg != nil {
-				ck = msg.ThreadID
-			}
-		}
-		if _, isRP := isRuleProposalChatKey(ck); isRP {
+		if _, isRP := isRuleProposalChatKey(d.ChatKey); isRP {
 			writeError(w, http.StatusConflict, ErrCodeConflict,
 				"agents cannot record interpreted answers for rule-proposal decision cards", nil)
 			return
@@ -728,7 +720,6 @@ func (s *Server) handleAgentDecisionInterpreted(w http.ResponseWriter, r *http.R
 		Type:           messages.TypeDecisionResponse,
 		AgentID:        agentID,
 		Channel:        "web",
-		ThreadID:       commonChatKey,
 		ConversationID: convID,
 		DispatchState:  store.MessageDispatchDispatched,
 		CreatedAt:      time.Now().UTC(),
@@ -1051,13 +1042,7 @@ func (s *Server) handleAgentDecisionWithdraw(w http.ResponseWriter, r *http.Requ
 	for _, key := range parsed.Keys {
 		if versions, gerr := s.store.GetAgentDecisionVersions(ctx, agentID, key); gerr == nil {
 			for _, v := range versions {
-				ck := v.ChatKey
-				if ck == "" && v.MessageID != "" {
-					if msg, merr := s.store.GetMessage(ctx, v.MessageID); merr == nil && msg != nil {
-						ck = msg.ThreadID
-					}
-				}
-				if _, isRP := isRuleProposalChatKey(ck); isRP {
+				if _, isRP := isRuleProposalChatKey(v.ChatKey); isRP {
 					writeError(w, http.StatusConflict, ErrCodeConflict,
 						"rule-proposal decision cards cannot be withdrawn via the decisions API; withdraw the proposal instead", nil)
 					return
@@ -1111,12 +1096,15 @@ func (s *Server) publishWithdrawnDecisions(ctx context.Context, rows []*store.De
 				chatKey, cached = promptsByID[d.MessageID]
 			}
 			if !cached {
-				prompt, err := s.store.GetMessage(ctx, d.MessageID)
-				if err != nil {
-					s.messageLog.Warn("decisions: withdrawn decision's prompt not found for decision.updated", "row_id", d.ID, "message_id", d.MessageID, "error", err)
-					continue
+				convID := d.ConversationID
+				if convID == "" {
+					if prompt, err := s.store.GetMessage(ctx, d.MessageID); err == nil && prompt != nil {
+						convID = prompt.ConversationID
+					}
 				}
-				chatKey = prompt.ThreadID
+				if convID != "" {
+					chatKey, _ = s.chatKeyForConversationID(ctx, convID)
+				}
 				if promptsByID == nil {
 					promptsByID = make(map[string]string)
 				}

@@ -84,7 +84,7 @@ func TestUserMeInboxSummary_DecisionsFlagOffAndParity(t *testing.T) {
 		res, cerr := f.s.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
 				ID: msgID, ProjectID: projID, Sender: "agent:" + agent.Slug, SenderID: agent.ID,
-				Recipient: recipient, ThreadID: chatKey, Channel: "web", CreatedAt: at,
+				Recipient: recipient, ConversationID: testEnsureConvForKey(t, f.s, projID, chatKey), Channel: "web", CreatedAt: at,
 			},
 			Intro: "Please decide", AskerAgentID: agent.ID, AskerAgentName: agent.Slug, Decisions: decs,
 		})
@@ -99,6 +99,7 @@ func TestUserMeInboxSummary_DecisionsFlagOffAndParity(t *testing.T) {
 	p1MsgID, p1 := seedPrompt(f.projA, dmKeyA, "user:"+f.member, f.agentA,
 		`[{"id":"D1","question":"Pick deploy target?","choices":[{"id":"prod","label":"Production"},{"id":"stg","label":"Staging"}],"allow_other":true}]`,
 		now.Add(-40*time.Minute))
+	require.NoError(t, f.wcs.SetReadState(ctx, f.member, dmKeyA, p1MsgID))
 
 	// 2. Second oldest: single decision in thread with a >200-rune question.
 	longQ := strings.Repeat("α", 220)
@@ -274,7 +275,7 @@ func TestUserMeInboxSummary_DecisionsBreakdownDistinctCounts(t *testing.T) {
 		res, cErr := f.s.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
 				ID: api.NewUUID(), ProjectID: projID, Sender: "agent:" + ag.Slug, SenderID: ag.ID,
-				Recipient: "chat", ThreadID: chatKey, Channel: "web", CreatedAt: at,
+				Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.s, projID, chatKey), Channel: "web", CreatedAt: at,
 			},
 			Intro: "Please decide", AskerAgentID: ag.ID, AskerAgentName: ag.Slug, Decisions: decs,
 		})
@@ -330,7 +331,7 @@ func TestUserMeInboxSummary_DecisionsTokenScopingAndSingleflight(t *testing.T) {
 		_, cerr := f.s.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
 				ID: api.NewUUID(), ProjectID: projID, Sender: "agent:" + agent.Slug, SenderID: agent.ID,
-				Recipient: recipient, ThreadID: chatKey, Channel: "web", CreatedAt: at,
+				Recipient: recipient, ConversationID: testEnsureConvForKey(t, f.s, projID, chatKey), Channel: "web", CreatedAt: at,
 			},
 			Intro: key, AskerAgentID: agent.ID, AskerAgentName: agent.Slug, Decisions: decs,
 		})
@@ -679,7 +680,7 @@ func TestUserMeInboxSummary_DecisionsCappedMatchesTruncatedProjects(t *testing.T
 		res, cErr := f.s.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
 				ID: api.NewUUID(), ProjectID: projID, Sender: "agent:" + ag.Slug, SenderID: ag.ID,
-				Recipient: "chat", ThreadID: chatKey, Channel: "web", CreatedAt: time.Now().UTC(),
+				Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.s, projID, chatKey), Channel: "web", CreatedAt: time.Now().UTC(),
 			},
 			Intro: "Settled", AskerAgentID: ag.ID, AskerAgentName: ag.Slug, Decisions: decs,
 		})
@@ -732,7 +733,7 @@ func TestUserMeInboxSummary_DecisionsCappedMatchesTruncatedProjects(t *testing.T
 		_, cErr := f.s.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
 				ID: api.NewUUID(), ProjectID: target.projID, Sender: "agent:" + target.ag.Slug, SenderID: target.ag.ID,
-				Recipient: "chat", ThreadID: target.chatKey, Channel: "web", CreatedAt: time.Now().UTC().Add(time.Duration(idx) * time.Second),
+				Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.s, target.projID, target.chatKey), Channel: "web", CreatedAt: time.Now().UTC().Add(time.Duration(idx) * time.Second),
 			},
 			Intro: "Cap check", AskerAgentID: target.ag.ID, AskerAgentName: target.ag.Slug, Decisions: decs,
 		})

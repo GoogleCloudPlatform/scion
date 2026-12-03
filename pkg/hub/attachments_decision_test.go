@@ -65,7 +65,7 @@ func newDecisionFixture(t *testing.T) *decisionFixture {
 
 	dm := seedDirectConversation(t, f.st, dmKeyFor(t, "user", f.ua.ID, "agent", f.aa.ID))
 	d.dmMsg = d.storeMessage(t, &store.Message{ProjectID: f.projA.ID, Sender: "user:alice", SenderID: f.ua.ID,
-		Recipient: "agent:aa", RecipientID: f.aa.ID, ConversationID: dm.ID, ThreadID: dm.ExternalRef})
+		Recipient: "agent:aa", RecipientID: f.aa.ID, ConversationID: dm.ID})
 	d.dmFile = f.uploadAs(t, f.ua, f.projA.ID, "dm.txt", "dm with an agent")
 	require.NoError(t, f.srv.attachmentService().BindAttachment(ctx, d.dmFile, artifacts.PrincipalKindUser, f.ua.ID, d.dmMsg, f.projA.ID))
 

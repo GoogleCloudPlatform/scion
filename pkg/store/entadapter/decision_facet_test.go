@@ -258,7 +258,7 @@ func TestDecisionFacets_WriterCoverage(t *testing.T) {
 	p1, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: &store.Message{
 			ID: uuid.NewString(), ProjectID: proj1, Sender: "agent:bot1", SenderID: bot1,
-			Recipient: "chat", ThreadID: topic1, Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "chat", ConversationID: ensureTestConversationForChatKey(t, cs, proj1, topic1), Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 		AskerAgentID: bot1, AskerAgentName: "Bot One",
 		Decisions: []messages.Decision{
@@ -273,7 +273,7 @@ func TestDecisionFacets_WriterCoverage(t *testing.T) {
 	_, err = cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: &store.Message{
 			ID: uuid.NewString(), ProjectID: proj1, Sender: "agent:bot1", SenderID: bot1,
-			Recipient: "chat", ThreadID: "", Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 		AskerAgentID: bot1, AskerAgentName: "Bot One",
 		Decisions: []messages.Decision{{Key: "w-null", Question: "Null ck?", Choices: choices}},
@@ -291,7 +291,7 @@ func TestDecisionFacets_WriterCoverage(t *testing.T) {
 		Provenance: store.DecisionProvenanceDirect, Surface: store.DecisionSurfaceNative,
 		ResponseMessage: &store.Message{
 			ID: uuid.NewString(), ProjectID: proj1, Sender: "user:" + userA, SenderID: userA,
-			Recipient: "chat", ThreadID: topic1, Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 	})
 	require.NoError(t, err)
@@ -305,7 +305,7 @@ func TestDecisionFacets_WriterCoverage(t *testing.T) {
 		Answers: []store.InterpretedAnswerPair{{DecisionRowID: p1.Decisions[1].RowID, ChoiceID: "yes"}},
 		ResponseMessage: &store.Message{
 			ID: uuid.NewString(), ProjectID: proj1, Sender: "agent:bot1", SenderID: bot1,
-			Recipient: "chat", ThreadID: topic1, Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 	})
 	require.NoError(t, err)
@@ -318,7 +318,7 @@ func TestDecisionFacets_WriterCoverage(t *testing.T) {
 		Surface: store.DecisionSurfaceNative,
 		ResponseMessage: &store.Message{
 			ID: uuid.NewString(), ProjectID: proj1, Sender: "user:" + userA, SenderID: userA,
-			Recipient: "chat", ThreadID: topic1, Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 	})
 	require.NoError(t, err)
@@ -329,7 +329,7 @@ func TestDecisionFacets_WriterCoverage(t *testing.T) {
 	pSet, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: &store.Message{
 			ID: msgSetID, ProjectID: proj1, Sender: "agent:bot1", SenderID: bot1,
-			Recipient: "chat", ThreadID: topic1, Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "chat", ConversationID: ensureTestConversationForChatKey(t, cs, proj1, topic1), Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 		AskerAgentID: bot1, AskerAgentName: "Bot One",
 		Decisions: []messages.Decision{
@@ -345,7 +345,7 @@ func TestDecisionFacets_WriterCoverage(t *testing.T) {
 		Answers: []store.InterpretedAnswerPair{{DecisionRowID: pSet.Decisions[0].RowID, ChoiceID: "yes"}},
 		ResponseMessage: &store.Message{
 			ID: uuid.NewString(), ProjectID: proj1, Sender: "agent:bot1", SenderID: bot1,
-			Recipient: "chat", ThreadID: topic1, Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 	})
 	require.NoError(t, err)
@@ -358,7 +358,7 @@ func TestDecisionFacets_WriterCoverage(t *testing.T) {
 		},
 		ResponseMessage: &store.Message{
 			ID: uuid.NewString(), ProjectID: proj1, Sender: "user:" + userB, SenderID: userB,
-			Recipient: "chat", ThreadID: topic1, Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 	})
 	require.NoError(t, err)
@@ -370,7 +370,7 @@ func TestDecisionFacets_WriterCoverage(t *testing.T) {
 	pDsm, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: &store.Message{
 			ID: msgDsmID, ProjectID: proj1, Sender: "agent:bot1", SenderID: bot1,
-			Recipient: "chat", ThreadID: topic2, Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "chat", ConversationID: ensureTestConversationForChatKey(t, cs, proj1, topic2), Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 		AskerAgentID: bot1, AskerAgentName: "Bot One",
 		Decisions: []messages.Decision{{Key: "dsm-1", Question: "D1?", Choices: choices}},
@@ -383,7 +383,7 @@ func TestDecisionFacets_WriterCoverage(t *testing.T) {
 		Answers: []store.InterpretedAnswerPair{{DecisionRowID: pDsm.Decisions[0].RowID, ChoiceID: "yes"}},
 		ResponseMessage: &store.Message{
 			ID: uuid.NewString(), ProjectID: proj1, Sender: "agent:bot1", SenderID: bot1,
-			Recipient: "chat", ThreadID: topic2, Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 	})
 	require.NoError(t, err)
@@ -396,7 +396,7 @@ func TestDecisionFacets_WriterCoverage(t *testing.T) {
 		Now:       func() time.Time { return time.Now().UTC().Add(time.Hour) },
 		ResponseMessage: &store.Message{
 			ID: uuid.NewString(), ProjectID: proj1, Sender: "user:" + userB, SenderID: userB,
-			Recipient: "chat", ThreadID: topic2, Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 	})
 	require.NoError(t, err)
@@ -416,7 +416,7 @@ func TestDecisionFacets_WriterCoverage(t *testing.T) {
 	_, err = cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: &store.Message{
 			ID: uuid.NewString(), ProjectID: proj2, Sender: "agent:bot1", SenderID: bot1,
-			Recipient: "chat", ThreadID: "topic-p2", Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "chat", ConversationID: ensureTestConversationForChatKey(t, cs, proj2, "topic-p2"), Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 		AskerAgentID: bot1, AskerAgentName: "Bot One",
 		Decisions: []messages.Decision{{Key: "p2-1", Question: "P2?", Choices: choices}},
@@ -455,7 +455,7 @@ func TestDecisionFacets_MixedOrderSupersede(t *testing.T) {
 		p, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
 				ID: uuid.NewString(), ProjectID: pid, Sender: "agent:bot", SenderID: botID,
-				Recipient: "chat", ThreadID: topic, Channel: "web", CreatedAt: time.Now().UTC(),
+				Recipient: "chat", ConversationID: ensureTestConversationForChatKey(t, cs, pid, topic), Channel: "web", CreatedAt: time.Now().UTC(),
 			},
 			AskerAgentID: botID, AskerAgentName: "bot",
 			Decisions: []messages.Decision{{Key: "k1", Question: "Q?", Choices: choices}},
@@ -465,7 +465,7 @@ func TestDecisionFacets_MixedOrderSupersede(t *testing.T) {
 	}
 
 	t.Run("case1_interpreted_indexed_then_direct_new", func(t *testing.T) {
-		cs, pid, topic, botID, rowID, userI, _ := newCase(t)
+		cs, pid, _, botID, rowID, userI, _ := newCase(t)
 		// Interpreted inserted by new binary (facet_indexed=true, +1 userI).
 		_, err := cs.RecordInterpretedAnswers(ctx, &store.RecordInterpretedInput{
 			InterpretedByAgentID: botID, SourceMessageID: uuid.NewString(),
@@ -474,7 +474,7 @@ func TestDecisionFacets_MixedOrderSupersede(t *testing.T) {
 			Answers: []store.InterpretedAnswerPair{{DecisionRowID: rowID, ChoiceID: "yes"}},
 			ResponseMessage: &store.Message{
 				ID: uuid.NewString(), ProjectID: pid, Sender: "agent:bot", SenderID: botID,
-				Recipient: "chat", ThreadID: topic, Channel: "web", CreatedAt: time.Now().UTC(),
+				Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC(),
 			},
 		})
 		require.NoError(t, err)
@@ -487,7 +487,7 @@ func TestDecisionFacets_MixedOrderSupersede(t *testing.T) {
 			Surface: store.DecisionSurfaceNative,
 			ResponseMessage: &store.Message{
 				ID: uuid.NewString(), ProjectID: pid, Sender: "user:" + userI, SenderID: userI,
-				Recipient: "chat", ThreadID: topic, Channel: "web", CreatedAt: time.Now().UTC(),
+				Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC(),
 			},
 		})
 		require.NoError(t, err)
@@ -495,7 +495,7 @@ func TestDecisionFacets_MixedOrderSupersede(t *testing.T) {
 	})
 
 	t.Run("case2_interpreted_unindexed_old_binary_then_direct_new", func(t *testing.T) {
-		cs, pid, topic, botID, rowID, userI, _ := newCase(t)
+		cs, pid, _, botID, rowID, userI, _ := newCase(t)
 		// Simulate old binary writing interpreted answer (facet_indexed=false, no summary delta).
 		_, err := cs.client.DecisionAnswer.Create().
 			SetDecisionRowID(uuid.MustParse(rowID)).
@@ -524,7 +524,7 @@ func TestDecisionFacets_MixedOrderSupersede(t *testing.T) {
 			Surface: store.DecisionSurfaceNative,
 			ResponseMessage: &store.Message{
 				ID: uuid.NewString(), ProjectID: pid, Sender: "user:" + userI, SenderID: userI,
-				Recipient: "chat", ThreadID: topic, Channel: "web", CreatedAt: time.Now().UTC(),
+				Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC(),
 			},
 		})
 		require.NoError(t, err)
@@ -544,7 +544,7 @@ func TestDecisionFacets_MixedOrderSupersede(t *testing.T) {
 			Answers: []store.InterpretedAnswerPair{{DecisionRowID: rowID, ChoiceID: "yes"}},
 			ResponseMessage: &store.Message{
 				ID: uuid.NewString(), ProjectID: pid, Sender: "agent:bot", SenderID: botID,
-				Recipient: "chat", ThreadID: topic, Channel: "web", CreatedAt: time.Now().UTC(),
+				Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC(),
 			},
 		})
 		require.NoError(t, err)
@@ -676,7 +676,7 @@ func TestDecisionFacets_DifferentialVsLegacy(t *testing.T) {
 		res, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
 				ID: uuid.NewString(), ProjectID: pid, Sender: "agent:" + agName, SenderID: agID,
-				Recipient: "chat", ThreadID: ck, Channel: "web", CreatedAt: time.Now().UTC(),
+				Recipient: "chat", ConversationID: ensureTestConversationForChatKey(t, cs, pid, ck), Channel: "web", CreatedAt: time.Now().UTC(),
 			},
 			AskerAgentID: agID, AskerAgentName: agName, Update: update,
 			Decisions: []messages.Decision{d},
@@ -694,7 +694,7 @@ func TestDecisionFacets_DifferentialVsLegacy(t *testing.T) {
 		DecisionRowID: rDirect, ChoiceID: "yes",
 		AnsweredByUserID: users[0], AnsweredByName: "Alice", AnsweredByEmail: "diff-u0@test.com",
 		Provenance: store.DecisionProvenanceDirect, Surface: store.DecisionSurfaceNative,
-		ResponseMessage: &store.Message{ID: uuid.NewString(), ProjectID: projIDs[0], Sender: "user:" + users[0], SenderID: users[0], Recipient: "chat", ThreadID: allKeys[0], Channel: "web", CreatedAt: time.Now().UTC()},
+		ResponseMessage: &store.Message{ID: uuid.NewString(), ProjectID: projIDs[0], Sender: "user:" + users[0], SenderID: users[0], Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC()},
 	})
 	require.NoError(t, err)
 
@@ -703,7 +703,7 @@ func TestDecisionFacets_DifferentialVsLegacy(t *testing.T) {
 		DecisionRowID: rOther, ChoiceID: messages.ChoiceIDOther, OtherText: "custom",
 		AnsweredByUserID: users[1], AnsweredByName: "Bob", AnsweredByEmail: "diff-u1@test.com",
 		Provenance: store.DecisionProvenanceDirect, Surface: store.DecisionSurfaceNative,
-		ResponseMessage: &store.Message{ID: uuid.NewString(), ProjectID: projIDs[0], Sender: "user:" + users[1], SenderID: users[1], Recipient: "chat", ThreadID: allKeys[0], Channel: "web", CreatedAt: time.Now().UTC()},
+		ResponseMessage: &store.Message{ID: uuid.NewString(), ProjectID: projIDs[0], Sender: "user:" + users[1], SenderID: users[1], Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC()},
 	})
 	require.NoError(t, err)
 
@@ -714,7 +714,7 @@ func TestDecisionFacets_DifferentialVsLegacy(t *testing.T) {
 		AnsweredByUserID: users[2], AnsweredByName: "Carol", AnsweredByEmail: "diff-u2@test.com",
 		Surface:         store.DecisionSurfaceNative,
 		Answers:         []store.InterpretedAnswerPair{{DecisionRowID: rInterpAwait, ChoiceID: "yes"}},
-		ResponseMessage: &store.Message{ID: uuid.NewString(), ProjectID: projIDs[0], Sender: "agent:a1", SenderID: agents[1], Recipient: "chat", ThreadID: allKeys[1], Channel: "web", CreatedAt: time.Now().UTC()},
+		ResponseMessage: &store.Message{ID: uuid.NewString(), ProjectID: projIDs[0], Sender: "agent:a1", SenderID: agents[1], Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC()},
 	})
 	require.NoError(t, err)
 
@@ -725,7 +725,7 @@ func TestDecisionFacets_DifferentialVsLegacy(t *testing.T) {
 		AnsweredByUserID: deletedUserID, AnsweredByName: "DelUser", AnsweredByEmail: "diff-u3@test.com",
 		Surface:         store.DecisionSurfaceNative,
 		Answers:         []store.InterpretedAnswerPair{{DecisionRowID: rInterpDsm, ChoiceID: "yes"}},
-		ResponseMessage: &store.Message{ID: uuid.NewString(), ProjectID: projIDs[0], Sender: "agent:a0", SenderID: agents[0], Recipient: "chat", ThreadID: allKeys[2], Channel: "web", CreatedAt: time.Now().UTC()},
+		ResponseMessage: &store.Message{ID: uuid.NewString(), ProjectID: projIDs[0], Sender: "agent:a0", SenderID: agents[0], Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC()},
 	})
 	require.NoError(t, err)
 	decDsm, err := cs.GetDecision(ctx, rInterpDsm)
@@ -735,7 +735,7 @@ func TestDecisionFacets_DifferentialVsLegacy(t *testing.T) {
 		User:    store.DecisionAnswerer{UserID: deletedUserID, Name: "DelUser", Email: "diff-u3@test.com"},
 		Surface: store.DecisionSurfaceDecisionsPage, MinAge: time.Nanosecond,
 		Now:             func() time.Time { return time.Now().UTC().Add(time.Hour) },
-		ResponseMessage: &store.Message{ID: uuid.NewString(), ProjectID: projIDs[0], Sender: "user:" + deletedUserID, SenderID: deletedUserID, Recipient: "chat", ThreadID: allKeys[2], Channel: "web", CreatedAt: time.Now().UTC()},
+		ResponseMessage: &store.Message{ID: uuid.NewString(), ProjectID: projIDs[0], Sender: "user:" + deletedUserID, SenderID: deletedUserID, Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC()},
 	})
 	require.NoError(t, err)
 
@@ -755,7 +755,7 @@ func TestDecisionFacets_DifferentialVsLegacy(t *testing.T) {
 		DecisionRowID: rP1, ChoiceID: "no",
 		AnsweredByUserID: users[0], AnsweredByName: "Alice", AnsweredByEmail: "diff-u0@test.com",
 		Provenance: store.DecisionProvenanceDirect, Surface: store.DecisionSurfaceNative,
-		ResponseMessage: &store.Message{ID: uuid.NewString(), ProjectID: projIDs[1], Sender: "user:" + users[0], SenderID: users[0], Recipient: "chat", ThreadID: allKeys[4], Channel: "web", CreatedAt: time.Now().UTC()},
+		ResponseMessage: &store.Message{ID: uuid.NewString(), ProjectID: projIDs[1], Sender: "user:" + users[0], SenderID: users[0], Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC()},
 	})
 	require.NoError(t, err)
 	_ = post(projIDs[2], allKeys[5], agents[2], "Agent Two", "p2-d1", choices, false, false)
@@ -867,7 +867,7 @@ func TestDecisionFacets_DowngradeReconcile(t *testing.T) {
 	botID := uuid.NewString()
 	choices := []messages.Choice{{ID: "yes", Label: "Yes"}, {ID: "no", Label: "No"}}
 	pKeep, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
-		Message:      &store.Message{ID: uuid.NewString(), ProjectID: pidKeep, Sender: "agent:bot", SenderID: botID, Recipient: "chat", ThreadID: "t-keep", Channel: "web", CreatedAt: time.Now().UTC()},
+		Message:      &store.Message{ID: uuid.NewString(), ProjectID: pidKeep, Sender: "agent:bot", SenderID: botID, Recipient: "chat", ConversationID: ensureTestConversationForChatKey(t, cs, pidKeep, "t-keep"), Channel: "web", CreatedAt: time.Now().UTC()},
 		AskerAgentID: botID, AskerAgentName: "bot",
 		Decisions: []messages.Decision{
 			{Key: "k-keep", Question: "Keep?", Choices: choices},
@@ -880,12 +880,12 @@ func TestDecisionFacets_DowngradeReconcile(t *testing.T) {
 			DecisionRowID: pKeep.Decisions[i].RowID, ChoiceID: "yes",
 			AnsweredByUserID: uid, AnsweredByName: "U", AnsweredByEmail: "u@test.com",
 			Provenance: store.DecisionProvenanceDirect, Surface: store.DecisionSurfaceNative,
-			ResponseMessage: &store.Message{ID: uuid.NewString(), ProjectID: pidKeep, Sender: "user:" + uid, SenderID: uid, Recipient: "chat", ThreadID: "t-keep", Channel: "web", CreatedAt: time.Now().UTC()},
+			ResponseMessage: &store.Message{ID: uuid.NewString(), ProjectID: pidKeep, Sender: "user:" + uid, SenderID: uid, Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC()},
 		})
 		require.NoError(t, err)
 	}
 	_, err = cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
-		Message:      &store.Message{ID: uuid.NewString(), ProjectID: pidOldDel, Sender: "agent:bot", SenderID: botID, Recipient: "chat", ThreadID: "t-del", Channel: "web", CreatedAt: time.Now().UTC()},
+		Message:      &store.Message{ID: uuid.NewString(), ProjectID: pidOldDel, Sender: "agent:bot", SenderID: botID, Recipient: "chat", ConversationID: ensureTestConversationForChatKey(t, cs, pidOldDel, "t-del"), Channel: "web", CreatedAt: time.Now().UTC()},
 		AskerAgentID: botID, AskerAgentName: "bot",
 		Decisions: []messages.Decision{{Key: "k-delp", Question: "DelP?", Choices: choices}},
 	})
@@ -944,7 +944,7 @@ func TestDecisionFacets_IndexerConcurrency(t *testing.T) {
 		res, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
 				ID: uuid.NewString(), ProjectID: pid, Sender: "agent:bot", SenderID: botID,
-				Recipient: "chat", ThreadID: topic, Channel: "web", CreatedAt: time.Now().UTC(),
+				Recipient: "chat", ConversationID: ensureTestConversationForChatKey(t, cs, pid, topic), Channel: "web", CreatedAt: time.Now().UTC(),
 			},
 			AskerAgentID: botID, AskerAgentName: "bot",
 			Decisions: []messages.Decision{{Key: fmt.Sprintf("c-%02d", i), Question: "Q?", Choices: choices}},
@@ -961,7 +961,7 @@ func TestDecisionFacets_IndexerConcurrency(t *testing.T) {
 				Answers: []store.InterpretedAnswerPair{{DecisionRowID: rowIDs[i], ChoiceID: "yes"}},
 				ResponseMessage: &store.Message{
 					ID: uuid.NewString(), ProjectID: pid, Sender: "agent:bot", SenderID: botID,
-					Recipient: "chat", ThreadID: topic, Channel: "web", CreatedAt: time.Now().UTC(),
+					Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC(),
 				},
 			})
 			require.NoError(t, err)
@@ -1019,7 +1019,7 @@ func TestDecisionFacets_IndexerConcurrency(t *testing.T) {
 				Surface: store.DecisionSurfaceNative,
 				ResponseMessage: &store.Message{
 					ID: uuid.NewString(), ProjectID: pid, Sender: "user:" + uid, SenderID: uid,
-					Recipient: "chat", ThreadID: topic, Channel: "web", CreatedAt: time.Now().UTC(),
+					Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC(),
 				},
 			})
 			if aerr != nil {
@@ -1342,7 +1342,7 @@ func TestDecisionFacets_ConcurrentCrossedInterpretedSiblingsNoDeadlock(t *testin
 			pA, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 				Message: &store.Message{
 					ID: msgA, ProjectID: projID, Sender: "agent:bot", SenderID: botID,
-					Recipient: "chat", ThreadID: chatKey, Channel: "web", CreatedAt: time.Now().UTC(),
+					Recipient: "chat", ConversationID: ensureTestConversationForChatKey(t, cs, projID, chatKey), Channel: "web", CreatedAt: time.Now().UTC(),
 				},
 				AskerAgentID: botID, AskerAgentName: "bot",
 				Decisions: []messages.Decision{
@@ -1355,7 +1355,7 @@ func TestDecisionFacets_ConcurrentCrossedInterpretedSiblingsNoDeadlock(t *testin
 			pB, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 				Message: &store.Message{
 					ID: msgB, ProjectID: projID, Sender: "agent:bot", SenderID: botID,
-					Recipient: "chat", ThreadID: chatKey, Channel: "web", CreatedAt: time.Now().UTC(),
+					Recipient: "chat", ConversationID: ensureTestConversationForChatKey(t, cs, projID, chatKey), Channel: "web", CreatedAt: time.Now().UTC(),
 				},
 				AskerAgentID: botID, AskerAgentName: "bot",
 				Decisions: []messages.Decision{
@@ -1378,7 +1378,7 @@ func TestDecisionFacets_ConcurrentCrossedInterpretedSiblingsNoDeadlock(t *testin
 				},
 				ResponseMessage: &store.Message{
 					ID: uuid.NewString(), ProjectID: projID, Sender: "agent:bot", SenderID: botID,
-					Recipient: "chat", ThreadID: chatKey, Channel: "web", CreatedAt: time.Now().UTC(),
+					Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC(),
 				},
 			})
 			require.NoError(t, err)
@@ -1394,7 +1394,7 @@ func TestDecisionFacets_ConcurrentCrossedInterpretedSiblingsNoDeadlock(t *testin
 				},
 				ResponseMessage: &store.Message{
 					ID: uuid.NewString(), ProjectID: projID, Sender: "agent:bot", SenderID: botID,
-					Recipient: "chat", ThreadID: chatKey, Channel: "web", CreatedAt: time.Now().UTC(),
+					Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC(),
 				},
 			})
 			require.NoError(t, err)
@@ -1418,7 +1418,7 @@ func TestDecisionFacets_ConcurrentCrossedInterpretedSiblingsNoDeadlock(t *testin
 					},
 					ResponseMessage: &store.Message{
 						ID: uuid.NewString(), ProjectID: projID, Sender: "user:" + u1, SenderID: u1,
-						Recipient: "chat", ThreadID: chatKey, Channel: "web", CreatedAt: time.Now().UTC(),
+						Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC(),
 					},
 				})
 				errs <- err
@@ -1438,7 +1438,7 @@ func TestDecisionFacets_ConcurrentCrossedInterpretedSiblingsNoDeadlock(t *testin
 					},
 					ResponseMessage: &store.Message{
 						ID: uuid.NewString(), ProjectID: projID, Sender: "user:" + u2, SenderID: u2,
-						Recipient: "chat", ThreadID: chatKey, Channel: "web", CreatedAt: time.Now().UTC(),
+						Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC(),
 					},
 				})
 				errs <- err

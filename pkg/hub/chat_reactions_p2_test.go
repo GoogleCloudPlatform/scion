@@ -164,7 +164,6 @@ func setupP2ReactionFixture(t *testing.T, enableExperiment bool) *p2ReactionFixt
 		Msg:            "Hello P2",
 		Type:           messages.TypeChat,
 		Channel:        "web",
-		ThreadID:       topicID,
 		ConversationID: convID,
 		DispatchState:  store.MessageDispatchNoRecipient,
 		CreatedAt:      baseTime.Add(time.Second),
@@ -326,7 +325,6 @@ func TestChatReactionsP2_CleanupOnDelete(t *testing.T) {
 			Msg:            "dm hello",
 			Type:           messages.TypeChat,
 			Channel:        "web",
-			ThreadID:       dmKey,
 			ConversationID: dmConv.ID,
 			DispatchState:  store.MessageDispatchDispatched,
 			CreatedAt:      time.Now().UTC(),
@@ -433,13 +431,13 @@ func TestChatReactionsP2_AroundReactionRowUnavailable(t *testing.T) {
 	dmReal := &store.Message{
 		ID: api.NewUUID(), ProjectID: uuid.Nil.String(), Sender: "user:" + f.alice.Email, SenderID: f.alice.ID,
 		Recipient: "user:" + f.bob.Email, RecipientID: f.bob.ID, Msg: "dm message", Type: messages.TypeChat,
-		Channel: "web", ThreadID: dmKey, ConversationID: dmConv.ID, DispatchState: store.MessageDispatchDispatched,
+		Channel: "web", ConversationID: dmConv.ID, DispatchState: store.MessageDispatchDispatched,
 		CreatedAt: base,
 	}
 	dmRx := &store.Message{
 		ID: api.NewUUID(), ProjectID: uuid.Nil.String(), Sender: "user:" + f.bob.Email, SenderID: f.bob.ID,
 		Recipient: "conversation:" + dmConv.ID, Msg: "Bob reacted 👍 (+1)", Type: messages.TypeReaction,
-		Channel: "web", ThreadID: dmKey, ConversationID: dmConv.ID, DispatchState: store.MessageDispatchNoRecipient,
+		Channel: "web", ConversationID: dmConv.ID, DispatchState: store.MessageDispatchNoRecipient,
 		SkipConversationActivity: true, CreatedAt: base.Add(time.Second),
 	}
 	require.NoError(t, f.s.CreateMessage(ctx, dmReal))
@@ -453,7 +451,7 @@ func TestChatReactionsP2_AroundReactionRowUnavailable(t *testing.T) {
 	threadRx := &store.Message{
 		ID: api.NewUUID(), ProjectID: f.project.ID, Sender: "user:" + f.viewer.Email, SenderID: f.viewer.ID,
 		Recipient: "conversation:" + f.conv.ID, Msg: "P2 Viewer reacted 👍 (+1)", Type: messages.TypeReaction,
-		Channel: "web", ThreadID: f.topicID, ConversationID: f.conv.ID, DispatchState: store.MessageDispatchNoRecipient,
+		Channel: "web", ConversationID: f.conv.ID, DispatchState: store.MessageDispatchNoRecipient,
 		SkipConversationActivity: true, CreatedAt: base.Add(10 * time.Second),
 	}
 	require.NoError(t, f.s.CreateMessage(ctx, threadRx))
@@ -474,13 +472,13 @@ func TestChatReactionsP2_RejectStarAndReplyToReactionRows(t *testing.T) {
 	rxRow := &store.Message{
 		ID: api.NewUUID(), ProjectID: f.project.ID, Sender: "user:" + f.alice.Email, SenderID: f.alice.ID,
 		Recipient: "conversation:" + f.conv.ID, Msg: "Alice reacted 👍 (+1)", Type: messages.TypeReaction,
-		Channel: "web", ThreadID: f.topicID, ConversationID: f.conv.ID, DispatchState: store.MessageDispatchNoRecipient,
+		Channel: "web", ConversationID: f.conv.ID, DispatchState: store.MessageDispatchNoRecipient,
 		SkipConversationActivity: true, CreatedAt: base,
 	}
 	noticeRow := &store.Message{
 		ID: api.NewUUID(), ProjectID: f.project.ID, Sender: "user:" + f.alice.Email, SenderID: f.alice.ID,
 		Recipient: "agent:planner", RecipientID: api.NewUUID(), Msg: "Alice reacted 👍 (+1)", Type: messages.TypeReactionNotice,
-		Channel: "web", ThreadID: f.topicID, ConversationID: f.conv.ID, DispatchState: store.MessageDispatchPending,
+		Channel: "web", ConversationID: f.conv.ID, DispatchState: store.MessageDispatchPending,
 		SkipConversationActivity: true, CreatedAt: base.Add(time.Second),
 	}
 	require.NoError(t, f.s.CreateMessage(ctx, rxRow))
@@ -525,7 +523,7 @@ func TestChatReactionsP2_RejectStarAndReplyToReactionRows(t *testing.T) {
 	dmRx := &store.Message{
 		ID: api.NewUUID(), ProjectID: uuid.Nil.String(), Sender: "user:" + f.bob.Email, SenderID: f.bob.ID,
 		Recipient: "conversation:" + dmConv.ID, Msg: "Bob reacted 👍 (+1)", Type: messages.TypeReaction,
-		Channel: "web", ThreadID: dmKey, ConversationID: dmConv.ID, DispatchState: store.MessageDispatchNoRecipient,
+		Channel: "web", ConversationID: dmConv.ID, DispatchState: store.MessageDispatchNoRecipient,
 		SkipConversationActivity: true, CreatedAt: base.Add(2 * time.Second),
 	}
 	require.NoError(t, f.s.CreateMessage(ctx, dmRx))
@@ -651,7 +649,7 @@ func TestChatReactionsP2_StarGuardFailsClosedOnLookupError(t *testing.T) {
 	rxRow := &store.Message{
 		ID: api.NewUUID(), ProjectID: proj.ID, Sender: "user:" + alice.Email, SenderID: alice.ID,
 		Recipient: "conversation:" + convID, Msg: "Alice reacted 👍 (+1)", Type: messages.TypeReaction,
-		Channel: "web", ThreadID: topicID, ConversationID: convID, DispatchState: store.MessageDispatchNoRecipient,
+		Channel: "web", ConversationID: convID, DispatchState: store.MessageDispatchNoRecipient,
 		SkipConversationActivity: true, CreatedAt: base.Add(time.Second),
 	}
 	require.NoError(t, rawStore.CreateMessage(ctx, rxRow))

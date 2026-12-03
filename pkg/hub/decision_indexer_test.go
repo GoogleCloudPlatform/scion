@@ -50,7 +50,7 @@ func TestDecisionIndexer_PassAndLifecycle(t *testing.T) {
 		res, cerr := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
 				ID: api.NewUUID(), ProjectID: f.project.ID, Sender: "agent:bot", SenderID: botID,
-				Recipient: "chat", ThreadID: tpID, Channel: "web", CreatedAt: time.Now().UTC(),
+				Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, f.project.ID, tpID), Channel: "web", CreatedAt: time.Now().UTC(),
 			},
 			AskerAgentID: botID, AskerAgentName: "bot",
 			Decisions: []messages.Decision{{Key: fmt.Sprintf("idx-s-%d", i), Question: "Settled?", Choices: choices}},
@@ -62,7 +62,7 @@ func TestDecisionIndexer_PassAndLifecycle(t *testing.T) {
 			Provenance: store.DecisionProvenanceDirect, Surface: store.DecisionSurfaceNative,
 			ResponseMessage: &store.Message{
 				ID: api.NewUUID(), ProjectID: f.project.ID, Sender: "user:" + f.bob.ID, SenderID: f.bob.ID,
-				Recipient: "chat", ThreadID: tpID, Channel: "web", CreatedAt: time.Now().UTC(),
+				Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC(),
 			},
 		})
 		require.NoError(t, aerr)
@@ -72,7 +72,7 @@ func TestDecisionIndexer_PassAndLifecycle(t *testing.T) {
 	_, err = f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: &store.Message{
 			ID: api.NewUUID(), ProjectID: f.project.ID, Sender: "agent:bot", SenderID: botID,
-			Recipient: "chat", ThreadID: tpID, Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, f.project.ID, tpID), Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 		AskerAgentID: botID, AskerAgentName: "bot",
 		Decisions: []messages.Decision{{Key: "idx-open-p", Question: "Pending?", Choices: choices}},
@@ -81,7 +81,7 @@ func TestDecisionIndexer_PassAndLifecycle(t *testing.T) {
 	interpPrompt, err := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: &store.Message{
 			ID: api.NewUUID(), ProjectID: f.project.ID, Sender: "agent:bot", SenderID: botID,
-			Recipient: "chat", ThreadID: tpID, Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, f.project.ID, tpID), Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 		AskerAgentID: botID, AskerAgentName: "bot",
 		Decisions: []messages.Decision{{Key: "idx-open-i", Question: "Interp?", Choices: choices}},
@@ -94,7 +94,7 @@ func TestDecisionIndexer_PassAndLifecycle(t *testing.T) {
 		Answers: []store.InterpretedAnswerPair{{DecisionRowID: interpPrompt.Decisions[0].RowID, ChoiceID: "yes"}},
 		ResponseMessage: &store.Message{
 			ID: api.NewUUID(), ProjectID: f.project.ID, Sender: "agent:bot", SenderID: botID,
-			Recipient: "chat", ThreadID: tpID, Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "chat", Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 	})
 	require.NoError(t, err)

@@ -102,4 +102,9 @@ package version
 //     remaining legacy NULL-chain rows (with content-free mutation_audits),
 //     and strips the retired on_failed_reasons["chain_disabled"] key. Older
 //     binaries expect those columns and fail to read/write message_policies.
+//   - Stops writing messages.thread_id on CreateMessage, PromoteDM, and removes
+//     UpdateThreadID / migrateThreadIDs (ptone/scion#9635, P5e of #9001): new
+//     message rows store NULL/empty thread_id and rely on conversation_id; older
+//     binaries read messages.thread_id for native history, stars, search, and
+//     SSE DM privacy and cannot read rows created after P5e.
 const DowngradeFloor = "nightly-20261204"

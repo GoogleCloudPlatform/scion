@@ -141,7 +141,7 @@ func (f *decisionsFixture) topicPrompt(t *testing.T, raw string, update bool) (*
 	msg := &store.Message{
 		ID: api.NewUUID(), ProjectID: f.project.ID, Sender: "agent:" + f.agent.Slug, SenderID: f.agent.ID,
 		Recipient: "user:" + f.alice.Email, RecipientID: f.alice.ID, ConversationID: conv.ID,
-		AgentID: f.agent.ID, Channel: "web", ThreadID: f.topicID, CreatedAt: time.Now().UTC(),
+		AgentID: f.agent.ID, Channel: "web", CreatedAt: time.Now().UTC(),
 		DispatchState: store.MessageDispatchDispatched,
 	}
 	res, err := f.store.CreateDecisionPrompt(context.Background(), &store.DecisionPromptInput{
@@ -198,9 +198,6 @@ func TestDecisionsSend_UserDM(t *testing.T) {
 	assert.Equal(t, messages.TypeDecisionPrompt, msg.Type)
 	assert.True(t, strings.HasPrefix(msg.Msg, "Two calls\n\n"))
 	assert.Contains(t, msg.Msg, "**2 decisions needed. Answer all of them together.**")
-	dmKey, err := messages.DMConversationKey("agent", f.agent.ID, "user", f.bob.ID)
-	require.NoError(t, err)
-	assert.Equal(t, dmKey, msg.ThreadID)
 
 	rows, err := f.store.GetDecisionsByMessageIDs(ctx, []string{resp.MessageID})
 	require.NoError(t, err)
@@ -879,7 +876,7 @@ func (f *decisionsFixture) recordInterpreted(t *testing.T, u *store.User, row, c
 		ResponseMessage: &store.Message{
 			ID: api.NewUUID(), ProjectID: f.project.ID, Sender: "agent:" + f.agent.Slug, SenderID: f.agent.ID,
 			Recipient: "user:" + u.Email, RecipientID: u.ID,
-			AgentID: f.agent.ID, Channel: "web", ThreadID: f.topicID, Msg: "interpreted", CreatedAt: time.Now().UTC(),
+			AgentID: f.agent.ID, Channel: "web", Msg: "interpreted", CreatedAt: time.Now().UTC(),
 			DispatchState: store.MessageDispatchDispatched,
 		},
 	})
@@ -1096,7 +1093,7 @@ func TestDecisionResponseView_AttributionAndOutcomes(t *testing.T) {
 			ResponseMessage: &store.Message{
 				ID: respID, ProjectID: f.project.ID, Sender: "agent:" + f.agent.Slug, SenderID: f.agent.ID,
 				Recipient: "user:" + u.Email, RecipientID: u.ID, ConversationID: conv.ID,
-				AgentID: f.agent.ID, Channel: "web", ThreadID: f.topicID, Msg: "interpreted", CreatedAt: time.Now().UTC(),
+				AgentID: f.agent.ID, Channel: "web", Msg: "interpreted", CreatedAt: time.Now().UTC(),
 				DispatchState: store.MessageDispatchDispatched,
 			},
 		})
@@ -2141,7 +2138,6 @@ func TestDecisions_Comment_ConfirmWithAndWithoutComment(t *testing.T) {
 			RecipientID:    f.agent.ID,
 			Msg:            "go with staging",
 			Type:           messages.TypeInstruction,
-			ThreadID:       f.topicID,
 			DispatchState:  store.MessageDispatchDispatched,
 		}
 		require.NoError(t, f.store.CreateMessage(ctx, srcMsg))
@@ -2166,7 +2162,6 @@ func TestDecisions_Comment_ConfirmWithAndWithoutComment(t *testing.T) {
 				RecipientID:    f.bob.ID,
 				Msg:            "recorded staging",
 				Type:           messages.TypeDecisionResponse,
-				ThreadID:       f.topicID,
 				DispatchState:  store.MessageDispatchDispatched,
 			},
 		})

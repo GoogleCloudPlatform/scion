@@ -876,6 +876,7 @@ WEBCHAT_PKG_POSTGRES_TESTS := TestListTopicsByProjects_Postgres \
 	TestTopicReconcile_Postgres \
 	TestUpdateTopic_ConcurrentLockOrder_Postgres \
 	TestTopicReads_MalformedConversationID_Postgres \
+	TestPromoteDM_DoesNotWriteThreadID_Postgres \
 	TestTopicActiveCount_UppercaseArchivedSibling_Postgres
 
 test-webchat-pkg-postgres:

@@ -300,15 +300,15 @@ func setupSearchServer(t *testing.T) (*Server, WebChatStore, *store.User, *store
 	require.NoError(t, wcs.Init())
 	srv.SetWebChatStore(wcs)
 	require.NoError(t, s.CreateMessage(context.Background(), &store.Message{
-		ID:        tid("msg-needle"),
-		ProjectID: project.ID,
-		Sender:    "user:x",
-		Recipient: "agent:y",
-		Msg:       "needle text",
-		Type:      "instruction",
-		Channel:   "web",
-		ThreadID:  "topic-x",
-		CreatedAt: time.Now().UTC(),
+		ID:             tid("msg-needle"),
+		ProjectID:      project.ID,
+		Sender:         "user:x",
+		Recipient:      "agent:y",
+		Msg:            "needle text",
+		Type:           "instruction",
+		Channel:        "web",
+		ConversationID: testEnsureConvForKey(t, s, project.ID, "topic-x"),
+		CreatedAt:      time.Now().UTC(),
 	}))
 	return srv, wcs, alice, bob, project
 }

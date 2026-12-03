@@ -184,8 +184,11 @@ func TestChatRetention_Postgres_DeletedConversationsAndAttachments(t *testing.T)
 	}
 	seed := func(created time.Time, state, conv, thread string) string {
 		m := &store.Message{ID: api.NewUUID(), ProjectID: project, Sender: "user:a", Recipient: "agent:b", Msg: "hello",
-			Type: "chat", Channel: "web", ConversationID: conv, ThreadID: thread, DispatchState: state, CreatedAt: created}
+			Type: "chat", Channel: "web", ConversationID: conv, DispatchState: state, CreatedAt: created}
 		require.NoError(t, cs.CreateMessage(ctx, m))
+		if thread != "" {
+			exec(`UPDATE messages SET thread_id = $1 WHERE id = $2`, thread, m.ID)
+		}
 		exec(`INSERT INTO message_addressees (id, message_id, principal_kind, principal_id, via, delivery_state) VALUES ($1, $2, 'user', 'u1', 'explicit', 'delivered')`, api.NewUUID(), m.ID)
 		exec(`INSERT INTO webchat_message_ext (message_id) VALUES ($1)`, m.ID)
 		exec(`INSERT INTO webchat_message_star (user_id, message_id, conversation_key, project_id, starred_at) VALUES ('u1', $1, 'topic:x', $2, now())`, m.ID, project)
@@ -312,8 +315,12 @@ func TestChatRetention_Postgres_PreviewEqualsPurge(t *testing.T) {
 	recent := now.Add(-time.Hour)
 	seed := func(project string, created time.Time, state, conv, thread string) {
 		m := &store.Message{ID: api.NewUUID(), ProjectID: project, Sender: "user:a", Recipient: "agent:b", Msg: "hello",
-			Type: "chat", Channel: "web", ConversationID: conv, ThreadID: thread, DispatchState: state, CreatedAt: created}
+			Type: "chat", Channel: "web", ConversationID: conv, DispatchState: state, CreatedAt: created}
 		require.NoError(t, cs.CreateMessage(ctx, m))
+		if thread != "" {
+			_, err := db.ExecContext(ctx, `UPDATE messages SET thread_id = $1 WHERE id = $2`, thread, m.ID)
+			require.NoError(t, err)
+		}
 	}
 	count := func(q string) int {
 		var n int
@@ -411,10 +418,14 @@ func TestChatRetention_Postgres_DeleteTopicSweep(t *testing.T) {
 	seed := func(conv, thread string) string {
 		m := &store.Message{
 			ID: api.NewUUID(), ProjectID: project, Sender: "user:a", Recipient: "agent:b",
-			Msg: "hello", Type: "chat", Channel: "web", ConversationID: conv, ThreadID: thread,
+			Msg: "hello", Type: "chat", Channel: "web", ConversationID: conv,
 			DispatchState: store.MessageDispatchDispatched, CreatedAt: now.Add(-time.Hour),
 		}
 		require.NoError(t, cs.CreateMessage(ctx, m))
+		if thread != "" {
+			_, err := db.ExecContext(ctx, `UPDATE messages SET thread_id = $1 WHERE id = $2`, thread, m.ID)
+			require.NoError(t, err)
+		}
 		return m.ID
 	}
 	mConv := seed(convID, topicID)

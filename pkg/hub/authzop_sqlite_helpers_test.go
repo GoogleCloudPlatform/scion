@@ -255,7 +255,7 @@ func seedChatRecords(t *testing.T, ctx context.Context, s store.Store, wcs WebCh
 		require.NoError(t, s.CreateMessage(ctx, &store.Message{
 			ID: id, ProjectID: projectOfRow, Sender: "user:" + userID, SenderID: userID,
 			Recipient: "chat", Msg: "chat record " + id[:8], Type: "chat",
-			Channel: "web", ThreadID: threadID, ConversationID: convID, CreatedAt: at.Add(offset),
+			Channel: "web", ConversationID: convID, CreatedAt: at.Add(offset),
 		}))
 		return id
 	}

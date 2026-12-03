@@ -546,7 +546,7 @@ func TestDecisionRetentionOps_PreviewCrossPageDedup(t *testing.T) {
 	msgID := uuid.NewString()
 	promptRes, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: &store.Message{
-			ID: msgID, ProjectID: projStraddle, ThreadID: "topic-straddle",
+			ID: msgID, ProjectID: projStraddle, ConversationID: testEnsureConvForKey(t, s, projStraddle, "topic-straddle"),
 			Sender: "agent:straddle", SenderID: straddleAgent, Recipient: "user:" + admin.ID, RecipientID: admin.ID,
 		},
 		AskerAgentID:   straddleAgent,
@@ -566,8 +566,7 @@ func TestDecisionRetentionOps_PreviewCrossPageDedup(t *testing.T) {
 			AnsweredByUserID: admin.ID, AnsweredByName: "Admin", AnsweredByEmail: "admin@test.com",
 			Provenance: store.DecisionProvenanceDirect, Surface: store.DecisionSurfaceNative,
 			ResponseMessage: &store.Message{
-				ID: uuid.NewString(), ProjectID: projStraddle, ThreadID: "topic-straddle",
-				Sender: "user:" + admin.ID, SenderID: admin.ID, Recipient: "agent:straddle", RecipientID: straddleAgent,
+				ID: uuid.NewString(), ProjectID: projStraddle, Sender: "user:" + admin.ID, SenderID: admin.ID, Recipient: "agent:straddle", RecipientID: straddleAgent,
 			},
 		})
 		require.NoError(t, err)
@@ -639,7 +638,7 @@ func TestDecisionRetentionOps_PreviewBoundedDedupAcrossPages(t *testing.T) {
 		aid := uuid.NewString()
 		res, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
-				ID: uuid.NewString(), ProjectID: pid, ThreadID: "topic-" + prefix,
+				ID: uuid.NewString(), ProjectID: pid, ConversationID: testEnsureConvForKey(t, s, pid, "topic-"+prefix),
 				Sender: "agent:" + prefix, SenderID: aid, Recipient: "user:" + admin.ID, RecipientID: admin.ID,
 			},
 			AskerAgentID:   aid,
@@ -656,8 +655,7 @@ func TestDecisionRetentionOps_PreviewBoundedDedupAcrossPages(t *testing.T) {
 				AnsweredByUserID: admin.ID, AnsweredByName: "Admin", AnsweredByEmail: "admin@test.com",
 				Provenance: store.DecisionProvenanceDirect, Surface: store.DecisionSurfaceNative,
 				ResponseMessage: &store.Message{
-					ID: uuid.NewString(), ProjectID: pid, ThreadID: "topic-" + prefix,
-					Sender: "user:" + admin.ID, SenderID: admin.ID, Recipient: "agent:" + prefix, RecipientID: aid,
+					ID: uuid.NewString(), ProjectID: pid, Sender: "user:" + admin.ID, SenderID: admin.ID, Recipient: "agent:" + prefix, RecipientID: aid,
 				},
 			})
 			require.NoError(t, err)

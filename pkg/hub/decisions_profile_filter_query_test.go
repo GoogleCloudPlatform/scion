@@ -102,13 +102,13 @@ func TestProfileDecisions_FilterQueryDialect(t *testing.T) {
 		msgID := api.NewUUID()
 		res, err := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
-				ID:        msgID,
-				ProjectID: projID,
-				Sender:    "agent:" + ag.Slug,
-				SenderID:  ag.ID,
-				Recipient: "group:topic",
-				ThreadID:  chatKey,
-				CreatedAt: time.Now().UTC(),
+				ID:             msgID,
+				ProjectID:      projID,
+				Sender:         "agent:" + ag.Slug,
+				SenderID:       ag.ID,
+				Recipient:      "group:topic",
+				ConversationID: testEnsureConvForKey(t, f.store, projID, chatKey),
+				CreatedAt:      time.Now().UTC(),
 			},
 			AskerAgentID:   ag.ID,
 			AskerAgentName: ag.Name,

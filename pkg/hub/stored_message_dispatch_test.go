@@ -44,7 +44,6 @@ func TestStoredMessageDispatch(t *testing.T) {
 			Urgent:         true,
 			Broadcasted:    true,
 			Channel:        "web",
-			ThreadID:       "agent:worker",
 			ConversationID: uuid.NewString(),
 			CreatedAt:      created,
 		}
@@ -119,17 +118,19 @@ func TestShouldTranslateHeldWebMentions(t *testing.T) {
 	senderID := uuid.NewString()
 	agentID := uuid.NewString()
 	topicID := uuid.NewString()
+	convID := uuid.NewString()
 	base := func() *store.Message {
 		return &store.Message{
-			ID:        uuid.NewString(),
-			ProjectID: uuid.NewString(),
-			Sender:    "user:owner@example.com",
-			SenderID:  senderID,
-			Recipient: "agent:worker",
-			Msg:       "Please ask @alice-smith",
-			Type:      messages.TypeInstruction,
-			Channel:   "web",
-			ThreadID:  topicID,
+			ID:             uuid.NewString(),
+			ProjectID:      uuid.NewString(),
+			Sender:         "user:owner@example.com",
+			SenderID:       senderID,
+			Recipient:      "agent:worker",
+			Msg:            "Please ask @alice-smith",
+			Type:           messages.TypeInstruction,
+			Channel:        "web",
+			ConversationID: convID,
+			ChatV2Origin:   true,
 		}
 	}
 
@@ -145,15 +146,26 @@ func TestShouldTranslateHeldWebMentions(t *testing.T) {
 
 	dmKey, err := messages.DMConversationKey("agent", agentID, "user", senderID)
 	require.NoError(t, err)
-	dmRow := base()
-	dmRow.ThreadID = dmKey
-	assert.True(t, shouldTranslateHeldWebMentions(dmRow))
+	assert.True(t, hasCandidateChatV2Key(topicID, senderID))
+	assert.True(t, hasCandidateChatV2Key(dmKey, senderID))
 
 	otherUser := uuid.NewString()
 	userDMKey, err := messages.DMConversationKey("user", senderID, "user", otherUser)
 	require.NoError(t, err)
 	otherAgentDMKey, err := messages.DMConversationKey("agent", agentID, "user", otherUser)
 	require.NoError(t, err)
+
+	for _, badKey := range []string{
+		"",
+		"agent:" + agentID,
+		"topic\x00bad",
+		userDMKey,
+		otherAgentDMKey,
+		"dm:user:" + senderID + ":agent:" + agentID,
+		"dm:malformed",
+	} {
+		assert.False(t, hasCandidateChatV2Key(badKey, senderID), "key %q must not match chat-v2 candidate", badKey)
+	}
 
 	cases := []struct {
 		name   string
@@ -164,13 +176,7 @@ func TestShouldTranslateHeldWebMentions(t *testing.T) {
 		{name: "decision response", mutate: func(m *store.Message) { m.Type = messages.TypeDecisionResponse }},
 		{name: "non-web channel", mutate: func(m *store.Message) { m.Channel = "discord" }},
 		{name: "empty channel", mutate: func(m *store.Message) { m.Channel = "" }},
-		{name: "empty thread id from POST /agents/{id}/message", mutate: func(m *store.Message) { m.ThreadID = "" }},
-		{name: "wave-1 agent thread id", mutate: func(m *store.Message) { m.ThreadID = "agent:" + agentID }},
-		{name: "invalid topic key with NUL", mutate: func(m *store.Message) { m.ThreadID = "topic\x00bad" }},
-		{name: "user-to-user dm key", mutate: func(m *store.Message) { m.ThreadID = userDMKey }},
-		{name: "agent dm key for different sender", mutate: func(m *store.Message) { m.ThreadID = otherAgentDMKey }},
-		{name: "non-canonical dm key order", mutate: func(m *store.Message) { m.ThreadID = "dm:user:" + senderID + ":agent:" + agentID }},
-		{name: "malformed dm key", mutate: func(m *store.Message) { m.ThreadID = "dm:malformed" }},
+		{name: "chat_v2_origin without conversation id", mutate: func(m *store.Message) { m.ConversationID = "" }},
 		{name: "agent sender", mutate: func(m *store.Message) { m.Sender = "agent:peer" }},
 		{name: "empty sender id", mutate: func(m *store.Message) { m.SenderID = "" }},
 		{name: "broadcasted row", mutate: func(m *store.Message) { m.Broadcasted = true }},

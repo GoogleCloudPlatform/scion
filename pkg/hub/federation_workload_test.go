@@ -955,16 +955,16 @@ func TestDecisionView_WorkloadSourceAuthorContainsNoMarker(t *testing.T) {
 
 	now := time.Now().UTC()
 	promptMsg := &store.Message{
-		ID:        uuid.NewString(),
-		ProjectID: project.ID,
-		Sender:    "agent:" + agent.Slug,
-		SenderID:  agent.ID,
-		Recipient: "user:" + wl.ID,
-		Type:      messages.TypeDecisionPrompt,
-		AgentID:   agent.ID,
-		Channel:   "web",
-		ThreadID:  dmKey,
-		CreatedAt: now.Add(-2 * time.Second),
+		ID:             uuid.NewString(),
+		ProjectID:      project.ID,
+		Sender:         "agent:" + agent.Slug,
+		SenderID:       agent.ID,
+		Recipient:      "user:" + wl.ID,
+		Type:           messages.TypeDecisionPrompt,
+		AgentID:        agent.ID,
+		Channel:        "web",
+		ConversationID: testEnsureConvForKey(t, st, project.ID, dmKey),
+		CreatedAt:      now.Add(-2 * time.Second),
 	}
 	promptRes, err := st.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message:        promptMsg,
@@ -981,32 +981,32 @@ func TestDecisionView_WorkloadSourceAuthorContainsNoMarker(t *testing.T) {
 	dec := promptRes.Decisions[0]
 
 	sourceMsg := &store.Message{
-		ID:        uuid.NewString(),
-		ProjectID: project.ID,
-		Sender:    "user:" + wl.ID,
-		SenderID:  wl.ID,
-		Recipient: "agent:" + agent.Slug,
-		Msg:       "yes, proceed",
-		Type:      messages.TypeInstruction,
-		AgentID:   agent.ID,
-		Channel:   "web",
-		ThreadID:  dmKey,
-		CreatedAt: now.Add(-1 * time.Second),
+		ID:             uuid.NewString(),
+		ProjectID:      project.ID,
+		Sender:         "user:" + wl.ID,
+		SenderID:       wl.ID,
+		Recipient:      "agent:" + agent.Slug,
+		Msg:            "yes, proceed",
+		Type:           messages.TypeInstruction,
+		AgentID:        agent.ID,
+		Channel:        "web",
+		ConversationID: testEnsureConvForKey(t, st, project.ID, dmKey),
+		CreatedAt:      now.Add(-1 * time.Second),
 	}
 	require.NoError(t, st.CreateMessage(ctx, sourceMsg))
 
 	respMsg := &store.Message{
-		ID:        uuid.NewString(),
-		ProjectID: project.ID,
-		Sender:    "agent:" + agent.Slug,
-		SenderID:  agent.ID,
-		Recipient: userSenderAddress(authorIdent),
-		Msg:       "recorded",
-		Type:      messages.TypeDecisionResponse,
-		AgentID:   agent.ID,
-		Channel:   "web",
-		ThreadID:  dmKey,
-		CreatedAt: now,
+		ID:             uuid.NewString(),
+		ProjectID:      project.ID,
+		Sender:         "agent:" + agent.Slug,
+		SenderID:       agent.ID,
+		Recipient:      userSenderAddress(authorIdent),
+		Msg:            "recorded",
+		Type:           messages.TypeDecisionResponse,
+		AgentID:        agent.ID,
+		Channel:        "web",
+		ConversationID: testEnsureConvForKey(t, st, project.ID, dmKey),
+		CreatedAt:      now,
 	}
 	_, err = st.RecordInterpretedAnswers(ctx, &store.RecordInterpretedInput{
 		InterpretedByAgentID: agent.ID,

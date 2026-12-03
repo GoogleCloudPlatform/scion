@@ -525,7 +525,11 @@ func (f *scheduledSendFixture) scheduleIn(t *testing.T, user *store.User, key, c
 
 func (f *scheduledSendFixture) threadMessages(t *testing.T, key string) []store.Message {
 	t.Helper()
-	rows, err := f.store.ListMessages(context.Background(), store.MessageFilter{ThreadID: key}, store.ListOptions{Limit: 100})
+	convID := testConvIDForKey(t, f.store, f.project.ID, key)
+	if convID == "" {
+		return nil
+	}
+	rows, err := f.store.ListMessages(context.Background(), store.MessageFilter{ConversationID: convID}, store.ListOptions{Limit: 100})
 	require.NoError(t, err)
 	return rows.Items
 }
@@ -588,9 +592,7 @@ func (f *scheduledSendFixture) row(t *testing.T, user *store.User, id string) *S
 // topicMessages returns every persisted message in the fixture topic.
 func (f *scheduledSendFixture) topicMessages(t *testing.T) []store.Message {
 	t.Helper()
-	rows, err := f.store.ListMessages(context.Background(), store.MessageFilter{ThreadID: f.topicID}, store.ListOptions{Limit: 100})
-	require.NoError(t, err)
-	return rows.Items
+	return f.threadMessages(t, f.topicID)
 }
 
 func (f *scheduledSendFixture) historyContains(t *testing.T, user *store.User, needle string) bool {
@@ -684,7 +686,7 @@ func scheduledConversationPath(key string) string {
 func (f *memberFanoutFixture) threadMessage(content string) *store.Message {
 	return &store.Message{
 		ID: api.NewUUID(), ProjectID: f.proj.ID, Sender: "user:" + f.alice.Email, SenderID: f.alice.ID,
-		Msg: content, Type: "chat", Channel: "web", ThreadID: f.topicID, ConversationID: f.convID,
+		Msg: content, Type: "chat", Channel: "web", ConversationID: f.convID,
 		CreatedAt: time.Now().UTC(),
 	}
 }

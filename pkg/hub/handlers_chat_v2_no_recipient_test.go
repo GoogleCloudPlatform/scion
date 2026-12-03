@@ -388,7 +388,7 @@ func seedRefMessage(t *testing.T, s store.Store, projectID, threadID, sender, se
 	if err := s.CreateMessage(t.Context(), &store.Message{
 		ID: id, ProjectID: projectID, Sender: sender, SenderID: senderID,
 		Recipient: "thread:" + threadID, Msg: "quoted", Type: "chat",
-		ThreadID: threadID, ConversationID: convID, CreatedAt: time.Now().UTC(),
+		ConversationID: convID, CreatedAt: time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("seedRefMessage: %v", err)
 	}

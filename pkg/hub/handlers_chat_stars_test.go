@@ -71,7 +71,7 @@ func (f *starFixture) threadMsgOn(t *testing.T, topic, projectID, text, channel 
 	id := uuid.NewString()
 	require.NoError(t, f.s.CreateMessage(context.Background(), &store.Message{
 		ID: id, ProjectID: projectID, Sender: "user:" + f.admin + "@test.com", SenderID: f.admin, Recipient: "chat",
-		Msg: text, Type: "chat", Channel: channel, ThreadID: topic, ConversationID: topicConversationID(t, f.wcs, topic),
+		Msg: text, Type: "chat", Channel: channel, ConversationID: topicConversationID(t, f.wcs, topic),
 		CreatedAt: at.UTC(),
 	}))
 	return id
@@ -695,8 +695,9 @@ func TestChatStars_StateUnresolvedConversation(t *testing.T) {
 	driftMsg := uuid.NewString()
 	require.NoError(t, f.s.CreateMessage(ctx, &store.Message{
 		ID: driftMsg, ProjectID: f.projA, Sender: "user:" + f.admin + "@test.com", SenderID: f.admin, Recipient: "chat",
-		Msg: "drifted", Type: "chat", Channel: "web", ThreadID: drift, CreatedAt: time.Now().UTC(),
+		Msg: "drifted", Type: "chat", Channel: "web", CreatedAt: time.Now().UTC(),
 	}))
+	testSetLegacyMessageThreadID(t, f.s, driftMsg, drift)
 	// Stored directly: the guarded add refuses a key with no webchat_topic
 	// row, and creating the topic would link a conversation (no drift).
 	_, err := f.db.Exec(`INSERT INTO webchat_message_star (user_id, message_id, conversation_key, project_id, starred_at) VALUES (?, ?, ?, ?, ?)`,

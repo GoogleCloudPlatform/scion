@@ -1097,7 +1097,6 @@ func (s *Server) deliverCommandRunOutcome(ctx context.Context, req *store.Comman
 			ID:             api.NewUUID(),
 			ProjectID:      req.ProjectID,
 			ConversationID: req.ConversationID,
-			ThreadID:       req.ChatKey,
 			Sender:         "system:hub",
 			SenderID:       "system:hub",
 			Recipient:      "agent:" + asker.Slug,

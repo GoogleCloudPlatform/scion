@@ -1982,7 +1982,6 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		Type:          msgType,
 		AgentID:       primaryAgent.ID,
 		Channel:       "web",
-		ThreadID:      key,
 		DispatchState: store.MessageDispatchDispatched,
 		CreatedAt:     now,
 	}
@@ -2574,7 +2573,6 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 				Type:          messages.TypeMention,
 				AgentID:       mentionAgent.ID,
 				Channel:       "web",
-				ThreadID:      key,
 				DispatchState: mentionDispatchState,
 				CreatedAt:     now,
 			}
@@ -2968,7 +2966,6 @@ func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, us
 		Msg:           displayContent,
 		Type:          msgType,
 		Channel:       "web",
-		ThreadID:      key,
 		DispatchState: store.MessageDispatchDispatched,
 		CreatedAt:     now,
 	}

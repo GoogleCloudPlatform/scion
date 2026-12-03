@@ -109,10 +109,13 @@ func (f *chatRetentionHubFixture) message(sd chatRetentionSeed) string {
 	}
 	m := &store.Message{
 		ID: api.NewUUID(), ProjectID: f.project.ID, Sender: "user:alice@test.com", SenderID: f.alice.ID,
-		Recipient: sd.recipient, Msg: "hello", Type: "chat", Channel: sd.channel, ThreadID: sd.thread,
+		Recipient: sd.recipient, Msg: "hello", Type: "chat", Channel: sd.channel,
 		ConversationID: sd.conv, DispatchState: sd.state, CreatedAt: sd.created,
 	}
 	require.NoError(f.t, f.s.CreateMessage(f.ctx, m))
+	if sd.thread != "" {
+		testSetLegacyMessageThreadID(f.t, f.s, m.ID, sd.thread)
+	}
 	f.dependents(m.ID)
 	return m.ID
 }

@@ -439,7 +439,6 @@ func TestOnDemandSecret_P2_SecretRequestDefaultAndFulfill(t *testing.T) {
 			ID:             legacyMsgID,
 			ProjectID:      origMsg.ProjectID,
 			ConversationID: origMsg.ConversationID,
-			ThreadID:       origMsg.ThreadID,
 			Sender:         origMsg.Sender,
 			SenderID:       origMsg.SenderID,
 			Recipient:      origMsg.Recipient,

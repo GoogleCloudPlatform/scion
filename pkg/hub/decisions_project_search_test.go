@@ -66,7 +66,7 @@ func newDecisionsSearchFixture(t *testing.T) *decisionsSearchFixture {
 	require.NoError(t, err)
 	dmMsg := &store.Message{
 		ID: api.NewUUID(), ProjectID: f.project.ID, Sender: "agent:" + dmAgent.Slug, SenderID: dmAgent.ID,
-		Recipient: "user:" + f.bob.ID, ThreadID: dmKey, Channel: "web", CreatedAt: time.Now().UTC().Add(-time.Hour),
+		Recipient: "user:" + f.bob.ID, ConversationID: testEnsureConvForKey(t, f.store, f.project.ID, dmKey), Channel: "web", CreatedAt: time.Now().UTC().Add(-time.Hour),
 	}
 	res, err := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: dmMsg, Intro: "DM", AskerAgentID: dmAgent.ID, AskerAgentName: dmAgent.Name, Decisions: decs,
@@ -333,7 +333,7 @@ func TestDecisionsCore_MultiScope(t *testing.T) {
 		res, err := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
 				ID: api.NewUUID(), ProjectID: projectID, Sender: "agent:other-bot", SenderID: otherBot,
-				Recipient: "chat", ThreadID: chatKey, Channel: "web", CreatedAt: time.Now().UTC(),
+				Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, projectID, chatKey), Channel: "web", CreatedAt: time.Now().UTC(),
 			},
 			AskerAgentID: otherBot, AskerAgentName: "other-bot", Decisions: decs,
 		})

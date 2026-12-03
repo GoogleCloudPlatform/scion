@@ -382,9 +382,10 @@ VALUES
 	require.NoError(t, err)
 	require.Equal(t, 2, result.MessageCount)
 
-	// Assert: every moved message now has the NEW conversation_id.
+	// Assert: every moved message now has the NEW conversation_id, and
+	// thread_id was not overwritten (P5e stops writing messages.thread_id).
 	rows, err := db.Query(
-		`SELECT id, conversation_id FROM messages WHERE thread_id = ? ORDER BY id`, "promoted-repoint")
+		`SELECT id, conversation_id FROM messages WHERE conversation_id = ? ORDER BY id`, newConvID)
 	require.NoError(t, err)
 	defer func() { _ = rows.Close() }()
 	var count int
@@ -461,7 +462,9 @@ VALUES ('msg-guard-1', 'proj-1', 'user:dave', 'user-4', 'agent:helper', 'agent-4
 		// ConversationID intentionally empty — no conversations table.
 	}, PromoteKeys{DMKey: dmKey, DirectConversationID: existingConvID})
 	require.NoError(t, err)
-	require.Equal(t, 1, result.MessageCount)
+	// Without a conversations table, topic.ConversationID is empty so P5e
+	// performs no messages UPDATE (neither thread_id nor conversation_id).
+	require.Equal(t, 0, result.MessageCount)
 
 	// Assert: the message's conversation_id is PRESERVED, not blanked.
 	var cid string
@@ -1037,11 +1040,11 @@ VALUES ('msg-wg-bystander', 'proj-other', 'user:bob', 'user-other', 'agent:other
 	require.NoError(t, err)
 	require.Equal(t, 2, result.MessageCount, "should move exactly the 2 DM messages")
 
-	// The DM messages should have moved to the new topic.
+	// The DM messages should have moved to the new topic's conversation_id.
 	var movedCount int
 	require.NoError(t, db.QueryRow(
-		`SELECT COUNT(*) FROM messages WHERE thread_id = ?`, "promoted-wg").Scan(&movedCount))
-	require.Equal(t, 2, movedCount, "DM messages should be re-keyed to new topic")
+		`SELECT COUNT(*) FROM messages WHERE conversation_id = ?`, result.ConversationID).Scan(&movedCount))
+	require.Equal(t, 2, movedCount, "DM messages should be re-pointed to new topic conversation")
 
 	// The bystander message must NOT have moved — its thread_id and
 	// conversation_id must be unchanged.

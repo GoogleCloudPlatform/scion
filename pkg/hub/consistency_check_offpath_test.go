@@ -43,7 +43,7 @@ type lookupHoldingStore struct {
 }
 
 func (s *lookupHoldingStore) ListMessages(ctx context.Context, f store.MessageFilter, o store.ListOptions) (*store.ListResult[store.Message], error) {
-	if o.SkipTotalCount && (f.ThreadID != "" || (f.SenderID != "" && f.RecipientID != "")) {
+	if o.SkipTotalCount && (f.ConversationID != "" || (f.SenderID != "" && f.RecipientID != "")) {
 		s.enteredOnce.Do(func() { close(s.entered) })
 		<-s.release
 	}

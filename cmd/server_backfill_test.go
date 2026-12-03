@@ -366,10 +366,10 @@ func TestBackfillMalformedThreadID(t *testing.T) {
 		RecipientID: uuid.NewString(),
 		Msg:         "test message with bad thread",
 		Type:        "instruction",
-		ThreadID:    "dm:invalid:bad:format",
 		CreatedAt:   time.Now(),
 	})
 	require.NoError(t, err)
+	setLegacyMessageThreadID(t, s, msgID, "dm:invalid:bad:format")
 
 	// Run backfill.
 	result, err := runBackfillWithStore(ctx, s, messaging.BackfillConfig{

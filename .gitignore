@@ -103,3 +103,7 @@ __pycache__/
 
 # Local scratch space (not tracked)
 /scratch/
+
+# Standalone extras module build binaries
+/extras/cloudrun-iap-proxy/cloudrun-iap-proxy
+/extras/docs-agent/docs-agent

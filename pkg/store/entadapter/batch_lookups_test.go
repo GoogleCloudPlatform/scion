@@ -96,8 +96,8 @@ func TestLatestMessagesByConversationIDs_MatchesListMessages(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		keys = append(keys, uuid.NewString())
 	}
-	// A shared thread ID across conversations must not leak between them.
-	seedLatestMessageMix(t, s, keys, func(m *store.Message, k string) { m.ConversationID = k; m.ThreadID = "shared" })
+	// Messages in distinct conversations must not leak between them.
+	seedLatestMessageMix(t, s, keys, func(m *store.Message, k string) { m.ConversationID = k })
 
 	opts := store.LatestMessageOptions{Channel: "web", ExcludeTypes: []string{messages.TypeMention}}
 	got, err := s.LatestMessagesByConversationIDs(ctx, keys, opts)

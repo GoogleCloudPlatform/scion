@@ -77,7 +77,7 @@ func TestDirectConversation_ThreadIDMismatch_NoRecipient_Rejected_ConvRef(t *tes
 	// be caught.
 	mismatchedThreadID := mustDMKey(t, "agent", agent.ID, "user", user.ID)
 
-	rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
+	rr := postLegacyOutboundRequest(t, srv, project.ID, agent.ID, legacyOutboundWireRequest{
 		Msg:             "no recipient, mismatched thread_id",
 		ConversationRef: "conv:" + dmConv.ID,
 		ThreadID:        mismatchedThreadID,
@@ -132,7 +132,7 @@ func TestDirectConversation_ThreadIDMismatch_Rejected_RawConvID(t *testing.T) {
 	// not the asserted conversation.
 	mismatchedThreadID := mustDMKey(t, "agent", agent.ID, "user", otherUser.ID)
 
-	rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
+	rr := postLegacyOutboundRequest(t, srv, project.ID, agent.ID, legacyOutboundWireRequest{
 		Recipient:      "user:" + otherUser.Email,
 		RecipientID:    otherUser.ID,
 		Msg:            "recipient matches thread_id, not the asserted conversation",
@@ -224,8 +224,8 @@ func TestDirectConversation_EmptyThreadID_StillBackfilled_ConvRef(t *testing.T) 
 	msgs, err := s.ListMessages(ctx, store.MessageFilter{SenderID: agent.ID}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
 	require.NotEmpty(t, msgs.Items)
-	assert.Equal(t, dmKey, msgs.Items[len(msgs.Items)-1].ThreadID,
-		"empty thread_id must still be backfilled to the DM key")
+	assert.Equal(t, dmConv.ID, msgs.Items[len(msgs.Items)-1].ConversationID,
+		"stored message must carry the DM conversation ID")
 }
 
 func TestDirectConversation_EmptyThreadID_StillBackfilled_RawConvID(t *testing.T) {
@@ -244,14 +244,14 @@ func TestDirectConversation_EmptyThreadID_StillBackfilled_RawConvID(t *testing.T
 	rr := postOutboundWithConv(t, srv, project.ID, agent.ID, user.Email,
 		"empty thread_id", dmConv.ID)
 	require.Equal(t, http.StatusOK, rr.Code,
-		"raw conversation_id: an empty thread_id must still be accepted and backfilled: %s",
+		"raw conversation_id: an empty thread_id must still be accepted: %s",
 		rr.Body.String())
 
 	msgs, err := s.ListMessages(ctx, store.MessageFilter{SenderID: agent.ID}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
 	require.NotEmpty(t, msgs.Items)
-	assert.Equal(t, dmKey, msgs.Items[len(msgs.Items)-1].ThreadID,
-		"empty thread_id must still be backfilled to the DM key")
+	assert.Equal(t, dmConv.ID, msgs.Items[len(msgs.Items)-1].ConversationID,
+		"stored message must carry the DM conversation ID")
 }
 
 // ---------------------------------------------------------------------------

@@ -102,12 +102,12 @@ func TestGroupConversation_DMThreadID_Rejected_AllOutboundKinds(t *testing.T) {
 
 	kinds := []struct {
 		name  string
-		build func(convID, threadID string) OutboundMessageRequest
+		build func(convID, threadID string) legacyOutboundWireRequest
 	}{
 		{
 			name: "plain_message",
-			build: func(convID, threadID string) OutboundMessageRequest {
-				return OutboundMessageRequest{
+			build: func(convID, threadID string) legacyOutboundWireRequest {
+				return legacyOutboundWireRequest{
 					Msg:             "group message with dm thread_id",
 					ConversationRef: "conv:" + convID,
 					ThreadID:        threadID,
@@ -117,8 +117,8 @@ func TestGroupConversation_DMThreadID_Rejected_AllOutboundKinds(t *testing.T) {
 		},
 		{
 			name: "plain_message_whitespace_dm_prefix",
-			build: func(convID, threadID string) OutboundMessageRequest {
-				return OutboundMessageRequest{
+			build: func(convID, threadID string) legacyOutboundWireRequest {
+				return legacyOutboundWireRequest{
 					Msg:             "group message with whitespace-prefixed dm thread_id",
 					ConversationRef: "conv:" + convID,
 					ThreadID:        " " + threadID,
@@ -128,8 +128,8 @@ func TestGroupConversation_DMThreadID_Rejected_AllOutboundKinds(t *testing.T) {
 		},
 		{
 			name: "decision_prompt",
-			build: func(convID, threadID string) OutboundMessageRequest {
-				return OutboundMessageRequest{
+			build: func(convID, threadID string) legacyOutboundWireRequest {
+				return legacyOutboundWireRequest{
 					Msg:             "pick one",
 					ConversationRef: "conv:" + convID,
 					ThreadID:        threadID,
@@ -149,8 +149,8 @@ func TestGroupConversation_DMThreadID_Rejected_AllOutboundKinds(t *testing.T) {
 		},
 		{
 			name: "secret_request",
-			build: func(convID, threadID string) OutboundMessageRequest {
-				return OutboundMessageRequest{
+			build: func(convID, threadID string) legacyOutboundWireRequest {
+				return legacyOutboundWireRequest{
 					Msg:             "need key",
 					ConversationRef: "conv:" + convID,
 					ThreadID:        threadID,
@@ -166,8 +166,8 @@ func TestGroupConversation_DMThreadID_Rejected_AllOutboundKinds(t *testing.T) {
 		},
 		{
 			name: "command_request",
-			build: func(convID, threadID string) OutboundMessageRequest {
-				return OutboundMessageRequest{
+			build: func(convID, threadID string) legacyOutboundWireRequest {
+				return legacyOutboundWireRequest{
 					Msg:             "run check",
 					ConversationRef: "conv:" + convID,
 					ThreadID:        threadID,
@@ -186,7 +186,7 @@ func TestGroupConversation_DMThreadID_Rejected_AllOutboundKinds(t *testing.T) {
 		for _, k := range kinds {
 			t.Run(g.name+"/"+k.name, func(t *testing.T) {
 				req := k.build(g.conv.ID, dmKey)
-				rr := postOutboundRequest(t, srv, project.ID, agent.ID, req)
+				rr := postLegacyOutboundRequest(t, srv, project.ID, agent.ID, req)
 				require.Equal(t, http.StatusBadRequest, rr.Code,
 					"dm: thread_id on %s (%s) must be rejected 400: %s", g.name, k.name, rr.Body.String())
 				assert.Contains(t, rr.Body.String(), ErrCodeLegacyMessageField,
@@ -216,13 +216,13 @@ func TestGroupConversation_DMThreadID_RawConversationID_Rejected(t *testing.T) {
 
 	cases := []struct {
 		name string
-		req  OutboundMessageRequest
+		req  legacyOutboundWireRequest
 		conv *store.Conversation
 	}{
 		{
 			name: "legacy_plain",
 			conv: legacyGroup,
-			req: OutboundMessageRequest{
+			req: legacyOutboundWireRequest{
 				Recipient:      "user:" + user.Email,
 				RecipientID:    user.ID,
 				Msg:            "raw conv id plain",
@@ -234,7 +234,7 @@ func TestGroupConversation_DMThreadID_RawConversationID_Rejected(t *testing.T) {
 		{
 			name: "native_decision",
 			conv: nativeGroup,
-			req: OutboundMessageRequest{
+			req: legacyOutboundWireRequest{
 				Recipient:      "user:" + user.Email,
 				RecipientID:    user.ID,
 				Msg:            "raw conv id decision",
@@ -256,7 +256,7 @@ func TestGroupConversation_DMThreadID_RawConversationID_Rejected(t *testing.T) {
 		{
 			name: "native_secret_request",
 			conv: nativeGroup,
-			req: OutboundMessageRequest{
+			req: legacyOutboundWireRequest{
 				Recipient:      "user:" + user.Email,
 				RecipientID:    user.ID,
 				Msg:            "raw conv id secret",
@@ -275,7 +275,7 @@ func TestGroupConversation_DMThreadID_RawConversationID_Rejected(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rr := postOutboundRequest(t, srv, project.ID, agent.ID, tc.req)
+			rr := postLegacyOutboundRequest(t, srv, project.ID, agent.ID, tc.req)
 			require.Equal(t, http.StatusBadRequest, rr.Code,
 				"raw conversation_id (%s): dm: thread_id on group conversation must be rejected 400: %s",
 				tc.name, rr.Body.String())
@@ -305,7 +305,7 @@ func TestGroupConversation_ValidThreadID_StillAccepted(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("legacy_group_empty_thread_id", func(t *testing.T) {
-		rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
+		rr := postLegacyOutboundRequest(t, srv, project.ID, agent.ID, legacyOutboundWireRequest{
 			Msg:             "legacy group message",
 			ConversationRef: "conv:" + legacyGroup.ID,
 		})
@@ -313,7 +313,7 @@ func TestGroupConversation_ValidThreadID_StillAccepted(t *testing.T) {
 	})
 
 	t.Run("legacy_group_non_dm_thread_id_rejected", func(t *testing.T) {
-		rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
+		rr := postLegacyOutboundRequest(t, srv, project.ID, agent.ID, legacyOutboundWireRequest{
 			Msg:             "legacy group message with topic thread_id",
 			ConversationRef: "conv:" + legacyGroup.ID,
 			ThreadID:        "group-dm-thread-legacy",
@@ -324,7 +324,7 @@ func TestGroupConversation_ValidThreadID_StillAccepted(t *testing.T) {
 	})
 
 	t.Run("native_group_empty_thread_id", func(t *testing.T) {
-		rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
+		rr := postLegacyOutboundRequest(t, srv, project.ID, agent.ID, legacyOutboundWireRequest{
 			Msg:             "native group message",
 			ConversationRef: "conv:" + nativeGroup.ID,
 		})
@@ -332,7 +332,7 @@ func TestGroupConversation_ValidThreadID_StillAccepted(t *testing.T) {
 	})
 
 	t.Run("direct_conv_without_legacy_fields", func(t *testing.T) {
-		rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
+		rr := postLegacyOutboundRequest(t, srv, project.ID, agent.ID, legacyOutboundWireRequest{
 			Msg:             "direct message via conv ref",
 			ConversationRef: "conv:" + dmConv.ID,
 		})
@@ -365,11 +365,11 @@ func TestDirectConversation_WhitespacePaddedDMThreadID_Rejected(t *testing.T) {
 
 	cases := []struct {
 		name string
-		req  OutboundMessageRequest
+		req  legacyOutboundWireRequest
 	}{
 		{
 			name: "conv_ref_leading_space_mismatched_dm_key",
-			req: OutboundMessageRequest{
+			req: legacyOutboundWireRequest{
 				Msg:             "direct conv ref leading space mismatched",
 				ConversationRef: "conv:" + dmConv.ID,
 				ThreadID:        " " + otherDMKey,
@@ -378,7 +378,7 @@ func TestDirectConversation_WhitespacePaddedDMThreadID_Rejected(t *testing.T) {
 		},
 		{
 			name: "conv_ref_surrounding_whitespace_mismatched_dm_key",
-			req: OutboundMessageRequest{
+			req: legacyOutboundWireRequest{
 				Msg:             "direct conv ref surrounding whitespace mismatched",
 				ConversationRef: "conv:" + dmConv.ID,
 				ThreadID:        " \t" + otherDMKey + "\n",
@@ -387,7 +387,7 @@ func TestDirectConversation_WhitespacePaddedDMThreadID_Rejected(t *testing.T) {
 		},
 		{
 			name: "conv_ref_leading_space_matching_dm_key",
-			req: OutboundMessageRequest{
+			req: legacyOutboundWireRequest{
 				Msg:             "direct conv ref leading space matching",
 				ConversationRef: "conv:" + dmConv.ID,
 				ThreadID:        " " + dmKey,
@@ -396,7 +396,7 @@ func TestDirectConversation_WhitespacePaddedDMThreadID_Rejected(t *testing.T) {
 		},
 		{
 			name: "raw_conv_id_leading_space_mismatched_dm_key",
-			req: OutboundMessageRequest{
+			req: legacyOutboundWireRequest{
 				Recipient:      "user:" + user.Email,
 				RecipientID:    user.ID,
 				Msg:            "direct raw conv id leading space mismatched",
@@ -407,7 +407,7 @@ func TestDirectConversation_WhitespacePaddedDMThreadID_Rejected(t *testing.T) {
 		},
 		{
 			name: "raw_conv_id_leading_space_matching_dm_key",
-			req: OutboundMessageRequest{
+			req: legacyOutboundWireRequest{
 				Recipient:      "user:" + user.Email,
 				RecipientID:    user.ID,
 				Msg:            "direct raw conv id leading space matching",
@@ -420,7 +420,7 @@ func TestDirectConversation_WhitespacePaddedDMThreadID_Rejected(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rr := postOutboundRequest(t, srv, project.ID, agent.ID, tc.req)
+			rr := postLegacyOutboundRequest(t, srv, project.ID, agent.ID, tc.req)
 			require.Equal(t, http.StatusBadRequest, rr.Code,
 				"%s: whitespace-padded dm: thread_id on direct conversation must be rejected 400: %s",
 				tc.name, rr.Body.String())
@@ -460,7 +460,7 @@ func TestDerivedGroupThread_WhitespacePaddedDMThreadID_Rejected(t *testing.T) {
 
 	for _, ch := range []string{"web", "discord"} {
 		t.Run("channel_"+ch, func(t *testing.T) {
-			rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
+			rr := postLegacyOutboundRequest(t, srv, project.ID, agent.ID, legacyOutboundWireRequest{
 				Recipient:   "user:" + user.Email,
 				RecipientID: user.ID,
 				Msg:         "derived group thread with whitespace-padded dm thread_id",

@@ -108,9 +108,25 @@ func (k *commandRequestActionInboxKind) Recipient(ctx context.Context, sc *actio
 	chatKey := row.ChatKey
 	var promptMsg *store.Message
 	if chatKey == "" {
-		promptMsg = sc.getPromptMessage(ctx, row.MessageID)
-		if promptMsg != nil && promptMsg.ThreadID != "" {
-			chatKey = promptMsg.ThreadID
+		convID := cr.ConversationID
+		if convID == "" && row.MessageID != "" {
+			var err error
+			promptMsg, err = sc.getPromptMessageStrict(ctx, row.MessageID)
+			if err != nil {
+				// Fail closed on lookup error without memoising transient failure.
+				return false
+			}
+			if promptMsg != nil {
+				convID = promptMsg.ConversationID
+			}
+		}
+		if convID != "" {
+			derived, err := k.srv.chatKeyForConversationID(ctx, convID)
+			if err != nil {
+				// Fail closed on lookup error without memoising transient failure.
+				return false
+			}
+			chatKey = derived
 		}
 	}
 	if chatKey != "" || promptMsg != nil {
@@ -239,8 +255,14 @@ func (k *commandRequestActionInboxKind) CardsFor(ctx context.Context, sc *action
 	for _, cr := range rawRows {
 		promptMsg := sc.getPromptMessage(ctx, cr.MessageID)
 		chatKey := cr.ChatKey
-		if chatKey == "" && promptMsg != nil {
-			chatKey = promptMsg.ThreadID
+		if chatKey == "" {
+			convID := cr.ConversationID
+			if convID == "" && promptMsg != nil {
+				convID = promptMsg.ConversationID
+			}
+			if convID != "" {
+				chatKey, _ = k.srv.chatKeyForConversationID(ctx, convID)
+			}
 		}
 		cards = append(cards, k.srv.buildCommandRequestDetail(ctx, sc.user, cr, promptMsg, chatKey, deps))
 	}
@@ -293,9 +315,15 @@ func (s *Server) notifyCommandRequestChanged(ctx context.Context, row *store.Com
 		return
 	}
 	chatKey := row.ChatKey
-	if chatKey == "" && row.MessageID != "" {
-		if prompt, err := s.store.GetMessage(ctx, row.MessageID); err == nil && prompt != nil {
-			chatKey = prompt.ThreadID
+	if chatKey == "" {
+		convID := row.ConversationID
+		if convID == "" && row.MessageID != "" {
+			if prompt, err := s.store.GetMessage(ctx, row.MessageID); err == nil && prompt != nil {
+				convID = prompt.ConversationID
+			}
+		}
+		if convID != "" {
+			chatKey, _ = s.chatKeyForConversationID(ctx, convID)
 		}
 	}
 	if chatKey != "" {

@@ -118,7 +118,7 @@ func TestPromoteDM_HappyPath(t *testing.T) {
 		LastActivityAt: now,
 	}
 
-	result, err := store.PromoteDM(ctx, topic, PromoteKeys{DMKey: dmKey})
+	result, err := store.PromoteDM(ctx, topic, PromoteKeys{DMKey: dmKey, DirectConversationID: testSeedDMConvID})
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, "topic-promote-1", result.ID)
@@ -133,14 +133,15 @@ func TestPromoteDM_HappyPath(t *testing.T) {
 	require.Equal(t, "proj-1", got.ProjectID)
 	require.Equal(t, "Promoted Thread", got.Name)
 
-	// Verify: all messages re-keyed to new topic ID
+	// Verify: all messages re-pointed to new topic's conversation_id
+	// (P5e no longer writes messages.thread_id).
 	var count int
-	err = db.QueryRow("SELECT COUNT(*) FROM messages WHERE thread_id = ?", "topic-promote-1").Scan(&count)
+	err = db.QueryRow("SELECT COUNT(*) FROM messages WHERE conversation_id = ?", result.ConversationID).Scan(&count)
 	require.NoError(t, err)
 	require.Equal(t, 3, count)
 
-	// Verify: no messages left with old DM key
-	err = db.QueryRow("SELECT COUNT(*) FROM messages WHERE thread_id = ?", dmKey).Scan(&count)
+	// Verify: no messages left with old DM conversation_id
+	err = db.QueryRow("SELECT COUNT(*) FROM messages WHERE conversation_id = ?", testSeedDMConvID).Scan(&count)
 	require.NoError(t, err)
 	require.Equal(t, 0, count)
 
@@ -237,7 +238,7 @@ func TestPromoteDM_Idempotency(t *testing.T) {
 	}
 
 	// First promotion should succeed.
-	result, err := store.PromoteDM(ctx, topic, PromoteKeys{DMKey: dmKey})
+	result, err := store.PromoteDM(ctx, topic, PromoteKeys{DMKey: dmKey, DirectConversationID: testSeedDMConvID})
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, 3, result.MessageCount)
@@ -257,34 +258,6 @@ func TestPromoteDM_Idempotency(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result2)
 	require.Equal(t, 0, result2.MessageCount, "second promotion should re-key 0 messages")
-}
-
-// TestUpdateThreadID verifies the standalone UpdateThreadID method.
-func TestUpdateThreadID(t *testing.T) {
-	store, db := newPromoteTestStore(t)
-	defer db.Close() //nolint:errcheck
-
-	ctx := context.Background()
-	dmKey := "dm:agent:agent-uuid-1:user:user-uuid-1"
-
-	// Insert messages
-	_, err := db.Exec(`
-INSERT INTO messages (id, sender, sender_id, recipient, recipient_id, channel, thread_id, msg, created)
-VALUES
-    ('msg-a', 'proj-1', 'user:alice', 'user-uuid-1', 'agent:coder', 'web', ?, 'hello', '2026-08-22T10:00:00Z'),
-    ('msg-b', 'proj-1', 'agent:coder', 'agent-uuid-1', 'user:alice', 'web', ?, 'hi', '2026-08-22T10:01:00Z')
-`, dmKey, dmKey)
-	require.NoError(t, err)
-
-	n, err := store.UpdateThreadID(ctx, dmKey, "new-topic-id")
-	require.NoError(t, err)
-	require.Equal(t, 2, n)
-
-	// Verify all messages moved
-	var count int
-	err = db.QueryRow("SELECT COUNT(*) FROM messages WHERE thread_id = ?", "new-topic-id").Scan(&count)
-	require.NoError(t, err)
-	require.Equal(t, 2, count)
 }
 
 // TestSoftDeleteDM_LegacyRegistryOnly verifies SoftDeleteDM when no

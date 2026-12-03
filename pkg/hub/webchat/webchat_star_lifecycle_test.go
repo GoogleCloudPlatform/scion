@@ -490,7 +490,7 @@ func TestMessageStarStore_SQLite_SingleConnection(t *testing.T) {
 	require.NoError(t, err)
 	now := time.Now().UTC()
 	_, err = wcs.PromoteDM(ctx, WebChatTopic{ID: "topic-stars-late", ProjectID: "proj-1", Name: "Late", CreatedBy: "user-uuid-1",
-		CreatedAt: now, LastActivityAt: now}, PromoteKeys{DMKey: dmKey})
+		CreatedAt: now, LastActivityAt: now}, PromoteKeys{DMKey: dmKey, DirectConversationID: testSeedDMConvID})
 	require.Error(t, err)
 	_, err = db.Exec(`DROP TRIGGER star_promote_fails`)
 	require.NoError(t, err)
@@ -499,12 +499,12 @@ func TestMessageStarStore_SQLite_SingleConnection(t *testing.T) {
 	require.NotNil(t, kept)
 	assert.Equal(t, dmKey, kept.ConversationKey, "the star update rolled back")
 	assert.Equal(t, "", kept.ProjectID)
-	var threadID string
-	require.NoError(t, db.QueryRow(`SELECT thread_id FROM messages WHERE id = 'msg-1'`).Scan(&threadID))
-	assert.Equal(t, dmKey, threadID, "the message re-key rolled back")
+	var convID string
+	require.NoError(t, db.QueryRow(`SELECT conversation_id FROM messages WHERE id = 'msg-1'`).Scan(&convID))
+	assert.Equal(t, testSeedDMConvID, convID, "the message re-point rolled back")
 
 	_, err = wcs.PromoteDM(ctx, WebChatTopic{ID: "topic-stars-1", ProjectID: "proj-1", Name: "Stars", CreatedBy: "user-uuid-1",
-		CreatedAt: now, LastActivityAt: now}, PromoteKeys{DMKey: dmKey})
+		CreatedAt: now, LastActivityAt: now}, PromoteKeys{DMKey: dmKey, DirectConversationID: testSeedDMConvID})
 	require.NoError(t, err)
 	got, err := stars.GetMessageStar(ctx, "user-uuid-1", "msg-1")
 	require.NoError(t, err)

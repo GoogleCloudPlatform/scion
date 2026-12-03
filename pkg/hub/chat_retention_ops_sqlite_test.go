@@ -48,9 +48,12 @@ func (f *chatRetentionHubFixture) seedPreviewSQLite() (otherProject string, keep
 			sd.state = store.MessageDispatchDispatched
 		}
 		m := &store.Message{ID: api.NewUUID(), ProjectID: other.ID, Sender: "user:alice@test.com", SenderID: f.alice.ID,
-			Recipient: "agent:bot", Msg: "hello", Type: "chat", Channel: sd.channel, ThreadID: sd.thread,
+			Recipient: "agent:bot", Msg: "hello", Type: "chat", Channel: sd.channel,
 			ConversationID: sd.conv, DispatchState: sd.state, CreatedAt: sd.created}
 		require.NoError(f.t, f.s.CreateMessage(f.ctx, m))
+		if sd.thread != "" {
+			testSetLegacyMessageThreadID(f.t, f.s, m.ID, sd.thread)
+		}
 		f.dependents(m.ID)
 		return m.ID
 	}

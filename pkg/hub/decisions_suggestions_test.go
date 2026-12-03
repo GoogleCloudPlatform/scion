@@ -39,13 +39,13 @@ func seedSuggestionPrompt(t *testing.T, f *decisionsFixture, agID, agSlug, agNam
 	msgID := api.NewUUID()
 	res, err := f.store.CreateDecisionPrompt(context.Background(), &store.DecisionPromptInput{
 		Message: &store.Message{
-			ID:        msgID,
-			ProjectID: f.project.ID,
-			Sender:    "agent:" + agSlug,
-			SenderID:  agID,
-			Recipient: "group:topic",
-			ThreadID:  chatKey,
-			CreatedAt: time.Now().UTC(),
+			ID:             msgID,
+			ProjectID:      f.project.ID,
+			Sender:         "agent:" + agSlug,
+			SenderID:       agID,
+			Recipient:      "group:topic",
+			ConversationID: testEnsureConvForKey(t, f.store, f.project.ID, chatKey),
+			CreatedAt:      time.Now().UTC(),
 		},
 		AskerAgentID:   agID,
 		AskerAgentName: agName,
@@ -198,7 +198,7 @@ func TestProjectDecisionSuggestions_AuthzScopeAndExperiments(t *testing.T) {
 			res, cerr := cf.s.CreateDecisionPrompt(cctx, &store.DecisionPromptInput{
 				Message: &store.Message{
 					ID: api.NewUUID(), ProjectID: cf.projA, Sender: "agent:" + ag.Slug, SenderID: ag.ID,
-					Recipient: recip, ThreadID: chatKey, Channel: "web", CreatedAt: time.Now().UTC(),
+					Recipient: recip, ConversationID: testEnsureConvForKey(t, cf.s, cf.projA, chatKey), Channel: "web", CreatedAt: time.Now().UTC(),
 				},
 				Intro: key, AskerAgentID: ag.ID, AskerAgentName: ag.Name, Decisions: decs,
 			})
@@ -212,7 +212,7 @@ func TestProjectDecisionSuggestions_AuthzScopeAndExperiments(t *testing.T) {
 			DecisionRowID: topicRowID, ChoiceID: "yes",
 			AnsweredByUserID: adminUser.ID, AnsweredByName: adminUser.DisplayName, AnsweredByEmail: adminUser.Email,
 			Provenance: store.DecisionProvenanceDirect, Outcome: store.DecisionOutcomeAnswer, Surface: store.DecisionSurfaceNative,
-			ResponseMessage: &store.Message{ID: api.NewUUID(), ProjectID: cf.projA, Sender: "user:" + adminUser.Email, Recipient: "agent:" + cf.agentA.Slug, ThreadID: cf.topicA, Msg: "yes"},
+			ResponseMessage: &store.Message{ID: api.NewUUID(), ProjectID: cf.projA, Sender: "user:" + adminUser.Email, Recipient: "agent:" + cf.agentA.Slug, Msg: "yes"},
 		})
 		require.NoError(t, err)
 
@@ -222,7 +222,7 @@ func TestProjectDecisionSuggestions_AuthzScopeAndExperiments(t *testing.T) {
 			DecisionRowID: dmRowID, ChoiceID: "yes",
 			AnsweredByUserID: dmOnlyAnswerer.ID, AnsweredByName: dmOnlyAnswerer.DisplayName, AnsweredByEmail: dmOnlyAnswerer.Email,
 			Provenance: store.DecisionProvenanceDirect, Outcome: store.DecisionOutcomeAnswer, Surface: store.DecisionSurfaceNative,
-			ResponseMessage: &store.Message{ID: api.NewUUID(), ProjectID: cf.projA, Sender: "user:" + dmOnlyAnswerer.Email, Recipient: "agent:" + dmOnlyAgent.Slug, ThreadID: dmKey, Msg: "yes"},
+			ResponseMessage: &store.Message{ID: api.NewUUID(), ProjectID: cf.projA, Sender: "user:" + dmOnlyAnswerer.Email, Recipient: "agent:" + dmOnlyAgent.Slug, Msg: "yes"},
 		})
 		require.NoError(t, err)
 
@@ -458,7 +458,7 @@ func TestProjectDecisionSuggestions_ValidationCursorRankingAndCollisions(t *test
 			DecisionRowID: rID, ChoiceID: "yes",
 			AnsweredByUserID: uid, AnsweredByName: "Sam", AnsweredByEmail: "",
 			Provenance: store.DecisionProvenanceDirect, Outcome: store.DecisionOutcomeAnswer, Surface: store.DecisionSurfaceNative,
-			ResponseMessage: &store.Message{ID: api.NewUUID(), ProjectID: f.project.ID, Sender: "user:" + uid, Recipient: "agent:" + f.agent.Slug, ThreadID: f.topicID, Msg: "yes"},
+			ResponseMessage: &store.Message{ID: api.NewUUID(), ProjectID: f.project.ID, Sender: "user:" + uid, Recipient: "agent:" + f.agent.Slug, Msg: "yes"},
 		})
 		require.NoError(t, rerr)
 	}
@@ -554,9 +554,7 @@ func TestProjectDecisionSuggestions_UncappedPast500AndFacetsTruncated(t *testing
 				ID:        api.NewUUID(),
 				ProjectID: f.project.ID,
 				Sender:    "user:" + ansEmail,
-				Recipient: "agent:" + agName,
-				ThreadID:  topicID,
-				Msg:       "Yes",
+				Recipient: "agent:" + agName, Msg: "Yes",
 			},
 		})
 		require.NoError(t, err)
@@ -691,7 +689,7 @@ func TestUserMeDecisionSuggestions_AuthzScopeAndValidation(t *testing.T) {
 			res, cerr := cf.s.CreateDecisionPrompt(cctx, &store.DecisionPromptInput{
 				Message: &store.Message{
 					ID: api.NewUUID(), ProjectID: projID, Sender: "agent:" + ag.Slug, SenderID: ag.ID,
-					Recipient: recip, ThreadID: chatKey, Channel: "web", CreatedAt: time.Now().UTC(),
+					Recipient: recip, ConversationID: testEnsureConvForKey(t, cf.s, projID, chatKey), Channel: "web", CreatedAt: time.Now().UTC(),
 				},
 				Intro: key, AskerAgentID: ag.ID, AskerAgentName: ag.Name, Decisions: decs,
 			})
@@ -707,7 +705,7 @@ func TestUserMeDecisionSuggestions_AuthzScopeAndValidation(t *testing.T) {
 			DecisionRowID: dmRowA, ChoiceID: "yes",
 			AnsweredByUserID: dmOnlyAnswerer.ID, AnsweredByName: dmOnlyAnswerer.DisplayName, AnsweredByEmail: dmOnlyAnswerer.Email,
 			Provenance: store.DecisionProvenanceDirect, Outcome: store.DecisionOutcomeAnswer, Surface: store.DecisionSurfaceNative,
-			ResponseMessage: &store.Message{ID: api.NewUUID(), ProjectID: cf.projA, Sender: "user:" + dmOnlyAnswerer.Email, Recipient: "agent:" + dmOnlyAgent.Slug, ThreadID: dmKeyA, Msg: "yes"},
+			ResponseMessage: &store.Message{ID: api.NewUUID(), ProjectID: cf.projA, Sender: "user:" + dmOnlyAnswerer.Email, Recipient: "agent:" + dmOnlyAgent.Slug, Msg: "yes"},
 		})
 		require.NoError(t, err)
 

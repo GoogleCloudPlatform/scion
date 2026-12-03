@@ -217,7 +217,6 @@ func (s *rsWebChatStore) UpdateMessageContent(context.Context, string, string) e
 func (s *rsWebChatStore) PromoteDM(context.Context, WebChatTopic, PromoteKeys) (*WebChatTopic, error) {
 	return nil, nil
 }
-func (s *rsWebChatStore) UpdateThreadID(context.Context, string, string) (int, error) { return 0, nil }
 func (s *rsWebChatStore) SoftDeleteDM(context.Context, string, string, *time.Time) (string, error) {
 	return "", nil
 }
@@ -834,7 +833,6 @@ func TestG3_AC1_Regression_SwitchOn_Resolvable(t *testing.T) {
 		Msg:            "regression test message",
 		Type:           "output",
 		Channel:        "web",
-		ThreadID:       key,
 		ConversationID: convID,
 	}
 	if err := s.CreateMessage(context.Background(), msg); err != nil {
@@ -942,7 +940,6 @@ func TestG3_D_ChannelConstraintPreserved(t *testing.T) {
 		Msg:            "web channel message",
 		Type:           "output",
 		Channel:        "web",
-		ThreadID:       key,
 		ConversationID: convID,
 	}
 	if err := s.CreateMessage(context.Background(), webMsg); err != nil {
@@ -961,7 +958,6 @@ func TestG3_D_ChannelConstraintPreserved(t *testing.T) {
 		Msg:            "discord channel message",
 		Type:           "output",
 		Channel:        "discord",
-		ThreadID:       key,
 		ConversationID: convID,
 	}
 	if err := s.CreateMessage(context.Background(), discordMsg); err != nil {
@@ -1040,7 +1036,6 @@ func TestG3_F_ThreadOnProjectlessAgent_SwitchOn(t *testing.T) {
 		Msg:            "DM message that must not be served for a thread query",
 		Type:           "output",
 		Channel:        "web",
-		ThreadID:       key,
 		ConversationID: "",
 	}
 	if err := s.CreateMessage(context.Background(), dmMsg); err != nil {

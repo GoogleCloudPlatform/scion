@@ -72,8 +72,6 @@ type OutboundMessageRequest struct {
 	Type        string            `json:"type,omitempty"`
 	Urgent      bool              `json:"urgent,omitempty"`
 	Attachments []string          `json:"attachments,omitempty"`
-	Channel     string            `json:"-"` // Hub-internal only; populated by hub routing, never decoded from client JSON.
-	ThreadID    string            `json:"-"` // Hub-internal only; populated by hub routing, never decoded from client JSON.
 	Metadata    map[string]string `json:"metadata,omitempty"`
 
 	// AttachmentIDs names attachments stored as artifacts that the sending
@@ -466,42 +464,29 @@ func (s *Server) resolveOutboundRouting(
 		return nil, err
 	}
 
-	// Ownership check: verify the DM key IDs match the actual sender (agent)
-	// and recipient (user). Only validate when recipientID is known — when
-	// addressee derivation (S5) is needed, recipientID is still empty here.
-	// F4: Guard added intentionally — when recipientID is empty (conv-ref path),
-	// the ownership check would erroneously fail. S5 derives the recipient later
-	// and ParseDMKey in S5 validates the key.
-	if req.ThreadID != "" && strings.HasPrefix(req.ThreadID, "dm:") && recipientID != "" {
-		dmAgentID, dmUserID := parseDMKeyIDs(req.ThreadID)
-		if dmAgentID != agent.ID || dmUserID != recipientID {
-			err := fmt.Errorf("DM thread_id mismatch")
-			BadRequest(w, "DM thread_id does not match the sender and recipient")
-			return nil, err
-		}
-	}
-
 	// ─────────────────────────────────────────────────────────────────────────
 	// S2: Channel Affinity + Validation
 	// ─────────────────────────────────────────────────────────────────────────
-	// Reply affinity: when the agent sends an untagged reply (no explicit channel),
+	// Reply affinity: when the agent sends an untagged reply (no conversation_ref),
 	// check webchat_conversation_context for the (recipient, project, agent) triple.
 	// If a row exists, route to the channel the user last spoke from.
+	var channel string
+	var threadKey string
 	s.mu.RLock()
 	wcsAffinity := s.webChatStore
 	s.mu.RUnlock()
-	if req.Channel == "" && req.ConversationRef == "" && recipientID != "" && wcsAffinity != nil && s.GetMessageBrokerProxy() != nil {
+	if req.ConversationRef == "" && recipientID != "" && wcsAffinity != nil && s.GetMessageBrokerProxy() != nil {
 		if lastCh, err := wcsAffinity.GetLastChannel(ctx, recipientID, agent.ProjectID, agent.ID); err != nil {
 			s.messageLog.Error("Failed to look up reply affinity",
 				"recipient_id", recipientID, "agent_id", agent.ID, "error", err)
 			// Non-fatal: fall through to fan-out-to-all behavior.
 		} else if lastCh != "" {
-			req.Channel = lastCh
+			channel = lastCh
 		}
 	}
 
 	// Validate channel against registered channels.
-	if !s.validateChannelRegistered(w, req.Channel) {
+	if !s.validateChannelRegistered(w, channel) {
 		return nil, fmt.Errorf("channel validation failed")
 	}
 
@@ -517,7 +502,7 @@ func (s *Server) resolveOutboundRouting(
 		Type:           req.Type,
 		Urgent:         req.Urgent,
 		Attachments:    req.Attachments,
-		Channel:        req.Channel,
+		Channel:        channel,
 		Metadata:       stripClientAttachmentRefs(req.Metadata),
 		ConversationID: req.ConversationID,
 	}
@@ -662,10 +647,6 @@ func (s *Server) resolveOutboundRouting(
 				return nil, fmt.Errorf("group post refused: %s", decision.Reason)
 			}
 
-			if err := s.checkGroupThreadIDNotDMKey(w, conv.ID, req.ThreadID); err != nil {
-				return nil, err
-			}
-
 			// Auto-register sender as participant (listing concern, non-fatal)
 			// when its message mode allows joining by posting.
 			if authKind, authID := authenticatedSender(ctx); authID != "" && decision.MayJoin {
@@ -702,9 +683,8 @@ func (s *Server) resolveOutboundRouting(
 			DisplayName:    conv.DisplayName,
 		}
 	} else {
-		// Rules 2/3: derive conversation from the caller's own address.
+		// Rules 2/3: derive DM conversation from the sender/recipient principal pair.
 		extRef, kind, projID, deriveErr := messaging.DeriveConversationKey(messaging.KeyInputs{
-			ThreadID:      req.ThreadID,
 			ProjectID:     agent.ProjectID,
 			SenderKind:    "agent",
 			SenderID:      agent.ID,
@@ -717,65 +697,12 @@ func (s *Server) resolveOutboundRouting(
 				"conversation key derivation failed: "+deriveErr.Error(), nil)
 			return nil, deriveErr
 		} else {
-			// The sender's message mode is checked before the thread
-			// conversation is resolved, so a refused post writes no row
-			// (group_message_mode.go).
-			if kind == "group" {
-				if err := s.checkGroupThreadIDNotDMKey(w, "", req.ThreadID); err != nil {
-					return nil, err
-				}
-				if !s.precheckThreadGroupPost(ctx, w, agent, agent.ProjectID, extRef, req.ThreadID, s.outboundThreadSurface(kind, req.Channel)) {
-					return nil, fmt.Errorf("group post refused by message mode")
-				}
-			}
 			var keyOpts []messaging.ConversationByKeyOption
 			s.mu.RLock()
 			wcs := s.webChatStore
 			s.mu.RUnlock()
-			// #2026: on native delivery (web or no channel), a free-text
-			// (non-dm:) thread_id may only address a thread conversation that
-			// already exists and is visible. Minting one here would create a
-			// participant-less group conversation that the recipient never
-			// sees, while the sender is told "sent". Reject instead, before
-			// any conversation or message row is written. External channels
-			// are exempt: their plugin delivers to the ThreadID itself.
-			if kind == "group" && s.outboundThreadGateApplies(req.Channel) {
-				var tl messaging.TopicConversationLookup
-				if wcs != nil {
-					tl = wcs
-				}
-				state, stateErr := outboundThreadConversationState(ctx, s.store, tl, agent.ProjectID, extRef, req.ThreadID)
-				if stateErr != nil {
-					s.messageLog.Error("thread conversation lookup failed",
-						"thread_id", req.ThreadID, "agent_id", agent.ID, "error", stateErr)
-					writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
-						"thread conversation lookup failed", nil)
-					return nil, stateErr
-				}
-				switch state {
-				case outboundThreadMissing:
-					writeError(w, http.StatusUnprocessableEntity, ErrCodeUnprocessable,
-						fmt.Sprintf("thread_id %q does not match an existing conversation; "+
-							"address the conversation with conv:<uuid> (see 'scion conversation list'), "+
-							"or omit thread_id to message the recipient directly", req.ThreadID), nil)
-					return nil, fmt.Errorf("thread %q does not resolve to an existing conversation", req.ThreadID)
-				case outboundThreadDeleted:
-					writeError(w, http.StatusUnprocessableEntity, ErrCodeUnprocessable,
-						fmt.Sprintf("thread_id %q refers to a deleted conversation; "+
-							"address an active conversation with conv:<uuid> (see 'scion conversation list'), "+
-							"or omit thread_id to message the recipient directly", req.ThreadID), nil)
-					return nil, fmt.Errorf("thread %q refers to a deleted conversation", req.ThreadID)
-				}
-			}
 			if wcs != nil {
 				keyOpts = append(keyOpts, messaging.WithKeyTopicLookup(wcs))
-			}
-			// A thread on an external channel is stored under that
-			// channel's surface, the same key the inbound path uses for
-			// replies on the thread, so both directions share one
-			// conversation.
-			if surface := s.outboundThreadSurface(kind, req.Channel); surface != "" {
-				keyOpts = append(keyOpts, messaging.WithSurface(surface))
 			}
 			// A25.6 F1/F3: register both DM principals as participants so
 			// the conversation is discoverable via `conversation list`.
@@ -934,9 +861,7 @@ func (s *Server) resolveOutboundRouting(
 					recipient = "thread:" + threadID
 					recipientID = threadID
 					userResolved = false
-					if req.ThreadID == "" {
-						req.ThreadID = threadID
-					}
+					threadKey = threadID
 				} else if convResult.ExternalRef == "" {
 					// Native path: the conversation was created via the native
 					// conversation API and has no legacy thread key. Routing is
@@ -967,7 +892,7 @@ func (s *Server) resolveOutboundRouting(
 
 				// Derive channel from surface when empty (DEF-158).
 				// This runs for both legacy and native group conversations.
-				if req.Channel == "" {
+				if channel == "" {
 					// TODO(#9690): remove once scion-chat-app moves to broker-authenticated inbound.
 					// Native group rows created via scion-chat-app's user-authenticated
 					// /agents/{id}/message with thread_ref carry a Google Chat thread
@@ -975,11 +900,11 @@ func (s *Server) resolveOutboundRouting(
 					// chat-app spoke instead of "web" so FanOutEventBus reaches chat-app.
 					if _, isGChat := parseNativeGoogleChatThreadRef(convResult.Surface, convResult.Kind, convResult.ExternalRef); isGChat {
 						if gchatCh := s.registeredGChatSpokeChannel(); gchatCh != "" {
-							req.Channel = gchatCh
+							channel = gchatCh
 						}
 					}
 				}
-				if req.Channel == "" {
+				if channel == "" {
 					derivedCh, derivErr := messaging.SurfaceToChannel(convResult.Surface)
 					if derivErr != nil {
 						s.messageLog.Error("DEF-158: cannot map surface to channel",
@@ -988,21 +913,11 @@ func (s *Server) resolveOutboundRouting(
 							"cannot determine delivery channel: conversation surface is unknown or empty", nil)
 						return nil, derivErr
 					}
-					req.Channel = derivedCh
+					channel = derivedCh
 				}
 
 			case "direct":
-				// A supplied dm: thread_id must match the conversation's own key.
-				if err := s.checkDirectThreadIDMatchesDMKey(w, convResult.ConversationID, convResult.ExternalRef, req.ThreadID); err != nil {
-					return nil, err
-				}
-
-				// DEF-158: backfill ThreadID with the DM key for direct conversations.
-				// F5: validDMKey guard intentionally removed — ParseDMKey in S5 already
-				// validated the key format. The DM key cannot reach this point unparsed.
-				if req.ThreadID == "" {
-					req.ThreadID = convResult.ExternalRef
-				}
+				threadKey = convResult.ExternalRef
 
 				// DEF-161 (direct half): an explicit recipient must match the DM
 				// key's non-sender participant; do NOT silently overwrite it.
@@ -1028,7 +943,7 @@ func (s *Server) resolveOutboundRouting(
 				// affinity said "discord" for an unrelated context).
 
 				// Fall back to surface → channel mapping.
-				if req.Channel == "" {
+				if channel == "" {
 					derivedCh, derivErr := messaging.SurfaceToChannel(convResult.Surface)
 					if derivErr != nil {
 						s.messageLog.Error("DEF-158: cannot map surface to channel",
@@ -1037,7 +952,7 @@ func (s *Server) resolveOutboundRouting(
 							"cannot determine delivery channel: conversation surface is unknown or empty", nil)
 						return nil, derivErr
 					}
-					req.Channel = derivedCh
+					channel = derivedCh
 				}
 			}
 		}
@@ -1058,11 +973,6 @@ func (s *Server) resolveOutboundRouting(
 	// and no conversation_ref is rejected earlier), so it is always false
 	// here.
 	if !convRefResolved && asserted && convResult.Kind == "direct" {
-		// Same dm: thread_id consistency check as the conv-ref path above.
-		if err := s.checkDirectThreadIDMatchesDMKey(w, convResult.ConversationID, convResult.ExternalRef, req.ThreadID); err != nil {
-			return nil, err
-		}
-
 		explicitRecipient := req.Recipient != "" || req.RecipientID != ""
 		addrKind, err := s.checkDirectRecipientMatchesDMKey(ctx, w, convResult.ConversationID, convResult.ExternalRef, recipient, recipientID, explicitRecipient)
 		if err != nil {
@@ -1112,8 +1022,8 @@ func (s *Server) resolveOutboundRouting(
 	}
 	result.Asserted = asserted
 	result.ConvResult = convResult
-	result.Channel = req.Channel
-	result.ThreadID = req.ThreadID
+	result.Channel = channel
+	result.ThreadID = threadKey
 	result.DeliveryPath = deliveryPath
 	result.TargetAgent = targetAgent
 	result.Recipients = recipients
@@ -1220,44 +1130,6 @@ func (s *Server) resolveAssertedDirectUserRecipient(ctx context.Context, w http.
 	return recipient, u.ID, nil
 }
 
-// checkDirectThreadIDMatchesDMKey applies the ptone/scion#2211 direct-conversation
-// thread_id check: when the caller supplied a dm:-prefixed thread_id
-// alongside an asserted direct conversation, that thread_id must equal the
-// conversation's own DM key (ExternalRef) — a mismatched or whitespace-padded
-// dm: thread_id is rejected. A no-op when thread_id is empty (still backfilled
-// elsewhere) or not dm:-prefixed after trimming whitespace. Shared by both the
-// conversation_ref and the raw conversation_id paths, so the two behave
-// identically.
-func (s *Server) checkDirectThreadIDMatchesDMKey(w http.ResponseWriter, conversationID, externalRef, threadID string) error {
-	if !strings.HasPrefix(strings.TrimSpace(threadID), "dm:") {
-		return nil
-	}
-	if threadID != externalRef {
-		s.messageLog.Warn("supplied dm: thread_id does not match the direct conversation's key",
-			"thread_id", threadID, "external_ref", externalRef, "conversation_id", conversationID)
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
-			"thread_id does not match the direct conversation's key — "+
-				"omit thread_id or use the conversation's own dm: key", nil)
-		return fmt.Errorf("thread_id does not match DM key")
-	}
-	return nil
-}
-
-// checkGroupThreadIDNotDMKey rejects a dm:-prefixed thread_id when routing to
-// a group conversation. A caller-supplied dm: thread_id is only valid for a
-// matching direct conversation, so rejecting it here ensures plain messages,
-// decisions, secret requests, and command requests all enforce the same rule.
-func (s *Server) checkGroupThreadIDNotDMKey(w http.ResponseWriter, conversationID, threadID string) error {
-	if !strings.HasPrefix(strings.TrimSpace(threadID), "dm:") {
-		return nil
-	}
-	s.messageLog.Warn("supplied dm: thread_id cannot be used with a group conversation",
-		"thread_id", threadID, "conversation_id", conversationID)
-	ValidationError(w, "a dm: thread_id cannot be used with a non-DM conversation",
-		map[string]interface{}{"field": "thread_id"})
-	return fmt.Errorf("dm: thread_id cannot be used with a group conversation")
-}
-
 // handleAgentOutboundMessage handles POST /api/v1/agents/{id}/outbound-message.
 // Agents use this to send messages to human inboxes. Authenticated via agent
 // token (self-access only). An explicit addressee is required — a recipient,
@@ -1290,11 +1162,11 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 		BadRequest(w, "Invalid request body: "+err.Error())
 		return
 	}
-	if payload.LegacyChannel != "" || payload.Channel != "" {
+	if payload.LegacyChannel != "" {
 		writeLegacyMessageFieldError(w, "channel", legacyReplacementChannel)
 		return
 	}
-	if payload.LegacyThreadID != "" || payload.ThreadID != "" {
+	if payload.LegacyThreadID != "" {
 		writeLegacyMessageFieldError(w, "thread_id", legacyReplacementThreadID)
 		return
 	}
@@ -1302,10 +1174,6 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	req := payload.OutboundMessageRequest
-	if isReservedSchedulerChannel(req.Channel) {
-		ValidationError(w, fmt.Sprintf("channel %q is reserved for internal use", req.Channel), nil)
-		return
-	}
 
 	// decision-prompt and decision-response are minted by the hub only.
 	if rejectHubMintedType(w, req.Type) {
@@ -1370,13 +1238,6 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	}
 	if commandRequestSend != nil {
 		commandRequestSend.intro = req.Msg
-	}
-
-	// Validate DM key format when the thread_id looks like a DM key.
-	// Non-DM thread IDs (topic UUIDs, etc.) pass through as-is.
-	if req.ThreadID != "" && strings.HasPrefix(req.ThreadID, "dm:") && !validDMKey(req.ThreadID) {
-		BadRequest(w, "invalid DM key format")
-		return
 	}
 
 	agent, err := s.store.GetAgent(ctx, id)
@@ -1642,7 +1503,6 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 		Urgent:         req.Urgent,
 		AgentID:        agent.ID,
 		Channel:        result.Channel,
-		ThreadID:       result.ThreadID,
 		ConversationID: result.ConversationID,
 		GroupID:        result.GroupID,
 		DispatchState:  store.MessageDispatchDispatched,
@@ -1671,23 +1531,16 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	}
 
 	// Backfill native-chat side-effects for agent→user DM messages.
-	// When DeriveConversationKey produced a dm: key from the principal pair
-	// (Case 3: caller supplied no ThreadID), stamp the fields and registry
-	// rows the native-chat subsystem needs to display the message in the
-	// DM channel. Without this, the message is persisted but invisible to
-	// native-chat (missing Channel/ThreadID, no webchat_dm rows, no SSE
-	// DM fan-out, no broker watermark update).
-	if result.ConvResult != nil && strings.HasPrefix(result.ConvResult.ExternalRef, "dm:") && storeMsg.ThreadID == "" {
+	// When DeriveConversationKey produced a dm: key from the principal pair,
+	// default Channel to "web" (when not set by reply affinity) and register
+	// webchat_dm participant rows so the DM appears in the native-chat rail.
+	outboundThreadKey := result.ThreadID
+	if result.ConvResult != nil && strings.HasPrefix(result.ConvResult.ExternalRef, "dm:") {
 		extRef := result.ConvResult.ExternalRef
-		storeMsg.ThreadID = extRef
-		// Backfill req.ThreadID so later thread-key guards see the DM key.
-		req.ThreadID = extRef
+		if outboundThreadKey == "" {
+			outboundThreadKey = extRef
+		}
 
-		// Default Channel to "web" only when no channel was determined
-		// by reply affinity or the caller. When affinity has already
-		// routed to a different channel (e.g. "discord"), respect that
-		// decision — the ThreadID backfill alone is sufficient for the
-		// broker's DM registration and watermark paths.
 		if storeMsg.Channel == "" {
 			storeMsg.Channel = "web"
 			structuredMsg.Channel = "web"
@@ -1723,7 +1576,7 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	// Human members @mentioned in an agent → group (thread)
 	// message, matched against the member list resolved above.
 	var mentionedHumans []string
-	if req.ThreadID != "" && !strings.HasPrefix(req.ThreadID, "dm:") && !strings.HasPrefix(req.ThreadID, "agent:") {
+	if outboundThreadKey != "" && !strings.HasPrefix(outboundThreadKey, "dm:") && !strings.HasPrefix(outboundThreadKey, "agent:") {
 		if names := messages.ExtractProseWrappedMentionsWithOptions(req.Msg, s.mentionOptions()); len(names) > 0 {
 			mentionedHumans = mentionedHumanIDs(humanMembers, names, "")
 		}
@@ -1770,7 +1623,7 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 		}
 		// Record mention rows before publish: clients refetch the thread
 		// list and its mention dots on the SSE event.
-		s.recordHumanMentions(storeCtx, req.ThreadID, storeMsg.ID, mentionedHumans)
+		s.recordHumanMentions(storeCtx, outboundThreadKey, storeMsg.ID, mentionedHumans)
 		// W7: Link before publishing so a client that refetches on the SSE
 		// event already sees the attachments.
 		s.mu.RLock()
@@ -1781,7 +1634,7 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 		if stampWatermarks != nil {
 			stampWatermarks(storeCtx, storeMsg)
 		} else {
-			stampUserMessageWatermarks(storeCtx, wcs, storeMsg, s.messageLog)
+			stampUserMessageWatermarks(storeCtx, wcs, s.store, storeMsg, s.messageLog)
 		}
 		publishRefs := append(append([]AttachmentRef(nil), attachmentRefs...), boundAttachments...)
 		var chatOpts []ChatEventOption
@@ -1794,7 +1647,7 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 		if decisionSend != nil {
 			// Open cards of the versions this send replaced (--update).
 			s.publishReplacedDecisions(storeCtx, decisionSend.result)
-			s.enqueueDecisionBellEvent(storeMsg.ProjectID, storeMsg.ThreadID, "")
+			s.enqueueDecisionBellEvent(storeMsg.ProjectID, outboundThreadKey, "")
 		}
 		if secretRequestSend != nil {
 			s.publishReplacedSecretRequests(storeCtx, secretRequestSend.result)
@@ -1822,7 +1675,7 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	if len(mentionedHumans) > 0 && structuredMsg.Channel != eventbus.InProcessBusName {
 		m := threadMembership{
 			ProjectID:        agent.ProjectID,
-			ThreadKey:        req.ThreadID,
+			ThreadKey:        outboundThreadKey,
 			MentionedUserIDs: mentionedHumans,
 		}
 		if result.ConvResult != nil && result.ConvResult.Kind == "group" {
@@ -3251,20 +3104,18 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			humanMsgDispatchState = store.MessageDispatchDeferred
 		}
 		storeMsg := &store.Message{
-			ID:          api.NewUUID(),
-			ProjectID:   agent.ProjectID,
-			Sender:      structuredMsg.Sender,
-			SenderID:    structuredMsg.SenderID,
-			Recipient:   structuredMsg.Recipient,
-			RecipientID: structuredMsg.RecipientID,
-			Msg:         structuredMsg.Msg,
-			Type:        structuredMsg.Type,
-			Urgent:      structuredMsg.Urgent,
-			Broadcasted: structuredMsg.Broadcasted,
-			AgentID:     agent.ID,
-			Channel:     structuredMsg.Channel,
-			// TODO(#9690): remove once scion-chat-app moves to broker-authenticated inbound (and P5e drops messages.thread_id writes).
-			ThreadID:      req.ThreadRef,
+			ID:            api.NewUUID(),
+			ProjectID:     agent.ProjectID,
+			Sender:        structuredMsg.Sender,
+			SenderID:      structuredMsg.SenderID,
+			Recipient:     structuredMsg.Recipient,
+			RecipientID:   structuredMsg.RecipientID,
+			Msg:           structuredMsg.Msg,
+			Type:          structuredMsg.Type,
+			Urgent:        structuredMsg.Urgent,
+			Broadcasted:   structuredMsg.Broadcasted,
+			AgentID:       agent.ID,
+			Channel:       structuredMsg.Channel,
 			DispatchState: humanMsgDispatchState,
 			CreatedAt:     time.Now(),
 		}
@@ -3586,7 +3437,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			}
 		}
 		// Always log divergence — even when convResult is nil, that is a divergence signal.
-		oldRouting := messaging.OldRoutingFromMessage(structuredMsg.SenderID, agent.ID, storeMsg.ThreadID)
+		oldRouting := messaging.OldRoutingFromMessage(structuredMsg.SenderID, agent.ID, req.ThreadRef)
 		convID := ""
 		actualRef := ""
 		if convResult != nil {
@@ -3609,7 +3460,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		// off the request path with its own deadline.
 		messaging.GoConsistencyCheck(messaging.ConsistencyInput{
 			Store: s.store, Log: s.messageLog, MessageID: storeMsg.ID, ConversationID: convID,
-			ThreadID: storeMsg.ThreadID, SenderID: structuredMsg.SenderID, RecipientID: agent.ID,
+			ThreadID: req.ThreadRef, SenderID: structuredMsg.SenderID, RecipientID: agent.ID,
 		}, func(ctx context.Context, in messaging.ConsistencyInput) {
 			if consistent := messaging.CheckConversationConsistency(ctx, in.Store, in.MessageID, in.ConversationID, in.ThreadID, in.SenderID, in.RecipientID, in.Log); !consistent {
 				in.Log.Warn("DEF-3: conversation consistency mismatch (structured agent message)",
@@ -3660,7 +3511,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 				ConvResult:     convResult,
 				Asserted:       structuredMsg.ConversationID != "" && storeMsg.ConversationID == structuredMsg.ConversationID,
 				Channel:        structuredMsg.Channel,
-				ThreadID:       storeMsg.ThreadID,
+				ThreadID:       req.ThreadRef,
 				ProjectID:      agent.ProjectID,
 				GroupID:        groupID,
 				Wake:           req.Wake,
@@ -4850,12 +4701,7 @@ func (s *Server) handleProjectBroadcast(w http.ResponseWriter, r *http.Request, 
 		ValidationError(w, "structured_message is required", nil)
 		return
 	}
-	if isReservedSchedulerChannel(req.StructuredMessage.Channel) {
-		ValidationError(w, fmt.Sprintf("channel %q is reserved for internal use", req.StructuredMessage.Channel), nil)
-		return
-	}
-	// Strip client-supplied Channel and Conversation (hub-populated for outbound plugin delivery only).
-	req.StructuredMessage.Channel = ""
+	// Strip client-supplied Conversation (hub-populated for outbound plugin delivery only).
 	req.StructuredMessage.Conversation = nil
 	// A broadcast carries text: attachment ids are refused above, and the
 	// messages store accepts an empty body (attachment-only chat messages,
@@ -5489,7 +5335,6 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 			Type:           mentionMsg.Type,
 			AgentID:        mentionAgent.ID,
 			Channel:        mentionMsg.Channel,
-			ThreadID:       groupConversationThreadKey,
 			ConversationID: mentionConvID,
 			DispatchState:  mentionDispatchState,
 			CreatedAt:      time.Now(),

@@ -154,7 +154,7 @@ func seedSettledAndOpenHistoryForQueryCount(
 			_, err := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 				Message: &store.Message{
 					ID: api.NewUUID(), ProjectID: proj.ID, Sender: "agent:bot", SenderID: botID,
-					Recipient: "chat", ThreadID: tpID, Channel: "web",
+					Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, proj.ID, tpID), Channel: "web",
 					CreatedAt: base.Add(time.Hour),
 				},
 				AskerAgentID:   botID,
@@ -454,7 +454,7 @@ func seedDecidedAndOpenHistoryForProfileQueryCount(
 		_, err := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
 				ID: api.NewUUID(), ProjectID: pr.projID, Sender: "agent:bot", SenderID: pr.botID,
-				Recipient: "chat", ThreadID: pr.tpID, Channel: "web",
+				Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, pr.projID, pr.tpID), Channel: "web",
 				CreatedAt: base.Add(24 * time.Hour),
 			},
 			AskerAgentID:   pr.botID,
@@ -576,7 +576,7 @@ func TestDecisionsP3_ScopeDifferential(t *testing.T) {
 		_, err := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
 				ID: api.NewUUID(), ProjectID: projects[0].ID, Sender: "agent:" + ag.name, SenderID: ag.id,
-				Recipient: "chat", ThreadID: ag.ck, Channel: "web", CreatedAt: base.Add(time.Duration(idx) * time.Minute),
+				Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, projects[0].ID, ag.ck), Channel: "web", CreatedAt: base.Add(time.Duration(idx) * time.Minute),
 			},
 			AskerAgentID: ag.id, AskerAgentName: ag.name,
 			Decisions: []messages.Decision{{Key: fmt.Sprintf("k-%d", idx), Question: "Q?", Choices: choices}},
@@ -846,7 +846,7 @@ func TestDecisionsScale(t *testing.T) {
 				_, err := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 					Message: &store.Message{
 						ID: api.NewUUID(), ProjectID: osd.projID, Sender: "agent:bot", SenderID: osd.botID,
-						Recipient: "chat", ThreadID: osd.tpID, Channel: "web", CreatedAt: base.Add(24 * time.Hour),
+						Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, osd.projID, osd.tpID), Channel: "web", CreatedAt: base.Add(24 * time.Hour),
 					},
 					AskerAgentID: osd.botID, AskerAgentName: "bot",
 					Decisions: []messages.Decision{{Key: fmt.Sprintf("open-%03d", osd.pIdx), Question: "Ship?", Choices: choices}},
@@ -1034,7 +1034,7 @@ func TestDecisionsScale_BellTopicEventEndToEnd(t *testing.T) {
 	_, err = f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: &store.Message{
 			ID: api.NewUUID(), ProjectID: projIDs[0], Sender: "agent:bot", SenderID: bot0,
-			Recipient: "chat", ThreadID: topicIDs[0], Channel: "web", CreatedAt: base.Add(48 * time.Hour),
+			Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, projIDs[0], topicIDs[0]), Channel: "web", CreatedAt: base.Add(48 * time.Hour),
 		},
 		AskerAgentID: bot0, AskerAgentName: "bot",
 		Decisions: []messages.Decision{{Key: "e2e-open-1", Question: "Ship release?", Choices: []messages.Choice{{ID: "yes", Label: "Yes"}, {ID: "no", Label: "No"}}}},

@@ -623,7 +623,6 @@ func TestLeadingMention_HumanParticipantRouting(t *testing.T) {
 				Recipient:      "thread:" + topicID,
 				Msg:            "earlier",
 				Type:           "chat",
-				ThreadID:       topicID,
 				ConversationID: topic.ConversationID,
 				CreatedAt:      seed.at,
 			}); err != nil {

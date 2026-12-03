@@ -773,3 +773,26 @@ func TestTelegramBrokerV2_Publish_HubEnrichedP5Contract(t *testing.T) {
 	assert.Equal(t, int64(0), tgSrv.sentMessages[2].MessageThreadID)
 	tgSrv.mu.Unlock()
 }
+
+func TestStripPrivateMetadata_TelegramThreadID(t *testing.T) {
+	msg := &messages.StructuredMessage{
+		Sender:    "user:alice",
+		Recipient: "agent:bot",
+		Msg:       "hello",
+		Metadata: map[string]string{
+			"telegram_chat_id":   "-100123456",
+			"telegram_thread_id": "42",
+		},
+	}
+	ic := telegramInboundConversation(msg)
+	assert.Equal(t, "telegram", ic.Surface)
+	assert.Equal(t, "42", ic.LegacyRef)
+	assert.Equal(t, "42", ic.ExternalRef)
+	assert.Equal(t, "-100123456", ic.ParentRef)
+
+	stripped := stripPrivateMetadata(msg, "telegram_thread_id")
+	assert.NotContains(t, stripped.Metadata, "telegram_thread_id")
+	assert.Equal(t, "-100123456", stripped.Metadata["telegram_chat_id"])
+	// Caller's original map must not be mutated.
+	assert.Equal(t, "42", msg.Metadata["telegram_thread_id"])
+}

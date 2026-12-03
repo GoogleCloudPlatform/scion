@@ -132,8 +132,13 @@ func (s *Server) loadAuthorizedDecisionPrompt(w http.ResponseWriter, ctx context
 		return nil, "", false
 	}
 	chatKey := ds[0].ChatKey
-	if chatKey == "" && m != nil {
-		chatKey = m.ThreadID
+	if chatKey == "" && m != nil && m.ConversationID != "" {
+		derived, cerr := s.chatKeyForConversationID(ctx, m.ConversationID)
+		if cerr != nil {
+			writeErrorFromErr(w, cerr, "")
+			return nil, "", false
+		}
+		chatKey = derived
 	}
 	if chatKey == "" {
 		NotFound(w, "Decision prompt")
@@ -552,7 +557,6 @@ func (s *Server) decisionSetResponseStoreMessage(ctx context.Context, user UserI
 		Type:           messages.TypeDecisionResponse,
 		AgentID:        ds[0].AskerAgentID,
 		Channel:        "web",
-		ThreadID:       chatKey,
 		ConversationID: ds[0].ConversationID,
 		DispatchState:  store.MessageDispatchDispatched,
 		CreatedAt:      time.Now().UTC(),
@@ -601,12 +605,13 @@ func decisionResponseSetView(promptID, batchID string, ds []*store.Decision, ans
 func (s *Server) publishDecisionResponseSet(ctx context.Context, m *store.Message, view *DecisionResponseSetView) {
 	pubCtx := context.WithoutCancel(ctx)
 	opt := withDecisionEvent(&decisionEventPayload{ResponseSet: view})
-	s.touchConversationActivity(pubCtx, m.ThreadID, m.ID)
+	chatKey, _ := s.chatKeyForConversationID(pubCtx, m.ConversationID)
+	s.touchConversationActivity(pubCtx, chatKey, m.ID)
 	if strings.HasPrefix(m.Sender, "user:") {
-		s.autoAdvanceSenderReadState(pubCtx, m.SenderID, m.ThreadID, m.ID)
+		s.autoAdvanceSenderReadState(pubCtx, m.SenderID, chatKey, m.ID)
 	}
 	s.events.PublishUserMessage(pubCtx, m, nil, nil, opt)
-	if !strings.HasPrefix(m.ThreadID, "dm:") {
+	if !strings.HasPrefix(chatKey, "dm:") {
 		s.fanOutThreadMessageToMembersAsync(pubCtx, m, nil, nil, opt)
 	}
 }

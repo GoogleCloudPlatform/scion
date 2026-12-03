@@ -779,18 +779,19 @@ func TestAttachmentArtifacts_AgentStreamOmitsArtifactAttachmentsForTokens(t *tes
 	enableAttachmentArtifacts(t, f)
 	events := NewChannelEventPublisher()
 	t.Cleanup(events.Close)
-	f.srv.events = events
+	f.srv.SetEventPublisher(events)
 	ctx := context.Background()
 	legacy := f.attach(t, f.projA.ID, f.ua.ID, "legacy.txt")
 	artifact := f.uploadAs(t, f.ua, f.projA.ID, "artifact-file.txt", "stored as an artifact")
 	refs := []AttachmentRef{{ID: legacy, Name: "legacy.txt"}, {ID: artifact, Name: "artifact-file.txt", artifact: true}}
+	topicConvID := testEnsureConvForKey(t, f.st, f.projA.ID, f.topicA)
 	dmKey, err := messages.DMConversationKey("agent", f.aa.ID, "user", f.ua.ID)
 	require.NoError(t, err)
 	dmConvID := seedConversation(t, f.st, "native", dmKey, "direct")
 	msg := &store.Message{
 		ID: uuid.NewString(), ProjectID: f.projA.ID, Sender: "user:alice", SenderID: f.ua.ID,
 		Recipient: "user:carol", RecipientID: f.uc.ID, AgentID: f.aa.ID, Msg: "message-with-files",
-		Channel: "web", ThreadID: f.topicA, ConversationID: dmConvID, CreatedAt: time.Now().UTC(),
+		Channel: "web", ConversationID: topicConvID, CreatedAt: time.Now().UTC(),
 	}
 
 	// Every subject the publish reaches, once.
@@ -816,8 +817,11 @@ func TestAttachmentArtifacts_AgentStreamOmitsArtifactAttachmentsForTokens(t *tes
 	require.Contains(t, chat, artifact, "the chat subject carries the attachment stored as an artifact")
 
 	// End to end: the token's agent messages stream lists the legacy file only.
+	dmMsg := *msg
+	dmMsg.ID = uuid.NewString()
+	dmMsg.ConversationID = dmConvID
 	token := selfToken(t, f.ua.ID, projectBoundary(f.projA.ID), "agent:read")
-	body := streamPublishedAs(t, f.srv, events, token, f.aa.ID, func() { events.PublishUserMessage(ctx, msg, refs, nil) }, msg.Msg)
+	body := streamPublishedAs(t, f.srv, events, token, f.aa.ID, func() { events.PublishUserMessage(ctx, &dmMsg, refs, nil) }, dmMsg.Msg)
 	assert.Contains(t, body, legacy, "the AttachmentStore attachment is listed to the token")
 	require.NotContains(t, body, artifact, "the attachment stored as an artifact is not listed to the token")
 	require.NotContains(t, body, "artifact-file.txt")

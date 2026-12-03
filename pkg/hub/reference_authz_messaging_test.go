@@ -161,7 +161,7 @@ func TestAgentOutbound_ThreadIDOfOtherProjectTopicMatchesMissing(t *testing.T) {
 	before := countProjectConversations(t, s, project.ID)
 
 	send := func(threadID string) refAnswer {
-		rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
+		rr := postLegacyOutboundRequest(t, srv, project.ID, agent.ID, legacyOutboundWireRequest{
 			Recipient: "user:" + user.Email,
 			Msg:       "to a thread",
 			ThreadID:  threadID,

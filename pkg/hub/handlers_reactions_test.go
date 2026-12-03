@@ -645,24 +645,24 @@ func TestChatReactions_ExclusionPinning(t *testing.T) {
 		Sender: "user:" + f.alice.Email, SenderID: f.alice.ID,
 		Recipient: "user:" + f.bob.Email, RecipientID: f.bob.ID,
 		Msg: "dm first", Type: messages.TypeChat, Channel: "web",
-		ThreadID: dmKey, ConversationID: dmConv.ID,
-		DispatchState: store.MessageDispatchDispatched, CreatedAt: base,
+		ConversationID: dmConv.ID,
+		DispatchState:  store.MessageDispatchDispatched, CreatedAt: base,
 	}
 	dmV2 := &store.Message{
 		ID: api.NewUUID(), ProjectID: "00000000-0000-0000-0000-000000000000",
 		Sender: "user:" + f.bob.Email, SenderID: f.bob.ID,
 		Recipient: "user:" + f.alice.Email, RecipientID: f.alice.ID,
 		Msg: "dm second", Type: messages.TypeChat, Channel: "web",
-		ThreadID: dmKey, ConversationID: dmConv.ID,
-		DispatchState: store.MessageDispatchDispatched, CreatedAt: base.Add(time.Second),
+		ConversationID: dmConv.ID,
+		DispatchState:  store.MessageDispatchDispatched, CreatedAt: base.Add(time.Second),
 	}
 	dmRx := &store.Message{
 		ID: api.NewUUID(), ProjectID: "00000000-0000-0000-0000-000000000000",
 		Sender: "user:" + f.bob.Email, SenderID: f.bob.ID,
 		Recipient: "conversation:" + dmConv.ID,
 		Msg:       "Bob reacted 👍 (+1)", Type: messages.TypeReaction, Channel: "web",
-		ThreadID: dmKey, ConversationID: dmConv.ID,
-		DispatchState: store.MessageDispatchNoRecipient, SkipConversationActivity: true,
+		ConversationID: dmConv.ID,
+		DispatchState:  store.MessageDispatchNoRecipient, SkipConversationActivity: true,
 		CreatedAt: base.Add(2 * time.Second),
 	}
 	for _, m := range []*store.Message{dmV1, dmV2, dmRx} {
@@ -713,17 +713,17 @@ func TestChatReactions_ExclusionPinning(t *testing.T) {
 		Sender: "agent:planner", SenderID: api.NewUUID(),
 		Recipient: "thread:" + f.topicID, Msg: "Here is the plan",
 		Type: messages.TypeChat, Channel: "web",
-		ThreadID: f.topicID, ConversationID: f.conv.ID,
-		DispatchState: store.MessageDispatchNoRecipient,
-		CreatedAt:     base.Add(10 * time.Second),
+		ConversationID: f.conv.ID,
+		DispatchState:  store.MessageDispatchNoRecipient,
+		CreatedAt:      base.Add(10 * time.Second),
 	}
 	threadRx := &store.Message{
 		ID: api.NewUUID(), ProjectID: f.project.ID,
 		Sender: "user:" + f.viewer.Email, SenderID: f.viewer.ID,
 		Recipient: "conversation:" + f.conv.ID, Msg: "Viewer reacted 👍 (+1)",
 		Type: messages.TypeReaction, Channel: "web",
-		ThreadID: f.topicID, ConversationID: f.conv.ID,
-		DispatchState: store.MessageDispatchNoRecipient, SkipConversationActivity: true,
+		ConversationID: f.conv.ID,
+		DispatchState:  store.MessageDispatchNoRecipient, SkipConversationActivity: true,
 		CreatedAt: base.Add(11 * time.Second),
 	}
 	require.NoError(t, f.s.CreateMessage(ctx, threadAgentMsg))
@@ -1418,7 +1418,6 @@ func TestChatReactions_GetDetailRoute(t *testing.T) {
 		Type:           messages.TypeInstruction,
 		Channel:        "web",
 		ConversationID: agentDMConv.ID,
-		ThreadID:       agentDMKey,
 		DispatchState:  store.MessageDispatchDelivered,
 	}
 	require.NoError(t, f.s.CreateMessage(ctx, agentDMMsg))
@@ -2711,7 +2710,6 @@ func TestChatReactions_FallbackExcludesFailedAndNoRecipientTargets(t *testing.T)
 			Type:           messages.TypeInstruction,
 			Channel:        "web",
 			ConversationID: f.conv.ID,
-			ThreadID:       f.topicID,
 			DispatchState:  dispatchState,
 		}
 		require.NoError(t, f.s.CreateMessage(ctx, m))
@@ -2832,7 +2830,6 @@ func TestChatReactions_AgentReactorSSEAndRateLimit(t *testing.T) {
 		Type:           messages.TypeInstruction,
 		Channel:        "web",
 		ConversationID: dmConv.ID,
-		ThreadID:       dmKey,
 		DispatchState:  store.MessageDispatchDelivered,
 	}
 	require.NoError(t, f.s.CreateMessage(ctx, dmMsg))
@@ -2919,7 +2916,6 @@ func TestChatReactions_AgentDMAuthzAndAgentReactorNoticeFilter(t *testing.T) {
 		Type:           messages.TypeInstruction,
 		Channel:        "web",
 		ConversationID: okDMConv.ID,
-		ThreadID:       okDMKey,
 		DispatchState:  store.MessageDispatchDelivered,
 	}
 	require.NoError(t, f.s.CreateMessage(ctx, okDMMsg))
@@ -2953,7 +2949,6 @@ func TestChatReactions_AgentDMAuthzAndAgentReactorNoticeFilter(t *testing.T) {
 		Type:           messages.TypeInstruction,
 		Channel:        "web",
 		ConversationID: deniedDMConv.ID,
-		ThreadID:       deniedDMKey,
 		DispatchState:  store.MessageDispatchDelivered,
 	}
 	require.NoError(t, f.s.CreateMessage(ctx, deniedDMMsg))
@@ -2999,7 +2994,6 @@ func TestChatReactions_AgentDMAuthzAndAgentReactorNoticeFilter(t *testing.T) {
 		Type:           messages.TypeInstruction,
 		Channel:        "web",
 		ConversationID: userDMConv.ID,
-		ThreadID:       userDMKey,
 		DispatchState:  store.MessageDispatchDelivered,
 	}
 	require.NoError(t, f.s.CreateMessage(ctx, userDMMsg))
@@ -3029,7 +3023,6 @@ func TestChatReactions_AgentDMAuthzAndAgentReactorNoticeFilter(t *testing.T) {
 		Type:           messages.TypeChat,
 		Channel:        "web",
 		ConversationID: f.conv.ID,
-		ThreadID:       f.topicID,
 		DispatchState:  store.MessageDispatchNoRecipient,
 	}
 	require.NoError(t, f.s.CreateMessage(ctx, openMsg))
@@ -3057,7 +3050,6 @@ func TestChatReactions_AgentDMAuthzAndAgentReactorNoticeFilter(t *testing.T) {
 		Type:           messages.TypeChat,
 		Channel:        "web",
 		ConversationID: f.conv.ID,
-		ThreadID:       f.topicID,
 		DispatchState:  store.MessageDispatchNoRecipient,
 	}
 	require.NoError(t, f.s.CreateMessage(ctx, closedMsg))
@@ -3126,7 +3118,6 @@ func TestChatReactions_WriteDoesNotWaitOnNoticeDelivery(t *testing.T) {
 		DispatchState:  store.MessageDispatchDispatched,
 		Channel:        "web",
 		ConversationID: f.conv.ID,
-		ThreadID:       f.topicID,
 	}
 	require.NoError(t, f.s.CreateMessage(ctx, target))
 	rs := webchat.MessageReactionStoreFrom(f.wcs)

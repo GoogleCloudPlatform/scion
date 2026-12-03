@@ -364,7 +364,6 @@ func TestConversationLifecycle_ListFiltersAndUnreadCounts(t *testing.T) {
 			ProjectID:      project.ID,
 			ConversationID: tc.convID,
 			Channel:        "web",
-			ThreadID:       tc.key,
 			Sender:         "agent:" + agent.Slug,
 			SenderID:       agent.ID,
 			Recipient:      "user:" + alice.Email,

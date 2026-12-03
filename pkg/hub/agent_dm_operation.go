@@ -698,7 +698,6 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 		Urgent:         input.Urgent,
 		AgentID:        input.SenderAgent.ID,
 		Channel:        input.Channel,
-		ThreadID:       input.ThreadID,
 		ConversationID: input.ConversationID,
 		GroupID:        input.GroupID,
 		CreatedAt:      now,

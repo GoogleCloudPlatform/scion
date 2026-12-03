@@ -90,7 +90,7 @@ func TestDecisionRetentionStore_EligibilityMatrix(t *testing.T) {
 		}
 		res, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
-				ID: msgID, ProjectID: pid, ThreadID: threadID,
+				ID: msgID, ProjectID: pid, ConversationID: ensureTestConversationForChatKey(t, cs, pid, threadID),
 				Sender: "agent:bot", SenderID: aid, Recipient: "user:" + user1, RecipientID: user1,
 			},
 			AskerAgentID:   aid,
@@ -161,8 +161,7 @@ func TestDecisionRetentionStore_EligibilityMatrix(t *testing.T) {
 			Outcome:          outcome,
 			Surface:          store.DecisionSurfaceNative,
 			ResponseMessage: &store.Message{
-				ID: uuid.NewString(), ProjectID: pid, ThreadID: topic,
-				Sender: "user:" + uid, SenderID: uid, Recipient: "agent:bot", RecipientID: agentID,
+				ID: uuid.NewString(), ProjectID: pid, Sender: "user:" + uid, SenderID: uid, Recipient: "agent:bot", RecipientID: agentID,
 			},
 		})
 		require.NoError(t, err)
@@ -178,8 +177,7 @@ func TestDecisionRetentionStore_EligibilityMatrix(t *testing.T) {
 			Surface:              store.DecisionSurfaceNative,
 			Answers:              []store.InterpretedAnswerPair{{DecisionRowID: decRowID, Key: key, ChoiceID: choiceID}},
 			ResponseMessage: &store.Message{
-				ID: uuid.NewString(), ProjectID: pid, ThreadID: topic,
-				Sender: "agent:bot", SenderID: aid, Recipient: "user:" + uid, RecipientID: uid,
+				ID: uuid.NewString(), ProjectID: pid, Sender: "agent:bot", SenderID: aid, Recipient: "user:" + uid, RecipientID: uid,
 			},
 		})
 		require.NoError(t, err)
@@ -223,8 +221,7 @@ func TestDecisionRetentionStore_EligibilityMatrix(t *testing.T) {
 		User:      store.DecisionAnswerer{UserID: user1, Name: "User 1", Email: "ret-u0@test.com"},
 		Surface:   store.DecisionSurfaceNative,
 		ResponseMessage: &store.Message{
-			ID: uuid.NewString(), ProjectID: proj, ThreadID: topic,
-			Sender: "user:" + user1, SenderID: user1, Recipient: "agent:bot", RecipientID: agentID,
+			ID: uuid.NewString(), ProjectID: proj, Sender: "user:" + user1, SenderID: user1, Recipient: "agent:bot", RecipientID: agentID,
 		},
 	})
 	require.NoError(t, err)
@@ -240,8 +237,7 @@ func TestDecisionRetentionStore_EligibilityMatrix(t *testing.T) {
 		User:      store.DecisionAnswerer{UserID: user1, Name: "User 1", Email: "ret-u0@test.com"},
 		Surface:   store.DecisionSurfaceNative,
 		ResponseMessage: &store.Message{
-			ID: uuid.NewString(), ProjectID: proj, ThreadID: topic,
-			Sender: "user:" + user1, SenderID: user1, Recipient: "agent:bot", RecipientID: agentID,
+			ID: uuid.NewString(), ProjectID: proj, Sender: "user:" + user1, SenderID: user1, Recipient: "agent:bot", RecipientID: agentID,
 		},
 	})
 	require.NoError(t, err)
@@ -418,7 +414,7 @@ func TestDecisionRetentionStore_DifferentialFacets(t *testing.T) {
 	// Project 1, agentGone: single old settled decision answered by user2 -> both asker & answerer hit 0 and are deleted!
 	msgGone := uuid.NewString()
 	rGone, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
-		Message:        &store.Message{ID: msgGone, ProjectID: proj1, ThreadID: topic1, Sender: "agent:gone", SenderID: agentGone, Recipient: "user:" + user2, RecipientID: user2},
+		Message:        &store.Message{ID: msgGone, ProjectID: proj1, ConversationID: ensureTestConversationForChatKey(t, cs, proj1, topic1), Sender: "agent:gone", SenderID: agentGone, Recipient: "user:" + user2, RecipientID: user2},
 		AskerAgentID:   agentGone,
 		AskerAgentName: "Agent Gone",
 		Decisions:      []messages.Decision{{Key: "G1", Question: "Q", Choices: choices}},
@@ -428,7 +424,7 @@ func TestDecisionRetentionStore_DifferentialFacets(t *testing.T) {
 		DecisionRowID: rGone.Decisions[0].RowID, ChoiceID: "1",
 		AnsweredByUserID: user2, AnsweredByName: "User Two", AnsweredByEmail: "u2@test.com",
 		Provenance: store.DecisionProvenanceDirect, Surface: store.DecisionSurfaceNative,
-		ResponseMessage: &store.Message{ID: uuid.NewString(), ProjectID: proj1, ThreadID: topic1, Sender: "user:" + user2, SenderID: user2, Recipient: "agent:gone", RecipientID: agentGone},
+		ResponseMessage: &store.Message{ID: uuid.NewString(), ProjectID: proj1, Sender: "user:" + user2, SenderID: user2, Recipient: "agent:gone", RecipientID: agentGone},
 	})
 	require.NoError(t, err)
 	backdate(rGone.Decisions[0].RowID, t1, &t1, &t1)
@@ -443,7 +439,7 @@ func TestDecisionRetentionStore_DifferentialFacets(t *testing.T) {
 	//   Decision B (created t2, decided t2, answer by user1 at t2, name "User1 New" -> PURGED!)
 	msgKeepOld := uuid.NewString()
 	rKeepOld, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
-		Message:        &store.Message{ID: msgKeepOld, ProjectID: proj1, ThreadID: topic1, Sender: "agent:keep", SenderID: agentKeep, Recipient: "user:" + user1, RecipientID: user1},
+		Message:        &store.Message{ID: msgKeepOld, ProjectID: proj1, ConversationID: ensureTestConversationForChatKey(t, cs, proj1, topic1), Sender: "agent:keep", SenderID: agentKeep, Recipient: "user:" + user1, RecipientID: user1},
 		AskerAgentID:   agentKeep,
 		AskerAgentName: "Agent Keep Old",
 		Decisions: []messages.Decision{
@@ -456,7 +452,7 @@ func TestDecisionRetentionStore_DifferentialFacets(t *testing.T) {
 		DecisionRowID: rKeepOld.Decisions[0].RowID, ChoiceID: "1",
 		AnsweredByUserID: user1, AnsweredByName: "User1 Old", AnsweredByEmail: "u1-old@test.com",
 		Provenance: store.DecisionProvenanceDirect, Surface: store.DecisionSurfaceNative,
-		ResponseMessage: &store.Message{ID: uuid.NewString(), ProjectID: proj1, ThreadID: topic1, Sender: "user:" + user1, SenderID: user1, Recipient: "agent:keep", RecipientID: agentKeep},
+		ResponseMessage: &store.Message{ID: uuid.NewString(), ProjectID: proj1, Sender: "user:" + user1, SenderID: user1, Recipient: "agent:keep", RecipientID: agentKeep},
 	})
 	require.NoError(t, err)
 	backdate(rKeepOld.Decisions[0].RowID, t1, &t1, &t1)
@@ -464,7 +460,7 @@ func TestDecisionRetentionStore_DifferentialFacets(t *testing.T) {
 
 	msgKeepNewPurged := uuid.NewString()
 	rKeepNew, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
-		Message:        &store.Message{ID: msgKeepNewPurged, ProjectID: proj1, ThreadID: topic1, Sender: "agent:keep", SenderID: agentKeep, Recipient: "user:" + user1, RecipientID: user1},
+		Message:        &store.Message{ID: msgKeepNewPurged, ProjectID: proj1, ConversationID: ensureTestConversationForChatKey(t, cs, proj1, topic1), Sender: "agent:keep", SenderID: agentKeep, Recipient: "user:" + user1, RecipientID: user1},
 		AskerAgentID:   agentKeep,
 		AskerAgentName: "Agent Keep New",
 		Decisions:      []messages.Decision{{Key: "KN1", Question: "QN", Choices: choices}},
@@ -474,7 +470,7 @@ func TestDecisionRetentionStore_DifferentialFacets(t *testing.T) {
 		DecisionRowID: rKeepNew.Decisions[0].RowID, ChoiceID: "2",
 		AnsweredByUserID: user1, AnsweredByName: "User1 New", AnsweredByEmail: "u1-new@test.com",
 		Provenance: store.DecisionProvenanceDirect, Surface: store.DecisionSurfaceNative,
-		ResponseMessage: &store.Message{ID: uuid.NewString(), ProjectID: proj1, ThreadID: topic1, Sender: "user:" + user1, SenderID: user1, Recipient: "agent:keep", RecipientID: agentKeep},
+		ResponseMessage: &store.Message{ID: uuid.NewString(), ProjectID: proj1, Sender: "user:" + user1, SenderID: user1, Recipient: "agent:keep", RecipientID: agentKeep},
 	})
 	require.NoError(t, err)
 	backdate(rKeepNew.Decisions[0].RowID, t2, &t2, &t2)
@@ -482,7 +478,7 @@ func TestDecisionRetentionStore_DifferentialFacets(t *testing.T) {
 	// Project 2: one old settled decision (purged -> project 2 disappears from ProjectsWithDecisions!).
 	msgProj2 := uuid.NewString()
 	rProj2, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
-		Message:        &store.Message{ID: msgProj2, ProjectID: proj2, ThreadID: topic2, Sender: "agent:p2", SenderID: uuid.NewString(), Recipient: "user:" + user1, RecipientID: user1},
+		Message:        &store.Message{ID: msgProj2, ProjectID: proj2, ConversationID: ensureTestConversationForChatKey(t, cs, proj2, topic2), Sender: "agent:p2", SenderID: uuid.NewString(), Recipient: "user:" + user1, RecipientID: user1},
 		AskerAgentID:   uuid.NewString(),
 		AskerAgentName: "Agent P2",
 		Decisions:      []messages.Decision{{Key: "P2", Question: "QP2", Choices: choices}},
@@ -492,7 +488,7 @@ func TestDecisionRetentionStore_DifferentialFacets(t *testing.T) {
 		DecisionRowID: rProj2.Decisions[0].RowID, ChoiceID: "1",
 		AnsweredByUserID: user1, AnsweredByName: "User1 P2", AnsweredByEmail: "u1-p2@test.com",
 		Provenance: store.DecisionProvenanceDirect, Surface: store.DecisionSurfaceNative,
-		ResponseMessage: &store.Message{ID: uuid.NewString(), ProjectID: proj2, ThreadID: topic2, Sender: "user:" + user1, SenderID: user1, Recipient: "agent:p2", RecipientID: agentKeep},
+		ResponseMessage: &store.Message{ID: uuid.NewString(), ProjectID: proj2, Sender: "user:" + user1, SenderID: user1, Recipient: "agent:p2", RecipientID: agentKeep},
 	})
 	require.NoError(t, err)
 	backdate(rProj2.Decisions[0].RowID, t1, &t1, &t1)
@@ -879,7 +875,7 @@ func TestDecisionRetentionStore_SkipsUnindexedFacetRows(t *testing.T) {
 		msgID = uuid.NewString()
 		res, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
-				ID: msgID, ProjectID: proj, ThreadID: topic,
+				ID: msgID, ProjectID: proj, ConversationID: ensureTestConversationForChatKey(t, cs, proj, topic),
 				Sender: "agent:bot", SenderID: agentID, Recipient: "user:" + userID, RecipientID: userID,
 			},
 			AskerAgentID:   agentID,
@@ -897,8 +893,7 @@ func TestDecisionRetentionStore_SkipsUnindexedFacetRows(t *testing.T) {
 			Provenance:       store.DecisionProvenanceDirect,
 			Surface:          store.DecisionSurfaceNative,
 			ResponseMessage: &store.Message{
-				ID: uuid.NewString(), ProjectID: proj, ThreadID: topic,
-				Sender: "user:" + userID, SenderID: userID, Recipient: "agent:bot", RecipientID: agentID,
+				ID: uuid.NewString(), ProjectID: proj, Sender: "user:" + userID, SenderID: userID, Recipient: "agent:bot", RecipientID: agentID,
 			},
 		})
 		require.NoError(t, err)
@@ -1036,7 +1031,7 @@ func TestDecisionRetentionStore_PerProjectWindowsPreviewAndDifferentialFacets(t 
 		msgID = uuid.NewString()
 		res, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
-				ID: msgID, ProjectID: pid, ThreadID: topic,
+				ID: msgID, ProjectID: pid, ConversationID: ensureTestConversationForChatKey(t, cs, pid, topic),
 				Sender: "agent:" + agentName, SenderID: agentID, Recipient: "user:" + userID, RecipientID: userID,
 			},
 			AskerAgentID:   agentID,
@@ -1054,8 +1049,7 @@ func TestDecisionRetentionStore_PerProjectWindowsPreviewAndDifferentialFacets(t 
 			Provenance:       store.DecisionProvenanceDirect,
 			Surface:          store.DecisionSurfaceNative,
 			ResponseMessage: &store.Message{
-				ID: uuid.NewString(), ProjectID: pid, ThreadID: topic,
-				Sender: "user:" + userID, SenderID: userID, Recipient: "agent:" + agentName, RecipientID: agentID,
+				ID: uuid.NewString(), ProjectID: pid, Sender: "user:" + userID, SenderID: userID, Recipient: "agent:" + agentName, RecipientID: agentID,
 			},
 		})
 		require.NoError(t, err)
@@ -1387,7 +1381,7 @@ func TestDecisionRetentionStore_ReplacementChainPreservationAndPurge(t *testing.
 		}
 		res, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
-				ID: msgID, ProjectID: proj, ThreadID: topic,
+				ID: msgID, ProjectID: proj, ConversationID: ensureTestConversationForChatKey(t, cs, proj, topic),
 				Sender: "agent:bot", SenderID: agentID, Recipient: "user:" + user1, RecipientID: user1,
 			},
 			AskerAgentID:   agentID,
@@ -1448,7 +1442,7 @@ func TestDecisionRetentionStore_ReplacementChainPreservationAndPurge(t *testing.
 			Provenance:       store.DecisionProvenanceDirect,
 			Surface:          store.DecisionSurfaceNative,
 			ResponseMessage: &store.Message{
-				ID: uuid.NewString(), ProjectID: proj, ThreadID: topic,
+				ID: uuid.NewString(), ProjectID: proj,
 				Sender: "user:" + user1, SenderID: user1, Recipient: "agent:bot", RecipientID: agentID,
 			},
 		})
@@ -1585,7 +1579,7 @@ func TestDecisionStore_DanglingReplacementToleranceAndNextVersion(t *testing.T) 
 		}
 		res, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
-				ID: uuid.NewString(), ProjectID: proj, ThreadID: topic,
+				ID: uuid.NewString(), ProjectID: proj, ConversationID: ensureTestConversationForChatKey(t, cs, proj, topic),
 				Sender: "agent:bot", SenderID: agentID, Recipient: "user:" + user1, RecipientID: user1,
 			},
 			AskerAgentID:   agentID,
@@ -1628,7 +1622,7 @@ func TestDecisionStore_DanglingReplacementToleranceAndNextVersion(t *testing.T) 
 	// reporting at least version 2 and preserving the original key casing.
 	_, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: &store.Message{
-			ID: uuid.NewString(), ProjectID: proj, ThreadID: topic,
+			ID: uuid.NewString(), ProjectID: proj, ConversationID: ensureTestConversationForChatKey(t, cs, proj, topic),
 			Sender: "agent:bot", SenderID: agentID, Recipient: "user:" + user1, RecipientID: user1,
 		},
 		AskerAgentID:   agentID,

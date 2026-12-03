@@ -469,7 +469,6 @@ func TestRecoverRedaction_ChatMemberFanOutAsync(t *testing.T) {
 				Channel:        "web",
 				ProjectID:      "proj-1",
 				ConversationID: "conv-1",
-				ThreadID:       "thread-fanout-1",
 			}
 
 			srv.fanOutThreadMessageToMembersAsync(context.Background(), msg, nil, nil)
@@ -480,7 +479,7 @@ func TestRecoverRedaction_ChatMemberFanOutAsync(t *testing.T) {
 
 			rec := assertChatArtifactsPanicRedacted(t, logs, secret,
 				"chat member fan-out: panic", tc.wantPanicType)
-			assert.Equal(t, "thread-fanout-1", rec["thread"])
+			assert.Equal(t, "conv-1", rec["conversation_id"])
 		})
 	}
 }
@@ -544,7 +543,6 @@ func TestRecoverRedaction_RecordThreadMembersThenFanOutStagedAsync(t *testing.T)
 				Channel:        "web",
 				ProjectID:      "proj-1",
 				ConversationID: "conv-1",
-				ThreadID:       "thread-fanout-3",
 			}
 
 			settle := srv.recordThreadMembersThenFanOutStagedAsync(context.Background(), m, pendingMsg, nil, nil)

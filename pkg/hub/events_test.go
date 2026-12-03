@@ -1039,11 +1039,10 @@ func TestPublishUserMessage_ChatMessageSubject(t *testing.T) {
 		Msg:         "hello from agent",
 		Type:        "assistant-reply",
 		Channel:     "web",
-		ThreadID:    topicUUID,
 		CreatedAt:   time.Now(),
 	}
 
-	pub.PublishUserMessage(context.Background(), msg, nil, nil)
+	pub.PublishUserMessage(context.Background(), msg, nil, nil, WithChatConversationKey(topicUUID))
 
 	// Should receive on project.proj1.chat.message
 	select {
@@ -1081,11 +1080,10 @@ func TestPublishUserMessage_NoChatMessageForDM(t *testing.T) {
 		Msg:         "DM message",
 		Type:        "assistant-reply",
 		Channel:     "web",
-		ThreadID:    "dm:agent:agent-uuid-1:user:user-uuid-1",
 		CreatedAt:   time.Now(),
 	}
 
-	pub.PublishUserMessage(context.Background(), msg, nil, nil)
+	pub.PublishUserMessage(context.Background(), msg, nil, nil, WithChatConversationKey("dm:agent:agent-uuid-1:user:user-uuid-1"), WithChatConversationKind("direct"))
 
 	select {
 	case evt := <-ch:
@@ -1113,11 +1111,10 @@ func TestPublishUserMessage_NoChatMessageForLegacyThread(t *testing.T) {
 		Msg:         "legacy",
 		Type:        "assistant-reply",
 		Channel:     "web",
-		ThreadID:    "agent:coder",
 		CreatedAt:   time.Now(),
 	}
 
-	pub.PublishUserMessage(context.Background(), msg, nil, nil)
+	pub.PublishUserMessage(context.Background(), msg, nil, nil, WithChatConversationKey("agent:coder"))
 
 	select {
 	case evt := <-ch:
@@ -1144,11 +1141,10 @@ func TestPublishUserMessage_NoChatMessageForNonWebChannel(t *testing.T) {
 		Msg:         "discord message",
 		Type:        "assistant-reply",
 		Channel:     "discord",
-		ThreadID:    "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
 		CreatedAt:   time.Now(),
 	}
 
-	pub.PublishUserMessage(context.Background(), msg, nil, nil)
+	pub.PublishUserMessage(context.Background(), msg, nil, nil, WithChatConversationKey("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"))
 
 	select {
 	case evt := <-ch:
@@ -1225,13 +1221,12 @@ func TestPublishUserMessage_DispatchFailureFields(t *testing.T) {
 				Msg:                   "hello",
 				Type:                  "chat",
 				Channel:               "web",
-				ThreadID:              "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
 				CreatedAt:             time.Now(),
 				DispatchState:         tt.dispatchState,
 				DispatchFailureReason: tt.failureReason,
 			}
 
-			pub.PublishUserMessage(context.Background(), msg, nil, nil)
+			pub.PublishUserMessage(context.Background(), msg, nil, nil, WithChatConversationKey("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"))
 
 			select {
 			case evt := <-ch:
@@ -1373,11 +1368,10 @@ func TestPublishUserMessage_DMChatSubject(t *testing.T) {
 		Msg:         "hello agent",
 		Type:        "instruction",
 		Channel:     "web",
-		ThreadID:    dmKey,
 		CreatedAt:   time.Now(),
 	}
 
-	pub.PublishUserMessage(context.Background(), msg, nil, nil)
+	pub.PublishUserMessage(context.Background(), msg, nil, nil, WithChatConversationKey(dmKey), WithChatConversationKind("direct"))
 
 	// Should receive on user.{agentUUID}.chat.dm
 	select {
@@ -1438,11 +1432,10 @@ func TestPublishUserMessage_UserDM_BothSidesReceive(t *testing.T) {
 		Msg:         "hey bob",
 		Type:        "chat",
 		Channel:     "web",
-		ThreadID:    dmKey,
 		CreatedAt:   time.Now(),
 	}
 
-	pub.PublishUserMessage(context.Background(), msg, nil, nil)
+	pub.PublishUserMessage(context.Background(), msg, nil, nil, WithChatConversationKey(dmKey), WithChatConversationKind("direct"))
 
 	// Both users should receive the DM event.
 	for _, ch := range []<-chan Event{ch1, ch2} {

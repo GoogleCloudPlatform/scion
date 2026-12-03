@@ -206,13 +206,27 @@ func (s *Server) loadCommandRequestWithMessage(ctx context.Context, reqID string
 	}
 	var promptMsg *store.Message
 	if row.MessageID != "" {
-		if m, merr := s.store.GetMessage(ctx, row.MessageID); merr == nil && m != nil {
+		m, merr := s.store.GetMessage(ctx, row.MessageID)
+		if merr != nil && !errors.Is(merr, store.ErrNotFound) {
+			return nil, nil, "", merr
+		}
+		if merr == nil && m != nil {
 			promptMsg = m
 		}
 	}
 	chatKey := row.ChatKey
-	if chatKey == "" && promptMsg != nil {
-		chatKey = promptMsg.ThreadID
+	if chatKey == "" {
+		convID := row.ConversationID
+		if convID == "" && promptMsg != nil {
+			convID = promptMsg.ConversationID
+		}
+		if convID != "" {
+			derived, cerr := s.chatKeyForConversationID(ctx, convID)
+			if cerr != nil {
+				return nil, nil, "", cerr
+			}
+			chatKey = derived
+		}
 	}
 	return row, promptMsg, chatKey, nil
 }
@@ -740,7 +754,11 @@ func (s *Server) handleCommandRequestFromMessage(w http.ResponseWriter, r *http.
 		return
 	}
 
-	chatKey := strings.TrimSpace(msg.ThreadID)
+	chatKey, cerr := s.chatKeyForConversationID(ctx, msg.ConversationID)
+	if cerr != nil {
+		writeErrorFromErr(w, cerr, "")
+		return
+	}
 	if chatKey == "" && strings.HasPrefix(msg.Sender, "agent:") && msg.SenderID != "" &&
 		strings.HasPrefix(msg.Recipient, "user:") && msg.RecipientID != "" {
 		if dmKey, dmErr := messages.DMConversationKey("agent", msg.SenderID, "user", msg.RecipientID); dmErr == nil {
@@ -1276,7 +1294,6 @@ func (s *Server) notifyCommandRequestDismissed(ctx context.Context, req *store.C
 		ID:             api.NewUUID(),
 		ProjectID:      req.ProjectID,
 		ConversationID: req.ConversationID,
-		ThreadID:       chatKey,
 		Sender:         userSenderAddress(user),
 		SenderID:       user.ID(),
 		Recipient:      "agent:" + asker.Slug,
@@ -1427,9 +1444,15 @@ func (s *Server) publishCommandRequestUpdated(ctx context.Context, row *store.Co
 		return
 	}
 	chatKey := row.ChatKey
-	if chatKey == "" && row.MessageID != "" {
-		if prompt, err := s.store.GetMessage(ctx, row.MessageID); err == nil && prompt != nil {
-			chatKey = prompt.ThreadID
+	if chatKey == "" {
+		convID := row.ConversationID
+		if convID == "" && row.MessageID != "" {
+			if prompt, err := s.store.GetMessage(ctx, row.MessageID); err == nil && prompt != nil {
+				convID = prompt.ConversationID
+			}
+		}
+		if convID != "" {
+			chatKey, _ = s.chatKeyForConversationID(ctx, convID)
 		}
 	}
 	if chatKey == "" {

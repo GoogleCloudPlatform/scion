@@ -254,7 +254,7 @@ func (f *dmMixFixture) dm(peerKind, peerID string, withConversation bool, waterm
 func (f *dmMixFixture) msg(name, sender, channel, kind, thread, conv string, at time.Time) string {
 	f.t.Helper()
 	m := &store.Message{ID: tid(name), ProjectID: f.project.ID, Sender: sender, Recipient: "user:dev@localhost",
-		RecipientID: DevUserID, Msg: "body of " + name, Type: kind, Channel: channel, ThreadID: thread,
+		RecipientID: DevUserID, Msg: "body of " + name, Type: kind, Channel: channel,
 		ConversationID: conv, CreatedAt: at}
 	if err := f.s.CreateMessage(context.Background(), m); err != nil {
 		f.t.Fatal(err)
@@ -349,7 +349,7 @@ func (f *dmMixFixture) seedCases() {
 	key, conv = f.dm("user", peer.ID, true, "")
 	long := &store.Message{ID: tid("dmmix-human-1"), ProjectID: f.project.ID, Sender: "user:dmmix-human@example.com",
 		SenderID: peer.ID, Recipient: "user:dev@localhost", RecipientID: DevUserID,
-		Msg: fmt.Sprintf("%0300d", 7), Type: chat, Channel: "web", ThreadID: key, ConversationID: conv, CreatedAt: f.at()}
+		Msg: fmt.Sprintf("%0300d", 7), Type: chat, Channel: "web", ConversationID: conv, CreatedAt: f.at()}
 	if err := f.s.CreateMessage(ctx, long); err != nil {
 		t.Fatal(err)
 	}

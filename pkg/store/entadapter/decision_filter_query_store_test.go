@@ -60,12 +60,12 @@ func TestListDecisionAnswers_IncludeExcludeFilterLists(t *testing.T) {
 		msgID := uuid.New().String()
 		res, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
-				ID:        msgID,
-				ProjectID: pid,
-				Sender:    "agent:" + agentName,
-				SenderID:  agentID,
-				Recipient: "group:topic",
-				ThreadID:  chatKey,
+				ID:             msgID,
+				ProjectID:      pid,
+				Sender:         "agent:" + agentName,
+				SenderID:       agentID,
+				Recipient:      "group:topic",
+				ConversationID: ensureTestConversationForChatKey(t, cs, projectID, chatKey),
 			},
 			AskerAgentID:   agentID,
 			AskerAgentName: agentName,
@@ -112,7 +112,6 @@ func TestListDecisionAnswers_IncludeExcludeFilterLists(t *testing.T) {
 		Sender:    "user:bob@example.com",
 		SenderID:  bobID,
 		Recipient: "group:topic",
-		ThreadID:  topicOps,
 		Msg:       "yes",
 	}))
 	_, err := cs.RecordInterpretedAnswers(ctx, &store.RecordInterpretedInput{
@@ -129,7 +128,6 @@ func TestListDecisionAnswers_IncludeExcludeFilterLists(t *testing.T) {
 			Sender:    "agent:db-ops",
 			SenderID:  agent2,
 			Recipient: "group:topic",
-			ThreadID:  topicOps,
 			Msg:       "Interpreted D2=Yes",
 		},
 	})
@@ -298,12 +296,12 @@ func TestListDecisionFacets_UncappedAnswerersAndEmail(t *testing.T) {
 		email := fmt.Sprintf("ans%04d@example.com", i)
 		res, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
-				ID:        uuid.New().String(),
-				ProjectID: projectID,
-				Sender:    "agent:asker",
-				SenderID:  agentID,
-				Recipient: "group:topic",
-				ThreadID:  topic,
+				ID:             uuid.New().String(),
+				ProjectID:      projectID,
+				Sender:         "agent:asker",
+				SenderID:       agentID,
+				Recipient:      "group:topic",
+				ConversationID: ensureTestConversationForChatKey(t, cs, projectID, topic),
 			},
 			AskerAgentID:   agentID,
 			AskerAgentName: "asker",

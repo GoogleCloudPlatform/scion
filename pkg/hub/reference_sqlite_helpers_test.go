@@ -197,8 +197,8 @@ func (f *refFixture) seedMessage(t *testing.T, projectID, thread, convID, text s
 		ID: id, ProjectID: projectID,
 		Sender: "user:seed", SenderID: f.ua.ID, Recipient: "thread:" + thread,
 		Msg: text, Type: "instruction", Channel: "web",
-		ThreadID: thread, ConversationID: convID,
-		CreatedAt: time.Now().UTC(),
+		ConversationID: convID,
+		CreatedAt:      time.Now().UTC(),
 	}))
 	return id
 }
@@ -206,8 +206,15 @@ func (f *refFixture) seedMessage(t *testing.T, projectID, thread, convID, text s
 // threadMessageCount counts the web messages stored on thread.
 func (f *refFixture) threadMessageCount(t *testing.T, thread string) int {
 	t.Helper()
+	convID := testConvIDForKey(t, f.st, f.projA.ID, thread)
+	if convID == "" {
+		convID = testConvIDForKey(t, f.st, f.projB.ID, thread)
+	}
+	if convID == "" {
+		return 0
+	}
 	res, err := f.st.ListMessages(context.Background(),
-		store.MessageFilter{Channel: "web", ThreadID: thread}, store.ListOptions{Limit: 200})
+		store.MessageFilter{Channel: "web", ConversationID: convID}, store.ListOptions{Limit: 200})
 	require.NoError(t, err)
 	return len(res.Items)
 }

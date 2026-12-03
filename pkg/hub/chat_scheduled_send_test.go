@@ -1821,7 +1821,9 @@ func newTwoServerSQLite(t *testing.T, n int) *twoServerSQLite {
 func (f *twoServerSQLite) assertAllDeliveredOnce(t *testing.T, n int, dispatches int) {
 	t.Helper()
 	ctx := context.Background()
-	msgs, err := f.a.st.ListMessages(ctx, store.MessageFilter{ThreadID: f.topicID}, store.ListOptions{Limit: 100})
+	topic, err := f.a.wcs.GetTopic(ctx, f.topicID)
+	require.NoError(t, err)
+	msgs, err := f.a.st.ListMessages(ctx, store.MessageFilter{ConversationID: testConvIDForKey(t, f.a.st, topic.ProjectID, f.topicID)}, store.ListOptions{Limit: 100})
 	require.NoError(t, err)
 	assert.Len(t, msgs.Items, n, "one delivered message per scheduled message")
 	assert.Equal(t, n, dispatches, "one dispatch per scheduled message")

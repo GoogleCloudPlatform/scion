@@ -99,24 +99,25 @@ func seedVolumeMessages(t *testing.T, ctx context.Context, s store.Store, projec
 			CreatedAt:   baseTime.Add(time.Duration(i) * time.Millisecond),
 		}
 
+		var legacyThreadID string
 		category := i % 100
 		switch {
 		case category < 60:
 			// 60% — DM-style ThreadID in canonical form.
-			msg.ThreadID = dmKeys[pairIdx]
+			legacyThreadID = dmKeys[pairIdx]
 
 		case category < 75:
 			// 15% — non-DM ThreadID (topic/thread style).
-			msg.ThreadID = fmt.Sprintf("topic-%d", rng.Intn(50))
+			legacyThreadID = fmt.Sprintf("topic-%d", rng.Intn(50))
 
 		case category < 85:
 			// 10% — malformed DM ThreadID → key-derivation errors.
-			msg.ThreadID = volumeMalformedThreadIDs[rng.Intn(len(volumeMalformedThreadIDs))]
+			legacyThreadID = volumeMalformedThreadIDs[rng.Intn(len(volumeMalformedThreadIDs))]
 			malformedCount++
 
 		case category < 95:
 			// 10% — empty ThreadID (legacy), key derived from sender/recipient.
-			msg.ThreadID = ""
+			legacyThreadID = ""
 
 		default:
 			// 5% — pre-backfilled, ConversationID already set.
@@ -126,6 +127,9 @@ func seedVolumeMessages(t *testing.T, ctx context.Context, s store.Store, projec
 
 		err := s.CreateMessage(ctx, msg)
 		require.NoError(t, err, "creating message %d", i)
+		if legacyThreadID != "" {
+			setLegacyMessageThreadID(t, s, msg.ID, legacyThreadID)
+		}
 	}
 
 	return malformedCount, preBackfilledCount
@@ -287,12 +291,22 @@ func verifyStamped(t *testing.T, ctx context.Context, s store.Store, projectID s
 	for _, id := range volumeMalformedThreadIDs {
 		malformed[id] = true
 	}
+	ids := make([]string, len(msgs.Items))
+	for i, msg := range msgs.Items {
+		ids[i] = msg.ID
+	}
+	var legacyThreadIDs map[string]string
+	if lr, ok := s.(store.LegacyThreadIDReader); ok {
+		legacyThreadIDs, err = lr.GetMessageLegacyThreadIDs(ctx, ids)
+		require.NoError(t, err)
+	}
 	var missing, unexpected []string
 	for _, msg := range msgs.Items {
+		tid := legacyThreadIDs[msg.ID]
 		switch {
-		case malformed[msg.ThreadID] && msg.ConversationID != "":
+		case malformed[tid] && msg.ConversationID != "":
 			unexpected = append(unexpected, msg.ID)
-		case !malformed[msg.ThreadID] && msg.ConversationID == "":
+		case !malformed[tid] && msg.ConversationID == "":
 			missing = append(missing, msg.ID)
 		}
 	}

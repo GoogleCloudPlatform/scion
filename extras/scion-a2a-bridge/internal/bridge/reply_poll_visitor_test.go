@@ -371,7 +371,7 @@ func TestReplyPoll_VisitorQuestionEndsInputRequired(t *testing.T) {
 	hub := newFedUserHub(t, token)
 	rows := visitorDMRows(fedUserReplyText)
 	rows[0]["type"] = messages.TypeInputNeeded
-	rows[0]["threadId"] = "thread-1"
+	rows[0]["channel"] = "web"
 	rows[0]["msg"] = question
 	hub.set(func(h *fedUserHub) { h.dmMessages = rows })
 	_, _, ts := newFedUserTestServer(t, hub, visitorPollConfig)

@@ -926,7 +926,7 @@ func (nd *NotificationDispatcher) createInboxMessage(ctx context.Context, sub *s
 		return
 	}
 
-	stampUserMessageWatermarks(ctx, nd.currentWebChatStore(), storeMsg, nd.log)
+	stampUserMessageWatermarks(ctx, nd.currentWebChatStore(), nd.store, storeMsg, nd.log)
 	nd.events.PublishUserMessage(ctx, storeMsg, nil, nil)
 	if nd.messageLog != nil {
 		attrs := []any{

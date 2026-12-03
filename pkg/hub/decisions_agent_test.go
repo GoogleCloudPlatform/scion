@@ -70,7 +70,6 @@ func (f *decisionsFixture) storeUserReply(t *testing.T, u *store.User, threadID,
 		Type:           messages.TypeInstruction,
 		AgentID:        f.agent.ID,
 		Channel:        channel,
-		ThreadID:       threadID,
 		ConversationID: convID,
 		DispatchState:  store.MessageDispatchDispatched,
 		CreatedAt:      time.Now().UTC(),
@@ -83,7 +82,7 @@ func (f *decisionsFixture) bobDMReply(t *testing.T, promptMsgID, text string) *s
 	t.Helper()
 	prompt, err := f.store.GetMessage(context.Background(), promptMsgID)
 	require.NoError(t, err)
-	return f.storeUserReply(t, f.bob, prompt.ThreadID, prompt.ConversationID, "web", text)
+	return f.storeUserReply(t, f.bob, "", prompt.ConversationID, "web", text)
 }
 
 func TestAgentDecisions_ExperimentOffAndAuthz(t *testing.T) {
@@ -594,7 +593,7 @@ func TestAgentDecisions_InterpretedValidationAndConflicts(t *testing.T) {
 		Sender: "user:" + f.bob.Email, SenderID: f.bob.ID,
 		Recipient: "agent:" + f.agent.Slug, RecipientID: f.agent.ID,
 		Msg: "too early", Type: messages.TypeInstruction, AgentID: f.agent.ID,
-		Channel: "web", ThreadID: promptStored.ThreadID, ConversationID: promptStored.ConversationID,
+		Channel: "web", ConversationID: promptStored.ConversationID,
 		DispatchState: store.MessageDispatchDispatched,
 		CreatedAt:     promptStored.CreatedAt.Add(-time.Second),
 	}
@@ -629,7 +628,7 @@ func TestAgentDecisions_InterpretedValidationAndConflicts(t *testing.T) {
 		Sender: "user:" + f.alice.Email, SenderID: f.alice.ID,
 		Recipient: "agent:" + f.agent.Slug, RecipientID: f.agent.ID,
 		Msg: "D234: 1", Type: messages.TypeInstruction, AgentID: f.agent.ID,
-		Channel: "web", ThreadID: promptStored.ThreadID, ConversationID: promptStored.ConversationID,
+		Channel: "web", ConversationID: promptStored.ConversationID,
 		DispatchState: store.MessageDispatchDispatched,
 		CreatedAt:     time.Now().UTC().Add(time.Millisecond),
 	}
@@ -924,7 +923,7 @@ func TestAgentDecisions_SearchArmsWildcardsPagingAndIsolation(t *testing.T) {
 	_, err = f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: &store.Message{
 			ID: api.NewUUID(), ProjectID: f.project.ID, Sender: "agent:" + otherAgent.Slug, SenderID: otherAgent.ID,
-			Recipient: "chat", ThreadID: f.topicID, Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, f.project.ID, f.topicID), Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 		Intro: "Other prompt", AskerAgentID: otherAgent.ID, AskerAgentName: otherAgent.Name, Decisions: otherDecs,
 	})
@@ -1209,7 +1208,7 @@ func TestAgentDecisions_WithdrawValidationEventsAnswerRefusalAndQueues(t *testin
 	projMsgCh, unsubProjMsg := f.srv.events.Subscribe("project." + f.project.ID + ".chat.message")
 	defer unsubProjMsg()
 
-	topicMsgsBefore, err := f.store.ListMessages(ctx, store.MessageFilter{ThreadID: topicMsg.ThreadID}, store.ListOptions{Limit: 50})
+	topicMsgsBefore, err := f.store.ListMessages(ctx, store.MessageFilter{ConversationID: topicMsg.ConversationID}, store.ListOptions{Limit: 50})
 	require.NoError(t, err)
 
 	wdTopicRR := f.agentDecisionReq(t, f.agent, http.MethodPost, "/api/v1/agent/decisions/withdraw", WithdrawDecisionsRequest{
@@ -1240,7 +1239,7 @@ func TestAgentDecisions_WithdrawValidationEventsAnswerRefusalAndQueues(t *testin
 	assert.Equal(t, "CI found a regression", topicEvtPayload.Decision.Withdrawn.Reason)
 	assert.Empty(t, collectEvents(projMsgCh), "no chat.message event is published on withdrawal (D4)")
 
-	topicMsgsAfter, err := f.store.ListMessages(ctx, store.MessageFilter{ThreadID: topicMsg.ThreadID}, store.ListOptions{Limit: 50})
+	topicMsgsAfter, err := f.store.ListMessages(ctx, store.MessageFilter{ConversationID: topicMsg.ConversationID}, store.ListOptions{Limit: 50})
 	require.NoError(t, err)
 	assert.Len(t, topicMsgsAfter.Items, len(topicMsgsBefore.Items), "no message row inserted on withdrawal (D4)")
 
