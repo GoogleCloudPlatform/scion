@@ -115,6 +115,7 @@ func TestUSDBudgets_SpecTableAndSeedingParity(t *testing.T) {
 		Status:      "active",
 	}
 	require.NoError(t, st.CreateUser(ctx, admin))
+	bindSystemRoleForUsageReadTest(t, st, admin.ID, store.SystemRoleHubAdmin)
 	rec := doUserJSONRequest(t, srv, http.MethodGet, "/api/v1/admin/limits", admin, nil, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	var listResp listLimitDefinitionsResponse
@@ -322,6 +323,7 @@ func TestUSDBudgets_MixedTokenAndUSDBudgetsOnOneScope(t *testing.T) {
 		Status:      "active",
 	}
 	require.NoError(t, st.CreateUser(ctx, owner))
+	bindSystemRoleForUsageReadTest(t, st, owner.ID, store.SystemRoleHubAdmin)
 	proj := &store.Project{
 		ID:      uuid.New().String(),
 		Name:    "mixed-proj",
@@ -433,6 +435,7 @@ func TestUSDBudgets_UnpricedPartialCoverageAndUnmeasuredDeny(t *testing.T) {
 		Status:      "active",
 	}
 	require.NoError(t, st.CreateUser(ctx, owner))
+	bindSystemRoleForUsageReadTest(t, st, owner.ID, store.SystemRoleHubAdmin)
 	proj := &store.Project{
 		ID:          uuid.New().String(),
 		Name:        "unpriced-proj",
@@ -521,6 +524,27 @@ func TestUSDBudgets_UnpricedPartialCoverageAndUnmeasuredDeny(t *testing.T) {
 	assert.Equal(t, int64(1), costEntry.UnpricedEvents)
 	assert.Equal(t, int64(1500), costEntry.UnpricedTokens)
 
+	// Seed a measured harness config so harness coverage is "measured" and
+	// admission exercises the USD-budget D-unpriced deny path (not unmeasured harness).
+	require.NoError(t, st.CreateHarnessConfig(ctx, &store.HarnessConfig{
+		ID:      uuid.NewString(),
+		Name:    "claude",
+		Slug:    "claude",
+		Harness: "claude",
+		Scope:   store.HarnessConfigScopeProject,
+		ScopeID: proj.ID,
+		Status:  store.HarnessConfigStatusActive,
+		Config: &store.HarnessConfigData{
+			Harness: "claude",
+			Usage: &api.HarnessUsageCapabilities{
+				Live: api.HarnessUsageLiveCapabilities{
+					Source:     api.UsageLiveSourceNative,
+					TokenTypes: []string{"input", "output", "cache_read", "cache_write"},
+				},
+			},
+		},
+	}))
+
 	// Measured harness agent.
 	agent := &store.Agent{
 		ID:            agentID,
@@ -574,6 +598,7 @@ func TestUSDBudgets_GroupPooledSeederAndAdminAPI(t *testing.T) {
 		Status:      "active",
 	}
 	require.NoError(t, st.CreateUser(ctx, admin))
+	bindSystemRoleForUsageReadTest(t, st, admin.ID, store.SystemRoleHubAdmin)
 
 	grp := &store.Group{
 		ID:        uuid.New().String(),
@@ -667,21 +692,21 @@ func TestUSDBudgets_GroupPooledSeederAndAdminAPI(t *testing.T) {
 
 	// Invalid token_action must be rejected (400).
 	badRec := doUserJSONRequest(t, srv, http.MethodPost, "/api/v1/admin/limits/"+costDef.ID+"/entitlements", admin, map[string]any{
-		"subject_type": store.EntitlementSubjectGroup,
-		"subject_id":   grp.ID,
-		"scope_type":   store.QuotaScopeSystem,
-		"value":        10_000_000,
-		"token_action": "bogus_action",
+		"subjectType": store.EntitlementSubjectGroup,
+		"subjectId":   grp.ID,
+		"scopeType":   store.QuotaScopeSystem,
+		"value":       10_000_000,
+		"tokenAction": "bogus_action",
 	}, nil)
 	assert.Equal(t, http.StatusBadRequest, badRec.Code)
 
 	// Valid token_action on llm_cost succeeds (201) and opens charging episode.
 	goodRec := doUserJSONRequest(t, srv, http.MethodPost, "/api/v1/admin/limits/"+costDef.ID+"/entitlements", admin, map[string]any{
-		"subject_type": store.EntitlementSubjectGroup,
-		"subject_id":   grp.ID,
-		"scope_type":   store.QuotaScopeSystem,
-		"value":        10_000_000, // $10.00
-		"token_action": store.TokenActionSuspendAndPause,
+		"subjectType": store.EntitlementSubjectGroup,
+		"subjectId":   grp.ID,
+		"scopeType":   store.QuotaScopeSystem,
+		"value":       10_000_000, // $10.00
+		"tokenAction": store.TokenActionSuspendAndPause,
 	}, nil)
 	require.Equal(t, http.StatusCreated, goodRec.Code)
 
