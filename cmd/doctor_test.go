@@ -15,12 +15,14 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	scionruntime "github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -116,5 +118,45 @@ func TestCheckDoctorHubConnectivity_Severity(t *testing.T) {
 			})
 		}
 		server.Close()
+	}
+}
+
+func TestDoctorRuntimeSection_GCPIdentityTextAndJSON(t *testing.T) {
+	diag := fakeDiagnosable{
+		checks: []scionruntime.CheckResult{
+			{
+				Name:    "gcp-identity",
+				Status:  "info",
+				Message: "service account=agent@proj.iam.gserviceaccount.com\x1b[31m, project=proj, workload identity binding=present (agent@proj.iam.gserviceaccount.com) on ServiceAccount \"default\" in namespace \"agents\"",
+			},
+		},
+	}
+
+	var textBuf bytes.Buffer
+	tr := &doctorReport{stdout: &textBuf}
+	tr.runtimeSection("kubernetes", diag, scionruntime.DiagnosticOpts{Namespace: "agents"})
+	assert.Contains(t, textBuf.String(), "gcp-identity:")
+	assert.Contains(t, textBuf.String(), "agent@proj.iam.gserviceaccount.com")
+	assert.NotContains(t, textBuf.String(), "\x1b")
+
+	var jsonBuf bytes.Buffer
+	jr := &doctorReport{stdout: &jsonBuf, json: true}
+	jr.runtimeSection("kubernetes", diag, scionruntime.DiagnosticOpts{Namespace: "agents"})
+	assert.NoError(t, jr.finish())
+
+	var doc doctorJSON
+	assert.NoError(t, json.Unmarshal(jsonBuf.Bytes(), &doc))
+	assert.Equal(t, "pass", doc.Status)
+	var found *scionruntime.CheckResult
+	for i := range doc.Runtime.Checks {
+		if doc.Runtime.Checks[i].Name == "gcp-identity" {
+			found = &doc.Runtime.Checks[i]
+			break
+		}
+	}
+	if assert.NotNil(t, found) {
+		assert.Equal(t, "info", found.Status)
+		assert.Contains(t, found.Message, "agent@proj.iam.gserviceaccount.com")
+		assert.NotContains(t, found.Message, "\x1b")
 	}
 }

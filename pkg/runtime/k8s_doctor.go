@@ -60,6 +60,7 @@ func (r *KubernetesRuntime) RunDiagnostics(opts DiagnosticOpts) DiagnosticReport
 	if c, ok := r.checkSharedDirClaimClasses(namespace, opts); ok {
 		report.Checks = append(report.Checks, c)
 	}
+	report.Checks = append(report.Checks, r.checkPodGCPIdentity(namespace))
 
 	if opts.GKEMode || r.GKEMode {
 		report.Checks = append(report.Checks, r.checkSecretProviderClassCRD())

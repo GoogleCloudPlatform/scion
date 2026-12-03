@@ -30,7 +30,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/brokercredentials"
@@ -946,21 +945,7 @@ func (r *doctorReport) noProject() error {
 // newlines, so text from the Hub cannot carry terminal escape sequences or
 // reorder rendered output.
 func stripControlChars(s string) string {
-	clean := func(r rune) bool {
-		if r == '\n' || r == '\u200c' || r == '\u200d' {
-			return false
-		}
-		return r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || unicode.Is(unicode.Cf, r)
-	}
-	if strings.IndexFunc(s, clean) < 0 {
-		return s
-	}
-	return strings.Map(func(r rune) rune {
-		if clean(r) {
-			return -1
-		}
-		return r
-	}, s)
+	return util.StripControlChars(s)
 }
 
 func resolveActiveProjectPath() (string, error) {

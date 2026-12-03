@@ -24,6 +24,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"net/http"
 	"os"
 	"os/exec"
 	"path"
@@ -152,6 +153,15 @@ type KubernetesRuntime struct {
 	// them.
 	volumeHealthInterval     time.Duration
 	volumeHealthProbeTimeout time.Duration
+
+	// gcpMetadataBaseURL, gcpMetadataClient, and gcpMetadataTimeout override
+	// the GCE metadata server probe in checkPodGCPIdentity (see
+	// k8s_doctor_gcp_identity.go). Zero values use the default link-local
+	// endpoint with a bounded, no-proxy HTTP client; tests inject a fake
+	// metadata server.
+	gcpMetadataBaseURL string
+	gcpMetadataClient  *http.Client
+	gcpMetadataTimeout time.Duration
 }
 
 // agentContainerName is the name of the primary scion agent container in

@@ -17,6 +17,8 @@ package util
 import (
 	"os"
 	"regexp"
+	"strings"
+	"unicode"
 
 	"golang.org/x/term"
 )
@@ -51,6 +53,29 @@ func ColorEnabled(f *os.File) bool {
 // StripANSI removes ANSI escape sequences from s.
 func StripANSI(s string) string {
 	return ansiEscape.ReplaceAllString(s, "")
+}
+
+// StripControlChars removes C0 and C1 control characters, DEL, and Unicode
+// format/bidi characters (category Cf, excluding U+200C ZWNJ and U+200D ZWJ
+// needed for scripts such as Persian and emoji sequences) from s, keeping
+// newlines, so untrusted text cannot carry terminal escape sequences or
+// reorder rendered output.
+func StripControlChars(s string) string {
+	clean := func(r rune) bool {
+		if r == '\n' || r == '\u200c' || r == '\u200d' {
+			return false
+		}
+		return r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || unicode.Is(unicode.Cf, r)
+	}
+	if strings.IndexFunc(s, clean) < 0 {
+		return s
+	}
+	return strings.Map(func(r rune) rune {
+		if clean(r) {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // ColorFor returns s unchanged when colour is enabled for f (see

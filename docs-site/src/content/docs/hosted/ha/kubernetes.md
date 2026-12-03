@@ -1319,6 +1319,7 @@ This checks:
 - Secret management permissions
 - That the StorageClass named by `shared_dir_storage_class` in the settings exists. When the Runtime Broker cannot read StorageClasses, which are cluster-scoped, this is only a warning. Whether the class supports `ReadWriteMany` is not checked. With no class set, an information line says that starts needing a new claim are refused.
 - Existing shared-dir claims in the namespace whose storage class differs from `shared_dir_storage_class`, as a warning (existing claims are never changed). Without `list` on persistentvolumeclaims in the namespace, this check is a warning that it could not list the claims.
+- Pod GCP identity (`gcp-identity`): reports the effective GCP identity facts (default service account email and GCP project ID from a bounded, no-proxy metadata server probe, plus whether the namespace's `default` Kubernetes ServiceAccount carries an `iam.gke.io/gcp-service-account` Workload Identity binding). It never requests or prints tokens or key material, and fails soft as an informational line when not running on GCP. Use this output to confirm which GCP identity (assigned service account, profile default, or node identity) needs IAM roles such as GCS bucket access (for example `roles/storage.objectAdmin` or `roles/storage.objectViewer` on the target bucket).
 - (GKE mode) SecretProviderClass CRD availability
 - (GKE mode) Secrets Store CSI driver installation
 - (GKE mode) GCS FUSE CSI driver installation
