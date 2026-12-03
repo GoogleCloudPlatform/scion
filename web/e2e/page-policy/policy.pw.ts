@@ -21,6 +21,7 @@
 
 import { expect, test, type Page } from '@playwright/test';
 
+import { createAdminSession } from '../harness/auth.js';
 import { readHubState, type HubState } from '../harness/hub.js';
 import { stateFile } from './state.js';
 
@@ -36,6 +37,8 @@ interface PolicyProbe {
   themeSetBeforeBody: boolean | null;
   /** Enforced policy violations seen by the page. */
   enforced: string[];
+  /** All require-trusted-types-for violations (enforced or report-only). */
+  trustedTypes: string[];
 }
 
 declare global {
@@ -51,13 +54,17 @@ declare global {
  */
 async function installProbe(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    const probe: PolicyProbe = { themeSetBeforeBody: null, enforced: [] };
+    const probe: PolicyProbe = { themeSetBeforeBody: null, enforced: [], trustedTypes: [] };
     window.__policyProbe = probe;
     document.addEventListener('securitypolicyviolation', (e) => {
+      const entry = `${e.disposition}:${e.effectiveDirective} ${e.blockedURI} ${e.sourceFile}:${e.lineNumber}`;
       if (e.disposition === 'enforce') {
         probe.enforced.push(
           `${e.effectiveDirective} ${e.blockedURI} ${e.sourceFile}:${e.lineNumber}`
         );
+      }
+      if (e.effectiveDirective === 'require-trusted-types-for') {
+        probe.trustedTypes.push(entry);
       }
     });
     // Observed on the document, since the html element may not exist yet.
@@ -158,5 +165,99 @@ test('the report endpoint accepts a browser policy report', async ({ browser }) 
     return res.status;
   });
   expect(status).toBe(204);
+  await context.close();
+});
+
+test('chat and terminal pages render with Trusted Types enforced and zero violations', async ({
+  browser,
+}) => {
+  const state = hubState();
+  const session = await createAdminSession(state.baseURL);
+  const context = await browser.newContext({
+    baseURL: state.baseURL,
+    storageState: session.storageStatePath,
+  });
+  const page = await context.newPage();
+  await installProbe(page);
+  const blocked = collectBlocked(page);
+
+  // Enforce require-trusted-types-for 'script' on HTML document responses while
+  // keeping the hub's real CSP and report-only headers intact.
+  await page.route('**/*', async (route) => {
+    if (route.request().resourceType() !== 'document') {
+      await route.continue();
+      return;
+    }
+    const response = await route.fetch();
+    const headers = { ...response.headers() };
+    const existing = headers['content-security-policy'] ?? '';
+    headers['content-security-policy'] = existing
+      ? `${existing}; require-trusted-types-for 'script'`
+      : "require-trusted-types-for 'script'";
+    await route.fulfill({ response, headers });
+  });
+
+  /** Finds all `<sl-icon>` elements across open shadow roots that have rendered an `<svg>`. */
+  const countLoadedIcons = (): Promise<number> =>
+    page.evaluate(() => {
+      let loaded = 0;
+      const walk = (root: Document | ShadowRoot): void => {
+        for (const el of root.querySelectorAll('*')) {
+          if (el.tagName === 'SL-ICON' && el.shadowRoot?.querySelector('svg[part~="svg"]')) {
+            loaded++;
+          }
+          if (el.shadowRoot) walk(el.shadowRoot);
+        }
+      };
+      walk(document);
+      return loaded;
+    });
+
+  // 1. Chat page: loads Shoelace icons + app shell with Trusted Types enforced.
+  const chatResp = await page.goto('/chat', { waitUntil: 'domcontentloaded' });
+  expect(chatResp?.status()).toBe(200);
+  await expect.poll(countLoadedIcons, { timeout: 15_000 }).toBeGreaterThan(0);
+
+  let probe = await page.evaluate(() => window.__policyProbe);
+  expect(probe?.enforced).toEqual([]);
+  expect(probe?.trustedTypes).toEqual([]);
+  expect(blocked).toEqual([]);
+
+  // 2. Terminal workspace page: loads terminal-workspace chunk, bulk action icon
+  //    buttons, and Shoelace icons with Trusted Types enforced.
+  const termResp = await page.goto('/terminals', { waitUntil: 'domcontentloaded' });
+  expect(termResp?.status()).toBe(200);
+  await expect(page.locator('.terminal-bulk-reconnect sl-icon')).toBeAttached({ timeout: 15_000 });
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const icon = document.querySelector('.terminal-bulk-reconnect sl-icon');
+          return Boolean(icon?.shadowRoot?.querySelector('svg[part~="svg"]'));
+        }),
+      { timeout: 15_000 }
+    )
+    .toBe(true);
+
+  probe = await page.evaluate(() => window.__policyProbe);
+  expect(probe?.enforced).toEqual([]);
+  expect(probe?.trustedTypes).toEqual([]);
+  expect(blocked).toEqual([]);
+
+  // 3. Positive control: plain-string innerHTML is rejected with TypeError and
+  //    recorded by the probe, proving Trusted Types is enforced with no default policy.
+  const threwTypeError = await page.evaluate(() => {
+    try {
+      document.createElement('div').innerHTML = '<span>blocked</span>';
+      return false;
+    } catch (err) {
+      return err instanceof TypeError;
+    }
+  });
+  expect(threwTypeError).toBe(true);
+  await expect
+    .poll(() => page.evaluate(() => window.__policyProbe?.trustedTypes.length ?? 0))
+    .toBeGreaterThan(0);
+
   await context.close();
 });
