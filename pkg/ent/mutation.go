@@ -91,6 +91,9 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pendingsecret"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/policybinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/predicate"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingalias"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingconfigrevision"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingoverride"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectcontributor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectgitsshkey"
@@ -238,6 +241,9 @@ const (
 	TypeNotificationSubscription      = "NotificationSubscription"
 	TypePendingSecret                 = "PendingSecret"
 	TypePolicyBinding                 = "PolicyBinding"
+	TypePricingAlias                  = "PricingAlias"
+	TypePricingConfigRevision         = "PricingConfigRevision"
+	TypePricingOverride               = "PricingOverride"
 	TypeProject                       = "Project"
 	TypeProjectContributor            = "ProjectContributor"
 	TypeProjectGitSSHKey              = "ProjectGitSSHKey"
@@ -92574,6 +92580,2526 @@ func (m *PolicyBindingMutation) ResetEdge(name string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown PolicyBinding edge %s", name)
+}
+
+// PricingAliasMutation represents an operation that mutates the PricingAlias nodes in the graph.
+type PricingAliasMutation struct {
+	config
+	op            Op
+	typ           string
+	id            *uuid.UUID
+	alias         *string
+	model_key     *string
+	notes         *string
+	created_by    *string
+	created_at    *time.Time
+	updated_at    *time.Time
+	clearedFields map[string]struct{}
+	done          bool
+	oldValue      func(context.Context) (*PricingAlias, error)
+	predicates    []predicate.PricingAlias
+}
+
+var _ ent.Mutation = (*PricingAliasMutation)(nil)
+
+// pricingaliasOption allows management of the mutation configuration using functional options.
+type pricingaliasOption func(*PricingAliasMutation)
+
+// newPricingAliasMutation creates new mutation for the PricingAlias entity.
+func newPricingAliasMutation(c config, op Op, opts ...pricingaliasOption) *PricingAliasMutation {
+	m := &PricingAliasMutation{
+		config:        c,
+		op:            op,
+		typ:           TypePricingAlias,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withPricingAliasID sets the ID field of the mutation.
+func withPricingAliasID(id uuid.UUID) pricingaliasOption {
+	return func(m *PricingAliasMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *PricingAlias
+		)
+		m.oldValue = func(ctx context.Context) (*PricingAlias, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().PricingAlias.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withPricingAlias sets the old PricingAlias of the mutation.
+func withPricingAlias(node *PricingAlias) pricingaliasOption {
+	return func(m *PricingAliasMutation) {
+		m.oldValue = func(context.Context) (*PricingAlias, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m PricingAliasMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m PricingAliasMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of PricingAlias entities.
+func (m *PricingAliasMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *PricingAliasMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *PricingAliasMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().PricingAlias.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetAlias sets the "alias" field.
+func (m *PricingAliasMutation) SetAlias(s string) {
+	m.alias = &s
+}
+
+// Alias returns the value of the "alias" field in the mutation.
+func (m *PricingAliasMutation) Alias() (r string, exists bool) {
+	v := m.alias
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAlias returns the old "alias" field's value of the PricingAlias entity.
+// If the PricingAlias object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingAliasMutation) OldAlias(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAlias is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAlias requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAlias: %w", err)
+	}
+	return oldValue.Alias, nil
+}
+
+// ResetAlias resets all changes to the "alias" field.
+func (m *PricingAliasMutation) ResetAlias() {
+	m.alias = nil
+}
+
+// SetModelKey sets the "model_key" field.
+func (m *PricingAliasMutation) SetModelKey(s string) {
+	m.model_key = &s
+}
+
+// ModelKey returns the value of the "model_key" field in the mutation.
+func (m *PricingAliasMutation) ModelKey() (r string, exists bool) {
+	v := m.model_key
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldModelKey returns the old "model_key" field's value of the PricingAlias entity.
+// If the PricingAlias object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingAliasMutation) OldModelKey(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldModelKey is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldModelKey requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldModelKey: %w", err)
+	}
+	return oldValue.ModelKey, nil
+}
+
+// ResetModelKey resets all changes to the "model_key" field.
+func (m *PricingAliasMutation) ResetModelKey() {
+	m.model_key = nil
+}
+
+// SetNotes sets the "notes" field.
+func (m *PricingAliasMutation) SetNotes(s string) {
+	m.notes = &s
+}
+
+// Notes returns the value of the "notes" field in the mutation.
+func (m *PricingAliasMutation) Notes() (r string, exists bool) {
+	v := m.notes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldNotes returns the old "notes" field's value of the PricingAlias entity.
+// If the PricingAlias object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingAliasMutation) OldNotes(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldNotes is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldNotes requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldNotes: %w", err)
+	}
+	return oldValue.Notes, nil
+}
+
+// ClearNotes clears the value of the "notes" field.
+func (m *PricingAliasMutation) ClearNotes() {
+	m.notes = nil
+	m.clearedFields[pricingalias.FieldNotes] = struct{}{}
+}
+
+// NotesCleared returns if the "notes" field was cleared in this mutation.
+func (m *PricingAliasMutation) NotesCleared() bool {
+	_, ok := m.clearedFields[pricingalias.FieldNotes]
+	return ok
+}
+
+// ResetNotes resets all changes to the "notes" field.
+func (m *PricingAliasMutation) ResetNotes() {
+	m.notes = nil
+	delete(m.clearedFields, pricingalias.FieldNotes)
+}
+
+// SetCreatedBy sets the "created_by" field.
+func (m *PricingAliasMutation) SetCreatedBy(s string) {
+	m.created_by = &s
+}
+
+// CreatedBy returns the value of the "created_by" field in the mutation.
+func (m *PricingAliasMutation) CreatedBy() (r string, exists bool) {
+	v := m.created_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedBy returns the old "created_by" field's value of the PricingAlias entity.
+// If the PricingAlias object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingAliasMutation) OldCreatedBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedBy: %w", err)
+	}
+	return oldValue.CreatedBy, nil
+}
+
+// ClearCreatedBy clears the value of the "created_by" field.
+func (m *PricingAliasMutation) ClearCreatedBy() {
+	m.created_by = nil
+	m.clearedFields[pricingalias.FieldCreatedBy] = struct{}{}
+}
+
+// CreatedByCleared returns if the "created_by" field was cleared in this mutation.
+func (m *PricingAliasMutation) CreatedByCleared() bool {
+	_, ok := m.clearedFields[pricingalias.FieldCreatedBy]
+	return ok
+}
+
+// ResetCreatedBy resets all changes to the "created_by" field.
+func (m *PricingAliasMutation) ResetCreatedBy() {
+	m.created_by = nil
+	delete(m.clearedFields, pricingalias.FieldCreatedBy)
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *PricingAliasMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *PricingAliasMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the PricingAlias entity.
+// If the PricingAlias object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingAliasMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *PricingAliasMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *PricingAliasMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *PricingAliasMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the PricingAlias entity.
+// If the PricingAlias object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingAliasMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *PricingAliasMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the PricingAliasMutation builder.
+func (m *PricingAliasMutation) Where(ps ...predicate.PricingAlias) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the PricingAliasMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *PricingAliasMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.PricingAlias, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *PricingAliasMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *PricingAliasMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (PricingAlias).
+func (m *PricingAliasMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *PricingAliasMutation) Fields() []string {
+	fields := make([]string, 0, 6)
+	if m.alias != nil {
+		fields = append(fields, pricingalias.FieldAlias)
+	}
+	if m.model_key != nil {
+		fields = append(fields, pricingalias.FieldModelKey)
+	}
+	if m.notes != nil {
+		fields = append(fields, pricingalias.FieldNotes)
+	}
+	if m.created_by != nil {
+		fields = append(fields, pricingalias.FieldCreatedBy)
+	}
+	if m.created_at != nil {
+		fields = append(fields, pricingalias.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, pricingalias.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *PricingAliasMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case pricingalias.FieldAlias:
+		return m.Alias()
+	case pricingalias.FieldModelKey:
+		return m.ModelKey()
+	case pricingalias.FieldNotes:
+		return m.Notes()
+	case pricingalias.FieldCreatedBy:
+		return m.CreatedBy()
+	case pricingalias.FieldCreatedAt:
+		return m.CreatedAt()
+	case pricingalias.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *PricingAliasMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case pricingalias.FieldAlias:
+		return m.OldAlias(ctx)
+	case pricingalias.FieldModelKey:
+		return m.OldModelKey(ctx)
+	case pricingalias.FieldNotes:
+		return m.OldNotes(ctx)
+	case pricingalias.FieldCreatedBy:
+		return m.OldCreatedBy(ctx)
+	case pricingalias.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case pricingalias.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown PricingAlias field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *PricingAliasMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case pricingalias.FieldAlias:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAlias(v)
+		return nil
+	case pricingalias.FieldModelKey:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetModelKey(v)
+		return nil
+	case pricingalias.FieldNotes:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetNotes(v)
+		return nil
+	case pricingalias.FieldCreatedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedBy(v)
+		return nil
+	case pricingalias.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case pricingalias.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown PricingAlias field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *PricingAliasMutation) AddedFields() []string {
+	return nil
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *PricingAliasMutation) AddedField(name string) (ent.Value, bool) {
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *PricingAliasMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown PricingAlias numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *PricingAliasMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(pricingalias.FieldNotes) {
+		fields = append(fields, pricingalias.FieldNotes)
+	}
+	if m.FieldCleared(pricingalias.FieldCreatedBy) {
+		fields = append(fields, pricingalias.FieldCreatedBy)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *PricingAliasMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *PricingAliasMutation) ClearField(name string) error {
+	switch name {
+	case pricingalias.FieldNotes:
+		m.ClearNotes()
+		return nil
+	case pricingalias.FieldCreatedBy:
+		m.ClearCreatedBy()
+		return nil
+	}
+	return fmt.Errorf("unknown PricingAlias nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *PricingAliasMutation) ResetField(name string) error {
+	switch name {
+	case pricingalias.FieldAlias:
+		m.ResetAlias()
+		return nil
+	case pricingalias.FieldModelKey:
+		m.ResetModelKey()
+		return nil
+	case pricingalias.FieldNotes:
+		m.ResetNotes()
+		return nil
+	case pricingalias.FieldCreatedBy:
+		m.ResetCreatedBy()
+		return nil
+	case pricingalias.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case pricingalias.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown PricingAlias field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *PricingAliasMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *PricingAliasMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *PricingAliasMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *PricingAliasMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *PricingAliasMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *PricingAliasMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *PricingAliasMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown PricingAlias unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *PricingAliasMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown PricingAlias edge %s", name)
+}
+
+// PricingConfigRevisionMutation represents an operation that mutates the PricingConfigRevision nodes in the graph.
+type PricingConfigRevisionMutation struct {
+	config
+	op            Op
+	typ           string
+	id            *string
+	revision      *int64
+	addrevision   *int64
+	updated_at    *time.Time
+	clearedFields map[string]struct{}
+	done          bool
+	oldValue      func(context.Context) (*PricingConfigRevision, error)
+	predicates    []predicate.PricingConfigRevision
+}
+
+var _ ent.Mutation = (*PricingConfigRevisionMutation)(nil)
+
+// pricingconfigrevisionOption allows management of the mutation configuration using functional options.
+type pricingconfigrevisionOption func(*PricingConfigRevisionMutation)
+
+// newPricingConfigRevisionMutation creates new mutation for the PricingConfigRevision entity.
+func newPricingConfigRevisionMutation(c config, op Op, opts ...pricingconfigrevisionOption) *PricingConfigRevisionMutation {
+	m := &PricingConfigRevisionMutation{
+		config:        c,
+		op:            op,
+		typ:           TypePricingConfigRevision,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withPricingConfigRevisionID sets the ID field of the mutation.
+func withPricingConfigRevisionID(id string) pricingconfigrevisionOption {
+	return func(m *PricingConfigRevisionMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *PricingConfigRevision
+		)
+		m.oldValue = func(ctx context.Context) (*PricingConfigRevision, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().PricingConfigRevision.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withPricingConfigRevision sets the old PricingConfigRevision of the mutation.
+func withPricingConfigRevision(node *PricingConfigRevision) pricingconfigrevisionOption {
+	return func(m *PricingConfigRevisionMutation) {
+		m.oldValue = func(context.Context) (*PricingConfigRevision, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m PricingConfigRevisionMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m PricingConfigRevisionMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of PricingConfigRevision entities.
+func (m *PricingConfigRevisionMutation) SetID(id string) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *PricingConfigRevisionMutation) ID() (id string, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *PricingConfigRevisionMutation) IDs(ctx context.Context) ([]string, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []string{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().PricingConfigRevision.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetRevision sets the "revision" field.
+func (m *PricingConfigRevisionMutation) SetRevision(i int64) {
+	m.revision = &i
+	m.addrevision = nil
+}
+
+// Revision returns the value of the "revision" field in the mutation.
+func (m *PricingConfigRevisionMutation) Revision() (r int64, exists bool) {
+	v := m.revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRevision returns the old "revision" field's value of the PricingConfigRevision entity.
+// If the PricingConfigRevision object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingConfigRevisionMutation) OldRevision(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRevision is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRevision requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRevision: %w", err)
+	}
+	return oldValue.Revision, nil
+}
+
+// AddRevision adds i to the "revision" field.
+func (m *PricingConfigRevisionMutation) AddRevision(i int64) {
+	if m.addrevision != nil {
+		*m.addrevision += i
+	} else {
+		m.addrevision = &i
+	}
+}
+
+// AddedRevision returns the value that was added to the "revision" field in this mutation.
+func (m *PricingConfigRevisionMutation) AddedRevision() (r int64, exists bool) {
+	v := m.addrevision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetRevision resets all changes to the "revision" field.
+func (m *PricingConfigRevisionMutation) ResetRevision() {
+	m.revision = nil
+	m.addrevision = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *PricingConfigRevisionMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *PricingConfigRevisionMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the PricingConfigRevision entity.
+// If the PricingConfigRevision object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingConfigRevisionMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *PricingConfigRevisionMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the PricingConfigRevisionMutation builder.
+func (m *PricingConfigRevisionMutation) Where(ps ...predicate.PricingConfigRevision) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the PricingConfigRevisionMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *PricingConfigRevisionMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.PricingConfigRevision, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *PricingConfigRevisionMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *PricingConfigRevisionMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (PricingConfigRevision).
+func (m *PricingConfigRevisionMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *PricingConfigRevisionMutation) Fields() []string {
+	fields := make([]string, 0, 2)
+	if m.revision != nil {
+		fields = append(fields, pricingconfigrevision.FieldRevision)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, pricingconfigrevision.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *PricingConfigRevisionMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case pricingconfigrevision.FieldRevision:
+		return m.Revision()
+	case pricingconfigrevision.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *PricingConfigRevisionMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case pricingconfigrevision.FieldRevision:
+		return m.OldRevision(ctx)
+	case pricingconfigrevision.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown PricingConfigRevision field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *PricingConfigRevisionMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case pricingconfigrevision.FieldRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRevision(v)
+		return nil
+	case pricingconfigrevision.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown PricingConfigRevision field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *PricingConfigRevisionMutation) AddedFields() []string {
+	var fields []string
+	if m.addrevision != nil {
+		fields = append(fields, pricingconfigrevision.FieldRevision)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *PricingConfigRevisionMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case pricingconfigrevision.FieldRevision:
+		return m.AddedRevision()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *PricingConfigRevisionMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case pricingconfigrevision.FieldRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRevision(v)
+		return nil
+	}
+	return fmt.Errorf("unknown PricingConfigRevision numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *PricingConfigRevisionMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *PricingConfigRevisionMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *PricingConfigRevisionMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown PricingConfigRevision nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *PricingConfigRevisionMutation) ResetField(name string) error {
+	switch name {
+	case pricingconfigrevision.FieldRevision:
+		m.ResetRevision()
+		return nil
+	case pricingconfigrevision.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown PricingConfigRevision field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *PricingConfigRevisionMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *PricingConfigRevisionMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *PricingConfigRevisionMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *PricingConfigRevisionMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *PricingConfigRevisionMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *PricingConfigRevisionMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *PricingConfigRevisionMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown PricingConfigRevision unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *PricingConfigRevisionMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown PricingConfigRevision edge %s", name)
+}
+
+// PricingOverrideMutation represents an operation that mutates the PricingOverride nodes in the graph.
+type PricingOverrideMutation struct {
+	config
+	op                               Op
+	typ                              string
+	id                               *uuid.UUID
+	model_key                        *string
+	provider                         *string
+	service_tier                     *string
+	context_tier_threshold_tokens    *int64
+	addcontext_tier_threshold_tokens *int64
+	effective_from                   *time.Time
+	effective_to                     *time.Time
+	input_per_1m                     *string
+	output_per_1m                    *string
+	cache_read_per_1m                *string
+	cache_write_5m_per_1m            *string
+	cache_write_1h_per_1m            *string
+	speed_multiplier                 *string
+	priority                         *int
+	addpriority                      *int
+	pricing_source                   *string
+	notes                            *string
+	created_by                       *string
+	created_at                       *time.Time
+	updated_at                       *time.Time
+	clearedFields                    map[string]struct{}
+	done                             bool
+	oldValue                         func(context.Context) (*PricingOverride, error)
+	predicates                       []predicate.PricingOverride
+}
+
+var _ ent.Mutation = (*PricingOverrideMutation)(nil)
+
+// pricingoverrideOption allows management of the mutation configuration using functional options.
+type pricingoverrideOption func(*PricingOverrideMutation)
+
+// newPricingOverrideMutation creates new mutation for the PricingOverride entity.
+func newPricingOverrideMutation(c config, op Op, opts ...pricingoverrideOption) *PricingOverrideMutation {
+	m := &PricingOverrideMutation{
+		config:        c,
+		op:            op,
+		typ:           TypePricingOverride,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withPricingOverrideID sets the ID field of the mutation.
+func withPricingOverrideID(id uuid.UUID) pricingoverrideOption {
+	return func(m *PricingOverrideMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *PricingOverride
+		)
+		m.oldValue = func(ctx context.Context) (*PricingOverride, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().PricingOverride.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withPricingOverride sets the old PricingOverride of the mutation.
+func withPricingOverride(node *PricingOverride) pricingoverrideOption {
+	return func(m *PricingOverrideMutation) {
+		m.oldValue = func(context.Context) (*PricingOverride, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m PricingOverrideMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m PricingOverrideMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of PricingOverride entities.
+func (m *PricingOverrideMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *PricingOverrideMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *PricingOverrideMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().PricingOverride.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetModelKey sets the "model_key" field.
+func (m *PricingOverrideMutation) SetModelKey(s string) {
+	m.model_key = &s
+}
+
+// ModelKey returns the value of the "model_key" field in the mutation.
+func (m *PricingOverrideMutation) ModelKey() (r string, exists bool) {
+	v := m.model_key
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldModelKey returns the old "model_key" field's value of the PricingOverride entity.
+// If the PricingOverride object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingOverrideMutation) OldModelKey(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldModelKey is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldModelKey requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldModelKey: %w", err)
+	}
+	return oldValue.ModelKey, nil
+}
+
+// ResetModelKey resets all changes to the "model_key" field.
+func (m *PricingOverrideMutation) ResetModelKey() {
+	m.model_key = nil
+}
+
+// SetProvider sets the "provider" field.
+func (m *PricingOverrideMutation) SetProvider(s string) {
+	m.provider = &s
+}
+
+// Provider returns the value of the "provider" field in the mutation.
+func (m *PricingOverrideMutation) Provider() (r string, exists bool) {
+	v := m.provider
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProvider returns the old "provider" field's value of the PricingOverride entity.
+// If the PricingOverride object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingOverrideMutation) OldProvider(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProvider is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProvider requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProvider: %w", err)
+	}
+	return oldValue.Provider, nil
+}
+
+// ResetProvider resets all changes to the "provider" field.
+func (m *PricingOverrideMutation) ResetProvider() {
+	m.provider = nil
+}
+
+// SetServiceTier sets the "service_tier" field.
+func (m *PricingOverrideMutation) SetServiceTier(s string) {
+	m.service_tier = &s
+}
+
+// ServiceTier returns the value of the "service_tier" field in the mutation.
+func (m *PricingOverrideMutation) ServiceTier() (r string, exists bool) {
+	v := m.service_tier
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldServiceTier returns the old "service_tier" field's value of the PricingOverride entity.
+// If the PricingOverride object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingOverrideMutation) OldServiceTier(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldServiceTier is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldServiceTier requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldServiceTier: %w", err)
+	}
+	return oldValue.ServiceTier, nil
+}
+
+// ResetServiceTier resets all changes to the "service_tier" field.
+func (m *PricingOverrideMutation) ResetServiceTier() {
+	m.service_tier = nil
+}
+
+// SetContextTierThresholdTokens sets the "context_tier_threshold_tokens" field.
+func (m *PricingOverrideMutation) SetContextTierThresholdTokens(i int64) {
+	m.context_tier_threshold_tokens = &i
+	m.addcontext_tier_threshold_tokens = nil
+}
+
+// ContextTierThresholdTokens returns the value of the "context_tier_threshold_tokens" field in the mutation.
+func (m *PricingOverrideMutation) ContextTierThresholdTokens() (r int64, exists bool) {
+	v := m.context_tier_threshold_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldContextTierThresholdTokens returns the old "context_tier_threshold_tokens" field's value of the PricingOverride entity.
+// If the PricingOverride object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingOverrideMutation) OldContextTierThresholdTokens(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldContextTierThresholdTokens is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldContextTierThresholdTokens requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldContextTierThresholdTokens: %w", err)
+	}
+	return oldValue.ContextTierThresholdTokens, nil
+}
+
+// AddContextTierThresholdTokens adds i to the "context_tier_threshold_tokens" field.
+func (m *PricingOverrideMutation) AddContextTierThresholdTokens(i int64) {
+	if m.addcontext_tier_threshold_tokens != nil {
+		*m.addcontext_tier_threshold_tokens += i
+	} else {
+		m.addcontext_tier_threshold_tokens = &i
+	}
+}
+
+// AddedContextTierThresholdTokens returns the value that was added to the "context_tier_threshold_tokens" field in this mutation.
+func (m *PricingOverrideMutation) AddedContextTierThresholdTokens() (r int64, exists bool) {
+	v := m.addcontext_tier_threshold_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetContextTierThresholdTokens resets all changes to the "context_tier_threshold_tokens" field.
+func (m *PricingOverrideMutation) ResetContextTierThresholdTokens() {
+	m.context_tier_threshold_tokens = nil
+	m.addcontext_tier_threshold_tokens = nil
+}
+
+// SetEffectiveFrom sets the "effective_from" field.
+func (m *PricingOverrideMutation) SetEffectiveFrom(t time.Time) {
+	m.effective_from = &t
+}
+
+// EffectiveFrom returns the value of the "effective_from" field in the mutation.
+func (m *PricingOverrideMutation) EffectiveFrom() (r time.Time, exists bool) {
+	v := m.effective_from
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEffectiveFrom returns the old "effective_from" field's value of the PricingOverride entity.
+// If the PricingOverride object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingOverrideMutation) OldEffectiveFrom(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEffectiveFrom is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEffectiveFrom requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEffectiveFrom: %w", err)
+	}
+	return oldValue.EffectiveFrom, nil
+}
+
+// ResetEffectiveFrom resets all changes to the "effective_from" field.
+func (m *PricingOverrideMutation) ResetEffectiveFrom() {
+	m.effective_from = nil
+}
+
+// SetEffectiveTo sets the "effective_to" field.
+func (m *PricingOverrideMutation) SetEffectiveTo(t time.Time) {
+	m.effective_to = &t
+}
+
+// EffectiveTo returns the value of the "effective_to" field in the mutation.
+func (m *PricingOverrideMutation) EffectiveTo() (r time.Time, exists bool) {
+	v := m.effective_to
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEffectiveTo returns the old "effective_to" field's value of the PricingOverride entity.
+// If the PricingOverride object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingOverrideMutation) OldEffectiveTo(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEffectiveTo is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEffectiveTo requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEffectiveTo: %w", err)
+	}
+	return oldValue.EffectiveTo, nil
+}
+
+// ClearEffectiveTo clears the value of the "effective_to" field.
+func (m *PricingOverrideMutation) ClearEffectiveTo() {
+	m.effective_to = nil
+	m.clearedFields[pricingoverride.FieldEffectiveTo] = struct{}{}
+}
+
+// EffectiveToCleared returns if the "effective_to" field was cleared in this mutation.
+func (m *PricingOverrideMutation) EffectiveToCleared() bool {
+	_, ok := m.clearedFields[pricingoverride.FieldEffectiveTo]
+	return ok
+}
+
+// ResetEffectiveTo resets all changes to the "effective_to" field.
+func (m *PricingOverrideMutation) ResetEffectiveTo() {
+	m.effective_to = nil
+	delete(m.clearedFields, pricingoverride.FieldEffectiveTo)
+}
+
+// SetInputPer1m sets the "input_per_1m" field.
+func (m *PricingOverrideMutation) SetInputPer1m(s string) {
+	m.input_per_1m = &s
+}
+
+// InputPer1m returns the value of the "input_per_1m" field in the mutation.
+func (m *PricingOverrideMutation) InputPer1m() (r string, exists bool) {
+	v := m.input_per_1m
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldInputPer1m returns the old "input_per_1m" field's value of the PricingOverride entity.
+// If the PricingOverride object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingOverrideMutation) OldInputPer1m(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldInputPer1m is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldInputPer1m requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldInputPer1m: %w", err)
+	}
+	return oldValue.InputPer1m, nil
+}
+
+// ResetInputPer1m resets all changes to the "input_per_1m" field.
+func (m *PricingOverrideMutation) ResetInputPer1m() {
+	m.input_per_1m = nil
+}
+
+// SetOutputPer1m sets the "output_per_1m" field.
+func (m *PricingOverrideMutation) SetOutputPer1m(s string) {
+	m.output_per_1m = &s
+}
+
+// OutputPer1m returns the value of the "output_per_1m" field in the mutation.
+func (m *PricingOverrideMutation) OutputPer1m() (r string, exists bool) {
+	v := m.output_per_1m
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOutputPer1m returns the old "output_per_1m" field's value of the PricingOverride entity.
+// If the PricingOverride object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingOverrideMutation) OldOutputPer1m(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOutputPer1m is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOutputPer1m requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOutputPer1m: %w", err)
+	}
+	return oldValue.OutputPer1m, nil
+}
+
+// ResetOutputPer1m resets all changes to the "output_per_1m" field.
+func (m *PricingOverrideMutation) ResetOutputPer1m() {
+	m.output_per_1m = nil
+}
+
+// SetCacheReadPer1m sets the "cache_read_per_1m" field.
+func (m *PricingOverrideMutation) SetCacheReadPer1m(s string) {
+	m.cache_read_per_1m = &s
+}
+
+// CacheReadPer1m returns the value of the "cache_read_per_1m" field in the mutation.
+func (m *PricingOverrideMutation) CacheReadPer1m() (r string, exists bool) {
+	v := m.cache_read_per_1m
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCacheReadPer1m returns the old "cache_read_per_1m" field's value of the PricingOverride entity.
+// If the PricingOverride object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingOverrideMutation) OldCacheReadPer1m(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCacheReadPer1m is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCacheReadPer1m requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCacheReadPer1m: %w", err)
+	}
+	return oldValue.CacheReadPer1m, nil
+}
+
+// ClearCacheReadPer1m clears the value of the "cache_read_per_1m" field.
+func (m *PricingOverrideMutation) ClearCacheReadPer1m() {
+	m.cache_read_per_1m = nil
+	m.clearedFields[pricingoverride.FieldCacheReadPer1m] = struct{}{}
+}
+
+// CacheReadPer1mCleared returns if the "cache_read_per_1m" field was cleared in this mutation.
+func (m *PricingOverrideMutation) CacheReadPer1mCleared() bool {
+	_, ok := m.clearedFields[pricingoverride.FieldCacheReadPer1m]
+	return ok
+}
+
+// ResetCacheReadPer1m resets all changes to the "cache_read_per_1m" field.
+func (m *PricingOverrideMutation) ResetCacheReadPer1m() {
+	m.cache_read_per_1m = nil
+	delete(m.clearedFields, pricingoverride.FieldCacheReadPer1m)
+}
+
+// SetCacheWrite5mPer1m sets the "cache_write_5m_per_1m" field.
+func (m *PricingOverrideMutation) SetCacheWrite5mPer1m(s string) {
+	m.cache_write_5m_per_1m = &s
+}
+
+// CacheWrite5mPer1m returns the value of the "cache_write_5m_per_1m" field in the mutation.
+func (m *PricingOverrideMutation) CacheWrite5mPer1m() (r string, exists bool) {
+	v := m.cache_write_5m_per_1m
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCacheWrite5mPer1m returns the old "cache_write_5m_per_1m" field's value of the PricingOverride entity.
+// If the PricingOverride object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingOverrideMutation) OldCacheWrite5mPer1m(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCacheWrite5mPer1m is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCacheWrite5mPer1m requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCacheWrite5mPer1m: %w", err)
+	}
+	return oldValue.CacheWrite5mPer1m, nil
+}
+
+// ClearCacheWrite5mPer1m clears the value of the "cache_write_5m_per_1m" field.
+func (m *PricingOverrideMutation) ClearCacheWrite5mPer1m() {
+	m.cache_write_5m_per_1m = nil
+	m.clearedFields[pricingoverride.FieldCacheWrite5mPer1m] = struct{}{}
+}
+
+// CacheWrite5mPer1mCleared returns if the "cache_write_5m_per_1m" field was cleared in this mutation.
+func (m *PricingOverrideMutation) CacheWrite5mPer1mCleared() bool {
+	_, ok := m.clearedFields[pricingoverride.FieldCacheWrite5mPer1m]
+	return ok
+}
+
+// ResetCacheWrite5mPer1m resets all changes to the "cache_write_5m_per_1m" field.
+func (m *PricingOverrideMutation) ResetCacheWrite5mPer1m() {
+	m.cache_write_5m_per_1m = nil
+	delete(m.clearedFields, pricingoverride.FieldCacheWrite5mPer1m)
+}
+
+// SetCacheWrite1hPer1m sets the "cache_write_1h_per_1m" field.
+func (m *PricingOverrideMutation) SetCacheWrite1hPer1m(s string) {
+	m.cache_write_1h_per_1m = &s
+}
+
+// CacheWrite1hPer1m returns the value of the "cache_write_1h_per_1m" field in the mutation.
+func (m *PricingOverrideMutation) CacheWrite1hPer1m() (r string, exists bool) {
+	v := m.cache_write_1h_per_1m
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCacheWrite1hPer1m returns the old "cache_write_1h_per_1m" field's value of the PricingOverride entity.
+// If the PricingOverride object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingOverrideMutation) OldCacheWrite1hPer1m(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCacheWrite1hPer1m is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCacheWrite1hPer1m requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCacheWrite1hPer1m: %w", err)
+	}
+	return oldValue.CacheWrite1hPer1m, nil
+}
+
+// ClearCacheWrite1hPer1m clears the value of the "cache_write_1h_per_1m" field.
+func (m *PricingOverrideMutation) ClearCacheWrite1hPer1m() {
+	m.cache_write_1h_per_1m = nil
+	m.clearedFields[pricingoverride.FieldCacheWrite1hPer1m] = struct{}{}
+}
+
+// CacheWrite1hPer1mCleared returns if the "cache_write_1h_per_1m" field was cleared in this mutation.
+func (m *PricingOverrideMutation) CacheWrite1hPer1mCleared() bool {
+	_, ok := m.clearedFields[pricingoverride.FieldCacheWrite1hPer1m]
+	return ok
+}
+
+// ResetCacheWrite1hPer1m resets all changes to the "cache_write_1h_per_1m" field.
+func (m *PricingOverrideMutation) ResetCacheWrite1hPer1m() {
+	m.cache_write_1h_per_1m = nil
+	delete(m.clearedFields, pricingoverride.FieldCacheWrite1hPer1m)
+}
+
+// SetSpeedMultiplier sets the "speed_multiplier" field.
+func (m *PricingOverrideMutation) SetSpeedMultiplier(s string) {
+	m.speed_multiplier = &s
+}
+
+// SpeedMultiplier returns the value of the "speed_multiplier" field in the mutation.
+func (m *PricingOverrideMutation) SpeedMultiplier() (r string, exists bool) {
+	v := m.speed_multiplier
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSpeedMultiplier returns the old "speed_multiplier" field's value of the PricingOverride entity.
+// If the PricingOverride object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingOverrideMutation) OldSpeedMultiplier(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSpeedMultiplier is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSpeedMultiplier requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSpeedMultiplier: %w", err)
+	}
+	return oldValue.SpeedMultiplier, nil
+}
+
+// ClearSpeedMultiplier clears the value of the "speed_multiplier" field.
+func (m *PricingOverrideMutation) ClearSpeedMultiplier() {
+	m.speed_multiplier = nil
+	m.clearedFields[pricingoverride.FieldSpeedMultiplier] = struct{}{}
+}
+
+// SpeedMultiplierCleared returns if the "speed_multiplier" field was cleared in this mutation.
+func (m *PricingOverrideMutation) SpeedMultiplierCleared() bool {
+	_, ok := m.clearedFields[pricingoverride.FieldSpeedMultiplier]
+	return ok
+}
+
+// ResetSpeedMultiplier resets all changes to the "speed_multiplier" field.
+func (m *PricingOverrideMutation) ResetSpeedMultiplier() {
+	m.speed_multiplier = nil
+	delete(m.clearedFields, pricingoverride.FieldSpeedMultiplier)
+}
+
+// SetPriority sets the "priority" field.
+func (m *PricingOverrideMutation) SetPriority(i int) {
+	m.priority = &i
+	m.addpriority = nil
+}
+
+// Priority returns the value of the "priority" field in the mutation.
+func (m *PricingOverrideMutation) Priority() (r int, exists bool) {
+	v := m.priority
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPriority returns the old "priority" field's value of the PricingOverride entity.
+// If the PricingOverride object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingOverrideMutation) OldPriority(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPriority is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPriority requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPriority: %w", err)
+	}
+	return oldValue.Priority, nil
+}
+
+// AddPriority adds i to the "priority" field.
+func (m *PricingOverrideMutation) AddPriority(i int) {
+	if m.addpriority != nil {
+		*m.addpriority += i
+	} else {
+		m.addpriority = &i
+	}
+}
+
+// AddedPriority returns the value that was added to the "priority" field in this mutation.
+func (m *PricingOverrideMutation) AddedPriority() (r int, exists bool) {
+	v := m.addpriority
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetPriority resets all changes to the "priority" field.
+func (m *PricingOverrideMutation) ResetPriority() {
+	m.priority = nil
+	m.addpriority = nil
+}
+
+// SetPricingSource sets the "pricing_source" field.
+func (m *PricingOverrideMutation) SetPricingSource(s string) {
+	m.pricing_source = &s
+}
+
+// PricingSource returns the value of the "pricing_source" field in the mutation.
+func (m *PricingOverrideMutation) PricingSource() (r string, exists bool) {
+	v := m.pricing_source
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPricingSource returns the old "pricing_source" field's value of the PricingOverride entity.
+// If the PricingOverride object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingOverrideMutation) OldPricingSource(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPricingSource is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPricingSource requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPricingSource: %w", err)
+	}
+	return oldValue.PricingSource, nil
+}
+
+// ResetPricingSource resets all changes to the "pricing_source" field.
+func (m *PricingOverrideMutation) ResetPricingSource() {
+	m.pricing_source = nil
+}
+
+// SetNotes sets the "notes" field.
+func (m *PricingOverrideMutation) SetNotes(s string) {
+	m.notes = &s
+}
+
+// Notes returns the value of the "notes" field in the mutation.
+func (m *PricingOverrideMutation) Notes() (r string, exists bool) {
+	v := m.notes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldNotes returns the old "notes" field's value of the PricingOverride entity.
+// If the PricingOverride object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingOverrideMutation) OldNotes(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldNotes is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldNotes requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldNotes: %w", err)
+	}
+	return oldValue.Notes, nil
+}
+
+// ClearNotes clears the value of the "notes" field.
+func (m *PricingOverrideMutation) ClearNotes() {
+	m.notes = nil
+	m.clearedFields[pricingoverride.FieldNotes] = struct{}{}
+}
+
+// NotesCleared returns if the "notes" field was cleared in this mutation.
+func (m *PricingOverrideMutation) NotesCleared() bool {
+	_, ok := m.clearedFields[pricingoverride.FieldNotes]
+	return ok
+}
+
+// ResetNotes resets all changes to the "notes" field.
+func (m *PricingOverrideMutation) ResetNotes() {
+	m.notes = nil
+	delete(m.clearedFields, pricingoverride.FieldNotes)
+}
+
+// SetCreatedBy sets the "created_by" field.
+func (m *PricingOverrideMutation) SetCreatedBy(s string) {
+	m.created_by = &s
+}
+
+// CreatedBy returns the value of the "created_by" field in the mutation.
+func (m *PricingOverrideMutation) CreatedBy() (r string, exists bool) {
+	v := m.created_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedBy returns the old "created_by" field's value of the PricingOverride entity.
+// If the PricingOverride object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingOverrideMutation) OldCreatedBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedBy: %w", err)
+	}
+	return oldValue.CreatedBy, nil
+}
+
+// ClearCreatedBy clears the value of the "created_by" field.
+func (m *PricingOverrideMutation) ClearCreatedBy() {
+	m.created_by = nil
+	m.clearedFields[pricingoverride.FieldCreatedBy] = struct{}{}
+}
+
+// CreatedByCleared returns if the "created_by" field was cleared in this mutation.
+func (m *PricingOverrideMutation) CreatedByCleared() bool {
+	_, ok := m.clearedFields[pricingoverride.FieldCreatedBy]
+	return ok
+}
+
+// ResetCreatedBy resets all changes to the "created_by" field.
+func (m *PricingOverrideMutation) ResetCreatedBy() {
+	m.created_by = nil
+	delete(m.clearedFields, pricingoverride.FieldCreatedBy)
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *PricingOverrideMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *PricingOverrideMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the PricingOverride entity.
+// If the PricingOverride object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingOverrideMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *PricingOverrideMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *PricingOverrideMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *PricingOverrideMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the PricingOverride entity.
+// If the PricingOverride object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PricingOverrideMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *PricingOverrideMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the PricingOverrideMutation builder.
+func (m *PricingOverrideMutation) Where(ps ...predicate.PricingOverride) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the PricingOverrideMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *PricingOverrideMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.PricingOverride, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *PricingOverrideMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *PricingOverrideMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (PricingOverride).
+func (m *PricingOverrideMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *PricingOverrideMutation) Fields() []string {
+	fields := make([]string, 0, 18)
+	if m.model_key != nil {
+		fields = append(fields, pricingoverride.FieldModelKey)
+	}
+	if m.provider != nil {
+		fields = append(fields, pricingoverride.FieldProvider)
+	}
+	if m.service_tier != nil {
+		fields = append(fields, pricingoverride.FieldServiceTier)
+	}
+	if m.context_tier_threshold_tokens != nil {
+		fields = append(fields, pricingoverride.FieldContextTierThresholdTokens)
+	}
+	if m.effective_from != nil {
+		fields = append(fields, pricingoverride.FieldEffectiveFrom)
+	}
+	if m.effective_to != nil {
+		fields = append(fields, pricingoverride.FieldEffectiveTo)
+	}
+	if m.input_per_1m != nil {
+		fields = append(fields, pricingoverride.FieldInputPer1m)
+	}
+	if m.output_per_1m != nil {
+		fields = append(fields, pricingoverride.FieldOutputPer1m)
+	}
+	if m.cache_read_per_1m != nil {
+		fields = append(fields, pricingoverride.FieldCacheReadPer1m)
+	}
+	if m.cache_write_5m_per_1m != nil {
+		fields = append(fields, pricingoverride.FieldCacheWrite5mPer1m)
+	}
+	if m.cache_write_1h_per_1m != nil {
+		fields = append(fields, pricingoverride.FieldCacheWrite1hPer1m)
+	}
+	if m.speed_multiplier != nil {
+		fields = append(fields, pricingoverride.FieldSpeedMultiplier)
+	}
+	if m.priority != nil {
+		fields = append(fields, pricingoverride.FieldPriority)
+	}
+	if m.pricing_source != nil {
+		fields = append(fields, pricingoverride.FieldPricingSource)
+	}
+	if m.notes != nil {
+		fields = append(fields, pricingoverride.FieldNotes)
+	}
+	if m.created_by != nil {
+		fields = append(fields, pricingoverride.FieldCreatedBy)
+	}
+	if m.created_at != nil {
+		fields = append(fields, pricingoverride.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, pricingoverride.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *PricingOverrideMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case pricingoverride.FieldModelKey:
+		return m.ModelKey()
+	case pricingoverride.FieldProvider:
+		return m.Provider()
+	case pricingoverride.FieldServiceTier:
+		return m.ServiceTier()
+	case pricingoverride.FieldContextTierThresholdTokens:
+		return m.ContextTierThresholdTokens()
+	case pricingoverride.FieldEffectiveFrom:
+		return m.EffectiveFrom()
+	case pricingoverride.FieldEffectiveTo:
+		return m.EffectiveTo()
+	case pricingoverride.FieldInputPer1m:
+		return m.InputPer1m()
+	case pricingoverride.FieldOutputPer1m:
+		return m.OutputPer1m()
+	case pricingoverride.FieldCacheReadPer1m:
+		return m.CacheReadPer1m()
+	case pricingoverride.FieldCacheWrite5mPer1m:
+		return m.CacheWrite5mPer1m()
+	case pricingoverride.FieldCacheWrite1hPer1m:
+		return m.CacheWrite1hPer1m()
+	case pricingoverride.FieldSpeedMultiplier:
+		return m.SpeedMultiplier()
+	case pricingoverride.FieldPriority:
+		return m.Priority()
+	case pricingoverride.FieldPricingSource:
+		return m.PricingSource()
+	case pricingoverride.FieldNotes:
+		return m.Notes()
+	case pricingoverride.FieldCreatedBy:
+		return m.CreatedBy()
+	case pricingoverride.FieldCreatedAt:
+		return m.CreatedAt()
+	case pricingoverride.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *PricingOverrideMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case pricingoverride.FieldModelKey:
+		return m.OldModelKey(ctx)
+	case pricingoverride.FieldProvider:
+		return m.OldProvider(ctx)
+	case pricingoverride.FieldServiceTier:
+		return m.OldServiceTier(ctx)
+	case pricingoverride.FieldContextTierThresholdTokens:
+		return m.OldContextTierThresholdTokens(ctx)
+	case pricingoverride.FieldEffectiveFrom:
+		return m.OldEffectiveFrom(ctx)
+	case pricingoverride.FieldEffectiveTo:
+		return m.OldEffectiveTo(ctx)
+	case pricingoverride.FieldInputPer1m:
+		return m.OldInputPer1m(ctx)
+	case pricingoverride.FieldOutputPer1m:
+		return m.OldOutputPer1m(ctx)
+	case pricingoverride.FieldCacheReadPer1m:
+		return m.OldCacheReadPer1m(ctx)
+	case pricingoverride.FieldCacheWrite5mPer1m:
+		return m.OldCacheWrite5mPer1m(ctx)
+	case pricingoverride.FieldCacheWrite1hPer1m:
+		return m.OldCacheWrite1hPer1m(ctx)
+	case pricingoverride.FieldSpeedMultiplier:
+		return m.OldSpeedMultiplier(ctx)
+	case pricingoverride.FieldPriority:
+		return m.OldPriority(ctx)
+	case pricingoverride.FieldPricingSource:
+		return m.OldPricingSource(ctx)
+	case pricingoverride.FieldNotes:
+		return m.OldNotes(ctx)
+	case pricingoverride.FieldCreatedBy:
+		return m.OldCreatedBy(ctx)
+	case pricingoverride.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case pricingoverride.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown PricingOverride field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *PricingOverrideMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case pricingoverride.FieldModelKey:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetModelKey(v)
+		return nil
+	case pricingoverride.FieldProvider:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProvider(v)
+		return nil
+	case pricingoverride.FieldServiceTier:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetServiceTier(v)
+		return nil
+	case pricingoverride.FieldContextTierThresholdTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetContextTierThresholdTokens(v)
+		return nil
+	case pricingoverride.FieldEffectiveFrom:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEffectiveFrom(v)
+		return nil
+	case pricingoverride.FieldEffectiveTo:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEffectiveTo(v)
+		return nil
+	case pricingoverride.FieldInputPer1m:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetInputPer1m(v)
+		return nil
+	case pricingoverride.FieldOutputPer1m:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOutputPer1m(v)
+		return nil
+	case pricingoverride.FieldCacheReadPer1m:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCacheReadPer1m(v)
+		return nil
+	case pricingoverride.FieldCacheWrite5mPer1m:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCacheWrite5mPer1m(v)
+		return nil
+	case pricingoverride.FieldCacheWrite1hPer1m:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCacheWrite1hPer1m(v)
+		return nil
+	case pricingoverride.FieldSpeedMultiplier:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSpeedMultiplier(v)
+		return nil
+	case pricingoverride.FieldPriority:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPriority(v)
+		return nil
+	case pricingoverride.FieldPricingSource:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPricingSource(v)
+		return nil
+	case pricingoverride.FieldNotes:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetNotes(v)
+		return nil
+	case pricingoverride.FieldCreatedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedBy(v)
+		return nil
+	case pricingoverride.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case pricingoverride.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown PricingOverride field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *PricingOverrideMutation) AddedFields() []string {
+	var fields []string
+	if m.addcontext_tier_threshold_tokens != nil {
+		fields = append(fields, pricingoverride.FieldContextTierThresholdTokens)
+	}
+	if m.addpriority != nil {
+		fields = append(fields, pricingoverride.FieldPriority)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *PricingOverrideMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case pricingoverride.FieldContextTierThresholdTokens:
+		return m.AddedContextTierThresholdTokens()
+	case pricingoverride.FieldPriority:
+		return m.AddedPriority()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *PricingOverrideMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case pricingoverride.FieldContextTierThresholdTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddContextTierThresholdTokens(v)
+		return nil
+	case pricingoverride.FieldPriority:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddPriority(v)
+		return nil
+	}
+	return fmt.Errorf("unknown PricingOverride numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *PricingOverrideMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(pricingoverride.FieldEffectiveTo) {
+		fields = append(fields, pricingoverride.FieldEffectiveTo)
+	}
+	if m.FieldCleared(pricingoverride.FieldCacheReadPer1m) {
+		fields = append(fields, pricingoverride.FieldCacheReadPer1m)
+	}
+	if m.FieldCleared(pricingoverride.FieldCacheWrite5mPer1m) {
+		fields = append(fields, pricingoverride.FieldCacheWrite5mPer1m)
+	}
+	if m.FieldCleared(pricingoverride.FieldCacheWrite1hPer1m) {
+		fields = append(fields, pricingoverride.FieldCacheWrite1hPer1m)
+	}
+	if m.FieldCleared(pricingoverride.FieldSpeedMultiplier) {
+		fields = append(fields, pricingoverride.FieldSpeedMultiplier)
+	}
+	if m.FieldCleared(pricingoverride.FieldNotes) {
+		fields = append(fields, pricingoverride.FieldNotes)
+	}
+	if m.FieldCleared(pricingoverride.FieldCreatedBy) {
+		fields = append(fields, pricingoverride.FieldCreatedBy)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *PricingOverrideMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *PricingOverrideMutation) ClearField(name string) error {
+	switch name {
+	case pricingoverride.FieldEffectiveTo:
+		m.ClearEffectiveTo()
+		return nil
+	case pricingoverride.FieldCacheReadPer1m:
+		m.ClearCacheReadPer1m()
+		return nil
+	case pricingoverride.FieldCacheWrite5mPer1m:
+		m.ClearCacheWrite5mPer1m()
+		return nil
+	case pricingoverride.FieldCacheWrite1hPer1m:
+		m.ClearCacheWrite1hPer1m()
+		return nil
+	case pricingoverride.FieldSpeedMultiplier:
+		m.ClearSpeedMultiplier()
+		return nil
+	case pricingoverride.FieldNotes:
+		m.ClearNotes()
+		return nil
+	case pricingoverride.FieldCreatedBy:
+		m.ClearCreatedBy()
+		return nil
+	}
+	return fmt.Errorf("unknown PricingOverride nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *PricingOverrideMutation) ResetField(name string) error {
+	switch name {
+	case pricingoverride.FieldModelKey:
+		m.ResetModelKey()
+		return nil
+	case pricingoverride.FieldProvider:
+		m.ResetProvider()
+		return nil
+	case pricingoverride.FieldServiceTier:
+		m.ResetServiceTier()
+		return nil
+	case pricingoverride.FieldContextTierThresholdTokens:
+		m.ResetContextTierThresholdTokens()
+		return nil
+	case pricingoverride.FieldEffectiveFrom:
+		m.ResetEffectiveFrom()
+		return nil
+	case pricingoverride.FieldEffectiveTo:
+		m.ResetEffectiveTo()
+		return nil
+	case pricingoverride.FieldInputPer1m:
+		m.ResetInputPer1m()
+		return nil
+	case pricingoverride.FieldOutputPer1m:
+		m.ResetOutputPer1m()
+		return nil
+	case pricingoverride.FieldCacheReadPer1m:
+		m.ResetCacheReadPer1m()
+		return nil
+	case pricingoverride.FieldCacheWrite5mPer1m:
+		m.ResetCacheWrite5mPer1m()
+		return nil
+	case pricingoverride.FieldCacheWrite1hPer1m:
+		m.ResetCacheWrite1hPer1m()
+		return nil
+	case pricingoverride.FieldSpeedMultiplier:
+		m.ResetSpeedMultiplier()
+		return nil
+	case pricingoverride.FieldPriority:
+		m.ResetPriority()
+		return nil
+	case pricingoverride.FieldPricingSource:
+		m.ResetPricingSource()
+		return nil
+	case pricingoverride.FieldNotes:
+		m.ResetNotes()
+		return nil
+	case pricingoverride.FieldCreatedBy:
+		m.ResetCreatedBy()
+		return nil
+	case pricingoverride.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case pricingoverride.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown PricingOverride field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *PricingOverrideMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *PricingOverrideMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *PricingOverrideMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *PricingOverrideMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *PricingOverrideMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *PricingOverrideMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *PricingOverrideMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown PricingOverride unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *PricingOverrideMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown PricingOverride edge %s", name)
 }
 
 // ProjectMutation represents an operation that mutates the Project nodes in the graph.

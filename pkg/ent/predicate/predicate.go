@@ -240,6 +240,15 @@ type PendingSecret func(*sql.Selector)
 // PolicyBinding is the predicate function for policybinding builders.
 type PolicyBinding func(*sql.Selector)
 
+// PricingAlias is the predicate function for pricingalias builders.
+type PricingAlias func(*sql.Selector)
+
+// PricingConfigRevision is the predicate function for pricingconfigrevision builders.
+type PricingConfigRevision func(*sql.Selector)
+
+// PricingOverride is the predicate function for pricingoverride builders.
+type PricingOverride func(*sql.Selector)
+
 // Project is the predicate function for project builders.
 type Project func(*sql.Selector)
 

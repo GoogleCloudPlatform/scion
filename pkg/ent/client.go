@@ -94,6 +94,9 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notificationsubscription"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pendingsecret"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/policybinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingalias"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingconfigrevision"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingoverride"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectcontributor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectgitsshkey"
@@ -311,6 +314,12 @@ type Client struct {
 	PendingSecret *PendingSecretClient
 	// PolicyBinding is the client for interacting with the PolicyBinding builders.
 	PolicyBinding *PolicyBindingClient
+	// PricingAlias is the client for interacting with the PricingAlias builders.
+	PricingAlias *PricingAliasClient
+	// PricingConfigRevision is the client for interacting with the PricingConfigRevision builders.
+	PricingConfigRevision *PricingConfigRevisionClient
+	// PricingOverride is the client for interacting with the PricingOverride builders.
+	PricingOverride *PricingOverrideClient
 	// Project is the client for interacting with the Project builders.
 	Project *ProjectClient
 	// ProjectContributor is the client for interacting with the ProjectContributor builders.
@@ -508,6 +517,9 @@ func (c *Client) init() {
 	c.NotificationSubscription = NewNotificationSubscriptionClient(c.config)
 	c.PendingSecret = NewPendingSecretClient(c.config)
 	c.PolicyBinding = NewPolicyBindingClient(c.config)
+	c.PricingAlias = NewPricingAliasClient(c.config)
+	c.PricingConfigRevision = NewPricingConfigRevisionClient(c.config)
+	c.PricingOverride = NewPricingOverrideClient(c.config)
 	c.Project = NewProjectClient(c.config)
 	c.ProjectContributor = NewProjectContributorClient(c.config)
 	c.ProjectGitSSHKey = NewProjectGitSSHKeyClient(c.config)
@@ -732,6 +744,9 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		NotificationSubscription:      NewNotificationSubscriptionClient(cfg),
 		PendingSecret:                 NewPendingSecretClient(cfg),
 		PolicyBinding:                 NewPolicyBindingClient(cfg),
+		PricingAlias:                  NewPricingAliasClient(cfg),
+		PricingConfigRevision:         NewPricingConfigRevisionClient(cfg),
+		PricingOverride:               NewPricingOverrideClient(cfg),
 		Project:                       NewProjectClient(cfg),
 		ProjectContributor:            NewProjectContributorClient(cfg),
 		ProjectGitSSHKey:              NewProjectGitSSHKeyClient(cfg),
@@ -883,6 +898,9 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		NotificationSubscription:      NewNotificationSubscriptionClient(cfg),
 		PendingSecret:                 NewPendingSecretClient(cfg),
 		PolicyBinding:                 NewPolicyBindingClient(cfg),
+		PricingAlias:                  NewPricingAliasClient(cfg),
+		PricingConfigRevision:         NewPricingConfigRevisionClient(cfg),
+		PricingOverride:               NewPricingOverrideClient(cfg),
 		Project:                       NewProjectClient(cfg),
 		ProjectContributor:            NewProjectContributorClient(cfg),
 		ProjectGitSSHKey:              NewProjectGitSSHKeyClient(cfg),
@@ -987,13 +1005,13 @@ func (c *Client) Use(hooks ...Hook) {
 		c.MaintenanceOperationRun, c.MembershipLossCheck, c.Message,
 		c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision, c.MeterHealth,
 		c.MutationAudit, c.NonceCache, c.Notification, c.NotificationSubscription,
-		c.PendingSecret, c.PolicyBinding, c.Project, c.ProjectContributor,
-		c.ProjectGitSSHKey, c.ProjectPreStartHook, c.ProjectSyncState,
-		c.ProjectVisitorExclusion, c.ProjectVisitorRule, c.RelayInstance,
-		c.RoleBinding, c.RoleDefinition, c.RuleProposal, c.RunAttribution,
-		c.RuntimeBroker, c.RuntimeOrphan, c.Schedule, c.ScheduledEvent,
-		c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret, c.SecretRequest,
-		c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
+		c.PendingSecret, c.PolicyBinding, c.PricingAlias, c.PricingConfigRevision,
+		c.PricingOverride, c.Project, c.ProjectContributor, c.ProjectGitSSHKey,
+		c.ProjectPreStartHook, c.ProjectSyncState, c.ProjectVisitorExclusion,
+		c.ProjectVisitorRule, c.RelayInstance, c.RoleBinding, c.RoleDefinition,
+		c.RuleProposal, c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan, c.Schedule,
+		c.ScheduledEvent, c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret,
+		c.SecretRequest, c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
 		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
 		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
 		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
@@ -1033,13 +1051,13 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.MaintenanceOperationRun, c.MembershipLossCheck, c.Message,
 		c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision, c.MeterHealth,
 		c.MutationAudit, c.NonceCache, c.Notification, c.NotificationSubscription,
-		c.PendingSecret, c.PolicyBinding, c.Project, c.ProjectContributor,
-		c.ProjectGitSSHKey, c.ProjectPreStartHook, c.ProjectSyncState,
-		c.ProjectVisitorExclusion, c.ProjectVisitorRule, c.RelayInstance,
-		c.RoleBinding, c.RoleDefinition, c.RuleProposal, c.RunAttribution,
-		c.RuntimeBroker, c.RuntimeOrphan, c.Schedule, c.ScheduledEvent,
-		c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret, c.SecretRequest,
-		c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
+		c.PendingSecret, c.PolicyBinding, c.PricingAlias, c.PricingConfigRevision,
+		c.PricingOverride, c.Project, c.ProjectContributor, c.ProjectGitSSHKey,
+		c.ProjectPreStartHook, c.ProjectSyncState, c.ProjectVisitorExclusion,
+		c.ProjectVisitorRule, c.RelayInstance, c.RoleBinding, c.RoleDefinition,
+		c.RuleProposal, c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan, c.Schedule,
+		c.ScheduledEvent, c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret,
+		c.SecretRequest, c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
 		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
 		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
 		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
@@ -1213,6 +1231,12 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.PendingSecret.mutate(ctx, m)
 	case *PolicyBindingMutation:
 		return c.PolicyBinding.mutate(ctx, m)
+	case *PricingAliasMutation:
+		return c.PricingAlias.mutate(ctx, m)
+	case *PricingConfigRevisionMutation:
+		return c.PricingConfigRevision.mutate(ctx, m)
+	case *PricingOverrideMutation:
+		return c.PricingOverride.mutate(ctx, m)
 	case *ProjectMutation:
 		return c.Project.mutate(ctx, m)
 	case *ProjectContributorMutation:
@@ -12164,6 +12188,405 @@ func (c *PolicyBindingClient) mutate(ctx context.Context, m *PolicyBindingMutati
 	}
 }
 
+// PricingAliasClient is a client for the PricingAlias schema.
+type PricingAliasClient struct {
+	config
+}
+
+// NewPricingAliasClient returns a client for the PricingAlias from the given config.
+func NewPricingAliasClient(c config) *PricingAliasClient {
+	return &PricingAliasClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `pricingalias.Hooks(f(g(h())))`.
+func (c *PricingAliasClient) Use(hooks ...Hook) {
+	c.hooks.PricingAlias = append(c.hooks.PricingAlias, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `pricingalias.Intercept(f(g(h())))`.
+func (c *PricingAliasClient) Intercept(interceptors ...Interceptor) {
+	c.inters.PricingAlias = append(c.inters.PricingAlias, interceptors...)
+}
+
+// Create returns a builder for creating a PricingAlias entity.
+func (c *PricingAliasClient) Create() *PricingAliasCreate {
+	mutation := newPricingAliasMutation(c.config, OpCreate)
+	return &PricingAliasCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of PricingAlias entities.
+func (c *PricingAliasClient) CreateBulk(builders ...*PricingAliasCreate) *PricingAliasCreateBulk {
+	return &PricingAliasCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *PricingAliasClient) MapCreateBulk(slice any, setFunc func(*PricingAliasCreate, int)) *PricingAliasCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &PricingAliasCreateBulk{err: fmt.Errorf("calling to PricingAliasClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*PricingAliasCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &PricingAliasCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for PricingAlias.
+func (c *PricingAliasClient) Update() *PricingAliasUpdate {
+	mutation := newPricingAliasMutation(c.config, OpUpdate)
+	return &PricingAliasUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *PricingAliasClient) UpdateOne(_m *PricingAlias) *PricingAliasUpdateOne {
+	mutation := newPricingAliasMutation(c.config, OpUpdateOne, withPricingAlias(_m))
+	return &PricingAliasUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *PricingAliasClient) UpdateOneID(id uuid.UUID) *PricingAliasUpdateOne {
+	mutation := newPricingAliasMutation(c.config, OpUpdateOne, withPricingAliasID(id))
+	return &PricingAliasUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for PricingAlias.
+func (c *PricingAliasClient) Delete() *PricingAliasDelete {
+	mutation := newPricingAliasMutation(c.config, OpDelete)
+	return &PricingAliasDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *PricingAliasClient) DeleteOne(_m *PricingAlias) *PricingAliasDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *PricingAliasClient) DeleteOneID(id uuid.UUID) *PricingAliasDeleteOne {
+	builder := c.Delete().Where(pricingalias.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &PricingAliasDeleteOne{builder}
+}
+
+// Query returns a query builder for PricingAlias.
+func (c *PricingAliasClient) Query() *PricingAliasQuery {
+	return &PricingAliasQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypePricingAlias},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a PricingAlias entity by its id.
+func (c *PricingAliasClient) Get(ctx context.Context, id uuid.UUID) (*PricingAlias, error) {
+	return c.Query().Where(pricingalias.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *PricingAliasClient) GetX(ctx context.Context, id uuid.UUID) *PricingAlias {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *PricingAliasClient) Hooks() []Hook {
+	return c.hooks.PricingAlias
+}
+
+// Interceptors returns the client interceptors.
+func (c *PricingAliasClient) Interceptors() []Interceptor {
+	return c.inters.PricingAlias
+}
+
+func (c *PricingAliasClient) mutate(ctx context.Context, m *PricingAliasMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&PricingAliasCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&PricingAliasUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&PricingAliasUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&PricingAliasDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown PricingAlias mutation op: %q", m.Op())
+	}
+}
+
+// PricingConfigRevisionClient is a client for the PricingConfigRevision schema.
+type PricingConfigRevisionClient struct {
+	config
+}
+
+// NewPricingConfigRevisionClient returns a client for the PricingConfigRevision from the given config.
+func NewPricingConfigRevisionClient(c config) *PricingConfigRevisionClient {
+	return &PricingConfigRevisionClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `pricingconfigrevision.Hooks(f(g(h())))`.
+func (c *PricingConfigRevisionClient) Use(hooks ...Hook) {
+	c.hooks.PricingConfigRevision = append(c.hooks.PricingConfigRevision, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `pricingconfigrevision.Intercept(f(g(h())))`.
+func (c *PricingConfigRevisionClient) Intercept(interceptors ...Interceptor) {
+	c.inters.PricingConfigRevision = append(c.inters.PricingConfigRevision, interceptors...)
+}
+
+// Create returns a builder for creating a PricingConfigRevision entity.
+func (c *PricingConfigRevisionClient) Create() *PricingConfigRevisionCreate {
+	mutation := newPricingConfigRevisionMutation(c.config, OpCreate)
+	return &PricingConfigRevisionCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of PricingConfigRevision entities.
+func (c *PricingConfigRevisionClient) CreateBulk(builders ...*PricingConfigRevisionCreate) *PricingConfigRevisionCreateBulk {
+	return &PricingConfigRevisionCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *PricingConfigRevisionClient) MapCreateBulk(slice any, setFunc func(*PricingConfigRevisionCreate, int)) *PricingConfigRevisionCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &PricingConfigRevisionCreateBulk{err: fmt.Errorf("calling to PricingConfigRevisionClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*PricingConfigRevisionCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &PricingConfigRevisionCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for PricingConfigRevision.
+func (c *PricingConfigRevisionClient) Update() *PricingConfigRevisionUpdate {
+	mutation := newPricingConfigRevisionMutation(c.config, OpUpdate)
+	return &PricingConfigRevisionUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *PricingConfigRevisionClient) UpdateOne(_m *PricingConfigRevision) *PricingConfigRevisionUpdateOne {
+	mutation := newPricingConfigRevisionMutation(c.config, OpUpdateOne, withPricingConfigRevision(_m))
+	return &PricingConfigRevisionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *PricingConfigRevisionClient) UpdateOneID(id string) *PricingConfigRevisionUpdateOne {
+	mutation := newPricingConfigRevisionMutation(c.config, OpUpdateOne, withPricingConfigRevisionID(id))
+	return &PricingConfigRevisionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for PricingConfigRevision.
+func (c *PricingConfigRevisionClient) Delete() *PricingConfigRevisionDelete {
+	mutation := newPricingConfigRevisionMutation(c.config, OpDelete)
+	return &PricingConfigRevisionDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *PricingConfigRevisionClient) DeleteOne(_m *PricingConfigRevision) *PricingConfigRevisionDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *PricingConfigRevisionClient) DeleteOneID(id string) *PricingConfigRevisionDeleteOne {
+	builder := c.Delete().Where(pricingconfigrevision.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &PricingConfigRevisionDeleteOne{builder}
+}
+
+// Query returns a query builder for PricingConfigRevision.
+func (c *PricingConfigRevisionClient) Query() *PricingConfigRevisionQuery {
+	return &PricingConfigRevisionQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypePricingConfigRevision},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a PricingConfigRevision entity by its id.
+func (c *PricingConfigRevisionClient) Get(ctx context.Context, id string) (*PricingConfigRevision, error) {
+	return c.Query().Where(pricingconfigrevision.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *PricingConfigRevisionClient) GetX(ctx context.Context, id string) *PricingConfigRevision {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *PricingConfigRevisionClient) Hooks() []Hook {
+	return c.hooks.PricingConfigRevision
+}
+
+// Interceptors returns the client interceptors.
+func (c *PricingConfigRevisionClient) Interceptors() []Interceptor {
+	return c.inters.PricingConfigRevision
+}
+
+func (c *PricingConfigRevisionClient) mutate(ctx context.Context, m *PricingConfigRevisionMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&PricingConfigRevisionCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&PricingConfigRevisionUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&PricingConfigRevisionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&PricingConfigRevisionDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown PricingConfigRevision mutation op: %q", m.Op())
+	}
+}
+
+// PricingOverrideClient is a client for the PricingOverride schema.
+type PricingOverrideClient struct {
+	config
+}
+
+// NewPricingOverrideClient returns a client for the PricingOverride from the given config.
+func NewPricingOverrideClient(c config) *PricingOverrideClient {
+	return &PricingOverrideClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `pricingoverride.Hooks(f(g(h())))`.
+func (c *PricingOverrideClient) Use(hooks ...Hook) {
+	c.hooks.PricingOverride = append(c.hooks.PricingOverride, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `pricingoverride.Intercept(f(g(h())))`.
+func (c *PricingOverrideClient) Intercept(interceptors ...Interceptor) {
+	c.inters.PricingOverride = append(c.inters.PricingOverride, interceptors...)
+}
+
+// Create returns a builder for creating a PricingOverride entity.
+func (c *PricingOverrideClient) Create() *PricingOverrideCreate {
+	mutation := newPricingOverrideMutation(c.config, OpCreate)
+	return &PricingOverrideCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of PricingOverride entities.
+func (c *PricingOverrideClient) CreateBulk(builders ...*PricingOverrideCreate) *PricingOverrideCreateBulk {
+	return &PricingOverrideCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *PricingOverrideClient) MapCreateBulk(slice any, setFunc func(*PricingOverrideCreate, int)) *PricingOverrideCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &PricingOverrideCreateBulk{err: fmt.Errorf("calling to PricingOverrideClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*PricingOverrideCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &PricingOverrideCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for PricingOverride.
+func (c *PricingOverrideClient) Update() *PricingOverrideUpdate {
+	mutation := newPricingOverrideMutation(c.config, OpUpdate)
+	return &PricingOverrideUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *PricingOverrideClient) UpdateOne(_m *PricingOverride) *PricingOverrideUpdateOne {
+	mutation := newPricingOverrideMutation(c.config, OpUpdateOne, withPricingOverride(_m))
+	return &PricingOverrideUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *PricingOverrideClient) UpdateOneID(id uuid.UUID) *PricingOverrideUpdateOne {
+	mutation := newPricingOverrideMutation(c.config, OpUpdateOne, withPricingOverrideID(id))
+	return &PricingOverrideUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for PricingOverride.
+func (c *PricingOverrideClient) Delete() *PricingOverrideDelete {
+	mutation := newPricingOverrideMutation(c.config, OpDelete)
+	return &PricingOverrideDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *PricingOverrideClient) DeleteOne(_m *PricingOverride) *PricingOverrideDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *PricingOverrideClient) DeleteOneID(id uuid.UUID) *PricingOverrideDeleteOne {
+	builder := c.Delete().Where(pricingoverride.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &PricingOverrideDeleteOne{builder}
+}
+
+// Query returns a query builder for PricingOverride.
+func (c *PricingOverrideClient) Query() *PricingOverrideQuery {
+	return &PricingOverrideQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypePricingOverride},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a PricingOverride entity by its id.
+func (c *PricingOverrideClient) Get(ctx context.Context, id uuid.UUID) (*PricingOverride, error) {
+	return c.Query().Where(pricingoverride.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *PricingOverrideClient) GetX(ctx context.Context, id uuid.UUID) *PricingOverride {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *PricingOverrideClient) Hooks() []Hook {
+	return c.hooks.PricingOverride
+}
+
+// Interceptors returns the client interceptors.
+func (c *PricingOverrideClient) Interceptors() []Interceptor {
+	return c.inters.PricingOverride
+}
+
+func (c *PricingOverrideClient) mutate(ctx context.Context, m *PricingOverrideMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&PricingOverrideCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&PricingOverrideUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&PricingOverrideUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&PricingOverrideDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown PricingOverride mutation op: %q", m.Op())
+	}
+}
+
 // ProjectClient is a client for the Project schema.
 type ProjectClient struct {
 	config
@@ -19767,8 +20190,9 @@ type (
 		LimitDefinition, MaintenanceOperation, MaintenanceOperationRun,
 		MembershipLossCheck, Message, MessageAddressee, MessagePolicy,
 		MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache, Notification,
-		NotificationSubscription, PendingSecret, PolicyBinding, Project,
-		ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
+		NotificationSubscription, PendingSecret, PolicyBinding, PricingAlias,
+		PricingConfigRevision, PricingOverride, Project, ProjectContributor,
+		ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
 		ProjectVisitorExclusion, ProjectVisitorRule, RelayInstance, RoleBinding,
 		RoleDefinition, RuleProposal, RunAttribution, RuntimeBroker, RuntimeOrphan,
 		Schedule, ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun, Secret,
@@ -19801,8 +20225,9 @@ type (
 		LimitDefinition, MaintenanceOperation, MaintenanceOperationRun,
 		MembershipLossCheck, Message, MessageAddressee, MessagePolicy,
 		MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache, Notification,
-		NotificationSubscription, PendingSecret, PolicyBinding, Project,
-		ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
+		NotificationSubscription, PendingSecret, PolicyBinding, PricingAlias,
+		PricingConfigRevision, PricingOverride, Project, ProjectContributor,
+		ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
 		ProjectVisitorExclusion, ProjectVisitorRule, RelayInstance, RoleBinding,
 		RoleDefinition, RuleProposal, RunAttribution, RuntimeBroker, RuntimeOrphan,
 		Schedule, ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun, Secret,

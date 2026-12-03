@@ -945,6 +945,42 @@ func (f PolicyBindingFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Valu
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.PolicyBindingMutation", m)
 }
 
+// The PricingAliasFunc type is an adapter to allow the use of ordinary
+// function as PricingAlias mutator.
+type PricingAliasFunc func(context.Context, *ent.PricingAliasMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f PricingAliasFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.PricingAliasMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.PricingAliasMutation", m)
+}
+
+// The PricingConfigRevisionFunc type is an adapter to allow the use of ordinary
+// function as PricingConfigRevision mutator.
+type PricingConfigRevisionFunc func(context.Context, *ent.PricingConfigRevisionMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f PricingConfigRevisionFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.PricingConfigRevisionMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.PricingConfigRevisionMutation", m)
+}
+
+// The PricingOverrideFunc type is an adapter to allow the use of ordinary
+// function as PricingOverride mutator.
+type PricingOverrideFunc func(context.Context, *ent.PricingOverrideMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f PricingOverrideFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.PricingOverrideMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.PricingOverrideMutation", m)
+}
+
 // The ProjectFunc type is an adapter to allow the use of ordinary
 // function as Project mutator.
 type ProjectFunc func(context.Context, *ent.ProjectMutation) (ent.Value, error)

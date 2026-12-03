@@ -137,6 +137,7 @@ type CompositeStore struct {
 	*RuleProposalStore
 	*AgentSuspendScreenStore
 	*UsageLedgerStore
+	*PricingConfigStore
 	*TrajectorySegmentStore
 	*TrajectoryHarvestStore
 	*UploadSessionStore
@@ -394,6 +395,7 @@ func NewCompositeStore(client *ent.Client) *CompositeStore {
 		RuleProposalStore:           NewRuleProposalStore(client),
 		AgentSuspendScreenStore:     NewAgentSuspendScreenStore(client),
 		UsageLedgerStore:            usageLedgerStore,
+		PricingConfigStore:          NewPricingConfigStore(client),
 		TrajectorySegmentStore:      NewTrajectorySegmentStore(client),
 		TrajectoryHarvestStore:      NewTrajectoryHarvestStore(client),
 		UploadSessionStore:          NewUploadSessionStore(client),
