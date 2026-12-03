@@ -60,9 +60,9 @@ func TestProjectWorkspaceList_EmptyWorkspace(t *testing.T) {
 	var resp ProjectWorkspaceListResponse
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
 
-	// Only .scion/settings.yaml from project init should be present
+	// Only .scion (marker file or .scion/ entries) from project init should be present
 	for _, f := range resp.Files {
-		assert.True(t, strings.HasPrefix(f.Path, ".scion/"), "unexpected non-.scion file: %s", f.Path)
+		assert.True(t, f.Path == ".scion" || strings.HasPrefix(f.Path, ".scion/"), "unexpected non-.scion file: %s", f.Path)
 	}
 }
 
@@ -93,6 +93,10 @@ func TestProjectWorkspaceList_IncludesScionDir(t *testing.T) {
 	srv, _ := testServer(t)
 	project, workspacePath := createTestHubManagedProject(t, srv, "WS List Scion")
 
+	// Replace the non-git .scion marker with a .scion/ directory to verify
+	// files inside a .scion/ directory are included in workspace listings.
+	require.NoError(t, os.Remove(filepath.Join(workspacePath, ".scion")))
+	require.NoError(t, os.MkdirAll(filepath.Join(workspacePath, ".scion"), 0755))
 	require.NoError(t, os.WriteFile(filepath.Join(workspacePath, "visible.txt"), []byte("yes"), 0644))
 	require.NoError(t, os.WriteFile(filepath.Join(workspacePath, ".scion", "extra.txt"), []byte("also visible"), 0644))
 

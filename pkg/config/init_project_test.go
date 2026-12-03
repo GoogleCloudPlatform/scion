@@ -586,3 +586,52 @@ func TestSharedCloneSeed_PassesAgentsIgnoreCheck(t *testing.T) {
 		t.Errorf("seeded shared clone should not gain a .gitignore, stat err = %v", err)
 	}
 }
+
+func TestGetProjectConfigDir_ResolvesMarkerFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	workspace := filepath.Join(t.TempDir(), "marker-project")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		t.Fatalf("mkdir workspace: %v", err)
+	}
+
+	scionMarker := filepath.Join(workspace, DotScion)
+	const projectID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	if err := InitProject(scionMarker, nil, InitProjectOpts{
+		SkipRuntimeCheck: true,
+		ProjectID:        projectID,
+	}); err != nil {
+		t.Fatalf("InitProject failed: %v", err)
+	}
+
+	if !IsProjectMarkerFile(scionMarker) {
+		t.Fatalf("expected %s to be a marker file", scionMarker)
+	}
+
+	wantExt, err := ResolveProjectMarker(scionMarker)
+	if err != nil {
+		t.Fatalf("ResolveProjectMarker failed: %v", err)
+	}
+	if got := GetProjectConfigDir(scionMarker); got != wantExt {
+		t.Fatalf("GetProjectConfigDir(%q) = %q, want %q", scionMarker, got, wantExt)
+	}
+
+	if err := UpdateSetting(scionMarker, "hub.enabled", "true", false); err != nil {
+		t.Fatalf("UpdateSetting on marker path failed: %v", err)
+	}
+
+	vs, err := LoadVersionedSettings(wantExt)
+	if err != nil {
+		t.Fatalf("LoadVersionedSettings failed: %v", err)
+	}
+	if vs.WorkspacePath != workspace {
+		t.Errorf("WorkspacePath = %q, want %q", vs.WorkspacePath, workspace)
+	}
+	if vs.Hub == nil || vs.Hub.Enabled == nil || !*vs.Hub.Enabled {
+		t.Errorf("expected hub.enabled=true in resolved settings, got %+v", vs.Hub)
+	}
+	if vs.Hub.ProjectID != projectID {
+		t.Errorf("hub.project_id = %q, want %q", vs.Hub.ProjectID, projectID)
+	}
+}

@@ -137,8 +137,10 @@ func TestProjectWorkspaceFiles_Local_SlugPathUnchanged(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(workspacePath, "local.txt"))
 	require.NoError(t, err)
 	assert.Equal(t, "local", string(got))
-	_, err = os.Stat(filepath.Join(workspacePath, ".scion", "settings.yaml"))
-	assert.NoError(t, err, "the local backend seeds .scion inside the workspace, as before")
+	scionEntry := filepath.Join(workspacePath, ".scion")
+	assert.True(t, config.IsProjectMarkerFile(scionEntry), "the local backend seeds .scion via InitProject")
+	_, err = os.Stat(filepath.Join(config.GetProjectConfigDir(scionEntry), "settings.yaml"))
+	assert.NoError(t, err, "settings.yaml should exist in the external project config dir")
 }
 
 // TestProjectWorkspaceFiles_VolumeBackends_UUIDTree: the platform volume
@@ -359,12 +361,14 @@ func TestProjectSlugRename_SharedBackend_UpdatesProjectSlugFile(t *testing.T) {
 }
 
 // TestProjectSlugFile_LocalBackendUnaffected: on the local backend the seed
-// keeps its existing form (no project-id / project-slug files are added).
+// keeps its InitProject form (no shared-backend project-id / project-slug files
+// are added).
 func TestProjectSlugFile_LocalBackendUnaffected(t *testing.T) {
 	f := newWorkspaceLayoutFixture(t)
 	_, workspacePath := createTestHubManagedProject(t, f.srv, "Local Slug")
+	cfgDir := config.GetProjectConfigDir(filepath.Join(workspacePath, ".scion"))
 	for _, name := range []string{projectkeys.ProjectIDFile, projectkeys.ProjectSlugFile} {
-		_, err := os.Stat(filepath.Join(workspacePath, ".scion", name))
+		_, err := os.Stat(filepath.Join(cfgDir, name))
 		assert.True(t, os.IsNotExist(err), "%s is not written on the local backend", name)
 	}
 }
@@ -496,7 +500,8 @@ func TestEnsureProjectConfigIdentities_LocalBackendUnaffected(t *testing.T) {
 	_, workspacePath := createTestHubManagedProject(t, f.srv, "Local Identity")
 	counts := f.srv.ensureProjectConfigIdentities(context.Background())
 	assert.Equal(t, projectConfigIdentityCounts{}, counts)
-	_, err := os.Stat(filepath.Join(workspacePath, ".scion", projectkeys.ProjectSlugFile))
+	cfgDir := config.GetProjectConfigDir(filepath.Join(workspacePath, ".scion"))
+	_, err := os.Stat(filepath.Join(cfgDir, projectkeys.ProjectSlugFile))
 	assert.True(t, os.IsNotExist(err))
 	checks := map[string]string{}
 	f.srv.checkProjectConfigIdentityHealth(checks)
