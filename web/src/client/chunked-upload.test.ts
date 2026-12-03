@@ -1139,4 +1139,416 @@ describe('chunked-upload', () => {
     });
     expect(calls2.filter((c) => c.path === '/api/v1/chat/attachments')).toHaveLength(0);
   });
+
+  it('fails cleanly without looping when 413 chunk_too_large specifies chunkBytes below MIN_CHUNK_BYTES (D1)', async () => {
+    _setUploadTestConfig({ retryDelayMs: 0, maxBackoffMs: 0, minChunkBytes: MIN_CHUNK_BYTES });
+    let putCalls = 0;
+    let deleteCalls = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(requestUrl(input), 'http://hub.test');
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.pathname.endsWith('/uploads') && method === 'POST') {
+          return Promise.resolve(
+            json(
+              {
+                id: 'upl_d1',
+                transport: 'hub_chunked',
+                chunkBytes: 2 * MIN_CHUNK_BYTES,
+                maxBytes: 1 << 30,
+                received: 0,
+                expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+              },
+              201
+            )
+          );
+        }
+        if (method === 'PUT') {
+          putCalls++;
+          if (putCalls > 10) {
+            return Promise.resolve(
+              json(
+                {
+                  error: {
+                    code: 'test_loop_guard',
+                    message: 'infinite loop detected on 413 chunk_too_large',
+                  },
+                },
+                400
+              )
+            );
+          }
+          return Promise.resolve(
+            json(
+              {
+                error: {
+                  code: 'chunk_too_large',
+                  message: 'Chunk exceeds server limit',
+                  details: { chunkBytes: 512 * 1024 },
+                },
+              },
+              413
+            )
+          );
+        }
+        if (method === 'DELETE') {
+          deleteCalls++;
+          return Promise.resolve(new Response(null, { status: 204 }));
+        }
+        return Promise.resolve(new Response('unexpected', { status: 500 }));
+      })
+    );
+
+    const fakeBlob = {
+      size: 2 * MIN_CHUNK_BYTES,
+      type: 'application/octet-stream',
+      name: 'big.bin',
+      slice: (start: number, end: number) => new Blob([new Uint8Array(end - start)]),
+    } as unknown as File;
+
+    const err = await uploadFileChunked('/api/v1/projects/p1/workspace/uploads', fakeBlob).catch(
+      (e: unknown) => e
+    );
+    expect(err).toBeInstanceOf(UploadHttpError);
+    expect((err as UploadHttpError).status).toBe(413);
+    expect((err as UploadHttpError).code).toBe('chunk_too_large');
+    expect(putCalls).toBe(1);
+    expect(deleteCalls).toBe(1);
+  });
+
+  it('enforces a minimum retry delay on 429/5xx with Retry-After: 0 or past HTTP-date (D2)', async () => {
+    let clock = 1_000_000;
+    const delays: number[] = [];
+    _setUploadTestConfig({
+      retryDelayMs: 500,
+      maxBackoffMs: 4000,
+      minChunkBytes: 4,
+      now: () => clock,
+    });
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((cb: () => void, ms?: number) => {
+      delays.push(ms ?? 0);
+      clock += ms ?? 0;
+      cb();
+      return 0 as unknown as ReturnType<typeof setTimeout>;
+    }) as typeof setTimeout);
+
+    let putCalls = 0;
+    let completeCalls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(requestUrl(input), 'http://hub.test');
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.pathname.endsWith('/uploads') && method === 'POST') {
+          return Promise.resolve(
+            json(
+              {
+                id: 'upl_d2',
+                transport: 'hub_chunked',
+                chunkBytes: 10,
+                maxBytes: 1000,
+                received: 0,
+                expiresAt: new Date(clock + 60_000).toISOString(),
+              },
+              201
+            )
+          );
+        }
+        if (method === 'PUT') {
+          putCalls++;
+          if (putCalls === 1) {
+            return Promise.resolve(
+              json({ error: { code: 'rate_limited', message: 'slow down' } }, 429, {
+                'Retry-After': '0',
+              })
+            );
+          }
+          if (putCalls === 2) {
+            return Promise.resolve(
+              json({ error: { code: 'unavailable', message: 'try later' } }, 503, {
+                'Retry-After': 'Thu, 01 Jan 1970 00:00:00 GMT',
+              })
+            );
+          }
+          return Promise.resolve(
+            json({ received: 10, expiresAt: new Date(clock + 60_000).toISOString() })
+          );
+        }
+        if (method === 'POST' && url.pathname.endsWith('/complete')) {
+          completeCalls++;
+          if (completeCalls === 1) {
+            return Promise.resolve(
+              json({ error: { code: 'rate_limited', message: 'slow down' } }, 429, {
+                'Retry-After': '0',
+              })
+            );
+          }
+          if (completeCalls === 2) {
+            return Promise.resolve(
+              json({ error: { code: 'unavailable', message: 'try later' } }, 503, {
+                'Retry-After': 'Thu, 01 Jan 1970 00:00:00 GMT',
+              })
+            );
+          }
+          return Promise.resolve(json({ path: 'test.bin', size: 10 }));
+        }
+        return Promise.resolve(new Response('unexpected', { status: 500 }));
+      })
+    );
+
+    const res = await uploadFileChunked('/api/v1/projects/p1/workspace/uploads', makeFile(10));
+    expect(res.ok).toBe(true);
+    expect(delays).toEqual([500, 500, 500, 500]);
+    expect(clock).toBe(1_002_000);
+  });
+
+  it('uses notFoundAttempt backoff on 404 during finalization polling without overrunning rollout404WindowMs (D3)', async () => {
+    let clock = 1_000_000;
+    const delays: number[] = [];
+    _setUploadTestConfig({
+      retryDelayMs: 1000,
+      maxBackoffMs: 10_000,
+      rollout404WindowMs: 15_000,
+      minChunkBytes: 4,
+      now: () => clock,
+    });
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((cb: () => void, ms?: number) => {
+      delays.push(ms ?? 0);
+      clock += ms ?? 0;
+      cb();
+      return 0 as unknown as ReturnType<typeof setTimeout>;
+    }) as typeof setTimeout);
+
+    let getCalls = 0;
+    let first404Clock: number | null = null;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(requestUrl(input), 'http://hub.test');
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.pathname.endsWith('/uploads') && method === 'POST') {
+          return Promise.resolve(
+            json(
+              {
+                id: 'upl_d3_404',
+                transport: 'hub_chunked',
+                chunkBytes: 10,
+                maxBytes: 1000,
+                received: 0,
+                expiresAt: new Date(clock + 120_000).toISOString(),
+              },
+              201
+            )
+          );
+        }
+        if (method === 'PUT') {
+          return Promise.resolve(
+            json({ received: 10, expiresAt: new Date(clock + 120_000).toISOString() })
+          );
+        }
+        if (method === 'POST' && url.pathname.endsWith('/complete')) {
+          return Promise.resolve(json({ state: 'finalizing' }, 202));
+        }
+        if (method === 'GET') {
+          getCalls++;
+          // First 4 polls stay finalizing so pollAttempt reaches the 10 s cap.
+          if (getCalls <= 4) {
+            return Promise.resolve(
+              json({
+                id: 'upl_d3_404',
+                state: 'finalizing',
+                received: 10,
+                declaredSize: 10,
+                expiresAt: new Date(clock + 120_000).toISOString(),
+              })
+            );
+          }
+          if (first404Clock === null) first404Clock = clock;
+          return Promise.resolve(new Response('Not Found', { status: 404 }));
+        }
+        return Promise.resolve(new Response('unexpected', { status: 500 }));
+      })
+    );
+
+    const err = await uploadFileChunked(
+      '/api/v1/projects/p1/workspace/uploads',
+      makeFile(10)
+    ).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UploadHttpError);
+    expect((err as UploadHttpError).status).toBe(404);
+    expect(first404Clock).not.toBeNull();
+    // Elapsed time since first 404 must stay strictly within rollout404WindowMs (15 s):
+    // 1 s + 2 s + 4 s = 7 s; next 8 s would reach 15 s and stop.
+    expect(clock - first404Clock!).toBe(7000);
+    expect(delays.slice(5)).toEqual([1000, 2000, 4000]);
+  });
+
+  it('honours Retry-After during finalization polling and clamps Retry-After: 0 to retryDelayMs (D3)', async () => {
+    let clock = 1_000_000;
+    const delays: number[] = [];
+    _setUploadTestConfig({
+      retryDelayMs: 500,
+      maxBackoffMs: 4000,
+      minChunkBytes: 4,
+      now: () => clock,
+    });
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((cb: () => void, ms?: number) => {
+      delays.push(ms ?? 0);
+      clock += ms ?? 0;
+      cb();
+      return 0 as unknown as ReturnType<typeof setTimeout>;
+    }) as typeof setTimeout);
+
+    let getCalls = 0;
+    let completeCalls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(requestUrl(input), 'http://hub.test');
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.pathname.endsWith('/uploads') && method === 'POST') {
+          return Promise.resolve(
+            json(
+              {
+                id: 'upl_d3_ra',
+                transport: 'hub_chunked',
+                chunkBytes: 10,
+                maxBytes: 1000,
+                received: 0,
+                expiresAt: new Date(clock + 120_000).toISOString(),
+              },
+              201
+            )
+          );
+        }
+        if (method === 'PUT') {
+          return Promise.resolve(
+            json({ received: 10, expiresAt: new Date(clock + 120_000).toISOString() })
+          );
+        }
+        if (method === 'POST' && url.pathname.endsWith('/complete')) {
+          completeCalls++;
+          if (completeCalls === 1) {
+            return Promise.resolve(json({ state: 'finalizing' }, 202, { 'Retry-After': '3' }));
+          }
+          return Promise.resolve(json({ path: 'test.bin', size: 10 }));
+        }
+        if (method === 'GET') {
+          getCalls++;
+          if (getCalls === 1) {
+            return Promise.resolve(
+              json({ error: { code: 'rate_limited', message: 'slow down' } }, 429, {
+                'Retry-After': '7',
+              })
+            );
+          }
+          if (getCalls === 2) {
+            return Promise.resolve(
+              json({ error: { code: 'unavailable', message: 'try later' } }, 503, {
+                'Retry-After': '0',
+              })
+            );
+          }
+          return Promise.resolve(
+            json({
+              id: 'upl_d3_ra',
+              state: 'completed',
+              received: 10,
+              declaredSize: 10,
+              expiresAt: new Date(clock + 120_000).toISOString(),
+            })
+          );
+        }
+        return Promise.resolve(new Response('unexpected', { status: 500 }));
+      })
+    );
+
+    const res = await uploadFileChunked('/api/v1/projects/p1/workspace/uploads', makeFile(10));
+    expect(res.ok).toBe(true);
+    expect(delays).toEqual([3000, 7000, 500]);
+  });
+
+  it('preserves backoff state across 202 -> uploading transitions in completeUpload (D3)', async () => {
+    let clock = 1_000_000;
+    const delays: number[] = [];
+    _setUploadTestConfig({
+      retryDelayMs: 100,
+      maxBackoffMs: 1000,
+      minChunkBytes: 4,
+      now: () => clock,
+    });
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((cb: () => void, ms?: number) => {
+      delays.push(ms ?? 0);
+      clock += ms ?? 0;
+      cb();
+      return 0 as unknown as ReturnType<typeof setTimeout>;
+    }) as typeof setTimeout);
+
+    let completeCalls = 0;
+    let getCalls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(requestUrl(input), 'http://hub.test');
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.pathname.endsWith('/uploads') && method === 'POST') {
+          return Promise.resolve(
+            json(
+              {
+                id: 'upl_d3_up',
+                transport: 'hub_chunked',
+                chunkBytes: 10,
+                maxBytes: 1000,
+                received: 0,
+                expiresAt: new Date(clock + 120_000).toISOString(),
+              },
+              201
+            )
+          );
+        }
+        if (method === 'PUT') {
+          return Promise.resolve(
+            json({ received: 10, expiresAt: new Date(clock + 120_000).toISOString() })
+          );
+        }
+        if (method === 'POST' && url.pathname.endsWith('/complete')) {
+          completeCalls++;
+          if (completeCalls === 1 || completeCalls === 2) {
+            return Promise.resolve(json({ state: 'finalizing' }, 202));
+          }
+          if (completeCalls === 3) {
+            return Promise.resolve(json({ error: { code: 'unavailable', message: 'busy' } }, 503));
+          }
+          if (completeCalls === 4) {
+            return Promise.resolve(json({ state: 'finalizing' }, 202));
+          }
+          return Promise.resolve(json({ path: 'test.bin', size: 10 }));
+        }
+        if (method === 'GET') {
+          getCalls++;
+          const state = getCalls <= 2 ? 'uploading' : 'completed';
+          return Promise.resolve(
+            json({
+              id: 'upl_d3_up',
+              state,
+              received: 10,
+              declaredSize: 10,
+              expiresAt: new Date(clock + 120_000).toISOString(),
+            })
+          );
+        }
+        return Promise.resolve(new Response('unexpected', { status: 500 }));
+      })
+    );
+
+    const res = await uploadFileChunked('/api/v1/projects/p1/workspace/uploads', makeFile(10));
+    expect(res.ok).toBe(true);
+    // Cycle 1 (202 -> uploading): 100ms
+    // Cycle 2 (202 -> uploading): 200ms (kept pollAttempt=1)
+    // Cycle 3 (503 on complete): 400ms (attempt not reset on uploading)
+    // Cycle 4 (202 -> completed): 400ms (kept pollAttempt=2)
+    expect(delays).toEqual([100, 200, 400, 400]);
+  });
 });
