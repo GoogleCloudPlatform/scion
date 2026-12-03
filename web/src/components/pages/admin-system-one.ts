@@ -27,6 +27,7 @@
 
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 
 import type { PageData } from '../../shared/types.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
@@ -408,6 +409,7 @@ export function switchModelFieldAdapter(
 
 @customElement('scion-page-admin-system-one')
 export class ScionPageAdminSystemOne extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   readonly _zone = new DisplayZoneController(this);
 
   @property({ type: Object })
@@ -477,6 +479,7 @@ export class ScionPageAdminSystemOne extends LitElement {
   };
 
   static override styles = [
+    keyboardSafeDialogStyles,
     srOnlyStyles,
     css`
       :host {

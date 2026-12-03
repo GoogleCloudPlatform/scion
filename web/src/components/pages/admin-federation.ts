@@ -26,6 +26,7 @@
 import { LitElement, html, css, nothing } from 'lit';
 import type { TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import {
@@ -119,6 +120,7 @@ const ALLOW_VISITOR_GRANTS_HINT =
 
 @customElement('scion-page-admin-federation')
 export class ScionPageAdminFederation extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   // --- State ---
   @state() private loading = true;
   @state() private error: string | null = null;
@@ -178,6 +180,8 @@ export class ScionPageAdminFederation extends LitElement {
   private successMessageTimer: ReturnType<typeof setTimeout> | null = null;
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     ${settingsErrorStyles}
     ${envBadgeStyles}
     ${readOnlyFieldStyles}

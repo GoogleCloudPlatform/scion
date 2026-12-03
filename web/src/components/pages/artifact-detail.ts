@@ -63,6 +63,7 @@ import {
   isFeatureEnabled,
 } from '../../utils/feature-flags.js';
 import { formatInstant, formatRelative } from '../../utils/time.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 import { ReviewHeartbeat } from '../../client/review-heartbeat.js';
 import {
   ReviewDraftController,
@@ -541,6 +542,8 @@ const MAX_EXTRA_VERSION_PAGES = 5;
 
 @customElement('scion-page-artifact-detail')
 export class ScionPageArtifactDetail extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
+
   @property({ type: Object })
   pageData: PageData | null = null;
 
@@ -740,6 +743,7 @@ export class ScionPageArtifactDetail extends LitElement {
   private preloaded = false;
 
   static override styles = [
+    keyboardSafeDialogStyles,
     untrustedViewFrameStyles,
     ownerDeletedStyles,
     css`

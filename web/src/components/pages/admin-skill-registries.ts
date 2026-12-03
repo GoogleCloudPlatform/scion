@@ -22,6 +22,7 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 
 import type { SkillRegistry } from '../../shared/types.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
@@ -31,6 +32,7 @@ import '../shared/status-badge.js';
 
 @customElement('scion-page-admin-skill-registries')
 export class ScionPageAdminSkillRegistries extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   /** When true (embedded inside Admin → Integrations), omits the standalone <h1>. */
   @property({ type: Boolean }) embedded = false;
 
@@ -53,6 +55,8 @@ export class ScionPageAdminSkillRegistries extends LitElement {
   @state() private creating = false;
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
     }

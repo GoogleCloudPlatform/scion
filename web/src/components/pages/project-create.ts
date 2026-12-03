@@ -27,6 +27,7 @@
 
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 
 import { apiFetch, extractApiError, parseApiError, type ApiErrorInfo } from '../../client/api.js';
 import {
@@ -287,6 +288,7 @@ function hubRoleLabel(role: string | undefined): string | null {
 
 @customElement('scion-page-project-create')
 export class ScionPageProjectCreate extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   /** Page data from the router; used only for the role name in the notice. */
   @property({ type: Object })
   pageData: PageData | null = null;
@@ -556,6 +558,8 @@ export class ScionPageProjectCreate extends LitElement {
   }
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
     }

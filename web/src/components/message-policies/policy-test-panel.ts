@@ -36,6 +36,7 @@
 
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 
 import { apiFetch } from '../../client/api.js';
 import '../shared/step-trace.js';
@@ -224,6 +225,7 @@ export function buildSyntheticStepJudgmentsPayload(
 
 @customElement('scion-message-policy-test-panel')
 export class ScionMessagePolicyTestPanel extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   @property({ type: String })
   projectId = '';
 
@@ -258,6 +260,8 @@ export class ScionMessagePolicyTestPanel extends LitElement {
   @state() private result: TestMessagePolicyResponse | null = null;
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
     }

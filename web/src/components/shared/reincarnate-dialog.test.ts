@@ -354,4 +354,49 @@ describe('scion-reincarnate-dialog', () => {
       el.shadowRoot!.querySelector('[data-testid="reincarnate-custom-instructions"]')
     ).not.toBeNull();
   });
+
+  it('tracks visualViewport and scrolls custom instructions into view while open (ptone/scion#10858)', async () => {
+    const listeners = new Map<string, Set<() => void>>();
+    const vv = {
+      height: 844,
+      offsetTop: 0,
+      addEventListener(type: string, fn: () => void) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(fn);
+      },
+      removeEventListener(type: string, fn: () => void) {
+        listeners.get(type)?.delete(fn);
+      },
+    };
+    vi.stubGlobal('visualViewport', vv);
+    try {
+      const el = await mount({ open: true });
+      expect(el.style.getPropertyValue('--scion-dialog-vv-height')).toBe('844px');
+      expect(el.style.getPropertyValue('--scion-dialog-vv-top')).toBe('0px');
+
+      el.shadowRoot!.querySelector<HTMLElement>('[data-testid="reincarnate-prepare"]')!.click();
+      await el.updateComplete;
+
+      const textarea = el.shadowRoot!.querySelector<HTMLElement>(
+        '[data-testid="reincarnate-custom-instructions"]'
+      )!;
+      const scrollSpy = vi.spyOn(textarea, 'scrollIntoView').mockImplementation(() => {});
+      textarea.dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: true }));
+      expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+
+      vv.height = 350;
+      vv.offsetTop = 28;
+      for (const fn of listeners.get('resize') ?? []) fn();
+      expect(el.style.getPropertyValue('--scion-dialog-vv-height')).toBe('350px');
+      expect(el.style.getPropertyValue('--scion-dialog-vv-top')).toBe('28px');
+
+      el.open = false;
+      await el.updateComplete;
+      expect(el.style.getPropertyValue('--scion-dialog-vv-height')).toBe('');
+      expect(el.style.getPropertyValue('--scion-dialog-vv-top')).toBe('');
+      expect((listeners.get('resize')?.size ?? 0) + (listeners.get('scroll')?.size ?? 0)).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

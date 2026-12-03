@@ -22,6 +22,7 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import {
@@ -123,6 +124,7 @@ interface UsageReservation {
 
 @customElement('scion-page-admin-quotas')
 export class ScionPageAdminQuotas extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   // --- List state ---
   @state() private loading = true;
   @state() private limits: LimitDefinition[] = [];
@@ -197,6 +199,8 @@ export class ScionPageAdminQuotas extends LitElement {
   @state() private deleteDialogError: string | null = null;
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
     }

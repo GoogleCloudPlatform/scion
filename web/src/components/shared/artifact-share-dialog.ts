@@ -46,6 +46,7 @@
 import { LitElement, html, css, nothing } from 'lit';
 import type { TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
 import { live } from 'lit/directives/live.js';
 
 import { apiFetch } from '../../client/api.js';
@@ -144,6 +145,7 @@ const HOME_GRANT_PERMISSIONS: readonly GrantPermission[] = ['read', 'write'];
 
 @customElement('scion-artifact-share-dialog')
 export class ScionArtifactShareDialog extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   @property({ type: Object }) artifact: Artifact | null = null;
   @property({ type: Boolean, reflect: true }) open = false;
   /** The signed-in user, shown as "You". */
@@ -198,6 +200,8 @@ export class ScionArtifactShareDialog extends LitElement {
   private createGen = 0;
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     sl-dialog::part(panel) {
       width: min(640px, 95vw);
     }

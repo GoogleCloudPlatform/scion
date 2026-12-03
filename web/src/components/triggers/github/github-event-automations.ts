@@ -32,6 +32,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { apiFetch, extractApiError } from '../../../client/api.js';
 import { formatRelative } from '../../../utils/time.js';
 import { resourceStyles } from '../../shared/resource-styles.js';
+import { DialogKeyboardController } from '../../shared/dialog-keyboard.js';
 import {
   getTriggerActions,
   type ProjectAgentOption,
@@ -79,6 +80,7 @@ import {
 
 @customElement('scion-github-event-automations')
 export class ScionGithubEventAutomations extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   @property({ type: Boolean })
   enabled = false;
 

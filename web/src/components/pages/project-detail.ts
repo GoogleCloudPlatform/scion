@@ -24,6 +24,7 @@ import { LitElement, html, css, nothing } from 'lit';
 import { syncSingleSelectMenuChecked, type SlCheckboxMenuItem } from '../../utils/menu-checkbox.js';
 import type { TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 
 import type {
   PageData,
@@ -293,6 +294,7 @@ interface ProjectMetricsSummary {
 
 @customElement('scion-page-project-detail')
 export class ScionPageProjectDetail extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   /** Re-renders absolute times when the display timezone changes. */
   readonly _zone = new DisplayZoneController(this);
 
@@ -828,6 +830,7 @@ export class ScionPageProjectDetail extends LitElement {
   private templateError = '';
 
   static override styles = [
+    keyboardSafeDialogStyles,
     neverSuspendBadgeStyles,
     css`
       :host {

@@ -31,6 +31,7 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
 
 import type { AdminGroup } from '../../shared/groups.js';
 import { deleteGroup, GroupsApiError } from '../../client/groups-api.js';
@@ -45,6 +46,7 @@ type DialogPhase = 'confirm' | 'constraint_gate' | 'error';
 
 @customElement('scion-group-delete-dialog')
 export class ScionGroupDeleteDialog extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   /** The group to delete. Must be set before calling show(). */
   @property({ type: Object }) group: AdminGroup | null = null;
 
@@ -58,6 +60,8 @@ export class ScionGroupDeleteDialog extends LitElement {
   @state() private errorMessage = '';
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: contents;
     }

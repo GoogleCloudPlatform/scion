@@ -16,6 +16,7 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { formatInstantWithZone } from '../../utils/time.js';
@@ -95,6 +96,7 @@ type ReadOnlyReason = 'env' | 'bootstrap';
 
 @customElement('scion-admin-github-app-config')
 export class ScionAdminGitHubAppConfig extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   @state() private githubAppConfigured = false;
   /**
    * True once GET /api/v1/github-app has succeeded, false after one fails.
@@ -129,6 +131,8 @@ export class ScionAdminGitHubAppConfig extends LitElement {
   @state() private resetting = false;
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     ${settingsErrorStyles}
     ${envBadgeStyles}
     ${readOnlyFieldStyles}

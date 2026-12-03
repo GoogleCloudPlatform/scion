@@ -53,6 +53,7 @@ import {
   type SecretListResponse,
 } from '../../client/pending-secrets.js';
 import { resourceStyles } from './resource-styles.js';
+import { DialogKeyboardController } from './dialog-keyboard.js';
 import { showToast } from '../../utils/toast.js';
 import { copyToClipboard, showCopyFailedToast } from '../../utils/clipboard.js';
 import { showConfirm } from './confirm-dialog.js';
@@ -69,6 +70,7 @@ const PENDING_EXISTING_CHANGED_MESSAGE =
 
 @customElement('scion-secret-list')
 export class ScionSecretList extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   @property() scope: ResourceScope = 'user';
   @property() scopeId = '';
   @property() apiBasePath = '/api/v1';

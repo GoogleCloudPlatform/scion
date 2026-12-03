@@ -29,6 +29,7 @@ import type { PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { effectiveTimeZone } from '../../../utils/time.js';
 import { DisplayZoneController } from '../../../utils/display-zone-controller.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../dialog-keyboard.js';
 import { resolveScheduleTime, scheduleInputBounds, schedulePresets } from './schedule-presets.js';
 
 export interface ScheduleConfirmDetail {
@@ -50,8 +51,11 @@ export class ScionChatScheduleDialog extends LitElement {
   @state() private error = '';
 
   readonly _zone = new DisplayZoneController(this);
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     .presets {
       display: flex;
       flex-wrap: wrap;

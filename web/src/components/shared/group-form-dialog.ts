@@ -44,6 +44,7 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
 
 import { isProjectMembersGroup } from '../../shared/groups.js';
 import type { AdminGroup, UpdateGroupRequest } from '../../shared/groups.js';
@@ -86,6 +87,7 @@ export interface GroupUpdatedDetail {
 
 @customElement('scion-group-form-dialog')
 export class ScionGroupFormDialog extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   /** Dialog mode — determines form layout, API call, and emitted events. */
   @property({ type: String }) mode: 'create' | 'edit' = 'create';
 
@@ -123,6 +125,8 @@ export class ScionGroupFormDialog extends LitElement {
   private originalLabels: Array<{ key: string; value: string }> = [];
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: contents;
     }

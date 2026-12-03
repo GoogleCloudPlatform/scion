@@ -25,6 +25,7 @@
 
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 
 import type { PageData, HarnessConfig } from '../../shared/types.js';
 import { can } from '../../shared/types.js';
@@ -100,6 +101,7 @@ interface ImageBuildRun {
 
 @customElement('scion-page-harness-config-detail')
 export class ScionPageHarnessConfigDetail extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   @property({ type: Object })
   pageData: PageData | null = null;
 
@@ -199,6 +201,8 @@ export class ScionPageHarnessConfigDetail extends LitElement {
   private buildPollErrors = 0;
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
       padding: 1.5rem;

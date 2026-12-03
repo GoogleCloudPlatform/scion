@@ -51,6 +51,7 @@ import {
 import type { RemoteValueSuggestionProvider } from '../../shared/filter-query/suggest.js';
 import { stateManager } from '../../client/state.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
+import { DialogKeyboardController } from '../shared/dialog-keyboard.js';
 import type {
   DecisionsFilterPatch,
   DecisionsSearchInputDetail,
@@ -93,6 +94,7 @@ interface PendingProjectGroup {
 @customElement('scion-page-profile-decisions')
 export class ScionPageProfileDecisions extends LitElement {
   readonly _zone = new DisplayZoneController(this);
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
 
   @property({ type: Object })
   pageData: PageData | null = null;

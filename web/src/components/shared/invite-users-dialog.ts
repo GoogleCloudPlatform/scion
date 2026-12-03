@@ -29,6 +29,7 @@
 
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
 
 import { can, type AssignableProjectRole } from '../../shared/types.js';
 import { apiFetch, extractApiError, parseApiError } from '../../client/api.js';
@@ -121,6 +122,7 @@ interface ProjectMembershipRow {
 
 @customElement('scion-invite-users-dialog')
 export class ScionInviteUsersDialog extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   @property({ type: Boolean })
   open = false;
 
@@ -158,6 +160,8 @@ export class ScionInviteUsersDialog extends LitElement {
   private lastBatchRequest: InviteBatchRequest | null = null;
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
     }

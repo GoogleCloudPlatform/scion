@@ -584,8 +584,8 @@ async function noteDialogKeyboardJourney(page: Page, title: string): Promise<voi
   await page.keyboard.press('Escape');
   await expect(dialog.locator('div.dialog[part="base"]')).toBeHidden();
   const clearedVars = await page.locator('scion-review-note-dialog').evaluate((host) => ({
-    h: (host as HTMLElement).style.getPropertyValue('--note-dialog-vv-height'),
-    t: (host as HTMLElement).style.getPropertyValue('--note-dialog-vv-top'),
+    h: (host as HTMLElement).style.getPropertyValue('--scion-dialog-vv-height'),
+    t: (host as HTMLElement).style.getPropertyValue('--scion-dialog-vv-top'),
   }));
   expect(clearedVars).toEqual({ h: '', t: '' });
 }
@@ -650,7 +650,7 @@ test.describe('desktop width', () => {
     await expect(note).toBeFocused();
 
     // Even if visualViewport shrinks on desktop, desktop CSS ignores mobile
-    // --note-dialog-vv-* rules so sl-dialog::part(base) stays full-viewport centered.
+    // --scion-dialog-vv-* rules so sl-dialog::part(base) stays full-viewport centered.
     await page.evaluate(() =>
       (window as unknown as VisualViewportWindow).__setReviewVisualViewport?.(400, 50)
     );

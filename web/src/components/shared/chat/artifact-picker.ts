@@ -41,6 +41,7 @@ import {
 import '../artifact-publish-dialog.js';
 import { principalLabel, principalName, projectName } from '../../../client/principal-names.js';
 import { formatInstant, formatRelative } from '../../../utils/time.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../dialog-keyboard.js';
 
 /** An artifact picked in the composer, waiting to be sent. */
 export interface PendingArtifact {
@@ -66,6 +67,8 @@ const NAME_LOOKUP_CONCURRENCY = 6;
 
 @customElement('scion-artifact-picker')
 export class ScionArtifactPicker extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
+
   /** Whether the dialog is shown. The host sets it and clears it on close. */
   @property({ type: Boolean })
   open = false;
@@ -454,6 +457,8 @@ export class ScionArtifactPicker extends LitElement {
   }
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: contents;
     }

@@ -34,6 +34,7 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../dialog-keyboard.js';
 import { live } from 'lit/directives/live.js';
 import { apiFetch, parseApiError } from '../../../client/api.js';
 import { chatNotifications } from '../../../client/chat-notifications.js';
@@ -537,6 +538,7 @@ export interface RailRefreshDetail {
 
 @customElement('scion-chat-space-rail')
 export class ScionChatSpaceRail extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   /** Currently selected conversation key. */
   @property()
   selectedKey = '';
@@ -790,6 +792,8 @@ export class ScionChatSpaceRail extends LitElement {
   private _deletedProjectGroupIds = new Set<string>();
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     ${touchMenuItemStyles}
 
     :host {

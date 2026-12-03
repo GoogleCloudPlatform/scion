@@ -27,6 +27,7 @@ import { paginateAll } from '../../client/paginate-all.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
 import { resourceStyles } from '../shared/resource-styles.js';
+import { DialogKeyboardController } from '../shared/dialog-keyboard.js';
 import {
   FALLBACK_TRIGGER_DIALECTS,
   fireStatusBadgeVariant,
@@ -69,6 +70,7 @@ import './notify-editor.js';
 
 @customElement('scion-trigger-list')
 export class ScionTriggerList extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   readonly _zone = new DisplayZoneController(this);
 
   @property({ type: String })

@@ -42,6 +42,7 @@
 
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { extractGitRemoteHost } from '../../client/git-remote.js';
@@ -117,6 +118,7 @@ function parseKnownHostsLineHosts(line: string): Array<{ host: string; port: num
 
 @customElement('scion-project-git-access-card')
 export class ScionProjectGitAccessCard extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   @property({ type: String })
   projectId = '';
 
@@ -181,6 +183,8 @@ export class ScionProjectGitAccessCard extends LitElement {
   private copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
     }

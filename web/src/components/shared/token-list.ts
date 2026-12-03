@@ -30,6 +30,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import type { Project } from '../../shared/types.js';
 import { apiFetch, extractApiError, parseApiError } from '../../client/api.js';
 import { resourceStyles } from './resource-styles.js';
+import { DialogKeyboardController } from './dialog-keyboard.js';
 import { showToast } from '../../utils/toast.js';
 import { copyToClipboard, showCopyFailedToast } from '../../utils/clipboard.js';
 import { showConfirm } from './confirm-dialog.js';
@@ -1308,6 +1309,7 @@ function filterScopesForBoundary(scopes: ScopeOption[], kind: TokenBoundaryKind)
 
 @customElement('scion-token-list')
 export class ScionTokenList extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   /** Re-renders absolute times when the display timezone changes. */
   readonly _zone = new DisplayZoneController(this);
 

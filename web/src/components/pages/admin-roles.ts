@@ -23,6 +23,7 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { formatRelative } from '../../utils/time.js';
@@ -88,6 +89,7 @@ interface ImportResult {
 
 @customElement('scion-page-admin-roles')
 export class ScionPageAdminRoles extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   @state() private loading = true;
   @state() private roles: RoleDefinition[] = [];
   @state() private error: string | null = null;
@@ -114,6 +116,8 @@ export class ScionPageAdminRoles extends LitElement {
   @state() private actionFeedback: { message: string; variant: 'success' | 'danger' } | null = null;
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
     }

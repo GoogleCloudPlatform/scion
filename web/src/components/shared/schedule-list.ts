@@ -28,6 +28,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { paginateAll, PaginationError } from '../../client/paginate-all.js';
 import { resourceStyles } from './resource-styles.js';
+import { DialogKeyboardController } from './dialog-keyboard.js';
 import { browserTimeZone, formatInstantWithZone, formatRelative } from '../../utils/time.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { FEATURE_FLAGS_CHANGED_EVENT, execSchedulesEnabled } from '../../utils/feature-flags.js';
@@ -268,6 +269,7 @@ export function parseScheduleWake(sched: Pick<Schedule, 'eventType' | 'payload'>
 
 @customElement('scion-schedule-list')
 export class ScionScheduleList extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   /** Re-renders next-run instants when the display timezone changes. */
   readonly _zone = new DisplayZoneController(this);
 

@@ -44,6 +44,7 @@ import { customElement, property, state, query } from 'lit/decorators.js';
 
 import type { PageData, Agent, Project, DeletionInfo } from '../../shared/types.js';
 import { agentMemberBadgeStatus, suspendedStatusLabel } from '../../shared/agent-state-display.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 import '../shared/status-badge.js';
 import { apiFetch, parseApiError } from '../../client/api.js';
 import { navigateTo, pushRoute, replaceRoute, stateManager } from '../../client/main.js';
@@ -538,6 +539,8 @@ function isTapPointer(type: string | undefined): boolean {
 
 @customElement('scion-page-chat')
 export class ScionPageChat extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
+
   @property({ type: Object })
   pageData: PageData | null = null;
 
@@ -1209,6 +1212,7 @@ export class ScionPageChat extends LitElement {
 
   static override styles = css`
     ${touchMenuItemStyles}
+    ${keyboardSafeDialogStyles}
 
     :host {
       display: flex;
@@ -1741,17 +1745,6 @@ export class ScionPageChat extends LitElement {
 
       .desktop-members {
         display: none;
-      }
-
-      /* Fit the promote dialog to the frame, which the open keyboard
-         shrinks below the layout viewport the dialog is positioned in. */
-      .promote-dialog::part(base) {
-        bottom: auto;
-        height: var(--scion-app-height, 100dvh);
-      }
-
-      .promote-dialog::part(panel) {
-        max-height: calc(100% - 1rem);
       }
 
       .empty-state .subtitle.desktop-only {

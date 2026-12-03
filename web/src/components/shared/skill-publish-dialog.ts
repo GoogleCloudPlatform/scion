@@ -23,6 +23,7 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
 
 import type { SkillVersion } from '../../shared/types.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
@@ -36,6 +37,7 @@ interface SelectedFile {
 
 @customElement('scion-skill-publish-dialog')
 export class ScionSkillPublishDialog extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   @property({ type: String }) skillId = '';
   @property({ type: Boolean, reflect: true }) open = false;
   @property({ type: String }) latestVersion = '';
@@ -50,6 +52,8 @@ export class ScionSkillPublishDialog extends LitElement {
   private fileInputRef: HTMLInputElement | null = null;
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: contents;
     }

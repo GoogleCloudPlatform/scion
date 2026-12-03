@@ -28,6 +28,7 @@
 import { LitElement, html, css, nothing } from 'lit';
 import type { TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../dialog-keyboard.js';
 
 import {
   artifactPagePath,
@@ -67,6 +68,7 @@ type SaveMode = 'new' | 'version';
 
 @customElement('scion-attachment-save-dialog')
 export class ScionAttachmentSaveDialog extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   @property({ type: Boolean, reflect: true })
   open = false;
 
@@ -105,6 +107,8 @@ export class ScionAttachmentSaveDialog extends LitElement {
   private copyTimer: ReturnType<typeof setTimeout> | null = null;
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     sl-dialog::part(panel) {
       width: min(520px, 95vw);
     }

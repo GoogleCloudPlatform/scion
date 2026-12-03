@@ -653,4 +653,55 @@ describe('<scion-chat-decisions> dismissed state (ptone/scion#8213)', () => {
     await elSusp.updateComplete;
     expect(elSusp.shadowRoot!.querySelector('sl-dialog[data-dismiss-dialog]')).toBeNull();
   });
+
+  it('tracks visualViewport and scrolls the Reason field into view while the dismiss dialog is open (ptone/scion#10858)', async () => {
+    const listeners = new Map<string, Set<() => void>>();
+    const vv = {
+      height: 844,
+      offsetTop: 0,
+      addEventListener(type: string, fn: () => void) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(fn);
+      },
+      removeEventListener(type: string, fn: () => void) {
+        listeners.get(type)?.delete(fn);
+      },
+    };
+    vi.stubGlobal('visualViewport', vv);
+    try {
+      apiFetch.mockResolvedValueOnce(res(200, { id: 'a1', name: 'release-bot', phase: 'running' }));
+      const el = await mount([view()], {
+        surface: 'decisions_page',
+        conversationLabel: '#release',
+      });
+      expect(el.style.getPropertyValue('--scion-dialog-vv-height')).toBe('');
+
+      // Open the dismiss dialog.
+      el.shadowRoot!.querySelector<HTMLElement>('[data-dismiss-menu-item]')!.click();
+      await el.updateComplete;
+      expect(el.style.getPropertyValue('--scion-dialog-vv-height')).toBe('844px');
+      expect(el.style.getPropertyValue('--scion-dialog-vv-top')).toBe('0px');
+
+      // Focus the Reason (optional) textarea and simulate iOS keyboard resize + pan.
+      const reason = el.shadowRoot!.querySelector<HTMLElement>('[data-dismiss-reason]')!;
+      const scrollSpy = vi.spyOn(reason, 'scrollIntoView').mockImplementation(() => {});
+      reason.dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: true }));
+      expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+
+      vv.height = 360;
+      vv.offsetTop = 44;
+      for (const fn of listeners.get('resize') ?? []) fn();
+      expect(el.style.getPropertyValue('--scion-dialog-vv-height')).toBe('360px');
+      expect(el.style.getPropertyValue('--scion-dialog-vv-top')).toBe('44px');
+
+      // Closing clears inline visualViewport vars and removes listeners.
+      el.shadowRoot!.querySelector<HTMLElement>('[data-dismiss-cancel]')!.click();
+      await el.updateComplete;
+      expect(el.style.getPropertyValue('--scion-dialog-vv-height')).toBe('');
+      expect(el.style.getPropertyValue('--scion-dialog-vv-top')).toBe('');
+      expect((listeners.get('resize')?.size ?? 0) + (listeners.get('scroll')?.size ?? 0)).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

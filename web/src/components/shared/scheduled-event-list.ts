@@ -28,6 +28,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { PaginationError } from '../../client/paginate-all.js';
 import { resourceStyles } from './resource-styles.js';
+import { DialogKeyboardController } from './dialog-keyboard.js';
 import {
   effectiveTimeZone,
   formatInstantWithZone,
@@ -106,6 +107,7 @@ function createTabState(loading = false): TabState {
 
 @customElement('scion-scheduled-event-list')
 export class ScionScheduledEventList extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   /**
    * Re-renders this list when the effective display zone changes (review
    * R4-1), so the create dialog's "Times in: <zone>" label never shows a

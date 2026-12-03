@@ -26,6 +26,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { resourceStyles } from './resource-styles.js';
+import { DialogKeyboardController } from './dialog-keyboard.js';
 import type { Subscription, SubscriptionScope } from '../../shared/types.js';
 import { formatRelative } from '../../utils/time.js';
 import {
@@ -45,6 +46,7 @@ interface SubscriptionTemplate {
 
 @customElement('scion-subscription-manager')
 export class ScionSubscriptionManager extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   @property() projectId = '';
   @property() agentId?: string;
   @property({ type: Boolean }) compact = false;

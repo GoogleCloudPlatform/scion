@@ -31,6 +31,7 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
 
 import { apiFetch, apiFetchAllPages, extractApiError } from '../../client/api.js';
 import { showToast } from '../../utils/toast.js';
@@ -80,6 +81,7 @@ interface ResourceItem {
 
 @customElement('scion-resource-list')
 export class ScionResourceList extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   /** Which resource type to list. */
   @property({ type: String })
   kind: ResourceKind = 'template';
@@ -175,6 +177,8 @@ export class ScionResourceList extends LitElement {
   @state() private globalError = '';
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
     }

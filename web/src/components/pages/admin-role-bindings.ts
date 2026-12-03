@@ -27,6 +27,7 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import type { SecurityReviewDetail } from '../shared/security-review-dialog.js';
@@ -96,6 +97,7 @@ const BUILT_IN_PROJECT_MEMBERSHIP_ROLES = ['project-owner', 'project-admin', 'pr
 
 @customElement('scion-page-admin-role-bindings')
 export class ScionPageAdminRoleBindings extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   /**
    * Re-renders this page when the effective display zone changes (review
    * R4-1), so the create dialog's "Times in: <zone>" label never shows a
@@ -156,6 +158,8 @@ export class ScionPageAdminRoleBindings extends LitElement {
   @state() private replaceDialogError: string | null = null;
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
     }

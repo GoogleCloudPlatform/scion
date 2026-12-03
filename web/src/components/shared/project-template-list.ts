@@ -24,6 +24,7 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { fetchHubProjectCapabilities } from '../../client/hub-capabilities.js';
@@ -50,6 +51,7 @@ interface ProjectItem {
 
 @customElement('scion-project-template-list')
 export class ScionProjectTemplateList extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   /** Re-renders absolute times when the display timezone changes. */
   readonly _zone = new DisplayZoneController(this);
 
@@ -90,6 +92,8 @@ export class ScionProjectTemplateList extends LitElement {
   @state() private deleteError = '';
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
     }

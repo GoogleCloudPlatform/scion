@@ -22,6 +22,7 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 
 import type { PageData, Skill, SkillVersion, SkillDownloadUrl } from '../../shared/types.js';
 import { can } from '../../shared/types.js';
@@ -41,6 +42,7 @@ import { visibleInterval } from '../../client/visible-interval.js';
 
 @customElement('scion-page-skill-detail')
 export class ScionPageSkillDetail extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   @property({ type: Object }) pageData: PageData | null = null;
   @property({ type: String }) skillId = '';
 
@@ -72,6 +74,8 @@ export class ScionPageSkillDetail extends LitElement {
   @state() private filesLoading = false;
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
     }

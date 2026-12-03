@@ -26,6 +26,7 @@
 import { LitElement, html, css, nothing } from 'lit';
 import type { PropertyValues, TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 
 import { apiFetch, extractApiError, parseApiError } from '../../client/api.js';
 import { loadAdminStatus } from '../../client/admin-status.js';
@@ -512,6 +513,7 @@ const RUN_CHECK_INTERVAL_MS = 5_000;
 
 @customElement('scion-page-admin-maintenance')
 export class ScionPageAdminMaintenance extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   /** Re-renders absolute times when the display timezone changes. */
   readonly _zone = new DisplayZoneController(this);
 
@@ -738,6 +740,8 @@ export class ScionPageAdminMaintenance extends LitElement {
   private updateCheckResult: UpdateCheckResult | null = null;
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     .preflight-banner {
       display: flex;
       align-items: flex-start;

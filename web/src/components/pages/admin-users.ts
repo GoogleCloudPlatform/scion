@@ -23,6 +23,7 @@
 
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 import { keyed } from 'lit/directives/keyed.js';
 
 import { can, type AdminUser, type UserRole } from '../../shared/types.js';
@@ -308,6 +309,7 @@ type FeedbackVariant = 'success' | 'danger' | 'warning' | 'primary';
 
 @customElement('scion-page-admin-users')
 export class ScionPageAdminUsers extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   @state()
   private loading = true;
 
@@ -441,6 +443,7 @@ export class ScionPageAdminUsers extends LitElement {
   private deletionPanelSession = 0;
 
   static override styles = [
+    keyboardSafeDialogStyles,
     invitedStatusTagStyles,
     css`
       :host {

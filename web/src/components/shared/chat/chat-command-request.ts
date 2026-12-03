@@ -76,6 +76,7 @@ import {
   messageActionBannerStyles,
   messageActionRowStatusClass,
 } from './message-action-state.js';
+import { DialogKeyboardController } from '../dialog-keyboard.js';
 
 export interface CommandRequestApprovedDetail {
   rowId: string;
@@ -155,6 +156,7 @@ function runStatusTone(status: string): string {
 @customElement('scion-chat-command-request')
 export class ScionChatCommandRequest extends LitElement {
   readonly _zone = new DisplayZoneController(this);
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
 
   private readonly actionState = new MessageActionStateController<CommandRequestUpdatedEvent>(
     this,

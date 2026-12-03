@@ -22,6 +22,7 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 
 import type { SkillRegistry } from '../../shared/types.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
@@ -41,6 +42,7 @@ interface PinnedHash {
 
 @customElement('scion-page-admin-skill-registry-detail')
 export class ScionPageAdminSkillRegistryDetail extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
   @property({ type: String }) registryId = '';
 
   @state() private loading = true;
@@ -71,6 +73,8 @@ export class ScionPageAdminSkillRegistryDetail extends LitElement {
   @state() private actionLoading: Record<string, boolean> = {};
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
     }
