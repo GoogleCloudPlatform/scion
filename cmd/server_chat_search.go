@@ -17,6 +17,7 @@ package cmd
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"log"
 	"log/slog"
 	"time"
@@ -89,7 +90,7 @@ var ensureChatSearchTrigramIndexFn = entc.EnsureChatSearchTrigramIndexWithAdviso
 // holds only one pool connection; if another replica holds the lock, this
 // replica skips cleanly.
 func startChatSearchTrigramIndexBuilder(ctx context.Context, cfg *config.GlobalConfig, db *sql.DB) {
-	if db == nil {
+	if db == nil || cfg == nil {
 		return
 	}
 	switch cfg.Database.Driver {
@@ -99,6 +100,12 @@ func startChatSearchTrigramIndexBuilder(ctx context.Context, cfg *config.GlobalC
 	}
 	driver := cfg.Database.Driver
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("Chat search trigram index builder: recovered from panic; will retry on next start",
+					"panic_type", fmt.Sprintf("%T", r))
+			}
+		}()
 		status, err := ensureChatSearchTrigramIndexFn(ctx, db, driver, int64(store.LockChatSearchTrigramIndex), slog.Default())
 		if err != nil {
 			if ctx.Err() != nil {

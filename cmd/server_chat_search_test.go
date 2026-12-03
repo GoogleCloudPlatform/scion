@@ -77,6 +77,72 @@ func TestStartChatSearchTrigramIndexBuilder_PostgresAcquiresLockAndRuns(t *testi
 	}
 }
 
+func TestStartChatSearchTrigramIndexBuilder_NilConfigNoOp(t *testing.T) {
+	called := make(chan struct{}, 1)
+	orig := ensureChatSearchTrigramIndexFn
+	ensureChatSearchTrigramIndexFn = func(context.Context, *sql.DB, string, int64, *slog.Logger) (entc.TrigramIndexStatus, error) {
+		called <- struct{}{}
+		return entc.TrigramIndexCreated, nil
+	}
+	t.Cleanup(func() { ensureChatSearchTrigramIndexFn = orig })
+
+	require.NotPanics(t, func() {
+		startChatSearchTrigramIndexBuilder(context.Background(), nil, new(sql.DB))
+	})
+
+	select {
+	case <-called:
+		t.Fatal("trigram index builder must not run when cfg is nil")
+	case <-time.After(30 * time.Millisecond):
+	}
+}
+
+type channelSlogHandler struct {
+	records chan slog.Record
+}
+
+func (h *channelSlogHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h *channelSlogHandler) Handle(_ context.Context, r slog.Record) error {
+	h.records <- r.Clone()
+	return nil
+}
+func (h *channelSlogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *channelSlogHandler) WithGroup(string) slog.Handler      { return h }
+
+func TestStartChatSearchTrigramIndexBuilder_RecoversPanic(t *testing.T) {
+	origFn := ensureChatSearchTrigramIndexFn
+	ensureChatSearchTrigramIndexFn = func(context.Context, *sql.DB, string, int64, *slog.Logger) (entc.TrigramIndexStatus, error) {
+		panic("secret-dsn-payload")
+	}
+	t.Cleanup(func() { ensureChatSearchTrigramIndexFn = origFn })
+
+	handler := &channelSlogHandler{records: make(chan slog.Record, 1)}
+	origLogger := slog.Default()
+	slog.SetDefault(slog.New(handler))
+	t.Cleanup(func() { slog.SetDefault(origLogger) })
+
+	cfg := &config.GlobalConfig{}
+	cfg.Database.Driver = "postgres"
+	startChatSearchTrigramIndexBuilder(context.Background(), cfg, new(sql.DB))
+
+	select {
+	case rec := <-handler.records:
+		assert.Equal(t, slog.LevelError, rec.Level)
+		attrs := map[string]string{}
+		rec.Attrs(func(a slog.Attr) bool {
+			attrs[a.Key] = a.Value.String()
+			return true
+		})
+		assert.Equal(t, "string", attrs["panic_type"])
+		assert.NotContains(t, rec.Message, "secret-dsn-payload")
+		for _, v := range attrs {
+			assert.NotContains(t, v, "secret-dsn-payload")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for recovered panic log")
+	}
+}
+
 // TestRunServerStart_WiresChatSearchTrigramIndexBuilder is a structural wiring
 // guard ensuring runServerStart in server_foreground.go starts the trigram
 // index builder after initializing the web chat store (SetWebChatStore).
