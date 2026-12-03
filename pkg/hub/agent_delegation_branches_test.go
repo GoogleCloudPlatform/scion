@@ -133,7 +133,7 @@ func TestProjectResourceRoute_ResolvesOnlyTheExactPath(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, projectResourceRouteID, route.RouteID)
 	assert.Equal(t, opProjectRead, route.OperationID)
-	assert.Equal(t, delegatedRouteTarget{Type: "project", ID: "p-1"}, route.Target)
+	assert.Equal(t, DelegatedRouteTarget{Type: "project", ID: "p-1"}, route.Target)
 
 	route, ok = resolveProjectResourceRoute(http.MethodGet, "/api/v1/projects/p-1__my-project")
 	require.True(t, ok)
@@ -173,7 +173,7 @@ func TestResolveDelegatedRoute_OnlyOnItsMuxPatterns(t *testing.T) {
 	require.NotNil(t, agentRoute)
 	assert.Equal(t, DelegatedRouteID(AgentRouteRoot), route.RouteID)
 	assert.Equal(t, opAgentRead, route.OperationID)
-	assert.Equal(t, delegatedRouteTarget{Type: "agent", ID: "a-1"}, route.Target)
+	assert.Equal(t, DelegatedRouteTarget{Type: "agent", ID: "a-1"}, route.Target)
 
 	route, agentRoute, ok = resolveDelegatedRoute(RouteMetadata{RouteID: "projects.byId"}, http.MethodGet, "/api/v1/projects/p-1")
 	require.True(t, ok)
@@ -188,13 +188,13 @@ func TestResolveDelegatedRoute_OnlyOnItsMuxPatterns(t *testing.T) {
 	require.NotNil(t, agentRoute)
 	assert.Equal(t, DelegatedRouteID(ProjectAgentRouteActionMessage), route.RouteID)
 	assert.Equal(t, opAgentActionMessage, route.OperationID)
-	assert.Equal(t, delegatedRouteTarget{Type: "agent", ID: "a-slug", ProjectID: pid}, route.Target)
+	assert.Equal(t, DelegatedRouteTarget{Type: "agent", ID: "a-slug", ProjectID: pid}, route.Target)
 
 	route, _, ok = resolveDelegatedRoute(RouteMetadata{RouteID: "agents.byId"}, http.MethodGet, "/api/v1/agents/a-1/pty")
 	require.True(t, ok)
 	assert.Equal(t, DelegatedRouteID(AgentRoutePTY), route.RouteID)
 	assert.Equal(t, opAgentAttach, route.OperationID)
-	assert.Equal(t, delegatedRouteTarget{Type: "agent", ID: "a-1"}, route.Target)
+	assert.Equal(t, DelegatedRouteTarget{Type: "agent", ID: "a-1"}, route.Target)
 
 	_, _, ok = resolveDelegatedRoute(RouteMetadata{RouteID: "projects.list"}, http.MethodGet, "/api/v1/projects/p-1")
 	assert.False(t, ok)
@@ -241,7 +241,7 @@ func TestAdmitDelegatedHandler_DeniesUnlessAdmittedForThisOperationAndTarget(t *
 	}
 	withTarget := func(typ, id string) ctxFn {
 		return func(ctx context.Context) context.Context {
-			return contextWithDelegatedTarget(ctx, delegatedRouteTarget{Type: typ, ID: id})
+			return ContextWithDelegatedTarget(ctx, DelegatedRouteTarget{Type: typ, ID: id})
 		}
 	}
 	cases := []struct {
@@ -260,7 +260,7 @@ func TestAdmitDelegatedHandler_DeniesUnlessAdmittedForThisOperationAndTarget(t *
 		{"target with another ID", delegated, []ctxFn{withEntry(agentEntry), withTarget("agent", "a-2")}, opAgentRead, agentRes, false},
 		{"empty resource ID", delegated, []ctxFn{withEntry(agentEntry), withTarget("agent", "a-1")}, opAgentRead, Resource{Type: "agent"}, false},
 		{"project-form target", delegated, []ctxFn{withEntry(agentEntry), func(ctx context.Context) context.Context {
-			return contextWithDelegatedTarget(ctx, delegatedRouteTarget{Type: "agent", ID: "a-1", ProjectID: "p-1"})
+			return ContextWithDelegatedTarget(ctx, DelegatedRouteTarget{Type: "agent", ID: "a-1", ProjectID: "p-1"})
 		}}, opAgentRead, agentRes, false},
 		{"non-delegated caller without any admission", NewAuthenticatedUser("u-1", "u@example.com", "U", "member", "web"), nil, opAgentRead, agentRes, true},
 	}
@@ -310,8 +310,8 @@ func TestAdmitDelegatedListHandler_DeniesUnlessAdmittedForThisListAndCollection(
 	withEntry := func(e AgentDelegationAdmission) ctxFn {
 		return func(ctx context.Context) context.Context { return ContextWithDelegatedAdmission(ctx, e) }
 	}
-	withTarget := func(tg delegatedRouteTarget) ctxFn {
-		return func(ctx context.Context) context.Context { return contextWithDelegatedTarget(ctx, tg) }
+	withTarget := func(tg DelegatedRouteTarget) ctxFn {
+		return func(ctx context.Context) context.Context { return ContextWithDelegatedTarget(ctx, tg) }
 	}
 	otherID := hubAgentCollectionTarget
 	otherID.ID = "elsewhere"
@@ -379,23 +379,23 @@ func TestAdmitDelegatedAgentHandler_DeniesUnlessTheRouteNamesTheAgent(t *testing
 		name     string
 		identity Identity
 		entry    *AgentDelegationAdmission
-		target   *delegatedRouteTarget
+		target   *DelegatedRouteTarget
 		op       authzop.OperationID
 		agent    *store.Agent
 		allowed  bool
 	}{
-		{"by ID", delegated, &byID, &delegatedRouteTarget{Type: "agent", ID: "a-1"}, opAgentActionMessage, agent, true},
-		{"project form by slug", delegated, &projectForm, &delegatedRouteTarget{Type: "agent", ID: "a-slug", ProjectID: "p-1"}, opAgentActionMessage, agent, true},
-		{"project form by ID", delegated, &projectForm, &delegatedRouteTarget{Type: "agent", ID: "a-1", ProjectID: "p-1"}, opAgentActionMessage, agent, true},
-		{"attach handshake", delegated, &pty, &delegatedRouteTarget{Type: "agent", ID: "a-1"}, opAgentAttach, agent, true},
-		{"by-ID route names the slug", delegated, &byID, &delegatedRouteTarget{Type: "agent", ID: "a-slug"}, opAgentActionMessage, agent, false},
-		{"project form in another project", delegated, &projectForm, &delegatedRouteTarget{Type: "agent", ID: "a-slug", ProjectID: "p-2"}, opAgentActionMessage, agent, false},
-		{"another agent", delegated, &byID, &delegatedRouteTarget{Type: "agent", ID: "a-2"}, opAgentActionMessage, agent, false},
-		{"admitted for another operation", delegated, &pty, &delegatedRouteTarget{Type: "agent", ID: "a-1"}, opAgentActionMessage, agent, false},
-		{"no admission entry", delegated, nil, &delegatedRouteTarget{Type: "agent", ID: "a-1"}, opAgentActionMessage, agent, false},
+		{"by ID", delegated, &byID, &DelegatedRouteTarget{Type: "agent", ID: "a-1"}, opAgentActionMessage, agent, true},
+		{"project form by slug", delegated, &projectForm, &DelegatedRouteTarget{Type: "agent", ID: "a-slug", ProjectID: "p-1"}, opAgentActionMessage, agent, true},
+		{"project form by ID", delegated, &projectForm, &DelegatedRouteTarget{Type: "agent", ID: "a-1", ProjectID: "p-1"}, opAgentActionMessage, agent, true},
+		{"attach handshake", delegated, &pty, &DelegatedRouteTarget{Type: "agent", ID: "a-1"}, opAgentAttach, agent, true},
+		{"by-ID route names the slug", delegated, &byID, &DelegatedRouteTarget{Type: "agent", ID: "a-slug"}, opAgentActionMessage, agent, false},
+		{"project form in another project", delegated, &projectForm, &DelegatedRouteTarget{Type: "agent", ID: "a-slug", ProjectID: "p-2"}, opAgentActionMessage, agent, false},
+		{"another agent", delegated, &byID, &DelegatedRouteTarget{Type: "agent", ID: "a-2"}, opAgentActionMessage, agent, false},
+		{"admitted for another operation", delegated, &pty, &DelegatedRouteTarget{Type: "agent", ID: "a-1"}, opAgentActionMessage, agent, false},
+		{"no admission entry", delegated, nil, &DelegatedRouteTarget{Type: "agent", ID: "a-1"}, opAgentActionMessage, agent, false},
 		{"no route target", delegated, &byID, nil, opAgentActionMessage, agent, false},
-		{"project target", delegated, &byID, &delegatedRouteTarget{Type: "project", ID: "a-1"}, opAgentActionMessage, agent, false},
-		{"nil agent", delegated, &byID, &delegatedRouteTarget{Type: "agent", ID: "a-1"}, opAgentActionMessage, nil, false},
+		{"project target", delegated, &byID, &DelegatedRouteTarget{Type: "project", ID: "a-1"}, opAgentActionMessage, agent, false},
+		{"nil agent", delegated, &byID, &DelegatedRouteTarget{Type: "agent", ID: "a-1"}, opAgentActionMessage, nil, false},
 		{"non-delegated caller without any admission", NewAuthenticatedUser("u-1", "u@example.com", "U", "member", "web"), nil, nil, opAgentActionMessage, agent, true},
 	}
 	for _, tc := range cases {
@@ -405,7 +405,7 @@ func TestAdmitDelegatedAgentHandler_DeniesUnlessTheRouteNamesTheAgent(t *testing
 				ctx = ContextWithDelegatedAdmission(ctx, *tc.entry)
 			}
 			if tc.target != nil {
-				ctx = contextWithDelegatedTarget(ctx, *tc.target)
+				ctx = ContextWithDelegatedTarget(ctx, *tc.target)
 			}
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/a-1/message", nil).WithContext(ctx)
 			rec := httptest.NewRecorder()

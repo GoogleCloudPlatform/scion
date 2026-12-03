@@ -20,7 +20,6 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -46,191 +45,6 @@ import (
 // for a sorted (sort=) or ID-filtered (ids=) hub agent list: a delegated
 // list serves the default order only.
 const errCodeDelegatedListSortUnsupported = "delegated_list_sort_unsupported"
-
-// errDelegatedListAdmissionSet is returned when a request's list admission
-// is set a second time.
-var errDelegatedListAdmissionSet = errors.New("delegated list admission already set")
-
-// delegatedListMode is the shape of a delegated list scope.
-type delegatedListMode int
-
-const (
-	// delegatedListNone lists nothing.
-	delegatedListNone delegatedListMode = iota
-	// delegatedListExplicit lists items of an explicit project set.
-	delegatedListExplicit
-	// delegatedListAllProjects lists items of any project, less the
-	// excluded ones. Only a hub-bounded grant whose authorizing user has
-	// an unrestricted list scope gets it.
-	delegatedListAllProjects
-)
-
-// delegatedListScope is the tagged scope the delegated list arm returns.
-// Whatever the mode, an item is returned only when its own project is in
-// the scope, admits the authorizing user for the item permission, and the
-// item filter allows the item.
-type delegatedListScope struct {
-	Mode delegatedListMode
-	// ProjectIDs is the explicit project set (Explicit mode): the
-	// authorizing user's set intersected with the grant boundary.
-	ProjectIDs []string
-	// Excluded lists projects an access constraint removes from an
-	// unrestricted scope (AllProjects mode).
-	Excluded []string
-}
-
-// admitsProject reports whether projectID is inside the scope.
-func (sc delegatedListScope) admitsProject(projectID string) bool {
-	if projectID == "" {
-		return false
-	}
-	switch sc.Mode {
-	case delegatedListExplicit:
-		return slices.Contains(sc.ProjectIDs, projectID)
-	case delegatedListAllProjects:
-		return !slices.Contains(sc.Excluded, projectID)
-	default:
-		return false
-	}
-}
-
-// listItemOutcome is the item filter's decision for one item.
-type listItemOutcome uint8
-
-const (
-	listItemAllowed listItemOutcome = iota + 1
-	listItemDenied
-	listItemDroppedByAdmission
-)
-
-// listFilterCollector is the request-scoped state of a delegated list's
-// item filter. routeGuard installs one for every admitted list route and
-// flushes it once when the request ends. Each distinct item is decided and
-// counted once, however many passes of the list examine it.
-type listFilterCollector struct {
-	itemPermission string
-
-	mu sync.Mutex
-	// started is set when the list arm runs; a request that never reached
-	// it writes no aggregated record.
-	started bool
-	// complete is set when the handler finished its list.
-	complete bool
-	flushed  bool
-	// resourceType is the item resource type, recorded on the aggregated
-	// record.
-	resourceType string
-	scope        delegatedListScope
-	scopeSet     bool
-	// itemChecked and itemCode cache the per-request part of the item
-	// decision (the route, chain and permission checks): "" when it
-	// passed, otherwise the code every item is denied with.
-	itemChecked bool
-	itemCode    string
-	itemState   *DelegatedRequestState
-
-	decided   map[string]listItemOutcome
-	allowed   int
-	denied    int
-	dropped   int
-	deniedIDs []string
-	truncated bool
-}
-
-func newListFilterCollector(itemPermission string) *listFilterCollector {
-	return &listFilterCollector{itemPermission: itemPermission, decided: map[string]listItemOutcome{}}
-}
-
-type listFilterCollectorKey struct{}
-
-func contextWithListFilterCollector(ctx context.Context, c *listFilterCollector) context.Context {
-	return context.WithValue(ctx, listFilterCollectorKey{}, c)
-}
-
-func listFilterCollectorFromContext(ctx context.Context) *listFilterCollector {
-	c, _ := ctx.Value(listFilterCollectorKey{}).(*listFilterCollector)
-	return c
-}
-
-// setDelegatedListAdmission records the request's list scope. The list arm
-// sets it exactly once; a second call is a server error.
-func (c *listFilterCollector) setDelegatedListAdmission(resourceType string, scope delegatedListScope) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.scopeSet {
-		return errDelegatedListAdmissionSet
-	}
-	c.resourceType = resourceType
-	c.scope = scope
-	c.scopeSet = true
-	return nil
-}
-
-// start marks that the list arm ran, so the request writes its aggregated
-// record.
-func (c *listFilterCollector) start() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.started = true
-}
-
-// markComplete records that the handler finished its list.
-func (c *listFilterCollector) markComplete() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.complete = true
-}
-
-// allowedItem reports whether the item filter allowed resource in this
-// request.
-func (c *listFilterCollector) allowedItem(resource Resource) bool {
-	if c == nil || resource.ID == "" {
-		return false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return resource.Type == c.resourceType && c.decided[resource.ID] == listItemAllowed
-}
-
-// record stores the outcome of a newly decided item.
-func (c *listFilterCollector) record(id string, outcome listItemOutcome) {
-	c.decided[id] = outcome
-	switch outcome {
-	case listItemAllowed:
-		c.allowed++
-		return
-	case listItemDroppedByAdmission:
-		c.dropped++
-	default:
-		c.denied++
-	}
-	if len(c.deniedIDs) < store.DecisionAuditListFilterMaxDeniedIDs {
-		c.deniedIDs = append(c.deniedIDs, id)
-	} else {
-		c.truncated = true
-	}
-}
-
-// summary returns the aggregated record's list-filter block and whether
-// the record is due: the list arm ran and no record was written yet. It
-// marks the collector flushed.
-func (c *listFilterCollector) summary() (store.DecisionAuditListFilter, string, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.started || c.flushed {
-		return store.DecisionAuditListFilter{}, "", false
-	}
-	c.flushed = true
-	return store.DecisionAuditListFilter{
-		ItemPermission:     c.itemPermission,
-		Allowed:            c.allowed,
-		Denied:             c.denied,
-		DroppedByAdmission: c.dropped,
-		DeniedIDs:          append([]string(nil), c.deniedIDs...),
-		Truncated:          c.truncated,
-		Incomplete:         !c.complete,
-	}, c.resourceType, true
-}
 
 // delegatedListScope is the delegated list arm (.design/agent-delegation.md
 // §11.8) for the list permission permissionID on items of resourceType. It
@@ -345,78 +159,12 @@ func (s *Server) delegatedListScope(ctx context.Context, d *DelegatedAgentIdenti
 // own: outcomes go to the request's collector, which writes the one
 // aggregated record.
 func (s *Server) delegatedListItemRead(ctx context.Context, identity Identity, resources []Resource) ([]bool, error) {
-	allowed := make([]bool, len(resources))
 	d, _ := identity.(*DelegatedAgentIdentity)
 	c := listFilterCollectorFromContext(ctx)
 	if d == nil || c == nil {
-		return allowed, nil
+		return make([]bool, len(resources)), nil
 	}
-	a := s.authzService
-
-	// c.mu is held across the store reads below (the route checks and each
-	// EvaluateBearerCeiling). That is safe: the collector belongs to this one
-	// request, and nothing called under the lock re-enters the collector. Do
-	// not call anything that reads it (allowedItem, capabilities) from here.
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.itemChecked {
-		c.itemChecked = true
-		st, spec, entry, code := a.agentDelegationRouteChecks(ctx, d)
-		if code == "" {
-			code = a.agentDelegationPermissionChecks(d, st, spec, entry, c.itemPermission, true)
-		}
-		c.itemCode, c.itemState = code, st
-	}
-
-	for i, r := range resources {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if r.ID == "" {
-			continue
-		}
-		if outcome, seen := c.decided[r.ID]; seen {
-			allowed[i] = outcome == listItemAllowed
-			continue
-		}
-		outcome := c.decideItem(ctx, a, d, r)
-		c.record(r.ID, outcome)
-		allowed[i] = outcome == listItemAllowed
-	}
-	return allowed, nil
-}
-
-// decideItem decides one item that was not decided yet in this request.
-// c.mu is held.
-func (c *listFilterCollector) decideItem(ctx context.Context, a *AuthzService, d *DelegatedAgentIdentity, r Resource) listItemOutcome {
-	if !c.scopeSet || r.Type != c.resourceType {
-		return listItemDroppedByAdmission
-	}
-	if c.itemCode != "" {
-		return listItemDenied
-	}
-	projectID, ok := projectOfListItem(r)
-	if !ok || !c.scope.admitsProject(projectID) {
-		return listItemDroppedByAdmission
-	}
-	_, code := a.agentDelegationTargetCheck(ctx, d, c.itemState, c.itemPermission, r, TargetScopeEvidence{})
-	switch code {
-	case "":
-		return listItemAllowed
-	case agentDelegationCodeIssuerProjectAccess, agentDelegationCodeOutsideBoundary:
-		return listItemDroppedByAdmission
-	default:
-		return listItemDenied
-	}
-}
-
-// projectOfListItem returns the project an item of a delegated list belongs
-// to: its project parent. An item without one is never listed.
-func projectOfListItem(r Resource) (string, bool) {
-	if r.ParentType != "project" || r.ParentID == "" {
-		return "", false
-	}
-	return r.ParentID, true
+	return c.filterItems(ctx, s.authzService, d, resources)
 }
 
 // flushListFilter writes the request's aggregated item-filter record, once,
@@ -426,7 +174,7 @@ func projectOfListItem(r Resource) (string, bool) {
 // did not mark its list complete; a client that goes away after a complete
 // response does not change that. It is emitted on a context that is not
 // cancelled. A request that never reached the list arm writes no record.
-func (s *Server) flushListFilter(ctx context.Context, c *listFilterCollector) {
+func (s *Server) flushListFilter(ctx context.Context, c *ListFilterCollector) {
 	summary, resourceType, due := c.summary()
 	if !due {
 		return

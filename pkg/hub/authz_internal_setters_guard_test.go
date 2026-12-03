@@ -110,6 +110,38 @@ var authzInternalSetters = map[string]authzSetterPolicy{
 			{file: "pkg/hub/authz_delegated_identity.go", fn: "delegatedAdmissionFromContext"},
 		},
 	},
+	"ContextWithDelegatedTarget": {
+		declFile: "pkg/hub/authz_delegated_identity.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/agent_delegation_routes.go", fn: "(*Server).admitDelegatedRequest"},
+		},
+	},
+	"delegatedRouteTargetKey": {
+		declFile: "pkg/hub/authz_delegated_identity.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/authz_delegated_identity.go", fn: "ContextWithDelegatedTarget"},
+			{file: "pkg/hub/authz_delegated_identity.go", fn: "delegatedTargetFromContext"},
+		},
+	},
+	"NewListFilterCollector": {
+		declFile: "pkg/hub/authz_delegated_list_state.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/agent_delegation_routes.go", fn: "(*Server).admitDelegatedRequest"},
+		},
+	},
+	"ContextWithListFilterCollector": {
+		declFile: "pkg/hub/authz_delegated_list_state.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/agent_delegation_routes.go", fn: "(*Server).admitDelegatedRequest"},
+		},
+	},
+	"listFilterCollectorKey": {
+		declFile: "pkg/hub/authz_delegated_list_state.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/authz_delegated_list_state.go", fn: "ContextWithListFilterCollector"},
+			{file: "pkg/hub/authz_delegated_list_state.go", fn: "listFilterCollectorFromContext"},
+		},
+	},
 	"NewDelegatedAgentIdentity": {
 		declFile: "pkg/hub/authz_delegated_identity.go",
 		allowed: []authzSetterCaller{
@@ -146,6 +178,7 @@ var authzInternalSetters = map[string]authzSetterPolicy{
 var authzDelegatedLiteralAllowed = map[string]authzSetterCaller{
 	"DelegatedRequestState":  {file: "pkg/hub/authz_delegated_identity.go", fn: "NewDelegatedRequestState"},
 	"DelegatedAgentIdentity": {file: "pkg/hub/authz_delegated_identity.go", fn: "NewDelegatedAgentIdentity"},
+	"ListFilterCollector":    {file: "pkg/hub/authz_delegated_list_state.go", fn: "NewListFilterCollector"},
 }
 
 // TestAuthzInternalSetters_PinnedToCallers enforces that security-sensitive
@@ -242,18 +275,31 @@ func (c dryRunRecordedAuthorityChecker) CheckRecordedAuthority() { _ = withDryRu
 					"pkg/hub/authz_delegated_identity.go": `package hub
 type delegatedRequestStateKey struct{}
 type delegatedRouteAdmissionKey struct{}
+type delegatedRouteTargetKey struct{}
 func NewDelegatedAgentIdentity(c, g any) any { return nil }
 func NewDelegatedRequestState(a any) any { return nil }
 func ContextWithDelegatedState(ctx, st any) any { _ = delegatedRequestStateKey{}; return ctx }
 func delegatedStateFromContext(ctx any) any { _ = delegatedRequestStateKey{}; return nil }
 func ContextWithDelegatedAdmission(ctx, e any) any { _ = delegatedRouteAdmissionKey{}; return ctx }
 func delegatedAdmissionFromContext(ctx any) any { _ = delegatedRouteAdmissionKey{}; return nil }
+func ContextWithDelegatedTarget(ctx, t any) any { _ = delegatedRouteTargetKey{}; return ctx }
+func delegatedTargetFromContext(ctx any) any { _ = delegatedRouteTargetKey{}; return nil }
+`,
+					"pkg/hub/authz_delegated_list_state.go": `package hub
+type listFilterCollectorKey struct{}
+func NewListFilterCollector(p string) any { return nil }
+func ContextWithListFilterCollector(ctx, c any) any { _ = listFilterCollectorKey{}; return ctx }
+func listFilterCollectorFromContext(ctx any) any { _ = listFilterCollectorKey{}; return nil }
 `,
 					"pkg/hub/auth.go": `package hub
 func UnifiedAuthMiddleware() { _ = ContextWithDelegatedState(nil, nil) }
 `,
 					"pkg/hub/agent_delegation_routes.go": `package hub
-func (s *Server) admitDelegatedRequest() { _ = ContextWithDelegatedAdmission(nil, nil) }
+func (s *Server) admitDelegatedRequest() {
+	_ = ContextWithDelegatedAdmission(nil, nil)
+	_ = ContextWithDelegatedTarget(nil, nil)
+	_ = ContextWithListFilterCollector(nil, NewListFilterCollector(""))
+}
 `,
 					"pkg/hub/agent_delegation.go": `package hub
 func (s *Server) authenticateDelegatedAgentCredential() { _ = NewDelegatedRequestState(NewDelegatedAgentIdentity(nil, nil)) }
@@ -283,6 +329,60 @@ func forged() { _ = WithReissueOverlay(nil, nil) }
 				files: map[string]string{
 					"pkg/hub/other_handler.go": `package hub
 func forged() { _ = reissueOverlayKey{} }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_context_with_delegated_target",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = ContextWithDelegatedTarget(nil, nil) }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_delegated_route_target_key",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = delegatedRouteTargetKey{} }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_context_with_list_filter_collector",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = ContextWithListFilterCollector(nil, nil) }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_list_filter_collector_key",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = listFilterCollectorKey{} }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_new_list_filter_collector",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = NewListFilterCollector("agent.read") }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_list_filter_collector_literal",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() any { return &ListFilterCollector{itemPermission: "agent.read"} }
 `,
 				},
 				wantErr: true,

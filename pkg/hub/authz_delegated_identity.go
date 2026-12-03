@@ -226,3 +226,48 @@ func delegatedAdmissionFromContext(ctx context.Context) (AgentDelegationAdmissio
 	entry, ok := ctx.Value(delegatedRouteAdmissionKey{}).(AgentDelegationAdmission)
 	return entry, ok && entry.Operation != ""
 }
+
+// DelegatedRouteTarget is the resource a delegated request's route resolves
+// to: the agent or project named in the path.
+type DelegatedRouteTarget struct {
+	Type string
+	// ID is the path segment that names the target. On the project form of
+	// an agent sub-route it is the agent's ID or its slug in ProjectID.
+	ID string
+	// ProjectID is the project of a project-form agent sub-route, resolved
+	// the way handleProjectAgents resolves it; empty on every other route.
+	ProjectID string
+}
+
+// namesAgent reports whether the route target names agent: by ID on any
+// agent route, or by slug inside the agent's own project on the project
+// form. A project-form target also requires the agent's project.
+func (t DelegatedRouteTarget) namesAgent(agent *store.Agent) bool {
+	if t.Type != "agent" || t.ID == "" || agent == nil || agent.ID == "" {
+		return false
+	}
+	if t.ProjectID == "" {
+		return t.ID == agent.ID
+	}
+	if t.ProjectID != agent.ProjectID {
+		return false
+	}
+	return t.ID == agent.ID || (agent.Slug != "" && t.ID == agent.Slug)
+}
+
+// delegatedRouteTargetKey holds the route target routeGuard resolved for an
+// admitted delegated request. Only routeGuard sets it.
+type delegatedRouteTargetKey struct{}
+
+// ContextWithDelegatedTarget attaches target to ctx under a private context
+// key. Pinned to (*Server).admitDelegatedRequest in authzInternalSetters.
+func ContextWithDelegatedTarget(ctx context.Context, target DelegatedRouteTarget) context.Context {
+	return context.WithValue(ctx, delegatedRouteTargetKey{}, target)
+}
+
+// delegatedTargetFromContext returns the route target routeGuard stored for
+// an admitted delegated request.
+func delegatedTargetFromContext(ctx context.Context) (DelegatedRouteTarget, bool) {
+	target, ok := ctx.Value(delegatedRouteTargetKey{}).(DelegatedRouteTarget)
+	return target, ok && target.ID != "" && target.Type != ""
+}
