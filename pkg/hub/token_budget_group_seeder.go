@@ -257,9 +257,9 @@ func (gs *GroupBudgetSeeder) RunSeed(ctx context.Context, payload GroupBudgetSee
 // ReconcileMissingSeeds enqueues seed passes ONLY for:
 //  1. Existing non-finalized usage_group_budget_seeds episodes (recovering lost
 //     queue items).
-//  2. Groups that currently hold at least one active pooled binding created in
-//     the current UTC month but have NO open charging episode (recovering a
-//     direct store write or failed activation write).
+//  2. Groups that currently hold at least one active pooled binding but have
+//     NO open charging episode (recovering a direct store write, failed
+//     activation write, or prior-month binding without an open episode).
 //
 // It NEVER inspects binding.UpdatedAt and NEVER re-enqueues a finalized
 // episode (D6a, R1).
@@ -312,9 +312,9 @@ func (gs *GroupBudgetSeeder) ReconcileMissingSeeds(ctx context.Context) (int, er
 		}
 	}
 
-	// 2. Recover any group with an active pooled binding created in the current
-	//    UTC month that has no open charging episode (e.g. direct store write
-	//    or lost activation write).
+	// 2. Recover any group with an active pooled binding (including bindings
+	//    created in earlier UTC months) that has no open charging episode
+	//    (e.g. direct store write or lost activation write).
 	//
 	//    Note (O6): Using binding.CreatedAt as the fallback activation timestamp
 	//    avoids ever inferring activation from binding.UpdatedAt (which would
@@ -344,12 +344,20 @@ func (gs *GroupBudgetSeeder) ReconcileMissingSeeds(ctx context.Context) (int, er
 			if b == nil || b.SubjectType != store.EntitlementSubjectGroup || b.SubjectID == "" || b.Value <= 0 {
 				continue
 			}
-			createdAt := b.CreatedAt.UTC().Truncate(time.Microsecond)
-			if createdAt.Before(monthStart) || !createdAt.Before(monthEnd) {
+			actAt := b.CreatedAt.UTC().Truncate(time.Microsecond)
+			if !actAt.Before(monthEnd) {
 				continue
 			}
-			if prev, ok := earliestCreatedByGroup[b.SubjectID]; !ok || createdAt.Before(prev) {
-				earliestCreatedByGroup[b.SubjectID] = createdAt
+			if actAt.Before(monthStart) {
+				// Active binding created in an earlier UTC month (e.g. created
+				// inactive and activated later, reactivated, or pre-existing
+				// when token budgets were enabled). Anchor recovery at now so
+				// [seed_from_utc, cutoff_at) covers uncharged spend in the
+				// current UTC month through now + TTL cover delay.
+				actAt = now
+			}
+			if prev, ok := earliestCreatedByGroup[b.SubjectID]; !ok || actAt.Before(prev) {
+				earliestCreatedByGroup[b.SubjectID] = actAt
 			}
 		}
 	}

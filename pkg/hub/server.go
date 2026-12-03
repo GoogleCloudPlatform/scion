@@ -3674,6 +3674,10 @@ type Server struct {
 	groupBudgetSeedCancel  context.CancelFunc
 	groupBudgetSeedDone    chan struct{}
 
+	// usageIngestNowFn overrides time.Now for stamping received_at during usage
+	// ingest (nil in production -> time.Now).
+	usageIngestNowFn func() time.Time
+
 	// triggers holds the shared trigger.event durablequeue handle and
 	// background drainer state (trigger_dispatch.go).
 	triggers triggerRuntime
