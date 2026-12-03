@@ -870,11 +870,13 @@ run "per_hub_firewall_opt_in" {
 run "shared_health_check_missing_fails_plan" {
   command = plan
 
+  # Body would otherwise pass the enabled + tcp/8080 checks, proving that
+  # status_code == 200 is specifically what fails this run.
   override_data {
     target = data.http.shared_health_check[0]
     values = {
       status_code   = 404
-      response_body = ""
+      response_body = "{\"name\":\"tfha-allow-lb-hc\",\"disabled\":false,\"allowed\":[{\"IPProtocol\":\"tcp\",\"ports\":[\"8080\"]}]}"
     }
   }
 
