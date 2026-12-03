@@ -27,6 +27,7 @@ import {
   getManagedRuleLink,
   getRegisteredActionEditors,
   getRegisteredSourceCards,
+  getRegisteredSourceEntryPoints,
   getRegisteredSourceKinds,
   isSafeAppPath,
   registerActionEditor,
@@ -34,7 +35,9 @@ import {
   registerEventDetail,
   registerFormAuthoring,
   registerSourceCard,
+  registerSourceEntryPoints,
   registerSourceKind,
+  renderSourceEntryPoints,
 } from './source-extensions.js';
 import { resetServerFlagStateForTests, setServerFlags } from '../../utils/feature-flags.js';
 import '../pages/project-triggers.js';
@@ -3040,5 +3043,40 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     // Confirming again after the dialog closed cannot resend the stale revision.
     await internalList.confirmDetach();
     expect(patchCalls).toHaveLength(1);
+  });
+
+  it('supports registerSourceEntryPoints gating, unregister, and error isolation (#10752)', () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    let enabled = true;
+    const unregister = registerSourceEntryPoints('demo-source', {
+      isEnabled: () => enabled,
+      render: ({ projectId }) => html`<div data-demo-ep>${projectId}</div>`,
+    });
+    registerSourceEntryPoints('throwing-source', {
+      render: () => {
+        throw new Error('entry point failure');
+      },
+    });
+
+    expect(getRegisteredSourceEntryPoints().map((r) => r.sourceKind)).toEqual([
+      'demo-source',
+      'throwing-source',
+    ]);
+
+    const throwing = getRegisteredSourceEntryPoints().find(
+      (r) => r.sourceKind === 'throwing-source'
+    )!;
+    expect(renderSourceEntryPoints('throwing-source', throwing.entry, { projectId: 'p1' })).toBe(
+      nothing
+    );
+    expect(errSpy).toHaveBeenCalled();
+
+    enabled = false;
+    expect(getRegisteredSourceEntryPoints().map((r) => r.sourceKind)).toEqual(['throwing-source']);
+
+    enabled = true;
+    unregister();
+    expect(getRegisteredSourceEntryPoints().map((r) => r.sourceKind)).toEqual(['throwing-source']);
   });
 });

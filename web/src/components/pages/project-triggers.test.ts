@@ -14,9 +14,15 @@
  * limitations under the License.
  */
 
+import { html } from 'lit';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { resetProjectGitHubRequestsForTests } from '../../client/project-github.js';
 import { resetServerFlagStateForTests, setServerFlags } from '../../utils/feature-flags.js';
-import { clearSourceExtensionsForTests } from '../triggers/source-extensions.js';
+import {
+  clearSourceExtensionsForTests,
+  registerSourceEntryPoints,
+} from '../triggers/source-extensions.js';
+import { registerGitHubExtensions } from '../triggers/github/register.js';
 import './project-triggers.js';
 import type { ScionPageProjectTriggers } from './project-triggers.js';
 import './project-detail.js';
@@ -32,6 +38,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 describe('scion-page-project-triggers', () => {
   beforeEach(() => {
     clearSourceExtensionsForTests();
+    resetProjectGitHubRequestsForTests();
     resetServerFlagStateForTests();
     delete window.__SCION_FEATURES__;
     window.history.replaceState({}, '', '/projects/proj-1/triggers');
@@ -39,6 +46,7 @@ describe('scion-page-project-triggers', () => {
 
   afterEach(() => {
     clearSourceExtensionsForTests();
+    resetProjectGitHubRequestsForTests();
     vi.restoreAllMocks();
     document.body.innerHTML = '';
   });
@@ -194,5 +202,229 @@ describe('scion-page-project-triggers', () => {
     expect(btn).toBeTruthy();
     const link = detail.shadowRoot?.querySelector('[data-triggers-link]') as HTMLAnchorElement;
     expect(link?.getAttribute('href')).toBe('/projects/proj-1/triggers');
+  });
+
+  it('renders only webhook endpoints in Endpoints tab when no extra source entry points are enabled', async () => {
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': false });
+    const fetchSpy = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/webhook-endpoints')) {
+        return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+      }
+      if (url.includes('/triggers')) {
+        return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+      }
+      if (url.includes('/trigger-events')) {
+        return Promise.resolve(jsonResponse({ events: [], totalCount: 0 }));
+      }
+      if (url.includes('/trigger-fires')) {
+        return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+      }
+      if (url.includes('/agents')) {
+        return Promise.resolve(jsonResponse({ agents: [] }));
+      }
+      return Promise.resolve(jsonResponse({ id: 'proj-1', name: 'Alpha Project' }));
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const el = document.createElement('scion-page-project-triggers') as ScionPageProjectTriggers;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('scion-webhook-endpoint-list')).toBeTruthy();
+    });
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('[data-source-entry-points-list]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-source-entry-points]')).toBeNull();
+  });
+
+  it('renders webhook endpoints and GitHub entry points in Endpoints tab when hub.github_triggers is on', async () => {
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
+    registerGitHubExtensions();
+
+    const fetchSpy = vi.fn().mockImplementation((url: string) => {
+      if (url.endsWith('/github')) {
+        return Promise.resolve(
+          jsonResponse({
+            project_id: 'proj-1',
+            app: { configured: true, slug: 'scion-bot', web_host: 'github.com' },
+            remote: { owner: 'acme', repo: 'api', on_app_host: true },
+            association: {
+              installation_id: 42,
+              account_login: 'acme',
+              basis: 'admin_binding',
+              write_allowed: true,
+              authorized: true,
+              verified: true,
+              error_code: '',
+              reason: '',
+            },
+            status: { state: 'ok' },
+            permissions: {
+              mode: 'default',
+              app_grant_known: true,
+              requested: {},
+              app_granted: {},
+              effective: {},
+              capped: [],
+              cap_reasons: {},
+            },
+            can: {
+              bind: true,
+              unbind: true,
+              check: true,
+              edit_permissions: true,
+              edit_extra_repos: false,
+              discover: true,
+            },
+          })
+        );
+      }
+      if (url.includes('/webhook-endpoints')) {
+        return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+      }
+      if (url.includes('/triggers')) {
+        return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+      }
+      if (url.includes('/trigger-events')) {
+        return Promise.resolve(jsonResponse({ events: [], totalCount: 0 }));
+      }
+      if (url.includes('/trigger-fires')) {
+        return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+      }
+      if (url.includes('/agents')) {
+        return Promise.resolve(jsonResponse({ agents: [] }));
+      }
+      return Promise.resolve(jsonResponse({ id: 'proj-1', name: 'Alpha Project' }));
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const el = document.createElement('scion-page-project-triggers') as ScionPageProjectTriggers;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('scion-webhook-endpoint-list')).toBeTruthy();
+      const ghEntry = el.shadowRoot?.querySelector(
+        '[data-source-entry-points="github"] scion-github-entry-points'
+      );
+      expect(
+        ghEntry?.shadowRoot?.querySelector('[data-testid="github-entry-points"]')
+      ).toBeTruthy();
+    });
+    await el.updateComplete;
+
+    const ghEntry = el.shadowRoot?.querySelector(
+      '[data-source-entry-points="github"] scion-github-entry-points'
+    );
+    expect(
+      ghEntry?.shadowRoot?.querySelector('[data-testid="github-entry-point-installation"]')
+        ?.textContent
+    ).toContain('acme (#42)');
+    expect(
+      ghEntry?.shadowRoot?.querySelector('[data-testid="github-entry-point-status"]')?.textContent
+    ).toContain('Connected');
+  });
+
+  it('hides entry-point wrapper and makes zero provider requests when source experiment is off', async () => {
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': false });
+    registerGitHubExtensions();
+    const disabledLoader = vi.fn().mockResolvedValue(undefined);
+    registerSourceEntryPoints('disabled-provider', {
+      isEnabled: () => false,
+      load: disabledLoader,
+      render: () => html`<div data-disabled-entry-point>Should not render</div>`,
+    });
+
+    const requestedUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        requestedUrls.push(url);
+        if (url.includes('/webhook-endpoints')) {
+          return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+        }
+        if (url.includes('/triggers')) {
+          return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+        }
+        if (url.includes('/trigger-events')) {
+          return Promise.resolve(jsonResponse({ events: [], totalCount: 0 }));
+        }
+        if (url.includes('/trigger-fires')) {
+          return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+        }
+        if (url.includes('/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [] }));
+        }
+        return Promise.resolve(jsonResponse({ id: 'proj-1', name: 'Alpha Project' }));
+      })
+    );
+
+    const el = document.createElement('scion-page-project-triggers') as ScionPageProjectTriggers;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('scion-webhook-endpoint-list')).toBeTruthy();
+    });
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('[data-source-entry-points-list]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-source-entry-points="github"]')).toBeNull();
+    expect(
+      el.shadowRoot?.querySelector('[data-source-entry-points="disabled-provider"]')
+    ).toBeNull();
+    expect(disabledLoader).not.toHaveBeenCalled();
+    expect(requestedUrls.some((u) => u.includes('/github'))).toBe(false);
+  });
+
+  it('isolates a throwing entry-point provider so the webhook list and sibling providers still render', async () => {
+    setServerFlags({ 'hub.triggers': true });
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    registerSourceEntryPoints('broken-provider', {
+      render: () => {
+        throw new Error('boom entry points');
+      },
+    });
+    registerSourceEntryPoints('healthy-provider', {
+      render: ({ projectId }) =>
+        html`<div data-healthy-entry-points>Healthy entry points for ${projectId}</div>`,
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/webhook-endpoints')) {
+          return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+        }
+        if (url.includes('/triggers')) {
+          return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+        }
+        if (url.includes('/trigger-events')) {
+          return Promise.resolve(jsonResponse({ events: [], totalCount: 0 }));
+        }
+        if (url.includes('/trigger-fires')) {
+          return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+        }
+        if (url.includes('/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [] }));
+        }
+        return Promise.resolve(jsonResponse({ id: 'proj-1', name: 'Alpha Project' }));
+      })
+    );
+
+    const el = document.createElement('scion-page-project-triggers') as ScionPageProjectTriggers;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('scion-webhook-endpoint-list')).toBeTruthy();
+      expect(el.shadowRoot?.querySelector('[data-healthy-entry-points]')).toBeTruthy();
+    });
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('[data-source-entry-points="broken-provider"]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-healthy-entry-points]')?.textContent).toContain(
+      'Healthy entry points for proj-1'
+    );
+    expect(errSpy).toHaveBeenCalled();
   });
 });

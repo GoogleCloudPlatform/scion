@@ -112,6 +112,35 @@ export interface SourceCardRegistration {
   render: (ctx: SourceCardContext) => TemplateResult | typeof nothing;
 }
 
+export interface SourceEntryPointsContext {
+  projectId: string;
+  triggers?: readonly TriggerDefinition[];
+}
+
+/**
+ * Registration for a source provider's entry-point section in the Triggers
+ * page Endpoints tab.
+ *
+ * Built-in webhook endpoints always render in the Endpoints tab. Non-webhook
+ * source providers (for example an app-shaped integration such as Jira) plug
+ * in without modifying `project-triggers.ts` by:
+ * 1. Calling `registerSourceEntryPoints(sourceKind, { isEnabled, load, render })`
+ *    from their provider registration module (imported by `source-providers.ts`).
+ * 2. Gating the registration on their experiment flag via `isEnabled` so
+ *    flag-off renders no wrapper and makes zero API requests.
+ * 3. Rendering a self-hiding element (setting `hidden` and returning `nothing`)
+ *    when the project has no applicable entry points for that source kind, or
+ *    returning `nothing` synchronously.
+ */
+export interface SourceEntryPointsRegistration {
+  /** Provider-owned experiment/feature gate (e.g. checking a source-specific flag). */
+  isEnabled?: () => boolean;
+  /** Optional lazy loader invoked once before rendering. */
+  load?: () => Promise<unknown>;
+  /** Renders the source's entry points inside the Endpoints tab. */
+  render: (ctx: SourceEntryPointsContext) => TemplateResult | typeof nothing;
+}
+
 export interface FormAuthoringSubject {
   mode: string;
   expr?: string;
@@ -294,6 +323,7 @@ export function buildCustomActionDefault(
 
 const sourceKinds = new Map<string, SourceKindRegistration>();
 const sourceCards = new Map<string, SourceCardRegistration>();
+const sourceEntryPoints = new Map<string, SourceEntryPointsRegistration>();
 const formAuthorings = new Map<string, FormAuthoringRegistration>();
 const eventColumns = new Map<string, EventColumnsRegistration>();
 const eventDetails = new Map<string, EventDetailRegistration>();
@@ -337,6 +367,25 @@ export function registerSourceCard(sourceKind: string, entry: SourceCardRegistra
   return () => {
     if (sourceCards.get(sourceKind) === entry) {
       sourceCards.delete(sourceKind);
+    }
+  };
+}
+
+/**
+ * Registers a source's entry-point section in the Triggers page Endpoints tab.
+ * Future non-webhook sources (e.g. Jira) call this from their provider
+ * registration module (bootstrapped by `source-providers.ts`) so they appear
+ * alongside webhook endpoints without modifying `project-triggers.ts`.
+ * Returns an unregister function.
+ */
+export function registerSourceEntryPoints(
+  sourceKind: string,
+  entry: SourceEntryPointsRegistration
+): () => void {
+  sourceEntryPoints.set(sourceKind, entry);
+  return () => {
+    if (sourceEntryPoints.get(sourceKind) === entry) {
+      sourceEntryPoints.delete(sourceKind);
     }
   };
 }
@@ -530,6 +579,38 @@ export function renderSourceCard(
   }
 }
 
+/** Returns all currently enabled source entry-point registrations in registration order. */
+export function getRegisteredSourceEntryPoints(): Array<{
+  sourceKind: string;
+  entry: SourceEntryPointsRegistration;
+}> {
+  const out: Array<{ sourceKind: string; entry: SourceEntryPointsRegistration }> = [];
+  for (const [sourceKind, entry] of sourceEntryPoints.entries()) {
+    if (isRegistrationEnabled(entry)) {
+      out.push({ sourceKind, entry });
+    }
+  }
+  return out;
+}
+
+/**
+ * Safely renders a source's entry-point section, logging any synchronous
+ * exception and falling back to `nothing` so a faulty provider cannot break
+ * the Endpoints tab, webhook list, or sibling source entry points.
+ */
+export function renderSourceEntryPoints(
+  sourceKind: string,
+  entry: SourceEntryPointsRegistration,
+  ctx: SourceEntryPointsContext
+): TemplateResult | typeof nothing {
+  try {
+    return entry.render(ctx);
+  } catch (err) {
+    console.error(`[triggers] source entry points render failed for ${sourceKind}:`, err);
+    return nothing;
+  }
+}
+
 /** Returns the enabled form-authoring registration for `sourceKind`, if any. */
 export function getFormAuthoring(sourceKind: string): FormAuthoringRegistration | undefined {
   const entry = formAuthorings.get(sourceKind);
@@ -710,6 +791,7 @@ export function getCreateRedirectUrl(
 export function clearSourceExtensionsForTests(): void {
   sourceKinds.clear();
   sourceCards.clear();
+  sourceEntryPoints.clear();
   formAuthorings.clear();
   eventColumns.clear();
   eventDetails.clear();

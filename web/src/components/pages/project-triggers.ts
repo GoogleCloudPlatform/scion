@@ -42,7 +42,9 @@ import {
   ensureExtensionLoaded,
   getCreateRedirectUrl,
   getRegisteredSourceCards,
+  getRegisteredSourceEntryPoints,
   renderSourceCard,
+  renderSourceEntryPoints,
   type ProjectAgentOption,
   type TriggerDefinition,
   type WebhookEndpoint,
@@ -88,7 +90,13 @@ export class ScionPageProjectTriggers extends LitElement {
 
   private boundOnFeatureFlagsChanged = (): void => {
     const next = triggersEnabled();
-    if (next === this.enabled) return;
+    if (next === this.enabled) {
+      if (next) {
+        this.loadRegisteredExtensions();
+        this.requestUpdate();
+      }
+      return;
+    }
     this.enabled = next;
     if (next) {
       this.bootWhenEnabled();
@@ -138,6 +146,21 @@ export class ScionPageProjectTriggers extends LitElement {
 
     .tab-panel-body {
       padding-top: 1rem;
+    }
+
+    .source-entry-points-list {
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Spacing lives on visible children rather than the container so empty or
+       hidden providers stay 0px tall even if :has() is unsupported. */
+    .source-entry-points-list > [data-source-entry-points] > :not([hidden]) {
+      margin-top: 1.5rem;
+    }
+
+    .source-entry-points-list:not(:has(> [data-source-entry-points] > :not([hidden]))) {
+      display: none;
     }
 
     .loading-state {
@@ -202,11 +225,9 @@ export class ScionPageProjectTriggers extends LitElement {
     window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
   }
 
-  private bootWhenEnabled(): void {
-    if (this.extractRouteParams()) {
-      return;
-    }
-    for (const { entry } of getRegisteredSourceCards()) {
+  private loadRegisteredExtensions(): void {
+    const entries = [...getRegisteredSourceCards(), ...getRegisteredSourceEntryPoints()];
+    for (const { entry } of entries) {
       if (entry.load) {
         void ensureExtensionLoaded(entry)
           .then(() => this.requestUpdate())
@@ -215,6 +236,13 @@ export class ScionPageProjectTriggers extends LitElement {
           });
       }
     }
+  }
+
+  private bootWhenEnabled(): void {
+    if (this.extractRouteParams()) {
+      return;
+    }
+    this.loadRegisteredExtensions();
     void this.loadProjectAndAgents();
   }
 
@@ -418,6 +446,17 @@ export class ScionPageProjectTriggers extends LitElement {
       }))
       .filter(({ content }) => content !== nothing);
 
+    const sourceEntryPoints = getRegisteredSourceEntryPoints();
+    const renderedEntryPoints = sourceEntryPoints
+      .map(({ sourceKind, entry }) => ({
+        sourceKind,
+        content: renderSourceEntryPoints(sourceKind, entry, {
+          projectId: this.projectId,
+          triggers: this.triggers,
+        }),
+      }))
+      .filter(({ content }) => content !== nothing);
+
     return html`
       <scion-breadcrumb
         .crumbs=${[...this.ancestorCrumbs(false), current('Triggers')]}
@@ -473,6 +512,17 @@ export class ScionPageProjectTriggers extends LitElement {
               }}
               @triggers-refresh-requested=${() => this.handleTriggersRefresh()}
             ></scion-webhook-endpoint-list>
+            ${renderedEntryPoints.length > 0
+              ? html`
+                  <div class="source-entry-points-list" data-source-entry-points-list>
+                    ${renderedEntryPoints.map(
+                      ({ sourceKind, content }) => html`
+                        <div data-source-entry-points=${sourceKind}>${content}</div>
+                      `
+                    )}
+                  </div>
+                `
+              : nothing}
           </div>
         </sl-tab-panel>
 
