@@ -44,6 +44,7 @@ const (
 type Handlers struct {
 	d                 Deps
 	afterSnapshotHook func() // optional test hook run after LoadConfigSnapshot inside mutate
+	afterCommitHook   func() // optional test hook run after WithTx commits and before Provider().Refresh
 }
 
 // NewHandlers constructs the Hub admin pricing handlers over d.
@@ -340,11 +341,13 @@ type mutationPlan struct {
 // mutate is the single write choke point for all override and alias mutations:
 // lock -> consistent snapshot read -> build candidate -> validate (applying the
 // repair rule for deletes against an already-invalid stored set) -> write +
-// revision bump -> provider refresh.
+// revision bump -> provider refresh. It returns the exact revision written by
+// this transaction (not the post-refresh provider revision).
 func (h *Handlers) mutate(
 	ctx context.Context,
 	build func(tx store.Store, snap ConfigSnapshot) (mutationPlan, error),
 ) (rev int64, validationErr error, err error) {
+	var writtenRev int64
 	txErr := h.d.Store().WithTx(ctx, func(tx store.Store) error {
 		if err := tx.LockPricingConfig(ctx); err != nil {
 			return err
@@ -364,13 +367,20 @@ func (h *Handlers) mutate(
 			validationErr = err
 			return err
 		}
-		return plan.write(tx)
+		if err := plan.write(tx); err != nil {
+			return err
+		}
+		writtenRev, err = tx.GetPricingConfigRevision(ctx)
+		return err
 	})
 	if validationErr != nil || txErr != nil {
 		return 0, validationErr, txErr
 	}
-	_, rev, _ = h.d.Provider().Refresh(ctx)
-	return rev, nil, nil
+	if h.afterCommitHook != nil {
+		h.afterCommitHook()
+	}
+	_, _, _ = h.d.Provider().Refresh(ctx)
+	return writtenRev, nil, nil
 }
 
 func (h *Handlers) createOverride(w http.ResponseWriter, r *http.Request, caller CallerIdentity) {

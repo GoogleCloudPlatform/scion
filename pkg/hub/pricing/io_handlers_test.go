@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -382,4 +383,109 @@ func TestHandlers_ExportImport_InvalidStoredConfigRecoveryAndNoRepairRule(t *tes
 	require.NoError(t, err)
 	require.NotNil(t, res)
 	assert.Equal(t, int64(2), rev)
+}
+
+func TestHandlers_ImportMutationPlan_NoRepairRuleGuard(t *testing.T) {
+	h, deps := newTestPricingHandlers(t)
+	ctx := context.Background()
+
+	// Seed an invalid stored config directly (dangling alias).
+	_, err := deps.st.CreatePricingAlias(ctx, &store.PricingAlias{
+		Alias:    "stored-broken",
+		ModelKey: "nonexistent-model-a",
+	})
+	require.NoError(t, err)
+
+	// Reach mutate directly with buildImportPlan and an invalid candidate
+	// (unmasked by ParseAndValidateConfigDocument). Because buildImportPlan
+	// sets isDelete: false, the repair rule MUST NOT apply and validation
+	// must reject the candidate.
+	var prevRev int64
+	var diff ImportDiff
+	invalidCandAliases := []*store.PricingAlias{
+		{Alias: "still-broken", ModelKey: "nonexistent-model-b"},
+	}
+	_, valErr, txErr := h.mutate(ctx, h.buildImportPlan(ctx, 1, nil, invalidCandAliases, &prevRev, &diff))
+	require.Error(t, valErr, "mutate must reject invalid import candidate even when stored config is invalid")
+	require.Error(t, txErr)
+
+	// Stored config must remain untouched.
+	als, err := deps.st.ListPricingAliases(ctx)
+	require.NoError(t, err)
+	require.Len(t, als, 1)
+	assert.Equal(t, "stored-broken", als[0].Alias)
+}
+
+type failOnRefreshPricingStore struct {
+	store.PricingConfigStore
+	fail bool
+}
+
+func (f *failOnRefreshPricingStore) GetPricingConfigRevision(ctx context.Context) (int64, error) {
+	if f.fail {
+		return 0, errors.New("injected refresh store failure")
+	}
+	return f.PricingConfigStore.GetPricingConfigRevision(ctx)
+}
+
+func TestHandlers_Import_ReturnsWrittenRevisionWhenRefreshFails(t *testing.T) {
+	st := newTestCompositeStore(t)
+	wrapped := &failOnRefreshPricingStore{PricingConfigStore: st}
+	prov := NewProvider(wrapped)
+	// Warm cache at rev 0 so Refresh failure falls back to cached rev 0.
+	_, rev0, err := prov.Current(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(0), rev0)
+
+	deps := &testDeps{
+		st:         st,
+		prov:       prov,
+		expEnabled: true,
+		writeAllow: true,
+		caller:     CallerIdentity{UserID: "admin-1", Email: "admin@example.com"},
+	}
+	h := NewHandlers(deps)
+	h.afterCommitHook = func() {
+		wrapped.fail = true
+	}
+
+	doc := []byte(`{"format":"scion.pricing-config","version":1,"overrides":[],"aliases":[{"alias":"corp-s","model_key":"claude-sonnet-4-6"}]}`)
+	rec := doRawPricingReq(t, h.HandleImport, http.MethodPost, "/api/v1/admin/pricing/import", doc, map[string]string{"If-Match": `"rev-0"`})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, `"rev-1"`, rec.Header().Get("ETag"))
+
+	var resp ImportResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.Equal(t, int64(0), resp.PreviousRevision)
+	assert.Equal(t, int64(1), resp.PricingRevision)
+}
+
+func TestHandlers_Import_ReturnsWrittenRevisionWhenConcurrentCommitPrecedesRefresh(t *testing.T) {
+	h, deps := newTestPricingHandlers(t)
+	ctx := context.Background()
+
+	// Between commit (rev 1) and Provider().Refresh(ctx), another admin commits rev 2.
+	h.afterCommitHook = func() {
+		_, err := deps.st.CreatePricingAlias(ctx, &store.PricingAlias{
+			Alias:    "concurrent-alias",
+			ModelKey: "claude-sonnet-4-6",
+		})
+		require.NoError(t, err)
+	}
+
+	doc := []byte(`{"format":"scion.pricing-config","version":1,"overrides":[],"aliases":[{"alias":"first-alias","model_key":"claude-sonnet-4-6"}]}`)
+	rec := doRawPricingReq(t, h.HandleImport, http.MethodPost, "/api/v1/admin/pricing/import", doc, map[string]string{"If-Match": `"rev-0"`})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	// Response must report rev 1 (written by this import), NOT rev 2 from the concurrent commit.
+	assert.Equal(t, `"rev-1"`, rec.Header().Get("ETag"))
+
+	var resp ImportResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.Equal(t, int64(0), resp.PreviousRevision)
+	assert.Equal(t, int64(1), resp.PricingRevision)
+
+	// Meanwhile the provider refreshed to rev 2.
+	_, provRev, err := deps.prov.Current(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), provRev)
 }

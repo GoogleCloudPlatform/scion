@@ -15,6 +15,7 @@
 package pricing
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -194,24 +195,7 @@ func (h *Handlers) importConfig(w http.ResponseWriter, r *http.Request, caller C
 
 	var prevRev int64
 	var diff ImportDiff
-	rev, validationErr, txErr := h.mutate(ctx, func(tx store.Store, snap ConfigSnapshot) (mutationPlan, error) {
-		if snap.Revision != expectedRev {
-			return mutationPlan{}, store.ErrRevisionConflict
-		}
-		prevRev = snap.Revision
-		diff = computeConfigDiff(snap.Overrides, snap.Aliases, candOverrides, candAliases)
-		return mutationPlan{
-			// Never apply the repair rule on import: an imported candidate
-			// must be completely valid.
-			isDelete:           false,
-			candidateOverrides: candOverrides,
-			candidateAliases:   candAliases,
-			write: func(tx store.Store) error {
-				_, err := tx.ReplacePricingConfig(ctx, candOverrides, candAliases)
-				return err
-			},
-		}, nil
-	})
+	rev, validationErr, txErr := h.mutate(ctx, h.buildImportPlan(ctx, expectedRev, candOverrides, candAliases, &prevRev, &diff))
 	if validationErr != nil {
 		apierr.ValidationError(w, validationErr.Error(), nil)
 		return
@@ -242,6 +226,38 @@ func (h *Handlers) importConfig(w http.ResponseWriter, r *http.Request, caller C
 		PricingRevision:  rev,
 		Diff:             diff,
 	})
+}
+
+// buildImportPlan constructs the mutate-choke-point plan for bulk pricing
+// config replacement. Extracted so the mutate-level no-repair-rule guard
+// (isDelete: false) is directly testable without being masked by the document
+// parser.
+func (h *Handlers) buildImportPlan(
+	ctx context.Context,
+	expectedRev int64,
+	candOverrides []*store.PricingOverride,
+	candAliases []*store.PricingAlias,
+	prevRev *int64,
+	diff *ImportDiff,
+) func(tx store.Store, snap ConfigSnapshot) (mutationPlan, error) {
+	return func(tx store.Store, snap ConfigSnapshot) (mutationPlan, error) {
+		if snap.Revision != expectedRev {
+			return mutationPlan{}, store.ErrRevisionConflict
+		}
+		*prevRev = snap.Revision
+		*diff = computeConfigDiff(snap.Overrides, snap.Aliases, candOverrides, candAliases)
+		return mutationPlan{
+			// Never apply the repair rule on import: an imported candidate
+			// must be completely valid even when the stored config is invalid.
+			isDelete:           false,
+			candidateOverrides: candOverrides,
+			candidateAliases:   candAliases,
+			write: func(tx store.Store) error {
+				_, err := tx.ReplacePricingConfig(ctx, candOverrides, candAliases)
+				return err
+			},
+		}, nil
+	}
 }
 
 func buildExportDocument(snap ConfigSnapshot, exportedAt time.Time, valid bool, cfgErr string) pricingpkg.ConfigDocument {
