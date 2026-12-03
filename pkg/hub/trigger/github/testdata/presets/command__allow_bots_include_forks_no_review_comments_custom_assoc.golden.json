@@ -27,7 +27,8 @@
       "include_body": false,
       "include_forks": true,
       "include_review_comments": false,
-      "on": "pull_request"
+      "on": "pull_request",
+      "subject_mode": "new"
     }
   },
   "suggested_action": {

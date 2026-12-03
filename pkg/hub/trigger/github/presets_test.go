@@ -382,6 +382,18 @@ func presetGoldenCases() []presetGoldenCase {
 			},
 			expectBranch: false,
 		},
+		{
+			name: "command__subject_mode_reuse",
+			req: CompilePresetRequest{
+				Preset: PresetCommand,
+				Fields: map[string]any{
+					"command":      "fix",
+					"on":           "pull_request",
+					"subject_mode": SubjectModeReuse,
+				},
+			},
+			expectBranch: true,
+		},
 
 		// 2. github.pr_opened — defaults & toggles
 		{
@@ -1202,4 +1214,134 @@ func TestPresets_OmitAgentRoleForReducedInstallationDefault(t *testing.T) {
 		assert.NotContains(t, m, "agentRole", "preset %q must omit agentRole so installation default applies", p.ID)
 		assert.Equal(t, "installation", cp.SuggestedAction.GitHubToken, "preset %q must default to installation token", p.ID)
 	}
+}
+
+func TestCompilePreset_SubjectMode(t *testing.T) {
+	t.Run("every preset schema declares subject_mode enum with expected default", func(t *testing.T) {
+		for _, p := range Presets(SourceKind) {
+			var found *PresetField
+			for i := range p.Fields {
+				if p.Fields[i].Name == "subject_mode" {
+					found = &p.Fields[i]
+					break
+				}
+			}
+			require.NotNil(t, found, "preset %q missing subject_mode field", p.ID)
+			assert.Equal(t, FieldTypeEnum, found.Type, "preset %q", p.ID)
+			assert.Equal(t, []string{SubjectModeNew, SubjectModeSkip, SubjectModeReuse}, found.Enum, "preset %q", p.ID)
+			assert.False(t, found.Required, "preset %q", p.ID)
+			wantDefault := SubjectModeNew
+			if p.ID == PresetPRUpdated {
+				wantDefault = SubjectModeReuse
+			}
+			assert.Equal(t, wantDefault, found.Default, "preset %q", p.ID)
+		}
+	})
+
+	t.Run("github.command expresses reuse and round-trips through Match.Form", func(t *testing.T) {
+		out, err := CompilePreset(CompilePresetRequest{
+			Preset: PresetCommand,
+			Fields: map[string]any{
+				"command":      "fix",
+				"on":           "pull_request",
+				"subject_mode": SubjectModeReuse,
+			},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, out)
+		assert.Equal(t, SubjectModeReuse, out.Subject.Mode)
+		assert.Equal(t, SubjectModeReuse, out.Form.Fields["subject_mode"])
+
+		// Re-compiling stored Match.Form reproduces subject.mode=reuse identically.
+		recompiled, err := CompilePreset(CompilePresetRequest{
+			Preset: out.Form.Preset,
+			Fields: out.Form.Fields,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, SubjectModeReuse, recompiled.Subject.Mode)
+		assert.Equal(t, string(renderCompiledGolden(t, out)), string(renderCompiledGolden(t, recompiled)))
+	})
+
+	t.Run("all presets accept new, skip, and reuse and round-trip", func(t *testing.T) {
+		baseFields := map[string]map[string]any{
+			PresetCommand:         {"command": "review"},
+			PresetPROpened:        {},
+			PresetPRUpdated:       {},
+			PresetIssueOpened:     {},
+			PresetLabelAdded:      {"label": "triage"},
+			PresetReviewSubmitted: {},
+		}
+		for _, p := range Presets(SourceKind) {
+			for _, mode := range []string{SubjectModeNew, SubjectModeSkip, SubjectModeReuse} {
+				fields := make(map[string]any, len(baseFields[p.ID])+1)
+				for k, v := range baseFields[p.ID] {
+					fields[k] = v
+				}
+				fields["subject_mode"] = mode
+				out, err := CompilePreset(CompilePresetRequest{
+					Preset: p.ID,
+					Fields: fields,
+				})
+				require.NoError(t, err, "preset=%s mode=%s", p.ID, mode)
+				assert.Equal(t, mode, out.Subject.Mode, "preset=%s mode=%s", p.ID, mode)
+				assert.Equal(t, mode, out.Form.Fields["subject_mode"], "preset=%s mode=%s", p.ID, mode)
+
+				roundTrip, err := CompilePreset(CompilePresetRequest{
+					Preset: out.Form.Preset,
+					Fields: out.Form.Fields,
+				})
+				require.NoError(t, err, "round-trip preset=%s mode=%s", p.ID, mode)
+				assert.Equal(t, mode, roundTrip.Subject.Mode, "round-trip preset=%s mode=%s", p.ID, mode)
+			}
+		}
+	})
+
+	t.Run("legacy Match.Form omitting subject_mode falls back to preset default", func(t *testing.T) {
+		cmdOut, err := CompilePreset(CompilePresetRequest{
+			Preset: PresetCommand,
+			Fields: map[string]any{"command": "review"},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, SubjectModeNew, cmdOut.Subject.Mode)
+		assert.Equal(t, SubjectModeNew, cmdOut.Form.Fields["subject_mode"])
+
+		prUpdOut, err := CompilePreset(CompilePresetRequest{
+			Preset: PresetPRUpdated,
+			Fields: map[string]any{"coalesce_window": "30s"},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, SubjectModeReuse, prUpdOut.Subject.Mode)
+		assert.Equal(t, SubjectModeReuse, prUpdOut.Form.Fields["subject_mode"])
+	})
+
+	t.Run("invalid subject_mode rejected with content-free field error", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			val      any
+			wantCode string
+		}{
+			{name: "unknown enum value", val: "evil_mode_marker", wantCode: "invalid_value"},
+			{name: "empty string", val: "", wantCode: "invalid_value"},
+			{name: "wrong type", val: 42, wantCode: "invalid_type"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				out, err := CompilePreset(CompilePresetRequest{
+					Preset: PresetCommand,
+					Fields: map[string]any{
+						"command":      "review",
+						"subject_mode": tc.val,
+					},
+				})
+				require.Error(t, err)
+				assert.Nil(t, out)
+				var cErr *PresetCompileError
+				require.ErrorAs(t, err, &cErr)
+				require.Len(t, cErr.Fields, 1)
+				assert.Equal(t, "subject_mode", cErr.Fields[0].Field)
+				assert.Equal(t, tc.wantCode, cErr.Fields[0].Code)
+				assert.NotContains(t, cErr.Fields[0].Message, "evil_mode_marker")
+			})
+		}
+	})
 }

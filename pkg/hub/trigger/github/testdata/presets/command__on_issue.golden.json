@@ -28,7 +28,8 @@
       "include_body": false,
       "include_forks": false,
       "include_review_comments": true,
-      "on": "issue"
+      "on": "issue",
+      "subject_mode": "new"
     }
   },
   "suggested_action": {

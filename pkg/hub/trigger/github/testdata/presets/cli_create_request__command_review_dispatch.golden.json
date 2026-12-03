@@ -31,7 +31,8 @@
         "include_body": false,
         "include_forks": false,
         "include_review_comments": true,
-        "on": "pull_request"
+        "on": "pull_request",
+        "subject_mode": "new"
       }
     }
   },

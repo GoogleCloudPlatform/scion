@@ -27,7 +27,8 @@
       "labels_any": [
         "bug",
         "triage:urgent"
-      ]
+      ],
+      "subject_mode": "new"
     }
   },
   "suggested_action": {

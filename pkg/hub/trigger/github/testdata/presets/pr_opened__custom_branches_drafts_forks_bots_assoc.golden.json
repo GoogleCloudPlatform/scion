@@ -31,7 +31,8 @@
         "release/v1.0"
       ],
       "include_drafts": true,
-      "include_forks": true
+      "include_forks": true,
+      "subject_mode": "new"
     }
   },
   "suggested_action": {

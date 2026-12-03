@@ -29,7 +29,8 @@
       ],
       "coalesce_window": "2m0s",
       "include_drafts": true,
-      "include_forks": true
+      "include_forks": true,
+      "subject_mode": "reuse"
     }
   },
   "suggested_action": {

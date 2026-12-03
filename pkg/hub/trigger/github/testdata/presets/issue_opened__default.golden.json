@@ -23,7 +23,8 @@
         "MEMBER",
         "COLLABORATOR"
       ],
-      "labels_any": []
+      "labels_any": [],
+      "subject_mode": "new"
     }
   },
   "suggested_action": {

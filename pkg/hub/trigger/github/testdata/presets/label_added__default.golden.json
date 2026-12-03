@@ -21,7 +21,8 @@
       "allow_bots": false,
       "include_forks": false,
       "label": "agent:review",
-      "on": "any"
+      "on": "any",
+      "subject_mode": "new"
     }
   },
   "suggested_action": {

@@ -582,17 +582,15 @@ func TestGitHubTriggerCommandMatrix_E2E(t *testing.T) {
 	assert.Equal(t, store.TriggerSubjectModeNew, trValidate.Subject.Mode)
 
 	// 3. /fix: on=pull_request, mode=reuse, ack_comment=yes on dispatch / none on reuse, branch=head_ref.
-	// The github.command preset cannot express subject.mode=reuse today, so the test sets it on the create request.
 	trFix := applyPreset(githubtrigger.PresetCommand,
-		map[string]any{"command": "fix", "on": "pull_request"},
-		"cmd-fix", "fix", store.TriggerSubjectModeReuse)
+		map[string]any{"command": "fix", "on": "pull_request", "subject_mode": store.TriggerSubjectModeReuse},
+		"cmd-fix", "fix", "")
 	assert.Equal(t, store.TriggerSubjectModeReuse, trFix.Subject.Mode)
 
 	// 4. /plan: on=any (issue or PR), mode=reuse, ack_comment=yes, branch=none.
-	// The github.command preset cannot express subject.mode=reuse today, so the test sets it on the create request.
 	trPlan := applyPreset(githubtrigger.PresetCommand,
-		map[string]any{"command": "plan", "on": "any", "include_body": true},
-		"cmd-plan", "plan", store.TriggerSubjectModeReuse)
+		map[string]any{"command": "plan", "on": "any", "include_body": true, "subject_mode": store.TriggerSubjectModeReuse},
+		"cmd-plan", "plan", "")
 	assert.Equal(t, store.TriggerSubjectModeReuse, trPlan.Subject.Mode)
 
 	// 5. /implement: on=any, mode=new, ack_comment=yes, branch=none (include_forks=true; on=any never sets branch).
