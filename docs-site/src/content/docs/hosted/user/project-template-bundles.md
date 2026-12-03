@@ -1,0 +1,149 @@
+---
+title: Exporting and Importing Project Templates
+description: Export a Scion project as a portable, versioned project template bundle (.scion-project.tgz), validate it offline, and import it on any Hub.
+---
+
+A **project template bundle** is a portable, versioned `.scion-project.tgz` archive (with a [`scion-project.yaml`](/scion/reference/project-bundle-manifest/) manifest) that packages a project's reusable configuration so it can be shared and imported on any Scion Hub — in workstation or hosted mode.
+
+:::note[Experiment Gate]
+Project template bundles are gated behind the `project.template_bundles` [experiment](/scion/reference/experiments/). Enable it on your Hub before exporting or importing bundles. Offline bundle validation (`scion project bundle validate`) requires no Hub and works regardless of experiment state.
+:::
+
+## What Travels in a Bundle
+
+Exporting uses an allowlist per resource kind. Secrets, credentials, and hub-specific bindings are never exported.
+
+| Category | Export behavior |
+| :--- | :--- |
+| **Agent templates** (`templates/<slug>/`) | Full file tree exported byte-for-byte |
+| **Project harness-configs** (`harness-configs/<slug>/`) | Full file tree exported byte-for-byte |
+| **Project-scoped skills** (`skills/<slug>/<version>/`) | Latest published, non-deprecated version exported |
+| **Skill injections** | Own-project URIs rewritten to `skill://project/<name>@<version>`; global/platform/registry URIs kept verbatim and added to `requirements.skills`; other-project and user-scoped injections are excluded with a warning |
+| **Portable project settings** | Allowlisted portable settings only (e.g., `defaultTemplate`, `defaultHarnessConfig`, `defaultModel`, `defaultMaxTurns`) |
+| **Environment variables** | Plain env vars exported with values; `Sensitive` env vars exported as **declaration-only** (no value); `Secret` env vars exported as `requiredSecrets` |
+| **Required secrets** | Metadata only (`key`, `type`, `target`, `description`); internal secrets are omitted |
+| **Pre-start hook** | Active project pre-start hook script exported (`hooks/pre-start/<slug>.sh`); archived hooks are not exported |
+| **Project metadata** | Custom labels (excluding `scion.io/*` and derived labels), shared-dir declarations (no file contents), and sanitized workspace/git remote settings |
+| **Excluded items** | Hub-specific bindings (GCP service accounts, runtime broker IDs, GitHub App installations, visitor rules, non-portable settings) are listed in the inventory with their exclusion reasons and cannot be selected |
+
+## Exporting a Project
+
+Exporting requires `project.update` on the source project (and the `project.export` ceiling on scoped access tokens). `scion project export` is human-only and unavailable in agent mode.
+
+### Inspecting the Export Inventory
+
+Before exporting, list every exportable, declaration-only, and excluded item in a project with `--list`:
+
+```bash
+scion project export my-project --list
+```
+
+```text
+ID                              MODE         DEFAULT  REASON
+template/coder                  full         yes
+harness-config/custom           full         yes
+env/LOG_LEVEL                   full         yes
+env/API_TOKEN                   declaration  yes      value not exported (sensitive)
+secret/OPENAI_API_KEY           declaration  yes      value not exported (declaration only)
+project/default-runtime-broker  excluded     no       Runtime Broker bindings are specific to this Hub
+```
+
+Pass `--json` for machine-readable inventory output, or combine `--list` with `--include` / `--exclude` to preview dependency warnings for a specific selection.
+
+### Exporting a Bundle Archive
+
+```bash
+# Export all default-selected items to ./<name>-<version>.scion-project.tgz (0600)
+scion project export my-project \
+  --name web-dev-team \
+  --version 1.2.0 \
+  --description "Designer, coder, and QA agents for web apps"
+
+# Write to a specific path
+scion project export my-project -o ./bundles/web-dev-team.scion-project.tgz
+```
+
+Bundle archives are written with owner-only permissions (`0600` on Unix; owner-only DACL on Windows). On success, the CLI prints the output path, size, short content digest (`sha256:...`), and any dependency warnings from the selection.
+
+### Selective Export and Manifest-Only Inspection
+
+- Use repeatable `--include <id>` to whitelist specific item IDs (only listed items are exported).
+- Use repeatable `--exclude <id>` to omit specific items from the default (or included) set.
+- Use `--manifest-only` to print the generated `scion-project.yaml` manifest to stdout for inspection or diffing without creating a `.tgz` archive (combine with `-o FILE` to save it to disk).
+
+```bash
+# Export everything except the pre-start hook
+scion project export my-project --exclude hook/setup
+
+# Inspect the generated manifest YAML without downloading blobs
+scion project export my-project --manifest-only
+```
+
+## Validating a Bundle Offline
+
+`scion project bundle validate` verifies a `.scion-project.tgz` archive or an unpacked bundle directory completely offline — no Hub connection or authentication is required. It is available in both human and agent modes, and on Windows.
+
+```bash
+# Validate a .scion-project.tgz archive
+scion project bundle validate ./web-dev-team-1.2.0.scion-project.tgz
+
+# Validate an unpacked bundle directory (e.g., in CI)
+scion project bundle validate ./web-dev-team-bundle/ --json
+```
+
+Offline validation checks:
+- Archive safety (no symlinks, hardlinks, devices, `.git` entries, or path traversal)
+- Size, file count, path length, and per-kind file limits
+- Strict YAML decoding (no unknown fields, anchors, aliases, merge keys, custom tags, or multi-document streams)
+- Supported `apiVersion` and required metadata fields
+- Full SHA-256, size, and POSIX mode integrity against the manifest `files` index
+
+## Importing a Bundle
+
+Importing creates a **new** project (or a Hub project template with `--as-template`) owned by the importing user. It requires hub `project.create` permission (plus `project.clone` when using `--as-template`, and the `project.import` ceiling on scoped access tokens). `scion project import` is human-only and unavailable in agent mode.
+
+```bash
+# Preview the import plan without creating anything
+scion project import ./web-dev-team-1.2.0.scion-project.tgz --dry-run
+
+# Interactive import (displays plan, executable content, and checklist, then prompts)
+scion project import ./web-dev-team-1.2.0.scion-project.tgz \
+  --name "Web Dev Team" \
+  --git-remote https://github.com/example/my-app.git
+```
+
+### Dry Run, Digest Pinning, and Executable Content
+
+`scion project import` always performs a dry run first and pins the dry run's canonical content digest (`expectedDigest`) on the real import request so the imported bytes cannot change between preview and execution.
+
+If the bundle contains executable or instruction content (a pre-start hook script, template MCP servers, services, container image overrides, system prompts, or skills):
+- The CLI displays the full pre-start hook script and its SHA-256 hash before prompting.
+- On an interactive TTY without `--yes`, you must confirm and acknowledge the content before import proceeds.
+- Without a TTY (or in `--json` mode), import refuses unless `--yes` is explicitly passed.
+- Once acknowledged, an imported pre-start hook is created **active** and runs before agent start in the new project. To import without the hook, pass `--exclude hook/<slug>`.
+
+### Resolving Global-Name Conflicts
+
+On hosted Hubs, project-scoped templates and harness-configs cannot shadow global ones with the same slug. By default (`--on-conflict=fail`), import stops and reports conflicts. You can resolve them automatically:
+
+- `--on-conflict=skip` — omit conflicting items from the import.
+- `--on-conflict=rename` — rename conflicting items by appending `-2`, `-3`, … and rewrite internal references (such as `settings.defaultTemplate`).
+
+```bash
+scion project import ./web-dev-team-1.2.0.scion-project.tgz \
+  --on-conflict=rename \
+  --yes
+```
+
+On workstation Hubs, shadowing is permitted and reported as a warning rather than a blocking conflict.
+
+### Post-Import Setup Checklist
+
+Secrets and sensitive environment variables are never stored in a bundle. After import, the CLI prints a **setup checklist** listing every required secret, declaration-only environment variable, and unmet requirement that you should configure before starting agents in the new project.
+
+## See Also
+
+- [Project Template Bundle Manifest (`scion-project.yaml`)](/scion/reference/project-bundle-manifest/) — full schema, strict YAML rules, limits, and digest format
+- [Templates & Roles](/scion/local/templates/) — authoring agent templates (`scion-agent.yaml`)
+- [Pre-Start Hooks](/scion/hosted/user/pre-start-hooks/) — how project pre-start hooks execute
+- [Secrets & Environment](/scion/hosted/user/secrets/) — configuring required secrets after import

@@ -186,8 +186,13 @@ var agentAllowed = map[string]bool{
 	// project.git-key.generate, set, remove, and pin-host are deliberately absent:
 	// project SSH key and known_hosts mutations require a human project admin
 	// (ptone/scion#1421, D8). Only read-only public metadata (show) is agent-allowed.
-	"project.git-key":           true,
-	"project.git-key.show":      true,
+	"project.git-key":      true,
+	"project.git-key.show": true,
+	// Offline, read-only local bundle structural validation (ptone/scion#1174, OQ-10):
+	// no Hub calls and no persistent state changes. project.export and project.import
+	// remain human-only.
+	"project.bundle":            true,
+	"project.bundle.validate":   true,
 	"set-message-mode":          true,
 	"conversation":              true,
 	"conversation.list":         true,
