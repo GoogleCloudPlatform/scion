@@ -183,20 +183,20 @@ type CandidateTrace struct {
 	Limits         *CandidateLimitsTrace          `json:"limits,omitempty"`
 
 	// Live-dispatcher handoff fields (never serialized to JSON).
-	TriggerObj         *store.Trigger          `json:"-"`
-	RuleTraceJSON      string                  `json:"-"`
-	MatchResult        triggerrule.MatchResult `json:"-"`
-	RuleTrace          triggerrule.RuleTrace   `json:"-"`
-	EvalErr            error                   `json:"-"`
-	SkipReason         string                  `json:"-"`
-	AuditReason        string                  `json:"-"`
-	FireSubject        string                  `json:"-"`
-	ResolvedActs       []store.TriggerAction   `json:"-"`
-	SourceRefused         bool `json:"-"`
-	RefusedByAuthority    bool `json:"-"`
-	CountAsMatch          bool `json:"-"`
-	HasSystemOne          bool `json:"-"`
-	RuleProposalsSnapshot bool `json:"-"`
+	TriggerObj            *store.Trigger          `json:"-"`
+	RuleTraceJSON         string                  `json:"-"`
+	MatchResult           triggerrule.MatchResult `json:"-"`
+	RuleTrace             triggerrule.RuleTrace   `json:"-"`
+	EvalErr               error                   `json:"-"`
+	SkipReason            string                  `json:"-"`
+	AuditReason           string                  `json:"-"`
+	FireSubject           string                  `json:"-"`
+	ResolvedActs          []store.TriggerAction   `json:"-"`
+	SourceRefused         bool                    `json:"-"`
+	RefusedByAuthority    bool                    `json:"-"`
+	CountAsMatch          bool                    `json:"-"`
+	HasSystemOne          bool                    `json:"-"`
+	RuleProposalsSnapshot bool                    `json:"-"`
 }
 
 // ActionPreviewer validates a matched trigger action and checks the trigger's
