@@ -681,3 +681,32 @@ func TestArtifactRecipientWarning_OutboundToNonMemberUser(t *testing.T) {
 		return err == nil && len(recorded[msgID]) == 1 && recorded[msgID][0] == want[0]
 	}, 5*time.Second, 20*time.Millisecond, "the reference is still admitted and recorded")
 }
+
+// TestArtifactHostResolveRecipient_UserAccountStatus pins recipientIdentity's
+// account-status gate directly: an active user resolves to a non-nil subject;
+// every non-active status returns (nil, nil).
+func TestArtifactHostResolveRecipient_UserAccountStatus(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	host := newArtifactHost(srv)
+
+	activeID := tid("rcpt-status-active")
+	require.NoError(t, s.CreateUser(ctx, &store.User{
+		ID: activeID, Email: "rcpt-status-active@test.example", DisplayName: "A",
+		Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now(),
+	}))
+	subj, err := host.ResolveRecipient(ctx, artifacts.PrincipalKindUser, activeID)
+	require.NoError(t, err)
+	assert.NotNil(t, subj, "active user resolves")
+
+	for _, status := range []string{store.UserStatusSuspended, store.UserStatusInvited} {
+		uid := tid("rcpt-status-" + status)
+		require.NoError(t, s.CreateUser(ctx, &store.User{
+			ID: uid, Email: "rcpt-status-" + status + "@test.example", DisplayName: status,
+			Role: store.UserRoleMember, Status: status, Created: time.Now(),
+		}))
+		subj, err := host.ResolveRecipient(ctx, artifacts.PrincipalKindUser, uid)
+		require.NoError(t, err)
+		assert.Nil(t, subj, "inactive user (%s) resolves to nil", status)
+	}
+}

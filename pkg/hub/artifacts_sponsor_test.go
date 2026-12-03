@@ -46,6 +46,7 @@ type sponsorFaultStore struct {
 	failUser     string
 	failProject  string
 	failBindings bool
+	userReads    map[string]int
 }
 
 func (s *sponsorFaultStore) ListRoleBindingsForPrincipals(ctx context.Context, principals []store.PrincipalRef, scopeTypes, scopeIDs []string) ([]*store.RoleBinding, error) {
@@ -73,6 +74,9 @@ func (s *sponsorFaultStore) GetDelegationEdgesForDelegate(ctx context.Context, d
 // with the error, so code that ignored the error would go on with an
 // active user and be caught by an assertion rather than a nil dereference.
 func (s *sponsorFaultStore) GetUser(ctx context.Context, id string) (*store.User, error) {
+	if s.userReads != nil {
+		s.userReads[id]++
+	}
 	if id == s.failUser {
 		u, err := s.Store.GetUser(ctx, id)
 		if err != nil {
@@ -302,6 +306,20 @@ func TestArtifactHostRecordedDelegatorChecks(t *testing.T) {
 	t.Run("caller is not the recorded user", func(t *testing.T) {
 		assert.False(t, newArtifactHost(f.srv).recordedDelegator(ctx, f.member, f.delegator, f.home))
 		assert.False(t, newArtifactHost(f.srv).recordedDelegator(ctx, "", "", f.home))
+	})
+	t.Run("inactive user refused before admission", func(t *testing.T) {
+		counting := &sponsorFaultStore{Store: f.s, userReads: map[string]int{}}
+		host := hostOverStore(counting, false)
+		require.True(t, host.recordedDelegator(ctx, f.delegator, f.delegator, f.home), "control: active user")
+		require.Greater(t, counting.userReads[f.delegator], 1, "control: admission reads the user too")
+
+		for _, status := range []string{store.UserStatusSuspended, store.UserStatusInvited} {
+			uid := tid("sp-inactive-" + status)
+			createDCUser(t, f.s, uid, "sp-inactive-"+status+"@test.com", f.home, store.ProjectRoleMember)
+			setUserStatus(t, f.s, uid, status)
+			assert.False(t, host.recordedDelegator(ctx, uid, uid, f.home), "status %s", status)
+			assert.Equal(t, 1, counting.userReads[uid], "recordedDelegator refuses %s before admission", status)
+		}
 	})
 }
 

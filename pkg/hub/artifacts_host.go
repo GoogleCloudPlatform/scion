@@ -343,7 +343,7 @@ func (h *artifactHost) recordedDelegator(ctx context.Context, userID, sponsorRef
 		}
 		return false
 	}
-	if user.Status != store.UserStatusActive {
+	if !userAccountActive(user) {
 		return false
 	}
 	if user.ID == DevUserID && !authz.devLocalAuthorityEnabled() {
@@ -432,7 +432,7 @@ func (h *artifactHost) sponsorReadsHomeThroughRole(ctx context.Context, userID, 
 	if err != nil {
 		return false, err
 	}
-	if user.Status != store.UserStatusActive {
+	if !userAccountActive(user) {
 		return false, nil
 	}
 	if testFixtureRejection(user, h.server.testIdentities.enabled, h.server.testIdentities.clock()) != "" {
@@ -906,7 +906,7 @@ func (h *artifactHost) PrincipalsExist(ctx context.Context, refs []string) (map[
 		}
 		live := make(map[string]bool, len(users))
 		for _, u := range users {
-			if u != nil && u.Status == store.UserStatusActive {
+			if userAccountActive(u) {
 				live[strings.ToLower(u.ID)] = true
 			}
 		}

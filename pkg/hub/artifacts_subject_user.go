@@ -51,7 +51,7 @@ func (s *Server) namedUserSubject(ctx context.Context, userID string) (*store.Us
 	if err != nil {
 		return nil, nil, err
 	}
-	if user == nil || user.Status != store.UserStatusActive {
+	if !userAccountActive(user) {
 		return nil, nil, nil
 	}
 	if testFixtureRejection(user, s.testIdentities.enabled, s.testIdentities.clock()) != "" {

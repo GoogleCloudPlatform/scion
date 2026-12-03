@@ -174,7 +174,7 @@ func (h *artifactHost) recipientIdentity(ctx context.Context, kind, ref string) 
 		if err != nil {
 			return nil, err
 		}
-		if user == nil || user.Status != store.UserStatusActive {
+		if !userAccountActive(user) {
 			return nil, nil
 		}
 		if testFixtureRejection(user, h.server.testIdentities.enabled, h.server.testIdentities.clock()) != "" {

@@ -66,7 +66,7 @@ func (s *Server) progenySourceLive(ctx context.Context, meta secret.SecretMeta) 
 			// case.
 			return false, "", ReasonBackendError, errStoreReturnedNilResult
 		}
-		if u.Status != store.UserStatusActive {
+		if !userAccountActive(u) {
 			return false, "user", ReasonSourceInactive, nil
 		}
 		return true, "user", ReasonAllowed, nil
@@ -108,7 +108,7 @@ func (s *Server) progenySourceLive(ctx context.Context, meta secret.SecretMeta) 
 		// an authorization path rather than a reachable production case.
 		return false, "agent", ReasonBackendError, errStoreReturnedNilResult
 	}
-	if rootUser.Status != store.UserStatusActive {
+	if !userAccountActive(rootUser) {
 		return false, "agent", ReasonSourceInactive, nil
 	}
 	return true, "agent", ReasonAllowed, nil

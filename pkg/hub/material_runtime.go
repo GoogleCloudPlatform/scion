@@ -141,7 +141,7 @@ func (s *Server) materialRuntimePrecheckAllowViewer(ctx context.Context, ident A
 		// an authorization path rather than a reachable production case.
 		return nil, ReasonBackendError, http.StatusInternalServerError
 	}
-	if u.Status != store.UserStatusActive {
+	if !userAccountActive(u) {
 		return nil, ReasonSourceInactive, http.StatusForbidden
 	}
 	m := s.CheckEffectiveMembership(ctx, root.ID, rec.ProjectID)
