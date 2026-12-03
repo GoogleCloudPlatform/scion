@@ -180,6 +180,36 @@ func PresenceTrackedEvents(v int64) predicate.UsageRollupDaily {
 	return predicate.UsageRollupDaily(sql.FieldEQ(FieldPresenceTrackedEvents, v))
 }
 
+// ReportedCostKnownEvents applies equality check predicate on the "reported_cost_known_events" field. It's identical to ReportedCostKnownEventsEQ.
+func ReportedCostKnownEvents(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldEQ(FieldReportedCostKnownEvents, v))
+}
+
+// CostUsdNanos applies equality check predicate on the "cost_usd_nanos" field. It's identical to CostUsdNanosEQ.
+func CostUsdNanos(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldEQ(FieldCostUsdNanos, v))
+}
+
+// CostPricedEvents applies equality check predicate on the "cost_priced_events" field. It's identical to CostPricedEventsEQ.
+func CostPricedEvents(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldEQ(FieldCostPricedEvents, v))
+}
+
+// CostUnpricedEvents applies equality check predicate on the "cost_unpriced_events" field. It's identical to CostUnpricedEventsEQ.
+func CostUnpricedEvents(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldEQ(FieldCostUnpricedEvents, v))
+}
+
+// CostUnpricedTokens applies equality check predicate on the "cost_unpriced_tokens" field. It's identical to CostUnpricedTokensEQ.
+func CostUnpricedTokens(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldEQ(FieldCostUnpricedTokens, v))
+}
+
+// CostUnmeteredEvents applies equality check predicate on the "cost_unmetered_events" field. It's identical to CostUnmeteredEventsEQ.
+func CostUnmeteredEvents(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldEQ(FieldCostUnmeteredEvents, v))
+}
+
 // FirstEventTs applies equality check predicate on the "first_event_ts" field. It's identical to FirstEventTsEQ.
 func FirstEventTs(v time.Time) predicate.UsageRollupDaily {
 	return predicate.UsageRollupDaily(sql.FieldEQ(FieldFirstEventTs, v))
@@ -1338,6 +1368,246 @@ func PresenceTrackedEventsLT(v int64) predicate.UsageRollupDaily {
 // PresenceTrackedEventsLTE applies the LTE predicate on the "presence_tracked_events" field.
 func PresenceTrackedEventsLTE(v int64) predicate.UsageRollupDaily {
 	return predicate.UsageRollupDaily(sql.FieldLTE(FieldPresenceTrackedEvents, v))
+}
+
+// ReportedCostKnownEventsEQ applies the EQ predicate on the "reported_cost_known_events" field.
+func ReportedCostKnownEventsEQ(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldEQ(FieldReportedCostKnownEvents, v))
+}
+
+// ReportedCostKnownEventsNEQ applies the NEQ predicate on the "reported_cost_known_events" field.
+func ReportedCostKnownEventsNEQ(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldNEQ(FieldReportedCostKnownEvents, v))
+}
+
+// ReportedCostKnownEventsIn applies the In predicate on the "reported_cost_known_events" field.
+func ReportedCostKnownEventsIn(vs ...int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldIn(FieldReportedCostKnownEvents, vs...))
+}
+
+// ReportedCostKnownEventsNotIn applies the NotIn predicate on the "reported_cost_known_events" field.
+func ReportedCostKnownEventsNotIn(vs ...int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldNotIn(FieldReportedCostKnownEvents, vs...))
+}
+
+// ReportedCostKnownEventsGT applies the GT predicate on the "reported_cost_known_events" field.
+func ReportedCostKnownEventsGT(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldGT(FieldReportedCostKnownEvents, v))
+}
+
+// ReportedCostKnownEventsGTE applies the GTE predicate on the "reported_cost_known_events" field.
+func ReportedCostKnownEventsGTE(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldGTE(FieldReportedCostKnownEvents, v))
+}
+
+// ReportedCostKnownEventsLT applies the LT predicate on the "reported_cost_known_events" field.
+func ReportedCostKnownEventsLT(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldLT(FieldReportedCostKnownEvents, v))
+}
+
+// ReportedCostKnownEventsLTE applies the LTE predicate on the "reported_cost_known_events" field.
+func ReportedCostKnownEventsLTE(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldLTE(FieldReportedCostKnownEvents, v))
+}
+
+// CostUsdNanosEQ applies the EQ predicate on the "cost_usd_nanos" field.
+func CostUsdNanosEQ(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldEQ(FieldCostUsdNanos, v))
+}
+
+// CostUsdNanosNEQ applies the NEQ predicate on the "cost_usd_nanos" field.
+func CostUsdNanosNEQ(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldNEQ(FieldCostUsdNanos, v))
+}
+
+// CostUsdNanosIn applies the In predicate on the "cost_usd_nanos" field.
+func CostUsdNanosIn(vs ...int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldIn(FieldCostUsdNanos, vs...))
+}
+
+// CostUsdNanosNotIn applies the NotIn predicate on the "cost_usd_nanos" field.
+func CostUsdNanosNotIn(vs ...int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldNotIn(FieldCostUsdNanos, vs...))
+}
+
+// CostUsdNanosGT applies the GT predicate on the "cost_usd_nanos" field.
+func CostUsdNanosGT(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldGT(FieldCostUsdNanos, v))
+}
+
+// CostUsdNanosGTE applies the GTE predicate on the "cost_usd_nanos" field.
+func CostUsdNanosGTE(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldGTE(FieldCostUsdNanos, v))
+}
+
+// CostUsdNanosLT applies the LT predicate on the "cost_usd_nanos" field.
+func CostUsdNanosLT(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldLT(FieldCostUsdNanos, v))
+}
+
+// CostUsdNanosLTE applies the LTE predicate on the "cost_usd_nanos" field.
+func CostUsdNanosLTE(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldLTE(FieldCostUsdNanos, v))
+}
+
+// CostPricedEventsEQ applies the EQ predicate on the "cost_priced_events" field.
+func CostPricedEventsEQ(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldEQ(FieldCostPricedEvents, v))
+}
+
+// CostPricedEventsNEQ applies the NEQ predicate on the "cost_priced_events" field.
+func CostPricedEventsNEQ(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldNEQ(FieldCostPricedEvents, v))
+}
+
+// CostPricedEventsIn applies the In predicate on the "cost_priced_events" field.
+func CostPricedEventsIn(vs ...int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldIn(FieldCostPricedEvents, vs...))
+}
+
+// CostPricedEventsNotIn applies the NotIn predicate on the "cost_priced_events" field.
+func CostPricedEventsNotIn(vs ...int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldNotIn(FieldCostPricedEvents, vs...))
+}
+
+// CostPricedEventsGT applies the GT predicate on the "cost_priced_events" field.
+func CostPricedEventsGT(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldGT(FieldCostPricedEvents, v))
+}
+
+// CostPricedEventsGTE applies the GTE predicate on the "cost_priced_events" field.
+func CostPricedEventsGTE(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldGTE(FieldCostPricedEvents, v))
+}
+
+// CostPricedEventsLT applies the LT predicate on the "cost_priced_events" field.
+func CostPricedEventsLT(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldLT(FieldCostPricedEvents, v))
+}
+
+// CostPricedEventsLTE applies the LTE predicate on the "cost_priced_events" field.
+func CostPricedEventsLTE(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldLTE(FieldCostPricedEvents, v))
+}
+
+// CostUnpricedEventsEQ applies the EQ predicate on the "cost_unpriced_events" field.
+func CostUnpricedEventsEQ(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldEQ(FieldCostUnpricedEvents, v))
+}
+
+// CostUnpricedEventsNEQ applies the NEQ predicate on the "cost_unpriced_events" field.
+func CostUnpricedEventsNEQ(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldNEQ(FieldCostUnpricedEvents, v))
+}
+
+// CostUnpricedEventsIn applies the In predicate on the "cost_unpriced_events" field.
+func CostUnpricedEventsIn(vs ...int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldIn(FieldCostUnpricedEvents, vs...))
+}
+
+// CostUnpricedEventsNotIn applies the NotIn predicate on the "cost_unpriced_events" field.
+func CostUnpricedEventsNotIn(vs ...int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldNotIn(FieldCostUnpricedEvents, vs...))
+}
+
+// CostUnpricedEventsGT applies the GT predicate on the "cost_unpriced_events" field.
+func CostUnpricedEventsGT(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldGT(FieldCostUnpricedEvents, v))
+}
+
+// CostUnpricedEventsGTE applies the GTE predicate on the "cost_unpriced_events" field.
+func CostUnpricedEventsGTE(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldGTE(FieldCostUnpricedEvents, v))
+}
+
+// CostUnpricedEventsLT applies the LT predicate on the "cost_unpriced_events" field.
+func CostUnpricedEventsLT(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldLT(FieldCostUnpricedEvents, v))
+}
+
+// CostUnpricedEventsLTE applies the LTE predicate on the "cost_unpriced_events" field.
+func CostUnpricedEventsLTE(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldLTE(FieldCostUnpricedEvents, v))
+}
+
+// CostUnpricedTokensEQ applies the EQ predicate on the "cost_unpriced_tokens" field.
+func CostUnpricedTokensEQ(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldEQ(FieldCostUnpricedTokens, v))
+}
+
+// CostUnpricedTokensNEQ applies the NEQ predicate on the "cost_unpriced_tokens" field.
+func CostUnpricedTokensNEQ(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldNEQ(FieldCostUnpricedTokens, v))
+}
+
+// CostUnpricedTokensIn applies the In predicate on the "cost_unpriced_tokens" field.
+func CostUnpricedTokensIn(vs ...int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldIn(FieldCostUnpricedTokens, vs...))
+}
+
+// CostUnpricedTokensNotIn applies the NotIn predicate on the "cost_unpriced_tokens" field.
+func CostUnpricedTokensNotIn(vs ...int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldNotIn(FieldCostUnpricedTokens, vs...))
+}
+
+// CostUnpricedTokensGT applies the GT predicate on the "cost_unpriced_tokens" field.
+func CostUnpricedTokensGT(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldGT(FieldCostUnpricedTokens, v))
+}
+
+// CostUnpricedTokensGTE applies the GTE predicate on the "cost_unpriced_tokens" field.
+func CostUnpricedTokensGTE(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldGTE(FieldCostUnpricedTokens, v))
+}
+
+// CostUnpricedTokensLT applies the LT predicate on the "cost_unpriced_tokens" field.
+func CostUnpricedTokensLT(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldLT(FieldCostUnpricedTokens, v))
+}
+
+// CostUnpricedTokensLTE applies the LTE predicate on the "cost_unpriced_tokens" field.
+func CostUnpricedTokensLTE(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldLTE(FieldCostUnpricedTokens, v))
+}
+
+// CostUnmeteredEventsEQ applies the EQ predicate on the "cost_unmetered_events" field.
+func CostUnmeteredEventsEQ(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldEQ(FieldCostUnmeteredEvents, v))
+}
+
+// CostUnmeteredEventsNEQ applies the NEQ predicate on the "cost_unmetered_events" field.
+func CostUnmeteredEventsNEQ(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldNEQ(FieldCostUnmeteredEvents, v))
+}
+
+// CostUnmeteredEventsIn applies the In predicate on the "cost_unmetered_events" field.
+func CostUnmeteredEventsIn(vs ...int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldIn(FieldCostUnmeteredEvents, vs...))
+}
+
+// CostUnmeteredEventsNotIn applies the NotIn predicate on the "cost_unmetered_events" field.
+func CostUnmeteredEventsNotIn(vs ...int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldNotIn(FieldCostUnmeteredEvents, vs...))
+}
+
+// CostUnmeteredEventsGT applies the GT predicate on the "cost_unmetered_events" field.
+func CostUnmeteredEventsGT(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldGT(FieldCostUnmeteredEvents, v))
+}
+
+// CostUnmeteredEventsGTE applies the GTE predicate on the "cost_unmetered_events" field.
+func CostUnmeteredEventsGTE(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldGTE(FieldCostUnmeteredEvents, v))
+}
+
+// CostUnmeteredEventsLT applies the LT predicate on the "cost_unmetered_events" field.
+func CostUnmeteredEventsLT(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldLT(FieldCostUnmeteredEvents, v))
+}
+
+// CostUnmeteredEventsLTE applies the LTE predicate on the "cost_unmetered_events" field.
+func CostUnmeteredEventsLTE(v int64) predicate.UsageRollupDaily {
+	return predicate.UsageRollupDaily(sql.FieldLTE(FieldCostUnmeteredEvents, v))
 }
 
 // FirstEventTsEQ applies the EQ predicate on the "first_event_ts" field.

@@ -406,6 +406,132 @@ func (_u *UsageRollupHourlyUpdate) AddPresenceTrackedEvents(v int64) *UsageRollu
 	return _u
 }
 
+// SetReportedCostKnownEvents sets the "reported_cost_known_events" field.
+func (_u *UsageRollupHourlyUpdate) SetReportedCostKnownEvents(v int64) *UsageRollupHourlyUpdate {
+	_u.mutation.ResetReportedCostKnownEvents()
+	_u.mutation.SetReportedCostKnownEvents(v)
+	return _u
+}
+
+// SetNillableReportedCostKnownEvents sets the "reported_cost_known_events" field if the given value is not nil.
+func (_u *UsageRollupHourlyUpdate) SetNillableReportedCostKnownEvents(v *int64) *UsageRollupHourlyUpdate {
+	if v != nil {
+		_u.SetReportedCostKnownEvents(*v)
+	}
+	return _u
+}
+
+// AddReportedCostKnownEvents adds value to the "reported_cost_known_events" field.
+func (_u *UsageRollupHourlyUpdate) AddReportedCostKnownEvents(v int64) *UsageRollupHourlyUpdate {
+	_u.mutation.AddReportedCostKnownEvents(v)
+	return _u
+}
+
+// SetCostUsdNanos sets the "cost_usd_nanos" field.
+func (_u *UsageRollupHourlyUpdate) SetCostUsdNanos(v int64) *UsageRollupHourlyUpdate {
+	_u.mutation.ResetCostUsdNanos()
+	_u.mutation.SetCostUsdNanos(v)
+	return _u
+}
+
+// SetNillableCostUsdNanos sets the "cost_usd_nanos" field if the given value is not nil.
+func (_u *UsageRollupHourlyUpdate) SetNillableCostUsdNanos(v *int64) *UsageRollupHourlyUpdate {
+	if v != nil {
+		_u.SetCostUsdNanos(*v)
+	}
+	return _u
+}
+
+// AddCostUsdNanos adds value to the "cost_usd_nanos" field.
+func (_u *UsageRollupHourlyUpdate) AddCostUsdNanos(v int64) *UsageRollupHourlyUpdate {
+	_u.mutation.AddCostUsdNanos(v)
+	return _u
+}
+
+// SetCostPricedEvents sets the "cost_priced_events" field.
+func (_u *UsageRollupHourlyUpdate) SetCostPricedEvents(v int64) *UsageRollupHourlyUpdate {
+	_u.mutation.ResetCostPricedEvents()
+	_u.mutation.SetCostPricedEvents(v)
+	return _u
+}
+
+// SetNillableCostPricedEvents sets the "cost_priced_events" field if the given value is not nil.
+func (_u *UsageRollupHourlyUpdate) SetNillableCostPricedEvents(v *int64) *UsageRollupHourlyUpdate {
+	if v != nil {
+		_u.SetCostPricedEvents(*v)
+	}
+	return _u
+}
+
+// AddCostPricedEvents adds value to the "cost_priced_events" field.
+func (_u *UsageRollupHourlyUpdate) AddCostPricedEvents(v int64) *UsageRollupHourlyUpdate {
+	_u.mutation.AddCostPricedEvents(v)
+	return _u
+}
+
+// SetCostUnpricedEvents sets the "cost_unpriced_events" field.
+func (_u *UsageRollupHourlyUpdate) SetCostUnpricedEvents(v int64) *UsageRollupHourlyUpdate {
+	_u.mutation.ResetCostUnpricedEvents()
+	_u.mutation.SetCostUnpricedEvents(v)
+	return _u
+}
+
+// SetNillableCostUnpricedEvents sets the "cost_unpriced_events" field if the given value is not nil.
+func (_u *UsageRollupHourlyUpdate) SetNillableCostUnpricedEvents(v *int64) *UsageRollupHourlyUpdate {
+	if v != nil {
+		_u.SetCostUnpricedEvents(*v)
+	}
+	return _u
+}
+
+// AddCostUnpricedEvents adds value to the "cost_unpriced_events" field.
+func (_u *UsageRollupHourlyUpdate) AddCostUnpricedEvents(v int64) *UsageRollupHourlyUpdate {
+	_u.mutation.AddCostUnpricedEvents(v)
+	return _u
+}
+
+// SetCostUnpricedTokens sets the "cost_unpriced_tokens" field.
+func (_u *UsageRollupHourlyUpdate) SetCostUnpricedTokens(v int64) *UsageRollupHourlyUpdate {
+	_u.mutation.ResetCostUnpricedTokens()
+	_u.mutation.SetCostUnpricedTokens(v)
+	return _u
+}
+
+// SetNillableCostUnpricedTokens sets the "cost_unpriced_tokens" field if the given value is not nil.
+func (_u *UsageRollupHourlyUpdate) SetNillableCostUnpricedTokens(v *int64) *UsageRollupHourlyUpdate {
+	if v != nil {
+		_u.SetCostUnpricedTokens(*v)
+	}
+	return _u
+}
+
+// AddCostUnpricedTokens adds value to the "cost_unpriced_tokens" field.
+func (_u *UsageRollupHourlyUpdate) AddCostUnpricedTokens(v int64) *UsageRollupHourlyUpdate {
+	_u.mutation.AddCostUnpricedTokens(v)
+	return _u
+}
+
+// SetCostUnmeteredEvents sets the "cost_unmetered_events" field.
+func (_u *UsageRollupHourlyUpdate) SetCostUnmeteredEvents(v int64) *UsageRollupHourlyUpdate {
+	_u.mutation.ResetCostUnmeteredEvents()
+	_u.mutation.SetCostUnmeteredEvents(v)
+	return _u
+}
+
+// SetNillableCostUnmeteredEvents sets the "cost_unmetered_events" field if the given value is not nil.
+func (_u *UsageRollupHourlyUpdate) SetNillableCostUnmeteredEvents(v *int64) *UsageRollupHourlyUpdate {
+	if v != nil {
+		_u.SetCostUnmeteredEvents(*v)
+	}
+	return _u
+}
+
+// AddCostUnmeteredEvents adds value to the "cost_unmetered_events" field.
+func (_u *UsageRollupHourlyUpdate) AddCostUnmeteredEvents(v int64) *UsageRollupHourlyUpdate {
+	_u.mutation.AddCostUnmeteredEvents(v)
+	return _u
+}
+
 // SetFirstEventTs sets the "first_event_ts" field.
 func (_u *UsageRollupHourlyUpdate) SetFirstEventTs(v time.Time) *UsageRollupHourlyUpdate {
 	_u.mutation.SetFirstEventTs(v)
@@ -582,6 +708,42 @@ func (_u *UsageRollupHourlyUpdate) sqlSave(ctx context.Context) (_node int, err 
 	}
 	if value, ok := _u.mutation.AddedPresenceTrackedEvents(); ok {
 		_spec.AddField(usagerolluphourly.FieldPresenceTrackedEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.ReportedCostKnownEvents(); ok {
+		_spec.SetField(usagerolluphourly.FieldReportedCostKnownEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedReportedCostKnownEvents(); ok {
+		_spec.AddField(usagerolluphourly.FieldReportedCostKnownEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostUsdNanos(); ok {
+		_spec.SetField(usagerolluphourly.FieldCostUsdNanos, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostUsdNanos(); ok {
+		_spec.AddField(usagerolluphourly.FieldCostUsdNanos, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostPricedEvents(); ok {
+		_spec.SetField(usagerolluphourly.FieldCostPricedEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostPricedEvents(); ok {
+		_spec.AddField(usagerolluphourly.FieldCostPricedEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostUnpricedEvents(); ok {
+		_spec.SetField(usagerolluphourly.FieldCostUnpricedEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostUnpricedEvents(); ok {
+		_spec.AddField(usagerolluphourly.FieldCostUnpricedEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostUnpricedTokens(); ok {
+		_spec.SetField(usagerolluphourly.FieldCostUnpricedTokens, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostUnpricedTokens(); ok {
+		_spec.AddField(usagerolluphourly.FieldCostUnpricedTokens, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostUnmeteredEvents(); ok {
+		_spec.SetField(usagerolluphourly.FieldCostUnmeteredEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostUnmeteredEvents(); ok {
+		_spec.AddField(usagerolluphourly.FieldCostUnmeteredEvents, field.TypeInt64, value)
 	}
 	if value, ok := _u.mutation.FirstEventTs(); ok {
 		_spec.SetField(usagerolluphourly.FieldFirstEventTs, field.TypeTime, value)
@@ -987,6 +1149,132 @@ func (_u *UsageRollupHourlyUpdateOne) AddPresenceTrackedEvents(v int64) *UsageRo
 	return _u
 }
 
+// SetReportedCostKnownEvents sets the "reported_cost_known_events" field.
+func (_u *UsageRollupHourlyUpdateOne) SetReportedCostKnownEvents(v int64) *UsageRollupHourlyUpdateOne {
+	_u.mutation.ResetReportedCostKnownEvents()
+	_u.mutation.SetReportedCostKnownEvents(v)
+	return _u
+}
+
+// SetNillableReportedCostKnownEvents sets the "reported_cost_known_events" field if the given value is not nil.
+func (_u *UsageRollupHourlyUpdateOne) SetNillableReportedCostKnownEvents(v *int64) *UsageRollupHourlyUpdateOne {
+	if v != nil {
+		_u.SetReportedCostKnownEvents(*v)
+	}
+	return _u
+}
+
+// AddReportedCostKnownEvents adds value to the "reported_cost_known_events" field.
+func (_u *UsageRollupHourlyUpdateOne) AddReportedCostKnownEvents(v int64) *UsageRollupHourlyUpdateOne {
+	_u.mutation.AddReportedCostKnownEvents(v)
+	return _u
+}
+
+// SetCostUsdNanos sets the "cost_usd_nanos" field.
+func (_u *UsageRollupHourlyUpdateOne) SetCostUsdNanos(v int64) *UsageRollupHourlyUpdateOne {
+	_u.mutation.ResetCostUsdNanos()
+	_u.mutation.SetCostUsdNanos(v)
+	return _u
+}
+
+// SetNillableCostUsdNanos sets the "cost_usd_nanos" field if the given value is not nil.
+func (_u *UsageRollupHourlyUpdateOne) SetNillableCostUsdNanos(v *int64) *UsageRollupHourlyUpdateOne {
+	if v != nil {
+		_u.SetCostUsdNanos(*v)
+	}
+	return _u
+}
+
+// AddCostUsdNanos adds value to the "cost_usd_nanos" field.
+func (_u *UsageRollupHourlyUpdateOne) AddCostUsdNanos(v int64) *UsageRollupHourlyUpdateOne {
+	_u.mutation.AddCostUsdNanos(v)
+	return _u
+}
+
+// SetCostPricedEvents sets the "cost_priced_events" field.
+func (_u *UsageRollupHourlyUpdateOne) SetCostPricedEvents(v int64) *UsageRollupHourlyUpdateOne {
+	_u.mutation.ResetCostPricedEvents()
+	_u.mutation.SetCostPricedEvents(v)
+	return _u
+}
+
+// SetNillableCostPricedEvents sets the "cost_priced_events" field if the given value is not nil.
+func (_u *UsageRollupHourlyUpdateOne) SetNillableCostPricedEvents(v *int64) *UsageRollupHourlyUpdateOne {
+	if v != nil {
+		_u.SetCostPricedEvents(*v)
+	}
+	return _u
+}
+
+// AddCostPricedEvents adds value to the "cost_priced_events" field.
+func (_u *UsageRollupHourlyUpdateOne) AddCostPricedEvents(v int64) *UsageRollupHourlyUpdateOne {
+	_u.mutation.AddCostPricedEvents(v)
+	return _u
+}
+
+// SetCostUnpricedEvents sets the "cost_unpriced_events" field.
+func (_u *UsageRollupHourlyUpdateOne) SetCostUnpricedEvents(v int64) *UsageRollupHourlyUpdateOne {
+	_u.mutation.ResetCostUnpricedEvents()
+	_u.mutation.SetCostUnpricedEvents(v)
+	return _u
+}
+
+// SetNillableCostUnpricedEvents sets the "cost_unpriced_events" field if the given value is not nil.
+func (_u *UsageRollupHourlyUpdateOne) SetNillableCostUnpricedEvents(v *int64) *UsageRollupHourlyUpdateOne {
+	if v != nil {
+		_u.SetCostUnpricedEvents(*v)
+	}
+	return _u
+}
+
+// AddCostUnpricedEvents adds value to the "cost_unpriced_events" field.
+func (_u *UsageRollupHourlyUpdateOne) AddCostUnpricedEvents(v int64) *UsageRollupHourlyUpdateOne {
+	_u.mutation.AddCostUnpricedEvents(v)
+	return _u
+}
+
+// SetCostUnpricedTokens sets the "cost_unpriced_tokens" field.
+func (_u *UsageRollupHourlyUpdateOne) SetCostUnpricedTokens(v int64) *UsageRollupHourlyUpdateOne {
+	_u.mutation.ResetCostUnpricedTokens()
+	_u.mutation.SetCostUnpricedTokens(v)
+	return _u
+}
+
+// SetNillableCostUnpricedTokens sets the "cost_unpriced_tokens" field if the given value is not nil.
+func (_u *UsageRollupHourlyUpdateOne) SetNillableCostUnpricedTokens(v *int64) *UsageRollupHourlyUpdateOne {
+	if v != nil {
+		_u.SetCostUnpricedTokens(*v)
+	}
+	return _u
+}
+
+// AddCostUnpricedTokens adds value to the "cost_unpriced_tokens" field.
+func (_u *UsageRollupHourlyUpdateOne) AddCostUnpricedTokens(v int64) *UsageRollupHourlyUpdateOne {
+	_u.mutation.AddCostUnpricedTokens(v)
+	return _u
+}
+
+// SetCostUnmeteredEvents sets the "cost_unmetered_events" field.
+func (_u *UsageRollupHourlyUpdateOne) SetCostUnmeteredEvents(v int64) *UsageRollupHourlyUpdateOne {
+	_u.mutation.ResetCostUnmeteredEvents()
+	_u.mutation.SetCostUnmeteredEvents(v)
+	return _u
+}
+
+// SetNillableCostUnmeteredEvents sets the "cost_unmetered_events" field if the given value is not nil.
+func (_u *UsageRollupHourlyUpdateOne) SetNillableCostUnmeteredEvents(v *int64) *UsageRollupHourlyUpdateOne {
+	if v != nil {
+		_u.SetCostUnmeteredEvents(*v)
+	}
+	return _u
+}
+
+// AddCostUnmeteredEvents adds value to the "cost_unmetered_events" field.
+func (_u *UsageRollupHourlyUpdateOne) AddCostUnmeteredEvents(v int64) *UsageRollupHourlyUpdateOne {
+	_u.mutation.AddCostUnmeteredEvents(v)
+	return _u
+}
+
 // SetFirstEventTs sets the "first_event_ts" field.
 func (_u *UsageRollupHourlyUpdateOne) SetFirstEventTs(v time.Time) *UsageRollupHourlyUpdateOne {
 	_u.mutation.SetFirstEventTs(v)
@@ -1193,6 +1481,42 @@ func (_u *UsageRollupHourlyUpdateOne) sqlSave(ctx context.Context) (_node *Usage
 	}
 	if value, ok := _u.mutation.AddedPresenceTrackedEvents(); ok {
 		_spec.AddField(usagerolluphourly.FieldPresenceTrackedEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.ReportedCostKnownEvents(); ok {
+		_spec.SetField(usagerolluphourly.FieldReportedCostKnownEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedReportedCostKnownEvents(); ok {
+		_spec.AddField(usagerolluphourly.FieldReportedCostKnownEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostUsdNanos(); ok {
+		_spec.SetField(usagerolluphourly.FieldCostUsdNanos, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostUsdNanos(); ok {
+		_spec.AddField(usagerolluphourly.FieldCostUsdNanos, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostPricedEvents(); ok {
+		_spec.SetField(usagerolluphourly.FieldCostPricedEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostPricedEvents(); ok {
+		_spec.AddField(usagerolluphourly.FieldCostPricedEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostUnpricedEvents(); ok {
+		_spec.SetField(usagerolluphourly.FieldCostUnpricedEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostUnpricedEvents(); ok {
+		_spec.AddField(usagerolluphourly.FieldCostUnpricedEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostUnpricedTokens(); ok {
+		_spec.SetField(usagerolluphourly.FieldCostUnpricedTokens, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostUnpricedTokens(); ok {
+		_spec.AddField(usagerolluphourly.FieldCostUnpricedTokens, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.CostUnmeteredEvents(); ok {
+		_spec.SetField(usagerolluphourly.FieldCostUnmeteredEvents, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCostUnmeteredEvents(); ok {
+		_spec.AddField(usagerolluphourly.FieldCostUnmeteredEvents, field.TypeInt64, value)
 	}
 	if value, ok := _u.mutation.FirstEventTs(); ok {
 		_spec.SetField(usagerolluphourly.FieldFirstEventTs, field.TypeTime, value)

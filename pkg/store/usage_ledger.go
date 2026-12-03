@@ -317,6 +317,13 @@ type UsageEvent struct {
 	IdentityAmbiguous *bool   `json:"identityAmbiguous,omitempty"`
 	SourceOccurrence  *int64  `json:"sourceOccurrence,omitempty"`
 	SourceEventID     *string `json:"sourceEventId,omitempty"`
+
+	// Prospective cost resolved at ingest when tokenomics.pricing is enabled
+	// (Tokenomics P9.2a). nil when pricing was disabled at ingest.
+	CostUSDNanos       *int64  `json:"costUsdNanos,omitempty"`
+	CostSource         *string `json:"costSource,omitempty"`
+	CostUnpricedReason *string `json:"costUnpricedReason,omitempty"`
+	PricingRevision    *int64  `json:"pricingRevision,omitempty"`
 }
 
 // UsageRollupDaily is one row in usage_rollups_daily. BillingUserID uses ""
@@ -348,6 +355,12 @@ type UsageRollupDaily struct {
 	CacheWrite1hKnownEvents int64     `json:"cacheWrite1hKnownEvents"`
 	ReasoningKnownEvents    int64     `json:"reasoningKnownEvents"`
 	PresenceTrackedEvents   int64     `json:"presenceTrackedEvents"`
+	ReportedCostKnownEvents int64     `json:"reportedCostKnownEvents"`
+	CostUSDNanos            int64     `json:"costUsdNanos"`
+	CostPricedEvents        int64     `json:"costPricedEvents"`
+	CostUnpricedEvents      int64     `json:"costUnpricedEvents"`
+	CostUnpricedTokens      int64     `json:"costUnpricedTokens"`
+	CostUnmeteredEvents     int64     `json:"costUnmeteredEvents"`
 	FirstEventTS            time.Time `json:"firstEventTs"`
 	LastEventTS             time.Time `json:"lastEventTs"`
 }
@@ -560,6 +573,12 @@ type UsageRollupTotals struct {
 	CacheWrite1hKnownEvents int64
 	ReasoningKnownEvents    int64
 	PresenceTrackedEvents   int64
+	ReportedCostKnownEvents int64
+	CostUSDNanos            int64
+	CostPricedEvents        int64
+	CostUnpricedEvents      int64
+	CostUnpricedTokens      int64
+	CostUnmeteredEvents     int64
 	Saturated               bool
 }
 

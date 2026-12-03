@@ -93,6 +93,14 @@ const (
 	FieldSourceOccurrence = "source_occurrence"
 	// FieldSourceEventID holds the string denoting the source_event_id field in the database.
 	FieldSourceEventID = "source_event_id"
+	// FieldCostUsdNanos holds the string denoting the cost_usd_nanos field in the database.
+	FieldCostUsdNanos = "cost_usd_nanos"
+	// FieldCostSource holds the string denoting the cost_source field in the database.
+	FieldCostSource = "cost_source"
+	// FieldCostUnpricedReason holds the string denoting the cost_unpriced_reason field in the database.
+	FieldCostUnpricedReason = "cost_unpriced_reason"
+	// FieldPricingRevision holds the string denoting the pricing_revision field in the database.
+	FieldPricingRevision = "pricing_revision"
 	// EdgeRunAttribution holds the string denoting the run_attribution edge name in mutations.
 	EdgeRunAttribution = "run_attribution"
 	// RunAttributionFieldID holds the string denoting the ID field of the RunAttribution.
@@ -150,6 +158,10 @@ var Columns = []string{
 	FieldIdentityAmbiguous,
 	FieldSourceOccurrence,
 	FieldSourceEventID,
+	FieldCostUsdNanos,
+	FieldCostSource,
+	FieldCostUnpricedReason,
+	FieldPricingRevision,
 }
 
 // ValidColumn reports if the column name is valid (part of the table columns).
@@ -396,6 +408,26 @@ func BySourceOccurrence(opts ...sql.OrderTermOption) OrderOption {
 // BySourceEventID orders the results by the source_event_id field.
 func BySourceEventID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldSourceEventID, opts...).ToFunc()
+}
+
+// ByCostUsdNanos orders the results by the cost_usd_nanos field.
+func ByCostUsdNanos(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldCostUsdNanos, opts...).ToFunc()
+}
+
+// ByCostSource orders the results by the cost_source field.
+func ByCostSource(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldCostSource, opts...).ToFunc()
+}
+
+// ByCostUnpricedReason orders the results by the cost_unpriced_reason field.
+func ByCostUnpricedReason(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldCostUnpricedReason, opts...).ToFunc()
+}
+
+// ByPricingRevision orders the results by the pricing_revision field.
+func ByPricingRevision(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldPricingRevision, opts...).ToFunc()
 }
 
 // ByRunAttributionField orders the results by run_attribution field.

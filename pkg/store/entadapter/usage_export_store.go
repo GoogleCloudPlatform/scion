@@ -187,6 +187,10 @@ func entUsageEventToStore(row *ent.UsageEvent) *store.UsageEvent {
 		IdentityAmbiguous:    row.IdentityAmbiguous,
 		SourceOccurrence:     row.SourceOccurrence,
 		SourceEventID:        row.SourceEventID,
+		CostUSDNanos:         row.CostUsdNanos,
+		CostSource:           row.CostSource,
+		CostUnpricedReason:   row.CostUnpricedReason,
+		PricingRevision:      row.PricingRevision,
 	}
 	if len(row.MalformedFields) > 0 {
 		ev.MalformedFields = append([]string(nil), row.MalformedFields...)

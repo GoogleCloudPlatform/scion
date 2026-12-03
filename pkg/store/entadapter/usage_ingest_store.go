@@ -599,6 +599,7 @@ func buildUsageEventsInsertSQL(dialectName string, rowCount int) string {
 	?, %s, ?, ?,
 	?, ?, ?, ?, ?,
 	?, %s, ?,
+	?, ?, ?, ?,
 	?, ?, ?, ?
 )`, jsonbParam, jsonbParam)
 
@@ -612,7 +613,8 @@ INSERT INTO usage_events (
 	token_status, malformed_fields, reported_cost_micros, reported_cost_currency,
 	reported_cost_source, event_ts, received_at, producer_epoch, producer_seq,
 	anomalous, charged_group_ids, relocated_from_hub_id,
-	input_derivation, identity_ambiguous, source_occurrence, source_event_id
+	input_derivation, identity_ambiguous, source_occurrence, source_event_id,
+	cost_usd_nanos, cost_source, cost_unpriced_reason, pricing_revision
 ) VALUES `)
 	for i := 0; i < rowCount; i++ {
 		if i > 0 {
@@ -689,12 +691,16 @@ func appendUsageEventInsertArgs(dst []any, ev *store.UsageEvent) ([]any, error) 
 		nullableBoolArg(ev.IdentityAmbiguous),
 		nullableInt64Arg(ev.SourceOccurrence),
 		nullableStringArg(ev.SourceEventID),
+		nullableInt64Arg(ev.CostUSDNanos),
+		nullableStringArg(ev.CostSource),
+		nullableStringArg(ev.CostUnpricedReason),
+		nullableInt64Arg(ev.PricingRevision),
 	), nil
 }
 
 func insertUsageEventsBatchReturning(ctx context.Context, drv dialect.Driver, dialectName string, events []*store.UsageEvent) (map[usageEventKey]struct{}, error) {
 	insertSQL := buildUsageEventsInsertSQL(dialectName, len(events))
-	args := make([]any, 0, len(events)*40)
+	args := make([]any, 0, len(events)*44)
 	var err error
 	for _, ev := range events {
 		args, err = appendUsageEventInsertArgs(args, ev)
@@ -726,7 +732,7 @@ func insertUsageEventsBatchReturning(ctx context.Context, drv dialect.Driver, di
 }
 
 func insertUsageEventReturning(ctx context.Context, drv dialect.Driver, insertSQL string, ev *store.UsageEvent) (bool, error) {
-	args, err := appendUsageEventInsertArgs(make([]any, 0, 40), ev)
+	args, err := appendUsageEventInsertArgs(make([]any, 0, 44), ev)
 	if err != nil {
 		return false, err
 	}
@@ -781,8 +787,63 @@ type usageRollupAgg struct {
 	cacheWrite1hKnownEvents int64
 	reasoningKnownEvents    int64
 	presenceTrackedEvents   int64
+	reportedCostKnownEvents int64
+	costUSDNanos            int64
+	costPricedEvents        int64
+	costUnpricedEvents      int64
+	costUnpricedTokens      int64
+	costUnmeteredEvents     int64
 	firstEventTS            time.Time
 	lastEventTS             time.Time
+}
+
+func isReportedCostUSD(currency *string) bool {
+	if currency == nil {
+		return true
+	}
+	c := strings.TrimSpace(*currency)
+	return c == "" || strings.EqualFold(c, "USD")
+}
+
+func usageEventSummableTokens(ev *store.UsageEvent) (int64, bool) {
+	var sum int64
+	var overflow bool
+	for _, p := range []*int64{ev.Input, ev.Output, ev.CacheRead, ev.CacheWrite} {
+		if p == nil || *p <= 0 {
+			continue
+		}
+		if *p > math.MaxInt64-sum {
+			sum = math.MaxInt64
+			overflow = true
+		} else {
+			sum += *p
+		}
+	}
+	return sum, overflow
+}
+
+func isUsageEventPricingMalformed(ev *store.UsageEvent, summableOverflow bool) bool {
+	if summableOverflow || ev.Calls < 0 {
+		return true
+	}
+	for _, p := range []*int64{ev.Input, ev.Output, ev.CacheRead, ev.CacheWrite, ev.CacheWrite1h} {
+		if p != nil && *p < 0 {
+			return true
+		}
+	}
+	if ev.CacheWrite != nil && ev.CacheWrite1h != nil && *ev.CacheWrite1h > *ev.CacheWrite {
+		return true
+	}
+	if ev.TokenStatus == telemetrycontract.TokenStatusMalformed || len(ev.MalformedFields) > 0 {
+		return true
+	}
+	if ev.CostUnpricedReason != nil {
+		switch *ev.CostUnpricedReason {
+		case "cost_overflow", "negative_calls", "negative_tokens", "token_count_overflow", "inconsistent_cache_write":
+			return true
+		}
+	}
+	return false
 }
 
 func upsertRollupsTx(ctx context.Context, drv dialect.Driver, dialectName, tableName string, bucketFn func(time.Time) time.Time, events []*store.UsageEvent) error {
@@ -840,8 +901,23 @@ func upsertRollupsTx(ctx context.Context, drv dialect.Driver, dialectName, table
 			agg.reasoning = saturatingAddInt64(agg.reasoning, *ev.Reasoning)
 			agg.reasoningKnownEvents = saturatingAddInt64(agg.reasoningKnownEvents, 1)
 		}
-		if ev.ReportedCostMicros != nil {
+		if ev.ReportedCostMicros != nil && *ev.ReportedCostMicros >= 0 && isReportedCostUSD(ev.ReportedCostCurrency) {
 			agg.reportedCostMicros = saturatingAddInt64(agg.reportedCostMicros, *ev.ReportedCostMicros)
+			agg.reportedCostKnownEvents = saturatingAddInt64(agg.reportedCostKnownEvents, 1)
+		}
+		if ev.CostSource == nil || *ev.CostSource == "" {
+			agg.costUnmeteredEvents = saturatingAddInt64(agg.costUnmeteredEvents, 1)
+		} else if *ev.CostSource != "unpriced" && ev.CostUSDNanos != nil {
+			agg.costUSDNanos = saturatingAddInt64(agg.costUSDNanos, *ev.CostUSDNanos)
+			agg.costPricedEvents = saturatingAddInt64(agg.costPricedEvents, 1)
+		} else {
+			summable, overflow := usageEventSummableTokens(ev)
+			if summable > 0 || isUsageEventPricingMalformed(ev, overflow) {
+				agg.costUnpricedEvents = saturatingAddInt64(agg.costUnpricedEvents, 1)
+				if summable > 0 {
+					agg.costUnpricedTokens = saturatingAddInt64(agg.costUnpricedTokens, summable)
+				}
+			}
 		}
 		agg.events = saturatingAddInt64(agg.events, 1)
 		agg.presenceTrackedEvents = saturatingAddInt64(agg.presenceTrackedEvents, 1)
@@ -898,6 +974,8 @@ INSERT INTO %s (
 	reported_cost_micros, events, null_token_events,
 	input_known_events, output_known_events, cache_read_known_events, cache_write_known_events,
 	cache_write_1h_known_events, reasoning_known_events, presence_tracked_events,
+	reported_cost_known_events, cost_usd_nanos, cost_priced_events,
+	cost_unpriced_events, cost_unpriced_tokens, cost_unmetered_events,
 	first_event_ts, last_event_ts
 ) VALUES (
 	?, ?, ?, ?, ?, ?, ?, ?,
@@ -905,10 +983,18 @@ INSERT INTO %s (
 	?, ?, ?,
 	?, ?, ?, ?,
 	?, ?, ?,
+	?, ?, ?,
+	?, ?, ?,
 	?, ?
 )
 ON CONFLICT (bucket_start, project_id, billing_user_id, agent_id, harness, model, usage_source)
 DO UPDATE SET
+	%s,
+	%s,
+	%s,
+	%s,
+	%s,
+	%s,
 	%s,
 	%s,
 	%s,
@@ -948,6 +1034,12 @@ DO UPDATE SET
 		satAdd("cache_write_1h_known_events"),
 		satAdd("reasoning_known_events"),
 		satAdd("presence_tracked_events"),
+		satAdd("reported_cost_known_events"),
+		satAdd("cost_usd_nanos"),
+		satAdd("cost_priced_events"),
+		satAdd("cost_unpriced_events"),
+		satAdd("cost_unpriced_tokens"),
+		satAdd("cost_unmetered_events"),
 		tableName, tableName,
 		tableName, tableName,
 	))
@@ -981,6 +1073,12 @@ DO UPDATE SET
 			agg.cacheWrite1hKnownEvents,
 			agg.reasoningKnownEvents,
 			agg.presenceTrackedEvents,
+			agg.reportedCostKnownEvents,
+			agg.costUSDNanos,
+			agg.costPricedEvents,
+			agg.costUnpricedEvents,
+			agg.costUnpricedTokens,
+			agg.costUnmeteredEvents,
 			agg.firstEventTS,
 			agg.lastEventTS,
 		}

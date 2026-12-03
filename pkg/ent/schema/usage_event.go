@@ -181,6 +181,25 @@ func (UsageEvent) Fields() []ent.Field {
 			Optional().
 			Nillable().
 			Immutable(),
+		// Prospective cost resolved at ingest when tokenomics.pricing is
+		// enabled (Tokenomics P9.2a). NULL on events ingested while pricing is
+		// disabled or pre-migration.
+		field.Int64("cost_usd_nanos").
+			Optional().
+			Nillable().
+			Immutable(),
+		field.String("cost_source").
+			Optional().
+			Nillable().
+			Immutable(),
+		field.String("cost_unpriced_reason").
+			Optional().
+			Nillable().
+			Immutable(),
+		field.Int64("pricing_revision").
+			Optional().
+			Nillable().
+			Immutable(),
 	}
 }
 

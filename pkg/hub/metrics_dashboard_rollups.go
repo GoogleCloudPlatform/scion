@@ -1086,6 +1086,12 @@ func addRollupTotals(dst *store.UsageRollupTotals, src store.UsageRollupTotals) 
 	dst.CacheWrite1hKnownEvents = satAddInt64(dst.CacheWrite1hKnownEvents, src.CacheWrite1hKnownEvents)
 	dst.ReasoningKnownEvents = satAddInt64(dst.ReasoningKnownEvents, src.ReasoningKnownEvents)
 	dst.PresenceTrackedEvents = satAddInt64(dst.PresenceTrackedEvents, src.PresenceTrackedEvents)
+	dst.ReportedCostKnownEvents = satAddInt64(dst.ReportedCostKnownEvents, src.ReportedCostKnownEvents)
+	dst.CostUSDNanos = satAddInt64(dst.CostUSDNanos, src.CostUSDNanos)
+	dst.CostPricedEvents = satAddInt64(dst.CostPricedEvents, src.CostPricedEvents)
+	dst.CostUnpricedEvents = satAddInt64(dst.CostUnpricedEvents, src.CostUnpricedEvents)
+	dst.CostUnpricedTokens = satAddInt64(dst.CostUnpricedTokens, src.CostUnpricedTokens)
+	dst.CostUnmeteredEvents = satAddInt64(dst.CostUnmeteredEvents, src.CostUnmeteredEvents)
 	if src.Saturated {
 		dst.Saturated = true
 	}

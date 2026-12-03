@@ -5087,6 +5087,10 @@ var (
 		{Name: "identity_ambiguous", Type: field.TypeBool, Nullable: true},
 		{Name: "source_occurrence", Type: field.TypeInt64, Nullable: true},
 		{Name: "source_event_id", Type: field.TypeString, Nullable: true},
+		{Name: "cost_usd_nanos", Type: field.TypeInt64, Nullable: true},
+		{Name: "cost_source", Type: field.TypeString, Nullable: true},
+		{Name: "cost_unpriced_reason", Type: field.TypeString, Nullable: true},
+		{Name: "pricing_revision", Type: field.TypeInt64, Nullable: true},
 		{Name: "run_id", Type: field.TypeString},
 	}
 	// UsageEventsTable holds the schema information for the "usage_events" table.
@@ -5097,7 +5101,7 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "usage_events_run_attribution_usage_events",
-				Columns:    []*schema.Column{UsageEventsColumns[39]},
+				Columns:    []*schema.Column{UsageEventsColumns[43]},
 				RefColumns: []*schema.Column{RunAttributionColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
@@ -5131,7 +5135,7 @@ var (
 			{
 				Name:    "usageevent_run_id",
 				Unique:  false,
-				Columns: []*schema.Column{UsageEventsColumns[39]},
+				Columns: []*schema.Column{UsageEventsColumns[43]},
 			},
 			{
 				Name:    "usageevent_event_ts",
@@ -5288,6 +5292,12 @@ var (
 		{Name: "cache_write_1h_known_events", Type: field.TypeInt64, Default: 0},
 		{Name: "reasoning_known_events", Type: field.TypeInt64, Default: 0},
 		{Name: "presence_tracked_events", Type: field.TypeInt64, Default: 0},
+		{Name: "reported_cost_known_events", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_usd_nanos", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_priced_events", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_unpriced_events", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_unpriced_tokens", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_unmetered_events", Type: field.TypeInt64, Default: 0},
 		{Name: "first_event_ts", Type: field.TypeTime},
 		{Name: "last_event_ts", Type: field.TypeTime},
 	}
@@ -5347,6 +5357,12 @@ var (
 		{Name: "cache_write_1h_known_events", Type: field.TypeInt64, Default: 0},
 		{Name: "reasoning_known_events", Type: field.TypeInt64, Default: 0},
 		{Name: "presence_tracked_events", Type: field.TypeInt64, Default: 0},
+		{Name: "reported_cost_known_events", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_usd_nanos", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_priced_events", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_unpriced_events", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_unpriced_tokens", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_unmetered_events", Type: field.TypeInt64, Default: 0},
 		{Name: "first_event_ts", Type: field.TypeTime},
 		{Name: "last_event_ts", Type: field.TypeTime},
 	}

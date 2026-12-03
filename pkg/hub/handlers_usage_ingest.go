@@ -15,6 +15,7 @@
 package hub
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -28,6 +29,8 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	hubpricing "github.com/GoogleCloudPlatform/scion/pkg/hub/pricing"
+	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 )
@@ -549,6 +552,16 @@ func (s *Server) ingestUsageEvents(w http.ResponseWriter, r *http.Request, agent
 		}
 	}
 
+	// Price accepted events prospectively at ingest when tokenomics.pricing is
+	// enabled (Tokenomics P9.2a, C3). Events ingested while pricing is off leave
+	// cost columns NULL and increment cost_unmetered_events in rollups.
+	if len(validEvents) > 0 && s.experimentEnabled(experiments.TokenomicsPricing) {
+		provider := s.PricingProvider()
+		for _, ev := range validEvents {
+			priceUsageEvent(ctx, provider, ev)
+		}
+	}
+
 	res, err := s.store.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
 		AgentID:     agentID,
 		Events:      validEvents,
@@ -789,4 +802,64 @@ func copyUsageInt64Ptr(v *int64) *int64 {
 	}
 	cp := *v
 	return &cp
+}
+
+// priceUsageEvent prices one validated Track 1 usage event prospectively using
+// the Hub's current pricing resolver at ev.EventTS and populates the additive
+// cost columns on ev. When provider is nil, ev is left unmetered (nil CostSource).
+// When the provider returns unpriced (e.g. unknown model, aggregated tiered
+// calls, pricing_config_invalid, or pricing_unavailable), CostSource is
+// "unpriced" and UnpricedReason is stored verbatim.
+func priceUsageEvent(ctx context.Context, provider *hubpricing.Provider, ev *store.UsageEvent) {
+	if provider == nil || ev == nil {
+		return
+	}
+	var reportedCurrency string
+	if ev.ReportedCostCurrency != nil {
+		reportedCurrency = *ev.ReportedCostCurrency
+	}
+	in := pricing.UsageInput{
+		Model:                ev.Model,
+		ServiceTier:          pricing.ServiceTierDefault,
+		EventTS:              ev.EventTS,
+		Calls:                ev.Calls,
+		Input:                ev.Input,
+		Output:               ev.Output,
+		CacheRead:            ev.CacheRead,
+		CacheWrite:           ev.CacheWrite,
+		CacheWrite1h:         ev.CacheWrite1h,
+		ContextInputTotal:    nil,
+		ReportedCostMicros:   ev.ReportedCostMicros,
+		ReportedCostCurrency: reportedCurrency,
+	}
+	priced, rev, _ := provider.PriceUsage(ctx, in)
+	revCopy := rev
+	ev.PricingRevision = &revCopy
+
+	if priced.CostSource != pricing.CostSourceUnpriced && priced.TotalCostUSD != nil {
+		nanos, ok := pricing.RatToNanos(priced.TotalCostUSD)
+		if ok {
+			src := string(priced.CostSource)
+			ev.CostUSDNanos = &nanos
+			ev.CostSource = &src
+			ev.CostUnpricedReason = nil
+			return
+		}
+		// C1: per-event conversion exceeding int64 is treated as malformed
+		// (unpriced, reason cost_overflow).
+		src := string(pricing.CostSourceUnpriced)
+		reason := "cost_overflow"
+		ev.CostUSDNanos = nil
+		ev.CostSource = &src
+		ev.CostUnpricedReason = &reason
+		return
+	}
+
+	src := string(pricing.CostSourceUnpriced)
+	ev.CostUSDNanos = nil
+	ev.CostSource = &src
+	if priced.UnpricedReason != "" {
+		reason := priced.UnpricedReason
+		ev.CostUnpricedReason = &reason
+	}
 }

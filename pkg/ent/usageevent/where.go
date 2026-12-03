@@ -241,6 +241,26 @@ func SourceEventID(v string) predicate.UsageEvent {
 	return predicate.UsageEvent(sql.FieldEQ(FieldSourceEventID, v))
 }
 
+// CostUsdNanos applies equality check predicate on the "cost_usd_nanos" field. It's identical to CostUsdNanosEQ.
+func CostUsdNanos(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldCostUsdNanos, v))
+}
+
+// CostSource applies equality check predicate on the "cost_source" field. It's identical to CostSourceEQ.
+func CostSource(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldCostSource, v))
+}
+
+// CostUnpricedReason applies equality check predicate on the "cost_unpriced_reason" field. It's identical to CostUnpricedReasonEQ.
+func CostUnpricedReason(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldCostUnpricedReason, v))
+}
+
+// PricingRevision applies equality check predicate on the "pricing_revision" field. It's identical to PricingRevisionEQ.
+func PricingRevision(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldPricingRevision, v))
+}
+
 // HubIDEQ applies the EQ predicate on the "hub_id" field.
 func HubIDEQ(v string) predicate.UsageEvent {
 	return predicate.UsageEvent(sql.FieldEQ(FieldHubID, v))
@@ -2464,6 +2484,256 @@ func SourceEventIDEqualFold(v string) predicate.UsageEvent {
 // SourceEventIDContainsFold applies the ContainsFold predicate on the "source_event_id" field.
 func SourceEventIDContainsFold(v string) predicate.UsageEvent {
 	return predicate.UsageEvent(sql.FieldContainsFold(FieldSourceEventID, v))
+}
+
+// CostUsdNanosEQ applies the EQ predicate on the "cost_usd_nanos" field.
+func CostUsdNanosEQ(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldCostUsdNanos, v))
+}
+
+// CostUsdNanosNEQ applies the NEQ predicate on the "cost_usd_nanos" field.
+func CostUsdNanosNEQ(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNEQ(FieldCostUsdNanos, v))
+}
+
+// CostUsdNanosIn applies the In predicate on the "cost_usd_nanos" field.
+func CostUsdNanosIn(vs ...int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldIn(FieldCostUsdNanos, vs...))
+}
+
+// CostUsdNanosNotIn applies the NotIn predicate on the "cost_usd_nanos" field.
+func CostUsdNanosNotIn(vs ...int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNotIn(FieldCostUsdNanos, vs...))
+}
+
+// CostUsdNanosGT applies the GT predicate on the "cost_usd_nanos" field.
+func CostUsdNanosGT(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldGT(FieldCostUsdNanos, v))
+}
+
+// CostUsdNanosGTE applies the GTE predicate on the "cost_usd_nanos" field.
+func CostUsdNanosGTE(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldGTE(FieldCostUsdNanos, v))
+}
+
+// CostUsdNanosLT applies the LT predicate on the "cost_usd_nanos" field.
+func CostUsdNanosLT(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldLT(FieldCostUsdNanos, v))
+}
+
+// CostUsdNanosLTE applies the LTE predicate on the "cost_usd_nanos" field.
+func CostUsdNanosLTE(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldLTE(FieldCostUsdNanos, v))
+}
+
+// CostUsdNanosIsNil applies the IsNil predicate on the "cost_usd_nanos" field.
+func CostUsdNanosIsNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldIsNull(FieldCostUsdNanos))
+}
+
+// CostUsdNanosNotNil applies the NotNil predicate on the "cost_usd_nanos" field.
+func CostUsdNanosNotNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNotNull(FieldCostUsdNanos))
+}
+
+// CostSourceEQ applies the EQ predicate on the "cost_source" field.
+func CostSourceEQ(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldCostSource, v))
+}
+
+// CostSourceNEQ applies the NEQ predicate on the "cost_source" field.
+func CostSourceNEQ(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNEQ(FieldCostSource, v))
+}
+
+// CostSourceIn applies the In predicate on the "cost_source" field.
+func CostSourceIn(vs ...string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldIn(FieldCostSource, vs...))
+}
+
+// CostSourceNotIn applies the NotIn predicate on the "cost_source" field.
+func CostSourceNotIn(vs ...string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNotIn(FieldCostSource, vs...))
+}
+
+// CostSourceGT applies the GT predicate on the "cost_source" field.
+func CostSourceGT(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldGT(FieldCostSource, v))
+}
+
+// CostSourceGTE applies the GTE predicate on the "cost_source" field.
+func CostSourceGTE(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldGTE(FieldCostSource, v))
+}
+
+// CostSourceLT applies the LT predicate on the "cost_source" field.
+func CostSourceLT(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldLT(FieldCostSource, v))
+}
+
+// CostSourceLTE applies the LTE predicate on the "cost_source" field.
+func CostSourceLTE(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldLTE(FieldCostSource, v))
+}
+
+// CostSourceContains applies the Contains predicate on the "cost_source" field.
+func CostSourceContains(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldContains(FieldCostSource, v))
+}
+
+// CostSourceHasPrefix applies the HasPrefix predicate on the "cost_source" field.
+func CostSourceHasPrefix(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldHasPrefix(FieldCostSource, v))
+}
+
+// CostSourceHasSuffix applies the HasSuffix predicate on the "cost_source" field.
+func CostSourceHasSuffix(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldHasSuffix(FieldCostSource, v))
+}
+
+// CostSourceIsNil applies the IsNil predicate on the "cost_source" field.
+func CostSourceIsNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldIsNull(FieldCostSource))
+}
+
+// CostSourceNotNil applies the NotNil predicate on the "cost_source" field.
+func CostSourceNotNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNotNull(FieldCostSource))
+}
+
+// CostSourceEqualFold applies the EqualFold predicate on the "cost_source" field.
+func CostSourceEqualFold(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEqualFold(FieldCostSource, v))
+}
+
+// CostSourceContainsFold applies the ContainsFold predicate on the "cost_source" field.
+func CostSourceContainsFold(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldContainsFold(FieldCostSource, v))
+}
+
+// CostUnpricedReasonEQ applies the EQ predicate on the "cost_unpriced_reason" field.
+func CostUnpricedReasonEQ(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldCostUnpricedReason, v))
+}
+
+// CostUnpricedReasonNEQ applies the NEQ predicate on the "cost_unpriced_reason" field.
+func CostUnpricedReasonNEQ(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNEQ(FieldCostUnpricedReason, v))
+}
+
+// CostUnpricedReasonIn applies the In predicate on the "cost_unpriced_reason" field.
+func CostUnpricedReasonIn(vs ...string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldIn(FieldCostUnpricedReason, vs...))
+}
+
+// CostUnpricedReasonNotIn applies the NotIn predicate on the "cost_unpriced_reason" field.
+func CostUnpricedReasonNotIn(vs ...string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNotIn(FieldCostUnpricedReason, vs...))
+}
+
+// CostUnpricedReasonGT applies the GT predicate on the "cost_unpriced_reason" field.
+func CostUnpricedReasonGT(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldGT(FieldCostUnpricedReason, v))
+}
+
+// CostUnpricedReasonGTE applies the GTE predicate on the "cost_unpriced_reason" field.
+func CostUnpricedReasonGTE(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldGTE(FieldCostUnpricedReason, v))
+}
+
+// CostUnpricedReasonLT applies the LT predicate on the "cost_unpriced_reason" field.
+func CostUnpricedReasonLT(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldLT(FieldCostUnpricedReason, v))
+}
+
+// CostUnpricedReasonLTE applies the LTE predicate on the "cost_unpriced_reason" field.
+func CostUnpricedReasonLTE(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldLTE(FieldCostUnpricedReason, v))
+}
+
+// CostUnpricedReasonContains applies the Contains predicate on the "cost_unpriced_reason" field.
+func CostUnpricedReasonContains(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldContains(FieldCostUnpricedReason, v))
+}
+
+// CostUnpricedReasonHasPrefix applies the HasPrefix predicate on the "cost_unpriced_reason" field.
+func CostUnpricedReasonHasPrefix(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldHasPrefix(FieldCostUnpricedReason, v))
+}
+
+// CostUnpricedReasonHasSuffix applies the HasSuffix predicate on the "cost_unpriced_reason" field.
+func CostUnpricedReasonHasSuffix(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldHasSuffix(FieldCostUnpricedReason, v))
+}
+
+// CostUnpricedReasonIsNil applies the IsNil predicate on the "cost_unpriced_reason" field.
+func CostUnpricedReasonIsNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldIsNull(FieldCostUnpricedReason))
+}
+
+// CostUnpricedReasonNotNil applies the NotNil predicate on the "cost_unpriced_reason" field.
+func CostUnpricedReasonNotNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNotNull(FieldCostUnpricedReason))
+}
+
+// CostUnpricedReasonEqualFold applies the EqualFold predicate on the "cost_unpriced_reason" field.
+func CostUnpricedReasonEqualFold(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEqualFold(FieldCostUnpricedReason, v))
+}
+
+// CostUnpricedReasonContainsFold applies the ContainsFold predicate on the "cost_unpriced_reason" field.
+func CostUnpricedReasonContainsFold(v string) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldContainsFold(FieldCostUnpricedReason, v))
+}
+
+// PricingRevisionEQ applies the EQ predicate on the "pricing_revision" field.
+func PricingRevisionEQ(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldPricingRevision, v))
+}
+
+// PricingRevisionNEQ applies the NEQ predicate on the "pricing_revision" field.
+func PricingRevisionNEQ(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNEQ(FieldPricingRevision, v))
+}
+
+// PricingRevisionIn applies the In predicate on the "pricing_revision" field.
+func PricingRevisionIn(vs ...int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldIn(FieldPricingRevision, vs...))
+}
+
+// PricingRevisionNotIn applies the NotIn predicate on the "pricing_revision" field.
+func PricingRevisionNotIn(vs ...int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNotIn(FieldPricingRevision, vs...))
+}
+
+// PricingRevisionGT applies the GT predicate on the "pricing_revision" field.
+func PricingRevisionGT(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldGT(FieldPricingRevision, v))
+}
+
+// PricingRevisionGTE applies the GTE predicate on the "pricing_revision" field.
+func PricingRevisionGTE(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldGTE(FieldPricingRevision, v))
+}
+
+// PricingRevisionLT applies the LT predicate on the "pricing_revision" field.
+func PricingRevisionLT(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldLT(FieldPricingRevision, v))
+}
+
+// PricingRevisionLTE applies the LTE predicate on the "pricing_revision" field.
+func PricingRevisionLTE(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldLTE(FieldPricingRevision, v))
+}
+
+// PricingRevisionIsNil applies the IsNil predicate on the "pricing_revision" field.
+func PricingRevisionIsNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldIsNull(FieldPricingRevision))
+}
+
+// PricingRevisionNotNil applies the NotNil predicate on the "pricing_revision" field.
+func PricingRevisionNotNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNotNull(FieldPricingRevision))
 }
 
 // HasRunAttribution applies the HasEdge predicate on the "run_attribution" edge.

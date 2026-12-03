@@ -1,0 +1,443 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build !no_sqlite
+
+package hub
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	hubpricing "github.com/GoogleCloudPlatform/scion/pkg/hub/pricing"
+	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
+)
+
+func usagePricingBindProjectRole(t *testing.T, s store.Store, userID, projectID, roleName string) {
+	t.Helper()
+	ctx := context.Background()
+	role, err := s.GetRoleDefinitionByName(ctx, roleName, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.NewString(),
+		RoleDefinitionID: role.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      userID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projectID,
+		CreatedBy:        "test",
+	})
+	require.NoError(t, err)
+}
+
+func usagePricingBindSystemRole(t *testing.T, s store.Store, userID, roleName string) {
+	t.Helper()
+	ctx := context.Background()
+	role, err := s.GetRoleDefinitionByName(ctx, roleName, store.RoleScopeSystem)
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.NewString(),
+		RoleDefinitionID: role.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      userID,
+		ScopeType:        store.RoleScopeSystem,
+		ScopeID:          "",
+		CreatedBy:        "test",
+	})
+	require.NoError(t, err)
+}
+
+func usagePricingUserGET(t *testing.T, srv *Server, path string, user *store.User) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	tok, _, _, err := srv.userTokenService.GenerateTokenPair(
+		user.ID, user.Email, user.DisplayName, user.Role, ClientTypeWeb,
+	)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func usagePricingAgentPOST(t *testing.T, srv *Server, agentID, agentTok string, batch telemetrycontract.UsageIngestRequest) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	require.NoError(t, json.NewEncoder(&buf).Encode(batch))
+	req := httptest.NewRequest(http.MethodPost, telemetrycontract.UsageIngestAgentPath(agentID), &buf)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Scion-Agent-Token", agentTok)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func usagePricingPickModels(t *testing.T) (untieredModel, tieredModel string) {
+	t.Helper()
+	snaps, err := pricing.DefaultSnapshots()
+	require.NoError(t, err)
+	require.NotEmpty(t, snaps)
+	latest := snaps[len(snaps)-1]
+
+	hasTier := make(map[string]bool)
+	defaultModels := make(map[string]bool)
+	for _, row := range latest.Prices {
+		if row.ServiceTier != pricing.ServiceTierDefault {
+			continue
+		}
+		if row.ContextTierThresholdTokens > 0 {
+			hasTier[row.ModelKey] = true
+		} else {
+			defaultModels[row.ModelKey] = true
+		}
+	}
+	for m := range defaultModels {
+		if hasTier[m] && tieredModel == "" {
+			tieredModel = m
+		}
+		if !hasTier[m] && untieredModel == "" {
+			untieredModel = m
+		}
+		if tieredModel != "" && untieredModel != "" {
+			break
+		}
+	}
+	require.NotEmpty(t, untieredModel, "expected at least one untiered model in embedded snapshots")
+	require.NotEmpty(t, tieredModel, "expected at least one context-tiered model in embedded snapshots")
+	return untieredModel, tieredModel
+}
+
+func usagePricingPtrI64(v int64) *int64 { return &v }
+
+func usagePricingWireEvent(hubID, agentID, projectID, runID, eventID, model string, seq int64, ts time.Time, calls, in, out int64) telemetrycontract.UsageEvent {
+	return telemetrycontract.UsageEvent{
+		SchemaVersion:  telemetrycontract.UsageEventSchemaVersion,
+		EventID:        eventID,
+		HubID:          hubID,
+		RunID:          runID,
+		ProjectID:      projectID,
+		AgentID:        agentID,
+		Harness:        "claude",
+		Model:          model,
+		ModelSource:    telemetrycontract.ModelSourceEvent,
+		UsageSource:    store.UsageSourceNative,
+		SourceKind:     "claude.api_request",
+		SourceIdentity: telemetrycontract.SourceIdentityRequestID,
+		SourceEventID:  eventID,
+		Status:         telemetrycontract.StatusSuccess,
+		Calls:          calls,
+		Input:          usagePricingPtrI64(in),
+		Output:         usagePricingPtrI64(out),
+		TokenStatus:    telemetrycontract.TokenStatusReported,
+		EventTS:        telemetrycontract.FormatTS(ts),
+		ProducerEpoch:  "ep-pricing",
+		ProducerSeq:    seq,
+	}
+}
+
+func TestUsageIngestAndRead_PricingPrecedenceProspectiveAndInvalidConfig(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	srv.SetHubID("hub-pricing-e2e")
+	setUsageLedgerExperimentForTest(t, srv, true)
+	setServerExperimentDefault(t, srv, experiments.TokenomicsPricing, true)
+	srv.reconcileUsageLedger(ctx)
+
+	untieredModel, tieredModel := usagePricingPickModels(t)
+	oracle, err := pricing.NewDefaultResolver()
+	require.NoError(t, err)
+
+	owner := &store.User{ID: uuid.NewString(), Email: "pricing-owner@example.com", DisplayName: "Owner", Role: "admin", Status: "active"}
+	require.NoError(t, s.CreateUser(ctx, owner))
+	usagePricingBindSystemRole(t, s, owner.ID, store.SystemRoleHubAdmin)
+
+	proj := &store.Project{ID: tid("pricing-e2e-proj"), Name: "pricing-e2e", Slug: "pricing-e2e"}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	usagePricingBindProjectRole(t, s, owner.ID, proj.ID, "project-owner")
+
+	mkAgent := func(slug, runID string) (*store.Agent, string) {
+		ag := &store.Agent{
+			ID:            tid("pricing-e2e-" + slug),
+			Slug:          slug,
+			Name:          slug,
+			ProjectID:     proj.ID,
+			OwnerID:       owner.ID,
+			CreatedBy:     owner.ID,
+			AppliedConfig: &store.AgentAppliedConfig{Harness: "claude", HarnessConfig: "claude"},
+			Template:      "default",
+			Phase:         string(state.PhaseRunning),
+		}
+		require.NoError(t, s.CreateAgent(ctx, ag))
+		_, err := s.SetAgentRunID(ctx, ag.ID, runID, nil)
+		require.NoError(t, err)
+		tok := srv.generateRecordedAgentToken(t, ag.ID, proj.ID, []AgentTokenScope{ScopeAgentStatusUpdate}, nil)
+		return ag, tok
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// --- Case 1: Catalog pricing vs Go oracle ---
+	agCatalog, tokCatalog := mkAgent("ag-catalog", "run-cat-1")
+	evCat := usagePricingWireEvent("hub-pricing-e2e", agCatalog.ID, proj.ID, "run-cat-1", "ev-cat-1", untieredModel, 1, now, 1, 10_000, 2_000)
+	rec := usagePricingAgentPOST(t, srv, agCatalog.ID, tokCatalog, telemetrycontract.UsageIngestRequest{
+		Events: []telemetrycontract.UsageEvent{evCat}, RunID: "run-cat-1", ProducerEpoch: "ep-pricing", ProducerSeq: 1,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	wantCat := oracle.Price(pricing.UsageInput{
+		Model: untieredModel, ServiceTier: pricing.ServiceTierDefault, EventTS: now, Calls: 1,
+		Input: usagePricingPtrI64(10_000), Output: usagePricingPtrI64(2_000),
+	})
+	require.Equal(t, pricing.CostSourceCatalog, wantCat.CostSource)
+	wantCatNanos, ok := pricing.RatToNanos(wantCat.TotalCostUSD)
+	require.True(t, ok)
+
+	// --- Case 2: Reported USD precedence over catalog ---
+	evRep := usagePricingWireEvent("hub-pricing-e2e", agCatalog.ID, proj.ID, "run-cat-1", "ev-rep-1", untieredModel, 2, now.Add(time.Second), 1, 5_000, 1_000)
+	evRep.ReportedCostMicros = usagePricingPtrI64(42_500) // $0.0425
+	evRep.ReportedCostCurrency = "USD"
+	evRep.ReportedCostSource = "provider"
+	rec = usagePricingAgentPOST(t, srv, agCatalog.ID, tokCatalog, telemetrycontract.UsageIngestRequest{
+		Events: []telemetrycontract.UsageEvent{evRep}, RunID: "run-cat-1", ProducerEpoch: "ep-pricing", ProducerSeq: 2,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	wantRepNanos := int64(42_500_000)
+
+	// Verify agent usage read for agCatalog: all priced => non-null cost_usd_micros.
+	readCat := usagePricingUserGET(t, srv, "/api/v1/agents/"+agCatalog.ID+"/usage", owner)
+	require.Equal(t, http.StatusOK, readCat.Code, readCat.Body.String())
+	var agCatResp AgentUsageResponse
+	require.NoError(t, json.Unmarshal(readCat.Body.Bytes(), &agCatResp))
+	require.NotNil(t, agCatResp.UsageCostSummary)
+	require.NotNil(t, agCatResp.CostUSDMicros)
+	wantCatTotalMicros := pricing.NanosToMicros(wantCatNanos + wantRepNanos)
+	assert.Equal(t, wantCatTotalMicros, *agCatResp.CostUSDMicros)
+	assert.Equal(t, wantCatTotalMicros, agCatResp.CostPricedSubtotalUSDMicros)
+	assert.Equal(t, int64(0), agCatResp.CostUnpricedEvents)
+	assert.Equal(t, int64(0), agCatResp.CostUnpricedTokens)
+
+	// --- Case 3: Override precedence over reported USD & prospective semantics ---
+	agProsp, tokProsp := mkAgent("ag-prosp", "run-prosp-1")
+	effFrom := now.Add(-24 * time.Hour)
+	ov := &store.PricingOverride{
+		ID:            uuid.NewString(),
+		ModelKey:      untieredModel,
+		Provider:      "test-provider",
+		ServiceTier:   pricing.ServiceTierDefault,
+		EffectiveFrom: effFrom,
+		InputPer1M:    "10",  // $10/1M
+		OutputPer1M:   "20",  // $20/1M
+		PricingSource: pricing.PricingSourceOverride,
+		Priority:      pricing.PriorityOverride,
+		CreatedBy:     owner.ID,
+	}
+	require.NoError(t, s.CreatePricingOverride(ctx, ov))
+	_, _, err = srv.PricingProvider().Refresh(ctx)
+	require.NoError(t, err)
+
+	// Ingest event 1 with reported cost — override ($10/$20 per 1M) MUST win over reported cost.
+	evOv1 := usagePricingWireEvent("hub-pricing-e2e", agProsp.ID, proj.ID, "run-prosp-1", "ev-ov-1", untieredModel, 1, now, 1, 100_000, 50_000)
+	evOv1.ReportedCostMicros = usagePricingPtrI64(999_999)
+	evOv1.ReportedCostCurrency = "USD"
+	evOv1.ReportedCostSource = "provider"
+	rec = usagePricingAgentPOST(t, srv, agProsp.ID, tokProsp, telemetrycontract.UsageIngestRequest{
+		Events: []telemetrycontract.UsageEvent{evOv1}, RunID: "run-prosp-1", ProducerEpoch: "ep-pricing", ProducerSeq: 1,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	// 100k * $10/1M + 50k * $20/1M = $1.00 + $1.00 = $2.00 = 2_000_000_000 nanos.
+	wantOv1Nanos := int64(2_000_000_000)
+
+	// Edit override to $100/$200 per 1M (10x) — prospective only!
+	ovFetched, err := s.GetPricingOverride(ctx, ov.ID)
+	require.NoError(t, err)
+	ovFetched.InputPer1M = "100"
+	ovFetched.OutputPer1M = "200"
+	require.NoError(t, s.UpdatePricingOverride(ctx, ovFetched, ovFetched.UpdatedAt))
+	_, _, err = srv.PricingProvider().Refresh(ctx)
+	require.NoError(t, err)
+
+	// Verify event 1 stored cost is UNCHANGED after override edit.
+	rollupsBefore, err := s.ListUsageRollupsDailyByAgent(ctx, agProsp.ID, now, now)
+	require.NoError(t, err)
+	require.Len(t, rollupsBefore, 1)
+	assert.Equal(t, wantOv1Nanos, rollupsBefore[0].CostUSDNanos, "prospective only: edit must not alter earlier stored cost")
+
+	// Ingest event 2 — must use NEW override ($100/$200 per 1M = $20.00 = 20_000_000_000 nanos).
+	evOv2 := usagePricingWireEvent("hub-pricing-e2e", agProsp.ID, proj.ID, "run-prosp-1", "ev-ov-2", untieredModel, 2, now.Add(time.Second), 1, 100_000, 50_000)
+	rec = usagePricingAgentPOST(t, srv, agProsp.ID, tokProsp, telemetrycontract.UsageIngestRequest{
+		Events: []telemetrycontract.UsageEvent{evOv2}, RunID: "run-prosp-1", ProducerEpoch: "ep-pricing", ProducerSeq: 2,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	wantOv2Nanos := int64(20_000_000_000)
+
+	readProsp := usagePricingUserGET(t, srv, "/api/v1/agents/"+agProsp.ID+"/usage", owner)
+	require.Equal(t, http.StatusOK, readProsp.Code)
+	var agProspResp AgentUsageResponse
+	require.NoError(t, json.Unmarshal(readProsp.Body.Bytes(), &agProspResp))
+	require.NotNil(t, agProspResp.UsageCostSummary)
+	require.NotNil(t, agProspResp.CostUSDMicros)
+	assert.Equal(t, pricing.NanosToMicros(wantOv1Nanos+wantOv2Nanos), *agProspResp.CostUSDMicros)
+
+	// Clean up override before next cases.
+	ovLatest, err := s.GetPricingOverride(ctx, ov.ID)
+	require.NoError(t, err)
+	require.NoError(t, s.DeletePricingOverride(ctx, ov.ID, ovLatest.UpdatedAt))
+	_, _, err = srv.PricingProvider().Refresh(ctx)
+	require.NoError(t, err)
+
+	// --- Case 4: Unknown model & aggregated calls on context-tiered model ---
+	agUnp, tokUnp := mkAgent("ag-unpriced", "run-unp-1")
+	evUnk := usagePricingWireEvent("hub-pricing-e2e", agUnp.ID, proj.ID, "run-unp-1", "ev-unk-1", "totally-unknown-model-xyz", 1, now, 1, 1000, 500)
+	evAgg := usagePricingWireEvent("hub-pricing-e2e", agUnp.ID, proj.ID, "run-unp-1", "ev-agg-1", tieredModel, 2, now.Add(time.Second), 3, 2000, 1000)
+	rec = usagePricingAgentPOST(t, srv, agUnp.ID, tokUnp, telemetrycontract.UsageIngestRequest{
+		Events: []telemetrycontract.UsageEvent{evUnk, evAgg}, RunID: "run-unp-1", ProducerEpoch: "ep-pricing", ProducerSeq: 2,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	readUnp := usagePricingUserGET(t, srv, "/api/v1/agents/"+agUnp.ID+"/usage", owner)
+	require.Equal(t, http.StatusOK, readUnp.Code)
+	var agUnpResp AgentUsageResponse
+	require.NoError(t, json.Unmarshal(readUnp.Body.Bytes(), &agUnpResp))
+	require.NotNil(t, agUnpResp.UsageCostSummary)
+	assert.Nil(t, agUnpResp.CostUSDMicros, "all-or-nothing: unpriced events must make cost_usd_micros null")
+	assert.Equal(t, int64(0), agUnpResp.CostPricedSubtotalUSDMicros)
+	assert.Equal(t, int64(2), agUnpResp.CostUnpricedEvents)
+	assert.Equal(t, int64(4500), agUnpResp.CostUnpricedTokens)
+
+	// --- Case 5: Pricing OFF => unmetered events + read APIs omit cost fields ---
+	setServerExperimentDefault(t, srv, experiments.TokenomicsPricing, false)
+	agOff, tokOff := mkAgent("ag-off", "run-off-1")
+	evOff := usagePricingWireEvent("hub-pricing-e2e", agOff.ID, proj.ID, "run-off-1", "ev-off-1", untieredModel, 1, now, 1, 1000, 500)
+	rec = usagePricingAgentPOST(t, srv, agOff.ID, tokOff, telemetrycontract.UsageIngestRequest{
+		Events: []telemetrycontract.UsageEvent{evOff}, RunID: "run-off-1", ProducerEpoch: "ep-pricing", ProducerSeq: 1,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// With pricing OFF, read responses must omit ALL cost_* keys (no null noise).
+	for _, path := range []string{
+		"/api/v1/agents/" + agCatalog.ID + "/usage",
+		"/api/v1/projects/" + proj.ID + "/usage?groupBy=model",
+		"/api/v1/me/usage",
+		"/api/v1/users/" + owner.ID + "/usage",
+		"/api/v1/usage",
+	} {
+		recOff := usagePricingUserGET(t, srv, path, owner)
+		require.Equal(t, http.StatusOK, recOff.Code, "path=%s", path)
+		var raw map[string]any
+		require.NoError(t, json.Unmarshal(recOff.Body.Bytes(), &raw))
+		for _, k := range []string{"cost_usd_micros", "cost_priced_subtotal_usd_micros", "cost_unpriced_tokens", "cost_unpriced_events"} {
+			_, present := raw[k]
+			assert.False(t, present, "path=%s must omit %s when tokenomics.pricing is off", path, k)
+		}
+	}
+
+	// Turn pricing back ON: agOff's event was unmetered => cost_usd_micros is null.
+	setServerExperimentDefault(t, srv, experiments.TokenomicsPricing, true)
+	readOffOn := usagePricingUserGET(t, srv, "/api/v1/agents/"+agOff.ID+"/usage", owner)
+	require.Equal(t, http.StatusOK, readOffOn.Code)
+	var agOffResp AgentUsageResponse
+	require.NoError(t, json.Unmarshal(readOffOn.Body.Bytes(), &agOffResp))
+	require.NotNil(t, agOffResp.UsageCostSummary)
+	assert.Nil(t, agOffResp.CostUSDMicros, "unmetered event must make cost_usd_micros null")
+	assert.Equal(t, int64(0), agOffResp.CostPricedSubtotalUSDMicros)
+
+	// --- Case 6: Invalid pricing config => fail closed (pricing_config_invalid, never catalog fallback) ---
+	badOv := &store.PricingOverride{
+		ID:            uuid.NewString(),
+		ModelKey:      untieredModel,
+		Provider:      "bad",
+		ServiceTier:   pricing.ServiceTierDefault,
+		EffectiveFrom: effFrom,
+		InputPer1M:    "-5", // invalid negative rate
+		OutputPer1M:   "10",
+		PricingSource: pricing.PricingSourceOverride,
+		Priority:      pricing.PriorityOverride,
+		CreatedBy:     owner.ID,
+	}
+	require.NoError(t, s.CreatePricingOverride(ctx, badOv))
+	_, _, refreshErr := srv.PricingProvider().Refresh(ctx)
+	require.ErrorIs(t, refreshErr, hubpricing.ErrConfigInvalid)
+
+	agBad, tokBad := mkAgent("ag-bad-cfg", "run-bad-1")
+	evBad := usagePricingWireEvent("hub-pricing-e2e", agBad.ID, proj.ID, "run-bad-1", "ev-bad-1", untieredModel, 1, now, 1, 1000, 500)
+	rec = usagePricingAgentPOST(t, srv, agBad.ID, tokBad, telemetrycontract.UsageIngestRequest{
+		Events: []telemetrycontract.UsageEvent{evBad}, RunID: "run-bad-1", ProducerEpoch: "ep-pricing", ProducerSeq: 1,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	readBad := usagePricingUserGET(t, srv, "/api/v1/agents/"+agBad.ID+"/usage", owner)
+	require.Equal(t, http.StatusOK, readBad.Code)
+	var agBadResp AgentUsageResponse
+	require.NoError(t, json.Unmarshal(readBad.Body.Bytes(), &agBadResp))
+	require.NotNil(t, agBadResp.UsageCostSummary)
+	assert.Nil(t, agBadResp.CostUSDMicros, "invalid config must fail closed, never fall back to catalog")
+	assert.Equal(t, int64(0), agBadResp.CostPricedSubtotalUSDMicros, "invalid config must not add catalog cost")
+	assert.Equal(t, int64(1), agBadResp.CostUnpricedEvents)
+	assert.Equal(t, int64(1500), agBadResp.CostUnpricedTokens)
+
+	// --- Case 7: Scoped read APIs all-or-nothing across grains (incl. groupBy without model) ---
+	// Project has agCatalog (pure priced), agProsp (pure priced), agUnp (unpriced), agOff (unmetered), agBad (unpriced).
+	// So project totals are mixed: cost_usd_micros == null, subtotal > 0, unpriced_events > 0.
+	for _, groupBy := range []string{"agent", "model", "day", "hour"} {
+		path := "/api/v1/projects/" + proj.ID + "/usage?groupBy=" + groupBy
+		recScope := usagePricingUserGET(t, srv, path, owner)
+		require.Equal(t, http.StatusOK, recScope.Code, "groupBy=%s: %s", groupBy, recScope.Body.String())
+
+		// Verify raw JSON has explicit "cost_usd_micros": null on mixed totals.
+		var raw map[string]any
+		require.NoError(t, json.Unmarshal(recScope.Body.Bytes(), &raw))
+		val, exists := raw["cost_usd_micros"]
+		assert.True(t, exists, "groupBy=%s: cost_usd_micros key must be present when pricing is on", groupBy)
+		assert.Nil(t, val, "groupBy=%s: mixed project total must have null cost_usd_micros", groupBy)
+
+		var sumResp UsageSummaryResponse
+		require.NoError(t, json.Unmarshal(recScope.Body.Bytes(), &sumResp))
+		require.NotNil(t, sumResp.UsageCostSummary)
+		assert.Nil(t, sumResp.CostUSDMicros)
+		assert.Greater(t, sumResp.CostPricedSubtotalUSDMicros, int64(0))
+		assert.Equal(t, int64(3), sumResp.CostUnpricedEvents, "groupBy=%s", groupBy)
+
+		if groupBy == "agent" {
+			// Without model in groupBy: agCatalog is pure priced (non-null), agUnp is unpriced (null).
+			byAgent := make(map[string]UsageGroupRow, len(sumResp.Groups))
+			for _, g := range sumResp.Groups {
+				if g.AgentID != nil {
+					byAgent[*g.AgentID] = g
+				}
+			}
+			catRow := byAgent[agCatalog.ID]
+			require.NotNil(t, catRow.UsageCostSummary)
+			require.NotNil(t, catRow.CostUSDMicros, "pure priced agent group must have non-null cost_usd_micros")
+			assert.Equal(t, wantCatTotalMicros, *catRow.CostUSDMicros)
+
+			unpRow := byAgent[agUnp.ID]
+			require.NotNil(t, unpRow.UsageCostSummary)
+			assert.Nil(t, unpRow.CostUSDMicros)
+			assert.Equal(t, int64(2), unpRow.CostUnpricedEvents)
+		}
+	}
+}
