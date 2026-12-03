@@ -42,29 +42,25 @@ const (
 	messagePolicyStartupCleanupDefaultTimeout = 30 * time.Second
 )
 
-// messagePolicyStartupCleanupTimeout is the per-attempt deadline for startup
-// cleanup and background retries; tests may shorten it deterministically.
-var messagePolicyStartupCleanupTimeout = messagePolicyStartupCleanupDefaultTimeout
-
-func effectiveMessagePolicyStartupTimeout() time.Duration {
-	if messagePolicyStartupCleanupTimeout > 0 {
-		return messagePolicyStartupCleanupTimeout
+func (s *Server) effectiveMessagePolicyStartupTimeout() time.Duration {
+	if s != nil && s.messagePolicyGate.startupCleanupTimeout > 0 {
+		return s.messagePolicyGate.startupCleanupTimeout
 	}
 	return messagePolicyStartupCleanupDefaultTimeout
 }
 
-// runMessagePolicyStartupCleanup runs legacy old-format (chain IS NULL) policy
-// deletion and one-time D-3 flag-fold activation auditing during Hub startup,
-// before initMessagePolicyGate and registerRoutes.
+// runMessagePolicyStartupCleanup runs one-time D-3 flag-fold activation
+// auditing during Hub startup, before initMessagePolicyGate and registerRoutes.
+// (Legacy old-format policy deletion runs earlier in entc.AutoMigrate before
+// message_policies.chain is tightened to NOT NULL.)
 //
-// Per R-C/R-F design:
-//   - Runs on every startup with no completion marker on the deletion path.
+// Per R-C/R-F/R-D design:
 //   - Never prevents the Hub from starting: on failure, logs loudly, increments
 //     the startup cleanup error counter, marks startupFailed=true (surfacing
 //     degraded health/readiness and failing gated dispatch closed with HTTP 503
 //     when hub.message_policies is enabled), and starts a background exponential
 //     backoff retry loop (5s doubling, capped at 5m) that clears startupFailed
-//     once the idempotent transactions commit cleanly.
+//     once the idempotent transaction commits cleanly.
 func (s *Server) runMessagePolicyStartupCleanup(ctx context.Context) {
 	if s == nil || s.store == nil {
 		return
@@ -72,7 +68,7 @@ func (s *Server) runMessagePolicyStartupCleanup(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	attemptCtx, cancel := context.WithTimeout(ctx, effectiveMessagePolicyStartupTimeout())
+	attemptCtx, cancel := context.WithTimeout(ctx, s.effectiveMessagePolicyStartupTimeout())
 	defer cancel()
 	if err := s.tryMessagePolicyStartupCleanup(attemptCtx); err != nil {
 		s.recordMessagePolicyStartupFailure(err)
@@ -83,17 +79,6 @@ func (s *Server) runMessagePolicyStartupCleanup(ctx context.Context) {
 }
 
 func (s *Server) tryMessagePolicyStartupCleanup(ctx context.Context) error {
-	deleted, err := s.store.DeleteLegacyMessagePolicies(ctx)
-	if err != nil {
-		return fmt.Errorf("delete legacy message policies: %w", err)
-	}
-	if len(deleted) > 0 {
-		s.recordMessagePolicyLegacyRowsDeleted(int64(len(deleted)))
-		slog.Info("message policy startup cleanup deleted legacy old-format rows",
-			"deleted_count", len(deleted),
-		)
-	}
-
 	activated, err := s.store.AuditFlagFoldedMessagePolicies(ctx)
 	if err != nil {
 		return fmt.Errorf("audit flag-folded message policies: %w", err)
@@ -159,7 +144,7 @@ func (s *Server) startMessagePolicyStartupRetryLoop() {
 			case <-timer.C:
 			}
 
-			attemptCtx, attemptCancel := context.WithTimeout(retryCtx, effectiveMessagePolicyStartupTimeout())
+			attemptCtx, attemptCancel := context.WithTimeout(retryCtx, s.effectiveMessagePolicyStartupTimeout())
 			err := s.tryMessagePolicyStartupCleanup(attemptCtx)
 			attemptCancel()
 			if err != nil {

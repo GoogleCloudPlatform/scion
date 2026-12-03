@@ -73,7 +73,6 @@ type OTelMessagePolicyMetrics struct {
 	admissionErrors       metric.Int64Counter
 	uncovered             metric.Int64Counter
 	selfExemptions        metric.Int64Counter
-	legacyRowsDeleted     metric.Int64Counter
 	legacyRowsUnsupported metric.Int64Counter
 	startupCleanupErrors  metric.Int64Counter
 }
@@ -113,14 +112,6 @@ func NewOTelMessagePolicyMetrics(mp metric.MeterProvider) (*OTelMessagePolicyMet
 	if err != nil {
 		return nil, err
 	}
-	legacyDeleted, err := meter.Int64Counter(
-		"scion.hub.message_policy.legacy_rows_deleted",
-		metric.WithUnit("{policy}"),
-		metric.WithDescription("Old-format (chain IS NULL) message policies deleted at startup"),
-	)
-	if err != nil {
-		return nil, err
-	}
 	legacyUnsupported, err := meter.Int64Counter(
 		"scion.hub.message_policy.legacy_rows_unsupported",
 		metric.WithUnit("{policy}"),
@@ -144,7 +135,6 @@ func NewOTelMessagePolicyMetrics(mp metric.MeterProvider) (*OTelMessagePolicyMet
 		admissionErrors:       admErrs,
 		uncovered:             uncov,
 		selfExemptions:        selfExempt,
-		legacyRowsDeleted:     legacyDeleted,
 		legacyRowsUnsupported: legacyUnsupported,
 		startupCleanupErrors:  cleanupErrs,
 	}, nil
@@ -154,15 +144,6 @@ func NewOTelMessagePolicyMetrics(mp metric.MeterProvider) (*OTelMessagePolicyMet
 // evaluation, latency, shadow drops, and admission errors.
 func (s *Server) SetMessagePolicyMetrics(m *OTelMessagePolicyMetrics) {
 	s.messagePolicyMetrics.Store(m)
-}
-
-func (s *Server) recordMessagePolicyLegacyRowsDeleted(count int64) {
-	if count <= 0 {
-		return
-	}
-	if m := s.messagePolicyMetrics.Load(); m != nil && m.legacyRowsDeleted != nil {
-		m.legacyRowsDeleted.Add(context.Background(), count)
-	}
 }
 
 func (s *Server) recordMessagePolicyLegacyRowUnsupported(pol *store.MessagePolicy) {
@@ -304,12 +285,13 @@ type messagePolicyGateRuntime struct {
 	legacyRowsUnsupportedCount atomic.Int64
 
 	// Test seams (nil/zero in production).
-	newSendBudget        func() *ruleengine.BudgetTracker
-	newSystemOneBudget   func() time.Duration
-	evalOverride         func(ctx context.Context, pol *store.MessagePolicy, act messagepolicy.Activation, tracker *ruleengine.BudgetTracker) (messagepolicy.Classification, bool)
-	testShadowBeforeEval func()
-	startupRetryInitial  time.Duration
-	startupRetryMax      time.Duration
+	newSendBudget         func() *ruleengine.BudgetTracker
+	newSystemOneBudget    func() time.Duration
+	evalOverride          func(ctx context.Context, pol *store.MessagePolicy, act messagepolicy.Activation, tracker *ruleengine.BudgetTracker) (messagepolicy.Classification, bool)
+	testShadowBeforeEval  func()
+	startupRetryInitial   time.Duration
+	startupRetryMax       time.Duration
+	startupCleanupTimeout time.Duration
 
 	mu                 sync.Mutex
 	started            bool
@@ -893,7 +875,7 @@ func renderPolicyRejectReason(pol *store.MessagePolicy, tplData messagepolicy.Te
 	if pol == nil {
 		return messagepolicy.DefaultRejectReason("")
 	}
-	raw := pol.RejectReason
+	var raw string
 	if pol.HasChain() {
 		raw = pol.Chain.RejectReason
 	}
@@ -917,16 +899,13 @@ func renderClassificationRejectReason(pol *store.MessagePolicy, cls messagepolic
 }
 
 func renderClassificationRejectRemediation(pol *store.MessagePolicy, cls messagepolicy.Classification, tplData messagepolicy.TemplateData) string {
-	if pol == nil {
+	if pol == nil || !pol.HasChain() {
 		return ""
 	}
-	if pol.HasChain() {
-		if strings.TrimSpace(cls.DecidingRemediation) != "" {
-			return messagepolicy.RenderTemplate(cls.DecidingRemediation, tplData)
-		}
-		return messagepolicy.RenderTemplate(pol.Chain.RejectRemediation, tplData)
+	if strings.TrimSpace(cls.DecidingRemediation) != "" {
+		return messagepolicy.RenderTemplate(cls.DecidingRemediation, tplData)
 	}
-	return messagepolicy.RenderTemplate(pol.RejectRemediation, tplData)
+	return messagepolicy.RenderTemplate(pol.Chain.RejectRemediation, tplData)
 }
 
 func buildMessagePolicyDecisionRecord(

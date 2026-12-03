@@ -220,19 +220,6 @@ func TestMessagePolicyLegacyRA_RetiredFieldsRejected400(t *testing.T) {
 		assert.Equal(t, chainPol.Steps, stored.Chain.Steps)
 	})
 
-	// Seed an old-format row for PATCH and /:id/test checks.
-	legacyPol := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "ra-seeded-legacy",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `message.body.contains("OLD_SECRET")`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-		RejectReason:  "Legacy reason",
-	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, legacyPol))
-
 	// Create without steps (even with reject_reason/reject_remediation) -> 400 validation_error (field: steps).
 	noStepsRec := f.ownerReq(t, http.MethodPost, base, map[string]any{
 		"name":               "ra-no-steps",
@@ -265,14 +252,6 @@ func TestMessagePolicyLegacyRA_RetiredFieldsRejected400(t *testing.T) {
 
 		t.Run("patch_chain/"+field, func(t *testing.T) {
 			rr := f.ownerReq(t, http.MethodPatch, base+"/"+chainPol.ID, map[string]any{field: "retired-value"})
-			require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
-			e := raDecodeErr(t, rr)
-			assert.Equal(t, ErrCodeValidationError, e.Code)
-			assert.Equal(t, field, e.Details["field"])
-		})
-
-		t.Run("patch_legacy/"+field, func(t *testing.T) {
-			rr := f.ownerReq(t, http.MethodPatch, base+"/"+legacyPol.ID, map[string]any{field: "retired-value"})
 			require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
 			e := raDecodeErr(t, rr)
 			assert.Equal(t, ErrCodeValidationError, e.Code)

@@ -133,6 +133,7 @@ type HookStore struct {
 	OnListGroups                                       func(ctx context.Context, filter store.GroupFilter, opts store.ListOptions) (*store.ListResult[store.Group], error)
 	OnListHubInstances                                 func(ctx context.Context, window time.Duration) ([]store.HubInstance, time.Time, error)
 	OnListHubSettings                                  func(ctx context.Context) ([]store.HubSetting, error)
+	OnListMessagePolicies                              func(ctx context.Context, filter store.MessagePolicyFilter, opts store.ListOptions) (*store.ListResult[store.MessagePolicy], error)
 	OnListMessages                                     func(ctx context.Context, filter store.MessageFilter, opts store.ListOptions) (*store.ListResult[store.Message], error)
 	OnListProgenySecrets                               func(ctx context.Context, ancestorIDs []string) ([]store.Secret, error)
 	OnListProjectMembers                               func(ctx context.Context, projectID string) ([]*store.ProjectMembership, error)
@@ -708,6 +709,13 @@ func (h *HookStore) ListHubInstances(ctx context.Context, window time.Duration) 
 		return h.OnListHubInstances(ctx, window)
 	}
 	return h.Store.ListHubInstances(ctx, window)
+}
+
+func (h *HookStore) ListMessagePolicies(ctx context.Context, filter store.MessagePolicyFilter, opts store.ListOptions) (*store.ListResult[store.MessagePolicy], error) {
+	if h.OnListMessagePolicies != nil && h.Fault.Active() {
+		return h.OnListMessagePolicies(ctx, filter, opts)
+	}
+	return h.Store.ListMessagePolicies(ctx, filter, opts)
 }
 
 func (h *HookStore) ListMessages(ctx context.Context, filter store.MessageFilter, opts store.ListOptions) (*store.ListResult[store.Message], error) {

@@ -457,55 +457,47 @@ func TestMessagePolicyChainsW_AuthoringMatrix(t *testing.T) {
 		assertDirectionRejected(t, f.ownerReq(t, http.MethodPost, base+"/test", testNestedBody))
 	})
 
-	// 5. PATCH on a transient NULL-chain (old-format) row -> 400 validation_error
-	// with details.field="steps" and the stored row left completely unchanged (R-C / R4).
-	t.Run("null_chain_patch_rejected_400", func(t *testing.T) {
+	// 5. Store rejects NULL-chain writes (chain is NOT NULL post-R-D), and PATCH
+	// on a steps policy supports disable_only, description, and steps_replace.
+	t.Run("null_chain_rejected_and_steps_replace", func(t *testing.T) {
 		ctx := context.Background()
-		legacyNeg := &store.MessagePolicy{
-			ProjectID:     f.project.ID,
-			Name:          "w-null-chain-patch-400",
-			Description:   "initial-legacy-desc",
-			Enabled:       true,
-			Mode:          store.MessagePolicyModeEnforce,
-			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-			ViolationRule: `false`,
-			OnFailed:      store.MessagePolicyOutcomeReject,
+		nullChain := &store.MessagePolicy{
+			ProjectID:   f.project.ID,
+			Name:        "w-null-chain-rejected",
+			Description: "initial-desc",
+			Enabled:     true,
+			Mode:        store.MessagePolicyModeEnforce,
+			Scope:       store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+			OnFailed:    store.MessagePolicyOutcomeReject,
 		}
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, legacyNeg))
+		require.ErrorIs(t, f.s.CreateMessagePolicy(ctx, nullChain), store.ErrInvalidInput)
+
+		pol := &store.MessagePolicy{
+			ProjectID:   f.project.ID,
+			Name:        "w-steps-patch",
+			Description: "initial-desc",
+			Enabled:     true,
+			Mode:        store.MessagePolicyModeEnforce,
+			Scope:       store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+			Chain:       testChainSpec(`false`, "", "", ""),
+			OnFailed:    store.MessagePolicyOutcomeReject,
+		}
+		require.NoError(t, f.s.CreateMessagePolicy(ctx, pol))
 
 		disabled := false
-		newDesc := "x"
+		newDesc := "updated-desc"
 		cases := []struct {
 			name string
 			req  PatchMessagePolicyRequest
 		}{
 			{name: "disable_only", req: PatchMessagePolicyRequest{Enabled: &disabled}},
 			{name: "description", req: PatchMessagePolicyRequest{Description: &newDesc}},
-			{name: "steps_convert", req: PatchMessagePolicyRequest{Steps: &celSteps, ExpectedRevision: 1}},
+			{name: "steps_replace", req: PatchMessagePolicyRequest{Steps: &celSteps, ExpectedRevision: 3}},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				rr := f.ownerReq(t, http.MethodPatch, base+"/"+legacyNeg.ID, tc.req)
-				require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
-
-				var errResp struct {
-					Error struct {
-						Code    string         `json:"code"`
-						Message string         `json:"message"`
-						Details map[string]any `json:"details"`
-					} `json:"error"`
-				}
-				require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &errResp))
-				assert.Equal(t, ErrCodeValidationError, errResp.Error.Code)
-				assert.Contains(t, errResp.Error.Message, "old-format message policies are no longer supported")
-				assert.Equal(t, "steps", errResp.Error.Details["field"])
-
-				after, err := f.s.GetMessagePolicy(ctx, legacyNeg.ID)
-				require.NoError(t, err)
-				assert.True(t, after.Enabled, "NULL-chain row enabled must remain unchanged")
-				assert.Equal(t, "initial-legacy-desc", after.Description, "NULL-chain row description must remain unchanged")
-				assert.Equal(t, int64(1), after.Revision, "NULL-chain row revision must remain unchanged")
-				assert.Nil(t, after.Chain, "NULL-chain row must remain NULL-chain")
+				rr := f.ownerReq(t, http.MethodPatch, base+"/"+pol.ID, tc.req)
+				require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 			})
 		}
 	})

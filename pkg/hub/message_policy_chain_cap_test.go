@@ -29,7 +29,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
-	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -197,7 +196,6 @@ func TestMessagePolicyChainAuthoring_ResponseGoldens(t *testing.T) {
 				store.MessagePolicySurfaceAgentToConversation,
 			},
 		},
-		ViolationRule: messagepolicy.ChainLegacySentinelViolationRule,
 		Chain: &store.MessagePolicyChain{
 			Version: 1,
 			Steps: []store.MessagePolicyStep{

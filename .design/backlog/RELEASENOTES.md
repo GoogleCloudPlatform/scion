@@ -69,6 +69,20 @@
   on **both allow and deny**. While the `actAs` check is inert (see below), allow records carry
   mechanism `check-disabled`, which is what distinguishes "allowed because IAM said so" from
   "allowed because nobody asked". Records are log lines, not a queryable store.
+- **Legacy message-policy columns dropped; `chain` is now `NOT NULL` (non-rolling upgrade).**
+  The retired `violation_rule`, `system_one_rule`, `reject_reason`, and `reject_remediation`
+  columns are dropped from `message_policies`, `chain` is tightened to `NOT NULL`, any remaining
+  legacy old-format (`chain IS NULL`, or pre-`chain` `v0.4.0-preview.3/.4`) policies are deleted
+  on upgrade with one content-free `message_policy.legacy_deleted` mutation audit per row, and
+  any retired `on_failed_reasons["chain_disabled"]` key is stripped with a
+  `message_policy.retired_reason_stripped` audit. `DowngradeFloor` is bumped to `nightly-20261204`
+  (downgrades to older releases are refused). **Stop all pre-upgrade Hub replicas before
+  upgrading:** this column drop is not rolling-upgrade safe. If an older replica writes a legacy
+  row concurrently during migration, `AutoMigrate` fails closed with `"concurrent legacy write
+  detected; no schema change was committed. Restart the hub (it cleans up on the next start); a
+  snapshot restore is not needed even if rollback guidance suggests one"` — note that the generic
+  updater failure/rollback prompt is not specialized for this race, and restarting the upgraded
+  Hub cleans the raced row automatically without requiring a database restore.
 
 ### Known limitations
 - **GCP `iam.serviceAccounts.actAs` checking is inert on service-account assignment.** Assigning a

@@ -548,9 +548,8 @@ func TestCopyAdmission_ChainDigest(t *testing.T) {
 		Scope: store.MessagePolicyScope{
 			Surfaces: []string{store.MessagePolicySurfaceAgentToConversation, store.MessagePolicySurfaceMentionDelivery},
 		},
-		ViolationRule: messagepolicy.ChainLegacySentinelViolationRule,
-		OnUncertain:   store.MessagePolicyOutcomeAdmit,
-		OnFailed:      store.MessagePolicyOutcomeAdmit,
+		OnUncertain: store.MessagePolicyOutcomeAdmit,
+		OnFailed:    store.MessagePolicyOutcomeAdmit,
 		Chain: &store.MessagePolicyChain{
 			Version: 1,
 			Steps: []store.MessagePolicyStep{

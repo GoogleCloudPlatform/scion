@@ -66,17 +66,27 @@ func seedTestMessagePolicyForProposal(t *testing.T, cs *CompositeStore, projectI
 	t.Helper()
 	ctx := context.Background()
 	mp := &store.MessagePolicy{
-		ID:            uuid.NewString(),
-		ProjectID:     projectID,
-		Name:          "active-policy-" + uuid.NewString()[:8],
-		Description:   "active message policy that must never be mutated by proposals",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `message.body.contains("forbidden")`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-		CreatedBy:     "user-1",
-		UpdatedBy:     "user-1",
+		ID:          uuid.NewString(),
+		ProjectID:   projectID,
+		Name:        "active-policy-" + uuid.NewString()[:8],
+		Description: "active message policy that must never be mutated by proposals",
+		Enabled:     true,
+		Mode:        store.MessagePolicyModeEnforce,
+		Scope:       store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		Chain: &store.MessagePolicyChain{
+			Version: store.MessagePolicyChainVersion,
+			Steps: []store.MessagePolicyStep{
+				{
+					ID:      "forbid",
+					Role:    store.MessagePolicyStepRoleViolation,
+					Dialect: store.MessagePolicyStepDialectCEL,
+					Expr:    `message.body.contains("forbidden")`,
+				},
+			},
+		},
+		OnFailed:  store.MessagePolicyOutcomeReject,
+		CreatedBy: "user-1",
+		UpdatedBy: "user-1",
 	}
 	if err := cs.CreateMessagePolicy(ctx, mp); err != nil {
 		t.Fatalf("CreateMessagePolicy: %v", err)

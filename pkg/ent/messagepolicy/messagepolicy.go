@@ -27,10 +27,6 @@ const (
 	FieldMode = "mode"
 	// FieldScope holds the string denoting the scope field in the database.
 	FieldScope = "scope"
-	// FieldViolationRule holds the string denoting the violation_rule field in the database.
-	FieldViolationRule = "violation_rule"
-	// FieldSystemOneRule holds the string denoting the system_one_rule field in the database.
-	FieldSystemOneRule = "system_one_rule"
 	// FieldSystemOneRefs holds the string denoting the system_one_refs field in the database.
 	FieldSystemOneRefs = "system_one_refs"
 	// FieldChain holds the string denoting the chain field in the database.
@@ -41,10 +37,6 @@ const (
 	FieldOnFailed = "on_failed"
 	// FieldOnFailedReasons holds the string denoting the on_failed_reasons field in the database.
 	FieldOnFailedReasons = "on_failed_reasons"
-	// FieldRejectReason holds the string denoting the reject_reason field in the database.
-	FieldRejectReason = "reject_reason"
-	// FieldRejectRemediation holds the string denoting the reject_remediation field in the database.
-	FieldRejectRemediation = "reject_remediation"
 	// FieldRevision holds the string denoting the revision field in the database.
 	FieldRevision = "revision"
 	// FieldCreatedBy holds the string denoting the created_by field in the database.
@@ -68,15 +60,11 @@ var Columns = []string{
 	FieldEnabled,
 	FieldMode,
 	FieldScope,
-	FieldViolationRule,
-	FieldSystemOneRule,
 	FieldSystemOneRefs,
 	FieldChain,
 	FieldOnUncertain,
 	FieldOnFailed,
 	FieldOnFailedReasons,
-	FieldRejectReason,
-	FieldRejectRemediation,
 	FieldRevision,
 	FieldCreatedBy,
 	FieldUpdatedBy,
@@ -101,18 +89,10 @@ var (
 	DefaultDescription string
 	// DefaultEnabled holds the default value on creation for the "enabled" field.
 	DefaultEnabled bool
-	// ViolationRuleValidator is a validator for the "violation_rule" field. It is called by the builders before save.
-	ViolationRuleValidator func(string) error
-	// DefaultSystemOneRule holds the default value on creation for the "system_one_rule" field.
-	DefaultSystemOneRule string
 	// DefaultOnUncertain holds the default value on creation for the "on_uncertain" field.
 	DefaultOnUncertain string
 	// OnUncertainValidator is a validator for the "on_uncertain" field. It is called by the builders before save.
 	OnUncertainValidator func(string) error
-	// DefaultRejectReason holds the default value on creation for the "reject_reason" field.
-	DefaultRejectReason string
-	// DefaultRejectRemediation holds the default value on creation for the "reject_remediation" field.
-	DefaultRejectRemediation string
 	// DefaultRevision holds the default value on creation for the "revision" field.
 	DefaultRevision int64
 	// RevisionValidator is a validator for the "revision" field. It is called by the builders before save.
@@ -213,16 +193,6 @@ func ByMode(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldMode, opts...).ToFunc()
 }
 
-// ByViolationRule orders the results by the violation_rule field.
-func ByViolationRule(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldViolationRule, opts...).ToFunc()
-}
-
-// BySystemOneRule orders the results by the system_one_rule field.
-func BySystemOneRule(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldSystemOneRule, opts...).ToFunc()
-}
-
 // ByOnUncertain orders the results by the on_uncertain field.
 func ByOnUncertain(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldOnUncertain, opts...).ToFunc()
@@ -231,16 +201,6 @@ func ByOnUncertain(opts ...sql.OrderTermOption) OrderOption {
 // ByOnFailed orders the results by the on_failed field.
 func ByOnFailed(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldOnFailed, opts...).ToFunc()
-}
-
-// ByRejectReason orders the results by the reject_reason field.
-func ByRejectReason(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldRejectReason, opts...).ToFunc()
-}
-
-// ByRejectRemediation orders the results by the reject_remediation field.
-func ByRejectRemediation(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldRejectRemediation, opts...).ToFunc()
 }
 
 // ByRevision orders the results by the revision field.

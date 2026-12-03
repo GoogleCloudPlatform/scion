@@ -42,6 +42,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
@@ -100,8 +101,6 @@ func rcrfChainPolicy(projectID, name, mode, expr, onFailed string, onFailedReaso
 		Enabled:         true,
 		Mode:            mode,
 		Scope:           store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule:   messagepolicy.ChainLegacySentinelViolationRule,
-		RejectReason:    messagepolicy.ChainLegacySentinelRejectReason(name),
 		OnFailed:        onFailed,
 		OnFailedReasons: onFailedReasons,
 		Chain: &store.MessagePolicyChain{
@@ -171,15 +170,12 @@ func rcrfSendOutbound(t *testing.T, srv *Server, sender *store.Agent, recipientU
 	return rr
 }
 
-// TestRCRF_StartupDeletionMigration_AndByteIdentity verifies the full R-C/R-F
-// startup migration on a seeded Hub DB:
-//   - (i) ordinary chain row survives byte-identically;
-//   - (ii) old-format (chain IS NULL) enforce row is deleted with 1 content-free audit;
-//   - (iii) in-place re-created chain row survives byte-identically;
-//   - (iv) chain row with on_failed_reasons["chain_disabled"] survives byte-identically;
+// TestRCRF_StartupDeletionMigration_AndByteIdentity verifies Hub startup
+// activation auditing on a post-R-D chain-only DB:
+//   - all retained chain rows survive byte-identically;
 //   - persisted experiments hub_settings row is untouched (byte-identical);
 //   - D-3 activation audits are written once + marker committed;
-//   - second Hub startup is a clean no-op (zero new deletes, zero new audits).
+//   - second Hub startup is a clean no-op (zero new audits).
 func TestRCRF_StartupDeletionMigration_AndByteIdentity(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "rcrf-startup.db")
@@ -192,41 +188,18 @@ func TestRCRF_StartupDeletionMigration_AndByteIdentity(t *testing.T) {
 
 	proj, _, _, _ := rcrfSeedMessagingActors(t, cs)
 
-	// (i) ordinary chain row
 	polChain := rcrfChainPolicy(proj.ID, "a-chain-ordinary", store.MessagePolicyModeEnforce, `message.body.contains("BLOCK")`, store.MessagePolicyOutcomeReject, nil)
 	require.NoError(t, cs.CreateMessagePolicy(ctx, polChain))
 
-	// (ii) old-format row (chain IS NULL, enabled enforce) with sensitive rule text
-	polLegacy := &store.MessagePolicy{
-		ProjectID:         proj.ID,
-		Name:              "b-legacy-enforce",
-		Enabled:           true,
-		Mode:              store.MessagePolicyModeEnforce,
-		Scope:             store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule:     `message.body.contains("SECRET-LEGACY-CANARY")`,
-		SystemOneRule:     `{"prompt":"SECRET-S1-CANARY"}`,
-		OnFailed:          store.MessagePolicyOutcomeReject,
-		RejectReason:      "SECRET-REASON-CANARY",
-		RejectRemediation: "SECRET-REMEDIATION-CANARY",
-	}
-	require.NoError(t, cs.CreateMessagePolicy(ctx, polLegacy))
-
-	// (iii) in-place re-created chain row
 	polRecreated := rcrfChainPolicy(proj.ID, "c-recreated", store.MessagePolicyModeShadow, `message.body.contains("WARN")`, store.MessagePolicyOutcomeAdmit, nil)
 	require.NoError(t, cs.CreateMessagePolicy(ctx, polRecreated))
 
-	// (iv) chain row whose on_failed_reasons contains retired chain_disabled
-	polWithDisabledKey := rcrfChainPolicy(proj.ID, "d-with-chain-disabled", store.MessagePolicyModeEnforce, `message.body.contains("STOP")`, store.MessagePolicyOutcomeAdmit, map[string]string{
-		messagepolicy.ReasonChainDisabled: store.MessagePolicyOutcomeReject,
-	})
-	require.NoError(t, cs.CreateMessagePolicy(ctx, polWithDisabledKey))
-
-	const policySQL = `SELECT id, project_id, name, description, enabled, mode, scope, violation_rule, system_one_rule, system_one_refs, chain, on_uncertain, on_failed, on_failed_reasons, reject_reason, reject_remediation, revision, created_by, updated_by, created_at, updated_at FROM message_policies WHERE chain IS NOT NULL ORDER BY name ASC`
+	const policySQL = `SELECT id, project_id, name, description, enabled, mode, scope, system_one_refs, chain, on_uncertain, on_failed, on_failed_reasons, revision, created_by, updated_by, created_at, updated_at FROM message_policies ORDER BY name ASC`
 	const expSQL = `SELECT id, section, value, revision, updated_by, origin, create_time, update_time FROM hub_settings WHERE section = 'experiments'`
 
 	beforeChains := snapshotRCRFRawRows(t, rawDB, policySQL)
 	beforeExp := snapshotRCRFRawRows(t, rawDB, expSQL)
-	require.Len(t, beforeChains, 3)
+	require.Len(t, beforeChains, 2)
 	require.Len(t, beforeExp, 1)
 
 	// Start Hub #1 -> runs runMessagePolicyStartupCleanup before gate init/routes.
@@ -235,174 +208,125 @@ func TestRCRF_StartupDeletionMigration_AndByteIdentity(t *testing.T) {
 	t.Cleanup(func() { _ = srv1.Shutdown(context.Background()) })
 	assert.False(t, srv1.messagePolicyStartupFailed())
 
-	// Old-format row (ii) is deleted; all 3 chain rows survive byte-identically.
-	_, err = cs.GetMessagePolicy(ctx, polLegacy.ID)
-	require.ErrorIs(t, err, store.ErrNotFound)
-
 	afterChains := snapshotRCRFRawRows(t, rawDB, policySQL)
 	afterExp := snapshotRCRFRawRows(t, rawDB, expSQL)
 	assert.Equal(t, beforeChains, afterChains, "retained chain rows must be byte-identical")
 	assert.Equal(t, beforeExp, afterExp, "persisted experiments row must be byte-identical")
 
-	// 1 content-free legacy_deleted audit.
-	delAudits, delTotal, err := cs.ListMutationAudits(ctx, store.MutationAuditFilter{
-		MutationType: store.MutationTypeMessagePolicyLegacyDeleted,
-	})
-	require.NoError(t, err)
-	require.Equal(t, 1, delTotal)
-	assert.NotContains(t, delAudits[0].BeforeSummary, "SECRET-")
-	assert.Contains(t, delAudits[0].BeforeSummary, polLegacy.ID)
-
-	// 3 content-free flag_fold_activated audits (one per retained chain row).
+	// 2 content-free flag_fold_activated audits (one per retained chain row).
 	_, actTotal, err := cs.ListMutationAudits(ctx, store.MutationAuditFilter{
 		MutationType: store.MutationTypeMessagePolicyFlagFoldActivated,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, 3, actTotal)
+	assert.Equal(t, 2, actTotal)
 
-	// Start Hub #2 on the same DB -> clean no-op (zero new deletes, zero new audits).
+	// Start Hub #2 on the same DB -> clean no-op (zero new audits).
 	srv2, err := New(testServerConfig(), cs)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = srv2.Shutdown(context.Background()) })
 	assert.False(t, srv2.messagePolicyStartupFailed())
 
-	_, delTotal2, err := cs.ListMutationAudits(ctx, store.MutationAuditFilter{
-		MutationType: store.MutationTypeMessagePolicyLegacyDeleted,
-	})
-	require.NoError(t, err)
-	assert.Equal(t, 1, delTotal2)
-
 	_, actTotal2, err := cs.ListMutationAudits(ctx, store.MutationAuditFilter{
 		MutationType: store.MutationTypeMessagePolicyFlagFoldActivated,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, 3, actTotal2)
+	assert.Equal(t, 2, actTotal2)
 }
 
 // TestRCRF_DowngradeWriteRegressions_AndMixedVersionChainUnsupported verifies
-// §1.5a + arch-policy-chain Low-2:
-//  1. A chain IS NULL row written while an R-C Hub is running (mixed-version
-//     rolling upgrade or downgrade) is NOT skipped: it resolves pre-run as
-//     failed/chain_unsupported through its stored on_failed_reasons/on_failed
-//     (reject under on_failed=reject, admit under on_failed=admit), with the
-//     counter incremented and a content-free log;
-//  2. The next startup's cleanup deletes and audits that newly-written row
-//     (proving there is no completion marker on deletion).
+// L2: the defensive runtime guard when an in-memory store.MessagePolicy has
+// Chain == nil (which cannot be stored post-R-D due to chain NOT NULL) still
+// flows through evaluateOriginMessagePolicies without being skipped, increments
+// legacyRowsUnsupportedCount, and resolves pre-run as failed/chain_unsupported
+// through on_failed (reject under on_failed=reject, admit under on_failed=admit).
 func TestRCRF_DowngradeWriteRegressions_AndMixedVersionChainUnsupported(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "rcrf-downgrade-write.db")
+	dbPath := filepath.Join(t.TempDir(), "rcrf-nil-chain-guard.db")
 	cs, _ := openRCRFFileStore(t, dbPath)
 	proj, _, alice, sender := rcrfSeedMessagingActors(t, cs)
 
 	srv1, err := New(testServerConfig(), cs)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = srv1.Shutdown(context.Background()) })
+	waitUserScopedDataSweep(t, srv1)
+
+	var activePolicies []store.MessagePolicy
+	_, fault := installStoreFault(t, srv1, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnListMessagePolicies: func(_ context.Context, _ store.MessagePolicyFilter, _ store.ListOptions) (*store.ListResult[store.MessagePolicy], error) {
+				items := make([]store.MessagePolicy, len(activePolicies))
+				copy(items, activePolicies)
+				return &store.ListResult[store.MessagePolicy]{
+					Items:      items,
+					TotalCount: len(items),
+				}, nil
+			},
+		}
+	})
+	fault.Arm()
 	setServerExperimentDefault(t, srv1, experiments.MessagePolicies, true)
 	db := openTestMemorySQLite(t, "sqlite")
 	wcs := NewWebChatStore(db, "sqlite")
 	require.NoError(t, wcs.Init())
 	srv1.SetWebChatStore(wcs)
 
-	// 1. Enforce NULL-chain row with on_failed=reject -> 422 rejected (never skipped),
-	//    counter increments, decision recorded as failed/chain_unsupported.
-	mixedReject := &store.MessagePolicy{
-		ProjectID:     proj.ID,
-		Name:          "mixed-version-legacy-reject",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `false`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
+	// 1. In-memory pol.Chain == nil with on_failed=reject -> 422 rejected (never skipped),
+	//    legacyRowsUnsupportedCount increments to 1, decision recorded as failed/chain_unsupported.
+	nilReject := store.MessagePolicy{
+		ID:        uuid.NewString(),
+		ProjectID: proj.ID,
+		Name:      "inmem-nil-chain-reject",
+		Enabled:   true,
+		Mode:      store.MessagePolicyModeEnforce,
+		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		OnFailed:  store.MessagePolicyOutcomeReject,
+		Revision:  1,
 	}
-	require.NoError(t, cs.CreateMessagePolicy(ctx, mixedReject))
+	activePolicies = []store.MessagePolicy{nilReject}
 
-	rr := rcrfSendOutbound(t, srv1, sender, alice.ID, "hello from mixed version reject")
-	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
+	rr1 := rcrfSendOutbound(t, srv1, sender, alice.ID, "hello nil-chain reject")
+	require.Equal(t, http.StatusUnprocessableEntity, rr1.Code, rr1.Body.String())
 	assert.Equal(t, int64(1), srv1.messagePolicyGate.legacyRowsUnsupportedCount.Load())
 
-	decList, err := cs.ListMessagePolicyDecisions(ctx, store.MessagePolicyDecisionFilter{
+	decList1, err := cs.ListMessagePolicyDecisions(ctx, store.MessagePolicyDecisionFilter{
 		ProjectID: proj.ID,
-		PolicyID:  mixedReject.ID,
+		PolicyID:  nilReject.ID,
 	}, store.ListOptions{})
 	require.NoError(t, err)
-	require.Len(t, decList.Items, 1)
-	assert.Equal(t, messagepolicy.ClassFailed, decList.Items[0].Class)
-	assert.Equal(t, messagepolicy.ReasonChainUnsupported, decList.Items[0].CELErrorReason)
-	assert.Equal(t, store.MessagePolicyActionRejected, decList.Items[0].Action)
+	require.Len(t, decList1.Items, 1)
+	assert.Equal(t, messagepolicy.ClassFailed, decList1.Items[0].Class)
+	assert.Equal(t, messagepolicy.ReasonChainUnsupported, decList1.Items[0].CELErrorReason)
+	assert.Equal(t, store.MessagePolicyActionRejected, decList1.Items[0].Action)
 
-	// Remove the reject row and insert an enforce NULL-chain row with on_failed=admit.
-	require.NoError(t, cs.DeleteMessagePolicy(ctx, mixedReject.ID))
-	mixedAdmit := &store.MessagePolicy{
-		ProjectID:     proj.ID,
-		Name:          "mixed-version-legacy-admit",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `true`,
-		OnFailed:      store.MessagePolicyOutcomeAdmit,
+	// 2. In-memory pol.Chain == nil with on_failed=admit -> 200 admitted (never skipped),
+	//    legacyRowsUnsupportedCount increments to 2, decision recorded as failed/chain_unsupported.
+	nilAdmit := store.MessagePolicy{
+		ID:        uuid.NewString(),
+		ProjectID: proj.ID,
+		Name:      "inmem-nil-chain-admit",
+		Enabled:   true,
+		Mode:      store.MessagePolicyModeEnforce,
+		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		OnFailed:  store.MessagePolicyOutcomeAdmit,
+		Revision:  1,
 	}
-	require.NoError(t, cs.CreateMessagePolicy(ctx, mixedAdmit))
+	activePolicies = []store.MessagePolicy{nilAdmit}
 
-	// 2. Enforce NULL-chain row with on_failed=admit -> 200 admitted via failed/chain_unsupported,
-	//    counter increments again, decision recorded (never skipped).
-	rr2 := rcrfSendOutbound(t, srv1, sender, alice.ID, "hello from mixed version admit")
+	rr2 := rcrfSendOutbound(t, srv1, sender, alice.ID, "hello nil-chain admit")
 	require.Equal(t, http.StatusOK, rr2.Code, rr2.Body.String())
 	assert.Equal(t, int64(2), srv1.messagePolicyGate.legacyRowsUnsupportedCount.Load())
 
 	decList2, err := cs.ListMessagePolicyDecisions(ctx, store.MessagePolicyDecisionFilter{
 		ProjectID: proj.ID,
-		PolicyID:  mixedAdmit.ID,
+		PolicyID:  nilAdmit.ID,
 	}, store.ListOptions{})
 	require.NoError(t, err)
 	require.Len(t, decList2.Items, 1)
 	assert.Equal(t, messagepolicy.ClassFailed, decList2.Items[0].Class)
 	assert.Equal(t, messagepolicy.ReasonChainUnsupported, decList2.Items[0].CELErrorReason)
 	assert.Equal(t, store.MessagePolicyActionAdmitted, decList2.Items[0].Action)
-
-	// 3. Shadow-mode NULL-chain row (N2): delivers 200 even with on_failed=reject,
-	//    counter increments, and async shadow job persists failed/chain_unsupported.
-	require.NoError(t, cs.DeleteMessagePolicy(ctx, mixedAdmit.ID))
-	mixedShadow := &store.MessagePolicy{
-		ProjectID:     proj.ID,
-		Name:          "mixed-version-legacy-shadow",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeShadow,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `true`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-	}
-	require.NoError(t, cs.CreateMessagePolicy(ctx, mixedShadow))
-
-	rr3 := rcrfSendOutbound(t, srv1, sender, alice.ID, "hello from mixed version shadow")
-	require.Equal(t, http.StatusOK, rr3.Code, rr3.Body.String())
-	assert.Equal(t, int64(3), srv1.messagePolicyGate.legacyRowsUnsupportedCount.Load())
-
-	require.Eventually(t, func() bool {
-		dl, lErr := cs.ListMessagePolicyDecisions(ctx, store.MessagePolicyDecisionFilter{
-			ProjectID: proj.ID,
-			PolicyID:  mixedShadow.ID,
-		}, store.ListOptions{})
-		if lErr != nil || len(dl.Items) != 1 {
-			return false
-		}
-		return dl.Items[0].Class == messagepolicy.ClassFailed &&
-			dl.Items[0].CELErrorReason == messagepolicy.ReasonChainUnsupported &&
-			dl.Items[0].Action == store.MessagePolicyActionShadow
-	}, 3*time.Second, 20*time.Millisecond, "shadow NULL-chain row must persist failed/chain_unsupported shadow decision")
-
-	// 4. Next startup cleans up and audits the remaining newly-written chain IS NULL row.
-	srv2, err := New(testServerConfig(), cs)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = srv2.Shutdown(context.Background()) })
-
-	_, err = cs.GetMessagePolicy(ctx, mixedShadow.ID)
-	require.ErrorIs(t, err, store.ErrNotFound)
-
-	_, delTotal, err := cs.ListMutationAudits(ctx, store.MutationAuditFilter{
-		MutationType: store.MutationTypeMessagePolicyLegacyDeleted,
-	})
-	require.NoError(t, err)
-	assert.Equal(t, 1, delTotal)
 }
 
 // stopMessagePolicyStartupRetryForTest cancels and joins the background
@@ -423,211 +347,204 @@ func stopMessagePolicyStartupRetryForTest(srv *Server) {
 
 // TestRCRF_StartupFailure_FailClosedDispatch_AndBackgroundRetry verifies all 4
 // required fail-closed & retry invariants from arch-policy-chain e6a3a153 for
-// BOTH a deletion-cleanup fault and an activation-audit fault:
+// an activation-audit fault (legacy deletion moved into entc.AutoMigrate in R-D):
 //  1. Hub STARTS (New returns nil), health reports degraded, error counter > 0;
 //  2. policies ON + fault -> 503 message_policy_gate_unavailable & zero deliveries;
 //  3. policies OFF + fault -> 200 delivered while health still reports degraded;
 //  4. policies turned ON while failing -> 503 message_policy_gate_unavailable;
 //  5. retry succeeds -> startupFailed clears, /readyz 200, dispatch resumes.
 func TestRCRF_StartupFailure_FailClosedDispatch_AndBackgroundRetry(t *testing.T) {
-	for _, faultKind := range []string{"deletion_fault", "activation_audit_fault"} {
-		t.Run(faultKind, func(t *testing.T) {
-			ctx := context.Background()
-			dbPath := filepath.Join(t.TempDir(), "rcrf-failclosed-"+faultKind+".db")
-			cs, _ := openRCRFFileStore(t, dbPath)
-			proj, _, alice, sender := rcrfSeedMessagingActors(t, cs)
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "rcrf-failclosed-activation-audit.db")
+	cs, _ := openRCRFFileStore(t, dbPath)
+	proj, _, alice, sender := rcrfSeedMessagingActors(t, cs)
 
-			// Seed both a legacy row and a chain row so both startup transactions perform writes.
-			slugSuffix := strings.ReplaceAll(faultKind, "_", "-")
-			require.NoError(t, cs.CreateMessagePolicy(ctx, &store.MessagePolicy{
-				ProjectID:     proj.ID,
-				Name:          "legacy-row-" + slugSuffix,
-				Enabled:       true,
-				Mode:          store.MessagePolicyModeEnforce,
-				Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-				ViolationRule: `true`,
-				OnFailed:      store.MessagePolicyOutcomeReject,
-			}))
-			require.NoError(t, cs.CreateMessagePolicy(ctx, rcrfChainPolicy(
-				proj.ID, "chain-row-"+slugSuffix, store.MessagePolicyModeEnforce,
-				`message.body.contains("BLOCKME")`, store.MessagePolicyOutcomeReject, nil,
-			)))
+	require.NoError(t, cs.CreateMessagePolicy(ctx, rcrfChainPolicy(
+		proj.ID, "chain-row-activation-audit", store.MessagePolicyModeEnforce,
+		`message.body.contains("BLOCKME")`, store.MessagePolicyOutcomeReject, nil,
+	)))
 
-			var failOn atomic.Bool
-			failOn.Store(true)
-			faultHook := func(context.Context) error {
-				if failOn.Load() {
-					return errors.New("injected " + faultKind)
-				}
-				return nil
-			}
-			if faultKind == "deletion_fault" {
-				cs.SetBeforeLegacyCleanupCommitHookForTest(faultHook)
-			} else {
-				cs.SetBeforeActivationAuditCommitHookForTest(faultHook)
-			}
+	var failOn atomic.Bool
+	failOn.Store(true)
+	cs.SetBeforeActivationAuditCommitHookForTest(func(context.Context) error {
+		if failOn.Load() {
+			return errors.New("injected activation_audit_fault")
+		}
+		return nil
+	})
 
-			// Start Hub: MUST NOT return an error even though startup cleanup fails.
-			srv, err := New(testServerConfig(), cs)
-			require.NoError(t, err, "Hub must start even when message-policy startup cleanup fails")
-			t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	// Start Hub: MUST NOT return an error even though startup cleanup fails.
+	srv, err := New(testServerConfig(), cs)
+	require.NoError(t, err, "Hub must start even when message-policy startup cleanup fails")
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
 
-			// Speed up retry loop for deterministic testing: stop default 5s loop and restart with 25ms backoff.
-			stopMessagePolicyStartupRetryForTest(srv)
-			srv.messagePolicyGate.startupRetryInitial = 25 * time.Millisecond
-			srv.messagePolicyGate.startupRetryMax = 50 * time.Millisecond
-			srv.startMessagePolicyStartupRetryLoop()
+	// Speed up retry loop for deterministic testing: stop default 5s loop and restart with 25ms backoff.
+	stopMessagePolicyStartupRetryForTest(srv)
+	srv.messagePolicyGate.startupRetryInitial = 25 * time.Millisecond
+	srv.messagePolicyGate.startupRetryMax = 50 * time.Millisecond
+	srv.startMessagePolicyStartupRetryLoop()
 
-			db := openTestMemorySQLite(t, "sqlite")
-			wcs := NewWebChatStore(db, "sqlite")
-			require.NoError(t, wcs.Init())
-			srv.SetWebChatStore(wcs)
+	db := openTestMemorySQLite(t, "sqlite")
+	wcs := NewWebChatStore(db, "sqlite")
+	require.NoError(t, wcs.Init())
+	srv.SetWebChatStore(wcs)
 
-			assert.True(t, srv.messagePolicyStartupFailed())
-			assert.GreaterOrEqual(t, srv.messagePolicyGate.startupCleanupErrCount.Load(), int64(1))
-			health := srv.GetHealthInfo(ctx)
-			assert.Contains(t, health.Checks[messagePolicyStartupCheckKey], "degraded")
+	assert.True(t, srv.messagePolicyStartupFailed())
+	assert.GreaterOrEqual(t, srv.messagePolicyGate.startupCleanupErrCount.Load(), int64(1))
+	health := srv.GetHealthInfo(ctx)
+	assert.Contains(t, health.Checks[messagePolicyStartupCheckKey], "degraded")
 
-			type dmRowSnap struct {
-				ConversationKey string
-				ParticipantID   string
-				PeerID          string
-				LastMessageID   string
-			}
-			snapshotDMRows := func() []dmRowSnap {
-				rows, qErr := db.Query(`SELECT conversation_key, participant_id, peer_id, COALESCE(last_message_id, '') FROM webchat_dm ORDER BY participant_id, conversation_key`)
-				require.NoError(t, qErr)
-				defer func() { _ = rows.Close() }()
-				var out []dmRowSnap
-				for rows.Next() {
-					var r dmRowSnap
-					require.NoError(t, rows.Scan(&r.ConversationKey, &r.ParticipantID, &r.PeerID, &r.LastMessageID))
-					out = append(out, r)
-				}
-				require.NoError(t, rows.Err())
-				return out
-			}
-			listInboxMsgs := func() []store.Message {
-				msgs, lErr := cs.ListMessages(ctx, store.MessageFilter{SenderID: sender.ID}, store.ListOptions{Limit: 10})
-				require.NoError(t, lErr)
-				return msgs.Items
-			}
-
-			// (a) Baseline snapshot before any send: 0 inbox messages and 0 webchat_dm rows.
-			baselineMsgs := listInboxMsgs()
-			baselineDMs := snapshotDMRows()
-			require.Empty(t, baselineMsgs, "baseline must have 0 inbox messages")
-			require.Empty(t, baselineDMs, "baseline must have 0 webchat_dm rows")
-
-			// (1) Policies ON + fault -> 503 message_policy_gate_unavailable, zero deliveries,
-			//     while /readyz stays HTTP 200 with non-failing degraded detail (R1 / arch e6a3a153 #1).
-			setServerExperimentDefault(t, srv, experiments.MessagePolicies, true)
-			rr1 := rcrfSendOutbound(t, srv, sender, alice.ID, "blocked by startup fault")
-			require.Equal(t, http.StatusServiceUnavailable, rr1.Code, rr1.Body.String())
-			assert.Contains(t, rr1.Body.String(), messagePolicyGateUnavailableCode)
-			// (b) Post-503 snapshot equals baseline (direct zero-persistence proof).
-			assert.Equal(t, baselineMsgs, listInboxMsgs(), "503 fail-closed must persist zero messages to inbox")
-			assert.Equal(t, baselineDMs, snapshotDMRows(), "503 fail-closed must persist zero webchat_dm rows")
-
-			readyRR := httptest.NewRecorder()
-			srv.handleReadyz(readyRR, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-			require.Equal(t, http.StatusOK, readyRR.Code, "/readyz must stay 200 while gated dispatch 503s")
-			var readyBody map[string]any
-			require.NoError(t, json.Unmarshal(readyRR.Body.Bytes(), &readyBody))
-			assert.Equal(t, "ready", readyBody["status"])
-			assert.Contains(t, readyBody["degraded"], messagePolicyGateUnavailableCode)
-
-			// (2) Policies OFF + fault -> delivered (200), health still reports degraded.
-			// ensureDMRegistered (pkg/hub/webchat/webchannel.go:243-270) upserts two
-			// webchat_dm rows per DM conversation — one per participant (sender + alice)
-			// sharing a single conversation_key.
-			setServerExperimentDefault(t, srv, experiments.MessagePolicies, false)
-			rr2 := rcrfSendOutbound(t, srv, sender, alice.ID, "delivered while policies off")
-			require.Equal(t, http.StatusOK, rr2.Code, rr2.Body.String())
-			// (c) Post-policies-OFF snapshot: attribute inbox message + both participant rows.
-			msgsAfterOff := listInboxMsgs()
-			require.Len(t, msgsAfterOff, 1, "policies OFF must deliver exactly 1 message to inbox")
-			assert.Equal(t, "delivered while policies off", msgsAfterOff[0].Msg, "persisted inbox message must be the policies-OFF send, not the refused 503 send")
-			dmAfterOff := snapshotDMRows()
-			require.Len(t, dmAfterOff, 2, "policies OFF must create two webchat_dm participant rows (one per side)")
-			assert.Equal(t, dmAfterOff[0].ConversationKey, dmAfterOff[1].ConversationKey, "both webchat_dm participant rows must share one conversation_key")
-			assert.NotEmpty(t, dmAfterOff[0].ConversationKey)
-			assert.ElementsMatch(t, [][2]string{
-				{sender.ID, alice.ID},
-				{alice.ID, sender.ID},
-			}, [][2]string{
-				{dmAfterOff[0].ParticipantID, dmAfterOff[0].PeerID},
-				{dmAfterOff[1].ParticipantID, dmAfterOff[1].PeerID},
-			}, "webchat_dm rows must correspond to {(sender, alice), (alice, sender)}")
-			healthOff := srv.GetHealthInfo(ctx)
-			assert.Contains(t, healthOff.Checks[messagePolicyStartupCheckKey], "degraded")
-
-			// (3) Policies turned ON while failing -> 503 immediately, zero new deliveries.
-			setServerExperimentDefault(t, srv, experiments.MessagePolicies, true)
-			rr3 := rcrfSendOutbound(t, srv, sender, alice.ID, "blocked when re-enabled")
-			require.Equal(t, http.StatusServiceUnavailable, rr3.Code, rr3.Body.String())
-			assert.Contains(t, rr3.Body.String(), messagePolicyGateUnavailableCode)
-			// Post-re-enable 503 snapshot: exact same inbox message ID and exact same webchat_dm row set.
-			msgsAfterReenable := listInboxMsgs()
-			require.Len(t, msgsAfterReenable, 1, "re-enabled 503 fail-closed must persist zero additional messages")
-			assert.Equal(t, msgsAfterOff[0].ID, msgsAfterReenable[0].ID, "inbox message ID must be unchanged after re-enabled 503")
-			assert.Equal(t, dmAfterOff, snapshotDMRows(), "webchat_dm row set must be unchanged after re-enabled 503")
-
-			// (4) Clear fault -> background retry succeeds, clears startupFailed, dispatch resumes.
-			failOn.Store(false)
-			require.Eventually(t, func() bool {
-				return !srv.messagePolicyStartupFailed()
-			}, 3*time.Second, 15*time.Millisecond, "background retry must clear startupFailed")
-
-			healthOK := srv.GetHealthInfo(ctx)
-			assert.NotContains(t, healthOK.Checks, messagePolicyStartupCheckKey)
-
-			readyOK := httptest.NewRecorder()
-			srv.handleReadyz(readyOK, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-			require.Equal(t, http.StatusOK, readyOK.Code)
-			var readyOKBody map[string]any
-			require.NoError(t, json.Unmarshal(readyOK.Body.Bytes(), &readyOKBody))
-			assert.Equal(t, "ready", readyOKBody["status"])
-			assert.NotContains(t, readyOKBody, "degraded")
-
-			// Clean message admitted (200), violating message rejected (422) by the active chain policy.
-			rrOK := rcrfSendOutbound(t, srv, sender, alice.ID, "clean message after recovery")
-			require.Equal(t, http.StatusOK, rrOK.Code, rrOK.Body.String())
-			rrRej := rcrfSendOutbound(t, srv, sender, alice.ID, "contains BLOCKME after recovery")
-			require.Equal(t, http.StatusUnprocessableEntity, rrRej.Code, rrRej.Body.String())
-		})
+	type dmRowSnap struct {
+		ConversationKey string
+		ParticipantID   string
+		PeerID          string
+		LastMessageID   string
 	}
+	snapshotDMRows := func() []dmRowSnap {
+		rows, qErr := db.Query(`SELECT conversation_key, participant_id, peer_id, COALESCE(last_message_id, '') FROM webchat_dm ORDER BY participant_id, conversation_key`)
+		require.NoError(t, qErr)
+		defer func() { _ = rows.Close() }()
+		var out []dmRowSnap
+		for rows.Next() {
+			var r dmRowSnap
+			require.NoError(t, rows.Scan(&r.ConversationKey, &r.ParticipantID, &r.PeerID, &r.LastMessageID))
+			out = append(out, r)
+		}
+		require.NoError(t, rows.Err())
+		return out
+	}
+	snapshotThreadCount := func() int {
+		var n int
+		require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM webchat_thread`).Scan(&n))
+		return n
+	}
+	listInboxMsgs := func() []store.Message {
+		msgs, lErr := cs.ListMessages(ctx, store.MessageFilter{SenderID: sender.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, lErr)
+		return msgs.Items
+	}
+
+	// (a) Baseline snapshot before any send: 0 inbox messages, 0 webchat_dm rows, 0 webchat_thread rows.
+	baselineMsgs := listInboxMsgs()
+	baselineDMs := snapshotDMRows()
+	baselineThreads := snapshotThreadCount()
+	require.Empty(t, baselineMsgs, "baseline must have 0 inbox messages")
+	require.Empty(t, baselineDMs, "baseline must have 0 webchat_dm rows")
+	require.Equal(t, 0, baselineThreads, "baseline must have 0 webchat_thread rows")
+
+	// (1) Policies ON + fault -> 503 message_policy_gate_unavailable, zero deliveries,
+	//     while /readyz stays HTTP 200 with non-failing degraded detail (R1 / arch e6a3a153 #1).
+	setServerExperimentDefault(t, srv, experiments.MessagePolicies, true)
+	rr1 := rcrfSendOutbound(t, srv, sender, alice.ID, "blocked by startup fault")
+	require.Equal(t, http.StatusServiceUnavailable, rr1.Code, rr1.Body.String())
+	assert.Contains(t, rr1.Body.String(), messagePolicyGateUnavailableCode)
+	// (b) Post-503 snapshot equals baseline (direct zero-persistence proof).
+	assert.Equal(t, baselineMsgs, listInboxMsgs(), "503 fail-closed must persist zero messages to inbox")
+	assert.Equal(t, baselineDMs, snapshotDMRows(), "503 fail-closed must persist zero webchat_dm rows")
+	assert.Equal(t, baselineThreads, snapshotThreadCount(), "503 fail-closed must persist zero webchat_thread rows")
+
+	readyRR := httptest.NewRecorder()
+	srv.handleReadyz(readyRR, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	require.Equal(t, http.StatusOK, readyRR.Code, "/readyz must stay 200 while gated dispatch 503s")
+	var readyBody map[string]any
+	require.NoError(t, json.Unmarshal(readyRR.Body.Bytes(), &readyBody))
+	assert.Equal(t, "ready", readyBody["status"])
+	assert.Contains(t, readyBody["degraded"], messagePolicyGateUnavailableCode)
+
+	// (2) Policies OFF + fault -> delivered (200), health still reports degraded.
+	// ensureDMRegistered (pkg/hub/webchat/webchannel.go:243-270) upserts two
+	// webchat_dm rows per DM conversation — one per participant (sender + alice)
+	// sharing a single conversation_key.
+	setServerExperimentDefault(t, srv, experiments.MessagePolicies, false)
+	rr2 := rcrfSendOutbound(t, srv, sender, alice.ID, "delivered while policies off")
+	require.Equal(t, http.StatusOK, rr2.Code, rr2.Body.String())
+	// (c) Post-policies-OFF snapshot: attribute inbox message + both participant rows.
+	msgsAfterOff := listInboxMsgs()
+	require.Len(t, msgsAfterOff, 1, "policies OFF must deliver exactly 1 message to inbox")
+	assert.Equal(t, "delivered while policies off", msgsAfterOff[0].Msg, "persisted inbox message must be the policies-OFF send, not the refused 503 send")
+	dmAfterOff := snapshotDMRows()
+	require.Len(t, dmAfterOff, 2, "policies OFF must create two webchat_dm participant rows (one per side)")
+	assert.Equal(t, dmAfterOff[0].ConversationKey, dmAfterOff[1].ConversationKey, "both webchat_dm participant rows must share one conversation_key")
+	assert.NotEmpty(t, dmAfterOff[0].ConversationKey)
+	assert.ElementsMatch(t, [][2]string{
+		{sender.ID, alice.ID},
+		{alice.ID, sender.ID},
+	}, [][2]string{
+		{dmAfterOff[0].ParticipantID, dmAfterOff[0].PeerID},
+		{dmAfterOff[1].ParticipantID, dmAfterOff[1].PeerID},
+	}, "webchat_dm rows must correspond to {(sender, alice), (alice, sender)}")
+	// O-a: both participant webchat_dm rows point to the delivered inbox message ID.
+	assert.Equal(t, msgsAfterOff[0].ID, dmAfterOff[0].LastMessageID, "webchat_dm[0].last_message_id must equal delivered message ID")
+	assert.Equal(t, msgsAfterOff[0].ID, dmAfterOff[1].LastMessageID, "webchat_dm[1].last_message_id must equal delivered message ID")
+	assert.Equal(t, baselineThreads, snapshotThreadCount(), "DM send must not touch webchat_thread")
+	healthOff := srv.GetHealthInfo(ctx)
+	assert.Contains(t, healthOff.Checks[messagePolicyStartupCheckKey], "degraded")
+
+	// (3) Policies turned ON while failing -> 503 immediately, zero new deliveries.
+	setServerExperimentDefault(t, srv, experiments.MessagePolicies, true)
+	rr3 := rcrfSendOutbound(t, srv, sender, alice.ID, "blocked when re-enabled")
+	require.Equal(t, http.StatusServiceUnavailable, rr3.Code, rr3.Body.String())
+	assert.Contains(t, rr3.Body.String(), messagePolicyGateUnavailableCode)
+	// Post-re-enable 503 snapshot: exact same inbox message ID and exact same webchat_dm row set.
+	msgsAfterReenable := listInboxMsgs()
+	require.Len(t, msgsAfterReenable, 1, "re-enabled 503 fail-closed must persist zero additional messages")
+	assert.Equal(t, msgsAfterOff[0].ID, msgsAfterReenable[0].ID, "inbox message ID must be unchanged after re-enabled 503")
+	assert.Equal(t, dmAfterOff, snapshotDMRows(), "webchat_dm row set must be unchanged after re-enabled 503")
+	assert.Equal(t, baselineThreads, snapshotThreadCount(), "webchat_thread must be unchanged after re-enabled 503")
+
+	// (4) Clear fault -> background retry succeeds, clears startupFailed, dispatch resumes.
+	failOn.Store(false)
+	require.Eventually(t, func() bool {
+		return !srv.messagePolicyStartupFailed()
+	}, 3*time.Second, 15*time.Millisecond, "background retry must clear startupFailed")
+
+	healthOK := srv.GetHealthInfo(ctx)
+	assert.NotContains(t, healthOK.Checks, messagePolicyStartupCheckKey)
+
+	readyOK := httptest.NewRecorder()
+	srv.handleReadyz(readyOK, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	require.Equal(t, http.StatusOK, readyOK.Code)
+	var readyOKBody map[string]any
+	require.NoError(t, json.Unmarshal(readyOK.Body.Bytes(), &readyOKBody))
+	assert.Equal(t, "ready", readyOKBody["status"])
+	assert.NotContains(t, readyOKBody, "degraded")
+
+	// Clean message admitted (200), violating message rejected (422) by the active chain policy.
+	rrOK := rcrfSendOutbound(t, srv, sender, alice.ID, "clean message after recovery")
+	require.Equal(t, http.StatusOK, rrOK.Code, rrOK.Body.String())
+	rrRej := rcrfSendOutbound(t, srv, sender, alice.ID, "contains BLOCKME after recovery")
+	require.Equal(t, http.StatusUnprocessableEntity, rrRej.Code, rrRej.Body.String())
 }
 
-// TestRCRF_StartupCleanupTimeout_HubStartsAndRetries verifies O2:
-// when startup cleanup blocks past messagePolicyStartupCleanupTimeout (e.g. a
-// blocked advisory lock or hung DB connection), hub.New still returns promptly,
-// records startupFailed + error counter, fails gated dispatch closed with 503
-// (zero deliveries), keeps /readyz 200 with degraded detail, and arms the
-// background retry loop which recovers once unblocked.
+// TestRCRF_StartupCleanupTimeout_HubStartsAndRetries verifies O2 + T-nit:
+// when startup activation audit blocks past srv.messagePolicyGate.startupCleanupTimeout
+// (instance-scoped, no package-level mutable state), runMessagePolicyStartupCleanup
+// still returns promptly, records startupFailed + error counter, fails gated
+// dispatch closed with 503 (zero deliveries), keeps /readyz 200 with degraded
+// detail, and arms the background retry loop which recovers once unblocked.
 func TestRCRF_StartupCleanupTimeout_HubStartsAndRetries(t *testing.T) {
-	prevTimeout := messagePolicyStartupCleanupTimeout
-	messagePolicyStartupCleanupTimeout = 100 * time.Millisecond
-	t.Cleanup(func() { messagePolicyStartupCleanupTimeout = prevTimeout })
-
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "rcrf-startup-timeout.db")
 	cs, _ := openRCRFFileStore(t, dbPath)
 	proj, _, alice, sender := rcrfSeedMessagingActors(t, cs)
 
-	require.NoError(t, cs.CreateMessagePolicy(ctx, &store.MessagePolicy{
-		ProjectID:     proj.ID,
-		Name:          "timeout-legacy-row",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `true`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-	}))
+	require.NoError(t, cs.CreateMessagePolicy(ctx, rcrfChainPolicy(
+		proj.ID, "timeout-chain-row", store.MessagePolicyModeEnforce,
+		`false`, store.MessagePolicyOutcomeReject, nil,
+	)))
+
+	srv, err := New(testServerConfig(), cs)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+
+	// Reset the flag-fold marker so runMessagePolicyStartupCleanup exercises the
+	// activation-audit transaction under the instance-scoped timeout.
+	require.NoError(t, cs.DeleteHubSetting(ctx, store.HubSettingsMessagePolicyFlagFoldSection))
+	srv.messagePolicyGate.startupCleanupTimeout = 100 * time.Millisecond
 
 	var blockOn atomic.Bool
 	blockOn.Store(true)
-	cs.SetBeforeLegacyCleanupCommitHookForTest(func(hookCtx context.Context) error {
+	cs.SetBeforeActivationAuditCommitHookForTest(func(hookCtx context.Context) error {
 		if blockOn.Load() {
 			<-hookCtx.Done()
 			return hookCtx.Err()
@@ -636,11 +553,9 @@ func TestRCRF_StartupCleanupTimeout_HubStartsAndRetries(t *testing.T) {
 	})
 
 	start := time.Now()
-	srv, err := New(testServerConfig(), cs)
+	srv.runMessagePolicyStartupCleanup(ctx)
 	elapsed := time.Since(start)
-	require.NoError(t, err, "hub.New must return cleanly even when startup cleanup times out")
-	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
-	assert.Less(t, elapsed, 3*time.Second, "hub.New must not hang past startup cleanup timeout")
+	assert.Less(t, elapsed, 3*time.Second, "runMessagePolicyStartupCleanup must not hang past startupCleanupTimeout")
 
 	// Speed up background retry loop for deterministic recovery.
 	stopMessagePolicyStartupRetryForTest(srv)
@@ -689,18 +604,13 @@ func TestRCRF_StartupRetryStopsOnShutdown(t *testing.T) {
 	cs, _ := openRCRFFileStore(t, dbPath)
 	proj, _, _, _ := rcrfSeedMessagingActors(t, cs)
 
-	require.NoError(t, cs.CreateMessagePolicy(ctx, &store.MessagePolicy{
-		ProjectID:     proj.ID,
-		Name:          "shutdown-legacy-row",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `true`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-	}))
+	require.NoError(t, cs.CreateMessagePolicy(ctx, rcrfChainPolicy(
+		proj.ID, "shutdown-chain-row", store.MessagePolicyModeEnforce,
+		`true`, store.MessagePolicyOutcomeReject, nil,
+	)))
 
 	var attempts atomic.Int64
-	cs.SetBeforeLegacyCleanupCommitHookForTest(func(context.Context) error {
+	cs.SetBeforeActivationAuditCommitHookForTest(func(context.Context) error {
 		attempts.Add(1)
 		return errors.New("persistent cleanup fault")
 	})
@@ -726,13 +636,13 @@ func TestRCRF_StartupRetryStopsOnShutdown(t *testing.T) {
 	assert.Equal(t, afterShutdown, attempts.Load(), "background retry loop must not run after Server.Shutdown")
 }
 
-// TestRCRF_ChainDisabledRetired_RefusedOnNewWrites_ToleratedWhenStored verifies:
+// TestRCRF_ChainDisabledRetired_RefusedOnWrites_HistoricalDecisionRenders
+// verifies D3:
 //   - POST with on_failed_reasons["chain_disabled"] -> 400 validation_error;
-//   - PATCH adding chain_disabled -> 400 validation_error;
-//   - Stored row with on_failed_reasons["chain_disabled"] is readable, PATCH of
-//     other fields succeeds and preserves the stored key unchanged, /test works,
-//     and runtime evaluates normally without producing chain_disabled.
-func TestRCRF_ChainDisabledRetired_RefusedOnNewWrites_ToleratedWhenStored(t *testing.T) {
+//   - PATCH adding chain_disabled -> 400 validation_error (no longer tolerated post-R-D);
+//   - A pre-R-D historical message_policy_decisions row with
+//     cel_error_reason="chain_disabled" still renders cleanly on GET .../decisions.
+func TestRCRF_ChainDisabledRetired_RefusedOnWrites_HistoricalDecisionRenders(t *testing.T) {
 	f := newMPHFixture(t, true)
 	ctx := context.Background()
 	base := f.basePath()
@@ -747,56 +657,50 @@ func TestRCRF_ChainDisabledRetired_RefusedOnNewWrites_ToleratedWhenStored(t *tes
 	assert.Contains(t, rec.Body.String(), ErrCodeValidationError)
 	assert.Contains(t, rec.Body.String(), "on_failed_reasons")
 
-	// 2. Seed a stored chain row containing on_failed_reasons["chain_disabled"].
-	stored := rcrfChainPolicy(f.project, "stored-retired-key", store.MessagePolicyModeEnforce, `message.body.contains("FORBIDDEN")`, store.MessagePolicyOutcomeAdmit, map[string]string{
-		messagepolicy.ReasonChainDisabled: store.MessagePolicyOutcomeReject,
-	})
+	// 2. PATCH adding chain_disabled on an existing chain policy -> 400 validation_error.
+	stored := rcrfChainPolicy(f.project, "active-chain-policy", store.MessagePolicyModeEnforce, `message.body.contains("FORBIDDEN")`, store.MessagePolicyOutcomeAdmit, nil)
 	require.NoError(t, f.s.CreateMessagePolicy(ctx, stored))
 
-	// GET returns the stored key untouched.
-	getRec := mphSessionDo(t, f.srv, f.owner, http.MethodGet, base+"/"+stored.ID, nil)
-	require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
-	var got MessagePolicyResponse
-	require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &got))
-	assert.Equal(t, store.MessagePolicyOutcomeReject, got.OnFailedReasons[messagepolicy.ReasonChainDisabled])
-
-	// PATCH of another field (description) succeeds and preserves chain_disabled.
-	newDesc := "updated description"
+	badReasons := map[string]string{
+		messagepolicy.ReasonChainDisabled: store.MessagePolicyOutcomeReject,
+	}
 	patchRec := mphSessionDo(t, f.srv, f.owner, http.MethodPatch, base+"/"+stored.ID, PatchMessagePolicyRequest{
-		Description: &newDesc,
+		OnFailedReasons: &badReasons,
 	})
-	require.Equal(t, http.StatusOK, patchRec.Code, patchRec.Body.String())
-	var patched MessagePolicyResponse
-	require.NoError(t, json.Unmarshal(patchRec.Body.Bytes(), &patched))
-	assert.Equal(t, newDesc, patched.Description)
-	assert.Equal(t, store.MessagePolicyOutcomeReject, patched.OnFailedReasons[messagepolicy.ReasonChainDisabled])
+	require.Equal(t, http.StatusBadRequest, patchRec.Code, patchRec.Body.String())
+	assert.Contains(t, patchRec.Body.String(), ErrCodeValidationError)
+	assert.Contains(t, patchRec.Body.String(), "on_failed_reasons")
 
-	// /test on the stored policy succeeds.
-	testRec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/"+stored.ID+"/test", map[string]any{
-		"sample": map[string]any{
-			"surface": store.MessagePolicySurfaceAgentToUser,
-			"body":    "contains FORBIDDEN",
-		},
-	})
-	require.Equal(t, http.StatusOK, testRec.Code, testRec.Body.String())
-	assert.Contains(t, testRec.Body.String(), `"class":"violation"`)
+	// 3. Pre-R-D historical decision row with cel_error_reason="chain_disabled" renders cleanly on GET .../decisions.
+	histDec := &store.MessagePolicyDecision{
+		ProjectID:      f.project,
+		PolicyID:       stored.ID,
+		PolicyName:     stored.Name,
+		PolicyRevision: 1,
+		Mode:           store.MessagePolicyModeEnforce,
+		Surface:        store.MessagePolicySurfaceAgentToUser,
+		Class:          messagepolicy.ClassFailed,
+		Action:         store.MessagePolicyActionRejected,
+		CELErrorReason: messagepolicy.ReasonChainDisabled,
+	}
+	require.NoError(t, f.s.CreateMessagePolicyDecision(ctx, histDec))
+
+	decRec := mphSessionDo(t, f.srv, f.owner, http.MethodGet, base+"/"+stored.ID+"/decisions", nil)
+	require.Equal(t, http.StatusOK, decRec.Code, decRec.Body.String())
+	var decResp ListMessagePolicyDecisionsResponse
+	require.NoError(t, json.Unmarshal(decRec.Body.Bytes(), &decResp))
+	require.Len(t, decResp.Decisions, 1)
+	assert.Equal(t, messagepolicy.ReasonChainDisabled, decResp.Decisions[0].CELErrorReason)
+	assert.Equal(t, messagepolicy.ClassFailed, decResp.Decisions[0].Class)
 }
 
-// TestRCRF_SupportedDowngradeHarness verifies §3c:
-//  1. Pre-upgrade DB has hub.message_policies=true, hub.message_policy_chains=false
-//     and 4 rows (chain with chain_disabled=admit, chain with chain_disabled=reject,
-//     old-format chain IS NULL row, re-created chain row).
-//  2. R-C+R-F upgrade deletes the legacy row, activates the chains (emits 3 audits),
-//     and leaves retained policy rows and persisted experiments byte-identical.
-//  3. Simulated supported-floor (nightly-20261201) downgrade against the exact
-//     same SQLite DB reads persisted experiments (ignoring the unknown migration
-//     marker), sees hub.message_policy_chains=false, re-gates retained chains as
-//     failed/chain_disabled via each row's retained on_failed_reasons["chain_disabled"]
-//     (admit vs reject — zero silent bypass).
-//  4. Re-upgrade to R-C+R-F re-activates chains with ZERO new activation audits.
+// TestRCRF_SupportedDowngradeHarness verifies post-R-D startup idempotence:
+//   - persisted experiments hub_settings row is preserved byte-identically;
+//   - retained chain rows survive byte-identically across restarts;
+//   - D-3 activation audits are emitted once (total stays 2 across restarts).
 func TestRCRF_SupportedDowngradeHarness(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "rcrf-downgrade-harness.db")
+	dbPath := filepath.Join(t.TempDir(), "rcrf-restart-idempotence.db")
 	cs, rawDB := openRCRFFileStore(t, dbPath)
 
 	expDoc := json.RawMessage(`{"overrides":{"hub.message_policies":true,"hub.message_policy_chains":false}}`)
@@ -805,72 +709,25 @@ func TestRCRF_SupportedDowngradeHarness(t *testing.T) {
 
 	proj, _, _, _ := rcrfSeedMessagingActors(t, cs)
 
-	polAdmit := rcrfChainPolicy(proj.ID, "a-downgrade-admit", store.MessagePolicyModeEnforce, `true`, store.MessagePolicyOutcomeReject, map[string]string{
-		messagepolicy.ReasonChainDisabled: store.MessagePolicyOutcomeAdmit,
-	})
-	polReject := rcrfChainPolicy(proj.ID, "b-downgrade-reject", store.MessagePolicyModeEnforce, `false`, store.MessagePolicyOutcomeAdmit, map[string]string{
-		messagepolicy.ReasonChainDisabled: store.MessagePolicyOutcomeReject,
-	})
-	polLegacy := &store.MessagePolicy{
-		ProjectID:     proj.ID,
-		Name:          "c-legacy-deleted",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `true`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-	}
-	// Row (iv): in-place re-created chain policy (carries legacy sentinel columns + Chain).
-	polRecreated := rcrfChainPolicy(proj.ID, "d-recreated-chain", store.MessagePolicyModeEnforce, `message.body.contains("BAD")`, store.MessagePolicyOutcomeReject, nil)
-	require.NoError(t, cs.CreateMessagePolicy(ctx, polAdmit))
-	require.NoError(t, cs.CreateMessagePolicy(ctx, polReject))
-	require.NoError(t, cs.CreateMessagePolicy(ctx, polLegacy))
-	require.NoError(t, cs.CreateMessagePolicy(ctx, polRecreated))
+	polA := rcrfChainPolicy(proj.ID, "a-chain", store.MessagePolicyModeEnforce, `true`, store.MessagePolicyOutcomeReject, nil)
+	polB := rcrfChainPolicy(proj.ID, "b-chain", store.MessagePolicyModeEnforce, `message.body.contains("BAD")`, store.MessagePolicyOutcomeReject, nil)
+	require.NoError(t, cs.CreateMessagePolicy(ctx, polA))
+	require.NoError(t, cs.CreateMessagePolicy(ctx, polB))
 
 	const expSQL = `SELECT id, section, value, revision, updated_by, origin, create_time, update_time FROM hub_settings WHERE section = 'experiments'`
-	const chainRowsSQL = `SELECT id, project_id, name, description, enabled, mode, scope, violation_rule, system_one_rule, system_one_refs, on_uncertain, on_failed, on_failed_reasons, reject_reason, reject_remediation, chain, revision, created_by, updated_by, created_at, updated_at FROM message_policies WHERE chain IS NOT NULL ORDER BY name`
+	const chainRowsSQL = `SELECT id, project_id, name, description, enabled, mode, scope, system_one_refs, on_uncertain, on_failed, on_failed_reasons, chain, revision, created_by, updated_by, created_at, updated_at FROM message_policies ORDER BY name`
 	beforeExp := snapshotRCRFRawRows(t, rawDB, expSQL)
 	beforeChainRows := snapshotRCRFRawRows(t, rawDB, chainRowsSQL)
-	require.Len(t, beforeChainRows, 3)
+	require.Len(t, beforeChainRows, 2)
 
-	// Upgrade to R-C+R-F.
 	srvUp1, err := New(testServerConfig(), cs)
 	require.NoError(t, err)
 	require.NoError(t, srvUp1.Shutdown(ctx))
 
 	assert.Equal(t, beforeExp, snapshotRCRFRawRows(t, rawDB, expSQL))
-	assert.Equal(t, beforeChainRows, snapshotRCRFRawRows(t, rawDB, chainRowsSQL), "all 3 retained chain rows (including in-place re-created row iv) must survive byte-identically")
+	assert.Equal(t, beforeChainRows, snapshotRCRFRawRows(t, rawDB, chainRowsSQL))
 
-	// Simulated supported-floor binary (nightly-20261201) reads the same SQLite DB.
-	expSetting, err := cs.GetHubSetting(ctx, "experiments")
-	require.NoError(t, err)
-	var parsedExp struct {
-		Overrides map[string]bool `json:"overrides"`
-	}
-	require.NoError(t, json.Unmarshal(expSetting.Value, &parsedExp))
-	assert.False(t, parsedExp.Overrides["hub.message_policy_chains"], "floor binary must still observe hub.message_policy_chains=false")
-
-	pols, err := cs.ListMessagePolicies(ctx, store.MessagePolicyFilter{ProjectID: proj.ID}, store.ListOptions{})
-	require.NoError(t, err)
-	require.Len(t, pols.Items, 3, "legacy row must be absent; all 3 chain rows retained")
-
-	outcomes := make(map[string]string, 3)
-	for _, p := range pols.Items {
-		// Floor binary with hub.message_policy_chains=false classifies every chain row
-		// as ClassFailed / ReasonChainDisabled and resolves through retained on_failed_reasons / on_failed.
-		outcomes[p.Name] = messagepolicy.ResolveOutcome(
-			messagepolicy.ClassFailed,
-			messagepolicy.ReasonChainDisabled,
-			p.OnUncertain,
-			p.OnFailed,
-			p.OnFailedReasons,
-		)
-	}
-	assert.Equal(t, messagepolicy.OutcomeAdmit, outcomes["a-downgrade-admit"])
-	assert.Equal(t, messagepolicy.OutcomeReject, outcomes["b-downgrade-reject"])
-	assert.Equal(t, messagepolicy.OutcomeReject, outcomes["d-recreated-chain"])
-
-	// Re-upgrade to R-C+R-F -> marker persists, ZERO new activation audits emitted (total stays 3).
+	// Restart -> marker persists, ZERO new activation audits emitted (total stays 2).
 	srvUp2, err := New(testServerConfig(), cs)
 	require.NoError(t, err)
 	require.NoError(t, srvUp2.Shutdown(ctx))
@@ -879,7 +736,7 @@ func TestRCRF_SupportedDowngradeHarness(t *testing.T) {
 		MutationType: store.MutationTypeMessagePolicyFlagFoldActivated,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, 3, actTotal, "re-upgrade after downgrade must not emit duplicate activation audits")
+	assert.Equal(t, 2, actTotal, "restart must not emit duplicate activation audits")
 }
 
 // TestRCRF_LegacyRuntimeRemoved_ASTGuard verifies:
@@ -889,21 +746,25 @@ func TestRCRF_SupportedDowngradeHarness(t *testing.T) {
 //     and registerRoutes.
 func TestRCRF_LegacyRuntimeRemoved_ASTGuard(t *testing.T) {
 	forbidden := map[string]bool{
-		"EvaluateViolation":             true,
-		"EvaluatePolicy":                true,
-		"EvaluatePolicyTest":            true,
-		"EvaluateLegacyCELChain":        true,
-		"PlanSystemOneGroups":           true,
-		"RunGroup":                      true,
-		"RunGroupPlan":                  true,
-		"MapLegacyToSteps":              true,
-		"NewCELEngine":                  true,
-		"ViolationEnvironmentRef":       true,
-		"IsRecipientIndependent":        true,
-		"IsRecipientIndependentCached":  true,
-		"evalPlannedSystemOnePolicies":  true,
-		"evalOneMessagePolicyWithFacts": true,
-		"evalLegacyCELPolicyWithFacts":  true,
+		"EvaluateViolation":                true,
+		"EvaluatePolicy":                   true,
+		"EvaluatePolicyTest":               true,
+		"EvaluateLegacyCELChain":           true,
+		"PlanSystemOneGroups":              true,
+		"RunGroup":                         true,
+		"RunGroupPlan":                     true,
+		"MapLegacyToSteps":                 true,
+		"NewCELEngine":                     true,
+		"ViolationEnvironmentRef":          true,
+		"IsRecipientIndependent":           true,
+		"IsRecipientIndependentCached":     true,
+		"evalPlannedSystemOnePolicies":     true,
+		"evalOneMessagePolicyWithFacts":    true,
+		"evalLegacyCELPolicyWithFacts":     true,
+		"ChainLegacySentinelViolationRule": true,
+		"ChainLegacySentinelRejectReason":  true,
+		"DeleteLegacyMessagePolicies":      true,
+		"IsRetiredFailureReason":           true,
 	}
 
 	inspectGoFile := func(fset *token.FileSet, path string) {

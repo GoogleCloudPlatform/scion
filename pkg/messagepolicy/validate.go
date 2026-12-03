@@ -420,13 +420,6 @@ func IsValidSystemOneFailureReason(reason string) bool {
 	return ok
 }
 
-// IsRetiredFailureReason reports whether reason is a retired-but-known
-// on_failed_reasons key that is refused on new writes but tolerated when
-// already persisted on a stored policy row (R-F: chain_disabled).
-func IsRetiredFailureReason(reason string) bool {
-	return reason == ReasonChainDisabled
-}
-
 // SenderSelector mirrors policy sender scope for authoring validation.
 type SenderSelector struct {
 	AgentIDs  []string
@@ -466,8 +459,6 @@ type AuthoringSpec struct {
 	Name              string
 	Mode              string
 	Scope             Scope
-	ViolationRule     string
-	SystemOneRule     string
 	HasSteps          bool
 	Steps             []ChainStepSpec
 	OnUncertain       string
@@ -483,17 +474,11 @@ type AuthoringSpec struct {
 	// with judgment steps unchanged so operators can always disable a policy
 	// whose provider binding is broken or while hub.system_one is off.
 	SkipSystemOneBindingValidation bool
-
-	// ToleratedRetiredOnFailedReasons lists retired-but-known on_failed_reasons
-	// keys (such as chain_disabled) already persisted on an existing policy row
-	// being patched without modifying that key. New writes leave this nil so
-	// retired keys are rejected with ErrCodeValidation.
-	ToleratedRetiredOnFailedReasons map[string]bool
 }
 
-// ValidateAuthoring validates spec against M1 authoring rules and compiles
-// spec.ViolationRule against the message_policy v1 CEL environment, returning
-// the normalized Mode ("shadow" when spec.Mode is empty) or a *ValidationError.
+// ValidateAuthoring validates spec against authoring rules and compiles
+// spec.Steps, returning the normalized Mode ("shadow" when spec.Mode is empty)
+// or a *ValidationError.
 func (e *Evaluator) ValidateAuthoring(ctx context.Context, spec AuthoringSpec) (string, error) {
 	if !IsCanonicalSlug(spec.Name) {
 		return "", &ValidationError{
@@ -515,13 +500,6 @@ func (e *Evaluator) ValidateAuthoring(ctx context.Context, spec AuthoringSpec) (
 		}
 	}
 
-	if strings.TrimSpace(spec.ViolationRule) != "" || strings.TrimSpace(spec.SystemOneRule) != "" {
-		return "", &ValidationError{
-			Code:    ErrCodeValidation,
-			Field:   "steps",
-			Message: "violation_rule and system_one_rule are no longer supported; author policies using steps",
-		}
-	}
 	if !spec.HasSteps {
 		return "", &ValidationError{
 			Code:    ErrCodeValidation,
@@ -609,9 +587,6 @@ func (e *Evaluator) ValidateAuthoring(ctx context.Context, spec AuthoringSpec) (
 		if requiresSystemOnePolicyFields {
 			validReason = IsValidSystemOneFailureReason(reason)
 		}
-		if !validReason && IsRetiredFailureReason(reason) && spec.ToleratedRetiredOnFailedReasons[reason] {
-			validReason = true
-		}
 		if !validReason {
 			return "", &ValidationError{
 				Code:    ErrCodeValidation,
@@ -642,13 +617,6 @@ func (e *Evaluator) ValidateAuthoring(ctx context.Context, spec AuthoringSpec) (
 }
 
 func (e *Evaluator) validateChainAuthoring(ctx context.Context, mode string, spec AuthoringSpec) error {
-	if strings.TrimSpace(spec.ViolationRule) != "" || strings.TrimSpace(spec.SystemOneRule) != "" {
-		return &ValidationError{
-			Code:    ErrCodeValidation,
-			Field:   "steps",
-			Message: "steps cannot be combined with violation_rule or system_one_rule",
-		}
-	}
 	systemOneAdmitted := spec.SkipSystemOneBindingValidation || e.SystemOneAdmitted()
 	scope := ChainAuthoringScope(true, systemOneAdmitted)
 	if len(spec.Steps) == 0 || len(spec.Steps) > scope.MaxSteps {

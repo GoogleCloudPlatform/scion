@@ -81165,16 +81165,12 @@ type MessagePolicyMutation struct {
 	enabled               *bool
 	mode                  *messagepolicy.Mode
 	scope                 *store.MessagePolicyScope
-	violation_rule        *string
-	system_one_rule       *string
 	system_one_refs       *[]string
 	appendsystem_one_refs []string
 	chain                 **store.MessagePolicyChain
 	on_uncertain          *string
 	on_failed             *messagepolicy.OnFailed
 	on_failed_reasons     *map[string]string
-	reject_reason         *string
-	reject_remediation    *string
 	revision              *int64
 	addrevision           *int64
 	created_by            *string
@@ -81507,78 +81503,6 @@ func (m *MessagePolicyMutation) ResetScope() {
 	m.scope = nil
 }
 
-// SetViolationRule sets the "violation_rule" field.
-func (m *MessagePolicyMutation) SetViolationRule(s string) {
-	m.violation_rule = &s
-}
-
-// ViolationRule returns the value of the "violation_rule" field in the mutation.
-func (m *MessagePolicyMutation) ViolationRule() (r string, exists bool) {
-	v := m.violation_rule
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldViolationRule returns the old "violation_rule" field's value of the MessagePolicy entity.
-// If the MessagePolicy object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *MessagePolicyMutation) OldViolationRule(ctx context.Context) (v string, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldViolationRule is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldViolationRule requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldViolationRule: %w", err)
-	}
-	return oldValue.ViolationRule, nil
-}
-
-// ResetViolationRule resets all changes to the "violation_rule" field.
-func (m *MessagePolicyMutation) ResetViolationRule() {
-	m.violation_rule = nil
-}
-
-// SetSystemOneRule sets the "system_one_rule" field.
-func (m *MessagePolicyMutation) SetSystemOneRule(s string) {
-	m.system_one_rule = &s
-}
-
-// SystemOneRule returns the value of the "system_one_rule" field in the mutation.
-func (m *MessagePolicyMutation) SystemOneRule() (r string, exists bool) {
-	v := m.system_one_rule
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldSystemOneRule returns the old "system_one_rule" field's value of the MessagePolicy entity.
-// If the MessagePolicy object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *MessagePolicyMutation) OldSystemOneRule(ctx context.Context) (v string, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldSystemOneRule is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldSystemOneRule requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldSystemOneRule: %w", err)
-	}
-	return oldValue.SystemOneRule, nil
-}
-
-// ResetSystemOneRule resets all changes to the "system_one_rule" field.
-func (m *MessagePolicyMutation) ResetSystemOneRule() {
-	m.system_one_rule = nil
-}
-
 // SetSystemOneRefs sets the "system_one_refs" field.
 func (m *MessagePolicyMutation) SetSystemOneRefs(s []string) {
 	m.system_one_refs = &s
@@ -81675,22 +81599,9 @@ func (m *MessagePolicyMutation) OldChain(ctx context.Context) (v *store.MessageP
 	return oldValue.Chain, nil
 }
 
-// ClearChain clears the value of the "chain" field.
-func (m *MessagePolicyMutation) ClearChain() {
-	m.chain = nil
-	m.clearedFields[messagepolicy.FieldChain] = struct{}{}
-}
-
-// ChainCleared returns if the "chain" field was cleared in this mutation.
-func (m *MessagePolicyMutation) ChainCleared() bool {
-	_, ok := m.clearedFields[messagepolicy.FieldChain]
-	return ok
-}
-
 // ResetChain resets all changes to the "chain" field.
 func (m *MessagePolicyMutation) ResetChain() {
 	m.chain = nil
-	delete(m.clearedFields, messagepolicy.FieldChain)
 }
 
 // SetOnUncertain sets the "on_uncertain" field.
@@ -81812,78 +81723,6 @@ func (m *MessagePolicyMutation) OnFailedReasonsCleared() bool {
 func (m *MessagePolicyMutation) ResetOnFailedReasons() {
 	m.on_failed_reasons = nil
 	delete(m.clearedFields, messagepolicy.FieldOnFailedReasons)
-}
-
-// SetRejectReason sets the "reject_reason" field.
-func (m *MessagePolicyMutation) SetRejectReason(s string) {
-	m.reject_reason = &s
-}
-
-// RejectReason returns the value of the "reject_reason" field in the mutation.
-func (m *MessagePolicyMutation) RejectReason() (r string, exists bool) {
-	v := m.reject_reason
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldRejectReason returns the old "reject_reason" field's value of the MessagePolicy entity.
-// If the MessagePolicy object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *MessagePolicyMutation) OldRejectReason(ctx context.Context) (v string, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldRejectReason is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldRejectReason requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldRejectReason: %w", err)
-	}
-	return oldValue.RejectReason, nil
-}
-
-// ResetRejectReason resets all changes to the "reject_reason" field.
-func (m *MessagePolicyMutation) ResetRejectReason() {
-	m.reject_reason = nil
-}
-
-// SetRejectRemediation sets the "reject_remediation" field.
-func (m *MessagePolicyMutation) SetRejectRemediation(s string) {
-	m.reject_remediation = &s
-}
-
-// RejectRemediation returns the value of the "reject_remediation" field in the mutation.
-func (m *MessagePolicyMutation) RejectRemediation() (r string, exists bool) {
-	v := m.reject_remediation
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldRejectRemediation returns the old "reject_remediation" field's value of the MessagePolicy entity.
-// If the MessagePolicy object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *MessagePolicyMutation) OldRejectRemediation(ctx context.Context) (v string, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldRejectRemediation is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldRejectRemediation requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldRejectRemediation: %w", err)
-	}
-	return oldValue.RejectRemediation, nil
-}
-
-// ResetRejectRemediation resets all changes to the "reject_remediation" field.
-func (m *MessagePolicyMutation) ResetRejectRemediation() {
-	m.reject_remediation = nil
 }
 
 // SetRevision sets the "revision" field.
@@ -82120,7 +81959,7 @@ func (m *MessagePolicyMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *MessagePolicyMutation) Fields() []string {
-	fields := make([]string, 0, 20)
+	fields := make([]string, 0, 16)
 	if m.project_id != nil {
 		fields = append(fields, messagepolicy.FieldProjectID)
 	}
@@ -82139,12 +81978,6 @@ func (m *MessagePolicyMutation) Fields() []string {
 	if m.scope != nil {
 		fields = append(fields, messagepolicy.FieldScope)
 	}
-	if m.violation_rule != nil {
-		fields = append(fields, messagepolicy.FieldViolationRule)
-	}
-	if m.system_one_rule != nil {
-		fields = append(fields, messagepolicy.FieldSystemOneRule)
-	}
 	if m.system_one_refs != nil {
 		fields = append(fields, messagepolicy.FieldSystemOneRefs)
 	}
@@ -82159,12 +81992,6 @@ func (m *MessagePolicyMutation) Fields() []string {
 	}
 	if m.on_failed_reasons != nil {
 		fields = append(fields, messagepolicy.FieldOnFailedReasons)
-	}
-	if m.reject_reason != nil {
-		fields = append(fields, messagepolicy.FieldRejectReason)
-	}
-	if m.reject_remediation != nil {
-		fields = append(fields, messagepolicy.FieldRejectRemediation)
 	}
 	if m.revision != nil {
 		fields = append(fields, messagepolicy.FieldRevision)
@@ -82201,10 +82028,6 @@ func (m *MessagePolicyMutation) Field(name string) (ent.Value, bool) {
 		return m.Mode()
 	case messagepolicy.FieldScope:
 		return m.Scope()
-	case messagepolicy.FieldViolationRule:
-		return m.ViolationRule()
-	case messagepolicy.FieldSystemOneRule:
-		return m.SystemOneRule()
 	case messagepolicy.FieldSystemOneRefs:
 		return m.SystemOneRefs()
 	case messagepolicy.FieldChain:
@@ -82215,10 +82038,6 @@ func (m *MessagePolicyMutation) Field(name string) (ent.Value, bool) {
 		return m.OnFailed()
 	case messagepolicy.FieldOnFailedReasons:
 		return m.OnFailedReasons()
-	case messagepolicy.FieldRejectReason:
-		return m.RejectReason()
-	case messagepolicy.FieldRejectRemediation:
-		return m.RejectRemediation()
 	case messagepolicy.FieldRevision:
 		return m.Revision()
 	case messagepolicy.FieldCreatedBy:
@@ -82250,10 +82069,6 @@ func (m *MessagePolicyMutation) OldField(ctx context.Context, name string) (ent.
 		return m.OldMode(ctx)
 	case messagepolicy.FieldScope:
 		return m.OldScope(ctx)
-	case messagepolicy.FieldViolationRule:
-		return m.OldViolationRule(ctx)
-	case messagepolicy.FieldSystemOneRule:
-		return m.OldSystemOneRule(ctx)
 	case messagepolicy.FieldSystemOneRefs:
 		return m.OldSystemOneRefs(ctx)
 	case messagepolicy.FieldChain:
@@ -82264,10 +82079,6 @@ func (m *MessagePolicyMutation) OldField(ctx context.Context, name string) (ent.
 		return m.OldOnFailed(ctx)
 	case messagepolicy.FieldOnFailedReasons:
 		return m.OldOnFailedReasons(ctx)
-	case messagepolicy.FieldRejectReason:
-		return m.OldRejectReason(ctx)
-	case messagepolicy.FieldRejectRemediation:
-		return m.OldRejectRemediation(ctx)
 	case messagepolicy.FieldRevision:
 		return m.OldRevision(ctx)
 	case messagepolicy.FieldCreatedBy:
@@ -82329,20 +82140,6 @@ func (m *MessagePolicyMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetScope(v)
 		return nil
-	case messagepolicy.FieldViolationRule:
-		v, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetViolationRule(v)
-		return nil
-	case messagepolicy.FieldSystemOneRule:
-		v, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetSystemOneRule(v)
-		return nil
 	case messagepolicy.FieldSystemOneRefs:
 		v, ok := value.([]string)
 		if !ok {
@@ -82377,20 +82174,6 @@ func (m *MessagePolicyMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetOnFailedReasons(v)
-		return nil
-	case messagepolicy.FieldRejectReason:
-		v, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetRejectReason(v)
-		return nil
-	case messagepolicy.FieldRejectRemediation:
-		v, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetRejectRemediation(v)
 		return nil
 	case messagepolicy.FieldRevision:
 		v, ok := value.(int64)
@@ -82475,9 +82258,6 @@ func (m *MessagePolicyMutation) ClearedFields() []string {
 	if m.FieldCleared(messagepolicy.FieldSystemOneRefs) {
 		fields = append(fields, messagepolicy.FieldSystemOneRefs)
 	}
-	if m.FieldCleared(messagepolicy.FieldChain) {
-		fields = append(fields, messagepolicy.FieldChain)
-	}
 	if m.FieldCleared(messagepolicy.FieldOnFailedReasons) {
 		fields = append(fields, messagepolicy.FieldOnFailedReasons)
 	}
@@ -82497,9 +82277,6 @@ func (m *MessagePolicyMutation) ClearField(name string) error {
 	switch name {
 	case messagepolicy.FieldSystemOneRefs:
 		m.ClearSystemOneRefs()
-		return nil
-	case messagepolicy.FieldChain:
-		m.ClearChain()
 		return nil
 	case messagepolicy.FieldOnFailedReasons:
 		m.ClearOnFailedReasons()
@@ -82530,12 +82307,6 @@ func (m *MessagePolicyMutation) ResetField(name string) error {
 	case messagepolicy.FieldScope:
 		m.ResetScope()
 		return nil
-	case messagepolicy.FieldViolationRule:
-		m.ResetViolationRule()
-		return nil
-	case messagepolicy.FieldSystemOneRule:
-		m.ResetSystemOneRule()
-		return nil
 	case messagepolicy.FieldSystemOneRefs:
 		m.ResetSystemOneRefs()
 		return nil
@@ -82550,12 +82321,6 @@ func (m *MessagePolicyMutation) ResetField(name string) error {
 		return nil
 	case messagepolicy.FieldOnFailedReasons:
 		m.ResetOnFailedReasons()
-		return nil
-	case messagepolicy.FieldRejectReason:
-		m.ResetRejectReason()
-		return nil
-	case messagepolicy.FieldRejectRemediation:
-		m.ResetRejectRemediation()
 		return nil
 	case messagepolicy.FieldRevision:
 		m.ResetRevision()

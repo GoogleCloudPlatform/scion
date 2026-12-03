@@ -2730,48 +2730,32 @@ func init() {
 	messagepolicyDescEnabled := messagepolicyFields[4].Descriptor()
 	// messagepolicy.DefaultEnabled holds the default value on creation for the enabled field.
 	messagepolicy.DefaultEnabled = messagepolicyDescEnabled.Default.(bool)
-	// messagepolicyDescViolationRule is the schema descriptor for violation_rule field.
-	messagepolicyDescViolationRule := messagepolicyFields[7].Descriptor()
-	// messagepolicy.ViolationRuleValidator is a validator for the "violation_rule" field. It is called by the builders before save.
-	messagepolicy.ViolationRuleValidator = messagepolicyDescViolationRule.Validators[0].(func(string) error)
-	// messagepolicyDescSystemOneRule is the schema descriptor for system_one_rule field.
-	messagepolicyDescSystemOneRule := messagepolicyFields[8].Descriptor()
-	// messagepolicy.DefaultSystemOneRule holds the default value on creation for the system_one_rule field.
-	messagepolicy.DefaultSystemOneRule = messagepolicyDescSystemOneRule.Default.(string)
 	// messagepolicyDescOnUncertain is the schema descriptor for on_uncertain field.
-	messagepolicyDescOnUncertain := messagepolicyFields[11].Descriptor()
+	messagepolicyDescOnUncertain := messagepolicyFields[9].Descriptor()
 	// messagepolicy.DefaultOnUncertain holds the default value on creation for the on_uncertain field.
 	messagepolicy.DefaultOnUncertain = messagepolicyDescOnUncertain.Default.(string)
 	// messagepolicy.OnUncertainValidator is a validator for the "on_uncertain" field. It is called by the builders before save.
 	messagepolicy.OnUncertainValidator = messagepolicyDescOnUncertain.Validators[0].(func(string) error)
-	// messagepolicyDescRejectReason is the schema descriptor for reject_reason field.
-	messagepolicyDescRejectReason := messagepolicyFields[14].Descriptor()
-	// messagepolicy.DefaultRejectReason holds the default value on creation for the reject_reason field.
-	messagepolicy.DefaultRejectReason = messagepolicyDescRejectReason.Default.(string)
-	// messagepolicyDescRejectRemediation is the schema descriptor for reject_remediation field.
-	messagepolicyDescRejectRemediation := messagepolicyFields[15].Descriptor()
-	// messagepolicy.DefaultRejectRemediation holds the default value on creation for the reject_remediation field.
-	messagepolicy.DefaultRejectRemediation = messagepolicyDescRejectRemediation.Default.(string)
 	// messagepolicyDescRevision is the schema descriptor for revision field.
-	messagepolicyDescRevision := messagepolicyFields[16].Descriptor()
+	messagepolicyDescRevision := messagepolicyFields[12].Descriptor()
 	// messagepolicy.DefaultRevision holds the default value on creation for the revision field.
 	messagepolicy.DefaultRevision = messagepolicyDescRevision.Default.(int64)
 	// messagepolicy.RevisionValidator is a validator for the "revision" field. It is called by the builders before save.
 	messagepolicy.RevisionValidator = messagepolicyDescRevision.Validators[0].(func(int64) error)
 	// messagepolicyDescCreatedBy is the schema descriptor for created_by field.
-	messagepolicyDescCreatedBy := messagepolicyFields[17].Descriptor()
+	messagepolicyDescCreatedBy := messagepolicyFields[13].Descriptor()
 	// messagepolicy.DefaultCreatedBy holds the default value on creation for the created_by field.
 	messagepolicy.DefaultCreatedBy = messagepolicyDescCreatedBy.Default.(string)
 	// messagepolicyDescUpdatedBy is the schema descriptor for updated_by field.
-	messagepolicyDescUpdatedBy := messagepolicyFields[18].Descriptor()
+	messagepolicyDescUpdatedBy := messagepolicyFields[14].Descriptor()
 	// messagepolicy.DefaultUpdatedBy holds the default value on creation for the updated_by field.
 	messagepolicy.DefaultUpdatedBy = messagepolicyDescUpdatedBy.Default.(string)
 	// messagepolicyDescCreatedAt is the schema descriptor for created_at field.
-	messagepolicyDescCreatedAt := messagepolicyFields[19].Descriptor()
+	messagepolicyDescCreatedAt := messagepolicyFields[15].Descriptor()
 	// messagepolicy.DefaultCreatedAt holds the default value on creation for the created_at field.
 	messagepolicy.DefaultCreatedAt = messagepolicyDescCreatedAt.Default.(func() time.Time)
 	// messagepolicyDescUpdatedAt is the schema descriptor for updated_at field.
-	messagepolicyDescUpdatedAt := messagepolicyFields[20].Descriptor()
+	messagepolicyDescUpdatedAt := messagepolicyFields[16].Descriptor()
 	// messagepolicy.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	messagepolicy.DefaultUpdatedAt = messagepolicyDescUpdatedAt.Default.(func() time.Time)
 	// messagepolicy.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.

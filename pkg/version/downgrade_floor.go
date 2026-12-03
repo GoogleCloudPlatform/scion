@@ -88,10 +88,18 @@ package version
 //     failed/chain_unsupported through on_failed (which admits when on_failed=admit)
 //     and cannot honor stored system_one or verdict_mapping step fields.
 //
-// Current floor (nightly-20261202):
+// Earlier guarded migrations (nightly-20261202):
 //   - Removal of the max-2 judgment steps per policy limit (F6): message-policy
 //     chains may now contain up to max_steps (8) judgment steps. A P4+P5-era
 //     binary (nightly-20261201) evaluates chains with 3+ judgment steps as
 //     failed/chain_unsupported through on_failed (which admits when
 //     on_failed=admit), creating a supported-downgrade bypass.
-const DowngradeFloor = "nightly-20261202"
+//
+// Current floor (nightly-20261204):
+//   - Legacy message-policy column removal (R-D): message_policies drops the
+//     retired violation_rule, system_one_rule, reject_reason, and
+//     reject_remediation columns, tightens chain to NOT NULL, deletes any
+//     remaining legacy NULL-chain rows (with content-free mutation_audits),
+//     and strips the retired on_failed_reasons["chain_disabled"] key. Older
+//     binaries expect those columns and fail to read/write message_policies.
+const DowngradeFloor = "nightly-20261204"

@@ -133,22 +133,22 @@ func TestMessagePolicyCLI_CreateListGetDelete_TextAndJSON(t *testing.T) {
 
 	samplePolicy := hubclient.MessagePolicyResponse{
 		MessagePolicy: store.MessagePolicy{
-			ID:                "pol-uuid-1",
-			ProjectID:         "proj-1",
-			Name:              "no-prose-choices",
-			Description:       "Forbid prose choices",
-			Enabled:           true,
-			Mode:              "enforce",
-			Scope:             store.MessagePolicyScope{Surfaces: []string{"agent_to_user"}},
-			OnFailed:          "reject",
-			RejectReason:      "Prose choices are not permitted.",
-			RejectRemediation: "Revise the message.",
-			Revision:          1,
-			CreatedAt:         now,
-			UpdatedAt:         now,
+			ID:          "pol-uuid-1",
+			ProjectID:   "proj-1",
+			Name:        "no-prose-choices",
+			Description: "Forbid prose choices",
+			Enabled:     true,
+			Mode:        "enforce",
+			Scope:       store.MessagePolicyScope{Surfaces: []string{"agent_to_user"}},
+			OnFailed:    "reject",
+			Revision:    1,
+			CreatedAt:   now,
+			UpdatedAt:   now,
 		},
-		Steps:    sampleSteps,
-		Coverage: cov,
+		Steps:             sampleSteps,
+		RejectReason:      "Prose choices are not permitted.",
+		RejectRemediation: "Revise the message.",
+		Coverage:          cov,
 	}
 
 	installMockMessagePolicyServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -612,19 +612,19 @@ func TestMessagePolicyCLI_StepsFileRuleSugarAndRemovedFlags(t *testing.T) {
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(hubclient.MessagePolicyResponse{
 				MessagePolicy: store.MessagePolicy{
-					ID:                "pol-chain-1",
-					ProjectID:         "proj-1",
-					Name:              createdReq.Name,
-					Enabled:           true,
-					Mode:              "shadow",
-					Scope:             createdReq.Scope,
-					OnFailed:          createdReq.OnFailed,
-					RejectReason:      createdReq.RejectReason,
-					RejectRemediation: createdReq.RejectRemediation,
-					Revision:          1,
+					ID:        "pol-chain-1",
+					ProjectID: "proj-1",
+					Name:      createdReq.Name,
+					Enabled:   true,
+					Mode:      "shadow",
+					Scope:     createdReq.Scope,
+					OnFailed:  createdReq.OnFailed,
+					Revision:  1,
 				},
-				Steps:    createdReq.Steps,
-				Coverage: cov,
+				Steps:             createdReq.Steps,
+				RejectReason:      createdReq.RejectReason,
+				RejectRemediation: createdReq.RejectRemediation,
+				Coverage:          cov,
 			})
 		case r.Method == http.MethodPatch && strings.HasSuffix(r.URL.Path, "/message-policies/chain-pol"):
 			patchedReq = hubclient.PatchMessagePolicyRequest{}
@@ -665,15 +665,17 @@ func TestMessagePolicyCLI_StepsFileRuleSugarAndRemovedFlags(t *testing.T) {
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/message-policies/old-legacy"):
 			_ = json.NewEncoder(w).Encode(hubclient.MessagePolicyResponse{
 				MessagePolicy: store.MessagePolicy{
-					ID:            "pol-legacy-1",
-					ProjectID:     "proj-1",
-					Name:          "old-legacy",
-					Enabled:       true,
-					Mode:          "shadow",
-					Scope:         store.MessagePolicyScope{Surfaces: []string{"agent_to_user"}},
-					ViolationRule: "message.body.contains('old')",
-					OnFailed:      "admit",
-					Revision:      1,
+					ID:        "pol-legacy-1",
+					ProjectID: "proj-1",
+					Name:      "old-legacy",
+					Enabled:   true,
+					Mode:      "shadow",
+					Scope:     store.MessagePolicyScope{Surfaces: []string{"agent_to_user"}},
+					OnFailed:  "admit",
+					Revision:  1,
+				},
+				Steps: []store.MessagePolicyStep{
+					{ID: "s1", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: "message.body.contains('old')"},
 				},
 				Coverage: cov,
 			})
@@ -773,13 +775,13 @@ func TestMessagePolicyCLI_StepsFileRuleSugarAndRemovedFlags(t *testing.T) {
 		assert.Contains(t, err.Error(), "unknown flag")
 	}
 
-	// 7. Step-less response carrying legacy fields renders no old-format notice or legacy rule text (R-C).
+	// 7. Policy response renders Steps without any legacy rule labels (R-D).
 	legacyOut, err := runMessagePolicyCLI(t, "get", "old-legacy")
 	require.NoError(t, err)
 	assert.NotContains(t, legacyOut, "Old-format policy")
 	assert.NotContains(t, legacyOut, "Violation Rule:")
 	assert.NotContains(t, legacyOut, "System One Rule:")
-	assert.NotContains(t, legacyOut, "message.body.contains('old')")
+	assert.Contains(t, legacyOut, "Steps (1):")
 
 	// 8. Agent mode keeps message-policy.update hidden (only list and get allowed).
 	assert.False(t, agentAllowed["message-policy.update"])

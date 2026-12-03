@@ -165,38 +165,26 @@ func TestMessagePolicySystemOne_AuthoringMatrixAndPolicyTest(t *testing.T) {
 	assert.Equal(t, messagepolicy.ErrCodeValidation, apiErr.Code)
 	assert.Equal(t, "system_one_rule", apiErr.Details["field"])
 
-	// Seed an old-format System One row directly in the store and verify /test refuses it without steps override.
+	// Seed a chain System One row and verify PATCH still refuses retired system_one_rule.
 	seeded := &store.MessagePolicy{
 		ProjectID:     f.project,
-		Name:          "seeded-legacy-s1",
+		Name:          "seeded-chain-s1",
 		Enabled:       true,
 		Mode:          store.MessagePolicyModeShadow,
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `judgment_flags.asks_choice`,
-		SystemOneRule: validS1Rule,
+		Chain:         testChainSpec(`judgment_flags.asks_choice`, validS1Rule, "", ""),
 		SystemOneRefs: []string{"ts-authoring"},
 		OnUncertain:   store.MessagePolicyOutcomeAdmit,
 		OnFailed:      store.MessagePolicyOutcomeReject,
 	}
 	require.NoError(t, f.s.CreateMessagePolicy(context.Background(), seeded))
 
-	testRec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/"+seeded.ID+"/test", TestMessagePolicyRequest{
-		Sample: &MessagePolicyTestSample{
-			Surface: store.MessagePolicySurfaceAgentToUser,
-			Body:    "Should we deploy option A or option B?",
-		},
-	})
-	require.Equal(t, http.StatusBadRequest, testRec.Code, testRec.Body.String())
-	testErr := decodeErr(testRec)
-	assert.Equal(t, messagepolicy.ErrCodeValidation, testErr.Code)
-	assert.Equal(t, "steps", testErr.Details["field"])
-
 	patchRec := mphSessionDo(t, f.srv, f.owner, http.MethodPatch, base+"/"+seeded.ID, map[string]any{
 		"system_one_rule": "",
 	})
 	require.Equal(t, http.StatusBadRequest, patchRec.Code, patchRec.Body.String())
 	assert.Equal(t, "system_one_rule", decodeErr(patchRec).Details["field"])
-	assert.Zero(t, providerCalls.Load(), "rejected legacy authoring/test must make 0 provider calls")
+	assert.Zero(t, providerCalls.Load(), "rejected legacy authoring must make 0 provider calls")
 }
 
 func TestMessagePolicySystemOne_ShadowDeliveryAndContentFreeProjection(t *testing.T) {
@@ -215,18 +203,15 @@ func TestMessagePolicySystemOne_ShadowDeliveryAndContentFreeProjection(t *testin
 	})
 
 	pol := &store.MessagePolicy{
-		ProjectID:         f.project.ID,
-		Name:              "shadow-prose-choices",
-		Enabled:           true,
-		Mode:              store.MessagePolicyModeShadow,
-		Scope:             store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule:     `recipient.kind != "agent" && !message.has_choices && judgment_flags.asks_choice`,
-		SystemOneRule:     `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"ts-shadow"},"questions":[{"id":"asks_choice","type":"binary","instructions":"Does the message ask the recipient to choose among alternatives?"}]}}`,
-		SystemOneRefs:     []string{"ts-shadow"},
-		OnUncertain:       store.MessagePolicyOutcomeAdmit,
-		OnFailed:          store.MessagePolicyOutcomeAdmit,
-		RejectReason:      "Prose choice menu detected.",
-		RejectRemediation: "Resend with --choices-file.",
+		ProjectID:     f.project.ID,
+		Name:          "shadow-prose-choices",
+		Enabled:       true,
+		Mode:          store.MessagePolicyModeShadow,
+		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		Chain:         testChainSpec(`recipient.kind != "agent" && !message.has_choices && judgment_flags.asks_choice`, `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"ts-shadow"},"questions":[{"id":"asks_choice","type":"binary","instructions":"Does the message ask the recipient to choose among alternatives?"}]}}`, "Prose choice menu detected.", "Resend with --choices-file."),
+		SystemOneRefs: []string{"ts-shadow"},
+		OnUncertain:   store.MessagePolicyOutcomeAdmit,
+		OnFailed:      store.MessagePolicyOutcomeAdmit,
 	}
 	seedChainPolicy(t, context.Background(), f.s, pol)
 
@@ -330,18 +315,15 @@ func TestMessagePolicySystemOne_EnforceOutcomesAndFailClosedMatrix(t *testing.T)
 
 	// 1. Prose-choices enforce violation -> 422 with policy reason/remediation; structured choices -> 200.
 	prosePol := &store.MessagePolicy{
-		ProjectID:         f.project.ID,
-		Name:              "a-prose-choices",
-		Enabled:           true,
-		Mode:              store.MessagePolicyModeEnforce,
-		Scope:             store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule:     `recipient.kind != "agent" && !message.has_choices && judgment_flags.asks_choice`,
-		SystemOneRule:     proseRule,
-		SystemOneRefs:     []string{"ts-enforce"},
-		OnUncertain:       store.MessagePolicyOutcomeReject,
-		OnFailed:          store.MessagePolicyOutcomeReject,
-		RejectReason:      "Policy {policy}: prose choices are not allowed.",
-		RejectRemediation: "Resend with --choices-file.",
+		ProjectID:     f.project.ID,
+		Name:          "a-prose-choices",
+		Enabled:       true,
+		Mode:          store.MessagePolicyModeEnforce,
+		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		Chain:         testChainSpec(`recipient.kind != "agent" && !message.has_choices && judgment_flags.asks_choice`, proseRule, "Policy {policy}: prose choices are not allowed.", "Resend with --choices-file."),
+		SystemOneRefs: []string{"ts-enforce"},
+		OnUncertain:   store.MessagePolicyOutcomeReject,
+		OnFailed:      store.MessagePolicyOutcomeReject,
 	}
 	seedChainPolicy(t, ctx, f.s, prosePol)
 
@@ -428,43 +410,38 @@ func TestMessagePolicySystemOne_EnforceOutcomesAndFailClosedMatrix(t *testing.T)
 	// 5. on_uncertain reject vs admit + choice label template substitution + mixed CEL + shadow.
 	require.NoError(t, f.s.DeleteMessagePolicy(ctx, prosePol.ID))
 	topicPol := &store.MessagePolicy{
-		ProjectID:         f.project.ID,
-		Name:              "b-topic-check",
-		Enabled:           true,
-		Mode:              store.MessagePolicyModeEnforce,
-		Scope:             store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule:     `judgment_labels.topic == "out_of_scope"`,
-		SystemOneRule:     topicRule,
-		SystemOneRefs:     []string{"ts-enforce"},
-		OnUncertain:       store.MessagePolicyOutcomeReject,
-		OnFailed:          store.MessagePolicyOutcomeReject,
-		RejectReason:      "Message classified as {judgment.topic} by {policy}.",
-		RejectRemediation: "Keep messages on topic.",
+		ProjectID:     f.project.ID,
+		Name:          "b-topic-check",
+		Enabled:       true,
+		Mode:          store.MessagePolicyModeEnforce,
+		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		Chain:         testChainSpec(`judgment_labels.topic == "out_of_scope"`, topicRule, "Message classified as {judgment.topic} by {policy}.", "Keep messages on topic."),
+		SystemOneRefs: []string{"ts-enforce"},
+		OnUncertain:   store.MessagePolicyOutcomeReject,
+		OnFailed:      store.MessagePolicyOutcomeReject,
 	}
 	seedChainPolicy(t, ctx, f.s, topicPol)
 
 	// Mixed CEL enforce policy (passes for normal body, rejects on "FORBIDDEN_CEL") + shadow policy (never blocks).
 	celPol := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "a-cel-check",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `message.body.contains("FORBIDDEN_CEL")`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-		RejectReason:  "CEL policy rejected message.",
+		ProjectID: f.project.ID,
+		Name:      "a-cel-check",
+		Enabled:   true,
+		Mode:      store.MessagePolicyModeEnforce,
+		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		Chain:     testChainSpec(`message.body.contains("FORBIDDEN_CEL")`, "", "CEL policy rejected message.", ""),
+		OnFailed:  store.MessagePolicyOutcomeReject,
 	}
 	seedChainPolicy(t, ctx, f.s, celPol)
 
 	shadowPol := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "z-shadow-always",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeShadow,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `true`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-		RejectReason:  "Shadow only.",
+		ProjectID: f.project.ID,
+		Name:      "z-shadow-always",
+		Enabled:   true,
+		Mode:      store.MessagePolicyModeShadow,
+		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		Chain:     testChainSpec(`true`, "", "Shadow only.", ""),
+		OnFailed:  store.MessagePolicyOutcomeReject,
 	}
 	seedChainPolicy(t, ctx, f.s, shadowPol)
 
@@ -651,12 +628,10 @@ func TestMessagePolicySystemOne_I3AuthorizedProjectIDAndProjectScopedSecret(t *t
 		Enabled:       true,
 		Mode:          store.MessagePolicyModeEnforce,
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `!message.has_choices && judgment_flags.asks_choice`,
-		SystemOneRule: `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"gemini-i3-mp"},"questions":[{"id":"asks_choice","type":"binary","instructions":"Asks choice?"}]}}`,
+		Chain:         testChainSpec(`!message.has_choices && judgment_flags.asks_choice`, `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"gemini-i3-mp"},"questions":[{"id":"asks_choice","type":"binary","instructions":"Asks choice?"}]}}`, "Rejected via I3 project-scoped secret.", ""),
 		SystemOneRefs: []string{"gemini-i3-mp"},
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-		RejectReason:  "Rejected via I3 project-scoped secret.",
 	}
 	seedChainPolicy(t, ctx, f.s, pol)
 
@@ -802,24 +777,22 @@ func TestMessagePolicySystemOne_FullBodyLimitsRunBeforeCredentialIO(t *testing.T
 		Enabled:       true,
 		Mode:          store.MessagePolicyModeEnforce,
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `judgment_flags.asks_choice`,
-		SystemOneRule: `{"dialect":"system_one","inputs":["message.body"],"on_oversize":"reject","spec":{"version":1,"binding":{"instance":"gemini-oversize"},"questions":[{"id":"asks_choice","type":"binary","instructions":"Check."}]}}`,
+		Chain:         testChainSpec(`judgment_flags.asks_choice`, `{"dialect":"system_one","inputs":["message.body"],"on_oversize":"reject","spec":{"version":1,"binding":{"instance":"gemini-oversize"},"questions":[{"id":"asks_choice","type":"binary","instructions":"Check."}]}}`, "Oversize rejected.", ""),
 		SystemOneRefs: []string{"gemini-oversize"},
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-		RejectReason:  "Oversize rejected.",
 	}
 	seedChainPolicy(t, ctx, f.s, rejectPol)
 
 	// CEL-only policy on the same send keeps exact M1 body_truncated behavior.
 	celPol := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "b-cel-only",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `false`,
-		OnFailed:      store.MessagePolicyOutcomeAdmit,
+		ProjectID: f.project.ID,
+		Name:      "b-cel-only",
+		Enabled:   true,
+		Mode:      store.MessagePolicyModeEnforce,
+		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		Chain:     testChainSpec(`false`, "", "", ""),
+		OnFailed:  store.MessagePolicyOutcomeAdmit,
 	}
 	seedChainPolicy(t, ctx, f.s, celPol)
 
@@ -968,8 +941,7 @@ func TestMessagePolicySystemOne_P2bAllowlistAndCapacityEnforcement(t *testing.T)
 		Enabled:       true,
 		Mode:          store.MessagePolicyModeShadow,
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `judgment_flags.asks_choice`,
-		SystemOneRule: s1Rule,
+		Chain:         testChainSpec(`judgment_flags.asks_choice`, s1Rule, "", ""),
 		SystemOneRefs: []string{"gemini-p2b"},
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
@@ -982,12 +954,10 @@ func TestMessagePolicySystemOne_P2bAllowlistAndCapacityEnforcement(t *testing.T)
 		Enabled:       false,
 		Mode:          store.MessagePolicyModeEnforce,
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `judgment_flags.asks_choice`,
-		SystemOneRule: s1Rule,
+		Chain:         testChainSpec(`judgment_flags.asks_choice`, s1Rule, "Policy failed.", ""),
 		SystemOneRefs: []string{"gemini-p2b"},
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-		RejectReason:  "Policy failed.",
 	}
 	seedChainPolicy(t, ctx, f.s, enforceCreated)
 
@@ -1131,8 +1101,7 @@ func TestMessagePolicySystemOne_H2DialectDisabledShadowEnforceMixed(t *testing.T
 		Enabled:         true,
 		Mode:            store.MessagePolicyModeShadow,
 		Scope:           store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule:   `judgment_flags.asks_choice`,
-		SystemOneRule:   s1Rule,
+		Chain:           testChainSpec(`judgment_flags.asks_choice`, s1Rule, "", ""),
 		SystemOneRefs:   []string{"ts-dis"},
 		OnUncertain:     store.MessagePolicyOutcomeAdmit,
 		OnFailed:        store.MessagePolicyOutcomeAdmit,
@@ -1146,24 +1115,22 @@ func TestMessagePolicySystemOne_H2DialectDisabledShadowEnforceMixed(t *testing.T
 		Enabled:         false,
 		Mode:            store.MessagePolicyModeEnforce,
 		Scope:           store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule:   `judgment_flags.asks_choice`,
-		SystemOneRule:   s1Rule,
+		Chain:           testChainSpec(`judgment_flags.asks_choice`, s1Rule, "System One dialect is disabled.", ""),
 		SystemOneRefs:   []string{"ts-dis"},
 		OnUncertain:     store.MessagePolicyOutcomeAdmit,
 		OnFailed:        store.MessagePolicyOutcomeAdmit,
 		OnFailedReasons: map[string]string{systemone.ReasonDialectDisabled: store.MessagePolicyOutcomeReject},
-		RejectReason:    "System One dialect is disabled.",
 	}
 	seedChainPolicy(t, ctx, f.s, enforcePol)
 
 	celPol := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "c-cel-pass",
-		Enabled:       false,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `false`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
+		ProjectID: f.project.ID,
+		Name:      "c-cel-pass",
+		Enabled:   false,
+		Mode:      store.MessagePolicyModeEnforce,
+		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		Chain:     testChainSpec(`false`, "", "", ""),
+		OnFailed:  store.MessagePolicyOutcomeReject,
 	}
 	seedChainPolicy(t, ctx, f.s, celPol)
 
@@ -1280,13 +1247,13 @@ func TestMessagePolicySystemOne_R2GroupSendCELOnlySkipsAgentListing(t *testing.T
 
 	// Create a CEL-only enforce policy with on_failed=reject.
 	celPol := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "r2-cel-only-group",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToConversation}},
-		ViolationRule: `message.body.contains("FORBIDDEN")`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
+		ProjectID: f.project.ID,
+		Name:      "r2-cel-only-group",
+		Enabled:   true,
+		Mode:      store.MessagePolicyModeEnforce,
+		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToConversation}},
+		Chain:     testChainSpec(`message.body.contains("FORBIDDEN")`, "", "", ""),
+		OnFailed:  store.MessagePolicyOutcomeReject,
 	}
 	seedChainPolicy(t, ctx, f.s, celPol)
 
@@ -1347,15 +1314,14 @@ func TestMessagePolicySystemOne_R1PureDisableSkipsBindingValidation(t *testing.T
 	}
 	seedPolicy := func(name, s1Rule string) *store.MessagePolicy {
 		pol := &store.MessagePolicy{
-			ProjectID:     f.project,
-			Name:          name,
-			Enabled:       true,
-			Mode:          store.MessagePolicyModeShadow,
-			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-			ViolationRule: `judgment_flags.asks_choice`,
-			SystemOneRule: s1Rule,
-			OnUncertain:   store.MessagePolicyOutcomeAdmit,
-			OnFailed:      store.MessagePolicyOutcomeReject,
+			ProjectID:   f.project,
+			Name:        name,
+			Enabled:     true,
+			Mode:        store.MessagePolicyModeShadow,
+			Scope:       store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+			Chain:       testChainSpec(`judgment_flags.asks_choice`, s1Rule, "", ""),
+			OnUncertain: store.MessagePolicyOutcomeAdmit,
+			OnFailed:    store.MessagePolicyOutcomeReject,
 		}
 		seedChainPolicy(t, ctx, f.s, pol)
 		return pol
@@ -1485,8 +1451,7 @@ func TestMessagePolicySystemOne_ND1EscapedInputNameThroughH2Send(t *testing.T) {
 		Enabled:       true,
 		Mode:          store.MessagePolicyModeEnforce,
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToConversation}},
-		ViolationRule: `judgment_flags.missed_peer`,
-		SystemOneRule: escapedRule,
+		Chain:         testChainSpec(`judgment_flags.missed_peer`, escapedRule, "", ""),
 		SystemOneRefs: []string{"ts-nd1"},
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
@@ -1584,20 +1549,19 @@ func TestMessagePolicySystemOne_R2FaultIsolationKillsR2Join(t *testing.T) {
 		Enabled:       true,
 		Mode:          store.MessagePolicyModeShadow,
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToConversation}},
-		ViolationRule: `judgment_flags.flag`,
-		SystemOneRule: s1NeedsUnmentioned,
+		Chain:         testChainSpec(`judgment_flags.flag`, s1NeedsUnmentioned, "", ""),
 		SystemOneRefs: []string{"ts-r2iso"},
 		OnUncertain:   store.MessagePolicyOutcomeAdmit,
 		OnFailed:      store.MessagePolicyOutcomeAdmit,
 	}
 	polCEL := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "b-cel-only",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeShadow,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToConversation}},
-		ViolationRule: `message.body.contains("CEL_TRIGGER")`,
-		OnFailed:      store.MessagePolicyOutcomeAdmit,
+		ProjectID: f.project.ID,
+		Name:      "b-cel-only",
+		Enabled:   true,
+		Mode:      store.MessagePolicyModeShadow,
+		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToConversation}},
+		Chain:     testChainSpec(`message.body.contains("CEL_TRIGGER")`, "", "", ""),
+		OnFailed:  store.MessagePolicyOutcomeAdmit,
 	}
 	polS1Other := &store.MessagePolicy{
 		ProjectID:     f.project.ID,
@@ -1605,8 +1569,7 @@ func TestMessagePolicySystemOne_R2FaultIsolationKillsR2Join(t *testing.T) {
 		Enabled:       true,
 		Mode:          store.MessagePolicyModeShadow,
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToConversation}},
-		ViolationRule: `judgment_flags.flag`,
-		SystemOneRule: s1NoUnmentioned,
+		Chain:         testChainSpec(`judgment_flags.flag`, s1NoUnmentioned, "", ""),
 		SystemOneRefs: []string{"ts-r2iso"},
 		OnUncertain:   store.MessagePolicyOutcomeAdmit,
 		OnFailed:      store.MessagePolicyOutcomeAdmit,

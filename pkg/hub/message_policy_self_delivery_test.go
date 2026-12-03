@@ -65,12 +65,10 @@ func TestSelfDelivery_AgentDM_SkipsEnforceShadowAndProvider(t *testing.T) {
 		Enabled:       true,
 		Mode:          store.MessagePolicyModeEnforce,
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM}},
-		ViolationRule: `judgment_flags.asks_choice || true`,
-		SystemOneRule: rule,
+		Chain:         testChainSpec(`judgment_flags.asks_choice || true`, rule, "blocked-by-enforce", ""),
 		SystemOneRefs: []string{"ts-self-dm"},
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-		RejectReason:  "blocked-by-enforce",
 	})
 	// Shadow policy matching agent_dm (would call provider and write shadow row if evaluated).
 	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
@@ -79,8 +77,7 @@ func TestSelfDelivery_AgentDM_SkipsEnforceShadowAndProvider(t *testing.T) {
 		Enabled:       true,
 		Mode:          store.MessagePolicyModeShadow,
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM}},
-		ViolationRule: `judgment_flags.asks_choice || true`,
-		SystemOneRule: rule,
+		Chain:         testChainSpec(`judgment_flags.asks_choice || true`, rule, "", ""),
 		SystemOneRefs: []string{"ts-self-dm"},
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
@@ -189,12 +186,10 @@ func TestSelfDelivery_AgentDM_WithMentionCopies(t *testing.T) {
 				store.MessagePolicySurfaceMentionDelivery,
 			},
 		},
-		ViolationRule: `judgment_flags.asks_choice`,
-		SystemOneRule: rule,
+		Chain:         testChainSpec(`judgment_flags.asks_choice`, rule, "copy-disallowed", ""),
 		SystemOneRefs: []string{"ts-self-copy"},
 		OnUncertain:   store.MessagePolicyOutcomeReject,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-		RejectReason:  "copy-disallowed",
 	})
 
 	// Case 1: Mention copy is disallowed -> whole send rejected with 422.
@@ -259,8 +254,7 @@ func TestSelfDelivery_NegativeControls(t *testing.T) {
 			Enabled:       true,
 			Mode:          store.MessagePolicyModeEnforce,
 			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM}},
-			ViolationRule: `judgment_flags.asks_choice`,
-			SystemOneRule: rule,
+			Chain:         testChainSpec(`judgment_flags.asks_choice`, rule, "", ""),
 			SystemOneRefs: []string{"ts-neg-del"},
 			OnUncertain:   store.MessagePolicyOutcomeReject,
 			OnFailed:      store.MessagePolicyOutcomeReject,
@@ -326,8 +320,7 @@ func TestSelfDelivery_NegativeControls(t *testing.T) {
 			Enabled:       true,
 			Mode:          store.MessagePolicyModeEnforce,
 			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM}},
-			ViolationRule: `judgment_flags.asks_choice`,
-			SystemOneRule: rule,
+			Chain:         testChainSpec(`judgment_flags.asks_choice`, rule, "", ""),
 			SystemOneRefs: []string{"ts-neg-sib"},
 			OnUncertain:   store.MessagePolicyOutcomeReject,
 			OnFailed:      store.MessagePolicyOutcomeReject,
@@ -363,12 +356,10 @@ func TestSelfDelivery_NegativeControls(t *testing.T) {
 			Enabled:       true,
 			Mode:          store.MessagePolicyModeEnforce,
 			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM}},
-			ViolationRule: `judgment_flags.asks_choice`,
-			SystemOneRule: rule,
+			Chain:         testChainSpec(`judgment_flags.asks_choice`, rule, "group-self-dm-blocked", ""),
 			SystemOneRefs: []string{"ts-neg-grp-self"},
 			OnUncertain:   store.MessagePolicyOutcomeReject,
 			OnFailed:      store.MessagePolicyOutcomeReject,
-			RejectReason:  "group-self-dm-blocked",
 		})
 
 		// Self-endpoint POST with a group conversation_id must NOT be exempt:
@@ -426,8 +417,8 @@ func TestSelfDelivery_NegativeControls(t *testing.T) {
 					store.MessagePolicySurfaceMentionDelivery,
 				},
 			},
-			ViolationRule: `true`,
-			OnFailed:      store.MessagePolicyOutcomeReject,
+			Chain:    testChainSpec(`true`, "", "", ""),
+			OnFailed: store.MessagePolicyOutcomeReject,
 		})
 
 		// Group post origin + default-agent wake copy unit: neither is self.
