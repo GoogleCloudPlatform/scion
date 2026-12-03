@@ -1192,7 +1192,7 @@ func (c conversationCaller) matchesRecipient(msg *store.Message) bool {
 }
 
 // messageDeliveryStatus returns msg.DeliveryStatus when populated, falling back
-// to store.DeriveDeliveryStatus(msg.DispatchState).
+// to store.DeriveMessageDeliveryStatus(msg.Type, msg.DispatchState).
 func messageDeliveryStatus(msg *store.Message) string {
 	if msg == nil {
 		return ""
@@ -1200,13 +1200,13 @@ func messageDeliveryStatus(msg *store.Message) string {
 	if msg.DeliveryStatus != "" {
 		return msg.DeliveryStatus
 	}
-	return store.DeriveDeliveryStatus(msg.DispatchState)
+	return store.DeriveMessageDeliveryStatus(msg.Type, msg.DispatchState)
 }
 
 func populateDeliveryStatuses(items []store.Message) {
 	for i := range items {
 		if items[i].DeliveryStatus == "" {
-			items[i].DeliveryStatus = store.DeriveDeliveryStatus(items[i].DispatchState)
+			items[i].DeliveryStatus = store.DeriveMessageDeliveryStatus(items[i].Type, items[i].DispatchState)
 		}
 	}
 }

@@ -242,3 +242,47 @@ func TestConversationReactAndReactions_AllowedGates(t *testing.T) {
 	assert.True(t, windowsAllowed["conversation.react"])
 	assert.True(t, windowsAllowed["conversation.reactions"])
 }
+
+func TestReactionDisplayEmoji(t *testing.T) {
+	assert.Equal(t, "🙏", reactionDisplayEmoji("pray"))
+	assert.Equal(t, "🙏", reactionDisplayEmoji("🙏"))
+	assert.Equal(t, "👍", reactionDisplayEmoji("+1"))
+	assert.Equal(t, "nope", reactionDisplayEmoji("nope"))
+}
+
+func TestFormatReactionHistoryLine_TargetSenderDisplayName(t *testing.T) {
+	userTarget := &store.Message{
+		Type:   messages.TypeReaction,
+		Sender: "agent:code-reviewer",
+		Msg:    "Code Reviewer reacted 👍 (+1)",
+		ReactionEvent: &store.ReactionEventView{
+			Op:               "add",
+			Emoji:            "👍",
+			Name:             "+1",
+			TargetMessageID:  "1a2b3c4d-0000-0000-0000-000000000001",
+			TargetSender:     "user:alice@example.com",
+			TargetSenderName: "Alice",
+		},
+	}
+	assert.Equal(t,
+		"[reaction] code-reviewer 👍 (+1) on Alice's message 1a2b3c4d…",
+		formatReactionHistoryLine(userTarget),
+	)
+
+	// Without a resolved name the handle is shown; an agent keeps its slug.
+	userTarget.ReactionEvent.TargetSenderName = ""
+	assert.Contains(t, formatReactionHistoryLine(userTarget), "on alice@example.com's message")
+}
+
+func TestMessageDeliveryStatus_ReactionHistoryRowHasNone(t *testing.T) {
+	reaction := &store.Message{Type: messages.TypeReaction, DispatchState: store.MessageDispatchNoRecipient}
+	assert.Empty(t, messageDeliveryStatus(reaction))
+
+	items := []store.Message{
+		*reaction,
+		{Type: messages.TypeChat, DispatchState: store.MessageDispatchNoRecipient},
+	}
+	populateDeliveryStatuses(items)
+	assert.Empty(t, items[0].DeliveryStatus)
+	assert.Equal(t, store.DeliveryStatusFailed, items[1].DeliveryStatus, "other message types keep the mapping")
+}

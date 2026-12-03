@@ -26,6 +26,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/google/uuid"
 )
 
@@ -2950,6 +2951,16 @@ func DeriveDeliveryStatus(dispatchState string) string {
 	}
 }
 
+// DeriveMessageDeliveryStatus is DeriveDeliveryStatus for a stored message of
+// msgType. A reaction history row has no recipient by construction
+// (no_recipient), so it carries no delivery status instead of "failed".
+func DeriveMessageDeliveryStatus(msgType, dispatchState string) string {
+	if msgType == messages.TypeReaction && dispatchState == MessageDispatchNoRecipient {
+		return ""
+	}
+	return DeriveDeliveryStatus(dispatchState)
+}
+
 // DeliveryOutcomeUnknownPartial is the delivery_outcome stored when a row
 // bound to a conduit delivery ends without a known answer: the stale sweep,
 // or a failure recorded while it was delivering. A same-id /deliver replays
@@ -4145,7 +4156,10 @@ type ReactionEventView struct {
 	Name            string `json:"name"`
 	TargetMessageID string `json:"targetMessageId"`
 	TargetSender    string `json:"targetSender,omitempty"`
-	TargetExcerpt   string `json:"targetExcerpt,omitempty"`
+	// TargetSenderName is the display name of a user target sender; empty for
+	// an agent sender (whose slug is its name) or an unresolvable user.
+	TargetSenderName string `json:"targetSenderName,omitempty"`
+	TargetExcerpt    string `json:"targetExcerpt,omitempty"`
 }
 
 // DeferredAttachment names one attachment of a deferred message: its

@@ -181,6 +181,15 @@ func TestApplyReaction_AddRemoveIdempotentAndSeqActivity(t *testing.T) {
 	assert.Equal(t, messages.TypeReaction, ch1.HistoryRow.Type)
 	assert.Equal(t, store.MessageDispatchNoRecipient, ch1.HistoryRow.DispatchState)
 	assert.Equal(t, int64(2), ch1.HistoryRow.ConversationSeq)
+	// A reaction history row has no recipient by construction; it must not
+	// read back as a failed delivery.
+	histRead, err := cs.GetMessage(ctx, ch1.HistoryMessageID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchNoRecipient, histRead.DispatchState)
+	assert.Empty(t, histRead.DeliveryStatus)
+	targetRead, err := cs.GetMessage(ctx, target.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DeliveryStatusFailed, targetRead.DeliveryStatus, "other message types keep the no_recipient mapping")
 	require.Len(t, ch1.Summary.Items, 1)
 	assert.Equal(t, "👍", ch1.Summary.Items[0].Emoji)
 	assert.Equal(t, 1, ch1.Summary.Items[0].Count)
