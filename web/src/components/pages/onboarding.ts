@@ -1660,7 +1660,7 @@ export class ScionPageOnboarding extends LitElement {
         const cs = this.imageCheckStatuses.get(hc.id);
         const status = cs?.imageStatus ?? hc.imageStatus ?? 'unknown';
         const source = cs?.source;
-        return !(status === 'valid' && source === 'local');
+        return resolveImageStatusPill(status, source).needsPull;
       })
       .map((hc) => hc.slug);
 

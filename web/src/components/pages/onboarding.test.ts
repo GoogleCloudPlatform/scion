@@ -920,7 +920,7 @@ describe('onboarding harness step: image status pill and local images', () => {
     document.body.appendChild(el);
     try {
       await vi.waitFor(() => {
-        expect(el.shadowRoot?.querySelector('.loading-state')).toBeNull();
+        expect(el.loading).toBe(false);
       });
       el.currentStep = 4;
       await el.loadHarnessConfigs();
@@ -1054,7 +1054,7 @@ describe('onboarding harness step: image status pill and local images', () => {
     document.body.appendChild(el);
     try {
       await vi.waitFor(() => {
-        expect(el.shadowRoot?.querySelector('.loading-state')).toBeNull();
+        expect(el.loading).toBe(false);
       });
       el.currentStep = 4;
       await el.loadHarnessConfigs();
@@ -1081,6 +1081,87 @@ describe('onboarding harness step: image status pill and local images', () => {
       ]);
     } finally {
       el.remove();
+    }
+  });
+
+  it('clears cached local image check statuses on handleSaveRegistry and re-checks them', async () => {
+    sessionStorage.clear();
+    const recent = new Date().toISOString();
+    const configs = [
+      {
+        id: 'hc-antigravity',
+        name: 'antigravity',
+        slug: 'antigravity',
+        harness: 'antigravity',
+        status: 'active',
+        scope: 'global',
+        imageStatus: 'valid',
+        imageStatusCheckedAt: recent,
+        config: { image: 'scion-antigravity:latest' },
+      },
+    ];
+
+    let checkCalls = 0;
+    vi.mocked(apiFetch).mockImplementation((path, init) => {
+      if (path === listPath) {
+        return Promise.resolve(jsonResponse({ harnessConfigs: configs }));
+      }
+      if (path === '/api/v1/harness-configs/hc-antigravity/check-image') {
+        checkCalls++;
+        if (checkCalls === 1) {
+          return Promise.resolve(jsonResponse({ image_status: 'valid', source: 'local' }));
+        }
+        return Promise.resolve(jsonResponse({ image_status: 'valid', source: 'registry' }));
+      }
+      if (path === '/api/v1/system/registry' && init?.method === 'PUT') {
+        return Promise.resolve(jsonResponse({ image_registry: 'ghcr.io/new-org' }));
+      }
+      if (path === '/api/v1/system/status') {
+        return Promise.resolve(jsonResponse({ complete: false, embeddedBrokerID: 'broker-1' }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    const el = createPage();
+    document.body.appendChild(el);
+    try {
+      await vi.waitFor(() => {
+        expect(el.loading).toBe(false);
+      });
+      el.currentStep = 4;
+      await el.loadHarnessConfigs();
+      await vi.waitFor(async () => {
+        await el.updateComplete;
+        expect(checkCalls).toBe(1);
+        const text = el.shadowRoot
+          ?.querySelector('.harness-item .image-status')
+          ?.textContent?.trim();
+        expect(text).toBe('✓ ready');
+      });
+
+      // Reloading without changing the registry keeps the cached local status
+      // and does not re-check the image.
+      await el.loadHarnessConfigs();
+      await el.updateComplete;
+      expect(checkCalls).toBe(1);
+
+      // Saving a new registry must clear cached imageCheckStatuses so the
+      // harness is re-checked instead of keeping the stale local status.
+      el.registryInput = 'ghcr.io/new-org';
+      await el.handleSaveRegistry();
+
+      await el.loadHarnessConfigs();
+      await vi.waitFor(async () => {
+        await el.updateComplete;
+        expect(checkCalls).toBe(2);
+        const text = el.shadowRoot
+          ?.querySelector('.harness-item .image-status')
+          ?.textContent?.trim();
+        expect(text).toBe('↓ available');
+      });
+    } finally {
+      el.remove();
+      sessionStorage.clear();
     }
   });
 });
