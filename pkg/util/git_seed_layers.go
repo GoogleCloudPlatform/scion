@@ -19,8 +19,60 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 )
+
+// RuntimeBindsPrivateGitConfig reports whether the named container runtime
+// binds the agent's private copy of .git/config over the repository's (docker,
+// podman). Only there can keys that name a command or a hook location be left
+// out of what the agent's git reads; the Apple container runtime reads the
+// repository config directly, so there they are refused.
+func RuntimeBindsPrivateGitConfig(runtimeName string) bool {
+	return runtimeName == "docker" || runtimeName == "podman"
+}
+
+// CheckAgentStartGitConfig runs the exact read-only repository git config
+// checks that agent start runs before seeding an agent's private copy of
+// .git/config:
+//   - verifies <repoRoot>/.git is a real directory;
+//   - resolves the broker-trusted worktree admin directory name for workspace
+//     (TrustedWorktreeAdminName) and refuses if workspace has an untrusted or
+//     unresolvable .git entry;
+//   - checks .git/config, <commonDir>/config.worktree, and (for linked
+//     worktrees) <commonDir>/worktrees/<adminName>/config.worktree against the
+//     seed rules (CheckSeedRepoConfigLayers), including the git cross-check;
+//   - checks reachable submodule admin dirs and gitlinks (CheckSeedSubmodules).
+//
+// stripNeverCarry selects whether keys that name a command or hook location are
+// left out of .git/config (docker, podman) or refused there too (Apple
+// container runtime). It writes nothing to disk.
+func CheckAgentStartGitConfig(ctx context.Context, repoRoot, workspace string, stripNeverCarry bool) error {
+	gitDir := filepath.Join(repoRoot, ".git")
+	// The repository's .git must be a real directory: every path the checks
+	// below derive from it then matches the one git walks.
+	if fi, err := os.Lstat(gitDir); err != nil || !fi.IsDir() {
+		return fmt.Errorf("the repository's .git must be a real directory, not a symlink or gitfile (%s)", gitDir)
+	}
+	adminName, ok := TrustedWorktreeAdminName(gitDir, workspace)
+	if !ok && workspace != "" {
+		// Without a resolved admin name, the workspace's .git may only be absent
+		// (no own worktree layer) or a real directory (the main checkout).
+		fi, err := os.Lstat(filepath.Join(workspace, ".git"))
+		if (err != nil && !errors.Is(err, fs.ErrNotExist)) || (err == nil && !fi.IsDir()) {
+			return fmt.Errorf("cannot resolve the broker-recorded worktree admin directory for workspace %q against %q; refusing to seed the repository config", workspace, gitDir)
+		}
+	}
+	if err := CheckSeedRepoConfigLayers(ctx, gitDir, adminName, stripNeverCarry); err != nil {
+		return err
+	}
+	// Only after the layers pass: the submodule check runs git against them.
+	wt := workspace
+	if wt == "" {
+		wt = repoRoot
+	}
+	return CheckSeedSubmodules(ctx, gitDir, wt, adminName)
+}
 
 // maxSeedConfigLayerSize caps how much of one repository config file the seed
 // check reads.

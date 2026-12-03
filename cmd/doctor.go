@@ -863,6 +863,11 @@ func (r *doctorReport) localSettingsChecks() {
 		r.add(&r.HubChecks, c)
 	}
 
+	// D16: agent git config pre-upgrade check (local check, read-only):
+	// lists existing agents whose checkouts agent start would refuse under
+	// the repository git config rules.
+	r.add(&r.HubChecks, checkDoctorAgentGitConfigPreflightHere())
+
 	// D6: Telemetry Pipeline (local check)
 	r.add(&r.HubChecks, checkDoctorTelemetry())
 	// D7: Container Images (local check)

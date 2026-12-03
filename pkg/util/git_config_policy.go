@@ -406,6 +406,96 @@ func StartRefusalText(err error) (string, bool) {
 	return "", false
 }
 
+// SeedRefusalKey names one refused repository config key and why agent start
+// refuses it. Key is already redacted (refusalKeyName); no config value is ever
+// stored.
+type SeedRefusalKey struct {
+	Key    string
+	Reason string
+}
+
+// SeedRefusalLayer describes the refused keys and the exact agent-start remedy
+// text for one repository config layer. It never carries config values.
+type SeedRefusalLayer struct {
+	Layer  string
+	Keys   []SeedRefusalKey
+	Remedy string
+}
+
+// seedRefusalLayerLabel returns the human-readable layer label for a refusal:
+// r.Layer when set, ".git" for a root-level .git/<file> refusal, and
+// ".git/config" for the repository's main config file.
+func seedRefusalLayerLabel(r *RepoConfigRefusedError) string {
+	if r.Layer != "" {
+		return r.Layer
+	}
+	if strings.HasPrefix(r.Key, ".git/") {
+		return ".git"
+	}
+	return ".git/config"
+}
+
+// DescribeSeedRefusal extracts the per-layer refused keys and exact
+// agent-start remedy text from an error returned by CheckAgentStartGitConfig
+// (or CheckSeedRepoConfigLayers / CheckSeedSubmodules / PrepareSeededGitConfig).
+// Keys are already redacted (refusalKeyName); config values are never included.
+// ok is false when err does not carry a seeded refusal (*RepoConfigRefusals or
+// *RepoConfigRefusedError).
+func DescribeSeedRefusal(err error) (layers []SeedRefusalLayer, gitChecksPending bool, ok bool) {
+	var refusals []*RepoConfigRefusedError
+	var many *RepoConfigRefusals
+	if errors.As(err, &many) && many != nil && len(many.Refusals) > 0 {
+		refusals = many.Refusals
+		gitChecksPending = many.GitChecksPending
+	} else {
+		var one *RepoConfigRefusedError
+		if errors.As(err, &one) && one != nil && one.Dir == "" && (one.Seeded || one.Audience == AudienceRemote) {
+			refusals = []*RepoConfigRefusedError{one}
+		} else {
+			return nil, false, false
+		}
+	}
+
+	type groupKey struct {
+		layer  string
+		remedy string
+	}
+	type group struct {
+		layer    string
+		rawLayer string
+		firstKey string
+		keys     []SeedRefusalKey
+	}
+	var groups []*group
+	byKey := map[groupKey]*group{}
+	for _, r := range refusals {
+		layerLabel := seedRefusalLayerLabel(r)
+		// Group by layer and remedy kind (normal key vs .git/<file> vs <placeholder>).
+		gk := groupKey{layer: layerLabel, remedy: seededRemedy(r.Key, r.Layer, false)}
+		g := byKey[gk]
+		if g == nil {
+			g = &group{layer: layerLabel, rawLayer: r.Layer, firstKey: r.Key}
+			byKey[gk] = g
+			groups = append(groups, g)
+		}
+		reason := r.Reason
+		if reason == "" {
+			reason = "not on the host-side git allow-list"
+		}
+		g.keys = append(g.keys, SeedRefusalKey{Key: r.Key, Reason: reason})
+	}
+
+	layers = make([]SeedRefusalLayer, len(groups))
+	for i, g := range groups {
+		layers[i] = SeedRefusalLayer{
+			Layer:  g.layer,
+			Keys:   g.keys,
+			Remedy: seededRemedy(g.firstKey, g.rawLayer, len(g.keys) > 1),
+		}
+	}
+	return layers, gitChecksPending, true
+}
+
 // Format prints Error() for every verb and flag (%v, %+v, %#v, %s, %q, ...),
 // so no format string can print the fields, Dir and Value among them. It has
 // a value receiver so a dereferenced copy formats the same way; fmt prints a
