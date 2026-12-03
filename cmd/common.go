@@ -1188,6 +1188,16 @@ func startAgentViaHub(cmd *cobra.Command, hubCtx *HubContext, agentName, task st
 func startAgentViaHubWithSecrets(cmd *cobra.Command, hubCtx *HubContext, agentName, task string, resume bool, inlineCfg *api.ScionConfig, createSecrets []hubclient.AgentSecretInput) error {
 	PrintUsingHub(hubCtx.Endpoint)
 
+	// Warn (without blocking) if a new start prompt references a local file
+	// path that does not exist in the workspace (ptone/scion#10831).
+	if !resume && strings.TrimSpace(task) != "" {
+		errOut := io.Writer(os.Stderr)
+		if cmd != nil {
+			errOut = cmd.ErrOrStderr()
+		}
+		warnMissingPromptPaths(errOut, task, resolvePromptCheckScope(hubCtx, projectPath, workspace, runtimeBrokerID))
+	}
+
 	// Get the project ID for this project
 	projectID, err := GetProjectID(hubCtx)
 	if err != nil {
