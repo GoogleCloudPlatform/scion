@@ -188,7 +188,7 @@ func TestAgentDelegatedProjectRead_AttributionOnTheDecision(t *testing.T) {
 
 	// The agent.read entry does not admit a project.read check: the
 	// permission is not that operation's own and not a listed secondary.
-	agentEntry, ok := agentDelegationAdmissionFor(http.MethodGet, delegatedRouteID(AgentRouteRoot))
+	agentEntry, ok := agentDelegationAdmissionFor(http.MethodGet, DelegatedRouteID(AgentRouteRoot))
 	require.True(t, ok)
 	actx := withStandingMemo(ContextWithDelegatedAdmission(ContextWithDelegatedState(ctx, st), agentEntry))
 	d = f.srv.authzService.Decide(actx, AuthzRequest{Principal: PrincipalContext{Identity: st.identity}, Resource: projectResource(f.other), Action: ActionRead})
@@ -199,7 +199,7 @@ func TestAgentDelegatedProjectRead_AttributionOnTheDecision(t *testing.T) {
 	assert.True(t, d.AlwaysAudit)
 
 	// An entry that is not the table's own for its route never admits.
-	forged := agentDelegationAdmission{Method: http.MethodGet, RouteID: projectResourceRouteID, Operation: opAgentRead}
+	forged := AgentDelegationAdmission{Method: http.MethodGet, RouteID: projectResourceRouteID, Operation: opAgentRead}
 	fctx := withStandingMemo(ContextWithDelegatedAdmission(ContextWithDelegatedState(ctx, st), forged))
 	d = f.srv.authzService.Decide(fctx, AuthzRequest{Principal: PrincipalContext{Identity: st.identity}, Resource: agentResource(f.agentB), Action: ActionRead})
 	assert.False(t, d.Allowed)

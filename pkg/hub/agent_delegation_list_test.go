@@ -645,7 +645,7 @@ func TestAgentDelegationDecide_ItemPermissionOnTheListRouteDenies(t *testing.T) 
 	}
 	listEntry, ok := agentDelegationAdmissionFor(http.MethodGet, agentsCollectionRouteID)
 	require.True(t, ok)
-	readEntry, ok := agentDelegationAdmissionFor(http.MethodGet, delegatedRouteID(AgentRouteRoot))
+	readEntry, ok := agentDelegationAdmissionFor(http.MethodGet, DelegatedRouteID(AgentRouteRoot))
 	require.True(t, ok)
 	req := AuthzRequest{Principal: PrincipalContext{Identity: st.identity}, Resource: agentResource(w.agentB), Action: ActionRead, Permission: "agent.read"}
 
@@ -771,7 +771,7 @@ func TestAgentDelegationPermissionChecks_ItemFilterOnlyOnItemPath(t *testing.T) 
 	assert.Empty(t, a.agentDelegationPermissionChecks(id, st, spec, entry, "agent.list", false), "the list arm accepts the primary permission")
 	assert.Equal(t, agentDelegationCodeCredentialNotAdmitted, a.agentDelegationPermissionChecks(id, st, spec, entry, "agent.list", true),
 		"the item filter accepts only its own permission")
-	read, ok := agentDelegationAdmissionFor(http.MethodGet, delegatedRouteID(AgentRouteRoot))
+	read, ok := agentDelegationAdmissionFor(http.MethodGet, DelegatedRouteID(AgentRouteRoot))
 	require.True(t, ok)
 	assert.Equal(t, agentDelegationCodeCredentialNotAdmitted, a.agentDelegationPermissionChecks(id, st, spec, read, "agent.read", true),
 		"a route without an item filter has no item path")

@@ -171,7 +171,7 @@ func TestResolveDelegatedRoute_OnlyOnItsMuxPatterns(t *testing.T) {
 	route, agentRoute, ok := resolveDelegatedRoute(RouteMetadata{RouteID: "agents.byId"}, http.MethodGet, "/api/v1/agents/a-1")
 	require.True(t, ok)
 	require.NotNil(t, agentRoute)
-	assert.Equal(t, delegatedRouteID(AgentRouteRoot), route.RouteID)
+	assert.Equal(t, DelegatedRouteID(AgentRouteRoot), route.RouteID)
 	assert.Equal(t, opAgentRead, route.OperationID)
 	assert.Equal(t, delegatedRouteTarget{Type: "agent", ID: "a-1"}, route.Target)
 
@@ -186,13 +186,13 @@ func TestResolveDelegatedRoute_OnlyOnItsMuxPatterns(t *testing.T) {
 	route, agentRoute, ok = resolveDelegatedRoute(RouteMetadata{RouteID: "projects.byId"}, http.MethodPost, "/api/v1/projects/"+pid+"__p-slug/agents/a-slug/message")
 	require.True(t, ok)
 	require.NotNil(t, agentRoute)
-	assert.Equal(t, delegatedRouteID(ProjectAgentRouteActionMessage), route.RouteID)
+	assert.Equal(t, DelegatedRouteID(ProjectAgentRouteActionMessage), route.RouteID)
 	assert.Equal(t, opAgentActionMessage, route.OperationID)
 	assert.Equal(t, delegatedRouteTarget{Type: "agent", ID: "a-slug", ProjectID: pid}, route.Target)
 
 	route, _, ok = resolveDelegatedRoute(RouteMetadata{RouteID: "agents.byId"}, http.MethodGet, "/api/v1/agents/a-1/pty")
 	require.True(t, ok)
-	assert.Equal(t, delegatedRouteID(AgentRoutePTY), route.RouteID)
+	assert.Equal(t, DelegatedRouteID(AgentRoutePTY), route.RouteID)
 	assert.Equal(t, opAgentAttach, route.OperationID)
 	assert.Equal(t, delegatedRouteTarget{Type: "agent", ID: "a-1"}, route.Target)
 
@@ -228,7 +228,7 @@ func TestBearerStageAgentDelegationCode_MapsEveryStage(t *testing.T) {
 // handler's resource; every other shape answers 403
 // credential_not_admitted. A non-delegated caller is never affected.
 func TestAdmitDelegatedHandler_DeniesUnlessAdmittedForThisOperationAndTarget(t *testing.T) {
-	agentEntry, ok := agentDelegationAdmissionFor(http.MethodGet, delegatedRouteID(AgentRouteRoot))
+	agentEntry, ok := agentDelegationAdmissionFor(http.MethodGet, DelegatedRouteID(AgentRouteRoot))
 	require.True(t, ok)
 	projectEntry, ok := agentDelegationAdmissionFor(http.MethodGet, projectResourceRouteID)
 	require.True(t, ok)
@@ -236,7 +236,7 @@ func TestAdmitDelegatedHandler_DeniesUnlessAdmittedForThisOperationAndTarget(t *
 	delegated := adtTestIdentity("agent-x", "project-x")
 
 	type ctxFn func(context.Context) context.Context
-	withEntry := func(e agentDelegationAdmission) ctxFn {
+	withEntry := func(e AgentDelegationAdmission) ctxFn {
 		return func(ctx context.Context) context.Context { return ContextWithDelegatedAdmission(ctx, e) }
 	}
 	withTarget := func(typ, id string) ctxFn {
@@ -300,14 +300,14 @@ func TestAdmitDelegatedHandler_DeniesUnlessAdmittedForThisOperationAndTarget(t *
 func TestAdmitDelegatedListHandler_DeniesUnlessAdmittedForThisListAndCollection(t *testing.T) {
 	listEntry, ok := agentDelegationAdmissionFor(http.MethodGet, agentsCollectionRouteID)
 	require.True(t, ok)
-	readEntry, ok := agentDelegationAdmissionFor(http.MethodGet, delegatedRouteID(AgentRouteRoot))
+	readEntry, ok := agentDelegationAdmissionFor(http.MethodGet, DelegatedRouteID(AgentRouteRoot))
 	require.True(t, ok)
 	noFilter := listEntry
 	noFilter.ItemFilter = ""
 	delegated := adtTestIdentity("agent-x", "project-x")
 
 	type ctxFn func(context.Context) context.Context
-	withEntry := func(e agentDelegationAdmission) ctxFn {
+	withEntry := func(e AgentDelegationAdmission) ctxFn {
 		return func(ctx context.Context) context.Context { return ContextWithDelegatedAdmission(ctx, e) }
 	}
 	withTarget := func(tg delegatedRouteTarget) ctxFn {
@@ -366,11 +366,11 @@ func TestAdmitDelegatedListHandler_DeniesUnlessAdmittedForThisListAndCollection(
 // Every other shape answers 403 credential_not_admitted, and a
 // non-delegated caller is never affected.
 func TestAdmitDelegatedAgentHandler_DeniesUnlessTheRouteNamesTheAgent(t *testing.T) {
-	byID, ok := agentDelegationAdmissionFor(http.MethodPost, delegatedRouteID(AgentRouteActionMessage))
+	byID, ok := agentDelegationAdmissionFor(http.MethodPost, DelegatedRouteID(AgentRouteActionMessage))
 	require.True(t, ok)
-	projectForm, ok := agentDelegationAdmissionFor(http.MethodPost, delegatedRouteID(ProjectAgentRouteActionMessage))
+	projectForm, ok := agentDelegationAdmissionFor(http.MethodPost, DelegatedRouteID(ProjectAgentRouteActionMessage))
 	require.True(t, ok)
-	pty, ok := agentDelegationAdmissionFor(http.MethodGet, delegatedRouteID(AgentRoutePTY))
+	pty, ok := agentDelegationAdmissionFor(http.MethodGet, DelegatedRouteID(AgentRoutePTY))
 	require.True(t, ok)
 	agent := &store.Agent{ID: "a-1", Slug: "a-slug", ProjectID: "p-1"}
 	delegated := adtTestIdentity("agent-x", "project-x")
@@ -378,7 +378,7 @@ func TestAdmitDelegatedAgentHandler_DeniesUnlessTheRouteNamesTheAgent(t *testing
 	cases := []struct {
 		name     string
 		identity Identity
-		entry    *agentDelegationAdmission
+		entry    *AgentDelegationAdmission
 		target   *delegatedRouteTarget
 		op       authzop.OperationID
 		agent    *store.Agent

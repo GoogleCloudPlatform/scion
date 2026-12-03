@@ -28,7 +28,7 @@ import (
 // pattern "projects.byId" covers every path under /api/v1/projects/, so the
 // admission table never matches that coarse pattern; it matches only this
 // resolution (.design/agent-delegation.md §11.1).
-const projectResourceRouteID delegatedRouteID = "projects.byId.resource"
+const projectResourceRouteID DelegatedRouteID = "projects.byId.resource"
 
 // opProjectRead is the catalog operation of GET /api/v1/projects/{id}.
 const opProjectRead authzop.OperationID = "project.read"
@@ -36,7 +36,7 @@ const opProjectRead authzop.OperationID = "project.read"
 // agentsCollectionRouteID is the exact resolution of the hub agent list path
 // /api/v1/agents (no sub-path, no trailing slash). The admission table
 // matches only this resolution of the "agents.list" mux pattern.
-const agentsCollectionRouteID delegatedRouteID = "agents.list.collection"
+const agentsCollectionRouteID DelegatedRouteID = "agents.list.collection"
 
 // opAgentList is the catalog operation of GET /api/v1/agents.
 const opAgentList authzop.OperationID = "agent.list"
@@ -53,7 +53,7 @@ var hubAgentCollectionTarget = delegatedRouteTarget{Type: agentCollectionTargetT
 // projectAgentsCollectionRouteID is the exact resolution of the project
 // agent list path /api/v1/projects/{projectId}/agents (no sub-path, no
 // trailing slash), on the "projects.byId" mux pattern.
-const projectAgentsCollectionRouteID delegatedRouteID = "projects.agents.collection"
+const projectAgentsCollectionRouteID DelegatedRouteID = "projects.agents.collection"
 
 // projectAgentCollectionTarget is the route target of the project agent
 // list: the agent collection of one project, named by the path's project
@@ -66,8 +66,8 @@ func projectAgentCollectionTarget(projectID string) delegatedRouteTarget {
 // resolutions of /api/v1/skills and /api/v1/templates (no sub-path, no
 // trailing slash) on their list mux patterns.
 const (
-	skillsCollectionRouteID    delegatedRouteID = "skills.list.collection"
-	templatesCollectionRouteID delegatedRouteID = "templates.list.collection"
+	skillsCollectionRouteID    DelegatedRouteID = "skills.list.collection"
+	templatesCollectionRouteID DelegatedRouteID = "templates.list.collection"
 )
 
 // opSkillList and opTemplateList are the catalog operations of GET
@@ -123,7 +123,7 @@ func (t delegatedRouteTarget) namesAgent(agent *store.Agent) bool {
 // delegatedRoute is the single server-owned resolution of a request that
 // the admission table is matched against.
 type delegatedRoute struct {
-	RouteID     delegatedRouteID
+	RouteID     DelegatedRouteID
 	OperationID authzop.OperationID
 	Target      delegatedRouteTarget
 }
@@ -134,14 +134,14 @@ type delegatedRoute struct {
 // TestAgentDelegationAdmission_MatchesCatalog pins it against the catalog in
 // both directions, and TestAgentDelegationHandlerBranches_MatchCatalog pins
 // it against the handlers' explicit delegated branches.
-var agentDelegationAdmittedRoutes = []agentDelegationAdmission{
-	{Method: http.MethodGet, RouteID: delegatedRouteID(AgentRouteRoot), Operation: opAgentRead},
+var agentDelegationAdmittedRoutes = []AgentDelegationAdmission{
+	{Method: http.MethodGet, RouteID: DelegatedRouteID(AgentRouteRoot), Operation: opAgentRead},
 	{Method: http.MethodGet, RouteID: projectResourceRouteID, Operation: opProjectRead},
-	{Method: http.MethodPost, RouteID: delegatedRouteID(AgentRouteActionMessage), Operation: opAgentActionMessage},
-	{Method: http.MethodPost, RouteID: delegatedRouteID(ProjectAgentRouteActionMessage), Operation: opAgentActionMessage},
+	{Method: http.MethodPost, RouteID: DelegatedRouteID(AgentRouteActionMessage), Operation: opAgentActionMessage},
+	{Method: http.MethodPost, RouteID: DelegatedRouteID(ProjectAgentRouteActionMessage), Operation: opAgentActionMessage},
 	// The PTY WebSocket handshake. The lifecycle operations that share
 	// agent.attach (exec, env, resetauth, keys) are not admitted.
-	{Method: http.MethodGet, RouteID: delegatedRouteID(AgentRoutePTY), Operation: opAgentAttach},
+	{Method: http.MethodGet, RouteID: DelegatedRouteID(AgentRoutePTY), Operation: opAgentAttach},
 	// The hub agent list. Each listed agent is decided for agent.read.
 	{Method: http.MethodGet, RouteID: agentsCollectionRouteID, Operation: opAgentList, ItemFilter: "agent.read"},
 	{Method: http.MethodGet, RouteID: projectAgentsCollectionRouteID, Operation: opAgentList, ItemFilter: "agent.read"},
@@ -151,13 +151,13 @@ var agentDelegationAdmittedRoutes = []agentDelegationAdmission{
 
 // agentDelegationAdmissionFor returns the admission entry for method and
 // routeID.
-func agentDelegationAdmissionFor(method string, routeID delegatedRouteID) (agentDelegationAdmission, bool) {
+func agentDelegationAdmissionFor(method string, routeID DelegatedRouteID) (AgentDelegationAdmission, bool) {
 	for _, entry := range agentDelegationAdmittedRoutes {
 		if entry.Method == method && entry.RouteID == routeID {
 			return entry, true
 		}
 	}
-	return agentDelegationAdmission{}, false
+	return AgentDelegationAdmission{}, false
 }
 
 // resolveProjectResourceRoute resolves method and escapedPath (the request's
@@ -229,7 +229,7 @@ func resolveProjectAgentsCollectionRoute(method, escapedPath string) (delegatedR
 // resolveCatalogCollectionRoute resolves method and escapedPath to the exact
 // list route at path: no sub-path and no trailing slash. Only GET has an
 // operation. It performs no authorization and no store reads.
-func resolveCatalogCollectionRoute(method, escapedPath, path string, routeID delegatedRouteID, op authzop.OperationID, target delegatedRouteTarget) (delegatedRoute, bool) {
+func resolveCatalogCollectionRoute(method, escapedPath, path string, routeID DelegatedRouteID, op authzop.OperationID, target delegatedRouteTarget) (delegatedRoute, bool) {
 	if escapedPath != path {
 		return delegatedRoute{}, false
 	}
@@ -266,7 +266,7 @@ func resolveDelegatedRoute(meta RouteMetadata, method, escapedPath string) (dele
 			target.ProjectID = resolveProjectID(route.ProjectID)
 		}
 		return delegatedRoute{
-			RouteID:     delegatedRouteID(route.RouteID),
+			RouteID:     DelegatedRouteID(route.RouteID),
 			OperationID: route.OperationID,
 			Target:      target,
 		}, &route, true

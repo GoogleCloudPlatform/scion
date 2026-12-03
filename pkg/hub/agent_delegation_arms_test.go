@@ -230,7 +230,7 @@ func TestAgentDelegationAdmission_MatchesCatalog(t *testing.T) {
 		assert.True(t, catalogAdmitsDelegated(spec), "catalog operation %s does not admit the delegated pair", entry.Operation)
 		found := false
 		for _, row := range agentSubRouteTable {
-			if delegatedRouteID(row.id) == entry.RouteID && row.operation(entry.Method) == entry.Operation {
+			if DelegatedRouteID(row.id) == entry.RouteID && row.operation(entry.Method) == entry.Operation {
 				found = true
 			}
 		}
@@ -383,7 +383,8 @@ func adtChainState(standing func(context.Context, string) error) (*AuthzService,
 		Policy: func() (opsettings.AgentDelegationPolicySettings, error) {
 			return opsettings.AgentDelegationPolicySettings{}, nil
 		},
-		Now: func() time.Time { return now },
+		AdmissionFor: agentDelegationAdmissionFor,
+		Now:          func() time.Time { return now },
 	}}
 	st := &DelegatedRequestState{
 		identity: id,

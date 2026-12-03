@@ -110,12 +110,15 @@ type AgentDelegationHooks struct {
 	// Policy returns the hub's narrowing of the agent-delegation policy
 	// (the agent_delegation_policy settings section). An error denies.
 	Policy func() (opsettings.AgentDelegationPolicySettings, error)
+	// AdmissionFor looks up the route admission table entry for (method, routeID)
+	// in pkg/hub's agentDelegationAdmittedRoutes table (design §3.3.5).
+	AdmissionFor func(method string, routeID DelegatedRouteID) (AgentDelegationAdmission, bool)
 	// Now returns the current time.
 	Now func() time.Time
 }
 
 func (h AgentDelegationHooks) complete() bool {
-	return h.Enabled != nil && h.Audience != nil && h.ReservedIdentity != nil && h.Standing != nil && h.Policy != nil && h.Now != nil
+	return h.Enabled != nil && h.Audience != nil && h.ReservedIdentity != nil && h.Standing != nil && h.Policy != nil && h.AdmissionFor != nil && h.Now != nil
 }
 
 // catalogOperationByID returns the catalog operation with id.
@@ -360,10 +363,10 @@ func (a *AuthzService) agentDelegationAllow(request AuthzRequest, identity *Dele
 // catalog admission of the operation. It returns the request state, the
 // operation and the entry, and "" when every check passes; otherwise the
 // agent delegation code of the first failure.
-func (a *AuthzService) agentDelegationRouteChecks(ctx context.Context, identity *DelegatedAgentIdentity) (*DelegatedRequestState, authzop.OperationSpec, agentDelegationAdmission, string) {
+func (a *AuthzService) agentDelegationRouteChecks(ctx context.Context, identity *DelegatedAgentIdentity) (*DelegatedRequestState, authzop.OperationSpec, AgentDelegationAdmission, string) {
 	var (
 		spec  authzop.OperationSpec
-		entry agentDelegationAdmission
+		entry AgentDelegationAdmission
 	)
 	if identity == nil {
 		return nil, spec, entry, agentDelegationCodeCredentialNotAdmitted
@@ -381,7 +384,10 @@ func (a *AuthzService) agentDelegationRouteChecks(ctx context.Context, identity 
 	if !ok {
 		return nil, spec, entry, agentDelegationCodeCredentialNotAdmitted
 	}
-	if listed, ok := agentDelegationAdmissionFor(entry.Method, entry.RouteID); !ok || listed.Operation != entry.Operation {
+	if a.agentDelegation.AdmissionFor == nil {
+		return nil, spec, entry, agentDelegationCodeCredentialNotAdmitted
+	}
+	if listed, ok := a.agentDelegation.AdmissionFor(entry.Method, entry.RouteID); !ok || listed.Operation != entry.Operation {
 		return nil, spec, entry, agentDelegationCodeCredentialNotAdmitted
 	}
 	if !a.agentDelegation.complete() || !a.agentDelegation.Enabled() {
@@ -408,7 +414,7 @@ func (a *AuthzService) agentDelegationRouteChecks(ctx context.Context, identity 
 // credential ceiling and the grant's ceiling hold it; and the hub
 // agent-delegation policy holds it for the grant's boundary kind. It
 // returns "" or the agent delegation code of the first failure.
-func (a *AuthzService) agentDelegationPermissionChecks(identity *DelegatedAgentIdentity, st *DelegatedRequestState, spec authzop.OperationSpec, entry agentDelegationAdmission, permissionID string, itemFilter bool) string {
+func (a *AuthzService) agentDelegationPermissionChecks(identity *DelegatedAgentIdentity, st *DelegatedRequestState, spec authzop.OperationSpec, entry AgentDelegationAdmission, permissionID string, itemFilter bool) string {
 	// 7a. The operation's primary permission, a listed secondary check, or
 	// the item filter on the item-filter path only.
 	switch {

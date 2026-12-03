@@ -596,7 +596,7 @@ func TestAgentDelegatedMessage_OnlyTheRouteTarget(t *testing.T) {
 	decisions := f.captureDecisions(t)
 	cred := f.delegated(t, f.adtIssueGrant(t, map[string]string{"kind": "hub"}, "agent:message").ID)
 	st := adtLoadedState(t, f, cred.Token)
-	entry, ok := agentDelegationAdmissionFor(http.MethodPost, delegatedRouteID(AgentRouteActionMessage))
+	entry, ok := agentDelegationAdmissionFor(http.MethodPost, DelegatedRouteID(AgentRouteActionMessage))
 	require.True(t, ok)
 	b, err := f.store.GetAgent(context.Background(), f.agentB.ID)
 	require.NoError(t, err)
@@ -643,7 +643,7 @@ func TestAgentDelegatedMessage_OnlyTheRouteTarget(t *testing.T) {
 	}
 
 	// The agent read entry does not admit a send.
-	readEntry, ok := agentDelegationAdmissionFor(http.MethodGet, delegatedRouteID(AgentRouteRoot))
+	readEntry, ok := agentDelegationAdmissionFor(http.MethodGet, DelegatedRouteID(AgentRouteRoot))
 	require.True(t, ok)
 	rctx := withStandingMemo(contextWithDelegatedTarget(
 		ContextWithDelegatedAdmission(ContextWithDelegatedState(context.Background(), st), readEntry),
