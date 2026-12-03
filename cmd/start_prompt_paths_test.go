@@ -177,7 +177,7 @@ func TestExtractPromptPaths(t *testing.T) {
 		},
 		{
 			name:   "tilde home-relative paths are ignored",
-			prompt: "Inspect ~/.scion/settings.yaml and ~alice/notes.md.",
+			prompt: "Open ~/.scion/settings.yaml and read your brief at ~alice/notes.md.",
 			want:   nil,
 		},
 		{
@@ -192,7 +192,7 @@ func TestExtractPromptPaths(t *testing.T) {
 		},
 		{
 			name:   "slash-separated inline code spans are ignored",
-			prompt: "Check `go.mod`/`go.sum` and `Dockerfile`/`cloudbuild.yaml`.",
+			prompt: "Open `go.mod`/`go.sum` and check `/workspace/a.md`/`/workspace/b.md`.",
 			want:   nil,
 		},
 		{
@@ -404,6 +404,13 @@ func TestFindMissingPromptPaths(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+
+	t.Run("tilde paths rejected directly by resolver (kills m11a)", func(t *testing.T) {
+		for _, raw := range []string{"~/.scion/settings.yaml", "~alice/notes.md", "~"} {
+			got, ok := resolvePromptCandidatePath(raw, localScope)
+			assert.False(t, ok, "expected %q to be rejected, got %q", raw, got)
+		}
+	})
 
 	t.Run("scion-volumes parent traversal volName '..' is rejected (kills m21)", func(t *testing.T) {
 		for _, raw := range []string{
