@@ -85,6 +85,7 @@ const MAX_MEMBER_PAGES = 50;
 
 export const EMPTY_SELECTION_MESSAGE = 'A member needs at least one role.';
 export const TIER_REASON = 'Only project owners can assign admin/owner';
+export const MEMBER_TIER_REASON = 'Only project admins or owners can assign members';
 export const CUSTOM_TIER_CAPTION = 'Only project owners can change custom roles';
 export const OWNER_ONLY_REMOVE_REASON = 'Holds roles only an owner can remove';
 export const ROW_LOCKED_REASON = "Only project owners can change this member's roles.";
@@ -260,8 +261,9 @@ export function addModeRoleReason(role: AssignableProjectRole, mode: MemberDialo
 export function builtInTierReason(role: AssignableProjectRole, mode: MemberDialogMode): string {
   // The direct-owner refusal ("only direct project owners can manage ...") is
   // collapsed to TIER_REASON on purpose; D3 makes it effectively unreachable.
-  if (!role.denialCode || GOVERNANCE_DENIAL_CODES.includes(role.denialCode)) return TIER_REASON;
-  return addModeRoleReason(role, mode) || TIER_REASON;
+  const tierReason = getRoleTier(role.name) === 'member' ? MEMBER_TIER_REASON : TIER_REASON;
+  if (!role.denialCode || GOVERNANCE_DENIAL_CODES.includes(role.denialCode)) return tierReason;
+  return addModeRoleReason(role, mode) || tierReason;
 }
 
 /**

@@ -51,6 +51,7 @@ import {
   OWNER_ONLY_REMOVE_REASON,
   REMOVES_ALL_ROLES,
   ROW_LOCKED_REASON,
+  MEMBER_TIER_REASON,
   TIER_REASON,
   builtInCatalog,
   builtInOptionState,
@@ -1974,6 +1975,83 @@ describe('Add dialog per-role reasons', () => {
         'edit'
       )
     ).toBe(TIER_REASON);
+  });
+
+  it('builtInTierReason uses member-tier copy for member and viewer roles', () => {
+    expect(builtInTierReason(R_MEMBER, 'add')).toBe(MEMBER_TIER_REASON);
+    expect(builtInTierReason(R_MEMBER, 'edit')).toBe(MEMBER_TIER_REASON);
+    expect(
+      builtInTierReason(
+        {
+          ...R_MEMBER,
+          grantable: false,
+          reason: 'actor role "project-member" cannot add target role "project-member"',
+          denialCode: 'role_assignment_forbidden',
+        },
+        'add'
+      )
+    ).toBe(MEMBER_TIER_REASON);
+    expect(
+      builtInTierReason(
+        {
+          id: 'r-viewer',
+          name: 'project-viewer',
+          description: 'Viewer',
+          roleKind: 'builtin',
+          grantable: false,
+          reason: 'actor role "project-member" cannot add target role "project-viewer"',
+          denialCode: 'role_assignment_forbidden',
+        },
+        'add'
+      )
+    ).toBe(MEMBER_TIER_REASON);
+    // Non-governance codes still show the hub reason in Add mode, falling back
+    // to member-tier copy in Edit mode.
+    expect(
+      builtInTierReason(
+        { ...R_MEMBER, grantable: false, reason: CREDENTIAL_REASON, denialCode: CREDENTIAL_CODE },
+        'add'
+      )
+    ).toBe(CREDENTIAL_REASON);
+    expect(
+      builtInTierReason(
+        { ...R_MEMBER, grantable: false, reason: CREDENTIAL_REASON, denialCode: CREDENTIAL_CODE },
+        'edit'
+      )
+    ).toBe(MEMBER_TIER_REASON);
+  });
+
+  it('Add dialog shows member-tier copy on Member radio when canManageMembers is false', async () => {
+    const adminOnlyCaps: MembershipCapabilities = {
+      canManageMembers: false,
+      canManageAdmins: true,
+      canManageOwners: false,
+      canTransfer: false,
+      canManageCustomRoles: false,
+      actions: [],
+    };
+    expect(
+      builtInOptionState(R_MEMBER, {
+        mode: 'add',
+        caps: MEMBER_CAPS,
+        principalType: 'user',
+        isLastOwner: false,
+        currentBuiltInId: NO_PROJECT_ROLE,
+      })
+    ).toEqual({
+      disabled: true,
+      reason: MEMBER_TIER_REASON,
+    });
+
+    const el = await mountEditor(ALL_GROUPS, adminOnlyCaps, [R_OWNER, R_ADMIN, R_MEMBER]);
+    el.openAddDialog();
+    await el.updateComplete;
+
+    expect(radio(el, 'r-member').hasAttribute('disabled')).toBe(true);
+    expect(radio(el, 'r-member').textContent).toContain(MEMBER_TIER_REASON);
+    expect(radio(el, 'r-member').textContent).not.toContain(TIER_REASON);
+    expect(radio(el, 'r-owner').hasAttribute('disabled')).toBe(true);
+    expect(radio(el, 'r-owner').textContent).toContain(TIER_REASON);
   });
 
   it('admin Add dialog shows readable tier text for the hub governance refusal', async () => {

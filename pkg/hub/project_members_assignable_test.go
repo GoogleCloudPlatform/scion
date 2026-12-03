@@ -19,10 +19,13 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -279,6 +282,164 @@ func TestCapabilities_CanManageCustomRoles(t *testing.T) {
 	// A user with neither.
 	nobody := grpUser(t, f.store, t.Name()+"-nobody", "Nobody")
 	assert.False(t, svc.ComputeCapabilities(ctx, nobody.ID, f.projectID).CanManageCustomRoles)
+}
+
+func TestCapabilities_HubRoleBindingOverride(t *testing.T) {
+	f := setupMMRFixture(t)
+	ctx := context.Background()
+	svc := f.srv.membershipService
+
+	t.Run("hub admin with no project role gets built-in manage caps but not transfer", func(t *testing.T) {
+		hubAdmin := grpUser(t, f.store, t.Name()+"-hubadmin", "Hub Admin")
+		mmrSeedHubAdmin(t, f.store, hubAdmin.ID)
+
+		caps := svc.ComputeCapabilities(ctx, hubAdmin.ID, f.projectID)
+		assert.True(t, caps.CanManageMembers)
+		assert.True(t, caps.CanManageAdmins)
+		assert.True(t, caps.CanManageOwners)
+		assert.True(t, caps.CanManageCustomRoles)
+		assert.False(t, caps.CanTransfer, "TransferOwnership requires direct project owner")
+		assert.Equal(t, []string{"manage_members", "manage_admins", "manage_owners"}, caps.Actions)
+	})
+
+	t.Run("http members list reflects hub override for hub-override actor with no project role", func(t *testing.T) {
+		hubOverride, _ := asgHubOverrideActor(t, f)
+
+		rec := doRequestAsUser(t, f.srv, hubOverride, http.MethodGet, "/api/v1/projects/"+f.projectID+"/members", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp listProjectMembersResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.NotNil(t, resp.Capabilities)
+		assert.True(t, resp.Capabilities.CanManageMembers)
+		assert.True(t, resp.Capabilities.CanManageAdmins)
+		assert.True(t, resp.Capabilities.CanManageOwners)
+		assert.True(t, resp.Capabilities.CanManageCustomRoles)
+		assert.False(t, resp.Capabilities.CanTransfer)
+		assert.Equal(t, []string{"manage_members", "manage_admins", "manage_owners"}, resp.Capabilities.Actions)
+	})
+
+	t.Run("override absent gives no management capabilities", func(t *testing.T) {
+		nobody := grpUser(t, f.store, t.Name()+"-nobody", "Nobody")
+		caps := svc.ComputeCapabilities(ctx, nobody.ID, f.projectID)
+		assert.False(t, caps.CanManageMembers)
+		assert.False(t, caps.CanManageAdmins)
+		assert.False(t, caps.CanManageOwners)
+		assert.False(t, caps.CanManageCustomRoles)
+		assert.False(t, caps.CanTransfer)
+		assert.Empty(t, caps.Actions)
+	})
+
+	t.Run("system role_binding.delete without create does not grant override", func(t *testing.T) {
+		delOnly := grpUser(t, f.store, t.Name()+"-delonly", "Delete Only")
+		delRD := &store.RoleDefinition{
+			ID:          tid("rd-rb-del-only"),
+			Name:        "custom-rb-delete-only-" + tid("n"),
+			ScopeType:   store.RoleScopeSystem,
+			Permissions: []string{PermRoleBindingDelete},
+		}
+		_, err := f.store.CreateRoleDefinition(ctx, delRD)
+		require.NoError(t, err)
+		_, err = f.store.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID:               tid("rb-del-only"),
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      delOnly.ID,
+			RoleDefinitionID: delRD.ID,
+			ScopeType:        store.RoleScopeSystem,
+			CreatedBy:        "test",
+		})
+		require.NoError(t, err)
+
+		caps := svc.ComputeCapabilities(ctx, delOnly.ID, f.projectID)
+		assert.False(t, caps.CanManageMembers)
+		assert.False(t, caps.CanManageAdmins)
+		assert.False(t, caps.CanManageOwners)
+		assert.False(t, caps.CanManageCustomRoles)
+		assert.False(t, caps.CanTransfer)
+		assert.Empty(t, caps.Actions)
+	})
+
+	t.Run("project admin with hub role_binding.* stays admin-level (F2)", func(t *testing.T) {
+		projAdmin := grpUser(t, f.store, t.Name()+"-projadmin", "Project Admin")
+		_, err := f.store.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID:               tid("rb-pa-caps"),
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      projAdmin.ID,
+			RoleDefinitionID: f.adminRD.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          f.projectID,
+			CreatedBy:        "test",
+		})
+		require.NoError(t, err)
+		mmrSeedHubAdmin(t, f.store, projAdmin.ID)
+
+		caps := svc.ComputeCapabilities(ctx, projAdmin.ID, f.projectID)
+		assert.True(t, caps.CanManageMembers)
+		assert.False(t, caps.CanManageAdmins)
+		assert.False(t, caps.CanManageOwners)
+		assert.False(t, caps.CanManageCustomRoles)
+		assert.False(t, caps.CanTransfer)
+		assert.Equal(t, []string{"manage_members"}, caps.Actions)
+	})
+
+	t.Run("project member with hub role_binding.* stays read-only (F2)", func(t *testing.T) {
+		projMember := grpUser(t, f.store, t.Name()+"-projmember", "Project Member")
+		_, err := f.store.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID:               tid("rb-pm-caps"),
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      projMember.ID,
+			RoleDefinitionID: f.memberRD.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          f.projectID,
+			CreatedBy:        "test",
+		})
+		require.NoError(t, err)
+		mmrSeedHubAdmin(t, f.store, projMember.ID)
+
+		caps := svc.ComputeCapabilities(ctx, projMember.ID, f.projectID)
+		assert.False(t, caps.CanManageMembers)
+		assert.False(t, caps.CanManageAdmins)
+		assert.False(t, caps.CanManageOwners)
+		assert.False(t, caps.CanManageCustomRoles)
+		assert.False(t, caps.CanTransfer)
+		assert.Empty(t, caps.Actions)
+	})
+
+	t.Run("user access token does not receive hub override", func(t *testing.T) {
+		hubAdmin := grpUser(t, f.store, t.Name()+"-uat-hubadmin", "UAT Hub Admin")
+		mmrSeedHubAdmin(t, f.store, hubAdmin.ID)
+
+		tokCtx := contextWithCredentialContext(ctx, CredentialContext{Kind: CredentialKindUAT})
+		caps := svc.ComputeCapabilities(tokCtx, hubAdmin.ID, f.projectID)
+		assert.False(t, caps.CanManageMembers)
+		assert.False(t, caps.CanManageAdmins)
+		assert.False(t, caps.CanManageOwners)
+		assert.False(t, caps.CanManageCustomRoles)
+		assert.False(t, caps.CanTransfer)
+		assert.Empty(t, caps.Actions)
+	})
+
+	t.Run("store error on effective role lookup fails closed instead of triggering hub override", func(t *testing.T) {
+		hubAdmin := grpUser(t, f.store, t.Name()+"-err-hubadmin", "Err Hub Admin")
+		mmrSeedHubAdmin(t, f.store, hubAdmin.ID)
+
+		fault := &storeFaultSwitch{}
+		fault.Arm()
+		faultStore := &hubstorefakes.HookStore{
+			Store: f.store,
+			Fault: fault,
+			OnListRoleBindingsForPrincipal: func(context.Context, string, string) ([]*store.RoleBinding, error) {
+				return nil, errors.New("injected role binding lookup failure")
+			},
+		}
+		faultSvc := NewProjectMembershipService(faultStore, f.srv.authzService, slog.Default())
+		caps := faultSvc.ComputeCapabilities(ctx, hubAdmin.ID, f.projectID)
+		assert.False(t, caps.CanManageMembers)
+		assert.False(t, caps.CanManageAdmins)
+		assert.False(t, caps.CanManageOwners)
+		assert.False(t, caps.CanManageCustomRoles)
+		assert.False(t, caps.CanTransfer)
+		assert.Empty(t, caps.Actions)
+	})
 }
 
 func TestCapabilities_CanManageCustomRolesOnFlatList(t *testing.T) {

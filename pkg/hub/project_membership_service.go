@@ -1953,32 +1953,51 @@ type MembershipCapabilities struct {
 func (svc *ProjectMembershipService) ComputeCapabilities(ctx context.Context, userID, projectID string) *MembershipCapabilities {
 	caps := &MembershipCapabilities{Actions: []string{}}
 
-	effectiveRole := svc.projectEffectiveRole(ctx, userID, projectID)
-	switch effectiveRole {
-	case store.ProjectRoleOwner:
-		isDirectOwner := svc.isActorDirectOwner(ctx, userID, projectID)
-		if isDirectOwner {
-			caps.CanManageMembers = true
-			caps.CanManageAdmins = true
-			caps.CanManageOwners = true
-			caps.CanTransfer = true
-			caps.Actions = []string{
-				"manage_members", "manage_admins", "manage_owners", "transfer_ownership",
+	effectiveRole, roleErr := svc.projectEffectiveRoleFromStore(ctx, svc.store, userID, projectID)
+	if roleErr != nil {
+		svc.logger.Warn("project effective role lookup failed for capabilities (fail-closed)",
+			"user_id", userID, "project_id", projectID, "error", roleErr)
+	} else {
+		switch effectiveRole {
+		case store.ProjectRoleOwner:
+			isDirectOwner := svc.isActorDirectOwner(ctx, userID, projectID)
+			if isDirectOwner {
+				caps.CanManageMembers = true
+				caps.CanManageAdmins = true
+				caps.CanManageOwners = true
+				caps.CanTransfer = true
+				caps.Actions = []string{
+					"manage_members", "manage_admins", "manage_owners", "transfer_ownership",
+				}
+			} else {
+				// D3 guarantees groups cannot hold project-owner, so effective
+				// owner without direct binding should not happen. Log a
+				// fail-closed detection warning and grant admin-level caps.
+				svc.logger.Warn("D3 violation detection: effective owner without direct binding",
+					"user_id", userID, "project_id", projectID)
+				caps.CanManageMembers = true
+				caps.Actions = []string{"manage_members"}
 			}
-		} else {
-			// D3 guarantees groups cannot hold project-owner, so effective
-			// owner without direct binding should not happen. Log a
-			// fail-closed detection warning and grant admin-level caps.
-			svc.logger.Warn("D3 violation detection: effective owner without direct binding",
-				"user_id", userID, "project_id", projectID)
+		case store.ProjectRoleAdmin:
 			caps.CanManageMembers = true
 			caps.Actions = []string{"manage_members"}
+		case "":
+			// Hub-level role_binding override (ptone/scion#2964): when the actor
+			// has no built-in project role, system-scope role_binding.create
+			// authority bypasses the built-in governance matrix (matching
+			// AssignableRoles and SetMemberRoles). TransferOwnership still
+			// requires a direct project owner, so CanTransfer stays false.
+			if svc.actorHasHubRoleBindingAuthority(ctx, userID, MembershipOpAdd) {
+				caps.CanManageMembers = true
+				caps.CanManageAdmins = true
+				caps.CanManageOwners = true
+				caps.Actions = []string{
+					"manage_members", "manage_admins", "manage_owners",
+				}
+			}
+		default:
+			// Member or viewer: read-only.
 		}
-	case store.ProjectRoleAdmin:
-		caps.CanManageMembers = true
-		caps.Actions = []string{"manage_members"}
-	default:
-		// Member or no role: read-only.
 	}
 
 	// Custom-role authority is not a function of the built-in role switched
