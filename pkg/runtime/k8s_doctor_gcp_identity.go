@@ -27,6 +27,7 @@ import (
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/k8s"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
@@ -65,13 +66,16 @@ const (
 	gcpMetaStatusNotFound
 	gcpMetaStatusUnavailable
 	gcpMetaStatusTimeout
+	gcpMetaStatusHTTPError
 	gcpMetaStatusMalformed
 	gcpMetaStatusOversized
+	gcpMetaStatusUnrecognised
 )
 
 type gcpMetaFetchResult struct {
-	value  string
-	status gcpMetaValueStatus
+	value      string
+	status     gcpMetaValueStatus
+	httpStatus int
 }
 
 type workloadIdentityBindingStatus int
@@ -133,7 +137,7 @@ func (r *KubernetesRuntime) checkDoctorGCPIdentity(namespace string) CheckResult
 			Name:        gcpIdentityCheck,
 			Status:      "info",
 			Message:     fmt.Sprintf("GCP metadata server not probed (doctor is not running in-cluster; agent pod GCP identity cannot be observed from outside the cluster); %s", wiSummary),
-			Remediation: gcpIdentityRemediation(wi),
+			Remediation: gcpIdentityRemediation(),
 		}
 	}
 
@@ -145,6 +149,9 @@ func (r *KubernetesRuntime) checkDoctorGCPIdentity(namespace string) CheckResult
 	if client == nil {
 		client = newGCPMetadataHTTPClient(timeout)
 	}
+	if r.gcpMetadataClientObserver != nil {
+		r.gcpMetadataClientObserver(client)
+	}
 	baseURL := strings.TrimRight(r.gcpMetadataBaseURL, "/")
 	if baseURL == "" {
 		baseURL = defaultGCPMetadataBaseURL
@@ -153,13 +160,13 @@ func (r *KubernetesRuntime) checkDoctorGCPIdentity(namespace string) CheckResult
 	probeCtx, probeCancel := context.WithTimeout(ctx, timeout)
 	defer probeCancel()
 
-	emailRes := fetchGCPMetadataValue(probeCtx, client, baseURL, gcpMetadataEmailPath, isValidGCPServiceAccountEmail)
+	emailRes := fetchGCPMetadataValue(probeCtx, client, baseURL, gcpMetadataEmailPath, isValidGCPIdentityValue, gcpMetaStatusUnrecognised)
 	if emailRes.status == gcpMetaStatusUnavailable {
 		return CheckResult{
 			Name:        gcpIdentityCheck,
 			Status:      "info",
 			Message:     fmt.Sprintf("GCP metadata server not reachable from the doctor pod (not running on GCP or metadata unavailable); %s", wiSummary),
-			Remediation: gcpIdentityRemediation(wi),
+			Remediation: gcpIdentityRemediation(),
 		}
 	}
 	if emailRes.status == gcpMetaStatusTimeout {
@@ -167,17 +174,33 @@ func (r *KubernetesRuntime) checkDoctorGCPIdentity(namespace string) CheckResult
 			Name:        gcpIdentityCheck,
 			Status:      "warn",
 			Message:     fmt.Sprintf("GCP metadata server timed out from the doctor pod after %s; %s", timeout, wiSummary),
-			Remediation: gcpIdentityRemediation(wi),
+			Remediation: gcpIdentityRemediation(),
+		}
+	}
+	if emailRes.status == gcpMetaStatusHTTPError {
+		return CheckResult{
+			Name:        gcpIdentityCheck,
+			Status:      "warn",
+			Message:     fmt.Sprintf("GCP metadata server error (HTTP %d) from the doctor pod; %s", emailRes.httpStatus, wiSummary),
+			Remediation: gcpIdentityRemediation(),
 		}
 	}
 
-	projRes := fetchGCPMetadataValue(probeCtx, client, baseURL, gcpMetadataProjectIDPath, isValidGCPProjectID)
+	projRes := fetchGCPMetadataValue(probeCtx, client, baseURL, gcpMetadataProjectIDPath, isValidGCPProjectID, gcpMetaStatusMalformed)
 	if projRes.status == gcpMetaStatusTimeout {
 		return CheckResult{
 			Name:        gcpIdentityCheck,
 			Status:      "warn",
 			Message:     fmt.Sprintf("GCP metadata server timed out from the doctor pod after %s; %s", timeout, wiSummary),
-			Remediation: gcpIdentityRemediation(wi),
+			Remediation: gcpIdentityRemediation(),
+		}
+	}
+	if projRes.status == gcpMetaStatusHTTPError {
+		return CheckResult{
+			Name:        gcpIdentityCheck,
+			Status:      "warn",
+			Message:     fmt.Sprintf("GCP metadata server error (HTTP %d) from the doctor pod; %s", projRes.httpStatus, wiSummary),
+			Remediation: gcpIdentityRemediation(),
 		}
 	}
 
@@ -186,7 +209,7 @@ func (r *KubernetesRuntime) checkDoctorGCPIdentity(namespace string) CheckResult
 			Name:        gcpIdentityCheck,
 			Status:      "warn",
 			Message:     fmt.Sprintf("GCP metadata server returned an oversized response to the doctor pod; %s", wiSummary),
-			Remediation: gcpIdentityRemediation(wi),
+			Remediation: gcpIdentityRemediation(),
 		}
 	}
 	if emailRes.status == gcpMetaStatusMalformed || projRes.status == gcpMetaStatusMalformed {
@@ -194,12 +217,18 @@ func (r *KubernetesRuntime) checkDoctorGCPIdentity(namespace string) CheckResult
 			Name:        gcpIdentityCheck,
 			Status:      "warn",
 			Message:     fmt.Sprintf("GCP metadata server returned a malformed response to the doctor pod; %s", wiSummary),
-			Remediation: gcpIdentityRemediation(wi),
+			Remediation: gcpIdentityRemediation(),
 		}
 	}
 
 	if emailRes.status == gcpMetaStatusOK {
-		parts := []string{fmt.Sprintf("GCP identity of the doctor pod (not agent pods): service account=%s", emailRes.value)}
+		var identityPart string
+		if isWorkloadIdentityPoolPrincipal(emailRes.value) {
+			identityPart = fmt.Sprintf("GCP identity of the doctor pod (not agent pods): Workload Identity Federation principal of its KSA (pool=%s, no GSA impersonation)", emailRes.value)
+		} else {
+			identityPart = fmt.Sprintf("GCP identity of the doctor pod (not agent pods): service account=%s", emailRes.value)
+		}
+		parts := []string{identityPart}
 		if projRes.status == gcpMetaStatusOK {
 			parts = append(parts, fmt.Sprintf("project=%s", projRes.value))
 		}
@@ -207,7 +236,20 @@ func (r *KubernetesRuntime) checkDoctorGCPIdentity(namespace string) CheckResult
 			Name:        gcpIdentityCheck,
 			Status:      "info",
 			Message:     fmt.Sprintf("%s; %s", strings.Join(parts, ", "), wiSummary),
-			Remediation: gcpIdentityRemediation(wi),
+			Remediation: gcpIdentityRemediation(),
+		}
+	}
+
+	if emailRes.status == gcpMetaStatusUnrecognised {
+		msg := "GCP identity of the doctor pod (not agent pods): unrecognised identity format"
+		if projRes.status == gcpMetaStatusOK {
+			msg = fmt.Sprintf("%s (project=%s)", msg, projRes.value)
+		}
+		return CheckResult{
+			Name:        gcpIdentityCheck,
+			Status:      "info",
+			Message:     fmt.Sprintf("%s; %s", msg, wiSummary),
+			Remediation: gcpIdentityRemediation(),
 		}
 	}
 
@@ -220,7 +262,7 @@ func (r *KubernetesRuntime) checkDoctorGCPIdentity(namespace string) CheckResult
 			Name:        gcpIdentityCheck,
 			Status:      "info",
 			Message:     fmt.Sprintf("%s; %s", msg, wiSummary),
-			Remediation: gcpIdentityRemediation(wi),
+			Remediation: gcpIdentityRemediation(),
 		}
 	}
 
@@ -228,11 +270,11 @@ func (r *KubernetesRuntime) checkDoctorGCPIdentity(namespace string) CheckResult
 		Name:        gcpIdentityCheck,
 		Status:      "info",
 		Message:     fmt.Sprintf("GCP metadata server not reachable from the doctor pod (not running on GCP or metadata unavailable); %s", wiSummary),
-		Remediation: gcpIdentityRemediation(wi),
+		Remediation: gcpIdentityRemediation(),
 	}
 }
 
-func fetchGCPMetadataValue(ctx context.Context, client *http.Client, baseURL, path string, validate func(string) bool) gcpMetaFetchResult {
+func fetchGCPMetadataValue(ctx context.Context, client *http.Client, baseURL, path string, validate func(string) bool, invalidStatus gcpMetaValueStatus) gcpMetaFetchResult {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+path, nil)
 	if err != nil {
 		return gcpMetaFetchResult{status: gcpMetaStatusUnavailable}
@@ -261,7 +303,7 @@ func fetchGCPMetadataValue(ctx context.Context, client *http.Client, baseURL, pa
 	case http.StatusOK:
 		// continue
 	default:
-		return gcpMetaFetchResult{status: gcpMetaStatusMalformed}
+		return gcpMetaFetchResult{status: gcpMetaStatusHTTPError, httpStatus: resp.StatusCode}
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, gcpMetadataMaxResponseBytes+1))
@@ -275,15 +317,18 @@ func fetchGCPMetadataValue(ctx context.Context, client *http.Client, baseURL, pa
 		return gcpMetaFetchResult{status: gcpMetaStatusOversized}
 	}
 
-	// Reject multi-line responses before sanitization so line injection cannot
-	// masquerade as a valid identity fact.
+	// Reject multi-line responses and values containing control or bidi
+	// characters rather than sanitising them into a valid-looking value.
 	trimmed := strings.TrimRight(string(body), "\r\n")
-	if strings.ContainsAny(trimmed, "\r\n") {
+	if strings.ContainsAny(trimmed, "\r\n") || util.StripControlChars(trimmed) != trimmed {
 		return gcpMetaFetchResult{status: gcpMetaStatusMalformed}
 	}
-	cleaned := strings.TrimSpace(util.StripControlChars(trimmed))
-	if !validate(cleaned) {
+	cleaned := strings.TrimSpace(trimmed)
+	if cleaned == "" {
 		return gcpMetaFetchResult{status: gcpMetaStatusMalformed}
+	}
+	if !validate(cleaned) {
+		return gcpMetaFetchResult{status: invalidStatus}
 	}
 	return gcpMetaFetchResult{value: cleaned, status: gcpMetaStatusOK}
 }
@@ -294,6 +339,46 @@ func isTimeoutErr(ctx context.Context, err error) bool {
 	}
 	var netErr net.Error
 	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+func isValidGCPIdentityValue(s string) bool {
+	return isValidGCPServiceAccountEmail(s) || isWorkloadIdentityPoolPrincipal(s)
+}
+
+// isWorkloadIdentityPoolPrincipal validates a GKE Workload Identity Federation
+// pool principal of the form "<project-id>.svc.id.goog" (or domain-scoped
+// "<project-id>.<domain>.svc.id.goog"), which GKE's metadata server may return
+// when a pod's KSA has no GSA impersonation annotation.
+func isWorkloadIdentityPoolPrincipal(s string) bool {
+	if s == "" || len(s) > gcpIdentityMaxValueLen {
+		return false
+	}
+	prefix, ok := strings.CutSuffix(s, config.WorkloadIdentityPoolSuffix)
+	if !ok || prefix == "" {
+		return false
+	}
+	if prefix[0] < 'a' || prefix[0] > 'z' {
+		return false
+	}
+	last := prefix[len(prefix)-1]
+	isLastLower := last >= 'a' && last <= 'z'
+	isLastDigit := last >= '0' && last <= '9'
+	if !isLastLower && !isLastDigit {
+		return false
+	}
+	for i := 0; i < len(prefix); i++ {
+		c := prefix[i]
+		isLower := c >= 'a' && c <= 'z'
+		isDigit := c >= '0' && c <= '9'
+		isAllowedPunct := c == '-' || c == '.'
+		if !isLower && !isDigit && !isAllowedPunct {
+			return false
+		}
+		if c == '.' && i > 0 && prefix[i-1] == '.' {
+			return false
+		}
+	}
+	return true
 }
 
 func isValidGCPServiceAccountEmail(s string) bool {
@@ -361,11 +446,11 @@ func (r *KubernetesRuntime) probeWorkloadIdentityBinding(ctx context.Context, na
 		res.status = wiBindingAbsent
 		return res
 	}
-	if strings.ContainsAny(raw, "\r\n") {
+	if strings.ContainsAny(raw, "\r\n") || util.StripControlChars(raw) != raw {
 		res.status = wiBindingInvalid
 		return res
 	}
-	gsa := sanitizeSingleLineIdentity(raw)
+	gsa := strings.TrimSpace(raw)
 	if !isValidGCPServiceAccountEmail(gsa) {
 		res.status = wiBindingInvalid
 		return res
@@ -395,9 +480,10 @@ func sanitizeSingleLineIdentity(s string) string {
 func formatWorkloadIdentityBinding(wi workloadIdentityBinding, namespace string) string {
 	ns := sanitizeSingleLineIdentity(namespace)
 	const scopeNote = "used by passthrough/block pods without a configured KSA; assign-mode pods use mapped or discovered KSAs, which this check cannot determine"
+	const presentBlockCaution = "caution: block-mode pods without kubernetes_block_service_account run as this KSA and receive this GSA; block mode's zero-privilege precondition requires the default KSA to have no iam.gke.io/gcp-service-account annotation"
 	switch wi.status {
 	case wiBindingPresent:
-		return fmt.Sprintf("namespace %q ServiceAccount %q workload identity binding=present (%s) (%s)", ns, wi.saName, wi.gsaEmail, scopeNote)
+		return fmt.Sprintf("namespace %q ServiceAccount %q workload identity binding=present (%s) (%s; %s)", ns, wi.saName, wi.gsaEmail, scopeNote, presentBlockCaution)
 	case wiBindingInvalid:
 		return fmt.Sprintf("namespace %q ServiceAccount %q workload identity binding=invalid (%s)", ns, wi.saName, scopeNote)
 	case wiBindingAbsent:
@@ -407,10 +493,7 @@ func formatWorkloadIdentityBinding(wi workloadIdentityBinding, namespace string)
 	}
 }
 
-func gcpIdentityRemediation(wi workloadIdentityBinding) string {
-	if wi.status == wiBindingPresent {
-		return ""
-	}
+func gcpIdentityRemediation() string {
 	return "Do not grant agent IAM roles to the doctor process's identity. " +
 		"To inspect an agent pod's effective GCP identity, check the pod's spec.serviceAccountName " +
 		"(or kubernetes_service_account_mappings in broker settings for assign-mode pods) and that ServiceAccount's " +

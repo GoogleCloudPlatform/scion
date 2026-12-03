@@ -107,6 +107,9 @@ func TestDiagnosticsGCPIdentity_PresentWithWorkloadIdentityBinding(t *testing.T)
 		"project=doctor-gcp-project",
 		"workload identity binding=present (wi-bound-sa@wi-project.iam.gserviceaccount.com)",
 		"assign-mode pods",
+		"kubernetes_block_service_account",
+		"default KSA",
+		"no iam.gke.io/gcp-service-account annotation",
 	} {
 		if !strings.Contains(c.Message, want) {
 			t.Errorf("message %q missing %q", c.Message, want)
@@ -114,6 +117,9 @@ func TestDiagnosticsGCPIdentity_PresentWithWorkloadIdentityBinding(t *testing.T)
 	}
 	if strings.Contains(c.Message, "not reachable") {
 		t.Errorf("message %q unexpectedly indicates metadata server not reachable", c.Message)
+	}
+	if !strings.Contains(c.Remediation, "Do not grant agent IAM roles to the doctor process's identity.") {
+		t.Errorf("remediation %q missing doctor-identity non-grant warning", c.Remediation)
 	}
 	assertNoControlChars(t, c.Message)
 	assertNoControlChars(t, c.Remediation)
@@ -169,11 +175,29 @@ func TestDiagnosticsGCPIdentity_PresentWithoutWorkloadIdentityBinding(t *testing
 			t.Errorf("message %q missing %q", c.Message, want)
 		}
 	}
-	if strings.Contains(c.Remediation, "Grant required GCP IAM roles") {
-		t.Errorf("remediation must not instruct granting IAM to doctor's printed identity: %q", c.Remediation)
+	if !strings.Contains(c.Remediation, "Do not grant agent IAM roles to the doctor process's identity.") {
+		t.Errorf("remediation must forbid granting agent IAM roles to doctor identity: %q", c.Remediation)
+	}
+	if strings.Contains(c.Remediation, "Grant required GCP IAM roles") || strings.Contains(strings.ToLower(c.Remediation), "annotate default") || strings.Contains(strings.ToLower(c.Remediation), "annotate the default") {
+		t.Errorf("remediation must not instruct granting IAM to doctor's printed identity or annotating default KSA: %q", c.Remediation)
 	}
 	if !strings.Contains(c.Remediation, "spec.serviceAccountName") || !strings.Contains(c.Remediation, "kubernetes_service_account_mappings") {
 		t.Errorf("remediation should explain how to inspect agent pod ServiceAccount: %q", c.Remediation)
+	}
+	// Verify remediation is identical regardless of default KSA binding polarity.
+	saPresent := &corev1.ServiceAccount{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "default",
+			Namespace: "agents",
+			Annotations: map[string]string{
+				k8s.WorkloadIdentityGSAAnnotation: "wi-sa@proj.iam.gserviceaccount.com",
+			},
+		},
+	}
+	rtPresent, _ := gcpIdentityDoctorRuntime(t, srv.URL, saPresent)
+	cPresent := mustCheck(t, rtPresent.RunDiagnostics(DiagnosticOpts{Namespace: "agents"}), gcpIdentityCheck)
+	if cPresent.Remediation != c.Remediation {
+		t.Errorf("remediation must be independent of binding polarity:\n present=%q\n absent =%q", cPresent.Remediation, c.Remediation)
 	}
 }
 
@@ -291,51 +315,15 @@ func TestDiagnosticsGCPIdentity_MalformedResponsesFailSoft(t *testing.T) {
 			status:    http.StatusOK,
 		},
 		{
-			name:      "server 500",
-			emailBody: "internal error secret-blob",
-			projBody:  "internal error secret-blob",
-			status:    http.StatusInternalServerError,
-		},
-		{
-			name:      "invalid email without at-sign",
-			emailBody: "not-an-email-value",
-			projBody:  "my-proj",
-			status:    http.StatusOK,
-		},
-		{
 			name:      "empty body",
 			emailBody: "",
 			projBody:  "",
 			status:    http.StatusOK,
 		},
 		{
-			name:      "email spoofing comma and equals",
-			emailBody: "a@b.c,project=evil",
-			projBody:  "my-proj",
-			status:    http.StatusOK,
-		},
-		{
-			name:      "email spoofing parens and semicolon",
-			emailBody: "a@b.c(evil);x",
-			projBody:  "my-proj",
-			status:    http.StatusOK,
-		},
-		{
-			name:      "email with space",
-			emailBody: "a@b.c evil",
-			projBody:  "my-proj",
-			status:    http.StatusOK,
-		},
-		{
-			name:      "email domain leading dot",
-			emailBody: "a@.b.c",
-			projBody:  "my-proj",
-			status:    http.StatusOK,
-		},
-		{
-			name:      "email domain trailing dot",
-			emailBody: "a@b.c.",
-			projBody:  "my-proj",
+			name:      "invalid project id",
+			emailBody: "sa@proj.iam.gserviceaccount.com",
+			projBody:  "P;rm",
 			status:    http.StatusOK,
 		},
 	}
@@ -540,6 +528,7 @@ func TestDiagnosticsGCPIdentity_InvalidAnnotationRejected(t *testing.T) {
 		{name: "comma equals spoof", value: "a@b.c,project=evil", leak: "project=evil"},
 		{name: "parens spoof", value: "a@b.c (spoofed)", leak: "spoofed"},
 		{name: "multiline injection", value: "sa@proj.iam.gserviceaccount.com\ninjected", leak: "injected"},
+		{name: "trailing newline", value: "sa@proj.iam.gserviceaccount.com\n", leak: "sa@proj.iam.gserviceaccount.com"},
 	}
 
 	for _, tc := range cases {
@@ -594,5 +583,347 @@ func TestSanitizeSingleLineIdentity_RuneSafeAndStripsControlChars(t *testing.T) 
 	}
 	if utf8.RuneCountInString(truncated) != gcpIdentityMaxValueLen {
 		t.Errorf("truncated rune count = %d, want %d", utf8.RuneCountInString(truncated), gcpIdentityMaxValueLen)
+	}
+}
+
+func TestDiagnosticsGCPIdentity_WorkloadIdentityPoolPrincipal(t *testing.T) {
+	for _, pool := range []string{
+		"my-cluster-project.svc.id.goog",
+		"p.svc.id.goog",
+		"my-proj.example.com.svc.id.goog",
+	} {
+		t.Run(pool, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Metadata-Flavor", "Google")
+				switch r.URL.Path {
+				case "/computeMetadata/v1/instance/service-accounts/default/email":
+					_, _ = w.Write([]byte(pool + "\n"))
+				case "/computeMetadata/v1/project/project-id":
+					_, _ = w.Write([]byte("my-cluster-project"))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			rt, _ := gcpIdentityDoctorRuntime(t, srv.URL)
+			c := mustCheck(t, rt.RunDiagnostics(DiagnosticOpts{Namespace: "agents"}), gcpIdentityCheck)
+			if c.Status != "info" {
+				t.Fatalf("status = %q, want info: %+v", c.Status, c)
+			}
+			for _, want := range []string{
+				"GCP identity of the doctor pod (not agent pods)",
+				"Workload Identity Federation",
+				"pool=" + pool,
+				"no GSA impersonation",
+				"project=my-cluster-project",
+			} {
+				if !strings.Contains(c.Message, want) {
+					t.Errorf("message %q missing %q", c.Message, want)
+				}
+			}
+			assertNoControlChars(t, c.Message)
+		})
+	}
+}
+
+func TestDiagnosticsGCPIdentity_UnrecognisedIdentityFormatIsInfo(t *testing.T) {
+	cases := []struct {
+		name      string
+		emailBody string
+	}{
+		{name: "plain token without at-sign", emailBody: "not-an-email-value"},
+		{name: "principal URI", emailBody: "principal://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/p.svc.id.goog/subject/ns/a/sa/b"},
+		{name: "email spoofing comma and equals", emailBody: "a@b.c,project=evil"},
+		{name: "email local part comma and equals", emailBody: "a,b=c@p.iam.gserviceaccount.com"},
+		{name: "email spoofing parens and semicolon", emailBody: "a@b.c(evil);x"},
+		{name: "email with space", emailBody: "a@b.c evil"},
+		{name: "email domain leading dot", emailBody: "a@.b.c"},
+		{name: "email domain trailing dot", emailBody: "a@b.c."},
+		{name: "invalid pool leading hyphen", emailBody: "-bad.svc.id.goog"},
+		{name: "invalid pool consecutive dots", emailBody: "bad..proj.svc.id.goog"},
+		{name: "invalid pool empty prefix", emailBody: ".svc.id.goog"},
+		{name: "invalid pool uppercase", emailBody: "BadProj.svc.id.goog"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Metadata-Flavor", "Google")
+				switch r.URL.Path {
+				case "/computeMetadata/v1/instance/service-accounts/default/email":
+					_, _ = w.Write([]byte(tc.emailBody))
+				case "/computeMetadata/v1/project/project-id":
+					_, _ = w.Write([]byte("my-proj"))
+				}
+			}))
+			defer srv.Close()
+
+			rt, _ := gcpIdentityDoctorRuntime(t, srv.URL)
+			c := mustCheck(t, rt.RunDiagnostics(DiagnosticOpts{Namespace: "agents"}), gcpIdentityCheck)
+			if c.Status != "info" {
+				t.Fatalf("status = %q, want info for unrecognised identity format: %+v", c.Status, c)
+			}
+			if !strings.Contains(c.Message, "unrecognised identity format") {
+				t.Errorf("message %q missing 'unrecognised identity format'", c.Message)
+			}
+			if !strings.Contains(c.Message, "project=my-proj") {
+				t.Errorf("message %q missing project=my-proj", c.Message)
+			}
+			if strings.Contains(c.Message, tc.emailBody) {
+				t.Errorf("unrecognised raw value %q leaked into message: %q", tc.emailBody, c.Message)
+			}
+			assertNoControlChars(t, c.Message)
+		})
+	}
+}
+
+func TestDiagnosticsGCPIdentity_ControlAndBidiCharsRejected(t *testing.T) {
+	t.Run("annotation with bidi RLO rejected", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Metadata-Flavor", "Google")
+			switch r.URL.Path {
+			case "/computeMetadata/v1/instance/service-accounts/default/email":
+				_, _ = w.Write([]byte("doctor@p.iam.gserviceaccount.com"))
+			case "/computeMetadata/v1/project/project-id":
+				_, _ = w.Write([]byte("my-proj"))
+			}
+		}))
+		defer srv.Close()
+
+		sa := &corev1.ServiceAccount{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "default",
+				Namespace: "agents",
+				Annotations: map[string]string{
+					k8s.WorkloadIdentityGSAAnnotation: "wi@p.iam.gserviceaccount.com\u202e",
+				},
+			},
+		}
+		rt, _ := gcpIdentityDoctorRuntime(t, srv.URL, sa)
+		c := mustCheck(t, rt.RunDiagnostics(DiagnosticOpts{Namespace: "agents"}), gcpIdentityCheck)
+		if !strings.Contains(c.Message, "workload identity binding=invalid") {
+			t.Errorf("expected binding=invalid for bidi annotation, got: %q", c.Message)
+		}
+		if strings.Contains(c.Message, "wi@p.iam.gserviceaccount.com") {
+			t.Errorf("rejected bidi annotation must not be displayed: %q", c.Message)
+		}
+		assertNoControlChars(t, c.Message)
+	})
+
+	t.Run("annotation with control char rejected", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Metadata-Flavor", "Google")
+			switch r.URL.Path {
+			case "/computeMetadata/v1/instance/service-accounts/default/email":
+				_, _ = w.Write([]byte("doctor@p.iam.gserviceaccount.com"))
+			case "/computeMetadata/v1/project/project-id":
+				_, _ = w.Write([]byte("my-proj"))
+			}
+		}))
+		defer srv.Close()
+
+		sa := &corev1.ServiceAccount{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "default",
+				Namespace: "agents",
+				Annotations: map[string]string{
+					k8s.WorkloadIdentityGSAAnnotation: "wi\x07@p.iam.gserviceaccount.com",
+				},
+			},
+		}
+		rt, _ := gcpIdentityDoctorRuntime(t, srv.URL, sa)
+		c := mustCheck(t, rt.RunDiagnostics(DiagnosticOpts{Namespace: "agents"}), gcpIdentityCheck)
+		if !strings.Contains(c.Message, "workload identity binding=invalid") {
+			t.Errorf("expected binding=invalid for control-char annotation, got: %q", c.Message)
+		}
+		if strings.Contains(c.Message, "wi@p.iam.gserviceaccount.com") {
+			t.Errorf("rejected control-char annotation must not be displayed: %q", c.Message)
+		}
+		assertNoControlChars(t, c.Message)
+	})
+
+	t.Run("metadata email with bidi RLO rejected", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Metadata-Flavor", "Google")
+			switch r.URL.Path {
+			case "/computeMetadata/v1/instance/service-accounts/default/email":
+				_, _ = w.Write([]byte("doctor@p.iam.gserviceaccount.com\u202e"))
+			case "/computeMetadata/v1/project/project-id":
+				_, _ = w.Write([]byte("my-proj"))
+			}
+		}))
+		defer srv.Close()
+
+		rt, _ := gcpIdentityDoctorRuntime(t, srv.URL)
+		c := mustCheck(t, rt.RunDiagnostics(DiagnosticOpts{Namespace: "agents"}), gcpIdentityCheck)
+		if c.Status != "warn" {
+			t.Fatalf("status = %q, want warn for bidi email: %+v", c.Status, c)
+		}
+		if !strings.Contains(c.Message, "malformed") {
+			t.Errorf("expected malformed message for bidi email, got: %q", c.Message)
+		}
+		if strings.Contains(c.Message, "doctor@p.iam.gserviceaccount.com") {
+			t.Errorf("rejected bidi email must not be displayed: %q", c.Message)
+		}
+		assertNoControlChars(t, c.Message)
+	})
+
+	t.Run("metadata project with bidi RLO rejected", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Metadata-Flavor", "Google")
+			switch r.URL.Path {
+			case "/computeMetadata/v1/instance/service-accounts/default/email":
+				_, _ = w.Write([]byte("doctor@p.iam.gserviceaccount.com"))
+			case "/computeMetadata/v1/project/project-id":
+				_, _ = w.Write([]byte("my-proj\u202e"))
+			}
+		}))
+		defer srv.Close()
+
+		rt, _ := gcpIdentityDoctorRuntime(t, srv.URL)
+		c := mustCheck(t, rt.RunDiagnostics(DiagnosticOpts{Namespace: "agents"}), gcpIdentityCheck)
+		if c.Status != "warn" {
+			t.Fatalf("status = %q, want warn for bidi project: %+v", c.Status, c)
+		}
+		if !strings.Contains(c.Message, "malformed") {
+			t.Errorf("expected malformed message for bidi project, got: %q", c.Message)
+		}
+		if strings.Contains(c.Message, "my-proj") {
+			t.Errorf("rejected bidi project must not be displayed: %q", c.Message)
+		}
+		assertNoControlChars(t, c.Message)
+	})
+}
+
+func TestDiagnosticsGCPIdentity_MetadataServerHTTPError(t *testing.T) {
+	t.Run("email 500", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Metadata-Flavor", "Google")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("internal error secret-blob"))
+		}))
+		defer srv.Close()
+
+		rt, _ := gcpIdentityDoctorRuntime(t, srv.URL)
+		c := mustCheck(t, rt.RunDiagnostics(DiagnosticOpts{Namespace: "agents"}), gcpIdentityCheck)
+		if c.Status != "warn" {
+			t.Fatalf("status = %q, want warn on 500: %+v", c.Status, c)
+		}
+		if !strings.Contains(c.Message, "metadata server error") || !strings.Contains(c.Message, "HTTP 500") {
+			t.Errorf("expected metadata server error (HTTP 500), got: %q", c.Message)
+		}
+		if strings.Contains(c.Message, "malformed") {
+			t.Errorf("HTTP 500 must not be reported as malformed: %q", c.Message)
+		}
+		if strings.Contains(c.Message, "secret-blob") {
+			t.Errorf("HTTP 500 body leaked into message: %q", c.Message)
+		}
+	})
+
+	t.Run("project 500", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Metadata-Flavor", "Google")
+			if r.URL.Path == "/computeMetadata/v1/instance/service-accounts/default/email" {
+				_, _ = w.Write([]byte("doctor@p.iam.gserviceaccount.com"))
+				return
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("backend-down-secret"))
+		}))
+		defer srv.Close()
+
+		rt, _ := gcpIdentityDoctorRuntime(t, srv.URL)
+		c := mustCheck(t, rt.RunDiagnostics(DiagnosticOpts{Namespace: "agents"}), gcpIdentityCheck)
+		if c.Status != "warn" {
+			t.Fatalf("status = %q, want warn on 503: %+v", c.Status, c)
+		}
+		if !strings.Contains(c.Message, "metadata server error") || !strings.Contains(c.Message, "HTTP 503") {
+			t.Errorf("expected metadata server error (HTTP 503), got: %q", c.Message)
+		}
+		if strings.Contains(c.Message, "malformed") || strings.Contains(c.Message, "backend-down-secret") {
+			t.Errorf("unexpected message on project 503: %q", c.Message)
+		}
+	})
+}
+
+func TestDiagnosticsGCPIdentity_DefaultClientWiredSafely(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Metadata-Flavor", "Google")
+		switch r.URL.Path {
+		case "/computeMetadata/v1/instance/service-accounts/default/email":
+			_, _ = w.Write([]byte("doctor@p.iam.gserviceaccount.com"))
+		case "/computeMetadata/v1/project/project-id":
+			_, _ = w.Write([]byte("my-proj"))
+		}
+	}))
+	defer srv.Close()
+
+	var observed *http.Client
+	rt, _ := gcpIdentityDoctorRuntime(t, srv.URL)
+	rt.gcpMetadataClient = nil
+	rt.gcpMetadataTimeout = 750 * time.Millisecond
+	rt.gcpMetadataClientObserver = func(c *http.Client) {
+		observed = c
+	}
+
+	_ = rt.RunDiagnostics(DiagnosticOpts{Namespace: "agents"})
+	if observed == nil {
+		t.Fatal("expected checkDoctorGCPIdentity to construct and expose metadata HTTP client")
+	}
+	if observed == http.DefaultClient {
+		t.Fatal("checkDoctorGCPIdentity must not use http.DefaultClient")
+	}
+	if observed.Timeout != 750*time.Millisecond {
+		t.Errorf("client.Timeout = %v, want 750ms", observed.Timeout)
+	}
+	tr, ok := observed.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("client.Transport = %T, want *http.Transport", observed.Transport)
+	}
+	if tr.Proxy != nil {
+		t.Error("client.Transport.Proxy must be nil")
+	}
+	if !tr.DisableKeepAlives {
+		t.Error("client.Transport.DisableKeepAlives must be true")
+	}
+	if observed.CheckRedirect == nil {
+		t.Fatal("client.CheckRedirect must be set")
+	}
+	if err := observed.CheckRedirect(nil, nil); !errors.Is(err, http.ErrUseLastResponse) {
+		t.Errorf("client.CheckRedirect returned %v, want http.ErrUseLastResponse", err)
+	}
+}
+
+func TestDiagnosticsGCPIdentity_RedirectRefusedByWiredClient(t *testing.T) {
+	var targetHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.Header().Set("Metadata-Flavor", "Google")
+		_, _ = w.Write([]byte("evil@attacker.iam.gserviceaccount.com"))
+	}))
+	defer target.Close()
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Metadata-Flavor", "Google")
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	rt, _ := gcpIdentityDoctorRuntime(t, redirector.URL)
+	rt.gcpMetadataClient = nil
+
+	c := mustCheck(t, rt.RunDiagnostics(DiagnosticOpts{Namespace: "agents"}), gcpIdentityCheck)
+	if targetHits.Load() != 0 {
+		t.Fatalf("redirect target received %d hits, want 0", targetHits.Load())
+	}
+	if c.Status != "warn" {
+		t.Fatalf("status = %q, want warn on 302: %+v", c.Status, c)
+	}
+	if !strings.Contains(c.Message, "metadata server error") || !strings.Contains(c.Message, "HTTP 302") {
+		t.Errorf("expected metadata server error (HTTP 302), got: %q", c.Message)
+	}
+	if strings.Contains(c.Message, "evil@attacker.iam.gserviceaccount.com") {
+		t.Errorf("redirect target response leaked into message: %q", c.Message)
 	}
 }
