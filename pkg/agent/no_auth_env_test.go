@@ -235,6 +235,23 @@ func TestNoAuthEnv_OnlyInNoAuthMode(t *testing.T) {
 			hcEnvBus: "disabled:",
 			wantBus:  "disabled:",
 		},
+		{
+			// The opt-out the copilot README documents: an explicit
+			// value beats both the harness config's disabled: and
+			// no-auth-env.yaml.
+			name:        "no-auth opt-out beats the harness env and no-auth-env.yaml",
+			harnessAuth: "none",
+			env:         map[string]string{"DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus"},
+			hcEnvBus:    "disabled:",
+			wantNoAuth:  true,
+			wantBus:     "unix:path=/run/user/1000/bus",
+		},
+		{
+			name:     "api-key opt-out beats the harness env",
+			env:      map[string]string{"COPILOT_GITHUB_TOKEN": "test-token", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus"},
+			hcEnvBus: "disabled:",
+			wantBus:  "unix:path=/run/user/1000/bus",
+		},
 	}
 
 	for _, tc := range cases {
