@@ -56,6 +56,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/hostlimits"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
@@ -4220,15 +4221,32 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 	// Layer-1 settings (these should use SCION_SEED_* instead).
 	opsettings.LogDeprecatedServerEnv(envKoanf, slog.Default())
 
+	// Resolve startup experiment override seeds (server.hub.experiments +
+	// SCION_SEED_SERVER_HUB_EXPERIMENTS) before syncing hub_settings. Unknown
+	// registered names warn and skip; malformed syntax or invalid booleans
+	// fail startup.
+	seededExperiments, err := resolveStartupExperimentSeeds(cfg, os.Getenv(config.SeedExperimentsEnvVar), experiments.Default(), slog.Default())
+	if err != nil {
+		return fmt.Errorf("resolving startup experiment seeds: %w", err)
+	}
+
 	// --- Every-boot re-sync under advisory lock ---
-	// In external relay mode, seed hub.conduit=true before writing the _meta
-	// bootstrap sentinel so a concurrently starting --role relay never observes
-	// _meta present while experiments is still absent.
+	// Seed configured startup experiment overrides (and in external relay mode,
+	// hub.conduit=true) before writing the _meta bootstrap sentinel so a
+	// concurrently starting --role relay never observes _meta present while
+	// experiments is still absent.
 	var beforeMeta func(context.Context) error
-	if cfg != nil && cfg.Hub.Conduit.ExternalRelay() {
+	if len(seededExperiments) > 0 || (cfg != nil && cfg.Hub.Conduit.ExternalRelay()) {
 		beforeMeta = func(ctx context.Context) error {
-			if err := seedExternalRelayConduitExperiment(ctx, settingStore); err != nil {
-				return fmt.Errorf("bootstrapping hub.conduit for external relay mode: %w", err)
+			if len(seededExperiments) > 0 {
+				if err := seedStartupExperiments(ctx, settingStore, seededExperiments); err != nil {
+					return fmt.Errorf("seeding startup experiments: %w", err)
+				}
+			}
+			if cfg != nil && cfg.Hub.Conduit.ExternalRelay() {
+				if err := seedExternalRelayConduitExperiment(ctx, settingStore); err != nil {
+					return fmt.Errorf("bootstrapping hub.conduit for external relay mode: %w", err)
+				}
 			}
 			return nil
 		}
@@ -4256,13 +4274,19 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 		}
 	}
 
+	// Run startup experiment seeding (and external-relay hub.conduit bootstrap)
+	// with CAS outside the advisory-lock skip path as well, so a second
+	// replica never refreshes OperationalSettings ahead of the seed write.
+	if len(seededExperiments) > 0 {
+		if err := seedStartupExperiments(ctx, settingStore, seededExperiments); err != nil {
+			return fmt.Errorf("seeding startup experiments: %w", err)
+		}
+	}
 	// In external relay mode, bootstrap hub.conduit=true in the DB-only
 	// experiments section when no explicit override has been recorded yet.
 	// Without this, a fresh database deadlocks: startConduit refuses to start
 	// the Hub before any HTTP listener binds while hub.conduit is false, and
-	// --role relay refuses to start with ErrExperimentOff. Run on every replica
-	// with CAS (outside the advisory-lock skip path) so a second replica never
-	// refreshes ahead of the seed write.
+	// --role relay refuses to start with ErrExperimentOff.
 	if cfg != nil && cfg.Hub.Conduit.ExternalRelay() {
 		if err := seedExternalRelayConduitExperiment(ctx, settingStore); err != nil {
 			return fmt.Errorf("bootstrapping hub.conduit for external relay mode: %w", err)
@@ -4461,6 +4485,140 @@ func syncHubSettingsBeforeMeta(ctx context.Context, s store.HubSettingStore, boo
 
 	log.Println("Hub settings sync complete")
 	return nil
+}
+
+// resolveStartupExperimentSeeds parses, validates, and merges startup
+// experiment override seeds from settings.yaml (server.hub.experiments) and
+// SCION_SEED_SERVER_HUB_EXPERIMENTS (comma-separated name=bool).
+//
+// Precedence: env > settings.yaml. Unknown experiment names (valid pattern, not
+// registered in reg) are logged as warnings and skipped so rolling upgrades and
+// graduated flags do not break hub startup. Malformed syntax, invalid name
+// patterns, or invalid booleans return an error and fail startup.
+func resolveStartupExperimentSeeds(cfg *config.GlobalConfig, envRaw string, reg *experiments.Registry, logger *slog.Logger) (map[string]bool, error) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	var yamlRaw map[string]bool
+	if cfg != nil {
+		yamlRaw = cfg.Hub.Experiments
+	}
+	validYAML, unknownYAML, err := experiments.ValidateSeedOverrides(reg, yamlRaw)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", config.HubExperimentsKey, err)
+	}
+	for _, name := range unknownYAML {
+		logger.Warn("Ignoring unknown experiment in settings seed",
+			"setting", config.HubExperimentsKey,
+			"experiment", name)
+	}
+
+	envParsed, err := experiments.ParseSeedOverrides(envRaw)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", config.SeedExperimentsEnvVar, err)
+	}
+	validEnv, unknownEnv, err := experiments.ValidateSeedOverrides(reg, envParsed)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", config.SeedExperimentsEnvVar, err)
+	}
+	for _, name := range unknownEnv {
+		logger.Warn("Ignoring unknown experiment in environment seed",
+			"env_var", config.SeedExperimentsEnvVar,
+			"experiment", name)
+	}
+
+	return experiments.MergeSeedOverrides(validYAML, validEnv), nil
+}
+
+// seedStartupExperiments writes configured startup experiment overrides into
+// the DB-only "experiments" hub_settings row using compare-and-swap:
+//   - If the row is absent, creates it with origin "seeded" and updated_by "seed".
+//   - If the row exists with origin "seeded", adds only keys absent from the
+//     stored overrides map (preserving already-seeded entries).
+//   - If the row exists with origin "managed" (admin-edited via API/UI) or is
+//     malformed, leaves it untouched so seeding never fights admin changes or
+//     bypasses fail-closed handling.
+func seedStartupExperiments(ctx context.Context, s store.HubSettingStore, overrides map[string]bool) error {
+	if len(overrides) == 0 {
+		return nil
+	}
+	const (
+		sectionName    = "experiments"
+		maxCASAttempts = 5
+	)
+	for attempt := 0; attempt < maxCASAttempts; attempt++ {
+		existing, err := s.GetHubSetting(ctx, sectionName)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("reading %q setting: %w", sectionName, err)
+		}
+		if existing == nil {
+			doc, err := json.Marshal(opsettings.ExperimentsSettings{
+				Overrides: overrides,
+			})
+			if err != nil {
+				return fmt.Errorf("marshaling %q seed: %w", sectionName, err)
+			}
+			if errs := opsettings.Validate(sectionName, doc); len(errs) > 0 {
+				return fmt.Errorf("validating %q seed: %v", sectionName, errs)
+			}
+			if _, err := s.UpsertHubSetting(ctx, sectionName, doc, "seed", 0, opsettings.OriginSeeded); err != nil {
+				if errors.Is(err, store.ErrRevisionConflict) {
+					continue
+				}
+				return fmt.Errorf("seeding %q: %w", sectionName, err)
+			}
+			names := make([]string, 0, len(overrides))
+			for k := range overrides {
+				names = append(names, k)
+			}
+			sort.Strings(names)
+			log.Printf("  Seeded experiments: %s", strings.Join(names, ", "))
+			return nil
+		}
+
+		parsed, malformed := opsettings.ParseExperimentsDoc(existing.Value)
+		if malformed {
+			return nil
+		}
+		// Never modify an admin-managed row (including pre-origin rows last
+		// written by a non-seed actor).
+		if existing.Origin == opsettings.OriginManaged || (existing.Origin == "" && existing.UpdatedBy != "" && existing.UpdatedBy != "seed") {
+			return nil
+		}
+
+		merged := make(map[string]bool, len(parsed.Overrides)+len(overrides))
+		for k, v := range parsed.Overrides {
+			merged[k] = v
+		}
+		var added []string
+		for k, v := range overrides {
+			if _, present := merged[k]; !present {
+				merged[k] = v
+				added = append(added, k)
+			}
+		}
+		if len(added) == 0 {
+			return nil
+		}
+		sort.Strings(added)
+
+		doc, err := json.Marshal(opsettings.ExperimentsSettings{Overrides: merged})
+		if err != nil {
+			return fmt.Errorf("marshaling merged %q seed: %w", sectionName, err)
+		}
+		if errs := opsettings.Validate(sectionName, doc); len(errs) > 0 {
+			return fmt.Errorf("validating merged %q seed: %v", sectionName, errs)
+		}
+		if _, err := s.UpsertHubSetting(ctx, sectionName, doc, "seed", existing.Revision, opsettings.OriginSeeded); err != nil {
+			if errors.Is(err, store.ErrRevisionConflict) {
+				continue
+			}
+			return fmt.Errorf("updating %q seed: %w", sectionName, err)
+		}
+		log.Printf("  Seeded additional experiments: %s", strings.Join(added, ", "))
+		return nil
+	}
+	return fmt.Errorf("seeding %q: %w", sectionName, store.ErrRevisionConflict)
 }
 
 // seedExternalRelayConduitExperiment ensures the "hub.conduit" experiment is

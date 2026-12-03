@@ -24,7 +24,24 @@ import (
 const (
 	serverEnvPrefix = "SCION_SERVER_"
 	seedEnvPrefix   = "SCION_SEED_"
+
+	// SeedExperimentsEnvVar is the environment variable that seeds initial
+	// hub-wide experiment overrides at startup (comma-separated name=bool
+	// pairs, e.g. "hub.artifacts=true,web.agent_edit=false").
+	SeedExperimentsEnvVar = "SCION_SEED_SERVER_HUB_EXPERIMENTS"
+
+	// HubExperimentsKey is the settings.yaml key for seeding initial hub-wide
+	// experiment overrides at startup.
+	HubExperimentsKey = "server.hub.experiments"
 )
+
+// directSeedEnvNames lists SCION_SEED_* names that are read directly with
+// os.Getenv rather than through the koanf Layer-1 seed loader, because their
+// target section is DB-only (KoanfPaths nil). FindUnmatchedSettingsEnv never
+// flags these.
+var directSeedEnvNames = map[string]bool{
+	SeedExperimentsEnvVar: true, // cmd/server_foreground.go (startup experiment override seeding)
+}
 
 // directServerEnvNames lists SCION_SERVER_* names that are read directly with
 // os.Getenv rather than through a settings loader, so no settings struct or
@@ -76,6 +93,9 @@ var knownInertServerEnvNames = map[string]string{
 	"SCION_SERVER_LOGFORMAT":  "",
 	// server.env binds in VersionedSettings, but nothing reads it.
 	"SCION_SERVER_ENV": "",
+	// server.hub.experiments is seeded only via SCION_SEED_SERVER_HUB_EXPERIMENTS
+	// (HubServerConfig.Experiments carries koanf:"-").
+	"SCION_SERVER_HUB_EXPERIMENTS": SeedExperimentsEnvVar,
 }
 
 // serverEnvInertNames lists SCION_SERVER_* names that set nothing in any
@@ -283,6 +303,9 @@ func hubReadsKeyElsewhere(key string, isLayer1 func(string) bool) bool {
 }
 
 func seedEnvMatches(name string, isLayer1 func(string) bool) bool {
+	if directSeedEnvNames[name] {
+		return true
+	}
 	rest := strings.TrimPrefix(name, seedEnvPrefix)
 	if rest == "" {
 		return false

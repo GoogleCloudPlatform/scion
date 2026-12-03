@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -2010,6 +2011,11 @@ type V1ServerHubConfig struct {
 	// HubServerConfig.AllowedImportSources). It is settings-file only (no env):
 	// the server-config API refuses it in every mode (AllowedImportSourcesKey).
 	AllowedImportSources []string `json:"allowed_import_sources,omitempty" yaml:"allowed_import_sources,omitempty" koanf:"allowed_import_sources"`
+	// Experiments seeds initial hub-wide experiment overrides into the Hub
+	// database at startup (server.hub.experiments). Applied only when no
+	// admin-managed overrides exist in the database; persisted admin overrides
+	// always win. Env override: SCION_SEED_SERVER_HUB_EXPERIMENTS.
+	Experiments map[string]bool `json:"experiments,omitempty" yaml:"experiments,omitempty" koanf:"experiments"`
 
 	// SoftDeleteRetention is how long soft-deleted agents are retained (e.g., "72h").
 	SoftDeleteRetention string `json:"soft_delete_retention,omitempty" yaml:"soft_delete_retention,omitempty" koanf:"soft_delete_retention"`
@@ -5218,6 +5224,9 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 		if v1.Hub.AllowedImportSources != nil {
 			gc.Hub.AllowedImportSources = v1.Hub.AllowedImportSources
 		}
+		if len(v1.Hub.Experiments) > 0 {
+			gc.Hub.Experiments = maps.Clone(v1.Hub.Experiments)
+		}
 		if v1.Hub.SoftDeleteRetention != "" {
 			if d, err := time.ParseDuration(v1.Hub.SoftDeleteRetention); err == nil {
 				gc.Hub.SoftDeleteRetention = d
@@ -5889,6 +5898,7 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 		WriteTimeout:           gc.Hub.WriteTimeout.String(),
 		AdminEmails:            gc.Hub.AdminEmails,
 		AllowedImportSources:   gc.Hub.AllowedImportSources,
+		Experiments:            maps.Clone(gc.Hub.Experiments),
 		CORS: &V1CORSConfig{
 			Enabled:        gc.Hub.CORSEnabled,
 			AllowedOrigins: gc.Hub.CORSAllowedOrigins,

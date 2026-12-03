@@ -56,12 +56,19 @@ import (
 // but only PUT /api/v1/admin/scim/config writes the scim section:
 // rejectSCIMSettingsWrite refuses it before this list is consulted. It is
 // listed so the request census stays complete.
+//
+// server.hub.experiments decodes via V1ServerHubConfig for startup seeding
+// from settings.yaml, while live experiment overrides are managed through
+// /api/v1/admin/experiments (the DB-only experiments section). Listing it here
+// ensures PUT /api/v1/admin/server-config rejects non-echo writes in every
+// mode rather than silently dropping them or routing them to settings.yaml.
 var dbUnwrittenLayer1Paths = [][]string{
 	{"default_max_agent_role"},
 	{"default_agent_role"},
 	{"default_installation_agent_role"},
 	{"server", "federation"},
 	{"server", "scim"},
+	{"server", "hub", "experiments"},
 }
 
 // dbFileOnlyRequestPaths lists ServerConfigUpdateRequest JSON paths that

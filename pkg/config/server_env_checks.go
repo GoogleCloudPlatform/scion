@@ -23,6 +23,7 @@ import (
 
 	"github.com/knadh/koanf/providers/env"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
@@ -168,8 +169,11 @@ func readSettingsEnv(name string, set map[string]bool, isLayer1 func(string) boo
 // overrides, since nothing reads those values. Lists (for example the
 // integer list server.hub.conduit.tcp_allowed_ports) are not checked here.
 // It also checks each directly-read boolean (SCION_SERVER_ADMIN_MODE) with
-// its reader's parser. The error names each variable and its setting, never
-// the value. An empty value is unset and is not checked. A table key's value
+// its reader's parser, and validates SCION_SEED_SERVER_HUB_EXPERIMENTS
+// syntax. The error names each variable and its setting, never the value
+// (except SCION_SEED_SERVER_HUB_EXPERIMENTS, which quotes the offending
+// segment since experiment names and booleans are not secrets). An empty
+// value is unset and is not checked. A table key's value
 // is checked exactly as the loaders read it, so a blank or space-padded value
 // is rejected; only the directly-read names, whose reader trims, treat a
 // blank value as unset.
@@ -189,6 +193,12 @@ func ValidateServerEnv(environ []string, isLayer1 func(string) bool) error {
 			}
 			if _, ok := util.ParseBool(value); !ok {
 				bad = append(bad, fmt.Sprintf("%s: the value is not a boolean (true, 1, t, yes, y, on, or false, 0, f, no, n, off)", name))
+			}
+			continue
+		}
+		if name == SeedExperimentsEnvVar {
+			if _, err := experiments.ParseSeedOverrides(value); err != nil {
+				bad = append(bad, fmt.Sprintf("%s (%s): %v", name, HubExperimentsKey, err))
 			}
 			continue
 		}
