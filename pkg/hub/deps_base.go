@@ -161,26 +161,22 @@ func (baseDeps) Contexts(id principal.Identity) (authzkernel.PrincipalContext, p
 		return authzkernel.PrincipalContext{Kind: authzkernel.PrincipalKindDev, ID: id.ID(), Identity: id},
 			principal.CredentialContext{Kind: principal.CredentialKindDev}, true
 	case *agentIdentityWrapper:
-		var idStr string
-		cc := principal.CredentialContext{Kind: principal.CredentialKindAgentJWT}
-		if v.AgentTokenClaims != nil {
-			idStr = v.ID()
-			cc.ID = v.Claims.ID
+		if v.AgentTokenClaims == nil {
+			return unclassifiedHubIdentity(id)
 		}
-		return authzkernel.PrincipalContext{Kind: authzkernel.PrincipalKindAgent, ID: idStr, Identity: id}, cc, true
+		return authzkernel.PrincipalContext{Kind: authzkernel.PrincipalKindAgent, ID: v.ID(), Identity: id},
+			principal.CredentialContext{Kind: principal.CredentialKindAgentJWT, ID: v.Claims.ID}, true
 	case *storedAgentIdentity:
-		var idStr string
-		if v.agent != nil {
-			idStr = v.ID()
+		if v.agent == nil {
+			return unclassifiedHubIdentity(id)
 		}
-		return authzkernel.PrincipalContext{Kind: authzkernel.PrincipalKindAgent, ID: idStr, Identity: id},
+		return authzkernel.PrincipalContext{Kind: authzkernel.PrincipalKindAgent, ID: v.ID(), Identity: id},
 			principal.CredentialContext{Kind: principal.CredentialKindAgentJWT}, true
 	case *peerAgentIdentity:
-		var idStr string
-		if v.agent != nil {
-			idStr = v.ID()
+		if v.agent == nil {
+			return unclassifiedHubIdentity(id)
 		}
-		return authzkernel.PrincipalContext{Kind: authzkernel.PrincipalKindAgent, ID: idStr, Identity: id},
+		return authzkernel.PrincipalContext{Kind: authzkernel.PrincipalKindAgent, ID: v.ID(), Identity: id},
 			principal.CredentialContext{Kind: principal.CredentialKindAgentJWT}, true
 	case *explainAgentIdentity:
 		return authzkernel.PrincipalContext{Kind: authzkernel.PrincipalKindAgent, ID: id.ID(), Identity: id},
@@ -208,6 +204,17 @@ func (baseDeps) Contexts(id principal.Identity) (authzkernel.PrincipalContext, p
 		}
 		return authzkernel.PrincipalContext{}, principal.CredentialContext{}, false
 	}
+}
+
+// unclassifiedHubIdentity is the Contexts answer for a hub-owned agent identity
+// whose inner claims or row is nil. It is not an agent: Kind stays empty, so
+// Decide denies it as an unrecognised principal kind, and the ID is left empty
+// because reading it would dereference the nil inner pointer (the pre-split
+// code panicked here). Contexts answers ok=true with the empty Kind (instead
+// of ok=false) because ClassifyPrincipal's unrecognised-type fallback reads
+// identity.ID(), which would panic for exactly these values.
+func unclassifiedHubIdentity(id principal.Identity) (authzkernel.PrincipalContext, principal.CredentialContext, bool) {
+	return authzkernel.PrincipalContext{Identity: id}, principal.CredentialContext{}, true
 }
 
 func (baseDeps) LegacyPreSplitAgentJWT(id principal.AgentIdentity) bool {

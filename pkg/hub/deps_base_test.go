@@ -284,7 +284,6 @@ func TestBaseDeps_IdentityClassifierParity(t *testing.T) {
 		{"*DevUser", devUser},
 		{"untrusted *DevUser", untrustedDev},
 		{"*agentIdentityWrapper", agentJWT},
-		{"*agentIdentityWrapper nil claims", agentJWTNilClaims},
 		{"*storedAgentIdentity", storedAg},
 		{"*peerAgentIdentity", peerAg},
 		{"*explainAgentIdentity", explainAg},
@@ -301,6 +300,37 @@ func TestBaseDeps_IdentityClassifierParity(t *testing.T) {
 			assert.True(t, ok, "expected hub classifier to recognize %s", tc.name)
 			assert.Equal(t, principalContextForIdentity(tc.id), gotPC)
 			assert.Equal(t, credentialContextForIdentity(tc.id), gotCC)
+		})
+	}
+
+	// Hub-owned agent identities whose inner claims or row is nil are not
+	// agents. Before the split, classifying them panicked (identity.ID()
+	// dereferences the nil inner pointer). Pinned explicitly, not by
+	// comparison with principalContextForIdentity (which is built on this
+	// classifier): the context keeps the identity but has an empty Kind and
+	// ID, so Decide denies it as an unrecognized principal kind, and the
+	// credential context is empty.
+	innerNil := []struct {
+		name string
+		id   Identity
+	}{
+		{"*agentIdentityWrapper nil claims", agentJWTNilClaims},
+		{"*storedAgentIdentity nil agent", &storedAgentIdentity{}},
+		{"*peerAgentIdentity nil agent", &peerAgentIdentity{}},
+	}
+	for _, tc := range innerNil {
+		t.Run("Contexts/inner-nil/"+tc.name, func(t *testing.T) {
+			gotPC, gotCC, ok := cls.Contexts(tc.id)
+			assert.True(t, ok, "hub classifier recognizes the type but yields no classification")
+			assert.Equal(t, PrincipalContext{Identity: tc.id}, gotPC)
+			assert.Zero(t, gotCC)
+			assert.Empty(t, gotPC.Kind)
+			assert.Empty(t, gotPC.ID)
+
+			pc := ClassifyPrincipal(tc.id, cls)
+			assert.Empty(t, pc.Kind, "inner-nil identity must not classify as an agent")
+			assert.Empty(t, pc.ID)
+			assert.Zero(t, ClassifyCredential(tc.id, cls))
 		})
 	}
 
