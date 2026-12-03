@@ -104,7 +104,7 @@ func (s *Server) EnableProfileReferences(ctx context.Context, overlay *config.Se
 	p := &s.profileRefs
 	p.runMu.Lock()
 	runCtx, cancel := context.WithTimeout(ctx, profileReferenceRunTimeout)
-	refs, err := s.countProfileReferences(runCtx, brokerID, globalDir)
+	refs, in, err := s.countProfileReferencesWithInputs(runCtx, brokerID, globalDir)
 	cancel()
 	if err != nil {
 		p.lastErr = err.Error()
@@ -112,6 +112,7 @@ func (s *Server) EnableProfileReferences(ctx context.Context, overlay *config.Se
 		overlay.EnableConservativeRetention()
 	} else {
 		overlay.SetProfileReferences(refs)
+		s.warnMissingStoredProfilesAtStartup(globalDir, overlay, in, refs)
 	}
 	p.mu.Lock()
 	p.overlay, p.brokerID, p.globalDir = overlay, brokerID, globalDir
@@ -254,18 +255,23 @@ func (s *Server) onProjectActiveProfileSaved(ctx context.Context, project *store
 // Agents on flat Runtime Brokers carry their instance's broker ID, never
 // the legacy co-located one, so the broker filter excludes them.
 func (s *Server) countProfileReferences(ctx context.Context, brokerID, globalDir string) (config.ProfileReferences, error) {
+	refs, _, err := s.countProfileReferencesWithInputs(ctx, brokerID, globalDir)
+	return refs, err
+}
+
+func (s *Server) countProfileReferencesWithInputs(ctx context.Context, brokerID, globalDir string) (config.ProfileReferences, agent.ProfileRefInputs, error) {
 	in, _, err := s.colocatedAgentRows(ctx, brokerID)
 	if err != nil {
-		return config.ProfileReferences{}, err
+		return config.ProfileReferences{}, agent.ProfileRefInputs{}, err
 	}
 
 	refs, ok := agent.BuildProfileReferences(globalDir, brokerID, in)
 	if !ok {
-		return config.ProfileReferences{}, fmt.Errorf("no co-located broker ID")
+		return config.ProfileReferences{}, agent.ProfileRefInputs{}, fmt.Errorf("no co-located broker ID")
 	}
 	slog.Debug("Built-in profile references counted",
 		"agents", len(in.Agents), "agent_info_missing", refs.AgentInfoMissing, "agent_info_unreadable", refs.AgentInfoUnreadable)
-	return refs, nil
+	return refs, in, nil
 }
 
 // colocatedAgentRows reads the store rows the profile reference count and

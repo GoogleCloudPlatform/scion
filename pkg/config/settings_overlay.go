@@ -429,6 +429,21 @@ func (o *SettingsOverlay) resetSingleProfileFallbackLog() {
 	}
 }
 
+// Runtimes returns a deep copy of the overlay's runtimes map. Returns nil if
+// the overlay has not been activated or no runtimes have been stored (an
+// empty stored map counts as none; see Update).
+func (o *SettingsOverlay) Runtimes() map[string]V1RuntimeConfig {
+	if o == nil {
+		return nil
+	}
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	if !o.active || o.runtimes == nil {
+		return nil
+	}
+	return cloneRuntimes(o.runtimes)
+}
+
 // Profiles returns a deep copy of the overlay's profiles map. Returns nil if
 // the overlay has not been activated or no profiles have been stored (an
 // empty stored map counts as none; see Update).

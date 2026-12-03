@@ -210,3 +210,32 @@ func TestSettingsOverlay_GlobalOverlay(t *testing.T) {
 		t.Error("SetGlobalSettingsOverlay(nil) should clear")
 	}
 }
+
+func TestSettingsOverlay_Runtimes(t *testing.T) {
+	var nilOverlay *SettingsOverlay
+	if got := nilOverlay.Runtimes(); got != nil {
+		t.Fatalf("nil overlay Runtimes() = %v, want nil", got)
+	}
+
+	o := NewSettingsOverlay()
+	if got := o.Runtimes(); got != nil {
+		t.Fatalf("inactive overlay Runtimes() = %v, want nil", got)
+	}
+
+	o.Update(map[string]V1RuntimeConfig{"k8s": {Type: "kubernetes"}}, nil, nil)
+	got := o.Runtimes()
+	if len(got) != 1 || got["k8s"].Type != "kubernetes" {
+		t.Fatalf("Runtimes() = %v, want k8s=kubernetes", got)
+	}
+	// Mutating the returned copy must not affect the overlay.
+	got["k8s"] = V1RuntimeConfig{Type: "docker"}
+	if again := o.Runtimes(); again["k8s"].Type != "kubernetes" {
+		t.Fatalf("Runtimes() returned shallow copy: %v", again)
+	}
+
+	// Clearing runtimes with an empty map returns nil.
+	o.Update(map[string]V1RuntimeConfig{}, nil, nil)
+	if got := o.Runtimes(); got != nil {
+		t.Fatalf("cleared Runtimes() = %v, want nil", got)
+	}
+}
