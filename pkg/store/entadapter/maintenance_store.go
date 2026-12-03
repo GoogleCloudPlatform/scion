@@ -25,6 +25,7 @@ import (
 	entsql "entgo.io/ent/dialect/sql"
 	"github.com/google/uuid"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperationrun"
@@ -634,6 +635,43 @@ func (s *MaintenanceStore) UpdateRunningMaintenanceRun(ctx context.Context, run 
 	return nil
 }
 
+// MarkMaintenanceRunRestarting conditionally transitions a maintenance run
+// from "running" to "restarting" only if it is still "running" and owned by
+// ownerInstanceID, updating result and log while keeping claimed_by_instance.
+func (s *MaintenanceStore) MarkMaintenanceRunRestarting(ctx context.Context, run *store.MaintenanceOperationRun, ownerInstanceID string) error {
+	uid, err := parseUUID(run.ID)
+	if err != nil {
+		return err
+	}
+
+	n, err := s.client.MaintenanceOperationRun.Update().
+		Where(
+			maintenanceoperationrun.IDEQ(uid),
+			maintenanceoperationrun.StatusEQ(store.MaintenanceStatusRunning),
+			maintenanceoperationrun.ClaimedByInstanceEQ(ownerInstanceID),
+		).
+		SetStatus(store.MaintenanceStatusRestarting).
+		SetResult(run.Result).
+		SetLog(run.Log).
+		Save(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	if n == 0 {
+		exists, existsErr := s.client.MaintenanceOperationRun.Query().
+			Where(maintenanceoperationrun.IDEQ(uid)).
+			Exist(ctx)
+		if existsErr != nil {
+			return mapError(existsErr)
+		}
+		if !exists {
+			return store.ErrNotFound
+		}
+		return store.ErrVersionConflict
+	}
+	return nil
+}
+
 // FinishMaintenanceRun conditionally records the terminal outcome of an
 // in-flight ("running" or "restarting") maintenance run only if it is still
 // owned by ownerInstanceID, clearing claimed_by_instance.
@@ -713,34 +751,55 @@ func (s *MaintenanceStore) ListMaintenanceRuns(ctx context.Context, operationKey
 	return runs, nil
 }
 
+// hubInstanceHasFeature reports whether a hub_instances stats payload decodes
+// cleanly and advertises feature. Missing or unparseable stats conservatively
+// return false (treated as lacking the feature).
+func hubInstanceHasFeature(raw json.RawMessage, feature string) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var stats api.HubInstanceStats
+	if err := json.Unmarshal(raw, &stats); err != nil {
+		return false
+	}
+	for _, f := range stats.Features {
+		if f == feature {
+			return true
+		}
+	}
+	return false
+}
+
 // liveHubInstanceSet computes the set of live hub instance IDs from the rows
 // returned by ListHubInstances at store clock now, and reports whether any
-// instance other than selfID is live. An instance is live iff stopped_at is
-// null and now - last_seen <= staleAfter.
+// live instance other than selfID lacks HubInstanceFeatureMaintenanceClaimOwnerV1
+// (including rows with missing or unparseable stats). An instance is live iff
+// stopped_at is null and now - last_seen <= staleAfter.
 func liveHubInstanceSet(rows []store.HubInstance, now time.Time, selfID string, staleAfter time.Duration) (map[string]struct{}, bool) {
 	live := make(map[string]struct{}, len(rows))
-	otherLive := false
+	otherLiveLacksOwnerToken := false
 	for _, r := range rows {
 		if r.StoppedAt == nil && now.Sub(r.LastSeen) <= staleAfter {
 			live[r.ID] = struct{}{}
-			if r.ID != selfID {
-				otherLive = true
+			if r.ID != selfID && !hubInstanceHasFeature(r.Stats, api.HubInstanceFeatureMaintenanceClaimOwnerV1) {
+				otherLiveLacksOwnerToken = true
 			}
 		}
 	}
-	return live, otherLive
+	return live, otherLiveLacksOwnerToken
 }
 
 // maintenanceOwnerLive reports whether ownerID is live according to the
 // hub_instances snapshot. The sweeper's own instance ID (selfID, when
 // non-empty) is always treated as live because the caller is running now (even
 // before its first registry tick or if a heartbeat write was delayed). Empty
-// ownerID (legacy row written by an older binary) is treated as live while
-// another hub instance is live, protecting mixed-version rolling restarts
-// while preserving single-hub recovery.
-func maintenanceOwnerLive(ownerID, selfID string, liveOwners map[string]struct{}, otherLive bool) bool {
+// ownerID (legacy row written by an older binary) is treated as live only while
+// some other live hub instance lacks HubInstanceFeatureMaintenanceClaimOwnerV1,
+// protecting mixed-version rolling upgrades while letting multi-hub steady
+// state recover orphaned legacy rows once all live hubs are upgraded.
+func maintenanceOwnerLive(ownerID, selfID string, liveOwners map[string]struct{}, otherLiveLacksOwnerToken bool) bool {
 	if ownerID == "" {
-		return otherLive
+		return otherLiveLacksOwnerToken
 	}
 	if selfID != "" && ownerID == selfID {
 		return true

@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -27,7 +28,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/maintenance"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -470,5 +473,180 @@ func TestMaintenanceClaimLiveness_CheckpointAfterReapDoesNotResurrect(t *testing
 	}
 	if got.ClaimedByInstance != "" {
 		t.Fatalf("expected claimed_by_instance to remain empty, got %q", got.ClaimedByInstance)
+	}
+}
+
+func TestMaintenanceClaimLiveness_MarkRunRestartingAfterReapDoesNotResurrect(t *testing.T) {
+	ctx := context.Background()
+
+	s, err := newTestStore(t, ":memory:")
+	if err != nil {
+		t.Fatalf("newTestStore: %v", err)
+	}
+	hub1, err := New(DefaultServerConfig(), s)
+	if err != nil {
+		t.Fatalf("New(hub1): %v", err)
+	}
+	t.Cleanup(func() { _ = hub1.Shutdown(context.Background()) })
+
+	hub2, err := New(DefaultServerConfig(), s)
+	if err != nil {
+		t.Fatalf("New(hub2): %v", err)
+	}
+	t.Cleanup(func() { _ = hub2.Shutdown(context.Background()) })
+
+	if err := s.UpsertHubInstance(ctx, store.HubInstance{
+		ID: hub1.InstanceID(), Label: "hub-1", Version: "test", Status: "healthy",
+	}); err != nil {
+		t.Fatalf("UpsertHubInstance(hub1): %v", err)
+	}
+	if err := s.UpsertHubInstance(ctx, store.HubInstance{
+		ID: hub2.InstanceID(), Label: "hub-2", Version: "test", Status: "healthy",
+	}); err != nil {
+		t.Fatalf("UpsertHubInstance(hub2): %v", err)
+	}
+
+	run := &store.MaintenanceOperationRun{
+		OperationKey:      "update-binary",
+		Status:            store.MaintenanceStatusRunning,
+		StartedBy:         "admin@example.com",
+		ClaimedByInstance: hub1.InstanceID(),
+	}
+	if err := s.CreateMaintenanceRun(ctx, run); err != nil {
+		t.Fatalf("CreateMaintenanceRun: %v", err)
+	}
+
+	// Mark hub 1 stale and let hub 2 reap the run before the before-restart hook fires.
+	_, storeNow, err := s.ListHubInstances(ctx, time.Hour)
+	if err != nil {
+		t.Fatalf("ListHubInstances: %v", err)
+	}
+	backdateHubInstanceLastSeen(t, s, hub1.InstanceID(), storeNow.Add(-hubInstanceStaleAfter-10*time.Second))
+	hub2.maintenanceClaimReaperHandler()(ctx)
+
+	// Late markRunRestarting from hub 1 must fail with ErrVersionConflict,
+	// clear system.pending_update, and leave the run failed.
+	err = hub1.markRunRestarting(ctx, run, &runLogBuffer{}, maintenance.PendingRestart{
+		From: "nightly-20261202", To: "nightly-20261203", Strategy: "symlink",
+	})
+	if !errors.Is(err, store.ErrVersionConflict) {
+		t.Fatalf("expected markRunRestarting after reap to return ErrVersionConflict, got %v", err)
+	}
+	if _, serr := s.GetHubSetting(ctx, HubSettingSectionPendingUpdate); !errors.Is(serr, store.ErrNotFound) {
+		t.Fatalf("expected system.pending_update to be cleared on fenced restarting failure, got err=%v", serr)
+	}
+
+	got, err := s.GetMaintenanceRun(ctx, run.ID)
+	if err != nil {
+		t.Fatalf("GetMaintenanceRun: %v", err)
+	}
+	if got.Status != store.MaintenanceStatusFailed {
+		t.Fatalf("expected reaped run to remain %q, got %q", store.MaintenanceStatusFailed, got.Status)
+	}
+	if got.ClaimedByInstance != "" {
+		t.Fatalf("expected claimed_by_instance to remain empty, got %q", got.ClaimedByInstance)
+	}
+}
+
+func TestMaintenanceClaimLiveness_LegacyEmptyOwnerMultiHub(t *testing.T) {
+	ctx := context.Background()
+	const migKey = "applied-config-env-cleanup"
+
+	s, err := newTestStore(t, ":memory:")
+	if err != nil {
+		t.Fatalf("newTestStore: %v", err)
+	}
+	hub1, err := New(DefaultServerConfig(), s)
+	if err != nil {
+		t.Fatalf("New(hub1): %v", err)
+	}
+	t.Cleanup(func() { _ = hub1.Shutdown(context.Background()) })
+
+	hub2, err := New(DefaultServerConfig(), s)
+	if err != nil {
+		t.Fatalf("New(hub2): %v", err)
+	}
+	t.Cleanup(func() { _ = hub2.Shutdown(context.Background()) })
+
+	newStats, err := json.Marshal(api.HubInstanceStats{Features: hubInstanceFeatures()})
+	if err != nil {
+		t.Fatalf("marshal newStats: %v", err)
+	}
+	if err := s.UpsertHubInstance(ctx, store.HubInstance{
+		ID: hub1.InstanceID(), Label: "hub-1", Version: "v2", Status: "healthy", Stats: newStats,
+	}); err != nil {
+		t.Fatalf("UpsertHubInstance(hub1): %v", err)
+	}
+	if err := s.UpsertHubInstance(ctx, store.HubInstance{
+		ID: hub2.InstanceID(), Label: "hub-2", Version: "v2", Status: "healthy", Stats: newStats,
+	}); err != nil {
+		t.Fatalf("UpsertHubInstance(hub2): %v", err)
+	}
+
+	// (a) Two live new hubs both advertise maintenance_claim_owner_v1:
+	// legacy ""-owner migration and run are aborted by hub 2's reaper.
+	if err := s.ClaimMaintenanceOperationRunning(ctx, migKey, "admin", "", time.Now().UTC(), false); err != nil {
+		t.Fatalf("ClaimMaintenanceOperationRunning: %v", err)
+	}
+	run := &store.MaintenanceOperationRun{
+		OperationKey: "pull-images",
+		Status:       store.MaintenanceStatusRunning,
+		StartedBy:    "admin",
+	}
+	if err := s.CreateMaintenanceRun(ctx, run); err != nil {
+		t.Fatalf("CreateMaintenanceRun: %v", err)
+	}
+
+	hub2.maintenanceClaimReaperHandler()(ctx)
+
+	op, err := s.GetMaintenanceOperation(ctx, migKey)
+	if err != nil {
+		t.Fatalf("GetMaintenanceOperation: %v", err)
+	}
+	if op.Status != store.MaintenanceStatusPending {
+		t.Fatalf("expected legacy empty-owner migration to be aborted when all live hubs advertise token, got %q", op.Status)
+	}
+	gotRun, err := s.GetMaintenanceRun(ctx, run.ID)
+	if err != nil {
+		t.Fatalf("GetMaintenanceRun: %v", err)
+	}
+	if gotRun.Status != store.MaintenanceStatusFailed {
+		t.Fatalf("expected legacy empty-owner run to be aborted when all live hubs advertise token, got %q", gotRun.Status)
+	}
+
+	// (b) Live old hub without the token: legacy ""-owner migration is skipped
+	// until the old hub stops.
+	oldStats, err := json.Marshal(api.HubInstanceStats{Features: []string{api.HubInstanceFeatureAsyncStartV1}})
+	if err != nil {
+		t.Fatalf("marshal oldStats: %v", err)
+	}
+	if err := s.UpsertHubInstance(ctx, store.HubInstance{
+		ID: "hub-old", Label: "hub-old", Version: "v1", Status: "healthy", Stats: oldStats,
+	}); err != nil {
+		t.Fatalf("UpsertHubInstance(hub-old): %v", err)
+	}
+	if err := s.ClaimMaintenanceOperationRunning(ctx, migKey, "admin", "", time.Now().UTC(), false); err != nil {
+		t.Fatalf("ClaimMaintenanceOperationRunning (old): %v", err)
+	}
+
+	hub2.maintenanceClaimReaperHandler()(ctx)
+	op, err = s.GetMaintenanceOperation(ctx, migKey)
+	if err != nil {
+		t.Fatalf("GetMaintenanceOperation while old hub live: %v", err)
+	}
+	if op.Status != store.MaintenanceStatusRunning {
+		t.Fatalf("expected legacy empty-owner migration to be skipped while old hub lacks token, got %q", op.Status)
+	}
+
+	if err := s.MarkHubInstanceStopped(ctx, "hub-old"); err != nil {
+		t.Fatalf("MarkHubInstanceStopped(hub-old): %v", err)
+	}
+	hub2.maintenanceClaimReaperHandler()(ctx)
+	op, err = s.GetMaintenanceOperation(ctx, migKey)
+	if err != nil {
+		t.Fatalf("GetMaintenanceOperation after old hub stopped: %v", err)
+	}
+	if op.Status != store.MaintenanceStatusPending {
+		t.Fatalf("expected legacy empty-owner migration to be aborted after old hub stopped, got %q", op.Status)
 	}
 }

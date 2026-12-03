@@ -435,7 +435,7 @@ func TestHubInstanceRegistry_TickWritesAsyncStartFeature(t *testing.T) {
 	require.Len(t, rows, 1)
 	var stats api.HubInstanceStats
 	require.NoError(t, json.Unmarshal(rows[0].Stats, &stats))
-	assert.Equal(t, []string{api.HubInstanceFeatureAsyncStartV1}, stats.Features, "the stored row advertises async_start_v1")
+	assert.Contains(t, stats.Features, api.HubInstanceFeatureAsyncStartV1, "the stored row advertises async_start_v1")
 }
 
 // TestAsyncStartBrokerDraining_LifecycleRestartReleasesClaim is the restart

@@ -97,6 +97,11 @@ const (
 	// launch report, claim settlement and self-report guard. Asynchronous
 	// start stays off while any live hub instance lacks it.
 	HubInstanceFeatureAsyncStartV1 = "async_start_v1"
+	// HubInstanceFeatureMaintenanceClaimOwnerV1 is written by every hub
+	// process that stamps claimed_by_instance on maintenance operations and
+	// runs (ptone/scion#10827). Empty-owner ("") running rows are treated as
+	// live only while some live hub instance other than the sweeper lacks it.
+	HubInstanceFeatureMaintenanceClaimOwnerV1 = "maintenance_claim_owner_v1"
 )
 
 // hubInstanceIntegrationHealth is the vocabulary for integration health.

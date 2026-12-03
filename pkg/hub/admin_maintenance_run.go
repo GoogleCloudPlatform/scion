@@ -514,11 +514,15 @@ func (s *Server) markRunRestartingWithResult(ctx context.Context, run *store.Mai
 	run.Status = store.MaintenanceStatusRestarting
 	run.Result = string(resultJSON)
 	run.Log = buf.String()
-	if err := s.store.UpdateMaintenanceRun(ctx, run); err != nil {
+	if err := s.store.MarkMaintenanceRunRestarting(ctx, run, run.ClaimedByInstance); err != nil {
 		run.Status, run.Result, run.Log = prevStatus, prevResult, prevLog
 		// No restart follows, so the pending update must not survive, even
 		// when ctx (the hook's) is what failed the write.
 		s.clearPendingUpdateAfterFailure(ctx, run.ID)
+		if errors.Is(err, store.ErrVersionConflict) {
+			s.maintenanceLog.Warn("Operation claim was reclaimed; restart aborted",
+				maintenanceLogAttrs(run.OperationKey, "run_id", run.ID)...)
+		}
 		return fmt.Errorf("record run as restarting: %w", err)
 	}
 	// For the boot-failure guard (best-effort; the restart goes ahead).

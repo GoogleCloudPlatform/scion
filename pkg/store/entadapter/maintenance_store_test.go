@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperationrun"
@@ -1147,4 +1148,153 @@ func TestUpdateRunningMaintenanceRun_FencedAfterReap(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), res2.Runs)
 	assert.Equal(t, int64(0), res2.SkippedRuns)
+}
+
+func TestMarkMaintenanceRunRestarting_FencedByOwner(t *testing.T) {
+	s := newTestMaintenanceStore(t)
+	ctx := context.Background()
+	require.NoError(t, s.SeedMaintenanceOperations(ctx))
+
+	run := &store.MaintenanceOperationRun{
+		OperationKey:      "update-binary",
+		Status:            store.MaintenanceStatusRunning,
+		StartedBy:         "admin@example.com",
+		ClaimedByInstance: "hub-1",
+	}
+	require.NoError(t, s.CreateMaintenanceRun(ctx, run))
+
+	// Wrong owner is rejected.
+	run.Result = `{"from":"v1","to":"v2"}`
+	run.Log = "installed"
+	err := s.MarkMaintenanceRunRestarting(ctx, run, "hub-2")
+	assert.ErrorIs(t, err, store.ErrVersionConflict)
+
+	// Owner transitions running -> restarting and preserves claimed_by_instance.
+	require.NoError(t, s.MarkMaintenanceRunRestarting(ctx, run, "hub-1"))
+	got, err := s.GetMaintenanceRun(ctx, run.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MaintenanceStatusRestarting, got.Status)
+	assert.Equal(t, "hub-1", got.ClaimedByInstance)
+	assert.Equal(t, `{"from":"v1","to":"v2"}`, got.Result)
+
+	// Reaped run (failed, owner cleared) cannot be transitioned to restarting.
+	run2 := &store.MaintenanceOperationRun{
+		OperationKey:      "update-binary",
+		Status:            store.MaintenanceStatusRunning,
+		StartedBy:         "admin@example.com",
+		ClaimedByInstance: "hub-1",
+	}
+	require.NoError(t, s.CreateMaintenanceRun(ctx, run2))
+	res, err := s.AbortRunningMaintenanceOps(ctx, "hub-2", store.DefaultHubInstanceStaleAfter)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), res.Runs)
+
+	err = s.MarkMaintenanceRunRestarting(ctx, run2, "hub-1")
+	assert.ErrorIs(t, err, store.ErrVersionConflict)
+
+	got2, err := s.GetMaintenanceRun(ctx, run2.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MaintenanceStatusFailed, got2.Status)
+	assert.Empty(t, got2.ClaimedByInstance)
+}
+
+func TestAbortRunningMaintenanceOps_EmptyOwnerCapabilityToken(t *testing.T) {
+	s := newTestMaintenanceStore(t)
+	his := NewHubInstanceStore(s.client)
+	ctx := context.Background()
+	require.NoError(t, s.SeedMaintenanceOperations(ctx))
+
+	const staleAfter = 45 * time.Second
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	newStats := json.RawMessage(`{"features":["async_start_v1","` + api.HubInstanceFeatureMaintenanceClaimOwnerV1 + `"]}`)
+	oldStats := json.RawMessage(`{"features":["async_start_v1"]}`)
+
+	// (a) Two live instances, both advertising maintenance_claim_owner_v1, with
+	// a ""-owner running migration and run: a sweep by either aborts both.
+	t.Run("two live new instances abort empty-owner rows", func(t *testing.T) {
+		require.NoError(t, his.UpsertHubInstance(ctx, store.HubInstance{
+			ID: "hub-new-1", Label: "new-1", Version: "v2", Status: "healthy", Stats: newStats,
+		}))
+		require.NoError(t, his.UpsertHubInstance(ctx, store.HubInstance{
+			ID: "hub-new-2", Label: "new-2", Version: "v2", Status: "healthy", Stats: newStats,
+		}))
+
+		require.NoError(t, s.ClaimMaintenanceOperationRunning(ctx, "applied-config-env-cleanup", "admin", "", now, false))
+		run := &store.MaintenanceOperationRun{
+			OperationKey: "pull-images",
+			Status:       store.MaintenanceStatusRunning,
+			StartedBy:    "admin",
+		}
+		require.NoError(t, s.CreateMaintenanceRun(ctx, run))
+
+		res, err := s.AbortRunningMaintenanceOps(ctx, "hub-new-1", staleAfter)
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), res.Migrations)
+		assert.Equal(t, int64(1), res.Runs)
+		assert.Equal(t, int64(0), res.SkippedMigrations)
+		assert.Equal(t, int64(0), res.SkippedRuns)
+
+		op, err := s.GetMaintenanceOperation(ctx, "applied-config-env-cleanup")
+		require.NoError(t, err)
+		assert.Equal(t, store.MaintenanceStatusPending, op.Status)
+		gotRun, err := s.GetMaintenanceRun(ctx, run.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.MaintenanceStatusFailed, gotRun.Status)
+	})
+
+	// (b) Another live instance without the token (or with unparseable stats):
+	// "" rows are skipped; once that instance is stopped or stale, the next
+	// sweep aborts them.
+	t.Run("live old instance or unparseable stats skips empty-owner until stopped or stale", func(t *testing.T) {
+		require.NoError(t, his.UpsertHubInstance(ctx, store.HubInstance{
+			ID: "hub-old", Label: "old", Version: "v1", Status: "healthy", Stats: oldStats,
+		}))
+		require.NoError(t, s.ClaimMaintenanceOperationRunning(ctx, AppliedConfigTZCleanupKey, "admin", "", now, false))
+		run := &store.MaintenanceOperationRun{
+			OperationKey: "pull-images",
+			Status:       store.MaintenanceStatusRunning,
+			StartedBy:    "admin",
+		}
+		require.NoError(t, s.CreateMaintenanceRun(ctx, run))
+
+		// Skipped while hub-old is live without the token.
+		res, err := s.AbortRunningMaintenanceOps(ctx, "hub-new-1", staleAfter)
+		require.NoError(t, err)
+		assert.Equal(t, int64(0), res.Migrations)
+		assert.Equal(t, int64(0), res.Runs)
+		assert.Equal(t, int64(1), res.SkippedMigrations)
+		assert.Equal(t, int64(1), res.SkippedRuns)
+
+		// Stop hub-old, add hub-corrupt with stats that fail HubInstanceStats decode: still skipped.
+		assert.False(t, hubInstanceHasFeature(json.RawMessage("not-valid-json{"), api.HubInstanceFeatureMaintenanceClaimOwnerV1))
+		require.NoError(t, his.MarkHubInstanceStopped(ctx, "hub-old"))
+		require.NoError(t, his.UpsertHubInstance(ctx, store.HubInstance{
+			ID: "hub-corrupt", Label: "corrupt", Version: "v1", Status: "healthy",
+		}))
+		require.NoError(t, s.client.HubInstance.UpdateOneID("hub-corrupt").
+			SetStats(json.RawMessage(`{"features":123}`)).
+			Exec(ctx))
+
+		res2, err := s.AbortRunningMaintenanceOps(ctx, "hub-new-1", staleAfter)
+		require.NoError(t, err)
+		assert.Equal(t, int64(0), res2.Migrations)
+		assert.Equal(t, int64(0), res2.Runs)
+		assert.Equal(t, int64(1), res2.SkippedMigrations)
+		assert.Equal(t, int64(1), res2.SkippedRuns)
+
+		// Backdate hub-corrupt past staleAfter -> next sweep aborts both "" rows
+		// even though hub-new-2 is still live with the token.
+		_, storeNow, err := his.ListHubInstances(ctx, time.Hour)
+		require.NoError(t, err)
+		require.NoError(t, s.client.HubInstance.UpdateOneID("hub-corrupt").
+			SetLastSeen(storeNow.Add(-staleAfter-10*time.Second)).
+			Exec(ctx))
+
+		res3, err := s.AbortRunningMaintenanceOps(ctx, "hub-new-1", staleAfter)
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), res3.Migrations)
+		assert.Equal(t, int64(1), res3.Runs)
+		assert.Equal(t, int64(0), res3.SkippedMigrations)
+		assert.Equal(t, int64(0), res3.SkippedRuns)
+	})
 }

@@ -163,6 +163,7 @@ type HookStore struct {
 	OnUpdateAgentStatus                                func(ctx context.Context, id string, status store.AgentStatusUpdate) error
 	OnUpdateMaintenanceRun                             func(ctx context.Context, run *store.MaintenanceOperationRun) error
 	OnUpdateRunningMaintenanceRun                      func(ctx context.Context, run *store.MaintenanceOperationRun, ownerInstanceID string) error
+	OnMarkMaintenanceRunRestarting                     func(ctx context.Context, run *store.MaintenanceOperationRun, ownerInstanceID string) error
 	OnFinishMaintenanceRun                             func(ctx context.Context, run *store.MaintenanceOperationRun, ownerInstanceID string) error
 	OnFinishMaintenanceOperation                       func(ctx context.Context, op *store.MaintenanceOperation, ownerInstanceID string) error
 	OnUpdateNotificationState                          func(ctx context.Context, id, message, resourceID string, acknowledged bool) error
@@ -1021,6 +1022,13 @@ func (h *HookStore) UpdateRunningMaintenanceRun(ctx context.Context, run *store.
 		return h.OnUpdateRunningMaintenanceRun(ctx, run, ownerInstanceID)
 	}
 	return h.Store.UpdateRunningMaintenanceRun(ctx, run, ownerInstanceID)
+}
+
+func (h *HookStore) MarkMaintenanceRunRestarting(ctx context.Context, run *store.MaintenanceOperationRun, ownerInstanceID string) error {
+	if h.OnMarkMaintenanceRunRestarting != nil && h.Fault.Active() {
+		return h.OnMarkMaintenanceRunRestarting(ctx, run, ownerInstanceID)
+	}
+	return h.Store.MarkMaintenanceRunRestarting(ctx, run, ownerInstanceID)
 }
 
 func (h *HookStore) FinishMaintenanceRun(ctx context.Context, run *store.MaintenanceOperationRun, ownerInstanceID string) error {

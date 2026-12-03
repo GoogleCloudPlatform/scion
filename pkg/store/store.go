@@ -4486,6 +4486,14 @@ type MaintenanceStore interface {
 	// does not exist.
 	UpdateRunningMaintenanceRun(ctx context.Context, run *MaintenanceOperationRun, ownerInstanceID string) error
 
+	// MarkMaintenanceRunRestarting conditionally transitions a maintenance run
+	// from "running" to "restarting" only if it is still "running" and owned by
+	// ownerInstanceID, updating result and log while keeping
+	// claimed_by_instance. Returns ErrVersionConflict if the claim was
+	// reclaimed or the run is no longer running, or ErrNotFound if the run
+	// does not exist.
+	MarkMaintenanceRunRestarting(ctx context.Context, run *MaintenanceOperationRun, ownerInstanceID string) error
+
 	// FinishMaintenanceRun conditionally records the terminal outcome of an
 	// in-flight ("running" or "restarting") maintenance run only if it is still
 	// owned by ownerInstanceID, clearing claimed_by_instance. Returns
@@ -4503,12 +4511,14 @@ type MaintenanceStore interface {
 	// to "failed" and resets stalled "running" migrations to "pending",
 	// skipping rows whose claiming hub instance is still live according to
 	// hub_instances (stopped_at IS NULL and now - last_seen <= staleAfter on
-	// the store clock). Rows with an empty owner (claimed by an older binary)
-	// are treated as live while any hub instance other than selfID is live.
-	// Each update is conditional on the claimed_by_instance value read and
-	// clears it. A run's JSON-object Result keeps its keys and gains "error"
-	// and "aborted": true; any other Result is replaced by the abort error. A
-	// Result written while the abort runs is not overwritten.
+	// the store clock, or owner == selfID). Rows with an empty owner (claimed
+	// by an older binary) are treated as live only while some live hub
+	// instance other than selfID lacks api.HubInstanceFeatureMaintenanceClaimOwnerV1
+	// (including rows with missing or unparseable stats). Each update is
+	// conditional on the claimed_by_instance value read and clears it. A run's
+	// JSON-object Result keeps its keys and gains "error" and "aborted": true;
+	// any other Result is replaced by the abort error. A Result written while
+	// the abort runs is not overwritten.
 	AbortRunningMaintenanceOps(ctx context.Context, selfID string, staleAfter time.Duration) (MaintenanceAbortResult, error)
 }
 
