@@ -26,6 +26,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -202,9 +203,12 @@ func TestStartEmbeddedMCPServer_ExperimentWiringAndBindGuard(t *testing.T) {
 		errCh := make(chan error, 1)
 		shutdownSeq := newServerShutdownSequence(cancel, nil)
 		mcpStop := newEmbeddedMCPStop()
-		drainCtxCalled := false
+		var drainCtxCalls atomic.Int32
+		// httpDrainCtx is invoked concurrently by mcpSrv.Serve (on ctx
+		// cancellation) and mcpStop.waitBeforeHubTeardown, so test
+		// instrumentation must be synchronized.
 		httpDrainCtx := func(parent context.Context) (context.Context, context.CancelFunc) {
-			drainCtxCalled = true
+			drainCtxCalls.Add(1)
 			return context.WithTimeout(parent, 5*time.Second)
 		}
 
@@ -240,7 +244,7 @@ func TestStartEmbeddedMCPServer_ExperimentWiringAndBindGuard(t *testing.T) {
 			t.Fatal("mcpStop.waitBeforeHubTeardown did not complete within 5s")
 		}
 		wg.Wait()
-		assert.True(t, drainCtxCalled, "expected httpDrainCtx to be invoked during MCP shutdown")
+		assert.Equal(t, int32(2), drainCtxCalls.Load(), "expected httpDrainCtx to be invoked by both MCP server shutdown and waitBeforeHubTeardown")
 		select {
 		case err := <-errCh:
 			t.Fatalf("unexpected error on MCP server shutdown: %v", err)
