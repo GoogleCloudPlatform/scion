@@ -19,10 +19,14 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -271,14 +275,491 @@ func TestCapabilities_CanManageCustomRoles(t *testing.T) {
 	mmrSeedHubAdmin(t, f.store, f.admin.ID)
 	assert.False(t, svc.ComputeCapabilities(ctx, f.admin.ID, f.projectID).CanManageCustomRoles, "project admin with hub role_binding.*")
 
-	// The no-project-role hub fallback.
+	// Plain hub-admin (no project role, no project.manage) cannot reach any
+	// members mutation endpoint, so CanManageCustomRoles is false.
 	hubAdmin := grpUser(t, f.store, t.Name()+"-hubadmin", "Hub Admin")
 	mmrSeedHubAdmin(t, f.store, hubAdmin.ID)
-	assert.True(t, svc.ComputeCapabilities(ctx, hubAdmin.ID, f.projectID).CanManageCustomRoles, "hub admin with no project role")
+	hubAdminCtx := contextWithIdentity(ctx, mmrServiceIdentity(hubAdmin.ID, hubAdmin.Email))
+	assert.False(t, svc.ComputeCapabilities(hubAdminCtx, hubAdmin.ID, f.projectID).CanManageCustomRoles, "plain hub admin without project.manage")
+
+	// The no-project-role hub fallback with project.manage.
+	hubOverride, _ := asgHubOverrideActor(t, f)
+	hubOverrideCtx := contextWithIdentity(ctx, mmrServiceIdentity(hubOverride.ID, hubOverride.Email))
+	assert.True(t, svc.ComputeCapabilities(hubOverrideCtx, hubOverride.ID, f.projectID).CanManageCustomRoles, "hub admin with project.manage and no project role")
 
 	// A user with neither.
 	nobody := grpUser(t, f.store, t.Name()+"-nobody", "Nobody")
 	assert.False(t, svc.ComputeCapabilities(ctx, nobody.ID, f.projectID).CanManageCustomRoles)
+}
+
+func TestCapabilities_HubRoleBindingOverride(t *testing.T) {
+	f := setupMMRFixture(t)
+	ctx := context.Background()
+
+	getCapsHTTP := func(t *testing.T, actor *store.User, query string) *MembershipCapabilities {
+		t.Helper()
+		rec := doRequestAsUser(t, f.srv, actor, http.MethodGet, "/api/v1/projects/"+f.projectID+"/members"+query, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp listProjectMembersResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.NotNil(t, resp.Capabilities)
+		return resp.Capabilities
+	}
+
+	assertAllFalse := func(t *testing.T, caps *MembershipCapabilities) {
+		t.Helper()
+		assert.False(t, caps.CanManageMembers)
+		assert.False(t, caps.CanManageAdmins)
+		assert.False(t, caps.CanManageOwners)
+		assert.False(t, caps.CanAddMembers)
+		assert.False(t, caps.CanEditMembers)
+		assert.False(t, caps.CanRemoveMembers)
+		assert.False(t, caps.CanManageCustomRoles)
+		assert.False(t, caps.CanRemoveCustomRoles)
+		assert.False(t, caps.CanTransfer)
+		assert.Empty(t, caps.Actions)
+	}
+
+	grantProjectManage := func(t *testing.T, principalType, principalID string) *store.RoleDefinition {
+		t.Helper()
+		key := t.Name() + "-" + principalType + "-" + principalID
+		rd, err := f.store.CreateRoleDefinition(ctx, &store.RoleDefinition{
+			Name:        "caps-proj-mgr-" + tid(key)[:8],
+			ScopeType:   store.RoleScopeProject,
+			Permissions: []string{"project.read", "project.manage"},
+		})
+		require.NoError(t, err)
+		_, err = f.store.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID:               tid("rb-proj-mgr-" + key),
+			PrincipalType:    principalType,
+			PrincipalID:      principalID,
+			RoleDefinitionID: rd.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          f.projectID,
+			CreatedBy:        "test",
+		})
+		require.NoError(t, err)
+		return rd
+	}
+
+	grantSystemPerms := func(t *testing.T, principalType, principalID string, expiresAt *time.Time, perms ...string) string {
+		t.Helper()
+		key := t.Name() + "-" + principalType + "-" + principalID
+		rd, err := f.store.CreateRoleDefinition(ctx, &store.RoleDefinition{
+			ID:          tid("rd-sys-caps-" + key),
+			Name:        "caps-sys-" + tid(key)[:8],
+			ScopeType:   store.RoleScopeSystem,
+			Permissions: perms,
+		})
+		require.NoError(t, err)
+		rbID := tid("rb-sys-caps-" + key)
+		_, err = f.store.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID:               rbID,
+			PrincipalType:    principalType,
+			PrincipalID:      principalID,
+			RoleDefinitionID: rd.ID,
+			ScopeType:        store.RoleScopeSystem,
+			ExpiresAt:        expiresAt,
+			CreatedBy:        "test",
+		})
+		require.NoError(t, err)
+		return rbID
+	}
+
+	newSuperAdmin := func(t *testing.T, suffix string) *store.User {
+		t.Helper()
+		id := tid(t.Name() + "-" + suffix)
+		createTestUserWithRole(t, f.store, id, id+"@test.com", "admin", store.SystemRoleSuperAdmin)
+		ensureHubMembership(ctx, f.store, id)
+		u, err := f.store.GetUser(ctx, id)
+		require.NoError(t, err)
+		return u
+	}
+
+	t.Run("plain hub-admin without project.manage gets all caps false matching HTTP 403s", func(t *testing.T) {
+		hubAdmin := grpUser(t, f.store, t.Name()+"-hubadmin", "Hub Admin")
+		mmrSeedHubAdmin(t, f.store, hubAdmin.ID)
+		fresh := grpUser(t, f.store, t.Name()+"-fresh", "Fresh")
+
+		assertAllFalse(t, getCapsHTTP(t, hubAdmin, ""))
+		assertAllFalse(t, getCapsHTTP(t, hubAdmin, "?groupBy=principal"))
+
+		// Every mutation endpoint and assignable-roles refuses plain hub-admin at project.manage.
+		rec := doRequestAsUser(t, f.srv, hubAdmin, http.MethodGet, assignableRolesPath(f.projectID), nil)
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+		rec = doRequestAsUser(t, f.srv, hubAdmin, http.MethodPut, mmrPrincipalPath(f.projectID, "user", fresh.ID),
+			map[string]interface{}{"roleDefinitionIds": []string{f.memberRD.ID}})
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+		rec = doRequestAsUser(t, f.srv, hubAdmin, http.MethodPut, mmrPrincipalPath(f.projectID, "user", f.member.ID),
+			map[string]interface{}{"roleDefinitionIds": []string{f.adminRD.ID}})
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+		rec = doRequestAsUser(t, f.srv, hubAdmin, http.MethodDelete, mmrPrincipalPath(f.projectID, "user", f.member.ID), nil)
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+		rec = doRequestAsUser(t, f.srv, hubAdmin, http.MethodPost, "/api/v1/projects/"+f.projectID+"/transfer-ownership",
+			map[string]string{"newOwnerId": f.admin.ID})
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	})
+
+	t.Run("super-admin non-member gets full manage caps except transfer and HTTP mutations succeed", func(t *testing.T) {
+		super := newSuperAdmin(t, "super")
+		fresh := grpUser(t, f.store, t.Name()+"-fresh", "Fresh")
+
+		caps := getCapsHTTP(t, super, "")
+		assert.True(t, caps.CanManageMembers)
+		assert.True(t, caps.CanManageAdmins)
+		assert.True(t, caps.CanManageOwners)
+		assert.True(t, caps.CanAddMembers)
+		assert.True(t, caps.CanEditMembers)
+		assert.True(t, caps.CanRemoveMembers)
+		assert.True(t, caps.CanManageCustomRoles)
+		assert.True(t, caps.CanRemoveCustomRoles)
+		assert.False(t, caps.CanTransfer, "TransferOwnership requires direct project owner")
+		assert.Equal(t, []string{"manage_members", "manage_admins", "manage_owners"}, caps.Actions)
+
+		// Assignable-roles, add, edit, remove succeed over HTTP; transfer is refused.
+		rec := doRequestAsUser(t, f.srv, super, http.MethodGet, assignableRolesPath(f.projectID), nil)
+		assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		rec = doRequestAsUser(t, f.srv, super, http.MethodPut, mmrPrincipalPath(f.projectID, "user", fresh.ID),
+			map[string]interface{}{"roleDefinitionIds": []string{f.memberRD.ID}})
+		assert.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+		rec = doRequestAsUser(t, f.srv, super, http.MethodPut, mmrPrincipalPath(f.projectID, "user", fresh.ID),
+			map[string]interface{}{"roleDefinitionIds": []string{f.adminRD.ID}})
+		assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		rec = doRequestAsUser(t, f.srv, super, http.MethodDelete, mmrPrincipalPath(f.projectID, "user", fresh.ID), nil)
+		assert.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+
+		rec = doRequestAsUser(t, f.srv, super, http.MethodPost, "/api/v1/projects/"+f.projectID+"/transfer-ownership",
+			map[string]string{"newOwnerId": f.admin.ID})
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	})
+
+	t.Run("hub-admin with project.manage gets full manage caps except transfer", func(t *testing.T) {
+		hubOverride, managerRD := asgHubOverrideActor(t, f)
+		fresh := grpUser(t, f.store, t.Name()+"-fresh", "Fresh")
+
+		caps := getCapsHTTP(t, hubOverride, "")
+		assert.True(t, caps.CanManageMembers)
+		assert.True(t, caps.CanManageAdmins)
+		assert.True(t, caps.CanManageOwners)
+		assert.True(t, caps.CanAddMembers)
+		assert.True(t, caps.CanEditMembers)
+		assert.True(t, caps.CanRemoveMembers)
+		assert.True(t, caps.CanManageCustomRoles)
+		assert.True(t, caps.CanRemoveCustomRoles)
+		assert.False(t, caps.CanTransfer)
+		assert.Equal(t, []string{"manage_members", "manage_admins", "manage_owners"}, caps.Actions)
+
+		// Add within ceiling succeeds, remove succeeds, transfer is refused.
+		rec := doRequestAsUser(t, f.srv, hubOverride, http.MethodGet, assignableRolesPath(f.projectID), nil)
+		assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		rec = doRequestAsUser(t, f.srv, hubOverride, http.MethodPut, mmrPrincipalPath(f.projectID, "user", fresh.ID),
+			map[string]interface{}{"roleDefinitionIds": []string{managerRD.ID}})
+		assert.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+		rec = doRequestAsUser(t, f.srv, hubOverride, http.MethodDelete, mmrPrincipalPath(f.projectID, "user", fresh.ID), nil)
+		assert.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+
+		rec = doRequestAsUser(t, f.srv, hubOverride, http.MethodPost, "/api/v1/projects/"+f.projectID+"/transfer-ownership",
+			map[string]string{"newOwnerId": f.admin.ID})
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	})
+
+	t.Run("role_binding.create only with project.manage allows add only and refuses edit/remove/transfer", func(t *testing.T) {
+		createOnly := grpUser(t, f.store, t.Name()+"-createonly", "Create Only")
+		mgrRD := grantProjectManage(t, store.RoleBindingPrincipalUser, createOnly.ID)
+		grantSystemPerms(t, store.RoleBindingPrincipalUser, createOnly.ID, nil, PermRoleBindingCreate)
+
+		target := grpUser(t, f.store, t.Name()+"-target", "Target")
+		existing := grpUser(t, f.store, t.Name()+"-existing", "Existing")
+		grpBind(t, f.store, store.RoleBindingPrincipalUser, existing.ID, f.memberRD.ID, f.projectID)
+
+		caps := getCapsHTTP(t, createOnly, "")
+		assert.True(t, caps.CanManageMembers)
+		assert.True(t, caps.CanManageAdmins)
+		assert.True(t, caps.CanManageOwners)
+		assert.True(t, caps.CanAddMembers)
+		assert.False(t, caps.CanEditMembers, "built-in role change needs delete as well as create")
+		assert.False(t, caps.CanRemoveMembers, "remove needs role_binding.delete")
+		assert.True(t, caps.CanManageCustomRoles)
+		assert.False(t, caps.CanRemoveCustomRoles)
+		assert.False(t, caps.CanTransfer)
+
+		// Offered actions succeed over HTTP.
+		rec := doRequestAsUser(t, f.srv, createOnly, http.MethodGet, assignableRolesPath(f.projectID), nil)
+		assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		rec = doRequestAsUser(t, f.srv, createOnly, http.MethodPut, mmrPrincipalPath(f.projectID, "user", target.ID),
+			map[string]interface{}{"roleDefinitionIds": []string{mgrRD.ID}})
+		assert.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+		// Hidden actions are refused over HTTP.
+		rec = doRequestAsUser(t, f.srv, createOnly, http.MethodPut, mmrPrincipalPath(f.projectID, "user", existing.ID),
+			map[string]interface{}{"roleDefinitionIds": []string{f.adminRD.ID}})
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+		rec = doRequestAsUser(t, f.srv, createOnly, http.MethodDelete, mmrPrincipalPath(f.projectID, "user", existing.ID), nil)
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+		rec = doRequestAsUser(t, f.srv, createOnly, http.MethodPost, "/api/v1/projects/"+f.projectID+"/transfer-ownership",
+			map[string]string{"newOwnerId": f.admin.ID})
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	})
+
+	t.Run("role_binding.delete only with project.manage allows remove only and refuses add/edit/transfer", func(t *testing.T) {
+		delOnly := grpUser(t, f.store, t.Name()+"-delonly", "Delete Only")
+		mgrRD := grantProjectManage(t, store.RoleBindingPrincipalUser, delOnly.ID)
+		grantSystemPerms(t, store.RoleBindingPrincipalUser, delOnly.ID, nil, PermRoleBindingDelete)
+
+		fresh := grpUser(t, f.store, t.Name()+"-fresh", "Fresh")
+		existing := grpUser(t, f.store, t.Name()+"-existing", "Existing")
+		grpBind(t, f.store, store.RoleBindingPrincipalUser, existing.ID, f.memberRD.ID, f.projectID)
+		grpBind(t, f.store, store.RoleBindingPrincipalUser, existing.ID, f.withinCeiling.ID, f.projectID)
+
+		caps := getCapsHTTP(t, delOnly, "")
+		assert.True(t, caps.CanManageMembers)
+		assert.True(t, caps.CanManageAdmins)
+		assert.True(t, caps.CanManageOwners)
+		assert.False(t, caps.CanAddMembers)
+		assert.False(t, caps.CanEditMembers)
+		assert.True(t, caps.CanRemoveMembers)
+		assert.False(t, caps.CanManageCustomRoles)
+		assert.True(t, caps.CanRemoveCustomRoles, "delete-only hub override can remove members holding custom roles")
+		assert.False(t, caps.CanTransfer)
+
+		// Hidden actions are refused over HTTP.
+		rec := doRequestAsUser(t, f.srv, delOnly, http.MethodPut, mmrPrincipalPath(f.projectID, "user", fresh.ID),
+			map[string]interface{}{"roleDefinitionIds": []string{mgrRD.ID}})
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+		rec = doRequestAsUser(t, f.srv, delOnly, http.MethodPut, mmrPrincipalPath(f.projectID, "user", existing.ID),
+			map[string]interface{}{"roleDefinitionIds": []string{f.adminRD.ID}})
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+		rec = doRequestAsUser(t, f.srv, delOnly, http.MethodPost, "/api/v1/projects/"+f.projectID+"/transfer-ownership",
+			map[string]string{"newOwnerId": f.admin.ID})
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+		// Offered action (remove, even with custom role) succeeds over HTTP.
+		rec = doRequestAsUser(t, f.srv, delOnly, http.MethodDelete, mmrPrincipalPath(f.projectID, "user", existing.ID), nil)
+		assert.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	})
+
+	t.Run("role_binding.create and delete with project.manage allows add, edit and remove but not transfer", func(t *testing.T) {
+		both := grpUser(t, f.store, t.Name()+"-both", "Create And Delete")
+		mgrRD := grantProjectManage(t, store.RoleBindingPrincipalUser, both.ID)
+		grantSystemPerms(t, store.RoleBindingPrincipalUser, both.ID, nil, PermRoleBindingCreate, PermRoleBindingDelete)
+
+		secondCustom, err := f.store.CreateRoleDefinition(ctx, &store.RoleDefinition{
+			Name:        "caps-custom-b-" + tid(t.Name())[:8],
+			ScopeType:   store.RoleScopeProject,
+			Permissions: []string{"project.read"},
+		})
+		require.NoError(t, err)
+		target := grpUser(t, f.store, t.Name()+"-target", "Target")
+
+		caps := getCapsHTTP(t, both, "")
+		assert.True(t, caps.CanManageMembers)
+		assert.True(t, caps.CanManageAdmins)
+		assert.True(t, caps.CanManageOwners)
+		assert.True(t, caps.CanAddMembers)
+		assert.True(t, caps.CanEditMembers)
+		assert.True(t, caps.CanRemoveMembers)
+		assert.True(t, caps.CanManageCustomRoles)
+		assert.True(t, caps.CanRemoveCustomRoles)
+		assert.False(t, caps.CanTransfer)
+
+		rec := doRequestAsUser(t, f.srv, both, http.MethodPut, mmrPrincipalPath(f.projectID, "user", target.ID),
+			map[string]interface{}{"roleDefinitionIds": []string{mgrRD.ID}})
+		assert.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+		rec = doRequestAsUser(t, f.srv, both, http.MethodPut, mmrPrincipalPath(f.projectID, "user", target.ID),
+			map[string]interface{}{"roleDefinitionIds": []string{secondCustom.ID}})
+		assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		rec = doRequestAsUser(t, f.srv, both, http.MethodDelete, mmrPrincipalPath(f.projectID, "user", target.ID), nil)
+		assert.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+
+		rec = doRequestAsUser(t, f.srv, both, http.MethodPost, "/api/v1/projects/"+f.projectID+"/transfer-ownership",
+			map[string]string{"newOwnerId": f.admin.ID})
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	})
+
+	t.Run("project.manage without role_binding.* gives all caps false", func(t *testing.T) {
+		mgrOnly := grpUser(t, f.store, t.Name()+"-mgronly", "Manage Only")
+		grantProjectManage(t, store.RoleBindingPrincipalUser, mgrOnly.ID)
+
+		assertAllFalse(t, getCapsHTTP(t, mgrOnly, ""))
+	})
+
+	t.Run("project-role actors keep F2 invariant unchanged", func(t *testing.T) {
+		// Direct project owner gets all capabilities including CanTransfer.
+		ownerCaps := getCapsHTTP(t, f.owner, "")
+		assert.True(t, ownerCaps.CanManageMembers)
+		assert.True(t, ownerCaps.CanManageAdmins)
+		assert.True(t, ownerCaps.CanManageOwners)
+		assert.True(t, ownerCaps.CanAddMembers)
+		assert.True(t, ownerCaps.CanEditMembers)
+		assert.True(t, ownerCaps.CanRemoveMembers)
+		assert.True(t, ownerCaps.CanManageCustomRoles)
+		assert.True(t, ownerCaps.CanRemoveCustomRoles)
+		assert.True(t, ownerCaps.CanTransfer)
+
+		// Project admin with hub-admin stays admin-level (F2).
+		projAdmin := grpUser(t, f.store, t.Name()+"-projadmin", "Project Admin")
+		grpBind(t, f.store, store.RoleBindingPrincipalUser, projAdmin.ID, f.adminRD.ID, f.projectID)
+		mmrSeedHubAdmin(t, f.store, projAdmin.ID)
+
+		adminCaps := getCapsHTTP(t, projAdmin, "")
+		assert.True(t, adminCaps.CanManageMembers)
+		assert.False(t, adminCaps.CanManageAdmins)
+		assert.False(t, adminCaps.CanManageOwners)
+		assert.True(t, adminCaps.CanAddMembers)
+		assert.True(t, adminCaps.CanEditMembers)
+		assert.True(t, adminCaps.CanRemoveMembers)
+		assert.False(t, adminCaps.CanManageCustomRoles)
+		assert.False(t, adminCaps.CanRemoveCustomRoles)
+		assert.False(t, adminCaps.CanTransfer)
+		assert.Equal(t, []string{"manage_members"}, adminCaps.Actions)
+
+		// Project member with hub-admin stays read-only (F2).
+		projMember := grpUser(t, f.store, t.Name()+"-projmember", "Project Member")
+		grpBind(t, f.store, store.RoleBindingPrincipalUser, projMember.ID, f.memberRD.ID, f.projectID)
+		mmrSeedHubAdmin(t, f.store, projMember.ID)
+
+		assertAllFalse(t, getCapsHTTP(t, projMember, ""))
+	})
+
+	t.Run("user access token does not receive hub override over HTTP", func(t *testing.T) {
+		super := newSuperAdmin(t, "uat-super")
+		fresh := grpUser(t, f.store, t.Name()+"-fresh", "Fresh")
+
+		key, _, err := f.srv.uatService.CreateTokenWithParams(rs4MintContext(super.ID), CreateTokenParams{
+			UserID:   super.ID,
+			Name:     "caps-uat",
+			Boundary: hubBoundary(),
+			Scopes:   []string{"project:read", "project:manage"},
+		})
+		require.NoError(t, err)
+
+		rec := doRequestWithUAT(t, f.srv, key, http.MethodGet, "/api/v1/projects/"+f.projectID+"/members", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp listProjectMembersResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.NotNil(t, resp.Capabilities)
+		assertAllFalse(t, resp.Capabilities)
+
+		rec = doRequestWithUAT(t, f.srv, key, http.MethodPut, mmrPrincipalPath(f.projectID, "user", fresh.ID),
+			map[string]interface{}{"roleDefinitionIds": []string{f.memberRD.ID}})
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+		rec = doRequestWithUAT(t, f.srv, key, http.MethodDelete, mmrPrincipalPath(f.projectID, "user", f.member.ID), nil)
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	})
+
+	t.Run("group-derived system binding with project.manage grants hub override over HTTP", func(t *testing.T) {
+		grpUserActor := grpUser(t, f.store, t.Name()+"-grpactor", "Group Actor")
+		g := &store.Group{
+			ID:        tid("grp-hub-override"),
+			Name:      "Hub Override Group " + tid("g")[:6],
+			Slug:      "hub-override-" + tid("s")[:6],
+			GroupType: store.GroupTypeExplicit,
+		}
+		require.NoError(t, f.store.CreateGroup(ctx, g))
+		require.NoError(t, f.store.AddGroupMember(ctx, &store.GroupMember{
+			GroupID:    g.ID,
+			MemberType: store.GroupMemberTypeUser,
+			MemberID:   grpUserActor.ID,
+			Role:       store.GroupMemberRoleMember,
+		}))
+		grantProjectManage(t, store.RoleBindingPrincipalGroup, g.ID)
+		grantSystemPerms(t, store.RoleBindingPrincipalGroup, g.ID, nil, PermRoleBindingCreate, PermRoleBindingDelete)
+
+		removable := grpUser(t, f.store, t.Name()+"-removable", "Removable")
+		grpBind(t, f.store, store.RoleBindingPrincipalUser, removable.ID, f.memberRD.ID, f.projectID)
+
+		caps := getCapsHTTP(t, grpUserActor, "")
+		assert.True(t, caps.CanManageMembers)
+		assert.True(t, caps.CanManageAdmins)
+		assert.True(t, caps.CanManageOwners)
+		assert.True(t, caps.CanAddMembers)
+		assert.True(t, caps.CanEditMembers)
+		assert.True(t, caps.CanRemoveMembers)
+		assert.True(t, caps.CanManageCustomRoles)
+		assert.True(t, caps.CanRemoveCustomRoles)
+		assert.False(t, caps.CanTransfer)
+
+		rec := doRequestAsUser(t, f.srv, grpUserActor, http.MethodDelete, mmrPrincipalPath(f.projectID, "user", removable.ID), nil)
+		assert.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	})
+
+	t.Run("expired and revoked system bindings give all caps false over HTTP", func(t *testing.T) {
+		// Expired binding.
+		expiredActor := grpUser(t, f.store, t.Name()+"-expired", "Expired Actor")
+		grantProjectManage(t, store.RoleBindingPrincipalUser, expiredActor.ID)
+		past := time.Now().Add(-time.Hour)
+		grantSystemPerms(t, store.RoleBindingPrincipalUser, expiredActor.ID, &past, PermRoleBindingCreate, PermRoleBindingDelete)
+
+		assertAllFalse(t, getCapsHTTP(t, expiredActor, ""))
+		rec := doRequestAsUser(t, f.srv, expiredActor, http.MethodDelete, mmrPrincipalPath(f.projectID, "user", f.member.ID), nil)
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+		// Revoked (deleted) binding.
+		revokedActor := grpUser(t, f.store, t.Name()+"-revoked", "Revoked Actor")
+		grantProjectManage(t, store.RoleBindingPrincipalUser, revokedActor.ID)
+		rbID := grantSystemPerms(t, store.RoleBindingPrincipalUser, revokedActor.ID, nil, PermRoleBindingCreate, PermRoleBindingDelete)
+
+		assert.True(t, getCapsHTTP(t, revokedActor, "").CanRemoveMembers, "active before revocation")
+		require.NoError(t, f.store.DeleteRoleBinding(ctx, rbID))
+		assertAllFalse(t, getCapsHTTP(t, revokedActor, ""))
+		rec = doRequestAsUser(t, f.srv, revokedActor, http.MethodDelete, mmrPrincipalPath(f.projectID, "user", f.member.ID), nil)
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	})
+
+	t.Run("store error on effective role lookup fails closed instead of triggering hub override", func(t *testing.T) {
+		hubOverride, _ := asgHubOverrideActor(t, f)
+
+		fault := &storeFaultSwitch{}
+		fault.Arm()
+		faultStore := &hubstorefakes.HookStore{
+			Store: f.store,
+			Fault: fault,
+			OnListRoleBindingsForPrincipal: func(context.Context, string, string) ([]*store.RoleBinding, error) {
+				return nil, errors.New("injected role binding lookup failure")
+			},
+		}
+		faultSvc := NewProjectMembershipService(faultStore, f.srv.authzService, slog.Default())
+		idCtx := contextWithIdentity(ctx, mmrServiceIdentity(hubOverride.ID, hubOverride.Email))
+		assertAllFalse(t, faultSvc.ComputeCapabilities(idCtx, hubOverride.ID, f.projectID))
+	})
+
+	t.Run("last owner is still protected for super-admin hub override over HTTP", func(t *testing.T) {
+		super := newSuperAdmin(t, "lastowner-super")
+		secondOwner := grpUser(t, f.store, t.Name()+"-owner2", "Second Owner")
+
+		caps := getCapsHTTP(t, super, "")
+		assert.True(t, caps.CanManageOwners)
+		assert.True(t, caps.CanRemoveMembers)
+
+		// Removing the sole owner is refused with 409 last_owner.
+		rec := doRequestAsUser(t, f.srv, super, http.MethodDelete, mmrPrincipalPath(f.projectID, "user", f.owner.ID), nil)
+		assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+
+		// Adding a second owner succeeds, after which removing the second owner succeeds.
+		rec = doRequestAsUser(t, f.srv, super, http.MethodPut, mmrPrincipalPath(f.projectID, "user", secondOwner.ID),
+			map[string]interface{}{"roleDefinitionIds": []string{f.ownerRD.ID}})
+		assert.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+		rec = doRequestAsUser(t, f.srv, super, http.MethodDelete, mmrPrincipalPath(f.projectID, "user", secondOwner.ID), nil)
+		assert.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	})
 }
 
 func TestCapabilities_CanManageCustomRolesOnFlatList(t *testing.T) {

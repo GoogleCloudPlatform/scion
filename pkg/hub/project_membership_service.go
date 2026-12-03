@@ -2003,12 +2003,31 @@ type MembershipCapabilities struct {
 	CanTransfer      bool     `json:"canTransfer"`
 	Actions          []string `json:"actions"` // backward compat
 
+	// Per-operation capabilities (ptone/scion#2964). For built-in project
+	// roles (owner/admin) all three follow tier authority; for an actor with
+	// no built-in project role under the hub override, each requires
+	// project.manage on the project plus the system-scope role_binding.*
+	// permission the server enforces for that operation:
+	//   - CanAddMembers: role_binding.create
+	//   - CanEditMembers: role_binding.create and role_binding.delete
+	//   - CanRemoveMembers: role_binding.delete
+	CanAddMembers    bool `json:"canAddMembers"`
+	CanEditMembers   bool `json:"canEditMembers"`
+	CanRemoveMembers bool `json:"canRemoveMembers"`
+
 	// CanManageCustomRoles reports whether the actor may grant custom
 	// project roles (ptone/scion#2529). Additive field. It is decided by
 	// customRoleAuthorityFromStore (role_binding.create), the same function
 	// the members PUT uses, so the UI never infers custom-role authority
-	// from owner authority.
+	// from owner authority. For the hub-override path (no project role), it
+	// also requires project.manage on the project.
 	CanManageCustomRoles bool `json:"canManageCustomRoles"`
+
+	// CanRemoveCustomRoles reports whether the actor may remove custom
+	// project roles (role_binding.delete, plus project.manage on the
+	// hub-override path). Additive field used by row removal so a
+	// delete-only hub-override actor can remove members holding custom roles.
+	CanRemoveCustomRoles bool `json:"canRemoveCustomRoles"`
 
 	// CanLeave and LeaveBlockedReason are the caller's project leave
 	// capabilities (ptone/scion#7494), set only while the
@@ -2025,7 +2044,23 @@ type MembershipCapabilities struct {
 func (svc *ProjectMembershipService) ComputeCapabilities(ctx context.Context, userID, projectID string) *MembershipCapabilities {
 	caps := &MembershipCapabilities{Actions: []string{}}
 
-	effectiveRole := svc.projectEffectiveRole(ctx, userID, projectID)
+	effectiveRole, roleErr := svc.projectEffectiveRoleFromStore(ctx, svc.store, userID, projectID)
+	if roleErr != nil {
+		svc.logger.Warn("project effective role lookup failed for capabilities (fail-closed)",
+			"user_id", userID, "project_id", projectID, "error", roleErr)
+		return caps
+	}
+
+	// For actors with no built-in project role, every members mutation endpoint
+	// and assignable-roles still require project.manage on the project (the
+	// same CheckAccess(ActionManage) gate the handlers enforce).
+	canManageProject := false
+	if effectiveRole == "" && svc.authz != nil {
+		if identity := GetIdentityFromContext(ctx); identity != nil && identity.ID() == userID {
+			canManageProject = svc.authz.CheckAccess(ctx, identity, Resource{Type: "project", ID: projectID}, ActionManage).Allowed
+		}
+	}
+
 	switch effectiveRole {
 	case store.ProjectRoleOwner:
 		isDirectOwner := svc.isActorDirectOwner(ctx, userID, projectID)
@@ -2033,6 +2068,9 @@ func (svc *ProjectMembershipService) ComputeCapabilities(ctx context.Context, us
 			caps.CanManageMembers = true
 			caps.CanManageAdmins = true
 			caps.CanManageOwners = true
+			caps.CanAddMembers = true
+			caps.CanEditMembers = true
+			caps.CanRemoveMembers = true
 			caps.CanTransfer = true
 			caps.Actions = []string{
 				"manage_members", "manage_admins", "manage_owners", "transfer_ownership",
@@ -2044,24 +2082,63 @@ func (svc *ProjectMembershipService) ComputeCapabilities(ctx context.Context, us
 			svc.logger.Warn("D3 violation detection: effective owner without direct binding",
 				"user_id", userID, "project_id", projectID)
 			caps.CanManageMembers = true
+			caps.CanAddMembers = true
+			caps.CanEditMembers = true
+			caps.CanRemoveMembers = true
 			caps.Actions = []string{"manage_members"}
 		}
 	case store.ProjectRoleAdmin:
 		caps.CanManageMembers = true
+		caps.CanAddMembers = true
+		caps.CanEditMembers = true
+		caps.CanRemoveMembers = true
 		caps.Actions = []string{"manage_members"}
+	case "":
+		// Hub-level role_binding override (ptone/scion#2964): when the actor
+		// has no built-in project role, capabilities match what the server
+		// allows per operation:
+		//   - project.manage on the project (CheckAccess ActionManage)
+		//   - add: system-scope role_binding.create
+		//   - remove: system-scope role_binding.delete
+		//   - edit (built-in role change in SetMemberRoles): both create and delete
+		//   - transfer: always false (TransferOwnership requires direct project owner)
+		if canManageProject {
+			hasCreate := svc.actorHasHubRoleBindingAuthority(ctx, userID, MembershipOpAdd)
+			hasDelete := svc.actorHasHubRoleBindingAuthority(ctx, userID, MembershipOpRemove)
+			caps.CanAddMembers = hasCreate
+			caps.CanEditMembers = hasCreate && hasDelete
+			caps.CanRemoveMembers = hasDelete
+			if hasCreate || hasDelete {
+				caps.CanManageMembers = true
+				caps.CanManageAdmins = true
+				caps.CanManageOwners = true
+				caps.Actions = []string{
+					"manage_members", "manage_admins", "manage_owners",
+				}
+			}
+		}
 	default:
-		// Member or no role: read-only.
+		// Member or viewer: read-only.
 	}
 
 	// Custom-role authority is not a function of the built-in role switched
 	// on above: it is a direct owner, or an actor with no project role who
-	// holds hub role_binding.create. Fail closed on a lookup error.
-	customAuth, err := svc.customRoleAuthorityFromStore(ctx, svc.store, userID, projectID, PermRoleBindingCreate)
+	// holds project.manage plus hub role_binding.create (grant) /
+	// role_binding.delete (remove). Fail closed on a lookup error.
+	customCreate, err := svc.customRoleAuthorityFromStore(ctx, svc.store, userID, projectID, PermRoleBindingCreate)
 	if err != nil {
-		svc.logger.Warn("custom role authority lookup failed for capabilities (fail-closed)",
+		svc.logger.Warn("custom role create authority lookup failed for capabilities (fail-closed)",
 			"user_id", userID, "project_id", projectID, "error", err)
-	} else {
-		caps.CanManageCustomRoles = customAuth.Allowed
+	} else if customCreate.Allowed && (customCreate.Via != customRoleAuthorityViaHub || canManageProject) {
+		caps.CanManageCustomRoles = true
+	}
+
+	customDelete, err := svc.customRoleAuthorityFromStore(ctx, svc.store, userID, projectID, PermRoleBindingDelete)
+	if err != nil {
+		svc.logger.Warn("custom role delete authority lookup failed for capabilities (fail-closed)",
+			"user_id", userID, "project_id", projectID, "error", err)
+	} else if customDelete.Allowed && (customDelete.Via != customRoleAuthorityViaHub || canManageProject) {
+		caps.CanRemoveCustomRoles = true
 	}
 
 	return caps

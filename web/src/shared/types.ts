@@ -2280,12 +2280,25 @@ export interface MembershipCapabilities {
   canTransfer: boolean;
   actions: string[];
   /**
-   * Whether the actor may grant and remove custom project roles
+   * Per-operation membership capabilities (ptone/scion#2964). Optional for
+   * compatibility with older servers: when absent, each falls back to tier
+   * authority (`canManageMembers || canManageAdmins || canManageOwners`).
+   */
+  canAddMembers?: boolean;
+  canEditMembers?: boolean;
+  canRemoveMembers?: boolean;
+  /**
+   * Whether the actor may grant custom project roles
    * (ptone/scion#2529). Decided server-side by the same authority function
    * the members PUT uses; the UI never infers it from owner authority.
    * Optional: absent means false.
    */
   canManageCustomRoles?: boolean;
+  /**
+   * Whether the actor may remove custom project roles (role_binding.delete).
+   * Optional: when absent, falls back to `canManageCustomRoles`.
+   */
+  canRemoveCustomRoles?: boolean;
   /** Project self-leave; same meaning as on {@link Capabilities}. */
   canLeave?: boolean;
   /** Why a leave is blocked; same meaning as on {@link Capabilities}. */
