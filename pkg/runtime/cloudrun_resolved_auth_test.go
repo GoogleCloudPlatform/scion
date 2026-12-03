@@ -40,23 +40,23 @@ const (
 	authCanaryOAuthToken   = "placeholder-canary-oauth-token-7285"
 )
 
-// claudeVertexAuthNames are the names the claude vertex-ai ResolveAuth sets
-// that the harness's env overlay also writes (as placeholder text when no
-// staged secret holds the value), plus the GCP region it forwards.
+// claudeVertexAuthNames are the GCP discovery names the claude vertex-ai
+// ResolveAuth forwards as plain env so the container-side provisioner
+// (harnesses/claude/provision.py) can translate them into Claude's Vertex vars.
 var claudeVertexAuthNames = []string{
-	"ANTHROPIC_VERTEX_PROJECT_ID",
-	"CLOUD_ML_REGION",
-	"CLAUDE_CODE_USE_VERTEX",
+	"GOOGLE_CLOUD_PROJECT",
 	"GOOGLE_CLOUD_REGION",
+	"GOOGLE_CLOUD_LOCATION",
+	"SCION_HARNESS_SELECTED_AUTH",
 }
 
 // claudeVertexWant is the env each runtime must deliver for
 // claudeVertexAuthNames from the claude vertex-ai fixture.
 var claudeVertexWant = map[string]string{
-	"ANTHROPIC_VERTEX_PROJECT_ID": authFixtureProject,
-	"CLOUD_ML_REGION":             authFixtureRegion,
-	"CLAUDE_CODE_USE_VERTEX":      "1",
+	"GOOGLE_CLOUD_PROJECT":        authFixtureProject,
 	"GOOGLE_CLOUD_REGION":         authFixtureRegion,
+	"GOOGLE_CLOUD_LOCATION":       authFixtureRegion,
+	"SCION_HARNESS_SELECTED_AUTH": "vertex-ai",
 }
 
 // claudeVertexResolvedAuth runs the claude harness's ResolveAuth for
@@ -362,10 +362,9 @@ func TestCloudRunRun_ClaudeVertexAIResolvedAuthEnv(t *testing.T) {
 	}
 }
 
-// The harness's env overlay holds placeholder text for the vertex names
-// when no staged secret has their value. sciontool's MergeEnvOverlay adds
-// an overlay name only when the runtime env lacks it, so with resolved
-// auth applied the effective env keeps the real values.
+// sciontool's MergeEnvOverlay adds an overlay name only when the runtime env
+// lacks it, so with resolved auth applied as plain env the effective env keeps
+// the real values rather than any placeholder text from an overlay.
 func TestCloudRunRun_ResolvedAuthWinsOverPlaceholderOverlay(t *testing.T) {
 	env := cloudRunEnvFor(t, RunConfig{ResolvedAuth: claudeVertexResolvedAuth(t)})
 	runtimeEnv := make([]string, 0, len(env))
@@ -373,13 +372,10 @@ func TestCloudRunRun_ResolvedAuthWinsOverPlaceholderOverlay(t *testing.T) {
 		runtimeEnv = append(runtimeEnv, k+"="+v)
 	}
 	slices.Sort(runtimeEnv)
-	// The vertex-ai entries of harnesses/claude/provision.py
-	// _build_env_overlay when no staged secret holds the project or region
-	// (its _resolve falls back to "${NAME}" text). Keep in step with it.
 	overlay := map[string]string{
-		"ANTHROPIC_VERTEX_PROJECT_ID": "${GOOGLE_CLOUD_PROJECT}",
-		"CLOUD_ML_REGION":             "${GOOGLE_CLOUD_LOCATION}",
-		"CLAUDE_CODE_USE_VERTEX":      "1",
+		"GOOGLE_CLOUD_PROJECT":  "${GOOGLE_CLOUD_PROJECT}",
+		"GOOGLE_CLOUD_LOCATION": "${GOOGLE_CLOUD_LOCATION}",
+		"GOOGLE_CLOUD_REGION":   "${GOOGLE_CLOUD_REGION}",
 	}
 	merged := hooks.MergeEnvOverlay(runtimeEnv, overlay)
 
@@ -391,7 +387,7 @@ func TestCloudRunRun_ResolvedAuthWinsOverPlaceholderOverlay(t *testing.T) {
 		}
 		effective[k] = v
 	}
-	for _, name := range []string{"ANTHROPIC_VERTEX_PROJECT_ID", "CLOUD_ML_REGION", "CLAUDE_CODE_USE_VERTEX"} {
+	for _, name := range []string{"GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_REGION"} {
 		if effective[name] != claudeVertexWant[name] {
 			t.Errorf("%s = %q after the overlay merge, want the fixture value %q", name, effective[name], claudeVertexWant[name])
 		}

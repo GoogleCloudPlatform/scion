@@ -473,24 +473,17 @@ const (
 	googleAppCredentialsField = "GoogleAppCredentials"
 )
 
-// resolveAuthSynthesisedKeys and resolveAuthClaudeSynthesisedKeys list the
-// environment keys ResolveAuth itself synthesises into resolved.EnvVars
-// (beyond auth.EnvVars). They must change together with ResolveAuth;
-// TestResolveAuthSynthesisedKeysAreRestorable enforces that every key
-// ResolveAuth produces is accepted by RestorableSecretName.
-var (
-	resolveAuthSynthesisedKeys = []string{
-		"SCION_HARNESS_SELECTED_AUTH",
-		"GOOGLE_CLOUD_PROJECT",
-		"GOOGLE_CLOUD_REGION",
-		"GOOGLE_CLOUD_LOCATION",
-	}
-	resolveAuthClaudeSynthesisedKeys = []string{
-		"ANTHROPIC_VERTEX_PROJECT_ID",
-		"CLOUD_ML_REGION",
-		"CLAUDE_CODE_USE_VERTEX",
-	}
-)
+// resolveAuthSynthesisedKeys lists the environment keys ResolveAuth itself
+// synthesises into resolved.EnvVars (beyond auth.EnvVars). It must change
+// together with ResolveAuth; TestResolveAuthSynthesisedKeysAreRestorable
+// enforces that every key ResolveAuth produces is accepted by
+// RestorableSecretName.
+var resolveAuthSynthesisedKeys = []string{
+	"SCION_HARNESS_SELECTED_AUTH",
+	"GOOGLE_CLOUD_PROJECT",
+	"GOOGLE_CLOUD_REGION",
+	"GOOGLE_CLOUD_LOCATION",
+}
 
 // ResolveAuth returns a container-side auth plan: env candidates flow as files
 // under .scion/harness/secrets/, and any harness-native file mappings declared
@@ -584,70 +577,10 @@ func (c *ContainerScriptHarness) ResolveAuth(auth api.AuthConfig) (*api.Resolved
 		}
 	}
 
-	// For the Claude harness with vertex-ai auth, translate GCP env vars into
-	// the Anthropic-specific env vars that Claude Code requires. This is
-	// normally done by the Python provisioner (provision.py), but when the
-	// provisioner type is "builtin" (no command), the Python script never
-	// runs and the translation must happen here on the Go side.
-	if c.entry.Harness == "claude" {
-		selectedAuth := auth.SelectedType
-		region := claudeVertexRegion(resolved.EnvVars)
-		if selectedAuth == "" {
-			// Infer vertex-ai only when a GCP project and a region are both
-			// present and no higher-priority credential is. This matches the
-			// provisioner (provision.py): AUTH order api-key, oauth-token,
-			// auth-file, then vertex-ai (ptone/scion#2071), and vertex-ai
-			// requires the project plus a region (ptone/scion#4557).
-			if auth.GoogleCloudProject != "" && region != "" && !hasHigherPriorityClaudeAuth(auth) {
-				selectedAuth = "vertex-ai"
-			}
-		}
-		if selectedAuth == "vertex-ai" {
-			if proj := resolved.EnvVars["GOOGLE_CLOUD_PROJECT"]; proj != "" {
-				resolved.EnvVars["ANTHROPIC_VERTEX_PROJECT_ID"] = proj
-			}
-			if region != "" {
-				resolved.EnvVars["CLOUD_ML_REGION"] = region
-			} else {
-				// An explicit selection is kept; report what is missing.
-				slog.Warn("claude vertex-ai auth selected but no region is set; set GOOGLE_CLOUD_LOCATION or GOOGLE_CLOUD_REGION")
-			}
-			resolved.EnvVars["CLAUDE_CODE_USE_VERTEX"] = "1"
-		}
-	}
-
 	// The auth_candidates manifest written during Provision() captures the full
 	// candidate set for the script. ResolveAuth provides the env/file material
 	// the runtime needs to project secrets into the container.
 	return resolved, nil
-}
-
-// claudeVertexRegionKeys are the region env names provision.py's vertex-ai
-// method accepts (any_of), in its precedence order.
-var claudeVertexRegionKeys = []string{"GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_REGION"}
-
-// claudeVertexRegion returns the first non-empty value among
-// claudeVertexRegionKeys in env, or "" when none is set.
-func claudeVertexRegion(env map[string]string) string {
-	for _, k := range claudeVertexRegionKeys {
-		if v := env[k]; v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
-// hasHigherPriorityClaudeAuth reports whether auth carries a Claude
-// credential that provision.py's AUTH order tries before vertex-ai:
-// api-key (ANTHROPIC_API_KEY), oauth-token (CLAUDE_CODE_OAUTH_TOKEN) or
-// auth-file (the ClaudeAuthFile field of the claude auth-file type).
-// Container-side credentials (an existing ~/.claude/.credentials.json in the
-// container, or a container env var) are not visible here; select the auth
-// type explicitly in that case.
-func hasHigherPriorityClaudeAuth(auth api.AuthConfig) bool {
-	return auth.EnvVars["ANTHROPIC_API_KEY"] != "" ||
-		auth.EnvVars["CLAUDE_CODE_OAUTH_TOKEN"] != "" ||
-		auth.Files["ClaudeAuthFile"] != ""
 }
 
 // DeclaredAuthEnvKeys returns every env key a harness-config's auth metadata
@@ -688,9 +621,6 @@ func (c *ContainerScriptHarness) RestorableSecretName(name string) bool {
 		return false
 	}
 	if slices.Contains(resolveAuthSynthesisedKeys, name) {
-		return true
-	}
-	if c.entry.Harness == "claude" && slices.Contains(resolveAuthClaudeSynthesisedKeys, name) {
 		return true
 	}
 	if c.entry.Auth == nil {

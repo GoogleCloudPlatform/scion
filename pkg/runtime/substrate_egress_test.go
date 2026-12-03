@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	ateapipb "github.com/GoogleCloudPlatform/scion/third_party/ateapipb"
 )
 
@@ -149,6 +150,84 @@ func TestSubstrateEgressHostnames_VertexAIHost(t *testing.T) {
 			env:  map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "CLOUD_ML_REGION": "global"},
 			want: "aiplatform.googleapis.com",
 		},
+		{
+			name: "untranslated explicit vertex-ai with GOOGLE_CLOUD_LOCATION",
+			env: map[string]string{
+				"SCION_HARNESS_SELECTED_AUTH": "vertex-ai",
+				"GOOGLE_CLOUD_PROJECT":        "my-project",
+				"GOOGLE_CLOUD_LOCATION":       "us-east5",
+			},
+			want: "us-east5-aiplatform.googleapis.com",
+		},
+		{
+			name: "untranslated explicit vertex-ai with GOOGLE_CLOUD_REGION",
+			env: map[string]string{
+				"SCION_HARNESS_SELECTED_AUTH": "vertex-ai",
+				"GOOGLE_CLOUD_PROJECT":        "my-project",
+				"GOOGLE_CLOUD_REGION":         "europe-west1",
+			},
+			want: "europe-west1-aiplatform.googleapis.com",
+		},
+		{
+			name: "untranslated explicit vertex-ai with global GOOGLE_CLOUD_LOCATION",
+			env: map[string]string{
+				"SCION_HARNESS_SELECTED_AUTH": "vertex-ai",
+				"GOOGLE_CLOUD_LOCATION":       "global",
+			},
+			want: "aiplatform.googleapis.com",
+		},
+		{
+			name: "untranslated explicit vertex-ai with unset region",
+			env: map[string]string{
+				"SCION_HARNESS_SELECTED_AUTH": "vertex-ai",
+				"GOOGLE_CLOUD_PROJECT":        "my-project",
+			},
+			want: "aiplatform.googleapis.com",
+		},
+		{
+			name: "untranslated GOOGLE_CLOUD_LOCATION beats GOOGLE_CLOUD_REGION",
+			env: map[string]string{
+				"SCION_HARNESS_SELECTED_AUTH": "vertex-ai",
+				"GOOGLE_CLOUD_LOCATION":       "us-east5",
+				"GOOGLE_CLOUD_REGION":         "us-central1",
+			},
+			want: "us-east5-aiplatform.googleapis.com",
+		},
+		{
+			name: "explicit CLOUD_ML_REGION override beats GOOGLE_CLOUD_LOCATION",
+			env: map[string]string{
+				"SCION_HARNESS_SELECTED_AUTH": "vertex-ai",
+				"GOOGLE_CLOUD_LOCATION":       "us-east5",
+				"CLOUD_ML_REGION":             "europe-west1",
+			},
+			want: "europe-west1-aiplatform.googleapis.com",
+		},
+		{
+			name: "untranslated auto-detected from project and GOOGLE_CLOUD_LOCATION",
+			env: map[string]string{
+				"GOOGLE_CLOUD_PROJECT":  "my-project",
+				"GOOGLE_CLOUD_LOCATION": "us-east5",
+			},
+			want: "us-east5-aiplatform.googleapis.com",
+		},
+		{
+			name: "untranslated auto-detected from project and GOOGLE_CLOUD_REGION",
+			env: map[string]string{
+				"GOOGLE_CLOUD_PROJECT": "my-project",
+				"GOOGLE_CLOUD_REGION":  "us-central1",
+			},
+			want: "us-central1-aiplatform.googleapis.com",
+		},
+		{
+			name: "untranslated explicit vertex-ai wins over ANTHROPIC_API_KEY",
+			env: map[string]string{
+				"SCION_HARNESS_SELECTED_AUTH": "vertex-ai",
+				"GOOGLE_CLOUD_PROJECT":        "my-project",
+				"GOOGLE_CLOUD_LOCATION":       "us-east5",
+				"ANTHROPIC_API_KEY":           "sk-ant-test",
+			},
+			want: "us-east5-aiplatform.googleapis.com",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -167,14 +246,186 @@ func TestSubstrateEgressHostnames_VertexAIHost(t *testing.T) {
 // plain (non-Vertex, direct Anthropic API) agent gets no aiplatform host
 // at all — not even the bare global one.
 func TestSubstrateEgressHostnames_NoVertexHostWithoutVertexAuth(t *testing.T) {
-	hosts, hostsErr := substrateEgressHostnames(RunConfig{}, map[string]string{}, config.V1SubstrateConfig{})
-	if hostsErr != nil {
-		t.Fatalf("substrateEgressHostnames() error = %v", hostsErr)
+	codexHarness, err := harness.NewContainerScriptHarness(t.TempDir(), config.HarnessConfigEntry{
+		Harness:     "codex",
+		Provisioner: &config.HarnessProvisionerConfig{Type: "container-script"},
+	})
+	if err != nil {
+		t.Fatalf("NewContainerScriptHarness: %v", err)
 	}
-	for _, h := range hosts {
-		if strings.Contains(h, "aiplatform") {
-			t.Errorf("substrateEgressHostnames() = %v, must not contain an aiplatform host without Vertex auth indicated", hosts)
-		}
+	claudeHarness, err := harness.NewContainerScriptHarness(t.TempDir(), config.HarnessConfigEntry{
+		Harness:     "claude",
+		Provisioner: &config.HarnessProvisionerConfig{Type: "container-script"},
+	})
+	if err != nil {
+		t.Fatalf("NewContainerScriptHarness: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		cfg  RunConfig
+		env  map[string]string
+	}{
+		{
+			name: "empty env",
+			env:  map[string]string{},
+		},
+		{
+			name: "explicit api-key with ambient GCP project and location",
+			cfg:  RunConfig{Harness: claudeHarness},
+			env: map[string]string{
+				"SCION_HARNESS_SELECTED_AUTH": "api-key",
+				"GOOGLE_CLOUD_PROJECT":        "my-project",
+				"GOOGLE_CLOUD_LOCATION":       "us-east5",
+			},
+		},
+		{
+			name: "project only without region",
+			cfg:  RunConfig{Harness: claudeHarness},
+			env: map[string]string{
+				"GOOGLE_CLOUD_PROJECT": "my-project",
+			},
+		},
+		{
+			name: "auto-detect suppressed by ANTHROPIC_API_KEY",
+			cfg:  RunConfig{Harness: claudeHarness},
+			env: map[string]string{
+				"GOOGLE_CLOUD_PROJECT":  "my-project",
+				"GOOGLE_CLOUD_LOCATION": "us-east5",
+				"ANTHROPIC_API_KEY":     "sk-ant-test",
+			},
+		},
+		{
+			name: "auto-detect suppressed by CLAUDE_CODE_OAUTH_TOKEN",
+			cfg:  RunConfig{Harness: claudeHarness},
+			env: map[string]string{
+				"GOOGLE_CLOUD_PROJECT":    "my-project",
+				"GOOGLE_CLOUD_LOCATION":   "us-east5",
+				"CLAUDE_CODE_OAUTH_TOKEN": "oauth-test",
+			},
+		},
+		{
+			name: "auto-detect suppressed by Claude auth file",
+			cfg: RunConfig{
+				Harness: claudeHarness,
+				ResolvedAuth: &api.ResolvedAuth{
+					Files: []api.FileMapping{{
+						SourcePath:    "/tmp/creds.json",
+						ContainerPath: "~/.claude/.credentials.json",
+					}},
+				},
+			},
+			env: map[string]string{
+				"GOOGLE_CLOUD_PROJECT":  "my-project",
+				"GOOGLE_CLOUD_LOCATION": "us-east5",
+			},
+		},
+		{
+			name: "non-claude harness does not auto-detect vertex",
+			cfg:  RunConfig{Harness: codexHarness},
+			env: map[string]string{
+				"GOOGLE_CLOUD_PROJECT":  "my-project",
+				"GOOGLE_CLOUD_LOCATION": "us-east5",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hosts, hostsErr := substrateEgressHostnames(tc.cfg, tc.env, config.V1SubstrateConfig{})
+			if hostsErr != nil {
+				t.Fatalf("substrateEgressHostnames() error = %v", hostsErr)
+			}
+			for _, h := range hosts {
+				if strings.Contains(h, "aiplatform") {
+					t.Errorf("substrateEgressHostnames() = %v, must not contain an aiplatform host without Vertex auth indicated", hosts)
+				}
+			}
+		})
+	}
+}
+
+// TestSubstrateEgressHostnames_ClaudeResolveAuthEndToEnd proves the full
+// host-side chain (ContainerScriptHarness("claude").ResolveAuth ->
+// buildBootstrapEnv -> substrateEgressHostnames) derives the right Vertex AI
+// egress host without ResolveAuth synthesising CLAUDE_CODE_USE_VERTEX,
+// ANTHROPIC_VERTEX_PROJECT_ID, or CLOUD_ML_REGION (ptone/scion#4154).
+func TestSubstrateEgressHostnames_ClaudeResolveAuthEndToEnd(t *testing.T) {
+	claudeHarness, err := harness.NewContainerScriptHarness(t.TempDir(), config.HarnessConfigEntry{
+		Harness:     "claude",
+		Provisioner: &config.HarnessProvisionerConfig{Type: "container-script"},
+	})
+	if err != nil {
+		t.Fatalf("NewContainerScriptHarness: %v", err)
+	}
+
+	cases := []struct {
+		name     string
+		auth     api.AuthConfig
+		wantHost string
+	}{
+		{
+			name: "explicit vertex-ai regional",
+			auth: api.AuthConfig{
+				SelectedType:       "vertex-ai",
+				GoogleCloudProject: "my-project",
+				GoogleCloudRegion:  "us-east5",
+			},
+			wantHost: "us-east5-aiplatform.googleapis.com",
+		},
+		{
+			name: "explicit vertex-ai global",
+			auth: api.AuthConfig{
+				SelectedType:       "vertex-ai",
+				GoogleCloudProject: "my-project",
+				GoogleCloudRegion:  "global",
+			},
+			wantHost: "aiplatform.googleapis.com",
+		},
+		{
+			name: "explicit vertex-ai unset region",
+			auth: api.AuthConfig{
+				SelectedType:       "vertex-ai",
+				GoogleCloudProject: "my-project",
+			},
+			wantHost: "aiplatform.googleapis.com",
+		},
+		{
+			name: "auto-detected vertex-ai regional",
+			auth: api.AuthConfig{
+				GoogleCloudProject: "my-project",
+				GoogleCloudRegion:  "europe-west1",
+			},
+			wantHost: "europe-west1-aiplatform.googleapis.com",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ra, err := claudeHarness.ResolveAuth(tc.auth)
+			if err != nil {
+				t.Fatalf("ResolveAuth: %v", err)
+			}
+			for _, k := range []string{"CLAUDE_CODE_USE_VERTEX", "ANTHROPIC_VERTEX_PROJECT_ID", "CLOUD_ML_REGION"} {
+				if _, ok := ra.EnvVars[k]; ok {
+					t.Fatalf("ResolveAuth unexpectedly synthesised %s", k)
+				}
+			}
+			cfg := RunConfig{
+				Name:         "test-agent",
+				UnixUsername: "scion",
+				Harness:      claudeHarness,
+				ResolvedAuth: ra,
+			}
+			env := buildBootstrapEnv(cfg)
+			hosts, err := substrateEgressHostnames(cfg, env, config.V1SubstrateConfig{})
+			if err != nil {
+				t.Fatalf("substrateEgressHostnames() error = %v", err)
+			}
+			if !containsHost(hosts, tc.wantHost) {
+				t.Errorf("substrateEgressHostnames() = %v, want %q present", hosts, tc.wantHost)
+			}
+		})
 	}
 }
 
@@ -203,11 +454,23 @@ func TestSubstrateEgressHostnames_InvalidVertexRegionRefused(t *testing.T) {
 		{name: "label over 63 chars", region: strings.Repeat("a", 64)},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run("CLOUD_ML_REGION/"+tc.name, func(t *testing.T) {
 			env := map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "CLOUD_ML_REGION": tc.region}
 			hosts, err := substrateEgressHostnames(RunConfig{}, env, config.V1SubstrateConfig{})
 			if err == nil {
 				t.Fatalf("substrateEgressHostnames() with CLOUD_ML_REGION=%q: expected an error, got hosts = %v", tc.region, hosts)
+			}
+			for _, h := range hosts {
+				if strings.Contains(h, "*") {
+					t.Errorf("a wildcard host %q leaked into the result despite the error", h)
+				}
+			}
+		})
+		t.Run("GOOGLE_CLOUD_LOCATION/"+tc.name, func(t *testing.T) {
+			env := map[string]string{"SCION_HARNESS_SELECTED_AUTH": "vertex-ai", "GOOGLE_CLOUD_LOCATION": tc.region}
+			hosts, err := substrateEgressHostnames(RunConfig{}, env, config.V1SubstrateConfig{})
+			if err == nil {
+				t.Fatalf("substrateEgressHostnames() with GOOGLE_CLOUD_LOCATION=%q: expected an error, got hosts = %v", tc.region, hosts)
 			}
 			for _, h := range hosts {
 				if strings.Contains(h, "*") {
