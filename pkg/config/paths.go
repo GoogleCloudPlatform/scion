@@ -243,10 +243,17 @@ func resolvePathForComparison(path string) string {
 }
 
 // GetProjectConfigDir returns the directory where project config files (settings.yaml,
-// templates/) live. For git projects with split storage (project-id file exists), this
-// is the external path under ~/.scion/project-configs/. For all other projects
-// (non-git, global), projectDir is returned as-is since it is already the config dir.
+// templates/) live. For non-git projects with a .scion marker file, this resolves the
+// marker to its external path under ~/.scion/project-configs/. For git projects with
+// split storage (project-id file exists), this is the external path under
+// ~/.scion/project-configs/. For all other projects (already-resolved external dirs,
+// global), projectDir is returned as-is since it is already the config dir.
 func GetProjectConfigDir(projectDir string) string {
+	if IsProjectMarkerFile(projectDir) {
+		if resolved, err := ResolveProjectMarker(projectDir); err == nil && resolved != "" {
+			return resolved
+		}
+	}
 	if extDir, err := GetGitProjectExternalConfigDir(projectDir); err == nil && extDir != "" {
 		return extDir
 	}

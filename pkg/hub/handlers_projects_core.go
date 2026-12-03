@@ -658,7 +658,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 		// Hub-native project (no git remote): create workspace directory.
 		if err := s.initHubManagedProject(ctx, project); err != nil {
 			// Workspace storage did not respond: the workspace (and its
-			// seeded .scion/settings.yaml) cannot be created, so roll back
+			// seeded .scion configuration) cannot be created, so roll back
 			// like the clone failure above and answer 503. Other failures
 			// stay best-effort, as before.
 			if errors.Is(err, errWorkspaceStorageUnavailable) {
@@ -1153,44 +1153,63 @@ func writeWorkspaceStorageUnavailable(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-// initHubManagedProject seeds the project configuration of a hub-managed
-// project: settings.yaml with the hub connection settings.
+// initHubManagedProject seeds the workspace and project configuration of a
+// hub-managed project: settings.yaml with the hub connection settings.
 //
-// On the local workspace backend this is ~/.scion/projects/<slug>/.scion,
-// inside the workspace directory it also creates (unchanged). On a shared
-// backend it is <ProjectRoot(uuid)>/.scion beside workspace/, which no
-// agent mounts, and the hub first provisions the empty workspace leaf
+// On the local workspace backend it creates ~/.scion/projects/<slug> and
+// initializes it through config.InitProject (the same initialization path used
+// by the CLI and shared-workspace clone), then writes the hub connection
+// settings into the initialized project's settings.yaml. On a shared backend
+// it provisions the empty workspace leaf at <ProjectRoot(uuid)>/workspace
 // (provisionHubNativeWorkspace: the leaf at mode 2775 with the default ACL,
-// chowned to the Layout uid:gid, and the provisioning sentinel), so the
-// first agent finds a provisioned workspace. Unlike linked projects,
-// hub-managed projects keep their settings directly in that directory (no
-// split storage or marker files).
+// chowned to the Layout uid:gid, and the provisioning sentinel) and seeds the
+// project configuration at <ProjectRoot(uuid)>/.scion beside workspace/, which
+// no agent mounts.
 //
 // A shared workspace storage the hub cannot use, or a failed workspace
 // provisioning, returns an error wrapping errWorkspaceStorageUnavailable;
 // callers roll the create back.
 func (s *Server) initHubManagedProject(ctx context.Context, project *store.Project) (err error) {
-	createdRoot, err := s.provisionHubNativeWorkspace(ctx, project)
+	if s.workspaceBackendShared() {
+		createdRoot, err := s.provisionHubNativeWorkspace(ctx, project)
+		if err != nil {
+			return err
+		}
+		if createdRoot {
+			// This create made the project root: a later storage failure rolls
+			// the create back (the callers remove the row), so the tree goes too.
+			defer func() {
+				if errors.Is(err, errWorkspaceStorageUnavailable) {
+					s.removeCreatedProjectRoot(project)
+				}
+			}()
+		}
+		scionDir, err := s.ensureSharedProjectConfigDir(project)
+		if err != nil {
+			return err
+		}
+		if err := s.seedSharedProjectIdentity(project, scionDir); err != nil {
+			return err
+		}
+		return s.seedHubProjectSettings(project, scionDir)
+	}
+
+	workspacePath, err := localProjectPath(project.Slug)
 	if err != nil {
 		return err
 	}
-	if createdRoot {
-		// This create made the project root: a later storage failure rolls
-		// the create back (the callers remove the row), so the tree goes too.
-		defer func() {
-			if errors.Is(err, errWorkspaceStorageUnavailable) {
-				s.removeCreatedProjectRoot(project)
-			}
-		}()
+	if err := os.MkdirAll(workspacePath, 0755); err != nil {
+		return fmt.Errorf("failed to create project workspace directory: %w", err)
 	}
-	scionDir, err := s.ensureProjectConfigDir(project, true)
-	if err != nil {
-		return err
+	scionDir := filepath.Join(workspacePath, config.DotScion)
+	if err := config.InitProject(scionDir, nil, config.InitProjectOpts{
+		SkipRuntimeCheck: true,
+		ProjectID:        project.ID,
+	}); err != nil {
+		return fmt.Errorf("failed to initialize project: %w", err)
 	}
-	if err := s.seedSharedProjectIdentity(project, scionDir); err != nil {
-		return err
-	}
-	return s.seedHubProjectSettings(project, scionDir)
+	s.writeHubConnectionSettings(project, scionDir)
+	return nil
 }
 
 // seedSharedProjectIdentity writes the project-id and project-slug files
@@ -1279,40 +1298,21 @@ func sanitizedStorageError(err error) string {
 	return "storage error (details withheld: may name a path)"
 }
 
-// ensureProjectConfigDir creates the hub-managed project's configuration
-// directory (.scion) and returns it: on a shared backend
-// <ProjectRoot(uuid)>/.scion, beside workspace/ and inside no Mount; on the
-// local backend ~/.scion/projects/<slug>/.scion, which is both the project
-// root and the workspace root. On the local backend it also creates the
-// workspace directory holding it when createWorkspace is set.
-func (s *Server) ensureProjectConfigDir(project *store.Project, createWorkspace bool) (string, error) {
+// ensureSharedProjectConfigDir creates the project's configuration directory
+// on shared workspace storage (<ProjectRoot(uuid)>/.scion, beside workspace/
+// and inside no Mount) and returns it.
+func (s *Server) ensureSharedProjectConfigDir(project *store.Project) (string, error) {
 	layout, err := s.workspaceLayout()
 	if err != nil {
 		return "", err
 	}
-	if layout.Backend.Shared() {
-		dir, err := layout.EnsureProjectConfigDir(project.ID)
-		if err != nil {
-			s.projectsLogger().Warn("failed to create project configuration directory on shared workspace storage",
-				"project_id", project.ID, "error", err)
-			return "", fmt.Errorf("project configuration: %w", errWorkspaceStorageUnavailable)
-		}
-		return dir, nil
-	}
-	workspacePath, err := localProjectPath(project.Slug)
+	dir, err := layout.EnsureProjectConfigDir(project.ID)
 	if err != nil {
-		return "", err
+		s.projectsLogger().Warn("failed to create project configuration directory on shared workspace storage",
+			"project_id", project.ID, "error", err)
+		return "", fmt.Errorf("project configuration: %w", errWorkspaceStorageUnavailable)
 	}
-	if createWorkspace {
-		if err := os.MkdirAll(workspacePath, 0755); err != nil {
-			return "", fmt.Errorf("failed to create project workspace directory: %w", err)
-		}
-	}
-	scionDir := filepath.Join(workspacePath, ".scion")
-	if err := os.MkdirAll(scionDir, 0755); err != nil {
-		return "", fmt.Errorf("failed to create .scion directory: %w", err)
-	}
-	return scionDir, nil
+	return dir, nil
 }
 
 // writeProjectSlugFile writes the project-slug file in root.
@@ -1700,7 +1700,7 @@ func (s *Server) cloneSharedWorkspaceProject(ctx context.Context, project *store
 		if err := s.provisionSharedWorkspace(ctx, project); err != nil {
 			return err
 		}
-		scionDir, err := s.ensureProjectConfigDir(project, false)
+		scionDir, err := s.ensureSharedProjectConfigDir(project)
 		if err != nil {
 			return err
 		}
@@ -4212,6 +4212,7 @@ func (s *Server) migrateProjectSlug(ctx context.Context, project *store.Project,
 	// Only the local workspace backend keys it by slug
 	// (~/.scion/projects/<slug>). Derive newPath from oldPath's parent so
 	// the renamed workspace stays alongside the original.
+	var renamedWorkspacePath string
 	if !s.workspaceBackendShared() {
 		if oldPath, err := localProjectPath(oldSlug); err == nil {
 			if _, statErr := os.Stat(oldPath); statErr == nil {
@@ -4220,6 +4221,8 @@ func (s *Server) migrateProjectSlug(ctx context.Context, project *store.Project,
 					if err := os.Rename(oldPath, newPath); err != nil {
 						s.projectsLogger().Warn("failed to rename project workspace directory",
 							"project_id", project.ID, "old_path", oldPath, "new_path", newPath, "error", err)
+					} else {
+						renamedWorkspacePath = newPath
 					}
 				}
 			}
@@ -4238,6 +4241,7 @@ func (s *Server) migrateProjectSlug(ctx context.Context, project *store.Project,
 		ProjectID:   project.ID,
 		ProjectSlug: newSlug,
 	}
+	configDirRenameFailed := false
 	if oldConfigPath, err := oldMarker.ExternalProjectPath(); err == nil {
 		if newConfigPath, err := newMarker.ExternalProjectPath(); err == nil {
 			oldConfigDir := filepath.Dir(oldConfigPath)
@@ -4246,10 +4250,35 @@ func (s *Server) migrateProjectSlug(ctx context.Context, project *store.Project,
 				if _, statErr := os.Stat(newConfigDir); os.IsNotExist(statErr) {
 					if err := os.MkdirAll(filepath.Dir(newConfigDir), 0755); err == nil {
 						if err := os.Rename(oldConfigDir, newConfigDir); err != nil {
+							configDirRenameFailed = true
 							s.projectsLogger().Warn("failed to rename project config directory",
 								"project_id", project.ID, "old_path", oldConfigDir, "new_path", newConfigDir, "error", err)
 						}
 					}
+				}
+			}
+		}
+	}
+
+	// Rewrite the moved workspace's .scion marker file (local backend) so it
+	// resolves to the renamed external project-config directory. Only rewrite
+	// when the marker belongs to this project so a foreign marker is never
+	// modified.
+	if !s.workspaceBackendShared() && !configDirRenameFailed && renamedWorkspacePath != "" {
+		markerPath := filepath.Join(renamedWorkspacePath, config.DotScion)
+		if config.IsProjectMarkerFile(markerPath) {
+			if existing, err := config.ReadProjectMarker(markerPath); err != nil {
+				s.projectsLogger().Warn("failed to read project marker after slug rename",
+					"project_id", project.ID, "marker_path", markerPath, "error", err)
+			} else if existing.ProjectID == project.ID {
+				updated := &config.ProjectMarker{
+					ProjectID:   existing.ProjectID,
+					ProjectName: existing.ProjectName,
+					ProjectSlug: newSlug,
+				}
+				if err := config.WriteProjectMarker(markerPath, updated); err != nil {
+					s.projectsLogger().Warn("failed to update project marker after slug rename",
+						"project_id", project.ID, "marker_path", markerPath, "new_slug", newSlug, "error", err)
 				}
 			}
 		}

@@ -115,18 +115,23 @@ func TestCreateProject_HubManaged_NoGitRemote(t *testing.T) {
 	assert.Equal(t, "hub-managed-project", project.Slug)
 	assert.Empty(t, project.GitRemote, "hub-managed project should have no git remote")
 
-	// Verify the filesystem was initialized
+	// Verify the filesystem was initialized via config.InitProject
 	workspacePath, err := localProjectPath(project.Slug)
 	require.NoError(t, err)
 
-	scionDir := filepath.Join(workspacePath, ".scion")
-	settingsPath := filepath.Join(scionDir, "settings.yaml")
+	scionEntry := filepath.Join(workspacePath, ".scion")
+	assert.True(t, config.IsProjectMarkerFile(scionEntry), ".scion should be a project marker file for non-git hub-managed project")
+
+	configDir := config.GetProjectConfigDir(scionEntry)
+	require.NotEqual(t, scionEntry, configDir, "marker should resolve to an external project config dir")
+	settingsPath := filepath.Join(configDir, "settings.yaml")
 
 	_, err = os.Stat(settingsPath)
 	assert.NoError(t, err, "settings.yaml should exist for hub-managed project")
 
 	// Cleanup
 	t.Cleanup(func() {
+		_ = os.RemoveAll(filepath.Dir(configDir))
 		_ = os.RemoveAll(workspacePath)
 	})
 }

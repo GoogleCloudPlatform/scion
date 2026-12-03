@@ -44,11 +44,12 @@ func setWorkspaceMarker(t *testing.T, workspacePath, projectID, projectSlug stri
 	}))
 }
 
-// setWorkspaceProjectIDFile records projectID in the workspace's .scion
-// directory.
+// setWorkspaceProjectIDFile replaces a hub-managed workspace's .scion entry
+// with a .scion directory recording projectID.
 func setWorkspaceProjectIDFile(t *testing.T, workspacePath, projectID string) {
 	t.Helper()
 	scionPath := filepath.Join(workspacePath, config.DotScion)
+	require.NoError(t, os.RemoveAll(scionPath))
 	require.NoError(t, os.MkdirAll(scionPath, 0o755))
 	require.NoError(t, config.WriteProjectID(scionPath, projectID))
 }
@@ -173,7 +174,13 @@ func TestSharedDirFiles_WorkspaceWithoutIdentityUsesProjectRecord(t *testing.T) 
 	project, workspacePath := createTestHubManagedProject(t, srv, "Record No Identity")
 	addSharedDirToProject(t, srv, project.ID, "data")
 
-	hasIdentity, err := workspaceRecordsProjectIdentity(filepath.Join(workspacePath, config.DotScion))
+	// Replace the hub-native .scion marker with an empty .scion/ directory
+	// (no project-id file) to exercise a workspace without on-disk identity.
+	scionPath := filepath.Join(workspacePath, config.DotScion)
+	require.NoError(t, os.RemoveAll(scionPath))
+	require.NoError(t, os.MkdirAll(scionPath, 0o755))
+
+	hasIdentity, err := workspaceRecordsProjectIdentity(scionPath)
 	require.NoError(t, err)
 	require.False(t, hasIdentity)
 
@@ -332,6 +339,7 @@ func TestSharedDirFiles_UnreadableWorkspaceIdentityFailsClosed(t *testing.T) {
 			project, workspacePath := createTestHubManagedProject(t, srv, "Record Unreadable")
 			addSharedDirToProject(t, srv, project.ID, "data")
 			scionPath := filepath.Join(workspacePath, config.DotScion)
+			require.NoError(t, os.RemoveAll(scionPath))
 			require.NoError(t, os.MkdirAll(scionPath, 0o755))
 			tc.setup(t, scionPath)
 
