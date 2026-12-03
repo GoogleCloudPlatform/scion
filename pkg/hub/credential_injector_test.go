@@ -71,6 +71,10 @@ func (m *fakeCredentialMinter) AuthorizeGitHubTokenSourceProject(_ context.Conte
 	return errors.New("token source project not authorized")
 }
 
+func (m *fakeCredentialMinter) IsGitHubAppConfigured() bool {
+	return true
+}
+
 func TestCredentialInjectorRegistry_DefaultHasOnlyGitHub(t *testing.T) {
 	assert.Equal(t, []string{githubCredentialProvider}, RegisteredCredentialInjectors(),
 		"GitHub must be the only production CredentialInjector registration")

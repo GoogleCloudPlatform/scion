@@ -4312,6 +4312,10 @@ func (m *mockGitHubAppMinter) AuthorizeGitHubTokenSourceProject(context.Context,
 	return nil
 }
 
+func (m *mockGitHubAppMinter) IsGitHubAppConfigured() bool {
+	return true
+}
+
 func TestBuildCreateRequest_UserGitHubTokenPrecedesApp(t *testing.T) {
 	ctx := context.Background()
 	memStore := createTestStore(t)

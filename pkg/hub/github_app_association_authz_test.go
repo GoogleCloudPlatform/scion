@@ -778,6 +778,10 @@ func (m *recordingSourceMinter) AuthorizeGitHubTokenSourceProject(_ context.Cont
 	return nil
 }
 
+func (m *recordingSourceMinter) IsGitHubAppConfigured() bool {
+	return true
+}
+
 // The dispatcher honours the token-source label only when the minter
 // authorizes the source for the agent; otherwise no token is minted. Revert
 // check: before the fix any label value was honoured.

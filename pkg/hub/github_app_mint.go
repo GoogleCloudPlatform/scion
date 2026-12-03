@@ -397,9 +397,13 @@ func isTokenMintError(err error, target **githubapp.TokenMintError) bool {
 	return false
 }
 
-// IsGitHubAppConfigured reports whether the Hub currently has a GitHub App ID
-// configured. Safe for concurrent use as GitHubAppConfig may be updated at
-// runtime via the admin API or operational settings.
+// IsGitHubAppConfigured implements GitHubAppTokenMinter.
+// It checks AppID only: a configured AppID with a missing or invalid private
+// key still enters the mint path so the problem surfaces as a mint error rather
+// than being silently ignored. This deliberately differs from
+// GitHubAppConfigResponse.Configured, which also requires a private key.
+// Safe for concurrent use as GitHubAppConfig may be updated at runtime via the
+// admin API or operational settings.
 func (s *Server) IsGitHubAppConfigured() bool {
 	s.mu.RLock()
 	configured := s.config.GitHubAppConfig.AppID != 0

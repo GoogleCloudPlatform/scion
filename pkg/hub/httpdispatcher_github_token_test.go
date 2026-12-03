@@ -53,6 +53,10 @@ func (m *recordingGitHubAppMinter) AuthorizeGitHubTokenSourceProject(context.Con
 	return errors.New("token source project not authorized")
 }
 
+func (m *recordingGitHubAppMinter) IsGitHubAppConfigured() bool {
+	return true
+}
+
 func TestInjectLifecycleGitHubToken(t *testing.T) {
 	ctx := t.Context()
 	st := createTestStore(t)

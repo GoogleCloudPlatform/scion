@@ -165,21 +165,17 @@ type GitHubAppTokenMinter interface {
 	// sourceProject, i.e. could already get that token by starting an agent
 	// there directly. Any error refuses.
 	AuthorizeGitHubTokenSourceProject(ctx context.Context, agent *store.Agent, sourceProject *store.Project) error
+
+	// IsGitHubAppConfigured reports whether the minter currently has a GitHub
+	// App configured (e.g. a non-zero AppID). Checked live so runtime
+	// configuration changes take effect without restarting the Hub.
+	IsGitHubAppConfigured() bool
 }
 
 // isGitHubAppMinterConfigured reports whether m is wired and currently backed
-// by a configured GitHub App. Runtime-configurable implementations (such as
-// *Server) implement IsGitHubAppConfigured so callers treat an unconfigured
-// minter identically to a nil minter; test fakes without that method are
-// treated as configured whenever non-nil.
+// by a configured GitHub App.
 func isGitHubAppMinterConfigured(m GitHubAppTokenMinter) bool {
-	if m == nil {
-		return false
-	}
-	if checker, ok := m.(interface{ IsGitHubAppConfigured() bool }); ok {
-		return checker.IsGitHubAppConfigured()
-	}
-	return true
+	return m != nil && m.IsGitHubAppConfigured()
 }
 
 // githubTokenSourceProjectLabel names another project whose GitHub App
