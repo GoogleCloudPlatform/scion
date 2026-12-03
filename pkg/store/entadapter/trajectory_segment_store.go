@@ -885,3 +885,86 @@ func (s *TrajectorySegmentStore) MarkTrajectorySegmentManifestState(ctx context.
 	}
 	return n > 0, nil
 }
+
+// ReconcileTrajectorySegmentToManifest implements store.TrajectorySegmentStore.
+func (s *TrajectorySegmentStore) ReconcileTrajectorySegmentToManifest(
+	ctx context.Context,
+	segmentID string,
+	expect store.TrajectorySegmentCommitExpectation,
+	reconcile store.TrajectorySegmentManifestReconcile,
+) (bool, error) {
+	if segmentID == "" {
+		return false, fmt.Errorf("%w: segment_id is required", store.ErrInvalidInput)
+	}
+	if reconcile.CompressedSize <= 0 || reconcile.RawSHA256 == "" || reconcile.CompressedSHA256 == "" || reconcile.ManifestPath == "" {
+		return false, fmt.Errorf("%w: manifest content fields and manifest_path are required", store.ErrInvalidInput)
+	}
+	committedAt := reconcile.CommittedAt
+	if committedAt.IsZero() {
+		committedAt = time.Now()
+	}
+	committedAt = committedAt.UTC().Truncate(time.Microsecond)
+
+	upd := s.client.TrajectorySegment.Update().
+		Where(
+			trajectorysegment.IDEQ(segmentID),
+			trajectorysegment.StatusEQ(telemetrycontract.TrajectorySegmentStatusPending),
+			trajectorysegment.ManifestStateEQ(store.TrajectoryManifestStateUnknown),
+			trajectorysegment.ByteEndEQ(expect.ByteEnd),
+			trajectorysegment.RawSha256EQ(expect.RawSHA256),
+			trajectorysegment.CompressedSizeEQ(expect.CompressedSize),
+			trajectorysegment.CompressedSha256EQ(expect.CompressedSHA256),
+			trajectorysegment.IncompleteTailEQ(expect.IncompleteTail),
+			trajectorysegment.SessionIDEQ(expect.SessionID),
+		)
+	if expect.ArtifactSize != nil {
+		upd.Where(trajectorysegment.ArtifactSizeEQ(*expect.ArtifactSize))
+	} else {
+		upd.Where(trajectorysegment.ArtifactSizeIsNil())
+	}
+	if expect.ArtifactSHA256 != "" {
+		upd.Where(trajectorysegment.ArtifactSha256EQ(expect.ArtifactSHA256))
+	} else {
+		upd.Where(trajectorysegment.ArtifactSha256IsNil())
+	}
+	if expect.SnapshotMethod != "" {
+		upd.Where(trajectorysegment.SnapshotMethodEQ(expect.SnapshotMethod))
+	} else {
+		upd.Where(trajectorysegment.SnapshotMethodIsNil())
+	}
+
+	upd = upd.
+		SetByteEnd(reconcile.ByteEnd).
+		SetRawSha256(reconcile.RawSHA256).
+		SetCompressedSize(reconcile.CompressedSize).
+		SetChargedBytes(reconcile.ChargedBytes).
+		SetCompressedSha256(reconcile.CompressedSHA256).
+		SetIncompleteTail(reconcile.IncompleteTail).
+		SetSessionID(reconcile.SessionID).
+		SetStatus(telemetrycontract.TrajectorySegmentStatusCommitted).
+		SetCommittedAt(committedAt).
+		SetManifestPath(reconcile.ManifestPath).
+		SetManifestState(store.TrajectoryManifestStateWritten)
+
+	if reconcile.ArtifactSize != nil {
+		upd.SetArtifactSize(*reconcile.ArtifactSize)
+	} else {
+		upd.ClearArtifactSize()
+	}
+	if reconcile.ArtifactSHA256 != "" {
+		upd.SetArtifactSha256(reconcile.ArtifactSHA256)
+	} else {
+		upd.ClearArtifactSha256()
+	}
+	if reconcile.SnapshotMethod != "" {
+		upd.SetSnapshotMethod(reconcile.SnapshotMethod)
+	} else {
+		upd.ClearSnapshotMethod()
+	}
+
+	n, err := upd.Save(ctx)
+	if err != nil {
+		return false, mapError(err)
+	}
+	return n > 0, nil
+}

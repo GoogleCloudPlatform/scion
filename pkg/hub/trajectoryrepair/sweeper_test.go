@@ -38,10 +38,11 @@ import (
 )
 
 type fakeRepairStore struct {
-	mu           sync.Mutex
-	segments     map[string]*store.TrajectorySegment
-	attributions map[string]*store.RunAttribution
-	agents       map[string]*store.Agent
+	mu            sync.Mutex
+	segments      map[string]*store.TrajectorySegment
+	attributions  map[string]*store.RunAttribution
+	agents        map[string]*store.Agent
+	onReconcileFn func(segID string)
 }
 
 func newFakeRepairStore() *fakeRepairStore {
@@ -126,6 +127,48 @@ func (f *fakeRepairStore) MarkTrajectorySegmentManifestState(_ context.Context, 
 		return false, store.ErrInvalidInput
 	}
 	seg.ManifestState = newState
+	return true, nil
+}
+
+func (f *fakeRepairStore) ReconcileTrajectorySegmentToManifest(_ context.Context, segmentID string, expect store.TrajectorySegmentCommitExpectation, reconcile store.TrajectorySegmentManifestReconcile) (bool, error) {
+	f.mu.Lock()
+	hook := f.onReconcileFn
+	f.mu.Unlock()
+	if hook != nil {
+		hook(segmentID)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	seg, ok := f.segments[segmentID]
+	if !ok || seg.Status != telemetrycontract.TrajectorySegmentStatusPending || seg.ManifestState != store.TrajectoryManifestStateUnknown {
+		return false, nil
+	}
+	if seg.ByteEnd != expect.ByteEnd ||
+		seg.RawSHA256 != expect.RawSHA256 ||
+		seg.CompressedSize != expect.CompressedSize ||
+		seg.CompressedSHA256 != expect.CompressedSHA256 ||
+		seg.IncompleteTail != expect.IncompleteTail ||
+		seg.SessionID != expect.SessionID ||
+		!equalOptionalInt64(seg.ArtifactSize, expect.ArtifactSize) ||
+		seg.ArtifactSHA256 != expect.ArtifactSHA256 ||
+		seg.SnapshotMethod != expect.SnapshotMethod {
+		return false, nil
+	}
+	seg.ByteEnd = reconcile.ByteEnd
+	seg.RawSHA256 = reconcile.RawSHA256
+	seg.CompressedSize = reconcile.CompressedSize
+	seg.ChargedBytes = reconcile.ChargedBytes
+	seg.CompressedSHA256 = reconcile.CompressedSHA256
+	seg.IncompleteTail = reconcile.IncompleteTail
+	seg.SessionID = reconcile.SessionID
+	seg.ArtifactSize = copyOptionalInt64(reconcile.ArtifactSize)
+	seg.ArtifactSHA256 = reconcile.ArtifactSHA256
+	seg.SnapshotMethod = reconcile.SnapshotMethod
+	seg.Status = telemetrycontract.TrajectorySegmentStatusCommitted
+	cAt := reconcile.CommittedAt.UTC().Truncate(time.Microsecond)
+	seg.CommittedAt = &cAt
+	seg.ManifestPath = reconcile.ManifestPath
+	seg.ManifestState = store.TrajectoryManifestStateWritten
 	return true, nil
 }
 
@@ -508,4 +551,158 @@ func TestSweeper_NilStorageIsNoOp(t *testing.T) {
 	fs := newFakeRepairStore()
 	sw := NewSweeper(fs, func() storage.Storage { return nil })
 	assert.Equal(t, TickStats{}, sw.RunTick(context.Background()))
+}
+
+func TestSweeper_LegacyPendingNoManifestMarksNone(t *testing.T) {
+	ctx := context.Background()
+	localStor, err := storage.NewLocal(storage.Config{LocalPath: t.TempDir()})
+	require.NoError(t, err)
+	fs := newFakeRepairStore()
+
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	seg, _, _ := makeCommittedFixture(t, "seg-pend-1", "agent-1", "run-1", []byte("pending\n"), now, store.TrajectoryManifestStateUnknown)
+	seg.Status = telemetrycontract.TrajectorySegmentStatusPending
+	seg.CommittedAt = nil
+	seg.ManifestPath = ""
+	fs.putSegment(seg)
+
+	sw := NewSweeper(fs, func() storage.Storage { return localStor }, WithNow(func() time.Time { return now }), WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+	assert.Equal(t, TickStats{None: 1}, sw.RunTick(ctx))
+
+	got := fs.getSegment(seg.ID)
+	assert.Equal(t, telemetrycontract.TrajectorySegmentStatusPending, got.Status)
+	assert.Equal(t, store.TrajectoryManifestStateNone, got.ManifestState)
+
+	// 2nd tick is a no-op.
+	assert.Equal(t, TickStats{}, sw.RunTick(ctx))
+}
+
+func TestSweeper_LegacyPendingReconcileMatchesManifest(t *testing.T) {
+	ctx := context.Background()
+	localStor, err := storage.NewLocal(storage.Config{LocalPath: t.TempDir()})
+	require.NoError(t, err)
+	fs := newFakeRepairStore()
+
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	manifestCommittedAt := now.Add(-1 * time.Hour)
+
+	// Original bytes uploaded + manifest M written by pre-#6413 code.
+	origRaw := []byte(`{"type":"assistant","text":"original"}` + "\n")
+	origSeg, attr, origComp := makeCommittedFixture(t, "seg-legacy-1", "agent-1", "run-1", origRaw, manifestCommittedAt, store.TrajectoryManifestStateUnknown)
+	origSeg.IncompleteTail = false
+	origSeg.SessionID = "sess-orig"
+	_, err = localStor.Upload(ctx, origSeg.ObjectPath, bytes.NewReader(origComp), storage.UploadOptions{ContentType: "application/gzip"})
+	require.NoError(t, err)
+	require.NoError(t, UploadManifest(ctx, localStor, origSeg.ManifestPath, origSeg, attr, nil, manifestCommittedAt))
+
+	// Pending DB row was later refreshed with different incomplete_tail and larger charged_bytes.
+	pendingRow := *origSeg
+	pendingRow.Status = telemetrycontract.TrajectorySegmentStatusPending
+	pendingRow.CommittedAt = nil
+	pendingRow.ManifestPath = ""
+	pendingRow.ManifestState = store.TrajectoryManifestStateUnknown
+	pendingRow.IncompleteTail = true
+	pendingRow.ChargedBytes = int64(len(origRaw)) + 500
+	fs.putSegment(&pendingRow)
+
+	sw := NewSweeper(fs, func() storage.Storage { return localStor }, WithNow(func() time.Time { return now }), WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+	assert.Equal(t, TickStats{Reconciled: 1}, sw.RunTick(ctx))
+
+	got := fs.getSegment(pendingRow.ID)
+	assert.Equal(t, telemetrycontract.TrajectorySegmentStatusCommitted, got.Status)
+	assert.Equal(t, store.TrajectoryManifestStateWritten, got.ManifestState)
+	assert.Equal(t, origSeg.ManifestPath, got.ManifestPath)
+	assert.False(t, got.IncompleteTail, "reconcile must adopt manifest's incomplete_tail")
+	assert.Equal(t, "sess-orig", got.SessionID)
+	assert.Equal(t, int64(len(origRaw))+500, got.ChargedBytes, "charged_bytes must be max(existing, M)")
+	require.NotNil(t, got.CommittedAt)
+	assert.Equal(t, manifestCommittedAt.UTC().Format(time.RFC3339), got.CommittedAt.UTC().Format(time.RFC3339))
+
+	// 2nd tick is a no-op.
+	assert.Equal(t, TickStats{}, sw.RunTick(ctx))
+}
+
+func TestSweeper_LegacyPendingUnrecoverableObjectOrIdentityMismatch(t *testing.T) {
+	ctx := context.Background()
+	localStor, err := storage.NewLocal(storage.Config{LocalPath: t.TempDir()})
+	require.NoError(t, err)
+	fs := newFakeRepairStore()
+
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+
+	// 1. Object bytes do not match manifest M -> unrecoverable, stays pending.
+	seg1, attr1, _ := makeCommittedFixture(t, "seg-bad-obj", "agent-1", "run-1", []byte("expected\n"), now, store.TrajectoryManifestStateUnknown)
+	wrongComp, _, _ := makeGzipPayload(t, []byte("different-bytes\n"))
+	_, err = localStor.Upload(ctx, seg1.ObjectPath, bytes.NewReader(wrongComp), storage.UploadOptions{ContentType: "application/gzip"})
+	require.NoError(t, err)
+	require.NoError(t, UploadManifest(ctx, localStor, seg1.ManifestPath, seg1, attr1, nil, now))
+	seg1.Status = telemetrycontract.TrajectorySegmentStatusPending
+	seg1.CommittedAt = nil
+	seg1.ManifestPath = ""
+	fs.putSegment(seg1)
+
+	// 2. Manifest identity does not match row's immutable fields -> unrecoverable, stays pending.
+	seg2, _, comp2 := makeCommittedFixture(t, "seg-bad-id", "agent-2", "run-2", []byte("good-obj\n"), now, store.TrajectoryManifestStateUnknown)
+	_, err = localStor.Upload(ctx, seg2.ObjectPath, bytes.NewReader(comp2), storage.UploadOptions{ContentType: "application/gzip"})
+	require.NoError(t, err)
+	wrongAttr := &store.RunAttribution{RunID: "run-other", ProjectID: "proj-1", AgentID: "agent-2"}
+	require.NoError(t, UploadManifest(ctx, localStor, seg2.ManifestPath, seg2, wrongAttr, nil, now))
+	seg2.Status = telemetrycontract.TrajectorySegmentStatusPending
+	seg2.CommittedAt = nil
+	seg2.ManifestPath = ""
+	fs.putSegment(seg2)
+
+	sw := NewSweeper(fs, func() storage.Storage { return localStor }, WithNow(func() time.Time { return now }), WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+	assert.Equal(t, TickStats{Unrecoverable: 2}, sw.RunTick(ctx))
+
+	for _, id := range []string{"seg-bad-obj", "seg-bad-id"} {
+		got := fs.getSegment(id)
+		assert.Equal(t, telemetrycontract.TrajectorySegmentStatusPending, got.Status, "row %s must stay pending", id)
+		assert.Equal(t, store.TrajectoryManifestStateUnrecoverable, got.ManifestState, "row %s must be unrecoverable", id)
+	}
+}
+
+func TestSweeper_LegacyPendingReconcileCASLosesToConcurrentRefreshThenRetries(t *testing.T) {
+	ctx := context.Background()
+	localStor, err := storage.NewLocal(storage.Config{LocalPath: t.TempDir()})
+	require.NoError(t, err)
+	fs := newFakeRepairStore()
+
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	seg, attr, comp := makeCommittedFixture(t, "seg-race-1", "agent-1", "run-1", []byte("race-data\n"), now, store.TrajectoryManifestStateUnknown)
+	_, err = localStor.Upload(ctx, seg.ObjectPath, bytes.NewReader(comp), storage.UploadOptions{ContentType: "application/gzip"})
+	require.NoError(t, err)
+	require.NoError(t, UploadManifest(ctx, localStor, seg.ManifestPath, seg, attr, nil, now))
+
+	pending := *seg
+	pending.Status = telemetrycontract.TrajectorySegmentStatusPending
+	pending.CommittedAt = nil
+	pending.ManifestPath = ""
+	pending.IncompleteTail = false
+	fs.putSegment(&pending)
+
+	// Simulate a concurrent pending refresh flipping IncompleteTail right before CAS.
+	fired := false
+	fs.onReconcileFn = func(segID string) {
+		if !fired {
+			fired = true
+			fs.mu.Lock()
+			fs.segments[segID].IncompleteTail = true
+			fs.mu.Unlock()
+		}
+	}
+
+	sw := NewSweeper(fs, func() storage.Storage { return localStor }, WithNow(func() time.Time { return now }), WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+	// Tick 1: CAS loses, row stays pending with manifest_state="".
+	assert.Equal(t, TickStats{}, sw.RunTick(ctx))
+	got1 := fs.getSegment(pending.ID)
+	assert.Equal(t, telemetrycontract.TrajectorySegmentStatusPending, got1.Status)
+	assert.Equal(t, store.TrajectoryManifestStateUnknown, got1.ManifestState)
+
+	// Tick 2: retries with updated expectation and succeeds.
+	assert.Equal(t, TickStats{Reconciled: 1}, sw.RunTick(ctx))
+	got2 := fs.getSegment(pending.ID)
+	assert.Equal(t, telemetrycontract.TrajectorySegmentStatusCommitted, got2.Status)
+	assert.Equal(t, store.TrajectoryManifestStateWritten, got2.ManifestState)
+	assert.False(t, got2.IncompleteTail)
 }

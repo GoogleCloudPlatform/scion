@@ -747,3 +747,90 @@ func TestTrajectorySegmentStore_ManifestStateAndRepairCandidates(t *testing.T) {
 	require.Len(t, page2, 1)
 	assert.Equal(t, "seg-4", page2[0].ID)
 }
+
+func TestTrajectorySegmentStore_ReconcileToManifestCAS(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	prep, err := cs.PrepareTrajectorySegment(ctx, &store.TrajectorySegment{
+		ID:                 "seg-rec-1",
+		HubID:              "hub-1",
+		OriginHubID:        "hub-1",
+		ProjectID:          "proj-1",
+		AgentID:            "agent-1",
+		RunID:              "run-rec-1",
+		Harness:            "claude",
+		NativeRelativePath: ".claude/projects/x/session.jsonl",
+		ArtifactKind:       telemetrycontract.TrajectoryArtifactKindJSONLAppend,
+		Generation:         0,
+		ByteStart:          0,
+		ByteEnd:            200,
+		RawSHA256:          strings.Repeat("a", 64),
+		CompressedSize:     80,
+		ChargedBytes:       250,
+		CompressedSHA256:   strings.Repeat("b", 64),
+		IncompleteTail:     true,
+		SessionID:          "sess-refreshed",
+		ObjectPath:         "hub-1/run-rec-1/seg-rec-1.seg.gz",
+		CreatedAt:          now,
+		PrepareExpiresAt:   now.Add(15 * time.Minute),
+	})
+	require.NoError(t, err)
+
+	// Simulate pre-migration legacy pending row (manifest_state="").
+	_, err = client.TrajectorySegment.UpdateOneID(prep.ID).SetManifestState(store.TrajectoryManifestStateUnknown).Save(ctx)
+	require.NoError(t, err)
+
+	manifestCommitAt := now.Add(-10 * time.Minute)
+	reconcilePayload := store.TrajectorySegmentManifestReconcile{
+		ByteEnd:          100,
+		RawSHA256:        strings.Repeat("c", 64),
+		CompressedSize:   60,
+		ChargedBytes:     250,
+		CompressedSHA256: strings.Repeat("d", 64),
+		IncompleteTail:   false,
+		SessionID:        "sess-manifest",
+		ManifestPath:     prep.ObjectPath + ".manifest.json",
+		CommittedAt:      manifestCommitAt,
+	}
+
+	// Wrong expectation (simulating concurrent refresh) loses CAS cleanly.
+	ok, err := cs.ReconcileTrajectorySegmentToManifest(ctx, prep.ID, store.TrajectorySegmentCommitExpectation{
+		ByteEnd:          200,
+		RawSHA256:        prep.RawSHA256,
+		CompressedSize:   80,
+		CompressedSHA256: prep.CompressedSHA256,
+		IncompleteTail:   false, // mismatched
+		SessionID:        "sess-refreshed",
+	}, reconcilePayload)
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	// Matching expectation succeeds and converges row onto manifest.
+	ok, err = cs.ReconcileTrajectorySegmentToManifest(ctx, prep.ID, store.TrajectorySegmentCommitExpectation{
+		ByteEnd:          200,
+		RawSHA256:        prep.RawSHA256,
+		CompressedSize:   80,
+		CompressedSHA256: prep.CompressedSHA256,
+		IncompleteTail:   true,
+		SessionID:        "sess-refreshed",
+	}, reconcilePayload)
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	got, err := cs.GetTrajectorySegment(ctx, prep.ID)
+	require.NoError(t, err)
+	assert.Equal(t, telemetrycontract.TrajectorySegmentStatusCommitted, got.Status)
+	assert.Equal(t, store.TrajectoryManifestStateWritten, got.ManifestState)
+	assert.Equal(t, int64(100), got.ByteEnd)
+	assert.Equal(t, int64(250), got.ChargedBytes)
+	assert.Equal(t, strings.Repeat("c", 64), got.RawSHA256)
+	assert.Equal(t, strings.Repeat("d", 64), got.CompressedSHA256)
+	assert.False(t, got.IncompleteTail)
+	assert.Equal(t, "sess-manifest", got.SessionID)
+	assert.Equal(t, prep.ObjectPath+".manifest.json", got.ManifestPath)
+	require.NotNil(t, got.CommittedAt)
+	assert.Equal(t, manifestCommitAt, got.CommittedAt.UTC())
+}

@@ -58,6 +58,24 @@ type TrajectorySegmentCommitExpectation struct {
 	SnapshotMethod   string
 }
 
+// TrajectorySegmentManifestReconcile holds the manifest-derived fields applied
+// by ReconcileTrajectorySegmentToManifest when converging a legacy pending row
+// onto an immutable pre-existing manifest.
+type TrajectorySegmentManifestReconcile struct {
+	ByteEnd          int64
+	RawSHA256        string
+	CompressedSize   int64
+	ChargedBytes     int64
+	CompressedSHA256 string
+	IncompleteTail   bool
+	SessionID        string
+	ArtifactSize     *int64
+	ArtifactSHA256   string
+	SnapshotMethod   string
+	ManifestPath     string
+	CommittedAt      time.Time
+}
+
 // TrajectorySegmentIdentity is the unique natural key of a raw trajectory
 // segment.
 type TrajectorySegmentIdentity struct {
@@ -193,6 +211,13 @@ type TrajectorySegmentStore interface {
 	//       WHERE id=? AND status='pending' AND manifest_state=''
 	// Returns true if a row was updated.
 	MarkTrajectorySegmentManifestState(ctx context.Context, segmentID, expectedStatus, newState string) (bool, error)
+
+	// ReconcileTrajectorySegmentToManifest atomically converges a legacy
+	// pending row (manifest_state='') onto an immutable manifest already in
+	// storage, guarded by WHERE id=? AND status='pending' AND manifest_state=''
+	// AND <content fields equal expect>. Returns true if the CAS succeeded, or
+	// false if a concurrent refresh or commit modified the row first.
+	ReconcileTrajectorySegmentToManifest(ctx context.Context, segmentID string, expect TrajectorySegmentCommitExpectation, reconcile TrajectorySegmentManifestReconcile) (bool, error)
 }
 
 // TrajectoryRunAggregate holds per-run summary aggregates over committed raw

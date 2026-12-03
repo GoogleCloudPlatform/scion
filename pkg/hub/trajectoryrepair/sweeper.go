@@ -60,6 +60,7 @@ const (
 type Store interface {
 	ListTrajectorySegmentsForManifestRepair(ctx context.Context, afterID string, limit int) ([]*store.TrajectorySegment, error)
 	MarkTrajectorySegmentManifestState(ctx context.Context, segmentID, expectedStatus, newState string) (bool, error)
+	ReconcileTrajectorySegmentToManifest(ctx context.Context, segmentID string, expect store.TrajectorySegmentCommitExpectation, reconcile store.TrajectorySegmentManifestReconcile) (bool, error)
 	GetRunAttribution(ctx context.Context, runID string) (*store.RunAttribution, error)
 	GetAgent(ctx context.Context, id string) (*store.Agent, error)
 }
@@ -238,7 +239,135 @@ func (s *Sweeper) processSegment(ctx context.Context, stor storage.Storage, seg 
 	case telemetrycontract.TrajectorySegmentStatusCommitted:
 		s.processCommitted(ctx, stor, seg, now, stats)
 	case telemetrycontract.TrajectorySegmentStatusPending:
-		// Legacy pending reconciliation is added in Commit 2.
+		s.processLegacyPending(ctx, stor, seg, stats)
+	}
+}
+
+func (s *Sweeper) processLegacyPending(ctx context.Context, stor storage.Storage, seg *store.TrajectorySegment, stats *TickStats) {
+	manifestPath := seg.ManifestPath
+	if manifestPath == "" {
+		manifestPath = telemetrycontract.TrajectoryRawManifestPath(seg.ObjectPath)
+	}
+
+	exists, err := stor.Exists(ctx, manifestPath)
+	if err != nil {
+		s.recordOutcome(ctx, seg, KindLegacyPending, OutcomeError, "storage_exists_error", err, stats)
+		return
+	}
+	if !exists {
+		updated, merr := s.store.MarkTrajectorySegmentManifestState(ctx, seg.ID, telemetrycontract.TrajectorySegmentStatusPending, store.TrajectoryManifestStateNone)
+		if merr != nil {
+			s.recordOutcome(ctx, seg, KindLegacyPending, OutcomeError, "store_mark_error", merr, stats)
+			return
+		}
+		if updated {
+			s.recordOutcome(ctx, seg, KindLegacyPending, OutcomeNone, "no_manifest", nil, stats)
+		}
+		return
+	}
+
+	m, err := DownloadAndParseManifest(ctx, stor, manifestPath)
+	if err != nil {
+		if errors.Is(err, ErrObjectConflict) {
+			s.markPendingUnrecoverable(ctx, seg, "manifest_invalid", stats)
+			return
+		}
+		s.recordOutcome(ctx, seg, KindLegacyPending, OutcomeError, "manifest_download_error", err, stats)
+		return
+	}
+
+	// Verify manifest identity matches the pending row's immutable fields.
+	if m.ProjectID != seg.ProjectID ||
+		m.AgentID != seg.AgentID ||
+		m.RunID != seg.RunID ||
+		m.Harness != seg.Harness ||
+		m.NativeRelativePath != seg.NativeRelativePath ||
+		m.ArtifactKind != seg.ArtifactKind ||
+		m.Generation != seg.Generation ||
+		m.ByteStart != seg.ByteStart ||
+		m.ObjectPath != seg.ObjectPath ||
+		m.ByteEnd <= m.ByteStart ||
+		m.CompressedSize <= 0 ||
+		m.RawSHA256 == "" ||
+		m.CompressedSHA256 == "" {
+		s.markPendingUnrecoverable(ctx, seg, "manifest_identity_mismatch", stats)
+		return
+	}
+
+	// Verify stored object bytes against M's content fields (full re-hash).
+	verifySeg := *seg
+	verifySeg.ByteEnd = m.ByteEnd
+	verifySeg.RawSHA256 = m.RawSHA256
+	verifySeg.CompressedSize = m.CompressedSize
+	verifySeg.CompressedSHA256 = m.CompressedSHA256
+	if err := VerifyStoredSegment(ctx, stor, &verifySeg); err != nil {
+		if errors.Is(err, ErrObjectNotFound) {
+			s.markPendingUnrecoverable(ctx, seg, "object_missing", stats)
+			return
+		}
+		if errors.Is(err, ErrObjectConflict) {
+			s.markPendingUnrecoverable(ctx, seg, "object_mismatch", stats)
+			return
+		}
+		s.recordOutcome(ctx, seg, KindLegacyPending, OutcomeError, "object_verify_error", err, stats)
+		return
+	}
+
+	committedAt := seg.CreatedAt.UTC().Truncate(time.Microsecond)
+	if m.CommittedAt != "" {
+		if ts, perr := time.Parse(time.RFC3339, m.CommittedAt); perr == nil {
+			committedAt = ts.UTC().Truncate(time.Microsecond)
+		}
+	}
+
+	existingCharge := max(seg.ChargedBytes, seg.ByteEnd-seg.ByteStart, seg.CompressedSize)
+	manifestCharge := max(m.ByteEnd-m.ByteStart, m.CompressedSize)
+	chargedBytes := max(existingCharge, manifestCharge)
+
+	expect := store.TrajectorySegmentCommitExpectation{
+		ByteEnd:          seg.ByteEnd,
+		RawSHA256:        seg.RawSHA256,
+		CompressedSize:   seg.CompressedSize,
+		CompressedSHA256: seg.CompressedSHA256,
+		IncompleteTail:   seg.IncompleteTail,
+		SessionID:        seg.SessionID,
+		ArtifactSize:     copyOptionalInt64(seg.ArtifactSize),
+		ArtifactSHA256:   seg.ArtifactSHA256,
+		SnapshotMethod:   seg.SnapshotMethod,
+	}
+	reconcile := store.TrajectorySegmentManifestReconcile{
+		ByteEnd:          m.ByteEnd,
+		RawSHA256:        m.RawSHA256,
+		CompressedSize:   m.CompressedSize,
+		ChargedBytes:     chargedBytes,
+		CompressedSHA256: m.CompressedSHA256,
+		IncompleteTail:   m.IncompleteTail,
+		SessionID:        m.SessionID,
+		ArtifactSize:     copyOptionalInt64(m.ArtifactSize),
+		ArtifactSHA256:   m.ArtifactSHA256,
+		SnapshotMethod:   m.SnapshotMethod,
+		ManifestPath:     manifestPath,
+		CommittedAt:      committedAt,
+	}
+
+	reconciled, err := s.store.ReconcileTrajectorySegmentToManifest(ctx, seg.ID, expect, reconcile)
+	if err != nil {
+		s.recordOutcome(ctx, seg, KindLegacyPending, OutcomeError, "store_reconcile_error", err, stats)
+		return
+	}
+	if reconciled {
+		s.recordOutcome(ctx, seg, KindLegacyPending, OutcomeReconciled, "manifest_reconciled", nil, stats)
+	}
+}
+
+func (s *Sweeper) markPendingUnrecoverable(ctx context.Context, seg *store.TrajectorySegment, reason string, stats *TickStats) {
+	updated, err := s.store.MarkTrajectorySegmentManifestState(ctx, seg.ID, telemetrycontract.TrajectorySegmentStatusPending, store.TrajectoryManifestStateUnrecoverable)
+	if err != nil {
+		s.recordOutcome(ctx, seg, KindLegacyPending, OutcomeError, "store_mark_error", err, stats)
+		return
+	}
+	if updated {
+		s.recordOutcome(ctx, seg, KindLegacyPending, OutcomeUnrecoverable, reason, nil, stats)
 	}
 }
 
