@@ -284,9 +284,10 @@ When `SCION_THINKING_LEVEL` is set (0–100), the provisioner adds `--effort <ti
 | :--- | :--- |
 | 0–25 | `low` |
 | 26–50 | `medium` |
-| 51–100 | `high` |
+| 51–75 | `high` |
+| 76–100 | `xhigh` (`gemini-4-neon` and `gemini-4-hydrogen` families; falls back to `high` on other or unknown models) |
 
-Values outside the 0–100 range are clamped, so `-5` maps to `low` and `150` to `high`. When the level is unset or blank, no `--effort` flag is passed and AGY's own default applies. A value that is not an integer (`abc`, `1.5`) also passes no flag, and logs a warning.
+Values outside the 0–100 range are clamped, so `-5` maps to `low` and `150` to `xhigh` (or `high` on models that do not support `xhigh`). When the level is unset or blank, no `--effort` flag is passed and AGY's own default applies. A value that is not an integer (`abc`, `1.5`) also passes no flag, and logs a warning.
 
 :::note[Changed cut points]
 Before ptone/scion#2673 the cut points were 50 and 75 (0–49 `low`, 50–74 `medium`, 75–100 `high`), negative values were silently ignored, and non-integer values were dropped without a warning. Levels 26–49 now map to `medium` and 51–74 to `high`.

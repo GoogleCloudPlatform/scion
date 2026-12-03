@@ -43,6 +43,15 @@ FLASH_MODEL = "Gemini 3.8 Flash (Medium)"
 # customized harness configs with suffixed aliases, and pre-sync hub records
 # so --model and --effort never trigger agy's conflict error.
 _EFFORT_SUFFIXES = ("-low", "-medium", "-high", "-xhigh", "-max")
+# Model families known to accept `agy --effort xhigh` (ptone/scion#10713).
+# Any other or unknown model falls back to _XHIGH_FALLBACK_TIER so `agy`
+# never rejects the invocation. Matched case-insensitively against the
+# effort-suffix-stripped model ID (exact family or `<family>-...`).
+_XHIGH_SUPPORTED_MODEL_FAMILIES = (
+    "gemini-4-neon",
+    "gemini-4-hydrogen",
+)
+_XHIGH_FALLBACK_TIER = "high"
 
 
 AGY_MCP_MAPPING: dict[str, Any] = {
@@ -154,6 +163,24 @@ def _strip_effort_suffix(model: str) -> str:
         if model.endswith(suffix) and len(model) > len(suffix):
             return model[: -len(suffix)]
     return model
+
+
+def _supports_xhigh(model: str) -> bool:
+    """Return True if *model* belongs to a family that accepts `--effort xhigh`."""
+    normalized = _strip_effort_suffix(model.strip()).lower()
+    if not normalized:
+        return False
+    return any(
+        normalized == family or normalized.startswith(f"{family}-")
+        for family in _XHIGH_SUPPORTED_MODEL_FAMILIES
+    )
+
+
+def _resolve_effort_for_model(thinking_tier: str | None, model: str) -> str | None:
+    """Clamp `xhigh` to `high` for models that do not support `xhigh`."""
+    if thinking_tier == "xhigh" and not _supports_xhigh(model):
+        return _XHIGH_FALLBACK_TIER
+    return thinking_tier
 
 
 def _resolve_model(ctx: scion_harness.ProvisionContext) -> str:
@@ -424,7 +451,13 @@ def provision(ctx: scion_harness.ProvisionContext) -> None:
         )
     thinking_tier = scion_harness.resolve_thinking(ctx)
     effective_model = _strip_effort_suffix(model) if thinking_tier else model
-    ctx.info(f"model={effective_model} tier={thinking_tier or '<agy default>'}")
+    effective_tier = _resolve_effort_for_model(thinking_tier, effective_model)
+    if thinking_tier and effective_tier != thinking_tier:
+        ctx.info(
+            f"model={effective_model} does not support effort={thinking_tier}; "
+            f"falling back to {effective_tier}"
+        )
+    ctx.info(f"model={effective_model} tier={effective_tier or '<agy default>'}")
 
     _generate_wrapper_script(
         ctx.home, has_token, is_enterprise, is_adc=is_adc,
@@ -436,7 +469,7 @@ def provision(ctx: scion_harness.ProvisionContext) -> None:
     _generate_hooks_json(ctx.home)
     _prestage_onboarding(
         ctx.home, enterprise=is_enterprise,
-        thinking_tier=thinking_tier, auth_method=method,
+        thinking_tier=effective_tier, auth_method=method,
     )
 
     _apply_mcp(ctx)
@@ -636,7 +669,6 @@ else
 fi
 """
 
-    effort_flag = f" --effort {shlex.quote(thinking_tier)}" if thinking_tier else ""
     effective_model = _strip_effort_suffix(model) if thinking_tier else model
     if thinking_tier:
         fallback_block = ""
@@ -649,6 +681,27 @@ if [ "$_has_model_flag" = "false" ]; then
 fi
 """
             fallback_exec_ref = ' "${_model_args[@]}"'
+        if thinking_tier == "xhigh":
+            xhigh_patterns = "|".join(
+                f"{family}|{family}-*" for family in _XHIGH_SUPPORTED_MODEL_FAMILIES
+            )
+            effort_block = f"""
+_effective_model="$_caller_model"
+if [ "$_has_model_flag" = "false" ]; then
+    _effective_model={shlex.quote(effective_model)}
+fi
+_effective_model_lc="$(printf '%s' "$_effective_model" | tr '[:upper:]' '[:lower:]')"
+_effort_tier={shlex.quote(_XHIGH_FALLBACK_TIER)}
+case "$_effective_model_lc" in
+    {xhigh_patterns})
+        _effort_tier="xhigh"
+        ;;
+esac
+"""
+            effort_flag = ' --effort "$_effort_tier"'
+        else:
+            effort_block = ""
+            effort_flag = f" --effort {shlex.quote(thinking_tier)}"
         model_block = f"""
 # Strip trailing effort suffixes from caller-supplied --model values so they
 # do not conflict with the resolved effort flag (SCION_THINKING_LEVEL wins).
@@ -663,6 +716,7 @@ _strip_effort_suffix() {{
     esac
 }}
 _has_model_flag=false
+_caller_model=""
 _skip_next=false
 _rewrite_next_model=false
 _after_double_dash=false
@@ -680,6 +734,7 @@ for _arg in "$@"; do
     if [ "$_rewrite_next_model" = "true" ]; then
         _rewrite_next_model=false
         _strip_effort_suffix "$_arg"
+        _caller_model="$_stripped"
         _exec_args+=("$_stripped")
         continue
     fi
@@ -700,18 +755,20 @@ for _arg in "$@"; do
         --model=*)
             _has_model_flag=true
             _strip_effort_suffix "${{_arg#--model=}}"
+            _caller_model="$_stripped"
             _exec_args+=("--model=${{_stripped}}")
             ;;
         -model=*)
             _has_model_flag=true
             _strip_effort_suffix "${{_arg#-model=}}"
+            _caller_model="$_stripped"
             _exec_args+=("-model=${{_stripped}}")
             ;;
         *)
             _exec_args+=("$_arg")
             ;;
     esac
-done{fallback_block}
+done{fallback_block}{effort_block}
 # Exec AGY with all arguments passed through
 exec agy --dangerously-skip-permissions{effort_flag}{fallback_exec_ref} "${{_exec_args[@]}}"
 """

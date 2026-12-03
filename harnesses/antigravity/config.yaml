@@ -50,12 +50,15 @@ model_aliases:
 # SCION_THINKING_LEVEL (0-100) -> `agy --effort <value>` in agy-wrapper.sh.
 # Applied by scion_harness.resolve_thinking in provision.py. Each level maps
 # to the value of the first entry whose max (inclusive) is >= the level.
+# `xhigh` is only sent to model families that accept it (gemini-4-neon,
+# gemini-4-hydrogen); other and unknown models fall back to `high`.
 # No default: when the level is unset, no --effort is passed and AGY's default applies.
 thinking:
   levels:
     - {max: 25,  value: low}
     - {max: 50,  value: medium}
-    - {max: 100, value: high}
+    - {max: 75,  value: high}
+    - {max: 100, value: xhigh}
 
 mcp:
   global_config_file: .gemini/config/mcp_config.json
