@@ -879,8 +879,9 @@ var projectOperations = []OperationSpec{
 	{
 		ID:          "project.export",
 		Domain:      "project",
-		Description: "Export a project as a portable .scion-project.tgz template bundle. Requires project.update on the source project; a scoped token also needs the project:export selector; user identities only (404 while project.template_bundles is off)",
+		Description: "Inspect export inventory or export a project as a portable .scion-project.tgz template bundle (or manifest YAML). Requires project.update on the source project; a scoped token also needs the project:export selector; user identities only (404 while project.template_bundles is off)",
 		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/export-inventory", Method: "GET"},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/export", Method: "POST"},
 		},
 		Principals:       []PrincipalKind{PrincipalUser},
@@ -902,7 +903,7 @@ var projectOperations = []OperationSpec{
 	{
 		ID:          "project.import",
 		Domain:      "project",
-		Description: "Preview (dryRun) or import a portable .scion-project.tgz template bundle into a new project owned by the caller. Requires hub project.create and project-owner grant coverage; a scoped token also needs the project:import selector; user identities only (404 while project.template_bundles is off)",
+		Description: "Preview (dryRun) or import a portable .scion-project.tgz template bundle into a new project owned by the caller. Requires hub project.create and project-owner grant coverage; a scoped token also needs the project:import selector; asTemplate additionally requires hub project.clone; importing a pre-start hook additionally requires an interactive session credential and hub project.manage_pre_start_hooks (scoped tokens are refused); user identities only (404 while project.template_bundles is off)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/import", Method: "POST"},
 		},
@@ -930,6 +931,28 @@ var projectOperations = []OperationSpec{
 		},
 		Bearer: BearerDisposition{Kind: BearerAdmit, Target: BearerTargetHubCollection,
 			Boundaries: []BearerBoundary{BearerBoundaryHub}, Pin: "TestProjectBundle_ScopedTokenAuthz"},
+	},
+	{
+		ID:          "project.import.checklist",
+		Domain:      "project",
+		Description: "Re-derive the post-import setup checklist (missing required secrets, sensitive env declarations, and unmet Hub requirements) for an imported project (404 while project.template_bundles is off)",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/import-checklist", Method: "GET"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser, PrincipalAgent},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT, CredentialAgentJWT},
+		ResourceResolver: "project-from-url",
+		BasePermission:   "project.read",
+		Effects:          []SecurityEffect{EffectReadOne},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub/authzop", Function: "TestCatalogValidation"},
+			{Package: "pkg/hub", Function: "TestProjectBundle_ImportChecklist_ACF9"},
+		},
+		Bearer: BearerDisposition{Kind: BearerAdmit, Target: BearerTargetProjectPath,
+			Boundaries: []BearerBoundary{BearerBoundaryProject, BearerBoundaryHub}, Pin: "TestProjectBundle_ImportChecklist_ACF9"},
 	},
 
 	// =====================================================================

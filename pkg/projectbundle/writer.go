@@ -53,111 +53,34 @@ func formatMode(m os.FileMode) string {
 	return "0644"
 }
 
+// RenderManifestYAML validates manifest and files against limits, populates the
+// integrity index (manifest.Files), encodes the manifest as YAML, and returns
+// the YAML bytes and canonical bundle digest. Used by manifestOnly export.
+func RenderManifestYAML(manifest *Manifest, files []FileContent, limits Limits) ([]byte, string, error) {
+	_, manifestBytes, _, digest, err := prepareBundleForWrite(manifest, files, limits)
+	if err != nil {
+		return nil, "", err
+	}
+	return manifestBytes, digest, nil
+}
+
 // Write encodes manifest and files into a deterministic .scion-project.tgz
 // archive written to w, returning the canonical bundle digest.
 //
 // All limits are validated before the first byte is written to w.
 func Write(w io.Writer, manifest *Manifest, files []FileContent, limits Limits) (string, error) {
-	if manifest == nil {
-		return "", newError(ErrCodeInvalidBundle, "", "manifest is nil", nil)
-	}
 	l := limits.withDefaults()
-
-	m := *manifest
-	m.APIVersion = APIVersionV1Alpha1
-	m.Kind = KindProjectTemplateBundle
-
-	if !isValidSlug(m.Metadata.Name) {
-		return "", newError(ErrCodeInvalidBundle, ManifestFilename,
-			fmt.Sprintf("metadata.name %q must be a valid slug", m.Metadata.Name), nil)
-	}
-
-	if len(files) > l.MaxFiles {
-		return "", newError(ErrCodeBundleTooLarge, "",
-			fmt.Sprintf("bundle has %d files, exceeding limit of %d", len(files), l.MaxFiles), nil)
-	}
-
-	sortedFiles := make([]FileContent, len(files))
-	copy(sortedFiles, files)
-	sort.Slice(sortedFiles, func(i, j int) bool {
-		return sortedFiles[i].Path < sortedFiles[j].Path
-	})
-
-	var (
-		totalUnpacked int64
-		seen          = make(map[string]bool, len(sortedFiles))
-		indexEntries  = make([]FileEntry, 0, len(sortedFiles))
-		readmeFile    *FileContent
-	)
-
-	for i := range sortedFiles {
-		f := &sortedFiles[i]
-		if err := validateRelativePath(f.Path, l.MaxPathBytes); err != nil {
-			return "", err
-		}
-		if f.Path == ManifestFilename {
-			return "", newError(ErrCodeInvalidBundle, f.Path, "files must not include scion-project.yaml", nil)
-		}
-		if seen[f.Path] {
-			return "", newError(ErrCodeInvalidBundle, f.Path, "duplicate file path", nil)
-		}
-		seen[f.Path] = true
-
-		size := int64(len(f.Data))
-		if err := checkPerKindFileLimit(f.Path, size, l); err != nil {
-			return "", err
-		}
-		totalUnpacked += size
-		if totalUnpacked > l.MaxUnpackedBytes {
-			return "", newError(ErrCodeBundleTooLarge, f.Path,
-				fmt.Sprintf("unpacked bundle exceeds limit of %d bytes", l.MaxUnpackedBytes), nil)
-		}
-
-		if f.Path == ReadmeFilename {
-			readmeFile = f
-			continue
-		}
-
-		sum := sha256.Sum256(f.Data)
-		indexEntries = append(indexEntries, FileEntry{
-			Path:   f.Path,
-			SHA256: hex.EncodeToString(sum[:]),
-			Size:   size,
-			Mode:   formatMode(f.Mode),
-		})
-	}
-
-	m.Files = indexEntries
-	if err := validateManifest(&m, l); err != nil {
-		return "", err
-	}
-
-	if err := validateResourceFilesPresent(&m); err != nil {
-		return "", err
-	}
-
-	var manifestBuf bytes.Buffer
-	enc := yaml.NewEncoder(&manifestBuf)
-	enc.SetIndent(2)
-	if err := enc.Encode(&m); err != nil {
-		return "", fmt.Errorf("encode manifest: %w", err)
-	}
-	if err := enc.Close(); err != nil {
-		return "", fmt.Errorf("close manifest encoder: %w", err)
-	}
-	manifestBytes := manifestBuf.Bytes()
-	if int64(len(manifestBytes)) > l.MaxManifestBytes {
-		return "", newError(ErrCodeBundleTooLarge, ManifestFilename,
-			fmt.Sprintf("manifest exceeds limit of %d bytes", l.MaxManifestBytes), nil)
-	}
-	if totalUnpacked+int64(len(manifestBytes)) > l.MaxUnpackedBytes {
-		return "", newError(ErrCodeBundleTooLarge, ManifestFilename,
-			fmt.Sprintf("unpacked bundle exceeds limit of %d bytes", l.MaxUnpackedBytes), nil)
-	}
-
-	digest, err := ComputeDigest(&m)
+	m, manifestBytes, sortedFiles, digest, err := prepareBundleForWrite(manifest, files, l)
 	if err != nil {
 		return "", err
+	}
+
+	var readmeFile *FileContent
+	for i := range sortedFiles {
+		if sortedFiles[i].Path == ReadmeFilename {
+			readmeFile = &sortedFiles[i]
+			break
+		}
 	}
 
 	rootDir := bundleRootDirName(m.Metadata.Name, m.Metadata.Version)
@@ -224,8 +147,10 @@ func Write(w io.Writer, manifest *Manifest, files []FileContent, limits Limits) 
 			return "", fmt.Errorf("write tar body %s: %w", e.rel, err)
 		}
 		if int64(compressed.Len()) > l.MaxCompressedBytes {
-			return "", newError(ErrCodeBundleTooLarge, e.rel,
+			be := newError(ErrCodeBundleTooLarge, e.rel,
 				fmt.Sprintf("compressed bundle exceeds limit of %d bytes", l.MaxCompressedBytes), nil)
+			be.Details = map[string]any{"largestItems": largestBundleItems(sortedFiles, 5)}
+			return "", be
 		}
 	}
 	if err := tw.Close(); err != nil {
@@ -235,14 +160,148 @@ func Write(w io.Writer, manifest *Manifest, files []FileContent, limits Limits) 
 		return "", fmt.Errorf("close gzip writer: %w", err)
 	}
 	if int64(compressed.Len()) > l.MaxCompressedBytes {
-		return "", newError(ErrCodeBundleTooLarge, "",
+		be := newError(ErrCodeBundleTooLarge, "",
 			fmt.Sprintf("compressed bundle exceeds limit of %d bytes", l.MaxCompressedBytes), nil)
+		be.Details = map[string]any{"largestItems": largestBundleItems(sortedFiles, 5)}
+		return "", be
 	}
 
 	if _, err := io.Copy(w, &compressed); err != nil {
 		return "", err
 	}
 	return digest, nil
+}
+
+func prepareBundleForWrite(manifest *Manifest, files []FileContent, limits Limits) (Manifest, []byte, []FileContent, string, error) {
+	if manifest == nil {
+		return Manifest{}, nil, nil, "", newError(ErrCodeInvalidBundle, "", "manifest is nil", nil)
+	}
+	l := limits.withDefaults()
+
+	m := *manifest
+	m.APIVersion = APIVersionV1Alpha1
+	m.Kind = KindProjectTemplateBundle
+
+	if !isValidSlug(m.Metadata.Name) {
+		return Manifest{}, nil, nil, "", newError(ErrCodeInvalidBundle, ManifestFilename,
+			fmt.Sprintf("metadata.name %q must be a valid slug", m.Metadata.Name), nil)
+	}
+
+	if len(files) > l.MaxFiles {
+		return Manifest{}, nil, nil, "", newError(ErrCodeBundleTooLarge, "",
+			fmt.Sprintf("bundle has %d files, exceeding limit of %d", len(files), l.MaxFiles), nil)
+	}
+
+	sortedFiles := make([]FileContent, len(files))
+	copy(sortedFiles, files)
+	sort.Slice(sortedFiles, func(i, j int) bool {
+		return sortedFiles[i].Path < sortedFiles[j].Path
+	})
+
+	var (
+		totalUnpacked int64
+		seen          = make(map[string]bool, len(sortedFiles))
+		indexEntries  = make([]FileEntry, 0, len(sortedFiles))
+	)
+
+	for i := range sortedFiles {
+		f := &sortedFiles[i]
+		if err := validateRelativePath(f.Path, l.MaxPathBytes); err != nil {
+			return Manifest{}, nil, nil, "", err
+		}
+		if f.Path == ManifestFilename {
+			return Manifest{}, nil, nil, "", newError(ErrCodeInvalidBundle, f.Path, "files must not include scion-project.yaml", nil)
+		}
+		if seen[f.Path] {
+			return Manifest{}, nil, nil, "", newError(ErrCodeInvalidBundle, f.Path, "duplicate file path", nil)
+		}
+		seen[f.Path] = true
+
+		size := int64(len(f.Data))
+		if err := checkPerKindFileLimit(f.Path, size, l); err != nil {
+			return Manifest{}, nil, nil, "", err
+		}
+		totalUnpacked += size
+		if totalUnpacked > l.MaxUnpackedBytes {
+			be := newError(ErrCodeBundleTooLarge, f.Path,
+				fmt.Sprintf("unpacked bundle exceeds limit of %d bytes", l.MaxUnpackedBytes), nil)
+			be.Details = map[string]any{"largestItems": largestBundleItems(sortedFiles, 5)}
+			return Manifest{}, nil, nil, "", be
+		}
+
+		if f.Path == ReadmeFilename {
+			continue
+		}
+
+		sum := sha256.Sum256(f.Data)
+		indexEntries = append(indexEntries, FileEntry{
+			Path:   f.Path,
+			SHA256: hex.EncodeToString(sum[:]),
+			Size:   size,
+			Mode:   formatMode(f.Mode),
+		})
+	}
+
+	m.Files = indexEntries
+	if err := validateManifest(&m, l); err != nil {
+		return Manifest{}, nil, nil, "", err
+	}
+
+	if err := validateResourceFilesPresent(&m); err != nil {
+		return Manifest{}, nil, nil, "", err
+	}
+
+	var manifestBuf bytes.Buffer
+	enc := yaml.NewEncoder(&manifestBuf)
+	enc.SetIndent(2)
+	if err := enc.Encode(&m); err != nil {
+		return Manifest{}, nil, nil, "", fmt.Errorf("encode manifest: %w", err)
+	}
+	if err := enc.Close(); err != nil {
+		return Manifest{}, nil, nil, "", fmt.Errorf("close manifest encoder: %w", err)
+	}
+	manifestBytes := manifestBuf.Bytes()
+	if int64(len(manifestBytes)) > l.MaxManifestBytes {
+		return Manifest{}, nil, nil, "", newError(ErrCodeBundleTooLarge, ManifestFilename,
+			fmt.Sprintf("manifest exceeds limit of %d bytes", l.MaxManifestBytes), nil)
+	}
+	if totalUnpacked+int64(len(manifestBytes)) > l.MaxUnpackedBytes {
+		be := newError(ErrCodeBundleTooLarge, ManifestFilename,
+			fmt.Sprintf("unpacked bundle exceeds limit of %d bytes", l.MaxUnpackedBytes), nil)
+		be.Details = map[string]any{"largestItems": largestBundleItems(sortedFiles, 5)}
+		return Manifest{}, nil, nil, "", be
+	}
+
+	digest, err := ComputeDigest(&m)
+	if err != nil {
+		return Manifest{}, nil, nil, "", err
+	}
+	return m, manifestBytes, sortedFiles, digest, nil
+}
+
+type itemSizeSummary struct {
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+}
+
+func largestBundleItems(files []FileContent, limit int) []itemSizeSummary {
+	if len(files) == 0 || limit <= 0 {
+		return nil
+	}
+	items := make([]itemSizeSummary, len(files))
+	for i, f := range files {
+		items[i] = itemSizeSummary{Path: f.Path, Size: int64(len(f.Data))}
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].Size != items[j].Size {
+			return items[i].Size > items[j].Size
+		}
+		return items[i].Path < items[j].Path
+	})
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	return items
 }
 
 func bundleRootDirName(name, version string) string {

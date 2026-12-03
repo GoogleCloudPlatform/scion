@@ -34,7 +34,109 @@ import (
 // ExportProjectRequest is the optional JSON body for
 // POST /api/v1/projects/{id}/export.
 type ExportProjectRequest struct {
-	Metadata *projecttransfer.ExportMetadataOverride `json:"metadata,omitempty"`
+	Metadata     *projecttransfer.ExportMetadataOverride `json:"metadata,omitempty"`
+	Selection    *projecttransfer.Selection              `json:"selection,omitempty"`
+	ManifestOnly bool                                    `json:"manifestOnly,omitempty"`
+}
+
+// ExportInventoryRequest is the optional JSON body for
+// GET /api/v1/projects/{id}/export-inventory when passing selection in a body.
+type ExportInventoryRequest struct {
+	Selection *projecttransfer.Selection `json:"selection,omitempty"`
+}
+
+// handleProjectExportInventory handles GET /api/v1/projects/{id}/export-inventory.
+//
+// Gated behind project.template_bundles. Requires a user identity with
+// project.update on the source project plus the project.export token ceiling
+// (agents receive 403).
+func (s *Server) handleProjectExportInventory(w http.ResponseWriter, r *http.Request, projectID string) {
+	if !s.experimentEnabled(experiments.ProjectTemplateBundles) {
+		NotFound(w, "route")
+		return
+	}
+	if r.Method != http.MethodGet {
+		MethodNotAllowed(w, http.MethodGet)
+		return
+	}
+
+	ctx := r.Context()
+
+	src, err := s.store.GetProject(ctx, projectID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			NotFound(w, "Project")
+			return
+		}
+		writeErrorFromErr(w, err, "")
+		return
+	}
+
+	if err := s.authorizeProjectExport(ctx, w, src); err != nil {
+		return
+	}
+
+	sel := selectionFromQuery(r)
+	if r.Body != nil {
+		var bodyReq ExportInventoryRequest
+		if err := readJSON(r, &bodyReq); err != nil && !errors.Is(err, io.EOF) {
+			BadRequest(w, "Invalid request body: "+err.Error())
+			return
+		}
+		if bodyReq.Selection != nil && !bodyReq.Selection.IsEmpty() {
+			if sel == nil {
+				sel = bodyReq.Selection
+			} else {
+				sel.Include = append(sel.Include, bodyReq.Selection.Include...)
+				sel.Exclude = append(sel.Exclude, bodyReq.Selection.Exclude...)
+			}
+		}
+	}
+
+	collector := &projecttransfer.Collector{
+		ScionVersion: version.Version,
+		FilterLabels: func(labels map[string]string) map[string]string {
+			return filterPortableProjectLabels(labels, true)
+		},
+	}
+	inv, err := collector.Inventory(ctx, &hubExportSource{s: s}, src.ID, sel)
+	if err != nil {
+		var selErr *projecttransfer.SelectionError
+		if errors.As(err, &selErr) {
+			writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError, selErr.Message, map[string]interface{}{"itemId": selErr.ItemID})
+			return
+		}
+		if writeBundleError(w, err) {
+			return
+		}
+		writeErrorFromErr(w, err, "")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, inv)
+}
+
+func selectionFromQuery(r *http.Request) *projecttransfer.Selection {
+	q := r.URL.Query()
+	includes := trimNonEmptyValues(q["include"])
+	excludes := trimNonEmptyValues(q["exclude"])
+	if len(includes) == 0 && len(excludes) == 0 {
+		return nil
+	}
+	return &projecttransfer.Selection{
+		Include: includes,
+		Exclude: excludes,
+	}
+}
+
+func trimNonEmptyValues(vals []string) []string {
+	var out []string
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // handleProjectExport handles POST /api/v1/projects/{id}/export.
@@ -81,8 +183,13 @@ func (s *Server) handleProjectExport(w http.ResponseWriter, r *http.Request, pro
 			return filterPortableProjectLabels(labels, true)
 		},
 	}
-	collected, err := collector.Collect(ctx, &hubExportSource{s: s}, src.ID, req.Metadata)
+	collected, err := collector.CollectWithSelection(ctx, &hubExportSource{s: s}, src.ID, req.Metadata, req.Selection)
 	if err != nil {
+		var selErr *projecttransfer.SelectionError
+		if errors.As(err, &selErr) {
+			writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError, selErr.Message, map[string]interface{}{"itemId": selErr.ItemID})
+			return
+		}
 		if writeBundleError(w, err) {
 			return
 		}
@@ -90,14 +197,33 @@ func (s *Server) handleProjectExport(w http.ResponseWriter, r *http.Request, pro
 		return
 	}
 
-	var buf bytes.Buffer
-	digest, err := projectbundle.Write(&buf, collected.Manifest, collected.Files, s.projectBundleLimits())
-	if err != nil {
-		if writeBundleError(w, err) {
+	limits := s.projectBundleLimits()
+	var (
+		digest      string
+		yamlBytes   []byte
+		archiveBuf  bytes.Buffer
+		contentType string
+	)
+	if req.ManifestOnly {
+		yamlBytes, digest, err = projectbundle.RenderManifestYAML(collected.Manifest, collected.Files, limits)
+		if err != nil {
+			if writeBundleError(w, err) {
+				return
+			}
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to render project bundle manifest: "+err.Error(), nil)
 			return
 		}
-		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to write project bundle: "+err.Error(), nil)
-		return
+		contentType = "application/yaml"
+	} else {
+		digest, err = projectbundle.Write(&archiveBuf, collected.Manifest, collected.Files, limits)
+		if err != nil {
+			if writeBundleError(w, err) {
+				return
+			}
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to write project bundle: "+err.Error(), nil)
+			return
+		}
+		contentType = "application/gzip"
 	}
 
 	actorID := ""
@@ -117,15 +243,22 @@ func (s *Server) handleProjectExport(w http.ResponseWriter, r *http.Request, pro
 		"actor_id", actorID,
 		"bundle_digest", digest,
 		"item_count", itemCount,
+		"manifest_only", req.ManifestOnly,
 	)
 
-	filename := bundleExportFilename(collected.Manifest.Metadata.Name, collected.Manifest.Metadata.Version)
-	w.Header().Set("Content-Type", "application/gzip")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Scion-Bundle-Digest", digest)
+	if req.ManifestOnly {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(yamlBytes)
+		return
+	}
+
+	filename := bundleExportFilename(collected.Manifest.Metadata.Name, collected.Manifest.Metadata.Version)
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(buf.Bytes())
+	_, _ = w.Write(archiveBuf.Bytes())
 }
 
 func (s *Server) authorizeProjectExport(ctx context.Context, w http.ResponseWriter, src *store.Project) error {

@@ -221,6 +221,10 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "a clone needs project:update, project:clone and project:create together, the creator is bound to the seeded project-owner role (some of its permissions have no selector), and only a super-admin can mint project:clone; the dedicated test sets this up and drives the route with real tokens and with the holder's session",
 		Pin:    "TestProjectCloneToken_RequiresSourceReadCloneAndCreate",
 	},
+	{OperationID: "project.export", Method: "GET", Pattern: "/api/v1/projects/{id}/export-inventory"}: {
+		Reason: "project export-inventory requires both project:update and project:export on a scoped token; the single-selector matrix cannot satisfy both at once, so TestProjectBundle_ScopedTokenAuthz pins the token ceiling and boundary checks directly",
+		Pin:    "TestProjectBundle_ScopedTokenAuthz",
+	},
 	{OperationID: "project.export", Method: "POST", Pattern: "/api/v1/projects/{id}/export"}: {
 		Reason: "project export requires both project:update and project:export on a scoped token; the single-selector matrix cannot satisfy both at once, so TestProjectBundle_ScopedTokenAuthz pins the token ceiling and boundary checks directly",
 		Pin:    "TestProjectBundle_ScopedTokenAuthz",

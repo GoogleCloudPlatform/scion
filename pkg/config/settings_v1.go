@@ -2088,6 +2088,10 @@ type V1ServerHubConfig struct {
 	// Schedules holds the limits on recurring schedules
 	// (server.hub.schedules). Read at startup.
 	Schedules *V1ServerHubSchedulesConfig `json:"schedules,omitempty" yaml:"schedules,omitempty" koanf:"schedules"`
+	// ProjectBundles holds Hub-configurable size, count, and timeout limits
+	// for project template bundle export and import (server.hub.project_bundles).
+	// Read at startup.
+	ProjectBundles *V1ServerHubProjectBundlesConfig `json:"project_bundles,omitempty" yaml:"project_bundles,omitempty" koanf:"project_bundles"`
 	// DefaultMessageMode is the message mode of a new agent when neither the
 	// create request, its template nor its parent agent sets one ("" =
 	// "project"; one of none, lineage, branch, project). Read at startup.
@@ -2108,6 +2112,28 @@ type V1ServerHubSchedulesConfig struct {
 	// MaxActivePerProject caps the active recurring schedules of one
 	// project (default 100; 0 = no cap).
 	MaxActivePerProject *int `json:"max_active_per_project,omitempty" yaml:"max_active_per_project,omitempty" koanf:"max_active_per_project"`
+}
+
+// V1ServerHubProjectBundlesConfig holds Hub-configurable limits for project
+// template bundle export and import (server.hub.project_bundles).
+type V1ServerHubProjectBundlesConfig struct {
+	MaxCompressedBytes        int64  `json:"max_compressed_bytes,omitempty" yaml:"max_compressed_bytes,omitempty" koanf:"max_compressed_bytes"`
+	MaxUnpackedBytes          int64  `json:"max_unpacked_bytes,omitempty" yaml:"max_unpacked_bytes,omitempty" koanf:"max_unpacked_bytes"`
+	MaxFiles                  int    `json:"max_files,omitempty" yaml:"max_files,omitempty" koanf:"max_files"`
+	MaxPathBytes              int    `json:"max_path_bytes,omitempty" yaml:"max_path_bytes,omitempty" koanf:"max_path_bytes"`
+	MaxManifestBytes          int64  `json:"max_manifest_bytes,omitempty" yaml:"max_manifest_bytes,omitempty" koanf:"max_manifest_bytes"`
+	MaxYAMLNodes              int    `json:"max_yaml_nodes,omitempty" yaml:"max_yaml_nodes,omitempty" koanf:"max_yaml_nodes"`
+	MaxYAMLDepth              int    `json:"max_yaml_depth,omitempty" yaml:"max_yaml_depth,omitempty" koanf:"max_yaml_depth"`
+	MaxTemplateFileBytes      int64  `json:"max_template_file_bytes,omitempty" yaml:"max_template_file_bytes,omitempty" koanf:"max_template_file_bytes"`
+	MaxHarnessConfigFileBytes int64  `json:"max_harness_config_file_bytes,omitempty" yaml:"max_harness_config_file_bytes,omitempty" koanf:"max_harness_config_file_bytes"`
+	MaxSkillFileBytes         int64  `json:"max_skill_file_bytes,omitempty" yaml:"max_skill_file_bytes,omitempty" koanf:"max_skill_file_bytes"`
+	MaxHookFileBytes          int64  `json:"max_hook_file_bytes,omitempty" yaml:"max_hook_file_bytes,omitempty" koanf:"max_hook_file_bytes"`
+	MaxReadmeBytes            int64  `json:"max_readme_bytes,omitempty" yaml:"max_readme_bytes,omitempty" koanf:"max_readme_bytes"`
+	MaxTemplates              int    `json:"max_templates,omitempty" yaml:"max_templates,omitempty" koanf:"max_templates"`
+	MaxHarnessConfigs         int    `json:"max_harness_configs,omitempty" yaml:"max_harness_configs,omitempty" koanf:"max_harness_configs"`
+	MaxSkills                 int    `json:"max_skills,omitempty" yaml:"max_skills,omitempty" koanf:"max_skills"`
+	MaxEnvVars                int    `json:"max_env_vars,omitempty" yaml:"max_env_vars,omitempty" koanf:"max_env_vars"`
+	ImportTimeout             string `json:"import_timeout,omitempty" yaml:"import_timeout,omitempty" koanf:"import_timeout"`
 }
 
 // V1ServerHubSystemOneConfig holds Hub-wide System One rule evaluation
@@ -5359,6 +5385,27 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 				gc.Hub.Schedules.MaxActivePerProject = &n
 			}
 		}
+		if pb := v1.Hub.ProjectBundles; pb != nil {
+			gc.Hub.ProjectBundles = HubProjectBundlesConfig{
+				MaxCompressedBytes:        pb.MaxCompressedBytes,
+				MaxUnpackedBytes:          pb.MaxUnpackedBytes,
+				MaxFiles:                  pb.MaxFiles,
+				MaxPathBytes:              pb.MaxPathBytes,
+				MaxManifestBytes:          pb.MaxManifestBytes,
+				MaxYAMLNodes:              pb.MaxYAMLNodes,
+				MaxYAMLDepth:              pb.MaxYAMLDepth,
+				MaxTemplateFileBytes:      pb.MaxTemplateFileBytes,
+				MaxHarnessConfigFileBytes: pb.MaxHarnessConfigFileBytes,
+				MaxSkillFileBytes:         pb.MaxSkillFileBytes,
+				MaxHookFileBytes:          pb.MaxHookFileBytes,
+				MaxReadmeBytes:            pb.MaxReadmeBytes,
+				MaxTemplates:              pb.MaxTemplates,
+				MaxHarnessConfigs:         pb.MaxHarnessConfigs,
+				MaxSkills:                 pb.MaxSkills,
+				MaxEnvVars:                pb.MaxEnvVars,
+				ImportTimeout:             pb.ImportTimeout,
+			}
+		}
 		gc.Hub.DefaultMessageMode = v1.Hub.DefaultMessageMode
 		if v1.Hub.InitFirewall != nil {
 			gc.Hub.InitFirewall = &InitFirewallConfig{
@@ -5946,6 +5993,27 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 		if sc.MaxActivePerProject != nil {
 			n := *sc.MaxActivePerProject
 			v1Hub.Schedules.MaxActivePerProject = &n
+		}
+	}
+	if pb := gc.Hub.ProjectBundles; !pb.IsZero() {
+		v1Hub.ProjectBundles = &V1ServerHubProjectBundlesConfig{
+			MaxCompressedBytes:        pb.MaxCompressedBytes,
+			MaxUnpackedBytes:          pb.MaxUnpackedBytes,
+			MaxFiles:                  pb.MaxFiles,
+			MaxPathBytes:              pb.MaxPathBytes,
+			MaxManifestBytes:          pb.MaxManifestBytes,
+			MaxYAMLNodes:              pb.MaxYAMLNodes,
+			MaxYAMLDepth:              pb.MaxYAMLDepth,
+			MaxTemplateFileBytes:      pb.MaxTemplateFileBytes,
+			MaxHarnessConfigFileBytes: pb.MaxHarnessConfigFileBytes,
+			MaxSkillFileBytes:         pb.MaxSkillFileBytes,
+			MaxHookFileBytes:          pb.MaxHookFileBytes,
+			MaxReadmeBytes:            pb.MaxReadmeBytes,
+			MaxTemplates:              pb.MaxTemplates,
+			MaxHarnessConfigs:         pb.MaxHarnessConfigs,
+			MaxSkills:                 pb.MaxSkills,
+			MaxEnvVars:                pb.MaxEnvVars,
+			ImportTimeout:             pb.ImportTimeout,
 		}
 	}
 	v1Hub.DefaultMessageMode = gc.Hub.DefaultMessageMode

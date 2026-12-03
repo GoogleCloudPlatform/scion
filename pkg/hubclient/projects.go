@@ -109,7 +109,12 @@ type ProjectService interface {
 	// Clone creates a new project seeded from an existing project's configuration.
 	Clone(ctx context.Context, sourceID string, req CloneProjectRequest) (*Project, error)
 
-	// Export downloads a portable .scion-project.tgz template bundle for a project.
+	// ExportInventory inspects a project's exportable and excluded items,
+	// dependency graph, requirements, and metadata defaults.
+	ExportInventory(ctx context.Context, projectID string, sel *ProjectBundleSelection) (*ExportProjectBundleInventory, error)
+
+	// Export downloads a portable .scion-project.tgz template bundle (or
+	// manifest YAML when ManifestOnly is set) for a project.
 	Export(ctx context.Context, projectID string, req *ExportProjectBundleRequest) (*ExportProjectBundleResult, error)
 
 	// ImportDryRun uploads a bundle with dryRun=true and returns the import plan.
@@ -117,6 +122,9 @@ type ProjectService interface {
 
 	// Import uploads and imports a bundle into a new project.
 	Import(ctx context.Context, req ImportProjectBundleRequest, bundle io.Reader) (*ImportProjectBundleResponse, error)
+
+	// ImportChecklist re-derives the post-import setup checklist for a project.
+	ImportChecklist(ctx context.Context, projectID string) (*ImportProjectBundleChecklistResponse, error)
 
 	// GetGitHubTriggerSettings retrieves the project's GitHub trigger source
 	// settings, readiness, and repository routing status

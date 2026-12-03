@@ -167,3 +167,78 @@ func TestRunProjectImport_DryRunAndConfirmation(t *testing.T) {
 		t.Fatalf("expectedDigest = %q, want %q", svc.lastImport.ExpectedDigest, wantDigest)
 	}
 }
+
+func TestRunProjectImport_DisplaysAcknowledgementsBeforePrompt(t *testing.T) {
+	dir := t.TempDir()
+	bundleFile := filepath.Join(dir, "hook.scion-project.tgz")
+	if err := os.WriteFile(bundleFile, []byte("tgz-payload"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	wantDigest := "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	hookScript := "#!/bin/sh\necho visible-hook-body\n"
+	hookSHA := "deadbeef0123456789"
+	svc := &fakeBundleProjectsService{
+		plan: &hubclient.ImportProjectBundlePlan{
+			Digest: wantDigest,
+			Name:   "Hook Demo",
+			Slug:   "hook-demo",
+			Manifest: hubclient.ImportProjectBundleManifestSummary{
+				Name: "hook-demo",
+			},
+			Acknowledgements: []hubclient.ImportProjectBundleAcknowledgement{
+				{
+					ItemID: "hook/setup",
+					Kind:   "pre_start_hook",
+					Title:  `Pre-start hook "Setup"`,
+					Script: hookScript,
+					SHA256: hookSHA,
+				},
+			},
+		},
+		importResp: &hubclient.ImportProjectBundleResponse{
+			Project: &hubclient.Project{ID: "p3", Name: "Hook Demo", Slug: "hook-demo"},
+			Digest:  wantDigest,
+		},
+	}
+
+	// 1. --json without --yes must refuse when acknowledgements are present (no invisible prompt).
+	var jsonOut bytes.Buffer
+	err := runProjectImport(context.Background(), svc, bundleFile, projectImportOptions{
+		JSONOut: true,
+		IsTTY:   true,
+		Yes:     false,
+		In:      strings.NewReader("y\n"),
+		Out:     &jsonOut,
+	})
+	if err == nil || !strings.Contains(err.Error(), "--yes") {
+		t.Fatalf("expected --json refusal without --yes when acks present, got %v", err)
+	}
+	if svc.importCalls != 0 {
+		t.Fatalf("expected 0 import calls on --json refusal, got %d", svc.importCalls)
+	}
+
+	// 2. Interactive TTY without --yes must display the full hook script and sha256 BEFORE the prompt.
+	var ttyOut bytes.Buffer
+	if err := runProjectImport(context.Background(), svc, bundleFile, projectImportOptions{
+		IsTTY: true,
+		Yes:   false,
+		In:    strings.NewReader("y\n"),
+		Out:   &ttyOut,
+	}); err != nil {
+		t.Fatalf("interactive import failed: %v", err)
+	}
+	printed := ttyOut.String()
+	scriptIdx := strings.Index(printed, "echo visible-hook-body")
+	shaIdx := strings.Index(printed, hookSHA)
+	promptIdx := strings.Index(printed, "Acknowledge the executable/instruction content above")
+	if scriptIdx < 0 || shaIdx < 0 || promptIdx < 0 {
+		t.Fatalf("expected hook script, sha256, and explicit ack prompt in output, got:\n%s", printed)
+	}
+	if scriptIdx >= promptIdx || shaIdx >= promptIdx {
+		t.Fatalf("expected hook script and sha256 to appear BEFORE the confirmation prompt, got:\n%s", printed)
+	}
+	if !svc.lastImport.AcknowledgeExecutableContent {
+		t.Fatalf("expected AcknowledgeExecutableContent=true after interactive confirmation")
+	}
+}

@@ -24,6 +24,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -35,6 +36,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
+	"github.com/GoogleCloudPlatform/scion/pkg/version"
 	"github.com/Masterminds/semver/v3"
 )
 
@@ -78,8 +80,9 @@ func changesBundleProvenanceAnnotations(stored, patched map[string]string) bool 
 // bundleRequirementsAnnotation is the compact JSON payload persisted under
 // AnnotationBundleRequirements for stateless post-import checklist computation.
 type bundleRequirementsAnnotation struct {
-	RequiredSecrets  []api.RequiredSecret  `json:"requiredSecrets,omitempty"`
-	SensitiveEnvVars []bundleSensitiveDecl `json:"sensitiveEnvVars,omitempty"`
+	RequiredSecrets  []api.RequiredSecret        `json:"requiredSecrets,omitempty"`
+	SensitiveEnvVars []bundleSensitiveDecl       `json:"sensitiveEnvVars,omitempty"`
+	Requirements     *projectbundle.Requirements `json:"requirements,omitempty"`
 }
 
 type bundleSensitiveDecl struct {
@@ -100,7 +103,17 @@ func encodeBundleRequirementsAnnotation(plan *projecttransfer.ImportPlan) (strin
 			})
 		}
 	}
-	if len(payload.RequiredSecrets) == 0 && len(payload.SensitiveEnvVars) == 0 {
+	if plan.Requirements != nil &&
+		(len(plan.Requirements.GlobalTemplates) > 0 ||
+			len(plan.Requirements.GlobalHarnessConfigs) > 0 ||
+			len(plan.Requirements.Skills) > 0 ||
+			len(plan.Requirements.Profiles) > 0 ||
+			len(plan.Requirements.Integrations) > 0 ||
+			plan.Requirements.MinScionVersion != "") {
+		cp := *plan.Requirements
+		payload.Requirements = &cp
+	}
+	if len(payload.RequiredSecrets) == 0 && len(payload.SensitiveEnvVars) == 0 && payload.Requirements == nil {
 		return "", nil
 	}
 	raw, err := json.Marshal(payload)
@@ -108,10 +121,129 @@ func encodeBundleRequirementsAnnotation(plan *projecttransfer.ImportPlan) (strin
 		return "", fmt.Errorf("encode bundle-requirements annotation: %w", err)
 	}
 	if len(raw) > maxBundleRequirementsAnnotationBytes {
+		// Gracefully truncate long descriptions on rune boundaries before
+		// failing on the 16 KiB cap.
+		for i := range payload.RequiredSecrets {
+			payload.RequiredSecrets[i].Description = truncateUTF8Runes(payload.RequiredSecrets[i].Description, 80)
+		}
+		for i := range payload.SensitiveEnvVars {
+			payload.SensitiveEnvVars[i].Description = truncateUTF8Runes(payload.SensitiveEnvVars[i].Description, 80)
+		}
+		raw, err = json.Marshal(payload)
+		if err != nil {
+			return "", fmt.Errorf("encode bundle-requirements annotation: %w", err)
+		}
+	}
+	if len(raw) > maxBundleRequirementsAnnotationBytes {
 		return "", fmt.Errorf("bundle-requirements annotation exceeds %d byte limit (%d bytes)",
 			maxBundleRequirementsAnnotationBytes, len(raw))
 	}
 	return string(raw), nil
+}
+
+func truncateUTF8Runes(s string, maxRunes int) string {
+	if maxRunes <= 3 {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes-3]) + "..."
+}
+
+// computeProjectImportChecklist statelessly re-derives the post-import setup
+// checklist from project.Annotations[AnnotationBundleRequirements] and the
+// project's current secrets, env vars, and Hub target facts (§4.11.1, AC-F9).
+func (s *Server) computeProjectImportChecklist(ctx context.Context, project *store.Project) ([]projecttransfer.ChecklistItem, error) {
+	if project == nil || len(project.Annotations) == 0 {
+		return nil, nil
+	}
+	raw := strings.TrimSpace(project.Annotations[AnnotationBundleRequirements])
+	if raw == "" {
+		return nil, nil
+	}
+	var payload bundleRequirementsAnnotation
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return nil, fmt.Errorf("decode bundle-requirements annotation: %w", err)
+	}
+
+	var checklist []projecttransfer.ChecklistItem
+
+	// Load project-scope non-internal secrets when checking either required
+	// secrets or sensitive env declarations (a secret env var satisfies a
+	// sensitive-env checklist item as well).
+	var existingSecrets map[string]bool
+	if len(payload.RequiredSecrets) > 0 || len(payload.SensitiveEnvVars) > 0 {
+		secrets, err := s.store.ListSecrets(ctx, store.SecretFilter{
+			Scope:   store.ScopeProject,
+			ScopeID: project.ID,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("list project secrets: %w", err)
+		}
+		existingSecrets = make(map[string]bool, len(secrets))
+		for _, sec := range secrets {
+			if sec.SecretType != store.SecretTypeInternal {
+				existingSecrets[sec.Key] = true
+			}
+		}
+	}
+
+	// 1. Check required secrets against current project-scope secrets.
+	for _, rs := range payload.RequiredSecrets {
+		if existingSecrets[rs.Key] {
+			continue
+		}
+		checklist = append(checklist, projecttransfer.ChecklistItem{
+			Kind:               "secret",
+			Key:                rs.Key,
+			SecretType:         rs.Type,
+			Target:             rs.Target,
+			Description:        rs.Description,
+			AlternativeEnvKeys: append([]string(nil), rs.AlternativeEnvKeys...),
+		})
+	}
+
+	// 2. Check declaration-only sensitive env vars against current project env
+	//    vars and project-scope secrets.
+	if len(payload.SensitiveEnvVars) > 0 {
+		envVars, err := s.store.ListEnvVars(ctx, store.EnvVarFilter{
+			Scope:   store.ScopeProject,
+			ScopeID: project.ID,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("list project env vars: %w", err)
+		}
+		existingEnv := make(map[string]bool, len(envVars))
+		for _, ev := range envVars {
+			if ev.Value != "" {
+				existingEnv[ev.Key] = true
+			}
+		}
+		for _, decl := range payload.SensitiveEnvVars {
+			if existingEnv[decl.Key] || existingSecrets[decl.Key] {
+				continue
+			}
+			checklist = append(checklist, projecttransfer.ChecklistItem{
+				Kind:        "env",
+				Key:         decl.Key,
+				Description: decl.Description,
+			})
+		}
+	}
+
+	// 3. Re-evaluate advisory Hub requirements against current TargetFacts.
+	if payload.Requirements != nil {
+		facts := s.buildImportTargetFacts(ctx)
+		reqItems, _, err := projecttransfer.EvaluateRequirements(payload.Requirements, facts)
+		if err != nil {
+			return nil, err
+		}
+		checklist = append(checklist, reqItems...)
+	}
+
+	return checklist, nil
 }
 
 // hubExportSource adapts Server's store and storage to projecttransfer.ExportSource.
@@ -317,15 +449,79 @@ func parseTemplateFileMode(modeStr string) os.FileMode {
 }
 
 func (s *Server) projectBundleLimits() projectbundle.Limits {
+	var l projectbundle.Limits
 	if s.workstation {
-		return projectbundle.WorkstationLimits()
+		l = projectbundle.WorkstationLimits()
+	} else {
+		l = projectbundle.HostedLimits()
 	}
-	return projectbundle.HostedLimits()
+	cfg := s.config.ProjectBundles
+	if cfg.MaxCompressedBytes > 0 {
+		l.MaxCompressedBytes = cfg.MaxCompressedBytes
+	}
+	if cfg.MaxUnpackedBytes > 0 {
+		l.MaxUnpackedBytes = cfg.MaxUnpackedBytes
+	}
+	if cfg.MaxFiles > 0 {
+		l.MaxFiles = cfg.MaxFiles
+	}
+	if cfg.MaxPathBytes > 0 {
+		l.MaxPathBytes = cfg.MaxPathBytes
+	}
+	if cfg.MaxManifestBytes > 0 {
+		l.MaxManifestBytes = cfg.MaxManifestBytes
+	}
+	if cfg.MaxYAMLNodes > 0 {
+		l.MaxYAMLNodes = cfg.MaxYAMLNodes
+	}
+	if cfg.MaxYAMLDepth > 0 {
+		l.MaxYAMLDepth = cfg.MaxYAMLDepth
+	}
+	if cfg.MaxTemplateFileBytes > 0 {
+		l.MaxTemplateFileBytes = cfg.MaxTemplateFileBytes
+	}
+	if cfg.MaxHarnessConfigFileBytes > 0 {
+		l.MaxHarnessConfigFileBytes = cfg.MaxHarnessConfigFileBytes
+	}
+	if cfg.MaxSkillFileBytes > 0 {
+		l.MaxSkillFileBytes = cfg.MaxSkillFileBytes
+	}
+	if cfg.MaxHookFileBytes > 0 {
+		l.MaxHookFileBytes = cfg.MaxHookFileBytes
+	}
+	if cfg.MaxReadmeBytes > 0 {
+		l.MaxReadmeBytes = cfg.MaxReadmeBytes
+	}
+	if cfg.MaxTemplates > 0 {
+		l.MaxTemplates = cfg.MaxTemplates
+	}
+	if cfg.MaxHarnessConfigs > 0 {
+		l.MaxHarnessConfigs = cfg.MaxHarnessConfigs
+	}
+	if cfg.MaxSkills > 0 {
+		l.MaxSkills = cfg.MaxSkills
+	}
+	if cfg.MaxEnvVars > 0 {
+		l.MaxEnvVars = cfg.MaxEnvVars
+	}
+	return l
+}
+
+func (s *Server) projectBundleImportTimeout() time.Duration {
+	d, err := s.config.ProjectBundles.EffectiveImportTimeout(s.workstation)
+	if err != nil {
+		if s.workstation {
+			return config.DefaultProjectBundleImportTimeoutWorkstation
+		}
+		return config.DefaultProjectBundleImportTimeoutHosted
+	}
+	return d
 }
 
 func (s *Server) buildImportTargetFacts(ctx context.Context) projecttransfer.TargetFacts {
 	return projecttransfer.TargetFacts{
-		Hosted: !s.workstation,
+		Hosted:       !s.workstation,
+		ScionVersion: version.Version,
 		TemplateShadowsGlobal: func(name, slug string) (bool, error) {
 			shadows, _, err := s.templateShadowsGlobal(ctx, name, slug)
 			return shadows, err
@@ -333,6 +529,25 @@ func (s *Server) buildImportTargetFacts(ctx context.Context) projecttransfer.Tar
 		HarnessConfigShadowsGlobal: func(name, slug string) (bool, error) {
 			shadows, _, err := s.harnessConfigShadowsGlobal(ctx, name, slug)
 			return shadows, err
+		},
+		SkillExists: func(uri string) bool {
+			u, err := api.ParseSkillURI(uri)
+			if err != nil || u.Name == "" {
+				return false
+			}
+			if u.Scope == "global" || u.Scope == "" {
+				_, err := s.store.GetSkillBySlug(ctx, u.Name, store.SkillScopeGlobal, "")
+				if err == nil {
+					return true
+				}
+				if errors.Is(err, store.ErrNotFound) {
+					return false
+				}
+				// Transient/unexpected store error: do not falsely mark as missing.
+				return true
+			}
+			// Registry/platform URIs cannot be verified locally; do not falsely warn.
+			return true
 		},
 	}
 }
@@ -383,7 +598,11 @@ func (s *Server) validatePlannedTemplates(ctx context.Context, b *projectbundle.
 		}
 
 		read := func(_ context.Context, relPath string) ([]byte, error) {
-			return b.ReadFile(prefix + relPath)
+			fullPath := prefix + relPath
+			if override, ok := pt.FileOverrides[fullPath]; ok {
+				return override, nil
+			}
+			return b.ReadFile(fullPath)
 		}
 
 		// 1. Check bundled harness configs (provisioner usability + hostedguard).
@@ -596,14 +815,49 @@ func (s *Server) validatePlannedSkills(plan *projecttransfer.ImportPlan) {
 func (s *Server) validatePlannedSkillInjections(plan *projecttransfer.ImportPlan) {
 	seen := make(map[string]bool, len(plan.SkillInjections))
 	for _, si := range plan.SkillInjections {
-		normalized, err := api.NormalizeSkillURI(si.URI)
+		trimmed := strings.TrimSpace(si.URI)
+		lower := strings.ToLower(trimmed)
+		// Mirror export rules: reject GitHub skill sources on import so a bundle
+		// cannot silently bind project secrets by name or pull unpreviewed remote
+		// instructions without acknowledgement.
+		if strings.HasPrefix(lower, "gh://") ||
+			strings.HasPrefix(lower, "https://github.com/") ||
+			strings.HasPrefix(lower, "http://github.com/") {
+			plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
+				ItemID:  "skill-injection/" + api.SkillURIWithoutQuery(trimmed),
+				Code:    ErrCodeValidationError,
+				Message: "GitHub skill source injections are not portable in v1",
+			})
+			continue
+		}
+		normalized, err := api.NormalizeSkillURI(trimmed)
 		if err != nil {
 			plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
-				ItemID:  "skill-injection/" + si.URI,
+				ItemID:  "skill-injection/" + api.SkillURIWithoutQuery(trimmed),
 				Code:    ErrCodeValidationError,
 				Message: fmt.Sprintf("invalid skill injection URI: %v", err),
 			})
 			continue
+		}
+		// Defense in depth / scope pinning: reject cross-project and user-scoped
+		// skill URIs on import (matching export).
+		if u, parseErr := api.ParseSkillURI(normalized); parseErr == nil {
+			if u.Scope == "user" {
+				plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
+					ItemID:  "skill-injection/" + normalized,
+					Code:    ErrCodeValidationError,
+					Message: fmt.Sprintf("user-scoped skill injection %q is not portable in v1", normalized),
+				})
+				continue
+			}
+			if u.Scope == "project" && u.ScopeID != "" {
+				plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
+					ItemID:  "skill-injection/" + normalized,
+					Code:    ErrCodeValidationError,
+					Message: fmt.Sprintf("cross-project skill injection %q is not portable in v1", normalized),
+				})
+				continue
+			}
 		}
 		if seen[normalized] {
 			plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
@@ -972,6 +1226,12 @@ func (s *Server) validateAndPrepareImportedSettings(plan *projecttransfer.Import
 				ps.UsageUnmeasuredPolicy = v
 				present[projectSettingsFieldUsageUnmeasuredPolicy] = true
 			}
+		default:
+			plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
+				ItemID:  "setting/" + k,
+				Code:    ErrCodeValidationError,
+				Message: fmt.Sprintf("setting %q is not handled by import settings validator", k),
+			})
 		}
 	}
 

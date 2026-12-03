@@ -308,6 +308,11 @@ type HubServerConfig struct {
 	// (server.hub.schedules). Read at startup.
 	Schedules HubSchedulesConfig `json:"schedules" yaml:"schedules" koanf:"schedules"`
 
+	// ProjectBundles holds Hub-configurable size, count, and timeout limits
+	// for project template bundle export and import (server.hub.project_bundles
+	// / server.hub.projectBundles). Read at startup.
+	ProjectBundles HubProjectBundlesConfig `json:"projectBundles" yaml:"projectBundles" koanf:"projectBundles"`
+
 	// DefaultMessageMode is server.hub.default_message_mode: the message
 	// mode of a new agent when neither the create request, its template nor
 	// its parent agent sets one. Empty means "project", the built-in

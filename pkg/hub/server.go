@@ -403,6 +403,9 @@ type ServerConfig struct {
 	// Uploads holds the web upload limits (server config
 	// hub.uploads): per-file maximums. Zero fields mean the defaults.
 	Uploads config.HubUploadsConfig
+	// ProjectBundles holds Hub-configurable size, count, and timeout limits
+	// for project template bundle export and import. Zero fields use defaults.
+	ProjectBundles config.HubProjectBundlesConfig
 	// DatabaseMaxOpenConns is the hub's main pool size (server config
 	// database.max_open_conns after the driver defaults). It bounds the
 	// Postgres chat search cap. Zero means unknown (read as the default pool).

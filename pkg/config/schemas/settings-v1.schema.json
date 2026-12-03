@@ -2204,6 +2204,30 @@
             }
           }
         },
+        "project_bundles": {
+          "type": "object",
+          "description": "Hub-configurable size, count, and timeout limits for project template bundle export and import. Zero or unset values use the mode defaults. Read at startup.",
+          "additionalProperties": false,
+          "properties": {
+            "max_compressed_bytes": { "type": "integer", "minimum": 0, "x-env-var": "SCION_SERVER_HUB_PROJECTBUNDLES_MAXCOMPRESSEDBYTES", "x-since": "1" },
+            "max_unpacked_bytes": { "type": "integer", "minimum": 0, "x-env-var": "SCION_SERVER_HUB_PROJECTBUNDLES_MAXUNPACKEDBYTES", "x-since": "1" },
+            "max_files": { "type": "integer", "minimum": 0, "x-env-var": "SCION_SERVER_HUB_PROJECTBUNDLES_MAXFILES", "x-since": "1" },
+            "max_path_bytes": { "type": "integer", "minimum": 0, "x-env-var": "SCION_SERVER_HUB_PROJECTBUNDLES_MAXPATHBYTES", "x-since": "1" },
+            "max_manifest_bytes": { "type": "integer", "minimum": 0, "x-env-var": "SCION_SERVER_HUB_PROJECTBUNDLES_MAXMANIFESTBYTES", "x-since": "1" },
+            "max_yaml_nodes": { "type": "integer", "minimum": 0, "x-env-var": "SCION_SERVER_HUB_PROJECTBUNDLES_MAXYAMLNODES", "x-since": "1" },
+            "max_yaml_depth": { "type": "integer", "minimum": 0, "x-env-var": "SCION_SERVER_HUB_PROJECTBUNDLES_MAXYAMLDEPTH", "x-since": "1" },
+            "max_template_file_bytes": { "type": "integer", "minimum": 0, "x-env-var": "SCION_SERVER_HUB_PROJECTBUNDLES_MAXTEMPLATEFILEBYTES", "x-since": "1" },
+            "max_harness_config_file_bytes": { "type": "integer", "minimum": 0, "x-env-var": "SCION_SERVER_HUB_PROJECTBUNDLES_MAXHARNESSCONFIGFILEBYTES", "x-since": "1" },
+            "max_skill_file_bytes": { "type": "integer", "minimum": 0, "x-env-var": "SCION_SERVER_HUB_PROJECTBUNDLES_MAXSKILLFILEBYTES", "x-since": "1" },
+            "max_hook_file_bytes": { "type": "integer", "minimum": 0, "x-env-var": "SCION_SERVER_HUB_PROJECTBUNDLES_MAXHOOKFILEBYTES", "x-since": "1" },
+            "max_readme_bytes": { "type": "integer", "minimum": 0, "x-env-var": "SCION_SERVER_HUB_PROJECTBUNDLES_MAXREADMEBYTES", "x-since": "1" },
+            "max_templates": { "type": "integer", "minimum": 0, "x-env-var": "SCION_SERVER_HUB_PROJECTBUNDLES_MAXTEMPLATES", "x-since": "1" },
+            "max_harness_configs": { "type": "integer", "minimum": 0, "x-env-var": "SCION_SERVER_HUB_PROJECTBUNDLES_MAXHARNESSCONFIGS", "x-since": "1" },
+            "max_skills": { "type": "integer", "minimum": 0, "x-env-var": "SCION_SERVER_HUB_PROJECTBUNDLES_MAXSKILLS", "x-since": "1" },
+            "max_env_vars": { "type": "integer", "minimum": 0, "x-env-var": "SCION_SERVER_HUB_PROJECTBUNDLES_MAXENVVARS", "x-since": "1" },
+            "import_timeout": { "type": "string", "description": "Wall-clock timeout for project bundle import as a Go duration (default '2m' hosted, '5m' workstation; max '30m').", "x-env-var": "SCION_SERVER_HUB_PROJECTBUNDLES_IMPORTTIMEOUT", "x-since": "1" }
+          }
+        },
         "default_message_mode": {
           "type": "string",
           "enum": ["none", "owner", "direct", "tree", "project"],

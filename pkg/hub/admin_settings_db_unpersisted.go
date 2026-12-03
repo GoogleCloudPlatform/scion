@@ -83,6 +83,8 @@ var dbFileOnlyRequestPaths = [][]string{
 	{"server", "hub", "system_one"},
 	// Recurring schedule limits: Layer 0, read at startup.
 	{"server", "hub", "schedules"},
+	// Project template bundle limits (ptone/scion#10271): Layer 0, read at startup.
+	{"server", "hub", "project_bundles"},
 	// Default message mode of new agents: Layer 0, read at startup.
 	{"server", "hub", "default_message_mode"},
 	// Hub-wide egress firewall policy: Layer 0, read at startup.
