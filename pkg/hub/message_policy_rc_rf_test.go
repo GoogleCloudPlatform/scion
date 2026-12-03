@@ -42,6 +42,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
@@ -235,42 +236,39 @@ func TestRCRF_StartupDeletionMigration_AndByteIdentity(t *testing.T) {
 // TestRCRF_DowngradeWriteRegressions_AndMixedVersionChainUnsupported verifies
 // L2: the defensive runtime guard when an in-memory store.MessagePolicy has
 // Chain == nil (which cannot be stored post-R-D due to chain NOT NULL) still
-// resolves pre-run as failed/chain_unsupported through on_failed and increments
-// legacyRowsUnsupportedCount (never silently skipped).
+// flows through evaluateOriginMessagePolicies without being skipped, increments
+// legacyRowsUnsupportedCount, and resolves pre-run as failed/chain_unsupported
+// through on_failed (reject under on_failed=reject, admit under on_failed=admit).
 func TestRCRF_DowngradeWriteRegressions_AndMixedVersionChainUnsupported(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "rcrf-nil-chain-guard.db")
 	cs, _ := openRCRFFileStore(t, dbPath)
 	proj, _, alice, sender := rcrfSeedMessagingActors(t, cs)
 
-	srv1, err := New(testServerConfig(), cs)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = srv1.Shutdown(context.Background()) })
-	setServerExperimentDefault(t, srv1, experiments.MessagePolicies, true)
-
-	unit := policyEvalUnit{
-		isOrigin: true,
-		hasFacts: true,
-		snap: h2FactSnapshot{
-			surface:       store.MessagePolicySurfaceAgentToUser,
-			projectID:     proj.ID,
-			senderID:      sender.ID,
-			recipientID:   alice.ID,
-			recipientKind: "user",
-			msgBody:       "hello nil-chain guard",
-		},
-		facts: messagepolicy.Facts{
-			Surface: store.MessagePolicySurfaceAgentToUser,
-			Sender:  messagepolicy.SenderFacts{Kind: "agent", ID: sender.ID, ProjectID: proj.ID},
-			Recipient: messagepolicy.RecipientFacts{
-				Kind: "user",
-				ID:   alice.ID,
-			},
-			Message: messagepolicy.MessageFacts{Body: "hello nil-chain guard"},
+	var activePolicies []store.MessagePolicy
+	hookStore := &hubstorefakes.HookStore{
+		Store: cs,
+		OnListMessagePolicies: func(_ context.Context, _ store.MessagePolicyFilter, _ store.ListOptions) (*store.ListResult[store.MessagePolicy], error) {
+			items := make([]store.MessagePolicy, len(activePolicies))
+			copy(items, activePolicies)
+			return &store.ListResult[store.MessagePolicy]{
+				Items:      items,
+				TotalCount: len(items),
+			}, nil
 		},
 	}
 
-	// 1. In-memory pol.Chain == nil with on_failed=reject -> failed/chain_unsupported + rejected.
+	srv1, err := New(testServerConfig(), hookStore)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = srv1.Shutdown(context.Background()) })
+	setServerExperimentDefault(t, srv1, experiments.MessagePolicies, true)
+	db := openTestMemorySQLite(t, "sqlite")
+	wcs := NewWebChatStore(db, "sqlite")
+	require.NoError(t, wcs.Init())
+	srv1.SetWebChatStore(wcs)
+
+	// 1. In-memory pol.Chain == nil with on_failed=reject -> 422 rejected (never skipped),
+	//    legacyRowsUnsupportedCount increments to 1, decision recorded as failed/chain_unsupported.
 	nilReject := store.MessagePolicy{
 		ID:        uuid.NewString(),
 		ProjectID: proj.ID,
@@ -280,14 +278,24 @@ func TestRCRF_DowngradeWriteRegressions_AndMixedVersionChainUnsupported(t *testi
 		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
 		OnFailed:  store.MessagePolicyOutcomeReject,
 	}
-	rows1 := srv1.evaluateMatchedPoliciesAcrossUnits(ctx, []matchedPolicyUnits{{policy: nilReject, unitIdxs: []int{0}}}, []policyEvalUnit{unit}, proj.ID, messagepolicy.NewSendBudget(), 2*time.Second, store.MessagePolicyModeEnforce)
-	require.Len(t, rows1, 1)
-	assert.Equal(t, messagepolicy.ClassFailed, rows1[0].classification.Class)
-	assert.Equal(t, messagepolicy.ReasonChainUnsupported, rows1[0].classification.Reason)
-	assert.Equal(t, messagepolicy.OutcomeReject, rows1[0].outcome)
+	activePolicies = []store.MessagePolicy{nilReject}
+
+	rr1 := rcrfSendOutbound(t, srv1, sender, alice.ID, "hello nil-chain reject")
+	require.Equal(t, http.StatusUnprocessableEntity, rr1.Code, rr1.Body.String())
 	assert.Equal(t, int64(1), srv1.messagePolicyGate.legacyRowsUnsupportedCount.Load())
 
-	// 2. In-memory pol.Chain == nil with on_failed=admit -> failed/chain_unsupported + admitted.
+	decList1, err := cs.ListMessagePolicyDecisions(ctx, store.MessagePolicyDecisionFilter{
+		ProjectID: proj.ID,
+		PolicyID:  nilReject.ID,
+	}, store.ListOptions{})
+	require.NoError(t, err)
+	require.Len(t, decList1.Items, 1)
+	assert.Equal(t, messagepolicy.ClassFailed, decList1.Items[0].Class)
+	assert.Equal(t, messagepolicy.ReasonChainUnsupported, decList1.Items[0].CELErrorReason)
+	assert.Equal(t, store.MessagePolicyActionRejected, decList1.Items[0].Action)
+
+	// 2. In-memory pol.Chain == nil with on_failed=admit -> 200 admitted (never skipped),
+	//    legacyRowsUnsupportedCount increments to 2, decision recorded as failed/chain_unsupported.
 	nilAdmit := store.MessagePolicy{
 		ID:        uuid.NewString(),
 		ProjectID: proj.ID,
@@ -297,12 +305,21 @@ func TestRCRF_DowngradeWriteRegressions_AndMixedVersionChainUnsupported(t *testi
 		Scope:     store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
 		OnFailed:  store.MessagePolicyOutcomeAdmit,
 	}
-	rows2 := srv1.evaluateMatchedPoliciesAcrossUnits(ctx, []matchedPolicyUnits{{policy: nilAdmit, unitIdxs: []int{0}}}, []policyEvalUnit{unit}, proj.ID, messagepolicy.NewSendBudget(), 2*time.Second, store.MessagePolicyModeEnforce)
-	require.Len(t, rows2, 1)
-	assert.Equal(t, messagepolicy.ClassFailed, rows2[0].classification.Class)
-	assert.Equal(t, messagepolicy.ReasonChainUnsupported, rows2[0].classification.Reason)
-	assert.Equal(t, messagepolicy.OutcomeAdmit, rows2[0].outcome)
+	activePolicies = []store.MessagePolicy{nilAdmit}
+
+	rr2 := rcrfSendOutbound(t, srv1, sender, alice.ID, "hello nil-chain admit")
+	require.Equal(t, http.StatusOK, rr2.Code, rr2.Body.String())
 	assert.Equal(t, int64(2), srv1.messagePolicyGate.legacyRowsUnsupportedCount.Load())
+
+	decList2, err := cs.ListMessagePolicyDecisions(ctx, store.MessagePolicyDecisionFilter{
+		ProjectID: proj.ID,
+		PolicyID:  nilAdmit.ID,
+	}, store.ListOptions{})
+	require.NoError(t, err)
+	require.Len(t, decList2.Items, 1)
+	assert.Equal(t, messagepolicy.ClassFailed, decList2.Items[0].Class)
+	assert.Equal(t, messagepolicy.ReasonChainUnsupported, decList2.Items[0].CELErrorReason)
+	assert.Equal(t, store.MessagePolicyActionAdmitted, decList2.Items[0].Action)
 }
 
 // stopMessagePolicyStartupRetryForTest cancels and joins the background
