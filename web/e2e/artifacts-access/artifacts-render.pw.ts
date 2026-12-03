@@ -44,9 +44,9 @@
  *   tested). The links; the dialog; the frame's sandbox against the artifact
  *   page's; the bundle renders and its relative link stays on the version;
  *   the frame's isolation (one generic verdict); closing removes the frame;
- *   a pinned reference opens its version; Open in artifact viewer (R2b-08a,
- *   a known defect: a pinned reference opens the current page,
- *   ptone/scion#5602). A non-member cannot reach the thread (R2b-10); a
+ *   a pinned reference opens its version; Open in artifact viewer for a pinned
+ *   reference opens its version (R2b-08a). A non-member cannot reach the
+ *   thread (R2b-10); a
  *   reference to an artifact in a project the reader is not in opens as
  *   unavailable, with no view minted (R2b-11). R2b-11x (recorded only): the
  *   same reference in a direct message to a non-member.
@@ -149,9 +149,6 @@ const ISOLATION_FAIL = 'R2 isolation row failed; see restricted evidence';
 const R2_17B_REASON =
   'NOT RUN: the view TTL is a fixed 30-minute constant (pkg/artifacts/view.go:52) with no ' +
   'supported setting to lower it; the run does not wait 30 minutes';
-/** The known-defect annotation of R2b-08a (artifacts-lead ruling Q-A3). */
-const R2B_08A_KNOWN_DEFECT =
-  "R2b-08a: a pinned reference opens the current version's page (ptone/scion#5602)";
 
 const VIEW_PREFIX = '/api/v1/artifacts/view/';
 
@@ -218,8 +215,7 @@ const ROWS: Record<string, RowSpec> = {
   'R2b-08': { role: 'member', title: 'chat: a pinned reference opens its own version' },
   'R2b-08a': {
     role: 'member',
-    title: 'KNOWN DEFECT: a pinned reference opens its version in the artifact viewer',
-    where: 'known-defect',
+    title: 'chat: a pinned reference opens its version in the artifact viewer',
   },
   'R2b-09': { role: 'member', title: 'chat: Open in artifact viewer opens the artifact page' },
   'R2b-10': { role: 'outsider', title: 'chat: a non-member cannot reach the thread or reference' },
@@ -1331,7 +1327,6 @@ function preHeld(): string | undefined {
 }
 
 const TITLE_MAIN = 'R2: artifact page view and render, graded at the UI';
-const TITLE_R2B_08A = `R2b-08a: ${ROWS['R2b-08a'].title}`;
 const TITLE_CLEANUP = 'R2-18/R2-19: cleanup by absence, then the evidence';
 const skipTitle = (id: string): string => `${id}: ${ROWS[id].title}`;
 const SKIPPED: Record<string, string> = { 'R2-17b': R2_17B_REASON };
@@ -1340,9 +1335,6 @@ const ORACLE_ROW_MAP: Record<string, { test: string; note: string }> = {
   ...Object.fromEntries(
     Object.entries(ROWS).map(([id, spec]) => {
       if (spec.where === 'skip') return [id, { test: skipTitle(id), note: SKIPPED[id] ?? '' }];
-      if (spec.where === 'known-defect') {
-        return [id, { test: TITLE_R2B_08A, note: R2B_08A_KNOWN_DEFECT }];
-      }
       if (spec.where === 'cleanup') {
         return [id, { test: TITLE_CLEANUP, note: `the afterAll hook: evidence.rows["${id}"]` }];
       }
@@ -1510,17 +1502,6 @@ test.describe.serial('artifact page view and render (R2)', () => {
   test(TITLE_MAIN, async ({ browser }) => {
     test.setTimeout(15 * 60_000);
     await runMain(browser);
-  });
-
-  test(TITLE_R2B_08A, async () => {
-    const pre = preChat();
-    if (pre) {
-      j.notRun(['R2b-08a'], pre);
-      test.skip(true, pre);
-      return;
-    }
-    test.fail(true, R2B_08A_KNOWN_DEFECT);
-    await runR2b08a();
   });
 
   // eslint-disable-next-line no-empty-pattern -- Playwright needs the fixtures argument
@@ -3810,9 +3791,8 @@ async function runChatHtmlRows(): Promise<void> {
     { pre: preChat }
   );
 
-  // R2b-08a (known defect ptone/scion#5602) runs in its own test.fail() test
-  // right after TITLE_MAIN so the rest of R2/R2b stays green in CI while
-  // still alerting as an unexpected pass once #5602 is fixed.
+  // ---- R2b-08a: Open in artifact viewer on a pinned reference ------------
+  await runR2b08a();
 
   // ---- R2b-09: Open in artifact viewer opens the artifact page -----------
   r2.step = 'R2b-09';
@@ -3923,15 +3903,13 @@ async function runChatHtmlRows(): Promise<void> {
   );
 }
 
-/** R2b-08a: KNOWN DEFECT, the pinned viewer link (ptone/scion#5602). */
+/** R2b-08a: Open in artifact viewer on a pinned reference opens its version. */
 async function runR2b08a(): Promise<void> {
   const id = (): string => bundleId();
   r2.step = 'R2b-08a';
   await j.row(
     'R2b-08a',
     async (r) => {
-      test.info().annotations.push({ type: 'known-defect', description: R2B_08A_KNOWN_DEFECT });
-      r.ui.knownDefect = R2B_08A_KNOWN_DEFECT;
       const page = await openThread('member');
       await openBundlePreview(page, 1);
       const viewer = chatFooterButton(page, 'Open in artifact viewer');
