@@ -36,6 +36,9 @@ type session struct {
 	// onCallQueued, when set (tests), runs after Call queued its request,
 	// before it waits for the answer.
 	onCallQueued func(requestID string)
+	// onSendInternal, when set (tests), runs synchronously in sendInternal
+	// before the frame is queued to the scheduler.
+	onSendInternal atomic.Pointer[func(*conduitv1.Frame)]
 
 	cfg      Config
 	clk      clock.Clock
@@ -652,6 +655,9 @@ func (s *session) armWatchdog(d time.Duration) {
 // ---------------------------------------------------------------- writer
 
 func (s *session) sendInternal(f *conduitv1.Frame) {
+	if fn := s.onSendInternal.Load(); fn != nil {
+		(*fn)(f)
+	}
 	if err := s.sched.enqueueInternal(&outFrame{f: f, class: classControl, size: int64(proto.Size(f))}); err != nil && err != ErrSessionClosed {
 		s.fail(err)
 	}
@@ -893,12 +899,19 @@ func (s *session) addRecvBuffered(n int64) {
 	}
 }
 
-// consumed is called when buffered stream data was read or discarded.
+func (s *session) subRecvBuffered(n int64) {
+	if n > 0 {
+		s.recvBuffered.Add(-n)
+	}
+}
+
+// consumed is called outside stream.mu when buffered stream data was read
+// or discarded. Callers must already have decremented recvBuffered via
+// subRecvBuffered while holding stream.mu.
 func (s *session) consumed(n int64) {
 	if n <= 0 {
 		return
 	}
-	s.recvBuffered.Add(-n)
 	s.adjustBuffered(-n)
 }
 

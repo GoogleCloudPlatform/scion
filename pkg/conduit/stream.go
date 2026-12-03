@@ -218,6 +218,7 @@ func (st *stream) Read(p []byte) (int, error) {
 		return 0, err
 	}
 	n, _ := st.buf.Read(p)
+	st.s.subRecvBuffered(int64(n))
 	var winUpdate int64
 	st.pendingWin += int64(n)
 	if !st.remoteFin && st.remoteErr == nil && st.pendingWin >= st.recvWindow/2 {
@@ -227,10 +228,10 @@ func (st *stream) Read(p []byte) (int, error) {
 	}
 	st.mu.Unlock()
 
+	st.s.consumed(int64(n))
 	if winUpdate > 0 {
 		st.s.sendInternal(&conduitv1.Frame{Body: &conduitv1.Frame_StreamWindow{StreamWindow: &conduitv1.StreamWindow{StreamId: st.id, Increment: uint32(winUpdate)}}})
 	}
-	st.s.consumed(int64(n))
 	return n, nil
 }
 
@@ -275,10 +276,15 @@ func (st *stream) grant(inc uint32) bool {
 	return st.sendCredit <= MaxWindow
 }
 
-// discardBufferLocked drops unread data and returns its session credit.
+// discardBufferLocked drops unread data, decrements recvBuffered, and
+// returns the dropped byte count so the caller can return its session
+// credit via consumed outside st.mu.
 func (st *stream) discardBufferLocked() int64 {
 	n := int64(st.buf.Len())
-	st.buf.Reset()
+	if n > 0 {
+		st.buf.Reset()
+		st.s.subRecvBuffered(n)
+	}
 	return n
 }
 
