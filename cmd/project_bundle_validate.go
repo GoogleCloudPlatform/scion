@@ -148,17 +148,17 @@ func runProjectBundleValidate(target string, jsonOut bool, out io.Writer) error 
 	}
 
 	_, _ = fmt.Fprintf(out, "Valid project template bundle (%s)\n", source)
-	_, _ = fmt.Fprintf(out, "  API Version: %s\n", summary.APIVersion)
-	nameLine := summary.Name
+	_, _ = fmt.Fprintf(out, "  API Version: %s\n", safeLine(summary.APIVersion))
+	nameLine := safeLine(summary.Name)
 	if summary.DisplayName != "" && summary.DisplayName != summary.Name {
-		nameLine += fmt.Sprintf(" (%s)", summary.DisplayName)
+		nameLine += fmt.Sprintf(" (%s)", safeLine(summary.DisplayName))
 	}
 	if summary.Version != "" {
-		nameLine += " v" + summary.Version
+		nameLine += " v" + safeLine(summary.Version)
 	}
 	_, _ = fmt.Fprintf(out, "  Bundle:      %s\n", nameLine)
 	if summary.Description != "" {
-		_, _ = fmt.Fprintf(out, "  Description: %s\n", summary.Description)
+		_, _ = fmt.Fprintf(out, "  Description: %s\n", safeLine(summary.Description))
 	}
 	_, _ = fmt.Fprintf(out, "  Digest:      %s\n", bundle.Digest)
 	_, _ = fmt.Fprintf(out, "  Contents:    %d templates, %d harness configs, %d skills, %d skill injections, %d env vars, %d required secrets, %d settings",

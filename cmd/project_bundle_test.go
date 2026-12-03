@@ -372,6 +372,22 @@ func TestRunProjectImport_DryRunAndConfirmation(t *testing.T) {
 		t.Fatalf("expected non-interactive --yes refusal, got %v", err)
 	}
 
+	// 3b. --json without --yes also refuses when no acknowledgements are present.
+	var jsonNoYesOut bytes.Buffer
+	err = runProjectImport(context.Background(), svc, bundleFile, projectImportOptions{
+		JSONOut: true,
+		IsTTY:   true,
+		Yes:     false,
+		In:      strings.NewReader("y\n"),
+		Out:     &jsonNoYesOut,
+	})
+	if err == nil || !strings.Contains(err.Error(), "--json") || !strings.Contains(err.Error(), "--yes") {
+		t.Fatalf("expected --json refusal without --yes when no acks present, got %v", err)
+	}
+	if svc.importCalls != 0 {
+		t.Fatalf("expected 0 import calls on --json refusal without --yes, got %d", svc.importCalls)
+	}
+
 	// 4. --yes pins expectedDigest, prints post-import checklist, and succeeds.
 	var yesOut bytes.Buffer
 	if err := runProjectImport(context.Background(), svc, bundleFile, projectImportOptions{
@@ -964,5 +980,70 @@ func TestRunProjectImport_EscapesTerminalControlChars(t *testing.T) {
 	})
 	if strings.Contains(cleanOut.String(), "terminal control characters") {
 		t.Fatalf("did not expect control-character warning for clean script, got:\n%s", cleanOut.String())
+	}
+}
+
+func TestRunProjectBundleValidate_EscapesTerminalControlChars(t *testing.T) {
+	root := t.TempDir()
+	manifest := &projectbundle.Manifest{
+		APIVersion: projectbundle.APIVersionV1Alpha1,
+		Kind:       projectbundle.KindProjectTemplateBundle,
+		Metadata: projectbundle.Metadata{
+			Name:        "evil-validate",
+			DisplayName: "Team\r\x1b[2K\x1b]52;c;cHduZWQ=\x07\x7f\u009b2K",
+			Version:     "1.0.0",
+			Description: "Desc\x1b[8mhidden\r\x1b[2K\u009b0m\x7f",
+		},
+		Templates: []projectbundle.TemplateEntry{
+			{Slug: "coder", Name: "Coder", Path: "templates/coder"},
+		},
+	}
+	files := []projectbundle.FileContent{
+		{
+			Path: "templates/coder/scion-agent.yaml",
+			Data: []byte("harness: claude\n"),
+			Mode: 0o644,
+		},
+	}
+
+	var buf bytes.Buffer
+	wantDigest, err := projectbundle.Write(&buf, manifest, files, projectbundle.WorkstationLimits())
+	if err != nil {
+		t.Fatalf("projectbundle.Write: %v", err)
+	}
+	archivePath := filepath.Join(root, "evil-validate.scion-project.tgz")
+	if err := os.WriteFile(archivePath, buf.Bytes(), 0o600); err != nil {
+		t.Fatalf("write archive: %v", err)
+	}
+
+	var out bytes.Buffer
+	if err := runProjectBundleValidate(archivePath, false, &out); err != nil {
+		t.Fatalf("runProjectBundleValidate: %v", err)
+	}
+	printed := out.String()
+
+	for _, forbidden := range []struct {
+		name string
+		raw  string
+	}{
+		{"CR", "\r"},
+		{"ESC", "\x1b"},
+		{"BEL", "\x07"},
+		{"DEL", "\x7f"},
+		{"C1 CSI (U+009B)", "\u009b"},
+	} {
+		if strings.Contains(printed, forbidden.raw) {
+			t.Errorf("validate output must not contain raw %s, got:\n%q", forbidden.name, printed)
+		}
+	}
+
+	for _, want := range []string{
+		`Team\r\x1b[2K\x1b]52;c;cHduZWQ=\x07\x7f\x9b2K`,
+		`Desc\x1b[8mhidden\r\x1b[2K\x9b0m\x7f`,
+		"Digest:      " + wantDigest,
+	} {
+		if !strings.Contains(printed, want) {
+			t.Errorf("expected %q in sanitized validate output, got:\n%s", want, printed)
+		}
 	}
 }
