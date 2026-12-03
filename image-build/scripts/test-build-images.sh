@@ -384,7 +384,7 @@ check_not_contains "dry-run: missing base: no error" "Error:" "${OUT}"
 check_contains "dry-run: missing base: commands still printed" "[dry-run] docker buildx build" "${OUT}"
 
 # Required base per target.
-for case_ in "harnesses:scion-base" "hub:scion-base" "omni:scion-base" "scion-claude:scion-base" "scion-hub:scion-base" "scion-base:core-base"; do
+for case_ in "harnesses:scion-base" "hub:scion-base" "omni:scion-base" "scion-claude:scion-base" "scion-hub-dev:scion-base" "scion-base:core-base"; do
   t="${case_%%:*}"
   b="${case_#*:}"
   present
@@ -978,7 +978,7 @@ run_pull() {
 }
 
 want_images="$(catalog_of "${OFF}")"
-check_eq "publish-homebrew pull: fixture catalog" "$(printf '%s\n' core-base scion-base scion-claude scion-codex scion-hub)" "${want_images}"
+check_eq "publish-homebrew pull: fixture catalog" "$(printf '%s\n' core-base scion-base scion-claude scion-codex scion-hub-dev)" "${want_images}"
 
 run_pull "${OFF}"
 check_rc "publish-homebrew pull: all pullable at the tag passes" 0 "${RC}"
@@ -1017,7 +1017,7 @@ check_contains "publish-homebrew pull: new catalog harness reported" "scion-zeta
 run_pull "${OFF}" manifest.scion-codex.code=401
 check_rc "publish-homebrew pull: one 401 fails" 1 "${RC}"
 check_contains "publish-homebrew pull: 401 message" "::error::scion-codex: HTTP 401 (manifest): not anonymously pullable; make the package public in the homebrew-scion organization" "${OUT}"
-check_contains "publish-homebrew pull: 401 still checks the rest" "scion-hub: HTTP 200, tag ${PULL_TAG} found" "${OUT}"
+check_contains "publish-homebrew pull: 401 still checks the rest" "scion-hub-dev: HTTP 200, tag ${PULL_TAG} found" "${OUT}"
 check_contains "publish-homebrew pull: 401 final error" "::error::not every image is anonymously pullable at ${PULL_TAG}" "${OUT}"
 check_eq "publish-homebrew pull: 401 writes no success summary" "" "$(cat "${TMP}/summary")"
 
@@ -1025,9 +1025,9 @@ run_pull "${OFF}" manifest.scion-claude.code=403
 check_rc "publish-homebrew pull: one 403 fails" 1 "${RC}"
 check_contains "publish-homebrew pull: 403 message" "::error::scion-claude: HTTP 403 (manifest): not anonymously pullable" "${OUT}"
 
-run_pull "${OFF}" manifest.scion-hub.code=404
+run_pull "${OFF}" manifest.scion-hub-dev.code=404
 check_rc "publish-homebrew pull: one 404 fails" 1 "${RC}"
-check_contains "publish-homebrew pull: 404 message" "::error::scion-hub: HTTP 404 (manifest): tag ${PULL_TAG} not found (or no such package)" "${OUT}"
+check_contains "publish-homebrew pull: 404 message" "::error::scion-hub-dev: HTTP 404 (manifest): tag ${PULL_TAG} not found (or no such package)" "${OUT}"
 
 run_pull "${OFF}" token.scion-base.code=401
 check_rc "publish-homebrew pull: token 401 fails" 1 "${RC}"
@@ -1052,20 +1052,20 @@ for c in 'backslash|{"token":"anon-test-token\\x"}' \
   check_contains "publish-homebrew pull: token with a ${name}: message" "::error::scion-claude: HTTP 200 with a malformed token (token): could not confirm an anonymous pull" "${OUT}"
   check_not_contains "publish-homebrew pull: token with a ${name}: no manifest request" "/v2/homebrew-scion/scion-claude/" "$(cat "${TMP}/curl.log")"
   check_not_contains "publish-homebrew pull: token with a ${name}: value not printed" "anon-test-token" "${OUT}"
-  check_contains "publish-homebrew pull: token with a ${name}: the rest still checked" "scion-hub: HTTP 200, tag ${PULL_TAG} found" "${OUT}"
+  check_contains "publish-homebrew pull: token with a ${name}: the rest still checked" "scion-hub-dev: HTTP 200, tag ${PULL_TAG} found" "${OUT}"
 done
 
 run_pull "${OFF}" manifest.scion-claude.code=fail
 check_rc "publish-homebrew pull: curl failure fails" 1 "${RC}"
 check_contains "publish-homebrew pull: curl failure message" "::error::scion-claude: HTTP 000 (manifest): could not confirm an anonymous pull" "${OUT}"
-check_contains "publish-homebrew pull: curl failure still checks the rest" "scion-hub: HTTP 200, tag ${PULL_TAG} found" "${OUT}"
+check_contains "publish-homebrew pull: curl failure still checks the rest" "scion-hub-dev: HTTP 200, tag ${PULL_TAG} found" "${OUT}"
 check_not_contains "publish-homebrew pull: token never printed on failure" "anon-test-token" "${OUT}"
 
 run_pull "${OFF}" token.scion-codex.code=fail
 check_rc "publish-homebrew pull: token curl failure fails" 1 "${RC}"
 check_contains "publish-homebrew pull: token curl failure message" "::error::scion-codex: HTTP 000 (token): could not confirm an anonymous pull" "${OUT}"
 check_not_contains "publish-homebrew pull: token curl failure skips the manifest" "/v2/homebrew-scion/scion-codex/" "$(cat "${TMP}/curl.log")"
-check_contains "publish-homebrew pull: token curl failure still checks the rest" "scion-hub: HTTP 200, tag ${PULL_TAG} found" "${OUT}"
+check_contains "publish-homebrew pull: token curl failure still checks the rest" "scion-hub-dev: HTTP 200, tag ${PULL_TAG} found" "${OUT}"
 
 # A catalog that lists nothing fails with its message; a catalog that fails
 # stops the step. Neither sends a request.
@@ -1431,7 +1431,7 @@ for row in "${ON}|v9.9.9" "${PREVIEW}|v0.4.0-preview.3" "${RC_REPO}|v1.0.0-rc.2"
   check_contains "binaries release (${t}): scion-base gets SCION_BINARIES=release" "--build-arg SCION_BINARIES=release" "$(line_for scion-base)"
   check_contains "binaries release (${t}): scion-base gets SCION_RELEASE_TAG" "--build-arg SCION_RELEASE_TAG=${t}" "$(line_for scion-base)"
   check_not_contains "binaries release (${t}): core-base does not get SCION_BINARIES" "SCION_BINARIES" "$(line_for core-base)"
-  check_not_contains "binaries release (${t}): scion-hub does not get SCION_BINARIES" "SCION_BINARIES" "$(line_for scion-hub)"
+  check_not_contains "binaries release (${t}): scion-hub-dev does not get SCION_BINARIES" "SCION_BINARIES" "$(line_for scion-hub-dev)"
 done
 
 # Default source mode emits no SCION_BINARIES / SCION_RELEASE_TAG build-args

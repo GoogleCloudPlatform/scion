@@ -85,10 +85,10 @@ image expects. A value of 0 for either is refused. The chart needs the non-root
 `hub-gke` stage of the repository's root `Dockerfile`, which also embeds the web
 UI.
 
-:::danger[Do not use the published scion-hub image]
-The published `scion-hub` image (built from `image-build/hub/Dockerfile`) runs
-as root and is built without the web UI. Under this chart it fails pod admission
-because of `runAsNonRoot`.
+:::danger[Do not use the published scion-hub-dev image]
+The published `scion-hub-dev` image (built from `image-build/hub/Dockerfile`,
+formerly named `scion-hub`) runs as root and is built without the web UI. Under
+this chart it fails pod admission because of `runAsNonRoot`.
 :::
 
 `image-build/cloudbuild-hub-gke.yaml` builds the `hub-gke` stage for

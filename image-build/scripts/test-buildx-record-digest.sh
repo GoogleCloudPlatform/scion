@@ -117,11 +117,11 @@ check_contains "good: docker gets --metadata-file before the build args" "buildx
 check_contains "good: the caller's args follow unchanged" "-t ${REG}/scion-claude:v1.0.0 -f Dockerfile --pull --push ." "$(cat "${TMP}/log")"
 
 # --- good: compact JSON ----------------------------------------------------
-printf '{"containerimage.digest":"%s","image.name":"%s"}' "${DIG}" "${REG}/scion-hub:v1.0.0" > "${TMP}/m.compact"
+printf '{"containerimage.digest":"%s","image.name":"%s"}' "${DIG}" "${REG}/scion-hub-dev:v1.0.0" > "${TMP}/m.compact"
 STUB_META="${TMP}/m.compact"
-run_rec scion-hub --push .
+run_rec scion-hub-dev --push .
 check_eq "compact JSON: exit 0" 0 "${RC}"
-check_eq "compact JSON: output" "${REG}/scion-hub:v1.0.0 ${DIG}" "$(output)"
+check_eq "compact JSON: output" "${REG}/scion-hub-dev:v1.0.0 ${DIG}" "$(output)"
 
 # --- failures after the build: no output is written --------------------------
 # bad_meta <name> <fixture file> <message>
@@ -225,7 +225,7 @@ check_eq "worst-case ref: exit 0" 0 "${RC}"
 worst="$(wc -c < "${OUTDIR}/output")"
 if [ "${worst}" -le 400 ]; then pass "worst-case ref: step output is ${worst} bytes (<= 400, limit 4096)"; else fail "worst-case ref: step output is ${worst} bytes"; fi
 
-for img in core-base scion-base scion-claude scion-hub; do
+for img in core-base scion-base scion-claude scion-hub-dev; do
   meta_pretty "${TMP}/m.${img}" "${img}" "sha256:$(printf '%s' "${img}" | sha256sum | cut -d' ' -f1)"
   STUB_META="${TMP}/m.${img}"
   run_rec "${img}" --push .
@@ -309,7 +309,7 @@ RC=$?
 set -e
 check_eq "verify-harness-builds: succeeds when all harnesses recorded" 0 "${RC}"
 
-# Static check on cloudbuild-common.yaml: scion-hub runs right after
+# Static check on cloudbuild-common.yaml: scion-hub-dev runs right after
 # build-scion-base (not blocked by harnesses), every harness step sets
 # allowFailure: true and BUILD_STEP_STATUS_DIR, and verify-harness-builds
 # runs without allowFailure.
@@ -325,8 +325,8 @@ common_check="$(awk '
   /BUILD_STEP_STATUS_DIR=/ { statusdir="true" }
   END { if (id != "") print id "|" waitfor "|" allow "|" statusdir }
 ' "${common_yaml}")"
-check_contains "static: cloudbuild-common.yaml: build-scion-hub waits only on build-scion-base without allowFailure" \
-  "build-scion-hub|['build-scion-base']|false|false" "${common_check}"
+check_contains "static: cloudbuild-common.yaml: build-scion-hub-dev waits only on build-scion-base without allowFailure" \
+  "build-scion-hub-dev|['build-scion-base']|false|false" "${common_check}"
 check_contains "static: cloudbuild-common.yaml: build-scion-pi has allowFailure and BUILD_STEP_STATUS_DIR" \
   "build-scion-pi|['build-scion-opencode']|true|true" "${common_check}"
 check_contains "static: cloudbuild-common.yaml: verify-harness-builds has no allowFailure" \

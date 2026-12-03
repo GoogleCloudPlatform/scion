@@ -154,7 +154,7 @@ The orchestrator owns target sequencing, tag computation, and BASE_IMAGE threadi
 | `core-base` | `core-base` | Foundation tools layer. |
 | `scion-base` | `scion-base` | Adds sciontool. Uses existing `core-base:<tag>`. |
 | `harnesses` | All catalog harness images with `harnesses/<name>/Dockerfile` | Uses existing `scion-base:<tag>`. Builds recipes from the root Harness-config catalog. |
-| `hub` | `scion-hub` | Hub server image. Uses existing `scion-base:<tag>`. |
+| `hub` | `scion-hub-dev` | Root-running hub dev image (no embedded web UI). Uses existing `scion-base:<tag>`. |
 | `omni` | `scion-omni` | Single-node deployment image: selected harnesses (claude, codex, opencode, antigravity, grok-build) chained into one image with embedded web UI. amd64 only. |
 | `common` (default) | `scion-base` + catalog harnesses + hub | Skips `core-base`. Most common rebuild. |
 | `all` | Full DAG | Rebuilds everything from `core-base`. |
@@ -176,7 +176,7 @@ By default (`--binaries source`), `scion-base` and `scion-omni` compile `scion` 
 - **Tag and checkout requirements:** `--tag` names the GitHub Release to download and must match `vX.Y.Z`, `vX.Y.Z-preview.N`, `vX.Y.Z-rc.N`, or `nightly-YYYYMMDD`. The git checkout must sit **exactly** on that tag (`exact_tag_version` equals `--tag`) so image OCI labels (`VERSION`, `GIT_COMMIT`) and files copied from the checkout match the downloaded binaries. If `HEAD` carries both a `v*` tag and a `nightly-*` tag, release mode requires the `v*` tag (`exact_tag_version` prefers `v*`).
 - **Older releases:** releases cut before `sciontool-linux-{amd64,arm64}.tar.gz` assets were added fail with an error stating that the release predates sciontool assets and directing you to re-run with `--binaries source`. There is no automatic fallback to source compilation.
 - **Trade-offs:** under BuildKit/buildah, release builds skip `go mod download`, `go build`, and (in `omni`) the web frontend build (the legacy Docker builder still runs the source stages and discards them). The images carry the exact bytes users download from GitHub Releases. The release `scion` binary embeds the web UI and is built with `CGO_ENABLED=0`, so `scion-base` (and images inheriting from it) grows by the size of the web bundle; no cgo functionality is lost because SQLite uses pure-Go `modernc.org/sqlite`.
-- **Scope:** applies to `image-build/scion-base/Dockerfile` (`scion` and `sciontool`; `scion-hub` inherits it) and `image-build/omni/Dockerfile` (`scion` only). The repo-root `Dockerfile` (`hub-gke`) is unchanged. Supported by `local-docker`, `local-podman`, and `cloud-build`.
+- **Scope:** applies to `image-build/scion-base/Dockerfile` (`scion` and `sciontool`; `scion-hub-dev` inherits it) and `image-build/omni/Dockerfile` (`scion` only). The repo-root `Dockerfile` (`hub-gke`) is unchanged. Supported by `local-docker`, `local-podman`, and `cloud-build`.
 
 ```bash
 git checkout vX.Y.Z-preview.N
@@ -190,7 +190,7 @@ Targets that stack on a base without building it check that the base exists befo
 | Target | Required base |
 |---|---|
 | `scion-base`, `common` | `core-base:<tag>` (`thick-prep:<tag>` when `THICK_BUILD=true`) |
-| `harnesses`, `hub`, `omni`, single images (`scion-claude`, `scion-hub`, ...) | `scion-base:<tag>`; a single image needs its own parent (e.g. `scion-grok-build:<tag>` for `scion-omni` when `OMNI_BUILD=true`) |
+| `harnesses`, `hub`, `omni`, single images (`scion-claude`, `scion-hub-dev`, ...) | `scion-base:<tag>`; a single image needs its own parent (e.g. `scion-grok-build:<tag>` for `scion-omni` when `OMNI_BUILD=true`) |
 | `all`, `core-base`, `thick-prep`, `thick` | none (they build their own base) |
 
 The base counts as present when any lookup finds it. A tag-list line must equal the tag exactly, and an empty `--tag` never matches:
@@ -230,7 +230,7 @@ The gcloud lookup runs with `CLOUDSDK_CORE_SHOW_STRUCTURED_LOGS=never CLOUDSDK_C
 
 ### Build provenance and stale sciontool
 
-`scion-base` is where the `sciontool` binary is compiled; every harness image and `scion-hub` just `FROM` it without rebuilding Go code. That means **a fix that lands in `sciontool` (or `pkg/version`) does not reach a running agent until `scion-base` is rebuilt, and then the harness/hub images on top of it are rebuilt too.** A harness-only build (`--target harnesses`, `--target hub`, or an individual harness step) reuses whatever `scion-base:<tag>` already exists and will silently keep an old `sciontool` if you skip the base rebuild.
+`scion-base` is where the `sciontool` binary is compiled; every harness image and `scion-hub-dev` just `FROM` it without rebuilding Go code. That means **a fix that lands in `sciontool` (or `pkg/version`) does not reach a running agent until `scion-base` is rebuilt, and then the harness/hub images on top of it are rebuilt too.** A harness-only build (`--target harnesses`, `--target hub`, or an individual harness step) reuses whatever `scion-base:<tag>` already exists and will silently keep an old `sciontool` if you skip the base rebuild.
 
 To make that visible:
 
@@ -584,7 +584,7 @@ Avoid flow-style `images: [...]`, multi-line flow `args: [`, `]#` inside a quote
 
 The `deploy/helm/scion-hub` chart runs the hub with `runAsNonRoot` as uid 1000,
 so it needs the non-root `hub-gke` stage of the repo-root `Dockerfile`, not the
-root-running `scion-hub` image above. `cloudbuild-hub-gke.yaml` builds that
+root-running `scion-hub-dev` image above. `cloudbuild-hub-gke.yaml` builds that
 stage (linux/amd64, web UI embedded) and pushes only
 `$_REGISTRY/scion-hub-gke:$_SHORT_SHA`. It is not one of the `build-images.sh`
 targets; submit it directly from the repo root:

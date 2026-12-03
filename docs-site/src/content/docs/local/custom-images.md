@@ -22,7 +22,7 @@ core-base          System dependencies on node:24-trixie-slim (Go, Node, Python,
         ├── scion-gemini-cli Gemini CLI harness
         ├── scion-opencode   OpenCode harness
         ├── scion-codex      Codex harness
-        └── scion-hub        Scion hub server
+        └── scion-hub-dev    Scion hub dev server (root, no embedded web UI)
 ```
 
 The `core-base` layer changes infrequently, but needs to be built at least once as it is a prerequisite for all other layers. Most rebuilds only need `scion-base`, the harness layers, and the hub layer (the `common` build target).
@@ -320,7 +320,7 @@ Targets resolve to an ordered list of step IDs (one step per image):
 | `core-base` | `core-base` | Foundation tools layer. |
 | `scion-base` | `scion-base` | Adds sciontool. Reuses existing `core-base:<tag>`. |
 | `harnesses` | All catalog harness images with a `harnesses/<name>/Dockerfile` | Reuses existing `scion-base:<tag>`. |
-| `hub` | `scion-hub` | Hub server image. Reuses existing `scion-base:<tag>`. |
+| `hub` | `scion-hub-dev` | Root-running hub dev image. Reuses existing `scion-base:<tag>`. |
 | `common` (default) | `scion-base` + harnesses + hub | Skips `core-base`. Most common rebuild. |
 | `all` | Full DAG | Rebuilds everything from `core-base`. |
 

@@ -17,7 +17,7 @@
 # successful push via buildx-record-digest.sh (BUILD_STEP_STATUS_DIR).
 #
 # Used as the final gate step in image-build/cloudbuild-common.yaml so
-# allowFailure harness steps cannot block scion-hub or other harnesses while
+# allowFailure harness steps cannot block scion-hub-dev or other harnesses while
 # the overall Cloud Build still fails visibly if any harness build failed.
 #
 # Usage:

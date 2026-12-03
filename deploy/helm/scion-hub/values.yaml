@@ -99,13 +99,12 @@ image:
   # artifact - and a default that cannot be correct turns an install-time error
   # into a runtime mystery.
   #
-  # In particular the published artifact named "scion-hub"
-  # (us-central1-docker.pkg.dev/PROJECT_ID/public-docker/scion-hub, built from
-  # image-build/hub/Dockerfile) is NOT this image: it runs as root
-  # (image-build/hub/Dockerfile:24 sets USER root and nothing sets it back) and
+  # In particular the published artifact named "scion-hub-dev" (formerly
+  # "scion-hub", at us-central1-docker.pkg.dev/PROJECT_ID/public-docker/scion-hub-dev,
+  # built from image-build/hub/Dockerfile) is NOT this image: it runs as root
+  # (image-build/hub/Dockerfile sets USER root and nothing sets it back) and
   # it is built with -tags no_embed_web (image-build/scion-base/Dockerfile:55),
-  # so it has no web UI to serve. Matching the name is a coincidence, not an
-  # endorsement.
+  # so it has no web UI to serve.
   #
   #   repository: us-docker.pkg.dev/my-project/my-repo/scion-hub-gke
   #

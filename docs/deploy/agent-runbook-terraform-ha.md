@@ -261,10 +261,10 @@ terraform -chdir=deploy/terraform/configurations/shared-infra output \
 ```
 
 **Hub image.** Its source is `scripts/cloudrun/Dockerfile` — **not**
-`image-build/hub/Dockerfile`. The latter builds the GKE-oriented `scion-hub`
+`image-build/hub/Dockerfile`. The latter builds the root-running `scion-hub-dev`
 image produced by `image-build/scripts/build-images.sh --target hub` (and
-pulled in by `--target common`/`--target all`); it runs as root and is the
-wrong hub image for this Cloud Run pattern.
+pulled in by `--target common`/`--target all`); it runs as root without the
+embedded web UI and is the wrong hub image for this Cloud Run pattern.
 
 **Build it for `linux/amd64` explicitly.** `scripts/cloudrun/Dockerfile`
 cross-compiles the Go binary with `GOARCH=amd64` (Stage 2), but its base

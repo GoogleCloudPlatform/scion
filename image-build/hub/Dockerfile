@@ -13,10 +13,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Scion Hub image - extends scion-base to run the centralized hub/broker
-# server. The scion binary baked into scion-base already contains the
-# server subcommand (`scion server start`); this layer just sets the
-# default entrypoint and prepares hub-specific filesystem state.
+# Scion Hub dev image (published as scion-hub-dev) - extends scion-base to run
+# the centralized hub/broker server as root without the embedded web UI. For
+# GKE / deploy/helm/scion-hub deployments, use the non-root hub-gke stage of
+# the repo-root Dockerfile (published as scion-hub-gke) instead.
+# The scion binary baked into scion-base already contains the server subcommand
+# (`scion server start`); this layer just sets the default entrypoint and
+# prepares hub-specific filesystem state.
 
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
