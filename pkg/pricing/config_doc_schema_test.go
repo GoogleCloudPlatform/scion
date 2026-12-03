@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -184,6 +185,14 @@ func TestConfigDocument_DocsExampleAndSchemaStayInSync(t *testing.T) {
 			name: "unknown alias property",
 			raw:  `{"format":"scion.pricing-config","version":1,"aliases":[{"alias":"x","model_key":"claude-sonnet-4-6","created_by":"u1"}]}`,
 		},
+		{
+			name: "null notes on override",
+			raw:  `{"format":"scion.pricing-config","version":1,"overrides":[{"model_key":"claude-sonnet-4-6","provider":"anthropic","effective_from":"2026-12-01T00:00:00Z","input_per_1m":"1","output_per_1m":"2","notes":null}]}`,
+		},
+		{
+			name: "null notes on alias",
+			raw:  `{"format":"scion.pricing-config","version":1,"aliases":[{"alias":"x","model_key":"claude-sonnet-4-6","notes":null}]}`,
+		},
 	}
 
 	for _, tc := range badFixtures {
@@ -200,4 +209,92 @@ func TestConfigDocument_DocsExampleAndSchemaStayInSync(t *testing.T) {
 			}
 		})
 	}
+}
+
+func goStructJSONTagSet(t reflect.Type) map[string]struct{} {
+	out := make(map[string]struct{})
+	for i := 0; i < t.NumField(); i++ {
+		tag := t.Field(i).Tag.Get("json")
+		if tag == "" || tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if name != "" {
+			out[name] = struct{}{}
+		}
+	}
+	return out
+}
+
+func mapKeySet(m map[string]any) map[string]struct{} {
+	out := make(map[string]struct{}, len(m))
+	for k := range m {
+		out[k] = struct{}{}
+	}
+	return out
+}
+
+func assertTagSetMatchesSchema(t *testing.T, label string, goType reflect.Type, schemaProps map[string]any) {
+	t.Helper()
+	gotGo := goStructJSONTagSet(goType)
+	gotSchema := mapKeySet(schemaProps)
+	if !reflect.DeepEqual(gotGo, gotSchema) {
+		t.Fatalf("%s property set drift: Go tags=%v vs schema properties=%v", label, gotGo, gotSchema)
+	}
+}
+
+func TestConfigDocument_ReflectiveSchemaAndLimitParity(t *testing.T) {
+	schemaPath := filepath.Join("schemas", "pricing-config-v1.schema.json")
+	raw, err := os.ReadFile(schemaPath)
+	if err != nil {
+		t.Fatalf("read schema: %v", err)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(raw, &root); err != nil {
+		t.Fatalf("unmarshal schema: %v", err)
+	}
+
+	topProps := root["properties"].(map[string]any)
+	defs := root["$defs"].(map[string]any)
+	overrideProps := defs["override"].(map[string]any)["properties"].(map[string]any)
+	aliasProps := defs["alias"].(map[string]any)["properties"].(map[string]any)
+	sourceProps := topProps["source"].(map[string]any)["properties"].(map[string]any)
+
+	// 1. Reflective JSON tag parity with schema properties (catches Go fields
+	// added without schema updates or schema properties missing from Go types).
+	assertTagSetMatchesSchema(t, "ConfigDocument", reflect.TypeFor[ConfigDocument](), topProps)
+	assertTagSetMatchesSchema(t, "ConfigOverride", reflect.TypeFor[ConfigOverride](), overrideProps)
+	assertTagSetMatchesSchema(t, "ConfigAlias", reflect.TypeFor[ConfigAlias](), aliasProps)
+	assertTagSetMatchesSchema(t, "ConfigSource", reflect.TypeFor[ConfigSource](), sourceProps)
+
+	// Also verify the strict parser's allowed-key maps stay equal to Go struct tags.
+	if !reflect.DeepEqual(goStructJSONTagSet(reflect.TypeFor[ConfigDocument]()), allowedTopLevelKeys) {
+		t.Fatalf("allowedTopLevelKeys drifted from ConfigDocument tags")
+	}
+	if !reflect.DeepEqual(goStructJSONTagSet(reflect.TypeFor[ConfigOverride]()), allowedOverrideKeys) {
+		t.Fatalf("allowedOverrideKeys drifted from ConfigOverride tags")
+	}
+	if !reflect.DeepEqual(goStructJSONTagSet(reflect.TypeFor[ConfigAlias]()), allowedAliasKeys) {
+		t.Fatalf("allowedAliasKeys drifted from ConfigAlias tags")
+	}
+
+	// 2. Schema maxItems / maxLength bounds must equal Go constants.
+	assertNum := func(label string, got any, want int) {
+		t.Helper()
+		f, ok := got.(float64)
+		if !ok || int(f) != want {
+			t.Fatalf("%s limit drift: schema=%v, Go constant=%d", label, got, want)
+		}
+	}
+	assertNum("overrides.maxItems", topProps["overrides"].(map[string]any)["maxItems"], MaxConfigOverrides)
+	assertNum("aliases.maxItems", topProps["aliases"].(map[string]any)["maxItems"], MaxConfigAliases)
+	assertNum("override.model_key.maxLength", overrideProps["model_key"].(map[string]any)["maxLength"], MaxConfigModelKeyLen)
+	assertNum("override.provider.maxLength", overrideProps["provider"].(map[string]any)["maxLength"], MaxConfigProviderLen)
+	assertNum("override.service_tier.maxLength", overrideProps["service_tier"].(map[string]any)["maxLength"], MaxConfigProviderLen)
+	assertNum("override.notes.maxLength", overrideProps["notes"].(map[string]any)["maxLength"], MaxConfigNotesLen)
+	assertNum("alias.alias.maxLength", aliasProps["alias"].(map[string]any)["maxLength"], MaxConfigModelKeyLen)
+	assertNum("alias.model_key.maxLength", aliasProps["model_key"].(map[string]any)["maxLength"], MaxConfigModelKeyLen)
+	assertNum("alias.notes.maxLength", aliasProps["notes"].(map[string]any)["maxLength"], MaxConfigNotesLen)
+	assertNum("nonNegativeDecimal.maxLength", defs["nonNegativeDecimal"].(map[string]any)["maxLength"], MaxConfigDecimalFieldLen)
+	assertNum("positiveDecimal.maxLength", defs["positiveDecimal"].(map[string]any)["maxLength"], MaxConfigDecimalFieldLen)
 }

@@ -21,7 +21,7 @@ Pricing configuration changes apply **prospectively** to usage recorded after th
 | `overrides` | array | No (default `[]`) | Full set of operator pricing override entries. Replaces all stored overrides on import. |
 | `aliases` | array | No (default `[]`) | Full set of operator model alias entries. Replaces all stored aliases on import. |
 
-Unknown fields at the top level, inside any override entry, or inside any alias entry are rejected. Trailing tokens after the root JSON object are rejected. Entries carry no database IDs, timestamps (`created_at`/`updated_at`), or `created_by` metadata — `created_by` is set automatically to the importing Hub administrator.
+Unknown fields at the top level, inside any override entry, or inside any alias entry are rejected with their RFC 6901 JSON Pointer location. Duplicate JSON object keys at any level (including inside `source`), UTF-8 byte order marks (BOM), and trailing tokens after the root JSON object are rejected. Entries carry no database IDs, timestamps (`created_at`/`updated_at`), or `created_by` metadata — `created_by` is set automatically to the importing Hub administrator.
 
 ## Override Entries (`overrides[]`)
 
@@ -48,7 +48,7 @@ Unknown fields at the top level, inside any override entry, or inside any alias 
 - All token rates (`*_per_1m`) are expressed in **USD per 1,000,000 tokens** as JSON strings (never JSON numbers, to avoid floating-point rounding drift).
 - Decimal strings must be base-10 digits with an optional fractional part (e.g. `"2.5"`, `"0.25"`, `"0"`), at most 64 bytes, with no scientific notation, currency symbols, or thousands separators.
 - On import, rates are canonicalized to their shortest exact decimal representation (e.g. `"02.500"` becomes `"2.5"`).
-- When a cache rate is `null` or omitted, usage rows carrying that cache token bucket are **not** guessed from a synthetic multiplier; they resolve as unpriced for that bucket.
+- When a cache rate is `null` or omitted and a usage event reports non-zero tokens in that cache bucket, the **entire usage event** resolves as unpriced (`missing_cache_read_rate`, `missing_cache_write_5m_rate`, or `missing_cache_write_1h_rate`), or falls through to a provider-reported USD cost if one is present on the event. Set every cache rate that the model emits in usage telemetry.
 
 ### Effective-Window Overlap Rule
 
@@ -87,9 +87,10 @@ Within any `(model_key, service_tier, context_tier_threshold_tokens, priority)` 
 
 ## Import Semantics, Concurrency, and Error Reporting
 
-- **Atomic full replace:** `POST /api/v1/admin/pricing/import` replaces the entire stored override and alias set inside one database transaction. Any validation error or mid-write failure persists nothing.
+- **Atomic full replace:** `POST /api/v1/admin/pricing/import` replaces the entire stored override and alias set inside one database transaction. All rows are re-created with new IDs, `created_by` set to the importing administrator, and new row ETags. Any validation error or mid-write failure persists nothing.
+- **Size cap (`413 Payload Too Large`):** Import requests larger than 2 MiB (`2,097,152` bytes) are rejected with `413 Payload Too Large` before parsing. Note that `GET /api/v1/admin/pricing/export` can exceed 2 MiB if many rows with long notes were created via row-level CRUD; the CLI supports reading larger exports so operators can inspect and trim them before re-importing.
 - **Fail closed (no repair exemption):** Even if the Hub's currently stored configuration is invalid, an imported document must pass full validation. Importing a valid document is the supported recovery path for an invalid stored configuration.
-- **Compare-and-swap (`If-Match`):** `GET /api/v1/admin/pricing/export` returns the current monotonic config revision as a strong `ETag` (for example `"rev-4"`). `POST /api/v1/admin/pricing/import` requires `If-Match` with that ETag (`428` if missing, `412` if stale).
+- **Compare-and-swap (`If-Match`):** `GET /api/v1/admin/pricing/export` returns the current monotonic config revision as a strong `ETag` (for example `"rev-4"`). `POST /api/v1/admin/pricing/import` requires `If-Match` with that ETag (`428` if missing, `412` if stale). When importing a file with `scion admin pricing import`, if the file includes `source.hub_revision`, the CLI sends that revision as `If-Match` so concurrent edits made since export return `412` instead of being silently overwritten (pass `--use-current-revision` to overwrite the Hub's current revision). Externally authored files without `source` fetch the current Hub revision for `If-Match`.
 - **Invalid stored config export:** `GET /api/v1/admin/pricing/export` still returns `200 OK` when the stored configuration is invalid so operators can inspect and fix it, setting `X-Scion-Pricing-Config-Valid: false` and `source.config_valid: false`.
 - **Dry run:** Append `?dry_run=true` to validate and return the added/changed/removed diff summary without writing.
 - **Structured errors:** Validation failures return `400 Bad Request` with `error.details.problems`, where each entry carries an RFC 6901 JSON Pointer `location` (for example `/overrides/0/input_per_1m` or `/aliases/1/model_key`) and a human-readable `message`.
@@ -110,6 +111,9 @@ scion admin pricing import pricing-config.json
 
 # Non-interactive import
 scion admin pricing import pricing-config.json --yes
+
+# Overwrite even if the Hub revision changed since the file was exported
+scion admin pricing import pricing-config.json --use-current-revision
 ```
 
 ## Complete Example
