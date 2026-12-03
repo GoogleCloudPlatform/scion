@@ -160,15 +160,15 @@ function parseExpiresAtMs(raw: unknown): number {
 }
 
 function parseRetryAfterMs(res: Response): number | null {
-  const header = res.headers?.get?.('retry-after');
+  const header = res.headers?.get?.('retry-after')?.trim();
   if (!header) return null;
   const seconds = Number(header);
   if (Number.isFinite(seconds) && seconds >= 0) {
-    return Math.ceil(seconds * 1000);
+    return Math.max(config.retryDelayMs, Math.ceil(seconds * 1000));
   }
   const dateMs = Date.parse(header);
   if (Number.isFinite(dateMs)) {
-    return Math.max(0, dateMs - config.now());
+    return Math.max(config.retryDelayMs, dateMs - config.now());
   }
   return null;
 }
@@ -506,13 +506,20 @@ export async function uploadFileChunked(
       if (res.status === 413) {
         if (err.code === 'declared_size_exceeded') throw err;
         const serverLimit =
-          err.code === 'chunk_too_large' && typeof err.details?.chunkBytes === 'number'
+          err.code === 'chunk_too_large' &&
+          typeof err.details?.chunkBytes === 'number' &&
+          Number.isFinite(err.details.chunkBytes)
             ? Math.floor(err.details.chunkBytes)
             : null;
-        if (serverLimit !== null && serverLimit > 0 && serverLimit < currentChunkBytes) {
-          currentChunkBytes = Math.max(effectiveMinChunkBytes, serverLimit);
-          maxAllowedChunkBytes = Math.min(maxAllowedChunkBytes, currentChunkBytes);
-          continue;
+        if (serverLimit !== null) {
+          if (serverLimit < effectiveMinChunkBytes) {
+            throw err;
+          }
+          if (serverLimit < currentChunkBytes) {
+            currentChunkBytes = serverLimit;
+            maxAllowedChunkBytes = Math.min(maxAllowedChunkBytes, currentChunkBytes);
+            continue;
+          }
         }
         if (currentChunkBytes > effectiveMinChunkBytes) {
           currentChunkBytes = Math.max(effectiveMinChunkBytes, Math.floor(currentChunkBytes / 2));
@@ -596,6 +603,7 @@ async function completeUpload(
 ): Promise<Response> {
   let expiresAtMs = initialExpiresAtMs;
   let attempt = 0;
+  let pollAttempt = 0;
   let notFoundAttempt = 0;
   let first404At: number | null = null;
 
@@ -623,10 +631,23 @@ async function completeUpload(
     if (res.status === 200) return res;
 
     if (res.status === 202) {
-      attempt = 0;
       first404At = null;
       notFoundAttempt = 0;
-      expiresAtMs = await pollUntilFinalized(sessionUrl, expiresAtMs, signal);
+      const poll = await pollUntilFinalized(
+        sessionUrl,
+        expiresAtMs,
+        signal,
+        pollAttempt,
+        parseRetryAfterMs(res)
+      );
+      expiresAtMs = poll.expiresAtMs;
+      if (poll.state === 'completed') {
+        attempt = 0;
+        pollAttempt = 0;
+      } else {
+        pollAttempt = poll.pollAttempt;
+        attempt = Math.max(attempt, pollAttempt);
+      }
       // Session is now completed (or back to uploading); replay POST /complete
       // to retrieve the stored 200 result.
       continue;
@@ -668,22 +689,33 @@ async function completeUpload(
   }
 }
 
+interface PollFinalizedResult {
+  expiresAtMs: number;
+  state: 'completed' | 'uploading';
+  pollAttempt: number;
+}
+
 /**
  * Poll `GET .../{sid}` while the server is finalizing (`202`), returning the
- * updated `expiresAtMs` once the session leaves `finalizing` (e.g. `completed`).
+ * updated `expiresAtMs`, terminal poll state, and backoff attempt count once
+ * the session leaves `finalizing` (e.g. `completed` or `uploading`).
  */
 async function pollUntilFinalized(
   sessionUrl: string,
   initialExpiresAtMs: number,
-  signal?: AbortSignal
-): Promise<number> {
+  signal?: AbortSignal,
+  initialPollAttempt = 0,
+  initialRetryAfterMs: number | null = null
+): Promise<PollFinalizedResult> {
   let expiresAtMs = initialExpiresAtMs;
-  let pollAttempt = 0;
+  let pollAttempt = initialPollAttempt;
   let notFoundAttempt = 0;
   let first404At: number | null = null;
+  let nextDelay: number | null = initialRetryAfterMs;
 
   for (;;) {
-    const delay = backoffDelayMs(pollAttempt++);
+    const delay = nextDelay !== null ? nextDelay : backoffDelayMs(pollAttempt++);
+    nextDelay = null;
     if (config.now() + delay >= expiresAtMs) {
       throw new UploadHttpError('Upload finalization timed out', 504, 'finalize_timeout');
     }
@@ -707,10 +739,14 @@ async function pollUntilFinalized(
       const body = (await res.json().catch(() => ({}))) as StatusResponse;
       if (body.expiresAt) expiresAtMs = parseExpiresAtMs(body.expiresAt);
       if (body.state === 'finalizing') {
+        const retryAfter = parseRetryAfterMs(res);
+        if (retryAfter !== null) {
+          nextDelay = retryAfter;
+        }
         continue;
       }
       if (body.state === 'completed' || body.state === 'uploading') {
-        return expiresAtMs;
+        return { expiresAtMs, state: body.state, pollAttempt };
       }
       throw new UploadHttpError(
         `Upload ${body.state || 'failed'}`,
@@ -728,6 +764,7 @@ async function pollUntilFinalized(
       if (first404At === null) first404At = now;
       const wait = backoffDelayMs(notFoundAttempt++);
       if (now - first404At + wait < config.rollout404WindowMs && now + wait < expiresAtMs) {
+        nextDelay = wait;
         continue;
       }
       throw err;
@@ -737,6 +774,10 @@ async function pollUntilFinalized(
     notFoundAttempt = 0;
 
     if (res.status >= 500 || res.status === 429) {
+      const retryAfter = parseRetryAfterMs(res);
+      const wait = retryAfter !== null ? retryAfter : backoffDelayMs(pollAttempt++);
+      if (config.now() + wait >= expiresAtMs) throw err;
+      nextDelay = wait;
       continue;
     }
 
