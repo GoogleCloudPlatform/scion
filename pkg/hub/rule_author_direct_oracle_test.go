@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
 	"github.com/GoogleCloudPlatform/scion/pkg/systemone/egress"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
@@ -649,7 +650,7 @@ func TestRuleAuthorDirect_Oracle_RevocationBetweenPreEvalAndActionTime(t *testin
 				"action-time re-check (b) must refuse after %s revocation (got status=%q err=%q)", revokePerm, fire.Status, fire.Error)
 			assert.Equal(t, trigger.ErrFireRecordedAuthorityRefused, fire.Error,
 				"action-time refusal reason must be content-free")
-			assert.NotContains(t, fire.Error, revokePerm)
+			assert.NotContains(t, fire.Error, "rule.author_direct")
 			assert.NotContains(t, fire.Error, revokeBindingID)
 			assert.NotContains(t, fire.Error, "production outage")
 		})
@@ -717,21 +718,38 @@ func TestRuleAuthorDirect_Oracle_AuthoringDirectVsProposalAndKeepDirect(t *testi
 	})
 	assert.Equal(t, http.StatusBadRequest, recD1.Code, "D1 must still refuse disallowed instance for holder: %s", recD1.Body.String())
 
-	// 4. Holder PATCHes its own System One trigger (has trigger.update + trigger.create + rule.author_direct) -> 200 OK.
+	// 4. Q3 pin: Holder PATCHes its own System One trigger, CHANGING the S1 element
+	// (still allowlisted D1) -> 200 OK, re-attributed to agent, D1 re-admitted.
 	newDesc := "updated by holder"
+	changedS1Expr := `{"inputs":["event.subject"],"spec":{"version":1,"binding":{"instance":"hub-judge-allowed"},"questions":[{"id":"q1","type":"binary","instructions":"Is this critical priority?"}],"output":{"question":"q1"}}}`
 	patchRules := []TriggerMatchRuleSpec{
 		{Dialect: "cel", Expr: `event.type == "webhook.received"`},
-		{Dialect: "system_one", Expr: oracleSystemOneAllowedExpr},
+		{Dialect: "system_one", Expr: changedS1Expr},
 		{Dialect: "cel", Expr: `event.subject != ""`},
 	}
 	recPatch := f.doTrigger(t, agHolderIdent, createdS1.ID, http.MethodPatch, UpdateTriggerRequest{
 		Description: &newDesc,
 		Match:       &TriggerMatchPatchSpec{Rules: &patchRules},
 	})
-	assert.Equal(t, http.StatusOK, recPatch.Code, "holder PATCH must succeed directly: %s", recPatch.Body.String())
+	require.Equal(t, http.StatusOK, recPatch.Code, "holder PATCH changing S1 element must succeed directly: %s", recPatch.Body.String())
+	patchedStored, err := f.store.GetTrigger(context.Background(), createdS1.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DelegationPrincipalAgent, patchedStored.InitiatorPrincipalKind)
+	assert.Equal(t, agHolder.ID, patchedStored.InitiatorPrincipalID)
+	assert.Equal(t, 2, patchedStored.AuthorizationRevision)
+
+	// 4b. Q3 pin: Holder PATCH changing S1 element to a disallowed instance -> 400 (full D1 re-admission).
+	disallowedPatchRules := []TriggerMatchRuleSpec{
+		{Dialect: "system_one", Expr: oracleSystemOneDisallowedExpr},
+	}
+	recPatchD1 := f.doTrigger(t, agHolderIdent, createdS1.ID, http.MethodPatch, UpdateTriggerRequest{
+		Match: &TriggerMatchPatchSpec{Rules: &disallowedPatchRules},
+	})
+	assert.Equal(t, http.StatusBadRequest, recPatchD1.Code, "holder PATCH to disallowed S1 instance must fail D1: %s", recPatchD1.Body.String())
 
 	// 5. Agent with rule.author_direct + trigger.update (NO trigger.create) re-attributing S1 trigger -> 400 system_one_authority.
-	// Insert an S1 trigger held by agNoCreatePatch so ActionRead succeeds.
+	// Insert an S1 trigger held by agNoCreatePatch on its own endpoint so ActionRead + source check succeed.
+	epUpdateOnly := f.createEndpointAs(t, agNoCreatePatchIdent, "ep-update-only")
 	noCreateCeiling, _, err := f.srv.authzService.sourceEffectCeiling(context.Background(), agNoCreatePatchIdent)
 	require.NoError(t, err)
 	s1ForUpdateOnly := f.insertTrigger(t, "s1-for-update-only", store.InitiatorAttribution{
@@ -743,6 +761,8 @@ func TestRuleAuthorDirect_Oracle_AuthoringDirectVsProposalAndKeepDirect(t *testi
 	}, noCreateCeiling, []store.TriggerMatchRule{
 		{Dialect: "system_one", Expr: oracleSystemOneAllowedExpr},
 	}, f.targetAgent.ID)
+	s1ForUpdateOnly.SourceID = epUpdateOnly.ID
+	require.NoError(t, f.store.UpdateTrigger(context.Background(), s1ForUpdateOnly, store.TriggerFieldMask{SourceID: true}, 1, true, nil))
 	noCreatePatchRules := []TriggerMatchRuleSpec{
 		{Dialect: "system_one", Expr: oracleSystemOneAllowedExpr},
 		{Dialect: "cel", Expr: `event.subject != ""`},
@@ -854,4 +874,181 @@ func TestRuleAuthorDirect_Oracle_FlagOffZeroBehaviour(t *testing.T) {
 	assert.Equal(t, int32(0), f.providerCalls.Load())
 	assert.Equal(t, int32(0), f.secretReads.Load())
 	assert.Equal(t, int32(0), f.agentRoleBindingLookups.Load(), "flag-off System One fire must make ZERO agent role-binding lookups")
+}
+
+// TestRuleAuthorDirect_Oracle_LateRevocationInsideActionFire covers arch GO Q2:
+// revocation AFTER the dispatcher-level early check (and after action.Authorize),
+// right before the first irreversible effect inside Core.Fire, MUST fail closed
+// with TriggerFireStatusRefused / ErrFireRecordedAuthorityRefused and zero side
+// effects. Moving the binding check back to the dispatcher only kills this test.
+func TestRuleAuthorDirect_Oracle_LateRevocationInsideActionFire(t *testing.T) {
+	f := setupRuleAuthorDirectOracleFixture(t)
+	ctx := context.Background()
+	setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+
+	ag, agIdent, bindingID := f.newAuthoringAgent(t, "late-rev", []string{"trigger.create", "rule.author_direct"})
+	ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+	require.NoError(t, err)
+
+	attr := store.InitiatorAttribution{
+		AttributionVersion:      1,
+		AuthorizationRevision:   1,
+		InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+		InitiatorPrincipalID:    ag.ID,
+		InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+	}
+
+	msgPayload, err := json.Marshal(map[string]any{
+		"agentId": f.targetAgent.ID,
+		"message": "late revoke test",
+	})
+	require.NoError(t, err)
+
+	// Invoke serverTriggerCore.Fire directly (bypassing dispatcher's early
+	// check) and revoke the binding inside BeforeFire (after Authorize, right
+	// before action.Fire -> deliverMessageAction).
+	req := hubfire.FireRequest{
+		ProjectID: f.projectID,
+		Authority: hubfire.RecordedAuthority{
+			Attribution:    attr,
+			Ceiling:        ceiling,
+			DefinitionKind: hubfire.DefinitionKindTrigger,
+			DefinitionID:   uuid.NewString(),
+			FireID:         uuid.NewString(),
+		},
+		ActionType: store.TriggerActionMessage,
+		Payload:    string(msgPayload),
+		Event: &hubfire.FireEvent{
+			ID:         uuid.NewString(),
+			ProjectID:  f.projectID,
+			SourceKind: store.TriggerSourceKindWebhook,
+			SourceID:   f.endpoint.ID,
+			Type:       "webhook.received",
+			Subject:    "late-revoke-subject",
+			ReceivedAt: time.Now().UTC(),
+			Trigger: &hubfire.FireTriggerRef{
+				ID:                    uuid.NewString(),
+				Name:                  "late-revoke-trig",
+				HasSystemOne:          true,
+				RuleProposalsSnapshot: true,
+			},
+		},
+		FireAt: time.Now().UTC(),
+		BeforeFire: func(bfCtx context.Context) (string, error) {
+			return "", f.store.DeleteRoleBinding(bfCtx, bindingID)
+		},
+	}
+
+	out := serverTriggerCore{srv: f.srv}.Fire(ctx, req)
+	assert.Equal(t, hubfire.FireStatusRefused, out.Status, "late revocation inside action.Fire must refuse (err=%q)", out.Error)
+	assert.Equal(t, trigger.ErrFireRecordedAuthorityRefused, out.Error)
+	f.msgDisp.mu.Lock()
+	delivered := len(f.msgDisp.calls)
+	f.msgDisp.mu.Unlock()
+	assert.Equal(t, 0, delivered, "late-revoked message fire must deliver zero messages")
+}
+
+// TestRuleAuthorDirect_Oracle_MidFireFlagTransitions covers arch item 3:
+//   - on -> off mid-fire (between pre-eval and action time) narrows and fails closed;
+//   - off -> on mid-fire (pre-eval snapshot false while live flag is true) cannot
+//     widen at action time and fails closed.
+func TestRuleAuthorDirect_Oracle_MidFireFlagTransitions(t *testing.T) {
+	t.Run("on_to_off_mid_fire_refuses", func(t *testing.T) {
+		f := setupRuleAuthorDirectOracleFixture(t)
+		ctx := context.Background()
+		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+
+		ag, agIdent, _ := f.newAuthoringAgent(t, "midfire-on-off", []string{"trigger.create", "rule.author_direct"})
+		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		require.NoError(t, err)
+
+		tr := f.insertTrigger(t, "midfire-on-off-trig", store.InitiatorAttribution{
+			AttributionVersion:      1,
+			AuthorizationRevision:   1,
+			InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+			InitiatorPrincipalID:    ag.ID,
+			InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+		}, ceiling, []store.TriggerMatchRule{
+			{Dialect: "cel", Expr: `event.type == "webhook.received"`},
+			{Dialect: "system_one", Expr: oracleSystemOneAllowedExpr},
+		}, f.targetAgent.ID)
+
+		// Flip hub.rule_proposals OFF while provider evaluation is in flight.
+		f.onProviderReq = func() {
+			setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, false)
+		}
+
+		disp, err := f.srv.newTriggerDispatcher(nil)
+		require.NoError(t, err)
+
+		f.providerCalls.Store(0)
+		fire := f.dispatchAndLoadFire(t, disp, "midfire-on-off", tr.ID)
+		assert.Equal(t, int32(1), f.providerCalls.Load(), "pre-eval saw flag ON")
+		assert.Equal(t, store.TriggerFireStatusRefused, fire.Status)
+		assert.Equal(t, trigger.ErrFireRecordedAuthorityRefused, fire.Error)
+		f.msgDisp.mu.Lock()
+		delivered := len(f.msgDisp.calls)
+		f.msgDisp.mu.Unlock()
+		assert.Equal(t, 0, delivered)
+	})
+
+	t.Run("off_to_on_snapshot_never_widens", func(t *testing.T) {
+		f := setupRuleAuthorDirectOracleFixture(t)
+		ctx := context.Background()
+		// Live flag is ON, but pre-eval snapshot recorded false.
+		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+
+		ag, agIdent, _ := f.newAuthoringAgent(t, "midfire-off-on", []string{"trigger.create", "rule.author_direct"})
+		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		require.NoError(t, err)
+
+		msgPayload, err := json.Marshal(map[string]any{
+			"agentId": f.targetAgent.ID,
+			"message": "off-to-on must refuse",
+		})
+		require.NoError(t, err)
+
+		req := hubfire.FireRequest{
+			ProjectID: f.projectID,
+			Authority: hubfire.RecordedAuthority{
+				Attribution: store.InitiatorAttribution{
+					AttributionVersion:      1,
+					AuthorizationRevision:   1,
+					InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+					InitiatorPrincipalID:    ag.ID,
+					InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+				},
+				Ceiling:        ceiling,
+				DefinitionKind: hubfire.DefinitionKindTrigger,
+				DefinitionID:   uuid.NewString(),
+				FireID:         uuid.NewString(),
+			},
+			ActionType: store.TriggerActionMessage,
+			Payload:    string(msgPayload),
+			Event: &hubfire.FireEvent{
+				ID:         uuid.NewString(),
+				ProjectID:  f.projectID,
+				SourceKind: store.TriggerSourceKindWebhook,
+				SourceID:   f.endpoint.ID,
+				Type:       "webhook.received",
+				Subject:    "off-to-on",
+				ReceivedAt: time.Now().UTC(),
+				Trigger: &hubfire.FireTriggerRef{
+					ID:                    uuid.NewString(),
+					Name:                  "off-to-on-trig",
+					HasSystemOne:          true,
+					RuleProposalsSnapshot: false, // pre-eval saw OFF
+				},
+			},
+			FireAt: time.Now().UTC(),
+		}
+
+		out := serverTriggerCore{srv: f.srv}.Fire(ctx, req)
+		assert.Equal(t, hubfire.FireStatusRefused, out.Status, "off->on snapshot must never widen at action time")
+		assert.Equal(t, trigger.ErrFireRecordedAuthorityRefused, out.Error)
+		f.msgDisp.mu.Lock()
+		delivered := len(f.msgDisp.calls)
+		f.msgDisp.mu.Unlock()
+		assert.Equal(t, 0, delivered)
+	})
 }

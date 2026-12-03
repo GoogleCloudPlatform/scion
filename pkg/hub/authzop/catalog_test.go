@@ -353,9 +353,8 @@ func TestRegisteredPermissionsConsumed(t *testing.T) {
 		// ptone/scion#8090), NonRouteUse only.
 		"github_trigger.comment": "Checked by the github.comment trigger action at rule save/update and fire time (Stage 3 G3-action, ptone/scion#8090), NonRouteUse only",
 		// Direct rule authoring permission for agent principals across triggers
-		// and message policies (ptone/scion#10464): custom roles only, inert
-		// until direct-authoring enforcement lands.
-		"rule.author_direct": "Direct rule authoring permission for agent principals (ptone/scion#10464), NonRouteUse only; inert until direct-authoring enforcement lands",
+		// and message policies (ptone/scion#10464, enforced for triggers in #10466).
+		"rule.author_direct": "Direct rule authoring permission for agent principals (ptone/scion#10464/#10466), NonRouteUse only; checked inline by agentAuthoringFlip, D2/re-attribution hooks, and M1 fire-time authority gates",
 		// project.trajectory.force_delete is checked inline within the
 		// agent.delete-gated DELETE /api/v1/agents/{id}?force=true handler
 		// (performAgentDelete -> authorizeTrajectoryForceDelete) when custody

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -191,9 +192,11 @@ type CandidateTrace struct {
 	AuditReason        string                  `json:"-"`
 	FireSubject        string                  `json:"-"`
 	ResolvedActs       []store.TriggerAction   `json:"-"`
-	SourceRefused      bool                    `json:"-"`
-	RefusedByAuthority bool                    `json:"-"`
-	CountAsMatch       bool                    `json:"-"`
+	SourceRefused         bool `json:"-"`
+	RefusedByAuthority    bool `json:"-"`
+	CountAsMatch          bool `json:"-"`
+	HasSystemOne          bool `json:"-"`
+	RuleProposalsSnapshot bool `json:"-"`
 }
 
 // ActionPreviewer validates a matched trigger action and checks the trigger's
@@ -417,6 +420,10 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 		baseAct           triggerrule.Activation
 		actErr            error
 	)
+
+	// Snapshot hub.rule_proposals once per fire (ptone/scion#10466, arch item 3)
+	// so the action-time re-check is never wider than pre-evaluation.
+	ruleProposalsOn := deps.Experiment != nil && deps.Experiment(experiments.RuleProposals)
 
 	results := make([]CandidateTrace, 0, len(in.Triggers))
 
@@ -692,11 +699,15 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 				continue
 			}
 
-			// D2 fire-time re-check under recorded principal: agent-authored
-			// triggers may not evaluate System One elements in v1 (zero I/O).
-			// Runs in both EvalLive and EvalDryRun so dry run matches live refusals.
+			// D2 fire-time re-check under recorded principal: when hub.rule_proposals
+			// is off, agent-authored triggers may not evaluate System One elements
+			// (zero permission lookups, zero provider/credential I/O). When
+			// hub.rule_proposals is on, fall through to RecordedAuthorityChecker
+			// (M1) which verifies trigger.create + rule.author_direct before I/O.
 			hasSystemOne := HasSystemOneMatchRule(matchRules)
-			if hasSystemOne && IsAgentInitiatedTrigger(tr) {
+			cand.HasSystemOne = hasSystemOne
+			cand.RuleProposalsSnapshot = ruleProposalsOn
+			if hasSystemOne && IsAgentInitiatedTrigger(tr) && !ruleProposalsOn {
 				cand.Outcome = CandidateOutcomeSkipped
 				cand.Reason = CandidateReasonAgentNotAllowed
 				cand.RefusedByAuthority = true

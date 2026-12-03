@@ -375,6 +375,9 @@ func (d *Dispatcher) HandleFireRetryItem(ctx context.Context, item durablequeue.
 			}
 		}
 	}
+	retryMatchRules, _ := MatchRules(*tr)
+	retryHasSystemOne := HasSystemOneMatchRule(retryMatchRules)
+	retryRuleProposalsOn := d.core != nil && d.core.Experiment(experiments.RuleProposals)
 	tracker := newTriggerFireTracker(ctx, d.core)
 	req := hubfire.FireRequest{
 		ProjectID: tr.ProjectID,
@@ -403,11 +406,13 @@ func (d *Dispatcher) HandleFireRetryItem(ctx context.Context, item durablequeue.
 			PayloadBytes:   ev.PayloadBytes,
 			PayloadRef:     ev.PayloadRef,
 			Trigger: &hubfire.FireTriggerRef{
-				ID:          tr.ID,
-				Name:        tr.Name,
-				ActionIndex: fire.ActionIndex,
-				SubjectMode: tr.SubjectMode,
-				FireSubject: fire.Subject,
+				ID:                    tr.ID,
+				Name:                  tr.Name,
+				ActionIndex:           fire.ActionIndex,
+				SubjectMode:           tr.SubjectMode,
+				FireSubject:           fire.Subject,
+				HasSystemOne:          retryHasSystemOne,
+				RuleProposalsSnapshot: retryRuleProposalsOn,
 			},
 		},
 		Executor: hubfire.ExecutorContext{
@@ -422,7 +427,24 @@ func (d *Dispatcher) HandleFireRetryItem(ctx context.Context, item durablequeue.
 	}
 
 	fireCtx, cancelFire := context.WithTimeout(ctx, d.perFireTimeout)
-	out := d.core.Fire(fireCtx, req)
+	var out hubfire.FireOutcome
+	var recAuth RecordedAuthorityChecker
+	if ra, ok := d.core.(RecordedAuthorityChecker); ok {
+		recAuth = ra
+	}
+	if earlyRefusal, earlyErr := d.earlyRecheckAgentSystemOneBeforeFire(fireCtx, tr, retryHasSystemOne, retryRuleProposalsOn, recAuth); earlyErr != nil {
+		cancelFire()
+		d.logger.Warn("trigger: retry action-time recorded authority check failed",
+			"triggerID", tr.ID, "fireID", fire.ID, "error", earlyErr)
+		return durablequeue.Result{Err: errors.New("trigger: retry authority check failed")}
+	} else if earlyRefusal != "" {
+		out = hubfire.FireOutcome{
+			Status: hubfire.FireStatusRefused,
+			Error:  earlyRefusal,
+		}
+	} else {
+		out = d.core.Fire(fireCtx, req)
+	}
 	cancelFire()
 
 	finishedAt := d.now().UTC()

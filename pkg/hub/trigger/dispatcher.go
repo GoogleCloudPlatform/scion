@@ -724,6 +724,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 		Store:                    d.store,
 		SubjectClaims:            d.claims,
 		SourcePolicy:             &sourcePolicy,
+		Experiment:               d.core.Experiment,
 		SourceAuthorizer:         sourceAuth,
 		SourceEnricher:           enricher,
 		RecordedAuthorityChecker: recAuth,
@@ -895,6 +896,8 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 
 			actionTrigRef := trigRef
 			actionTrigRef.ActionIndex = actionIdx
+			actionTrigRef.HasSystemOne = cand.HasSystemOne
+			actionTrigRef.RuleProposalsSnapshot = cand.RuleProposalsSnapshot
 
 			// Refuse guarded actions for stale events (attributes.stale == "true")
 			// from a replay-protected source. Passive actions (message) still
@@ -1195,7 +1198,19 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 
 			fireCtx, cancelFire := context.WithTimeout(ctx, d.perFireTimeout)
 			var out hubfire.FireOutcome
-			switch tr.SubjectMode {
+			if earlyRefusal, earlyErr := d.earlyRecheckAgentSystemOneBeforeFire(fireCtx, tr, cand.HasSystemOne, cand.RuleProposalsSnapshot, recAuth); earlyErr != nil {
+				cancelFire()
+				flushTrigCounters()
+				d.logger.Warn("trigger: action-time recorded authority check failed",
+					"triggerID", tr.ID, "actionIndex", actionIdx, "fireID", fire.ID, "error", earlyErr)
+				return durablequeue.Result{Err: errors.New("trigger: action-time authority check failed")}
+			} else if earlyRefusal != "" {
+				out = hubfire.FireOutcome{
+					Status: hubfire.FireStatusRefused,
+					Error:  earlyRefusal,
+				}
+			} else {
+				switch tr.SubjectMode {
 			case store.TriggerSubjectModeSkip:
 				// Stage 3 §6.5 & action-arrays §3.2: single liveness check across
 				// firing|coalescing rows and live subject claims per (trigger, actionIdx, subject);
@@ -1292,8 +1307,9 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 					continue
 				}
 
-			default:
-				out = d.core.Fire(fireCtx, req)
+				default:
+					out = d.core.Fire(fireCtx, req)
+				}
 			}
 			cancelFire()
 
@@ -1670,6 +1686,25 @@ func (d *Dispatcher) fireReuseMessage(ctx context.Context, req hubfire.FireReque
 	msgReq.ActionType = store.TriggerActionMessage
 	msgReq.Payload = string(rawMsg)
 	return d.core.Fire(ctx, msgReq)
+}
+
+func (d *Dispatcher) earlyRecheckAgentSystemOneBeforeFire(
+	ctx context.Context,
+	tr *store.Trigger,
+	hasSystemOne bool,
+	preEvalFlagOn bool,
+	recAuth RecordedAuthorityChecker,
+) (string, error) {
+	if !hasSystemOne || !IsAgentInitiatedTrigger(tr) {
+		return "", nil
+	}
+	if !preEvalFlagOn || d.core == nil || !d.core.Experiment(experiments.RuleProposals) {
+		return ErrFireRecordedAuthorityRefused, nil
+	}
+	if recAuth == nil {
+		return "", errors.New("trigger: recorded authority checker unavailable")
+	}
+	return recAuth.CheckRecordedAuthority(ctx, tr)
 }
 
 func (d *Dispatcher) loadActiveTriggers(ctx context.Context, projectID, sourceKind, sourceID string) ([]store.Trigger, error) {

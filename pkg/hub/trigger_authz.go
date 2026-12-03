@@ -402,7 +402,9 @@ func (s *Server) triggerAccessDecision(ctx context.Context, projectID string, ac
 			return triggerAccess{allowed: true}
 		}
 		if row.edit && !agentTriggerEditAllowed {
-			return triggerAccess{reason: "agent callers do not edit trigger definitions"}
+			if !s.agentHoldsDirectRuleAuthoring(ctx, projectID, "trigger.update") {
+				return triggerAccess{reason: "agent callers do not edit trigger definitions"}
+			}
 		}
 		if !s.agentHoldsScheduledRow(identity, row.attribution) {
 			return triggerAccess{

@@ -1344,16 +1344,20 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 	if !ok {
 		return
 	}
+	var (
+		req     UpdateTriggerRequest
+		decoded bool
+	)
 	if s.ruleProposalsEnabled() && isRuleProposalAgentCaller(ctx) {
 		// R2: proposals require read access to the target (same 403/404 as GET).
 		if !s.authorizeTriggerRow(w, r, projectID, ActionRead, triggerRowOf(tr)) {
 			return
 		}
-		var req UpdateTriggerRequest
 		rawBody, ok := readRawTriggerRequestJSON(w, r, &req)
 		if !ok {
 			return
 		}
+		decoded = true
 		if s.agentAuthoringFlip(w, r, projectID, agentAuthoringFlipRequest{
 			Verb:       store.RuleProposalVerbUpdate,
 			Target:     tr,
@@ -1367,9 +1371,10 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 		return
 	}
 
-	var req UpdateTriggerRequest
-	if !readTriggerRequestJSON(w, r, &req) {
-		return
+	if !decoded {
+		if !readTriggerRequestJSON(w, r, &req) {
+			return
+		}
 	}
 
 	if rawIfMatch := strings.TrimSpace(r.Header.Get("If-Match")); rawIfMatch != "" {

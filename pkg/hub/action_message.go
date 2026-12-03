@@ -594,6 +594,18 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 	retryCtx, retryCancel := context.WithTimeout(dispatchBase, scheduledMessageDispatchTimeout)
 	defer retryCancel()
 
+	// Q2 binding action-time M1/D2 re-check (ptone/scion#10466): immediately
+	// after offline/waiting/wake checks and immediately before persistence or
+	// dispatch, re-verify agent-recorded System One authority.
+	if refused, rErr := s.recheckActionSystemOneAuthority(retryCtx, nil, req); rErr != nil {
+		return hubfire.FireOutcome{}, rErr
+	} else if refused {
+		return hubfire.FireOutcome{
+			Status: hubfire.FireStatusRefused,
+			Error:  errFireRecordedAuthorityRefusedText,
+		}, nil
+	}
+
 	// Persist a store.Message row before dispatch when hub.conduit_deliver is
 	// enabled or when a wake timed out while the agent was still initializing
 	// (so the message can be held with hold_kind=ready and redriven once the

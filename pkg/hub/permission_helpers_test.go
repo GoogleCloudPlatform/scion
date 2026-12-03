@@ -131,7 +131,6 @@ var pendingNonRouteRows = map[string]string{
 	"secret.deliver":          "decision rules exist; no production path requests it yet (ptone/scion#4171)",
 	"env_var.deliver":         "decision rules exist; no production path requests it yet (ptone/scion#4171)",
 	"skill_injection.deliver": "decision rules exist; no production path requests it yet (ptone/scion#4171)",
-	"rule.author_direct":      "registered for custom-role grantability; inert until direct rule authoring enforcement lands (ptone/scion#10464)",
 }
 
 // parseNonTestGoFiles parses the non-test Go files in dir.

@@ -452,6 +452,23 @@ func (a *providerFireAction) Fire(
 		attempts = 1
 	}
 
+	// Q2 binding action-time M1/D2 re-check (ptone/scion#10466): immediately
+	// before the outbound provider send, re-verify agent-recorded System One
+	// authority so late revocation fails closed with zero provider send.
+	if refused, rErr := a.srv.recheckActionSystemOneAuthority(ctx, nil, req); rErr != nil {
+		metrics.RecordProviderActionPost(kind, ProviderActionPostStatusFailed)
+		return hubfire.FireOutcome{
+			Status: hubfire.FireStatusFailed,
+			Error:  fallback,
+		}, nil
+	} else if refused {
+		metrics.RecordProviderActionPost(kind, ProviderActionPostStatusRefused)
+		return hubfire.FireOutcome{
+			Status: hubfire.FireStatusRefused,
+			Error:  errFireRecordedAuthorityRefusedText,
+		}, nil
+	}
+
 	res, fireErr := a.action.Fire(ctx, source.ActionFireRequest{
 		ProjectID: req.ProjectID,
 		TriggerID: req.Authority.DefinitionID,

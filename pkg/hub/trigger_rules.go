@@ -645,6 +645,23 @@ func (s *Server) authorizeTriggerSystemOneReattribution(
 		return true
 	}
 	if isTriggerAgentCaller(ctx) {
+		if !s.ruleProposalsEnabled() {
+			writeTriggerMatchElementErrors(w, []triggerElementFailure{makeAgentSystemOneNotAllowedFailure(firstS1Elem)})
+			return false
+		}
+		if s.agentHoldsDirectRuleAuthoring(ctx, projectID, "trigger.create") {
+			return true
+		}
+		if s.agentHoldsDirectRuleAuthoring(ctx, projectID, "trigger.update") {
+			writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, triggerMsgSystemOneReattributionRequires, map[string]any{
+				"field":    "match",
+				"category": triggerCategorySystemOneAuthority,
+				"message":  triggerMsgSystemOneReattributionRequires,
+				"element":  firstS1Elem,
+				"dialect":  triggerDialectSystemOne,
+			})
+			return false
+		}
 		writeTriggerMatchElementErrors(w, []triggerElementFailure{makeAgentSystemOneNotAllowedFailure(firstS1Elem)})
 		return false
 	}
@@ -693,8 +710,8 @@ func (s *Server) reattributeTriggerRevision(
 // T2's D1 per-project instance allowlist check and D2 user-only authoring check
 // plug in here so they automatically apply only to new or changed elements and
 // never re-check unchanged byte-identical elements on PATCH.
-func (*Server) authorizeNewOrChangedTriggerMatchElement(_ context.Context, elemNum int, elem store.TriggerMatchRule, isAgent bool) *triggerElementFailure {
-	if isAgent && elem.Dialect == triggerDialectSystemOne {
+func (s *Server) authorizeNewOrChangedTriggerMatchElement(ctx context.Context, projectID string, elemNum int, elem store.TriggerMatchRule, isAgent bool) *triggerElementFailure {
+	if isAgent && elem.Dialect == triggerDialectSystemOne && !s.agentHoldsDirectRuleAuthoring(ctx, projectID, "trigger.create") {
 		f := makeAgentSystemOneNotAllowedFailure(elemNum)
 		return &f
 	}
@@ -785,7 +802,7 @@ func (s *Server) writeAndValidateTriggerMatch(
 					}})
 					return nil, nil, false
 				}
-				if scalarDialect == systemone.DialectName && isAgent {
+				if scalarDialect == systemone.DialectName && isAgent && !s.agentHoldsDirectRuleAuthoring(ctx, projectID, "trigger.create") {
 					writeTriggerMatchElementErrors(w, []triggerElementFailure{makeAgentSystemOneNotAllowedFailure(1)})
 					return nil, nil, false
 				}
@@ -813,8 +830,21 @@ func (s *Server) writeAndValidateTriggerMatch(
 	copiedTypes := make([]string, len(types))
 	copy(copiedTypes, types)
 
+	// Q3 (ptone/scion#10466, design §3.6.3(3)(ii)): for an agent holding
+	// rule.author_direct + trigger.create while hub.rule_proposals is on,
+	// bypass the D2 byte-identical prefix rule and use multiset content
+	// identity (with full D1 re-admission on every new/changed S1 element).
+	// Evaluated lazily only when storedRules actually contain a system_one
+	// element so CEL-only and flag-off paths make zero permission lookups.
+	enforceAgentPrefix := isAgent
+	if isAgent && opts.allowStoredAdmissionSkip && lastStoredSystemOneIndex(opts.storedRules) >= 0 {
+		if s.agentHoldsDirectRuleAuthoring(ctx, projectID, "trigger.create") {
+			enforceAgentPrefix = false
+		}
+	}
+
 	if len(rawRules) == 0 {
-		if isAgent && opts.allowStoredAdmissionSkip {
+		if enforceAgentPrefix && opts.allowStoredAdmissionSkip {
 			if removedFailures := validateAgentSystemOnePrefix(nil, opts.storedRules, nil); len(removedFailures) > 0 {
 				writeTriggerMatchElementErrors(w, removedFailures)
 				return nil, nil, false
@@ -878,7 +908,7 @@ func (s *Server) writeAndValidateTriggerMatch(
 
 	var unchanged []bool
 	if opts.allowStoredAdmissionSkip {
-		unchanged = unchangedMatchElements(normalized, opts.storedRules, isAgent)
+		unchanged = unchangedMatchElements(normalized, opts.storedRules, enforceAgentPrefix)
 	}
 
 	var failures []triggerElementFailure
@@ -921,7 +951,7 @@ func (s *Server) writeAndValidateTriggerMatch(
 		// resume, where unchanged is nil), enforce T2 authoring hooks (D2 agent
 		// carve-out on system_one, and D1 allowlist via compileCtx below).
 		if !isUnchanged {
-			if authzFailure := s.authorizeNewOrChangedTriggerMatchElement(ctx, elemNum, elem, isAgent); authzFailure != nil {
+			if authzFailure := s.authorizeNewOrChangedTriggerMatchElement(ctx, projectID, elemNum, elem, isAgent); authzFailure != nil {
 				failures = append(failures, *authzFailure)
 				agentFailedElems[elemNum] = true
 				continue
@@ -1042,7 +1072,7 @@ func (s *Server) writeAndValidateTriggerMatch(
 		}
 	}
 
-	if isAgent && opts.allowStoredAdmissionSkip {
+	if enforceAgentPrefix && opts.allowStoredAdmissionSkip {
 		failures = append(failures, validateAgentSystemOnePrefix(normalized, opts.storedRules, agentFailedElems)...)
 	}
 
