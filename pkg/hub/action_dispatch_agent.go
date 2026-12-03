@@ -1834,7 +1834,7 @@ func (s *Server) hasProjectGitHubMintInstallation(project *store.Project) bool {
 		return false
 	}
 	disp, ok := s.GetDispatcher().(*HTTPAgentDispatcher)
-	return ok && disp != nil && disp.githubAppMinter != nil
+	return ok && disp != nil && isGitHubAppMinterConfigured(disp.githubAppMinter)
 }
 
 // buildDispatchFrameContext constructs the triggertemplate.FrameContext shared

@@ -2170,12 +2170,16 @@ func (s *Server) tokenMayResolvePublicGitHubSkills(r *http.Request) bool {
 // skillGitHubEndpoint returns the GitHub endpoint for Hub skill resolution,
 // honouring GitHub Enterprise APIBaseURL / RawBaseURL overrides when configured.
 func (s *Server) skillGitHubEndpoint() githubfetch.Endpoint {
+	s.mu.RLock()
+	apiBase := s.config.GitHubAppConfig.APIBaseURL
+	rawBase := s.config.GitHubAppConfig.RawBaseURL
+	s.mu.RUnlock()
 	ep := githubfetch.DefaultEndpoint()
-	if s.config.GitHubAppConfig.APIBaseURL != "" {
-		ep.APIBase = s.config.GitHubAppConfig.APIBaseURL
+	if apiBase != "" {
+		ep.APIBase = apiBase
 	}
-	if s.config.GitHubAppConfig.RawBaseURL != "" {
-		ep.RawBase = s.config.GitHubAppConfig.RawBaseURL
+	if rawBase != "" {
+		ep.RawBase = rawBase
 	}
 	return ep
 }

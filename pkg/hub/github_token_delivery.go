@@ -524,7 +524,7 @@ func (s *Server) hasGitHubMintProjectForHeadless(
 		return false
 	}
 	disp, ok := s.GetDispatcher().(*HTTPAgentDispatcher)
-	if !ok || disp == nil || disp.githubAppMinter == nil {
+	if !ok || disp == nil || !isGitHubAppMinterConfigured(disp.githubAppMinter) {
 		return false
 	}
 	ownerID, ancestry, err := s.resolveHeadlessOwnerAndAncestry(ctx, HeadlessCreate{Authority: auth})
@@ -636,7 +636,7 @@ func (d *HTTPAgentDispatcher) deliverGitHubToken(
 		)
 	}
 
-	if d.githubAppMinter == nil || agent == nil || agent.ProjectID == "" {
+	if !isGitHubAppMinterConfigured(d.githubAppMinter) || agent == nil || agent.ProjectID == "" {
 		return resolvedSecrets, asNeededKeys, ""
 	}
 
