@@ -154,6 +154,62 @@ func (_c *UsageGroupRollupDailyCreate) SetNillableEvents(v *int64) *UsageGroupRo
 	return _c
 }
 
+// SetCostUsdNanos sets the "cost_usd_nanos" field.
+func (_c *UsageGroupRollupDailyCreate) SetCostUsdNanos(v int64) *UsageGroupRollupDailyCreate {
+	_c.mutation.SetCostUsdNanos(v)
+	return _c
+}
+
+// SetNillableCostUsdNanos sets the "cost_usd_nanos" field if the given value is not nil.
+func (_c *UsageGroupRollupDailyCreate) SetNillableCostUsdNanos(v *int64) *UsageGroupRollupDailyCreate {
+	if v != nil {
+		_c.SetCostUsdNanos(*v)
+	}
+	return _c
+}
+
+// SetCostUnpricedEvents sets the "cost_unpriced_events" field.
+func (_c *UsageGroupRollupDailyCreate) SetCostUnpricedEvents(v int64) *UsageGroupRollupDailyCreate {
+	_c.mutation.SetCostUnpricedEvents(v)
+	return _c
+}
+
+// SetNillableCostUnpricedEvents sets the "cost_unpriced_events" field if the given value is not nil.
+func (_c *UsageGroupRollupDailyCreate) SetNillableCostUnpricedEvents(v *int64) *UsageGroupRollupDailyCreate {
+	if v != nil {
+		_c.SetCostUnpricedEvents(*v)
+	}
+	return _c
+}
+
+// SetCostUnpricedTokens sets the "cost_unpriced_tokens" field.
+func (_c *UsageGroupRollupDailyCreate) SetCostUnpricedTokens(v int64) *UsageGroupRollupDailyCreate {
+	_c.mutation.SetCostUnpricedTokens(v)
+	return _c
+}
+
+// SetNillableCostUnpricedTokens sets the "cost_unpriced_tokens" field if the given value is not nil.
+func (_c *UsageGroupRollupDailyCreate) SetNillableCostUnpricedTokens(v *int64) *UsageGroupRollupDailyCreate {
+	if v != nil {
+		_c.SetCostUnpricedTokens(*v)
+	}
+	return _c
+}
+
+// SetCostMeteredEvents sets the "cost_metered_events" field.
+func (_c *UsageGroupRollupDailyCreate) SetCostMeteredEvents(v int64) *UsageGroupRollupDailyCreate {
+	_c.mutation.SetCostMeteredEvents(v)
+	return _c
+}
+
+// SetNillableCostMeteredEvents sets the "cost_metered_events" field if the given value is not nil.
+func (_c *UsageGroupRollupDailyCreate) SetNillableCostMeteredEvents(v *int64) *UsageGroupRollupDailyCreate {
+	if v != nil {
+		_c.SetCostMeteredEvents(*v)
+	}
+	return _c
+}
+
 // SetID sets the "id" field.
 func (_c *UsageGroupRollupDailyCreate) SetID(v uuid.UUID) *UsageGroupRollupDailyCreate {
 	_c.mutation.SetID(v)
@@ -235,6 +291,22 @@ func (_c *UsageGroupRollupDailyCreate) defaults() {
 		v := usagegrouprollupdaily.DefaultEvents
 		_c.mutation.SetEvents(v)
 	}
+	if _, ok := _c.mutation.CostUsdNanos(); !ok {
+		v := usagegrouprollupdaily.DefaultCostUsdNanos
+		_c.mutation.SetCostUsdNanos(v)
+	}
+	if _, ok := _c.mutation.CostUnpricedEvents(); !ok {
+		v := usagegrouprollupdaily.DefaultCostUnpricedEvents
+		_c.mutation.SetCostUnpricedEvents(v)
+	}
+	if _, ok := _c.mutation.CostUnpricedTokens(); !ok {
+		v := usagegrouprollupdaily.DefaultCostUnpricedTokens
+		_c.mutation.SetCostUnpricedTokens(v)
+	}
+	if _, ok := _c.mutation.CostMeteredEvents(); !ok {
+		v := usagegrouprollupdaily.DefaultCostMeteredEvents
+		_c.mutation.SetCostMeteredEvents(v)
+	}
 	if _, ok := _c.mutation.ID(); !ok {
 		v := usagegrouprollupdaily.DefaultID()
 		_c.mutation.SetID(v)
@@ -285,6 +357,18 @@ func (_c *UsageGroupRollupDailyCreate) check() error {
 	}
 	if _, ok := _c.mutation.Events(); !ok {
 		return &ValidationError{Name: "events", err: errors.New(`ent: missing required field "UsageGroupRollupDaily.events"`)}
+	}
+	if _, ok := _c.mutation.CostUsdNanos(); !ok {
+		return &ValidationError{Name: "cost_usd_nanos", err: errors.New(`ent: missing required field "UsageGroupRollupDaily.cost_usd_nanos"`)}
+	}
+	if _, ok := _c.mutation.CostUnpricedEvents(); !ok {
+		return &ValidationError{Name: "cost_unpriced_events", err: errors.New(`ent: missing required field "UsageGroupRollupDaily.cost_unpriced_events"`)}
+	}
+	if _, ok := _c.mutation.CostUnpricedTokens(); !ok {
+		return &ValidationError{Name: "cost_unpriced_tokens", err: errors.New(`ent: missing required field "UsageGroupRollupDaily.cost_unpriced_tokens"`)}
+	}
+	if _, ok := _c.mutation.CostMeteredEvents(); !ok {
+		return &ValidationError{Name: "cost_metered_events", err: errors.New(`ent: missing required field "UsageGroupRollupDaily.cost_metered_events"`)}
 	}
 	return nil
 }
@@ -365,6 +449,22 @@ func (_c *UsageGroupRollupDailyCreate) createSpec() (*UsageGroupRollupDaily, *sq
 	if value, ok := _c.mutation.Events(); ok {
 		_spec.SetField(usagegrouprollupdaily.FieldEvents, field.TypeInt64, value)
 		_node.Events = value
+	}
+	if value, ok := _c.mutation.CostUsdNanos(); ok {
+		_spec.SetField(usagegrouprollupdaily.FieldCostUsdNanos, field.TypeInt64, value)
+		_node.CostUsdNanos = value
+	}
+	if value, ok := _c.mutation.CostUnpricedEvents(); ok {
+		_spec.SetField(usagegrouprollupdaily.FieldCostUnpricedEvents, field.TypeInt64, value)
+		_node.CostUnpricedEvents = value
+	}
+	if value, ok := _c.mutation.CostUnpricedTokens(); ok {
+		_spec.SetField(usagegrouprollupdaily.FieldCostUnpricedTokens, field.TypeInt64, value)
+		_node.CostUnpricedTokens = value
+	}
+	if value, ok := _c.mutation.CostMeteredEvents(); ok {
+		_spec.SetField(usagegrouprollupdaily.FieldCostMeteredEvents, field.TypeInt64, value)
+		_node.CostMeteredEvents = value
 	}
 	return _node, _spec
 }
@@ -541,6 +641,78 @@ func (u *UsageGroupRollupDailyUpsert) UpdateEvents() *UsageGroupRollupDailyUpser
 // AddEvents adds v to the "events" field.
 func (u *UsageGroupRollupDailyUpsert) AddEvents(v int64) *UsageGroupRollupDailyUpsert {
 	u.Add(usagegrouprollupdaily.FieldEvents, v)
+	return u
+}
+
+// SetCostUsdNanos sets the "cost_usd_nanos" field.
+func (u *UsageGroupRollupDailyUpsert) SetCostUsdNanos(v int64) *UsageGroupRollupDailyUpsert {
+	u.Set(usagegrouprollupdaily.FieldCostUsdNanos, v)
+	return u
+}
+
+// UpdateCostUsdNanos sets the "cost_usd_nanos" field to the value that was provided on create.
+func (u *UsageGroupRollupDailyUpsert) UpdateCostUsdNanos() *UsageGroupRollupDailyUpsert {
+	u.SetExcluded(usagegrouprollupdaily.FieldCostUsdNanos)
+	return u
+}
+
+// AddCostUsdNanos adds v to the "cost_usd_nanos" field.
+func (u *UsageGroupRollupDailyUpsert) AddCostUsdNanos(v int64) *UsageGroupRollupDailyUpsert {
+	u.Add(usagegrouprollupdaily.FieldCostUsdNanos, v)
+	return u
+}
+
+// SetCostUnpricedEvents sets the "cost_unpriced_events" field.
+func (u *UsageGroupRollupDailyUpsert) SetCostUnpricedEvents(v int64) *UsageGroupRollupDailyUpsert {
+	u.Set(usagegrouprollupdaily.FieldCostUnpricedEvents, v)
+	return u
+}
+
+// UpdateCostUnpricedEvents sets the "cost_unpriced_events" field to the value that was provided on create.
+func (u *UsageGroupRollupDailyUpsert) UpdateCostUnpricedEvents() *UsageGroupRollupDailyUpsert {
+	u.SetExcluded(usagegrouprollupdaily.FieldCostUnpricedEvents)
+	return u
+}
+
+// AddCostUnpricedEvents adds v to the "cost_unpriced_events" field.
+func (u *UsageGroupRollupDailyUpsert) AddCostUnpricedEvents(v int64) *UsageGroupRollupDailyUpsert {
+	u.Add(usagegrouprollupdaily.FieldCostUnpricedEvents, v)
+	return u
+}
+
+// SetCostUnpricedTokens sets the "cost_unpriced_tokens" field.
+func (u *UsageGroupRollupDailyUpsert) SetCostUnpricedTokens(v int64) *UsageGroupRollupDailyUpsert {
+	u.Set(usagegrouprollupdaily.FieldCostUnpricedTokens, v)
+	return u
+}
+
+// UpdateCostUnpricedTokens sets the "cost_unpriced_tokens" field to the value that was provided on create.
+func (u *UsageGroupRollupDailyUpsert) UpdateCostUnpricedTokens() *UsageGroupRollupDailyUpsert {
+	u.SetExcluded(usagegrouprollupdaily.FieldCostUnpricedTokens)
+	return u
+}
+
+// AddCostUnpricedTokens adds v to the "cost_unpriced_tokens" field.
+func (u *UsageGroupRollupDailyUpsert) AddCostUnpricedTokens(v int64) *UsageGroupRollupDailyUpsert {
+	u.Add(usagegrouprollupdaily.FieldCostUnpricedTokens, v)
+	return u
+}
+
+// SetCostMeteredEvents sets the "cost_metered_events" field.
+func (u *UsageGroupRollupDailyUpsert) SetCostMeteredEvents(v int64) *UsageGroupRollupDailyUpsert {
+	u.Set(usagegrouprollupdaily.FieldCostMeteredEvents, v)
+	return u
+}
+
+// UpdateCostMeteredEvents sets the "cost_metered_events" field to the value that was provided on create.
+func (u *UsageGroupRollupDailyUpsert) UpdateCostMeteredEvents() *UsageGroupRollupDailyUpsert {
+	u.SetExcluded(usagegrouprollupdaily.FieldCostMeteredEvents)
+	return u
+}
+
+// AddCostMeteredEvents adds v to the "cost_metered_events" field.
+func (u *UsageGroupRollupDailyUpsert) AddCostMeteredEvents(v int64) *UsageGroupRollupDailyUpsert {
+	u.Add(usagegrouprollupdaily.FieldCostMeteredEvents, v)
 	return u
 }
 
@@ -748,6 +920,90 @@ func (u *UsageGroupRollupDailyUpsertOne) AddEvents(v int64) *UsageGroupRollupDai
 func (u *UsageGroupRollupDailyUpsertOne) UpdateEvents() *UsageGroupRollupDailyUpsertOne {
 	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
 		s.UpdateEvents()
+	})
+}
+
+// SetCostUsdNanos sets the "cost_usd_nanos" field.
+func (u *UsageGroupRollupDailyUpsertOne) SetCostUsdNanos(v int64) *UsageGroupRollupDailyUpsertOne {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.SetCostUsdNanos(v)
+	})
+}
+
+// AddCostUsdNanos adds v to the "cost_usd_nanos" field.
+func (u *UsageGroupRollupDailyUpsertOne) AddCostUsdNanos(v int64) *UsageGroupRollupDailyUpsertOne {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.AddCostUsdNanos(v)
+	})
+}
+
+// UpdateCostUsdNanos sets the "cost_usd_nanos" field to the value that was provided on create.
+func (u *UsageGroupRollupDailyUpsertOne) UpdateCostUsdNanos() *UsageGroupRollupDailyUpsertOne {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.UpdateCostUsdNanos()
+	})
+}
+
+// SetCostUnpricedEvents sets the "cost_unpriced_events" field.
+func (u *UsageGroupRollupDailyUpsertOne) SetCostUnpricedEvents(v int64) *UsageGroupRollupDailyUpsertOne {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.SetCostUnpricedEvents(v)
+	})
+}
+
+// AddCostUnpricedEvents adds v to the "cost_unpriced_events" field.
+func (u *UsageGroupRollupDailyUpsertOne) AddCostUnpricedEvents(v int64) *UsageGroupRollupDailyUpsertOne {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.AddCostUnpricedEvents(v)
+	})
+}
+
+// UpdateCostUnpricedEvents sets the "cost_unpriced_events" field to the value that was provided on create.
+func (u *UsageGroupRollupDailyUpsertOne) UpdateCostUnpricedEvents() *UsageGroupRollupDailyUpsertOne {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.UpdateCostUnpricedEvents()
+	})
+}
+
+// SetCostUnpricedTokens sets the "cost_unpriced_tokens" field.
+func (u *UsageGroupRollupDailyUpsertOne) SetCostUnpricedTokens(v int64) *UsageGroupRollupDailyUpsertOne {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.SetCostUnpricedTokens(v)
+	})
+}
+
+// AddCostUnpricedTokens adds v to the "cost_unpriced_tokens" field.
+func (u *UsageGroupRollupDailyUpsertOne) AddCostUnpricedTokens(v int64) *UsageGroupRollupDailyUpsertOne {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.AddCostUnpricedTokens(v)
+	})
+}
+
+// UpdateCostUnpricedTokens sets the "cost_unpriced_tokens" field to the value that was provided on create.
+func (u *UsageGroupRollupDailyUpsertOne) UpdateCostUnpricedTokens() *UsageGroupRollupDailyUpsertOne {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.UpdateCostUnpricedTokens()
+	})
+}
+
+// SetCostMeteredEvents sets the "cost_metered_events" field.
+func (u *UsageGroupRollupDailyUpsertOne) SetCostMeteredEvents(v int64) *UsageGroupRollupDailyUpsertOne {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.SetCostMeteredEvents(v)
+	})
+}
+
+// AddCostMeteredEvents adds v to the "cost_metered_events" field.
+func (u *UsageGroupRollupDailyUpsertOne) AddCostMeteredEvents(v int64) *UsageGroupRollupDailyUpsertOne {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.AddCostMeteredEvents(v)
+	})
+}
+
+// UpdateCostMeteredEvents sets the "cost_metered_events" field to the value that was provided on create.
+func (u *UsageGroupRollupDailyUpsertOne) UpdateCostMeteredEvents() *UsageGroupRollupDailyUpsertOne {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.UpdateCostMeteredEvents()
 	})
 }
 
@@ -1122,6 +1378,90 @@ func (u *UsageGroupRollupDailyUpsertBulk) AddEvents(v int64) *UsageGroupRollupDa
 func (u *UsageGroupRollupDailyUpsertBulk) UpdateEvents() *UsageGroupRollupDailyUpsertBulk {
 	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
 		s.UpdateEvents()
+	})
+}
+
+// SetCostUsdNanos sets the "cost_usd_nanos" field.
+func (u *UsageGroupRollupDailyUpsertBulk) SetCostUsdNanos(v int64) *UsageGroupRollupDailyUpsertBulk {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.SetCostUsdNanos(v)
+	})
+}
+
+// AddCostUsdNanos adds v to the "cost_usd_nanos" field.
+func (u *UsageGroupRollupDailyUpsertBulk) AddCostUsdNanos(v int64) *UsageGroupRollupDailyUpsertBulk {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.AddCostUsdNanos(v)
+	})
+}
+
+// UpdateCostUsdNanos sets the "cost_usd_nanos" field to the value that was provided on create.
+func (u *UsageGroupRollupDailyUpsertBulk) UpdateCostUsdNanos() *UsageGroupRollupDailyUpsertBulk {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.UpdateCostUsdNanos()
+	})
+}
+
+// SetCostUnpricedEvents sets the "cost_unpriced_events" field.
+func (u *UsageGroupRollupDailyUpsertBulk) SetCostUnpricedEvents(v int64) *UsageGroupRollupDailyUpsertBulk {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.SetCostUnpricedEvents(v)
+	})
+}
+
+// AddCostUnpricedEvents adds v to the "cost_unpriced_events" field.
+func (u *UsageGroupRollupDailyUpsertBulk) AddCostUnpricedEvents(v int64) *UsageGroupRollupDailyUpsertBulk {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.AddCostUnpricedEvents(v)
+	})
+}
+
+// UpdateCostUnpricedEvents sets the "cost_unpriced_events" field to the value that was provided on create.
+func (u *UsageGroupRollupDailyUpsertBulk) UpdateCostUnpricedEvents() *UsageGroupRollupDailyUpsertBulk {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.UpdateCostUnpricedEvents()
+	})
+}
+
+// SetCostUnpricedTokens sets the "cost_unpriced_tokens" field.
+func (u *UsageGroupRollupDailyUpsertBulk) SetCostUnpricedTokens(v int64) *UsageGroupRollupDailyUpsertBulk {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.SetCostUnpricedTokens(v)
+	})
+}
+
+// AddCostUnpricedTokens adds v to the "cost_unpriced_tokens" field.
+func (u *UsageGroupRollupDailyUpsertBulk) AddCostUnpricedTokens(v int64) *UsageGroupRollupDailyUpsertBulk {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.AddCostUnpricedTokens(v)
+	})
+}
+
+// UpdateCostUnpricedTokens sets the "cost_unpriced_tokens" field to the value that was provided on create.
+func (u *UsageGroupRollupDailyUpsertBulk) UpdateCostUnpricedTokens() *UsageGroupRollupDailyUpsertBulk {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.UpdateCostUnpricedTokens()
+	})
+}
+
+// SetCostMeteredEvents sets the "cost_metered_events" field.
+func (u *UsageGroupRollupDailyUpsertBulk) SetCostMeteredEvents(v int64) *UsageGroupRollupDailyUpsertBulk {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.SetCostMeteredEvents(v)
+	})
+}
+
+// AddCostMeteredEvents adds v to the "cost_metered_events" field.
+func (u *UsageGroupRollupDailyUpsertBulk) AddCostMeteredEvents(v int64) *UsageGroupRollupDailyUpsertBulk {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.AddCostMeteredEvents(v)
+	})
+}
+
+// UpdateCostMeteredEvents sets the "cost_metered_events" field to the value that was provided on create.
+func (u *UsageGroupRollupDailyUpsertBulk) UpdateCostMeteredEvents() *UsageGroupRollupDailyUpsertBulk {
+	return u.Update(func(s *UsageGroupRollupDailyUpsert) {
+		s.UpdateCostMeteredEvents()
 	})
 }
 

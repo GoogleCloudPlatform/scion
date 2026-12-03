@@ -85,6 +85,41 @@ func UnmeasuredCalls(v int64) predicate.UsageScopeCounterDaily {
 	return predicate.UsageScopeCounterDaily(sql.FieldEQ(FieldUnmeasuredCalls, v))
 }
 
+// Events applies equality check predicate on the "events" field. It's identical to EventsEQ.
+func Events(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldEQ(FieldEvents, v))
+}
+
+// CostUsdNanos applies equality check predicate on the "cost_usd_nanos" field. It's identical to CostUsdNanosEQ.
+func CostUsdNanos(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldEQ(FieldCostUsdNanos, v))
+}
+
+// CostUnpricedEvents applies equality check predicate on the "cost_unpriced_events" field. It's identical to CostUnpricedEventsEQ.
+func CostUnpricedEvents(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldEQ(FieldCostUnpricedEvents, v))
+}
+
+// CostUnpricedTokens applies equality check predicate on the "cost_unpriced_tokens" field. It's identical to CostUnpricedTokensEQ.
+func CostUnpricedTokens(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldEQ(FieldCostUnpricedTokens, v))
+}
+
+// CostMeteredEvents applies equality check predicate on the "cost_metered_events" field. It's identical to CostMeteredEventsEQ.
+func CostMeteredEvents(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldEQ(FieldCostMeteredEvents, v))
+}
+
+// CostMeteredCalls applies equality check predicate on the "cost_metered_calls" field. It's identical to CostMeteredCallsEQ.
+func CostMeteredCalls(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldEQ(FieldCostMeteredCalls, v))
+}
+
+// CostMeteredTokens applies equality check predicate on the "cost_metered_tokens" field. It's identical to CostMeteredTokensEQ.
+func CostMeteredTokens(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldEQ(FieldCostMeteredTokens, v))
+}
+
 // ScopeKindEQ applies the EQ predicate on the "scope_kind" field.
 func ScopeKindEQ(v string) predicate.UsageScopeCounterDaily {
 	return predicate.UsageScopeCounterDaily(sql.FieldEQ(FieldScopeKind, v))
@@ -373,6 +408,286 @@ func UnmeasuredCallsLT(v int64) predicate.UsageScopeCounterDaily {
 // UnmeasuredCallsLTE applies the LTE predicate on the "unmeasured_calls" field.
 func UnmeasuredCallsLTE(v int64) predicate.UsageScopeCounterDaily {
 	return predicate.UsageScopeCounterDaily(sql.FieldLTE(FieldUnmeasuredCalls, v))
+}
+
+// EventsEQ applies the EQ predicate on the "events" field.
+func EventsEQ(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldEQ(FieldEvents, v))
+}
+
+// EventsNEQ applies the NEQ predicate on the "events" field.
+func EventsNEQ(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldNEQ(FieldEvents, v))
+}
+
+// EventsIn applies the In predicate on the "events" field.
+func EventsIn(vs ...int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldIn(FieldEvents, vs...))
+}
+
+// EventsNotIn applies the NotIn predicate on the "events" field.
+func EventsNotIn(vs ...int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldNotIn(FieldEvents, vs...))
+}
+
+// EventsGT applies the GT predicate on the "events" field.
+func EventsGT(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldGT(FieldEvents, v))
+}
+
+// EventsGTE applies the GTE predicate on the "events" field.
+func EventsGTE(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldGTE(FieldEvents, v))
+}
+
+// EventsLT applies the LT predicate on the "events" field.
+func EventsLT(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldLT(FieldEvents, v))
+}
+
+// EventsLTE applies the LTE predicate on the "events" field.
+func EventsLTE(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldLTE(FieldEvents, v))
+}
+
+// CostUsdNanosEQ applies the EQ predicate on the "cost_usd_nanos" field.
+func CostUsdNanosEQ(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldEQ(FieldCostUsdNanos, v))
+}
+
+// CostUsdNanosNEQ applies the NEQ predicate on the "cost_usd_nanos" field.
+func CostUsdNanosNEQ(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldNEQ(FieldCostUsdNanos, v))
+}
+
+// CostUsdNanosIn applies the In predicate on the "cost_usd_nanos" field.
+func CostUsdNanosIn(vs ...int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldIn(FieldCostUsdNanos, vs...))
+}
+
+// CostUsdNanosNotIn applies the NotIn predicate on the "cost_usd_nanos" field.
+func CostUsdNanosNotIn(vs ...int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldNotIn(FieldCostUsdNanos, vs...))
+}
+
+// CostUsdNanosGT applies the GT predicate on the "cost_usd_nanos" field.
+func CostUsdNanosGT(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldGT(FieldCostUsdNanos, v))
+}
+
+// CostUsdNanosGTE applies the GTE predicate on the "cost_usd_nanos" field.
+func CostUsdNanosGTE(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldGTE(FieldCostUsdNanos, v))
+}
+
+// CostUsdNanosLT applies the LT predicate on the "cost_usd_nanos" field.
+func CostUsdNanosLT(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldLT(FieldCostUsdNanos, v))
+}
+
+// CostUsdNanosLTE applies the LTE predicate on the "cost_usd_nanos" field.
+func CostUsdNanosLTE(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldLTE(FieldCostUsdNanos, v))
+}
+
+// CostUnpricedEventsEQ applies the EQ predicate on the "cost_unpriced_events" field.
+func CostUnpricedEventsEQ(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldEQ(FieldCostUnpricedEvents, v))
+}
+
+// CostUnpricedEventsNEQ applies the NEQ predicate on the "cost_unpriced_events" field.
+func CostUnpricedEventsNEQ(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldNEQ(FieldCostUnpricedEvents, v))
+}
+
+// CostUnpricedEventsIn applies the In predicate on the "cost_unpriced_events" field.
+func CostUnpricedEventsIn(vs ...int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldIn(FieldCostUnpricedEvents, vs...))
+}
+
+// CostUnpricedEventsNotIn applies the NotIn predicate on the "cost_unpriced_events" field.
+func CostUnpricedEventsNotIn(vs ...int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldNotIn(FieldCostUnpricedEvents, vs...))
+}
+
+// CostUnpricedEventsGT applies the GT predicate on the "cost_unpriced_events" field.
+func CostUnpricedEventsGT(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldGT(FieldCostUnpricedEvents, v))
+}
+
+// CostUnpricedEventsGTE applies the GTE predicate on the "cost_unpriced_events" field.
+func CostUnpricedEventsGTE(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldGTE(FieldCostUnpricedEvents, v))
+}
+
+// CostUnpricedEventsLT applies the LT predicate on the "cost_unpriced_events" field.
+func CostUnpricedEventsLT(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldLT(FieldCostUnpricedEvents, v))
+}
+
+// CostUnpricedEventsLTE applies the LTE predicate on the "cost_unpriced_events" field.
+func CostUnpricedEventsLTE(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldLTE(FieldCostUnpricedEvents, v))
+}
+
+// CostUnpricedTokensEQ applies the EQ predicate on the "cost_unpriced_tokens" field.
+func CostUnpricedTokensEQ(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldEQ(FieldCostUnpricedTokens, v))
+}
+
+// CostUnpricedTokensNEQ applies the NEQ predicate on the "cost_unpriced_tokens" field.
+func CostUnpricedTokensNEQ(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldNEQ(FieldCostUnpricedTokens, v))
+}
+
+// CostUnpricedTokensIn applies the In predicate on the "cost_unpriced_tokens" field.
+func CostUnpricedTokensIn(vs ...int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldIn(FieldCostUnpricedTokens, vs...))
+}
+
+// CostUnpricedTokensNotIn applies the NotIn predicate on the "cost_unpriced_tokens" field.
+func CostUnpricedTokensNotIn(vs ...int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldNotIn(FieldCostUnpricedTokens, vs...))
+}
+
+// CostUnpricedTokensGT applies the GT predicate on the "cost_unpriced_tokens" field.
+func CostUnpricedTokensGT(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldGT(FieldCostUnpricedTokens, v))
+}
+
+// CostUnpricedTokensGTE applies the GTE predicate on the "cost_unpriced_tokens" field.
+func CostUnpricedTokensGTE(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldGTE(FieldCostUnpricedTokens, v))
+}
+
+// CostUnpricedTokensLT applies the LT predicate on the "cost_unpriced_tokens" field.
+func CostUnpricedTokensLT(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldLT(FieldCostUnpricedTokens, v))
+}
+
+// CostUnpricedTokensLTE applies the LTE predicate on the "cost_unpriced_tokens" field.
+func CostUnpricedTokensLTE(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldLTE(FieldCostUnpricedTokens, v))
+}
+
+// CostMeteredEventsEQ applies the EQ predicate on the "cost_metered_events" field.
+func CostMeteredEventsEQ(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldEQ(FieldCostMeteredEvents, v))
+}
+
+// CostMeteredEventsNEQ applies the NEQ predicate on the "cost_metered_events" field.
+func CostMeteredEventsNEQ(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldNEQ(FieldCostMeteredEvents, v))
+}
+
+// CostMeteredEventsIn applies the In predicate on the "cost_metered_events" field.
+func CostMeteredEventsIn(vs ...int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldIn(FieldCostMeteredEvents, vs...))
+}
+
+// CostMeteredEventsNotIn applies the NotIn predicate on the "cost_metered_events" field.
+func CostMeteredEventsNotIn(vs ...int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldNotIn(FieldCostMeteredEvents, vs...))
+}
+
+// CostMeteredEventsGT applies the GT predicate on the "cost_metered_events" field.
+func CostMeteredEventsGT(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldGT(FieldCostMeteredEvents, v))
+}
+
+// CostMeteredEventsGTE applies the GTE predicate on the "cost_metered_events" field.
+func CostMeteredEventsGTE(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldGTE(FieldCostMeteredEvents, v))
+}
+
+// CostMeteredEventsLT applies the LT predicate on the "cost_metered_events" field.
+func CostMeteredEventsLT(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldLT(FieldCostMeteredEvents, v))
+}
+
+// CostMeteredEventsLTE applies the LTE predicate on the "cost_metered_events" field.
+func CostMeteredEventsLTE(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldLTE(FieldCostMeteredEvents, v))
+}
+
+// CostMeteredCallsEQ applies the EQ predicate on the "cost_metered_calls" field.
+func CostMeteredCallsEQ(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldEQ(FieldCostMeteredCalls, v))
+}
+
+// CostMeteredCallsNEQ applies the NEQ predicate on the "cost_metered_calls" field.
+func CostMeteredCallsNEQ(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldNEQ(FieldCostMeteredCalls, v))
+}
+
+// CostMeteredCallsIn applies the In predicate on the "cost_metered_calls" field.
+func CostMeteredCallsIn(vs ...int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldIn(FieldCostMeteredCalls, vs...))
+}
+
+// CostMeteredCallsNotIn applies the NotIn predicate on the "cost_metered_calls" field.
+func CostMeteredCallsNotIn(vs ...int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldNotIn(FieldCostMeteredCalls, vs...))
+}
+
+// CostMeteredCallsGT applies the GT predicate on the "cost_metered_calls" field.
+func CostMeteredCallsGT(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldGT(FieldCostMeteredCalls, v))
+}
+
+// CostMeteredCallsGTE applies the GTE predicate on the "cost_metered_calls" field.
+func CostMeteredCallsGTE(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldGTE(FieldCostMeteredCalls, v))
+}
+
+// CostMeteredCallsLT applies the LT predicate on the "cost_metered_calls" field.
+func CostMeteredCallsLT(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldLT(FieldCostMeteredCalls, v))
+}
+
+// CostMeteredCallsLTE applies the LTE predicate on the "cost_metered_calls" field.
+func CostMeteredCallsLTE(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldLTE(FieldCostMeteredCalls, v))
+}
+
+// CostMeteredTokensEQ applies the EQ predicate on the "cost_metered_tokens" field.
+func CostMeteredTokensEQ(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldEQ(FieldCostMeteredTokens, v))
+}
+
+// CostMeteredTokensNEQ applies the NEQ predicate on the "cost_metered_tokens" field.
+func CostMeteredTokensNEQ(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldNEQ(FieldCostMeteredTokens, v))
+}
+
+// CostMeteredTokensIn applies the In predicate on the "cost_metered_tokens" field.
+func CostMeteredTokensIn(vs ...int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldIn(FieldCostMeteredTokens, vs...))
+}
+
+// CostMeteredTokensNotIn applies the NotIn predicate on the "cost_metered_tokens" field.
+func CostMeteredTokensNotIn(vs ...int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldNotIn(FieldCostMeteredTokens, vs...))
+}
+
+// CostMeteredTokensGT applies the GT predicate on the "cost_metered_tokens" field.
+func CostMeteredTokensGT(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldGT(FieldCostMeteredTokens, v))
+}
+
+// CostMeteredTokensGTE applies the GTE predicate on the "cost_metered_tokens" field.
+func CostMeteredTokensGTE(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldGTE(FieldCostMeteredTokens, v))
+}
+
+// CostMeteredTokensLT applies the LT predicate on the "cost_metered_tokens" field.
+func CostMeteredTokensLT(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldLT(FieldCostMeteredTokens, v))
+}
+
+// CostMeteredTokensLTE applies the LTE predicate on the "cost_metered_tokens" field.
+func CostMeteredTokensLTE(v int64) predicate.UsageScopeCounterDaily {
+	return predicate.UsageScopeCounterDaily(sql.FieldLTE(FieldCostMeteredTokens, v))
 }
 
 // And groups predicates with the AND operator between them.

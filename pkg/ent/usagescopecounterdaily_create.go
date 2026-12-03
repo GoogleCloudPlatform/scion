@@ -84,6 +84,104 @@ func (_c *UsageScopeCounterDailyCreate) SetNillableUnmeasuredCalls(v *int64) *Us
 	return _c
 }
 
+// SetEvents sets the "events" field.
+func (_c *UsageScopeCounterDailyCreate) SetEvents(v int64) *UsageScopeCounterDailyCreate {
+	_c.mutation.SetEvents(v)
+	return _c
+}
+
+// SetNillableEvents sets the "events" field if the given value is not nil.
+func (_c *UsageScopeCounterDailyCreate) SetNillableEvents(v *int64) *UsageScopeCounterDailyCreate {
+	if v != nil {
+		_c.SetEvents(*v)
+	}
+	return _c
+}
+
+// SetCostUsdNanos sets the "cost_usd_nanos" field.
+func (_c *UsageScopeCounterDailyCreate) SetCostUsdNanos(v int64) *UsageScopeCounterDailyCreate {
+	_c.mutation.SetCostUsdNanos(v)
+	return _c
+}
+
+// SetNillableCostUsdNanos sets the "cost_usd_nanos" field if the given value is not nil.
+func (_c *UsageScopeCounterDailyCreate) SetNillableCostUsdNanos(v *int64) *UsageScopeCounterDailyCreate {
+	if v != nil {
+		_c.SetCostUsdNanos(*v)
+	}
+	return _c
+}
+
+// SetCostUnpricedEvents sets the "cost_unpriced_events" field.
+func (_c *UsageScopeCounterDailyCreate) SetCostUnpricedEvents(v int64) *UsageScopeCounterDailyCreate {
+	_c.mutation.SetCostUnpricedEvents(v)
+	return _c
+}
+
+// SetNillableCostUnpricedEvents sets the "cost_unpriced_events" field if the given value is not nil.
+func (_c *UsageScopeCounterDailyCreate) SetNillableCostUnpricedEvents(v *int64) *UsageScopeCounterDailyCreate {
+	if v != nil {
+		_c.SetCostUnpricedEvents(*v)
+	}
+	return _c
+}
+
+// SetCostUnpricedTokens sets the "cost_unpriced_tokens" field.
+func (_c *UsageScopeCounterDailyCreate) SetCostUnpricedTokens(v int64) *UsageScopeCounterDailyCreate {
+	_c.mutation.SetCostUnpricedTokens(v)
+	return _c
+}
+
+// SetNillableCostUnpricedTokens sets the "cost_unpriced_tokens" field if the given value is not nil.
+func (_c *UsageScopeCounterDailyCreate) SetNillableCostUnpricedTokens(v *int64) *UsageScopeCounterDailyCreate {
+	if v != nil {
+		_c.SetCostUnpricedTokens(*v)
+	}
+	return _c
+}
+
+// SetCostMeteredEvents sets the "cost_metered_events" field.
+func (_c *UsageScopeCounterDailyCreate) SetCostMeteredEvents(v int64) *UsageScopeCounterDailyCreate {
+	_c.mutation.SetCostMeteredEvents(v)
+	return _c
+}
+
+// SetNillableCostMeteredEvents sets the "cost_metered_events" field if the given value is not nil.
+func (_c *UsageScopeCounterDailyCreate) SetNillableCostMeteredEvents(v *int64) *UsageScopeCounterDailyCreate {
+	if v != nil {
+		_c.SetCostMeteredEvents(*v)
+	}
+	return _c
+}
+
+// SetCostMeteredCalls sets the "cost_metered_calls" field.
+func (_c *UsageScopeCounterDailyCreate) SetCostMeteredCalls(v int64) *UsageScopeCounterDailyCreate {
+	_c.mutation.SetCostMeteredCalls(v)
+	return _c
+}
+
+// SetNillableCostMeteredCalls sets the "cost_metered_calls" field if the given value is not nil.
+func (_c *UsageScopeCounterDailyCreate) SetNillableCostMeteredCalls(v *int64) *UsageScopeCounterDailyCreate {
+	if v != nil {
+		_c.SetCostMeteredCalls(*v)
+	}
+	return _c
+}
+
+// SetCostMeteredTokens sets the "cost_metered_tokens" field.
+func (_c *UsageScopeCounterDailyCreate) SetCostMeteredTokens(v int64) *UsageScopeCounterDailyCreate {
+	_c.mutation.SetCostMeteredTokens(v)
+	return _c
+}
+
+// SetNillableCostMeteredTokens sets the "cost_metered_tokens" field if the given value is not nil.
+func (_c *UsageScopeCounterDailyCreate) SetNillableCostMeteredTokens(v *int64) *UsageScopeCounterDailyCreate {
+	if v != nil {
+		_c.SetCostMeteredTokens(*v)
+	}
+	return _c
+}
+
 // SetID sets the "id" field.
 func (_c *UsageScopeCounterDailyCreate) SetID(v uuid.UUID) *UsageScopeCounterDailyCreate {
 	_c.mutation.SetID(v)
@@ -145,6 +243,34 @@ func (_c *UsageScopeCounterDailyCreate) defaults() {
 		v := usagescopecounterdaily.DefaultUnmeasuredCalls
 		_c.mutation.SetUnmeasuredCalls(v)
 	}
+	if _, ok := _c.mutation.Events(); !ok {
+		v := usagescopecounterdaily.DefaultEvents
+		_c.mutation.SetEvents(v)
+	}
+	if _, ok := _c.mutation.CostUsdNanos(); !ok {
+		v := usagescopecounterdaily.DefaultCostUsdNanos
+		_c.mutation.SetCostUsdNanos(v)
+	}
+	if _, ok := _c.mutation.CostUnpricedEvents(); !ok {
+		v := usagescopecounterdaily.DefaultCostUnpricedEvents
+		_c.mutation.SetCostUnpricedEvents(v)
+	}
+	if _, ok := _c.mutation.CostUnpricedTokens(); !ok {
+		v := usagescopecounterdaily.DefaultCostUnpricedTokens
+		_c.mutation.SetCostUnpricedTokens(v)
+	}
+	if _, ok := _c.mutation.CostMeteredEvents(); !ok {
+		v := usagescopecounterdaily.DefaultCostMeteredEvents
+		_c.mutation.SetCostMeteredEvents(v)
+	}
+	if _, ok := _c.mutation.CostMeteredCalls(); !ok {
+		v := usagescopecounterdaily.DefaultCostMeteredCalls
+		_c.mutation.SetCostMeteredCalls(v)
+	}
+	if _, ok := _c.mutation.CostMeteredTokens(); !ok {
+		v := usagescopecounterdaily.DefaultCostMeteredTokens
+		_c.mutation.SetCostMeteredTokens(v)
+	}
 	if _, ok := _c.mutation.ID(); !ok {
 		v := usagescopecounterdaily.DefaultID()
 		_c.mutation.SetID(v)
@@ -180,6 +306,27 @@ func (_c *UsageScopeCounterDailyCreate) check() error {
 	}
 	if _, ok := _c.mutation.UnmeasuredCalls(); !ok {
 		return &ValidationError{Name: "unmeasured_calls", err: errors.New(`ent: missing required field "UsageScopeCounterDaily.unmeasured_calls"`)}
+	}
+	if _, ok := _c.mutation.Events(); !ok {
+		return &ValidationError{Name: "events", err: errors.New(`ent: missing required field "UsageScopeCounterDaily.events"`)}
+	}
+	if _, ok := _c.mutation.CostUsdNanos(); !ok {
+		return &ValidationError{Name: "cost_usd_nanos", err: errors.New(`ent: missing required field "UsageScopeCounterDaily.cost_usd_nanos"`)}
+	}
+	if _, ok := _c.mutation.CostUnpricedEvents(); !ok {
+		return &ValidationError{Name: "cost_unpriced_events", err: errors.New(`ent: missing required field "UsageScopeCounterDaily.cost_unpriced_events"`)}
+	}
+	if _, ok := _c.mutation.CostUnpricedTokens(); !ok {
+		return &ValidationError{Name: "cost_unpriced_tokens", err: errors.New(`ent: missing required field "UsageScopeCounterDaily.cost_unpriced_tokens"`)}
+	}
+	if _, ok := _c.mutation.CostMeteredEvents(); !ok {
+		return &ValidationError{Name: "cost_metered_events", err: errors.New(`ent: missing required field "UsageScopeCounterDaily.cost_metered_events"`)}
+	}
+	if _, ok := _c.mutation.CostMeteredCalls(); !ok {
+		return &ValidationError{Name: "cost_metered_calls", err: errors.New(`ent: missing required field "UsageScopeCounterDaily.cost_metered_calls"`)}
+	}
+	if _, ok := _c.mutation.CostMeteredTokens(); !ok {
+		return &ValidationError{Name: "cost_metered_tokens", err: errors.New(`ent: missing required field "UsageScopeCounterDaily.cost_metered_tokens"`)}
 	}
 	return nil
 }
@@ -240,6 +387,34 @@ func (_c *UsageScopeCounterDailyCreate) createSpec() (*UsageScopeCounterDaily, *
 	if value, ok := _c.mutation.UnmeasuredCalls(); ok {
 		_spec.SetField(usagescopecounterdaily.FieldUnmeasuredCalls, field.TypeInt64, value)
 		_node.UnmeasuredCalls = value
+	}
+	if value, ok := _c.mutation.Events(); ok {
+		_spec.SetField(usagescopecounterdaily.FieldEvents, field.TypeInt64, value)
+		_node.Events = value
+	}
+	if value, ok := _c.mutation.CostUsdNanos(); ok {
+		_spec.SetField(usagescopecounterdaily.FieldCostUsdNanos, field.TypeInt64, value)
+		_node.CostUsdNanos = value
+	}
+	if value, ok := _c.mutation.CostUnpricedEvents(); ok {
+		_spec.SetField(usagescopecounterdaily.FieldCostUnpricedEvents, field.TypeInt64, value)
+		_node.CostUnpricedEvents = value
+	}
+	if value, ok := _c.mutation.CostUnpricedTokens(); ok {
+		_spec.SetField(usagescopecounterdaily.FieldCostUnpricedTokens, field.TypeInt64, value)
+		_node.CostUnpricedTokens = value
+	}
+	if value, ok := _c.mutation.CostMeteredEvents(); ok {
+		_spec.SetField(usagescopecounterdaily.FieldCostMeteredEvents, field.TypeInt64, value)
+		_node.CostMeteredEvents = value
+	}
+	if value, ok := _c.mutation.CostMeteredCalls(); ok {
+		_spec.SetField(usagescopecounterdaily.FieldCostMeteredCalls, field.TypeInt64, value)
+		_node.CostMeteredCalls = value
+	}
+	if value, ok := _c.mutation.CostMeteredTokens(); ok {
+		_spec.SetField(usagescopecounterdaily.FieldCostMeteredTokens, field.TypeInt64, value)
+		_node.CostMeteredTokens = value
 	}
 	return _node, _spec
 }
@@ -344,6 +519,132 @@ func (u *UsageScopeCounterDailyUpsert) UpdateUnmeasuredCalls() *UsageScopeCounte
 // AddUnmeasuredCalls adds v to the "unmeasured_calls" field.
 func (u *UsageScopeCounterDailyUpsert) AddUnmeasuredCalls(v int64) *UsageScopeCounterDailyUpsert {
 	u.Add(usagescopecounterdaily.FieldUnmeasuredCalls, v)
+	return u
+}
+
+// SetEvents sets the "events" field.
+func (u *UsageScopeCounterDailyUpsert) SetEvents(v int64) *UsageScopeCounterDailyUpsert {
+	u.Set(usagescopecounterdaily.FieldEvents, v)
+	return u
+}
+
+// UpdateEvents sets the "events" field to the value that was provided on create.
+func (u *UsageScopeCounterDailyUpsert) UpdateEvents() *UsageScopeCounterDailyUpsert {
+	u.SetExcluded(usagescopecounterdaily.FieldEvents)
+	return u
+}
+
+// AddEvents adds v to the "events" field.
+func (u *UsageScopeCounterDailyUpsert) AddEvents(v int64) *UsageScopeCounterDailyUpsert {
+	u.Add(usagescopecounterdaily.FieldEvents, v)
+	return u
+}
+
+// SetCostUsdNanos sets the "cost_usd_nanos" field.
+func (u *UsageScopeCounterDailyUpsert) SetCostUsdNanos(v int64) *UsageScopeCounterDailyUpsert {
+	u.Set(usagescopecounterdaily.FieldCostUsdNanos, v)
+	return u
+}
+
+// UpdateCostUsdNanos sets the "cost_usd_nanos" field to the value that was provided on create.
+func (u *UsageScopeCounterDailyUpsert) UpdateCostUsdNanos() *UsageScopeCounterDailyUpsert {
+	u.SetExcluded(usagescopecounterdaily.FieldCostUsdNanos)
+	return u
+}
+
+// AddCostUsdNanos adds v to the "cost_usd_nanos" field.
+func (u *UsageScopeCounterDailyUpsert) AddCostUsdNanos(v int64) *UsageScopeCounterDailyUpsert {
+	u.Add(usagescopecounterdaily.FieldCostUsdNanos, v)
+	return u
+}
+
+// SetCostUnpricedEvents sets the "cost_unpriced_events" field.
+func (u *UsageScopeCounterDailyUpsert) SetCostUnpricedEvents(v int64) *UsageScopeCounterDailyUpsert {
+	u.Set(usagescopecounterdaily.FieldCostUnpricedEvents, v)
+	return u
+}
+
+// UpdateCostUnpricedEvents sets the "cost_unpriced_events" field to the value that was provided on create.
+func (u *UsageScopeCounterDailyUpsert) UpdateCostUnpricedEvents() *UsageScopeCounterDailyUpsert {
+	u.SetExcluded(usagescopecounterdaily.FieldCostUnpricedEvents)
+	return u
+}
+
+// AddCostUnpricedEvents adds v to the "cost_unpriced_events" field.
+func (u *UsageScopeCounterDailyUpsert) AddCostUnpricedEvents(v int64) *UsageScopeCounterDailyUpsert {
+	u.Add(usagescopecounterdaily.FieldCostUnpricedEvents, v)
+	return u
+}
+
+// SetCostUnpricedTokens sets the "cost_unpriced_tokens" field.
+func (u *UsageScopeCounterDailyUpsert) SetCostUnpricedTokens(v int64) *UsageScopeCounterDailyUpsert {
+	u.Set(usagescopecounterdaily.FieldCostUnpricedTokens, v)
+	return u
+}
+
+// UpdateCostUnpricedTokens sets the "cost_unpriced_tokens" field to the value that was provided on create.
+func (u *UsageScopeCounterDailyUpsert) UpdateCostUnpricedTokens() *UsageScopeCounterDailyUpsert {
+	u.SetExcluded(usagescopecounterdaily.FieldCostUnpricedTokens)
+	return u
+}
+
+// AddCostUnpricedTokens adds v to the "cost_unpriced_tokens" field.
+func (u *UsageScopeCounterDailyUpsert) AddCostUnpricedTokens(v int64) *UsageScopeCounterDailyUpsert {
+	u.Add(usagescopecounterdaily.FieldCostUnpricedTokens, v)
+	return u
+}
+
+// SetCostMeteredEvents sets the "cost_metered_events" field.
+func (u *UsageScopeCounterDailyUpsert) SetCostMeteredEvents(v int64) *UsageScopeCounterDailyUpsert {
+	u.Set(usagescopecounterdaily.FieldCostMeteredEvents, v)
+	return u
+}
+
+// UpdateCostMeteredEvents sets the "cost_metered_events" field to the value that was provided on create.
+func (u *UsageScopeCounterDailyUpsert) UpdateCostMeteredEvents() *UsageScopeCounterDailyUpsert {
+	u.SetExcluded(usagescopecounterdaily.FieldCostMeteredEvents)
+	return u
+}
+
+// AddCostMeteredEvents adds v to the "cost_metered_events" field.
+func (u *UsageScopeCounterDailyUpsert) AddCostMeteredEvents(v int64) *UsageScopeCounterDailyUpsert {
+	u.Add(usagescopecounterdaily.FieldCostMeteredEvents, v)
+	return u
+}
+
+// SetCostMeteredCalls sets the "cost_metered_calls" field.
+func (u *UsageScopeCounterDailyUpsert) SetCostMeteredCalls(v int64) *UsageScopeCounterDailyUpsert {
+	u.Set(usagescopecounterdaily.FieldCostMeteredCalls, v)
+	return u
+}
+
+// UpdateCostMeteredCalls sets the "cost_metered_calls" field to the value that was provided on create.
+func (u *UsageScopeCounterDailyUpsert) UpdateCostMeteredCalls() *UsageScopeCounterDailyUpsert {
+	u.SetExcluded(usagescopecounterdaily.FieldCostMeteredCalls)
+	return u
+}
+
+// AddCostMeteredCalls adds v to the "cost_metered_calls" field.
+func (u *UsageScopeCounterDailyUpsert) AddCostMeteredCalls(v int64) *UsageScopeCounterDailyUpsert {
+	u.Add(usagescopecounterdaily.FieldCostMeteredCalls, v)
+	return u
+}
+
+// SetCostMeteredTokens sets the "cost_metered_tokens" field.
+func (u *UsageScopeCounterDailyUpsert) SetCostMeteredTokens(v int64) *UsageScopeCounterDailyUpsert {
+	u.Set(usagescopecounterdaily.FieldCostMeteredTokens, v)
+	return u
+}
+
+// UpdateCostMeteredTokens sets the "cost_metered_tokens" field to the value that was provided on create.
+func (u *UsageScopeCounterDailyUpsert) UpdateCostMeteredTokens() *UsageScopeCounterDailyUpsert {
+	u.SetExcluded(usagescopecounterdaily.FieldCostMeteredTokens)
+	return u
+}
+
+// AddCostMeteredTokens adds v to the "cost_metered_tokens" field.
+func (u *UsageScopeCounterDailyUpsert) AddCostMeteredTokens(v int64) *UsageScopeCounterDailyUpsert {
+	u.Add(usagescopecounterdaily.FieldCostMeteredTokens, v)
 	return u
 }
 
@@ -464,6 +765,153 @@ func (u *UsageScopeCounterDailyUpsertOne) AddUnmeasuredCalls(v int64) *UsageScop
 func (u *UsageScopeCounterDailyUpsertOne) UpdateUnmeasuredCalls() *UsageScopeCounterDailyUpsertOne {
 	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
 		s.UpdateUnmeasuredCalls()
+	})
+}
+
+// SetEvents sets the "events" field.
+func (u *UsageScopeCounterDailyUpsertOne) SetEvents(v int64) *UsageScopeCounterDailyUpsertOne {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.SetEvents(v)
+	})
+}
+
+// AddEvents adds v to the "events" field.
+func (u *UsageScopeCounterDailyUpsertOne) AddEvents(v int64) *UsageScopeCounterDailyUpsertOne {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.AddEvents(v)
+	})
+}
+
+// UpdateEvents sets the "events" field to the value that was provided on create.
+func (u *UsageScopeCounterDailyUpsertOne) UpdateEvents() *UsageScopeCounterDailyUpsertOne {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.UpdateEvents()
+	})
+}
+
+// SetCostUsdNanos sets the "cost_usd_nanos" field.
+func (u *UsageScopeCounterDailyUpsertOne) SetCostUsdNanos(v int64) *UsageScopeCounterDailyUpsertOne {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.SetCostUsdNanos(v)
+	})
+}
+
+// AddCostUsdNanos adds v to the "cost_usd_nanos" field.
+func (u *UsageScopeCounterDailyUpsertOne) AddCostUsdNanos(v int64) *UsageScopeCounterDailyUpsertOne {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.AddCostUsdNanos(v)
+	})
+}
+
+// UpdateCostUsdNanos sets the "cost_usd_nanos" field to the value that was provided on create.
+func (u *UsageScopeCounterDailyUpsertOne) UpdateCostUsdNanos() *UsageScopeCounterDailyUpsertOne {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.UpdateCostUsdNanos()
+	})
+}
+
+// SetCostUnpricedEvents sets the "cost_unpriced_events" field.
+func (u *UsageScopeCounterDailyUpsertOne) SetCostUnpricedEvents(v int64) *UsageScopeCounterDailyUpsertOne {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.SetCostUnpricedEvents(v)
+	})
+}
+
+// AddCostUnpricedEvents adds v to the "cost_unpriced_events" field.
+func (u *UsageScopeCounterDailyUpsertOne) AddCostUnpricedEvents(v int64) *UsageScopeCounterDailyUpsertOne {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.AddCostUnpricedEvents(v)
+	})
+}
+
+// UpdateCostUnpricedEvents sets the "cost_unpriced_events" field to the value that was provided on create.
+func (u *UsageScopeCounterDailyUpsertOne) UpdateCostUnpricedEvents() *UsageScopeCounterDailyUpsertOne {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.UpdateCostUnpricedEvents()
+	})
+}
+
+// SetCostUnpricedTokens sets the "cost_unpriced_tokens" field.
+func (u *UsageScopeCounterDailyUpsertOne) SetCostUnpricedTokens(v int64) *UsageScopeCounterDailyUpsertOne {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.SetCostUnpricedTokens(v)
+	})
+}
+
+// AddCostUnpricedTokens adds v to the "cost_unpriced_tokens" field.
+func (u *UsageScopeCounterDailyUpsertOne) AddCostUnpricedTokens(v int64) *UsageScopeCounterDailyUpsertOne {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.AddCostUnpricedTokens(v)
+	})
+}
+
+// UpdateCostUnpricedTokens sets the "cost_unpriced_tokens" field to the value that was provided on create.
+func (u *UsageScopeCounterDailyUpsertOne) UpdateCostUnpricedTokens() *UsageScopeCounterDailyUpsertOne {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.UpdateCostUnpricedTokens()
+	})
+}
+
+// SetCostMeteredEvents sets the "cost_metered_events" field.
+func (u *UsageScopeCounterDailyUpsertOne) SetCostMeteredEvents(v int64) *UsageScopeCounterDailyUpsertOne {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.SetCostMeteredEvents(v)
+	})
+}
+
+// AddCostMeteredEvents adds v to the "cost_metered_events" field.
+func (u *UsageScopeCounterDailyUpsertOne) AddCostMeteredEvents(v int64) *UsageScopeCounterDailyUpsertOne {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.AddCostMeteredEvents(v)
+	})
+}
+
+// UpdateCostMeteredEvents sets the "cost_metered_events" field to the value that was provided on create.
+func (u *UsageScopeCounterDailyUpsertOne) UpdateCostMeteredEvents() *UsageScopeCounterDailyUpsertOne {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.UpdateCostMeteredEvents()
+	})
+}
+
+// SetCostMeteredCalls sets the "cost_metered_calls" field.
+func (u *UsageScopeCounterDailyUpsertOne) SetCostMeteredCalls(v int64) *UsageScopeCounterDailyUpsertOne {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.SetCostMeteredCalls(v)
+	})
+}
+
+// AddCostMeteredCalls adds v to the "cost_metered_calls" field.
+func (u *UsageScopeCounterDailyUpsertOne) AddCostMeteredCalls(v int64) *UsageScopeCounterDailyUpsertOne {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.AddCostMeteredCalls(v)
+	})
+}
+
+// UpdateCostMeteredCalls sets the "cost_metered_calls" field to the value that was provided on create.
+func (u *UsageScopeCounterDailyUpsertOne) UpdateCostMeteredCalls() *UsageScopeCounterDailyUpsertOne {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.UpdateCostMeteredCalls()
+	})
+}
+
+// SetCostMeteredTokens sets the "cost_metered_tokens" field.
+func (u *UsageScopeCounterDailyUpsertOne) SetCostMeteredTokens(v int64) *UsageScopeCounterDailyUpsertOne {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.SetCostMeteredTokens(v)
+	})
+}
+
+// AddCostMeteredTokens adds v to the "cost_metered_tokens" field.
+func (u *UsageScopeCounterDailyUpsertOne) AddCostMeteredTokens(v int64) *UsageScopeCounterDailyUpsertOne {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.AddCostMeteredTokens(v)
+	})
+}
+
+// UpdateCostMeteredTokens sets the "cost_metered_tokens" field to the value that was provided on create.
+func (u *UsageScopeCounterDailyUpsertOne) UpdateCostMeteredTokens() *UsageScopeCounterDailyUpsertOne {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.UpdateCostMeteredTokens()
 	})
 }
 
@@ -751,6 +1199,153 @@ func (u *UsageScopeCounterDailyUpsertBulk) AddUnmeasuredCalls(v int64) *UsageSco
 func (u *UsageScopeCounterDailyUpsertBulk) UpdateUnmeasuredCalls() *UsageScopeCounterDailyUpsertBulk {
 	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
 		s.UpdateUnmeasuredCalls()
+	})
+}
+
+// SetEvents sets the "events" field.
+func (u *UsageScopeCounterDailyUpsertBulk) SetEvents(v int64) *UsageScopeCounterDailyUpsertBulk {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.SetEvents(v)
+	})
+}
+
+// AddEvents adds v to the "events" field.
+func (u *UsageScopeCounterDailyUpsertBulk) AddEvents(v int64) *UsageScopeCounterDailyUpsertBulk {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.AddEvents(v)
+	})
+}
+
+// UpdateEvents sets the "events" field to the value that was provided on create.
+func (u *UsageScopeCounterDailyUpsertBulk) UpdateEvents() *UsageScopeCounterDailyUpsertBulk {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.UpdateEvents()
+	})
+}
+
+// SetCostUsdNanos sets the "cost_usd_nanos" field.
+func (u *UsageScopeCounterDailyUpsertBulk) SetCostUsdNanos(v int64) *UsageScopeCounterDailyUpsertBulk {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.SetCostUsdNanos(v)
+	})
+}
+
+// AddCostUsdNanos adds v to the "cost_usd_nanos" field.
+func (u *UsageScopeCounterDailyUpsertBulk) AddCostUsdNanos(v int64) *UsageScopeCounterDailyUpsertBulk {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.AddCostUsdNanos(v)
+	})
+}
+
+// UpdateCostUsdNanos sets the "cost_usd_nanos" field to the value that was provided on create.
+func (u *UsageScopeCounterDailyUpsertBulk) UpdateCostUsdNanos() *UsageScopeCounterDailyUpsertBulk {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.UpdateCostUsdNanos()
+	})
+}
+
+// SetCostUnpricedEvents sets the "cost_unpriced_events" field.
+func (u *UsageScopeCounterDailyUpsertBulk) SetCostUnpricedEvents(v int64) *UsageScopeCounterDailyUpsertBulk {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.SetCostUnpricedEvents(v)
+	})
+}
+
+// AddCostUnpricedEvents adds v to the "cost_unpriced_events" field.
+func (u *UsageScopeCounterDailyUpsertBulk) AddCostUnpricedEvents(v int64) *UsageScopeCounterDailyUpsertBulk {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.AddCostUnpricedEvents(v)
+	})
+}
+
+// UpdateCostUnpricedEvents sets the "cost_unpriced_events" field to the value that was provided on create.
+func (u *UsageScopeCounterDailyUpsertBulk) UpdateCostUnpricedEvents() *UsageScopeCounterDailyUpsertBulk {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.UpdateCostUnpricedEvents()
+	})
+}
+
+// SetCostUnpricedTokens sets the "cost_unpriced_tokens" field.
+func (u *UsageScopeCounterDailyUpsertBulk) SetCostUnpricedTokens(v int64) *UsageScopeCounterDailyUpsertBulk {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.SetCostUnpricedTokens(v)
+	})
+}
+
+// AddCostUnpricedTokens adds v to the "cost_unpriced_tokens" field.
+func (u *UsageScopeCounterDailyUpsertBulk) AddCostUnpricedTokens(v int64) *UsageScopeCounterDailyUpsertBulk {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.AddCostUnpricedTokens(v)
+	})
+}
+
+// UpdateCostUnpricedTokens sets the "cost_unpriced_tokens" field to the value that was provided on create.
+func (u *UsageScopeCounterDailyUpsertBulk) UpdateCostUnpricedTokens() *UsageScopeCounterDailyUpsertBulk {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.UpdateCostUnpricedTokens()
+	})
+}
+
+// SetCostMeteredEvents sets the "cost_metered_events" field.
+func (u *UsageScopeCounterDailyUpsertBulk) SetCostMeteredEvents(v int64) *UsageScopeCounterDailyUpsertBulk {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.SetCostMeteredEvents(v)
+	})
+}
+
+// AddCostMeteredEvents adds v to the "cost_metered_events" field.
+func (u *UsageScopeCounterDailyUpsertBulk) AddCostMeteredEvents(v int64) *UsageScopeCounterDailyUpsertBulk {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.AddCostMeteredEvents(v)
+	})
+}
+
+// UpdateCostMeteredEvents sets the "cost_metered_events" field to the value that was provided on create.
+func (u *UsageScopeCounterDailyUpsertBulk) UpdateCostMeteredEvents() *UsageScopeCounterDailyUpsertBulk {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.UpdateCostMeteredEvents()
+	})
+}
+
+// SetCostMeteredCalls sets the "cost_metered_calls" field.
+func (u *UsageScopeCounterDailyUpsertBulk) SetCostMeteredCalls(v int64) *UsageScopeCounterDailyUpsertBulk {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.SetCostMeteredCalls(v)
+	})
+}
+
+// AddCostMeteredCalls adds v to the "cost_metered_calls" field.
+func (u *UsageScopeCounterDailyUpsertBulk) AddCostMeteredCalls(v int64) *UsageScopeCounterDailyUpsertBulk {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.AddCostMeteredCalls(v)
+	})
+}
+
+// UpdateCostMeteredCalls sets the "cost_metered_calls" field to the value that was provided on create.
+func (u *UsageScopeCounterDailyUpsertBulk) UpdateCostMeteredCalls() *UsageScopeCounterDailyUpsertBulk {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.UpdateCostMeteredCalls()
+	})
+}
+
+// SetCostMeteredTokens sets the "cost_metered_tokens" field.
+func (u *UsageScopeCounterDailyUpsertBulk) SetCostMeteredTokens(v int64) *UsageScopeCounterDailyUpsertBulk {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.SetCostMeteredTokens(v)
+	})
+}
+
+// AddCostMeteredTokens adds v to the "cost_metered_tokens" field.
+func (u *UsageScopeCounterDailyUpsertBulk) AddCostMeteredTokens(v int64) *UsageScopeCounterDailyUpsertBulk {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.AddCostMeteredTokens(v)
+	})
+}
+
+// UpdateCostMeteredTokens sets the "cost_metered_tokens" field to the value that was provided on create.
+func (u *UsageScopeCounterDailyUpsertBulk) UpdateCostMeteredTokens() *UsageScopeCounterDailyUpsertBulk {
+	return u.Update(func(s *UsageScopeCounterDailyUpsert) {
+		s.UpdateCostMeteredTokens()
 	})
 }
 

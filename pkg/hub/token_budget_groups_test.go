@@ -422,9 +422,9 @@ func TestPooledGroupBudget_E2E_NestedLeaveJoinOverlapAndAdmission(t *testing.T) 
 	assert.Equal(t, int64(600), stG2.ConsumedAtEval)
 
 	// Forged group was NOT charged.
-	forgedTokens, err := st.SumUsageGroupRollupTokens(ctx, "forged-group-id", "", monthStart, monthStart.AddDate(0, 1, 0))
+	forgedTokens, err := st.SumUsageGroupRollupWindow(ctx, "forged-group-id", "", monthStart, monthStart.AddDate(0, 1, 0))
 	require.NoError(t, err)
-	assert.Equal(t, int64(0), forgedTokens)
+	assert.Equal(t, int64(0), forgedTokens.TokensSummable)
 
 	// 2. Child-group user B ingests 450 tokens -> nested groupG reaches 1050/1000 (exhausted).
 	evB1 := e2eMakeWireUsageEvent(hubID, agB.ID, proj.ID, runB, "ev-b-1", 1, now, 300, 150)
@@ -485,9 +485,9 @@ func TestPooledGroupBudget_E2E_NestedLeaveJoinOverlapAndAdmission(t *testing.T) 
 	})
 	require.Equal(t, http.StatusOK, recA2.Code, recA2.Body.String())
 
-	sumG, err := st.SumUsageGroupRollupTokens(ctx, groupG.ID, "", monthStart, monthStart.AddDate(0, 1, 0))
+	sumG, err := st.SumUsageGroupRollupWindow(ctx, groupG.ID, "", monthStart, monthStart.AddDate(0, 1, 0))
 	require.NoError(t, err)
-	assert.Equal(t, int64(1050), sumG, "leaving groupG must preserve past spend and stop charging future spend")
+	assert.Equal(t, int64(1050), sumG.TokensSummable, "leaving groupG must preserve past spend and stop charging future spend")
 
 	// groupG2 is exhausted with notify_only: does NOT block pause_new, DOES match notify_only.
 	exG2Pause, err := srv.TokenBudgetEvaluator().IsScopeExhaustedForAction(ctx, proj.ID, userA.ID, now, store.TokenActionPauseNew)
@@ -525,9 +525,9 @@ func TestPooledGroupBudget_E2E_NestedLeaveJoinOverlapAndAdmission(t *testing.T) 
 	})
 	require.Equal(t, http.StatusOK, recC2.Code, recC2.Body.String())
 
-	sumG, err = st.SumUsageGroupRollupTokens(ctx, groupG.ID, "", monthStart, monthStart.AddDate(0, 1, 0))
+	sumG, err = st.SumUsageGroupRollupWindow(ctx, groupG.ID, "", monthStart, monthStart.AddDate(0, 1, 0))
 	require.NoError(t, err)
-	assert.Equal(t, int64(1150), sumG, "joining groupG must charge only future spend")
+	assert.Equal(t, int64(1150), sumG.TokensSummable, "joining groupG must charge only future spend")
 
 	// 6. Experiment OFF: ingest writes no group rollups and admission returns Exhausted=false.
 	setTokenomicsExperimentsForTest(t, srv, true, false)
@@ -540,9 +540,9 @@ func TestPooledGroupBudget_E2E_NestedLeaveJoinOverlapAndAdmission(t *testing.T) 
 	})
 	require.Equal(t, http.StatusOK, recC3.Code, recC3.Body.String())
 
-	sumG, err = st.SumUsageGroupRollupTokens(ctx, groupG.ID, "", monthStart, monthStart.AddDate(0, 1, 0))
+	sumG, err = st.SumUsageGroupRollupWindow(ctx, groupG.ID, "", monthStart, monthStart.AddDate(0, 1, 0))
 	require.NoError(t, err)
-	assert.Equal(t, int64(1150), sumG, "experiment-off ingest must not write group rollups")
+	assert.Equal(t, int64(1150), sumG.TokensSummable, "experiment-off ingest must not write group rollups")
 
 	exOff, err := srv.TokenBudgetEvaluator().IsScopeExhaustedForAction(ctx, proj.ID, userC.ID, now)
 	require.NoError(t, err)

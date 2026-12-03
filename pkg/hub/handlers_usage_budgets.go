@@ -25,24 +25,34 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// UsageBudgetEntry represents one applicable raw-token budget for the active
-// UTC day or month window. JSON field names use snake_case to match the Track 1
-// usage read APIs (GET /api/v1/{projects,users}/{id}/usage, /api/v1/me/usage).
+// UsageBudgetEntry represents one applicable usage budget (raw tokens or
+// estimated USD cost) for the active UTC day or month window. JSON field names
+// use snake_case to match the Track 1 usage read APIs.
 type UsageBudgetEntry struct {
-	ID                 string     `json:"id,omitempty"`
-	LimitDefinitionID  string     `json:"limit_definition_id"`
-	LimitName          string     `json:"limit_name"`
-	ScopeKind          string     `json:"scope_kind"`
-	ScopeID            string     `json:"scope_id"`
-	ProjectScopeID     string     `json:"project_scope_id,omitempty"`
-	WindowStartUTC     time.Time  `json:"window_start_utc"`
-	WindowEndUTC       time.Time  `json:"window_end_utc"`
-	Cap                *int64     `json:"cap"`
-	TokenAction        string     `json:"token_action"`
-	Consumed           int64      `json:"consumed"`
+	ID                string    `json:"id,omitempty"`
+	LimitDefinitionID string    `json:"limit_definition_id"`
+	LimitName         string    `json:"limit_name"`
+	Unit              string    `json:"unit"`
+	ScopeKind         string    `json:"scope_kind"`
+	ScopeID           string    `json:"scope_id"`
+	ProjectScopeID    string    `json:"project_scope_id,omitempty"`
+	WindowStartUTC    time.Time `json:"window_start_utc"`
+	WindowEndUTC      time.Time `json:"window_end_utc"`
+	Cap               *int64    `json:"cap"`
+	TokenAction       string    `json:"token_action"`
+	Consumed          int64     `json:"consumed"`
+	Coverage          string    `json:"coverage,omitempty"`
+	UnpricedEvents    int64     `json:"unpriced_events,omitempty"`
+	UnpricedTokens    int64     `json:"unpriced_tokens,omitempty"`
+	// UnmeteredEvents is a lower-bound indicator of events in the window
+	// written without cost metering (exact for post-migration rows; a lower
+	// bound on merged pre-migration scope-counter buckets).
+	UnmeteredEvents    int64      `json:"unmetered_events,omitempty"`
+	Saturated          bool       `json:"saturated,omitempty"`
 	State              string     `json:"state"`
 	ThresholdsNotified int64      `json:"thresholds_notified"`
 	OverrideUntil      *time.Time `json:"override_until"`
@@ -151,28 +161,11 @@ func (s *Server) handleProjectUsageBudgets(w http.ResponseWriter, r *http.Reques
 	dayStart, dayEnd := utcDayWindow(asOf)
 	monthStart, monthEnd := utcMonthWindow(asOf)
 
-	specs := []budgetEvalSpec{
-		{
-			limitName:      store.LimitLLMTokensPerProjectDay,
-			scopeKind:      store.UsageScopeKindProject,
-			scopeID:        project.ID,
-			counterScopeID: project.ID,
-			bindingScope:   store.QuotaScopeProject,
-			bindingScopeID: project.ID,
-			windowStartUTC: dayStart,
-			windowEndUTC:   dayEnd,
-		},
-		{
-			limitName:      store.LimitLLMTokensPerProjectMonth,
-			scopeKind:      store.UsageScopeKindProject,
-			scopeID:        project.ID,
-			counterScopeID: project.ID,
-			bindingScope:   store.QuotaScopeProject,
-			bindingScopeID: project.ID,
-			windowStartUTC: monthStart,
-			windowEndUTC:   monthEnd,
-		},
-	}
+	specs := budgetSpecsForScope(
+		store.UsageScopeKindProject, project.ID, "",
+		dayStart, dayEnd, monthStart, monthEnd,
+		s.experimentEnabled(experiments.TokenomicsPricing),
+	)
 
 	entries, err := s.buildBudgetEntries(ctx, newTokenLimitEvalCache(s.quotaService), nil, nil, specs, asOf, true)
 	if err != nil {
@@ -325,12 +318,12 @@ func (s *Server) serveUserUsageBudgets(w http.ResponseWriter, r *http.Request, c
 	}
 
 	userPrefix := targetUserID + ":"
-	monthUPConsumed, err := s.store.SumUsageScopeCounterTokensByPrefix(ctx, store.UsageScopeKindUserProject, userPrefix, monthStart, monthEnd)
+	monthUPSums, err := s.store.SumUsageScopeCounterWindowByPrefix(ctx, store.UsageScopeKindUserProject, userPrefix, monthStart, monthEnd)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
 	}
-	dayUPConsumed, err := s.store.SumUsageScopeCounterTokensByPrefix(ctx, store.UsageScopeKindUserProject, userPrefix, dayStart, dayEnd)
+	dayUPSums, err := s.store.SumUsageScopeCounterWindowByPrefix(ctx, store.UsageScopeKindUserProject, userPrefix, dayStart, dayEnd)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
@@ -341,52 +334,34 @@ func (s *Server) serveUserUsageBudgets(w http.ResponseWriter, r *http.Request, c
 		counterScopeID string
 		windowStartUTC time.Time
 	}
-	preloadedConsumed := make(map[consumedLookupKey]int64, len(monthUPConsumed)+len(dayUPConsumed))
-	for counterID, sum := range monthUPConsumed {
-		preloadedConsumed[consumedLookupKey{
+	preloadedSums := make(map[consumedLookupKey]store.UsageBudgetCounterSum, len(monthUPSums)+len(dayUPSums))
+	for counterID, sum := range monthUPSums {
+		preloadedSums[consumedLookupKey{
 			scopeKind:      store.UsageScopeKindUserProject,
 			counterScopeID: counterID,
 			windowStartUTC: monthStart,
 		}] = sum
 	}
-	for counterID, sum := range dayUPConsumed {
-		preloadedConsumed[consumedLookupKey{
+	for counterID, sum := range dayUPSums {
+		preloadedSums[consumedLookupKey{
 			scopeKind:      store.UsageScopeKindUserProject,
 			counterScopeID: counterID,
 			windowStartUTC: dayStart,
 		}] = sum
 	}
 
+	includeCost := s.experimentEnabled(experiments.TokenomicsPricing)
 	entries := make([]UsageBudgetEntry, 0, 4)
 
 	// Project-boundary UATs are clamped strictly to their boundary project
 	// (matching P2 D7): omit hub-wide user-scope aggregate rows and return only
 	// that boundary project's user_project rows.
 	if boundaryProjectID == "" {
-		userSpecs := []budgetEvalSpec{
-			{
-				limitName:      store.LimitLLMTokensPerUserDay,
-				scopeKind:      store.UsageScopeKindUser,
-				scopeID:        targetUserID,
-				counterScopeID: targetUserID,
-				bindingSubject: targetUserID,
-				bindingScope:   store.QuotaScopeSystem,
-				bindingScopeID: "",
-				windowStartUTC: dayStart,
-				windowEndUTC:   dayEnd,
-			},
-			{
-				limitName:      store.LimitLLMTokensPerUserMonth,
-				scopeKind:      store.UsageScopeKindUser,
-				scopeID:        targetUserID,
-				counterScopeID: targetUserID,
-				bindingSubject: targetUserID,
-				bindingScope:   store.QuotaScopeSystem,
-				bindingScopeID: "",
-				windowStartUTC: monthStart,
-				windowEndUTC:   monthEnd,
-			},
-		}
+		userSpecs := budgetSpecsForScope(
+			store.UsageScopeKindUser, targetUserID, "",
+			dayStart, dayEnd, monthStart, monthEnd,
+			includeCost,
+		)
 		userEntries, err := s.buildBudgetEntries(ctx, evalCache, stateByKey, nil, userSpecs, asOf, true)
 		if err != nil {
 			writeErrorFromErr(w, err, "")
@@ -395,47 +370,25 @@ func (s *Server) serveUserUsageBudgets(w http.ResponseWriter, r *http.Request, c
 		entries = append(entries, userEntries...)
 	}
 
-	visibleProjects, err := s.listCandidateUserProjectsForCaller(ctx, caller, targetUserID, boundaryProjectID, evalCache, openRows, monthUPConsumed)
+	visibleProjects, err := s.listCandidateUserProjectsForCaller(ctx, caller, targetUserID, boundaryProjectID, evalCache, openRows, monthUPSums, includeCost)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
 	}
 
 	if len(visibleProjects) > 0 {
-		upSpecs := make([]budgetEvalSpec, 0, len(visibleProjects)*2)
+		upSpecs := make([]budgetEvalSpec, 0, len(visibleProjects)*4)
 		for _, pid := range visibleProjects {
-			upCounterID := userPrefix + pid
-			upSpecs = append(upSpecs,
-				budgetEvalSpec{
-					limitName:      store.LimitLLMTokensPerUserProjectDay,
-					scopeKind:      store.UsageScopeKindUserProject,
-					scopeID:        targetUserID,
-					projectScopeID: pid,
-					counterScopeID: upCounterID,
-					bindingSubject: targetUserID,
-					bindingScope:   store.QuotaScopeProject,
-					bindingScopeID: pid,
-					windowStartUTC: dayStart,
-					windowEndUTC:   dayEnd,
-				},
-				budgetEvalSpec{
-					limitName:      store.LimitLLMTokensPerUserProjectMonth,
-					scopeKind:      store.UsageScopeKindUserProject,
-					scopeID:        targetUserID,
-					projectScopeID: pid,
-					counterScopeID: upCounterID,
-					bindingSubject: targetUserID,
-					bindingScope:   store.QuotaScopeProject,
-					bindingScopeID: pid,
-					windowStartUTC: monthStart,
-					windowEndUTC:   monthEnd,
-				},
-			)
+			upSpecs = append(upSpecs, budgetSpecsForScope(
+				store.UsageScopeKindUserProject, targetUserID, pid,
+				dayStart, dayEnd, monthStart, monthEnd,
+				includeCost,
+			)...)
 		}
 		// Only include user_project rows where a finite cap applies OR an active
 		// state row already exists (avoiding empty unlimited rows).
-		preloadedFn := func(spec budgetEvalSpec) (int64, bool) {
-			return preloadedConsumed[consumedLookupKey{
+		preloadedFn := func(spec budgetEvalSpec) (store.UsageBudgetCounterSum, bool) {
+			return preloadedSums[consumedLookupKey{
 				scopeKind:      spec.scopeKind,
 				counterScopeID: spec.counterScopeID,
 				windowStartUTC: spec.windowStartUTC,
@@ -471,7 +424,8 @@ func (s *Server) listCandidateUserProjectsForCaller(
 	boundaryProjectID string,
 	evalCache *tokenLimitEvalCache,
 	openRows []*store.UsageBudgetState,
-	monthUPConsumed map[string]int64,
+	monthUPSums map[string]store.UsageBudgetCounterSum,
+	includeCost bool,
 ) ([]string, error) {
 	if boundaryProjectID != "" {
 		// Verify the caller can actually read the boundary project.
@@ -511,12 +465,13 @@ func (s *Server) listCandidateUserProjectsForCaller(
 		}
 	}
 
-	// Collect project-scoped bindings for llm_tokens_per_user_project_{day,month}
+	// Collect project-scoped bindings for user_project budget limits
 	// and detect whether a hub-wide default (>0) applies across projects.
-	upDefIDs := make(map[string]bool, 2)
+	upLimitSpecs := store.UsageBudgetLimitSpecsByScope(store.UsageScopeKindUserProject, includeCost)
+	upDefIDs := make(map[string]bool, len(upLimitSpecs))
 	hasHubWideUPDefault := false
-	for _, limitName := range []string{store.LimitLLMTokensPerUserProjectDay, store.LimitLLMTokensPerUserProjectMonth} {
-		def, defErr := evalCache.lookupLimitDef(ctx, limitName)
+	for _, ls := range upLimitSpecs {
+		def, defErr := evalCache.lookupLimitDef(ctx, ls.Name)
 		if defErr != nil {
 			return nil, defErr
 		}
@@ -565,7 +520,7 @@ func (s *Server) listCandidateUserProjectsForCaller(
 	// (discovered in one grouped prefix query, never scanning all hub projects).
 	if hasHubWideUPDefault {
 		prefix := targetUserID + ":"
-		for counterID := range monthUPConsumed {
+		for counterID := range monthUPSums {
 			if pid, ok := strings.CutPrefix(counterID, prefix); ok && pid != "" {
 				candidates[pid] = struct{}{}
 			}
@@ -606,11 +561,22 @@ func (s *Server) listCandidateUserProjectsForCaller(
 	return ids, nil
 }
 
+func applyBudgetCostCoverage(unit string, sum store.UsageBudgetCounterSum) (coverage string, unpricedEvents, unpricedTokens, unmeteredEvents int64, saturated bool) {
+	saturated = sum.Saturated
+	if unit != store.LimitUnitUSDMicros {
+		return "", 0, 0, 0, saturated
+	}
+	if sum.HasUnpricedOrUnmeteredCost() {
+		return MeasurementStatusPartial, sum.CostUnpricedEvents, sum.CostUnpricedTokens, sum.UnmeteredEvents, saturated
+	}
+	return MeasurementStatusMeasured, 0, 0, 0, saturated
+}
+
 func (s *Server) buildBudgetEntries(
 	ctx context.Context,
 	evalCache *tokenLimitEvalCache,
 	preloadedStates map[store.UsageBudgetStateKey]*store.UsageBudgetState,
-	preloadedConsumed func(spec budgetEvalSpec) (int64, bool),
+	preloadedSums func(spec budgetEvalSpec) (store.UsageBudgetCounterSum, bool),
 	specs []budgetEvalSpec,
 	asOf time.Time,
 	includeUnlimitedWithoutRow bool,
@@ -657,12 +623,12 @@ func (s *Server) buildBudgetEntries(
 			continue
 		}
 
-		var consumed int64
-		if preloadedConsumed != nil {
-			if c, ok := preloadedConsumed(spec); ok {
-				consumed = c
+		var sum store.UsageBudgetCounterSum
+		if preloadedSums != nil {
+			if sVal, ok := preloadedSums(spec); ok {
+				sum = sVal
 			} else {
-				consumed, err = s.store.SumUsageScopeCounterTokens(
+				sum, err = s.store.SumUsageScopeCounterWindow(
 					ctx, spec.scopeKind, spec.counterScopeID, spec.windowStartUTC, spec.windowEndUTC,
 				)
 				if err != nil {
@@ -670,13 +636,19 @@ func (s *Server) buildBudgetEntries(
 				}
 			}
 		} else {
-			consumed, err = s.store.SumUsageScopeCounterTokens(
+			sum, err = s.store.SumUsageScopeCounterWindow(
 				ctx, spec.scopeKind, spec.counterScopeID, spec.windowStartUTC, spec.windowEndUTC,
 			)
 			if err != nil {
 				return nil, err
 			}
 		}
+		consumed := budgetConsumedFromSum(spec.counterColumn, sum)
+		unit := spec.unit
+		if unit == "" {
+			unit = def.Unit
+		}
+		coverage, unpricedEv, unpricedTok, unmeteredEv, saturated := applyBudgetCostCoverage(unit, sum)
 
 		var capPtr *int64
 		if capVal > 0 {
@@ -687,6 +659,7 @@ func (s *Server) buildBudgetEntries(
 		entry := UsageBudgetEntry{
 			LimitDefinitionID: def.ID,
 			LimitName:         def.Name,
+			Unit:              unit,
 			ScopeKind:         spec.scopeKind,
 			ScopeID:           spec.scopeID,
 			ProjectScopeID:    spec.projectScopeID,
@@ -695,6 +668,11 @@ func (s *Server) buildBudgetEntries(
 			Cap:               capPtr,
 			TokenAction:       action,
 			Consumed:          consumed,
+			Coverage:          coverage,
+			UnpricedEvents:    unpricedEv,
+			UnpricedTokens:    unpricedTok,
+			UnmeteredEvents:   unmeteredEv,
+			Saturated:         saturated,
 			AsOf:              asOf,
 		}
 
@@ -952,10 +930,12 @@ func (s *Server) executeUsageBudgetOverride(w http.ResponseWriter, r *http.Reque
 		capPtr = &c
 	}
 
+	coverage, unpricedEv, unpricedTok, unmeteredEv, saturated := applyBudgetCostCoverage(res.Unit, res.Sum)
 	writeJSON(w, http.StatusOK, UsageBudgetEntry{
 		ID:                 res.After.ID,
 		LimitDefinitionID:  res.After.LimitDefinitionID,
 		LimitName:          res.LimitName,
+		Unit:               res.Unit,
 		ScopeKind:          res.After.ScopeKind,
 		ScopeID:            res.After.ScopeID,
 		ProjectScopeID:     res.After.ProjectScopeID,
@@ -964,6 +944,11 @@ func (s *Server) executeUsageBudgetOverride(w http.ResponseWriter, r *http.Reque
 		Cap:                capPtr,
 		TokenAction:        res.Action,
 		Consumed:           res.Consumed,
+		Coverage:           coverage,
+		UnpricedEvents:     unpricedEv,
+		UnpricedTokens:     unpricedTok,
+		UnmeteredEvents:    unmeteredEv,
+		Saturated:          saturated,
 		State:              res.After.State,
 		ThresholdsNotified: res.After.ThresholdsNotified,
 		OverrideUntil:      res.After.OverrideUntil,

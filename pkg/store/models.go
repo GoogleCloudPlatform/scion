@@ -6351,6 +6351,20 @@ const (
 	LimitLLMTokensPerUserProjectMonth = "llm_tokens_per_user_project_month"
 	LimitLLMTokensPerGroupDay         = "llm_tokens_per_group_day"
 	LimitLLMTokensPerGroupMonth       = "llm_tokens_per_group_month"
+
+	// Estimated USD cost budget limit definitions (Tokenomics P9.2b, contract C4).
+	// All use resource_type = "llm_cost", unit = "usd_micros", DefaultValue = 0 (unlimited).
+	LimitResourceTypeLLMCost = "llm_cost"
+	LimitUnitUSDMicros       = "usd_micros"
+
+	LimitLLMCostUSDPerProjectDay       = "llm_cost_usd_per_project_day"
+	LimitLLMCostUSDPerProjectMonth     = "llm_cost_usd_per_project_month"
+	LimitLLMCostUSDPerUserDay          = "llm_cost_usd_per_user_day"
+	LimitLLMCostUSDPerUserMonth        = "llm_cost_usd_per_user_month"
+	LimitLLMCostUSDPerUserProjectDay   = "llm_cost_usd_per_user_project_day"
+	LimitLLMCostUSDPerUserProjectMonth = "llm_cost_usd_per_user_project_month"
+	LimitLLMCostUSDPerGroupDay         = "llm_cost_usd_per_group_day"
+	LimitLLMCostUSDPerGroupMonth       = "llm_cost_usd_per_group_month"
 )
 
 // =============================================================================

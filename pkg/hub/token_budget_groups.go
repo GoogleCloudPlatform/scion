@@ -158,10 +158,7 @@ func (r *PooledGroupResolver) activePooledGroups(ctx context.Context) (map[strin
 	}
 	r.mu.RUnlock()
 
-	limitNames := []string{
-		store.LimitLLMTokensPerGroupDay,
-		store.LimitLLMTokensPerGroupMonth,
-	}
+	limitNames := store.PooledGroupBudgetLimitNames()
 	candidateIDs := make(map[string]struct{})
 	for _, name := range limitNames {
 		def, err := r.store.GetLimitDefinitionByName(ctx, name)

@@ -24,6 +24,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -180,15 +181,27 @@ func (s *Server) checkTokenBudgetAdmissionOpts(ctx context.Context, agent *store
 
 	harnessConfig, coverageStatus, capKind, covErr := s.resolveAgentHarnessCoverage(ctx, agent)
 	if status.Exhausted {
+		unit := status.Unit
+		if unit == "" {
+			unit = store.LimitUnitTokens
+		}
+		var msg string
+		if unit == store.LimitUnitUSDMicros {
+			msg = fmt.Sprintf("the estimated cost budget has been exhausted (%s: %s of %s est. used)",
+				status.LimitName, pricing.FormatUSDMicros(status.Consumed), pricing.FormatUSDMicros(status.Cap))
+		} else {
+			msg = fmt.Sprintf("the token budget has been exhausted (%s: %d of %d tokens used)",
+				status.LimitName, status.Consumed, status.Cap)
+		}
 		// coverageStatus is informational on 429 budget_exhausted; keep "unknown"
 		// rather than masking a real budget exhaustion refusal with a lookup error.
 		return &TokenBudgetAdmissionError{
 			HTTPStatus: http.StatusTooManyRequests,
 			Code:       api.LaunchCodeBudgetExhausted,
-			Message: fmt.Sprintf("the token budget has been exhausted (%s: %d of %d tokens used)",
-				status.LimitName, status.Consumed, status.Cap),
+			Message:    msg,
 			Details: map[string]interface{}{
 				"limit":          status.LimitName,
+				"unit":           unit,
 				"scopeKind":      status.ScopeKind,
 				"scopeId":        status.ScopeID,
 				"consumed":       status.Consumed,
@@ -210,6 +223,31 @@ func (s *Server) checkTokenBudgetAdmissionOpts(ctx context.Context, agent *store
 				"policy":         UsageUnmeasuredPolicyDeny,
 				"harnessConfig":  harnessConfig,
 				"coverageStatus": coverageStatus,
+			},
+		}
+	}
+	// D-unpriced (Tokenomics P9.2b, contract C4): when project
+	// usage.unmeasured_policy=deny, refuse new launches in scope of an active
+	// blocking USD cost budget whose current window has unpriced metered events
+	// (cost_unpriced_events > 0), reusing the existing budget_unmeasured typed
+	// failure semantics. Unmetered rows alone do not trigger deny.
+	if status.HasUnpricedCostBudget {
+		return &TokenBudgetAdmissionError{
+			HTTPStatus: http.StatusForbidden,
+			Code:       api.LaunchCodeBudgetUnmeasured,
+			Message: fmt.Sprintf("launch denied under project's unmeasured policy: estimated cost budget %s has unpriced usage in the current window",
+				status.UnpricedLimitName),
+			Details: map[string]interface{}{
+				"policy":          UsageUnmeasuredPolicyDeny,
+				"harnessConfig":   harnessConfig,
+				"coverageStatus":  MeasurementStatusPartial,
+				"limit":           status.UnpricedLimitName,
+				"unit":            store.LimitUnitUSDMicros,
+				"scopeKind":       status.UnpricedScopeKind,
+				"scopeId":         status.UnpricedScopeID,
+				"unpricedEvents":  status.UnpricedEvents,
+				"unpricedTokens":  status.UnpricedTokens,
+				"unmeteredEvents": status.UnmeteredEvents,
 			},
 		}
 	}

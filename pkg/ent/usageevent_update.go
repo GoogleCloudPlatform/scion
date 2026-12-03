@@ -163,6 +163,12 @@ func (_u *UsageEventUpdate) sqlSave(ctx context.Context) (_node int, err error) 
 	if _u.mutation.PricingRevisionCleared() {
 		_spec.ClearField(usageevent.FieldPricingRevision, field.TypeInt64)
 	}
+	if _u.mutation.BudgetChargeNanosCleared() {
+		_spec.ClearField(usageevent.FieldBudgetChargeNanos, field.TypeInt64)
+	}
+	if _u.mutation.CostCountsUnpricedCleared() {
+		_spec.ClearField(usageevent.FieldCostCountsUnpriced, field.TypeBool)
+	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
 			err = &NotFoundError{usageevent.Label}
@@ -348,6 +354,12 @@ func (_u *UsageEventUpdateOne) sqlSave(ctx context.Context) (_node *UsageEvent, 
 	}
 	if _u.mutation.PricingRevisionCleared() {
 		_spec.ClearField(usageevent.FieldPricingRevision, field.TypeInt64)
+	}
+	if _u.mutation.BudgetChargeNanosCleared() {
+		_spec.ClearField(usageevent.FieldBudgetChargeNanos, field.TypeInt64)
+	}
+	if _u.mutation.CostCountsUnpricedCleared() {
+		_spec.ClearField(usageevent.FieldCostCountsUnpriced, field.TypeBool)
 	}
 	_node = &UsageEvent{config: _u.config}
 	_spec.Assign = _node.assignValues

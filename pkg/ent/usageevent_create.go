@@ -537,6 +537,34 @@ func (_c *UsageEventCreate) SetNillablePricingRevision(v *int64) *UsageEventCrea
 	return _c
 }
 
+// SetBudgetChargeNanos sets the "budget_charge_nanos" field.
+func (_c *UsageEventCreate) SetBudgetChargeNanos(v int64) *UsageEventCreate {
+	_c.mutation.SetBudgetChargeNanos(v)
+	return _c
+}
+
+// SetNillableBudgetChargeNanos sets the "budget_charge_nanos" field if the given value is not nil.
+func (_c *UsageEventCreate) SetNillableBudgetChargeNanos(v *int64) *UsageEventCreate {
+	if v != nil {
+		_c.SetBudgetChargeNanos(*v)
+	}
+	return _c
+}
+
+// SetCostCountsUnpriced sets the "cost_counts_unpriced" field.
+func (_c *UsageEventCreate) SetCostCountsUnpriced(v bool) *UsageEventCreate {
+	_c.mutation.SetCostCountsUnpriced(v)
+	return _c
+}
+
+// SetNillableCostCountsUnpriced sets the "cost_counts_unpriced" field if the given value is not nil.
+func (_c *UsageEventCreate) SetNillableCostCountsUnpriced(v *bool) *UsageEventCreate {
+	if v != nil {
+		_c.SetCostCountsUnpriced(*v)
+	}
+	return _c
+}
+
 // SetID sets the "id" field.
 func (_c *UsageEventCreate) SetID(v uuid.UUID) *UsageEventCreate {
 	_c.mutation.SetID(v)
@@ -950,6 +978,14 @@ func (_c *UsageEventCreate) createSpec() (*UsageEvent, *sqlgraph.CreateSpec) {
 		_spec.SetField(usageevent.FieldPricingRevision, field.TypeInt64, value)
 		_node.PricingRevision = &value
 	}
+	if value, ok := _c.mutation.BudgetChargeNanos(); ok {
+		_spec.SetField(usageevent.FieldBudgetChargeNanos, field.TypeInt64, value)
+		_node.BudgetChargeNanos = &value
+	}
+	if value, ok := _c.mutation.CostCountsUnpriced(); ok {
+		_spec.SetField(usageevent.FieldCostCountsUnpriced, field.TypeBool, value)
+		_node.CostCountsUnpriced = &value
+	}
 	if nodes := _c.mutation.RunAttributionIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{
 			Rel:     sqlgraph.M2O,
@@ -1167,6 +1203,12 @@ func (u *UsageEventUpsertOne) UpdateNewValues() *UsageEventUpsertOne {
 		}
 		if _, exists := u.create.mutation.PricingRevision(); exists {
 			s.SetIgnore(usageevent.FieldPricingRevision)
+		}
+		if _, exists := u.create.mutation.BudgetChargeNanos(); exists {
+			s.SetIgnore(usageevent.FieldBudgetChargeNanos)
+		}
+		if _, exists := u.create.mutation.CostCountsUnpriced(); exists {
+			s.SetIgnore(usageevent.FieldCostCountsUnpriced)
 		}
 	}))
 	return u
@@ -1513,6 +1555,12 @@ func (u *UsageEventUpsertBulk) UpdateNewValues() *UsageEventUpsertBulk {
 			}
 			if _, exists := b.mutation.PricingRevision(); exists {
 				s.SetIgnore(usageevent.FieldPricingRevision)
+			}
+			if _, exists := b.mutation.BudgetChargeNanos(); exists {
+				s.SetIgnore(usageevent.FieldBudgetChargeNanos)
+			}
+			if _, exists := b.mutation.CostCountsUnpriced(); exists {
+				s.SetIgnore(usageevent.FieldCostCountsUnpriced)
 			}
 		}
 	}))

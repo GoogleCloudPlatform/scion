@@ -328,12 +328,12 @@ func TestFixtureLoadable(t *testing.T) {
 	assert.Equal(t, int64(100000), budgetState.CapAtEval)
 	assert.Equal(t, int64(1), budgetState.StateVersion)
 
-	groupRollupTokens, err := composite.SumUsageGroupRollupTokens(ctx, groupID, "",
+	groupRollupSum, err := composite.SumUsageGroupRollupWindow(ctx, groupID, "",
 		time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC),
 		time.Date(2026, time.January, 2, 0, 0, 0, 0, time.UTC),
 	)
 	require.NoError(t, err, "usage_group_rollups_daily fixture row must be readable via UsageBudgetStore")
-	assert.Equal(t, int64(185), groupRollupTokens)
+	assert.Equal(t, int64(185), groupRollupSum.TokensSummable)
 }
 
 // TestFixtureDeterministic verifies the spec produces a stable set of row

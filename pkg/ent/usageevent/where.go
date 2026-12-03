@@ -266,6 +266,16 @@ func PricingRevision(v int64) predicate.UsageEvent {
 	return predicate.UsageEvent(sql.FieldEQ(FieldPricingRevision, v))
 }
 
+// BudgetChargeNanos applies equality check predicate on the "budget_charge_nanos" field. It's identical to BudgetChargeNanosEQ.
+func BudgetChargeNanos(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldBudgetChargeNanos, v))
+}
+
+// CostCountsUnpriced applies equality check predicate on the "cost_counts_unpriced" field. It's identical to CostCountsUnpricedEQ.
+func CostCountsUnpriced(v bool) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldCostCountsUnpriced, v))
+}
+
 // HubIDEQ applies the EQ predicate on the "hub_id" field.
 func HubIDEQ(v string) predicate.UsageEvent {
 	return predicate.UsageEvent(sql.FieldEQ(FieldHubID, v))
@@ -2814,6 +2824,76 @@ func PricingRevisionIsNil() predicate.UsageEvent {
 // PricingRevisionNotNil applies the NotNil predicate on the "pricing_revision" field.
 func PricingRevisionNotNil() predicate.UsageEvent {
 	return predicate.UsageEvent(sql.FieldNotNull(FieldPricingRevision))
+}
+
+// BudgetChargeNanosEQ applies the EQ predicate on the "budget_charge_nanos" field.
+func BudgetChargeNanosEQ(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldBudgetChargeNanos, v))
+}
+
+// BudgetChargeNanosNEQ applies the NEQ predicate on the "budget_charge_nanos" field.
+func BudgetChargeNanosNEQ(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNEQ(FieldBudgetChargeNanos, v))
+}
+
+// BudgetChargeNanosIn applies the In predicate on the "budget_charge_nanos" field.
+func BudgetChargeNanosIn(vs ...int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldIn(FieldBudgetChargeNanos, vs...))
+}
+
+// BudgetChargeNanosNotIn applies the NotIn predicate on the "budget_charge_nanos" field.
+func BudgetChargeNanosNotIn(vs ...int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNotIn(FieldBudgetChargeNanos, vs...))
+}
+
+// BudgetChargeNanosGT applies the GT predicate on the "budget_charge_nanos" field.
+func BudgetChargeNanosGT(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldGT(FieldBudgetChargeNanos, v))
+}
+
+// BudgetChargeNanosGTE applies the GTE predicate on the "budget_charge_nanos" field.
+func BudgetChargeNanosGTE(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldGTE(FieldBudgetChargeNanos, v))
+}
+
+// BudgetChargeNanosLT applies the LT predicate on the "budget_charge_nanos" field.
+func BudgetChargeNanosLT(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldLT(FieldBudgetChargeNanos, v))
+}
+
+// BudgetChargeNanosLTE applies the LTE predicate on the "budget_charge_nanos" field.
+func BudgetChargeNanosLTE(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldLTE(FieldBudgetChargeNanos, v))
+}
+
+// BudgetChargeNanosIsNil applies the IsNil predicate on the "budget_charge_nanos" field.
+func BudgetChargeNanosIsNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldIsNull(FieldBudgetChargeNanos))
+}
+
+// BudgetChargeNanosNotNil applies the NotNil predicate on the "budget_charge_nanos" field.
+func BudgetChargeNanosNotNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNotNull(FieldBudgetChargeNanos))
+}
+
+// CostCountsUnpricedEQ applies the EQ predicate on the "cost_counts_unpriced" field.
+func CostCountsUnpricedEQ(v bool) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldCostCountsUnpriced, v))
+}
+
+// CostCountsUnpricedNEQ applies the NEQ predicate on the "cost_counts_unpriced" field.
+func CostCountsUnpricedNEQ(v bool) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNEQ(FieldCostCountsUnpriced, v))
+}
+
+// CostCountsUnpricedIsNil applies the IsNil predicate on the "cost_counts_unpriced" field.
+func CostCountsUnpricedIsNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldIsNull(FieldCostCountsUnpriced))
+}
+
+// CostCountsUnpricedNotNil applies the NotNil predicate on the "cost_counts_unpriced" field.
+func CostCountsUnpricedNotNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNotNull(FieldCostCountsUnpriced))
 }
 
 // HasRunAttribution applies the HasEdge predicate on the "run_attribution" edge.

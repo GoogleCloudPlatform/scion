@@ -23,28 +23,34 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // GroupBudgetMemberView describes one user's attributed spend inside a pooled
 // group budget window. Only returned to hub admins and group owners/admins;
-// omitted for regular group members (Tokenomics P3.3).
+// omitted for regular group members (Tokenomics P3.3, P9.2b).
 type GroupBudgetMemberView struct {
-	UserID         string `json:"user_id"`
-	Email          string `json:"email,omitempty"`
-	DisplayName    string `json:"display_name,omitempty"`
-	TokensSummable int64  `json:"tokens_summable"`
-	Calls          int64  `json:"calls"`
-	Events         int64  `json:"events"`
+	UserID             string `json:"user_id"`
+	Email              string `json:"email,omitempty"`
+	DisplayName        string `json:"display_name,omitempty"`
+	TokensSummable     int64  `json:"tokens_summable"`
+	Calls              int64  `json:"calls"`
+	Events             int64  `json:"events"`
+	CostUSDMicros      *int64 `json:"cost_usd_micros,omitempty"`
+	CostUnpricedEvents int64  `json:"cost_unpriced_events,omitempty"`
+	UnmeteredEvents    int64  `json:"unmetered_events,omitempty"`
 }
 
-// GroupBudgetItem describes one active pooled-group raw-token budget window
-// (system-wide or project-scoped, day or month), matching A2's budget item
-// JSON shape plus group-specific non_additive and optional members fields.
+// GroupBudgetItem describes one active pooled-group usage budget window
+// (system-wide or project-scoped, day or month, tokens or usd_micros),
+// matching A2's budget item JSON shape plus group-specific non_additive and
+// optional members fields.
 type GroupBudgetItem struct {
 	ID                 string                  `json:"id,omitempty"`
 	LimitDefinitionID  string                  `json:"limit_definition_id"`
 	LimitName          string                  `json:"limit_name"`
+	Unit               string                  `json:"unit"`
 	ScopeKind          string                  `json:"scope_kind"`
 	ScopeID            string                  `json:"scope_id"`
 	ProjectScopeID     string                  `json:"project_scope_id,omitempty"`
@@ -53,6 +59,11 @@ type GroupBudgetItem struct {
 	Cap                *int64                  `json:"cap"`
 	TokenAction        string                  `json:"token_action"`
 	Consumed           int64                   `json:"consumed"`
+	Coverage           string                  `json:"coverage,omitempty"`
+	UnpricedEvents     int64                   `json:"unpriced_events,omitempty"`
+	UnpricedTokens     int64                   `json:"unpriced_tokens,omitempty"`
+	UnmeteredEvents    int64                   `json:"unmetered_events,omitempty"`
+	Saturated          bool                    `json:"saturated,omitempty"`
 	State              string                  `json:"state"`
 	ThresholdsNotified int64                   `json:"thresholds_notified"`
 	OverrideUntil      *time.Time              `json:"override_until"`
@@ -124,21 +135,17 @@ func (s *Server) handleGroupUsageBudgets(w http.ResponseWriter, r *http.Request,
 		now = eval.now()
 	}
 
-	// Collect active pooled bindings for this group across day and month limits.
-	limitSpecs := []struct {
-		name   string
-		window string
-	}{
-		{name: store.LimitLLMTokensPerGroupDay, window: "day"},
-		{name: store.LimitLLMTokensPerGroupMonth, window: "month"},
-	}
+	// Collect active pooled bindings for this group across day and month limits
+	// from the single spec table (tokens, plus usd_micros when pricing is on).
+	includeCost := s.experimentEnabled(experiments.TokenomicsPricing)
+	groupLimitSpecs := store.UsageBudgetLimitSpecsByScope(store.UsageScopeKindGroup, includeCost)
 
 	defsByID := make(map[string]struct {
-		def    *store.LimitDefinition
-		window string
-	}, 2)
-	for _, ls := range limitSpecs {
-		def, err := s.store.GetLimitDefinitionByName(ctx, ls.name)
+		def  *store.LimitDefinition
+		spec store.UsageBudgetLimitSpec
+	}, len(groupLimitSpecs))
+	for _, ls := range groupLimitSpecs {
+		def, err := s.store.GetLimitDefinitionByName(ctx, ls.Name)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				continue
@@ -148,9 +155,9 @@ func (s *Server) handleGroupUsageBudgets(w http.ResponseWriter, r *http.Request,
 		}
 		if def != nil {
 			defsByID[def.ID] = struct {
-				def    *store.LimitDefinition
-				window string
-			}{def: def, window: ls.window}
+				def  *store.LimitDefinition
+				spec store.UsageBudgetLimitSpec
+			}{def: def, spec: ls}
 		}
 	}
 
@@ -230,17 +237,19 @@ func (s *Server) handleGroupUsageBudgets(w http.ResponseWriter, r *http.Request,
 		}
 
 		var winStart, winEnd time.Time
-		if info.window == "day" {
+		if info.spec.WindowKind == store.UsageBudgetWindowDay {
 			winStart, winEnd = utcDayWindow(now)
 		} else {
 			winStart, winEnd = utcMonthWindow(now)
 		}
 
-		consumed, err := s.store.SumUsageGroupRollupTokens(ctx, group.ID, pk.projectScopeID, winStart, winEnd)
+		sum, err := s.store.SumUsageGroupRollupWindow(ctx, group.ID, pk.projectScopeID, winStart, winEnd)
 		if err != nil {
 			writeErrorFromErr(w, err, "")
 			return
 		}
+		consumed := budgetConsumedFromSum(info.spec.CounterColumn, sum)
+		coverage, unpricedEv, unpricedTok, unmeteredEv, saturated := applyBudgetCostCoverage(info.spec.Unit, sum)
 
 		stRow, stErr := s.store.GetUsageBudgetState(ctx, store.UsageBudgetStateKey{
 			LimitDefinitionID: info.def.ID,
@@ -264,6 +273,7 @@ func (s *Server) handleGroupUsageBudgets(w http.ResponseWriter, r *http.Request,
 		item := GroupBudgetItem{
 			LimitDefinitionID: info.def.ID,
 			LimitName:         info.def.Name,
+			Unit:              info.spec.Unit,
 			ScopeKind:         store.UsageScopeKindGroup,
 			ScopeID:           group.ID,
 			ProjectScopeID:    pk.projectScopeID,
@@ -272,6 +282,11 @@ func (s *Server) handleGroupUsageBudgets(w http.ResponseWriter, r *http.Request,
 			Cap:               capPtr,
 			TokenAction:       action,
 			Consumed:          consumed,
+			Coverage:          coverage,
+			UnpricedEvents:    unpricedEv,
+			UnpricedTokens:    unpricedTok,
+			UnmeteredEvents:   unmeteredEv,
+			Saturated:         saturated,
 			State:             stateStr,
 			AsOf:              now,
 			NonAdditive:       true,
@@ -310,6 +325,12 @@ func (s *Server) handleGroupUsageBudgets(w http.ResponseWriter, r *http.Request,
 					TokensSummable: rm.TokensSummable,
 					Calls:          rm.Calls,
 					Events:         rm.Events,
+				}
+				if info.spec.Unit == store.LimitUnitUSDMicros {
+					micros := pricing.NanosToMicros(rm.CostUSDNanos)
+					mv.CostUSDMicros = &micros
+					mv.CostUnpricedEvents = rm.CostUnpricedEvents
+					mv.UnmeteredEvents = rm.UnmeteredEvents
 				}
 				if u := lookupUser(rm.UserID); u != nil {
 					mv.Email = u.Email

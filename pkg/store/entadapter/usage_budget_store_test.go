@@ -252,21 +252,21 @@ func TestUsageBudgetStore_SumUsageScopeCounterTokens(t *testing.T) {
 	seedCounter(store.UsageScopeKindProject, "p1", dec01, 777)
 
 	// Half-open [Nov 1, Dec 1) sums Nov 1 + Nov 15 + Nov 30 = 400 (excludes Oct 31 & Dec 1).
-	monthSum, err := cs.SumUsageScopeCounterTokens(ctx, store.UsageScopeKindProject, "p1", nov01, dec01)
+	monthSum, err := cs.SumUsageScopeCounterWindow(ctx, store.UsageScopeKindProject, "p1", nov01, dec01)
 	require.NoError(t, err)
-	assert.Equal(t, int64(400), monthSum)
+	assert.Equal(t, int64(400), monthSum.TokensSummable)
 
 	// Single day [Nov 15, Nov 16) sums only Nov 15 = 250.
-	daySum, err := cs.SumUsageScopeCounterTokens(ctx, store.UsageScopeKindProject, "p1", nov15, nov15.AddDate(0, 0, 1))
+	daySum, err := cs.SumUsageScopeCounterWindow(ctx, store.UsageScopeKindProject, "p1", nov15, nov15.AddDate(0, 0, 1))
 	require.NoError(t, err)
-	assert.Equal(t, int64(250), daySum)
+	assert.Equal(t, int64(250), daySum.TokensSummable)
 
 	// Saturation on near-MaxInt64 multi-day totals.
 	seedCounter(store.UsageScopeKindUser, "u-sat", nov01, math.MaxInt64-10)
 	seedCounter(store.UsageScopeKindUser, "u-sat", nov15, 500)
-	satSum, err := cs.SumUsageScopeCounterTokens(ctx, store.UsageScopeKindUser, "u-sat", nov01, dec01)
+	satSum, err := cs.SumUsageScopeCounterWindow(ctx, store.UsageScopeKindUser, "u-sat", nov01, dec01)
 	require.NoError(t, err)
-	assert.Equal(t, int64(math.MaxInt64), satSum)
+	assert.Equal(t, int64(math.MaxInt64), satSum.TokensSummable)
 }
 
 func TestUsageBudgetStore_SweepUsageBudgetStateBatch(t *testing.T) {
@@ -520,7 +520,7 @@ func TestUsageBudgetStore_GetByIDAndListOpenByLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, userRows, 2)
 
-	// SumUsageScopeCounterTokensByPrefix groups counter sums for a user prefix in one query.
+	// SumUsageScopeCounterWindowByPrefix groups counter sums for a user prefix in one query.
 	_, err = client.UsageScopeCounterDaily.Create().
 		SetScopeKind(store.UsageScopeKindUserProject).
 		SetScopeID("user-1:proj-a").
@@ -543,12 +543,11 @@ func TestUsageBudgetStore_GetByIDAndListOpenByLimit(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 
-	grouped, err := cs.SumUsageScopeCounterTokensByPrefix(ctx, store.UsageScopeKindUserProject, "user-1:", dayStart, dayEnd)
+	grouped, err := cs.SumUsageScopeCounterWindowByPrefix(ctx, store.UsageScopeKindUserProject, "user-1:", dayStart, dayEnd)
 	require.NoError(t, err)
-	assert.Equal(t, map[string]int64{
-		"user-1:proj-a": 300,
-		"user-1:proj-b": 700,
-	}, grouped)
+	assert.Len(t, grouped, 2)
+	assert.Equal(t, int64(300), grouped["user-1:proj-a"].TokensSummable)
+	assert.Equal(t, int64(700), grouped["user-1:proj-b"].TokensSummable)
 }
 
 func TestQuotaStore_UpdateEntitlementBindingIfMatch(t *testing.T) {

@@ -30,7 +30,21 @@ type UsageScopeCounterDaily struct {
 	Calls int64 `json:"calls,omitempty"`
 	// UnmeasuredCalls holds the value of the "unmeasured_calls" field.
 	UnmeasuredCalls int64 `json:"unmeasured_calls,omitempty"`
-	selectValues    sql.SelectValues
+	// Events holds the value of the "events" field.
+	Events int64 `json:"events,omitempty"`
+	// CostUsdNanos holds the value of the "cost_usd_nanos" field.
+	CostUsdNanos int64 `json:"cost_usd_nanos,omitempty"`
+	// CostUnpricedEvents holds the value of the "cost_unpriced_events" field.
+	CostUnpricedEvents int64 `json:"cost_unpriced_events,omitempty"`
+	// CostUnpricedTokens holds the value of the "cost_unpriced_tokens" field.
+	CostUnpricedTokens int64 `json:"cost_unpriced_tokens,omitempty"`
+	// CostMeteredEvents holds the value of the "cost_metered_events" field.
+	CostMeteredEvents int64 `json:"cost_metered_events,omitempty"`
+	// CostMeteredCalls holds the value of the "cost_metered_calls" field.
+	CostMeteredCalls int64 `json:"cost_metered_calls,omitempty"`
+	// CostMeteredTokens holds the value of the "cost_metered_tokens" field.
+	CostMeteredTokens int64 `json:"cost_metered_tokens,omitempty"`
+	selectValues      sql.SelectValues
 }
 
 // scanValues returns the types for scanning values from sql.Rows.
@@ -38,7 +52,7 @@ func (*UsageScopeCounterDaily) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case usagescopecounterdaily.FieldTokensSummable, usagescopecounterdaily.FieldCalls, usagescopecounterdaily.FieldUnmeasuredCalls:
+		case usagescopecounterdaily.FieldTokensSummable, usagescopecounterdaily.FieldCalls, usagescopecounterdaily.FieldUnmeasuredCalls, usagescopecounterdaily.FieldEvents, usagescopecounterdaily.FieldCostUsdNanos, usagescopecounterdaily.FieldCostUnpricedEvents, usagescopecounterdaily.FieldCostUnpricedTokens, usagescopecounterdaily.FieldCostMeteredEvents, usagescopecounterdaily.FieldCostMeteredCalls, usagescopecounterdaily.FieldCostMeteredTokens:
 			values[i] = new(sql.NullInt64)
 		case usagescopecounterdaily.FieldScopeKind, usagescopecounterdaily.FieldScopeID:
 			values[i] = new(sql.NullString)
@@ -103,6 +117,48 @@ func (_m *UsageScopeCounterDaily) assignValues(columns []string, values []any) e
 			} else if value.Valid {
 				_m.UnmeasuredCalls = value.Int64
 			}
+		case usagescopecounterdaily.FieldEvents:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field events", values[i])
+			} else if value.Valid {
+				_m.Events = value.Int64
+			}
+		case usagescopecounterdaily.FieldCostUsdNanos:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field cost_usd_nanos", values[i])
+			} else if value.Valid {
+				_m.CostUsdNanos = value.Int64
+			}
+		case usagescopecounterdaily.FieldCostUnpricedEvents:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field cost_unpriced_events", values[i])
+			} else if value.Valid {
+				_m.CostUnpricedEvents = value.Int64
+			}
+		case usagescopecounterdaily.FieldCostUnpricedTokens:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field cost_unpriced_tokens", values[i])
+			} else if value.Valid {
+				_m.CostUnpricedTokens = value.Int64
+			}
+		case usagescopecounterdaily.FieldCostMeteredEvents:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field cost_metered_events", values[i])
+			} else if value.Valid {
+				_m.CostMeteredEvents = value.Int64
+			}
+		case usagescopecounterdaily.FieldCostMeteredCalls:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field cost_metered_calls", values[i])
+			} else if value.Valid {
+				_m.CostMeteredCalls = value.Int64
+			}
+		case usagescopecounterdaily.FieldCostMeteredTokens:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field cost_metered_tokens", values[i])
+			} else if value.Valid {
+				_m.CostMeteredTokens = value.Int64
+			}
 		default:
 			_m.selectValues.Set(columns[i], values[i])
 		}
@@ -156,6 +212,27 @@ func (_m *UsageScopeCounterDaily) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("unmeasured_calls=")
 	builder.WriteString(fmt.Sprintf("%v", _m.UnmeasuredCalls))
+	builder.WriteString(", ")
+	builder.WriteString("events=")
+	builder.WriteString(fmt.Sprintf("%v", _m.Events))
+	builder.WriteString(", ")
+	builder.WriteString("cost_usd_nanos=")
+	builder.WriteString(fmt.Sprintf("%v", _m.CostUsdNanos))
+	builder.WriteString(", ")
+	builder.WriteString("cost_unpriced_events=")
+	builder.WriteString(fmt.Sprintf("%v", _m.CostUnpricedEvents))
+	builder.WriteString(", ")
+	builder.WriteString("cost_unpriced_tokens=")
+	builder.WriteString(fmt.Sprintf("%v", _m.CostUnpricedTokens))
+	builder.WriteString(", ")
+	builder.WriteString("cost_metered_events=")
+	builder.WriteString(fmt.Sprintf("%v", _m.CostMeteredEvents))
+	builder.WriteString(", ")
+	builder.WriteString("cost_metered_calls=")
+	builder.WriteString(fmt.Sprintf("%v", _m.CostMeteredCalls))
+	builder.WriteString(", ")
+	builder.WriteString("cost_metered_tokens=")
+	builder.WriteString(fmt.Sprintf("%v", _m.CostMeteredTokens))
 	builder.WriteByte(')')
 	return builder.String()
 }

@@ -3143,3 +3143,40 @@ func TestHubUsageSink_BudgetNoticeDeduped(t *testing.T) {
 		t.Fatalf("expected escalated notice to update dedupe key")
 	}
 }
+
+func TestFormatBudgetNoticeLogMessage_UnitAware(t *testing.T) {
+	usdMsg := formatBudgetNoticeLogMessage(&telemetrycontract.UsageBudgetNotice{
+		State:       "warn",
+		Limit:       "llm_cost_usd_per_project_day",
+		Unit:        "usd_micros",
+		ScopeKind:   "project",
+		Consumed:    8_000_000,
+		Max:         10_000_000,
+		WindowEnd:   "2026-11-28T00:00:00Z",
+		TokenAction: "pause_new",
+	})
+	if !strings.Contains(usdMsg, "estimated cost budget") {
+		t.Errorf("expected USD notice to mention estimated cost budget, got %q", usdMsg)
+	}
+	if !strings.Contains(usdMsg, "$8.00/$10.00 est.") {
+		t.Errorf("expected USD notice to contain $8.00/$10.00 est., got %q", usdMsg)
+	}
+	if strings.Contains(usdMsg, "tokens") {
+		t.Errorf("expected USD notice not to mention tokens, got %q", usdMsg)
+	}
+
+	// Empty Unit (older Hub) keeps token wording.
+	legacyMsg := formatBudgetNoticeLogMessage(&telemetrycontract.UsageBudgetNotice{
+		State:       "warn",
+		Limit:       "llm_tokens_per_project_day",
+		Unit:        "",
+		ScopeKind:   "project",
+		Consumed:    800,
+		Max:         1000,
+		WindowEnd:   "2026-11-28T00:00:00Z",
+		TokenAction: "pause_new",
+	})
+	if !strings.Contains(legacyMsg, "token budget") || !strings.Contains(legacyMsg, "800/1000 tokens") {
+		t.Errorf("expected empty-unit notice to keep token wording, got %q", legacyMsg)
+	}
+}

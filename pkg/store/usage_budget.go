@@ -114,10 +114,36 @@ type UsageGroupEpisodeSeedPassResult struct {
 // UsageGroupMemberBreakdown holds one user's attributed consumption within a
 // pooled group budget window.
 type UsageGroupMemberBreakdown struct {
-	UserID         string `json:"userId"`
-	TokensSummable int64  `json:"tokensSummable"`
-	Calls          int64  `json:"calls"`
-	Events         int64  `json:"events"`
+	UserID             string `json:"userId"`
+	TokensSummable     int64  `json:"tokensSummable"`
+	Calls              int64  `json:"calls"`
+	Events             int64  `json:"events"`
+	CostUSDNanos       int64  `json:"costUsdNanos"`
+	CostUnpricedEvents int64  `json:"costUnpricedEvents"`
+	CostUnpricedTokens int64  `json:"costUnpricedTokens"`
+	UnmeteredEvents    int64  `json:"unmeteredEvents"`
+}
+
+// UsageBudgetCounterSum holds saturating daily-counter sums for one scope or
+// group budget window across both raw-token and estimated USD cost counters
+// (Tokenomics P9.2b, contract C4).
+type UsageBudgetCounterSum struct {
+	TokensSummable     int64
+	CostUSDNanos       int64
+	CostUnpricedEvents int64
+	CostUnpricedTokens int64
+	// UnmeteredEvents is a lower-bound indicator of events written without cost
+	// metering (exact for post-migration rows; a lower bound on merged
+	// pre-migration usage_scope_counters_daily buckets).
+	UnmeteredEvents int64
+	Saturated       bool
+}
+
+// HasUnpricedOrUnmeteredCost reports whether any event in the window was
+// unpriced or written without cost metering (e.g. pre-migration counter rows
+// or events ingested while tokenomics.pricing was disabled).
+func (s UsageBudgetCounterSum) HasUnpricedOrUnmeteredCost() bool {
+	return s.CostUnpricedEvents > 0 || s.UnmeteredEvents > 0
 }
 
 // UsageBudgetStateCount holds the count of open-window usage_budget_state rows
@@ -132,18 +158,15 @@ type UsageBudgetStateCount struct {
 // UsageBudgetStore defines persistence operations for raw-token budget state
 // and scope-counter window sums (Tokenomics P3.1, P3.3).
 type UsageBudgetStore interface {
-	// SumUsageScopeCounterTokens returns the saturating SUM(tokens_summable)
-	// from usage_scope_counters_daily for (scopeKind, counterScopeID) over the
-	// half-open UTC day range [fromDayUTC, toDayUTC). For ScopeKind ==
-	// "user_project", counterScopeID is "<user_id>:<project_id>".
-	SumUsageScopeCounterTokens(ctx context.Context, scopeKind, counterScopeID string, fromDayUTC, toDayUTC time.Time) (int64, error)
+	// SumUsageScopeCounterWindow returns saturating token and USD cost counter
+	// sums (plus unpriced/unmetered counts) from usage_scope_counters_daily for
+	// (scopeKind, counterScopeID) over [fromDayUTC, toDayUTC).
+	SumUsageScopeCounterWindow(ctx context.Context, scopeKind, counterScopeID string, fromDayUTC, toDayUTC time.Time) (UsageBudgetCounterSum, error)
 
-	// SumUsageGroupRollupTokens returns the saturating SUM(tokens_summable)
-	// from usage_group_rollups_daily across ALL origins ("ingest" and every
-	// "seed:<episode_id>") for (groupID, projectScopeID) over the half-open UTC
-	// day range [fromDayUTC, toDayUTC). projectScopeID == "" selects the
-	// system-wide pool.
-	SumUsageGroupRollupTokens(ctx context.Context, groupID, projectScopeID string, fromDayUTC, toDayUTC time.Time) (int64, error)
+	// SumUsageGroupRollupWindow returns saturating token and USD cost sums
+	// (plus unpriced/unmetered counts) from usage_group_rollups_daily across all
+	// origins for (groupID, projectScopeID) over [fromDayUTC, toDayUTC).
+	SumUsageGroupRollupWindow(ctx context.Context, groupID, projectScopeID string, fromDayUTC, toDayUTC time.Time) (UsageBudgetCounterSum, error)
 
 	// OpenUsageGroupChargingEpisode ensures an open charging episode exists for
 	// groupID under a single per-group advisory lock. If an open episode
@@ -191,12 +214,10 @@ type UsageBudgetStore interface {
 	// from the overlapping episodes (each event counted at most once).
 	QueryGroupMemberUsageBreakdown(ctx context.Context, groupID, projectScopeID string, episodes []*UsageGroupSeedEpisode, windowStartUTC, windowEndUTC time.Time) ([]UsageGroupMemberBreakdown, error)
 
-	// SumUsageScopeCounterTokensByPrefix returns a map of counterScopeID ->
-	// saturating SUM(tokens_summable) from usage_scope_counters_daily for
-	// scopeKind over [fromDayUTC, toDayUTC) whose scope_id starts with
-	// scopeIDPrefix (e.g. "<user_id>:" for ScopeKind == "user_project").
-	// Returns an empty map when no counter rows match.
-	SumUsageScopeCounterTokensByPrefix(ctx context.Context, scopeKind, scopeIDPrefix string, fromDayUTC, toDayUTC time.Time) (map[string]int64, error)
+	// SumUsageScopeCounterWindowByPrefix returns a map of counterScopeID ->
+	// UsageBudgetCounterSum from usage_scope_counters_daily for scopeKind over
+	// [fromDayUTC, toDayUTC) whose scope_id starts with scopeIDPrefix.
+	SumUsageScopeCounterWindowByPrefix(ctx context.Context, scopeKind, scopeIDPrefix string, fromDayUTC, toDayUTC time.Time) (map[string]UsageBudgetCounterSum, error)
 
 	// GetUsageBudgetState returns the usage_budget_state row for key, or
 	// ErrNotFound if no row exists yet.

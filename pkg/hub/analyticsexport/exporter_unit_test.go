@@ -178,11 +178,13 @@ func TestUsageExportRecordFromStore_MapsAllFieldsAndNormalizes(t *testing.T) {
 func TestUsageExportRecordV1_MatchesEntUsageEventColumns(t *testing.T) {
 	notExportedCols := map[string]bool{
 		"id": true,
-		// Hub-computed prospective cost columns are not exported; BigQuery prices independently via usage_priced and is authoritative.
+		// Hub-computed prospective cost and USD budget charge columns are not exported; BigQuery prices independently via usage_priced and is authoritative.
 		"cost_usd_nanos":       true,
 		"cost_source":          true,
 		"cost_unpriced_reason": true,
 		"pricing_revision":     true,
+		"budget_charge_nanos":  true,
+		"cost_counts_unpriced": true,
 	}
 	var wantCols []string
 	for _, col := range usageevent.Columns {

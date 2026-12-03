@@ -1348,17 +1348,17 @@ func (e *errHarnessConfigStore) GetHarnessConfigBySlug(context.Context, string, 
 }
 
 // transientBudgetCounterStore injects a transient store error on
-// SumUsageScopeCounterTokens once armed, without reassigning srv.store (O1).
+// SumUsageScopeCounterWindow once armed, without reassigning srv.store.
 type transientBudgetCounterStore struct {
 	store.Store
 	armed atomic.Bool
 }
 
-func (f *transientBudgetCounterStore) SumUsageScopeCounterTokens(ctx context.Context, scopeKind, scopeID string, start, end time.Time) (int64, error) {
+func (f *transientBudgetCounterStore) SumUsageScopeCounterWindow(ctx context.Context, scopeKind, scopeID string, start, end time.Time) (store.UsageBudgetCounterSum, error) {
 	if f.armed.Load() {
-		return 0, errors.New("transient budget store blip")
+		return store.UsageBudgetCounterSum{}, errors.New("transient budget store blip")
 	}
-	return f.Store.SumUsageScopeCounterTokens(ctx, scopeKind, scopeID, start, end)
+	return f.Store.SumUsageScopeCounterWindow(ctx, scopeKind, scopeID, start, end)
 }
 
 func TestTokenBudgetAdmission_ReincarnateWorkerTransientErrorDoesNotStrand(t *testing.T) {

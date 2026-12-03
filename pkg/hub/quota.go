@@ -420,11 +420,10 @@ func countsAcrossSubjects(limitName string) bool {
 	return limitName == store.LimitMaxAgentsPerProject
 }
 
-// pooledGroupLimit reports whether limitName is a pooled user-group token
-// budget limit (Tokenomics P3.3, §4.4).
+// pooledGroupLimit reports whether limitName is a pooled user-group usage
+// budget limit (Tokenomics P3.3, P9.2b, §4.4).
 func pooledGroupLimit(limitName string) bool {
-	return limitName == store.LimitLLMTokensPerGroupDay ||
-		limitName == store.LimitLLMTokensPerGroupMonth
+	return store.IsPooledGroupBudgetLimit(limitName)
 }
 
 // countActive is Reserve's count of active reservations: the scope-wide
@@ -738,7 +737,7 @@ func (qs *QuotaService) resolveEffectiveLimitWithSource(ctx context.Context, lim
 // most-generous binding merge rule as ResolveEffectiveLimit:
 //   - If subjectID is non-empty, user bindings and direct group bindings are
 //     collected alongside system_default bindings; if subjectID is empty (e.g.
-//     project-pooled llm_tokens_per_project_* limits), only system_default
+//     project-pooled llm_tokens_per_project_* / llm_cost_usd_per_project_* limits), only system_default
 //     bindings are collected.
 //   - If no matching binding exists, falls back to LimitDefinition.DefaultValue
 //     with action = pause_new (0 or negative means unlimited).
@@ -755,8 +754,8 @@ func (qs *QuotaService) ResolveEffectiveTokenLimit(ctx context.Context, limitDef
 
 // tokenLimitEvalCache caches system_default bindings and per-subject
 // user+group bindings within a single EvaluateIngestedEvents or
-// IsScopeExhaustedForAction call so evaluating all 6 raw-token limits for a
-// user/project does not repeat identical store queries.
+// IsScopeExhaustedForAction call so evaluating all active usage budget limits
+// for a user/project does not repeat identical store queries.
 type tokenLimitEvalCache struct {
 	qs     *QuotaService
 	strict bool

@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/clitime"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -748,7 +749,7 @@ func TestUsageCLI_FormatUSDMicros(t *testing.T) {
 		{1_234_567_890, "$1,234.57"},
 	}
 	for _, tc := range tests {
-		assert.Equal(t, tc.want, formatUSDMicros(tc.micros), "micros=%d", tc.micros)
+		assert.Equal(t, tc.want, pricing.FormatUSDMicros(tc.micros), "micros=%d", tc.micros)
 	}
 }
 

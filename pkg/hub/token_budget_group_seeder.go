@@ -325,7 +325,7 @@ func (gs *GroupBudgetSeeder) ReconcileMissingSeeds(ctx context.Context) (int, er
 	//    admin API.
 	monthStart, monthEnd := utcMonthWindow(now)
 	earliestCreatedByGroup := make(map[string]time.Time)
-	for _, limitName := range []string{store.LimitLLMTokensPerGroupDay, store.LimitLLMTokensPerGroupMonth} {
+	for _, limitName := range store.PooledGroupBudgetLimitNames() {
 		def, err := gs.store.GetLimitDefinitionByName(ctx, limitName)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {

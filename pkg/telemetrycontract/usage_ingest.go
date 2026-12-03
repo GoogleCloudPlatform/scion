@@ -202,6 +202,7 @@ type UsageEnforcement struct {
 type UsageBudgetNotice struct {
 	State       string `json:"state"`
 	Limit       string `json:"limit"`
+	Unit        string `json:"unit,omitempty"`
 	ScopeKind   string `json:"scopeKind"`
 	Consumed    int64  `json:"consumed"`
 	Max         int64  `json:"max"`

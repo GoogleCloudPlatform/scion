@@ -173,21 +173,21 @@ func TestUsageGroupSeedStore_EpisodeLifecycleAndDayMonthNoCollision(t *testing.T
 
 	// Both month and day windows read the exact same episode seed (500) + ingest (175) = 675
 	// (O6: ep-ev-already-charged MUST NOT be double-counted by the seed).
-	sumMonth, err := cs.SumUsageGroupRollupTokens(ctx, gTarget.ID, "", nov01, dec01)
+	sumMonth, err := cs.SumUsageGroupRollupWindow(ctx, gTarget.ID, "", nov01, dec01)
 	require.NoError(t, err)
-	assert.Equal(t, int64(675), sumMonth)
+	assert.Equal(t, int64(675), sumMonth.TokensSummable)
 
-	sumDay, err := cs.SumUsageGroupRollupTokens(ctx, gTarget.ID, "", nov10, nov11)
+	sumDay, err := cs.SumUsageGroupRollupWindow(ctx, gTarget.ID, "", nov10, nov11)
 	require.NoError(t, err)
-	assert.Equal(t, int64(675), sumDay)
+	assert.Equal(t, int64(675), sumDay.TokensSummable)
 
-	sumProj1, err := cs.SumUsageGroupRollupTokens(ctx, gTarget.ID, proj1, nov01, dec01)
+	sumProj1, err := cs.SumUsageGroupRollupWindow(ctx, gTarget.ID, proj1, nov01, dec01)
 	require.NoError(t, err)
-	assert.Equal(t, int64(475), sumProj1)
+	assert.Equal(t, int64(475), sumProj1.TokensSummable)
 
-	sumProj2, err := cs.SumUsageGroupRollupTokens(ctx, gTarget.ID, proj2, nov01, dec01)
+	sumProj2, err := cs.SumUsageGroupRollupWindow(ctx, gTarget.ID, proj2, nov01, dec01)
 	require.NoError(t, err)
-	assert.Equal(t, int64(200), sumProj2)
+	assert.Equal(t, int64(200), sumProj2.TokensSummable)
 
 	// O3: Late uncharged event uploaded AFTER episode 1 finalized (EventTS=tPre, ReceivedAt=tAct1+10m)
 	// must be excluded from QueryGroupMemberUsageBreakdown so breakdown matches the pool total.
@@ -222,9 +222,9 @@ func TestUsageGroupSeedStore_EpisodeLifecycleAndDayMonthNoCollision(t *testing.T
 	require.NoError(t, err)
 	assert.False(t, resNoop.DidMutate)
 
-	sumMonthAfter, err := cs.SumUsageGroupRollupTokens(ctx, gTarget.ID, "", nov01, dec01)
+	sumMonthAfter, err := cs.SumUsageGroupRollupWindow(ctx, gTarget.ID, "", nov01, dec01)
 	require.NoError(t, err)
-	assert.Equal(t, int64(675), sumMonthAfter, "leaver A's spend must NEVER be refunded")
+	assert.Equal(t, int64(675), sumMonthAfter.TokensSummable, "leaver A's spend must NEVER be refunded")
 
 	// 4. Deactivate -> gap spend -> reactivate (Episode 2):
 	//    Close episode 1 at Nov 10 18:00 (no active bindings exist in store).
@@ -275,13 +275,13 @@ func TestUsageGroupSeedStore_EpisodeLifecycleAndDayMonthNoCollision(t *testing.T
 	assert.True(t, res2.Episode.Finalized)
 
 	// Total = ep1 (500 seed + 175 ingest = 675) + ep2 gap (200) = 875; proj1 = 475 + 200 = 675; proj2 = 200.
-	sumTotal, err := cs.SumUsageGroupRollupTokens(ctx, gTarget.ID, "", nov01, dec01)
+	sumTotal, err := cs.SumUsageGroupRollupWindow(ctx, gTarget.ID, "", nov01, dec01)
 	require.NoError(t, err)
-	assert.Equal(t, int64(875), sumTotal)
+	assert.Equal(t, int64(875), sumTotal.TokensSummable)
 
-	sumProj1After, err := cs.SumUsageGroupRollupTokens(ctx, gTarget.ID, proj1, nov01, dec01)
+	sumProj1After, err := cs.SumUsageGroupRollupWindow(ctx, gTarget.ID, proj1, nov01, dec01)
 	require.NoError(t, err)
-	assert.Equal(t, int64(675), sumProj1After)
+	assert.Equal(t, int64(675), sumProj1After.TokensSummable)
 
 	// Breakdown across overlapping episodes sums to 875 (A=475, B=320, C=80); late 1000-token event excluded (O3).
 	eps, err := cs.ListUsageGroupSeedEpisodesOverlapping(ctx, gTarget.ID, nov01, dec01)
@@ -364,16 +364,16 @@ func TestUsageGroupSeedStore_CloseBeforeCutoffNoDoubleSeed(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	poolSumA, err := cs.SumUsageGroupRollupTokens(ctx, gA.ID, "", nov01, dec01)
+	poolSumA, err := cs.SumUsageGroupRollupWindow(ctx, gA.ID, "", nov01, dec01)
 	require.NoError(t, err)
-	assert.Equal(t, int64(1000), poolSumA, "R1: pool must not double-count [ended_at, cutoff_at)")
+	assert.Equal(t, int64(1000), poolSumA.TokensSummable, "R1: pool must not double-count [ended_at, cutoff_at)")
 
 	epsA, err := cs.ListUsageGroupSeedEpisodesOverlapping(ctx, gA.ID, nov01, dec01)
 	require.NoError(t, err)
 	bdA, err := cs.QueryGroupMemberUsageBreakdown(ctx, gA.ID, "", epsA, nov01, dec01)
 	require.NoError(t, err)
 	require.Len(t, bdA, 1)
-	assert.Equal(t, poolSumA, bdA[0].TokensSummable, "R1: pool total must equal breakdown sum")
+	assert.Equal(t, poolSumA.TokensSummable, bdA[0].TokensSummable, "R1: pool total must equal breakdown sum")
 
 	// Variant B: toggle-back-within-2m (close at T+30s, reopen at T+90s < prev.cutoff_at = T+120s).
 	gB := &store.Group{ID: uuid.NewString(), Name: "r1-gb", Slug: "r1-gb-" + uuid.NewString()[:8], GroupType: store.GroupTypeExplicit}
@@ -400,16 +400,16 @@ func TestUsageGroupSeedStore_CloseBeforeCutoffNoDoubleSeed(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	poolSumB, err := cs.SumUsageGroupRollupTokens(ctx, gB.ID, "", nov01, dec01)
+	poolSumB, err := cs.SumUsageGroupRollupWindow(ctx, gB.ID, "", nov01, dec01)
 	require.NoError(t, err)
-	assert.Equal(t, int64(1000), poolSumB, "R1 toggle-within-2m: must not double-count")
+	assert.Equal(t, int64(1000), poolSumB.TokensSummable, "R1 toggle-within-2m: must not double-count")
 
 	epsB, err := cs.ListUsageGroupSeedEpisodesOverlapping(ctx, gB.ID, nov01, dec01)
 	require.NoError(t, err)
 	bdB, err := cs.QueryGroupMemberUsageBreakdown(ctx, gB.ID, "", epsB, nov01, dec01)
 	require.NoError(t, err)
 	require.Len(t, bdB, 1)
-	assert.Equal(t, poolSumB, bdB[0].TokensSummable)
+	assert.Equal(t, poolSumB.TokensSummable, bdB[0].TokensSummable)
 }
 
 func TestUsageGroupSeedStore_LargeMemberSetExceedsSQLiteParamLimit(t *testing.T) {
@@ -477,9 +477,9 @@ func TestUsageGroupSeedStore_LargeMemberSetExceedsSQLiteParamLimit(t *testing.T)
 
 	nov01 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	dec01 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	sum, err := cs.SumUsageGroupRollupTokens(ctx, gLarge.ID, "", nov01, dec01)
+	sum, err := cs.SumUsageGroupRollupWindow(ctx, gLarge.ID, "", nov01, dec01)
 	require.NoError(t, err)
-	assert.Equal(t, int64(450), sum)
+	assert.Equal(t, int64(450), sum.TokensSummable)
 
 	eps, err := cs.ListUsageGroupSeedEpisodesOverlapping(ctx, gLarge.ID, nov01, dec01)
 	require.NoError(t, err)
@@ -688,7 +688,7 @@ func TestUsageGroupSeedRollup_RespectsReceivedAtCutoff(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	poolSum, err := cs.SumUsageGroupRollupTokens(ctx, g.ID, "", nov01, dec01)
+	poolSum, err := cs.SumUsageGroupRollupWindow(ctx, g.ID, "", nov01, dec01)
 	require.NoError(t, err)
 	eps, err := cs.ListUsageGroupSeedEpisodesOverlapping(ctx, g.ID, nov01, dec01)
 	require.NoError(t, err)
@@ -699,7 +699,7 @@ func TestUsageGroupSeedRollup_RespectsReceivedAtCutoff(t *testing.T) {
 	for _, m := range bd {
 		breakdownSum += m.TokensSummable
 	}
-	assert.Equal(t, int64(400), poolSum, "seed rollup must exclude late event with received_at > ep.CutoffAt")
+	assert.Equal(t, int64(400), poolSum.TokensSummable, "seed rollup must exclude late event with received_at > ep.CutoffAt")
 	assert.Equal(t, int64(400), breakdownSum, "member breakdown must include only on-time event")
-	assert.Equal(t, breakdownSum, poolSum, "pool rollup sum and member breakdown sum must match")
+	assert.Equal(t, breakdownSum, poolSum.TokensSummable, "pool rollup sum and member breakdown sum must match")
 }
