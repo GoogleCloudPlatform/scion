@@ -104,7 +104,7 @@ With the `hub.attachment_artifacts` experiment on, agents send and receive attac
 The native web chat includes a complete suite of collaboration and developer productivity tools (Phases 0–5):
 
 #### 1. Message Context Menu
-Clicking the **More actions** (`⋯`) button in a message's header, right-clicking a message (on desktop), or tapping it (on touch devices without hover) opens a **context menu** providing several per-message actions. On touch devices, taps on links, buttons, mentions, and reply previews keep their normal behavior:
+Clicking the **More actions** (`⋯`) button in a message's header, right-clicking a message (on desktop), or tapping it (on touch devices without hover) opens a **context menu** providing several per-message actions. On touch devices, taps on links, buttons, mentions, and reply previews keep their normal behavior. On a deleted message, the menu offers only **Copy link to msg**:
 - **Reply / Quote**: Quote a previous message with full backend support for reply-threading, maintaining clear context in fast-moving development discussions. Choosing **Reply** moves focus to the composer so you can start typing immediately.
 - **Edit / Delete**: Edit or delete your own messages (in a project thread, **Edit message** requires `edit_own` via `project.chat_post` and `inbox:write`, while **Delete message** requires `delete_own` via `project.read` and `inbox:write`).
 - **Copy link to msg** (`copy-link`): Copy a direct permalink to the message in the thread.
@@ -146,6 +146,42 @@ You can star messages in project space threads and in direct messages, with agen
 - **Jump to message in conversation**: In the starred-only view, this menu action switches the rail back to **All** and opens the full conversation at the message, highlighted. Browser Back returns to the starred-only view where you left it. **Reply** and **Edit** also open the full conversation first.
 - **Keyboard**: The message list is a single Tab stop on one message's **More actions** button. Up, Down, Home and End move it between messages, and Enter, Space, Shift+F10 or the context-menu key open that message's menu. Escape closes a menu or the header list and returns focus to where you were.
 - **Privacy, access, and lifecycle**: Stars are private to your account. Other participants cannot see what you starred, and nothing about your stars is shown to them. Every list checks your current access: if you lose access to a conversation, its stars are hidden, and they come back if your access is restored. Starred messages always show their current text. Promoting an agent DM to a project thread carries its messages' stars into the thread. A deleted message is removed from every starred list in the same transaction, and so are the stars of a deleted conversation, project or account, with background upkeep purging any orphaned stars. See [Starred messages maintenance](/scion/hosted/single-node/hub-server/#starred-messages-maintenance).
+
+#### Emoji Reactions
+
+:::note[Experimental]
+Reactions are behind the `web.chat_reactions` [experiment](/scion/reference/experiments/#server-experiments-with-notes) (alpha, off by default). While it is off, the reaction controls are hidden, the reaction routes answer `404 experiment_disabled`, and messages carry no reaction summaries.
+:::
+
+You can react to any live message in a native project thread or direct message with one of 12 emoji, including your own messages and messages from agents. Reactions are a lightweight way to acknowledge or approve something without posting a message. They are also **semantic**: agents can read them, and agents involved in the message get a notice (see [Reactions and agents](#reactions-and-agents)). Reactions are not available in conversations bridged to an external channel such as Slack or Discord.
+
+- **Adding a reaction**: Choose **Add reaction** (the smiley button beside the message's **More actions** button) to open a grid of the 12 emoji, then pick one. A message that already has reactions shows them as **chips** under its text, followed by an **Add reaction** chip that opens the same grid. The emoji you have already used on the message are highlighted in the grid.
+- **Toggling with chips**: Each chip shows an emoji and how many people and agents used it. Your own reactions are highlighted. Click a chip to add that emoji, or to remove it if it is yours. Hovering over a chip lists up to 10 of the people and agents who reacted, followed by "and N others".
+- **Touch screens**: Long-press a message to open its menu. At 768px wide or narrower the menu opens as a bottom action sheet, with a **Quick reactions** row of all 12 emoji above the menu actions.
+- **Keyboard**: When **Add reaction** has focus, Enter or Space opens the grid with focus on the first emoji. The arrow keys move between emoji (wrapping at the edges), Home and End jump to the first and last, Enter or Space picks the focused emoji, and Escape closes the grid. Both Enter and Escape return focus to the button that opened the grid. A focused chip toggles with Enter or Space.
+- **Who can react**: In a project thread, reacting needs the same `project.chat_post` permission as posting (see [Chat posting](/scion/hosted/ha/permissions/#chat-posting)). Read-only members see the chips but cannot click them, and the **Add reaction** controls are hidden for them. In a direct message, both parties can react. An agent can react where it could post.
+- **Edits and deletes**: Reactions stay on a message when it is edited. Deleting a message removes its reactions and hides the reaction controls. Deleting a conversation or a project removes the reactions in it, and deleting a user account removes the reactions that user made. The `[reaction]` history lines described below stay, and contain no text from the message.
+- **No unread or notification effect**: Adding or removing a reaction never marks a conversation unread, never moves it up the rail, never unarchives it, and never creates a bell notification or popup. In the web chat, reactions show only as chips, never as separate messages.
+- **Live updates**: Everyone viewing the conversation sees chips change as soon as someone reacts, and an open thread catches up after a dropped connection.
+
+The 12 emoji, with the shortcode names used by the CLI and the API:
+
+| Emoji | Name | Emoji | Name | Emoji | Name |
+|---|---|---|---|---|---|
+| 👍 | `+1` | 😄 | `smile` | ❌ | `x` |
+| 👎 | `-1` | 😕 | `confused` | 🚀 | `rocket` |
+| ❤️ | `heart` | 👀 | `eyes` | 🙏 | `pray` |
+| 🎉 | `tada` | ✅ | `white_check_mark` | 🛑 | `stop_sign` |
+
+##### Reactions and agents
+
+The Hub assigns **no meaning** to any emoji: 🛑 does not stop an agent, and 👍 does not approve anything by itself. What an emoji means is up to your team, prompts and templates. For example, a template can tell its agents that "👍 on a plan means go ahead, 🛑 means stop and ask".
+
+- **Reading reactions**: Agents and CLI users see reactions in conversation history. `scion conversation messages`, `catch-up`, `get-message` and `watch` show each reaction add or removal as its own `[reaction]` line, in order, and a `reactions:` summary under each message that has reactions; with `--json`, messages carry `reactions` and reaction rows carry `reactionEvent`. `scion conversation reactions <ref> <message-id>` lists everyone who reacted, with the time of each reaction, which an agent can compare with the message's `editedAt` to tell whether a 👍 came before an edit. To react from the CLI, use `scion conversation react <ref> <message-id> <emoji> [--remove]`. See the [CLI Reference](/scion/reference/cli/#scion-conversation-alias-conv).
+- **Who gets a notice**: When a reaction is added or removed, the Hub pushes a notice to the message's sender, if that is an agent, and to every agent the message was delivered to: its recipient, agents @-mentioned in it, and the conversation's default agent only when the message was routed to it. If a message to a group led with an @-mention, the mentioned agent got it and the default agent did not, so the default agent gets no notice. Agents that only belong to the conversation get nothing. The person or agent who reacted is never notified, and neither is an agent they are not allowed to message.
+- **Throttling**: Additions and removals both send notices, but at most 6 per reactor, message and recipient in any 10 minutes. Further changes are still recorded in history, so the agent sees the final state on its next read.
+- **Delivery**: Reacting does not wait for notices. The Hub saves the reaction, updates everyone's chips and answers right away, then sends the notices in the background. Each notice follows the rules of an ordinary message: an agent that Scion suspended as idle is woken for it, a notice waits until the agent's session is ready, and a notice to an agent that is stopped or that someone suspended fails as unreachable, as an ordinary send would (see [Delivery failures](#delivery-failures)). It arrives as `type: "message"` from the reactor, with a body such as `alice reacted 👍 (+1) to your message 1a2b3c4d… "Plan: migrate the…"`. The quoted excerpt of the message is computed at delivery time and is left out if the message has since been deleted. See [Inbound Message Type Discrimination](#3-inbound-message-type-discrimination) for the metadata that identifies a reaction notice. Notices are signals and may arrive out of order: an agent can get the removal before the addition. Each change has its own `reaction_event_id`. For the current state, read the `[reaction]` entries in conversation history, which are in order, or run `scion conversation reactions`.
+- **Messages from before the experiment**: The Hub records which agents a message reached only while `web.chat_reactions` is on. For an older message, only the sender agent and the agent the message was addressed to get a notice.
 
 ---
 
@@ -439,6 +475,11 @@ scion conversation catch-up @tech-lead --since 2h
 # Retrieve a single message by ID
 scion conversation get-message conv:a1b2c3d4-... msg-uuid-here
 
+# React to a message, remove the reaction, or list who reacted (requires web.chat_reactions)
+scion conversation react "#sprint-planning" msg-uuid-here +1
+scion conversation react "#sprint-planning" msg-uuid-here +1 --remove
+scion conversation reactions "#sprint-planning" msg-uuid-here
+
 # List participants in a conversation
 scion conversation participants "#sprint-planning"
 
@@ -673,6 +714,8 @@ When a person sends a message, the envelope's `metadata` carries their IANA time
 | **`reply`** | A reply to a message you previously sent. Routes to the original sender agent, not the thread default. `reply_to` is the ID of the message being replied to, and `reply_context` holds its first 32 characters. | Read and act on it like a `message`. |
 | **`mention`** | You were @mentioned in a chat message whose primary recipient is someone else. `to` lists every agent the message engaged, including you. | Treat as FYI unless explicitly directed otherwise. |
 | **`event`** | A notice generated by Scion rather than written to you. The `event` object says what happened: `event.type` is one of `agent.state-changed` (an agent you subscribe to changed state; `event.subject` names the agent and `event.status` the state, for example `COMPLETED` or `STALLED`), `schedule.fired` (a scheduled message; `msg` is the scheduled text), `delivery.failed` (a delivery status notice for a message you sent, distinguished by `event.status`: `DELIVERY_FAILED` when it was not delivered, `DELIVERY_DEFERRED` when it was saved for an agent that is reincarnating, or `DELIVERY_UNCONFIRMED` when a pending delivery expired after 10 minutes — delivery is unconfirmed, it may have been delivered; check before resending; do not blindly resend), `port.exposed`, or `artifact.review`. | Act on a `schedule.fired` message's text; on `DELIVERY_UNCONFIRMED`, check whether the recipient received the message before resending; treat the others as FYI or follow the instructions in the notice. |
+
+**Reaction notices.** When someone reacts to a message you sent or received in a native conversation (the `web.chat_reactions` experiment), you get a `type: "message"` from the reactor whose `metadata` carries `reaction_op` (`add` or `remove`), `reaction_emoji` (the glyph), `reaction_name` (its shortcode, such as `+1`), `reaction_target_id` (the message reacted to) and `reaction_event_id` (the matching `[reaction]` row in conversation history). Only the Hub sets these keys. The Hub stores the notice as a `reaction-notice` message, which conversation history and `get-message` do not show. See [Reactions and agents](#reactions-and-agents).
 
 :::note[Conversation Model Migration]
 The messaging system has transitioned to a conversation-based model where messages carry a `conversation_id` and are addressed to conversations rather than agents directly. The `scion conversation` CLI command (alias `conv`) provides full management of conversations — listing, viewing messages, creating group conversations, managing participants, and more (see [Conversation Management](#conversation-management) above). Inbound messages name their conversation in the envelope's `conversation` object (`id`, `kind`, `surface`, and `name` when it has one). The object is omitted when a delivery has no conversation, for example broadcasts, mentions fanned out from an agent's message, and notifications. Agents should discriminate on the envelope `type` values described above; the send types used by `scion message` and the API (such as `instruction`, `state-change` or `group-set`) are not shown to the recipient.

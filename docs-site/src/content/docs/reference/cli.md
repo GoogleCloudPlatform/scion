@@ -657,6 +657,9 @@ Conversations are referenced using one of three forms:
     - `catch-up <conversation-ref>`: Show recent messages in a conversation.
     - `watch <conversation-ref>`: Wait for new messages in a conversation via server-side long-polling (host-only). See [`scion conversation watch`](#scion-conversation-watch) below.
     - `group <command>`: Manage the project's thread groups. See [`scion conversation group`](#scion-conversation-group) below.
+    - `react <conversation-ref> <message-id> <emoji>`: Add an emoji reaction to a live message in a native conversation, or remove your own with `--remove` (requires the [`web.chat_reactions`](/scion/reference/experiments/#server-experiments-with-notes) experiment). `<message-id>` is the full message UUID. `<emoji>` is a glyph or its bare shortcode, without colons, from the 12-emoji set: `👍` (`+1`), `👎` (`-1`), `❤️` (`heart`), `🎉` (`tada`), `😄` (`smile`), `😕` (`confused`), `👀` (`eyes`), `✅` (`white_check_mark`), `❌` (`x`), `🚀` (`rocket`), `🙏` (`pray`), `🛑` (`stop_sign`). Adding a reaction you already have, or removing one you do not have, changes nothing and succeeds. Prints `Reacted <glyph> to message <id>` (or `Already reacted …`, `Removed …`, `No <glyph> reaction to remove …`), naming the emoji by its glyph even when you passed a shortcode, followed by the message's `reactions:` summary line. The Hub assigns no meaning to any emoji. A change also notifies the agents involved in the message; see [Reactions and agents](/scion/hosted/user/messaging/#reactions-and-agents). Available in agent mode and on Windows.
+    - `reactions <conversation-ref> <message-id>`: List every reaction on a message: for each emoji, its shortcode, its count (with `(including you)` when you reacted), and every actor with their kind and the time they reacted (requires `web.chat_reactions`). Prints `No reactions.` when there are none. Available in agent mode and on Windows.
+- **Reactions in message output:** With `web.chat_reactions` on, `messages`, `catch-up`, `get-message` and [`watch`](#scion-conversation-watch) show each reaction add or removal as its own history entry, in order, rendered as a line such as `[reaction] Alice Smith 👍 (+1) on code-reviewer's message 1a2b3c4d… "Plan: migrate the…"` or `[reaction] Alice Smith removed 👍 (+1) on …`. The reactor and the target's sender are shown by display name for a person and by slug for an agent; the target's sender and the excerpt (up to 60 characters) are left out when the target was deleted. A message that has reactions gets a summary line under it, such as `reactions: 👍 2 (alice, bob) · 👀 1 (code-reviewer)`, naming up to 10 actors per emoji followed by `+N more`; `get-message` shows it as a `REACTIONS` row, a reaction entry as a `REACTION` row, and an edited message's `EDITED AT`. With `--json`, messages carry the `reactions`, `reactionEvent` and `editedAt` fields from the Hub. The notices pushed to agents are not shown.
 - **Flags (on `list`):**
     - `--kind <string>`: Filter by kind (`direct`, `group`).
     - `--surface <string>`: Filter by surface (`native`, `discord`, `slack`, etc.).
@@ -690,6 +693,11 @@ Conversations are referenced using one of three forms:
     - `--attachment <id|name>`: Save only the attachment with this exact ID or name (repeatable). An unmatched value fails before anything is downloaded. Requires `--save-attachments`.
     - `--force`: Overwrite existing files. Requires `--save-attachments`.
     - `--include-published`: Also download attachments that were published as artifacts. Requires `--save-attachments`.
+- **Flags (on `react`):**
+    - `--remove`: Remove your reaction instead of adding it.
+    - `--json`: Output the Hub's response in JSON format (`changed`, `reactions`, `historyMessageId`, and `pushed`, the agents considered for a notice with their delivery state).
+- **Flags (on `reactions`):**
+    - `--json`: Output in JSON format (`rev` and `items`, each with every actor).
 
 ### `scion conversation watch`
 
@@ -699,7 +707,7 @@ Waits for new messages in a conversation using server-side long-polling (`GET /a
 
 - **Modes:**
     - **One-shot (`--once`):** Blocks until at least one matching message arrives (returning the available batch up to `--limit`) or `--timeout` elapses, prints the result, and exits. Under `--json`, prints a single compact JSON object matching the HTTP response (`events`, `nextCursor`, `hasMore`, `truncated`, `timedOut`, `retryAfterMs`) — including on timeout (`exit 124`). In plain output, prints `next-cursor: <cursor>` to stderr.
-    - **Stream (default, without `--once`):** Loops long-poll requests continuously, advancing the cursor in memory and retrying transient network/5xx/429 errors with jittered backoff. Plain output prints each message as `[<timestamp>] <sender> -> <recipient>` followed by its body, and writes `next-cursor: <cursor>` to stderr on exit. Under `--json`, emits NDJSON (one compact `Event` object per line, flushed per event) plus a cursor heartbeat line (`{"type":"cursor","nextCursor":"..."}`) when a poll times out empty.
+    - **Stream (default, without `--once`):** Loops long-poll requests continuously, advancing the cursor in memory and retrying transient network/5xx/429 errors with jittered backoff. Plain output prints each message as `[<timestamp>] <sender> -> <recipient>` followed by its body and, when the message has reactions, an indented `reactions:` summary line; a reaction entry prints as `[<timestamp>] [reaction] …` (see [Reactions in message output](#scion-conversation-alias-conv)). It writes `next-cursor: <cursor>` to stderr on exit. Under `--json`, emits NDJSON (one compact `Event` object per line, flushed per event) plus a cursor heartbeat line (`{"type":"cursor","nextCursor":"..."}`) when a poll times out empty.
 - **Flags:**
     - `--once`: Return as soon as at least one matching message arrives, or on `--timeout`.
     - `--timeout <duration>`: Total time budget (`0` means wait indefinitely). Reaching it exits `124` in `--once` mode and `0` in stream mode.
