@@ -2150,7 +2150,6 @@ func TestCommandRunExec_D1a_CrashAfterRecordMessageRecoveredBySweeper(t *testing
 		ID:             api.NewUUID(),
 		ProjectID:      req.ProjectID,
 		ConversationID: req.ConversationID,
-		ThreadID:       req.ChatKey,
 		Sender:         "system:hub",
 		SenderID:       "system:hub",
 		Recipient:      "agent:" + f.asker.Slug,

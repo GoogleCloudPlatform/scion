@@ -183,7 +183,6 @@ func TestGetMessage_IncludesAttachments(t *testing.T) {
 		Type:           "instruction",
 		Channel:        "web",
 		ConversationID: dm.ID,
-		ThreadID:       dm.ExternalRef,
 		DispatchState:  store.MessageDispatchDispatched,
 		CreatedAt:      now,
 	}
@@ -236,7 +235,6 @@ func TestGetMessage_IncludesAttachments(t *testing.T) {
 		Type:           "instruction",
 		Channel:        "web",
 		ConversationID: dm.ID,
-		ThreadID:       dm.ExternalRef,
 		DispatchState:  store.MessageDispatchDispatched,
 		CreatedAt:      now,
 	}

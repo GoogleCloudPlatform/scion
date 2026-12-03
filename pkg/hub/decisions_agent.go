@@ -558,13 +558,7 @@ func (s *Server) handleAgentDecisionInterpreted(w http.ResponseWriter, r *http.R
 	// rule-proposal decision cards (would hide the card while leaving the
 	// proposal pending).
 	for _, d := range resolved {
-		ck := d.ChatKey
-		if ck == "" && d.MessageID != "" {
-			if msg, merr := s.store.GetMessage(ctx, d.MessageID); merr == nil && msg != nil {
-				ck = msg.ThreadID
-			}
-		}
-		if _, isRP := isRuleProposalChatKey(ck); isRP {
+		if _, isRP := isRuleProposalChatKey(d.ChatKey); isRP {
 			writeError(w, http.StatusConflict, ErrCodeConflict,
 				"agents cannot record interpreted answers for rule-proposal decision cards", nil)
 			return
@@ -1048,13 +1042,7 @@ func (s *Server) handleAgentDecisionWithdraw(w http.ResponseWriter, r *http.Requ
 	for _, key := range parsed.Keys {
 		if versions, gerr := s.store.GetAgentDecisionVersions(ctx, agentID, key); gerr == nil {
 			for _, v := range versions {
-				ck := v.ChatKey
-				if ck == "" && v.MessageID != "" {
-					if msg, merr := s.store.GetMessage(ctx, v.MessageID); merr == nil && msg != nil {
-						ck = msg.ThreadID
-					}
-				}
-				if _, isRP := isRuleProposalChatKey(ck); isRP {
+				if _, isRP := isRuleProposalChatKey(v.ChatKey); isRP {
 					writeError(w, http.StatusConflict, ErrCodeConflict,
 						"rule-proposal decision cards cannot be withdrawn via the decisions API; withdraw the proposal instead", nil)
 					return

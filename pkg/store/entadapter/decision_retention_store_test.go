@@ -1381,7 +1381,7 @@ func TestDecisionRetentionStore_ReplacementChainPreservationAndPurge(t *testing.
 		}
 		res, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
-				ID: msgID, ProjectID: proj, ThreadID: topic,
+				ID: msgID, ProjectID: proj, ConversationID: ensureTestConversationForChatKey(t, cs, proj, topic),
 				Sender: "agent:bot", SenderID: agentID, Recipient: "user:" + user1, RecipientID: user1,
 			},
 			AskerAgentID:   agentID,
@@ -1442,7 +1442,7 @@ func TestDecisionRetentionStore_ReplacementChainPreservationAndPurge(t *testing.
 			Provenance:       store.DecisionProvenanceDirect,
 			Surface:          store.DecisionSurfaceNative,
 			ResponseMessage: &store.Message{
-				ID: uuid.NewString(), ProjectID: proj, ThreadID: topic,
+				ID: uuid.NewString(), ProjectID: proj,
 				Sender: "user:" + user1, SenderID: user1, Recipient: "agent:bot", RecipientID: agentID,
 			},
 		})
@@ -1579,7 +1579,7 @@ func TestDecisionStore_DanglingReplacementToleranceAndNextVersion(t *testing.T) 
 		}
 		res, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
-				ID: uuid.NewString(), ProjectID: proj, ThreadID: topic,
+				ID: uuid.NewString(), ProjectID: proj, ConversationID: ensureTestConversationForChatKey(t, cs, proj, topic),
 				Sender: "agent:bot", SenderID: agentID, Recipient: "user:" + user1, RecipientID: user1,
 			},
 			AskerAgentID:   agentID,
@@ -1622,7 +1622,7 @@ func TestDecisionStore_DanglingReplacementToleranceAndNextVersion(t *testing.T) 
 	// reporting at least version 2 and preserving the original key casing.
 	_, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: &store.Message{
-			ID: uuid.NewString(), ProjectID: proj, ThreadID: topic,
+			ID: uuid.NewString(), ProjectID: proj, ConversationID: ensureTestConversationForChatKey(t, cs, proj, topic),
 			Sender: "agent:bot", SenderID: agentID, Recipient: "user:" + user1, RecipientID: user1,
 		},
 		AskerAgentID:   agentID,

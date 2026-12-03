@@ -1418,7 +1418,6 @@ func TestChatReactions_GetDetailRoute(t *testing.T) {
 		Type:           messages.TypeInstruction,
 		Channel:        "web",
 		ConversationID: agentDMConv.ID,
-		ThreadID:       agentDMKey,
 		DispatchState:  store.MessageDispatchDelivered,
 	}
 	require.NoError(t, f.s.CreateMessage(ctx, agentDMMsg))
@@ -2711,7 +2710,6 @@ func TestChatReactions_FallbackExcludesFailedAndNoRecipientTargets(t *testing.T)
 			Type:           messages.TypeInstruction,
 			Channel:        "web",
 			ConversationID: f.conv.ID,
-			ThreadID:       f.topicID,
 			DispatchState:  dispatchState,
 		}
 		require.NoError(t, f.s.CreateMessage(ctx, m))
@@ -2832,7 +2830,6 @@ func TestChatReactions_AgentReactorSSEAndRateLimit(t *testing.T) {
 		Type:           messages.TypeInstruction,
 		Channel:        "web",
 		ConversationID: dmConv.ID,
-		ThreadID:       dmKey,
 		DispatchState:  store.MessageDispatchDelivered,
 	}
 	require.NoError(t, f.s.CreateMessage(ctx, dmMsg))
@@ -2919,7 +2916,6 @@ func TestChatReactions_AgentDMAuthzAndAgentReactorNoticeFilter(t *testing.T) {
 		Type:           messages.TypeInstruction,
 		Channel:        "web",
 		ConversationID: okDMConv.ID,
-		ThreadID:       okDMKey,
 		DispatchState:  store.MessageDispatchDelivered,
 	}
 	require.NoError(t, f.s.CreateMessage(ctx, okDMMsg))
@@ -2953,7 +2949,6 @@ func TestChatReactions_AgentDMAuthzAndAgentReactorNoticeFilter(t *testing.T) {
 		Type:           messages.TypeInstruction,
 		Channel:        "web",
 		ConversationID: deniedDMConv.ID,
-		ThreadID:       deniedDMKey,
 		DispatchState:  store.MessageDispatchDelivered,
 	}
 	require.NoError(t, f.s.CreateMessage(ctx, deniedDMMsg))
@@ -2999,7 +2994,6 @@ func TestChatReactions_AgentDMAuthzAndAgentReactorNoticeFilter(t *testing.T) {
 		Type:           messages.TypeInstruction,
 		Channel:        "web",
 		ConversationID: userDMConv.ID,
-		ThreadID:       userDMKey,
 		DispatchState:  store.MessageDispatchDelivered,
 	}
 	require.NoError(t, f.s.CreateMessage(ctx, userDMMsg))
@@ -3029,7 +3023,6 @@ func TestChatReactions_AgentDMAuthzAndAgentReactorNoticeFilter(t *testing.T) {
 		Type:           messages.TypeChat,
 		Channel:        "web",
 		ConversationID: f.conv.ID,
-		ThreadID:       f.topicID,
 		DispatchState:  store.MessageDispatchNoRecipient,
 	}
 	require.NoError(t, f.s.CreateMessage(ctx, openMsg))
@@ -3057,7 +3050,6 @@ func TestChatReactions_AgentDMAuthzAndAgentReactorNoticeFilter(t *testing.T) {
 		Type:           messages.TypeChat,
 		Channel:        "web",
 		ConversationID: f.conv.ID,
-		ThreadID:       f.topicID,
 		DispatchState:  store.MessageDispatchNoRecipient,
 	}
 	require.NoError(t, f.s.CreateMessage(ctx, closedMsg))
@@ -3126,7 +3118,6 @@ func TestChatReactions_WriteDoesNotWaitOnNoticeDelivery(t *testing.T) {
 		DispatchState:  store.MessageDispatchDispatched,
 		Channel:        "web",
 		ConversationID: f.conv.ID,
-		ThreadID:       f.topicID,
 	}
 	require.NoError(t, f.s.CreateMessage(ctx, target))
 	rs := webchat.MessageReactionStoreFrom(f.wcs)

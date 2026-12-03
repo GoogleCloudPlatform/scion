@@ -650,6 +650,10 @@ type DecisionPromptInput struct {
 	// required; Type is set to messages.TypeDecisionPrompt and Msg to the
 	// rendered markdown fallback (Intro followed by the decisions).
 	Message *Message
+	// ChatKey, when set, records an explicit chat_key on the created decision
+	// rows for synthetic non-conversation channels (e.g. rule-proposal cards).
+	// When empty, chat_key is derived from Message.ConversationID.
+	ChatKey string
 	// Intro is the agent's body shown above the decisions; may be empty.
 	Intro string
 	// AnswerURL, when set, is the link the fallback offers for answering

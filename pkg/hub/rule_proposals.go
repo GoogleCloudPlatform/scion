@@ -1656,7 +1656,6 @@ func (s *Server) submitTriggerRuleProposal(
 			msg := &store.Message{
 				ID:            api.NewUUID(),
 				ProjectID:     projectID,
-				ThreadID:      ruleProposalChatKey(projectID),
 				Sender:        "agent:" + proposerName,
 				SenderID:      proposerID,
 				Recipient:     "project:" + projectID,
@@ -1667,6 +1666,7 @@ func (s *Server) submitTriggerRuleProposal(
 			}
 			res, derr := tx.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 				Message:        msg,
+				ChatKey:        ruleProposalChatKey(projectID),
 				Intro:          intro,
 				AskerAgentID:   proposerID,
 				AskerAgentName: proposerName,

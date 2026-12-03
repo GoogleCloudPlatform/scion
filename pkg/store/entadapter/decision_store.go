@@ -315,15 +315,17 @@ func (c *CompositeStore) createDecisionPromptTx(ctx context.Context, in *store.D
 	messageID, _ := parseUUID(in.Message.ID)
 	projectID, _ := parseUUID(in.Message.ProjectID)
 	var conversationID *uuid.UUID
-	var chatKey string
+	chatKey := in.ChatKey
 	if in.Message.ConversationID != "" {
 		cid, err := parseUUID(in.Message.ConversationID)
 		if err != nil {
 			return nil, err
 		}
 		conversationID = &cid
-		if conv, err := client.Conversation.Get(ctx, cid); err == nil && conv != nil {
-			chatKey = decisionChatKeyFromConversation(string(conv.Kind), conv.ExternalRef)
+		if chatKey == "" {
+			if conv, err := client.Conversation.Get(ctx, cid); err == nil && conv != nil {
+				chatKey = decisionChatKeyFromConversation(string(conv.Kind), conv.ExternalRef)
+			}
 		}
 	}
 
