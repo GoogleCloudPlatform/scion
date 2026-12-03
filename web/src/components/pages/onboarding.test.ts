@@ -1164,4 +1164,90 @@ describe('onboarding harness step: image status pill and local images', () => {
       sessionStorage.clear();
     }
   });
+
+  it('skips in-flight image checks when checkStaleImageStatuses runs concurrently', async () => {
+    sessionStorage.clear();
+    const recent = new Date().toISOString();
+    const configs = [
+      {
+        id: 'hc-antigravity',
+        name: 'antigravity',
+        slug: 'antigravity',
+        harness: 'antigravity',
+        status: 'active',
+        scope: 'global',
+        imageStatus: 'valid',
+        imageStatusCheckedAt: recent,
+        config: { image: 'scion-antigravity:latest' },
+      },
+      {
+        id: 'hc-claude',
+        name: 'claude',
+        slug: 'claude',
+        harness: 'claude',
+        status: 'active',
+        scope: 'global',
+        imageStatus: 'unknown',
+        config: { image: 'scion-claude:latest' },
+      },
+    ];
+
+    const pending = new Map<string, (res: Response) => void>();
+    const checkCalls: Record<string, number> = { 'hc-antigravity': 0, 'hc-claude': 0 };
+
+    vi.mocked(apiFetch).mockImplementation((path) => {
+      if (path === listPath) {
+        return Promise.resolve(jsonResponse({ harnessConfigs: configs }));
+      }
+      const match = /^\/api\/v1\/harness-configs\/([^/]+)\/check-image$/.exec(String(path));
+      if (match) {
+        const id = match[1];
+        checkCalls[id] = (checkCalls[id] ?? 0) + 1;
+        return new Promise<Response>((resolve) => {
+          pending.set(id, resolve);
+        });
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    const el = createPage();
+    document.body.appendChild(el);
+    try {
+      await vi.waitFor(() => {
+        expect(el.loading).toBe(false);
+      });
+      el.currentStep = 4;
+      await el.loadHarnessConfigs();
+      await vi.waitFor(() => {
+        expect(checkCalls['hc-antigravity']).toBe(1);
+        expect(checkCalls['hc-claude']).toBe(1);
+      });
+
+      // Re-entering Step 4 (or reloading harness configs) while checks are
+      // still in flight must not send duplicate concurrent check-image POSTs.
+      await el.loadHarnessConfigs();
+      await el.updateComplete;
+      expect(checkCalls['hc-antigravity']).toBe(1);
+      expect(checkCalls['hc-claude']).toBe(1);
+
+      // Resolve the original in-flight checks and verify pills settle cleanly.
+      pending.get('hc-antigravity')?.(jsonResponse({ image_status: 'valid', source: 'local' }));
+      pending.get('hc-claude')?.(jsonResponse({ image_status: 'valid', source: 'registry' }));
+
+      await vi.waitFor(async () => {
+        await el.updateComplete;
+        const pills = Array.from(
+          el.shadowRoot?.querySelectorAll('.harness-item .image-status') ?? []
+        ).map((p) => p.textContent?.trim());
+        expect(pills).toEqual(['✓ ready', '↓ available']);
+      });
+      expect(checkCalls['hc-antigravity']).toBe(1);
+      expect(checkCalls['hc-claude']).toBe(1);
+    } finally {
+      pending.get('hc-antigravity')?.(jsonResponse({ image_status: 'valid', source: 'local' }));
+      pending.get('hc-claude')?.(jsonResponse({ image_status: 'valid', source: 'registry' }));
+      el.remove();
+      sessionStorage.clear();
+    }
+  });
 });

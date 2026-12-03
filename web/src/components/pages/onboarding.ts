@@ -1407,6 +1407,7 @@ export class ScionPageOnboarding extends LitElement {
   private async checkStaleImageStatuses(): Promise<void> {
     const staleConfigs = this.harnessConfigs.filter((hc) => {
       if (!hc.config?.image) return false;
+      if (this.imageCheckStatuses.get(hc.id)?.checking) return false;
       if (hc.imageStatus === 'unknown' || !hc.imageStatus) return true;
       // Persisted harness-config rows omit image source (local vs registry),
       // so re-check valid configs when source has not been resolved yet.
