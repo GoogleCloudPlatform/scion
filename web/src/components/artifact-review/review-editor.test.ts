@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import './review-editor.js';
 import { EARLIER_COMMENT_HINT, OWN_COMMENT_HINT, REVIEW_CHANGE_DELAY_MS } from './review-editor.js';
@@ -24,6 +24,7 @@ import type { ReviewChangeDetail } from './review-editor-loader.js';
 
 afterEach(() => {
   document.body.replaceChildren();
+  vi.unstubAllGlobals();
 });
 
 async function mount(content: string): Promise<{ el: ScionReviewEditor; changes: string[] }> {
@@ -458,5 +459,209 @@ describe('scion-review-editor baseContent ownership restoration', () => {
 
     expect(hints).toEqual(['unmarked-source']);
     expect(el.hasOwnMarks()).toBe(false);
+  });
+});
+
+/**
+ * The link card (ptone/scion#6874): anchored to a followable link when the
+ * cursor is inside it, showing the resolved address as plain text and an Open
+ * button that uses the same validation and open path as Mod-click, reachable
+ * by keyboard.
+ */
+describe('scion-review-editor link card (ptone/scion#6874)', () => {
+  const LINK_DOC =
+    'See [the site](https://example.com/page) and [notes](notes.md) and ' +
+    '[bad](javascript:alert(1)) and [missing](nope.md) here.\n';
+
+  async function mountWithLinks(content = LINK_DOC): Promise<{
+    el: ScionReviewEditor;
+    opened: unknown[][];
+  }> {
+    const opened: unknown[][] = [];
+    vi.stubGlobal(
+      'open',
+      vi.fn((...args: unknown[]) => {
+        opened.push(args);
+        return null;
+      })
+    );
+    const el = document.createElement('scion-review-editor') as ScionReviewEditor;
+    el.content = content;
+    el.artifactId = 'art1';
+    el.seq = 3;
+    el.entryPath = 'docs/guide.md';
+    el.files = [
+      { path: 'docs/guide.md', size: 10, sha256: 'a', mediaType: 'text/markdown' },
+      { path: 'docs/notes.md', size: 10, sha256: 'b', mediaType: 'text/markdown' },
+    ];
+    document.body.append(el);
+    await el.updateComplete;
+    await el.ready;
+    return { el, opened };
+  }
+
+  function moveCursorTo(el: ScionReviewEditor, needle: string): void {
+    const c = controllerOf(el);
+    let at = -1;
+    c.view.state.doc.descendants((n, pos) => {
+      if (at < 0 && n.isText && n.text!.includes(needle)) {
+        at = pos + n.text!.indexOf(needle) + 1;
+      }
+    });
+    expect(at, `text "${needle}"`).toBeGreaterThanOrEqual(0);
+    type Sel = Parameters<typeof c.view.state.tr.setSelection>[0];
+    const TextSel = c.view.state.selection.constructor as unknown as {
+      create(doc: unknown, from: number, to?: number): Sel;
+    };
+    c.view.dispatch(c.view.state.tr.setSelection(TextSel.create(c.view.state.doc, at)));
+  }
+
+  function linkAnchor(el: ScionReviewEditor, text: string): HTMLAnchorElement {
+    const a = Array.from(controllerOf(el).view.dom.querySelectorAll('a')).find(
+      (x) => x.textContent === text
+    );
+    if (!a) throw new Error(`no link ${text}`);
+    return a;
+  }
+
+  it('shows the link card for followable links only (disallowed scheme and missing file show no card)', async () => {
+    const { el } = await mountWithLinks();
+
+    // Positive control: allowed external link shows card anchored to the link.
+    moveCursorTo(el, 'the site');
+    await el.updateComplete;
+    const popup = el.shadowRoot!.querySelector('sl-popup.link-popup') as
+      | (Element & { anchor?: Element })
+      | null;
+    expect(popup).not.toBeNull();
+    expect(popup?.anchor).toBe(linkAnchor(el, 'the site'));
+    expect(popup?.querySelector('.link-card-url')?.textContent).toBe('https://example.com/page');
+    expect(popup?.querySelector('.link-card-open')?.textContent?.trim()).toBe('Open');
+
+    // Allowed relative version file link shows the resolved file route.
+    moveCursorTo(el, 'notes');
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('.link-card-url')?.textContent).toBe(
+      '/api/v1/artifacts/art1/versions/3/files/docs/notes.md'
+    );
+
+    // Disallowed javascript: scheme: no link card and no Open action.
+    moveCursorTo(el, 'bad');
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('sl-popup.link-popup')).toBeNull();
+    expect(el.shadowRoot!.querySelector('.link-card-open')).toBeNull();
+
+    // Missing relative file: no link card and no Open action.
+    moveCursorTo(el, 'missing');
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('sl-popup.link-popup')).toBeNull();
+
+    // Plain text: no link card.
+    moveCursorTo(el, 'here');
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('sl-popup.link-popup')).toBeNull();
+  });
+
+  it('clicking Open opens exactly one new tab with the resolved address and leaves the document unchanged', async () => {
+    const { el, opened } = await mountWithLinks();
+    const before = el.flush();
+
+    moveCursorTo(el, 'the site');
+    await el.updateComplete;
+    const openBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.link-card-open')!;
+    expect(openBtn).not.toBeNull();
+    openBtn.click();
+    expect(opened).toEqual([['https://example.com/page', '_blank', 'noopener,noreferrer']]);
+
+    moveCursorTo(el, 'notes');
+    await el.updateComplete;
+    el.shadowRoot!.querySelector<HTMLButtonElement>('.link-card-open')!.click();
+    expect(opened).toEqual([
+      ['https://example.com/page', '_blank', 'noopener,noreferrer'],
+      ['/api/v1/artifacts/art1/versions/3/files/docs/notes.md', '_blank', 'noopener,noreferrer'],
+    ]);
+
+    expect(el.flush()).toBe(before);
+  });
+
+  it('prevents mousedown default on Open so non-focusing browsers (Safari/Firefox macOS) keep the card and open once', async () => {
+    const { el, opened } = await mountWithLinks();
+    const view = controllerOf(el).view;
+
+    moveCursorTo(el, 'the site');
+    await el.updateComplete;
+    const openBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.link-card-open')!;
+    expect(openBtn).not.toBeNull();
+
+    // Pressing Open must prevent mousedown default so the editor does not blur.
+    const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 });
+    openBtn.dispatchEvent(down);
+    // Simulate browsers (Safari and Firefox on macOS) that do not focus a
+    // <button> on mouse press and blur the editor with relatedTarget === null
+    // whenever mousedown is not prevented.
+    if (!down.defaultPrevented) {
+      view.dom.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }));
+      await el.updateComplete;
+    }
+
+    expect(down.defaultPrevented).toBe(true);
+    expect(openBtn.isConnected).toBe(true);
+
+    openBtn.click();
+    expect(opened).toEqual([['https://example.com/page', '_blank', 'noopener,noreferrer']]);
+  });
+
+  it('is keyboard reachable: Tab moves focus to Open, activating it opens once, and Escape dismisses', async () => {
+    const { el, opened } = await mountWithLinks();
+    const view = controllerOf(el).view;
+
+    // Cursor enters the link via keyboard selection.
+    moveCursorTo(el, 'the site');
+    await el.updateComplete;
+    const openBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.link-card-open')!;
+    expect(openBtn).not.toBeNull();
+
+    // Pressing Tab in the editor moves focus directly to the Open button.
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    view.dom.dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(true);
+    expect(el.shadowRoot!.activeElement).toBe(openBtn);
+
+    // Focus leaving view.dom into the link card keeps the card open.
+    view.dom.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: openBtn }));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('.link-card-open')).toBe(openBtn);
+
+    // Activating the focused Open button opens exactly one new tab.
+    openBtn.click();
+    expect(opened).toEqual([['https://example.com/page', '_blank', 'noopener,noreferrer']]);
+
+    // Pressing Escape on the link card dismisses it and returns focus to the editor.
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    openBtn.dispatchEvent(esc);
+    await el.updateComplete;
+    expect(esc.defaultPrevented).toBe(true);
+    expect(el.shadowRoot!.querySelector('sl-popup.link-popup')).toBeNull();
+  });
+
+  it('shows the link card on focusin to an anchor and opens via Ctrl+Enter', async () => {
+    const { el, opened } = await mountWithLinks();
+    const site = linkAnchor(el, 'the site');
+
+    site.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('.link-card-url')?.textContent).toBe(
+      'https://example.com/page'
+    );
+
+    const modEnter = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    site.dispatchEvent(modEnter);
+    expect(modEnter.defaultPrevented).toBe(true);
+    expect(opened).toEqual([['https://example.com/page', '_blank', 'noopener,noreferrer']]);
   });
 });

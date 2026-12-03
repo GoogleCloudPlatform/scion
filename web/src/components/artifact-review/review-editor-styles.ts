@@ -328,7 +328,7 @@ export const reviewEditorStyles = css`
   }
 
   /* Comment card (read-only: it never takes the pointer). */
-  sl-popup {
+  sl-popup.comment-popup {
     pointer-events: none;
   }
   .card {
@@ -360,5 +360,61 @@ export const reviewEditorStyles = css`
     margin-top: 0.35rem;
     font-size: 0.75rem;
     color: var(--scion-text-muted, #64748b);
+  }
+
+  /* Link card (interactive: shows resolved address and Open button, ptone/scion#6874). */
+  sl-popup.link-popup {
+    z-index: 10;
+  }
+  .link-card {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    max-width: min(26rem, calc(100vw - 2rem));
+    background: var(--scion-surface, #fff);
+    color: var(--scion-text, #0f172a);
+    border: 1px solid var(--scion-border, #e2e8f0);
+    border-radius: calc(var(--scion-radius) * 0.9);
+    box-shadow: var(--sl-shadow-medium, 0 4px 16px rgba(15, 23, 42, 0.16));
+    padding: 0.3rem 0.4rem 0.3rem 0.65rem;
+    font-size: 0.8125rem;
+    line-height: 1.4;
+  }
+  .link-card-url {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--scion-text-muted, #64748b);
+    font-family: var(--scion-font-mono, ui-monospace, monospace);
+    font-size: 0.75rem;
+    user-select: text;
+  }
+  .link-card-open {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.25rem 0.55rem;
+    border: 1px solid var(--scion-border, #e2e8f0);
+    border-radius: var(--scion-radius-sm);
+    background: var(--scion-bg-subtle, #f1f5f9);
+    color: var(--scion-text, #0f172a);
+    font: inherit;
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .link-card-open:hover {
+    background: var(--scion-surface, #fff);
+    border-color: var(--sl-color-primary-500, #0ea5e9);
+    color: var(--sl-color-primary-600, #0284c7);
+  }
+  .link-card-open:focus-visible {
+    outline: 2px solid var(--sl-color-primary-500, #0ea5e9);
+    outline-offset: 1px;
+  }
+  .link-card-open sl-icon {
+    font-size: 0.75rem;
   }
 `;

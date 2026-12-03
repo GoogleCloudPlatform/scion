@@ -4951,6 +4951,14 @@ export class ScionPageArtifactDetail extends LitElement {
                     <td>Edit the selected comment</td>
                     <td><kbd>Enter</kbd></td>
                   </tr>
+                  <tr>
+                    <td>Open the link at the cursor</td>
+                    <td><kbd>Ctrl+Enter</kbd> / <kbd>Cmd+Enter</kbd></td>
+                  </tr>
+                  <tr>
+                    <td>Focus the link card’s Open button</td>
+                    <td><kbd>Tab</kbd></td>
+                  </tr>
                 </table>
                 <div class="help-sub">Changes that need the Source view</div>
                 <p>

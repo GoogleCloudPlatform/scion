@@ -29,6 +29,7 @@ import type { EditorState, Transaction } from '@milkdown/prose/state';
 import type { EditorView } from '@milkdown/prose/view';
 
 import { artifactLinkTarget } from '../../../client/artifact-preview.js';
+import type { LinkTarget } from '../../../client/artifact-preview.js';
 import { isMacPlatform } from '../../../utils/platform.js';
 import { createCore } from './create.js';
 import type { Core } from './create.js';
@@ -58,6 +59,14 @@ export interface NoteRequest {
 /** The note dialog's answer: a note, or null when cancelled. */
 export type AskNote = (req: NoteRequest) => Promise<string | null>;
 
+/** A followable link the cursor is currently inside (ptone/scion#6874). */
+export interface ActiveLink {
+  /** The link DOM element to anchor the link card to. */
+  anchor: Element;
+  /** The resolved link target (external or file). */
+  target: Extract<LinkTarget, { kind: 'external' | 'file' }>;
+}
+
 export interface ControllerOptions {
   root: HTMLElement;
   render: () => RenderContext;
@@ -65,6 +74,8 @@ export interface ControllerOptions {
   onHint: (hint: HintKind) => void;
   /** Called after each change of the document by the reviewer. */
   onChange: () => void;
+  /** Called when the active followable link at the cursor changes (ptone/scion#6874). */
+  onLinkChange?: ((link: ActiveLink | null) => void) | undefined;
 }
 
 /** A heading's fragment id, as GitHub writes it: lower case, punctuation dropped, spaces as hyphens. */
@@ -152,6 +163,95 @@ export function scrollToHeading(view: EditorView, id: string): boolean {
   return true;
 }
 
+/**
+ * Follows a resolved link target (ptone/scion#6848, ptone/scion#6874):
+ * external and file targets open in a new tab with noopener,noreferrer;
+ * a fragment target scrolls to its heading; anything else does nothing.
+ */
+export function openLinkTarget(view: EditorView, target: LinkTarget | null): boolean {
+  if (target?.kind === 'external' || target?.kind === 'file') {
+    window.open(target.href, '_blank', 'noopener,noreferrer');
+    return true;
+  }
+  if (target?.kind === 'fragment') return scrollToHeading(view, target.id);
+  return false;
+}
+
+function linkMarkHref(node: Node | null | undefined): string | null {
+  const mark = node?.marks.find((m) => m.type.name === 'link');
+  return mark ? String(mark.attrs.href ?? '') : null;
+}
+
+/**
+ * The raw href and a document position/side inside the link mark at the
+ * current text selection, or null when the selection is not inside a single
+ * link mark.
+ */
+function linkMarkAtSelection(
+  state: EditorState
+): { href: string; pos: number; side: -1 | 1 } | null {
+  const sel = state.selection;
+  if (!(sel instanceof TextSelection)) return null;
+  if (sel.empty) {
+    const before = linkMarkHref(sel.$from.nodeBefore);
+    if (before !== null) return { href: before, pos: sel.from, side: -1 };
+    const after = linkMarkHref(sel.$from.nodeAfter);
+    if (after !== null) return { href: after, pos: sel.from, side: 1 };
+    return null;
+  }
+  // A range selection counts as inside a link only when every inline node it
+  // covers carries the same link mark.
+  let href: string | null = null;
+  let valid = true;
+  state.doc.nodesBetween(sel.from, sel.to, (node) => {
+    if (!valid) return false;
+    if (!node.isInline) return true;
+    const h = linkMarkHref(node);
+    if (h === null) {
+      valid = false;
+      return false;
+    }
+    if (href === null) href = h;
+    else if (href !== h) {
+      valid = false;
+      return false;
+    }
+    return false;
+  });
+  return valid && href !== null ? { href, pos: sel.from, side: 1 } : null;
+}
+
+function linkAnchorAt(view: EditorView, pos: number, side: -1 | 1): Element | null {
+  let dom: { node: globalThis.Node; offset: number };
+  try {
+    dom = view.domAtPos(pos, side);
+  } catch {
+    return null;
+  }
+  const direct = linkElementAt(view, dom.node);
+  if (direct) return direct;
+  if (dom.node instanceof Element) {
+    const idx = side < 0 ? dom.offset - 1 : dom.offset;
+    return linkElementAt(view, dom.node.childNodes[idx] ?? null);
+  }
+  return null;
+}
+
+/**
+ * The followable link at the current cursor position (ptone/scion#6874),
+ * validated by artifactLinkTarget (design S3), or null when the cursor is
+ * not inside a followable link.
+ */
+export function activeLinkAt(view: EditorView, rc: RenderContext): ActiveLink | null {
+  const found = linkMarkAtSelection(view.state);
+  if (!found) return null;
+  const target = artifactLinkTarget(found.href, rc);
+  if (target.kind !== 'external' && target.kind !== 'file') return null;
+  const anchor = linkAnchorAt(view, found.pos, found.side);
+  if (!anchor) return null;
+  return { anchor, target };
+}
+
 export class ReviewController {
   private core!: Core;
   private session!: ReviewSession;
@@ -234,12 +334,53 @@ export class ReviewController {
     event.preventDefault();
     if (!followsLink(event, isMacPlatform())) return false;
     const target = linkMarkTarget(view, a, this.opts.render());
-    if (target?.kind === 'external' || target?.kind === 'file') {
-      window.open(target.href, '_blank', 'noopener,noreferrer');
-      return true;
+    const opened = openLinkTarget(view, target);
+    return target?.kind === 'fragment' ? opened : true;
+  }
+
+  /** The followable link at the current cursor position, or null. */
+  activeLink(): ActiveLink | null {
+    return activeLinkAt(this.core.view, this.opts.render());
+  }
+
+  /**
+   * The followable link for a DOM element inside the editor (e.g. an <a>
+   * reached with Tab), validated from the document's link mark.
+   */
+  activeLinkForElement(el: EventTarget | null): ActiveLink | null {
+    const view = this.core.view;
+    const a = linkElementAt(view, el);
+    if (!a) return null;
+    const target = linkMarkTarget(view, a, this.opts.render());
+    if (target?.kind !== 'external' && target?.kind !== 'file') return null;
+    return { anchor: a, target };
+  }
+
+  /**
+   * Opens the link at the current selection (Mod-Enter, ptone/scion#6874),
+   * using the exact same link rule and open path as Mod-click.
+   */
+  openLinkAtSelection(): boolean {
+    const view = this.core.view;
+    this.syncSelection();
+    const found = linkMarkAtSelection(view.state);
+    if (!found) return false;
+    const target = artifactLinkTarget(found.href, this.opts.render());
+    return openLinkTarget(view, target);
+  }
+
+  /**
+   * Opens the followable link for anchor (the link card's Open button,
+   * ptone/scion#6874), re-reading and validating the link mark from the
+   * document and using the exact same open path as Mod-click.
+   */
+  openActiveLink(anchor?: Element | null): boolean {
+    const view = this.core.view;
+    if (anchor && view.dom.contains(anchor)) {
+      const target = linkMarkTarget(view, anchor, this.opts.render());
+      return openLinkTarget(view, target);
     }
-    if (target?.kind === 'fragment') return scrollToHeading(view, target.id);
-    return true;
+    return this.openLinkAtSelection();
   }
 
   private uiPlugin(): Plugin {
@@ -264,6 +405,16 @@ export class ReviewController {
             if (pos !== null) {
               event.preventDefault();
               void this.editNote(pos);
+              return true;
+            }
+          }
+          // Mod-Enter on a link (focused <a> or cursor inside a link) opens it
+          // by the same rule and open path as Mod-click (ptone/scion#6874).
+          const mod = isMacPlatform() ? event.metaKey : event.ctrlKey;
+          if (event.key === 'Enter' && mod && !event.shiftKey && !event.altKey) {
+            const a = linkElementAt(view, event.target);
+            if (a ? this.openActiveLink(a) : this.openLinkAtSelection()) {
+              event.preventDefault();
               return true;
             }
           }
@@ -342,7 +493,11 @@ export class ReviewController {
       },
       view: () => ({
         update: (view, prev): void => {
-          if (this.loading || view.state.doc.eq(prev.doc)) return;
+          if (this.loading) return;
+          if (!view.state.selection.eq(prev.selection) || !view.state.doc.eq(prev.doc)) {
+            this.opts.onLinkChange?.(activeLinkAt(view, this.opts.render()));
+          }
+          if (view.state.doc.eq(prev.doc)) return;
           this.session.markDirty();
           // Text being composed is not tracked until the composition
           // settles; the settle step's own change is reported then.
@@ -480,7 +635,9 @@ export class ReviewController {
     this.ended = null;
     this.loading = true;
     try {
-      return this.session.load(md, base);
+      const ok = this.session.load(md, base);
+      this.opts.onLinkChange?.(null);
+      return ok;
     } finally {
       this.loading = false;
     }

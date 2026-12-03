@@ -28,7 +28,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const platform = vi.hoisted(() => ({ mac: false }));
 vi.mock('../../../utils/platform.js', () => ({ isMacPlatform: (): boolean => platform.mac }));
 
-import { ReviewController, followsLink, holdsLinkPress, isModPress } from './controller.js';
+import { TextSelection } from '@milkdown/prose/state';
+import {
+  ReviewController,
+  activeLinkAt,
+  followsLink,
+  holdsLinkPress,
+  isModPress,
+} from './controller.js';
+import type { ActiveLink } from './controller.js';
 import { linkOpenHint } from './safe-render.js';
 import { renderContext } from './__fixtures__/core.js';
 
@@ -53,7 +61,10 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function open(md: string): Promise<ReviewController> {
+async function open(
+  md: string,
+  onLinkChange?: (link: ActiveLink | null) => void
+): Promise<ReviewController> {
   const root = document.createElement('div');
   document.body.append(root);
   const c = await ReviewController.create({
@@ -62,10 +73,29 @@ async function open(md: string): Promise<ReviewController> {
     askNote: () => Promise.resolve(null),
     onHint: () => {},
     onChange: () => {},
+    onLinkChange,
   });
   made.push(c);
   expect(c.load(md)).toBe(true);
   return c;
+}
+
+/** Places a collapsed cursor inside the first occurrence of needle in c's document. */
+function cursorIn(c: ReviewController, needle: string): void {
+  let at = -1;
+  c.view.state.doc.descendants((n, pos) => {
+    if (at < 0 && n.isText && n.text!.includes(needle)) {
+      at = pos + n.text!.indexOf(needle) + 1;
+    }
+  });
+  expect(at, `text "${needle}"`).toBeGreaterThanOrEqual(0);
+  c.view.dispatch(c.view.state.tr.setSelection(TextSelection.create(c.view.state.doc, at)));
+}
+
+function keydown(c: ReviewController, key: string, init: KeyboardEventInit = {}): boolean {
+  const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
+  c.view.dom.dispatchEvent(e);
+  return e.defaultPrevented;
 }
 
 const DOC =
@@ -242,5 +272,90 @@ describe('links in the review editor (ptone/scion#6848)', () => {
   it('the open hint is a fixed text per platform', () => {
     expect(linkOpenHint(true)).toBe('Cmd-click opens in a new tab');
     expect(linkOpenHint(false)).toBe('Ctrl-click opens in a new tab');
+  });
+});
+
+describe('link card selection and keyboard open (ptone/scion#6874)', () => {
+  it('reports active followable links only and returns null for disallowed schemes and plain text', async () => {
+    const seen: (string | null)[] = [];
+    const c = await open(DOC, (active) => seen.push(active?.target.href ?? null));
+
+    // Positive control: allowed external link.
+    cursorIn(c, 'the site');
+    expect(activeLinkAt(c.view, renderContext)?.target).toEqual({
+      kind: 'external',
+      href: 'https://example.com/page',
+    });
+    expect(activeLinkAt(c.view, renderContext)?.anchor).toBe(link(c, 'the site'));
+    expect(seen.at(-1)).toBe('https://example.com/page');
+
+    // Allowed relative version file link.
+    cursorIn(c, 'notes');
+    expect(activeLinkAt(c.view, renderContext)?.target).toEqual({
+      kind: 'file',
+      href: '/api/v1/artifacts/art1/versions/3/files/docs/notes.md',
+    });
+    expect(seen.at(-1)).toBe('/api/v1/artifacts/art1/versions/3/files/docs/notes.md');
+
+    // Disallowed javascript: scheme: no active followable link.
+    cursorIn(c, 'bad');
+    expect(activeLinkAt(c.view, renderContext)).toBeNull();
+    expect(seen.at(-1)).toBeNull();
+
+    // Plain text outside any link: null.
+    cursorIn(c, 'here');
+    expect(activeLinkAt(c.view, renderContext)).toBeNull();
+    expect(seen.at(-1)).toBeNull();
+  });
+
+  it('Ctrl-Enter (and Cmd-Enter on macOS) opens an allowed link once and ignores disallowed links', async () => {
+    const c = await open(DOC);
+    const before = markdown(c);
+
+    // Positive control: allowed link opens once via the same open path.
+    cursorIn(c, 'the site');
+    expect(keydown(c, 'Enter', { ctrlKey: true })).toBe(true);
+    expect(opened).toEqual([['https://example.com/page', '_blank', 'noopener,noreferrer']]);
+
+    // Version file link opens its resolved file URL.
+    cursorIn(c, 'notes');
+    expect(keydown(c, 'Enter', { ctrlKey: true })).toBe(true);
+    expect(opened).toEqual([
+      ['https://example.com/page', '_blank', 'noopener,noreferrer'],
+      ['/api/v1/artifacts/art1/versions/3/files/docs/notes.md', '_blank', 'noopener,noreferrer'],
+    ]);
+
+    // Disallowed scheme: opens nothing.
+    cursorIn(c, 'bad');
+    keydown(c, 'Enter', { ctrlKey: true });
+    expect(opened).toHaveLength(2);
+
+    // macOS: Cmd-Enter opens the link once.
+    platform.mac = true;
+    cursorIn(c, 'the site');
+    expect(keydown(c, 'Enter', { metaKey: true })).toBe(true);
+    expect(opened).toHaveLength(3);
+    expect(opened[2]).toEqual(['https://example.com/page', '_blank', 'noopener,noreferrer']);
+
+    expect(markdown(c)).toBe(before);
+  });
+
+  it('Ctrl-Enter opens a link inside a table cell without refusing as a table break', async () => {
+    const hints: string[] = [];
+    const root = document.createElement('div');
+    document.body.append(root);
+    const c = await ReviewController.create({
+      root,
+      render: () => renderContext,
+      askNote: () => Promise.resolve(null),
+      onHint: (h) => hints.push(h),
+      onChange: () => {},
+    });
+    made.push(c);
+    expect(c.load('| Col |\n| --- |\n| [the site](https://example.com/page) |\n')).toBe(true);
+    cursorIn(c, 'the site');
+    expect(keydown(c, 'Enter', { ctrlKey: true })).toBe(true);
+    expect(opened).toEqual([['https://example.com/page', '_blank', 'noopener,noreferrer']]);
+    expect(hints).toEqual([]);
   });
 });

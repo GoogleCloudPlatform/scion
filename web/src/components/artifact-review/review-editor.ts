@@ -39,8 +39,9 @@ import { customElement, property, query, state } from 'lit/decorators.js';
 import { styleMap } from 'lit/directives/style-map.js';
 
 import type { ArtifactFile } from '../../client/artifacts.js';
-import { ReviewController } from './editor/controller.js';
-import type { NoteRequest } from './editor/controller.js';
+import { ReviewController, followsLink } from './editor/controller.js';
+import type { ActiveLink, NoteRequest } from './editor/controller.js';
+import { isMacPlatform } from '../../utils/platform.js';
 import type { HintKind } from './editor/policy.js';
 import { commentNumber } from './editor/review.js';
 import type { ReviewChangeDetail } from './review-editor-loader.js';
@@ -57,6 +58,11 @@ interface CardState {
   note: string;
   /** How the comment can be edited, or why it cannot (ptone/scion#6850). */
   hint: string;
+}
+
+interface LinkCardState {
+  anchor: Element;
+  href: string;
 }
 
 /** Space kept between the pinned toolbar and a caret scrolled into view. */
@@ -93,8 +99,11 @@ export class ScionReviewEditor extends LitElement {
   @property({ attribute: false }) scrollInset = 0;
 
   @state() private card: CardState | null = null;
+  @state() private linkCard: LinkCardState | null = null;
 
   @query('.editor-root') private root?: HTMLElement;
+  @query('.link-card') private linkCardEl?: HTMLElement;
+  @query('.link-card-open') private linkCardOpenBtn?: HTMLButtonElement;
   @query('scion-review-note-dialog') private dialog?: ScionReviewNoteDialog;
 
   private controller: ReviewController | null = null;
@@ -104,6 +113,8 @@ export class ScionReviewEditor extends LitElement {
   private lastReported = '';
   private changeTimer: ReturnType<typeof setTimeout> | null = null;
   private starting: Promise<void> | null = null;
+  /** Prevents focus returning after Escape from immediately re-opening the link card. */
+  private suppressLinkCardOnFocus = false;
 
   static override styles = [
     reviewEditorStyles,
@@ -188,6 +199,7 @@ export class ScionReviewEditor extends LitElement {
         askNote: (req) => this.askNote(req),
         onHint: (kind) => this.emit('review-hint', { kind }),
         onChange: () => this.scheduleChange(),
+        onLinkChange: (link) => this.setLinkCard(link),
       });
     } catch (err) {
       console.error('review editor: could not start', err);
@@ -207,9 +219,11 @@ export class ScionReviewEditor extends LitElement {
     view.dom.setAttribute('aria-describedby', 'mode-note');
     view.dom.addEventListener('blur', () => this.flushChange(true));
     view.dom.addEventListener('mouseover', this.onPointer);
-    view.dom.addEventListener('focusin', this.onPointer);
+    view.dom.addEventListener('focusin', this.onEditorFocusIn);
     view.dom.addEventListener('mouseleave', this.hideCard);
-    view.dom.addEventListener('focusout', this.hideCard);
+    view.dom.addEventListener('focusout', this.onEditorFocusOut);
+    view.dom.addEventListener('click', this.onEditorClick);
+    view.dom.addEventListener('keydown', this.onEditorKeyDown);
     this.applyScrollInset();
     this.open(this.content);
   }
@@ -289,8 +303,104 @@ export class ScionReviewEditor extends LitElement {
 
   private askNote(req: NoteRequest): Promise<string | null> {
     this.card = null;
+    this.linkCard = null;
     return this.dialog ? this.dialog.ask(req) : Promise.resolve(null);
   }
+
+  private setLinkCard(link: ActiveLink | null): void {
+    if (!link) {
+      if (this.linkCard) this.linkCard = null;
+      return;
+    }
+    if (this.linkCard?.anchor === link.anchor && this.linkCard.href === link.target.href) return;
+    this.linkCard = { anchor: link.anchor, href: link.target.href };
+  }
+
+  private syncLinkCard(target?: EventTarget | null): void {
+    if (!this.controller) return;
+    const elLink = target ? this.controller.activeLinkForElement(target) : null;
+    this.setLinkCard(elLink ?? this.controller.activeLink());
+  }
+
+  private onEditorClick = (e: Event): void => {
+    if (e instanceof MouseEvent && followsLink(e, isMacPlatform())) return;
+    this.syncLinkCard(e.target);
+  };
+
+  private onEditorFocusIn = (e: Event): void => {
+    this.onPointer(e);
+    if (this.suppressLinkCardOnFocus) return;
+    this.syncLinkCard(e.target);
+  };
+
+  private onEditorFocusOut = (e: FocusEvent): void => {
+    this.hideCard();
+    const next = e.relatedTarget as Node | null;
+    if (next && (this.linkCardEl?.contains(next) || this.controller?.view.dom.contains(next))) {
+      return;
+    }
+    this.linkCard = null;
+  };
+
+  /**
+   * Keyboard reachability for the link card (ptone/scion#6874): while the
+   * link card is visible and ProseMirror did not claim the key (tables and
+   * lists handle Tab first), unmodified Tab moves focus directly to the
+   * Open button and Escape dismisses the card.
+   */
+  private onEditorKeyDown = (e: KeyboardEvent): void => {
+    if (e.defaultPrevented || !this.linkCard) return;
+    if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const btn = this.linkCardOpenBtn;
+      if (btn) {
+        e.preventDefault();
+        btn.focus();
+      }
+      return;
+    }
+    if (e.key === 'Escape' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      this.linkCard = null;
+    }
+  };
+
+  private onLinkCardMouseDown = (e: MouseEvent): void => {
+    // Keep focus and selection in the editor on mouse press so browsers that
+    // do not focus <button> on click (Safari/Firefox on macOS) do not blur the
+    // editor with relatedTarget === null and unmount the card before click fires.
+    e.preventDefault();
+  };
+
+  private onOpenLink = (): void => {
+    if (!this.controller || !this.linkCard) return;
+    this.controller.openActiveLink(this.linkCard.anchor);
+  };
+
+  private onLinkCardKeyDown = (e: KeyboardEvent): void => {
+    if (e.key === 'Escape' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      this.linkCard = null;
+      this.suppressLinkCardOnFocus = true;
+      try {
+        this.focusEditor();
+      } finally {
+        this.suppressLinkCardOnFocus = false;
+      }
+      return;
+    }
+    if (e.key === 'Tab' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      this.focusEditor();
+    }
+  };
+
+  private onLinkCardFocusOut = (e: FocusEvent): void => {
+    const next = e.relatedTarget as Node | null;
+    if (next && (this.linkCardEl?.contains(next) || this.controller?.view.dom.contains(next))) {
+      return;
+    }
+    this.linkCard = null;
+  };
 
   /** Shows the comment card for a comment badge under the pointer or focus. */
   private onPointer = (e: Event): void => {
@@ -335,6 +445,7 @@ export class ScionReviewEditor extends LitElement {
       ></div>
       ${this.card
         ? html`<sl-popup
+            class="comment-popup"
             active
             placement="bottom-start"
             distance="6"
@@ -347,6 +458,32 @@ export class ScionReviewEditor extends LitElement {
               </div>
               <div class="card-note">${this.card.note}</div>
               <div class="card-hint">${this.card.hint}</div>
+            </div>
+          </sl-popup>`
+        : nothing}
+      ${this.linkCard
+        ? html`<sl-popup
+            class="link-popup"
+            active
+            placement="bottom-start"
+            distance="6"
+            flip
+            shift
+            .anchor=${this.linkCard.anchor}
+          >
+            <div
+              class="link-card"
+              role="group"
+              aria-label="Link"
+              @mousedown=${this.onLinkCardMouseDown}
+              @keydown=${this.onLinkCardKeyDown}
+              @focusout=${this.onLinkCardFocusOut}
+            >
+              <span class="link-card-url">${this.linkCard.href}</span>
+              <button type="button" class="link-card-open" @click=${this.onOpenLink}>
+                Open
+                <sl-icon name="box-arrow-up-right" aria-hidden="true"></sl-icon>
+              </button>
             </div>
           </sl-popup>`
         : nothing}
