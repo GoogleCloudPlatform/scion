@@ -40,9 +40,9 @@ module "shared_lookup" {
   share_name    = var.shared_share_name
 }
 
-# The cluster's zones (the default NEG zone list), its pod range (the
-# firewall's destination) and its control-plane version, read from the
-# cluster itself rather than restated.
+# The cluster's zones (the default NEG zone list), its control-plane version,
+# and (only when create_health_check_firewall is opted into) its pod range,
+# read from the cluster itself rather than restated.
 #
 # By default the GKE NEG controller creates a standalone NEG only in zones
 # that have nodes, while node_locations lists every zone, so a small cluster
@@ -107,8 +107,9 @@ locals {
   # version whose NEG controller honours the annotation's "zones" field.
   neg_zones_min_gke_version = [1, 36, 2, 3104000]
 
-  # The hub pod's container port: the NEG endpoints, the health check, the
-  # firewall rule and the chart's hub.webPort all use it.
+  # The hub pod's container port: the NEG endpoints, the health check and the
+  # chart's hub.webPort all use it. configurations/shared-infra's
+  # gke_hub_health_check_ports (default [8080]) must include this port.
   hub_port = 8080
 }
 
@@ -164,16 +165,17 @@ module "agent_runtime_k8s" {
 module "hub_lb" {
   source = "../../modules/hub-lb"
 
-  project_id     = var.project_id
-  project_number = module.shared_lookup.shared.project_number
-  name           = var.hub_name
-  hostname       = var.hostname
-  network        = module.shared_lookup.shared.network.name
-  port           = local.hub_port
+  project_id                   = var.project_id
+  project_number               = module.shared_lookup.shared.project_number
+  name                         = var.hub_name
+  hostname                     = var.hostname
+  port                         = local.hub_port
+  create_health_check_firewall = var.create_health_check_firewall
 
-  # The firewall rule reaches only pod IPs, not every VM and alias IP on the
-  # shared network.
-  pod_cidr = data.google_container_cluster.agents.ip_allocation_policy[0].cluster_ipv4_cidr_block
+  # Passed only when opting into the legacy per-hub firewall rule; by default
+  # configurations/shared-infra owns one shared rule for the cluster's pod CIDR.
+  network  = var.create_health_check_firewall ? module.shared_lookup.shared.network.name : null
+  pod_cidr = var.create_health_check_firewall ? data.google_container_cluster.agents.ip_allocation_policy[0].cluster_ipv4_cidr_block : null
 
   # Unknown until hub-gke's NEG Service exists, which defers the NEG reads
   # to apply on a fresh hub (see the README's NEG race note).

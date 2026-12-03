@@ -185,10 +185,11 @@ run "fresh_gke_hub_plans_clean" {
     error_message = "hub-lb must read one NEG per neg_zones zone."
   }
 
-  # O1: the health-check firewall reaches only the cluster's pod range.
+  # Shared-infra owns the health-check firewall rule by default; hub-gke does
+  # not create a per-hub duplicate unless opted into.
   assert {
-    condition     = module.hub_lb.firewall_destination_ranges == toset(["10.64.0.0/14"])
-    error_message = "the health-check firewall's destination must be the cluster's pod range."
+    condition     = module.hub_lb.firewall_destination_ranges == null
+    error_message = "per-hub health-check firewall must be off by default (shared-infra owns <prefix>-allow-lb-hc)."
   }
 
   # The hub release.
@@ -828,4 +829,17 @@ run "relay_pdb_without_external_mode_is_rejected" {
   }
 
   expect_failures = [var.enable_relay_pdb]
+}
+
+run "per_hub_firewall_opt_in" {
+  command = plan
+
+  variables {
+    create_health_check_firewall = true
+  }
+
+  assert {
+    condition     = module.hub_lb.firewall_destination_ranges == toset(["10.64.0.0/14"])
+    error_message = "create_health_check_firewall = true must wire the cluster's pod range to the per-hub firewall rule."
+  }
 }

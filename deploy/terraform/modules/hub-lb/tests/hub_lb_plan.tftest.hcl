@@ -10,8 +10,6 @@ variables {
   project_number     = "123456789012"
   name               = "tfha-gke-h3"
   hostname           = "tfha-gke-h3.example.com"
-  network            = "tfha-vpc"
-  pod_cidr           = "10.64.0.0/14"
   neg_name           = "tfha-gke-h3-hub-neg"
   neg_zones          = ["us-central1-a", "us-central1-b", "us-central1-c"]
   transport_sa_email = "tfha-gke-h3-transport@tfha-test-project.iam.gserviceaccount.com"
@@ -74,13 +72,8 @@ run "front_door_plan" {
   }
 
   assert {
-    condition     = toset(google_compute_firewall.health_check.source_ranges) == toset(["35.191.0.0/16", "130.211.0.0/22"])
-    error_message = "firewall must allow exactly the Google health-check/proxy ranges."
-  }
-
-  assert {
-    condition     = google_compute_firewall.health_check.destination_ranges == toset(["10.64.0.0/14"])
-    error_message = "firewall must reach only the cluster's pod range, not every instance and alias IP on the shared VPC."
+    condition     = length(google_compute_firewall.health_check) == 0 && output.firewall_destination_ranges == null
+    error_message = "per-hub health-check firewall must be off by default (shared-infra owns the shared rule)."
   }
 
   assert {
@@ -163,12 +156,56 @@ run "bad_hostname_rejected" {
   expect_failures = [var.hostname]
 }
 
+run "per_hub_firewall_opt_in" {
+  command = plan
+
+  variables {
+    create_health_check_firewall = true
+    network                      = "tfha-vpc"
+    pod_cidr                     = "10.64.0.0/14"
+  }
+
+  assert {
+    condition     = length(google_compute_firewall.health_check) == 1
+    error_message = "create_health_check_firewall = true must create the per-hub firewall rule."
+  }
+
+  assert {
+    condition     = toset(google_compute_firewall.health_check[0].source_ranges) == toset(["35.191.0.0/16", "130.211.0.0/22"])
+    error_message = "firewall must allow exactly the Google health-check/proxy ranges."
+  }
+
+  assert {
+    condition     = google_compute_firewall.health_check[0].destination_ranges == toset(["10.64.0.0/14"])
+    error_message = "firewall must reach only the cluster's pod range, not every instance and alias IP on the shared VPC."
+  }
+
+  assert {
+    condition     = output.firewall_destination_ranges == toset(["10.64.0.0/14"])
+    error_message = "firewall_destination_ranges output must expose the pod CIDR when create_health_check_firewall is true."
+  }
+}
+
 run "empty_pod_cidr_rejected" {
   command = plan
 
   variables {
-    pod_cidr = ""
+    create_health_check_firewall = true
+    network                      = "tfha-vpc"
+    pod_cidr                     = ""
   }
 
   expect_failures = [var.pod_cidr]
+}
+
+run "empty_network_rejected" {
+  command = plan
+
+  variables {
+    create_health_check_firewall = true
+    network                      = ""
+    pod_cidr                     = "10.64.0.0/14"
+  }
+
+  expect_failures = [var.network]
 }

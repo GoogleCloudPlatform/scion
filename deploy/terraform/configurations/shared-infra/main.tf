@@ -78,6 +78,41 @@ module "gke_autopilot" {
   ]
 }
 
+# --- Shared GKE hub health-check firewall ---
+#
+# Health checks and the global external ALB's proxies reach GKE hub NEG
+# endpoints (pod IP:port) from Google's documented ranges. Autopilot nodes
+# carry no tags Terraform controls, so the rule is scoped by port, source
+# range and destination range (the cluster's pod CIDR) rather than by target
+# tag. Because that scope already covers every pod in the shared cluster,
+# shared-infra owns this single rule for all GKE hubs instead of each hub-gke
+# root creating an identical duplicate.
+locals {
+  # Google's documented source ranges for health checks and for the global
+  # external ALB's proxies reaching NEG endpoints.
+  gke_hub_health_check_source_ranges = ["35.191.0.0/16", "130.211.0.0/22"]
+}
+
+resource "google_compute_firewall" "gke_hub_health_check" {
+  project   = var.project_id
+  name      = "${var.name_prefix}-allow-lb-hc"
+  network   = module.network.network_name
+  direction = "INGRESS"
+
+  source_ranges = local.gke_hub_health_check_source_ranges
+  # Valid on INGRESS: https://docs.cloud.google.com/firewall/docs/firewalls ("Destinations for ingress rules").
+  # compact() avoids a null element in mock-provider plan tests where
+  # Autopilot's computed ip_allocation_policy block is empty; on real
+  # clusters pod_cidr is always a non-empty CIDR (known after apply on first
+  # create).
+  destination_ranges = compact([module.gke_autopilot.pod_cidr])
+
+  allow {
+    protocol = "tcp"
+    ports    = sort([for p in distinct(var.gke_hub_health_check_ports) : tostring(p)])
+  }
+}
+
 module "artifact_registry" {
   source = "../../modules/artifact-registry"
 

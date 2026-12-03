@@ -42,6 +42,6 @@ output "neg_zones_read" {
 }
 
 output "firewall_destination_ranges" {
-  description = "Destination ranges of the health-check firewall rule (the cluster's pod range). For operators and tests."
-  value       = google_compute_firewall.health_check.destination_ranges
+  description = "Destination ranges of the optional per-hub health-check firewall rule (the cluster's pod range), or null when create_health_check_firewall is false (the default; shared-infra owns the rule)."
+  value       = one(google_compute_firewall.health_check[*].destination_ranges)
 }
