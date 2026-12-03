@@ -238,7 +238,7 @@ func (s *Server) testIdentityDelegationCaller(w http.ResponseWriter, r *http.Req
 	case err != nil && !errors.Is(err, store.ErrNotFound):
 		InternalError(w)
 		return nil, false
-	case err != nil || row.Kind != store.UserKindHuman || row.Status != store.UserStatusActive || isReservedTestIdentityEmail(row.Email):
+	case err != nil || row.Kind != store.UserKindHuman || !userAccountActive(row) || isReservedTestIdentityEmail(row.Email):
 		// Fail closed: a dev principal with no row, a test identity of any
 		// kind, and a suspended user cannot hold a standing issuer path.
 		logAuthzDenial(r, user, Resource{Type: permissions.ResourceTestIdentity}, ActionIssue, "issuer delegations require a live human user")

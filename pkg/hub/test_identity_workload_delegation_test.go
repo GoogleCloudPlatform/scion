@@ -35,6 +35,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1724,4 +1725,48 @@ func TestWorkloadWebCodeAdmitted(t *testing.T) {
 	assert.False(t, workloadWebCodeAdmitted(withState("test_identity:issue_admin"), member), "a scope other than the member scope")
 	noState := contextWithCredentialContext(ctx, CredentialContext{Kind: CredentialKindWorkloadDelegation, ID: did})
 	assert.False(t, workloadWebCodeAdmitted(noState, member), "a workload credential without its state")
+}
+
+func TestWorkloadDelegation_CallerRejectsInactiveHuman(t *testing.T) {
+	e := newX2Env(t, true)
+	var targetID atomic.Value
+	_, fault := installStoreFault(t, e.srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
+				u, err := inner.GetUser(ctx, id)
+				if !f.Active() || err != nil || id != targetID.Load() {
+					return u, err
+				}
+				cp := *u
+				cp.Status = store.UserStatusSuspended
+				return &cp, nil
+			},
+		}
+	})
+	g := e.grantor(t, "x2-caller-inactive")
+	targetID.Store(g.ID)
+
+	call := func() (*httptest.ResponseRecorder, bool) {
+		ident := NewAuthenticatedUser(g.ID, g.Email, g.DisplayName, g.Role, string(ClientTypeWeb))
+		c := context.WithValue(context.Background(), userContextKey{}, ident)
+		c = contextWithIdentity(c, ident)
+		c = contextWithCredentialContext(c, CredentialContext{Kind: CredentialKindInteractive, Type: string(CredentialKindInteractive)})
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/test-identities/delegations", nil).WithContext(c)
+		w := httptest.NewRecorder()
+		_, ok := e.srv.testIdentityDelegationCaller(w, r)
+		return w, ok
+	}
+
+	// Positive control: active human grantor with test_identity.issue is admitted.
+	rec, ok := call()
+	require.True(t, ok, rec.Body.String())
+
+	// When s.store.GetUser sees a suspended row (even after authzService.Decide
+	// passed on the raw store), testIdentityDelegationCaller fails closed.
+	fault.Arm()
+	rec, ok = call()
+	assert.False(t, ok)
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), testIdentityDelegationReasonNotHuman)
 }

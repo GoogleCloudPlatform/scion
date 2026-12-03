@@ -1624,3 +1624,62 @@ func TestTestIdentityWeb_StartupLogLine(t *testing.T) {
 	(&Server{}).logTestIdentityWebSessionState()
 	assert.Empty(t, logs.String(), "nothing logged with the member level off")
 }
+
+func TestTestIdentityWeb_InactiveIdentityRejected(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("mint web-login-code", func(t *testing.T) {
+		e := newTIWebEnv(t)
+		fx := e.issue()
+
+		// Positive control: active identity can mint a web-login code.
+		rec := e.mintRec(e.issuerTok, fx.Identity.ID)
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+		// Suspended identity is refused with 409 Conflict.
+		u := e.row(fx.Identity.ID)
+		u.Status = store.UserStatusSuspended
+		require.NoError(t, e.st.UpdateUser(ctx, u))
+
+		rec = e.mintRec(e.issuerTok, fx.Identity.ID)
+		assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "test identity is not active")
+	})
+
+	t.Run("redeem web-login-code", func(t *testing.T) {
+		e := newTIWebEnv(t)
+		fx := e.issue()
+		code := e.mint(fx.Identity.ID)
+
+		// Suspend after minting, before redeeming.
+		u := e.row(fx.Identity.ID)
+		u.Status = store.UserStatusSuspended
+		require.NoError(t, e.st.UpdateUser(ctx, u))
+
+		rec := e.redeem(code.Code)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+		audits := tiWebAudits(t, e.st, testIdentityWebSessionRefuseMutation)
+		require.NotEmpty(t, audits)
+		assert.Contains(t, audits[len(audits)-1].AfterSummary, `"reason":"identity_not_admitted"`)
+	})
+
+	t.Run("existing web session invalidated", func(t *testing.T) {
+		e := newTIWebEnv(t)
+		fx := e.issue()
+		jar := e.login(fx.Identity.ID)
+
+		// Positive control: active session works.
+		rec := e.webMe(jar)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		// Suspend while the session is live.
+		u := e.row(fx.Identity.ID)
+		u.Status = store.UserStatusSuspended
+		require.NoError(t, e.st.UpdateUser(ctx, u))
+
+		rec = e.webMe(jar)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+		assert.True(t, tiWebCleared(rec, testIdentitySessionCookie))
+		assert.True(t, tiWebCleared(rec, webSessionName))
+	})
+}

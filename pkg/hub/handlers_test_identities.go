@@ -998,7 +998,7 @@ func (s *Server) handleIssueTestIdentityToken(w http.ResponseWriter, r *http.Req
 			map[string]interface{}{"reason": testIdentityReasonExpired})
 		return
 	}
-	if u.Status != store.UserStatusActive {
+	if !userAccountActive(u) {
 		writeError(w, http.StatusConflict, ErrCodeConflict, "test identity is not active", nil)
 		return
 	}

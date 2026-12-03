@@ -125,7 +125,7 @@ func recheckTestAdminIdentityForDelegation(ctx context.Context, tx store.Store, 
 	if err != nil {
 		return err
 	}
-	if !testAdminDelegationManages(st, row) || row.Status != store.UserStatusActive {
+	if !testAdminDelegationManages(st, row) || !userAccountActive(row) {
 		return errTestAdminIdentityNotManaged
 	}
 	if deadline, live := testIdentityCredentialDeadline(row); !live || !now.Before(deadline) {
@@ -219,7 +219,7 @@ func (s *Server) handleIssueTestAdminTokenThroughDelegation(w http.ResponseWrite
 			map[string]interface{}{"reason": testIdentityReasonExpired})
 		return
 	}
-	if u.Status != store.UserStatusActive {
+	if !userAccountActive(u) {
 		writeError(w, http.StatusConflict, ErrCodeConflict, "test identity is not active", nil)
 		return
 	}

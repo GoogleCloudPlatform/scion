@@ -1648,3 +1648,19 @@ func TestTestAdmin_OwnerPiercingFailsClosedOnRoleReadFault(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 	assert.False(t, allowWritten)
 }
+
+func TestTestAdmin_CanIssueTestAdminRejectsInactive(t *testing.T) {
+	srv, s, _ := taServer(t)
+	ctx := context.Background()
+	issuer := taUser(t, s, "ta-can-issue-inactive", store.SystemRoleSuperAdmin)
+
+	// Positive control: active super-admin can issue.
+	require.NoError(t, srv.canIssueTestAdmin(ctx, issuer.ID, permissionTestIdentityIssueAdmin))
+
+	// Suspended user is refused by the status check.
+	issuer.Status = store.UserStatusSuspended
+	require.NoError(t, s.UpdateUser(ctx, issuer))
+	err := srv.canIssueTestAdmin(ctx, issuer.ID, permissionTestIdentityIssueAdmin)
+	require.ErrorIs(t, err, errTestAdminIssuerNotLive)
+	assert.Contains(t, err.Error(), "user is not an active admin")
+}
