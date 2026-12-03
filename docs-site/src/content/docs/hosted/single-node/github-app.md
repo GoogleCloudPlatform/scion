@@ -73,7 +73,7 @@ Configure the App either in the web UI, which is the usual path, or in deploymen
 
 ### Option A: Web UI (recommended)
 
-1. Sign in as a Hub admin and open **Server Config** in the admin navigation (`/admin/server-config`), then select the **GitHub App** tab.
+1. Sign in as a Hub admin and open **Integrations** in the admin navigation (`/admin/integrations/github`), then select the **GitHub** tab.
 2. Fill in the **GitHub App Configuration** section:
    - **App ID**: the numeric App ID from Step 1.
    - **API Base URL**: leave empty for `github.com`. For GitHub Enterprise Server, enter the API URL, for example `https://github.example.com/api/v3`; for GitHub Enterprise Cloud with data residency, `https://api.<subdomain>.ghe.com`. The Hub derives the git host that project remotes must use from this URL.
@@ -133,7 +133,7 @@ The periodic installation health check needs no restart. It runs every 24 hours 
 The Hub also learns about installations in these ways:
 
 - **Webhooks**: `installation` events (`created`, `deleted`, `suspend`, `unsuspend`) and `installation_repositories` events (`added`, `removed`) update the stored installation.
-- **Discovery**: **Discover from GitHub** in the **Installations** section of the **GitHub App** tab, or `POST /api/v1/github-app/installations/discover`, lists every installation of the App from GitHub, records or updates each one, and associates matching projects. Use it after installing without a Setup URL or webhook, or to catch up after missed deliveries.
+- **Discovery**: **Discover from GitHub** in the **Installations** section of the **Integrations → GitHub** tab, or `POST /api/v1/github-app/installations/discover`, lists every installation of the App from GitHub, records or updates each one, and associates matching projects. Use it after installing without a Setup URL or webhook, or to catch up after missed deliveries.
 - **Manual record**: `POST /api/v1/github-app/installations` with `installation_id` and `account_login` records an installation without contacting GitHub. It does not associate any projects: bind them as an admin or run discovery afterwards.
 
 The **Installations** list shows each installation's account, type, repository count, ID and status. `GET /api/v1/github-app/installations` returns the same records, with optional `account_login` and `status` filters.
@@ -194,7 +194,7 @@ When an agent starts, the Hub injects `GITHUB_TOKEN`, `SCION_GITHUB_APP_ENABLED=
 
 `GET /api/v1/github-app` returns `app_id`, `api_base_url`, `webhooks_enabled`, `installation_url`, `configured` (an App ID and a private key are present), `has_private_key`, `has_webhook_secret` and the last seen GitHub `rate_limit`. With `hub.triggers` and `hub.github_triggers` enabled it also returns `triggers`, whose `ready` is `true` only when webhooks are enabled, a webhook secret is set, the App's metadata could be read, and no required event or permission is missing (`missing_events`, `missing_permissions`). Secrets are never returned.
 
-**Sync Permissions** on the **GitHub App** tab (`POST /api/v1/github-app/sync-permissions`) re-reads the App's permissions from GitHub and marks any project whose stored token permissions exceed them — or any default-permissions project when the App grants none of the defaults — as `degraded` (`permission_denied`). The health check runs the same comparison.
+**Sync Permissions** on the **Integrations → GitHub** tab (`POST /api/v1/github-app/sync-permissions`) re-reads the App's permissions from GitHub and marks any project whose stored token permissions exceed them — or any default-permissions project when the App grants none of the defaults — as `degraded` (`permission_denied`). The health check runs the same comparison.
 
 To review every association on the Hub, use `GET /api/v1/github-app/installations/association-report` (add `?refresh=true` to rebuild it; rebuilds are limited to one per minute). Each entry shows whether the association is `authorized`, its `basis` (`admin_binding`, `creator_push` or `creator_pull`) and, when refused, an `error_code` and `reason`.
 
@@ -247,7 +247,7 @@ GitHub accepts only one webhook secret per App, so deliveries fail with `401` be
 
 1. Generate a new secret.
 2. Save it on GitHub (**Webhook secret** in the App's general settings).
-3. Immediately save the same value as **Webhook Secret** in the **GitHub App** tab (applied without a restart), or update `SCION_SERVER_GITHUBAPP_WEBHOOKSECRET` or `webhook_secret` in `settings.yaml` and restart the Hub.
+3. Immediately save the same value as **Webhook Secret** in the **Integrations → GitHub** tab (applied without a restart), or update `SCION_SERVER_GITHUBAPP_WEBHOOKSECRET` or `webhook_secret` in `settings.yaml` and restart the Hub.
 4. In **Recent Deliveries** on GitHub, redeliver any delivery that failed during the change, or run **Discover from GitHub** to resynchronize installations.
 
 ## See also

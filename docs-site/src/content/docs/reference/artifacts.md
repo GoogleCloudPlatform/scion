@@ -11,7 +11,7 @@ An **artifact** is a published file or folder (a *bundle*) with a stable referen
 
 This page covers what is available today: publishing files and folders, versions, fetching, reviews, the web pages, artifact references in messages, share links, grants, expiry and deletion.
 
-The hub settings this page names (`artifacts.*`, such as `max_file_bytes` or `default_retention_days`) are stored only in the hub database. A hub admin changes them in the **Artifacts** panel of **Admin → Server Config**, or with an `artifacts` object in `PUT /api/v1/admin/server-config`: each field sent replaces the stored value, a field set to `null` returns to its default, and `"artifacts": null` returns every artifact setting to its default.
+The hub settings this page names (`artifacts.*`, such as `max_file_bytes` or `default_retention_days`) are stored only in the hub database. A hub admin changes them in the **Artifacts** panel of **Admin → Server Config → Data & Storage**, or with an `artifacts` object in `PUT /api/v1/admin/server-config`: each field sent replaces the stored value, a field set to `null` returns to its default, and `"artifacts": null` returns every artifact setting to its default.
 
 Each artifact has numbered **versions**. A version is an immutable snapshot of the bundle: its files, one **entry** file (the one the web page opens and `get` prints), an optional note, who published it, and its **kind**: `publish`, or `review` for a version that carries a reviewer's marks (see [Reviews](#reviews)). Publishing again under the same `--key` adds a version; the latest one is the artifact's **current** version, and `scion://artifact/<id>@<seq>` names one version for good.
 

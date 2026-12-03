@@ -1605,7 +1605,7 @@ export const SERVER_CONFIG_PAGE_META: Record<ServerConfigScope, ServerConfigPage
     title: 'Server Configuration',
     shortTitle: 'Server Config',
     description:
-      'Edit the global server settings (settings.yaml). Some changes take effect immediately; others require a server restart.',
+      'How the hub is built: mode and endpoints, defaults for agents and projects, runtimes, brokers and storage. Some changes take effect immediately; others require a server restart.',
     showVersionHeader: false,
     showMovedNotice: true,
     claimUnownedBannerKeys: true,
@@ -1651,6 +1651,36 @@ export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConf
           render: (host) => host.renderGeneralCoreSection(),
           payloadKeys: ['server.mode', 'server.log_level', 'image_registry', 'active_profile'],
         },
+        {
+          id: 'hub.api_server',
+          render: (host) => host.renderHubApiServerSection(),
+          payloadKeys: [
+            'server.hub.port',
+            'server.hub.host',
+            'server.hub.public_url',
+            'server.hub.monitoring_dashboard_url',
+            'server.hub.read_timeout',
+            'server.hub.write_timeout',
+            'server.notification_channels',
+          ],
+          bannerKeys: ['server.hub.content_url'],
+        },
+        {
+          id: 'hub.message_broker',
+          render: (host) => host.renderMessageBrokerSection(),
+          payloadKeys: ['server.message_broker'],
+        },
+        {
+          id: 'hub.native_chat',
+          render: (host) => host.renderNativeChatSection(),
+          payloadKeys: ['server.native_chat'],
+        },
+      ],
+    },
+    {
+      id: 'agent-defaults',
+      label: 'Agent Defaults',
+      sections: [
         {
           id: 'general.agent_defaults',
           render: (host) => host.renderAgentDefaultsSection(),
@@ -1700,47 +1730,6 @@ export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConf
       ],
     },
     {
-      id: 'hub-server',
-      label: 'Hub Server',
-      sections: [
-        {
-          id: 'hub.api_server',
-          render: (host) => host.renderHubApiServerSection(),
-          payloadKeys: [
-            'server.hub.port',
-            'server.hub.host',
-            'server.hub.public_url',
-            'server.hub.monitoring_dashboard_url',
-            'server.hub.read_timeout',
-            'server.hub.write_timeout',
-            'server.notification_channels',
-          ],
-          bannerKeys: ['server.hub.content_url'],
-        },
-        {
-          id: 'hub.uploads',
-          render: (host) => host.renderHubUploadsSection(),
-          payloadKeys: ['server.hub.uploads'],
-        },
-        {
-          id: 'hub.artifacts',
-          render: (host) => host.renderArtifactsSection(),
-          payloadKeys: ['artifacts'],
-          blockers: [(host) => host.getArtifactsBlockers()],
-        },
-        {
-          id: 'hub.native_chat',
-          render: (host) => host.renderNativeChatSection(),
-          payloadKeys: ['server.native_chat'],
-        },
-        {
-          id: 'hub.message_broker',
-          render: (host) => host.renderMessageBrokerSection(),
-          payloadKeys: ['server.message_broker'],
-        },
-      ],
-    },
-    {
       id: 'broker',
       label: 'Runtime Broker',
       sections: [
@@ -1763,27 +1752,6 @@ export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConf
           render: (host) => host.renderBrokerInstancesSection(),
           payloadKeys: ['server.broker.instances'],
           blockers: [(host) => host.getBrokerInstanceBlockers()],
-        },
-      ],
-    },
-    {
-      id: 'data',
-      label: 'Data & Storage',
-      sections: [
-        {
-          id: 'data.database',
-          render: (host) => host.renderDatabaseSection(),
-          payloadKeys: ['server.database'],
-        },
-        {
-          id: 'data.storage',
-          render: (host) => host.renderStorageSection(),
-          payloadKeys: ['server.storage'],
-        },
-        {
-          id: 'data.secrets',
-          render: (host) => host.renderSecretsBackendSection(),
-          payloadKeys: ['server.secrets'],
         },
       ],
     },
@@ -1811,6 +1779,38 @@ export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConf
           render: (host) => host.renderHarnessConfigsSection(),
           payloadKeys: ['harness_configs'],
           blockers: [(host) => host.getHarnessConfigBlockers()],
+        },
+      ],
+    },
+    {
+      id: 'data',
+      label: 'Data & Storage',
+      sections: [
+        {
+          id: 'data.database',
+          render: (host) => host.renderDatabaseSection(),
+          payloadKeys: ['server.database'],
+        },
+        {
+          id: 'data.storage',
+          render: (host) => host.renderStorageSection(),
+          payloadKeys: ['server.storage'],
+        },
+        {
+          id: 'data.secrets',
+          render: (host) => host.renderSecretsBackendSection(),
+          payloadKeys: ['server.secrets'],
+        },
+        {
+          id: 'hub.uploads',
+          render: (host) => host.renderHubUploadsSection(),
+          payloadKeys: ['server.hub.uploads'],
+        },
+        {
+          id: 'hub.artifacts',
+          render: (host) => host.renderArtifactsSection(),
+          payloadKeys: ['artifacts'],
+          blockers: [(host) => host.getArtifactsBlockers()],
         },
       ],
     },
@@ -5778,7 +5778,7 @@ export class ScionPageAdminServerConfig extends LitElement {
         id: 'artifacts',
         className: 'error artifacts-blocked',
         message:
-          'Cannot save: fix the Artifacts settings errors on the Hub Server tab before saving.',
+          'Cannot save: fix the Artifacts settings errors on the Data & Storage tab before saving.',
       },
     ];
   }

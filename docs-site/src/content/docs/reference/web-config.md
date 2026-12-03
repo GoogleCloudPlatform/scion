@@ -67,7 +67,7 @@ Feature flags control the availability of Web Dashboard features. Registered exp
 
 `web.agent_badges`, `web.sse_hidden_tab_close` and `hub.artifacts` are registered experiments; `web.native_chat` is not (see [Experiments](/scion/reference/experiments/) for what that distinction means). `web.native_chat` is instead driven by the hub's `nativeChatEnabled` setting (from `/api/v1/settings/public`): when it is `false`, boot writes the flag to `false` directly into the flag bag `isFeatureEnabled` checks first, ahead of any localStorage override.
 
-To disable a registered experiment hub-wide, use the Experiments tab. A localStorage override has no effect on a registered experiment for a signed-in user on a working hub — it only applies to an unregistered flag (such as `web.native_chat`), or on a page load where the experiments fetch fails:
+To disable a registered experiment hub-wide, use the **Operations Settings → Experiments** tab. A localStorage override has no effect on a registered experiment for a signed-in user on a working hub — it only applies to an unregistered flag (such as `web.native_chat`), or on a page load where the experiments fetch fails:
 
 ```js
 // localStorage override (development only; no effect on a registered

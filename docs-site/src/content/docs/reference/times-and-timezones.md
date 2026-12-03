@@ -75,7 +75,7 @@ If the Hub cannot read the environment-variable store for steps 2 or 3, it does 
 
 ### Hub default timezone
 
-Admins set it in the web dashboard under **Admin → Server Config**, in the **Agent Defaults** card (field **Default Timezone**), or through `PUT /api/v1/admin/server-config` with the top-level field `default_timezone` (stored as the Layer-1 key `agent_defaults.default_timezone`).
+Admins set it in the web dashboard under **Admin → Server Config → Agent Defaults** (field **Default Timezone**), or through `PUT /api/v1/admin/server-config` with the top-level field `default_timezone` (stored as the Layer-1 key `agent_defaults.default_timezone`).
 
 - An invalid name, or `Local`, is rejected with `422`.
 - Empty means no Hub default.
