@@ -146,43 +146,45 @@ describe('coalescedRefresh', () => {
     expect(fn).toHaveBeenCalledTimes(2);
   });
 
-  it('does not re-arm the quiet timer when cancel() is called synchronously inside fn', () => {
-    const r = coalescedRefresh(
-      () => {
+  it.each([
+    {
+      name: 'leading',
+      opts: { waitMs: 500, maxWaitMs: 2000, leading: true },
+      trigger: (r: ReturnType<typeof coalescedRefresh>): void => {
+        r.schedule();
+      },
+    },
+    {
+      name: 'trailing (onQuiet)',
+      opts: { waitMs: 500, maxWaitMs: 2000, leading: false },
+      trigger: (r: ReturnType<typeof coalescedRefresh>): void => {
+        r.schedule();
+        vi.advanceTimersByTime(500);
+      },
+    },
+    {
+      name: 'max-wait (onMaxWait) while quietTimer is still armed',
+      opts: { waitMs: 500, maxWaitMs: 1000, leading: false },
+      trigger: (r: ReturnType<typeof coalescedRefresh>): void => {
+        r.schedule();
+        vi.advanceTimersByTime(400);
+        r.schedule();
+        vi.advanceTimersByTime(400);
+        r.schedule();
+        vi.advanceTimersByTime(200);
+      },
+    },
+  ])(
+    'does not re-arm the quiet timer when cancel() is called synchronously inside fn ($name)',
+    ({ opts, trigger }) => {
+      const r = coalescedRefresh(() => {
         r.cancel();
-      },
-      { waitMs: 500, maxWaitMs: 2000, leading: true }
-    );
+      }, opts);
 
-    r.schedule();
-    expect(vi.getTimerCount()).toBe(0);
-
-    // Trailing (onQuiet) path.
-    const trailing = coalescedRefresh(
-      () => {
-        trailing.cancel();
-      },
-      { waitMs: 500, maxWaitMs: 2000, leading: false }
-    );
-    trailing.schedule();
-    vi.advanceTimersByTime(500);
-    expect(vi.getTimerCount()).toBe(0);
-
-    // Max-wait (onMaxWait) path while quietTimer is still armed.
-    const maxWait = coalescedRefresh(
-      () => {
-        maxWait.cancel();
-      },
-      { waitMs: 500, maxWaitMs: 1000, leading: false }
-    );
-    maxWait.schedule();
-    vi.advanceTimersByTime(400);
-    maxWait.schedule();
-    vi.advanceTimersByTime(400);
-    maxWait.schedule();
-    vi.advanceTimersByTime(200);
-    expect(vi.getTimerCount()).toBe(0);
-  });
+      trigger(r);
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  );
 
   it('flush runs a queued call at once', () => {
     const fn = vi.fn();

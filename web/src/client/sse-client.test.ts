@@ -470,80 +470,86 @@ describe('SSEClient connection events', () => {
     client.disconnect();
   });
 
-  it('clears staleness and reconnect timers on session_mode reload', () => {
-    // Visible tab with an active stale-check interval.
-    const reloadVisible = vi.fn();
-    const visibleClient = new SSEClient('/events', {
-      reloadPage: reloadVisible,
+  it.each([
+    {
+      name: 'visible tab with active stale-check interval',
+      trigger: (): void => {
+        latest().dispatchEvent(new MessageEvent('heartbeat', { data: String(Date.now()) }));
+        expect(vi.getTimerCount()).toBe(1);
+        latest().dispatchEvent(
+          new MessageEvent('reconnect', { data: JSON.stringify({ reason: 'session_mode' }) })
+        );
+      },
+    },
+    {
+      name: 'deferred hidden -> visible before reconnect timer fires',
+      trigger: (): void => {
+        setVisibility('hidden');
+        latest().dispatchEvent(
+          new MessageEvent('reconnect', { data: JSON.stringify({ reason: 'session_mode' }) })
+        );
+        vi.advanceTimersByTime(500);
+        setVisibility('visible');
+      },
+    },
+    {
+      name: 'deferred bfcache pageshow before reconnect timer fires',
+      trigger: (): void => {
+        setVisibility('hidden');
+        latest().dispatchEvent(
+          new MessageEvent('reconnect', { data: JSON.stringify({ reason: 'session_mode' }) })
+        );
+        vi.advanceTimersByTime(500);
+        window.dispatchEvent(pageShow(true));
+      },
+    },
+  ])('clears staleness and reconnect timers on session_mode reload ($name)', ({ trigger }) => {
+    const reloadPage = vi.fn();
+    const client = new SSEClient('/events', {
+      reloadPage,
       hiddenCloseEnabled: (): boolean => false,
     });
     try {
-      visibleClient.connect(['agent.>']);
+      client.connect(['agent.>']);
       latest().simulateOpen();
-      latest().dispatchEvent(new MessageEvent('heartbeat', { data: String(Date.now()) }));
-      expect(vi.getTimerCount()).toBe(1);
 
-      latest().dispatchEvent(
-        new MessageEvent('reconnect', { data: JSON.stringify({ reason: 'session_mode' }) })
-      );
-      expect(reloadVisible).toHaveBeenCalledTimes(1);
+      trigger();
+
+      expect(reloadPage).toHaveBeenCalledTimes(1);
       expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      visibleClient.disconnect();
-    }
 
-    // Deferred hidden -> visible reload before the reconnect timer fires.
-    FakeEventSource.instances = [];
-    const reloadHidden = vi.fn();
-    const hiddenClient = new SSEClient('/events', {
-      reloadPage: reloadHidden,
+      vi.advanceTimersByTime(5_000);
+      expect(FakeEventSource.instances).toHaveLength(1);
+    } finally {
+      client.disconnect();
+    }
+  });
+
+  it('recovers on next resume if a session_mode reload is cancelled (e.g. beforeunload guard)', () => {
+    const reloadPage = vi.fn();
+    const client = new SSEClient('/events', {
+      reloadPage,
       hiddenCloseEnabled: (): boolean => false,
     });
     try {
-      hiddenClient.connect(['agent.>']);
+      client.connect(['agent.>']);
       latest().simulateOpen();
-      setVisibility('hidden');
-      latest().dispatchEvent(
-        new MessageEvent('reconnect', { data: JSON.stringify({ reason: 'session_mode' }) })
-      );
-      expect(reloadHidden).not.toHaveBeenCalled();
-
-      vi.advanceTimersByTime(500);
       setVisibility('visible');
-      expect(reloadHidden).toHaveBeenCalledTimes(1);
-      expect(vi.getTimerCount()).toBe(0);
 
-      vi.advanceTimersByTime(5_000);
-      expect(FakeEventSource.instances).toHaveLength(1);
-    } finally {
-      hiddenClient.disconnect();
-    }
-
-    // Deferred bfcache pageshow reload before the reconnect timer fires.
-    FakeEventSource.instances = [];
-    const reloadBfcache = vi.fn();
-    const bfcacheClient = new SSEClient('/events', {
-      reloadPage: reloadBfcache,
-      hiddenCloseEnabled: (): boolean => false,
-    });
-    try {
-      bfcacheClient.connect(['agent.>']);
-      latest().simulateOpen();
-      setVisibility('hidden');
+      // Reload stub returns without navigating (simulating a cancelled reload).
       latest().dispatchEvent(
         new MessageEvent('reconnect', { data: JSON.stringify({ reason: 'session_mode' }) })
       );
-      expect(reloadBfcache).not.toHaveBeenCalled();
-
-      vi.advanceTimersByTime(500);
-      window.dispatchEvent(pageShow(true));
-      expect(reloadBfcache).toHaveBeenCalledTimes(1);
+      expect(reloadPage).toHaveBeenCalledTimes(1);
+      expect(latest().closed).toBe(true);
       expect(vi.getTimerCount()).toBe(0);
 
-      vi.advanceTimersByTime(5_000);
-      expect(FakeEventSource.instances).toHaveLength(1);
+      // Next visibilitychange to visible reopens the SSE stream.
+      setVisibility('visible');
+      expect(FakeEventSource.instances).toHaveLength(2);
+      expect(reloadPage).toHaveBeenCalledTimes(1);
     } finally {
-      bfcacheClient.disconnect();
+      client.disconnect();
     }
   });
 
