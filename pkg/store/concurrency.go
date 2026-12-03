@@ -409,6 +409,11 @@ const (
 	// insert are atomic across replicas.
 	LockSCIMTokenIssuance AdvisoryLockKey = 0x5C100041
 
+	// LockChatSearchTrigramIndex serializes the startup background build of
+	// the PostgreSQL pg_trgm GIN index on messages.msg (ptone/scion#7587) so
+	// concurrent Hub replicas do not race to run CREATE INDEX CONCURRENTLY.
+	LockChatSearchTrigramIndex AdvisoryLockKey = 0x5C100042
+
 	// LockPendingSecretOwnerWrite is the CLASS ID for the per-owner pending
 	// secret write lock: a transaction-scoped
 	// pg_advisory_xact_lock(classid, objid) with objid

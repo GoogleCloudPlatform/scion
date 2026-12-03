@@ -15,12 +15,17 @@
 package cmd
 
 import (
+	"context"
+	"database/sql"
+	"fmt"
 	"log"
+	"log/slog"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // chatSearchTimeout returns the configured chat search time limit, or 0 (the
@@ -68,4 +73,54 @@ func webChatSearchOptions(cfg *config.GlobalConfig) ([]hub.WebChatStoreOption, f
 	db.SetMaxOpenConns(effective)
 	log.Printf("Chat search: read-only search handle opened")
 	return []hub.WebChatStoreOption{hub.WithSearchDB(db)}, func() { _ = db.Close() }
+}
+
+// ensureChatSearchTrigramIndexFn is the package seam used by
+// startChatSearchTrigramIndexBuilder so tests can assert wiring without a live
+// PostgreSQL server.
+var ensureChatSearchTrigramIndexFn = entc.EnsureChatSearchTrigramIndexWithAdvisoryLock
+
+// startChatSearchTrigramIndexBuilder launches a background goroutine on
+// PostgreSQL hubs to enable pg_trgm (when permitted) and build the chat search
+// trigram index concurrently without blocking hub startup or live writes
+// (ptone/scion#7587). On SQLite hubs it is a no-op.
+//
+// The advisory lock store.LockChatSearchTrigramIndex is acquired on the same
+// dedicated connection that runs the index build so the background builder
+// holds only one pool connection; if another replica holds the lock, this
+// replica skips cleanly.
+func startChatSearchTrigramIndexBuilder(ctx context.Context, cfg *config.GlobalConfig, db *sql.DB) {
+	if db == nil || cfg == nil {
+		return
+	}
+	switch cfg.Database.Driver {
+	case "postgres", "pgx":
+	default:
+		return
+	}
+	driver := cfg.Database.Driver
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("Chat search trigram index builder: recovered from panic; will retry on next start",
+					"panic_type", fmt.Sprintf("%T", r))
+			}
+		}()
+		status, err := ensureChatSearchTrigramIndexFn(ctx, db, driver, int64(store.LockChatSearchTrigramIndex), slog.Default())
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			log.Printf("Warning: chat search trigram index build failed (will retry on next start): %v", err)
+			return
+		}
+		switch status {
+		case entc.TrigramIndexCreated:
+			log.Printf("Chat search: trigram index %s created", entc.ChatSearchTrigramIndexName)
+		case entc.TrigramIndexRebuilt:
+			log.Printf("Chat search: trigram index %s rebuilt after interrupted build", entc.ChatSearchTrigramIndexName)
+		case entc.TrigramIndexSkippedLockHeld:
+			slog.Info("Advisory lock held by another replica, skipping", "label", "chat search trigram index")
+		}
+	}()
 }
