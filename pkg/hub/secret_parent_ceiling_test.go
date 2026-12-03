@@ -847,7 +847,7 @@ func TestUserSecretParentCeiling_InvalidPrincipalAndMasking(t *testing.T) {
 			assert.Equal(t, DenyCauseCeilingError, d.DenyCause)
 			assert.Equal(t, before, f.st.totalCalls(), "no store call for an invalid principal")
 			chain := f.a.userSecretChainVerdict(context.Background(), tc.p, nil)
-			assert.Equal(t, DenyCauseCeilingError, chain.decision.DenyCause)
+			assert.Equal(t, DenyCauseCeilingError, chain.Decision().DenyCause)
 			assert.Equal(t, before, f.st.totalCalls())
 		})
 	}
@@ -864,7 +864,7 @@ func TestUserSecretParentCeiling_InvalidPrincipalAndMasking(t *testing.T) {
 		a0 := f.st.callCount("GetAgent")
 		for i := 0; i < 2; i++ {
 			chain := f.a.userSecretChainVerdict(ctx, f.principal(), nil)
-			require.True(t, chain.decision.Allowed)
+			require.True(t, chain.Decision().Allowed)
 		}
 		assert.GreaterOrEqual(t, f.st.callCount("GetAgent")-a0, 2, "the chain verdict loads the agent itself")
 	})
@@ -923,16 +923,16 @@ func TestUserSecretParentCeiling_ChainVerdictMatchesProvenanceAndFold(t *testing
 			fold, foldErr := f.a.chainEffectCeiling(ctx, ag)
 			foldAllows := foldErr == nil && fold.UnrecordedHops == 0 && fold.Ceiling.Kind != store.EffectCeilingUnrecorded &&
 				EffectCeilingAllows(fold.Ceiling, "secret.use", false)
-			assert.Equal(t, foldAllows, chain.decision.Allowed, "T19: chain verdict %q, fold err %v", chain.decision.Reason, foldErr)
+			assert.Equal(t, foldAllows, chain.Decision().Allowed, "T19: chain verdict %q, fold err %v", chain.Decision().Reason, foldErr)
 
 			root, rootErr := f.a.resolveProvenanceChain(ctx, ag, false)
-			if chain.decision.Allowed {
+			if chain.Decision().Allowed {
 				require.NoError(t, rootErr)
 				require.NotNil(t, root.RootUser)
-				assert.Equal(t, root.RootUser.ID, chain.user.ID, "T29: the terminal user is the provenance root user")
+				assert.Equal(t, root.RootUser.ID, chain.User().ID, "T29: the terminal user is the provenance root user")
 			}
 			if _, err := f.a.ResolveProvenanceRoot(ctx, agentID, ResolveProvenanceOptions{PermissionID: "secret.use"}); err != nil {
-				assert.False(t, chain.decision.Allowed, "T29: the evaluator denies whenever the provenance root does not resolve (%v)", err)
+				assert.False(t, chain.Decision().Allowed, "T29: the evaluator denies whenever the provenance root does not resolve (%v)", err)
 			}
 		})
 	}
@@ -1260,9 +1260,9 @@ func TestUserSecretParentCeiling_DecidePreBackfillNoEdgeDeniesBeforeStep10(t *te
 	assert.NotEqual(t, DeniedByDelegationCeiling, d.DeniedBy, "denied before step 10; reason %q", d.Reason)
 
 	chain := f.a.userSecretChainVerdict(ctx, f.principal(), nil)
-	require.False(t, chain.decision.Allowed)
-	assert.Equal(t, DenyCauseCeilingProvenanceMissing, chain.decision.DenyCause, "reason %q", chain.decision.Reason)
-	assert.True(t, chain.unrecorded)
+	require.False(t, chain.Decision().Allowed)
+	assert.Equal(t, DenyCauseCeilingProvenanceMissing, chain.Decision().DenyCause, "reason %q", chain.Decision().Reason)
+	assert.True(t, chain.Unrecorded())
 }
 
 // T28 D6: a user-scope secret in the root's scope whose recorded creator is

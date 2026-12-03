@@ -652,12 +652,12 @@ func TestExpandDecisionBellTopic_AuthzParityMatrix(t *testing.T) {
 			}
 			in := preloaded[u.ID]
 			require.NotNil(t, in, "preloaded entry missing for %s", mu.label)
-			if in.err != nil {
-				assert.True(t, want.memErr, "%s: preload errored (%v) but sequential did not", mu.label, in.err)
+			if in.Err() != nil {
+				assert.True(t, want.memErr, "%s: preload errored (%v) but sequential did not", mu.label, in.Err())
 				continue
 			}
-			directB, groupB := splitUserAndGroupBindings(in.bindings)
-			mem := evaluateEffectiveMembership(u.ID, proj.ID, now, directB, groupB, in.rawRoleDefs)
+			directB, groupB := splitUserAndGroupBindings(in.Bindings())
+			mem := evaluateEffectiveMembership(u.ID, proj.ID, now, directB, groupB, in.RawRoleDefs())
 			viewer := NewAuthenticatedUser(u.ID, u.Email, u.DisplayName, u.Role, string(ClientTypeWeb))
 			access := srv.chatUserAccess(preloadCtx, viewer, proj, []string{ChatActionRead}, chatThreadWriteActions, nil, false, false)
 

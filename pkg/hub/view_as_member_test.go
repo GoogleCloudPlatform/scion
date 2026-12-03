@@ -2055,15 +2055,13 @@ func TestViewAsMember_AuditSessionModeMarking(t *testing.T) {
 		Action:     ActionRead,
 		Permission: "project.read",
 	}
-	decision := Decision{
-		Allowed:            false,
-		Reason:             "denied in view-as-member",
-		PrincipalKind:      PrincipalKindUser,
-		PrincipalID:        adminID,
-		principalDecorated: true,
-		CredentialKind:     string(CredentialKindInteractive),
-		PermissionID:       "project.read",
-	}
+	decision := decorateDecision(
+		Decision{Allowed: false, Reason: "denied in view-as-member"},
+		decisionReq,
+		PrincipalContext{Kind: PrincipalKindUser, ID: adminID},
+		CredentialContext{Kind: CredentialKindInteractive},
+		"project.read",
+	)
 	reqMetaCtx := logging.ContextWithRequestMeta(vamCtx, &logging.RequestMeta{RequestID: "req-vam-1"})
 	decRec := BuildDecisionAuditRecord(reqMetaCtx, decisionReq, decision)
 	assert.Equal(t, viewAsMemberSessionMode, decRec.SessionMode)

@@ -341,7 +341,13 @@ func TestDecisionLog_SamplingPolicyUnchanged(t *testing.T) {
 	service := &AuthzService{DecisionAuditSampleRate: 0}
 	service.SetDecisionAuditEmitter(&decisionAuditLogger{sink: sink, counts: counts})
 	request := AuthzRequest{Resource: Resource{Type: "project", ID: "proj-1"}, Action: ActionRead}
-	allow := Decision{Allowed: true, Reason: "allow", PrincipalID: "user-1", PrincipalKind: PrincipalKindUser, principalDecorated: true, PermissionID: "project.read"}
+	allow := decorateDecision(
+		Decision{Allowed: true, Reason: "allow"},
+		request,
+		PrincipalContext{Kind: PrincipalKindUser, ID: "user-1"},
+		CredentialContext{},
+		"project.read",
+	)
 	before := allow
 
 	service.emitDecisionAudit(ctx, request, allow)
@@ -384,7 +390,13 @@ func TestDecisionAuditLogger_PanickingRecorderContained(t *testing.T) {
 	service := &AuthzService{DecisionAuditSampleRate: 1.0}
 	service.SetDecisionAuditEmitter(&decisionAuditLogger{sink: sink, counts: counts})
 	request := AuthzRequest{Resource: Resource{Type: "project", ID: "proj-1"}, Action: ActionRead}
-	decision := Decision{Allowed: true, Reason: "allow", PrincipalID: "user-1", PrincipalKind: PrincipalKindUser, principalDecorated: true, PermissionID: "project.read"}
+	decision := decorateDecision(
+		Decision{Allowed: true, Reason: "allow"},
+		request,
+		PrincipalContext{Kind: PrincipalKindUser, ID: "user-1"},
+		CredentialContext{},
+		"project.read",
+	)
 	require.NotPanics(t, func() { service.emitDecisionAudit(decisionCtx(), request, decision) })
 	require.Len(t, sink.Records(), 1)
 	require.Equal(t, uint64(1), counts.get(decisionAuditEnqueued, true))

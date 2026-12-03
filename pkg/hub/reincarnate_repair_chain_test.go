@@ -532,8 +532,8 @@ func TestOwnerReclaimBoundsChildOfReclaimedAgent(t *testing.T) {
 		"C's chain is its edge folded with T's chain: %+v", childChain.Ceiling)
 
 	v := f.srv.authzService.ownerChainVerdict(ctx, mustGetAgent(t, f.s, child.ID))
-	assert.Equal(t, ownerChainEndsAtUser, v.outcome, "reason %q", v.reason)
-	assert.Equal(t, f.userID, v.terminalUserID, "C's chain ends at the owner")
+	assert.Equal(t, ownerChainEndsAtUser, v.Outcome(), "reason %q", v.Reason())
+	assert.Equal(t, f.userID, v.TerminalUserID(), "C's chain ends at the owner")
 }
 
 // edgeRewriteStore rewrites, on read, every delegation edge of one delegate,

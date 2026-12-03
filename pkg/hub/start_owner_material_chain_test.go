@@ -1364,7 +1364,7 @@ func TestOwnerMaterialChain_EndedRequestDecidesOnMerits(t *testing.T) {
 		v, filled := m.verdicts[agent.ID]
 		m.mu.Unlock()
 		require.True(t, filled, "(%s) the selection filled the dispatch memo", purpose)
-		assert.NotEqual(t, ownerChainReasonLookupError, v.reason, "(%s) the memo holds the verdict computed in full, not a lookup fault", purpose)
+		assert.NotEqual(t, ownerChainReasonLookupError, v.Reason(), "(%s) the memo holds the verdict computed in full, not a lookup fault", purpose)
 	}
 }
 

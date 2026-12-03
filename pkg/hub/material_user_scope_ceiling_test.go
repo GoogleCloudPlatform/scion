@@ -373,8 +373,8 @@ func TestAgentSecretRead_UnrecordedChainRefused(t *testing.T) {
 
 			chain := f.Server.authzService.userSecretChainVerdict(context.Background(),
 				newFullAgentIdentity(f.AgentID, f.ProjectID, []string{f.UserID}, []AgentTokenScope{ScopeProjectSecretRead}), nil)
-			require.False(t, chain.decision.Allowed)
-			require.True(t, chain.unrecorded, "the chain has no recorded provenance: %q", chain.decision.Reason)
+			require.False(t, chain.Decision().Allowed)
+			require.True(t, chain.Unrecorded(), "the chain has no recorded provenance: %q", chain.Decision().Reason)
 
 			item := f.userItem(t, f.AgentID, userScopeCeilingKey)
 			assert.False(t, item.Allowed)
@@ -405,9 +405,9 @@ func TestAgentSecretRead_UnrecordedChainRefused(t *testing.T) {
 		child, token := f.mixedChain(t, "mixed", store.EffectCeiling{Kind: store.EffectCeilingPrincipal})
 		chain := f.Server.authzService.userSecretChainVerdict(context.Background(),
 			newFullAgentIdentity(child, f.ProjectID, []string{f.UserID, f.mixedParent}, []AgentTokenScope{ScopeProjectSecretRead}), nil)
-		require.False(t, chain.decision.Allowed)
-		assert.True(t, chain.unrecorded, "the deny is the unrecorded upper hop: %q", chain.decision.Reason)
-		assert.Equal(t, DenyCauseCeilingUnrecorded, chain.decision.DenyCause, "reason %q", chain.decision.Reason)
+		require.False(t, chain.Decision().Allowed)
+		assert.True(t, chain.Unrecorded(), "the deny is the unrecorded upper hop: %q", chain.Decision().Reason)
+		assert.Equal(t, DenyCauseCeilingUnrecorded, chain.Decision().DenyCause, "reason %q", chain.Decision().Reason)
 		assert.Equal(t, ReasonChainUnrecorded, f.userItem(t, child, userScopeCeilingKey).Reason)
 		f.assertReadAndListAgree(t, child, token, userScopeCeilingKey, false)
 	})
@@ -511,9 +511,9 @@ func TestAgentSecretRead_MixedChainEnforcesRecordedHops(t *testing.T) {
 
 			chain := f.Server.authzService.userSecretChainVerdict(context.Background(),
 				newFullAgentIdentity(child, f.ProjectID, []string{f.UserID, f.mixedParent}, []AgentTokenScope{ScopeProjectSecretRead}), nil)
-			require.False(t, chain.decision.Allowed)
-			assert.False(t, chain.unrecorded, "the deny is the recorded lower hop: %q", chain.decision.Reason)
-			assert.Equal(t, tc.cause, chain.decision.DenyCause, "reason %q", chain.decision.Reason)
+			require.False(t, chain.Decision().Allowed)
+			assert.False(t, chain.Unrecorded(), "the deny is the recorded lower hop: %q", chain.Decision().Reason)
+			assert.Equal(t, tc.cause, chain.Decision().DenyCause, "reason %q", chain.Decision().Reason)
 
 			f.assertReadAndListAgree(t, child, token, userScopeCeilingKey, false)
 		})
@@ -586,9 +586,9 @@ func TestAgentSecretRead_UserScopeMultiHopBounded(t *testing.T) {
 	// The deny is the recorded ceiling of A2's own hop.
 	ident := newFullAgentIdentity(a2, f.ProjectID, []string{f.UserID, a1}, []AgentTokenScope{ScopeProjectSecretRead})
 	chain := f.Server.authzService.userSecretChainVerdict(context.Background(), ident, nil)
-	require.False(t, chain.decision.Allowed)
-	assert.False(t, chain.unrecorded)
-	assert.Equal(t, DenyCauseCeilingEffectExceeded, chain.decision.DenyCause, "reason %q", chain.decision.Reason)
+	require.False(t, chain.Decision().Allowed)
+	assert.False(t, chain.Unrecorded())
+	assert.Equal(t, DenyCauseCeilingEffectExceeded, chain.Decision().DenyCause, "reason %q", chain.Decision().Reason)
 
 	// Another user U2 in the same project shares secrets with their own
 	// progeny, one under the same key as U1's.
