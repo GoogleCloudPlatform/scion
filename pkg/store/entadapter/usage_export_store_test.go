@@ -51,7 +51,7 @@ func TestUsageAnalyticsExportState_RoundTrip(t *testing.T) {
 	curTS := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Microsecond)
 	expAt := time.Now().UTC().Add(-5 * time.Minute).Truncate(time.Microsecond)
 	err = cs.SaveUsageAnalyticsExportState(ctx, &store.UsageAnalyticsExportState{
-		Cursor:        &store.UsageExportCursor{ReceivedAt: curTS, EventID: "evt-001"},
+		Cursor:        &store.UsageExportCursor{ReceivedAt: curTS, EventID: "evt-001", HubID: "hub-1"},
 		LastExportAt:  &expAt,
 		LastObjectKey: "hub-1/analytics/v1/usage_events/dt=2026-06-01/01ARZ3NDEKTSV4RRFFQ69G5FAV.jsonl.gz",
 	})
@@ -62,6 +62,7 @@ func TestUsageAnalyticsExportState_RoundTrip(t *testing.T) {
 	require.NotNil(t, got.Cursor)
 	assert.True(t, got.Cursor.ReceivedAt.Equal(curTS))
 	assert.Equal(t, "evt-001", got.Cursor.EventID)
+	assert.Equal(t, "hub-1", got.Cursor.HubID)
 	require.NotNil(t, got.LastExportAt)
 	assert.True(t, got.LastExportAt.Equal(expAt))
 	assert.Equal(t, "hub-1/analytics/v1/usage_events/dt=2026-06-01/01ARZ3NDEKTSV4RRFFQ69G5FAV.jsonl.gz", got.LastObjectKey)
@@ -177,4 +178,88 @@ func TestListUsageEventsForExport_CursorPagingEqualReceivedAtTiesAndLagWindow(t 
 	oldest, err = cs.OldestUnexportedUsageEventReceivedAt(ctx, cursor)
 	require.NoError(t, err)
 	assert.Nil(t, oldest)
+}
+
+func TestExportCursor_SameEventIDDifferentHub_PagesAndRetentionPreservesUnexported(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	projectID := createTestProject(t, cs, "export-hub-tie")
+	agentID := uuid.NewString()
+	runID := "run-hub-tie-" + uuid.NewString()
+	seedRunForIngestTest(t, cs, projectID, agentID, runID, nil)
+
+	ts := time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC)
+	eventTS := time.Date(2026, 9, 15, 11, 59, 0, 0, time.UTC)
+
+	// Insert out of hub_id order to verify deterministic (received_at, event_id, hub_id) ordering.
+	for _, hubID := range []string{"hub-2", "hub-1"} {
+		_, err := client.UsageEvent.Create().
+			SetHubID(hubID).
+			SetEventID("evt-shared").
+			SetRunID(runID).
+			SetProjectID(projectID).
+			SetAgentID(agentID).
+			SetHarness("claude").
+			SetModel("claude-sonnet-4-6").
+			SetModelSource("event").
+			SetUsageSource("native").
+			SetStatus("success").
+			SetCalls(1).
+			SetInput(100).
+			SetTokenStatus("reported").
+			SetEventTs(eventTS).
+			SetReceivedAt(ts).
+			Save(ctx)
+		require.NoError(t, err)
+	}
+
+	// Page 1 returns hub-1 first.
+	page1, err := cs.ListUsageEventsForExport(ctx, nil, ts.Add(time.Minute), 1)
+	require.NoError(t, err)
+	require.Len(t, page1, 1)
+	assert.Equal(t, "hub-1", page1[0].HubID)
+	assert.Equal(t, "evt-shared", page1[0].EventID)
+
+	cursor1 := &store.UsageExportCursor{
+		ReceivedAt: page1[0].ReceivedAt,
+		EventID:    page1[0].EventID,
+		HubID:      page1[0].HubID,
+	}
+
+	// Lag metric still sees the unexported hub-2 row.
+	oldest, err := cs.OldestUnexportedUsageEventReceivedAt(ctx, cursor1)
+	require.NoError(t, err)
+	require.NotNil(t, oldest)
+	assert.True(t, oldest.Equal(ts))
+
+	// Retention sweep at cursor1 must delete only hub-1 and preserve unexported hub-2.
+	cutoff := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	deleted, err := cs.SweepUsageEventsBatch(ctx, cutoff, cursor1, 100)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), deleted)
+
+	// Page 2 returns the preserved hub-2 row.
+	page2, err := cs.ListUsageEventsForExport(ctx, cursor1, ts.Add(time.Minute), 10)
+	require.NoError(t, err)
+	require.Len(t, page2, 1)
+	assert.Equal(t, "hub-2", page2[0].HubID)
+	assert.Equal(t, "evt-shared", page2[0].EventID)
+
+	cursor2 := &store.UsageExportCursor{
+		ReceivedAt: page2[0].ReceivedAt,
+		EventID:    page2[0].EventID,
+		HubID:      page2[0].HubID,
+	}
+
+	// After exporting hub-2, lag is nil and retention can delete hub-2.
+	oldest, err = cs.OldestUnexportedUsageEventReceivedAt(ctx, cursor2)
+	require.NoError(t, err)
+	assert.Nil(t, oldest)
+
+	deleted, err = cs.SweepUsageEventsBatch(ctx, cutoff, cursor2, 100)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), deleted)
 }

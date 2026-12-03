@@ -357,3 +357,48 @@ func TestUsageLedger_ShellHarnessParityAndRetryBackoff(t *testing.T) {
 		assert.Equal(t, w, rt.nextRetryDelay(), "attempt %d", i)
 	}
 }
+
+func TestUsageLedger_ReconcileAfterStopDoesNotResurrect(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	srv.SetHubID("hub-stop-race")
+
+	uls, ok := s.(usageLedgerHookStore)
+	require.True(t, ok)
+
+	var backfillCalls atomic.Int32
+	srv.usageLedger.backfillFn = func(bctx context.Context, hubID string) (int, error) {
+		backfillCalls.Add(1)
+		return uls.BackfillActiveRunAttributions(bctx, hubID)
+	}
+	var legacyCalls atomic.Int32
+	srv.usageLedger.legacyBackfillFn = func(bctx context.Context, hubID string) (store.LegacySessionMetricsBackfillResult, error) {
+		legacyCalls.Add(1)
+		return uls.BackfillLegacySessionMetrics(bctx, hubID)
+	}
+
+	setUsageLedgerExperimentForTest(t, srv, true)
+
+	// Stop the server's usage ledger runtime cleanly.
+	srv.stopUsageLedger()
+	srv.usageLedger.mu.Lock()
+	require.True(t, srv.usageLedger.stopped)
+	require.False(t, srv.usageLedger.enabled)
+	srv.usageLedger.mu.Unlock()
+
+	// Racing retryTimer callback or settings reconcile after stop must be a no-op.
+	srv.reconcileUsageLedgerAsync(ctx)
+	srv.reconcileUsageLedger(ctx)
+
+	assert.Zero(t, backfillCalls.Load(), "backfill must not start after stopUsageLedger")
+	assert.Zero(t, legacyCalls.Load(), "legacy catch-up must not start after stopUsageLedger")
+
+	srv.usageLedger.mu.Lock()
+	defer srv.usageLedger.mu.Unlock()
+	assert.True(t, srv.usageLedger.stopped)
+	assert.False(t, srv.usageLedger.enabled)
+	assert.Nil(t, srv.usageLedger.retryTimer)
+	assert.Nil(t, srv.usageLedger.legacyTimer)
+	assert.False(t, srv.usageLedger.backfillRunning)
+	assert.False(t, srv.usageLedger.legacyRunning)
+}

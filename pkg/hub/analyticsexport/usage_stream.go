@@ -145,6 +145,7 @@ func (s *UsageEventsStream) NextBatch(ctx context.Context, now time.Time, cfg Co
 	nextCursor := &store.UsageExportCursor{
 		ReceivedAt: last.ReceivedAt.UTC(),
 		EventID:    last.EventID,
+		HubID:      last.HubID,
 	}
 
 	return Batch{

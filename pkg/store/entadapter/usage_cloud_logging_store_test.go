@@ -50,7 +50,7 @@ func TestUsageCloudLoggingForwarderState_RoundTrip(t *testing.T) {
 	curTS := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Microsecond)
 	fwdAt := time.Now().UTC().Add(-5 * time.Minute).Truncate(time.Microsecond)
 	err = cs.SaveUsageCloudLoggingForwarderState(ctx, &store.UsageCloudLoggingForwarderState{
-		Cursor:          &store.UsageExportCursor{ReceivedAt: curTS, EventID: "evt-cl-001"},
+		Cursor:          &store.UsageExportCursor{ReceivedAt: curTS, EventID: "evt-cl-001", HubID: "hub-1"},
 		LastForwardedAt: &fwdAt,
 	})
 	require.NoError(t, err)
@@ -60,6 +60,7 @@ func TestUsageCloudLoggingForwarderState_RoundTrip(t *testing.T) {
 	require.NotNil(t, got.Cursor)
 	assert.True(t, got.Cursor.ReceivedAt.Equal(curTS))
 	assert.Equal(t, "evt-cl-001", got.Cursor.EventID)
+	assert.Equal(t, "hub-1", got.Cursor.HubID)
 	require.NotNil(t, got.LastForwardedAt)
 	assert.True(t, got.LastForwardedAt.Equal(fwdAt))
 
@@ -174,4 +175,74 @@ func TestUsageCloudLoggingForwarder_TrimBeforeAgeAndExcessRows(t *testing.T) {
 	require.Len(t, rem, 2)
 	assert.Equal(t, "evt-mid-c", rem[0].EventID)
 	assert.Equal(t, "evt-new-1", rem[1].EventID)
+}
+
+func TestUsageCloudLoggingForwarder_TrimSameEventIDDifferentHub(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	projectID := createTestProject(t, cs, "clfwd-trim-hub-tie")
+	agentID := uuid.NewString()
+	runID := "run-trim-hub-" + uuid.NewString()
+	seedRunForIngestTest(t, cs, projectID, agentID, runID, nil)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	tOld := now.Add(-100 * time.Hour)
+	tMid := now.Add(-10 * time.Hour)
+
+	seedEvent := func(hubID, eventID string, receivedAt time.Time) {
+		t.Helper()
+		_, err := client.UsageEvent.Create().
+			SetHubID(hubID).
+			SetEventID(eventID).
+			SetRunID(runID).
+			SetProjectID(projectID).
+			SetAgentID(agentID).
+			SetHarness("claude").
+			SetModel("claude-sonnet-4-6").
+			SetModelSource("event").
+			SetUsageSource("native").
+			SetStatus("success").
+			SetCalls(1).
+			SetInput(100).
+			SetTokenStatus("reported").
+			SetEventTs(receivedAt.Add(-time.Second)).
+			SetReceivedAt(receivedAt).
+			Save(ctx)
+		require.NoError(t, err)
+	}
+
+	seedEvent("hub-2", "evt-old", tOld)
+	seedEvent("hub-1", "evt-old", tOld)
+	seedEvent("hub-2", "evt-mid", tMid)
+	seedEvent("hub-1", "evt-mid", tMid)
+
+	// Age trim must pick the highest (received_at, event_id, hub_id): (tOld, evt-old, hub-2).
+	ageCutoff := now.Add(-72 * time.Hour)
+	curAge, skippedAge, err := cs.TrimUsageEventsBeforeAge(ctx, nil, ageCutoff)
+	require.NoError(t, err)
+	require.NotNil(t, curAge)
+	assert.Equal(t, int64(2), skippedAge)
+	assert.True(t, curAge.ReceivedAt.Equal(tOld))
+	assert.Equal(t, "evt-old", curAge.EventID)
+	assert.Equal(t, "hub-2", curAge.HubID)
+
+	// Excess-rows trim with maxBacklogRows=1 cuts between (tMid, evt-mid, hub-1) and (tMid, evt-mid, hub-2).
+	receivedBefore := now.Add(-2 * time.Minute)
+	curExcess, skippedExcess, err := cs.TrimUsageEventsExcessRows(ctx, curAge, receivedBefore, 1)
+	require.NoError(t, err)
+	require.NotNil(t, curExcess)
+	assert.Equal(t, int64(1), skippedExcess)
+	assert.True(t, curExcess.ReceivedAt.Equal(tMid))
+	assert.Equal(t, "evt-mid", curExcess.EventID)
+	assert.Equal(t, "hub-1", curExcess.HubID)
+
+	// Listing after curExcess must still return (tMid, evt-mid, hub-2).
+	rem, err := cs.ListUsageEventsForExport(ctx, curExcess, receivedBefore, 10)
+	require.NoError(t, err)
+	require.Len(t, rem, 1)
+	assert.Equal(t, "hub-2", rem[0].HubID)
+	assert.Equal(t, "evt-mid", rem[0].EventID)
 }

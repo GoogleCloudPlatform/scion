@@ -822,13 +822,19 @@ type UsageExportCursor struct {
 	// EventID is an optional tie-breaker matching the (received_at, event_id)
 	// index. When empty, all rows with received_at <= ReceivedAt are eligible.
 	EventID string `json:"event_id,omitempty"`
+	// HubID is an optional tie-breaker after EventID so rows from distinct hubs
+	// sharing (received_at, event_id) have a total order matching the unique
+	// (hub_id, event_id) constraint. When EventID is non-empty and HubID is
+	// empty (legacy persisted cursors), all rows with (received_at, event_id)
+	// <= (ReceivedAt, EventID) are treated as already at or before the cursor.
+	HubID string `json:"hub_id,omitempty"`
 }
 
 // UsageAnalyticsExportState holds durable state for the Hub analytics exporter's
 // usage_events stream (stored in hub_settings under UsageAnalyticsExportStateSection).
 type UsageAnalyticsExportState struct {
-	// Cursor is the highest (received_at, event_id) durably exported to object
-	// storage. Nil until the first batch has been written and acknowledged.
+	// Cursor is the highest (received_at, event_id, hub_id) durably exported to
+	// object storage. Nil until the first batch has been written and acknowledged.
 	Cursor *UsageExportCursor `json:"cursor,omitempty"`
 	// LastExportAt is the UTC timestamp of the last non-empty object write.
 	LastExportAt *time.Time `json:"last_export_at,omitempty"`
@@ -849,8 +855,9 @@ type UsageAnalyticsExportStore interface {
 	SaveUsageAnalyticsExportState(ctx context.Context, state *UsageAnalyticsExportState) error
 
 	// ListUsageEventsForExport returns up to limit usage_events rows ordered by
-	// (received_at ASC, event_id ASC) strictly after `after` (when non-nil) and
-	// with received_at <= receivedBefore (commit-order safety lag window).
+	// (received_at ASC, event_id ASC, hub_id ASC) strictly after `after` (when
+	// non-nil) and with received_at <= receivedBefore (commit-order safety lag
+	// window).
 	ListUsageEventsForExport(ctx context.Context, after *UsageExportCursor, receivedBefore time.Time, limit int) ([]*UsageEvent, error)
 
 	// OldestUnexportedUsageEventReceivedAt returns the received_at timestamp of
@@ -863,8 +870,8 @@ type UsageAnalyticsExportStore interface {
 // agent.usage forwarder (stored in hub_settings under
 // UsageCloudLoggingForwarderStateSection).
 type UsageCloudLoggingForwarderState struct {
-	// Cursor is the highest (received_at, event_id) durably forwarded (or
-	// trimmed past) to Cloud Logging. Nil until the first event is forwarded
+	// Cursor is the highest (received_at, event_id, hub_id) durably forwarded
+	// (or trimmed past) to Cloud Logging. Nil until the first event is forwarded
 	// or trimmed.
 	Cursor *UsageExportCursor `json:"cursor,omitempty"`
 	// LastForwardedAt is the UTC timestamp of the last successful forward batch.

@@ -793,7 +793,11 @@ func (f *CloudLoggingUsageForwarder) forwardBatch(ctx context.Context, events []
 			stoppedOnError = true
 			return lastCommitted, forwarded, stoppedOnError
 		}
-		lastCommitted = &store.UsageExportCursor{ReceivedAt: ev.ReceivedAt.UTC(), EventID: ev.EventID}
+		lastCommitted = &store.UsageExportCursor{
+			ReceivedAt: ev.ReceivedAt.UTC(),
+			EventID:    ev.EventID,
+			HubID:      ev.HubID,
+		}
 	}
 	return lastCommitted, forwarded, false
 }
