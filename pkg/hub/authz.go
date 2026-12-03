@@ -494,8 +494,8 @@ type AuthzService struct {
 	agentDelegation AgentDelegationHooks
 
 	// wiring retains the original authzWiring passed to newAuthzServiceWith so
-	// withStore(tx) can construct a tx-bound AuthzService through the sole
-	// constructor path without hand-copying wiring fields.
+	// withStore(tx) can construct a tx-bound AuthzService through
+	// newAuthzServiceWithSeams without hand-copying wiring fields.
 	wiring authzWiring
 
 	// Hub-provided capability seams injected at construction via
@@ -668,10 +668,10 @@ func (a *AuthzService) SetDecisionAuditEmitter(emitter DecisionAuditEmitter) {
 }
 
 // withStore returns an AuthzService bound to tx (typically a transactional
-// store inside WithTx) constructed through newAuthzServiceWith using the
-// receiver's original authzWiring, sharing the wired test-fixture clamp cache
-// and preserving post-construction runtime configuration without copying
-// synchronization or metric-counter fields.
+// store inside WithTx) constructed through newAuthzServiceWithSeams using the
+// receiver's own seams and original authzWiring, sharing the wired
+// test-fixture clamp cache and preserving post-construction runtime
+// configuration without copying synchronization or metric-counter fields.
 func (a *AuthzService) withStore(tx store.Store) *AuthzService {
 	if a == nil {
 		return nil

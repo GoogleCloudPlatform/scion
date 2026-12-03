@@ -45,11 +45,16 @@ var forbiddenAuthzHubIdentityTypes = map[string]bool{
 	"VisitorIdentity":                true,
 	"brokerIdentityImpl":             true,
 	"explicitIdentityClassification": true,
-	// Hub's seam adapter and its bundle: authz receives seams through its
-	// constructor and fails closed on a nil one; it must never reach for the
-	// hub implementation (design §3.3.2, "never default to hub").
-	"baseDeps": true,
-	"hubSeams": true,
+	// Hub's seam adapter, its bundle, hub clamp wrappers, and hub constructors:
+	// authz receives seams through its constructor and fails closed on a nil
+	// one; it must never reach for the hub implementation (design §3.3.2,
+	// "never default to hub").
+	"baseDeps":                     true,
+	"hubSeams":                     true,
+	"hubClampBindingsForUser":      true,
+	"hubClampTestIdentityBindings": true,
+	"newAuthzServiceWith":          true,
+	"NewAuthzService":              true,
 }
 
 // TestAuthzFreeOfHubIdentityTypes ensures that no non-test authz production
@@ -129,6 +134,42 @@ func bad() any { return baseDeps{} }
 				files: map[string]string{
 					"pkg/hub/authz_planted.go": `package hub
 func bad() any { return hubSeams() }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "planted_hub_clamp_bindings_for_user_in_authz",
+				files: map[string]string{
+					"pkg/hub/authz_planted.go": `package hub
+func bad() any { return hubClampBindingsForUser }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "planted_hub_clamp_test_identity_bindings_in_authz",
+				files: map[string]string{
+					"pkg/hub/authz_planted.go": `package hub
+func bad() any { return hubClampTestIdentityBindings }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "planted_new_authz_service_with_in_authz",
+				files: map[string]string{
+					"pkg/hub/authz_planted.go": `package hub
+func bad() any { return newAuthzServiceWith(nil, nil, authzWiring{}) }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "planted_new_authz_service_in_authz",
+				files: map[string]string{
+					"pkg/hub/authz_planted.go": `package hub
+func bad() any { return NewAuthzService(nil, nil) }
 `,
 				},
 				wantErr: true,
