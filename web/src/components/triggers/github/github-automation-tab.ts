@@ -868,6 +868,9 @@ export class ScionGithubAutomationTab extends LitElement {
   }
 
   private renderAgentPerPrCell(tr: TriggerDefinition) {
+    if (!getTriggerActions(tr).some((a) => a.type === 'dispatch_agent')) {
+      return html`—`;
+    }
     const mode = tr.subject?.mode || 'new';
     if (mode === 'reuse') {
       return html`<strong>reuse one</strong>`;
@@ -1106,24 +1109,28 @@ export class ScionGithubAutomationTab extends LitElement {
             ></scion-github-action-options>
           </div>
 
-          <div class="field-group section-divider">
-            <sl-radio-group
-              label="Agent per PR/issue"
-              size="small"
-              .value=${this.formSubjectMode}
-              data-testid="command-subject-mode"
-              @sl-change=${(e: Event) => {
-                this.formSubjectMode = (e.target as HTMLInputElement).value;
-              }}
-            >
-              <sl-radio-button value="new">New each time</sl-radio-button>
-              <sl-radio-button value="reuse">Reuse one</sl-radio-button>
-            </sl-radio-group>
-            <span class="field-help">
-              "Reuse one" delivers follow-up invocations on the same PR/issue to the existing agent.
-            </span>
-          </div>
-
+          ${this.formActions.some((a) => a.type === 'dispatch_agent')
+            ? html`
+                <div class="field-group section-divider">
+                  <sl-radio-group
+                    label="Agent per PR/issue"
+                    size="small"
+                    .value=${this.formSubjectMode}
+                    data-testid="command-subject-mode"
+                    @sl-change=${(e: Event) => {
+                      this.formSubjectMode = (e.target as HTMLInputElement).value;
+                    }}
+                  >
+                    <sl-radio-button value="new">New each time</sl-radio-button>
+                    <sl-radio-button value="reuse">Reuse one</sl-radio-button>
+                  </sl-radio-group>
+                  <span class="field-help">
+                    "Reuse one" delivers follow-up invocations on the same PR/issue to the existing
+                    agent.
+                  </span>
+                </div>
+              `
+            : nothing}
           ${wideningReasons.length > 0
             ? html`
                 <sl-alert variant="warning" open data-testid="widening-warning">
