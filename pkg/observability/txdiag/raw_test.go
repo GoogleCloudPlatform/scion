@@ -180,6 +180,86 @@ func TestRawConnRecordsLockWaitAndLogsOp(t *testing.T) {
 	}
 }
 
+func TestRawConnRecordsLockWaitWhenFreshConnOpenedAfterExpiry(t *testing.T) {
+	clk := txdiag.NewFakeClock()
+	h := &txdiag.CaptureHandler{}
+	rec := &txdiag.FakeRecorder{}
+	mon := txdiag.NewMonitor(txdiag.Config{
+		HoldWarnThreshold:     5 * time.Second,
+		LockWaitWarnThreshold: time.Second,
+		Logger:                slog.New(h),
+		Now:                   clk.Now,
+		Dialect:               txdiag.DialectPostgres,
+	})
+	mon.SetRecorder(rec)
+	db := txdiag.OpenDB(txdiag.NewFakeConnector(), mon)
+	db.SetMaxOpenConns(1)
+	db.SetConnMaxLifetime(50 * time.Millisecond)
+	t.Cleanup(func() { _ = db.Close() })
+
+	holder, err := txdiag.BeginTx(context.Background(), db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := make(chan error, 1)
+	go func() { res <- waitRawConn(context.Background(), db) }()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for db.Stats().WaitCount < 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for pool waiter (WaitCount=%d)", db.Stats().WaitCount)
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// Let the held connection pass ConnMaxLifetime so database/sql closes it on
+	// rollback and hands the waiter a freshly opened connection from
+	// connectionOpener (background context, no ResetSession).
+	time.Sleep(80 * time.Millisecond)
+	clk.Advance(2 * time.Second)
+	_ = holder.Rollback()
+	if err := <-res; err != nil {
+		t.Fatal(err)
+	}
+	if closed := db.Stats().MaxLifetimeClosed; closed < 1 {
+		t.Fatalf("MaxLifetimeClosed = %d, want >= 1 (test did not exercise fresh-connection opener path)", closed)
+	}
+	if err := mon.Flush(5 * time.Second); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+
+	lines := h.Lines(txdiag.MsgLockWait)
+	if len(lines) != 1 {
+		t.Fatalf("got %d lock_wait lines, want 1: %+v", len(lines), lines)
+	}
+	l := lines[0]
+	const wantOp = "txdiag_test.waitRawConn"
+	if got := l.Str("op"); got != wantOp {
+		t.Errorf("op = %q, want %q", got, wantOp)
+	}
+	if got := l.Str("req"); got != "conn" {
+		t.Errorf("req = %q, want %q", got, "conn")
+	}
+	if got := l.Int("wait_ms"); got != 2000 {
+		t.Errorf("wait_ms = %d, want 2000", got)
+	}
+	wantSitePrefix := fmt.Sprintf("%s raw_test.go:", wantOp)
+	if got := l.Str("site"); !strings.HasPrefix(got, wantSitePrefix) {
+		t.Errorf("site = %q, want prefix %q", got, wantSitePrefix)
+	}
+
+	_, waits, _ := rec.Snapshot()
+	found := false
+	for _, w := range waits {
+		if w.Op == wantOp && w.Outcome == txdiag.OutcomeAcquired && w.MS >= 2000 {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("RecordLockWait missing %s: %+v", wantOp, waits)
+	}
+}
+
 func TestRawHelpersUnregisteredDBFallsThrough(t *testing.T) {
 	db := sql.OpenDB(txdiag.NewFakeConnector())
 	t.Cleanup(func() { _ = db.Close() })

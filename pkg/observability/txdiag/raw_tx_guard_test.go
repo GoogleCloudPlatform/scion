@@ -31,6 +31,11 @@ import (
 // pkg/hub, pkg/artifacts, and pkg/store/entadapter must go through
 // txdiag.BeginTx or txdiag.Conn so lock waits receive per-operation
 // histograms and WARN lines.
+//
+// Heuristic limits: this AST-only check allows any receiver named client (or
+// *.client) for BeginTx, allows conn.BeginTx anywhere inside a function that
+// calls txdiag.Conn, does not inspect deprecated zero-arg .Begin() calls, and
+// flags any single-argument .Conn(x) selector outside txdiag.
 func TestNoRawSQLBeginTxOutsideTxdiag(t *testing.T) {
 	_, thisFile, _, ok := runtime.Caller(0)
 	if !ok {

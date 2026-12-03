@@ -92,5 +92,12 @@ func Conn(ctx context.Context, db *sql.DB) (conn *sql.Conn, err error) {
 	}
 	ctx, p := m.startProbe(ctx)
 	defer func() { m.finishProbe(p, err, reqConn) }()
-	return db.Conn(ctx)
+	conn, err = db.Conn(ctx)
+	if err == nil && p != nil {
+		// A pool waiter handed a newly opened connection (e.g. after
+		// ConnMaxLifetime expiry or ErrBadConn) skips ResetSession and never
+		// passes ctx to Connect. Stamp here; no-op if ResetSession stamped.
+		p.stamp(m.now())
+	}
+	return conn, err
 }

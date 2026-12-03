@@ -63,15 +63,6 @@ func (p *probe) stopWaiting() {
 	}
 }
 
-// hasUnstampedProbe reports whether ctx carries an unstamped lock-wait probe.
-func hasUnstampedProbe(ctx context.Context) bool {
-	if ctx == nil {
-		return false
-	}
-	p, ok := ctx.Value(probeKey{}).(*probe)
-	return ok && p.acquired.Load() == 0
-}
-
 // stampProbe stamps the probe carried by ctx, if any, and returns it along
 // with whether this call performed the first stamp.
 func stampProbe(ctx context.Context, now time.Time) (*probe, bool) {
