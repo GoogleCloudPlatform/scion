@@ -562,6 +562,10 @@ func (s *Server) prepareTrajectorySegmentCore(w http.ResponseWriter, r *http.Req
 			equalOptionalInt64(existing.ArtifactSize, req.ArtifactSize) &&
 			existing.ArtifactSHA256 == req.ArtifactSHA256 &&
 			existing.SnapshotMethod == req.SnapshotMethod {
+			if err := s.ensureTrajectorySegmentManifest(ctx, stor, existing, attr, agent); err != nil {
+				writeTrajectoryManifestError(ctx, w, id, existing.ID, err)
+				return
+			}
 			writeJSON(w, http.StatusOK, telemetrycontract.TrajectorySegmentPrepareResponse{
 				SegmentID:  existing.ID,
 				State:      telemetrycontract.TrajectorySegmentStateCommitted,
@@ -721,6 +725,10 @@ func (s *Server) prepareTrajectorySegmentCore(w http.ResponseWriter, r *http.Req
 	}
 
 	if seg.Status == telemetrycontract.TrajectorySegmentStatusCommitted {
+		if err := s.ensureTrajectorySegmentManifest(ctx, stor, seg, attr, agent); err != nil {
+			writeTrajectoryManifestError(ctx, w, id, seg.ID, err)
+			return
+		}
 		writeJSON(w, http.StatusOK, telemetrycontract.TrajectorySegmentPrepareResponse{
 			SegmentID:  seg.ID,
 			State:      telemetrycontract.TrajectorySegmentStateCommitted,
@@ -1338,8 +1346,20 @@ func (s *Server) commitTrajectorySegmentCore(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	// Idempotent replay of an already-committed segment.
+	stor := s.GetStorage()
+	if stor == nil {
+		RuntimeError(w, "Hub storage is not configured")
+		return
+	}
+
+	// Idempotent replay of an already-committed segment. Backfill the immutable
+	// manifest if a prior commit persisted the DB transition but failed before
+	// writing the manifest object to storage.
 	if seg.Status == telemetrycontract.TrajectorySegmentStatusCommitted {
+		if err := s.ensureTrajectorySegmentManifest(ctx, stor, seg, nil, nil); err != nil {
+			writeTrajectoryManifestError(ctx, w, id, seg.ID, err)
+			return
+		}
 		writeJSON(w, http.StatusOK, telemetrycontract.TrajectorySegmentCommitResponse{
 			State:        telemetrycontract.TrajectorySegmentStateCommitted,
 			SegmentID:    seg.ID,
@@ -1352,12 +1372,6 @@ func (s *Server) commitTrajectorySegmentCore(w http.ResponseWriter, r *http.Requ
 	if now.After(seg.PrepareExpiresAt) {
 		writeError(w, http.StatusGone, telemetrycontract.TrajectoryErrSegmentExpired,
 			"prepared segment has expired; prepare again", nil)
-		return
-	}
-
-	stor := s.GetStorage()
-	if stor == nil {
-		RuntimeError(w, "Hub storage is not configured")
 		return
 	}
 
@@ -1389,24 +1403,19 @@ func (s *Server) commitTrajectorySegmentCore(w http.ResponseWriter, r *http.Requ
 	}
 
 	manifestPath := telemetrycontract.TrajectoryRawManifestPath(seg.ObjectPath)
-	manifestBytes, err := buildTrajectorySegmentManifestJSON(seg, attr, agent, now)
+	commitTimestamp := now
+
+	// Check whether a manifest already exists before committing the DB row so
+	// a pre-existing mismatched manifest fails with 409 without mutating DB
+	// state, and a pre-existing matching manifest preserves its committed_at.
+	manifestExists, err := stor.Exists(ctx, manifestPath)
 	if err != nil {
-		RuntimeError(w, "Failed to build trajectory segment manifest")
+		slog.ErrorContext(ctx, "trajectory segment commit: failed to check existing manifest",
+			"agent_id", id, "segment_id", seg.ID, "error", err)
+		RuntimeError(w, "Failed to check trajectory segment manifest")
 		return
 	}
-
-	commitTimestamp := now
-	zero := int64(0)
-	_, err = stor.Upload(ctx, manifestPath, bytes.NewReader(manifestBytes), storage.UploadOptions{
-		ContentType:       "application/json",
-		IfGenerationMatch: &zero,
-	})
-	if errors.Is(err, storage.ErrPreconditionFailed) {
-		// An object already exists at manifestPath (e.g., a retry after a prior
-		// commit wrote the manifest but failed before updating the DB row).
-		// Read and verify the existing manifest matches this segment's identity
-		// and hashes before accepting it, and reuse its committed_at timestamp
-		// so the DB row agrees with the immutable manifest.
+	if manifestExists {
 		existingCommittedAt, verr := verifyExistingTrajectoryManifest(ctx, stor, manifestPath, seg, attr)
 		if verr != nil {
 			if errors.Is(verr, errTrajectoryObjectConflict) {
@@ -1421,13 +1430,13 @@ func (s *Server) commitTrajectorySegmentCore(w http.ResponseWriter, r *http.Requ
 		if !existingCommittedAt.IsZero() {
 			commitTimestamp = existingCommittedAt
 		}
-	} else if err != nil {
-		slog.ErrorContext(ctx, "trajectory segment commit: failed to write manifest",
-			"agent_id", id, "segment_id", seg.ID, "error", err)
-		RuntimeError(w, "Failed to write trajectory segment manifest")
-		return
 	}
 
+	// Fence and commit the DB row BEFORE uploading the immutable manifest so a
+	// concurrent prepare refresh (422) or conflicting commit (409) can never
+	// publish an orphaned manifest to object storage while leaving the DB row
+	// pending. If the subsequent manifest upload fails transiently, retrying
+	// commit or prepare backfills the manifest from the committed DB row.
 	committed, err := s.store.CommitTrajectorySegment(ctx, seg.ID, manifestPath, commitTimestamp, store.TrajectorySegmentCommitExpectation{
 		ByteEnd:          seg.ByteEnd,
 		RawSHA256:        seg.RawSHA256,
@@ -1454,11 +1463,103 @@ func (s *Server) commitTrajectorySegmentCore(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	if !manifestExists {
+		manifestCommittedAt := commitTimestamp
+		if committed.CommittedAt != nil && !committed.CommittedAt.IsZero() {
+			manifestCommittedAt = committed.CommittedAt.UTC().Truncate(time.Microsecond)
+		}
+		if err := uploadTrajectorySegmentManifest(ctx, stor, manifestPath, committed, attr, agent, manifestCommittedAt); err != nil {
+			writeTrajectoryManifestError(ctx, w, id, committed.ID, err)
+			return
+		}
+	}
+
 	writeJSON(w, http.StatusOK, telemetrycontract.TrajectorySegmentCommitResponse{
 		State:        telemetrycontract.TrajectorySegmentStateCommitted,
 		SegmentID:    committed.ID,
 		ManifestPath: committed.ManifestPath,
 	})
+}
+
+func writeTrajectoryManifestError(ctx context.Context, w http.ResponseWriter, agentID, segmentID string, err error) {
+	if errors.Is(err, errTrajectoryObjectConflict) {
+		writeError(w, http.StatusConflict, telemetrycontract.TrajectoryErrObjectConflict, err.Error(), nil)
+		return
+	}
+	slog.ErrorContext(ctx, "trajectory segment commit: failed to write manifest",
+		"agent_id", agentID, "segment_id", segmentID, "error", err)
+	RuntimeError(w, "Failed to write trajectory segment manifest")
+}
+
+// ensureTrajectorySegmentManifest verifies that an already-committed segment's
+// immutable manifest exists in object storage, backfilling it from the DB row
+// if a prior commit persisted the DB transition before failing the upload.
+func (s *Server) ensureTrajectorySegmentManifest(
+	ctx context.Context,
+	stor storage.Storage,
+	seg *store.TrajectorySegment,
+	attr *store.RunAttribution,
+	agent *store.Agent,
+) error {
+	manifestPath := seg.ManifestPath
+	if manifestPath == "" {
+		manifestPath = telemetrycontract.TrajectoryRawManifestPath(seg.ObjectPath)
+	}
+	exists, err := stor.Exists(ctx, manifestPath)
+	if err != nil {
+		return fmt.Errorf("check trajectory segment manifest: %w", err)
+	}
+	if exists {
+		return nil
+	}
+	if agent == nil {
+		agent, err = s.store.GetAgent(ctx, seg.AgentID)
+		if err != nil {
+			return err
+		}
+	}
+	if attr == nil {
+		attr, err = s.resolveTrajectoryRunAttribution(ctx, agent, seg.RunID)
+		if err != nil {
+			return err
+		}
+	}
+	committedAt := time.Now().UTC().Truncate(time.Microsecond)
+	if seg.CommittedAt != nil && !seg.CommittedAt.IsZero() {
+		committedAt = seg.CommittedAt.UTC().Truncate(time.Microsecond)
+	}
+	return uploadTrajectorySegmentManifest(ctx, stor, manifestPath, seg, attr, agent, committedAt)
+}
+
+func uploadTrajectorySegmentManifest(
+	ctx context.Context,
+	stor storage.Storage,
+	manifestPath string,
+	seg *store.TrajectorySegment,
+	attr *store.RunAttribution,
+	agent *store.Agent,
+	committedAt time.Time,
+) error {
+	manifestBytes, err := buildTrajectorySegmentManifestJSON(seg, attr, agent, committedAt)
+	if err != nil {
+		return fmt.Errorf("build trajectory segment manifest: %w", err)
+	}
+	zero := int64(0)
+	_, err = stor.Upload(ctx, manifestPath, bytes.NewReader(manifestBytes), storage.UploadOptions{
+		ContentType:       "application/json",
+		IfGenerationMatch: &zero,
+	})
+	if errors.Is(err, storage.ErrPreconditionFailed) {
+		_, verr := verifyExistingTrajectoryManifest(ctx, stor, manifestPath, seg, attr)
+		if verr != nil {
+			return fmt.Errorf("existing trajectory manifest mismatch: %w", verr)
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("write trajectory segment manifest: %w", err)
+	}
+	return nil
 }
 
 func (s *Server) verifyStoredTrajectorySegment(ctx context.Context, stor storage.Storage, seg *store.TrajectorySegment) error {
