@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"runtime"
 	"strings"
 	"testing"
@@ -509,5 +510,140 @@ func TestParseConfigDocument_BoundedAllocationOnMaxSizeEmptyEntries(t *testing.T
 	const maxAllowedAlloc = 64 << 20 // 64 MiB
 	if allocDelta > maxAllowedAlloc {
 		t.Fatalf("allocation amplification too high: %d bytes (limit %d bytes)", allocDelta, maxAllowedAlloc)
+	}
+}
+
+func TestParseConfigDocument_AdversarialBoundedAlloc(t *testing.T) {
+	// Build max-size (~2 MiB) adversarial payloads covering every dimension of
+	// parseLimits: deep array nesting in source, deep object nesting in source,
+	// deep nesting inside an override, wide object with many duplicate keys,
+	// huge string value, and many empty entries.
+	makeDeepArraysInSource := func() []byte {
+		prefix := `{"format":"scion.pricing-config","version":1,"source":`
+		suffix := `}`
+		half := (MaxConfigDocumentBytes - len(prefix) - len(suffix) - 16) / 2
+		var b bytes.Buffer
+		b.WriteString(prefix)
+		b.Write(bytes.Repeat([]byte("["), half))
+		b.Write(bytes.Repeat([]byte("]"), half))
+		b.WriteString(suffix)
+		return b.Bytes()
+	}
+	makeDeepObjectsInSource := func() []byte {
+		prefix := `{"format":"scion.pricing-config","version":1,"source":`
+		suffix := `}`
+		unitOpen := `{"a":`
+		unitClose := `}`
+		depth := (MaxConfigDocumentBytes - len(prefix) - len(suffix) - 16) / (len(unitOpen) + len(unitClose))
+		var b bytes.Buffer
+		b.WriteString(prefix)
+		for i := 0; i < depth; i++ {
+			b.WriteString(unitOpen)
+		}
+		b.WriteString("1")
+		for i := 0; i < depth; i++ {
+			b.WriteString(unitClose)
+		}
+		b.WriteString(suffix)
+		return b.Bytes()
+	}
+	makeDeepObjectsInOverride := func() []byte {
+		prefix := `{"format":"scion.pricing-config","version":1,"overrides":[{"x":`
+		suffix := `}]}`
+		unitOpen := `{"a":`
+		unitClose := `}`
+		depth := (MaxConfigDocumentBytes - len(prefix) - len(suffix) - 16) / (len(unitOpen) + len(unitClose))
+		var b bytes.Buffer
+		b.WriteString(prefix)
+		for i := 0; i < depth; i++ {
+			b.WriteString(unitOpen)
+		}
+		b.WriteString("1")
+		for i := 0; i < depth; i++ {
+			b.WriteString(unitClose)
+		}
+		b.WriteString(suffix)
+		return b.Bytes()
+	}
+	makeManyDupKeysInSource := func() []byte {
+		prefix := `{"format":"scion.pricing-config","version":1,"source":{`
+		suffix := `}}`
+		var b bytes.Buffer
+		b.WriteString(prefix)
+		first := true
+		for b.Len()+10 < MaxConfigDocumentBytes {
+			if !first {
+				b.WriteByte(',')
+			}
+			b.WriteString(`"a":1`)
+			first = false
+		}
+		b.WriteString(suffix)
+		return b.Bytes()
+	}
+	makeLongString := func() []byte {
+		prefix := `{"format":"scion.pricing-config","version":1,"source":{"big":"`
+		suffix := `"}}`
+		n := MaxConfigDocumentBytes - len(prefix) - len(suffix) - 16
+		var b bytes.Buffer
+		b.WriteString(prefix)
+		b.Write(bytes.Repeat([]byte("x"), n))
+		b.WriteString(suffix)
+		return b.Bytes()
+	}
+	makeWideDistinctKeysInSource := func() []byte {
+		prefix := `{"format":"scion.pricing-config","version":1,"source":{`
+		suffix := `}}`
+		var b bytes.Buffer
+		b.WriteString(prefix)
+		for i := 0; b.Len()+20 < MaxConfigDocumentBytes; i++ {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			fmt.Fprintf(&b, `"k%d":1`, i)
+		}
+		b.WriteString(suffix)
+		return b.Bytes()
+	}
+
+	cases := []struct {
+		name    string
+		payload []byte
+		wantSub string
+	}{
+		{"deep_arrays_in_source", makeDeepArraysInSource(), "nesting depth"},
+		{"deep_objects_in_source", makeDeepObjectsInSource(), "nesting depth"},
+		{"deep_objects_in_override", makeDeepObjectsInOverride(), "nesting depth"},
+		{"many_duplicate_keys_in_source", makeManyDupKeysInSource(), "duplicate key"},
+		{"long_string_in_source", makeLongString(), "maximum length"},
+		{"wide_distinct_keys_in_source", makeWideDistinctKeysInSource(), "token count"},
+	}
+
+	const maxAllowedAlloc = 64 << 20 // 64 MiB
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if len(tc.payload) > MaxConfigDocumentBytes {
+				t.Fatalf("payload %d exceeds MaxConfigDocumentBytes", len(tc.payload))
+			}
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			_, err := ParseConfigDocument(tc.payload)
+			runtime.ReadMemStats(&after)
+
+			var valErr *ConfigValidationError
+			if !errors.As(err, &valErr) || len(valErr.Problems) == 0 {
+				t.Fatalf("expected *ConfigValidationError, got %v", err)
+			}
+			if len(valErr.Problems) > MaxConfigProblems+1 {
+				t.Fatalf("problem list exceeded cap: %d > %d", len(valErr.Problems), MaxConfigProblems+1)
+			}
+			if !strings.Contains(strings.ToLower(valErr.Problems[0].Message), tc.wantSub) {
+				t.Fatalf("expected problem containing %q, got %+v", tc.wantSub, valErr.Problems[0])
+			}
+			allocDelta := after.TotalAlloc - before.TotalAlloc
+			if allocDelta > maxAllowedAlloc {
+				t.Fatalf("%s allocated %d bytes (limit %d bytes)", tc.name, allocDelta, maxAllowedAlloc)
+			}
+		})
 	}
 }

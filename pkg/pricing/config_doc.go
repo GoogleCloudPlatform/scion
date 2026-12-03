@@ -45,12 +45,50 @@ const (
 	// MaxConfigAliases caps the number of alias entries in one document.
 	MaxConfigAliases = 2000
 
+	// MaxConfigNestingDepth caps JSON container nesting depth in one document
+	// (v1 requires depth <= 4 outside source).
+	MaxConfigNestingDepth = 16
+
+	// MaxConfigTokens caps the total number of JSON tokens in one document.
+	MaxConfigTokens = 100000
+
+	// MaxConfigStringBytes caps the decoded byte length of any single JSON
+	// string or object key in one document.
+	MaxConfigStringBytes = 4096
+
+	// MaxConfigProblems caps the number of validation problems reported for
+	// one document (plus at most one truncation summary entry) so error
+	// responses remain bounded well under the 1 MiB client error read cap.
+	MaxConfigProblems = 100
+
 	// Field length bounds shared by portable config import and Hub CRUD handlers.
 	MaxConfigDecimalFieldLen = 64
 	MaxConfigModelKeyLen     = 256
 	MaxConfigProviderLen     = 128
 	MaxConfigNotesLen        = 2000
 )
+
+// parseLimits centralizes every resource bound enforced by the single
+// bounded-parse choke point before typed decoding.
+type parseLimits struct {
+	MaxBodyBytes    int
+	MaxNestingDepth int
+	MaxTokens       int
+	MaxStringBytes  int
+	MaxOverrides    int
+	MaxAliases      int
+	MaxProblems     int
+}
+
+var defaultConfigParseLimits = parseLimits{
+	MaxBodyBytes:    MaxConfigDocumentBytes,
+	MaxNestingDepth: MaxConfigNestingDepth,
+	MaxTokens:       MaxConfigTokens,
+	MaxStringBytes:  MaxConfigStringBytes,
+	MaxOverrides:    MaxConfigOverrides,
+	MaxAliases:      MaxConfigAliases,
+	MaxProblems:     MaxConfigProblems,
+}
 
 // ErrConfigDocumentTooLarge is returned when a raw pricing configuration
 // document exceeds MaxConfigDocumentBytes.
@@ -192,27 +230,63 @@ func joinJSONPointer(base, token string) string {
 	return base + "/" + escaped
 }
 
-// precheckJSONTokens walks the raw JSON token stream once before any struct
-// allocation to reject:
-//   - syntax errors and trailing data
-//   - duplicate keys in any JSON object (top-level, overrides, aliases, source)
-//   - overrides/aliases arrays exceeding MaxConfigOverrides/MaxConfigAliases
-//     (preventing allocation amplification on oversized arrays of empty entries).
-func precheckJSONTokens(trimmed []byte) []ConfigProblem {
-	type frame struct {
-		isObject  bool
-		pointer   string
-		seen      map[string]struct{}
-		expectKey bool
-		curKey    string
-		arrCount  int
+func capProblems(problems []ConfigProblem, maxProblems int) []ConfigProblem {
+	if maxProblems <= 0 || len(problems) <= maxProblems {
+		return problems
 	}
+	omitted := len(problems) - maxProblems
+	out := make([]ConfigProblem, maxProblems+1)
+	copy(out, problems[:maxProblems])
+	out[maxProblems] = ConfigProblem{
+		Location: "",
+		Message:  fmt.Sprintf("%d additional problem(s) omitted (limit of %d reached)", omitted, maxProblems),
+	}
+	return out
+}
 
+type precheckFrame struct {
+	isObject  bool
+	seen      map[string]struct{}
+	expectKey bool
+	curKey    string
+	arrCount  int
+}
+
+// buildStackPointer constructs an RFC 6901 JSON Pointer lazily from the active
+// container stack only when reporting a problem, avoiding per-frame string
+// allocation during token scanning.
+func buildStackPointer(stack []precheckFrame, leafKey string) string {
+	var b strings.Builder
+	for i := range stack {
+		f := &stack[i]
+		if f.isObject {
+			if !f.expectKey && f.curKey != "" {
+				b.WriteByte('/')
+				b.WriteString(strings.ReplaceAll(strings.ReplaceAll(f.curKey, "~", "~0"), "/", "~1"))
+			}
+		} else if f.arrCount > 0 {
+			b.WriteByte('/')
+			b.WriteString(strconv.Itoa(f.arrCount - 1))
+		}
+	}
+	if leafKey != "" {
+		b.WriteByte('/')
+		b.WriteString(strings.ReplaceAll(strings.ReplaceAll(leafKey, "~", "~0"), "/", "~1"))
+	}
+	return b.String()
+}
+
+// precheckBoundedJSON is the single bounded-parse streaming pre-pass enforced
+// before any typed JSON decode. It bounds nesting depth, token count, string
+// and key lengths, top-level entry counts, duplicate keys (everywhere
+// including source), syntax/trailing tokens, and problem list size.
+func precheckBoundedJSON(trimmed []byte, lim parseLimits) []ConfigProblem {
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.UseNumber()
 
-	var stack []frame
+	stack := make([]precheckFrame, 0, lim.MaxNestingDepth)
 	var problems []ConfigProblem
+	tokens := 0
 	rootDone := false
 
 	for {
@@ -227,23 +301,17 @@ func precheckJSONTokens(trimmed []byte) []ConfigProblem {
 			return []ConfigProblem{{Location: "", Message: "unexpected trailing data after JSON document"}}
 		}
 
+		tokens++
+		if tokens > lim.MaxTokens {
+			return []ConfigProblem{{
+				Location: buildStackPointer(stack, ""),
+				Message:  fmt.Sprintf("document exceeds maximum JSON token count of %d", lim.MaxTokens),
+			}}
+		}
+
 		// Handle closing delimiters first.
 		if d, ok := tok.(json.Delim); ok && (d == '}' || d == ']') {
-			top := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
-			if !top.isObject {
-				if top.pointer == "/overrides" && top.arrCount > MaxConfigOverrides {
-					problems = append(problems, ConfigProblem{
-						Location: "/overrides",
-						Message:  fmt.Sprintf("overrides count %d exceeds maximum of %d", top.arrCount, MaxConfigOverrides),
-					})
-				} else if top.pointer == "/aliases" && top.arrCount > MaxConfigAliases {
-					problems = append(problems, ConfigProblem{
-						Location: "/aliases",
-						Message:  fmt.Sprintf("aliases count %d exceeds maximum of %d", top.arrCount, MaxConfigAliases),
-					})
-				}
-			}
 			if len(stack) == 0 {
 				rootDone = true
 			} else {
@@ -255,16 +323,29 @@ func precheckJSONTokens(trimmed []byte) []ConfigProblem {
 			continue
 		}
 
-		// If we are inside an object expecting a key name, record it and check duplicates.
+		// Inside an object expecting a key name.
 		if len(stack) > 0 && stack[len(stack)-1].isObject && stack[len(stack)-1].expectKey {
 			key, ok := tok.(string)
 			if !ok {
-				return []ConfigProblem{{Location: stack[len(stack)-1].pointer, Message: "invalid JSON object key"}}
+				return []ConfigProblem{{Location: buildStackPointer(stack, ""), Message: "invalid JSON object key"}}
+			}
+			if len(key) > lim.MaxStringBytes {
+				return []ConfigProblem{{
+					Location: buildStackPointer(stack, ""),
+					Message:  fmt.Sprintf("JSON object key exceeds maximum length of %d bytes", lim.MaxStringBytes),
+				}}
 			}
 			top := &stack[len(stack)-1]
 			if _, dup := top.seen[key]; dup {
+				if len(problems) >= lim.MaxProblems {
+					problems = append(problems, ConfigProblem{
+						Location: "",
+						Message:  fmt.Sprintf("additional problems omitted (limit of %d reached)", lim.MaxProblems),
+					})
+					return problems
+				}
 				problems = append(problems, ConfigProblem{
-					Location: joinJSONPointer(top.pointer, key),
+					Location: buildStackPointer(stack, key),
 					Message:  fmt.Sprintf("duplicate key %q", key),
 				})
 			} else {
@@ -275,32 +356,50 @@ func precheckJSONTokens(trimmed []byte) []ConfigProblem {
 			continue
 		}
 
-		// We are reading a value (at root, as an object property value, or as an array element).
-		valPointer := ""
-		if len(stack) > 0 {
+		// Reading a value (at root, as an object property value, or as an array element).
+		if len(stack) > 0 && !stack[len(stack)-1].isObject {
 			parent := &stack[len(stack)-1]
-			if parent.isObject {
-				valPointer = joinJSONPointer(parent.pointer, parent.curKey)
-			} else {
-				idx := parent.arrCount
-				parent.arrCount++
-				valPointer = parent.pointer + "/" + strconv.Itoa(idx)
+			parent.arrCount++
+			if len(stack) == 2 && stack[0].isObject {
+				if stack[0].curKey == "overrides" && parent.arrCount > lim.MaxOverrides {
+					return []ConfigProblem{{
+						Location: "/overrides",
+						Message:  fmt.Sprintf("overrides count exceeds maximum of %d", lim.MaxOverrides),
+					}}
+				}
+				if stack[0].curKey == "aliases" && parent.arrCount > lim.MaxAliases {
+					return []ConfigProblem{{
+						Location: "/aliases",
+						Message:  fmt.Sprintf("aliases count exceeds maximum of %d", lim.MaxAliases),
+					}}
+				}
 			}
 		}
 
+		if s, ok := tok.(string); ok && len(s) > lim.MaxStringBytes {
+			return []ConfigProblem{{
+				Location: buildStackPointer(stack, ""),
+				Message:  fmt.Sprintf("JSON string value exceeds maximum length of %d bytes", lim.MaxStringBytes),
+			}}
+		}
+
 		if d, ok := tok.(json.Delim); ok {
+			if len(stack) >= lim.MaxNestingDepth {
+				return []ConfigProblem{{
+					Location: buildStackPointer(stack, ""),
+					Message:  fmt.Sprintf("maximum JSON nesting depth of %d exceeded", lim.MaxNestingDepth),
+				}}
+			}
 			switch d {
 			case '{':
-				stack = append(stack, frame{
+				stack = append(stack, precheckFrame{
 					isObject:  true,
-					pointer:   valPointer,
 					seen:      make(map[string]struct{}),
 					expectKey: true,
 				})
 			case '[':
-				stack = append(stack, frame{
+				stack = append(stack, precheckFrame{
 					isObject: false,
-					pointer:  valPointer,
 				})
 			}
 			continue
@@ -422,8 +521,12 @@ func decodeStrictOptionalInt(raw json.RawMessage) (*int, bool) {
 // and neutral messages), trailing tokens, unsupported format/version, and entry
 // count limits, while discarding the read-only source block.
 func ParseConfigDocument(data []byte) (*ConfigDocument, error) {
-	if len(data) > MaxConfigDocumentBytes {
-		return nil, fmt.Errorf("%w (%d bytes > limit %d bytes)", ErrConfigDocumentTooLarge, len(data), MaxConfigDocumentBytes)
+	return parseConfigDocumentWithLimits(data, defaultConfigParseLimits)
+}
+
+func parseConfigDocumentWithLimits(data []byte, lim parseLimits) (*ConfigDocument, error) {
+	if len(data) > lim.MaxBodyBytes {
+		return nil, fmt.Errorf("%w (%d bytes > limit %d bytes)", ErrConfigDocumentTooLarge, len(data), lim.MaxBodyBytes)
 	}
 	if bytes.HasPrefix(data, []byte{0xEF, 0xBB, 0xBF}) {
 		return nil, &ConfigValidationError{
@@ -442,8 +545,8 @@ func ParseConfigDocument(data []byte) (*ConfigDocument, error) {
 		}
 	}
 
-	if preProblems := precheckJSONTokens(trimmed); len(preProblems) > 0 {
-		return nil, &ConfigValidationError{Problems: preProblems}
+	if preProblems := precheckBoundedJSON(trimmed, lim); len(preProblems) > 0 {
+		return nil, &ConfigValidationError{Problems: capProblems(preProblems, lim.MaxProblems)}
 	}
 
 	var top map[string]json.RawMessage
@@ -523,60 +626,74 @@ func ParseConfigDocument(data []byte) (*ConfigDocument, error) {
 		}
 	}
 
-	// overrides
+	// overrides (when present, must be a JSON array, not null)
 	overrides := []ConfigOverride{}
-	if rawOverridesField, ok := top["overrides"]; ok && !isJSONNull(rawOverridesField) {
-		var rawItems []json.RawMessage
-		if err := json.Unmarshal(rawOverridesField, &rawItems); err != nil {
+	if rawOverridesField, ok := top["overrides"]; ok {
+		if isJSONNull(rawOverridesField) {
 			problems = append(problems, ConfigProblem{
 				Location: "/overrides",
 				Message:  "must be an array",
 			})
-		} else if len(rawItems) > MaxConfigOverrides {
-			problems = append(problems, ConfigProblem{
-				Location: "/overrides",
-				Message:  fmt.Sprintf("overrides count %d exceeds maximum of %d", len(rawItems), MaxConfigOverrides),
-			})
 		} else {
-			overrides = make([]ConfigOverride, 0, len(rawItems))
-			for i, rawItem := range rawItems {
-				ov, itemProbs := decodeOverrideEntry(i, rawItem)
-				problems = append(problems, itemProbs...)
-				if len(itemProbs) == 0 {
-					overrides = append(overrides, ov)
+			var rawItems []json.RawMessage
+			if err := json.Unmarshal(rawOverridesField, &rawItems); err != nil {
+				problems = append(problems, ConfigProblem{
+					Location: "/overrides",
+					Message:  "must be an array",
+				})
+			} else if len(rawItems) > lim.MaxOverrides {
+				problems = append(problems, ConfigProblem{
+					Location: "/overrides",
+					Message:  fmt.Sprintf("overrides count %d exceeds maximum of %d", len(rawItems), lim.MaxOverrides),
+				})
+			} else {
+				overrides = make([]ConfigOverride, 0, len(rawItems))
+				for i, rawItem := range rawItems {
+					ov, itemProbs := decodeOverrideEntry(i, rawItem)
+					problems = append(problems, itemProbs...)
+					if len(itemProbs) == 0 {
+						overrides = append(overrides, ov)
+					}
 				}
 			}
 		}
 	}
 
-	// aliases
+	// aliases (when present, must be a JSON array, not null)
 	aliases := []ConfigAlias{}
-	if rawAliasesField, ok := top["aliases"]; ok && !isJSONNull(rawAliasesField) {
-		var rawItems []json.RawMessage
-		if err := json.Unmarshal(rawAliasesField, &rawItems); err != nil {
+	if rawAliasesField, ok := top["aliases"]; ok {
+		if isJSONNull(rawAliasesField) {
 			problems = append(problems, ConfigProblem{
 				Location: "/aliases",
 				Message:  "must be an array",
 			})
-		} else if len(rawItems) > MaxConfigAliases {
-			problems = append(problems, ConfigProblem{
-				Location: "/aliases",
-				Message:  fmt.Sprintf("aliases count %d exceeds maximum of %d", len(rawItems), MaxConfigAliases),
-			})
 		} else {
-			aliases = make([]ConfigAlias, 0, len(rawItems))
-			for i, rawItem := range rawItems {
-				al, itemProbs := decodeAliasEntry(i, rawItem)
-				problems = append(problems, itemProbs...)
-				if len(itemProbs) == 0 {
-					aliases = append(aliases, al)
+			var rawItems []json.RawMessage
+			if err := json.Unmarshal(rawAliasesField, &rawItems); err != nil {
+				problems = append(problems, ConfigProblem{
+					Location: "/aliases",
+					Message:  "must be an array",
+				})
+			} else if len(rawItems) > lim.MaxAliases {
+				problems = append(problems, ConfigProblem{
+					Location: "/aliases",
+					Message:  fmt.Sprintf("aliases count %d exceeds maximum of %d", len(rawItems), lim.MaxAliases),
+				})
+			} else {
+				aliases = make([]ConfigAlias, 0, len(rawItems))
+				for i, rawItem := range rawItems {
+					al, itemProbs := decodeAliasEntry(i, rawItem)
+					problems = append(problems, itemProbs...)
+					if len(itemProbs) == 0 {
+						aliases = append(aliases, al)
+					}
 				}
 			}
 		}
 	}
 
 	if len(problems) > 0 {
-		return nil, &ConfigValidationError{Problems: problems}
+		return nil, &ConfigValidationError{Problems: capProblems(problems, lim.MaxProblems)}
 	}
 
 	return &ConfigDocument{
@@ -1165,7 +1282,7 @@ func ValidateConfigDocument(doc *ConfigDocument, snapshots []*Snapshot) (*Canoni
 	}
 
 	if len(problems) > 0 {
-		return nil, &ConfigValidationError{Problems: problems}
+		return nil, &ConfigValidationError{Problems: capProblems(problems, defaultConfigParseLimits.MaxProblems)}
 	}
 
 	// Fail-closed safety net: verify the canonical candidate builds a valid
