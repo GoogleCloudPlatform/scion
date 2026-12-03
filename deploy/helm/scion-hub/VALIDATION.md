@@ -179,7 +179,7 @@ the render. What could not be verified is the half that matters — that the
 kubelet actually refuses the pod.
 
 Point the chart at a root image on purpose, for example the published
-`scion-hub` artifact, and install it.
+`scion-hub-dev` artifact, and install it.
 
     kubectl describe pod <hub-pod>
 

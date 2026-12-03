@@ -59,7 +59,7 @@ while IFS= read -r harness_step; do
   [[ -n "${harness_step}" ]] && ALL_STEP_IDS+=("${harness_step}")
 done < <(emit_harness_steps)
 ALL_STEP_IDS+=(
-  scion-hub
+  scion-hub-dev
   scion-omni
   scion-trajectory-converter
 )
@@ -111,7 +111,7 @@ resolve_targets() {
       emit_harness_steps
       ;;
     hub)
-      echo scion-hub
+      echo scion-hub-dev
       ;;
     omni)
       printf '%s\n' "${_OMNI_CHAIN[@]}"
@@ -122,12 +122,12 @@ resolve_targets() {
     common)
       printf '%s\n' scion-base
       emit_harness_steps
-      printf '%s\n' scion-hub
+      printf '%s\n' scion-hub-dev
       ;;
     all)
       printf '%s\n' core-base scion-base
       emit_harness_steps
-      printf '%s\n' scion-hub
+      printf '%s\n' scion-hub-dev
       ;;
     thick-prep)
       echo thick-prep
@@ -135,10 +135,10 @@ resolve_targets() {
     thick)
       printf '%s\n' thick-prep scion-base
       emit_harness_steps
-      printf '%s\n' scion-hub
+      printf '%s\n' scion-hub-dev
       ;;
     *)
-      # Allow individual step IDs (e.g. scion-claude, scion-hub) as targets.
+      # Allow individual step IDs (e.g. scion-claude, scion-hub-dev) as targets.
       local _id
       for _id in "${ALL_STEP_IDS[@]}"; do
         if [[ "$1" == "${_id}" ]]; then
@@ -165,7 +165,7 @@ step_dockerfile() {
     core-base)     echo "${IMAGE_BUILD_DIR}/core-base/Dockerfile" ;;
     thick-prep)    echo "${IMAGE_BUILD_DIR}/thick-prep/Dockerfile" ;;
     scion-base)    echo "${IMAGE_BUILD_DIR}/scion-base/Dockerfile" ;;
-    scion-hub)                  echo "${IMAGE_BUILD_DIR}/hub/Dockerfile" ;;
+    scion-hub-dev)              echo "${IMAGE_BUILD_DIR}/hub/Dockerfile" ;;
     scion-omni)                 echo "${IMAGE_BUILD_DIR}/omni/Dockerfile" ;;
     scion-trajectory-converter) echo "${IMAGE_BUILD_DIR}/trajectory-converter/Dockerfile" ;;
     *)
@@ -192,7 +192,7 @@ step_context_dir() {
     core-base)     echo "${IMAGE_BUILD_DIR}" ;;
     thick-prep)    echo "${IMAGE_BUILD_DIR}" ;;
     scion-base)    echo "${REPO_ROOT}" ;;
-    scion-hub)                  echo "${IMAGE_BUILD_DIR}/hub" ;;
+    scion-hub-dev)              echo "${IMAGE_BUILD_DIR}/hub" ;;
     scion-omni)                 echo "${REPO_ROOT}" ;;
     scion-trajectory-converter) echo "${REPO_ROOT}" ;;
     *)
@@ -296,7 +296,7 @@ step_build_args() {
         fi
       fi
       ;;
-    scion-hub)
+    scion-hub-dev)
       echo "BASE_IMAGE=${prefix}scion-base:${BASE_TAG}"
       ;;
     scion-omni)
@@ -368,7 +368,7 @@ step_parent() {
         echo "core-base"
       fi
       ;;
-    scion-hub)     echo "scion-base" ;;
+    scion-hub-dev) echo "scion-base" ;;
     scion-omni)
       if [[ "${OMNI_BUILD:-}" == "true" ]]; then
         _omni_chain_parent "scion-omni"

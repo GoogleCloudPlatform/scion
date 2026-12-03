@@ -12,14 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Common rebuild: scion-base, scion-hub, and catalog harness images.
+# Common rebuild: scion-base, scion-hub-dev, and catalog harness images.
 # Skips core-base and uses existing core-base:<_TAG>.
 #
 # Step graph:
-#   setup -> build-scion-base -> build-scion-hub -> harness chain (allowFailure) -> verify-harness-builds
+#   setup -> build-scion-base -> build-scion-hub-dev -> harness chain (allowFailure) -> verify-harness-builds
 #
-# build-scion-hub runs immediately after build-scion-base so a failing harness
-# image can never block scion-hub from building and pushing. Each harness step
+# build-scion-hub-dev runs immediately after build-scion-base so a failing harness
+# image can never block scion-hub-dev from building and pushing. Each harness step
 # runs sequentially after the previous one (to avoid concurrent multi-arch QEMU
 # buildx contention on the build worker) with allowFailure: true so a single broken
 # harness does not prevent subsequent harnesses from building and pushing.
@@ -75,18 +75,18 @@ steps:
       - 'PATH=/builder/home/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 
   - name: 'gcr.io/cloud-builders/docker'
-    id: 'build-scion-hub'
+    id: 'build-scion-hub-dev'
     waitFor: ['build-scion-base']
     dir: 'image-build/hub'
     entrypoint: 'bash'
-    args: ['/workspace/image-build/scripts/buildx-record-digest.sh', '$_REGISTRY/scion-hub:$_TAG', 'buildx', 'build', '--platform', 'linux/amd64,linux/arm64', '--build-arg', 'BASE_IMAGE=$_REGISTRY/scion-base:$_SHORT_SHA', '-t', '$_REGISTRY/scion-hub:$_SHORT_SHA', '-t', '$_REGISTRY/scion-hub:$_TAG', '-f', 'Dockerfile', '--pull', '--push', '.']
+    args: ['/workspace/image-build/scripts/buildx-record-digest.sh', '$_REGISTRY/scion-hub-dev:$_TAG', 'buildx', 'build', '--platform', 'linux/amd64,linux/arm64', '--build-arg', 'BASE_IMAGE=$_REGISTRY/scion-base:$_SHORT_SHA', '-t', '$_REGISTRY/scion-hub-dev:$_SHORT_SHA', '-t', '$_REGISTRY/scion-hub-dev:$_TAG', '-f', 'Dockerfile', '--pull', '--push', '.']
     env:
       - 'DOCKER_CLI_EXPERIMENTAL=enabled'
       - 'PATH=/builder/home/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 
   - name: 'gcr.io/cloud-builders/docker'
     id: 'build-scion-antigravity'
-    waitFor: ['build-scion-hub']
+    waitFor: ['build-scion-hub-dev']
     allowFailure: true
     dir: 'harnesses/antigravity'
     entrypoint: 'bash'

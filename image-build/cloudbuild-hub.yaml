@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Cloud Build configuration for building just the scion-hub image.
+# Cloud Build configuration for building just the scion-hub-dev image.
 # This builds on top of the existing scion-base:<_TAG> image.
 # Use this when you only need to update the hub server image.
 steps:
@@ -35,14 +35,14 @@ steps:
     env:
       - 'DOCKER_CLI_EXPERIMENTAL=enabled'
 
-  # Build and push scion-hub image (uses existing scion-base:<_TAG>)
+  # Build and push scion-hub-dev image (uses existing scion-base:<_TAG>)
   - name: 'gcr.io/cloud-builders/docker'
-    id: 'build-scion-hub'
+    id: 'build-scion-hub-dev'
     dir: 'image-build/hub'
     entrypoint: 'bash'
     args:
       - '/workspace/image-build/scripts/buildx-record-digest.sh'
-      - '$_REGISTRY/scion-hub:$_TAG'
+      - '$_REGISTRY/scion-hub-dev:$_TAG'
       - 'buildx'
       - 'build'
       - '--platform'
@@ -50,9 +50,9 @@ steps:
       - '--build-arg'
       - 'BASE_IMAGE=$_REGISTRY/scion-base:$_TAG'
       - '-t'
-      - '$_REGISTRY/scion-hub:$_SHORT_SHA'
+      - '$_REGISTRY/scion-hub-dev:$_SHORT_SHA'
       - '-t'
-      - '$_REGISTRY/scion-hub:$_TAG'
+      - '$_REGISTRY/scion-hub-dev:$_TAG'
       - '-f'
       - 'Dockerfile'
       - '--pull'

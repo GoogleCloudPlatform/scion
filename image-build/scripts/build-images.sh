@@ -74,7 +74,7 @@ Options:
                           scion-base  - just scion-base (uses existing core-base:<tag>)
                           harnesses   - all catalog harness images with Dockerfiles
                                         (uses existing scion-base:<tag>)
-                          hub         - just scion-hub (uses existing scion-base:<tag>)
+                          hub         - just scion-hub-dev (uses existing scion-base:<tag>)
                           common      - scion-base + harnesses + hub (skip core-base)
                           all         - full rebuild including core-base
                           thick-prep  - just the thick base prep layer (amd64 only)
@@ -84,13 +84,13 @@ Options:
                           thick       - full thick rebuild: thick-prep + scion-base +
                                         harnesses + hub (amd64 only, uses Cloud
                                         Workstations base instead of core-base)
-                        Individual step IDs (e.g. scion-claude, scion-hub,
+                        Individual step IDs (e.g. scion-claude, scion-hub-dev,
                         scion-omni) are also accepted by local-docker and
                         local-podman. Under cloud-build, only individual
                         harness step IDs (e.g. scion-claude, scion-codex)
                         work this way, submitting a generated single-step
                         config instead of the group's static
-                        cloudbuild-*.yaml; scion-hub, scion-omni, and other
+                        cloudbuild-*.yaml; scion-hub-dev, scion-omni, and other
                         non-harness step IDs are not mapped there, so use
                         their group target (hub, omni) with cloud-build
                         instead. Use the group target "all" with --dry-run

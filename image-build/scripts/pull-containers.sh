@@ -59,7 +59,7 @@ REGISTRY="${REGISTRY%/}"
 
 IMAGES=(
   "${REGISTRY}/scion-base:${TAG}"
-  "${REGISTRY}/scion-hub:${TAG}"
+  "${REGISTRY}/scion-hub-dev:${TAG}"
 )
 while IFS= read -r dockerfile; do
   harness="$(basename "$(dirname "${dockerfile}")")"
