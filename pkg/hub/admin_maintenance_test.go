@@ -29,9 +29,11 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 )
@@ -1071,4 +1073,87 @@ func TestExecuteOperation_InvalidBranchRejected(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestExecuteMigration_ConcurrentAdmissionRejectsDuplicate(t *testing.T) {
+	ctx := context.Background()
+	const migKey = "applied-config-env-cleanup"
+
+	var barrierMu sync.Mutex
+	arrived := 0
+	release := make(chan struct{})
+
+	srv, baseStore, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnGetMaintenanceOperation: func(callCtx context.Context, key string) (*store.MaintenanceOperation, error) {
+				op, err := inner.GetMaintenanceOperation(callCtx, key)
+				if err == nil && key == migKey {
+					barrierMu.Lock()
+					arrived++
+					if arrived == 2 {
+						close(release)
+					}
+					barrierMu.Unlock()
+					<-release
+				}
+				return op, err
+			},
+		}
+	})
+
+	seededOp, err := baseStore.GetMaintenanceOperation(ctx, migKey)
+	if err != nil {
+		t.Fatalf("expected seeded migration %q: %v", migKey, err)
+	}
+	if seededOp.Category != store.MaintenanceCategoryMigration {
+		t.Fatalf("expected migration category, got %q", seededOp.Category)
+	}
+
+	fault.Arm()
+
+	admin := NewAuthenticatedUser("admin-1", "admin@example.com", "Admin", "admin", "web")
+	var wg sync.WaitGroup
+	codes := make([]int, 2)
+	bodies := make([]string, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/maintenance/migrations/"+migKey+"/run", bytes.NewReader([]byte(`{"params":{"dryRun":true}}`)))
+			req = req.WithContext(contextWithIdentity(ctx, admin))
+			rec := httptest.NewRecorder()
+			srv.executeMigration(rec, req, migKey, admin)
+			codes[idx] = rec.Code
+			bodies[idx] = rec.Body.String()
+		}(i)
+	}
+	wg.Wait()
+
+	var okCount, conflictCount int
+	for i, code := range codes {
+		switch code {
+		case http.StatusOK:
+			okCount++
+		case http.StatusConflict:
+			conflictCount++
+		default:
+			t.Errorf("request %d returned unexpected status %d: %s", i, code, bodies[i])
+		}
+	}
+	if okCount != 1 || conflictCount != 1 {
+		t.Fatalf("expected exactly one 200 OK and one 409 Conflict, got codes=%v bodies=%v", codes, bodies)
+	}
+
+	// Wait for the winning dry-run goroutine to finish and reset status.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		op, gerr := baseStore.GetMaintenanceOperation(ctx, migKey)
+		if gerr == nil && op.Status != store.MaintenanceStatusRunning {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for winning migration goroutine to complete")
 }

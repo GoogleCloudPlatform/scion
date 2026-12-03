@@ -435,6 +435,42 @@ func (s *MaintenanceStore) UpdateMaintenanceOperation(ctx context.Context, op *s
 	return nil
 }
 
+// ClaimMaintenanceOperationRunning atomically transitions a maintenance
+// operation to "running" only if it is not already "running" (and, when
+// allowCompleted is false, not already "completed").
+func (s *MaintenanceStore) ClaimMaintenanceOperationRunning(ctx context.Context, key, startedBy string, startedAt time.Time, allowCompleted bool) error {
+	update := s.client.MaintenanceOperation.Update().
+		Where(
+			maintenanceoperation.KeyEQ(key),
+			maintenanceoperation.StatusNEQ(store.MaintenanceStatusRunning),
+		)
+	if !allowCompleted {
+		update = update.Where(maintenanceoperation.StatusNEQ(store.MaintenanceStatusCompleted))
+	}
+
+	n, err := update.
+		SetStatus(store.MaintenanceStatusRunning).
+		SetStartedBy(startedBy).
+		SetStartedAt(startedAt).
+		Save(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	if n == 0 {
+		exists, existsErr := s.client.MaintenanceOperation.Query().
+			Where(maintenanceoperation.KeyEQ(key)).
+			Exist(ctx)
+		if existsErr != nil {
+			return mapError(existsErr)
+		}
+		if !exists {
+			return store.ErrNotFound
+		}
+		return store.ErrVersionConflict
+	}
+	return nil
+}
+
 // ============================================================================
 // Maintenance Operation Run Operations
 // ============================================================================

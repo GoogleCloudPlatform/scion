@@ -17,7 +17,15 @@
 package hub
 
 import (
+	"context"
 	"testing"
+
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationupdate"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 )
 
 func TestNewPendingUpdateTracker(t *testing.T) {
@@ -132,4 +140,73 @@ func TestRegisterReconnectCallbacks_SkipsNonHA(t *testing.T) {
 
 	// Should not panic even though telegram is not HA.
 	srv.registerReconnectCallbacks(mgr)
+}
+
+func TestCheckUpdateCompletion_AlreadyTerminalCleansUpTracker(t *testing.T) {
+	ctx := context.Background()
+	srv, st := testServer(t)
+	cs, ok := st.(*entadapter.CompositeStore)
+	if !ok {
+		t.Fatalf("expected *entadapter.CompositeStore, got %T", st)
+	}
+	srv.entClient = ent.NewClient(ent.Driver(entsql.OpenDB(dialect.SQLite, cs.DB())))
+
+	mgr := newMockIntegrationManager()
+	srv.mu.Lock()
+	srv.pluginManager = mgr
+	srv.mu.Unlock()
+
+	row, err := srv.entClient.IntegrationUpdate.Create().
+		SetIntegration("telegram").
+		SetState(integrationupdate.StateCompleted).
+		SetNewVersion("v0.8.2").
+		Save(ctx)
+	if err != nil {
+		t.Fatalf("failed to create IntegrationUpdate row: %v", err)
+	}
+
+	srv.startUpdateTracking("telegram", row.ID.String(), "v0.8.1")
+	t.Cleanup(func() {
+		srv.updateTracker.StopAll()
+	})
+
+	srv.checkUpdateCompletion("telegram", row.ID.String(), "v0.8.1")
+
+	srv.updateTracker.mu.Lock()
+	_, stillPending := srv.updateTracker.pending["telegram"]
+	srv.updateTracker.mu.Unlock()
+	if stillPending {
+		t.Fatal("expected pending tracker entry to be cleaned up when row is already terminal (affected == 0)")
+	}
+}
+
+func TestServerShutdown_StopsPendingUpdateTracker(t *testing.T) {
+	ctx := context.Background()
+	srv, _ := testServer(t)
+	srv.startUpdateTracking("discord", "00000000-0000-0000-0000-000000000042", "v0.8.1")
+	t.Cleanup(func() {
+		srv.updateTracker.StopAll()
+	})
+
+	if err := srv.Shutdown(ctx); err != nil {
+		t.Fatalf("Server.Shutdown returned error: %v", err)
+	}
+
+	srv.updateTracker.mu.Lock()
+	remaining := len(srv.updateTracker.pending)
+	srv.updateTracker.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected pendingUpdateTracker to be empty after Shutdown, got %d entries", remaining)
+	}
+
+	// Starting or rearming after shutdown must not add new entries.
+	srv.startUpdateTracking("telegram", "00000000-0000-0000-0000-000000000043", "v0.8.1")
+	srv.rearmUpdateTracking("slack", "00000000-0000-0000-0000-000000000044", "v0.8.1", defaultUpdateTimeout)
+
+	srv.updateTracker.mu.Lock()
+	afterRestartAttempt := len(srv.updateTracker.pending)
+	srv.updateTracker.mu.Unlock()
+	if afterRestartAttempt != 0 {
+		t.Fatalf("expected no new entries after Shutdown, got %d", afterRestartAttempt)
+	}
 }
