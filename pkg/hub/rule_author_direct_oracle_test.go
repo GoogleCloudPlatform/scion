@@ -2155,4 +2155,361 @@ func TestRuleAuthorDirect_Oracle_VerbMatrixDeletePauseResume(t *testing.T) {
 		assert.Equal(t, http.StatusCreated, selfRec.Code, "self-message carve-out must remain direct for non-holder: %s", selfRec.Body.String())
 		assertPendingProposalCount(t, f, 5)
 	})
+
+	t.Run("scalar_system_one_empty_expr_update_only_holder_vs_non_holder", func(t *testing.T) {
+		f := setupRuleAuthorDirectOracleFixture(t)
+		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+
+		// Update-only holder (rule.author_direct + trigger.update, no trigger.create)
+		// sending scalar {"dialect": "system_one", "expr": ""} => 400 system_one_authority (kills m5).
+		_, agUpdIdent, _ := f.newAuthoringAgent(t, "scalar-upd-only", []string{"trigger.read", "trigger.update", "rule.author_direct"})
+		epUpd := f.createEndpointAs(t, agUpdIdent, "ep-scalar-upd")
+		trUpdID := insertAgentTrigger(t, f, "scalar-upd-tr", agUpdIdent, epUpd.ID, false, false)
+
+		emptyDialect := "system_one"
+		emptyExpr := ""
+		recHolder := f.doRequest(t, agUpdIdent, http.MethodPatch, fmt.Sprintf("/api/v1/projects/%s/triggers/%s", f.projectID, trUpdID), UpdateTriggerRequest{
+			Match: &TriggerMatchPatchSpec{Dialect: &emptyDialect, Expr: &emptyExpr},
+		})
+		require.Equal(t, http.StatusBadRequest, recHolder.Code, recHolder.Body.String())
+		var holderErr struct {
+			Error struct {
+				Code    string `json:"code"`
+				Details struct {
+					Elements []struct {
+						Category string `json:"category"`
+					} `json:"elements"`
+				} `json:"details"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(recHolder.Body.Bytes(), &holderErr))
+		assert.Equal(t, "invalid_rule", holderErr.Error.Code)
+		require.NotEmpty(t, holderErr.Error.Details.Elements)
+		assert.Equal(t, triggerCategorySystemOneAuthority, holderErr.Error.Details.Elements[0].Category)
+
+		// Non-holder (flag OFF, trigger.create only, no rule.author_direct)
+		// posting scalar {"dialect": "system_one", "expr": ""} => 400 agent_not_allowed.
+		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, false)
+		_, agNHIdent, _ := f.newAuthoringAgent(t, "scalar-nonholder", []string{"trigger.read", "trigger.create"})
+		epNH := f.createEndpointAs(t, agNHIdent, "ep-scalar-nh")
+
+		recNH := f.doRequest(t, agNHIdent, http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/triggers", f.projectID), CreateTriggerRequest{
+			Name:   "scalar-nh-tr",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: epNH.ID},
+			Match:  &TriggerMatchSpec{Dialect: emptyDialect, Expr: emptyExpr},
+			Action: TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: f.targetAgent.ID, Message: "hi"},
+		})
+		require.Equal(t, http.StatusBadRequest, recNH.Code, recNH.Body.String())
+		var nhErr struct {
+			Error struct {
+				Code    string `json:"code"`
+				Details struct {
+					Elements []struct {
+						Category string `json:"category"`
+					} `json:"elements"`
+				} `json:"details"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(recNH.Body.Bytes(), &nhErr))
+		assert.Equal(t, "invalid_rule", nhErr.Error.Code)
+		require.NotEmpty(t, nhErr.Error.Details.Elements)
+		assert.Equal(t, "agent_not_allowed", nhErr.Error.Details.Elements[0].Category)
+	})
+}
+
+// TestRuleAuthorDirect_Oracle_AuthorityBeforeDeliveryMarker pins the #10607
+// arch rebase-carry invariant: authority re-checks ALWAYS execute strictly
+// BEFORE req.BeforeDelivery (StartTriggerFireDelivery) on both message
+// (OwnsBeforeDelivery) and non-message (firecore_action.go) paths, and a
+// LeaseLost outcome stays distinct from FireStatusRefused.
+func TestRuleAuthorDirect_Oracle_AuthorityBeforeDeliveryMarker(t *testing.T) {
+	t.Run("message_revoked_before_delivery_marker_never_written", func(t *testing.T) {
+		f := setupRuleAuthorDirectOracleFixture(t)
+		ctx := context.Background()
+		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+
+		ag, agIdent, bindingID := f.newAuthoringAgent(t, "bd-msg-rev", []string{"trigger.create", "rule.author_direct"})
+		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		require.NoError(t, err)
+
+		msgPayload, err := json.Marshal(map[string]any{
+			"agentId": f.targetAgent.ID,
+			"message": "revoked before marker",
+		})
+		require.NoError(t, err)
+
+		var bdCalls atomic.Int32
+		req := hubfire.FireRequest{
+			ProjectID: f.projectID,
+			Authority: hubfire.RecordedAuthority{
+				Attribution: store.InitiatorAttribution{
+					AttributionVersion:      1,
+					AuthorizationRevision:   1,
+					InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+					InitiatorPrincipalID:    ag.ID,
+					InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+				},
+				Ceiling:        ceiling,
+				DefinitionKind: hubfire.DefinitionKindTrigger,
+				DefinitionID:   uuid.NewString(),
+				FireID:         uuid.NewString(),
+			},
+			ActionType: store.TriggerActionMessage,
+			Payload:    string(msgPayload),
+			Event: &hubfire.FireEvent{
+				ID:         uuid.NewString(),
+				ProjectID:  f.projectID,
+				SourceKind: store.TriggerSourceKindWebhook,
+				SourceID:   f.endpoint.ID,
+				Type:       "webhook.received",
+				ReceivedAt: time.Now().UTC(),
+				Trigger: &hubfire.FireTriggerRef{
+					ID:                    uuid.NewString(),
+					Name:                  "bd-msg-trig",
+					HasSystemOne:          true,
+					RuleProposalsSnapshot: true,
+				},
+			},
+			FireAt: time.Now().UTC(),
+			BeforeFire: func(bfCtx context.Context) (string, error) {
+				return "", f.store.DeleteRoleBinding(bfCtx, bindingID)
+			},
+			BeforeDelivery: func(context.Context) error {
+				bdCalls.Add(1)
+				return nil
+			},
+		}
+
+		out := serverTriggerCore{srv: f.srv}.Fire(ctx, req)
+		assert.Equal(t, hubfire.FireStatusRefused, out.Status, "revoked message must refuse before BeforeDelivery (err=%q)", out.Error)
+		assert.Equal(t, trigger.ErrFireRecordedAuthorityRefused, out.Error)
+		assert.Equal(t, int32(0), bdCalls.Load(), "BeforeDelivery marker must NOT be written on authority refusal")
+	})
+
+	t.Run("message_holder_lease_lost_distinct_from_refused", func(t *testing.T) {
+		f := setupRuleAuthorDirectOracleFixture(t)
+		ctx := context.Background()
+		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+
+		ag, agIdent, _ := f.newAuthoringAgent(t, "bd-msg-lease", []string{"trigger.create", "rule.author_direct"})
+		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		require.NoError(t, err)
+
+		msgPayload, err := json.Marshal(map[string]any{
+			"agentId": f.targetAgent.ID,
+			"message": "lease lost",
+		})
+		require.NoError(t, err)
+
+		var bdCalls atomic.Int32
+		req := hubfire.FireRequest{
+			ProjectID: f.projectID,
+			Authority: hubfire.RecordedAuthority{
+				Attribution: store.InitiatorAttribution{
+					AttributionVersion:      1,
+					AuthorizationRevision:   1,
+					InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+					InitiatorPrincipalID:    ag.ID,
+					InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+				},
+				Ceiling:        ceiling,
+				DefinitionKind: hubfire.DefinitionKindTrigger,
+				DefinitionID:   uuid.NewString(),
+				FireID:         uuid.NewString(),
+			},
+			ActionType: store.TriggerActionMessage,
+			Payload:    string(msgPayload),
+			Event: &hubfire.FireEvent{
+				ID:         uuid.NewString(),
+				ProjectID:  f.projectID,
+				SourceKind: store.TriggerSourceKindWebhook,
+				SourceID:   f.endpoint.ID,
+				Type:       "webhook.received",
+				ReceivedAt: time.Now().UTC(),
+				Trigger: &hubfire.FireTriggerRef{
+					ID:                    uuid.NewString(),
+					Name:                  "bd-msg-lease-trig",
+					HasSystemOne:          true,
+					RuleProposalsSnapshot: true,
+				},
+			},
+			FireAt: time.Now().UTC(),
+			BeforeDelivery: func(context.Context) error {
+				bdCalls.Add(1)
+				return errors.New("lease lost")
+			},
+		}
+
+		out := serverTriggerCore{srv: f.srv}.Fire(ctx, req)
+		assert.Equal(t, hubfire.FireStatusLeaseLost, out.Status, "BeforeDelivery error must stay FireStatusLeaseLost, not refused")
+		assert.Equal(t, int32(1), bdCalls.Load())
+	})
+
+	t.Run("exec_non_message_revoked_before_delivery_marker_never_written", func(t *testing.T) {
+		f := setupRuleAuthorDirectOracleFixture(t)
+		ctx := context.Background()
+		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+
+		broker := &store.RuntimeBroker{
+			ID:     tid("rad-bd-exec-broker"),
+			Name:   "rad-bd-exec-broker",
+			Slug:   "rad-bd-exec-broker",
+			Status: store.BrokerStatusOnline,
+		}
+		require.NoError(t, f.store.CreateRuntimeBroker(ctx, broker))
+		execTarget := &store.Agent{
+			ID:              tid("rad-bd-exec-target"),
+			Slug:            "rad-bd-exec-target",
+			Name:            "RAD BD Exec Target",
+			ProjectID:       f.projectID,
+			OwnerID:         f.owner.ID,
+			RuntimeBrokerID: broker.ID,
+			Phase:           string(state.PhaseRunning),
+		}
+		require.NoError(t, f.store.CreateAgent(ctx, execTarget))
+
+		ag, agIdent, bindingID := f.newAuthoringAgent(t, "bd-exec-rev", []string{"trigger.create", "rule.author_direct"})
+		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		require.NoError(t, err)
+
+		execPayload, err := json.Marshal(map[string]any{
+			"agentId": execTarget.ID,
+			"command": []string{"echo", "bd-exec"},
+		})
+		require.NoError(t, err)
+
+		fireID := uuid.NewString()
+		var bdCalls atomic.Int32
+		req := hubfire.FireRequest{
+			ProjectID: f.projectID,
+			Authority: hubfire.RecordedAuthority{
+				Attribution: store.InitiatorAttribution{
+					AttributionVersion:      1,
+					AuthorizationRevision:   1,
+					InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+					InitiatorPrincipalID:    ag.ID,
+					InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+				},
+				Ceiling:        ceiling,
+				DefinitionKind: hubfire.DefinitionKindTrigger,
+				DefinitionID:   uuid.NewString(),
+				FireID:         fireID,
+			},
+			ActionType: store.TriggerActionExec,
+			Payload:    string(execPayload),
+			Event: &hubfire.FireEvent{
+				ID:         uuid.NewString(),
+				ProjectID:  f.projectID,
+				SourceKind: store.TriggerSourceKindWebhook,
+				SourceID:   f.endpoint.ID,
+				Type:       "webhook.received",
+				Attributes: map[string]string{"delivery": "del-bd-exec-1"},
+				ReceivedAt: time.Now().UTC(),
+				Trigger: &hubfire.FireTriggerRef{
+					ID:                    uuid.NewString(),
+					Name:                  "bd-exec-trig",
+					HasSystemOne:          true,
+					RuleProposalsSnapshot: true,
+				},
+			},
+			FireAt: time.Now().UTC(),
+			BeforeFire: func(bfCtx context.Context) (string, error) {
+				return "", f.store.DeleteRoleBinding(bfCtx, bindingID)
+			},
+			BeforeDelivery: func(context.Context) error {
+				bdCalls.Add(1)
+				return nil
+			},
+		}
+
+		out := serverTriggerCore{srv: f.srv}.Fire(ctx, req)
+		assert.Equal(t, hubfire.FireStatusRefused, out.Status, "revoked exec must refuse before BeforeDelivery (err=%q)", out.Error)
+		assert.Equal(t, trigger.ErrFireRecordedAuthorityRefused, out.Error)
+		assert.Equal(t, int32(0), bdCalls.Load(), "BeforeDelivery marker must NOT be written for non-message refusal")
+		runs, lErr := f.store.ListScheduledExecRunsByFire(ctx, []string{fireID})
+		require.NoError(t, lErr)
+		assert.Empty(t, runs)
+	})
+
+	t.Run("exec_non_message_holder_lease_lost_distinct_from_refused", func(t *testing.T) {
+		f := setupRuleAuthorDirectOracleFixture(t)
+		ctx := context.Background()
+		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+
+		broker := &store.RuntimeBroker{
+			ID:     tid("rad-bd-exec-lease-broker"),
+			Name:   "rad-bd-exec-lease-broker",
+			Slug:   "rad-bd-exec-lease-broker",
+			Status: store.BrokerStatusOnline,
+		}
+		require.NoError(t, f.store.CreateRuntimeBroker(ctx, broker))
+		execTarget := &store.Agent{
+			ID:              tid("rad-bd-exec-lease-target"),
+			Slug:            "rad-bd-exec-lease-target",
+			Name:            "RAD BD Exec Lease Target",
+			ProjectID:       f.projectID,
+			OwnerID:         f.owner.ID,
+			RuntimeBrokerID: broker.ID,
+			Phase:           string(state.PhaseRunning),
+		}
+		require.NoError(t, f.store.CreateAgent(ctx, execTarget))
+
+		ag, agIdent, _ := f.newAuthoringAgent(t, "bd-exec-lease", []string{"trigger.create", "rule.author_direct"})
+		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		require.NoError(t, err)
+
+		execPayload, err := json.Marshal(map[string]any{
+			"agentId": execTarget.ID,
+			"command": []string{"echo", "bd-exec-lease"},
+		})
+		require.NoError(t, err)
+
+		fireID := uuid.NewString()
+		var bdCalls atomic.Int32
+		req := hubfire.FireRequest{
+			ProjectID: f.projectID,
+			Authority: hubfire.RecordedAuthority{
+				Attribution: store.InitiatorAttribution{
+					AttributionVersion:      1,
+					AuthorizationRevision:   1,
+					InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+					InitiatorPrincipalID:    ag.ID,
+					InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+				},
+				Ceiling:        ceiling,
+				DefinitionKind: hubfire.DefinitionKindTrigger,
+				DefinitionID:   uuid.NewString(),
+				FireID:         fireID,
+			},
+			ActionType: store.TriggerActionExec,
+			Payload:    string(execPayload),
+			Event: &hubfire.FireEvent{
+				ID:         uuid.NewString(),
+				ProjectID:  f.projectID,
+				SourceKind: store.TriggerSourceKindWebhook,
+				SourceID:   f.endpoint.ID,
+				Type:       "webhook.received",
+				Attributes: map[string]string{"delivery": "del-bd-exec-lease-1"},
+				ReceivedAt: time.Now().UTC(),
+				Trigger: &hubfire.FireTriggerRef{
+					ID:                    uuid.NewString(),
+					Name:                  "bd-exec-lease-trig",
+					HasSystemOne:          true,
+					RuleProposalsSnapshot: true,
+				},
+			},
+			FireAt: time.Now().UTC(),
+			BeforeDelivery: func(context.Context) error {
+				bdCalls.Add(1)
+				return errors.New("lease lost")
+			},
+		}
+
+		out := serverTriggerCore{srv: f.srv}.Fire(ctx, req)
+		assert.Equal(t, hubfire.FireStatusLeaseLost, out.Status, "BeforeDelivery error on exec must stay FireStatusLeaseLost")
+		assert.Equal(t, int32(1), bdCalls.Load())
+		runs, lErr := f.store.ListScheduledExecRunsByFire(ctx, []string{fireID})
+		require.NoError(t, lErr)
+		assert.Empty(t, runs)
+	})
 }
