@@ -32,6 +32,12 @@ const (
 	adminPricingImportPath = "/api/v1/admin/pricing/import"
 
 	headerPricingConfigValid = "X-Scion-Pricing-Config-Valid"
+
+	// maxPricingExportReadBytes caps client-side export reads generously
+	// (64 MiB) so exporting a large CRUD-created configuration—or fetching the
+	// current revision to import a smaller repair document—does not fail at
+	// the 2 MiB import document cap.
+	maxPricingExportReadBytes = 64 << 20
 )
 
 // PricingService provides Hub administrative pricing configuration export and
@@ -133,12 +139,12 @@ func (s *pricingService) ExportConfig(ctx context.Context) (*PricingExportResult
 		return nil, fmt.Errorf("unexpected content type %q from %s", resp.Header.Get("Content-Type"), adminPricingExportPath)
 	}
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, pricing.MaxConfigDocumentBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxPricingExportReadBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read pricing export response: %w", err)
 	}
-	if len(raw) > pricing.MaxConfigDocumentBytes {
-		return nil, fmt.Errorf("pricing export response exceeds maximum size of %d bytes", pricing.MaxConfigDocumentBytes)
+	if len(raw) > maxPricingExportReadBytes {
+		return nil, fmt.Errorf("pricing export response exceeds maximum size of %d bytes", maxPricingExportReadBytes)
 	}
 
 	var doc pricing.ConfigDocument

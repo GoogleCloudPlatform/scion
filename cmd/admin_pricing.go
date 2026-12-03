@@ -22,18 +22,24 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/privatefs"
 	"github.com/spf13/cobra"
 )
 
-const adminPricingDefaultTimeout = 60 * time.Second
+// adminPricingRequestTimeout is the per-RPC timeout for Hub pricing admin API
+// calls. Each Hub call receives its own fresh timeout context so interactive
+// confirmation time never consumes the apply request deadline. Injectable for
+// tests.
+var adminPricingRequestTimeout = 60 * time.Second
 
 var pricingAdminClientLoader = func() (hubclient.PricingService, error) {
 	_, client, err := loadHubClient()
@@ -44,9 +50,10 @@ var pricingAdminClientLoader = func() (hubclient.PricingService, error) {
 }
 
 var (
-	adminPricingExportOutput string
-	adminPricingImportDryRun bool
-	adminPricingImportYes    bool
+	adminPricingExportOutput        string
+	adminPricingImportDryRun        bool
+	adminPricingImportYes           bool
+	adminPricingImportUseCurrentRev bool
 )
 
 var adminPricingCmd = &cobra.Command{
@@ -79,8 +86,13 @@ var adminPricingImportCmd = &cobra.Command{
 	Long: `Import a portable scion.pricing-config v1 JSON document, replacing
 the Hub's entire operator override and alias set atomically.
 
-The command fetches the current Hub config revision for compare-and-swap
-(If-Match), runs a server-side dry run to print the diff, and asks for
+When the input file carries source.hub_revision (from an earlier export), that
+revision is used as If-Match so concurrent edits on the Hub are detected
+instead of silently overwritten (pass --use-current-revision to overwrite the
+Hub's current revision instead). Externally authored files without source fetch
+the current Hub revision for If-Match.
+
+The command runs a server-side dry run to print the diff and asks for
 confirmation before writing unless --yes is set. Pass "-" as <file> to read
 from stdin (requires --yes or --dry-run).`,
 	Args: cobra.ExactArgs(1),
@@ -92,30 +104,28 @@ func init() {
 
 	adminPricingImportCmd.Flags().BoolVar(&adminPricingImportDryRun, "dry-run", false, "Validate and print diff without applying changes")
 	adminPricingImportCmd.Flags().BoolVarP(&adminPricingImportYes, "yes", "y", false, "Skip interactive confirmation prompt")
+	adminPricingImportCmd.Flags().BoolVar(&adminPricingImportUseCurrentRev, "use-current-revision", false, "Use the Hub's current config revision for If-Match instead of source.hub_revision from the file")
 
 	adminPricingCmd.AddCommand(adminPricingExportCmd)
 	adminPricingCmd.AddCommand(adminPricingImportCmd)
 	adminCmd.AddCommand(adminPricingCmd)
 }
 
-func pricingAdminService(cmd *cobra.Command, timeout time.Duration) (hubclient.PricingService, context.Context, context.CancelFunc, error) {
-	svc, err := pricingAdminClientLoader()
-	if err != nil {
-		return nil, nil, nil, err
-	}
+func newAdminPricingCallContext(cmd *cobra.Command) (context.Context, context.CancelFunc) {
 	parent := cmd.Context()
 	if parent == nil {
 		parent = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(parent, timeout)
-	return svc, ctx, cancel, nil
+	return context.WithTimeout(parent, adminPricingRequestTimeout)
 }
 
 func runAdminPricingExport(cmd *cobra.Command, _ []string) error {
-	svc, ctx, cancel, err := pricingAdminService(cmd, adminPricingDefaultTimeout)
+	svc, err := pricingAdminClientLoader()
 	if err != nil {
 		return err
 	}
+
+	ctx, cancel := newAdminPricingCallContext(cmd)
 	defer cancel()
 
 	res, err := svc.ExportConfig(ctx)
@@ -125,7 +135,6 @@ func runAdminPricingExport(cmd *cobra.Command, _ []string) error {
 
 	var pretty bytes.Buffer
 	if err := json.Indent(&pretty, res.Raw, "", "  "); err != nil {
-		// Fall back to marshaling the parsed document if raw wasn't compact JSON.
 		enc := json.NewEncoder(&pretty)
 		enc.SetIndent("", "  ")
 		if encErr := enc.Encode(res.Document); encErr != nil {
@@ -171,6 +180,21 @@ func writePrivatePricingFile(path string, data []byte) error {
 	return tree.WriteFile(base, data, privatefs.Private)
 }
 
+func extractSourceHubRevision(raw []byte) (int64, bool) {
+	var env struct {
+		Source *struct {
+			HubRevision *int64 `json:"hub_revision"`
+		} `json:"source"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return 0, false
+	}
+	if env.Source == nil || env.Source.HubRevision == nil || *env.Source.HubRevision < 0 {
+		return 0, false
+	}
+	return *env.Source.HubRevision, true
+}
+
 func runAdminPricingImport(cmd *cobra.Command, args []string) error {
 	filePath := strings.TrimSpace(args[0])
 	if filePath == "-" && !adminPricingImportDryRun && !adminPricingImportYes {
@@ -182,32 +206,44 @@ func runAdminPricingImport(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	svc, ctx, cancel, err := pricingAdminService(cmd, adminPricingDefaultTimeout)
+	svc, err := pricingAdminClientLoader()
 	if err != nil {
 		return err
 	}
-	defer cancel()
 
-	// Fetch current config revision ETag for compare-and-swap.
-	exported, err := svc.ExportConfig(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to fetch current pricing configuration revision: %w", err)
-	}
-	etag := strings.TrimSpace(exported.ETag)
-	if etag == "" && exported.Document != nil && exported.Document.Source != nil {
-		etag = fmt.Sprintf(`"rev-%d"`, exported.Document.Source.HubRevision)
-	}
-	if etag == "" {
-		return errors.New("hub export response did not include a config revision ETag")
+	// Determine If-Match ETag: prefer source.hub_revision when present in the
+	// file unless --use-current-revision is explicitly set.
+	var etag string
+	usedFileRevision := false
+	fileRevision, hasFileRevision := extractSourceHubRevision(raw)
+	if hasFileRevision && !adminPricingImportUseCurrentRev {
+		etag = fmt.Sprintf(`"rev-%d"`, fileRevision)
+		usedFileRevision = true
+	} else {
+		expCtx, expCancel := newAdminPricingCallContext(cmd)
+		exported, expErr := svc.ExportConfig(expCtx)
+		expCancel()
+		if expErr != nil {
+			return fmt.Errorf("failed to fetch current pricing configuration revision: %w", expErr)
+		}
+		etag = strings.TrimSpace(exported.ETag)
+		if etag == "" && exported.Document != nil && exported.Document.Source != nil {
+			etag = fmt.Sprintf(`"rev-%d"`, exported.Document.Source.HubRevision)
+		}
+		if etag == "" {
+			return errors.New("hub export response did not include a config revision ETag")
+		}
 	}
 
-	// Always run dry-run first to validate and display the diff.
-	dryResp, err := svc.ImportConfig(ctx, raw, hubclient.PricingImportOptions{
+	// Always run dry-run first with its own fresh timeout context.
+	dryCtx, dryCancel := newAdminPricingCallContext(cmd)
+	dryResp, err := svc.ImportConfig(dryCtx, raw, hubclient.PricingImportOptions{
 		IfMatch: etag,
 		DryRun:  true,
 	})
+	dryCancel()
 	if err != nil {
-		return renderPricingImportError(cmd.ErrOrStderr(), err)
+		return renderPricingImportError(cmd.ErrOrStderr(), err, usedFileRevision, fileRevision)
 	}
 
 	renderPricingImportDiff(cmd.OutOrStdout(), dryResp)
@@ -231,12 +267,16 @@ func runAdminPricingImport(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	applyResp, err := svc.ImportConfig(ctx, raw, hubclient.PricingImportOptions{
+	// Derive a fresh timeout context after confirmation so reading the diff
+	// never exhausts the apply request deadline.
+	applyCtx, applyCancel := newAdminPricingCallContext(cmd)
+	defer applyCancel()
+	applyResp, err := svc.ImportConfig(applyCtx, raw, hubclient.PricingImportOptions{
 		IfMatch: etag,
 		DryRun:  false,
 	})
 	if err != nil {
-		return renderPricingImportError(cmd.ErrOrStderr(), err)
+		return renderPricingImportError(cmd.ErrOrStderr(), err, usedFileRevision, fileRevision)
 	}
 
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(),
@@ -268,18 +308,22 @@ func readBoundedPricingFile(path string, stdin io.Reader) ([]byte, error) {
 	return data, nil
 }
 
-func renderPricingImportError(errOut io.Writer, err error) error {
+func renderPricingImportError(errOut io.Writer, err error, usedFileRevision bool, fileRevision int64) error {
 	var valErr *hubclient.PricingImportValidationError
 	if errors.As(err, &valErr) && len(valErr.Problems) > 0 {
 		_, _ = fmt.Fprintf(errOut, "Pricing configuration validation failed (%d problem(s)):\n", len(valErr.Problems))
 		for _, p := range valErr.Problems {
 			loc := p.Location
 			if loc == "" {
-				loc = "/"
+				loc = "(document)"
 			}
 			_, _ = fmt.Fprintf(errOut, "  %s: %s\n", loc, p.Message)
 		}
 		return fmt.Errorf("pricing configuration validation failed (%d problem(s))", len(valErr.Problems))
+	}
+	var apiErr *apiclient.APIError
+	if usedFileRevision && errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusPreconditionFailed {
+		return fmt.Errorf("pricing configuration changed on the Hub since this file was exported (file hub_revision=%d); re-export and merge, or pass --use-current-revision to overwrite the current revision", fileRevision)
 	}
 	return fmt.Errorf("failed to import pricing configuration: %w", err)
 }

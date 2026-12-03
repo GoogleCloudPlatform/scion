@@ -21,7 +21,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 	"github.com/spf13/cobra"
@@ -30,20 +32,22 @@ import (
 )
 
 type stubPricingService struct {
+	exportCalls int
 	exportRes   *hubclient.PricingExportResult
 	exportErr   error
 	importCalls []hubclient.PricingImportOptions
-	importRes   func(opts hubclient.PricingImportOptions) (*hubclient.PricingImportResponse, error)
+	importRes   func(ctx context.Context, opts hubclient.PricingImportOptions) (*hubclient.PricingImportResponse, error)
 }
 
 func (s *stubPricingService) ExportConfig(_ context.Context) (*hubclient.PricingExportResult, error) {
+	s.exportCalls++
 	return s.exportRes, s.exportErr
 }
 
-func (s *stubPricingService) ImportConfig(_ context.Context, _ []byte, opts hubclient.PricingImportOptions) (*hubclient.PricingImportResponse, error) {
+func (s *stubPricingService) ImportConfig(ctx context.Context, _ []byte, opts hubclient.PricingImportOptions) (*hubclient.PricingImportResponse, error) {
 	s.importCalls = append(s.importCalls, opts)
 	if s.importRes != nil {
-		return s.importRes(opts)
+		return s.importRes(ctx, opts)
 	}
 	return &hubclient.PricingImportResponse{DryRun: opts.DryRun}, nil
 }
@@ -119,7 +123,7 @@ func TestAdminPricingImport_DryRunConfirmYesAndCancel(t *testing.T) {
 				ETag:        `"rev-4"`,
 				ConfigValid: true,
 			},
-			importRes: func(opts hubclient.PricingImportOptions) (*hubclient.PricingImportResponse, error) {
+			importRes: func(_ context.Context, opts hubclient.PricingImportOptions) (*hubclient.PricingImportResponse, error) {
 				nextRev := int64(4)
 				if !opts.DryRun {
 					nextRev = 5
@@ -204,12 +208,13 @@ func TestAdminPricingImport_RendersValidationLocations(t *testing.T) {
 
 	stub := &stubPricingService{
 		exportRes: &hubclient.PricingExportResult{ETag: `"rev-0"`, ConfigValid: true},
-		importRes: func(opts hubclient.PricingImportOptions) (*hubclient.PricingImportResponse, error) {
+		importRes: func(_ context.Context, opts hubclient.PricingImportOptions) (*hubclient.PricingImportResponse, error) {
 			return nil, &hubclient.PricingImportValidationError{
 				StatusCode: 400,
 				Code:       "validation_error",
 				Message:    "validation failed",
 				Problems: []pricing.ConfigProblem{
+					{Location: "", Message: "document must be a JSON object"},
 					{Location: "/overrides/0/input_per_1m", Message: "negative rate"},
 					{Location: "/aliases/1/model_key", Message: "unknown model"},
 				},
@@ -224,8 +229,110 @@ func TestAdminPricingImport_RendersValidationLocations(t *testing.T) {
 	c, _, errBuf := newTestAdminPricingCmd("")
 	err := runAdminPricingImport(c, []string{cfgFile})
 	require.Error(t, err)
+	assert.Contains(t, errBuf.String(), "(document): document must be a JSON object")
 	assert.Contains(t, errBuf.String(), "/overrides/0/input_per_1m: negative rate")
 	assert.Contains(t, errBuf.String(), "/aliases/1/model_key: unknown model")
+}
+
+type delayedReader struct {
+	delay time.Duration
+	r     *strings.Reader
+	slept bool
+}
+
+func (d *delayedReader) Read(p []byte) (int, error) {
+	if !d.slept {
+		time.Sleep(d.delay)
+		d.slept = true
+	}
+	return d.r.Read(p)
+}
+
+func TestAdminPricingImport_FreshContextAfterSlowConfirmation(t *testing.T) {
+	cfgFile := filepath.Join(t.TempDir(), "config.json")
+	require.NoError(t, os.WriteFile(cfgFile, []byte(`{"format":"scion.pricing-config","version":1,"overrides":[],"aliases":[]}`), 0o600))
+
+	prevTimeout := adminPricingRequestTimeout
+	adminPricingRequestTimeout = 50 * time.Millisecond
+	t.Cleanup(func() {
+		adminPricingRequestTimeout = prevTimeout
+		adminPricingImportDryRun = false
+		adminPricingImportYes = false
+		adminPricingImportUseCurrentRev = false
+	})
+
+	stub := &stubPricingService{
+		exportRes: &hubclient.PricingExportResult{ETag: `"rev-2"`, ConfigValid: true},
+		importRes: func(ctx context.Context, opts hubclient.PricingImportOptions) (*hubclient.PricingImportResponse, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			next := int64(2)
+			if !opts.DryRun {
+				next = 3
+			}
+			return &hubclient.PricingImportResponse{DryRun: opts.DryRun, PreviousRevision: 2, PricingRevision: next}, nil
+		},
+	}
+	withStubPricingClient(t, stub)
+	adminPricingImportDryRun = false
+	adminPricingImportYes = false
+	adminPricingImportUseCurrentRev = false
+
+	c, outBuf, _ := newTestAdminPricingCmd("")
+	// Delay confirmation longer than adminPricingRequestTimeout (120ms > 50ms).
+	c.SetIn(&delayedReader{delay: 120 * time.Millisecond, r: strings.NewReader("y\n")})
+
+	require.NoError(t, runAdminPricingImport(c, []string{cfgFile}))
+	require.Len(t, stub.importCalls, 2)
+	assert.Contains(t, outBuf.String(), "revision 2 -> 3")
+}
+
+func TestAdminPricingImport_SourceHubRevisionCASAndOverrideFlag(t *testing.T) {
+	cfgFile := filepath.Join(t.TempDir(), "exported.json")
+	require.NoError(t, os.WriteFile(cfgFile, []byte(`{
+		"format": "scion.pricing-config",
+		"version": 1,
+		"source": {"hub_revision": 7, "exported_at": "2026-12-03T00:00:00Z"},
+		"overrides": [],
+		"aliases": []
+	}`), 0o600))
+
+	t.Cleanup(func() {
+		adminPricingImportDryRun = false
+		adminPricingImportYes = false
+		adminPricingImportUseCurrentRev = false
+	})
+
+	// 1. Default uses source.hub_revision ("rev-7") without calling ExportConfig,
+	// and translates 412 into actionable guidance.
+	stub := &stubPricingService{
+		exportRes: &hubclient.PricingExportResult{ETag: `"rev-9"`, ConfigValid: true},
+		importRes: func(_ context.Context, opts hubclient.PricingImportOptions) (*hubclient.PricingImportResponse, error) {
+			if opts.IfMatch == `"rev-7"` {
+				return nil, &apiclient.APIError{StatusCode: 412, Code: "revision_conflict", Message: "stale"}
+			}
+			return &hubclient.PricingImportResponse{DryRun: opts.DryRun, PreviousRevision: 9, PricingRevision: 10}, nil
+		},
+	}
+	withStubPricingClient(t, stub)
+	adminPricingImportDryRun = false
+	adminPricingImportYes = true
+	adminPricingImportUseCurrentRev = false
+
+	c, _, _ := newTestAdminPricingCmd("")
+	err := runAdminPricingImport(c, []string{cfgFile})
+	require.Error(t, err)
+	assert.Equal(t, 0, stub.exportCalls, "should not fetch export when source.hub_revision is used")
+	assert.Contains(t, err.Error(), "changed on the Hub since this file was exported")
+	assert.Contains(t, err.Error(), "--use-current-revision")
+
+	// 2. --use-current-revision fetches current revision ("rev-9") and succeeds.
+	adminPricingImportUseCurrentRev = true
+	c2, outBuf2, _ := newTestAdminPricingCmd("")
+	require.NoError(t, runAdminPricingImport(c2, []string{cfgFile}))
+	assert.Equal(t, 1, stub.exportCalls)
+	assert.Contains(t, outBuf2.String(), "revision 9 -> 10")
 }
 
 func TestAdminPricing_CLIModeAndWindowsGate(t *testing.T) {

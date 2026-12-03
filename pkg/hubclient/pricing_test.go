@@ -129,3 +129,46 @@ func TestPricingService_ImportValidationErrorPreservesProblems(t *testing.T) {
 	assert.Equal(t, "/overrides/0/input_per_1m", valErr.Problems[0].Location)
 	assert.Equal(t, "/aliases/0/model_key", valErr.Problems[1].Location)
 }
+
+func TestPricingService_ExportExceeds2MiBImportCapSucceeds(t *testing.T) {
+	// Build a valid export payload larger than pricing.MaxConfigDocumentBytes (2 MiB)
+	// to verify ExportConfig does not fail client-side at the 2 MiB import limit.
+	padding := make([]byte, pricing.MaxConfigDocumentBytes+4096)
+	for i := range padding {
+		padding[i] = 'a'
+	}
+	bigDoc := pricing.ConfigDocument{
+		Format:  pricing.ConfigFormat,
+		Version: pricing.ConfigVersion,
+		Overrides: []pricing.ConfigOverride{
+			{
+				ModelKey:      "claude-sonnet-4-6",
+				Provider:      "anthropic",
+				EffectiveFrom: "2026-12-01T00:00:00Z",
+				InputPer1M:    "2",
+				OutputPer1M:   "10",
+				Notes:         string(padding),
+			},
+		},
+		Aliases: []pricing.ConfigAlias{},
+	}
+	rawBig, err := json.Marshal(bigDoc)
+	require.NoError(t, err)
+	require.Greater(t, len(rawBig), pricing.MaxConfigDocumentBytes)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("ETag", `"rev-12"`)
+		w.Header().Set(headerPricingConfigValid, "true")
+		_, _ = w.Write(rawBig)
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL)
+	require.NoError(t, err)
+
+	res, err := c.Pricing().ExportConfig(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, `"rev-12"`, res.ETag)
+	assert.Greater(t, len(res.Raw), pricing.MaxConfigDocumentBytes)
+}
