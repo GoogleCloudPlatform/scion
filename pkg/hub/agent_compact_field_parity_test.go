@@ -857,13 +857,15 @@ func TestAgentCompactView_DeletionDetailAdminClasses(t *testing.T) {
 	// and both enrichment functions with a federated admin identity.
 	//
 	// Pinned statuses, observed in a run: the project endpoints deny with
-	// 404 (principal resolution fails closed in authorizeReadAction), and
-	// the global list answers 500 "unable to resolve authorization", because
-	// listAgents treats the same principal resolution error from
-	// ResolveListScopes as a server error. Both views answer the same (the
-	// harness compares status and body), and no rows are read either way.
+	// 404 (principal resolution fails closed in authorizeReadAction, matching
+	// any non-member caller so there is no principal-class or project-existence
+	// oracle), and the global list answers an empty 200 (ptone/scion#3441,
+	// aligned with listSkills; listAgents fails closed on
+	// errUnresolvablePrincipalScope without querying the store). Both views
+	// answer the same (the harness compares status and body), and no rows are
+	// read either way.
 	federatedCells := map[string]int{
-		"federated-admin global":        http.StatusInternalServerError,
+		"federated-admin global":        http.StatusOK,
 		"federated-admin project":       http.StatusNotFound,
 		"federated-admin other-project": http.StatusNotFound,
 	}

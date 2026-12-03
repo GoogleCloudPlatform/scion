@@ -28,6 +28,15 @@ import (
 // delegated credential.
 var errDelegatedListScope = errors.New("ResolveListScopes: no list scope for a delegated credential")
 
+// errUnresolvablePrincipalScope is ResolveListScopes's answer when the
+// caller's principal ID cannot be resolved in the local store (for example,
+// a federated identity whose "issuer:subject" ID is not a bare UUID, which
+// trips parseUUID with store.ErrInvalidInput in GetEffectiveGroups /
+// GetEffectiveGroupsForAgent). It is distinct from genuine store/DB errors
+// so list handlers can return an empty 200 (fail-closed) without masking
+// infrastructure failures as empty lists.
+var errUnresolvablePrincipalScope = errors.New("ResolveListScopes: principal ID cannot be resolved")
+
 // ListScopeResult is the outcome of a single authoritative scope decision
 // for a list request. It communicates both the authorized scope set and any
 // project-level exclusions imposed by AccessConstraints.
@@ -132,6 +141,9 @@ func (a *AuthzService) resolveListScopesForIdentity(ctx context.Context, identit
 	if err != nil {
 		logAuthzCheckFault(ctx, a.logger, "list_scope_principals",
 			"ResolveListScopes: failed to resolve principals", err, "permission", permissionID)
+		if errors.Is(err, store.ErrInvalidInput) {
+			return none, fmt.Errorf("%w: %w", errUnresolvablePrincipalScope, err)
+		}
 		return none, fmt.Errorf("ResolveListScopes: principal resolution: %w", err)
 	}
 
