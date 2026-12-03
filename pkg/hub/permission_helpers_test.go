@@ -180,6 +180,10 @@ var nonRouteCallSites = map[string][]permissionCallSite{
 	"project.export":      {{"project_export_handlers.go", "Server.authorizeProjectExport"}},
 	"project.import":      {{"project_import_handlers.go", "Server.authorizeProjectBundleImport"}},
 	"agent.status_update": {{"handlers_agent_lifecycle.go", "Server.updateAgentStatus"}},
+	"rule.author_direct": {
+		{"rule_proposals.go", "Server.agentHoldsDirectRuleAuthoring"},
+		{"firecore_authority.go", "Server.checkRecordedTriggerCreateAuthorityWithStore"},
+	},
 	"project.secret_read": {
 		{"material_runtime.go", "Server.materialRuntimePrecheckAllowViewer"},
 		{"handlers_env_secrets.go", "checkAgentProjectSecretReadScope"},
