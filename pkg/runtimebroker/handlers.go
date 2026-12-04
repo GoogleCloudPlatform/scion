@@ -5426,6 +5426,10 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		// secrets the Hub resolved for this restart, handled exactly as on
 		// start (buildStartContext). An older Hub sends none.
 		ResolvedSecrets []api.ResolvedSecret `json:"resolvedSecrets,omitempty"`
+		// InlineConfig mirrors the start path's field (ptone/scion#6780):
+		// applied inline config edits, including cleared_fields and
+		// changed_fields. An older Hub sends none.
+		InlineConfig *api.ScionConfig `json:"inlineConfig,omitempty"`
 		// PriorStatus mirrors the start path's field (ptone/scion#8900).
 		PriorStatus *api.PriorStatus `json:"priorStatus,omitempty"`
 		// InitFirewall carries the hub's operator-authoritative egress firewall policy.
@@ -5559,6 +5563,7 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		HubGlobalProject:            restartHubGlobalProject,
 		PreviousProjectIDs:          restartReq.PreviousProjectIDs,
 		Config:                      restartCfg,
+		InlineConfig:                restartReq.InlineConfig,
 		SharedDirs:                  restartReq.SharedDirs,
 		WorkspaceMode:               restartReq.WorkspaceMode,
 		HubEndpoint:                 restartReq.HubEndpoint,
@@ -5596,6 +5601,20 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 	opts := sc.Opts
 	if restartReq.Image != "" {
 		opts.Image = restartReq.Image
+	}
+
+	// Once ProjectPath is resolved, confirm agentName's agent directory
+	// resolves under this project's agents root before any file read/write
+	// (checkRestartLegacyPlacement, applyInlineConfigUpdate, ProvisionedProfile),
+	// matching startAgent.
+	if opts.ProjectPath != "" {
+		if projectDir, dirErr := config.GetResolvedProjectDir(opts.ProjectPath); dirErr == nil {
+			if _, containErr := agent.CheckAgentDirContained(projectDir, agentName, restartReq.SharedWorkspace); containErr != nil {
+				trace.SpanFromContext(ctx).SetStatus(codes.Error, containErr.Error())
+				ValidationError(w, "agent id resolves outside the project's agent directory", nil)
+				return
+			}
+		}
 	}
 
 	// Resolve the profile as on start (provisioned, else Hub-sent; see
@@ -5674,7 +5693,7 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 	// handler, whose refusal leaves the agent stopped.)
 	rp, perr := s.placementForStart(ctx, res, opts.ProjectPath)
 	if perr == nil {
-		perr = s.checkRestartLegacyPlacement(id, opts.ProjectPath, restartReq.SharedWorkspace, rp)
+		perr = s.checkRestartLegacyPlacement(agentName, opts.ProjectPath, restartReq.InlineConfig, restartReq.SharedWorkspace, rp)
 	}
 	if perr != nil {
 		trace.SpanFromContext(ctx).SetStatus(codes.Error, perr.Error())
@@ -5682,6 +5701,24 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		return
 	}
 	opts.ResolvedPlacement, opts.PlacementResolved = rp, true
+
+	// No volume in the Hub's inline config may reach a Runtime Broker
+	// control path or use an unsupported volume type, and on a hosted broker
+	// member-written inline config may not name host resources; refused
+	// before this endpoint's stop so a refusal leaves the agent running
+	// (matching startAgent).
+	if restartReq.InlineConfig != nil {
+		if err := checkRequestVolumes(resolvedRuntimeType, restartReq.InlineConfig.Volumes); err != nil {
+			trace.SpanFromContext(ctx).SetStatus(codes.Error, volumeRefusalCode(err))
+			writeControlPathRefusal(w, err)
+			return
+		}
+		if err := s.checkHostedRequestConfig(func() string { return resolvedRuntimeType }, restartReq.InlineConfig); err != nil {
+			trace.SpanFromContext(ctx).SetStatus(codes.Error, hostedguard.ErrorCode)
+			writeHostedConfigRefusal(w, err)
+			return
+		}
+	}
 
 	// A profile (or its runtime entry) that still carries a removed storage
 	// override is refused before this endpoint's stop, with the profile the
@@ -5760,6 +5797,19 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 			return
 		}
 	}
+
+	// Apply updated InlineConfig to scion-agent.json after the stop leg
+	// succeeds (so a stop failure or run-conflict abort never mutates the
+	// config of a still-running container) and before starting
+	// (ptone/scion#6780). Using opts.InlineConfig keeps buildStartContext's
+	// GitHubTokenInstallationOnly env filtering.
+	if opts.InlineConfig != nil && opts.ProjectPath != "" {
+		s.applyInlineConfigUpdate(ctx, agentName, opts.ProjectPath, opts.InlineConfig, restartReq.SharedWorkspace)
+	}
+	// The provision-rendered keys the hub changed or cleared since
+	// provisioning: the start leg renders their files again
+	// (ptone/scion#3982, ptone/scion#6780).
+	opts.RerenderKeys = api.RerenderConfigKeys(opts.InlineConfig)
 
 	// Policy is evaluated where Start resolves the harness-config; that
 	// runs after the stop above, so a refusal leaves the agent stopped, as

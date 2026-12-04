@@ -222,10 +222,64 @@ func testControlChannelBrokerClient_RestartAgentOmitsWorkspaceFieldsWhenZero(t *
 	if err := json.Unmarshal(tunnel.lastRequest.Body, &wire); err != nil {
 		t.Fatalf("failed to unmarshal tunneled body: %v", err)
 	}
-	for _, key := range []string{"gitClone", "branch", "workspaceMode"} {
+	for _, key := range []string{"gitClone", "branch", "workspaceMode", "inlineConfig"} {
 		if _, ok := wire[key]; ok {
-			t.Errorf("wire payload should not contain %q when Workspace is the zero value, got %v", key, wire[key])
+			t.Errorf("wire payload should not contain %q when zero, got %v", key, wire[key])
 		}
+	}
+}
+
+// TestControlChannelBrokerClient_RestartAgentCarriesInlineConfig proves that
+// StartExtras.InlineConfig (including cleared_fields and changed_fields) is
+// serialized onto the tunneled /restart payload (ptone/scion#6780).
+func TestControlChannelBrokerClient_RestartAgentCarriesInlineConfig(t *testing.T) {
+	runOverHubTunnels(t, testControlChannelBrokerClient_RestartAgentCarriesInlineConfig)
+}
+
+func testControlChannelBrokerClient_RestartAgentCarriesInlineConfig(t *testing.T, tr hubTunnelTransport) {
+	tunnel := &mockControlChannelTunnel{connected: true}
+	signer := &mockBrokerSigner{}
+	client := &ControlChannelBrokerClient{
+		manager: tr.wrap(t, tunnel),
+		signer:  signer,
+	}
+
+	inline := &api.ScionConfig{
+		Model:         "updated-model",
+		MaxTurns:      api.IntPtr(15),
+		ClearedFields: []string{"env.OLD", "resources.limits.memory"},
+		ChangedFields: []string{"skills"},
+	}
+	_, err := client.RestartAgent(context.Background(), "broker-1", "unused", "agent-1", "project-id-1", nil, StartExtras{
+		HubEndpoint:  "https://hub.example.com",
+		InlineConfig: inline,
+	})
+	if err != nil {
+		t.Fatalf("RestartAgent returned error: %v", err)
+	}
+	if tunnel.lastRequest == nil {
+		t.Fatal("expected tunneled request to be captured")
+	}
+	var wire struct {
+		InlineConfig *api.ScionConfig `json:"inlineConfig"`
+	}
+	if err := json.Unmarshal(tunnel.lastRequest.Body, &wire); err != nil {
+		t.Fatalf("failed to unmarshal tunneled body: %v", err)
+	}
+	if wire.InlineConfig == nil {
+		t.Fatal("expected inlineConfig on tunneled restart payload")
+	}
+	if wire.InlineConfig.Model != "updated-model" {
+		t.Errorf("inlineConfig.Model = %q, want updated-model", wire.InlineConfig.Model)
+	}
+	if !api.IntPtrEqual(wire.InlineConfig.MaxTurns, api.IntPtr(15)) {
+		t.Errorf("inlineConfig.MaxTurns = %s, want 15", api.FormatCountLimit(wire.InlineConfig.MaxTurns))
+	}
+	if len(wire.InlineConfig.ClearedFields) != 2 || wire.InlineConfig.ClearedFields[0] != "env.OLD" || wire.InlineConfig.ClearedFields[1] != "resources.limits.memory" {
+		t.Errorf("inlineConfig.ClearedFields = %v, want [env.OLD resources.limits.memory]", wire.InlineConfig.ClearedFields)
+	}
+	if len(wire.InlineConfig.ChangedFields) != 1 || wire.InlineConfig.ChangedFields[0] != "skills" {
+		t.Errorf("inlineConfig.ChangedFields = %v, want [skills]", wire.InlineConfig.ChangedFields)
 	}
 }
 

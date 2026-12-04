@@ -4270,8 +4270,13 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 		}
 	}
 
+	// Seed InlineConfig for both start and restart from AppliedConfig (with
+	// stored inline telemetry stripped so telemetry travels only as tiers,
+	// ptone/scion#4222) before running credential injectors so injectors can
+	// overlay MCP servers without clobbering user-defined entries
+	// (ptone/scion#6780).
 	var inlineConfig *api.ScionConfig
-	if site == mintSiteStart && agent.AppliedConfig != nil {
+	if (site == mintSiteStart || site == mintSiteRestart) && agent.AppliedConfig != nil {
 		tel := d.dispatchTelemetry(agent, projectInfo.telemetryPolicy)
 		inlineConfig = tel.inlineConfig(agent.AppliedConfig.InlineConfig)
 	}
@@ -4617,16 +4622,9 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 
 	// Thread through updated InlineConfig (prepared in buildStartEnv with
 	// telemetry stripped and credential-injector MCP overrides applied) so
-	// the broker can apply config changes (e.g. max_turns, injected MCP
-	// servers) made after initial provisioning.
-	inlineConfig := startEnv.inlineConfig
-	// A broker that does not re-render provision-rendered keys at start
-	// (no changedFields capability) starts with their previous files: say
-	// so in the start response (ptone/scion#3982).
-	d.warnRerenderUnsupported(ctx, agent, inlineConfig)
-	// Likewise for an Unlimited count limit the broker cannot apply
-	// (ptone/scion#5605).
-	d.warnUnlimitedUnsupported(ctx, agent, inlineConfig)
+	// the broker can apply config changes (e.g. max_turns, cleared_fields,
+	// changed_fields, injected MCP servers) made after initial provisioning.
+	inlineConfig := d.warnInlineConfigUnsupported(ctx, agent, startEnv.inlineConfig)
 
 	// Carry the same dispatch metadata the create path sends so that a
 	// re-provision reached via start (e.g. after the broker deletes a stale
@@ -4824,6 +4822,16 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 	return nil, nil
 }
 
+// warnInlineConfigUnsupported records capability warnings for the dispatched
+// InlineConfig (prepared in buildStartEnv with telemetry stripped and
+// credential-injector overrides applied) when the target broker cannot apply
+// changed_fields or Unlimited count limits (ptone/scion#3982, ptone/scion#5605).
+func (d *HTTPAgentDispatcher) warnInlineConfigUnsupported(ctx context.Context, agent *store.Agent, inlineConfig *api.ScionConfig) *api.ScionConfig {
+	d.warnRerenderUnsupported(ctx, agent, inlineConfig)
+	d.warnUnlimitedUnsupported(ctx, agent, inlineConfig)
+	return inlineConfig
+}
+
 // dispatchTemplateIdentity returns the agent's Hub template ID and content
 // hash from its applied config, the same values buildCreateRequest sends as
 // RemoteAgentConfig.TemplateID/TemplateHash. Both are empty for an agent with
@@ -4951,10 +4959,11 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 	//
 	// Restart also carries the inputs DispatchAgentStart sends as its own
 	// StartAgent parameters (project path and slug, harness config, shared
-	// dirs) and the same workspace-recreation inputs, so the broker can
-	// resolve the agent's project and recreate its workspace without
-	// finding a live container (ptone/scion#2157). The task, resume flag
-	// and inline config are not sent on restart.
+	// dirs, inline config) and the same workspace-recreation inputs, so the
+	// broker can resolve the agent's project, recreate its workspace without
+	// finding a live container (ptone/scion#2157), and apply applied inline
+	// config edits including cleared_fields and changed_fields
+	// (ptone/scion#6780). The task and resume flag are not sent on restart.
 	//
 	// ResolvedSecrets are the secrets buildStartEnv resolved for this
 	// restart, the single resolution start and reincarnate's start leg use,
@@ -4962,11 +4971,13 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 	// would. A resolution error is handled there as on start: it is logged
 	// and the restart proceeds without injected secrets.
 	projectInfo := startEnv.projectInfo
-	// Telemetry tiers for this restart (see dispatch_telemetry.go). A restart
-	// sends no inline config, so it never carries inline telemetry.
+	// Telemetry tiers for this restart (see dispatch_telemetry.go). Inline
+	// telemetry was stripped in buildStartEnv so telemetry travels only as
+	// tiers, matching DispatchAgentStart (ptone/scion#4222).
 	tel := d.dispatchTelemetry(agent, projectInfo.telemetryPolicy)
 	tel.injectRequesterEnabled(resolvedEnv, &envClassifications)
 	d.warnGCPTelemetryBlockedWithoutCredentials(ctx, agent, tel, resolvedEnv, startEnv.secrets)
+	inlineConfig := d.warnInlineConfigUnsupported(ctx, agent, startEnv.inlineConfig)
 	priorStatus := dispatchPriorStatusFromContext(ctx)
 	if priorStatus == nil {
 		priorStatus = dispatchPriorStatus(agent)
@@ -4994,6 +5005,7 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 		ProjectSlug:                 projectInfo.projectSlug,
 		SharedDirs:                  projectInfo.sharedDirs,
 		ResolvedSecrets:             startEnv.secrets,
+		InlineConfig:                inlineConfig,
 		PreviousProjectIDs:          d.previousProjectIDs(ctx, projectInfo),
 		NoAuth:                      launchesWithoutCredentials(agent),
 		PriorStatus:                 priorStatus,

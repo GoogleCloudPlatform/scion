@@ -636,20 +636,25 @@ func (s *Server) checkStartLegacyPlacement(agentName, projectPath string, inline
 }
 
 // checkRestartLegacyPlacement checks, before the restart endpoint's stop,
-// the agent's persisted kubernetes block against the placement in effect. A
-// config that cannot be read fails closed.
+// the agent's persisted kubernetes block merged with any inlineConfig in the
+// request against the placement in effect. A config that cannot be read fails
+// closed.
 //
 // On a legacy Runtime Broker every Kubernetes start is operator-owned
-// (placementForStart). An agent with no stored config yet has nothing to
-// check before the stop: Manager.Start checks the config it provisions
-// with the same operator rules (config.ApplyPlacement), as
-// checkStartOperatorPlacement leaves it on start. A restart request
-// carries no kubernetes block, so that later check cannot refuse anything
-// the restart itself brings. A stored config that exists but cannot be
-// read or parsed still fails closed, and so does a restart with no project
-// path.
-func (s *Server) checkRestartLegacyPlacement(agentName, projectPath string, sharedWorkspace bool, rp *api.ResolvedPlacement) error {
+// (placementForStart). An agent with no stored config yet still checks the
+// request's inlineConfig kubernetes block before the stop; Manager.Start checks
+// the config it provisions with the same operator rules (config.ApplyPlacement),
+// as checkStartOperatorPlacement leaves it on start. A stored config that
+// exists but cannot be read or parsed still fails closed, and so does a
+// restart with no project path.
+func (s *Server) checkRestartLegacyPlacement(agentName, projectPath string, inlineConfig *api.ScionConfig, sharedWorkspace bool, rp *api.ResolvedPlacement) error {
 	if rp != nil && rp.OperatorOwned {
+		if inlineConfig != nil {
+			if err := config.CheckAgentPlacement(inlineConfig.Kubernetes, rp, config.AgentPlacementLayerRequest); err != nil {
+				s.agentLifecycleLog.Warn("Kubernetes placement: the agent's own kubernetes block conflicts with it", "agent", agentName, "error", err)
+				return placementRefusal(err.Error())
+			}
+		}
 		if projectPath == "" {
 			// Without a project path the stored config cannot be read
 			// before the stop, and operator-owned placement must be
@@ -661,11 +666,21 @@ func (s *Server) checkRestartLegacyPlacement(agentName, projectPath string, shar
 			}
 			return placementRefusal(placementFlatRestartNoProjectCause)
 		}
-		return s.checkRestartOperatorPlacement(agentName, projectPath, sharedWorkspace, rp)
+		return s.checkRestartOperatorPlacement(agentName, projectPath, inlineConfig, sharedWorkspace, rp)
 	}
-	if !rp.InEffect() || projectPath == "" {
+	if !rp.InEffect() {
+		return nil
+	}
+	if projectPath == "" {
 		// Without a project path there is no persisted config to check;
-		// Manager.Start checks the block it loads.
+		// check the request's inline block if present, and Manager.Start
+		// checks the block it loads.
+		if inlineConfig != nil {
+			if err := config.CheckLegacyPlacement(inlineConfig.Kubernetes, rp); err != nil {
+				s.agentLifecycleLog.Warn("Kubernetes placement: the agent's own kubernetes block conflicts with it", "agent", agentName, "error", err)
+				return placementRefusal(err.Error())
+			}
+		}
 		return nil
 	}
 	loaded, err := readAgentScionConfig(agentName, projectPath, sharedWorkspace)
@@ -673,7 +688,11 @@ func (s *Server) checkRestartLegacyPlacement(agentName, projectPath string, shar
 		s.agentLifecycleLog.Warn("Kubernetes placement: the agent's config could not be read", "agent", agentName, "stage", loaded.stage, "error", err)
 		return placementRefusal(placementAgentConfigCause)
 	}
-	if err := config.CheckLegacyPlacement(loaded.cfg.Kubernetes, rp); err != nil {
+	block := loaded.cfg.Kubernetes
+	if inlineConfig != nil {
+		block = config.MergeScionConfig(loaded.cfg, inlineConfig).Kubernetes
+	}
+	if err := config.CheckLegacyPlacement(block, rp); err != nil {
 		s.agentLifecycleLog.Warn("Kubernetes placement: the agent's own kubernetes block conflicts with it", "agent", agentName, "error", err)
 		return placementRefusal(err.Error())
 	}
@@ -724,9 +743,10 @@ func (s *Server) checkStartOperatorPlacement(agentName, projectPath string, inli
 
 // checkRestartOperatorPlacement is checkRestartLegacyPlacement for
 // operator-owned placement, run even when no placement is in effect: the
-// agent's stored kubernetes block is checked before the restart's stop. A
-// config that cannot be read fails closed.
-func (s *Server) checkRestartOperatorPlacement(agentName, projectPath string, sharedWorkspace bool, rp *api.ResolvedPlacement) error {
+// agent's stored kubernetes block merged with any inlineConfig is checked
+// before the restart's stop (the request's own block was checked by the
+// caller). A config that cannot be read fails closed.
+func (s *Server) checkRestartOperatorPlacement(agentName, projectPath string, inlineConfig *api.ScionConfig, sharedWorkspace bool, rp *api.ResolvedPlacement) error {
 	loaded, err := readAgentScionConfig(agentName, projectPath, sharedWorkspace)
 	if err != nil && !s.isFlat() && loaded.stage == "read" && errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -735,7 +755,11 @@ func (s *Server) checkRestartOperatorPlacement(agentName, projectPath string, sh
 		s.agentLifecycleLog.Warn("Kubernetes placement: the agent's config could not be read", "agent", agentName, "stage", loaded.stage, "error", err)
 		return placementRefusal(placementAgentConfigCause)
 	}
-	if err := config.CheckAgentPlacement(loaded.cfg.Kubernetes, rp, config.AgentPlacementLayerStored); err != nil {
+	block := loaded.cfg.Kubernetes
+	if inlineConfig != nil {
+		block = config.MergeScionConfig(loaded.cfg, inlineConfig).Kubernetes
+	}
+	if err := config.CheckAgentPlacement(block, rp, config.AgentPlacementLayerStored); err != nil {
 		s.agentLifecycleLog.Warn("Kubernetes placement: the agent's own kubernetes block conflicts with it", "agent", agentName, "error", err)
 		return placementRefusal(err.Error())
 	}

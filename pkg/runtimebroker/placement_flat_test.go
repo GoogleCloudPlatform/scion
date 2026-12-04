@@ -582,12 +582,12 @@ func TestFlatRestartWithoutProjectPathRefusedBeforeStop(t *testing.T) {
 	// The check itself: operator-owned placement with no project path
 	// refuses; legacy placement keeps today's skip.
 	rp := &api.ResolvedPlacement{OperatorOwned: true}
-	err := f.srv.checkRestartLegacyPlacement("test-agent-1", "", false, rp)
+	err := f.srv.checkRestartLegacyPlacement("test-agent-1", "", nil, false, rp)
 	var sce *startContextError
 	if !errors.As(err, &sce) || sce.Status != http.StatusBadRequest || sce.Message != placementFlatRestartNoProjectCause {
 		t.Fatalf("operator-owned, no project path: got %v", err)
 	}
-	if err := f.srv.checkRestartLegacyPlacement("test-agent-1", "", false, &api.ResolvedPlacement{RuntimeClassName: "gvisor"}); err != nil {
+	if err := f.srv.checkRestartLegacyPlacement("test-agent-1", "", nil, false, &api.ResolvedPlacement{RuntimeClassName: "gvisor"}); err != nil {
 		t.Fatalf("legacy placement without a project path: got %v, want the existing skip", err)
 	}
 	// A start with no project path keeps checking the request's own block
