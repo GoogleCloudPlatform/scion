@@ -1020,3 +1020,55 @@ func TestJiraProjectLinkStore_DirectASADeleteCascadesLinksAndBindings(t *testing
 	require.NoError(t, err)
 	assert.Empty(t, bindings, "jira_project_bindings rows must cascade-delete on direct ASA delete")
 }
+
+// TestJiraProjectLinkStore_CreateReChecksRequiredScopeUnderLock verifies A3 sec
+// L1: CreateJiraProjectLink re-checks link.RequiredScope against the FOR UPDATE-
+// locked target ASA row's granted_scopes inside the transaction, rejecting with
+// ErrJiraAccessLevelNotAllowed if the scope was dropped concurrently.
+func TestJiraProjectLinkStore_CreateReChecksRequiredScopeUnderLock(t *testing.T) {
+	s := NewCompositeStore(enttest.NewClient(t))
+	ctx := context.Background()
+
+	asa := seedJiraLinkTestASA(t, s, "l1-asa", "acc-l1-asa")
+	p := seedJiraLinkTestProject(t, s, "L1Proj", "l1-proj")
+
+	// Drop write:jira-work from the ASA's granted_scopes.
+	scopes := []string{"read:jira-work", "read:jira-user"}
+	applied, err := s.UpdateJiraServiceAccountStatus(ctx, asa.ID, store.JiraServiceAccountStatusUpdate{
+		Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+		CheckedAt:     time.Now().UTC().Add(time.Second).Truncate(time.Microsecond),
+		GrantedScopes: &scopes,
+	})
+	require.NoError(t, err)
+	require.True(t, applied)
+
+	// Attempting to create a read_write link requiring write:jira-work must fail
+	// with ErrJiraAccessLevelNotAllowed and persist no row.
+	err = s.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+		ProjectID:        p.ID,
+		ServiceAccountID: asa.ID,
+		AccessLevel:      store.JiraAccessLevelReadWrite,
+		RequiredScope:    "write:jira-work",
+	})
+	assert.ErrorIs(t, err, store.ErrJiraAccessLevelNotAllowed)
+
+	_, getErr := s.GetJiraProjectLink(ctx, p.ID)
+	assert.ErrorIs(t, getErr, store.ErrNotFound)
+
+	// Re-grant write:jira-work -> create succeeds.
+	rwScopes := []string{"read:jira-work", "write:jira-work", "read:jira-user"}
+	applied, err = s.UpdateJiraServiceAccountStatus(ctx, asa.ID, store.JiraServiceAccountStatusUpdate{
+		Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+		CheckedAt:     time.Now().UTC().Add(2 * time.Second).Truncate(time.Microsecond),
+		GrantedScopes: &rwScopes,
+	})
+	require.NoError(t, err)
+	require.True(t, applied)
+
+	require.NoError(t, s.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+		ProjectID:        p.ID,
+		ServiceAccountID: asa.ID,
+		AccessLevel:      store.JiraAccessLevelReadWrite,
+		RequiredScope:    "write:jira-work",
+	}))
+}

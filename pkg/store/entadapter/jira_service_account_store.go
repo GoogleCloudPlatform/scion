@@ -410,11 +410,31 @@ func (s *JiraServiceAccountStore) UpdateJiraServiceAccountStatus(
 			}
 		}
 
+		effectiveStatus := nextStatus
+		if update.PreserveMCPStatus {
+			if row.Status.MCPOK != nil {
+				v := *row.Status.MCPOK
+				effectiveStatus.MCPOK = &v
+			} else {
+				effectiveStatus.MCPOK = nil
+			}
+			if row.Status.MCPReadOK != nil {
+				v := *row.Status.MCPReadOK
+				effectiveStatus.MCPReadOK = &v
+			} else {
+				effectiveStatus.MCPReadOK = nil
+			}
+			effectiveStatus.MCPErrorCode = row.Status.MCPErrorCode
+		}
+		if update.PreserveState {
+			effectiveStatus.State = row.Status.State
+		}
+
 		// Preserve row.Updated so background status updates (health sweep,
 		// debounced minter auth_failed) do not trigger optimistic-concurrency
 		// conflicts on concurrent admin config edits.
 		upd := client.JiraServiceAccount.UpdateOneID(uid).
-			SetStatus(nextStatus).
+			SetStatus(effectiveStatus).
 			SetUpdated(row.Updated.UTC().Truncate(time.Microsecond))
 		if update.DisplayName != nil {
 			upd.SetDisplayName(*update.DisplayName)

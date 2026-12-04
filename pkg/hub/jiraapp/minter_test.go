@@ -96,9 +96,10 @@ func TestMinter_CacheSingleflightAndInvalidate(t *testing.T) {
 	defer ts.Close()
 
 	client := NewClient(ClientConfig{
-		Endpoints:  Endpoints{AuthURL: ts.URL},
-		HTTPClient: ts.Client(),
-		Now:        getNow,
+		Endpoints:                  Endpoints{AuthURL: ts.URL},
+		HTTPClient:                 ts.Client(),
+		Now:                        getNow,
+		AllowNonAtlassianEndpoints: true,
 	})
 	minter := NewMinter(MinterConfig{
 		Client: client,
@@ -155,9 +156,10 @@ func TestMinter_AuthFailureDebounceAndInvalidScopeIsolation(t *testing.T) {
 
 	rec := &fakeStatusRecorder{}
 	client := NewClient(ClientConfig{
-		Endpoints:  Endpoints{AuthURL: ts.URL},
-		HTTPClient: ts.Client(),
-		Now:        getNow,
+		Endpoints:                  Endpoints{AuthURL: ts.URL},
+		HTTPClient:                 ts.Client(),
+		Now:                        getNow,
+		AllowNonAtlassianEndpoints: true,
 	})
 	minter := NewMinter(MinterConfig{
 		Client: client,
@@ -230,9 +232,10 @@ func TestMinter_InvalidateMidFlightDoesNotRepopulateCache(t *testing.T) {
 	defer ts.Close()
 
 	client := NewClient(ClientConfig{
-		Endpoints:  Endpoints{AuthURL: ts.URL},
-		HTTPClient: ts.Client(),
-		Now:        func() time.Time { return fixedNow },
+		Endpoints:                  Endpoints{AuthURL: ts.URL},
+		HTTPClient:                 ts.Client(),
+		Now:                        func() time.Time { return fixedNow },
+		AllowNonAtlassianEndpoints: true,
 	})
 	minter := NewMinter(MinterConfig{
 		Client: client,
@@ -291,9 +294,10 @@ func TestMinter_FirstCallerCancelDoesNotFailWaiter(t *testing.T) {
 	defer ts.Close()
 
 	client := NewClient(ClientConfig{
-		Endpoints:  Endpoints{AuthURL: ts.URL},
-		HTTPClient: ts.Client(),
-		Now:        func() time.Time { return fixedNow },
+		Endpoints:                  Endpoints{AuthURL: ts.URL},
+		HTTPClient:                 ts.Client(),
+		Now:                        func() time.Time { return fixedNow },
+		AllowNonAtlassianEndpoints: true,
 	})
 	minter := NewMinter(MinterConfig{
 		Client: client,
@@ -390,9 +394,10 @@ func TestMinter_InvalidateMidFlightPreventsStaleAuthFailed(t *testing.T) {
 
 	rec := &fakeStatusRecorder{}
 	client := NewClient(ClientConfig{
-		Endpoints:  Endpoints{AuthURL: ts.URL},
-		HTTPClient: ts.Client(),
-		Now:        func() time.Time { return fixedNow },
+		Endpoints:                  Endpoints{AuthURL: ts.URL},
+		HTTPClient:                 ts.Client(),
+		Now:                        func() time.Time { return fixedNow },
+		AllowNonAtlassianEndpoints: true,
 	})
 	minter := NewMinter(MinterConfig{
 		Client: client,
@@ -445,9 +450,10 @@ func TestMinter_InvalidScopeRecordsErrorWithoutFailingASA(t *testing.T) {
 	}
 
 	client := NewClient(ClientConfig{
-		Endpoints:  Endpoints{AuthURL: ts.URL},
-		HTTPClient: ts.Client(),
-		Now:        getNow,
+		Endpoints:                  Endpoints{AuthURL: ts.URL},
+		HTTPClient:                 ts.Client(),
+		Now:                        getNow,
+		AllowNonAtlassianEndpoints: true,
 	})
 	minter := NewMinter(MinterConfig{
 		Client: client,
@@ -500,9 +506,10 @@ func TestMinter_InvalidateMidFlightPreventsStaleInvalidScope(t *testing.T) {
 		},
 	}
 	client := NewClient(ClientConfig{
-		Endpoints:  Endpoints{AuthURL: ts.URL},
-		HTTPClient: ts.Client(),
-		Now:        func() time.Time { return fixedNow },
+		Endpoints:                  Endpoints{AuthURL: ts.URL},
+		HTTPClient:                 ts.Client(),
+		Now:                        func() time.Time { return fixedNow },
+		AllowNonAtlassianEndpoints: true,
 	})
 	minter := NewMinter(MinterConfig{
 		Client: client,

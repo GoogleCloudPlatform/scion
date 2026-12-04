@@ -26,6 +26,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -2276,18 +2277,31 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 	}
 
 	// Jira Cloud site config: live-reloaded without restart.
+	// AllowNonAtlassianEndpoints is an operator-only server override (A2 sec M1)
+	// and is always preserved across DB operational-settings reloads.
 	jiraNext := JiraServerConfig{
-		SiteURL:         snap.JiraSiteURL,
-		CloudID:         snap.JiraCloudID,
-		WebhooksEnabled: snap.JiraWebhooksEnabled,
-		MCPEnabled:      snap.JiraMCPEnabled,
-		MCPURL:          snap.JiraMCPURL,
-		APIBaseURL:      snap.JiraAPIBaseURL,
-		AuthURL:         snap.JiraAuthURL,
+		SiteURL:                    snap.JiraSiteURL,
+		CloudID:                    snap.JiraCloudID,
+		WebhooksEnabled:            snap.JiraWebhooksEnabled,
+		MCPEnabled:                 snap.JiraMCPEnabled,
+		MCPURL:                     snap.JiraMCPURL,
+		APIBaseURL:                 snap.JiraAPIBaseURL,
+		AuthURL:                    snap.JiraAuthURL,
+		AllowNonAtlassianEndpoints: s.config.JiraConfig.AllowNonAtlassianEndpoints,
 	}
-	if snap.FromOperationalSettings || jiraNext != (JiraServerConfig{}) {
+	jiraChanged := false
+	jiraPromptSweep := false
+	if snap.FromOperationalSettings || jiraNext != (JiraServerConfig{AllowNonAtlassianEndpoints: s.config.JiraConfig.AllowNonAtlassianEndpoints}) {
 		if s.config.JiraConfig != jiraNext {
+			prevSite := strings.TrimSpace(s.config.JiraConfig.SiteURL)
+			prevCloud := strings.TrimSpace(s.config.JiraConfig.CloudID)
+			nextSite := strings.TrimSpace(jiraNext.SiteURL)
+			nextCloud := strings.TrimSpace(jiraNext.CloudID)
 			s.config.JiraConfig = jiraNext
+			jiraChanged = true
+			if nextSite != "" && nextCloud != "" && (nextSite != prevSite || nextCloud != prevCloud) {
+				jiraPromptSweep = true
+			}
 			applied = append(applied, "jira")
 		}
 	}
@@ -2473,6 +2487,12 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 
 	if githubAppChanged {
 		s.syncGitHubAppHealthCheckSchedule()
+	}
+	if jiraChanged {
+		s.syncJiraHealthCheckSchedule()
+		if jiraPromptSweep {
+			s.triggerJiraHealthSweepPrompt()
+		}
 	}
 
 	if iamChanged {

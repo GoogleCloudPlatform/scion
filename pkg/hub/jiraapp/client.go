@@ -132,15 +132,22 @@ type ClientConfig struct {
 
 	// Now overrides time.Now for deterministic expiry computation in tests.
 	Now func() time.Time
+
+	// AllowNonAtlassianEndpoints disables the production Atlassian-domain host
+	// check on auth_url, api_base_url, and mcp_url (A2 sec M1). This must only
+	// be enabled via operator-only server configuration or tests — never via
+	// the HTTP API or DB operational settings.
+	AllowNonAtlassianEndpoints bool
 }
 
 // Client talks to Atlassian Cloud auth, Jira REST v3, and Rovo MCP endpoints.
 type Client struct {
-	endpoints     Endpoints
-	endpointsFunc func() Endpoints
-	httpClient    *http.Client
-	timeout       time.Duration
-	nowFn         func() time.Time
+	endpoints         Endpoints
+	endpointsFunc     func() Endpoints
+	httpClient        *http.Client
+	timeout           time.Duration
+	nowFn             func() time.Time
+	allowNonAtlassian bool
 }
 
 // NewClient creates a new Atlassian Cloud Client.
@@ -169,11 +176,12 @@ func NewClient(cfg ClientConfig) *Client {
 		nowFn = time.Now
 	}
 	return &Client{
-		endpoints:     cfg.Endpoints,
-		endpointsFunc: cfg.EndpointsFunc,
-		httpClient:    httpClient,
-		timeout:       timeout,
-		nowFn:         nowFn,
+		endpoints:         cfg.Endpoints,
+		endpointsFunc:     cfg.EndpointsFunc,
+		httpClient:        httpClient,
+		timeout:           timeout,
+		nowFn:             nowFn,
+		allowNonAtlassian: cfg.AllowNonAtlassianEndpoints,
 	}
 }
 
@@ -195,10 +203,11 @@ func NewProductionHTTPClient(ssrfCfg ssrfclient.Config, timeout time.Duration) *
 
 // IsAtlassianHost reports whether host is an Atlassian Cloud domain
 // (atlassian.com, *.atlassian.com, atlassian.net, or *.atlassian.net).
+// Rejects leading/empty labels (e.g. ".atlassian.com", "a..atlassian.com").
 func IsAtlassianHost(host string) bool {
 	h := strings.ToLower(strings.TrimSpace(host))
 	h = strings.TrimSuffix(h, ".")
-	if h == "" {
+	if h == "" || strings.HasPrefix(h, ".") || strings.Contains(h, "..") {
 		return false
 	}
 	return h == "atlassian.com" ||
@@ -232,6 +241,25 @@ func (c *Client) resolvedEndpoints() Endpoints {
 
 func (c *Client) now() time.Time {
 	return c.nowFn().UTC()
+}
+
+// checkEndpoint enforces that outbound Atlassian API requests (which carry
+// hub-internal ASA secrets or minted bearer tokens) only target HTTPS
+// Atlassian Cloud domains with no URL userinfo unless
+// AllowNonAtlassianEndpoints is explicitly set via operator-only server config
+// or tests.
+func (c *Client) checkEndpoint(raw string) error {
+	if c.allowNonAtlassian {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil || !IsAtlassianHost(u.Hostname()) {
+		return &Error{
+			Code:    ErrCodeInvalidConfig,
+			Message: "Jira endpoint host must be an Atlassian domain",
+		}
+	}
+	return nil
 }
 
 // ScopeForAccessLevel returns the OAuth scope string for accessLevel:
@@ -271,6 +299,9 @@ func (c *Client) MintToken(ctx context.Context, clientID, clientSecret, accessLe
 
 	ep := c.resolvedEndpoints()
 	tokenURL := ep.AuthURL + "/oauth/token"
+	if err := c.checkEndpoint(tokenURL); err != nil {
+		return MintedToken{}, err
+	}
 
 	reqPayload := struct {
 		GrantType    string `json:"grant_type"`
@@ -355,6 +386,9 @@ func (c *Client) GetMyself(ctx context.Context, cloudID, accessToken string) (My
 
 	ep := c.resolvedEndpoints()
 	myselfURL := fmt.Sprintf("%s/ex/jira/%s/rest/api/3/myself", ep.APIBaseURL, url.PathEscape(cloudID))
+	if err := c.checkEndpoint(myselfURL); err != nil {
+		return Myself{}, err
+	}
 
 	respStatus, respBody, err := c.doWithSingle5xxRetry(ctx, http.MethodGet, myselfURL, nil, map[string]string{
 		"Authorization": "Bearer " + accessToken,
@@ -493,6 +527,9 @@ func (c *Client) GetProject(ctx context.Context, cloudID, accessToken, keyOrID s
 	ep := c.resolvedEndpoints()
 	projectURL := fmt.Sprintf("%s/ex/jira/%s/rest/api/3/project/%s",
 		ep.APIBaseURL, url.PathEscape(cloudID), url.PathEscape(validated))
+	if err := c.checkEndpoint(projectURL); err != nil {
+		return JiraProject{}, err
+	}
 
 	respStatus, respBody, err := c.doWithSingle5xxRetry(ctx, http.MethodGet, projectURL, nil, map[string]string{
 		"Authorization": "Bearer " + accessToken,
@@ -572,6 +609,13 @@ func (c *Client) ProbeMCP(ctx context.Context, apiKey string) MCPProbeResult {
 	defer cancel()
 
 	ep := c.resolvedEndpoints()
+	if err := c.checkEndpoint(ep.MCPURL); err != nil {
+		return MCPProbeResult{
+			OK:        false,
+			ErrorCode: ErrCodeInvalidConfig,
+			Message:   err.Error(),
+		}
+	}
 	payload := map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,

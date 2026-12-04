@@ -341,6 +341,10 @@ func (s *LinkService) AssignLink(ctx context.Context, input AssignLinkInput) (*s
 		}
 		now := s.now()
 		t := now
+		requiredScope := ""
+		if accessLevel == store.JiraAccessLevelReadWrite {
+			requiredScope = WriteScopeRequired
+		}
 		link := &store.JiraProjectLink{
 			ProjectID:        projectID,
 			ServiceAccountID: asa.ID,
@@ -349,11 +353,18 @@ func (s *LinkService) AssignLink(ctx context.Context, input AssignLinkInput) (*s
 			Status: store.JiraProjectLinkStatus{
 				CheckedAt: &t,
 			},
-			CreatedBy: input.CreatedBy,
-			Created:   now,
-			Updated:   now,
+			CreatedBy:     input.CreatedBy,
+			Created:       now,
+			Updated:       now,
+			RequiredScope: requiredScope,
 		}
 		if err := s.store.CreateJiraProjectLink(ctx, link); err != nil {
+			if errors.Is(err, store.ErrJiraAccessLevelNotAllowed) {
+				return nil, &Error{
+					Code:    ErrCodeAccessLevelNotAllowed,
+					Message: fmt.Sprintf("Atlassian service account %q does not have %s in granted_scopes; choose read access or grant write:jira-work and re-verify the service account", asa.Name, WriteScopeRequired),
+				}
+			}
 			return nil, err
 		}
 		return link, nil

@@ -74,6 +74,17 @@ type JiraServiceAccountStatusUpdate struct {
 	CheckedAt     time.Time
 	DisplayName   *string
 	GrantedScopes *[]string
+
+	// PreserveMCPStatus copies MCPOK, MCPReadOK, and MCPErrorCode from the live
+	// locked row inside UpdateJiraServiceAccountStatus instead of overwriting
+	// them from Status. Background writers that do not probe MCP keys set this
+	// so they cannot revert concurrent MCP key rotations or clears.
+	PreserveMCPStatus bool
+
+	// PreserveState copies State from the live locked row inside
+	// UpdateJiraServiceAccountStatus instead of overwriting it from Status.State
+	// (e.g. when recording invalid_scope without failing the whole ASA).
+	PreserveState bool
 }
 
 // JiraServiceAccountStore defines persistence operations for the Hub pool of

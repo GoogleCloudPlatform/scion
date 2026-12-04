@@ -969,7 +969,7 @@ var hubOperations = []OperationSpec{
 			ContextFields:          []string{"actor_id"},
 			BeforeFields:           []string{"site_url", "cloud_id"},
 			Atomic:                 false,
-			NonAtomicJustification: "Site config persistence (opsettings DB or settings.yaml) and bulk site_mismatch status transition run in separate steps; structured audit log is emitted on completion",
+			NonAtomicJustification: "Site config persistence (opsettings DB or settings.yaml) writes no link or binding state (site_mismatch is derived at read time); structured audit record is emitted on completion",
 		},
 		DenialCodes: []DenialCode{DenialForbidden},
 		TestRefs:    []TestRef{{Package: "pkg/hub", Function: "TestJiraLinksAPI_MutatingRoutesSessionOnly"}, {Package: "pkg/hub", Function: "TestJiraSiteAPI_DeleteSite409Force"}},

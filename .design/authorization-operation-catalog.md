@@ -7344,6 +7344,13 @@
 
 **Effects:** `update-resource`
 
+### Audit
+
+- **Event Type:** `project.jira.binding.verify`
+- **Context Fields:** actor_id, project_id
+- **Atomic:** No
+- **Non-Atomic Justification:** Verify runs external Atlassian access proofs and commits per-row binding proof stamps via MutateJiraProjectLink before emitting the mutation audit record
+
 **Denial Codes:** `forbidden`
 
 ### Tests
@@ -15453,7 +15460,7 @@
 - **Context Fields:** actor_id
 - **Before Fields:** site_url, cloud_id
 - **Atomic:** No
-- **Non-Atomic Justification:** Site config persistence (opsettings DB or settings.yaml) and bulk site_mismatch status transition run in separate steps; structured audit log is emitted on completion
+- **Non-Atomic Justification:** Site config persistence (opsettings DB or settings.yaml) writes no link or binding state (site_mismatch is derived at read time); structured audit record is emitted on completion
 
 **Denial Codes:** `forbidden`
 

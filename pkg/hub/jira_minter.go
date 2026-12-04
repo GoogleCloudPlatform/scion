@@ -46,7 +46,8 @@ func (s *Server) JiraClient() *jiraapp.Client {
 }
 
 func (s *Server) jiraClientLocked() *jiraapp.Client {
-	if s.jiraClient != nil && s.jiraClientHTTP == s.jiraHTTPClient {
+	allowNonAtlassian := s.config.JiraConfig.AllowNonAtlassianEndpoints
+	if s.jiraClient != nil && s.jiraClientHTTP == s.jiraHTTPClient && s.jiraClientAllowNonAtlassian == allowNonAtlassian {
 		return s.jiraClient
 	}
 	c := jiraapp.NewClient(jiraapp.ClientConfig{
@@ -58,11 +59,13 @@ func (s *Server) jiraClientLocked() *jiraapp.Client {
 				MCPURL:     cfg.MCPURL,
 			}
 		},
-		HTTPClient: s.jiraHTTPClient,
-		Now:        s.jiraNow,
+		HTTPClient:                 s.jiraHTTPClient,
+		Now:                        s.jiraNow,
+		AllowNonAtlassianEndpoints: allowNonAtlassian,
 	})
 	s.jiraClient = c
 	s.jiraClientHTTP = s.jiraHTTPClient
+	s.jiraClientAllowNonAtlassian = allowNonAtlassian
 	return c
 }
 
@@ -155,55 +158,30 @@ func (s *Server) jiraHealthSemaphore() chan struct{} {
 	return s.jiraHealthLock
 }
 
-// acquireJiraHealthCheckLock serializes forced site-change/disconnect link
-// status transitions against the Phase A4 health sweep using an in-process
-// semaphore plus the cluster-wide store.LockJiraHealthCheck advisory lock when
-// supported by the store backend (§3.3).
-func (s *Server) acquireJiraHealthCheckLock(ctx context.Context) (func(), error) {
+// acquireJiraSiteConfigLock serializes in-process site-change and disconnect
+// writes (PUT/DELETE /api/v1/jira). Cross-replica site-config writes serialize
+// via hub_settings revision CAS (DB mode) or config.LockSettingsDir (YAML mode).
+//
+// Site changes intentionally do NOT contend on store.LockJiraHealthCheck: the
+// periodic health sweep holds LockJiraHealthCheck for its entire rate-limited
+// run (≤ 2 req/s, potentially tens of seconds), so blocking site changes on
+// LockJiraHealthCheck would starve admin PUT/DELETE ?force=true requests. Under
+// the derived site-mismatch model (§3.3), site changes write no link or binding
+// state, and the health sweep re-checks authoritativeJiraConfig before each
+// commit and routes binding writes through MutateJiraProjectLink, so concurrent
+// site changes and sweeps compose safely without deadlock or starvation.
+func (s *Server) acquireJiraSiteConfigLock(ctx context.Context) (func(), error) {
 	sem := s.jiraHealthSemaphore()
 	deadline := time.NewTimer(jiraHealthLockWaitTimeout)
 	defer deadline.Stop()
 
 	select {
 	case sem <- struct{}{}:
+		return func() { <-sem }, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-deadline.C:
-		return nil, fmt.Errorf("timed out waiting for Jira health check lock")
-	}
-
-	releaseLocal := func() { <-sem }
-
-	locker, ok := s.store.(store.AdvisoryLocker)
-	if !ok {
-		return releaseLocal, nil
-	}
-
-	for {
-		acquired, releaseAdvisory, err := locker.TryAdvisoryLock(ctx, store.LockJiraHealthCheck)
-		if err != nil {
-			releaseLocal()
-			return nil, fmt.Errorf("acquire Jira health check advisory lock: %w", err)
-		}
-		if acquired {
-			return func() {
-				if releaseErr := releaseAdvisory(); releaseErr != nil {
-					slog.Warn("Failed to release Jira health check advisory lock", "error", releaseErr)
-				}
-				releaseLocal()
-			}, nil
-		}
-		_ = releaseAdvisory()
-
-		select {
-		case <-ctx.Done():
-			releaseLocal()
-			return nil, ctx.Err()
-		case <-deadline.C:
-			releaseLocal()
-			return nil, fmt.Errorf("timed out waiting for Jira health check advisory lock")
-		case <-time.After(jiraHealthLockPollInterval):
-		}
+		return nil, fmt.Errorf("timed out waiting for Jira site config lock")
 	}
 }
 
@@ -215,7 +193,7 @@ func (s *Server) DisconnectJiraSite(
 	updatedBy string,
 ) ([]jiraapp.AssignedProjectRef, error) {
 	withLock := func(lockCtx context.Context, fn func(context.Context) error) error {
-		release, err := s.acquireJiraHealthCheckLock(lockCtx)
+		release, err := s.acquireJiraSiteConfigLock(lockCtx)
 		if err != nil {
 			return err
 		}
@@ -242,6 +220,7 @@ func (s *Server) DisconnectJiraSite(
 		}
 
 		s.mu.Lock()
+		next.AllowNonAtlassianEndpoints = s.config.JiraConfig.AllowNonAtlassianEndpoints
 		s.config.JiraConfig = next
 		s.mu.Unlock()
 		return nil

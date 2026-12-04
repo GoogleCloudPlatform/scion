@@ -1739,13 +1739,14 @@ type V1GitHubAppConfig struct {
 // V1JiraConfig holds the Jira Cloud site configuration in settings.yaml format.
 // Secret material (webhook secret, service account credentials) is never stored here.
 type V1JiraConfig struct {
-	SiteURL         string `json:"site_url,omitempty" yaml:"site_url,omitempty" koanf:"site_url"`
-	CloudID         string `json:"cloud_id,omitempty" yaml:"cloud_id,omitempty" koanf:"cloud_id"`
-	WebhooksEnabled bool   `json:"webhooks_enabled,omitempty" yaml:"webhooks_enabled,omitempty" koanf:"webhooks_enabled"`
-	MCPEnabled      bool   `json:"mcp_enabled,omitempty" yaml:"mcp_enabled,omitempty" koanf:"mcp_enabled"`
-	MCPURL          string `json:"mcp_url,omitempty" yaml:"mcp_url,omitempty" koanf:"mcp_url"`
-	APIBaseURL      string `json:"api_base_url,omitempty" yaml:"api_base_url,omitempty" koanf:"api_base_url"`
-	AuthURL         string `json:"auth_url,omitempty" yaml:"auth_url,omitempty" koanf:"auth_url"`
+	SiteURL                    string `json:"site_url,omitempty" yaml:"site_url,omitempty" koanf:"site_url"`
+	CloudID                    string `json:"cloud_id,omitempty" yaml:"cloud_id,omitempty" koanf:"cloud_id"`
+	WebhooksEnabled            bool   `json:"webhooks_enabled,omitempty" yaml:"webhooks_enabled,omitempty" koanf:"webhooks_enabled"`
+	MCPEnabled                 bool   `json:"mcp_enabled,omitempty" yaml:"mcp_enabled,omitempty" koanf:"mcp_enabled"`
+	MCPURL                     string `json:"mcp_url,omitempty" yaml:"mcp_url,omitempty" koanf:"mcp_url"`
+	APIBaseURL                 string `json:"api_base_url,omitempty" yaml:"api_base_url,omitempty" koanf:"api_base_url"`
+	AuthURL                    string `json:"auth_url,omitempty" yaml:"auth_url,omitempty" koanf:"auth_url"`
+	AllowNonAtlassianEndpoints bool   `json:"allow_non_atlassian_endpoints,omitempty" yaml:"allow_non_atlassian_endpoints,omitempty" koanf:"allow_non_atlassian_endpoints"`
 }
 
 // V1SCIMConfig holds non-secret SCIM 2.0 provisioning configuration in settings.yaml format.
@@ -5774,6 +5775,7 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 		gc.Jira.MCPURL = v1.Jira.MCPURL
 		gc.Jira.APIBaseURL = v1.Jira.APIBaseURL
 		gc.Jira.AuthURL = v1.Jira.AuthURL
+		gc.Jira.AllowNonAtlassianEndpoints = v1.Jira.AllowNonAtlassianEndpoints
 	}
 
 	// SCIM
@@ -6307,15 +6309,16 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 	}
 
 	// Jira config
-	if gc.Jira.SiteURL != "" || gc.Jira.CloudID != "" || gc.Jira.WebhooksEnabled || gc.Jira.MCPEnabled || gc.Jira.MCPURL != "" || gc.Jira.APIBaseURL != "" || gc.Jira.AuthURL != "" {
+	if gc.Jira.SiteURL != "" || gc.Jira.CloudID != "" || gc.Jira.WebhooksEnabled || gc.Jira.MCPEnabled || gc.Jira.MCPURL != "" || gc.Jira.APIBaseURL != "" || gc.Jira.AuthURL != "" || gc.Jira.AllowNonAtlassianEndpoints {
 		v1.Jira = &V1JiraConfig{
-			SiteURL:         gc.Jira.SiteURL,
-			CloudID:         gc.Jira.CloudID,
-			WebhooksEnabled: gc.Jira.WebhooksEnabled,
-			MCPEnabled:      gc.Jira.MCPEnabled,
-			MCPURL:          gc.Jira.MCPURL,
-			APIBaseURL:      gc.Jira.APIBaseURL,
-			AuthURL:         gc.Jira.AuthURL,
+			SiteURL:                    gc.Jira.SiteURL,
+			CloudID:                    gc.Jira.CloudID,
+			WebhooksEnabled:            gc.Jira.WebhooksEnabled,
+			MCPEnabled:                 gc.Jira.MCPEnabled,
+			MCPURL:                     gc.Jira.MCPURL,
+			APIBaseURL:                 gc.Jira.APIBaseURL,
+			AuthURL:                    gc.Jira.AuthURL,
+			AllowNonAtlassianEndpoints: gc.Jira.AllowNonAtlassianEndpoints,
 		}
 	}
 

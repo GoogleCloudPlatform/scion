@@ -1842,6 +1842,10 @@ type JiraConfig struct {
 	MCPURL          string `json:"mcpUrl,omitempty" yaml:"mcpUrl,omitempty" koanf:"mcpUrl"`
 	APIBaseURL      string `json:"apiBaseUrl,omitempty" yaml:"apiBaseUrl,omitempty" koanf:"apiBaseUrl"`
 	AuthURL         string `json:"authUrl,omitempty" yaml:"authUrl,omitempty" koanf:"authUrl"`
+	// AllowNonAtlassianEndpoints is an operator-only server override permitting
+	// auth_url, api_base_url, and mcp_url to target non-Atlassian hosts (for
+	// local staging/testing). Never writable via the HTTP API or DB opsettings.
+	AllowNonAtlassianEndpoints bool `json:"allowNonAtlassianEndpoints,omitempty" yaml:"allowNonAtlassianEndpoints,omitempty" koanf:"allowNonAtlassianEndpoints"`
 }
 
 // SCIMConfig holds non-secret configuration for the Hub's SCIM 2.0 provisioning surface.
