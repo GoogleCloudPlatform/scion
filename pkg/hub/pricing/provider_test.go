@@ -17,8 +17,10 @@
 package pricing
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
@@ -526,12 +528,17 @@ func (h *hookRevStore) GetPricingConfigRevision(ctx context.Context) (int64, err
 }
 
 func TestProvider_RefreshDoesNotJoinStaleInFlightRefresh(t *testing.T) {
+	const callTimeout = 5 * time.Second
+
 	ctx := context.Background()
 	base := newTestCompositeStore(t)
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 
 	f1Paused := make(chan struct{})
 	f1Release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseF1 := func() { releaseOnce.Do(func() { close(f1Release) }) }
+	t.Cleanup(releaseF1)
 
 	// Pause F1 right after LoadConfigSnapshot reads revAfter == 0, while F1 is
 	// still in flight and has not yet published.
@@ -555,7 +562,11 @@ func TestProvider_RefreshDoesNotJoinStaleInFlightRefresh(t *testing.T) {
 
 	// Wait until F1 has read revBefore=0, lists, and revAfter=0 and is paused
 	// before publishing rev 0.
-	<-f1Paused
+	select {
+	case <-f1Paused:
+	case <-time.After(callTimeout):
+		t.Fatalf("timed out waiting for first Refresh (F1) to pause")
+	}
 
 	// Writer B commits a new override (rev 1) and calls Refresh while F1 is still in flight.
 	_, err := base.CreatePricingOverride(ctx, &store.PricingOverride{
@@ -570,14 +581,34 @@ func TestProvider_RefreshDoesNotJoinStaleInFlightRefresh(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	rB, revB, errB := prov.Refresh(ctx)
-	require.NoError(t, errB)
-	require.NotNil(t, rB)
-	assert.Equal(t, int64(1), revB, "forced Refresh after commit must observe committed revision 1, not join stale flight at rev 0")
+	type refreshRes struct {
+		res *pricingpkg.Resolver
+		rev int64
+		err error
+	}
+	bDone := make(chan refreshRes, 1)
+	go func() {
+		r, rev, err := prov.Refresh(ctx)
+		bDone <- refreshRes{res: r, rev: rev, err: err}
+	}()
+
+	var bOut refreshRes
+	select {
+	case bOut = <-bDone:
+	case <-time.After(callTimeout):
+		t.Fatalf("timed out waiting for second Refresh (Writer B): Refresh appears to have joined stale in-flight F1")
+	}
+	require.NoError(t, bOut.err)
+	require.NotNil(t, bOut.res)
+	assert.Equal(t, int64(1), bOut.rev, "forced Refresh after commit must observe committed revision 1, not join stale flight at rev 0")
 
 	// Release F1 and verify it cannot regress the cache back to rev 0.
-	close(f1Release)
-	<-f1Done
+	releaseF1()
+	select {
+	case <-f1Done:
+	case <-time.After(callTimeout):
+		t.Fatalf("timed out waiting for F1 to finish after release")
+	}
 
 	rCur, revCur, errCur := prov.Current(ctx)
 	require.NoError(t, errCur)
@@ -653,4 +684,82 @@ func TestProvider_StaleBuildFailureNotCachedWhenRevisionAdvances(t *testing.T) {
 	require.NoError(t, err2)
 	assert.Same(t, res, res2)
 	assert.Equal(t, int64(2), rev2)
+}
+
+func TestCheckStartupAliases_LogsConflictingAliasesOnSnapshotUpgrade(t *testing.T) {
+	ctx := context.Background()
+	st := newTestCompositeStore(t)
+
+	// Seed admin aliases that are valid against the current embedded snapshots.
+	alModel, err := st.CreatePricingAlias(ctx, &store.PricingAlias{
+		Alias:     "future-model-key",
+		ModelKey:  "claude-sonnet-4-6",
+		CreatedBy: "admin-1",
+	})
+	require.NoError(t, err)
+	alUnpriceable, err := st.CreatePricingAlias(ctx, &store.PricingAlias{
+		Alias:     "future-unpriceable-key",
+		ModelKey:  "claude-sonnet-4-6",
+		CreatedBy: "admin-1",
+	})
+	require.NoError(t, err)
+	_, err = st.CreatePricingAlias(ctx, &store.PricingAlias{
+		Alias:     "unaffected-alias",
+		ModelKey:  "claude-sonnet-4-6",
+		CreatedBy: "admin-1",
+	})
+	require.NoError(t, err)
+
+	// Against current embedded snapshots: zero conflicts and quiet log.
+	var okBuf bytes.Buffer
+	okLogger := slog.New(slog.NewTextHandler(&okBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	conflicts := CheckStartupAliases(ctx, st, okLogger)
+	assert.Empty(t, conflicts)
+	assert.Empty(t, okBuf.String())
+
+	// Simulate a future snapshot upgrade that adds a real model_key equal to
+	// "future-model-key" and an unpriceable_models entry equal to
+	// "future-unpriceable-key".
+	defaultSnaps, err := pricingpkg.DefaultSnapshots()
+	require.NoError(t, err)
+	upgradedSnap := &pricingpkg.Snapshot{
+		SchemaVersion: pricingpkg.CatalogSchemaVersion,
+		EffectiveDate: "2099-01-01",
+		Source: pricingpkg.CatalogSource{
+			Name:        "upgrade-test",
+			CommitSHA:   "deadbeef",
+			RetrievedAt: "2099-01-01",
+			License:     "MIT",
+		},
+		Normalization: pricingpkg.DefaultNormalizationRules(),
+		Prices: []pricingpkg.PriceRow{
+			{
+				ModelKey:      "future-model-key",
+				Provider:      "anthropic",
+				ServiceTier:   pricingpkg.ServiceTierDefault,
+				InputPer1M:    "3",
+				OutputPer1M:   "15",
+				PricingSource: pricingpkg.PricingSourceLiteLLM,
+				Priority:      pricingpkg.PriorityCatalog,
+			},
+		},
+		UnpriceableModels: []string{"future-unpriceable-key"},
+	}
+	upgradedSnaps := append(append([]*pricingpkg.Snapshot(nil), defaultSnaps...), upgradedSnap)
+
+	var errBuf bytes.Buffer
+	errLogger := slog.New(slog.NewTextHandler(&errBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	conflicts = checkStartupAliases(ctx, st, upgradedSnaps, errLogger)
+	require.Len(t, conflicts, 2)
+	assert.Equal(t, "future-model-key", conflicts[0].Alias)
+	assert.Equal(t, "future-unpriceable-key", conflicts[1].Alias)
+
+	logged := errBuf.String()
+	assert.Contains(t, logged, "level=ERROR")
+	assert.Contains(t, logged, "alias=future-model-key")
+	assert.Contains(t, logged, "alias_id="+alModel.ID)
+	assert.Contains(t, logged, "alias=future-unpriceable-key")
+	assert.Contains(t, logged, "alias_id="+alUnpriceable.ID)
+	assert.Contains(t, logged, "pricing_config_invalid")
+	assert.NotContains(t, logged, "unaffected-alias")
 }
