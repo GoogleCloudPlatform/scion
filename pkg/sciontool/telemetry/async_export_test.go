@@ -83,8 +83,8 @@ func (s *noopCloudMetricsServer) Export(_ context.Context, _ *colmetricpb.Export
 
 // TestHookExportSurvivesSlowCloudExporter verifies that short-lived hook
 // providers (bounded by HookExportTimeout = 250ms with retries disabled)
-// succeed promptly over loopback even when the remote cloud trace/log backend
-// takes longer than HookExportTimeout, and that Pipeline.Stop drains the
+// succeed promptly over loopback even when every remote cloud trace/log RPC
+// takes far longer than HookExportTimeout, and that Pipeline.Stop drains the
 // accepted spans and logs cleanly without cancellation.
 func TestHookExportSurvivesSlowCloudExporter(t *testing.T) {
 	t.Setenv("SCION_USAGE_SOURCE", "")
@@ -93,7 +93,10 @@ func TestHookExportSurvivesSlowCloudExporter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	delay := HookExportTimeout + 100*time.Millisecond // 350ms > 250ms HookExportTimeout
+	// Each backend RPC takes 1s, well past HookExportTimeout, so a hook that
+	// waited for cloud export could not finish all three loopback operations
+	// (span.End + Emit + Shutdown) before the backend replies.
+	delay := time.Second
 	traceBackend := &slowCloudTraceServer{delay: delay}
 	logBackend := &slowCloudLogsServer{delay: delay}
 	srv := grpc.NewServer()
@@ -117,6 +120,12 @@ func TestHookExportSurvivesSlowCloudExporter(t *testing.T) {
 	if err := p.Start(context.Background()); err != nil {
 		t.Fatalf("Pipeline.Start: %v", err)
 	}
+	// Stop is idempotent: this only unwinds workers when a check below fails.
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = p.Stop(ctx)
+	})
 
 	hookProviders, err := NewHookProviders(context.Background(), p.Config())
 	if err != nil {
@@ -130,20 +139,20 @@ func TestHookExportSurvivesSlowCloudExporter(t *testing.T) {
 	rec.SetEventName("agent.tool.result")
 	hookProviders.LoggerProvider.Logger("hook.test").Emit(context.Background(), rec)
 	hookShutdownCtx, hookCancel := context.WithTimeout(context.Background(), HookShutdownTimeout)
+	defer hookCancel()
 	if err := hookProviders.Shutdown(hookShutdownCtx); err != nil {
-		hookCancel()
 		t.Fatalf("hookProviders.Shutdown: %v", err)
 	}
-	hookCancel()
 	hookDuration := time.Since(start)
 
-	// Hook loopback intake must return well below HookExportTimeout even though
-	// each cloud backend RPC sleeps for 350ms.
-	if hookDuration >= HookExportTimeout {
-		t.Fatalf("hook loopback export took %v (>= HookExportTimeout %v); intake blocked on slow cloud export", hookDuration, HookExportTimeout)
+	// A successful hook Shutdown means every loopback export was acknowledged
+	// within HookExportTimeout; finishing before a single backend RPC could
+	// complete shows intake never waited on cloud export.
+	if hookDuration >= delay {
+		t.Fatalf("hook loopback export took %v (>= backend delay %v); intake blocked on slow cloud export", hookDuration, delay)
 	}
 
-	stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer stopCancel()
 	if err := p.Stop(stopCtx); err != nil {
 		t.Fatalf("Pipeline.Stop: %v; diagnostics=%+v", err, p.Diagnostics())
@@ -223,7 +232,7 @@ func TestSlowGCPExporterDoesNotCancelHookCtx(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	delay := HookExportTimeout + 100*time.Millisecond // 350ms > 250ms HookExportTimeout
+	delay := time.Second // every Cloud Trace/Logging RPC far exceeds HookExportTimeout
 	fakeLogging := &slowGCPLoggingServer{delay: delay}
 	srv := grpc.NewServer()
 	lp.RegisterLoggingServiceV2Server(srv, fakeLogging)
@@ -266,6 +275,12 @@ func TestSlowGCPExporterDoesNotCancelHookCtx(t *testing.T) {
 		t.Fatalf("receiver.Start: %v", err)
 	}
 	p.running = true
+	// Stop is idempotent: this only unwinds workers when a check below fails.
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = p.Stop(ctx)
+	})
 
 	conn, err := grpc.NewClient(p.receiver.grpcListenAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
@@ -323,7 +338,7 @@ func TestSlowGCPExporterDoesNotCancelHookCtx(t *testing.T) {
 		t.Fatalf("hook-bounded loopback export failed: %v", err)
 	}
 
-	stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer stopCancel()
 	if err := p.Stop(stopCtx); err != nil {
 		t.Fatalf("Pipeline.Stop: %v; diagnostics=%+v", err, p.Diagnostics())
@@ -354,7 +369,7 @@ func TestAsyncExportQueueBackpressureRejectsOverload(t *testing.T) {
 	var spanOnce, logOnce sync.Once
 
 	p := NewWithConfig(&Config{Enabled: true, CloudEnabled: true})
-	p.asyncExportQueueCap = 2
+	p.asyncExportQueueCap = 3 // per-signal entry cap, counting the batch in flight
 	p.running = true
 	p.exporter = &CloudExporter{
 		grpcClient: &mockTraceClient{exportFunc: func(ctx context.Context, _ *coltracepb.ExportTraceServiceRequest, _ ...grpc.CallOption) (*coltracepb.ExportTraceServiceResponse, error) {
@@ -399,7 +414,7 @@ func TestAsyncExportQueueBackpressureRejectsOverload(t *testing.T) {
 		t.Fatal("log worker did not start export")
 	}
 
-	// 2nd and 3rd batches fill the capacity-2 queue.
+	// 2nd and 3rd batches fill the queue's 3-entry share.
 	for i := 0; i < 2; i++ {
 		if err := p.handleSpans(context.Background(), spanBatch); err != nil {
 			t.Fatalf("queued span batch %d: %v", i, err)

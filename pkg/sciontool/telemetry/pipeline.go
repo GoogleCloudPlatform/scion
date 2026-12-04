@@ -39,22 +39,48 @@ import (
 const metricFlushInterval = 15 * time.Second
 
 const (
-	metricMaxAttempts        = 20
-	metricMaxAge             = 5 * time.Minute
-	asyncExportQueueCapacity = maxRetainedEntries
-	asyncExportTimeout       = intakeDeadline
+	metricMaxAttempts = 20
+	metricMaxAge      = 5 * time.Minute
+
+	// Each async span/log export queue owns at most a quarter of the shared
+	// admissionBudget (entries, records and bytes, including the batch in
+	// flight), so one stalled signal leaves headroom for metrics and the
+	// sibling signal instead of exhausting the whole budget.
+	asyncExportQueueEntries = maxRetainedEntries / 4
+	asyncExportQueueRecords = maxRetainedRecords / 4
+	asyncExportQueueBytes   = maxRetainedBytes / 4
+	asyncExportTimeout      = intakeDeadline
+	// asyncExportMaxAge drops queued batches that waited longer than this
+	// behind a stalled backend, mirroring metricMaxAge.
+	asyncExportMaxAge = metricMaxAge
+	// asyncExportStopBudget caps the share of the Stop deadline spent
+	// draining span/log queues (at most half of the remaining time); the
+	// drain runs concurrently with the final metric flush.
+	asyncExportStopBudget = 5 * time.Second
+	// asyncExportCancelGrace bounds how long Stop waits for workers to unwind
+	// after their export context is canceled. A worker blocked in a call that
+	// ignores its context (Cloud Logging Logger.Flush) leaves Stop incomplete.
+	asyncExportCancelGrace = 200 * time.Millisecond
 )
 
 type spanExportItem struct {
-	spans []*tracepb.ResourceSpans
-	bytes int
-	count int
+	spans      []*tracepb.ResourceSpans
+	bytes      int
+	count      int
+	enqueuedAt time.Time
 }
 
 type logExportItem struct {
-	logs  []*logspb.ResourceLogs
-	bytes int
-	count int
+	logs       []*logspb.ResourceLogs
+	bytes      int
+	count      int
+	enqueuedAt time.Time
+}
+
+// asyncQueueUsage is one async export queue's share of admissionBudget,
+// counting queued batches and the batch in flight. Guarded by asyncExportMu.
+type asyncQueueUsage struct {
+	bytes, records, entries int
 }
 
 type metricAdmission struct {
@@ -142,11 +168,12 @@ type Pipeline struct {
 	metricFlushWg                                                  sync.WaitGroup
 	asyncExportMu                                                  sync.Mutex
 	asyncExportClosed                                              bool
-	asyncExportQueueCap                                            int // optional override for tests; 0 uses asyncExportQueueCapacity
+	asyncExportQueueCap                                            int // optional entry-cap override for tests; 0 uses asyncExportQueueEntries
 	spanExportCh                                                   chan spanExportItem
 	logExportCh                                                    chan logExportItem
+	spanQueueUsage, logQueueUsage                                  asyncQueueUsage
 	asyncExportCnl                                                 context.CancelFunc
-	asyncExportWg                                                  sync.WaitGroup
+	asyncExportDone                                                chan struct{} // closed when both workers exit; cleared once a Stop observes it
 	budget                                                         admissionBudget
 	spanDiagnostics, metricDiagnostics, logDiagnostics             signalDiagnostics
 	metricDirtyBytes, metricDirtyRecords, metricDirtyEntries       int
@@ -810,8 +837,17 @@ func (p *Pipeline) Stop(ctx context.Context) error {
 			}
 		}
 	}
-	p.drainAsyncExports(ctx)
+	// Drain the span/log export queues concurrently with the final metric
+	// flush (their exporters and state are independent). The drain gets a
+	// capped share of ctx so stalled span/log backends cannot starve metrics,
+	// the analytics drain, final health or exporter shutdown.
+	drainCtx, drainCancel := context.WithTimeout(ctx, asyncExportDrainBudget(ctx, time.Now()))
+	asyncDrained := make(chan bool, 1)
+	go func() { asyncDrained <- p.drainAsyncExports(drainCtx) }()
 	p.flushMetricsOnStop(ctx)
+	asyncComplete := <-asyncDrained
+	asyncDrainErr := drainCtx.Err()
+	drainCancel()
 	p.metricStateMu.Lock()
 	residualPending := len(p.metricPending)
 	residualDirty := 0
@@ -847,10 +883,19 @@ func (p *Pipeline) Stop(ctx context.Context) error {
 	// Final health snapshot: after the final metric flush and analytics
 	// drain (it reports their outcome), before the exporter closes. A stop
 	// that already has errors is reported as degraded (set again below).
-	if len(errs) > 0 {
+	if len(errs) > 0 || !asyncComplete {
 		p.deliveryState.Store("degraded")
 	}
 	p.emitFinalHealth(ctx)
+
+	if !asyncComplete {
+		// A worker is still inside an export call that ignores cancellation
+		// (Cloud Logging Logger.Flush takes no context). Keep the exporter
+		// open and the pipeline running so a later Stop can finish cleanup
+		// once the worker returns, as for an incomplete client Close below.
+		p.logDeliverySnapshot(true)
+		return fmt.Errorf("telemetry shutdown incomplete: %w; async span/log export workers still active", asyncDrainErr)
+	}
 
 	// Shutdown exporter to flush any buffered spans
 	if p.exporter != nil {
@@ -1901,155 +1946,234 @@ func (p *Pipeline) exportLogsBatch(ctx context.Context, processed []*logspb.Reso
 	return nil
 }
 
-func (p *Pipeline) asyncQueueCap() int {
+// asyncQueueEntryCap is the per-signal async export queue entry cap,
+// including the batch in flight.
+func (p *Pipeline) asyncQueueEntryCap() int {
 	if p.asyncExportQueueCap > 0 {
 		return p.asyncExportQueueCap
 	}
-	return asyncExportQueueCapacity
+	return asyncExportQueueEntries
+}
+
+// asyncExportDrainBudget is min(asyncExportStopBudget, half of the time left
+// before ctx's deadline), so the span/log drain inside Stop leaves time for
+// the analytics drain, final health and exporter shutdown that follow it.
+func asyncExportDrainBudget(ctx context.Context, now time.Time) time.Duration {
+	budget := asyncExportStopBudget
+	if deadline, ok := ctx.Deadline(); ok {
+		if half := deadline.Sub(now) / 2; half < budget {
+			budget = half
+		}
+	}
+	if budget < 0 {
+		budget = 0
+	}
+	return budget
 }
 
 func (p *Pipeline) startAsyncExporters() {
 	p.asyncExportMu.Lock()
 	defer p.asyncExportMu.Unlock()
-	if p.spanExportCh != nil || p.logExportCh != nil {
+	if p.spanExportCh != nil || p.logExportCh != nil || p.asyncExportDone != nil {
 		return
 	}
-	queueCap := p.asyncQueueCap()
+	queueCap := p.asyncQueueEntryCap()
 	spanCh := make(chan spanExportItem, queueCap)
 	logCh := make(chan logExportItem, queueCap)
 	exportCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	var workers sync.WaitGroup
+	workers.Add(2)
+	go p.spanExportLoop(spanCh, exportCtx, &workers)
+	go p.logExportLoop(logCh, exportCtx, &workers)
+	go func() {
+		workers.Wait()
+		close(done)
+	}()
 	p.asyncExportClosed = false
 	p.spanExportCh = spanCh
 	p.logExportCh = logCh
+	p.spanQueueUsage, p.logQueueUsage = asyncQueueUsage{}, asyncQueueUsage{}
 	p.asyncExportCnl = cancel
-	p.asyncExportWg.Add(2)
-	go p.spanExportLoop(spanCh, exportCtx)
-	go p.logExportLoop(logCh, exportCtx)
+	p.asyncExportDone = done
 }
 
-func (p *Pipeline) drainAsyncExports(ctx context.Context) {
+// drainAsyncExports closes the span/log queues and waits until the workers
+// have exported every admitted batch. When ctx ends first, it cancels the
+// export context and gives the workers asyncExportCancelGrace to unwind
+// (remaining queued batches are recorded as canceled). It returns false when
+// a worker is still blocked in an export call that ignores its context; the
+// worker state is kept so a later call can wait for the same worker again.
+func (p *Pipeline) drainAsyncExports(ctx context.Context) bool {
 	p.asyncExportMu.Lock()
 	p.asyncExportClosed = true
-	spanCh := p.spanExportCh
-	logCh := p.logExportCh
-	cancel := p.asyncExportCnl
-	p.spanExportCh = nil
-	p.logExportCh = nil
-	p.asyncExportCnl = nil
-	if spanCh != nil {
-		close(spanCh)
+	if p.spanExportCh != nil {
+		close(p.spanExportCh)
+		p.spanExportCh = nil
 	}
-	if logCh != nil {
-		close(logCh)
+	if p.logExportCh != nil {
+		close(p.logExportCh)
+		p.logExportCh = nil
+	}
+	done, cancel := p.asyncExportDone, p.asyncExportCnl
+	p.asyncExportMu.Unlock()
+	if done == nil {
+		return true
+	}
+
+	select {
+	case <-done:
+	case <-ctx.Done():
+		cancel()
+		grace := time.NewTimer(asyncExportCancelGrace)
+		defer grace.Stop()
+		select {
+		case <-done:
+		case <-grace.C:
+			return false
+		}
+	}
+	cancel()
+	p.asyncExportMu.Lock()
+	if p.asyncExportDone == done {
+		p.asyncExportDone = nil
+		p.asyncExportCnl = nil
 	}
 	p.asyncExportMu.Unlock()
+	return true
+}
 
-	if spanCh == nil && logCh == nil {
-		return
+// asyncQueueAdmission checks one batch against a signal queue's share of
+// admissionBudget. A batch larger than the whole share can never fit, so it
+// is rejected without RetryInfo. Caller holds asyncExportMu.
+func (p *Pipeline) asyncQueueAdmission(signal string, usage asyncQueueUsage, bytes, records int) error {
+	if bytes > asyncExportQueueBytes || records > asyncExportQueueRecords {
+		return status.Errorf(codes.ResourceExhausted, "telemetry %s batch exceeds export queue budget", signal)
 	}
-	drainDone := make(chan struct{})
-	go func() {
-		p.asyncExportWg.Wait()
-		close(drainDone)
-	}()
-	select {
-	case <-drainDone:
-	case <-ctx.Done():
-		if cancel != nil {
-			cancel()
-		}
-		<-drainDone
+	if usage.entries+1 > p.asyncQueueEntryCap() || usage.bytes+bytes > asyncExportQueueBytes || usage.records+records > asyncExportQueueRecords {
+		return transientOverload("telemetry " + signal + " export queue full")
 	}
-	if cancel != nil {
-		cancel()
-	}
+	return nil
 }
 
 func (p *Pipeline) tryEnqueueSpanExport(item spanExportItem) (handled, committed bool, err error) {
 	p.asyncExportMu.Lock()
+	defer p.asyncExportMu.Unlock()
 	if p.asyncExportClosed {
-		p.asyncExportMu.Unlock()
 		return true, false, status.Error(codes.Unavailable, "telemetry receiver is stopping")
 	}
 	ch := p.spanExportCh
 	if ch == nil {
-		p.asyncExportMu.Unlock()
 		return false, false, nil
 	}
 	if p.isAuthStandingDown("spans") {
-		p.asyncExportMu.Unlock()
 		p.spanDiagnostics.accepted.Add(int64(item.count))
 		p.spanDiagnostics.dropped.Add(int64(item.count))
 		return true, false, nil
 	}
-	if len(ch) >= cap(ch) {
-		p.asyncExportMu.Unlock()
+	if err := p.asyncQueueAdmission("span", p.spanQueueUsage, item.bytes, item.count); err != nil {
+		p.spanDiagnostics.rejected.Add(int64(item.count))
+		return true, false, err
+	}
+	item.enqueuedAt = p.now()
+	select {
+	case ch <- item:
+	default:
 		p.spanDiagnostics.rejected.Add(int64(item.count))
 		return true, false, transientOverload("telemetry span export queue full")
 	}
+	p.spanQueueUsage.add(item.bytes, item.count)
 	p.spanDiagnostics.accepted.Add(int64(item.count))
 	p.spanDiagnostics.queued.Add(int64(item.count))
-	ch <- item
-	p.asyncExportMu.Unlock()
 	return true, true, nil
 }
 
 func (p *Pipeline) tryEnqueueLogExport(item logExportItem) (handled, committed bool, err error) {
 	p.asyncExportMu.Lock()
+	defer p.asyncExportMu.Unlock()
 	if p.asyncExportClosed {
-		p.asyncExportMu.Unlock()
 		return true, false, status.Error(codes.Unavailable, "telemetry receiver is stopping")
 	}
 	ch := p.logExportCh
 	if ch == nil {
-		p.asyncExportMu.Unlock()
 		return false, false, nil
 	}
 	if p.isAuthStandingDown("logs") {
-		p.asyncExportMu.Unlock()
 		p.logDiagnostics.accepted.Add(int64(item.count))
 		p.logDiagnostics.dropped.Add(int64(item.count))
 		return true, false, nil
 	}
-	if len(ch) >= cap(ch) {
-		p.asyncExportMu.Unlock()
+	if err := p.asyncQueueAdmission("log", p.logQueueUsage, item.bytes, item.count); err != nil {
+		p.logDiagnostics.rejected.Add(int64(item.count))
+		return true, false, err
+	}
+	item.enqueuedAt = p.now()
+	select {
+	case ch <- item:
+	default:
 		p.logDiagnostics.rejected.Add(int64(item.count))
 		return true, false, transientOverload("telemetry log export queue full")
 	}
+	p.logQueueUsage.add(item.bytes, item.count)
 	p.logDiagnostics.accepted.Add(int64(item.count))
 	p.logDiagnostics.queued.Add(int64(item.count))
-	ch <- item
-	p.asyncExportMu.Unlock()
 	return true, true, nil
 }
 
-func (p *Pipeline) spanExportLoop(ch <-chan spanExportItem, exportCtx context.Context) {
-	defer p.asyncExportWg.Done()
+func (u *asyncQueueUsage) add(bytes, records int) {
+	u.bytes += bytes
+	u.records += records
+	u.entries++
+}
+
+// finishAsyncExport returns one exported or discarded batch's share to its
+// queue and to admissionBudget.
+func (p *Pipeline) finishAsyncExport(usage *asyncQueueUsage, bytes, records int) {
+	p.asyncExportMu.Lock()
+	usage.bytes -= bytes
+	usage.records -= records
+	usage.entries--
+	p.asyncExportMu.Unlock()
+	p.budget.release(bytes, records, 1)
+}
+
+// asyncExportDiscard reports whether a dequeued batch must be dropped instead
+// of exported: Stop canceled the workers, or it waited past asyncExportMaxAge.
+func (p *Pipeline) asyncExportDiscard(exportCtx context.Context, enqueuedAt time.Time) (terminalReason, bool) {
+	if exportCtx.Err() != nil {
+		return terminalCanceled, true
+	}
+	if p.now().Sub(enqueuedAt) > asyncExportMaxAge {
+		return terminalAgeLimit, true
+	}
+	return 0, false
+}
+
+func (p *Pipeline) spanExportLoop(ch <-chan spanExportItem, exportCtx context.Context, workers *sync.WaitGroup) {
+	defer workers.Done()
 	for item := range ch {
-		if exportCtx.Err() != nil {
-			p.spanDiagnostics.terminal(item.count, terminalCanceled, 0)
-			p.budget.release(item.bytes, item.count, 1)
-			continue
+		if reason, discard := p.asyncExportDiscard(exportCtx, item.enqueuedAt); discard {
+			p.spanDiagnostics.terminal(item.count, reason, 0)
+		} else {
+			batchCtx, cancel := context.WithTimeout(exportCtx, asyncExportTimeout)
+			_ = p.exportSpansBatch(batchCtx, item.spans, item.count, true)
+			cancel()
 		}
-		batchCtx, cancel := context.WithTimeout(exportCtx, asyncExportTimeout)
-		_ = p.exportSpansBatch(batchCtx, item.spans, item.count, true)
-		cancel()
-		p.budget.release(item.bytes, item.count, 1)
+		p.finishAsyncExport(&p.spanQueueUsage, item.bytes, item.count)
 	}
 }
 
-func (p *Pipeline) logExportLoop(ch <-chan logExportItem, exportCtx context.Context) {
-	defer p.asyncExportWg.Done()
+func (p *Pipeline) logExportLoop(ch <-chan logExportItem, exportCtx context.Context, workers *sync.WaitGroup) {
+	defer workers.Done()
 	for item := range ch {
-		if exportCtx.Err() != nil {
-			p.logDiagnostics.terminal(item.count, terminalCanceled, 0)
-			p.budget.release(item.bytes, item.count, 1)
-			continue
+		if reason, discard := p.asyncExportDiscard(exportCtx, item.enqueuedAt); discard {
+			p.logDiagnostics.terminal(item.count, reason, 0)
+		} else {
+			batchCtx, cancel := context.WithTimeout(exportCtx, asyncExportTimeout)
+			_ = p.exportLogsBatch(batchCtx, item.logs, item.count, true)
+			cancel()
 		}
-		batchCtx, cancel := context.WithTimeout(exportCtx, asyncExportTimeout)
-		_ = p.exportLogsBatch(batchCtx, item.logs, item.count, true)
-		cancel()
-		p.budget.release(item.bytes, item.count, 1)
+		p.finishAsyncExport(&p.logQueueUsage, item.bytes, item.count)
 	}
 }
 
