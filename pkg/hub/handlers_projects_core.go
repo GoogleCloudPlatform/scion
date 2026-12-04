@@ -3217,6 +3217,12 @@ func (s *Server) handleProjectRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Project Jira Cloud links, bindings, and verification (hub.jira_integration)
+	if subPath == "jira" || strings.HasPrefix(subPath, "jira/") {
+		s.handleProjectJiraRoutes(w, r, projectID, subPath)
+		return
+	}
+
 	if subPath == "trigger-sources" || strings.HasPrefix(subPath, "trigger-sources/") {
 		s.handleProjectTriggerSourcesRoutes(w, r, projectID, subPath)
 		return

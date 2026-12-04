@@ -728,6 +728,34 @@ func Spec() []TableFixture {
 				"updated":              baseTime,
 			},
 		}},
+		{Table: "jira_project_links", Rows: []row{
+			{
+				"id":                 projectID,
+				"project_id":         projectID,
+				"service_account_id": "9d000000-0000-0000-0000-000000000001",
+				"access_level":       "read_write",
+				"triggers_enabled":   false,
+				"status":             `{"state":"ok","checked_at":"2026-01-15T10:00:00Z"}`,
+				"created_by":         userID,
+				"created":            baseTime,
+				"updated":            baseTime,
+			},
+		}},
+		{Table: "jira_project_bindings", Rows: []row{
+			{
+				"id":                          "9e000000-0000-0000-0000-000000000001",
+				"project_id":                  projectID,
+				"cloud_id":                    "a1b2c3d4-0000-4000-8000-000000000001",
+				"jira_project_id":             "10001",
+				"jira_project_key":            "ENG",
+				"verified_at":                 baseTime,
+				"verified_service_account_id": "9d000000-0000-0000-0000-000000000001",
+				"last_error_code":             nil,
+				"checked_at":                  baseTime,
+				"created_by":                  userID,
+				"created":                     baseTime,
+			},
+		}},
 
 		// ---- Maintenance ----
 		{Table: "maintenance_operations", Rows: []row{

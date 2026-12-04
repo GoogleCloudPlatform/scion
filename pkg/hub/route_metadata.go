@@ -1537,11 +1537,22 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Permission:     "hub.jira.update", Resource: "hub", Action: "update",
 		SessionOnly: authzop.ReasonCredentialManagement,
 	},
+	"DELETE /api/v1/jira": {
+		Pattern: "DELETE /api/v1/jira", RouteID: "jira.config.delete",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.jira.update", Resource: "hub", Action: "update",
+		SessionOnly: authzop.ReasonCredentialManagement,
+	},
 	"POST /api/v1/jira/webhook-secret/rotate": {
 		Pattern: "POST /api/v1/jira/webhook-secret/rotate", RouteID: "jira.webhookSecret.rotate",
 		Classification: RouteHubAdmin,
 		Permission:     "hub.jira.update", Resource: "hub", Action: "update",
 		SessionOnly: authzop.ReasonCredentialManagement,
+	},
+	"GET /api/v1/jira/links": {
+		Pattern: "GET /api/v1/jira/links", RouteID: "jira.links.list",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.jira.read", Resource: "hub", Action: "read",
 	},
 	"GET /api/v1/jira/service-accounts": {
 		Pattern: "GET /api/v1/jira/service-accounts", RouteID: "jira.serviceAccounts.list",

@@ -420,6 +420,12 @@ const (
 	// claiming hub instance is no longer live.
 	LockMaintenanceClaimReaper AdvisoryLockKey = 0x5C100043
 
+	// LockJiraHealthCheck guards the periodic Jira Cloud health sweep (Phase A4)
+	// and serializes site-change / disconnect operational-settings writes
+	// against the sweep (ptone/scion#10054, §3.3).
+	// Deliberately sits at the top of the singleton range so it does not collide with sequentially allocated keys.
+	LockJiraHealthCheck AdvisoryLockKey = 0x5C1000FF
+
 	// LockPendingSecretOwnerWrite is the CLASS ID for the per-owner pending
 	// secret write lock: a transaction-scoped
 	// pg_advisory_xact_lock(classid, objid) with objid

@@ -42,6 +42,7 @@ const (
 	ErrCodeJiraASAUpdatedRequired    = "updated_required"
 	ErrCodeJiraASAConcurrentUpdate   = "concurrent_update"
 	ErrCodeJiraASASecretBackendError = "secret_backend_error"
+	ErrCodeJiraASAInUse              = "asa_in_use"
 	jiraASAMaxNameLen                = 128
 	jiraASAMaxClientIDLen            = 256
 	jiraASAMaxSecretLen              = 8192
@@ -277,10 +278,13 @@ func (e *jiraASACommitError) Unwrap() error { return e.err }
 //     the row disappeared with ErrNotFound), keeping mcp_*_present flags aligned
 //     with stored keys and preserving client_secret on failed updates.
 //   - Delete (called under acquireJiraASAMutationLock): invalidates the minter
-//     cache before and after deleting secrets; removes all jira.asa.<id>.*
-//     secrets BEFORE deleting the row so a transient secret backend failure
-//     leaves the row intact for retry; when rowMissing is true, sweeps any
-//     residual secrets idempotently before returning ErrNotFound.
+//     cache before and after; executes rowCommit FIRST (inside a transaction
+//     that locks the ASA row, checks/deletes links, and deletes the ASA row)
+//     so a refused delete (409 asa_in_use) or DB failure NEVER wipes secrets
+//     from a still-live ASA. Only after the DB row is gone does it sweep all
+//     jira.asa.<id>.* secrets; if that sweep fails, the failure is logged with
+//     asa_id and returned (500), and retrying DELETE /api/v1/jira/service-accounts/{id}
+//     hits the rowMissing path and sweeps any residual secrets idempotently.
 //   - Residual cases:
 //     1. Compensation itself fails because the secret backend is unavailable:
 //     logged with asa_id and field and the primary error is returned. For
@@ -386,13 +390,19 @@ func (s *Server) commitJiraASAMutation(reqCtx context.Context, plan jiraASACommi
 			s.InvalidateJiraASACache(plan.asaID)
 			return &jiraASACommitError{stage: jiraASAStageRow, err: store.ErrNotFound}
 		}
+		// Row-first, sweep-after (R1): commit the DB delete (under row lock)
+		// BEFORE irreversibly sweeping secrets so a concurrent AssignLink
+		// (ErrJiraServiceAccountInUse) or DB error can never leave a live ASA
+		// without its client_secret. If the post-delete secret sweep fails,
+		// retrying DELETE with the same asa_id runs the rowMissing sweep above.
+		if err := plan.rowCommit(opCtx); err != nil {
+			return &jiraASACommitError{stage: jiraASAStageRow, err: err}
+		}
+		s.InvalidateJiraASACache(plan.asaID)
 		if err := s.DeleteAllJiraASASecrets(opCtx, plan.asaID); err != nil {
 			return &jiraASACommitError{stage: jiraASAStageSecret, err: err}
 		}
 		s.InvalidateJiraASACache(plan.asaID)
-		if err := plan.rowCommit(opCtx); err != nil {
-			return &jiraASACommitError{stage: jiraASAStageRow, err: err}
-		}
 		return nil
 
 	default:
@@ -470,13 +480,14 @@ func recomputeJiraASAMCPErrorCode(
 	return ""
 }
 
-func toJiraServiceAccountResponse(sa *store.JiraServiceAccount) JiraServiceAccountResponse {
+func toJiraServiceAccountResponse(sa *store.JiraServiceAccount, assigned []jiraapp.AssignedProjectRef) JiraServiceAccountResponse {
 	scopes := make([]string, len(sa.GrantedScopes))
 	copy(scopes, sa.GrantedScopes)
 
-	// TODO(jira-A3): Populate assigned_project_count and assigned_projects from
-	// jira_project_links once Phase A3 adds project link persistence.
-	assignedProjects := []string{}
+	assignedProjects := make([]string, 0, len(assigned))
+	for _, ref := range assigned {
+		assignedProjects = append(assignedProjects, ref.Name)
+	}
 
 	return JiraServiceAccountResponse{
 		ID:                   sa.ID,
@@ -569,12 +580,18 @@ func (s *Server) handleListJiraServiceAccounts(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to list Atlassian service accounts", nil)
 		return
 	}
+	assignedByASA, err := s.JiraLinkService().ListAssignedProjectsByASA(r.Context())
+	if err != nil {
+		slog.Error("Failed to list assigned projects for Jira Atlassian service accounts", "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to list Atlassian service account assignments", nil)
+		return
+	}
 	resp := JiraServiceAccountListResponse{
 		ServiceAccounts: make([]JiraServiceAccountResponse, 0, len(items)),
 		Total:           len(items),
 	}
 	for i := range items {
-		resp.ServiceAccounts = append(resp.ServiceAccounts, toJiraServiceAccountResponse(&items[i]))
+		resp.ServiceAccounts = append(resp.ServiceAccounts, toJiraServiceAccountResponse(&items[i], assignedByASA[items[i].ID]))
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -779,7 +796,7 @@ func (s *Server) handleCreateJiraServiceAccount(w http.ResponseWriter, r *http.R
 		"account_id", sa.AccountID,
 	)
 
-	writeJSON(w, http.StatusCreated, toJiraServiceAccountResponse(sa))
+	writeJSON(w, http.StatusCreated, toJiraServiceAccountResponse(sa, nil))
 }
 
 func (s *Server) handleUpdateJiraServiceAccount(w http.ResponseWriter, r *http.Request) {
@@ -1205,7 +1222,11 @@ func (s *Server) handleUpdateJiraServiceAccount(w http.ResponseWriter, r *http.R
 		"oauth_changed", oauthChanged,
 	)
 
-	writeJSON(w, http.StatusOK, toJiraServiceAccountResponse(final))
+	assigned, assignErr := s.JiraLinkService().ListAssignedProjectsForASA(ctx, final.ID)
+	if assignErr != nil {
+		slog.Warn("Failed to load assigned projects for Jira Atlassian service account after update", "asa_id", final.ID, "error", assignErr)
+	}
+	writeJSON(w, http.StatusOK, toJiraServiceAccountResponse(final, assigned))
 }
 
 func (s *Server) handleDeleteJiraServiceAccount(w http.ResponseWriter, r *http.Request) {
@@ -1262,28 +1283,62 @@ func (s *Server) handleDeleteJiraServiceAccount(w http.ResponseWriter, r *http.R
 		}
 	}
 
-	// TODO(jira-A3): Check jira_project_links referencing asaID. When links exist
-	// and !force, return 409 Conflict listing the assigned projects. When
-	// force==true, delete referencing links/bindings and the ASA row atomically
-	// inside a single transaction after removing hub-scoped secrets below.
-	_ = force
+	if !rowMissing {
+		assigned, assignErr := s.JiraLinkService().ListAssignedProjectsForASA(ctx, asaID)
+		if assignErr != nil {
+			slog.Error("Failed to check assigned projects for Jira Atlassian service account delete", "asa_id", asaID, "error", assignErr)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to check Atlassian service account assignments", nil)
+			return
+		}
+		if len(assigned) > 0 && !force {
+			writeError(w, http.StatusConflict, ErrCodeJiraASAInUse,
+				"Atlassian service account is assigned to one or more Scion projects; pass ?force=true to unlink them and delete the service account",
+				map[string]interface{}{
+					"assigned_project_count": len(assigned),
+					"assigned_projects":      assigned,
+				})
+			return
+		}
+	}
 
+	var unlinkedProjectIDs []string
 	if err := s.commitJiraASAMutation(ctx, jiraASACommitPlan{
 		mode:       jiraASACommitDelete,
 		asaID:      asaID,
 		rowMissing: rowMissing,
 		rowCommit: func(opCtx context.Context) error {
+			if force {
+				deletedIDs, delErr := s.store.ForceDeleteJiraServiceAccount(opCtx, asaID)
+				if delErr != nil {
+					return delErr
+				}
+				unlinkedProjectIDs = deletedIDs
+				return nil
+			}
 			return s.store.DeleteJiraServiceAccount(opCtx, asaID)
 		},
 	}); err != nil {
 		var ce *jiraASACommitError
 		if errors.As(err, &ce) && ce.stage == jiraASAStageSecret {
-			slog.Error("Failed to delete Jira Atlassian service account secrets", "asa_id", asaID, "error", ce.err)
-			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to delete Atlassian service account secrets", nil)
+			slog.Error("Failed to delete Jira Atlassian service account secrets after row deletion; retry DELETE with this asa_id to sweep orphan secrets",
+				"asa_id", asaID, "error", ce.err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Atlassian service account row was deleted, but failed to delete its stored secrets; retry DELETE with asa_id to clean up",
+				map[string]interface{}{"asa_id": asaID})
 			return
 		}
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, ErrCodeNotFound, "Atlassian service account not found", nil)
+			return
+		}
+		if errors.Is(err, store.ErrJiraServiceAccountInUse) {
+			assigned, _ := s.JiraLinkService().ListAssignedProjectsForASA(ctx, asaID)
+			writeError(w, http.StatusConflict, ErrCodeJiraASAInUse,
+				"Atlassian service account is assigned to one or more Scion projects; pass ?force=true to unlink them and delete the service account",
+				map[string]interface{}{
+					"assigned_project_count": len(assigned),
+					"assigned_projects":      assigned,
+				})
 			return
 		}
 		slog.Error("Failed to delete Jira Atlassian service account row", "asa_id", asaID, "error", err)
@@ -1295,9 +1350,11 @@ func (s *Server) handleDeleteJiraServiceAccount(w http.ResponseWriter, r *http.R
 	if user := GetUserIdentityFromContext(ctx); user != nil {
 		userID = user.ID()
 	}
-	beforeSummary, _ := json.Marshal(map[string]string{
-		"asa_id":   asaID,
-		"asa_name": existing.Name,
+	beforeSummary, _ := json.Marshal(map[string]any{
+		"asa_id":               asaID,
+		"asa_name":             existing.Name,
+		"force":                force,
+		"unlinked_project_ids": unlinkedProjectIDs,
 	})
 	s.emitMutationAudit(ctx, &store.MutationAuditRecord{
 		MutationType:  "jira.service_account.delete",
@@ -1478,7 +1535,8 @@ func (s *Server) handleVerifyJiraServiceAccount(w http.ResponseWriter, r *http.R
 		// A concurrent PUT modified this ASA (e.g. rotated credentials) while
 		// verify was in flight with the older credentials; skip writing the
 		// stale verify outcome and return the current row.
-		writeJSON(w, http.StatusOK, toJiraServiceAccountResponse(current))
+		assigned, _ := s.JiraLinkService().ListAssignedProjectsForASA(ctx, asaID)
+		writeJSON(w, http.StatusOK, toJiraServiceAccountResponse(current, assigned))
 		return
 	}
 
@@ -1515,5 +1573,9 @@ func (s *Server) handleVerifyJiraServiceAccount(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	writeJSON(w, http.StatusOK, toJiraServiceAccountResponse(updated))
+	assigned, assignErr := s.JiraLinkService().ListAssignedProjectsForASA(ctx, asaID)
+	if assignErr != nil {
+		slog.Warn("Failed to load assigned projects for Jira Atlassian service account after verify", "asa_id", asaID, "error", assignErr)
+	}
+	writeJSON(w, http.StatusOK, toJiraServiceAccountResponse(updated, assigned))
 }

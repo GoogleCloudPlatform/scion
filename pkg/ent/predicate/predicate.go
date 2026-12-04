@@ -183,6 +183,12 @@ type IntegrationUpdate func(*sql.Selector)
 // InviteCode is the predicate function for invitecode builders.
 type InviteCode func(*sql.Selector)
 
+// JiraProjectBinding is the predicate function for jiraprojectbinding builders.
+type JiraProjectBinding func(*sql.Selector)
+
+// JiraProjectLink is the predicate function for jiraprojectlink builders.
+type JiraProjectLink func(*sql.Selector)
+
 // JiraServiceAccount is the predicate function for jiraserviceaccount builders.
 type JiraServiceAccount func(*sql.Selector)
 

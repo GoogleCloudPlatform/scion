@@ -92,6 +92,7 @@ import {
   FEATURE_FLAGS_CHANGED_EVENT,
   FLAT_BROKERS_FLAG,
   isFeatureEnabled,
+  jiraIntegrationEnabled,
   projectSshKeyEnabled,
   scmMultiProviderEnabled,
   systemOneEnabled,
@@ -490,8 +491,23 @@ export class ScionPageProjectSettings extends LitElement {
       }
     }
     this.systemOneFlagEnabled = systemOneEnabled();
+    if (jiraIntegrationEnabled()) {
+      this.ensureJiraCardLoaded();
+    }
     this.requestUpdate();
   };
+
+  private ensureJiraCardLoaded(): void {
+    if (this.jiraCardLoaded || this.jiraCardLoading) return;
+    this.jiraCardLoading = true;
+    void import('../shared/project-jira-card.js')
+      .then(() => {
+        this.jiraCardLoaded = true;
+      })
+      .catch(() => {
+        this.jiraCardLoading = false;
+      });
+  }
 
   private get canManageSystemOneInstances(): boolean {
     return (
@@ -537,6 +553,11 @@ export class ScionPageProjectSettings extends LitElement {
 
   @state()
   private projectGitHub: ProjectGitHubInfo | null = null;
+
+  @state()
+  private jiraCardLoaded = false;
+
+  private jiraCardLoading = false;
 
   // Runtime Brokers (providers)
   @state()
@@ -1158,6 +1179,9 @@ export class ScionPageProjectSettings extends LitElement {
     // the resource detail pages' "back" links.
     if (typeof window !== 'undefined') {
       window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
+      if (jiraIntegrationEnabled()) {
+        this.ensureJiraCardLoaded();
+      }
       const params = new URLSearchParams(window.location.search);
       const tab = params.get('tab');
       if (tab) {
@@ -3222,6 +3246,7 @@ export class ScionPageProjectSettings extends LitElement {
             ></scion-project-git-access-card>
           `
         : nothing}
+      ${this.renderJiraSection()}
       ${accessConstraintsEnabled()
         ? html`
             <scion-boundary-summary-notice
@@ -3309,6 +3334,11 @@ export class ScionPageProjectSettings extends LitElement {
         </div>
       </div>
     `;
+  }
+
+  private renderJiraSection() {
+    if (!jiraIntegrationEnabled() || !this.project || !this.jiraCardLoaded) return nothing;
+    return html`<scion-project-jira-card .projectId=${this.project.id}></scion-project-jira-card>`;
   }
 
   private renderConfigSection() {

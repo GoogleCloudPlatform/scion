@@ -75,6 +75,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationconfig"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/invitecode"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectbinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectlink"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraserviceaccount"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/launchreaperstate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/lifecyclehook"
@@ -277,6 +279,10 @@ type Client struct {
 	IntegrationUpdate *IntegrationUpdateClient
 	// InviteCode is the client for interacting with the InviteCode builders.
 	InviteCode *InviteCodeClient
+	// JiraProjectBinding is the client for interacting with the JiraProjectBinding builders.
+	JiraProjectBinding *JiraProjectBindingClient
+	// JiraProjectLink is the client for interacting with the JiraProjectLink builders.
+	JiraProjectLink *JiraProjectLinkClient
 	// JiraServiceAccount is the client for interacting with the JiraServiceAccount builders.
 	JiraServiceAccount *JiraServiceAccountClient
 	// LaunchReaperState is the client for interacting with the LaunchReaperState builders.
@@ -501,6 +507,8 @@ func (c *Client) init() {
 	c.IntegrationConfig = NewIntegrationConfigClient(c.config)
 	c.IntegrationUpdate = NewIntegrationUpdateClient(c.config)
 	c.InviteCode = NewInviteCodeClient(c.config)
+	c.JiraProjectBinding = NewJiraProjectBindingClient(c.config)
+	c.JiraProjectLink = NewJiraProjectLinkClient(c.config)
 	c.JiraServiceAccount = NewJiraServiceAccountClient(c.config)
 	c.LaunchReaperState = NewLaunchReaperStateClient(c.config)
 	c.LifecycleHook = NewLifecycleHookClient(c.config)
@@ -729,6 +737,8 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		IntegrationConfig:             NewIntegrationConfigClient(cfg),
 		IntegrationUpdate:             NewIntegrationUpdateClient(cfg),
 		InviteCode:                    NewInviteCodeClient(cfg),
+		JiraProjectBinding:            NewJiraProjectBindingClient(cfg),
+		JiraProjectLink:               NewJiraProjectLinkClient(cfg),
 		JiraServiceAccount:            NewJiraServiceAccountClient(cfg),
 		LaunchReaperState:             NewLaunchReaperStateClient(cfg),
 		LifecycleHook:                 NewLifecycleHookClient(cfg),
@@ -884,6 +894,8 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		IntegrationConfig:             NewIntegrationConfigClient(cfg),
 		IntegrationUpdate:             NewIntegrationUpdateClient(cfg),
 		InviteCode:                    NewInviteCodeClient(cfg),
+		JiraProjectBinding:            NewJiraProjectBindingClient(cfg),
+		JiraProjectLink:               NewJiraProjectLinkClient(cfg),
 		JiraServiceAccount:            NewJiraServiceAccountClient(cfg),
 		LaunchReaperState:             NewLaunchReaperStateClient(cfg),
 		LifecycleHook:                 NewLifecycleHookClient(cfg),
@@ -1006,26 +1018,27 @@ func (c *Client) Use(hooks ...Hook) {
 		c.GitHubResolutionCache, c.GithubInstallation, c.Group, c.GroupMembership,
 		c.HarnessConfig, c.HubEncryptionMigration, c.HubEncryptionPolicy,
 		c.HubInstance, c.HubSetting, c.IntegrationConfig, c.IntegrationUpdate,
-		c.InviteCode, c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
-		c.LifecycleHookAgentPhase, c.LimitDefinition, c.MaintenanceOperation,
-		c.MaintenanceOperationRun, c.MembershipLossCheck, c.Message,
-		c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision, c.MeterHealth,
-		c.MutationAudit, c.NonceCache, c.Notification, c.NotificationSubscription,
-		c.PendingSecret, c.PolicyBinding, c.PricingAlias, c.PricingConfigRevision,
-		c.PricingOverride, c.Project, c.ProjectContributor, c.ProjectGitSSHKey,
-		c.ProjectPreStartHook, c.ProjectSyncState, c.ProjectVisitorExclusion,
-		c.ProjectVisitorRule, c.RelayInstance, c.RoleBinding, c.RoleDefinition,
-		c.RuleProposal, c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan,
-		c.SCIMToken, c.Schedule, c.ScheduledEvent, c.ScheduledExecPollCursor,
-		c.ScheduledExecRun, c.Secret, c.SecretRequest, c.Skill, c.SkillInjection,
-		c.SkillRegistry, c.SkillVersion, c.SubscriptionTemplate, c.SystemOneInstance,
-		c.Template, c.TestIdentityDelegation, c.TestIdentityLoginCode,
-		c.TestInfraMarker, c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest,
-		c.TrajectorySegment, c.Trigger, c.TriggerEvent, c.TriggerFire,
-		c.TriggerSubjectClaim, c.UploadSession, c.UsageBudgetState, c.UsageEvent,
-		c.UsageGroupBudgetSeed, c.UsageGroupRollupDaily, c.UsageReservation,
-		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
-		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
+		c.InviteCode, c.JiraProjectBinding, c.JiraProjectLink, c.JiraServiceAccount,
+		c.LaunchReaperState, c.LifecycleHook, c.LifecycleHookAgentPhase,
+		c.LimitDefinition, c.MaintenanceOperation, c.MaintenanceOperationRun,
+		c.MembershipLossCheck, c.Message, c.MessageAddressee, c.MessagePolicy,
+		c.MessagePolicyDecision, c.MeterHealth, c.MutationAudit, c.NonceCache,
+		c.Notification, c.NotificationSubscription, c.PendingSecret, c.PolicyBinding,
+		c.PricingAlias, c.PricingConfigRevision, c.PricingOverride, c.Project,
+		c.ProjectContributor, c.ProjectGitSSHKey, c.ProjectPreStartHook,
+		c.ProjectSyncState, c.ProjectVisitorExclusion, c.ProjectVisitorRule,
+		c.RelayInstance, c.RoleBinding, c.RoleDefinition, c.RuleProposal,
+		c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan, c.SCIMToken, c.Schedule,
+		c.ScheduledEvent, c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret,
+		c.SecretRequest, c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
+		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
+		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
+		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
+		c.Trigger, c.TriggerEvent, c.TriggerFire, c.TriggerSubjectClaim,
+		c.UploadSession, c.UsageBudgetState, c.UsageEvent, c.UsageGroupBudgetSeed,
+		c.UsageGroupRollupDaily, c.UsageReservation, c.UsageRollupDaily,
+		c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User, c.UserAccessToken,
+		c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
 		c.UserTerminalWorkspace, c.WebhookEndpoint,
 	} {
 		n.Use(hooks...)
@@ -1052,26 +1065,27 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.GitHubResolutionCache, c.GithubInstallation, c.Group, c.GroupMembership,
 		c.HarnessConfig, c.HubEncryptionMigration, c.HubEncryptionPolicy,
 		c.HubInstance, c.HubSetting, c.IntegrationConfig, c.IntegrationUpdate,
-		c.InviteCode, c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
-		c.LifecycleHookAgentPhase, c.LimitDefinition, c.MaintenanceOperation,
-		c.MaintenanceOperationRun, c.MembershipLossCheck, c.Message,
-		c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision, c.MeterHealth,
-		c.MutationAudit, c.NonceCache, c.Notification, c.NotificationSubscription,
-		c.PendingSecret, c.PolicyBinding, c.PricingAlias, c.PricingConfigRevision,
-		c.PricingOverride, c.Project, c.ProjectContributor, c.ProjectGitSSHKey,
-		c.ProjectPreStartHook, c.ProjectSyncState, c.ProjectVisitorExclusion,
-		c.ProjectVisitorRule, c.RelayInstance, c.RoleBinding, c.RoleDefinition,
-		c.RuleProposal, c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan,
-		c.SCIMToken, c.Schedule, c.ScheduledEvent, c.ScheduledExecPollCursor,
-		c.ScheduledExecRun, c.Secret, c.SecretRequest, c.Skill, c.SkillInjection,
-		c.SkillRegistry, c.SkillVersion, c.SubscriptionTemplate, c.SystemOneInstance,
-		c.Template, c.TestIdentityDelegation, c.TestIdentityLoginCode,
-		c.TestInfraMarker, c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest,
-		c.TrajectorySegment, c.Trigger, c.TriggerEvent, c.TriggerFire,
-		c.TriggerSubjectClaim, c.UploadSession, c.UsageBudgetState, c.UsageEvent,
-		c.UsageGroupBudgetSeed, c.UsageGroupRollupDaily, c.UsageReservation,
-		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
-		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
+		c.InviteCode, c.JiraProjectBinding, c.JiraProjectLink, c.JiraServiceAccount,
+		c.LaunchReaperState, c.LifecycleHook, c.LifecycleHookAgentPhase,
+		c.LimitDefinition, c.MaintenanceOperation, c.MaintenanceOperationRun,
+		c.MembershipLossCheck, c.Message, c.MessageAddressee, c.MessagePolicy,
+		c.MessagePolicyDecision, c.MeterHealth, c.MutationAudit, c.NonceCache,
+		c.Notification, c.NotificationSubscription, c.PendingSecret, c.PolicyBinding,
+		c.PricingAlias, c.PricingConfigRevision, c.PricingOverride, c.Project,
+		c.ProjectContributor, c.ProjectGitSSHKey, c.ProjectPreStartHook,
+		c.ProjectSyncState, c.ProjectVisitorExclusion, c.ProjectVisitorRule,
+		c.RelayInstance, c.RoleBinding, c.RoleDefinition, c.RuleProposal,
+		c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan, c.SCIMToken, c.Schedule,
+		c.ScheduledEvent, c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret,
+		c.SecretRequest, c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
+		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
+		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
+		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
+		c.Trigger, c.TriggerEvent, c.TriggerFire, c.TriggerSubjectClaim,
+		c.UploadSession, c.UsageBudgetState, c.UsageEvent, c.UsageGroupBudgetSeed,
+		c.UsageGroupRollupDaily, c.UsageReservation, c.UsageRollupDaily,
+		c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User, c.UserAccessToken,
+		c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
 		c.UserTerminalWorkspace, c.WebhookEndpoint,
 	} {
 		n.Intercept(interceptors...)
@@ -1199,6 +1213,10 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.IntegrationUpdate.mutate(ctx, m)
 	case *InviteCodeMutation:
 		return c.InviteCode.mutate(ctx, m)
+	case *JiraProjectBindingMutation:
+		return c.JiraProjectBinding.mutate(ctx, m)
+	case *JiraProjectLinkMutation:
+		return c.JiraProjectLink.mutate(ctx, m)
 	case *JiraServiceAccountMutation:
 		return c.JiraServiceAccount.mutate(ctx, m)
 	case *LaunchReaperStateMutation:
@@ -9573,6 +9591,336 @@ func (c *InviteCodeClient) mutate(ctx context.Context, m *InviteCodeMutation) (V
 	}
 }
 
+// JiraProjectBindingClient is a client for the JiraProjectBinding schema.
+type JiraProjectBindingClient struct {
+	config
+}
+
+// NewJiraProjectBindingClient returns a client for the JiraProjectBinding from the given config.
+func NewJiraProjectBindingClient(c config) *JiraProjectBindingClient {
+	return &JiraProjectBindingClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `jiraprojectbinding.Hooks(f(g(h())))`.
+func (c *JiraProjectBindingClient) Use(hooks ...Hook) {
+	c.hooks.JiraProjectBinding = append(c.hooks.JiraProjectBinding, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `jiraprojectbinding.Intercept(f(g(h())))`.
+func (c *JiraProjectBindingClient) Intercept(interceptors ...Interceptor) {
+	c.inters.JiraProjectBinding = append(c.inters.JiraProjectBinding, interceptors...)
+}
+
+// Create returns a builder for creating a JiraProjectBinding entity.
+func (c *JiraProjectBindingClient) Create() *JiraProjectBindingCreate {
+	mutation := newJiraProjectBindingMutation(c.config, OpCreate)
+	return &JiraProjectBindingCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of JiraProjectBinding entities.
+func (c *JiraProjectBindingClient) CreateBulk(builders ...*JiraProjectBindingCreate) *JiraProjectBindingCreateBulk {
+	return &JiraProjectBindingCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *JiraProjectBindingClient) MapCreateBulk(slice any, setFunc func(*JiraProjectBindingCreate, int)) *JiraProjectBindingCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &JiraProjectBindingCreateBulk{err: fmt.Errorf("calling to JiraProjectBindingClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*JiraProjectBindingCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &JiraProjectBindingCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for JiraProjectBinding.
+func (c *JiraProjectBindingClient) Update() *JiraProjectBindingUpdate {
+	mutation := newJiraProjectBindingMutation(c.config, OpUpdate)
+	return &JiraProjectBindingUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *JiraProjectBindingClient) UpdateOne(_m *JiraProjectBinding) *JiraProjectBindingUpdateOne {
+	mutation := newJiraProjectBindingMutation(c.config, OpUpdateOne, withJiraProjectBinding(_m))
+	return &JiraProjectBindingUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *JiraProjectBindingClient) UpdateOneID(id uuid.UUID) *JiraProjectBindingUpdateOne {
+	mutation := newJiraProjectBindingMutation(c.config, OpUpdateOne, withJiraProjectBindingID(id))
+	return &JiraProjectBindingUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for JiraProjectBinding.
+func (c *JiraProjectBindingClient) Delete() *JiraProjectBindingDelete {
+	mutation := newJiraProjectBindingMutation(c.config, OpDelete)
+	return &JiraProjectBindingDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *JiraProjectBindingClient) DeleteOne(_m *JiraProjectBinding) *JiraProjectBindingDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *JiraProjectBindingClient) DeleteOneID(id uuid.UUID) *JiraProjectBindingDeleteOne {
+	builder := c.Delete().Where(jiraprojectbinding.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &JiraProjectBindingDeleteOne{builder}
+}
+
+// Query returns a query builder for JiraProjectBinding.
+func (c *JiraProjectBindingClient) Query() *JiraProjectBindingQuery {
+	return &JiraProjectBindingQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeJiraProjectBinding},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a JiraProjectBinding entity by its id.
+func (c *JiraProjectBindingClient) Get(ctx context.Context, id uuid.UUID) (*JiraProjectBinding, error) {
+	return c.Query().Where(jiraprojectbinding.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *JiraProjectBindingClient) GetX(ctx context.Context, id uuid.UUID) *JiraProjectBinding {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// QueryLink queries the link edge of a JiraProjectBinding.
+func (c *JiraProjectBindingClient) QueryLink(_m *JiraProjectBinding) *JiraProjectLinkQuery {
+	query := (&JiraProjectLinkClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(jiraprojectbinding.Table, jiraprojectbinding.FieldID, id),
+			sqlgraph.To(jiraprojectlink.Table, jiraprojectlink.FieldID),
+			sqlgraph.Edge(sqlgraph.M2O, true, jiraprojectbinding.LinkTable, jiraprojectbinding.LinkColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// Hooks returns the client hooks.
+func (c *JiraProjectBindingClient) Hooks() []Hook {
+	return c.hooks.JiraProjectBinding
+}
+
+// Interceptors returns the client interceptors.
+func (c *JiraProjectBindingClient) Interceptors() []Interceptor {
+	return c.inters.JiraProjectBinding
+}
+
+func (c *JiraProjectBindingClient) mutate(ctx context.Context, m *JiraProjectBindingMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&JiraProjectBindingCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&JiraProjectBindingUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&JiraProjectBindingUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&JiraProjectBindingDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown JiraProjectBinding mutation op: %q", m.Op())
+	}
+}
+
+// JiraProjectLinkClient is a client for the JiraProjectLink schema.
+type JiraProjectLinkClient struct {
+	config
+}
+
+// NewJiraProjectLinkClient returns a client for the JiraProjectLink from the given config.
+func NewJiraProjectLinkClient(c config) *JiraProjectLinkClient {
+	return &JiraProjectLinkClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `jiraprojectlink.Hooks(f(g(h())))`.
+func (c *JiraProjectLinkClient) Use(hooks ...Hook) {
+	c.hooks.JiraProjectLink = append(c.hooks.JiraProjectLink, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `jiraprojectlink.Intercept(f(g(h())))`.
+func (c *JiraProjectLinkClient) Intercept(interceptors ...Interceptor) {
+	c.inters.JiraProjectLink = append(c.inters.JiraProjectLink, interceptors...)
+}
+
+// Create returns a builder for creating a JiraProjectLink entity.
+func (c *JiraProjectLinkClient) Create() *JiraProjectLinkCreate {
+	mutation := newJiraProjectLinkMutation(c.config, OpCreate)
+	return &JiraProjectLinkCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of JiraProjectLink entities.
+func (c *JiraProjectLinkClient) CreateBulk(builders ...*JiraProjectLinkCreate) *JiraProjectLinkCreateBulk {
+	return &JiraProjectLinkCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *JiraProjectLinkClient) MapCreateBulk(slice any, setFunc func(*JiraProjectLinkCreate, int)) *JiraProjectLinkCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &JiraProjectLinkCreateBulk{err: fmt.Errorf("calling to JiraProjectLinkClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*JiraProjectLinkCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &JiraProjectLinkCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for JiraProjectLink.
+func (c *JiraProjectLinkClient) Update() *JiraProjectLinkUpdate {
+	mutation := newJiraProjectLinkMutation(c.config, OpUpdate)
+	return &JiraProjectLinkUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *JiraProjectLinkClient) UpdateOne(_m *JiraProjectLink) *JiraProjectLinkUpdateOne {
+	mutation := newJiraProjectLinkMutation(c.config, OpUpdateOne, withJiraProjectLink(_m))
+	return &JiraProjectLinkUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *JiraProjectLinkClient) UpdateOneID(id uuid.UUID) *JiraProjectLinkUpdateOne {
+	mutation := newJiraProjectLinkMutation(c.config, OpUpdateOne, withJiraProjectLinkID(id))
+	return &JiraProjectLinkUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for JiraProjectLink.
+func (c *JiraProjectLinkClient) Delete() *JiraProjectLinkDelete {
+	mutation := newJiraProjectLinkMutation(c.config, OpDelete)
+	return &JiraProjectLinkDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *JiraProjectLinkClient) DeleteOne(_m *JiraProjectLink) *JiraProjectLinkDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *JiraProjectLinkClient) DeleteOneID(id uuid.UUID) *JiraProjectLinkDeleteOne {
+	builder := c.Delete().Where(jiraprojectlink.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &JiraProjectLinkDeleteOne{builder}
+}
+
+// Query returns a query builder for JiraProjectLink.
+func (c *JiraProjectLinkClient) Query() *JiraProjectLinkQuery {
+	return &JiraProjectLinkQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeJiraProjectLink},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a JiraProjectLink entity by its id.
+func (c *JiraProjectLinkClient) Get(ctx context.Context, id uuid.UUID) (*JiraProjectLink, error) {
+	return c.Query().Where(jiraprojectlink.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *JiraProjectLinkClient) GetX(ctx context.Context, id uuid.UUID) *JiraProjectLink {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// QueryProject queries the project edge of a JiraProjectLink.
+func (c *JiraProjectLinkClient) QueryProject(_m *JiraProjectLink) *ProjectQuery {
+	query := (&ProjectClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(jiraprojectlink.Table, jiraprojectlink.FieldID, id),
+			sqlgraph.To(project.Table, project.FieldID),
+			sqlgraph.Edge(sqlgraph.O2O, true, jiraprojectlink.ProjectTable, jiraprojectlink.ProjectColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// QueryServiceAccount queries the service_account edge of a JiraProjectLink.
+func (c *JiraProjectLinkClient) QueryServiceAccount(_m *JiraProjectLink) *JiraServiceAccountQuery {
+	query := (&JiraServiceAccountClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(jiraprojectlink.Table, jiraprojectlink.FieldID, id),
+			sqlgraph.To(jiraserviceaccount.Table, jiraserviceaccount.FieldID),
+			sqlgraph.Edge(sqlgraph.M2O, true, jiraprojectlink.ServiceAccountTable, jiraprojectlink.ServiceAccountColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// QueryBindings queries the bindings edge of a JiraProjectLink.
+func (c *JiraProjectLinkClient) QueryBindings(_m *JiraProjectLink) *JiraProjectBindingQuery {
+	query := (&JiraProjectBindingClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(jiraprojectlink.Table, jiraprojectlink.FieldID, id),
+			sqlgraph.To(jiraprojectbinding.Table, jiraprojectbinding.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, jiraprojectlink.BindingsTable, jiraprojectlink.BindingsColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// Hooks returns the client hooks.
+func (c *JiraProjectLinkClient) Hooks() []Hook {
+	return c.hooks.JiraProjectLink
+}
+
+// Interceptors returns the client interceptors.
+func (c *JiraProjectLinkClient) Interceptors() []Interceptor {
+	return c.inters.JiraProjectLink
+}
+
+func (c *JiraProjectLinkClient) mutate(ctx context.Context, m *JiraProjectLinkMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&JiraProjectLinkCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&JiraProjectLinkUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&JiraProjectLinkUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&JiraProjectLinkDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown JiraProjectLink mutation op: %q", m.Op())
+	}
+}
+
 // JiraServiceAccountClient is a client for the JiraServiceAccount schema.
 type JiraServiceAccountClient struct {
 	config
@@ -9679,6 +10027,22 @@ func (c *JiraServiceAccountClient) GetX(ctx context.Context, id uuid.UUID) *Jira
 		panic(err)
 	}
 	return obj
+}
+
+// QueryProjectLinks queries the project_links edge of a JiraServiceAccount.
+func (c *JiraServiceAccountClient) QueryProjectLinks(_m *JiraServiceAccount) *JiraProjectLinkQuery {
+	query := (&JiraProjectLinkClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(jiraserviceaccount.Table, jiraserviceaccount.FieldID, id),
+			sqlgraph.To(jiraprojectlink.Table, jiraprojectlink.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, jiraserviceaccount.ProjectLinksTable, jiraserviceaccount.ProjectLinksColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
 }
 
 // Hooks returns the client hooks.
@@ -12728,6 +13092,22 @@ func (c *ProjectClient) QueryGitSSHKey(_m *Project) *ProjectGitSSHKeyQuery {
 			sqlgraph.From(project.Table, project.FieldID, id),
 			sqlgraph.To(projectgitsshkey.Table, projectgitsshkey.FieldID),
 			sqlgraph.Edge(sqlgraph.O2O, false, project.GitSSHKeyTable, project.GitSSHKeyColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// QueryJiraLink queries the jira_link edge of a Project.
+func (c *ProjectClient) QueryJiraLink(_m *Project) *JiraProjectLinkQuery {
+	query := (&JiraProjectLinkClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(project.Table, project.FieldID, id),
+			sqlgraph.To(jiraprojectlink.Table, jiraprojectlink.FieldID),
+			sqlgraph.Edge(sqlgraph.O2O, false, project.JiraLinkTable, project.JiraLinkColumn),
 		)
 		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
 		return fromV, nil
@@ -20327,13 +20707,13 @@ type (
 		GCPServiceAccount, GitHubResolutionCache, GithubInstallation, Group,
 		GroupMembership, HarnessConfig, HubEncryptionMigration, HubEncryptionPolicy,
 		HubInstance, HubSetting, IntegrationConfig, IntegrationUpdate, InviteCode,
-		JiraServiceAccount, LaunchReaperState, LifecycleHook, LifecycleHookAgentPhase,
-		LimitDefinition, MaintenanceOperation, MaintenanceOperationRun,
-		MembershipLossCheck, Message, MessageAddressee, MessagePolicy,
-		MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache, Notification,
-		NotificationSubscription, PendingSecret, PolicyBinding, PricingAlias,
-		PricingConfigRevision, PricingOverride, Project, ProjectContributor,
-		ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
+		JiraProjectBinding, JiraProjectLink, JiraServiceAccount, LaunchReaperState,
+		LifecycleHook, LifecycleHookAgentPhase, LimitDefinition, MaintenanceOperation,
+		MaintenanceOperationRun, MembershipLossCheck, Message, MessageAddressee,
+		MessagePolicy, MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache,
+		Notification, NotificationSubscription, PendingSecret, PolicyBinding,
+		PricingAlias, PricingConfigRevision, PricingOverride, Project,
+		ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
 		ProjectVisitorExclusion, ProjectVisitorRule, RelayInstance, RoleBinding,
 		RoleDefinition, RuleProposal, RunAttribution, RuntimeBroker, RuntimeOrphan,
 		SCIMToken, Schedule, ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun,
@@ -20362,13 +20742,13 @@ type (
 		GCPServiceAccount, GitHubResolutionCache, GithubInstallation, Group,
 		GroupMembership, HarnessConfig, HubEncryptionMigration, HubEncryptionPolicy,
 		HubInstance, HubSetting, IntegrationConfig, IntegrationUpdate, InviteCode,
-		JiraServiceAccount, LaunchReaperState, LifecycleHook, LifecycleHookAgentPhase,
-		LimitDefinition, MaintenanceOperation, MaintenanceOperationRun,
-		MembershipLossCheck, Message, MessageAddressee, MessagePolicy,
-		MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache, Notification,
-		NotificationSubscription, PendingSecret, PolicyBinding, PricingAlias,
-		PricingConfigRevision, PricingOverride, Project, ProjectContributor,
-		ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
+		JiraProjectBinding, JiraProjectLink, JiraServiceAccount, LaunchReaperState,
+		LifecycleHook, LifecycleHookAgentPhase, LimitDefinition, MaintenanceOperation,
+		MaintenanceOperationRun, MembershipLossCheck, Message, MessageAddressee,
+		MessagePolicy, MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache,
+		Notification, NotificationSubscription, PendingSecret, PolicyBinding,
+		PricingAlias, PricingConfigRevision, PricingOverride, Project,
+		ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
 		ProjectVisitorExclusion, ProjectVisitorRule, RelayInstance, RoleBinding,
 		RoleDefinition, RuleProposal, RunAttribution, RuntimeBroker, RuntimeOrphan,
 		SCIMToken, Schedule, ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun,

@@ -109,6 +109,7 @@ type idFixtures struct {
 	githubInstallationID    string
 	jiraASA                 string
 	jiraASADel              string
+	jiraLinkDelProject      string
 	roleDefinition          string
 	roleDefinitionDel       string
 	roleDefinitionDup       string
@@ -1005,6 +1006,42 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 	}
 	require.NoError(t, s.CreateJiraServiceAccount(ctx, jiraASADelRow))
 	f.jiraASADel = jiraASADelRow.ID
+
+	// Seed a Jira project link + binding on f.project for verify and binding-DELETE probes,
+	// plus a disposable linked project for hub.jira.project.assign DELETE so it does not
+	// unlink f.project before verify/binding probes run.
+	require.NoError(t, s.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+		ProjectID:        f.project,
+		ServiceAccountID: f.jiraASA,
+		AccessLevel:      store.JiraAccessLevelRead,
+		Status:           store.JiraProjectLinkStatus{State: store.JiraLinkStateOK},
+	}))
+	_, err = s.MutateJiraProjectLink(ctx, f.project, store.JiraProjectLinkMutation{
+		Kind:                     store.JiraLinkMutationBind,
+		ExpectedServiceAccountID: f.jiraASA,
+		Binding: &store.JiraProjectBinding{
+			ProjectID:                f.project,
+			CloudID:                  "11111111-2222-3333-4444-555555555555",
+			JiraProjectID:            "10001",
+			JiraProjectKey:           "ENG",
+			VerifiedAt:               time.Now().UTC(),
+			VerifiedServiceAccountID: f.jiraASA,
+		},
+	})
+	require.NoError(t, err)
+	jiraLinkDelProj := &store.Project{
+		ID:   "7ed2923f-b10b-538b-9a85-28b6f3e21b99",
+		Name: "live-inventory-jira-del-proj",
+		Slug: "live-inventory-jira-del-proj",
+	}
+	require.NoError(t, s.CreateProject(ctx, jiraLinkDelProj))
+	require.NoError(t, s.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+		ProjectID:        jiraLinkDelProj.ID,
+		ServiceAccountID: f.jiraASA,
+		AccessLevel:      store.JiraAccessLevelRead,
+		Status:           store.JiraProjectLinkStatus{State: store.JiraLinkStateOK},
+	}))
+	f.jiraLinkDelProject = jiraLinkDelProj.ID
 	srv.reconcileTokenBudgets(ctx)
 	projDef, err := s.GetLimitDefinitionByName(ctx, store.LimitLLMTokensPerProjectDay)
 	require.NoError(t, err)
@@ -1338,6 +1375,8 @@ func opPatternOverrides(f idFixtures) map[overrideKey]map[string]string {
 
 		// Jira ASA delete uses its disposable twin so PUT/verify keep their fixture row.
 		{"hub.jira.asa.delete", "/api/v1/jira/service-accounts/{id}"}: {"id": f.jiraASADel},
+		// Jira project assign/unassign uses its disposable linked project so verify/binding probes keep f.project's link.
+		{"hub.jira.project.assign", "/api/v1/projects/{id}/jira"}: {"id": f.jiraLinkDelProject},
 	}
 }
 
@@ -1534,6 +1573,10 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/projects/{id}/git/ssh-known-hosts":                {"id": f.project},
 		"/api/v1/projects/{id}/git/ssh-known-hosts/scan":           {"id": f.project},
 		"/api/v1/projects/{id}/trigger-sources/github":             {"id": f.project},
+		"/api/v1/projects/{id}/jira":                               {"id": f.project},
+		"/api/v1/projects/{id}/jira/bindings":                      {"id": f.project},
+		"/api/v1/projects/{id}/jira/bindings/{jira_project_id}":    {"id": f.project, "jira_project_id": "10001"},
+		"/api/v1/projects/{id}/jira/verify":                        {"id": f.project},
 		"/api/v1/projects/{id}/members/assignable-roles":           {"id": f.project},
 
 		// --- group family ---

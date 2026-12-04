@@ -2432,6 +2432,85 @@ var (
 			},
 		},
 	}
+	// JiraProjectBindingsColumns holds the columns for the "jira_project_bindings" table.
+	JiraProjectBindingsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "cloud_id", Type: field.TypeString},
+		{Name: "jira_project_id", Type: field.TypeString},
+		{Name: "jira_project_key", Type: field.TypeString},
+		{Name: "verified_at", Type: field.TypeTime},
+		{Name: "verified_service_account_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "last_error_code", Type: field.TypeString, Nullable: true},
+		{Name: "checked_at", Type: field.TypeTime, Nullable: true},
+		{Name: "created_by", Type: field.TypeString, Nullable: true},
+		{Name: "created", Type: field.TypeTime},
+		{Name: "project_id", Type: field.TypeUUID},
+	}
+	// JiraProjectBindingsTable holds the schema information for the "jira_project_bindings" table.
+	JiraProjectBindingsTable = &schema.Table{
+		Name:       "jira_project_bindings",
+		Columns:    JiraProjectBindingsColumns,
+		PrimaryKey: []*schema.Column{JiraProjectBindingsColumns[0]},
+		ForeignKeys: []*schema.ForeignKey{
+			{
+				Symbol:     "jira_project_bindings_jira_project_links_bindings",
+				Columns:    []*schema.Column{JiraProjectBindingsColumns[10]},
+				RefColumns: []*schema.Column{JiraProjectLinksColumns[0]},
+				OnDelete:   schema.Cascade,
+			},
+		},
+		Indexes: []*schema.Index{
+			{
+				Name:    "jiraprojectbinding_project_id_jira_project_id",
+				Unique:  true,
+				Columns: []*schema.Column{JiraProjectBindingsColumns[10], JiraProjectBindingsColumns[2]},
+			},
+			{
+				Name:    "jiraprojectbinding_cloud_id_jira_project_id",
+				Unique:  false,
+				Columns: []*schema.Column{JiraProjectBindingsColumns[1], JiraProjectBindingsColumns[2]},
+			},
+		},
+	}
+	// JiraProjectLinksColumns holds the columns for the "jira_project_links" table.
+	JiraProjectLinksColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "access_level", Type: field.TypeEnum, Enums: []string{"read", "read_write"}},
+		{Name: "triggers_enabled", Type: field.TypeBool, Default: false},
+		{Name: "status", Type: field.TypeJSON, Nullable: true},
+		{Name: "created_by", Type: field.TypeString, Nullable: true},
+		{Name: "created", Type: field.TypeTime},
+		{Name: "updated", Type: field.TypeTime},
+		{Name: "service_account_id", Type: field.TypeUUID},
+		{Name: "project_id", Type: field.TypeUUID, Unique: true},
+	}
+	// JiraProjectLinksTable holds the schema information for the "jira_project_links" table.
+	JiraProjectLinksTable = &schema.Table{
+		Name:       "jira_project_links",
+		Columns:    JiraProjectLinksColumns,
+		PrimaryKey: []*schema.Column{JiraProjectLinksColumns[0]},
+		ForeignKeys: []*schema.ForeignKey{
+			{
+				Symbol:     "jira_project_links_jira_service_accounts_project_links",
+				Columns:    []*schema.Column{JiraProjectLinksColumns[7]},
+				RefColumns: []*schema.Column{JiraServiceAccountsColumns[0]},
+				OnDelete:   schema.Cascade,
+			},
+			{
+				Symbol:     "jira_project_links_projects_jira_link",
+				Columns:    []*schema.Column{JiraProjectLinksColumns[8]},
+				RefColumns: []*schema.Column{ProjectsColumns[0]},
+				OnDelete:   schema.Cascade,
+			},
+		},
+		Indexes: []*schema.Index{
+			{
+				Name:    "jiraprojectlink_service_account_id",
+				Unique:  false,
+				Columns: []*schema.Column{JiraProjectLinksColumns[7]},
+			},
+		},
+	}
 	// JiraServiceAccountsColumns holds the columns for the "jira_service_accounts" table.
 	JiraServiceAccountsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -5855,6 +5934,8 @@ var (
 		IntegrationConfigsTable,
 		IntegrationUpdatesTable,
 		InviteCodesTable,
+		JiraProjectBindingsTable,
+		JiraProjectLinksTable,
 		JiraServiceAccountsTable,
 		LaunchReaperStatesTable,
 		LifecycleHooksTable,
@@ -6092,6 +6173,15 @@ func init() {
 	}
 	InviteCodesTable.Annotation = &entsql.Annotation{
 		Table: "invite_codes",
+	}
+	JiraProjectBindingsTable.ForeignKeys[0].RefTable = JiraProjectLinksTable
+	JiraProjectBindingsTable.Annotation = &entsql.Annotation{
+		Table: "jira_project_bindings",
+	}
+	JiraProjectLinksTable.ForeignKeys[0].RefTable = JiraServiceAccountsTable
+	JiraProjectLinksTable.ForeignKeys[1].RefTable = ProjectsTable
+	JiraProjectLinksTable.Annotation = &entsql.Annotation{
+		Table: "jira_project_links",
 	}
 	JiraServiceAccountsTable.Annotation = &entsql.Annotation{
 		Table: "jira_service_accounts",

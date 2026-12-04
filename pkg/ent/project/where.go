@@ -1357,6 +1357,29 @@ func HasGitSSHKeyWith(preds ...predicate.ProjectGitSSHKey) predicate.Project {
 	})
 }
 
+// HasJiraLink applies the HasEdge predicate on the "jira_link" edge.
+func HasJiraLink() predicate.Project {
+	return predicate.Project(func(s *sql.Selector) {
+		step := sqlgraph.NewStep(
+			sqlgraph.From(Table, FieldID),
+			sqlgraph.Edge(sqlgraph.O2O, false, JiraLinkTable, JiraLinkColumn),
+		)
+		sqlgraph.HasNeighbors(s, step)
+	})
+}
+
+// HasJiraLinkWith applies the HasEdge predicate on the "jira_link" edge with a given conditions (other predicates).
+func HasJiraLinkWith(preds ...predicate.JiraProjectLink) predicate.Project {
+	return predicate.Project(func(s *sql.Selector) {
+		step := newJiraLinkStep()
+		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
+			for _, p := range preds {
+				p(s)
+			}
+		})
+	})
+}
+
 // And groups predicates with the AND operator between them.
 func And(predicates ...predicate.Project) predicate.Project {
 	return predicate.Project(sql.AndPredicates(predicates...))

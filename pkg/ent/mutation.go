@@ -71,6 +71,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationconfig"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/invitecode"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectbinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectlink"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraserviceaccount"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/launchreaperstate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/lifecyclehook"
@@ -223,6 +225,8 @@ const (
 	TypeIntegrationConfig             = "IntegrationConfig"
 	TypeIntegrationUpdate             = "IntegrationUpdate"
 	TypeInviteCode                    = "InviteCode"
+	TypeJiraProjectBinding            = "JiraProjectBinding"
+	TypeJiraProjectLink               = "JiraProjectLink"
 	TypeJiraServiceAccount            = "JiraServiceAccount"
 	TypeLaunchReaperState             = "LaunchReaperState"
 	TypeLifecycleHook                 = "LifecycleHook"
@@ -71485,6 +71489,1906 @@ func (m *InviteCodeMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown InviteCode edge %s", name)
 }
 
+// JiraProjectBindingMutation represents an operation that mutates the JiraProjectBinding nodes in the graph.
+type JiraProjectBindingMutation struct {
+	config
+	op                          Op
+	typ                         string
+	id                          *uuid.UUID
+	cloud_id                    *string
+	jira_project_id             *string
+	jira_project_key            *string
+	verified_at                 *time.Time
+	verified_service_account_id *uuid.UUID
+	last_error_code             *string
+	checked_at                  *time.Time
+	created_by                  *string
+	created                     *time.Time
+	clearedFields               map[string]struct{}
+	link                        *uuid.UUID
+	clearedlink                 bool
+	done                        bool
+	oldValue                    func(context.Context) (*JiraProjectBinding, error)
+	predicates                  []predicate.JiraProjectBinding
+}
+
+var _ ent.Mutation = (*JiraProjectBindingMutation)(nil)
+
+// jiraprojectbindingOption allows management of the mutation configuration using functional options.
+type jiraprojectbindingOption func(*JiraProjectBindingMutation)
+
+// newJiraProjectBindingMutation creates new mutation for the JiraProjectBinding entity.
+func newJiraProjectBindingMutation(c config, op Op, opts ...jiraprojectbindingOption) *JiraProjectBindingMutation {
+	m := &JiraProjectBindingMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeJiraProjectBinding,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withJiraProjectBindingID sets the ID field of the mutation.
+func withJiraProjectBindingID(id uuid.UUID) jiraprojectbindingOption {
+	return func(m *JiraProjectBindingMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *JiraProjectBinding
+		)
+		m.oldValue = func(ctx context.Context) (*JiraProjectBinding, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().JiraProjectBinding.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withJiraProjectBinding sets the old JiraProjectBinding of the mutation.
+func withJiraProjectBinding(node *JiraProjectBinding) jiraprojectbindingOption {
+	return func(m *JiraProjectBindingMutation) {
+		m.oldValue = func(context.Context) (*JiraProjectBinding, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m JiraProjectBindingMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m JiraProjectBindingMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of JiraProjectBinding entities.
+func (m *JiraProjectBindingMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *JiraProjectBindingMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *JiraProjectBindingMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().JiraProjectBinding.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *JiraProjectBindingMutation) SetProjectID(u uuid.UUID) {
+	m.link = &u
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *JiraProjectBindingMutation) ProjectID() (r uuid.UUID, exists bool) {
+	v := m.link
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the JiraProjectBinding entity.
+// If the JiraProjectBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraProjectBindingMutation) OldProjectID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *JiraProjectBindingMutation) ResetProjectID() {
+	m.link = nil
+}
+
+// SetCloudID sets the "cloud_id" field.
+func (m *JiraProjectBindingMutation) SetCloudID(s string) {
+	m.cloud_id = &s
+}
+
+// CloudID returns the value of the "cloud_id" field in the mutation.
+func (m *JiraProjectBindingMutation) CloudID() (r string, exists bool) {
+	v := m.cloud_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCloudID returns the old "cloud_id" field's value of the JiraProjectBinding entity.
+// If the JiraProjectBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraProjectBindingMutation) OldCloudID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCloudID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCloudID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCloudID: %w", err)
+	}
+	return oldValue.CloudID, nil
+}
+
+// ResetCloudID resets all changes to the "cloud_id" field.
+func (m *JiraProjectBindingMutation) ResetCloudID() {
+	m.cloud_id = nil
+}
+
+// SetJiraProjectID sets the "jira_project_id" field.
+func (m *JiraProjectBindingMutation) SetJiraProjectID(s string) {
+	m.jira_project_id = &s
+}
+
+// JiraProjectID returns the value of the "jira_project_id" field in the mutation.
+func (m *JiraProjectBindingMutation) JiraProjectID() (r string, exists bool) {
+	v := m.jira_project_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldJiraProjectID returns the old "jira_project_id" field's value of the JiraProjectBinding entity.
+// If the JiraProjectBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraProjectBindingMutation) OldJiraProjectID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldJiraProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldJiraProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldJiraProjectID: %w", err)
+	}
+	return oldValue.JiraProjectID, nil
+}
+
+// ResetJiraProjectID resets all changes to the "jira_project_id" field.
+func (m *JiraProjectBindingMutation) ResetJiraProjectID() {
+	m.jira_project_id = nil
+}
+
+// SetJiraProjectKey sets the "jira_project_key" field.
+func (m *JiraProjectBindingMutation) SetJiraProjectKey(s string) {
+	m.jira_project_key = &s
+}
+
+// JiraProjectKey returns the value of the "jira_project_key" field in the mutation.
+func (m *JiraProjectBindingMutation) JiraProjectKey() (r string, exists bool) {
+	v := m.jira_project_key
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldJiraProjectKey returns the old "jira_project_key" field's value of the JiraProjectBinding entity.
+// If the JiraProjectBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraProjectBindingMutation) OldJiraProjectKey(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldJiraProjectKey is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldJiraProjectKey requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldJiraProjectKey: %w", err)
+	}
+	return oldValue.JiraProjectKey, nil
+}
+
+// ResetJiraProjectKey resets all changes to the "jira_project_key" field.
+func (m *JiraProjectBindingMutation) ResetJiraProjectKey() {
+	m.jira_project_key = nil
+}
+
+// SetVerifiedAt sets the "verified_at" field.
+func (m *JiraProjectBindingMutation) SetVerifiedAt(t time.Time) {
+	m.verified_at = &t
+}
+
+// VerifiedAt returns the value of the "verified_at" field in the mutation.
+func (m *JiraProjectBindingMutation) VerifiedAt() (r time.Time, exists bool) {
+	v := m.verified_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldVerifiedAt returns the old "verified_at" field's value of the JiraProjectBinding entity.
+// If the JiraProjectBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraProjectBindingMutation) OldVerifiedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldVerifiedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldVerifiedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVerifiedAt: %w", err)
+	}
+	return oldValue.VerifiedAt, nil
+}
+
+// ResetVerifiedAt resets all changes to the "verified_at" field.
+func (m *JiraProjectBindingMutation) ResetVerifiedAt() {
+	m.verified_at = nil
+}
+
+// SetVerifiedServiceAccountID sets the "verified_service_account_id" field.
+func (m *JiraProjectBindingMutation) SetVerifiedServiceAccountID(u uuid.UUID) {
+	m.verified_service_account_id = &u
+}
+
+// VerifiedServiceAccountID returns the value of the "verified_service_account_id" field in the mutation.
+func (m *JiraProjectBindingMutation) VerifiedServiceAccountID() (r uuid.UUID, exists bool) {
+	v := m.verified_service_account_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldVerifiedServiceAccountID returns the old "verified_service_account_id" field's value of the JiraProjectBinding entity.
+// If the JiraProjectBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraProjectBindingMutation) OldVerifiedServiceAccountID(ctx context.Context) (v *uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldVerifiedServiceAccountID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldVerifiedServiceAccountID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVerifiedServiceAccountID: %w", err)
+	}
+	return oldValue.VerifiedServiceAccountID, nil
+}
+
+// ClearVerifiedServiceAccountID clears the value of the "verified_service_account_id" field.
+func (m *JiraProjectBindingMutation) ClearVerifiedServiceAccountID() {
+	m.verified_service_account_id = nil
+	m.clearedFields[jiraprojectbinding.FieldVerifiedServiceAccountID] = struct{}{}
+}
+
+// VerifiedServiceAccountIDCleared returns if the "verified_service_account_id" field was cleared in this mutation.
+func (m *JiraProjectBindingMutation) VerifiedServiceAccountIDCleared() bool {
+	_, ok := m.clearedFields[jiraprojectbinding.FieldVerifiedServiceAccountID]
+	return ok
+}
+
+// ResetVerifiedServiceAccountID resets all changes to the "verified_service_account_id" field.
+func (m *JiraProjectBindingMutation) ResetVerifiedServiceAccountID() {
+	m.verified_service_account_id = nil
+	delete(m.clearedFields, jiraprojectbinding.FieldVerifiedServiceAccountID)
+}
+
+// SetLastErrorCode sets the "last_error_code" field.
+func (m *JiraProjectBindingMutation) SetLastErrorCode(s string) {
+	m.last_error_code = &s
+}
+
+// LastErrorCode returns the value of the "last_error_code" field in the mutation.
+func (m *JiraProjectBindingMutation) LastErrorCode() (r string, exists bool) {
+	v := m.last_error_code
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLastErrorCode returns the old "last_error_code" field's value of the JiraProjectBinding entity.
+// If the JiraProjectBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraProjectBindingMutation) OldLastErrorCode(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLastErrorCode is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLastErrorCode requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLastErrorCode: %w", err)
+	}
+	return oldValue.LastErrorCode, nil
+}
+
+// ClearLastErrorCode clears the value of the "last_error_code" field.
+func (m *JiraProjectBindingMutation) ClearLastErrorCode() {
+	m.last_error_code = nil
+	m.clearedFields[jiraprojectbinding.FieldLastErrorCode] = struct{}{}
+}
+
+// LastErrorCodeCleared returns if the "last_error_code" field was cleared in this mutation.
+func (m *JiraProjectBindingMutation) LastErrorCodeCleared() bool {
+	_, ok := m.clearedFields[jiraprojectbinding.FieldLastErrorCode]
+	return ok
+}
+
+// ResetLastErrorCode resets all changes to the "last_error_code" field.
+func (m *JiraProjectBindingMutation) ResetLastErrorCode() {
+	m.last_error_code = nil
+	delete(m.clearedFields, jiraprojectbinding.FieldLastErrorCode)
+}
+
+// SetCheckedAt sets the "checked_at" field.
+func (m *JiraProjectBindingMutation) SetCheckedAt(t time.Time) {
+	m.checked_at = &t
+}
+
+// CheckedAt returns the value of the "checked_at" field in the mutation.
+func (m *JiraProjectBindingMutation) CheckedAt() (r time.Time, exists bool) {
+	v := m.checked_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCheckedAt returns the old "checked_at" field's value of the JiraProjectBinding entity.
+// If the JiraProjectBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraProjectBindingMutation) OldCheckedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCheckedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCheckedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCheckedAt: %w", err)
+	}
+	return oldValue.CheckedAt, nil
+}
+
+// ClearCheckedAt clears the value of the "checked_at" field.
+func (m *JiraProjectBindingMutation) ClearCheckedAt() {
+	m.checked_at = nil
+	m.clearedFields[jiraprojectbinding.FieldCheckedAt] = struct{}{}
+}
+
+// CheckedAtCleared returns if the "checked_at" field was cleared in this mutation.
+func (m *JiraProjectBindingMutation) CheckedAtCleared() bool {
+	_, ok := m.clearedFields[jiraprojectbinding.FieldCheckedAt]
+	return ok
+}
+
+// ResetCheckedAt resets all changes to the "checked_at" field.
+func (m *JiraProjectBindingMutation) ResetCheckedAt() {
+	m.checked_at = nil
+	delete(m.clearedFields, jiraprojectbinding.FieldCheckedAt)
+}
+
+// SetCreatedBy sets the "created_by" field.
+func (m *JiraProjectBindingMutation) SetCreatedBy(s string) {
+	m.created_by = &s
+}
+
+// CreatedBy returns the value of the "created_by" field in the mutation.
+func (m *JiraProjectBindingMutation) CreatedBy() (r string, exists bool) {
+	v := m.created_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedBy returns the old "created_by" field's value of the JiraProjectBinding entity.
+// If the JiraProjectBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraProjectBindingMutation) OldCreatedBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedBy: %w", err)
+	}
+	return oldValue.CreatedBy, nil
+}
+
+// ClearCreatedBy clears the value of the "created_by" field.
+func (m *JiraProjectBindingMutation) ClearCreatedBy() {
+	m.created_by = nil
+	m.clearedFields[jiraprojectbinding.FieldCreatedBy] = struct{}{}
+}
+
+// CreatedByCleared returns if the "created_by" field was cleared in this mutation.
+func (m *JiraProjectBindingMutation) CreatedByCleared() bool {
+	_, ok := m.clearedFields[jiraprojectbinding.FieldCreatedBy]
+	return ok
+}
+
+// ResetCreatedBy resets all changes to the "created_by" field.
+func (m *JiraProjectBindingMutation) ResetCreatedBy() {
+	m.created_by = nil
+	delete(m.clearedFields, jiraprojectbinding.FieldCreatedBy)
+}
+
+// SetCreated sets the "created" field.
+func (m *JiraProjectBindingMutation) SetCreated(t time.Time) {
+	m.created = &t
+}
+
+// Created returns the value of the "created" field in the mutation.
+func (m *JiraProjectBindingMutation) Created() (r time.Time, exists bool) {
+	v := m.created
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreated returns the old "created" field's value of the JiraProjectBinding entity.
+// If the JiraProjectBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraProjectBindingMutation) OldCreated(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreated is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreated requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreated: %w", err)
+	}
+	return oldValue.Created, nil
+}
+
+// ResetCreated resets all changes to the "created" field.
+func (m *JiraProjectBindingMutation) ResetCreated() {
+	m.created = nil
+}
+
+// SetLinkID sets the "link" edge to the JiraProjectLink entity by id.
+func (m *JiraProjectBindingMutation) SetLinkID(id uuid.UUID) {
+	m.link = &id
+}
+
+// ClearLink clears the "link" edge to the JiraProjectLink entity.
+func (m *JiraProjectBindingMutation) ClearLink() {
+	m.clearedlink = true
+	m.clearedFields[jiraprojectbinding.FieldProjectID] = struct{}{}
+}
+
+// LinkCleared reports if the "link" edge to the JiraProjectLink entity was cleared.
+func (m *JiraProjectBindingMutation) LinkCleared() bool {
+	return m.clearedlink
+}
+
+// LinkID returns the "link" edge ID in the mutation.
+func (m *JiraProjectBindingMutation) LinkID() (id uuid.UUID, exists bool) {
+	if m.link != nil {
+		return *m.link, true
+	}
+	return
+}
+
+// LinkIDs returns the "link" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// LinkID instead. It exists only for internal usage by the builders.
+func (m *JiraProjectBindingMutation) LinkIDs() (ids []uuid.UUID) {
+	if id := m.link; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetLink resets all changes to the "link" edge.
+func (m *JiraProjectBindingMutation) ResetLink() {
+	m.link = nil
+	m.clearedlink = false
+}
+
+// Where appends a list predicates to the JiraProjectBindingMutation builder.
+func (m *JiraProjectBindingMutation) Where(ps ...predicate.JiraProjectBinding) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the JiraProjectBindingMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *JiraProjectBindingMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.JiraProjectBinding, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *JiraProjectBindingMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *JiraProjectBindingMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (JiraProjectBinding).
+func (m *JiraProjectBindingMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *JiraProjectBindingMutation) Fields() []string {
+	fields := make([]string, 0, 10)
+	if m.link != nil {
+		fields = append(fields, jiraprojectbinding.FieldProjectID)
+	}
+	if m.cloud_id != nil {
+		fields = append(fields, jiraprojectbinding.FieldCloudID)
+	}
+	if m.jira_project_id != nil {
+		fields = append(fields, jiraprojectbinding.FieldJiraProjectID)
+	}
+	if m.jira_project_key != nil {
+		fields = append(fields, jiraprojectbinding.FieldJiraProjectKey)
+	}
+	if m.verified_at != nil {
+		fields = append(fields, jiraprojectbinding.FieldVerifiedAt)
+	}
+	if m.verified_service_account_id != nil {
+		fields = append(fields, jiraprojectbinding.FieldVerifiedServiceAccountID)
+	}
+	if m.last_error_code != nil {
+		fields = append(fields, jiraprojectbinding.FieldLastErrorCode)
+	}
+	if m.checked_at != nil {
+		fields = append(fields, jiraprojectbinding.FieldCheckedAt)
+	}
+	if m.created_by != nil {
+		fields = append(fields, jiraprojectbinding.FieldCreatedBy)
+	}
+	if m.created != nil {
+		fields = append(fields, jiraprojectbinding.FieldCreated)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *JiraProjectBindingMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case jiraprojectbinding.FieldProjectID:
+		return m.ProjectID()
+	case jiraprojectbinding.FieldCloudID:
+		return m.CloudID()
+	case jiraprojectbinding.FieldJiraProjectID:
+		return m.JiraProjectID()
+	case jiraprojectbinding.FieldJiraProjectKey:
+		return m.JiraProjectKey()
+	case jiraprojectbinding.FieldVerifiedAt:
+		return m.VerifiedAt()
+	case jiraprojectbinding.FieldVerifiedServiceAccountID:
+		return m.VerifiedServiceAccountID()
+	case jiraprojectbinding.FieldLastErrorCode:
+		return m.LastErrorCode()
+	case jiraprojectbinding.FieldCheckedAt:
+		return m.CheckedAt()
+	case jiraprojectbinding.FieldCreatedBy:
+		return m.CreatedBy()
+	case jiraprojectbinding.FieldCreated:
+		return m.Created()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *JiraProjectBindingMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case jiraprojectbinding.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case jiraprojectbinding.FieldCloudID:
+		return m.OldCloudID(ctx)
+	case jiraprojectbinding.FieldJiraProjectID:
+		return m.OldJiraProjectID(ctx)
+	case jiraprojectbinding.FieldJiraProjectKey:
+		return m.OldJiraProjectKey(ctx)
+	case jiraprojectbinding.FieldVerifiedAt:
+		return m.OldVerifiedAt(ctx)
+	case jiraprojectbinding.FieldVerifiedServiceAccountID:
+		return m.OldVerifiedServiceAccountID(ctx)
+	case jiraprojectbinding.FieldLastErrorCode:
+		return m.OldLastErrorCode(ctx)
+	case jiraprojectbinding.FieldCheckedAt:
+		return m.OldCheckedAt(ctx)
+	case jiraprojectbinding.FieldCreatedBy:
+		return m.OldCreatedBy(ctx)
+	case jiraprojectbinding.FieldCreated:
+		return m.OldCreated(ctx)
+	}
+	return nil, fmt.Errorf("unknown JiraProjectBinding field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *JiraProjectBindingMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case jiraprojectbinding.FieldProjectID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case jiraprojectbinding.FieldCloudID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCloudID(v)
+		return nil
+	case jiraprojectbinding.FieldJiraProjectID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetJiraProjectID(v)
+		return nil
+	case jiraprojectbinding.FieldJiraProjectKey:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetJiraProjectKey(v)
+		return nil
+	case jiraprojectbinding.FieldVerifiedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetVerifiedAt(v)
+		return nil
+	case jiraprojectbinding.FieldVerifiedServiceAccountID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetVerifiedServiceAccountID(v)
+		return nil
+	case jiraprojectbinding.FieldLastErrorCode:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLastErrorCode(v)
+		return nil
+	case jiraprojectbinding.FieldCheckedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCheckedAt(v)
+		return nil
+	case jiraprojectbinding.FieldCreatedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedBy(v)
+		return nil
+	case jiraprojectbinding.FieldCreated:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreated(v)
+		return nil
+	}
+	return fmt.Errorf("unknown JiraProjectBinding field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *JiraProjectBindingMutation) AddedFields() []string {
+	return nil
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *JiraProjectBindingMutation) AddedField(name string) (ent.Value, bool) {
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *JiraProjectBindingMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown JiraProjectBinding numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *JiraProjectBindingMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(jiraprojectbinding.FieldVerifiedServiceAccountID) {
+		fields = append(fields, jiraprojectbinding.FieldVerifiedServiceAccountID)
+	}
+	if m.FieldCleared(jiraprojectbinding.FieldLastErrorCode) {
+		fields = append(fields, jiraprojectbinding.FieldLastErrorCode)
+	}
+	if m.FieldCleared(jiraprojectbinding.FieldCheckedAt) {
+		fields = append(fields, jiraprojectbinding.FieldCheckedAt)
+	}
+	if m.FieldCleared(jiraprojectbinding.FieldCreatedBy) {
+		fields = append(fields, jiraprojectbinding.FieldCreatedBy)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *JiraProjectBindingMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *JiraProjectBindingMutation) ClearField(name string) error {
+	switch name {
+	case jiraprojectbinding.FieldVerifiedServiceAccountID:
+		m.ClearVerifiedServiceAccountID()
+		return nil
+	case jiraprojectbinding.FieldLastErrorCode:
+		m.ClearLastErrorCode()
+		return nil
+	case jiraprojectbinding.FieldCheckedAt:
+		m.ClearCheckedAt()
+		return nil
+	case jiraprojectbinding.FieldCreatedBy:
+		m.ClearCreatedBy()
+		return nil
+	}
+	return fmt.Errorf("unknown JiraProjectBinding nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *JiraProjectBindingMutation) ResetField(name string) error {
+	switch name {
+	case jiraprojectbinding.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case jiraprojectbinding.FieldCloudID:
+		m.ResetCloudID()
+		return nil
+	case jiraprojectbinding.FieldJiraProjectID:
+		m.ResetJiraProjectID()
+		return nil
+	case jiraprojectbinding.FieldJiraProjectKey:
+		m.ResetJiraProjectKey()
+		return nil
+	case jiraprojectbinding.FieldVerifiedAt:
+		m.ResetVerifiedAt()
+		return nil
+	case jiraprojectbinding.FieldVerifiedServiceAccountID:
+		m.ResetVerifiedServiceAccountID()
+		return nil
+	case jiraprojectbinding.FieldLastErrorCode:
+		m.ResetLastErrorCode()
+		return nil
+	case jiraprojectbinding.FieldCheckedAt:
+		m.ResetCheckedAt()
+		return nil
+	case jiraprojectbinding.FieldCreatedBy:
+		m.ResetCreatedBy()
+		return nil
+	case jiraprojectbinding.FieldCreated:
+		m.ResetCreated()
+		return nil
+	}
+	return fmt.Errorf("unknown JiraProjectBinding field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *JiraProjectBindingMutation) AddedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.link != nil {
+		edges = append(edges, jiraprojectbinding.EdgeLink)
+	}
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *JiraProjectBindingMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case jiraprojectbinding.EdgeLink:
+		if id := m.link; id != nil {
+			return []ent.Value{*id}
+		}
+	}
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *JiraProjectBindingMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 1)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *JiraProjectBindingMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *JiraProjectBindingMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.clearedlink {
+		edges = append(edges, jiraprojectbinding.EdgeLink)
+	}
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *JiraProjectBindingMutation) EdgeCleared(name string) bool {
+	switch name {
+	case jiraprojectbinding.EdgeLink:
+		return m.clearedlink
+	}
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *JiraProjectBindingMutation) ClearEdge(name string) error {
+	switch name {
+	case jiraprojectbinding.EdgeLink:
+		m.ClearLink()
+		return nil
+	}
+	return fmt.Errorf("unknown JiraProjectBinding unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *JiraProjectBindingMutation) ResetEdge(name string) error {
+	switch name {
+	case jiraprojectbinding.EdgeLink:
+		m.ResetLink()
+		return nil
+	}
+	return fmt.Errorf("unknown JiraProjectBinding edge %s", name)
+}
+
+// JiraProjectLinkMutation represents an operation that mutates the JiraProjectLink nodes in the graph.
+type JiraProjectLinkMutation struct {
+	config
+	op                     Op
+	typ                    string
+	id                     *uuid.UUID
+	access_level           *jiraprojectlink.AccessLevel
+	triggers_enabled       *bool
+	status                 *store.JiraProjectLinkStatus
+	created_by             *string
+	created                *time.Time
+	updated                *time.Time
+	clearedFields          map[string]struct{}
+	project                *uuid.UUID
+	clearedproject         bool
+	service_account        *uuid.UUID
+	clearedservice_account bool
+	bindings               map[uuid.UUID]struct{}
+	removedbindings        map[uuid.UUID]struct{}
+	clearedbindings        bool
+	done                   bool
+	oldValue               func(context.Context) (*JiraProjectLink, error)
+	predicates             []predicate.JiraProjectLink
+}
+
+var _ ent.Mutation = (*JiraProjectLinkMutation)(nil)
+
+// jiraprojectlinkOption allows management of the mutation configuration using functional options.
+type jiraprojectlinkOption func(*JiraProjectLinkMutation)
+
+// newJiraProjectLinkMutation creates new mutation for the JiraProjectLink entity.
+func newJiraProjectLinkMutation(c config, op Op, opts ...jiraprojectlinkOption) *JiraProjectLinkMutation {
+	m := &JiraProjectLinkMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeJiraProjectLink,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withJiraProjectLinkID sets the ID field of the mutation.
+func withJiraProjectLinkID(id uuid.UUID) jiraprojectlinkOption {
+	return func(m *JiraProjectLinkMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *JiraProjectLink
+		)
+		m.oldValue = func(ctx context.Context) (*JiraProjectLink, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().JiraProjectLink.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withJiraProjectLink sets the old JiraProjectLink of the mutation.
+func withJiraProjectLink(node *JiraProjectLink) jiraprojectlinkOption {
+	return func(m *JiraProjectLinkMutation) {
+		m.oldValue = func(context.Context) (*JiraProjectLink, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m JiraProjectLinkMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m JiraProjectLinkMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of JiraProjectLink entities.
+func (m *JiraProjectLinkMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *JiraProjectLinkMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *JiraProjectLinkMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().JiraProjectLink.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *JiraProjectLinkMutation) SetProjectID(u uuid.UUID) {
+	m.project = &u
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *JiraProjectLinkMutation) ProjectID() (r uuid.UUID, exists bool) {
+	v := m.project
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the JiraProjectLink entity.
+// If the JiraProjectLink object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraProjectLinkMutation) OldProjectID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *JiraProjectLinkMutation) ResetProjectID() {
+	m.project = nil
+}
+
+// SetServiceAccountID sets the "service_account_id" field.
+func (m *JiraProjectLinkMutation) SetServiceAccountID(u uuid.UUID) {
+	m.service_account = &u
+}
+
+// ServiceAccountID returns the value of the "service_account_id" field in the mutation.
+func (m *JiraProjectLinkMutation) ServiceAccountID() (r uuid.UUID, exists bool) {
+	v := m.service_account
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldServiceAccountID returns the old "service_account_id" field's value of the JiraProjectLink entity.
+// If the JiraProjectLink object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraProjectLinkMutation) OldServiceAccountID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldServiceAccountID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldServiceAccountID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldServiceAccountID: %w", err)
+	}
+	return oldValue.ServiceAccountID, nil
+}
+
+// ResetServiceAccountID resets all changes to the "service_account_id" field.
+func (m *JiraProjectLinkMutation) ResetServiceAccountID() {
+	m.service_account = nil
+}
+
+// SetAccessLevel sets the "access_level" field.
+func (m *JiraProjectLinkMutation) SetAccessLevel(jl jiraprojectlink.AccessLevel) {
+	m.access_level = &jl
+}
+
+// AccessLevel returns the value of the "access_level" field in the mutation.
+func (m *JiraProjectLinkMutation) AccessLevel() (r jiraprojectlink.AccessLevel, exists bool) {
+	v := m.access_level
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAccessLevel returns the old "access_level" field's value of the JiraProjectLink entity.
+// If the JiraProjectLink object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraProjectLinkMutation) OldAccessLevel(ctx context.Context) (v jiraprojectlink.AccessLevel, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAccessLevel is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAccessLevel requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAccessLevel: %w", err)
+	}
+	return oldValue.AccessLevel, nil
+}
+
+// ResetAccessLevel resets all changes to the "access_level" field.
+func (m *JiraProjectLinkMutation) ResetAccessLevel() {
+	m.access_level = nil
+}
+
+// SetTriggersEnabled sets the "triggers_enabled" field.
+func (m *JiraProjectLinkMutation) SetTriggersEnabled(b bool) {
+	m.triggers_enabled = &b
+}
+
+// TriggersEnabled returns the value of the "triggers_enabled" field in the mutation.
+func (m *JiraProjectLinkMutation) TriggersEnabled() (r bool, exists bool) {
+	v := m.triggers_enabled
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTriggersEnabled returns the old "triggers_enabled" field's value of the JiraProjectLink entity.
+// If the JiraProjectLink object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraProjectLinkMutation) OldTriggersEnabled(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTriggersEnabled is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTriggersEnabled requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTriggersEnabled: %w", err)
+	}
+	return oldValue.TriggersEnabled, nil
+}
+
+// ResetTriggersEnabled resets all changes to the "triggers_enabled" field.
+func (m *JiraProjectLinkMutation) ResetTriggersEnabled() {
+	m.triggers_enabled = nil
+}
+
+// SetStatus sets the "status" field.
+func (m *JiraProjectLinkMutation) SetStatus(spls store.JiraProjectLinkStatus) {
+	m.status = &spls
+}
+
+// Status returns the value of the "status" field in the mutation.
+func (m *JiraProjectLinkMutation) Status() (r store.JiraProjectLinkStatus, exists bool) {
+	v := m.status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStatus returns the old "status" field's value of the JiraProjectLink entity.
+// If the JiraProjectLink object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraProjectLinkMutation) OldStatus(ctx context.Context) (v store.JiraProjectLinkStatus, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStatus: %w", err)
+	}
+	return oldValue.Status, nil
+}
+
+// ClearStatus clears the value of the "status" field.
+func (m *JiraProjectLinkMutation) ClearStatus() {
+	m.status = nil
+	m.clearedFields[jiraprojectlink.FieldStatus] = struct{}{}
+}
+
+// StatusCleared returns if the "status" field was cleared in this mutation.
+func (m *JiraProjectLinkMutation) StatusCleared() bool {
+	_, ok := m.clearedFields[jiraprojectlink.FieldStatus]
+	return ok
+}
+
+// ResetStatus resets all changes to the "status" field.
+func (m *JiraProjectLinkMutation) ResetStatus() {
+	m.status = nil
+	delete(m.clearedFields, jiraprojectlink.FieldStatus)
+}
+
+// SetCreatedBy sets the "created_by" field.
+func (m *JiraProjectLinkMutation) SetCreatedBy(s string) {
+	m.created_by = &s
+}
+
+// CreatedBy returns the value of the "created_by" field in the mutation.
+func (m *JiraProjectLinkMutation) CreatedBy() (r string, exists bool) {
+	v := m.created_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedBy returns the old "created_by" field's value of the JiraProjectLink entity.
+// If the JiraProjectLink object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraProjectLinkMutation) OldCreatedBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedBy: %w", err)
+	}
+	return oldValue.CreatedBy, nil
+}
+
+// ClearCreatedBy clears the value of the "created_by" field.
+func (m *JiraProjectLinkMutation) ClearCreatedBy() {
+	m.created_by = nil
+	m.clearedFields[jiraprojectlink.FieldCreatedBy] = struct{}{}
+}
+
+// CreatedByCleared returns if the "created_by" field was cleared in this mutation.
+func (m *JiraProjectLinkMutation) CreatedByCleared() bool {
+	_, ok := m.clearedFields[jiraprojectlink.FieldCreatedBy]
+	return ok
+}
+
+// ResetCreatedBy resets all changes to the "created_by" field.
+func (m *JiraProjectLinkMutation) ResetCreatedBy() {
+	m.created_by = nil
+	delete(m.clearedFields, jiraprojectlink.FieldCreatedBy)
+}
+
+// SetCreated sets the "created" field.
+func (m *JiraProjectLinkMutation) SetCreated(t time.Time) {
+	m.created = &t
+}
+
+// Created returns the value of the "created" field in the mutation.
+func (m *JiraProjectLinkMutation) Created() (r time.Time, exists bool) {
+	v := m.created
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreated returns the old "created" field's value of the JiraProjectLink entity.
+// If the JiraProjectLink object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraProjectLinkMutation) OldCreated(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreated is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreated requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreated: %w", err)
+	}
+	return oldValue.Created, nil
+}
+
+// ResetCreated resets all changes to the "created" field.
+func (m *JiraProjectLinkMutation) ResetCreated() {
+	m.created = nil
+}
+
+// SetUpdated sets the "updated" field.
+func (m *JiraProjectLinkMutation) SetUpdated(t time.Time) {
+	m.updated = &t
+}
+
+// Updated returns the value of the "updated" field in the mutation.
+func (m *JiraProjectLinkMutation) Updated() (r time.Time, exists bool) {
+	v := m.updated
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdated returns the old "updated" field's value of the JiraProjectLink entity.
+// If the JiraProjectLink object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *JiraProjectLinkMutation) OldUpdated(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdated is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdated requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdated: %w", err)
+	}
+	return oldValue.Updated, nil
+}
+
+// ResetUpdated resets all changes to the "updated" field.
+func (m *JiraProjectLinkMutation) ResetUpdated() {
+	m.updated = nil
+}
+
+// ClearProject clears the "project" edge to the Project entity.
+func (m *JiraProjectLinkMutation) ClearProject() {
+	m.clearedproject = true
+	m.clearedFields[jiraprojectlink.FieldProjectID] = struct{}{}
+}
+
+// ProjectCleared reports if the "project" edge to the Project entity was cleared.
+func (m *JiraProjectLinkMutation) ProjectCleared() bool {
+	return m.clearedproject
+}
+
+// ProjectIDs returns the "project" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// ProjectID instead. It exists only for internal usage by the builders.
+func (m *JiraProjectLinkMutation) ProjectIDs() (ids []uuid.UUID) {
+	if id := m.project; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetProject resets all changes to the "project" edge.
+func (m *JiraProjectLinkMutation) ResetProject() {
+	m.project = nil
+	m.clearedproject = false
+}
+
+// ClearServiceAccount clears the "service_account" edge to the JiraServiceAccount entity.
+func (m *JiraProjectLinkMutation) ClearServiceAccount() {
+	m.clearedservice_account = true
+	m.clearedFields[jiraprojectlink.FieldServiceAccountID] = struct{}{}
+}
+
+// ServiceAccountCleared reports if the "service_account" edge to the JiraServiceAccount entity was cleared.
+func (m *JiraProjectLinkMutation) ServiceAccountCleared() bool {
+	return m.clearedservice_account
+}
+
+// ServiceAccountIDs returns the "service_account" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// ServiceAccountID instead. It exists only for internal usage by the builders.
+func (m *JiraProjectLinkMutation) ServiceAccountIDs() (ids []uuid.UUID) {
+	if id := m.service_account; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetServiceAccount resets all changes to the "service_account" edge.
+func (m *JiraProjectLinkMutation) ResetServiceAccount() {
+	m.service_account = nil
+	m.clearedservice_account = false
+}
+
+// AddBindingIDs adds the "bindings" edge to the JiraProjectBinding entity by ids.
+func (m *JiraProjectLinkMutation) AddBindingIDs(ids ...uuid.UUID) {
+	if m.bindings == nil {
+		m.bindings = make(map[uuid.UUID]struct{})
+	}
+	for i := range ids {
+		m.bindings[ids[i]] = struct{}{}
+	}
+}
+
+// ClearBindings clears the "bindings" edge to the JiraProjectBinding entity.
+func (m *JiraProjectLinkMutation) ClearBindings() {
+	m.clearedbindings = true
+}
+
+// BindingsCleared reports if the "bindings" edge to the JiraProjectBinding entity was cleared.
+func (m *JiraProjectLinkMutation) BindingsCleared() bool {
+	return m.clearedbindings
+}
+
+// RemoveBindingIDs removes the "bindings" edge to the JiraProjectBinding entity by IDs.
+func (m *JiraProjectLinkMutation) RemoveBindingIDs(ids ...uuid.UUID) {
+	if m.removedbindings == nil {
+		m.removedbindings = make(map[uuid.UUID]struct{})
+	}
+	for i := range ids {
+		delete(m.bindings, ids[i])
+		m.removedbindings[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedBindings returns the removed IDs of the "bindings" edge to the JiraProjectBinding entity.
+func (m *JiraProjectLinkMutation) RemovedBindingsIDs() (ids []uuid.UUID) {
+	for id := range m.removedbindings {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// BindingsIDs returns the "bindings" edge IDs in the mutation.
+func (m *JiraProjectLinkMutation) BindingsIDs() (ids []uuid.UUID) {
+	for id := range m.bindings {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetBindings resets all changes to the "bindings" edge.
+func (m *JiraProjectLinkMutation) ResetBindings() {
+	m.bindings = nil
+	m.clearedbindings = false
+	m.removedbindings = nil
+}
+
+// Where appends a list predicates to the JiraProjectLinkMutation builder.
+func (m *JiraProjectLinkMutation) Where(ps ...predicate.JiraProjectLink) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the JiraProjectLinkMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *JiraProjectLinkMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.JiraProjectLink, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *JiraProjectLinkMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *JiraProjectLinkMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (JiraProjectLink).
+func (m *JiraProjectLinkMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *JiraProjectLinkMutation) Fields() []string {
+	fields := make([]string, 0, 8)
+	if m.project != nil {
+		fields = append(fields, jiraprojectlink.FieldProjectID)
+	}
+	if m.service_account != nil {
+		fields = append(fields, jiraprojectlink.FieldServiceAccountID)
+	}
+	if m.access_level != nil {
+		fields = append(fields, jiraprojectlink.FieldAccessLevel)
+	}
+	if m.triggers_enabled != nil {
+		fields = append(fields, jiraprojectlink.FieldTriggersEnabled)
+	}
+	if m.status != nil {
+		fields = append(fields, jiraprojectlink.FieldStatus)
+	}
+	if m.created_by != nil {
+		fields = append(fields, jiraprojectlink.FieldCreatedBy)
+	}
+	if m.created != nil {
+		fields = append(fields, jiraprojectlink.FieldCreated)
+	}
+	if m.updated != nil {
+		fields = append(fields, jiraprojectlink.FieldUpdated)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *JiraProjectLinkMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case jiraprojectlink.FieldProjectID:
+		return m.ProjectID()
+	case jiraprojectlink.FieldServiceAccountID:
+		return m.ServiceAccountID()
+	case jiraprojectlink.FieldAccessLevel:
+		return m.AccessLevel()
+	case jiraprojectlink.FieldTriggersEnabled:
+		return m.TriggersEnabled()
+	case jiraprojectlink.FieldStatus:
+		return m.Status()
+	case jiraprojectlink.FieldCreatedBy:
+		return m.CreatedBy()
+	case jiraprojectlink.FieldCreated:
+		return m.Created()
+	case jiraprojectlink.FieldUpdated:
+		return m.Updated()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *JiraProjectLinkMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case jiraprojectlink.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case jiraprojectlink.FieldServiceAccountID:
+		return m.OldServiceAccountID(ctx)
+	case jiraprojectlink.FieldAccessLevel:
+		return m.OldAccessLevel(ctx)
+	case jiraprojectlink.FieldTriggersEnabled:
+		return m.OldTriggersEnabled(ctx)
+	case jiraprojectlink.FieldStatus:
+		return m.OldStatus(ctx)
+	case jiraprojectlink.FieldCreatedBy:
+		return m.OldCreatedBy(ctx)
+	case jiraprojectlink.FieldCreated:
+		return m.OldCreated(ctx)
+	case jiraprojectlink.FieldUpdated:
+		return m.OldUpdated(ctx)
+	}
+	return nil, fmt.Errorf("unknown JiraProjectLink field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *JiraProjectLinkMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case jiraprojectlink.FieldProjectID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case jiraprojectlink.FieldServiceAccountID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetServiceAccountID(v)
+		return nil
+	case jiraprojectlink.FieldAccessLevel:
+		v, ok := value.(jiraprojectlink.AccessLevel)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAccessLevel(v)
+		return nil
+	case jiraprojectlink.FieldTriggersEnabled:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTriggersEnabled(v)
+		return nil
+	case jiraprojectlink.FieldStatus:
+		v, ok := value.(store.JiraProjectLinkStatus)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStatus(v)
+		return nil
+	case jiraprojectlink.FieldCreatedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedBy(v)
+		return nil
+	case jiraprojectlink.FieldCreated:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreated(v)
+		return nil
+	case jiraprojectlink.FieldUpdated:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdated(v)
+		return nil
+	}
+	return fmt.Errorf("unknown JiraProjectLink field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *JiraProjectLinkMutation) AddedFields() []string {
+	return nil
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *JiraProjectLinkMutation) AddedField(name string) (ent.Value, bool) {
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *JiraProjectLinkMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown JiraProjectLink numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *JiraProjectLinkMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(jiraprojectlink.FieldStatus) {
+		fields = append(fields, jiraprojectlink.FieldStatus)
+	}
+	if m.FieldCleared(jiraprojectlink.FieldCreatedBy) {
+		fields = append(fields, jiraprojectlink.FieldCreatedBy)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *JiraProjectLinkMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *JiraProjectLinkMutation) ClearField(name string) error {
+	switch name {
+	case jiraprojectlink.FieldStatus:
+		m.ClearStatus()
+		return nil
+	case jiraprojectlink.FieldCreatedBy:
+		m.ClearCreatedBy()
+		return nil
+	}
+	return fmt.Errorf("unknown JiraProjectLink nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *JiraProjectLinkMutation) ResetField(name string) error {
+	switch name {
+	case jiraprojectlink.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case jiraprojectlink.FieldServiceAccountID:
+		m.ResetServiceAccountID()
+		return nil
+	case jiraprojectlink.FieldAccessLevel:
+		m.ResetAccessLevel()
+		return nil
+	case jiraprojectlink.FieldTriggersEnabled:
+		m.ResetTriggersEnabled()
+		return nil
+	case jiraprojectlink.FieldStatus:
+		m.ResetStatus()
+		return nil
+	case jiraprojectlink.FieldCreatedBy:
+		m.ResetCreatedBy()
+		return nil
+	case jiraprojectlink.FieldCreated:
+		m.ResetCreated()
+		return nil
+	case jiraprojectlink.FieldUpdated:
+		m.ResetUpdated()
+		return nil
+	}
+	return fmt.Errorf("unknown JiraProjectLink field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *JiraProjectLinkMutation) AddedEdges() []string {
+	edges := make([]string, 0, 3)
+	if m.project != nil {
+		edges = append(edges, jiraprojectlink.EdgeProject)
+	}
+	if m.service_account != nil {
+		edges = append(edges, jiraprojectlink.EdgeServiceAccount)
+	}
+	if m.bindings != nil {
+		edges = append(edges, jiraprojectlink.EdgeBindings)
+	}
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *JiraProjectLinkMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case jiraprojectlink.EdgeProject:
+		if id := m.project; id != nil {
+			return []ent.Value{*id}
+		}
+	case jiraprojectlink.EdgeServiceAccount:
+		if id := m.service_account; id != nil {
+			return []ent.Value{*id}
+		}
+	case jiraprojectlink.EdgeBindings:
+		ids := make([]ent.Value, 0, len(m.bindings))
+		for id := range m.bindings {
+			ids = append(ids, id)
+		}
+		return ids
+	}
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *JiraProjectLinkMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 3)
+	if m.removedbindings != nil {
+		edges = append(edges, jiraprojectlink.EdgeBindings)
+	}
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *JiraProjectLinkMutation) RemovedIDs(name string) []ent.Value {
+	switch name {
+	case jiraprojectlink.EdgeBindings:
+		ids := make([]ent.Value, 0, len(m.removedbindings))
+		for id := range m.removedbindings {
+			ids = append(ids, id)
+		}
+		return ids
+	}
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *JiraProjectLinkMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 3)
+	if m.clearedproject {
+		edges = append(edges, jiraprojectlink.EdgeProject)
+	}
+	if m.clearedservice_account {
+		edges = append(edges, jiraprojectlink.EdgeServiceAccount)
+	}
+	if m.clearedbindings {
+		edges = append(edges, jiraprojectlink.EdgeBindings)
+	}
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *JiraProjectLinkMutation) EdgeCleared(name string) bool {
+	switch name {
+	case jiraprojectlink.EdgeProject:
+		return m.clearedproject
+	case jiraprojectlink.EdgeServiceAccount:
+		return m.clearedservice_account
+	case jiraprojectlink.EdgeBindings:
+		return m.clearedbindings
+	}
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *JiraProjectLinkMutation) ClearEdge(name string) error {
+	switch name {
+	case jiraprojectlink.EdgeProject:
+		m.ClearProject()
+		return nil
+	case jiraprojectlink.EdgeServiceAccount:
+		m.ClearServiceAccount()
+		return nil
+	}
+	return fmt.Errorf("unknown JiraProjectLink unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *JiraProjectLinkMutation) ResetEdge(name string) error {
+	switch name {
+	case jiraprojectlink.EdgeProject:
+		m.ResetProject()
+		return nil
+	case jiraprojectlink.EdgeServiceAccount:
+		m.ResetServiceAccount()
+		return nil
+	case jiraprojectlink.EdgeBindings:
+		m.ResetBindings()
+		return nil
+	}
+	return fmt.Errorf("unknown JiraProjectLink edge %s", name)
+}
+
 // JiraServiceAccountMutation represents an operation that mutates the JiraServiceAccount nodes in the graph.
 type JiraServiceAccountMutation struct {
 	config
@@ -71506,6 +73410,9 @@ type JiraServiceAccountMutation struct {
 	created              *time.Time
 	updated              *time.Time
 	clearedFields        map[string]struct{}
+	project_links        map[uuid.UUID]struct{}
+	removedproject_links map[uuid.UUID]struct{}
+	clearedproject_links bool
 	done                 bool
 	oldValue             func(context.Context) (*JiraServiceAccount, error)
 	predicates           []predicate.JiraServiceAccount
@@ -72164,6 +74071,60 @@ func (m *JiraServiceAccountMutation) ResetUpdated() {
 	m.updated = nil
 }
 
+// AddProjectLinkIDs adds the "project_links" edge to the JiraProjectLink entity by ids.
+func (m *JiraServiceAccountMutation) AddProjectLinkIDs(ids ...uuid.UUID) {
+	if m.project_links == nil {
+		m.project_links = make(map[uuid.UUID]struct{})
+	}
+	for i := range ids {
+		m.project_links[ids[i]] = struct{}{}
+	}
+}
+
+// ClearProjectLinks clears the "project_links" edge to the JiraProjectLink entity.
+func (m *JiraServiceAccountMutation) ClearProjectLinks() {
+	m.clearedproject_links = true
+}
+
+// ProjectLinksCleared reports if the "project_links" edge to the JiraProjectLink entity was cleared.
+func (m *JiraServiceAccountMutation) ProjectLinksCleared() bool {
+	return m.clearedproject_links
+}
+
+// RemoveProjectLinkIDs removes the "project_links" edge to the JiraProjectLink entity by IDs.
+func (m *JiraServiceAccountMutation) RemoveProjectLinkIDs(ids ...uuid.UUID) {
+	if m.removedproject_links == nil {
+		m.removedproject_links = make(map[uuid.UUID]struct{})
+	}
+	for i := range ids {
+		delete(m.project_links, ids[i])
+		m.removedproject_links[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedProjectLinks returns the removed IDs of the "project_links" edge to the JiraProjectLink entity.
+func (m *JiraServiceAccountMutation) RemovedProjectLinksIDs() (ids []uuid.UUID) {
+	for id := range m.removedproject_links {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ProjectLinksIDs returns the "project_links" edge IDs in the mutation.
+func (m *JiraServiceAccountMutation) ProjectLinksIDs() (ids []uuid.UUID) {
+	for id := range m.project_links {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetProjectLinks resets all changes to the "project_links" edge.
+func (m *JiraServiceAccountMutation) ResetProjectLinks() {
+	m.project_links = nil
+	m.clearedproject_links = false
+	m.removedproject_links = nil
+}
+
 // Where appends a list predicates to the JiraServiceAccountMutation builder.
 func (m *JiraServiceAccountMutation) Where(ps ...predicate.JiraServiceAccount) {
 	m.predicates = append(m.predicates, ps...)
@@ -72534,49 +74495,85 @@ func (m *JiraServiceAccountMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *JiraServiceAccountMutation) AddedEdges() []string {
-	edges := make([]string, 0, 0)
+	edges := make([]string, 0, 1)
+	if m.project_links != nil {
+		edges = append(edges, jiraserviceaccount.EdgeProjectLinks)
+	}
 	return edges
 }
 
 // AddedIDs returns all IDs (to other nodes) that were added for the given edge
 // name in this mutation.
 func (m *JiraServiceAccountMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case jiraserviceaccount.EdgeProjectLinks:
+		ids := make([]ent.Value, 0, len(m.project_links))
+		for id := range m.project_links {
+			ids = append(ids, id)
+		}
+		return ids
+	}
 	return nil
 }
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *JiraServiceAccountMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 0)
+	edges := make([]string, 0, 1)
+	if m.removedproject_links != nil {
+		edges = append(edges, jiraserviceaccount.EdgeProjectLinks)
+	}
 	return edges
 }
 
 // RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
 // the given name in this mutation.
 func (m *JiraServiceAccountMutation) RemovedIDs(name string) []ent.Value {
+	switch name {
+	case jiraserviceaccount.EdgeProjectLinks:
+		ids := make([]ent.Value, 0, len(m.removedproject_links))
+		for id := range m.removedproject_links {
+			ids = append(ids, id)
+		}
+		return ids
+	}
 	return nil
 }
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *JiraServiceAccountMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 0)
+	edges := make([]string, 0, 1)
+	if m.clearedproject_links {
+		edges = append(edges, jiraserviceaccount.EdgeProjectLinks)
+	}
 	return edges
 }
 
 // EdgeCleared returns a boolean which indicates if the edge with the given name
 // was cleared in this mutation.
 func (m *JiraServiceAccountMutation) EdgeCleared(name string) bool {
+	switch name {
+	case jiraserviceaccount.EdgeProjectLinks:
+		return m.clearedproject_links
+	}
 	return false
 }
 
 // ClearEdge clears the value of the edge with the given name. It returns an error
 // if that edge is not defined in the schema.
 func (m *JiraServiceAccountMutation) ClearEdge(name string) error {
+	switch name {
+	}
 	return fmt.Errorf("unknown JiraServiceAccount unique edge %s", name)
 }
 
 // ResetEdge resets all changes to the edge with the given name in this mutation.
 // It returns an error if the edge is not defined in the schema.
 func (m *JiraServiceAccountMutation) ResetEdge(name string) error {
+	switch name {
+	case jiraserviceaccount.EdgeProjectLinks:
+		m.ResetProjectLinks()
+		return nil
+	}
 	return fmt.Errorf("unknown JiraServiceAccount edge %s", name)
 }
 
@@ -95415,6 +97412,8 @@ type ProjectMutation struct {
 	clearedagents                      bool
 	git_ssh_key                        *uuid.UUID
 	clearedgit_ssh_key                 bool
+	jira_link                          *uuid.UUID
+	clearedjira_link                   bool
 	done                               bool
 	oldValue                           func(context.Context) (*Project, error)
 	predicates                         []predicate.Project
@@ -96681,6 +98680,45 @@ func (m *ProjectMutation) ResetGitSSHKey() {
 	m.clearedgit_ssh_key = false
 }
 
+// SetJiraLinkID sets the "jira_link" edge to the JiraProjectLink entity by id.
+func (m *ProjectMutation) SetJiraLinkID(id uuid.UUID) {
+	m.jira_link = &id
+}
+
+// ClearJiraLink clears the "jira_link" edge to the JiraProjectLink entity.
+func (m *ProjectMutation) ClearJiraLink() {
+	m.clearedjira_link = true
+}
+
+// JiraLinkCleared reports if the "jira_link" edge to the JiraProjectLink entity was cleared.
+func (m *ProjectMutation) JiraLinkCleared() bool {
+	return m.clearedjira_link
+}
+
+// JiraLinkID returns the "jira_link" edge ID in the mutation.
+func (m *ProjectMutation) JiraLinkID() (id uuid.UUID, exists bool) {
+	if m.jira_link != nil {
+		return *m.jira_link, true
+	}
+	return
+}
+
+// JiraLinkIDs returns the "jira_link" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// JiraLinkID instead. It exists only for internal usage by the builders.
+func (m *ProjectMutation) JiraLinkIDs() (ids []uuid.UUID) {
+	if id := m.jira_link; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetJiraLink resets all changes to the "jira_link" edge.
+func (m *ProjectMutation) ResetJiraLink() {
+	m.jira_link = nil
+	m.clearedjira_link = false
+}
+
 // Where appends a list predicates to the ProjectMutation builder.
 func (m *ProjectMutation) Where(ps ...predicate.Project) {
 	m.predicates = append(m.predicates, ps...)
@@ -97303,12 +99341,15 @@ func (m *ProjectMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *ProjectMutation) AddedEdges() []string {
-	edges := make([]string, 0, 2)
+	edges := make([]string, 0, 3)
 	if m.agents != nil {
 		edges = append(edges, project.EdgeAgents)
 	}
 	if m.git_ssh_key != nil {
 		edges = append(edges, project.EdgeGitSSHKey)
+	}
+	if m.jira_link != nil {
+		edges = append(edges, project.EdgeJiraLink)
 	}
 	return edges
 }
@@ -97327,13 +99368,17 @@ func (m *ProjectMutation) AddedIDs(name string) []ent.Value {
 		if id := m.git_ssh_key; id != nil {
 			return []ent.Value{*id}
 		}
+	case project.EdgeJiraLink:
+		if id := m.jira_link; id != nil {
+			return []ent.Value{*id}
+		}
 	}
 	return nil
 }
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *ProjectMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 2)
+	edges := make([]string, 0, 3)
 	if m.removedagents != nil {
 		edges = append(edges, project.EdgeAgents)
 	}
@@ -97356,12 +99401,15 @@ func (m *ProjectMutation) RemovedIDs(name string) []ent.Value {
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *ProjectMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 2)
+	edges := make([]string, 0, 3)
 	if m.clearedagents {
 		edges = append(edges, project.EdgeAgents)
 	}
 	if m.clearedgit_ssh_key {
 		edges = append(edges, project.EdgeGitSSHKey)
+	}
+	if m.clearedjira_link {
+		edges = append(edges, project.EdgeJiraLink)
 	}
 	return edges
 }
@@ -97374,6 +99422,8 @@ func (m *ProjectMutation) EdgeCleared(name string) bool {
 		return m.clearedagents
 	case project.EdgeGitSSHKey:
 		return m.clearedgit_ssh_key
+	case project.EdgeJiraLink:
+		return m.clearedjira_link
 	}
 	return false
 }
@@ -97384,6 +99434,9 @@ func (m *ProjectMutation) ClearEdge(name string) error {
 	switch name {
 	case project.EdgeGitSSHKey:
 		m.ClearGitSSHKey()
+		return nil
+	case project.EdgeJiraLink:
+		m.ClearJiraLink()
 		return nil
 	}
 	return fmt.Errorf("unknown Project unique edge %s", name)
@@ -97398,6 +99451,9 @@ func (m *ProjectMutation) ResetEdge(name string) error {
 		return nil
 	case project.EdgeGitSSHKey:
 		m.ResetGitSSHKey()
+		return nil
+	case project.EdgeJiraLink:
+		m.ResetJiraLink()
 		return nil
 	}
 	return fmt.Errorf("unknown Project edge %s", name)

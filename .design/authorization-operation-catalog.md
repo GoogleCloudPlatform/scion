@@ -178,6 +178,9 @@
 - [trigger.github.options.read](#triggergithuboptionsread) — Read GitHub preset field options (labels, branches, or commands_in_use) for a project behind requireGitHubTriggers
 - [project.github.installation.bind](#projectgithubinstallationbind) — Bind a GitHub App installation to a project (admin only: also requires hub.github_app.update)
 - [project.github.write](#projectgithubwrite) — Change a project's GitHub installation, status check, GitHub permissions and git identity
+- [project.jira.read](#projectjiraread) — Read a project's unified Jira Cloud link, bindings, sharing summary, and capability flags (agents may read; 404 when hub.jira_integration is off)
+- [project.jira.bindings.write](#projectjirabindingswrite) — Bind or unbind a Jira Cloud project on a Scion project with access proof (project.update or hub.jira.update, interactive session only; 404 when hub.jira_integration is off)
+- [project.jira.verify](#projectjiraverify) — Re-prove a Scion project's Jira project bindings with its assigned Atlassian service account (project.update or hub.jira.update, interactive session only; 404 when hub.jira_integration is off)
 - [project.members.assignableroles](#projectmembersassignableroles) — List the roles the caller may assign in a project
 - [project.triggersources.github.read](#projecttriggersourcesgithubread) — Read a project's GitHub trigger source settings, readiness, and repository routing status
 - [project.triggersources.github.update](#projecttriggersourcesgithubupdate) — Update a project's GitHub trigger source unmatched-command reply settings
@@ -402,6 +405,9 @@
 - [hub.githubapp.config.update](#hubgithubappconfigupdate) — Update the GitHub App configuration, which sets the hub's app credentials; an interactive session only
 - [hub.jira.read](#hubjiraread) — Read Jira Cloud site configuration and readiness (404 when hub.jira_integration is off)
 - [hub.jira.update](#hubjiraupdate) — Update Jira Cloud site configuration (interactive session only; 404 when hub.jira_integration is off)
+- [hub.jira.delete](#hubjiradelete) — Disconnect the Jira Cloud site configuration (409 while links exist unless ?force=true; interactive session only; 404 when hub.jira_integration is off)
+- [hub.jira.project.assign](#hubjiraprojectassign) — Assign, reassign, or unassign a Hub-pool Atlassian service account on a Scion project (hub.jira.update, interactive session only; 404 when hub.jira_integration is off)
+- [hub.jira.links.list](#hubjiralinkslist) — List all Jira-linked Scion projects with their assigned Atlassian service account, access level, bindings, and status (404 when hub.jira_integration is off)
 - [hub.jira.webhook.rotate](#hubjirawebhookrotate) — Rotate the Jira Cloud webhook signing secret (returns the new secret once; interactive session only; 404 when hub.jira_integration is off)
 - [hub.jira.asa.list](#hubjiraasalist) — List Hub-pool Jira Atlassian service accounts without returning secrets (404 when hub.jira_integration is off)
 - [hub.jira.asa.create](#hubjiraasacreate) — Register a Hub-pool Jira Atlassian service account after verifying OAuth credentials (interactive session only; 404 when hub.jira_integration is off)
@@ -7268,6 +7274,115 @@
 ### Tests
 
 - `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
+
+---
+
+## project.jira.read
+
+**Domain:** project
+
+**Description:** Read a project's unified Jira Cloud link, bindings, sharing summary, and capability flags (agents may read; 404 when hub.jira_integration is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/projects/{id}/jira` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
+
+**Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`)
+
+**Base Permission:** `project.read`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
+- `pkg/hub:TestAgentProjectReadScopeMatrix_CatalogEntryPoints`
+- `pkg/hub:TestJiraLinksAPI_ProjectReadModelAndSharedWith`
+
+---
+
+## project.jira.bindings.write
+
+**Domain:** project
+
+**Description:** Bind or unbind a Jira Cloud project on a Scion project with access proof (project.update or hub.jira.update, interactive session only; 404 when hub.jira_integration is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/projects/{id}/jira/bindings` |
+| http_route | DELETE | `/api/v1/projects/{id}/jira/bindings/{jira_project_id}` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `CREDENTIAL_MANAGEMENT`)
+
+**Base Permission:** `project.update`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `create-resource`, `delete-resource`
+
+### Audit
+
+- **Event Type:** `project.jira.binding.write`
+- **Context Fields:** actor_id, project_id
+- **Before Fields:** jira_project_id
+- **Atomic:** No
+- **Non-Atomic Justification:** Binding runs external Atlassian access proof before persisting row and recomputing link status; structured log is emitted on completion
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
+- `pkg/hub:TestJiraLinksAPI_MutatingRoutesSessionOnly`
+
+---
+
+## project.jira.verify
+
+**Domain:** project
+
+**Description:** Re-prove a Scion project's Jira project bindings with its assigned Atlassian service account (project.update or hub.jira.update, interactive session only; 404 when hub.jira_integration is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/projects/{id}/jira/verify` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `CREDENTIAL_MANAGEMENT`)
+
+**Base Permission:** `project.update`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
+- `pkg/hub:TestJiraLinksAPI_MutatingRoutesSessionOnly`
 
 ---
 
@@ -15336,6 +15451,122 @@
 ### Tests
 
 - `pkg/hub:TestJiraAPI_MutatingRoutesSessionOnly`
+
+---
+
+## hub.jira.delete
+
+**Domain:** hub
+
+**Description:** Disconnect the Jira Cloud site configuration (409 while links exist unless ?force=true; interactive session only; 404 when hub.jira_integration is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | DELETE | `/api/v1/jira` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `CREDENTIAL_MANAGEMENT`)
+
+**Base Permission:** `hub.jira.update`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `delete-resource`
+
+### Audit
+
+- **Event Type:** `jira.site.disconnect`
+- **Context Fields:** actor_id
+- **Before Fields:** site_url, cloud_id
+- **Atomic:** No
+- **Non-Atomic Justification:** Site config persistence (opsettings DB or settings.yaml) and bulk site_mismatch status transition run in separate steps; structured audit log is emitted on completion
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestJiraLinksAPI_MutatingRoutesSessionOnly`
+- `pkg/hub:TestJiraSiteAPI_DeleteSite409Force`
+
+---
+
+## hub.jira.project.assign
+
+**Domain:** hub
+
+**Description:** Assign, reassign, or unassign a Hub-pool Atlassian service account on a Scion project (hub.jira.update, interactive session only; 404 when hub.jira_integration is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | PUT | `/api/v1/projects/{id}/jira` |
+| http_route | DELETE | `/api/v1/projects/{id}/jira` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `CREDENTIAL_MANAGEMENT`)
+
+**Base Permission:** `hub.jira.update`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `create-resource`, `update-resource`, `delete-resource`
+
+### Audit
+
+- **Event Type:** `jira.project_link.assign`
+- **Context Fields:** actor_id, project_id
+- **Before Fields:** service_account_id, access_level
+- **Atomic:** No
+- **Non-Atomic Justification:** Assignment may re-prove existing Jira project bindings against Atlassian before persisting status; structured log is emitted on completion
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
+- `pkg/hub:TestJiraLinksAPI_MutatingRoutesSessionOnly`
+
+---
+
+## hub.jira.links.list
+
+**Domain:** hub
+
+**Description:** List all Jira-linked Scion projects with their assigned Atlassian service account, access level, bindings, and status (404 when hub.jira_integration is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/jira/links` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `hub_instance`; boundaries `hub`)
+
+**Base Permission:** `hub.jira.read`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `list-scoped`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
+- `pkg/hub:TestJiraLinksAPI_AdminOverview`
 
 ---
 

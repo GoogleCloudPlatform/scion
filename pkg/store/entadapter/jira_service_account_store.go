@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectlink"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraserviceaccount"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -454,17 +455,61 @@ func (s *JiraServiceAccountStore) UpdateJiraServiceAccountStatus(
 }
 
 // DeleteJiraServiceAccount deletes a pool Atlassian service account by UUID.
+// Locks the ASA row (FOR UPDATE on PostgreSQL; SQLite tx serialization),
+// re-checks referencing jira_project_links inside the same transaction, and
+// returns ErrJiraServiceAccountInUse if any link references it (never touching
+// the row) or ErrNotFound if absent.
 func (s *JiraServiceAccountStore) DeleteJiraServiceAccount(ctx context.Context, id string) error {
 	uid, err := uuid.Parse(id)
 	if err != nil {
 		return store.ErrNotFound
 	}
-	err = s.client.JiraServiceAccount.DeleteOneID(uid).Exec(ctx)
-	if err != nil {
-		if ent.IsNotFound(err) {
-			return store.ErrNotFound
+
+	run := func(client *ent.Client) error {
+		q := client.JiraServiceAccount.Query().Where(jiraserviceaccount.IDEQ(uid))
+		if client.Driver().Dialect() == dialect.Postgres {
+			q = q.ForUpdate()
 		}
-		return fmt.Errorf("delete jira service account: %w", err)
+		if _, err := q.Only(ctx); err != nil {
+			if ent.IsNotFound(err) {
+				return store.ErrNotFound
+			}
+			return fmt.Errorf("lock jira service account for delete: %w", err)
+		}
+
+		linkCount, err := client.JiraProjectLink.Query().
+			Where(jiraprojectlink.ServiceAccountIDEQ(uid)).
+			Count(ctx)
+		if err != nil {
+			return fmt.Errorf("count referencing jira project links: %w", err)
+		}
+		if linkCount > 0 {
+			return store.ErrJiraServiceAccountInUse
+		}
+
+		if err := client.JiraServiceAccount.DeleteOneID(uid).Exec(ctx); err != nil {
+			if ent.IsNotFound(err) {
+				return store.ErrNotFound
+			}
+			return fmt.Errorf("delete jira service account: %w", err)
+		}
+		return nil
+	}
+
+	if s.inTx {
+		return run(s.client)
+	}
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return markTransient(fmt.Errorf("begin delete jira service account tx: %w", err))
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := run(tx.Client()); err != nil {
+		return markTransient(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return markTransient(fmt.Errorf("commit delete jira service account tx: %w", err))
 	}
 	return nil
 }

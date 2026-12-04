@@ -132,6 +132,7 @@ func TestAdvisoryLockKeys_NonOverlapping(t *testing.T) {
 		LockSCIMTokenIssuance,
 		LockChatSearchTrigramIndex,
 		LockMaintenanceClaimReaper,
+		LockJiraHealthCheck,
 	}
 
 	seen := make(map[AdvisoryLockKey]bool, len(singletonKeys)+2)
@@ -279,6 +280,7 @@ func TestAdvisoryLockKeys_AllUnique(t *testing.T) {
 		{"LockUsageGroupEpisode", LockUsageGroupEpisode},
 		{"LockJiraASAMutation", LockJiraASAMutation},
 		{"LockTrajectoryGeneration", LockTrajectoryGeneration},
+		{"LockJiraHealthCheck", LockJiraHealthCheck},
 	}
 
 	// --- Check 1: value uniqueness ---

@@ -522,6 +522,11 @@ describe('scion-admin-jira-service-accounts', () => {
       return jsonResponse({ service_accounts: [assignedAccount], total: 1 });
     });
 
+    const row = query(element, `tr[data-asa-row="${SAMPLE_ASA_OK.id}"]`)!;
+    expect(row.querySelector('[data-asa-assigned-count]')?.textContent?.trim()).toBe('2');
+    expect(row.querySelector('[data-asa-assigned-projects]')?.textContent).toContain('alpha-proj');
+    expect(row.querySelector('[data-asa-assigned-projects]')?.textContent).toContain('beta-proj');
+
     (query(element, 'sl-button[data-action="remove-asa"]') as HTMLElement).click();
     await element.updateComplete;
 

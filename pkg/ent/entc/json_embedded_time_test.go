@@ -49,6 +49,10 @@ var jsonEmbeddedTimeAllowlist = map[string]string{
 	// (CreateJiraServiceAccount, UpdateJiraServiceAccount, and
 	// UpdateJiraServiceAccountStatus are the only writers of status).
 	"JiraServiceAccount.Status.CheckedAt": "normalised to UTC in entadapter normalizeJiraASAStatus",
+
+	// Normalised on every write by entadapter's normalizeJiraLinkStatus
+	// (CreateJiraProjectLink and MutateJiraProjectLink are the only writers of status).
+	"JiraProjectLink.Status.CheckedAt": "normalised to UTC in entadapter normalizeJiraLinkStatus",
 }
 
 var timeType = reflect.TypeOf(time.Time{})

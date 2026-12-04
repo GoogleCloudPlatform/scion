@@ -231,6 +231,13 @@ var windowsAllowed = map[string]bool{
 	"project.github.repos.list":        true,
 	"project.github.repos.add":         true,
 	"project.github.repos.remove":      true,
+	// Project Jira Cloud commands (ptone/scion#10054, Phase A3):
+	// pure Hub API calls, no local writes.
+	"project.jira":        true,
+	"project.jira.status": true,
+	"project.jira.bind":   true,
+	"project.jira.unbind": true,
+	"project.jira.verify": true,
 
 	// Pure Hub API client commands for project Git SSH keys (no local writes).
 	"project.git-key":          true,
@@ -291,12 +298,15 @@ var windowsAllowed = map[string]bool{
 	"hub.experiments.enable":     true,
 	"hub.experiments.disable":    true,
 	"hub.experiments.reset":      true,
-	// Jira Cloud integration admin commands (ptone/scion#10054, Phases A1-A2):
+	// Jira Cloud integration admin commands (ptone/scion#10054, Phases A1-A3):
 	// pure Hub API calls, no local writes.
 	"hub.jira":                        true,
 	"hub.jira.show":                   true,
 	"hub.jira.set":                    true,
 	"hub.jira.rotate-webhook-secret":  true,
+	"hub.jira.links":                  true,
+	"hub.jira.assign":                 true,
+	"hub.jira.unassign":               true,
 	"hub.jira.service-account":        true,
 	"hub.jira.service-account.list":   true,
 	"hub.jira.service-account.show":   true,

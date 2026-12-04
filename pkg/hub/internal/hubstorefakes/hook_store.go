@@ -71,6 +71,9 @@ type HookStore struct {
 	OnDeleteAgent                                      func(ctx context.Context, id string) error
 	OnDeleteHubSetting                                 func(ctx context.Context, section string) error
 	OnDeleteJiraServiceAccount                         func(ctx context.Context, id string) error
+	OnForceDeleteJiraServiceAccount                    func(ctx context.Context, serviceAccountID string) ([]string, error)
+	OnMutateJiraProjectLink                            func(ctx context.Context, projectID string, op store.JiraProjectLinkMutation) (*store.JiraProjectLinkMutationResult, error)
+	OnListJiraProjectBindings                          func(ctx context.Context, projectID string) ([]store.JiraProjectBinding, error)
 	OnDeleteUser                                       func(ctx context.Context, id string) error
 	OnTransitionRuleProposalStatus                     func(ctx context.Context, id, fromStatus, toStatus string, tr store.RuleProposalTransition) (*store.RuleProposal, bool, error)
 	OnTryAdvisoryLock                                  func(ctx context.Context, key store.AdvisoryLockKey) (bool, func() error, error)
@@ -1141,4 +1144,25 @@ func (h *HookStore) TryAdvisoryLockObject(ctx context.Context, classID store.Adv
 		return locker.TryAdvisoryLockObject(ctx, classID, objID)
 	}
 	return true, func() error { return nil }, nil
+}
+
+func (h *HookStore) ForceDeleteJiraServiceAccount(ctx context.Context, serviceAccountID string) ([]string, error) {
+	if h.OnForceDeleteJiraServiceAccount != nil && h.Fault.Active() {
+		return h.OnForceDeleteJiraServiceAccount(ctx, serviceAccountID)
+	}
+	return h.Store.ForceDeleteJiraServiceAccount(ctx, serviceAccountID)
+}
+
+func (h *HookStore) MutateJiraProjectLink(ctx context.Context, projectID string, op store.JiraProjectLinkMutation) (*store.JiraProjectLinkMutationResult, error) {
+	if h.OnMutateJiraProjectLink != nil && h.Fault.Active() {
+		return h.OnMutateJiraProjectLink(ctx, projectID, op)
+	}
+	return h.Store.MutateJiraProjectLink(ctx, projectID, op)
+}
+
+func (h *HookStore) ListJiraProjectBindings(ctx context.Context, projectID string) ([]store.JiraProjectBinding, error) {
+	if h.OnListJiraProjectBindings != nil && h.Fault.Active() {
+		return h.OnListJiraProjectBindings(ctx, projectID)
+	}
+	return h.Store.ListJiraProjectBindings(ctx, projectID)
 }

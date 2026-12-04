@@ -12,6 +12,7 @@ import (
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectlink"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraserviceaccount"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -187,6 +188,21 @@ func (_c *JiraServiceAccountCreate) SetNillableID(v *uuid.UUID) *JiraServiceAcco
 		_c.SetID(*v)
 	}
 	return _c
+}
+
+// AddProjectLinkIDs adds the "project_links" edge to the JiraProjectLink entity by IDs.
+func (_c *JiraServiceAccountCreate) AddProjectLinkIDs(ids ...uuid.UUID) *JiraServiceAccountCreate {
+	_c.mutation.AddProjectLinkIDs(ids...)
+	return _c
+}
+
+// AddProjectLinks adds the "project_links" edges to the JiraProjectLink entity.
+func (_c *JiraServiceAccountCreate) AddProjectLinks(v ...*JiraProjectLink) *JiraServiceAccountCreate {
+	ids := make([]uuid.UUID, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _c.AddProjectLinkIDs(ids...)
 }
 
 // Mutation returns the JiraServiceAccountMutation object of the builder.
@@ -378,6 +394,22 @@ func (_c *JiraServiceAccountCreate) createSpec() (*JiraServiceAccount, *sqlgraph
 	if value, ok := _c.mutation.Updated(); ok {
 		_spec.SetField(jiraserviceaccount.FieldUpdated, field.TypeTime, value)
 		_node.Updated = value
+	}
+	if nodes := _c.mutation.ProjectLinksIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   jiraserviceaccount.ProjectLinksTable,
+			Columns: []string{jiraserviceaccount.ProjectLinksColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(jiraprojectlink.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges = append(_spec.Edges, edge)
 	}
 	return _node, _spec
 }

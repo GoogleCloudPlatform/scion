@@ -130,6 +130,10 @@ type Tx struct {
 	IntegrationUpdate *IntegrationUpdateClient
 	// InviteCode is the client for interacting with the InviteCode builders.
 	InviteCode *InviteCodeClient
+	// JiraProjectBinding is the client for interacting with the JiraProjectBinding builders.
+	JiraProjectBinding *JiraProjectBindingClient
+	// JiraProjectLink is the client for interacting with the JiraProjectLink builders.
+	JiraProjectLink *JiraProjectLinkClient
 	// JiraServiceAccount is the client for interacting with the JiraServiceAccount builders.
 	JiraServiceAccount *JiraServiceAccountClient
 	// LaunchReaperState is the client for interacting with the LaunchReaperState builders.
@@ -474,6 +478,8 @@ func (tx *Tx) init() {
 	tx.IntegrationConfig = NewIntegrationConfigClient(tx.config)
 	tx.IntegrationUpdate = NewIntegrationUpdateClient(tx.config)
 	tx.InviteCode = NewInviteCodeClient(tx.config)
+	tx.JiraProjectBinding = NewJiraProjectBindingClient(tx.config)
+	tx.JiraProjectLink = NewJiraProjectLinkClient(tx.config)
 	tx.JiraServiceAccount = NewJiraServiceAccountClient(tx.config)
 	tx.LaunchReaperState = NewLaunchReaperStateClient(tx.config)
 	tx.LifecycleHook = NewLifecycleHookClient(tx.config)

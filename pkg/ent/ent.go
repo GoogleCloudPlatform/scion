@@ -71,6 +71,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationconfig"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/invitecode"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectbinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectlink"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraserviceaccount"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/launchreaperstate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/lifecyclehook"
@@ -267,6 +269,8 @@ func checkColumn(t, c string) error {
 			integrationconfig.Table:             integrationconfig.ValidColumn,
 			integrationupdate.Table:             integrationupdate.ValidColumn,
 			invitecode.Table:                    invitecode.ValidColumn,
+			jiraprojectbinding.Table:            jiraprojectbinding.ValidColumn,
+			jiraprojectlink.Table:               jiraprojectlink.ValidColumn,
 			jiraserviceaccount.Table:            jiraserviceaccount.ValidColumn,
 			launchreaperstate.Table:             launchreaperstate.ValidColumn,
 			lifecyclehook.Table:                 lifecyclehook.ValidColumn,

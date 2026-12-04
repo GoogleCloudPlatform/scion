@@ -45,6 +45,23 @@ type stubJiraService struct {
 	lastDeleteID   string
 	lastDeleteOpts *hubclient.DeleteJiraServiceAccountOptions
 	lastVerifyID   string
+
+	deleteCfgOpts       *hubclient.DeleteJiraConfigOptions
+	listLinksResp       *hubclient.ListJiraLinksResponse
+	projectJiraResp     *hubclient.ProjectJiraStatus
+	getProjectJiraCalls int
+	assignResp          *hubclient.ProjectJiraStatus
+	bindResp            *hubclient.BindProjectJiraResponse
+	bindErr             error
+	verifyProjResp      *hubclient.ProjectJiraStatus
+	lastAssignProj      string
+	lastAssignReq       *hubclient.AssignProjectJiraRequest
+	lastUnassignID      string
+	lastBindProj        string
+	lastBindReq         *hubclient.BindProjectJiraRequest
+	lastUnbindProj      string
+	lastUnbindKeyID     string
+	lastVerifyProj      string
 }
 
 func (s *stubJiraService) GetConfig(_ context.Context) (*hubclient.JiraConfig, error) {
@@ -86,6 +103,51 @@ func (s *stubJiraService) DeleteServiceAccount(_ context.Context, id string, opt
 func (s *stubJiraService) VerifyServiceAccount(_ context.Context, id string) (*hubclient.JiraServiceAccount, error) {
 	s.lastVerifyID = id
 	return s.verifyASAResp, nil
+}
+
+func (s *stubJiraService) DeleteConfig(_ context.Context, opts *hubclient.DeleteJiraConfigOptions) error {
+	s.deleteCfgOpts = opts
+	return nil
+}
+
+func (s *stubJiraService) ListLinks(_ context.Context) (*hubclient.ListJiraLinksResponse, error) {
+	return s.listLinksResp, nil
+}
+
+func (s *stubJiraService) GetProjectJira(_ context.Context, _ string) (*hubclient.ProjectJiraStatus, error) {
+	s.getProjectJiraCalls++
+	return s.projectJiraResp, nil
+}
+
+func (s *stubJiraService) AssignProjectJira(_ context.Context, projectID string, req *hubclient.AssignProjectJiraRequest) (*hubclient.ProjectJiraStatus, error) {
+	s.lastAssignProj = projectID
+	s.lastAssignReq = req
+	return s.assignResp, nil
+}
+
+func (s *stubJiraService) UnassignProjectJira(_ context.Context, projectID string) error {
+	s.lastUnassignID = projectID
+	return nil
+}
+
+func (s *stubJiraService) BindProjectJira(_ context.Context, projectID string, req *hubclient.BindProjectJiraRequest) (*hubclient.BindProjectJiraResponse, error) {
+	s.lastBindProj = projectID
+	s.lastBindReq = req
+	if s.bindErr != nil {
+		return nil, s.bindErr
+	}
+	return s.bindResp, nil
+}
+
+func (s *stubJiraService) UnbindProjectJira(_ context.Context, projectID, jiraProjectID string) error {
+	s.lastUnbindProj = projectID
+	s.lastUnbindKeyID = jiraProjectID
+	return nil
+}
+
+func (s *stubJiraService) VerifyProjectJira(_ context.Context, projectID string) (*hubclient.ProjectJiraStatus, error) {
+	s.lastVerifyProj = projectID
+	return s.verifyProjResp, nil
 }
 
 func TestHubJiraShow_TextAndJSON(t *testing.T) {
@@ -211,6 +273,9 @@ func TestHubJiraCommands_DisallowedInAgentMode(t *testing.T) {
 		"hub.jira.show",
 		"hub.jira.set",
 		"hub.jira.rotate-webhook-secret",
+		"hub.jira.links",
+		"hub.jira.assign",
+		"hub.jira.unassign",
 	} {
 		assert.False(t, agentAllowed[path], "%q must not be allowed in agent mode", path)
 		assert.True(t, windowsAllowed[path], "%q must be allowed on Windows (client-only Hub API)", path)

@@ -28,10 +28,12 @@ const (
 	jiraConfigPath              = "/api/v1/jira"
 	jiraWebhookSecretRotatePath = "/api/v1/jira/webhook-secret/rotate"
 	jiraServiceAccountsPath     = "/api/v1/jira/service-accounts"
+	jiraLinksPath               = "/api/v1/jira/links"
 )
 
-// JiraService provides administrative operations on the Hub's Jira Cloud
-// site integration and Atlassian service account pool (ptone/scion#10054).
+// JiraService provides administrative and project-scoped operations on the
+// Hub's Jira Cloud site integration, Atlassian service account pool, and
+// project links/bindings (ptone/scion#10054).
 type JiraService interface {
 	// GetConfig retrieves the Hub's Jira Cloud site configuration and readiness
 	// (GET /api/v1/jira). Never returns secret values.
@@ -40,6 +42,10 @@ type JiraService interface {
 	// UpdateConfig updates the Hub's Jira Cloud site configuration
 	// (PUT /api/v1/jira). Only non-nil fields in req are sent.
 	UpdateConfig(ctx context.Context, req *UpdateJiraConfigRequest, opts *UpdateJiraConfigOptions) (*JiraConfig, error)
+
+	// DeleteConfig disconnects the Hub's Jira Cloud site configuration
+	// (DELETE /api/v1/jira[?force=true]).
+	DeleteConfig(ctx context.Context, opts *DeleteJiraConfigOptions) error
 
 	// RotateWebhookSecret generates a new Jira webhook signing secret, keeps
 	// the previous secret valid for 24h, and returns the new secret once
@@ -65,6 +71,34 @@ type JiraService interface {
 	// VerifyServiceAccount re-runs OAuth, Jira myself, and Rovo MCP probes for
 	// an Atlassian service account (POST /api/v1/jira/service-accounts/{id}/verify).
 	VerifyServiceAccount(ctx context.Context, id string) (*JiraServiceAccount, error)
+
+	// ListLinks lists all Jira-linked Scion projects for the Hub admin overview
+	// (GET /api/v1/jira/links).
+	ListLinks(ctx context.Context) (*ListJiraLinksResponse, error)
+
+	// GetProjectJira retrieves the unified Jira read model for a Scion project
+	// (GET /api/v1/projects/{id}/jira).
+	GetProjectJira(ctx context.Context, projectID string) (*ProjectJiraStatus, error)
+
+	// AssignProjectJira assigns or reassigns a Hub-pool Atlassian service
+	// account and access level to a Scion project (PUT /api/v1/projects/{id}/jira).
+	AssignProjectJira(ctx context.Context, projectID string, req *AssignProjectJiraRequest) (*ProjectJiraStatus, error)
+
+	// UnassignProjectJira removes a Scion project's Jira link and cascaded
+	// bindings (DELETE /api/v1/projects/{id}/jira).
+	UnassignProjectJira(ctx context.Context, projectID string) error
+
+	// BindProjectJira proves access and binds a Jira Cloud project key to a
+	// Scion project (POST /api/v1/projects/{id}/jira/bindings).
+	BindProjectJira(ctx context.Context, projectID string, req *BindProjectJiraRequest) (*BindProjectJiraResponse, error)
+
+	// UnbindProjectJira removes a Jira project binding from a Scion project
+	// (DELETE /api/v1/projects/{id}/jira/bindings/{jira_project_id}).
+	UnbindProjectJira(ctx context.Context, projectID, jiraProjectID string) error
+
+	// VerifyProjectJira re-proves all Jira project bindings for a Scion project
+	// (POST /api/v1/projects/{id}/jira/verify).
+	VerifyProjectJira(ctx context.Context, projectID string) (*ProjectJiraStatus, error)
 }
 
 type jiraService struct {
@@ -280,4 +314,221 @@ func (s *jiraService) VerifyServiceAccount(ctx context.Context, id string) (*Jir
 		return nil, err
 	}
 	return apiclient.DecodeRequired[JiraServiceAccount](resp)
+}
+
+// DeleteJiraConfigOptions controls optional query parameters on DELETE /api/v1/jira.
+type DeleteJiraConfigOptions struct {
+	Force bool
+}
+
+func (s *jiraService) DeleteConfig(ctx context.Context, opts *DeleteJiraConfigOptions) error {
+	path := jiraConfigPath
+	if opts != nil && opts.Force {
+		path += "?force=true"
+	}
+	resp, err := s.c.delete(ctx, path, nil)
+	if err != nil {
+		return err
+	}
+	return apiclient.CheckResponse(resp)
+}
+
+// JiraProjectLinkStatus mirrors store.JiraProjectLinkStatus for Hub API responses.
+type JiraProjectLinkStatus struct {
+	State     string            `json:"state"`
+	CheckedAt *time.Time        `json:"checked_at,omitempty"`
+	Bindings  map[string]string `json:"bindings,omitempty"`
+}
+
+// JiraAssignedASASummary is the non-secret ASA summary exposed on project-scoped
+// Jira read models (never includes client_id or secrets).
+type JiraAssignedASASummary struct {
+	ID          string                   `json:"id"`
+	Name        string                   `json:"name"`
+	DisplayName string                   `json:"display_name"`
+	AccountID   string                   `json:"account_id"`
+	Status      JiraServiceAccountStatus `json:"status"`
+}
+
+// JiraProjectBinding is a Jira Cloud project binding returned by the Hub API.
+type JiraProjectBinding struct {
+	ID                       string     `json:"id"`
+	CloudID                  string     `json:"cloud_id"`
+	JiraProjectID            string     `json:"jira_project_id"`
+	JiraProjectKey           string     `json:"jira_project_key"`
+	VerifiedAt               time.Time  `json:"verified_at"`
+	VerifiedServiceAccountID string     `json:"verified_service_account_id,omitempty"`
+	CheckedAt                *time.Time `json:"checked_at,omitempty"`
+	State                    string     `json:"state,omitempty"`
+	LastErrorCode            string     `json:"last_error_code,omitempty"`
+	ErrorCode                string     `json:"error_code,omitempty"`
+	SiteMismatch             bool       `json:"site_mismatch,omitempty"`
+}
+
+// JiraAdminLinkSummary is one row in GET /api/v1/jira/links.
+type JiraAdminLinkSummary struct {
+	ProjectID                 string                `json:"project_id"`
+	ProjectName               string                `json:"project_name"`
+	ProjectSlug               string                `json:"project_slug,omitempty"`
+	ServiceAccountID          string                `json:"service_account_id"`
+	ServiceAccountName        string                `json:"service_account_name"`
+	ServiceAccountDisplayName string                `json:"service_account_display_name"`
+	ServiceAccountAccountID   string                `json:"service_account_account_id"`
+	ServiceAccountState       string                `json:"service_account_state"`
+	AccessLevel               string                `json:"access_level"`
+	TriggersEnabled           bool                  `json:"triggers_enabled"`
+	Status                    JiraProjectLinkStatus `json:"status"`
+	// EffectiveReady reports delivery/configuration readiness (site configured,
+	// ASA ok, and either at least one ok binding or no bindings yet — not
+	// webhook fan-out readiness, which requires at least one ok binding).
+	EffectiveReady bool                 `json:"effective_ready"`
+	Bindings       []JiraProjectBinding `json:"bindings"`
+	Created        time.Time            `json:"created"`
+	Updated        time.Time            `json:"updated"`
+}
+
+// ListJiraLinksResponse is the response payload for GET /api/v1/jira/links.
+type ListJiraLinksResponse struct {
+	Links []JiraAdminLinkSummary `json:"links"`
+	Total int                    `json:"total"`
+}
+
+// ProjectJiraStatus is the unified read model returned by
+// GET/PUT /api/v1/projects/{id}/jira and POST /api/v1/projects/{id}/jira/verify.
+type ProjectJiraStatus struct {
+	SiteConfigured  bool                    `json:"site_configured"`
+	CloudIDResolved bool                    `json:"cloud_id_resolved"`
+	SiteURL         string                  `json:"site_url,omitempty"`
+	CloudID         string                  `json:"cloud_id,omitempty"`
+	Linked          bool                    `json:"linked"`
+	ServiceAccount  *JiraAssignedASASummary `json:"service_account,omitempty"`
+	AccessLevel     string                  `json:"access_level,omitempty"`
+	MCPAvailable    bool                    `json:"mcp_available"`
+	TriggersEnabled bool                    `json:"triggers_enabled"`
+	Status          *JiraProjectLinkStatus  `json:"status,omitempty"`
+	// EffectiveReady reports delivery/configuration readiness (site configured,
+	// ASA ok, and either at least one ok binding or no bindings yet — not
+	// webhook fan-out readiness, which requires at least one ok binding).
+	EffectiveReady        bool                 `json:"effective_ready"`
+	Bindings              []JiraProjectBinding `json:"bindings"`
+	SharedWith            []string             `json:"shared_with"`
+	SharedWithHiddenCount int                  `json:"shared_with_hidden_count"`
+	CanBind               bool                 `json:"can_bind"`
+	CanAssign             bool                 `json:"can_assign"`
+	Updated               *time.Time           `json:"updated,omitempty"`
+}
+
+// AssignProjectJiraRequest is the request body for PUT /api/v1/projects/{id}/jira.
+type AssignProjectJiraRequest struct {
+	ServiceAccountID string     `json:"service_account_id"`
+	AccessLevel      string     `json:"access_level"`
+	Updated          *time.Time `json:"updated,omitempty"`
+}
+
+// BindProjectJiraRequest is the request body for POST /api/v1/projects/{id}/jira/bindings.
+type BindProjectJiraRequest struct {
+	JiraProjectKey string `json:"jira_project_key"`
+}
+
+// BindProjectJiraResponse is the response body for POST /api/v1/projects/{id}/jira/bindings.
+type BindProjectJiraResponse struct {
+	Binding JiraProjectBinding    `json:"binding"`
+	Created bool                  `json:"created"`
+	Updated bool                  `json:"updated"`
+	Status  JiraProjectLinkStatus `json:"status"`
+}
+
+func projectJiraPath(projectID string) string {
+	return "/api/v1/projects/" + url.PathEscape(projectID) + "/jira"
+}
+
+func (s *jiraService) ListLinks(ctx context.Context) (*ListJiraLinksResponse, error) {
+	resp, err := s.c.get(ctx, jiraLinksPath, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ListJiraLinksResponse](resp)
+}
+
+func (s *jiraService) GetProjectJira(ctx context.Context, projectID string) (*ProjectJiraStatus, error) {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil, errors.New("project id is required")
+	}
+	resp, err := s.c.get(ctx, projectJiraPath(projectID), nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ProjectJiraStatus](resp)
+}
+
+func (s *jiraService) AssignProjectJira(ctx context.Context, projectID string, req *AssignProjectJiraRequest) (*ProjectJiraStatus, error) {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil, errors.New("project id is required")
+	}
+	if req == nil {
+		return nil, errors.New("assign project Jira request is required")
+	}
+	resp, err := s.c.put(ctx, projectJiraPath(projectID), req, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ProjectJiraStatus](resp)
+}
+
+func (s *jiraService) UnassignProjectJira(ctx context.Context, projectID string) error {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return errors.New("project id is required")
+	}
+	resp, err := s.c.delete(ctx, projectJiraPath(projectID), nil)
+	if err != nil {
+		return err
+	}
+	return apiclient.CheckResponse(resp)
+}
+
+func (s *jiraService) BindProjectJira(ctx context.Context, projectID string, req *BindProjectJiraRequest) (*BindProjectJiraResponse, error) {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil, errors.New("project id is required")
+	}
+	if req == nil {
+		return nil, errors.New("bind project Jira request is required")
+	}
+	resp, err := s.c.post(ctx, projectJiraPath(projectID)+"/bindings", req, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[BindProjectJiraResponse](resp)
+}
+
+func (s *jiraService) UnbindProjectJira(ctx context.Context, projectID, jiraProjectID string) error {
+	projectID = strings.TrimSpace(projectID)
+	jiraProjectID = strings.TrimSpace(jiraProjectID)
+	if projectID == "" {
+		return errors.New("project id is required")
+	}
+	if jiraProjectID == "" {
+		return errors.New("jira project id is required")
+	}
+	path := projectJiraPath(projectID) + "/bindings/" + url.PathEscape(jiraProjectID)
+	resp, err := s.c.delete(ctx, path, nil)
+	if err != nil {
+		return err
+	}
+	return apiclient.CheckResponse(resp)
+}
+
+func (s *jiraService) VerifyProjectJira(ctx context.Context, projectID string) (*ProjectJiraStatus, error) {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil, errors.New("project id is required")
+	}
+	resp, err := s.c.post(ctx, projectJiraPath(projectID)+"/verify", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ProjectJiraStatus](resp)
 }

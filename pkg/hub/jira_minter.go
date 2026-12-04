@@ -17,9 +17,21 @@ package hub
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+// ErrJiraSiteHasLinks is returned by DisconnectJiraSite when Jira project links
+// still exist and force is false (mapped to HTTP 409 jira_site_has_links).
+var ErrJiraSiteHasLinks = jiraapp.ErrSiteHasLinks
+
+const (
+	jiraHealthLockWaitTimeout  = 5 * time.Second
+	jiraHealthLockPollInterval = 25 * time.Millisecond
 )
 
 // JiraClient returns the Hub's cached Atlassian Cloud client (and its shared
@@ -111,4 +123,128 @@ func (s *Server) ProbeJiraASAMCPKey(ctx context.Context, asaID, field string) (j
 		return jiraapp.MCPProbeResult{}, false, nil
 	}
 	return s.JiraClient().ProbeMCP(ctx, key), true, nil
+}
+
+// JiraLinkService returns a jiraapp.LinkService wired to this Server's store,
+// shared token minter, SSRF-safe Atlassian client, effective site config, and
+// clock. Step 2 HTTP handlers call this for link assignment, binding, verify,
+// and read models so handlers stay thin.
+func (s *Server) JiraLinkService() *jiraapp.LinkService {
+	return jiraapp.NewLinkService(jiraapp.LinkServiceConfig{
+		Store:  s.store,
+		Minter: s.JiraMinter(),
+		Client: s.JiraClient(),
+		SiteConfigFunc: func(ctx context.Context) jiraapp.SiteConfig {
+			cfg := s.authoritativeJiraConfig(ctx)
+			return jiraapp.SiteConfig{
+				SiteURL:    cfg.SiteURL,
+				CloudID:    cfg.CloudID,
+				MCPEnabled: cfg.MCPEnabled,
+			}
+		},
+		Now: s.jiraNow,
+	})
+}
+
+func (s *Server) jiraHealthSemaphore() chan struct{} {
+	s.jiraASALocksMu.Lock()
+	defer s.jiraASALocksMu.Unlock()
+	if s.jiraHealthLock == nil {
+		s.jiraHealthLock = make(chan struct{}, 1)
+	}
+	return s.jiraHealthLock
+}
+
+// acquireJiraHealthCheckLock serializes forced site-change/disconnect link
+// status transitions against the Phase A4 health sweep using an in-process
+// semaphore plus the cluster-wide store.LockJiraHealthCheck advisory lock when
+// supported by the store backend (§3.3).
+func (s *Server) acquireJiraHealthCheckLock(ctx context.Context) (func(), error) {
+	sem := s.jiraHealthSemaphore()
+	deadline := time.NewTimer(jiraHealthLockWaitTimeout)
+	defer deadline.Stop()
+
+	select {
+	case sem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-deadline.C:
+		return nil, fmt.Errorf("timed out waiting for Jira health check lock")
+	}
+
+	releaseLocal := func() { <-sem }
+
+	locker, ok := s.store.(store.AdvisoryLocker)
+	if !ok {
+		return releaseLocal, nil
+	}
+
+	for {
+		acquired, releaseAdvisory, err := locker.TryAdvisoryLock(ctx, store.LockJiraHealthCheck)
+		if err != nil {
+			releaseLocal()
+			return nil, fmt.Errorf("acquire Jira health check advisory lock: %w", err)
+		}
+		if acquired {
+			return func() {
+				if releaseErr := releaseAdvisory(); releaseErr != nil {
+					slog.Warn("Failed to release Jira health check advisory lock", "error", releaseErr)
+				}
+				releaseLocal()
+			}, nil
+		}
+		_ = releaseAdvisory()
+
+		select {
+		case <-ctx.Done():
+			releaseLocal()
+			return nil, ctx.Err()
+		case <-deadline.C:
+			releaseLocal()
+			return nil, fmt.Errorf("timed out waiting for Jira health check advisory lock")
+		case <-time.After(jiraHealthLockPollInterval):
+		}
+	}
+}
+
+// DisconnectJiraSite is a thin Server adapter over jiraapp.LinkService.DisconnectSite
+// for DELETE /api/v1/jira (§3.7).
+func (s *Server) DisconnectJiraSite(
+	ctx context.Context,
+	force bool,
+	updatedBy string,
+) ([]jiraapp.AssignedProjectRef, error) {
+	withLock := func(lockCtx context.Context, fn func(context.Context) error) error {
+		release, err := s.acquireJiraHealthCheckLock(lockCtx)
+		if err != nil {
+			return err
+		}
+		defer release()
+		return fn(lockCtx)
+	}
+	persistDisconnected := func(pCtx context.Context) error {
+		next, expectedRev, err := s.authoritativeJiraConfigWithRevision(pCtx)
+		if err != nil {
+			return err
+		}
+
+		next.SiteURL = ""
+		next.CloudID = ""
+		next.WebhooksEnabled = false
+		next.MCPEnabled = false
+
+		if ops := s.GetOperationalSettings(); ops != nil {
+			if err := s.persistJiraConfigToDB(pCtx, ops, next, updatedBy, expectedRev); err != nil {
+				return err
+			}
+		} else if err := s.persistJiraConfigToYAML(next); err != nil {
+			slog.Warn("Failed to persist disconnected Jira config to settings.yaml (in-memory config updated)", "error", err)
+		}
+
+		s.mu.Lock()
+		s.config.JiraConfig = next
+		s.mu.Unlock()
+		return nil
+	}
+	return s.JiraLinkService().DisconnectSite(ctx, force, withLock, persistDisconnected)
 }
