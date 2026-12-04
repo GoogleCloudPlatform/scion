@@ -89,7 +89,8 @@ func startOutcomeOf(err error) startOutcome {
 		errors.Is(err, ErrLaunchInvalidPhase),
 		errors.Is(err, errStartRunNotBegun), errors.Is(err, errPendingConfigFold),
 		errors.As(err, &tokenErr), isUnsupportedWorkspaceModeError(err),
-		isBrokerRuntimeUnavailable(err), isBrokerDraining(err), errors.Is(err, errStartClaimLost), errors.Is(err, store.ErrDeleteInProgress):
+		isBrokerRuntimeUnavailable(err), isBrokerDraining(err), errors.Is(err, errStartClaimLost),
+		errors.Is(err, store.ErrDeleteInProgress), errors.Is(err, store.ErrWorkspaceMigrationInProgress):
 		return startReleased
 	}
 	return startUnconfirmed

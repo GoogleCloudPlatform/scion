@@ -201,9 +201,12 @@ func (s *Server) beginStartDispatch(ctx context.Context, agent *store.Agent) (*s
 	// §4 start double-check: after PhaseStarting is persisted, check whether
 	// an active workspace migration claim holds the project. If so, roll back
 	// PhaseStarting and the quota reservations so the start aborts cleanly.
+	// Wrapping in errStartingWrite ensures reserveStartCapacity passes the
+	// error through (instead of wrapping it as a quota error) so HTTP handlers
+	// answer 409 workspace_migration_in_progress.
 	if err := s.checkWorkspaceMigrationClaim(ctx, agent.ProjectID); err != nil {
 		d.rollback(ctx)
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errStartingWrite, err)
 	}
 	return d, nil
 }
