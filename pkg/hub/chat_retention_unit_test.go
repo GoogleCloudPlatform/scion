@@ -265,7 +265,7 @@ func (f *fakeChatRetentionStore) SelectChatRetentionCandidates(ctx context.Conte
 		if m.state == "pending" || m.state == "deferred" {
 			continue
 		}
-		out = append(out, store.ChatRetentionCandidate{ID: m.id, Created: m.created, ProjectID: m.project, ConversationID: m.conv, ThreadID: m.thread})
+		out = append(out, store.ChatRetentionCandidate{ID: m.id, Created: m.created, ProjectID: m.project, ConversationID: m.conv})
 		if len(out) == limit {
 			break
 		}
