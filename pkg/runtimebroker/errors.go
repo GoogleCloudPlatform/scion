@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/gcp/gcperrors"
 	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/templatecache"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
@@ -596,7 +597,11 @@ func runtimeFailureCause(err error) (reason metav1.StatusReason, code string, ca
 			cause = next
 		}
 	}
-	return reason, runtimeCauseCodes[reason], cause
+	code = runtimeCauseCodes[reason]
+	if code == "" && gcperrors.IsPermissionDenied(err) {
+		code = api.BrokerRuntimeCauseGCPPermissionDenied
+	}
+	return reason, code, cause
 }
 
 // runtimeFailureLogAttrs returns the log attributes describing err's cause
@@ -616,7 +621,22 @@ func runtimeFailureLogAttrs(err error) []any {
 	if code != "" {
 		attrs = append(attrs, "cause_code", code)
 	}
+	if code == api.BrokerRuntimeCauseGCPPermissionDenied {
+		attrs = append(attrs, "gcp_403_hint", gcperrors.BrokerPermissionDeniedHint())
+	}
 	return attrs
+}
+
+// writeRuntimeErrorWithCause writes a 500 runtime_error with the fixed
+// client-safe message and, when err maps to an allowlisted cause code
+// (runtimeFailureCause), details.cause with only that code. Raw GCP, GCS,
+// Kubernetes, or OS error text never reaches the response body.
+func writeRuntimeErrorWithCause(w http.ResponseWriter, message string, err error) {
+	var details map[string]interface{}
+	if _, code, _ := runtimeFailureCause(err); code != "" {
+		details = map[string]interface{}{"cause": code}
+	}
+	writeError(w, http.StatusInternalServerError, ErrCodeRuntimeError, message, details)
 }
 
 // writeCreateRuntimeError writes the 500 runtime_error for a create's
@@ -625,11 +645,7 @@ func runtimeFailureLogAttrs(err error) []any {
 // that code. The API server message, namespace, ServiceAccount and object
 // names never reach the body.
 func writeCreateRuntimeError(w http.ResponseWriter, err error) {
-	var details map[string]interface{}
-	if _, code, _ := runtimeFailureCause(err); code != "" {
-		details = map[string]interface{}{"cause": code}
-	}
-	writeError(w, http.StatusInternalServerError, ErrCodeRuntimeError, runtimeOpError(opCreateAgent, err).Error(), details)
+	writeRuntimeErrorWithCause(w, runtimeOpError(opCreateAgent, err).Error(), err)
 }
 
 // writeRuntimeOpError is the call most runtime-op handlers (stop, restart,
@@ -655,13 +671,16 @@ func writeCreateRuntimeError(w http.ResponseWriter, err error) {
 // fixed "Failed to <op>" message would discard a message that was already
 // safe to show the caller verbatim.
 func (s *Server) writeRuntimeOpError(w http.ResponseWriter, ctx context.Context, op string, err error, extra ...any) {
-	args := make([]any, 0, len(extra)+2)
+	args := make([]any, 0, len(extra)+6)
 	args = append(args, "op", op)
 	args = append(args, extra...)
 	args = append(args, "error", err)
+	if gcperrors.IsPermissionDenied(err) {
+		args = append(args, "cause_code", api.BrokerRuntimeCauseGCPPermissionDenied, "gcp_403_hint", gcperrors.BrokerPermissionDeniedHint())
+	}
 	s.agentLifecycleLog.Error("runtime op failed", args...)
 	trace.SpanFromContext(ctx).SetStatus(codes.Error, err.Error())
-	RuntimeError(w, runtimeOpError(op, err).Error())
+	writeRuntimeErrorWithCause(w, runtimeOpError(op, err).Error(), err)
 }
 
 // RuntimeUnavailable writes a 503 error for a transient container-runtime

@@ -323,7 +323,7 @@ func (s *Server) runLaunch(ctx context.Context, rec *launchRecord, lc launchCtx)
 		// too: admission (beginAsyncLaunch) normally answers those with the
 		// sync 400/422, and one only found here reports the same text,
 		// under runtime_error.
-		s.failLaunch(ctx, sender, rec, lc, alreadyCompleted, false, currentStep, api.LaunchCodeRuntimeError, dlMessage, "")
+		s.failLaunch(ctx, sender, rec, lc, alreadyCompleted, false, currentStep, api.LaunchCodeRuntimeError, dlMessage, launchFailureCause(ErrCodeRuntimeError, dlErr))
 		return
 	}
 	lc.opts = opts

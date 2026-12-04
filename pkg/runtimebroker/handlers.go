@@ -44,6 +44,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agentkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/gcp/gcperrors"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/hostedguard"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
@@ -2098,7 +2099,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			markAttemptFailed(http.StatusInternalServerError, attemptMsg)
-			RuntimeError(w, httpMessage)
+			writeRuntimeErrorWithCause(w, httpMessage, dlErr)
 			return
 		}
 	}
@@ -2630,8 +2631,11 @@ func (s *Server) logWorkspaceBootstrapFailure(req CreateAgentRequest, op string,
 	if op == opValidateWorkspaceDir {
 		level = slog.LevelWarn
 	}
-	s.agentLifecycleLog.Log(context.Background(), level, "GCS workspace bootstrap failed", "op", op,
-		"agent_id", req.ID, "project_id", req.ProjectID, "run_id", req.RunID, "error", cause)
+	args := []any{"op", op, "agent_id", req.ID, "project_id", req.ProjectID, "run_id", req.RunID, "error", cause}
+	if gcperrors.IsPermissionDenied(cause) {
+		args = append(args, "cause_code", api.BrokerRuntimeCauseGCPPermissionDenied, "gcp_403_hint", gcperrors.BrokerPermissionDeniedHint())
+	}
+	s.agentLifecycleLog.Log(context.Background(), level, "GCS workspace bootstrap failed", args...)
 }
 
 // workspaceStorageBucket returns the bucket a create request's workspace

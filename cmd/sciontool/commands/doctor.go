@@ -507,10 +507,14 @@ func checkGCPMetadata(failures *int, initRes initAuthResult) {
 
 	fmt.Println("\n--- GCP Metadata ---")
 
-	// Passthrough runs no metadata server on purpose, so probing for one and
-	// reporting it unreachable would fail a correctly configured agent.
+	// Passthrough runs no local metadata emulator on purpose, so probing
+	// 127.0.0.1 would fail a correctly configured agent. Instead, probe the
+	// link-local GCE/GKE metadata server (bounded, no-proxy, no-redirect,
+	// identity facts only, never tokens) to report this pod's effective GCP
+	// identity when running on GCP/GKE.
 	if rawMode == "passthrough" {
-		fmt.Println("[ OK ] Mode: passthrough — no metadata server expected")
+		fmt.Println("[ OK ] Mode: passthrough — no local metadata emulator expected")
+		probePassthroughGCPIdentity(os.Stdout)
 		return
 	}
 
