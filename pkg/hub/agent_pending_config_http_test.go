@@ -387,8 +387,8 @@ func TestAgentPendingConfig_RestartAppliesHeldEdit(t *testing.T) {
 }
 
 // TestAgentPendingConfig_ReconcileRestartKeepsPending: a reconcile-driven
-// restart (the broker's /restart, which carries no inline config) neither
-// applies nor clears pending edits.
+// restart (the broker's /restart, which sends only already-applied inline
+// config) neither applies nor clears pending edits.
 func TestAgentPendingConfig_ReconcileRestartKeepsPending(t *testing.T) {
 	srv, s, disp, agent := heldEditsFixture(t, state.PhaseRunning)
 	patchPending(t, srv, agent.ID, map[string]interface{}{

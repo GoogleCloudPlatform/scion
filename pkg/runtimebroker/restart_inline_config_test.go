@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hostedguard"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -131,57 +132,182 @@ func TestRestartAgent_InlineConfigOlderHubOmitsInlineConfig(t *testing.T) {
 }
 
 // TestRestartAgent_InlineConfigPreStopRefusalLeavesContainerRunning proves that
-// an inlineConfig violating volume or hosted-config policy is refused before
-// the stop leg runs and without mutating scion-agent.json (ptone/scion#6780).
+// pre-stop guards on POST /api/v1/agents/{id}/restart (volume policy,
+// hosted-config policy, conflicting inlineConfig.Kubernetes placement, and
+// agent directory containment) refuse with 4xx before the stop leg runs and
+// without mutating scion-agent.json (ptone/scion#6780).
 func TestRestartAgent_InlineConfigPreStopRefusalLeavesContainerRunning(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	srv := newTestServer(t)
-	mgr := srv.manager.(*mockManager)
+	t.Run("disallowed_control_path_volume", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		srv := newTestServer(t)
+		mgr := srv.manager.(*mockManager)
 
-	projectDir := filepath.Join(t.TempDir(), ".scion")
-	require.NoError(t, os.MkdirAll(projectDir, 0o755))
-	agentName := "restart-bad-vol"
-	cfgPath := writeAgentConfig(t, projectDir, agentName, api.ScionConfig{
-		Harness:  "claude",
-		Model:    "kept-model",
-		MaxTurns: api.IntPtr(12),
-	})
-	mgr.mu.Lock()
-	mgr.agents = append(mgr.agents, api.AgentInfo{
-		ID:              "cid-bad-vol",
-		ContainerID:     "cid-bad-vol",
-		Name:            agentName,
-		Slug:            agentName,
-		ProjectPath:     projectDir,
-		Phase:           "running",
-		ContainerStatus: "Up 1 hour",
-	})
-	mgr.mu.Unlock()
+		projectDir := filepath.Join(t.TempDir(), ".scion")
+		require.NoError(t, os.MkdirAll(projectDir, 0o755))
+		agentName := "restart-bad-vol"
+		cfgPath := writeAgentConfig(t, projectDir, agentName, api.ScionConfig{
+			Harness:  "claude",
+			Model:    "kept-model",
+			MaxTurns: api.IntPtr(12),
+		})
+		mgr.mu.Lock()
+		mgr.agents = append(mgr.agents, api.AgentInfo{
+			ID:              "cid-bad-vol",
+			ContainerID:     "cid-bad-vol",
+			Name:            agentName,
+			Slug:            agentName,
+			ProjectPath:     projectDir,
+			Phase:           "running",
+			ContainerStatus: "Up 1 hour",
+		})
+		mgr.mu.Unlock()
 
-	body := map[string]interface{}{
-		"resolvedEnv": map[string]string{"SCION_AGENT_ID": "agent-uuid-vol"},
-		"projectPath": projectDir,
-		"inlineConfig": map[string]interface{}{
-			"model": "should-not-apply",
-			"volumes": []map[string]interface{}{
-				{"source": "/var/run/docker.sock", "target": "/var/run/docker.sock"},
+		body := map[string]interface{}{
+			"resolvedEnv": map[string]string{"SCION_AGENT_ID": "agent-uuid-vol"},
+			"projectPath": projectDir,
+			"inlineConfig": map[string]interface{}{
+				"model": "should-not-apply",
+				"volumes": []map[string]interface{}{
+					{"source": "/var/run/docker.sock", "target": "/var/run/docker.sock"},
+				},
 			},
-		},
-	}
-	rawBody, err := json.Marshal(body)
-	require.NoError(t, err)
+		}
+		rawBody, err := json.Marshal(body)
+		require.NoError(t, err)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agentName+"/restart", strings.NewReader(string(rawBody)))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(w, req)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agentName+"/restart", strings.NewReader(string(rawBody)))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
 
-	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-	assert.Contains(t, w.Body.String(), "control_path_mount")
-	assert.Zero(t, mgr.stopCalls, "refused restart must not stop the running container")
-	assert.Zero(t, mgr.startCalls, "refused restart must not start a container")
-	got, _ := readAgentConfig(t, cfgPath)
-	assert.Equal(t, "kept-model", got.Model, "refused restart must not mutate scion-agent.json")
+		assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+		assert.Contains(t, w.Body.String(), "control_path_mount")
+		assert.Zero(t, mgr.stopCalls, "refused restart must not stop the running container")
+		assert.Zero(t, mgr.startCalls, "refused restart must not start a container")
+		got, _ := readAgentConfig(t, cfgPath)
+		assert.Equal(t, "kept-model", got.Model, "refused restart must not mutate scion-agent.json")
+	})
+
+	t.Run("hosted_config_refusal", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		srv := newTestServer(t)
+		require.False(t, srv.config.WorkstationMode, "hosted-config check requires hosted broker mode")
+		mgr := srv.manager.(*mockManager)
+
+		projectDir := filepath.Join(t.TempDir(), ".scion")
+		require.NoError(t, os.MkdirAll(projectDir, 0o755))
+		agentName := "restart-hosted-vol"
+		cfgPath := writeAgentConfig(t, projectDir, agentName, api.ScionConfig{
+			Harness:  "claude",
+			Model:    "kept-model",
+			MaxTurns: api.IntPtr(12),
+		})
+		mgr.mu.Lock()
+		mgr.agents = append(mgr.agents, api.AgentInfo{
+			ID:              "cid-hosted-vol",
+			ContainerID:     "cid-hosted-vol",
+			Name:            agentName,
+			Slug:            agentName,
+			ProjectPath:     projectDir,
+			Phase:           "running",
+			ContainerStatus: "Up 1 hour",
+		})
+		mgr.mu.Unlock()
+
+		// Non-control-path host bind passes checkRequestVolumes and must be
+		// refused by checkHostedRequestConfig before the stop leg.
+		body := map[string]interface{}{
+			"resolvedEnv": map[string]string{"SCION_AGENT_ID": "agent-uuid-hosted"},
+			"projectPath": projectDir,
+			"inlineConfig": map[string]interface{}{
+				"model": "should-not-apply",
+				"volumes": []map[string]interface{}{
+					{"source": "/srv/shared-data", "target": "/mnt/shared-data"},
+				},
+			},
+		}
+		rawBody, err := json.Marshal(body)
+		require.NoError(t, err)
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agentName+"/restart", strings.NewReader(string(rawBody)))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+
+		assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+		assert.Contains(t, w.Body.String(), hostedguard.ErrorCode)
+		assert.Zero(t, mgr.stopCalls, "refused restart must not stop the running container")
+		assert.Zero(t, mgr.startCalls, "refused restart must not start a container")
+		got, _ := readAgentConfig(t, cfgPath)
+		assert.Equal(t, "kept-model", got.Model, "refused restart must not mutate scion-agent.json")
+	})
+
+	t.Run("conflicting_inline_kubernetes_placement", func(t *testing.T) {
+		f, agentDir := newOrderFixture(t, plGlobal(""), plGoodRecord(), `{"model": "kept-model", "max_turns": 12, "kubernetes": {"namespace": "agents"}}`)
+		cfgPath := filepath.Join(agentDir, "scion-agent.json")
+		before := readFile(t, cfgPath)
+
+		w := postAgentOpFor(t, f.srv, plOrderAgent, "restart", projectBody(f.dotScion,
+			`, "inlineConfig": {"model": "should-not-apply", "kubernetes": {"runtimeClassName": "kata"}}`))
+
+		assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+		assert.Contains(t, w.Body.String(), "kubernetes.runtimeClassName in the request is set, but the agent runtime configures no runtime class")
+		assert.Zero(t, f.mgr.stopCalls, "refused restart must not stop the running container")
+		assert.Zero(t, f.mgr.startCalls, "refused restart must not start a container")
+		assert.Equal(t, before, readFile(t, cfgPath), "refused restart must not mutate scion-agent.json")
+	})
+
+	t.Run("agent_dir_containment", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		srv := newTestServer(t)
+		mgr := srv.manager.(*mockManager)
+
+		projectDir := filepath.Join(t.TempDir(), ".scion")
+		require.NoError(t, os.MkdirAll(projectDir, 0o755))
+		// Place a scion-agent.json at the traversal target (<projectDir>/escape)
+		// to verify CheckAgentDirContained blocks before any read/write or stop.
+		escapeDir := filepath.Join(projectDir, "escape")
+		require.NoError(t, os.MkdirAll(escapeDir, 0o755))
+		cfgPath := filepath.Join(escapeDir, "scion-agent.json")
+		initialCfg, err := json.Marshal(api.ScionConfig{Harness: "claude", Model: "kept-model"})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(cfgPath, initialCfg, 0o644))
+
+		mgr.mu.Lock()
+		mgr.agents = append(mgr.agents, api.AgentInfo{
+			ID:              "safe-id",
+			ContainerID:     "cid-escape",
+			Name:            "../escape",
+			Slug:            "safe-id",
+			Labels:          map[string]string{"scion.name": "safe-id"},
+			ProjectPath:     projectDir,
+			Phase:           "running",
+			ContainerStatus: "Up 1 hour",
+		})
+		mgr.mu.Unlock()
+
+		body := map[string]interface{}{
+			"resolvedEnv": map[string]string{"SCION_AGENT_ID": "agent-uuid-escape"},
+			"projectPath": projectDir,
+			"inlineConfig": map[string]interface{}{
+				"model": "should-not-apply",
+			},
+		}
+		rawBody, err := json.Marshal(body)
+		require.NoError(t, err)
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/safe-id/restart", strings.NewReader(string(rawBody)))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+
+		assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+		assert.Contains(t, w.Body.String(), "agent id resolves outside the project's agent directory")
+		assert.Zero(t, mgr.stopCalls, "refused restart must not stop the running container")
+		assert.Zero(t, mgr.startCalls, "refused restart must not start a container")
+		got, _ := readAgentConfig(t, cfgPath)
+		assert.Equal(t, "kept-model", got.Model, "refused restart must not mutate scion-agent.json")
+	})
 }
 
 // TestRestartAgent_InlineConfigStopAbortDoesNotMutateConfig proves that if the

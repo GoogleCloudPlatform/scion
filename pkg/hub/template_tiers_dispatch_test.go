@@ -262,9 +262,8 @@ func TestTemplateTiers_RequesterTelemetry(t *testing.T) {
 
 // TestTemplateTiers_RestartDoesNotResendStoredHubCopy: an agent created by
 // an older hub has a hub-default copy in its stored InlineConfig.Telemetry.
-// A start never resends it (start InlineConfig carries no telemetry,
-// acceptance 5) and a restart sends no inline config; both carry the tiers,
-// for every broker.
+// Neither start nor restart resends it (both strip Telemetry from
+// InlineConfig, acceptance 5), and both carry the tiers, for every broker.
 func TestTemplateTiers_RestartDoesNotResendStoredHubCopy(t *testing.T) {
 	staleAgent := func(f *tiersFixture) *store.Agent {
 		on := true
@@ -297,6 +296,9 @@ func TestTemplateTiers_RestartDoesNotResendStoredHubCopy(t *testing.T) {
 			assert.False(t, *f.client.lastStartExtras.TelemetryPolicy)
 
 			require.NoError(t, f.d.DispatchAgentRestart(ctx, ag))
+			require.NotNil(t, f.client.lastRestartExtras.InlineConfig, "the stored inline config is still sent on restart")
+			assert.Equal(t, "kept-model", f.client.lastRestartExtras.InlineConfig.Model)
+			assert.Nil(t, f.client.lastRestartExtras.InlineConfig.Telemetry, "restart InlineConfig never carries telemetry")
 			require.NotNil(t, f.client.lastRestartExtras.HubAgentDefaults)
 			require.NotNil(t, f.client.lastRestartExtras.HubAgentDefaults.Telemetry)
 			assert.Equal(t, tiersHubEndpoint, f.client.lastRestartExtras.HubAgentDefaults.Telemetry.Cloud.Endpoint)
