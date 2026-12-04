@@ -113,3 +113,11 @@ func (s *Server) handleAdminPricingCatalog(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleAdminPricingQuote(w http.ResponseWriter, r *http.Request) {
 	s.pricingArea().HandleQuote(w, r)
 }
+
+func (s *Server) handleAdminPricingExport(w http.ResponseWriter, r *http.Request) {
+	s.pricingArea().HandleExport(w, r)
+}
+
+func (s *Server) handleAdminPricingImport(w http.ResponseWriter, r *http.Request) {
+	s.pricingArea().HandleImport(w, r)
+}

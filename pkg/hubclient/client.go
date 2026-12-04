@@ -131,6 +131,10 @@ type Client interface {
 	// interface (server configuration, project defaults, experiments).
 	AdminSettings() AdminSettingsService
 
+	// Pricing returns the administrative pricing configuration export/import
+	// operations interface (/api/v1/admin/pricing/{export,import}).
+	Pricing() PricingService
+
 	// SystemOne returns the administrative System One provider instance
 	// operations interface (/api/v1/admin/system-one/instances).
 	SystemOne() SystemOneService
@@ -241,6 +245,7 @@ type client struct {
 	invites               *inviteService
 	messaging             *messagingService
 	adminSettings         *adminSettingsService
+	pricing               *pricingService
 	systemOne             *systemOneService
 	githubApp             *githubAppService
 	jira                  *jiraService
@@ -315,6 +320,7 @@ func New(baseURL string, opts ...Option) (Client, error) {
 	c.invites = &inviteService{c: c}
 	c.messaging = &messagingService{c: c}
 	c.adminSettings = &adminSettingsService{c: c}
+	c.pricing = &pricingService{c: c}
 	c.systemOne = &systemOneService{c: c}
 	c.githubApp = &githubAppService{c: c}
 	c.jira = &jiraService{c: c}
@@ -491,6 +497,12 @@ func (c *client) Invites() InviteService {
 // AdminSettings returns the hub administrative settings operations interface.
 func (c *client) AdminSettings() AdminSettingsService {
 	return c.adminSettings
+}
+
+// Pricing returns the administrative pricing configuration export/import
+// operations interface.
+func (c *client) Pricing() PricingService {
+	return c.pricing
 }
 
 // SystemOne returns the administrative System One provider instance operations interface.

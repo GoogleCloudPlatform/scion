@@ -137,24 +137,23 @@ func NewDefaultResolver(opts ...ResolverOption) (*Resolver, error) {
 
 // NewResolver validates snapshots (must be non-empty and strictly ascending by
 // EffectiveDate) and any supplied overrides/aliases, pre-compiling all rates
-// for deterministic lookup and cost evaluation.
-func NewResolver(snapshots []*Snapshot, opts ...ResolverOption) (*Resolver, error) {
+type snapshotIndex struct {
+	compiled        []compiledSnapshot
+	knownModels     map[string]struct{}
+	unpriceable     map[string]struct{}
+	snapshotAliases map[string]map[string]struct{}
+}
+
+func buildSnapshotIndex(snapshots []*Snapshot) (*snapshotIndex, error) {
 	if err := validateSnapshotSequence(snapshots); err != nil {
 		return nil, err
 	}
-
-	var cfg resolverConfig
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&cfg)
-		}
+	idx := &snapshotIndex{
+		compiled:        make([]compiledSnapshot, len(snapshots)),
+		knownModels:     make(map[string]struct{}),
+		unpriceable:     make(map[string]struct{}),
+		snapshotAliases: make(map[string]map[string]struct{}),
 	}
-
-	compiled := make([]compiledSnapshot, len(snapshots))
-	allKnownModels := make(map[string]struct{})
-	allUnpriceable := make(map[string]struct{})
-	allSnapshotAliases := make(map[string]map[string]struct{})
-
 	for i, s := range snapshots {
 		effAt, err := s.EffectiveAt()
 		if err != nil {
@@ -176,33 +175,114 @@ func NewResolver(snapshots []*Snapshot, opts ...ResolverOption) (*Resolver, erro
 				return nil, fmt.Errorf("pricing: snapshot %s row %s: %w", s.EffectiveDate, row.ModelKey, err)
 			}
 			cs.rowsByModel[row.ModelKey] = append(cs.rowsByModel[row.ModelKey], cr)
-			allKnownModels[row.ModelKey] = struct{}{}
+			idx.knownModels[row.ModelKey] = struct{}{}
 		}
 		for k, v := range s.ModelAliases {
 			nk := normalizeModelKey(k)
 			nv := normalizeModelKey(v)
 			cs.aliases[nk] = nv
-			targets, ok := allSnapshotAliases[nk]
+			targets, ok := idx.snapshotAliases[nk]
 			if !ok {
 				targets = make(map[string]struct{}, 1)
-				allSnapshotAliases[nk] = targets
+				idx.snapshotAliases[nk] = targets
 			}
 			targets[nv] = struct{}{}
 		}
 		for _, m := range s.UnpriceableModels {
 			nm := normalizeModelKey(m)
 			cs.unpriceable[nm] = struct{}{}
-			allUnpriceable[nm] = struct{}{}
+			idx.unpriceable[nm] = struct{}{}
 		}
 		for k, v := range s.Normalization.ServiceTierSynonyms {
 			cs.serviceTierSynonyms[k] = v
 		}
-		compiled[i] = cs
+		idx.compiled[i] = cs
+	}
+	return idx, nil
+}
+
+// validateAliasRule enforces the single canonical set of operator alias
+// semantic rules shared by NewResolver and ValidateConfigDocument. On failure
+// it returns the offending field ("alias" or "model_key") and error.
+func validateAliasRule(idx *snapshotIndex, allKnownModels map[string]struct{}, k, v string) (string, error) {
+	nk := normalizeModelKey(k)
+	nv := normalizeModelKey(v)
+	if nk == "" {
+		return "alias", fmt.Errorf("pricing: invalid override alias %q -> %q", k, v)
+	}
+	if nv == "" {
+		return "model_key", fmt.Errorf("pricing: invalid override alias %q -> %q", k, v)
+	}
+	if k != nk {
+		return "alias", fmt.Errorf("pricing: alias %q must be lowercase and trimmed (%q)", k, nk)
+	}
+	if v != nv {
+		return "model_key", fmt.Errorf("pricing: alias %q target %q must be lowercase and trimmed (%q)", k, v, nv)
+	}
+	if nk == nv {
+		return "alias", fmt.Errorf("pricing: alias %q is a self-alias", k)
+	}
+	if _, isUnpriceable := idx.unpriceable[nk]; isUnpriceable {
+		return "alias", fmt.Errorf("pricing: alias %q conflicts with unpriceable_models", k)
+	}
+	if _, isRealModel := allKnownModels[nk]; isRealModel {
+		return "alias", fmt.Errorf("pricing: alias %q shadows existing model_key", k)
+	}
+	if snapTargets, isSnapAlias := idx.snapshotAliases[nk]; isSnapAlias {
+		for snapTarget := range snapTargets {
+			if snapTarget != nv {
+				return "alias", fmt.Errorf("pricing: alias %q conflicts with snapshot alias targeting %q", k, snapTarget)
+			}
+		}
+	}
+	if _, exists := allKnownModels[nv]; !exists {
+		return "model_key", fmt.Errorf("pricing: override alias %q targets unknown model_key %q", k, v)
+	}
+	if _, targetIsSnapAlias := idx.snapshotAliases[nv]; targetIsSnapAlias {
+		return "model_key", fmt.Errorf("pricing: alias %q targets snapshot alias %q (alias chains are forbidden)", k, v)
+	}
+	// Shadow check over snapshot normalisation forms (provider-prefix and
+	// suffix stripping): reject any alias key whose normalised form in any
+	// snapshot resolves to a real model_key, an unpriceable entry, or a
+	// snapshot alias.
+	for i := range idx.compiled {
+		for _, form := range normalisedAliasForms(&idx.compiled[i], nk) {
+			if _, isUnpriceable := idx.unpriceable[form]; isUnpriceable {
+				return "alias", fmt.Errorf("pricing: alias %q normalizes to unpriceable model %q", k, form)
+			}
+			if _, isRealModel := allKnownModels[form]; isRealModel {
+				return "alias", fmt.Errorf("pricing: alias %q normalizes to existing model_key %q", k, form)
+			}
+			if _, isSnapAlias := idx.snapshotAliases[form]; isSnapAlias {
+				return "alias", fmt.Errorf("pricing: alias %q normalizes to snapshot alias %q", k, form)
+			}
+		}
+	}
+	return "", nil
+}
+
+// for deterministic lookup and cost evaluation.
+func NewResolver(snapshots []*Snapshot, opts ...ResolverOption) (*Resolver, error) {
+	idx, err := buildSnapshotIndex(snapshots)
+	if err != nil {
+		return nil, err
+	}
+
+	var cfg resolverConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	allKnownModels := make(map[string]struct{}, len(idx.knownModels)+len(cfg.overrides))
+	for m := range idx.knownModels {
+		allKnownModels[m] = struct{}{}
 	}
 
 	overridesByModel := make(map[string][]compiledRow, len(cfg.overrides))
 	for i, row := range cfg.overrides {
-		if _, isUnpriceable := allUnpriceable[normalizeModelKey(row.ModelKey)]; isUnpriceable {
+		if _, isUnpriceable := idx.unpriceable[normalizeModelKey(row.ModelKey)]; isUnpriceable {
 			return nil, fmt.Errorf("pricing: override[%d] (%s): targets unpriceable model", i, row.ModelKey)
 		}
 		cr, err := compileOverrideRow(row)
@@ -218,64 +298,14 @@ func NewResolver(snapshots []*Snapshot, opts ...ResolverOption) (*Resolver, erro
 
 	extraAliases := make(map[string]string, len(cfg.aliases))
 	for k, v := range cfg.aliases {
-		nk := normalizeModelKey(k)
-		nv := normalizeModelKey(v)
-		if nk == "" || nv == "" {
-			return nil, fmt.Errorf("pricing: invalid override alias %q -> %q", k, v)
+		if _, err := validateAliasRule(idx, allKnownModels, k, v); err != nil {
+			return nil, err
 		}
-		if k != nk {
-			return nil, fmt.Errorf("pricing: alias %q must be lowercase and trimmed (%q)", k, nk)
-		}
-		if v != nv {
-			return nil, fmt.Errorf("pricing: alias %q target %q must be lowercase and trimmed (%q)", k, v, nv)
-		}
-		if nk == nv {
-			return nil, fmt.Errorf("pricing: alias %q is a self-alias", k)
-		}
-		if _, isUnpriceable := allUnpriceable[nk]; isUnpriceable {
-			return nil, fmt.Errorf("pricing: alias %q conflicts with unpriceable_models", k)
-		}
-		if _, isRealModel := allKnownModels[nk]; isRealModel {
-			return nil, fmt.Errorf("pricing: alias %q shadows existing model_key", k)
-		}
-		if snapTargets, isSnapAlias := allSnapshotAliases[nk]; isSnapAlias {
-			for snapTarget := range snapTargets {
-				if snapTarget != nv {
-					return nil, fmt.Errorf("pricing: alias %q conflicts with snapshot alias targeting %q", k, snapTarget)
-				}
-			}
-		}
-		if _, exists := allKnownModels[nv]; !exists {
-			return nil, fmt.Errorf("pricing: override alias %q targets unknown model_key %q", k, v)
-		}
-		if _, targetIsSnapAlias := allSnapshotAliases[nv]; targetIsSnapAlias {
-			return nil, fmt.Errorf("pricing: alias %q targets snapshot alias %q (alias chains are forbidden)", k, v)
-		}
-		// Shadow check over snapshot normalisation forms (provider-prefix and
-		// suffix stripping): reject any alias key whose normalised form in any
-		// snapshot resolves to a real model_key, an unpriceable entry, or a
-		// snapshot alias.
-		for i := range compiled {
-			for _, form := range normalisedAliasForms(&compiled[i], nk) {
-				if _, isUnpriceable := allUnpriceable[form]; isUnpriceable {
-					return nil, fmt.Errorf("pricing: alias %q normalizes to unpriceable model %q", k, form)
-				}
-				if _, isRealModel := allKnownModels[form]; isRealModel {
-					return nil, fmt.Errorf("pricing: alias %q normalizes to existing model_key %q", k, form)
-				}
-				if _, isSnapAlias := allSnapshotAliases[form]; isSnapAlias {
-					return nil, fmt.Errorf("pricing: alias %q normalizes to snapshot alias %q", k, form)
-				}
-			}
-		}
-		// Operator-alias chains are impossible by construction: every alias
-		// target must exist in allKnownModels, and no alias key may appear in
-		// allKnownModels.
-		extraAliases[nk] = nv
+		extraAliases[k] = v
 	}
 
 	return &Resolver{
-		snapshots:        compiled,
+		snapshots:        idx.compiled,
 		overridesByModel: overridesByModel,
 		extraAliases:     extraAliases,
 	}, nil

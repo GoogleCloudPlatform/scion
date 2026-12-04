@@ -118,4 +118,9 @@ type PricingConfigStore interface {
 	// and bumps the pricing config revision. Returns ErrNotFound when the row
 	// does not exist or ErrRevisionConflict on CAS mismatch.
 	DeletePricingAliasIfMatch(ctx context.Context, id string, expectedUpdatedAt time.Time) error
+
+	// ReplacePricingConfig atomically replaces all operator pricing overrides
+	// and aliases with the provided sets and bumps the pricing config revision
+	// once. Must be called inside WithTx (returns ErrInvalidInput otherwise).
+	ReplacePricingConfig(ctx context.Context, overrides []*PricingOverride, aliases []*PricingAlias) (int64, error)
 }

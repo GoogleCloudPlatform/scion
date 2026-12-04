@@ -99,3 +99,11 @@ go run -buildvcs=false ./pkg/pricing/internal/gen/cmd/pricinggen \
 ```
 
 You can also pass a local file path to `-input` with an explicit `-commit` SHA, and optionally `-date YYYY-MM-DD` (defaults to `-retrieved-at`). If `-input` is a pinned `raw.githubusercontent.com` URL and `-commit` is also passed with a different SHA, `pricinggen` exits with an error.
+
+## Portable Pricing Configuration Format (v1)
+
+Operators and external tools can author, export, and import Hub pricing overrides and aliases using the portable `scion.pricing-config` v1 JSON format (`ConfigDocument`, `ParseConfigDocument`, `ValidateConfigDocument` in `config_doc.go`):
+
+- **Reference documentation:** [`docs-site/src/content/docs/reference/pricing-config.md`](../../docs-site/src/content/docs/reference/pricing-config.md)
+- **JSON Schema (v1):** [`schemas/pricing-config-v1.schema.json`](./schemas/pricing-config-v1.schema.json)
+- **Drift guard:** `TestConfigDocument_DocsExampleAndSchemaStayInSync` (`config_doc_schema_test.go`) validates the documentation's complete example and invalid fixtures against both the JSON Schema and the Go parser.

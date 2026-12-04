@@ -89,6 +89,8 @@ func TestPricingAdminAPI_AuthzExperimentAndEndToEndFlow(t *testing.T) {
 		{http.MethodGet, "/api/v1/admin/pricing/aliases"},
 		{http.MethodGet, "/api/v1/admin/pricing/catalog"},
 		{http.MethodPost, "/api/v1/admin/pricing/quote"},
+		{http.MethodGet, "/api/v1/admin/pricing/export"},
+		{http.MethodPost, "/api/v1/admin/pricing/import"},
 	} {
 		rec := doPricingAdminRequest(t, srv, tc.method, tc.path, admin, map[string]any{"model": "claude-sonnet-4-6"}, nil)
 		assert.Equal(t, http.StatusNotFound, rec.Code, "%s %s must 404 when experiment off", tc.method, tc.path)
@@ -102,6 +104,8 @@ func TestPricingAdminAPI_AuthzExperimentAndEndToEndFlow(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, doPricingAdminRequest(t, srv, http.MethodGet, "/api/v1/admin/pricing/aliases", member, nil, nil).Code)
 	assert.Equal(t, http.StatusForbidden, doPricingAdminRequest(t, srv, http.MethodGet, "/api/v1/admin/pricing/catalog", member, nil, nil).Code)
 	assert.Equal(t, http.StatusForbidden, doPricingAdminRequest(t, srv, http.MethodPost, "/api/v1/admin/pricing/quote", member, map[string]any{"model": "claude-sonnet-4-6"}, nil).Code)
+	assert.Equal(t, http.StatusForbidden, doPricingAdminRequest(t, srv, http.MethodGet, "/api/v1/admin/pricing/export", member, nil, nil).Code)
+	assert.Equal(t, http.StatusForbidden, doPricingAdminRequest(t, srv, http.MethodPost, "/api/v1/admin/pricing/import", member, map[string]any{"format": "scion.pricing-config", "version": 1}, map[string]string{"If-Match": `"rev-0"`}).Code)
 
 	// 3. Admin end-to-end CRUD + quote + CAS through s.mux.
 	createRec := doPricingAdminRequest(t, srv, http.MethodPost, "/api/v1/admin/pricing/overrides", admin, map[string]any{
@@ -138,4 +142,21 @@ func TestPricingAdminAPI_AuthzExperimentAndEndToEndFlow(t *testing.T) {
 	// Delete without If-Match => 428; with ETag => 204.
 	assert.Equal(t, http.StatusPreconditionRequired, doPricingAdminRequest(t, srv, http.MethodDelete, "/api/v1/admin/pricing/overrides/"+created.ID, admin, nil, nil).Code)
 	assert.Equal(t, http.StatusNoContent, doPricingAdminRequest(t, srv, http.MethodDelete, "/api/v1/admin/pricing/overrides/"+created.ID, admin, nil, map[string]string{"If-Match": etag}).Code)
+
+	// 4. Export + Import round-trip through s.mux.
+	expRec := doPricingAdminRequest(t, srv, http.MethodGet, "/api/v1/admin/pricing/export", admin, nil, nil)
+	require.Equal(t, http.StatusOK, expRec.Code, expRec.Body.String())
+	expETag := expRec.Header().Get("ETag")
+	require.NotEmpty(t, expETag)
+	assert.Equal(t, "true", expRec.Header().Get(hubpricing.HeaderPricingConfigValid))
+
+	impRec := doPricingAdminRequest(t, srv, http.MethodPost, "/api/v1/admin/pricing/import", admin, map[string]any{
+		"format":    "scion.pricing-config",
+		"version":   1,
+		"overrides": []any{},
+		"aliases": []any{
+			map[string]any{"alias": "e2e-sonnet", "model_key": "claude-sonnet-4-6"},
+		},
+	}, map[string]string{"If-Match": expETag})
+	require.Equal(t, http.StatusOK, impRec.Code, impRec.Body.String())
 }

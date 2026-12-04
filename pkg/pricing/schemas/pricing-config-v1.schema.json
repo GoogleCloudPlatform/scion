@@ -1,0 +1,220 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scion.dev/schemas/pricing-config-v1.schema.json",
+  "title": "Scion Pricing Configuration v1",
+  "description": "Portable JSON v1 format for exporting and importing Scion Hub operator pricing overrides and model aliases. Note: JSON Schema cannot express all parser rules; the Scion parser additionally rejects duplicate object keys at every level (including source), UTF-8 BOMs, and invalid UTF-8, measures field lengths in UTF-8 bytes, applies Unicode-aware lowercase checks, and trims notes before length checks.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "version"],
+  "properties": {
+    "format": {
+      "type": "string",
+      "const": "scion.pricing-config",
+      "description": "Format identifier. Must be \"scion.pricing-config\"."
+    },
+    "version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Schema version. Must be 1."
+    },
+    "source": {
+      "type": ["object", "null"],
+      "description": "Optional read-only export provenance metadata. Ignored on import.",
+      "properties": {
+        "hub_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Monotonic Hub pricing configuration revision at export time."
+        },
+        "exported_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "UTC RFC3339 timestamp when the export was generated."
+        },
+        "config_valid": {
+          "type": "boolean",
+          "description": "Whether the exported configuration validated against the Hub's embedded snapshots."
+        },
+        "config_error": {
+          "type": "string",
+          "description": "Validation error summary when config_valid is false."
+        }
+      },
+      "additionalProperties": true
+    },
+    "overrides": {
+      "type": "array",
+      "maxItems": 2000,
+      "default": [],
+      "description": "Operator pricing override rows. Replaces the entire stored override set on import.",
+      "items": {
+        "$ref": "#/$defs/override"
+      }
+    },
+    "aliases": {
+      "type": "array",
+      "maxItems": 2000,
+      "default": [],
+      "description": "Operator model alias entries. Replaces the entire stored alias set on import.",
+      "items": {
+        "$ref": "#/$defs/alias"
+      }
+    }
+  },
+  "$defs": {
+    "nonNegativeDecimal": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[0-9]+(\\.[0-9]+)?$",
+      "description": "Non-negative base-10 decimal string (no sign, no exponent, no commas)."
+    },
+    "positiveDecimal": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[0-9]+(\\.[0-9]+)?$",
+      "not": {
+        "pattern": "^0+(\\.0+)?$"
+      },
+      "description": "Strictly positive (> 0) base-10 decimal string."
+    },
+    "rfc3339WholeSecond": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "description": "Whole-second RFC3339 timestamp without fractional seconds (e.g. 2026-12-01T00:00:00Z)."
+    },
+    "override": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "model_key",
+        "provider",
+        "effective_from",
+        "input_per_1m",
+        "output_per_1m"
+      ],
+      "properties": {
+        "model_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\sA-Z\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]([^A-Z\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]*[^\\sA-Z\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb])?$",
+          "description": "Canonical lowercase, trimmed model identifier. Must not target an unpriceable model."
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]+$",
+          "description": "Provider identifier (e.g. anthropic, openai, gemini, vertex_ai, xai, meta, or custom)."
+        },
+        "service_tier": {
+          "type": "string",
+          "maxLength": 128,
+          "not": {
+            "const": "standard"
+          },
+          "pattern": "^(|[^\\sA-Z\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]([^A-Z\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]*[^\\sA-Z\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb])?)$",
+          "description": "Canonical lowercase service tier (default, priority, flex). Defaults to \"default\" when omitted or empty. \"standard\" is rejected."
+        },
+        "context_tier_threshold_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "Minimum per-call context input token threshold (strictly greater than triggers this tier). 0 for base tier."
+        },
+        "effective_from": {
+          "$ref": "#/$defs/rfc3339WholeSecond",
+          "description": "Inclusive start of the override effective window (whole-second RFC3339)."
+        },
+        "effective_to": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/rfc3339WholeSecond" }
+          ],
+          "description": "Optional exclusive end of the override effective window (whole-second RFC3339, strictly after effective_from)."
+        },
+        "input_per_1m": {
+          "$ref": "#/$defs/nonNegativeDecimal",
+          "description": "Input token rate in USD per 1,000,000 tokens."
+        },
+        "output_per_1m": {
+          "$ref": "#/$defs/nonNegativeDecimal",
+          "description": "Output token rate in USD per 1,000,000 tokens."
+        },
+        "cache_read_per_1m": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/nonNegativeDecimal" }
+          ],
+          "description": "Optional cache-read rate in USD per 1,000,000 tokens."
+        },
+        "cache_write_5m_per_1m": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/nonNegativeDecimal" }
+          ],
+          "description": "Optional 5-minute cache-write rate in USD per 1,000,000 tokens."
+        },
+        "cache_write_1h_per_1m": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/nonNegativeDecimal" }
+          ],
+          "description": "Optional 1-hour cache-write rate in USD per 1,000,000 tokens."
+        },
+        "speed_multiplier": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/positiveDecimal" }
+          ],
+          "description": "Optional strictly positive (> 0) speed-tier cost multiplier."
+        },
+        "priority": {
+          "type": ["integer", "null"],
+          "minimum": 100,
+          "default": 100,
+          "description": "Override precedence (>= 100). Defaults to 100. Higher priority wins over lower priority and over catalog rows (priority 10)."
+        },
+        "pricing_source": {
+          "type": "string",
+          "enum": ["", "operator_override"],
+          "default": "operator_override",
+          "description": "Must be \"operator_override\" when provided."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 2000,
+          "pattern": "^[^\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]*$",
+          "description": "Optional human-readable notes (trimmed on import)."
+        }
+      }
+    },
+    "alias": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["alias", "model_key"],
+      "properties": {
+        "alias": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\sA-Z\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]([^A-Z\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]*[^\\sA-Z\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb])?$",
+          "description": "Lowercase, trimmed alias name. Must be unique and must not shadow a real model_key, unpriceable model, snapshot alias, or normalized form thereof."
+        },
+        "model_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\sA-Z\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]([^A-Z\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]*[^\\sA-Z\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb])?$",
+          "description": "Target canonical model_key defined in embedded snapshots or overrides in the same document. Alias chains are forbidden."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 2000,
+          "pattern": "^[^\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]*$",
+          "description": "Optional human-readable notes (trimmed on import)."
+        }
+      }
+    }
+  }
+}

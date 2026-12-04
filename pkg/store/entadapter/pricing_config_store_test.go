@@ -592,3 +592,122 @@ func TestLockPricingConfig_SerializesOverrideDeleteVsAliasCreate(t *testing.T) {
 			"iteration %d: persisted config must remain valid", iter)
 	}
 }
+
+func TestPricingConfigStore_ReplacePricingConfig_AtomicAndRollback(t *testing.T) {
+	cs := newTestPricingConfigStore(t)
+	ctx := context.Background()
+
+	// Outside WithTx must be rejected.
+	_, err := cs.ReplacePricingConfig(ctx, nil, nil)
+	require.ErrorIs(t, err, store.ErrInvalidInput)
+
+	// Seed an initial config.
+	eff1 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	_, err = cs.CreatePricingOverride(ctx, &store.PricingOverride{
+		ModelKey:      "initial-model",
+		Provider:      "anthropic",
+		ServiceTier:   pricingpkg.ServiceTierDefault,
+		EffectiveFrom: eff1,
+		InputPer1M:    "1",
+		OutputPer1M:   "2",
+		Priority:      100,
+		PricingSource: pricingpkg.PricingSourceOverride,
+		CreatedBy:     "seed-admin",
+	})
+	require.NoError(t, err)
+	_, err = cs.CreatePricingAlias(ctx, &store.PricingAlias{
+		Alias:     "initial-alias",
+		ModelKey:  "initial-model",
+		CreatedBy: "seed-admin",
+	})
+	require.NoError(t, err)
+
+	revBeforeFail, err := cs.GetPricingConfigRevision(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), revBeforeFail)
+
+	// Mid-write failure (duplicate alias unique-constraint error after deleting
+	// prior rows and inserting new overrides) must roll back completely, leaving
+	// the prior config and revision intact.
+	err = cs.WithTx(ctx, func(tx store.Store) error {
+		require.NoError(t, tx.LockPricingConfig(ctx))
+		_, replaceErr := tx.ReplacePricingConfig(ctx,
+			[]*store.PricingOverride{
+				{
+					ModelKey:      "replacement-model",
+					Provider:      "anthropic",
+					ServiceTier:   pricingpkg.ServiceTierDefault,
+					EffectiveFrom: eff1,
+					InputPer1M:    "3",
+					OutputPer1M:   "6",
+					Priority:      100,
+					PricingSource: pricingpkg.PricingSourceOverride,
+					CreatedBy:     "import-admin",
+				},
+			},
+			[]*store.PricingAlias{
+				{Alias: "dup-alias", ModelKey: "replacement-model", CreatedBy: "import-admin"},
+				{Alias: "dup-alias", ModelKey: "replacement-model", CreatedBy: "import-admin"},
+			},
+		)
+		return replaceErr
+	})
+	require.Error(t, err)
+
+	// Prior config must be untouched.
+	revAfterFail, err := cs.GetPricingConfigRevision(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, revBeforeFail, revAfterFail)
+	ovs, err := cs.ListPricingOverrides(ctx)
+	require.NoError(t, err)
+	require.Len(t, ovs, 1)
+	assert.Equal(t, "initial-model", ovs[0].ModelKey)
+	als, err := cs.ListPricingAliases(ctx)
+	require.NoError(t, err)
+	require.Len(t, als, 1)
+	assert.Equal(t, "initial-alias", als[0].Alias)
+
+	// Successful multi-batch replacement (>50 overrides) replaces everything
+	// and bumps revision exactly once.
+	const batchCount = 55
+	newOvs := make([]*store.PricingOverride, 0, batchCount)
+	for i := 0; i < batchCount; i++ {
+		newOvs = append(newOvs, &store.PricingOverride{
+			ModelKey:      fmt.Sprintf("batch-model-%02d", i),
+			Provider:      "anthropic",
+			ServiceTier:   pricingpkg.ServiceTierDefault,
+			EffectiveFrom: eff1,
+			InputPer1M:    "2.5",
+			OutputPer1M:   "10",
+			Priority:      100,
+			PricingSource: pricingpkg.PricingSourceOverride,
+			CreatedBy:     "import-admin",
+		})
+	}
+	newAls := []*store.PricingAlias{
+		{Alias: "batch-alias-0", ModelKey: "batch-model-00", Notes: "batch note", CreatedBy: "import-admin"},
+	}
+
+	var newRev int64
+	err = cs.WithTx(ctx, func(tx store.Store) error {
+		require.NoError(t, tx.LockPricingConfig(ctx))
+		var replaceErr error
+		newRev, replaceErr = tx.ReplacePricingConfig(ctx, newOvs, newAls)
+		return replaceErr
+	})
+	require.NoError(t, err)
+	assert.Equal(t, revBeforeFail+1, newRev)
+
+	ovs, err = cs.ListPricingOverrides(ctx)
+	require.NoError(t, err)
+	require.Len(t, ovs, batchCount)
+	assert.Equal(t, "batch-model-00", ovs[0].ModelKey)
+	assert.Equal(t, "import-admin", ovs[0].CreatedBy)
+
+	als, err = cs.ListPricingAliases(ctx)
+	require.NoError(t, err)
+	require.Len(t, als, 1)
+	assert.Equal(t, "batch-alias-0", als[0].Alias)
+	assert.Equal(t, "batch note", als[0].Notes)
+	assert.Equal(t, "import-admin", als[0].CreatedBy)
+}

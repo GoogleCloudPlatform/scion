@@ -9405,6 +9405,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/admin/pricing/aliases/", s.guarded("/api/v1/admin/pricing/aliases/", s.handleAdminPricingAliasByID))
 	s.mux.HandleFunc("/api/v1/admin/pricing/catalog", s.guarded("/api/v1/admin/pricing/catalog", s.handleAdminPricingCatalog))
 	s.mux.HandleFunc("/api/v1/admin/pricing/quote", s.guarded("/api/v1/admin/pricing/quote", s.handleAdminPricingQuote))
+	s.mux.HandleFunc("/api/v1/admin/pricing/export", s.guarded("/api/v1/admin/pricing/export", s.handleAdminPricingExport))
+	s.mux.HandleFunc("/api/v1/admin/pricing/import", s.guarded("/api/v1/admin/pricing/import", s.handleAdminPricingImport))
 
 	// Role management (PR-C1)
 	s.mux.HandleFunc("/api/v1/admin/roles", s.guarded("/api/v1/admin/roles", s.handleAdminRoles))
