@@ -75,3 +75,46 @@ func isLowerDNSLabel(label string) bool {
 func isLowerAlnum(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
 }
+
+// IsValidGCPServiceAccountEmail reports whether s is a bounded, ASCII-only
+// GCP service account email (e.g. "sa@project.iam.gserviceaccount.com" or
+// "123456-compute@developer.gserviceaccount.com"). Control characters,
+// whitespace, slashes, HTML/punctuation injection, and values exceeding 256
+// bytes are rejected.
+func IsValidGCPServiceAccountEmail(s string) bool {
+	if s == "" || len(s) > maxWorkloadIdentityPoolPrincipalLen {
+		return false
+	}
+	local, domain, ok := strings.Cut(s, "@")
+	if !ok || local == "" || domain == "" || strings.Contains(domain, "@") || !strings.Contains(domain, ".") {
+		return false
+	}
+	if domain[0] == '.' || domain[len(domain)-1] == '.' || domain[0] == '-' || domain[len(domain)-1] == '-' || strings.Contains(domain, "..") {
+		return false
+	}
+	for i := 0; i < len(local); i++ {
+		c := local[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		isAllowedPunct := c == '.' || c == '_' || c == '-'
+		if !isAlpha && !isDigit && !isAllowedPunct {
+			return false
+		}
+	}
+	for i := 0; i < len(domain); i++ {
+		c := domain[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		isAllowedPunct := c == '.' || c == '-'
+		if !isAlpha && !isDigit && !isAllowedPunct {
+			return false
+		}
+	}
+	return true
+}
+
+// IsValidGCPIdentityValue reports whether s is either a valid GCP service
+// account email or a valid GKE Workload Identity Federation pool principal.
+func IsValidGCPIdentityValue(s string) bool {
+	return IsValidGCPServiceAccountEmail(s) || IsWorkloadIdentityPoolPrincipal(s)
+}

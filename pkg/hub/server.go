@@ -2376,16 +2376,17 @@ type RemoteAgentInfo struct {
 	// The broker's effective configuration (runtimebroker.AgentResponse,
 	// WP1 slice 3): untrusted broker strings, validated by
 	// brokerEffectiveConfigOf before the hub records them.
-	TemplateHash          string   `json:"templateHash,omitempty"`
-	Harness               string   `json:"harness,omitempty"`
-	Model                 string   `json:"model,omitempty"`
-	HarnessConfigRevision string   `json:"harnessConfigRevision,omitempty"`
-	BrokerBuild           string   `json:"brokerBuild,omitempty"`
-	MaxTurns              int      `json:"maxTurns,omitempty"`
-	MaxModelCalls         int      `json:"maxModelCalls,omitempty"`
-	MaxDuration           string   `json:"maxDuration,omitempty"`
-	RunDeadline           string   `json:"runDeadline,omitempty"`
-	LimitsClampedBy       []string `json:"limitsClampedBy,omitempty"`
+	TemplateHash          string                       `json:"templateHash,omitempty"`
+	Harness               string                       `json:"harness,omitempty"`
+	Model                 string                       `json:"model,omitempty"`
+	HarnessConfigRevision string                       `json:"harnessConfigRevision,omitempty"`
+	BrokerBuild           string                       `json:"brokerBuild,omitempty"`
+	MaxTurns              int                          `json:"maxTurns,omitempty"`
+	MaxModelCalls         int                          `json:"maxModelCalls,omitempty"`
+	MaxDuration           string                       `json:"maxDuration,omitempty"`
+	RunDeadline           string                       `json:"runDeadline,omitempty"`
+	LimitsClampedBy       []string                     `json:"limitsClampedBy,omitempty"`
+	KubernetesIdentity    *api.AgentKubernetesIdentity `json:"kubernetesIdentity,omitempty"`
 }
 
 // Server is the Hub API HTTP server.

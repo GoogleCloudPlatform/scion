@@ -44,10 +44,12 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetryemit"
+	gcputil "github.com/GoogleCloudPlatform/scion/pkg/util/gcp"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // HTTPRuntimeBrokerClient is an HTTP-based implementation of RuntimeBrokerClient.
@@ -1929,7 +1931,61 @@ func brokerEffectiveConfigOf(info *RemoteAgentInfo, brokerID string, log *slog.L
 			eff.LimitsClampedBy = clamped
 		}
 	}
+	if info.KubernetesIdentity != nil && (eff.Runtime == "" || eff.Runtime == "kubernetes") {
+		if k8sID := sanitizeBrokerKubernetesIdentity(info.KubernetesIdentity, brokerID, log); k8sID != nil {
+			eff.KubernetesIdentity = k8sID
+		}
+	}
 	return eff, eff.HasEffectiveFields()
+}
+
+// sanitizeBrokerKubernetesIdentity validates every field of a broker-reported
+// Kubernetes pod identity as untrusted input, omitting any invalid field and
+// returning nil when no valid fields remain.
+func sanitizeBrokerKubernetesIdentity(in *api.AgentKubernetesIdentity, brokerID string, log *slog.Logger) *store.AgentKubernetesIdentity {
+	if in == nil {
+		return nil
+	}
+	var out store.AgentKubernetesIdentity
+	if in.Namespace != "" {
+		if len(validation.IsDNS1123Label(in.Namespace)) == 0 {
+			out.Namespace = in.Namespace
+		} else if log != nil {
+			log.Debug("lifecycle: omitted invalid broker kubernetesIdentity.namespace",
+				"broker_id", brokerID, "len", len(in.Namespace))
+		}
+	}
+	if in.ServiceAccountName != "" {
+		if len(validation.IsDNS1123Subdomain(in.ServiceAccountName)) == 0 {
+			out.ServiceAccountName = in.ServiceAccountName
+		} else if log != nil {
+			log.Debug("lifecycle: omitted invalid broker kubernetesIdentity.serviceAccountName",
+				"broker_id", brokerID, "len", len(in.ServiceAccountName))
+		}
+	}
+	if in.GCPServiceAccount != "" {
+		if gcputil.IsValidGCPIdentityValue(in.GCPServiceAccount) {
+			out.GCPServiceAccount = in.GCPServiceAccount
+		} else if log != nil {
+			log.Debug("lifecycle: omitted invalid broker kubernetesIdentity.gcpServiceAccount",
+				"broker_id", brokerID, "len", len(in.GCPServiceAccount))
+		}
+	}
+	if in.MetadataMode != "" {
+		switch in.MetadataMode {
+		case store.GCPMetadataModeAssign, store.GCPMetadataModePassthrough, store.GCPMetadataModeBlock:
+			out.MetadataMode = in.MetadataMode
+		default:
+			if log != nil {
+				log.Debug("lifecycle: omitted invalid broker kubernetesIdentity.metadataMode",
+					"broker_id", brokerID, "len", len(in.MetadataMode))
+			}
+		}
+	}
+	if out == (store.AgentKubernetesIdentity{}) {
+		return nil
+	}
+	return &out
 }
 
 // forgetRuntimeTarget drops the agent's recorded runtime target (and any

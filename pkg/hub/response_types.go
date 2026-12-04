@@ -23,13 +23,27 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 )
 
+// AgentKubernetesIdentityView carries the broker-reported Kubernetes pod
+// identity from store.AgentEffectiveConfig for the single-agent GET response.
+// Populated server-side for privileged viewers only (callers holding
+// project.update on the agent's project: super-admin, hub-admin,
+// project-owner, project-admin). Omitted for all other callers.
+type AgentKubernetesIdentityView struct {
+	Namespace          string `json:"namespace,omitempty"`
+	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+	GCPServiceAccount  string `json:"gcpServiceAccount,omitempty"`
+	MetadataMode       string `json:"metadataMode,omitempty"`
+}
+
 // AgentEffectiveConfigView carries the broker-reported effective run limits
-// from store.AgentEffectiveConfig for the single-agent GET response.
+// (and, for privileged viewers of Kubernetes agents, the resolved Kubernetes
+// pod identity) from store.AgentEffectiveConfig for the single-agent GET response.
 type AgentEffectiveConfigView struct {
-	MaxTurns        int      `json:"maxTurns,omitempty"`
-	MaxModelCalls   int      `json:"maxModelCalls,omitempty"`
-	MaxDuration     string   `json:"maxDuration,omitempty"`
-	LimitsClampedBy []string `json:"limitsClampedBy,omitempty"`
+	MaxTurns           int                          `json:"maxTurns,omitempty"`
+	MaxModelCalls      int                          `json:"maxModelCalls,omitempty"`
+	MaxDuration        string                       `json:"maxDuration,omitempty"`
+	LimitsClampedBy    []string                     `json:"limitsClampedBy,omitempty"`
+	KubernetesIdentity *AgentKubernetesIdentityView `json:"kubernetesIdentity,omitempty"`
 }
 
 // AgentWithCapabilities wraps a store.Agent with capability annotations.
