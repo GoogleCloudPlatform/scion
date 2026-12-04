@@ -237,7 +237,7 @@ func (w *suspendPathHardeningStore) UpdateAgentStatus(ctx context.Context, id st
 		return store.ErrRunChanged
 	}
 	err := w.Store.UpdateAgentStatus(ctx, id, update)
-	if err == nil && w.armGetAgentPanicPostStatusUpdate.Load() {
+	if err == nil && w.armGetAgentPanicPostStatusUpdate.Load() && update.Phase == string(state.PhaseStopped) {
 		w.panicOnGetAgent.Store(true)
 	}
 	return err

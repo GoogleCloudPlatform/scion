@@ -785,11 +785,16 @@ func setupBundleMoveYieldFixture(t *testing.T) (*moveFixture, *memBundleYieldSto
 	return f, stor, importCalls
 }
 
-// TestReincarnateMove_YieldToDeletePreservesSourceCleanup verifies that when a
-// delete claims a cross-broker move (plain or bundle) after the provisioning
-// step has already assigned the agent row to the target broker, yielding to
-// the delete still cleans up the source broker's local state (and bundle
-// staging) and does not start the target after the claim.
+// TestReincarnateMove_YieldToDeletePreservesSourceCleanup verifies that:
+//   - Once a cross-broker move is target-authoritative (record in "starting" or
+//     "completed") or the agent row is already hard-deleted, yielding to a
+//     delete cleans up the source broker's local state (and bundle staging) and
+//     does not start the target after the claim.
+//   - While the record is still in "provisioning" (source-authoritative),
+//     yielding to a live or soft delete does NOT delete the source broker's
+//     local copy: it rolls the move back to SourceBrokerID so a subsequent
+//     failed delete or soft finish (followed by the stale sweep) never leaves
+//     the agent assigned to a source broker whose state was deleted (R2).
 func TestReincarnateMove_YieldToDeletePreservesSourceCleanup(t *testing.T) {
 	t.Run("plain move: delete claimed between completed CAS and completion write runs source cleanup", func(t *testing.T) {
 		ctx := context.Background()
@@ -835,38 +840,6 @@ func TestReincarnateMove_YieldToDeletePreservesSourceCleanup(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, store.DeletionStateDeleting, gotAgent.DeletionState, "delete claim must remain intact")
 		assert.Equal(t, 1, gotAgent.Generation, "completion agent-row write must be skipped when yielding to delete")
-	})
-
-	t.Run("plain move: delete claimed during target provision runs source cleanup and skips start", func(t *testing.T) {
-		ctx := context.Background()
-		f := setupMoveFixture(t, true, nil)
-		_, err := f.s.SetAgentRunID(ctx, f.agent.ID, "run-src", nil)
-		require.NoError(t, err)
-		f.disp.runStore = f.s
-		f.disp.startPlacement = api.WorkspacePlacementLocal
-		workerDone := watchReincarnationWorkerDone(t, f.srv)
-
-		hooked := &reincarnateHookedDispatcher{
-			reincarnateTestDispatcher: f.disp,
-			onMoveProvision: func(_ context.Context, _ *store.Agent) error {
-				seedAgentDeletion(t, f.s, f.agent.ID, seedLiveDeleting)
-				return nil
-			},
-		}
-		f.srv.SetDispatcher(hooked)
-
-		rec := f.reincarnate(t, ReincarnateAgentRequest{Handoff: "moving", TargetBroker: f.dst.ID})
-		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
-		rid := waitReincarnationWorkerDone(t, workerDone)
-
-		_, deletes, starts := f.disp.moveSnapshot()
-		assert.Empty(t, starts, "target must not be started after delete claims the row during provisioning")
-		assert.Equal(t, []string{f.src.ID + "|run-src"}, deletes,
-			"source broker local-only delete must run when yielding after target assignment")
-
-		gotRec, err := f.s.GetAgentReincarnation(ctx, rid)
-		require.NoError(t, err)
-		assert.Equal(t, store.SourceCleanupDone, gotRec.SourceCleanup)
 	})
 
 	t.Run("plain move: delete claimed during start dispatch failure runs source cleanup", func(t *testing.T) {
@@ -946,7 +919,7 @@ func TestReincarnateMove_YieldToDeletePreservesSourceCleanup(t *testing.T) {
 		assert.Equal(t, 1, gotAgent.Generation, "completion agent-row write must be skipped on yield")
 	})
 
-	t.Run("bundle move: delete claimed during target provision cleans up source and staging and skips import and start", func(t *testing.T) {
+	t.Run("bundle move: hard-deleted row during target provision cleans up source and staging and skips import and start", func(t *testing.T) {
 		ctx := context.Background()
 		f, stor, importCalls := setupBundleMoveYieldFixture(t)
 		workerDone := watchReincarnationWorkerDone(t, f.srv)
@@ -954,7 +927,9 @@ func TestReincarnateMove_YieldToDeletePreservesSourceCleanup(t *testing.T) {
 		hooked := &reincarnateHookedDispatcher{
 			reincarnateTestDispatcher: f.disp,
 			onBundleProvision: func(_ context.Context, _ *store.Agent) error {
-				seedAgentDeletion(t, f.s, f.agent.ID, seedLiveDeleting)
+				n, err := f.s.FinalizeAgentDeletion(ctx, f.agent.ID, store.DeletionPredicate{}, store.DeletionFinalizeHard, store.DeletionFields{}, nil)
+				require.NoError(t, err)
+				require.Equal(t, 1, n)
 				return nil
 			},
 		}
@@ -965,17 +940,231 @@ func TestReincarnateMove_YieldToDeletePreservesSourceCleanup(t *testing.T) {
 		rid := waitReincarnationWorkerDone(t, workerDone)
 
 		_, deletes, starts := f.disp.moveSnapshot()
-		assert.Zero(t, *importCalls, "bundle import must not start after delete claims the row during provisioning")
-		assert.Empty(t, starts, "target must not be started after delete claims the row during provisioning")
+		assert.Zero(t, *importCalls, "bundle import must not start after hard delete during provisioning")
+		assert.Empty(t, starts, "target must not be started after hard delete during provisioning")
 		assert.Equal(t, []string{f.src.ID + "|run-src"}, deletes,
-			"source broker local-only delete must run when bundle move yields after target assignment")
+			"source broker local-only delete must run when row is already hard-deleted")
 
 		objCount, delPrefixes := stor.snapshot()
-		assert.NotEmpty(t, delPrefixes, "bundle staging cleanup must run on post-provisioning yield")
+		assert.NotEmpty(t, delPrefixes, "bundle staging cleanup must run when row is already hard-deleted")
 		assert.Zero(t, objCount, "staged bundle objects must be removed")
 
-		gotRec, err := f.s.GetAgentReincarnation(ctx, rid)
-		require.NoError(t, err)
-		assert.Equal(t, store.SourceCleanupDone, gotRec.SourceCleanup)
+		_, err := f.s.GetAgentReincarnation(ctx, rid)
+		assert.ErrorIs(t, err, store.ErrNotFound, "hard delete cascade-removes the reincarnation record")
 	})
+
+	// Provisioning-state (source-authoritative) yield regressions (R2):
+	// Deleting the source copy while the record is still in "provisioning"
+	// causes permanent workspace/home loss when the delete fails or
+	// soft-finishes and rollback/sweep restores the agent to SourceBrokerID.
+	finishDeleteAndSweep := func(t *testing.T, ctx context.Context, f *moveFixture, outcome string) {
+		t.Helper()
+		switch outcome {
+		case "delete_fails":
+			seedAgentDeletion(t, f.s, f.agent.ID, deleteSeed{
+				name:    "failed delete",
+				state:   store.DeletionStateFailed,
+				leaseIn: -time.Minute,
+				code:    store.DeletionCodeRuntimeError,
+			})
+		case "soft_delete":
+			deletedAt := time.Now()
+			n, err := f.s.FinalizeAgentDeletion(ctx, f.agent.ID, store.DeletionPredicate{}, store.DeletionFinalizeSoft,
+				store.DeletionFields{DeletedAt: &deletedAt}, nil)
+			require.NoError(t, err)
+			require.Equal(t, 1, n)
+		default:
+			t.Fatalf("unexpected outcome %q", outcome)
+		}
+		_, err := f.srv.sweepStaleReincarnationsOlderThan(ctx, time.Now().Add(time.Hour))
+		require.NoError(t, err)
+	}
+
+	for _, outcome := range []string{"delete_fails", "soft_delete"} {
+		t.Run("export move: delete claimed during target provision preserves source on "+outcome, func(t *testing.T) {
+			ctx := context.Background()
+			f := setupMoveFixture(t, true, nil)
+			_, err := f.s.SetAgentRunID(ctx, f.agent.ID, "run-src", nil)
+			require.NoError(t, err)
+			f.disp.runStore = f.s
+			f.disp.startPlacement = api.WorkspacePlacementExport
+			workerDone := watchReincarnationWorkerDone(t, f.srv)
+
+			hooked := &reincarnateHookedDispatcher{
+				reincarnateTestDispatcher: f.disp,
+				onMoveProvision: func(_ context.Context, _ *store.Agent) error {
+					seedAgentDeletion(t, f.s, f.agent.ID, seedLiveDeleting)
+					return nil
+				},
+			}
+			f.srv.SetDispatcher(hooked)
+
+			rec := f.reincarnate(t, ReincarnateAgentRequest{Handoff: "moving", TargetBroker: f.dst.ID})
+			require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+			rid := waitReincarnationWorkerDone(t, workerDone)
+
+			finishDeleteAndSweep(t, ctx, f, outcome)
+
+			_, deletes, starts := f.disp.moveSnapshot()
+			assert.Empty(t, starts, "target must not be started after delete claims the row during provisioning")
+			assert.NotContains(t, deletes, f.src.ID+"|run-src",
+				"source broker local state must NOT be deleted on a provisioning-state yield")
+
+			gotRec, err := f.s.GetAgentReincarnation(ctx, rid)
+			require.NoError(t, err)
+			assert.Equal(t, store.AgentReincarnationStateFailed, gotRec.State)
+			assert.NotEqual(t, store.SourceCleanupDone, gotRec.SourceCleanup)
+
+			gotAgent, err := f.s.GetAgent(ctx, f.agent.ID)
+			require.NoError(t, err)
+			assert.Equal(t, f.src.ID, gotAgent.RuntimeBrokerID, "agent must be restored to source broker")
+			if outcome == "soft_delete" {
+				assert.False(t, gotAgent.DeletedAt.IsZero(), "soft-deleted timestamp must remain set")
+			}
+		})
+
+		t.Run("bundle move: delete claimed during target provision preserves source on "+outcome, func(t *testing.T) {
+			ctx := context.Background()
+			f, stor, importCalls := setupBundleMoveYieldFixture(t)
+			workerDone := watchReincarnationWorkerDone(t, f.srv)
+
+			hooked := &reincarnateHookedDispatcher{
+				reincarnateTestDispatcher: f.disp,
+				onBundleProvision: func(_ context.Context, _ *store.Agent) error {
+					seedAgentDeletion(t, f.s, f.agent.ID, seedLiveDeleting)
+					return nil
+				},
+			}
+			f.srv.SetDispatcher(hooked)
+
+			rec := f.reincarnate(t, ReincarnateAgentRequest{Handoff: "bundle moving", TargetBroker: f.dst.ID})
+			require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+			rid := waitReincarnationWorkerDone(t, workerDone)
+
+			finishDeleteAndSweep(t, ctx, f, outcome)
+
+			_, deletes, starts := f.disp.moveSnapshot()
+			assert.Zero(t, *importCalls, "bundle import must not start after delete claims the row during provisioning")
+			assert.Empty(t, starts, "target must not be started after delete claims the row during provisioning")
+			assert.NotContains(t, deletes, f.src.ID+"|run-src",
+				"source broker local state must NOT be deleted on a provisioning-state yield")
+
+			objCount, _ := stor.snapshot()
+			assert.Zero(t, objCount, "staged bundle objects must be cleaned up on rollback")
+
+			gotRec, err := f.s.GetAgentReincarnation(ctx, rid)
+			require.NoError(t, err)
+			assert.Equal(t, store.AgentReincarnationStateFailed, gotRec.State)
+			assert.NotEqual(t, store.SourceCleanupDone, gotRec.SourceCleanup)
+
+			gotAgent, err := f.s.GetAgent(ctx, f.agent.ID)
+			require.NoError(t, err)
+			assert.Equal(t, f.src.ID, gotAgent.RuntimeBrokerID, "agent must be restored to source broker")
+			if outcome == "soft_delete" {
+				assert.False(t, gotAgent.DeletedAt.IsZero(), "soft-deleted timestamp must remain set")
+			}
+		})
+
+		t.Run("bundle move: delete claimed during bundle import preserves source on "+outcome, func(t *testing.T) {
+			ctx := context.Background()
+			f, stor, importCalls := setupBundleMoveYieldFixture(t)
+			workerDone := watchReincarnationWorkerDone(t, f.srv)
+
+			f.disp.mu.Lock()
+			f.disp.moveBundleImportFn = func(_ context.Context, _ *store.Agent, rid string, _ bundle.Manifest, _ string, _ api.MoveBundleLimits) (*api.MoveBundleJobStatus, error) {
+				*importCalls++
+				return &api.MoveBundleJobStatus{
+					ReincarnationID: rid,
+					Kind:            api.MoveBundleJobKindImport,
+					State:           api.MoveBundleJobStateRunning,
+				}, nil
+			}
+			var pollOnce sync.Once
+			f.disp.moveBundleImportStatusFn = func(_ context.Context, _ *store.Agent, rid string) (*api.MoveBundleJobStatus, error) {
+				pollOnce.Do(func() {
+					seedAgentDeletion(t, f.s, f.agent.ID, seedLiveDeleting)
+				})
+				return &api.MoveBundleJobStatus{
+					ReincarnationID: rid,
+					Kind:            api.MoveBundleJobKindImport,
+					State:           api.MoveBundleJobStateRunning,
+				}, nil
+			}
+			f.disp.mu.Unlock()
+
+			rec := f.reincarnate(t, ReincarnateAgentRequest{Handoff: "bundle moving", TargetBroker: f.dst.ID})
+			require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+			rid := waitReincarnationWorkerDone(t, workerDone)
+
+			finishDeleteAndSweep(t, ctx, f, outcome)
+
+			_, deletes, starts := f.disp.moveSnapshot()
+			assert.Equal(t, 1, *importCalls, "bundle import was started before delete claim")
+			assert.Empty(t, starts, "target must not be started after delete claims the row during bundle import")
+			assert.NotContains(t, deletes, f.src.ID+"|run-src",
+				"source broker local state must NOT be deleted on a bundle-import yield")
+
+			objCount, _ := stor.snapshot()
+			assert.Zero(t, objCount, "staged bundle objects must be cleaned up on rollback")
+
+			gotRec, err := f.s.GetAgentReincarnation(ctx, rid)
+			require.NoError(t, err)
+			assert.Equal(t, store.AgentReincarnationStateFailed, gotRec.State)
+			assert.NotEqual(t, store.SourceCleanupDone, gotRec.SourceCleanup)
+
+			gotAgent, err := f.s.GetAgent(ctx, f.agent.ID)
+			require.NoError(t, err)
+			assert.Equal(t, f.src.ID, gotAgent.RuntimeBrokerID, "agent must be restored to source broker")
+			if outcome == "soft_delete" {
+				assert.False(t, gotAgent.DeletedAt.IsZero(), "soft-deleted timestamp must remain set")
+			}
+		})
+
+		t.Run("bundle move: delete claimed at starting pre-check preserves source on "+outcome, func(t *testing.T) {
+			ctx := context.Background()
+			f, stor, importCalls := setupBundleMoveYieldFixture(t)
+			workerDone := watchReincarnationWorkerDone(t, f.srv)
+
+			f.disp.mu.Lock()
+			f.disp.moveBundleImportFn = func(_ context.Context, _ *store.Agent, rid string, _ bundle.Manifest, _ string, _ api.MoveBundleLimits) (*api.MoveBundleJobStatus, error) {
+				*importCalls++
+				// Claim delete right as import succeeds so the worker hits the
+				// starting pre-check (reincarnationYieldsToDelete(..., Starting)).
+				seedAgentDeletion(t, f.s, f.agent.ID, seedLiveDeleting)
+				return &api.MoveBundleJobStatus{
+					ReincarnationID: rid,
+					Kind:            api.MoveBundleJobKindImport,
+					State:           api.MoveBundleJobStateSucceeded,
+				}, nil
+			}
+			f.disp.mu.Unlock()
+
+			rec := f.reincarnate(t, ReincarnateAgentRequest{Handoff: "bundle moving", TargetBroker: f.dst.ID})
+			require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+			rid := waitReincarnationWorkerDone(t, workerDone)
+
+			finishDeleteAndSweep(t, ctx, f, outcome)
+
+			_, deletes, starts := f.disp.moveSnapshot()
+			assert.Equal(t, 1, *importCalls, "bundle import completed before starting pre-check")
+			assert.Empty(t, starts, "target must not be started after delete claims the row before starting CAS")
+			assert.NotContains(t, deletes, f.src.ID+"|run-src",
+				"source broker local state must NOT be deleted on a starting pre-check yield")
+
+			objCount, _ := stor.snapshot()
+			assert.Zero(t, objCount, "staged bundle objects must be cleaned up on rollback")
+
+			gotRec, err := f.s.GetAgentReincarnation(ctx, rid)
+			require.NoError(t, err)
+			assert.Equal(t, store.AgentReincarnationStateFailed, gotRec.State)
+			assert.NotEqual(t, store.SourceCleanupDone, gotRec.SourceCleanup)
+
+			gotAgent, err := f.s.GetAgent(ctx, f.agent.ID)
+			require.NoError(t, err)
+			assert.Equal(t, f.src.ID, gotAgent.RuntimeBrokerID, "agent must be restored to source broker")
+			if outcome == "soft_delete" {
+				assert.False(t, gotAgent.DeletedAt.IsZero(), "soft-deleted timestamp must remain set")
+			}
+		})
+	}
 }

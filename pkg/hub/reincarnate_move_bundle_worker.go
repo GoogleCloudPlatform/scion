@@ -85,8 +85,20 @@ func (s *Server) moveBundleProgressEvery() time.Duration {
 // non-nil it is written in the same agent-row update.
 func (s *Server) touchReincarnation(ctx context.Context, agentID, rid, expectState string, message *string) (bool, error) {
 	touchNow, ok, err := s.tryAdvanceReincarnation(ctx, rid, expectState, expectState, reincarnationStepMaxAttempts, nil)
-	if err != nil || !ok {
-		return ok, err
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		// Hard-deleting the agent cascade-deletes its reincarnation record,
+		// causing the CAS above to return ok=false. Distinguish that from a
+		// stale-sweep CAS loss so the caller treats it as a delete yield and
+		// cleans up source/staging state.
+		if _, gerr := s.store.GetAgent(ctx, agentID); errors.Is(gerr, store.ErrNotFound) {
+			s.agentLifecycleLog.Info("move bundle: agent hard-deleted during touch, yielding",
+				"agent_id", agentID, "reincarnation_id", rid, "state", expectState)
+			return false, errReincarnationYieldedToDelete
+		}
+		return false, nil
 	}
 	upd := reincarnationStepUpdate{
 		reincarnationState: expectState,

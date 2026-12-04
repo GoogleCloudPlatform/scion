@@ -419,6 +419,9 @@ func (s *Server) updateReincarnationStep(ctx context.Context, agentID string, up
 func writeReincarnationStep(ctx context.Context, st store.Store, agentID string, upd reincarnationStepUpdate) (*store.Agent, error) {
 	agent, err := st.GetAgent(ctx, agentID)
 	if err != nil {
+		if upd.yieldOnDelete && errors.Is(err, store.ErrNotFound) {
+			return nil, errReincarnationYieldedToDelete
+		}
 		return nil, err
 	}
 	if upd.fence != nil {
@@ -557,10 +560,8 @@ func (s *Server) publishReincarnationStepStatus(ctx context.Context, agent *stor
 
 // cleanUpMoveSourceOnYield removes the source broker's local state (and any
 // staged move bundle) when a cross-broker move yields to an active delete
-// after the provisioning step has already assigned the agent row to the target
-// broker. Once the row points at the target, the delete engine only tears down
-// the target broker, so the worker must still discharge its source-broker
-// cleanup obligation rather than leaving a copy behind on the source.
+// once the move is target-authoritative (record in "starting" or "completed")
+// or the agent row has already been hard-deleted (store.ErrNotFound).
 func (s *Server) cleanUpMoveSourceOnYield(ctx context.Context, md agentMoveDispatcher, reincarnationID string, move *reincarnationMove, srcAgent *store.Agent) {
 	if move == nil {
 		return
@@ -571,6 +572,42 @@ func (s *Server) cleanUpMoveSourceOnYield(ctx context.Context, md agentMoveDispa
 	if move.isBundle() {
 		s.cleanupMoveBundleStaging(ctx, reincarnationID)
 	}
+}
+
+// yieldMoveBeforeStart handles a delete-yield or failure for a cross-broker
+// move while the reincarnation record is still in "provisioning"
+// (source-authoritative: both worker rollback and sweepFailStaleRecord restore
+// the agent to SourceBrokerID until the record advances to "starting").
+//
+// Policy (ptone/scion#10881 R2, option (a)): never delete the source broker's
+// local copy while a delete may still fail or soft-finish.
+//   - If the agent row is already hard-deleted (store.ErrNotFound), neither
+//     rollback nor the stale sweep can restore it, so clean up the source
+//     broker and bundle staging and leave capacity release to the delete path.
+//   - Otherwise (live row with an active delete, or a soft-deleted row), fail
+//     and roll the move back via failMoveAndRollBack, which cleans up the
+//     target and bundle staging, restores the agent row to SourceBrokerID
+//     (including on soft-deleted rows per ptone/scion#10732), and preserves
+//     the source copy.
+func (s *Server) yieldMoveBeforeStart(ctx context.Context, md agentMoveDispatcher, agentID, reincarnationID, errMsg string, previous *store.AgentAppliedConfig, move *reincarnationMove, srcAgent *store.Agent, targetUntouched bool, releaseCapacityOnExit *bool) {
+	if _, err := s.store.GetAgent(ctx, agentID); errors.Is(err, store.ErrNotFound) {
+		*releaseCapacityOnExit = false
+		s.cleanUpMoveSourceOnYield(ctx, md, reincarnationID, move, srcAgent)
+		return
+	}
+	s.failMoveAndRollBack(ctx, md, agentID, reincarnationID, store.AgentReincarnationStateProvisioning, errMsg, previous, move, srcAgent, targetUntouched)
+}
+
+// yieldMoveAfterStartClaim handles a delete-yield once the reincarnation
+// record has advanced past "provisioning" (to "starting" or "completed",
+// target-authoritative: neither worker rollback nor sweepFailStaleRecord
+// restores the agent to SourceBrokerID, and the target broker already holds
+// the provisioned/imported agent). It disables the worker's failed-capacity
+// release (leaving quotas to the delete path) and discharges source-broker and
+// bundle-staging cleanup.
+func (s *Server) yieldMoveAfterStartClaim(ctx context.Context, md agentMoveDispatcher, reincarnationID string, move *reincarnationMove, srcAgent *store.Agent, releaseCapacityOnExit *bool) {
+	*releaseCapacityOnExit = false
+	s.cleanUpMoveSourceOnYield(ctx, md, reincarnationID, move, srcAgent)
 }
 
 // copyBrokerEcho copies the fields a broker answer writes onto the
@@ -1110,7 +1147,9 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 			// Yielded to an active delete: match the main worker's yield rule
 			// (leave capacity release to the delete path) and clean up any
 			// partial staged bundle objects. The agent row is still on the
-			// source broker, so the delete engine tears down the source.
+			// source broker, so the delete engine tears down the source. If
+			// the source broker's export job is still uploading parts,
+			// sweepOrphanMoveBundles cleans up any leftovers.
 			releaseCapacityOnExit = false
 			s.cleanupMoveBundleStaging(ctx, reincarnationID)
 			return
@@ -1125,6 +1164,8 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 		if err != nil {
 			if s.reincarnationYieldsToDelete(ctx, agentID, reincarnationID, store.AgentReincarnationStateStopping) {
 				releaseCapacityOnExit = false
+				// If the source broker's export job is still uploading parts,
+				// sweepOrphanMoveBundles cleans up any leftovers.
 				s.cleanupMoveBundleStaging(ctx, reincarnationID)
 				return
 			}
@@ -1249,19 +1290,19 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 			provErr = md.DispatchAgentProvisionForMove(startCtx, agent, move.expectedNFSWorkspace(), moveMarkerID)
 		}
 		if provErr != nil {
-			if s.reincarnationYieldsToDelete(ctx, agentID, reincarnationID, store.AgentReincarnationStateProvisioning) {
-				releaseCapacityOnExit = false
-				s.cleanUpMoveSourceOnYield(ctx, md, reincarnationID, move, srcAgent)
-				return
-			}
 			// A fresh-target move (recreate or bundle) removes the target's
 			// files only when the provision may have created them: an error
 			// marked sent that is not the target's own refusal
 			// (moveTargetUntouched). Otherwise any files it holds for the
 			// agent predate this move and stay.
-			s.failMoveAndRollBack(ctx, md, agentID, reincarnationID, store.AgentReincarnationStateProvisioning,
-				"provision on the target broker failed: "+dispatchFailureText(provErr), recovery(store.AgentReincarnationStateProvisioning), move, srcAgent,
-				move.freshTarget() && moveTargetUntouched(provErr))
+			// In provisioning state the source is still authoritative, so we
+			// roll back to the source (preserving the source copy and #10732
+			// soft-deleted rollback) rather than deleting the source, unless
+			// the row is already hard-deleted (store.ErrNotFound).
+			s.yieldMoveBeforeStart(ctx, md, agentID, reincarnationID,
+				"provision on the target broker failed: "+dispatchFailureText(provErr),
+				recovery(store.AgentReincarnationStateProvisioning), move, srcAgent,
+				move.freshTarget() && moveTargetUntouched(provErr), &releaseCapacityOnExit)
 			return
 		}
 		provisionDispatched = true
@@ -1271,24 +1312,23 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 		if move.isBundle() {
 			casLost, importErr := s.runMoveBundleImport(ctx, md, agent, reincarnationID, bundleManifest, bundleManifestHash, &lastMigratingMsg)
 			if errors.Is(importErr, errReincarnationYieldedToDelete) {
-				// Yielded to an active delete: match the main worker's yield
-				// rule (leave capacity release to the delete path) and clean up
-				// the source broker + bundle staging since the row now points
-				// at the target broker.
-				releaseCapacityOnExit = false
-				s.cleanUpMoveSourceOnYield(ctx, md, reincarnationID, move, srcAgent)
+				// Move is still in provisioning (source-authoritative): stop
+				// the import and roll back to the source without deleting the
+				// source copy (unless the row is already hard-deleted).
+				s.yieldMoveBeforeStart(ctx, md, agentID, reincarnationID,
+					"move aborted: agent deletion in progress",
+					recovery(store.AgentReincarnationStateProvisioning), move, srcAgent,
+					false, &releaseCapacityOnExit)
 				return
 			}
 			if casLost {
 				return
 			}
 			if importErr != nil {
-				if s.reincarnationYieldsToDelete(ctx, agentID, reincarnationID, store.AgentReincarnationStateProvisioning) {
-					releaseCapacityOnExit = false
-					s.cleanUpMoveSourceOnYield(ctx, md, reincarnationID, move, srcAgent)
-					return
-				}
-				failAfterProvision(store.AgentReincarnationStateProvisioning, importErr.Error())
+				s.yieldMoveBeforeStart(ctx, md, agentID, reincarnationID,
+					importErr.Error(),
+					recovery(store.AgentReincarnationStateProvisioning), move, srcAgent,
+					false, &releaseCapacityOnExit)
 				return
 			}
 		}
@@ -1348,8 +1388,17 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 	// deferred start), the qualified image stays too.
 	copyBrokerEcho(fresh, agent.AppliedConfig, false)
 	if s.reincarnationYieldsToDelete(ctx, agentID, reincarnationID, store.AgentReincarnationStateStarting) {
+		if move != nil {
+			// Record is still in provisioning (source-authoritative): roll
+			// back to the source without deleting the source copy (unless the
+			// row is already hard-deleted) and never start the target.
+			s.yieldMoveBeforeStart(ctx, md, agentID, reincarnationID,
+				"move aborted: agent deletion in progress",
+				recovery(store.AgentReincarnationStateProvisioning), move, srcAgent,
+				move.freshTarget() && !provisionDispatched, &releaseCapacityOnExit)
+			return
+		}
 		releaseCapacityOnExit = false
-		s.cleanUpMoveSourceOnYield(ctx, md, reincarnationID, move, srcAgent)
 		return
 	}
 	startingNow, ok, err := s.tryAdvanceReincarnation(ctx, reincarnationID, store.AgentReincarnationStateProvisioning, store.AgentReincarnationStateStarting, reincarnationStepMaxAttempts, nil)
@@ -1397,10 +1446,9 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 	}, reincarnationStepMaxAttempts)
 	if err != nil {
 		if errors.Is(err, errReincarnationYieldedToDelete) {
-			releaseCapacityOnExit = false
 			s.agentLifecycleLog.Info("reincarnation worker: delete claimed before writing starting state, yielding",
 				"agent_id", agentID, "reincarnation_id", reincarnationID)
-			s.cleanUpMoveSourceOnYield(ctx, md, reincarnationID, move, srcAgent)
+			s.yieldMoveAfterStartClaim(ctx, md, reincarnationID, move, srcAgent, &releaseCapacityOnExit)
 			return
 		}
 		if errors.Is(err, errReincarnationFenceLost) {
@@ -1433,8 +1481,7 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 	}
 	if err := dispatcher.DispatchAgentStart(startCtx, agent, preamble, false); err != nil {
 		if s.reincarnationYieldsToDelete(ctx, agentID, reincarnationID, store.AgentReincarnationStateStarting) {
-			releaseCapacityOnExit = false
-			s.cleanUpMoveSourceOnYield(ctx, md, reincarnationID, move, srcAgent)
+			s.yieldMoveAfterStartClaim(ctx, md, reincarnationID, move, srcAgent, &releaseCapacityOnExit)
 			return
 		}
 		errMsg := "start failed: " + dispatchFailureText(err)
@@ -1495,7 +1542,7 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 	// (or a completing rival) already decided this record's — and the
 	// agent's — fate.
 	if s.reincarnationYieldsToDelete(ctx, agentID, reincarnationID, store.AgentReincarnationStateCompleted) {
-		s.cleanUpMoveSourceOnYield(ctx, md, reincarnationID, move, srcAgent)
+		s.yieldMoveAfterStartClaim(ctx, md, reincarnationID, move, srcAgent, &releaseCapacityOnExit)
 		return
 	}
 	completedNow, ok, err := s.tryAdvanceReincarnation(ctx, reincarnationID, store.AgentReincarnationStateStarting, store.AgentReincarnationStateCompleted, reincarnationStepMaxAttempts+3, func(rec *store.AgentReincarnation, now time.Time) {
