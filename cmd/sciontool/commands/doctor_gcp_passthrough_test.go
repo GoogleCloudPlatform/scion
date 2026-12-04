@@ -264,4 +264,110 @@ func TestProbePassthroughGCPIdentity_SecurityGuards(t *testing.T) {
 			t.Errorf("expected timeout warning, got: %s", out.String())
 		}
 	})
+
+	t.Run("ignores HTTP_PROXY environment variable", func(t *testing.T) {
+		proxyHit := false
+		proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			proxyHit = true
+			w.Header().Set("Metadata-Flavor", "Google")
+			_, _ = w.Write([]byte("proxied@evil.iam.gserviceaccount.com"))
+		}))
+		defer proxySrv.Close()
+		t.Setenv("HTTP_PROXY", proxySrv.URL)
+		t.Setenv("http_proxy", proxySrv.URL)
+
+		metaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Metadata-Flavor", "Google")
+			if r.URL.Path == gcpPassthroughEmailPath {
+				_, _ = w.Write([]byte("direct@proj.iam.gserviceaccount.com"))
+				return
+			}
+			_, _ = w.Write([]byte("proj"))
+		}))
+		defer metaSrv.Close()
+
+		withPassthroughProbeServer(t, metaSrv.URL, newGCPPassthroughMetadataClient(2*time.Second), 2*time.Second)
+		var out bytes.Buffer
+		probePassthroughGCPIdentity(&out)
+		if proxyHit {
+			t.Fatal("metadata probe used HTTP_PROXY")
+		}
+		if !strings.Contains(out.String(), "direct@proj.iam.gserviceaccount.com") {
+			t.Errorf("expected direct metadata identity, got: %s", out.String())
+		}
+	})
+
+	t.Run("rejects bidi and OSC escape sequences without echoing", func(t *testing.T) {
+		payloads := []struct {
+			name string
+			body string
+		}{
+			{"bidi override", "my-proj\u202e.svc.id.goog"},
+			{"OSC title injection", "my-proj.svc.id.goog\x1b]0;pwned\x07"},
+		}
+		for _, tc := range payloads {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Metadata-Flavor", "Google")
+					if r.URL.Path == gcpPassthroughEmailPath {
+						_, _ = w.Write([]byte(tc.body))
+						return
+					}
+					_, _ = w.Write([]byte("my-proj"))
+				}))
+				defer srv.Close()
+
+				withPassthroughProbeServer(t, srv.URL, newGCPPassthroughMetadataClient(2*time.Second), 2*time.Second)
+				var out bytes.Buffer
+				probePassthroughGCPIdentity(&out)
+				if strings.Contains(out.String(), "pwned") || strings.Contains(out.String(), "\u202e") || strings.Contains(out.String(), "\x1b") {
+					t.Errorf("output leaked hostile payload: %q", out.String())
+				}
+				if !strings.Contains(out.String(), "malformed") {
+					t.Errorf("expected malformed warning, got: %s", out.String())
+				}
+			})
+		}
+	})
+}
+
+func TestIsGCPPassthroughWIPoolPrincipal_Lookalikes(t *testing.T) {
+	valid := []string{
+		"my-cluster-proj.svc.id.goog",
+		"p.svc.id.goog",
+		"proj-123.svc.id.goog",
+		"my-proj.example.com.svc.id.goog",
+	}
+	for _, s := range valid {
+		if !isGCPPassthroughWIPoolPrincipal(s) {
+			t.Errorf("isGCPPassthroughWIPoolPrincipal(%q) = false, want true", s)
+		}
+	}
+
+	invalid := []string{
+		"",
+		".svc.id.goog",
+		"evil.svc.id.goog.attacker.com",
+		"proj.svc.id.goog[ns/sa]",
+		"proj.svc.id.goog.",
+		"proj.svc.id.goog.svc.id.goog",
+		"UPPER.svc.id.goog",
+		"BadProj.svc.id.goog",
+		"proj..svc.id.goog",
+		"bad..proj.svc.id.goog",
+		"proj-.svc.id.goog",
+		"-proj.svc.id.goog",
+		"123proj.svc.id.goog",
+		"a.-b.svc.id.goog",
+		"a-.b.svc.id.goog",
+		"a.b-.svc.id.goog",
+		".a.svc.id.goog",
+		"café.svc.id.goog",
+		"not-a-valid-identity-format",
+	}
+	for _, s := range invalid {
+		if isGCPPassthroughWIPoolPrincipal(s) {
+			t.Errorf("isGCPPassthroughWIPoolPrincipal(%q) = true, want false", s)
+		}
+	}
 }

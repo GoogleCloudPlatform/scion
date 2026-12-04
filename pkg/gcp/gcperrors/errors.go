@@ -23,27 +23,27 @@ import (
 	"google.golang.org/api/googleapi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-
-	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
 const (
 	// Kubernetes403DocsURL points operators to the Kubernetes bucket-access
 	// and GCP 403 troubleshooting guide.
 	Kubernetes403DocsURL = "https://googlecloudplatform.github.io/scion/hosted/ha/kubernetes/#bucket-access-and-diagnosing-403-errors"
-
-	maxSanitizedErrorRunes = 256
 )
 
-// IsPermissionDenied reports whether err represents a GCP/GCS HTTP 403 or
-// gRPC PermissionDenied response.
+// IsPermissionDenied reports whether err represents a GCP/GCS IAM/permission
+// HTTP 403 or gRPC PermissionDenied response.
 //
 // Structured GCP errors (*googleapi.Error and non-Unknown gRPC status errors)
 // are authoritative: a 404 or 401 *googleapi.Error returns false without
-// falling through to string matching. For wrapped third-party errors such as
-// rclone's GCS backend, string matching requires a GCP/GCS signature alongside
-// the 403/permission-denied marker so unrelated errors (such as Kubernetes API
-// Forbidden errors or bare "403" substrings) do not match.
+// falling through to string matching. HTTP 403 responses are classified by
+// reason so non-permission 403s (rate limits, quotas, disabled APIs, disabled
+// billing accounts, and bucket retention policies) return false rather than
+// emitting an IAM grant hint. For wrapped third-party errors such as rclone's
+// GCS backend, string matching rejects known non-permission 403 reasons and
+// requires a GCP/GCS permission-denied marker alongside the 403 marker so
+// unrelated errors (such as Kubernetes API Forbidden errors or bare "403"
+// substrings) do not match.
 func IsPermissionDenied(err error) bool {
 	if err == nil {
 		return false
@@ -51,7 +51,7 @@ func IsPermissionDenied(err error) bool {
 
 	var gerr *googleapi.Error
 	if errors.As(err, &gerr) {
-		return gerr.Code == http.StatusForbidden
+		return isGoogleAPIPermissionDenied(gerr)
 	}
 
 	if st, ok := status.FromError(err); ok && st.Code() != codes.OK && st.Code() != codes.Unknown {
@@ -59,20 +59,136 @@ func IsPermissionDenied(err error) bool {
 	}
 
 	msg := err.Error()
-	if strings.Contains(msg, "googleapi: Error 403") ||
-		strings.Contains(msg, "googleapi: got HTTP response code 403") ||
-		strings.Contains(msg, "PERMISSION_DENIED") {
+	if hasNonPermission403Marker(msg) {
+		return false
+	}
+	if strings.Contains(msg, "PERMISSION_DENIED") {
 		return true
 	}
-	if strings.Contains(msg, "Error 403") {
-		return strings.Contains(msg, "forbidden") ||
-			strings.Contains(msg, "storage.objects.") ||
-			strings.Contains(msg, "storage.buckets.") ||
-			strings.Contains(msg, "AccessDenied") ||
-			strings.Contains(msg, "does not have") ||
-			strings.Contains(msg, "googleapis.com")
+	if strings.Contains(msg, "googleapi: Error 403") ||
+		strings.Contains(msg, "googleapi: got HTTP response code 403") ||
+		strings.Contains(msg, "Error 403") {
+		return hasPermissionDeniedMessageMarker(msg) || hasForbiddenReasonToken(msg)
 	}
 	return false
+}
+
+func isGoogleAPIPermissionDenied(gerr *googleapi.Error) bool {
+	if gerr == nil || gerr.Code != http.StatusForbidden {
+		return false
+	}
+
+	if len(gerr.Errors) > 0 {
+		hasAnyReason := false
+		hasPermissionReason := false
+		for _, item := range gerr.Errors {
+			reason := strings.TrimSpace(item.Reason)
+			if reason == "" {
+				continue
+			}
+			hasAnyReason = true
+			if isNonPermission403Reason(reason) {
+				return false
+			}
+			if isPermission403Reason(reason) {
+				hasPermissionReason = true
+			}
+		}
+		if hasAnyReason {
+			return hasPermissionReason
+		}
+	}
+
+	// Bare HTTP 403 with no structured reason: reject non-permission markers
+	// and require a standard permission-denied message form.
+	if hasNonPermission403Marker(gerr.Message) || hasNonPermission403Marker(gerr.Body) {
+		return false
+	}
+	return hasPermissionDeniedMessageMarker(gerr.Message) || hasPermissionDeniedMessageMarker(gerr.Body)
+}
+
+func isPermission403Reason(reason string) bool {
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case "forbidden", "accessdenied", "insufficientpermissions", "permissiondenied":
+		return true
+	default:
+		return false
+	}
+}
+
+func isNonPermission403Reason(reason string) bool {
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case "ratelimitexceeded",
+		"userratelimitexceeded",
+		"quotaexceeded",
+		"dailylimitexceeded",
+		"accessnotconfigured",
+		"servicedisabled",
+		"accountdisabled",
+		"retentionpolicynotmet":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasNonPermission403Marker(s string) bool {
+	if s == "" {
+		return false
+	}
+	lower := strings.ToLower(s)
+	for _, marker := range []string{
+		"ratelimitexceeded",
+		"userratelimitexceeded",
+		"quotaexceeded",
+		"dailylimitexceeded",
+		"accessnotconfigured",
+		"servicedisabled",
+		"accountdisabled",
+		"retentionpolicynotmet",
+		"rate limit exceeded",
+		"quota exceeded",
+		"daily limit exceeded",
+		"has not been used in project",
+		"account has been disabled",
+		"retention policy",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPermissionDeniedMessageMarker(s string) bool {
+	if s == "" {
+		return false
+	}
+	lower := strings.ToLower(s)
+	for _, marker := range []string{
+		"does not have",
+		"storage.objects.",
+		"storage.buckets.",
+		"permission_denied",
+		"permission denied",
+		"accessdenied",
+		"access denied",
+		"insufficientpermissions",
+		"insufficient permission",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return strings.Contains(lower, "permission") && strings.Contains(lower, "denied")
+}
+
+func hasForbiddenReasonToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	lower := strings.ToLower(s)
+	return strings.Contains(lower, ", forbidden") || strings.Contains(lower, "reason: forbidden")
 }
 
 // BrokerPermissionDeniedHint returns a fixed operator-facing troubleshooting
@@ -108,24 +224,6 @@ func BrokerPermissionDeniedClientHint() string {
 		"(on GKE, its Kubernetes ServiceAccount's iam.gke.io/gcp-service-account annotation " +
 		"and roles/iam.workloadIdentityUser binding) and ensure that identity has the required IAM role. " +
 		"Do not grant agent IAM roles to a different identity. See " + Kubernetes403DocsURL
-}
-
-// SanitizeErrorForHint strips control, ANSI escape, and bidi characters from
-// err, collapses line breaks to spaces, and caps length for safe single-line
-// diagnostic logging.
-func SanitizeErrorForHint(err error) string {
-	if err == nil {
-		return ""
-	}
-	s := util.StripANSI(err.Error())
-	s = util.StripControlChars(s)
-	s = strings.NewReplacer("\r", " ", "\n", " ").Replace(s)
-	s = strings.TrimSpace(s)
-	runes := []rune(s)
-	if len(runes) > maxSanitizedErrorRunes {
-		s = string(runes[:maxSanitizedErrorRunes])
-	}
-	return s
 }
 
 // WrapHubPermissionDenied wraps err with "failed to <op>: %w", appending

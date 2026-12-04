@@ -44,7 +44,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agentkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
-	"github.com/GoogleCloudPlatform/scion/pkg/gcp/gcperrors"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/hostedguard"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
@@ -2632,9 +2631,7 @@ func (s *Server) logWorkspaceBootstrapFailure(req CreateAgentRequest, op string,
 		level = slog.LevelWarn
 	}
 	args := []any{"op", op, "agent_id", req.ID, "project_id", req.ProjectID, "run_id", req.RunID, "error", cause}
-	if gcperrors.IsPermissionDenied(cause) {
-		args = append(args, "cause_code", api.BrokerRuntimeCauseGCPPermissionDenied, "gcp_403_hint", gcperrors.BrokerPermissionDeniedHint())
-	}
+	args = append(args, runtimeFailureLogAttrs(cause)...)
 	s.agentLifecycleLog.Log(context.Background(), level, "GCS workspace bootstrap failed", args...)
 }
 

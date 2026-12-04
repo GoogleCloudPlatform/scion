@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
+	gcputil "github.com/GoogleCloudPlatform/scion/pkg/util/gcp"
 )
 
 const (
@@ -39,7 +40,6 @@ const (
 
 	gcpPassthroughFlavorHeader     = "Metadata-Flavor"
 	gcpPassthroughFlavorGoogle     = "Google"
-	gcpPassthroughWIPoolSuffix     = ".svc.id.goog"
 	gcpPassthroughProbeTimeout     = 2 * time.Second
 	gcpPassthroughDialTimeout      = 1 * time.Second
 	gcpPassthroughMaxResponseBytes = 4096
@@ -248,35 +248,7 @@ func isValidGCPPassthroughIdentity(s string) bool {
 }
 
 func isGCPPassthroughWIPoolPrincipal(s string) bool {
-	if s == "" || len(s) > gcpPassthroughMaxValueLen {
-		return false
-	}
-	prefix, ok := strings.CutSuffix(s, gcpPassthroughWIPoolSuffix)
-	if !ok || prefix == "" {
-		return false
-	}
-	if prefix[0] < 'a' || prefix[0] > 'z' {
-		return false
-	}
-	last := prefix[len(prefix)-1]
-	isLastLower := last >= 'a' && last <= 'z'
-	isLastDigit := last >= '0' && last <= '9'
-	if !isLastLower && !isLastDigit {
-		return false
-	}
-	for i := 0; i < len(prefix); i++ {
-		c := prefix[i]
-		isLower := c >= 'a' && c <= 'z'
-		isDigit := c >= '0' && c <= '9'
-		isAllowedPunct := c == '-' || c == '.'
-		if !isLower && !isDigit && !isAllowedPunct {
-			return false
-		}
-		if c == '.' && i > 0 && prefix[i-1] == '.' {
-			return false
-		}
-	}
-	return true
+	return gcputil.IsWorkloadIdentityPoolPrincipal(s)
 }
 
 func isValidGCPPassthroughSAEmail(s string) bool {

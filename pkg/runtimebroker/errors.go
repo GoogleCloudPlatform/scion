@@ -671,13 +671,11 @@ func writeCreateRuntimeError(w http.ResponseWriter, err error) {
 // fixed "Failed to <op>" message would discard a message that was already
 // safe to show the caller verbatim.
 func (s *Server) writeRuntimeOpError(w http.ResponseWriter, ctx context.Context, op string, err error, extra ...any) {
-	args := make([]any, 0, len(extra)+6)
+	args := make([]any, 0, len(extra)+10)
 	args = append(args, "op", op)
 	args = append(args, extra...)
 	args = append(args, "error", err)
-	if gcperrors.IsPermissionDenied(err) {
-		args = append(args, "cause_code", api.BrokerRuntimeCauseGCPPermissionDenied, "gcp_403_hint", gcperrors.BrokerPermissionDeniedHint())
-	}
+	args = append(args, runtimeFailureLogAttrs(err)...)
 	s.agentLifecycleLog.Error("runtime op failed", args...)
 	trace.SpanFromContext(ctx).SetStatus(codes.Error, err.Error())
 	writeRuntimeErrorWithCause(w, runtimeOpError(op, err).Error(), err)

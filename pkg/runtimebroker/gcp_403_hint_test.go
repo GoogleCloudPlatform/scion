@@ -27,6 +27,8 @@ import (
 	"testing"
 
 	"google.golang.org/api/googleapi"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/gcp/gcperrors"
@@ -123,7 +125,11 @@ func TestLogWorkspaceBootstrapFailure_LogsGCP403HintOnlyOn403(t *testing.T) {
 	t.Run("403 logs hint", func(t *testing.T) {
 		var logBuf bytes.Buffer
 		srv := &Server{agentLifecycleLog: slog.New(slog.NewJSONHandler(&logBuf, nil))}
-		srv.logWorkspaceBootstrapFailure(req, opDownloadWorkspace, &googleapi.Error{Code: http.StatusForbidden, Message: "denied"})
+		srv.logWorkspaceBootstrapFailure(req, opDownloadWorkspace, &googleapi.Error{
+			Code:    http.StatusForbidden,
+			Message: "Permission 'storage.objects.get' denied",
+			Errors:  []googleapi.ErrorItem{{Reason: "forbidden"}},
+		})
 
 		var rec map[string]any
 		if err := json.Unmarshal(logBuf.Bytes(), &rec); err != nil {
@@ -150,4 +156,43 @@ func TestLogWorkspaceBootstrapFailure_LogsGCP403HintOnlyOn403(t *testing.T) {
 			t.Errorf("unexpected gcp_403_hint on non-403 failure: %v", rec["gcp_403_hint"])
 		}
 	})
+}
+
+func TestWriteRuntimeOpError_K8sForbiddenTakesPrecedenceInLogAndResponse(t *testing.T) {
+	var logBuf bytes.Buffer
+	srv := &Server{
+		agentLifecycleLog: slog.New(slog.NewJSONHandler(&logBuf, nil)),
+	}
+
+	// A Kubernetes Forbidden error whose message also contains PERMISSION_DENIED:
+	// runtimeFailureCause classifies it as runtime_forbidden, so both the HTTP
+	// response and the server log must agree on runtime_forbidden (never logging
+	// gcp_permission_denied or gcp_403_hint).
+	k8sErr := k8serrors.NewForbidden(
+		schema.GroupResource{Resource: "pods"},
+		"agent-1",
+		errors.New("admission webhook denied: PERMISSION_DENIED"),
+	)
+
+	w := httptest.NewRecorder()
+	srv.writeRuntimeOpError(w, context.Background(), opDownloadWorkspace, k8sErr, "agent_slug", "a1")
+
+	var resp ErrorResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if got := resp.Error.Details["cause"]; got != api.BrokerRuntimeCauseForbidden {
+		t.Errorf("response details.cause = %v, want %q", got, api.BrokerRuntimeCauseForbidden)
+	}
+
+	var logRec map[string]any
+	if err := json.Unmarshal(logBuf.Bytes(), &logRec); err != nil {
+		t.Fatalf("decode log record: %v (%s)", err, logBuf.String())
+	}
+	if logRec["cause_code"] != api.BrokerRuntimeCauseForbidden {
+		t.Errorf("log cause_code = %v, want %q", logRec["cause_code"], api.BrokerRuntimeCauseForbidden)
+	}
+	if _, ok := logRec["gcp_403_hint"]; ok {
+		t.Errorf("log unexpectedly included gcp_403_hint for K8s Forbidden: %v", logRec["gcp_403_hint"])
+	}
 }

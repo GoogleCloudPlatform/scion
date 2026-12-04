@@ -50,6 +50,114 @@ func TestIsPermissionDenied_RealGCSClientHTTPStatuses(t *testing.T) {
 			want: true,
 		},
 		{
+			name:       "GCS 403 JSON accessDenied",
+			statusCode: http.StatusForbidden,
+			body: `{
+				"error": {
+					"code": 403,
+					"message": "Access denied.",
+					"errors": [{"message": "Access denied.", "domain": "global", "reason": "accessDenied"}]
+				}
+			}`,
+			want: true,
+		},
+		{
+			name:       "GCS 403 JSON insufficientPermissions",
+			statusCode: http.StatusForbidden,
+			body: `{
+				"error": {
+					"code": 403,
+					"message": "Insufficient Permission",
+					"errors": [{"message": "Insufficient Permission", "domain": "global", "reason": "insufficientPermissions"}]
+				}
+			}`,
+			want: true,
+		},
+		{
+			name:       "GCS 403 JSON rateLimitExceeded",
+			statusCode: http.StatusForbidden,
+			body: `{
+				"error": {
+					"code": 403,
+					"message": "Rate Limit Exceeded",
+					"errors": [{"message": "Rate Limit Exceeded", "domain": "usageLimits", "reason": "rateLimitExceeded"}]
+				}
+			}`,
+			want: false,
+		},
+		{
+			name:       "GCS 403 JSON userRateLimitExceeded",
+			statusCode: http.StatusForbidden,
+			body: `{
+				"error": {
+					"code": 403,
+					"message": "User Rate Limit Exceeded",
+					"errors": [{"message": "User Rate Limit Exceeded", "domain": "usageLimits", "reason": "userRateLimitExceeded"}]
+				}
+			}`,
+			want: false,
+		},
+		{
+			name:       "GCS 403 JSON quotaExceeded",
+			statusCode: http.StatusForbidden,
+			body: `{
+				"error": {
+					"code": 403,
+					"message": "Quota exceeded",
+					"errors": [{"message": "Quota exceeded", "domain": "usageLimits", "reason": "quotaExceeded"}]
+				}
+			}`,
+			want: false,
+		},
+		{
+			name:       "GCS 403 JSON dailyLimitExceeded",
+			statusCode: http.StatusForbidden,
+			body: `{
+				"error": {
+					"code": 403,
+					"message": "Daily Limit Exceeded",
+					"errors": [{"message": "Daily Limit Exceeded", "domain": "usageLimits", "reason": "dailyLimitExceeded"}]
+				}
+			}`,
+			want: false,
+		},
+		{
+			name:       "GCS 403 JSON accessNotConfigured",
+			statusCode: http.StatusForbidden,
+			body: `{
+				"error": {
+					"code": 403,
+					"message": "Cloud Storage JSON API has not been used in project 12345 before or it is disabled.",
+					"errors": [{"message": "Access Not Configured", "domain": "usageLimits", "reason": "accessNotConfigured"}]
+				}
+			}`,
+			want: false,
+		},
+		{
+			name:       "GCS 403 JSON accountDisabled",
+			statusCode: http.StatusForbidden,
+			body: `{
+				"error": {
+					"code": 403,
+					"message": "The account for bucket has been disabled.",
+					"errors": [{"message": "Account disabled", "domain": "global", "reason": "accountDisabled"}]
+				}
+			}`,
+			want: false,
+		},
+		{
+			name:       "GCS 403 JSON retentionPolicyNotMet",
+			statusCode: http.StatusForbidden,
+			body: `{
+				"error": {
+					"code": 403,
+					"message": "Object is subject to bucket's retention policy and cannot be deleted or overwritten.",
+					"errors": [{"message": "Retention policy not met", "domain": "global", "reason": "retentionPolicyNotMet"}]
+				}
+			}`,
+			want: false,
+		},
+		{
 			name:       "GCS 401 unauthorized",
 			statusCode: http.StatusUnauthorized,
 			body: `{
@@ -127,19 +235,171 @@ func TestIsPermissionDenied_ClassificationBranches(t *testing.T) {
 		want bool
 	}{
 		{name: "nil", err: nil, want: false},
-		{name: "googleapi 403", err: &googleapi.Error{Code: http.StatusForbidden, Message: "forbidden"}, want: true},
-		{name: "wrapped googleapi 403", err: fmt.Errorf("download: %w", &googleapi.Error{Code: http.StatusForbidden, Message: "denied"}), want: true},
+		{
+			name: "googleapi 403 reason forbidden",
+			err: &googleapi.Error{
+				Code:    http.StatusForbidden,
+				Message: "caller does not have storage.objects.get access",
+				Errors:  []googleapi.ErrorItem{{Reason: "forbidden"}},
+			},
+			want: true,
+		},
+		{
+			name: "googleapi 403 reason accessDenied",
+			err: &googleapi.Error{
+				Code:    http.StatusForbidden,
+				Message: "Access denied",
+				Errors:  []googleapi.ErrorItem{{Reason: "accessDenied"}},
+			},
+			want: true,
+		},
+		{
+			name: "googleapi 403 reason insufficientPermissions",
+			err: &googleapi.Error{
+				Code:    http.StatusForbidden,
+				Message: "Insufficient Permission",
+				Errors:  []googleapi.ErrorItem{{Reason: "insufficientPermissions"}},
+			},
+			want: true,
+		},
+		{
+			name: "googleapi 403 reason permissionDenied",
+			err: &googleapi.Error{
+				Code:    http.StatusForbidden,
+				Message: "Permission denied",
+				Errors:  []googleapi.ErrorItem{{Reason: "permissionDenied"}},
+			},
+			want: true,
+		},
+		{
+			name: "wrapped googleapi 403 reason forbidden",
+			err: fmt.Errorf("download: %w", &googleapi.Error{
+				Code:    http.StatusForbidden,
+				Message: "Permission 'storage.objects.get' denied",
+				Errors:  []googleapi.ErrorItem{{Reason: "forbidden"}},
+			}),
+			want: true,
+		},
+		{
+			name: "bare googleapi 403 with standard permission-denied message",
+			err: &googleapi.Error{
+				Code:    http.StatusForbidden,
+				Message: "sa@proj.iam.gserviceaccount.com does not have storage.objects.get access to the Google Cloud Storage object.",
+			},
+			want: true,
+		},
+		{
+			name: "bare googleapi 403 with Permission denied message",
+			err: &googleapi.Error{
+				Code:    http.StatusForbidden,
+				Message: "Permission 'storage.buckets.get' denied on resource",
+			},
+			want: true,
+		},
+		{
+			name: "bare googleapi 403 with empty message",
+			err:  &googleapi.Error{Code: http.StatusForbidden},
+			want: false,
+		},
+		{
+			name: "bare googleapi 403 with generic Forbidden message only",
+			err:  &googleapi.Error{Code: http.StatusForbidden, Message: "Forbidden"},
+			want: false,
+		},
+		{
+			name: "bare googleapi 403 with rate limit message",
+			err:  &googleapi.Error{Code: http.StatusForbidden, Message: "Rate Limit Exceeded"},
+			want: false,
+		},
+		{
+			name: "bare googleapi 403 with rateLimitExceeded in Body",
+			err:  &googleapi.Error{Code: http.StatusForbidden, Message: "Permission denied", Body: `{"reason":"rateLimitExceeded"}`},
+			want: false,
+		},
+		{
+			name: "googleapi 403 rateLimitExceeded",
+			err:  &googleapi.Error{Code: http.StatusForbidden, Message: "Rate Limit Exceeded", Errors: []googleapi.ErrorItem{{Reason: "rateLimitExceeded"}}},
+			want: false,
+		},
+		{
+			name: "googleapi 403 userRateLimitExceeded",
+			err:  &googleapi.Error{Code: http.StatusForbidden, Message: "User Rate Limit Exceeded", Errors: []googleapi.ErrorItem{{Reason: "userRateLimitExceeded"}}},
+			want: false,
+		},
+		{
+			name: "googleapi 403 quotaExceeded",
+			err:  &googleapi.Error{Code: http.StatusForbidden, Message: "Quota exceeded", Errors: []googleapi.ErrorItem{{Reason: "quotaExceeded"}}},
+			want: false,
+		},
+		{
+			name: "googleapi 403 dailyLimitExceeded",
+			err:  &googleapi.Error{Code: http.StatusForbidden, Message: "Daily Limit Exceeded", Errors: []googleapi.ErrorItem{{Reason: "dailyLimitExceeded"}}},
+			want: false,
+		},
+		{
+			name: "googleapi 403 accessNotConfigured",
+			err:  &googleapi.Error{Code: http.StatusForbidden, Message: "API disabled", Errors: []googleapi.ErrorItem{{Reason: "accessNotConfigured"}}},
+			want: false,
+		},
+		{
+			name: "googleapi 403 serviceDisabled",
+			err:  &googleapi.Error{Code: http.StatusForbidden, Message: "Service disabled", Errors: []googleapi.ErrorItem{{Reason: "serviceDisabled"}}},
+			want: false,
+		},
+		{
+			name: "googleapi 403 accountDisabled",
+			err:  &googleapi.Error{Code: http.StatusForbidden, Message: "Account disabled", Errors: []googleapi.ErrorItem{{Reason: "accountDisabled"}}},
+			want: false,
+		},
+		{
+			name: "googleapi 403 retentionPolicyNotMet",
+			err:  &googleapi.Error{Code: http.StatusForbidden, Message: "Retention policy not met", Errors: []googleapi.ErrorItem{{Reason: "retentionPolicyNotMet"}}},
+			want: false,
+		},
+		{
+			name: "wrapped googleapi 403 quotaExceeded",
+			err:  fmt.Errorf("upload: %w", &googleapi.Error{Code: http.StatusForbidden, Message: "Quota exceeded", Errors: []googleapi.ErrorItem{{Reason: "quotaExceeded"}}}),
+			want: false,
+		},
+		{
+			name: "googleapi 403 mixed forbidden and rateLimitExceeded",
+			err: &googleapi.Error{
+				Code: http.StatusForbidden,
+				Errors: []googleapi.ErrorItem{
+					{Reason: "forbidden"},
+					{Reason: "rateLimitExceeded"},
+				},
+			},
+			want: false,
+		},
+		{
+			name: "googleapi 403 unknown non-permission reason",
+			err:  &googleapi.Error{Code: http.StatusForbidden, Message: "Unknown policy", Errors: []googleapi.ErrorItem{{Reason: "billingNotEnabled"}}},
+			want: false,
+		},
 		{name: "googleapi 404 even with PERMISSION_DENIED text", err: &googleapi.Error{Code: http.StatusNotFound, Message: "PERMISSION_DENIED"}, want: false},
 		{name: "googleapi 401", err: &googleapi.Error{Code: http.StatusUnauthorized, Message: "unauthorized"}, want: false},
 		{name: "grpc PermissionDenied", err: status.Error(codes.PermissionDenied, "caller lacks permission"), want: true},
 		{name: "wrapped grpc PermissionDenied", err: fmt.Errorf("iam call: %w", status.Error(codes.PermissionDenied, "denied")), want: true},
 		{name: "grpc Unauthenticated", err: status.Error(codes.Unauthenticated, "invalid token"), want: false},
 		{name: "grpc NotFound with PERMISSION_DENIED text", err: status.Error(codes.NotFound, "PERMISSION_DENIED"), want: false},
-		{name: "rclone googleapi Error 403", err: errors.New("rclone sync failed: googleapi: Error 403: caller does not have storage.objects.list access, forbidden"), want: true},
-		{name: "rclone got HTTP response code 403", err: errors.New("failed to create source fs: googleapi: got HTTP response code 403 with body: AccessDenied"), want: true},
+		{name: "rclone googleapi Error 403 forbidden", err: errors.New("rclone sync failed: googleapi: Error 403: caller does not have storage.objects.list access, forbidden"), want: true},
+		{name: "rclone got HTTP response code 403 AccessDenied", err: errors.New("failed to create source fs: googleapi: got HTTP response code 403 with body: AccessDenied"), want: true},
+		{name: "rclone googleapi Error 403 rateLimitExceeded", err: errors.New("rclone sync failed: googleapi: Error 403: Rate Limit Exceeded, rateLimitExceeded"), want: false},
+		{name: "rclone googleapi Error 403 userRateLimitExceeded", err: errors.New("rclone sync failed: googleapi: Error 403: User Rate Limit Exceeded, userRateLimitExceeded"), want: false},
+		{name: "rclone googleapi Error 403 quotaExceeded", err: errors.New("rclone sync failed: googleapi: Error 403: Quota exceeded, quotaExceeded"), want: false},
+		{name: "rclone googleapi Error 403 dailyLimitExceeded", err: errors.New("rclone sync failed: googleapi: Error 403: Daily Limit Exceeded, dailyLimitExceeded"), want: false},
+		{name: "rclone googleapi Error 403 accessNotConfigured", err: errors.New("rclone sync failed: googleapi: Error 403: Cloud Storage JSON API has not been used in project 123 before or it is disabled, accessNotConfigured"), want: false},
+		{name: "rclone googleapi Error 403 accountDisabled", err: errors.New("rclone sync failed: googleapi: Error 403: The account for bucket has been disabled, accountDisabled"), want: false},
+		{name: "rclone googleapi Error 403 retentionPolicyNotMet", err: errors.New("rclone sync failed: googleapi: Error 403: Object is subject to bucket's retention policy, retentionPolicyNotMet"), want: false},
+		{name: "rclone googleapi Error 403 retentionPolicyNotMet mentioning storage.objects.", err: errors.New("rclone sync failed: googleapi: Error 403: storage.objects.delete blocked by retention policy, retentionPolicyNotMet"), want: false},
+		{name: "PERMISSION_DENIED string with accessNotConfigured", err: errors.New("rpc failed: PERMISSION_DENIED: Cloud Storage API has not been used in project 123 (accessNotConfigured)"), want: false},
+		{name: "rclone googleapi Error 403 bare without permission marker", err: errors.New("rclone sync failed: googleapi: Error 403: unknown upstream error"), want: false},
+		{name: "rclone got HTTP response code 403 bare without permission marker", err: errors.New("googleapi: got HTTP response code 403 with body: upstream rejected"), want: false},
 		{name: "canonical PERMISSION_DENIED string", err: errors.New("rpc failed: PERMISSION_DENIED on resource"), want: true},
 		{name: "Error 403 with storage.objects marker", err: errors.New("Error 403: storage.objects.get denied"), want: true},
 		{name: "Error 403 with AccessDenied marker", err: errors.New("Error 403: AccessDenied"), want: true},
+		{name: "Error 403 with googleapis.com only (no permission marker)", err: errors.New("Error 403: storage.googleapis.com rejected request"), want: false},
 		{name: "unrelated error with bare 403", err: errors.New("failed to connect to port 4030"), want: false},
 		{name: "unrelated k8s forbidden string", err: errors.New(`pods "agent-1" is forbidden: User "system:serviceaccount:default:broker" cannot create resource "pods"`), want: false},
 		{name: "unrelated Error 403 without GCP marker", err: errors.New("Error 403: proxy refused connection"), want: false},
@@ -181,30 +441,15 @@ func TestPermissionDeniedHints_SafetyInvariants(t *testing.T) {
 	}
 }
 
-func TestSanitizeErrorForHint(t *testing.T) {
-	if got := SanitizeErrorForHint(nil); got != "" {
-		t.Errorf("SanitizeErrorForHint(nil) = %q, want empty", got)
-	}
-	hostile := errors.New("Error 403\x1b[31m\r\ninjected\u202ebidi\x00tail")
-	got := SanitizeErrorForHint(hostile)
-	if strings.ContainsAny(got, "\x1b\r\n\x00\u202e") {
-		t.Errorf("SanitizeErrorForHint did not strip hostile chars: %q", got)
-	}
-	if !strings.Contains(got, "Error 403") || !strings.Contains(got, "injected") {
-		t.Errorf("SanitizeErrorForHint lost readable content: %q", got)
-	}
-
-	long := errors.New(strings.Repeat("a", 500))
-	if gotLong := SanitizeErrorForHint(long); len([]rune(gotLong)) > maxSanitizedErrorRunes {
-		t.Errorf("SanitizeErrorForHint length = %d, want <= %d", len([]rune(gotLong)), maxSanitizedErrorRunes)
-	}
-}
-
 func TestWrapHubPermissionDenied(t *testing.T) {
 	if got := WrapHubPermissionDenied("download object", nil); got != nil {
 		t.Fatalf("expected nil, got %v", got)
 	}
-	g403 := &googleapi.Error{Code: http.StatusForbidden, Message: "denied"}
+	g403 := &googleapi.Error{
+		Code:    http.StatusForbidden,
+		Message: "Permission 'storage.objects.get' denied",
+		Errors:  []googleapi.ErrorItem{{Reason: "forbidden"}},
+	}
 	wrapped := WrapHubPermissionDenied("download object", g403)
 	if !errors.Is(wrapped, g403) {
 		t.Errorf("WrapHubPermissionDenied broke errors.Is chain")

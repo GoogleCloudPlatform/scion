@@ -27,9 +27,9 @@ import (
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/k8s"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
+	gcputil "github.com/GoogleCloudPlatform/scion/pkg/util/gcp"
 )
 
 const (
@@ -350,35 +350,7 @@ func isValidGCPIdentityValue(s string) bool {
 // "<project-id>.<domain>.svc.id.goog"), which GKE's metadata server may return
 // when a pod's KSA has no GSA impersonation annotation.
 func isWorkloadIdentityPoolPrincipal(s string) bool {
-	if s == "" || len(s) > gcpIdentityMaxValueLen {
-		return false
-	}
-	prefix, ok := strings.CutSuffix(s, config.WorkloadIdentityPoolSuffix)
-	if !ok || prefix == "" {
-		return false
-	}
-	if prefix[0] < 'a' || prefix[0] > 'z' {
-		return false
-	}
-	last := prefix[len(prefix)-1]
-	isLastLower := last >= 'a' && last <= 'z'
-	isLastDigit := last >= '0' && last <= '9'
-	if !isLastLower && !isLastDigit {
-		return false
-	}
-	for i := 0; i < len(prefix); i++ {
-		c := prefix[i]
-		isLower := c >= 'a' && c <= 'z'
-		isDigit := c >= '0' && c <= '9'
-		isAllowedPunct := c == '-' || c == '.'
-		if !isLower && !isDigit && !isAllowedPunct {
-			return false
-		}
-		if c == '.' && i > 0 && prefix[i-1] == '.' {
-			return false
-		}
-	}
-	return true
+	return gcputil.IsWorkloadIdentityPoolPrincipal(s)
 }
 
 func isValidGCPServiceAccountEmail(s string) bool {
