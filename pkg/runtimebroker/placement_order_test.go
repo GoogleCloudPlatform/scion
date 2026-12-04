@@ -323,15 +323,20 @@ func TestCheckStartLegacyPlacement(t *testing.T) {
 func TestCheckRestartLegacyPlacement_UnreadableFailsClosed(t *testing.T) {
 	f, agentDir := newOrderFixture(t, plGlobal(""), plGoodRecord(), `{}`)
 	rp := &api.ResolvedPlacement{NodeSelector: map[string]string{"pool": "agents"}}
-	if err := f.srv.checkRestartLegacyPlacement(plOrderAgent, f.dotScion, false, rp); err != nil {
+	if err := f.srv.checkRestartLegacyPlacement(plOrderAgent, f.dotScion, nil, false, rp); err != nil {
 		t.Fatalf("readable, no conflict: %v", err)
+	}
+	// A conflicting inline kubernetes block is refused before the stop.
+	conflictInline := &api.ScionConfig{Kubernetes: &api.KubernetesConfig{RuntimeClassName: "kata"}}
+	if err := f.srv.checkRestartLegacyPlacement(plOrderAgent, f.dotScion, conflictInline, false, rp); err == nil {
+		t.Errorf("conflicting inline kubernetes block: want refusal, got nil")
 	}
 	if err := os.WriteFile(filepath.Join(agentDir, "scion-agent.json"), []byte("{not json"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := f.srv.checkRestartLegacyPlacement(plOrderAgent, f.dotScion, false, rp)
+	err := f.srv.checkRestartLegacyPlacement(plOrderAgent, f.dotScion, nil, false, rp)
 	wantRefusal(t, err, placementAgentConfigCause)
-	if err := f.srv.checkRestartLegacyPlacement(plOrderAgent, f.dotScion, false, nil); err != nil {
+	if err := f.srv.checkRestartLegacyPlacement(plOrderAgent, f.dotScion, nil, false, nil); err != nil {
 		t.Errorf("not in effect: %v", err)
 	}
 }

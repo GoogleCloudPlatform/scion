@@ -1149,11 +1149,13 @@ type WorkspaceDispatchSpec struct {
 // across the stop) recreates it from the same git source and template.
 //
 // ProjectPath, ProjectSlug, HarnessConfig, HarnessConfigID,
-// HarnessConfigHash, SharedDirs and ResolvedSecrets are set on a restart
-// only: the start request already carries them as its own StartAgent
+// HarnessConfigHash, SharedDirs, ResolvedSecrets and InlineConfig are set on
+// a restart only: the start request already carries them as its own StartAgent
 // parameters. With them the broker's restart handler no longer depends on
-// finding a live container to learn the agent's project, and a restart gets
-// the same freshly resolved secrets a start gets (ptone/scion#2157).
+// finding a live container to learn the agent's project, gets the same freshly
+// resolved secrets a start gets (ptone/scion#2157), and applies applied
+// inline config edits including cleared_fields and changed_fields
+// (ptone/scion#6780).
 //
 // Zero value is valid and simply carries nothing extra, matching pre-#1960
 // behavior for callers (e.g. local/file-mode dispatch) that have none of this.
@@ -1226,6 +1228,11 @@ type StartExtras struct {
 	// this restart, the same set DispatchAgentStart sends as its
 	// resolvedSecrets parameter. Values are never logged.
 	ResolvedSecrets []ResolvedSecret
+	// InlineConfig carries the agent's applied inline config (with
+	// cleared_fields and changed_fields, and stored Telemetry stripped) on a
+	// restart; StartAgent carries it as its own parameter (ptone/scion#6780).
+	// Nil sends nothing.
+	InlineConfig *api.ScionConfig
 	// AsyncLaunch, LaunchID, LaunchTimeoutSeconds and LaunchKeepaliveSeconds
 	// are a start's asynchronous launch fields (ptone/scion#4669), sent
 	// under the same wire keys as a create's (RemoteCreateAgentRequest).
@@ -1371,6 +1378,9 @@ func applyStartExtras(payload map[string]interface{}, extras StartExtras) {
 	}
 	if len(extras.ResolvedSecrets) > 0 {
 		payload["resolvedSecrets"] = extras.ResolvedSecrets
+	}
+	if extras.InlineConfig != nil {
+		payload["inlineConfig"] = extras.InlineConfig
 	}
 	if len(extras.PreviousProjectIDs) > 0 {
 		payload["previousProjectIds"] = extras.PreviousProjectIDs
