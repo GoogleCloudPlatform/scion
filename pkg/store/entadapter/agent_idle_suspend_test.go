@@ -1657,11 +1657,13 @@ func TestAgentStore_ClaimStalledSuspend_AndDeliveryHandshake(t *testing.T) {
 		require.NoError(t, err)
 
 		// Recovery (expired) still refuses a row holding a start claim, even
-		// when phase is already stopped.
-		expiredAt := time.Now().UTC().Add(-time.Second)
+		// when phase is already stopped and run_intent_at is backdated so
+		// IdleSuspendIntentIsOwn() holds.
+		expiredAt := time.Now().UTC().Add(-time.Second).Truncate(time.Microsecond)
 		require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).
 			SetPhase(string(state.PhaseStopped)).
 			SetIdleSuspendClaimUntil(expiredAt).
+			SetRunIntentAt(expiredAt.Add(-time.Second)).
 			Exec(ctx))
 		err = s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
 			IfRunID:              a.RunID,
@@ -1672,12 +1674,13 @@ func TestAgentStore_ClaimStalledSuspend_AndDeliveryHandshake(t *testing.T) {
 		})
 		require.ErrorIs(t, err, store.ErrIdleSuspendPrecondition)
 
-		// Restore live claim lease and running phase, and verify live stalled
-		// commit succeeds while the superseded start claim is held, and
-		// ReleaseSupersededStart subsequently releases it.
+		// Restore live claim lease, run_intent_at, and running phase, and verify
+		// live stalled commit succeeds while the superseded start claim is held,
+		// and ReleaseSupersededStart subsequently releases it.
 		require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).
 			SetPhase(string(state.PhaseRunning)).
 			SetIdleSuspendClaimUntil(claimUntil).
+			SetRunIntentAt(intentAt).
 			Exec(ctx))
 		err = s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
 			IfRunID:             a.RunID,
