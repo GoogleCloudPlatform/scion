@@ -85,7 +85,7 @@ func newJiraDeliveryFixture(t *testing.T, fakeAtlassian *httptest.Server) *jiraD
 		now:        time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC),
 	}
 
-	srv.jiraNow = func() time.Time {
+	srv.jiraNowFn = func() time.Time {
 		f.nowMu.Lock()
 		defer f.nowMu.Unlock()
 		return f.now
