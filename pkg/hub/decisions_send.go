@@ -97,8 +97,8 @@ func rejectLegacyChoicesFields(w http.ResponseWriter, hasChoices, hasChoicesUpda
 // prepareDecisionPromptSend checks a send that carries decisions, before any
 // routing: the experiment (400 experiment_disabled when off, never a silent
 // drop), --update without decisions, a recipient that is an agent or a
-// broadcast, attachments, and the decisions themselves. It returns nil and
-// true for an ordinary send, and false when it wrote the refusal.
+// broadcast, and the decisions themselves. It returns nil and true for an
+// ordinary send, and false when it wrote the refusal.
 func (s *Server) prepareDecisionPromptSend(w http.ResponseWriter, req *OutboundMessageRequest) (*decisionPromptSend, bool) {
 	if req.Decisions == nil && !req.DecisionsUpdate {
 		return nil, true
@@ -117,10 +117,6 @@ func (s *Server) prepareDecisionPromptSend(w http.ResponseWriter, req *OutboundM
 	if strings.HasPrefix(recipient, "agent:") || isBroadcastRecipient(recipient) {
 		ValidationError(w, "decisions can be sent only to a user or a conversation, not to an agent or a broadcast",
 			map[string]interface{}{"field": "recipient"})
-		return nil, false
-	}
-	if len(req.Attachments) > 0 || len(req.AttachmentIDs) > 0 {
-		ValidationError(w, "a message with decisions cannot carry attachments", map[string]interface{}{"field": "attachments"})
 		return nil, false
 	}
 	decisions, err := messages.NormalizeDecisions("decisions", req.Decisions)
