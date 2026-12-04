@@ -653,6 +653,9 @@ func (s *triggerService) Create(ctx context.Context, req *CreateTriggerRequest) 
 	if err != nil {
 		return nil, err
 	}
+	if resp.StatusCode == http.StatusAccepted {
+		return nil, decodeRuleProposalSubmitted(resp)
+	}
 	return apiclient.DecodeRequired[Trigger](resp)
 }
 
@@ -698,6 +701,9 @@ func (s *triggerService) Update(ctx context.Context, id string, req *UpdateTrigg
 	if err != nil {
 		return nil, err
 	}
+	if resp.StatusCode == http.StatusAccepted {
+		return nil, decodeRuleProposalSubmitted(resp)
+	}
 	return apiclient.DecodeRequired[Trigger](resp)
 }
 
@@ -705,6 +711,9 @@ func (s *triggerService) Delete(ctx context.Context, id string) error {
 	resp, err := s.c.delete(ctx, s.basePath()+"/"+url.PathEscape(id), nil)
 	if err != nil {
 		return err
+	}
+	if resp.StatusCode == http.StatusAccepted {
+		return decodeRuleProposalSubmitted(resp)
 	}
 	return apiclient.CheckResponse(resp)
 }
@@ -714,6 +723,9 @@ func (s *triggerService) Pause(ctx context.Context, id string) (*Trigger, error)
 	if err != nil {
 		return nil, err
 	}
+	if resp.StatusCode == http.StatusAccepted {
+		return nil, decodeRuleProposalSubmitted(resp)
+	}
 	return apiclient.DecodeRequired[Trigger](resp)
 }
 
@@ -721,6 +733,9 @@ func (s *triggerService) Resume(ctx context.Context, id string) (*Trigger, error
 	resp, err := s.c.post(ctx, s.basePath()+"/"+url.PathEscape(id)+"/resume", nil, nil)
 	if err != nil {
 		return nil, err
+	}
+	if resp.StatusCode == http.StatusAccepted {
+		return nil, decodeRuleProposalSubmitted(resp)
 	}
 	return apiclient.DecodeRequired[Trigger](resp)
 }

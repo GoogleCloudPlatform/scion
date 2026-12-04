@@ -100,6 +100,9 @@ type Client interface {
 	// TriggerEvents returns the trigger event inspection interface scoped to a project.
 	TriggerEvents(projectID string) TriggerEventService
 
+	// RuleProposals returns the rule proposal operations interface scoped to a project.
+	RuleProposals(projectID string) RuleProposalService
+
 	// GCPServiceAccounts returns the GCP service account operations interface.
 	// Scope is chosen per call, not pinned here -- hub-scoped accounts have no
 	// project to pin to.
@@ -443,6 +446,11 @@ func (c *client) Triggers(projectID string) TriggerService {
 // TriggerEvents returns the trigger event inspection interface scoped to a project.
 func (c *client) TriggerEvents(projectID string) TriggerEventService {
 	return &triggerEventService{c: c, projectID: projectID}
+}
+
+// RuleProposals returns the rule proposal operations interface scoped to a project.
+func (c *client) RuleProposals(projectID string) RuleProposalService {
+	return &ruleProposalService{c: c, projectID: projectID}
 }
 
 // GCPServiceAccounts returns the GCP service account operations interface.
