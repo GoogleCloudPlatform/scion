@@ -126,12 +126,51 @@ func TestUSDBudgets_SpecTableAndSeedingParity(t *testing.T) {
 	}
 }
 
-func TestUSDBudgets_AllSpecTableEntries_EvalAdmissionBreach(t *testing.T) {
-	ctx := context.Background()
-	now := time.Now().UTC().Truncate(time.Hour)
-	if now.Hour() == 0 {
-		now = now.Add(time.Hour)
+// usdBudgetTestWindow derives UTC day/month window-safe timestamps from base
+// (defaulting to time.Now().UTC() when zero).
+//
+// Invariants for every base instant (including 00:00:00Z on the 1st of a month
+// and 23:59:59Z on the last day of a month):
+//   - monthStart <= dayStart <= eventTS <= now < dayEnd <= monthEnd
+//   - eventTS is anchored at dayStart (00:00:00Z of base's UTC day), so seeded
+//     events never spill into the prior UTC day or month and are never in the
+//     future relative to wall-clock readers (such as store.DBNow).
+type usdBudgetTestWindow struct {
+	now        time.Time
+	dayStart   time.Time
+	dayEnd     time.Time
+	monthStart time.Time
+	monthEnd   time.Time
+	eventTS    time.Time
+}
+
+func newUSDBudgetTestWindow(base time.Time) usdBudgetTestWindow {
+	if base.IsZero() {
+		base = time.Now().UTC()
+	} else {
+		base = base.UTC()
 	}
+	now := base.Truncate(time.Second)
+	dayStart, dayEnd := utcDayWindow(now)
+	monthStart, monthEnd := utcMonthWindow(now)
+	return usdBudgetTestWindow{
+		now:        now,
+		dayStart:   dayStart,
+		dayEnd:     dayEnd,
+		monthStart: monthStart,
+		monthEnd:   monthEnd,
+		eventTS:    dayStart,
+	}
+}
+
+func TestUSDBudgets_AllSpecTableEntries_EvalAdmissionBreach(t *testing.T) {
+	runUSDBudgetsAllSpecTableEntriesEvalAdmissionBreach(t, time.Time{})
+}
+
+func runUSDBudgetsAllSpecTableEntriesEvalAdmissionBreach(t *testing.T, base time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	w := newUSDBudgetTestWindow(base)
 
 	costSpecs := store.UsageBudgetLimitSpecsByResourceType(store.LimitResourceTypeLLMCost)
 	require.Len(t, costSpecs, 8)
@@ -141,7 +180,7 @@ func TestUSDBudgets_AllSpecTableEntries_EvalAdmissionBreach(t *testing.T) {
 			srv, st := testServer(t)
 			setCostBudgetExperimentsForTest(t, srv, true, true, true)
 			eval := srv.TokenBudgetEvaluator()
-			eval.nowFn = func() time.Time { return now }
+			eval.nowFn = func() time.Time { return w.now }
 
 			user := &store.User{
 				ID:          uuid.New().String(),
@@ -231,7 +270,7 @@ func TestUSDBudgets_AllSpecTableEntries_EvalAdmissionBreach(t *testing.T) {
 				AgentID:       agentID,
 				BillingUserID: &user.ID,
 				Harness:       "claude",
-				CreatedAt:     now.Add(-time.Minute),
+				CreatedAt:     w.eventTS,
 			})
 			require.NoError(t, err)
 
@@ -259,8 +298,8 @@ func TestUSDBudgets_AllSpecTableEntries_EvalAdmissionBreach(t *testing.T) {
 						Calls:              1,
 						Input:              &inTok,
 						TokenStatus:        telemetrycontract.TokenStatusReported,
-						EventTS:            now,
-						ReceivedAt:         now,
+						EventTS:            w.eventTS,
+						ReceivedAt:         w.eventTS,
 						ChargedGroupIDs:    chargedGroups,
 						CostSource:         &catSrc,
 						CostUSDNanos:       &nanos,
@@ -318,11 +357,16 @@ func TestUSDBudgets_AllSpecTableEntries_EvalAdmissionBreach(t *testing.T) {
 }
 
 func TestUSDBudgets_MixedTokenAndUSDBudgetsOnOneScope(t *testing.T) {
+	runUSDBudgetsMixedTokenAndUSDBudgetsOnOneScope(t, time.Time{})
+}
+
+func runUSDBudgetsMixedTokenAndUSDBudgetsOnOneScope(t *testing.T, base time.Time) {
+	t.Helper()
 	ctx := context.Background()
 	srv, st := testServer(t)
 	setCostBudgetExperimentsForTest(t, srv, true, true, true)
-	now := time.Now().UTC().Truncate(time.Hour)
-	srv.TokenBudgetEvaluator().nowFn = func() time.Time { return now }
+	w := newUSDBudgetTestWindow(base)
+	srv.TokenBudgetEvaluator().nowFn = func() time.Time { return w.now }
 
 	owner := &store.User{
 		ID:          uuid.New().String(),
@@ -372,7 +416,7 @@ func TestUSDBudgets_MixedTokenAndUSDBudgetsOnOneScope(t *testing.T) {
 		AgentID:       agentID,
 		BillingUserID: &owner.ID,
 		Harness:       "claude",
-		CreatedAt:     now,
+		CreatedAt:     w.eventTS,
 	})
 	require.NoError(t, err)
 
@@ -398,8 +442,8 @@ func TestUSDBudgets_MixedTokenAndUSDBudgetsOnOneScope(t *testing.T) {
 				Calls:              1,
 				Input:              &inTok,
 				TokenStatus:        telemetrycontract.TokenStatusReported,
-				EventTS:            now,
-				ReceivedAt:         now,
+				EventTS:            w.eventTS,
+				ReceivedAt:         w.eventTS,
 				CostSource:         &catSrc,
 				CostUSDNanos:       &nanos,
 				BudgetChargeNanos:  &nanos,
@@ -433,11 +477,16 @@ func TestUSDBudgets_MixedTokenAndUSDBudgetsOnOneScope(t *testing.T) {
 }
 
 func TestUSDBudgets_UnpricedPartialCoverageAndUnmeasuredDeny(t *testing.T) {
+	runUSDBudgetsUnpricedPartialCoverageAndUnmeasuredDeny(t, time.Time{})
+}
+
+func runUSDBudgetsUnpricedPartialCoverageAndUnmeasuredDeny(t *testing.T, base time.Time) {
+	t.Helper()
 	ctx := context.Background()
 	srv, st := testServer(t)
 	setCostBudgetExperimentsForTest(t, srv, true, true, true)
-	now := time.Now().UTC().Truncate(time.Hour)
-	srv.TokenBudgetEvaluator().nowFn = func() time.Time { return now }
+	w := newUSDBudgetTestWindow(base)
+	srv.TokenBudgetEvaluator().nowFn = func() time.Time { return w.now }
 
 	owner := &store.User{
 		ID:          uuid.New().String(),
@@ -480,7 +529,7 @@ func TestUSDBudgets_UnpricedPartialCoverageAndUnmeasuredDeny(t *testing.T) {
 		AgentID:       agentID,
 		BillingUserID: &owner.ID,
 		Harness:       "claude",
-		CreatedAt:     now,
+		CreatedAt:     w.eventTS,
 	})
 	require.NoError(t, err)
 
@@ -536,8 +585,8 @@ func TestUSDBudgets_UnpricedPartialCoverageAndUnmeasuredDeny(t *testing.T) {
 				Calls:         1,
 				Input:         &unmeteredIn,
 				TokenStatus:   telemetrycontract.TokenStatusReported,
-				EventTS:       now.Add(-time.Second),
-				ReceivedAt:    now.Add(-time.Second),
+				EventTS:       w.eventTS,
+				ReceivedAt:    w.eventTS,
 			},
 		},
 	})
@@ -594,8 +643,8 @@ func TestUSDBudgets_UnpricedPartialCoverageAndUnmeasuredDeny(t *testing.T) {
 				Input:              &inTok,
 				Output:             &outTok,
 				TokenStatus:        telemetrycontract.TokenStatusReported,
-				EventTS:            now,
-				ReceivedAt:         now,
+				EventTS:            w.now,
+				ReceivedAt:         w.now,
 				CostSource:         &unpricedSrc,
 				CostUnpricedReason: &reason,
 				BudgetChargeNanos:  &zeroNanos,
@@ -652,16 +701,19 @@ func TestUSDBudgets_UnpricedPartialCoverageAndUnmeasuredDeny(t *testing.T) {
 }
 
 func TestUSDBudgets_GroupPooledSeederAndAdminAPI(t *testing.T) {
+	runUSDBudgetsGroupPooledSeederAndAdminAPI(t, time.Time{})
+}
+
+func runUSDBudgetsGroupPooledSeederAndAdminAPI(t *testing.T, base time.Time) {
+	t.Helper()
 	ctx := context.Background()
 	srv, st := testServer(t)
 	setCostBudgetExperimentsForTest(t, srv, true, true, true)
-	now := time.Now().UTC().Truncate(time.Second)
-	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
-	evTS := monthStart.Add(time.Hour)
-	if !evTS.Before(now) {
-		evTS = now.Add(-time.Minute)
-	}
-	srv.TokenBudgetEvaluator().nowFn = func() time.Time { return now }
+	w := newUSDBudgetTestWindow(base)
+	evTS := w.eventTS
+	srv.TokenBudgetEvaluator().nowFn = func() time.Time { return w.now }
+	seeder := srv.GroupBudgetSeeder()
+	seeder.nowFn = func() time.Time { return w.now }
 
 	admin := &store.User{
 		ID:          uuid.New().String(),
@@ -755,8 +807,8 @@ func TestUSDBudgets_GroupPooledSeederAndAdminAPI(t *testing.T) {
 				Calls:              1,
 				Input:              &inTok,
 				TokenStatus:        telemetrycontract.TokenStatusReported,
-				EventTS:            evTS.Add(time.Second),
-				ReceivedAt:         evTS.Add(time.Second),
+				EventTS:            w.now,
+				ReceivedAt:         w.now,
 				CostSource:         &unpricedSrc,
 				CostUnpricedReason: &reason,
 				BudgetChargeNanos:  &zeroNanos,
@@ -793,7 +845,6 @@ func TestUSDBudgets_GroupPooledSeederAndAdminAPI(t *testing.T) {
 	// Execute the opened episode seed pass.
 	ep, err := st.GetOpenUsageGroupChargingEpisode(ctx, grp.ID)
 	require.NoError(t, err)
-	seeder := srv.GroupBudgetSeeder()
 	seeder.nowFn = func() time.Time { return ep.CutoffAt.Add(time.Second) }
 	require.NoError(t, seeder.RunSeed(ctx, GroupBudgetSeedPayload{
 		EpisodeID:   ep.ID,
@@ -1073,16 +1124,18 @@ func TestUSDBudgets_BudgetChargeNanosChokePoint(t *testing.T) {
 }
 
 func TestUSDBudgets_IngestVsSeedParity(t *testing.T) {
+	runUSDBudgetsIngestVsSeedParity(t, time.Time{})
+}
+
+func runUSDBudgetsIngestVsSeedParity(t *testing.T, base time.Time) {
+	t.Helper()
 	ctx := context.Background()
 	srv, st := testServer(t)
 	setCostBudgetExperimentsForTest(t, srv, true, true, true)
-	now := time.Now().UTC().Truncate(time.Second)
-	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
-	monthEnd := monthStart.AddDate(0, 1, 0)
-	evTS := monthStart.Add(2 * time.Hour)
-	if !evTS.Before(now) {
-		evTS = now.Add(-time.Minute)
-	}
+	w := newUSDBudgetTestWindow(base)
+	monthStart := w.monthStart
+	monthEnd := w.monthEnd
+	evTS := w.eventTS
 
 	userA := &store.User{
 		ID:          uuid.New().String(),
@@ -1283,4 +1336,57 @@ func TestUSDBudgets_IngestVsSeedParity(t *testing.T) {
 	assert.Equal(t, bdA[0].CostUnpricedEvents, bdB[0].CostUnpricedEvents)
 	assert.Equal(t, bdA[0].CostUnpricedTokens, bdB[0].CostUnpricedTokens)
 	assert.Equal(t, bdA[0].UnmeteredEvents, bdB[0].UnmeteredEvents)
+}
+
+func TestUSDBudgets_BoundaryInstants(t *testing.T) {
+	riskyInstants := []struct {
+		name string
+		ts   time.Time
+	}{
+		{name: "day_start_00_00_30Z", ts: time.Date(2026, 12, 4, 0, 0, 30, 0, time.UTC)},
+		{name: "month_start_00_00_30Z", ts: time.Date(2026, 12, 1, 0, 0, 30, 0, time.UTC)},
+		{name: "day_end_23_59_30Z", ts: time.Date(2026, 12, 4, 23, 59, 30, 0, time.UTC)},
+		{name: "month_end_23_59_59Z", ts: time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC)},
+	}
+
+	for _, tc := range riskyInstants {
+		t.Run("window_invariants/"+tc.name, func(t *testing.T) {
+			w := newUSDBudgetTestWindow(tc.ts)
+			assert.False(t, w.eventTS.Before(w.dayStart), "eventTS must be >= dayStart")
+			assert.True(t, w.eventTS.Before(w.dayEnd), "eventTS must be < dayEnd")
+			assert.False(t, w.eventTS.Before(w.monthStart), "eventTS must be >= monthStart")
+			assert.True(t, w.eventTS.Before(w.monthEnd), "eventTS must be < monthEnd")
+			assert.False(t, w.eventTS.After(w.now), "eventTS must not be in the future relative to now")
+			assert.False(t, w.now.Before(w.dayStart), "now must be >= dayStart")
+			assert.True(t, w.now.Before(w.dayEnd), "now must be < dayEnd")
+		})
+		t.Run("eval_admission_breach/"+tc.name, func(t *testing.T) {
+			runUSDBudgetsAllSpecTableEntriesEvalAdmissionBreach(t, tc.ts)
+		})
+		t.Run("group_pooled_seeder/"+tc.name, func(t *testing.T) {
+			runUSDBudgetsGroupPooledSeederAndAdminAPI(t, tc.ts)
+		})
+		t.Run("ingest_vs_seed_parity/"+tc.name, func(t *testing.T) {
+			runUSDBudgetsIngestVsSeedParity(t, tc.ts)
+		})
+	}
+
+	// Tests that hit GET /api/v1/projects/{id}/usage/budgets read real wall-clock
+	// DBNow(ctx), so force the risky day-start and day-end times on today's UTC date.
+	today := time.Now().UTC()
+	todayRisky := []struct {
+		name string
+		ts   time.Time
+	}{
+		{name: "today_00_00_30Z", ts: time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 30, 0, time.UTC)},
+		{name: "today_23_59_30Z", ts: time.Date(today.Year(), today.Month(), today.Day(), 23, 59, 30, 0, time.UTC)},
+	}
+	for _, tc := range todayRisky {
+		t.Run("mixed_token_and_usd/"+tc.name, func(t *testing.T) {
+			runUSDBudgetsMixedTokenAndUSDBudgetsOnOneScope(t, tc.ts)
+		})
+		t.Run("unpriced_partial_and_unmeasured_deny/"+tc.name, func(t *testing.T) {
+			runUSDBudgetsUnpricedPartialCoverageAndUnmeasuredDeny(t, tc.ts)
+		})
+	}
 }

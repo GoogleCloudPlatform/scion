@@ -322,10 +322,7 @@ func TestUsageCostBudgetStore_GroupSeederBackfillsCostAndBreakdown(t *testing.T)
 	now := time.Now().UTC().Truncate(time.Second)
 	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 	monthEnd := monthStart.AddDate(0, 1, 0)
-	evTS := monthStart.Add(2 * time.Hour)
-	if !evTS.Before(now) {
-		evTS = now.Add(-time.Minute)
-	}
+	evTS := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 
 	user := &store.User{
 		ID:          uuid.New().String(),
@@ -498,10 +495,7 @@ func TestUsageCostBudgetStore_OverflowAnomalousUnpricedSeedAndBreakdown(t *testi
 	now := time.Now().UTC().Truncate(time.Second)
 	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 	monthEnd := monthStart.AddDate(0, 1, 0)
-	evTS := monthStart.Add(2 * time.Hour)
-	if !evTS.Before(now) {
-		evTS = now.Add(-time.Minute)
-	}
+	evTS := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 
 	user := &store.User{
 		ID:          uuid.New().String(),
