@@ -610,7 +610,13 @@ describe('agent edit page focus under the sticky actions bar', () => {
     return { el, control, scrolled };
   }
 
+  function pressTab(): void {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }));
+  }
+
+  // Keyboard navigation: a Tab press, then focus moving to target.
   function focusIn(target: HTMLElement): void {
+    pressTab();
     target.dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: true }));
   }
 
@@ -639,6 +645,7 @@ describe('agent edit page focus under the sticky actions bar', () => {
     control.getBoundingClientRect = () => rect(820, 850);
     const onPage: Event[] = [];
     el.addEventListener('focusin', (e) => onPage.push(e));
+    pressTab();
     control.dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: false }));
     expect(onPage).toEqual([]);
     expect(scrolled).toEqual([{ block: 'center' }]);
@@ -660,6 +667,38 @@ describe('agent edit page focus under the sticky actions bar', () => {
     focusIn(save);
     expect(saveScrolled).toEqual([]);
     expect(scrolled).toEqual([]);
+  });
+
+  it('leaves the page alone when focus did not come from Tab (a click, a popup closing)', async () => {
+    const { control, scrolled } = await setup();
+    control.getBoundingClientRect = () => rect(820, 850);
+    control.dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: true }));
+    expect(scrolled).toEqual([]);
+  });
+
+  it('ignores a Tab pressed more than a second before focus moved', async () => {
+    const { control, scrolled } = await setup();
+    control.getBoundingClientRect = () => rect(820, 850);
+    const now = vi.spyOn(performance, 'now');
+    try {
+      now.mockReturnValue(10_000);
+      pressTab();
+      now.mockReturnValue(11_500);
+      control.dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: true }));
+      expect(scrolled).toEqual([]);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('listens again after the page is removed and put back', async () => {
+    const { el, control, scrolled } = await setup();
+    control.getBoundingClientRect = () => rect(820, 850);
+    el.remove();
+    document.body.appendChild(el);
+    await flush(el);
+    focusIn(control);
+    expect(scrolled).toEqual([{ block: 'center' }]);
   });
 
   it('stops listening once the page is removed', async () => {

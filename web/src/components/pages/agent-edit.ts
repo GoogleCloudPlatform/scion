@@ -245,6 +245,12 @@ export function dispositionSummary(
   return parts.length > 0 ? parts.join(' ') : 'Saved; nothing changed.';
 }
 
+/**
+ * How long after a Tab or Shift+Tab a focus move counts as keyboard
+ * navigation for keeping focus clear of the sticky actions bar.
+ */
+const TAB_FOCUS_WINDOW_MS = 1000;
+
 @customElement('scion-page-agent-edit')
 export class ScionPageAgentEdit extends LitElement {
   @state() private agentId = '';
@@ -314,8 +320,14 @@ export class ScionPageAgentEdit extends LitElement {
    * composedPath()[0] is the control that really has focus (inside the
    * Shoelace component's shadow root), so scrollIntoView moves whichever
    * ancestor actually scrolls.
+   *
+   * Only keyboard navigation does this: focus that follows a Tab or
+   * Shift+Tab within the last second. A pointer click, focus returning to a
+   * select when its popup closes, or the window regaining focus leaves the
+   * page where it is.
    */
   private readonly onFormFocusIn = (e: Event): void => {
+    if (performance.now() - this.lastTabKeyAt > TAB_FOCUS_WINDOW_MS) return;
     const bar = this.renderRoot.querySelector<HTMLElement>('.actions');
     const target = e.composedPath()[0];
     if (!bar || !(target instanceof HTMLElement)) return;
@@ -331,6 +343,16 @@ export class ScionPageAgentEdit extends LitElement {
    * become the same node, so that focusin never propagates out of the form.
    */
   private formFocusRoot: ShadowRoot | null = null;
+
+  /** When Tab or Shift+Tab was last pressed (performance.now()), or -Infinity. */
+  private lastTabKeyAt = Number.NEGATIVE_INFINITY;
+
+  // On window, capture phase: a Tab pressed while focus is anywhere (the
+  // nav, the header, a control in the form) counts, before anything can
+  // stop it.
+  private readonly onWindowKeyDown = (e: KeyboardEvent): void => {
+    if (e.key === 'Tab') this.lastTabKeyAt = performance.now();
+  };
 
   private syncFormFocusListener(): void {
     const root = this.isConnected
@@ -351,7 +373,12 @@ export class ScionPageAgentEdit extends LitElement {
     super.connectedCallback();
     if (typeof window !== 'undefined') {
       window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
+      window.addEventListener('keydown', this.onWindowKeyDown, true);
     }
+    // Lit does not re-render on reconnect, so the form focus listener that
+    // disconnectedCallback removed is put back here, not left to the next
+    // state change.
+    void this.updateComplete.then(() => this.syncFormFocusListener());
     const match = window.location.pathname.match(/^\/agents\/([^/]+)\/edit$/);
     this.agentId = match ? decodeURIComponent(match[1]) : '';
     if (!this.agentId) {
@@ -367,6 +394,7 @@ export class ScionPageAgentEdit extends LitElement {
     this.syncFormFocusListener();
     if (typeof window !== 'undefined') {
       window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
+      window.removeEventListener('keydown', this.onWindowKeyDown, true);
     }
     if (this.agentId && getAgentPageCurrentAgent()?.agentId === this.agentId) {
       setAgentPageCurrentAgent(null);
