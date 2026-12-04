@@ -809,22 +809,24 @@ func TestJiraTransientSiteConfigErrors(t *testing.T) {
 	ctx := context.Background()
 	dbErr := errors.New("database temporarily unavailable")
 
-	newFaultEnv := func(t *testing.T, onGetHubSetting func(context.Context, string) (*store.HubSetting, error)) (*Server, store.Store, *store.Project, *storeFaultSwitch) {
+	newFaultEnv := func(t *testing.T, onGetHubSetting func(context.Context, store.Store, string) (*store.HubSetting, error)) (*Server, store.Store, *store.Project, *storeFaultSwitch) {
 		t.Helper()
 		srv, rawStore, hooks, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
 			return &hubstorefakes.HookStore{
-				Store:           inner,
-				Fault:           f,
-				OnGetHubSetting: onGetHubSetting,
+				Store: inner,
+				Fault: f,
+				OnGetHubSetting: func(ctx context.Context, section string) (*store.HubSetting, error) {
+					return onGetHubSetting(ctx, inner, section)
+				},
 			}
 		})
+		ops := NewOperationalSettings(hooks, emptyKoanf(), emptyKoanf())
+		srv.SetOperationalSettings(ops)
 		setExperimentOverrides(t, srv, map[string]bool{
 			experiments.Triggers:        true,
 			experiments.JiraIntegration: true,
 			experiments.JiraTriggers:    true,
 		})
-		ops := NewOperationalSettings(hooks, emptyKoanf(), emptyKoanf())
-		srv.SetOperationalSettings(ops)
 		require.NoError(t, srv.setHubSecret(ctx, JiraSecretWebhookSecret, testJiraWebhookSecret, "Jira webhook signing secret", "admin"))
 
 		asa := &store.JiraServiceAccount{
@@ -865,11 +867,11 @@ func TestJiraTransientSiteConfigErrors(t *testing.T) {
 	}
 
 	t.Run("transient DB error returns retryable error in authorizer, 500 in authoring, 500 in webhook ingress", func(t *testing.T) {
-		srv, _, proj, fault := newFaultEnv(t, func(_ context.Context, section string) (*store.HubSetting, error) {
+		srv, _, proj, fault := newFaultEnv(t, func(ctx context.Context, inner store.Store, section string) (*store.HubSetting, error) {
 			if section == "jira" {
 				return nil, dbErr
 			}
-			return nil, store.ErrNotFound
+			return inner.GetHubSetting(ctx, section)
 		})
 		fault.Arm()
 
@@ -908,11 +910,11 @@ func TestJiraTransientSiteConfigErrors(t *testing.T) {
 	})
 
 	t.Run("context.Canceled returns non-nil error from authorizer and non-409 from authoring", func(t *testing.T) {
-		srv, _, proj, fault := newFaultEnv(t, func(_ context.Context, section string) (*store.HubSetting, error) {
+		srv, _, proj, fault := newFaultEnv(t, func(ctx context.Context, inner store.Store, section string) (*store.HubSetting, error) {
 			if section == "jira" {
 				return nil, context.Canceled
 			}
-			return nil, store.ErrNotFound
+			return inner.GetHubSetting(ctx, section)
 		})
 		fault.Arm()
 
@@ -1072,6 +1074,14 @@ func TestProjectJiraTriggerSettings_ScopedTokensAndRBAC(t *testing.T) {
 	putDisabled := false
 	rec = doRequestWithToken(t, srv, hubUpdateTok, http.MethodPut, path, ProjectJiraTriggerSettingsUpdateRequest{TriggersEnabled: &putDisabled})
 	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// 5. Unsupported methods return 405 Method Not Allowed with Allow: GET, PUT.
+	for _, method := range []string{http.MethodPost, http.MethodDelete, http.MethodPatch} {
+		rec = doRequestWithToken(t, srv, hubUpdateTok, method, path, nil)
+		assert.Equal(t, http.StatusMethodNotAllowed, rec.Code, "%s must return 405: %s", method, rec.Body.String())
+		assert.Contains(t, rec.Header().Get("Allow"), http.MethodGet)
+		assert.Contains(t, rec.Header().Get("Allow"), http.MethodPut)
+	}
 }
 
 func TestJiraSelfActorCache_LostInvalidationRace(t *testing.T) {

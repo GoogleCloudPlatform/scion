@@ -221,10 +221,12 @@ func TestProjectTriggerSourcesRoutes_404Branches(t *testing.T) {
 
 	t.Run("one settings kind enabled makes disabled kind indistinguishable from unknown kind", func(t *testing.T) {
 		srv := &Server{}
-		setExperimentOverrides(t, srv, map[string]bool{
-			experiments.Triggers:       true,
-			experiments.GitHubTriggers: true,
-		})
+		fakeStore := newFakeHubSettingStore()
+		fakeStore.seed("experiments", json.RawMessage(`{"overrides":{"hub.triggers":true,"hub.github_triggers":true}}`))
+		ops := NewOperationalSettings(fakeStore, emptyKoanf(), emptyKoanf())
+		_, err := ops.Refresh(context.Background())
+		require.NoError(t, err)
+		srv.SetOperationalSettings(ops)
 
 		recDisabled := httptest.NewRecorder()
 		srv.handleProjectTriggerSourcesRoutes(recDisabled, httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/trigger-sources/jira", nil), "p1", "trigger-sources/jira")

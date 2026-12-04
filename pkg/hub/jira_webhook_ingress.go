@@ -718,6 +718,9 @@ func (s *Server) handleJiraWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !hasSecret {
+		s.jiraWebhookNoSecretWarnOnce.Do(func() {
+			slog.Warn("Jira webhook received but no webhook secret is configured; rejecting")
+		})
 		serverTriggerMetrics{srv: s}.RecordDelivery(store.TriggerSourceKindJira, "error")
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "Jira webhook is not configured", nil)
 		return
