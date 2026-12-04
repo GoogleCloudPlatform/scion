@@ -18,8 +18,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -278,4 +281,122 @@ func TestCredentialInjectorRegistry_FailingInjectorRollsBackAdditionsPreservesSt
 		assert.Contains(t, logText, "error_type=*errors.errorString")
 		assert.NotContains(t, logText, "verbatim-secret-bearer-xyz987")
 	})
+}
+
+// TestCloneInlineConfig_DeepClonesEveryReferenceField walks api.ScionConfig
+// with reflection, populates every pointer, map, and slice field recursively,
+// clones it via cloneInlineConfig, and asserts that no reference in the clone
+// shares backing memory with the source. Any future reference field added to
+// api.ScionConfig without clone support will fail this test.
+func TestCloneInlineConfig_DeepClonesEveryReferenceField(t *testing.T) {
+	src := &api.ScionConfig{}
+	populateReflectValue(reflect.ValueOf(src).Elem(), 0)
+
+	cloned := cloneInlineConfig(src)
+	require.NotNil(t, cloned)
+	assert.Equal(t, src, cloned, "cloned ScionConfig must equal source by value")
+
+	assertNoSharedReferences(t, "ScionConfig", reflect.ValueOf(src), reflect.ValueOf(cloned))
+}
+
+func populateReflectValue(v reflect.Value, depth int) {
+	if depth > 8 || !v.CanSet() {
+		return
+	}
+	if v.Type() == reflect.TypeOf(time.Time{}) {
+		v.Set(reflect.ValueOf(time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)))
+		return
+	}
+	switch v.Kind() {
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		v.SetInt(42)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		v.SetUint(42)
+	case reflect.Float32, reflect.Float64:
+		v.SetFloat(0.5)
+	case reflect.String:
+		v.SetString("val")
+	case reflect.Pointer:
+		elem := reflect.New(v.Type().Elem())
+		populateReflectValue(elem.Elem(), depth+1)
+		v.Set(elem)
+	case reflect.Slice:
+		sl := reflect.MakeSlice(v.Type(), 1, 1)
+		populateReflectValue(sl.Index(0), depth+1)
+		v.Set(sl)
+	case reflect.Map:
+		m := reflect.MakeMapWithSize(v.Type(), 1)
+		k := reflect.New(v.Type().Key()).Elem()
+		populateReflectValue(k, depth+1)
+		val := reflect.New(v.Type().Elem()).Elem()
+		populateReflectValue(val, depth+1)
+		m.SetMapIndex(k, val)
+		v.Set(m)
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if v.Field(i).CanSet() {
+				populateReflectValue(v.Field(i), depth+1)
+			}
+		}
+	}
+}
+
+func assertNoSharedReferences(t *testing.T, path string, orig, cloned reflect.Value) {
+	t.Helper()
+	if !orig.IsValid() || !cloned.IsValid() {
+		return
+	}
+	require.Equal(t, orig.Type(), cloned.Type(), "type mismatch at %s", path)
+
+	switch orig.Kind() {
+	case reflect.Pointer:
+		if orig.IsNil() {
+			assert.True(t, cloned.IsNil(), "%s: expected nil pointer", path)
+			return
+		}
+		require.False(t, cloned.IsNil(), "%s: expected non-nil pointer", path)
+		assert.NotEqual(t, orig.Pointer(), cloned.Pointer(), "%s: pointer aliases source", path)
+		assertNoSharedReferences(t, "*"+path, orig.Elem(), cloned.Elem())
+	case reflect.Map:
+		if orig.IsNil() {
+			assert.True(t, cloned.IsNil(), "%s: expected nil map", path)
+			return
+		}
+		require.False(t, cloned.IsNil(), "%s: expected non-nil map", path)
+		assert.NotEqual(t, orig.Pointer(), cloned.Pointer(), "%s: map aliases source", path)
+		require.Equal(t, orig.Len(), cloned.Len(), "%s: map length mismatch", path)
+		iter := orig.MapRange()
+		for iter.Next() {
+			k := iter.Key()
+			cv := cloned.MapIndex(k)
+			require.True(t, cv.IsValid(), "%s[%v]: missing key in clone", path, k.Interface())
+			assertNoSharedReferences(t, fmt.Sprintf("%s[%v]", path, k.Interface()), iter.Value(), cv)
+		}
+	case reflect.Slice:
+		if orig.IsNil() {
+			assert.True(t, cloned.IsNil(), "%s: expected nil slice", path)
+			return
+		}
+		require.False(t, cloned.IsNil(), "%s: expected non-nil slice", path)
+		require.Equal(t, orig.Len(), cloned.Len(), "%s: slice length mismatch", path)
+		if orig.Len() > 0 {
+			assert.NotEqual(t, orig.Pointer(), cloned.Pointer(), "%s: slice backing array aliases source", path)
+		}
+		for i := 0; i < orig.Len(); i++ {
+			assertNoSharedReferences(t, fmt.Sprintf("%s[%d]", path, i), orig.Index(i), cloned.Index(i))
+		}
+	case reflect.Struct:
+		if orig.Type() == reflect.TypeOf(time.Time{}) {
+			return
+		}
+		for i := 0; i < orig.NumField(); i++ {
+			sf := orig.Type().Field(i)
+			if !sf.IsExported() {
+				continue
+			}
+			assertNoSharedReferences(t, path+"."+sf.Name, orig.Field(i), cloned.Field(i))
+		}
+	}
 }

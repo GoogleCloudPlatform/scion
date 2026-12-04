@@ -190,9 +190,176 @@ func (r *credentialInjectorRegistry) snapshot() []CredentialInjector {
 	return out
 }
 
+func cloneBoolPtr(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneIntPtr(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneStringPtr(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneFloat64Ptr(p *float64) *float64 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneTelemetryConfig(src *api.TelemetryConfig) *api.TelemetryConfig {
+	if src == nil {
+		return nil
+	}
+	t := *src
+	t.Enabled = cloneBoolPtr(src.Enabled)
+	if src.Cloud != nil {
+		c := *src.Cloud
+		c.Enabled = cloneBoolPtr(src.Cloud.Enabled)
+		if src.Cloud.Headers != nil {
+			c.Headers = maps.Clone(src.Cloud.Headers)
+		}
+		if src.Cloud.TLS != nil {
+			tlsCopy := *src.Cloud.TLS
+			tlsCopy.Enabled = cloneBoolPtr(src.Cloud.TLS.Enabled)
+			tlsCopy.InsecureSkipVerify = cloneBoolPtr(src.Cloud.TLS.InsecureSkipVerify)
+			c.TLS = &tlsCopy
+		}
+		if src.Cloud.Batch != nil {
+			b := *src.Cloud.Batch
+			c.Batch = &b
+		}
+		c.GCPProjectID = cloneStringPtr(src.Cloud.GCPProjectID)
+		c.CloudLogging = cloneBoolPtr(src.Cloud.CloudLogging)
+		t.Cloud = &c
+	}
+	if src.Hub != nil {
+		h := *src.Hub
+		h.Enabled = cloneBoolPtr(src.Hub.Enabled)
+		t.Hub = &h
+	}
+	if src.Local != nil {
+		l := *src.Local
+		l.Enabled = cloneBoolPtr(src.Local.Enabled)
+		l.Console = cloneBoolPtr(src.Local.Console)
+		t.Local = &l
+	}
+	if src.Filter != nil {
+		f := *src.Filter
+		f.Enabled = cloneBoolPtr(src.Filter.Enabled)
+		f.RespectDebugMode = cloneBoolPtr(src.Filter.RespectDebugMode)
+		if src.Filter.Events != nil {
+			e := *src.Filter.Events
+			if src.Filter.Events.Include != nil {
+				e.Include = slices.Clone(src.Filter.Events.Include)
+			}
+			if src.Filter.Events.Exclude != nil {
+				e.Exclude = slices.Clone(src.Filter.Events.Exclude)
+			}
+			f.Events = &e
+		}
+		if src.Filter.Attributes != nil {
+			a := *src.Filter.Attributes
+			if src.Filter.Attributes.Redact != nil {
+				a.Redact = slices.Clone(src.Filter.Attributes.Redact)
+			}
+			if src.Filter.Attributes.Hash != nil {
+				a.Hash = slices.Clone(src.Filter.Attributes.Hash)
+			}
+			f.Attributes = &a
+		}
+		if src.Filter.Sampling != nil {
+			s := *src.Filter.Sampling
+			s.Default = cloneFloat64Ptr(src.Filter.Sampling.Default)
+			if src.Filter.Sampling.Rates != nil {
+				s.Rates = maps.Clone(src.Filter.Sampling.Rates)
+			}
+			f.Sampling = &s
+		}
+		t.Filter = &f
+	}
+	if src.Retention != nil {
+		r := *src.Retention
+		r.UsageEventsDays = cloneIntPtr(src.Retention.UsageEventsDays)
+		r.HourlyRollupsDays = cloneIntPtr(src.Retention.HourlyRollupsDays)
+		r.DailyRollupsDays = cloneIntPtr(src.Retention.DailyRollupsDays)
+		r.ScopeCountersDays = cloneIntPtr(src.Retention.ScopeCountersDays)
+		r.GroupRollupsDays = cloneIntPtr(src.Retention.GroupRollupsDays)
+		r.BudgetStateDays = cloneIntPtr(src.Retention.BudgetStateDays)
+		r.MeterHealthDays = cloneIntPtr(src.Retention.MeterHealthDays)
+		r.BatchSize = cloneIntPtr(src.Retention.BatchSize)
+		t.Retention = &r
+	}
+	if src.Resource != nil {
+		t.Resource = maps.Clone(src.Resource)
+	}
+	return &t
+}
+
+func deepCloneReflect(v reflect.Value) reflect.Value {
+	if !v.IsValid() {
+		return v
+	}
+	switch v.Kind() {
+	case reflect.Pointer:
+		if v.IsNil() {
+			return reflect.Zero(v.Type())
+		}
+		cp := reflect.New(v.Type().Elem())
+		cp.Elem().Set(deepCloneReflect(v.Elem()))
+		return cp
+	case reflect.Slice:
+		if v.IsNil() {
+			return reflect.Zero(v.Type())
+		}
+		cp := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+		for i := 0; i < v.Len(); i++ {
+			cp.Index(i).Set(deepCloneReflect(v.Index(i)))
+		}
+		return cp
+	case reflect.Map:
+		if v.IsNil() {
+			return reflect.Zero(v.Type())
+		}
+		cp := reflect.MakeMapWithSize(v.Type(), v.Len())
+		iter := v.MapRange()
+		for iter.Next() {
+			cp.SetMapIndex(deepCloneReflect(iter.Key()), deepCloneReflect(iter.Value()))
+		}
+		return cp
+	case reflect.Struct:
+		cp := reflect.New(v.Type()).Elem()
+		cp.Set(v)
+		for i := 0; i < v.NumField(); i++ {
+			if cp.Field(i).CanSet() {
+				cp.Field(i).Set(deepCloneReflect(v.Field(i)))
+			}
+		}
+		return cp
+	default:
+		return v
+	}
+}
+
 // cloneInlineConfig returns a deep copy of src so injectors cannot alias or
-// mutate Agent.AppliedConfig.InlineConfig (including nested maps and slices
-// such as MCPServers, MCPServers[*].Headers, MCPServers[*].Env, and Env).
+// mutate Agent.AppliedConfig.InlineConfig (including nested maps, slices, and
+// pointers such as MCPServers, MCPServers[*].Headers, MCPServers[*].Env, Env,
+// Kubernetes, Telemetry, Secrets, ClearedFields, ChangedFields, and Info).
 func cloneInlineConfig(src *api.ScionConfig) *api.ScionConfig {
 	if src == nil {
 		return nil
@@ -204,17 +371,11 @@ func cloneInlineConfig(src *api.ScionConfig) *api.ScionConfig {
 	if src.Volumes != nil {
 		out.Volumes = slices.Clone(src.Volumes)
 	}
-	if src.Detached != nil {
-		v := *src.Detached
-		out.Detached = &v
-	}
+	out.Detached = cloneBoolPtr(src.Detached)
 	if src.CommandArgs != nil {
 		out.CommandArgs = slices.Clone(src.CommandArgs)
 	}
-	if src.ThinkingLevel != nil {
-		v := *src.ThinkingLevel
-		out.ThinkingLevel = &v
-	}
+	out.ThinkingLevel = cloneIntPtr(src.ThinkingLevel)
 	if src.Kubernetes != nil {
 		k := *src.Kubernetes
 		if src.Kubernetes.Resources != nil {
@@ -233,6 +394,7 @@ func cloneInlineConfig(src *api.ScionConfig) *api.ScionConfig {
 		if src.Kubernetes.Tolerations != nil {
 			k.Tolerations = slices.Clone(src.Kubernetes.Tolerations)
 		}
+		k.SafeToEvict = cloneBoolPtr(src.Kubernetes.SafeToEvict)
 		out.Kubernetes = &k
 	}
 	if src.Resources != nil {
@@ -272,33 +434,37 @@ func cloneInlineConfig(src *api.ScionConfig) *api.ScionConfig {
 			out.MCPServers[name] = srvCopy
 		}
 	}
-	if src.MaxTurns != nil {
-		v := *src.MaxTurns
-		out.MaxTurns = &v
-	}
-	if src.MaxModelCalls != nil {
-		v := *src.MaxModelCalls
-		out.MaxModelCalls = &v
-	}
+	out.MaxTurns = cloneIntPtr(src.MaxTurns)
+	out.MaxModelCalls = cloneIntPtr(src.MaxModelCalls)
 	if src.Hub != nil {
 		h := *src.Hub
 		out.Hub = &h
 	}
-	if src.Telemetry != nil {
-		t := *src.Telemetry
-		if src.Telemetry.Resource != nil {
-			t.Resource = maps.Clone(src.Telemetry.Resource)
-		}
-		out.Telemetry = &t
-	}
+	out.Telemetry = cloneTelemetryConfig(src.Telemetry)
 	if src.Secrets != nil {
-		out.Secrets = slices.Clone(src.Secrets)
+		out.Secrets = make([]api.RequiredSecret, len(src.Secrets))
+		for i, sec := range src.Secrets {
+			secCopy := sec
+			if sec.AlternativeEnvKeys != nil {
+				secCopy.AlternativeEnvKeys = slices.Clone(sec.AlternativeEnvKeys)
+			}
+			out.Secrets[i] = secCopy
+		}
 	}
 	if src.Skills != nil {
 		out.Skills = slices.Clone(src.Skills)
 	}
 	if src.AgentPlugins != nil {
 		out.AgentPlugins = slices.Clone(src.AgentPlugins)
+	}
+	if src.ClearedFields != nil {
+		out.ClearedFields = slices.Clone(src.ClearedFields)
+	}
+	if src.ChangedFields != nil {
+		out.ChangedFields = slices.Clone(src.ChangedFields)
+	}
+	if src.Info != nil {
+		out.Info = deepCloneReflect(reflect.ValueOf(src.Info)).Interface().(*api.AgentInfo)
 	}
 	return &out
 }

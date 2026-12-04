@@ -218,15 +218,17 @@ func (d *HTTPAgentDispatcher) deliverJira(
 		}
 	}
 
+	okCount := 0
 	okKeySet := make(map[string]struct{}, len(bindings))
 	for _, b := range bindings {
 		if jiraapp.DeriveBindingState(b, link.ServiceAccountID, cloudID) == jiraapp.DerivedBindingStateOK {
+			okCount++
 			if key := strings.TrimSpace(b.JiraProjectKey); key != "" {
 				okKeySet[key] = struct{}{}
 			}
 		}
 	}
-	if len(bindings) > 0 && len(okKeySet) == 0 {
+	if len(bindings) > 0 && okCount == 0 {
 		// Every binding is site-mismatched, requires re-proof, or failed proof.
 		return source.CredentialInjectionResult{}, nil
 	}

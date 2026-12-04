@@ -75,7 +75,7 @@ func (m *fakeCredentialMinter) IsGitHubAppConfigured() bool {
 	return true
 }
 
-func TestCredentialInjectorRegistry_DefaultHasOnlyGitHub(t *testing.T) {
+func TestCredentialInjectorRegistry_DefaultRegistrations(t *testing.T) {
 	assert.Equal(t, []string{githubCredentialProvider, jiraCredentialProvider}, RegisteredCredentialInjectors(),
 		"GitHub and Jira must be the production CredentialInjector registrations")
 
