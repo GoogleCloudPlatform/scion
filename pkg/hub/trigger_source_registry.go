@@ -320,6 +320,11 @@ func (s *Server) anyTriggerSourceSettingsEnabled(ctx context.Context) bool {
 // When no registered settings source kind is enabled, all paths under
 // trigger-sources return NotFound(w, "route") to avoid leaking route existence.
 func (s *Server) handleProjectTriggerSourcesRoutes(w http.ResponseWriter, r *http.Request, projectID, subPath string) {
+	if subPath == "trigger-sources/chat/bindings" || strings.HasPrefix(subPath, "trigger-sources/chat/bindings/") {
+		tail := strings.TrimPrefix(subPath, "trigger-sources/chat/bindings")
+		s.handleChatTriggerBindings(w, r, projectID, tail)
+		return
+	}
 	if !s.anyTriggerSourceSettingsEnabled(r.Context()) {
 		NotFound(w, "route")
 		return
