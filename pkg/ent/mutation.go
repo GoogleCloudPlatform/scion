@@ -64061,6 +64061,7 @@ type HarnessConfigMutation struct {
 	created_by              *string
 	updated_by              *string
 	source_url              *string
+	source_commit           *string
 	created                 *time.Time
 	updated                 *time.Time
 	clearedFields           map[string]struct{}
@@ -65173,6 +65174,55 @@ func (m *HarnessConfigMutation) ResetSourceURL() {
 	delete(m.clearedFields, harnessconfig.FieldSourceURL)
 }
 
+// SetSourceCommit sets the "source_commit" field.
+func (m *HarnessConfigMutation) SetSourceCommit(s string) {
+	m.source_commit = &s
+}
+
+// SourceCommit returns the value of the "source_commit" field in the mutation.
+func (m *HarnessConfigMutation) SourceCommit() (r string, exists bool) {
+	v := m.source_commit
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSourceCommit returns the old "source_commit" field's value of the HarnessConfig entity.
+// If the HarnessConfig object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *HarnessConfigMutation) OldSourceCommit(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSourceCommit is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSourceCommit requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSourceCommit: %w", err)
+	}
+	return oldValue.SourceCommit, nil
+}
+
+// ClearSourceCommit clears the value of the "source_commit" field.
+func (m *HarnessConfigMutation) ClearSourceCommit() {
+	m.source_commit = nil
+	m.clearedFields[harnessconfig.FieldSourceCommit] = struct{}{}
+}
+
+// SourceCommitCleared returns if the "source_commit" field was cleared in this mutation.
+func (m *HarnessConfigMutation) SourceCommitCleared() bool {
+	_, ok := m.clearedFields[harnessconfig.FieldSourceCommit]
+	return ok
+}
+
+// ResetSourceCommit resets all changes to the "source_commit" field.
+func (m *HarnessConfigMutation) ResetSourceCommit() {
+	m.source_commit = nil
+	delete(m.clearedFields, harnessconfig.FieldSourceCommit)
+}
+
 // SetCreated sets the "created" field.
 func (m *HarnessConfigMutation) SetCreated(t time.Time) {
 	m.created = &t
@@ -65279,7 +65329,7 @@ func (m *HarnessConfigMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *HarnessConfigMutation) Fields() []string {
-	fields := make([]string, 0, 24)
+	fields := make([]string, 0, 25)
 	if m.name != nil {
 		fields = append(fields, harnessconfig.FieldName)
 	}
@@ -65346,6 +65396,9 @@ func (m *HarnessConfigMutation) Fields() []string {
 	if m.source_url != nil {
 		fields = append(fields, harnessconfig.FieldSourceURL)
 	}
+	if m.source_commit != nil {
+		fields = append(fields, harnessconfig.FieldSourceCommit)
+	}
 	if m.created != nil {
 		fields = append(fields, harnessconfig.FieldCreated)
 	}
@@ -65404,6 +65457,8 @@ func (m *HarnessConfigMutation) Field(name string) (ent.Value, bool) {
 		return m.UpdatedBy()
 	case harnessconfig.FieldSourceURL:
 		return m.SourceURL()
+	case harnessconfig.FieldSourceCommit:
+		return m.SourceCommit()
 	case harnessconfig.FieldCreated:
 		return m.Created()
 	case harnessconfig.FieldUpdated:
@@ -65461,6 +65516,8 @@ func (m *HarnessConfigMutation) OldField(ctx context.Context, name string) (ent.
 		return m.OldUpdatedBy(ctx)
 	case harnessconfig.FieldSourceURL:
 		return m.OldSourceURL(ctx)
+	case harnessconfig.FieldSourceCommit:
+		return m.OldSourceCommit(ctx)
 	case harnessconfig.FieldCreated:
 		return m.OldCreated(ctx)
 	case harnessconfig.FieldUpdated:
@@ -65628,6 +65685,13 @@ func (m *HarnessConfigMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetSourceURL(v)
 		return nil
+	case harnessconfig.FieldSourceCommit:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSourceCommit(v)
+		return nil
 	case harnessconfig.FieldCreated:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -65720,6 +65784,9 @@ func (m *HarnessConfigMutation) ClearedFields() []string {
 	if m.FieldCleared(harnessconfig.FieldSourceURL) {
 		fields = append(fields, harnessconfig.FieldSourceURL)
 	}
+	if m.FieldCleared(harnessconfig.FieldSourceCommit) {
+		fields = append(fields, harnessconfig.FieldSourceCommit)
+	}
 	return fields
 }
 
@@ -65781,6 +65848,9 @@ func (m *HarnessConfigMutation) ClearField(name string) error {
 		return nil
 	case harnessconfig.FieldSourceURL:
 		m.ClearSourceURL()
+		return nil
+	case harnessconfig.FieldSourceCommit:
+		m.ClearSourceCommit()
 		return nil
 	}
 	return fmt.Errorf("unknown HarnessConfig nullable field %s", name)
@@ -65855,6 +65925,9 @@ func (m *HarnessConfigMutation) ResetField(name string) error {
 		return nil
 	case harnessconfig.FieldSourceURL:
 		m.ResetSourceURL()
+		return nil
+	case harnessconfig.FieldSourceCommit:
+		m.ResetSourceCommit()
 		return nil
 	case harnessconfig.FieldCreated:
 		m.ResetCreated()

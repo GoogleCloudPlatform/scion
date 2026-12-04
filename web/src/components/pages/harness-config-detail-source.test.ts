@@ -16,6 +16,9 @@
 
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import type { ScionPageHarnessConfigDetail } from './harness-config-detail.js';
+import type { ScionHashDisplay } from '../shared/hash-display.js';
+
+const FULL_SHA = '0123456789abcdef0123456789abcdef01234567';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -24,22 +27,29 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-async function createElement(sourceUrl: string): Promise<ScionPageHarnessConfigDetail> {
+async function createElement(
+  sourceUrl?: string,
+  sourceCommit?: string
+): Promise<ScionPageHarnessConfigDetail> {
+  const payload: Record<string, unknown> = {
+    id: 'hc-1',
+    name: 'my-config',
+    slug: 'my-config',
+    harness: 'claude',
+    status: 'active',
+    scope: 'global',
+  };
+  if (sourceUrl !== undefined) {
+    payload.sourceUrl = sourceUrl;
+  }
+  if (sourceCommit !== undefined) {
+    payload.sourceCommit = sourceCommit;
+  }
   vi.stubGlobal(
     'fetch',
     vi.fn((url: string) => {
       if (url.endsWith('/api/v1/harness-configs/hc-1')) {
-        return Promise.resolve(
-          jsonResponse({
-            id: 'hc-1',
-            name: 'my-config',
-            slug: 'my-config',
-            harness: 'claude',
-            status: 'active',
-            scope: 'global',
-            sourceUrl,
-          })
-        );
+        return Promise.resolve(jsonResponse(payload));
       }
       return Promise.resolve(jsonResponse({}));
     })
@@ -47,10 +57,10 @@ async function createElement(sourceUrl: string): Promise<ScionPageHarnessConfigD
   window.history.pushState({}, '', '/settings/harness-configs/hc-1');
   const el = document.createElement('scion-page-harness-config-detail');
   document.body.appendChild(el);
-  for (let i = 0; i < 4; i++) {
-    await new Promise((r) => setTimeout(r, 0));
+  await vi.waitFor(async () => {
     await el.updateComplete;
-  }
+    expect(el.shadowRoot?.querySelector('.resource-meta-row')).not.toBeNull();
+  });
   return el;
 }
 
@@ -75,12 +85,50 @@ describe('harness config detail: source display', () => {
     expect(element.shadowRoot?.textContent ?? '').not.toContain('secret');
   });
 
-  // The display never shows credentials embedded in a source string.
+  // The display never shows credentials embedded in a non-https source.
   it('never shows credentials embedded in a non-https source', async () => {
     element = await createElement(':s3,access_key_id=AKIA,secret_access_key=secret:bucket/hc');
     const text = element.shadowRoot?.querySelector('.source-url')?.textContent ?? '';
     expect(text).toContain('non-web source');
     expect(element.shadowRoot?.textContent ?? '').not.toContain('secret');
     expect(element.shadowRoot?.querySelector('.source-url a')).toBeNull();
+  });
+
+  it('renders short SHA with GitHub tree link and full SHA on hash-display', async () => {
+    element = await createElement(
+      'https://github.com/acme/repo/tree/main/.scion/harness-configs/my-config',
+      FULL_SHA
+    );
+    const meta = element.shadowRoot?.querySelector('.source-commit-meta');
+    expect(meta).not.toBeNull();
+    const display = meta!.querySelector<ScionHashDisplay>('scion-hash-display');
+    expect(display).not.toBeNull();
+    expect(display!.hash).toBe(FULL_SHA);
+    expect(display!.displayText).toBe('0123456');
+    expect(display!.href).toBe(
+      `https://github.com/acme/repo/tree/${FULL_SHA}/.scion/harness-configs/my-config`
+    );
+  });
+
+  it('renders muted hint when GitHub sourceUrl is set but sourceCommit is empty', async () => {
+    element = await createElement(
+      'https://github.com/acme/repo/tree/main/.scion/harness-configs/my-config'
+    );
+    expect(element.shadowRoot?.querySelector('.source-commit-meta')).toBeNull();
+    const empty = element.shadowRoot?.querySelector('.source-commit-empty');
+    expect(empty).not.toBeNull();
+    expect(empty!.textContent).toContain('not recorded — refresh from source to record');
+  });
+
+  it('omits sourceCommit when neither sourceCommit nor refreshable sourceUrl is set', async () => {
+    element = await createElement();
+    expect(element.shadowRoot?.querySelector('.source-commit-meta')).toBeNull();
+    expect(element.shadowRoot?.querySelector('.source-commit-empty')).toBeNull();
+  });
+
+  it('omits sourceCommit hint for builtin:// sources', async () => {
+    element = await createElement('builtin://scion/1.0/harness-config/claude');
+    expect(element.shadowRoot?.querySelector('.source-commit-meta')).toBeNull();
+    expect(element.shadowRoot?.querySelector('.source-commit-empty')).toBeNull();
   });
 });

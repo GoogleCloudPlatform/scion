@@ -348,3 +348,66 @@ func TestUpdateHarnessConfigContent_LayoutAndPathInPredicate(t *testing.T) {
 		require.NoError(t, ts.UpdateHarnessConfigContent(ctx, got, readPre(got)))
 	})
 }
+
+func TestHarnessConfigSourceCommit_RoundTripAndMetadataPreservation(t *testing.T) {
+	ts := newTestTemplateStore(t)
+	ctx := context.Background()
+
+	const commit1 = "0123456789abcdef0123456789abcdef01234567"
+	const commit2 = "fedcba9876543210fedcba9876543210fedcba98"
+
+	hc := &store.HarnessConfig{
+		ID:           uuid.New().String(),
+		Name:         "hc-source-commit",
+		Slug:         "hc-source-commit-" + uuid.New().String()[:8],
+		Harness:      "claude",
+		Scope:        store.HarnessConfigScopeGlobal,
+		Status:       store.HarnessConfigStatusActive,
+		SourceURL:    "https://github.com/acme/repo/tree/main/.scion/harness-configs/claude",
+		SourceCommit: commit1,
+	}
+	require.NoError(t, ts.CreateHarnessConfig(ctx, hc))
+
+	got, err := ts.GetHarnessConfig(ctx, hc.ID)
+	require.NoError(t, err)
+	assert.Equal(t, commit1, got.SourceCommit)
+
+	// Metadata update (UpdateHarnessConfig) must not touch source_commit even if
+	// the caller passes an empty or stale value.
+	got.Description = "updated description"
+	got.SourceCommit = ""
+	require.NoError(t, ts.UpdateHarnessConfig(ctx, got))
+
+	afterMeta, err := ts.GetHarnessConfig(ctx, hc.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "updated description", afterMeta.Description)
+	assert.Equal(t, commit1, afterMeta.SourceCommit)
+
+	// Content update (UpdateHarnessConfigContent) writes source_commit.
+	pre := store.HarnessConfigContentPrecondition{
+		ContentHash: afterMeta.ContentHash,
+		Layout:      afterMeta.Layout,
+		StoragePath: afterMeta.StoragePath,
+	}
+	afterMeta.ContentHash = "sha256:new"
+	afterMeta.SourceCommit = commit2
+	require.NoError(t, ts.UpdateHarnessConfigContent(ctx, afterMeta, pre))
+
+	afterContent, err := ts.GetHarnessConfig(ctx, hc.ID)
+	require.NoError(t, err)
+	assert.Equal(t, commit2, afterContent.SourceCommit)
+
+	// Clearing source_commit via UpdateHarnessConfigContent persists empty string.
+	pre2 := store.HarnessConfigContentPrecondition{
+		ContentHash: afterContent.ContentHash,
+		Layout:      afterContent.Layout,
+		StoragePath: afterContent.StoragePath,
+	}
+	afterContent.ContentHash = "sha256:cleared"
+	afterContent.SourceCommit = ""
+	require.NoError(t, ts.UpdateHarnessConfigContent(ctx, afterContent, pre2))
+
+	afterClear, err := ts.GetHarnessConfig(ctx, hc.ID)
+	require.NoError(t, err)
+	assert.Empty(t, afterClear.SourceCommit)
+}

@@ -968,6 +968,7 @@ func (p *harnessConfigPersistence) Create(ctx context.Context, rec *ResourceReco
 		Status:        rec.Status,
 		StorageBucket: rec.StorageBucket,
 		SourceURL:     rec.SourceURL,
+		SourceCommit:  rec.SourceCommit,
 	}
 	// New harness-configs are created in the blob layout, with a row-unique
 	// storage path (ptone/scion#4219).
@@ -1000,7 +1001,12 @@ func (p *harnessConfigPersistence) Update(ctx context.Context, rec *ResourceReco
 	// A retry against a re-read row finds the uploaded blobs again (they
 	// are idempotent), and writes from the collected directory any blob
 	// missing under the fresh row's content base.
-	opts := harnessConfigCommitOpts{collected: cd, written: p.written}
+	opts := harnessConfigCommitOpts{
+		collected:       cd,
+		written:         p.written,
+		sourceCommit:    rec.SourceCommit,
+		setSourceCommit: true,
+	}
 
 	work := *hc
 	apply(&work)
@@ -1040,10 +1046,16 @@ func (p *harnessConfigPersistence) rereadAfterConflict(ctx context.Context, hc *
 // skipped.
 func (p *harnessConfigPersistence) OnHashMatch(ctx context.Context, rec *ResourceRecord, cd *collectedDir) (bool, error) {
 	hc := p.model
-	if harnessConfigIndexMatches(hc, deriveHarnessConfigIndexFromCollected(cd, hc.Name)) {
+	indexMatches := harnessConfigIndexMatches(hc, deriveHarnessConfigIndexFromCollected(cd, hc.Name))
+	commitMatches := hc.SourceCommit == rec.SourceCommit
+	if indexMatches && commitMatches {
 		return false, nil
 	}
-	opts := harnessConfigCommitOpts{collected: cd}
+	opts := harnessConfigCommitOpts{
+		collected:       cd,
+		sourceCommit:    rec.SourceCommit,
+		setSourceCommit: true,
+	}
 	work := *hc
 	err := p.s.commitHarnessConfigFiles(ctx, &work, work.Files, opts)
 	if errors.Is(err, store.ErrHarnessConfigConflict) {
@@ -1063,9 +1075,11 @@ func (p *harnessConfigPersistence) OnHashMatch(ctx context.Context, rec *Resourc
 		return false, fmt.Errorf("%s: failed to re-derive harness config %q: %w", p.Label(), hc.Name, err)
 	}
 	*hc = work
-	p.s.resourceLog.Info(p.Label()+": re-derived harness config index",
-		"harness_config", hc.Name, "harness", hc.Harness)
-	return false, nil
+	if !indexMatches {
+		p.s.resourceLog.Info(p.Label()+": re-derived harness config index",
+			"harness_config", hc.Name, "harness", hc.Harness)
+	}
+	return !commitMatches, nil
 }
 
 // PostFinalize starts an image status check for the committed image. It
@@ -1192,5 +1206,6 @@ func harnessConfigToRecord(hc *store.HarnessConfig) *ResourceRecord {
 		Files:         hc.Files,
 		Status:        hc.Status,
 		SourceURL:     hc.SourceURL,
+		SourceCommit:  hc.SourceCommit,
 	}
 }

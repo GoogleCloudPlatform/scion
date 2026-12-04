@@ -52,6 +52,7 @@ type HookStore struct {
 	OnCreateEnvVar                                     func(ctx context.Context, envVar *store.EnvVar) error
 	OnCreateFederatedUser                              func(ctx context.Context, user *store.User) error
 	OnCreateHarnessConfig                              func(ctx context.Context, hc *store.HarnessConfig) error
+	OnUpdateHarnessConfigContent                       func(ctx context.Context, hc *store.HarnessConfig, expected store.HarnessConfigContentPrecondition) error
 	OnCreateJiraServiceAccount                         func(ctx context.Context, sa *store.JiraServiceAccount) error
 	OnCreateMessage                                    func(ctx context.Context, msg *store.Message) error
 	OnCreateMutationAudit                              func(ctx context.Context, r *store.MutationAuditRecord) error
@@ -283,6 +284,13 @@ func (h *HookStore) CreateHarnessConfig(ctx context.Context, hc *store.HarnessCo
 		return h.OnCreateHarnessConfig(ctx, hc)
 	}
 	return h.Store.CreateHarnessConfig(ctx, hc)
+}
+
+func (h *HookStore) UpdateHarnessConfigContent(ctx context.Context, hc *store.HarnessConfig, expected store.HarnessConfigContentPrecondition) error {
+	if h.OnUpdateHarnessConfigContent != nil && h.Fault.Active() {
+		return h.OnUpdateHarnessConfigContent(ctx, hc, expected)
+	}
+	return h.Store.UpdateHarnessConfigContent(ctx, hc, expected)
 }
 
 func (h *HookStore) CreateSkill(ctx context.Context, skill *store.Skill) error {

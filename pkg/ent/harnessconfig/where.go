@@ -155,6 +155,11 @@ func SourceURL(v string) predicate.HarnessConfig {
 	return predicate.HarnessConfig(sql.FieldEQ(FieldSourceURL, v))
 }
 
+// SourceCommit applies equality check predicate on the "source_commit" field. It's identical to SourceCommitEQ.
+func SourceCommit(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldEQ(FieldSourceCommit, v))
+}
+
 // Created applies equality check predicate on the "created" field. It's identical to CreatedEQ.
 func Created(v time.Time) predicate.HarnessConfig {
 	return predicate.HarnessConfig(sql.FieldEQ(FieldCreated, v))
@@ -1638,6 +1643,81 @@ func SourceURLEqualFold(v string) predicate.HarnessConfig {
 // SourceURLContainsFold applies the ContainsFold predicate on the "source_url" field.
 func SourceURLContainsFold(v string) predicate.HarnessConfig {
 	return predicate.HarnessConfig(sql.FieldContainsFold(FieldSourceURL, v))
+}
+
+// SourceCommitEQ applies the EQ predicate on the "source_commit" field.
+func SourceCommitEQ(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldEQ(FieldSourceCommit, v))
+}
+
+// SourceCommitNEQ applies the NEQ predicate on the "source_commit" field.
+func SourceCommitNEQ(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldNEQ(FieldSourceCommit, v))
+}
+
+// SourceCommitIn applies the In predicate on the "source_commit" field.
+func SourceCommitIn(vs ...string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldIn(FieldSourceCommit, vs...))
+}
+
+// SourceCommitNotIn applies the NotIn predicate on the "source_commit" field.
+func SourceCommitNotIn(vs ...string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldNotIn(FieldSourceCommit, vs...))
+}
+
+// SourceCommitGT applies the GT predicate on the "source_commit" field.
+func SourceCommitGT(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldGT(FieldSourceCommit, v))
+}
+
+// SourceCommitGTE applies the GTE predicate on the "source_commit" field.
+func SourceCommitGTE(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldGTE(FieldSourceCommit, v))
+}
+
+// SourceCommitLT applies the LT predicate on the "source_commit" field.
+func SourceCommitLT(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldLT(FieldSourceCommit, v))
+}
+
+// SourceCommitLTE applies the LTE predicate on the "source_commit" field.
+func SourceCommitLTE(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldLTE(FieldSourceCommit, v))
+}
+
+// SourceCommitContains applies the Contains predicate on the "source_commit" field.
+func SourceCommitContains(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldContains(FieldSourceCommit, v))
+}
+
+// SourceCommitHasPrefix applies the HasPrefix predicate on the "source_commit" field.
+func SourceCommitHasPrefix(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldHasPrefix(FieldSourceCommit, v))
+}
+
+// SourceCommitHasSuffix applies the HasSuffix predicate on the "source_commit" field.
+func SourceCommitHasSuffix(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldHasSuffix(FieldSourceCommit, v))
+}
+
+// SourceCommitIsNil applies the IsNil predicate on the "source_commit" field.
+func SourceCommitIsNil() predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldIsNull(FieldSourceCommit))
+}
+
+// SourceCommitNotNil applies the NotNil predicate on the "source_commit" field.
+func SourceCommitNotNil() predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldNotNull(FieldSourceCommit))
+}
+
+// SourceCommitEqualFold applies the EqualFold predicate on the "source_commit" field.
+func SourceCommitEqualFold(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldEqualFold(FieldSourceCommit, v))
+}
+
+// SourceCommitContainsFold applies the ContainsFold predicate on the "source_commit" field.
+func SourceCommitContainsFold(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldContainsFold(FieldSourceCommit, v))
 }
 
 // CreatedEQ applies the EQ predicate on the "created" field.

@@ -255,6 +255,10 @@ type harnessConfigCommitOpts struct {
 	// commit (the file APIs and the bootstrap upload), so they are not
 	// checked again.
 	written map[string]bool
+	// sourceCommit is the commit SHA attested by an import or refresh caller
+	// (only applied when setSourceCommit is true).
+	sourceCommit    string
+	setSourceCommit bool
 }
 
 // blobOpts is the part of o the shared blob resolver reads.
@@ -415,6 +419,14 @@ func (s *Server) commitHarnessConfigFiles(ctx context.Context, hc *store.Harness
 			"harness_config", hc.Name, "id", hc.ID, "harness", hc.Harness)
 	}
 	hc.Layout = store.HarnessConfigLayoutBlobs
+	switch {
+	case opts.setSourceCommit:
+		hc.SourceCommit = validateSourceCommit(opts.sourceCommit)
+	case opts.copyFrom != nil:
+		hc.SourceCommit = ""
+	case !sameManifest(prevState.Files, next):
+		hc.SourceCommit = ""
+	}
 	if hc.StoragePath != base {
 		hc.StoragePath = base
 		bucket := hc.StorageBucket

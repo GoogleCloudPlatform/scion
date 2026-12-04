@@ -2873,8 +2873,8 @@ type HarnessConfigStore interface {
 	// UpdateHarnessConfig updates an existing harness config's metadata
 	// (name, slug, display name, description, scope, owner and the audit
 	// fields). It does not write the content columns (Files, ContentHash,
-	// Harness, Config, Status, SourceURL, Layout, StorageURI, StorageBucket,
-	// StoragePath) nor BuiltImage (ptone/scion#4219), ImageStatus or
+	// Harness, Config, Status, SourceURL, SourceCommit, Layout, StorageURI,
+	// StorageBucket, StoragePath) nor BuiltImage (ptone/scion#4219), ImageStatus or
 	// ImageStatusCheckedAt (ptone/scion#4967): those change only through
 	// UpdateHarnessConfigContent, UpdateHarnessConfigBuiltImage and
 	// UpdateHarnessConfigImageStatus, so a metadata write from a stale read
@@ -2884,7 +2884,7 @@ type HarnessConfigStore interface {
 
 	// UpdateHarnessConfigContent writes the content columns of hc (Files,
 	// ContentHash, Harness, Config, Status, Layout, StorageURI, StorageBucket,
-	// StoragePath, SourceURL, UpdatedBy) in one conditional update, only if
+	// StoragePath, SourceURL, SourceCommit, UpdatedBy) in one conditional update, only if
 	// the stored row still matches expected. It never writes the metadata
 	// columns or BuiltImage. Returns ErrHarnessConfigConflict when the row
 	// exists but no longer matches, and ErrNotFound when it does not exist.

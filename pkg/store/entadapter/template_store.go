@@ -570,6 +570,7 @@ func entHarnessConfigToStore(e *ent.HarnessConfig) *store.HarnessConfig {
 		StoragePath:          e.StoragePath,
 		Layout:               e.Layout,
 		SourceURL:            e.SourceURL,
+		SourceCommit:         e.SourceCommit,
 		Status:               string(e.Status),
 		ImageStatus:          string(e.ImageStatus),
 		ImageStatusCheckedAt: e.ImageStatusCheckedAt,
@@ -623,6 +624,7 @@ func (s *TemplateStore) CreateHarnessConfig(ctx context.Context, hc *store.Harne
 		SetLayout(hc.Layout).
 		SetFiles(marshalJSONString(hc.Files)).
 		SetSourceURL(hc.SourceURL).
+		SetSourceCommit(hc.SourceCommit).
 		SetStatus(entharnessconfig.Status(hc.Status)).
 		SetImageStatus(entharnessconfig.ImageStatus(hc.ImageStatus)).
 		SetBuiltImage(hc.BuiltImage).
@@ -671,9 +673,10 @@ func (s *TemplateStore) GetHarnessConfigBySlug(ctx context.Context, slug, scope,
 
 // UpdateHarnessConfig updates an existing harness config's metadata. It
 // leaves the content columns (files, content_hash, harness, config, status,
-// source_url) and the storage columns (layout, storage_path, storage_bucket,
-// storage_uri) alone, and never writes built_image, image_status or
-// image_status_checked_at; see store.HarnessConfigStore.UpdateHarnessConfig.
+// source_url, source_commit) and the storage columns (layout, storage_path,
+// storage_bucket, storage_uri) alone, and never writes built_image,
+// image_status or image_status_checked_at; see
+// store.HarnessConfigStore.UpdateHarnessConfig.
 func (s *TemplateStore) UpdateHarnessConfig(ctx context.Context, hc *store.HarnessConfig) error {
 	if err := checkResourceName(hc.Name); err != nil {
 		return err
@@ -747,6 +750,7 @@ func (s *TemplateStore) UpdateHarnessConfigContent(ctx context.Context, hc *stor
 		SetLayout(hc.Layout).
 		SetFiles(marshalJSONString(hc.Files)).
 		SetSourceURL(hc.SourceURL).
+		SetSourceCommit(hc.SourceCommit).
 		SetStatus(entharnessconfig.Status(hc.Status)).
 		SetUpdatedBy(hc.UpdatedBy).
 		SetUpdated(updated).

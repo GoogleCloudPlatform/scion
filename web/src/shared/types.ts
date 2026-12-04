@@ -1469,6 +1469,8 @@ export interface HarnessConfig {
   scopeId?: string;
   contentHash?: string;
   sourceUrl?: string;
+  /** Full 40-char git commit SHA the harness config files were imported from. */
+  sourceCommit?: string;
   files?: TemplateFileInfo[];
   imageStatus?: string;
   imageStatusCheckedAt?: string;
