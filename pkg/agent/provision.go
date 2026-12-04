@@ -5013,7 +5013,7 @@ func GetAgent(ctx context.Context, agentName string, templateName string, agentI
 			if persisted.EmptyPerAgentWorkspace {
 				ctx = api.ContextWithEmptyPerAgentWorkspace(ctx)
 			}
-			if agentWorkspace != "" && persisted.ExplicitWorkspace {
+			if agentWorkspace != "" && persisted.ExplicitWorkspace && !isClonePerAgentWorkspace(ctx) {
 				util.Debugf("GetAgent: explicit-workspace agent %q — skipping managed-worktree recovery", agentName)
 				agentWorkspace = ""
 			}
@@ -5033,11 +5033,12 @@ func GetAgent(ctx context.Context, agentName string, templateName string, agentI
 	// leaf helpers, with the share's modes, never here.
 	if agentWorkspace != "" && sharedAgentWorkspace == "" && config.GetScionAgentConfigPath(agentDir) != "" {
 		if _, err := os.Stat(agentWorkspace); os.IsNotExist(err) {
-			if api.IsEmptyPerAgentWorkspaceFromContext(ctx) {
-				// Empty-per-agent (design #2703): recreate the private
-				// directory empty. Never a worktree, even when projectDir
-				// sits in a git repository, and never cleared so the agent
-				// falls back to another mount.
+			if api.IsEmptyPerAgentWorkspaceFromContext(ctx) || isClonePerAgentWorkspace(ctx) {
+				// Empty-per-agent (design #2703) or clone-per-agent (e.g., an
+				// agent migrated from shared-plain to clone-per-agent on the
+				// local backend): recreate the private directory empty. Never
+				// a worktree, even when projectDir sits in a git repository,
+				// and never cleared so the agent falls back to another mount.
 				if err := os.MkdirAll(agentWorkspace, 0755); err != nil {
 					return "", "", "", nil, fmt.Errorf("failed to recreate workspace directory: %w", err)
 				}
