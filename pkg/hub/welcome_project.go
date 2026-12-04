@@ -570,7 +570,7 @@ func (s *Server) handleWelcomeInstall(w http.ResponseWriter, r *http.Request) {
 	slog.Info("welcome project: installed", "project_id", project.ID, "repo", manifest.AgentTeamRepo,
 		"sha", manifest.AgentTeamSHA, "skills", welcomeSkillsLog(manifest.Skills), "files_sha256", manifest.FilesSHA256)
 
-	state, agentID, err := s.welcomeStartCoordinator(r, project, user)
+	state, agentID, err := s.welcomeStartCoordinator(w, r, project, user)
 	if err != nil {
 		rollback()
 		fail(welcomeReason(err), welcomeStateCreated)
@@ -682,7 +682,7 @@ func welcomeCoordinatorTask(user UserIdentity) string {
 // it can: with no broker it returns pending_broker, and with no credential
 // for the coordinator's harness pending_credentials, creating no agent in
 // either case. It never creates an agent without credentials (NoAuth).
-func (s *Server) welcomeStartCoordinator(r *http.Request, project *store.Project, user UserIdentity) (state, agentID string, err error) {
+func (s *Server) welcomeStartCoordinator(w http.ResponseWriter, r *http.Request, project *store.Project, user UserIdentity) (state, agentID string, err error) {
 	ctx := r.Context()
 	providers, err := s.store.GetProjectProviders(ctx, project.ID)
 	if err != nil {
@@ -717,6 +717,14 @@ func (s *Server) welcomeStartCoordinator(r *http.Request, project *store.Project
 	// The create may never fall back to no credentials: with the fallback
 	// forbidden it fails before any agent is stored or dispatched.
 	cr := r.WithContext(withNoAuthFallbackForbidden(r.Context()))
+	// welcomeInternalCall runs createProjectAgent against an
+	// httptest.ResponseRecorder, so createAgentInProject's write-deadline
+	// extension cannot reach the real HTTP connection. Extend the real
+	// writer's deadline here before the synchronous coordinator launch
+	// (ptone/scion#5698).
+	if s.GetDispatcher() != nil {
+		extendWriteDeadlineForSyncDispatch(ctx, w, s.config.WriteTimeout)
+	}
 	rec := welcomeInternalCall(cr, http.MethodPost, "/api/v1/projects/"+project.ID+"/agents", req,
 		func(w http.ResponseWriter, hr *http.Request) { s.createProjectAgent(w, hr, project.ID) })
 	if guard := noAuthFallbackGuardFrom(cr.Context()); guard != nil && guard.refused {
