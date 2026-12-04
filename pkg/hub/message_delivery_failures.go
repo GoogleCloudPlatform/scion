@@ -85,12 +85,14 @@ const (
 // Hold-until-session bounds (ptone/scion#7881; H2 confirmed). Variables so
 // tests can exercise bounds without waiting minutes.
 var (
-	messageHoldTTL             = 10 * time.Minute
-	defaultMessageReadyHoldTTL = 5 * time.Minute
-	minMessageReadyHoldTTL     = 90 * time.Second
-	messageHoldMaxProofAge     = 2 * time.Minute
-	maxHeldMessagesPerAgent    = 100
-	hubConduitDeliverRuntimes  = map[string]bool{
+	messageHoldTTL                 = 10 * time.Minute
+	defaultMessageReadyHoldTTL     = 5 * time.Minute
+	minMessageReadyHoldTTL         = 90 * time.Second
+	defaultMessageSuspendedHoldTTL = 24 * time.Hour
+	maxMessageSuspendedHoldTTL     = 48 * time.Hour
+	messageHoldMaxProofAge         = 2 * time.Minute
+	maxHeldMessagesPerAgent        = 100
+	hubConduitDeliverRuntimes      = map[string]bool{
 		"cloudrun":           true,
 		"cloudrun-instances": true,
 	}
@@ -106,6 +108,18 @@ func (s *Server) messageReadyHoldTTL() time.Duration {
 		return s.config.MessageReadyHold
 	}
 	return defaultMessageReadyHoldTTL
+}
+
+// messageSuspendedHoldTTL returns the configured TTL for hold_kind=suspended
+// messages (default 24h, capped at 48h; ptone/scion#8363).
+func (s *Server) messageSuspendedHoldTTL() time.Duration {
+	if s != nil && s.config.MessageSuspendedHold > 0 {
+		if s.config.MessageSuspendedHold > maxMessageSuspendedHoldTTL {
+			return maxMessageSuspendedHoldTTL
+		}
+		return s.config.MessageSuspendedHold
+	}
+	return defaultMessageSuspendedHoldTTL
 }
 
 // messageDeliveryFailure is one failed delivery reported by a broker.

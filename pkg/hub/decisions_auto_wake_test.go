@@ -366,9 +366,8 @@ func TestDecisionAnswer_DoesNotAutoWakeUserSuspendedHeldOrExperimentOff(t *testi
 
 		stored, err := f.store.GetMessage(context.Background(), out.ResponseMessageID)
 		require.NoError(t, err)
-		assert.Equal(t, store.MessageDispatchFailed, stored.DispatchState)
-		require.NotNil(t, stored.DispatchFailureReason)
-		assert.Equal(t, agentUnreachableReason(string(state.PhaseSuspended)), *stored.DispatchFailureReason)
+		assert.Equal(t, store.MessageDispatchAwaitingSession, stored.DispatchState)
+		assert.Equal(t, store.MessageHoldKindSuspended, stored.HoldKind)
 	})
 
 	t.Run("experiment_off", func(t *testing.T) {
@@ -388,9 +387,8 @@ func TestDecisionAnswer_DoesNotAutoWakeUserSuspendedHeldOrExperimentOff(t *testi
 
 		stored, err := f.store.GetMessage(context.Background(), out.ResponseMessageID)
 		require.NoError(t, err)
-		assert.Equal(t, store.MessageDispatchFailed, stored.DispatchState)
-		require.NotNil(t, stored.DispatchFailureReason)
-		assert.Equal(t, agentUnreachableReason(string(state.PhaseSuspended)), *stored.DispatchFailureReason)
+		assert.Equal(t, store.MessageDispatchAwaitingSession, stored.DispatchState)
+		assert.Equal(t, store.MessageHoldKindSuspended, stored.HoldKind)
 	})
 
 	t.Run("held_agent", func(t *testing.T) {
@@ -438,8 +436,8 @@ func TestDecisionAnswer_DoesNotAutoWakeUserSuspendedHeldOrExperimentOff(t *testi
 		require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
 		var out DismissDecisionPromptResponse
 		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &out))
-		assert.False(t, out.Delivered)
-		assert.Equal(t, DismissDeliveryUnreachable, out.DeliveryStatus)
+		assert.True(t, out.Delivered)
+		assert.Equal(t, DismissDeliveryHeld, out.DeliveryStatus)
 
 		f.srv.autoWakeWork.wg.Wait()
 		assert.Empty(t, f.disp.getStartCalls(), "user-suspended agent must not auto-wake on dismiss")
@@ -447,9 +445,8 @@ func TestDecisionAnswer_DoesNotAutoWakeUserSuspendedHeldOrExperimentOff(t *testi
 
 		stored, err := f.store.GetMessage(context.Background(), out.ResponseMessageID)
 		require.NoError(t, err)
-		assert.Equal(t, store.MessageDispatchFailed, stored.DispatchState)
-		require.NotNil(t, stored.DispatchFailureReason)
-		assert.Equal(t, agentUnreachableReason(string(state.PhaseSuspended)), *stored.DispatchFailureReason)
+		assert.Equal(t, store.MessageDispatchAwaitingSession, stored.DispatchState)
+		assert.Equal(t, store.MessageHoldKindSuspended, stored.HoldKind)
 	})
 }
 

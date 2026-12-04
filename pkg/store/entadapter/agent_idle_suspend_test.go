@@ -1033,15 +1033,23 @@ func TestAgentStore_ClaimAgentStartWakeYieldsToActiveIdleClaim(t *testing.T) {
 	assert.Equal(t, store.MessageDispatchAwaitingSession, gotMsg.DispatchState)
 	assert.Equal(t, "run-msg-2", gotMsg.HoldLaunchID)
 
-	// Converting to suspended(user) makes ExpireHeldMessagesForAgent("agent stopped") expire the row.
+	// Converting to suspended(user) preserves held rows (ptone/scion#8363),
+	// while transitioning to stopped expires them.
 	require.NoError(t, s.UpdateAgentStatus(ctx, aMsg.ID, store.AgentStatusUpdate{
 		Phase:         string(state.PhaseSuspended),
 		SuspendReason: string(state.SuspendReasonUser),
 	}))
 	expUserSuspend, err := cs.ExpireHeldMessagesForAgent(ctx, aMsg.ID, "agent stopped")
 	require.NoError(t, err)
-	require.Len(t, expUserSuspend, 1)
-	assert.Equal(t, msg.ID, expUserSuspend[0].ID)
+	assert.Empty(t, expUserSuspend, "held row must survive phase=suspended, suspend_reason=user")
+
+	require.NoError(t, s.UpdateAgentStatus(ctx, aMsg.ID, store.AgentStatusUpdate{
+		Phase: string(state.PhaseStopped),
+	}))
+	expStopped, err := cs.ExpireHeldMessagesForAgent(ctx, aMsg.ID, "agent stopped")
+	require.NoError(t, err)
+	require.Len(t, expStopped, 1)
+	assert.Equal(t, msg.ID, expStopped[0].ID)
 }
 
 func TestAgentStore_ClaimIdleSuspend_PreconditionPredicates(t *testing.T) {

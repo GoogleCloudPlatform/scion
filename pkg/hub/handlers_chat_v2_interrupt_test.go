@@ -357,6 +357,18 @@ func TestChatV2Interrupt_NonRunningMentionNotInterrupted(t *testing.T) {
 			if p, ok := got["int-primary"]; !ok || !p.interrupt {
 				t.Errorf("running primary must be dispatched with interrupt=true; got %+v", got)
 			}
+			if phase == string(state.PhaseSuspended) {
+				if _, ok := got["int-second"]; ok {
+					t.Fatalf("suspended secondary must be queued rather than live-dispatched; got %+v", got)
+				}
+				if mr := interruptMentionResult(t, resp, "int-second"); mr.Status != "held" {
+					t.Errorf("mention status = %q (%s), want held", mr.Status, mr.Error)
+				}
+				if row := interruptMentionRow(t, s, second.ID); row.DispatchState != store.MessageDispatchAwaitingSession || row.HoldKind != store.MessageHoldKindSuspended {
+					t.Errorf("mention row = (%q, %q), want (%q, %q)", row.DispatchState, row.HoldKind, store.MessageDispatchAwaitingSession, store.MessageHoldKindSuspended)
+				}
+				return
+			}
 			sec, ok := got["int-second"]
 			if !ok {
 				t.Fatalf("non-running secondary not dispatched; got %+v", got)
@@ -664,7 +676,7 @@ func TestChatV2Interrupt_ResponseInterruptedFlag(t *testing.T) {
 	t.Run("unreachable primary omits interrupted flag", func(t *testing.T) {
 		srv, s, _, proj, _ := setupSendTest(t)
 		srv.SetDispatcher(&brokerMockDispatcher{})
-		agent := interruptTestAgent(t, s, proj.ID, "int-suspended", "suspended")
+		agent := interruptTestAgent(t, s, proj.ID, "int-stopped", "stopped")
 		dmKey := "dm:agent:" + agent.ID + ":user:" + DevUserID
 		setDMConversationID(t, s, dmKey, proj.ID)
 

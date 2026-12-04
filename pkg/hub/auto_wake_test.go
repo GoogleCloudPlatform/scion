@@ -220,12 +220,14 @@ func TestAutoWake_AgentDM(t *testing.T) {
 		})
 	}
 
-	t.Run("user-suspended is refused as today", func(t *testing.T) {
+	t.Run("user-suspended queues for resume without waking", func(t *testing.T) {
 		srv, _, sender, target, disp := autoWakeFixture(t, state.SuspendReasonUser)
-		_, dmErr := srv.ExecuteAgentDM(context.Background(), awAgentDMInput(sender, target, "x"))
-		require.NotNil(t, dmErr)
-		assert.Equal(t, ErrCodeAgentNotRunning, dmErr.Code)
+		res, dmErr := srv.ExecuteAgentDM(context.Background(), awAgentDMInput(sender, target, "x"))
+		require.Nil(t, dmErr)
+		require.NotNil(t, res)
+		assert.True(t, res.Held)
 		assert.Empty(t, disp.getStartCalls())
+		assert.Empty(t, disp.getMessageCalls())
 	})
 
 	t.Run("an explicit wake to a user-suspended agent still needs lifecycle", func(t *testing.T) {
@@ -238,13 +240,15 @@ func TestAutoWake_AgentDM(t *testing.T) {
 		assert.Empty(t, disp.getStartCalls())
 	})
 
-	t.Run("experiment off is refused as today", func(t *testing.T) {
+	t.Run("experiment off queues for resume without waking", func(t *testing.T) {
 		srv, _, sender, target, disp := autoWakeFixture(t, state.SuspendReasonIdle)
 		setIdleSuspendExperiment(t, srv, false)
-		_, dmErr := srv.ExecuteAgentDM(context.Background(), awAgentDMInput(sender, target, "x"))
-		require.NotNil(t, dmErr)
-		assert.Equal(t, ErrCodeAgentNotRunning, dmErr.Code)
+		res, dmErr := srv.ExecuteAgentDM(context.Background(), awAgentDMInput(sender, target, "x"))
+		require.Nil(t, dmErr)
+		require.NotNil(t, res)
+		assert.True(t, res.Held)
 		assert.Empty(t, disp.getStartCalls())
+		assert.Empty(t, disp.getMessageCalls())
 	})
 
 	t.Run("a held agent is never woken", func(t *testing.T) {
@@ -688,14 +692,15 @@ func TestAutoWake_Mention(t *testing.T) {
 		}
 	})
 
-	t.Run("user-suspended takes today's buffered dispatch, no wake", func(t *testing.T) {
+	t.Run("user-suspended queues mention for resume, no wake", func(t *testing.T) {
 		srv, _, sender, target, disp := autoWakeFixture(t, state.SuspendReasonUser)
 		res, dmErr := srv.ExecuteAgentDM(context.Background(), awMentionInput(sender, target, "@target"))
 		require.Nil(t, dmErr)
 		assert.Equal(t, AgentDMAccepted, res.Outcome)
+		assert.True(t, res.Held)
 		srv.waitAutoWakeIdle()
 		assert.Empty(t, disp.getStartCalls())
-		assert.Len(t, disp.getMessageCalls(), 1)
+		assert.Empty(t, disp.getMessageCalls())
 	})
 
 	t.Run("a held agent keeps the mention deferred, no wake", func(t *testing.T) {
@@ -820,20 +825,22 @@ func TestAutoWake_UserDM(t *testing.T) {
 		assert.Equal(t, "hello", disp.getMessageCalls()[0].Message)
 	})
 
-	t.Run("user-suspended answers 409 as today", func(t *testing.T) {
+	t.Run("user-suspended queues for resume without waking", func(t *testing.T) {
 		srv, s, _, target, disp := autoWakeFixture(t, state.SuspendReasonUser)
 		u := wakeLifecycleUser(t, s, "aw-user-409", target.ProjectID, "agent.message", "agent.read")
-		require.Equal(t, http.StatusConflict, send(t, srv, u, target))
+		require.Equal(t, http.StatusOK, send(t, srv, u, target))
 		assert.Empty(t, disp.getStartCalls())
-		assert.Zero(t, storedMessagesFor(t, s, target.ID))
+		assert.Empty(t, disp.getMessageCalls())
+		assert.Equal(t, 1, storedMessagesFor(t, s, target.ID))
 	})
 
-	t.Run("experiment off answers 409 as today", func(t *testing.T) {
+	t.Run("experiment off queues for resume without waking", func(t *testing.T) {
 		srv, s, _, target, disp := autoWakeFixture(t, state.SuspendReasonIdle)
 		setIdleSuspendExperiment(t, srv, false)
 		u := wakeLifecycleUser(t, s, "aw-user-off", target.ProjectID, "agent.message", "agent.read")
-		require.Equal(t, http.StatusConflict, send(t, srv, u, target))
+		require.Equal(t, http.StatusOK, send(t, srv, u, target))
 		assert.Empty(t, disp.getStartCalls())
+		assert.Empty(t, disp.getMessageCalls())
 	})
 
 	t.Run("a held agent is refused, never woken", func(t *testing.T) {
@@ -1054,11 +1061,11 @@ func TestAutoWake_ChatPrimary(t *testing.T) {
 		assert.Len(t, f.disp.getMessageCalls(), 1)
 	})
 
-	t.Run("user-suspended primary keeps today's failed row", func(t *testing.T) {
+	t.Run("user-suspended primary queues for resume, never woken", func(t *testing.T) {
 		f := setup(t, state.SuspendReasonUser)
 		rec := doRequest(t, f.srv, http.MethodPost, f.path(), map[string]any{"content": "hello"})
 		require.Equal(t, http.StatusCreated, rec.Code, "body=%s", rec.Body.String())
-		assert.Equal(t, "failed", decodeWakeResp(t, rec)["dispatchState"])
+		assert.Equal(t, store.MessageDispatchAwaitingSession, decodeWakeResp(t, rec)["dispatchState"])
 		assert.Empty(t, f.disp.getStartCalls())
 	})
 
@@ -1158,7 +1165,7 @@ func TestAutoWake_ChatSecondary(t *testing.T) {
 		assert.Contains(t, *row.DispatchFailureReason, "auto-wake failed")
 	})
 
-	t.Run("user-suspended secondary takes today's buffered dispatch, no wake", func(t *testing.T) {
+	t.Run("user-suspended secondary queues for resume, no wake", func(t *testing.T) {
 		f, second := setup(t, state.SuspendReasonUser)
 		rec := doRequest(t, f.srv, http.MethodPost, f.path(), map[string]any{"content": "hi @aw-chat-second"})
 		require.Equal(t, http.StatusCreated, rec.Code, "body=%s", rec.Body.String())
@@ -1170,7 +1177,10 @@ func TestAutoWake_ChatSecondary(t *testing.T) {
 				toSecond++
 			}
 		}
-		assert.Equal(t, 1, toSecond)
+		assert.Equal(t, 0, toSecond, "user-suspended secondary must be durably queued rather than live-dispatched")
+		row := mentionRow(t, f, second.ID)
+		assert.Equal(t, store.MessageDispatchAwaitingSession, row.DispatchState)
+		assert.Equal(t, store.MessageHoldKindSuspended, row.HoldKind)
 	})
 }
 
@@ -1421,11 +1431,13 @@ func TestAutoWake_MentionStalledSuspendedWithExperimentOffMatchesBase(t *testing
 	require.Nil(t, dmErr)
 	require.NotNil(t, res)
 	assert.Equal(t, AgentDMAccepted, res.Outcome)
+	assert.True(t, res.Held)
 	assert.Empty(t, disp.getStartCalls())
-	require.Len(t, disp.getMessageCalls(), 1)
+	assert.Empty(t, disp.getMessageCalls())
 
 	msgs, err := s.ListMessages(ctx, store.MessageFilter{RecipientID: target.ID}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, msgs.Items, 1)
-	assert.Equal(t, store.MessageDispatchDispatched, msgs.Items[0].DispatchState)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, msgs.Items[0].DispatchState)
+	assert.Equal(t, store.MessageHoldKindSuspended, msgs.Items[0].HoldKind)
 }

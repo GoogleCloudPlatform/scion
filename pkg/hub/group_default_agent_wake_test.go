@@ -540,11 +540,11 @@ func TestGroupDefaultAgentWake_UserSuspendedDefaultReportsPhaseAndReason(t *test
 	f.dispatcher.returnErr = errors.New("broker: agent not running")
 
 	resp := f.post(t, "status update for user-suspended default", "")
-	requireNoAgentWoken(t, resp)
+	require.Empty(t, dispatchesTo(f.dispatcher, f.target.ID), "user-suspended default must not receive live dispatch while suspended")
 	require.NotNil(t, resp.DefaultAgentResult)
 	require.Equal(t, f.target.Slug, resp.DefaultAgentResult.Slug)
-	require.Equal(t, "error", resp.DefaultAgentResult.Status)
+	require.Equal(t, "held", resp.DefaultAgentResult.Status)
 	require.Equal(t, "suspended", resp.DefaultAgentResult.AgentPhase)
 	require.Equal(t, "user", resp.DefaultAgentResult.SuspendReason)
-	require.NotEmpty(t, resp.DefaultAgentResult.Error)
+	requireNoAgentWoken(t, resp)
 }

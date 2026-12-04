@@ -254,17 +254,24 @@ func TestHandleAgentMessage_WakeSuspendedDeliveryFails(t *testing.T) {
 }
 
 // TestHandleAgentMessage_SuspendedWithoutWake verifies that messaging a
-// suspended agent without --wake returns a clear error.
+// suspended agent without --wake durably queues the message until resume
+// (ptone/scion#8363).
 func TestHandleAgentMessage_SuspendedWithoutWake(t *testing.T) {
-	srv, _, agent := createWakeTestFixtures(t, string(state.PhaseSuspended))
+	srv, s, agent := createWakeTestFixtures(t, string(state.PhaseSuspended))
 
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/message", map[string]interface{}{
 		"message": "hello",
 	})
 
-	assert.Equal(t, http.StatusConflict, rec.Code)
-	assert.Contains(t, rec.Body.String(), "suspended")
-	assert.Contains(t, rec.Body.String(), "--wake")
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+	var resp MessageDeliveryResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.True(t, resp.Held)
+	require.NotEmpty(t, resp.MessageID)
+	stored, err := s.GetMessage(context.Background(), resp.MessageID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, stored.DispatchState)
+	assert.Equal(t, store.MessageHoldKindSuspended, stored.HoldKind)
 }
 
 // TestWaitForAgentReady_Timeout verifies that waitForAgentReady returns a

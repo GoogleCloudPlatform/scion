@@ -80,6 +80,10 @@ func TestPersistedRowEffectEnumeration(t *testing.T) {
 		// CreateMessage error triggers early return before publish.
 		"handlers_chat_v2.go:sendAgentRouted:primary": "CreateMessage error triggers early return before settled primary publish",
 
+		// sendAgentRouted suspended queue-full early return: CreateMessage
+		// error triggers early return before publish (ptone/scion#8363).
+		"handlers_chat_v2.go:sendAgentRouted:queue_full": "CreateMessage error triggers early return before suspended queue-full publish",
+
 		// sendAgentRouted mention fan-out: publish in else branch of
 		// CreateMessage error check.
 		"handlers_chat_v2.go:sendAgentRouted:mention": "Publish in else branch of CreateMessage error check",
@@ -502,15 +506,17 @@ func isPublishUserMessageCall(call *ast.CallExpr) bool {
 // mapping is hard-coded for known cases.
 func persistedRowDisambiguationSuffixes(file, fn, target string, idx, total int) []string {
 	switch {
-	case file == "handlers_chat_v2.go" && fn == "sendAgentRouted" && target == "publish" && total == 4:
+	case file == "handlers_chat_v2.go" && fn == "sendAgentRouted" && target == "publish" && total == 5:
 		switch idx {
 		case 0:
 			return []string{"interrupted"}
 		case 1:
 			return []string{"pending"}
 		case 2:
-			return []string{"primary"}
+			return []string{"queue_full"}
 		case 3:
+			return []string{"primary"}
+		case 4:
 			return []string{"mention"}
 		}
 	case file == "handlers_agent_messaging.go" && fn == "handleGroupMessage" && target == "publish" && total == 2:

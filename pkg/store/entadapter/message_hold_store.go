@@ -181,7 +181,7 @@ func agentEligibleForHold(ctx context.Context, c *ent.Client, a *ent.Agent, now 
 	return !held, nil
 }
 
-func agentIdlePreservesHeldMessages(ctx context.Context, c *ent.Client, a *ent.Agent, now time.Time) (bool, error) {
+func agentSuspendedPreservesHeldMessages(ctx context.Context, c *ent.Client, a *ent.Agent, now time.Time) (bool, error) {
 	if a == nil || a.DeletedAt != nil {
 		return false, nil
 	}
@@ -192,9 +192,8 @@ func agentIdlePreservesHeldMessages(ctx context.Context, c *ent.Client, a *ent.A
 		return false, nil
 	}
 	idleClaimActive := a.IdleSuspendClaimUntil != nil && claimTime(now).Before(*a.IdleSuspendClaimUntil)
-	idleSuspended := a.Phase == string(state.PhaseSuspended) &&
-		a.SuspendReason != nil && *a.SuspendReason == string(state.SuspendReasonIdle)
-	if !idleClaimActive && !idleSuspended {
+	suspended := a.Phase == string(state.PhaseSuspended)
+	if !idleClaimActive && !suspended {
 		return false, nil
 	}
 	held, err := c.AgentHold.Query().
@@ -432,20 +431,20 @@ func (s *BrokerDispatchStore) PrepareOrHoldMessage(ctx context.Context, agentID,
 						holdUntil = *msgRow.HoldUntil
 					}
 					if holdUntil.After(now) {
-						hasReadyHold, rErr := c.Message.Query().
+						hasReadyOrSuspendedHold, rErr := c.Message.Query().
 							Where(
 								messageDispatchAwaitingSessionLiteral(),
 								message.RecipientIDEQ(agentID),
-								message.HoldKindEQ(store.MessageHoldKindReady),
+								message.HoldKindIn(store.MessageHoldKindReady, store.MessageHoldKindSuspended),
 							).
 							Exist(ctx)
 						if rErr != nil {
 							return mapError(rErr)
 						}
-						shouldQueue := !readyOnly || hasReadyHold || (heldCount == 0 && markerLeaseActive(marker, now))
+						shouldQueue := !readyOnly || hasReadyOrSuspendedHold || (heldCount == 0 && markerLeaseActive(marker, now))
 						if shouldQueue {
 							targetHoldKind := store.MessageHoldKindSession
-							if readyOnly || hasReadyHold {
+							if readyOnly || hasReadyOrSuspendedHold {
 								targetHoldKind = store.MessageHoldKindReady
 							}
 							upd := c.Message.Update().
@@ -513,10 +512,12 @@ func (s *BrokerDispatchStore) PrepareOrHoldMessage(ctx context.Context, agentID,
 // HoldMessageAwaitingSession implements store.MessageHoldStore.
 func (s *BrokerDispatchStore) HoldMessageAwaitingSession(ctx context.Context, p store.HoldMessageParams) (bool, error) {
 	isReadyHold := p.HoldKind == store.MessageHoldKindReady
+	isSuspendedHold := p.HoldKind == store.MessageHoldKindSuspended
+	isDirectHold := isReadyHold || isSuspendedHold
 	if p.MessageID == "" || p.AgentID == "" || p.HoldTTL <= 0 || p.MaxHeld <= 0 {
 		return false, nil
 	}
-	if !isReadyHold && p.MaxProofAge <= 0 {
+	if !isDirectHold && p.MaxProofAge <= 0 {
 		return false, nil
 	}
 	agentUID, err := parseUUID(p.AgentID)
@@ -539,7 +540,7 @@ func (s *BrokerDispatchStore) HoldMessageAwaitingSession(ctx context.Context, p 
 			return err
 		}
 		if !eligible {
-			eligible, err = agentIdlePreservesHeldMessages(ctx, c, agentRow, now)
+			eligible, err = agentSuspendedPreservesHeldMessages(ctx, c, agentRow, now)
 			if err != nil || !eligible {
 				return err
 			}
@@ -550,6 +551,9 @@ func (s *BrokerDispatchStore) HoldMessageAwaitingSession(ctx context.Context, p 
 			return err
 		}
 		if heldCount >= p.MaxHeld {
+			if isSuspendedHold {
+				return store.ErrMessageHoldCapReached
+			}
 			return nil
 		}
 
@@ -583,7 +587,7 @@ func (s *BrokerDispatchStore) HoldMessageAwaitingSession(ctx context.Context, p 
 		}
 
 		var n int
-		if isReadyHold {
+		if isDirectHold {
 			upd := c.Message.Update().
 				Where(
 					message.IDEQ(msgUID),
@@ -594,7 +598,7 @@ func (s *BrokerDispatchStore) HoldMessageAwaitingSession(ctx context.Context, p 
 				).
 				SetDispatchState(store.MessageDispatchAwaitingSession).
 				SetHoldUntil(effectiveHoldUntil).
-				SetHoldKind(store.MessageHoldKindReady).
+				SetHoldKind(p.HoldKind).
 				ClearNotReached().
 				ClearNotReachedAt().
 				ClearDispatchedAt()
@@ -881,7 +885,7 @@ func (s *BrokerDispatchStore) ReholdClaimedMessage(ctx context.Context, agentID,
 			return err
 		}
 		if !eligible {
-			eligible, err = agentIdlePreservesHeldMessages(ctx, c, agentRow, now)
+			eligible, err = agentSuspendedPreservesHeldMessages(ctx, c, agentRow, now)
 			if err != nil || !eligible {
 				return err
 			}
@@ -983,10 +987,10 @@ func (s *BrokerDispatchStore) ExpireHeldMessagesForAgent(ctx context.Context, ag
 			}
 			// Held awaiting_session rows survive an in-flight idle-suspend claim
 			// (across transient stopping/stopped/error container exit reports on
-			// any replica) and rest across phase=suspended, suspend_reason=idle
-			// so resume or auto-wake can re-drive them.
+			// any replica) and rest across phase=suspended (any suspend_reason)
+			// so resume or auto-wake can re-drive them (ptone/scion#8363).
 			if reason == "agent stopped" && agentRow != nil {
-				preserve, err := agentIdlePreservesHeldMessages(ctx, c, agentRow, now)
+				preserve, err := agentSuspendedPreservesHeldMessages(ctx, c, agentRow, now)
 				if err != nil {
 					return err
 				}
@@ -1101,8 +1105,11 @@ func (s *BrokerDispatchStore) ExpireHeldMessagesPastDeadline(ctx context.Context
 		expired = make([]store.Message, 0, len(candidates))
 		for _, cand := range candidates {
 			rowReason := reason
-			if derefString(cand.HoldKind) == store.MessageHoldKindReady {
+			switch derefString(cand.HoldKind) {
+			case store.MessageHoldKindReady:
 				rowReason = store.MessageHoldFailReasonReadyTimeout
+			case store.MessageHoldKindSuspended:
+				rowReason = store.MessageHoldFailReasonSuspendedTimeout
 			}
 			n, err := c.Message.Update().
 				Where(
@@ -1179,8 +1186,11 @@ func (s *BrokerDispatchStore) ExpireHeldMessagesPastDeadlineForAgent(ctx context
 		expired = make([]store.Message, 0, len(candidates))
 		for _, cand := range candidates {
 			rowReason := reason
-			if derefString(cand.HoldKind) == store.MessageHoldKindReady {
+			switch derefString(cand.HoldKind) {
+			case store.MessageHoldKindReady:
 				rowReason = store.MessageHoldFailReasonReadyTimeout
+			case store.MessageHoldKindSuspended:
+				rowReason = store.MessageHoldFailReasonSuspendedTimeout
 			}
 			n, err := c.Message.Update().
 				Where(
@@ -1218,7 +1228,7 @@ func (s *BrokerDispatchStore) ExpireHeldMessagesPastDeadlineForAgent(ctx context
 
 // RebindHeldMessagesLaunch implements store.MessageHoldStore.
 func (s *BrokerDispatchStore) RebindHeldMessagesLaunch(ctx context.Context, agentID, fromLaunchID, toLaunchID string) (int, error) {
-	if agentID == "" || fromLaunchID == "" || toLaunchID == "" || fromLaunchID == toLaunchID {
+	if agentID == "" || toLaunchID == "" {
 		return 0, nil
 	}
 	agentUID, err := parseUUID(agentID)
@@ -1239,17 +1249,28 @@ func (s *BrokerDispatchStore) RebindHeldMessagesLaunch(ctx context.Context, agen
 			return err
 		}
 		if !eligible {
-			eligible, err = agentIdlePreservesHeldMessages(ctx, c, agentRow, now)
+			eligible, err = agentSuspendedPreservesHeldMessages(ctx, c, agentRow, now)
 			if err != nil || !eligible {
 				return err
 			}
 		}
-		n, err := c.Message.Update().
-			Where(
-				messageDispatchAwaitingSessionLiteral(),
-				message.RecipientIDEQ(agentID),
+		preds := []predicate.Message{
+			messageDispatchAwaitingSessionLiteral(),
+			message.RecipientIDEQ(agentID),
+			message.Or(message.HoldLaunchIDIsNil(), message.HoldLaunchIDNEQ(toLaunchID)),
+		}
+		if fromLaunchID != "" && fromLaunchID != toLaunchID {
+			preds = append(preds, message.Or(
 				message.HoldLaunchIDEQ(fromLaunchID),
-			).
+				message.HoldKindEQ(store.MessageHoldKindSuspended),
+			))
+		} else {
+			preds = append(preds,
+				message.HoldKindEQ(store.MessageHoldKindSuspended),
+			)
+		}
+		n, err := c.Message.Update().
+			Where(preds...).
 			SetHoldLaunchID(toLaunchID).
 			Save(ctx)
 		if err != nil {

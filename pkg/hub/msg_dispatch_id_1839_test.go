@@ -226,16 +226,14 @@ func TestGroupMessage_SuspendedMemberGetsGroupSpecificReason(t *testing.T) {
 	assert.Equal(t, 1, resp.Delivered)
 
 	res := groupResult(t, resp, "agent:grp-suspended")
-	assert.Equal(t, "failed", res.Status)
-	assert.Contains(t, res.Error, "group messages do not wake agents")
-	assert.Contains(t, res.Error, "--wake")
+	assert.Equal(t, "held", res.Status)
+	assert.Empty(t, res.Error)
 
 	assert.Empty(t, mockDispatchesTo(dispatcher, "grp-suspended"))
 	rows := rowsByAgent(t, s, agents["grp-suspended"].ID)
 	require.Len(t, rows, 1)
-	assert.Equal(t, store.MessageDispatchFailed, rows[0].DispatchState)
-	require.NotNil(t, rows[0].DispatchFailureReason)
-	assert.Equal(t, res.Error, *rows[0].DispatchFailureReason)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, rows[0].DispatchState)
+	assert.Equal(t, store.MessageHoldKindSuspended, rows[0].HoldKind)
 
 	// Direct sends keep the generic reason.
 	assert.NotContains(t, validateAgentDeliverable(agents["grp-suspended"]).Message, "group messages")

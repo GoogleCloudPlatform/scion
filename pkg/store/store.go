@@ -34,6 +34,11 @@ var (
 	ErrRevisionConflict = errors.New("revision conflict")
 	ErrQuotaExceeded    = errors.New("quota exceeded")
 
+	// ErrMessageHoldCapReached is returned by HoldMessageAwaitingSession when
+	// holding a message for a suspended agent (HoldKind=suspended) would exceed
+	// MaxHeld (ptone/scion#8363).
+	ErrMessageHoldCapReached = errors.New("agent message hold queue is full")
+
 	// ErrInvalidCursor is returned for every pagination cursor a list call
 	// cannot use: malformed, bound to another list, or naming no row. It
 	// wraps ErrInvalidInput, so checks for that still match; the hub maps it
@@ -2711,11 +2716,14 @@ type MessageHoldStore interface {
 	// and returns the rows that transitioned (RV3-R1).
 	ExpireHeldMessagesPastDeadlineForAgent(ctx context.Context, agentID, reason string) ([]Message, error)
 
-	// RebindHeldMessagesLaunch atomically updates hold_launch_id from
-	// fromLaunchID to toLaunchID on awaiting_session messages for agentID (and
-	// syncs agent_delivery_holds.launch_id) when an idle-suspended agent resumes
-	// into a newly minted run incarnation, preserving each row's hold_until and
-	// FIFO order.
+	// RebindHeldMessagesLaunch atomically updates hold_launch_id to toLaunchID
+	// on awaiting_session messages for agentID (and syncs
+	// agent_delivery_holds.launch_id) when a suspended agent resumes into a
+	// newly minted run incarnation, preserving each row's hold_until and FIFO
+	// order. All hold_kind="suspended" rows are rebound regardless of their
+	// prior hold_launch_id (so a prior failed resume that bumped RunID does not
+	// strand earlier queued messages); session/ready rows are rebound only when
+	// hold_launch_id matches fromLaunchID.
 	RebindHeldMessagesLaunch(ctx context.Context, agentID, fromLaunchID, toLaunchID string) (int, error)
 }
 

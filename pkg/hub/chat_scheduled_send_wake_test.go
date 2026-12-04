@@ -472,9 +472,8 @@ func TestScheduledSendWake_PhaseMatrixAndRegression(t *testing.T) {
 		assert.Empty(t, wf.disp.getStartCalls())
 		msgs := wf.topicMessages(t)
 		require.Len(t, msgs, 1)
-		assert.Equal(t, store.MessageDispatchFailed, msgs[0].DispatchState)
-		require.NotNil(t, msgs[0].DispatchFailureReason)
-		assert.Contains(t, *msgs[0].DispatchFailureReason, "Agent unreachable (suspended)")
+		assert.Equal(t, store.MessageDispatchAwaitingSession, msgs[0].DispatchState)
+		assert.Equal(t, store.MessageHoldKindSuspended, msgs[0].HoldKind)
 	})
 }
 

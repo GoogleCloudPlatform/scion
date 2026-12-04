@@ -167,8 +167,8 @@ func TestChatV2Wake_OfferWake_Stopped_FailedRow(t *testing.T) {
 	assert.Empty(t, f.disp.getStartCalls())
 }
 
-// offer_wake without the lifecycle permission keeps the non-wake error: a
-// failed row, no 409, no resume.
+// offer_wake without the lifecycle permission queues the message for resume
+// (ptone/scion#8363): awaiting_session hold, no 409, no resume.
 func TestChatV2Wake_OfferWake_NoPermission_FailedRow(t *testing.T) {
 	f := chatWakeSetup(t, string(state.PhaseSuspended))
 	member := f.memberWithoutLifecycle(t)
@@ -176,8 +176,7 @@ func TestChatV2Wake_OfferWake_NoPermission_FailedRow(t *testing.T) {
 		map[string]any{"content": "hello", "offer_wake": true})
 	require.Equal(t, http.StatusCreated, rec.Code, "body=%s", rec.Body.String())
 	resp := decodeWakeResp(t, rec)
-	assert.Equal(t, "failed", resp["dispatchState"])
-	assert.Equal(t, "agent_unreachable", resp["dispatchFailureCode"])
+	assert.Equal(t, store.MessageDispatchAwaitingSession, resp["dispatchState"])
 	assert.Empty(t, f.disp.getStartCalls())
 }
 
@@ -609,8 +608,8 @@ func TestChatV2Wake_PanicAfterPersist_KeepsGateState(t *testing.T) {
 	}{
 		{name: "deferred (reincarnating)", phase: string(state.PhaseRunning),
 			reincState: store.ReincarnationStatePending, wantState: store.MessageDispatchDeferred},
-		{name: "failed (unreachable)", phase: string(state.PhaseSuspended),
-			wantState: store.MessageDispatchFailed, wantReason: "Agent unreachable (suspended)"},
+		{name: "failed (unreachable)", phase: string(state.PhaseStopped),
+			wantState: store.MessageDispatchFailed, wantReason: "Agent unreachable (stopped)"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

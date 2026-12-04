@@ -1932,6 +1932,8 @@ func printMentionResults(results []messages.MentionResult) {
 			} else {
 				fmt.Fprintf(os.Stderr, "Mention notification sent to @%s.\n", r.Slug)
 			}
+		case "held":
+			fmt.Fprintf(os.Stderr, "@%s is suspended; mention is queued and will be delivered on resume.\n", r.Slug)
 		case "not_found":
 			fmt.Fprintf(os.Stderr, "Note: @%s is not an agent in this project; no agent was notified.\n", r.Slug)
 		case "unauthorized":

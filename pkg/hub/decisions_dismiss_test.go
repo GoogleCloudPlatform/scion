@@ -458,8 +458,8 @@ func TestDecisionPromptDismiss_DeliveryStatus(t *testing.T) {
 	assert.Equal(t, DismissDeliveryNone, bobOut.DeliveryStatus)
 	assert.Len(t, f.dispatcher.getMessages(), beforeRace)
 
-	// 2. Suspended asker -> stored failed with the unreachable reason, not
-	//    dispatched, deliveryStatus unreachable.
+	// 2. Suspended asker -> held for resume (ptone/scion#8363), not dispatched
+	//    while suspended, deliveryStatus held.
 	f.agent.Phase = string(state.PhaseSuspended)
 	require.NoError(t, f.store.UpdateAgent(ctx, f.agent))
 	require.NoError(t, f.store.UpdateAgentStatus(ctx, f.agent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseSuspended)}))
@@ -469,14 +469,13 @@ func TestDecisionPromptDismiss_DeliveryStatus(t *testing.T) {
 		"idempotencyKey": "susp-idem-1",
 	}))
 	require.Len(t, suspOut.Dismissed, 1)
-	assert.False(t, suspOut.Delivered)
-	assert.Equal(t, DismissDeliveryUnreachable, suspOut.DeliveryStatus)
+	assert.True(t, suspOut.Delivered)
+	assert.Equal(t, DismissDeliveryHeld, suspOut.DeliveryStatus)
 	assert.Len(t, f.dispatcher.getMessages(), before, "nothing dispatched to a suspended asker")
 	stored, err := f.store.GetMessage(ctx, suspOut.ResponseMessageID)
 	require.NoError(t, err)
-	assert.Equal(t, store.MessageDispatchFailed, stored.DispatchState)
-	require.NotNil(t, stored.DispatchFailureReason)
-	assert.Equal(t, agentUnreachableReason(string(state.PhaseSuspended)), *stored.DispatchFailureReason)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, stored.DispatchState)
+	assert.Equal(t, store.MessageHoldKindSuspended, stored.HoldKind)
 
 	// 3. Replay returns the original status.
 	replayOut := decodeDismissResponse(t, doRequestAsUser(t, f.srv, f.bob, http.MethodPost, "/api/v1/decision-prompts/"+suspMsg.ID+"/dismiss", map[string]interface{}{
@@ -484,8 +483,8 @@ func TestDecisionPromptDismiss_DeliveryStatus(t *testing.T) {
 		"idempotencyKey": "susp-idem-1",
 	}))
 	assert.Equal(t, suspOut.ResponseMessageID, replayOut.ResponseMessageID)
-	assert.Equal(t, DismissDeliveryUnreachable, replayOut.DeliveryStatus)
-	assert.False(t, replayOut.Delivered)
+	assert.Equal(t, DismissDeliveryHeld, replayOut.DeliveryStatus)
+	assert.True(t, replayOut.Delivered)
 }
 
 func TestDismissReplayDeliveryStatus(t *testing.T) {

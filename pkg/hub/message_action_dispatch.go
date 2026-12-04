@@ -141,6 +141,21 @@ func (s *Server) dispatchActionResponse(ctx context.Context, r actionResponse) (
 		s.queueAutoWake(r.Asker, s.actionResponseAutoWakeItem(r.Message.ID, r.Asker.Slug, r.Text, r.Structured, r.MarkDispatchedOnSuccess, prefix, r.Label)) {
 		return true, nil
 	}
+	if s.canQueueForSuspendedAgent(ctx, r.Asker) {
+		dctx, cancel := context.WithTimeout(withDispatchMessageID(context.WithoutCancel(ctx), r.Message.ID), 30*time.Second)
+		held, err := s.holdMessageAwaitingResume(dctx, r.Asker, r.Message.ID, r.Message)
+		cancel()
+		if err != nil {
+			s.messageLog.Error(prefix+": failed to hold "+r.Label+" for suspended agent", "agent", r.Asker.Slug, "message_id", r.Message.ID, "error", err)
+			fctx, fcancel := finalizationContext(ctx)
+			_ = s.markFailed(fctx, r.Message.ID, err.Error())
+			fcancel()
+			return false, err
+		}
+		if held {
+			return true, nil
+		}
+	}
 	dctx, cancel := context.WithTimeout(withDispatchMessageID(context.WithoutCancel(ctx), r.Message.ID), 30*time.Second)
 	defer cancel()
 	held, err := s.holdOrDispatch(dctx, r.Asker, r.Message.ID, r.Message, func() error {

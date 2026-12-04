@@ -526,7 +526,7 @@ _Avoid_: busy (as a state name)
 _See also_: Stalled, Auto-Suspend
 
 **Auto-Suspend**:
-A Hub behavior, off by default (`server.hub.auto_suspend_stalled`), that suspends an agent when it is marked `stalled`, reclaiming its container. Agents whose harness does not support session resume are skipped, and so are agents whose container reported live work in the last 90 seconds. A message sent with wake (`scion message --wake`, or accepting the web UI's wake prompt) resumes the agent and then delivers it; a message without wake is not delivered (`scion message` gets `409 agent_not_running`).
+A Hub behavior, off by default (`server.hub.auto_suspend_stalled`), that suspends an agent when it is marked `stalled`, reclaiming its container. Agents whose harness does not support session resume are skipped, and so are agents whose container reported live work in the last 90 seconds. When `lifecycle.idle_suspend` is enabled, an incoming message automatically wakes the agent; otherwise, a message sent with wake (`scion message --wake`, or accepting the web UI's wake prompt) resumes the agent and delivers it, and a message without wake is durably queued (`held: true`) until the agent resumes (up to 100 queued messages and 24 hours by default).
 _Avoid_: idle timeout, auto-stop
 _See also_: Stalled, Phase, Never suspend
 

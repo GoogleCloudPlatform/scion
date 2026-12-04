@@ -721,13 +721,15 @@ func TestSuspendConversion_HubSuspendedToUser(t *testing.T) {
 			assert.Equal(t, string(state.ActivityCompleted), got.Activity, "conversion to user suspend must preserve retained activity")
 			assert.Equal(t, string(state.SuspendReasonUser), got.SuspendReason)
 
-			// Bring broker back online and verify future DMs without --wake no longer auto-wake.
+			// Bring broker back online and verify future DMs without --wake no longer auto-wake (they queue for resume).
 			broker.Status = store.BrokerStatusOnline
 			require.NoError(t, s.UpdateRuntimeBroker(ctx, broker))
-			_, dmErr := srv.ExecuteAgentDM(ctx, awAgentDMInput(sender, got, "should not auto-wake"))
-			require.NotNil(t, dmErr)
-			assert.Equal(t, ErrCodeAgentNotRunning, dmErr.Code)
+			res, dmErr := srv.ExecuteAgentDM(ctx, awAgentDMInput(sender, got, "should not auto-wake"))
+			require.Nil(t, dmErr)
+			require.NotNil(t, res)
+			assert.True(t, res.Held)
 			assert.Empty(t, disp.getStartCalls())
+			assert.Empty(t, disp.getMessageCalls())
 		})
 	}
 
@@ -860,10 +862,12 @@ func TestSuspendConversion_HubSuspendedToUser(t *testing.T) {
 			broker.Status = store.BrokerStatusOnline
 			require.NoError(t, s.UpdateRuntimeBroker(ctx, broker))
 
-			_, dmErr := srv.ExecuteAgentDM(ctx, awAgentDMInput(sender, got, "should not auto-wake after hold lift"))
-			require.NotNil(t, dmErr)
-			assert.Equal(t, ErrCodeAgentNotRunning, dmErr.Code)
+			res, dmErr := srv.ExecuteAgentDM(ctx, awAgentDMInput(sender, got, "should not auto-wake after hold lift"))
+			require.Nil(t, dmErr)
+			require.NotNil(t, res)
+			assert.True(t, res.Held)
 			assert.Empty(t, disp.getStartCalls())
+			assert.Empty(t, disp.getMessageCalls())
 		}
 	})
 
@@ -981,13 +985,17 @@ func TestGroupMessage_AutoWakeHintForHubSuspendedMember(t *testing.T) {
 					break
 				}
 			}
-			assert.Equal(t, "failed", suspRes.Status)
-			assert.Contains(t, suspRes.Error, "group messages do not wake agents")
+			assert.Equal(t, "held", suspRes.Status)
+			assert.Empty(t, suspRes.Error)
+			// Verify the groupMemberDeliverableError helper still formats the wake hint accurately.
+			hintErr := srv.groupMemberDeliverableError(agents["grp-susp"])
+			require.NotNil(t, hintErr)
+			assert.Contains(t, hintErr.Message, "group messages do not wake agents")
 			if tc.wantAutoHint {
-				assert.Contains(t, suspRes.Error, "message it directly to wake and deliver")
-				assert.NotContains(t, suspRes.Error, "--wake")
+				assert.Contains(t, hintErr.Message, "message it directly to wake and deliver")
+				assert.NotContains(t, hintErr.Message, "--wake")
 			} else {
-				assert.Contains(t, suspRes.Error, "message it directly with --wake")
+				assert.Contains(t, hintErr.Message, "message it directly with --wake")
 			}
 		})
 	}
@@ -2191,12 +2199,18 @@ func TestIdleSuspend_UserLifecycleDuringClaimWins(t *testing.T) {
 				assert.Equal(t, tc.wantReason, final.SuspendReason)
 				assert.Nil(t, final.IdleSuspendClaimUntil)
 
-				// Subsequent DM without --wake must be refused, NEVER auto-woken.
+				// Subsequent DM without --wake must never auto-wake: user-suspended queues for resume, stopped refuses with 409.
 				res, dmErr := srv.ExecuteAgentDM(ctx, awAgentDMInput(sender, final, "must not auto-wake"))
-				assert.Nil(t, res)
-				require.NotNil(t, dmErr)
-				assert.Equal(t, http.StatusConflict, dmErr.HTTPStatus)
-				assert.Equal(t, ErrCodeAgentNotRunning, dmErr.Code)
+				if tc.wantPhase == string(state.PhaseSuspended) {
+					require.Nil(t, dmErr)
+					require.NotNil(t, res)
+					assert.True(t, res.Held)
+				} else {
+					assert.Nil(t, res)
+					require.NotNil(t, dmErr)
+					assert.Equal(t, http.StatusConflict, dmErr.HTTPStatus)
+					assert.Equal(t, ErrCodeAgentNotRunning, dmErr.Code)
+				}
 				assert.Empty(t, disp.getStartCalls(), "agent stopped/suspended by user must never auto-wake")
 				assert.Empty(t, disp.getMessageCalls())
 			})

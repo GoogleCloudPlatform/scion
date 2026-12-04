@@ -1189,8 +1189,8 @@ func TestIdleSuspend_UserSuspendDuringActiveClaimWins(t *testing.T) {
 
 	gotMsg, err := s.GetMessage(ctx, heldMsg.ID)
 	require.NoError(t, err)
-	assert.Equal(t, store.MessageDispatchFailed, gotMsg.DispatchState,
-		"user suspend must expire surviving awaiting_session rows")
+	assert.Equal(t, store.MessageDispatchAwaitingSession, gotMsg.DispatchState,
+		"user suspend must preserve surviving awaiting_session rows for resume (ptone/scion#8363)")
 }
 
 // TestIdleSuspend_ConvertHubSuspendToUser_ExpiresHeldMessagesAndGuardsClaim pins
@@ -1234,7 +1234,7 @@ func TestIdleSuspend_ConvertHubSuspendToUser_ExpiresHeldMessagesAndGuardsClaim(t
 
 	gotMsg, err := s.GetMessage(ctx, heldMsg.ID)
 	require.NoError(t, err)
-	assert.Equal(t, store.MessageDispatchFailed, gotMsg.DispatchState)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, gotMsg.DispatchState)
 }
 
 // TestIdleSuspend_UserStartDuringActiveClaimSettlesOrPreempts pins Writer Audit

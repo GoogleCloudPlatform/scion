@@ -601,18 +601,20 @@ func (s *Server) deliverAgentMentionCopy(ctx, aggregateCtx context.Context, in a
 		AgentPhase:    target.Phase,
 		SuspendReason: target.SuspendReason,
 	}
-	switch dmResult.Outcome {
-	case AgentDMAmbiguous:
+	switch {
+	case dmResult.Outcome == AgentDMAmbiguous:
 		out.Status = "ambiguous"
+	case dmResult.Held && dmResult.HoldKind == store.MessageHoldKindSuspended:
+		out.Status = "held"
 	default:
 		out.Status = "delivered"
 	}
 
 	// The sender must be allowed to add the target under its message
-	// mode (group_message_mode.go). A wake-queued mention counts as
-	// delivered and is registered before its wake on purpose: a participant
-	// is a listing index, not an ACL.
-	if out.Status == "delivered" && registerAfter {
+	// mode (group_message_mode.go). A wake-queued or suspended-held mention
+	// is registered before delivery on purpose: a participant is a listing
+	// index, not an ACL.
+	if (out.Status == "delivered" || out.Status == "held") && registerAfter {
 		if joinOK, joinReason := s.groupAgentJoinAllowed(aggregateCtx, in.SenderIdent, target); !joinOK {
 			s.messageLog.Info("mention target not registered as group participant: message mode",
 				"conversation_id", convID, "agent_id", target.ID, "reason", joinReason)

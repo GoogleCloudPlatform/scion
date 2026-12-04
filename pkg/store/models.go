@@ -2902,13 +2902,17 @@ type PrepareOrHoldResult struct {
 	HoldKind     string
 }
 
-// MessageHoldKind values stored in messages.hold_kind (ptone/scion#10319).
-// Empty (SQL NULL) represents the original Conduit session hold; "ready" holds
-// a message until the agent's harness becomes ready (AcceptsInput).
+// MessageHoldKind values stored in messages.hold_kind (ptone/scion#10319,
+// ptone/scion#8363). Empty (SQL NULL) represents the original Conduit session
+// hold; "ready" holds a message until the agent's harness becomes ready
+// (AcceptsInput); "suspended" queues a message for a suspended agent until it
+// resumes and becomes ready.
 const (
-	MessageHoldKindSession            = ""
-	MessageHoldKindReady              = "ready"
-	MessageHoldFailReasonReadyTimeout = "agent did not become ready"
+	MessageHoldKindSession                = ""
+	MessageHoldKindReady                  = "ready"
+	MessageHoldKindSuspended              = "suspended"
+	MessageHoldFailReasonReadyTimeout     = "agent did not become ready"
+	MessageHoldFailReasonSuspendedTimeout = "agent remained suspended past message queue TTL"
 )
 
 // HoldMessageParams carries the inputs for HoldMessageAwaitingSession's

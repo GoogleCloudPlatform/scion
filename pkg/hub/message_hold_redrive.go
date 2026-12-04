@@ -51,6 +51,7 @@ import (
 const (
 	holdFailReasonSessionTimeout       = "agent session did not connect"
 	holdFailReasonReadyTimeout         = store.MessageHoldFailReasonReadyTimeout
+	holdFailReasonSuspendedTimeout     = store.MessageHoldFailReasonSuspendedTimeout
 	holdFailReasonAgentStopped         = "agent stopped"
 	holdFailReasonCannotReceiveConduit = "agent cannot receive messages over conduit"
 	holdFailReasonAgentRestarted       = "agent restarted before delivery"
@@ -497,17 +498,21 @@ func (s *Server) sweepHeldMessages(parentCtx context.Context) {
 		slog.Error("message-hold: expire due held messages failed", "error", err)
 	} else if len(expired) > 0 {
 		if s.messageLog != nil {
-			var readyExpired, sessionExpired int
+			var readyExpired, suspendedExpired, sessionExpired int
 			for i := range expired {
-				if expired[i].HoldKind == store.MessageHoldKindReady {
+				switch expired[i].HoldKind {
+				case store.MessageHoldKindReady:
 					readyExpired++
-				} else {
+				case store.MessageHoldKindSuspended:
+					suspendedExpired++
+				default:
 					sessionExpired++
 				}
 			}
 			s.messageLog.Warn("expired held messages past hold_until",
 				"expired_count", len(expired),
 				"ready_expired_count", readyExpired,
+				"suspended_expired_count", suspendedExpired,
 				"session_expired_count", sessionExpired,
 			)
 		}
@@ -637,11 +642,14 @@ func (s *Server) expirePastDeadlineHeldMessagesForAgent(ctx context.Context, age
 		return
 	}
 	if s.messageLog != nil {
-		var readyExpired, sessionExpired int
+		var readyExpired, suspendedExpired, sessionExpired int
 		for i := range expired {
-			if expired[i].HoldKind == store.MessageHoldKindReady {
+			switch expired[i].HoldKind {
+			case store.MessageHoldKindReady:
 				readyExpired++
-			} else {
+			case store.MessageHoldKindSuspended:
+				suspendedExpired++
+			default:
 				sessionExpired++
 			}
 		}
@@ -649,6 +657,7 @@ func (s *Server) expirePastDeadlineHeldMessagesForAgent(ctx context.Context, age
 			"agent_id", agentID,
 			"expired_count", len(expired),
 			"ready_expired_count", readyExpired,
+			"suspended_expired_count", suspendedExpired,
 			"session_expired_count", sessionExpired,
 		)
 	}
@@ -679,22 +688,21 @@ func (s *Server) notifyExpiredHeldMessages(ctx context.Context, expired []store.
 	}
 }
 
-func heldTargetIdlePreserved(target *store.Agent) bool {
+func heldTargetSuspendedPreserved(target *store.Agent) bool {
 	if target == nil {
 		return false
 	}
 	if target.IdleSuspendClaimActive {
 		return true
 	}
-	return target.Phase == string(state.PhaseSuspended) &&
-		target.SuspendReason == string(state.SuspendReasonIdle)
+	return target.Phase == string(state.PhaseSuspended)
 }
 
 func (s *Server) heldTargetEligible(ctx context.Context, target *store.Agent) (bool, error) {
 	if target == nil || !target.DeletedAt.IsZero() ||
 		target.DeletionHoldsRow(time.Now()) ||
 		reincarnationInFlight(target) ||
-		(!heldMessageTargetPhaseEligible(target.Phase) && !heldTargetIdlePreserved(target)) {
+		(!heldMessageTargetPhaseEligible(target.Phase) && !heldTargetSuspendedPreserved(target)) {
 		return false, nil
 	}
 	held, err := s.agentHeld(ctx, target.ID)
@@ -828,9 +836,9 @@ func (s *Server) redriveAgentHeldMessagesOnce(parentCtx context.Context, agentID
 	var claimKinds []string
 	switch {
 	case canRedriveReady && canRedriveSession:
-		// Both session and ready holds are eligible; claim in FIFO order.
+		// All hold kinds (session, ready, suspended) are eligible; claim in FIFO order.
 	case canRedriveReady:
-		claimKinds = []string{store.MessageHoldKindReady}
+		claimKinds = []string{store.MessageHoldKindReady, store.MessageHoldKindSuspended}
 	case canRedriveSession:
 		claimKinds = []string{store.MessageHoldKindSession}
 	}
@@ -1146,8 +1154,11 @@ func (s *Server) reholdOrFailClaimedRow(ctx context.Context, agentID string, row
 
 	var target *store.Agent
 	reason := holdFailReasonSessionTimeout
-	if row.HoldKind == store.MessageHoldKindReady {
+	switch row.HoldKind {
+	case store.MessageHoldKindReady:
 		reason = holdFailReasonReadyTimeout
+	case store.MessageHoldKindSuspended:
+		reason = holdFailReasonSuspendedTimeout
 	}
 	agent, gerr := s.store.GetAgent(finCtx, agentID)
 	switch {

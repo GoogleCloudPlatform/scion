@@ -35,6 +35,7 @@ const (
 	ErrCodeAddrMalformed                    = apierr.ErrCodeAddrMalformed
 	ErrCodeAddrUnknown                      = apierr.ErrCodeAddrUnknown
 	ErrCodeAgentExistsResumable             = apierr.ErrCodeAgentExistsResumable
+	ErrCodeAgentMessageQueueFull            = apierr.ErrCodeAgentMessageQueueFull
 	ErrCodeAgentNotFound                    = apierr.ErrCodeAgentNotFound
 	ErrCodeAgentNotMessageable              = apierr.ErrCodeAgentNotMessageable
 	ErrCodeAgentNotRunning                  = apierr.ErrCodeAgentNotRunning
