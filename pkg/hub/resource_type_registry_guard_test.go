@@ -994,23 +994,23 @@ var unresolvedResourceTypeValues = []string{
 	// actions (currently github.comment with permissions.ResourceGitHubTrigger)
 	// and authorizeGitHubCommentFire, always a registry resource type.
 	"action_provider_fire.go: resourceType",
-	// delegatedListScope and flushListFilter: resourceType is the item
-	// resource type of an admitted delegated list route, passed by its
-	// handler as a registry type ("agent" from listAgentsDelegated and
-	// listProjectAgentsDelegated, "skill" and "template" from the skill and
-	// template list handlers).
-	"agent_delegation_list.go: resourceType",
+	// flushListFilter (agent_delegation_list.go) and delegatedListScope
+	// (authz_delegated_list_state.go): resourceType is the item resource type
+	// of an admitted delegated list route, passed by its handler as a registry
+	// type ("agent" from listAgentsDelegated and listProjectAgentsDelegated,
+	// "skill" and "template" from the skill and template list handlers).
 	"agent_delegation_list.go: resourceType",
 	"audit_authz.go: req.Resource.Type",
 	"authorized_list.go: resourceType",
-	"authz_hub_target.go: meta.Resource",
-	"authz_hub_target.go: meta.Resource",
+	"authz_delegated_list_state.go: resourceType",
 	"authz_hub_target.go: resourceType",
 	"authz_relationship_rules.go: kind",
 	// materialDeliveryResource: kind is a MaterialKind, which launch
 	// selection sets only to MaterialKindSecret or MaterialKindEnvVar
 	// ("secret", "env_var"), both registry resource types.
 	"material_resources.go: string(kind)",
+	"route_metadata.go: meta.Resource",
+	"route_metadata.go: meta.Resource",
 }
 
 // TestResourceTypeLiterals_DetectsUnknownType proves the guard reports an
