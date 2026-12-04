@@ -841,10 +841,13 @@ func TestNoRegisterTestCallsInProductionCode_NegativeControl(t *testing.T) {
 }
 
 type credentialInjectorGuardScan struct {
-	neutralGitHubConsts  map[string][]string
-	registerFnRefs       map[string][]string
-	registryRegisterRefs map[string][]string
-	deliverRefs          map[string][]string
+	neutralProviderConsts  map[string][]string
+	registerFnRefs         map[string][]string
+	registryRegisterRefs   map[string][]string
+	deliverGitHubRefs      map[string][]string
+	deliverJiraRefs        map[string][]string
+	githubInjectorTypeRefs map[string][]string
+	jiraInjectorTypeRefs   map[string][]string
 }
 
 var neutralCredentialDispatchFiles = map[string]bool{
@@ -853,9 +856,15 @@ var neutralCredentialDispatchFiles = map[string]bool{
 	"pkg/hub/personal_git_token.go":  true,
 }
 
+var forbiddenNeutralCredentialProviders = map[string]bool{
+	"github": true,
+	"jira":   true,
+}
+
 var (
 	allowedRegisterCredentialInjectorSites = map[string]bool{
 		"pkg/hub/github_token_delivery.go:init": true,
+		"pkg/hub/jira_token_delivery.go:init":   true,
 	}
 	allowedRegistryRegisterSites = map[string]bool{
 		"pkg/hub/credential_injector.go:RegisterCredentialInjector": true,
@@ -863,19 +872,36 @@ var (
 	allowedDeliverGitHubTokenSites = map[string]bool{
 		"pkg/hub/github_token_delivery.go:(githubCredentialInjector).Inject": true,
 	}
+	allowedDeliverJiraSites = map[string]bool{
+		"pkg/hub/jira_token_delivery.go:(jiraCredentialInjector).Inject": true,
+	}
+	allowedGitHubInjectorTypeSites = map[string]bool{
+		"pkg/hub/github_token_delivery.go:init":                                true,
+		"pkg/hub/github_token_delivery.go:(githubCredentialInjector).Provider": true,
+		"pkg/hub/github_token_delivery.go:(githubCredentialInjector).Inject":   true,
+	}
+	allowedJiraInjectorTypeSites = map[string]bool{
+		"pkg/hub/jira_token_delivery.go:init":                              true,
+		"pkg/hub/jira_token_delivery.go:(jiraCredentialInjector).Provider": true,
+		"pkg/hub/jira_token_delivery.go:(jiraCredentialInjector).Inject":   true,
+	}
 )
 
 // scanCredentialInjectorGuard loads pkg/hub with full type information and
 // scans production files for:
 //  1. Any constant expression (string literal or *types.Const, including
-//     githubCredentialProvider or any alias) evaluating to "github" in the
-//     neutral dispatch files (credential_injector.go, httpdispatcher.go,
-//     personal_git_token.go).
+//     githubCredentialProvider, jiraCredentialProvider, or any alias)
+//     evaluating to "github" or "jira" in the neutral dispatch files
+//     (credential_injector.go, httpdispatcher.go, personal_git_token.go).
 //  2. Every reference to RegisterCredentialInjector or
 //     (*credentialInjectorRegistry).Register (via TypesInfo.Selections or Uses).
-//  3. Every reference to (*HTTPAgentDispatcher).deliverGitHubToken (via
-//     TypesInfo.Selections or Uses), catching method values, method
-//     expressions, and direct calls alike.
+//  3. Every reference to (*HTTPAgentDispatcher).deliverGitHubToken or
+//     (*HTTPAgentDispatcher).deliverJira (via TypesInfo.Selections or Uses),
+//     catching method values, method expressions, and direct calls alike.
+//  4. Every reference to the githubCredentialInjector or jiraCredentialInjector
+//     types (via TypesInfo.Uses), preventing direct provider injector
+//     instantiation (e.g. githubCredentialInjector{}.Inject(...)) outside their
+//     provider-owned delivery files (rev-3 O2).
 func scanCredentialInjectorGuard(t *testing.T, repoRoot string, overlay map[string][]byte) credentialInjectorGuardScan {
 	t.Helper()
 
@@ -914,20 +940,35 @@ func scanCredentialInjectorGuard(t *testing.T, repoRoot string, overlay map[stri
 
 	dispObj := pkg.Types.Scope().Lookup("HTTPAgentDispatcher")
 	require.NotNil(t, dispObj, "HTTPAgentDispatcher not found in pkg/hub")
-	deliverMethod, _, _ := types.LookupFieldOrMethod(types.NewPointer(dispObj.Type()), true, pkg.Types, "deliverGitHubToken")
-	require.NotNil(t, deliverMethod, "(*HTTPAgentDispatcher).deliverGitHubToken not found in pkg/hub")
+	deliverGitHubMethod, _, _ := types.LookupFieldOrMethod(types.NewPointer(dispObj.Type()), true, pkg.Types, "deliverGitHubToken")
+	require.NotNil(t, deliverGitHubMethod, "(*HTTPAgentDispatcher).deliverGitHubToken not found in pkg/hub")
+	deliverJiraMethod, _, _ := types.LookupFieldOrMethod(types.NewPointer(dispObj.Type()), true, pkg.Types, "deliverJira")
+	require.NotNil(t, deliverJiraMethod, "(*HTTPAgentDispatcher).deliverJira not found in pkg/hub")
+
+	githubInjectorTypeObj := pkg.Types.Scope().Lookup("githubCredentialInjector")
+	require.NotNil(t, githubInjectorTypeObj, "githubCredentialInjector not found in pkg/hub")
+	jiraInjectorTypeObj := pkg.Types.Scope().Lookup("jiraCredentialInjector")
+	require.NotNil(t, jiraInjectorTypeObj, "jiraCredentialInjector not found in pkg/hub")
 
 	out := credentialInjectorGuardScan{
-		neutralGitHubConsts:  make(map[string][]string),
-		registerFnRefs:       make(map[string][]string),
-		registryRegisterRefs: make(map[string][]string),
-		deliverRefs:          make(map[string][]string),
+		neutralProviderConsts:  make(map[string][]string),
+		registerFnRefs:         make(map[string][]string),
+		registryRegisterRefs:   make(map[string][]string),
+		deliverGitHubRefs:      make(map[string][]string),
+		deliverJiraRefs:        make(map[string][]string),
+		githubInjectorTypeRefs: make(map[string][]string),
+		jiraInjectorTypeRefs:   make(map[string][]string),
 	}
 
 	record := func(m map[string][]string, pos token.Position, enclosing string) {
 		rel := "pkg/hub/" + filepath.Base(pos.Filename)
 		key := rel + ":" + enclosing
 		m[key] = append(m[key], fmt.Sprintf("%s:%d", rel, pos.Line))
+	}
+
+	isForbiddenProviderConst := func(tv types.TypeAndValue) bool {
+		return tv.Value != nil && tv.Value.Kind() == constant.String &&
+			forbiddenNeutralCredentialProviders[constant.StringVal(tv.Value)]
 	}
 
 	for _, f := range pkg.Syntax {
@@ -942,23 +983,24 @@ func scanCredentialInjectorGuard(t *testing.T, repoRoot string, overlay map[stri
 					return false
 				case *ast.BasicLit:
 					if isNeutral {
-						if tv, ok := pkg.TypesInfo.Types[x]; ok && tv.Value != nil &&
-							tv.Value.Kind() == constant.String && constant.StringVal(tv.Value) == "github" {
-							record(out.neutralGitHubConsts, pkg.Fset.Position(x.Pos()), enclosing)
+						if tv, ok := pkg.TypesInfo.Types[x]; ok && isForbiddenProviderConst(tv) {
+							record(out.neutralProviderConsts, pkg.Fset.Position(x.Pos()), enclosing)
 						}
 					}
 				case *ast.SelectorExpr:
 					if isNeutral {
-						if tv, ok := pkg.TypesInfo.Types[x]; ok && tv.Value != nil &&
-							tv.Value.Kind() == constant.String && constant.StringVal(tv.Value) == "github" {
-							record(out.neutralGitHubConsts, pkg.Fset.Position(x.Pos()), enclosing)
+						if tv, ok := pkg.TypesInfo.Types[x]; ok && isForbiddenProviderConst(tv) {
+							record(out.neutralProviderConsts, pkg.Fset.Position(x.Pos()), enclosing)
 							return false
 						}
 					}
 					if sel := pkg.TypesInfo.Selections[x]; sel != nil {
 						switch sel.Obj() {
-						case deliverMethod:
-							record(out.deliverRefs, pkg.Fset.Position(x.Pos()), enclosing)
+						case deliverGitHubMethod:
+							record(out.deliverGitHubRefs, pkg.Fset.Position(x.Pos()), enclosing)
+							return false
+						case deliverJiraMethod:
+							record(out.deliverJiraRefs, pkg.Fset.Position(x.Pos()), enclosing)
 							return false
 						case registryRegisterMethod:
 							record(out.registryRegisterRefs, pkg.Fset.Position(x.Pos()), enclosing)
@@ -967,19 +1009,24 @@ func scanCredentialInjectorGuard(t *testing.T, repoRoot string, overlay map[stri
 					}
 				case *ast.Ident:
 					if isNeutral {
-						if tv, ok := pkg.TypesInfo.Types[x]; ok && tv.Value != nil &&
-							tv.Value.Kind() == constant.String && constant.StringVal(tv.Value) == "github" {
-							record(out.neutralGitHubConsts, pkg.Fset.Position(x.Pos()), enclosing)
+						if tv, ok := pkg.TypesInfo.Types[x]; ok && isForbiddenProviderConst(tv) {
+							record(out.neutralProviderConsts, pkg.Fset.Position(x.Pos()), enclosing)
 						}
 					}
 					if used := pkg.TypesInfo.Uses[x]; used != nil {
 						switch used {
-						case deliverMethod:
-							record(out.deliverRefs, pkg.Fset.Position(x.Pos()), enclosing)
+						case deliverGitHubMethod:
+							record(out.deliverGitHubRefs, pkg.Fset.Position(x.Pos()), enclosing)
+						case deliverJiraMethod:
+							record(out.deliverJiraRefs, pkg.Fset.Position(x.Pos()), enclosing)
 						case regFnObj:
 							record(out.registerFnRefs, pkg.Fset.Position(x.Pos()), enclosing)
 						case registryRegisterMethod:
 							record(out.registryRegisterRefs, pkg.Fset.Position(x.Pos()), enclosing)
+						case githubInjectorTypeObj:
+							record(out.githubInjectorTypeRefs, pkg.Fset.Position(x.Pos()), enclosing)
+						case jiraInjectorTypeObj:
+							record(out.jiraInjectorTypeRefs, pkg.Fset.Position(x.Pos()), enclosing)
 						}
 					}
 				}
@@ -990,9 +1037,7 @@ func scanCredentialInjectorGuard(t *testing.T, repoRoot string, overlay map[stri
 		for _, decl := range f.Decls {
 			switch d := decl.(type) {
 			case *ast.FuncDecl:
-				if d.Body != nil {
-					inspectNode(d.Body, ackGuardFuncName(d))
-				}
+				inspectNode(d, ackGuardFuncName(d))
 			case *ast.GenDecl:
 				inspectNode(d, "<package-init>")
 			}
@@ -1014,23 +1059,29 @@ func disallowedGuardSites(sites map[string][]string, allowed map[string]bool) []
 }
 
 // TestCredentialInjectorNeutralDispatchGuard enforces triggers-arch's B1 part 2
-// ruling via type-checked analysis:
+// and C1 seam rulings via type-checked analysis:
 //  1. Neutral dispatch files (credential_injector.go, httpdispatcher.go,
-//     personal_git_token.go) contain no "github" string constant (literal or
-//     const identifier such as githubCredentialProvider), and
-//     CredentialInjectionRunResult exposes no provider-keyed OwnProjectToken.
+//     personal_git_token.go) contain no "github" or "jira" string constant
+//     (literal or const identifier such as githubCredentialProvider or
+//     jiraCredentialProvider), and CredentialInjectionRunResult exposes no
+//     provider-keyed OwnProjectToken.
 //  2. RegisterCredentialInjector is referenced only from
-//     pkg/hub/github_token_delivery.go:init, and
+//     pkg/hub/github_token_delivery.go:init and
+//     pkg/hub/jira_token_delivery.go:init, and
 //     (*credentialInjectorRegistry).Register is referenced only from
 //     pkg/hub/credential_injector.go:RegisterCredentialInjector.
 //  3. (*HTTPAgentDispatcher).deliverGitHubToken is referenced in production
-//     code only from pkg/hub/github_token_delivery.go:(githubCredentialInjector).Inject.
+//     code only from pkg/hub/github_token_delivery.go:(githubCredentialInjector).Inject,
+//     and (*HTTPAgentDispatcher).deliverJira only from
+//     pkg/hub/jira_token_delivery.go:(jiraCredentialInjector).Inject.
+//  4. githubCredentialInjector and jiraCredentialInjector types are referenced
+//     only in their respective provider-owned delivery files (rev-3 O2).
 func TestCredentialInjectorNeutralDispatchGuard(t *testing.T) {
 	root := findModuleRoot(t)
 	scan := scanCredentialInjectorGuard(t, root, nil)
 
-	for _, bad := range disallowedGuardSites(scan.neutralGitHubConsts, nil) {
-		t.Errorf("neutral dispatch site %s references constant \"github\" (%v)", bad, scan.neutralGitHubConsts[bad])
+	for _, bad := range disallowedGuardSites(scan.neutralProviderConsts, nil) {
+		t.Errorf("neutral dispatch site %s references provider constant \"github\" or \"jira\" (%v)", bad, scan.neutralProviderConsts[bad])
 	}
 
 	for _, bad := range disallowedGuardSites(scan.registerFnRefs, allowedRegisterCredentialInjectorSites) {
@@ -1047,19 +1098,42 @@ func TestCredentialInjectorNeutralDispatchGuard(t *testing.T) {
 		assert.NotEmpty(t, scan.registryRegisterRefs[allowed], "stale allowlist entry %q no longer references (*credentialInjectorRegistry).Register", allowed)
 	}
 
-	for _, bad := range disallowedGuardSites(scan.deliverRefs, allowedDeliverGitHubTokenSites) {
-		t.Errorf("disallowed (*HTTPAgentDispatcher).deliverGitHubToken reference at %s (%v); use runCredentialInjectors", bad, scan.deliverRefs[bad])
+	for _, bad := range disallowedGuardSites(scan.deliverGitHubRefs, allowedDeliverGitHubTokenSites) {
+		t.Errorf("disallowed (*HTTPAgentDispatcher).deliverGitHubToken reference at %s (%v); use runCredentialInjectors", bad, scan.deliverGitHubRefs[bad])
 	}
 	for allowed := range allowedDeliverGitHubTokenSites {
-		assert.NotEmpty(t, scan.deliverRefs[allowed], "stale allowlist entry %q no longer references deliverGitHubToken", allowed)
+		assert.NotEmpty(t, scan.deliverGitHubRefs[allowed], "stale allowlist entry %q no longer references deliverGitHubToken", allowed)
+	}
+
+	for _, bad := range disallowedGuardSites(scan.deliverJiraRefs, allowedDeliverJiraSites) {
+		t.Errorf("disallowed (*HTTPAgentDispatcher).deliverJira reference at %s (%v); use runCredentialInjectors", bad, scan.deliverJiraRefs[bad])
+	}
+	for allowed := range allowedDeliverJiraSites {
+		assert.NotEmpty(t, scan.deliverJiraRefs[allowed], "stale allowlist entry %q no longer references deliverJira", allowed)
+	}
+
+	for _, bad := range disallowedGuardSites(scan.githubInjectorTypeRefs, allowedGitHubInjectorTypeSites) {
+		t.Errorf("disallowed githubCredentialInjector type reference at %s (%v); use runCredentialInjectors", bad, scan.githubInjectorTypeRefs[bad])
+	}
+	for allowed := range allowedGitHubInjectorTypeSites {
+		assert.NotEmpty(t, scan.githubInjectorTypeRefs[allowed], "stale allowlist entry %q no longer references githubCredentialInjector", allowed)
+	}
+
+	for _, bad := range disallowedGuardSites(scan.jiraInjectorTypeRefs, allowedJiraInjectorTypeSites) {
+		t.Errorf("disallowed jiraCredentialInjector type reference at %s (%v); use runCredentialInjectors", bad, scan.jiraInjectorTypeRefs[bad])
+	}
+	for allowed := range allowedJiraInjectorTypeSites {
+		assert.NotEmpty(t, scan.jiraInjectorTypeRefs[allowed], "stale allowlist entry %q no longer references jiraCredentialInjector", allowed)
 	}
 }
 
 // TestCredentialInjectorNeutralDispatchGuard_NegativeControls verifies that
 // review mutants M1 (provider-keyed OwnProjectToken lookup and const alias in
-// httpdispatcher.go), M4 (method-value deliver := d.deliverGitHubToken), and
-// M5 (direct defaultCredentialInjectorRegistry.Register in a neutral file) are
-// all defeated.
+// httpdispatcher.go), M4 (method-value deliver := d.deliverGitHubToken /
+// d.deliverJira), M5 (direct defaultCredentialInjectorRegistry.Register in a
+// neutral file), and rev-3 O2 (direct githubCredentialInjector{} /
+// jiraCredentialInjector{} instantiation in httpdispatcher.go) are all
+// defeated.
 func TestCredentialInjectorNeutralDispatchGuard_NegativeControls(t *testing.T) {
 	root := findModuleRoot(t)
 	dispPath := filepath.Join(root, "pkg", "hub", "httpdispatcher.go")
@@ -1086,7 +1160,7 @@ func rogueM1OwnProjectToken(injRes CredentialInjectionRunResult) []string {
 		assert.NotEmpty(t, pkgs[0].Errors, "M1 mutant calling OwnProjectToken must fail to type-check")
 	})
 
-	t.Run("M1_const_alias_M4_method_value_M5_direct_registry_register", func(t *testing.T) {
+	t.Run("M1_const_alias_M4_method_value_M5_direct_registry_register_O2_direct_injector_type", func(t *testing.T) {
 		rogueAppendix := `
 func rogueM1ConstAlias() string {
 	return githubCredentialProvider
@@ -1096,9 +1170,22 @@ func rogueM1StringLiteral() string {
 	return "github"
 }
 
+func rogueJiraConstAlias() string {
+	return jiraCredentialProvider
+}
+
+func rogueJiraStringLiteral() string {
+	return "jira"
+}
+
 func (d *HTTPAgentDispatcher) rogueM4MethodValueDeliver(ctx context.Context, agent *store.Agent) {
 	deliver := d.deliverGitHubToken
 	_, _, _ = deliver(ctx, agent, nil, nil, nil, nil, "buildStartEnv")
+}
+
+func (d *HTTPAgentDispatcher) rogueMethodValueDeliverJira(ctx context.Context, req *CredentialInjectionRequest) {
+	deliver := d.deliverJira
+	_, _ = deliver(ctx, req)
 }
 
 func rogueM5DirectRegistryRegister() {
@@ -1108,23 +1195,42 @@ func rogueM5DirectRegistryRegister() {
 func rogueExtraRegisterCredentialInjector() {
 	RegisterCredentialInjector(githubCredentialInjector{})
 }
+
+func (d *HTTPAgentDispatcher) rogueO2DirectGitHubInjectorType(ctx context.Context, req *CredentialInjectionRequest) {
+	_, _ = githubCredentialInjector{}.Inject(ctx, d, req)
+}
+
+func (d *HTTPAgentDispatcher) rogueO2DirectJiraInjectorType(ctx context.Context, req *CredentialInjectionRequest) {
+	_, _ = jiraCredentialInjector{}.Inject(ctx, d, req)
+}
 `
 		overlay := map[string][]byte{
 			dispPath: append(append([]byte(nil), baseSrc...), []byte(rogueAppendix)...),
 		}
 		scan := scanCredentialInjectorGuard(t, root, overlay)
 
-		badConsts := disallowedGuardSites(scan.neutralGitHubConsts, nil)
+		badConsts := disallowedGuardSites(scan.neutralProviderConsts, nil)
 		assert.Contains(t, badConsts, "pkg/hub/httpdispatcher.go:rogueM1ConstAlias")
 		assert.Contains(t, badConsts, "pkg/hub/httpdispatcher.go:rogueM1StringLiteral")
+		assert.Contains(t, badConsts, "pkg/hub/httpdispatcher.go:rogueJiraConstAlias")
+		assert.Contains(t, badConsts, "pkg/hub/httpdispatcher.go:rogueJiraStringLiteral")
 
-		badDeliver := disallowedGuardSites(scan.deliverRefs, allowedDeliverGitHubTokenSites)
-		assert.Contains(t, badDeliver, "pkg/hub/httpdispatcher.go:(*HTTPAgentDispatcher).rogueM4MethodValueDeliver")
+		badDeliverGH := disallowedGuardSites(scan.deliverGitHubRefs, allowedDeliverGitHubTokenSites)
+		assert.Contains(t, badDeliverGH, "pkg/hub/httpdispatcher.go:(*HTTPAgentDispatcher).rogueM4MethodValueDeliver")
+
+		badDeliverJira := disallowedGuardSites(scan.deliverJiraRefs, allowedDeliverJiraSites)
+		assert.Contains(t, badDeliverJira, "pkg/hub/httpdispatcher.go:(*HTTPAgentDispatcher).rogueMethodValueDeliverJira")
 
 		badRegMethod := disallowedGuardSites(scan.registryRegisterRefs, allowedRegistryRegisterSites)
 		assert.Contains(t, badRegMethod, "pkg/hub/httpdispatcher.go:rogueM5DirectRegistryRegister")
 
 		badRegFn := disallowedGuardSites(scan.registerFnRefs, allowedRegisterCredentialInjectorSites)
 		assert.Contains(t, badRegFn, "pkg/hub/httpdispatcher.go:rogueExtraRegisterCredentialInjector")
+
+		badGHType := disallowedGuardSites(scan.githubInjectorTypeRefs, allowedGitHubInjectorTypeSites)
+		assert.Contains(t, badGHType, "pkg/hub/httpdispatcher.go:(*HTTPAgentDispatcher).rogueO2DirectGitHubInjectorType")
+
+		badJiraType := disallowedGuardSites(scan.jiraInjectorTypeRefs, allowedJiraInjectorTypeSites)
+		assert.Contains(t, badJiraType, "pkg/hub/httpdispatcher.go:(*HTTPAgentDispatcher).rogueO2DirectJiraInjectorType")
 	})
 }
