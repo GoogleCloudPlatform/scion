@@ -194,7 +194,7 @@ func (f *jiraDeliveryFixture) bindJiraProject(t *testing.T, projectID, cloudID, 
 	_, err := f.store.MutateJiraProjectLink(ctx, projectID, store.JiraProjectLinkMutation{
 		Kind: store.JiraLinkMutationBind,
 		Binding: &store.JiraProjectBinding{
-			ID:                       tid("bind-" + jiraProjKey),
+			ID:                       tid("bind-" + projectID + "-" + jiraProjKey),
 			ProjectID:                projectID,
 			CloudID:                  cloudID,
 			JiraProjectID:            jiraProjID,
