@@ -37,6 +37,9 @@ import type {
   PricingAlias,
   PricingAliasRequest,
   PricingCatalogResponse,
+  PricingImportDiffSection,
+  PricingImportProblem,
+  PricingImportResponse,
   PricingOverride,
   PricingOverrideRequest,
   PricingPriceRow,
@@ -93,6 +96,68 @@ interface QuoteFormState {
   cacheWriteTokens: string;
   cacheWrite1hTokens: string;
   contextInputTotal: string;
+}
+
+const MAX_PRICING_CONFIG_BYTES = 2 * 1024 * 1024; // 2 MiB (matches pkg/pricing.MaxConfigDocumentBytes)
+
+function parseSourceHubRevision(rawJson: string): number | null {
+  try {
+    const parsed = JSON.parse(rawJson) as { source?: { hub_revision?: unknown } } | null;
+    const rev = parsed?.source?.hub_revision;
+    if (typeof rev === 'number' && Number.isInteger(rev) && rev >= 0) {
+      return rev;
+    }
+  } catch {
+    // Let the server return structured JSON syntax validation errors.
+  }
+  return null;
+}
+
+function parseImportValidationError(
+  bodyText: string,
+  fallbackMessage: string
+): { message: string; problems: PricingImportProblem[] } {
+  try {
+    const parsed = JSON.parse(bodyText) as {
+      error?: {
+        message?: string;
+        details?: { problems?: Array<{ location?: unknown; message?: unknown }> };
+      };
+    };
+    const msg = parsed?.error?.message || fallbackMessage;
+    const rawProblems = parsed?.error?.details?.problems;
+    if (Array.isArray(rawProblems)) {
+      const problems: PricingImportProblem[] = rawProblems
+        .filter((p): p is { location?: unknown; message?: unknown } => Boolean(p))
+        .map((p) => ({
+          location: typeof p.location === 'string' ? p.location : '',
+          message: typeof p.message === 'string' ? p.message : JSON.stringify(p.message ?? ''),
+        }));
+      return { message: msg, problems };
+    }
+    return { message: msg, problems: [] };
+  } catch {
+    return { message: fallbackMessage, problems: [] };
+  }
+}
+
+function isTruncationProblem(p: PricingImportProblem): boolean {
+  return (
+    p.location === '' && /additional problem\(s\) omitted|limit of \d+ reached/i.test(p.message)
+  );
+}
+
+function parseRevisionFromEtag(etag: string | null): number | null {
+  if (!etag) return null;
+  const trimmed = etag.trim().replace(/^"|"$/g, '');
+  const match = /^rev-(\d+)$/.exec(trimmed);
+  if (!match) return null;
+  const rev = Number.parseInt(match[1], 10);
+  return Number.isSafeInteger(rev) && rev >= 0 ? rev : null;
+}
+
+function formatConfigRevisionEtag(rev: number): string {
+  return `"rev-${rev}"`;
 }
 
 function defaultEffectiveFromUtc(): string {
@@ -220,6 +285,24 @@ export class ScionPageAdminPricing extends LitElement {
   @state() private quoteLoading = false;
   @state() private quoteError: string | null = null;
   @state() private quoteResult: PricingQuoteResponse | null = null;
+
+  // --- Export / Import state ---
+  @state() private exporting = false;
+  @state() private exportError: string | null = null;
+  @state() private exportInvalidWarning: string | null = null;
+  @state() private importSuccessMessage: string | null = null;
+  @state() private showImportDialog = false;
+  @state() private importFileName = '';
+  @state() private importRawBody = '';
+  @state() private importSourceRevision: number | null = null;
+  @state() private importUseCurrentRevision = false;
+  @state() private importPreviewLoading = false;
+  @state() private importApplying = false;
+  @state() private importDiff: PricingImportResponse | null = null;
+  @state() private importProblems: PricingImportProblem[] = [];
+  @state() private importError: string | null = null;
+  @state() private importConflict = false;
+  @state() private importTooLarge = false;
 
   private readonly boundOnFeatureFlagsChanged = (): void => {
     const next = tokenomicsPricingEnabled();
@@ -527,6 +610,142 @@ export class ScionPageAdminPricing extends LitElement {
       text-align: center;
       color: var(--scion-text-muted);
       font-size: 0.875rem;
+    }
+
+    .import-file-picker {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      padding: 0.875rem;
+      border: 1px dashed var(--scion-border);
+      border-radius: var(--scion-radius);
+      background: var(--scion-bg-subtle);
+      margin-bottom: 1rem;
+    }
+
+    .import-file-picker label {
+      font-size: 0.8125rem;
+      font-weight: 600;
+      color: var(--scion-text);
+    }
+
+    .import-file-meta {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+    }
+
+    .import-diff-section {
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      padding: 0.875rem;
+      background: var(--scion-bg-subtle);
+      margin-bottom: 0.75rem;
+    }
+
+    .import-diff-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      margin-bottom: 0.5rem;
+    }
+
+    .import-diff-title {
+      font-size: 0.875rem;
+      font-weight: 600;
+      color: var(--scion-text);
+    }
+
+    .import-diff-counts {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.375rem;
+    }
+
+    .import-diff-keys {
+      margin: 0.5rem 0 0 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      font-size: 0.75rem;
+      font-family: var(--scion-font-mono);
+    }
+
+    .import-diff-key-added {
+      color: var(--sl-color-success-700);
+    }
+
+    .import-diff-key-changed {
+      color: var(--sl-color-warning-700);
+    }
+
+    .import-diff-key-removed {
+      color: var(--sl-color-danger-700);
+    }
+
+    .import-diff-field-list {
+      margin: 0.25rem 0 0.375rem 1.25rem;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 0.125rem;
+      font-size: 0.75rem;
+      font-family: var(--scion-font-mono);
+      color: var(--scion-text-muted);
+    }
+
+    .import-diff-field-row {
+      display: flex;
+      align-items: center;
+      gap: 0.375rem;
+      flex-wrap: wrap;
+    }
+
+    .import-problem-truncated {
+      padding: 0.5rem 0.625rem;
+      border-radius: var(--scion-radius);
+      background: var(--sl-color-warning-50);
+      border: 1px solid var(--sl-color-warning-300);
+      color: var(--sl-color-warning-800);
+      font-size: 0.8125rem;
+      font-weight: 500;
+    }
+
+    .import-problems-list {
+      margin: 0.5rem 0 0 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 0.375rem;
+      max-height: 14rem;
+      overflow-y: auto;
+    }
+
+    .import-problem-item {
+      padding: 0.5rem 0.625rem;
+      border-radius: var(--scion-radius);
+      background: var(--scion-surface);
+      border: 1px solid var(--sl-color-danger-200);
+      font-size: 0.8125rem;
+    }
+
+    .import-problem-location {
+      font-family: var(--scion-font-mono);
+      font-weight: 600;
+      color: var(--sl-color-danger-700);
+      margin-right: 0.5rem;
+    }
+
+    .import-conflict-actions {
+      margin-top: 0.625rem;
+      display: flex;
+      gap: 0.5rem;
+      flex-wrap: wrap;
     }
 
     sl-dialog::part(panel) {
@@ -942,6 +1161,552 @@ export class ScionPageAdminPricing extends LitElement {
     } finally {
       this.deleteAliasBusy = false;
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Export / Import config
+  // -------------------------------------------------------------------------
+
+  private async handleExportConfig(): Promise<void> {
+    this.exporting = true;
+    this.exportError = null;
+    this.exportInvalidWarning = null;
+    try {
+      const res = await apiFetch('/api/v1/admin/pricing/export');
+      if (!res.ok) {
+        this.exportError = await extractApiError(
+          res,
+          `Failed to export pricing configuration (${res.status})`
+        );
+        return;
+      }
+      const etagRev = parseRevisionFromEtag(res.headers.get('ETag'));
+      const downloadRev = etagRev ?? this.pricingRevision;
+      const validHeader = res.headers.get('X-Scion-Pricing-Config-Valid');
+      if (validHeader === 'false') {
+        this.exportInvalidWarning =
+          'The exported pricing configuration is currently invalid (X-Scion-Pricing-Config-Valid: false). Fix the validation errors in the exported JSON before re-importing.';
+      }
+      const rawText = await res.text();
+      let formatted = rawText;
+      try {
+        formatted = JSON.stringify(JSON.parse(rawText), null, 2) + '\n';
+      } catch {
+        // Keep raw response if not parseable.
+      }
+      const blob = new Blob([formatted], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `scion-pricing-config-rev-${downloadRev}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      this.exportError =
+        err instanceof Error ? err.message : 'Failed to export pricing configuration';
+    } finally {
+      this.exporting = false;
+    }
+  }
+
+  private openImportDialog(): void {
+    this.showImportDialog = true;
+    this.importFileName = '';
+    this.importRawBody = '';
+    this.importSourceRevision = null;
+    this.importUseCurrentRevision = false;
+    this.importPreviewLoading = false;
+    this.importApplying = false;
+    this.importDiff = null;
+    this.importProblems = [];
+    this.importError = null;
+    this.importConflict = false;
+    this.importTooLarge = false;
+  }
+
+  private closeImportDialog(): void {
+    this.showImportDialog = false;
+    this.importPreviewLoading = false;
+    this.importApplying = false;
+  }
+
+  private getImportExpectedRevision(): number {
+    if (!this.importUseCurrentRevision && this.importSourceRevision !== null) {
+      return this.importSourceRevision;
+    }
+    return this.pricingRevision;
+  }
+
+  private async handleImportFileSelected(e: Event): Promise<void> {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+
+    this.importFileName = file.name;
+    this.importDiff = null;
+    this.importProblems = [];
+    this.importError = null;
+    this.importConflict = false;
+    this.importTooLarge = false;
+    this.importUseCurrentRevision = false;
+
+    if (file.size > MAX_PRICING_CONFIG_BYTES) {
+      this.importRawBody = '';
+      this.importTooLarge = true;
+      this.importError = `File "${file.name}" is ${formatNumber(file.size)} bytes, which exceeds the 2 MiB (${formatNumber(MAX_PRICING_CONFIG_BYTES)} bytes) maximum size limit.`;
+      return;
+    }
+
+    try {
+      const text = await file.text();
+      this.importRawBody = text;
+      this.importSourceRevision = parseSourceHubRevision(text);
+      await this.runImportDryRun();
+    } catch (err) {
+      this.importError = err instanceof Error ? err.message : 'Failed to read selected file';
+    }
+  }
+
+  private async runImportDryRun(): Promise<void> {
+    if (!this.importRawBody) return;
+    this.importPreviewLoading = true;
+    this.importDiff = null;
+    this.importProblems = [];
+    this.importError = null;
+    this.importConflict = false;
+    this.importTooLarge = false;
+
+    const expectedRev = this.getImportExpectedRevision();
+    try {
+      const res = await apiFetch('/api/v1/admin/pricing/import?dry_run=true', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'If-Match': formatConfigRevisionEtag(expectedRev),
+        },
+        body: this.importRawBody,
+      });
+
+      if (res.status === 413) {
+        this.importTooLarge = true;
+        this.importError = await extractApiError(
+          res,
+          `Pricing config document exceeds the maximum size of 2 MiB (${formatNumber(MAX_PRICING_CONFIG_BYTES)} bytes).`
+        );
+        return;
+      }
+
+      if (res.status === 412) {
+        this.importConflict = true;
+        this.importError =
+          this.importSourceRevision !== null && !this.importUseCurrentRevision
+            ? `This file was exported from revision #${this.importSourceRevision}, which is stale because the Hub pricing configuration has changed concurrently (412 Precondition Failed). Re-export to merge changes, or re-preview against the current Hub revision.`
+            : `The Hub pricing configuration changed concurrently (412 Precondition Failed). The page has been refreshed — re-preview against the current revision before applying.`;
+        await this.loadAll();
+        return;
+      }
+
+      if (res.status === 400) {
+        const bodyText = await res.text();
+        const parsed = parseImportValidationError(
+          bodyText,
+          'Pricing configuration validation failed.'
+        );
+        this.importError = parsed.message;
+        this.importProblems = parsed.problems;
+        return;
+      }
+
+      if (!res.ok) {
+        this.importError = await extractApiError(res, `Dry-run validation failed (${res.status})`);
+        return;
+      }
+
+      this.importDiff = (await res.json()) as PricingImportResponse;
+    } catch (err) {
+      this.importError = err instanceof Error ? err.message : 'Dry-run validation failed';
+    } finally {
+      this.importPreviewLoading = false;
+    }
+  }
+
+  private async applyImport(): Promise<void> {
+    if (!this.importRawBody || !this.importDiff) return;
+    this.importApplying = true;
+    this.importError = null;
+    this.importConflict = false;
+    this.importTooLarge = false;
+
+    const expectedRev = this.getImportExpectedRevision();
+    try {
+      const res = await apiFetch('/api/v1/admin/pricing/import', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'If-Match': formatConfigRevisionEtag(expectedRev),
+        },
+        body: this.importRawBody,
+      });
+
+      if (res.status === 413) {
+        this.importTooLarge = true;
+        this.importDiff = null;
+        this.importError = await extractApiError(
+          res,
+          `Pricing config document exceeds the maximum size of 2 MiB (${formatNumber(MAX_PRICING_CONFIG_BYTES)} bytes).`
+        );
+        return;
+      }
+
+      if (res.status === 412) {
+        this.importConflict = true;
+        this.importDiff = null;
+        this.importError =
+          'The Hub pricing configuration changed concurrently while applying the import (412 Precondition Failed). The page has been refreshed — re-preview against the current revision before retrying.';
+        await this.loadAll();
+        return;
+      }
+
+      if (res.status === 400) {
+        const bodyText = await res.text();
+        const parsed = parseImportValidationError(
+          bodyText,
+          'Pricing configuration validation failed.'
+        );
+        this.importDiff = null;
+        this.importError = parsed.message;
+        this.importProblems = parsed.problems;
+        return;
+      }
+
+      if (!res.ok) {
+        this.importError = await extractApiError(res, `Import failed (${res.status})`);
+        return;
+      }
+
+      const applied = (await res.json()) as PricingImportResponse;
+      this.closeImportDialog();
+      this.importSuccessMessage = `Pricing configuration imported (revision #${applied.previous_revision} → #${applied.pricing_revision}). Changes apply to usage recorded after saving.`;
+      await this.loadAll();
+    } catch (err) {
+      this.importError = err instanceof Error ? err.message : 'Failed to apply import';
+    } finally {
+      this.importApplying = false;
+    }
+  }
+
+  private collectZeroRateKeys(diff: PricingImportResponse['diff']): string[] {
+    const keys = new Set<string>();
+    for (const section of [diff.overrides, diff.aliases]) {
+      for (const k of section.zero_rate_keys ?? []) {
+        keys.add(k);
+      }
+      for (const row of section.added_details ?? []) {
+        if (row.fields.some((f) => f.zero_rate)) {
+          keys.add(row.key);
+        }
+      }
+      for (const row of section.changed_details ?? []) {
+        if (row.changes.some((c) => c.zero_rate)) {
+          keys.add(row.key);
+        }
+      }
+    }
+    return Array.from(keys);
+  }
+
+  private renderImportDiffSection(
+    title: string,
+    section: PricingImportDiffSection
+  ): TemplateResult {
+    const addedDetails = section.added_details ?? [];
+    const changedDetails = section.changed_details ?? [];
+    const addedKeys = section.added_keys ?? [];
+    const changedKeys = section.changed_keys ?? [];
+    const removedKeys = section.removed_keys ?? [];
+    const hasAdded = addedDetails.length > 0 || addedKeys.length > 0;
+    const hasChanged = changedDetails.length > 0 || changedKeys.length > 0;
+    const hasRemoved = removedKeys.length > 0;
+
+    return html`
+      <div class="import-diff-section">
+        <div class="import-diff-header">
+          <span class="import-diff-title">${title}</span>
+          <div class="import-diff-counts">
+            <sl-badge variant="success">+${section.added} added</sl-badge>
+            <sl-badge variant="warning">~${section.changed} changed</sl-badge>
+            <sl-badge variant="danger">-${section.removed} removed</sl-badge>
+            <sl-badge variant="neutral">${section.unchanged} unchanged</sl-badge>
+          </div>
+        </div>
+        ${hasAdded || hasChanged || hasRemoved
+          ? html`
+              <ul class="import-diff-keys">
+                ${addedDetails.length > 0
+                  ? addedDetails.map(
+                      (row) => html`
+                        <li class="import-diff-key-added" data-testid="pricing-import-added-row">
+                          <span>+ ${row.key}</span>
+                          ${row.fields.length > 0
+                            ? html`
+                                <ul class="import-diff-field-list">
+                                  ${row.fields.map(
+                                    (f) => html`
+                                      <li class="import-diff-field-row">
+                                        <span>${f.field}: ${f.value}</span>
+                                        ${f.zero_rate
+                                          ? html`<sl-badge
+                                              variant="warning"
+                                              data-testid="pricing-import-zero-rate-badge"
+                                              >Zero rate</sl-badge
+                                            >`
+                                          : nothing}
+                                      </li>
+                                    `
+                                  )}
+                                </ul>
+                              `
+                            : nothing}
+                        </li>
+                      `
+                    )
+                  : addedKeys.map((k) => html`<li class="import-diff-key-added">+ ${k}</li>`)}
+                ${changedDetails.length > 0
+                  ? changedDetails.map(
+                      (row) => html`
+                        <li
+                          class="import-diff-key-changed"
+                          data-testid="pricing-import-changed-row"
+                        >
+                          <span>~ ${row.key}</span>
+                          ${row.changes.length > 0
+                            ? html`
+                                <ul class="import-diff-field-list">
+                                  ${row.changes.map(
+                                    (c) => html`
+                                      <li class="import-diff-field-row">
+                                        <span>${c.field}: ${c.old} → ${c.new}</span>
+                                        ${c.zero_rate
+                                          ? html`<sl-badge
+                                              variant="warning"
+                                              data-testid="pricing-import-zero-rate-badge"
+                                              >Zero rate</sl-badge
+                                            >`
+                                          : nothing}
+                                      </li>
+                                    `
+                                  )}
+                                </ul>
+                              `
+                            : nothing}
+                        </li>
+                      `
+                    )
+                  : changedKeys.map((k) => html`<li class="import-diff-key-changed">~ ${k}</li>`)}
+                ${removedKeys.map((k) => html`<li class="import-diff-key-removed">- ${k}</li>`)}
+              </ul>
+            `
+          : html`<div class="import-file-meta">No changes in this section.</div>`}
+      </div>
+    `;
+  }
+
+  private renderImportDialog(): TemplateResult | typeof nothing {
+    if (!this.showImportDialog) return nothing;
+    const expectedRev = this.getImportExpectedRevision();
+    const canApply =
+      Boolean(this.importDiff) &&
+      !this.importPreviewLoading &&
+      !this.importApplying &&
+      !this.importConflict &&
+      !this.importTooLarge &&
+      this.importProblems.length === 0;
+
+    return html`
+      <sl-dialog
+        label="Import Pricing Configuration"
+        open
+        data-testid="pricing-import-dialog"
+        @sl-hide=${(e: Event) => {
+          if (e.target !== e.currentTarget) return;
+          this.closeImportDialog();
+        }}
+      >
+        <sl-alert
+          variant="primary"
+          open
+          style="margin-bottom: 1rem;"
+          data-testid="pricing-import-notice"
+        >
+          <sl-icon slot="icon" name="info-circle"></sl-icon>
+          Importing <strong>replaces the entire pricing configuration</strong> (all overrides and
+          aliases) atomically. Changes apply prospectively to usage recorded after saving.
+        </sl-alert>
+
+        <div class="import-file-picker">
+          <label for="pricing-import-file-input">Pricing config JSON file (max 2 MiB)</label>
+          <input
+            id="pricing-import-file-input"
+            type="file"
+            accept=".json,application/json"
+            data-testid="pricing-import-file-input"
+            @change=${(e: Event) => void this.handleImportFileSelected(e)}
+          />
+          ${this.importFileName
+            ? html`<div class="import-file-meta">
+                Selected: <strong>${this.importFileName}</strong> · CAS If-Match:
+                <span class="mono">${formatConfigRevisionEtag(expectedRev)}</span>
+              </div>`
+            : html`<div class="import-file-meta">
+                Choose a <code>scion.pricing-config</code> v1 JSON file to run a dry-run diff
+                preview before applying.
+              </div>`}
+        </div>
+
+        ${this.importPreviewLoading
+          ? html`
+              <div class="loading-state" data-testid="pricing-import-loading">
+                <sl-spinner></sl-spinner>
+                <span>Validating and computing diff…</span>
+              </div>
+            `
+          : nothing}
+        ${this.importTooLarge
+          ? html`
+              <sl-alert
+                variant="danger"
+                open
+                style="margin-bottom: 1rem;"
+                data-testid="pricing-import-too-large"
+              >
+                <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
+                <strong>File too large (413):</strong> ${this.importError}
+              </sl-alert>
+            `
+          : nothing}
+        ${this.importConflict
+          ? html`
+              <sl-alert
+                variant="warning"
+                open
+                style="margin-bottom: 1rem;"
+                data-testid="pricing-import-conflict"
+              >
+                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                <div><strong>Revision conflict (412):</strong> ${this.importError}</div>
+                ${this.importRawBody
+                  ? html`
+                      <div class="import-conflict-actions">
+                        <sl-button
+                          size="small"
+                          variant="warning"
+                          data-testid="pricing-import-use-current-rev-btn"
+                          @click=${() => {
+                            this.importUseCurrentRevision = true;
+                            void this.runImportDryRun();
+                          }}
+                        >
+                          Re-preview against current Rev #${this.pricingRevision}
+                        </sl-button>
+                      </div>
+                    `
+                  : nothing}
+              </sl-alert>
+            `
+          : nothing}
+        ${!this.importTooLarge && !this.importConflict && this.importError
+          ? html`
+              <sl-alert
+                variant="danger"
+                open
+                style="margin-bottom: 1rem;"
+                data-testid="pricing-import-error"
+              >
+                <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
+                <div>${this.importError}</div>
+                ${this.importProblems.length > 0
+                  ? html`
+                      <ul class="import-problems-list" data-testid="pricing-import-problems">
+                        ${this.importProblems.map((p) =>
+                          isTruncationProblem(p)
+                            ? html`
+                                <li
+                                  class="import-problem-truncated"
+                                  data-testid="pricing-import-problems-truncated"
+                                >
+                                  ${p.message}
+                                </li>
+                              `
+                            : html`
+                                <li
+                                  class="import-problem-item"
+                                  data-testid="pricing-import-problem-item"
+                                >
+                                  <span
+                                    class="import-problem-location"
+                                    data-testid="pricing-import-problem-location"
+                                    >${p.location || '(root)'}</span
+                                  >
+                                  <span>${p.message}</span>
+                                </li>
+                              `
+                        )}
+                      </ul>
+                    `
+                  : nothing}
+              </sl-alert>
+            `
+          : nothing}
+        ${this.importDiff
+          ? (() => {
+              const zeroRateKeys = this.collectZeroRateKeys(this.importDiff.diff);
+              return html`
+                <div data-testid="pricing-import-diff">
+                  ${zeroRateKeys.length > 0
+                    ? html`
+                        <sl-alert
+                          variant="warning"
+                          open
+                          style="margin-bottom: 0.75rem;"
+                          data-testid="pricing-import-zero-rate-warning"
+                        >
+                          <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                          <div>
+                            <strong>Zero-rate warning:</strong> One or more imported overrides set a
+                            rate to <code>0</code> (matching tokens will be priced at $0.00):
+                            <span class="mono">${zeroRateKeys.join(', ')}</span>
+                          </div>
+                        </sl-alert>
+                      `
+                    : nothing}
+                  <div
+                    style="font-size: 0.8125rem; color: var(--scion-text-muted); margin-bottom: 0.5rem;"
+                  >
+                    Dry-run preview against Hub revision
+                    <strong>#${this.importDiff.previous_revision}</strong>:
+                  </div>
+                  ${this.renderImportDiffSection('Overrides', this.importDiff.diff.overrides)}
+                  ${this.renderImportDiffSection('Aliases', this.importDiff.diff.aliases)}
+                </div>
+              `;
+            })()
+          : nothing}
+
+        <sl-button
+          slot="footer"
+          variant="primary"
+          ?loading=${this.importApplying}
+          ?disabled=${!canApply}
+          data-testid="pricing-import-apply-btn"
+          @click=${() => void this.applyImport()}
+        >
+          Apply Import
+        </sl-button>
+        <sl-button slot="footer" @click=${() => this.closeImportDialog()}>Cancel</sl-button>
+      </sl-dialog>
+    `;
   }
 
   // -------------------------------------------------------------------------
@@ -2257,6 +3022,25 @@ export class ScionPageAdminPricing extends LitElement {
           <sl-button
             size="small"
             variant="default"
+            ?loading=${this.exporting}
+            data-testid="pricing-export-btn"
+            @click=${() => void this.handleExportConfig()}
+          >
+            <sl-icon slot="prefix" name="download"></sl-icon>
+            Export
+          </sl-button>
+          <sl-button
+            size="small"
+            variant="default"
+            data-testid="pricing-import-btn"
+            @click=${() => this.openImportDialog()}
+          >
+            <sl-icon slot="prefix" name="upload"></sl-icon>
+            Import
+          </sl-button>
+          <sl-button
+            size="small"
+            variant="default"
             ?loading=${this.loading}
             data-testid="pricing-refresh-btn"
             @click=${() => void this.loadAll()}
@@ -2267,6 +3051,74 @@ export class ScionPageAdminPricing extends LitElement {
         </div>
       </div>
 
+      ${this.importSuccessMessage
+        ? html`
+            <sl-alert
+              variant="success"
+              open
+              closable
+              style="margin-bottom: 1rem;"
+              data-testid="pricing-import-success"
+              @sl-after-hide=${() => {
+                this.importSuccessMessage = null;
+              }}
+            >
+              <sl-icon slot="icon" name="check-circle"></sl-icon>
+              ${this.importSuccessMessage}
+            </sl-alert>
+          `
+        : nothing}
+      ${this.exportInvalidWarning
+        ? html`
+            <sl-alert
+              variant="warning"
+              open
+              closable
+              style="margin-bottom: 1rem;"
+              data-testid="pricing-export-invalid-warning"
+              @sl-after-hide=${() => {
+                this.exportInvalidWarning = null;
+              }}
+            >
+              <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+              ${this.exportInvalidWarning}
+            </sl-alert>
+          `
+        : nothing}
+      ${this.exportError
+        ? html`
+            <sl-alert
+              variant="danger"
+              open
+              closable
+              style="margin-bottom: 1rem;"
+              data-testid="pricing-export-error"
+              @sl-after-hide=${() => {
+                this.exportError = null;
+              }}
+            >
+              <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+              ${this.exportInvalidWarning
+                ? html`
+                    <sl-alert
+                      variant="warning"
+                      open
+                      closable
+                      style="margin-bottom: 1rem;"
+                      data-testid="pricing-export-invalid-warning"
+                      @sl-after-hide=${() => {
+                        this.exportInvalidWarning = null;
+                      }}
+                    >
+                      <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                      ${this.exportInvalidWarning}
+                    </sl-alert>
+                  `
+                : nothing}
+              ${this.exportError}
+            </sl-alert>
+          `
+        : nothing}
       ${this.configError
         ? html`
             <sl-alert
@@ -2333,7 +3185,7 @@ export class ScionPageAdminPricing extends LitElement {
             </sl-tab-group>
           `}
       ${this.renderOverrideDialog()} ${this.renderDeleteOverrideDialog()}
-      ${this.renderAliasDialog()} ${this.renderDeleteAliasDialog()}
+      ${this.renderAliasDialog()} ${this.renderDeleteAliasDialog()} ${this.renderImportDialog()}
     `;
   }
 }

@@ -3328,6 +3328,67 @@ export interface PricingQuoteResponse {
   cost_usd_micros?: number | null;
 }
 
+/** Single field value change on a modified row in a pricing config import diff. */
+export interface PricingImportFieldChange {
+  field: string;
+  old: string;
+  new: string;
+  zero_rate?: boolean;
+}
+
+/** Field-level changes for one modified row in a pricing config import diff. */
+export interface PricingImportRowChange {
+  key: string;
+  changes: PricingImportFieldChange[];
+}
+
+/** Single field value on an added row in a pricing config import diff. */
+export interface PricingImportAddedField {
+  field: string;
+  value: string;
+  zero_rate?: boolean;
+}
+
+/** Key fields (such as rates) for one added row in a pricing config import diff. */
+export interface PricingImportAddedRow {
+  key: string;
+  fields: PricingImportAddedField[];
+}
+
+/** Per-section diff returned by POST /api/v1/admin/pricing/import. */
+export interface PricingImportDiffSection {
+  added: number;
+  changed: number;
+  removed: number;
+  unchanged: number;
+  added_keys?: string[];
+  changed_keys?: string[];
+  removed_keys?: string[];
+  added_details?: PricingImportAddedRow[];
+  changed_details?: PricingImportRowChange[];
+  zero_rate_keys?: string[];
+}
+
+/** Full diff summary returned by POST /api/v1/admin/pricing/import. */
+export interface PricingImportDiff {
+  overrides: PricingImportDiffSection;
+  aliases: PricingImportDiffSection;
+}
+
+/** Response from POST /api/v1/admin/pricing/import (dry_run=true or apply). */
+export interface PricingImportResponse {
+  dry_run: boolean;
+  previous_revision: number;
+  pricing_revision: number;
+  diff: PricingImportDiff;
+}
+
+/** Located validation problem returned in error.details.problems on 400. */
+export interface PricingImportProblem {
+  location: string;
+  message: string;
+}
+
 /**
  * Nullable canonical Track 1 token totals returned by HubRollupSource on
  * dashboard endpoints (summary, tokens, metrics-summary).
