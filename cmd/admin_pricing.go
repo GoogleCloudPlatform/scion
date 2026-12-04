@@ -147,7 +147,7 @@ func runAdminPricingExport(cmd *cobra.Command, _ []string) error {
 	if !res.ConfigValid {
 		errMsg := "stored pricing configuration is currently invalid"
 		if res.Document != nil && res.Document.Source != nil && res.Document.Source.ConfigError != "" {
-			errMsg += ": " + res.Document.Source.ConfigError
+			errMsg += fmt.Sprintf(": %q", res.Document.Source.ConfigError)
 		}
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s\n", errMsg)
 	}
@@ -342,6 +342,10 @@ func renderPricingDiffSection(out io.Writer, label string, sec hubclient.Pricing
 	for _, k := range sec.ZeroRateKeys {
 		zeroRateSet[k] = struct{}{}
 	}
+	addedByKey := make(map[string][]hubclient.PricingImportAddedField, len(sec.AddedDetails))
+	for _, d := range sec.AddedDetails {
+		addedByKey[d.Key] = d.Fields
+	}
 	detailsByKey := make(map[string][]hubclient.PricingImportFieldChange, len(sec.ChangedDetails))
 	for _, d := range sec.ChangedDetails {
 		detailsByKey[d.Key] = d.Changes
@@ -352,6 +356,13 @@ func renderPricingDiffSection(out io.Writer, label string, sec hubclient.Pricing
 			_, _ = fmt.Fprintf(out, "    + %q [WARNING: rate set to 0]\n", k)
 		} else {
 			_, _ = fmt.Fprintf(out, "    + %q\n", k)
+		}
+		for _, f := range addedByKey[k] {
+			if f.ZeroRate {
+				_, _ = fmt.Fprintf(out, "      %s: %q [WARNING: rate set to 0]\n", f.Field, f.Value)
+			} else {
+				_, _ = fmt.Fprintf(out, "      %s: %q\n", f.Field, f.Value)
+			}
 		}
 	}
 	for _, k := range sec.ChangedKeys {

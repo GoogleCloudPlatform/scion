@@ -237,12 +237,13 @@ type CanonicalConfig struct {
 }
 
 // HasDisallowedControlOrFormatRune reports whether s contains any Unicode
-// control character (Cc, including ESC, NUL, CR, LF, TAB, C1) or format
+// control character (Cc, including ESC, NUL, CR, LF, TAB, C1), format
 // character (Cf, including bidi overrides like U+202E and zero-width
-// characters like U+200B). Shared by portable config import and Hub CRUD.
+// characters like U+200B), or Unicode line/paragraph separator (U+2028,
+// U+2029). Shared by portable config import and Hub CRUD.
 func HasDisallowedControlOrFormatRune(s string) bool {
 	for _, r := range s {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
 			return true
 		}
 	}
@@ -250,12 +251,13 @@ func HasDisallowedControlOrFormatRune(s string) bool {
 }
 
 // HasDisallowedNoteRune reports whether a notes string contains any disallowed
-// control character (all Unicode control characters except '\n' and '\t') or
+// control character (all Unicode control characters except '\n' and '\t'),
 // any Unicode format character (Cf, such as bidi overrides or zero-width
-// characters). Shared by portable config import and Hub CRUD.
+// characters), or Unicode line/paragraph separators (U+2028, U+2029). Shared
+// by portable config import and Hub CRUD.
 func HasDisallowedNoteRune(s string) bool {
 	for _, r := range s {
-		if (unicode.IsControl(r) && r != '\n' && r != '\t') || unicode.Is(unicode.Cf, r) {
+		if (unicode.IsControl(r) && r != '\n' && r != '\t') || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
 			return true
 		}
 	}

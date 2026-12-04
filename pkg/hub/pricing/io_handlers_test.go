@@ -666,6 +666,14 @@ func TestHandlers_Import_DryRunDiffDetailsAndZeroRateFlags(t *testing.T) {
 		"claude-opus-4-6|default|0|100|2026-12-01T00:00:00Z",
 	}, resp.Diff.Overrides.ZeroRateKeys)
 
+	require.Len(t, resp.Diff.Overrides.AddedDetails, 1)
+	addedOv := resp.Diff.Overrides.AddedDetails[0]
+	assert.Equal(t, "claude-opus-4-6|default|0|100|2026-12-01T00:00:00Z", addedOv.Key)
+	assert.Equal(t, []ImportAddedField{
+		{Field: "input_per_1m", Value: "15", ZeroRate: false},
+		{Field: "output_per_1m", Value: "0", ZeroRate: true},
+	}, addedOv.Fields)
+
 	require.Len(t, resp.Diff.Overrides.ChangedDetails, 1)
 	ovDetail := resp.Diff.Overrides.ChangedDetails[0]
 	assert.Equal(t, "claude-sonnet-4-6|default|0|100|2026-12-01T00:00:00Z", ovDetail.Key)

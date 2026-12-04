@@ -189,6 +189,13 @@ func TestPricingService_ImportConfig_DecodesChangedDetailsAndZeroRateKeys(t *tes
 					"unchanged": 0,
 					"added_keys": ["new-zero|default|0|100|2026-12-01T00:00:00Z"],
 					"changed_keys": ["claude-sonnet-4-6|default|0|100|2026-12-01T00:00:00Z"],
+					"added_details": [{
+						"key": "new-zero|default|0|100|2026-12-01T00:00:00Z",
+						"fields": [
+							{"field": "input_per_1m", "value": "15"},
+							{"field": "output_per_1m", "value": "0", "zero_rate": true}
+						]
+					}],
 					"changed_details": [{
 						"key": "claude-sonnet-4-6|default|0|100|2026-12-01T00:00:00Z",
 						"changes": [{"field": "input_per_1m", "old": "3", "new": "0", "zero_rate": true}]
@@ -209,6 +216,12 @@ func TestPricingService_ImportConfig_DecodesChangedDetailsAndZeroRateKeys(t *tes
 		DryRun:  true,
 	})
 	require.NoError(t, err)
+	require.Len(t, res.Diff.Overrides.AddedDetails, 1)
+	assert.Equal(t, "input_per_1m", res.Diff.Overrides.AddedDetails[0].Fields[0].Field)
+	assert.Equal(t, "15", res.Diff.Overrides.AddedDetails[0].Fields[0].Value)
+	assert.Equal(t, "output_per_1m", res.Diff.Overrides.AddedDetails[0].Fields[1].Field)
+	assert.Equal(t, "0", res.Diff.Overrides.AddedDetails[0].Fields[1].Value)
+	assert.True(t, res.Diff.Overrides.AddedDetails[0].Fields[1].ZeroRate)
 	require.Len(t, res.Diff.Overrides.ChangedDetails, 1)
 	assert.Equal(t, "input_per_1m", res.Diff.Overrides.ChangedDetails[0].Changes[0].Field)
 	assert.Equal(t, "3", res.Diff.Overrides.ChangedDetails[0].Changes[0].Old)

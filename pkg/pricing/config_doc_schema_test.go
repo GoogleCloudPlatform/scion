@@ -229,6 +229,14 @@ func TestConfigDocument_DocsExampleAndSchemaStayInSync(t *testing.T) {
 			raw:  `{"format":"scion.pricing-config","version":1,"overrides":[{"model_key":"claude-sonnet-4-6","provider":"anthropic","effective_from":"2026-12-01T00:00:00Z","input_per_1m":" 2.5","output_per_1m":"2"}]}`,
 		},
 		{
+			name: "unicode line separator U+2028 in model_key rejected",
+			raw:  `{"format":"scion.pricing-config","version":1,"overrides":[{"model_key":"claude\u2028sonnet","provider":"anthropic","effective_from":"2026-12-01T00:00:00Z","input_per_1m":"1","output_per_1m":"2"}]}`,
+		},
+		{
+			name: "unicode paragraph separator U+2029 in alias rejected",
+			raw:  `{"format":"scion.pricing-config","version":1,"aliases":[{"alias":"my\u2029alias","model_key":"claude-sonnet-4-6"}]}`,
+		},
+		{
 			name: "mid-string uppercase model_key rejected",
 			raw:  `{"format":"scion.pricing-config","version":1,"overrides":[{"model_key":"acme-Model-x","provider":"acme","effective_from":"2026-12-01T00:00:00Z","input_per_1m":"1","output_per_1m":"2"}]}`,
 		},

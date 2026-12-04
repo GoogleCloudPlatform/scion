@@ -684,12 +684,30 @@ func TestParseAndValidateConfigDocument_ErrorBodyStaysUnder1MiB(t *testing.T) {
 	}
 	slashBuf.WriteString(`]}`)
 
+	// 3. Pathological unknown 4 KB keys made of '"' (quoted to '\"' in Message
+	// and '\\\"' on JSON wire -> ~1.6 MB without the 512 B message cap).
+	quoteKey := strings.Repeat(`"`, 4000)
+	quoteKeyJSON, err := json.Marshal(quoteKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var quoteBuf bytes.Buffer
+	quoteBuf.WriteString(`{"format":"scion.pricing-config","version":1,"overrides":[`)
+	for i := 0; i < 120; i++ {
+		if i > 0 {
+			quoteBuf.WriteByte(',')
+		}
+		fmt.Fprintf(&quoteBuf, `{%s:1,"model_key":"claude-sonnet-4-6","provider":"anthropic","effective_from":"2026-12-01T00:00:00Z","input_per_1m":"1","output_per_1m":"2"}`, quoteKeyJSON)
+	}
+	quoteBuf.WriteString(`]}`)
+
 	for _, tc := range []struct {
 		name string
 		body []byte
 	}{
 		{"del_timestamps", delBuf.Bytes()},
 		{"slash_unknown_keys", slashBuf.Bytes()},
+		{"long_escaped_unknown_keys", quoteBuf.Bytes()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if len(tc.body) > MaxConfigDocumentBytes {
@@ -699,6 +717,14 @@ func TestParseAndValidateConfigDocument_ErrorBodyStaysUnder1MiB(t *testing.T) {
 			var valErr *ConfigValidationError
 			if !errors.As(err, &valErr) || len(valErr.Problems) == 0 {
 				t.Fatalf("expected *ConfigValidationError, got %v", err)
+			}
+			for _, p := range valErr.Problems {
+				if len(p.Location) > MaxConfigProblemLocationBytes {
+					t.Fatalf("%s problem location exceeded cap: %d > %d", tc.name, len(p.Location), MaxConfigProblemLocationBytes)
+				}
+				if len(p.Message) > MaxConfigProblemMessageBytes {
+					t.Fatalf("%s problem message exceeded cap: %d > %d", tc.name, len(p.Message), MaxConfigProblemMessageBytes)
+				}
 			}
 			// Serialize in the exact Hub apierr.ErrorResponse shape.
 			envelope := map[string]any{

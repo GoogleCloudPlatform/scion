@@ -82,7 +82,7 @@ func TestAdminPricingExport_StdoutFileAndInvalidWarning(t *testing.T) {
 				Source: &pricing.ConfigSource{
 					HubRevision: 3,
 					ConfigValid: &valid,
-					ConfigError: "dangling alias",
+					ConfigError: "dangling\x1b[31m alias",
 				},
 			},
 			Raw:         raw,
@@ -98,7 +98,8 @@ func TestAdminPricingExport_StdoutFileAndInvalidWarning(t *testing.T) {
 	require.NoError(t, runAdminPricingExport(c, nil))
 	assert.Contains(t, outBuf.String(), `"scion.pricing-config"`)
 	assert.Contains(t, errBuf.String(), "Warning:")
-	assert.Contains(t, errBuf.String(), "dangling alias")
+	assert.Contains(t, errBuf.String(), `"dangling\x1b[31m alias"`)
+	assert.NotContains(t, errBuf.String(), "\x1b[31m", "config_error must be quoted to prevent ANSI escape injection")
 
 	// 2. Export to -o file writes via privatefs.
 	outFile := filepath.Join(t.TempDir(), "pricing.json")
@@ -394,6 +395,15 @@ func TestAdminPricingImport_RendersChangedDetailsAndZeroRateWarningsQuoted(t *te
 						Changed:     1,
 						AddedKeys:   []string{"added-zero|default|0|100|2026-12-01T00:00:00Z"},
 						ChangedKeys: []string{"claude-sonnet-4-6|default|0|100|2026-12-01T00:00:00Z"},
+						AddedDetails: []hubclient.PricingImportAddedRow{
+							{
+								Key: "added-zero|default|0|100|2026-12-01T00:00:00Z",
+								Fields: []hubclient.PricingImportAddedField{
+									{Field: "input_per_1m", Value: "15"},
+									{Field: "output_per_1m", Value: "0", ZeroRate: true},
+								},
+							},
+						},
 						ChangedDetails: []hubclient.PricingImportRowChange{
 							{
 								Key: "claude-sonnet-4-6|default|0|100|2026-12-01T00:00:00Z",
@@ -422,6 +432,8 @@ func TestAdminPricingImport_RendersChangedDetailsAndZeroRateWarningsQuoted(t *te
 
 	out := outBuf.String()
 	assert.Contains(t, out, `+ "added-zero|default|0|100|2026-12-01T00:00:00Z" [WARNING: rate set to 0]`)
+	assert.Contains(t, out, `      input_per_1m: "15"`)
+	assert.Contains(t, out, `      output_per_1m: "0" [WARNING: rate set to 0]`)
 	assert.Contains(t, out, `input_per_1m: "3" -> "0" [WARNING: rate set to 0]`)
 	assert.Contains(t, out, `notes: "old\x1b[31mnote" -> "new\nnote"`)
 	assert.NotContains(t, out, "\x1b[31m", "raw ANSI escape must not appear in rendered diff values")

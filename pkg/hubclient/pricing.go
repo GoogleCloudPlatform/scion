@@ -85,6 +85,19 @@ type PricingImportRowChange struct {
 	Changes []PricingImportFieldChange `json:"changes"`
 }
 
+// PricingImportAddedField describes a single field value on an added row.
+type PricingImportAddedField struct {
+	Field    string `json:"field"`
+	Value    string `json:"value"`
+	ZeroRate bool   `json:"zero_rate,omitempty"`
+}
+
+// PricingImportAddedRow describes the key fields (such as rates) for one added row.
+type PricingImportAddedRow struct {
+	Key    string                    `json:"key"`
+	Fields []PricingImportAddedField `json:"fields"`
+}
+
 // PricingImportDiffSection summarizes changes for overrides or aliases.
 type PricingImportDiffSection struct {
 	Added          int                      `json:"added"`
@@ -94,6 +107,7 @@ type PricingImportDiffSection struct {
 	AddedKeys      []string                 `json:"added_keys,omitempty"`
 	ChangedKeys    []string                 `json:"changed_keys,omitempty"`
 	RemovedKeys    []string                 `json:"removed_keys,omitempty"`
+	AddedDetails   []PricingImportAddedRow  `json:"added_details,omitempty"`
 	ChangedDetails []PricingImportRowChange `json:"changed_details,omitempty"`
 	ZeroRateKeys   []string                 `json:"zero_rate_keys,omitempty"`
 }
