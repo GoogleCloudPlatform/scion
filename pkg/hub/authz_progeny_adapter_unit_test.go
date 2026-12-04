@@ -32,28 +32,25 @@ func pureExecAgent(id, projectID string, ancestry []string) AgentIdentity {
 	return pureAgentToken(id, projectID, ancestry, pureAllRegisteredAgentScopes())
 }
 
-type pureSourceOwnerStore struct {
-	store.Store
-	users   map[string]*store.User
-	agents  map[string]*store.Agent
-	userErr map[string]bool
-}
-
-func (s *pureSourceOwnerStore) GetUser(ctx context.Context, id string) (*store.User, error) {
-	if s.userErr[id] {
-		return nil, errors.New("user lookup unavailable")
+func newPureSourceOwnerStore(base store.Store, users map[string]*store.User, agents map[string]*store.Agent, userErr map[string]bool) *hubstorefakes.HookStore {
+	return &hubstorefakes.HookStore{
+		Store: base,
+		OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
+			if userErr[id] {
+				return nil, errors.New("user lookup unavailable")
+			}
+			if u, ok := users[id]; ok {
+				return u, nil
+			}
+			return base.GetUser(ctx, id)
+		},
+		OnGetAgent: func(ctx context.Context, id string) (*store.Agent, error) {
+			if a, ok := agents[id]; ok {
+				return a, nil
+			}
+			return base.GetAgent(ctx, id)
+		},
 	}
-	if u, ok := s.users[id]; ok {
-		return u, nil
-	}
-	return s.Store.GetUser(ctx, id)
-}
-
-func (s *pureSourceOwnerStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
-	if a, ok := s.agents[id]; ok {
-		return a, nil
-	}
-	return s.Store.GetAgent(ctx, id)
 }
 
 type pureLookupFaultConfig struct {
@@ -310,15 +307,15 @@ func TestRelationshipRules_ProgenySourceOwnerLookupAndAgentOwner(t *testing.T) {
 	lookupErrOwner := pureTID("srcdec-owner-error")
 	okAgent := pureTID("srcdec-agent-ok")
 	suspAgent := pureTID("srcdec-agent-root-susp")
-	st := &pureSourceOwnerStore{
-		Store: f.store,
-		users: map[string]*store.User{suspendedRoot: {ID: suspendedRoot, Status: "suspended"}},
-		agents: map[string]*store.Agent{
+	st := newPureSourceOwnerStore(
+		f.store,
+		map[string]*store.User{suspendedRoot: {ID: suspendedRoot, Status: "suspended"}},
+		map[string]*store.Agent{
 			okAgent:   {ID: okAgent, ProjectID: f.projectAlpha.ID, Ancestry: []string{activeRoot, okAgent}},
 			suspAgent: {ID: suspAgent, Ancestry: []string{suspendedRoot, suspAgent}},
 		},
-		userErr: map[string]bool{lookupErrOwner: true},
-	}
+		map[string]bool{lookupErrOwner: true},
+	)
 	authz := newPureAuthz(st)
 	pureReleaseBuiltinProgenyAdapter(t, authz, "secret")
 	optIn := func(id, owner string) SharingSource {
