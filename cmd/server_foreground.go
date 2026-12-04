@@ -4994,6 +4994,7 @@ func initWebServer(ctx context.Context, cfg *config.GlobalConfig, hubSrv *hub.Se
 		// jittered per stream by the web server.
 		SSEMaxConnectionAge:  sseMaxConnectionAgeSetting(cfg),
 		SSEHeartbeatInterval: sseHeartbeatIntervalSetting(cfg),
+		SSEMaxStreamsPerUser: sseMaxStreamsPerUserSetting(cfg),
 
 		ProxyDriverPrincipals:    webProxyDrivers,
 		ProxyDriverTokenAudience: cfg.Auth.Proxy.ProxyDriverTokenAudience(),

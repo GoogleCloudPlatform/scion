@@ -282,6 +282,11 @@ type WebServerConfig struct {
 	// event. Defaults to config.SSEDefaultHeartbeatInterval (30s) when zero
 	// or negative.
 	SSEHeartbeatInterval time.Duration
+	// SSEMaxStreamsPerUser is the maximum concurrent events streams one user
+	// may hold on this hub instance (ptone/scion#5232). Defaults to
+	// config.SSEDefaultMaxStreamsPerUser (8) when zero; negative disables
+	// the cap (tests).
+	SSEMaxStreamsPerUser int
 
 	// PerfTrace turns on performance tracing for the SSE endpoint
 	// (server.hub.perf_trace): connect-time wildcard expansion and subject
@@ -890,6 +895,14 @@ func NewWebServer(cfg WebServerConfig) *WebServer {
 	if cfg.DevAuthToken != "" {
 		ws.devSignIn = newDevSignInCodes()
 	}
+
+	maxStreamsPerUser := cfg.SSEMaxStreamsPerUser
+	if maxStreamsPerUser == 0 {
+		maxStreamsPerUser = config.SSEDefaultMaxStreamsPerUser
+	} else if maxStreamsPerUser < 0 {
+		maxStreamsPerUser = 0
+	}
+	ws.streams.SetMaxStreamsPerUser(maxStreamsPerUser)
 
 	// Initialize session store
 	ring := cfg.SigningRing
@@ -2448,6 +2461,27 @@ func (ws *WebServer) sseMaxAge() time.Duration {
 	return config.JitterLifetime(base, 1, u())
 }
 
+// sseWriteTimeout bounds a single SSE frame write + flush so an abandoned
+// proxy or stalled TCP connection fails promptly instead of blocking the
+// handler goroutine indefinitely (ptone/scion#5109).
+const sseWriteTimeout = 10 * time.Second
+
+// writeSSEFrame writes frame to w and flushes it under a bounded per-write
+// deadline, clearing the deadline afterward so idle intervals remain
+// unbounded. ResponseWriters that do not support deadlines (such as
+// httptest.ResponseRecorder) are handled transparently.
+func writeSSEFrame(w http.ResponseWriter, flusher http.Flusher, rc *http.ResponseController, frame string) (int, error) {
+	deadlineSet := rc != nil && rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout)) == nil
+	n, err := fmt.Fprint(w, frame)
+	if err == nil {
+		flusher.Flush()
+	}
+	if deadlineSet {
+		_ = rc.SetWriteDeadline(time.Time{})
+	}
+	return n, err
+}
+
 // handleSSE serves the Server-Sent Events endpoint. It subscribes to the
 // configured EventPublisher and streams matching events to the browser.
 //
@@ -2580,19 +2614,22 @@ func (ws *WebServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 		ws.logger().Debug("Failed to clear write deadline for SSE", "error", err)
 	}
 
+	// Register the stream before subscribing (ptone/scion#5227, #5231, #5232):
+	// if this request supersedes an earlier stream with the same
+	// (user, browser, tab, kind) key or exceeds the per-user cap, the older
+	// stream is signaled to close before the new subscription is installed.
+	// Close runs on every exit path below, with the reason set where the loop
+	// returns; a panic is reported as a client close.
+	stream := ws.streams.RegisterWithLogger(eventStreamKeyFromRequest(r), len(subjects), ws.logger())
+	closeReason := eventstreams.CloseClient
+	defer func() { stream.Close(closeReason, ws.logger()) }()
+
 	// Install the subscription before flushing headers: EventSource can start
 	// its metadata snapshot as soon as the client observes the open stream.
 	// Opt into stalled-subscriber eviction: browser SSE clients reconnect and
 	// resync on EOF.
 	ch, wasEvicted, unsubscribe := subscribeEvictable(ws.events, subjects...)
 	defer unsubscribe()
-
-	// Register the stream (ptone/scion#5227) and close it on every exit
-	// path below, with the reason set where the loop returns. A panic is
-	// reported as a client close.
-	stream := ws.streams.Register(eventStreamKeyFromRequest(r), len(subjects))
-	closeReason := eventstreams.CloseClient
-	defer func() { stream.Close(closeReason, ws.logger()) }()
 
 	// The stream also ends when the server begins shutting down, so it
 	// does not hold the HTTP drain (ptone/scion#5054).
@@ -2721,9 +2758,15 @@ func (ws *WebServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 			//   data: {"subject":"project.xxx.agent.created","data":{...}}
 			// The client's SSEClient listens for event type "update" and
 			// the StateManager parses the subject to route the event.
-			n, _ := fmt.Fprintf(w, "id: %d\nevent: update\ndata: {\"subject\":%q,\"data\":%s}\n\n",
-				eventID, evt.Subject, evt.Data)
-			flusher.Flush()
+			n, writeErr := writeSSEFrame(w, flusher, rc, fmt.Sprintf("id: %d\nevent: update\ndata: {\"subject\":%q,\"data\":%s}\n\n",
+				eventID, evt.Subject, evt.Data))
+			if writeErr != nil {
+				if n > 0 {
+					stream.RecordBytes(n)
+				}
+				closeReason = eventstreams.CloseClient
+				return
+			}
 			stream.RecordEvent(n)
 			if trace != nil {
 				trace.addSSEEvent(time.Since(writeStart))
@@ -2732,6 +2775,17 @@ func (ws *WebServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 			if recheckMembership(evt, ok) {
 				return
 			}
+		case reason := <-stream.Evicted():
+			supersededReason := "tab"
+			if reason == eventstreams.CloseCap {
+				supersededReason = "cap"
+			}
+			n, _ := writeSSEFrame(w, flusher, rc, fmt.Sprintf("event: superseded\ndata: {\"reason\":%q}\n\n", supersededReason))
+			if n > 0 {
+				stream.RecordBytes(n)
+			}
+			closeReason = reason
+			return
 		case <-heartbeat.C:
 			if tiSession && !ws.sseTestIdentitySessionStillValid(r) {
 				closeReason = eventstreams.CloseSessionEnded
@@ -2740,9 +2794,14 @@ func (ws *WebServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 			// A named event rather than an SSE comment: browsers never pass
 			// comments to page code, so the client could not observe them.
 			// No id line, so Last-Event-ID and update ids are unaffected.
-			n, _ := fmt.Fprintf(w, "event: heartbeat\ndata: %d\n\n", time.Now().UnixMilli())
-			flusher.Flush()
-			stream.RecordBytes(n)
+			n, writeErr := writeSSEFrame(w, flusher, rc, fmt.Sprintf("event: heartbeat\ndata: %d\n\n", time.Now().UnixMilli()))
+			if n > 0 {
+				stream.RecordBytes(n)
+			}
+			if writeErr != nil {
+				closeReason = eventstreams.CloseClient
+				return
+			}
 		case <-tiDeadline:
 			closeReason = eventstreams.CloseSessionEnded
 			return
@@ -2750,9 +2809,10 @@ func (ws *WebServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 			// Send a reconnect hint so clients can distinguish a
 			// server-initiated close from an error, then return to
 			// close the connection cleanly.
-			n, _ := fmt.Fprintf(w, "event: reconnect\ndata: {}\n\n")
-			flusher.Flush()
-			stream.RecordBytes(n)
+			n, _ := writeSSEFrame(w, flusher, rc, "event: reconnect\ndata: {}\n\n")
+			if n > 0 {
+				stream.RecordBytes(n)
+			}
 			closeReason = eventstreams.CloseMaxAge
 			return
 		case <-streamCtx.Done():

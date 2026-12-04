@@ -408,3 +408,123 @@ func TestStreamMaxAge(t *testing.T) {
 		t.Errorf("close log max_age_ms without SetMaxAge = %v, want 0", recs[1]["max_age_ms"])
 	}
 }
+
+func TestRegistrySupersedeSameKey(t *testing.T) {
+	var r Registry
+	lg := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+
+	s1 := r.Register(Key{UserID: "alice", BrowserID: "b1", TabID: "t1", Kind: KindView, ConnID: "c1"}, 1)
+	defer s1.Close(CloseClient, lg)
+	// Different tab, different kind, different user, and missing client IDs must not supersede s1.
+	sDiffTab := r.Register(Key{UserID: "alice", BrowserID: "b1", TabID: "t2", Kind: KindView, ConnID: "c2"}, 1)
+	defer sDiffTab.Close(CloseClient, lg)
+	sDiffKind := r.Register(Key{UserID: "alice", BrowserID: "b1", TabID: "t1", Kind: KindAgentFeed, ConnID: "c3"}, 1)
+	defer sDiffKind.Close(CloseClient, lg)
+	sDiffUser := r.Register(Key{UserID: "bob", BrowserID: "b1", TabID: "t1", Kind: KindView, ConnID: "c4"}, 1)
+	defer sDiffUser.Close(CloseClient, lg)
+	sNoIDs := r.Register(Key{UserID: "alice", Kind: KindView, ConnID: "c5"}, 1)
+	defer sNoIDs.Close(CloseClient, lg)
+
+	select {
+	case reason := <-s1.Evicted():
+		t.Fatalf("s1 unexpectedly evicted with %q", reason)
+	default:
+	}
+
+	// Same (user, browser, tab, kind) supersedes s1 only.
+	s2 := r.Register(Key{UserID: "alice", BrowserID: "b1", TabID: "t1", Kind: KindView, ConnID: "c6"}, 1)
+	defer s2.Close(CloseClient, lg)
+
+	select {
+	case reason := <-s1.Evicted():
+		if reason != CloseSuperseded {
+			t.Fatalf("s1 evicted reason = %q, want %q", reason, CloseSuperseded)
+		}
+	default:
+		t.Fatalf("s1 was not signaled for supersede")
+	}
+
+	for name, other := range map[string]*Stream{
+		"diffTab":  sDiffTab,
+		"diffKind": sDiffKind,
+		"diffUser": sDiffUser,
+		"noIDs":    sNoIDs,
+		"s2":       s2,
+	} {
+		select {
+		case reason := <-other.Evicted():
+			t.Errorf("%s unexpectedly evicted with %q", name, reason)
+		default:
+		}
+	}
+}
+
+func TestRegistryPerUserCap(t *testing.T) {
+	r, reader := newMeteredRegistry(t)
+	r.SetMaxStreamsPerUser(2)
+	now := time.Unix(2000, 0)
+	r.clock = func() time.Time { return now }
+	logs := &logCapture{}
+	lg := logs.logger()
+
+	s1 := r.RegisterWithLogger(Key{UserID: "alice", BrowserID: "b1", TabID: "t1", Kind: KindView, ConnID: "c1"}, 1, lg)
+	now = now.Add(time.Second)
+	s2 := r.RegisterWithLogger(Key{UserID: "alice", BrowserID: "b1", TabID: "t2", Kind: KindAgentFeed, ConnID: "c2"}, 1, lg)
+	now = now.Add(time.Second)
+	// Different user has an independent cap.
+	sBob := r.RegisterWithLogger(Key{UserID: "bob", BrowserID: "b1", TabID: "t1", Kind: KindView, ConnID: "c3"}, 1, lg)
+	defer sBob.Close(CloseClient, lg)
+
+	// Navigating in tab t2 at the cap supersedes t2 instead of evicting t1 or hitting the cap.
+	now = now.Add(time.Second)
+	s2New := r.RegisterWithLogger(Key{UserID: "alice", BrowserID: "b1", TabID: "t2", Kind: KindAgentFeed, ConnID: "c4"}, 1, lg)
+	defer s2New.Close(CloseClient, lg)
+	select {
+	case reason := <-s2.Evicted():
+		if reason != CloseSuperseded {
+			t.Fatalf("s2 evicted reason = %q, want %q", reason, CloseSuperseded)
+		}
+	default:
+		t.Fatalf("s2 was not superseded")
+	}
+	s2.Close(CloseSuperseded, lg)
+	select {
+	case reason := <-s1.Evicted():
+		t.Fatalf("s1 unexpectedly evicted on tab t2 supersede: %q", reason)
+	default:
+	}
+
+	// Opening a third distinct tab exceeds cap=2 and evicts oldest (s1).
+	now = now.Add(time.Second)
+	s3 := r.RegisterWithLogger(Key{UserID: "alice", BrowserID: "b1", TabID: "t3", Kind: KindView, ConnID: "c5"}, 1, lg)
+	defer s3.Close(CloseClient, lg)
+
+	select {
+	case reason := <-s1.Evicted():
+		if reason != CloseCap {
+			t.Fatalf("s1 evicted reason = %q, want %q", reason, CloseCap)
+		}
+	default:
+		t.Fatalf("s1 was not evicted on cap overflow")
+	}
+	s1.Close(CloseCap, lg)
+
+	// One Warn log line "sse cap reached" and one cap_reached counter increment.
+	recs := logs.records(t)
+	var capLogs []map[string]any
+	for _, rec := range recs {
+		if rec["msg"] == "sse cap reached" {
+			capLogs = append(capLogs, rec)
+		}
+	}
+	if len(capLogs) != 1 {
+		t.Fatalf("cap warn logs = %d, want 1 (%v)", len(capLogs), capLogs)
+	}
+	if capLogs[0]["level"] != "WARN" || capLogs[0]["user_id"] != "alice" || capLogs[0]["conn_id"] != "c1" || capLogs[0]["cap"] != float64(2) {
+		t.Errorf("unexpected cap log fields: %v", capLogs[0])
+	}
+	gotCap := int64Points(t, reader, ssemetrics.MetricCapReached)
+	if gotCap["kind=view"] != 1 {
+		t.Errorf("cap_reached = %v, want kind=view: 1", gotCap)
+	}
+}

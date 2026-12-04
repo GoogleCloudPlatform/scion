@@ -203,6 +203,7 @@ Settings for the browser events stream (`/events`, server-sent events), which th
 | :--- | :--- | :--- | :--- |
 | `max_connection_age` | duration | `"10m"` | Maximum age of an events stream. At that age the Hub sends a `reconnect` event and closes the stream, and the browser reconnects at once. Each stream gets its own age between 80% and 120% of this value, so streams opened together do not all reconnect together. When [`platform_request_timeout`](#platform-request-timeout) is set, the value is first lowered to 0.8 of it. Between `"1m"` and `"24h"`. Env: `SCION_SERVER_HUB_SSE_MAXCONNECTIONAGE`. |
 | `heartbeat_interval` | duration | `"30s"` | Interval between the heartbeat events of an events stream. The web client treats a stream that has been silent for 75 seconds as dead, so the maximum is `"1m"`. Between `"5s"` and `"1m"`. Env: `SCION_SERVER_HUB_SSE_HEARTBEATINTERVAL`. |
+| `max_streams_per_user` | integer | `8` | Maximum concurrent events streams one user may hold on a single Hub instance. When exceeded, the Hub closes the user's oldest stream with `event: superseded` (`{"reason":"cap"}`), logs a warning, and increments `scion.hub.sse.cap_reached`. Between `1` and `1000`. Env: `SCION_SERVER_HUB_SSE_MAXSTREAMSPERUSER`. |
 
 Each stream's maximum age is recorded on the stream and appears as `max_age_ms` in its `events stream closed` log line.
 

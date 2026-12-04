@@ -520,6 +520,7 @@ export type StateEventType =
   | 'brokers-updated'
   | 'connected'
   | 'disconnected'
+  | 'sse-paused'
   | 'scope-changed'
   | 'notification-created'
   | 'inbox-changed'
@@ -671,7 +672,8 @@ export class StateManager extends EventTarget {
    */
   private completeFlag: 'full' | 'compact' | null = null;
 
-  private sseClient = new SSEClient();
+  private sseClient = new SSEClient('/events', { kind: 'view' });
+  private ssePaused = false;
 
   /**
    * Current user's ID, set once by the app bootstrap. DM messages, member
@@ -711,6 +713,32 @@ export class StateManager extends EventTarget {
       this.sawDisconnectThisGeneration = true;
       this.notify('disconnected');
     });
+
+    this.sseClient.addEventListener('paused', (event) => {
+      this.ssePaused = event.detail.paused;
+      this.notify('sse-paused');
+    });
+
+    this.sseClient.addEventListener('poll-resync', () => {
+      this.notify('agents-resync');
+    });
+  }
+
+  /** Whether live SSE updates are paused due to the per-user stream cap. */
+  get isSsePaused(): boolean {
+    return this.ssePaused;
+  }
+
+  /** Reopen the SSE stream when live updates were paused due to the per-user cap. */
+  resumeSseFromPause(): void {
+    if (!this.state.scope) return;
+    const subjects = this.subjectsForScope(this.state.scope);
+    if (subjects.length === 0) return;
+    const kind = this.state.scope.type === 'agent-feed' ? 'agent-feed' : 'view';
+    this.connectedGeneration = null;
+    this.sawDisconnectThisGeneration = true;
+    this.sseClient.setKind(kind);
+    this.sseClient.connect(subjects);
   }
 
   /** The signed-in user's id, or '' before it is known. */
@@ -802,6 +830,8 @@ export class StateManager extends EventTarget {
 
     const subjects = this.subjectsForScope(scope);
     if (subjects.length > 0) {
+      const kind = scope.type === 'agent-feed' ? 'agent-feed' : 'view';
+      this.sseClient.setKind(kind);
       this.sseClient.connect(subjects);
     }
 

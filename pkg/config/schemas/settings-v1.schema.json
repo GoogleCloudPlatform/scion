@@ -2124,6 +2124,14 @@
               "description": "Interval between events stream heartbeats. The web client treats a stream that has been silent for 75s as dead (e.g. '30s'; default '30s', between '5s' and '1m').",
               "x-env-var": "SCION_SERVER_HUB_SSE_HEARTBEATINTERVAL",
               "x-since": "1"
+            },
+            "max_streams_per_user": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "description": "Maximum concurrent events streams one user may hold on a single hub instance. When exceeded, the hub closes the user's oldest stream with event: superseded (reason cap), logs a warning, and increments scion.hub.sse.cap_reached (default 8, between 1 and 1000).",
+              "x-env-var": "SCION_SERVER_HUB_SSE_MAXSTREAMSPERUSER",
+              "x-since": "1"
             }
           }
         },

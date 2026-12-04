@@ -32,9 +32,10 @@ interface Batch {
 }
 
 // The Hub limits each subject to 256 characters, but has no subject-count cap.
-// Keep encoded query strings under 1800 characters for proxy/request-line headroom.
+// Keep encoded query strings under 1700 characters so the full URL (including
+// browser, tab, and kind identity params) stays well under 2000 characters.
 // This is a transport batch size, never a retained-session limit.
-const QUERY_BUDGET = 1800;
+const QUERY_BUDGET = 1700;
 const SNAPSHOT_CONCURRENCY = 4;
 
 export class TerminalMetadata {
@@ -192,7 +193,12 @@ export class TerminalMetadata {
   }
 
   private connectBatch(entries: Entry[]): void {
-    const client = new SSEClient(new URL('events', this.hubUrl).href);
+    const client = new SSEClient(new URL('events', this.hubUrl).href, {
+      kind: 'terminal-metadata',
+      // Only the primary batch sends tab_id so overflow batches do not
+      // supersede batch 0 on the server.
+      includeTabId: this.batches.length === 0,
+    });
     const batch: Batch = { client, entries, diagnosed: false, blocked: false };
     this.batches.push(batch);
     const current = (): boolean => this.batches.includes(batch);

@@ -191,6 +191,8 @@ func TestSSESettings_EnvMapping(t *testing.T) {
 			"server.hub.sse.max_connection_age", "hub.sse.maxConnectionAge"},
 		{[]string{"server", "hub", "sse", "heartbeat_interval"}, "SCION_SERVER_HUB_SSE_HEARTBEATINTERVAL",
 			"server.hub.sse.heartbeat_interval", "hub.sse.heartbeatInterval"},
+		{[]string{"server", "hub", "sse", "max_streams_per_user"}, "SCION_SERVER_HUB_SSE_MAXSTREAMSPERUSER",
+			"server.hub.sse.max_streams_per_user", "hub.sse.maxStreamsPerUser"},
 		{[]string{"server", "hub", "platform_request_timeout"}, "SCION_SERVER_HUB_PLATFORMREQUESTTIMEOUT",
 			"server.hub.platform_request_timeout", "hub.platformRequestTimeout"},
 	}
@@ -205,15 +207,17 @@ func TestSSESettings_EnvMapping(t *testing.T) {
 
 	t.Setenv("SCION_SERVER_HUB_SSE_MAXCONNECTIONAGE", "5m")
 	t.Setenv("SCION_SERVER_HUB_SSE_HEARTBEATINTERVAL", "20s")
+	t.Setenv("SCION_SERVER_HUB_SSE_MAXSTREAMSPERUSER", "12")
 	t.Setenv("SCION_SERVER_HUB_PLATFORMREQUESTTIMEOUT", "900s")
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
 	configPath := filepath.Join(tmpDir, "settings.yaml")
-	require.NoError(t, os.WriteFile(configPath, []byte("schema_version: \"1\"\nserver:\n  hub:\n    platform_request_timeout: 3600s\n    sse:\n      max_connection_age: 20m\n      heartbeat_interval: 40s\n"), 0644))
+	require.NoError(t, os.WriteFile(configPath, []byte("schema_version: \"1\"\nserver:\n  hub:\n    platform_request_timeout: 3600s\n    sse:\n      max_connection_age: 20m\n      heartbeat_interval: 40s\n      max_streams_per_user: 4\n"), 0644))
 	cfg, err := LoadGlobalConfig(configPath)
 	require.NoError(t, err)
 	assert.Equal(t, "5m", cfg.Hub.SSE.MaxConnectionAge, "the env var overrides the file")
 	assert.Equal(t, "20s", cfg.Hub.SSE.HeartbeatInterval)
+	assert.Equal(t, 12, cfg.Hub.SSE.MaxStreamsPerUser)
 	assert.Equal(t, "900s", cfg.Hub.PlatformRequestTimeout)
 }
 
@@ -237,13 +241,14 @@ func TestLoadGlobalConfig_SSESettings(t *testing.T) {
 // not written.
 func TestSSESettings_V1RoundTrip(t *testing.T) {
 	gc := &GlobalConfig{}
-	gc.Hub.SSE = HubSSEConfig{MaxConnectionAge: "15m", HeartbeatInterval: "25s"}
+	gc.Hub.SSE = HubSSEConfig{MaxConnectionAge: "15m", HeartbeatInterval: "25s", MaxStreamsPerUser: 16}
 	gc.Hub.PlatformRequestTimeout = "900s"
 	v1 := ConvertGlobalToV1ServerConfig(gc)
 	require.NotNil(t, v1.Hub)
 	require.NotNil(t, v1.Hub.SSE)
 	assert.Equal(t, "15m", v1.Hub.SSE.MaxConnectionAge)
 	assert.Equal(t, "25s", v1.Hub.SSE.HeartbeatInterval)
+	assert.Equal(t, 16, v1.Hub.SSE.MaxStreamsPerUser)
 	assert.Equal(t, "900s", v1.Hub.PlatformRequestTimeout)
 	back := ConvertV1ServerToGlobalConfig(v1)
 	assert.Equal(t, gc.Hub.SSE, back.Hub.SSE)
@@ -252,6 +257,23 @@ func TestSSESettings_V1RoundTrip(t *testing.T) {
 	empty := ConvertGlobalToV1ServerConfig(&GlobalConfig{})
 	assert.Nil(t, empty.Hub.SSE, "an unset block is not written")
 	assert.Empty(t, empty.Hub.PlatformRequestTimeout)
+}
+
+func TestHubSSEConfig_MaxStreamsPerUserValidation(t *testing.T) {
+	n, err := (HubSSEConfig{}).EffectiveMaxStreamsPerUser()
+	require.NoError(t, err)
+	assert.Equal(t, SSEDefaultMaxStreamsPerUser, n)
+
+	n, err = (HubSSEConfig{MaxStreamsPerUser: 1}).EffectiveMaxStreamsPerUser()
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+
+	n, err = (HubSSEConfig{MaxStreamsPerUser: SSEMaxMaxStreamsPerUser}).EffectiveMaxStreamsPerUser()
+	require.NoError(t, err)
+	assert.Equal(t, SSEMaxMaxStreamsPerUser, n)
+
+	assert.ErrorContains(t, (HubSSEConfig{MaxStreamsPerUser: -1}).Validate(), "server.hub.sse.max_streams_per_user")
+	assert.ErrorContains(t, (HubSSEConfig{MaxStreamsPerUser: SSEMaxMaxStreamsPerUser + 1}).Validate(), "server.hub.sse.max_streams_per_user")
 }
 
 // The ingress cap ceiling is the top of the jitter range: every jittered

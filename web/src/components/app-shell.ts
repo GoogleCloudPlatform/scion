@@ -34,6 +34,7 @@ import { showAccessDeniedToast } from '../utils/access-denied.js';
 import { performLogout } from '../utils/auth.js';
 import { setDocumentTitle, PAGE_TITLE_EVENT } from '../client/page-title.js';
 import type { PageTitleDetail } from '../client/page-title.js';
+import { stateManager } from '../client/state.js';
 import { enterAppFrame, exitAppFrame } from './shared/app-frame.js';
 import {
   agentSecretsEnabled,
@@ -141,6 +142,12 @@ export class ScionApp extends LitElement {
   /** Bound listener references for cleanup */
   private _accessDeniedHandler = this.handleAccessDenied.bind(this);
   private _pageTitleHandler = this.handlePageTitle.bind(this);
+  private _ssePausedHandler = (): void => {
+    this._ssePaused = stateManager.isSsePaused;
+  };
+
+  @state()
+  private _ssePaused = false;
 
   /** The test-hub banner's status (shared/test-hub-banner.ts). */
   private _testHubBanner = new TestHubBannerController(this);
@@ -154,6 +161,33 @@ export class ScionApp extends LitElement {
       height: var(--scion-app-height, 100dvh);
       background: var(--scion-bg, #f8fafc);
       touch-action: manipulation;
+    }
+
+    .sse-paused-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.375rem 1rem;
+      background: var(--scion-surface);
+      border-bottom: 1px solid var(--scion-border);
+      color: var(--scion-text-muted);
+      font-size: 0.8125rem;
+    }
+
+    .sse-paused-resume {
+      background: transparent;
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      color: var(--scion-text);
+      font-size: 0.75rem;
+      padding: 0.1875rem 0.625rem;
+      cursor: pointer;
+    }
+
+    .sse-paused-resume:hover {
+      border-color: var(--scion-primary);
+      color: var(--scion-primary);
     }
 
     /* Desktop sidebar */
@@ -298,6 +332,8 @@ export class ScionApp extends LitElement {
   override connectedCallback(): void {
     super.connectedCallback();
     enterAppFrame();
+    this._ssePaused = stateManager.isSsePaused;
+    stateManager.addEventListener('sse-paused', this._ssePausedHandler);
     window.addEventListener('scion:access-denied', this._accessDeniedHandler as EventListener);
     this.addEventListener(PAGE_TITLE_EVENT, this._pageTitleHandler as EventListener);
     this.updateDocumentTitle();
@@ -311,6 +347,7 @@ export class ScionApp extends LitElement {
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     exitAppFrame();
+    stateManager.removeEventListener('sse-paused', this._ssePausedHandler);
     window.removeEventListener('scion:access-denied', this._accessDeniedHandler as EventListener);
     this.removeEventListener(PAGE_TITLE_EVENT, this._pageTitleHandler as EventListener);
   }
@@ -402,6 +439,18 @@ export class ScionApp extends LitElement {
               >${this._viewAsMemberBanner.renderViewAsMemberBanner(this.user)}`
           : nothing}
         ${renderTestIdentityChip(this.user)}
+        ${this._ssePaused
+          ? html`<div class="sse-paused-banner" role="status" aria-live="polite">
+              <span>Live updates paused (stream limit reached). Refreshing every 60s.</span>
+              <button
+                type="button"
+                class="sse-paused-resume"
+                @click=${(): void => stateManager.resumeSseFromPause()}
+              >
+                Resume
+              </button>
+            </div>`
+          : nothing}
         <scion-header
           .user=${this.user}
           .currentPath=${this.currentPath}
