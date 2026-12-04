@@ -5,7 +5,11 @@
 #   - Dedicated transfer SA (`google_service_account.warehouse_transfer[0]`).
 #   - Project DTS service agent (`service-<project_number>@gcp-sa-bigquerydatatransfer.iam.gserviceaccount.com`)
 #     receives `roles/iam.serviceAccountTokenCreator` ONLY on the dedicated
-#     transfer SA so DTS can impersonate it.
+#     transfer SA so DTS can impersonate it. (Project-wide
+#     `roles/bigquerydatatransfer.serviceAgent` is a one-time project bootstrap
+#     prerequisite documented in README.md — intentionally not managed inside
+#     this per-hub module so destroying one hub in a shared project cannot
+#     revoke the project-wide DTS service agent role.)
 #   - Transfer SA receives `roles/storage.objectViewer` on `var.bucket_name`
 #     CONDITIONED strictly to `<hub_id>/analytics/v1/` (both `objects.get` via
 #     `resource.name.startsWith(...)` and bucket `objects.list` via

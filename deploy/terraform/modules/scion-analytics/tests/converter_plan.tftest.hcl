@@ -58,6 +58,43 @@ run "default_plan_wires_iam_job_and_scheduler" {
     error_message = "converter_object_creator.condition[0].expression must exactly match the 3 output-prefix-only CEL expression (no raw write, no broadening clause)."
   }
 
+  assert {
+    condition     = google_storage_bucket_iam_member.converter_folder_creator.role == "roles/storage.objectCreator"
+    error_message = "converter HNS folder creator grant must use roles/storage.objectCreator (create-only, no folder rename/delete)."
+  }
+
+  assert {
+    condition     = google_storage_bucket_iam_member.converter_folder_creator.bucket == var.bucket_name
+    error_message = "converter HNS folder creator grant must target var.bucket_name."
+  }
+
+  assert {
+    condition = google_storage_bucket_iam_member.converter_folder_creator.condition[0].expression == join(" || ", [
+      "resource.name.startsWith(\"projects/_/buckets/${var.bucket_name}/folders/${var.hub_id}/analytics/v1/usage_records/\")",
+      "resource.name.startsWith(\"projects/_/buckets/${var.bucket_name}/folders/${var.hub_id}/analytics/v1/run_inventories/\")",
+      "resource.name.startsWith(\"projects/_/buckets/${var.bucket_name}/folders/${var.hub_id}/trajectories/v1/atif/\")",
+      "resource.name == \"projects/_/buckets/${var.bucket_name}/folders/${var.hub_id}/analytics/\"",
+      "resource.name == \"projects/_/buckets/${var.bucket_name}/folders/${var.hub_id}/analytics/v1/\"",
+    ])
+    error_message = "converter_folder_creator.condition[0].expression must exactly match the HNS output-prefix + intermediate analytics folder CEL expression (no /objects/, no /managedFolders/, no raw/)."
+  }
+
+  assert {
+    condition = (
+      !strcontains(google_storage_bucket_iam_member.converter_folder_creator.condition[0].expression, "/objects/") &&
+      !strcontains(google_storage_bucket_iam_member.converter_folder_creator.condition[0].expression, "/managedFolders/") &&
+      !strcontains(google_storage_bucket_iam_member.converter_folder_creator.condition[0].expression, "trajectories/v1/raw/") &&
+      !strcontains(google_storage_bucket_iam_member.converter_folder_creator.condition[0].expression, "usage_events") &&
+      !strcontains(google_storage_bucket_iam_member.converter_folder_creator.condition[0].expression, "lifecycle_events")
+    )
+    error_message = "converter_folder_creator condition must never match /objects/, /managedFolders/, trajectories/v1/raw/, usage_events, or lifecycle_events."
+  }
+
+  assert {
+    condition     = output.converter_iam_conditions.folder_creator_expression == google_storage_bucket_iam_member.converter_folder_creator.condition[0].expression
+    error_message = "output.converter_iam_conditions.folder_creator_expression must match converter_folder_creator.condition[0].expression."
+  }
+
   # --- Cloud Run Job: image, args, gen2, single-instance bounds, memory volume ---
   assert {
     condition     = google_cloud_run_v2_job.trajectory_converter.template[0].task_count == 1

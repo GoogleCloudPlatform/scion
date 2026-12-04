@@ -60,6 +60,7 @@ All grants use additive `*_iam_member` resources (never authoritative
 |---|---|---|
 | `roles/storage.objectViewer` | `var.bucket_name` | `objects.get` and prefix-scoped `objects.list` on `<hub_id>/trajectories/v1/raw/`, `<hub_id>/trajectories/v1/atif/`, `<hub_id>/analytics/v1/usage_records/`, and `<hub_id>/analytics/v1/run_inventories/`. |
 | `roles/storage.objectCreator` | `var.bucket_name` | `objects.create` ONLY on `<hub_id>/analytics/v1/usage_records/`, `<hub_id>/analytics/v1/run_inventories/`, and `<hub_id>/trajectories/v1/atif/`. Never `trajectories/v1/raw/`. |
+| `roles/storage.objectCreator` | `var.bucket_name` | **HNS folders only** (`projects/_/buckets/<bucket>/folders/...`): `storage.folders.create` (no rename/delete) on `<hub_id>/analytics/v1/usage_records/`, `<hub_id>/analytics/v1/run_inventories/`, and `<hub_id>/trajectories/v1/atif/` plus exact-match `<hub_id>/analytics/` and `<hub_id>/analytics/v1/`. Never matches `/objects/`, `/managedFolders/`, or `trajectories/v1/raw/`. Inert no-op on flat-namespace buckets. |
 | `roles/run.invoker` | `google_cloud_run_v2_job.trajectory_converter` | Granted only to the dedicated Cloud Scheduler invoker SA when `scheduler_enabled = true`. |
 
 Cloud Run captures container stdout/stderr to Cloud Logging automatically, so no project-wide `roles/logging.logWriter` grant is assigned to the converter service account.
@@ -69,6 +70,23 @@ create-if-absent (`ifGenerationMatch=0`) writes and reads existing objects to
 verify SHA-256 hashes on collision, and lists completion/failed/attempt markers
 under `trajectories/v1/atif/`. `objectCreator` alone causes every invocation to
 abort on marker discovery or idempotent hash verification.
+
+Why a second `objectCreator` binding targets `/folders/` resources: on buckets
+with Hierarchical Namespace (HNS) enabled, uploading an object under a
+non-existent path triggers implicit folder creation and requires
+`storage.folders.create` on `projects/_/buckets/<bucket>/folders/<prefix>/`.
+`roles/storage.objectCreator` already includes `storage.folders.create` while
+excluding `storage.folders.rename` and `storage.folders.delete` (intentionally
+avoiding `roles/storage.objectUser` and `roles/storage.folderAdmin`, which
+would permit renaming or deleting folders). Keeping this as a separate additive
+binding avoids ForceNew replacement of `converter_object_creator` on live hubs,
+preserves create-only immutability, and keeps `trajectories/v1/raw/` read-only.
+
+> **Note on `pricing_snapshots_dir`:** When referencing this module by an
+> absolute path or remote Git URL, Terraform copies the module into
+> `.terraform/modules/`, breaking the relative default
+> `${path.module}/../../../../pkg/pricing/snapshots`. Pass
+> `pricing_snapshots_dir` explicitly in those root configurations.
 
 The converter service account has **no** write access to `trajectories/v1/raw/`,
 **no** read access to Tier B prefixes outside `raw/` and `atif/`, **no** Hub
@@ -752,10 +770,16 @@ Because `terraform test` uses a mock provider, verify the following on the
 first real GCP apply:
 
 1. **DTS API and service agent:** confirm `bigquerydatatransfer.googleapis.com`
-   is enabled and the project's DTS service agent
+   is enabled, the project's DTS service agent
    (`service-<project_number>@gcp-sa-bigquerydatatransfer.iam.gserviceaccount.com`)
-   has been provisioned (`gcloud beta services identity create --service=bigquerydatatransfer.googleapis.com`)
+   has been provisioned (`gcloud beta services identity create --service=bigquerydatatransfer.googleapis.com`),
+   and it holds `roles/bigquerydatatransfer.serviceAgent` on the project
+   (`gcloud projects add-iam-policy-binding <project_id> --member="serviceAccount:service-<project_number>@gcp-sa-bigquerydatatransfer.iam.gserviceaccount.com" --role="roles/bigquerydatatransfer.serviceAgent"`)
    before applying `google_service_account_iam_member.warehouse_dts_token_creator`.
+   CLI identity creation does not bind `roles/bigquerydatatransfer.serviceAgent`
+   automatically, and this per-hub module intentionally leaves that project-wide
+   singleton binding to one-time project bootstrap so destroying one hub in a
+   shared GCP project cannot revoke it for other hubs or workloads.
 2. **Caller `actAs` permission on the transfer SA:** the identity running
    `terraform apply` needs `iam.serviceAccounts.actAs` on the dedicated transfer
    SA (for example via `roles/iam.serviceAccountUser`) to create

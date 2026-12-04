@@ -38,6 +38,7 @@ output "converter_iam_conditions" {
   value = {
     object_viewer_expression  = local.converter_viewer_condition_expression
     object_creator_expression = local.converter_creator_condition_expression
+    folder_creator_expression = local.converter_folder_creator_condition_expression
   }
 }
 
