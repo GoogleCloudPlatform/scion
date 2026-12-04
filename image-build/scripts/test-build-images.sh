@@ -288,6 +288,22 @@ case "$*" in
     grep -qxF "remote:${ref}" "${STUB_PRESENT:?}" || { echo "ERROR: ${ref}: not found" >&2; exit 1; } ;;
   "buildx build "*|"build "*)
     printf 'SOURCE_DATE_EPOCH=%s\n' "${SOURCE_DATE_EPOCH-<unset>}" >> "${STUB_ENV_LOG:?}"
+    if [ -n "${STUB_CHECK_FD3_CLOSED:-}" ]; then
+      if { true >&3; } 2>/dev/null; then
+        echo "stub ${me}: fd 3 was unexpectedly open" >&2
+        exit 99
+      fi
+    fi
+    if [ -n "${STUB_BUILD_SIGNAL:-}" ]; then
+      for _f in "${TMPDIR:-/tmp}"/build-images-step.*; do
+        if [ -e "${_f}" ]; then
+          printf 'seen\n' > "${STUB_BUILD_SIGNAL_SEEN_FILE:?}"
+          break
+        fi
+      done
+      kill "-${STUB_BUILD_SIGNAL}" "$(cat "${STUB_BUILD_SIGNAL_PID_FILE:?}")"
+      exit 1
+    fi
     if [ -n "${STUB_BUILD_FAIL_STDERR:-}" ]; then
       should_fail="true"
       if [ -n "${STUB_BUILD_FAIL_TARGET:-}" ]; then
@@ -1618,6 +1634,64 @@ RUN_ENV=()
 check_rc "unrelated failure (podman): exit 1 preserved" 1 "${RC}"
 check_contains "unrelated failure (podman): original error visible" 'Error: building at STEP "RUN exit 1"' "${OUT}"
 check_not_contains "unrelated failure (podman): no runtime-stopped hint" "Hint: the container runtime" "${OUT}"
+
+# 6. Failure under --target thick preserves THICK_BUILD=true in the rerun command.
+present
+RUN_ENV=(
+  "STUB_BUILD_FAIL_TARGET=scion-base"
+  "STUB_BUILD_FAIL_STDERR=ERROR: failed to build: failed to receive status: rpc error: code = Unavailable desc = error reading from server: EOF"
+  "STUB_BUILD_FAIL_RC=42"
+)
+run_bi "${OFF}" --target thick --tag v1.2.3
+RUN_ENV=()
+check_rc "runtime-stopped (--target thick): exit status preserved" 42 "${RC}"
+check_contains "runtime-stopped (--target thick): hint mentions Docker and step" "Hint: the container runtime (Docker) appears to have stopped or restarted while building 'scion-base'." "${OUT}"
+check_contains "runtime-stopped (--target thick): rerun command preserves THICK_BUILD=true" "THICK_BUILD=true ${OFF}/image-build/scripts/build-images.sh --target scion-base --tag v1.2.3" "${OUT}"
+check_not_contains "runtime-stopped (--target thick): rerun command omits OMNI_BUILD" "OMNI_BUILD=true" "${OUT}"
+
+# 7. Failure under --target omni preserves THICK_BUILD=true OMNI_BUILD=true in the rerun command.
+present "local:scion-base:v1.2.3" "local:scion-base:${SHA}"
+RUN_ENV=(
+  "STUB_BUILD_FAIL_TARGET=scion-codex"
+  "STUB_BUILD_FAIL_STDERR=ERROR: failed to build: failed to receive status: rpc error: code = Unavailable desc = error reading from server: EOF"
+  "STUB_BUILD_FAIL_RC=42"
+)
+run_bi "${OFF}" --target omni --tag v1.2.3
+RUN_ENV=()
+check_rc "runtime-stopped (--target omni): exit status preserved" 42 "${RC}"
+check_contains "runtime-stopped (--target omni): hint mentions Docker and step" "Hint: the container runtime (Docker) appears to have stopped or restarted while building 'scion-codex'." "${OUT}"
+check_contains "runtime-stopped (--target omni): rerun command preserves THICK_BUILD=true OMNI_BUILD=true" "THICK_BUILD=true OMNI_BUILD=true ${OFF}/image-build/scripts/build-images.sh --target scion-codex --tag v1.2.3" "${OUT}"
+
+# 8. Helper FD 3 is closed inside the builder_build subshell (not leaked to docker/podman).
+present
+RUN_ENV=("STUB_CHECK_FD3_CLOSED=1")
+run_bi "${OFF}" --target core-base
+RUN_ENV=()
+check_rc "fd3 closed: docker build succeeds without inherited fd 3" 0 "${RC}"
+check_contains "fd3 closed: normal stdout preserved" "Done." "${OUT}"
+
+# 9. Step-log temp file is cleaned up on SIGINT and SIGTERM with conventional exit codes.
+for sig_case in "INT:130" "TERM:143"; do
+  sig_name="${sig_case%%:*}"
+  sig_want_rc="${sig_case#*:}"
+  sig_tmp="${TMP}/sig-${sig_name}"
+  mkdir -p "${sig_tmp}"
+  present
+  set +e
+  OUT="$(cd "${TMP}" && bash -c 'echo "$$" > "$1"; shift; exec "$@"' _ "${sig_tmp}/bi.pid" \
+    env -i PATH="${STUBBIN}:${TOOLBIN}" HOME="${TMP}/home" TMPDIR="${sig_tmp}" \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GCLOUD_PROJECT=p \
+    STUB_CTR_LOG="${TMP}/ctr.log" STUB_PRESENT="${TMP}/present" STUB_ENV_LOG="${TMP}/env.log" \
+    STUB_BUILD_SIGNAL="${sig_name}" STUB_BUILD_SIGNAL_PID_FILE="${sig_tmp}/bi.pid" \
+    STUB_BUILD_SIGNAL_SEEN_FILE="${sig_tmp}/seen" \
+    bash "${OFF}/image-build/scripts/build-images.sh" --target core-base 2>&1)"
+  RC=$?
+  set -e
+  check_rc "step-log cleanup on SIG${sig_name}: exit ${sig_want_rc}" "${sig_want_rc}" "${RC}"
+  check_eq "step-log cleanup on SIG${sig_name}: step log existed before signal" "seen" "$(cat "${sig_tmp}/seen" 2>/dev/null || true)"
+  leftover="$(find "${sig_tmp}" -maxdepth 1 -name 'build-images-step.*' -print)"
+  check_eq "step-log cleanup on SIG${sig_name}: no temp file left behind" "" "${leftover}"
+done
 
 echo ""
 echo "${PASSES} passed, ${FAILS} failed"

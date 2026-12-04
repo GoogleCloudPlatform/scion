@@ -983,6 +983,13 @@ output_indicates_runtime_stopped() {
 
 rerun_cmd_for_step() {
   local step="$1"
+  local prefix=""
+  if [[ "${THICK_BUILD}" == "true" ]]; then
+    prefix="${prefix}THICK_BUILD=true "
+  fi
+  if [[ "${OMNI_BUILD}" == "true" ]]; then
+    prefix="${prefix}OMNI_BUILD=true "
+  fi
   local -a cmd=("$0")
   if [[ "${BUILDER}" != "local-docker" ]]; then
     cmd+=(--builder "${BUILDER}")
@@ -1016,7 +1023,7 @@ rerun_cmd_for_step() {
     fi
     out="${out}$(printf '%q' "${arg}")"
   done
-  printf '%s\n' "${out}"
+  printf '%s%s\n' "${prefix}" "${out}"
 }
 
 print_runtime_stopped_hint() {
@@ -1042,9 +1049,12 @@ else
   cleanup_step_log() {
     if [[ -n "${STEP_LOG_FILE}" ]]; then
       rm -f -- "${STEP_LOG_FILE}"
+      STEP_LOG_FILE=""
     fi
   }
   trap cleanup_step_log EXIT
+  trap 'cleanup_step_log; exit 130' INT
+  trap 'cleanup_step_log; exit 143' TERM
 
   for step in "${STEPS[@]}"; do
     image_name="$(step_image_name "${step}")"
@@ -1096,7 +1106,7 @@ else
           ${build_arg_flags[@]+"${build_arg_flags[@]}"} \
           --push "${PUSH}" \
           --load "${LOAD}"
-      ) 2>&1 1>&3 | tee "${step_log}" >&2
+      ) 2>&1 1>&3 3>&- | tee "${step_log}" >&2
       build_rc="${PIPESTATUS[0]}"
     } 3>&1
     set -e
