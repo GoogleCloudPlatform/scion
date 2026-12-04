@@ -129,10 +129,9 @@ check_locate_args() {
 		exit 1
 	fi
 
-	local non_empty=0 trimmed
+	local non_empty=0
 	for arg in "${positional[@]}"; do
-		trimmed=${arg#"${arg%%[![:space:]]*}"}
-		if [ -n "$trimmed" ]; then
+		if [[ "$arg" == *[![:space:]]* ]]; then
 			non_empty=$((non_empty + 1))
 		fi
 	done
