@@ -871,7 +871,7 @@ func TestJiraTransientSiteConfigErrors(t *testing.T) {
 			}
 			return nil, store.ErrNotFound
 		})
-		fault.Enable()
+		fault.Arm()
 
 		// Authorizer must return non-nil error (retryable), never (false, nil).
 		ev := &store.TriggerEvent{
@@ -914,7 +914,7 @@ func TestJiraTransientSiteConfigErrors(t *testing.T) {
 			}
 			return nil, store.ErrNotFound
 		})
-		fault.Enable()
+		fault.Arm()
 
 		ev := &store.TriggerEvent{
 			ID:         uuid.NewString(),
@@ -1011,7 +1011,7 @@ func TestProjectJiraTriggerSettings_ScopedTokensAndRBAC(t *testing.T) {
 			bodyReader = bytes.NewReader(nil)
 		}
 		vReq := httptest.NewRequest(method, path, bodyReader)
-		vReq = vReq.WithContext(contextWithIdentity(vReq.Context(), &VisitorIdentity{UserID: "vis-1"}))
+		vReq = vReq.WithContext(contextWithIdentity(vReq.Context(), &VisitorIdentity{userID: "vis-1"}))
 		vRec := httptest.NewRecorder()
 		srv.handleProjectJiraTriggerSettings(vRec, vReq, projID)
 		assert.Equal(t, http.StatusForbidden, vRec.Code, "visitor must be refused on %s", method)
@@ -1074,25 +1074,14 @@ func TestProjectJiraTriggerSettings_ScopedTokensAndRBAC(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 }
 
-type jiraSelfActorRaceStore struct {
-	store.Store
-	onList func(ctx context.Context) ([]store.JiraServiceAccount, error)
-}
-
-func (s *jiraSelfActorRaceStore) ListJiraServiceAccounts(ctx context.Context) ([]store.JiraServiceAccount, error) {
-	if s.onList != nil {
-		return s.onList(ctx)
-	}
-	return s.Store.ListJiraServiceAccounts(ctx)
-}
-
 func TestJiraSelfActorCache_LostInvalidationRace(t *testing.T) {
 	var calls int
 	var srvRef *Server
-	srv, rawStore, _, _ := testServerWithStoreFault(t, func(inner store.Store, _ *storeFaultSwitch) *jiraSelfActorRaceStore {
-		return &jiraSelfActorRaceStore{
+	srv, rawStore, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
 			Store: inner,
-			onList: func(ctx context.Context) ([]store.JiraServiceAccount, error) {
+			Fault: f,
+			OnListJiraServiceAccounts: func(ctx context.Context) ([]store.JiraServiceAccount, error) {
 				calls++
 				if calls == 1 {
 					// Simulate an ASA pool write invalidating the cache while this
@@ -1105,6 +1094,7 @@ func TestJiraSelfActorCache_LostInvalidationRace(t *testing.T) {
 		}
 	})
 	srvRef = srv
+	fault.Arm()
 	ctx := context.Background()
 
 	// Seed the real ASA that represents the post-invalidation pool state.
@@ -1132,25 +1122,19 @@ func TestJiraSelfActorCache_LostInvalidationRace(t *testing.T) {
 	assert.NotContains(t, second, "712020:stale-asa")
 }
 
-type jiraKeyFallbackStore struct {
-	store.Store
-	byCloud []store.JiraProjectBinding
-}
-
-func (s *jiraKeyFallbackStore) ListJiraProjectBindingsByCloud(_ context.Context, _ string) ([]store.JiraProjectBinding, error) {
-	return s.byCloud, nil
-}
-
 func TestJiraKeyFallbackTargets_IneligibleFirstBindingDoesNotHideEligibleSecond(t *testing.T) {
 	ctx := context.Background()
-	var projID string
-	var asaID string
-	var fakeStore *jiraKeyFallbackStore
+	var byCloud []store.JiraProjectBinding
 
-	srv, rawStore, wrapped, _ := testServerWithStoreFault(t, func(inner store.Store, _ *storeFaultSwitch) *jiraKeyFallbackStore {
-		return &jiraKeyFallbackStore{Store: inner}
+	srv, rawStore, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnListJiraProjectBindingsByCloud: func(_ context.Context, _ string) ([]store.JiraProjectBinding, error) {
+				return byCloud, nil
+			},
+		}
 	})
-	fakeStore = wrapped
 
 	asa := &store.JiraServiceAccount{
 		ID:            uuid.NewString(),
@@ -1162,40 +1146,39 @@ func TestJiraKeyFallbackTargets_IneligibleFirstBindingDoesNotHideEligibleSecond(
 		Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
 	}
 	require.NoError(t, rawStore.CreateJiraServiceAccount(ctx, asa))
-	asaID = asa.ID
 
 	proj := &store.Project{ID: uuid.NewString(), Name: "KFProj", Slug: "kf-proj-" + uuid.NewString()[:8]}
 	require.NoError(t, rawStore.CreateProject(ctx, proj))
-	projID = proj.ID
 
 	require.NoError(t, rawStore.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
-		ProjectID:        projID,
-		ServiceAccountID: asaID,
+		ProjectID:        proj.ID,
+		ServiceAccountID: asa.ID,
 		AccessLevel:      store.JiraAccessLevelRead,
 		TriggersEnabled:  true,
 	}))
 
 	// Same project has two bindings with key "ENG": first has a proof error
 	// (ineligible), second is ok (eligible).
-	fakeStore.byCloud = []store.JiraProjectBinding{
+	byCloud = []store.JiraProjectBinding{
 		{
 			ID:                       uuid.NewString(),
-			ProjectID:                projID,
+			ProjectID:                proj.ID,
 			CloudID:                  testJiraCloudID,
 			JiraProjectID:            "10099",
 			JiraProjectKey:           "ENG",
-			VerifiedServiceAccountID: asaID,
+			VerifiedServiceAccountID: asa.ID,
 			LastErrorCode:            "jira_project_not_visible",
 		},
 		{
 			ID:                       uuid.NewString(),
-			ProjectID:                projID,
+			ProjectID:                proj.ID,
 			CloudID:                  testJiraCloudID,
 			JiraProjectID:            "10001",
 			JiraProjectKey:           "ENG",
-			VerifiedServiceAccountID: asaID,
+			VerifiedServiceAccountID: asa.ID,
 		},
 	}
+	fault.Arm()
 
 	reqState := &jiraWebhookRequestState{
 		jiraProjectKey:         "ENG",
@@ -1210,8 +1193,12 @@ func TestJiraKeyFallbackTargets_IneligibleFirstBindingDoesNotHideEligibleSecond(
 	targets, err := res.Targets(ctx, source.Installation{ID: testJiraCloudID, Active: true}, nil)
 	require.NoError(t, err)
 	require.Len(t, targets, 1, "eligible second binding must not be hidden by ineligible first binding for the same project")
-	assert.Equal(t, projID, targets[0].ProjectID)
+	assert.Equal(t, proj.ID, targets[0].ProjectID)
 	assert.Equal(t, "10001", reqState.resolvedJiraProjectID)
+}
+
+func testBadAckAuthorizeCreate(_ http.ResponseWriter, _ *http.Request, _ *Server, _ *store.Project, _ string) (string, bool) {
+	return "", true
 }
 
 func TestJiraTriggerAuthoring_AckCommentRefused(t *testing.T) {
@@ -1229,7 +1216,7 @@ func TestJiraTriggerAuthoring_AckCommentRefused(t *testing.T) {
 			"template": "default",
 			"task":     "Handle Jira issue",
 			"ackComment": map[string]any{
-				"template": "Working on it",
+				"body": "Working on it",
 			},
 		},
 	}
@@ -1244,6 +1231,9 @@ func TestJiraTriggerAuthoring_AckCommentRefused(t *testing.T) {
 		AuthoringSupported: true,
 	})
 	RegisterTestTriggerSourceHub(t, badAckKind, TriggerSourceHubRegistration{
+		Authoring: &TriggerSourceAuthoringHooks{
+			AuthorizeCreate: testBadAckAuthorizeCreate,
+		},
 		AckComment: &TriggerSourceAckCommentHook{
 			ParsePayload: testAckParsePayload,
 			// AuthorizeAuthoring intentionally nil.
@@ -1251,16 +1241,19 @@ func TestJiraTriggerAuthoring_AckCommentRefused(t *testing.T) {
 		},
 	})
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+proj.ID+"/triggers", nil)
-	req = req.WithContext(contextWithIdentity(req.Context(), NewDevUserIdentity()))
-	w := httptest.NewRecorder()
-	spec := &TriggerActionSpec{
-		Type:       store.TriggerActionDispatchAgent,
-		Template:   "default",
-		Task:       "Run",
-		AckComment: &DispatchAgentAckComment{Body: "Working on it"},
+	badAckBody := map[string]any{
+		"name":   "bad-ack-refused",
+		"source": map[string]any{"kind": badAckKind, "id": ""},
+		"match":  map[string]any{"types": []string{"test.event"}},
+		"action": map[string]any{
+			"type":     store.TriggerActionDispatchAgent,
+			"template": "default",
+			"task":     "Run",
+			"ackComment": map[string]any{
+				"body": "Working on it",
+			},
+		},
 	}
-	_, _, _, ok := h.srv.authorizeTriggerDispatchAgentAuthoring(w, req, proj.ID, badAckKind, "", spec, nil, nil, nil)
-	assert.False(t, ok, "AckComment with nil AuthorizeAuthoring must fail closed")
-	assert.Equal(t, http.StatusForbidden, w.Code)
+	recBad := doJiraAdminReq(t, h.srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/triggers", badAckBody)
+	assert.Equal(t, http.StatusForbidden, recBad.Code, "AckComment with nil AuthorizeAuthoring must fail closed with 403: %s", recBad.Body.String())
 }

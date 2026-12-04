@@ -74,6 +74,8 @@ type HookStore struct {
 	OnForceDeleteJiraServiceAccount                    func(ctx context.Context, serviceAccountID string) ([]string, error)
 	OnMutateJiraProjectLink                            func(ctx context.Context, projectID string, op store.JiraProjectLinkMutation) (*store.JiraProjectLinkMutationResult, error)
 	OnListJiraProjectBindings                          func(ctx context.Context, projectID string) ([]store.JiraProjectBinding, error)
+	OnListJiraProjectBindingsByCloud                   func(ctx context.Context, cloudID string) ([]store.JiraProjectBinding, error)
+	OnListJiraServiceAccounts                          func(ctx context.Context) ([]store.JiraServiceAccount, error)
 	OnDeleteUser                                       func(ctx context.Context, id string) error
 	OnTransitionRuleProposalStatus                     func(ctx context.Context, id, fromStatus, toStatus string, tr store.RuleProposalTransition) (*store.RuleProposal, bool, error)
 	OnTryAdvisoryLock                                  func(ctx context.Context, key store.AdvisoryLockKey) (bool, func() error, error)
@@ -1173,4 +1175,18 @@ func (h *HookStore) ListJiraProjectBindings(ctx context.Context, projectID strin
 		return h.OnListJiraProjectBindings(ctx, projectID)
 	}
 	return h.Store.ListJiraProjectBindings(ctx, projectID)
+}
+
+func (h *HookStore) ListJiraProjectBindingsByCloud(ctx context.Context, cloudID string) ([]store.JiraProjectBinding, error) {
+	if h.OnListJiraProjectBindingsByCloud != nil && h.Fault.Active() {
+		return h.OnListJiraProjectBindingsByCloud(ctx, cloudID)
+	}
+	return h.Store.ListJiraProjectBindingsByCloud(ctx, cloudID)
+}
+
+func (h *HookStore) ListJiraServiceAccounts(ctx context.Context) ([]store.JiraServiceAccount, error) {
+	if h.OnListJiraServiceAccounts != nil && h.Fault.Active() {
+		return h.OnListJiraServiceAccounts(ctx)
+	}
+	return h.Store.ListJiraServiceAccounts(ctx)
 }
