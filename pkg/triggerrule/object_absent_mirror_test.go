@@ -50,8 +50,8 @@ func newTriggerTypedMirrorEngine(t *testing.T) *celengine.Engine {
 //
 // Production triggerrule environment remains untouched in R3-b (no adoption).
 func TestObject_AbsentIsError_NeverZero(t *testing.T) {
-	// Verify production triggerrule environment is still untouched (empty Types).
-	assert.Empty(t, triggerrule.Env().Types, "production triggerrule env must remain untyped in R3-b")
+	// R4-1: production triggerrule env v3 now declares trigger.Event + rulefacts.TypeSet(ScopeTriggerChat).
+	assert.NotEmpty(t, triggerrule.Env().Types, "production triggerrule env v3 declares typed objects")
 
 	eng := newTriggerTypedMirrorEngine(t)
 	boolKind := celengine.Kind{Name: "filter", Result: celengine.Bool()}
