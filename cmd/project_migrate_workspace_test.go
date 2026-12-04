@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -541,6 +542,10 @@ func TestProjectMigrateWorkspace_OptionValidation(t *testing.T) {
 	assert.Error(t, validateWorkspaceMigrationOptions(workspaceMigrationOptions{targetMode: "shared-plain"}))
 	assert.Error(t, validateWorkspaceMigrationOptions(workspaceMigrationOptions{targetMode: "clone-per-agent", reincarnate: "invalid"}))
 	assert.Error(t, validateWorkspaceMigrationOptions(workspaceMigrationOptions{reincarnateStale: true, dryRun: true}))
+	assert.Error(t, validateWorkspaceMigrationOptions(workspaceMigrationOptions{reincarnateStale: true, targetMode: "clone-per-agent"}))
+	assert.Error(t, validateWorkspaceMigrationOptions(workspaceMigrationOptions{reincarnateStale: true, gitRemote: "https://github.com/org/repo"}))
+	assert.Error(t, validateWorkspaceMigrationOptions(workspaceMigrationOptions{reincarnateStale: true, branch: "main"}))
+	assert.Error(t, validateWorkspaceMigrationOptions(workspaceMigrationOptions{reincarnateStale: true, preserveAs: "orig-workspace"}))
 	assert.Error(t, validateWorkspaceMigrationOptions(workspaceMigrationOptions{reincarnateStale: true, reincarnate: "none", reincarnateSet: true}))
 
 	assert.NoError(t, validateWorkspaceMigrationOptions(workspaceMigrationOptions{targetMode: "clone-per-agent"}))
@@ -548,6 +553,110 @@ func TestProjectMigrateWorkspace_OptionValidation(t *testing.T) {
 	assert.NoError(t, validateWorkspaceMigrationOptions(workspaceMigrationOptions{targetMode: "clone-per-agent", reincarnate: "all"}))
 	assert.NoError(t, validateWorkspaceMigrationOptions(workspaceMigrationOptions{reincarnateStale: true}))
 	assert.NoError(t, validateWorkspaceMigrationOptions(workspaceMigrationOptions{reincarnateStale: true, reincarnate: "all", reincarnateSet: true}))
+}
+
+func TestProjectMigrateWorkspace_ReincarnateStaleMigrationNotFound404(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/proj-1/workspace-migrations/latest":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"migration": &hubclient.WorkspaceMigration{
+					ID:        "mig-gone",
+					ProjectID: "proj-1",
+					State:     hubclient.WorkspaceMigrationStateCompleted,
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/workspace-migrations/mig-gone/reincarnate":
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{
+					"code":    "not_found",
+					"message": "Workspace migration not found",
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := hubclient.New(srv.URL)
+	require.NoError(t, err)
+
+	var out, errOut bytes.Buffer
+	err = runProjectMigrateWorkspace(context.Background(), c.Projects(), "proj-1", workspaceMigrationOptions{
+		reincarnateStale: true,
+		yes:              true,
+	}, workspaceMigrationIO{out: &out, errOut: &errOut})
+	require.Error(t, err)
+	assert.Contains(t, strings.ToLower(err.Error()), "workspace migration not found")
+	assert.NotContains(t, strings.ToLower(err.Error()), "experiment")
+}
+
+type failingJSONWriter struct{ err error }
+
+func (w failingJSONWriter) Write([]byte) (int, error) { return 0, w.err }
+
+func TestProjectMigrateWorkspace_PreflightBlockedJSONWriteErrorPropagated(t *testing.T) {
+	writeBoom := errors.New("broken stdout pipe")
+
+	t.Run("dry-run preflight block before start", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(hubclient.WorkspaceMigrationResponse{
+				Migration: &hubclient.WorkspaceMigration{ProjectID: "proj-1", ToMode: "clone-per-agent"},
+				Preflight: []hubclient.WorkspaceMigrationPreflightCheck{
+					{Check: "preserve_dir_conflict", Status: "block", Detail: "conflict"},
+				},
+			})
+		}))
+		defer srv.Close()
+
+		c, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+
+		var errOut bytes.Buffer
+		err = runProjectMigrateWorkspace(context.Background(), c.Projects(), "proj-1", workspaceMigrationOptions{
+			targetMode: "clone-per-agent",
+			yes:        true,
+			jsonOutput: true,
+		}, workspaceMigrationIO{out: failingJSONWriter{err: writeBoom}, errOut: &errOut})
+		require.ErrorIs(t, err, writeBoom)
+	})
+
+	t.Run("409 conflict on start POST", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req hubclient.StartWorkspaceMigrationRequest
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			w.Header().Set("Content-Type", "application/json")
+			if req.DryRun {
+				_ = json.NewEncoder(w).Encode(hubclient.WorkspaceMigrationResponse{
+					Migration: &hubclient.WorkspaceMigration{PreserveAs: "orig-workspace"},
+				})
+				return
+			}
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": "agents_transitioning",
+				"preflight": []hubclient.WorkspaceMigrationPreflightCheck{
+					{Check: "agents_transitioning", Status: "block", Detail: "starting"},
+				},
+			})
+		}))
+		defer srv.Close()
+
+		c, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+
+		var errOut bytes.Buffer
+		err = runProjectMigrateWorkspace(context.Background(), c.Projects(), "proj-1", workspaceMigrationOptions{
+			targetMode: "clone-per-agent",
+			yes:        true,
+			jsonOutput: true,
+		}, workspaceMigrationIO{out: failingJSONWriter{err: writeBoom}, errOut: &errOut})
+		require.ErrorIs(t, err, writeBoom)
+	})
 }
 
 func TestProjectMigrateWorkspace_DryRunBlockedAndJSONOutput(t *testing.T) {

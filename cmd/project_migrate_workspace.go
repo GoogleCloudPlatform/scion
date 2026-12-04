@@ -182,6 +182,18 @@ func validateWorkspaceMigrationOptions(opts workspaceMigrationOptions) error {
 		if opts.dryRun {
 			return errors.New("--dry-run cannot be combined with --reincarnate-stale")
 		}
+		if opts.targetMode != "" {
+			return errors.New("--to cannot be combined with --reincarnate-stale")
+		}
+		if opts.gitRemote != "" {
+			return errors.New("--git-remote cannot be combined with --reincarnate-stale")
+		}
+		if opts.branch != "" {
+			return errors.New("--branch cannot be combined with --reincarnate-stale")
+		}
+		if opts.preserveAs != "" {
+			return errors.New("--preserve-as cannot be combined with --reincarnate-stale")
+		}
 		if opts.reincarnateSet {
 			switch opts.reincarnate {
 			case "running", "all":
@@ -259,10 +271,12 @@ func runProjectMigrateWorkspace(ctx context.Context, projects hubclient.ProjectS
 
 	if blockCode := firstPreflightBlockCode(dryResp.Preflight); blockCode != "" {
 		if opts.jsonOutput {
-			_ = writeJSONTo(mio.out, map[string]any{
+			if err := writeJSONTo(mio.out, map[string]any{
 				"code":      blockCode,
 				"preflight": dryResp.Preflight,
-			})
+			}); err != nil {
+				return err
+			}
 		}
 		return newWorkspaceMigrationExitError(
 			exitCodeMigrationPreflightBlocked,
@@ -448,7 +462,9 @@ func handleWorkspaceMigrationError(err error, jsonOutput bool, out io.Writer, is
 	var preflightErr *hubclient.WorkspaceMigrationPreflightError
 	if errors.As(err, &preflightErr) {
 		if jsonOutput {
-			_ = writeJSONTo(out, preflightErr)
+			if writeErr := writeJSONTo(out, preflightErr); writeErr != nil {
+				return writeErr
+			}
 		} else {
 			printPreflightTable(out, preflightErr.Preflight)
 		}
@@ -464,8 +480,11 @@ func handleWorkspaceMigrationError(err error, jsonOutput bool, out io.Writer, is
 		if strings.Contains(msg, "project") {
 			return errors.New("project not found on Hub")
 		}
-		if isLatestLookup && strings.Contains(msg, "workspace migration") {
-			return errors.New("no workspace migration found for this project")
+		if strings.Contains(msg, "workspace migration") {
+			if isLatestLookup {
+				return errors.New("no workspace migration found for this project")
+			}
+			return errors.New("workspace migration not found on Hub")
 		}
 		return errors.New("workspace migration is not enabled on this Hub (experiment hub.workspace_migration is off)")
 	}
