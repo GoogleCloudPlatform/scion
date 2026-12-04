@@ -2559,13 +2559,7 @@ func TestProjectWorkspaceMigration_BatchReincarnate(t *testing.T) {
 		if r.Outcome != store.WorkspaceMigrationReincarnationOutcomeCompleted || r.ReincarnationID == "" {
 			t.Fatalf("unexpected reincarnation entry: %+v", r)
 		}
-		ag, err := s.GetAgent(ctx, r.AgentID)
-		if err != nil {
-			t.Fatalf("GetAgent %s: %v", r.AgentID, err)
-		}
-		if ag.Generation != 2 {
-			t.Fatalf("agent %s generation = %d, want 2", ag.Slug, ag.Generation)
-		}
+		ag := waitForAgentGeneration(t, s, r.AgentID, 2)
 		if ag.AppliedConfig == nil || ag.AppliedConfig.GitClone == nil || ag.AppliedConfig.Workspace != "" {
 			t.Fatalf("agent %s applied_config not clone-per-agent: %+v", ag.Slug, ag.AppliedConfig)
 		}
@@ -2591,10 +2585,7 @@ func TestProjectWorkspaceMigration_BatchReincarnate(t *testing.T) {
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("POST reincarnate(all): status = %d, want 202 (body=%s)", rec.Code, rec.Body.String())
 	}
-	stoppedAfterReinc, err := s.GetAgent(ctx, agStopped.ID)
-	if err != nil || stoppedAfterReinc.Generation != 2 {
-		t.Fatalf("stopped agent after post-migration reincarnate: gen=%d err=%v, want 2", stoppedAfterReinc.Generation, err)
-	}
+	_ = waitForAgentGeneration(t, s, agStopped.ID, 2)
 
 	// Route validation checks on POST .../{mid}/reincarnate: 405 on GET, 400 on scope=none, 404 on unknown mid.
 	if rec := doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+projA.ID+"/workspace-migrations/"+migResp.Migration.ID+"/reincarnate", nil); rec.Code != http.StatusMethodNotAllowed {
@@ -2803,9 +2794,28 @@ func TestProjectWorkspaceMigration_BatchReincarnate(t *testing.T) {
 	if afterAdmin.Migration.StaleAgentCount != 0 {
 		t.Fatalf("afterAdmin staleAgentCount = %d, want 0", afterAdmin.Migration.StaleAgentCount)
 	}
-	agForeignAfter, err := s.GetAgent(ctx, agForeign.ID)
-	if err != nil || agForeignAfter.Generation != 2 {
-		t.Fatalf("agForeign after admin batch reincarnate: gen=%d err=%v, want 2", agForeignAfter.Generation, err)
+	_ = waitForAgentGeneration(t, s, agForeign.ID, 2)
+}
+
+func waitForAgentGeneration(t *testing.T, s store.Store, agentID string, wantGen int) *store.Agent {
+	t.Helper()
+	ctx := context.Background()
+	deadline := time.Now().Add(time.Second)
+	var last *store.Agent
+	for {
+		ag, err := s.GetAgent(ctx, agentID)
+		if err != nil {
+			t.Fatalf("GetAgent %s: %v", agentID, err)
+		}
+		last = ag
+		if ag.Generation == wantGen && ag.ReincarnationState == store.ReincarnationStateNone {
+			return ag
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("agent %s did not reach generation=%d reincarnation_state=none within 1s (got gen=%d state=%q)",
+				ag.Slug, wantGen, last.Generation, last.ReincarnationState)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

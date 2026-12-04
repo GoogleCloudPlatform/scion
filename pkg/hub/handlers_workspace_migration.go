@@ -654,7 +654,10 @@ func (s *Server) handleGetLatestProjectWorkspaceMigration(w http.ResponseWriter,
 		writeErrorFromErr(w, err, "")
 		return
 	}
-	_ = s.workspaceMigrationService().PopulateStaleAgents(r.Context(), mig)
+	if pErr := s.workspaceMigrationService().PopulateStaleAgents(r.Context(), mig); pErr != nil {
+		slog.Warn("workspace migration: failed to populate stale agents",
+			"migration_id", mig.ID, "project_id", mig.ProjectID, "error", pErr)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"migration": mig,
 	})

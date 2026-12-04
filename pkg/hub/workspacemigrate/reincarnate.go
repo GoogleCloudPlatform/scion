@@ -165,7 +165,10 @@ func (s *Service) ReincarnateBatch(ctx context.Context, project *store.Project, 
 		if fresh, getErr := s.deps.Migrations.GetProjectWorkspaceMigration(ctx, mig.ID); getErr == nil && fresh != nil {
 			mig = fresh
 		}
-		_ = s.PopulateStaleAgents(ctx, mig)
+		if pErr := s.PopulateStaleAgents(ctx, mig); pErr != nil {
+			slog.Warn("workspace migration: failed to populate stale agents",
+				"migration_id", mig.ID, "project_id", mig.ProjectID, "error", pErr)
+		}
 		return mig, nil
 	}
 
@@ -174,7 +177,10 @@ func (s *Service) ReincarnateBatch(ctx context.Context, project *store.Project, 
 	migCopy.Reincarnations = append([]store.WorkspaceMigrationReincarnation(nil), mig.Reincarnations...)
 	go s.runReincarnating(bgCtx, &migCopy, scope)
 
-	_ = s.PopulateStaleAgents(ctx, mig)
+	if pErr := s.PopulateStaleAgents(ctx, mig); pErr != nil {
+		slog.Warn("workspace migration: failed to populate stale agents",
+			"migration_id", mig.ID, "project_id", mig.ProjectID, "error", pErr)
+	}
 	return mig, nil
 }
 
@@ -236,10 +242,10 @@ func (s *Service) runReincarnating(ctx context.Context, mig *store.ProjectWorksp
 		var wg sync.WaitGroup
 
 		for _, ag := range targets {
+			sem <- struct{}{}
 			wg.Add(1)
 			go func(target store.Agent) {
 				defer wg.Done()
-				sem <- struct{}{}
 				defer func() { <-sem }()
 
 				slug := target.Slug
@@ -312,14 +318,18 @@ func (s *Service) callReincarnatorSafely(ctx context.Context, mig *store.Project
 }
 
 // collectFailedReincarnationAgents returns the sorted display names (slug if
-// available, else agent ID) for every agent whose latest recorded reincarnation
-// outcome is "failed".
+// available, else agent ID) for every live agent whose latest recorded
+// reincarnation outcome is "failed". Entries whose agent no longer exists in
+// agents (e.g. deleted after an earlier batch) are ignored for state
+// aggregation while remaining preserved in mig.Reincarnations for history.
 func collectFailedReincarnationAgents(entries []store.WorkspaceMigrationReincarnation, agents []store.Agent) []string {
-	slugByID := make(map[string]string, len(agents))
+	liveLabelByID := make(map[string]string, len(agents))
 	for _, ag := range agents {
-		if ag.Slug != "" {
-			slugByID[ag.ID] = ag.Slug
+		label := ag.Slug
+		if label == "" {
+			label = ag.ID
 		}
+		liveLabelByID[ag.ID] = label
 	}
 	latestByAgent := make(map[string]string, len(entries))
 	for _, e := range entries {
@@ -327,13 +337,14 @@ func collectFailedReincarnationAgents(entries []store.WorkspaceMigrationReincarn
 	}
 	var failed []string
 	for agentID, outcome := range latestByAgent {
-		if outcome == store.WorkspaceMigrationReincarnationOutcomeFailed {
-			label := slugByID[agentID]
-			if label == "" {
-				label = agentID
-			}
-			failed = append(failed, label)
+		if outcome != store.WorkspaceMigrationReincarnationOutcomeFailed {
+			continue
 		}
+		label, alive := liveLabelByID[agentID]
+		if !alive {
+			continue
+		}
+		failed = append(failed, label)
 	}
 	sort.Strings(failed)
 	return failed

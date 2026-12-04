@@ -622,3 +622,69 @@ func TestService_ReincarnateBatch_AggregateOutcomeAcrossBatches(t *testing.T) {
 		t.Fatalf("batch 3 errors not cleared: code=%q detail=%q", afterBatch3.ErrorCode, afterBatch3.ErrorDetail)
 	}
 }
+
+func TestService_ReincarnateBatch_DeletedFailedAgentClearsWarnings(t *testing.T) {
+	ctx := context.Background()
+	ms := newMemStore()
+	tmp := t.TempDir()
+	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+	svc.deps.SupportedRunningRuntimes = map[string]bool{"docker": true}
+
+	fixedNow := time.Date(2026, 12, 4, 6, 0, 0, 0, time.UTC)
+	svc.deps.Now = func() time.Time { return fixedNow }
+
+	ms.agents["a1"] = &store.Agent{ID: "a1", Slug: "alpha", ProjectID: proj.ID, Phase: string(state.PhaseRunning), Runtime: "docker", StartedAt: fixedNow.Add(-time.Hour)}
+	ms.agents["a2"] = &store.Agent{ID: "a2", Slug: "doomed", ProjectID: proj.ID, Phase: string(state.PhaseRunning), Runtime: "docker", StartedAt: fixedNow.Add(-time.Hour)}
+
+	// Batch 1: alpha succeeds, doomed fails -> completed_with_warnings.
+	svc.deps.Reincarnator = &fakeReincarnator{
+		fn: func(_ context.Context, ag store.Agent, _ string) ReincarnateResult {
+			if ag.ID == "a2" {
+				return ReincarnateResult{ReincarnationID: "r-fail-a2", Outcome: store.WorkspaceMigrationReincarnationOutcomeFailed, Detail: "start failed"}
+			}
+			return ReincarnateResult{ReincarnationID: "r-a1", Outcome: store.WorkspaceMigrationReincarnationOutcomeCompleted}
+		},
+	}
+	res, err := svc.Start(ctx, proj, "user-1", Request{
+		TargetMode:  "clone-per-agent",
+		GitRemote:   "https://github.com/org/repo",
+		Reincarnate: ReincarnateScopeRunning,
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if res.Migration.State != store.WorkspaceMigrationStateCompletedWithWarnings {
+		t.Fatalf("batch 1 state = %q, want completed_with_warnings", res.Migration.State)
+	}
+
+	// Delete the failed agent from the project.
+	ms.mu.Lock()
+	delete(ms.agents, "a2")
+	ms.mu.Unlock()
+
+	// Follow-up scope=all batch settles to completed while preserving a2's history entry.
+	svc.deps.Reincarnator = &fakeReincarnator{
+		fn: func(_ context.Context, ag store.Agent, _ string) ReincarnateResult {
+			return ReincarnateResult{ReincarnationID: "r-batch2-" + ag.ID, Outcome: store.WorkspaceMigrationReincarnationOutcomeCompleted}
+		},
+	}
+	after, err := svc.ReincarnateBatch(ctx, proj, res.Migration.ID, ReincarnateRequest{Scope: ReincarnateScopeAll})
+	if err != nil {
+		t.Fatalf("ReincarnateBatch(all): %v", err)
+	}
+	if after.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("state after deleting failed agent = %q, want completed (error=%s: %s)", after.State, after.ErrorCode, after.ErrorDetail)
+	}
+	if after.ErrorCode != "" || after.ErrorDetail != "" {
+		t.Fatalf("errors not cleared: code=%q detail=%q", after.ErrorCode, after.ErrorDetail)
+	}
+	foundHistory := false
+	for _, r := range after.Reincarnations {
+		if r.AgentID == "a2" && r.Outcome == store.WorkspaceMigrationReincarnationOutcomeFailed {
+			foundHistory = true
+		}
+	}
+	if !foundHistory {
+		t.Fatalf("expected historical failed entry for deleted agent a2 to be preserved: %+v", after.Reincarnations)
+	}
+}
