@@ -95,14 +95,18 @@ func runTriggerChatBindings(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "CONVERSATION ID\tBINDING ID\tBOUND BY\tCREATED")
+	if _, err := fmt.Fprintln(w, "CONVERSATION ID\tBINDING ID\tBOUND BY\tCREATED"); err != nil {
+		return err
+	}
 	for _, b := range resp.Bindings {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n",
+		if _, err := fmt.Fprintf(w, "%s\t%s\t%s\t%s\n",
 			b.ConversationID,
 			b.ID,
 			b.BoundBy,
 			clitime.Format(b.CreatedAt, clitime.Full),
-		)
+		); err != nil {
+			return err
+		}
 	}
 	return w.Flush()
 }
