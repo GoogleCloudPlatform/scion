@@ -14,9 +14,14 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
+	colmetricpb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
+	metricpb "go.opentelemetry.io/proto/otlp/metrics/v1"
+	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
@@ -375,4 +380,135 @@ func TestReceiverGeminiCLIInstalledLogShapePrivacy(t *testing.T) {
 			}
 		})
 	}
+}
+
+func geminiCLINativeMetricBatch(serviceName string) *metricpb.ResourceMetrics {
+	return &metricpb.ResourceMetrics{
+		Resource: &resourcepb.Resource{
+			Attributes: []*commonpb.KeyValue{
+				{Key: "service.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: serviceName}}},
+				{Key: "service.version", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "v24.21.0"}}},
+				{Key: "host.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "agent-host"}}},
+				{Key: "host.arch", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "amd64"}}},
+				{Key: "process.pid", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: 42}}},
+				{Key: "session.id", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "00000000-0000-4000-8000-000000000001"}}},
+			},
+		},
+		ScopeMetrics: []*metricpb.ScopeMetrics{{
+			Scope: &commonpb.InstrumentationScope{Name: "gemini-cli"},
+			Metrics: []*metricpb.Metric{
+				testNumber("gemini_cli.token.usage", metricpb.AggregationTemporality_AGGREGATION_TEMPORALITY_CUMULATIVE, 1, 2, 100),
+			},
+		}},
+	}
+}
+
+// TestPipelineFiltersGeminiCLINativeMetricsOnGCP pins that native metrics
+// emitted by Gemini CLI's NodeSDK (service.name="gemini-cli") are cleanly
+// filtered on GCP rather than rejected on every periodic flush for carrying
+// non-allowlisted Node.js resource attributes (host.*, process.*,
+// service.version, session.id). Sciontool-owned metrics, unknown producers,
+// other harnesses, and generic OTLP forwarding keep their existing behavior.
+func TestPipelineFiltersGeminiCLINativeMetricsOnGCP(t *testing.T) {
+	t.Run("gcp_drops_gemini_cli_native_metrics_without_rejection", func(t *testing.T) {
+		t.Setenv("SCION_HARNESS", "gemini-cli")
+		p := newTestPipelineWithExporter(nil, &mockMetricClient{}, nil)
+		p.config.CloudProvider = "gcp"
+
+		if err := p.handleMetrics(context.Background(), []*metricpb.ResourceMetrics{geminiCLINativeMetricBatch("gemini-cli")}); err != nil {
+			t.Fatalf("handleMetrics returned error for gemini-cli native metric on GCP: %v", err)
+		}
+		if got := p.metricDiagnostics.rejected.Load(); got != 0 {
+			t.Fatalf("rejected = %d, want 0", got)
+		}
+		if got := p.metricDiagnostics.filtered.Load(); got != 1 {
+			t.Fatalf("filtered = %d, want 1", got)
+		}
+		p.metricStateMu.Lock()
+		streamCount := 0
+		if p.metricStreams != nil {
+			streamCount = len(p.metricStreams.streams)
+		}
+		p.metricStateMu.Unlock()
+		if streamCount != 0 {
+			t.Fatalf("admitted streams = %d, want 0", streamCount)
+		}
+	})
+
+	t.Run("gcp_keeps_sciontool_metrics_in_mixed_batch", func(t *testing.T) {
+		t.Setenv("SCION_HARNESS", "gemini-cli")
+		p := newTestPipelineWithExporter(nil, &mockMetricClient{}, nil)
+		p.config.CloudProvider = "gcp"
+
+		scionMetric := testMetricResource(
+			"sciontool",
+			usageMetricScope,
+			"",
+			"",
+			testNumber(telemetrycontract.MetricAPICalls, metricpb.AggregationTemporality_AGGREGATION_TEMPORALITY_DELTA, 1, 2, 1),
+		)
+		if err := p.handleMetrics(context.Background(), []*metricpb.ResourceMetrics{
+			geminiCLINativeMetricBatch("gemini-cli"),
+			scionMetric,
+		}); err != nil {
+			t.Fatalf("handleMetrics returned error on mixed batch: %v", err)
+		}
+		if got := p.metricDiagnostics.rejected.Load(); got != 0 {
+			t.Fatalf("rejected = %d, want 0", got)
+		}
+		if got := p.metricDiagnostics.filtered.Load(); got != 1 {
+			t.Fatalf("filtered = %d, want 1", got)
+		}
+		p.metricStateMu.Lock()
+		streamCount := len(p.metricStreams.streams)
+		p.metricStateMu.Unlock()
+		if streamCount != 1 {
+			t.Fatalf("admitted streams = %d, want 1 (sciontool metric)", streamCount)
+		}
+	})
+
+	t.Run("gcp_still_rejects_unknown_producer_in_gemini_cli_container", func(t *testing.T) {
+		t.Setenv("SCION_HARNESS", "gemini-cli")
+		p := newTestPipelineWithExporter(nil, &mockMetricClient{}, nil)
+		p.config.CloudProvider = "gcp"
+
+		err := p.handleMetrics(context.Background(), []*metricpb.ResourceMetrics{geminiCLINativeMetricBatch("other-tool")})
+		if status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("handleMetrics err = %v, want InvalidArgument for non-gemini-cli producer", err)
+		}
+		if got := p.metricDiagnostics.rejected.Load(); got == 0 {
+			t.Fatal("expected unknown producer rejection to be counted")
+		}
+	})
+
+	t.Run("gcp_still_rejects_under_non_gemini_cli_harness", func(t *testing.T) {
+		t.Setenv("SCION_HARNESS", "claude")
+		p := newTestPipelineWithExporter(nil, &mockMetricClient{}, nil)
+		p.config.CloudProvider = "gcp"
+
+		err := p.handleMetrics(context.Background(), []*metricpb.ResourceMetrics{geminiCLINativeMetricBatch("gemini-cli")})
+		if status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("handleMetrics err = %v, want InvalidArgument when SCION_HARNESS != gemini-cli", err)
+		}
+	})
+
+	t.Run("generic_otlp_forwards_gemini_cli_native_metrics_unchanged", func(t *testing.T) {
+		t.Setenv("SCION_HARNESS", "gemini-cli")
+		var captured *colmetricpb.ExportMetricsServiceRequest
+		p := newTestPipelineWithExporter(nil, &mockMetricClient{exportFunc: func(_ context.Context, req *colmetricpb.ExportMetricsServiceRequest, _ ...grpc.CallOption) (*colmetricpb.ExportMetricsServiceResponse, error) {
+			captured = req
+			return &colmetricpb.ExportMetricsServiceResponse{}, nil
+		}}, nil)
+		p.config.CloudProvider = "otlp"
+
+		if err := p.handleMetrics(context.Background(), []*metricpb.ResourceMetrics{geminiCLINativeMetricBatch("gemini-cli")}); err != nil {
+			t.Fatalf("handleMetrics generic OTLP: %v", err)
+		}
+		if !p.flushMetricBuffer(context.Background(), true) {
+			t.Fatal("metric flush not confirmed")
+		}
+		if captured == nil || len(captured.ResourceMetrics) != 1 {
+			t.Fatalf("captured generic OTLP metrics = %+v, want 1 native batch", captured)
+		}
+	})
 }

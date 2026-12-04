@@ -23,11 +23,14 @@ func TestNativeTelemetryProvisionedChildEnv(t *testing.T) {
 	if err != nil {
 		t.Skip("python3 unavailable")
 	}
-	for _, harnessName := range []string{"claude", "claude-gcp", "gemini-cli", "codex"} {
+	for _, harnessName := range []string{"claude", "claude-gcp", "gemini-cli", "gemini-cli-gcp", "codex"} {
 		for _, enabled := range []bool{true, false} {
 			bundleHarnessName := harnessName
-			if harnessName == "claude-gcp" {
+			switch harnessName {
+			case "claude-gcp":
 				bundleHarnessName = "claude"
+			case "gemini-cli-gcp":
+				bundleHarnessName = "gemini-cli"
 			}
 			name := harnessName + "/disabled"
 			if enabled {
@@ -53,9 +56,9 @@ func TestNativeTelemetryProvisionedChildEnv(t *testing.T) {
 					}
 				}
 				telemetry := map[string]any{"enabled": enabled}
-				if bundleHarnessName == "claude" {
+				if bundleHarnessName == "claude" || harnessName == "gemini-cli-gcp" {
 					provider := "otlp"
-					if harnessName == "claude-gcp" {
+					if harnessName == "claude-gcp" || harnessName == "gemini-cli-gcp" {
 						provider = "gcp"
 					}
 					telemetry["cloud"] = map[string]any{"provider": provider}
@@ -112,16 +115,18 @@ func TestNativeTelemetryProvisionedChildEnv(t *testing.T) {
 				if harnessName == "gemini-cli" && !strings.Contains(string(child), "GEMINI_TELEMETRY_TRACES_ENABLED=false\n") {
 					t.Fatal("Gemini detailed traces are not disabled in child env")
 				}
-				if harnessName == "claude-gcp" {
+				if harnessName == "claude-gcp" || harnessName == "gemini-cli-gcp" {
 					if !strings.Contains(string(child), "OTEL_METRICS_EXPORTER=none\n") {
-						t.Fatal("GCP Claude metrics were not disabled in child env")
+						t.Fatalf("GCP %s metrics were not disabled in child env", harnessName)
 					}
-					wantLogs := "OTEL_LOGS_EXPORTER=none\n"
-					if enabled {
-						wantLogs = "OTEL_LOGS_EXPORTER=otlp\n"
-					}
-					if !strings.Contains(string(child), wantLogs) {
-						t.Fatal("GCP Claude log exporter mismatch in child env")
+					if harnessName == "claude-gcp" {
+						wantLogs := "OTEL_LOGS_EXPORTER=none\n"
+						if enabled {
+							wantLogs = "OTEL_LOGS_EXPORTER=otlp\n"
+						}
+						if !strings.Contains(string(child), wantLogs) {
+							t.Fatal("GCP Claude log exporter mismatch in child env")
+						}
 					}
 					blocked := filepath.Join(home, "blocked-child")
 					t.Setenv("OTEL_METRICS_EXPORTER", "otlp")

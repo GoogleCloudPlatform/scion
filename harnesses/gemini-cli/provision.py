@@ -170,6 +170,19 @@ def _update_gemini_settings(
     scion_harness.atomic_write_json(expanded, settings)
 
 
+def _telemetry_provider(telemetry: Any, env: dict[str, str] | None) -> str:
+    """Resolve the configured telemetry cloud provider ("gcp", or "" when unset).
+
+    An explicit staged env override (SCION_TELEMETRY_CLOUD_PROVIDER) wins over
+    the telemetry.cloud.provider config value, mirroring claude and codex.
+    """
+    env = env or {}
+    cloud = telemetry.get("cloud") if isinstance(telemetry, dict) else None
+    configured_provider = cloud.get("provider", "") if isinstance(cloud, dict) else ""
+    staged_provider = env.get("SCION_TELEMETRY_CLOUD_PROVIDER", "")
+    return staged_provider or configured_provider
+
+
 def _apply_telemetry_settings(
     settings_path: str,
     enabled: bool,
@@ -440,10 +453,21 @@ def provision(ctx: scion_harness.ProvisionContext) -> None:
     env = _build_env_overlay(resolved.method, resolved.env_key, ctx.warn)
     tel = scion_harness.resolve_native_telemetry(ctx)
     enabled = tel.enabled
+    loopback_only = tel.loopback_only
     source_env = tel.source_env
+    provider = _telemetry_provider(tel.config, source_env)
     port = str(source_env.get("SCION_OTEL_GRPC_PORT") or "4317")
     if not port.isdecimal() or not 1 <= int(port) <= 65535:
         raise scion_harness.ProvisionError("invalid local telemetry gRPC port")
+    # Disable native OTel metrics on GCP and in loopback-only metering mode,
+    # matching claude and codex: Gemini CLI's NodeSDK resource attributes
+    # (host.*, process.*, service.version, session.id) are not in Cloud
+    # Monitoring's allowlist, while canonical usage is derived from Gemini
+    # CLI's OTLP log events. Setting OTEL_METRICS_EXPORTER=none is also
+    # enforced by the supervisor's native telemetry env guard and is forward-
+    # compatible if @google/gemini-cli honors it; sciontool additionally
+    # filters Gemini CLI native metrics on GCP because current gemini-cli
+    # constructs PeriodicExportingMetricReader unconditionally.
     env.update({
         "SCION_NATIVE_TELEMETRY_POLICY": tel.policy,
         "GEMINI_TELEMETRY_ENABLED": "true" if enabled else "false",
@@ -454,6 +478,7 @@ def provision(ctx: scion_harness.ProvisionContext) -> None:
         "GEMINI_TELEMETRY_TRACES_ENABLED": "false",
         "GEMINI_TELEMETRY_USE_COLLECTOR": "false",
         "GEMINI_TELEMETRY_OUTFILE": "",
+        "OTEL_METRICS_EXPORTER": "otlp" if enabled and not loopback_only and provider != "gcp" else "none",
     })
     # ptone/scion#2234: gemini-cli's usage (gen_ai.api.calls /
     # scion.usage.tokens) is derived by sciontool's receiver from the native

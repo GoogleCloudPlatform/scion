@@ -141,12 +141,33 @@ class TelemetryProvisionTest(unittest.TestCase):
             with self.subTest(enabled=enabled, port=port):
                 env, config = self._invoke('gemini-cli', enabled, port)
                 self.assertEqual(env['GEMINI_TELEMETRY_ENABLED'], str(enabled).lower())
+                self.assertEqual(env['OTEL_METRICS_EXPORTER'], 'otlp' if enabled else 'none')
                 self.assertEqual(config['enabled'], enabled)
                 self.assertFalse(config['traces'])
                 self.assertEqual(env['GEMINI_TELEMETRY_TRACES_ENABLED'], 'false')
                 self.assertEqual(config['otlpEndpoint'], f'http://127.0.0.1:{port}')
                 self.assertEqual(config['target'], 'local')
                 self.assertNotIn('outfile', config)
+
+    def test_gemini_gcp_disables_native_metrics_and_generic_enables(self):
+        # Match claude and codex: disable native OTel metrics on GCP while
+        # keeping logs enabled (usage is derived from gemini_cli.api_response
+        # / api_error logs).
+        for provider, enabled, port, metrics in (
+            ('gcp', True, 4317, 'none'),
+            ('gcp', True, 14317, 'none'),
+            ('gcp', False, 14317, 'none'),
+            ('generic', True, 14317, 'otlp'),
+            (None, True, 4317, 'otlp'),
+        ):
+            with self.subTest(provider=provider, enabled=enabled, port=port):
+                env, _ = self._invoke('gemini-cli', enabled, port, provider=provider)
+                self.assertEqual(env['OTEL_METRICS_EXPORTER'], metrics)
+                self.assertEqual(env['GEMINI_TELEMETRY_ENABLED'], str(enabled).lower())
+        staged, _ = self._invoke('gemini-cli', True, 14317, extra_env={
+            'SCION_TELEMETRY_CLOUD_PROVIDER': 'gcp',
+        })
+        self.assertEqual(staged['OTEL_METRICS_EXPORTER'], 'none')
 
     def test_gemini_sets_usage_source_native_only_when_enabled(self):
         # ptone/scion#2234: the native gemini_cli.api_response rule is
@@ -412,6 +433,7 @@ class TelemetryProvisionTest(unittest.TestCase):
         self.assertEqual(gemini_env['GEMINI_TELEMETRY_OTLP_ENDPOINT'], 'http://127.0.0.1:14317')
         self.assertEqual(gemini_env['GEMINI_TELEMETRY_LOG_PROMPTS'], 'false')
         self.assertEqual(gemini_env['GEMINI_TELEMETRY_TRACES_ENABLED'], 'false')
+        self.assertEqual(gemini_env['OTEL_METRICS_EXPORTER'], 'none')
         self.assertEqual(gemini_env['SCION_USAGE_SOURCE'], 'native')
         self.assertTrue(gemini_cfg['enabled'])
         self.assertFalse(gemini_cfg['logPrompts'])
