@@ -769,7 +769,7 @@ func TestJiraTriggerAuthoring_CreateValidations(t *testing.T) {
 			"action": map[string]any{
 				"type":      store.TriggerActionMessage,
 				"agentName": agent.Name,
-				"template":  "Issue created",
+				"body":      "Issue created",
 			},
 		}
 	}
