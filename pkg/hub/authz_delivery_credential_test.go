@@ -880,4 +880,22 @@ func TestHubDelivery_Stage2RejectsNonDeliverPermission(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, holds, "positive control: the fact holds with stored-agent evidence: %q", detail)
 	})
+
+	t.Run("nil_evidence_rejected", func(t *testing.T) {
+		// Positive control: the real hub attestor attests h (which carries
+		// stored-agent evidence) for every deliver permission.
+		for perm := range hubDeliveryPermissionIDs {
+			require.True(t, relationshipStageAncestryAttested(principalFor(h), perm),
+				"positive control: real attestor must attest valid delivery identity for %q", perm)
+		}
+		noEv := new(hubDeliveryIdentity)
+		noEvPC := PrincipalContext{Kind: PrincipalKindAgent, ID: h.ID(), Identity: noEv}
+		for perm := range hubDeliveryPermissionIDs {
+			assert.False(t, relationshipStageAncestryAttested(noEvPC, perm),
+				"stage 2 must not attest a hub_delivery principal with nil evidence for %q", perm)
+		}
+		ok, rejectedBy, detail := runStages(t, noEvPC, ActionDeliver, "secret.deliver")
+		assert.False(t, ok)
+		assert.Equal(t, RelationshipRejectUntrustedAncestry, rejectedBy, "detail %q", detail)
+	})
 }

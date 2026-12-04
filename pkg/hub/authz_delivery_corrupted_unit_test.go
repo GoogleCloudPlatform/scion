@@ -30,17 +30,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newPureDeliveryAuthz(t *testing.T, st store.Store) *AuthzService {
-	t.Helper()
-	seams := authzSeams{
-		Classifier: withStoreStubClassifier{},
-		Attestor:   withStoreStubAttestor{},
-		Callers:    withStoreStubCallers{},
-		Identities: matAssocStubIdentities{},
-	}
-	return newAuthzServiceWithSeams(st, slog.Default(), seams, authzWiring{})
-}
-
 // TestHubDelivery_CorruptedCredentialsRefused pins the defensive branches in
 // hubDeliverySourceHolds, checkDelegationCeiling (step-10 gate), and Decide
 // (step 0b) when a *hubDeliveryIdentity has nil evidence, mismatched/empty
@@ -68,8 +57,8 @@ func TestHubDelivery_CorruptedCredentialsRefused(t *testing.T) {
 	}
 	require.NoError(t, st.CreateAgent(ctx, ag))
 
-	authz := newPureDeliveryAuthz(t, st)
-	failing := newPureDeliveryAuthz(t, &hubstorefakes.HookStore{
+	authz := newAuthzServiceWithSeams(st, slog.Default(), authzSeams{}, authzWiring{})
+	failing := newAuthzServiceWithSeams(&hubstorefakes.HookStore{
 		Store: st,
 		OnGetUser: func(context.Context, string) (*store.User, error) {
 			return nil, errors.New("injected user error")
@@ -77,7 +66,7 @@ func TestHubDelivery_CorruptedCredentialsRefused(t *testing.T) {
 		OnGetAgent: func(context.Context, string) (*store.Agent, error) {
 			return nil, errors.New("injected agent error")
 		},
-	})
+	}, slog.Default(), authzSeams{}, authzWiring{})
 
 	baseIdentity := func() *hubDeliveryIdentity {
 		return &hubDeliveryIdentity{
@@ -86,8 +75,13 @@ func TestHubDelivery_CorruptedCredentialsRefused(t *testing.T) {
 			deliveryAncestry:     []string{ownerID},
 			deliveryOriginUserID: ownerID,
 			deliveryBoundAgentID: validAgentID,
-			evidence:             &matAssocStubAgentIdentity{agent: ag},
-			evidenceAgent:        ag,
+			evidence: &hubDeliveryIdentity{
+				agentID:              validAgentID,
+				deliveryProjectID:    projectID,
+				deliveryAncestry:     []string{ownerID},
+				deliveryOriginUserID: ownerID,
+			},
+			evidenceAgent: ag,
 		}
 	}
 
@@ -189,14 +183,10 @@ func TestHubDelivery_CorruptedCredentialsRefused(t *testing.T) {
 		}
 	})
 
-	t.Run("nil_evidence/stage2_and_progeny_fact", func(t *testing.T) {
+	t.Run("nil_evidence/progeny_fact", func(t *testing.T) {
 		noEv := baseIdentity()
 		noEv.evidence = nil
 		pc := PrincipalContext{Kind: PrincipalKindAgent, ID: noEv.ID(), Identity: noEv}
-		for perm := range hubDeliveryPermissionIDs {
-			assert.False(t, relationshipStageAncestryAttestedWith(authz.att, pc, perm),
-				"stage 2 must not attest a hub_delivery principal with no evidence for %q", perm)
-		}
 		var progeny relationshipCandidate
 		var found bool
 		for _, c := range authz.relationshipCandidates(pc, secretRes, ActionDeliver, "secret.deliver") {
@@ -206,12 +196,6 @@ func TestHubDelivery_CorruptedCredentialsRefused(t *testing.T) {
 			}
 		}
 		require.True(t, found)
-		var rejectedBy string
-		_, ok, _ := authz.runRelationshipStages(ctx, pc, "agent", secretRes, ActionDeliver, "secret.deliver", nil, progeny, nil,
-			func(kind, _ string) { rejectedBy = kind })
-		assert.False(t, ok)
-		assert.Equal(t, RelationshipRejectUntrustedAncestry, rejectedBy)
-
 		require.NotNil(t, progeny.fact)
 		s, holds, detail, err := progeny.fact(ctx)
 		require.NoError(t, err)
