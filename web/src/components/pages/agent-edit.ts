@@ -246,10 +246,19 @@ export function dispositionSummary(
 }
 
 /**
- * How long after a Tab or Shift+Tab a focus move counts as keyboard
- * navigation for keeping focus clear of the sticky actions bar.
+ * Whether node is ancestor or a descendant of it in the composed tree,
+ * stepping out of each shadow root to its host.
  */
-const TAB_FOCUS_WINDOW_MS = 1000;
+function isComposedDescendant(node: Node, ancestor: Node): boolean {
+  for (
+    let n: Node | null = node;
+    n;
+    n = n.parentNode ?? (n instanceof ShadowRoot ? n.host : null)
+  ) {
+    if (n === ancestor) return true;
+  }
+  return false;
+}
 
 @customElement('scion-page-agent-edit')
 export class ScionPageAgentEdit extends LitElement {
@@ -313,72 +322,49 @@ export class ScionPageAgentEdit extends LitElement {
   /**
    * Keyboard focus can land a form control under the sticky actions bar:
    * the browser scrolls a newly focused control only just into view, and
-   * the bar covers the bottom of the view. So when a focused control's
-   * bottom edge is past the bar's top edge (under the bar, or still below
-   * the view), bring it to the middle of the view now; the browser's own
-   * scroll, which runs after focusin, then finds it visible and leaves it.
-   * composedPath()[0] is the control that really has focus (inside the
-   * Shoelace component's shadow root), so scrollIntoView moves whichever
-   * ancestor actually scrolls.
+   * the bar covers the bottom of the view. So after an unmodified Tab or
+   * Shift+Tab, once the browser has moved focus (a frame later), the page
+   * finds the control that really has focus and, when its bottom edge is
+   * past the bar's top edge, brings it to the middle of the view.
    *
-   * Only keyboard navigation does this: focus that follows a Tab or
-   * Shift+Tab within the last second. A pointer click, focus returning to a
+   * It walks down from document.activeElement through open shadow roots
+   * (the form, scion-env-editor, a Shoelace input) instead of listening for
+   * focusin: focus moving between two controls inside one shadow root is
+   * retargeted to that root's host at its boundary, where target and
+   * relatedTarget become the same node, so focusin never leaves it. Only
+   * keyboard navigation does this; a pointer click, focus returning to a
    * select when its popup closes, or the window regaining focus leaves the
    * page where it is.
    */
-  private readonly onFormFocusIn = (e: Event): void => {
-    if (performance.now() - this.lastTabKeyAt > TAB_FOCUS_WINDOW_MS) return;
-    const bar = this.renderRoot.querySelector<HTMLElement>('.actions');
-    const target = e.composedPath()[0];
-    if (!bar || !(target instanceof HTMLElement)) return;
-    if (target.getBoundingClientRect().bottom > bar.getBoundingClientRect().top) {
-      target.scrollIntoView({ block: 'center' });
-    }
-  };
+  private tabFrame = 0;
 
-  /**
-   * The form's shadow root the focus listener is on. It listens there, not
-   * on this element: focus moving between two controls inside the form is
-   * retargeted to the form at its boundary, where target and relatedTarget
-   * become the same node, so that focusin never propagates out of the form.
-   */
-  private formFocusRoot: ShadowRoot | null = null;
-
-  /** When Tab or Shift+Tab was last pressed (performance.now()), or -Infinity. */
-  private lastTabKeyAt = Number.NEGATIVE_INFINITY;
-
-  // On window, capture phase: a Tab pressed while focus is anywhere (the
-  // nav, the header, a control in the form) counts, before anything can
-  // stop it.
   private readonly onWindowKeyDown = (e: KeyboardEvent): void => {
-    if (e.key === 'Tab') this.lastTabKeyAt = performance.now();
+    if (e.key !== 'Tab' || e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented) return;
+    cancelAnimationFrame(this.tabFrame);
+    this.tabFrame = requestAnimationFrame(() => {
+      this.tabFrame = 0;
+      this.keepFocusClearOfActions();
+    });
   };
 
-  private syncFormFocusListener(): void {
-    const root = this.isConnected
-      ? (this.renderRoot.querySelector('scion-agent-config-form')?.shadowRoot ?? null)
-      : null;
-    if (root === this.formFocusRoot) return;
-    this.formFocusRoot?.removeEventListener('focusin', this.onFormFocusIn);
-    root?.addEventListener('focusin', this.onFormFocusIn);
-    this.formFocusRoot = root;
-  }
-
-  override updated(changed: Map<string, unknown>): void {
-    super.updated(changed);
-    this.syncFormFocusListener();
+  private keepFocusClearOfActions(): void {
+    const form = this.renderRoot.querySelector('scion-agent-config-form');
+    const bar = this.renderRoot.querySelector<HTMLElement>('.actions');
+    if (!form || !bar) return;
+    let active: Element | null = document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    if (!(active instanceof HTMLElement) || !isComposedDescendant(active, form)) return;
+    if (active.getBoundingClientRect().bottom > bar.getBoundingClientRect().top) {
+      active.scrollIntoView({ block: 'center' });
+    }
   }
 
   override connectedCallback(): void {
     super.connectedCallback();
     if (typeof window !== 'undefined') {
       window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
-      window.addEventListener('keydown', this.onWindowKeyDown, true);
+      window.addEventListener('keydown', this.onWindowKeyDown);
     }
-    // Lit does not re-render on reconnect, so the form focus listener that
-    // disconnectedCallback removed is put back here, not left to the next
-    // state change.
-    void this.updateComplete.then(() => this.syncFormFocusListener());
     const match = window.location.pathname.match(/^\/agents\/([^/]+)\/edit$/);
     this.agentId = match ? decodeURIComponent(match[1]) : '';
     if (!this.agentId) {
@@ -391,10 +377,11 @@ export class ScionPageAgentEdit extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
-    this.syncFormFocusListener();
+    cancelAnimationFrame(this.tabFrame);
+    this.tabFrame = 0;
     if (typeof window !== 'undefined') {
       window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
-      window.removeEventListener('keydown', this.onWindowKeyDown, true);
+      window.removeEventListener('keydown', this.onWindowKeyDown);
     }
     if (this.agentId && getAgentPageCurrentAgent()?.agentId === this.agentId) {
       setAgentPageCurrentAgent(null);
@@ -821,6 +808,7 @@ export class ScionPageAgentEdit extends LitElement {
       /* The label sits beside the buttons, not above them. */
       .grouping::part(form-control) {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: 0.75rem;
       }

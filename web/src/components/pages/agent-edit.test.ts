@@ -594,118 +594,147 @@ describe('agent edit page focus under the sticky actions bar', () => {
     } as DOMRect;
   }
 
+  // HappyDOM does not move focus on Tab, so each test sets which element
+  // has focus at every level (document, then each open shadow root down to
+  // the control) and records scrollIntoView calls.
+  const stubbed: Array<{ obj: object }> = [];
+  function setActiveChain(chain: Element[]): void {
+    const roots: Array<Document | ShadowRoot> = [document];
+    for (const el of chain.slice(0, -1)) roots.push(el.shadowRoot!);
+    roots.forEach((root, i) => {
+      Object.defineProperty(root, 'activeElement', { configurable: true, get: () => chain[i] });
+      stubbed.push({ obj: root });
+    });
+  }
+  afterEach(() => {
+    for (const { obj } of stubbed.splice(0))
+      delete (obj as { activeElement?: unknown }).activeElement;
+  });
+
   async function setup(): Promise<{
     el: ScionPageAgentEdit;
+    form: ScionAgentConfigForm;
     control: HTMLElement;
     scrolled: Array<ScrollIntoViewOptions | boolean | undefined>;
   }> {
     const el = await mount(makeAgent('stopped', 1));
     const bar = el.shadowRoot!.querySelector<HTMLElement>('.actions')!;
     bar.getBoundingClientRect = () => rect(800, 860);
-    const control = formOf(el)!.shadowRoot!.querySelector<HTMLElement>('sl-input')!;
+    const form = formOf(el)!;
+    const control = form.shadowRoot!.querySelector<HTMLElement>('sl-input')!;
     const scrolled: Array<ScrollIntoViewOptions | boolean | undefined> = [];
     control.scrollIntoView = (arg?: ScrollIntoViewOptions | boolean) => {
       scrolled.push(arg);
     };
-    return { el, control, scrolled };
+    return { el, form, control, scrolled };
   }
 
-  function pressTab(): void {
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }));
+  function nextFrame(): Promise<void> {
+    return new Promise((r) => requestAnimationFrame(() => r()));
   }
 
-  // Keyboard navigation: a Tab press, then focus moving to target.
-  function focusIn(target: HTMLElement): void {
-    pressTab();
-    target.dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: true }));
+  async function pressTab(init: KeyboardEventInit = {}): Promise<void> {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, ...init }));
+    await nextFrame();
   }
 
-  it('scrolls a focused control that lands under the bar to the middle of the view', async () => {
-    const { control, scrolled } = await setup();
+  it('after Tab, scrolls a control under the bar to the middle of the view', async () => {
+    const { el, form, control, scrolled } = await setup();
     control.getBoundingClientRect = () => rect(820, 850);
-    focusIn(control);
+    setActiveChain([el, form, control]);
+    await pressTab();
     expect(scrolled).toEqual([{ block: 'center' }]);
   });
 
-  it('scrolls a focused control that is still below the view to the middle', async () => {
-    // Tab focuses the control before the browser scrolls it into view, and
-    // that scroll would stop with the control just under the bar.
-    const { control, scrolled } = await setup();
+  it('after Shift+Tab, scrolls a control that is still below the view', async () => {
+    const { el, form, control, scrolled } = await setup();
     control.getBoundingClientRect = () => rect(2000, 2030);
-    focusIn(control);
+    setActiveChain([el, form, control]);
+    await pressTab({ shiftKey: true });
     expect(scrolled).toEqual([{ block: 'center' }]);
   });
 
-  it('sees focus moving between two controls inside the form', async () => {
-    // A browser stops that focusin at the form's boundary (target and
-    // relatedTarget both retarget to the form), so the page has to listen
-    // inside the form. A non-composed focusin on the form's shadow root
-    // stands in for it here: it never reaches the page element itself.
-    const { el, control, scrolled } = await setup();
-    control.getBoundingClientRect = () => rect(820, 850);
-    const onPage: Event[] = [];
-    el.addEventListener('focusin', (e) => onPage.push(e));
-    pressTab();
-    control.dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: false }));
-    expect(onPage).toEqual([]);
-    expect(scrolled).toEqual([{ block: 'center' }]);
-  });
-
-  it('leaves a focused control above the bar where it is', async () => {
-    const { control, scrolled } = await setup();
-    control.getBoundingClientRect = () => rect(300, 330);
-    focusIn(control);
+  it('reaches a control inside a nested shadow root (the env editor)', async () => {
+    // Focus moving between two env-var inputs stays inside
+    // scion-env-editor's shadow root, so no focusin reaches the form.
+    const { el, form, scrolled } = await setup();
+    const env = form.shadowRoot!.querySelector<HTMLElement>('scion-env-editor')!;
+    expect(env).not.toBeNull();
+    const inner = document.createElement('input');
+    env.shadowRoot!.appendChild(inner);
+    inner.getBoundingClientRect = () => rect(820, 850);
+    const innerScrolled: unknown[] = [];
+    inner.scrollIntoView = (arg?: ScrollIntoViewOptions | boolean) => {
+      innerScrolled.push(arg);
+    };
+    setActiveChain([el, form, env, inner]);
+    await pressTab();
+    expect(innerScrolled).toEqual([{ block: 'center' }]);
     expect(scrolled).toEqual([]);
   });
 
-  it('ignores focus on the bar’s own buttons', async () => {
+  it('leaves a control above the bar where it is', async () => {
+    const { el, form, control, scrolled } = await setup();
+    control.getBoundingClientRect = () => rect(300, 330);
+    setActiveChain([el, form, control]);
+    await pressTab();
+    expect(scrolled).toEqual([]);
+  });
+
+  it('ignores Ctrl+Tab, Alt+Tab, Meta+Tab and other keys', async () => {
+    const { el, form, control, scrolled } = await setup();
+    control.getBoundingClientRect = () => rect(820, 850);
+    setActiveChain([el, form, control]);
+    await pressTab({ ctrlKey: true });
+    await pressTab({ altKey: true });
+    await pressTab({ metaKey: true });
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    await nextFrame();
+    expect(scrolled).toEqual([]);
+  });
+
+  it('ignores a Tab whose default was prevented', async () => {
+    const { el, form, control, scrolled } = await setup();
+    control.getBoundingClientRect = () => rect(820, 850);
+    setActiveChain([el, form, control]);
+    const e = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    e.preventDefault();
+    window.dispatchEvent(e);
+    await nextFrame();
+    expect(scrolled).toEqual([]);
+  });
+
+  it('ignores focus outside the form, such as the bar’s own buttons', async () => {
     const { el, scrolled } = await setup();
     const save = button(el, 'save')!;
     const saveScrolled: unknown[] = [];
     save.scrollIntoView = () => saveScrolled.push(true);
     save.getBoundingClientRect = () => rect(810, 850);
-    focusIn(save);
+    setActiveChain([el, save]);
+    await pressTab();
     expect(saveScrolled).toEqual([]);
     expect(scrolled).toEqual([]);
   });
 
-  it('leaves the page alone when focus did not come from Tab (a click, a popup closing)', async () => {
-    const { control, scrolled } = await setup();
-    control.getBoundingClientRect = () => rect(820, 850);
-    control.dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: true }));
-    expect(scrolled).toEqual([]);
-  });
-
-  it('ignores a Tab pressed more than a second before focus moved', async () => {
-    const { control, scrolled } = await setup();
-    control.getBoundingClientRect = () => rect(820, 850);
-    const now = vi.spyOn(performance, 'now');
-    try {
-      now.mockReturnValue(10_000);
-      pressTab();
-      now.mockReturnValue(11_500);
-      control.dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: true }));
-      expect(scrolled).toEqual([]);
-    } finally {
-      now.mockRestore();
-    }
-  });
-
-  it('listens again after the page is removed and put back', async () => {
-    const { el, control, scrolled } = await setup();
+  it('works again after the page is removed and put back', async () => {
+    const { el, form, control, scrolled } = await setup();
     control.getBoundingClientRect = () => rect(820, 850);
     el.remove();
     document.body.appendChild(el);
     await flush(el);
-    focusIn(control);
+    setActiveChain([el, form, control]);
+    await pressTab();
     expect(scrolled).toEqual([{ block: 'center' }]);
   });
 
-  it('stops listening once the page is removed', async () => {
-    const { el, control, scrolled } = await setup();
+  it('stops once the page is removed, including a frame already scheduled', async () => {
+    const { el, form, control, scrolled } = await setup();
     control.getBoundingClientRect = () => rect(820, 850);
+    setActiveChain([el, form, control]);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
     el.remove();
-    focusIn(control);
+    await nextFrame();
+    await pressTab();
     expect(scrolled).toEqual([]);
   });
 });

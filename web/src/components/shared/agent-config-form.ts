@@ -2809,12 +2809,17 @@ export class ScionAgentConfigForm extends LitElement {
       padding-bottom: 0.75rem;
       border-bottom: 1px solid var(--scion-border, #e2e8f0);
     }
-    /* Short fields pair up on wide screens (never more than two columns:
-       each is at least half the row less the gap); long ones take the full
-       row; narrow screens get one column. */
+    /* Short fields pair up on wide screens; long ones take the full row;
+       narrow screens get one column. Each column's minimum is half the row
+       less 1.5rem: with the 2rem gap, three columns can never fit, and the
+       0.5rem left over keeps two columns from dropping to one when the
+       width rounds by a subpixel (fractional widths, 125%/150% scaling). */
     .group.card .fields {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(max(min(100%, 22rem), calc(50% - 1rem)), 1fr));
+      grid-template-columns: repeat(
+        auto-fit,
+        minmax(max(min(100%, 22rem), calc(50% - 1.5rem)), 1fr)
+      );
       gap: 1.25rem 2rem;
       align-items: start;
     }
