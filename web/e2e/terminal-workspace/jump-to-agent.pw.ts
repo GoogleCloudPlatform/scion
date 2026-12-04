@@ -873,7 +873,7 @@ test.describe('leaving /terminals with the palette open', () => {
   test('with Back', async ({ page }) => {
     await setup(page, { [agentA]: fixture(agentA, 'Alice-bot') });
     await page.goto('/projects');
-    await expect(page.getByRole('link', { name: 'Dashboard' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Home' })).toBeVisible();
     await navClick(page, `/terminals/${agentA}`);
     await openPaletteOnTerminal(page);
 

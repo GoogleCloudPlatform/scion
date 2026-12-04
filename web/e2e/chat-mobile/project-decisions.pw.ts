@@ -892,12 +892,21 @@ for (const theme of ['light', 'dark'] as const) {
       await page.goto(`/projects/${PROJECT_ID}`, { waitUntil: 'domcontentloaded' });
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
 
-      const headerBtn = page.locator('[data-decisions-button]');
-      await expect(headerBtn).toBeVisible({ timeout: 15_000 });
-      await expect(headerBtn.locator('.decisions-badge')).toHaveText('2');
+      const isMobile = !testInfo.project.name.startsWith('desktop');
+      if (isMobile) {
+        await page.locator('scion-header .mobile-menu-btn').click();
+      }
+      const navScope = isMobile
+        ? page.locator('.mobile-drawer scion-nav')
+        : page.locator('.sidebar scion-nav');
+      const decisionsLink = navScope.locator(
+        `a.nav-link[href="/projects/${PROJECT_ID}/decisions"]`
+      );
+      await expect(decisionsLink).toBeVisible({ timeout: 15_000 });
+      await expect(decisionsLink.locator('[data-nav-badge]')).toHaveText('2');
       await shot(page, testInfo, theme, '01-project-detail-header-badge');
 
-      await headerBtn.click();
+      await decisionsLink.click();
       await expect(page).toHaveURL(new RegExp(`/projects/${PROJECT_ID}/decisions$`));
 
       const pageEl = page.locator('scion-page-project-decisions');

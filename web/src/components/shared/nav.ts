@@ -384,11 +384,18 @@ export class ScionNav extends LitElement {
     }
 
     this.unsubscribeProjectDecisions = subscribeProjectNavDecisions(projectId);
-    void ensureProjectNavContext(projectId).then((ctx) => {
-      if (this.projectNavCheckId === projectId) {
-        this.projectNavContext = ctx;
-      }
-    });
+    // On the project detail route (`/projects/:id`), `project-detail.ts` owns
+    // fetching `GET /api/v1/projects/:id` and calls `seedProjectNavContext()`
+    // on load. Only fetch metadata directly from nav on sub-routes
+    // (`/projects/:id/*`) so project detail makes zero duplicate requests.
+    const pathname = this.currentPath.split(/[?#]/, 1)[0].replace(/\/+$/, '');
+    if (!/^\/projects\/[^/]+$/.test(pathname)) {
+      void ensureProjectNavContext(projectId).then((ctx) => {
+        if (this.projectNavCheckId === projectId) {
+          this.projectNavContext = ctx;
+        }
+      });
+    }
     if (decisionsEnabled()) {
       void ensureProjectNavDecisionsCount(projectId);
     }
