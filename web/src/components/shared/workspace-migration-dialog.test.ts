@@ -186,15 +186,30 @@ describe('scion-workspace-migration-dialog', () => {
     expect(submitBtn().hasAttribute('disabled')).toBe(false);
   });
 
-  it('renders block checks with fix links, warnings in amber, preserve_dir_conflict rename field, and unknown checks generically', async () => {
+  it('orders blocks before warnings, collapses ok checks with neutral copy and no remediation, and renders unknown checks generically', async () => {
+    // Realistic full preflight list (all slice 1 + slice 2 check codes, mixed statuses,
+    // deliberately returned with ok rows first as the real hub does).
     const fetchMock = vi.fn(() =>
       Promise.resolve(
         jsonResponse({
           preflight: [
+            { check: 'linked_project', status: 'ok' },
+            { check: 'not_shared_workspace', status: 'ok' },
+            { check: 'remote_invalid', status: 'ok' },
+            { check: 'branch_missing', status: 'ok' },
+            { check: 'migration_active', status: 'ok' },
+            { check: 'storage_migration_running', status: 'ok' },
+            { check: 'agents_transitioning', status: 'ok' },
+            { check: 'running_unsupported_runtime', status: 'ok' },
+            { check: 'source_missing', status: 'ok' },
+            { check: 'cross_filesystem', status: 'ok' },
+            { check: 'permissions_irregular', status: 'ok' },
+            { check: 'uncommitted_changes', status: 'warn', detail: '3 dirty files' },
+            { check: 'unpushed_commits', status: 'warn', detail: '1 unpushed commit' },
+            { check: 'local_backend_single_broker', status: 'warn', detail: 'local only' },
+            { check: 'future_unknown_check', status: 'warn', detail: 'custom detail' },
             { check: 'remote_unreachable', status: 'block', detail: '403 from remote' },
             { check: 'preserve_dir_conflict', status: 'block', detail: 'orig-workspace exists' },
-            { check: 'uncommitted_changes', status: 'warn', detail: '3 dirty files' },
-            { check: 'future_unknown_check', status: 'warn', detail: 'custom detail' },
           ],
         })
       )
@@ -210,12 +225,26 @@ describe('scion-workspace-migration-dialog', () => {
     remoteInput.dispatchEvent(new Event('sl-input'));
 
     await vi.waitFor(() => {
-      expect(el.shadowRoot?.querySelectorAll('.check-item').length).toBe(4);
+      expect(el.shadowRoot?.querySelectorAll('.check-item').length).toBe(17);
     });
     await el.updateComplete;
 
+    // Actionable list renders blocks FIRST, then warnings (never pushed below ok rows)
+    const actionableItems = Array.from(
+      el.shadowRoot?.querySelectorAll('[data-actionable-checks] .check-item') ?? []
+    );
+    expect(actionableItems.map((n) => n.getAttribute('data-check-status'))).toEqual([
+      'block',
+      'block',
+      'warn',
+      'warn',
+      'warn',
+      'warn',
+    ]);
+
     const unreachable = el.shadowRoot?.querySelector('[data-check-code="remote_unreachable"]');
     expect(unreachable?.classList.contains('status-block')).toBe(true);
+    expect(unreachable?.textContent).toContain('Git remote could not be reached');
     expect(unreachable?.querySelector('a[href="/projects/proj-1/github"]')?.textContent).toBe(
       'GitHub App'
     );
@@ -229,7 +258,11 @@ describe('scion-workspace-migration-dialog', () => {
       el.shadowRoot?.querySelector('[data-preflight-section]')?.getAttribute('aria-live')
     ).toBe('polite');
 
-    // preserve_dir_conflict reveals rename field prefilled with orig-workspace-2
+    // preserve_dir_conflict reveals rename field prefilled with orig-workspace-2 and has rename button
+    const conflict = el.shadowRoot?.querySelector('[data-check-code="preserve_dir_conflict"]');
+    expect(conflict?.querySelector('sl-button')?.textContent).toContain(
+      'Use another directory name'
+    );
     const preserveInput = el.shadowRoot?.querySelector(
       '[data-preserve-as-input]'
     ) as HTMLInputElement | null;
@@ -245,6 +278,27 @@ describe('scion-workspace-migration-dialog', () => {
     const unknown = el.shadowRoot?.querySelector('[data-check-code="future_unknown_check"]');
     expect(unknown?.textContent).toContain('Future unknown check');
     expect(unknown?.textContent).toContain('custom detail');
+
+    // Passing (ok) checks are collapsed in a disclosure with neutral positive copy and ZERO remediation
+    const disclosure = el.shadowRoot?.querySelector('[data-passed-checks-disclosure]');
+    expect(disclosure?.getAttribute('summary')).toBe('11 checks passed');
+    const okItems = Array.from(
+      el.shadowRoot?.querySelectorAll('[data-passed-checks-list] .check-item') ?? []
+    );
+    expect(okItems.length).toBe(11);
+    for (const okItem of okItems) {
+      expect(okItem.classList.contains('status-ok')).toBe(true);
+      expect(okItem.querySelectorAll('a, sl-button').length).toBe(0);
+    }
+    expect(
+      el.shadowRoot?.querySelector('[data-check-code="remote_invalid"]')?.textContent
+    ).toContain('Git remote URL is valid');
+    expect(
+      el.shadowRoot?.querySelector('[data-check-code="agents_transitioning"]')?.textContent
+    ).toContain('No agents are currently transitioning');
+    expect(
+      el.shadowRoot?.querySelector('[data-check-code="linked_project"]')?.textContent
+    ).toContain('Project is hub-managed');
 
     // Submit remains disabled while blocked even if confirmed
     const checkbox = el.shadowRoot?.querySelector('[data-confirm-checkbox]') as HTMLInputElement;

@@ -107,20 +107,43 @@ describe('workspace-migration visibility helpers', () => {
 });
 
 describe('presentPreflightCheck & describeWorkspaceMigrationError', () => {
-  it('maps known check codes with fix kinds', () => {
-    expect(presentPreflightCheck('remote_unreachable').fixKind).toBe('credentials');
-    expect(presentPreflightCheck('credentials_unverified').fixKind).toBe('credentials');
-    expect(presentPreflightCheck('preserve_dir_conflict').fixKind).toBe('rename');
-    expect(presentPreflightCheck('agents_transitioning').fixKind).toBe('retry');
-    expect(presentPreflightCheck('workspace_git_inspect_skipped').title).toBe(
+  it('maps known check codes with status-appropriate copy and fix kinds only on block/warn', () => {
+    expect(presentPreflightCheck('remote_unreachable', 'block')).toEqual({
+      title: 'Git remote could not be reached',
+      fixKind: 'credentials',
+    });
+    expect(presentPreflightCheck('remote_unreachable', 'ok')).toEqual({
+      title: 'Git remote is reachable',
+    });
+    expect(presentPreflightCheck('credentials_unverified', 'warn').fixKind).toBe('credentials');
+    expect(presentPreflightCheck('credentials_unverified', 'ok')).toEqual({
+      title: 'Remote credentials verified',
+    });
+    expect(presentPreflightCheck('preserve_dir_conflict', 'block').fixKind).toBe('rename');
+    expect(presentPreflightCheck('preserve_dir_conflict', 'ok')).toEqual({
+      title: 'Shared directory name is available',
+    });
+    expect(presentPreflightCheck('agents_transitioning', 'block').fixKind).toBe('retry');
+    expect(presentPreflightCheck('agents_transitioning', 'ok')).toEqual({
+      title: 'No agents are currently transitioning',
+    });
+    expect(presentPreflightCheck('remote_invalid', 'ok').title).toBe('Git remote URL is valid');
+    expect(presentPreflightCheck('workspace_git_inspect_skipped', 'warn').title).toBe(
       'Workspace git status could not be verified'
+    );
+    expect(presentPreflightCheck('workspace_git_inspect_skipped', 'ok').title).toBe(
+      'Workspace git status verified'
     );
   });
 
-  it('humanizes unknown check codes generically', () => {
-    const info = presentPreflightCheck('future_custom_gate');
+  it('humanizes unknown check codes generically for both block/warn and ok', () => {
+    const info = presentPreflightCheck('future_custom_gate', 'warn');
     expect(info.title).toBe('Future custom gate');
     expect(info.fixKind).toBeUndefined();
+
+    const okInfo = presentPreflightCheck('future_custom_gate', 'ok');
+    expect(okInfo.title).toBe('Future custom gate (passed)');
+    expect(okInfo.fixKind).toBeUndefined();
   });
 
   it('maps known and unknown error codes', () => {

@@ -130,11 +130,28 @@ export async function installApiMocks(page: Page): Promise<MockState> {
             updatedAt: '2026-12-04T08:00:00Z',
           },
           preflight: [
+            { check: 'linked_project', status: 'ok' },
+            { check: 'not_shared_workspace', status: 'ok' },
+            { check: 'remote_invalid', status: 'ok' },
+            { check: 'remote_unreachable', status: 'ok' },
+            { check: 'branch_missing', status: 'ok' },
+            { check: 'migration_active', status: 'ok' },
+            { check: 'storage_migration_running', status: 'ok' },
+            { check: 'agents_transitioning', status: 'ok' },
+            { check: 'running_unsupported_runtime', status: 'ok' },
+            { check: 'preserve_dir_conflict', status: 'ok' },
+            { check: 'source_missing', status: 'ok' },
+            { check: 'cross_filesystem', status: 'ok' },
             {
               check: 'running_agents',
               status: 'warn',
               detail: '1 running agent will keep the old workspace until restarted or reincarnated',
               agents: ['worker-1'],
+            },
+            {
+              check: 'local_backend_single_broker',
+              status: 'warn',
+              detail: 'orig-workspace exists only on the local hub host',
             },
           ],
         });

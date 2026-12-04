@@ -178,84 +178,126 @@ export interface CheckPresentation {
   fixKind?: 'credentials' | 'rename' | 'retry';
 }
 
-const KNOWN_CHECK_TITLES: Record<string, CheckPresentation> = {
+interface KnownCheckSpec {
+  title: string;
+  okTitle: string;
+  fixKind?: 'credentials' | 'rename' | 'retry';
+}
+
+const KNOWN_CHECK_SPECS: Record<string, KnownCheckSpec> = {
   not_shared_workspace: {
     title: 'Project is not using a shared workspace',
+    okTitle: 'Project uses a shared workspace',
   },
   linked_project: {
     title: 'Linked projects cannot be migrated in place',
+    okTitle: 'Project is hub-managed',
   },
   git_shared_unsupported: {
     title: 'Git shared-workspace migration is not enabled on this hub yet',
+    okTitle: 'Shared workspace mode is supported',
   },
   agents_transitioning: {
     title: 'Agents are currently starting, stopping, or reincarnating',
+    okTitle: 'No agents are currently transitioning',
     fixKind: 'retry',
   },
   running_unsupported_runtime: {
     title: 'Running agents use a runtime that must be stopped before migrating',
+    okTitle: 'Running agent runtimes are supported',
   },
   remote_invalid: {
     title: 'Git remote URL is invalid',
+    okTitle: 'Git remote URL is valid',
   },
   remote_unreachable: {
     title: 'Git remote could not be reached',
+    okTitle: 'Git remote is reachable',
     fixKind: 'credentials',
   },
   branch_missing: {
     title: 'Default branch was not found on the remote',
+    okTitle: 'Default branch exists on the remote',
   },
   preserve_dir_conflict: {
     title: 'Shared directory name is already in use',
+    okTitle: 'Shared directory name is available',
     fixKind: 'rename',
   },
   cross_filesystem: {
     title: 'Workspace and shared directories are on different filesystems',
+    okTitle: 'Workspace and shared directories share a filesystem',
   },
   source_missing: {
     title: 'Project workspace directory was not found on disk',
+    okTitle: 'Project workspace directory found on disk',
   },
   storage_migration_running: {
     title: 'A storage migration is currently in progress',
+    okTitle: 'No storage migration is in progress',
     fixKind: 'retry',
   },
   migration_active: {
     title: 'Another workspace migration is already in progress',
+    okTitle: 'No other workspace migration is active',
   },
   uncommitted_changes: {
     title: 'Uncommitted changes in the shared workspace',
+    okTitle: 'No uncommitted changes in the shared workspace',
   },
   unpushed_commits: {
     title: 'Unpushed commits in the shared workspace',
+    okTitle: 'No unpushed commits in the shared workspace',
   },
   workspace_git_inspect_skipped: {
     title: 'Workspace git status could not be verified',
+    okTitle: 'Workspace git status verified',
   },
   credentials_unverified: {
     title: 'Remote credentials could not be verified by the hub',
+    okTitle: 'Remote credentials verified',
     fixKind: 'credentials',
   },
   running_agents: {
     title: 'Running agents will stay on the old workspace until restarted or reincarnated',
+    okTitle: 'No running agents on the old workspace',
   },
   local_backend_single_broker: {
     title: 'Preserved workspace is stored only on the local hub host',
+    okTitle: 'Shared storage backend available to brokers',
   },
   permissions_irregular: {
     title: 'Some files have permissions that agents may not be able to modify',
+    okTitle: 'Workspace file permissions are compatible',
   },
 };
 
 /**
- * Formats any check code (known or unknown) into a readable label + optional fix action.
+ * Formats any check code (known or unknown) into a status-appropriate label
+ * and optional fix action. Passing (`ok`) checks receive neutral positive copy
+ * and never include remediation actions.
  */
-export function presentPreflightCheck(code: string): CheckPresentation {
-  const known = KNOWN_CHECK_TITLES[code];
-  if (known) return known;
+export function presentPreflightCheck(
+  code: string,
+  status: WorkspaceMigrationCheckStatus = 'block'
+): CheckPresentation {
+  const known = KNOWN_CHECK_SPECS[code];
+  if (known) {
+    if (status === 'ok') {
+      return { title: known.okTitle };
+    }
+    return {
+      title: known.title,
+      ...(known.fixKind ? { fixKind: known.fixKind } : {}),
+    };
+  }
   const humanized = code
     .replace(/[_-]+/g, ' ')
     .trim()
     .replace(/^\w/, (c) => c.toUpperCase());
+  if (status === 'ok') {
+    return { title: humanized ? `${humanized} (passed)` : 'Preflight check passed' };
+  }
   return { title: humanized || 'Preflight check' };
 }
 

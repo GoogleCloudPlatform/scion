@@ -254,6 +254,23 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
         padding: 0;
       }
 
+      .passed-checks-disclosure::part(base) {
+        border-color: var(--scion-success-200);
+        background: var(--scion-success-50);
+        border-radius: var(--scion-radius);
+      }
+
+      .passed-checks-disclosure::part(header) {
+        padding: 0.5rem 0.75rem;
+        font-size: 0.8125rem;
+        font-weight: 600;
+        color: var(--scion-success-800);
+      }
+
+      .passed-checks-disclosure::part(content) {
+        padding: 0 0.75rem 0.625rem;
+      }
+
       .check-item {
         display: flex;
         align-items: flex-start;
@@ -796,8 +813,8 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
   }
 
   private renderCheckFix(check: WorkspaceMigrationPreflightCheck): TemplateResult | typeof nothing {
-    if (!this.project) return nothing;
-    const { fixKind } = presentPreflightCheck(check.check);
+    if (!this.project || check.status === 'ok') return nothing;
+    const { fixKind } = presentPreflightCheck(check.check, check.status);
     if (!fixKind) return nothing;
     const pid = encodeURIComponent(this.project.id);
 
@@ -850,7 +867,7 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
   }
 
   private renderCheckItem(check: WorkspaceMigrationPreflightCheck): TemplateResult {
-    const info = presentPreflightCheck(check.check);
+    const info = presentPreflightCheck(check.check, check.status);
     const iconName =
       check.status === 'block'
         ? 'x-circle-fill'
@@ -859,7 +876,11 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
           : 'check-circle-fill';
 
     return html`
-      <li class="check-item status-${check.status}" data-check-code=${check.check}>
+      <li
+        class="check-item status-${check.status}"
+        data-check-code=${check.check}
+        data-check-status=${check.status}
+      >
         <sl-icon class="check-icon" name=${iconName}></sl-icon>
         <div class="check-content">
           <span class="check-title">${info.title}</span>
@@ -870,6 +891,36 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
           ${this.renderCheckFix(check)}
         </div>
       </li>
+    `;
+  }
+
+  private renderPreflightResults(): TemplateResult {
+    const blocks = this.preflightChecks.filter((c) => c.status === 'block');
+    const warns = this.preflightChecks.filter((c) => c.status === 'warn');
+    const oks = this.preflightChecks.filter((c) => c.status === 'ok');
+    const actionable = [...blocks, ...warns];
+
+    return html`
+      ${actionable.length > 0
+        ? html`
+            <ul class="checks-list" data-actionable-checks>
+              ${actionable.map((check) => this.renderCheckItem(check))}
+            </ul>
+          `
+        : nothing}
+      ${oks.length > 0
+        ? html`
+            <sl-details
+              class="passed-checks-disclosure"
+              summary="${oks.length} check${oks.length === 1 ? '' : 's'} passed"
+              data-passed-checks-disclosure
+            >
+              <ul class="checks-list" data-passed-checks-list>
+                ${oks.map((check) => this.renderCheckItem(check))}
+              </ul>
+            </sl-details>
+          `
+        : nothing}
     `;
   }
 
@@ -985,11 +1036,7 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
                   </sl-alert>
                 `
               : this.preflightChecks.length > 0
-                ? html`
-                    <ul class="checks-list">
-                      ${this.preflightChecks.map((check) => this.renderCheckItem(check))}
-                    </ul>
-                  `
+                ? this.renderPreflightResults()
                 : this.preflightRan
                   ? html`
                       <div class="check-item status-ok">

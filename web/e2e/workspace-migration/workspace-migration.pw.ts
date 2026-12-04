@@ -41,6 +41,20 @@ test.describe('workspace migration happy path (mocked API)', () => {
 
     await expect.poll(() => state.dryRunCount).toBeGreaterThanOrEqual(1);
     await expect(page.locator('[data-check-code="running_agents"]')).toBeVisible();
+    await expect(page.locator('[data-check-code="local_backend_single_broker"]')).toBeVisible();
+
+    // Passing checks are collapsed behind a disclosure with neutral copy and no remediation buttons
+    const disclosure = page.locator('[data-passed-checks-disclosure]');
+    await expect(disclosure).toBeVisible();
+    await expect(disclosure).toHaveAttribute('summary', '12 checks passed');
+    await disclosure.locator('summary').click();
+    const remoteOk = page.locator('[data-check-code="remote_unreachable"][data-check-status="ok"]');
+    await expect(remoteOk).toBeVisible();
+    await expect(remoteOk).toContainText('Git remote is reachable');
+    await expect(remoteOk.locator('a, sl-button')).toHaveCount(0);
+    // Collapsing sl-details inside sl-dialog must not close the dialog
+    await disclosure.locator('summary').click();
+    await expect(dialog).toHaveAttribute('open', '');
 
     // Confirm checkbox and click Migrate
     await page.locator('[data-confirm-checkbox]').click();
