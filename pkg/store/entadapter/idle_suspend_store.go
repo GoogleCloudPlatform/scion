@@ -453,12 +453,13 @@ func checkStalledSuspendRow(row *ent.Agent, cond store.StalledSuspendCondition, 
 	if cond.RequireSuspendPolicyAuto && row.SuspendPolicy == agent.SuspendPolicyNever {
 		return store.ErrAgentNeverSuspend
 	}
-	if row.RunIntent != nil && *row.RunIntent != string(store.RunIntentRunning) {
-		return &store.IdleSuspendPreconditionError{
-			Predicate: "run_intent_not_running",
-			Attrs:     []any{"run_intent", *row.RunIntent},
-		}
-	}
+	// Unlike idle auto-suspend, stalled auto-suspend intentionally allows a
+	// prior run_intent=stopped (for example a user stop whose dispatch failed
+	// while the container remained running): ClaimStalledSuspend returns
+	// prior=stopped so autoSuspendAgent keeps the stopped intent on dispatch
+	// failure (TestRunIntent_AutoSuspendKeepsPriorStoppedIntentOnDispatchFailure),
+	// while concurrent auto-suspends and user stops remain serialized by
+	// idle_claim_active and start_claim_held above.
 	if cond.RunID != "" && row.RunID != cond.RunID {
 		return &store.IdleSuspendPreconditionError{
 			Predicate: "run_id_mismatch",

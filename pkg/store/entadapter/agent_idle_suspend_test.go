@@ -1695,4 +1695,40 @@ func TestAgentStore_ClaimStalledSuspend_AndDeliveryHandshake(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, released)
 	})
+
+	t.Run("prior stopped run_intent is allowed and returned as prior while active claim still blocks competing replica", func(t *testing.T) {
+		a := makeStalled("stalled-prior-stopped")
+		userStopAt, err := s.SetRunIntent(ctx, a.ID, store.RunIntentStopped)
+		require.NoError(t, err)
+
+		prior, intentAt, claimUntil, err := s.ClaimStalledSuspend(ctx, a.ID, store.StalledSuspendCondition{
+			RunID:    a.RunID,
+			ClaimTTL: 30 * time.Second,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, store.RunIntentStopped, prior)
+		assert.True(t, intentAt.After(userStopAt), "stalled claim must advance run_intent_at past prior user stop")
+		assert.True(t, claimUntil.After(time.Now()))
+
+		// Competing stalled claim on another replica is still rejected via idle_claim_active.
+		_, _, _, err = s.ClaimStalledSuspend(ctx, a.ID, store.StalledSuspendCondition{
+			RunID:    a.RunID,
+			ClaimTTL: 30 * time.Second,
+		})
+		require.ErrorIs(t, err, store.ErrIdleSuspendPrecondition)
+		var preErr *store.IdleSuspendPreconditionError
+		require.True(t, errors.As(err, &preErr))
+		assert.Equal(t, "idle_claim_active", preErr.Predicate)
+
+		// After clearing the claim on dispatch failure (without reverting run_intent),
+		// run_intent stays stopped with the newer timestamp and the claim is cleared.
+		require.NoError(t, s.ClearIdleSuspendClaim(ctx, a.ID))
+		after, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.RunIntentStopped, after.RunIntent)
+		require.NotNil(t, after.RunIntentAt)
+		assert.True(t, after.RunIntentAt.After(userStopAt))
+		assert.Nil(t, after.IdleSuspendClaimUntil)
+		assert.Empty(t, after.AutoSuspendClaimReason)
+	})
 }
