@@ -1274,3 +1274,103 @@ func TestJiraTriggerAuthoring_AckCommentRefused(t *testing.T) {
 	recBad := doJiraAdminReq(t, h.srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/triggers", badAckBody)
 	assert.Equal(t, http.StatusForbidden, recBad.Code, "AckComment with nil AuthorizeAuthoring must fail closed with 403: %s", recBad.Body.String())
 }
+
+func TestJiraWebhookIngress_TransientASAPoolErrorReturns500(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	dbErr := errors.New("asa pool db blip")
+
+	srv, rawStore, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnListJiraServiceAccounts: func(_ context.Context) ([]store.JiraServiceAccount, error) {
+				return nil, dbErr
+			},
+		}
+	})
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.Triggers:        true,
+		experiments.JiraIntegration: true,
+		experiments.JiraTriggers:    true,
+	})
+	srv.jiraWebhookIngress.nowFn = func() time.Time { return now }
+	srv.jiraNowFn = func() time.Time { return now }
+	srv.config.Jira.SiteURL = testJiraSiteURL
+	srv.config.Jira.CloudID = testJiraCloudID
+	srv.config.Jira.WebhooksEnabled = true
+	require.NoError(t, srv.setHubSecret(ctx, JiraSecretWebhookSecret, testJiraWebhookSecret, "Jira webhook signing secret", "admin"))
+
+	asa := &store.JiraServiceAccount{
+		ID:            uuid.NewString(),
+		Name:          "pool-blip-asa",
+		ClientID:      "cid-blip",
+		AccountID:     "712020:asa-blip",
+		DisplayName:   "Pool Blip ASA",
+		GrantedScopes: []string{"read:jira-work", "write:jira-work"},
+		Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+	}
+	require.NoError(t, rawStore.CreateJiraServiceAccount(ctx, asa))
+	proj := &store.Project{ID: uuid.NewString(), Name: "BlipProj", Slug: "blip-proj-" + uuid.NewString()[:8]}
+	require.NoError(t, rawStore.CreateProject(ctx, proj))
+	require.NoError(t, rawStore.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+		ProjectID:        proj.ID,
+		ServiceAccountID: asa.ID,
+		AccessLevel:      store.JiraAccessLevelReadWrite,
+		TriggersEnabled:  true,
+	}))
+	_, err := rawStore.MutateJiraProjectLink(ctx, proj.ID, store.JiraProjectLinkMutation{
+		Kind:                     store.JiraLinkMutationBind,
+		ExpectedServiceAccountID: asa.ID,
+		Binding: &store.JiraProjectBinding{
+			ProjectID:                proj.ID,
+			CloudID:                  testJiraCloudID,
+			JiraProjectID:            "10001",
+			JiraProjectKey:           "ENG",
+			VerifiedAt:               now,
+			VerifiedServiceAccountID: asa.ID,
+		},
+		CheckedAt: now,
+	})
+	require.NoError(t, err)
+
+	postDelivery := func(deliveryID, actorID string) *httptest.ResponseRecorder {
+		body := makeJiraIssuePayload(now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", actorID)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/jira", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(trigjira.HeaderSignature, signJiraPayload(testJiraWebhookSecret, body))
+		req.Header.Set(trigjira.HeaderWebhookIdentifier, deliveryID)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Failing ListJiraServiceAccounts must answer 500 (retryable) and enqueue nothing.
+	srv.invalidateJiraSelfActorCache()
+	fault.Arm()
+	rec := postDelivery("deliv-asa-blip-1", "712020:human")
+	assert.Equal(t, http.StatusInternalServerError, rec.Code, "transient ASA-pool error must answer 500 so Jira retries, got %d: %s", rec.Code, rec.Body.String())
+
+	events, err := rawStore.ListTriggerEvents(ctx, store.TriggerEventFilter{ProjectID: proj.ID})
+	require.NoError(t, err)
+	assert.Empty(t, events, "no trigger event should be enqueued on transient ASA-pool error")
+
+	// Healthy path: human delivery accepted (202), ASA self-actor ignored (202).
+	fault.Disarm()
+	srv.invalidateJiraSelfActorCache()
+	recOK := postDelivery("deliv-asa-healthy-human", "712020:human")
+	assert.Equal(t, http.StatusAccepted, recOK.Code, "body: %s", recOK.Body.String())
+	assert.Contains(t, recOK.Body.String(), `"status":"accepted"`)
+
+	events, err = rawStore.ListTriggerEvents(ctx, store.TriggerEventFilter{ProjectID: proj.ID})
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+
+	recSelf := postDelivery("deliv-asa-healthy-self", asa.AccountID)
+	assert.Equal(t, http.StatusAccepted, recSelf.Code, "body: %s", recSelf.Body.String())
+	assert.Contains(t, recSelf.Body.String(), `"status":"ignored"`)
+
+	events, err = rawStore.ListTriggerEvents(ctx, store.TriggerEventFilter{ProjectID: proj.ID})
+	require.NoError(t, err)
+	assert.Len(t, events, 1, "self-actor delivery must not enqueue a second event")
+}

@@ -533,10 +533,16 @@ func (r *jiraInstallationResolver) OnLifecycle(_ context.Context, _ source.Deliv
 	return false, nil
 }
 
-func (r *jiraInstallationResolver) Installation(_ context.Context, _ source.Delivery, _ any) (source.Installation, error) {
+func (r *jiraInstallationResolver) Installation(ctx context.Context, _ source.Delivery, _ any) (source.Installation, error) {
 	cloudID := strings.TrimSpace(r.cfg.CloudID)
 	if cloudID == "" {
 		return source.Installation{}, source.ErrInstallationNotFound
+	}
+	// Warm/refresh the self-actor cache before IsSelf runs so a transient
+	// ASA-pool store error surfaces as a retryable 500 here rather than
+	// falling through to IsSelf's fail-closed 202 ignored/self.
+	if _, err := r.srv.jiraSelfActorAccountIDs(ctx); err != nil {
+		return source.Installation{}, fmt.Errorf("load jira self-actor pool: %w", err)
 	}
 	return source.Installation{
 		ID:     cloudID,
