@@ -25,7 +25,7 @@ Hub's standalone form (`/secret-requests/<messageId>`).
 ## Sending a secret request
 
 Send to a user or a conversation (`user:<email>`, `@<email>`, `conv:<id>`, or
-`#<thread>`). Agents, `group[...]`, and broadcasts are refused. You cannot
+`#<thread>`). Agents and `group[...]` recipients are refused. You cannot
 combine secret requests with `--attach`, `--artifact`, or `--wake`.
 
 ```bash

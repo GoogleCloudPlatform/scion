@@ -381,7 +381,7 @@ A message mode (`tree`) that permits messaging from the agent's origin owner plu
 _See also_: Creation tree, Owner-created root, Message Mode
 
 **Message Group**:
-A set of recipients addressed by a single send, correlated by a shared `group_id`, as opposed to a direct message to one recipient or a broadcast to all agents in a project.
+A set of recipients addressed by a single send, correlated by a shared `group_id`, as opposed to a direct message to one recipient.
 _Avoid_: group, set, group chat, room, thread
 _See also_: Group (different concept — hub users, not recipients), Thread Group (different concept — a project's threads, not recipients)
 

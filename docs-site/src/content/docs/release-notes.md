@@ -16,6 +16,16 @@ Scion release notes are published for each preview and stable release. Earlier n
 - [v0.3.0-preview.7](/scion/release-notes/v0-3-0-preview-7/)
 - [v0.3.0-preview.6](/scion/release-notes/v0-3-0-preview-6/)
 
+## Project broadcast removed
+
+The project broadcast feature has been removed:
+
+- **Hub API:** `POST /api/v1/projects/{id}/broadcast` has been removed and now returns `404 Not Found`. Project-wide and global broker broadcast subscriptions and fan-out helpers have also been removed.
+- **CLI & client:** The `scion broadcast` command (including `--all`) and `hubclient.AgentService.BroadcastMessage` / `BroadcastMessageWithOptions` have been removed. Passing the retired `--broadcast` or `--all` flags to `scion message` now points to explicit recipients or group conversations.
+- **Web UI:** The broadcast compose box on the project detail **Messages** section has been removed (project message logs remain viewable read-only).
+- **Replacement:** Use a [group conversation](/scion/hosted/user/messaging/) (`scion conversation create` + `scion message conv:<id>` with `@`-mentions for agents that need proactive delivery) or explicit `group[...]` addressing (`scion message "group[a,b]" ...`).
+- **Historical data:** Existing stored messages with `broadcasted = true` remain readable and continue to display their read-only `broadcast` badge; no database migration or `DowngradeFloor` bump is required.
+
 ## Trigger fires: pre-delivery reclaim (experimental) and accurate closed `exec` fire reporting
 
 - **Pre-delivery reclaim for stranded offline-queue trigger fires (`hub.trigger_fire_reclaim`, alpha, off by default):** When enabled alongside `hub.triggers`, fires queued with `--offline queue` whose delivery attempt was interrupted (for example by a Hub crash) are returned to the offline queue to be retried when no delivery had started (such fires whose `--queue-ttl` has already elapsed become `expired` instead of `failed`). Fires whose delivery had already started are not reclaimed and are marked `failed`, avoiding duplicate deliveries. Reclaim runs in the hourly trigger maintenance pass, so a stranded fire may wait up to about an hour; the Hub reads the flag on each pass, so no restart is needed. Enable only after every Hub replica runs a release that supports `hub.trigger_fire_reclaim`, and disable it before downgrading any Hub replica. With the experiment off, behaviour is unchanged. See [Experiments](/scion/reference/experiments/#server-experiments-with-notes).
