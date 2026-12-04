@@ -339,9 +339,15 @@ func TestProgenyPair_SecretUseRequiresProgeny(t *testing.T) {
 // projectAlpha case is ever reached.
 func TestProgenyPair_SecretUseRequiresExecutionProjectAdmission(t *testing.T) {
 	f := newGoldenFixture(t)
+	ctx := context.Background()
 	agentID := tid("pp-noadmission-agent")
 	agent := progenyPairAgent(agentID, f.projectBeta.ID, []string{f.projectOwnerID}, []AgentTokenScope{scopeProjectSecretRead})
-	seedProgenyPairAgent(t, f, f.authz, agentID, f.projectBeta.ID, f.projectOwnerID)
+	require.NoError(t, f.store.CreateAgent(ctx, &store.Agent{
+		ID: agentID, Slug: "pp-" + agentID[:8], Name: "pp-" + agentID[:8],
+		ProjectID: f.projectBeta.ID, Phase: "running",
+		OwnerID: f.projectOwnerID, CreatedBy: f.projectOwnerID, Ancestry: []string{f.projectOwnerID},
+	}))
+	seedTestDelegationEdge(t, f.store, tid("pp-edge-"+agentID), f.projectOwnerID, agentID, f.projectBeta.ID)
 
 	d := decidePerm(f.authz, agent, Resource{Type: "secret", ID: f.secretID}, ActionUse, "secret.use", true)
 	assert.False(t, d.Allowed, "reason %q", d.Reason)

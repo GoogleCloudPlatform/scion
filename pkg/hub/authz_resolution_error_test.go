@@ -640,7 +640,7 @@ func TestAuthz_IsIndeterminate_RelationshipSourceActiveLookupError(t *testing.T)
 		svc := NewAuthzService(st, slog.Default())
 		withTestProgenyPolicyRow(t, "template", "template.read")
 		require.NoError(t, svc.RegisterProgenyAdapter(fakeProgenyAdapter{
-			kind:    "secret",
+			kind:    "template",
 			perms:   []string{"template.read"},
 			sources: sources,
 		}))
@@ -689,7 +689,7 @@ func TestAuthz_IsIndeterminate_RelationshipSourceActiveLookupError(t *testing.T)
 		svc := NewAuthzService(failing, slog.Default())
 		withTestProgenyPolicyRow(t, "template", "template.read")
 		require.NoError(t, svc.RegisterProgenyAdapter(fakeProgenyAdapter{
-			kind:    "secret",
+			kind:    "template",
 			perms:   []string{"template.read"},
 			sources: []SharingSource{optIn("rsa-s-err-user", errUserID)},
 		}))
@@ -736,7 +736,7 @@ func TestAuthz_IsIndeterminate_RelationshipSourceActiveLookupError(t *testing.T)
 		svc := NewAuthzService(failing, slog.Default())
 		withTestProgenyPolicyRow(t, "template", "template.read")
 		require.NoError(t, svc.RegisterProgenyAdapter(fakeProgenyAdapter{
-			kind:    "secret",
+			kind:    "template",
 			perms:   []string{"template.read"},
 			sources: []SharingSource{optIn("rsa-s-agent-root-err", ownerAgent2ID)},
 		}))
@@ -786,7 +786,7 @@ func TestAuthz_IsIndeterminate_RelationshipSourceDelegationLookupError(t *testin
 		svc := NewAuthzService(st, slog.Default())
 		withTestProgenyPolicyRow(t, "template", "template.read")
 		require.NoError(t, svc.RegisterProgenyAdapter(fakeProgenyAdapter{
-			kind:  "secret",
+			kind:  "template",
 			perms: []string{"template.read"},
 			sources: []SharingSource{
 				optIn("rsd-s-ok", okAgentID),

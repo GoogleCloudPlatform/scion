@@ -693,25 +693,27 @@ func TestProgeny_ListAndPointReadConsistent(t *testing.T) {
 		Scopes:    allRegisteredAgentScopes(),
 	}}
 	sources := []SharingSource{
-		{Kind: "template", ID: "s-opted", OwnerID: f.projectOwnerID, Policy: SharingPolicyOptInRequired, OptedIn: true},
-		{Kind: "template", ID: "s-not-opted", OwnerID: f.projectOwnerID, Policy: SharingPolicyOptInRequired},
-		{Kind: "template", ID: "s-foreign", OwnerID: f.memberNoneID, Policy: SharingPolicyOptInRequired, OptedIn: true},
-		{Kind: "template", ID: "s-suspended", OwnerID: suspendedID, Policy: SharingPolicyOptInRequired, OptedIn: true},
-		// Secrets are shared only through an opt-in, whatever policy the
-		// adapter declares.
-		{Kind: "template", ID: "s-origin", OwnerID: f.projectOwnerID, Policy: SharingPolicyOriginDescendants, OptedIn: true},
-		{Kind: "template", ID: "s-unknown-policy", OwnerID: f.projectOwnerID, Policy: SharingPolicy("other"), OptedIn: true},
+		{Kind: "skill", ID: "s-opted", OwnerID: f.projectOwnerID, Policy: SharingPolicyOptInRequired, OptedIn: true},
+		{Kind: "skill", ID: "s-not-opted", OwnerID: f.projectOwnerID, Policy: SharingPolicyOptInRequired},
+		{Kind: "skill", ID: "s-foreign", OwnerID: f.memberNoneID, Policy: SharingPolicyOptInRequired, OptedIn: true},
+		{Kind: "skill", ID: "s-suspended", OwnerID: suspendedID, Policy: SharingPolicyOptInRequired, OptedIn: true},
+		{Kind: "skill", ID: "s-origin", OwnerID: f.projectOwnerID, Policy: SharingPolicyOriginDescendants, OptedIn: true},
+		{Kind: "skill", ID: "s-unknown-policy", OwnerID: f.projectOwnerID, Policy: SharingPolicy("other"), OptedIn: true},
 	}
-	withTestProgenyPolicyRow(t, "template", "template.read")
-	require.NoError(t, f.authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "template", perms: []string{"template.read"}, sources: sources}))
+	// Secrets are shared only through an opt-in, whatever policy the adapter declares.
+	assert.False(t, (ProgenyPredicate{Kind: "secret", AttestedAncestry: agent.Ancestry()}).shared(
+		SharingSource{Kind: "secret", ID: "s-origin", OwnerID: f.projectOwnerID, Policy: SharingPolicyOriginDescendants, OptedIn: true},
+	))
+	withTestProgenyPolicyRow(t, "skill", "skill.read")
+	require.NoError(t, f.authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "skill", perms: []string{"skill.read"}, sources: sources}))
 
 	ctx := context.Background()
 	principal := principalContextForIdentity(agent)
-	pred := f.authz.ProgenyListPredicate(ctx, principal, "template")
-	want := map[string]bool{"s-opted": true}
+	pred := f.authz.ProgenyListPredicate(ctx, principal, "skill")
+	want := map[string]bool{"s-opted": true, "s-origin": true}
 	for _, src := range sources {
 		listed := pred.Matches(src)
-		point := decidePerm(f.authz, agent, Resource{Type: "template", ID: src.ID}, ActionRead, "template.read", false).Allowed
+		point := decidePerm(f.authz, agent, Resource{Type: "skill", ID: src.ID}, ActionRead, "skill.read", false).Allowed
 		assert.Equal(t, listed, point, "source %s: list and point read disagree", src.ID)
 		assert.Equal(t, want[src.ID], listed, "source %s", src.ID)
 		assert.Equal(t, listed, f.authz.EvaluateProgeny(ctx, principal, src), "source %s", src.ID)
@@ -720,10 +722,10 @@ func TestProgeny_ListAndPointReadConsistent(t *testing.T) {
 	// An unattested principal gets a predicate that matches nothing.
 	fed := NewFederatedAgentIdentity("https://peer.example", tid("relrule-cons-fed"), f.projectBeta.ID,
 		"fed", f.projectOwnerID, []string{f.projectOwnerID}, allRegisteredAgentScopes())
-	fedPred := f.authz.ProgenyListPredicate(ctx, principalContextForIdentity(fed), "template")
+	fedPred := f.authz.ProgenyListPredicate(ctx, principalContextForIdentity(fed), "skill")
 	for _, src := range sources {
 		assert.False(t, fedPred.Matches(src), "source %s", src.ID)
-		assert.False(t, decidePerm(f.authz, fed, Resource{Type: "template", ID: src.ID}, ActionRead, "template.read", false).Allowed)
+		assert.False(t, decidePerm(f.authz, fed, Resource{Type: "skill", ID: src.ID}, ActionRead, "skill.read", false).Allowed)
 	}
 
 	// Origin-descendants sharing, on a kind that is not pinned to opt-in:
