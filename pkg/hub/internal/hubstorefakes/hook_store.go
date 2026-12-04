@@ -66,6 +66,7 @@ type HookStore struct {
 	OnCreateUser                                       func(ctx context.Context, user *store.User) error
 	OnCreateUserAccessToken                            func(ctx context.Context, token *store.UserAccessToken) error
 	OnCreateVisitorRoleBinding                         func(ctx context.Context, rb *store.RoleBinding) (*store.RoleBinding, error)
+	OnDBNow                                            func(ctx context.Context) (time.Time, error)
 	OnDeactivateAgentServiceAccountAssigns             func(ctx context.Context, agentID string, d store.Deactivation) (int, error)
 	OnDeactivateDelegationEdgesForDelegate             func(ctx context.Context, delegateType, delegateID string, d store.Deactivation) (int, error)
 	OnDeleteAgent                                      func(ctx context.Context, id string) error
@@ -348,6 +349,13 @@ func (h *HookStore) CreateUserAccessToken(ctx context.Context, token *store.User
 		return h.OnCreateUserAccessToken(ctx, token)
 	}
 	return h.Store.CreateUserAccessToken(ctx, token)
+}
+
+func (h *HookStore) DBNow(ctx context.Context) (time.Time, error) {
+	if h.OnDBNow != nil && h.Fault.Active() {
+		return h.OnDBNow(ctx)
+	}
+	return h.Store.DBNow(ctx)
 }
 
 func (h *HookStore) DeactivateAgentServiceAccountAssignments(ctx context.Context, agentID string, d store.Deactivation) (int, error) {

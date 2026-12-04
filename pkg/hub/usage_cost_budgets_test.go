@@ -30,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	hubpricing "github.com/GoogleCloudPlatform/scion/pkg/hub/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -126,15 +127,21 @@ func TestUSDBudgets_SpecTableAndSeedingParity(t *testing.T) {
 	}
 }
 
-// usdBudgetTestWindow derives UTC day/month window-safe timestamps from base
-// (defaulting to time.Now().UTC() when zero).
+// usdBudgetTestWindow holds UTC day and month boundaries plus an in-window
+// event timestamp derived from a single base instant.
 //
 // Invariants for every base instant (including 00:00:00Z on the 1st of a month
 // and 23:59:59Z on the last day of a month):
 //   - monthStart <= dayStart <= eventTS <= now < dayEnd <= monthEnd
 //   - eventTS is anchored at dayStart (00:00:00Z of base's UTC day), so seeded
-//     events never spill into the prior UTC day or month and are never in the
-//     future relative to wall-clock readers (such as store.DBNow).
+//     events never spill into the prior UTC day or month even when now is
+//     00:00:00Z, and never lie after now.
+//
+// Tests that hit HTTP handlers reading store.DBNow (for example
+// GET /api/v1/projects/{id}/usage/budgets) should also pin DBNow to w.now via
+// pinUSDBudgetDBNow (backed by installStoreFault and
+// hubstorefakes.HookStore.OnDBNow) so a run cannot straddle UTC midnight and
+// boundary tests can exercise arbitrary fixed instants.
 type usdBudgetTestWindow struct {
 	now        time.Time
 	dayStart   time.Time
@@ -144,6 +151,8 @@ type usdBudgetTestWindow struct {
 	eventTS    time.Time
 }
 
+// newUSDBudgetTestWindow derives a usdBudgetTestWindow from base, defaulting
+// to time.Now().UTC() when base is zero.
 func newUSDBudgetTestWindow(base time.Time) usdBudgetTestWindow {
 	if base.IsZero() {
 		base = time.Now().UTC()
@@ -161,6 +170,23 @@ func newUSDBudgetTestWindow(base time.Time) usdBudgetTestWindow {
 		monthEnd:   monthEnd,
 		eventTS:    dayStart,
 	}
+}
+
+// pinUSDBudgetDBNow pins srv.store.DBNow to now via installStoreFault and
+// hubstorefakes.HookStore.OnDBNow. Call immediately after testServer(t),
+// before any setup that may trigger background reads of srv.store.
+func pinUSDBudgetDBNow(t *testing.T, srv *Server, now time.Time) {
+	t.Helper()
+	_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnDBNow: func(_ context.Context) (time.Time, error) {
+				return now, nil
+			},
+		}
+	})
+	fault.Arm()
 }
 
 func TestUSDBudgets_AllSpecTableEntries_EvalAdmissionBreach(t *testing.T) {
@@ -364,8 +390,9 @@ func runUSDBudgetsMixedTokenAndUSDBudgetsOnOneScope(t *testing.T, base time.Time
 	t.Helper()
 	ctx := context.Background()
 	srv, st := testServer(t)
-	setCostBudgetExperimentsForTest(t, srv, true, true, true)
 	w := newUSDBudgetTestWindow(base)
+	pinUSDBudgetDBNow(t, srv, w.now)
+	setCostBudgetExperimentsForTest(t, srv, true, true, true)
 	srv.TokenBudgetEvaluator().nowFn = func() time.Time { return w.now }
 
 	owner := &store.User{
@@ -484,8 +511,9 @@ func runUSDBudgetsUnpricedPartialCoverageAndUnmeasuredDeny(t *testing.T, base ti
 	t.Helper()
 	ctx := context.Background()
 	srv, st := testServer(t)
-	setCostBudgetExperimentsForTest(t, srv, true, true, true)
 	w := newUSDBudgetTestWindow(base)
+	pinUSDBudgetDBNow(t, srv, w.now)
+	setCostBudgetExperimentsForTest(t, srv, true, true, true)
 	srv.TokenBudgetEvaluator().nowFn = func() time.Time { return w.now }
 
 	owner := &store.User{
@@ -1339,13 +1367,17 @@ func runUSDBudgetsIngestVsSeedParity(t *testing.T, base time.Time) {
 }
 
 func TestUSDBudgets_BoundaryInstants(t *testing.T) {
+	// Include exact 00:00:00Z day and month starts (so a reintroduced now-1s
+	// seed spills into the prior UTC day/month and fails), plus instants just
+	// after midnight (00:00:01Z) and just before midnight (23:59:59Z).
 	riskyInstants := []struct {
 		name string
 		ts   time.Time
 	}{
-		{name: "day_start_00_00_30Z", ts: time.Date(2026, 12, 4, 0, 0, 30, 0, time.UTC)},
-		{name: "month_start_00_00_30Z", ts: time.Date(2026, 12, 1, 0, 0, 30, 0, time.UTC)},
-		{name: "day_end_23_59_30Z", ts: time.Date(2026, 12, 4, 23, 59, 30, 0, time.UTC)},
+		{name: "day_start_00_00_00Z", ts: time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)},
+		{name: "day_after_midnight_00_00_01Z", ts: time.Date(2026, 12, 4, 0, 0, 1, 0, time.UTC)},
+		{name: "month_start_00_00_00Z", ts: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)},
+		{name: "day_end_23_59_59Z", ts: time.Date(2026, 12, 4, 23, 59, 59, 0, time.UTC)},
 		{name: "month_end_23_59_59Z", ts: time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC)},
 	}
 
@@ -1363,30 +1395,17 @@ func TestUSDBudgets_BoundaryInstants(t *testing.T) {
 		t.Run("eval_admission_breach/"+tc.name, func(t *testing.T) {
 			runUSDBudgetsAllSpecTableEntriesEvalAdmissionBreach(t, tc.ts)
 		})
-		t.Run("group_pooled_seeder/"+tc.name, func(t *testing.T) {
-			runUSDBudgetsGroupPooledSeederAndAdminAPI(t, tc.ts)
-		})
-		t.Run("ingest_vs_seed_parity/"+tc.name, func(t *testing.T) {
-			runUSDBudgetsIngestVsSeedParity(t, tc.ts)
-		})
-	}
-
-	// Tests that hit GET /api/v1/projects/{id}/usage/budgets read real wall-clock
-	// DBNow(ctx), so force the risky day-start and day-end times on today's UTC date.
-	today := time.Now().UTC()
-	todayRisky := []struct {
-		name string
-		ts   time.Time
-	}{
-		{name: "today_00_00_30Z", ts: time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 30, 0, time.UTC)},
-		{name: "today_23_59_30Z", ts: time.Date(today.Year(), today.Month(), today.Day(), 23, 59, 30, 0, time.UTC)},
-	}
-	for _, tc := range todayRisky {
 		t.Run("mixed_token_and_usd/"+tc.name, func(t *testing.T) {
 			runUSDBudgetsMixedTokenAndUSDBudgetsOnOneScope(t, tc.ts)
 		})
 		t.Run("unpriced_partial_and_unmeasured_deny/"+tc.name, func(t *testing.T) {
 			runUSDBudgetsUnpricedPartialCoverageAndUnmeasuredDeny(t, tc.ts)
+		})
+		t.Run("group_pooled_seeder/"+tc.name, func(t *testing.T) {
+			runUSDBudgetsGroupPooledSeederAndAdminAPI(t, tc.ts)
+		})
+		t.Run("ingest_vs_seed_parity/"+tc.name, func(t *testing.T) {
+			runUSDBudgetsIngestVsSeedParity(t, tc.ts)
 		})
 	}
 }
