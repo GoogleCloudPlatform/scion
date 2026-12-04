@@ -2039,9 +2039,7 @@ func TestWorkspaceMigrationGitProbe_SSHStoreErrorScrubbed(t *testing.T) {
 		}
 	})
 	srv.workstation = true
-	srv.SetExperimentOverrides(map[string]bool{
-		experiments.GitProjectSSHKey: true,
-	})
+	setServerExperimentDefault(t, srv, experiments.GitProjectSSHKey, true)
 
 	proj := &store.Project{
 		ID:          uuid.New().String(),
