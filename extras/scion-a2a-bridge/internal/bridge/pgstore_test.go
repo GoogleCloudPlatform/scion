@@ -26,6 +26,8 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2asrv/taskstore"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/GoogleCloudPlatform/scion/extras/scion-a2a-bridge/internal/state"
 )
 
 // testPostgresTaskStore creates a PostgresTaskStore for testing.
@@ -826,4 +828,307 @@ func TestPostgresTaskStoreCanarySurvival(t *testing.T) {
 		t.Errorf("canary ID = %q, want %q", stored.Task.ID, canaryID)
 	}
 	t.Logf("Canary survived: %s (test row %s was cleaned up)", canaryID, testID)
+}
+
+// TestPostgresTaskStore_ReplyWaitLease verifies the shared same-caller
+// reply-wait lease table (a2a_reply_waits) against real PostgreSQL: atomic
+// acquire, NUL-byte key safety, holder-verified heartbeat/release, fail-closed
+// input validation, and TTL expiration takeover.
+func TestPostgresTaskStore_ReplyWaitLease(t *testing.T) {
+	store := testPostgresTaskStore(t)
+	ctx := context.Background()
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	key := replyWaitKey(nil, "admin-"+suffix, "agent-"+suffix)
+	t.Cleanup(func() {
+		_, _ = store.db.ExecContext(context.Background(), `DELETE FROM a2a_reply_waits WHERE wait_key = $1`, hashReplyWaitKey(key))
+	})
+
+	// Fail closed on invalid arguments.
+	if ok, err := store.AcquireReplyWait(ctx, "", "h1", "t1", time.Second); err == nil || ok {
+		t.Fatalf("AcquireReplyWait empty key = (%v, %v), want (false, err)", ok, err)
+	}
+	if ok, err := store.AcquireReplyWait(ctx, key, "", "t1", time.Second); err == nil || ok {
+		t.Fatalf("AcquireReplyWait empty holder = (%v, %v), want (false, err)", ok, err)
+	}
+	if ok, err := store.AcquireReplyWait(ctx, key, "h1", "t1", 0); err == nil || ok {
+		t.Fatalf("AcquireReplyWait zero ttl = (%v, %v), want (false, err)", ok, err)
+	}
+
+	// Acquire succeeds for holder-1 and refuses holder-2 while unexpired.
+	ok, err := store.AcquireReplyWait(ctx, key, "holder-1", "task-1", 10*time.Second)
+	if err != nil || !ok {
+		t.Fatalf("AcquireReplyWait holder-1 = (%v, %v), want (true, nil)", ok, err)
+	}
+	ok, err = store.AcquireReplyWait(ctx, key, "holder-2", "task-2", 10*time.Second)
+	if err != nil || ok {
+		t.Fatalf("AcquireReplyWait holder-2 while active = (%v, %v), want (false, nil)", ok, err)
+	}
+
+	// Heartbeat succeeds for holder-1, fails for holder-2.
+	if err := store.HeartbeatReplyWait(ctx, key, "holder-1", 10*time.Second); err != nil {
+		t.Fatalf("HeartbeatReplyWait holder-1: %v", err)
+	}
+	if err := store.HeartbeatReplyWait(ctx, key, "holder-2", 10*time.Second); err == nil {
+		t.Fatalf("HeartbeatReplyWait holder-2 succeeded, want error")
+	}
+
+	// Wrong-holder release must not release holder-1's lease.
+	if err := store.ReleaseReplyWait(ctx, key, "holder-2"); err != nil {
+		t.Fatalf("ReleaseReplyWait wrong holder: %v", err)
+	}
+	ok, err = store.AcquireReplyWait(ctx, key, "holder-2", "task-2", 10*time.Second)
+	if err != nil || ok {
+		t.Fatalf("AcquireReplyWait holder-2 after wrong-holder release = (%v, %v), want (false, nil)", ok, err)
+	}
+
+	// Force expiration and verify holder-2 can take over.
+	if _, err := store.db.ExecContext(ctx, `UPDATE a2a_reply_waits SET expires_at = NOW() - interval '1 second' WHERE wait_key = $1`, hashReplyWaitKey(key)); err != nil {
+		t.Fatalf("expire lease: %v", err)
+	}
+	ok, err = store.AcquireReplyWait(ctx, key, "holder-2", "task-2", 10*time.Second)
+	if err != nil || !ok {
+		t.Fatalf("AcquireReplyWait holder-2 after expiry = (%v, %v), want (true, nil)", ok, err)
+	}
+	if err := store.HeartbeatReplyWait(ctx, key, "holder-1", 10*time.Second); err == nil {
+		t.Fatalf("HeartbeatReplyWait stale holder-1 succeeded, want error")
+	}
+
+	// Proper release allows re-acquire.
+	if err := store.ReleaseReplyWait(ctx, key, "holder-2"); err != nil {
+		t.Fatalf("ReleaseReplyWait holder-2: %v", err)
+	}
+	ok, err = store.AcquireReplyWait(ctx, key, "holder-3", "task-3", 10*time.Second)
+	if err != nil || !ok {
+		t.Fatalf("AcquireReplyWait holder-3 after release = (%v, %v), want (true, nil)", ok, err)
+	}
+}
+
+// TestPostgresTaskStore_ReplyWaitExpiredHeartbeatFails verifies that an
+// expired lease cannot be revived by HeartbeatReplyWait even if no other
+// replica has taken it over yet.
+func TestPostgresTaskStore_ReplyWaitExpiredHeartbeatFails(t *testing.T) {
+	store := testPostgresTaskStore(t)
+	ctx := context.Background()
+
+	key := replyWaitKey(nil, fmt.Sprintf("exp-%d", time.Now().UnixNano()), "agent-exp")
+	t.Cleanup(func() {
+		_, _ = store.db.ExecContext(context.Background(), `DELETE FROM a2a_reply_waits WHERE wait_key = $1`, hashReplyWaitKey(key))
+	})
+
+	ok, err := store.AcquireReplyWait(ctx, key, "holder-exp", "task-exp", time.Millisecond)
+	if err != nil || !ok {
+		t.Fatalf("AcquireReplyWait = (%v, %v), want (true, nil)", ok, err)
+	}
+	time.Sleep(25 * time.Millisecond)
+	if err := store.HeartbeatReplyWait(ctx, key, "holder-exp", time.Minute); err == nil {
+		t.Fatal("expired lease revived by HeartbeatReplyWait")
+	}
+}
+
+// TestPostgresTaskStore_ReplyWaitPurgeExpiredOnly verifies that
+// PurgeTasksAndEvents deletes expired reply-wait leases while preserving live
+// leases.
+func TestPostgresTaskStore_ReplyWaitPurgeExpiredOnly(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("TEST_DATABASE_URL not set — skipping real Postgres test")
+	}
+	stateStore, err := state.NewPostgres(url)
+	if err != nil {
+		t.Fatalf("state.NewPostgres: %v", err)
+	}
+	defer func() { _ = stateStore.Close() }()
+	store := testPostgresTaskStore(t)
+	ctx := context.Background()
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	live := replyWaitKey(nil, "live-"+suffix, "agent-purge")
+	dead := replyWaitKey(nil, "dead-"+suffix, "agent-purge")
+	t.Cleanup(func() {
+		_, _ = store.db.ExecContext(context.Background(), `DELETE FROM a2a_reply_waits WHERE wait_key IN ($1, $2)`, hashReplyWaitKey(live), hashReplyWaitKey(dead))
+	})
+
+	if ok, err := store.AcquireReplyWait(ctx, live, "h-live", "t-live", time.Minute); err != nil || !ok {
+		t.Fatalf("live acquire = (%v, %v), want (true, nil)", ok, err)
+	}
+	if ok, err := store.AcquireReplyWait(ctx, dead, "h-dead", "t-dead", time.Millisecond); err != nil || !ok {
+		t.Fatalf("dead acquire = (%v, %v), want (true, nil)", ok, err)
+	}
+	time.Sleep(25 * time.Millisecond)
+	if _, _, err := store.PurgeTasksAndEvents(ctx, time.Now().Add(-time.Hour)); err != nil {
+		t.Fatalf("PurgeTasksAndEvents: %v", err)
+	}
+
+	var n int
+	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM a2a_reply_waits WHERE wait_key = $1`, hashReplyWaitKey(dead)).Scan(&n); err != nil {
+		t.Fatalf("count dead: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("expired reply-wait row was not purged (count=%d)", n)
+	}
+	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM a2a_reply_waits WHERE wait_key = $1`, hashReplyWaitKey(live)).Scan(&n); err != nil {
+		t.Fatalf("count live: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("live reply-wait row was unexpectedly purged (count=%d)", n)
+	}
+}
+
+// TestPostgresTaskStore_ReapStaleTasksReleasesReplyWait verifies that
+// ReapStaleTasks atomically releases the reaped task's reply-wait lease without
+// disturbing another active task's lease or a lease already taken over by a
+// newer task.
+func TestPostgresTaskStore_ReapStaleTasksReleasesReplyWait(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("TEST_DATABASE_URL not set — skipping real Postgres test")
+	}
+	stateStore, err := state.NewPostgres(url)
+	if err != nil {
+		t.Fatalf("state.NewPostgres: %v", err)
+	}
+	defer func() { _ = stateStore.Close() }()
+	store := testPostgresTaskStore(t)
+	ctx := context.Background()
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	crashedID := "reap-rw-crashed-" + suffix
+	activeID := "reap-rw-active-" + suffix
+	stolenOldID := "reap-rw-stolen-old-" + suffix
+	stolenNewID := "reap-rw-stolen-new-" + suffix
+	crashedKey := replyWaitKey(nil, "admin-"+suffix, "agent-crashed")
+	activeKey := replyWaitKey(nil, "admin-"+suffix, "agent-active")
+	stolenKey := replyWaitKey(nil, "admin-"+suffix, "agent-stolen")
+
+	t.Cleanup(func() {
+		_, _ = store.db.ExecContext(context.Background(), `DELETE FROM a2a_reply_waits WHERE wait_key IN ($1, $2, $3)`,
+			hashReplyWaitKey(crashedKey), hashReplyWaitKey(activeKey), hashReplyWaitKey(stolenKey))
+		_, _ = store.db.ExecContext(context.Background(), `DELETE FROM a2a_task_events WHERE task_id IN ($1, $2, $3, $4)`,
+			crashedID, activeID, stolenOldID, stolenNewID)
+		_, _ = store.db.ExecContext(context.Background(), `DELETE FROM a2a_sdk_tasks WHERE id IN ($1, $2, $3, $4)`,
+			crashedID, activeID, stolenOldID, stolenNewID)
+	})
+
+	ownerCtx := WithRouteInfo(ctx, RouteInfo{ProjectSlug: "proj-reap", AgentSlug: "agent-reap"})
+	for _, id := range []string{crashedID, activeID, stolenOldID} {
+		task := &a2a.Task{
+			ID:        a2a.TaskID(id),
+			ContextID: "ctx-" + id,
+			Status:    a2a.TaskStatus{State: a2a.TaskStateWorking},
+		}
+		if _, err := store.Create(ownerCtx, task); err != nil {
+			t.Fatalf("Create(%s): %v", id, err)
+		}
+		claimed, err := store.ClaimExecution(ctx, id, "replica-dead", 2*time.Minute)
+		if err != nil || !claimed {
+			t.Fatalf("ClaimExecution(%s) = (%v, %v), want (true, nil)", id, claimed, err)
+		}
+	}
+
+	// Acquire reply-wait leases with long TTLs (120s) for all three keys.
+	if ok, err := store.AcquireReplyWait(ctx, crashedKey, "h-crashed", crashedID, 2*time.Minute); err != nil || !ok {
+		t.Fatalf("AcquireReplyWait crashed = (%v, %v)", ok, err)
+	}
+	if ok, err := store.AcquireReplyWait(ctx, activeKey, "h-active", activeID, 2*time.Minute); err != nil || !ok {
+		t.Fatalf("AcquireReplyWait active = (%v, %v)", ok, err)
+	}
+	if ok, err := store.AcquireReplyWait(ctx, stolenKey, "h-old", stolenOldID, time.Millisecond); err != nil || !ok {
+		t.Fatalf("AcquireReplyWait stolen-old = (%v, %v)", ok, err)
+	}
+	// Let stolenKey expire and be taken over by stolenNewID before stolenOldID is reaped.
+	time.Sleep(25 * time.Millisecond)
+	if ok, err := store.AcquireReplyWait(ctx, stolenKey, "h-new", stolenNewID, 2*time.Minute); err != nil || !ok {
+		t.Fatalf("AcquireReplyWait stolen-new = (%v, %v)", ok, err)
+	}
+
+	// Make crashedID and stolenOldID stale while activeID stays fresh.
+	if _, err := store.db.ExecContext(ctx,
+		`UPDATE a2a_sdk_tasks SET exec_heartbeat = NOW() - interval '10 seconds' WHERE id IN ($1, $2)`,
+		crashedID, stolenOldID,
+	); err != nil {
+		t.Fatalf("age heartbeats: %v", err)
+	}
+
+	reaped, err := store.ReapStaleTasks(ctx, 2*time.Second)
+	if err != nil {
+		t.Fatalf("ReapStaleTasks: %v", err)
+	}
+	if len(reaped) < 2 {
+		t.Fatalf("ReapStaleTasks reaped %v, want at least crashedID and stolenOldID", reaped)
+	}
+
+	// crashedKey must now be immediately acquirable by a retry without waiting for TTL.
+	if ok, err := store.AcquireReplyWait(ctx, crashedKey, "h-retry", "task-retry-"+suffix, 2*time.Minute); err != nil || !ok {
+		t.Fatalf("AcquireReplyWait retry after reap = (%v, %v), want (true, nil)", ok, err)
+	}
+	// activeKey must still be held by activeID.
+	if ok, err := store.AcquireReplyWait(ctx, activeKey, "h-intruder", "task-intruder-"+suffix, 2*time.Minute); err != nil || ok {
+		t.Fatalf("AcquireReplyWait activeKey after unrelated reap = (%v, %v), want (false, nil)", ok, err)
+	}
+	// stolenKey must still be held by stolenNewID (reaping stolenOldID must not delete stolenNewID's lease).
+	if ok, err := store.AcquireReplyWait(ctx, stolenKey, "h-intruder2", "task-intruder2-"+suffix, 2*time.Minute); err != nil || ok {
+		t.Fatalf("AcquireReplyWait stolenKey after stale task reap = (%v, %v), want (false, nil)", ok, err)
+	}
+}
+
+// TestPostgresTaskStore_CancelReleasesReplyWait verifies that canceling a task
+// in PostgresTaskStore atomically releases that task's reply-wait lease while
+// leaving unrelated tasks' leases intact.
+func TestPostgresTaskStore_CancelReleasesReplyWait(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("TEST_DATABASE_URL not set — skipping real Postgres test")
+	}
+	stateStore, err := state.NewPostgres(url)
+	if err != nil {
+		t.Fatalf("state.NewPostgres: %v", err)
+	}
+	defer func() { _ = stateStore.Close() }()
+	store := testPostgresTaskStore(t)
+	ctx := context.Background()
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	canceledID := "cancel-rw-task-" + suffix
+	otherID := "cancel-rw-other-" + suffix
+	canceledKey := replyWaitKey(nil, "admin-"+suffix, "agent-cancel")
+	otherKey := replyWaitKey(nil, "admin-"+suffix, "agent-other")
+
+	t.Cleanup(func() {
+		_, _ = store.db.ExecContext(context.Background(), `DELETE FROM a2a_reply_waits WHERE wait_key IN ($1, $2)`,
+			hashReplyWaitKey(canceledKey), hashReplyWaitKey(otherKey))
+		_, _ = store.db.ExecContext(context.Background(), `DELETE FROM a2a_task_events WHERE task_id IN ($1, $2)`,
+			canceledID, otherID)
+		_, _ = store.db.ExecContext(context.Background(), `DELETE FROM a2a_sdk_tasks WHERE id IN ($1, $2)`,
+			canceledID, otherID)
+	})
+
+	ownerCtx := WithRouteInfo(ctx, RouteInfo{ProjectSlug: "proj-cancel", AgentSlug: "agent-cancel"})
+	task := &a2a.Task{
+		ID:        a2a.TaskID(canceledID),
+		ContextID: "ctx-" + canceledID,
+		Status:    a2a.TaskStatus{State: a2a.TaskStateWorking},
+	}
+	ver, err := store.Create(ownerCtx, task)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if ok, err := store.AcquireReplyWait(ctx, canceledKey, "h-cancel", canceledID, 2*time.Minute); err != nil || !ok {
+		t.Fatalf("AcquireReplyWait canceled = (%v, %v)", ok, err)
+	}
+	if ok, err := store.AcquireReplyWait(ctx, otherKey, "h-other", otherID, 2*time.Minute); err != nil || !ok {
+		t.Fatalf("AcquireReplyWait other = (%v, %v)", ok, err)
+	}
+
+	task.Status.State = a2a.TaskStateCanceled
+	if _, err := store.Update(ownerCtx, &taskstore.UpdateRequest{Task: task, PrevVersion: ver}); err != nil {
+		t.Fatalf("Update(canceled): %v", err)
+	}
+
+	if ok, err := store.AcquireReplyWait(ctx, canceledKey, "h-retry", "task-retry-"+suffix, 2*time.Minute); err != nil || !ok {
+		t.Fatalf("AcquireReplyWait after cancel = (%v, %v), want (true, nil)", ok, err)
+	}
+	if ok, err := store.AcquireReplyWait(ctx, otherKey, "h-intruder", "task-intruder-"+suffix, 2*time.Minute); err != nil || ok {
+		t.Fatalf("AcquireReplyWait unrelated key after cancel = (%v, %v), want (false, nil)", ok, err)
+	}
 }

@@ -145,10 +145,17 @@ type Bridge struct {
 	replyPollSem chan struct{}
 
 	// replyWaits holds the (reader, agent ID) keys of the executor calls in
-	// this process that wait for a reply through a reply poller; a second
-	// concurrent call with the same key is refused.
+	// this process that wait for a reply through a reply poller (plugin mode);
+	// maps waitKey -> holder token. A second concurrent call with the same key
+	// is refused.
 	replyWaitsMu sync.Mutex
-	replyWaits   map[string]struct{}
+	replyWaits   map[string]string
+
+	// replyWaitStore coordinates the same-caller reply-wait concurrency guard
+	// across standalone bridge replicas. When non-nil (wired automatically by
+	// SetSDKTaskStore), acquireReplyWait/heartbeatReplyWait/releaseReplyWait
+	// use this shared lease store instead of the in-process replyWaits map.
+	replyWaitStore replyWaitLeaseStore
 }
 
 type agentCacheEntry struct {
@@ -206,7 +213,7 @@ func New(store state.Store, hubClient hubclient.Client, minter *identity.TokenMi
 		shutdownCtx:    ctx,
 		shutdownCancel: cancel,
 		replyPollSem:   make(chan struct{}, cfg.ReplyPoll.MaxConcurrent()),
-		replyWaits:     make(map[string]struct{}),
+		replyWaits:     make(map[string]string),
 	}
 	for _, opt := range opts {
 		opt(b)
@@ -391,11 +398,18 @@ func (b *Bridge) SetNotifier(n *Notifier) {
 }
 
 // SetSDKTaskStore wires the durable SDK task store for execution leases,
-// reaping, and retention. When set, the janitor will also reap stale SDK
-// execution leases and purge terminal SDK tasks/events. In non-standalone
-// (plugin) mode this is nil and no SDK-level lifecycle management runs.
+// reaping, and retention, and wires it as the shared reply-wait lease store
+// so same-caller concurrency checks hold across standalone replicas. When set,
+// the janitor will also reap stale SDK execution leases and purge terminal SDK
+// tasks/events. In non-standalone (plugin) mode this is nil and no SDK-level
+// lifecycle management runs.
 func (b *Bridge) SetSDKTaskStore(store *PostgresTaskStore) {
 	b.sdkTaskStore = store
+	if store != nil {
+		b.replyWaitStore = store
+	} else {
+		b.replyWaitStore = nil
+	}
 }
 
 // SetBarrierStore wires the barrier task store for deterministic
@@ -440,6 +454,12 @@ type waitOptions struct {
 	// acceptEvent, when non-nil, filters the events the wait may return:
 	// any event it rejects advances the cursor and is skipped.
 	acceptEvent func(state.TaskEvent) bool
+	// replyWaitKey, replyWaitHolder, and replyWaitTTL identify the shared
+	// same-caller reply-wait lease held by this call (when replyWaitStore is
+	// wired). Refreshed alongside HeartbeatExecution on each poll cycle.
+	replyWaitKey    string
+	replyWaitHolder string
+	replyWaitTTL    time.Duration
 }
 
 // lastTaskEventID reads a task's event log to its end and returns the ID of
@@ -519,6 +539,11 @@ func (b *Bridge) waitForTaskEvent(ctx context.Context, taskID string, timeout ti
 				canceledLeaseRelease = true
 			}
 		}
+		if b.replyWaitStore != nil && opts.replyWaitKey != "" && !canceledLeaseRelease {
+			if rwErr := b.heartbeatReplyWait(ctx, opts.replyWaitKey, opts.replyWaitHolder, opts.replyWaitTTL); rwErr != nil {
+				return nil, fmt.Errorf("reply wait lease lost before read for task %s: %w", taskID, rwErr)
+			}
+		}
 
 		// STEP 2: Read events (ownership verified in step 1).
 		events, err := b.store.ReadTaskEvents(ctx, taskID, cursor, 10)
@@ -541,6 +566,11 @@ func (b *Bridge) waitForTaskEvent(ctx context.Context, taskID string, timeout ti
 						if snapshotErr != nil || stored == nil || stored.Task == nil || stored.Task.Status.State != a2a.TaskStateCanceled || !isCanceledEvent(ev) {
 							return nil, fmt.Errorf("lease lost before emit for task %s: %w", taskID, hbErr)
 						}
+					}
+				}
+				if b.replyWaitStore != nil && opts.replyWaitKey != "" && !canceledLeaseRelease && !isCanceledEvent(ev) {
+					if rwErr := b.heartbeatReplyWait(ctx, opts.replyWaitKey, opts.replyWaitHolder, opts.replyWaitTTL); rwErr != nil {
+						return nil, fmt.Errorf("reply wait lease lost before emit for task %s: %w", taskID, rwErr)
 					}
 				}
 				return &ev, nil
@@ -2230,26 +2260,70 @@ func (b *Bridge) taskPollerLive(taskID string) bool {
 	return b.activeTasks[taskID].pollerLive
 }
 
-// acquireReplyWait marks a reply wait for key, or reports false when a call
-// with the same key is already waiting in this process.
-func (b *Bridge) acquireReplyWait(key string) bool {
+// replyWaitLeaseTTL returns the TTL for a same-caller reply-wait lease.
+func (b *Bridge) replyWaitLeaseTTL() time.Duration {
+	if b.config != nil && b.config.Timeouts.SendMessage > 0 {
+		return b.config.Timeouts.SendMessage
+	}
+	return 120 * time.Second
+}
+
+// acquireReplyWait acquires the same-caller reply-wait slot for key and holder.
+// In standalone mode (replyWaitStore != nil), this acquires an atomic shared
+// lease in the backing store across all replicas; any store error or invalid
+// input fails closed. In plugin mode (replyWaitStore == nil), it uses the
+// in-process replyWaits map.
+func (b *Bridge) acquireReplyWait(ctx context.Context, key, holder, taskID string, ttl time.Duration) (bool, error) {
+	if key == "" || holder == "" || ttl <= 0 {
+		return false, fmt.Errorf("invalid reply wait arguments")
+	}
+	if b.replyWaitStore != nil {
+		return b.replyWaitStore.AcquireReplyWait(ctx, key, holder, taskID, ttl)
+	}
 	b.replyWaitsMu.Lock()
 	defer b.replyWaitsMu.Unlock()
 	if b.replyWaits == nil {
-		b.replyWaits = make(map[string]struct{})
+		b.replyWaits = make(map[string]string)
 	}
 	if _, busy := b.replyWaits[key]; busy {
-		return false
+		return false, nil
 	}
-	b.replyWaits[key] = struct{}{}
-	return true
+	b.replyWaits[key] = holder
+	return true, nil
 }
 
-// releaseReplyWait ends the reply wait for key.
-func (b *Bridge) releaseReplyWait(key string) {
+// heartbeatReplyWait verifies and extends the shared reply-wait lease for key
+// and holder. Fails closed on invalid input or lost lease. In plugin mode
+// (replyWaitStore == nil), reply waits are in-process without TTL and callers
+// do not heartbeat.
+func (b *Bridge) heartbeatReplyWait(ctx context.Context, key, holder string, ttl time.Duration) error {
+	if key == "" || holder == "" || ttl <= 0 {
+		return fmt.Errorf("invalid reply wait heartbeat arguments")
+	}
+	if b.replyWaitStore == nil {
+		return nil
+	}
+	return b.replyWaitStore.HeartbeatReplyWait(ctx, key, holder, ttl)
+}
+
+// releaseReplyWait ends the reply wait for key only if still held by holder.
+func (b *Bridge) releaseReplyWait(ctx context.Context, key, holder string) {
+	if key == "" || holder == "" {
+		return
+	}
+	if b.replyWaitStore != nil {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := b.replyWaitStore.ReleaseReplyWait(rctx, key, holder); err != nil && b.log != nil {
+			b.log.Error("failed to release reply wait lease", "error", err)
+		}
+		return
+	}
 	b.replyWaitsMu.Lock()
 	defer b.replyWaitsMu.Unlock()
-	delete(b.replyWaits, key)
+	if b.replyWaits[key] == holder {
+		delete(b.replyWaits, key)
+	}
 }
 
 func (b *Bridge) unregisterActiveTask(taskID, aKey string) {

@@ -306,10 +306,14 @@ func replyPreflight(ctx context.Context, reader replyReader, agentID string, now
 // replyWaitKey is the same-caller key of a call: the principal whose
 // conversation is read, and the agent. That is the caller's user ID for a
 // user caller and the admin topic user for a call without a caller.
+// Returns "" if either the principal or agentID is empty (fail closed).
 func replyWaitKey(caller *CallerIdentity, adminUserID, agentID string) string {
 	principal := adminUserID
 	if caller != nil {
 		principal = caller.UserID
+	}
+	if principal == "" || agentID == "" {
+		return ""
 	}
 	return principal + "\x00" + agentID
 }
@@ -578,6 +582,32 @@ func (b *Bridge) standaloneAppendFence(taskID string) func(ctx context.Context) 
 			return false
 		}
 		return b.sdkTaskStore.HeartbeatExecution(ctx, taskID, OwnerID()) == nil
+	}
+}
+
+// replyAppendFence builds the poller append fence for standalone / shared-lease
+// mode: when sdkTaskStore is wired, the SDK task must be non-terminal and its
+// execution lease held; when replyWaitStore is wired, this call must still hold
+// its same-caller reply-wait lease. Returns nil in plugin mode (neither store
+// wired).
+func (b *Bridge) replyAppendFence(taskID, waitKey, waitHolder string, waitTTL time.Duration) func(ctx context.Context) bool {
+	if b.sdkTaskStore == nil && b.replyWaitStore == nil {
+		return nil
+	}
+	var sdkFence func(context.Context) bool
+	if b.sdkTaskStore != nil {
+		sdkFence = b.standaloneAppendFence(taskID)
+	}
+	return func(ctx context.Context) bool {
+		if sdkFence != nil && !sdkFence(ctx) {
+			return false
+		}
+		if b.replyWaitStore != nil {
+			if err := b.heartbeatReplyWait(ctx, waitKey, waitHolder, waitTTL); err != nil {
+				return false
+			}
+		}
+		return true
 	}
 }
 

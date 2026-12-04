@@ -33,7 +33,7 @@ Both example manifests intentionally contain an all-zero `sha256` placeholder th
 4. Run `go test ./integration -run 'Test(CloudRun|Kubernetes)ManifestValidation' -count=1` from `extras/scion-a2a-bridge`, then apply the manifest through the normal reviewed deployment process.
 
 ### Shared Storage
-All instances connect to a central PostgreSQL 15 database instance (e.g. Cloud SQL with Cloud SQL Auth Proxy sidecar or private IP VPC connector). Leases and state are managed via `a2a_sdk_tasks`.
+All instances connect to a central PostgreSQL 15 database instance (e.g. Cloud SQL with Cloud SQL Auth Proxy sidecar or private IP VPC connector). Execution leases and task state are managed via `a2a_sdk_tasks`, and cross-replica same-caller reply-wait leases (including calls without a caller sharing the admin conversation) are coordinated via `a2a_reply_waits`. During a mixed-version rolling upgrade from a binary that predates `a2a_reply_waits`, old and new replicas are not mutually excluded for same-caller reply waits until all replicas run the updated binary.
 
 ### Health, Rollback, and Cleanup
 - **Probes:** Configured via `startupProbe` and `livenessProbe` querying `GET /healthz` on port 8080.
