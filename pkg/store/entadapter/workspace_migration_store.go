@@ -475,6 +475,7 @@ func (s *ProjectWorkspaceMigrationStore) CommitProjectWorkspaceMigration(ctx con
 			raw := marshalAppliedConfigNative(cfg, native)
 			if err := client.Agent.UpdateOneID(a.ID).
 				SetAppliedConfig(raw).
+				AddStateVersion(1).
 				SetUpdated(now).
 				Exec(ctx); err != nil {
 				return nil, nil, mapError(err)
