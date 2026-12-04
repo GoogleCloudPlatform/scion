@@ -163,6 +163,27 @@ When a `dispatch_agent` trigger creates you:
 | `scion trigger update` (`PATCH`) | User-only (not available in agent mode) |
 | Visibility (`list` / `get` / `event`) | You see only triggers you own, endpoints you own or are bound to, and events for those endpoints, events that fired a trigger you hold, or events that dispatched you |
 
+<!-- scion:experiment hub.rule_proposals -->
+<!-- rule-proposals -->
+## Rule proposals
+
+When `hub.rule_proposals` is enabled on the Hub, agent trigger mutations (`create`, `update`, `pause`, `resume`, `delete`) default to **proposals** unless either:
+- the trigger qualifies for the **self-message carve-out** (CEL-only match rules and every action delivers a `message` only to you — stays direct), or
+- your agent holds a custom role with **`rule.author_direct`** plus the verb's trigger permission (`trigger.create` for create, `trigger.update` for update/pause/resume—resume also needs `trigger.create` when re-attributing System One rules—or `trigger.delete` for delete). Without the verb permission, even a `rule.author_direct` holder submits a proposal.
+
+When your submission becomes a proposal, the CLI exits `0` and prints:
+
+```text
+submitted for approval (proposal <id>, decision <key>)
+Check status: scion rule proposals show <id>
+```
+
+- **Check status:** `scion rule proposals list` (automatically scoped to your own proposals; pass `--status all` to include decided/expired ones) or `scion rule proposals show <id>`.
+- **Withdraw:** `scion rule proposals withdraw <id> [--reason "..."]` retires a pending proposal you submitted.
+- **Only human users can approve or reject proposals.** Do not attempt to approve your own proposal; wait for an authorized user to approve the linked decision card or run `scion rule proposals approve <id>`. Proposals expire (default 72 h) and become `stale` if the target trigger changes before approval.
+<!-- /rule-proposals -->
+<!-- scion:end-experiment -->
+
 <!-- scion:experiment hub.github_triggers -->
 <!-- github-app-triggers -->
 ## GitHub App triggers

@@ -477,6 +477,28 @@ scion trigger github settings --unmatched-command-reply on
 scion trigger github primary set acme/backend --project backend-prod
 ```
 
+## Agent Rule Proposals
+
+When the `hub.rule_proposals` [experiment](/scion/reference/experiments/) is enabled, agent trigger authoring defaults to **propose-and-approve**:
+
+- **Default (agents without `rule.author_direct`):** any agent `create`, `update`, `pause`, `resume`, or `delete` on a trigger is stored as a separate pending `rule_proposal` record (`202 Accepted`) rather than mutating active triggers directly. Pending proposals never evaluate events, never mutate active triggers, and appear only in `scion rule proposals` (never inside active trigger lists).
+- **Self-message carve-out (unchanged):** an agent's own **CEL-only** `message`-to-self trigger (every action delivers only to the authoring agent itself, with no System One elements) continues to author directly without a proposal or `rule.author_direct`.
+- **Direct authoring (`rule.author_direct`):** project or hub admins can grant the `rule.author_direct` permission via a **custom role** (no built-in agent role grants it). Direct authoring requires both `rule.author_direct` and the verb's trigger permission:
+
+| Agent permissions | Create | Update / Pause / Resume | Delete |
+| :--- | :--- | :--- | :--- |
+| Non-holder (no `rule.author_direct`) | Proposal | Proposal | Proposal |
+| `rule.author_direct` + `trigger.create` | **Direct** | Proposal | Proposal |
+| `rule.author_direct` + `trigger.update` | Proposal | **Direct** (resume re-admits System One elements and also requires `trigger.create` when re-attributing) | Proposal |
+| `rule.author_direct` + `trigger.delete` | Proposal | Proposal | **Direct** |
+| Self-message CEL-only trigger | **Direct** (carve-out) | **Direct** (carve-out) | **Direct** (carve-out) |
+
+- **Approval, expiry, and staleness:**
+  - **Who approves:** only human users can approve or reject proposals. Approval requires `trigger.create` on the project, plus `trigger.update` for update/pause/resume proposals or `trigger.delete` for delete proposals. On approval, full authoring validation runs as the approving user and the approving user becomes the recorded principal for authority-bearing revisions.
+  - **Expiry:** pending proposals expire automatically (default `72h`, configurable via `rule_proposals` operational settings; default per-agent pending cap is `10`). Expired proposals cannot be approved.
+  - **Staleness:** approval binds the exact `contentDigest` and (for existing targets) `baseRevision` plus target state digest. If the target trigger changes before approval, the Hub returns `409` and marks the proposal `stale` (the agent must submit a new proposal).
+  - **CLI inspection and actions:** list proposals with `scion rule proposals list`, inspect with `scion rule proposals show <id>`, approve/reject as a user with `scion rule proposals approve <id>` / `reject <id>`, or withdraw as the proposing agent with `scion rule proposals withdraw <id>`.
+
 ## Security Notes
 
 - **Anyone with `trigger.read` can read event bodies** sent to any webhook endpoint in the project. Do not send unencrypted secrets or sensitive personal data in webhook payloads unless every project reader is authorized to see them.
@@ -519,7 +541,7 @@ When `hub.github_triggers` is enabled, GitHub triggers are usually configured fr
 
 ## CLI Reference
 
-See [`scion trigger`](/scion/reference/cli/#scion-trigger) in the CLI Reference for the complete list of subcommands and flags.
+See [`scion trigger`](/scion/reference/cli/#scion-trigger) and [`scion rule proposals`](/scion/reference/cli/#scion-rule-proposals) in the CLI Reference for the complete list of subcommands and flags.
 
 ## See also
 
