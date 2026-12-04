@@ -89,6 +89,8 @@ When commands are removed by mode restrictions, they are **fully removed from th
 - Shell completions do not suggest restricted commands
 - There is no indication in help text that other modes exist
 
+Because `scion --help` inside an agent container omits non-agent-allowed commands (for example `sync` and `cdw`), do not infer the full human-mode CLI surface from in-container `--help` output. Check `agentAllowed` in `cmd/cli_mode.go` and the command definitions under `cmd/` for the authoritative list.
+
 ### 4.2. No Mode Documentation in CLI
 
 The `--help` output and command descriptions omit restricted commands rather than documenting other modes. Only invoking a restricted command (or requesting help for it) names it as unavailable in agent mode (ptone/scion#8365, ptone/scion#9449).
