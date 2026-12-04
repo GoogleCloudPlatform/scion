@@ -55,10 +55,11 @@ func harnessErrorReason(event *hooks.Event) string {
 }
 
 // isHarnessFailureActivity reports whether a is a live-harness failure
-// activity (harness_error or quota_exhausted). Both share sticky and
-// turn-progress clearing semantics.
+// activity (harness_error, quota_exhausted, or degenerate_output). All share
+// sticky, stale-reason cleanup, and watchdog update rules (degenerate_output
+// has a stricter EventModelEnd clear rule in StatusHandler.stickyBlocksUpdate).
 func isHarnessFailureActivity(a state.Activity) bool {
-	return a == state.ActivityHarnessError || a == state.ActivityQuotaExhausted
+	return a == state.ActivityHarnessError || a == state.ActivityQuotaExhausted || a == state.ActivityDegenerateOutput
 }
 
 // turnEndError classifies a turn-end error event and formats its sanitized

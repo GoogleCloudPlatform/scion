@@ -404,3 +404,105 @@ func TestStatusHandler_IdleAndHarnessError(t *testing.T) {
 		assert.Equal(t, "model API: APIError (status 400)", detailMessage(info))
 	})
 }
+
+// TestStatusHandler_DegenerateOutputStickyPolicy covers ptone/scion#8368:
+// degenerate_output set mid-turn must survive the same collapsed turn's
+// error-free PostInvocation (EventModelEnd) and end-of-turn events, while
+// genuine new-turn / new-work progress clears it and drops the stale reason.
+func TestStatusHandler_DegenerateOutputStickyPolicy(t *testing.T) {
+	const reason = `degenerate output: repeated token "<end_of_image>" (20x in tail)`
+	const degraded = `{"phase":"running","activity":"degenerate_output","detail":{"message":"degenerate output: repeated token \"<end_of_image>\" (20x in tail)"}}`
+
+	t.Run("mid-turn degenerate_output survives PostInvocation and HubHandler skips working", func(t *testing.T) {
+		sh, hh, reports := hubRecorderSetup(t)
+		writeAgentInfoJSON(t, sh, `{"phase":"running","activity":"working"}`)
+
+		// PreInvocation starts the model turn (thinking).
+		pre := &hooks.Event{Name: hooks.EventModelStart, Dialect: "antigravity"}
+		require.NoError(t, sh.Handle(pre))
+		assert.Equal(t, "thinking", readAgentInfoMap(t, sh.StatusPath)["activity"])
+
+		// Mid-turn watchdog marks degenerate_output.
+		wrote, err := sh.SetHarnessFailureIf(state.ActivityDegenerateOutput, reason, func(a state.Activity) bool {
+			return a == state.ActivityThinking || a == state.ActivityWorking
+		})
+		require.NoError(t, err)
+		require.True(t, wrote)
+
+		// The same collapsed turn ends with an error-free PostInvocation (EventModelEnd).
+		post := &hooks.Event{Name: hooks.EventModelEnd, Dialect: "antigravity"}
+		require.NoError(t, sh.Handle(post))
+		require.NoError(t, hh.Handle(post))
+
+		info := readAgentInfoMap(t, sh.StatusPath)
+		assert.Equal(t, "degenerate_output", info["activity"])
+		assert.Equal(t, reason, detailMessage(info))
+		assert.Empty(t, reports(), "HubHandler must not overwrite degenerate_output with working on EventModelEnd")
+
+		// A subsequent PreInvocation (new turn) clears degenerate_output and drops the stale reason.
+		nextPre := &hooks.Event{Name: hooks.EventModelStart, Dialect: "antigravity"}
+		require.NoError(t, sh.Handle(nextPre))
+		require.NoError(t, hh.Handle(nextPre))
+
+		info = readAgentInfoMap(t, sh.StatusPath)
+		assert.Equal(t, "thinking", info["activity"])
+		assert.Empty(t, detailMessage(info), "the cleared reason must not linger")
+		got := reports()
+		require.Len(t, got, 1)
+		assert.Equal(t, "thinking", got[0].Activity)
+	})
+
+	clears := []struct {
+		name  string
+		event *hooks.Event
+		want  string
+	}{
+		{"prompt-submit", &hooks.Event{Name: hooks.EventPromptSubmit}, "thinking"},
+		{"agent-start", &hooks.Event{Name: hooks.EventAgentStart}, "thinking"},
+		{"new session-start", &hooks.Event{Name: hooks.EventSessionStart, Data: hooks.EventData{Source: "startup"}}, "working"},
+		{"model-start", &hooks.Event{Name: hooks.EventModelStart, Dialect: "antigravity"}, "thinking"},
+		{"tool-start", &hooks.Event{Name: hooks.EventToolStart, Data: hooks.EventData{ToolName: "bash"}}, "executing"},
+	}
+	for _, tt := range clears {
+		t.Run(tt.name+" clears", func(t *testing.T) {
+			h := newTempStatusHandler(t)
+			writeAgentInfoJSON(t, h, degraded)
+
+			require.NoError(t, h.Handle(tt.event))
+
+			info := readAgentInfoMap(t, h.StatusPath)
+			assert.Equal(t, tt.want, info["activity"])
+			assert.Empty(t, detailMessage(info), "the cleared reason must not linger")
+		})
+	}
+
+	keeps := []struct {
+		name  string
+		event *hooks.Event
+	}{
+		{"error-free model-end", &hooks.Event{Name: hooks.EventModelEnd, Dialect: "antigravity"}},
+		{"agent-end (end-of-turn working)", &hooks.Event{Name: hooks.EventAgentEnd}},
+		{"tool-end", &hooks.Event{Name: hooks.EventToolEnd}},
+		{"model-end with an error", &hooks.Event{Name: hooks.EventModelEnd, Data: hooks.EventData{Error: "APIError (status 400)"}}},
+		{"uncounted model-end with no error", &hooks.Event{Name: hooks.EventModelEnd, Data: hooks.EventData{Uncounted: true}}},
+		{"in-place session-start (compact)", &hooks.Event{Name: hooks.EventSessionStart, Dialect: "claude", Data: hooks.EventData{Source: "compact"}}},
+		{"sub-agent tool-start", &hooks.Event{Name: hooks.EventToolStart, Dialect: "claude", Data: hooks.EventData{
+			SessionID: "parent", ToolName: "Bash", Raw: map[string]interface{}{"agent_id": "child"},
+		}}},
+		{"sub-agent model-end", &hooks.Event{Name: hooks.EventModelEnd, Dialect: "claude", Data: hooks.EventData{
+			SessionID: "parent", Raw: map[string]interface{}{"agent_id": "child"},
+		}}},
+	}
+	for _, tt := range keeps {
+		t.Run(tt.name+" keeps", func(t *testing.T) {
+			h := newTempStatusHandler(t)
+			writeAgentInfoJSON(t, h, degraded)
+
+			require.NoError(t, h.Handle(tt.event))
+
+			info := readAgentInfoMap(t, h.StatusPath)
+			assert.Equal(t, "degenerate_output", info["activity"])
+			assert.Equal(t, reason, detailMessage(info))
+		})
+	}
+}

@@ -153,6 +153,11 @@ from `PreToolUse` in `agy` 1.2.12, so `dialect.yaml` maps `tool_name` from
 `.toolCall.name` on both, and `agent.tool.calls` is labelled with the real
 tool name.
 
+## Known Limitations
+
+- **Large `read_file` outputs can stall a turn:** Reading a very large file or step output in a single `read_file` call can stall the active turn while the agent remains `running`. Read large files in parts using line-range parameters (`StartLine`/`EndLine`) or shell slicing (`head`, `tail`, `sed -n`) rather than loading the entire file in one call.
+- **Degenerate repeated-token output:** `agy` sessions can occasionally degrade into repeated sentinel tokens (such as `<end_of_image>`), where sending `"continue"` does not recover the session. `sciontool init` detects sustained repetition in the harness pane, sets activity `degenerate_output`, and emits the `DEGENERATE_OUTPUT` notification so the creator or lead can stop or reincarnate the agent.
+
 ## Implementation notes
 
 `harnesses/antigravity/__init__.py` exists so this directory is a real

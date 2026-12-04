@@ -563,6 +563,7 @@ export type AgentActivity =
   | 'limits_exceeded'
   | 'harness_error'
   | 'quota_exhausted'
+  | 'degenerate_output'
   | 'stalled'
   | 'offline';
 
@@ -616,7 +617,8 @@ export function isRetainedSuspendActivity(activity: string | undefined): boolean
     lower === 'idle' ||
     lower === 'completed' ||
     lower === 'harness_error' ||
-    lower === 'quota_exhausted'
+    lower === 'quota_exhausted' ||
+    lower === 'degenerate_output'
   );
 }
 

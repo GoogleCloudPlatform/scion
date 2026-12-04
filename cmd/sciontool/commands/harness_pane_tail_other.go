@@ -26,3 +26,8 @@ import (
 func captureHarnessPane(context.Context, int, int) ([]byte, error) {
 	return nil, fmt.Errorf("capturing the harness pane: %w on this platform", errors.ErrUnsupported)
 }
+
+// captureHarnessPaneSnapshot is unsupported off unix: there is no tmux agent pane.
+func captureHarnessPaneSnapshot(context.Context, int, int) ([]byte, error) {
+	return nil, fmt.Errorf("capturing the harness pane: %w on this platform", errors.ErrUnsupported)
+}

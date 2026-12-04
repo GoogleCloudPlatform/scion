@@ -50,6 +50,7 @@ func graphActivityEnum() []string {
 		string(state.ActivityCrashed),
 		string(state.ActivityHarnessError),
 		string(state.ActivityQuotaExhausted),
+		string(state.ActivityDegenerateOutput),
 	}
 }
 

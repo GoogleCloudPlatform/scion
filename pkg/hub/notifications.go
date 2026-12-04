@@ -961,6 +961,11 @@ const NotificationStatusHarnessError = "HARNESS_ERROR"
 // ptone/scion#8911).
 const NotificationStatusQuotaExhausted = "QUOTA_EXHAUSTED"
 
+// NotificationStatusDegenerateOutput is the notification trigger and status of
+// a running agent whose harness emitted degenerate repeated-token output
+// (activity degenerate_output, ptone/scion#8368).
+const NotificationStatusDegenerateOutput = "DEGENERATE_OUTPUT"
+
 // formatNotificationMessage formats a notification message based on agent state and status.
 func formatNotificationMessage(agent *store.Agent, status string) string {
 	upper := strings.ToUpper(status)
@@ -1018,6 +1023,12 @@ func formatNotificationMessage(agent *store.Agent, status string) string {
 		return msg
 	case NotificationStatusQuotaExhausted:
 		msg := fmt.Sprintf("%s hit model quota/rate limit (QUOTA_EXHAUSTED; harness alive; retry later or run `scion reincarnate %s --harness <other>`)", agent.Slug, agent.Slug)
+		if agent.Message != "" {
+			msg += ": " + agent.Message
+		}
+		return msg
+	case NotificationStatusDegenerateOutput:
+		msg := fmt.Sprintf("%s emitted degenerate repeated-token output (DEGENERATE_OUTPUT; harness alive; sending \"continue\" rarely recovers — stop or run `scion reincarnate %s`)", agent.Slug, agent.Slug)
 		if agent.Message != "" {
 			msg += ": " + agent.Message
 		}

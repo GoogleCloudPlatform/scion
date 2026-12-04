@@ -1660,17 +1660,18 @@ func RunInit(args []string, opts InitRunOptions) int {
 		// over, so a swallowed API error is not yet a harness error.
 		liveWork := newLiveWorkRecorder()
 		watchdogCfg := newHarnessWatchdogConfig(harnessWatchdogDeps{
-			LaunchedAt:       harnessLaunchedAt,
-			AgentHome:        agentHome,
-			StatusHandler:    statusHandler,
-			HubClient:        hubClient,
-			Pipeline:         telemetryPipeline,
-			TargetUID:        targetUID,
-			TargetGID:        targetGID,
-			CapturePane:      captureHarnessPane,
-			TurnEventsPath:   turnEventsFilePath,
-			PendingErrorPath: pendingHarnessErrorFilePath,
-			LiveWork:         liveWork.Live,
+			LaunchedAt:          harnessLaunchedAt,
+			AgentHome:           agentHome,
+			StatusHandler:       statusHandler,
+			HubClient:           hubClient,
+			Pipeline:            telemetryPipeline,
+			TargetUID:           targetUID,
+			TargetGID:           targetGID,
+			CapturePane:         captureHarnessPane,
+			CapturePaneSnapshot: captureHarnessPaneSnapshot,
+			TurnEventsPath:      turnEventsFilePath,
+			PendingErrorPath:    pendingHarnessErrorFilePath,
+			LiveWork:            liveWork.Live,
 		})
 		var readyWatchCtx context.Context
 		readyWatchCtx, readyWatchCancel = context.WithCancel(context.Background())

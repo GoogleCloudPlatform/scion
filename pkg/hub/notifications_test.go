@@ -502,6 +502,18 @@ func TestFormatNotificationMessage(t *testing.T) {
 			expected: "bot has reached a state of ERROR: Container OOM killed",
 		},
 		{
+			name:     "DEGENERATE_OUTPUT without message",
+			agent:    &store.Agent{Slug: "bot"},
+			status:   NotificationStatusDegenerateOutput,
+			expected: "bot emitted degenerate repeated-token output (DEGENERATE_OUTPUT; harness alive; sending \"continue\" rarely recovers — stop or run `scion reincarnate bot`)",
+		},
+		{
+			name:     "DEGENERATE_OUTPUT with message",
+			agent:    &store.Agent{Slug: "bot", Message: "degenerate output: repeated token \"<end_of_image>\" (20x in tail)"},
+			status:   NotificationStatusDegenerateOutput,
+			expected: "bot emitted degenerate repeated-token output (DEGENERATE_OUTPUT; harness alive; sending \"continue\" rarely recovers — stop or run `scion reincarnate bot`): degenerate output: repeated token \"<end_of_image>\" (20x in tail)",
+		},
+		{
 			name:     "STALLED without context",
 			agent:    &store.Agent{Slug: "bot"},
 			status:   "STALLED",
@@ -626,9 +638,10 @@ func TestFormatStallAge(t *testing.T) {
 func TestNewNotifySubscription_DefaultTriggersIncludeHarnessError(t *testing.T) {
 	sub := newNotifySubscription("p1", store.SubscriberTypeAgent, "parent", "test")
 	require.NotNil(t, sub)
-	assert.Equal(t, []string{"COMPLETED", "IDLE", "WAITING_FOR_INPUT", "LIMITS_EXCEEDED", "STALLED", "ERROR", "HARNESS_ERROR", "QUOTA_EXHAUSTED", "HALTED", "SUSPENDED"}, sub.TriggerActivities)
+	assert.Equal(t, []string{"COMPLETED", "IDLE", "WAITING_FOR_INPUT", "LIMITS_EXCEEDED", "STALLED", "ERROR", "HARNESS_ERROR", "QUOTA_EXHAUSTED", "DEGENERATE_OUTPUT", "HALTED", "SUSPENDED"}, sub.TriggerActivities)
 	assert.True(t, sub.MatchesActivity("harness_error"))
 	assert.True(t, sub.MatchesActivity("quota_exhausted"))
+	assert.True(t, sub.MatchesActivity("degenerate_output"))
 	assert.True(t, sub.MatchesActivity("suspended"))
 }
 

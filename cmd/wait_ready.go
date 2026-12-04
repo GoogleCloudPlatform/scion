@@ -131,6 +131,9 @@ func waitForAgentAcceptsInput(ctx context.Context, opts waitReadyOptions) (ready
 			if as.Phase == state.PhaseRunning && as.Activity == state.ActivityQuotaExhausted {
 				return p, fmt.Errorf("agent '%s' hit model quota/rate limit while waiting for it to accept input%s", opts.AgentName, waitReadyReason(p.Message))
 			}
+			if as.Phase == state.PhaseRunning && as.Activity == state.ActivityDegenerateOutput {
+				return p, fmt.Errorf("agent '%s' emitted degenerate output while waiting for it to accept input%s", opts.AgentName, waitReadyReason(p.Message))
+			}
 			if as.AcceptsInput() || (p.LegacyStatus && as.Phase == state.PhaseRunning) {
 				return p, nil
 			}

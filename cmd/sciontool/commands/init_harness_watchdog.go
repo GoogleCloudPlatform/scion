@@ -138,16 +138,18 @@ type harnessWatchdogConfig struct {
 	// SetHarnessError records harness_error locally when allow accepts the
 	// current activity (handlers.StatusHandler.SetHarnessErrorIf).
 	SetHarnessError func(reason string, allow func(state.Activity) bool) (bool, error)
-	// SetHarnessFailure records a classified harness failure activity
-	// (harness_error or quota_exhausted) locally when allow accepts the
-	// current activity (handlers.StatusHandler.SetHarnessFailureIf). When
-	// nil, reportHarnessFailure falls back to SetHarnessError.
+	// SetHarnessFailure records a classified live-harness failure activity
+	// (harness_error, quota_exhausted, or degenerate_output) locally when allow
+	// accepts the current activity (handlers.StatusHandler.SetHarnessFailureIf).
+	// When nil, reportHarnessFailure falls back to SetHarnessError for
+	// harness_error.
 	SetHarnessFailure func(activity state.Activity, reason string, allow func(state.Activity) bool) (bool, error)
 	// Report sends harness_error with reason to the Hub. Nil without a Hub.
 	Report func(ctx context.Context, reason string) error
-	// ReportFailure sends a classified harness failure activity
-	// (harness_error or quota_exhausted) with reason to the Hub. When nil,
-	// reportHarnessFailure falls back to Report.
+	// ReportFailure sends a classified live-harness failure activity
+	// (harness_error, quota_exhausted, or degenerate_output) with reason to the
+	// Hub. When nil, reportHarnessFailure falls back to Report for
+	// harness_error.
 	ReportFailure func(ctx context.Context, activity state.Activity, reason string) error
 
 	// FirstTurn enables the first-turn watchdog: the agent was started
@@ -157,6 +159,9 @@ type harnessWatchdogConfig struct {
 	PendingError func() (handlers.PendingHarnessError, bool)
 	// PaneTail returns the last lines of the harness pane, raw.
 	PaneTail func(ctx context.Context) string
+	// PaneSnapshot returns a wider raw snapshot of the harness pane for the
+	// degenerate-output watchdog. Nil disables the degenerate-output watchdog.
+	PaneSnapshot func(ctx context.Context) string
 	// RestoreFromHarnessError replaces harness_error with `to` only while
 	// its reason is still `reason` (handlers.StatusHandler
 	// .RestoreFromHarnessErrorIf).
@@ -193,6 +198,13 @@ func runHarnessErrorWatchdogs(ctx context.Context, cfg harnessWatchdogConfig, re
 		go func() {
 			defer wg.Done()
 			runFirstTurnWatchdog(ctx, cfg, readyAt)
+		}()
+	}
+	if cfg.PaneSnapshot != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			runDegenerateOutputWatchdog(ctx, cfg)
 		}()
 	}
 	wg.Wait()
@@ -477,13 +489,18 @@ func reportHarnessError(ctx context.Context, cfg harnessWatchdogConfig, reason s
 	return reportHarnessFailure(ctx, cfg, state.ActivityHarnessError, reason, allow)
 }
 
+// reportHarnessFailure records a live-harness failure activity locally when
+// allow accepts the current activity and, if it did, reports it to the Hub.
+// It reports whether the local record was written.
 func reportHarnessFailure(ctx context.Context, cfg harnessWatchdogConfig, activity state.Activity, reason string, allow func(state.Activity) bool) bool {
-	var wrote bool
-	var err error
+	var (
+		wrote bool
+		err   error
+	)
 	switch {
 	case cfg.SetHarnessFailure != nil:
 		wrote, err = cfg.SetHarnessFailure(activity, reason, allow)
-	case cfg.SetHarnessError != nil:
+	case activity == state.ActivityHarnessError && cfg.SetHarnessError != nil:
 		wrote, err = cfg.SetHarnessError(reason, allow)
 	default:
 		return false
@@ -501,7 +518,7 @@ func reportHarnessFailure(ctx context.Context, cfg harnessWatchdogConfig, activi
 		if err := cfg.ReportFailure(reportCtx, activity, reason); err != nil {
 			log.Error("%s: reporting to Hub: %v", activity, err)
 		}
-	} else if cfg.Report != nil {
+	} else if activity == state.ActivityHarnessError && cfg.Report != nil {
 		reportCtx, cancel := context.WithTimeout(ctx, harnessWatchdogReportTimeout)
 		defer cancel()
 		if err := cfg.Report(reportCtx, reason); err != nil {
@@ -531,18 +548,19 @@ func fileModTime(path string) (time.Time, bool) {
 // harnessWatchdogDeps are the RunInit values the watchdogs' production
 // configuration is built from.
 type harnessWatchdogDeps struct {
-	LaunchedAt         time.Time
-	AgentHome          string
-	StatusHandler      *handlers.StatusHandler
-	HubClient          *hub.Client
-	Pipeline           *telemetry.Pipeline
-	TargetUID          int
-	TargetGID          int
-	Getenv             func(string) string
-	CapturePane        paneCaptureFunc
-	TurnEventsPath     string
-	PendingErrorPath   string
-	SetOutcomeObserver func(telemetry.APIOutcomeObserver)
+	LaunchedAt          time.Time
+	AgentHome           string
+	StatusHandler       *handlers.StatusHandler
+	HubClient           *hub.Client
+	Pipeline            *telemetry.Pipeline
+	TargetUID           int
+	TargetGID           int
+	Getenv              func(string) string
+	CapturePane         paneCaptureFunc
+	CapturePaneSnapshot paneCaptureFunc
+	TurnEventsPath      string
+	PendingErrorPath    string
+	SetOutcomeObserver  func(telemetry.APIOutcomeObserver)
 	// LiveWork reports whether the container has live work
 	// (liveWorkRecorder.Live). Nil means none.
 	LiveWork func() bool
@@ -577,9 +595,16 @@ func newHarnessWatchdogConfig(d harnessWatchdogDeps) harnessWatchdogConfig {
 		cfg.RestoreFromHarnessError = d.StatusHandler.RestoreFromHarnessErrorIf
 		cfg.LastStatusChangeAt = func() (time.Time, bool) { return fileModTime(statusPath) }
 	}
-	if d.CapturePane != nil && !state.ReadySpecIsIdle(getenv) && !state.HarnessDeliveryDisabled(getenv) && !state.IsShellHarnessEnv(getenv) {
-		uid, gid, capture := d.TargetUID, d.TargetGID, d.CapturePane
-		cfg.PaneTail = func(ctx context.Context) string { return harnessPaneTail(ctx, capture, uid, gid) }
+	if !state.ReadySpecIsIdle(getenv) && !state.HarnessDeliveryDisabled(getenv) && !state.IsShellHarnessEnv(getenv) {
+		uid, gid := d.TargetUID, d.TargetGID
+		if d.CapturePane != nil {
+			capture := d.CapturePane
+			cfg.PaneTail = func(ctx context.Context) string { return harnessPaneTail(ctx, capture, uid, gid) }
+		}
+		if d.CapturePaneSnapshot != nil {
+			captureSnap := d.CapturePaneSnapshot
+			cfg.PaneSnapshot = func(ctx context.Context) string { return harnessPaneSnapshot(ctx, captureSnap, uid, gid) }
+		}
 	}
 	if d.HubClient != nil && d.HubClient.IsConfigured() {
 		client := d.HubClient
