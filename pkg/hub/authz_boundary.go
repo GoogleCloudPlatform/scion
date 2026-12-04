@@ -1639,7 +1639,7 @@ func (a *AuthzService) ProjectAdmissionForClass(ctx context.Context, principal P
 		return ProjectAdmissionResult{}, err
 	}
 
-	key := projectAdmissionCacheKey{principalKind: principal.Kind, principalID: principal.ID, projectID: projectID, permissionID: permissionID, class: class}
+	key := newProjectAdmissionCacheKey(principal.Kind, principal.ID, projectID, permissionID, class)
 	if cached, ok := memo.get(key); ok {
 		return cached, nil
 	}

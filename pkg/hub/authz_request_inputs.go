@@ -582,7 +582,7 @@ type principalInputs struct {
 func (a *AuthzService) inputsFor(ctx context.Context, identity Identity) *principalInputs {
 	h := &principalInputs{ctx: ctx, identity: identity, a: a}
 	if identity != nil {
-		h.key = principalKey{normType: NormalizePrincipalType(identity.Type()), id: identity.ID()}
+		h.key = newPrincipalKey(NormalizePrincipalType(identity.Type()), identity.ID())
 	}
 	h.memo = authzInputMemoFromContext(ctx)
 	return h
@@ -600,7 +600,7 @@ func (a *AuthzService) inputsForPrincipal(ctx context.Context, principal Princip
 		return nil
 	}
 	h := a.inputsFor(ctx, principal.Identity)
-	want := principalKey{normType: NormalizePrincipalType(string(principal.Kind)), id: principal.ID}
+	want := newPrincipalKey(NormalizePrincipalType(string(principal.Kind)), principal.ID)
 	if h.key != want || !h.memoEligible() {
 		return nil
 	}
