@@ -731,8 +731,7 @@ var MutationClassifications = []MutationClassification{
 	// -----------------------------------------------------------------------
 	{File: "pkg/hub/scimserver/users.go", Function: "HandleCreateUser", Symbol: "CreateUser", OperationID: "hub.scim.users.create"},
 	{File: "pkg/hub/scimserver/users.go", Function: "applyUserUpdate", Symbol: "UpdateUser", OperationID: "hub.scim.users.update"},
-	{File: "pkg/hub/scimserver/users.go", Function: "handleDeleteUserDeactivateMode", Symbol: "UpdateUser", OperationID: "hub.scim.users.delete"},
-	{File: "pkg/hub/scimserver/users.go", Function: "failSafeSuspendBlockedUser", Symbol: "UpdateUser", OperationID: "hub.scim.users.delete"},
+	{File: "pkg/hub/scimserver/users.go", Function: "suspendAndRevokeNonPrivilegedUser", Symbol: "UpdateUser", OperationID: "hub.scim.users.delete"},
 	{File: "pkg/hub/scimserver/groups.go", Function: "HandleCreateGroup", Symbol: "CreateGroup", OperationID: "hub.scim.groups.create"},
 	{File: "pkg/hub/scimserver/groups.go", Function: "HandleCreateGroup", Symbol: "AddGroupMember", OperationID: "hub.scim.groups.create"},
 	{File: "pkg/hub/scimserver/groups.go", Function: "applyGroupUpdate", Symbol: "UpdateGroup", OperationID: "hub.scim.groups.update"},

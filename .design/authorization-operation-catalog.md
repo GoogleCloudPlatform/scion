@@ -15817,7 +15817,7 @@
 
 ### Exemptions
 
-- **route_guarded:** SCIM 2.0 endpoints are authenticated exclusively by UnifiedAuthMiddleware Step 0.5 scion_scim_* bearer tokens and RouteSCIM; no user RBAC permission applies (scope: /scim/v2/* discovery) — waives: `base_permission`
+- **route_guarded:** SCIM 2.0 endpoints are authenticated exclusively by UnifiedAuthMiddleware Step 0 scion_scim_* bearer tokens and RouteSCIM; no user RBAC permission applies (scope: /scim/v2/* discovery) — waives: `base_permission`
 
 ---
 
@@ -15852,7 +15852,7 @@
 
 ### Exemptions
 
-- **route_guarded:** SCIM 2.0 endpoints are authenticated exclusively by UnifiedAuthMiddleware Step 0.5 scion_scim_* bearer tokens and RouteSCIM; human-only visibility is enforced in scimserver (scope: /scim/v2/Users read) — waives: `base_permission`
+- **route_guarded:** SCIM 2.0 endpoints are authenticated exclusively by UnifiedAuthMiddleware Step 0 scion_scim_* bearer tokens and RouteSCIM; human-only visibility is enforced in scimserver (scope: /scim/v2/Users read) — waives: `base_permission`
 
 ---
 

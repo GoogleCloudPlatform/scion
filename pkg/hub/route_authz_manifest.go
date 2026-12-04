@@ -32,7 +32,7 @@ package hub
 //	webhook        — Authenticated via webhook signature (e.g. GitHub X-Hub-Signature-256).
 //	agent-token    — Authenticated via agent JWT token.
 //	oidc-public    — Public OIDC metadata endpoints (no auth, conditionally registered).
-//	scim-token     — Authenticated via SCIM 2.0 bearer token (UnifiedAuthMiddleware Step 0.5).
+//	scim-token     — Authenticated via SCIM 2.0 bearer token (UnifiedAuthMiddleware Step 0).
 //
 // When adding a new route:
 //  1. Add its handler to registerRoutes() in server.go.

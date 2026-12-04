@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -111,8 +112,10 @@ func adminModeMiddleware(state *MaintenanceState) func(http.Handler) http.Handle
 			}
 
 			// SCIM 2.0 endpoints must return RFC 7644 application/scim+json
-			// 503 during maintenance mode so IdP provisioning engines retry.
+			// 503 with Retry-After during maintenance mode so IdP provisioning
+			// engines back off and retry.
 			if isSCIMPath(r.URL.Path) {
+				w.Header().Set("Retry-After", strconv.Itoa(shutdownRetryAfterSeconds))
 				scim.WriteError(w, &scim.ProtocolError{
 					Status: http.StatusServiceUnavailable,
 					Detail: state.Message(),

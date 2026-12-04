@@ -1749,7 +1749,7 @@ func BrokerAuthMiddleware(svc *BrokerAuthService) func(http.Handler) http.Handle
 			}
 
 			// Skip if not a broker-authenticated request, or if targeting SCIM 2.0
-			// (which is authenticated exclusively by UnifiedAuthMiddleware Step 0.5).
+			// (which is authenticated exclusively by UnifiedAuthMiddleware Step 0).
 			if isSCIMPath(r.URL.Path) {
 				next.ServeHTTP(w, r)
 				return

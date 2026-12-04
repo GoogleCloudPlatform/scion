@@ -704,7 +704,7 @@ func (s *Server) updateGroup(w http.ResponseWriter, r *http.Request, id string) 
 		return
 	}
 
-	if group.SCIMManaged {
+	if s.isSCIMProvisioningEnabled() && group.SCIMManaged {
 		nameChanged := req.Name != "" && req.Name != group.Name
 		descChanged := req.Description != "" && req.Description != group.Description
 		ownerChanged := req.OwnerID != "" && req.OwnerID != group.OwnerID
@@ -845,7 +845,7 @@ func (s *Server) deleteGroup(w http.ResponseWriter, r *http.Request, id string) 
 		BadRequest(w, "project_agents groups are system-managed and cannot be deleted via API")
 		return
 	}
-	if group.SCIMManaged {
+	if s.isSCIMProvisioningEnabled() && group.SCIMManaged {
 		writeError(w, http.StatusConflict, ErrCodeConflict,
 			"group is managed by SCIM and cannot be deleted locally; delete it in your identity provider",
 			map[string]interface{}{"reason": "scim_managed"})
@@ -1016,7 +1016,7 @@ func (s *Server) addGroupMember(w http.ResponseWriter, r *http.Request, group *s
 		return
 	}
 
-	if group.SCIMManaged && req.MemberType == store.GroupMemberTypeUser {
+	if s.isSCIMProvisioningEnabled() && group.SCIMManaged && req.MemberType == store.GroupMemberTypeUser {
 		writeError(w, http.StatusConflict, ErrCodeConflict,
 			"human user memberships on a SCIM-managed group are controlled by your identity provider",
 			map[string]interface{}{"reason": "scim_managed"})
@@ -1490,7 +1490,7 @@ func (s *Server) removeGroupMember(w http.ResponseWriter, r *http.Request, group
 		return
 	}
 
-	if group.SCIMManaged && memberType == store.GroupMemberTypeUser {
+	if s.isSCIMProvisioningEnabled() && group.SCIMManaged && memberType == store.GroupMemberTypeUser {
 		writeError(w, http.StatusConflict, ErrCodeConflict,
 			"human user memberships on a SCIM-managed group are controlled by your identity provider",
 			map[string]interface{}{"reason": "scim_managed"})

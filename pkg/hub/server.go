@@ -9577,7 +9577,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/admin/scim/tokens/{id}", s.guarded("DELETE /api/v1/admin/scim/tokens/{id}", s.requireExperiment(experiments.SCIMProvisioning, s.handleDeleteSCIMToken)))
 
 	// SCIM 2.0 provisioning protocol surface (/scim/v2/*; GoogleCloudPlatform/scion#6159).
-	// Authenticated exclusively by UnifiedAuthMiddleware Step 0.5 (scion_scim_*
+	// Authenticated exclusively by UnifiedAuthMiddleware Step 0 (scion_scim_*
 	// bearer tokens) + RouteSCIM defense-in-depth guard; 404 when disabled.
 	scimH := s.scimArea()
 	s.mux.HandleFunc("GET /scim/v2/ServiceProviderConfig", s.guarded("GET /scim/v2/ServiceProviderConfig", scimH.HandleServiceProviderConfig))

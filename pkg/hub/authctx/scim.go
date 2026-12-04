@@ -17,7 +17,7 @@ package authctx
 import "context"
 
 // SCIMTokenMeta carries the authenticated SCIM 2.0 provisioning bearer token
-// metadata attached by UnifiedAuthMiddleware Step 0.5. It carries no raw
+// metadata attached by UnifiedAuthMiddleware Step 0. It carries no raw
 // bearer secret or key hash.
 type SCIMTokenMeta struct {
 	ID     string

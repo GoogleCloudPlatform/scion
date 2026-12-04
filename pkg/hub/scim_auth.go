@@ -72,7 +72,7 @@ func writeSCIMShuttingDown(w http.ResponseWriter) {
 	})
 }
 
-// SCIMAuthConfig supplies UnifiedAuthMiddleware Step 0.5 with live access to
+// SCIMAuthConfig supplies UnifiedAuthMiddleware Step 0 with live access to
 // SCIM feature gating, token store lookup, rate limiting, and audit emission.
 type SCIMAuthConfig struct {
 	// ExperimentEnabled reports whether hub.scim_provisioning is enabled.
@@ -376,7 +376,7 @@ func (l *scimRateLimiter) StartCleanup(ctx context.Context) {
 	}()
 }
 
-// serveSCIMAuth implements UnifiedAuthMiddleware Step 0.5 for every /scim/v2/*
+// serveSCIMAuth implements UnifiedAuthMiddleware Step 0 for every /scim/v2/*
 // request. It NEVER falls through to any other auth arm: requests either pass
 // with a verified scion_scim_* bearer token or receive an RFC 7644
 // application/scim+json error response.
