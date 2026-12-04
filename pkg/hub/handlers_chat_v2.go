@@ -2177,6 +2177,34 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		opts.OnPersisted(storeMsg.ID)
 	}
 	recordedRefs := s.recordMessageArtifacts(ctx, storeMsg.ID, artifactRefs)
+	if !strings.HasPrefix(key, "dm:") && projectID != "" && storeMsg.ConversationID != "" {
+		mentionAgentIDs := make([]string, 0, len(agents))
+		for _, ag := range agents {
+			if ag != nil {
+				mentionAgentIDs = append(mentionAgentIDs, ag.ID)
+			}
+		}
+		s.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
+			ProjectID:       projectID,
+			ConversationID:  storeMsg.ConversationID,
+			MessageID:       storeMsg.ID,
+			CreatedAt:       storeMsg.CreatedAt,
+			MessageType:     storeMsg.Type,
+			Body:            storeMsg.Msg, // [D2]: persisted Msg
+			AttachmentCount: len(attachmentRefs),
+			ArtifactCount:   len(recordedRefs),
+			SenderKind:      "user",
+			SenderID:        user.ID(),
+			SenderSlug:      user.Email(),
+			SenderName:      user.DisplayName(),
+			SenderProjectID: projectID,
+			RecipientKind:   "agent",
+			RecipientID:     primaryAgent.ID,
+			DeliverySurface: "web_chat",
+			DeliveryVia:     "explicit",
+			MentionAgentIDs: mentionAgentIDs,
+		})
+	}
 
 	// Attachments stored as artifacts move to the message's scope now that
 	// it is stored; one that cannot be bound is left out of the message and
@@ -3238,6 +3266,26 @@ func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, us
 	if len(mentionNames) > 0 && projectID != "" {
 		mentionedHumans = mentionedHumanIDs(humanMembers, mentionNames, user.ID())
 		s.recordHumanMentions(ctx, key, storeMsg.ID, mentionedHumans)
+	}
+	if !isDM && projectID != "" && storeMsg.ConversationID != "" {
+		s.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
+			ProjectID:       projectID,
+			ConversationID:  storeMsg.ConversationID,
+			MessageID:       storeMsg.ID,
+			CreatedAt:       storeMsg.CreatedAt,
+			MessageType:     storeMsg.Type,
+			Body:            storeMsg.Msg, // [D2]: persisted Msg
+			AttachmentCount: len(attachmentRefs),
+			ArtifactCount:   len(recordedRefs),
+			SenderKind:      "user",
+			SenderID:        user.ID(),
+			SenderSlug:      user.Email(),
+			SenderName:      user.DisplayName(),
+			SenderProjectID: projectID,
+			DeliverySurface: "web_chat",
+			DeliveryVia:     "explicit",
+			MentionUserIDs:  mentionedHumans,
+		})
 	}
 
 	// Both watermarks must be current before publish: clients refetch unread
