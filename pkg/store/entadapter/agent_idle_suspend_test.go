@@ -1591,4 +1591,33 @@ func TestAgentStore_ClaimStalledSuspend_AndDeliveryHandshake(t *testing.T) {
 		assert.Nil(t, got.IdleSuspendClaimUntil)
 		assert.Empty(t, got.AutoSuspendClaimReason)
 	})
+
+	t.Run("active idle_suspend_claim_until with run_intent=running rejects via idle_claim_active", func(t *testing.T) {
+		a := makeStalled("stalled-active-claim")
+		activeUntil := time.Now().UTC().Add(time.Minute)
+		require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).
+			SetIdleSuspendClaimUntil(activeUntil).
+			Exec(ctx))
+
+		_, _, _, err := s.ClaimStalledSuspend(ctx, a.ID, store.StalledSuspendCondition{
+			RunID:    a.RunID,
+			ClaimTTL: 30 * time.Second,
+		})
+		require.ErrorIs(t, err, store.ErrIdleSuspendPrecondition)
+		var preErr *store.IdleSuspendPreconditionError
+		require.True(t, errors.As(err, &preErr), "expected IdleSuspendPreconditionError, got %T", err)
+		assert.Equal(t, "idle_claim_active", preErr.Predicate)
+
+		// Once the claim lease expires, ClaimStalledSuspend succeeds.
+		expiredAt := time.Now().UTC().Add(-time.Second)
+		require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).
+			SetIdleSuspendClaimUntil(expiredAt).
+			Exec(ctx))
+		_, _, newUntil, err := s.ClaimStalledSuspend(ctx, a.ID, store.StalledSuspendCondition{
+			RunID:    a.RunID,
+			ClaimTTL: 30 * time.Second,
+		})
+		require.NoError(t, err)
+		assert.True(t, newUntil.After(time.Now()))
+	})
 }

@@ -1739,3 +1739,73 @@ func TestMessageHold_SuspendedKind_StalledAndRebindLaunchID(t *testing.T) {
 	assert.Equal(t, store.MessageHoldFailReasonSuspendedTimeout, reasons[mStalled.ID])
 	assert.Equal(t, store.MessageHoldFailReasonReadyTimeout, reasons[mRestarted.ID])
 }
+
+// TestMessageHold_ReholdClaimedMessage_SuspendedUser verifies that when a
+// hold_kind="suspended" row is claimed during redrive and the agent moves to
+// suspended(user) before dispatch finishes, ReholdClaimedMessage re-holds it
+// (symmetric with HoldMessageAwaitingSession under ptone/scion#8363), while a
+// stopped agent is not re-held.
+func TestMessageHold_ReholdClaimedMessage_SuspendedUser(t *testing.T) {
+	ctx := context.Background()
+	f := newHoldStoreFixture(t)
+	agentUID := uuid.MustParse(f.agentID)
+
+	// Hold two hold_kind="suspended" rows while running.
+	mSusp := f.createDispatchedMsg(t, "rehold-suspended-row", 0)
+	held, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID:      mSusp.ID,
+		AgentID:        f.agentID,
+		HoldTTL:        24 * time.Hour,
+		MaxHeld:        100,
+		HoldKind:       store.MessageHoldKindSuspended,
+		RebindLaunchID: true,
+	})
+	require.NoError(t, err)
+	require.True(t, held)
+
+	mStopped := f.createDispatchedMsg(t, "rehold-stopped-row", time.Millisecond)
+	held, err = f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID:      mStopped.ID,
+		AgentID:        f.agentID,
+		HoldTTL:        24 * time.Hour,
+		MaxHeld:        100,
+		HoldKind:       store.MessageHoldKindSuspended,
+		RebindLaunchID: true,
+	})
+	require.NoError(t, err)
+	require.True(t, held)
+
+	// Claim both rows for redrive (transitions them back to dispatched).
+	claimed, err := f.cs.ClaimHeldMessages(ctx, f.agentID, 10)
+	require.NoError(t, err)
+	require.Len(t, claimed, 2)
+
+	// Agent transitions to suspended(user) before dispatch completes.
+	require.NoError(t, f.client.Agent.UpdateOneID(agentUID).
+		SetPhase(string(state.PhaseSuspended)).
+		SetSuspendReason(string(state.SuspendReasonUser)).
+		Exec(ctx))
+
+	// hold_kind="suspended" row must be re-held and restore the hold marker.
+	reheldSusp, err := f.cs.ReholdClaimedMessage(ctx, f.agentID, mSusp.ID, 100)
+	require.NoError(t, err)
+	require.True(t, reheldSusp, "ReholdClaimedMessage must preserve hold_kind=suspended on suspended(user)")
+
+	gotSusp, err := f.cs.GetMessage(ctx, mSusp.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, gotSusp.DispatchState)
+	assert.Equal(t, store.MessageHoldKindSuspended, gotSusp.HoldKind)
+
+	hasMarker, err := f.cs.HasAgentDeliveryHold(ctx, f.agentID)
+	require.NoError(t, err)
+	assert.True(t, hasMarker, "ReholdClaimedMessage must restore agent_delivery_holds marker")
+
+	// When the agent moves to stopped, ReholdClaimedMessage must refuse re-holding.
+	require.NoError(t, f.client.Agent.UpdateOneID(agentUID).
+		SetPhase(string(state.PhaseStopped)).
+		ClearSuspendReason().
+		Exec(ctx))
+	reheldStopped, err := f.cs.ReholdClaimedMessage(ctx, f.agentID, mStopped.ID, 100)
+	require.NoError(t, err)
+	assert.False(t, reheldStopped, "ReholdClaimedMessage must not re-hold rows on stopped agent")
+}
