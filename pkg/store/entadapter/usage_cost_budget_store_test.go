@@ -185,7 +185,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	projSum, err := cs.SumUsageScopeCounterWindow(ctx, store.UsageScopeKindProject, "proj-premig", day, dayEnd)
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), projSum.CostUSDNanos)
-	assert.Greater(t, projSum.UnmeteredEvents, int64(0), "pre-migration scope counter row must be flagged unmetered")
+	assert.Equal(t, int64(1), projSum.UnmeteredEvents, "pre-migration scope counter row must report a true lower bound of 1 rather than over-counting calls")
 	assert.True(t, projSum.HasUnpricedOrUnmeteredCost())
 
 	grpSum, err := cs.SumUsageGroupRollupWindow(ctx, "grp-premig", "", day, dayEnd)
@@ -241,12 +241,50 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	projAfter, err := cs.SumUsageScopeCounterWindow(ctx, store.UsageScopeKindProject, "proj-premig", day, dayEnd)
 	require.NoError(t, err)
 	assert.Equal(t, nanos, projAfter.CostUSDNanos)
-	assert.Greater(t, projAfter.UnmeteredEvents, int64(0), "merged pre-migration scope counter row must stay unmetered")
+	assert.Equal(t, int64(1), projAfter.UnmeteredEvents, "merged pre-migration scope counter row must stay unmetered without over-counting calls")
 
 	grpAfter, err := cs.SumUsageGroupRollupWindow(ctx, "grp-premig", "", day, dayEnd)
 	require.NoError(t, err)
 	assert.Equal(t, nanos, grpAfter.CostUSDNanos)
 	assert.Equal(t, int64(2), grpAfter.UnmeteredEvents, "merged pre-migration group rollup row must stay unmetered")
+
+	// Post-migration unmetered event with Calls=3 must report exact
+	// UnmeteredEvents == 1 (not 3 from calls delta).
+	_, err = cs.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID:     "run-postmig-unmetered",
+		ProjectID: "proj-postmig-unmetered",
+		AgentID:   "agent-postmig-unmetered",
+		Harness:   "claude",
+		CreatedAt: day,
+	})
+	require.NoError(t, err)
+	_, err = cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID: "agent-postmig-unmetered",
+		Events: []*store.UsageEvent{
+			{
+				HubID:       "hub-1",
+				EventID:     "ev-postmig-unmetered-multicall",
+				RunID:       "run-postmig-unmetered",
+				ProjectID:   "proj-postmig-unmetered",
+				AgentID:     "agent-postmig-unmetered",
+				Harness:     "claude",
+				Model:       "claude-sonnet-4-5",
+				ModelSource: "native",
+				UsageSource: store.UsageSourceNative,
+				Status:      telemetrycontract.StatusSuccess,
+				Calls:       3,
+				Input:       &inTok,
+				TokenStatus: telemetrycontract.TokenStatusReported,
+				EventTS:     day.Add(2 * time.Hour),
+				ReceivedAt:  day.Add(2 * time.Hour),
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	postMigUnmetered, err := cs.SumUsageScopeCounterWindow(ctx, store.UsageScopeKindProject, "proj-postmig-unmetered", day, dayEnd)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), postMigUnmetered.UnmeteredEvents, "post-migration unmetered event with calls=3 must report exact event count 1")
 }
 
 func TestUsageCostBudgetStore_OverflowSaturation(t *testing.T) {

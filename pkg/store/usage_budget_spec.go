@@ -15,8 +15,6 @@
 package store
 
 import (
-	"math"
-
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 )
 
@@ -328,23 +326,12 @@ func UsageEventCountsAsUnpriced(ev *UsageEvent) bool {
 	if ev.Calls != 0 || ev.CostPricingMalformed {
 		return true
 	}
-	var sum int64
 	for _, p := range []*int64{ev.Input, ev.Output, ev.CacheRead, ev.CacheWrite} {
-		if p == nil {
-			continue
-		}
-		v := *p
-		if v < 0 {
+		if p != nil && *p < 0 {
 			return true
 		}
-		if v > 0 {
-			if sum > math.MaxInt64-v {
-				return true
-			}
-			sum += v
-		}
 	}
-	if sum > 0 {
+	if sum, overflow := telemetrycontract.SumNonNegativeTokens(ev.Input, ev.Output, ev.CacheRead, ev.CacheWrite); overflow || sum > 0 {
 		return true
 	}
 	if ev.CacheWrite1h != nil && *ev.CacheWrite1h < 0 {

@@ -100,21 +100,18 @@ func accumulateScopeCounterRow(dst *store.UsageBudgetCounterSum, r *ent.UsageSco
 	if r.CostUnpricedTokens > 0 {
 		dst.CostUnpricedTokens = saturatingAddWithFlag(dst.CostUnpricedTokens, r.CostUnpricedTokens, &dst.Saturated)
 	}
-	// Detect unmetered events on both post-migration rows (events > cost_metered_events)
-	// and pre-migration rows where events/cost_metered_* default to 0 while
-	// calls or tokens_summable are non-zero (even after newer metered events
-	// merge into the same day bucket).
+	// Detect unmetered events on both post-migration rows (exact event count:
+	// events - cost_metered_events) and pre-migration rows where
+	// events/cost_metered_* default to 0 while calls or tokens_summable are
+	// non-zero (even after newer metered events merge into the same day bucket).
+	// For pre-migration rows we fall back to 1 (a true lower bound) rather than
+	// calls - cost_metered_calls, because a single post-migration unmetered
+	// event with calls > 1 would otherwise over-count.
 	var unmetered int64
 	if r.Events > r.CostMeteredEvents {
 		unmetered = r.Events - r.CostMeteredEvents
 	}
-	if r.Calls > r.CostMeteredCalls {
-		diff := r.Calls - r.CostMeteredCalls
-		if diff > unmetered {
-			unmetered = diff
-		}
-	}
-	if unmetered == 0 && r.TokensSummable > r.CostMeteredTokens {
+	if unmetered == 0 && (r.Calls > r.CostMeteredCalls || r.TokensSummable > r.CostMeteredTokens) {
 		unmetered = 1
 	}
 	if unmetered > 0 {
