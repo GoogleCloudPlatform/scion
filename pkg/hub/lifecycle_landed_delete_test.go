@@ -221,20 +221,20 @@ func TestCreateExisting_DeleteWinsAfterLanding(t *testing.T) {
 	}
 }
 
-// deleteOnUpdateStore hard-deletes the row inside the first UpdateAgent
-// after it is armed: for handleExistingAgent, the post-start agent update.
+// deleteOnUpdateStore hard-deletes the row inside the first UpdateAgentStatus
+// after it is armed: for handleExistingAgent, the post-start status write.
 type deleteOnUpdateStore struct {
 	store.Store
 	armed atomic.Bool
 }
 
-func (p *deleteOnUpdateStore) UpdateAgent(ctx context.Context, a *store.Agent) error {
+func (p *deleteOnUpdateStore) UpdateAgentStatus(ctx context.Context, id string, upd store.AgentStatusUpdate) error {
 	if p.armed.CompareAndSwap(true, false) {
-		if err := p.DeleteAgent(ctx, a.ID); err != nil {
+		if err := p.DeleteAgent(ctx, id); err != nil {
 			return err
 		}
 	}
-	return p.Store.UpdateAgent(ctx, a)
+	return p.Store.UpdateAgentStatus(ctx, id, upd)
 }
 
 // A row hard-deleted between handleExistingAgent's re-read and its agent
