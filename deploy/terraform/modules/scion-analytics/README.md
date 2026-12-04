@@ -60,7 +60,7 @@ All grants use additive `*_iam_member` resources (never authoritative
 |---|---|---|
 | `roles/storage.objectViewer` | `var.bucket_name` | `objects.get` and prefix-scoped `objects.list` on `<hub_id>/trajectories/v1/raw/`, `<hub_id>/trajectories/v1/atif/`, `<hub_id>/analytics/v1/usage_records/`, and `<hub_id>/analytics/v1/run_inventories/`. |
 | `roles/storage.objectCreator` | `var.bucket_name` | `objects.create` ONLY on `<hub_id>/analytics/v1/usage_records/`, `<hub_id>/analytics/v1/run_inventories/`, and `<hub_id>/trajectories/v1/atif/`. Never `trajectories/v1/raw/`. |
-| `roles/storage.objectUser` | `var.bucket_name` | **HNS folders only** (`projects/_/buckets/<bucket>/folders/...`): prefix-scoped on `<hub_id>/analytics/v1/usage_records/`, `<hub_id>/analytics/v1/run_inventories/`, and `<hub_id>/trajectories/v1/atif/` plus exact-match `<hub_id>/analytics/` and `<hub_id>/analytics/v1/`. Never matches `/objects/`, `/managedFolders/`, or `trajectories/v1/raw/`. Inert no-op on flat-namespace buckets. |
+| `roles/storage.objectCreator` | `var.bucket_name` | **HNS folders only** (`projects/_/buckets/<bucket>/folders/...`): `storage.folders.create` (no rename/delete) on `<hub_id>/analytics/v1/usage_records/`, `<hub_id>/analytics/v1/run_inventories/`, and `<hub_id>/trajectories/v1/atif/` plus exact-match `<hub_id>/analytics/` and `<hub_id>/analytics/v1/`. Never matches `/objects/`, `/managedFolders/`, or `trajectories/v1/raw/`. Inert no-op on flat-namespace buckets. |
 | `roles/run.invoker` | `google_cloud_run_v2_job.trajectory_converter` | Granted only to the dedicated Cloud Scheduler invoker SA when `scheduler_enabled = true`. |
 
 Cloud Run captures container stdout/stderr to Cloud Logging automatically, so no project-wide `roles/logging.logWriter` grant is assigned to the converter service account.
@@ -71,15 +71,16 @@ verify SHA-256 hashes on collision, and lists completion/failed/attempt markers
 under `trajectories/v1/atif/`. `objectCreator` alone causes every invocation to
 abort on marker discovery or idempotent hash verification.
 
-Why `objectUser` is bound to `/folders/` resources: on buckets with
-Hierarchical Namespace (HNS) enabled, uploading an object under a non-existent
-path triggers implicit folder creation and requires `storage.folders.create` on
-`projects/_/buckets/<bucket>/folders/<prefix>/` (`roles/storage.objectCreator`
-does not include `storage.folders.create`). Because the CEL condition matches
-exclusively `/folders/` resources under the three output prefixes (and the two
-intermediate `<hub_id>/analytics/` and `<hub_id>/analytics/v1/` folders), object
-operations remain strictly governed by `roles/storage.objectCreator` (no object
-delete/overwrite) and `trajectories/v1/raw/` remains completely read-only.
+Why a second `objectCreator` binding targets `/folders/` resources: on buckets
+with Hierarchical Namespace (HNS) enabled, uploading an object under a
+non-existent path triggers implicit folder creation and requires
+`storage.folders.create` on `projects/_/buckets/<bucket>/folders/<prefix>/`.
+`roles/storage.objectCreator` already includes `storage.folders.create` while
+excluding `storage.folders.rename` and `storage.folders.delete` (intentionally
+avoiding `roles/storage.objectUser` and `roles/storage.folderAdmin`, which
+would permit renaming or deleting folders). Keeping this as a separate additive
+binding avoids ForceNew replacement of `converter_object_creator` on live hubs,
+preserves create-only immutability, and keeps `trajectories/v1/raw/` read-only.
 
 > **Note on `pricing_snapshots_dir`:** When referencing this module by an
 > absolute path or remote Git URL, Terraform copies the module into
@@ -178,9 +179,7 @@ provisions **only the raw landing layer** for one hub (`var.hub_id`):
   (object get + bucket `objectListPrefix`), `roles/bigquery.dataEditor` on the
   hub dataset only, and `roles/bigquery.jobUser` on the project. The project's
   DTS service agent (`service-<project_number>@gcp-sa-bigquerydatatransfer.iam.gserviceaccount.com`)
-  receives `roles/bigquerydatatransfer.serviceAgent` on `var.project_id` (required
-  for DTS to start BigQuery load jobs when the service agent was created via
-  CLI) and `roles/iam.serviceAccountTokenCreator` on the transfer SA. The
+  receives `roles/iam.serviceAccountTokenCreator` on the transfer SA. The
   transfer SA has **no** access to `trajectories/v1/` and **no** unconditioned
   bucket role. No Scion binary or Hub service account receives any BigQuery role.
 
@@ -771,13 +770,16 @@ Because `terraform test` uses a mock provider, verify the following on the
 first real GCP apply:
 
 1. **DTS API and service agent:** confirm `bigquerydatatransfer.googleapis.com`
-   is enabled and the project's DTS service agent
+   is enabled, the project's DTS service agent
    (`service-<project_number>@gcp-sa-bigquerydatatransfer.iam.gserviceaccount.com`)
-   has been provisioned (`gcloud beta services identity create --service=bigquerydatatransfer.googleapis.com`)
-   before applying `google_service_account_iam_member.warehouse_dts_token_creator`
-   and `google_project_iam_member.warehouse_dts_service_agent` (CLI identity
-   creation does not bind `roles/bigquerydatatransfer.serviceAgent` automatically,
-   so this module grants it additively on `var.project_id`).
+   has been provisioned (`gcloud beta services identity create --service=bigquerydatatransfer.googleapis.com`),
+   and it holds `roles/bigquerydatatransfer.serviceAgent` on the project
+   (`gcloud projects add-iam-policy-binding <project_id> --member="serviceAccount:service-<project_number>@gcp-sa-bigquerydatatransfer.iam.gserviceaccount.com" --role="roles/bigquerydatatransfer.serviceAgent"`)
+   before applying `google_service_account_iam_member.warehouse_dts_token_creator`.
+   CLI identity creation does not bind `roles/bigquerydatatransfer.serviceAgent`
+   automatically, and this per-hub module intentionally leaves that project-wide
+   singleton binding to one-time project bootstrap so destroying one hub in a
+   shared GCP project cannot revoke it for other hubs or workloads.
 2. **Caller `actAs` permission on the transfer SA:** the identity running
    `terraform apply` needs `iam.serviceAccounts.actAs` on the dedicated transfer
    SA (for example via `roles/iam.serviceAccountUser`) to create

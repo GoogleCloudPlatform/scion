@@ -30,7 +30,6 @@ resource "google_bigquery_data_transfer_config" "curate" {
   depends_on = [
     google_bigquery_table.raw,
     google_bigquery_table.curated,
-    google_project_iam_member.warehouse_dts_service_agent,
     google_service_account_iam_member.warehouse_curation_dts_token_creator,
     google_bigquery_table_iam_member.warehouse_curation_raw_viewer,
     google_bigquery_table_iam_member.warehouse_curation_curated_editor,

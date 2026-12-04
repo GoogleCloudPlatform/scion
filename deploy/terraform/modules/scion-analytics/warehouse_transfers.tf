@@ -36,7 +36,6 @@ resource "google_bigquery_data_transfer_config" "raw_gcs" {
 
   depends_on = [
     google_bigquery_table.raw,
-    google_project_iam_member.warehouse_dts_service_agent,
     google_service_account_iam_member.warehouse_dts_token_creator,
     google_storage_bucket_iam_member.warehouse_transfer_object_viewer,
     google_bigquery_dataset_iam_member.warehouse_transfer_data_editor,

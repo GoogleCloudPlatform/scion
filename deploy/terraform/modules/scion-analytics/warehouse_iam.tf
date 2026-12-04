@@ -4,11 +4,12 @@
 # Least-privilege contract (C1, C5):
 #   - Dedicated transfer SA (`google_service_account.warehouse_transfer[0]`).
 #   - Project DTS service agent (`service-<project_number>@gcp-sa-bigquerydatatransfer.iam.gserviceaccount.com`)
-#     receives `roles/bigquerydatatransfer.serviceAgent` on `var.project_id`
-#     (because `gcloud beta services identity create` provisions the identity
-#     without binding the service agent role, which DTS needs to start BigQuery
-#     load jobs) and `roles/iam.serviceAccountTokenCreator` ONLY on the
-#     dedicated transfer SA so DTS can impersonate it.
+#     receives `roles/iam.serviceAccountTokenCreator` ONLY on the dedicated
+#     transfer SA so DTS can impersonate it. (Project-wide
+#     `roles/bigquerydatatransfer.serviceAgent` is a one-time project bootstrap
+#     prerequisite documented in README.md — intentionally not managed inside
+#     this per-hub module so destroying one hub in a shared project cannot
+#     revoke the project-wide DTS service agent role.)
 #   - Transfer SA receives `roles/storage.objectViewer` on `var.bucket_name`
 #     CONDITIONED strictly to `<hub_id>/analytics/v1/` (both `objects.get` via
 #     `resource.name.startsWith(...)` and bucket `objects.list` via
@@ -58,14 +59,6 @@ resource "google_service_account" "warehouse_transfer" {
   account_id   = local.warehouse_transfer_sa_account_id
   display_name = "Scion BigQuery DTS transfer (${var.hub_id})"
   description  = "Dedicated identity for BigQuery Data Transfer Service loads of ${var.hub_id}/analytics/v1/ into BigQuery. No access to trajectories/v1/ or Hub credentials."
-}
-
-resource "google_project_iam_member" "warehouse_dts_service_agent" {
-  count = var.enable_warehouse ? 1 : 0
-
-  project = var.project_id
-  role    = "roles/bigquerydatatransfer.serviceAgent"
-  member  = "serviceAccount:${local.warehouse_dts_service_agent}"
 }
 
 resource "google_service_account_iam_member" "warehouse_dts_token_creator" {
