@@ -127,7 +127,6 @@ func (s *Server) resolveWorkspaceMigrationPaths(project *store.Project, preserve
 			SharedDirsParent: filepath.Dir(destPath),
 			LocalBackend:     true,
 			CrossFSSplit:     crossFSSplit,
-			OwnerUID:         -1,
 			OwnerGID:         -1,
 		}, nil
 	}
@@ -139,11 +138,7 @@ func (s *Server) resolveWorkspaceMigrationPaths(project *store.Project, preserve
 	if err != nil {
 		return workspacemigrate.Paths{}, fmt.Errorf("resolve shared dir destination: %w", err)
 	}
-	ownerUID := -1
 	ownerGID := -1
-	if sdLayout.UID > 0 {
-		ownerUID = sdLayout.UID
-	}
 	if sdLayout.GID > 0 {
 		ownerGID = sdLayout.GID
 	}
@@ -153,7 +148,6 @@ func (s *Server) resolveWorkspaceMigrationPaths(project *store.Project, preserve
 		SharedDirsParent: filepath.Dir(sdResolved.HostPath),
 		LocalBackend:     false,
 		CrossFSSplit:     crossFSSplit,
-		OwnerUID:         ownerUID,
 		OwnerGID:         ownerGID,
 	}, nil
 }

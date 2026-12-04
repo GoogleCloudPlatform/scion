@@ -113,7 +113,6 @@ type Paths struct {
 	SharedDirsParent string
 	LocalBackend     bool
 	CrossFSSplit     bool
-	OwnerUID         int
 	OwnerGID         int
 }
 
@@ -123,7 +122,10 @@ type Mover interface {
 	DirExists(path string) (bool, error)
 	SameFilesystem(src, dstParent string) (bool, error)
 	CountIrregularPermissions(src string, gid int) (int, error)
-	Move(ctx context.Context, paths Paths) error
+	// Move renames paths.Source to paths.Dest and applies the backend contract.
+	// moved reports whether the rename itself occurred; callers must only roll
+	// back when moved is true.
+	Move(ctx context.Context, paths Paths) (moved bool, err error)
 	Rollback(ctx context.Context, paths Paths) error
 }
 
@@ -137,18 +139,11 @@ type AgentLister interface {
 	ListAgents(ctx context.Context, filter store.AgentFilter, opts store.ListOptions) (*store.ListResult[store.Agent], error)
 }
 
-// ReincarnationChecker optionally reports whether an agent has an active
-// in-flight reincarnation.
-type ReincarnationChecker interface {
-	HasActiveAgentReincarnation(ctx context.Context, projectID string) ([]string, error)
-}
-
 // Deps are the injected dependencies of Service.
 type Deps struct {
 	Projects                  ProjectReader
 	Agents                    AgentLister
 	Migrations                store.ProjectWorkspaceMigrationStore
-	Reincarnations            ReincarnationChecker
 	ResolvePaths              func(ctx context.Context, p *store.Project, preserveAs string) (Paths, error)
 	ValidateGitRemote         func(remote string) string
 	DeriveGitConfig           func(gitRemote, defaultBranch string) (normalizedRemote string, labels map[string]string, cloneCfg *api.GitCloneConfig)
