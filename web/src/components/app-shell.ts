@@ -77,7 +77,7 @@ function loadViewAsMemberBanner(): Promise<ViewAsMemberBannerModule> {
  * Page title configuration
  */
 const PAGE_TITLES: Record<string, string> = {
-  '/': 'Dashboard',
+  '/': 'Home',
   '/projects': 'Projects',
   '/agents': 'Agents',
   '/terminals': 'Terminals',

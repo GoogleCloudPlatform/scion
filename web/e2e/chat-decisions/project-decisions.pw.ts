@@ -382,14 +382,16 @@ test.describe('Project Decisions page on real hub (web.decisions)', () => {
     const ctxA = await openUserContext(browser, hub, userA);
 
     try {
-      // 1. User B (project admin): badge == 1 on project-detail and ONLY #release on Decisions page.
+      // 1. User B (project admin): badge == 1 in project sidebar and ONLY #release on Decisions page.
       const pageB = await ctxB.newPage();
       await pageB.goto(`/projects/${projectId}`, { waitUntil: 'domcontentloaded' });
-      const headerBtnB = pageB.locator('[data-decisions-button]');
-      await expect(headerBtnB).toBeVisible({ timeout: 20_000 });
-      await expect(headerBtnB.locator('.decisions-badge')).toHaveText('1');
+      const navDecisionsB = pageB.locator(
+        `.sidebar scion-nav a.nav-link[href="/projects/${projectId}/decisions"]`
+      );
+      await expect(navDecisionsB).toBeVisible({ timeout: 20_000 });
+      await expect(navDecisionsB.locator('[data-nav-badge]')).toHaveText('1');
 
-      await headerBtnB.click();
+      await navDecisionsB.click();
       await expect(pageB).toHaveURL(new RegExp(`/projects/${projectId}/decisions$`));
       const decisionsB = pageB.locator('scion-page-project-decisions');
       await expect(decisionsB.locator('[data-waiting-badge]')).toHaveText('1');
@@ -399,14 +401,16 @@ test.describe('Project Decisions page on real hub (web.decisions)', () => {
       await expect(decisionsB).not.toContainText(dmSecretQuestion);
       await expect(decisionsB.locator(`[data-prompt-card="${dmSend.message_id}"]`)).toHaveCount(0);
 
-      // 2. User A (member): badge == 2 on project-detail, TWO open tabs on Decisions page seeing BOTH prompts.
+      // 2. User A (member): badge == 2 in project sidebar, TWO open tabs on Decisions page seeing BOTH prompts.
       const tab1 = await ctxA.newPage();
       await tab1.goto(`/projects/${projectId}`, { waitUntil: 'domcontentloaded' });
-      const headerBtnA = tab1.locator('[data-decisions-button]');
-      await expect(headerBtnA).toBeVisible({ timeout: 20_000 });
-      await expect(headerBtnA.locator('.decisions-badge')).toHaveText('2');
+      const navDecisionsA = tab1.locator(
+        `.sidebar scion-nav a.nav-link[href="/projects/${projectId}/decisions"]`
+      );
+      await expect(navDecisionsA).toBeVisible({ timeout: 20_000 });
+      await expect(navDecisionsA.locator('[data-nav-badge]')).toHaveText('2');
 
-      await headerBtnA.click();
+      await navDecisionsA.click();
       await expect(tab1).toHaveURL(new RegExp(`/projects/${projectId}/decisions$`));
       await awaitDecisionsPageSSE(tab1, [`project.${projectId}.>`, `user.${userA.user.id}.chat.>`]);
       const decisionsTab1 = tab1.locator('scion-page-project-decisions');
@@ -536,11 +540,13 @@ test.describe('Project Decisions page on real hub (web.decisions)', () => {
       await expect(panelA.locator('scion-filter-box input')).toHaveValue('9482');
       await expect(madeTableA).toContainText('D-DM-SECRET');
 
-      // 7. Navigating User A back to /projects/:id shows the Decisions header badge decremented to 1.
+      // 7. Navigating User A back to /projects/:id shows the Decisions sidebar badge decremented to 1.
       await tab1.goto(`/projects/${projectId}`, { waitUntil: 'domcontentloaded' });
-      const headerBtnAAfter = tab1.locator('[data-decisions-button]');
-      await expect(headerBtnAAfter).toBeVisible({ timeout: 15_000 });
-      await expect(headerBtnAAfter.locator('.decisions-badge')).toHaveText('1');
+      const navDecisionsAAfter = tab1.locator(
+        `.sidebar scion-nav a.nav-link[href="/projects/${projectId}/decisions"]`
+      );
+      await expect(navDecisionsAAfter).toBeVisible({ timeout: 15_000 });
+      await expect(navDecisionsAAfter.locator('[data-nav-badge]')).toHaveText('1');
     } finally {
       await ctxA.close();
       await ctxB.close();

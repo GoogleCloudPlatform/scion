@@ -193,7 +193,7 @@ export class ScionHeader extends LitElement {
    * Page title to display
    */
   @property({ type: String })
-  pageTitle = 'Dashboard';
+  pageTitle = 'Home';
 
   /**
    * Whether to show the mobile menu button
