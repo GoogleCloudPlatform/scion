@@ -252,7 +252,7 @@ const MAX_BUFFER = 500;
  * - `reaction` / `reaction-notice`: hub-minted reaction history/notice rows
  *   (already excluded from web chat history, dropped here defensively too).
  */
-function isHiddenMessageType(type: string | undefined): boolean {
+export function isHiddenMessageType(type: string | undefined): boolean {
   return type === 'mention' || type === 'reaction' || type === 'reaction-notice';
 }
 

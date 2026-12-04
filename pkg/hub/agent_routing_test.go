@@ -553,6 +553,40 @@ func TestResolveRoutingAgents_LeadingHumanMention(t *testing.T) {
 	}
 }
 
+func TestResolveRoutingAgents_KeepDefaultPrimary(t *testing.T) {
+	alpha := makeAgent("id-alpha", "alpha")
+	beta := makeAgent("id-beta", "beta")
+	gamma := makeAgent("id-gamma", "gamma")
+	lister := &mockAgentLister{agents: []store.Agent{alpha, beta, gamma}}
+
+	t.Run("leading mention of another agent keeps default primary", func(t *testing.T) {
+		plan, err := resolveRoutingAgentsWithConfig(context.Background(), lister, "proj-1", "@beta please review", agentPtr(alpha), routingResolveOptions{
+			KeepDefaultPrimary: true,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"alpha", "beta"}, slugs(plan.Agents))
+		assert.True(t, plan.PrimaryIsDefault)
+	})
+
+	t.Run("leading mention of default agent deduplicates cleanly", func(t *testing.T) {
+		plan, err := resolveRoutingAgentsWithConfig(context.Background(), lister, "proj-1", "@alpha @gamma check this", agentPtr(alpha), routingResolveOptions{
+			KeepDefaultPrimary: true,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"alpha", "gamma"}, slugs(plan.Agents))
+		assert.True(t, plan.PrimaryIsDefault)
+	})
+
+	t.Run("nil default agent falls back to mentioned agents", func(t *testing.T) {
+		plan, err := resolveRoutingAgentsWithConfig(context.Background(), lister, "proj-1", "@beta hello", nil, routingResolveOptions{
+			KeepDefaultPrimary: true,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"beta"}, slugs(plan.Agents))
+		assert.False(t, plan.PrimaryIsDefault)
+	})
+}
+
 func joinStrings(ss []string) string {
 	result := ""
 	for i, s := range ss {

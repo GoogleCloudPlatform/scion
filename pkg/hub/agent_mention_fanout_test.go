@@ -793,6 +793,10 @@ func TestMentionFanout_GroupParentFromOtherProjectFallsBackToDM(t *testing.T) {
 	require.Len(t, got, 1)
 	require.NotEqual(t, foreignGroup.ID, got[0].StructuredMessage.ConversationID,
 		"the mention must not land in the foreign-project group conversation")
+	require.Equal(t, "mentioned from another conversation; reply here",
+		got[0].StructuredMessage.Metadata["mention_context"],
+		"group fallback must not label provenance as a 1:1 DM")
+	require.NotContains(t, got[0].StructuredMessage.Metadata["mention_context"], "1:1 DM")
 
 	participants, err := s.ListParticipants(ctx, foreignGroup.ID)
 	require.NoError(t, err)

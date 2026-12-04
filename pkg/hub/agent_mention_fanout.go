@@ -17,6 +17,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -494,6 +495,23 @@ func (s *Server) deliverAgentMentionCopy(ctx, aggregateCtx context.Context, in a
 	}
 	if in.ParentMessageID != "" {
 		metadata["mention_of"] = in.ParentMessageID
+	}
+	if !registerAfter {
+		// Mention landed in a sender<->target DM rather than the parent
+		// conversation (ptone/scion#9451). Stamp non-routable provenance so
+		// the recipient knows why the message arrived in this DM and where
+		// replies go, without leaking any parent conversation ID or human email.
+		switch {
+		case in.Primary != nil && (in.ParentConv == nil || in.ParentConv.Kind == "direct"):
+			metadata["mention_context"] = fmt.Sprintf(
+				"mentioned from sender's 1:1 DM with agent:%s; reply here",
+				in.Primary.Slug,
+			)
+		case in.ParentConv != nil && in.ParentConv.Kind == "direct":
+			metadata["mention_context"] = "mentioned from another 1:1 DM; reply here"
+		default:
+			metadata["mention_context"] = "mentioned from another conversation; reply here"
+		}
 	}
 
 	// The parent's attachments stored as artifacts (ptone/scion#4596): the
