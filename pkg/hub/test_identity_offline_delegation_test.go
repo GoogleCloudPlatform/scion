@@ -971,25 +971,26 @@ func (dlUserReadFaultStore) GetUser(context.Context, string) (*store.User, error
 
 // Source pin: offlineGrantorStatusExempt is referenced once in this
 // package's non-test code (and its guardScanSubdirs subpackages'), inside
-// principalStatusGate, and the workload
-// delegation state's offlineGatePassed field is assigned once, in
-// test_identity_workload_issuer.go.
+// principalStatusGate; the workload delegation state's offlineGatePassed field
+// is assigned once, in authz_offline_delegation.go:NewWorkloadDelegationState;
+// and OfflineGateFacts.adminScope is assigned once, in
+// authz_offline_delegation.go:NewOfflineGateFacts (p2a review N1 + audit L1).
 func TestPrincipalStatusGate_OfflineExemptionSingleSite(t *testing.T) {
 	// pkgmove:scan-covers pkg/hub/apierr
-	// scanned through guardScanSubdirs; guards offlineGrantorStatusExempt references and offlineGatePassed assignments.
+	// scanned through guardScanSubdirs; guards offlineGrantorStatusExempt references and offlineGatePassed/adminScope assignments.
 	// pkgmove:scan-covers pkg/hub/internal/principal
-	// scanned through guardScanSubdirs; guards offlineGrantorStatusExempt references and offlineGatePassed assignments.
+	// scanned through guardScanSubdirs; guards offlineGrantorStatusExempt references and offlineGatePassed/adminScope assignments.
 	// pkgmove:scan-covers pkg/hub/maintenance
-	// scanned through guardScanSubdirs once it exists; guards offlineGrantorStatusExempt references and offlineGatePassed assignments.
+	// scanned through guardScanSubdirs once it exists; guards offlineGrantorStatusExempt references and offlineGatePassed/adminScope assignments.
 	names, err := globGuardScanDirs(".", "*.go")
 	require.NoError(t, err)
 	require.NotEmpty(t, names)
 	fset := token.NewFileSet()
 	var exemptRefs, gateAssigns []string
 	// scan records, under where, every reference to the exemption helper,
-	// every assignment to a field named offlineGatePassed, and every
-	// workloadDelegationState literal that sets it (keyed) or sets fields
-	// positionally.
+	// every assignment to a field named offlineGatePassed or adminScope, and
+	// every WorkloadDelegationState / OfflineGateFacts literal that sets them
+	// (keyed) or sets fields positionally.
 	scan := func(node ast.Node, where string) {
 		ast.Inspect(node, func(n ast.Node) bool {
 			switch n := n.(type) {
@@ -999,16 +1000,16 @@ func TestPrincipalStatusGate_OfflineExemptionSingleSite(t *testing.T) {
 				}
 			case *ast.AssignStmt:
 				for _, lhs := range n.Lhs {
-					if sel, ok := lhs.(*ast.SelectorExpr); ok && sel.Sel.Name == "offlineGatePassed" {
+					if sel, ok := lhs.(*ast.SelectorExpr); ok && (sel.Sel.Name == "offlineGatePassed" || sel.Sel.Name == "adminScope") {
 						gateAssigns = append(gateAssigns, where)
 					}
 				}
 			case *ast.KeyValueExpr:
-				if k, ok := n.Key.(*ast.Ident); ok && k.Name == "offlineGatePassed" {
+				if k, ok := n.Key.(*ast.Ident); ok && (k.Name == "offlineGatePassed" || k.Name == "adminScope") {
 					gateAssigns = append(gateAssigns, where+" (keyed literal)")
 				}
 			case *ast.CompositeLit:
-				if id, ok := n.Type.(*ast.Ident); ok && (id.Name == "WorkloadDelegationState" || id.Name == "workloadDelegationState") {
+				if id, ok := n.Type.(*ast.Ident); ok && (id.Name == "WorkloadDelegationState" || id.Name == "workloadDelegationState" || id.Name == "OfflineGateFacts") {
 					for _, el := range n.Elts {
 						if _, keyed := el.(*ast.KeyValueExpr); !keyed {
 							gateAssigns = append(gateAssigns, where+" (positional literal)")
@@ -1038,6 +1039,8 @@ func TestPrincipalStatusGate_OfflineExemptionSingleSite(t *testing.T) {
 	}
 	assert.Equal(t, []string{"authz_principal_status.go:principalStatusGate"}, exemptRefs,
 		"offlineGrantorStatusExempt has exactly one caller")
-	require.Len(t, gateAssigns, 1, "offlineGatePassed is assigned once: %v", gateAssigns)
-	assert.True(t, strings.HasPrefix(gateAssigns[0], "authz_offline_delegation.go:NewWorkloadDelegationState"), "offlineGatePassed is assigned in %s", gateAssigns[0])
+	assert.ElementsMatch(t, []string{
+		"authz_offline_delegation.go:NewWorkloadDelegationState (keyed literal)",
+		"authz_offline_delegation.go:NewOfflineGateFacts (keyed literal)",
+	}, gateAssigns, "offlineGatePassed and adminScope must be assigned only in their pinned constructors")
 }
