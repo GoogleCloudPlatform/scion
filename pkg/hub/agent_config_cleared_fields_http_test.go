@@ -50,6 +50,7 @@ func TestAgentConfigPatch_ClearsReachTheStart(t *testing.T) {
 		require.NoError(t, err)
 		row.Phase = string(state.PhaseStopped)
 		require.NoError(t, s.UpdateAgent(t.Context(), row))
+		require.NoError(t, s.UpdateAgentStatus(t.Context(), row.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 		return starts[len(starts)-1]
 	}
 

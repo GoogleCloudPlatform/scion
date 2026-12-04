@@ -4862,6 +4862,7 @@ func TestInstallationAgentDefaultRole_FireRoleLadderOracle(t *testing.T) {
 		defer func() {
 			child.Phase = string(state.PhaseStopped)
 			_ = f.store.UpdateAgent(ctx, child)
+			_ = f.store.UpdateAgentStatus(ctx, child.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)})
 		}()
 		assert.Equal(t, string(AgentRoleBaseline), child.AppliedConfig.AgentRole,
 			"injected fire of ladder-defaulted full row must resolve to installation default baseline")
@@ -4912,6 +4913,7 @@ func TestInstallationAgentDefaultRole_FireRoleLadderOracle(t *testing.T) {
 		defer func() {
 			child.Phase = string(state.PhaseStopped)
 			_ = f.store.UpdateAgent(ctx, child)
+			_ = f.store.UpdateAgentStatus(ctx, child.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)})
 		}()
 		assert.Equal(t, string(AgentRoleReadOnly), child.AppliedConfig.AgentRole,
 			"installation ladder must never raise stored {read_only, ladder} to baseline")
@@ -5017,6 +5019,7 @@ func TestInstallationAgentDefaultRole_FireRoleLadderOracle(t *testing.T) {
 					defer func() {
 						child.Phase = string(state.PhaseStopped)
 						_ = f.store.UpdateAgent(ctx, child)
+						_ = f.store.UpdateAgentStatus(ctx, child.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)})
 					}()
 					actualRole := AgentRole(child.AppliedConfig.AgentRole)
 
@@ -5143,6 +5146,7 @@ func TestInstallationAgentDefaultRole_FireRoleLadderOracle(t *testing.T) {
 		defer func() {
 			childC.Phase = string(state.PhaseStopped)
 			_ = f.store.UpdateAgent(ctx, childC)
+			_ = f.store.UpdateAgentStatus(ctx, childC.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)})
 		}()
 		assert.Equal(t, string(AgentRoleBaseline), childC.AppliedConfig.AgentRole,
 			"recorded ceiling must cap ladder-sourced row under parent injection")
@@ -5202,6 +5206,7 @@ func TestInstallationAgentDefaultRole_FireRoleLadderOracle(t *testing.T) {
 				defer func() {
 					agEmpty.Phase = string(state.PhaseStopped)
 					_ = f.store.UpdateAgent(ctx, agEmpty)
+					_ = f.store.UpdateAgentStatus(ctx, agEmpty.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)})
 				}()
 				assert.Equal(t, string(AgentRoleBaseline), agEmpty.AppliedConfig.AgentRole,
 					"legacy empty source + empty role must be reclassified to baseline")
@@ -5231,6 +5236,7 @@ func TestInstallationAgentDefaultRole_FireRoleLadderOracle(t *testing.T) {
 				defer func() {
 					agExp.Phase = string(state.PhaseStopped)
 					_ = f.store.UpdateAgent(ctx, agExp)
+					_ = f.store.UpdateAgentStatus(ctx, agExp.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)})
 				}()
 				assert.Equal(t, string(AgentRoleFull), agExp.AppliedConfig.AgentRole,
 					"legacy empty source + non-empty role must be treated as explicit and never lowered")
@@ -5304,6 +5310,7 @@ func TestInstallationAgentDefaultRole_FireRoleLadderOracle(t *testing.T) {
 			t.Cleanup(func() {
 				ag.Phase = string(state.PhaseStopped)
 				_ = f.store.UpdateAgent(ctx, ag)
+				_ = f.store.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)})
 			})
 			return ag
 		}
@@ -5374,6 +5381,7 @@ func TestInstallationAgentDefaultRole_FireRoleLadderOracle(t *testing.T) {
 			t.Cleanup(func() {
 				child.Phase = string(state.PhaseStopped)
 				_ = f.store.UpdateAgent(ctx, child)
+				_ = f.store.UpdateAgentStatus(ctx, child.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)})
 			})
 			return rec.Code, child
 		}

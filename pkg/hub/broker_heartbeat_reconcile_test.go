@@ -161,11 +161,10 @@ func TestReconcileMissing_StoppingAgent(t *testing.T) {
 	f := newReconcileFixture(t)
 	plain := f.addAgent("stopping-plain", "stopping", "")
 	preempted := f.addAgent("stopping-preempted", "stopping", "")
-	// Recorded by an earlier heartbeat while the pod was terminating.
-	rec := f.get(preempted.ID)
-	rec.ExitReason = string(state.ExitReasonPreempted)
-	rec.Message = "Agent pod was preempted"
-	require.NoError(t, f.s.UpdateAgent(context.Background(), rec))
+	// Recorded by an earlier heartbeat while the pod was terminating; write the
+	// columns directly so last_seen stays aged for the stale-agent check.
+	setRawAgentColumn(t, f.s, preempted.ID, "exit_reason", string(state.ExitReasonPreempted))
+	setRawAgentColumn(t, f.s, preempted.ID, "message", "Agent pod was preempted")
 	busy := f.addAgent("stopping-busy", "stopping", "")
 
 	f.heartbeat(completeInventory())

@@ -179,6 +179,7 @@ func TestAdminResetAuthAll_AncestorMissing(t *testing.T) {
 	parent := f.childAgent(t, "rar-ancestor-parent", root, AgentRoleFull)
 	parent.Phase = string(state.PhaseStopped)
 	require.NoError(t, f.store.UpdateAgent(context.Background(), parent))
+	require.NoError(t, f.store.UpdateAgentStatus(context.Background(), parent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 	child := f.childAgent(t, "rar-ancestor-child", parent, AgentRoleFull)
 	revokeDelegateEdges(t, f.store, root.ID)
 

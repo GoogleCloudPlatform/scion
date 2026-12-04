@@ -114,6 +114,7 @@ func newDecisionAutoWakeFixture(t *testing.T, idleSuspendOn bool) *decisionAutoW
 	f.agent.Phase = string(state.PhaseRunning)
 	f.agent.MessageMode = store.MessageModeProject
 	require.NoError(t, f.store.UpdateAgent(ctx, f.agent))
+	require.NoError(t, f.store.UpdateAgentStatus(ctx, f.agent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)}))
 
 	t.Cleanup(func() { f.srv.autoWakeWork.wg.Wait() })
 	return &decisionAutoWakeFixture{scheduledSendFixture: f, disp: disp}

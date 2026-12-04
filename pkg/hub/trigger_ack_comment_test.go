@@ -958,6 +958,7 @@ func TestG4aG4b_AckCommentReuseIsolationAndStaleRefusalOrder(t *testing.T) {
 	ag.Phase = string(state.PhaseRunning)
 	ag.ContainerStatus = "running"
 	require.NoError(t, f.sched.store.UpdateAgent(ctx, ag))
+	require.NoError(t, f.sched.store.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning), ContainerStatus: "running"}))
 
 	// Step A2: Second event on same subject takes subject_mode="reuse" wake-message path.
 	// It must deliver a wake message to the existing agent and must NOT post another ackComment.

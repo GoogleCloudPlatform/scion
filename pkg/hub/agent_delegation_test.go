@@ -405,11 +405,13 @@ func TestAgentDelegationIssuance_Refusals(t *testing.T) {
 		require.NoError(t, err)
 		stored.Phase = "suspended"
 		require.NoError(t, f.store.UpdateAgent(context.Background(), stored))
+		require.NoError(t, f.store.UpdateAgentStatus(context.Background(), stored.ID, store.AgentStatusUpdate{Phase: "suspended"}))
 		t.Cleanup(func() {
 			again, err := f.store.GetAgent(context.Background(), f.agentA.ID)
 			require.NoError(t, err)
 			again.Phase = f.agentA.Phase
 			require.NoError(t, f.store.UpdateAgent(context.Background(), again))
+			require.NoError(t, f.store.UpdateAgentStatus(context.Background(), again.ID, store.AgentStatusUpdate{Phase: f.agentA.Phase}))
 		})
 		adtAssertAPIError(t, f.issue(t, alice, f.agentA.ID, hubRead()), http.StatusConflict, errCodeAgentNotEligible)
 	})

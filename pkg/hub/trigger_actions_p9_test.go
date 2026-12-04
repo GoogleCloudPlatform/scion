@@ -892,6 +892,7 @@ func TestTriggerActions_RateDecisionSurvivesAcrossPasses(t *testing.T) {
 	// has aged out of the 60s window.
 	launchingAgent.Phase = "running"
 	require.NoError(t, f.store.UpdateAgent(ctx, launchingAgent))
+	require.NoError(t, f.store.UpdateAgentStatus(ctx, launchingAgent.ID, store.AgentStatusUpdate{Phase: "running"}))
 	time.Sleep(10500 * time.Millisecond)
 
 	// Pass 2: HandleItem re-handles the event with a fresh EventRateDecision.

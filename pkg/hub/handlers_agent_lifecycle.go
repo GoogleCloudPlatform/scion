@@ -321,10 +321,10 @@ type statusUpdateResult struct {
 }
 
 // statusUpdateTouchesGuardedFields reports whether the update sets any field
-// guardAgentPhaseTransition may blank or rewrite. The internal ClearExit
-// and ClearMessageIf (json:"-") are never set on a decoded status POST, so
-// they do not trigger the guards here; statusUpdateIsEmpty still counts
-// them.
+// guardAgentPhaseTransition may blank or rewrite. The internal ClearExit,
+// ClearActivity, and ClearMessageIf (json:"-") are never set on a decoded
+// status POST, so they do not trigger the guards here; statusUpdateIsEmpty
+// still counts them.
 func statusUpdateTouchesGuardedFields(su store.AgentStatusUpdate) bool {
 	return su.Phase != "" || su.Activity != "" || su.Message != "" ||
 		su.ExitCode != nil || su.ExitReason != ""
@@ -333,21 +333,23 @@ func statusUpdateTouchesGuardedFields(su store.AgentStatusUpdate) bool {
 // statusUpdateIsEmpty reports whether the update carries nothing for the
 // store to persist (beyond the Updated/LastSeen bump every write does).
 // Every field counts, including the internal json:"-" ones a decoded status
-// POST never sets (ClearExit, ClearMessageIf, ClearTerminalRemnants):
-// erring towards "not empty" only means the store write runs.
-// The exceptions are the preconditions IfPhase, IfRunID, IfIdleSuspendCommit,
-// IfIdleSuspendRecover, IfNoStartClaim, IfNoActiveIdleClaim, IfAutoWakeReason, StartWrite,
-// GuardReincarnation, ReportSource, ReportRunID, ReportAgentToken, Restore,
-// SuspendReason and RetainedActivity, and the output Result: they only
-// condition or qualify a Phase write or report on it, and persist nothing
-// themselves, so they deliberately do not count.
+// POST never sets (ClearExit, ClearActivity, ClearMessageIf,
+// ClearTerminalRemnants): erring towards "not empty" only means the store
+// write runs.
+// The exceptions are the preconditions IfPhase, IfNotTerminalPhase, IfRunID,
+// IfIdleSuspendCommit, IfIdleSuspendRecover, IfNoStartClaim,
+// IfNoActiveIdleClaim, IfAutoWakeReason, StartWrite, GuardReincarnation,
+// ReportSource, ReportRunID, ReportAgentToken, Restore, SuspendReason and
+// RetainedActivity, and the output Result: they only condition or qualify a
+// Phase write or report on it, and persist nothing themselves, so they
+// deliberately do not count.
 // TestStatusUpdateIsEmpty_EveryFieldCounts catches a field missing here.
 func statusUpdateIsEmpty(su store.AgentStatusUpdate) bool {
 	return !statusUpdateTouchesGuardedFields(su) &&
 		su.ToolName == "" && su.ConnectionState == "" && su.ContainerStatus == "" &&
 		su.RuntimeState == "" && su.TaskSummary == "" && !su.Heartbeat &&
 		len(su.Metadata) == 0 && su.CurrentTurns == nil && su.CurrentModelCalls == nil &&
-		su.StartedAt == "" && !su.ClearExit && su.ClearMessageIf == "" &&
+		su.StartedAt == "" && !su.ClearExit && !su.ClearActivity && su.ClearMessageIf == "" &&
 		!su.ClearTerminalRemnants && su.LiveWork == nil && su.BackgroundWork == nil
 }
 
@@ -395,9 +397,10 @@ func guardAgentPhaseTransition(agent *store.Agent, status *store.AgentStatusUpda
 		status.ExitCode = nil
 		status.ExitReason = ""
 		status.Message = ""
-		// The store copy of this guard also drops ClearExit; mirror it so the
-		// two stay the same predicate (reports never set it: json:"-").
+		// The store copy of this guard also drops ClearExit and ClearActivity;
+		// mirror them so the two stay the same predicate (reports never set them: json:"-").
 		status.ClearExit = false
+		status.ClearActivity = false
 		return
 	}
 

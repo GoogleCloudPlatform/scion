@@ -796,11 +796,14 @@ func (s *AgentStore) ListNeverSuspendAgents(ctx context.Context) ([]store.NeverS
 	return out, nil
 }
 
-// UpdateAgent updates an existing agent using optimistic locking on
-// state_version. The mutable field set mirrors the legacy SQLite store:
-// identity-adjacent operational fields are updated, while immutable lineage
-// fields (created_at, created_by, project_id, ancestry) and the sciontool-owned
-// counters (current_turns, current_model_calls, started_at) are left untouched.
+// UpdateAgent updates an existing agent's config, identity, metadata, and
+// reincarnation fields using optimistic locking on state_version.
+// Runtime status columns (phase, activity, tool_name, connection_state,
+// container_status, runtime_state, stalled_from_activity, exit_code,
+// exit_reason, message, last_activity_event, activity_since), launch_* columns,
+// immutable lineage fields (created_at, created_by, project_id, ancestry), and
+// sciontool-owned counters (current_turns, current_model_calls, started_at)
+// are left untouched; runtime status writes go through UpdateAgentStatus.
 func (s *AgentStore) UpdateAgent(ctx context.Context, a *store.Agent) error {
 	uid, err := parseUUID(a.ID)
 	if err != nil {
@@ -812,392 +815,83 @@ func (s *AgentStore) UpdateAgent(ctx context.Context, a *store.Agent) error {
 	newVersion := expectedVersion + 1
 
 	if obs := s.lifecycle.load(); obs != nil {
-		// WP1 design 5.2 (N11): while an observer is installed, both fast
-		// paths take the transactional route, so the observer sees the
-		// locked before row and runs in the write's transaction.
-		effectiveLAE, effectivePhase, err := s.updateAgentObserved(ctx, obs, uid, a, expectedVersion, newVersion, now)
-		if err != nil {
+		// WP1 design 5.2 (N11): while an observer is installed, take the
+		// transactional route so the observer sees the locked before row and
+		// runs in the write's transaction.
+		if err := s.updateAgentObserved(ctx, obs, uid, a, expectedVersion, newVersion, now); err != nil {
 			return err
 		}
 		a.Updated = now
 		a.StateVersion = newVersion
-		a.LastActivityEvent = effectiveLAE
-		a.Phase = effectivePhase
 		return nil
 	}
 
-	if a.Phase != "running" {
-		// Fast path: no transaction. Rows whose write never touches
-		// phase=running (the overwhelming majority of UpdateAgent calls)
-		// take no launch transaction (design t1-async-create-v11.md §3.3:
-		// "the same transaction runs" applies only to a running write).
-		// buildAgentUpdate reads the row's recorded native Cloud Run
-		// decision first (appliedConfigForWrite), so the write is one read
-		// and one conditional update.
-		effectiveLAE, effectivePhase, err := execNonRunningAgentUpdate(ctx, s.client.Agent, uid, a, expectedVersion, newVersion, now, false)
-		if err != nil {
-			return err
-		}
-		a.Updated = now
-		a.StateVersion = newVersion
-		a.LastActivityEvent = effectiveLAE
-		a.Phase = effectivePhase
-		return nil
-	}
-
-	// a.Phase == "running": try the single-statement CAS first, restricted to
-	// rows that do NOT have an active launch. This is a single UPDATE, so it
-	// is already atomic on its own — no transaction needed — and it is the
-	// only path taken by a row that has never had a launch (the overwhelming
-	// majority of UpdateAgent calls while the feature is off or unused).
-	affected, effectiveLAE, err := s.tryRunningFastPath(ctx, uid, a, expectedVersion, newVersion, now)
+	update, err := buildAgentUpdate(ctx, s.client.Agent, uid, a, expectedVersion, newVersion, now, false)
 	if err != nil {
 		return err
 	}
-	if affected {
-		a.Updated = now
-		a.StateVersion = newVersion
-		a.LastActivityEvent = effectiveLAE
-		return nil
-	}
-
-	// affected == 0: probe once with a single read, in place of a bare
-	// Exist, to disambiguate a stale version / missing row from a row that
-	// genuinely has an active launch — so a row with no launch gets exactly
-	// main's statement sequence and error classes (one UPDATE, then one
-	// read; ErrNotFound or ErrVersionConflict), never the transactional path
-	// or its failure modes. Like main's Exist, this selects only the columns
-	// it needs (state_version, launch_state) rather than the full row, and
-	// wraps a read error the same way main's Exist-based check does.
-	injectAgentRunningRace("before_probe")
-	probeVersion, probeLaunchState, probeDeleted, err := s.probeAgentVersionAndLaunchState(ctx, uid)
+	affected, err := update.Save(ctx)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return store.ErrNotFound
-		}
-		return err
+		return mapError(err)
 	}
-	if probeVersion != expectedVersion {
-		return store.ErrVersionConflict
-	}
-	if probeDeleted {
-		// Short-circuit before the fast-path retry and transactional path:
-		// a current-version write on a soft-deleted row always fails with
-		// ErrNotFound, so avoid opening a transaction.
-		return store.ErrNotFound
-	}
-	if probeLaunchState != store.LaunchStateActive {
-		// The version still matches, but launch_state is no longer active —
-		// a narrow race (e.g. a concurrent EndLaunch, which never bumps
-		// state_version) cleared the exclusion between the fast path's
-		// failed UPDATE and this probe. Retry the fast path once; it should
-		// now match.
-		injectAgentRunningRace("before_retry")
-		affected, effectiveLAE, err := s.tryRunningFastPath(ctx, uid, a, expectedVersion, newVersion, now)
-		if err != nil {
-			return err
-		}
-		if affected {
-			a.Updated = now
-			a.StateVersion = newVersion
-			a.LastActivityEvent = effectiveLAE
-			return nil
-		}
-		// Yet another race landed in between (e.g. a BeginLaunch
-		// re-activated the launch without bumping state_version, in the gap
-		// between the probe and this retry). Do NOT classify this as a
-		// conflict here — that would wrongly return ErrVersionConflict for a
-		// write whose version is still current. Fall through to the
-		// transactional path below instead: its own CAS carries no
-		// launch_state exclusion, so it correctly reports ErrNotFound/
-		// ErrVersionConflict if that's what changed, or atomically ends the
-		// newly-active launch together with the phase write if not. This is
-		// terminal — at most one retry, then the tx settles it either way.
-	}
-
-	// The transactional path: either the probe found a genuinely active
-	// launch, or a second race after the retry above means only the tx's own
-	// CAS can tell what the row's current state actually is. The CAS update
-	// and the conditional "end active launch" update must run in the SAME
-	// transaction — never as two separate statements/transactions — so a
-	// launch can never be observed active on a row that has already
-	// committed phase=running,
-	// and a failure of the second statement rolls back the phase write
-	// instead of leaving it committed with a now-stale caller copy
-	// (a.StateVersion/a.Updated would otherwise disagree with the row, and a
-	// retry would get a spurious ErrVersionConflict).
-	// updateAgentRunningTx re-runs the CAS without the launch_state
-	// exclusion above, so it also correctly reports a version conflict or
-	// not-found if the row changed yet again between here and the
-	// transaction actually starting.
-	injectAgentRunningTxEnter()
-	tx, err := s.client.Tx(ctx)
-	if err != nil {
-		if !errors.Is(err, ent.ErrTxStarted) {
-			return err
-		}
-		// s.client already wraps a transaction (constructed inside
-		// store.WithTx) — run directly on it so this participates in the
-		// caller's transaction instead of starting (and failing to start) a
-		// nested one. The caller owns commit/rollback.
-		effectiveLAE, err := s.updateAgentRunningTx(ctx, s.client, uid, a, expectedVersion, newVersion, now)
-		if err != nil {
-			return err
-		}
-		a.Updated = now
-		a.StateVersion = newVersion
-		a.LastActivityEvent = effectiveLAE
-		return nil
-	}
-	effectiveLAE, err = s.updateAgentRunningTx(ctx, tx.Client(), uid, a, expectedVersion, newVersion, now)
-	if err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("agent store: commit UpdateAgent (running): %w", err)
+	if affected == 0 {
+		return agentUpdateConflictError(ctx, s.client.Agent, uid, expectedVersion)
 	}
 	a.Updated = now
 	a.StateVersion = newVersion
-	a.LastActivityEvent = effectiveLAE
 	return nil
-}
-
-// tryRunningFastPath attempts the single-statement CAS for a phase=running
-// write, excluding rows with an active launch (agent_store.go's UpdateAgent
-// running branch). It reports whether the statement matched a row; it never
-// opens a transaction.
-func (s *AgentStore) tryRunningFastPath(ctx context.Context, uid uuid.UUID, a *store.Agent, expectedVersion, newVersion int64, now time.Time) (bool, time.Time, error) {
-	update, effectiveLAE, _, _, err := buildAgentUpdate(ctx, s.client.Agent, uid, a, expectedVersion, newVersion, now, false, false)
-	if err != nil {
-		return false, time.Time{}, err
-	}
-	update.Where(agent.Or(agent.LaunchStateIsNil(), agent.LaunchStateNEQ(store.LaunchStateActive)))
-	affected, err := update.Save(ctx)
-	if err != nil {
-		return false, time.Time{}, mapError(err)
-	}
-	return affected == 1, effectiveLAE, nil
-}
-
-// agentVersionAndLaunchState is the projection probeAgentVersionAndLaunchState
-// reads; struct tags name the columns for ent's generated Select+Scan.
-type agentVersionAndLaunchState struct {
-	StateVersion int64      `sql:"state_version"`
-	LaunchState  string     `sql:"launch_state"`
-	DeletedAt    *time.Time `sql:"deleted_at"`
-}
-
-// probeAgentVersionAndLaunchState reads just state_version, launch_state, and
-// deleted_at for uid — the columns UpdateAgent's running-write fast-path miss
-// needs to disambiguate a conflict, a soft-deleted row, or a genuinely active
-// launch — rather than the full row. Returns store.ErrNotFound if the row
-// doesn't exist; any other read error is wrapped the same way
-// agentUpdateConflictError's check wraps reads.
-func (s *AgentStore) probeAgentVersionAndLaunchState(ctx context.Context, uid uuid.UUID) (int64, string, bool, error) {
-	var rows []agentVersionAndLaunchState
-	err := s.client.Agent.Query().
-		Where(agent.IDEQ(uid)).
-		Select(agent.FieldStateVersion, agent.FieldLaunchState, agent.FieldDeletedAt).
-		Scan(ctx, &rows)
-	if err != nil {
-		return 0, "", false, fmt.Errorf("ent: check existence: %w", err)
-	}
-	if len(rows) == 0 {
-		return 0, "", false, store.ErrNotFound
-	}
-	return rows[0].StateVersion, rows[0].LaunchState, rows[0].DeletedAt != nil, nil
-}
-
-// agentRunningTxFailureHook, when non-nil, is called inside
-// updateAgentRunningTx between the CAS update and the conditional
-// end-active-launch update. Tests use it to prove the two statements commit
-// or roll back together: an error here must leave the row's phase,
-// state_version and launch_state exactly as they were before the call.
-var agentRunningTxFailureHook func() error
-
-func injectAgentRunningTxFailure() error {
-	if agentRunningTxFailureHook == nil {
-		return nil
-	}
-	return agentRunningTxFailureHook()
-}
-
-// agentRunningTxEnterHook, when non-nil, is called immediately before
-// UpdateAgent's running branch opens (or reuses an ambient) transaction —
-// before updateAgentRunningTx's CAS runs. Tests use it as a tripwire: it
-// must never fire for a plain stale-version or not-found running write on a
-// row with no launch (those return from the fast-path probe above, without
-// reaching this point), only for a row that genuinely has, or might still
-// have after a race, an active launch.
-var agentRunningTxEnterHook func()
-
-func injectAgentRunningTxEnter() {
-	if agentRunningTxEnterHook != nil {
-		agentRunningTxEnterHook()
-	}
-}
-
-// agentRunningRaceHook, when non-nil, is called at named points inside
-// UpdateAgent's running branch, between its separate autocommitted
-// statements (mirroring launch_reaper.go's injectFailure). Tests use it to
-// land a concurrent write in the exact window a real race would: "before_probe"
-// is between the first fast-path miss and the probe read; "before_retry" is
-// between the probe (having found a matching version but a non-active
-// launch_state) and the retried fast path.
-var agentRunningRaceHook func(point string)
-
-func injectAgentRunningRace(point string) {
-	if agentRunningRaceHook != nil {
-		agentRunningRaceHook(point)
-	}
-}
-
-// updateAgentRunningTx runs the CAS update and, only if it matched, the
-// conditional "end active launch as running_observed" update, both against
-// client — either a freshly opened transaction's client or the ambient
-// tx-scoped client when s is already inside one. It returns
-// store.ErrNotFound / store.ErrVersionConflict, without touching
-// launch_state, when the CAS did not match a row.
-func (s *AgentStore) updateAgentRunningTx(ctx context.Context, client *ent.Client, uid uuid.UUID, a *store.Agent, expectedVersion, newVersion int64, now time.Time) (time.Time, error) {
-	update, effectiveLAE, _, _, err := buildAgentUpdate(ctx, client.Agent, uid, a, expectedVersion, newVersion, now, s.usesRowLocks(), false)
-	if err != nil {
-		return time.Time{}, err
-	}
-	affected, err := update.Save(ctx)
-	if err != nil {
-		return time.Time{}, mapError(err)
-	}
-	if affected == 0 {
-		return time.Time{}, agentUpdateConflictError(ctx, client.Agent, uid, expectedVersion)
-	}
-
-	if err := injectAgentRunningTxFailure(); err != nil {
-		return time.Time{}, err
-	}
-
-	// T1 async agent create (design §3.3): end any still-active launch as
-	// running_observed. Conditioned on the ROW's launch_state (not the
-	// caller's struct, which may be stale), so a caller whose
-	// copy still says launch_state="" (never having read the launch that
-	// BeginLaunch just started) or "active" (stale, when the row has
-	// actually already ended, e.g. not_launched) cannot corrupt it: the
-	// WHERE clause only ever matches a row that is genuinely still active,
-	// and a mismatch is a silent no-op (zero rows = success), never an
-	// error.
-	_, err = client.Agent.Update().
-		Where(agent.IDEQ(uid), agent.LaunchStateEQ(store.LaunchStateActive)).
-		SetLaunchState(store.LaunchStateEnded).
-		SetLaunchEndReason(store.LaunchEndReasonRunningObserved).
-		Save(ctx)
-	return effectiveLAE, err
 }
 
 // updateAgentObserved is UpdateAgent while a lifecycle observer is
 // installed: one transaction (or the caller's, when s runs in one) with a
-// locked read of the before row, the same CAS as the untransacted paths,
-// the running write's conditional launch end, a read of the after row and
-// the observer. A CAS miss returns ErrNotFound / ErrVersionConflict and
-// observes nothing.
-func (s *AgentStore) updateAgentObserved(ctx context.Context, obs store.AgentWriteObserver, uid uuid.UUID, a *store.Agent, expectedVersion, newVersion int64, now time.Time) (effectiveLAE time.Time, effectivePhase string, err error) {
+// locked read of the before row, the same CAS as the untransacted path,
+// a read of the after row and the observer. A CAS miss returns
+// ErrNotFound / ErrVersionConflict and observes nothing.
+func (s *AgentStore) updateAgentObserved(ctx context.Context, obs store.AgentWriteObserver, uid uuid.UUID, a *store.Agent, expectedVersion, newVersion int64, now time.Time) (err error) {
 	client, tx, done, err := s.lifecycleWriteTx(ctx, obs)
 	if err != nil {
-		return time.Time{}, "", err
+		return err
 	}
 	defer done()
 	defer markOwnTxErr(&err, tx, s.entTx)
 	before, err := lifecycleBeforeRow(ctx, client, obs, uid)
 	if err != nil {
-		return time.Time{}, "", err
+		return err
 	}
-	if a.Phase == "running" {
-		effectiveLAE, err = s.updateAgentRunningTx(ctx, client, uid, a, expectedVersion, newVersion, now)
-		effectivePhase = a.Phase
-	} else {
-		effectiveLAE, effectivePhase, err = execNonRunningAgentUpdate(ctx, client.Agent, uid, a, expectedVersion, newVersion, now, s.usesRowLocks())
-	}
+	update, err := buildAgentUpdate(ctx, client.Agent, uid, a, expectedVersion, newVersion, now, s.usesRowLocks())
 	if err != nil {
-		return time.Time{}, "", err
+		return err
+	}
+	affected, err := update.Save(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	if affected == 0 {
+		return agentUpdateConflictError(ctx, client.Agent, uid, expectedVersion)
 	}
 	if before != nil {
 		after, err := lifecycleAfterRow(ctx, client, uid)
 		if err != nil {
-			return time.Time{}, "", err
+			return err
 		}
 		if err := observeAgentWrite(ctx, obs, client, tx, store.AgentWrite{
 			Op: store.AgentWriteUpdate, Before: before, After: after, Now: now,
 		}); err != nil {
-			return time.Time{}, "", err
+			return err
 		}
 	}
-	return effectiveLAE, effectivePhase, commitLifecycleWriteTx(tx, s.entTx)
+	return commitLifecycleWriteTx(tx, s.entTx)
 }
 
-// agentUpdatePhaseRaceHook, when non-nil, is called in execNonRunningAgentUpdate
-// between buildAgentUpdate (when it emitted a PhaseNotIn guard) and update.Save.
-// Tests use it to land a concurrent UpdateAgentStatus advancing phase into a
-// later pre-running launch phase without bumping state_version, proving that
-// the single retry without SetPhase persists non-phase fields without rewinding
-// launch progress (ptone/scion#10606 D4 / R1).
-var agentUpdatePhaseRaceHook func()
-
-func injectAgentUpdatePhaseRace() {
-	if agentUpdatePhaseRaceHook != nil {
-		agentUpdatePhaseRaceHook()
-	}
-}
-
-// execNonRunningAgentUpdate runs the CAS update for non-running writes (shared
-// by UpdateAgent's fast path and updateAgentObserved). When the row's phase is
-// already in a later pre-running launch phase than a.Phase (or advances into
-// one via UpdateAgentStatus between appliedConfigForWrite and Save without
-// bumping state_version), it preserves the row's later phase instead of
-// rewinding it or returning a spurious ErrVersionConflict on a current-version
-// write (ptone/scion#10606 D4).
-func execNonRunningAgentUpdate(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, a *store.Agent, expectedVersion, newVersion int64, now time.Time, lock bool) (time.Time, string, error) {
-	update, effectiveLAE, effectivePhase, preservePhase, err := buildAgentUpdate(ctx, ac, uid, a, expectedVersion, newVersion, now, lock, false)
-	if err != nil {
-		return time.Time{}, "", err
-	}
-	later := laterLaunchPhases(a.Phase)
-	if !preservePhase && len(later) > 0 {
-		injectAgentUpdatePhaseRace()
-	}
-	affected, err := update.Save(ctx)
-	if err != nil {
-		return time.Time{}, "", mapError(err)
-	}
-	if affected > 0 {
-		return effectiveLAE, effectivePhase, nil
-	}
-	if !preservePhase && len(later) > 0 {
-		rowPhase, retryPreserve, err := probeAgentUpdateConflict(ctx, ac, uid, expectedVersion, later)
-		if err != nil {
-			return time.Time{}, "", err
-		}
-		if retryPreserve {
-			update, effectiveLAE, effectivePhase, _, err = buildAgentUpdate(ctx, ac, uid, a, expectedVersion, newVersion, now, lock, true)
-			if err != nil {
-				return time.Time{}, "", err
-			}
-			if effectivePhase == a.Phase {
-				effectivePhase = rowPhase
-			}
-			affected, err = update.Save(ctx)
-			if err != nil {
-				return time.Time{}, "", mapError(err)
-			}
-			if affected > 0 {
-				return effectiveLAE, effectivePhase, nil
-			}
-		}
-	}
-	return time.Time{}, "", agentUpdateConflictError(ctx, ac, uid, expectedVersion)
-}
-
-// buildAgentUpdate constructs the CAS update statement shared by both the
-// fast path and the running-write transactional path. ac is either
+// buildAgentUpdate constructs the CAS update statement for UpdateAgent's
+// config, identity, metadata, and reincarnation columns. ac is either
 // s.client.Agent or a tx-scoped client's Agent — both are *ent.AgentClient.
+//
+// Runtime status columns (phase, activity, tool_name, connection_state,
+// container_status, runtime_state, stalled_from_activity, exit_code,
+// exit_reason, message, last_activity_event, activity_since) are intentionally
+// absent so a stale config/metadata write can never clobber concurrent
+// UpdateAgentStatus updates (ptone/scion#9919).
 //
 // The applied_config document comes from appliedConfigForWrite: it keeps the
 // row's recorded native Cloud Run decision whatever a.AppliedConfig says,
@@ -1205,27 +899,13 @@ func execNonRunningAgentUpdate(ctx context.Context, ac *ent.AgentClient, uid uui
 // row lock for that read inside the caller's transaction). a.AppliedConfig
 // is updated to the row's value, so the caller's copy matches what is
 // written.
-//
-// When a.Phase is an earlier pre-running launch phase than prior.Phase (or
-// forcePreservePhase is true after a mid-window PhaseNotIn miss), SetPhase is
-// omitted so the row's later launch phase is preserved while all other fields
-// still land.
-func buildAgentUpdate(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, a *store.Agent, expectedVersion, newVersion int64, now time.Time, lock, forcePreservePhase bool) (*ent.AgentUpdate, time.Time, string, bool, error) {
+func buildAgentUpdate(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, a *store.Agent, expectedVersion, newVersion int64, now time.Time, lock bool) (*ent.AgentUpdate, error) {
 	appliedRaw, native, keepNative, prior, err := appliedConfigForWrite(ctx, ac, uid, a.AppliedConfig, lock)
 	if err != nil {
-		return nil, time.Time{}, "", false, err
+		return nil, err
 	}
 	if a.AppliedConfig != nil {
 		a.AppliedConfig.NativeCloudRun = native
-	}
-	later := laterLaunchPhases(a.Phase)
-	preservePhase := forcePreservePhase
-	effectivePhase := a.Phase
-	if prior != nil && len(later) > 0 && slices.Contains(later, prior.Phase) {
-		preservePhase = true
-		effectivePhase = prior.Phase
-	} else if preservePhase && prior != nil {
-		effectivePhase = prior.Phase
 	}
 	preds := []predicate.Agent{
 		agent.IDEQ(uid),
@@ -1233,24 +913,11 @@ func buildAgentUpdate(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, a
 		agent.DeletedAtIsNil(),
 		keepNative,
 	}
-	if !preservePhase && len(later) > 0 {
-		// Guard against a concurrent UpdateAgentStatus advancing phase into a
-		// later pre-running launch phase between appliedConfigForWrite and Save
-		// without bumping state_version (ptone/scion#10606 D4). If that race
-		// lands, execNonRunningAgentUpdate retries once with forcePreservePhase.
-		preds = append(preds, agent.PhaseNotIn(later...))
-	}
 	update := ac.Update().
 		Where(preds...).
 		SetSlug(a.Slug).
 		SetName(a.Name).
 		SetTemplate(a.Template).
-		SetActivity(a.Activity).
-		SetToolName(a.ToolName).
-		SetConnectionState(a.ConnectionState).
-		SetContainerStatus(a.ContainerStatus).
-		SetRuntimeState(a.RuntimeState).
-		SetStalledFromActivity(a.StalledFromActivity).
 		SetImage(a.Image).
 		SetDetached(a.Detached).
 		SetRuntime(a.Runtime).
@@ -1261,12 +928,6 @@ func buildAgentUpdate(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, a
 		SetStateVersion(newVersion).
 		SetGeneration(a.Generation).
 		SetReincarnationState(a.ReincarnationState)
-	if !preservePhase {
-		update.SetPhase(a.Phase)
-	}
-	if !preservePhase || a.Message != "" {
-		update.SetMessage(a.Message)
-	}
 	if a.ReincarnationUpdatedAt != nil {
 		update.SetReincarnationUpdatedAt(*a.ReincarnationUpdatedAt)
 	}
@@ -1274,13 +935,6 @@ func buildAgentUpdate(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, a
 	if a.MessageMode != "" {
 		update.SetMessageMode(agent.MessageMode(a.MessageMode))
 	}
-
-	if a.ExitCode != nil {
-		update.SetExitCode(*a.ExitCode)
-	} else {
-		update.ClearExitCode()
-	}
-	update.SetExitReason(a.ExitReason)
 
 	if a.Labels != nil {
 		update.SetLabels(a.Labels)
@@ -1299,7 +953,7 @@ func buildAgentUpdate(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, a
 		update.ClearAppliedConfig()
 	}
 	if err := setPendingConfig(update.Mutation(), a.PendingConfig); err != nil {
-		return nil, time.Time{}, "", false, err
+		return nil, err
 	}
 	// Always set, never clear to NULL — see CreateAgent's identical comment
 	// and ReconcileHarnessConfigColumn's doc (ptone/scion#2146).
@@ -1311,29 +965,6 @@ func buildAgentUpdate(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, a
 		hc = a.HarnessConfig
 	}
 	update.SetHarnessConfig(hc)
-	// Whole-row LastActivityEvent writes are monotonic: never rewind below the
-	// stored row's LastActivityEvent (for example when sciontool's first
-	// running status report lands before afterStart's stale-snapshot
-	// UpdateAgent on the sync resume path). Entering running from any
-	// non-running phase also anchors LastActivityEvent at now so a stale
-	// pre-suspension snapshot cannot cause an immediate STALLED false positive
-	// on the next stall sweep (ptone/scion#8304). Routine running -> running
-	// whole-row updates never refresh a stale LastActivityEvent to now.
-	effectiveLAE := a.LastActivityEvent
-	if prior != nil && prior.LastActivityEvent != nil && prior.LastActivityEvent.After(effectiveLAE) {
-		effectiveLAE = *prior.LastActivityEvent
-	}
-	anchoredLAE := prior != nil &&
-		prior.Phase != string(state.PhaseRunning) &&
-		a.Phase == string(state.PhaseRunning)
-	if anchoredLAE && now.After(effectiveLAE) {
-		effectiveLAE = now
-	}
-	if effectiveLAE.IsZero() {
-		update.ClearLastActivityEvent()
-	} else {
-		update.SetLastActivityEvent(effectiveLAE)
-	}
 	// Execution containers hold human CLI credentials (ptone/scion#8812 §3.4 S8):
 	// changing or clearing owner_id of an execution container is refused at the
 	// store choke point regardless of which handler or internal flow called
@@ -1344,7 +975,7 @@ func buildAgentUpdate(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, a
 			priorOwnerID = prior.OwnerID.String()
 		}
 		if a.OwnerID != priorOwnerID {
-			return nil, time.Time{}, "", false, store.ErrShellAgentOwnerImmutable
+			return nil, store.ErrShellAgentOwnerImmutable
 		}
 	}
 	if a.OwnerID == "" {
@@ -1352,40 +983,18 @@ func buildAgentUpdate(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, a
 	} else {
 		ownerUID, err := parseUUID(a.OwnerID)
 		if err != nil {
-			return nil, time.Time{}, "", false, err
+			return nil, err
 		}
 		update.SetOwnerID(ownerUID)
 	}
 
-	// activity_since follows the row's own activity, read with the applied
-	// config above, never the caller's copy (see stampActivitySince). A
-	// status report landing between that read and this CAS (which does not
-	// bump state_version) can leave it one change behind; the whole-row
-	// write overwrites that report's activity in the same way.
-	if prior != nil {
-		stampActivitySince(update.Mutation(), prior.Phase, prior.Activity, now)
-	}
-
-	// T1 async agent create (design §3.3, T3): a write of phase=running
-	// always clears launch_error, regardless of what the caller's struct
-	// carries for the launch_* columns — UpdateAgent otherwise never sets any
-	// launch_* column from the caller's struct; this is the one exception,
-	// and it is unconditional (not gated on the row's launch_state).
-	if a.Phase == "running" {
-		update.SetLaunchError("").SetLaunchCause("")
-	}
-
-	return update, effectiveLAE, effectivePhase, preservePhase, nil
+	return update, nil
 }
 
 // laterLaunchPhases returns the pre-running launch phases strictly ahead of
 // phase in the launch progression (created -> provisioning -> cloning ->
-// starting). UpdateAgent preserves a row in any of those phases rather than
-// rewinding it to an earlier pre-running phase when state_version matches
-// (e.g. after UpdateAgentStatus advanced phase without bumping state_version).
-// PhaseRunning is intentionally excluded so legitimate running -> created
-// (fixture/admin) and running -> starting/provisioning (restart/reincarnation)
-// transitions with a current state_version continue to update phase.
+// starting). UpdateAgentStatus preserves a row in any of those phases rather
+// than rewinding it to an earlier pre-running phase (ptone/scion#10606 D4).
 func laterLaunchPhases(phase string) []string {
 	switch state.Phase(phase) {
 	case state.PhaseCreated:
@@ -1406,40 +1015,6 @@ func laterLaunchPhases(phase string) []string {
 	default:
 		return nil
 	}
-}
-
-type agentVersionDeletedAndPhase struct {
-	StateVersion int64      `sql:"state_version"`
-	DeletedAt    *time.Time `sql:"deleted_at"`
-	Phase        string     `sql:"phase"`
-}
-
-// probeAgentUpdateConflict inspects a zero-row CAS result when PhaseNotIn was
-// present. If state_version still matches on a live row whose phase moved into
-// later, it returns (rowPhase, true, nil) so the caller can retry once without
-// SetPhase; otherwise it returns the terminal ErrNotFound or ErrVersionConflict.
-func probeAgentUpdateConflict(ctx context.Context, ac *ent.AgentClient, uid uuid.UUID, expectedVersion int64, later []string) (string, bool, error) {
-	var rows []agentVersionDeletedAndPhase
-	err := ac.Query().
-		Where(agent.IDEQ(uid)).
-		Select(agent.FieldStateVersion, agent.FieldDeletedAt, agent.FieldPhase).
-		Scan(ctx, &rows)
-	if err != nil {
-		return "", false, err
-	}
-	if len(rows) == 0 {
-		return "", false, store.ErrNotFound
-	}
-	if rows[0].StateVersion != expectedVersion {
-		return "", false, store.ErrVersionConflict
-	}
-	if rows[0].DeletedAt != nil {
-		return "", false, store.ErrNotFound
-	}
-	if slices.Contains(later, rows[0].Phase) {
-		return rows[0].Phase, true, nil
-	}
-	return "", false, store.ErrVersionConflict
 }
 
 // agentVersionAndDeletedAt is the projection agentUpdateConflictError and
@@ -2418,13 +1993,36 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 	useLock := s.usesRowLocks()
 	obs := s.lifecycle.load()
 
-	tx, err := s.client.Tx(ctx)
-	if err != nil {
-		return err
+	var (
+		txClient *ent.Client
+		tx       *ent.Tx
+		ownTx    bool
+	)
+	if s.inTx {
+		txClient = s.client
+		tx = s.entTx
+	} else {
+		var txErr error
+		tx, txErr = s.client.Tx(ctx)
+		if errors.Is(txErr, ent.ErrTxStarted) {
+			txClient = s.client
+			tx = s.entTx
+		} else if txErr != nil {
+			return txErr
+		} else {
+			txClient = tx.Client()
+			ownTx = true
+			defer func() { _ = tx.Rollback() }()
+		}
 	}
-	defer func() { _ = tx.Rollback() }()
+	commitTx := func() error {
+		if !ownTx {
+			return nil
+		}
+		return tx.Commit()
+	}
 
-	q := tx.Agent.Query().Where(agent.IDEQ(uid))
+	q := txClient.Agent.Query().Where(agent.IDEQ(uid))
 	if useLock {
 		q = q.ForUpdate()
 	}
@@ -2439,11 +2037,11 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		if obs == nil {
 			return nil
 		}
-		after, err := lifecycleAfterRow(ctx, tx.Client(), uid)
+		after, err := lifecycleAfterRow(ctx, txClient, uid)
 		if err != nil {
 			return err
 		}
-		return observeAgentWrite(ctx, obs, tx.Client(), tx, store.AgentWrite{
+		return observeAgentWrite(ctx, obs, txClient, tx, store.AgentWrite{
 			Op: store.AgentWriteStatus, Before: entAgentToStore(current), After: after, Now: now, Hints: hints,
 		})
 	}
@@ -2482,7 +2080,7 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 				// container stop was in flight, finish moving the row out of
 				// running/stopping/stopped/error into suspended, but leave
 				// suspend_reason NULL so the held agent never auto-wakes.
-				held, herr := tx.AgentHold.Query().
+				held, herr := txClient.AgentHold.Query().
 					Where(agenthold.AgentIDEQ(current.ID), agenthold.ClearedAtIsNil()).
 					Exist(ctx)
 				if herr != nil {
@@ -2544,6 +2142,27 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		su.ClearExit = false
 		su.ClearMessageIf = ""
 		su.ClearTerminalRemnants = false
+		su.ClearActivity = false
+	}
+
+	if su.IfNotTerminalPhase && store.IsTerminalPhase(current.Phase) {
+		statusOwned = false
+		su.Phase = ""
+		su.Activity = ""
+		su.ExitCode = nil
+		su.ExitReason = ""
+		su.Message = ""
+		su.ClearExit = false
+		su.ClearMessageIf = ""
+		su.ClearTerminalRemnants = false
+		su.ClearActivity = false
+	}
+
+	// Pre-running launch phase monotonicity (ptone/scion#10606 D4): a non-restore
+	// status write naming an earlier pre-running launch phase than the locked row
+	// (e.g. provisioning arriving after starting/cloning) keeps the later phase.
+	if !su.Restore && su.Phase != "" && slices.Contains(laterLaunchPhases(su.Phase), current.Phase) {
+		su.Phase = ""
 	}
 
 	// The reincarnation guard (the hub's Guard 0b), repeated on the locked
@@ -2558,6 +2177,7 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		su.ExitCode = nil
 		su.ExitReason = ""
 		su.Message = ""
+		su.ClearActivity = false
 	}
 
 	// Only a hub rollback (Restore) may write phase halted directly; any
@@ -2570,13 +2190,13 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 	// describes an older (or unknown) run and must not change the agent's
 	// status. Only the last-seen and updated timestamps are written.
 	if isAgentReport(su) && su.ReportRunID != "" && su.ReportRunID != current.RunID {
-		if err := tx.Agent.UpdateOneID(uid).SetUpdated(now).SetLastSeen(now).Exec(ctx); err != nil {
+		if err := txClient.Agent.UpdateOneID(uid).SetUpdated(now).SetLastSeen(now).Exec(ctx); err != nil {
 			return mapError(err)
 		}
 		if err := observe(now); err != nil {
 			return err
 		}
-		return tx.Commit()
+		return commitTx()
 	}
 
 	// Restart window (epic ptone/scion#1956 item 5b), on the locked row:
@@ -2682,7 +2302,7 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		}
 	}
 
-	upd := tx.Agent.UpdateOneID(uid).
+	upd := txClient.Agent.UpdateOneID(uid).
 		SetUpdated(now).
 		SetLastSeen(now)
 
@@ -2716,6 +2336,10 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 			upd.SetLastActivityEvent(now)
 		}
 		upd.SetToolName(su.ToolName)
+	} else if su.ClearActivity {
+		upd.SetActivity("")
+		upd.SetStalledFromActivity("")
+		upd.SetToolName("")
 	} else if strings.EqualFold(su.Phase, string(state.PhaseSuspended)) {
 		// Transitioning to suspended: preserve retained activities (completed,
 		// idle, harness_error; computed from stalled_from_activity when stalled)
@@ -2817,7 +2441,7 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 	// ClearTerminalRemnants runs.
 	if (current.Phase == string(state.PhaseSuspended) ||
 		((current.Phase == string(state.PhaseStopped) || current.Phase == string(state.PhaseHalted)) &&
-			state.Activity(current.Activity).IsRetainedOnStop())) &&
+			!isTerminalActivity(current.Activity))) &&
 		(su.Phase == string(state.PhaseStarting) || su.Phase == string(state.PhaseRunning)) {
 		if !activityProvided {
 			upd.SetActivity("")
@@ -3022,7 +2646,7 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 	if err := observe(now); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commitTx(); err != nil {
 		return err
 	}
 	if su.Result != nil {

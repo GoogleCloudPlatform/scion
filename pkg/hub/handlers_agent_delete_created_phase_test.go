@@ -40,6 +40,7 @@ func markCreatedPhase(t *testing.T, s store.Store, agent *store.Agent) {
 	require.NoError(t, err)
 	current.Phase = string(state.PhaseCreated)
 	require.NoError(t, s.UpdateAgent(ctx, current))
+	require.NoError(t, s.UpdateAgentStatus(ctx, current.ID, store.AgentStatusUpdate{Phase: string(state.PhaseCreated)}))
 }
 
 func TestDeleteAgent_CreatedPhase_OnlineBroker_DispatchesDelete(t *testing.T) {

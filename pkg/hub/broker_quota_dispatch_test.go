@@ -526,11 +526,10 @@ func TestStartDispatch_FinalWriteClearsTerminalRemnants(t *testing.T) {
 		disp := &hookedStartDispatcher{}
 		srv, s, broker, agentID, run := site.setup(t, disp, async)
 		ctx := context.Background()
-		row, err := s.GetAgent(ctx, agentID)
-		require.NoError(t, err)
-		row.StalledFromActivity = string(state.ActivityWorking)
-		row.Message = "Agent stopped"
-		require.NoError(t, s.UpdateAgent(ctx, row))
+		require.NoError(t, s.UpdateAgentStatus(ctx, agentID, store.AgentStatusUpdate{
+			Message: "Agent stopped",
+		}))
+		setRawAgentColumn(t, s, agentID, "stalled_from_activity", string(state.ActivityWorking))
 
 		var midPhase string
 		disp.onStart = func(*store.Agent) {
@@ -991,12 +990,11 @@ func TestStartDispatch_StartOnRunningAgentKeepsLiveStatus(t *testing.T) {
 	broker, project := newQuotaTestBrokerAndProject(t, s, "sd-run-live")
 	a := newQuotaTestAgent(t, s, broker, project, "sd-run-live", state.PhaseRunning)
 	reserveBrokerSlot(t, s, broker, a.ID)
-	row, err := s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	row.Activity = string(state.ActivityStalled)
-	row.StalledFromActivity = string(state.ActivityWorking)
-	row.Message = "Processing: hello"
-	require.NoError(t, s.UpdateAgent(ctx, row))
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		Activity: string(state.ActivityStalled),
+		Message:  "Processing: hello",
+	}))
+	setRawAgentColumn(t, s, a.ID, "stalled_from_activity", string(state.ActivityWorking))
 
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+a.ID+"/start", nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -1238,20 +1236,21 @@ func (d *stopFailingHooked) DispatchAgentStop(ctx context.Context, agent *store.
 	return errors.New("simulated broker stop failure")
 }
 
-// ptone/scion#2014: a create-of-an-existing-agent resume that retries its
-// full-row write after a version conflict carries the cleared message and
-// stalled marker (empty values included) onto the re-read row.
+// ptone/scion#2014 / #9919: mergeDispatchedAgentConfig merges only non-status
+// config fields on a version-conflict retry; runtime status clears are carried
+// by persistDispatchedStatus -> UpdateAgentStatus(ClearTerminalRemnants: true).
 func TestMergeDispatchedAgent_RunningCarriesClearedMessageAndStalled(t *testing.T) {
 	dst := &store.Agent{
 		Phase:               string(state.PhaseStarting),
 		Message:             "Agent crashed with exit code 137",
 		StalledFromActivity: string(state.ActivityWorking),
 	}
-	src := &store.Agent{Phase: string(state.PhaseRunning)}
-	mergeDispatchedAgent(dst, src)
-	assert.Equal(t, string(state.PhaseRunning), dst.Phase)
-	assert.Empty(t, dst.Message)
-	assert.Empty(t, dst.StalledFromActivity)
+	src := &store.Agent{Phase: string(state.PhaseRunning), Image: "img:v2"}
+	mergeDispatchedAgentConfig(dst, src)
+	assert.Equal(t, "img:v2", dst.Image)
+	assert.Equal(t, string(state.PhaseStarting), dst.Phase, "config merge must not mutate runtime status phase")
+	assert.Equal(t, "Agent crashed with exit code 137", dst.Message)
+	assert.Equal(t, string(state.ActivityWorking), dst.StalledFromActivity)
 }
 
 // ptone/scion#2010, ptone/scion#2014, design P3.3-b §4.4: a stopped report

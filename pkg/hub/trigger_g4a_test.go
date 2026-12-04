@@ -102,6 +102,7 @@ func (b *reuseTrackingBrokerClient) StartAgent(ctx context.Context, _, _, agentI
 			ag.Phase = string(state.PhaseRunning)
 			ag.Activity = string(state.ActivityWaitingForInput)
 			_ = b.storeForUpd.UpdateAgent(ctx, ag)
+			_ = b.storeForUpd.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning), Activity: string(state.ActivityWaitingForInput)})
 		}
 	}
 	return &RemoteAgentResponse{
@@ -291,6 +292,7 @@ func TestTriggerG4a_Reuse_TwoConcurrentDrainersAndWakeSuspended(t *testing.T) {
 	ag.Phase = string(state.PhaseRunning)
 	ag.Activity = string(state.ActivityWaitingForInput)
 	require.NoError(t, f.sched.store.UpdateAgent(ctx, ag))
+	require.NoError(t, f.sched.store.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning), Activity: string(state.ActivityWaitingForInput)}))
 
 	advanceClock(trigger.ReuseDeferBackoff)
 	resB2 := dispB.HandleItem(ctx, toItem(itemsB[0]), nil)
@@ -327,6 +329,7 @@ func TestTriggerG4a_Reuse_TwoConcurrentDrainersAndWakeSuspended(t *testing.T) {
 	ag.Phase = string(state.PhaseSuspended)
 	ag.Activity = ""
 	require.NoError(t, f.sched.store.UpdateAgent(ctx, ag))
+	require.NoError(t, f.sched.store.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseSuspended), ClearActivity: true}))
 
 	require.Equal(t, http.StatusAccepted, f.postSignedWebhook(t, ep, "del-reuse-4", "pr_comment", "pr-42", []byte(`{"n":4}`)).Code)
 	f.drainOneTriggerEvent(t)
@@ -402,6 +405,7 @@ func TestTriggerG4a_Reuse_TerminalSoftDeletedAndCreateFailure(t *testing.T) {
 	require.NoError(t, err)
 	ag1.Phase = string(state.PhaseStopped)
 	require.NoError(t, f.sched.store.UpdateAgent(ctx, ag1))
+	require.NoError(t, f.sched.store.UpdateAgentStatus(ctx, ag1.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 
 	require.Equal(t, http.StatusAccepted, f.postSignedWebhook(t, ep, "del-term-3", "pr_sync", "pr-77", []byte(`{}`)).Code)
 	f.drainOneTriggerEvent(t)
@@ -1144,6 +1148,7 @@ func TestTriggerG4a_ReuseWithCoalesceWindow(t *testing.T) {
 	ag.Phase = string(state.PhaseRunning)
 	ag.Activity = string(state.ActivityWaitingForInput)
 	require.NoError(t, f.sched.store.UpdateAgent(ctx, ag))
+	require.NoError(t, f.sched.store.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning), Activity: string(state.ActivityWaitingForInput)}))
 
 	// Burst 2: two more synchronize events on the same subject within 30s ->
 	// sha-3 coalesced, sha-4 promotes and delivers 1 reuse wake message (no second agent).
@@ -1261,6 +1266,7 @@ func TestTriggerG4a_Reuse_PatchedToMessageRunsOwnAction(t *testing.T) {
 	oldAg.Phase = string(state.PhaseSuspended)
 	oldAg.Activity = ""
 	require.NoError(t, f.sched.store.UpdateAgent(ctx, oldAg))
+	require.NoError(t, f.sched.store.UpdateAgentStatus(ctx, oldAg.ID, store.AgentStatusUpdate{Phase: string(state.PhaseSuspended), ClearActivity: true}))
 
 	// 3. PATCH the trigger from dispatch_agent to message while keeping subject.mode=reuse.
 	recPatch := f.doJSON(t, userCtx, http.MethodPatch,
@@ -1425,6 +1431,7 @@ func TestTriggerG4a_Reuse_UnboundClaimAndLostClaimRaceDeferAndDeliver(t *testing
 	winAg.Phase = string(state.PhaseRunning)
 	winAg.Activity = string(state.ActivityWaitingForInput)
 	require.NoError(t, f.sched.store.UpdateAgent(ctx, winAg))
+	require.NoError(t, f.sched.store.UpdateAgentStatus(ctx, winAg.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning), Activity: string(state.ActivityWaitingForInput)}))
 
 	// Now post a second event for pr-case2 and run a dispatcher with SubjectClaims=nil
 	// so subjectLive returns nil and enters real fireTriggerDispatchAgent, which runs

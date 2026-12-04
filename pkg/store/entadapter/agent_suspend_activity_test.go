@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -67,10 +68,7 @@ func TestUpdateAgentStatus_SuspendRetainsOrClearsActivity(t *testing.T) {
 			a.ToolName = "bash"
 			require.NoError(t, s.CreateAgent(ctx, a))
 			if tc.stalledFrom != "" {
-				row, err := s.GetAgent(ctx, a.ID)
-				require.NoError(t, err)
-				row.StalledFromActivity = tc.stalledFrom
-				require.NoError(t, s.UpdateAgent(ctx, row))
+				require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).SetStalledFromActivity(tc.stalledFrom).Exec(ctx))
 			}
 
 			require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
@@ -307,10 +305,7 @@ func TestUpdateAgentStatus_SuspendReasonAndRetainedActivityTogether(t *testing.T
 			a.ToolName = "bash"
 			require.NoError(t, s.CreateAgent(ctx, a))
 			if tc.stalledFrom != "" {
-				row, err := s.GetAgent(ctx, a.ID)
-				require.NoError(t, err)
-				row.StalledFromActivity = tc.stalledFrom
-				require.NoError(t, s.UpdateAgent(ctx, row))
+				require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).SetStalledFromActivity(tc.stalledFrom).Exec(ctx))
 			}
 
 			// Single UpdateAgentStatus write sets suspend_reason and computes retained activity atomically.
@@ -390,10 +385,7 @@ func TestUpdateAgentStatus_ResumeToRunningRefreshesLastActivityEvent(t *testing.
 
 	backdateLastActivity := func(t *testing.T, id string, ts time.Time) {
 		t.Helper()
-		row, err := s.GetAgent(ctx, id)
-		require.NoError(t, err)
-		row.LastActivityEvent = ts
-		require.NoError(t, s.UpdateAgent(ctx, row))
+		require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(id)).SetLastActivityEvent(ts).Exec(ctx))
 	}
 
 	// 1. Suspended -> starting -> running (sync wake/resume) refreshes
@@ -605,7 +597,9 @@ func TestUpdateAgent_WholeRowResumeToRunningRefreshesLastActivityEvent(t *testin
 			IfPhase: string(startPhase),
 		}))
 
-		// afterStart mutates the stale snapshot and writes via whole-row UpdateAgent.
+		// afterStart persists config via UpdateAgent (stale snapshot must not
+		// clobber status or LastActivityEvent) and transitions to running via
+		// UpdateAgentStatus (which anchors LastActivityEvent at now).
 		staleSnap.Phase = string(state.PhaseRunning)
 		staleSnap.Activity = ""
 		staleSnap.ToolName = ""
@@ -617,16 +611,19 @@ func TestUpdateAgent_WholeRowResumeToRunningRefreshesLastActivityEvent(t *testin
 
 		beforeRunning := time.Now().Add(-time.Second)
 		require.NoError(t, s.UpdateAgent(ctx, staleSnap))
-		assert.False(t, staleSnap.LastActivityEvent.Before(beforeRunning),
-			"UpdateAgent (%s -> running) must update caller LastActivityEvent (got %v, want >= %v)",
-			startPhase, staleSnap.LastActivityEvent, beforeRunning)
+		require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+			Phase:                 string(state.PhaseRunning),
+			ClearExit:             true,
+			ClearTerminalRemnants: true,
+			StartWrite:            true,
+		}))
 
 		got, err := s.GetAgent(ctx, a.ID)
 		require.NoError(t, err)
 		assert.Equal(t, string(state.PhaseRunning), got.Phase)
 		assert.Empty(t, got.Activity)
 		assert.False(t, got.LastActivityEvent.Before(beforeRunning),
-			"whole-row UpdateAgent (%s -> running) must anchor LastActivityEvent at now (got %v, want >= %v)",
+			"resume to running via UpdateAgentStatus (%s -> running) must anchor LastActivityEvent at now (got %v, want >= %v)",
 			startPhase, got.LastActivityEvent, beforeRunning)
 		resumedIDs = append(resumedIDs, a.ID)
 	}
@@ -820,29 +817,25 @@ func TestResumeLastActivityEvent_Orderings(t *testing.T) {
 					}))
 				case opAfterStartStale:
 					snap := *staleSnap
-					snap.Phase = string(state.PhaseRunning)
-					snap.Activity = ""
-					snap.ToolName = ""
-					snap.Message = ""
-					snap.StalledFromActivity = ""
 					snap.LastSeen = time.Now()
 					require.NoError(t, s.UpdateAgent(ctx, &snap))
-					assert.False(t, snap.LastActivityEvent.Before(beforeResume),
-						"afterStart UpdateAgent must propagate fresh LastActivityEvent to caller struct (got %v, want >= %v)",
-						snap.LastActivityEvent, beforeResume)
+					require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+						Phase:                 string(state.PhaseRunning),
+						ClearExit:             true,
+						ClearTerminalRemnants: true,
+						StartWrite:            true,
+					}))
 				case opAfterStartZeroLAE:
 					snap := *staleSnap
-					snap.Phase = string(state.PhaseRunning)
-					snap.Activity = ""
-					snap.ToolName = ""
-					snap.Message = ""
-					snap.StalledFromActivity = ""
 					snap.LastActivityEvent = time.Time{}
 					snap.LastSeen = time.Now()
 					require.NoError(t, s.UpdateAgent(ctx, &snap))
-					assert.False(t, snap.LastActivityEvent.Before(beforeResume),
-						"afterStart UpdateAgent with zero LAE must propagate stored fresh LastActivityEvent (got %v, want >= %v)",
-						snap.LastActivityEvent, beforeResume)
+					require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+						Phase:                 string(state.PhaseRunning),
+						ClearExit:             true,
+						ClearTerminalRemnants: true,
+						StartWrite:            true,
+					}))
 				case opLaunchReportSucceeded:
 					_, _, err := s.ApplyLaunchReport(ctx, a.ID, a.RuntimeBrokerID, store.LaunchReport{
 						LaunchID:   launchID,
@@ -866,9 +859,11 @@ func TestResumeLastActivityEvent_Orderings(t *testing.T) {
 					row.TaskSummary = "metadata edit (stale LAE)"
 					row.LastActivityEvent = staleAct
 					require.NoError(t, s.UpdateAgent(ctx, row))
-					assert.False(t, row.LastActivityEvent.Before(beforeResume),
-						"whole-row metadata edit with stale LAE must preserve fresh stored LAE on caller struct (got %v, want >= %v)",
-						row.LastActivityEvent, beforeResume)
+					checkRow, err := s.GetAgent(ctx, a.ID)
+					require.NoError(t, err)
+					assert.False(t, checkRow.LastActivityEvent.Before(beforeResume),
+						"metadata edit with stale LAE must preserve fresh stored LAE (got %v, want >= %v)",
+						checkRow.LastActivityEvent, beforeResume)
 				}
 			}
 

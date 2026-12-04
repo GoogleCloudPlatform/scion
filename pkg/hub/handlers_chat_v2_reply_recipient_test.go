@@ -186,9 +186,8 @@ func TestReplyRecipient_SuspendedSender_Unreachable(t *testing.T) {
 	origMsgID := seedAgentMessage(t, s, proj, topicID, sender, "original message from sender")
 
 	// Suspend the sender after the original message was sent.
-	sender.Phase = "suspended"
-	if err := s.UpdateAgent(ctx, sender); err != nil {
-		t.Fatalf("UpdateAgent (suspend): %v", err)
+	if err := s.UpdateAgentStatus(ctx, sender.ID, store.AgentStatusUpdate{Phase: "suspended"}); err != nil {
+		t.Fatalf("UpdateAgentStatus (suspend): %v", err)
 	}
 
 	body := map[string]string{"content": "replying to you", "reply_to_id": origMsgID}

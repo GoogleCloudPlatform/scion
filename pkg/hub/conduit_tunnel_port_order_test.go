@@ -58,6 +58,7 @@ func setTunnelTarget(t *testing.T, st store.Store, agentID string, phase state.P
 	require.NoError(t, err)
 	a.Phase = string(phase)
 	require.NoError(t, st.UpdateAgent(ctx, a))
+	require.NoError(t, st.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: string(phase)}))
 	var eps []store.ExposedPort
 	for _, p := range ports {
 		eps = append(eps, store.ExposedPort{Port: p, Host: "127.0.0.1", Mode: "rw"})

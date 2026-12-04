@@ -3575,7 +3575,9 @@ func (s *Server) createAgentInProject(
 
 			// Set agent to provisioning phase (not dispatched yet)
 			agent.Phase = string(state.PhaseProvisioning)
-			if err := s.store.UpdateAgent(ctx, agent); err != nil {
+			if err := s.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
+				Phase: string(state.PhaseProvisioning),
+			}); err != nil {
 				s.agentLifecycleLog.Warn("Failed to update agent status to provisioning", "agent_id", agent.ID, "error", err)
 			}
 
@@ -4187,30 +4189,61 @@ func (s *Server) preserveTerminalPhase(ctx context.Context, agent *store.Agent) 
 
 func (s *Server) updateAgentAfterDispatch(ctx context.Context, agent *store.Agent) error {
 	ctx = lifecycleDispatchResult(ctx, agent) // WP1 E(iv): the broker's answer about agent's run
+	softDeleted, err := s.persistDispatchedConfig(ctx, agent)
+	if err != nil {
+		return err
+	}
+	if softDeleted {
+		return nil
+	}
+	return s.persistDispatchedStatus(ctx, agent, true)
+}
+
+// persistDispatchedConfig writes the non-status fields echoed by a broker
+// dispatch via UpdateAgent, with one CAS retry on ErrVersionConflict.
+// It returns softDeleted=true when a retry re-read finds a soft-deleted row.
+func (s *Server) persistDispatchedConfig(ctx context.Context, agent *store.Agent) (softDeleted bool, err error) {
 	// One retry is intentional here: we only need to recover the common case
-	// where a single concurrent status update bumps StateVersion while dispatch
+	// where a single concurrent metadata write bumps StateVersion while dispatch
 	// is in flight. If a second write wins the race too, return the conflict to
 	// the caller rather than spinning in a longer CAS loop inside the request.
-	err := s.store.UpdateAgent(ctx, agent)
+	err = s.store.UpdateAgent(ctx, agent)
 	if err == nil || !errors.Is(err, store.ErrVersionConflict) {
-		return err
+		return false, err
 	}
 
 	latest, getErr := s.store.GetAgent(ctx, agent.ID)
 	if getErr != nil {
-		return getErr
+		return false, getErr
 	}
 	if !latest.DeletedAt.IsZero() {
 		// Soft-deleted while the dispatch was in flight: the row belongs to
 		// the delete, so the dispatch result is not written.
-		return nil
+		return true, nil
 	}
 
-	mergeDispatchedAgent(latest, agent)
-	return s.store.UpdateAgent(ctx, latest)
+	mergeDispatchedAgentConfig(latest, agent)
+	return false, s.store.UpdateAgent(ctx, latest)
 }
 
-func mergeDispatchedAgent(dst, src *store.Agent) {
+func (s *Server) persistDispatchedStatus(ctx context.Context, agent *store.Agent, preserveTerminal bool) error {
+	su := store.AgentStatusUpdate{
+		Phase:              agent.Phase,
+		Activity:           agent.Activity,
+		ContainerStatus:    agent.ContainerStatus,
+		RuntimeState:       agent.RuntimeState,
+		Message:            agent.Message,
+		StartWrite:         true,
+		IfNotTerminalPhase: preserveTerminal,
+	}
+	if agent.Phase == string(state.PhaseRunning) {
+		su.ClearExit = true
+		su.ClearTerminalRemnants = true
+	}
+	return s.store.UpdateAgentStatus(ctx, agent.ID, su)
+}
+
+func mergeDispatchedAgentConfig(dst, src *store.Agent) {
 	if src.Template != "" {
 		dst.Template = src.Template
 	}
@@ -4223,53 +4256,8 @@ func mergeDispatchedAgent(dst, src *store.Agent) {
 	if src.AppliedConfig != nil {
 		mergeDispatchedAppliedConfig(dst, src)
 	}
-	if src.Message != "" {
-		dst.Message = src.Message
-	}
 	if src.TaskSummary != "" {
 		dst.TaskSummary = src.TaskSummary
-	}
-
-	if isTerminalAgentPhase(dst.Phase) {
-		return
-	}
-	// A delete holds the re-read row (design ptone/scion#2483 §2.1: phase
-	// writers outside UpdateAgentStatus respect the deletion predicate). Its
-	// claim owns the status fields: copying the dispatch's phase would move
-	// a deleting row on, e.g. created to running, or overwrite the claim's
-	// stopping (ptone/scion#3055). The delete engine works from its claim
-	// snapshot (broker, run ID), and the claim's own state_version bump is
-	// what sends a pre-claim dispatch write here, so skipping the status
-	// fields is enough.
-	if deleteStopNoop(dst) {
-		return
-	}
-	if src.Phase != "" {
-		dst.Phase = src.Phase
-	}
-	if src.Activity != "" {
-		dst.Activity = src.Activity
-	}
-	if src.ContainerStatus != "" {
-		dst.ContainerStatus = src.ContainerStatus
-	}
-	if src.RuntimeState != "" {
-		dst.RuntimeState = src.RuntimeState
-	}
-	// A resume that hit a version conflict re-reads the row as dst and
-	// retries with src (the in-memory agent the dispatch already ran
-	// against, including the caller's clear of a stale exit reason/code
-	// from the prior generation). Carry that clear through for a running
-	// resume, the same as the other running-phase fields above — otherwise
-	// the retry's full-row write would keep dst's stale values instead.
-	if src.Phase == string(state.PhaseRunning) {
-		dst.ExitReason = src.ExitReason
-		dst.ExitCode = src.ExitCode
-		// Likewise the caller's clear of the prior generation's message
-		// and stalled marker (empty values included), so the retry writes
-		// what the first attempt would have (ptone/scion#2014).
-		dst.Message = src.Message
-		dst.StalledFromActivity = src.StalledFromActivity
 	}
 }
 
@@ -4286,40 +4274,57 @@ func mergeDispatchedAgent(dst, src *store.Agent) {
 // the caller's rollback then decides the answer as before. Any other first
 // error, or any error of the retry, is returned as is. There is no loop.
 func (s *Server) updateManagedAgentAfterCreate(ctx context.Context, agent *store.Agent) (*store.Agent, error) {
+	stored := agent
 	err := s.store.UpdateAgent(ctx, agent)
-	if err == nil {
-		return agent, nil
-	}
-	if !errors.Is(err, store.ErrVersionConflict) {
-		return nil, err
+	if err != nil {
+		if !errors.Is(err, store.ErrVersionConflict) {
+			return nil, err
+		}
+
+		fresh, getErr := s.store.GetAgent(ctx, agent.ID)
+		if deleteWonOnRead(fresh, getErr) {
+			return nil, err
+		}
+		if getErr != nil {
+			s.agentLifecycleLog.Warn("failed to re-read managed agent after a conflicting post-create write",
+				"agent_id", agent.ID, "error", getErr)
+			return nil, err
+		}
+
+		mergeManagedCreate(fresh, agent)
+		if err := s.store.UpdateAgent(ctx, fresh); err != nil {
+			return nil, err
+		}
+		stored = fresh
 	}
 
-	fresh, getErr := s.store.GetAgent(ctx, agent.ID)
-	if deleteWonOnRead(fresh, getErr) {
-		return nil, err
+	if err := s.store.UpdateAgentStatus(ctx, stored.ID, store.AgentStatusUpdate{
+		Phase:              agent.Phase,
+		Activity:           agent.Activity,
+		StartWrite:         true,
+		IfNotTerminalPhase: true,
+	}); err != nil {
+		// UpdateAgent already recorded the managed Runtime and interaction ID
+		// on the row, so returning this error would make createAgentInProject
+		// treat the interaction as unrecorded and stop it a second time when a
+		// delete won the race between the two writes. Log and let
+		// publishAgentCreatedIfLive -> compensateManagedCreate(recorded=true)
+		// handle any concurrent delete.
+		s.agentLifecycleLog.Warn("Failed to update managed agent status after create; interaction ID already recorded",
+			"agent_id", stored.ID, "error", err)
 	}
-	if getErr != nil {
-		s.agentLifecycleLog.Warn("failed to re-read managed agent after a conflicting post-create write",
-			"agent_id", agent.ID, "error", getErr)
-		return nil, err
+	if fresh, getErr := s.store.GetAgent(ctx, stored.ID); getErr == nil {
+		return fresh, nil
 	}
-
-	mergeManagedCreate(fresh, agent)
-	if err := s.store.UpdateAgent(ctx, fresh); err != nil {
-		return nil, err
-	}
-	return fresh, nil
+	return stored, nil
 }
 
 // mergeManagedCreate copies onto dst (a fresh, live re-read of the row) the
-// fields the managed create sets after the row is committed: the managed
-// Runtime, its annotations (cloud provider, interaction ID, environment ID;
-// other annotation keys on dst are kept), and the running phase and
-// activity. A phase a concurrent writer moved to error or stopped is newer
-// than the create's assumed running and is kept, as mergeDispatchedAgent
-// does; the Runtime and annotations are still written, so a later stop or
-// delete can find the interaction, and the create then stops the
-// interaction itself, since that writer's stop could not find it.
+// config/metadata fields the managed create sets after the row is committed:
+// the managed Runtime and its annotations (cloud provider, interaction ID,
+// environment ID; other annotation keys on dst are kept). Status fields
+// (phase, activity) are written separately via UpdateAgentStatus with
+// IfNotTerminalPhase so a concurrent stop/error is preserved.
 func mergeManagedCreate(dst, src *store.Agent) {
 	dst.Runtime = src.Runtime
 	for _, key := range []string{annotationCloudProvider, annotationInteractionID, annotationEnvironmentID} {
@@ -4332,11 +4337,6 @@ func mergeManagedCreate(dst, src *store.Agent) {
 		}
 		dst.Annotations[key] = v
 	}
-	if isTerminalAgentPhase(dst.Phase) {
-		return
-	}
-	dst.Phase = src.Phase
-	dst.Activity = src.Activity
 }
 
 func isTerminalAgentPhase(phase string) bool {

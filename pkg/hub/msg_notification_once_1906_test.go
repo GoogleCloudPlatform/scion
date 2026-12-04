@@ -178,6 +178,7 @@ func TestNotificationDispatcher_EnsuresSubscriptionWithoutLifecycleEvent(t *test
 	for _, a := range []*store.Agent{env.watched, env.subscriber} {
 		a.Phase = string(state.PhaseStopped)
 		require.NoError(t, env.store.UpdateAgent(ctx, a))
+		require.NoError(t, env.store.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 	}
 	proxyEvents := NewChannelEventPublisher()
 	t.Cleanup(proxyEvents.Close)
@@ -191,6 +192,7 @@ func TestNotificationDispatcher_EnsuresSubscriptionWithoutLifecycleEvent(t *test
 	// The agent starts running; only the store changes.
 	env.watched.Phase = string(state.PhaseRunning)
 	require.NoError(t, env.store.UpdateAgent(ctx, env.watched))
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)}))
 	sse := countUserMessageSSE(t, proxyEvents, userID)
 
 	env.nd.Start()

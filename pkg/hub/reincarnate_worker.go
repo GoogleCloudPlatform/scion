@@ -348,26 +348,14 @@ func agentStartEchoFields(a *store.Agent) reincarnationStartEcho {
 	return reincarnationStartEcho{template: a.Template, runtime: a.Runtime, runtimeState: a.RuntimeState, containerStatus: a.ContainerStatus}
 }
 
-// apply writes the echo onto agent, the freshly re-read row. Like
-// applyBrokerAgentConfig, an empty echoed value leaves the field unchanged.
-// The container status is written only while the row still holds
-// containerStatusBefore, the value the starting step's write left: a broker
-// heartbeat may record a newer container status after the start answered
-// (the reincarnation guard leaves that field to heartbeats), and the echo
-// must not overwrite it.
-func (e *reincarnationStartEcho) apply(agent *store.Agent, containerStatusBefore string) {
-	if e.template != "" {
-		agent.Template = e.template
+func (upd reincarnationStepUpdate) hasStatusFields() bool {
+	if upd.phase != "" || upd.activity != nil || upd.clearExit || upd.message != nil || upd.clearMessageIfEquals != "" {
+		return true
 	}
-	if e.runtime != "" {
-		agent.Runtime = e.runtime
+	if upd.startEcho != nil && (upd.startEcho.runtimeState != "" || upd.startEcho.containerStatus != "") {
+		return true
 	}
-	if e.runtimeState != "" {
-		agent.RuntimeState = e.runtimeState
-	}
-	if e.containerStatus != "" && agent.ContainerStatus == containerStatusBefore {
-		agent.ContainerStatus = e.containerStatus
-	}
+	return false
 }
 
 // updateReincarnationStep re-reads the agent and writes back reincarnation-
@@ -384,7 +372,7 @@ func (s *Server) updateReincarnationStep(ctx context.Context, agentID string, up
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		var agent *store.Agent
 		var err error
-		if upd.txWork == nil && upd.fence == nil && !upd.yieldOnDelete {
+		if upd.txWork == nil && upd.fence == nil && !upd.yieldOnDelete && !upd.hasStatusFields() {
 			agent, err = writeReincarnationStep(ctx, s.store, agentID, upd)
 		} else {
 			err = s.store.WithTx(ctx, func(tx store.Store) error {
@@ -447,12 +435,6 @@ func writeReincarnationStep(ctx context.Context, st store.Store, agentID string,
 		stepNow = time.Now()
 	}
 	agent.ReincarnationUpdatedAt = &stepNow
-	if upd.phase != "" {
-		agent.Phase = upd.phase
-	}
-	if upd.activity != nil {
-		agent.Activity = *upd.activity
-	}
 	if upd.appliedConfig != nil {
 		// Store a copy, never the caller's pointer (ptone/scion#1907):
 		// the returned agent is handed to the dispatcher, whose
@@ -489,17 +471,13 @@ func writeReincarnationStep(ctx context.Context, st store.Store, agentID string,
 	if upd.runtime != nil {
 		agent.Runtime = *upd.runtime
 	}
-	if upd.clearExit {
-		agent.ExitCode = nil
-		agent.ExitReason = ""
-	}
 	if upd.startEcho != nil {
-		upd.startEcho.apply(agent, upd.containerStatusBefore)
-	}
-	if upd.message != nil {
-		agent.Message = *upd.message
-	} else if upd.clearMessageIfEquals != "" && agent.Message == upd.clearMessageIfEquals {
-		agent.Message = ""
+		if upd.startEcho.template != "" {
+			agent.Template = upd.startEcho.template
+		}
+		if upd.startEcho.runtime != "" {
+			agent.Runtime = upd.startEcho.runtime
+		}
 	}
 	// WP1: a write that applies a configuration (the reprovision) is a
 	// config-resolution write for the lifecycle observer. st is s.store, or
@@ -511,6 +489,37 @@ func writeReincarnationStep(ctx context.Context, st store.Store, agentID string,
 	}
 	if err := st.UpdateAgent(wctx, agent); err != nil {
 		return nil, err
+	}
+	if upd.hasStatusFields() {
+		su := store.AgentStatusUpdate{
+			Phase:          upd.phase,
+			ClearExit:      upd.clearExit,
+			ClearMessageIf: upd.clearMessageIfEquals,
+		}
+		if upd.activity != nil {
+			if *upd.activity != "" {
+				su.Activity = *upd.activity
+			} else {
+				su.ClearActivity = true
+			}
+		}
+		if upd.message != nil {
+			su.Message = *upd.message
+		}
+		if upd.startEcho != nil {
+			su.RuntimeState = upd.startEcho.runtimeState
+			if upd.startEcho.containerStatus != "" && agent.ContainerStatus == upd.containerStatusBefore {
+				su.ContainerStatus = upd.startEcho.containerStatus
+			}
+		}
+		if err := st.UpdateAgentStatus(wctx, agent.ID, su); err != nil {
+			return nil, err
+		}
+		refreshed, err := st.GetAgent(ctx, agentID)
+		if err != nil {
+			return nil, err
+		}
+		return refreshed, nil
 	}
 	return agent, nil
 }

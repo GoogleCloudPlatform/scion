@@ -453,6 +453,7 @@ func TestPatchAgent_ModelAliasThinkingLevel(t *testing.T) {
 		assert.Equal(t, 75, *ag.AppliedConfig.ModelThinkingLevel)
 		ag.Phase = string(state.PhaseStopped)
 		require.NoError(t, s.UpdateAgent(ctx, ag))
+		require.NoError(t, s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 
 		patchRec := doRequest(t, srv, http.MethodPatch, "/api/v1/agents/"+ag.ID, map[string]interface{}{
 			"config": map[string]interface{}{
@@ -493,6 +494,7 @@ func TestPatchAgent_ModelAliasThinkingLevel(t *testing.T) {
 		assert.Nil(t, ag.AppliedConfig.ModelThinkingLevel)
 		ag.Phase = string(state.PhaseStopped)
 		require.NoError(t, s.UpdateAgent(ctx, ag))
+		require.NoError(t, s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 
 		patchRec := doRequest(t, srv, http.MethodPatch, "/api/v1/agents/"+ag.ID, map[string]interface{}{
 			"config": map[string]interface{}{
@@ -532,6 +534,7 @@ func TestPatchAgent_ModelAliasThinkingLevel(t *testing.T) {
 		require.NoError(t, err)
 		ag.Phase = string(state.PhaseStopped)
 		require.NoError(t, s.UpdateAgent(ctx, ag))
+		require.NoError(t, s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 
 		patchRec := doRequestRaw(t, srv, http.MethodPatch, "/api/v1/agents/"+ag.ID,
 			[]byte(`{"config":{"thinking_level":null}}`), "application/json")
@@ -764,6 +767,7 @@ func TestPatchAgent_ExplicitThinkingLevelEqualToLadderBeatsAlias(t *testing.T) {
 		require.NoError(t, err)
 		ag.Phase = string(state.PhaseStopped)
 		require.NoError(t, s.UpdateAgent(ctx, ag))
+		require.NoError(t, s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 
 		// Explicit PATCH thinking_level=50 equals the project default (50) while
 		// the agent currently runs at alias level 75.
@@ -818,6 +822,7 @@ func TestPatchAgent_ExplicitThinkingLevelEqualToLadderBeatsAlias(t *testing.T) {
 		require.NoError(t, err)
 		ag.Phase = string(state.PhaseStopped)
 		require.NoError(t, s.UpdateAgent(ctx, ag))
+		require.NoError(t, s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 
 		pRec := doRequest(t, srv, http.MethodPatch, "/api/v1/agents/"+ag.ID, map[string]interface{}{
 			"config": map[string]interface{}{"thinking_level": 50},
@@ -853,6 +858,7 @@ func TestPatchAgent_ExplicitThinkingLevelEqualToLadderBeatsAlias(t *testing.T) {
 		require.NoError(t, err)
 		ag.Phase = string(state.PhaseRunning)
 		require.NoError(t, s.UpdateAgent(ctx, ag))
+		require.NoError(t, s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)}))
 
 		pRec := doRequest(t, srv, http.MethodPatch, "/api/v1/agents/"+ag.ID, map[string]interface{}{
 			"config":       map[string]interface{}{"thinking_level": 50},
@@ -931,6 +937,7 @@ func TestHeldPatch_ModelAliasSameBaseModel(t *testing.T) {
 			require.NoError(t, err)
 			ag.Phase = string(state.PhaseRunning)
 			require.NoError(t, s.UpdateAgent(ctx, ag))
+			require.NoError(t, s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)}))
 
 			pRec := doRequest(t, srv, http.MethodPatch, "/api/v1/agents/"+ag.ID, map[string]interface{}{
 				"config":       map[string]interface{}{"model": tc.patchAlias},
@@ -1180,6 +1187,7 @@ func TestPatchAgent_AliasThinkingLevelMatrix(t *testing.T) {
 						setBrokerCapabilities(t, s, ag.RuntimeBrokerID, &store.BrokerCapabilities{ClearedFields: true})
 					}
 					require.NoError(t, s.UpdateAgent(ctx, ag))
+					require.NoError(t, s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: ag.Phase}))
 
 					// Inject stateVersion into held PATCH body when needed.
 					var bodyMap map[string]interface{}

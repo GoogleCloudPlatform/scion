@@ -237,6 +237,7 @@ func TestAgentCreate_RecordsResolvedProfileAcrossLifecycle(t *testing.T) {
 			// Start after stop must keep the create-time profile.
 			stored.Phase = string(state.PhaseStopped)
 			require.NoError(t, s.UpdateAgent(ctx, stored))
+			require.NoError(t, s.UpdateAgentStatus(ctx, stored.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 			rec = doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+stored.ID+"/start", nil)
 			require.Equal(t, http.StatusOK, rec.Code, "start body: %s", rec.Body.String())
 			require.True(t, disp.startCalled)

@@ -93,6 +93,7 @@ func newArtifactReviewWakeFixture(t *testing.T, idleSuspendOn bool) *artifactRev
 	owner.RuntimeBrokerID = broker.ID
 	owner.Phase = string(state.PhaseRunning)
 	require.NoError(t, s.UpdateAgent(ctx, owner))
+	require.NoError(t, s.UpdateAgentStatus(ctx, owner.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)}))
 
 	// Project owner has agent.lifecycle on the agent and can wake it.
 	createTestUserWithProjectRole(t, s, tid("rev-wake-admin"), "rev-wake-admin@test.com", p.ID, store.ProjectRoleOwner)

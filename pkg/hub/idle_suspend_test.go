@@ -703,6 +703,7 @@ func TestSuspendConversion_HubSuspendedToUser(t *testing.T) {
 			srv, s, sender, target, disp := autoWakeFixture(t, reason)
 			target.Activity = string(state.ActivityCompleted)
 			require.NoError(t, s.UpdateAgent(ctx, target))
+			require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{Activity: string(state.ActivityCompleted)}))
 
 			// Mark the broker offline to prove conversion performs no runtime dispatch.
 			broker, err := s.GetRuntimeBroker(ctx, target.RuntimeBrokerID)
@@ -748,6 +749,7 @@ func TestSuspendConversion_HubSuspendedToUser(t *testing.T) {
 		srv, s, _, target, disp := autoWakeFixture(t, state.SuspendReasonUser)
 		target.Activity = string(state.ActivityCompleted)
 		require.NoError(t, s.UpdateAgent(ctx, target))
+		require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{Activity: string(state.ActivityCompleted)}))
 
 		// Mark the broker offline to prove no runtime dispatch occurs.
 		broker, err := s.GetRuntimeBroker(ctx, target.RuntimeBrokerID)
@@ -773,6 +775,7 @@ func TestSuspendConversion_HubSuspendedToUser(t *testing.T) {
 			srv, s, _, target, _ := autoWakeFixture(t, "")
 			target.Activity = string(state.ActivityIdle)
 			require.NoError(t, s.UpdateAgent(ctx, target))
+			require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{Activity: string(state.ActivityIdle)}))
 
 			broker, err := s.GetRuntimeBroker(ctx, target.RuntimeBrokerID)
 			require.NoError(t, err)
@@ -820,6 +823,7 @@ func TestSuspendConversion_HubSuspendedToUser(t *testing.T) {
 			srv, s, sender, target, disp := autoWakeFixture(t, reason)
 			target.Activity = string(state.ActivityCompleted)
 			require.NoError(t, s.UpdateAgent(ctx, target))
+			require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{Activity: string(state.ActivityCompleted)}))
 			_, err := s.CreateAgentHolds(ctx, []*store.AgentHold{{
 				AgentID:           target.ID,
 				ProjectID:         target.ProjectID,
@@ -869,6 +873,7 @@ func TestSuspendConversion_HubSuspendedToUser(t *testing.T) {
 			srv, s, _, target, _ := autoWakeFixture(t, reason)
 			target.Activity = string(state.ActivityCompleted)
 			require.NoError(t, s.UpdateAgent(ctx, target))
+			require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{Activity: string(state.ActivityCompleted)}))
 			setIdleSuspendExperiment(t, srv, false)
 
 			broker, err := s.GetRuntimeBroker(ctx, target.RuntimeBrokerID)

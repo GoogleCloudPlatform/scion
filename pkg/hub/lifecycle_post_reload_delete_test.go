@@ -305,6 +305,7 @@ func TestLifecycle_StopDeleteClaimAfterWrite_Answers200(t *testing.T) {
 	require.NoError(t, err)
 	a.Phase = string(state.PhaseRunning)
 	require.NoError(t, s.UpdateAgent(ctx, a))
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)}))
 	p := &stopClaimStore{Store: s, apply: func() {
 		claimForTest(t, s, agent.ID, store.DeletionStateDeleting, time.Minute)
 	}}

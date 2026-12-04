@@ -259,8 +259,10 @@ func TestHeartbeatExitCode_CommittedDisruptionWhileRunning(t *testing.T) {
 		srv, s, brokerID, projectID, agentSlug := setupHeartbeatExitCodeTest(t)
 
 		agent := getAgentState(t, s, agentSlug, projectID)
-		agent.ExitReason = "evicted"
-		require.NoError(t, s.UpdateAgent(context.Background(), agent))
+		require.NoError(t, s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{
+			ExitReason:   "evicted",
+			ReportSource: store.StatusReportSourceRuntime,
+		}))
 
 		code := sendHeartbeat(t, srv, brokerID, projectID, brokerAgentHeartbeat{
 			Slug:       agentSlug,
@@ -294,6 +296,7 @@ func TestHeartbeatExitCode_CommittedDisruptionWhileRunning(t *testing.T) {
 		agent := getAgentState(t, s, agentSlug, projectID)
 		agent.Message = "custom operator note"
 		require.NoError(t, s.UpdateAgent(context.Background(), agent))
+		require.NoError(t, s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{Message: "custom operator note"}))
 
 		code := sendHeartbeat(t, srv, brokerID, projectID, brokerAgentHeartbeat{
 			Slug:       agentSlug,
@@ -372,6 +375,7 @@ func TestHeartbeatExitCode_GracefulPreemptionAfterPlainStop(t *testing.T) {
 		agent.Phase = "stopped"
 		agent.Message = "Agent stopped"
 		require.NoError(t, s.UpdateAgent(context.Background(), agent))
+		require.NoError(t, s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{Phase: "stopped", Message: "Agent stopped"}))
 
 		ec := 0
 		code := sendHeartbeat(t, srv, brokerID, projectID, brokerAgentHeartbeat{
@@ -397,6 +401,7 @@ func TestHeartbeatExitCode_GracefulPreemptionAfterPlainStop(t *testing.T) {
 		agent.Phase = "stopped"
 		agent.Message = "Agent stopped"
 		require.NoError(t, s.UpdateAgent(context.Background(), agent))
+		require.NoError(t, s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{Phase: "stopped", Message: "Agent stopped"}))
 
 		// The broker reports error for a disruption whose workspace did not
 		// survive the pod (ptone/scion#2669).
@@ -424,6 +429,7 @@ func TestHeartbeatExitCode_GracefulPreemptionAfterPlainStop(t *testing.T) {
 		agent.Phase = "stopped"
 		agent.Message = "Agent stopped"
 		require.NoError(t, s.UpdateAgent(context.Background(), agent))
+		require.NoError(t, s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{Phase: "stopped", Message: "Agent stopped"}))
 
 		ec := 1
 		code := sendHeartbeat(t, srv, brokerID, projectID, brokerAgentHeartbeat{
@@ -443,6 +449,7 @@ func TestHeartbeatExitCode_GracefulPreemptionAfterPlainStop(t *testing.T) {
 		agent.Phase = "stopped"
 		agent.Message = "Agent stopped"
 		require.NoError(t, s.UpdateAgent(context.Background(), agent))
+		require.NoError(t, s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{Phase: "stopped", Message: "Agent stopped"}))
 
 		ec := 0
 		code := sendHeartbeat(t, srv, brokerID, projectID, brokerAgentHeartbeat{
@@ -465,6 +472,7 @@ func TestHeartbeatExitCode_GracefulPreemptionAfterPlainStop(t *testing.T) {
 		agent.Phase = "stopped"
 		agent.Message = "custom operator note"
 		require.NoError(t, s.UpdateAgent(context.Background(), agent))
+		require.NoError(t, s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{Phase: "stopped", Message: "custom operator note"}))
 
 		ec := 0
 		code := sendHeartbeat(t, srv, brokerID, projectID, brokerAgentHeartbeat{
@@ -484,10 +492,12 @@ func TestHeartbeatExitCode_GracefulPreemptionAfterPlainStop(t *testing.T) {
 		srv, s, brokerID, projectID, agentSlug := setupHeartbeatExitCodeTest(t)
 
 		agent := getAgentState(t, s, agentSlug, projectID)
-		agent.Phase = "error"
-		agent.ExitReason = "preempted"
-		agent.Message = "Agent pod was preempted"
-		require.NoError(t, s.UpdateAgent(context.Background(), agent))
+		require.NoError(t, s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{
+			Phase:        "error",
+			ExitReason:   "preempted",
+			Message:      "Agent pod was preempted",
+			ReportSource: store.StatusReportSourceRuntime,
+		}))
 
 		ec := 0
 		code := sendHeartbeat(t, srv, brokerID, projectID, brokerAgentHeartbeat{
@@ -509,10 +519,11 @@ func TestHeartbeatExitCode_GracefulPreemptionAfterPlainStop(t *testing.T) {
 		srv, s, brokerID, projectID, agentSlug := setupHeartbeatExitCodeTest(t)
 
 		agent := getAgentState(t, s, agentSlug, projectID)
-		agent.Phase = "error"
-		agent.ExitReason = "crashed"
-		agent.Message = "Agent crashed with exit code 1"
-		require.NoError(t, s.UpdateAgent(context.Background(), agent))
+		require.NoError(t, s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{
+			Phase:      "error",
+			ExitReason: "crashed",
+			Message:    "Agent crashed with exit code 1",
+		}))
 
 		ec := 0
 		code := sendHeartbeat(t, srv, brokerID, projectID, brokerAgentHeartbeat{
@@ -532,11 +543,12 @@ func TestHeartbeatExitCode_GracefulPreemptionAfterPlainStop(t *testing.T) {
 		srv, s, brokerID, projectID, agentSlug := setupHeartbeatExitCodeTest(t)
 
 		agent := getAgentState(t, s, agentSlug, projectID)
-		agent.Phase = "stopped"
-		agent.Message = "Agent stopped"
 		storedCode := 137
-		agent.ExitCode = &storedCode
-		require.NoError(t, s.UpdateAgent(context.Background(), agent))
+		require.NoError(t, s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{
+			Phase:    "stopped",
+			Message:  "Agent stopped",
+			ExitCode: &storedCode,
+		}))
 
 		// The heartbeat carries the disruption reason but no structured exit
 		// code (for example the pod never got far enough to report one).
@@ -798,8 +810,10 @@ func TestHeartbeatExitCode_LegacyPhaseRunningRecordsDisruption(t *testing.T) {
 		srv, s, brokerID, projectID, agentSlug := setupHeartbeatExitCodeTest(t)
 
 		agent := getAgentState(t, s, agentSlug, projectID)
-		agent.ExitReason = "evicted"
-		require.NoError(t, s.UpdateAgent(context.Background(), agent))
+		require.NoError(t, s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{
+			ExitReason:   "evicted",
+			ReportSource: store.StatusReportSourceRuntime,
+		}))
 
 		code := sendHeartbeat(t, srv, brokerID, projectID, brokerAgentHeartbeat{
 			Slug:            agentSlug,
@@ -836,10 +850,12 @@ func TestStatusEndpoint_ClearExitNotSettableViaJSON(t *testing.T) {
 	srv, s, _, projectID, agentSlug := setupHeartbeatExitCodeTest(t)
 
 	agent := getAgentState(t, s, agentSlug, projectID)
-	agent.ExitReason = "preempted"
 	ec := 137
-	agent.ExitCode = &ec
-	require.NoError(t, s.UpdateAgent(context.Background(), agent))
+	require.NoError(t, s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{
+		ExitReason:   "preempted",
+		ExitCode:     &ec,
+		ReportSource: store.StatusReportSourceRuntime,
+	}))
 
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/status",
 		map[string]interface{}{"clearExit": true})

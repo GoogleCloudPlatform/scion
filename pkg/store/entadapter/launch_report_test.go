@@ -447,10 +447,7 @@ func TestReport_H1_StoppedDuringLaunch(t *testing.T) {
 	s, projectID := newTestAgentStore(t)
 	a, launchID := beginTestLaunch(t, ctx, s, projectID, "h1-stopped")
 
-	got, err := s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	got.Phase = "stopped"
-	require.NoError(t, s.UpdateAgent(ctx, got))
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: "stopped"}))
 
 	answer, updated, err := s.ApplyLaunchReport(ctx, a.ID, a.RuntimeBrokerID, store.LaunchReport{
 		LaunchID: launchID, InstanceID: "i1", State: store.LaunchReportStateProgress, Seq: 1,
@@ -469,11 +466,10 @@ func TestReport_H1_ErrorByAnotherWriter_ProgressGets409(t *testing.T) {
 	s, projectID := newTestAgentStore(t)
 	a, launchID := beginTestLaunch(t, ctx, s, projectID, "h1-error-writer-progress")
 
-	got, err := s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	got.Phase = "error"
-	got.Message = "some other failure"
-	require.NoError(t, s.UpdateAgent(ctx, got))
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		Phase:   "error",
+		Message: "some other failure",
+	}))
 
 	answer, updated, err := s.ApplyLaunchReport(ctx, a.ID, a.RuntimeBrokerID, store.LaunchReport{
 		LaunchID: launchID, InstanceID: "i1", State: store.LaunchReportStateProgress, Seq: 1,
@@ -491,11 +487,10 @@ func TestReport_H1_ErrorByAnotherWriter_FailedRefinesAndApplies(t *testing.T) {
 	s, projectID := newTestAgentStore(t)
 	a, launchID := beginTestLaunch(t, ctx, s, projectID, "h1-error-writer-failed")
 
-	got, err := s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	got.Phase = "error"
-	got.Message = "some other failure"
-	require.NoError(t, s.UpdateAgent(ctx, got))
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		Phase:   "error",
+		Message: "some other failure",
+	}))
 
 	answer, updated, err := s.ApplyLaunchReport(ctx, a.ID, a.RuntimeBrokerID, store.LaunchReport{
 		LaunchID: launchID, InstanceID: "i1", State: store.LaunchReportStateFailed,
@@ -517,10 +512,7 @@ func TestReport_H1_ErrorByAnotherWriter_FailedWithEmptyErrorCodeStillSetsLaunchE
 	s, projectID := newTestAgentStore(t)
 	a, launchID := beginTestLaunch(t, ctx, s, projectID, "h1-error-writer-failed-no-code")
 
-	got, err := s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	got.Phase = "error"
-	require.NoError(t, s.UpdateAgent(ctx, got))
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: "error"}))
 
 	answer, updated, err := s.ApplyLaunchReport(ctx, a.ID, a.RuntimeBrokerID, store.LaunchReport{
 		LaunchID: launchID, InstanceID: "i1", State: store.LaunchReportStateFailed,
@@ -543,10 +535,7 @@ func TestReport_H1_FailedConfirmingReapedLaunchRefinesLaunchError(t *testing.T) 
 	a, launchID := beginTestLaunch(t, ctx, s, projectID, "h1-refine-after-reap")
 
 	require.NoError(t, s.EndLaunch(ctx, a.ID, launchID, store.LaunchEndReasonTimedOut))
-	got, err := s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	got.Phase = "error"
-	require.NoError(t, s.UpdateAgent(ctx, got))
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: "error"}))
 
 	answer, updated, err := s.ApplyLaunchReport(ctx, a.ID, a.RuntimeBrokerID, store.LaunchReport{
 		LaunchID: launchID, InstanceID: "i1", State: store.LaunchReportStateFailed,
@@ -638,13 +627,12 @@ func TestReport_H1_ErrorByAnotherWriter_FailedReleasesReservation(t *testing.T) 
 	a, launchID := beginTestLaunch(t, ctx, s, projectID, "h1-release-error-writer")
 	quota, ldID := seedBrokerQuotaReservation(t, ctx, s, a)
 
-	got, err := s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	got.Phase = "error"
-	got.Message = "some other failure"
-	require.NoError(t, s.UpdateAgent(ctx, got))
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		Phase:   "error",
+		Message: "some other failure",
+	}))
 
-	_, _, err = s.ApplyLaunchReport(ctx, a.ID, a.RuntimeBrokerID, store.LaunchReport{
+	_, _, err := s.ApplyLaunchReport(ctx, a.ID, a.RuntimeBrokerID, store.LaunchReport{
 		LaunchID: launchID, InstanceID: "i1", State: store.LaunchReportStateFailed,
 		Step: "pod_create", Message: "crash loop", ErrorCode: "crash_loop",
 	})

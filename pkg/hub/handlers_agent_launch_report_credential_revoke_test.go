@@ -124,6 +124,7 @@ func TestAgentLaunchReport_FailedDuringStopDoesNotRevokeCredential(t *testing.T)
 	require.NoError(t, err)
 	fresh.Phase = string(state.PhaseStopped)
 	require.NoError(t, s.UpdateAgent(ctx, fresh))
+	require.NoError(t, s.UpdateAgentStatus(ctx, fresh.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 
 	rec := postLaunchReport(t, srv, "broker-1", agent.ID, "broker-1", AgentLaunchReport{
 		LaunchID: launchID, InstanceID: "i1", State: "failed", ErrorCode: "boom",

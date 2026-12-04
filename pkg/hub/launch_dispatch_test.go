@@ -367,6 +367,7 @@ func (s claimOnBeginLaunchStore) BeginLaunchWithOptions(ctx context.Context, age
 	require.NoError(s.t, err)
 	row.Phase = string(state.PhaseStopping)
 	require.NoError(s.t, s.UpdateAgent(ctx, row))
+	require.NoError(s.t, s.UpdateAgentStatus(ctx, row.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopping)}))
 	seedAgentDeletion(s.t, s.Store, agentID, seedLiveDeleting)
 	return s.Store.BeginLaunchWithOptions(ctx, agentID, kind, timeout, opts)
 }

@@ -91,6 +91,7 @@ func TestArtifactTransferRoutes(t *testing.T) {
 		if phase != "" && a.Phase != string(phase) {
 			a.Phase = string(phase)
 			require.NoError(t, f.s.UpdateAgent(ctx, a))
+			require.NoError(t, f.s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: string(phase)}))
 		}
 		require.NoError(t, f.s.CreateDelegationEdge(ctx, &store.DelegationEdge{
 			DelegatorType:       store.DelegationPrincipalUser,
@@ -382,6 +383,7 @@ func TestArtifactTransfer_ExcludesDeletingAgent(t *testing.T) {
 	require.NoError(t, err)
 	deletingAgent.Phase = string(state.PhaseRunning)
 	require.NoError(t, f.s.UpdateAgent(ctx, deletingAgent))
+	require.NoError(t, f.s.UpdateAgentStatus(ctx, deletingAgent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)}))
 	require.NoError(t, f.s.CreateDelegationEdge(ctx, &store.DelegationEdge{
 		DelegatorType:       store.DelegationPrincipalUser,
 		DelegatorID:         f.delegator,

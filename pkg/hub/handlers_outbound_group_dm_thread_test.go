@@ -485,6 +485,7 @@ func TestAgentMessage_GroupAndDirect_DMThreadID_Rejected(t *testing.T) {
 
 	agent.Phase = string(state.PhaseRunning)
 	require.NoError(t, s.UpdateAgent(ctx, agent))
+	require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)}))
 
 	ensureHubMembership(ctx, s, user.ID)
 	project.OwnerID = user.ID

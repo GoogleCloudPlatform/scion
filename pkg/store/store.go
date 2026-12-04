@@ -716,22 +716,19 @@ type AgentStore interface {
 	// DeletedAt is set. Missing or malformed IDs are silently skipped.
 	GetAgentsByIDsIncludingDeleted(ctx context.Context, ids []string) (map[string]*Agent, error)
 
-	// UpdateAgent updates an existing non-deleted agent.
-	// Uses optimistic locking via StateVersion.
+	// UpdateAgent updates an existing non-deleted agent's config, identity,
+	// metadata, and reincarnation fields using optimistic locking via StateVersion.
 	// Returns ErrVersionConflict if the version doesn't match (including when
 	// a concurrent soft delete bumped StateVersion).
 	// Returns ErrNotFound if the agent doesn't exist, or if StateVersion
 	// matches on a soft-deleted row.
-	// When agent.Phase is an earlier pre-running launch phase (created,
-	// provisioning, cloning) than the stored row's pre-running launch phase
-	// (provisioning, cloning, starting) and StateVersion matches, UpdateAgent
-	// preserves the row's later phase (and non-empty stored message when
-	// agent.Message is empty) instead of rewinding it or failing with
-	// ErrVersionConflict, persists all other fields, and updates agent.Phase
-	// to match the stored phase.
-	// It never writes soft_delete_op_id (see SetAgentSoftDeleteOpID),
-	// deleted_at (see UpdateAgentDeletion / FinalizeAgentDeletion / RestoreAgent),
-	// or last_seen (see CreateAgent / UpdateAgentStatus).
+	// It never writes runtime status columns (phase, activity, tool_name,
+	// connection_state, container_status, runtime_state, stalled_from_activity,
+	// exit_code, exit_reason, message, last_activity_event, activity_since;
+	// see UpdateAgentStatus), launch_* columns, soft_delete_op_id (see
+	// SetAgentSoftDeleteOpID), deleted_at (see UpdateAgentDeletion /
+	// FinalizeAgentDeletion / RestoreAgent), or last_seen (see CreateAgent /
+	// UpdateAgentStatus).
 	UpdateAgent(ctx context.Context, agent *Agent) error
 
 	// RestoreAgent clears deleted_at on a soft-deleted agent, compare-and-set
@@ -1897,6 +1894,15 @@ type AgentStatusUpdate struct {
 	// that set a transient notice uses it to retire that notice without
 	// overwriting a newer message. Internal to the hub — json:"-".
 	ClearMessageIf string `json:"-"`
+	// ClearActivity, when true and Activity is empty, explicitly clears
+	// activity, tool_name, and stalled_from_activity regardless of phase
+	// (e.g. reincarnation stopping or failure steps). Internal to the hub — json:"-".
+	ClearActivity bool `json:"-"`
+	// IfNotTerminalPhase, when true, drops phase/activity/message/exit mutations
+	// if the locked row is already in a terminal phase (stopped, error, halted),
+	// preserving a concurrent error or stop that landed while a create dispatch
+	// was in flight. Internal to the hub — json:"-".
+	IfNotTerminalPhase bool `json:"-"`
 	// ClearTerminalRemnants, when true, applies the clear a stopped/error ->
 	// running write gets whatever the stored phase is: the message (unless
 	// Message is set on this update), the stalled marker, and the exit code

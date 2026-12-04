@@ -737,6 +737,7 @@ func TestAgentSecretsP2_StartExistingAgent_UpsertSecrets(t *testing.T) {
 	require.NoError(t, err)
 	existing.Phase = string(state.PhaseStopped)
 	require.NoError(t, s.UpdateAgent(ctx, existing))
+	require.NoError(t, s.UpdateAgentStatus(ctx, existing.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 	disp.reset()
 	origBackend := srv.GetSecretBackend()
 	srv.SetSecretBackend(&failingSetSecretBackend{SecretBackend: origBackend, failOnSet: 1})

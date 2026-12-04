@@ -198,21 +198,16 @@ func TestAgentStore_ActivitySince_UpdateAgent(t *testing.T) {
 	require.NotNil(t, got)
 	assert.True(t, got.Equal(*createdSince), "an unchanged activity keeps activity_since and the caller's value is ignored")
 
-	// Activity change: stamped.
+	// UpdateAgent never writes phase, activity, or activity_since (ptone/scion#9919).
 	cur, err = s.GetAgent(ctx, a.ID)
 	require.NoError(t, err)
 	cur.Activity = "working"
-	beforeWork := time.Now()
-	require.NoError(t, s.UpdateAgent(ctx, cur))
-	requireStampedAfter(t, activitySinceOf(t, s, a.ID), beforeWork, "UpdateAgent activity change")
-
-	// Phase leaves running: cleared.
-	cur, err = s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
 	cur.Phase = "suspended"
-	cur.Activity = ""
+	cur.TaskSummary = "config update"
 	require.NoError(t, s.UpdateAgent(ctx, cur))
-	assert.Nil(t, activitySinceOf(t, s, a.ID), "UpdateAgent leaving running clears activity_since")
+	got2 := activitySinceOf(t, s, a.ID)
+	require.NotNil(t, got2)
+	assert.True(t, got2.Equal(*createdSince), "UpdateAgent must leave activity_since untouched")
 }
 
 // A writer that only moves phase (here a bare ent update) still

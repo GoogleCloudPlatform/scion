@@ -130,10 +130,9 @@ func TestRunIntent_UpdateAgentNeverTouchesIntent(t *testing.T) {
 	loaded.RunIntent = store.RunIntentRunning
 	other := time.Now().Add(-time.Hour)
 	loaded.RunIntentAt = &other
-	loaded.Message = "updated"
+	loaded.TaskSummary = "updated"
 	require.NoError(t, s.UpdateAgent(ctx, loaded), "intent write must not cause a version conflict")
 
-	// A running write takes UpdateAgent's other path; check it too.
 	loaded.Phase = "running"
 	loaded.RunIntent = ""
 	loaded.RunIntentAt = nil
@@ -141,7 +140,7 @@ func TestRunIntent_UpdateAgentNeverTouchesIntent(t *testing.T) {
 
 	got, err := s.GetAgent(ctx, a.ID)
 	require.NoError(t, err)
-	assert.Equal(t, "updated", got.Message)
+	assert.Equal(t, "updated", got.TaskSummary)
 	assert.True(t, got.RunIntentMatches(store.RunIntentStopped, at), "UpdateAgent changed run intent: %q %v", got.RunIntent, got.RunIntentAt)
 }
 

@@ -46,6 +46,7 @@ func setAgentPhase(t *testing.T, env *notificationTestEnv, agent *store.Agent, p
 	t.Helper()
 	agent.Phase = string(phase)
 	require.NoError(t, env.store.UpdateAgent(context.Background(), agent))
+	require.NoError(t, env.store.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{Phase: string(phase)}))
 }
 
 // sweepServer returns a Server that runs env's sweep.

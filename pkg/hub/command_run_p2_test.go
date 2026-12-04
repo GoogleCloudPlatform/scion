@@ -140,6 +140,7 @@ func newCmdRunP2Fixture(t *testing.T, disp *cmdRunP2Dispatcher, capture *execCap
 	ag.Phase = string(state.PhaseSuspended)
 	ag.SuspendReason = string(state.SuspendReasonIdle)
 	require.NoError(t, f.store.UpdateAgent(ctx, ag))
+	require.NoError(t, f.store.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseSuspended)}))
 	f.launched = ag
 
 	_, err = f.store.PutUserExecContainer(ctx, f.owner.ID(), ag.ID)
@@ -310,6 +311,7 @@ func TestCommandRunP2_AC_F3_StartAlreadyInProgress_WaitsNotStarts(t *testing.T) 
 		if gerr == nil {
 			ag.Phase = string(state.PhaseRunning)
 			_ = fx.store.UpdateAgent(context.Background(), ag)
+			_ = fx.store.UpdateAgentStatus(context.Background(), ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)})
 			fx.startControlAgentAs(t, fx.public.URL, newRunID, true, execControlOptions(t), fx.capture.wrap)
 		}
 	}()
@@ -474,6 +476,7 @@ func TestCommandRunP2_AC_F3_LifecyclePermissionCheckedAtApproveAndWake(t *testin
 		require.NoError(t, err)
 		ag.Phase = string(state.PhaseRunning)
 		require.NoError(t, fx.store.UpdateAgent(ctx, ag))
+		require.NoError(t, fx.store.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)}))
 		now := time.Now().UTC()
 		idleSince := now.Add(-30 * time.Minute)
 		_, err = fx.store.(*entadapter.CompositeStore).DB().ExecContext(ctx,
@@ -528,6 +531,7 @@ func TestCommandRunP2_AC_F3_LifecyclePermissionCheckedAtApproveAndWake(t *testin
 						if gerr == nil && cur != nil {
 							cur.Phase = string(state.PhaseSuspended)
 							_ = fx.store.UpdateAgent(ctx, cur)
+							_ = fx.store.UpdateAgentStatus(ctx, cur.ID, store.AgentStatusUpdate{Phase: string(state.PhaseSuspended)})
 						}
 						_ = fx.store.ClearIdleSuspendClaim(ctx, ag.ID)
 					}()
@@ -595,6 +599,7 @@ func TestCommandRunP2_AC_F4_WakeFailed_WakeTimeout_ExecUnsupported_MarkerFile(t 
 		require.NoError(t, err)
 		ag.Phase = string(state.PhaseRunning)
 		require.NoError(t, fx.store.UpdateAgent(ctx, ag))
+		require.NoError(t, fx.store.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)}))
 		// Connect Conduit session advertising routes but NOT features (exec_capture.v1 / exec_workdir.v1).
 		fx.startControlAgentAsWithFeatures(t, fx.public.URL, ag.RunID, true, false, execControlOptions(t), fx.capture.wrap)
 
@@ -1059,6 +1064,7 @@ func TestCommandRunP2_OptionalGuards(t *testing.T) {
 				if err == nil && ag != nil {
 					ag.Phase = string(state.PhaseStopped)
 					_ = fx.store.UpdateAgent(ctx, ag)
+					_ = fx.store.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)})
 				}
 			}
 		}

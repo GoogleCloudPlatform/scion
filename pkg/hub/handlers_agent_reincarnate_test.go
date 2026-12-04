@@ -1627,12 +1627,12 @@ func TestUpdateReincarnationStep_ClearExit(t *testing.T) {
 func recordPreviousRunExit(t *testing.T, s store.Store, agentID, phase, reason string, code int) {
 	t.Helper()
 	ctx := context.Background()
-	a, err := s.GetAgent(ctx, agentID)
-	require.NoError(t, err)
-	a.Phase = phase
-	a.ExitReason = reason
-	a.ExitCode = &code
-	require.NoError(t, s.UpdateAgent(ctx, a))
+	require.NoError(t, s.UpdateAgentStatus(ctx, agentID, store.AgentStatusUpdate{
+		Phase:        phase,
+		ExitReason:   reason,
+		ExitCode:     &code,
+		ReportSource: store.StatusReportSourceRuntime,
+	}))
 	got, err := s.GetAgent(ctx, agentID)
 	require.NoError(t, err)
 	require.Equal(t, reason, got.ExitReason, "the previous run's reason is stored")
@@ -4001,6 +4001,7 @@ func TestSweepStaleReincarnations_MarksNonTerminalFailed(t *testing.T) {
 	agent.ReincarnationState = store.ReincarnationStateProvisioning
 	agent.Phase = "provisioning"
 	require.NoError(t, s.UpdateAgent(context.Background(), agent))
+	require.NoError(t, s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{Phase: "provisioning"}))
 	require.NoError(t, s.CreateAgentReincarnation(context.Background(), &store.AgentReincarnation{
 		AgentID:        agent.ID,
 		FromGeneration: 1,
@@ -4069,6 +4070,7 @@ func TestSweepStaleReincarnations_RestoresPreviousEnvIntoAgentRow(t *testing.T) 
 	agent.Phase = "provisioning"
 	agent.AppliedConfig = &store.AgentAppliedConfig{Image: "fresh-image:v2"}
 	require.NoError(t, s.UpdateAgent(ctx, agent))
+	require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{Phase: "provisioning"}))
 
 	n, err := srv.sweepStaleReincarnationsOlderThan(ctx, time.Now().Add(time.Hour))
 	require.NoError(t, err)
@@ -4123,10 +4125,12 @@ func TestSweepStaleReincarnations_TerminalAgentRecordOnly_AgentNone(t *testing.T
 	// afterward, exactly as a real completed reincarnation would leave them.
 	agent.ReincarnationState = store.ReincarnationStateNone
 	agent.Generation = 2
-	agent.Phase = "running"
-	agent.Activity = "working"
 	agent.AppliedConfig.Image = "gen-2-image"
 	require.NoError(t, s.UpdateAgent(context.Background(), agent))
+	require.NoError(t, s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{
+		Phase:    "running",
+		Activity: "working",
+	}))
 	beforeVersion := agent.StateVersion
 	require.NoError(t, s.CreateAgentReincarnation(context.Background(), &store.AgentReincarnation{
 		AgentID:               agent.ID,
@@ -4166,10 +4170,12 @@ func TestSweepStaleReincarnations_TerminalAgentRecordOnly_AgentFailed(t *testing
 	srv, s, project, broker := setupReincarnateTestServer(t, disp)
 	agent := newReincarnateTestAgent(t, s, project, broker, nil)
 	agent.ReincarnationState = store.ReincarnationStateFailed
-	agent.Phase = "error"
-	agent.Message = "reincarnation failed: an earlier, unrelated failure"
 	agent.AppliedConfig.Image = "restored-gen-1-image"
 	require.NoError(t, s.UpdateAgent(context.Background(), agent))
+	require.NoError(t, s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{
+		Phase:   "error",
+		Message: "reincarnation failed: an earlier, unrelated failure",
+	}))
 	beforeVersion := agent.StateVersion
 	require.NoError(t, s.CreateAgentReincarnation(context.Background(), &store.AgentReincarnation{
 		AgentID:               agent.ID,

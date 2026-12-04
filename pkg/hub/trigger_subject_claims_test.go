@@ -264,6 +264,7 @@ func TestDispatchAgentTrigger_SubjectModeSkip_ReclaimOnTerminalAndAgentDeletion(
 	require.NoError(t, err)
 	ag1.Phase = string(state.PhaseStopped)
 	require.NoError(t, f.sched.store.UpdateAgent(ctx, ag1))
+	require.NoError(t, f.sched.store.UpdateAgentStatus(ctx, ag1.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 
 	require.Equal(t, http.StatusAccepted, f.postSignedWebhook(t, ep, "del-3", "pr_sync", "pr-99", []byte(`{}`)).Code)
 	f.drainOneTriggerEvent(t)

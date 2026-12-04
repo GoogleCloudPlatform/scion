@@ -82,6 +82,7 @@ func TestFlatPlacement_StaysOnSavedInstanceAcrossDefaultChangeAndRestart(t *test
 	require.NoError(t, err)
 	got.Phase = string(state.PhaseStopped)
 	require.NoError(t, f.s.UpdateAgent(ctx, got))
+	require.NoError(t, f.s.UpdateAgentStatus(ctx, got.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 
 	f.client.lastBrokerID = ""
 	rec = doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+a.ID+"/start", nil)

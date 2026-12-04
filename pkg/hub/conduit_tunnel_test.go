@@ -829,10 +829,12 @@ func TestConduitTunnel_TypedErrors(t *testing.T) {
 	stopped := tf.newAgent(t, "tunnel-stopped")
 	stopped.Phase = string(state.PhaseStopped)
 	require.NoError(t, tf.store.UpdateAgent(ctx, stopped))
+	require.NoError(t, tf.store.UpdateAgentStatus(ctx, stopped.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 	// A stop clears the agent's exposed ports.
 	stoppedNoPort := tf.newAgent(t, "tunnel-stopped-no-port")
 	stoppedNoPort.Phase = string(state.PhaseStopped)
 	require.NoError(t, tf.store.UpdateAgent(ctx, stoppedNoPort))
+	require.NoError(t, tf.store.UpdateAgentStatus(ctx, stoppedNoPort.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 	stoppedNoPort = tf.exposePort(t, stoppedNoPort)
 	require.Empty(t, stoppedNoPort.ExposedPorts)
 	runningNoPort := tf.exposePort(t, tf.newAgent(t, "tunnel-running-no-port"))
@@ -988,6 +990,7 @@ func TestConduitTunnel_RecheckPortDecisionUnchanged(t *testing.T) {
 	a := tf.newAgent(t, "recheck-stopped-no-port")
 	a.Phase = string(state.PhaseStopped)
 	require.NoError(t, tf.store.UpdateAgent(ctx, a))
+	require.NoError(t, tf.store.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 	require.Empty(t, tf.exposePort(t, a).ExposedPorts)
 	st := &conduitUserStream{
 		Kind: grant.StreamKindTCP, Identity: tf.owner, UserID: tf.owner.ID(),

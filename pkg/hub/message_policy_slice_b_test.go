@@ -1114,6 +1114,7 @@ func TestGate_WakeIndependent(t *testing.T) {
 	heldTarget := sliceBMakeAgent(t, f, "held-target")
 	heldTarget.Phase = "suspended"
 	require.NoError(t, f.s.UpdateAgent(ctx, heldTarget))
+	require.NoError(t, f.s.UpdateAgentStatus(ctx, heldTarget.ID, store.AgentStatusUpdate{Phase: "suspended"}))
 
 	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID: f.project.ID,

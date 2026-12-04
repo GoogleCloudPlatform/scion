@@ -151,6 +151,7 @@ func dispatchRetryFixture(t *testing.T, suffix string) (*Server, store.Store, *e
 	current := mustGetAgent(t, s, agent.ID)
 	current.Phase = string(state.PhaseProvisioning)
 	require.NoError(t, s.UpdateAgent(context.Background(), current))
+	require.NoError(t, s.UpdateAgentStatus(context.Background(), current.ID, store.AgentStatusUpdate{Phase: string(state.PhaseProvisioning)}))
 	return srv, s, disp, mustGetAgent(t, s, agent.ID)
 }
 

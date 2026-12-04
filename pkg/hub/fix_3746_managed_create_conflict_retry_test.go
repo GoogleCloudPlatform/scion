@@ -386,11 +386,12 @@ func TestManagedCreateConflictRetry_ConcurrentPhase(t *testing.T) {
 		phase, activity string
 		wantPhase       string
 		wantActivity    string
+		wantMessage     string
 		wantCancel      bool
 	}{
-		{string(state.PhaseError), "", string(state.PhaseError), "", true},
-		{string(state.PhaseStopped), "", string(state.PhaseStopped), "", true},
-		{string(state.PhaseProvisioning), "", string(state.PhaseRunning), "working", false},
+		{string(state.PhaseError), "", string(state.PhaseError), "", concurrentMessage, true},
+		{string(state.PhaseStopped), "", string(state.PhaseStopped), "", concurrentMessage, true},
+		{string(state.PhaseProvisioning), "", string(state.PhaseRunning), "working", "", false},
 	}
 	for i, tc := range cases {
 		t.Run(tc.phase, func(t *testing.T) {
@@ -404,14 +405,17 @@ func TestManagedCreateConflictRetry_ConcurrentPhase(t *testing.T) {
 				// the map).
 				row, err := s.GetAgent(context.Background(), id)
 				require.NoError(t, err)
-				row.Phase = tc.phase
-				row.Activity = tc.activity
-				row.Message = concurrentMessage
 				if row.Annotations == nil {
 					row.Annotations = map[string]string{}
 				}
 				row.Annotations[foreignAnnotationKey] = "kept"
 				require.NoError(t, s.UpdateAgent(context.Background(), row))
+				require.NoError(t, s.UpdateAgentStatus(context.Background(), id, store.AgentStatusUpdate{
+					Phase:    tc.phase,
+					Activity: tc.activity,
+					Message:  concurrentMessage,
+					Restore:  true,
+				}))
 			}}
 			srv.store = fs
 
@@ -422,7 +426,7 @@ func TestManagedCreateConflictRetry_ConcurrentPhase(t *testing.T) {
 			assert.True(t, isManagedAgentRuntime(row.Runtime), "the managed Runtime is persisted")
 			assert.Equal(t, "interaction-1", row.Annotations[annotationInteractionID])
 			assert.Equal(t, "kept", row.Annotations[foreignAnnotationKey], "the concurrent writer's annotation is kept")
-			assert.Equal(t, concurrentMessage, row.Message, "the concurrent writer's Message is kept")
+			assert.Equal(t, tc.wantMessage, row.Message, "terminal phase keeps concurrent Message; pre-running->running clears stale pre-running Message (#9889)")
 
 			var resp CreateAgentResponse
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))

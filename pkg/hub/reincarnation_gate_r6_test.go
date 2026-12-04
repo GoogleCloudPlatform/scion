@@ -144,6 +144,7 @@ func TestHandleAgentMessage_A256_F3_AgentToAgent_Deferred_RegistersBothParticipa
 	target.ReincarnationState = store.ReincarnationStateStarting
 	target.Phase = string(state.PhaseStarting)
 	require.NoError(t, s.UpdateAgent(ctx, target))
+	require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStarting)}))
 
 	body := map[string]interface{}{
 		"structured_message": &messages.StructuredMessage{

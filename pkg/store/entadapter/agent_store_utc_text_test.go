@@ -31,6 +31,7 @@ import (
 
 	entsql "entgo.io/ent/dialect/sql"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -85,11 +86,14 @@ func TestUTCTextHelperProcess(t *testing.T) {
 		fmt.Fprintf(os.Stderr, "CreateAgent: %v\n", err)
 		os.Exit(1)
 	}
-	// A bare time.Now() in the child's non-UTC zone, carrying a monotonic
-	// reading, written through the ordinary update path.
-	a.LastActivityEvent = time.Now()
+	// Write Updated via UpdateAgent and LastActivityEvent via UpdateAgentStatus
+	// in the child's non-UTC zone.
 	if err := s.UpdateAgent(ctx, a); err != nil {
 		fmt.Fprintf(os.Stderr, "UpdateAgent: %v\n", err)
+		os.Exit(1)
+	}
+	if err := s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: "running", Activity: "working"}); err != nil {
+		fmt.Fprintf(os.Stderr, "UpdateAgentStatus: %v\n", err)
 		os.Exit(1)
 	}
 	created, updated, lastActivity := readRawAgentTimes(t, s, a.ID)

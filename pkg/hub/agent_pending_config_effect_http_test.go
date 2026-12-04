@@ -85,6 +85,7 @@ func effectSetPhase(t *testing.T, s store.Store, agentID string, phase state.Pha
 	require.NoError(t, err)
 	a.Phase = string(phase)
 	require.NoError(t, s.UpdateAgent(context.Background(), a))
+	require.NoError(t, s.UpdateAgentStatus(context.Background(), a.ID, store.AgentStatusUpdate{Phase: string(phase)}))
 }
 
 // effectUser creates an active member user with the project-admin role

@@ -363,6 +363,7 @@ func TestExecContainer_AC5_StateResolution(t *testing.T) {
 			a.Phase = tc.phase
 			a.Activity = tc.activity
 			require.NoError(t, s.UpdateAgent(ctx, a))
+			require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: tc.phase, Activity: tc.activity}))
 
 			getRec := doECRequest(t, srv, http.MethodGet, nil, ident, cred)
 			require.Equal(t, http.StatusOK, getRec.Code)
@@ -410,6 +411,7 @@ func TestExecContainer_AC5_StateResolution(t *testing.T) {
 		a.Phase = string(state.PhaseRunning)
 		a.Activity = string(state.ActivityIdle)
 		require.NoError(t, s.UpdateAgent(ctx, a))
+		require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning), Activity: string(state.ActivityIdle)}))
 
 		db := s.(*entadapter.CompositeStore).DB()
 		_, err = db.ExecContext(ctx, "UPDATE agents SET owner_id = ? WHERE id = ?", other.ID, agent.ID)
@@ -801,6 +803,7 @@ func TestExecContainer_HomePersistent(t *testing.T) {
 	persistAgent := ecAgent(t, s, proj.ID, u.ID, u.ID, config.ShellHarnessConfigName, string(state.PhaseRunning), string(state.ActivityIdle))
 	persistAgent.RuntimeState = "container:c-1;home_persistent=true"
 	require.NoError(t, s.UpdateAgent(ctx, persistAgent))
+	require.NoError(t, s.UpdateAgentStatus(ctx, persistAgent.ID, store.AgentStatusUpdate{RuntimeState: "container:c-1;home_persistent=true"}))
 
 	putRec := doECRequest(t, srv, http.MethodPut, map[string]any{"agentId": persistAgent.ID}, ident, cred)
 	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
@@ -823,6 +826,7 @@ func TestExecContainer_HomePersistent(t *testing.T) {
 	ephemeralAgent := ecAgent(t, s, proj.ID, u.ID, u.ID, config.ShellHarnessConfigName, string(state.PhaseRunning), string(state.ActivityIdle))
 	ephemeralAgent.RuntimeState = "container:c-2;home_persistent=false"
 	require.NoError(t, s.UpdateAgent(ctx, ephemeralAgent))
+	require.NoError(t, s.UpdateAgentStatus(ctx, ephemeralAgent.ID, store.AgentStatusUpdate{RuntimeState: "container:c-2;home_persistent=false"}))
 
 	putRec = doECRequest(t, srv, http.MethodPut, map[string]any{"agentId": ephemeralAgent.ID}, ident, cred)
 	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())

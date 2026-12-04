@@ -167,6 +167,7 @@ func TestThirdPartyLifecycleNotify_UserActorSuspendsAndStops(t *testing.T) {
 		e.watched.CreatedBy = creatorID
 		e.watched.Phase = string(state.PhaseSuspended)
 		require.NoError(t, e.store.UpdateAgent(ctx, e.watched))
+		require.NoError(t, e.store.UpdateAgentStatus(ctx, e.watched.ID, store.AgentStatusUpdate{Phase: string(state.PhaseSuspended)}))
 
 		sub := &store.NotificationSubscription{
 			ID:                api.NewUUID(),

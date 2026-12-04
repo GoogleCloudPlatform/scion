@@ -107,10 +107,7 @@ func TestReport_Cause_RefineAfterReapStoresCause(t *testing.T) {
 	a, launchID := beginTestLaunch(t, ctx, s, projectID, "cause-refine-after-reap")
 
 	require.NoError(t, s.EndLaunch(ctx, a.ID, launchID, store.LaunchEndReasonTimedOut))
-	got, err := s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	got.Phase = "error"
-	require.NoError(t, s.UpdateAgent(ctx, got))
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: "error"}))
 
 	answer, _, err := s.ApplyLaunchReport(ctx, a.ID, a.RuntimeBrokerID, store.LaunchReport{
 		LaunchID: launchID, InstanceID: "i1", State: store.LaunchReportStateFailed,
@@ -132,8 +129,7 @@ func TestBeginLaunch_ClearsLaunchCause(t *testing.T) {
 	failed := failTestLaunchWithCause(t, ctx, s, projectID, "cause-begin-clears")
 
 	// BeginLaunch takes a created or provisioning row.
-	failed.Phase = "created"
-	require.NoError(t, s.UpdateAgent(ctx, failed))
+	require.NoError(t, s.UpdateAgentStatus(ctx, failed.ID, store.AgentStatusUpdate{Phase: "created"}))
 	_, err := s.BeginLaunch(ctx, failed.ID, store.LaunchKindCreate, 5*time.Minute)
 	require.NoError(t, err)
 
@@ -143,9 +139,9 @@ func TestBeginLaunch_ClearsLaunchCause(t *testing.T) {
 	assert.Equal(t, "", after.LaunchCause, "a new launch must not carry the previous launch's cause")
 }
 
-// TestUpdateAgent_RunningClearsLaunchCause and
-// TestUpdateAgentStatus_RunningClearsLaunchCause: a phase=running write
-// clears the cause with launch_error.
+// TestUpdateAgent_IgnoresPhaseAndKeepsLaunchCause verifies that UpdateAgent
+// never writes phase or launch_* columns (ptone/scion#9919); clearing
+// launch_error/launch_cause on phase=running is owned by UpdateAgentStatus.
 func TestUpdateAgent_RunningClearsLaunchCause(t *testing.T) {
 	ctx := context.Background()
 	s, projectID := newTestAgentStore(t)
@@ -156,8 +152,8 @@ func TestUpdateAgent_RunningClearsLaunchCause(t *testing.T) {
 
 	after, err := s.GetAgent(ctx, failed.ID)
 	require.NoError(t, err)
-	assert.Equal(t, "", after.LaunchError)
-	assert.Equal(t, "", after.LaunchCause)
+	assert.NotEmpty(t, after.LaunchError, "UpdateAgent must not clear launch_error")
+	assert.Equal(t, testLaunchCause, after.LaunchCause, "UpdateAgent must not clear launch_cause")
 }
 
 func TestUpdateAgentStatus_RunningClearsLaunchCause(t *testing.T) {

@@ -370,14 +370,13 @@ func TestTriggerMessageP2b_OfflineQueueDeliveryNudgeExpiryAndGuards(t *testing.T
 	require.NoError(t, json.Unmarshal(trRec.Body.Bytes(), &tr))
 
 	setAgentPhase := func(phase state.Phase) {
-		ag, err := f.store.GetAgent(ctx, f.targetAgent.ID)
-		require.NoError(t, err)
-		ag.Phase = string(phase)
-		ag.Activity = ""
+		su := store.AgentStatusUpdate{Phase: string(phase), Restore: true}
 		if phase == state.PhaseRunning {
-			ag.Activity = string(state.ActivityIdle)
+			su.Activity = string(state.ActivityIdle)
+		} else {
+			su.ClearActivity = true
 		}
-		require.NoError(t, f.store.UpdateAgent(ctx, ag))
+		require.NoError(t, f.store.UpdateAgentStatus(ctx, f.targetAgent.ID, su))
 	}
 
 	// Start fast-polling event drainer, retry drainer, and agent-status nudger.
@@ -619,6 +618,7 @@ func TestTriggerMessageP2b_NudgeWhileLeasedRealQueue(t *testing.T) {
 	ag.Phase = string(state.PhaseSuspended)
 	ag.Activity = ""
 	require.NoError(t, f.store.UpdateAgent(ctx, ag))
+	require.NoError(t, f.store.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseSuspended), ClearActivity: true}))
 
 	// Create a waiting fire + queue item directly due now.
 	now := time.Now().UTC().Truncate(time.Second)
@@ -727,6 +727,7 @@ func TestTriggerMessageP2b_NudgeWhileLeasedRealQueue(t *testing.T) {
 	ag.Phase = string(state.PhaseRunning)
 	ag.Activity = string(state.ActivityIdle)
 	require.NoError(t, f.store.UpdateAgent(ctx, ag))
+	require.NoError(t, f.store.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning), Activity: string(state.ActivityIdle)}))
 
 	nudged, err := q.Nudge(ctx, trigger.FireRetryQueueKind, []string{trigger.FireRetryDedupPrefix + fire.ID})
 	require.NoError(t, err)
@@ -906,6 +907,7 @@ func TestTriggerMessageP2b_WaitingWithWakeTargetMovesToErrorSkipsWithoutDelivery
 		ag.Phase = string(phase)
 		ag.Activity = ""
 		require.NoError(t, f.store.UpdateAgent(ctx, ag))
+		require.NoError(t, f.store.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: string(phase), ClearActivity: true}))
 	}
 
 	// Start with target suspended; without a live broker to complete the wake,

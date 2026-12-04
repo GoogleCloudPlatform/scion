@@ -1265,9 +1265,9 @@ func TestSuspend_ShutdownReportsKeepSuspendedAndAutoWakeable(t *testing.T) {
 	// Stalled from completed so suspend retains activity=completed.
 	target, err = s.GetAgent(ctx, target.ID)
 	require.NoError(t, err)
-	target.StalledFromActivity = string(state.ActivityCompleted)
 	target.MessageMode = store.MessageModeProject
 	require.NoError(t, s.UpdateAgent(ctx, target))
+	setRawAgentColumn(t, s, target.ID, "stalled_from_activity", string(state.ActivityCompleted))
 
 	sender := &store.Agent{
 		ID:              tid("sender-susp-race"),

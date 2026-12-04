@@ -56,13 +56,13 @@ func TestSetAgentRunID(t *testing.T) {
 
 	// A CAS write from the struct read before SetAgentRunID still succeeds
 	// (no version conflict) and does not write its stale RunID back.
-	stale.Message = "updated"
+	stale.TaskSummary = "updated"
 	stale.RunID = "bogus"
 	require.NoError(t, s.UpdateAgent(ctx, &stale))
 	got, err = s.GetAgent(ctx, a.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "run-1", got.RunID, "UpdateAgent must not write run_id")
-	assert.Equal(t, "updated", got.Message)
+	assert.Equal(t, "updated", got.TaskSummary)
 
 	prev, err = s.SetAgentRunID(ctx, a.ID, "run-2", nil)
 	require.NoError(t, err)

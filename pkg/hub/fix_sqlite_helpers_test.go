@@ -280,9 +280,12 @@ func bumpPhase(t *testing.T, s store.Store, id, phase, activity string) {
 	t.Helper()
 	row, err := s.GetAgent(context.Background(), id)
 	require.NoError(t, err)
-	row.Phase = phase
-	row.Activity = activity
 	require.NoError(t, s.UpdateAgent(context.Background(), row))
+	su := store.AgentStatusUpdate{Phase: phase, Activity: activity}
+	if activity == "" {
+		su.ClearActivity = true
+	}
+	require.NoError(t, s.UpdateAgentStatus(context.Background(), id, su))
 }
 
 // requireManagedCreated checks rec is a 201 and returns the stored row.

@@ -513,7 +513,7 @@ func TestStartClaim_UpdateAgentNeverTouchesClaim(t *testing.T) {
 
 	// A stale struct with no claim, written back whole, leaves the claim.
 	stale := *got
-	stale.Message = "changed"
+	stale.TaskSummary = "changed"
 	require.NoError(t, s.UpdateAgent(ctx, &stale))
 	// A struct carrying a different claim also changes nothing.
 	got2, err := s.GetAgent(ctx, a.ID)
@@ -530,7 +530,7 @@ func TestStartClaim_UpdateAgentNeverTouchesClaim(t *testing.T) {
 	assert.Equal(t, c.ID, final.StartClaimID)
 	assert.Equal(t, store.StartClaimLive, final.StartClaimState)
 	assert.Equal(t, "hub-1", final.StartClaimOwner)
-	assert.Equal(t, "changed", final.Message)
+	assert.Equal(t, "changed", final.TaskSummary)
 }
 
 func TestStartClaim_LaunchEndSettlement(t *testing.T) {

@@ -1068,6 +1068,7 @@ func TestDelivery_ShuttingDownDuringWake_RefusesBeforePersistence(t *testing.T) 
 	// Grant owner role so sender is permitted to wake target, and suspend target.
 	target.Phase = "suspended"
 	require.NoError(t, s.UpdateAgent(ctx, target))
+	require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{Phase: "suspended"}))
 	ownerID := target.Ancestry[0]
 	userCtx := contextWithIdentity(ctx, NewAuthenticatedUser(ownerID, "delivery-owner@test.example", "Owner", "member", "cli"))
 	in := deliveryDMInput(sender, target, "shutting-down-after-wake")
@@ -1082,6 +1083,7 @@ func TestDelivery_ShuttingDownDuringWake_RefusesBeforePersistence(t *testing.T) 
 		target.Phase = "running"
 		target.Activity = "idle"
 		_ = s.UpdateAgent(ctx, target)
+		_ = s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{Phase: "running", Activity: "idle"})
 		srv.BeginShutdown()
 	}
 

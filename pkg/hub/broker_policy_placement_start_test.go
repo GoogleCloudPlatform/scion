@@ -727,6 +727,7 @@ func TestBrokerPolicy_InPlaceReincarnate_RefusedBeforeStop(t *testing.T) {
 		GitClone: &api.GitCloneConfig{URL: "https://github.com/example/repo.git"},
 	}
 	require.NoError(t, f.s.UpdateAgent(ctx, a))
+	require.NoError(t, f.s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)}))
 
 	startCalls := 0
 	d.start = func(ctx context.Context, cur *store.Agent) error {
@@ -761,6 +762,7 @@ func TestBrokerPolicy_CreateOnExistingSuspended_Refused(t *testing.T) {
 	a.RuntimeBrokerID = broker.ID
 	a.Phase = string(state.PhaseSuspended)
 	require.NoError(t, f.s.UpdateAgent(ctx, a))
+	require.NoError(t, f.s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: string(state.PhaseSuspended)}))
 
 	startCalls := 0
 	d.start = func(ctx context.Context, cur *store.Agent) error {

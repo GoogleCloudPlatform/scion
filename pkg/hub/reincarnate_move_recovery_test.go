@@ -181,6 +181,7 @@ func TestSweepFailStaleRecord_StoppedMoveDoesNotLeakOverCapSourceReservation(t *
 	a.AppliedConfig = &freshCfg
 	a.ReincarnationState = store.ReincarnationStateProvisioning
 	require.NoError(t, f.s.UpdateAgent(ctx, a))
+	require.NoError(t, f.s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 
 	rec := &store.AgentReincarnation{
 		AgentID:               a.ID,
@@ -238,6 +239,7 @@ func TestMoveStoppedAgent_FailedAfterStopDoesNotLeakOverCapSourceReservation(t *
 		a.Phase = string(state.PhaseStopped)
 		a.ReincarnationState = store.ReincarnationStatePending
 		require.NoError(t, f.s.UpdateAgent(ctx, a))
+		require.NoError(t, f.s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 		_, err = f.s.SetAgentRunID(ctx, a.ID, "run-src", nil)
 		require.NoError(t, err)
 

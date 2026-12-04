@@ -104,10 +104,9 @@ func TestHandleExistingAgent_ClearsStaleExitReason(t *testing.T) {
 		f := handleExistingAgentAuthzSetup(t)
 		f.srv.SetDispatcher(&createAgentDispatcher{})
 		agent := f.agent(t, "hea-clear-suspended", string(state.PhaseSuspended))
-		agent.ExitReason = "preempted"
 		ec := 137
-		agent.ExitCode = &ec
-		require.NoError(t, f.store.UpdateAgent(context.Background(), agent))
+		setRawAgentColumn(t, f.store, agent.ID, "exit_reason", "preempted")
+		setRawAgentColumn(t, f.store, agent.ID, "exit_code", ec)
 
 		rec := doRequestAsUser(t, f.srv, f.owner, http.MethodPost, "/api/v1/agents", map[string]interface{}{
 			"name":      agent.Slug,
@@ -126,10 +125,9 @@ func TestHandleExistingAgent_ClearsStaleExitReason(t *testing.T) {
 		f := handleExistingAgentAuthzSetup(t)
 		f.srv.SetDispatcher(&createAgentDispatcher{})
 		agent := f.agent(t, "hea-clear-stopped", string(state.PhaseStopped))
-		agent.ExitReason = "evicted"
 		ec := 143
-		agent.ExitCode = &ec
-		require.NoError(t, f.store.UpdateAgent(context.Background(), agent))
+		setRawAgentColumn(t, f.store, agent.ID, "exit_reason", "evicted")
+		setRawAgentColumn(t, f.store, agent.ID, "exit_code", ec)
 
 		rec := doRequestAsUser(t, f.srv, f.owner, http.MethodPost, "/api/v1/agents", map[string]interface{}{
 			"name":      agent.Slug,
@@ -148,10 +146,9 @@ func TestHandleExistingAgent_ClearsStaleExitReason(t *testing.T) {
 		f := handleExistingAgentAuthzSetup(t)
 		f.srv.SetDispatcher(&createAgentDispatcher{})
 		agent := f.agent(t, "hea-clear-created", string(state.PhaseCreated))
-		agent.ExitReason = "preempted"
 		ec := 137
-		agent.ExitCode = &ec
-		require.NoError(t, f.store.UpdateAgent(context.Background(), agent))
+		setRawAgentColumn(t, f.store, agent.ID, "exit_reason", "preempted")
+		setRawAgentColumn(t, f.store, agent.ID, "exit_code", ec)
 
 		rec := doRequestAsUser(t, f.srv, f.owner, http.MethodPost, "/api/v1/agents", map[string]interface{}{
 			"name":      agent.Slug,
@@ -217,9 +214,8 @@ func TestHandleExistingAgent_ResumeAnchorsLastActivityEvent(t *testing.T) {
 			}
 
 			agent := f.agent(t, "hea-lae-"+string(tc.phase), string(tc.phase))
-			staleAct := time.Now().Add(-6 * time.Hour)
-			agent.LastActivityEvent = staleAct
-			require.NoError(t, f.store.UpdateAgent(ctx, agent))
+			staleAct := time.Now().Add(-6 * time.Hour).UTC()
+			setRawAgentColumn(t, f.store, agent.ID, "last_activity_event", staleAct)
 			require.NoError(t, f.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
 				Heartbeat: true,
 			}))

@@ -102,11 +102,26 @@ func (f *adtFixture) mutateAgent(t *testing.T, agentID string, change func(a *st
 	orig := *before
 	change(before)
 	require.NoError(t, f.store.UpdateAgent(ctx, before))
+	if before.Phase != orig.Phase || before.Activity != orig.Activity {
+		su := store.AgentStatusUpdate{Phase: before.Phase, Activity: before.Activity, Restore: true}
+		if before.Activity == "" && orig.Activity != "" {
+			su.ClearActivity = true
+		}
+		require.NoError(t, f.store.UpdateAgentStatus(ctx, agentID, su))
+	}
 	return func() {
 		now, err := f.store.GetAgent(ctx, agentID)
 		require.NoError(t, err)
-		now.Phase, now.OwnerID, now.Generation, now.ReincarnationState = orig.Phase, orig.OwnerID, orig.Generation, orig.ReincarnationState
+		statusChanged := now.Phase != orig.Phase || now.Activity != orig.Activity
+		now.OwnerID, now.Generation, now.ReincarnationState = orig.OwnerID, orig.Generation, orig.ReincarnationState
 		require.NoError(t, f.store.UpdateAgent(ctx, now))
+		if statusChanged {
+			su := store.AgentStatusUpdate{Phase: orig.Phase, Activity: orig.Activity, Restore: true}
+			if orig.Activity == "" && now.Activity != "" {
+				su.ClearActivity = true
+			}
+			require.NoError(t, f.store.UpdateAgentStatus(ctx, agentID, su))
+		}
 	}
 }
 

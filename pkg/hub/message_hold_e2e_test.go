@@ -487,9 +487,11 @@ func newHoldE2EFixture(t *testing.T) *holdE2EFixture {
 	ctx := context.Background()
 	f.agent.Phase = string(state.PhaseRunning)
 	require.NoError(t, f.store.UpdateAgent(ctx, f.agent))
+	require.NoError(t, f.store.UpdateAgentStatus(ctx, f.agent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)}))
 	f.launched.Runtime = "cloudrun"
 	f.launched.Phase = string(state.PhaseRunning)
 	require.NoError(t, f.store.UpdateAgent(ctx, f.launched))
+	require.NoError(t, f.store.UpdateAgentStatus(ctx, f.launched.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)}))
 	got, err := f.store.GetAgent(ctx, f.launched.ID)
 	require.NoError(t, err)
 	f.launched = got
@@ -1699,6 +1701,7 @@ func TestHoldA2_10_SuspendedCloudRunWakeHoldAndRedrive(t *testing.T) {
 
 		f.launched.Phase = string(state.PhaseSuspended)
 		require.NoError(t, f.store.UpdateAgent(ctx, f.launched))
+		require.NoError(t, f.store.UpdateAgentStatus(ctx, f.launched.ID, store.AgentStatusUpdate{Phase: string(state.PhaseSuspended)}))
 
 		payload, _ := json.Marshal(MessageEventPayload{
 			AgentName: f.launched.Slug,
@@ -1757,6 +1760,7 @@ func TestHoldA2_10_SuspendedCloudRunWakeHoldAndRedrive(t *testing.T) {
 		f.launched.Phase = string(state.PhaseSuspended)
 		f.launched.MessageMode = store.MessageModeProject
 		require.NoError(t, f.store.UpdateAgent(ctx, f.launched))
+		require.NoError(t, f.store.UpdateAgentStatus(ctx, f.launched.ID, store.AgentStatusUpdate{Phase: string(state.PhaseSuspended)}))
 
 		fireAt := time.Now().UTC().Add(2 * time.Minute)
 		schedBody, _ := json.Marshal(map[string]any{
@@ -1795,6 +1799,7 @@ func TestHoldA2_10_SuspendedCloudRunWakeHoldAndRedrive(t *testing.T) {
 
 		f.launched.Phase = string(state.PhaseSuspended)
 		require.NoError(t, f.store.UpdateAgent(ctx, f.launched))
+		require.NoError(t, f.store.UpdateAgentStatus(ctx, f.launched.ID, store.AgentStatusUpdate{Phase: string(state.PhaseSuspended)}))
 
 		res, dmErr := f.srv.ExecuteAgentDM(ctx, &AgentDMInput{
 			SenderAgent:    f.agent,
@@ -2239,6 +2244,7 @@ func (s *stopOnGetUserHoldStore) GetUser(ctx context.Context, id string) (*store
 			if err == nil {
 				a.Phase = string(state.PhaseStopped)
 				_ = s.inner.UpdateAgent(ctx, a)
+				_ = s.inner.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)})
 			}
 		})
 		if fired {
@@ -2517,6 +2523,7 @@ func TestHoldA2_Round1_REQ5_FlagOffStillExpiresHeldRowsWithNotice(t *testing.T) 
 	time.Sleep(45 * time.Millisecond)
 	agent2.Phase = string(state.PhaseStopped)
 	require.NoError(t, f.store.UpdateAgent(ctx, agent2))
+	require.NoError(t, f.store.UpdateAgentStatus(ctx, agent2.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 
 	f.srv.sweepHeldMessages(ctx)
 

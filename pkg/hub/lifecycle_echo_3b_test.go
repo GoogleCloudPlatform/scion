@@ -281,6 +281,7 @@ func TestLifecycleEvents_3bAsyncStartLaunchSettles(t *testing.T) {
 			row := mustGetAgent(t, f.raw, f.agent.ID)
 			row.Phase = tt.phase
 			require.NoError(t, f.raw.UpdateAgent(ctx, row))
+			require.NoError(t, f.raw.UpdateAgentStatus(ctx, row.ID, store.AgentStatusUpdate{Phase: tt.phase}))
 			_, err := f.raw.SetAgentRunID(ctx, f.agent.ID, "run-s", nil)
 			require.NoError(t, err)
 			launchID, err := f.raw.BeginStartLaunch(ctx, f.agent.ID, tt.kind, 5*time.Minute,

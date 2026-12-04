@@ -272,6 +272,7 @@ func TestWebAPI_AgentItemNotCompressed(t *testing.T) {
 	agent.Phase = string(state.PhaseStopped)
 	agent.Annotations = map[string]string{"note": strings.Repeat("a", 1500)}
 	require.NoError(t, env.store.UpdateAgent(ctx, agent))
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 
 	for _, p := range []string{
 		"/api/v1/agents/" + agent.ID,

@@ -1360,7 +1360,7 @@ func TestMessageBrokerProxy_SubscribesAgentResumedAfterStart(t *testing.T) {
 	}
 
 	agent.Phase = "running"
-	if err := s.UpdateAgent(context.Background(), agent); err != nil {
+	if err := s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{Phase: "running"}); err != nil {
 		t.Fatal(err)
 	}
 	events.PublishAgentStatus(context.Background(), agent)

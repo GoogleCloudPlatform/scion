@@ -218,6 +218,7 @@ func TestDispatch_ClearDoesNotMaskAnEarlierConflict(t *testing.T) {
 	require.NoError(t, err)
 	cur.Message = "concurrent write"
 	require.NoError(t, s.UpdateAgent(ctx, cur))
+	require.NoError(t, s.UpdateAgentStatus(ctx, cur.ID, store.AgentStatusUpdate{Message: "concurrent write"}))
 	behind := a.StateVersion
 
 	require.NoError(t, d.DispatchAgentRestart(ctx, a))
