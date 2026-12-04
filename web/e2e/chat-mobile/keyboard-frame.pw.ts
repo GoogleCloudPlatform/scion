@@ -469,6 +469,17 @@ async function oneLineFieldHeight(page: Page): Promise<number> {
   return (await measure(page)).fieldHeight;
 }
 
+/** Exact two-line height of the composer textarea at its current font size. */
+async function twoLinesFieldHeight(page: Page): Promise<number> {
+  return page.locator('scion-chat-composer textarea').evaluate((el) => {
+    const style = getComputedStyle(el);
+    const lineHeight = parseFloat(style.lineHeight) || 1.4 * parseFloat(style.fontSize);
+    return (
+      2 * lineHeight + (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
+    );
+  });
+}
+
 test.describe('the chat column fits the keyboard frame with a long draft', () => {
   test.beforeEach(async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== 'chromium-390', 'each case fixes its own viewport');
@@ -482,7 +493,7 @@ test.describe('the chat column fits the keyboard frame with a long draft', () =>
       await openThread(page);
       await focusComposer(page);
       await setKeyboard(page, 200);
-      const oneLine = await oneLineFieldHeight(page);
+      const twoLines = Math.floor(await twoLinesFieldHeight(page));
       const box = await typeLongDraft(page, 200);
       expectColumnFits(box, 200);
       expect(box.appHeaderHeight, 'app top bar hidden').toBe(0);
@@ -490,7 +501,7 @@ test.describe('the chat column fits the keyboard frame with a long draft', () =>
       expect(box.footerHeight, 'footer row hidden').toBe(0);
       // What the hidden chrome frees is phased in: two lines of draft and a
       // message row from a 200px frame up.
-      expect(box.fieldHeight, 'two lines of draft').toBeGreaterThanOrEqual(2 * oneLine - 18);
+      expect(box.fieldHeight, 'two lines of draft').toBeGreaterThanOrEqual(twoLines);
       expect(box.messagesHeight, 'at least one message row').toBeGreaterThanOrEqual(56);
 
       // Closing the keyboard brings everything back.
@@ -703,6 +714,7 @@ test.describe('the chat column fits the keyboard frame with a long draft', () =>
         await applyChrome(page, combo);
         await focusComposer(page);
         await setKeyboard(page, 420);
+        const oneLine = await oneLineFieldHeight(page);
         await page.locator('scion-chat-composer textarea').fill(LONG_DRAFT);
         await addTyping(page, combo);
         const frames = [
@@ -719,14 +731,16 @@ test.describe('the chat column fits the keyboard frame with a long draft', () =>
           }
           // With a reply, edit or attachment row, the list keeps a short row
           // from 200px, and the draft has two lines once that row allows them
-          // (from about 230px with a bar, 250px with an attachment row).
+          // (from about 230px with a bar, 270px with an attachment row at the
+          // +15% mobile default scale).
           if (['reply', 'edit', 'attachment'].includes(combo) && frame >= 200) {
             // Unless the field is at its one-line floor (no room for more),
             // the list keeps a short row.
-            if (box.fieldHeight > 42) {
+            if (box.fieldHeight > oneLine + 1) {
               expect(box.messagesHeight, `a short row at ${frame}px`).toBeGreaterThanOrEqual(39);
             }
-            if (frame >= 250) {
+            const twoLineFrame = combo === 'attachment' ? 270 : 250;
+            if (frame >= twoLineFrame) {
               expect(box.fieldHeight, `two lines at ${frame}px`).toBeGreaterThanOrEqual(62);
             }
           }
@@ -1443,6 +1457,7 @@ test.describe('the chat column fits the keyboard frame with a long draft', () =>
       await expect(page.locator('scion-chat-composer .attachment-visibility')).toHaveCount(1);
       await focusComposer(page);
       await setKeyboard(page, 420);
+      const oneLine = await oneLineFieldHeight(page);
       await page.locator('scion-chat-composer textarea').fill(LONG_DRAFT);
       const frames = [150, 200, 250, 280, 300, 340, 380, 420];
       let previous = 0;
@@ -1450,10 +1465,10 @@ test.describe('the chat column fits the keyboard frame with a long draft', () =>
         await setKeyboard(page, frame);
         const box = await measure(page);
         expectFieldAndSendFit(box, frame, `${frame}px: `);
-        if (frame >= 200 && box.fieldHeight > 42) {
+        if (frame >= 200 && box.fieldHeight > oneLine + 1) {
           expect(box.messagesHeight, `a short row at ${frame}px`).toBeGreaterThanOrEqual(39);
         }
-        if (frame >= 250) {
+        if (frame >= 280) {
           expect(box.fieldHeight, `two lines at ${frame}px`).toBeGreaterThanOrEqual(62);
         }
         expect(box.fieldHeight, `field at ${frame}px`).toBeGreaterThanOrEqual(previous - 1);

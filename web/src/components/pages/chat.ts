@@ -159,11 +159,51 @@ import {
   takeChatScrollAnchor,
   type ChatScrollAnchor,
 } from '../shared/chat/chat-scroll-anchor.js';
+import { syncSingleSelectMenuChecked, type SlCheckboxMenuItem } from '../../utils/menu-checkbox.js';
 
 /**
- * The comfy density token values. Defined once and interpolated into both
- * the comfy-density selector and the mobile override (which forces comfy
- * regardless of the density setting), so the two can never drift apart.
+ * Layout density options persisted under `scion.chat.density`.
+ * When no explicit preference is saved (`null`), desktop uses dense tokens
+ * and mobile (`max-width: 768px`) uses the +15% mobile default scale.
+ */
+type ChatDensity = 'dense' | 'comfy' | 'expanded';
+
+const CHAT_DENSITY_STORAGE_KEY = 'scion.chat.density';
+
+const CHAT_DENSITY_OPTIONS: ReadonlyArray<{
+  value: ChatDensity;
+  label: string;
+  icon: string;
+}> = [
+  { value: 'dense', label: 'Dense', icon: 'arrows-angle-contract' },
+  { value: 'comfy', label: 'Comfortable', icon: 'arrows-angle-expand' },
+  { value: 'expanded', label: 'Expanded', icon: 'arrows-fullscreen' },
+];
+
+/**
+ * Dense layout density token values (the compact desktop default).
+ * Defined once so both `:host` (desktop default) and `:host([data-density='dense'])`
+ * (explicit override, including on mobile) stay in lockstep.
+ */
+const denseDensityTokens = css`
+  --chat-fs-2xs: 0.5625rem;
+  --chat-fs-xs: 0.625rem;
+  --chat-fs-sm: 0.6875rem;
+  --chat-fs-base: 0.75rem;
+  --chat-fs-md: 0.8125rem;
+  --chat-fs-lg: 0.875rem;
+  --chat-fs-xl: 0.9375rem;
+  --chat-fs-2xl: 1rem;
+  --chat-fs-3xl: 1.125rem;
+  --chat-fs-4xl: 1.25rem;
+  --chat-fs-5xl: 1.5rem;
+  --chat-fs-6xl: 2rem;
+  --chat-fs-7xl: 2.5rem;
+  --chat-lh-tight: 1.25rem;
+`;
+
+/**
+ * Comfortable layout density token values (~+20-25% over dense).
  */
 const comfyDensityTokens = css`
   --chat-fs-2xs: 0.6875rem;
@@ -180,6 +220,47 @@ const comfyDensityTokens = css`
   --chat-fs-6xl: 2.5rem;
   --chat-fs-7xl: 3.125rem;
   --chat-lh-tight: 1.5rem;
+`;
+
+/**
+ * Mobile default scale (~+15% over comfortable). Applied on narrow viewports
+ * (`max-width: 768px`) when the user has not explicitly picked a density.
+ */
+const mobileDefaultDensityTokens = css`
+  --chat-fs-2xs: 0.8125rem;
+  --chat-fs-xs: 0.875rem;
+  --chat-fs-sm: 1rem;
+  --chat-fs-base: 1.0625rem;
+  --chat-fs-md: 1.15625rem;
+  --chat-fs-lg: 1.21875rem;
+  --chat-fs-xl: 1.3125rem;
+  --chat-fs-2xl: 1.4375rem;
+  --chat-fs-3xl: 1.5625rem;
+  --chat-fs-4xl: 1.75rem;
+  --chat-fs-5xl: 2.15625rem;
+  --chat-fs-6xl: 2.875rem;
+  --chat-fs-7xl: 3.5625rem;
+  --chat-lh-tight: 1.75rem;
+`;
+
+/**
+ * Expanded layout density token values (~+25% over comfortable).
+ */
+const expandedDensityTokens = css`
+  --chat-fs-2xs: 0.875rem;
+  --chat-fs-xs: 0.9375rem;
+  --chat-fs-sm: 1.0625rem;
+  --chat-fs-base: 1.1875rem;
+  --chat-fs-md: 1.25rem;
+  --chat-fs-lg: 1.3125rem;
+  --chat-fs-xl: 1.4375rem;
+  --chat-fs-2xl: 1.5625rem;
+  --chat-fs-3xl: 1.75rem;
+  --chat-fs-4xl: 1.875rem;
+  --chat-fs-5xl: 2.375rem;
+  --chat-fs-6xl: 3.125rem;
+  --chat-fs-7xl: 3.9375rem;
+  --chat-lh-tight: 1.875rem;
 `;
 
 // Lazy-load the space rail only when v2 is active
@@ -545,9 +626,14 @@ export class ScionPageChat extends LitElement {
   @property({ type: Object })
   pageData: PageData | null = null;
 
-  /** Layout density: 'dense' is the compact default, 'comfy' bumps font sizes ~20-25%. */
+  /**
+   * Explicit layout density choice (`'dense'`, `'comfy'`, or `'expanded'`).
+   * `null` when unset so desktop defaults to dense and mobile defaults to the
+   * +15% mobile scale; setting an explicit value reflects `data-density` and
+   * overrides both desktop and mobile defaults.
+   */
   @property({ type: String, attribute: 'data-density', reflect: true })
-  private density: 'dense' | 'comfy' = 'dense';
+  private density: ChatDensity | null = null;
 
   /**
    * The rail reload after chat messages: trailing, so a burst costs one
@@ -1220,21 +1306,8 @@ export class ScionPageChat extends LitElement {
       height: 100%;
       overflow: hidden;
 
-      /* Layout density: dense (default) — current sizes */
-      --chat-fs-2xs: 0.5625rem;
-      --chat-fs-xs: 0.625rem;
-      --chat-fs-sm: 0.6875rem;
-      --chat-fs-base: 0.75rem;
-      --chat-fs-md: 0.8125rem;
-      --chat-fs-lg: 0.875rem;
-      --chat-fs-xl: 0.9375rem;
-      --chat-fs-2xl: 1rem;
-      --chat-fs-3xl: 1.125rem;
-      --chat-fs-4xl: 1.25rem;
-      --chat-fs-5xl: 1.5rem;
-      --chat-fs-6xl: 2rem;
-      --chat-fs-7xl: 2.5rem;
-      --chat-lh-tight: 1.25rem;
+      /* Layout density: dense (desktop default when no explicit density is set) */
+      ${denseDensityTokens}
     }
 
     /* The quick palette follows this page's density. */
@@ -1245,19 +1318,25 @@ export class ScionPageChat extends LitElement {
       --palette-fs-xl: var(--chat-fs-xl);
     }
 
+    /* Mobile default scale (~+15% over comfortable) when no explicit density is
+       chosen. Placed before the [data-density] rules (which also have higher
+       specificity) so an explicit user choice overrides mobile default cleanly. */
+    @media (max-width: 768px) {
+      :host {
+        ${mobileDefaultDensityTokens}
+      }
+    }
+
+    :host([data-density='dense']) {
+      ${denseDensityTokens}
+    }
+
     :host([data-density='comfy']) {
       ${comfyDensityTokens}
     }
 
-    /* Mobile always gets the comfy token set, regardless of the density
-       setting, and the toggle below is hidden there. Shares its values
-       with the comfy block above via comfyDensityTokens, so it is
-       harmless that the comfy attribute selector otherwise outranks this
-       plain :host rule. */
-    @media (max-width: 768px) {
-      :host {
-        ${comfyDensityTokens}
-      }
+    :host([data-density='expanded']) {
+      ${expandedDensityTokens}
     }
 
     /* ---- Shared layout ---- */
@@ -1720,12 +1799,6 @@ export class ScionPageChat extends LitElement {
         height: 44px;
       }
 
-      /* The density toggle has no effect on mobile: tokens are forced to
-         comfy above regardless of the density setting. */
-      .density-toggle {
-        display: none;
-      }
-
       /* Thread-header icon buttons: the hit area grows via an invisible,
          larger ::before box (still part of the button, so it still
          receives the click), without growing the visible button itself —
@@ -1962,14 +2035,23 @@ export class ScionPageChat extends LitElement {
     }
   }
 
-  /** Toggle between dense and comfortable layout density. */
-  private toggleDensity(): void {
-    this.density = this.density === 'dense' ? 'comfy' : 'dense';
+  /** Set and persist the layout density preference. */
+  private setDensity(next: ChatDensity): void {
+    this.density = next;
     try {
-      localStorage.setItem('scion.chat.density', this.density);
+      localStorage.setItem(CHAT_DENSITY_STORAGE_KEY, next);
     } catch {
       // localStorage unavailable (private browsing, iframe sandbox)
     }
+  }
+
+  /**
+   * The active density option to mark checked in menus.
+   * On desktop, unset defaults to `'dense'`; on mobile, unset uses the +15%
+   * mobile default scale so none of the three explicit tiers is marked active.
+   */
+  private checkedDensity(): ChatDensity | null {
+    return this.density ?? (this.isMobileLayout ? null : 'dense');
   }
 
   override connectedCallback(): void {
@@ -1990,8 +2072,10 @@ export class ScionPageChat extends LitElement {
     this.restoreMembersWidth();
     // Restore persisted layout density preference.
     try {
-      const savedDensity = localStorage.getItem('scion.chat.density');
-      if (savedDensity === 'comfy') this.density = 'comfy';
+      const savedDensity = localStorage.getItem(CHAT_DENSITY_STORAGE_KEY);
+      if (savedDensity === 'dense' || savedDensity === 'comfy' || savedDensity === 'expanded') {
+        this.density = savedDensity;
+      }
     } catch {
       // localStorage unavailable (private browsing, iframe sandbox)
     }
@@ -7699,15 +7783,62 @@ export class ScionPageChat extends LitElement {
             ${!conv.isDM && conv.defaultAgent
               ? this.renderAgentToolbarButtons(this.resolveDefaultAgentId(conv.defaultAgent), conv)
               : nothing}
-            <sl-tooltip
-              class="density-toggle"
-              content=${this.density === 'dense' ? 'Comfortable view' : 'Dense view'}
-            >
-              <sl-icon-button
-                name=${this.density === 'dense' ? 'arrows-angle-expand' : 'arrows-angle-contract'}
-                label="Toggle density"
-                @click=${() => this.toggleDensity()}
-              ></sl-icon-button>
+            <sl-tooltip class="density-toggle" content="Display density">
+              <sl-dropdown
+                placement="bottom-end"
+                @sl-show=${(e: Event): void => {
+                  if (e.target !== e.currentTarget) return;
+                  const parent = (e.currentTarget as HTMLElement).parentElement;
+                  if (parent?.localName === 'sl-tooltip') {
+                    const tip = parent as HTMLElement & {
+                      disabled: boolean;
+                      hide?: () => Promise<void>;
+                    };
+                    tip.disabled = true;
+                    void tip.hide?.();
+                  }
+                }}
+                @sl-hide=${(e: Event): void => {
+                  if (e.target !== e.currentTarget) return;
+                  const parent = (e.currentTarget as HTMLElement).parentElement;
+                  if (parent?.localName === 'sl-tooltip') {
+                    const tip = parent as HTMLElement & {
+                      disabled: boolean;
+                      open: boolean;
+                    };
+                    tip.disabled = false;
+                    tip.open = false;
+                  }
+                }}
+              >
+                <sl-icon-button
+                  slot="trigger"
+                  name="arrows-angle-expand"
+                  label="Display density"
+                ></sl-icon-button>
+                <sl-menu
+                  @sl-select=${(e: CustomEvent<{ item?: SlCheckboxMenuItem }>): void => {
+                    const item = e.detail?.item;
+                    const value = item?.getAttribute('value');
+                    if (value === 'dense' || value === 'comfy' || value === 'expanded') {
+                      this.setDensity(value);
+                      syncSingleSelectMenuChecked(item, this.checkedDensity() === value);
+                    }
+                  }}
+                >
+                  ${CHAT_DENSITY_OPTIONS.map(
+                    (opt) => html`
+                      <sl-menu-item
+                        type="checkbox"
+                        value=${opt.value}
+                        ?checked=${this.checkedDensity() === opt.value}
+                      >
+                        ${opt.label}
+                      </sl-menu-item>
+                    `
+                  )}
+                </sl-menu>
+              </sl-dropdown>
             </sl-tooltip>
             ${conv.isDM && conv.peerKind === 'agent'
               ? html`
@@ -8060,11 +8191,10 @@ export class ScionPageChat extends LitElement {
         : !conv.isDM && conv.defaultAgent
           ? this.resolveDefaultAgentId(conv.defaultAgent)
           : '';
-    let count = 3; // export, search, members
+    let count = 4; // density, export, search, members
     if (this.headerShowsOpenDecisions(conv)) count += 1; // open decisions
     if (this.headerShowsStars(conv)) count += 1; // starred messages
     if (agentId) count += this.getAgentProjectId(agentId, conv) ? 2 : 1; // terminal, graph
-    if (!this.isMobileLayout) count += 1; // density
     if (conv.isDM && conv.peerKind === 'agent') count += 1; // promote
     if (conv.isDM) count += 1; // mute
     if (conv.projectId) count += 1; // options
@@ -8117,13 +8247,15 @@ export class ScionPageChat extends LitElement {
         });
       }
     }
-    // Density has no effect in the mobile layout (see the media rule).
-    if (!this.isMobileLayout) {
+    const activeDensity = this.checkedDensity();
+    for (const opt of CHAT_DENSITY_OPTIONS) {
+      const checked = activeDensity === opt.value;
       actions.push({
-        id: 'density',
-        label: this.density === 'dense' ? 'Comfortable view' : 'Dense view',
-        icon: this.density === 'dense' ? 'arrows-angle-expand' : 'arrows-angle-contract',
-        run: () => this.toggleDensity(),
+        id: `density-${opt.value}`,
+        label: `Density: ${opt.label}`,
+        icon: checked ? 'check-lg' : opt.icon,
+        checked,
+        run: () => this.setDensity(opt.value),
       });
     }
     if (conv.isDM && conv.peerKind === 'agent') {
@@ -8256,22 +8388,43 @@ export class ScionPageChat extends LitElement {
           label="More actions"
         ></sl-icon-button>
         <sl-menu
-          @sl-select=${(e: CustomEvent<{ item?: HTMLElement }>): void => {
-            const id = e.detail?.item?.getAttribute('value');
-            if (id) this.runHeaderMoreAction(id);
+          @sl-select=${(e: CustomEvent<{ item?: SlCheckboxMenuItem }>): void => {
+            const item = e.detail?.item;
+            const id = item?.getAttribute('value');
+            if (id) {
+              this.runHeaderMoreAction(id);
+              if (item?.getAttribute('type') === 'checkbox') {
+                const updated = this.v2Conversation
+                  ? this.headerMoreActions(this.v2Conversation).find((a) => a.id === id)
+                  : undefined;
+                syncSingleSelectMenuChecked(item, updated?.checked === true);
+              }
+            }
           }}
         >
-          ${this.headerMoreActions(conv).map(
-            (a) => html`
-              <sl-menu-item
-                value=${a.id}
-                @click=${(e: MouseEvent): void => this.openHeaderMoreInNewTab(e, a.href)}
-                @auxclick=${(e: MouseEvent): void => this.openHeaderMoreInNewTab(e, a.href)}
-              >
-                <sl-icon slot="prefix" name=${a.icon}></sl-icon>
-                ${a.label}
-              </sl-menu-item>
-            `
+          ${this.headerMoreActions(conv).map((a) =>
+            a.checked !== undefined
+              ? html`
+                  <sl-menu-item
+                    type="checkbox"
+                    ?checked=${a.checked}
+                    value=${a.id}
+                    @click=${(e: MouseEvent): void => this.openHeaderMoreInNewTab(e, a.href)}
+                    @auxclick=${(e: MouseEvent): void => this.openHeaderMoreInNewTab(e, a.href)}
+                  >
+                    ${a.label}
+                  </sl-menu-item>
+                `
+              : html`
+                  <sl-menu-item
+                    value=${a.id}
+                    @click=${(e: MouseEvent): void => this.openHeaderMoreInNewTab(e, a.href)}
+                    @auxclick=${(e: MouseEvent): void => this.openHeaderMoreInNewTab(e, a.href)}
+                  >
+                    <sl-icon slot="prefix" name=${a.icon}></sl-icon>
+                    ${a.label}
+                  </sl-menu-item>
+                `
           )}
         </sl-menu>
       </sl-dropdown>
