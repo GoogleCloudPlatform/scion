@@ -24,6 +24,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -58,7 +59,11 @@ func freeMCPTestPort(t *testing.T) int {
 func TestStartEmbeddedMCPServer_ExperimentWiringAndBindGuard(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStore(t)
-	hubSrv, err := hub.New(hub.ServerConfig{}, st)
+	hubPort := freeMCPTestPort(t)
+	hubSrv, err := hub.New(hub.ServerConfig{
+		Host: "127.0.0.1",
+		Port: hubPort,
+	}, st)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = hubSrv.Shutdown(context.Background()) })
 
@@ -191,6 +196,14 @@ func TestStartEmbeddedMCPServer_ExperimentWiringAndBindGuard(t *testing.T) {
 	})
 
 	t.Run("shutdown_drain_orders_before_hub_teardown", func(t *testing.T) {
+		// Use distinct deadlines for the shutdown-drain hook (3s) and the
+		// test's outer wait timer (10s) so a hook deadline expiry is
+		// distinguishable from the test's own safety timeout.
+		const (
+			hookDrainDeadline = 3 * time.Second
+			testWaitTimeout   = 10 * time.Second
+		)
+
 		port := freeMCPTestPort(t)
 		cfg := config.DefaultGlobalConfig()
 		cfg.MCP.Enabled = true
@@ -200,19 +213,92 @@ func TestStartEmbeddedMCPServer_ExperimentWiringAndBindGuard(t *testing.T) {
 
 		srvCtx, cancel := context.WithCancel(ctx)
 		var wg sync.WaitGroup
-		errCh := make(chan error, 1)
-		shutdownSeq := newServerShutdownSequence(cancel, nil)
+		errCh := make(chan error, 2)
+		shutdownSeq := newServerShutdownSequence(cancel, shutdownClock)
+		shutdownPlan := serverShutdownPlan{q: shutdownSeq, budget: serverShutdownBudget{}}
 		mcpStop := newEmbeddedMCPStop()
-		var drainCtxCalls atomic.Int32
-		// httpDrainCtx is invoked concurrently by mcpSrv.Serve (on ctx
-		// cancellation) and mcpStop.waitBeforeHubTeardown, so test
-		// instrumentation must be synchronized.
-		httpDrainCtx := func(parent context.Context) (context.Context, context.CancelFunc) {
-			drainCtxCalls.Add(1)
-			return context.WithTimeout(parent, 5*time.Second)
+
+		var (
+			eventSeq              atomic.Int64
+			mcpDrainFinishedSeq   atomic.Int64
+			hubTeardownStartedSeq atomic.Int64
+			mcpDrainCtxCalls      atomic.Int32
+			waitDrainCtxCalls     atomic.Int32
+		)
+		mcpDrainEntered := make(chan struct{})
+		var mcpDrainEnteredOnce sync.Once
+		releaseMCPDrain := make(chan struct{})
+		var releaseMCPDrainOnce sync.Once
+		releaseMCP := func() { releaseMCPDrainOnce.Do(func() { close(releaseMCPDrain) }) }
+
+		waitEntered := make(chan struct{})
+		var waitEnteredOnce sync.Once
+		hubTeardownStarted := make(chan struct{})
+		var hubTeardownStartedOnce sync.Once
+
+		t.Cleanup(func() {
+			releaseMCP()
+			cancel()
+			wg.Wait()
+		})
+
+		// mcpDrainCtx is wired to mcpSrv's ShutdownContext seam. Blocking on
+		// releaseMCPDrain holds MCP shutdown open while we verify Hub teardown
+		// stays blocked in BeforeHTTPDrain; its returned cancel func runs in
+		// mcpSrv.Serve's defer after httpSrv.Shutdown completes and strictly
+		// before mcpSrv.Start returns and mcpStop.markStopped closes m.stopped.
+		mcpDrainCtx := func(parent context.Context) (context.Context, context.CancelFunc) {
+			mcpDrainCtxCalls.Add(1)
+			mcpDrainEnteredOnce.Do(func() { close(mcpDrainEntered) })
+			<-releaseMCPDrain
+			dctx, dcancel := context.WithTimeout(parent, hookDrainDeadline)
+			return dctx, func() {
+				mcpDrainFinishedSeq.CompareAndSwap(0, eventSeq.Add(1))
+				dcancel()
+			}
 		}
 
-		require.NoError(t, startEmbeddedMCPServer(srvCtx, shutdownSeq, httpDrainCtx, mcpStop, &cfg, hubSrv, &wg, errCh))
+		// waitDrainCtx is wired to composeBeforeHTTPDrain ->
+		// mcpStop.waitBeforeHubTeardown.
+		waitDrainCtx := func(parent context.Context) (context.Context, context.CancelFunc) {
+			waitDrainCtxCalls.Add(1)
+			waitEnteredOnce.Do(func() { close(waitEntered) })
+			return context.WithTimeout(parent, hookDrainDeadline)
+		}
+
+		hubSrv.SetShutdownHooks(hub.ShutdownHooks{
+			Context:         shutdownPlan.teardownContext,
+			BeforeHTTPDrain: composeBeforeHTTPDrain(nil, mcpStop, waitDrainCtx),
+			HTTPDrainContext: func(parent context.Context) (context.Context, context.CancelFunc) {
+				// hub.Server.Shutdown invokes HTTPDrainContext immediately
+				// after BeforeHTTPDrain returns and before draining its HTTP
+				// server and tearing down background resources.
+				hubTeardownStartedSeq.CompareAndSwap(0, eventSeq.Add(1))
+				hubTeardownStartedOnce.Do(func() { close(hubTeardownStarted) })
+				return context.WithTimeout(parent, hookDrainDeadline)
+			},
+		})
+		shutdownSeq.addStep(shutdownPhaseMark, hubSrv.BeginShutdown)
+
+		hubListening := make(chan struct{})
+		var hubListeningOnce sync.Once
+		hubSrv.SetOnListening(func() {
+			hubListeningOnce.Do(func() { close(hubListening) })
+		})
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := hubSrv.Start(srvCtx); err != nil {
+				errCh <- fmt.Errorf("hub server error: %w", err)
+			}
+		}()
+		select {
+		case <-hubListening:
+		case <-time.After(testWaitTimeout):
+			t.Fatalf("hub server did not start listening within %s", testWaitTimeout)
+		}
+
+		require.NoError(t, startEmbeddedMCPServer(srvCtx, shutdownSeq, mcpDrainCtx, mcpStop, &cfg, hubSrv, &wg, errCh))
 
 		baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
 		deadline := time.Now().Add(3 * time.Second)
@@ -230,25 +316,58 @@ func TestStartEmbeddedMCPServer_ExperimentWiringAndBindGuard(t *testing.T) {
 		}
 		require.True(t, ready)
 
-		// Trigger shutdown sequence (mark + cancel) and verify waitBeforeHubTeardown
-		// blocks until MCP has drained and then returns promptly.
-		cancel()
+		// Trigger shutdown sequence (mark + cancel) and verify hub teardown
+		// waits for the embedded MCP server to finish draining before starting.
+		shutdownSeq.begin(os.Interrupt)
+
+		select {
+		case <-mcpDrainEntered:
+		case <-time.After(testWaitTimeout):
+			t.Fatalf("embedded MCP server did not invoke ShutdownContext hook within %s", testWaitTimeout)
+		}
+
+		// Wait until waitBeforeHubTeardown is actively waiting, failing
+		// immediately if hub teardown starts prematurely.
+		select {
+		case <-hubTeardownStarted:
+			t.Fatal("hub teardown started before embedded MCP server finished draining")
+		case <-waitEntered:
+		case <-time.After(testWaitTimeout):
+			t.Fatalf("waitBeforeHubTeardown did not enter drain context within %s", testWaitTimeout)
+		}
+
+		// Hold MCP drain open briefly while waitBeforeHubTeardown is waiting:
+		// hub teardown must remain blocked until MCP finishes draining.
+		select {
+		case <-hubTeardownStarted:
+			t.Fatal("hub teardown started while embedded MCP server was still draining")
+		case <-time.After(50 * time.Millisecond):
+		}
+
+		// Release MCP drain and verify both servers finish cleanly in order.
+		releaseMCP()
 		waitDone := make(chan struct{})
 		go func() {
-			mcpStop.waitBeforeHubTeardown(ctx, httpDrainCtx)
+			wg.Wait()
 			close(waitDone)
 		}()
 		select {
 		case <-waitDone:
-		case <-time.After(5 * time.Second):
-			t.Fatal("mcpStop.waitBeforeHubTeardown did not complete within 5s")
+		case <-time.After(testWaitTimeout):
+			t.Fatalf("shutdown did not complete within %s", testWaitTimeout)
 		}
-		wg.Wait()
-		assert.Equal(t, int32(2), drainCtxCalls.Load(), "expected httpDrainCtx to be invoked by both MCP server shutdown and waitBeforeHubTeardown")
-		select {
-		case err := <-errCh:
-			t.Fatalf("unexpected error on MCP server shutdown: %v", err)
-		default:
+
+		assert.Equal(t, int32(1), mcpDrainCtxCalls.Load(), "expected MCP server ShutdownContext hook to be invoked once")
+		assert.Equal(t, int32(1), waitDrainCtxCalls.Load(), "expected waitBeforeHubTeardown drain context hook to be invoked once")
+		mcpSeq := mcpDrainFinishedSeq.Load()
+		hubSeq := hubTeardownStartedSeq.Load()
+		require.Positive(t, mcpSeq, "expected embedded MCP server drain completion to be recorded")
+		require.Positive(t, hubSeq, "expected hub teardown start to be recorded")
+		assert.Less(t, mcpSeq, hubSeq, "expected embedded MCP drain (%d) to finish before hub teardown starts (%d)", mcpSeq, hubSeq)
+
+		close(errCh)
+		for err := range errCh {
+			t.Fatalf("unexpected error on server shutdown: %v", err)
 		}
 	})
 }
@@ -259,7 +378,11 @@ func TestStartEmbeddedMCPServer_ExperimentWiringAndBindGuard(t *testing.T) {
 func TestStartStandaloneMCPServer_ExperimentWiringAndReadyz(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStore(t)
-	hubSrv, err := hub.New(hub.ServerConfig{}, st)
+	hubPort := freeMCPTestPort(t)
+	hubSrv, err := hub.New(hub.ServerConfig{
+		Host: "127.0.0.1",
+		Port: hubPort,
+	}, st)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = hubSrv.Shutdown(context.Background()) })
 
