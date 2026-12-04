@@ -405,6 +405,9 @@ func newRunIntentErrStore(inner store.Store) *hubstorefakes.HookStore {
 		OnSwapAutoSuspendRunIntent: func(context.Context, string, store.RunIntent, bool) (store.RunIntent, time.Time, error) {
 			return "", time.Time{}, errors.New("injected run intent fault")
 		},
+		OnClaimStalledSuspend: func(context.Context, string, store.StalledSuspendCondition) (store.RunIntent, time.Time, time.Time, error) {
+			return "", time.Time{}, time.Time{}, errors.New("injected run intent fault")
+		},
 		OnClaimAgentStart: func(context.Context, string, string, store.StartClaimKind, string, time.Duration) (store.StartClaim, error) {
 			return store.StartClaim{}, errors.New("injected run intent fault")
 		},

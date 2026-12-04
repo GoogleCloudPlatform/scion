@@ -1482,3 +1482,253 @@ func TestAgentStore_IdleSuspend_LastAttachedAtGuard(t *testing.T) {
 	require.NoError(t, err)
 	assertAttachedRejected(t, checkIdleSuspendRow(atCutoffEnt, atCutoffCond, now))
 }
+
+func TestAgentStore_ClaimStalledSuspend_AndDeliveryHandshake(t *testing.T) {
+	ctx := context.Background()
+	cs := newTestCompositeStore(t)
+	s := cs.AgentStore
+	s.SetIdleSuspendInProgressGate(func() bool { return true })
+
+	projectID := uuid.NewString()
+	require.NoError(t, cs.CreateProject(ctx, &store.Project{
+		ID: projectID, Name: "stalled-claim-proj", Slug: "stalled-claim-proj",
+	}))
+
+	makeStalled := func(name string) *store.Agent {
+		a := &store.Agent{
+			ID:        uuid.NewString(),
+			ProjectID: projectID,
+			Name:      name,
+			Slug:      name,
+			Phase:     string(state.PhaseRunning),
+			Activity:  string(state.ActivityStalled),
+			RunID:     "run-" + name,
+			LastSeen:  time.Now().UTC(),
+		}
+		require.NoError(t, s.CreateAgent(ctx, a))
+		_, err := s.SetAgentRunID(ctx, a.ID, a.RunID, nil)
+		require.NoError(t, err)
+		_, err = s.SetRunIntent(ctx, a.ID, store.RunIntentRunning)
+		require.NoError(t, err)
+		return a
+	}
+
+	t.Run("claim sets reason stalled, MarkAgentDelivery sees active claim, ClearIdleSuspendClaim clears both", func(t *testing.T) {
+		a := makeStalled("stalled-basic")
+		prior, intentAt, claimUntil, err := s.ClaimStalledSuspend(ctx, a.ID, store.StalledSuspendCondition{
+			RunID:    a.RunID,
+			ClaimTTL: 30 * time.Second,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, store.RunIntentRunning, prior)
+		assert.False(t, intentAt.IsZero())
+		assert.True(t, claimUntil.After(time.Now()))
+
+		// Second replica's MarkAgentDelivery observes active claim with reason "stalled".
+		fresh, claimActive, err := s.MarkAgentDelivery(ctx, a.ID)
+		require.NoError(t, err)
+		require.NotNil(t, fresh)
+		assert.True(t, claimActive)
+		assert.True(t, fresh.IdleSuspendClaimActive)
+		assert.Equal(t, string(state.SuspendReasonStalled), fresh.AutoSuspendClaimReason)
+		assert.Equal(t, state.SuspendReasonStalled, fresh.EffectiveAutoSuspendClaimReason())
+
+		// Competing stalled claim on another replica is rejected.
+		_, _, _, err = s.ClaimStalledSuspend(ctx, a.ID, store.StalledSuspendCondition{
+			RunID:    a.RunID,
+			ClaimTTL: 30 * time.Second,
+		})
+		assert.ErrorIs(t, err, store.ErrIdleSuspendPrecondition)
+
+		// ClearIdleSuspendClaim clears both timestamp and reason.
+		require.NoError(t, s.ClearIdleSuspendClaim(ctx, a.ID))
+		after, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Nil(t, after.IdleSuspendClaimUntil)
+		assert.Empty(t, after.AutoSuspendClaimReason)
+		assert.False(t, after.IdleSuspendClaimActive)
+	})
+
+	t.Run("preconditions enforce never_suspend, stalled activity, run_id, and stalled_initializing", func(t *testing.T) {
+		aNS := makeStalled("stalled-never")
+		require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(aNS.ID)).
+			SetSuspendPolicy(agent.SuspendPolicyNever).Exec(ctx))
+		_, _, _, err := s.ClaimStalledSuspend(ctx, aNS.ID, store.StalledSuspendCondition{
+			RunID:                    aNS.RunID,
+			ClaimTTL:                 30 * time.Second,
+			RequireSuspendPolicyAuto: true,
+		})
+		assert.ErrorIs(t, err, store.ErrAgentNeverSuspend)
+
+		aInit := makeStalled("stalled-init")
+		require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(aInit.ID)).
+			SetStalledFromActivity(string(state.ActivityInitializing)).Exec(ctx))
+		_, _, _, err = s.ClaimStalledSuspend(ctx, aInit.ID, store.StalledSuspendCondition{
+			RunID:    aInit.RunID,
+			ClaimTTL: 30 * time.Second,
+		})
+		assert.ErrorIs(t, err, store.ErrIdleSuspendPrecondition)
+
+		aMismatch := makeStalled("stalled-mismatch")
+		_, _, _, err = s.ClaimStalledSuspend(ctx, aMismatch.ID, store.StalledSuspendCondition{
+			RunID:    "other-run",
+			ClaimTTL: 30 * time.Second,
+		})
+		assert.ErrorIs(t, err, store.ErrIdleSuspendPrecondition)
+	})
+
+	t.Run("user SwapRunIntent clears stalled claim and reason", func(t *testing.T) {
+		a := makeStalled("stalled-preempt")
+		_, _, _, err := s.ClaimStalledSuspend(ctx, a.ID, store.StalledSuspendCondition{
+			RunID:    a.RunID,
+			ClaimTTL: 30 * time.Second,
+		})
+		require.NoError(t, err)
+		_, _, err = s.SwapRunIntent(ctx, a.ID, store.RunIntentStopped)
+		require.NoError(t, err)
+		got, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Nil(t, got.IdleSuspendClaimUntil)
+		assert.Empty(t, got.AutoSuspendClaimReason)
+	})
+
+	t.Run("active idle_suspend_claim_until with run_intent=running rejects via idle_claim_active", func(t *testing.T) {
+		a := makeStalled("stalled-active-claim")
+		activeUntil := time.Now().UTC().Add(time.Minute)
+		require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).
+			SetIdleSuspendClaimUntil(activeUntil).
+			Exec(ctx))
+
+		_, _, _, err := s.ClaimStalledSuspend(ctx, a.ID, store.StalledSuspendCondition{
+			RunID:    a.RunID,
+			ClaimTTL: 30 * time.Second,
+		})
+		require.ErrorIs(t, err, store.ErrIdleSuspendPrecondition)
+		var preErr *store.IdleSuspendPreconditionError
+		require.True(t, errors.As(err, &preErr), "expected IdleSuspendPreconditionError, got %T", err)
+		assert.Equal(t, "idle_claim_active", preErr.Predicate)
+
+		// Once the claim lease expires, ClaimStalledSuspend succeeds.
+		expiredAt := time.Now().UTC().Add(-time.Second)
+		require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).
+			SetIdleSuspendClaimUntil(expiredAt).
+			Exec(ctx))
+		_, _, newUntil, err := s.ClaimStalledSuspend(ctx, a.ID, store.StalledSuspendCondition{
+			RunID:    a.RunID,
+			ClaimTTL: 30 * time.Second,
+		})
+		require.NoError(t, err)
+		assert.True(t, newUntil.After(time.Now()))
+	})
+
+	t.Run("held start claim allowed only when AllowedStartClaimID matches and live commit succeeds", func(t *testing.T) {
+		a := makeStalled("stalled-held-start-claim")
+		claim, err := s.ClaimAgentStart(ctx, a.ID, "hub-run", store.StartClaimUser, "", time.Minute)
+		require.NoError(t, err)
+		require.NotEmpty(t, claim.ID)
+
+		// Without AllowedStartClaimID, a held start claim is rejected.
+		_, _, _, err = s.ClaimStalledSuspend(ctx, a.ID, store.StalledSuspendCondition{
+			RunID:    a.RunID,
+			ClaimTTL: 30 * time.Second,
+		})
+		require.ErrorIs(t, err, store.ErrIdleSuspendPrecondition)
+		var preErr *store.IdleSuspendPreconditionError
+		require.True(t, errors.As(err, &preErr))
+		assert.Equal(t, "start_claim_held", preErr.Predicate)
+
+		// With a mismatched AllowedStartClaimID, the held start claim is rejected.
+		_, _, _, err = s.ClaimStalledSuspend(ctx, a.ID, store.StalledSuspendCondition{
+			RunID:               a.RunID,
+			ClaimTTL:            30 * time.Second,
+			AllowedStartClaimID: "different-claim-id",
+		})
+		require.ErrorIs(t, err, store.ErrIdleSuspendPrecondition)
+		preErr = nil
+		require.True(t, errors.As(err, &preErr))
+		assert.Equal(t, "start_claim_held", preErr.Predicate)
+
+		// With matching AllowedStartClaimID, ClaimStalledSuspend succeeds.
+		_, intentAt, claimUntil, err := s.ClaimStalledSuspend(ctx, a.ID, store.StalledSuspendCondition{
+			RunID:               a.RunID,
+			ClaimTTL:            30 * time.Second,
+			AllowedStartClaimID: claim.ID,
+		})
+		require.NoError(t, err)
+
+		// Recovery (expired) still refuses a row holding a start claim, even
+		// when phase is already stopped and run_intent_at is backdated so
+		// IdleSuspendIntentIsOwn() holds.
+		expiredAt := time.Now().UTC().Add(-time.Second).Truncate(time.Microsecond)
+		require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).
+			SetPhase(string(state.PhaseStopped)).
+			SetIdleSuspendClaimUntil(expiredAt).
+			SetRunIntentAt(expiredAt.Add(-time.Second)).
+			Exec(ctx))
+		err = s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+			IfRunID:              a.RunID,
+			IfIdleSuspendRecover: &expiredAt,
+			Phase:                string(state.PhaseSuspended),
+			ContainerStatus:      "stopped",
+			SuspendReason:        string(state.SuspendReasonStalled),
+		})
+		require.ErrorIs(t, err, store.ErrIdleSuspendPrecondition)
+
+		// Restore live claim lease, run_intent_at, and running phase, and verify
+		// live stalled commit succeeds while the superseded start claim is held,
+		// and ReleaseSupersededStart subsequently releases it.
+		require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).
+			SetPhase(string(state.PhaseRunning)).
+			SetIdleSuspendClaimUntil(claimUntil).
+			SetRunIntentAt(intentAt).
+			Exec(ctx))
+		err = s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+			IfRunID:             a.RunID,
+			IfIdleSuspendCommit: &claimUntil,
+			Phase:               string(state.PhaseSuspended),
+			ContainerStatus:     "stopped",
+			SuspendReason:       string(state.SuspendReasonStalled),
+		})
+		require.NoError(t, err)
+
+		released, err := s.ReleaseSupersededStart(ctx, a.ID, claim.ID, intentAt)
+		require.NoError(t, err)
+		assert.True(t, released)
+	})
+
+	t.Run("prior stopped run_intent is allowed and returned as prior while active claim still blocks competing replica", func(t *testing.T) {
+		a := makeStalled("stalled-prior-stopped")
+		userStopAt, err := s.SetRunIntent(ctx, a.ID, store.RunIntentStopped)
+		require.NoError(t, err)
+
+		prior, intentAt, claimUntil, err := s.ClaimStalledSuspend(ctx, a.ID, store.StalledSuspendCondition{
+			RunID:    a.RunID,
+			ClaimTTL: 30 * time.Second,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, store.RunIntentStopped, prior)
+		assert.True(t, intentAt.After(userStopAt), "stalled claim must advance run_intent_at past prior user stop")
+		assert.True(t, claimUntil.After(time.Now()))
+
+		// Competing stalled claim on another replica is still rejected via idle_claim_active.
+		_, _, _, err = s.ClaimStalledSuspend(ctx, a.ID, store.StalledSuspendCondition{
+			RunID:    a.RunID,
+			ClaimTTL: 30 * time.Second,
+		})
+		require.ErrorIs(t, err, store.ErrIdleSuspendPrecondition)
+		var preErr *store.IdleSuspendPreconditionError
+		require.True(t, errors.As(err, &preErr))
+		assert.Equal(t, "idle_claim_active", preErr.Predicate)
+
+		// After clearing the claim on dispatch failure (without reverting run_intent),
+		// run_intent stays stopped with the newer timestamp and the claim is cleared.
+		require.NoError(t, s.ClearIdleSuspendClaim(ctx, a.ID))
+		after, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.RunIntentStopped, after.RunIntent)
+		require.NotNil(t, after.RunIntentAt)
+		assert.True(t, after.RunIntentAt.After(userStopAt))
+		assert.Nil(t, after.IdleSuspendClaimUntil)
+		assert.Empty(t, after.AutoSuspendClaimReason)
+	})
+}

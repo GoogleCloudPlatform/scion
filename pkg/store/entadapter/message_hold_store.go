@@ -602,7 +602,7 @@ func (s *BrokerDispatchStore) HoldMessageAwaitingSession(ctx context.Context, p 
 				ClearNotReached().
 				ClearNotReachedAt().
 				ClearDispatchedAt()
-			if msgRow.HoldLaunchID == nil || *msgRow.HoldLaunchID == "" {
+			if p.RebindLaunchID || msgRow.HoldLaunchID == nil || *msgRow.HoldLaunchID == "" {
 				upd = setOrClearHoldLaunchID(upd, agentRow.RunID)
 			}
 			if p.DeliveryOutcome != "" {
@@ -985,7 +985,7 @@ func (s *BrokerDispatchStore) ExpireHeldMessagesForAgent(ctx context.Context, ag
 			if err != nil {
 				return err
 			}
-			// Held awaiting_session rows survive an in-flight idle-suspend claim
+			// Held awaiting_session rows survive an in-flight auto-suspend claim
 			// (across transient stopping/stopped/error container exit reports on
 			// any replica) and rest across phase=suspended (any suspend_reason)
 			// so resume or auto-wake can re-drive them (ptone/scion#8363).

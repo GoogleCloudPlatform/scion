@@ -26,6 +26,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -78,8 +79,9 @@ func dispatchMessageIDFromContext(ctx context.Context) string {
 const maxMessageFailuresPerReport = 50
 
 const (
-	messageFailureCodeAwaitingSession = "awaiting_session"
-	messageFailureReasonNotReady      = "not_ready"
+	messageFailureCodeAwaitingSession       = "awaiting_session"
+	messageFailureReasonNotReady            = "not_ready"
+	messageFailureReasonContainerNotRunning = "container_not_running"
 )
 
 // Hold-until-session bounds (ptone/scion#7881; H2 confirmed). Variables so
@@ -348,6 +350,82 @@ func (s *Server) applyBrokerMessageFailureOutcome(ctx context.Context, brokerID 
 		return brokerFailureIgnored
 	}
 
+	// Hold-until-resume / ready CAS (ptone/scion#9593): when a broker reports
+	// code=awaiting_session with reason=container_not_running for a provably
+	// pre-paste async buffer flush failure, transition the pending/dispatched
+	// row into durable hold instead of failing it:
+	//   - If the agent is auto-suspending or suspended (any reason), hold with
+	//     hold_kind=suspended (aligned with ptone/scion#8363) and trigger a
+	//     background auto-wake when policy allows (AutoWakes + idle_suspend).
+	//   - If the agent has already restarted (provisioning/starting/running
+	//     and not auto-suspending), hold with hold_kind=ready (rebinding
+	//     hold_launch_id to the new RunID) and immediately nudge redrive.
+	//   - Otherwise (deleted, stopped/error/halted, held, or cap reached),
+	//     fall through to FailUndeliveredMessage.
+	isContainerNotRunning := f.Code == messageFailureCodeAwaitingSession &&
+		strings.EqualFold(strings.TrimSpace(f.Reason), messageFailureReasonContainerNotRunning)
+	if isContainerNotRunning &&
+		(msg.DispatchState == store.MessageDispatchDispatched || msg.DispatchState == store.MessageDispatchPending) {
+		autoSuspending := s.isHubAutoSuspending(agent)
+		targetPhase := state.Phase(agent.Phase)
+		var holdKind string
+		var holdTTL time.Duration
+		var outcomeJSON string
+		switch {
+		case autoSuspending || targetPhase == state.PhaseSuspended:
+			holdKind = store.MessageHoldKindSuspended
+			holdTTL = s.messageSuspendedHoldTTL()
+		case heldMessageTargetPhaseEligible(agent.Phase):
+			holdKind = store.MessageHoldKindReady
+			holdTTL = s.messageReadyHoldTTL()
+			outcomeJSON = `{"outcome":"not_ready","stage":"ready"}`
+		}
+		if holdKind != "" {
+			finCtx, finCancel := finalizationContext(ctx)
+			held, hErr := s.store.HoldMessageAwaitingSession(finCtx, store.HoldMessageParams{
+				MessageID:       msg.ID,
+				AgentID:         agent.ID,
+				HoldTTL:         holdTTL,
+				MaxHeld:         s.heldMessagesCap(),
+				HoldKind:        holdKind,
+				DeliveryOutcome: outcomeJSON,
+				RebindLaunchID:  true,
+			})
+			finCancel()
+			if hErr != nil {
+				slog.Error("message-failures: hold container_not_running CAS failed",
+					"broker_id", brokerID, "message_id", msg.ID, "agent_id", agent.ID, "hold_kind", holdKind, "error", hErr)
+			} else if held {
+				if s.messageLog != nil {
+					s.messageLog.Info("message held after async container_not_running flush failure",
+						"message_id", msg.ID,
+						"agent_id", agent.ID,
+						"project_id", agent.ProjectID,
+						"broker_id", brokerID,
+						"hold_kind", holdKind,
+					)
+				}
+				if holdKind == store.MessageHoldKindSuspended {
+					if s.shouldQueueAutoWake(agent) {
+						s.queueAutoWake(agent, autoWakeItem{
+							key: "held-redrive:" + agent.ID,
+							deliver: func(wctx context.Context, woken *store.Agent, stillInit bool) {
+								if !stillInit {
+									s.maybeScheduleHeldMessageRedriveIfReady(wctx, woken.ID)
+								}
+								s.maybeScheduleHeldMessageRedriveIfConnected(woken.ID)
+							},
+						})
+					}
+				} else {
+					s.maybeScheduleHeldMessageRedriveIfReady(ctx, agent.ID)
+					s.maybeScheduleHeldMessageRedriveIfConnected(agent.ID)
+				}
+				return brokerFailureHeld
+			}
+		}
+	}
+
 	// Hold-until-ready CAS (ptone/scion#10319, W3; design §3.2/§3.3): when a
 	// broker reports code=awaiting_session with reason=not_ready (e.g.
 	// in-container not_ready_timeout), hold the pending/dispatched row with
@@ -437,6 +515,8 @@ func (s *Server) applyBrokerMessageFailureOutcome(ctx context.Context, brokerID 
 	reason := sanitizeFailureReason(f.Reason)
 	if isNotReady {
 		reason = "agent harness did not become ready"
+	} else if isContainerNotRunning {
+		reason = "agent container is not running"
 	} else if reason == "" {
 		reason = "broker delivery failed after buffering"
 	}

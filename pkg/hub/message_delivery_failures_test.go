@@ -34,6 +34,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
@@ -1050,4 +1051,170 @@ func (w *casLossDeliveryStore) MarkMessageUnconfirmed(ctx context.Context, id st
 		}
 	}
 	return w.Store.MarkMessageUnconfirmed(ctx, id, outcome)
+}
+
+// TestBufferedFlushFailure_ContainerNotRunning_HoldsAndAutoWakes verifies
+// Gap 1 Option A (ptone/scion#9593): when a broker reports a provably pre-paste
+// async buffer flush failure (code=awaiting_session, reason=container_not_running),
+// the hub holds the row instead of failing it:
+//   - suspended(stalled) with idle_suspend enabled -> hold_kind=suspended + auto-wake
+//   - already restarted on a new RunID -> hold_kind=ready + rebind + immediate redrive
+//   - suspended(user) -> hold_kind=suspended (no auto-wake)
+//   - stopped -> falls through to FailUndeliveredMessage ("agent container is not running")
+func TestBufferedFlushFailure_ContainerNotRunning_HoldsAndAutoWakes(t *testing.T) {
+	t.Run("suspended_stalled_holds_and_triggers_auto_wake", func(t *testing.T) {
+		srv, s, _, sender, target, _, disp := deliverySetup(t)
+		setIdleSuspendExperiment(t, srv, true)
+		ctx := context.Background()
+
+		_, err := s.SetAgentRunID(ctx, target.ID, "run-before-suspend", nil)
+		require.NoError(t, err)
+		target, err = s.GetAgent(ctx, target.ID)
+		require.NoError(t, err)
+
+		res, dmErr := srv.ExecuteAgentDM(ctx, deliveryDMInput(sender, target, "buffered before stalled suspend"))
+		require.Nil(t, dmErr)
+		require.Len(t, disp.getCalls(), 1)
+
+		// Target auto-suspends (stalled) before the broker's debounce buffer flushes.
+		require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+			Phase:         string(state.PhaseSuspended),
+			SuspendReason: string(state.SuspendReasonStalled),
+		}))
+
+		// Install a wake-capable dispatcher so auto-wake can resume target.
+		wakeDisp := newStalledRaceDispatcher()
+		srv.SetDispatcher(wakeDisp)
+
+		rr, resp := postMessageFailures(t, srv, target.RuntimeBrokerID, target.RuntimeBrokerID, messageDeliveryFailure{
+			MessageID: res.MessageID,
+			AgentID:   target.Slug,
+			ProjectID: target.ProjectID,
+			Code:      messageFailureCodeAwaitingSession,
+			Reason:    messageFailureReasonContainerNotRunning,
+		})
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.Equal(t, 1, resp.Held)
+		assert.Equal(t, 0, resp.Marked)
+
+		// Auto-wake must resume target; once DispatchAgentStart has run, mark
+		// the woken agent running + waiting_for_input (simulating the resumed
+		// container's readiness report) so waitForAgentReady and redrive finish.
+		require.Eventually(t, func() bool {
+			return len(wakeDisp.getStartCalls()) == 1
+		}, 5*time.Second, 20*time.Millisecond, "container_not_running on suspended(stalled) must trigger background auto-wake")
+
+		require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+			Phase:    string(state.PhaseRunning),
+			Activity: string(state.ActivityWaitingForInput),
+		}))
+
+		require.Eventually(t, func() bool {
+			return wakeDisp.msgCalls.Load() >= 1
+		}, 5*time.Second, 20*time.Millisecond, "held message must be redriven after auto-wake and readiness")
+	})
+
+	t.Run("already_restarted_rebinds_launch_and_redrives_immediately", func(t *testing.T) {
+		srv, s, _, sender, target, _, disp := deliverySetup(t)
+		ctx := context.Background()
+
+		_, err := s.SetAgentRunID(ctx, target.ID, "run-old", nil)
+		require.NoError(t, err)
+		target, err = s.GetAgent(ctx, target.ID)
+		require.NoError(t, err)
+
+		res, dmErr := srv.ExecuteAgentDM(ctx, deliveryDMInput(sender, target, "buffered before quick restart"))
+		require.Nil(t, dmErr)
+		require.Len(t, disp.getCalls(), 1)
+
+		// Target auto-suspended and restarted under a new RunID before /message-failures arrived.
+		_, err = s.SetAgentRunID(ctx, target.ID, "run-new", nil)
+		require.NoError(t, err)
+		require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+			Phase:    string(state.PhaseRunning),
+			Activity: string(state.ActivityWaitingForInput),
+		}))
+
+		rr, resp := postMessageFailures(t, srv, target.RuntimeBrokerID, target.RuntimeBrokerID, messageDeliveryFailure{
+			MessageID: res.MessageID,
+			AgentID:   target.Slug,
+			ProjectID: target.ProjectID,
+			Code:      messageFailureCodeAwaitingSession,
+			Reason:    messageFailureReasonContainerNotRunning,
+		})
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.Equal(t, 1, resp.Held)
+		assert.Equal(t, 0, resp.Marked)
+
+		require.Eventually(t, func() bool {
+			return len(disp.getCalls()) >= 2
+		}, 5*time.Second, 20*time.Millisecond, "already-restarted target must rebind hold_launch_id and redrive immediately")
+	})
+
+	t.Run("suspended_user_holds_without_auto_wake", func(t *testing.T) {
+		srv, s, _, sender, target, _, _ := deliverySetup(t)
+		setIdleSuspendExperiment(t, srv, true)
+		ctx := context.Background()
+
+		_, err := s.SetAgentRunID(ctx, target.ID, "run-user-susp", nil)
+		require.NoError(t, err)
+		target, err = s.GetAgent(ctx, target.ID)
+		require.NoError(t, err)
+
+		res, dmErr := srv.ExecuteAgentDM(ctx, deliveryDMInput(sender, target, "buffered before user suspend"))
+		require.Nil(t, dmErr)
+
+		require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+			Phase:         string(state.PhaseSuspended),
+			SuspendReason: string(state.SuspendReasonUser),
+		}))
+		wakeDisp := newStalledRaceDispatcher()
+		srv.SetDispatcher(wakeDisp)
+
+		rr, resp := postMessageFailures(t, srv, target.RuntimeBrokerID, target.RuntimeBrokerID, messageDeliveryFailure{
+			MessageID: res.MessageID,
+			AgentID:   target.Slug,
+			ProjectID: target.ProjectID,
+			Code:      messageFailureCodeAwaitingSession,
+			Reason:    messageFailureReasonContainerNotRunning,
+		})
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.Equal(t, 1, resp.Held)
+		assert.Equal(t, 0, resp.Marked)
+
+		row, err := s.GetMessage(ctx, res.MessageID)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchAwaitingSession, row.DispatchState)
+		assert.Equal(t, store.MessageHoldKindSuspended, row.HoldKind)
+		assert.Empty(t, wakeDisp.getStartCalls(), "user-suspended target must NOT auto-wake")
+	})
+
+	t.Run("stopped_target_falls_through_to_failed", func(t *testing.T) {
+		srv, s, _, sender, target, _, _ := deliverySetup(t)
+		ctx := context.Background()
+
+		res, dmErr := srv.ExecuteAgentDM(ctx, deliveryDMInput(sender, target, "buffered before stop"))
+		require.Nil(t, dmErr)
+
+		require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+			Phase: string(state.PhaseStopped),
+		}))
+
+		rr, resp := postMessageFailures(t, srv, target.RuntimeBrokerID, target.RuntimeBrokerID, messageDeliveryFailure{
+			MessageID: res.MessageID,
+			AgentID:   target.Slug,
+			ProjectID: target.ProjectID,
+			Code:      messageFailureCodeAwaitingSession,
+			Reason:    messageFailureReasonContainerNotRunning,
+		})
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		assert.Equal(t, 0, resp.Held)
+		assert.Equal(t, 1, resp.Marked)
+
+		row, err := s.GetMessage(ctx, res.MessageID)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchFailed, row.DispatchState)
+		require.NotNil(t, row.DispatchFailureReason)
+		assert.Equal(t, "agent container is not running", *row.DispatchFailureReason)
+	})
 }

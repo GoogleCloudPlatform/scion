@@ -255,6 +255,7 @@ var (
 		{Name: "last_delivery_at", Type: field.TypeTime, Nullable: true},
 		{Name: "last_attached_at", Type: field.TypeTime, Nullable: true},
 		{Name: "idle_suspend_claim_until", Type: field.TypeTime, Nullable: true},
+		{Name: "auto_suspend_claim_reason", Type: field.TypeString, Nullable: true},
 		{Name: "project_id", Type: field.TypeUUID},
 	}
 	// AgentsTable holds the schema information for the "agents" table.
@@ -265,7 +266,7 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "agents_projects_agents",
-				Columns:    []*schema.Column{AgentsColumns[105]},
+				Columns:    []*schema.Column{AgentsColumns[106]},
 				RefColumns: []*schema.Column{ProjectsColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
@@ -284,17 +285,17 @@ var (
 			{
 				Name:    "agent_slug_project_id",
 				Unique:  true,
-				Columns: []*schema.Column{AgentsColumns[3], AgentsColumns[105]},
+				Columns: []*schema.Column{AgentsColumns[3], AgentsColumns[106]},
 			},
 			{
 				Name:    "agent_project_id_owner_id",
 				Unique:  false,
-				Columns: []*schema.Column{AgentsColumns[105], AgentsColumns[8]},
+				Columns: []*schema.Column{AgentsColumns[106], AgentsColumns[8]},
 			},
 			{
 				Name:    "agent_project_id_created_by",
 				Unique:  false,
-				Columns: []*schema.Column{AgentsColumns[105], AgentsColumns[7]},
+				Columns: []*schema.Column{AgentsColumns[106], AgentsColumns[7]},
 			},
 			{
 				Name:    "agent_owner_id_phase_activity",

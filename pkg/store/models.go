@@ -296,9 +296,10 @@ type Agent struct {
 	// container; IdleSuspendClaimUntil is the lease expiry of an in-flight
 	// idle auto-suspend. Internal bookkeeping, untagged like the
 	// start_claim_* columns; UpdateAgent and CreateAgent never write them.
-	LastDeliveryAt        *time.Time `json:"-"`
-	LastAttachedAt        *time.Time `json:"-"`
-	IdleSuspendClaimUntil *time.Time `json:"-"`
+	LastDeliveryAt         *time.Time `json:"-"`
+	LastAttachedAt         *time.Time `json:"-"`
+	IdleSuspendClaimUntil  *time.Time `json:"-"`
+	AutoSuspendClaimReason string     `json:"-"`
 	// IdleSuspendClaimActive is true when MarkAgentDelivery observed an
 	// unexpired IdleSuspendClaimUntil against the store clock (storeNow) on
 	// this snapshot. Populated by MarkAgentDelivery so hub callers do not
@@ -2903,10 +2904,10 @@ type PrepareOrHoldResult struct {
 }
 
 // MessageHoldKind values stored in messages.hold_kind (ptone/scion#10319,
-// ptone/scion#8363). Empty (SQL NULL) represents the original Conduit session
-// hold; "ready" holds a message until the agent's harness becomes ready
-// (AcceptsInput); "suspended" queues a message for a suspended agent until it
-// resumes and becomes ready.
+// ptone/scion#8363, ptone/scion#9593). Empty (SQL NULL) represents the original
+// Conduit session hold; "ready" holds a message until the agent's harness
+// becomes ready (AcceptsInput); "suspended" queues a message for an
+// auto-suspending or suspended agent until it resumes and becomes ready.
 const (
 	MessageHoldKindSession                = ""
 	MessageHoldKindReady                  = "ready"
@@ -2930,6 +2931,10 @@ type HoldMessageParams struct {
 	HoldKind string
 	// DeliveryOutcome, when non-empty, is persisted alongside the hold transition.
 	DeliveryOutcome string
+	// RebindLaunchID, when true (proof-free holds), refreshes hold_launch_id to
+	// the agent's current RunID even if an earlier RunID was stamped before a
+	// suspend/restart cycle (ptone/scion#9593).
+	RebindLaunchID bool
 }
 
 // DeliveryOutcome is the parsed JSON stored in messages.delivery_outcome

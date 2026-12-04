@@ -245,6 +245,7 @@ func (s *AgentStore) ClaimAgentStart(ctx context.Context, agentID, owner string,
 			SetRunIntentAt(intentAt).
 			SetRunIntentMarkedAt(intentAt).
 			ClearIdleSuspendClaimUntil().
+			ClearAutoSuspendClaimReason().
 			Save(ctx); err != nil {
 			return false, mapError(err)
 		}
@@ -622,6 +623,7 @@ func (s *AgentStore) ClaimAgentReincarnation(ctx context.Context, agentID string
 			SetReincarnationState(store.ReincarnationStatePending).
 			SetReincarnationUpdatedAt(at).
 			ClearIdleSuspendClaimUntil().
+			ClearAutoSuspendClaimReason().
 			SetStateVersion(newVersion).
 			SetUpdated(now).
 			Save(ctx)

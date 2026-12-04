@@ -34,6 +34,12 @@ import (
 // verified delivery times out waiting for harness readiness (not_ready_timeout).
 var ErrHarnessNotReady = errors.New("not_ready")
 
+// ErrContainerNotRunning reports that message delivery failed provably before
+// any paste occurred because the target container was stopped or absent
+// (ptone/scion#9593). Never wrapped on post-paste / PartialDeliveryError or
+// ambiguous post-start exec failures.
+var ErrContainerNotRunning = errors.New("container is not running")
+
 const (
 	deliverCapsProbeTimeout = 5 * time.Second
 	maxDeliverCapsEntries   = 1024
@@ -321,10 +327,10 @@ func (m *AgentManager) checkContainerRunningBeforeExec(ctx context.Context, cont
 			if isRunningAgentInfo(a) {
 				return nil
 			}
-			return fmt.Errorf("container %s is not running (status: %s)", containerID, a.ContainerStatus)
+			return fmt.Errorf("container %s is not running (status: %s): %w", containerID, a.ContainerStatus, ErrContainerNotRunning)
 		}
 	}
-	return fmt.Errorf("container %s %w", containerID, runtime.ErrContainerNotFound)
+	return fmt.Errorf("container %s %w: %w", containerID, runtime.ErrContainerNotFound, ErrContainerNotRunning)
 }
 
 // deliverViaSciontool runs `sciontool deliver` inside containerID in a single

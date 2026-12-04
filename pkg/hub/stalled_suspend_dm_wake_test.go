@@ -207,7 +207,9 @@ func TestStalledAutoSuspend_DM_StoppingPhase_WakesAndDelivers(t *testing.T) {
 
 	// Simulate broker heartbeat reporting phase=stopping before suspend commits.
 	require.NoError(t, s.UpdateAgentStatus(context.Background(), target.ID, store.AgentStatusUpdate{
-		Phase: string(state.PhaseStopping),
+		Phase:        string(state.PhaseStopping),
+		ReportSource: store.StatusReportSourceRuntime,
+		ReportRunID:  target.RunID,
 	}))
 	stoppingRow, err := s.GetAgent(context.Background(), target.ID)
 	require.NoError(t, err)
@@ -2297,6 +2299,19 @@ func (w *swapIntentPauseStore) SwapAutoSuspendRunIntent(ctx context.Context, id 
 	return w.Store.SwapAutoSuspendRunIntent(ctx, id, newIntent, requireSuspendPolicyAuto)
 }
 
+func (w *swapIntentPauseStore) ClaimStalledSuspend(ctx context.Context, id string, cond store.StalledSuspendCondition) (store.RunIntent, time.Time, time.Time, error) {
+	if w.fault.Active() {
+		w.once.Do(func() { close(w.entered) })
+		select {
+		case <-w.release:
+		case <-ctx.Done():
+			return "", time.Time{}, time.Time{}, ctx.Err()
+		}
+		return "", time.Time{}, time.Time{}, store.ErrAgentNeverSuspend
+	}
+	return w.Store.ClaimStalledSuspend(ctx, id, cond)
+}
+
 // TestStalledAutoSuspend_NeverSuspendPreconditionAbort_DoesNotRefuseConcurrentDM
 // verifies O1: autoSuspendAgent registers the in-flight tracker only after the
 // claim/intent swap succeeds, so a precondition abort (e.g. never-suspend)
@@ -2367,4 +2382,110 @@ func TestStalledAutoSuspend_NeverSuspendPreconditionAbort_DoesNotRefuseConcurren
 	assert.Equal(t, AgentDMAccepted, res.Outcome)
 	assert.Empty(t, disp.getStartCalls())
 	assert.Equal(t, int32(1), disp.msgCalls.Load())
+}
+
+// TestStalledAutoSuspend_CrossReplicaClaim_BlocksAndWakesDM verifies Gap 2
+// (ptone/scion#9593): when Replica A claims a stalled auto-suspend and blocks
+// in DispatchAgentStop, Replica B (sharing the same store, with an empty local
+// autoSuspending tracker) sees the cross-replica DB claim via MarkAgentDelivery
+// / isHubAutoSuspending, waits for Replica A to settle, auto-wakes the agent,
+// and delivers the DM without dispatching into the stopping container.
+func TestStalledAutoSuspend_CrossReplicaClaim_BlocksAndWakesDM(t *testing.T) {
+	replicaA, s, sender, target, disp := setupStalledDMFixtures(t, true)
+	ctx := context.Background()
+
+	// Construct Replica B sharing the exact same store (and empty local autoSuspending tracker).
+	replicaB, err := newTestHubServer(t, testServerConfig(), s)
+	require.NoError(t, err)
+	replicaB.SetHubID("test-hub-id")
+	waitUserScopedDataSweep(t, replicaB)
+	setIdleSuspendExperiment(t, replicaB, true)
+	replicaB.SetDispatcher(disp)
+
+	// Pre-read target on Replica B BEFORE Replica A claims (worst-case stale snapshot).
+	staleTargetForB, err := s.GetAgent(ctx, target.ID)
+	require.NoError(t, err)
+
+	suspendDone := make(chan bool, 1)
+	go func() {
+		suspendDone <- replicaA.autoSuspendAgent(ctx, disp, target, state.SuspendReasonStalled)
+	}()
+
+	select {
+	case <-disp.stopEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for Replica A to enter DispatchAgentStop")
+	}
+
+	// Confirm Replica B has no local tracker entry, yet the DB claim is active with reason "stalled".
+	assert.False(t, replicaB.autoSuspending.isActive(target.ID), "Replica B must not have a local autoSuspending entry")
+	midRow, err := s.GetAgent(ctx, target.ID)
+	require.NoError(t, err)
+	assert.True(t, midRow.IdleSuspendClaimActive, "cross-replica claim must be visible in store")
+	assert.Equal(t, string(state.SuspendReasonStalled), midRow.AutoSuspendClaimReason)
+
+	dmDone := make(chan struct {
+		res *AgentDMResult
+		err *AgentDMError
+	}, 1)
+	go func() {
+		res, dmErr := replicaB.ExecuteAgentDM(ctx, awAgentDMInput(sender, staleTargetForB, "cross-replica dm during stalled suspend"))
+		dmDone <- struct {
+			res *AgentDMResult
+			err *AgentDMError
+		}{res: res, err: dmErr}
+	}()
+
+	// Give Replica B time to hit the store claim and park in settle wait — it must NOT dispatch yet.
+	time.Sleep(80 * time.Millisecond)
+	assert.Equal(t, int32(0), disp.msgCalls.Load(), "Replica B must NOT dispatch DM into stopping container")
+
+	// Release Replica A's stop; Replica A records suspended(stalled) and clears the claim.
+	close(disp.releaseStop)
+	require.True(t, <-suspendDone, "Replica A stalled auto-suspend must succeed")
+
+	select {
+	case out := <-dmDone:
+		require.Nil(t, out.err, "Replica B DM must succeed via settle-then-auto-wake")
+		require.NotNil(t, out.res)
+		assert.Equal(t, AgentDMAccepted, out.res.Outcome)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for Replica B DM to settle and auto-wake")
+	}
+
+	assert.Len(t, disp.getStartCalls(), 1, "Replica B must wake the stalled-suspended agent once")
+	assert.Equal(t, int32(1), disp.msgCalls.Load(), "DM must be delivered exactly once after wake")
+}
+
+// TestStalledAutoSuspend_RecoveryPreservesStalledReason verifies that when a
+// hub replica crashes mid-stalled-suspend and recovery settles the expired
+// claim, the recorded SuspendReason is "stalled" (from auto_suspend_claim_reason)
+// rather than hardcoded "idle".
+func TestStalledAutoSuspend_RecoveryPreservesStalledReason(t *testing.T) {
+	srv, s, _, target, _ := setupStalledDMFixtures(t, true)
+	ctx := context.Background()
+
+	_, _, claimUntil, err := s.ClaimStalledSuspend(ctx, target.ID, store.StalledSuspendCondition{
+		RunID:    target.RunID,
+		ClaimTTL: 20 * time.Millisecond,
+	})
+	require.NoError(t, err)
+	require.False(t, claimUntil.IsZero())
+
+	// Simulate the container stopping while the claiming replica crashed before commit.
+	require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+		Phase:        string(state.PhaseStopped),
+		ReportSource: store.StatusReportSourceRuntime,
+		ReportRunID:  target.RunID,
+	}))
+
+	// Wait for the short claim lease to expire, then run recovery.
+	time.Sleep(40 * time.Millisecond)
+	srv.recoverIdleSuspendClaims(ctx)
+
+	recovered, err := s.GetAgent(ctx, target.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.PhaseSuspended), recovered.Phase)
+	assert.Equal(t, string(state.SuspendReasonStalled), recovered.SuspendReason,
+		"recovery must preserve suspend_reason=stalled from auto_suspend_claim_reason")
 }

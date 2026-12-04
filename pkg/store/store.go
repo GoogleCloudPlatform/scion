@@ -1089,6 +1089,17 @@ type AgentStore interface {
 	// claimUntil). Returns ErrIdleSuspendPrecondition when any guard fails.
 	ClaimIdleSuspend(ctx context.Context, agentID string, cond IdleSuspendCondition) (prior RunIntent, at time.Time, claimUntil time.Time, err error)
 
+	// ClaimStalledSuspend atomically checks that agentID still satisfies cond on
+	// the locked row (phase=running, activity=stalled, stalled_from_activity !=
+	// initializing, matching run_id, stale live work, no start/delete/
+	// reincarnation/active auto-suspend claim, and suspend_policy != never when
+	// RequireSuspendPolicyAuto is true), swaps run_intent to stopped, sets
+	// idle_suspend_claim_until to storeNow+cond.ClaimTTL, and records
+	// auto_suspend_claim_reason="stalled". Returns ErrAgentNeverSuspend when
+	// blocked by never_suspend, or ErrIdleSuspendPrecondition when any other
+	// guard fails (ptone/scion#9593).
+	ClaimStalledSuspend(ctx context.Context, agentID string, cond StalledSuspendCondition) (prior RunIntent, at time.Time, claimUntil time.Time, err error)
+
 	// ListExpiredIdleSuspendClaims returns non-deleted agents whose
 	// idle_suspend_claim_until is set and has expired on the store clock, with
 	// run_intent=stopped and phase stopping, stopped or error: idle suspends

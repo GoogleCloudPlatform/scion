@@ -6031,12 +6031,19 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id, project
 			}
 			msgCtx = agent.WithDeliveryFailureHandler(msgCtx, func(deliveryErr error) {
 				f := failure
-				if errors.Is(deliveryErr, agent.ErrAwaitingSession) {
+				switch {
+				case errors.Is(deliveryErr, agent.ErrContainerNotRunning):
 					f.Code = hubclient.MessageFailureCodeAwaitingSession
-				}
-				if errors.Is(deliveryErr, agent.ErrHarnessNotReady) {
+					f.Reason = "container_not_running"
+				case errors.Is(deliveryErr, agent.ErrHarnessNotReady):
+					if errors.Is(deliveryErr, agent.ErrAwaitingSession) {
+						f.Code = hubclient.MessageFailureCodeAwaitingSession
+					}
 					f.Reason = "not_ready"
-				} else {
+				default:
+					if errors.Is(deliveryErr, agent.ErrAwaitingSession) {
+						f.Code = hubclient.MessageFailureCodeAwaitingSession
+					}
 					f.Reason = "broker delivery failed: " + deliveryErr.Error()
 				}
 				go s.reportMessageFailure(connName, f)
