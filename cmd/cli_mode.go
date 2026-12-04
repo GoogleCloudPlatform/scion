@@ -80,6 +80,10 @@ func warnRemovedMode(source string) {
 // (ptone/scion#7171). Human/admin-only: acknowledging an unverified bind-mount
 // hold must never be callable by an agent token; Hub also enforces session-only
 // admin authorization.
+//
+// Deliberately absent: "project.migrate-workspace" (ptone/scion#10857).
+// Human-mode only: operator-managed workspace migration that changes sibling
+// agents' workspace layout; the Hub route also refuses agent identities.
 var agentAllowed = map[string]bool{
 	"create":                      true,
 	"delete":                      true,

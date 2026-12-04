@@ -201,6 +201,7 @@ The existing `TestCheckAgentContainerContext` tests should be extended to cover 
 | `project jira unbind` | Y | - (mutating Jira binding, session-only, ptone/scion#10054) |
 | `project jira verify` | Y | - (mutating Jira verification, session-only, ptone/scion#10054) |
 | `project leave` | Y | - (an agent must not drop its user's membership; the hub also refuses agent credentials, ptone/scion#7494) |
+| `project migrate-workspace` | Y | - (operator-managed workspace migration, destructive to sibling agents' environment; the hub also refuses agent credentials, ptone/scion#10857) |
 | `harness-config` (all) | Y | - |
 | `hub status` | Y | Y (runtime: only with a target-hub profile for another hub, ptone/scion#4240) |
 | `hub profile` (`add`, `list`, `show`, `remove`) | Y | Y (`add`/`show`/`remove` refuse a profile for the agent's own hub) |
