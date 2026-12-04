@@ -29,6 +29,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1280,12 +1281,16 @@ func TestJiraWebhookIngress_TransientASAPoolErrorReturns500(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	dbErr := errors.New("asa pool db blip")
 
+	var failASA atomic.Bool
 	srv, rawStore, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
 		return &hubstorefakes.HookStore{
 			Store: inner,
 			Fault: f,
-			OnListJiraServiceAccounts: func(_ context.Context) ([]store.JiraServiceAccount, error) {
-				return nil, dbErr
+			OnListJiraServiceAccounts: func(ctx context.Context) ([]store.JiraServiceAccount, error) {
+				if failASA.Load() {
+					return nil, dbErr
+				}
+				return inner.ListJiraServiceAccounts(ctx)
 			},
 		}
 	})
@@ -1349,6 +1354,7 @@ func TestJiraWebhookIngress_TransientASAPoolErrorReturns500(t *testing.T) {
 
 	// Failing ListJiraServiceAccounts must answer 500 (retryable) and enqueue nothing.
 	srv.invalidateJiraSelfActorCache()
+	failASA.Store(true)
 	fault.Arm()
 	rec := postDelivery("deliv-asa-blip-1", "712020:human")
 	assert.Equal(t, http.StatusInternalServerError, rec.Code, "transient ASA-pool error must answer 500 so Jira retries, got %d: %s", rec.Code, rec.Body.String())
@@ -1358,7 +1364,7 @@ func TestJiraWebhookIngress_TransientASAPoolErrorReturns500(t *testing.T) {
 	assert.Empty(t, events.Items, "no trigger event should be enqueued on transient ASA-pool error")
 
 	// Healthy path: human delivery accepted (202), ASA self-actor ignored (202).
-	fault.Disarm()
+	failASA.Store(false)
 	srv.invalidateJiraSelfActorCache()
 	recOK := postDelivery("deliv-asa-healthy-human", "712020:human")
 	assert.Equal(t, http.StatusAccepted, recOK.Code, "body: %s", recOK.Body.String())
