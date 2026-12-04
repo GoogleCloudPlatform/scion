@@ -37,7 +37,7 @@ func TestPreloadUserAuthzInputs_SkipsPartiallyPopulatedMemoEntry(t *testing.T) {
 	ctx := context.Background()
 	rawStore, err := hubtestutil.OpenMigratedTestStore(t)
 	require.NoError(t, err)
-	authz := newAuthzServiceWithSeams(rawStore, slog.Default(), authzSeams{}, authzWiring{})
+	authz := newAuthzServiceWithSeams(rawStore, slog.Default(), noOpTestSeams(), authzWiring{})
 
 	u := &store.User{
 		ID:          api.NewUUID(),

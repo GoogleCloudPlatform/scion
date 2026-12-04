@@ -53,7 +53,7 @@ func TestMaterialAssociation_FactDefensiveBranches(t *testing.T) {
 	}
 	require.NoError(t, st.CreateAgent(ctx, agent))
 
-	authz := newAuthzServiceWithSeams(st, slog.Default(), authzSeams{}, authzWiring{})
+	authz := newAuthzServiceWithSeams(st, slog.Default(), noOpTestSeams(), authzWiring{})
 	h := &hubDeliveryIdentity{
 		agentID:              agentID,
 		deliveryProjectID:    projectID,
@@ -120,7 +120,7 @@ func TestMaterialAssociation_FactDefensiveBranches(t *testing.T) {
 		assert.Equal(t, "delivery item scope does not match the association", detail)
 	})
 	t.Run("store_unavailable", func(t *testing.T) {
-		holds, detail := newAuthzServiceWithSeams(nil, slog.Default(), authzSeams{}, authzWiring{}).materialAssociationFact(ctx, h, rule, res)
+		holds, detail := newAuthzServiceWithSeams(nil, slog.Default(), noOpTestSeams(), authzWiring{}).materialAssociationFact(ctx, h, rule, res)
 		assert.False(t, holds)
 		assert.Contains(t, detail, "store not available")
 	})

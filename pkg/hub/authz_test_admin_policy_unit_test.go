@@ -80,7 +80,7 @@ func TestTestAdminPolicy_CageWithoutKindCache(t *testing.T) {
 	_, err = s.CreateTestAdminUser(ctx, testAdmin, superRD.ID)
 	require.NoError(t, err)
 
-	svc := newAuthzServiceWithSeams(s, slog.Default(), authzSeams{}, authzWiring{
+	svc := newAuthzServiceWithSeams(s, slog.Default(), noOpTestSeams(), authzWiring{
 		TestAdminTier: TestAdminTierHooks{Enabled: func(string) bool { return true }, Now: time.Now},
 	})
 	svc.store = s // the plain store: no clamp, no kind cache

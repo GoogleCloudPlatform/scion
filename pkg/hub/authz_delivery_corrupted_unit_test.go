@@ -57,7 +57,7 @@ func TestHubDelivery_CorruptedCredentialsRefused(t *testing.T) {
 	}
 	require.NoError(t, st.CreateAgent(ctx, ag))
 
-	authz := newAuthzServiceWithSeams(st, slog.Default(), authzSeams{}, authzWiring{})
+	authz := newAuthzServiceWithSeams(st, slog.Default(), noOpTestSeams(), authzWiring{})
 	failing := newAuthzServiceWithSeams(&hubstorefakes.HookStore{
 		Store: st,
 		OnGetUser: func(context.Context, string) (*store.User, error) {
@@ -66,7 +66,7 @@ func TestHubDelivery_CorruptedCredentialsRefused(t *testing.T) {
 		OnGetAgent: func(context.Context, string) (*store.Agent, error) {
 			return nil, errors.New("injected agent error")
 		},
-	}, slog.Default(), authzSeams{}, authzWiring{})
+	}, slog.Default(), noOpTestSeams(), authzWiring{})
 
 	baseIdentity := func() *hubDeliveryIdentity {
 		return &hubDeliveryIdentity{

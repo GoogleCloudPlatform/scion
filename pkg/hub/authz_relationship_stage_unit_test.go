@@ -58,7 +58,7 @@ func TestRelationshipProjectAccess_StagePlacement(t *testing.T) {
 			return st.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, scopeIDs)
 		},
 	}
-	authz := newAuthzServiceWithSeams(counting, slog.Default(), authzSeams{}, authzWiring{})
+	authz := newAuthzServiceWithSeams(counting, slog.Default(), noOpTestSeams(), authzWiring{})
 
 	u := principal.NewAuthenticatedUser(userID, "rpa-stage-user@test.local", "User", store.UserRoleMember, "web")
 	pc := authz.principalContext(u)

@@ -22,43 +22,10 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
-	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
-	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
-	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-type withStoreStubClassifier struct{}
-
-func (withStoreStubClassifier) Contexts(principal.Identity) (authzkernel.PrincipalContext, principal.CredentialContext, bool) {
-	return authzkernel.PrincipalContext{}, principal.CredentialContext{}, false
-}
-func (withStoreStubClassifier) LegacyPreSplitAgentJWT(principal.AgentIdentity) bool { return false }
-func (withStoreStubClassifier) EffectSource(principal.Identity) (hubdeps.EffectSourceKind, string) {
-	return hubdeps.EffectSourceNone, ""
-}
-
-type withStoreStubAttestor struct{}
-
-func (withStoreStubAttestor) AncestryIsHubAttested(principal.Identity) bool { return false }
-
-type withStoreStubCallers struct{}
-
-func (withStoreStubCallers) Identity(context.Context) principal.Identity     { return nil }
-func (withStoreStubCallers) User(context.Context) principal.UserIdentity     { return nil }
-func (withStoreStubCallers) Broker(context.Context) principal.BrokerIdentity { return nil }
-func (withStoreStubCallers) ViewAsMember(context.Context) (string, bool)     { return "", false }
-func (withStoreStubCallers) Route(context.Context) string                    { return "" }
-
-type withStoreStubIdentities struct{}
-
-func (withStoreStubIdentities) StoredAgent(*store.Agent) principal.AgentIdentity { return nil }
-func (withStoreStubIdentities) AgentToken(string, string, []string, []principal.AgentTokenScope) principal.AgentIdentity {
-	return nil
-}
 
 // TestAuthzService_WithStorePreservesWiringAndFields ensures that
 // (*AuthzService).withStore constructs the tx-scoped service through
@@ -78,13 +45,7 @@ func TestAuthzService_WithStorePreservesWiringAndFields(t *testing.T) {
 			deniedCalled = true
 		},
 	}
-	seams := authzSeams{
-		Classifier: withStoreStubClassifier{},
-		Attestor:   withStoreStubAttestor{},
-		Callers:    withStoreStubCallers{},
-		Identities: withStoreStubIdentities{},
-	}
-	base := newAuthzServiceWithSeams(st, slog.Default(), seams, w)
+	base := newAuthzServiceWithSeams(st, slog.Default(), noOpTestSeams(), w)
 	base.DecisionAuditSampleRate = 0.42
 	cloned := base.withStore(st)
 	require.NotNil(t, cloned)
