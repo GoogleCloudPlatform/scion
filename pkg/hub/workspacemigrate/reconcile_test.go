@@ -606,3 +606,298 @@ func TestResolve_RetryAndAbandon(t *testing.T) {
 		}
 	})
 }
+
+type hookMoveMover struct {
+	OSMover
+	onMove     func(ctx context.Context, paths Paths) (bool, error)
+	onRollback func(ctx context.Context, paths Paths) error
+}
+
+func (m *hookMoveMover) Move(ctx context.Context, paths Paths) (bool, error) {
+	if m.onMove != nil {
+		return m.onMove(ctx, paths)
+	}
+	return m.OSMover.Move(ctx, paths)
+}
+
+func (m *hookMoveMover) Rollback(ctx context.Context, paths Paths) error {
+	if m.onRollback != nil {
+		return m.onRollback(ctx, paths)
+	}
+	return m.OSMover.Rollback(ctx, paths)
+}
+
+// TestLeaseFencing_RenewalNotRewoundOnTransition verifies that when a worker's
+// Move exceeds LeaseTTL (kept alive by renewal), transitioning moving ->
+// committing preserves the renewed LeaseExpiresAt rather than rewinding it to
+// the initial Start() expiry.
+func TestLeaseFencing_RenewalNotRewoundOnTransition(t *testing.T) {
+	ctx := context.Background()
+	ms, proj, paths := setupFixture(t, false)
+
+	var expiryAtMoveEnd time.Time
+	var expiryAfterCommitting time.Time
+	var migID string
+	var mu sync.Mutex
+
+	hm := &hookMoveMover{
+		onMove: func(mctx context.Context, p Paths) (bool, error) {
+			// Sleep past LeaseTTL (40ms) so renewal (every 10ms) extends the lease.
+			time.Sleep(65 * time.Millisecond)
+			moved, err := (OSMover{}).Move(mctx, p)
+			ms.mu.Lock()
+			for id, row := range ms.migrations {
+				migID = id
+				if row.LeaseExpiresAt != nil {
+					expiryAtMoveEnd = *row.LeaseExpiresAt
+				}
+			}
+			ms.mu.Unlock()
+			return moved, err
+		},
+	}
+
+	// Capture LeaseExpiresAt right after moving -> committing (inside Commit).
+	origStore := ms
+	var observedBeforeCommit time.Time
+	svc := NewService(Deps{
+		Projects: origStore,
+		Agents:   origStore,
+		Migrations: &inspectCommitStore{memMigrationStore: origStore, onCommit: func(id string) {
+			origStore.mu.Lock()
+			if row := origStore.migrations[id]; row != nil && row.LeaseExpiresAt != nil {
+				mu.Lock()
+				observedBeforeCommit = *row.LeaseExpiresAt
+				expiryAfterCommitting = *row.LeaseExpiresAt
+				mu.Unlock()
+			}
+			origStore.mu.Unlock()
+		}},
+		ResolvePaths: func(_ context.Context, _ *store.Project, _ string) (Paths, error) {
+			return paths, nil
+		},
+		Mover:              hm,
+		LeaseOwner:         "replica-a",
+		LeaseTTL:           40 * time.Millisecond,
+		LeaseRenewInterval: 10 * time.Millisecond,
+		SyncExecution:      true,
+	})
+
+	res, err := svc.Start(ctx, proj, "user-1", Request{
+		TargetMode: string(store.SharingModeClonePerAgent),
+		GitRemote:  "https://github.com/org/repo",
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if res.Migration.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("state = %q, want completed", res.Migration.State)
+	}
+	if migID == "" || expiryAtMoveEnd.IsZero() || observedBeforeCommit.IsZero() {
+		t.Fatalf("failed to capture lease expiries: end=%v commit=%v", expiryAtMoveEnd, observedBeforeCommit)
+	}
+	if expiryAfterCommitting.Before(expiryAtMoveEnd) {
+		t.Fatalf("moving->committing rewound LeaseExpiresAt: before=%v after=%v", expiryAtMoveEnd, expiryAfterCommitting)
+	}
+}
+
+type inspectCommitStore struct {
+	*memMigrationStore
+	onCommit func(id string)
+}
+
+func (s *inspectCommitStore) CommitProjectWorkspaceMigration(ctx context.Context, in store.WorkspaceMigrationCommitInput) (*store.Project, *store.ProjectWorkspaceMigration, error) {
+	if s.onCommit != nil {
+		s.onCommit(in.MigrationID)
+	}
+	return s.memMigrationStore.CommitProjectWorkspaceMigration(ctx, in)
+}
+
+// TestLeaseFencing_StaleWorkerRejectedAndDoesNotRollback verifies that when
+// Replica A loses its lease to Replica B (which completes or fails the
+// migration), Replica A's subsequent state updates and Rollback calls are
+// rejected and never clobber DB state or disk.
+func TestLeaseFencing_StaleWorkerRejectedAndDoesNotRollback(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("stale worker after Replica B takeover neither overwrites DB nor rolls back disk", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, false)
+		rollbackCalls := 0
+		moveStarted := make(chan struct{})
+		releaseMove := make(chan struct{})
+
+		hmA := &hookMoveMover{
+			onMove: func(mctx context.Context, p Paths) (bool, error) {
+				// Perform rename on disk, then stall while Replica B takes over.
+				moved, err := (OSMover{}).Move(mctx, p)
+				close(moveStarted)
+				<-releaseMove
+				return moved, err
+			},
+			onRollback: func(rctx context.Context, p Paths) error {
+				rollbackCalls++
+				return (OSMover{}).Rollback(rctx, p)
+			},
+		}
+
+		// Use a long renewal interval on Replica A so it does NOT renew while paused.
+		svcA := NewService(Deps{
+			Projects:   ms,
+			Agents:     ms,
+			Migrations: ms,
+			ResolvePaths: func(_ context.Context, _ *store.Project, _ string) (Paths, error) {
+				return paths, nil
+			},
+			Mover:              hmA,
+			LeaseOwner:         "replica-a",
+			LeaseTTL:           50 * time.Millisecond,
+			LeaseRenewInterval: 10 * time.Second,
+			SyncExecution:      false,
+		})
+
+		res, err := svcA.Start(ctx, proj, "user-1", Request{
+			TargetMode: string(store.SharingModeClonePerAgent),
+			GitRemote:  "https://github.com/org/repo",
+		})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		// Wait until Replica A has renamed on disk and is stalled.
+		<-moveStarted
+
+		// Replica B sweeps after Replica A's lease expires and rolls forward to completed.
+		svcB := newTestService(ms, paths, nil)
+		svcB.leaseOwner = "replica-b"
+		svcB.deps.Now = func() time.Time { return time.Now().UTC().Add(time.Minute) }
+		n, err := svcB.Reconcile(ctx)
+		if err != nil || n != 1 {
+			t.Fatalf("Replica B Reconcile = (%d, %v), want (1, nil)", n, err)
+		}
+		afterB, _ := ms.GetProjectWorkspaceMigration(ctx, res.Migration.ID)
+		if afterB.State != store.WorkspaceMigrationStateCompleted {
+			t.Fatalf("after Replica B state = %q, want completed", afterB.State)
+		}
+
+		// Release Replica A and wait for its worker to finish via Shutdown.
+		close(releaseMove)
+		shutCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err := svcA.Shutdown(shutCtx); err != nil {
+			t.Fatalf("svcA.Shutdown: %v", err)
+		}
+
+		// Replica A must NOT have rolled back disk or overwritten DB state.
+		if rollbackCalls != 0 {
+			t.Fatalf("stale Replica A called Rollback %d times, want 0", rollbackCalls)
+		}
+		final, _ := ms.GetProjectWorkspaceMigration(ctx, res.Migration.ID)
+		if final.State != store.WorkspaceMigrationStateCompleted {
+			t.Fatalf("stale Replica A clobbered state to %q, want completed", final.State)
+		}
+		if _, err := os.Stat(filepath.Join(paths.Dest, "hello.txt")); err != nil {
+			t.Fatalf("stale Replica A disturbed Dest on disk: %v", err)
+		}
+	})
+
+	t.Run("stale worker hitting ErrVersionConflict after Replica B cleared LeaseOwner does not rollback", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, false)
+		if _, err := (OSMover{}).Move(ctx, paths); err != nil {
+			t.Fatal(err)
+		}
+		rollbackCalls := 0
+		hm := &hookMoveMover{
+			onRollback: func(rctx context.Context, p Paths) error {
+				rollbackCalls++
+				return (OSMover{}).Rollback(rctx, p)
+			},
+		}
+		svcA := newTestService(ms, paths, hm)
+		svcA.leaseOwner = "replica-a"
+
+		// Seed a row that Replica B already finished (state=failed, LeaseOwner="").
+		now := time.Now().UTC()
+		row := &store.ProjectWorkspaceMigration{
+			ID:            uuid.New().String(),
+			ProjectID:     proj.ID,
+			FromMode:      string(store.SharingModeSharedPlain),
+			ToMode:        string(store.SharingModeClonePerAgent),
+			GitRemote:     "https://github.com/org/repo",
+			DefaultBranch: "main",
+			PreserveAs:    DefaultPreserveAs,
+			State:         store.WorkspaceMigrationStateFailed,
+			Step:          store.WorkspaceMigrationStateFailed,
+			LeaseOwner:    "",
+			CompletedAt:   &now,
+		}
+		if err := ms.CreateProjectWorkspaceMigration(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+
+		// Replica A still thinks it owns the lease and tries commitAndPublish.
+		staleCopy := cloneMigration(row)
+		staleCopy.State = store.WorkspaceMigrationStateCommitting
+		staleCopy.LeaseOwner = "replica-a"
+		svcA.commitAndPublish(ctx, proj, staleCopy, paths)
+
+		if rollbackCalls != 0 {
+			t.Fatalf("stale Replica A called Rollback %d times, want 0", rollbackCalls)
+		}
+		if _, err := os.Stat(filepath.Join(paths.Dest, "hello.txt")); err != nil {
+			t.Fatalf("Dest disturbed by stale worker: %v", err)
+		}
+	})
+}
+
+func TestResolve_NilResolvePathsAndDetachedContext(t *testing.T) {
+	ctx := context.Background()
+	ms, proj, paths := setupFixture(t, false)
+	if _, err := (OSMover{}).Move(ctx, paths); err != nil {
+		t.Fatal(err)
+	}
+	attn := &store.ProjectWorkspaceMigration{
+		ID:            uuid.New().String(),
+		ProjectID:     proj.ID,
+		FromMode:      string(store.SharingModeSharedPlain),
+		ToMode:        string(store.SharingModeClonePerAgent),
+		GitRemote:     "https://github.com/org/repo",
+		DefaultBranch: "main",
+		PreserveAs:    DefaultPreserveAs,
+		State:         store.WorkspaceMigrationStateNeedsAttention,
+		Step:          store.WorkspaceMigrationStateNeedsAttention,
+		ErrorCode:     "rollback_failed",
+		ErrorDetail:   "stuck",
+	}
+	if err := ms.CreateProjectWorkspaceMigration(ctx, attn); err != nil {
+		t.Fatal(err)
+	}
+
+	// Nil ResolvePaths must return an error, not panic.
+	svcNoPaths := NewService(Deps{Projects: ms, Agents: ms, Migrations: ms})
+	if _, err := svcNoPaths.Resolve(ctx, proj, attn.ID, ResolveRequest{Action: ResolveActionRetry}); err == nil {
+		t.Fatal("expected error when ResolvePaths is nil")
+	}
+
+	// Post-CAS retry rollback is decoupled from HTTP request cancellation.
+	reqCtx, cancelReq := context.WithCancel(ctx)
+	svc := NewService(Deps{
+		Projects:   ms,
+		Agents:     ms,
+		Migrations: ms,
+		ResolvePaths: func(_ context.Context, _ *store.Project, _ string) (Paths, error) {
+			cancelReq() // simulate client disconnect immediately after CAS
+			return paths, nil
+		},
+		SyncExecution: true,
+	})
+	resolved, err := svc.Resolve(reqCtx, proj, attn.ID, ResolveRequest{Action: ResolveActionRetry})
+	if err != nil {
+		t.Fatalf("Resolve(retry) with cancelled reqCtx: %v", err)
+	}
+	if resolved.State != store.WorkspaceMigrationStateFailed {
+		t.Fatalf("state = %q, want failed", resolved.State)
+	}
+	if _, err := os.Stat(filepath.Join(paths.Source, "hello.txt")); err != nil {
+		t.Fatalf("workspace not restored: %v", err)
+	}
+}

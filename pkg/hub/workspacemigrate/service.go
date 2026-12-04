@@ -257,12 +257,34 @@ func (s *Service) Start(ctx context.Context, project *store.Project, initiatorID
 			mig = fresh
 		}
 	} else {
+		// Pass a deep copy to the background worker so the caller's
+		// StartResult.Migration snapshot is never concurrently mutated.
+		workerMig := cloneMigration(mig)
 		s.launchWorker(func(workCtx context.Context) {
-			s.execute(workCtx, project, mig, paths, rawRemote)
+			s.execute(workCtx, project, workerMig, paths, rawRemote)
 		})
 	}
 
 	return &StartResult{Migration: mig, Preflight: preflight}, nil
+}
+
+func cloneMigration(m *store.ProjectWorkspaceMigration) *store.ProjectWorkspaceMigration {
+	if m == nil {
+		return nil
+	}
+	cp := *m
+	if m.LeaseExpiresAt != nil {
+		t := *m.LeaseExpiresAt
+		cp.LeaseExpiresAt = &t
+	}
+	if m.CompletedAt != nil {
+		t := *m.CompletedAt
+		cp.CompletedAt = &t
+	}
+	if len(m.Reincarnations) > 0 {
+		cp.Reincarnations = append([]store.WorkspaceMigrationReincarnation(nil), m.Reincarnations...)
+	}
+	return &cp
 }
 
 func sameParams(active *store.ProjectWorkspaceMigration, req Request, normRemote string) bool {
@@ -341,10 +363,16 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 	}
 
 	// Step 2 (moving): hold provision lock and rename workspace -> shared-dirs/<preserveAs>.
-	mig.State = store.WorkspaceMigrationStateMoving
-	mig.Step = store.WorkspaceMigrationStateMoving
-	if err := s.deps.Migrations.UpdateProjectWorkspaceMigration(ctx, mig); err != nil {
+	if ok, err := s.updateOwned(ctx, mig, store.WorkspaceMigrationStateUpdate{
+		State: store.WorkspaceMigrationStateMoving,
+		Step:  store.WorkspaceMigrationStateMoving,
+	}); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
 		s.markFailed(ctx, mig, "state_update_failed", err.Error())
+		return
+	} else if !ok {
 		return
 	}
 
@@ -360,6 +388,11 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 		err = moveFn(ctx)
 	}
 	if err != nil {
+		// If our context was cancelled (lease lost or shutdown), stop cleanly
+		// without touching disk or clobbering another replica's work.
+		if ctx.Err() != nil {
+			return
+		}
 		// If Move failed before renaming, do not call Rollback (which could
 		// touch a foreign destination directory); go straight to failed.
 		if !moved {
@@ -372,10 +405,17 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 
 	// Step 3 (committing): single row-locked transaction updating project,
 	// non-deleted agents' applied_config, and releasing the claim.
-	mig.State = store.WorkspaceMigrationStateCommitting
-	mig.Step = store.WorkspaceMigrationStateCommitting
-	if err := s.deps.Migrations.UpdateProjectWorkspaceMigration(ctx, mig); err != nil {
+	if ok, err := s.updateOwned(ctx, mig, store.WorkspaceMigrationStateUpdate{
+		State: store.WorkspaceMigrationStateCommitting,
+		Step:  store.WorkspaceMigrationStateCommitting,
+	}); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
 		s.rollback(ctx, project, mig, paths, "state_update_failed", err)
+		return
+	} else if !ok {
+		// Lease lost to another replica: stop without rolling back disk.
 		return
 	}
 
@@ -383,6 +423,9 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 }
 
 func (s *Service) commitAndPublish(ctx context.Context, project *store.Project, mig *store.ProjectWorkspaceMigration, paths Paths, rawRemote string) {
+	if ctx.Err() != nil {
+		return
+	}
 	normRemote, labels, cloneCfg := mig.GitRemote, map[string]string{
 		store.LabelWorkspaceMode: store.WorkspaceModePerAgent,
 		store.LabelDefaultBranch: mig.DefaultBranch,
@@ -408,23 +451,28 @@ func (s *Service) commitAndPublish(ctx context.Context, project *store.Project, 
 		LeaseOwner:      mig.LeaseOwner,
 	})
 	if err != nil {
+		// If our context was cancelled (lease lost or shutdown), stop without
+		// rolling back disk.
+		if ctx.Err() != nil {
+			return
+		}
 		// If the DB applied the commit before returning an error (e.g. a
 		// dropped connection on COMMIT), re-read the row and do NOT roll back
 		// an already-committed migration.
-		if freshMig, getErr := s.deps.Migrations.GetProjectWorkspaceMigration(ctx, mig.ID); getErr == nil && freshMig != nil && isCommittedMigrationState(freshMig.State) {
-			*mig = *freshMig
-			if s.deps.PublishProjectUpdated != nil && s.deps.Projects != nil {
-				if freshProj, pErr := s.deps.Projects.GetProject(ctx, project.ID); pErr == nil && freshProj != nil {
-					s.deps.PublishProjectUpdated(ctx, freshProj)
+		if freshMig, getErr := s.deps.Migrations.GetProjectWorkspaceMigration(ctx, mig.ID); getErr == nil && freshMig != nil {
+			if isCommittedMigrationState(freshMig.State) {
+				*mig = *freshMig
+				if s.deps.PublishProjectUpdated != nil && s.deps.Projects != nil {
+					if freshProj, pErr := s.deps.Projects.GetProject(ctx, project.ID); pErr == nil && freshProj != nil {
+						s.deps.PublishProjectUpdated(ctx, freshProj)
+					}
 				}
+				return
 			}
-			return
-		}
-		// If another replica took over the lease while we were paused, stop
-		// without rolling back the new owner's work.
-		if errors.Is(err, store.ErrVersionConflict) {
-			if freshMig, getErr := s.deps.Migrations.GetProjectWorkspaceMigration(ctx, mig.ID); getErr == nil && freshMig != nil && freshMig.LeaseOwner != "" && freshMig.LeaseOwner != mig.LeaseOwner {
-				slog.Warn("workspace migration: lease lost before commit; aborting stale worker", "migration_id", mig.ID, "owner", mig.LeaseOwner, "new_owner", freshMig.LeaseOwner)
+			// If another replica took over the lease (or already finished and
+			// cleared LeaseOwner), stop without rolling back its work.
+			if errors.Is(err, store.ErrVersionConflict) && freshMig.LeaseOwner != mig.LeaseOwner {
+				slog.Warn("workspace migration: lease lost before commit; aborting stale worker", "migration_id", mig.ID, "owner", mig.LeaseOwner, "current_owner", freshMig.LeaseOwner, "current_state", freshMig.State)
 				return
 			}
 		}
@@ -450,27 +498,71 @@ func isCommittedMigrationState(st string) bool {
 	}
 }
 
+// updateOwned applies a lease-fenced state transition to mig, preserving the
+// DB's renewed lease_expires_at unless upd.ClearLease is set. Returns
+// (false, nil) if ctx is cancelled or another replica took over the lease.
+func (s *Service) updateOwned(ctx context.Context, mig *store.ProjectWorkspaceMigration, upd store.WorkspaceMigrationStateUpdate) (bool, error) {
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	ok, err := s.deps.Migrations.UpdateOwnedProjectWorkspaceMigration(ctx, mig.ID, mig.LeaseOwner, upd)
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		slog.Warn("workspace migration: lease lost during state transition; aborting worker",
+			"migration_id", mig.ID, "project_id", mig.ProjectID, "owner", mig.LeaseOwner, "target_state", upd.State)
+		return false, nil
+	}
+	mig.State = upd.State
+	mig.Step = upd.Step
+	mig.ErrorCode = upd.ErrorCode
+	mig.ErrorDetail = upd.ErrorDetail
+	mig.CompletedAt = upd.CompletedAt
+	if upd.ClearLease {
+		mig.LeaseOwner = ""
+		mig.LeaseExpiresAt = nil
+	}
+	return true, nil
+}
+
 func (s *Service) markFailed(ctx context.Context, mig *store.ProjectWorkspaceMigration, code, detail string) {
+	if ctx.Err() != nil {
+		return
+	}
 	now := s.now()
-	mig.State = store.WorkspaceMigrationStateFailed
-	mig.Step = store.WorkspaceMigrationStateFailed
-	mig.ErrorCode = code
-	mig.ErrorDetail = detail
-	mig.LeaseOwner = ""
-	mig.LeaseExpiresAt = nil
-	mig.CompletedAt = &now
-	if err := s.deps.Migrations.UpdateProjectWorkspaceMigration(ctx, mig); err != nil {
+	if _, err := s.updateOwned(ctx, mig, store.WorkspaceMigrationStateUpdate{
+		State:       store.WorkspaceMigrationStateFailed,
+		Step:        store.WorkspaceMigrationStateFailed,
+		ErrorCode:   code,
+		ErrorDetail: detail,
+		CompletedAt: &now,
+		ClearLease:  true,
+	}); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Error("workspace migration: failed to persist failed state", "migration_id", mig.ID, "project_id", mig.ProjectID, "error", err)
 	}
 }
 
 func (s *Service) rollback(ctx context.Context, project *store.Project, mig *store.ProjectWorkspaceMigration, paths Paths, errCode string, cause error) {
-	mig.State = store.WorkspaceMigrationStateRollingBack
-	mig.Step = store.WorkspaceMigrationStateRollingBack
-	mig.ErrorCode = errCode
-	mig.ErrorDetail = cause.Error()
-	if err := s.deps.Migrations.UpdateProjectWorkspaceMigration(ctx, mig); err != nil {
-		slog.Error("workspace migration: failed to persist rolling_back state", "migration_id", mig.ID, "project_id", mig.ProjectID, "error", err)
+	if ctx.Err() != nil {
+		return
+	}
+	// Fence on lease_owner BEFORE touching disk so a stale worker whose lease
+	// was taken over by another replica never rolls back active/committed work.
+	ok, err := s.updateOwned(ctx, mig, store.WorkspaceMigrationStateUpdate{
+		State:       store.WorkspaceMigrationStateRollingBack,
+		Step:        store.WorkspaceMigrationStateRollingBack,
+		ErrorCode:   errCode,
+		ErrorDetail: cause.Error(),
+	})
+	if err != nil {
+		if !errors.Is(err, context.Canceled) {
+			slog.Error("workspace migration: failed to persist rolling_back state; skipping disk rollback", "migration_id", mig.ID, "project_id", mig.ProjectID, "error", err)
+		}
+		return
+	}
+	if !ok {
+		return
 	}
 
 	rbFn := func(lockCtx context.Context) error {
@@ -481,6 +573,9 @@ func (s *Service) rollback(ctx context.Context, project *store.Project, mig *sto
 		rbErr = s.deps.WithProvisionLock(ctx, project, rbFn)
 	} else {
 		rbErr = rbFn(ctx)
+	}
+	if ctx.Err() != nil {
+		return
 	}
 
 	if rbErr != nil {

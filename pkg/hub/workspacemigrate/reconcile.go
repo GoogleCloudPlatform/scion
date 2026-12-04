@@ -86,14 +86,17 @@ func (s *Service) withLeaseRenewal(parent context.Context, migID string) (contex
 	return workCtx, stop
 }
 
-func (s *Service) escalateNeedsAttention(ctx context.Context, mig *store.ProjectWorkspaceMigration, paths Paths, errCode, detail string) {
-	mig.State = store.WorkspaceMigrationStateNeedsAttention
-	mig.Step = store.WorkspaceMigrationStateNeedsAttention
-	mig.ErrorCode = errCode
-	mig.ErrorDetail = detail
-	mig.LeaseOwner = ""
-	mig.LeaseExpiresAt = nil
-	if err := s.deps.Migrations.UpdateProjectWorkspaceMigration(ctx, mig); err != nil {
+func (s *Service) escalateNeedsAttention(ctx context.Context, mig *store.ProjectWorkspaceMigration, _ Paths, errCode, detail string) {
+	if ctx.Err() != nil {
+		return
+	}
+	if _, err := s.updateOwned(ctx, mig, store.WorkspaceMigrationStateUpdate{
+		State:       store.WorkspaceMigrationStateNeedsAttention,
+		Step:        store.WorkspaceMigrationStateNeedsAttention,
+		ErrorCode:   errCode,
+		ErrorDetail: detail,
+		ClearLease:  true,
+	}); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Error("workspace migration: failed to persist needs_attention state", "migration_id", mig.ID, "project_id", mig.ProjectID, "error", err)
 	}
 }
@@ -198,13 +201,22 @@ func (s *Service) resume(ctx context.Context, mig *store.ProjectWorkspaceMigrati
 				finErr = finalizeFn(ctx)
 			}
 			if finErr != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				s.rollback(ctx, project, mig, paths, "resume_move_finalize_failed", finErr)
 				return
 			}
-			mig.State = store.WorkspaceMigrationStateCommitting
-			mig.Step = store.WorkspaceMigrationStateCommitting
-			if err := s.deps.Migrations.UpdateProjectWorkspaceMigration(ctx, mig); err != nil {
+			if ok, err := s.updateOwned(ctx, mig, store.WorkspaceMigrationStateUpdate{
+				State: store.WorkspaceMigrationStateCommitting,
+				Step:  store.WorkspaceMigrationStateCommitting,
+			}); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				s.rollback(ctx, project, mig, paths, "state_update_failed", err)
+				return
+			} else if !ok {
 				return
 			}
 			s.commitAndPublish(ctx, project, mig, paths, resumeRawRemote(project, mig))
@@ -307,6 +319,10 @@ func (s *Service) Resolve(ctx context.Context, project *store.Project, migration
 		return updated, nil
 	}
 
+	if s.deps.ResolvePaths == nil {
+		return nil, fmt.Errorf("paths resolver not configured for workspace migration resolve")
+	}
+
 	// Action == "retry": atomically take the lease and transition to rolling_back.
 	leaseExp := now.Add(s.leaseTTL())
 	priorCode := mig.ErrorCode
@@ -327,18 +343,24 @@ func (s *Service) Resolve(ctx context.Context, project *store.Project, migration
 		return nil, fmt.Errorf("%w: migration is no longer in %q", ErrInvalidState, store.WorkspaceMigrationStateNeedsAttention)
 	}
 
-	paths, err := s.deps.ResolvePaths(ctx, project, acquired.PreserveAs)
+	// Decouple post-CAS rollback from HTTP request cancellation so a client
+	// disconnect cannot strand the row in rolling_back; bound by server
+	// shutdown (s.baseCtx) and a finite timeout.
+	rbBaseCtx, cancelTimeout := context.WithTimeout(s.baseCtx, 30*time.Second)
+	defer cancelTimeout()
+
+	paths, err := s.deps.ResolvePaths(rbBaseCtx, project, acquired.PreserveAs)
 	if err != nil {
-		s.escalateNeedsAttention(ctx, acquired, Paths{}, "rollback_failed",
+		s.escalateNeedsAttention(rbBaseCtx, acquired, Paths{}, "rollback_failed",
 			fmt.Sprintf("retry resolve paths failed: %v", err))
 		return acquired, nil
 	}
 
-	workCtx, stopRenew := s.withLeaseRenewal(ctx, acquired.ID)
+	workCtx, stopRenew := s.withLeaseRenewal(rbBaseCtx, acquired.ID)
 	defer stopRenew()
 	s.rollback(workCtx, project, acquired, paths, priorCode, errors.New(priorDetail))
 
-	if fresh, getErr := s.deps.Migrations.GetProjectWorkspaceMigration(ctx, acquired.ID); getErr == nil && fresh != nil {
+	if fresh, getErr := s.deps.Migrations.GetProjectWorkspaceMigration(rbBaseCtx, acquired.ID); getErr == nil && fresh != nil {
 		return fresh, nil
 	}
 	return acquired, nil

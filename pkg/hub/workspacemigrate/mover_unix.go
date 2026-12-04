@@ -186,7 +186,10 @@ func (OSMover) InspectMoveState(_ context.Context, paths Paths) (MoveState, erro
 // moved is true only once os.Rename has moved paths.Source to paths.Dest (or
 // when the move was already complete). Pre-rename errors return moved=false so
 // callers do not roll back a foreign destination directory.
-func (OSMover) Move(_ context.Context, paths Paths) (bool, error) {
+func (OSMover) Move(ctx context.Context, paths Paths) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	// Ensure parent shared-dirs/ directory exists.
 	parentMode := os.FileMode(0o755)
 	if !paths.LocalBackend {
@@ -689,7 +692,10 @@ func moveDirChildren(srcDir, dstDir string) error {
 // Rollback moves paths.Dest back to paths.Source (restoring any moved
 // .scion/agents/* children and removing the .scion copy on local backends)
 // and removes paths.SharedDirsParent only if empty (§1 Rollback, #11012 §2).
-func (OSMover) Rollback(_ context.Context, paths Paths) error {
+func (OSMover) Rollback(ctx context.Context, paths Paths) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	dstExists, err := (OSMover{}).DirExists(paths.Dest)
 	if err != nil {
 		return fmt.Errorf("stat dest for rollback: %w", err)

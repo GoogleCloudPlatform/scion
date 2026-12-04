@@ -124,6 +124,18 @@ type WorkspaceMigrationCommitInput struct {
 	LeaseOwner string
 }
 
+// WorkspaceMigrationStateUpdate carries the fields mutated by a lease-holding
+// worker during a fenced state transition. It never writes lease_expires_at
+// from an in-memory snapshot; set ClearLease when leaving resumable states.
+type WorkspaceMigrationStateUpdate struct {
+	State       string
+	Step        string
+	ErrorCode   string
+	ErrorDetail string
+	CompletedAt *time.Time
+	ClearLease  bool
+}
+
 // ProjectWorkspaceMigrationStore defines persistence operations for
 // project_workspace_migration records and the atomic migration commit.
 type ProjectWorkspaceMigrationStore interface {
@@ -146,6 +158,12 @@ type ProjectWorkspaceMigrationStore interface {
 	// UpdateProjectWorkspaceMigration persists state, step, error, lease,
 	// reincarnations, and completed_at changes on an existing migration row.
 	UpdateProjectWorkspaceMigration(ctx context.Context, m *ProjectWorkspaceMigration) error
+
+	// UpdateOwnedProjectWorkspaceMigration atomically applies upd to migration
+	// id if and only if its current lease_owner matches expectedLeaseOwner.
+	// It preserves lease_expires_at in the DB unless upd.ClearLease is true.
+	// Returns (true, nil) if updated, or (false, nil) if the lease was lost.
+	UpdateOwnedProjectWorkspaceMigration(ctx context.Context, id, expectedLeaseOwner string, upd WorkspaceMigrationStateUpdate) (bool, error)
 
 	// HasActiveProjectWorkspaceMigrations reports whether any migration row is
 	// currently in a resumable state (claimed, moving, committing, rolling_back).

@@ -209,13 +209,14 @@ func (s *Server) startWorkspaceMigrationStartupReconcile(ctx context.Context) {
 		s.workspaceMigrateSvcMu.Unlock()
 		return
 	}
+	rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	done := make(chan struct{})
+	s.workspaceMigrateStartupCancel = cancel
 	s.workspaceMigrateStartupDone = done
 	s.workspaceMigrateSvcMu.Unlock()
 
 	go func() {
 		defer close(done)
-		rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		s.reconcileWorkspaceMigrations(rctx)
 	}()
@@ -223,19 +224,29 @@ func (s *Server) startWorkspaceMigrationStartupReconcile(ctx context.Context) {
 
 func (s *Server) stopWorkspaceMigrationWork(ctx context.Context) {
 	s.workspaceMigrateSvcMu.Lock()
-	svc := s.workspaceMigrateSvc
+	startupCancel := s.workspaceMigrateStartupCancel
 	startupDone := s.workspaceMigrateStartupDone
 	s.workspaceMigrateSvcMu.Unlock()
 
-	if svc != nil {
-		if err := svc.Shutdown(ctx); err != nil {
-			slog.Warn("workspace migration workers did not finish before shutdown deadline", "error", err)
-		}
+	if startupCancel != nil {
+		startupCancel()
 	}
 	if startupDone != nil {
 		select {
 		case <-startupDone:
 		case <-ctx.Done():
+		}
+	}
+
+	// Snapshot the service AFTER startup reconcile has finished so a lazily
+	// initialized Service is never missed by Shutdown.
+	s.workspaceMigrateSvcMu.Lock()
+	svc := s.workspaceMigrateSvc
+	s.workspaceMigrateSvcMu.Unlock()
+
+	if svc != nil {
+		if err := svc.Shutdown(ctx); err != nil {
+			slog.Warn("workspace migration workers did not finish before shutdown deadline", "error", err)
 		}
 	}
 }

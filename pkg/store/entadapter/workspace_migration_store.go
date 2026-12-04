@@ -342,6 +342,46 @@ func (s *ProjectWorkspaceMigrationStore) UpdateProjectWorkspaceMigration(ctx con
 	return nil
 }
 
+// UpdateOwnedProjectWorkspaceMigration atomically applies upd to migration id
+// if and only if its current lease_owner matches expectedLeaseOwner. It never
+// overwrites lease_expires_at unless upd.ClearLease is true.
+func (s *ProjectWorkspaceMigrationStore) UpdateOwnedProjectWorkspaceMigration(ctx context.Context, id, expectedLeaseOwner string, upd store.WorkspaceMigrationStateUpdate) (bool, error) {
+	uid, err := parseUUID(id)
+	if err != nil {
+		return false, fmt.Errorf("%w: invalid migration ID %q", store.ErrInvalidInput, id)
+	}
+	if expectedLeaseOwner == "" {
+		return false, fmt.Errorf("%w: expectedLeaseOwner is required", store.ErrInvalidInput)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	q := s.client.ProjectWorkspaceMigration.Update().
+		Where(
+			projectworkspacemigration.IDEQ(uid),
+			projectworkspacemigration.LeaseOwnerEQ(expectedLeaseOwner),
+		).
+		SetState(upd.State).
+		SetStep(upd.Step).
+		SetErrorCode(upd.ErrorCode).
+		SetErrorDetail(upd.ErrorDetail).
+		SetUpdatedAt(now)
+	if upd.CompletedAt != nil {
+		q.SetCompletedAt(upd.CompletedAt.UTC().Truncate(time.Microsecond))
+	} else {
+		q.ClearCompletedAt()
+	}
+	if upd.ClearLease {
+		q.SetLeaseOwner("").ClearLeaseExpiresAt()
+	}
+	n, err := q.Save(ctx)
+	if err != nil {
+		if ent.IsConstraintError(err) {
+			return false, store.ErrWorkspaceMigrationInProgress
+		}
+		return false, mapError(err)
+	}
+	return n > 0, nil
+}
+
 // HasActiveProjectWorkspaceMigrations reports whether any migration row is in
 // a resumable state (claimed, moving, committing, rolling_back).
 func (s *ProjectWorkspaceMigrationStore) HasActiveProjectWorkspaceMigrations(ctx context.Context) (bool, error) {
@@ -527,7 +567,14 @@ func (s *ProjectWorkspaceMigrationStore) CommitProjectWorkspaceMigration(ctx con
 			return nil, nil, err
 		}
 
-		migRow, err := client.ProjectWorkspaceMigration.Get(ctx, migUID)
+		// Lock the migration row (agents -> project -> project_workspace_migration)
+		// so a concurrent AcquireProjectWorkspaceMigrationLease cannot race
+		// between reading lease_owner and updating the row on Postgres.
+		migQ := client.ProjectWorkspaceMigration.Query().Where(projectworkspacemigration.IDEQ(migUID))
+		if client.Driver().Dialect() == dialect.Postgres {
+			migQ = migQ.ForUpdate()
+		}
+		migRow, err := migQ.Only(ctx)
 		if err != nil {
 			return nil, nil, mapError(err)
 		}

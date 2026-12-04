@@ -589,6 +589,9 @@ func TestTIWebIAP_TransportIdentityInvariant(t *testing.T) {
 		// (opsettings.DecisionRetentionSettings.Resolve), not a user or
 		// transport resolver.
 		"handlePutDecisionRetention settings",
+		// Admin resolution of a workspace migration in needs_attention
+		// (workspacemigrate.Service.Resolve), not a user or transport resolver.
+		"handleResolveProjectWorkspaceMigration s.workspaceMigrationService()",
 		// The conduit router (router.Resolve: which session would carry a
 		// page view stream), not a user or transport resolver.
 		"portViewConduitRoute rtr",

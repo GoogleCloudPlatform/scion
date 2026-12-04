@@ -380,6 +380,31 @@ func TestProjectWorkspaceMigrationStore_LeaseAndReconcilerOps(t *testing.T) {
 		t.Fatalf("Renew by current owner = (%v, %v), want (true, nil)", ok, err)
 	}
 
+	// UpdateOwnedProjectWorkspaceMigration fences on lease_owner and preserves
+	// the renewed LeaseExpiresAt in the DB when ClearLease is false.
+	if ok, err := cs.UpdateOwnedProjectWorkspaceMigration(ctx, mig.ID, "replica-b", store.WorkspaceMigrationStateUpdate{
+		State: store.WorkspaceMigrationStateCommitting,
+		Step:  store.WorkspaceMigrationStateCommitting,
+	}); err != nil || ok {
+		t.Fatalf("UpdateOwned by wrong owner = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, err := cs.UpdateOwnedProjectWorkspaceMigration(ctx, mig.ID, "replica-a", store.WorkspaceMigrationStateUpdate{
+		State: store.WorkspaceMigrationStateCommitting,
+		Step:  store.WorkspaceMigrationStateCommitting,
+	}); err != nil || !ok {
+		t.Fatalf("UpdateOwned by current owner = (%v, %v), want (true, nil)", ok, err)
+	}
+	afterOwned, err := cs.GetProjectWorkspaceMigration(ctx, mig.ID)
+	if err != nil {
+		t.Fatalf("GetProjectWorkspaceMigration after UpdateOwned: %v", err)
+	}
+	if afterOwned.State != store.WorkspaceMigrationStateCommitting {
+		t.Fatalf("state = %q, want committing", afterOwned.State)
+	}
+	if afterOwned.LeaseExpiresAt == nil || !afterOwned.LeaseExpiresAt.Equal(renewedExp) {
+		t.Fatalf("UpdateOwned rewound LeaseExpiresAt: got %v, want %v", afterOwned.LeaseExpiresAt, renewedExp)
+	}
+
 	// After lease expires, replica-b sees it and atomically acquires it.
 	afterExp := renewedExp.Add(time.Second)
 	expired, err = cs.ListExpiredProjectWorkspaceMigrations(ctx, afterExp)

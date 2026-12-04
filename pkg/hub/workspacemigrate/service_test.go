@@ -151,6 +151,33 @@ func (m *memMigrationStore) UpdateProjectWorkspaceMigration(_ context.Context, m
 	return nil
 }
 
+func (m *memMigrationStore) UpdateOwnedProjectWorkspaceMigration(_ context.Context, id, expectedLeaseOwner string, upd store.WorkspaceMigrationStateUpdate) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mig, ok := m.migrations[id]
+	if !ok {
+		return false, nil
+	}
+	if mig.LeaseOwner != expectedLeaseOwner {
+		return false, nil
+	}
+	mig.State = upd.State
+	mig.Step = upd.Step
+	mig.ErrorCode = upd.ErrorCode
+	mig.ErrorDetail = upd.ErrorDetail
+	if upd.CompletedAt != nil {
+		t := *upd.CompletedAt
+		mig.CompletedAt = &t
+	} else {
+		mig.CompletedAt = nil
+	}
+	if upd.ClearLease {
+		mig.LeaseOwner = ""
+		mig.LeaseExpiresAt = nil
+	}
+	return true, nil
+}
+
 func isResumableState(st string) bool {
 	for _, s := range store.WorkspaceMigrationResumableStates() {
 		if s == st {
