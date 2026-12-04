@@ -47,21 +47,40 @@ type DiagnosticResult struct {
 }
 
 type systemCheckResponse struct {
-	Results []DiagnosticResult `json:"results"`
-	Ready   bool               `json:"ready"`
+	Results      []DiagnosticResult `json:"results"`
+	Ready        bool               `json:"ready"`
+	GitVersion   string             `json:"gitVersion,omitempty"`
+	GitVersionOK bool               `json:"gitVersionOK"`
+}
+
+// resolveGitDiagnostic resolves the host git binary once via
+// util.GetGitVersionContext and returns the "git" diagnostic alongside the
+// parsed version and minimum-version status so both checks always observe the
+// same binary without stale caching.
+func resolveGitDiagnostic(ctx context.Context) (diag DiagnosticResult, gitVersion string, gitVersionOK bool) {
+	version, gitPath, err := util.GetGitVersionContext(ctx)
+	if err != nil {
+		if gitPath == "" {
+			return DiagnosticResult{Name: "git", Status: "fail", Message: "git not found in PATH"}, "", false
+		}
+		return DiagnosticResult{Name: "git", Status: "warn", Message: "git found but version check failed"}, "", false
+	}
+	return DiagnosticResult{Name: "git", Status: "pass", Message: "git version " + version},
+		version,
+		util.CheckGitVersionString(version) == nil
 }
 
 func GatherDiagnostics(ctx context.Context, cfg *config.VersionedSettings) []DiagnosticResult {
+	results, _, _ := gatherDiagnosticsWithGit(ctx, cfg)
+	return results
+}
+
+func gatherDiagnosticsWithGit(ctx context.Context, cfg *config.VersionedSettings) ([]DiagnosticResult, string, bool) {
 	var results []DiagnosticResult
 
 	// Check git
-	if _, err := exec.LookPath("git"); err != nil {
-		results = append(results, DiagnosticResult{Name: "git", Status: "fail", Message: "git not found in PATH"})
-	} else if out, err := exec.CommandContext(ctx, "git", "--version").Output(); err != nil {
-		results = append(results, DiagnosticResult{Name: "git", Status: "warn", Message: "git found but version check failed"})
-	} else {
-		results = append(results, DiagnosticResult{Name: "git", Status: "pass", Message: trimOutput(string(out))})
-	}
+	gitDiag, gitVersion, gitVersionOK := resolveGitDiagnostic(ctx)
+	results = append(results, gitDiag)
 
 	// Check runtime detection and daemon reachability
 	availableRuntimes := config.DetectAllLocalRuntimes()
@@ -101,7 +120,7 @@ func GatherDiagnostics(ctx context.Context, cfg *config.VersionedSettings) []Dia
 		results = append(results, DiagnosticResult{Name: "config", Status: "pass", Message: "settings.yaml found"})
 	}
 
-	return results
+	return results, gitVersion, gitVersionOK
 }
 
 func (s *Server) handleSystemCheck(w http.ResponseWriter, r *http.Request) {
@@ -115,7 +134,7 @@ func (s *Server) handleSystemCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	results := GatherDiagnostics(r.Context(), nil)
+	results, gitVersion, gitVersionOK := gatherDiagnosticsWithGit(r.Context(), nil)
 
 	ready := true
 	for _, res := range results {
@@ -126,8 +145,10 @@ func (s *Server) handleSystemCheck(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, systemCheckResponse{
-		Results: results,
-		Ready:   ready,
+		Results:      results,
+		Ready:        ready,
+		GitVersion:   gitVersion,
+		GitVersionOK: gitVersionOK,
 	})
 }
 
@@ -633,9 +654,9 @@ func (s *Server) computeOnboardingStatus(ctx context.Context) OnboardingStatus {
 	}
 
 	// GitVersion: report installed git version and whether it meets the worktree requirement
-	if gitVersion, _, err := util.GetGitVersion(); err == nil {
+	if gitVersion, _, err := util.GetGitVersionContext(ctx); err == nil {
 		status.GitVersion = gitVersion
-		status.GitVersionOK = util.CheckGitVersion() == nil
+		status.GitVersionOK = util.CheckGitVersionString(gitVersion) == nil
 	} else {
 		status.GitVersion = "not found"
 		status.GitVersionOK = false
@@ -1513,12 +1534,4 @@ func (s *Server) handleWorkstationSettings(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"auto_inject_gcloud_adc": *req.AutoInjectGcloudADC,
 	})
-}
-
-// trimOutput removes a trailing newline from command output.
-func trimOutput(s string) string {
-	if len(s) > 0 && s[len(s)-1] == '\n' {
-		return s[:len(s)-1]
-	}
-	return s
 }
