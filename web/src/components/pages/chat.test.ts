@@ -4064,6 +4064,9 @@ describe('conversation header More menu', () => {
     expect(actions.map((a: { id: string }) => a.id)).toEqual([
       'terminal',
       'graph',
+      'density-dense',
+      'density-comfy',
+      'density-expanded',
       'promote',
       'mute',
       'chime',
@@ -4071,11 +4074,13 @@ describe('conversation header More menu', () => {
       'export-print',
       'export-clipboard',
     ]);
-    // The mobile row trades the density toggle for the back button.
-    expect(page.fullHeaderActionCount(conv)).toBe(10);
-    // Density does nothing in the mobile layout; the desktop menu offers it.
+    // Mobile has both the back button and the density dropdown.
+    expect(page.fullHeaderActionCount(conv)).toBe(11);
+    // Desktop omits the mobile back button while keeping density.
     page.isMobileLayout = false;
-    expect(page.headerMoreActions(conv).map((a: { id: string }) => a.id)).toContain('density');
+    expect(page.headerMoreActions(conv).map((a: { id: string }) => a.id)).toEqual(
+      expect.arrayContaining(['density-dense', 'density-comfy', 'density-expanded'])
+    );
     expect(page.fullHeaderActionCount(conv)).toBe(10);
     (window as unknown as { __SCION_FEATURES__?: Record<string, boolean> }).__SCION_FEATURES__ = {
       'web.decisions': true,
@@ -4094,6 +4099,118 @@ describe('conversation header More menu', () => {
     page.runHeaderMoreAction('export-md');
     expect(exportMarkdown).toHaveBeenCalledOnce();
     expect(page.headerSheetOpen).toBe(false);
+  });
+
+  it('persists density dropdown selections and supports mobile default + explicit switching', async () => {
+    localStorage.removeItem('scion.chat.density');
+    const page = createPage();
+    document.body.appendChild(page);
+    try {
+      await page.updateComplete;
+      const conv = {
+        conversationKey: 'thread:p1:general',
+        projectId: 'p1',
+        projectSlug: 'p1',
+        threadName: 'general',
+        defaultAgent: '',
+        isDM: false,
+        peerName: '',
+        peerId: '',
+        peerKind: 'user' as const,
+      };
+      page.isMobileLayout = false;
+      page.v2Conversation = conv;
+      await page.updateComplete;
+
+      // Unset on desktop: no data-density attribute (falls back to :host dense),
+      // and Dense is marked checked in the toolbar menu.
+      expect(page.getAttribute('data-density')).toBeNull();
+      expect(page.checkedDensity()).toBe('dense');
+
+      // Unset on mobile: uses the +15% mobile default scale, so none of the
+      // three explicit tiers is marked checked until chosen.
+      page.isMobileLayout = true;
+      expect(page.checkedDensity()).toBeNull();
+      const mobileInitial = page
+        .headerMoreActions(conv)
+        .filter((a: { id: string }) => a.id.startsWith('density-'));
+      expect(mobileInitial.every((a: { checked?: boolean }) => a.checked === false)).toBe(true);
+
+      // Selecting Expanded via the mobile More sheet persists and marks it checked.
+      page.runHeaderMoreAction('density-expanded');
+      await page.updateComplete;
+      expect(page.getAttribute('data-density')).toBe('expanded');
+      expect(localStorage.getItem('scion.chat.density')).toBe('expanded');
+      const mobileAfter = page
+        .headerMoreActions(conv)
+        .filter((a: { id: string }) => a.id.startsWith('density-'));
+      expect(mobileAfter.map((a: { id: string; checked?: boolean }) => [a.id, a.checked])).toEqual([
+        ['density-dense', false],
+        ['density-comfy', false],
+        ['density-expanded', true],
+      ]);
+
+      // Selecting Dense explicitly on mobile persists 'dense' and reflects data-density="dense".
+      page.runHeaderMoreAction('density-dense');
+      await page.updateComplete;
+      expect(page.getAttribute('data-density')).toBe('dense');
+      expect(localStorage.getItem('scion.chat.density')).toBe('dense');
+
+      // Selecting Comfortable via the toolbar dropdown menu works and persists.
+      page.isMobileLayout = false;
+      await page.updateComplete;
+      const densityMenu = page.shadowRoot?.querySelector('.density-toggle sl-menu');
+      expect(densityMenu).not.toBeNull();
+      const comfyItem = densityMenu?.querySelector('sl-menu-item[value="comfy"]');
+      expect(comfyItem).not.toBeNull();
+      densityMenu!.dispatchEvent(
+        new CustomEvent('sl-select', { detail: { item: comfyItem }, bubbles: true, composed: true })
+      );
+      await page.updateComplete;
+      expect(page.getAttribute('data-density')).toBe('comfy');
+      expect(localStorage.getItem('scion.chat.density')).toBe('comfy');
+
+      // Restoring persisted 'expanded' on mount sets data-density="expanded".
+      localStorage.setItem('scion.chat.density', 'expanded');
+      const restored = createPage();
+      document.body.appendChild(restored);
+      try {
+        await restored.updateComplete;
+        expect(restored.getAttribute('data-density')).toBe('expanded');
+      } finally {
+        restored.remove();
+      }
+
+      // Invalid persisted values are ignored so defaults stay intact.
+      localStorage.setItem('scion.chat.density', 'bogus');
+      const fallback = createPage();
+      document.body.appendChild(fallback);
+      try {
+        await fallback.updateComplete;
+        expect(fallback.getAttribute('data-density')).toBeNull();
+      } finally {
+        fallback.remove();
+      }
+    } finally {
+      page.remove();
+      localStorage.removeItem('scion.chat.density');
+    }
+  });
+
+  it('orders mobile default scale before explicit density overrides in CSS', async () => {
+    const { ScionPageChat } = await import('./chat.js');
+    const stylesText = Array.isArray(ScionPageChat.styles)
+      ? ScionPageChat.styles.map((s) => s.cssText).join('\n')
+      : ScionPageChat.styles.cssText;
+    const mobileDefaultIdx = stylesText.indexOf('--chat-fs-lg: 1.21875rem');
+    const denseAttrIdx = stylesText.indexOf(":host([data-density='dense'])");
+    const comfyAttrIdx = stylesText.indexOf(":host([data-density='comfy'])");
+    const expandedAttrIdx = stylesText.indexOf(":host([data-density='expanded'])");
+    expect(mobileDefaultIdx).toBeGreaterThan(-1);
+    expect(denseAttrIdx).toBeGreaterThan(mobileDefaultIdx);
+    expect(comfyAttrIdx).toBeGreaterThan(mobileDefaultIdx);
+    expect(expandedAttrIdx).toBeGreaterThan(mobileDefaultIdx);
+    expect(stylesText).toContain('--chat-fs-lg: 1.3125rem');
   });
 
   it('stops watching the header width once the page is removed', async () => {
