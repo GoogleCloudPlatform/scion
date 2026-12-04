@@ -89,15 +89,19 @@ func runTemplateList(cmd *cobra.Command, args []string) error {
 		globalRes, projectRes, userRes listPageResult[hubclient.Template]
 	)
 	if !localOnly {
-		hubCtx, err := requireHub(projectPath)
+		hubCtx, err := requireHubWith(projectPath, globalMode)
 		if err != nil {
 			return err
 		}
 		ctx, cancel := listRequestContext(cmdContext(cmd), all)
 		defer cancel()
 
-		// Get project ID for filtering project-scoped templates
-		projectID, _ := GetProjectID(hubCtx)
+		// Get project ID for filtering project-scoped templates. Under
+		// --global, no project is read or looked up (ptone/scion#8001).
+		var projectID string
+		if !globalMode {
+			projectID, _ = GetProjectID(hubCtx)
+		}
 
 		// Fetch global templates from Hub. A failure here is returned: the
 		// hub answered requireHub, so an empty hub section would hide a
@@ -147,25 +151,29 @@ func runTemplateList(cmd *cobra.Command, args []string) error {
 			}
 		}
 
-		// Fetch user-scoped templates from Hub
-		userRes, err = fetchListPages(ctx, limit, all, 100, func(ctx context.Context, pageLimit int, cursor string) ([]hubclient.Template, string, int, error) {
-			resp, err := hubCtx.Client.Templates().List(ctx, &hubclient.ListTemplatesOptions{
-				Scope:  "user",
-				Status: "active",
-				Page: apiclient.PageOptions{
-					Limit:  pageLimit,
-					Cursor: cursor,
-				},
+		// Fetch user-scoped templates from Hub unless running as an agent
+		// identity, which has no caller user ID and would receive 401
+		// Unauthorized (ptone/scion#8001).
+		if resolveMode() != ModeAgent && hubCtx.CredentialKind != hubsync.CredentialKindAgentToken {
+			userRes, err = fetchListPages(ctx, limit, all, 100, func(ctx context.Context, pageLimit int, cursor string) ([]hubclient.Template, string, int, error) {
+				resp, err := hubCtx.Client.Templates().List(ctx, &hubclient.ListTemplatesOptions{
+					Scope:  "user",
+					Status: "active",
+					Page: apiclient.PageOptions{
+						Limit:  pageLimit,
+						Cursor: cursor,
+					},
+				})
+				if err != nil {
+					return nil, "", 0, err
+				}
+				return resp.Templates, resp.Page.NextCursor, resp.Page.TotalCount, nil
 			})
 			if err != nil {
-				return nil, "", 0, err
+				warnTemplateScopeListFailed("user", err)
+			} else {
+				hubUser = userRes.Items
 			}
-			return resp.Templates, resp.Page.NextCursor, resp.Page.TotalCount, nil
-		})
-		if err != nil {
-			warnTemplateScopeListFailed("user", err)
-		} else {
-			hubUser = userRes.Items
 		}
 
 		// Sort hub templates by name for consistent output
@@ -407,7 +415,7 @@ func runTemplateShow(cmd *cobra.Command, args []string) error {
 	var localOnly, hubOnly bool
 	if cmd != nil {
 		localOnly, _ = cmd.Flags().GetBool("local")
-		hubOnly, _ = cmd.Flags().GetBool("hub")
+		hubOnly, _ = cmd.Flags().GetBool("hub-only")
 	}
 
 	// Build resolution options
@@ -420,11 +428,12 @@ func runTemplateShow(cmd *cobra.Command, args []string) error {
 	}
 
 	// A hub error is returned (no silent fallback to the filesystem);
-	// --local is the explicit filesystem-only view.
+	// --local is the explicit filesystem-only view. Under --global no
+	// project is read or linked (ptone/scion#8001).
 	var hubCtx *HubContext
 	if !localOnly {
 		var err error
-		hubCtx, err = requireHub(projectPath)
+		hubCtx, err = requireHubWith(projectPath, globalMode)
 		if err != nil {
 			return err
 		}
@@ -579,7 +588,7 @@ func runTemplateDelete(cmd *cobra.Command, args []string) error {
 	var rawScope string
 	if cmd != nil {
 		localOnly, _ = cmd.Flags().GetBool("local")
-		hubOnly, _ = cmd.Flags().GetBool("hub")
+		hubOnly, _ = cmd.Flags().GetBool("hub-only")
 		rawScope, _ = cmd.Flags().GetString("scope")
 	}
 
@@ -638,7 +647,7 @@ func runTemplateDelete(cmd *cobra.Command, args []string) error {
 
 func registerTemplateDeleteFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("local", false, "Only search local filesystem")
-	cmd.Flags().Bool("hub", false, "Only search Hub")
+	cmd.Flags().Bool("hub-only", false, "Only search Hub")
 	cmd.Flags().String("scope", "", "Target scope (project, global, user; defaults to project, or global with --global)")
 }
 
@@ -709,7 +718,7 @@ func runTemplateClone(cmd *cobra.Command, args []string) error {
 	var localOnly, hubOnly bool
 	if cmd != nil {
 		localOnly, _ = cmd.Flags().GetBool("local")
-		hubOnly, _ = cmd.Flags().GetBool("hub")
+		hubOnly, _ = cmd.Flags().GetBool("hub-only")
 	}
 
 	// Destination scope from root's --global flag
@@ -1220,8 +1229,9 @@ func runTemplatePull(cmd *cobra.Command, args []string) error {
 		toPath, _ = cmd.Flags().GetString("to")
 	}
 
-	// Check Hub availability
-	hubCtx, err := requireHub(projectPath)
+	// Check Hub availability. Under --global no project is read or linked
+	// (ptone/scion#8001).
+	hubCtx, err := requireHubWith(projectPath, globalMode)
 	if err != nil {
 		return err
 	}
@@ -1802,8 +1812,9 @@ func runTemplateStatus(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to list local templates: %w", err)
 	}
 
-	// Check Hub availability
-	hubCtx, err := requireHub(projectPath)
+	// Check Hub availability. Under --global no project is read or linked
+	// (ptone/scion#8001).
+	hubCtx, err := requireHubWith(projectPath, globalMode)
 	if err != nil {
 		return err
 	}
@@ -1812,7 +1823,10 @@ func runTemplateStatus(cmd *cobra.Command, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	projectID, _ := GetProjectID(hubCtx)
+	var projectID string
+	if !globalMode {
+		projectID, _ = GetProjectID(hubCtx)
+	}
 
 	// Fetch hub templates
 	var hubProject, hubGlobal []hubclient.Template
@@ -2025,14 +2039,14 @@ func init() {
 
 	// Flags for show command
 	templatesShowCmd.Flags().Bool("local", false, "Only search local filesystem")
-	templatesShowCmd.Flags().Bool("hub", false, "Only search Hub")
+	templatesShowCmd.Flags().Bool("hub-only", false, "Only search Hub")
 
 	// Flags for delete command
 	registerTemplateDeleteFlags(templatesDeleteCmd)
 
 	// Flags for clone command
 	templatesCloneCmd.Flags().Bool("local", false, "Only search local filesystem for source")
-	templatesCloneCmd.Flags().Bool("hub", false, "Only search Hub for source")
+	templatesCloneCmd.Flags().Bool("hub-only", false, "Only search Hub for source")
 
 	// Flags for import command
 	templatesImportCmd.Flags().StringP("harness", "H", "", "Force harness type (claude, gemini)")
@@ -2071,7 +2085,7 @@ func init() {
 		RunE:  runTemplateShow,
 	}
 	showAlias.Flags().Bool("local", false, "Only search local filesystem")
-	showAlias.Flags().Bool("hub", false, "Only search Hub")
+	showAlias.Flags().Bool("hub-only", false, "Only search Hub")
 	templateCmd.AddCommand(showAlias)
 
 	deleteAlias := &cobra.Command{
@@ -2091,7 +2105,7 @@ func init() {
 		RunE:  runTemplateClone,
 	}
 	cloneAlias.Flags().Bool("local", false, "Only search local filesystem for source")
-	cloneAlias.Flags().Bool("hub", false, "Only search Hub for source")
+	cloneAlias.Flags().Bool("hub-only", false, "Only search Hub for source")
 	templateCmd.AddCommand(cloneAlias)
 
 	// Add sync, push, pull, status to singular alias (--global is inherited from root)

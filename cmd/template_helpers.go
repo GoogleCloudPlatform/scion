@@ -310,7 +310,7 @@ func PromptTemplateChoice(matches []TemplateMatch, action string) (*TemplateMatc
 
 	// Check if we're in an interactive terminal
 	if !util.IsTerminal() {
-		return nil, fmt.Errorf("multiple templates found but running non-interactively; use --local, --hub, --project, or --global flags to specify")
+		return nil, fmt.Errorf("multiple templates found but running non-interactively; use --local, --hub-only, --project, or --global flags to specify")
 	}
 
 	fmt.Fprintf(os.Stderr, "\nTemplate '%s' found in multiple locations:\n", matches[0].Name)
@@ -355,7 +355,7 @@ func PromptTemplateChoiceWithAll(matches []TemplateMatch, action string) ([]Temp
 
 	// Check if we're in an interactive terminal
 	if !util.IsTerminal() {
-		return nil, fmt.Errorf("multiple templates found but running non-interactively; use --local, --hub, --scope, or --global flags to specify")
+		return nil, fmt.Errorf("multiple templates found but running non-interactively; use --local, --hub-only, --scope, or --global flags to specify")
 	}
 
 	fmt.Fprintf(os.Stderr, "\nTemplate '%s' found in multiple locations:\n", matches[0].Name)

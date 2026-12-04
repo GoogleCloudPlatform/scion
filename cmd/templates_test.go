@@ -496,12 +496,12 @@ func TestWarnDeprecatedHubAccessScopes_EmptyScopes(t *testing.T) {
 }
 
 // localTemplateCmd returns a command carrying the template commands'
-// --local and --hub flags, with --local set.
+// --local and --hub-only flags, with --local set.
 func localTemplateCmd(t *testing.T) *cobra.Command {
 	t.Helper()
 	cmd := &cobra.Command{}
 	cmd.Flags().Bool("local", false, "")
-	cmd.Flags().Bool("hub", false, "")
+	cmd.Flags().Bool("hub-only", false, "")
 	cmd.Flags().Bool("global", false, "")
 	require.NoError(t, cmd.Flags().Set("local", "true"))
 	return cmd

@@ -32,6 +32,8 @@ func TestHubAndBrokerCommandsRunOutsideProject(t *testing.T) {
 	cmds := []*cobra.Command{
 		loginCmd, hubAuthLoginCmd, hubAuthLogoutCmd,
 		hubStatusCmd, hubEnableCmd, hubDisableCmd,
+		hubTokenCreateCmd, hubTokenListCmd, hubTokenScopesCmd,
+		hubTokenRevokeCmd, hubTokenDeleteCmd,
 		brokerRegisterCmd, brokerDeregisterCmd, brokerStartCmd, brokerStopCmd,
 		brokerRestartCmd, brokerStatusCmd, brokerHubsCmd, brokerJoinCmd,
 		brokerConvertCmd,
@@ -43,6 +45,20 @@ func TestHubAndBrokerCommandsRunOutsideProject(t *testing.T) {
 			writesonread.IsolateForTest(t)
 			setupNoProjectPreRun(t)
 			restoreSilenceUsage(t, c)
+			if c == hubTokenCreateCmd {
+				// PersistentPreRunE checks ValidateRequiredFlags before the
+				// project gate, so satisfy hub token create's required flags.
+				for _, kv := range [][2]string{{"name", "test-tok"}, {"scopes", "template:read"}} {
+					f := c.Flags().Lookup(kv[0])
+					require.NotNil(t, f)
+					require.NoError(t, f.Value.Set(kv[1]))
+					f.Changed = true
+					t.Cleanup(func() {
+						_ = f.Value.Set(f.DefValue)
+						f.Changed = false
+					})
+				}
+			}
 			assert.NoError(t, rootCmd.PersistentPreRunE(c, []string{}))
 		})
 	}
@@ -69,6 +85,15 @@ func TestProjectScopedHubAndBrokerCommandsStillRequireProject(t *testing.T) {
 	status := &cobra.Command{Use: "status"}
 	other.AddCommand(status)
 	err := rootCmd.PersistentPreRunE(status, []string{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not in a scion project")
+
+	// A "token" subtree that is not under "scion hub" is not exempted either.
+	setupNoProjectPreRun(t)
+	otherToken := &cobra.Command{Use: "token"}
+	otherTokenCreate := &cobra.Command{Use: "create"}
+	otherToken.AddCommand(otherTokenCreate)
+	err = rootCmd.PersistentPreRunE(otherTokenCreate, []string{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not in a scion project")
 }
