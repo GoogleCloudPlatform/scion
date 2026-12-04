@@ -30,6 +30,7 @@ import (
 // ProjectGitSSHKeyStore implements store.ProjectGitSSHKeyStore using Ent ORM.
 type ProjectGitSSHKeyStore struct {
 	client *ent.Client
+	inTx   bool
 }
 
 // NewProjectGitSSHKeyStore creates a new Ent-backed ProjectGitSSHKeyStore.
@@ -99,35 +100,60 @@ func (s *ProjectGitSSHKeyStore) CreateProjectGitSSHKey(ctx context.Context, key 
 	}
 	now = now.UTC().Truncate(time.Microsecond)
 
-	builder := s.client.ProjectGitSSHKey.Create().
-		SetID(uuid.New()).
-		SetProjectID(projUID).
-		SetPublicKey(key.PublicKey).
-		SetFingerprint(key.Fingerprint).
-		SetKeyType(key.KeyType).
-		SetVersion(1).
-		SetKeyVersion(1).
-		SetCreatedBy(key.CreatedBy).
-		SetCreatedAt(now).
-		SetKnownHosts(key.KnownHosts).
-		SetKnownHostsSource(key.KnownHostsSource)
-	if key.RotatedAt != nil {
-		t := key.RotatedAt.UTC().Truncate(time.Microsecond)
-		builder.SetRotatedAt(t)
-	}
-
-	row, err := builder.Save(ctx)
-	if err != nil {
-		if ent.IsConstraintError(err) {
-			msg := strings.ToLower(err.Error())
-			if strings.Contains(msg, "foreign key") || strings.Contains(msg, "sqlstate 23503") {
-				return nil, store.ErrNotFound
-			}
-			return nil, store.ErrAlreadyExists
+	run := func(client *ent.Client) (*store.ProjectGitSSHKey, error) {
+		if _, err := lockProjectRow(ctx, client, projUID); err != nil {
+			return nil, err
 		}
+		if err := checkNoActiveWorkspaceMigration(ctx, client, projUID); err != nil {
+			return nil, err
+		}
+
+		builder := client.ProjectGitSSHKey.Create().
+			SetID(uuid.New()).
+			SetProjectID(projUID).
+			SetPublicKey(key.PublicKey).
+			SetFingerprint(key.Fingerprint).
+			SetKeyType(key.KeyType).
+			SetVersion(1).
+			SetKeyVersion(1).
+			SetCreatedBy(key.CreatedBy).
+			SetCreatedAt(now).
+			SetKnownHosts(key.KnownHosts).
+			SetKnownHostsSource(key.KnownHostsSource)
+		if key.RotatedAt != nil {
+			t := key.RotatedAt.UTC().Truncate(time.Microsecond)
+			builder.SetRotatedAt(t)
+		}
+
+		row, err := builder.Save(ctx)
+		if err != nil {
+			if ent.IsConstraintError(err) {
+				msg := strings.ToLower(err.Error())
+				if strings.Contains(msg, "foreign key") || strings.Contains(msg, "sqlstate 23503") {
+					return nil, store.ErrNotFound
+				}
+				return nil, store.ErrAlreadyExists
+			}
+			return nil, mapError(err)
+		}
+		return projectGitSSHKeyFromEnt(row), nil
+	}
+	if s.inTx {
+		return run(s.client)
+	}
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
 		return nil, mapError(err)
 	}
-	return projectGitSSHKeyFromEnt(row), nil
+	defer func() { _ = tx.Rollback() }()
+	res, err := run(tx.Client())
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, mapError(err)
+	}
+	return res, nil
 }
 
 // UpdateProjectGitSSHKeyCAS atomically updates public_key, fingerprint,
@@ -152,25 +178,56 @@ func (s *ProjectGitSSHKeyStore) UpdateProjectGitSSHKeyCAS(ctx context.Context, p
 		rotatedAt = key.RotatedAt.UTC().Truncate(time.Microsecond)
 	}
 
-	n, err := s.client.ProjectGitSSHKey.Update().
-		Where(
-			projectgitsshkey.ProjectIDEQ(projUID),
-			projectgitsshkey.VersionEQ(expectedVersion),
-		).
-		SetPublicKey(key.PublicKey).
-		SetFingerprint(key.Fingerprint).
-		SetKeyType(key.KeyType).
-		SetRotatedAt(rotatedAt).
-		SetVersion(expectedVersion + 1).
-		AddKeyVersion(1).
-		Save(ctx)
+	run := func(client *ent.Client) (*store.ProjectGitSSHKey, error) {
+		if _, err := lockProjectRow(ctx, client, projUID); err != nil {
+			return nil, err
+		}
+		if err := checkNoActiveWorkspaceMigration(ctx, client, projUID); err != nil {
+			return nil, err
+		}
+
+		n, err := client.ProjectGitSSHKey.Update().
+			Where(
+				projectgitsshkey.ProjectIDEQ(projUID),
+				projectgitsshkey.VersionEQ(expectedVersion),
+			).
+			SetPublicKey(key.PublicKey).
+			SetFingerprint(key.Fingerprint).
+			SetKeyType(key.KeyType).
+			SetRotatedAt(rotatedAt).
+			SetVersion(expectedVersion + 1).
+			AddKeyVersion(1).
+			Save(ctx)
+		if err != nil {
+			return nil, mapError(err)
+		}
+		if n == 0 {
+			return nil, store.ErrVersionConflict
+		}
+		row, err := client.ProjectGitSSHKey.Query().
+			Where(projectgitsshkey.ProjectIDEQ(projUID)).
+			Only(ctx)
+		if err != nil {
+			return nil, mapError(err)
+		}
+		return projectGitSSHKeyFromEnt(row), nil
+	}
+	if s.inTx {
+		return run(s.client)
+	}
+	tx, err := s.client.Tx(ctx)
 	if err != nil {
 		return nil, mapError(err)
 	}
-	if n == 0 {
-		return nil, store.ErrVersionConflict
+	defer func() { _ = tx.Rollback() }()
+	res, err := run(tx.Client())
+	if err != nil {
+		return nil, err
 	}
-	return s.GetProjectGitSSHKey(ctx, projectID)
+	if err := tx.Commit(); err != nil {
+		return nil, mapError(err)
+	}
+	return res, nil
 }
 
 // UpdateProjectGitSSHKnownHostsCAS atomically updates known_hosts,
@@ -185,22 +242,53 @@ func (s *ProjectGitSSHKeyStore) UpdateProjectGitSSHKnownHostsCAS(ctx context.Con
 		return nil, fmt.Errorf("%w: expected_version must be >= 1 for known_hosts update", store.ErrInvalidInput)
 	}
 
-	n, err := s.client.ProjectGitSSHKey.Update().
-		Where(
-			projectgitsshkey.ProjectIDEQ(projUID),
-			projectgitsshkey.VersionEQ(expectedVersion),
-		).
-		SetKnownHosts(knownHosts).
-		SetKnownHostsSource(source).
-		SetVersion(expectedVersion + 1).
-		Save(ctx)
+	run := func(client *ent.Client) (*store.ProjectGitSSHKey, error) {
+		if _, err := lockProjectRow(ctx, client, projUID); err != nil {
+			return nil, err
+		}
+		if err := checkNoActiveWorkspaceMigration(ctx, client, projUID); err != nil {
+			return nil, err
+		}
+
+		n, err := client.ProjectGitSSHKey.Update().
+			Where(
+				projectgitsshkey.ProjectIDEQ(projUID),
+				projectgitsshkey.VersionEQ(expectedVersion),
+			).
+			SetKnownHosts(knownHosts).
+			SetKnownHostsSource(source).
+			SetVersion(expectedVersion + 1).
+			Save(ctx)
+		if err != nil {
+			return nil, mapError(err)
+		}
+		if n == 0 {
+			return nil, store.ErrVersionConflict
+		}
+		row, err := client.ProjectGitSSHKey.Query().
+			Where(projectgitsshkey.ProjectIDEQ(projUID)).
+			Only(ctx)
+		if err != nil {
+			return nil, mapError(err)
+		}
+		return projectGitSSHKeyFromEnt(row), nil
+	}
+	if s.inTx {
+		return run(s.client)
+	}
+	tx, err := s.client.Tx(ctx)
 	if err != nil {
 		return nil, mapError(err)
 	}
-	if n == 0 {
-		return nil, store.ErrVersionConflict
+	defer func() { _ = tx.Rollback() }()
+	res, err := run(tx.Client())
+	if err != nil {
+		return nil, err
 	}
-	return s.GetProjectGitSSHKey(ctx, projectID)
+	if err := tx.Commit(); err != nil {
+		return nil, mapError(err)
+	}
+	return res, nil
 }
 
 // DeleteProjectGitSSHKey removes the project's SSH key metadata row.
@@ -209,14 +297,37 @@ func (s *ProjectGitSSHKeyStore) DeleteProjectGitSSHKey(ctx context.Context, proj
 	if err != nil {
 		return store.ErrNotFound
 	}
-	n, err := s.client.ProjectGitSSHKey.Delete().
-		Where(projectgitsshkey.ProjectIDEQ(projUID)).
-		Exec(ctx)
+	run := func(client *ent.Client) error {
+		if _, err := lockProjectRow(ctx, client, projUID); err != nil {
+			return err
+		}
+		if err := checkNoActiveWorkspaceMigration(ctx, client, projUID); err != nil {
+			return err
+		}
+		n, err := client.ProjectGitSSHKey.Delete().
+			Where(projectgitsshkey.ProjectIDEQ(projUID)).
+			Exec(ctx)
+		if err != nil {
+			return mapError(err)
+		}
+		if n == 0 {
+			return store.ErrNotFound
+		}
+		return nil
+	}
+	if s.inTx {
+		return run(s.client)
+	}
+	tx, err := s.client.Tx(ctx)
 	if err != nil {
 		return mapError(err)
 	}
-	if n == 0 {
-		return store.ErrNotFound
+	defer func() { _ = tx.Rollback() }()
+	if err := run(tx.Client()); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return mapError(err)
 	}
 	return nil
 }

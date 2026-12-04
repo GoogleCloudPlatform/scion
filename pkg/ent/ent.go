@@ -103,6 +103,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectsyncstate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorexclusion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorrule"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectworkspacemigration"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/relayinstance"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/rolebinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/roledefinition"
@@ -302,6 +303,7 @@ func checkColumn(t, c string) error {
 			projectsyncstate.Table:              projectsyncstate.ValidColumn,
 			projectvisitorexclusion.Table:       projectvisitorexclusion.ValidColumn,
 			projectvisitorrule.Table:            projectvisitorrule.ValidColumn,
+			projectworkspacemigration.Table:     projectworkspacemigration.ValidColumn,
 			relayinstance.Table:                 relayinstance.ValidColumn,
 			rolebinding.Table:                   rolebinding.ValidColumn,
 			roledefinition.Table:                roledefinition.ValidColumn,

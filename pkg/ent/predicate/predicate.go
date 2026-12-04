@@ -279,6 +279,9 @@ type ProjectVisitorExclusion func(*sql.Selector)
 // ProjectVisitorRule is the predicate function for projectvisitorrule builders.
 type ProjectVisitorRule func(*sql.Selector)
 
+// ProjectWorkspaceMigration is the predicate function for projectworkspacemigration builders.
+type ProjectWorkspaceMigration func(*sql.Selector)
+
 // RelayInstance is the predicate function for relayinstance builders.
 type RelayInstance func(*sql.Selector)
 

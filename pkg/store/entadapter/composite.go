@@ -142,6 +142,7 @@ type CompositeStore struct {
 	*TrajectoryHarvestStore
 	*UploadSessionStore
 	*ProjectGitSSHKeyStore
+	*ProjectWorkspaceMigrationStore
 	*JiraServiceAccountStore
 	*SCIMTokenStore
 	*JiraProjectLinkStore
@@ -309,6 +310,9 @@ func (c *CompositeStore) WithTx(ctx context.Context, fn func(tx store.Store) err
 func newTxCompositeStore(tx *ent.Tx) *CompositeStore {
 	txStore := NewCompositeStore(tx.Client())
 	txStore.inTx = true
+	txStore.ProjectStore.inTx = true
+	txStore.ProjectGitSSHKeyStore.inTx = true
+	txStore.ProjectWorkspaceMigrationStore.inTx = true
 	txStore.AgentStore.inTx = true
 	txStore.GroupStore.inTx = true
 	txStore.BrokerDispatchStore.inTx = true
@@ -404,8 +408,9 @@ func NewCompositeStore(client *ent.Client) *CompositeStore {
 		TrajectorySegmentStore:      NewTrajectorySegmentStore(client),
 		TrajectoryHarvestStore:      NewTrajectoryHarvestStore(client),
 		UploadSessionStore:          NewUploadSessionStore(client),
-		ProjectGitSSHKeyStore:       NewProjectGitSSHKeyStore(client),
-		JiraServiceAccountStore:     NewJiraServiceAccountStore(client),
+		ProjectGitSSHKeyStore:          NewProjectGitSSHKeyStore(client),
+		ProjectWorkspaceMigrationStore: NewProjectWorkspaceMigrationStore(client),
+		JiraServiceAccountStore:        NewJiraServiceAccountStore(client),
 		SCIMTokenStore:              NewSCIMTokenStore(client),
 		JiraProjectLinkStore:        NewJiraProjectLinkStore(client),
 		client:                      client,
