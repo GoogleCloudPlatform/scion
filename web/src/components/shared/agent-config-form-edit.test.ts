@@ -1151,7 +1151,9 @@ describe('edit layout', () => {
 
   it('renders the timezone picker and GCP identity select at the small size, like the other inputs', async () => {
     const el = await mount('running');
-    const picker = el.shadowRoot!.querySelector('.field[data-control="timezone"] scion-timezone-picker');
+    const picker = el.shadowRoot!.querySelector(
+      '.field[data-control="timezone"] scion-timezone-picker'
+    );
     expect(picker).not.toBeNull();
     expect(picker!.getAttribute('size')).toBe('small');
     expect(el.shadowRoot!.querySelector('#input-gcp_identity')!.getAttribute('size')).toBe('small');
