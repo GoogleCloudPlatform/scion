@@ -467,12 +467,15 @@ describe('scion-token-budgets-panel', () => {
     document.body.appendChild(el);
     await el.updateComplete;
 
-    const consumption = el.shadowRoot?.querySelector(
-      '[data-testid="budget-consumption"]'
-    )?.textContent;
+    const consumptionEl = el.shadowRoot?.querySelector('[data-testid="budget-consumption"]');
+    const consumption = consumptionEl?.textContent;
     expect(consumption).toContain('850K');
     expect(consumption).toContain('1M tokens');
     expect(consumption).not.toContain('+');
+    const titledSpans = Array.from(consumptionEl?.querySelectorAll('span[title]') ?? []).map((s) =>
+      s.getAttribute('title')
+    );
+    expect(titledSpans).toEqual(['850,000 tokens', '1,000,000 tokens']);
     expect(el.shadowRoot?.querySelector('[data-testid="budget-pct"]')?.textContent).toBe('85%');
     expect(el.shadowRoot?.querySelector('[data-testid="budget-thresholds-notified"]')).toBeNull();
     expect(el.shadowRoot?.querySelector('[data-testid="budget-estimate-badge"]')).toBeNull();
