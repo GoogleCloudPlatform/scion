@@ -154,7 +154,7 @@ func (f *jiraDeliveryFixture) createASA(t *testing.T, name, clientID, clientSecr
 		CreatedBy: f.user.ID,
 	}
 	require.NoError(t, f.store.CreateJiraServiceAccount(ctx, asa))
-	_, err := f.srv.SetJiraASASecret(ctx, asaID, jiraSecretFieldClientSecret, clientSecret, f.user.ID)
+	err := f.srv.SetJiraASASecret(ctx, asaID, JiraASASecretFieldClientSecret, clientSecret, f.user.ID)
 	require.NoError(t, err)
 	return asa
 }
