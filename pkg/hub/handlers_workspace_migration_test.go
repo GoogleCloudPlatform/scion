@@ -2021,15 +2021,6 @@ func TestProjectWorkspaceMigration_HostedDestinationVetting(t *testing.T) {
 	}
 }
 
-type failingSSHKeyStore struct {
-	store.Store
-	sshKeyErr error
-}
-
-func (f *failingSSHKeyStore) GetProjectGitSSHKey(_ context.Context, _ string) (*store.ProjectGitSSHKey, error) {
-	return nil, f.sshKeyErr
-}
-
 // TestWorkspaceMigrationGitProbe_SSHStoreErrorScrubbed verifies that unexpected
 // store/DB errors during SSH probe setup are returned as internal errors rather
 // than copied verbatim into RemoteProbeResult.Detail, while known SSH policy
@@ -2071,7 +2062,12 @@ func TestWorkspaceMigrationGitProbe_SSHStoreErrorScrubbed(t *testing.T) {
 	// Unexpected store error must propagate as err (scrubbed 500 at HTTP layer),
 	// never copied into RemoteProbeResult.Detail.
 	rawDBErr := errors.New("sqlite3: unable to open database file /var/lib/scion/hub.db")
-	srv.store = &failingSSHKeyStore{Store: s, sshKeyErr: rawDBErr}
+	srv.store = &hubstorefakes.HookStore{
+		Store: s,
+		OnGetProjectGitSSHKey: func(_ context.Context, _ string) (*store.ProjectGitSSHKey, error) {
+			return nil, rawDBErr
+		},
+	}
 	res, err = probe.ProbeRemote(ctx, workspacemigrate.RemoteProbeInput{
 		Project:          proj,
 		RemoteURL:        "git@github.com:org/repo.git",
