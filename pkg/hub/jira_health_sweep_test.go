@@ -796,19 +796,30 @@ func TestJiraHealthSweep_ApplySnapshotTriggersPromptSweep(t *testing.T) {
 	srv.jiraSweepPacer = jiraapp.NoopPacer{}
 	srv.mu.Unlock()
 
-	cloudID := "44444444-2222-3333-4444-555555555555"
-	var sweepHits atomic.Int32
+	// Pre-configure site A and register the recurring schedule so switching
+	// A -> B via ApplySnapshot exercises triggerJiraHealthSweepPrompt rather
+	// than UpsertRecurringSingleton's initial tick-zero run.
+	cloudA := "33333333-2222-3333-4444-555555555555"
+	cloudB := "44444444-2222-3333-4444-555555555555"
+	var siteBHits atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/oauth/token" {
-			sweepHits.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "tok-snap", "expires_in": 3600, "scope": "read:jira-work"})
 			return
+		}
+		if r.URL.Path == "/ex/jira/"+cloudB+"/rest/api/3/myself" {
+			siteBHits.Add(1)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"accountId": "acc-snap", "displayName": "ASA", "active": true})
 	}))
 	defer ts.Close()
 	srv.jiraHTTPClient = jiraSweepRedirectClient(ts)
+
+	srv.mu.Lock()
+	srv.config.JiraConfig = JiraServerConfig{SiteURL: "https://site-a.atlassian.net", CloudID: cloudA}
+	srv.mu.Unlock()
+	srv.syncJiraHealthCheckSchedule()
 
 	asa := &store.JiraServiceAccount{ID: uuid.NewString(), Name: "snap-asa", ClientID: "cid-snap", AccountID: "acc-snap"}
 	require.NoError(t, s.CreateJiraServiceAccount(ctx, asa))
@@ -816,10 +827,10 @@ func TestJiraHealthSweep_ApplySnapshotTriggersPromptSweep(t *testing.T) {
 
 	ApplySnapshot(srv, Layer1Snapshot{
 		FromOperationalSettings: true,
-		JiraSiteURL:             "https://snap.atlassian.net",
-		JiraCloudID:             cloudID,
+		JiraSiteURL:             "https://site-b.atlassian.net",
+		JiraCloudID:             cloudB,
 	})
 
-	require.Eventually(t, func() bool { return sweepHits.Load() >= 1 }, 2*time.Second, 20*time.Millisecond,
-		"ApplySnapshot changing server.jira to a resolved site must trigger a prompt sweep")
+	require.Eventually(t, func() bool { return siteBHits.Load() >= 1 }, 2*time.Second, 20*time.Millisecond,
+		"ApplySnapshot switching server.jira from site A to site B must trigger a prompt sweep on site B")
 }
