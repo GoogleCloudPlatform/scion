@@ -179,31 +179,50 @@ func (f *jiraDeliveryFixture) createProject(t *testing.T, slug string) *store.Pr
 
 func (f *jiraDeliveryFixture) linkProject(t *testing.T, projectID, asaID, accessLevel string) {
 	t.Helper()
-	_, err := f.store.UpsertJiraProjectLink(t.Context(), &store.JiraProjectLink{
+	err := f.store.CreateJiraProjectLink(t.Context(), &store.JiraProjectLink{
 		ProjectID:        projectID,
 		ServiceAccountID: asaID,
 		AccessLevel:      accessLevel,
 		CreatedBy:        f.user.ID,
-	}, nil)
+	})
 	require.NoError(t, err)
 }
 
 func (f *jiraDeliveryFixture) bindJiraProject(t *testing.T, projectID, cloudID, jiraProjID, jiraProjKey, verifiedASAID, lastErrCode string) {
 	t.Helper()
+	ctx := t.Context()
 	now := f.now
-	_, _, err := f.store.UpsertJiraProjectBinding(t.Context(), &store.JiraProjectBinding{
-		ID:                       tid("bind-" + jiraProjKey),
-		ProjectID:                projectID,
-		CloudID:                  cloudID,
-		JiraProjectID:            jiraProjID,
-		JiraProjectKey:           jiraProjKey,
-		VerifiedAt:               now,
-		VerifiedServiceAccountID: verifiedASAID,
-		LastErrorCode:            lastErrCode,
-		CheckedAt:                now,
-		CreatedBy:                f.user.ID,
+	_, err := f.store.MutateJiraProjectLink(ctx, projectID, store.JiraProjectLinkMutation{
+		Kind: store.JiraLinkMutationBind,
+		Binding: &store.JiraProjectBinding{
+			ID:                       tid("bind-" + jiraProjKey),
+			ProjectID:                projectID,
+			CloudID:                  cloudID,
+			JiraProjectID:            jiraProjID,
+			JiraProjectKey:           jiraProjKey,
+			VerifiedAt:               now,
+			VerifiedServiceAccountID: verifiedASAID,
+			CheckedAt:                now,
+			CreatedBy:                f.user.ID,
+		},
 	})
 	require.NoError(t, err)
+	if lastErrCode != "" {
+		_, err = f.store.MutateJiraProjectLink(ctx, projectID, store.JiraProjectLinkMutation{
+			Kind:                  store.JiraLinkMutationVerify,
+			ProofServiceAccountID: verifiedASAID,
+			CheckedAt:             now.Add(time.Second),
+			BindingProofs: []store.JiraBindingProofResult{
+				{
+					JiraProjectID: jiraProjID,
+					CloudID:       cloudID,
+					Succeeded:     false,
+					LastErrorCode: lastErrCode,
+				},
+			},
+		})
+		require.NoError(t, err)
+	}
 }
 
 func (f *jiraDeliveryFixture) createAgent(t *testing.T, projectID, slug string, extraEnv map[string]string, harnessConfig string) *store.Agent {
