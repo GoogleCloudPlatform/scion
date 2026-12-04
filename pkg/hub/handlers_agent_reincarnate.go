@@ -732,6 +732,10 @@ func (s *Server) startReincarnation(w http.ResponseWriter, r *http.Request, agen
 		// or a concurrent reincarnation that now owns the agent keeps it.
 		s.rollbackReincarnationCapacity(ctx, agent, capHold)
 		var held *store.ClaimHeldError
+		if errors.Is(err, store.ErrWorkspaceMigrationInProgress) {
+			writeErrorFromErr(w, err, "")
+			return
+		}
 		if errors.Is(err, store.ErrVersionConflict) {
 			Conflict(w, "agent was concurrently modified; retry")
 			return

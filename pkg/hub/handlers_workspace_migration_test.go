@@ -301,9 +301,8 @@ func TestProjectWorkspaceMigration_FullFlowAndGuards(t *testing.T) {
 	outsiderID := tid("wm-authz-outsider")
 	otherProjID := tid("wm-authz-other-proj")
 	createRS1Project(t, s, otherProjID, ownerID)
-	createTestUserWithRole(t, s, ownerID, ownerID+"@test.com", "Owner", store.UserRoleMember)
-	createTestUserWithRole(t, s, viewerID, viewerID+"@test.com", "Viewer", store.UserRoleMember)
-	createTestUserWithRole(t, s, outsiderID, outsiderID+"@test.com", "Outsider", store.UserRoleMember)
+	createTestUserWithRole(t, s, viewerID, viewerID+"@test.com", store.UserRoleMember, store.SystemRoleHubMember)
+	createTestUserWithRole(t, s, outsiderID, outsiderID+"@test.com", store.UserRoleMember, store.SystemRoleHubMember)
 	ensureHubMembership(ctx, s, ownerID)
 	ensureHubMembership(ctx, s, viewerID)
 	ensureHubMembership(ctx, s, outsiderID)
@@ -342,13 +341,17 @@ func TestProjectWorkspaceMigration_FullFlowAndGuards(t *testing.T) {
 	ownerProjReadOnlyTok := mintUAT(ownerID, projectBoundary(proj.ID), "project:read")
 	ownerHubReadOnlyTok := mintUAT(ownerID, hubBoundary(), "project:read")
 	ownerWrongProjTok := mintUAT(ownerID, projectBoundary(otherProjID), "project:update")
-	viewerProjUpdateTok := mintUAT(viewerID, projectBoundary(proj.ID), "project:update")
-	outsiderHubUpdateTok := mintUAT(outsiderID, hubBoundary(), "project:update")
-	agentJWT, _, err := srv.agentTokenService.SignAgentToken(AgentTokenGrant{
-		AgentID: agStopped.ID, ProjectID: proj.ID, Scopes: ScopesForRole(AgentRoleFull),
-	}, "")
+	viewerSessionTok, _, _, err := srv.userTokenService.GenerateTokenPair(viewerID, viewerID+"@test.com", "Viewer", store.UserRoleMember, ClientTypeWeb)
 	if err != nil {
-		t.Fatalf("SignAgentToken: %v", err)
+		t.Fatalf("GenerateTokenPair(viewer): %v", err)
+	}
+	outsiderSessionTok, _, _, err := srv.userTokenService.GenerateTokenPair(outsiderID, outsiderID+"@test.com", "Outsider", store.UserRoleMember, ClientTypeWeb)
+	if err != nil {
+		t.Fatalf("GenerateTokenPair(outsider): %v", err)
+	}
+	agentJWT, err := srv.GenerateAgentToken(agStopped.ID, proj.ID, nil, AgentRoleFull, nil)
+	if err != nil {
+		t.Fatalf("GenerateAgentToken: %v", err)
 	}
 
 	dryBody := map[string]any{
@@ -369,8 +372,8 @@ func TestProjectWorkspaceMigration_FullFlowAndGuards(t *testing.T) {
 		{"owner project-boundary UAT without project:update", ownerProjReadOnlyTok, http.StatusForbidden, http.StatusForbidden},
 		{"owner hub-boundary UAT without project:update", ownerHubReadOnlyTok, http.StatusForbidden, http.StatusForbidden},
 		{"owner project-boundary UAT for wrong project", ownerWrongProjTok, http.StatusForbidden, http.StatusForbidden},
-		{"project-viewer lacking project.update", viewerProjUpdateTok, http.StatusForbidden, http.StatusForbidden},
-		{"non-member user", outsiderHubUpdateTok, http.StatusForbidden, http.StatusForbidden},
+		{"project-viewer session lacking project.update", viewerSessionTok, http.StatusForbidden, http.StatusForbidden},
+		{"non-member user session", outsiderSessionTok, http.StatusForbidden, http.StatusForbidden},
 		{"agent JWT", agentJWT, http.StatusForbidden, http.StatusForbidden},
 	}
 	for _, tc := range authzCases {
@@ -443,6 +446,53 @@ func TestProjectWorkspaceMigration_FullFlowAndGuards(t *testing.T) {
 	gotAg2, err := s.GetAgent(ctx, ag2.ID)
 	if err != nil || gotAg2.Phase != string(state.PhaseStopped) {
 		t.Fatalf("ag2 phase after aborted start = (%q, %v), want stopped", gotAg2.Phase, err)
+	}
+
+	// HTTP-level POST /api/v1/agents/{id}/start and POST /api/v1/agents/{id}/reincarnate
+	// while a workspace migration claim is active must both return 409 with
+	// error.code == "workspace_migration_in_progress", leaving phase stopped.
+	disp := newReincarnateTestDispatcher()
+	rSrv, rStore, rProj, rBroker := setupReincarnateTestServer(t, disp)
+	rAgent := newReincarnateTestAgent(t, rStore, rProj, rBroker, func(a *store.Agent) {
+		a.Phase = string(state.PhaseStopped)
+	})
+	if err := rStore.CreateProjectWorkspaceMigration(ctx, &store.ProjectWorkspaceMigration{
+		ProjectID:     rProj.ID,
+		FromMode:      string(store.SharingModeSharedPlain),
+		ToMode:        string(store.SharingModeClonePerAgent),
+		GitRemote:     "https://github.com/org/repo",
+		DefaultBranch: "main",
+		PreserveAs:    "orig-workspace",
+		State:         store.WorkspaceMigrationStateMoving,
+		Step:          store.WorkspaceMigrationStateMoving,
+	}); err != nil {
+		t.Fatalf("seed claim on rProj: %v", err)
+	}
+
+	var apiErrResp struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	startRec := doRequest(t, rSrv, http.MethodPost, "/api/v1/agents/"+rAgent.ID+"/start", nil)
+	if startRec.Code != http.StatusConflict {
+		t.Fatalf("HTTP POST /agents/{id}/start while claimed: status=%d, want 409 (body=%s)", startRec.Code, startRec.Body.String())
+	}
+	if err := json.Unmarshal(startRec.Body.Bytes(), &apiErrResp); err != nil || apiErrResp.Error.Code != "workspace_migration_in_progress" {
+		t.Fatalf("HTTP POST /agents/{id}/start error code = %q (err=%v, body=%s), want workspace_migration_in_progress", apiErrResp.Error.Code, err, startRec.Body.String())
+	}
+	gotRAg, err := rStore.GetAgent(ctx, rAgent.ID)
+	if err != nil || gotRAg.Phase != string(state.PhaseStopped) {
+		t.Fatalf("rAgent phase after HTTP start 409 = (%q, %v), want stopped", gotRAg.Phase, err)
+	}
+
+	apiErrResp.Error.Code = ""
+	reincRec := doRequest(t, rSrv, http.MethodPost, "/api/v1/agents/"+rAgent.ID+"/reincarnate", ReincarnateAgentRequest{})
+	if reincRec.Code != http.StatusConflict {
+		t.Fatalf("HTTP POST /agents/{id}/reincarnate while claimed: status=%d, want 409 (body=%s)", reincRec.Code, reincRec.Body.String())
+	}
+	if err := json.Unmarshal(reincRec.Body.Bytes(), &apiErrResp); err != nil || apiErrResp.Error.Code != "workspace_migration_in_progress" {
+		t.Fatalf("HTTP POST /agents/{id}/reincarnate error code = %q (err=%v, body=%s), want workspace_migration_in_progress", apiErrResp.Error.Code, err, reincRec.Body.String())
 	}
 }
 
