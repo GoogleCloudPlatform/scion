@@ -41,6 +41,14 @@ const srcDir = resolve(__dirname, '../..');
  * text-entry control. Every entry must carry a clear justification.
  */
 const ALLOWLIST: Record<string, string> = {
+  // Pure render-helper modules (not LitElement classes) for `/admin/pricing`.
+  // Their host page (`components/pages/admin-pricing.ts`) wires both
+  // `DialogKeyboardController` and `keyboardSafeDialogStyles`.
+  'components/pages/admin-pricing-dialogs.ts':
+    'render-helper module; host admin-pricing.ts wires DialogKeyboardController and keyboardSafeDialogStyles',
+  'components/pages/admin-pricing-import.ts':
+    'render-helper module; host admin-pricing.ts wires DialogKeyboardController and keyboardSafeDialogStyles',
+
   // Pure render-helper module (not a LitElement class). Exports
   // `decisionsPageSharedStyles` (which embeds `keyboardSafeDialogStyles`) and
   // `renderBulkDismissDialog`; its host pages (`profile-decisions.ts` and
