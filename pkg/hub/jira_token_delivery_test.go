@@ -245,6 +245,12 @@ func (f *jiraDeliveryFixture) createAgent(t *testing.T, projectID, slug string, 
 	return ag
 }
 
+func (f *jiraDeliveryFixture) mustCreate(t *testing.T, ag *store.Agent) {
+	t.Helper()
+	_, err := f.dispatcher.DispatchAgentCreate(t.Context(), ag)
+	require.NoError(t, err)
+}
+
 func assertNoScionJiraEnv(t *testing.T, env map[string]string, classes map[string]api.EnvKind) {
 	t.Helper()
 	for k := range env {
@@ -271,7 +277,6 @@ func TestJiraTokenDelivery_NoOpCases(t *testing.T) {
 	defer fakeAtlassian.Close()
 
 	f := newJiraDeliveryFixture(t, fakeAtlassian)
-	ctx := t.Context()
 
 	asaOK := f.createASA(t, "asa-ok", "cid-ok", testJiraClientSecret, store.JiraASAStateOK)
 	asaFailed := f.createASA(t, "asa-fail", "cid-fail", testJiraClientSecret, store.JiraASAStateAuthFailed)
@@ -283,7 +288,7 @@ func TestJiraTokenDelivery_NoOpCases(t *testing.T) {
 		"SCION_JIRA_ACCESS_TOKEN": "spoofed-stale",
 		"JIRA_API_TOKEN":          "user-jira-pat",
 	}, "")
-	require.NoError(t, f.dispatcher.DispatchAgentCreate(ctx, agUnlinked))
+	f.mustCreate(t, agUnlinked)
 	require.NotNil(t, f.brokerMock.lastCreateReq)
 	assertNoScionJiraEnv(t, f.brokerMock.lastCreateReq.ResolvedEnv, f.brokerMock.lastCreateReq.EnvClassifications)
 	assert.Equal(t, "user-jira-pat", f.brokerMock.lastCreateReq.ResolvedEnv["JIRA_API_TOKEN"], "user JIRA_* env must never be stripped")
@@ -297,7 +302,7 @@ func TestJiraTokenDelivery_NoOpCases(t *testing.T) {
 	agNonCurrent := f.createAgent(t, projNonCurrent.ID, "ag-non-current", map[string]string{
 		"SCION_JIRA_ENABLED": "true",
 	}, "")
-	require.NoError(t, f.dispatcher.DispatchAgentCreate(ctx, agNonCurrent))
+	f.mustCreate(t, agNonCurrent)
 	assertNoScionJiraEnv(t, f.brokerMock.lastCreateReq.ResolvedEnv, f.brokerMock.lastCreateReq.EnvClassifications)
 
 	// 3. ASA in auth_failed state -> no mint call
@@ -305,7 +310,7 @@ func TestJiraTokenDelivery_NoOpCases(t *testing.T) {
 	f.linkProject(t, projAuthFailed.ID, asaFailed.ID, jiraapp.AccessLevelRead)
 	f.bindJiraProject(t, projAuthFailed.ID, testJiraCloudID, "10010", "ENG", asaFailed.ID, "")
 	agAuthFailed := f.createAgent(t, projAuthFailed.ID, "ag-auth-failed", nil, "")
-	require.NoError(t, f.dispatcher.DispatchAgentCreate(ctx, agAuthFailed))
+	f.mustCreate(t, agAuthFailed)
 	assertNoScionJiraEnv(t, f.brokerMock.lastCreateReq.ResolvedEnv, f.brokerMock.lastCreateReq.EnvClassifications)
 
 	// 4. Shell agent -> no mint call
@@ -313,7 +318,7 @@ func TestJiraTokenDelivery_NoOpCases(t *testing.T) {
 	f.linkProject(t, projReady.ID, asaOK.ID, jiraapp.AccessLevelRead)
 	f.bindJiraProject(t, projReady.ID, testJiraCloudID, "10020", "ENG", asaOK.ID, "")
 	agShell := f.createAgent(t, projReady.ID, "ag-shell", nil, config.ShellHarnessConfigName)
-	require.NoError(t, f.dispatcher.DispatchAgentCreate(ctx, agShell))
+	f.mustCreate(t, agShell)
 	assertNoScionJiraEnv(t, f.brokerMock.lastCreateReq.ResolvedEnv, f.brokerMock.lastCreateReq.EnvClassifications)
 
 	// 5. Experiment off -> nothing, no mint call
@@ -323,7 +328,7 @@ func TestJiraTokenDelivery_NoOpCases(t *testing.T) {
 	agExpOff := f.createAgent(t, projReady.ID, "ag-exp-off", map[string]string{
 		"SCION_JIRA_ENABLED": "true",
 	}, "")
-	require.NoError(t, f.dispatcher.DispatchAgentCreate(ctx, agExpOff))
+	f.mustCreate(t, agExpOff)
 	assertNoScionJiraEnv(t, f.brokerMock.lastCreateReq.ResolvedEnv, f.brokerMock.lastCreateReq.EnvClassifications)
 
 	// 6. Site config missing (empty cloud_id) -> nothing, no mint call
@@ -334,7 +339,7 @@ func TestJiraTokenDelivery_NoOpCases(t *testing.T) {
 	f.srv.config.JiraConfig.CloudID = ""
 	f.srv.mu.Unlock()
 	agSiteMissing := f.createAgent(t, projReady.ID, "ag-site-missing", nil, "")
-	require.NoError(t, f.dispatcher.DispatchAgentCreate(ctx, agSiteMissing))
+	f.mustCreate(t, agSiteMissing)
 	assertNoScionJiraEnv(t, f.brokerMock.lastCreateReq.ResolvedEnv, f.brokerMock.lastCreateReq.EnvClassifications)
 
 	assert.Zero(t, mintCalls.Load(), "none of the no-op cases may invoke the Atlassian token endpoint")
@@ -400,7 +405,7 @@ func TestJiraTokenDelivery_CreateStartRestartAndSecretClassification(t *testing.
 	}, "")
 
 	// 1. Create path through HTTPAgentDispatcher
-	require.NoError(t, f.dispatcher.DispatchAgentCreate(ctx, agRead))
+	f.mustCreate(t, agRead)
 	require.NotNil(t, f.brokerMock.lastCreateReq)
 
 	createBytes, err := json.Marshal(f.brokerMock.lastCreateReq)
@@ -427,7 +432,7 @@ func TestJiraTokenDelivery_CreateStartRestartAndSecretClassification(t *testing.
 	assert.Equal(t, "user-personal-jira-token", createEnv["JIRA_API_TOKEN"])
 
 	// 2. Start path through HTTPAgentDispatcher
-	require.NoError(t, f.dispatcher.DispatchAgentStart(ctx, agRead, ""))
+	require.NoError(t, f.dispatcher.DispatchAgentStart(ctx, agRead, "", false))
 	startBytes, err := json.Marshal(struct {
 		Env    map[string]string
 		Extras StartExtras
@@ -453,7 +458,7 @@ func TestJiraTokenDelivery_CreateStartRestartAndSecretClassification(t *testing.
 	projRW := f.createProject(t, "rw-proj")
 	f.linkProject(t, projRW.ID, asa.ID, jiraapp.AccessLevelReadWrite)
 	agRW := f.createAgent(t, projRW.ID, "ag-rw", nil, "")
-	require.NoError(t, f.dispatcher.DispatchAgentCreate(ctx, agRW))
+	f.mustCreate(t, agRW)
 	rwEnv := f.brokerMock.lastCreateReq.ResolvedEnv
 	assert.Equal(t, "read_write", rwEnv["SCION_JIRA_ACCESS_LEVEL"])
 	assert.Equal(t, "", rwEnv["SCION_JIRA_PROJECT_KEYS"])
@@ -493,7 +498,7 @@ func TestJiraTokenDelivery_MintErrorsFailOpenAndRecordASAState(t *testing.T) {
 		f.linkProject(t, proj.ID, asa.ID, jiraapp.AccessLevelRead)
 		ag := f.createAgent(t, proj.ID, "ag-5xx", map[string]string{"SCION_JIRA_ENABLED": "true"}, "")
 
-		require.NoError(t, f.dispatcher.DispatchAgentCreate(ctx, ag))
+		f.mustCreate(t, ag)
 		assert.Equal(t, int32(2), attempts.Load(), "5xx must be retried exactly once")
 		assertNoScionJiraEnv(t, f.brokerMock.lastCreateReq.ResolvedEnv, f.brokerMock.lastCreateReq.EnvClassifications)
 
@@ -532,7 +537,7 @@ func TestJiraTokenDelivery_MintErrorsFailOpenAndRecordASAState(t *testing.T) {
 		f.linkProject(t, proj.ID, asa.ID, jiraapp.AccessLevelRead)
 		ag := f.createAgent(t, proj.ID, "ag-401", nil, "")
 
-		require.NoError(t, f.dispatcher.DispatchAgentCreate(ctx, ag))
+		f.mustCreate(t, ag)
 		assertNoScionJiraEnv(t, f.brokerMock.lastCreateReq.ResolvedEnv, f.brokerMock.lastCreateReq.EnvClassifications)
 
 		gotASA, err := f.store.GetJiraServiceAccount(ctx, asa.ID)
@@ -569,7 +574,7 @@ func TestJiraTokenDelivery_MintErrorsFailOpenAndRecordASAState(t *testing.T) {
 		f.linkProject(t, proj.ID, asa.ID, jiraapp.AccessLevelRead)
 		ag := f.createAgent(t, proj.ID, "ag-scope", nil, "")
 
-		require.NoError(t, f.dispatcher.DispatchAgentCreate(ctx, ag))
+		f.mustCreate(t, ag)
 		assertNoScionJiraEnv(t, f.brokerMock.lastCreateReq.ResolvedEnv, f.brokerMock.lastCreateReq.EnvClassifications)
 
 		gotASA, err := f.store.GetJiraServiceAccount(ctx, asa.ID)
@@ -597,13 +602,12 @@ func TestJiraTokenDelivery_MintErrorsFailOpenAndRecordASAState(t *testing.T) {
 		clientCopy.Timeout = 50 * time.Millisecond
 		f.srv.jiraHTTPClient = &clientCopy
 
-		ctx := t.Context()
 		asa := f.createASA(t, "asa-to", "cid-to", testJiraClientSecret, store.JiraASAStateOK)
 		proj := f.createProject(t, "proj-to")
 		f.linkProject(t, proj.ID, asa.ID, jiraapp.AccessLevelRead)
 		ag := f.createAgent(t, proj.ID, "ag-to", nil, "")
 
-		require.NoError(t, f.dispatcher.DispatchAgentCreate(ctx, ag))
+		f.mustCreate(t, ag)
 		assertNoScionJiraEnv(t, f.brokerMock.lastCreateReq.ResolvedEnv, f.brokerMock.lastCreateReq.EnvClassifications)
 		assert.NotContains(t, f.logBuf.String(), testJiraClientSecret)
 	})
@@ -670,19 +674,19 @@ func TestJiraTokenDelivery_CacheSharedPerASALevelAndInvalidatedOnPoolWrites(t *t
 	agC := f.createAgent(t, projC.ID, "ag-c", nil, "")
 
 	// Dispatch projA (read) -> 1 mint.
-	require.NoError(t, f.dispatcher.DispatchAgentCreate(ctx, agA))
+	f.mustCreate(t, agA)
 	tokA := f.brokerMock.lastCreateReq.ResolvedEnv["SCION_JIRA_ACCESS_TOKEN"]
 	require.NotEmpty(t, tokA)
 	assert.Equal(t, mintsAfterCreate+1, mintCount.Load())
 
 	// Dispatch projB (same ASA + read) -> cache hit, same token, no new mint.
-	require.NoError(t, f.dispatcher.DispatchAgentCreate(ctx, agB))
+	f.mustCreate(t, agB)
 	tokB := f.brokerMock.lastCreateReq.ResolvedEnv["SCION_JIRA_ACCESS_TOKEN"]
 	assert.Equal(t, tokA, tokB)
 	assert.Equal(t, mintsAfterCreate+1, mintCount.Load())
 
 	// Dispatch projC (same ASA + read_write) -> separate cache key, 1 new mint.
-	require.NoError(t, f.dispatcher.DispatchAgentCreate(ctx, agC))
+	f.mustCreate(t, agC)
 	tokC := f.brokerMock.lastCreateReq.ResolvedEnv["SCION_JIRA_ACCESS_TOKEN"]
 	assert.NotEqual(t, tokA, tokC)
 	assert.Equal(t, mintsAfterCreate+2, mintCount.Load())
@@ -695,7 +699,7 @@ func TestJiraTokenDelivery_CacheSharedPerASALevelAndInvalidatedOnPoolWrites(t *t
 	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
 
 	// Next dispatch for projA must mint with sec-v2.
-	require.NoError(t, f.dispatcher.DispatchAgentStart(ctx, agA, ""))
+	require.NoError(t, f.dispatcher.DispatchAgentStart(ctx, agA, "", false))
 	tokAAfterRotate := f.brokerMock.lastResolvedEnv["SCION_JIRA_ACCESS_TOKEN"]
 	assert.Contains(t, tokAAfterRotate, "sec-v2")
 	assert.NotEqual(t, tokA, tokAAfterRotate)
@@ -704,7 +708,7 @@ func TestJiraTokenDelivery_CacheSharedPerASALevelAndInvalidatedOnPoolWrites(t *t
 	delRec := doRequest(t, f.srv, http.MethodDelete, "/api/v1/jira/service-accounts/"+created.ID+"?force=true", nil)
 	require.Equal(t, http.StatusNoContent, delRec.Code, delRec.Body.String())
 
-	require.NoError(t, f.dispatcher.DispatchAgentStart(ctx, agA, ""))
+	require.NoError(t, f.dispatcher.DispatchAgentStart(ctx, agA, "", false))
 	assertNoScionJiraEnv(t, f.brokerMock.lastResolvedEnv, f.brokerMock.lastStartExtras.EnvClassifications)
 }
 
