@@ -519,7 +519,7 @@ func resolveApproveDigestAndConfirm(
 	}
 
 	printRuleProposalDetail(os.Stdout, prop)
-	fmt.Fprint(os.Stdout, "\nApprove this rule proposal? [y/N]: ")
+	_, _ = fmt.Fprint(os.Stdout, "\nApprove this rule proposal? [y/N]: ")
 	reader := bufio.NewReader(ruleProposalApproveStdin)
 	line, readErr := reader.ReadString('\n')
 	if readErr != nil && !errors.Is(readErr, io.EOF) {
