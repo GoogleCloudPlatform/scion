@@ -1010,19 +1010,6 @@ type fakeProgenyAdapter struct {
 	err     error
 }
 
-// releaseBuiltinProgenyAdapter lets a test register its own adapter for a
-// kind served by the built-in store adapter.
-func releaseBuiltinProgenyAdapter(t *testing.T, a *AuthzService, kind string) {
-	t.Helper()
-	require.True(t, progenyOptInKinds[kind], "kind %q has no built-in adapter", kind)
-	a.progenyAdapters.mu.Lock()
-	defer a.progenyAdapters.mu.Unlock()
-	if a.progenyAdapters.builtinReleased == nil {
-		a.progenyAdapters.builtinReleased = map[string]bool{}
-	}
-	a.progenyAdapters.builtinReleased[kind] = true
-}
-
 // callerFuncNames returns the fully qualified function names on the
 // calling goroutine's stack, innermost first.
 func callerFuncNames() []string {
