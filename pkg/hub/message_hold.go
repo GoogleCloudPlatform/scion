@@ -60,7 +60,7 @@ var (
 	errDispatchedEventDuplicateRow = errors.New("dispatched event message already persisted for fire")
 )
 
-func isReservedSchedulerChannel(ch string) bool {
+func isReservedSystemChannel(ch string) bool {
 	trimmed := strings.TrimSpace(ch)
 	return strings.EqualFold(trimmed, reservedSchedulerChannel) ||
 		strings.EqualFold(trimmed, reservedTriggerChannel) ||

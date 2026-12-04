@@ -354,7 +354,7 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 			HTTPStatus: http.StatusBadRequest,
 		}
 	}
-	if isReservedSchedulerChannel(input.Channel) {
+	if isReservedSystemChannel(input.Channel) {
 		dmErr := &AgentDMError{
 			Code:       ErrCodeValidationError,
 			Message:    fmt.Sprintf("channel %q is reserved for internal use", input.Channel),

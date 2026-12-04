@@ -137,7 +137,7 @@ func (s *Server) handleBrokerInboundRouted(w http.ResponseWriter, r *http.Reques
 		ValidationError(w, "message is required", map[string]interface{}{"field": "message"})
 		return
 	}
-	if isReservedSchedulerChannel(req.Message.Channel) {
+	if isReservedSystemChannel(req.Message.Channel) {
 		ValidationError(w, fmt.Sprintf("channel %q is reserved for internal use", req.Message.Channel), nil)
 		return
 	}

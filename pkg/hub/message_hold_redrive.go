@@ -41,6 +41,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/triggertemplate"
 	"github.com/google/uuid"
 )
 
@@ -1890,6 +1891,36 @@ func (s *Server) enrichHeldTriggerMessage(ctx context.Context, row *store.Messag
 	if tr == nil {
 		return holdFailReasonSenderUnauthorized, nil
 	}
+	// Re-parsing the current trigger's action template at redrive equals the
+	// fire-time template ONLY because action edits bump AuthorizationRevision
+	// and we enforce tr.AuthorizationRevision == fire.AuthorizationRevision
+	// here (and in revalidateTriggerHeldMessage). If action edits are ever
+	// decoupled from AuthorizationRevision, this check must be replaced with
+	// persisted fire-time template metadata.
+	if tr.AuthorizationRevision != fire.AuthorizationRevision {
+		return holdFailReasonSenderUnauthorized, nil
+	}
+	var templatedVars []string
+	if fire.ActionIndex != store.TriggerFireActionIndexNotify {
+		actions, actErr := trigger.Actions(*tr)
+		// Fail closed unless the recorded action is a message action and still
+		// matches the fire's recorded type.
+		if actErr != nil || fire.ActionIndex < 0 || fire.ActionIndex >= len(actions) ||
+			actions[fire.ActionIndex].Type != store.TriggerActionMessage ||
+			actions[fire.ActionIndex].Type != fire.ActionType {
+			return holdFailReasonMessageUnrecoverable, nil
+		}
+		var payload MessageEventPayload
+		if err := json.Unmarshal([]byte(actions[fire.ActionIndex].Payload), &payload); err != nil {
+			return holdFailReasonMessageUnrecoverable, nil
+		}
+		sm.Plain = payload.Plain
+		tmpl, err := triggertemplate.Parse(payload.Message, triggertemplate.SlotMessage)
+		if err != nil {
+			return holdFailReasonMessageUnrecoverable, nil
+		}
+		templatedVars = tmpl.Untrusted()
+	}
 	if fire.EventID == "" {
 		return "", nil
 	}
@@ -1951,7 +1982,7 @@ func (s *Server) enrichHeldTriggerMessage(ctx context.Context, row *store.Messag
 			},
 		},
 	}
-	if err := ApplyDispatchedEventEnvelope(sm, rebuildReq); err != nil {
+	if err := ApplyDispatchedEventEnvelope(sm, rebuildReq, templatedVars...); err != nil {
 		return holdFailReasonMessageUnrecoverable, nil
 	}
 	return "", nil

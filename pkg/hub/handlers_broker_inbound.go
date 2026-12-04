@@ -114,7 +114,7 @@ func (s *Server) handleBrokerInbound(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if isReservedSchedulerChannel(req.Message.Channel) {
+	if isReservedSystemChannel(req.Message.Channel) {
 		ValidationError(w, fmt.Sprintf("channel %q is reserved for internal use", req.Message.Channel), nil)
 		return
 	}
