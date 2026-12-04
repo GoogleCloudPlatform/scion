@@ -469,7 +469,7 @@ func TestNotificationDispatcher_PerPeriodEventOrderings(t *testing.T) {
 		},
 	}
 
-	for _, act := range []state.Activity{state.ActivityIdle, state.ActivityCompleted} {
+	for _, act := range []state.Activity{state.ActivityIdle, state.ActivityCompleted, state.ActivityWaitingForInput} {
 		trigger := strings.ToUpper(string(act))
 		for _, tc := range orderings {
 			for _, restart := range []bool{false, true} {
@@ -532,7 +532,7 @@ func TestNotificationDispatcher_PerPeriodEventOrderings(t *testing.T) {
 func TestNotificationDispatcher_NonPerPeriodTriggersKeepStatusDeduplication(t *testing.T) {
 	env := setupNotificationTest(t)
 	ctx := context.Background()
-	require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"STALLED", "WAITING_FOR_INPUT", "IDLE"}))
+	require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"STALLED", NotificationStatusHarnessError, "IDLE"}))
 	env.nd.Start()
 	defer env.nd.Stop()
 
@@ -546,13 +546,13 @@ func TestNotificationDispatcher_NonPerPeriodTriggersKeepStatusDeduplication(t *t
 	flushNotificationDispatcher(t, env)
 	assert.Len(t, watchedAgentCalls(env), 1, "STALLED must keep status-based deduplication across stalled -> working -> stalled")
 
-	// Switching to WAITING_FOR_INPUT notifies once, and waiting_for_input -> offline -> waiting_for_input stays deduplicated.
-	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityWaitingForInput))
+	// Switching to HARNESS_ERROR notifies once, and harness_error -> offline -> harness_error stays deduplicated.
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityHarnessError))
 	waitWatchedCalls(t, env, 2)
 	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityOffline))
-	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityWaitingForInput))
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityHarnessError))
 	flushNotificationDispatcher(t, env)
-	assert.Len(t, watchedAgentCalls(env), 2, "WAITING_FOR_INPUT must keep status-based deduplication across offline blips")
+	assert.Len(t, watchedAgentCalls(env), 2, "HARNESS_ERROR must keep status-based deduplication across offline blips")
 
 	// Non-status project events (e.g. exposed-port updates) must not trigger notifications on IDLE periods.
 	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityIdle))
@@ -561,6 +561,138 @@ func TestNotificationDispatcher_NonPerPeriodTriggersKeepStatusDeduplication(t *t
 	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityIdle))
 	flushNotificationDispatcher(t, env)
 	assert.Len(t, watchedAgentCalls(env), 3)
+}
+
+func TestNotificationDispatcher_RepeatedWaitingForInputNotifiesEachTime(t *testing.T) {
+	env := setupNotificationTest(t)
+	ctx := context.Background()
+	require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(
+		ctx, env.sub.ID, []string{"COMPLETED", "IDLE", "WAITING_FOR_INPUT"},
+	))
+	env.nd.Start()
+	defer env.nd.Stop()
+
+	// Question 1: agent enters waiting_for_input -> notifies once.
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityWaitingForInput),
+		Message:  "Question 1: approve design?",
+	}))
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+	waitWatchedCalls(t, env, 1)
+	assert.Contains(t, watchedAgentCalls(env)[0].Message, "Question 1: approve design?")
+
+	// Unchanged repeat / heartbeat in the same waiting_for_input period -> must NOT re-notify.
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+	flushNotificationDispatcher(t, env)
+	assert.Len(t, watchedAgentCalls(env), 1, "re-reporting unchanged waiting_for_input must be deduplicated")
+
+	// Agent leaves to working, then asks Question 2 -> notifies a second time.
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityWorking))
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityWaitingForInput),
+		Message:  "Question 2: ready to ship?",
+	}))
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+	waitWatchedCalls(t, env, 2)
+	assert.Contains(t, watchedAgentCalls(env)[1].Message, "Question 2: ready to ship?")
+
+	notifs, err := env.store.GetNotificationsByAgent(ctx, env.watched.ID, store.SubscriberTypeAgent, env.subscriber.Slug, false)
+	require.NoError(t, err)
+	require.Len(t, notifs, 2)
+	assert.Equal(t, "WAITING_FOR_INPUT", notifs[0].Status)
+	assert.Equal(t, "WAITING_FOR_INPUT", notifs[1].Status)
+}
+
+func TestNotificationDispatcher_ProjectSubscriptionDedupIsPerAgent(t *testing.T) {
+	env := setupNotificationTest(t)
+	ctx := context.Background()
+
+	// Replace the agent-scoped subscription with a single project-scoped subscription.
+	require.NoError(t, env.store.DeleteNotificationSubscription(ctx, env.sub.ID))
+	projectSub := &store.NotificationSubscription{
+		ID:                api.NewUUID(),
+		Scope:             store.SubscriptionScopeProject,
+		SubscriberType:    store.SubscriberTypeAgent,
+		SubscriberID:      env.subscriber.Slug,
+		ProjectID:         env.project.ID,
+		TriggerActivities: []string{"WAITING_FOR_INPUT", "STALLED"},
+		CreatedAt:         time.Now().Add(-time.Minute),
+		CreatedBy:         "test",
+	}
+	require.NoError(t, env.store.CreateNotificationSubscription(ctx, projectSub))
+
+	// Create a second watched agent in the same project.
+	secondAgent := &store.Agent{
+		ID:              api.NewUUID(),
+		Slug:            "second-watched-agent",
+		Name:            "Second Watched Agent",
+		ProjectID:       env.project.ID,
+		RuntimeBrokerID: env.watched.RuntimeBrokerID,
+		Phase:           string(state.PhaseRunning),
+		Activity:        string(state.ActivityWorking),
+	}
+	require.NoError(t, env.store.CreateAgent(ctx, secondAgent))
+
+	env.nd.Start()
+	defer env.nd.Stop()
+
+	callsFor := func(slug string) []dispatchCall {
+		var out []dispatchCall
+		for _, c := range env.dispatcher.getCalls() {
+			if strings.HasPrefix(c.Message, slug+" ") {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+
+	// Agent A asks a question -> notified.
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityWaitingForInput),
+		Message:  "Question from A",
+	}))
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+	require.Eventually(t, func() bool { return len(callsFor(env.watched.Slug)) == 1 }, 2*time.Second, 5*time.Millisecond)
+
+	// Agent B asks a question on the same project subscription -> must ALSO notify (not suppressed by A).
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, secondAgent.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityWaitingForInput),
+		Message:  "Question from B",
+	}))
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, secondAgent.ID))
+	require.Eventually(t, func() bool { return len(callsFor(secondAgent.Slug)) == 1 }, 2*time.Second, 5*time.Millisecond)
+
+	// Unchanged repeats from A and B stay deduplicated independently.
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, secondAgent.ID))
+	flushNotificationDispatcher(t, env)
+	assert.Len(t, callsFor(env.watched.Slug), 1, "unchanged repeat for agent A must stay deduplicated")
+	assert.Len(t, callsFor(secondAgent.Slug), 1, "unchanged repeat for agent B must stay deduplicated")
+
+	// Non-per-period status (STALLED): A stalls -> notified; B stalls -> also notified;
+	// A stalls again across working -> still deduplicated for A.
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityStalled),
+	}))
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+	require.Eventually(t, func() bool { return len(callsFor(env.watched.Slug)) == 2 }, 2*time.Second, 5*time.Millisecond)
+
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, secondAgent.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityStalled),
+	}))
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, secondAgent.ID))
+	require.Eventually(t, func() bool { return len(callsFor(secondAgent.Slug)) == 2 }, 2*time.Second, 5*time.Millisecond)
+
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityWorking))
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityStalled))
+	flushNotificationDispatcher(t, env)
+	assert.Len(t, callsFor(env.watched.Slug), 2, "STALLED repeat for agent A must still be deduplicated")
 }
 
 func TestNotificationDispatcher_AutoSuspendStalledWithRetainedActivityFiresSuspendedOnly(t *testing.T) {

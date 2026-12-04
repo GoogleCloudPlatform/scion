@@ -3871,8 +3871,9 @@ type NotificationStore interface {
 	GetLastNotificationStatus(ctx context.Context, subscriptionID string) (string, error)
 
 	// GetLastNotification returns the most recent notification for a given
-	// subscription, or (nil, nil) if no notifications exist.
-	GetLastNotification(ctx context.Context, subscriptionID string) (*Notification, error)
+	// subscription, optionally filtered to a specific agent when agentID is
+	// non-empty, or (nil, nil) if no notifications exist.
+	GetLastNotification(ctx context.Context, subscriptionID, agentID string) (*Notification, error)
 
 	// ClaimNotificationForDispatch atomically transitions a notification from
 	// dispatched=false to dispatched=true, returning claimed=true if this caller
