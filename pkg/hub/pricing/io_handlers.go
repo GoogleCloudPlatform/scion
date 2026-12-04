@@ -286,18 +286,59 @@ func (h *Handlers) buildImportPlan(
 		}
 		*prevRev = snap.Revision
 		*diff = computeConfigDiff(snap.Overrides, snap.Aliases, candOverrides, candAliases)
+		writeOverrides, writeAliases := preserveUnchangedMetadata(snap.Overrides, snap.Aliases, candOverrides, candAliases)
 		return mutationPlan{
 			// Never apply the repair rule on import: an imported candidate
 			// must be completely valid even when the stored config is invalid.
 			isDelete:           false,
-			candidateOverrides: candOverrides,
-			candidateAliases:   candAliases,
+			candidateOverrides: writeOverrides,
+			candidateAliases:   writeAliases,
 			write: func(tx store.Store) error {
-				_, err := tx.ReplacePricingConfig(ctx, candOverrides, candAliases)
+				_, err := tx.ReplacePricingConfig(ctx, writeOverrides, writeAliases)
 				return err
 			},
 		}, nil
 	}
+}
+
+// preserveUnchangedMetadata returns cloned candidate slices that carry over
+// CreatedBy and CreatedAt from matching unchanged rows in the current snapshot
+// so replace-mode imports do not clobber original provenance for untouched rows.
+func preserveUnchangedMetadata(
+	currentOverrides []*store.PricingOverride,
+	currentAliases []*store.PricingAlias,
+	nextOverrides []*store.PricingOverride,
+	nextAliases []*store.PricingAlias,
+) ([]*store.PricingOverride, []*store.PricingAlias) {
+	curOvMap := make(map[string]*store.PricingOverride, len(currentOverrides))
+	for _, ov := range currentOverrides {
+		curOvMap[overrideDiffKey(ov)] = ov
+	}
+	outOverrides := make([]*store.PricingOverride, len(nextOverrides))
+	for i, ov := range nextOverrides {
+		cp := *ov
+		if prev, exists := curOvMap[overrideDiffKey(ov)]; exists && overridesContentEqual(prev, ov) {
+			cp.CreatedBy = prev.CreatedBy
+			cp.CreatedAt = prev.CreatedAt
+		}
+		outOverrides[i] = &cp
+	}
+
+	curAlMap := make(map[string]*store.PricingAlias, len(currentAliases))
+	for _, al := range currentAliases {
+		curAlMap[al.Alias] = al
+	}
+	outAliases := make([]*store.PricingAlias, len(nextAliases))
+	for i, al := range nextAliases {
+		cp := *al
+		if prev, exists := curAlMap[al.Alias]; exists && prev.ModelKey == al.ModelKey && prev.Notes == al.Notes {
+			cp.CreatedBy = prev.CreatedBy
+			cp.CreatedAt = prev.CreatedAt
+		}
+		outAliases[i] = &cp
+	}
+
+	return outOverrides, outAliases
 }
 
 func buildExportDocument(snap ConfigSnapshot, exportedAt time.Time, valid bool, cfgErr string) pricingpkg.ConfigDocument {
