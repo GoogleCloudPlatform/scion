@@ -70,6 +70,7 @@ type idFixtures struct {
 	skillDel                string
 	projectSkill            string
 	projectSkillDel         string
+	chatTriggerBinding      string
 	skillRegistry           string
 	template                string
 	templateDel             string
@@ -954,7 +955,7 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 			e.Name == experiments.ArtifactsOpenReviewCheck || e.Name == experiments.ArtifactsReviewDrafts ||
 			e.Name == experiments.ArtifactsTransfer || e.Name == experiments.ArtifactsReviewRequests ||
 			e.Name == experiments.ProjectSelfLeave || e.Name == experiments.RuntimeOrphanReconcile ||
-			e.Name == experiments.Triggers || e.Name == experiments.TokenomicsUsageLedger ||
+			e.Name == experiments.Triggers || e.Name == experiments.ChatTriggers || e.Name == experiments.TokenomicsUsageLedger ||
 			e.Name == experiments.TokenomicsTokenBudgets ||
 			e.Name == experiments.TokenomicsTrajectoryCapture ||
 			e.Name == experiments.TokenomicsPricing ||
@@ -983,6 +984,7 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 	require.True(t, srv.experimentEnabled(experiments.ProjectSelfLeave))
 	require.True(t, srv.experimentEnabled(experiments.RuntimeOrphanReconcile))
 	require.True(t, srv.experimentEnabled(experiments.Triggers))
+	require.True(t, srv.experimentEnabled(experiments.ChatTriggers))
 	require.True(t, srv.experimentEnabled(experiments.TokenomicsUsageLedger))
 	require.True(t, srv.experimentEnabled(experiments.TokenomicsTokenBudgets))
 
@@ -1087,6 +1089,13 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 
 	// Inbox, conversation and notification records of the dev user.
 	f.inbox = seedInboxRecords(t, ctx, s, DevUserID, f.project, f.agent)
+	chatBinding := &store.ChatTriggerBinding{
+		ProjectID:      f.project,
+		ConversationID: f.inbox.groupConversation,
+		BoundBy:        DevUserID,
+	}
+	require.NoError(t, s.CreateChatTriggerBinding(ctx, chatBinding))
+	f.chatTriggerBinding = chatBinding.ID
 	f.inbox.groupMessageAttachment = seedInboxMessageAttachment(t, ctx, srv, DevUserID, f.project, f.inbox.groupMessage)
 	f.chat = seedChatRecords(t, ctx, s, srv.webChatStore, DevUserID, f.project, f.chatTopic, f.agent, f.user)
 	f.userSkillInjection = seedUserSkillInjection(t, ctx, s, DevUserID)
@@ -1573,7 +1582,7 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/projects/{id}/git/ssh-known-hosts/scan":                  {"id": f.project},
 		"/api/v1/projects/{id}/trigger-sources/github":                    {"id": f.project},
 		"/api/v1/projects/{id}/trigger-sources/chat/bindings":             {"id": f.project},
-		"/api/v1/projects/{id}/trigger-sources/chat/bindings/{bindingId}": {"id": f.project, "bindingId": "00000000-0000-0000-0000-000000000001"},
+		"/api/v1/projects/{id}/trigger-sources/chat/bindings/{bindingId}": {"id": f.project, "bindingId": f.chatTriggerBinding},
 		"/api/v1/projects/{id}/jira":                                      {"id": f.project},
 		"/api/v1/projects/{id}/jira/bindings":                             {"id": f.project},
 		"/api/v1/projects/{id}/jira/bindings/{jira_project_id}":           {"id": f.project, "jira_project_id": "10001"},

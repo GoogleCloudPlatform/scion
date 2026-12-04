@@ -4034,3 +4034,97 @@ func TestNormalizeFireSkipReason_CompileBudgetExhaustedAndAgentNameInUse(t *test
 	assert.Equal(t, trigger.FireSkipReasonOther,
 		trigger.NormalizeFireSkipReason("some free-text error"))
 }
+
+type maintenanceCountingTriggerStore struct {
+	*memTriggerStore
+	reapCalled    int
+	reconcileCall int
+	purgeCalled   int
+	releaseCalled int
+	claimPurge    int
+	secretPurge   int
+}
+
+func (m *maintenanceCountingTriggerStore) ReapExpiredTriggerFires(_ context.Context, _ time.Time, _ int) (int, error) {
+	m.reapCalled++
+	return 2, nil
+}
+
+func (m *maintenanceCountingTriggerStore) ReconcileOrphanedPendingTriggerEvents(_ context.Context, _ string, _, _ time.Time, _ string, _ int) (int, error) {
+	m.reconcileCall++
+	return 1, nil
+}
+
+func (m *maintenanceCountingTriggerStore) PurgeOldTriggerHistory(_ context.Context, _ time.Time) (int, int, error) {
+	m.purgeCalled++
+	return 3, 4, nil
+}
+
+func (m *maintenanceCountingTriggerStore) PurgeOldTriggerHistoryWithPayloadRefs(_ context.Context, _ time.Time) (int, int, []string, error) {
+	m.purgeCalled++
+	return 3, 4, nil, nil
+}
+
+func (m *maintenanceCountingTriggerStore) ReleaseTerminalTriggerSubjectClaims(_ context.Context, _ time.Time) (int, error) {
+	m.releaseCalled++
+	return 5, nil
+}
+
+func (m *maintenanceCountingTriggerStore) PurgeOldTriggerSubjectClaims(_ context.Context, _ time.Time) (int, error) {
+	m.claimPurge++
+	return 6, nil
+}
+
+func (m *maintenanceCountingTriggerStore) PurgeExpiredRotatedWebhookSecrets(_ context.Context, _ time.Time, _ time.Duration) (int, error) {
+	m.secretPurge++
+	return 7, nil
+}
+
+// nilEmbeddedChatBindingStore reproduces the shape of embedding wrappers
+// (such as hub.purgeCountingStore) whose embedded store.Store /
+// store.ChatTriggerBindingStore is nil so ts.(store.ChatTriggerBindingStore)
+// succeeds while calling its promoted methods panics.
+type nilEmbeddedChatBindingStore struct {
+	store.TriggerStore
+	store.ChatTriggerBindingStore
+}
+
+func TestRunMaintenanceWithStorage_OrphanChatSweepNilSafeAndFailSoft(t *testing.T) {
+	now := time.Date(2026, 12, 4, 22, 0, 0, 0, time.UTC)
+
+	t.Run("embedding wrapper with nil chat binding store fails soft without panicking", func(t *testing.T) {
+		inner := &maintenanceCountingTriggerStore{memTriggerStore: newMemTriggerStore()}
+		wrapper := &nilEmbeddedChatBindingStore{TriggerStore: inner}
+
+		var res trigger.MaintenanceResult
+		var err error
+		require.NotPanics(t, func() {
+			res, err = trigger.RunMaintenanceWithStorage(context.Background(), wrapper, nil, now, trigger.MaintenanceOptions{})
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "orphan chat trigger binding sweep recovered panic")
+		// All other maintenance steps completed unaffected.
+		assert.Equal(t, 2, res.FiresReaped)
+		assert.Equal(t, 1, res.EventsReconciled)
+		assert.Equal(t, 3, res.EventsPurged)
+		assert.Equal(t, 4, res.FiresPurged)
+		assert.Equal(t, 5, res.ClaimsReleased)
+		assert.Equal(t, 6, res.ClaimsPurged)
+		assert.Equal(t, 7, res.RotatedSecretsPurged)
+		assert.Equal(t, 0, res.ChatBindingsPurged)
+		assert.Equal(t, 1, inner.reapCalled)
+		assert.Equal(t, 1, inner.reconcileCall)
+		assert.Equal(t, 1, inner.purgeCalled)
+		assert.Equal(t, 1, inner.releaseCalled)
+		assert.Equal(t, 1, inner.claimPurge)
+		assert.Equal(t, 1, inner.secretPurge)
+	})
+
+	t.Run("store without ChatTriggerBindingStore skips sweep cleanly", func(t *testing.T) {
+		inner := &maintenanceCountingTriggerStore{memTriggerStore: newMemTriggerStore()}
+		res, err := trigger.RunMaintenanceWithStorage(context.Background(), inner, nil, now, trigger.MaintenanceOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, 2, res.FiresReaped)
+		assert.Equal(t, 0, res.ChatBindingsPurged)
+	})
+}
