@@ -924,6 +924,27 @@ var projectOperations = []OperationSpec{
 			Boundaries: []BearerBoundary{BearerBoundaryProject, BearerBoundaryHub}, Pin: "TestProjectWorkspaceMigration_FullFlowAndGuards"},
 	},
 	{
+		ID:          "hub.workspacemigrate.resolve",
+		Domain:      "hub",
+		Description: "Resolve a workspace migration stuck in needs_attention by retrying rollback or abandoning the claim. Admin only (hub.maintenance.execute); interactive user sessions only (404 while hub.workspace_migration is off)",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/workspace-migrations/{mid}/resolve", Method: "POST"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser},
+		Credentials:      []CredentialKind{CredentialSessionJWT},
+		ResourceResolver: "hub-scoped",
+		BasePermission:   "hub.maintenance.execute",
+		Effects:          []SecurityEffect{EffectUpdateResource},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub/authzop", Function: "TestCatalogValidation"},
+			{Package: "pkg/hub", Function: "TestProjectWorkspaceMigration_ResolveAndReconciler"},
+		},
+		Bearer: SessionOnly(ReasonHostOperations),
+	},
+	{
 		ID:          "project.import",
 		Domain:      "project",
 		Description: "Preview (dryRun) or import a portable .scion-project.tgz template bundle into a new project owned by the caller. Requires hub project.create and project-owner grant coverage; a scoped token also needs the project:import selector; asTemplate additionally requires hub project.clone; importing a pre-start hook additionally requires an interactive session credential and hub project.manage_pre_start_hooks (scoped tokens are refused); user identities only (404 while project.template_bundles is off)",

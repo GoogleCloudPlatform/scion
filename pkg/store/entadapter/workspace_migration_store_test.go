@@ -313,3 +313,136 @@ func TestCommitProjectWorkspaceMigration_CorruptAppliedConfigFailsClosed(t *test
 		t.Fatalf("migration claim should remain active for rollback after failed commit, got err=%v", err)
 	}
 }
+func TestProjectWorkspaceMigrationStore_LeaseAndReconcilerOps(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+
+	proj := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "Lease Test Project",
+		Slug: "lease-test-proj",
+	}
+	if err := cs.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	// No active migrations initially.
+	hasActive, err := cs.HasActiveProjectWorkspaceMigrations(ctx)
+	if err != nil {
+		t.Fatalf("HasActiveProjectWorkspaceMigrations: %v", err)
+	}
+	if hasActive {
+		t.Fatal("expected hasActive=false initially")
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	liveExp := now.Add(30 * time.Second)
+	mig := &store.ProjectWorkspaceMigration{
+		ProjectID:      proj.ID,
+		FromMode:       string(store.SharingModeSharedPlain),
+		ToMode:         string(store.SharingModeClonePerAgent),
+		GitRemote:      "https://github.com/org/repo",
+		DefaultBranch:  "main",
+		PreserveAs:     "orig-workspace",
+		State:          store.WorkspaceMigrationStateMoving,
+		Step:           store.WorkspaceMigrationStateMoving,
+		LeaseOwner:     "replica-a",
+		LeaseExpiresAt: &liveExp,
+	}
+	if err := cs.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+		t.Fatalf("CreateProjectWorkspaceMigration: %v", err)
+	}
+
+	hasActive, err = cs.HasActiveProjectWorkspaceMigrations(ctx)
+	if err != nil || !hasActive {
+		t.Fatalf("HasActiveProjectWorkspaceMigrations = (%v, %v), want (true, nil)", hasActive, err)
+	}
+
+	// Live lease: not listed as expired and cannot be acquired by replica-b.
+	expired, err := cs.ListExpiredProjectWorkspaceMigrations(ctx, now)
+	if err != nil {
+		t.Fatalf("ListExpiredProjectWorkspaceMigrations: %v", err)
+	}
+	if len(expired) != 0 {
+		t.Fatalf("expected 0 expired rows while lease is live, got %d", len(expired))
+	}
+	if _, ok, err := cs.AcquireProjectWorkspaceMigrationLease(ctx, mig.ID, "replica-b", now, now.Add(30*time.Second)); err != nil || ok {
+		t.Fatalf("Acquire with live lease = (%v, %v), want (false, nil)", ok, err)
+	}
+
+	// Renew succeeds for current owner, fails for other owner.
+	renewedExp := now.Add(60 * time.Second)
+	if ok, err := cs.RenewProjectWorkspaceMigrationLease(ctx, mig.ID, "replica-b", renewedExp); err != nil || ok {
+		t.Fatalf("Renew by wrong owner = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, err := cs.RenewProjectWorkspaceMigrationLease(ctx, mig.ID, "replica-a", renewedExp); err != nil || !ok {
+		t.Fatalf("Renew by current owner = (%v, %v), want (true, nil)", ok, err)
+	}
+
+	// After lease expires, replica-b sees it and atomically acquires it.
+	afterExp := renewedExp.Add(time.Second)
+	expired, err = cs.ListExpiredProjectWorkspaceMigrations(ctx, afterExp)
+	if err != nil || len(expired) != 1 || expired[0].ID != mig.ID {
+		t.Fatalf("ListExpired after expiry = (%d, %v), want 1", len(expired), err)
+	}
+	newExp := afterExp.Add(30 * time.Second)
+	acquired, ok, err := cs.AcquireProjectWorkspaceMigrationLease(ctx, mig.ID, "replica-b", afterExp, newExp)
+	if err != nil || !ok || acquired == nil {
+		t.Fatalf("Acquire after expiry = (%v, %v, %v), want ok", acquired, ok, err)
+	}
+	if acquired.LeaseOwner != "replica-b" {
+		t.Fatalf("LeaseOwner = %q, want replica-b", acquired.LeaseOwner)
+	}
+	// A concurrent replica-c loses the CAS race.
+	if _, ok, err := cs.AcquireProjectWorkspaceMigrationLease(ctx, mig.ID, "replica-c", afterExp, newExp); err != nil || ok {
+		t.Fatalf("second Acquire = (%v, %v), want (false, nil)", ok, err)
+	}
+
+	// Commit with wrong LeaseOwner is rejected by fencing.
+	acquired.State = store.WorkspaceMigrationStateCommitting
+	acquired.Step = store.WorkspaceMigrationStateCommitting
+	if err := cs.UpdateProjectWorkspaceMigration(ctx, acquired); err != nil {
+		t.Fatalf("UpdateProjectWorkspaceMigration(committing): %v", err)
+	}
+	if _, _, err := cs.CommitProjectWorkspaceMigration(ctx, store.WorkspaceMigrationCommitInput{
+		MigrationID: mig.ID,
+		ProjectID:   proj.ID,
+		GitRemote:   "https://github.com/org/repo",
+		Labels:      map[string]string{store.LabelWorkspaceMode: store.WorkspaceModePerAgent},
+		LeaseOwner:  "replica-a",
+	}); !errors.Is(err, store.ErrVersionConflict) {
+		t.Fatalf("Commit with stale LeaseOwner err = %v, want ErrVersionConflict", err)
+	}
+
+	// Transition to needs_attention: excluded from HasActive and ListExpired.
+	acquired.State = store.WorkspaceMigrationStateNeedsAttention
+	acquired.Step = store.WorkspaceMigrationStateNeedsAttention
+	acquired.LeaseOwner = ""
+	acquired.LeaseExpiresAt = nil
+	if err := cs.UpdateProjectWorkspaceMigration(ctx, acquired); err != nil {
+		t.Fatalf("UpdateProjectWorkspaceMigration(needs_attention): %v", err)
+	}
+	hasActive, err = cs.HasActiveProjectWorkspaceMigrations(ctx)
+	if err != nil || hasActive {
+		t.Fatalf("HasActive in needs_attention = (%v, %v), want (false, nil)", hasActive, err)
+	}
+
+	// TransitionNeedsAttentionWorkspaceMigration atomically moves needs_attention -> failed.
+	doneAt := afterExp.Add(5 * time.Second)
+	abandoned, ok, err := cs.TransitionNeedsAttentionWorkspaceMigration(
+		ctx, mig.ID, store.WorkspaceMigrationStateFailed, "", nil, &doneAt, "abandoned_by_admin", "resolved",
+	)
+	if err != nil || !ok || abandoned == nil {
+		t.Fatalf("TransitionNeedsAttention = (%v, %v, %v), want ok", abandoned, ok, err)
+	}
+	if abandoned.State != store.WorkspaceMigrationStateFailed || abandoned.CompletedAt == nil {
+		t.Fatalf("unexpected abandoned row: %+v", abandoned)
+	}
+	// Second transition fails CAS (no longer in needs_attention).
+	if _, ok, err := cs.TransitionNeedsAttentionWorkspaceMigration(
+		ctx, mig.ID, store.WorkspaceMigrationStateRollingBack, "replica-b", &newExp, nil, "", "",
+	); err != nil || ok {
+		t.Fatalf("second TransitionNeedsAttention = (%v, %v), want (false, nil)", ok, err)
+	}
+}

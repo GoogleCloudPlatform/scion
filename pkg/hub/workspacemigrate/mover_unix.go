@@ -140,6 +140,43 @@ func (OSMover) CountIrregularPermissions(src string, gid int) (int, error) {
 	return count, nil
 }
 
+// InspectMoveState determines whether the workspace move has not started,
+// has completed, or is in an ambiguous state on disk.
+//
+// On shared backends, a completed move has Source absent and Dest present.
+// On the local backend, Move copies .scion back to a recreated Source (using
+// localFinalizeMarker while in progress), so a completed move has Dest present
+// and Source either absent or a directory containing at most .scion,
+// localFinalizeMarker, and any stale marker copy temp file.
+func (OSMover) InspectMoveState(_ context.Context, paths Paths) (MoveState, error) {
+	srcExists, err := (OSMover{}).DirExists(paths.Source)
+	if err != nil {
+		return MoveStateAmbiguous, fmt.Errorf("stat source: %w", err)
+	}
+	dstExists, err := (OSMover{}).DirExists(paths.Dest)
+	if err != nil {
+		return MoveStateAmbiguous, fmt.Errorf("stat dest: %w", err)
+	}
+	if srcExists && !dstExists {
+		return MoveStateNotStarted, nil
+	}
+	if dstExists {
+		if !srcExists {
+			return MoveStateCompleted, nil
+		}
+		if paths.LocalBackend {
+			onlyAllowed, inspectErr := dirContainsAtMostScionOrMarker(paths.Source)
+			if inspectErr != nil {
+				return MoveStateAmbiguous, fmt.Errorf("inspect local source dir: %w", inspectErr)
+			}
+			if onlyAllowed {
+				return MoveStateCompleted, nil
+			}
+		}
+	}
+	return MoveStateAmbiguous, nil
+}
+
 // Move atomically renames paths.Source to paths.Dest, applies the shared-dir
 // leaf contract to the top-level directory on shared backends, and on the local
 // backend copies .scion back to paths.Source while leaving dest/.scion (and an

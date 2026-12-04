@@ -1,0 +1,608 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build unix
+
+package workspacemigrate
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+func setupFixture(t *testing.T, localBackend bool) (*memMigrationStore, *store.Project, Paths) {
+	t.Helper()
+	ms := newMemStore()
+	root := t.TempDir()
+	proj := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "Reconcile Test Project",
+		Slug: "reconcile-test",
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	ms.projects[proj.ID] = proj
+
+	var paths Paths
+	if localBackend {
+		paths = Paths{
+			Source:           filepath.Join(root, "projects", proj.Slug),
+			Dest:             filepath.Join(root, "project-configs", proj.Slug+"__1234", "shared-dirs", DefaultPreserveAs),
+			SharedDirsParent: filepath.Join(root, "project-configs", proj.Slug+"__1234", "shared-dirs"),
+			LocalBackend:     true,
+		}
+		if err := os.MkdirAll(filepath.Join(paths.Source, ".scion"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(paths.Source, ".scion", "settings.yaml"), []byte("version: 1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		paths = Paths{
+			Source:           filepath.Join(root, "projects", proj.ID, "workspace"),
+			Dest:             filepath.Join(root, "projects", proj.ID, "shared-dirs", DefaultPreserveAs),
+			SharedDirsParent: filepath.Join(root, "projects", proj.ID, "shared-dirs"),
+			LocalBackend:     false,
+		}
+		if err := os.MkdirAll(paths.Source, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(paths.Source, "hello.txt"), []byte("hello world"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return ms, proj, paths
+}
+
+func newTestService(ms *memMigrationStore, paths Paths, mover Mover) *Service {
+	return NewService(Deps{
+		Projects:   ms,
+		Agents:     ms,
+		Migrations: ms,
+		ResolvePaths: func(_ context.Context, _ *store.Project, _ string) (Paths, error) {
+			return paths, nil
+		},
+		Mover:         mover,
+		SyncExecution: true,
+	})
+}
+
+func TestInspectMoveState_SharedAndLocalBackends(t *testing.T) {
+	ctx := context.Background()
+	mover := OSMover{}
+
+	t.Run("shared backend", func(t *testing.T) {
+		root := t.TempDir()
+		paths := Paths{
+			Source:           filepath.Join(root, "workspace"),
+			Dest:             filepath.Join(root, "shared-dirs", "orig-workspace"),
+			SharedDirsParent: filepath.Join(root, "shared-dirs"),
+			LocalBackend:     false,
+		}
+
+		// Both absent -> ambiguous.
+		st, err := mover.InspectMoveState(ctx, paths)
+		if err != nil || st != MoveStateAmbiguous {
+			t.Fatalf("both absent: got (%q, %v), want (%q, nil)", st, err, MoveStateAmbiguous)
+		}
+
+		// Source present, dest absent -> not_started.
+		if err := os.MkdirAll(paths.Source, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		st, err = mover.InspectMoveState(ctx, paths)
+		if err != nil || st != MoveStateNotStarted {
+			t.Fatalf("src only: got (%q, %v), want (%q, nil)", st, err, MoveStateNotStarted)
+		}
+
+		// Both present -> ambiguous on shared backend.
+		if err := os.MkdirAll(paths.Dest, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		st, err = mover.InspectMoveState(ctx, paths)
+		if err != nil || st != MoveStateAmbiguous {
+			t.Fatalf("both present: got (%q, %v), want (%q, nil)", st, err, MoveStateAmbiguous)
+		}
+
+		// Source absent, dest present -> completed.
+		if err := os.RemoveAll(paths.Source); err != nil {
+			t.Fatal(err)
+		}
+		st, err = mover.InspectMoveState(ctx, paths)
+		if err != nil || st != MoveStateCompleted {
+			t.Fatalf("dest only: got (%q, %v), want (%q, nil)", st, err, MoveStateCompleted)
+		}
+	})
+
+	t.Run("local backend", func(t *testing.T) {
+		root := t.TempDir()
+		paths := Paths{
+			Source:           filepath.Join(root, "projects", "my-proj"),
+			Dest:             filepath.Join(root, "project-configs", "my-proj__1234", "shared-dirs", "orig-workspace"),
+			SharedDirsParent: filepath.Join(root, "project-configs", "my-proj__1234", "shared-dirs"),
+			LocalBackend:     true,
+		}
+
+		// Source with user file + .scion, dest absent -> not_started.
+		if err := os.MkdirAll(filepath.Join(paths.Source, ".scion"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(paths.Source, "hello.txt"), []byte("hi"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		st, err := mover.InspectMoveState(ctx, paths)
+		if err != nil || st != MoveStateNotStarted {
+			t.Fatalf("local not started: got (%q, %v), want (%q, nil)", st, err, MoveStateNotStarted)
+		}
+
+		// After full Move (Source recreated with only .scion, Dest holds user files) -> completed.
+		moved, err := mover.Move(ctx, paths)
+		if err != nil || !moved {
+			t.Fatalf("local Move: moved=%v err=%v", moved, err)
+		}
+		st, err = mover.InspectMoveState(ctx, paths)
+		if err != nil || st != MoveStateCompleted {
+			t.Fatalf("local after full Move: got (%q, %v), want (%q, nil)", st, err, MoveStateCompleted)
+		}
+
+		// Crash right after MkdirAll(Source) before .scion rename (empty Source + Dest) -> completed.
+		if err := os.RemoveAll(filepath.Join(paths.Source, ".scion")); err != nil {
+			t.Fatal(err)
+		}
+		st, err = mover.InspectMoveState(ctx, paths)
+		if err != nil || st != MoveStateCompleted {
+			t.Fatalf("local empty source + dest: got (%q, %v), want (%q, nil)", st, err, MoveStateCompleted)
+		}
+
+		// Crash right after os.Rename (Source absent, Dest present) -> completed.
+		if err := os.Remove(paths.Source); err != nil {
+			t.Fatal(err)
+		}
+		st, err = mover.InspectMoveState(ctx, paths)
+		if err != nil || st != MoveStateCompleted {
+			t.Fatalf("local source absent + dest: got (%q, %v), want (%q, nil)", st, err, MoveStateCompleted)
+		}
+
+		// Extra user file inside Source while Dest exists -> ambiguous.
+		if err := os.MkdirAll(paths.Source, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(paths.Source, "extra.txt"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		st, err = mover.InspectMoveState(ctx, paths)
+		if err != nil || st != MoveStateAmbiguous {
+			t.Fatalf("local source with extra file + dest: got (%q, %v), want (%q, nil)", st, err, MoveStateAmbiguous)
+		}
+	})
+}
+
+func TestReconcile_CrashAtEachStep_SharedAndLocal(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	expiredAt := now.Add(-time.Minute)
+
+	seedExpired := func(t *testing.T, ms *memMigrationStore, proj *store.Project, st string) *store.ProjectWorkspaceMigration {
+		t.Helper()
+		mig := &store.ProjectWorkspaceMigration{
+			ID:             uuid.New().String(),
+			ProjectID:      proj.ID,
+			FromMode:       string(store.SharingModeSharedPlain),
+			ToMode:         string(store.SharingModeClonePerAgent),
+			GitRemote:      "https://github.com/org/repo",
+			DefaultBranch:  "main",
+			PreserveAs:     DefaultPreserveAs,
+			State:          st,
+			Step:           st,
+			LeaseOwner:     "crashed-hub",
+			LeaseExpiresAt: &expiredAt,
+		}
+		if err := ms.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+			t.Fatalf("seed migration (%s): %v", st, err)
+		}
+		return mig
+	}
+
+	t.Run("crash in claimed rolls back to failed with no side effects", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, false)
+		mig := seedExpired(t, ms, proj, store.WorkspaceMigrationStateClaimed)
+		svc := newTestService(ms, paths, nil)
+
+		n, err := svc.Reconcile(ctx)
+		if err != nil || n != 1 {
+			t.Fatalf("Reconcile = (%d, %v), want (1, nil)", n, err)
+		}
+		got, _ := ms.GetProjectWorkspaceMigration(ctx, mig.ID)
+		if got.State != store.WorkspaceMigrationStateFailed || got.LeaseOwner != "" || got.LeaseExpiresAt != nil {
+			t.Fatalf("unexpected row after claimed crash: %+v", got)
+		}
+		if _, err := os.Stat(filepath.Join(paths.Source, "hello.txt")); err != nil {
+			t.Fatalf("source should be untouched: %v", err)
+		}
+	})
+
+	t.Run("crash in moving before rename rolls back to failed", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, false)
+		mig := seedExpired(t, ms, proj, store.WorkspaceMigrationStateMoving)
+		svc := newTestService(ms, paths, nil)
+
+		n, err := svc.Reconcile(ctx)
+		if err != nil || n != 1 {
+			t.Fatalf("Reconcile = (%d, %v), want (1, nil)", n, err)
+		}
+		got, _ := ms.GetProjectWorkspaceMigration(ctx, mig.ID)
+		if got.State != store.WorkspaceMigrationStateFailed {
+			t.Fatalf("state = %q, want failed", got.State)
+		}
+		if _, err := os.Stat(filepath.Join(paths.Source, "hello.txt")); err != nil {
+			t.Fatalf("source should remain intact: %v", err)
+		}
+	})
+
+	t.Run("crash in moving after rename on shared backend rolls forward to completed", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, false)
+		if err := os.MkdirAll(paths.SharedDirsParent, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Simulate crash right after os.Rename (before leaf contract or committing).
+		if err := os.Rename(paths.Source, paths.Dest); err != nil {
+			t.Fatal(err)
+		}
+		mig := seedExpired(t, ms, proj, store.WorkspaceMigrationStateMoving)
+		published := false
+		svc := newTestService(ms, paths, nil)
+		svc.deps.PublishProjectUpdated = func(_ context.Context, _ *store.Project) { published = true }
+
+		n, err := svc.Reconcile(ctx)
+		if err != nil || n != 1 {
+			t.Fatalf("Reconcile = (%d, %v), want (1, nil)", n, err)
+		}
+		got, _ := ms.GetProjectWorkspaceMigration(ctx, mig.ID)
+		if got.State != store.WorkspaceMigrationStateCompleted || got.LeaseOwner != "" || got.LeaseExpiresAt != nil {
+			t.Fatalf("unexpected row after moving roll-forward: %+v", got)
+		}
+		if !published {
+			t.Fatal("expected PublishProjectUpdated to be called on roll-forward")
+		}
+		updatedProj, _ := ms.GetProject(ctx, proj.ID)
+		if updatedProj.SharingMode() != store.SharingModeClonePerAgent {
+			t.Fatalf("project mode = %q, want clone-per-agent", updatedProj.SharingMode())
+		}
+	})
+
+	t.Run("crash in moving after rename on local backend restores dot-scion and rolls forward", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, true)
+		if err := os.MkdirAll(paths.SharedDirsParent, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Crash right after os.Rename, BEFORE .scion was moved back to Source.
+		if err := os.Rename(paths.Source, paths.Dest); err != nil {
+			t.Fatal(err)
+		}
+		mig := seedExpired(t, ms, proj, store.WorkspaceMigrationStateMoving)
+		svc := newTestService(ms, paths, nil)
+
+		n, err := svc.Reconcile(ctx)
+		if err != nil || n != 1 {
+			t.Fatalf("Reconcile = (%d, %v), want (1, nil)", n, err)
+		}
+		got, _ := ms.GetProjectWorkspaceMigration(ctx, mig.ID)
+		if got.State != store.WorkspaceMigrationStateCompleted {
+			t.Fatalf("state = %q, want completed", got.State)
+		}
+		// .scion must be restored to Source/.scion and absent from Dest/.scion.
+		if _, err := os.Stat(filepath.Join(paths.Source, ".scion", "settings.yaml")); err != nil {
+			t.Fatalf(".scion not restored on local roll-forward: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(paths.Dest, ".scion")); !os.IsNotExist(err) {
+			t.Fatalf(".scion should not remain in Dest, err=%v", err)
+		}
+	})
+
+	t.Run("crash in committing on local backend after dot-scion restore rolls forward", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, true)
+		if _, err := (OSMover{}).Move(ctx, paths); err != nil {
+			t.Fatalf("Move: %v", err)
+		}
+		mig := seedExpired(t, ms, proj, store.WorkspaceMigrationStateCommitting)
+		svc := newTestService(ms, paths, nil)
+
+		n, err := svc.Reconcile(ctx)
+		if err != nil || n != 1 {
+			t.Fatalf("Reconcile = (%d, %v), want (1, nil)", n, err)
+		}
+		got, _ := ms.GetProjectWorkspaceMigration(ctx, mig.ID)
+		if got.State != store.WorkspaceMigrationStateCompleted {
+			t.Fatalf("state = %q, want completed (err=%s)", got.State, got.ErrorDetail)
+		}
+	})
+
+	t.Run("crash in rolling_back completes rollback to failed", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, false)
+		if _, err := (OSMover{}).Move(ctx, paths); err != nil {
+			t.Fatalf("Move: %v", err)
+		}
+		mig := seedExpired(t, ms, proj, store.WorkspaceMigrationStateRollingBack)
+		mig.ErrorCode = "commit_failed"
+		mig.ErrorDetail = "db down"
+		_ = ms.UpdateProjectWorkspaceMigration(ctx, mig)
+		svc := newTestService(ms, paths, nil)
+
+		n, err := svc.Reconcile(ctx)
+		if err != nil || n != 1 {
+			t.Fatalf("Reconcile = (%d, %v), want (1, nil)", n, err)
+		}
+		got, _ := ms.GetProjectWorkspaceMigration(ctx, mig.ID)
+		if got.State != store.WorkspaceMigrationStateFailed {
+			t.Fatalf("state = %q, want failed", got.State)
+		}
+		if _, err := os.Stat(filepath.Join(paths.Source, "hello.txt")); err != nil {
+			t.Fatalf("source not restored: %v", err)
+		}
+		if _, err := os.Stat(paths.Dest); !os.IsNotExist(err) {
+			t.Fatalf("dest should be removed after rollback, err=%v", err)
+		}
+	})
+
+	t.Run("crash in rolling_back after disk already restored marks failed", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, false)
+		mig := seedExpired(t, ms, proj, store.WorkspaceMigrationStateRollingBack)
+		svc := newTestService(ms, paths, nil)
+
+		n, err := svc.Reconcile(ctx)
+		if err != nil || n != 1 {
+			t.Fatalf("Reconcile = (%d, %v), want (1, nil)", n, err)
+		}
+		got, _ := ms.GetProjectWorkspaceMigration(ctx, mig.ID)
+		if got.State != store.WorkspaceMigrationStateFailed {
+			t.Fatalf("state = %q, want failed", got.State)
+		}
+	})
+
+	t.Run("ambiguous disk state escalates to needs_attention with both paths", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, false)
+		if err := os.MkdirAll(paths.Dest, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mig := seedExpired(t, ms, proj, store.WorkspaceMigrationStateMoving)
+		svc := newTestService(ms, paths, nil)
+
+		n, err := svc.Reconcile(ctx)
+		if err != nil || n != 1 {
+			t.Fatalf("Reconcile = (%d, %v), want (1, nil)", n, err)
+		}
+		got, _ := ms.GetProjectWorkspaceMigration(ctx, mig.ID)
+		if got.State != store.WorkspaceMigrationStateNeedsAttention {
+			t.Fatalf("state = %q, want needs_attention", got.State)
+		}
+		if !strings.Contains(got.ErrorDetail, paths.Source) || !strings.Contains(got.ErrorDetail, paths.Dest) {
+			t.Fatalf("error detail %q missing source/dest paths", got.ErrorDetail)
+		}
+	})
+}
+
+func TestReconcile_MultiReplicaLiveLeasePreventsTakeover(t *testing.T) {
+	ctx := context.Background()
+	ms, proj, paths := setupFixture(t, false)
+	if _, err := (OSMover{}).Move(ctx, paths); err != nil {
+		t.Fatalf("Move: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	liveExp := now.Add(30 * time.Second)
+	mig := &store.ProjectWorkspaceMigration{
+		ID:             uuid.New().String(),
+		ProjectID:      proj.ID,
+		FromMode:       string(store.SharingModeSharedPlain),
+		ToMode:         string(store.SharingModeClonePerAgent),
+		GitRemote:      "https://github.com/org/repo",
+		DefaultBranch:  "main",
+		PreserveAs:     DefaultPreserveAs,
+		State:          store.WorkspaceMigrationStateCommitting,
+		Step:           store.WorkspaceMigrationStateCommitting,
+		LeaseOwner:     "replica-a",
+		LeaseExpiresAt: &liveExp,
+	}
+	if err := ms.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	clock := now
+	svcB := newTestService(ms, paths, nil)
+	svcB.leaseOwner = "replica-b"
+	svcB.deps.Now = func() time.Time { return clock }
+
+	// While replica-a's lease is live, replica-b must NOT touch it.
+	n, err := svcB.Reconcile(ctx)
+	if err != nil || n != 0 {
+		t.Fatalf("Reconcile with live lease = (%d, %v), want (0, nil)", n, err)
+	}
+	got, _ := ms.GetProjectWorkspaceMigration(ctx, mig.ID)
+	if got.State != store.WorkspaceMigrationStateCommitting || got.LeaseOwner != "replica-a" {
+		t.Fatalf("live-lease row was modified: %+v", got)
+	}
+
+	// Once the lease expires, replica-b acquires it and rolls forward to completed.
+	clock = liveExp.Add(time.Second)
+	n, err = svcB.Reconcile(ctx)
+	if err != nil || n != 1 {
+		t.Fatalf("Reconcile after expiry = (%d, %v), want (1, nil)", n, err)
+	}
+	got, _ = ms.GetProjectWorkspaceMigration(ctx, mig.ID)
+	if got.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("state after takeover = %q, want completed", got.State)
+	}
+}
+
+type slowMover struct {
+	OSMover
+	delay   time.Duration
+	started chan struct{}
+	once    sync.Once
+}
+
+func (m *slowMover) Move(ctx context.Context, paths Paths) (bool, error) {
+	m.once.Do(func() { close(m.started) })
+	time.Sleep(m.delay)
+	return m.OSMover.Move(ctx, paths)
+}
+
+func TestWorker_LeaseRenewalAndShutdownTracking(t *testing.T) {
+	ctx := context.Background()
+	ms, proj, paths := setupFixture(t, false)
+	sm := &slowMover{delay: 70 * time.Millisecond, started: make(chan struct{})}
+
+	svc := NewService(Deps{
+		Projects:   ms,
+		Agents:     ms,
+		Migrations: ms,
+		ResolvePaths: func(_ context.Context, _ *store.Project, _ string) (Paths, error) {
+			return paths, nil
+		},
+		Mover:              sm,
+		LeaseOwner:         "hub-replica-1",
+		LeaseTTL:           45 * time.Millisecond,
+		LeaseRenewInterval: 10 * time.Millisecond,
+		SyncExecution:      false,
+	})
+
+	res, err := svc.Start(ctx, proj, "user-1", Request{
+		TargetMode: string(store.SharingModeClonePerAgent),
+		GitRemote:  "https://github.com/org/repo",
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if res.Migration.LeaseOwner != "hub-replica-1" || res.Migration.LeaseExpiresAt == nil {
+		t.Fatalf("expected lease owner and expiry on claimed row, got %+v", res.Migration)
+	}
+
+	// Wait until worker enters Move, then call Shutdown and confirm it waits for completion.
+	<-sm.started
+	shutCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := svc.Shutdown(shutCtx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+
+	ms.mu.Lock()
+	renews := ms.renewCalls
+	ms.mu.Unlock()
+	if renews < 1 {
+		t.Fatalf("expected >= 1 lease renewal during slow move, got %d", renews)
+	}
+
+	final, err := ms.GetProjectWorkspaceMigration(ctx, res.Migration.ID)
+	if err != nil || final.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("expected completed migration after Shutdown drain, got (%+v, %v)", final, err)
+	}
+}
+
+func TestResolve_RetryAndAbandon(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("retry fails while obstruction remains then succeeds once fixed", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, false)
+		// Simulate commit failure + rollback failure -> needs_attention.
+		fm := &faultMover{rollbackErr: errors.New("permission denied")}
+		ms.commitErr = errors.New("db outage")
+		svc := newTestService(ms, paths, fm)
+
+		res, err := svc.Start(ctx, proj, "user-1", Request{
+			TargetMode: string(store.SharingModeClonePerAgent),
+			GitRemote:  "https://github.com/org/repo",
+		})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if res.Migration.State != store.WorkspaceMigrationStateNeedsAttention {
+			t.Fatalf("state = %q, want needs_attention", res.Migration.State)
+		}
+
+		// Invalid action -> ErrInvalidRequest.
+		if _, err := svc.Resolve(ctx, proj, res.Migration.ID, ResolveRequest{Action: "bogus"}); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("invalid action err = %v, want ErrInvalidRequest", err)
+		}
+
+		// Retry while rollback still fails -> remains in needs_attention with both paths.
+		retried, err := svc.Resolve(ctx, proj, res.Migration.ID, ResolveRequest{Action: ResolveActionRetry})
+		if err != nil {
+			t.Fatalf("Resolve(retry failing): %v", err)
+		}
+		if retried.State != store.WorkspaceMigrationStateNeedsAttention {
+			t.Fatalf("state = %q, want needs_attention", retried.State)
+		}
+		if !strings.Contains(retried.ErrorDetail, paths.Source) || !strings.Contains(retried.ErrorDetail, paths.Dest) {
+			t.Fatalf("error detail %q missing both paths", retried.ErrorDetail)
+		}
+
+		// Clear fault and retry -> restores workspace, marks failed, releases claim.
+		fm.rollbackErr = nil
+		retried, err = svc.Resolve(ctx, proj, res.Migration.ID, ResolveRequest{Action: ResolveActionRetry})
+		if err != nil {
+			t.Fatalf("Resolve(retry ok): %v", err)
+		}
+		if retried.State != store.WorkspaceMigrationStateFailed {
+			t.Fatalf("state = %q, want failed", retried.State)
+		}
+		if _, err := os.Stat(filepath.Join(paths.Source, "hello.txt")); err != nil {
+			t.Fatalf("workspace not restored on retry: %v", err)
+		}
+		if _, err := ms.GetActiveProjectWorkspaceMigration(ctx, proj.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("claim not released after retry: %v", err)
+		}
+
+		// Resolve outside needs_attention -> ErrInvalidState.
+		if _, err := svc.Resolve(ctx, proj, res.Migration.ID, ResolveRequest{Action: ResolveActionAbandon}); !errors.Is(err, ErrInvalidState) {
+			t.Fatalf("resolve outside needs_attention err = %v, want ErrInvalidState", err)
+		}
+	})
+
+	t.Run("abandon transitions needs_attention to failed and releases claim", func(t *testing.T) {
+		ms, proj, paths := setupFixture(t, false)
+		fm := &faultMover{rollbackErr: errors.New("ebusy")}
+		ms.commitErr = errors.New("db outage")
+		svc := newTestService(ms, paths, fm)
+
+		res, err := svc.Start(ctx, proj, "user-1", Request{
+			TargetMode: string(store.SharingModeClonePerAgent),
+			GitRemote:  "https://github.com/org/repo",
+		})
+		if err != nil || res.Migration.State != store.WorkspaceMigrationStateNeedsAttention {
+			t.Fatalf("Start: res=%+v err=%v", res, err)
+		}
+
+		abandoned, err := svc.Resolve(ctx, proj, res.Migration.ID, ResolveRequest{Action: ResolveActionAbandon})
+		if err != nil {
+			t.Fatalf("Resolve(abandon): %v", err)
+		}
+		if abandoned.State != store.WorkspaceMigrationStateFailed || abandoned.ErrorCode != "abandoned_by_admin" || abandoned.CompletedAt == nil {
+			t.Fatalf("unexpected abandoned row: %+v", abandoned)
+		}
+		if _, err := ms.GetActiveProjectWorkspaceMigration(ctx, proj.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("claim not released after abandon: %v", err)
+		}
+	})
+}

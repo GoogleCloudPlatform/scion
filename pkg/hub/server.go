@@ -3792,11 +3792,15 @@ type Server struct {
 	// ingest commits (token_budget_evaluator.go).
 	tokenBudgetEvaluator *TokenBudgetEvaluator
 
-	// Test seams for workspace migration execution (nil/false/"" in production).
-	workspaceMigrateTestMover  workspacemigrate.Mover
-	workspaceMigrateTestProbe  workspacemigrate.GitProbe
-	workspaceMigrateSync       bool
-	workspaceMigrateTestHostOS string
+	// Workspace migration service (lazily initialized, shutdown-tracked) and
+	// test seams (nil/false/"" in production).
+	workspaceMigrateSvcMu       sync.Mutex
+	workspaceMigrateSvc         *workspacemigrate.Service
+	workspaceMigrateStartupDone chan struct{}
+	workspaceMigrateTestMover   workspacemigrate.Mover
+	workspaceMigrateTestProbe   workspacemigrate.GitProbe
+	workspaceMigrateSync        bool
+	workspaceMigrateTestHostOS  string
 
 	// budgetBreachHandler handles P3.2 breach side effects (notifications,
 	// suspend_and_pause sweep, usage.budget analytics) asynchronously outside
@@ -8527,6 +8531,11 @@ func (s *Server) registerSchedulerHandlers() {
 	// hub.user_delete_force_cascade is on, so deletions accepted while it
 	// was on complete (see userDeletionReconcileHandler).
 	s.scheduler.RegisterRecurring("user-deletion-reconcile", 1, s.userDeletionReconcileHandler())
+	// Workspace migration reconciler (ptone/scion#10857): every minute, on
+	// every replica (atomic CAS lease takeover makes concurrent runs safe).
+	// Gated inside the handler per design §6 (runs only when
+	// hub.workspace_migration is enabled or active rows exist).
+	s.scheduler.RegisterRecurring("workspace-migration-reconcile", 1, s.workspaceMigrationReconcileHandler())
 	go func() {
 		// Bounded: a store that does not answer at startup must not leave
 		// this goroutine behind.
@@ -8833,6 +8842,9 @@ func (s *Server) StartBackgroundServices(ctx context.Context) {
 
 	// Start the trigger.event queue drainer when hub.triggers is enabled.
 	s.startTriggerDrainer(ctx)
+
+	// Reconcile any expired workspace migrations on hub startup (gated per §6).
+	s.startWorkspaceMigrationStartupReconcile(ctx)
 }
 
 func (s *Server) Start(ctx context.Context) error {
@@ -9138,6 +9150,7 @@ func (s *Server) CleanupBackgroundResources(ctx context.Context) error {
 		}
 		s.waitJiraHealthSweepPrompt(ctx)
 		s.stopUserDeletionWork(ctx)
+		s.stopWorkspaceMigrationWork(ctx)
 		s.stopTriggerDrainer(ctx)
 		s.stopGroupBudgetSeedDrainer(ctx)
 		s.stopScheduledDetachedFires(ctx)
