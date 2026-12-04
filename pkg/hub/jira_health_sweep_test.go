@@ -243,11 +243,16 @@ func TestJiraHealthSweep_ScheduleSyncAndPromptSiteChange(t *testing.T) {
 
 	sched := NewScheduler(s, slog.Default())
 	sched.Start(ctx)
-	t.Cleanup(func() { sched.Stop() })
+	t.Cleanup(func() {
+		sched.Stop()
+		srv.jiraSweepPromptWg.Wait()
+	})
 
 	srv.mu.Lock()
 	srv.scheduler = sched
 	srv.jiraSweepPacer = jiraapp.NoopPacer{}
+	srv.jiraSweepPromptRetryInitial = 10 * time.Millisecond
+	srv.jiraSweepPromptRetryMax = 25 * time.Millisecond
 	srv.mu.Unlock()
 
 	var sweepHits atomic.Int32
@@ -415,11 +420,16 @@ func TestJiraHealthSweep_InFlightSiteSwitchABARerunsOnSiteA(t *testing.T) {
 
 	sched := NewScheduler(s, slog.Default())
 	sched.Start(ctx)
-	t.Cleanup(func() { sched.Stop() })
+	t.Cleanup(func() {
+		sched.Stop()
+		srv.jiraSweepPromptWg.Wait()
+	})
 
 	srv.mu.Lock()
 	srv.scheduler = sched
 	srv.jiraSweepPacer = jiraapp.NoopPacer{}
+	srv.jiraSweepPromptRetryInitial = 10 * time.Millisecond
+	srv.jiraSweepPromptRetryMax = 25 * time.Millisecond
 	srv.mu.Unlock()
 
 	cloudA := "11111111-2222-3333-4444-555555555555"
@@ -551,10 +561,15 @@ func TestJiraHardening_YAMLPreservesAllowNonAtlassianAndCloudIDResolutionTrigger
 	// triggers a prompt sweep.
 	sched := NewScheduler(s, slog.Default())
 	sched.Start(ctx)
-	t.Cleanup(func() { sched.Stop() })
+	t.Cleanup(func() {
+		sched.Stop()
+		srv.jiraSweepPromptWg.Wait()
+	})
 	srv.mu.Lock()
 	srv.scheduler = sched
 	srv.jiraSweepPacer = jiraapp.NoopPacer{}
+	srv.jiraSweepPromptRetryInitial = 10 * time.Millisecond
+	srv.jiraSweepPromptRetryMax = 25 * time.Millisecond
 	srv.config.JiraConfig = JiraServerConfig{
 		SiteURL: "https://same-site.atlassian.net",
 		CloudID: "", // unresolved initially
@@ -794,6 +809,8 @@ func TestJiraHealthSweep_ApplySnapshotTriggersPromptSweep(t *testing.T) {
 	srv.mu.Lock()
 	srv.scheduler = sched
 	srv.jiraSweepPacer = jiraapp.NoopPacer{}
+	srv.jiraSweepPromptRetryInitial = 10 * time.Millisecond
+	srv.jiraSweepPromptRetryMax = 25 * time.Millisecond
 	srv.mu.Unlock()
 
 	// Pre-configure site A and register the recurring schedule so switching
