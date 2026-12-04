@@ -220,8 +220,12 @@ func (s *Service) Preflight(ctx context.Context, project *store.Project, req Req
 		if IsRunningPhase(ag.Phase) {
 			running = append(running, label)
 			rt := strings.ToLower(strings.TrimSpace(ag.Runtime))
-			if rt != "" && !allowlist[rt] {
-				unsupportedRuntime = append(unsupportedRuntime, fmt.Sprintf("%s (%s)", label, rt))
+			if rt == "" || !allowlist[rt] {
+				rtLabel := rt
+				if rtLabel == "" {
+					rtLabel = "unknown"
+				}
+				unsupportedRuntime = append(unsupportedRuntime, fmt.Sprintf("%s (%s)", label, rtLabel))
 			}
 		}
 	}

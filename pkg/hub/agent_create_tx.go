@@ -180,6 +180,11 @@ func (s *Server) commitAgentCreate(ctx context.Context, w agentCreateWrite) erro
 			if err := tx.CreateAgent(ctx, agent); err != nil {
 				return err
 			}
+			// §4 start double-check: after inserting the new agent row, verify
+			// no active workspace migration claim holds the project.
+			if err := checkWorkspaceMigrationClaimInStore(ctx, tx, agent.ProjectID); err != nil {
+				return err
+			}
 			// The caller sets Name to the slug, so IdentityKeysFor collapses to
 			// the single {slug} row, the same function rename and restore use.
 			if err := tx.ReplaceAgentIdentityKeys(ctx, agent.ID, agent.ProjectID, api.IdentityKeysFor(w.Slug, agent.Name)); err != nil {

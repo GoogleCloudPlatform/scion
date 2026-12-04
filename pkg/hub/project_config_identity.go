@@ -267,6 +267,9 @@ func (s *Server) backfillHubNativeWorkspace(ctx context.Context, project *store.
 	if !s.hubNativeWorkspaceProject(ctx, project) {
 		return false, nil
 	}
+	if err := s.checkWorkspaceMigrationClaim(ctx, project.ID); err != nil {
+		return false, nil
+	}
 	res, err := s.projectWorkspaceResolved(project)
 	if err != nil {
 		return false, err

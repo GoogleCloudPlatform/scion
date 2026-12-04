@@ -60,6 +60,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/analyticsexport"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/workspacemigrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
@@ -3749,6 +3750,10 @@ type Server struct {
 	// tokenBudgetEvaluator evaluates raw-token budget consumption after usage
 	// ingest commits (token_budget_evaluator.go).
 	tokenBudgetEvaluator *TokenBudgetEvaluator
+
+	// Test seams for workspace migration execution (nil/false in production).
+	workspaceMigrateTestMover workspacemigrate.Mover
+	workspaceMigrateSync      bool
 
 	// budgetBreachHandler handles P3.2 breach side effects (notifications,
 	// suspend_and_pause sweep, usage.budget analytics) asynchronously outside
