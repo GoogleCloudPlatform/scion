@@ -71,9 +71,13 @@ func (c workspaceMigrationSafetyClass) String() string {
 }
 
 // entAppliedConfigMigrationSafety lists every function in pkg/store/entadapter
-// that calls SetAppliedConfig or ClearAppliedConfig, together with its
-// workspace-migration safety class. Any new writer fails
+// that calls SetAppliedConfig, SetNillableAppliedConfig, or ClearAppliedConfig,
+// together with its workspace-migration safety class. Any new writer fails
 // TestAppliedConfigWritersWorkspaceMigrationSafety until classified here.
+//
+// Cross-reference: when adding a new store.Store method here that persists
+// agents.applied_config from pkg/hub, also add that method name to
+// hubAppliedConfigStoreMethods in pkg/hub/workspace_migration_writers_test.go.
 var entAppliedConfigMigrationSafety = map[string]workspaceMigrationSafetyClass{
 	"CreateAgent":                         migrationSafetyNotReachable,
 	"buildAgentUpdate":                    migrationSafetyStateVersionCAS,
@@ -97,7 +101,7 @@ func scanEntAppliedConfigWriters(fset *token.FileSet, files []*ast.File) map[str
 				continue
 			}
 			calls := funcCalls(fn)
-			if calls["SetAppliedConfig"] || calls["ClearAppliedConfig"] {
+			if calls["SetAppliedConfig"] || calls["SetNillableAppliedConfig"] || calls["ClearAppliedConfig"] {
 				found[fn.Name.Name] = fn
 			}
 		}

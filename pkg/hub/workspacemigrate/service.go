@@ -192,6 +192,12 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 			s.markFailed(ctx, mig, CheckNotSharedWorkspace, fmt.Sprintf("project workspace mode changed to %q before move", freshProj.SharingMode()))
 			return
 		}
+		for _, sd := range freshProj.SharedDirs {
+			if sd.Name == mig.PreserveAs {
+				s.markFailed(ctx, mig, CheckPreserveDirConflict, fmt.Sprintf("shared directory %q is already declared on this project", mig.PreserveAs))
+				return
+			}
+		}
 	}
 
 	agents, err := s.listAllProjectAgents(ctx, project.ID)

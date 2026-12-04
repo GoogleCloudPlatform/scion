@@ -100,6 +100,10 @@ var hubAppliedConfigWriters = map[string]hubMigrationSafetyClass{
 	"httpdispatcher.go:CreateAgent":                                      hubSafetyNotReachable,
 }
 
+// Cross-reference: keep this list in sync with entAppliedConfigMigrationSafety
+// in pkg/store/entadapter/workspace_migration_writers_test.go — whenever a new
+// store.Store method in pkg/store/entadapter writes agents.applied_config for
+// pkg/hub callers, add it here so every hub call site is classified.
 var hubAppliedConfigStoreMethods = map[string]bool{
 	"CreateAgent":                         true,
 	"UpdateAgent":                         true,
