@@ -5223,6 +5223,8 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 		s.handleAgentAction(w, r, id, api.AgentActionTokenRefresh)
 	case AgentRouteActionRefreshToken:
 		s.handleAgentAction(w, r, id, api.AgentActionRefreshToken)
+	case AgentRouteActionJiraToken:
+		s.handleAgentAction(w, r, id, api.AgentActionJiraToken)
 	case AgentRouteActionOutbound:
 		s.handleAgentAction(w, r, id, api.AgentActionOutboundMessage)
 	case AgentRouteActionMetrics:
@@ -7028,6 +7030,7 @@ func (s *Server) handleAgentAction(w http.ResponseWriter, r *http.Request, id, a
 		action == api.AgentActionMetrics ||
 		action == api.AgentActionTokenRefresh ||
 		action == api.AgentActionRefreshToken ||
+		action == api.AgentActionJiraToken ||
 		action == api.AgentActionOutboundMessage
 
 	// --- set_message_mode action: own permission model (D7) ---
@@ -7188,6 +7191,8 @@ actionDispatch:
 		s.handleAgentTokenRefresh(w, r, id)
 	case api.AgentActionRefreshToken:
 		s.handleAgentGitHubTokenRefresh(w, r, id)
+	case api.AgentActionJiraToken:
+		s.handleAgentJiraTokenRefresh(w, r, id)
 	case api.AgentActionOutboundMessage:
 		s.handleAgentOutboundMessage(w, r, id)
 	case api.AgentActionMetrics:

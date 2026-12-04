@@ -1462,6 +1462,7 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		// --- agent self-access family (agent JWT routes) ---
 		"/api/v1/agents/{id}/token/refresh":                                         {"id": f.agent},
 		"/api/v1/agents/{id}/refresh-token":                                         {"id": f.agent},
+		"/api/v1/agents/{id}/jira-token":                                            {"id": f.agent},
 		"/api/v1/agents/{id}/outbound-message":                                      {"id": f.agent},
 		"/api/v1/agents/{id}/metrics":                                               {"id": f.agent},
 		"/api/v1/agents/{id}/usage/events":                                          {"id": f.agent},

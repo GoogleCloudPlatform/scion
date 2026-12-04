@@ -870,6 +870,7 @@ func TestCompressBypass_ExcludedEndpoints(t *testing.T) {
 		"/api/v1/agent/secrets",
 		"/api/v1/agents/a1/token/refresh",
 		"/api/v1/agents/a1/refresh-token",
+		"/api/v1/agents/a1/jira-token",
 		"/api/v1/agents/a1/delegations/g1/exchange",
 		"/api/v1/agents/a1/secrets",
 		"/api/v1/agents/a1/secrets/KEY",

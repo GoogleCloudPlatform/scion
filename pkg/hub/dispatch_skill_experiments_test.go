@@ -80,6 +80,7 @@ func TestDispatchExperimentNames_CoverPlatformSkillGates(t *testing.T) {
 		experiments.AgentSecrets:    "the scion-messaging and scion-cli-operations agent secrets guidance",
 		experiments.Triggers:        "the scion-triggers skill",
 		experiments.GitHubTriggers:  "the scion-triggers GitHub App triggers section",
+		experiments.JiraIntegration: "the jira platform skill",
 		experiments.RuleProposals:   "the scion-triggers Rule proposals section",
 	} {
 		if _, ok := refs[id]; !ok {
@@ -101,6 +102,7 @@ func TestSkillGateExperiments_Dispatched(t *testing.T) {
 		experiments.AgentSecrets,
 		experiments.Triggers,
 		experiments.GitHubTriggers,
+		experiments.JiraIntegration,
 		experiments.RuleProposals,
 	} {
 		exp, ok := experiments.Default().Lookup(id)

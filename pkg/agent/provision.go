@@ -972,6 +972,9 @@ func buildProvisionContext(ctx context.Context, opts api.StartOptions) (context.
 	if opts.TemplateName != "" {
 		ctx = api.ContextWithTemplateName(ctx, opts.TemplateName)
 	}
+	if opts.Env != nil && opts.Env["SCION_JIRA_ENABLED"] == "true" {
+		ctx = contextWithJiraEnabled(ctx)
+	}
 	inlineCfg := opts.InlineConfig
 	if opts.HarnessAuth != "" {
 		// Copy rather than mutate opts.InlineConfig in place: it is a
@@ -2880,6 +2883,7 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 	injCtx := workspaceSkillsInjectionContext{
 		IsGit:              isGitWorkspace,
 		HubEnabled:         hubEnabled,
+		JiraEnabled:        isJiraEnabledFromContext(ctx),
 		ForceOverwrite:     api.IsReprovisionFromContext(ctx),
 		TemplateSkillNames: templateSkillNames,
 		ExperimentOn:       experimentOn(ctx, settings),
@@ -3364,11 +3368,26 @@ func parseSkillFrontmatter(data []byte) skillFrontmatter {
 	return fm
 }
 
+type jiraEnabledContextKey struct{}
+
+func contextWithJiraEnabled(ctx context.Context) context.Context {
+	return context.WithValue(ctx, jiraEnabledContextKey{}, true)
+}
+
+func isJiraEnabledFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(jiraEnabledContextKey{}).(bool)
+	return v
+}
+
 // workspaceSkillsInjectionContext holds the context needed to evaluate
 // conditional injection of platform skills.
 type workspaceSkillsInjectionContext struct {
-	IsGit      bool
-	HubEnabled bool
+	IsGit       bool
+	HubEnabled  bool
+	JiraEnabled bool
 	// ForceOverwrite re-injects a platform skill even when a directory of the
 	// same name already exists in the agent's home, provided it wasn't just
 	// placed there by a template in this same provisioning call (which still
@@ -3408,6 +3427,8 @@ func shouldInjectSkill(fm skillFrontmatter, injCtx workspaceSkillsInjectionConte
 		return injCtx.IsGit
 	case "hub_enabled":
 		return injCtx.HubEnabled
+	case "jira_enabled":
+		return injCtx.JiraEnabled
 	default:
 		util.Debugf("provision: unknown inject_when=%q for skill %q, skipping", fm.InjectWhen, fm.Name)
 		return false
@@ -3520,6 +3541,11 @@ func injectPlatformSkills(
 		fm := parseSkillFrontmatter(skillMDData)
 		if !shouldInjectSkill(fm, injCtx) {
 			util.Debugf("provision: skipping platform skill %q (inject_when=%q not satisfied)", skillName, fm.InjectWhen)
+			if injCtx.ForceOverwrite && !injCtx.TemplateSkillNames[skillName] {
+				if err := home.RemoveAll(skillRel(skillsDir, skillName)); err != nil {
+					return fmt.Errorf("failed to remove unsatisfied platform skill %s: %w", skillName, homeSkillError(skillName, err))
+				}
+			}
 			continue
 		}
 

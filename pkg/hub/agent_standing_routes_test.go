@@ -308,6 +308,18 @@ func TestAgentStanding_CredentialRoutesCoverage(t *testing.T) {
 			},
 		},
 		{
+			key:    "POST /api/v1/agents/{id}/jira-token",
+			method: http.MethodPost,
+			path: func(_ *standingCoverageFixture, a *store.Agent) string {
+				return "/api/v1/agents/" + a.ID + "/jira-token"
+			},
+			body: func(*standingCoverageFixture) any { return nil },
+			wantDen: func(t *testing.T, rec *httptest.ResponseRecorder, label string) {
+				assertForbidden(t, rec, label)
+				assert.Contains(t, rec.Body.String(), "Insufficient permissions", label)
+			},
+		},
+		{
 			key:    "POST /api/v1/agents/{id}/delegations/{grantId}/exchange",
 			method: http.MethodPost,
 			path: func(f *standingCoverageFixture, a *store.Agent) string {
@@ -1032,6 +1044,7 @@ func TestAgentStanding_CredentialRoutesCoverage(t *testing.T) {
 		var active []experiments.Experiment
 		for _, e := range cur.All() {
 			if e.Name == experiments.AgentDelegation ||
+				e.Name == experiments.JiraIntegration ||
 				e.Name == experiments.Triggers ||
 				e.Name == experiments.Artifacts ||
 				e.Name == experiments.FederationProjectVisitors ||

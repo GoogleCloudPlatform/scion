@@ -526,6 +526,45 @@ func TestPlatformSkillsFS_TeamCreationPortingReferences(t *testing.T) {
 	}
 }
 
+func TestPlatformSkillsFS_Jira(t *testing.T) {
+	data, err := fs.ReadFile(PlatformSkillsFS(), "jira/SKILL.md")
+	if err != nil {
+		t.Fatalf("reading embedded jira/SKILL.md: %v", err)
+	}
+	raw := strings.ReplaceAll(string(data), "\r\n", "\n")
+	front, _, ok := strings.Cut(strings.TrimPrefix(raw, "---\n"), "\n---\n")
+	if !strings.HasPrefix(raw, "---\n") || !ok {
+		t.Fatalf("embedded jira/SKILL.md has no frontmatter block")
+	}
+	for _, want := range []string{
+		"name: jira",
+		"inject_when: jira_enabled",
+		"experiment: hub.jira_integration",
+	} {
+		if !strings.Contains(front, want) {
+			t.Errorf("jira/SKILL.md frontmatter missing %q:\n%s", want, front)
+		}
+	}
+
+	content := strings.Join(strings.Fields(raw), " ")
+	for _, pin := range []string{
+		"scion-jira",
+		"sciontool jira token",
+		"$SCION_JIRA_API_BASE",
+		"$SCION_JIRA_CLOUD_ID",
+		"cloudId",
+		"$SCION_JIRA_ACCESS_LEVEL",
+		"Atlassian service account",
+		"ignored_self",
+		"external_payload",
+		"untrusted external data",
+	} {
+		if !strings.Contains(content, pin) {
+			t.Errorf("embedded jira/SKILL.md missing required guidance %q", pin)
+		}
+	}
+}
+
 func assertSourceURL(t *testing.T, r BundledResource) {
 	t.Helper()
 	if r.Kind == storage.ResourceKindHarnessConfig {
