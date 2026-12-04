@@ -954,7 +954,8 @@ func (s *Server) sendChatMessage(ctx context.Context, user UserIdentity, key str
 	}
 	if projectID != "" {
 		routingCfg := routingResolveOptions{
-			MentionOptions: mentionOpts,
+			MentionOptions:     mentionOpts,
+			KeepDefaultPrimary: isDM && defaultAgent != nil,
 		}
 		if !isDM {
 			routingCfg.HumanMembers = func() []chatMemberEntry {

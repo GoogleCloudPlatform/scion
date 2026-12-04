@@ -2543,7 +2543,19 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 			// W7: Copy attachment paths and metadata to mention messages.
 			mentionMsg.Attachments = msg.Attachments
 			mentionMsg.AttachmentMounts = msg.AttachmentMounts
-			mentionMsg.Metadata = msg.Metadata
+			// Clone msg.Metadata so per-mention keys (such as DM provenance)
+			// never mutate the primary message's metadata map, while preserving
+			// NewMention's own mention_source/mention_position keys.
+			if len(msg.Metadata) > 0 {
+				if mentionMsg.Metadata == nil {
+					mentionMsg.Metadata = make(map[string]string, len(msg.Metadata))
+				}
+				for k, v := range msg.Metadata {
+					if _, exists := mentionMsg.Metadata[k]; !exists {
+						mentionMsg.Metadata[k] = v
+					}
+				}
+			}
 			// #2257 P2: strip on this copy too (U5(a) row). msg.Metadata was
 			// already stripped above, so this is a defence-in-depth no-op
 			// today, not a load-bearing second strip.
@@ -2577,10 +2589,26 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 				CreatedAt:     now,
 			}
 			// B15 dual-write: resolve-or-create conversation for web chat mention fan-out.
+			// When the parent send is a 1:1 DM, never stamp the original 1:1 DM onto
+			// the mentioned agent: it is not a participant, so reading returns 403 and
+			// replying returns 400 (ptone/scion#9451). Instead, resolve or create the
+			// sender<->mentioned-agent 1:1 DM (matching resolveMentionConversation in
+			// agent_mention_fanout.go) and stamp non-routable provenance.
+			isDirectParent := strings.HasPrefix(key, "dm:") || (chatV2ConvResult != nil && chatV2ConvResult.Kind == "direct")
 			var mentionConvResult *messaging.ConversationResult
 			{
 				var convResult *messaging.ConversationResult
-				if key != "" {
+				if isDirectParent {
+					if user.ID() != "" && mentionAgent.ID != "" {
+						var convErr error
+						convResult, convErr = messaging.ResolveOrCreateDMConversation(ctx, s.store, s.store, s.messageLog, "user", user.ID(), "agent", mentionAgent.ID)
+						if convErr != nil {
+							messaging.WriteDenialMetrics.Inc("chat_v2.mention.dm")
+							s.messageLog.Error("conversation resolution failed for DM mention", "slug", mentionAgent.Slug, "error", convErr)
+							continue
+						}
+					}
+				} else if key != "" {
 					var threadOpts []messaging.ThreadConversationOption
 					s.mu.RLock()
 					mentionWcs := s.webChatStore
@@ -2615,6 +2643,15 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 				}
 				mentionStoreMsg.ConversationID = convResult.ConversationID
 				mentionConvResult = convResult
+			}
+			if isDirectParent {
+				if mentionMsg.Metadata == nil {
+					mentionMsg.Metadata = make(map[string]string)
+				}
+				mentionMsg.Metadata["mention_context"] = fmt.Sprintf(
+					"mentioned from sender's 1:1 DM with agent:%s; reply here",
+					primaryAgent.Slug,
+				)
 			}
 			// The primary's attachments stored as artifacts go with this copy
 			// into the mentioned agent's home (ptone/scion#4596), which is
@@ -2656,6 +2693,12 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 			// identical "to" list naming the full group.
 			s.applyAttachmentPlan(ctx, mentionAgent, mentionMsg)
 			if mentionPersisted {
+				mentionReplyToID := replyToID
+				if isDirectParent {
+					// The replied-to message lives in the original private DM,
+					// which the mentioned agent cannot read.
+					mentionReplyToID = ""
+				}
 				mentionMsg.DeliveryText = messaging.RenderDeliveryText(messaging.RenderDeliveryInput{
 					MessageID:     mentionStoreMsg.ID,
 					ConvResult:    mentionConvResult,
@@ -2663,7 +2706,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 					CreatedAt:     mentionStoreMsg.CreatedAt,
 					IsMention:     true,
 					CoAddressees:  groupCoAddressees(agents),
-					ReplyToID:     replyToID,
+					ReplyToID:     mentionReplyToID,
 					Plan:          mentionMsg.AttachmentPlan,
 					FirstDelivery: isFirstDeliveryForAgent(ctx, s.store, mentionAgent, mentionStoreMsg.ID),
 				})

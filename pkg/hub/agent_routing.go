@@ -64,6 +64,13 @@ type routingResolveOptions struct {
 	// mentionedHumanIDs, which do not treat self-mentions as addressing
 	// another person).
 	SenderUserID string
+	// KeepDefaultPrimary, when true (used for 1:1 user-agent DMs), keeps
+	// defaultAgent as primary even when the message opens with a leading
+	// @mention of another agent. In a 1:1 DM the DM partner is always the
+	// primary recipient, and any other @mentioned agent is fanned out as a
+	// secondary mention into its own DM rather than overriding the DM partner
+	// and receiving the original DM's conversation ID (ptone/scion#9451).
+	KeepDefaultPrimary bool
 }
 
 // agentLister is the interface needed to list agents for routing resolution.
@@ -262,7 +269,7 @@ func resolveRoutingAgentsWithConfig(
 			strings.EqualFold(mentionedAgents[0].Slug, plan.MentionNames[0]) &&
 			messages.IsLeadingMentionWithOptions(content, plan.MentionNames[0], opts)
 
-		if isLeadingAgent || leadingHuman {
+		if (isLeadingAgent || leadingHuman) && (!cfg.KeepDefaultPrimary || defaultAgent == nil) {
 			// Leading mention (agent or human) overrides the default:
 			// mentioned agents as-is, first mentioned is primary. Dedup the
 			// default if it appears later in the list.
