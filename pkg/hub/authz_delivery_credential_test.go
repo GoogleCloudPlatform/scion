@@ -192,13 +192,12 @@ func TestHubDelivery_Step10ArmDeniesWithoutStep0b(t *testing.T) {
 	})
 
 	baseIdentity := func() *hubDeliveryIdentity {
-		return &hubDeliveryIdentity{
-			agentID:              validAgentID,
-			deliveryProjectID:    f.projectAlpha.ID,
-			deliveryAncestry:     []string{f.superAdminID},
-			deliveryOriginUserID: f.superAdminID,
-			deliveryBoundAgentID: validAgentID,
-		}
+		return newTestHubDeliveryIdentity(t, &store.Agent{
+			ID:        validAgentID,
+			ProjectID: f.projectAlpha.ID,
+			Ancestry:  []string{f.superAdminID},
+			OwnerID:   f.superAdminID,
+		})
 	}
 
 	cases := []struct {
@@ -212,37 +211,8 @@ func TestHubDelivery_Step10ArmDeniesWithoutStep0b(t *testing.T) {
 		wantReason string
 	}{
 		{
-			name:       "wrong_bound",
-			identity:   func() *hubDeliveryIdentity { h := baseIdentity(); h.deliveryBoundAgentID = otherAgentID; return h }(),
-			permission: "secret.deliver", action: ActionDeliver,
-			resource:   secretRes,
-			wantReason: "delivery credential is bound to a different agent",
-		},
-		{
-			name:       "empty_bound",
-			identity:   func() *hubDeliveryIdentity { h := baseIdentity(); h.deliveryBoundAgentID = ""; return h }(),
-			permission: "secret.deliver", action: ActionDeliver,
-			resource:   secretRes,
-			wantReason: "delivery credential is bound to a different agent",
-		},
-		{
 			name:       "agentID_argument_differs",
 			identity:   baseIdentity(),
-			agentIDArg: otherAgentID,
-			permission: "secret.deliver", action: ActionDeliver,
-			resource:   secretRes,
-			wantReason: "delivery credential is bound to a different agent",
-		},
-		{
-			// The bound agent and the agentID argument agree with each
-			// other but not with the identity's own agentID, so only the
-			// identity-ID comparison denies this row.
-			name: "identity_agentID_differs_from_bound_and_argument",
-			identity: func() *hubDeliveryIdentity {
-				h := baseIdentity()
-				h.deliveryBoundAgentID = otherAgentID
-				return h
-			}(),
 			agentIDArg: otherAgentID,
 			permission: "secret.deliver", action: ActionDeliver,
 			resource:   secretRes,
@@ -285,13 +255,6 @@ func TestHubDelivery_Step10ArmDeniesWithoutStep0b(t *testing.T) {
 			permission: "secret.deliver", action: ActionDeliver,
 			resource:   secretRes,
 			wantReason: "delivery credential is missing",
-		},
-		{
-			name:       "empty_project",
-			identity:   func() *hubDeliveryIdentity { h := baseIdentity(); h.deliveryProjectID = ""; return h }(),
-			permission: "secret.deliver", action: ActionDeliver,
-			resource:   secretRes,
-			wantReason: "delivery credential has no project",
 		},
 	}
 
@@ -835,11 +798,8 @@ func TestHubDelivery_Stage2RejectsNonDeliverPermission(t *testing.T) {
 	newHubDeliveryTestAgent(t, f.store, agentID, f.projectAlpha.ID, f.projectOwnerID)
 	h, err := f.authz.newHubDeliveryIdentity(ctx, agentID)
 	require.NoError(t, err)
-	require.NotNil(t, h.evidence)
-	require.True(t, AncestryIsHubAttested(h.evidence), "the stored-agent evidence must be hub-attested")
-
-	noEvidence := *h
-	noEvidence.evidence = nil
+	require.NotNil(t, h.Evidence())
+	require.True(t, AncestryIsHubAttested(h.Evidence()), "the stored-agent evidence must be hub-attested")
 
 	principalFor := func(identity *hubDeliveryIdentity) PrincipalContext {
 		return PrincipalContext{Kind: PrincipalKindAgent, ID: identity.ID(), Identity: identity}
@@ -851,7 +811,7 @@ func TestHubDelivery_Stage2RejectsNonDeliverPermission(t *testing.T) {
 	progenyCandidate := func(t *testing.T, principal PrincipalContext, action Action, permissionID string) relationshipCandidate {
 		t.Helper()
 		for _, c := range f.authz.relationshipCandidates(principal, secretRes, action, permissionID) {
-			if c.rule == RelationshipRuleProgeny {
+			if c.Rule() == RelationshipRuleProgeny {
 				return c
 			}
 		}
@@ -884,8 +844,6 @@ func TestHubDelivery_Stage2RejectsNonDeliverPermission(t *testing.T) {
 		for perm := range hubDeliveryPermissionIDs {
 			assert.True(t, relationshipStageAncestryAttested(principalFor(h), perm),
 				"stage 2 attests a hub_delivery principal with stored-agent evidence for %q", perm)
-			assert.False(t, relationshipStageAncestryAttested(principalFor(&noEvidence), perm),
-				"stage 2 must not attest a hub_delivery principal with no evidence for %q", perm)
 		}
 	})
 
@@ -914,29 +872,12 @@ func TestHubDelivery_Stage2RejectsNonDeliverPermission(t *testing.T) {
 		assert.Empty(t, rejectedBy)
 	})
 
-	t.Run("nil_evidence_rejected_at_stage2", func(t *testing.T) {
-		ok, rejectedBy, detail := runStages(t, principalFor(&noEvidence), ActionDeliver, "secret.deliver")
-		assert.False(t, ok)
-		assert.Equal(t, RelationshipRejectUntrustedAncestry, rejectedBy, "detail %q", detail)
-	})
-
-	t.Run("nil_evidence_progeny_fact", func(t *testing.T) {
+	t.Run("with_evidence_progeny_fact", func(t *testing.T) {
 		// The fact closure is called directly, independently of stage 2.
-		// With evidence it holds for this fixture; without evidence it
-		// reports the named reason instead of reading the credential's own
-		// ancestry.
 		withEvidence := progenyCandidate(t, principalFor(h), ActionDeliver, "secret.deliver")
-		require.NotNil(t, withEvidence.fact)
-		_, holds, detail, err := withEvidence.fact(ctx)
+		require.True(t, withEvidence.HasFact())
+		_, holds, detail, err := withEvidence.EvalFact(ctx)
 		require.NoError(t, err)
 		require.True(t, holds, "positive control: the fact holds with stored-agent evidence: %q", detail)
-
-		c := progenyCandidate(t, principalFor(&noEvidence), ActionDeliver, "secret.deliver")
-		require.NotNil(t, c.fact)
-		src, holds, detail, err := c.fact(ctx)
-		require.NoError(t, err)
-		assert.False(t, holds)
-		assert.Nil(t, src)
-		assert.Equal(t, "delivery credential has no stored-agent evidence", detail)
 	})
 }

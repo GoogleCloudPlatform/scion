@@ -155,17 +155,4 @@ func TestCeilingUserHop_ProjectAccessFault_Indeterminate(t *testing.T) {
 	ok, _, err := f.srv.authzService.userRelationshipAuthority(ctx, u, res, ActionAttach, "agent.attach")
 	require.ErrorIs(t, err, errCeilingProjectAccessFault)
 	assert.False(t, ok)
-
-	// The chain walk maps the fault to the resolution cause, with no error
-	// (the same refusal as any ceiling deny).
-	ctx = contextWithDelegationCeilingCache(ctx)
-	cache := getDelegationCeilingCache(ctx)
-	req := agentCeilingRequest(f.agentA)
-	key := f.userID + "|" + req.Resource.Type + "|" + req.Resource.ID + "|" + req.Resource.ParentType + "|" + req.Resource.ParentID + "|" + string(req.Action) + "|" + req.Permission + "|" + store.RoleScopeProject + "|" + f.projectID
-	cache.authority[key] = delegatorAuthorityResult{allowed: false, reason: "relationship project access check failed (fail-closed)", err: errCeilingProjectAccessFault}
-	var cause DenyCause
-	allowed, _, cerr := f.srv.authzService.checkDelegationCeiling(ctx, req, req.Permission, f.agentA.ID, nil, &cause)
-	require.NoError(t, cerr)
-	assert.False(t, allowed)
-	assert.Equal(t, DenyCauseResolutionError, cause)
 }

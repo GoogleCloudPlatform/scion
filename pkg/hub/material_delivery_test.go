@@ -1165,7 +1165,7 @@ func TestDeliverySelector_AdmissionWalkOncePerPermission(t *testing.T) {
 	// Control: a credential without a memo walks for every item.
 	plain := edgeReads(func() {
 		h := hdIdentity(t, m.authz, m.agent.ID)
-		require.Nil(t, h.admission)
+		require.False(t, h.HasAdmissionMemo())
 		for _, sm := range metas {
 			d := decidePerm(m.authz, h, resFor(sm), ActionDeliver, "secret.deliver", false)
 			require.True(t, d.Allowed, "%s: %s", sm.Name, d.Reason)

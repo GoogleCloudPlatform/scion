@@ -116,7 +116,7 @@ func TestExecutionProject_ProgenyParity(t *testing.T) {
 				DelegateType: store.DelegationPrincipalAgent, DelegateID: id,
 				ScopeType: store.RoleScopeProject, ScopeID: f.projectAlpha.ID, Role: string(AgentRoleFull), Active: true,
 			})
-			return execAgent(id, f.projectAlpha.ID, secretOwnerAncestry(f)), NewAuthzService(st, f.authz.logger)
+			return execAgent(id, f.projectAlpha.ID, secretOwnerAncestry(f)), NewAuthzService(st, f.authz.Logger())
 		}, false},
 		{"super-admin source without project membership", func(t *testing.T, f *goldenFixture) (AgentIdentity, *AuthzService) {
 			adminID := tid("exec-super-admin")
@@ -134,7 +134,7 @@ func TestExecutionProject_ProgenyParity(t *testing.T) {
 		{"agent lookup error", func(t *testing.T, f *goldenFixture) (AgentIdentity, *AuthzService) {
 			id := tid("exec-store-err")
 			seedExecutionAgent(t, f.store, id, f.projectAlpha.ID, secretOwnerAncestry(f), []string{f.projectOwnerID})
-			return execAgent(id, f.projectAlpha.ID, secretOwnerAncestry(f)), NewAuthzService(&agentGetErrStore{Store: f.store, failID: id}, f.authz.logger)
+			return execAgent(id, f.projectAlpha.ID, secretOwnerAncestry(f)), NewAuthzService(&agentGetErrStore{Store: f.store, failID: id}, f.authz.Logger())
 		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

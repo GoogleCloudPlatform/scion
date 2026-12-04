@@ -257,12 +257,12 @@ func (s *admissionFaultStore) ListRoleBindingsForPrincipals(ctx context.Context,
 // role-binding reads, and arms the fault on the last of them. In an
 // admitted control run that last read is the membership lookup of the
 // delegator's execution-project admission, the final step of the decision.
-func installAdmissionFault(t *testing.T, authz *AuthzService, control func()) {
+func installAdmissionFault(t *testing.T, authz **AuthzService, control func()) {
 	t.Helper()
-	real := authz.store
-	fs := &admissionFaultStore{Store: real}
-	authz.store = fs
-	t.Cleanup(func() { authz.store = real })
+	orig := *authz
+	fs := &admissionFaultStore{Store: orig.Store()}
+	*authz = orig.withStore(fs)
+	t.Cleanup(func() { *authz = orig })
 	control()
 	require.Positive(t, fs.calls, "the control run reads role bindings")
 	fs.failAt, fs.calls = fs.calls, 0
@@ -273,7 +273,7 @@ func installAdmissionFault(t *testing.T, authz *AuthzService, control func()) {
 func TestRelationshipDelegatorExecutionAdmission_LookupErrorFailsClosed(t *testing.T) {
 	f := newDelegatorAdmissionFixture(t, "fault-gate")
 	f.admitWithoutGrant(t, f.projectID)
-	installAdmissionFault(t, f.authz, func() {
+	installAdmissionFault(t, &f.authz, func() {
 		ok, reason := f.evaluate(t, f.personalSkill(), ActionRead, "skill.read")
 		require.True(t, ok, "control: admitted delegator holds skill.read, reason %q", reason)
 	})
@@ -305,7 +305,7 @@ func TestRelationshipDelegatorExecutionAdmission_LookupErrorInWalk(t *testing.T)
 		allowed, _, err := f.authz.walkDelegationChain(context.Background(), record, ActionRead, "template.read", sourceAgent, true, store.RoleScopeProject, f.projectAlpha.ID, &steps)
 		return allowed, steps, err
 	}
-	installAdmissionFault(t, f.authz, func() {
+	installAdmissionFault(t, &f.authz, func() {
 		allowed, steps, err := walk()
 		require.NoError(t, err)
 		require.True(t, allowed, "control: admitted delegator carries template.read, steps %+v", steps)

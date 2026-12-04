@@ -18,27 +18,11 @@ package hub
 
 import (
 	"context"
-	"log/slog"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
-
-// The execution-project stage resolves its source user through the recorded
-// provenance chain unless a test injects a resolver.
-func TestProvenanceRootSourceResolverInstalled(t *testing.T) {
-	_, s := authzTestSetup(t)
-	a := NewAuthzService(s, slog.Default())
-	r, ok := a.executionSourceResolver().(provenanceRootSourceResolver)
-	require.True(t, ok, "resolver is %T", a.executionSourceResolver())
-	assert.Same(t, a, r.a)
-
-	stub := stubSourceResolver{}
-	a.sourceResolver = stub
-	assert.Equal(t, stub, a.executionSourceResolver())
-}
 
 // executionProjectAdmission keeps its outcomes and reason strings with the
 // provenance-root resolver, including for an unrecorded edge, which the

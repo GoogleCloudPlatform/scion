@@ -300,7 +300,7 @@ func TestProgenyPair_SecretUseRequiresProgeny(t *testing.T) {
 		d := decidePerm(f.authz, fed, res, ActionUse, "secret.use", false)
 		assert.False(t, d.Allowed, "reason %q", d.Reason)
 		out := f.authz.evaluateRelationshipCandidates(ctx, principalContextForIdentity(fed), res, ActionUse, "secret.use", nil, false, nil)
-		assert.Nil(t, out.accepted)
+		assert.Nil(t, out.Accepted())
 	})
 
 	t.Run("source not opted in", func(t *testing.T) {

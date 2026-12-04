@@ -18,6 +18,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"testing"
 	"time"
@@ -139,4 +140,55 @@ func TestDelegationCeiling_EffectivePermissionsCacheNotAliased(t *testing.T) {
 		assert.Equalf(t, "SENTINEL", beyond[i],
 			"system-permission merge must not write into the cached slice's backing array at index %d", i)
 	}
+}
+
+// TestDelegationCeiling_CachedAuthorityFaultMapsToResolutionError pins that a
+// cached delegatorAuthorityResult error in delegationCeilingCache maps to
+// DenyCauseResolutionError with a nil error from checkDelegationCeiling.
+func TestDelegationCeiling_CachedAuthorityFaultMapsToResolutionError(t *testing.T) {
+	ctx := context.Background()
+	s, err := hubtestutil.OpenMigratedTestStore(t)
+	require.NoError(t, err)
+	seams := authzSeams{
+		Classifier: withStoreStubClassifier{},
+		Attestor:   withStoreStubAttestor{},
+		Callers:    withStoreStubCallers{},
+		Identities: withStoreStubIdentities{},
+	}
+	authz := newAuthzServiceWithSeams(s, slog.Default(), seams, authzWiring{})
+
+	userID := api.NewUUID()
+	projectID := api.NewUUID()
+	agentID := api.NewUUID()
+	require.NoError(t, s.CreateUser(ctx, &store.User{
+		ID: userID, Email: "cache-fault@test.local", DisplayName: "User", Role: store.UserRoleMember, Status: store.UserStatusActive,
+	}))
+	require.NoError(t, s.CreateProject(ctx, &store.Project{
+		ID: projectID, Name: "cache-fault-proj", Slug: "cache-fault-proj", OwnerID: userID,
+	}))
+	require.NoError(t, s.CreateAgent(ctx, &store.Agent{
+		ID: agentID, Slug: "cache-fault-agent", Name: "cache-fault-agent", ProjectID: projectID, OwnerID: userID, Ancestry: []string{userID},
+	}))
+	require.NoError(t, s.CreateDelegationEdge(ctx, &store.DelegationEdge{
+		ID: api.NewUUID(), DelegatorType: store.DelegationPrincipalUser, DelegatorID: userID,
+		DelegateType: store.DelegationPrincipalAgent, DelegateID: agentID,
+		ScopeType: store.RoleScopeProject, ScopeID: projectID, Role: string(AgentRoleFull), Active: true,
+		EffectCeiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+	}))
+
+	ctx = contextWithDelegationCeilingCache(ctx)
+	cache := getDelegationCeilingCache(ctx)
+	res := Resource{Type: "agent", ID: agentID, ParentType: "project", ParentID: projectID, OwnerID: userID}
+	req := AuthzRequest{Resource: res, Action: ActionAttach, Permission: "agent.attach"}
+	key := userID + "|" + req.Resource.Type + "|" + req.Resource.ID + "|" + req.Resource.ParentType + "|" + req.Resource.ParentID + "|" + string(req.Action) + "|" + req.Permission + "|" + store.RoleScopeProject + "|" + projectID
+	cache.authority[key] = delegatorAuthorityResult{
+		allowed: false,
+		reason:  "relationship project access check failed (fail-closed)",
+		err:     errors.New("injected project access fault"),
+	}
+	var cause DenyCause
+	allowed, _, cerr := authz.checkDelegationCeiling(ctx, req, req.Permission, agentID, nil, &cause)
+	require.NoError(t, cerr)
+	assert.False(t, allowed)
+	assert.Equal(t, DenyCauseResolutionError, cause)
 }

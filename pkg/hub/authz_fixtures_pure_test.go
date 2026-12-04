@@ -1744,7 +1744,7 @@ func (f parentCeilingFixture) chain(t *testing.T, ids ...string) {
 }
 
 func (f parentCeilingFixture) agent(id string) AgentIdentity {
-	return f.authz.ids.AgentToken(id, f.projectID, nil, ScopesForRole(AgentRoleFull))
+	return hubSeams().Identities.AgentToken(id, f.projectID, nil, ScopesForRole(AgentRoleFull))
 }
 
 func (f parentCeilingFixture) projectRead(t *testing.T, id string) Decision {

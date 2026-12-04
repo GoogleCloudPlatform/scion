@@ -153,11 +153,11 @@ func TestRelationshipRules_UntrustedAncestryRejected(t *testing.T) {
 	assert.False(t, decidePerm(authz, fed, desc, Action("notify"), "agent.notify", false).Allowed)
 
 	out := authz.evaluateRelationshipCandidates(ctx, principalContextForIdentity(fed), desc, Action("notify"), "agent.notify", nil, false, nil)
-	assert.Nil(t, out.accepted)
-	require.Len(t, out.results, 1)
-	assert.Equal(t, RelationshipRuleAncestor, out.results[0].Rule)
-	assert.Equal(t, RelationshipRejectUntrustedAncestry, out.results[0].RejectedBy)
-	assert.Equal(t, RelationshipRejectUntrustedAncestry, out.restrictedBy)
+	assert.Nil(t, out.Accepted())
+	require.Len(t, out.Results(), 1)
+	assert.Equal(t, RelationshipRuleAncestor, out.Results()[0].Rule)
+	assert.Equal(t, RelationshipRejectUntrustedAncestry, out.Results()[0].RejectedBy)
+	assert.Equal(t, RelationshipRejectUntrustedAncestry, out.RestrictedBy())
 
 	fedUser := NewFederatedUserIdentity("https://peer.example", tid("relrule-fed-user"), "fed-user@example.test", "Fed User", "member", nil)
 	userDesc := agentResource(&store.Agent{
@@ -165,17 +165,17 @@ func TestRelationshipRules_UntrustedAncestryRejected(t *testing.T) {
 		Ancestry: []string{fedUser.ID()},
 	})
 	out = authz.evaluateRelationshipCandidates(ctx, principalContextForIdentity(fedUser), userDesc, ActionRead, "agent.read", nil, false, nil)
-	assert.Nil(t, out.accepted)
-	require.NotEmpty(t, out.results)
-	assert.Equal(t, RelationshipRuleAncestor, out.results[0].Rule)
-	assert.Equal(t, RelationshipRejectUntrustedAncestry, out.results[0].RejectedBy)
+	assert.Nil(t, out.Accepted())
+	require.NotEmpty(t, out.Results())
+	assert.Equal(t, RelationshipRuleAncestor, out.Results()[0].Rule)
+	assert.Equal(t, RelationshipRejectUntrustedAncestry, out.Results()[0].RejectedBy)
 
 	// The same shape with a hub-attested agent is accepted by the stage.
 	local := &agentIdentityWrapper{&AgentTokenClaims{Claims: jwt.Claims{Subject: tid("relrule-local")}, Scopes: allRegisteredAgentScopes()}}
 	localDesc := agentResource(&store.Agent{ID: tid("relrule-local-desc"), Ancestry: []string{tid("relrule-fed-root"), local.ID()}})
 	out = authz.evaluateRelationshipCandidates(ctx, principalContextForIdentity(local), localDesc, Action("notify"), "agent.notify", nil, false, nil)
-	require.NotNil(t, out.accepted)
-	assert.Equal(t, "relationship grant: ancestor access", out.accepted.Reason)
+	require.NotNil(t, out.Accepted())
+	assert.Equal(t, "relationship grant: ancestor access", out.Accepted().Reason)
 }
 
 // permissions.RelationshipPrincipalKind maps federated_agent to "agent".
@@ -253,9 +253,9 @@ func TestRelationshipRules_FederatedAgentMatchesNoAgentRow(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			out := f.authz.evaluateRelationshipCandidates(ctx, principal, tc.resource, tc.action, tc.perm, nil, false, nil)
-			assert.Nil(t, out.accepted)
+			assert.Nil(t, out.Accepted())
 			found := false
-			for _, r := range out.results {
+			for _, r := range out.Results() {
 				if r.Rule == tc.rule {
 					found = true
 					assert.False(t, r.Accepted)
@@ -633,7 +633,7 @@ func TestRelationshipSourceActive_OwnerShapes(t *testing.T) {
 		},
 		userErr: map[string]bool{tid("srcact-user-error"): true, tid("srcact-root-error"): true},
 	}
-	authz := NewAuthzService(st, base.logger)
+	authz := NewAuthzService(st, base.Logger())
 
 	for _, tc := range []struct {
 		name, ownerID, detail string
@@ -684,7 +684,7 @@ func TestRelationshipRules_ProgenySourceOwnerLookupAndAgentOwner(t *testing.T) {
 		},
 		userErr: map[string]bool{lookupErrOwner: true},
 	}
-	authz := NewAuthzService(st, f.authz.logger)
+	authz := NewAuthzService(st, f.authz.Logger())
 	releaseBuiltinProgenyAdapter(t, authz, "secret")
 	optIn := func(id, owner string) SharingSource {
 		return SharingSource{Kind: "secret", ID: id, OwnerID: owner, Policy: SharingPolicyOptInRequired, OptedIn: true}
@@ -901,8 +901,8 @@ func TestDecide_ActorAndPurposeOnEveryReturnPath(t *testing.T) {
 	federatedService := NewFederatedServiceIdentity("https://issuer.example", "actor-path-service", "svc@relrule.test", nil)
 	broker := NewBrokerIdentity(tid("relrule-actor-path-broker"))
 	lookupErr := errors.New("unavailable")
-	bindingsFail := NewAuthzService(&actorPathFailingStore{Store: s, failBindings: lookupErr}, authz.logger)
-	roleDefsFail := NewAuthzService(&actorPathFailingStore{Store: s, failRoleDefs: lookupErr}, authz.logger)
+	bindingsFail := NewAuthzService(&actorPathFailingStore{Store: s, failBindings: lookupErr}, authz.Logger())
+	roleDefsFail := NewAuthzService(&actorPathFailingStore{Store: s, failRoleDefs: lookupErr}, authz.Logger())
 	projectID := tid("relrule-actor-path-proj")
 	agent := agentResource(&store.Agent{ID: tid("relrule-actor-path-agent"), ProjectID: projectID, OwnerID: owner.ID()})
 	// The owner relationship requires active project access

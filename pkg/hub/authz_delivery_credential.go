@@ -177,6 +177,19 @@ func (h *hubDeliveryIdentity) AdmissionOutcome(permissionID string) (hubDelivery
 	return h.admission.load(permissionID)
 }
 
+// HasAdmissionMemo reports whether h carries a launch admission memo.
+func (h *hubDeliveryIdentity) HasAdmissionMemo() bool {
+	return h != nil && h.admission != nil
+}
+
+// Evidence returns the stored-agent evidence backing h, if any.
+func (h *hubDeliveryIdentity) Evidence() AgentIdentity {
+	if h == nil {
+		return nil
+	}
+	return h.evidence
+}
+
 // newHubDeliveryIdentity is the only producer of hubDeliveryIdentity. It
 // loads the agent from the store and fails for a missing, deleted or
 // project-less agent, so a hubDeliveryIdentity returned with a nil error

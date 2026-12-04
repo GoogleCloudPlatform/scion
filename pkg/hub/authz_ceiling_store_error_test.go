@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -196,10 +197,18 @@ func TestExecutionProjectAdmission_Direct(t *testing.T) {
 	})
 
 	t.Run("resolved source user is suspended", func(t *testing.T) {
-		authz := NewAuthzService(gf.store, slog.Default())
 		suspended := *owner
 		suspended.Status = store.UserStatusSuspended
-		authz.sourceResolver = stubSourceResolver{user: &suspended}
+		st := &hubstorefakes.HookStore{
+			Store: gf.store,
+			OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
+				if id == owner.ID {
+					return &suspended, nil
+				}
+				return gf.store.GetUser(ctx, id)
+			},
+		}
+		authz := NewAuthzService(st, slog.Default())
 		ok, detail := authz.executionProjectAdmission(ctx, principal, permissionProjectSecretRead)
 		assert.False(t, ok)
 		assert.Equal(t, "execution source user is not active", detail)

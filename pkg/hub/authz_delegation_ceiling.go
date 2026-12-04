@@ -37,6 +37,14 @@ type delegationCeilingCache struct {
 	authority map[string]delegatorAuthorityResult
 }
 
+// AuthorityCount returns the number of cached delegator authority entries.
+func (c *delegationCeilingCache) AuthorityCount() int {
+	if c == nil {
+		return 0
+	}
+	return len(c.authority)
+}
+
 // delegatorAuthorityResult is one cached resolveUserDelegatorAuthority result.
 type delegatorAuthorityResult struct {
 	allowed bool
