@@ -110,6 +110,11 @@ func commandRequiresProject(cmd *cobra.Command) bool {
 	if parentName == "auth" && commandInSubtree(cmd, "hub") {
 		return false
 	}
+	// Hub user access token commands act on the user's tokens on the Hub,
+	// not on a local project (ptone/scion#8001).
+	if parentName == "token" && commandInSubtree(cmd, "hub") {
+		return false
+	}
 	if parentName == "hub" && isTopLevel(cmd.Parent()) && hubUserLevelCommands[cmdName] {
 		return false
 	}

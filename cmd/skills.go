@@ -76,7 +76,7 @@ func runSkillsList(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	hubCtx, err := requireHub(projectPath)
+	hubCtx, err := requireHubWith(projectPath, globalMode || scope == "global")
 	if err != nil {
 		return fmt.Errorf("hub connection required: %w", err)
 	}
@@ -143,7 +143,7 @@ var skillsShowCmd = &cobra.Command{
 }
 
 func runSkillsShow(cmd *cobra.Command, args []string) error {
-	hubCtx, err := requireHub(projectPath)
+	hubCtx, err := requireHubWith(projectPath, globalMode)
 	if err != nil {
 		return fmt.Errorf("hub connection required: %w", err)
 	}
@@ -337,8 +337,9 @@ func runSkillsPublish(cmd *cobra.Command, args []string) error {
 
 	// A global-scope publish reads no project, so it neither links nor
 	// looks up one: a hub token holding only skill selectors (no
-	// project:read) can publish global skills (ptone/scion#1713).
-	hubCtx, err := requireHubWith(projectPath, scope == "global")
+	// project:read) can publish global skills (ptone/scion#1713,
+	// ptone/scion#8001).
+	hubCtx, err := requireHubWith(projectPath, scope == "global" || (globalMode && scope == ""))
 	if err != nil {
 		return fmt.Errorf("hub connection required: %w", err)
 	}
@@ -587,7 +588,7 @@ var skillsDeleteCmd = &cobra.Command{
 }
 
 func runSkillsDelete(cmd *cobra.Command, args []string) error {
-	hubCtx, err := requireHub(projectPath)
+	hubCtx, err := requireHubWith(projectPath, globalMode)
 	if err != nil {
 		return fmt.Errorf("hub connection required: %w", err)
 	}
@@ -630,7 +631,7 @@ var skillsDeprecateCmd = &cobra.Command{
 }
 
 func runSkillsDeprecate(cmd *cobra.Command, args []string) error {
-	hubCtx, err := requireHub(projectPath)
+	hubCtx, err := requireHubWith(projectPath, globalMode)
 	if err != nil {
 		return fmt.Errorf("hub connection required: %w", err)
 	}
@@ -706,7 +707,7 @@ var skillsVersionsCmd = &cobra.Command{
 }
 
 func runSkillsVersions(cmd *cobra.Command, args []string) error {
-	hubCtx, err := requireHub(projectPath)
+	hubCtx, err := requireHubWith(projectPath, globalMode)
 	if err != nil {
 		return fmt.Errorf("hub connection required: %w", err)
 	}
@@ -762,7 +763,7 @@ var skillsResolveCmd = &cobra.Command{
 }
 
 func runSkillsResolve(cmd *cobra.Command, args []string) error {
-	hubCtx, err := requireHub(projectPath)
+	hubCtx, err := requireHubWith(projectPath, globalMode)
 	if err != nil {
 		return fmt.Errorf("hub connection required: %w", err)
 	}
