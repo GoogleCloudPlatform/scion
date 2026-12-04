@@ -775,38 +775,6 @@ func TestEntryPoints_ShuttingDown_RefuseBeforePersistWith503(t *testing.T) {
 		assert.Empty(t, msgs.Items)
 	})
 
-	t.Run("broadcast", func(t *testing.T) {
-		srv, s := testServer(t)
-		proj, agent, userIdent, _, client := setupShutdownMessageFixture(t, srv, s)
-		ctx := context.Background()
-
-		srv.BeginShutdown()
-
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+proj.ID+"/broadcast", nil)
-		req = req.WithContext(contextWithIdentity(req.Context(), userIdent))
-		rec := httptest.NewRecorder()
-		msg := &messages.StructuredMessage{
-			Sender:   "user:" + userIdent.Email(),
-			SenderID: userIdent.ID(),
-			Msg:      "broadcast-during-shutdown",
-			Type:     messages.TypeInstruction,
-		}
-
-		ok := srv.broadcastDirect(rec, req, proj.ID, msg, false, []store.Agent{*agent})
-		assert.False(t, ok)
-		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
-		assert.Equal(t, "10", rec.Header().Get("Retry-After"))
-		assert.Equal(t, "close", rec.Header().Get("Connection"))
-		var errResp ErrorResponse
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
-		assert.Equal(t, ErrCodeUnavailable, errResp.Error.Code)
-		assert.False(t, client.messageCalled)
-
-		msgs, err := s.ListMessages(ctx, store.MessageFilter{RecipientID: agent.ID}, store.ListOptions{Limit: 10})
-		require.NoError(t, err)
-		assert.Empty(t, msgs.Items)
-	})
-
 	t.Run("chat_v2", func(t *testing.T) {
 		srv, s := testServer(t)
 		proj, agent, userIdent, _, client := setupShutdownMessageFixture(t, srv, s)

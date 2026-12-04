@@ -113,20 +113,6 @@ func TestFindLegacyMessageField_ValueSensitive(t *testing.T) {
 			wantField: "",
 		},
 		{
-			name:      "broadcast: non-empty channel rejected",
-			body:      `{"structured_message":{"msg":"hi","channel":"slack"}}`,
-			policy:    legacyPolicyBroadcast,
-			wantField: "channel",
-			wantRepl:  legacyReplacementChannel,
-		},
-		{
-			name:      "broadcast: plain true rejected",
-			body:      `{"structured_message":{"msg":"hi","plain":true}}`,
-			policy:    legacyPolicyBroadcast,
-			wantField: "plain",
-			wantRepl:  legacyReplacementPlain,
-		},
-		{
 			name:      "scheduled payload: plain true allowed",
 			body:      `{"agentName":"coder","message":"hi","plain":true}`,
 			policy:    legacyPolicyScheduledPayload,
@@ -249,27 +235,6 @@ func TestLegacyMessageField_HTTP_AgentMessage_Outbound_Broadcast_Scheduled(t *te
 			req = req.WithContext(contextWithIdentity(req.Context(), agentIdent))
 			rec := httptest.NewRecorder()
 			srv.handleAgentOutboundMessage(rec, req, agent.ID)
-			assertLegacy400(t, rec, tc.wantField)
-		})
-	}
-
-	// 3. POST /api/v1/projects/{p}/broadcast rejects channel, thread_id, observer_only, plain:true.
-	for _, tc := range []struct {
-		name      string
-		body      string
-		wantField string
-	}{
-		{"channel", `{"structured_message":{"version":1,"msg":"hi","type":"instruction","channel":"slack"}}`, "channel"},
-		{"thread_id", `{"structured_message":{"version":1,"msg":"hi","type":"instruction","thread_id":"t-1"}}`, "thread_id"},
-		{"observer_only", `{"structured_message":{"version":1,"msg":"hi","type":"instruction","observer_only":true}}`, "observer_only"},
-		{"plain", `{"structured_message":{"version":1,"msg":"hi","type":"instruction","plain":true}}`, "plain"},
-	} {
-		t.Run("broadcast_"+tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+proj.ID+"/broadcast", bytes.NewBufferString(tc.body))
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Authorization", "Bearer "+testDevToken)
-			rec := httptest.NewRecorder()
-			srv.Handler().ServeHTTP(rec, req)
 			assertLegacy400(t, rec, tc.wantField)
 		})
 	}
@@ -828,28 +793,6 @@ func TestLegacyMessageField_CaseVariants_NoSideEffects(t *testing.T) {
 			req = req.WithContext(contextWithIdentity(req.Context(), agentIdent))
 			rec := httptest.NewRecorder()
 			srv.handleAgentOutboundMessage(rec, req, agent.ID)
-			assertLegacy400AndNoRows(t, rec, tc.wantField)
-		})
-	}
-
-	// 4. POST /api/v1/projects/{projectId}/broadcast
-	broadcastCases := []struct {
-		name      string
-		body      string
-		wantField string
-	}{
-		{"Channel", `{"structured_message":{"version":1,"msg":"hi","Channel":"slack"}}`, "channel"},
-		{"Plain", `{"Structured_Message":{"version":1,"msg":"hi","Plain":true}}`, "plain"},
-		{"Thread_ID", `{"structured_message":{"version":1,"msg":"hi","Thread_ID":"t-1"}}`, "thread_id"},
-		{"Observer_Only", `{"structured_message":{"version":1,"msg":"hi","Observer_Only":true}}`, "observer_only"},
-	}
-	for _, tc := range broadcastCases {
-		t.Run("broadcast/"+tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+proj.ID+"/broadcast", strings.NewReader(tc.body))
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Authorization", "Bearer "+testDevToken)
-			rec := httptest.NewRecorder()
-			srv.Handler().ServeHTTP(rec, req)
 			assertLegacy400AndNoRows(t, rec, tc.wantField)
 		})
 	}

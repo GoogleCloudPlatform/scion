@@ -47,7 +47,6 @@ type parsedFile struct {
 func main() {
 	hamPath := "pkg/hub/handlers_agent_messaging.go"
 	hcvPath := "pkg/hub/handlers_chat_v2.go"
-	mbPath := "pkg/hub/messagebroker.go"
 	hbiPath := "pkg/hub/handlers_broker_inbound.go"
 	hbirPath := "pkg/hub/handlers_broker_inbound_routed.go"
 	hbiaPath := "pkg/hub/handlers_broker_inbound_attachments.go"
@@ -57,7 +56,7 @@ func main() {
 	actMsgPath := "pkg/hub/action_message.go"
 
 	// File-existence precheck (exit 2).
-	for _, f := range []string{hamPath, hcvPath, mbPath, hbiPath, hbirPath, hbiaPath, bisPath, notifPath, serverPath, actMsgPath} {
+	for _, f := range []string{hamPath, hcvPath, hbiPath, hbirPath, hbiaPath, bisPath, notifPath, serverPath, actMsgPath} {
 		if _, err := os.Stat(f); err != nil {
 			fmt.Fprintf(os.Stderr, "ABORT: guarded file not found or not readable: %s\n", f)
 			fmt.Fprintf(os.Stderr, "  Nothing was analysed. This is an environment/rename issue, not a guard failure.\n")
@@ -79,7 +78,6 @@ func main() {
 
 	ham := mustParse(hamPath)
 	hcv := mustParse(hcvPath)
-	mb := mustParse(mbPath)
 	hbi := mustParse(hbiPath)
 	hbir := mustParse(hbirPath)
 	hbia := mustParse(hbiaPath)
@@ -102,10 +100,6 @@ func main() {
 	assertRequired(
 		"authenticatedSender in handleGroupMessage (B5 — per-agent and per-user DM resolution)",
 		ham, hamPath, "handleGroupMessage", "authenticatedSender", 2)
-
-	assertRequired(
-		"authenticatedSender in handleProjectBroadcast (B5 — broadcast self-skip)",
-		ham, hamPath, "handleProjectBroadcast", "authenticatedSender", 1)
 
 	assertFuncDef(
 		"authenticatedSender function definition (B5 — must exist)",
@@ -136,15 +130,6 @@ func main() {
 		"validateDefaultAgent doc comments",
 		hcv, hcvPath, "validateDefaultAgent", 3)
 
-	// --- authorizeAgentMessage in handlers_agent_messaging.go ---
-	// #1371 replaced ActionAttach-based authorization with authorizeAgentMessage,
-	// which provides equivalent-or-stronger protection (mode filtering + ancestry).
-
-	// REQUIRED: 1 call in handleProjectBroadcast (per-recipient pre-filter)
-	assertRequired(
-		"authorizeAgentMessage in handleProjectBroadcast (#1371 — project broadcast authorization)",
-		ham, hamPath, "handleProjectBroadcast", "authorizeAgentMessage", 1)
-
 	// --- authorizeAgentMessage in handlers_chat_v2.go ---
 	// #1371 replaced ActionAttach authorize/CheckAccess with authorizeAgentMessage
 	// on both primary and mention paths.
@@ -153,32 +138,6 @@ func main() {
 	assertRequired(
 		"authorizeAgentMessage in sendAgentRouted (#1371 — agent message authorization)",
 		hcv, hcvPath, "sendAgentRouted", "authorizeAgentMessage", 2)
-
-	// --- COMPOSITE GATE: handleProjectBroadcast ---
-	// This single function carries authenticatedSender (B5) AND authorizeAgentMessage (#1371).
-	// messaging-v2 reverts BOTH. A regression here costs sender-identity derivation
-	// and project authorization simultaneously.
-
-	compositeAuth := countIdentsInFunc(ham, "handleProjectBroadcast", "authenticatedSender")
-	compositeAuthzMsg := countIdentsInFunc(ham, "handleProjectBroadcast", "authorizeAgentMessage")
-
-	if compositeAuth < 1 || compositeAuthzMsg < 1 {
-		fmt.Fprintf(os.Stderr, "FAIL [COMPOSITE] handleProjectBroadcast must contain BOTH authenticatedSender AND authorizeAgentMessage\n")
-		fmt.Fprintf(os.Stderr, "  authenticatedSender: found x%d (need ≥1)\n", compositeAuth)
-		fmt.Fprintf(os.Stderr, "  authorizeAgentMessage: found x%d (need ≥1)\n", compositeAuthzMsg)
-		fmt.Fprintf(os.Stderr, "  This function is the highest-value anchor: a single regression costs\n")
-		fmt.Fprintf(os.Stderr, "  sender-identity derivation AND project authorization simultaneously.\n")
-		rc = 1
-	}
-
-	// --- Broadcasted forcing in handlers_agent_messaging.go ---
-
-	// REQUIRED: Broadcasted = true server-side forcing in handleProjectBroadcast.
-	// Without this, a client setting Broadcasted=false walks the message through
-	// the DM path with a spoofed sender, bypassing broadcast authorization.
-	assertRequired(
-		"Broadcasted in handleProjectBroadcast (B5 — server-side broadcast forcing)",
-		ham, hamPath, "handleProjectBroadcast", "Broadcasted", 1)
 
 	// --- CheckDMParticipantKey in handlers_agent_messaging.go ---
 
@@ -203,10 +162,6 @@ func main() {
 		"rejectLegacyMessageFields in handleAgentOutboundMessage (P5d — typed 400 legacy_message_field)",
 		ham, hamPath, "handleAgentOutboundMessage", "rejectLegacyMessageFields", 1)
 
-	assertRequired(
-		"rejectLegacyMessageFields in handleProjectBroadcast (P5d — typed 400 legacy_message_field)",
-		ham, hamPath, "handleProjectBroadcast", "rejectLegacyMessageFields", 1)
-
 	// --- parseDMKeyIDs and isDMParticipant definitions in handlers_chat_v2.go ---
 
 	assertFuncDef(
@@ -216,18 +171,6 @@ func main() {
 	assertFuncDef(
 		"isDMParticipant function definition (#1322 — kind-label tightening, must exist)",
 		hcv, hcvPath, "isDMParticipant", 1)
-
-	// --- SenderID in messagebroker.go ---
-
-	// REQUIRED: 3 uses in fanOutToProject (B5/R1 — broadcast self-skip by ID)
-	assertRequired(
-		"SenderID in fanOutToProject (B5/R1 — broadcast self-skip by canonical ID)",
-		mb, mbPath, "fanOutToProject", "SenderID", 3)
-
-	// REQUIRED: 3 uses in fanOutGlobal (B5/R1 — global self-skip by ID)
-	assertRequired(
-		"SenderID in fanOutGlobal (B5/R1 — global broadcast self-skip by canonical ID)",
-		mb, mbPath, "fanOutGlobal", "SenderID", 3)
 
 	// --- handlers_broker_inbound.go ---
 	// Parallel entry point to handlers_agent_messaging.go. Same B5 and #1371
@@ -407,19 +350,15 @@ func main() {
 	// exemption would.
 	//
 	// messagebroker.go is excluded: its dispatch paths are downstream of
-	// handler-level authorization. fanOutGlobal (E1) is exempt because its
-	// admin-only authorization rests on the architectural property that only
-	// admin paths publish to TopicGlobalBroadcast — something the checker
-	// cannot see. That exemption is recorded, not asserted.
+	// handler-level authorization.
 	//
 	// Dispatch sinks: dispatchWithBrokerRetry, PublishUserMessage,
-	// PublishBroadcast, managedAgentMessage.
+	// managedAgentMessage.
 	// =========================================================================
 
 	dispatchSinks := []string{
 		"dispatchWithBrokerRetry",
 		"PublishUserMessage",
-		"PublishBroadcast",
 		"managedAgentMessage",
 	}
 
@@ -429,7 +368,6 @@ func main() {
 	dispatchGated := map[string]string{
 		"handleAgentOutboundMessage": "self-auth gate (Section 3): GetAgentIdentityFromContext",
 		"handleAgentMessage":         "caller-side gate (Section 5): all callers must contain authorizeAgentMessage",
-		"broadcastDirect":            "caller-side gate (Section 5): all callers must contain authorizeAgentMessage",
 		"sendHumanToHuman":           "caller-side gate (Section 5): user-to-user path, callers must contain isDMParticipant",
 	}
 
@@ -475,8 +413,6 @@ func main() {
 	//
 	// handleAgentMessage: callers are handleAgentAction (handlers_agents_core.go)
 	//   and the project-scoped action router (handlers_projects_core.go).
-	// broadcastDirect: called from handleProjectBroadcast, which pre-filters
-	//   recipients through authorizeAgentMessage.
 	// sendHumanToHuman: user-to-user path (no target agent), called from
 	//   handleConversationSend which verifies isDMParticipant.
 	//
@@ -500,12 +436,6 @@ func main() {
 			requiredSymbol: "authorizeAgentMessage",
 			desc:           "message authorization",
 			minCallers:     2,
-		},
-		{
-			callee:         "broadcastDirect",
-			requiredSymbol: "authorizeAgentMessage",
-			desc:           "broadcast authorization",
-			minCallers:     1,
 		},
 		{
 			callee:         "sendHumanToHuman",

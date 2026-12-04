@@ -275,15 +275,6 @@ type StructuredMessage struct {
 	// never serialized.
 	AttachmentMounts map[string]string `json:"-"`
 
-	// HubStampedSenderTimezone and HubStampedSenderTimezoneSource carry a
-	// hub-resolved sender time zone across the in-process message broker
-	// boundary (ptone/scion#6917) so MessageBrokerProxy.deliverToAgent can
-	// re-apply it after stripping untrusted metadata from the bus.
-	// Hub-internal like ConversationAsserted: never rendered, never accepted
-	// from request JSON, so plugin traffic on the same bus cannot spoof it.
-	HubStampedSenderTimezone       string `json:"-"`
-	HubStampedSenderTimezoneSource string `json:"-"`
-
 	// Event carries the structured EventBody JSON for TypeSystem deliveries
 	// (such as trigger fires) through the legacy StructuredMessage path.
 	Event json.RawMessage `json:"event,omitempty"`

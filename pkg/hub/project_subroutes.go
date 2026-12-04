@@ -31,7 +31,6 @@ const (
 	projectSubRouteInjectedSkills    projectSubRouteKind = "injected-skills"
 	projectSubRouteGCPServiceAccount projectSubRouteKind = "gcp-service-accounts"
 	projectSubRouteMessageLogs       projectSubRouteKind = "message-logs"
-	projectSubRouteBroadcast         projectSubRouteKind = "broadcast"
 	projectSubRouteSchedules         projectSubRouteKind = "schedules"
 	projectSubRouteTriggers          projectSubRouteKind = "triggers"
 	projectSubRouteMetrics           projectSubRouteKind = "metrics"
@@ -70,7 +69,6 @@ var projectSubRouteTable = map[string]projectSubRouteKind{
 	"injected-skills":          projectSubRouteInjectedSkills,
 	"gcp-service-accounts":     projectSubRouteGCPServiceAccount,
 	"message-logs":             projectSubRouteMessageLogs,
-	"broadcast":                projectSubRouteBroadcast,
 	"scheduled-events":         projectSubRouteSchedules,
 	"schedules":                projectSubRouteSchedules,
 	"triggers":                 projectSubRouteTriggers,

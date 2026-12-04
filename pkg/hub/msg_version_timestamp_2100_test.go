@@ -29,7 +29,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -104,25 +103,6 @@ func TestPublishDeliveryUnconfirmed_StampsVersionAndTimestamp(t *testing.T) {
 	assertVersionAndTimestamp(t, got[0].structured)
 }
 
-func TestPublishBroadcastDeliveryFailed_StampsVersionAndTimestamp(t *testing.T) {
-	srv, s := testServer(t)
-	_, agents := setupGroupTest(t, s, "2100-bcast", map[string]string{
-		"vt-bcast-sender": string(state.PhaseRunning),
-		"vt-bcast-target": string(state.PhaseRunning),
-	})
-	dispatcher := &brokerMockDispatcher{}
-	srv.SetDispatcher(dispatcher)
-
-	msg := messages.NewInstruction("agent:vt-bcast-sender", "", "hello")
-	msg.SenderID = agents["vt-bcast-sender"].ID
-	srv.publishBroadcastDeliveryFailed(context.Background(), agents["vt-bcast-target"], msg, errors.New("boom"))
-
-	got := mockDispatchesTo(dispatcher, "vt-bcast-sender")
-	require.Len(t, got, 1)
-	assert.Equal(t, "DELIVERY_FAILED", got[0].structured.Status)
-	assertVersionAndTimestamp(t, got[0].structured)
-}
-
 func TestAgentOutboundUserDM_StampsVersionAndTimestamp(t *testing.T) {
 	srv, s, project, agent, user := def138Setup(t)
 
@@ -172,30 +152,6 @@ func TestAgentOutboundUserDM_StampsVersionAndTimestamp(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &receipt))
 	require.NotEmpty(t, receipt.MessageID)
 	assert.Equal(t, receipt.MessageID, rows[0].ID, "the receipt's message_id names the stored row")
-}
-
-// A minimal client broadcast (no Version/Timestamp/Type) is filled in
-// before fan-out, as handleAgentMessage does.
-func TestProjectBroadcast_DefaultsVersionTimestampAndType(t *testing.T) {
-	srv, s := testServer(t)
-	projectID, _ := setupGroupTest(t, s, "2100-pbcast", map[string]string{
-		"vt-pb-a": string(state.PhaseRunning),
-		"vt-pb-b": string(state.PhaseRunning),
-	})
-	dispatcher := &brokerMockDispatcher{}
-	srv.SetDispatcher(dispatcher)
-
-	rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/broadcast", map[string]interface{}{
-		"structured_message": map[string]interface{}{"msg": "hello all"},
-	})
-	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
-
-	for _, slug := range []string{"vt-pb-a", "vt-pb-b"} {
-		got := mockDispatchesTo(dispatcher, slug)
-		require.Len(t, got, 1, slug)
-		assertVersionAndTimestamp(t, got[0].structured)
-		assert.Equal(t, messages.TypeInstruction, got[0].structured.Type, slug)
-	}
 }
 
 func TestDefaultInboundStructured_KeepsClientValues(t *testing.T) {

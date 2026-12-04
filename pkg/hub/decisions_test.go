@@ -349,19 +349,6 @@ func TestHubMintedTypes_RefusedOnClientPaths(t *testing.T) {
 				assert.Equal(t, ErrCodeHubMintedType, errorCode(t, rr))
 			})
 
-			t.Run("broadcast", func(t *testing.T) {
-				body, _ := json.Marshal(map[string]interface{}{"structured_message": &messages.StructuredMessage{
-					Sender: "user:" + f.alice.Email, Msg: "x", Type: typ,
-				}})
-				r := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+f.project.ID+"/broadcast", bytes.NewReader(body))
-				r.Header.Set("Content-Type", "application/json")
-				r = r.WithContext(contextWithIdentity(r.Context(), userIdentityOf(f.alice)))
-				rr := httptest.NewRecorder()
-				f.srv.handleProjectBroadcast(rr, r, f.project.ID)
-				require.Equal(t, http.StatusBadRequest, rr.Code, "body: %s", rr.Body.String())
-				assert.Equal(t, ErrCodeHubMintedType, errorCode(t, rr))
-			})
-
 			t.Run("broker inbound", func(t *testing.T) {
 				body, _ := json.Marshal(inboundMessageRequest{
 					Surface: "discord",

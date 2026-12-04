@@ -308,8 +308,6 @@ func TestTopicHelpers(t *testing.T) {
 		expected string
 	}{
 		{"agent messages", TopicAgentMessages("g1", "myagent"), "scion.project.g1.agent.myagent.messages"},
-		{"project broadcast", TopicProjectBroadcast("g1"), "scion.project.g1.broadcast"},
-		{"global broadcast", TopicGlobalBroadcast(), "scion.global.broadcast"},
 		{"all agent messages", TopicAllAgentMessages("g1"), "scion.project.g1.agent.*.messages"},
 	}
 	for _, tt := range tests {

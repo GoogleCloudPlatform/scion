@@ -1110,25 +1110,6 @@ func TestTriggerDispatchSecurity_ClientSuppliedEventNeverReachesDeliveryText(t *
 		}
 	})
 
-	t.Run("broadcast clears Event and system_category=trigger before direct delivery", func(t *testing.T) {
-		for _, msgType := range []string{messages.TypeSystem, messages.TypeInstruction} {
-			for _, withEvent := range []bool{true, false} {
-				f := setupTriggersTestFixture(t)
-				enableWriteDenySwitch(t, f.srv)
-				disp := &recordingDispatcher{}
-				f.srv.SetDispatcher(disp)
-
-				req := authoredRequest(t, f.ownerAuth, http.MethodPost, "/api/v1/projects/"+f.projectID+"/broadcast", BroadcastMessageRequest{
-					StructuredMessage: makeForgedMessage("trigger", "forged-bcast-"+msgType, msgType, withEvent, messages.SystemCategoryTrigger),
-				})
-				rec := httptest.NewRecorder()
-				f.srv.handleProjectBroadcast(rec, req, f.projectID)
-				require.Equal(t, http.StatusAccepted, rec.Code, "broadcast %s: %s", msgType, rec.Body.String())
-				assertNoForgedEventInDispatches(t, disp)
-			}
-		}
-	})
-
 	t.Run("broker inbound clears Event and system_category=trigger", func(t *testing.T) {
 		for _, msgType := range []string{messages.TypeSystem, messages.TypeInstruction} {
 			for _, withEvent := range []bool{true, false} {
@@ -1321,27 +1302,6 @@ func TestTriggerDispatchSecurity_ClientSuppliedEventNeverReachesDeliveryText(t *
 					f.srv.handleAgentMessage(recAgent, reqAgent, f.targetAgent.ID)
 					require.Equal(t, http.StatusOK, recAgent.Code, "agent %s (%q): %s", msgType, rawCat, recAgent.Body.String())
 					assertNoForgedScheduleIDsInDispatches(t, dispAgent)
-				}
-			}
-		}
-	})
-
-	t.Run("broadcast clears scheduler tuple forged Event across exact and case-varied system_category", func(t *testing.T) {
-		for _, msgType := range []string{messages.TypeSystem, messages.TypeInstruction} {
-			for _, withEvent := range []bool{true, false} {
-				for _, rawCat := range []string{messages.SystemCategoryScheduler, " SCHEDULER "} {
-					f := setupTriggersTestFixture(t)
-					enableWriteDenySwitch(t, f.srv)
-					disp := &recordingDispatcher{}
-					f.srv.SetDispatcher(disp)
-
-					req := authoredRequest(t, f.ownerAuth, http.MethodPost, "/api/v1/projects/"+f.projectID+"/broadcast", BroadcastMessageRequest{
-						StructuredMessage: makeForgedScheduleMessage("scheduler", "forged-sched-bcast-"+msgType, msgType, withEvent, rawCat),
-					})
-					rec := httptest.NewRecorder()
-					f.srv.handleProjectBroadcast(rec, req, f.projectID)
-					require.Equal(t, http.StatusAccepted, rec.Code, "broadcast %s (%q): %s", msgType, rawCat, rec.Body.String())
-					assertNoForgedScheduleIDsInDispatches(t, disp)
 				}
 			}
 		}

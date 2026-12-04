@@ -51,8 +51,6 @@ import (
 //     POST /api/v1/projects/{p}/agents/{a}/message: top-level "raw" and
 //     "structured_message.raw", after target resolution and before
 //     authorizeAgentMessage (where the removed bridge used to run).
-//   - POST /api/v1/projects/{p}/broadcast: top-level "raw" and
-//     "structured_message.raw", before decoding.
 //   - POST /api/v1/broker/inbound and /api/v1/broker/inbound/routed: top-level
 //     "raw" and "message.raw", before decoding and therefore before plugin
 //     sender synthesis.
@@ -66,8 +64,7 @@ import (
 
 // rawTombstonePreAuthMaxBodyBytes bounds the buffered body read of the
 // message ingresses that keep a 2 MiB pre-decode cap: the two public /message
-// routes and broker inbound/routed. Project broadcast uses the 1 MiB default
-// (apierr.DefaultMaxJSONBodyBytes) instead. The removed raw bridge introduced
+// routes and broker inbound/routed. The removed raw bridge introduced
 // this 2 MiB bound on the /message routes (contract §6.1/§6.4, AK-52) because
 // it buffered the body before authorization ran; the tombstone buffers at the
 // same point on every ingress, so every ingress keeps a bound. A larger body
@@ -81,7 +78,6 @@ type rawIngress string
 const (
 	rawIngressAgentMessage        rawIngress = "agent_message"
 	rawIngressProjectAgentMessage rawIngress = "project_agent_message"
-	rawIngressBroadcast           rawIngress = "broadcast"
 	rawIngressBrokerInbound       rawIngress = "broker_inbound"
 	rawIngressBrokerInboundRouted rawIngress = "broker_inbound_routed"
 	rawIngressScheduledPayload    rawIngress = "scheduled_payload"

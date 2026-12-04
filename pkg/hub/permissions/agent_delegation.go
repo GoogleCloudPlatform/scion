@@ -70,11 +70,6 @@ type AgentDelegationSharedKeyExemption struct {
 // §13).
 var AgentDelegationSharedKeyExemptions = []AgentDelegationSharedKeyExemption{
 	{
-		Permission: "project.read",
-		Operation:  "project.broadcast",
-		Reason:     "broadcast sends a message to every agent of a project; it shares project.read but is not a delegable use of it",
-	},
-	{
 		Permission: "agent.attach",
 		Operation:  "chat.secretrequest.fulfill",
 		Reason:     "fulfilling a secret request is session-only (human user supply of secret values); it shares agent.attach but is never admitted for an agent delegated credential",

@@ -96,30 +96,6 @@ func TestDeliverToAgent_HostileBrokerErrorSanitized(t *testing.T) {
 	assert.Equal(t, notices[0].msg, notices[0].structured.Msg)
 }
 
-func TestPublishBroadcastDeliveryFailed_HostileBrokerErrorSanitized(t *testing.T) {
-	srv, s := testServer(t)
-	_, agents := setupGroupTest(t, s, "1841-bcast", map[string]string{
-		"bcast-sender": string(state.PhaseRunning),
-		"bcast-target": string(state.PhaseRunning),
-	})
-	dispatcher := &brokerMockDispatcher{}
-	srv.SetDispatcher(dispatcher)
-
-	msg := &messages.StructuredMessage{
-		Sender:   "agent:bcast-sender",
-		SenderID: agents["bcast-sender"].ID,
-		Msg:      "hello all",
-		Type:     messages.TypeInstruction,
-	}
-	srv.publishBroadcastDeliveryFailed(context.Background(), agents["bcast-target"], msg, hostileBrokerError())
-
-	got := mockDispatchesTo(dispatcher, "bcast-sender")
-	require.Len(t, got, 1)
-	assert.Equal(t, "DELIVERY_FAILED", got[0].structured.Status)
-	assertSanitized(t, got[0].msg, maxFailureReasonBytes+128)
-	assert.Equal(t, got[0].msg, got[0].structured.Msg)
-}
-
 func TestHandleAgentMessage_HostileBrokerErrorSanitizedInPersistedReason(t *testing.T) {
 	srv, s := testServer(t)
 	_, agentID := setupMessageTestAgent(t, s, string(state.PhaseRunning))

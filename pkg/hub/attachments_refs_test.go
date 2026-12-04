@@ -350,7 +350,6 @@ func TestAttachmentDecision_OnlyFromDeliveryComponent(t *testing.T) {
 // the recipient's attachment plan.
 var renderNeverCarries = map[string]string{
 	"handlers_agent_messaging.go:handleGroupMessage":            "hub group sends refuse attachment_ids",
-	"handlers_agent_messaging.go:broadcastDirect":               "project broadcasts refuse attachment_ids",
 	"messagebroker.go:deliverToAgent":                           "artifact attachments never travel on the bus",
 	"handlers_broker_inbound_routed.go:dispatchRoutedRecipient": "chat plugins move attachments in a later phase",
 	"notifications.go:dispatchToAgent":                          "notifications carry no attachments",

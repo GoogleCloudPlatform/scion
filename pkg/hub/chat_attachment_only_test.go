@@ -20,7 +20,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -246,29 +245,6 @@ func TestChatHistory_DeletedAttachmentOnlyMessage(t *testing.T) {
 	require.NotNil(t, ext, "history carries the deleted message's extension row")
 	require.NotNil(t, ext.DeletedAt)
 	require.Equal(t, "[deleted]", h.ReplyPreviews[parent.ID].Content)
-}
-
-// TestBroadcast_EmptyBodyRefused: a project broadcast without text is a
-// 400 on the direct and the message-broker path, for an agent and a user
-// sender, and nothing is stored or dispatched (the messages store accepts
-// an empty body since ptone/scion#6146).
-func TestBroadcast_EmptyBodyRefused(t *testing.T) {
-	f := newSendFixture(t)
-	path := "/api/v1/projects/" + f.projA.ID + "/broadcast"
-	body := BroadcastMessageRequest{StructuredMessage: &messages.StructuredMessage{
-		Version: messages.Version, Timestamp: time.Now().UTC().Format(time.RFC3339), Type: messages.TypeInstruction,
-	}}
-	check := func(rec *httptest.ResponseRecorder) {
-		t.Helper()
-		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-		require.Contains(t, rec.Body.String(), "msg is required")
-	}
-	check(f.agentRequest(t, f.sender, jsonRequest(t, path, body)))
-	check(doRequestAsUser(t, f.srv, f.ua, http.MethodPost, path, body))
-	f.withBrokerProxy(t)
-	check(f.agentRequest(t, f.sender, jsonRequest(t, path, body)))
-	require.Empty(t, f.disp.getCalls(), "nothing is dispatched")
-	require.Equal(t, 0, f.countStored(t, ""), "nothing is stored")
 }
 
 // TestMentions_NoTextNotCopied: a message without text and without

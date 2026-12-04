@@ -161,51 +161,6 @@ func TestU5a_HandleGroupMessage_StripsReservedMetadata(t *testing.T) {
 	assertReservedStripped(t, callsB[0].StructuredMessage)
 }
 
-// U5(a): broadcastDirect. Same aliasing pattern as handleGroupMessage.
-func TestU5a_BroadcastDirect_StripsReservedMetadata(t *testing.T) {
-	srv, s := testServer(t)
-	ctx := context.Background()
-	// r3 finding 1: see the identical comment in TestU5a_HandleGroupMessage.
-	enableOffload(t, srv, 0, true)
-
-	project := &store.Project{ID: tid("u5a-bcast-project"), Name: "u5a-bcast", Slug: "u5a-bcast"}
-	require.NoError(t, s.CreateProject(ctx, project))
-	user := &store.User{ID: tid("u5a-bcast-user"), Email: "u5a-bcast@test.example", Role: store.UserRoleMember, Status: "active"}
-	require.NoError(t, s.CreateUser(ctx, user))
-	ensureHubMembership(ctx, s, user.ID)
-	project.CreatedBy = user.ID
-	require.NoError(t, s.UpdateProject(ctx, project))
-	srv.seedProjectCreatorMembership(ctx, project)
-
-	agent := &store.Agent{ID: tid("u5a-bcast-agent"), Name: "agent", Slug: "agent", ProjectID: project.ID, Phase: "running"}
-	require.NoError(t, s.CreateAgent(ctx, agent))
-
-	dispatcher := &recordingDispatcher{}
-	srv.SetDispatcher(dispatcher) // no message broker proxy set -> broadcastDirect branch
-
-	msg := &messages.StructuredMessage{
-		Version:   messages.Version,
-		Timestamp: time.Now().UTC().Format(time.RFC3339),
-		Type:      messages.TypeInstruction,
-		Msg:       "broadcast with spoofed metadata",
-		Metadata:  spoofedReservedMetadata(),
-	}
-	body, err := json.Marshal(BroadcastMessageRequest{StructuredMessage: msg})
-	require.NoError(t, err)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+project.ID+"/broadcast", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithIdentity(req.Context(),
-		NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, "user", "web")))
-
-	rr := httptest.NewRecorder()
-	srv.handleProjectBroadcast(rr, req, project.ID)
-	require.True(t, rr.Code >= 200 && rr.Code < 300, "expected 2xx, got %d: %s", rr.Code, rr.Body.String())
-
-	calls := dispatchesTo(dispatcher, agent.ID)
-	require.Len(t, calls, 1)
-	assertReservedStripped(t, calls[0].StructuredMessage)
-}
-
 // U5(a): handleBrokerInbound. Plugin-relayed messages carry plugin-supplied
 // metadata that must never reach the agent as a genuine offload marker.
 func TestU5a_HandleBrokerInbound_StripsReservedMetadata(t *testing.T) {

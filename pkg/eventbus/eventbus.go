@@ -68,16 +68,6 @@ func TopicAgentMessages(projectID, agentSlug string) string {
 	return projectkeys.AgentTopic(projectID, agentSlug)
 }
 
-// TopicProjectBroadcast returns the topic for project-wide broadcast messages.
-func TopicProjectBroadcast(projectID string) string {
-	return projectkeys.BroadcastTopic(projectID)
-}
-
-// TopicGlobalBroadcast returns the topic for global broadcast messages.
-func TopicGlobalBroadcast() string {
-	return "scion.global.broadcast"
-}
-
 // TopicAllAgentMessages returns a wildcard pattern matching all agent message
 // topics in a project.
 func TopicAllAgentMessages(projectID string) string {

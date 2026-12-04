@@ -1536,7 +1536,6 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/projects/{id}/gcp-service-accounts/{saId}":        {"id": f.project, "saId": f.gcpSA},
 		"/api/v1/projects/{id}/gcp-service-accounts/{saId}/status": {"id": f.project, "saId": f.gcpSA},
 		"/api/v1/projects/{id}/message-logs":                       {"id": f.project},
-		"/api/v1/projects/{id}/broadcast":                          {"id": f.project},
 		"/api/v1/projects/{id}/metrics-summary":                    {"id": f.project},
 		"/api/v1/projects/{id}/metrics/summary":                    {"id": f.project},
 		"/api/v1/projects/{id}/metrics":                            {"id": f.project},

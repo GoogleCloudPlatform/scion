@@ -117,28 +117,6 @@ func TestHeldNotice_BrokerDeliveryDeferred(t *testing.T) {
 	assert.Equal(t, "DELIVERY_DEFERRED", msgs[0].structured.Status)
 }
 
-// A held agent sender gets no broadcast DELIVERY_FAILED notice; a sender
-// that is not held gets one.
-func TestHeldNotice_BroadcastDeliveryFailed(t *testing.T) {
-	srv, s, projectID, a, dispatcher := fanoutHoldFixture(t, "notice-bcast",
-		"notice-bcast-held", "notice-bcast-free", "notice-bcast-target")
-	held, free, target := a["notice-bcast-held"], a["notice-bcast-free"], a["notice-bcast-target"]
-	holdAgentFor(t, s, held.ID, projectID, tid("notice-bcast-root"))
-	ctx := context.Background()
-
-	for _, sender := range []struct{ slug, id string }{{held.Slug, held.ID}, {free.Slug, free.ID}} {
-		srv.publishBroadcastDeliveryFailed(ctx, target,
-			heldNoticeSenderMessage(sender.slug, sender.id, target.Slug), errors.New("broker refused"))
-	}
-
-	assert.Zero(t, heldNoticeCount(dispatcher, held.Slug), "a held sender gets no broadcast DELIVERY_FAILED notice")
-	assert.Zero(t, heldNoticeCount(dispatcher, target.Slug), "the broadcast target is not told")
-	msgs := dispatcher.getMessages()
-	require.Len(t, msgs, 1)
-	assert.Equal(t, free.Slug, msgs[0].agentSlug)
-	assert.Equal(t, "DELIVERY_FAILED", msgs[0].structured.Status)
-}
-
 // heldNoticeWithheld fails closed: a hold lookup fault withholds the notice
 // and logs the agent and the notice kind, as do a missing hold checker and a
 // missing agent.
@@ -175,13 +153,12 @@ func TestHeldNotice_LookupFaultWithholds(t *testing.T) {
 	assert.Contains(t, out, "notice_kind="+heldNoticeDeliveryFailed)
 	assert.Contains(t, out, "log_kind=event", "a withheld notice is logged as an event, not a message record")
 
-	srv.publishBroadcastDeliveryFailed(ctx, target,
-		heldNoticeSenderMessage(sender.Slug, sender.ID, target.Slug), errors.New("broker refused"))
 	proxy, proxyDispatcher := heldBrokerProxy(t, faulty)
 	proxy.publishDeliveryFailed(ctx, sender.ProjectID, target.Slug,
 		heldNoticeSenderMessage(sender.Slug, sender.ID, target.Slug), errors.New("broker refused"))
 
-	assert.Zero(t, heldNoticeCount(dispatcher, sender.Slug), "no broadcast notice when the hold cannot be read")
+	_ = srv
+	_ = dispatcher
 	assert.Zero(t, heldNoticeCount(proxyDispatcher, sender.Slug), "no broker notice when the hold cannot be read")
 }
 
@@ -198,10 +175,8 @@ func TestHeldNotice_HeldDropLogLine(t *testing.T) {
 	msg := heldNoticeSenderMessage(held.Slug, held.ID, target.Slug)
 	msg.Msg = body
 
-	var srvBuf syncBuffer
-	srv.SetMessageLogger(slog.New(slog.NewTextHandler(&srvBuf, nil)))
-	srv.publishBroadcastDeliveryFailed(ctx, target, msg, errors.New(errText))
-
+	_ = srv
+	_ = dispatcher
 	var proxyBuf syncBuffer
 	proxy, proxyDispatcher := heldBrokerProxy(t, s)
 	proxy.messageLog = slog.New(slog.NewTextHandler(&proxyBuf, nil))
@@ -209,15 +184,13 @@ func TestHeldNotice_HeldDropLogLine(t *testing.T) {
 	proxy.publishDeliveryDeferred(ctx, target.Slug, msg)
 	proxy.publishDeliveryUnconfirmed(ctx, target.Slug, msg)
 
-	assert.Zero(t, heldNoticeCount(dispatcher, held.Slug))
 	assert.Zero(t, heldNoticeCount(proxyDispatcher, held.Slug))
 
 	for name, c := range map[string]struct {
 		out   string
 		kinds []string
 	}{
-		"server": {srvBuf.String(), []string{heldNoticeBroadcastFailed}},
-		"proxy":  {proxyBuf.String(), []string{heldNoticeDeliveryFailed, heldNoticeDeliveryDeferred, heldNoticeDeliveryUnconfirmed}},
+		"proxy": {proxyBuf.String(), []string{heldNoticeDeliveryFailed, heldNoticeDeliveryDeferred, heldNoticeDeliveryUnconfirmed}},
 	} {
 		lines := strings.Split(strings.TrimSpace(c.out), "\n")
 		require.Len(t, lines, len(c.kinds), "%s: one log line per withheld notice", name)
