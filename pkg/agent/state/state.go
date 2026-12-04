@@ -259,6 +259,32 @@ const LivenessHarnessRootDepthEnv = "SCION_LIVENESS_HARNESS_ROOT_DEPTH"
 // wins.
 const LivenessHarnessRootDepthHintEnv = "HARNESS_HINT_LIVENESS_ROOT_DEPTH"
 
+// WakeOnBackgroundExitEnv names the environment variable that enables or
+// disables sciontool init's background-exit wake nudge when an agent is
+// blocked and a tracked background process exits without follow-up turn
+// activity (ptone/scion#10929). When set to a non-empty value, it overrides
+// WakeOnBackgroundExitHintEnv ("1"/"true" enables; any other value disables).
+const WakeOnBackgroundExitEnv = "SCION_WAKE_ON_BG_EXIT"
+
+// WakeOnBackgroundExitHintEnv is the harness-publishable hint equivalent of
+// WakeOnBackgroundExitEnv. Claude sets it to "true" because Claude Code can
+// miss background-shell completion notifications while blocked.
+const WakeOnBackgroundExitHintEnv = "HARNESS_HINT_WAKE_ON_BG_EXIT"
+
+// WakeOnBackgroundExitEnabled reports whether background-exit wake nudging is
+// enabled for the container. WakeOnBackgroundExitEnv takes precedence over
+// WakeOnBackgroundExitHintEnv when non-empty.
+func WakeOnBackgroundExitEnabled(getenv func(string) string) bool {
+	if getenv == nil {
+		return false
+	}
+	if raw := strings.TrimSpace(getenv(WakeOnBackgroundExitEnv)); raw != "" {
+		return raw == "1" || strings.EqualFold(raw, "true")
+	}
+	raw := strings.TrimSpace(getenv(WakeOnBackgroundExitHintEnv))
+	return raw == "1" || strings.EqualFold(raw, "true")
+}
+
 // DefaultReadySpec returns the ready spec used for strategy when no value is
 // configured: the readiness constants above. An unknown strategy gets the
 // delay defaults.

@@ -1683,9 +1683,33 @@ func RunInit(args []string, opts InitRunOptions) int {
 
 		if hubClient != nil && hubClient.IsConfigured() {
 			var execLiveWork atomic.Pointer[func() *liveness.LiveWork]
+			ptyUser := conduitPTYUser(targetUID, targetGID, rootless, opts.RequirePrivilegeDrop)
 			// Start heartbeat loop in background
 			var heartbeatCtx context.Context
 			heartbeatCtx, heartbeatCancel = context.WithCancel(context.Background())
+			sampleLiveWork := livenessProvider(liveness.NewSampler(liveness.Config{
+				AgentUID:         livenessAgentUID(targetUID),
+				HarnessRootDepth: livenessHarnessRootDepth(os.Getenv),
+				CheckAttached:    livenessAttachedChecker(os.Getenv, livenessAgentUID(targetUID), livenessAgentGID(targetGID)),
+				CheckExec: func() *liveness.LiveWork {
+					if fn := execLiveWork.Load(); fn != nil && *fn != nil {
+						return (*fn)()
+					}
+					return nil
+				},
+			}), statusHandler.CurrentActivitySince)
+			if bgWake := newBGWakeWatcherForInit(bgWakeInitDeps{
+				Getenv:         os.Getenv,
+				LookPath:       exec.LookPath,
+				ChildArgs:      childArgs,
+				PTYUser:        ptyUser,
+				AgentHome:      agentHome,
+				StatusHandler:  statusHandler,
+				TurnEventsPath: turnEventsFilePath,
+			}); bgWake != nil {
+				sampleLiveWork = bgWake.wrap(heartbeatCtx, sampleLiveWork, statusHandler.CurrentActivitySince)
+				log.Info("Enabled background-exit wake watcher for blocked agent")
+			}
 			heartbeatDone = hubClient.StartHeartbeat(heartbeatCtx, &hub.HeartbeatConfig{
 				Interval: hub.DefaultHeartbeatInterval,
 				Timeout:  hub.DefaultHeartbeatTimeout,
@@ -1699,17 +1723,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 				// an agent with active/uncollected Conduit exec work, an
 				// attached terminal, a tool call in flight, or CPU work from
 				// being auto-suspended.
-				LiveWork: liveWork.record(livenessProvider(liveness.NewSampler(liveness.Config{
-					AgentUID:         livenessAgentUID(targetUID),
-					HarnessRootDepth: livenessHarnessRootDepth(os.Getenv),
-					CheckAttached:    livenessAttachedChecker(os.Getenv, livenessAgentUID(targetUID), livenessAgentGID(targetGID)),
-					CheckExec: func() *liveness.LiveWork {
-						if fn := execLiveWork.Load(); fn != nil && *fn != nil {
-							return (*fn)()
-						}
-						return nil
-					},
-				}), statusHandler.CurrentActivitySince)),
+				LiveWork: liveWork.record(sampleLiveWork),
 			})
 			log.Info("Started Hub heartbeat loop (interval: %s)", hub.DefaultHeartbeatInterval)
 
@@ -1720,7 +1734,6 @@ func RunInit(args []string, opts InitRunOptions) int {
 			if opts.DisablePortForwarding {
 				log.Info("port forwarding disabled: skipping port-forward tunnel manager and auto-expose")
 			} else {
-				ptyUser := conduitPTYUser(targetUID, targetGID, rootless, opts.RequirePrivilegeDrop)
 				execOpts := conduitExecOptions(os.Getenv, ptyUser, harnessShellEnv(config))
 				if execOpts != nil {
 					execOpts.OnLiveWork = func(fn func() *liveness.LiveWork) { execLiveWork.Store(&fn) }

@@ -41,10 +41,11 @@ const HarnessHintPrefix = "HARNESS_HINT_"
 
 // Code-owned harness hint environment variable names.
 const (
-	HintLivenessRootDepth   = "HARNESS_HINT_LIVENESS_ROOT_DEPTH"
-	HintAutoExposePorts     = "HARNESS_HINT_AUTO_EXPOSE_PORTS"
-	HintAutoExposeMode      = "HARNESS_HINT_AUTO_EXPOSE_MODE"
-	HintAutoExposePortsList = "HARNESS_HINT_AUTO_EXPOSE_PORTS_LIST"
+	HintLivenessRootDepth    = "HARNESS_HINT_LIVENESS_ROOT_DEPTH"
+	HintAutoExposePorts      = "HARNESS_HINT_AUTO_EXPOSE_PORTS"
+	HintAutoExposeMode       = "HARNESS_HINT_AUTO_EXPOSE_MODE"
+	HintAutoExposePortsList  = "HARNESS_HINT_AUTO_EXPOSE_PORTS_LIST"
+	HintWakeOnBackgroundExit = "HARNESS_HINT_WAKE_ON_BG_EXIT"
 )
 
 // HarnessHint describes a code-owned harness-publishable hint variable and its
@@ -61,6 +62,7 @@ var harnessHints = []HarnessHint{
 	{Name: HintAutoExposePorts, Reader: "pkg/sciontool/autoexpose"},
 	{Name: HintAutoExposePortsList, Reader: "pkg/sciontool/autoexpose"},
 	{Name: HintLivenessRootDepth, Reader: "pkg/agent/state"},
+	{Name: HintWakeOnBackgroundExit, Reader: "pkg/agent/state"},
 }
 
 // HarnessHints returns a sorted copy of all code-owned harness hints.
