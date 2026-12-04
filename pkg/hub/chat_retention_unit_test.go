@@ -1007,7 +1007,6 @@ func newChatRetentionGraceHarness() *chatRetentionUnitHarness {
 	old := now.Add(-200 * day)
 	h.st.convDeleted = map[string]time.Time{"conv-a": now.Add(-40 * day), "conv-b": now.Add(-10 * day)}
 	h.st.topics = []fakeChatRetentionTopic{
-		{id: "topic-legacy", deleted: now.Add(-40 * day)},
 		{id: "topic-linked", conv: "conv-c", deleted: now.Add(-40 * day)},
 		{id: "topic-live", conv: "conv-d"},
 	}
@@ -1015,9 +1014,7 @@ func newChatRetentionGraceHarness() *chatRetentionUnitHarness {
 		{"a-1", "delivered", "conv-a", ""}, {"a-2", "failed", "conv-a", ""}, {"a-3", "delivered", "conv-a", ""},
 		{"a-pending", "pending", "conv-a", ""},
 		{"b-1", "delivered", "conv-b", ""}, {"b-2", "delivered", "conv-b", ""},
-		{"legacy-1", "delivered", "", "topic-legacy"}, {"legacy-2", "delivered", "", "topic-legacy"},
 		{"linked-1", "delivered", "conv-c", "topic-linked"}, {"linked-2", "delivered", "conv-c", "topic-linked"},
-		{"linked-legacy", "delivered", "", "topic-linked"},
 		{"live-1", "delivered", "conv-d", "topic-live"}, {"live-2", "delivered", "conv-d", "topic-live"},
 	} {
 		h.st.addConv(m.id, old.Add(time.Duration(i)*time.Minute), "p1", m.state, m.conv, m.thread)
@@ -1027,8 +1024,7 @@ func newChatRetentionGraceHarness() *chatRetentionUnitHarness {
 
 // TestChatRetentionSweeper_DeletedConversationsAfterGrace: with no window,
 // the messages of conversations and topics deleted more than the grace ago
-// are purged (a legacy topic's by thread_id, a linked topic's by
-// conversation and by thread_id), and nothing else: not a pending message,
+// are purged by conversation_id, and nothing else: not a pending message,
 // not a conversation deleted inside the grace, not a live topic. The run
 // row counts them under deleted_conv and records the grace.
 func TestChatRetentionSweeper_DeletedConversationsAfterGrace(t *testing.T) {
@@ -1041,13 +1037,13 @@ func TestChatRetentionSweeper_DeletedConversationsAfterGrace(t *testing.T) {
 	require.True(t, res.Ran)
 	assert.True(t, res.DeletedDone)
 	assert.False(t, res.BudgetExhausted)
-	for _, id := range []string{"a-1", "a-2", "a-3", "legacy-1", "legacy-2", "linked-1", "linked-2", "linked-legacy"} {
+	for _, id := range []string{"a-1", "a-2", "a-3", "linked-1", "linked-2"} {
 		assert.False(t, h.st.has(id), "purged %s", id)
 	}
 	for _, id := range []string{"a-pending", "b-1", "b-2", "live-1", "live-2"} {
 		assert.True(t, h.st.has(id), "kept %s", id)
 	}
-	assert.Equal(t, int64(8), res.Purged.DeletedConv)
+	assert.Equal(t, int64(5), res.Purged.DeletedConv)
 	assert.Zero(t, res.Purged.Main)
 	assert.Zero(t, h.st.selectCalls, "no main walk without a window")
 	assert.False(t, h.st.hasCursor, "the deleted-conversation phase stores no cursor")
@@ -1055,7 +1051,7 @@ func TestChatRetentionSweeper_DeletedConversationsAfterGrace(t *testing.T) {
 	require.Len(t, h.st.runs, 1)
 	run := h.st.runs[0]
 	assert.Equal(t, store.ChatRetentionStatusOK, run.Status)
-	assert.Equal(t, store.ChatRetentionCounts{DeletedConv: 8, Mentions: 8}, run.Counts["p1"])
+	assert.Equal(t, store.ChatRetentionCounts{DeletedConv: 5, Mentions: 5}, run.Counts["p1"])
 	assert.Equal(t, 30, run.Policy.DeletedConversationGraceDays)
 	assert.True(t, run.Policy.GraceCutoff.Equal(start.Add(-30*24*time.Hour)), "grace cutoff %v", run.Policy.GraceCutoff)
 	assert.True(t, run.Policy.MainCutoff.IsZero())
@@ -1257,10 +1253,10 @@ func TestChatRetentionSweeper_DeletedPhaseSkipsFailingCandidate(t *testing.T) {
 	h := newChatRetentionUnitHarness()
 	old := h.clock.t.Add(-40 * 24 * time.Hour)
 	h.st.convDeleted = map[string]time.Time{"a-broken": old, "b-ok": old}
-	h.st.topics = []fakeChatRetentionTopic{{id: "topic-ok", deleted: old}}
+	h.st.topics = []fakeChatRetentionTopic{{id: "topic-ok", conv: "conv-topic-ok", deleted: old}}
 	h.st.addConv("broken-1", h.clock.t.Add(-time.Hour), "p1", "delivered", "a-broken", "")
 	h.st.addConv("ok-1", h.clock.t.Add(-time.Hour), "p1", "delivered", "b-ok", "")
-	h.st.addConv("topic-1", h.clock.t.Add(-time.Hour), "p1", "delivered", "", "topic-ok")
+	h.st.addConv("topic-1", h.clock.t.Add(-time.Hour), "p1", "delivered", "conv-topic-ok", "topic-ok")
 	h.st.conversationSelectFail = map[string]bool{"a-broken": true}
 	cfg := chatRetentionTestConfig(func(c *opsettings.ChatRetentionConfig) { c.MessagesRetentionDays = 0 })
 
