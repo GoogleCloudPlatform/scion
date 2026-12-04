@@ -206,6 +206,7 @@ export default defineConfig({
 							        { label: 'Federated Workloads (Experimental)', slug: 'hosted/single-node/federated-workloads' },
 							        { label: 'Branding & White-Labeling', slug: 'hosted/single-node/branding' },
 							        { label: 'GitHub App Setup', slug: 'hosted/single-node/github-app' },
+							        { label: 'Jira Cloud Setup', slug: 'hosted/single-node/jira' },
 							        { label: 'Managed Agents', slug: 'hosted/single-node/managed-agents' },
 								{ label: 'Skill Registry & Federation', slug: 'hosted/single-node/skill-registry' },
 								{ label: 'Large File Uploads', slug: 'hosted/ha/large-uploads' },
