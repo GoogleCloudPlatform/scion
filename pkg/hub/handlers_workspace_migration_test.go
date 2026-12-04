@@ -166,7 +166,29 @@ func TestProjectWorkspaceMigration_FullFlowAndGuards(t *testing.T) {
 		t.Fatalf("GET latest after dryRun: status = %d, want 404", rec.Code)
 	}
 
-	// 4. Full migration flow on shared backend.
+	// 4. Running agent on an unverified runtime (docker) blocks with 409
+	// running_unsupported_runtime under the default empty allowlist.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode":    "clone-per-agent",
+		"gitRemote":     "https://github.com/org/repo",
+		"defaultBranch": "main",
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("POST with running unverified runtime: status = %d, want 409 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var blockResp struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &blockResp); err != nil || blockResp.Code != workspacemigrate.CheckRunningUnsupportedRuntime {
+		t.Fatalf("expected %q block code, got %q (err=%v)", workspacemigrate.CheckRunningUnsupportedRuntime, blockResp.Code, err)
+	}
+
+	// Stop the running agent so the migration proceeds and rewrites both agents.
+	if err := s.UpdateAgentStatus(ctx, agRunning.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}); err != nil {
+		t.Fatalf("stop agRunning: %v", err)
+	}
+
+	// 5. Full migration flow on shared backend.
 	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
 		"targetMode":    "clone-per-agent",
 		"gitRemote":     "https://github.com/org/repo",

@@ -166,15 +166,14 @@ type Deps struct {
 	SyncExecution bool
 }
 
-// DefaultSupportedRunningRuntimes returns the default runtime allowlist for
-// running agents across a workspace rename (bind-mount runtimes verified in
-// F§4.2; Kubernetes and Cloud Run remain excluded until verified on live
-// clusters).
+// DefaultSupportedRunningRuntimes returns the allowlist of agent runtimes
+// verified to survive an in-place workspace rename while running (§3).
+//
+// Default-deny: the default set is empty until each runtime (docker, podman,
+// apple, kubernetes, cloudrun, etc.) passes a live running-container mount
+// verification test confirming reads and writes across rename(2) succeed
+// without ESTALE and land in orig-workspace (ptone/scion#10857). Add a runtime
+// key here only after recording its verification evidence.
 func DefaultSupportedRunningRuntimes() map[string]bool {
-	return map[string]bool{
-		"docker":    true,
-		"podman":    true,
-		"apple":     true,
-		"container": true,
-	}
+	return map[string]bool{}
 }
