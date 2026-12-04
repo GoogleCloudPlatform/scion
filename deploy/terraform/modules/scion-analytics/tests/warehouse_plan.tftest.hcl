@@ -47,6 +47,11 @@ run "warehouse_disabled_by_default_creates_no_warehouse_resources" {
   }
 
   assert {
+    condition     = length(google_project_iam_member.warehouse_dts_service_agent) == 0
+    error_message = "DTS service agent project role must not be created when enable_warehouse = false."
+  }
+
+  assert {
     condition     = length(google_service_account_iam_member.warehouse_dts_token_creator) == 0
     error_message = "DTS token creator grant must not be created when enable_warehouse = false."
   }
@@ -181,6 +186,16 @@ run "warehouse_enabled_provisions_dataset_tables_transfers_and_exact_iam" {
   assert {
     condition     = length(google_service_account.warehouse_transfer) == 1 && can(regex("^[a-z][-a-z0-9]{4,28}[a-z0-9]$", google_service_account.warehouse_transfer[0].account_id))
     error_message = "Warehouse transfer SA must be created with a valid GCP account_id."
+  }
+
+  assert {
+    condition = (
+      length(google_project_iam_member.warehouse_dts_service_agent) == 1 &&
+      google_project_iam_member.warehouse_dts_service_agent[0].project == var.project_id &&
+      google_project_iam_member.warehouse_dts_service_agent[0].role == "roles/bigquerydatatransfer.serviceAgent" &&
+      google_project_iam_member.warehouse_dts_service_agent[0].member == "serviceAccount:service-123456789012@gcp-sa-bigquerydatatransfer.iam.gserviceaccount.com"
+    )
+    error_message = "DTS service agent must receive roles/bigquerydatatransfer.serviceAgent on var.project_id."
   }
 
   assert {

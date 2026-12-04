@@ -178,7 +178,9 @@ provisions **only the raw landing layer** for one hub (`var.hub_id`):
   (object get + bucket `objectListPrefix`), `roles/bigquery.dataEditor` on the
   hub dataset only, and `roles/bigquery.jobUser` on the project. The project's
   DTS service agent (`service-<project_number>@gcp-sa-bigquerydatatransfer.iam.gserviceaccount.com`)
-  receives `roles/iam.serviceAccountTokenCreator` on the transfer SA. The
+  receives `roles/bigquerydatatransfer.serviceAgent` on `var.project_id` (required
+  for DTS to start BigQuery load jobs when the service agent was created via
+  CLI) and `roles/iam.serviceAccountTokenCreator` on the transfer SA. The
   transfer SA has **no** access to `trajectories/v1/` and **no** unconditioned
   bucket role. No Scion binary or Hub service account receives any BigQuery role.
 
@@ -772,7 +774,10 @@ first real GCP apply:
    is enabled and the project's DTS service agent
    (`service-<project_number>@gcp-sa-bigquerydatatransfer.iam.gserviceaccount.com`)
    has been provisioned (`gcloud beta services identity create --service=bigquerydatatransfer.googleapis.com`)
-   before applying `google_service_account_iam_member.warehouse_dts_token_creator`.
+   before applying `google_service_account_iam_member.warehouse_dts_token_creator`
+   and `google_project_iam_member.warehouse_dts_service_agent` (CLI identity
+   creation does not bind `roles/bigquerydatatransfer.serviceAgent` automatically,
+   so this module grants it additively on `var.project_id`).
 2. **Caller `actAs` permission on the transfer SA:** the identity running
    `terraform apply` needs `iam.serviceAccounts.actAs` on the dedicated transfer
    SA (for example via `roles/iam.serviceAccountUser`) to create
