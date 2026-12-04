@@ -866,6 +866,10 @@ type JiraServerConfig struct {
 	MCPURL          string
 	APIBaseURL      string
 	AuthURL         string
+	// AllowNonAtlassianEndpoints is an operator-only server override permitting
+	// auth_url, api_base_url, and mcp_url to target non-Atlassian hosts (A2 sec
+	// M1). Never settable over HTTP or DB opsettings; preserved across reloads.
+	AllowNonAtlassianEndpoints bool
 }
 
 // SCIMServerConfig holds the non-secret SCIM 2.0 provisioning configuration for
@@ -3339,17 +3343,31 @@ type Server struct {
 	// status writes across requests (lazily initialized by JiraMinter).
 	jiraMinter *jiraapp.Minter
 	// jiraClient caches the shared Atlassian HTTP client (and its SSRF-safe
-	// transport) across requests; rebuilt automatically if jiraHTTPClient is
-	// swapped in tests.
-	jiraClient     *jiraapp.Client
-	jiraClientHTTP *http.Client
+	// transport) across requests; rebuilt automatically if jiraHTTPClient or
+	// AllowNonAtlassianEndpoints changes.
+	jiraClient                  *jiraapp.Client
+	jiraClientHTTP              *http.Client
+	jiraClientAllowNonAtlassian bool
 	// jiraASALocks serializes in-process PUT/DELETE/verify credential and row
 	// mutations per canonical ASA UUID alongside the cross-replica
 	// LockJiraASAMutation advisory lock. Each entry is a 1-buffered semaphore
 	// channel so waiters honor context cancellation and bounded timeouts.
 	jiraASALocksMu sync.Mutex
 	jiraASALocks   map[string]chan struct{}
+	// jiraHealthLock serializes in-process Jira site-config changes (PUT/DELETE
+	// /api/v1/jira). Cross-replica site-config writes serialize via hub_settings
+	// CAS; the periodic health sweep holds store.LockJiraHealthCheck independently
+	// so long-running sweeps never starve site changes.
 	jiraHealthLock chan struct{}
+	// jiraScheduleMu serializes syncJiraHealthCheckSchedule (acquired before s.mu).
+	jiraScheduleMu sync.Mutex
+	// jiraSweepMu coalesces prompt health-sweep runs triggered by site changes
+	// and prevents overlapping in-process sweeps on SQLite/single-replica hubs.
+	jiraSweepMu           sync.Mutex
+	jiraSweepRunning      bool
+	jiraSweepPending      bool
+	jiraSweepPacer        jiraapp.Pacer
+	jiraOrphanGraceWindow time.Duration
 	// scimNowFn overrides time.Now for SCIM token timestamps (test seam).
 	scimNowFn func() time.Time
 	// githubAppIdentity caches GET /app metadata, subscribed events, and
@@ -8352,6 +8370,9 @@ func (s *Server) registerSchedulerHandlers() {
 
 	// Register GitHub App health check if the app is configured
 	s.syncGitHubAppHealthCheckSchedule()
+
+	// Register Jira Cloud health sweep if a Jira site is configured
+	s.syncJiraHealthCheckSchedule()
 
 	// Register the scheduled release update check unless the update policy
 	// is disabled. The handler skips hubs whose effective mode is git.

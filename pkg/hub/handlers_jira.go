@@ -31,6 +31,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/ssrfclient"
 	yamlv3 "gopkg.in/yaml.v3"
@@ -159,6 +160,24 @@ func (s *Server) effectiveJiraConfig() JiraServerConfig {
 	cfg := s.config.JiraConfig
 	s.mu.RUnlock()
 	return withJiraDefaults(cfg)
+}
+
+func (s *Server) jiraAllowNonAtlassianEndpoints() bool {
+	s.mu.RLock()
+	allow := s.config.JiraConfig.AllowNonAtlassianEndpoints
+	s.mu.RUnlock()
+	return allow
+}
+
+func validateJiraEndpointAtlassianHost(field, normalizedURL string) error {
+	if normalizedURL == "" {
+		return nil
+	}
+	u, err := url.Parse(normalizedURL)
+	if err != nil || !jiraapp.IsAtlassianHost(u.Hostname()) {
+		return fmt.Errorf("%s host must be an Atlassian domain", field)
+	}
+	return nil
 }
 
 // authoritativeJiraConfigWithRevision returns the authoritative Jira Cloud site
@@ -335,11 +354,19 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	allowNonAtlassian := s.jiraAllowNonAtlassianEndpoints()
+
 	if req.MCPURL != nil {
 		norm, err := opsettings.NormalizeJiraHTTPSURL("mcp_url", *req.MCPURL)
 		if err != nil {
 			ValidationError(w, err.Error(), map[string]interface{}{"field": "mcp_url"})
 			return
+		}
+		if !allowNonAtlassian {
+			if err := validateJiraEndpointAtlassianHost("mcp_url", norm); err != nil {
+				ValidationError(w, err.Error(), map[string]interface{}{"field": "mcp_url"})
+				return
+			}
 		}
 		next.MCPURL = norm
 	}
@@ -350,6 +377,12 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 			ValidationError(w, err.Error(), map[string]interface{}{"field": "api_base_url"})
 			return
 		}
+		if !allowNonAtlassian {
+			if err := validateJiraEndpointAtlassianHost("api_base_url", norm); err != nil {
+				ValidationError(w, err.Error(), map[string]interface{}{"field": "api_base_url"})
+				return
+			}
+		}
 		next.APIBaseURL = norm
 	}
 
@@ -358,6 +391,12 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			ValidationError(w, err.Error(), map[string]interface{}{"field": "auth_url"})
 			return
+		}
+		if !allowNonAtlassian {
+			if err := validateJiraEndpointAtlassianHost("auth_url", norm); err != nil {
+				ValidationError(w, err.Error(), map[string]interface{}{"field": "auth_url"})
+				return
+			}
 		}
 		next.AuthURL = norm
 	}
@@ -420,14 +459,14 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Serialize site changes with LockJiraHealthCheck so concurrent site
-	// updates and future health-check sweeps do not interleave opsettings writes.
+	// Serialize in-process site changes; cross-replica writes serialize via
+	// hub_settings revision CAS (DB mode) or config.LockSettingsDir (YAML mode).
 	if siteOrCloudChanged {
-		releaseLock, err := s.acquireJiraHealthCheckLock(ctx)
+		releaseLock, err := s.acquireJiraSiteConfigLock(ctx)
 		if err != nil {
-			slog.Error("Failed to acquire Jira health check lock for site change", "error", err)
+			slog.Error("Failed to acquire Jira site config lock for site change", "error", err)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
-				"Failed to lock Jira health state for site change", nil)
+				"Failed to lock Jira site config for site change", nil)
 			return
 		}
 		defer releaseLock()
@@ -461,8 +500,14 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
+	next.AllowNonAtlassianEndpoints = s.config.JiraConfig.AllowNonAtlassianEndpoints
 	s.config.JiraConfig = next
 	s.mu.Unlock()
+
+	s.syncJiraHealthCheckSchedule()
+	if (siteOrCloudChanged || !prevSiteConfigured) && next.SiteURL != "" && next.CloudID != "" {
+		s.triggerJiraHealthSweepPrompt()
+	}
 
 	slog.Info("Jira Cloud configuration updated via admin API",
 		"user", userID,

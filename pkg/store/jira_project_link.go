@@ -73,9 +73,10 @@ var (
 	// project's key (design §3.3, rev5-O2 option b).
 	ErrJiraPreviousSiteBindingConflict = errors.New("jira project binding collides with a previous-site binding")
 
-	// ErrJiraAccessLevelNotAllowed is returned by MutateJiraProjectLink(Assign)
-	// when RequiredScope is set and the locked target ASA row does not include
-	// that scope in granted_scopes (rev5-O4).
+	// ErrJiraAccessLevelNotAllowed is returned by CreateJiraProjectLink and
+	// MutateJiraProjectLink(Assign) when RequiredScope is set and the locked
+	// target ASA row does not include that scope in granted_scopes (rev5-O4,
+	// A3 sec L1).
 	ErrJiraAccessLevelNotAllowed = errors.New("jira service account lacks required scope for requested access level")
 )
 
@@ -124,6 +125,13 @@ type JiraProjectLink struct {
 	CreatedBy        string                `json:"created_by,omitempty"`
 	Created          time.Time             `json:"created"`
 	Updated          time.Time             `json:"updated"`
+
+	// RequiredScope is an optional transient create-time guard (never persisted
+	// or serialized): when non-empty on CreateJiraProjectLink, the store
+	// re-checks that the FOR UPDATE-locked target ASA row's granted_scopes
+	// contains RequiredScope, returning ErrJiraAccessLevelNotAllowed if missing
+	// (A3 sec L1).
+	RequiredScope string `json:"-"`
 }
 
 // JiraProjectBinding represents one (Scion project, Jira project) binding under
@@ -259,7 +267,9 @@ type JiraProjectLinkMutationResult struct {
 type JiraProjectLinkStore interface {
 	// CreateJiraProjectLink inserts a new Jira project link for a Scion project.
 	// Returns ErrJiraProjectLinkExists if a link already exists for ProjectID,
-	// or ErrNotFound if ProjectID or ServiceAccountID does not exist.
+	// ErrNotFound if ProjectID or ServiceAccountID does not exist, or
+	// ErrJiraAccessLevelNotAllowed if link.RequiredScope is non-empty and the
+	// locked target ASA row lacks that scope in granted_scopes.
 	CreateJiraProjectLink(ctx context.Context, link *JiraProjectLink) error
 
 	// GetJiraProjectLink retrieves the Jira project link for projectID.

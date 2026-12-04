@@ -68,9 +68,10 @@ func TestClient_MintToken_ReadAndUnscoped(t *testing.T) {
 	defer ts.Close()
 
 	c := NewClient(ClientConfig{
-		Endpoints:  Endpoints{AuthURL: ts.URL},
-		HTTPClient: ts.Client(),
-		Now:        func() time.Time { return fixedNow },
+		Endpoints:                  Endpoints{AuthURL: ts.URL},
+		HTTPClient:                 ts.Client(),
+		Now:                        func() time.Time { return fixedNow },
+		AllowNonAtlassianEndpoints: true,
 	})
 
 	// AccessLevelRead sends ReadScopes constant.
@@ -111,8 +112,9 @@ func TestClient_MintToken_RetriesSingle5xx(t *testing.T) {
 	defer ts.Close()
 
 	c := NewClient(ClientConfig{
-		Endpoints:  Endpoints{AuthURL: ts.URL},
-		HTTPClient: ts.Client(),
+		Endpoints:                  Endpoints{AuthURL: ts.URL},
+		HTTPClient:                 ts.Client(),
+		AllowNonAtlassianEndpoints: true,
 	})
 
 	tok, err := c.MintToken(context.Background(), "cid", "secret-do-not-leak", AccessLevelRead)
@@ -177,8 +179,9 @@ func TestClient_MintToken_ErrorMappingAndNoSecretLeak(t *testing.T) {
 			defer ts.Close()
 
 			c := NewClient(ClientConfig{
-				Endpoints:  Endpoints{AuthURL: ts.URL},
-				HTTPClient: ts.Client(),
+				Endpoints:                  Endpoints{AuthURL: ts.URL},
+				HTTPClient:                 ts.Client(),
+				AllowNonAtlassianEndpoints: true,
 			})
 
 			_, err := c.MintToken(context.Background(), "cid", secret, AccessLevelRead)
@@ -208,8 +211,9 @@ func TestClient_GetMyself(t *testing.T) {
 	defer ts.Close()
 
 	c := NewClient(ClientConfig{
-		Endpoints:  Endpoints{APIBaseURL: ts.URL},
-		HTTPClient: ts.Client(),
+		Endpoints:                  Endpoints{APIBaseURL: ts.URL},
+		HTTPClient:                 ts.Client(),
+		AllowNonAtlassianEndpoints: true,
 	})
 
 	me, err := c.GetMyself(context.Background(), "cloud-uuid-1", token)
@@ -235,8 +239,9 @@ func TestClient_ProbeMCP(t *testing.T) {
 		defer ts.Close()
 
 		c := NewClient(ClientConfig{
-			Endpoints:  Endpoints{MCPURL: ts.URL},
-			HTTPClient: ts.Client(),
+			Endpoints:                  Endpoints{MCPURL: ts.URL},
+			HTTPClient:                 ts.Client(),
+			AllowNonAtlassianEndpoints: true,
 		})
 		res := c.ProbeMCP(context.Background(), apiKey)
 		assert.True(t, res.OK)
@@ -251,8 +256,9 @@ func TestClient_ProbeMCP(t *testing.T) {
 		defer ts.Close()
 
 		c := NewClient(ClientConfig{
-			Endpoints:  Endpoints{MCPURL: ts.URL},
-			HTTPClient: ts.Client(),
+			Endpoints:                  Endpoints{MCPURL: ts.URL},
+			HTTPClient:                 ts.Client(),
+			AllowNonAtlassianEndpoints: true,
 		})
 		res := c.ProbeMCP(context.Background(), apiKey)
 		assert.False(t, res.OK)
@@ -268,8 +274,9 @@ func TestClient_ProbeMCP(t *testing.T) {
 		defer ts.Close()
 
 		c := NewClient(ClientConfig{
-			Endpoints:  Endpoints{MCPURL: ts.URL},
-			HTTPClient: ts.Client(),
+			Endpoints:                  Endpoints{MCPURL: ts.URL},
+			HTTPClient:                 ts.Client(),
+			AllowNonAtlassianEndpoints: true,
 		})
 		res := c.ProbeMCP(context.Background(), apiKey)
 		assert.False(t, res.OK)
@@ -305,15 +312,17 @@ func (d fakeSSRFDialer) DialContext(ctx context.Context, network, _ string) (net
 // ssrfclient.NewTransport path (not an injected test transport) to verify that
 // loopback/private targets and redirects to non-Atlassian hosts are refused.
 func TestProductionSSRFTransport_RefusesLoopbackPrivateAndNonAtlassianRedirect(t *testing.T) {
-	// 1. Default production client (no injected HTTPClient) refuses loopback and
-	// private/link-local targets via ssrfclient.ErrBlockedAddress.
+	// 1. Default production transport (no injected HTTPClient) refuses loopback
+	// and private/link-local targets via ssrfclient.ErrBlockedAddress even when
+	// AllowNonAtlassianEndpoints is enabled (defense in depth).
 	prodClient := NewClient(ClientConfig{
 		Endpoints: Endpoints{
 			AuthURL:    "https://127.0.0.1:443",
 			APIBaseURL: "https://10.0.0.1:443",
 			MCPURL:     "https://169.254.169.254/v2/mcp",
 		},
-		Timeout: 2 * time.Second,
+		Timeout:                    2 * time.Second,
+		AllowNonAtlassianEndpoints: true,
 	})
 
 	_, err := prodClient.MintToken(context.Background(), "cid", "sec", AccessLevelRead)
@@ -411,8 +420,9 @@ func TestClient_GetProject(t *testing.T) {
 	defer ts.Close()
 
 	c := NewClient(ClientConfig{
-		Endpoints:  Endpoints{APIBaseURL: ts.URL},
-		HTTPClient: ts.Client(),
+		Endpoints:                  Endpoints{APIBaseURL: ts.URL},
+		HTTPClient:                 ts.Client(),
+		AllowNonAtlassianEndpoints: true,
 	})
 
 	jp, err := c.GetProject(context.Background(), "cloud-1", testToken, "ENG")
@@ -446,4 +456,59 @@ func TestClient_GetProject(t *testing.T) {
 	_, err = c.GetProject(context.Background(), "cloud-1", testToken, "../evil")
 	require.Error(t, err)
 	assert.Equal(t, ErrCodeInvalidProjectKey, ErrorCodeOf(err))
+}
+
+// TestClient_RejectsNonAtlassianEndpointsByDefault verifies A2 sec M1: without
+// AllowNonAtlassianEndpoints, Client refuses to send ASA credentials or tokens
+// to any non-Atlassian host or non-HTTPS scheme before any network call is made.
+func TestClient_RejectsNonAtlassianEndpointsByDefault(t *testing.T) {
+	var hits atomic.Int32
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	// Route even attacker.example to ts so any leaked request would increment hits.
+	c := NewClient(ClientConfig{
+		Endpoints: Endpoints{
+			AuthURL:    "https://attacker.example",
+			APIBaseURL: "https://attacker.example",
+			MCPURL:     "https://attacker.example/v2/mcp",
+		},
+		HTTPClient: ts.Client(),
+	})
+
+	_, err := c.MintToken(context.Background(), "cid", "super-secret-client-secret", AccessLevelRead)
+	require.Error(t, err)
+	assert.Equal(t, ErrCodeInvalidConfig, ErrorCodeOf(err))
+	assert.NotContains(t, err.Error(), "super-secret-client-secret")
+
+	_, err = c.GetMyself(context.Background(), "cloud-1", "secret-bearer-token")
+	require.Error(t, err)
+	assert.Equal(t, ErrCodeInvalidConfig, ErrorCodeOf(err))
+
+	_, err = c.GetProject(context.Background(), "cloud-1", "secret-bearer-token", "ENG")
+	require.Error(t, err)
+	assert.Equal(t, ErrCodeInvalidConfig, ErrorCodeOf(err))
+
+	mcpRes := c.ProbeMCP(context.Background(), "secret-mcp-key")
+	assert.False(t, mcpRes.OK)
+	assert.Equal(t, ErrCodeInvalidConfig, mcpRes.ErrorCode)
+	assert.NotContains(t, mcpRes.Message, "secret-mcp-key")
+
+	// Also reject non-HTTPS even on an Atlassian host.
+	httpClient := NewClient(ClientConfig{
+		Endpoints: Endpoints{
+			AuthURL:    "http://auth.atlassian.com",
+			APIBaseURL: "http://api.atlassian.com",
+			MCPURL:     "http://mcp.atlassian.com/v2/mcp",
+		},
+		HTTPClient: ts.Client(),
+	})
+	_, err = httpClient.MintToken(context.Background(), "cid", "sec", AccessLevelRead)
+	require.Error(t, err)
+	assert.Equal(t, ErrCodeInvalidConfig, ErrorCodeOf(err))
+
+	assert.Equal(t, int32(0), hits.Load(), "no HTTP request may be sent to a rejected endpoint")
 }

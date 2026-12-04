@@ -18,7 +18,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -144,7 +146,19 @@ func (f *fakeLinkStore) UpdateJiraServiceAccountStatus(_ context.Context, id str
 	if !ok {
 		return false, store.ErrNotFound
 	}
-	a.Status = upd.Status
+	checkedAt := upd.CheckedAt.UTC().Truncate(time.Microsecond)
+	if a.Status.CheckedAt != nil && !checkedAt.After(a.Status.CheckedAt.UTC().Truncate(time.Microsecond)) {
+		return false, nil
+	}
+	nextStatus := upd.Status
+	nextStatus.CheckedAt = &checkedAt
+	a.Status = nextStatus
+	if upd.DisplayName != nil {
+		a.DisplayName = *upd.DisplayName
+	}
+	if upd.GrantedScopes != nil {
+		a.GrantedScopes = append([]string(nil), (*upd.GrantedScopes)...)
+	}
 	f.asas[id] = a
 	return true, nil
 }
@@ -167,7 +181,13 @@ func (f *fakeLinkStore) CreateJiraProjectLink(_ context.Context, link *store.Jir
 	if _, exists := f.links[link.ProjectID]; exists {
 		return store.ErrJiraProjectLinkExists
 	}
+	if asa, ok := f.asas[link.ServiceAccountID]; ok {
+		if reqScope := strings.TrimSpace(link.RequiredScope); reqScope != "" && !slices.Contains(asa.GrantedScopes, reqScope) {
+			return store.ErrJiraAccessLevelNotAllowed
+		}
+	}
 	cp := *link
+	cp.RequiredScope = ""
 	f.links[link.ProjectID] = cp
 	return nil
 }

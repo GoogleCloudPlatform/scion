@@ -176,11 +176,15 @@ func (s *JiraProjectLinkStore) CreateJiraProjectLink(ctx context.Context, link *
 		if client.Driver().Dialect() == dialect.Postgres {
 			asaQ = asaQ.ForUpdate()
 		}
-		if _, err := asaQ.Only(ctx); err != nil {
+		asaRow, err := asaQ.Only(ctx)
+		if err != nil {
 			if ent.IsNotFound(err) {
 				return nil, store.ErrNotFound
 			}
 			return nil, fmt.Errorf("lock jira service account for link create: %w", err)
+		}
+		if reqScope := strings.TrimSpace(link.RequiredScope); reqScope != "" && !slices.Contains(asaRow.GrantedScopes, reqScope) {
+			return nil, store.ErrJiraAccessLevelNotAllowed
 		}
 
 		return client.JiraProjectLink.Create().

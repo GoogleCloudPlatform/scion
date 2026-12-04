@@ -3441,6 +3441,16 @@ func buildHubServerConfig(cfg *config.GlobalConfig, hubEndpoint, devAuthToken st
 			AppSlug:               cfg.GitHubApp.AppSlug,
 			CommandMentionAliases: append([]string(nil), cfg.GitHubApp.CommandMentionAliases...),
 		},
+		JiraConfig: hub.JiraServerConfig{
+			SiteURL:                    cfg.Jira.SiteURL,
+			CloudID:                    cfg.Jira.CloudID,
+			WebhooksEnabled:            cfg.Jira.WebhooksEnabled,
+			MCPEnabled:                 cfg.Jira.MCPEnabled,
+			MCPURL:                     cfg.Jira.MCPURL,
+			APIBaseURL:                 cfg.Jira.APIBaseURL,
+			AuthURL:                    cfg.Jira.AuthURL,
+			AllowNonAtlassianEndpoints: cfg.Jira.AllowNonAtlassianEndpoints,
+		},
 		OAuthConfig: hub.OAuthConfig{
 			Web: hub.OAuthClientConfig{
 				Google: hub.OAuthProviderConfig{

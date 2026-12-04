@@ -409,6 +409,17 @@ func (s *Scheduler) UnregisterRecurring(name string) {
 	s.recurring = filtered
 }
 
+// ActiveContext returns the scheduler's lifecycle context while the scheduler
+// is started and not stopped, or nil otherwise.
+func (s *Scheduler) ActiveContext() context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.started || s.stopped || s.runCtx == nil || s.runCtx.Err() != nil {
+		return nil
+	}
+	return s.runCtx
+}
+
 // RegisterRecurringSingleton registers a recurring handler that runs on AT MOST
 // ONE replica per tick, guarded by a cluster-wide advisory lock keyed by key.
 //

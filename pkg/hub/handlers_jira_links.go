@@ -122,6 +122,8 @@ func (s *Server) handleDeleteJira(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.syncJiraHealthCheckSchedule()
+
 	beforeSummary, _ := json.Marshal(map[string]any{
 		"site_url": prevCfg.SiteURL,
 		"cloud_id": prevCfg.CloudID,
@@ -582,6 +584,29 @@ func (s *Server) handleVerifyProjectJira(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to load verified project Jira status", nil)
 		return
 	}
+
+	bindingSummaries := make([]map[string]string, 0, len(model.Bindings))
+	for _, b := range model.Bindings {
+		entry := map[string]string{
+			"jira_project_id": b.JiraProjectID,
+			"state":           b.State,
+		}
+		if b.ErrorCode != "" {
+			entry["last_error_code"] = b.ErrorCode
+		}
+		bindingSummaries = append(bindingSummaries, entry)
+	}
+	afterSummary, _ := json.Marshal(map[string]any{
+		"action":     "verify",
+		"project_id": project.ID,
+		"bindings":   bindingSummaries,
+	})
+	s.emitMutationAudit(r.Context(), &store.MutationAuditRecord{
+		MutationType: "project.jira.binding.verify",
+		TargetType:   "jira_project_binding",
+		TargetID:     project.ID,
+		AfterSummary: string(afterSummary),
+	})
 	slog.Info("Verified project Jira bindings",
 		"user", actor.ID(),
 		"project_id", project.ID,

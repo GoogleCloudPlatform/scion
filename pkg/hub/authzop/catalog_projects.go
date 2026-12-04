@@ -3423,7 +3423,13 @@ var projectOperations = []OperationSpec{
 		Effects:          []SecurityEffect{EffectUpdateResource},
 		DelegationKind:   DelegationNone,
 		AuthorityEval:    AuthorityEvalNone,
-		DenialCodes:      []DenialCode{DenialForbidden},
+		AuditObligation: &AuditObligation{
+			EventType:              "project.jira.binding.verify",
+			ContextFields:          []string{"actor_id", "project_id"},
+			Atomic:                 false,
+			NonAtomicJustification: "Verify runs external Atlassian access proofs and commits per-row binding proof stamps via MutateJiraProjectLink before emitting the mutation audit record",
+		},
+		DenialCodes: []DenialCode{DenialForbidden},
 		TestRefs: []TestRef{
 			{Package: "pkg/hub", Function: "TestBearerDispositionMatrix_CatalogEntryPoints"},
 			{Package: "pkg/hub", Function: "TestJiraLinksAPI_MutatingRoutesSessionOnly"},
