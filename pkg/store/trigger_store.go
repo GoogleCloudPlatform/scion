@@ -27,6 +27,7 @@ const (
 	MaxActiveTriggersPerSource       = 50
 	MaxTriggersPerProject            = 200
 	MaxTriggerEventListsBytes        = 8 * 1024
+	MaxTriggerEventFactsBytes        = 16 * 1024
 	MaxTriggerActions                = 8
 	MaxTriggerActionsBytes           = 64 * 1024
 )
@@ -71,6 +72,7 @@ const (
 const (
 	TriggerSourceKindWebhook = "webhook"
 	TriggerSourceKindGitHub  = "github"
+	TriggerSourceKindChat    = "chat"
 
 	TriggerDialectCEL = "cel"
 
@@ -323,6 +325,7 @@ type Trigger struct {
 	CoalesceWindowSeconds   int                  `json:"coalesceWindowSeconds,omitempty"`
 	MaxFiresPerMinute       int                  `json:"maxFiresPerMinute"`
 	MaxConcurrentDispatches int                  `json:"maxConcurrentDispatches"`
+	IncludeAgentMessages    bool                 `json:"includeAgentMessages,omitempty"`
 	Notify                  *TriggerNotifyPolicy `json:"notify,omitempty"`
 	Status                  string               `json:"status"`
 	StatusReason            string               `json:"statusReason,omitempty"`
@@ -385,6 +388,7 @@ type TriggerFieldMask struct {
 	CoalesceWindowSeconds   bool
 	MaxFiresPerMinute       bool
 	MaxConcurrentDispatches bool
+	IncludeAgentMessages    bool
 	Notify                  bool
 	Status                  bool
 }
@@ -407,6 +411,8 @@ type TriggerEvent struct {
 	Payload      string              `json:"payload,omitempty"`
 	PayloadRef   string              `json:"payloadRef,omitempty"`
 	PayloadBytes int                 `json:"payloadBytes"`
+	Facts        string              `json:"facts,omitempty"`
+	Origin       string              `json:"origin,omitempty"`
 	Status       string              `json:"status"`
 	MatchCount   int                 `json:"matchCount"`
 	FireCount    int                 `json:"fireCount"`

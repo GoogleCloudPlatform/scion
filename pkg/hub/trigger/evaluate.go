@@ -64,6 +64,7 @@ const (
 	CandidateReasonAgentNotAllowed        = AuditReasonAgentNotAllowed
 	CandidateReasonInitiatorNotAuthorized = AuditReasonInitiatorNotAuthorized
 	CandidateReasonSourceKindDisabled     = "source_kind_disabled"
+	CandidateReasonAgentMessagesExcluded  = "agent_messages_excluded"
 )
 
 // Closed CandidateSubjectTrace.Preview values.
@@ -108,6 +109,10 @@ func FireEventFromStored(ev *store.TriggerEvent, tr *hubfire.FireTriggerRef) *hu
 	if ev.Payload != "" {
 		rawPayload = []byte(ev.Payload)
 	}
+	var rawFacts []byte
+	if ev.Facts != "" {
+		rawFacts = []byte(ev.Facts)
+	}
 	return &hubfire.FireEvent{
 		ID:           ev.ID,
 		ProjectID:    ev.ProjectID,
@@ -122,6 +127,8 @@ func FireEventFromStored(ev *store.TriggerEvent, tr *hubfire.FireTriggerRef) *hu
 		Payload:      rawPayload,
 		PayloadBytes: ev.PayloadBytes,
 		PayloadRef:   ev.PayloadRef,
+		FactsJSON:    rawFacts,
+		Origin:       ev.Origin,
 		Trigger:      tr,
 	}
 }
@@ -341,6 +348,8 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 			Payload:      string(baseEvent.Payload),
 			PayloadBytes: baseEvent.PayloadBytes,
 			PayloadRef:   baseEvent.PayloadRef,
+			Facts:        string(baseEvent.FactsJSON),
+			Origin:       baseEvent.Origin,
 		}
 	}
 
@@ -475,6 +484,17 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 		if !matched {
 			cand.Outcome = CandidateOutcomeNoMatch
 			cand.Reason = CandidateReasonTypes
+			results = append(results, cand)
+			continue
+		}
+
+		// R4-1 (convtrig_agent_msgs = opt_in): agent-sent chat events are
+		// excluded unless the trigger explicitly opted in via
+		// include_agent_messages. Decided strictly from principal-derived
+		// Origin (never from facts).
+		if baseEvent.SourceKind == store.TriggerSourceKindChat && baseEvent.Origin == "agent" && !tr.IncludeAgentMessages {
+			cand.Outcome = CandidateOutcomeNoMatch
+			cand.Reason = CandidateReasonAgentMessagesExcluded
 			results = append(results, cand)
 			continue
 		}

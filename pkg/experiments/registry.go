@@ -694,6 +694,14 @@ const SystemOneEvaluate = "hub.system_one_evaluate"
 // dynamically via Engine.SetBatchingEnabled without restart.
 const SystemOneBatching = "hub.system_one_batching"
 
+// ChatTriggers gates the conversation `chat` trigger source: conversation
+// bindings API/CLI, source.kind=chat authoring, and group conversation
+// post-persist event emission (ptone/scion#10048). Requires hub.triggers to
+// be enabled as well; while off, binding routes answer 404, source.kind=chat
+// authoring is refused, and the chat post path performs zero binding lookups
+// or event emissions.
+const ChatTriggers = "hub.chat_triggers"
+
 // GitHubTriggers gates routing GitHub App webhook deliveries into the trigger
 // system, GitHub trigger presets, App readiness reporting, and repository
 // primary-project routing (ptone/scion#836). Requires hub.triggers to be
@@ -1657,6 +1665,17 @@ var compiled = []Experiment{
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#10061",
 		Owner:       "system-one",
+		ReviewBy:    "2027-06-30",
+	},
+	{
+		Name:        ChatTriggers,
+		Title:       "Conversation chat trigger source",
+		Description: "Enables binding group/topic conversations as trigger sources, authoring triggers with source.kind=chat, and emitting typed chat.message.* events on group conversation posts. Requires hub.triggers to be enabled as well: the hub checks both flags server-side. While off, binding routes answer 404, chat triggers cannot be authored, and the group post path performs zero binding store reads or emissions.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#10048",
+		Owner:       "triggers",
 		ReviewBy:    "2027-06-30",
 	},
 	{

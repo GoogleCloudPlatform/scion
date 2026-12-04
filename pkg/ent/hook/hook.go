@@ -345,6 +345,18 @@ func (f ChatRetentionRunFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.V
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ChatRetentionRunMutation", m)
 }
 
+// The ChatTriggerBindingFunc type is an adapter to allow the use of ordinary
+// function as ChatTriggerBinding mutator.
+type ChatTriggerBindingFunc func(context.Context, *ent.ChatTriggerBindingMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f ChatTriggerBindingFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.ChatTriggerBindingMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ChatTriggerBindingMutation", m)
+}
+
 // The CommandRequestFunc type is an adapter to allow the use of ordinary
 // function as CommandRequest mutator.
 type CommandRequestFunc func(context.Context, *ent.CommandRequestMutation) (ent.Value, error)
