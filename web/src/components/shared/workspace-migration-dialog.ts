@@ -138,6 +138,8 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
   private dryRunAbort: AbortController | null = null;
   private dryRunSeq = 0;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private pollAbort: AbortController | null = null;
+  private pollSeq = 0;
 
   static override styles = [
     keyboardSafeDialogStyles,
@@ -450,6 +452,7 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     this.clearTimers();
+    this.open = false;
   }
 
   /** Opens the dialog in the form view, resetting inputs and running preflight if ready. */
@@ -500,6 +503,7 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
   }
 
   private clearTimers(): void {
+    this.dryRunSeq++;
     if (this.dryRunTimer !== null) {
       clearTimeout(this.dryRunTimer);
       this.dryRunTimer = null;
@@ -508,9 +512,14 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
       this.dryRunAbort.abort();
       this.dryRunAbort = null;
     }
+    this.pollSeq++;
     if (this.pollTimer !== null) {
       clearTimeout(this.pollTimer);
       this.pollTimer = null;
+    }
+    if (this.pollAbort) {
+      this.pollAbort.abort();
+      this.pollAbort = null;
     }
   }
 
@@ -705,6 +714,7 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
   }
 
   private schedulePoll(): void {
+    if (!this.isConnected || !this.open) return;
     if (this.pollTimer !== null) {
       clearTimeout(this.pollTimer);
     }
@@ -715,19 +725,31 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
   }
 
   private async pollLatest(): Promise<void> {
-    if (!this.project || !this.open) return;
+    if (!this.project || !this.isConnected || !this.open) return;
+    if (this.pollAbort) {
+      this.pollAbort.abort();
+    }
+    const controller = new AbortController();
+    this.pollAbort = controller;
+    const seq = ++this.pollSeq;
+
     try {
-      const latest = await getLatestWorkspaceMigration(this.project.id);
-      if (!this.open) return;
+      const latest = await getLatestWorkspaceMigration(this.project.id, controller.signal);
+      if (!this.isConnected || !this.open || seq !== this.pollSeq) return;
       if (!latest) {
         this.pollError = 'Migration record is no longer available.';
         return;
       }
       this.handleMigrationStateTransition(latest);
     } catch (err) {
-      if (!this.open) return;
+      if (!this.isConnected || !this.open || seq !== this.pollSeq) return;
+      if (err instanceof DOMException && err.name === 'AbortError') return;
       this.pollError = err instanceof Error ? err.message : 'Failed to refresh migration status';
       this.schedulePoll();
+    } finally {
+      if (this.pollAbort === controller) {
+        this.pollAbort = null;
+      }
     }
   }
 
@@ -775,8 +797,8 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
       return html`
         <div class="check-fix-links">
           <a href="/projects/${pid}/github">GitHub App</a>
-          <a href="/projects/${pid}/settings?configTab=auth-security">Git SSH key</a>
-          <a href="/projects/${pid}/settings?configTab=resources">Project secrets</a>
+          <a href="/projects/${pid}/settings">Git SSH key</a>
+          <a href="/projects/${pid}/settings?tab=secrets">Project secrets</a>
         </div>
       `;
     }
@@ -922,7 +944,7 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
             : nothing}
         </div>
 
-        <div class="checks-section" data-preflight-section>
+        <div class="checks-section" data-preflight-section aria-live="polite">
           <div class="checks-header">
             <h3 class="section-title">Preflight checks</h3>
             ${this.effectiveRemote && !remoteErr
@@ -1120,7 +1142,12 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
     );
 
     return html`
-      <div class="dialog-body" data-migration-progress data-migration-state=${mig.state}>
+      <div
+        class="dialog-body"
+        data-migration-progress
+        data-migration-state=${mig.state}
+        aria-live="polite"
+      >
         <ol class="stepper">
           ${steps.map((step) => {
             const status = this.stepStatus(step.id, mig);

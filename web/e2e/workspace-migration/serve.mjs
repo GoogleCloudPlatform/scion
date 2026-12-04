@@ -17,7 +17,7 @@ import { createServer } from 'vite';
 const server = await createServer({
   configFile: false,
   root: new URL('../../', import.meta.url).pathname,
-  server: { host: '127.0.0.1', port: 4536, strictPort: true },
+  server: { host: '127.0.0.1', port: 4536, strictPort: true, watch: null },
 });
 await server.listen();
 for (const signal of ['SIGINT', 'SIGTERM']) {

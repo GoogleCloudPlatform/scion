@@ -347,10 +347,12 @@ export async function startWorkspaceMigration(
 }
 
 export async function getLatestWorkspaceMigration(
-  projectId: string
+  projectId: string,
+  signal?: AbortSignal
 ): Promise<ProjectWorkspaceMigration | null> {
   const res = await apiFetch(
-    `/api/v1/projects/${encodeURIComponent(projectId)}/workspace-migrations/latest`
+    `/api/v1/projects/${encodeURIComponent(projectId)}/workspace-migrations/latest`,
+    signal ? { signal } : undefined
   );
   if (res.status === 404) {
     return null;

@@ -2052,6 +2052,13 @@ export class ScionPageProjectDetail extends LitElement {
       } else if (updated.state === 'completed') {
         showToast('Workspace migration completed.', 'success');
         void this.loadData();
+      } else if (updated.state === 'completed_with_warnings') {
+        showToast('Workspace migration completed with warnings.', 'warning');
+        void this.loadData();
+      } else if (updated.state === 'failed') {
+        showToast('Workspace migration rolled back to the original workspace.', 'primary');
+      } else if (updated.state === 'needs_attention') {
+        showToast('Workspace migration still needs administrator attention.', 'danger');
       }
     } catch (err) {
       showToast(

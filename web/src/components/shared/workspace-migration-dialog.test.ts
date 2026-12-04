@@ -20,6 +20,7 @@ vi.mock('../../utils/toast.js', () => ({
   showToast: vi.fn(),
 }));
 
+import { showToast } from '../../utils/toast.js';
 import type { Project } from '../../shared/types.js';
 import type { ProjectWorkspaceMigration } from '../../client/workspace-migration.js';
 import type { ScionWorkspaceMigrationDialog } from './workspace-migration-dialog.js';
@@ -215,7 +216,18 @@ describe('scion-workspace-migration-dialog', () => {
 
     const unreachable = el.shadowRoot?.querySelector('[data-check-code="remote_unreachable"]');
     expect(unreachable?.classList.contains('status-block')).toBe(true);
-    expect(unreachable?.querySelector('a[href="/projects/proj-1/github"]')).not.toBeNull();
+    expect(unreachable?.querySelector('a[href="/projects/proj-1/github"]')?.textContent).toBe(
+      'GitHub App'
+    );
+    expect(unreachable?.querySelector('a[href="/projects/proj-1/settings"]')?.textContent).toBe(
+      'Git SSH key'
+    );
+    expect(
+      unreachable?.querySelector('a[href="/projects/proj-1/settings?tab=secrets"]')?.textContent
+    ).toBe('Project secrets');
+    expect(
+      el.shadowRoot?.querySelector('[data-preflight-section]')?.getAttribute('aria-live')
+    ).toBe('polite');
 
     // preserve_dir_conflict reveals rename field prefilled with orig-workspace-2
     const preserveInput = el.shadowRoot?.querySelector(
@@ -458,5 +470,76 @@ describe('scion-workspace-migration-dialog', () => {
     expect(el.shadowRoot?.querySelector('[data-migration-needs-attention]')?.textContent).toContain(
       'src=/a dest=/b'
     );
+    expect(
+      el.shadowRoot?.querySelector('[data-migration-progress]')?.getAttribute('aria-live')
+    ).toBe('polite');
+  });
+
+  it('stops polling and ignores in-flight responses after disconnect', async () => {
+    let resolvePoll!: (res: Response) => void;
+    let pollCalls = 0;
+    const fetchMock = vi.fn(() => {
+      pollCalls++;
+      return new Promise<Response>((resolve) => {
+        resolvePoll = resolve;
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = await mountDialog({});
+    const completedSpy = vi.fn();
+    el.addEventListener(WORKSPACE_MIGRATION_COMPLETED_EVENT, completedSpy);
+    const toastSpy = vi.mocked(showToast);
+    toastSpy.mockClear();
+
+    el.show(makeMigration({ state: 'moving' }));
+    await vi.waitFor(() => {
+      expect(pollCalls).toBe(1);
+    });
+
+    // Disconnect while pollLatest() is still in flight
+    el.remove();
+
+    // Resolve the stale in-flight poll with an active state (must not reschedule)
+    resolvePoll(jsonResponse({ migration: makeMigration({ state: 'committing' }) }));
+    await new Promise((r) => setTimeout(r, 60));
+
+    expect(pollCalls).toBe(1);
+    expect(completedSpy).not.toHaveBeenCalled();
+    expect(toastSpy).not.toHaveBeenCalled();
+  });
+
+  it('ignores stale in-flight poll response after close-then-reopen in form view', async () => {
+    let resolvePoll!: (res: Response) => void;
+    let pollCalls = 0;
+    const fetchMock = vi.fn(() => {
+      pollCalls++;
+      return new Promise<Response>((resolve) => {
+        resolvePoll = resolve;
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = await mountDialog({});
+    el.show(makeMigration({ state: 'moving' }));
+    await vi.waitFor(() => {
+      expect(pollCalls).toBe(1);
+    });
+
+    // Close and immediately reopen in form view while prior poll is still pending
+    el.hide();
+    el.show();
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('[data-remote-input]')).not.toBeNull();
+
+    // Resolve the stale poll with completed — must not close or hijack the reopened form
+    resolvePoll(jsonResponse({ migration: makeMigration({ state: 'completed' }) }));
+    await new Promise((r) => setTimeout(r, 60));
+    await el.updateComplete;
+
+    expect(pollCalls).toBe(1);
+    expect(el.shadowRoot?.querySelector('sl-dialog')?.hasAttribute('open')).toBe(true);
+    expect(el.shadowRoot?.querySelector('[data-remote-input]')).not.toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-migration-progress]')).toBeNull();
   });
 });

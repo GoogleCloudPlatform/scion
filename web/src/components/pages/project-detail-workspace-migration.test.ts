@@ -25,6 +25,7 @@ vi.mock('../../utils/toast.js', () => ({
   showToast: vi.fn(),
 }));
 
+import { showToast } from '../../utils/toast.js';
 import type { Capabilities, PageData, Project, UserRole } from '../../shared/types.js';
 import type { ProjectWorkspaceMigration } from '../../client/workspace-migration.js';
 import { clearAdminStatus } from '../../client/admin-status.js';
@@ -308,6 +309,38 @@ describe('project-detail workspace migration menu and banners', () => {
 
     await vi.waitFor(() => {
       expect(resolveActions).toEqual(['abandon']);
+    });
+    operator.el.remove();
+    clearAdminStatus();
+
+    // Synchronous rollback completion from Resolve(retry) shows a status toast
+    const toastSpy = vi.mocked(showToast);
+    toastSpy.mockClear();
+    const retryOp = await mountProjectDetail(
+      {
+        latestMigration: needsAttentionMig,
+        adminStatus: {
+          isAdmin: false,
+          isSuperAdmin: true,
+          permissions: [],
+        },
+        onResolve: (action) => {
+          resolveActions.push(action);
+          return { ...needsAttentionMig, state: 'failed' };
+        },
+      },
+      'admin'
+    );
+    await vi.waitFor(() => {
+      expect(retryOp.el.shadowRoot?.querySelector('[data-migration-resolve-retry]')).not.toBeNull();
+    });
+    (retryOp.el.shadowRoot?.querySelector('[data-migration-resolve-retry]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(resolveActions).toEqual(['abandon', 'retry']);
+      expect(toastSpy).toHaveBeenCalledWith(
+        'Workspace migration rolled back to the original workspace.',
+        'primary'
+      );
     });
   });
 
