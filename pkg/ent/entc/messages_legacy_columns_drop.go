@@ -39,6 +39,12 @@ var messagesLegacyIndexes = []string{
 // it ends automatically at commit/rollback and never leaks into Atlas DDL.
 const messagesDropLockTimeout = "10s"
 
+// messagesDropAdvisoryLockKey is a fixed 64-bit PostgreSQL advisory lock key
+// (ASCII "SCIONMSG") acquired via pg_advisory_xact_lock before re-probing,
+// counting, backfilling, and dropping messages.thread_id so concurrent hub
+// startups serialise cleanly and the second hub observes the column gone.
+const messagesDropAdvisoryLockKey int64 = 0x5343494f4e4d5347
+
 // dropMessagesLegacyColumns physically removes the retired messages.thread_id
 // column and its three indexes after Schema.Create. AutoMigrate runs with
 // migrate.WithDropColumn(false) and migrate.WithDropIndex(false), so removing
@@ -95,6 +101,34 @@ func dropMessagesLegacyColumns(ctx context.Context, client *ent.Client) error {
 		return nil
 	}
 
+	if dial == dialect.Postgres {
+		if err := tx.Exec(ctx, "SET LOCAL lock_timeout = '"+messagesDropLockTimeout+"'", []any{}, nil); err != nil {
+			return fmt.Errorf("set lock_timeout for retired messages column removal: %w", err)
+		}
+		if err := tx.Exec(ctx, fmt.Sprintf("SELECT pg_advisory_xact_lock(%d)", messagesDropAdvisoryLockKey), []any{}, nil); err != nil {
+			return fmt.Errorf("acquire advisory lock for retired messages column removal: %w", err)
+		}
+		// Re-probe under the advisory lock: if a concurrent hub already
+		// completed the drop while we waited, exit cleanly as a no-op.
+		presentCols, presentIdxs, exists, err = messagesSchemaInTx(ctx, tx, dial)
+		if err != nil {
+			return fmt.Errorf("re-probe messages schema under advisory lock: %w", err)
+		}
+		if !exists {
+			return nil
+		}
+		hasThreadID = presentCols[messagesLegacyColumn]
+		idxsToDrop = nil
+		for _, idx := range messagesLegacyIndexes {
+			if presentIdxs[idx] {
+				idxsToDrop = append(idxsToDrop, idx)
+			}
+		}
+		if !hasThreadID && len(idxsToDrop) == 0 {
+			return nil
+		}
+	}
+
 	if hasThreadID {
 		unresolved, err := countUnresolvedThreadIDMessagesInTx(ctx, tx, dial)
 		if err != nil {
@@ -115,12 +149,6 @@ func dropMessagesLegacyColumns(ctx context.Context, client *ent.Client) error {
 				)
 				return nil
 			}
-		}
-	}
-
-	if dial == dialect.Postgres {
-		if err := tx.Exec(ctx, "SET LOCAL lock_timeout = '"+messagesDropLockTimeout+"'", []any{}, nil); err != nil {
-			return fmt.Errorf("set lock_timeout for retired messages column removal: %w", err)
 		}
 	}
 
@@ -242,10 +270,24 @@ func countUnresolvedThreadIDMessagesInTx(ctx context.Context, tx dialect.Tx, dia
 	return count, nil
 }
 
+// DropMessagesLegacyColumnsForTest invokes dropMessagesLegacyColumns directly
+// for integration tests (e.g. concurrent PostgreSQL startup serialization).
+func DropMessagesLegacyColumnsForTest(ctx context.Context, client *ent.Client) error {
+	return dropMessagesLegacyColumns(ctx, client)
+}
+
 // backfillUnresolvedThreadIDMessagesInTx attempts to resolve messages that
 // still have thread_id set and conversation_id NULL using webchat_topic (for
 // native topic rows) and conversations.external_ref (for DM and external-ref
 // rows) before deciding whether the drop precondition holds.
+//
+// Safety invariant: a message is matched to a conversation only when the
+// candidate is NOT soft-deleted (deleted_at IS NULL), is project-compatible
+// (same project_id, or project_id IS NULL for direct/project-less conversations
+// mirroring UpsertConversationByExternalRef), and is the ONLY matching
+// candidate (no ambiguity across surfaces or rows). Unresolvable or ambiguous
+// rows remain conversation_id IS NULL so the precondition check safely aborts
+// the drop.
 func backfillUnresolvedThreadIDMessagesInTx(ctx context.Context, tx dialect.Tx, dial string) error {
 	switch dial {
 	case dialect.SQLite:
@@ -260,6 +302,8 @@ UPDATE messages
   FROM webchat_topic t
  WHERE messages.thread_id = t.id
    AND COALESCE(t.conversation_id, '') <> ''
+   AND t.deleted_at IS NULL
+   AND lower(t.project_id) = lower(messages.project_id)
    AND (messages.conversation_id IS NULL OR messages.conversation_id = '')`, []any{}, nil); err != nil {
 				return fmt.Errorf("backfill from webchat_topic: %w", err)
 			}
@@ -276,7 +320,16 @@ UPDATE messages
  WHERE messages.thread_id = c.external_ref
    AND messages.thread_id IS NOT NULL
    AND messages.thread_id <> ''
-   AND (messages.conversation_id IS NULL OR messages.conversation_id = '')`, []any{}, nil); err != nil {
+   AND (messages.conversation_id IS NULL OR messages.conversation_id = '')
+   AND c.deleted_at IS NULL
+   AND (c.project_id IS NULL OR c.project_id = '' OR lower(c.project_id) = lower(messages.project_id))
+   AND (
+       SELECT COUNT(*)
+         FROM conversations c2
+        WHERE c2.external_ref = messages.thread_id
+          AND c2.deleted_at IS NULL
+          AND (c2.project_id IS NULL OR c2.project_id = '' OR lower(c2.project_id) = lower(messages.project_id))
+   ) = 1`, []any{}, nil); err != nil {
 				return fmt.Errorf("backfill from conversations: %w", err)
 			}
 		}
@@ -298,6 +351,8 @@ UPDATE messages m
   FROM webchat_topic t
  WHERE m.thread_id = t.id
    AND COALESCE(t.conversation_id, '') <> ''
+   AND t.deleted_at IS NULL
+   AND lower(t.project_id) = lower(m.project_id::text)
    AND lower(t.conversation_id) ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
    AND m.conversation_id IS NULL`, []any{}, nil); err != nil {
 				return fmt.Errorf("backfill from webchat_topic: %w", err)
@@ -315,7 +370,16 @@ UPDATE messages m
  WHERE m.thread_id = c.external_ref
    AND m.thread_id IS NOT NULL
    AND m.thread_id <> ''
-   AND m.conversation_id IS NULL`, []any{}, nil); err != nil {
+   AND m.conversation_id IS NULL
+   AND c.deleted_at IS NULL
+   AND (c.project_id IS NULL OR c.project_id = m.project_id)
+   AND (
+       SELECT COUNT(*)
+         FROM conversations c2
+        WHERE c2.external_ref = m.thread_id
+          AND c2.deleted_at IS NULL
+          AND (c2.project_id IS NULL OR c2.project_id = m.project_id)
+   ) = 1`, []any{}, nil); err != nil {
 				return fmt.Errorf("backfill from conversations: %w", err)
 			}
 		}

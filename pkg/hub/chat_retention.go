@@ -41,8 +41,8 @@ import (
 //     messages of conversations and topics soft-deleted more than
 //     deleted_conversation_grace_days ago, whatever the window. Candidates
 //     are read in ID pages from the partial deleted_at indexes, and each
-//     candidate's messages are purged in chunks by conversation_id (a
-//     legacy topic's by thread_id). It has no cursor: a candidate whose
+//     candidate's messages are purged in chunks by conversation_id. It has no
+//     cursor: a candidate whose
 //     messages are gone costs one probe per tick. When a window is set it
 //     gets at most half of the tick, so neither phase starves the other.
 //   - the main window (Phase A), only when a window is set: the walk over
@@ -700,8 +700,7 @@ func (pc *chatRetentionPacer) wait(ctx context.Context, end time.Time) (bool, er
 // visited, end passes, the context ends or a candidate list fails.
 // Candidates are the conversations deleted before the grace cutoff, then
 // the topics deleted before it, each read in ID pages. A topic whose
-// conversation was already a candidate is visited only for its legacy
-// thread_id messages. A candidate whose purge fails is logged and skipped,
+// conversation was already a candidate is skipped. A candidate whose purge fails is logged and skipped,
 // so it cannot hold back the others; the first such error is returned and
 // res.DeletedDone stays false.
 func (sw *chatRetentionSweeper) walkDeleted(ctx context.Context, p chatRetentionPolicy, run *store.ChatRetentionRun, res *chatRetentionTickResult, pacer *chatRetentionPacer, end time.Time) error {
