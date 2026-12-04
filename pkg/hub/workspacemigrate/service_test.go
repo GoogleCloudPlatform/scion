@@ -314,6 +314,8 @@ func TestService_HappyPathSharedBackend_OpenFileSurvivesRename(t *testing.T) {
 	ms := newMemStore()
 	tmp := t.TempDir()
 	svc, proj, published := makeTestService(t, ms, tmp, false, nil)
+	// Simulate an allowlisted runtime for the running-agent happy path.
+	svc.deps.SupportedRunningRuntimes = map[string]bool{"docker": true}
 
 	// Add one stopped agent and one running agent on docker.
 	agStopped := &store.Agent{
@@ -510,17 +512,13 @@ func TestService_PreflightBlocksAndIdempotentReplay(t *testing.T) {
 		t.Fatalf("transitioning agent: err=%v code=%q", err, res.Preflight.BlockCode)
 	}
 
-	// Running agent on unsupported runtime (kubernetes) blocks.
-	ms.agents["a1"] = &store.Agent{ID: "a1", Slug: "k8s-ag", ProjectID: proj.ID, Phase: string(state.PhaseRunning), Runtime: "kubernetes"}
-	res, err = svc.Start(ctx, proj, "u1", Request{TargetMode: "clone-per-agent", GitRemote: "https://github.com/org/repo"})
-	if !errors.Is(err, ErrPreflightBlocked) || res.Preflight.BlockCode != CheckRunningUnsupportedRuntime {
-		t.Fatalf("unsupported runtime: err=%v code=%q", err, res.Preflight.BlockCode)
-	}
-	// Running agent with empty/unknown runtime also blocks (default-deny).
-	ms.agents["a1"] = &store.Agent{ID: "a1", Slug: "unknown-rt-ag", ProjectID: proj.ID, Phase: string(state.PhaseRunning), Runtime: ""}
-	res, err = svc.Start(ctx, proj, "u1", Request{TargetMode: "clone-per-agent", GitRemote: "https://github.com/org/repo"})
-	if !errors.Is(err, ErrPreflightBlocked) || res.Preflight.BlockCode != CheckRunningUnsupportedRuntime {
-		t.Fatalf("empty runtime default-deny: err=%v code=%q", err, res.Preflight.BlockCode)
+	// Running agent on any unverified runtime (default empty allowlist) blocks.
+	for _, rt := range []string{"docker", "kubernetes", ""} {
+		ms.agents["a1"] = &store.Agent{ID: "a1", Slug: "rt-ag", ProjectID: proj.ID, Phase: string(state.PhaseRunning), Runtime: rt}
+		res, err = svc.Start(ctx, proj, "u1", Request{TargetMode: "clone-per-agent", GitRemote: "https://github.com/org/repo"})
+		if !errors.Is(err, ErrPreflightBlocked) || res.Preflight.BlockCode != CheckRunningUnsupportedRuntime {
+			t.Fatalf("runtime %q default-deny: err=%v code=%q", rt, err, res.Preflight.BlockCode)
+		}
 	}
 	delete(ms.agents, "a1")
 
