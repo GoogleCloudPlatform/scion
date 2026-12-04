@@ -306,6 +306,36 @@ assert_contains "usage Environment header" "$tmp/err17" "Environment:"
 assert_contains "usage HUB_SHARD_TIMEOUT" "$tmp/err17" "HUB_SHARD_TIMEOUT"
 assert_contains "usage HUB_SHARD_KEEP_BINARY" "$tmp/err17" "HUB_SHARD_KEEP_BINARY"
 
+# 18. hubshard.sh -locate with no or empty test names fails fast before go build.
+mkdir -p "$tmp/no-go"
+cat >"$tmp/no-go/go" <<'EOF'
+#!/usr/bin/env bash
+echo "ERROR: go was invoked unexpectedly" >&2
+exit 99
+EOF
+chmod +x "$tmp/no-go/go"
+
+check_locate_fast_fail() {
+	local name=$1 want=$2
+	shift 2
+	local out="$tmp/out18_${name}" err="$tmp/err18_${name}" rc=0
+	(cd "$repo" && PATH="$tmp/no-go:$PATH" ./hack/hubshard/hubshard.sh "$@") >"$out" 2>"$err" || rc=$?
+	[ "$rc" -eq 1 ] || fail "locate fast-fail ($name): expected exit 1, got $rc (stderr: $(cat "$err"))"
+	[ ! -s "$out" ] || fail "locate fast-fail ($name): expected empty stdout, got: $(cat "$out")"
+	assert_contains "locate fast-fail ($name)" "$err" "$want"
+	assert_not_contains "locate fast-fail ($name) no go build" "$err" "go was invoked unexpectedly"
+}
+
+check_locate_fast_fail no_args "-locate needs at least one" -locate
+check_locate_fast_fail flag_before "-locate needs at least one" -tags no_sqlite -locate
+check_locate_fast_fail flag_after "-locate needs at least one" -locate -tags no_sqlite
+check_locate_fast_fail double_dash "-locate needs at least one" -locate --
+check_locate_fast_fail empty_arg "-locate needs at least one" -locate ""
+check_locate_fast_fail empty_args "-locate needs at least one" -locate "" ""
+check_locate_fast_fail whitespace_arg "-locate needs at least one" -locate "   "
+check_locate_fast_fail mixed_leading_empty "empty test name argument" -locate "" "$other_test"
+check_locate_fast_fail mixed_trailing_empty "empty test name argument" -locate "$other_test" ""
+
 if [ "$fails" -ne 0 ]; then
 	echo "hubshard shard -run selftest: $fails failure(s)" >&2
 	exit 1
