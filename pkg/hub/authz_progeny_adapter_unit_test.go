@@ -170,7 +170,7 @@ func TestRelationshipRules_AgentSourceRequiresDelegation(t *testing.T) {
 // Kinds served by the built-in store adapter cannot be registered unless a
 // test releases the built-in adapter first.
 func TestRegisterProgenyAdapter_BuiltinKindsRefused(t *testing.T) {
-	authz := newPureAuthz(nil)
+	authz := newPureAuthz(&hubstorefakes.HookStore{})
 	for kind := range progenyOptInKinds {
 		err := authz.RegisterProgenyAdapter(pureFakeProgenyAdapter{kind: kind, perms: []string{permissionProjectSecretRead}})
 		assert.ErrorIs(t, err, errProgenyAdapter, "kind %q", kind)

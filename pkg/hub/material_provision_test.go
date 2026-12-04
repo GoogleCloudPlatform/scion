@@ -286,7 +286,7 @@ func TestProvisionCredentials_MintBeforeFetch(t *testing.T) {
 	m.d.SetSecretBackend(&ldRecordingSecretBackend{SecretBackend: m.backend, log: &log})
 	m.secret(t, "GH_ACME", "a", store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
 	m.secret(t, "GH_ACME__TOOLS", "b", store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
-	hdWithStore(t, m.authz, &ldOrderStore{Store: m.store, target: m.agent.ID, log: &log})
+	m.setAuthzStore(t, &ldOrderStore{Store: m.store, target: m.agent.ID, log: &log})
 
 	got := m.d.resolveProvisionCredentials(context.Background(), m.agent, "test")
 	require.Len(t, got, 2)

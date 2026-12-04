@@ -226,16 +226,48 @@ func newPureGoldenFixture(t *testing.T) *pureGoldenFixture {
 		}))
 	}
 
+	allPerms := make([]string, 0, len(permissions.Registry))
+	for _, p := range permissions.Registry {
+		allPerms = append(allPerms, p.ID)
+	}
+	projectPerms := []string{
+		"project.read", "project.secret_read", "project.env_read",
+		"secret.read", "env_var.read", "skill.read",
+		"agent.create", "agent.read", "agent.update", "agent.delete", "agent.attach", "agent.message",
+	}
+	for _, def := range []struct {
+		name, scope string
+		perms       []string
+	}{
+		{store.SystemRoleSuperAdmin, store.RoleScopeSystem, allPerms},
+		{store.ProjectRoleOwner, store.RoleScopeProject, projectPerms},
+		{store.ProjectRoleAdmin, store.RoleScopeProject, projectPerms},
+		{store.ProjectRoleMember, store.RoleScopeProject, projectPerms},
+	} {
+		if _, gerr := st.GetRoleDefinitionByName(ctx, def.name, def.scope); gerr != nil {
+			_, cerr := st.CreateRoleDefinition(ctx, &store.RoleDefinition{
+				Name:        def.name,
+				ScopeType:   def.scope,
+				Permissions: def.perms,
+			})
+			require.NoError(t, cerr)
+		}
+	}
+
 	bindRole := func(userID, roleName, scopeType, scopeID string) {
 		rd, rerr := st.GetRoleDefinitionByName(ctx, roleName, scopeType)
 		require.NoError(t, rerr)
+		createdBy := "test"
+		if roleName == store.SystemRoleSuperAdmin {
+			createdBy = store.SystemReconcileCreatedBy
+		}
 		_, berr := st.CreateRoleBinding(ctx, &store.RoleBinding{
 			RoleDefinitionID: rd.ID,
 			PrincipalType:    store.RoleBindingPrincipalUser,
 			PrincipalID:      userID,
 			ScopeType:        scopeType,
 			ScopeID:          scopeID,
-			CreatedBy:        "test",
+			CreatedBy:        createdBy,
 		})
 		require.NoError(t, berr)
 	}

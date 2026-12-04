@@ -18,7 +18,6 @@ package hub
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"testing"
 	"time"
@@ -75,7 +74,11 @@ func TestDelegationCeiling_EffectivePermissionsCacheNotAliased(t *testing.T) {
 	require.NoError(t, s.CreateProject(ctx, &store.Project{
 		ID: projectID, Name: "alias-project", Slug: "alias-project", OwnerID: userID,
 	}))
-	memberRD, err := s.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+	memberRD, err := s.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		Name:        store.ProjectRoleMember,
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"project.read", "agent.read"},
+	})
 	require.NoError(t, err)
 	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
 		RoleDefinitionID: memberRD.ID,
@@ -184,7 +187,7 @@ func TestDelegationCeiling_CachedAuthorityFaultMapsToResolutionError(t *testing.
 	cache.authority[key] = delegatorAuthorityResult{
 		allowed: false,
 		reason:  "relationship project access check failed (fail-closed)",
-		err:     errors.New("injected project access fault"),
+		err:     errCeilingProjectAccessFault,
 	}
 	var cause DenyCause
 	allowed, _, cerr := authz.checkDelegationCeiling(ctx, req, req.Permission, agentID, nil, &cause)

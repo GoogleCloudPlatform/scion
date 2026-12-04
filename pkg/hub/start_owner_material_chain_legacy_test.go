@@ -318,6 +318,7 @@ func TestOwnerMaterialChain_StoreFaultWithholds(t *testing.T) {
 	f := newOMCFixture(t, "omc-fault-count")
 	id, _ := f.direct(t, "fault-count", true)
 	f.Server.setTestAuthzStore(omcEdgeFaultStore{Store: f.Server.authzService.Store()})
+	f.disp.SetAuthzService(f.Server.authzService)
 	m := &omcMetrics{}
 	f.Server.SetOwnerMaterialChainMetrics(m)
 	_, none := omcPrivateRows(omcStartDelivery(t, f.disp, f.Store, id))
@@ -335,6 +336,7 @@ func TestOwnerMaterialChain_NoAncestryStoreFaultWithholdsShared(t *testing.T) {
 	id := omcAgentWith(t, f, "noanc-fault", nil, f.UserID)
 	f.recordEdge(t, store.DelegationPrincipalUser, f.UserID, id, store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, nil)
 	f.Server.setTestAuthzStore(omcEdgeFaultStore{Store: f.Server.authzService.Store()})
+	f.disp.SetAuthzService(f.Server.authzService)
 	m := &omcMetrics{}
 	f.Server.SetOwnerMaterialChainMetrics(m)
 	got := omcStartDelivery(t, f.disp, f.Store, id)
@@ -369,6 +371,7 @@ func TestOwnerMaterialChain_AmbiguousOwnEdges(t *testing.T) {
 
 	// The rule and the read-only reports.
 	f.Server.setTestAuthzStore(override)
+	f.disp.SetAuthzService(f.Server.authzService)
 	m := &omcMetrics{}
 	f.Server.SetOwnerMaterialChainMetrics(m)
 	privateSecret, privateEnv, _ := omcCreateDelivery(t, f, id)

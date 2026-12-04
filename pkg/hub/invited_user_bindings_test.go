@@ -265,6 +265,9 @@ func TestDecide_AccountStatusGate_UsesInputMemo(t *testing.T) {
 		Permission: "project.read",
 	}
 
+	// Warm the clamping store's per-user kindCache so the unmemoized count
+	// below measures only the account-status gate's GetUser calls.
+	require.True(t, srv.authzService.Decide(context.Background(), req).Allowed)
 	before := counting.calls.Load()
 	for i := 0; i < 3; i++ {
 		require.True(t, srv.authzService.Decide(context.Background(), req).Allowed)

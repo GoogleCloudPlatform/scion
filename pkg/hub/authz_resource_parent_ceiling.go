@@ -1338,3 +1338,18 @@ func userSecretSourceCheck(chain userSecretChain, in *userSecretSourceInputs, re
 	secretParentStep(explain, "allowed", fmt.Sprintf("user %s owns and shares secret %s", chain.user.ID, r.ID))
 	return ParentCeilingDecision{Allowed: true, Proof: proof}
 }
+
+// saAssignPolicyPreconditions applies the service-account rules that do not
+// depend on the caller or on GCP IAM.
+func saAssignPolicyPreconditions(sa *store.GCPServiceAccount, projectID, iamCheckMode string) *saAssignPrecondition {
+	if sa == nil || !sa.ReachableFromProject(projectID) {
+		return &saAssignPrecondition{Kind: saAssignPreconditionUnreachable}
+	}
+	if !gcpServiceAccountVerified(sa) {
+		return &saAssignPrecondition{Kind: saAssignPreconditionUnverified}
+	}
+	if sa.Scope == store.ScopeHub && iamCheckMode != SAAssignCheckEnforce {
+		return &saAssignPrecondition{Kind: saAssignPreconditionHubMode}
+	}
+	return nil
+}

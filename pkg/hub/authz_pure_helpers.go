@@ -135,21 +135,6 @@ type saAssignPrecondition struct {
 	Kind saAssignPreconditionKind
 }
 
-// saAssignPolicyPreconditions applies the service-account rules that do not
-// depend on the caller or on GCP IAM.
-func saAssignPolicyPreconditions(sa *store.GCPServiceAccount, projectID, iamCheckMode string) *saAssignPrecondition {
-	if sa == nil || !sa.ReachableFromProject(projectID) {
-		return &saAssignPrecondition{Kind: saAssignPreconditionUnreachable}
-	}
-	if !gcpServiceAccountVerified(sa) {
-		return &saAssignPrecondition{Kind: saAssignPreconditionUnverified}
-	}
-	if sa.Scope == store.ScopeHub && iamCheckMode != SAAssignCheckEnforce {
-		return &saAssignPrecondition{Kind: saAssignPreconditionHubMode}
-	}
-	return nil
-}
-
 // isShellAgent reports whether agent uses the reserved built-in "shell"
 // harness config (config.ShellHarnessConfigName).
 func isShellAgent(agent *store.Agent) bool {

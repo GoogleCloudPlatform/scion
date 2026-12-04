@@ -63,6 +63,15 @@ func pureAuthzTestSetupWithDevLocal(t testing.TB) (*AuthzService, store.Store, f
 	ctx := context.Background()
 	reconcileBuiltInRoles(ctx, s)
 	seedDefaultGroupsAndBindings(ctx, s)
+	if _, uerr := s.GetUser(ctx, DevUserID); uerr != nil {
+		require.NoError(t, s.CreateUser(ctx, &store.User{
+			ID:          DevUserID,
+			Email:       "dev@localhost",
+			DisplayName: "Dev User",
+			Role:        store.UserRoleAdmin,
+			Status:      store.UserStatusActive,
+		}))
+	}
 	_ = s.DeleteHubSetting(ctx, "migration_delegation_edge_backfill_v1")
 	var devLocal atomic.Bool
 	a := newAuthzServiceWithSeams(s, slog.Default(), hubSeams(), authzWiring{

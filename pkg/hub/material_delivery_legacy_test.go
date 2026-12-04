@@ -499,7 +499,7 @@ func TestDispatchDelivery_DuplicateEdgesWithheldWithCause(t *testing.T) {
 	m := newLDFixture(t, "lg-dup", ldOptions{noEdge: true})
 	m.env(t, "LG_DUP_ENV", "v", store.ScopeProject, m.agent.ProjectID, false)
 	buf := lgLogger(m)
-	hdWithStore(t, m.authz, &lgDupEdgeStore{Store: m.store, agentID: m.agent.ID, projectID: m.agent.ProjectID, ownerID: m.projectOwnerID})
+	m.setAuthzStore(t, &lgDupEdgeStore{Store: m.store, agentID: m.agent.ID, projectID: m.agent.ProjectID, ownerID: m.projectOwnerID})
 
 	env, _, err := m.d.selectDeliveryEnv(context.Background(), newDeliverySelector(m.authz, m.agent, PurposeRestart), m.agent, nil)
 	require.NoError(t, err)
@@ -519,7 +519,7 @@ func TestDispatchDelivery_LegacyFallbackKeepsEarlierDenials(t *testing.T) {
 	m := newLDFixture(t, "lg-earlier", ldOptions{noEdge: true})
 	m.env(t, "LG_PROJECT_ENV", "p", store.ScopeProject, m.agent.ProjectID, false)
 	m.env(t, "LG_HUB_ENV", "h", store.ScopeHub, m.hubID, false)
-	hdWithStore(t, m.authz, newLDProjectEnvHiddenStore(m.store))
+	m.setAuthzStore(t, newLDProjectEnvHiddenStore(m.store))
 
 	sel := newDeliverySelector(m.authz, m.agent, PurposeRestart)
 	env, _, err := m.d.selectDeliveryEnv(context.Background(), sel, m.agent, nil)

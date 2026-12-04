@@ -62,7 +62,11 @@ func (s *Server) setTestMintDevAuthOverride(v bool) {
 	prev := s.authzService
 	w := prev.Wiring()
 	w.MintDevAuthOverride = v
-	next := newAuthzServiceWith(prev.Store(), prev.Logger(), w)
+	base := prev.Store()
+	if c, ok := base.(*testFixtureClampingStore); ok {
+		base = c.Store
+	}
+	next := newAuthzServiceWith(base, prev.Logger(), w)
 	next.SetDecisionAuditEmitter(prev.DecisionAuditEmitter())
 	next.DecisionAuditSampleRate = prev.DecisionAuditSampleRate
 	s.setTestAuthzService(next)
@@ -70,12 +74,20 @@ func (s *Server) setTestMintDevAuthOverride(v bool) {
 
 // setTestAdminTier rebuilds s.authzService with TestAdminTier configured to
 // (enabled, now) and restores the previous AuthzService via t.Cleanup.
+// Passing a nil now preserves the previous Now hook.
 func (s *Server) setTestAdminTier(t *testing.T, enabled func(string) bool, now func() time.Time) {
 	t.Helper()
 	prev := s.authzService
 	w := prev.Wiring()
+	if now == nil {
+		now = w.TestAdminTier.Now
+	}
 	w.TestAdminTier = TestAdminTierHooks{Enabled: enabled, Now: now}
-	next := newAuthzServiceWith(prev.Store(), prev.Logger(), w)
+	base := prev.Store()
+	if c, ok := base.(*testFixtureClampingStore); ok {
+		base = c.Store
+	}
+	next := newAuthzServiceWith(base, prev.Logger(), w)
 	next.SetDecisionAuditEmitter(prev.DecisionAuditEmitter())
 	next.DecisionAuditSampleRate = prev.DecisionAuditSampleRate
 	s.setTestAuthzService(next)
@@ -109,7 +121,11 @@ func seedTestDelegationEdge(t *testing.T, st store.Store, id, userID, agentID, p
 	}
 	require.NoError(t, st.CreateDelegationEdge(ctx, edge))
 	t.Cleanup(func() {
-		_, _ = st.DeactivateDelegationEdge(context.Background(), store.DelegationPrincipalAgent, agentID, id, store.Deactivation{})
+		_, err := st.DeactivateDelegationEdge(context.Background(), store.DelegationPrincipalAgent, agentID, id, store.Deactivation{
+			Cause: store.EdgeDeactivationRevoked,
+			OpID:  "test-cleanup-" + id,
+		})
+		require.NoError(t, err)
 	})
 }
 

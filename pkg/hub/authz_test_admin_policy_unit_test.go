@@ -47,28 +47,38 @@ func TestTestAdminPolicy_CageWithoutKindCache(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	exp := time.Now().Add(time.Hour)
+	exp := time.Now().UTC().Add(time.Hour)
 	human := &store.User{
 		ID: api.NewUUID(), Email: "tsa-nc-human@test.local", DisplayName: "Human",
 		Role: store.UserRoleAdmin, Status: store.UserStatusActive, Kind: store.UserKindHuman,
 	}
-	testAdmin := &store.User{
-		ID: api.NewUUID(), Email: "tsa-nc-admin@test.local", DisplayName: "Test Super Admin",
-		Role: store.UserRoleAdmin, Status: store.UserStatusActive, Kind: store.UserKindTestSuperAdmin,
-		ExpiresAt: &exp,
-	}
 	require.NoError(t, s.CreateUser(ctx, human))
-	require.NoError(t, s.CreateUser(ctx, testAdmin))
-	for _, u := range []*store.User{human, testAdmin} {
-		_, err := s.CreateRoleBinding(ctx, &store.RoleBinding{
-			RoleDefinitionID: superRD.ID,
-			PrincipalType:    store.RoleBindingPrincipalUser,
-			PrincipalID:      u.ID,
-			ScopeType:        store.RoleScopeSystem,
-			CreatedBy:        store.SystemReconcileCreatedBy,
-		})
-		require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: superRD.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      human.ID,
+		ScopeType:        store.RoleScopeSystem,
+		CreatedBy:        store.SystemReconcileCreatedBy,
+	})
+	require.NoError(t, err)
+
+	purpose := "cage without kind cache test"
+	issuance := api.NewUUID()
+	testAdmin := &store.User{
+		ID:          api.NewUUID(),
+		Email:       "tsa-nc-admin@" + store.TestAdminEmailDomain(store.UserKindTestSuperAdmin),
+		DisplayName: "Test Super Admin",
+		Role:        store.TestAdminRole(store.UserKindTestSuperAdmin),
+		Status:      store.UserStatusActive,
+		Kind:        store.UserKindTestSuperAdmin,
+		ExpiresAt:   &exp,
+		IssuedBy:    &human.ID,
+		Purpose:     &purpose,
+		IssuanceID:  &issuance,
+		Created:     time.Now().UTC(),
 	}
+	_, err = s.CreateTestAdminUser(ctx, testAdmin, superRD.ID)
+	require.NoError(t, err)
 
 	seams := authzSeams{
 		Classifier: withStoreStubClassifier{},

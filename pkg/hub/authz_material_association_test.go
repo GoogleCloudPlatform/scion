@@ -96,9 +96,19 @@ func TestMaterialAssociation_FactDefensiveBranches(t *testing.T) {
 	h, err := authz.newLaunchDeliveryIdentity(ctx, agentID, false)
 	require.NoError(t, err)
 
+	secretID := api.NewUUID()
+	require.NoError(t, st.CreateSecret(ctx, &store.Secret{
+		ID:             secretID,
+		Key:            "MD_FACT_DF",
+		Scope:          store.ScopeProject,
+		ScopeID:        projectID,
+		EncryptedValue: "enc",
+		SecretType:     store.SecretTypeEnvironment,
+		CreatedBy:      ownerID,
+	}))
 	res := (Resource{
 		Type:       "secret",
-		ID:         api.NewUUID(),
+		ID:         secretID,
 		ParentType: "project",
 		ParentID:   projectID,
 	}).WithDeliveryItem(&MaterialDeliveryItem{

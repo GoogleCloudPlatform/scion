@@ -56,6 +56,18 @@ type ldFixture struct {
 	d       *HTTPAgentDispatcher
 }
 
+func (m *ldFixture) setAuthzStore(t *testing.T, st store.Store) {
+	t.Helper()
+	prev := m.authz
+	next := hdWithStore(t, prev, st)
+	m.authz = next
+	m.d.SetAuthzService(next)
+	t.Cleanup(func() {
+		m.authz = prev
+		m.d.SetAuthzService(prev)
+	})
+}
+
 func (m *ldFixture) setLogger(logger *slog.Logger) {
 	prev := m.authz
 	next := newAuthzServiceWith(prev.Store(), logger, prev.Wiring())
@@ -751,7 +763,7 @@ func TestDispatchDelivery_MintBeforeFetch(t *testing.T) {
 	m.d.SetSecretBackend(&ldRecordingSecretBackend{SecretBackend: m.backend, log: &log})
 	m.secret(t, "MD_ORDER_PROJECT", "p", store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
 	m.secret(t, "MD_ORDER_BROKER", "b", store.SecretTypeEnvironment, store.ScopeRuntimeBroker, m.broker.ID)
-	hdWithStore(t, m.authz, &ldOrderStore{Store: m.store, target: m.agent.ID, log: &log})
+	m.setAuthzStore(t, &ldOrderStore{Store: m.store, target: m.agent.ID, log: &log})
 
 	_, _, err := m.d.selectDeliverySecrets(context.Background(), newDeliverySelector(m.authz, m.agent, PurposeRestart), m.agent)
 	require.NoError(t, err)
@@ -834,7 +846,7 @@ func TestDispatchDelivery_DeniedHigherScopeDoesNotMaskLower(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "from-project", env["MD_SHARED_KEY"], "control: project outranks broker")
 
-	hdWithStore(t, m.authz, newLDProjectEnvHiddenStore(m.store))
+	m.setAuthzStore(t, newLDProjectEnvHiddenStore(m.store))
 	sel = newDeliverySelector(m.authz, m.agent, PurposeRestart)
 	env, _, err = m.d.selectDeliveryEnv(context.Background(), sel, m.agent, nil)
 	require.NoError(t, err)
@@ -1144,7 +1156,7 @@ func TestDeliverySelector_AdmissionWalkOncePerPermission(t *testing.T) {
 	ev := m.env(t, "MD_MEMO_ENV", "e", store.ScopeProject, m.agent.ProjectID, false)
 
 	var log []string
-	hdWithStore(t, m.authz, &ldOrderStore{Store: m.store, target: m.agent.ID, log: &log})
+	m.setAuthzStore(t, &ldOrderStore{Store: m.store, target: m.agent.ID, log: &log})
 	edgeReads := func(run func()) int {
 		log = log[:0]
 		run()
@@ -1561,7 +1573,7 @@ func TestDeliverySelector_AdmissionMemoKeepsDeny(t *testing.T) {
 		metas = append(metas, m.secret(t, "MD_MEMO_DENY_"+strings.ToUpper(scope), "v", store.SecretTypeEnvironment, scope, m.scopeID(scope)))
 	}
 	var log []string
-	hdWithStore(t, m.authz, &ldOrderStore{Store: m.store, target: m.agent.ID, log: &log})
+	m.setAuthzStore(t, &ldOrderStore{Store: m.store, target: m.agent.ID, log: &log})
 	edgeReads := func(run func()) int {
 		log = log[:0]
 		run()
