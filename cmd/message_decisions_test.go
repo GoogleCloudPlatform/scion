@@ -110,7 +110,8 @@ func TestValidateDecisionFlags(t *testing.T) {
 		{name: "two readers of stdin", setup: func() { msgDecisionsFile = "-"; msgBodyFile = "-" }, wantErr: "both read stdin", wantUsage: true},
 		{name: "agent recipient", setup: func() { msgDecisions = "[]" }, agent: true, wantErr: "not to an agent", wantUsage: false},
 		{name: "group recipient", setup: func() { msgDecisions = "[]" }, group: true, wantErr: "not to an agent or a group", wantUsage: false},
-		{name: "attachments", setup: func() { msgDecisions = "[]"; msgAttach = []string{"f"} }, wantErr: "--attach", wantUsage: true},
+		{name: "attach allowed", setup: func() { msgDecisions = "[]"; msgAttach = []string{"f"} }},
+		{name: "decisions-file with attach allowed", setup: func() { msgDecisionsFile = "q.json"; msgAttach = []string{"f"} }},
 		{name: "artifact allowed", setup: func() { msgDecisions = "[]"; msgArtifacts = []string{"scion://artifact/a"} }},
 		{name: "wake", setup: func() { msgDecisions = "[]"; msgWake = true }, wantErr: "--wake", wantUsage: true},
 		{name: "not an agent", setup: func() { msgDecisions = "[]" }, noAgent: true, wantErr: "only by an agent", wantUsage: false},
@@ -556,4 +557,88 @@ func TestMessageCommand_DecisionsHelpDocumentsSoftLimits(t *testing.T) {
 	assert.Contains(t, messageCmd.Long, "200 characters")
 	assert.Contains(t, messageCmd.Long, "40 characters")
 	assert.Contains(t, messageCmd.Long, "message body")
+}
+
+// TestMessageCommand_DecisionsFileWithAttach verifies that --decisions-file
+// combined with --attach succeeds end-to-end through rootCmd, uploading the
+// attachment and sending both decisions and attachment_ids to the hub
+// (ptone/scion#10928).
+func TestMessageCommand_DecisionsFileWithAttach(t *testing.T) {
+	asked := decisionsState(t, "asker")
+	origAttachUpload := msgAttachUpload
+	t.Cleanup(func() { msgAttachUpload = origAttachUpload })
+
+	var gotOutbound map[string]interface{}
+	var uploadedFiles []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/healthz":
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+		case r.URL.Path == "/api/v1/chat/attachments" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"uploads": "artifact"})
+		case r.URL.Path == "/api/v1/chat/attachments" && r.Method == http.MethodPost:
+			require.NoError(t, r.ParseMultipartForm(1<<20))
+			var stored []map[string]interface{}
+			for _, fh := range r.MultipartForm.File["files"] {
+				uploadedFiles = append(uploadedFiles, fh.Filename)
+				stored = append(stored, map[string]interface{}{
+					"id":           "att-decision-1",
+					"name":         fh.Filename,
+					"content_type": "text/plain",
+					"size":         fh.Size,
+				})
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"attachments": stored})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/outbound-message"):
+			_ = json.NewDecoder(r.Body).Decode(&gotOutbound)
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(decisionsSentBody())
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SCION_HUB_ENDPOINT", srv.URL)
+	t.Setenv("SCION_HUB_TOKEN", "test-agent-token")
+	t.Setenv("SCION_PROJECT_ID", decisionsTestProject)
+	t.Cleanup(func() {
+		rootCmd.SetArgs(nil)
+		if f := rootCmd.PersistentFlags().Lookup("format"); f != nil {
+			_ = f.Value.Set(f.DefValue)
+			f.Changed = false
+		}
+	})
+
+	tmp := t.TempDir()
+	decPath := filepath.Join(tmp, "decisions.json")
+	require.NoError(t, os.WriteFile(decPath, []byte(twoTestDecisions), 0o600))
+	attPath := filepath.Join(tmp, "mockup.txt")
+	require.NoError(t, os.WriteFile(attPath, []byte("mockup notes"), 0o600))
+
+	var execErr error
+	stdout, stderr := captureStdoutStderr(t, func() {
+		rootCmd.SetArgs([]string{
+			"message", "user:alice@example.com",
+			"--decisions-file", decPath,
+			"--attach", attPath,
+			"--format", "json",
+		})
+		execErr = rootCmd.Execute()
+	})
+	require.NoError(t, execErr)
+	assert.Empty(t, stderr)
+	assert.Equal(t, []string{"mockup.txt"}, uploadedFiles)
+	require.NotNil(t, gotOutbound)
+	assert.Contains(t, gotOutbound, "decisions")
+	assert.Equal(t, []interface{}{"att-decision-1"}, gotOutbound["attachment_ids"])
+
+	var res hubclient.OutboundMessageResult
+	require.NoError(t, json.Unmarshal([]byte(stdout), &res), "stdout must be valid JSON: %s", stdout)
+	assert.Equal(t, "msg-decisions-1", res.MessageID)
+	require.Len(t, res.Decisions, 2)
+	assert.Len(t, *asked, 1)
 }

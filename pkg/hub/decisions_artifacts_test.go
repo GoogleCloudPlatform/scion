@@ -35,10 +35,10 @@ import (
 )
 
 // TestDecisionPrompt_ArtifactRefs_SendHistoryAndProjectView verifies that
-// decision prompts accept artifact references (ptone/scion#9424), still refuse
-// file attachments, include missing admitted refs in the markdown fallback,
-// and enforce per-reader artifact authorization on both chat history and the
-// Project Decisions pending endpoint.
+// decision prompts accept artifact references (ptone/scion#9424), include
+// missing admitted refs in the markdown fallback, and enforce per-reader
+// artifact authorization on both chat history and the Project Decisions
+// pending endpoint.
 func TestDecisionPrompt_ArtifactRefs_SendHistoryAndProjectView(t *testing.T) {
 	f := newDecisionsFixture(t)
 	st, _ := enableArtifactsForTest(t, f.srv)
@@ -73,15 +73,7 @@ func TestDecisionPrompt_ArtifactRefs_SendHistoryAndProjectView(t *testing.T) {
 		return rr
 	}
 
-	// 1. File attachments stay refused on decision prompts.
-	rrAttach := sendDecisionWithCred(OutboundMessageRequest{
-		Recipient:     "user:" + f.bob.Email,
-		Decisions:     decisionInputs(t, oneDecision),
-		AttachmentIDs: []string{"att-1"},
-	})
-	assert.Equal(t, http.StatusBadRequest, rrAttach.Code)
-
-	// 2. Send a decision prompt carrying sharedArt (in intro), privateArt (not in intro),
+	// 1. Send a decision prompt carrying sharedArt (in intro), privateArt (not in intro),
 	//    and foreignArt (unreadable by sender -> dropped with warning).
 	rr := sendDecisionWithCred(OutboundMessageRequest{
 		ConversationRef: topicConvRef,
@@ -436,4 +428,91 @@ func TestDecisionPrompt_ArtifactRefs_UpdateEdgeCases(t *testing.T) {
 	assert.Contains(t, mergedResp.DecisionArtifactNotice, "2 artifact reference(s) from the replaced decision prompt are not attached to the new prompt")
 	assert.Equal(t, 1, strings.Count(mergedResp.DecisionArtifactNotice, artA), "shared artifact must be deduplicated in notice")
 	assert.Equal(t, 1, strings.Count(mergedResp.DecisionArtifactNotice, artB))
+}
+
+// TestDecisionPrompt_Attachments_SendHistoryAndBudget verifies that decision
+// prompts accept both artifact-backed attachments (AttachmentIDs) and legacy
+// staged attachments (Attachments) on user and group-thread sends, bind and
+// surface them in chat history, skip the agent-delivery byte budget even on
+// group threads (since decision prompts never fan out to agents), and still
+// reject unknown/unowned attachment IDs (ptone/scion#10928).
+func TestDecisionPrompt_Attachments_SendHistoryAndBudget(t *testing.T) {
+	f := newSendFixture(t)
+	setExperimentOverrides(t, f.srv, map[string]bool{
+		experiments.Decisions:           true,
+		experiments.AttachmentArtifacts: true,
+	})
+
+	// 1. User DM with artifact-backed attachment (AttachmentIDs).
+	attDM := f.upload(t, f.sender, "mockup-dm.txt", "dm mockup bytes")
+	rrDM := f.outbound(t, f.sender, OutboundMessageRequest{
+		Recipient:     "user:" + f.ua.Email,
+		Msg:           "Approve DM mockup?",
+		Decisions:     decisionInputs(t, oneDecision),
+		AttachmentIDs: []string{attDM},
+	})
+	require.Equal(t, http.StatusOK, rrDM.Code, "body=%s", rrDM.Body.String())
+	var dmResp struct {
+		MessageID string               `json:"message_id"`
+		Decisions []DecisionSendResult `json:"decisions"`
+	}
+	require.NoError(t, json.Unmarshal(rrDM.Body.Bytes(), &dmResp))
+	require.NotEmpty(t, dmResp.MessageID)
+	require.Len(t, dmResp.Decisions, 1)
+	f.requireBound(t, attDM, dmResp.MessageID)
+
+	dmKey := dmKeyFor(t, "agent", f.sender.ID, "user", f.ua.ID)
+	dmHist := f.history(t, f.ua, dmKey)
+	require.Len(t, dmHist.MessageAttachments[dmResp.MessageID], 1)
+	assert.Equal(t, attDM, dmHist.MessageAttachments[dmResp.MessageID][0].ID)
+	assert.Equal(t, "mockup-dm.txt", dmHist.MessageAttachments[dmResp.MessageID][0].Name)
+	require.Len(t, dmHist.MessageDecisions[dmResp.MessageID], 1)
+
+	// 2. Group thread with AttachmentIDs even when agent-delivery budget is 0:
+	//    decision prompts never fan out to agents, so the budget does not apply.
+	setDeliveryBudget(t, f.srv, 0)
+	setExperimentOverrides(t, f.srv, map[string]bool{
+		experiments.Decisions:           true,
+		experiments.AttachmentArtifacts: true,
+	})
+	topicConv, err := f.st.GetConversationByExternalRef(context.Background(), "native", "thread:"+f.projA.ID+":"+f.topicA)
+	require.NoError(t, err)
+
+	attThread := f.upload(t, f.sender, "mockup-thread.txt", "thread mockup bytes")
+	rrThread := f.outbound(t, f.sender, OutboundMessageRequest{
+		ConversationRef: "conv:" + topicConv.ID,
+		Msg:             "Approve thread mockup?",
+		Decisions:       decisionInputs(t, `[{"id":"D236","question":"Ship thread mockup?","choices":["yes","no"]}]`),
+		AttachmentIDs:   []string{attThread},
+	})
+	require.Equal(t, http.StatusOK, rrThread.Code, "body=%s", rrThread.Body.String())
+	var threadResp struct {
+		MessageID string               `json:"message_id"`
+		Decisions []DecisionSendResult `json:"decisions"`
+	}
+	require.NoError(t, json.Unmarshal(rrThread.Body.Bytes(), &threadResp))
+	require.NotEmpty(t, threadResp.MessageID)
+	require.Len(t, threadResp.Decisions, 1)
+	f.requireBound(t, attThread, threadResp.MessageID)
+
+	threadHist := f.history(t, f.ua, f.topicA)
+	require.Len(t, threadHist.MessageAttachments[threadResp.MessageID], 1)
+	assert.Equal(t, attThread, threadHist.MessageAttachments[threadResp.MessageID][0].ID)
+	require.Len(t, threadHist.MessageDecisions[threadResp.MessageID], 1)
+
+	// 3. Unknown / unowned AttachmentIDs are still rejected with 400.
+	rrBad := f.outbound(t, f.sender, OutboundMessageRequest{
+		Recipient:     "user:" + f.ua.Email,
+		Decisions:     decisionInputs(t, `[{"id":"D237","question":"Bad att?","choices":["yes","no"]}]`),
+		AttachmentIDs: []string{"nonexistent-att-id"},
+	})
+	assert.Equal(t, http.StatusBadRequest, rrBad.Code, "body=%s", rrBad.Body.String())
+
+	// 4. Legacy staged Attachments field is no longer refused by prepareDecisionPromptSend.
+	rrLegacy := f.outbound(t, f.sender, OutboundMessageRequest{
+		Recipient:   "user:" + f.ua.Email,
+		Decisions:   decisionInputs(t, `[{"id":"D238","question":"Legacy att?","choices":["yes","no"]}]`),
+		Attachments: []string{"/workspace/nonexistent-staged.txt"},
+	})
+	require.Equal(t, http.StatusOK, rrLegacy.Code, "body=%s", rrLegacy.Body.String())
 }

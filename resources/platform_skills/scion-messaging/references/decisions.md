@@ -163,7 +163,7 @@ After a successful send the CLI marks you as waiting for input, the same as
 decision is non-blocking and you have no other pending work, override with
 `sciontool status idle "<reason>"` after sending.
 
-You can combine decisions with `--artifact` to attach published artifact references to the decision card; you cannot combine decisions with `--attach` or `--wake`. On `--update`, artifact references are explicit per prompt (only `--artifact` flags passed on that send appear on the new card); if the replaced prompt had artifact references that were omitted, the CLI prints a `Note:` naming them so you can re-attach if unintentional.
+You can combine decisions with `--artifact` to attach published artifact references to the decision card, or with `--attach` to include file attachments; you cannot combine decisions with `--wake`. On `--update`, artifact references are explicit per prompt (only `--artifact` flags passed on that send appear on the new card); if the replaced prompt had artifact references that were omitted, the CLI prints a `Note:` naming them so you can re-attach if unintentional.
 
 ## Let the user answer in their own words: `allow_other`
 

@@ -1259,7 +1259,10 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	// uploads; a send that can reach an agent (target, group post or agent
 	// mention) must fit the delivery budget.
 	ctx = withStandingMemo(ctx)
-	reachesAgents := len(req.AttachmentIDs) > 0 && s.agentSendReachesAgents(ctx, agent, outboundTargetAgentID != "",
+	// Decision prompts are addressed to humans and never fan out to agents
+	// or wake a group's default agent, so their attachments do not trigger
+	// the agent-delivery budget.
+	reachesAgents := len(req.AttachmentIDs) > 0 && decisionSend == nil && s.agentSendReachesAgents(ctx, agent, outboundTargetAgentID != "",
 		result.ConvResult != nil && result.ConvResult.Kind == "group", req.Msg)
 	artifactAttachments, attachmentMsg, mayAttach := s.validateAgentSendAttachments(ctx, agentIdent, agent,
 		req.AttachmentIDs, req.Attachments, reachesAgents, "outbound-message")
