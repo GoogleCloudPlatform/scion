@@ -248,6 +248,7 @@ func entAgentToStore(a *ent.Agent) *store.Agent {
 	sa.LastDeliveryAt = copyTimePtr(a.LastDeliveryAt)
 	sa.LastAttachedAt = copyTimePtr(a.LastAttachedAt)
 	sa.IdleSuspendClaimUntil = copyTimePtr(a.IdleSuspendClaimUntil)
+	sa.AutoSuspendClaimReason = derefString(a.AutoSuspendClaimReason)
 	if a.StartedAt != nil {
 		sa.StartedAt = *a.StartedAt
 	}
@@ -2544,6 +2545,7 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 	if !isAgentReport(su) && su.IfIdleSuspendCommit == nil &&
 		(su.Phase != "" || su.ContainerStatus == store.ContainerStatusStopQueued || su.SuspendReason != "") {
 		upd.ClearIdleSuspendClaimUntil()
+		upd.ClearAutoSuspendClaimReason()
 	}
 
 	if su.Message != "" {

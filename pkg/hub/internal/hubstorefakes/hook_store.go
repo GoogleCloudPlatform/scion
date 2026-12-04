@@ -161,6 +161,7 @@ type HookStore struct {
 	OnRevokeAgentDelegationGrant                       func(ctx context.Context, id, revokedBy, reason, auditID string, at time.Time) (bool, error)
 	OnSetSkillInjections                               func(ctx context.Context, scope, scopeID string, injections []store.SkillInjection, actorID string) error
 	OnSwapAutoSuspendRunIntent                         func(ctx context.Context, agentID string, intent store.RunIntent, clear bool) (store.RunIntent, time.Time, error)
+	OnClaimStalledSuspend                              func(ctx context.Context, agentID string, cond store.StalledSuspendCondition) (store.RunIntent, time.Time, time.Time, error)
 	OnSwapRunIntent                                    func(ctx context.Context, agentID string, intent store.RunIntent) (store.RunIntent, time.Time, error)
 	OnSwapSystemRunIntent                              func(ctx context.Context, agentID string, intent store.RunIntent) (store.RunIntent, time.Time, error)
 	OnUpdateAgentDeletion                              func(ctx context.Context, id string, pred store.DeletionPredicate, set store.DeletionFields) (int, error)
@@ -879,6 +880,13 @@ func (h *HookStore) SwapAutoSuspendRunIntent(ctx context.Context, agentID string
 		return h.OnSwapAutoSuspendRunIntent(ctx, agentID, intent, clear)
 	}
 	return h.Store.SwapAutoSuspendRunIntent(ctx, agentID, intent, clear)
+}
+
+func (h *HookStore) ClaimStalledSuspend(ctx context.Context, agentID string, cond store.StalledSuspendCondition) (store.RunIntent, time.Time, time.Time, error) {
+	if h.OnClaimStalledSuspend != nil && h.Fault.Active() {
+		return h.OnClaimStalledSuspend(ctx, agentID, cond)
+	}
+	return h.Store.ClaimStalledSuspend(ctx, agentID, cond)
 }
 
 func (h *HookStore) SwapRunIntent(ctx context.Context, agentID string, intent store.RunIntent) (store.RunIntent, time.Time, error) {

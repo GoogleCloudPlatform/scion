@@ -122,6 +122,7 @@ func (s *AgentStore) swapRunIntent(ctx context.Context, agentID string, intent s
 		SetRunIntentMarkedAt(at)
 	if preemptIdleClaim {
 		upd.ClearIdleSuspendClaimUntil()
+		upd.ClearAutoSuspendClaimReason()
 	}
 	if _, err := upd.Save(ctx); err != nil {
 		return "", time.Time{}, mapError(err)

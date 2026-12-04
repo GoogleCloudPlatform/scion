@@ -968,6 +968,21 @@ func (s *Server) claimIdleSuspend(ctx context.Context, agent *store.Agent, cond 
 	return prior, at, claimUntil, nil
 }
 
+// claimStalledSuspend atomically checks the stalled-suspend guards on the
+// locked agent row, swaps run_intent to stopped, and records an auto-suspend
+// claim lease with reason "stalled" before DispatchAgentStop runs
+// (ptone/scion#9593).
+func (s *Server) claimStalledSuspend(ctx context.Context, agent *store.Agent, cond store.StalledSuspendCondition) (store.RunIntent, time.Time, time.Time, error) {
+	prior, at, claimUntil, err := s.store.ClaimStalledSuspend(ctx, agent.ID, cond)
+	if err != nil {
+		return "", time.Time{}, time.Time{}, err
+	}
+	agent.RunIntent = store.RunIntentStopped
+	stored := at
+	agent.RunIntentAt = &stored
+	return prior, at, claimUntil, nil
+}
+
 // AgentLifecycleStartRequest is the optional JSON body for the "start"
 // lifecycle action. It is empty for a normal start; ForceResume is only
 // meaningful when the agent is in phase=error, where it requests a

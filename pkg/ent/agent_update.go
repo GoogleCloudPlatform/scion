@@ -1951,6 +1951,26 @@ func (_u *AgentUpdate) ClearIdleSuspendClaimUntil() *AgentUpdate {
 	return _u
 }
 
+// SetAutoSuspendClaimReason sets the "auto_suspend_claim_reason" field.
+func (_u *AgentUpdate) SetAutoSuspendClaimReason(v string) *AgentUpdate {
+	_u.mutation.SetAutoSuspendClaimReason(v)
+	return _u
+}
+
+// SetNillableAutoSuspendClaimReason sets the "auto_suspend_claim_reason" field if the given value is not nil.
+func (_u *AgentUpdate) SetNillableAutoSuspendClaimReason(v *string) *AgentUpdate {
+	if v != nil {
+		_u.SetAutoSuspendClaimReason(*v)
+	}
+	return _u
+}
+
+// ClearAutoSuspendClaimReason clears the value of the "auto_suspend_claim_reason" field.
+func (_u *AgentUpdate) ClearAutoSuspendClaimReason() *AgentUpdate {
+	_u.mutation.ClearAutoSuspendClaimReason()
+	return _u
+}
+
 // SetProject sets the "project" edge to the Project entity.
 func (_u *AgentUpdate) SetProject(v *Project) *AgentUpdate {
 	return _u.SetProjectID(v.ID)
@@ -2802,6 +2822,12 @@ func (_u *AgentUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.IdleSuspendClaimUntilCleared() {
 		_spec.ClearField(agent.FieldIdleSuspendClaimUntil, field.TypeTime)
+	}
+	if value, ok := _u.mutation.AutoSuspendClaimReason(); ok {
+		_spec.SetField(agent.FieldAutoSuspendClaimReason, field.TypeString, value)
+	}
+	if _u.mutation.AutoSuspendClaimReasonCleared() {
+		_spec.ClearField(agent.FieldAutoSuspendClaimReason, field.TypeString)
 	}
 	if _u.mutation.ProjectCleared() {
 		edge := &sqlgraph.EdgeSpec{
@@ -4975,6 +5001,26 @@ func (_u *AgentUpdateOne) ClearIdleSuspendClaimUntil() *AgentUpdateOne {
 	return _u
 }
 
+// SetAutoSuspendClaimReason sets the "auto_suspend_claim_reason" field.
+func (_u *AgentUpdateOne) SetAutoSuspendClaimReason(v string) *AgentUpdateOne {
+	_u.mutation.SetAutoSuspendClaimReason(v)
+	return _u
+}
+
+// SetNillableAutoSuspendClaimReason sets the "auto_suspend_claim_reason" field if the given value is not nil.
+func (_u *AgentUpdateOne) SetNillableAutoSuspendClaimReason(v *string) *AgentUpdateOne {
+	if v != nil {
+		_u.SetAutoSuspendClaimReason(*v)
+	}
+	return _u
+}
+
+// ClearAutoSuspendClaimReason clears the value of the "auto_suspend_claim_reason" field.
+func (_u *AgentUpdateOne) ClearAutoSuspendClaimReason() *AgentUpdateOne {
+	_u.mutation.ClearAutoSuspendClaimReason()
+	return _u
+}
+
 // SetProject sets the "project" edge to the Project entity.
 func (_u *AgentUpdateOne) SetProject(v *Project) *AgentUpdateOne {
 	return _u.SetProjectID(v.ID)
@@ -5856,6 +5902,12 @@ func (_u *AgentUpdateOne) sqlSave(ctx context.Context) (_node *Agent, err error)
 	}
 	if _u.mutation.IdleSuspendClaimUntilCleared() {
 		_spec.ClearField(agent.FieldIdleSuspendClaimUntil, field.TypeTime)
+	}
+	if value, ok := _u.mutation.AutoSuspendClaimReason(); ok {
+		_spec.SetField(agent.FieldAutoSuspendClaimReason, field.TypeString, value)
+	}
+	if _u.mutation.AutoSuspendClaimReasonCleared() {
+		_spec.ClearField(agent.FieldAutoSuspendClaimReason, field.TypeString)
 	}
 	if _u.mutation.ProjectCleared() {
 		edge := &sqlgraph.EdgeSpec{

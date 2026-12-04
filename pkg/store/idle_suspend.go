@@ -74,6 +74,27 @@ type IdleSuspendCondition struct {
 	RequireSuspendPolicyAuto bool
 }
 
+// StalledSuspendCondition captures the snapshot and staleness preconditions
+// that must still hold on the locked agent row for ClaimStalledSuspend to
+// commit (ptone/scion#9593).
+type StalledSuspendCondition struct {
+	RunID    string
+	ClaimTTL time.Duration
+	// RequireSuspendPolicyAuto, when true (lifecycle.never_suspend is on),
+	// makes ClaimStalledSuspend exempt a row whose suspend_policy is "never".
+	RequireSuspendPolicyAuto bool
+}
+
+// EffectiveAutoSuspendClaimReason returns the suspend reason recorded for an
+// active auto-suspend claim, defaulting empty (NULL from older replicas) to
+// state.SuspendReasonIdle.
+func (a *Agent) EffectiveAutoSuspendClaimReason() state.SuspendReason {
+	if a != nil && a.AutoSuspendClaimReason != "" {
+		return state.SuspendReason(a.AutoSuspendClaimReason)
+	}
+	return state.SuspendReasonIdle
+}
+
 // HasActiveIdleSuspendClaim reports whether an idle-suspend claim lease is
 // currently active on a at now.
 func (a *Agent) HasActiveIdleSuspendClaim(now time.Time) bool {

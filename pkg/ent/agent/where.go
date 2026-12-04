@@ -541,6 +541,11 @@ func IdleSuspendClaimUntil(v time.Time) predicate.Agent {
 	return predicate.Agent(sql.FieldEQ(FieldIdleSuspendClaimUntil, v))
 }
 
+// AutoSuspendClaimReason applies equality check predicate on the "auto_suspend_claim_reason" field. It's identical to AutoSuspendClaimReasonEQ.
+func AutoSuspendClaimReason(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldEQ(FieldAutoSuspendClaimReason, v))
+}
+
 // FixtureRootIDEQ applies the EQ predicate on the "fixture_root_id" field.
 func FixtureRootIDEQ(v uuid.UUID) predicate.Agent {
 	return predicate.Agent(sql.FieldEQ(FieldFixtureRootID, v))
@@ -6484,6 +6489,81 @@ func IdleSuspendClaimUntilIsNil() predicate.Agent {
 // IdleSuspendClaimUntilNotNil applies the NotNil predicate on the "idle_suspend_claim_until" field.
 func IdleSuspendClaimUntilNotNil() predicate.Agent {
 	return predicate.Agent(sql.FieldNotNull(FieldIdleSuspendClaimUntil))
+}
+
+// AutoSuspendClaimReasonEQ applies the EQ predicate on the "auto_suspend_claim_reason" field.
+func AutoSuspendClaimReasonEQ(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldEQ(FieldAutoSuspendClaimReason, v))
+}
+
+// AutoSuspendClaimReasonNEQ applies the NEQ predicate on the "auto_suspend_claim_reason" field.
+func AutoSuspendClaimReasonNEQ(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldNEQ(FieldAutoSuspendClaimReason, v))
+}
+
+// AutoSuspendClaimReasonIn applies the In predicate on the "auto_suspend_claim_reason" field.
+func AutoSuspendClaimReasonIn(vs ...string) predicate.Agent {
+	return predicate.Agent(sql.FieldIn(FieldAutoSuspendClaimReason, vs...))
+}
+
+// AutoSuspendClaimReasonNotIn applies the NotIn predicate on the "auto_suspend_claim_reason" field.
+func AutoSuspendClaimReasonNotIn(vs ...string) predicate.Agent {
+	return predicate.Agent(sql.FieldNotIn(FieldAutoSuspendClaimReason, vs...))
+}
+
+// AutoSuspendClaimReasonGT applies the GT predicate on the "auto_suspend_claim_reason" field.
+func AutoSuspendClaimReasonGT(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldGT(FieldAutoSuspendClaimReason, v))
+}
+
+// AutoSuspendClaimReasonGTE applies the GTE predicate on the "auto_suspend_claim_reason" field.
+func AutoSuspendClaimReasonGTE(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldGTE(FieldAutoSuspendClaimReason, v))
+}
+
+// AutoSuspendClaimReasonLT applies the LT predicate on the "auto_suspend_claim_reason" field.
+func AutoSuspendClaimReasonLT(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldLT(FieldAutoSuspendClaimReason, v))
+}
+
+// AutoSuspendClaimReasonLTE applies the LTE predicate on the "auto_suspend_claim_reason" field.
+func AutoSuspendClaimReasonLTE(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldLTE(FieldAutoSuspendClaimReason, v))
+}
+
+// AutoSuspendClaimReasonContains applies the Contains predicate on the "auto_suspend_claim_reason" field.
+func AutoSuspendClaimReasonContains(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldContains(FieldAutoSuspendClaimReason, v))
+}
+
+// AutoSuspendClaimReasonHasPrefix applies the HasPrefix predicate on the "auto_suspend_claim_reason" field.
+func AutoSuspendClaimReasonHasPrefix(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldHasPrefix(FieldAutoSuspendClaimReason, v))
+}
+
+// AutoSuspendClaimReasonHasSuffix applies the HasSuffix predicate on the "auto_suspend_claim_reason" field.
+func AutoSuspendClaimReasonHasSuffix(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldHasSuffix(FieldAutoSuspendClaimReason, v))
+}
+
+// AutoSuspendClaimReasonIsNil applies the IsNil predicate on the "auto_suspend_claim_reason" field.
+func AutoSuspendClaimReasonIsNil() predicate.Agent {
+	return predicate.Agent(sql.FieldIsNull(FieldAutoSuspendClaimReason))
+}
+
+// AutoSuspendClaimReasonNotNil applies the NotNil predicate on the "auto_suspend_claim_reason" field.
+func AutoSuspendClaimReasonNotNil() predicate.Agent {
+	return predicate.Agent(sql.FieldNotNull(FieldAutoSuspendClaimReason))
+}
+
+// AutoSuspendClaimReasonEqualFold applies the EqualFold predicate on the "auto_suspend_claim_reason" field.
+func AutoSuspendClaimReasonEqualFold(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldEqualFold(FieldAutoSuspendClaimReason, v))
+}
+
+// AutoSuspendClaimReasonContainsFold applies the ContainsFold predicate on the "auto_suspend_claim_reason" field.
+func AutoSuspendClaimReasonContainsFold(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldContainsFold(FieldAutoSuspendClaimReason, v))
 }
 
 // HasProject applies the HasEdge predicate on the "project" edge.

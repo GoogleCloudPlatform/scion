@@ -4772,6 +4772,7 @@ type AgentMutation struct {
 	last_delivery_at           *time.Time
 	last_attached_at           *time.Time
 	idle_suspend_claim_until   *time.Time
+	auto_suspend_claim_reason  *string
 	clearedFields              map[string]struct{}
 	project                    *uuid.UUID
 	clearedproject             bool
@@ -9992,6 +9993,55 @@ func (m *AgentMutation) ResetIdleSuspendClaimUntil() {
 	delete(m.clearedFields, agent.FieldIdleSuspendClaimUntil)
 }
 
+// SetAutoSuspendClaimReason sets the "auto_suspend_claim_reason" field.
+func (m *AgentMutation) SetAutoSuspendClaimReason(s string) {
+	m.auto_suspend_claim_reason = &s
+}
+
+// AutoSuspendClaimReason returns the value of the "auto_suspend_claim_reason" field in the mutation.
+func (m *AgentMutation) AutoSuspendClaimReason() (r string, exists bool) {
+	v := m.auto_suspend_claim_reason
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAutoSuspendClaimReason returns the old "auto_suspend_claim_reason" field's value of the Agent entity.
+// If the Agent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentMutation) OldAutoSuspendClaimReason(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAutoSuspendClaimReason is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAutoSuspendClaimReason requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAutoSuspendClaimReason: %w", err)
+	}
+	return oldValue.AutoSuspendClaimReason, nil
+}
+
+// ClearAutoSuspendClaimReason clears the value of the "auto_suspend_claim_reason" field.
+func (m *AgentMutation) ClearAutoSuspendClaimReason() {
+	m.auto_suspend_claim_reason = nil
+	m.clearedFields[agent.FieldAutoSuspendClaimReason] = struct{}{}
+}
+
+// AutoSuspendClaimReasonCleared returns if the "auto_suspend_claim_reason" field was cleared in this mutation.
+func (m *AgentMutation) AutoSuspendClaimReasonCleared() bool {
+	_, ok := m.clearedFields[agent.FieldAutoSuspendClaimReason]
+	return ok
+}
+
+// ResetAutoSuspendClaimReason resets all changes to the "auto_suspend_claim_reason" field.
+func (m *AgentMutation) ResetAutoSuspendClaimReason() {
+	m.auto_suspend_claim_reason = nil
+	delete(m.clearedFields, agent.FieldAutoSuspendClaimReason)
+}
+
 // ClearProject clears the "project" edge to the Project entity.
 func (m *AgentMutation) ClearProject() {
 	m.clearedproject = true
@@ -10308,7 +10358,7 @@ func (m *AgentMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *AgentMutation) Fields() []string {
-	fields := make([]string, 0, 105)
+	fields := make([]string, 0, 106)
 	if m.fixture_root_id != nil {
 		fields = append(fields, agent.FieldFixtureRootID)
 	}
@@ -10624,6 +10674,9 @@ func (m *AgentMutation) Fields() []string {
 	if m.idle_suspend_claim_until != nil {
 		fields = append(fields, agent.FieldIdleSuspendClaimUntil)
 	}
+	if m.auto_suspend_claim_reason != nil {
+		fields = append(fields, agent.FieldAutoSuspendClaimReason)
+	}
 	return fields
 }
 
@@ -10842,6 +10895,8 @@ func (m *AgentMutation) Field(name string) (ent.Value, bool) {
 		return m.LastAttachedAt()
 	case agent.FieldIdleSuspendClaimUntil:
 		return m.IdleSuspendClaimUntil()
+	case agent.FieldAutoSuspendClaimReason:
+		return m.AutoSuspendClaimReason()
 	}
 	return nil, false
 }
@@ -11061,6 +11116,8 @@ func (m *AgentMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldLastAttachedAt(ctx)
 	case agent.FieldIdleSuspendClaimUntil:
 		return m.OldIdleSuspendClaimUntil(ctx)
+	case agent.FieldAutoSuspendClaimReason:
+		return m.OldAutoSuspendClaimReason(ctx)
 	}
 	return nil, fmt.Errorf("unknown Agent field %s", name)
 }
@@ -11805,6 +11862,13 @@ func (m *AgentMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetIdleSuspendClaimUntil(v)
 		return nil
+	case agent.FieldAutoSuspendClaimReason:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAutoSuspendClaimReason(v)
+		return nil
 	}
 	return fmt.Errorf("unknown Agent field %s", name)
 }
@@ -12189,6 +12253,9 @@ func (m *AgentMutation) ClearedFields() []string {
 	if m.FieldCleared(agent.FieldIdleSuspendClaimUntil) {
 		fields = append(fields, agent.FieldIdleSuspendClaimUntil)
 	}
+	if m.FieldCleared(agent.FieldAutoSuspendClaimReason) {
+		fields = append(fields, agent.FieldAutoSuspendClaimReason)
+	}
 	return fields
 }
 
@@ -12457,6 +12524,9 @@ func (m *AgentMutation) ClearField(name string) error {
 		return nil
 	case agent.FieldIdleSuspendClaimUntil:
 		m.ClearIdleSuspendClaimUntil()
+		return nil
+	case agent.FieldAutoSuspendClaimReason:
+		m.ClearAutoSuspendClaimReason()
 		return nil
 	}
 	return fmt.Errorf("unknown Agent nullable field %s", name)
@@ -12780,6 +12850,9 @@ func (m *AgentMutation) ResetField(name string) error {
 		return nil
 	case agent.FieldIdleSuspendClaimUntil:
 		m.ResetIdleSuspendClaimUntil()
+		return nil
+	case agent.FieldAutoSuspendClaimReason:
+		m.ResetAutoSuspendClaimReason()
 		return nil
 	}
 	return fmt.Errorf("unknown Agent field %s", name)

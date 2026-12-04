@@ -226,6 +226,8 @@ const (
 	FieldLastAttachedAt = "last_attached_at"
 	// FieldIdleSuspendClaimUntil holds the string denoting the idle_suspend_claim_until field in the database.
 	FieldIdleSuspendClaimUntil = "idle_suspend_claim_until"
+	// FieldAutoSuspendClaimReason holds the string denoting the auto_suspend_claim_reason field in the database.
+	FieldAutoSuspendClaimReason = "auto_suspend_claim_reason"
 	// EdgeProject holds the string denoting the project edge name in mutations.
 	EdgeProject = "project"
 	// EdgeMemberships holds the string denoting the memberships edge name in mutations.
@@ -392,6 +394,7 @@ var Columns = []string{
 	FieldLastDeliveryAt,
 	FieldLastAttachedAt,
 	FieldIdleSuspendClaimUntil,
+	FieldAutoSuspendClaimReason,
 }
 
 // ValidColumn reports if the column name is valid (part of the table columns).
@@ -1088,6 +1091,11 @@ func ByLastAttachedAt(opts ...sql.OrderTermOption) OrderOption {
 // ByIdleSuspendClaimUntil orders the results by the idle_suspend_claim_until field.
 func ByIdleSuspendClaimUntil(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldIdleSuspendClaimUntil, opts...).ToFunc()
+}
+
+// ByAutoSuspendClaimReason orders the results by the auto_suspend_claim_reason field.
+func ByAutoSuspendClaimReason(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldAutoSuspendClaimReason, opts...).ToFunc()
 }
 
 // ByProjectField orders the results by project field.

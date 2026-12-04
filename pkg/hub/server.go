@@ -7207,10 +7207,10 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 		state.Activity(agent.StalledFromActivity),
 	))
 	var (
-		priorIntent store.RunIntent
-		intentAt    time.Time
-		claimUntil  time.Time
-		claimedIdle bool
+		priorIntent        store.RunIntent
+		intentAt           time.Time
+		claimUntil         time.Time
+		claimedAutoSuspend bool
 	)
 	if reason == state.SuspendReasonIdle {
 		if !s.experimentEnabled(experiments.IdleSuspend) {
@@ -7246,7 +7246,7 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 				"agent_id", agent.ID, "agent_name", agent.Name, "error", err)
 			return false
 		}
-		claimedIdle = true
+		claimedAutoSuspend = true
 		// The claim is cleared on a definite stop refusal (below), after the
 		// suspension is recorded, and by any user or hub lifecycle write. It is
 		// kept when the commit write fails, when the commit guard rejects and
@@ -7254,7 +7254,12 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 		// the idle sweep record suspended(idle) later (recoverIdleSuspendClaims,
 		// "Suspend commit and recovery protocol").
 	} else {
-		priorIntent, intentAt, err = s.swapAutoSuspendRunIntent(ctx, agent, store.RunIntentStopped, s.experimentEnabled(experiments.NeverSuspend))
+		stalledCond := store.StalledSuspendCondition{
+			RunID:                    agent.RunID,
+			ClaimTTL:                 idleSuspendClaimLease(),
+			RequireSuspendPolicyAuto: s.experimentEnabled(experiments.NeverSuspend),
+		}
+		priorIntent, intentAt, claimUntil, err = s.claimStalledSuspend(ctx, agent, stalledCond)
 		if errors.Is(err, store.ErrAgentNeverSuspend) {
 			s.clearWorkspaceAtStop(ctx, agent)
 			slog.Info("Scheduler: skipping stalled auto-suspend; agent has never-suspend policy",
@@ -7263,8 +7268,13 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 		}
 		if errors.Is(err, store.ErrIdleSuspendPrecondition) {
 			s.clearWorkspaceAtStop(ctx, agent)
-			slog.Info("Scheduler: skipping stalled auto-suspend; active idle-suspend claim holds agent",
-				"agent_id", agent.ID, "agent_name", agent.Name)
+			attrs := []any{"agent_id", agent.ID, "agent_name", agent.Name, "hub_now", time.Now().UTC()}
+			var preErr *store.IdleSuspendPreconditionError
+			if errors.As(err, &preErr) {
+				attrs = append(attrs, "predicate", preErr.Predicate)
+				attrs = append(attrs, preErr.Attrs...)
+			}
+			slog.Info("Scheduler: skipping stalled auto-suspend; precondition lost before stop", attrs...)
 			return false
 		}
 		if err != nil {
@@ -7273,9 +7283,21 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 				"agent_id", agent.ID, "agent_name", agent.Name, "error", err)
 			return false
 		}
+		claimedAutoSuspend = true
 	}
 	endAutoSuspend := s.autoSuspending.begin(agent.ID, reason)
 	defer endAutoSuspend()
+	stalledClaimCleanupOnPanic := claimedAutoSuspend && reason != state.SuspendReasonIdle
+	defer func() {
+		if stalledClaimCleanupOnPanic {
+			if priorIntent == store.RunIntentRunning {
+				rctx, rcancel := finalizationContext(ctx)
+				_, _ = s.store.RevertRunIntent(rctx, agent.ID, store.RunIntentStopped, intentAt, store.RunIntentRunning)
+				rcancel()
+			}
+			s.clearIdleSuspendClaimBestEffort(ctx, agent.ID)
+		}
+	}()
 	stopRunID := agent.RunID
 	if agent.RuntimeBrokerID != "" {
 		// As for stop and suspend, the dispatch is bounded by
@@ -7300,7 +7322,7 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 				"agent_id", agent.ID, "agent_name", agent.Name, "error", err)
 			// As for suspend: the agent may still be running, so the
 			// record no longer describes a stopped workspace.
-			if claimedIdle && !stopDefinitelyRefused(err) {
+			if reason == state.SuspendReasonIdle && !stopDefinitelyRefused(err) {
 				// Any stop error other than a provable refusal leaves the
 				// outcome unknown: the broker may have stopped the container.
 				// Persist the captured screen (or clear any older row) now:
@@ -7328,9 +7350,10 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 						"agent_id", agent.ID, "agent_name", agent.Name, "error", rerr)
 				}
 			}
-			if claimedIdle {
+			if claimedAutoSuspend {
 				s.clearIdleSuspendClaimBestEffort(ctx, agent.ID)
 			}
+			stalledClaimCleanupOnPanic = false
 			return false
 		}
 	}
@@ -7350,20 +7373,21 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 		RetainedActivity: preStopRetained,
 		SuspendReason:    string(reason),
 	}
-	if reason == state.SuspendReasonIdle {
+	if claimedAutoSuspend {
 		statusUpdate.IfIdleSuspendCommit = &claimUntil
 	} else {
 		statusUpdate.IfNoActiveIdleClaim = true
 	}
-	// ClaimIdleSuspend commits the idle suspend's intent: once
-	// DispatchAgentStop succeeds, the stop is irreversible and run_intent is
-	// never reverted to running. Only a run change, delete/reincarnation,
+	// ClaimIdleSuspend / ClaimStalledSuspend commits the auto-suspend's intent:
+	// once DispatchAgentStop succeeds, the stop is irreversible and run_intent
+	// is never reverted to running. Only a run change, delete/reincarnation,
 	// foreign start claim, or concurrent user lifecycle action (which clears
 	// idle_suspend_claim_until) skips recording phase=suspended. A failed
 	// record write is retried (recordIdleSuspendCommit) and, if it still
-	// fails, left to sweep recovery with the claim kept.
+	// fails, left to sweep recovery with the claim kept (when idle_suspend is
+	// enabled; otherwise the stalled claim is cleared on final failure).
 	var recorded bool
-	if reason == state.SuspendReasonIdle {
+	if reason == state.SuspendReasonIdle || s.experimentEnabled(experiments.IdleSuspend) {
 		recorded, err = s.recordIdleSuspendCommit(ctx, agent.ID, stopRunID, claimUntil, statusUpdate)
 	} else {
 		recorded, err = s.recordStopStatus(ctx, agent.ID, stopRunID, "auto-suspend", statusUpdate)
@@ -7381,19 +7405,28 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 			s.revokeSuspendedCredentials(ctx, agent.ID)
 		}
 		releaseClaim()
+		if claimedAutoSuspend && reason != state.SuspendReasonIdle && !s.experimentEnabled(experiments.IdleSuspend) {
+			s.clearIdleSuspendClaimBestEffort(ctx, agent.ID)
+		}
+		stalledClaimCleanupOnPanic = false
 		return false
 	}
 	if !recorded {
 		releaseClaim()
+		if claimedAutoSuspend && reason != state.SuspendReasonIdle && !s.experimentEnabled(experiments.IdleSuspend) {
+			s.clearIdleSuspendClaimBestEffort(ctx, agent.ID)
+		}
+		stalledClaimCleanupOnPanic = false
 		return false
 	}
 
 	s.completeAutoSuspendRecord(ctx, agent, stopRunID, reason)
 	s.persistSuspendScreen(ctx, agent.ID, captured)
 	releaseClaim()
-	if claimedIdle {
+	if claimedAutoSuspend {
 		s.clearIdleSuspendClaimBestEffort(ctx, agent.ID)
 	}
+	stalledClaimCleanupOnPanic = false
 	endAutoSuspend()
 	// Non-blocking in-memory publish; final step of auto-suspend.
 	s.events.PublishAgentStatus(ctx, agent)
