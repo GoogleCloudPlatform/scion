@@ -205,6 +205,7 @@ export function buildFixture() {
           'hub.github_extra_repos': false,
           'hub.github_triggers': false,
           'hub.jira_integration': false,
+          'hub.jira_triggers': false,
           'hub.k8s_workload_identity_setup': false,
           'hub.large_uploads': false,
           'hub.message_policies': false,
