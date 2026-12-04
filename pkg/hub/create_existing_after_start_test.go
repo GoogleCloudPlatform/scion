@@ -66,7 +66,10 @@ func TestCreateExisting_ConcurrentMetadataPatchDuringDispatch(t *testing.T) {
 			f := handleExistingAgentAuthzSetup(t)
 			agent := f.agent(t, "cx-patch-race", string(br.phase))
 
-			// Seed prior-generation exit remnants and initial TaskSummary.
+			// Seed an assigned runtime broker (so afterStart takes the
+			// status-only path), prior-generation exit remnants, and initial
+			// TaskSummary.
+			agent.RuntimeBrokerID = f.project.DefaultRuntimeBrokerID
 			agent.TaskSummary = "before dispatch"
 			require.NoError(t, f.store.UpdateAgent(ctx, agent))
 			ec := 137
@@ -153,7 +156,7 @@ func TestCreateExisting_ConcurrentMetadataPatchDuringDispatch_WithTask(t *testin
 			require.NoError(t, f.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
 				Phase:      string(br.phase),
 				ExitCode:   &ec,
-				ExitReason: string(state.ExitReasonError),
+				ExitReason: string(state.ExitReasonCrashed),
 				Message:    "prior failure",
 			}))
 
