@@ -3172,23 +3172,6 @@ export class ScionPageAdminPricing extends LitElement {
               }}
             >
               <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
-              ${this.exportInvalidWarning
-                ? html`
-                    <sl-alert
-                      variant="warning"
-                      open
-                      closable
-                      style="margin-bottom: 1rem;"
-                      data-testid="pricing-export-invalid-warning"
-                      @sl-after-hide=${() => {
-                        this.exportInvalidWarning = null;
-                      }}
-                    >
-                      <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
-                      ${this.exportInvalidWarning}
-                    </sl-alert>
-                  `
-                : nothing}
               ${this.exportError}
             </sl-alert>
           `

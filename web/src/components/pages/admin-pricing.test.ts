@@ -1312,4 +1312,40 @@ describe('scion-page-admin-pricing', () => {
         ?.textContent
     ).toContain('Rev #9');
   });
+
+  it('does not render a duplicate nested warning alert inside pricing-export-error when export fails after invalid header', async () => {
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+    const fetchMock = makeFetchRouter({
+      onExport: () => {
+        const res = new Response('partial', {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            ETag: '"rev-4"',
+            'X-Scion-Pricing-Config-Valid': 'false',
+          },
+        });
+        vi.spyOn(res, 'text').mockRejectedValue(new Error('stream aborted'));
+        return res;
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = await mount();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-testid="pricing-export-btn"]')).not.toBeNull();
+    });
+
+    (el.shadowRoot!.querySelector('[data-testid="pricing-export-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-testid="pricing-export-error"]')).not.toBeNull();
+    });
+
+    const warnings = el.shadowRoot!.querySelectorAll(
+      '[data-testid="pricing-export-invalid-warning"]'
+    );
+    expect(warnings.length).toBe(1);
+    const errAlert = el.shadowRoot!.querySelector('[data-testid="pricing-export-error"]')!;
+    expect(errAlert.querySelector('[data-testid="pricing-export-invalid-warning"]')).toBeNull();
+  });
 });
