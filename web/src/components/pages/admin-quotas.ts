@@ -705,21 +705,13 @@ export class ScionPageAdminQuotas extends LitElement {
   // ---------------------------------------------------------------------------
 
   private serializeBigIntPayload(payload: Record<string, unknown>): string {
-    const tokens = new Map<string, string>();
-    let idx = 0;
-    const raw = JSON.stringify(payload, (_key, val: unknown) => {
-      if (typeof val === 'bigint') {
-        const marker = `__BIGINT_${idx++}__`;
-        tokens.set(`"${marker}"`, val.toString());
-        return marker;
-      }
-      return val;
-    });
-    let out = raw;
-    for (const [quotedMarker, literal] of tokens) {
-      out = out.replace(quotedMarker, literal);
+    const entries: string[] = [];
+    for (const [k, v] of Object.entries(payload)) {
+      if (v === undefined) continue;
+      const serializedVal = typeof v === 'bigint' ? v.toString() : JSON.stringify(v);
+      entries.push(`${JSON.stringify(k)}:${serializedVal}`);
     }
-    return out;
+    return `{${entries.join(',')}}`;
   }
 
   private openCreateLimit(): void {
