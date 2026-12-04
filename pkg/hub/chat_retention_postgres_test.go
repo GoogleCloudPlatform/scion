@@ -206,11 +206,12 @@ func TestChatRetention_Postgres_DeletedConversationsAndAttachments(t *testing.T)
 	goneConv := &store.Conversation{ID: api.NewUUID(), ProjectID: &pid, Kind: "group", Surface: "native",
 		DriftState: "active", LastActivityAt: deleted, CreatedAt: deleted.Add(-time.Hour), DeletedAt: &deleted}
 	require.NoError(t, cs.CreateConversation(ctx, goneConv))
+	legacyConv := api.NewUUID()
 	legacyTopic := api.NewUUID()
-	exec(`INSERT INTO webchat_topic (id, project_id, name, is_general, created_by, created_at, deleted_at) VALUES ($1, $2, 'legacy', FALSE, 'u1', $3, $4)`,
-		legacyTopic, project, now.Add(-400*day), now.Add(-31*day))
+	exec(`INSERT INTO webchat_topic (id, project_id, name, is_general, conversation_id, created_by, created_at, deleted_at) VALUES ($1, $2, 'legacy', FALSE, $3, 'u1', $4, $5)`,
+		legacyTopic, project, legacyConv, now.Add(-400*day), now.Add(-31*day))
 	// A linked topic: its conversation_id (TEXT) is bound against the uuid
-	// messages.conversation_id, and its pre-stamp rows match by thread_id.
+	// messages.conversation_id.
 	linkedConv := api.NewUUID()
 	linkedTopic := api.NewUUID()
 	exec(`INSERT INTO webchat_topic (id, project_id, name, is_general, conversation_id, created_by, created_at, deleted_at) VALUES ($1, $2, 'linked', FALSE, $3, 'u1', $4, $5)`,
@@ -223,10 +224,9 @@ func TestChatRetention_Postgres_DeletedConversationsAndAttachments(t *testing.T)
 	recent := now.Add(-time.Hour)
 	g1 := seed(recent, store.MessageDispatchDispatched, goneConv.ID, "")
 	g2 := seed(recent, store.MessageDispatchFailed, goneConv.ID, "")
-	l1 := seed(recent, store.MessageDispatchDispatched, "", legacyTopic)
+	l1 := seed(recent, store.MessageDispatchDispatched, legacyConv, legacyTopic)
 	k1 := seed(recent, store.MessageDispatchDispatched, linkedConv, linkedTopic)
-	k2 := seed(recent, store.MessageDispatchDispatched, "", linkedTopic) // pre-stamp row
-	purge := []string{g1, g2, l1, k1, k2}
+	purge := []string{g1, g2, l1, k1}
 	keep := []string{
 		seed(recent, store.MessageDispatchPending, goneConv.ID, ""),
 		seed(recent, store.MessageDispatchDispatched, graceConv.ID, ""),
@@ -325,9 +325,10 @@ func TestChatRetention_Postgres_PreviewEqualsPurge(t *testing.T) {
 	gone := &store.Conversation{ID: api.NewUUID(), ProjectID: &pid, Kind: "group", Surface: "native",
 		DriftState: "active", LastActivityAt: deleted, CreatedAt: deleted.Add(-time.Hour), DeletedAt: &deleted}
 	require.NoError(t, cs.CreateConversation(ctx, gone))
+	legacyConv := api.NewUUID()
 	legacy := api.NewUUID()
-	_, err = db.ExecContext(ctx, `INSERT INTO webchat_topic (id, project_id, name, is_general, created_by, created_at, deleted_at) VALUES ($1, $2, 'legacy', FALSE, 'u1', $3, $4)`,
-		legacy, p2, now.Add(-400*day), now.Add(-31*day))
+	_, err = db.ExecContext(ctx, `INSERT INTO webchat_topic (id, project_id, name, is_general, conversation_id, created_by, created_at, deleted_at) VALUES ($1, $2, 'legacy', FALSE, $3, 'u1', $4, $5)`,
+		legacy, p2, legacyConv, now.Add(-400*day), now.Add(-31*day))
 	require.NoError(t, err)
 	live := api.NewUUID()
 	for i := 0; i < 30; i++ {
@@ -336,7 +337,7 @@ func TestChatRetention_Postgres_PreviewEqualsPurge(t *testing.T) {
 		seed(p2, at, store.MessageDispatchDispatched, "", "")
 		seed(p1, at, store.MessageDispatchDispatched, gone.ID, "")
 		seed(p2, recent, store.MessageDispatchDispatched, gone.ID, "")
-		seed(p2, at, store.MessageDispatchDispatched, "", legacy)
+		seed(p2, at, store.MessageDispatchDispatched, legacyConv, legacy)
 	}
 	seed(p1, old, store.MessageDispatchPending, live, "")
 	seed(p1, old, store.MessageDispatchDeferred, gone.ID, "")

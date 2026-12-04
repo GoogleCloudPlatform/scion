@@ -191,6 +191,7 @@ func messagesSchemaInTx(ctx context.Context, tx dialect.Tx, dial string) (map[st
 		if err := tx.Query(ctx, "SELECT name FROM pragma_table_info('messages')", []any{}, &colRows); err != nil {
 			return nil, nil, false, fmt.Errorf("list messages columns: %w", err)
 		}
+		defer func() { _ = colRows.Close() }()
 		cols, err := scanColumnNameSet(&colRows)
 		if err != nil {
 			return nil, nil, false, err
@@ -199,6 +200,7 @@ func messagesSchemaInTx(ctx context.Context, tx dialect.Tx, dial string) (map[st
 		if err := tx.Query(ctx, "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'messages'", []any{}, &idxRows); err != nil {
 			return nil, nil, false, fmt.Errorf("list messages indexes: %w", err)
 		}
+		defer func() { _ = idxRows.Close() }()
 		idxs, err := scanColumnNameSet(&idxRows)
 		if err != nil {
 			return nil, nil, false, err
@@ -222,6 +224,7 @@ func messagesSchemaInTx(ctx context.Context, tx dialect.Tx, dial string) (map[st
 		); err != nil {
 			return nil, nil, false, fmt.Errorf("list messages columns: %w", err)
 		}
+		defer func() { _ = colRows.Close() }()
 		cols, err := scanColumnNameSet(&colRows)
 		if err != nil {
 			return nil, nil, false, err
@@ -235,6 +238,7 @@ func messagesSchemaInTx(ctx context.Context, tx dialect.Tx, dial string) (map[st
 		); err != nil {
 			return nil, nil, false, fmt.Errorf("list messages indexes: %w", err)
 		}
+		defer func() { _ = idxRows.Close() }()
 		idxs, err := scanColumnNameSet(&idxRows)
 		if err != nil {
 			return nil, nil, false, err
