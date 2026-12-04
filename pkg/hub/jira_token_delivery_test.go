@@ -81,7 +81,7 @@ func newJiraDeliveryFixture(t *testing.T, fakeAtlassian *httptest.Server) *jiraD
 		store:      st,
 		brokerMock: &mockRuntimeBrokerClient{},
 		logBuf:     &bytes.Buffer{},
-		now:        time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC),
+		now:        time.Now().UTC().Truncate(time.Microsecond),
 	}
 
 	srv.jiraNowFn = func() time.Time {
@@ -190,9 +190,12 @@ func (f *jiraDeliveryFixture) linkProject(t *testing.T, projectID, asaID, access
 func (f *jiraDeliveryFixture) bindJiraProject(t *testing.T, projectID, cloudID, jiraProjID, jiraProjKey, verifiedASAID, lastErrCode string) {
 	t.Helper()
 	ctx := t.Context()
+	f.nowMu.Lock()
 	now := f.now
+	f.nowMu.Unlock()
 	_, err := f.store.MutateJiraProjectLink(ctx, projectID, store.JiraProjectLinkMutation{
-		Kind: store.JiraLinkMutationBind,
+		Kind:      store.JiraLinkMutationBind,
+		CheckedAt: now,
 		Binding: &store.JiraProjectBinding{
 			ID:                       tid("bind-" + projectID + "-" + jiraProjKey),
 			ProjectID:                projectID,
