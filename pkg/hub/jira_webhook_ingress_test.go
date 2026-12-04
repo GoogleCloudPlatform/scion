@@ -1368,7 +1368,7 @@ func TestJiraWebhookIngress_TransientASAPoolErrorReturns500(t *testing.T) {
 	srv.invalidateJiraSelfActorCache()
 	recOK := postDelivery("deliv-asa-healthy-human", "712020:human")
 	assert.Equal(t, http.StatusAccepted, recOK.Code, "body: %s", recOK.Body.String())
-	assert.Contains(t, recOK.Body.String(), `"status":"accepted"`)
+	assert.Contains(t, recOK.Body.String(), `"status":"queued"`)
 
 	events, err = rawStore.ListTriggerEvents(ctx, store.TriggerEventFilter{ProjectID: proj.ID}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
