@@ -1662,3 +1662,80 @@ func TestMessageHold_SuspendedKind_LifecycleCapAndRebind(t *testing.T) {
 	require.NotNil(t, past[0].DispatchFailureReason)
 	assert.Equal(t, store.MessageHoldFailReasonSuspendedTimeout, *past[0].DispatchFailureReason)
 }
+
+// TestMessageHold_SuspendedKind_StalledAndRebindLaunchID verifies ptone/scion#9593
+// hold semantics on top of ptone/scion#8363:
+//   - HoldMessageAwaitingSession with HoldKind="suspended" holds dispatched rows
+//     on suspended(stalled) agents and preserves them across "agent stopped".
+//   - HoldMessageAwaitingSession with RebindLaunchID=true refreshes a stale
+//     hold_launch_id to the agent's current RunID when the agent already
+//     restarted on a new RunID.
+func TestMessageHold_SuspendedKind_StalledAndRebindLaunchID(t *testing.T) {
+	ctx := context.Background()
+	f := newHoldStoreFixture(t)
+	agentUID := uuid.MustParse(f.agentID)
+
+	// 1. Agent is suspended(stalled): HoldKind="suspended" holds the dispatched row.
+	require.NoError(t, f.client.Agent.UpdateOneID(agentUID).
+		SetPhase(string(state.PhaseSuspended)).
+		SetSuspendReason(string(state.SuspendReasonStalled)).
+		Exec(ctx))
+	mStalled := f.createDispatchedMsg(t, "async-flush-during-stalled", 0)
+	held, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID:      mStalled.ID,
+		AgentID:        f.agentID,
+		HoldTTL:        24 * time.Hour,
+		MaxHeld:        100,
+		HoldKind:       store.MessageHoldKindSuspended,
+		RebindLaunchID: true,
+	})
+	require.NoError(t, err)
+	require.True(t, held)
+	gotStalled, err := f.cs.GetMessage(ctx, mStalled.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, gotStalled.DispatchState)
+	assert.Equal(t, store.MessageHoldKindSuspended, gotStalled.HoldKind)
+	assert.Equal(t, "run-initial", gotStalled.HoldLaunchID)
+
+	// ExpireHeldMessagesForAgent("agent stopped") preserves it across suspended(stalled).
+	expStalled, err := f.cs.ExpireHeldMessagesForAgent(ctx, f.agentID, "agent stopped")
+	require.NoError(t, err)
+	assert.Empty(t, expStalled)
+
+	// 2. RebindLaunchID refreshes stale hold_launch_id when agent already restarted on a new RunID.
+	require.NoError(t, f.client.Agent.UpdateOneID(agentUID).
+		SetPhase(string(state.PhaseRunning)).
+		ClearSuspendReason().
+		SetRunID("run-restarted").
+		Exec(ctx))
+	mRestarted := f.createDispatchedMsg(t, "late-flush-after-restart", 2*time.Millisecond)
+	require.NoError(t, f.client.Message.UpdateOneID(uuid.MustParse(mRestarted.ID)).
+		SetHoldLaunchID("run-initial").
+		Exec(ctx))
+	heldRestarted, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID:      mRestarted.ID,
+		AgentID:        f.agentID,
+		HoldTTL:        5 * time.Minute,
+		MaxHeld:        100,
+		HoldKind:       store.MessageHoldKindReady,
+		RebindLaunchID: true,
+	})
+	require.NoError(t, err)
+	require.True(t, heldRestarted)
+	gotRestarted, err := f.cs.GetMessage(ctx, mRestarted.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "run-restarted", gotRestarted.HoldLaunchID, "RebindLaunchID must refresh stale hold_launch_id to current RunID")
+
+	// 3. Past-deadline expiry stamps MessageHoldFailReasonSuspendedTimeout and MessageHoldFailReasonReadyTimeout.
+	f.advance(25 * time.Hour)
+	expired, err := f.cs.ExpireHeldMessagesPastDeadline(ctx, "session timeout", 100)
+	require.NoError(t, err)
+	reasons := map[string]string{}
+	for _, m := range expired {
+		if m.DispatchFailureReason != nil {
+			reasons[m.ID] = *m.DispatchFailureReason
+		}
+	}
+	assert.Equal(t, store.MessageHoldFailReasonSuspendedTimeout, reasons[mStalled.ID])
+	assert.Equal(t, store.MessageHoldFailReasonReadyTimeout, reasons[mRestarted.ID])
+}

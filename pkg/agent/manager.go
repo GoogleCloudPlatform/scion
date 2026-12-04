@@ -726,7 +726,7 @@ func (e *agentNotFoundError) Error() string {
 }
 
 func (e *agentNotFoundError) Is(target error) bool {
-	return target == ErrAgentNotFound
+	return target == ErrAgentNotFound || target == ErrContainerNotRunning
 }
 
 // errNoRunningContainer formats the error returned when a message target
@@ -1773,11 +1773,12 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 		} else if execStatus == deliverExecPreStart && probe.isVerifyHook() {
 			// Provably pre-start failure (ctx already done before exec or
 			// container not running / restarting): `sciontool deliver` never
-			// started, so no paste could have occurred. Hold as not_ready so
-			// redrive can deliver once the container/harness is ready.
+			// started, so no paste could have occurred. Hold as not_ready (or
+			// container_not_running when toolErr wraps ErrContainerNotRunning)
+			// so redrive can deliver once the container/harness is ready.
 			slog.Warn("sciontool deliver failed before start on verify=hook; holding not_ready",
 				"container_id", agent.ContainerID, "error", toolErr)
-			return &finalDeliveryError{Err: fmt.Errorf("harness delivery exec did not start (%w): %w: %v", ErrHarnessNotReady, ErrAwaitingSession, toolErr)}
+			return &finalDeliveryError{Err: fmt.Errorf("harness delivery exec did not start (%w): %w: %w", ErrHarnessNotReady, ErrAwaitingSession, toolErr)}
 		} else if probe.isVerifyHook() {
 			// Ambiguous failure after `sciontool deliver` started (ctx
 			// cancellation, exec stream failure, non-zero exit, or unparsable
@@ -1832,6 +1833,9 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 func execDeliveryError(ctx context.Context, agentName string, submitKeys []string, err error) error {
 	var partial *tmuxdeliver.PartialError
 	if !errors.As(err, &partial) {
+		if isPrePasteContainerNotRunningError(err) {
+			return fmt.Errorf("failed to send message to agent '%s' (%w): %w", agentName, ErrContainerNotRunning, err)
+		}
 		return fmt.Errorf("failed to send message to agent '%s': %w", agentName, err)
 	}
 	keys := strings.Join(submitKeys, " ")
@@ -1843,6 +1847,27 @@ func execDeliveryError(ctx context.Context, agentName string, submitKeys []strin
 	default:
 		return &PartialDeliveryError{Err: fmt.Errorf("failed to send message to agent '%s': %w", agentName, partial.Err)}
 	}
+}
+
+// isPrePasteContainerNotRunningError reports whether a pre-paste exec failure
+// definitively indicates the target container/sandbox was stopped or absent
+// (never daemon-unavailable errors, and never called on PartialDeliveryError).
+func isPrePasteContainerNotRunningError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrContainerNotRunning) || errors.Is(err, runtime.ErrContainerNotFound) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "daemon is not running") ||
+		strings.Contains(msg, "container system is not running") ||
+		strings.Contains(msg, "container service is not running") {
+		return false
+	}
+	return strings.Contains(msg, "no such container") ||
+		(strings.Contains(msg, "container") && strings.Contains(msg, "is not running")) ||
+		(strings.Contains(msg, "sandbox") && strings.Contains(msg, "is not running"))
 }
 
 // execRunner runs tmuxdeliver steps in containerID through the runtime's

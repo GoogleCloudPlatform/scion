@@ -213,7 +213,7 @@ func (s *Server) applyPrepareOrHold(
 				"hold_kind", res.HoldKind,
 			)
 		}
-		if res.HoldKind == store.MessageHoldKindReady {
+		if res.HoldKind == store.MessageHoldKindReady || res.HoldKind == store.MessageHoldKindSuspended {
 			s.maybeScheduleHeldMessageRedriveIfReady(ctx, agent.ID)
 		} else {
 			s.maybeScheduleHeldMessageRedriveIfConnected(agent.ID)
