@@ -3953,7 +3953,7 @@ export class ScionPageProjectSettings extends LitElement {
                         heading="Project Budgets"
                         emptyMessage="No project budgets configured."
                         .budgets=${this.projectBudgets}
-                        .unmeasuredPolicy=${this.configUsageUnmeasuredPolicy || 'allow'}
+                        .unmeasuredPolicy=${this.settings?.usageUnmeasuredPolicy || 'allow'}
                         ?loading=${this.projectBudgetsLoading}
                         .error=${this.projectBudgetsError}
                         ?canOverride=${canEdit}

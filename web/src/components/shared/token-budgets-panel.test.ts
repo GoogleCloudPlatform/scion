@@ -383,6 +383,71 @@ describe('scion-token-budgets-panel', () => {
     ).not.toBeNull();
   });
 
+  it('suppresses unmeasured-deny for unlimited or actively overridden USD budgets, and shows it when override expired', async () => {
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+
+    el = document.createElement('scion-token-budgets-panel') as ScionTokenBudgetsPanel;
+    el.unmeasuredPolicy = 'deny';
+    el.budgets = [
+      // Unlimited cap -> no deny
+      makeBudget({
+        id: 'b-usd-unlimited',
+        limit_name: 'llm_cost_usd_per_project_day',
+        unit: 'usd_micros',
+        cap: null,
+        consumed: 10_000_000,
+        coverage: 'partial',
+        unpriced_events: 3,
+        token_action: 'pause_new',
+        override_until: null,
+        as_of: '2026-12-03T12:00:00Z',
+      }),
+      // Active override -> no deny
+      makeBudget({
+        id: 'b-usd-overridden',
+        limit_name: 'llm_cost_usd_per_project_month',
+        unit: 'usd_micros',
+        cap: 50_000_000,
+        consumed: 10_000_000,
+        coverage: 'partial',
+        unpriced_events: 3,
+        token_action: 'pause_new',
+        override_until: '2026-12-03T18:00:00Z',
+        as_of: '2026-12-03T12:00:00Z',
+      }),
+      // Expired override -> deny IS shown
+      makeBudget({
+        id: 'b-usd-expired-override',
+        limit_name: 'llm_cost_usd_per_user_day',
+        unit: 'usd_micros',
+        cap: 50_000_000,
+        consumed: 10_000_000,
+        coverage: 'partial',
+        unpriced_events: 2,
+        token_action: 'pause_new',
+        override_until: '2026-12-03T11:00:00Z',
+        as_of: '2026-12-03T12:00:00Z',
+      }),
+    ];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const cards = Array.from(el.shadowRoot?.querySelectorAll('[data-testid="budget-card"]') ?? []);
+    expect(cards.length).toBe(3);
+
+    // Card 0: unlimited -> no deny badge/banner
+    expect(cards[0].querySelector('[data-testid="budget-unmeasured-deny-badge"]')).toBeNull();
+    expect(cards[0].querySelector('[data-testid="budget-unmeasured-deny-notice"]')).toBeNull();
+
+    // Card 1: active override -> no deny badge/banner
+    expect(cards[1].querySelector('[data-testid="budget-unmeasured-deny-badge"]')).toBeNull();
+    expect(cards[1].querySelector('[data-testid="budget-unmeasured-deny-notice"]')).toBeNull();
+
+    // Card 2: expired override -> deny badge AND banner shown
+    expect(cards[2].querySelector('[data-testid="budget-unmeasured-deny-badge"]')).not.toBeNull();
+    expect(cards[2].querySelector('[data-testid="budget-unmeasured-deny-notice"]')).not.toBeNull();
+  });
+
   it('renders mixed token and USD budgets on one scope and USD group member breakdown', async () => {
     setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
 

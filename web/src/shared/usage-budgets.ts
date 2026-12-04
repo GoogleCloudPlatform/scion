@@ -408,18 +408,31 @@ export function formatBudgetCoverageDetail(
 }
 
 /**
- * Return true when a USD budget has active unmeasured-deny enforcement
- * (project unmeasured policy is "deny", current window has unpriced metered
- * events, and action is blocking rather than notify_only).
- * Per contract C4 v6, unmetered events alone warn only and do not trigger deny.
+ * Return true when a USD budget has active unmeasured-deny enforcement.
+ * Mirrors the Hub evaluator (`TokenBudgetEvaluator` in
+ * `pkg/hub/token_budget_evaluator.go` and `pkg/hub/token_budget_admission.go`),
+ * which sets `HasUnpricedCostBudget` only when ALL of the following hold:
+ * 1. The budget is a USD cost budget (`usd_micros`),
+ * 2. The project's saved `usage.unmeasured_policy` is `"deny"`,
+ * 3. The budget has a finite positive cap (`cap !== null && cap > 0`; unlimited
+ *    caps are skipped by `evaluateSpecWithSum`),
+ * 4. The breach action is blocking (`token_action !== "notify_only"`),
+ * 5. No active override is in effect (`!isOverrideActive(budget)`), and
+ * 6. The current window has unpriced metered events (`unpriced_events > 0`;
+ *    unmetered events alone warn only per contract C4 v6).
  */
 export function isBudgetUnmeasuredDenyActive(
-  budget: Pick<UsageBudgetEntry, 'unit' | 'limit_name' | 'unpriced_events' | 'token_action'>,
+  budget: Pick<
+    UsageBudgetEntry,
+    'unit' | 'limit_name' | 'cap' | 'unpriced_events' | 'token_action' | 'override_until' | 'as_of'
+  >,
   unmeasuredPolicy?: string
 ): boolean {
   if (!isUsdBudget(budget)) return false;
   if (unmeasuredPolicy !== 'deny') return false;
+  if (budget.cap === null || budget.cap <= 0) return false;
   if ((budget.token_action || DEFAULT_TOKEN_ACTION) === 'notify_only') return false;
+  if (isOverrideActive(budget)) return false;
   return (budget.unpriced_events ?? 0) > 0;
 }
 

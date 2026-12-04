@@ -18,6 +18,7 @@ import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import {
   resetServerFlagStateForTests,
   setFeatureFlag,
+  TOKENOMICS_PRICING_FLAG,
   TOKENOMICS_TOKEN_BUDGETS_FLAG,
   TOKENOMICS_USAGE_LEDGER_FLAG,
 } from '../../utils/feature-flags.js';
@@ -255,5 +256,91 @@ describe('scion-page-project-settings — token budgets & usage.unmeasured_polic
       expect(putBodies.length).toBe(2);
     });
     expect(putBodies[1].usageUnmeasuredPolicy).toBe('allow');
+  });
+
+  it('passes saved usageUnmeasuredPolicy to budgets panel so unsaved select changes do not alter deny banner', async () => {
+    window.history.pushState({}, '', '/projects/proj-1/settings?configTab=limits');
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request): Promise<Response> => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+        if (path.endsWith('/api/v1/projects/proj-1')) {
+          return Promise.resolve(jsonResponse(TEST_PROJECT));
+        }
+        if (path.endsWith('/api/v1/projects/proj-1/settings/resolved')) {
+          return Promise.resolve(
+            jsonResponse({
+              project: { usageUnmeasuredPolicy: 'deny' },
+              settings: {},
+            })
+          );
+        }
+        if (path.endsWith('/api/v1/projects/proj-1/usage/budgets')) {
+          return Promise.resolve(
+            jsonResponse({
+              scope: { kind: 'project', id: 'proj-1' },
+              as_of: '2026-12-03T12:00:00Z',
+              budgets: [
+                {
+                  id: 'pb-usd-1',
+                  limit_definition_id: 'def-usd-1',
+                  limit_name: 'llm_cost_usd_per_project_day',
+                  unit: 'usd_micros',
+                  scope_kind: 'project',
+                  scope_id: 'proj-1',
+                  window_start_utc: '2026-12-03T00:00:00Z',
+                  window_end_utc: '2026-12-04T00:00:00Z',
+                  cap: 50_000_000,
+                  token_action: 'pause_new',
+                  consumed: 10_000_000,
+                  coverage: 'partial',
+                  unpriced_events: 3,
+                  unpriced_tokens: 50_000,
+                  state: 'ok',
+                  thresholds_notified: 0,
+                  override_until: null,
+                  state_version: 1,
+                  as_of: '2026-12-03T12:00:00Z',
+                },
+              ],
+            })
+          );
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    element = document.createElement('scion-page-project-settings') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    document.body.appendChild(element);
+
+    let panel: (HTMLElement & { updateComplete: Promise<boolean> }) | null = null;
+    await vi.waitFor(() => {
+      panel = element?.shadowRoot?.querySelector('scion-token-budgets-panel') as
+        | (HTMLElement & { updateComplete: Promise<boolean> })
+        | null;
+      expect(panel).not.toBeNull();
+      expect(
+        panel?.shadowRoot?.querySelector('[data-testid="budget-unmeasured-deny-notice"]')
+      ).not.toBeNull();
+    });
+
+    // Flip the select to 'allow' WITHOUT saving -> deny banner must stay visible
+    const sel = element.shadowRoot?.querySelector(
+      '[data-testid="project-unmeasured-policy-select"]'
+    ) as HTMLSelectElement;
+    sel.value = 'allow';
+    sel.dispatchEvent(new CustomEvent('sl-change', { bubbles: true }));
+    await element.updateComplete;
+    await panel!.updateComplete;
+
+    expect(
+      panel!.shadowRoot?.querySelector('[data-testid="budget-unmeasured-deny-notice"]')
+    ).not.toBeNull();
   });
 });

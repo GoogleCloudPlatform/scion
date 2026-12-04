@@ -175,15 +175,26 @@ describe('unit-aware budget helpers', () => {
     expect(formatLimitDisplayName('llm_cost_usd_per_project_day')).toContain('Est.');
   });
 
-  it('evaluates unmeasured-deny only for blocking USD budgets with unpriced metered events', () => {
+  it('evaluates unmeasured-deny mirroring Hub evaluator (cap > 0, blocking, no active override, unpriced > 0)', () => {
     const usdBudget = {
       unit: 'usd_micros',
       limit_name: 'llm_cost_usd_per_project_day',
+      cap: 50_000_000,
       unpriced_events: 3,
       token_action: 'pause_new',
+      override_until: null as string | null,
+      as_of: '2026-12-03T12:00:00Z',
     };
     expect(isBudgetUnmeasuredDenyActive(usdBudget, 'deny')).toBe(true);
     expect(isBudgetUnmeasuredDenyActive(usdBudget, 'allow')).toBe(false);
+    expect(isBudgetUnmeasuredDenyActive({ ...usdBudget, cap: null }, 'deny')).toBe(false);
+    expect(isBudgetUnmeasuredDenyActive({ ...usdBudget, cap: 0 }, 'deny')).toBe(false);
+    expect(
+      isBudgetUnmeasuredDenyActive({ ...usdBudget, override_until: '2026-12-03T18:00:00Z' }, 'deny')
+    ).toBe(false);
+    expect(
+      isBudgetUnmeasuredDenyActive({ ...usdBudget, override_until: '2026-12-03T11:00:00Z' }, 'deny')
+    ).toBe(true);
     expect(
       isBudgetUnmeasuredDenyActive({ ...usdBudget, token_action: 'notify_only' }, 'deny')
     ).toBe(false);
@@ -191,10 +202,9 @@ describe('unit-aware budget helpers', () => {
     expect(
       isBudgetUnmeasuredDenyActive(
         {
+          ...usdBudget,
           unit: 'tokens',
           limit_name: 'llm_tokens_per_project_day',
-          unpriced_events: 3,
-          token_action: 'pause_new',
         },
         'deny'
       )
