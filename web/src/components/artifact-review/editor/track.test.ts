@@ -1013,34 +1013,45 @@ describe('composition (IME) input', () => {
     expect(c.view.state.doc.eq(before)).toBe(true);
   });
 
-  it('undoes a composition that removed text, with the generic hint', async () => {
+  it('tracks a composition that replaces text as a substitution (mobile autocorrect/IME, #7506)', async () => {
     const { c, hints } = await open('a dog\n');
     const before = c.view.state.doc;
     const p = posOf(c, 'dog');
     compose(c, p, (tr) => tr.insertText('犬', p, p + 3), Date.now() - 2000);
-    expect(hints).toEqual(['generic']);
-    expect(text(c)).toBe('a dog\n');
-    undo(c.view.state, c.view.dispatch);
+    expect(hints).toEqual([]);
+    expect(text(c)).toBe('a {~~dog~>犬~~}\n');
+    expect(undo(c.view.state, c.view.dispatch)).toBe(true);
+    expect(c.view.state.doc.eq(before)).toBe(true);
+  });
+
+  it('tracks a composition that deletes text as a deletion (mobile placeholder delete, #7506)', async () => {
+    const { c, hints } = await open('A: [placeholder]\n');
+    const before = c.view.state.doc;
+    const p = posOf(c, '[placeholder]');
+    compose(c, p, (tr) => tr.delete(p, p + '[placeholder]'.length), Date.now() - 2000);
+    expect(hints).toEqual([]);
+    expect(text(c)).toBe('A: {--[placeholder]--}\n');
+    expect(undo(c.view.state, c.view.dispatch)).toBe(true);
     expect(c.view.state.doc.eq(before)).toBe(true);
   });
 
   it('a refused composition in an unedited document leaves it unedited', async () => {
-    const { c, hints } = await open('a dog\n');
-    const p = posOf(c, 'dog');
-    compose(c, p, (tr) => tr.insertText('犬', p, p + 3));
-    expect(hints).toEqual(['generic']);
+    const { c, hints } = await open('```\ncode\n```\n');
+    const p = posOf(c, 'code');
+    compose(c, p, (tr) => tr.insertText('犬', p, p + 4));
+    expect(hints).toEqual(['code']);
     expect(c.dirty).toBe(false);
-    expect(text(c)).toBe('a dog\n');
+    expect(text(c)).toBe('```\ncode\n```\n');
   });
 
   it('a refused composition after an edit keeps the document edited', async () => {
-    const { c, hints } = await open('a dog\n');
+    const { c, hints } = await open('a dog\n\n```\ncode\n```\n');
     type(c, 'big ', posOf(c, 'dog'));
-    const p = posOf(c, 'dog');
-    compose(c, p, (tr) => tr.insertText('犬', p, p + 3));
-    expect(hints).toEqual(['generic']);
+    const p = posOf(c, 'code');
+    compose(c, p, (tr) => tr.insertText('犬', p, p + 4));
+    expect(hints).toEqual(['code']);
     expect(c.dirty).toBe(true);
-    expect(text(c)).toBe('a {++big ++}dog\n');
+    expect(text(c)).toBe('a {++big ++}dog\n\n```\ncode\n```\n');
   });
 
   it('records a composition in a list item and a table cell, and undoes one in a code block', async () => {
@@ -1190,9 +1201,8 @@ describe('composition timing', () => {
     expect(text(c)).toBe(md);
   });
 
-  it('restores exactly when a composition removes one of a doubled letter', async () => {
+  it('tracks deleting one of a doubled letter during composition as a deletion (#7506)', async () => {
     const { c, hints } = await open('hello world\n');
-    const before = c.view.state.doc;
     const p = posOf(c, 'hello', 3);
     select(c, p);
     c.beginComposition();
@@ -1201,8 +1211,8 @@ describe('composition timing', () => {
     c.view.dispatch(tr);
     c.endComposition();
     c.settleComposition();
-    expect(hints).toEqual(['generic']);
-    expect(c.view.state.doc.eq(before)).toBe(true);
+    expect(hints).toEqual([]);
+    expect(text(c)).toBe('hel{--l--}o world\n');
   });
 
   it('records a composed letter that repeats its neighbour as one insertion', async () => {
@@ -1228,6 +1238,7 @@ describe('preset plugins', () => {
     'criticPaste',
     'criticPolicy',
     'criticTrack',
+    'criticUnmarked',
     'criticUi',
     'plugin', // the review keymap (controller.ts)
     'MILKDOWN_VIEW_CLEAR',

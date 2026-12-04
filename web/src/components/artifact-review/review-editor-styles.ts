@@ -417,4 +417,145 @@ export const reviewEditorStyles = css`
   .link-card-open sl-icon {
     font-size: 0.75rem;
   }
+
+  /* Out-of-mark edit highlights, right-margin red flags, and revert popover (ptone/scion#7506). */
+  .editor-shell {
+    position: relative;
+  }
+  .editor-shell.has-oom .ProseMirror {
+    padding-right: 3rem;
+  }
+  .ProseMirror .oom-span {
+    background: var(--sl-color-danger-100, #fee2e2);
+    border-bottom: 2px wavy var(--sl-color-danger-600, #dc2626);
+    border-radius: var(--scion-radius-sm);
+  }
+  .ProseMirror .oom-span-active {
+    background: var(--sl-color-danger-200, #fecaca);
+    outline: 2px solid var(--sl-color-danger-600, #dc2626);
+    outline-offset: 1px;
+  }
+  .ProseMirror .oom-caret {
+    display: inline-block;
+    width: 0;
+    height: 1.1em;
+    vertical-align: text-bottom;
+    border-left: 2px solid var(--sl-color-danger-600, #dc2626);
+    margin: 0 1px;
+  }
+  .ProseMirror .oom-caret-active {
+    border-left-width: 3px;
+    box-shadow: 0 0 0 2px var(--sl-color-danger-200, #fecaca);
+  }
+  .oom-margin {
+    position: absolute;
+    top: 0;
+    right: 0.35rem;
+    bottom: 0;
+    width: 2.25rem;
+    pointer-events: none;
+  }
+  .oom-flag {
+    position: absolute;
+    right: 0;
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.15rem;
+    min-width: 1.75rem;
+    min-height: 1.75rem;
+    padding: 0.2rem 0.35rem;
+    border: 1px solid var(--sl-color-danger-300, #fca5a5);
+    border-radius: var(--scion-radius-sm);
+    background: var(--sl-color-danger-50, #fef2f2);
+    color: var(--sl-color-danger-600, #dc2626);
+    font: inherit;
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    box-shadow: var(--sl-shadow-x-small, 0 1px 2px rgba(15, 23, 42, 0.08));
+  }
+  .oom-flag:hover,
+  .oom-flag.active {
+    background: var(--sl-color-danger-600, #dc2626);
+    border-color: var(--sl-color-danger-700, #b91c1c);
+    color: var(--sl-color-neutral-0, #fff);
+  }
+  .oom-flag:focus-visible {
+    outline: 2px solid var(--sl-color-danger-600, #dc2626);
+    outline-offset: 2px;
+  }
+  @media (pointer: coarse) {
+    .editor-shell.has-oom .ProseMirror {
+      padding-right: 3.25rem;
+    }
+    .oom-margin {
+      width: 2.5rem;
+    }
+    .oom-flag {
+      min-width: 2rem;
+      min-height: 2rem;
+    }
+  }
+  sl-popup.oom-popup {
+    z-index: 11;
+  }
+  .oom-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    max-width: min(22rem, calc(100vw - 2rem));
+    background: var(--scion-surface, #fff);
+    color: var(--scion-text, #0f172a);
+    border: 1px solid var(--sl-color-danger-300, #fca5a5);
+    border-radius: calc(var(--scion-radius) * 0.9);
+    box-shadow: var(--sl-shadow-medium, 0 4px 16px rgba(15, 23, 42, 0.16));
+    padding: 0.55rem 0.75rem;
+    font-size: 0.8125rem;
+    line-height: 1.4;
+  }
+  .oom-card-title {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-weight: 600;
+    color: var(--sl-color-danger-700, #b91c1c);
+    font-size: 0.75rem;
+  }
+  .oom-card-detail {
+    font-family: var(--scion-font-mono, ui-monospace, monospace);
+    font-size: 0.75rem;
+    color: var(--scion-text-muted, #64748b);
+    overflow-wrap: anywhere;
+  }
+  .oom-card-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.4rem;
+  }
+  .oom-revert-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.25rem 0.6rem;
+    border: 1px solid var(--sl-color-danger-600, #dc2626);
+    border-radius: var(--scion-radius-sm);
+    background: var(--sl-color-danger-600, #dc2626);
+    color: var(--sl-color-neutral-0, #fff);
+    font: inherit;
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .oom-revert-btn:hover {
+    background: var(--sl-color-danger-700, #b91c1c);
+    border-color: var(--sl-color-danger-700, #b91c1c);
+  }
+  .oom-revert-btn:focus-visible {
+    outline: 2px solid var(--sl-color-danger-600, #dc2626);
+    outline-offset: 2px;
+  }
 `;

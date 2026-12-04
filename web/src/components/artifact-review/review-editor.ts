@@ -39,6 +39,7 @@ import { customElement, property, query, state } from 'lit/decorators.js';
 import { styleMap } from 'lit/directives/style-map.js';
 
 import type { ArtifactFile } from '../../client/artifacts.js';
+import type { OutOfMarkEdit } from '../../utils/critic-unmarked.js';
 import { ReviewController, followsLink } from './editor/controller.js';
 import type { ActiveLink, NoteRequest } from './editor/controller.js';
 import { isMacPlatform } from '../../utils/platform.js';
@@ -97,9 +98,15 @@ export class ScionReviewEditor extends LitElement {
    * below it when it scrolls them into view.
    */
   @property({ attribute: false }) scrollInset = 0;
+  /** Out-of-mark edits to highlight and flag in the right margin (ptone/scion#7506). */
+  @property({ attribute: false }) outOfMarkEdits: OutOfMarkEdit[] = [];
+  /** 0-based index of the currently focused out-of-mark edit, or -1. */
+  @property({ type: Number }) activeOutOfMarkIndex = -1;
 
   @state() private card: CardState | null = null;
   @state() private linkCard: LinkCardState | null = null;
+  @state() private flagTops: number[] = [];
+  @state() private openOomIndex: number | null = null;
 
   @query('.editor-root') private root?: HTMLElement;
   @query('.link-card') private linkCardEl?: HTMLElement;
@@ -151,6 +158,12 @@ export class ScionReviewEditor extends LitElement {
       this.open(this.content);
     }
     if (changed.has('scrollInset')) this.applyScrollInset();
+    if ((changed.has('outOfMarkEdits') || changed.has('activeOutOfMarkIndex')) && this.controller) {
+      if (this.openOomIndex !== null && this.openOomIndex >= this.outOfMarkEdits.length) {
+        this.openOomIndex = null;
+      }
+      this.syncOutOfMarkEdits();
+    }
   }
 
   /**
@@ -234,6 +247,7 @@ export class ScionReviewEditor extends LitElement {
     this.known = text;
     this.lastReported = text;
     if (this.controller.load(text, this.baseContent)) {
+      this.syncOutOfMarkEdits();
       this.emit('review-ready', {});
       if (this.controller.baseFailClosed) {
         this.emit('review-hint', { kind: 'unmarked-source' });
@@ -275,6 +289,90 @@ export class ScionReviewEditor extends LitElement {
   /** Moves keyboard focus into the document. */
   focusEditor(): void {
     this.controller?.focus();
+  }
+
+  /**
+   * Scrolls the i-th out-of-mark edit into view, highlights it, and opens its
+   * per-flag revert popover (ptone/scion#7506).
+   */
+  revealOutOfMarkEdit(index: number): void {
+    if (index < 0 || index >= this.outOfMarkEdits.length) return;
+    this.activeOutOfMarkIndex = index;
+    this.openOomIndex = index;
+    if (this.controller) {
+      this.syncOutOfMarkEdits();
+      this.controller.revealOutOfMarkEdit(index);
+    }
+  }
+
+  private syncOutOfMarkEdits(): void {
+    if (!this.controller) return;
+    const source = this.known || this.content;
+    this.controller.setOutOfMarkEdits(this.outOfMarkEdits, source, this.activeOutOfMarkIndex);
+    this.measureFlagTops();
+  }
+
+  private measureFlagTops(): void {
+    const count = this.outOfMarkEdits.length;
+    if (count === 0) {
+      if (this.flagTops.length > 0) this.flagTops = [];
+      return;
+    }
+    const rootRect = this.root?.getBoundingClientRect();
+    const tops: number[] = [];
+    let prevBottom = -Infinity;
+    for (let i = 0; i < count; i++) {
+      const marker = this.root?.querySelector(`[data-oom-index="${i}"]`) as HTMLElement | null;
+      let y = i * 32 + 12;
+      if (marker && rootRect && rootRect.height > 0) {
+        const r = marker.getBoundingClientRect();
+        if (r.height > 0 || r.top > 0) {
+          y = Math.max(4, Math.round(r.top - rootRect.top));
+        }
+      }
+      if (y < prevBottom + 4) y = prevBottom + 4;
+      tops.push(y);
+      prevBottom = y + 28;
+    }
+    this.flagTops = tops;
+  }
+
+  private onFlagClick(index: number): void {
+    this.openOomIndex = this.openOomIndex === index ? null : index;
+    this.emit('review-select-unmarked', { index });
+    if (this.openOomIndex !== null) {
+      this.controller?.revealOutOfMarkEdit(index);
+    }
+  }
+
+  private onRevertFlag(index: number): void {
+    const edit = this.outOfMarkEdits[index];
+    if (!edit) return;
+    this.openOomIndex = null;
+    this.emit('review-revert-unmarked', { edit, index });
+  }
+
+  private oomSummary(edit: OutOfMarkEdit): { title: string; detail: string } {
+    const clip = (s: string): string => {
+      const oneLine = s.replace(/\n/g, '↵');
+      return oneLine.length > 48 ? `${oneLine.slice(0, 47)}…` : oneLine;
+    };
+    if (edit.kind === 'deleted') {
+      return {
+        title: `Deleted text outside marks (line ${edit.line})`,
+        detail: `Removed: "${clip(edit.expected)}"`,
+      };
+    }
+    if (edit.kind === 'inserted') {
+      return {
+        title: `Added text outside marks (line ${edit.line})`,
+        detail: `Added: "${clip(edit.actual)}"`,
+      };
+    }
+    return {
+      title: `Changed text outside marks (line ${edit.line})`,
+      detail: `"${clip(edit.expected)}" → "${clip(edit.actual)}"`,
+    };
   }
 
   private emit(name: string, detail: object): void {
@@ -435,14 +533,72 @@ export class ScionReviewEditor extends LitElement {
   };
 
   override render(): TemplateResult {
+    const hasOom = this.outOfMarkEdits.length > 0;
+    const openEdit =
+      this.openOomIndex !== null ? (this.outOfMarkEdits[this.openOomIndex] ?? null) : null;
+    const openFlagAnchor =
+      this.openOomIndex !== null
+        ? this.renderRoot.querySelector(`.oom-flag[data-flag-index="${this.openOomIndex}"]`)
+        : null;
+    const openSummary = openEdit ? this.oomSummary(openEdit) : null;
     return html`
       <span id="mode-note" class="visually-hidden"
         >Suggest mode: your edits are recorded as suggestions.</span
       >
-      <div
-        class="editor-root"
-        style=${styleMap({ '--review-scroll-inset': `${this.insetTop}px` })}
-      ></div>
+      <div class="editor-shell ${hasOom ? 'has-oom' : ''}">
+        <div
+          class="editor-root"
+          style=${styleMap({ '--review-scroll-inset': `${this.insetTop}px` })}
+        ></div>
+        ${hasOom
+          ? html`<div class="oom-margin" role="region" aria-label="Out-of-mark edit flags">
+              ${this.outOfMarkEdits.map((edit, idx) => {
+                const top = this.flagTops[idx] ?? idx * 32 + 12;
+                const active = idx === this.activeOutOfMarkIndex;
+                return html`<button
+                  type="button"
+                  class="oom-flag ${active ? 'active' : ''}"
+                  data-flag-index=${idx}
+                  style=${styleMap({ top: `${top}px` })}
+                  aria-label=${`Out-of-mark edit ${idx + 1} of ${this.outOfMarkEdits.length} on line ${edit.line}`}
+                  aria-current=${active ? 'location' : nothing}
+                  @click=${(): void => this.onFlagClick(idx)}
+                >
+                  <sl-icon name="flag-fill" aria-hidden="true"></sl-icon>
+                </button>`;
+              })}
+            </div>`
+          : nothing}
+      </div>
+      ${openEdit && openSummary
+        ? html`<sl-popup
+            class="oom-popup"
+            active
+            placement="left-start"
+            distance="6"
+            flip
+            shift
+            .anchor=${openFlagAnchor ?? undefined}
+          >
+            <div class="oom-card" role="dialog" aria-label="Out-of-mark edit">
+              <div class="oom-card-title">
+                <sl-icon name="flag-fill" aria-hidden="true"></sl-icon>
+                ${openSummary.title}
+              </div>
+              <div class="oom-card-detail">${openSummary.detail}</div>
+              <div class="oom-card-actions">
+                <button
+                  type="button"
+                  class="oom-revert-btn"
+                  @click=${(): void => this.onRevertFlag(this.openOomIndex!)}
+                >
+                  <sl-icon name="arrow-counterclockwise" aria-hidden="true"></sl-icon>
+                  Revert
+                </button>
+              </div>
+            </div>
+          </sl-popup>`
+        : nothing}
       ${this.card
         ? html`<sl-popup
             class="comment-popup"
