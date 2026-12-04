@@ -855,12 +855,14 @@ func TestHeartbeat_RedriveTriggerWithoutInitRunID_OldImageSequence(t *testing.T)
 	}, 5*time.Second, 25*time.Millisecond, "heartbeat completing !accepts -> accepts transition must trigger redrive even without InitRunID")
 }
 
-// TestRowlessWake_ArtifactNotices_StillDispatchWhenInitializing verifies that
-// rowless artifact notices (explicit wake, deferred wake goroutine, review
-// auto-wake, dismiss auto-wake, transfer auto-wake) fall back to buffered
-// broker dispatch rather than dropping or failing when the woken agent stays
-// running/initializing past wakeReadyTimeout.
-func TestRowlessWake_ArtifactNotices_StillDispatchWhenInitializing(t *testing.T) {
+// TestReadyHold_ArtifactNotices_PersistHoldAndRedriveOnReady verifies that
+// artifact notices (explicit wake, deferred wake goroutine, review auto-wake,
+// dismiss auto-wake, transfer auto-wake) persist an internal Option A
+// store.Message row (ConversationID=="", Channel=="artifact-review"), enter
+// durable hold_kind=ready instead of pushing into broker memory when the woken
+// agent stays running/initializing past wakeReadyTimeout, and redrive exactly
+// once when the agent reports ready (ptone/scion#10417).
+func TestReadyHold_ArtifactNotices_PersistHoldAndRedriveOnReady(t *testing.T) {
 	origTimeout := wakeReadyTimeout
 	wakeReadyTimeout = 1200 * time.Millisecond
 	t.Cleanup(func() { wakeReadyTimeout = origTimeout })
@@ -882,8 +884,63 @@ func TestRowlessWake_ArtifactNotices_StillDispatchWhenInitializing(t *testing.T)
 		}()
 	}
 
+	findHeldArtifactNotice := func(t *testing.T, s store.Store, agentID string) store.Message {
+		t.Helper()
+		var found store.Message
+		require.Eventually(t, func() bool {
+			res, err := s.ListMessages(context.Background(), store.MessageFilter{
+				RecipientID: agentID,
+				Channel:     reservedArtifactReviewChannel,
+			}, store.ListOptions{Limit: 10})
+			if err != nil || len(res.Items) != 1 {
+				return false
+			}
+			m := res.Items[0]
+			if m.DispatchState != store.MessageDispatchAwaitingSession || m.HoldKind != store.MessageHoldKindReady {
+				return false
+			}
+			found = m
+			return true
+		}, 5*time.Second, 25*time.Millisecond, "expected exactly one held artifact-notice row with hold_kind=ready")
+		assert.Equal(t, artifactNoticeSender, found.Sender)
+		assert.Equal(t, artifactNoticeSenderID, found.SenderID)
+		assert.Equal(t, messages.TypeSystem, found.Type)
+		assert.Equal(t, reservedArtifactReviewChannel, found.Channel)
+		assert.Empty(t, found.ConversationID, "Option A: internal artifact notice must not attach to a human conversation")
+		return found
+	}
+
+	triggerReadyAndAssertRedrivenOnce := func(t *testing.T, srv *Server, s store.Store, disp *wakeRecordingDispatcher, agentID, msgID string) {
+		t.Helper()
+		assert.Empty(t, disp.getCalls(), "must not dispatch into broker memory while initializing")
+
+		a1Rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentID+"/status", map[string]any{
+			"activity": string(state.ActivityIdle),
+		})
+		require.Equal(t, http.StatusOK, a1Rec.Code, "body=%s", a1Rec.Body.String())
+
+		require.Eventually(t, func() bool {
+			return len(disp.getCalls()) == 1
+		}, 5*time.Second, 25*time.Millisecond, "ready-held artifact notice must redrive once on A1 idle")
+
+		calls := disp.getCalls()
+		require.Len(t, calls, 1)
+		require.NotNil(t, calls[0].StructuredMessage)
+		assert.Equal(t, msgID, calls[0].StructuredMessage.StoredMessageID)
+		assert.Equal(t, artifactNoticeSender, calls[0].StructuredMessage.Sender)
+		assert.Equal(t, artifactNoticeSenderID, calls[0].StructuredMessage.SenderID)
+		assert.Equal(t, reservedArtifactReviewChannel, calls[0].StructuredMessage.Channel)
+		assert.Equal(t, messages.SystemCategoryArtifactReview, calls[0].StructuredMessage.Metadata["system_category"])
+
+		after, err := s.GetMessage(context.Background(), msgID)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchDispatched, after.DispatchState)
+	}
+
 	t.Run("explicit_wake_review_notice", func(t *testing.T) {
 		srv, s, agent := createWakeTestFixtures(t, string(state.PhaseSuspended))
+		_, err := s.SetAgentRunID(context.Background(), agent.ID, "run-art-explicit", nil)
+		require.NoError(t, err)
 		disp := &wakeRecordingDispatcher{}
 		srv.SetDispatcher(disp)
 		markInitializingOnStart(s, agent.ID)
@@ -899,16 +956,19 @@ func TestRowlessWake_ArtifactNotices_StillDispatchWhenInitializing(t *testing.T)
 			Wake:         true,
 		})
 		require.NotNil(t, info)
-		assert.Equal(t, artifacts.ReviewDeliveryWoken, info.Status, "explicit wake staying initializing must still deliver, not report WakeFailed")
-		assert.Len(t, disp.getCalls(), 1, "review notice must reach dispatcher exactly once")
+		assert.Equal(t, artifacts.ReviewDeliveryWaking, info.Status, "held explicit-wake review must report Waking")
+		heldMsg := findHeldArtifactNotice(t, s, agent.ID)
+		triggerReadyAndAssertRedrivenOnce(t, srv, s, disp, agent.ID, heldMsg.ID)
 	})
 
 	t.Run("deferred_wake_review_notice_goroutine", func(t *testing.T) {
 		srv, s, agent := createWakeTestFixtures(t, string(state.PhaseSuspended))
+		ctx := context.Background()
+		_, err := s.SetAgentRunID(ctx, agent.ID, "run-art-deferred", nil)
+		require.NoError(t, err)
 		disp := &wakeRecordingDispatcher{}
 		srv.SetDispatcher(disp)
 		t.Cleanup(srv.waitAutoWakeIdle)
-		ctx := context.Background()
 
 		// Hold an active start claim so wakeAgentForDMAuthorized returns WakeDeferred,
 		// entering the deferred-wake goroutine in notifyArtifactReviewWithDelivery.
@@ -937,13 +997,14 @@ func TestRowlessWake_ArtifactNotices_StillDispatchWhenInitializing(t *testing.T)
 		require.NotNil(t, info)
 		assert.Equal(t, artifacts.ReviewDeliveryWaking, info.Status)
 
-		require.Eventually(t, func() bool {
-			return len(disp.getCalls()) == 1
-		}, 5*time.Second, 25*time.Millisecond, "deferred-wake review notice must still reach dispatcher once")
+		heldMsg := findHeldArtifactNotice(t, s, agent.ID)
+		triggerReadyAndAssertRedrivenOnce(t, srv, s, disp, agent.ID, heldMsg.ID)
 	})
 
 	t.Run("auto_wake_review_notice", func(t *testing.T) {
 		srv, s, agent := createWakeTestFixtures(t, string(state.PhaseRunning))
+		_, err := s.SetAgentRunID(context.Background(), agent.ID, "run-art-aw-review", nil)
+		require.NoError(t, err)
 		setIdleSuspendExperiment(t, srv, true)
 		awSuspendFor(t, s, agent, state.SuspendReasonIdle)
 		disp := &wakeRecordingDispatcher{}
@@ -960,13 +1021,14 @@ func TestRowlessWake_ArtifactNotices_StillDispatchWhenInitializing(t *testing.T)
 		}))
 		require.True(t, ok)
 
-		require.Eventually(t, func() bool {
-			return len(disp.getCalls()) == 1
-		}, 5*time.Second, 25*time.Millisecond, "auto-wake review notice must still reach dispatcher once")
+		heldMsg := findHeldArtifactNotice(t, s, agent.ID)
+		triggerReadyAndAssertRedrivenOnce(t, srv, s, disp, agent.ID, heldMsg.ID)
 	})
 
 	t.Run("auto_wake_dismiss_notice", func(t *testing.T) {
 		srv, s, agent := createWakeTestFixtures(t, string(state.PhaseRunning))
+		_, err := s.SetAgentRunID(context.Background(), agent.ID, "run-art-aw-dismiss", nil)
+		require.NoError(t, err)
 		setIdleSuspendExperiment(t, srv, true)
 		awSuspendFor(t, s, agent, state.SuspendReasonIdle)
 		disp := &wakeRecordingDispatcher{}
@@ -977,13 +1039,14 @@ func TestRowlessWake_ArtifactNotices_StillDispatchWhenInitializing(t *testing.T)
 		ok := srv.queueAutoWake(agent, srv.artifactReviewDismissAutoWakeItem("art-4", agent.ID, "review dismissed"))
 		require.True(t, ok)
 
-		require.Eventually(t, func() bool {
-			return len(disp.getCalls()) == 1
-		}, 5*time.Second, 25*time.Millisecond, "auto-wake dismiss notice must still reach dispatcher once")
+		heldMsg := findHeldArtifactNotice(t, s, agent.ID)
+		triggerReadyAndAssertRedrivenOnce(t, srv, s, disp, agent.ID, heldMsg.ID)
 	})
 
 	t.Run("auto_wake_transfer_notice", func(t *testing.T) {
 		srv, s, agent := createWakeTestFixtures(t, string(state.PhaseRunning))
+		_, err := s.SetAgentRunID(context.Background(), agent.ID, "run-art-aw-transfer", nil)
+		require.NoError(t, err)
 		setIdleSuspendExperiment(t, srv, true)
 		awSuspendFor(t, s, agent, state.SuspendReasonIdle)
 		disp := &wakeRecordingDispatcher{}
@@ -994,9 +1057,47 @@ func TestRowlessWake_ArtifactNotices_StillDispatchWhenInitializing(t *testing.T)
 		ok := srv.queueAutoWake(agent, srv.artifactTransferAutoWakeItem("art-5", agent.ID, "ownership transferred"))
 		require.True(t, ok)
 
+		heldMsg := findHeldArtifactNotice(t, s, agent.ID)
+		triggerReadyAndAssertRedrivenOnce(t, srv, s, disp, agent.ID, heldMsg.ID)
+	})
+
+	t.Run("redrive_withholds_when_agent_held_while_awaiting_ready", func(t *testing.T) {
+		srv, s, agent := createWakeTestFixtures(t, string(state.PhaseRunning))
+		ctx := context.Background()
+		_, err := s.SetAgentRunID(ctx, agent.ID, "run-art-held-redrive", nil)
+		require.NoError(t, err)
+		setIdleSuspendExperiment(t, srv, true)
+		awSuspendFor(t, s, agent, state.SuspendReasonIdle)
+		disp := &wakeRecordingDispatcher{}
+		srv.SetDispatcher(disp)
+		t.Cleanup(srv.waitAutoWakeIdle)
+		markInitializingOnStart(s, agent.ID)
+
+		ok := srv.queueAutoWake(agent, srv.artifactTransferAutoWakeItem("art-6", agent.ID, "ownership transferred"))
+		require.True(t, ok)
+
+		heldMsg := findHeldArtifactNotice(t, s, agent.ID)
+		assert.Empty(t, disp.getCalls())
+
+		// Place the agent on hold while the notice is awaiting readiness.
+		holdAgentFor(t, s, agent.ID, agent.ProjectID, tid("art-ready-hold-root"))
+
+		// Agent reports ready: redrive must fail closed without dispatching.
+		a1Rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/status", map[string]any{
+			"activity": string(state.ActivityIdle),
+		})
+		require.Equal(t, http.StatusOK, a1Rec.Code, "body=%s", a1Rec.Body.String())
+
 		require.Eventually(t, func() bool {
-			return len(disp.getCalls()) == 1
-		}, 5*time.Second, 25*time.Millisecond, "auto-wake transfer notice must still reach dispatcher once")
+			m, gerr := s.GetMessage(ctx, heldMsg.ID)
+			return gerr == nil && m.DispatchState == store.MessageDispatchFailed
+		}, 5*time.Second, 25*time.Millisecond, "held agent must fail closed on artifact-notice redrive")
+		assert.Empty(t, disp.getCalls(), "held agent must never receive redriven artifact notice")
+	})
+
+	t.Run("reserved_artifact_review_channel_rejected_on_ingress", func(t *testing.T) {
+		assert.True(t, isReservedSchedulerChannel(reservedArtifactReviewChannel))
+		assert.True(t, isReservedSchedulerChannel("ARTIFACT-REVIEW"))
 	})
 }
 

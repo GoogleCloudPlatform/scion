@@ -1033,6 +1033,11 @@ func (s *Server) processClaimedHeldRow(
 			s.reholdOrFailClaimedRow(ctx, agentID, row)
 			return claimedRowReheldTransient
 		}
+	} else if isArtifactNoticeMessageRow(row) {
+		if sm.Metadata == nil {
+			sm.Metadata = make(map[string]string, 1)
+		}
+		sm.Metadata["system_category"] = messages.SystemCategoryArtifactReview
 	} else if shouldTranslateHeldWebMentions(row) {
 		if mentionTransientErr := s.enrichHeldWebMentions(ctx, row, sm, webMentionCache); mentionTransientErr != nil || ctx.Err() != nil {
 			errToLog := mentionTransientErr
@@ -1672,6 +1677,20 @@ func (s *Server) revalidateHeldMessageSender(ctx context.Context, row *store.Mes
 		return s.revalidateCommandResponseHeldMessage(ctx, row, target)
 	}
 
+	// 1c. Hub-emitted artifact review, review-request dismiss, or ownership
+	// transfer notice: selected ONLY from hub-recorded immutable provenance
+	// (system + system:artifact-notice + TypeSystem + reservedArtifactReviewChannel
+	// + no delegation fields; ptone/scion#10417). External callers cannot set
+	// Sender="system" or reservedArtifactReviewChannel. Re-check agent hold
+	// state so an agent placed on hold while awaiting readiness does not receive
+	// the notice.
+	if isArtifactNoticeMessageRow(row) {
+		if row.DelegationGrantID != "" || row.AuthorizingUserID != "" {
+			return false, nil
+		}
+		return s.revalidateArtifactNoticeHeldMessage(ctx, row, target)
+	}
+
 	// 2. Delegated agent sender (AuthorizingUserID / DelegationGrantID set).
 	if row.DelegationGrantID != "" || row.AuthorizingUserID != "" {
 		return s.revalidateDelegatedHeldMessage(ctx, row, target)
@@ -1701,6 +1720,23 @@ func (s *Server) revalidateHeldMessageSender(ctx context.Context, row *store.Mes
 	}
 
 	return false, nil
+}
+
+func (s *Server) revalidateArtifactNoticeHeldMessage(ctx context.Context, row *store.Message, target *store.Agent) (bool, error) {
+	if row == nil || target == nil || target.ID == "" || !target.DeletedAt.IsZero() || reincarnationInFlight(target) {
+		return false, nil
+	}
+	if row.RecipientID != "" && row.RecipientID != target.ID {
+		return false, nil
+	}
+	held, err := s.agentHeld(ctx, target.ID)
+	if err != nil {
+		return false, fmt.Errorf("artifact notice target hold lookup: %w", err)
+	}
+	if held {
+		return false, nil
+	}
+	return true, nil
 }
 
 func (s *Server) revalidateCommandResponseHeldMessage(ctx context.Context, row *store.Message, target *store.Agent) (bool, error) {

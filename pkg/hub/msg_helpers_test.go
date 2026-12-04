@@ -133,12 +133,12 @@ var effectCallSiteClassifications = []effectCallSiteEntry{
 	{file: "messagebroker.go", function: "publishDeliveryUnconfirmed", symbol: "dispatchMarkedAgentMessage",
 		class: "exempt", reason: "derivative: delivery-unconfirmed notice to original sender"},
 
-	// artifacts_review.go: deliverArtifactReview — derivative notice
+	// artifacts_review.go: deliverArtifactReviewNotice — derivative notice
 	// (ptone/scion#3229). Sent after the artifact service finalized a review
 	// version for a request-authenticated reviewer who could write the
 	// artifact; it goes to the artifact's owning agent, as "system", with
 	// a body built from the reference alone.
-	{file: "artifacts_review.go", function: "deliverArtifactReview", symbol: "dispatchWithBrokerRetry",
+	{file: "artifacts_review.go", function: "deliverArtifactReviewNotice", symbol: "dispatchWithBrokerRetry",
 		class: "exempt", reason: "derivative: review notice to the artifact's owning agent after an authorized finalize"},
 
 	// artifacts_review.go: dispatchReviewRequestDismissNotice — derivative notice

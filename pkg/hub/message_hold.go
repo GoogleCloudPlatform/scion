@@ -32,6 +32,17 @@ import (
 // allowed to set it (REQ-1 defense-in-depth alongside ScheduledEventID).
 const reservedSchedulerChannel = "scheduler"
 
+// reservedArtifactReviewChannel, artifactNoticeSender, and artifactNoticeSenderID
+// are the immutable hub-only provenance tuple stamped exclusively by
+// persistArtifactNoticeMessage for artifact review, review-request dismiss, and
+// ownership transfer notices (ptone/scion#10417). External/client/agent/broker
+// callers are never allowed to set reservedArtifactReviewChannel.
+const (
+	reservedArtifactReviewChannel = "artifact-review"
+	artifactNoticeSender          = "system"
+	artifactNoticeSenderID        = "system:artifact-notice"
+)
+
 // holdFailReasonPrepareFailed is the fixed failure reason recorded when
 // PrepareOrHoldMessage fails before broker dispatch (ptone/scion#7881,
 // A2-S8, RV3-N2), preventing store error strings from reaching senders.
@@ -43,7 +54,17 @@ var (
 )
 
 func isReservedSchedulerChannel(ch string) bool {
-	return strings.EqualFold(strings.TrimSpace(ch), reservedSchedulerChannel)
+	trimmed := strings.TrimSpace(ch)
+	return strings.EqualFold(trimmed, reservedSchedulerChannel) ||
+		strings.EqualFold(trimmed, reservedArtifactReviewChannel)
+}
+
+func isArtifactNoticeMessageRow(row *store.Message) bool {
+	return row != nil &&
+		row.Sender == artifactNoticeSender &&
+		row.SenderID == artifactNoticeSenderID &&
+		row.Type == messages.TypeSystem &&
+		row.Channel == reservedArtifactReviewChannel
 }
 
 // holdOrDispatch enforces the per-agent awaiting_session hold gate before a
@@ -325,4 +346,51 @@ func (s *Server) persistScheduledMessageEvent(
 	}
 	structuredMsg.StoredMessageID = storeMsg.ID
 	return storeMsg, nil
+}
+
+// persistArtifactNoticeMessage persists an internal agent-delivery store.Message
+// row for a hub-authored artifact review, review-request dismiss, or ownership
+// transfer notice so it participates in Phase 2A's durable hold_kind=ready hold
+// and redrive without appearing in human conversation timelines (ptone/scion#10417,
+// visibility option A: ConversationID is intentionally empty and Channel is the
+// reserved hub-only reservedArtifactReviewChannel).
+func (s *Server) persistArtifactNoticeMessage(
+	ctx context.Context,
+	agent *store.Agent,
+	text string,
+	structuredMsg *messages.StructuredMessage,
+) (*store.Message, error) {
+	createdAt := time.Now().UTC()
+	recipProjID := agent.ProjectID
+	storeMsg := &store.Message{
+		ID:                 api.NewUUID(),
+		ProjectID:          agent.ProjectID,
+		Sender:             artifactNoticeSender,
+		SenderID:           artifactNoticeSenderID,
+		Recipient:          structuredMsg.Recipient,
+		RecipientID:        agent.ID,
+		RecipientProjectID: &recipProjID,
+		Msg:                text,
+		Type:               messages.TypeSystem,
+		AgentID:            agent.ID,
+		Channel:            reservedArtifactReviewChannel,
+		DispatchState:      store.MessageDispatchDispatched,
+		CreatedAt:          createdAt,
+	}
+	if err := s.store.CreateMessage(ctx, storeMsg); err != nil {
+		return nil, fmt.Errorf("failed to persist artifact notice: %w", err)
+	}
+	structuredMsg.StoredMessageID = storeMsg.ID
+	return storeMsg, nil
+}
+
+func newArtifactNoticeStructuredMessage(agent *store.Agent, text string, storeMsg *store.Message) *messages.StructuredMessage {
+	msg := messages.NewSystemMessage(artifactNoticeSender, "agent:"+agent.Slug, text, messages.SystemCategoryArtifactReview)
+	msg.SenderID = artifactNoticeSenderID
+	msg.RecipientID = agent.ID
+	msg.Channel = reservedArtifactReviewChannel
+	if storeMsg != nil {
+		msg.StoredMessageID = storeMsg.ID
+	}
+	return msg
 }
