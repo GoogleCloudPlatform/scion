@@ -706,7 +706,7 @@ func (s *Server) getTemplateV2(w http.ResponseWriter, r *http.Request, id string
 	// A denial reads as 404 (ptone/scion#1916), matching the skill fix: a
 	// template a caller may not read must not be distinguishable from one
 	// that does not exist.
-	if !s.authorizeTemplateReadRoute(w, r, template) {
+	if !s.authorizeTemplateReadRoute(w, r, template, true) {
 		return
 	}
 
@@ -1066,7 +1066,7 @@ func (s *Server) handleTemplateDownload(w http.ResponseWriter, r *http.Request, 
 
 	// SECURITY-GATE: authorize read access to this template's files. A
 	// denial reads as 404 (ptone/scion#1916), matching getTemplateV2.
-	if !s.authorizeTemplateReadRoute(w, r, template) {
+	if !s.authorizeTemplateReadRoute(w, r, template, true) {
 		return
 	}
 	if agentIdent := GetAgentIdentityFromContext(ctx); agentIdent != nil && s.agentStanding(ctx, agentIdent.ID()) != nil {
@@ -1103,6 +1103,9 @@ func (s *Server) handleTemplateDownload(w http.ResponseWriter, r *http.Request, 
 	if stor.Provider() == storage.ProviderLocal {
 		hubURL := s.requestBaseURL(r)
 		downloadURLs = rewriteLocalTemplateDownloadURLs(downloadURLs, hubURL, id, isBlobLayout(template))
+		if GetBrokerIdentityFromContext(ctx) != nil && template.Scope == store.TemplateScopeUser {
+			downloadURLs = appendAgentIDToDownloadURLs(downloadURLs, r.URL.Query().Get(api.AgentIDQueryParam))
+		}
 	}
 
 	response := DownloadResponse{
@@ -1442,10 +1445,18 @@ func templateUserScopeResource(userIdent UserIdentity) Resource {
 // exception here instead — the same way catalogListReadBatch
 // (authorized_list.go) applies it to list — keeps list and this per-ID read
 // in agreement without widening what CheckAccess itself grants an agent.
-func (s *Server) authorizeTemplateReadRoute(w http.ResponseWriter, r *http.Request, template *store.Template) bool {
+// When allowAgentBound is true (per-ID get, download, and single-file read,
+// but not directory listing), a broker whose signed request carries ?agentId=
+// naming a live agent assigned to that broker with AppliedConfig.TemplateID
+// matching this user-scoped template is also admitted
+// (brokerMayReadUserTemplateForAgent, ptone/scion#5770).
+func (s *Server) authorizeTemplateReadRoute(w http.ResponseWriter, r *http.Request, template *store.Template, allowAgentBound bool) bool {
 	ctx := r.Context()
 	if broker := GetBrokerIdentityFromContext(ctx); broker != nil {
 		if s.brokerMayReadCatalogResource(ctx, broker, template.Scope, template.ScopeID) {
+			return true
+		}
+		if allowAgentBound && s.brokerMayReadUserTemplateForAgent(ctx, broker, template, r.URL.Query().Get(api.AgentIDQueryParam)) {
 			return true
 		}
 		NotFound(w, "Template")

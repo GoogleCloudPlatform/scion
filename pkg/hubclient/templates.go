@@ -22,6 +22,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 )
@@ -292,9 +293,32 @@ func (s *templateService) List(ctx context.Context, opts *ListTemplatesOptions) 
 	}, nil
 }
 
+type templateAgentIDCtxKey struct{}
+
+// WithTemplateAgentID attaches the Hub agent UUID to ctx so broker template
+// reads (Get and RequestDownloadURLs) include ?agentId=<id> in the signed
+// request for agent-bound user-scoped template authorization (ptone/scion#5770).
+func WithTemplateAgentID(ctx context.Context, agentID string) context.Context {
+	if agentID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, templateAgentIDCtxKey{}, agentID)
+}
+
+func templateAgentIDQuerySuffix(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	agentID, _ := ctx.Value(templateAgentIDCtxKey{}).(string)
+	if agentID == "" {
+		return ""
+	}
+	return "?" + api.AgentIDQueryParam + "=" + url.QueryEscape(agentID)
+}
+
 // Get returns a single template by ID.
 func (s *templateService) Get(ctx context.Context, templateID string) (*Template, error) {
-	resp, err := s.c.get(ctx, "/api/v1/templates/"+url.PathEscape(templateID), nil)
+	resp, err := s.c.get(ctx, "/api/v1/templates/"+url.PathEscape(templateID)+templateAgentIDQuerySuffix(ctx), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -369,7 +393,7 @@ func (s *templateService) Finalize(ctx context.Context, templateID string, manif
 
 // RequestDownloadURLs requests signed URLs for downloading template files.
 func (s *templateService) RequestDownloadURLs(ctx context.Context, templateID string) (*DownloadResponse, error) {
-	resp, err := s.c.get(ctx, "/api/v1/templates/"+url.PathEscape(templateID)+"/download", nil)
+	resp, err := s.c.get(ctx, "/api/v1/templates/"+url.PathEscape(templateID)+"/download"+templateAgentIDQuerySuffix(ctx), nil)
 	if err != nil {
 		return nil, err
 	}

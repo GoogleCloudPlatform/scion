@@ -232,3 +232,54 @@ func TestTemplate_AgentConfigDecodes(t *testing.T) {
 		t.Errorf("AgentConfig = %+v, want model opus, message_mode owner", tmpl.AgentConfig)
 	}
 }
+
+func TestTemplateService_WithTemplateAgentID(t *testing.T) {
+	var gotQueries []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotQueries = append(gotQueries, r.URL.Path+"?"+r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/templates/tmpl-1":
+			_ = json.NewEncoder(w).Encode(Template{ID: "tmpl-1", Name: "user-tpl"})
+		case "/api/v1/templates/tmpl-1/download":
+			_ = json.NewEncoder(w).Encode(DownloadResponse{Files: []DownloadURLInfo{{Path: "scion-agent.yaml", URL: "https://example.invalid/f"}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client, err := New(server.URL)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	ctxWithAgent := WithTemplateAgentID(context.Background(), "agent-uuid-123")
+	if _, err := client.Templates().Get(ctxWithAgent, "tmpl-1"); err != nil {
+		t.Fatalf("Get with agentId: %v", err)
+	}
+	if _, err := client.Templates().RequestDownloadURLs(ctxWithAgent, "tmpl-1"); err != nil {
+		t.Fatalf("RequestDownloadURLs with agentId: %v", err)
+	}
+	if _, err := client.Templates().Get(context.Background(), "tmpl-1"); err != nil {
+		t.Fatalf("Get without agentId: %v", err)
+	}
+	if _, err := client.Templates().RequestDownloadURLs(WithTemplateAgentID(context.Background(), ""), "tmpl-1"); err != nil {
+		t.Fatalf("RequestDownloadURLs with empty agentId: %v", err)
+	}
+
+	want := []string{
+		"/api/v1/templates/tmpl-1?agentId=agent-uuid-123",
+		"/api/v1/templates/tmpl-1/download?agentId=agent-uuid-123",
+		"/api/v1/templates/tmpl-1?",
+		"/api/v1/templates/tmpl-1/download?",
+	}
+	if len(gotQueries) != len(want) {
+		t.Fatalf("got %d requests %v, want %v", len(gotQueries), gotQueries, want)
+	}
+	for i := range want {
+		if gotQueries[i] != want[i] {
+			t.Errorf("request[%d] = %q, want %q", i, gotQueries[i], want[i])
+		}
+	}
+}

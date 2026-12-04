@@ -25,11 +25,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -300,4 +304,250 @@ func TestBrokerCatalogScope_ProviderProvisioningStillWorks(t *testing.T) {
 	brokerCtx := contextWithBrokerIdentity(context.Background(), NewBrokerIdentity(f.broker.ID))
 	allowed := f.srv.authorizeResolvedTemplate(brokerCtx, NewAuthenticatedUser("irrelevant", "", "", "", "cli"), tpl)
 	assert.True(t, allowed, "a provider broker must still be able to hydrate its own project's template at agent-create time")
+}
+
+// ============================================================================
+// ptone/scion#5770: agent-bound broker reads of user-scoped templates.
+// An HMAC-authenticated broker may read a user-scoped template on per-ID read
+// routes (GET, /download, /files/{path}) only when its signed request carries
+// ?agentId=<id> naming a live, non-halted agent assigned to that broker whose
+// Hub-recorded AppliedConfig.TemplateID matches the template ID. Directory
+// listing (/files) and template list (/templates) remain denied.
+// ============================================================================
+
+func (f *brokerScopeFixture) asSpecificBroker(t *testing.T, brokerID string, secret []byte, method, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, bytes.NewReader(nil))
+	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
+	nonce := "catscope-nonce-" + uuid.New().String()
+	req.Header.Set(HeaderBrokerID, brokerID)
+	req.Header.Set(HeaderTimestamp, timestamp)
+	req.Header.Set(HeaderNonce, nonce)
+	svc := f.srv.brokerAuthService
+	require.NotNil(t, svc, "broker auth service must be configured")
+	mac := hmac.New(sha256.New, secret)
+	mac.Write(svc.buildCanonicalString(req, timestamp, nonce))
+	req.Header.Set(HeaderSignature, base64.StdEncoding.EncodeToString(mac.Sum(nil)))
+	rec := httptest.NewRecorder()
+	f.srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func (f *brokerScopeFixture) mustCreateExtraBroker(t *testing.T, name string) (*store.RuntimeBroker, []byte) {
+	t.Helper()
+	ctx := context.Background()
+	secret := []byte("extra-broker-secret-32-bytes!!!")
+	b := &store.RuntimeBroker{
+		ID: tid(name), Name: name, Slug: name,
+		Status: store.BrokerStatusOnline, AutoProvide: true, Created: time.Now(), Updated: time.Now(),
+	}
+	require.NoError(t, f.store.CreateRuntimeBroker(ctx, b))
+	require.NoError(t, f.store.CreateBrokerSecret(ctx, &store.BrokerSecret{
+		BrokerID: b.ID, SecretKey: secret, Algorithm: store.BrokerSecretAlgorithmHMACSHA256, Status: store.BrokerSecretStatusActive,
+	}))
+	return b, secret
+}
+
+func mustCreateSyncedUserTemplate(t *testing.T, f *brokerScopeFixture, name, ownerID string, fileContent []byte) *store.Template {
+	t.Helper()
+	ctx := context.Background()
+	stor, err := storage.NewLocal(storage.Config{
+		Provider:  storage.ProviderLocal,
+		Bucket:    "test-bucket",
+		LocalPath: t.TempDir(),
+	})
+	require.NoError(t, err)
+	f.srv.SetStorage(stor)
+
+	storagePath := storage.TemplateStoragePath(f.srv.HubID(), store.TemplateScopeUser, ownerID, name)
+	filePath := "scion-agent.yaml"
+	_, err = stor.Upload(ctx, storagePath+"/"+filePath, bytes.NewReader(fileContent), storage.UploadOptions{ContentType: "text/yaml"})
+	require.NoError(t, err)
+
+	hash := transfer.HashBytes(fileContent)
+	tpl := &store.Template{
+		ID:          tid(name),
+		Slug:        name,
+		Name:        name,
+		Scope:       store.TemplateScopeUser,
+		ScopeID:     ownerID,
+		OwnerID:     ownerID,
+		Status:      store.TemplateStatusActive,
+		Harness:     "claude",
+		StoragePath: storagePath,
+		ContentHash: hash,
+		Files: []store.TemplateFile{
+			{Path: filePath, Size: int64(len(fileContent)), Hash: hash, Mode: "0644"},
+		},
+		Created: time.Now(),
+		Updated: time.Now(),
+	}
+	require.NoError(t, f.store.CreateTemplate(ctx, tpl))
+	return tpl
+}
+
+func mustCreateBrokerAgent(t *testing.T, s store.Store, name, projectID, brokerID, templateID, phase string, pinnedBrokerID string) *store.Agent {
+	t.Helper()
+	a := &store.Agent{
+		ID:              tid(name),
+		Slug:            name,
+		Name:            name,
+		ProjectID:       projectID,
+		RuntimeBrokerID: brokerID,
+		Phase:           phase,
+		AppliedConfig: &store.AgentAppliedConfig{
+			TemplateID: templateID,
+		},
+		Created: time.Now(),
+		Updated: time.Now(),
+	}
+	if pinnedBrokerID != "" {
+		a.PinnedRuntimeBrokerID = pinnedBrokerID
+		a.PinnedRuntimeTargetID = "docker-default"
+		a.PinnedRuntimeTargetType = "docker"
+	}
+	require.NoError(t, s.CreateAgent(context.Background(), a))
+	return a
+}
+
+func TestBrokerCatalogScope_UserTemplate_LegacyBrokerAgentBoundAllowed(t *testing.T) {
+	f := setupBrokerScopeTest(t)
+	ownerID := tid("utpl-legacy-owner")
+	wantBytes := []byte("harness: claude\n")
+	tpl := mustCreateSyncedUserTemplate(t, f, "utpl-legacy-tpl", ownerID, wantBytes)
+
+	for _, phase := range []string{
+		string(state.PhaseCreated),
+		string(state.PhaseRunning),
+		string(state.PhaseStopped),
+		string(state.PhaseSuspended),
+	} {
+		t.Run("phase_"+phase, func(t *testing.T) {
+			agent := mustCreateBrokerAgent(t, f.store, "utpl-legacy-agent-"+phase, f.projP.ID, f.broker.ID, tpl.ID, phase, "")
+
+			// 1. Metadata GET succeeds with bound agentId.
+			rec := f.asBroker(t, http.MethodGet, "/api/v1/templates/"+tpl.ID+"?agentId="+agent.ID)
+			require.Equal(t, http.StatusOK, rec.Code, "legacy broker must read user-scoped template for assigned agent; got: %s", rec.Body.String())
+
+			// 2. Download URLs succeed and propagate agentId onto local proxy URLs.
+			dlRec := f.asBroker(t, http.MethodGet, "/api/v1/templates/"+tpl.ID+"/download?agentId="+agent.ID)
+			require.Equal(t, http.StatusOK, dlRec.Code, "legacy broker must obtain download URLs for assigned agent; got: %s", dlRec.Body.String())
+			var dlResp DownloadResponse
+			require.NoError(t, json.Unmarshal(dlRec.Body.Bytes(), &dlResp))
+			require.Len(t, dlResp.Files, 1)
+
+			parsed, err := url.Parse(dlResp.Files[0].URL)
+			require.NoError(t, err)
+			assert.Equal(t, agent.ID, parsed.Query().Get("agentId"), "rewritten local download URL must carry agentId")
+
+			// 3. Single-file fetch via rewritten URL succeeds.
+			fileRec := f.asBroker(t, http.MethodGet, parsed.RequestURI())
+			require.Equal(t, http.StatusOK, fileRec.Code, "legacy broker must download file via rewritten URL; got: %s", fileRec.Body.String())
+			assert.Equal(t, wantBytes, fileRec.Body.Bytes())
+		})
+	}
+}
+
+func TestBrokerCatalogScope_UserTemplate_FlatBrokerAgentBoundAllowed(t *testing.T) {
+	f := setupBrokerScopeTest(t)
+	flatBroker, flatSecret := f.mustCreateExtraBroker(t, "utpl-flat-broker")
+	ownerID := tid("utpl-flat-owner")
+	wantBytes := []byte("harness: gemini\n")
+	tpl := mustCreateSyncedUserTemplate(t, f, "utpl-flat-tpl", ownerID, wantBytes)
+	agent := mustCreateBrokerAgent(t, f.store, "utpl-flat-agent", f.projP.ID, flatBroker.ID, tpl.ID, string(state.PhaseCreated), flatBroker.ID)
+
+	rec := f.asSpecificBroker(t, flatBroker.ID, flatSecret, http.MethodGet, "/api/v1/templates/"+tpl.ID+"?agentId="+agent.ID)
+	require.Equal(t, http.StatusOK, rec.Code, "flat broker must read user-scoped template for pinned agent; got: %s", rec.Body.String())
+
+	dlRec := f.asSpecificBroker(t, flatBroker.ID, flatSecret, http.MethodGet, "/api/v1/templates/"+tpl.ID+"/download?agentId="+agent.ID)
+	require.Equal(t, http.StatusOK, dlRec.Code, "flat broker must obtain download URLs for pinned agent; got: %s", dlRec.Body.String())
+
+	fileRec := f.asSpecificBroker(t, flatBroker.ID, flatSecret, http.MethodGet, "/api/v1/templates/"+tpl.ID+"/files/scion-agent.yaml?raw=1&agentId="+agent.ID)
+	require.Equal(t, http.StatusOK, fileRec.Code, "flat broker must download file for pinned agent; got: %s", fileRec.Body.String())
+	assert.Equal(t, wantBytes, fileRec.Body.Bytes())
+}
+
+func TestBrokerCatalogScope_UserTemplate_AgentBoundNegativeCases(t *testing.T) {
+	f := setupBrokerScopeTest(t)
+	otherBroker, otherSecret := f.mustCreateExtraBroker(t, "utpl-neg-other-broker")
+	aliceID := tid("utpl-neg-alice")
+	bobID := tid("utpl-neg-bob")
+
+	aliceTpl := mustCreateSyncedUserTemplate(t, f, "utpl-neg-alice-tpl", aliceID, []byte("harness: claude\n"))
+	bobTpl := mustCreateScopeTemplate(t, f.store, "utpl-neg-bob-tpl", store.TemplateScopeUser, bobID, bobID)
+	aliceOtherTpl := mustCreateScopeTemplate(t, f.store, "utpl-neg-alice-other-tpl", store.TemplateScopeUser, aliceID, aliceID)
+
+	liveAgent := mustCreateBrokerAgent(t, f.store, "utpl-neg-live-agent", f.projP.ID, f.broker.ID, aliceTpl.ID, string(state.PhaseRunning), "")
+	haltedAgent := mustCreateBrokerAgent(t, f.store, "utpl-neg-halted-agent", f.projP.ID, f.broker.ID, aliceTpl.ID, string(state.PhaseHalted), "")
+	inconsistentPinAgent := mustCreateBrokerAgent(t, f.store, "utpl-neg-badpin-agent", f.projP.ID, f.broker.ID, aliceTpl.ID, string(state.PhaseRunning), otherBroker.ID)
+
+	deletedAgent := mustCreateBrokerAgent(t, f.store, "utpl-neg-deleted-agent", f.projP.ID, f.broker.ID, aliceTpl.ID, string(state.PhaseStopped), "")
+	deletedAt := time.Now().UTC()
+	n, err := f.store.UpdateAgentDeletion(context.Background(), deletedAgent.ID, store.DeletionPredicate{}, store.DeletionFields{DeletedAt: &deletedAt})
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+
+	t.Run("unbound_read_denied", func(t *testing.T) {
+		assert.Equal(t, http.StatusNotFound, f.asBroker(t, http.MethodGet, "/api/v1/templates/"+aliceTpl.ID).Code)
+		assert.Equal(t, http.StatusNotFound, f.asBroker(t, http.MethodGet, "/api/v1/templates/"+aliceTpl.ID+"/download").Code)
+		assert.Equal(t, http.StatusNotFound, f.asBroker(t, http.MethodGet, "/api/v1/templates/"+aliceTpl.ID+"/files/scion-agent.yaml?raw=1").Code)
+	})
+
+	t.Run("directory_listing_denied_even_with_valid_agent", func(t *testing.T) {
+		rec := f.asBroker(t, http.MethodGet, "/api/v1/templates/"+aliceTpl.ID+"/files?agentId="+liveAgent.ID)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "GET /templates/{id}/files directory listing must remain denied for agent-bound broker reads")
+	})
+
+	t.Run("template_list_excludes_user_template_even_with_agentId", func(t *testing.T) {
+		rec := f.asBroker(t, http.MethodGet, "/api/v1/templates?agentId="+liveAgent.ID)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var resp ListTemplatesResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		for _, tpl := range resp.Templates {
+			assert.NotEqual(t, aliceTpl.ID, tpl.ID, "list must never return user-scoped templates to a broker")
+		}
+	})
+
+	t.Run("wrong_broker_denied", func(t *testing.T) {
+		assert.Equal(t, http.StatusNotFound, f.asSpecificBroker(t, otherBroker.ID, otherSecret, http.MethodGet, "/api/v1/templates/"+aliceTpl.ID+"?agentId="+liveAgent.ID).Code)
+		assert.Equal(t, http.StatusNotFound, f.asSpecificBroker(t, otherBroker.ID, otherSecret, http.MethodGet, "/api/v1/templates/"+aliceTpl.ID+"/download?agentId="+liveAgent.ID).Code)
+		assert.Equal(t, http.StatusNotFound, f.asSpecificBroker(t, otherBroker.ID, otherSecret, http.MethodGet, "/api/v1/templates/"+aliceTpl.ID+"/files/scion-agent.yaml?raw=1&agentId="+liveAgent.ID).Code)
+	})
+
+	t.Run("inconsistent_flat_pin_denied", func(t *testing.T) {
+		rec := f.asBroker(t, http.MethodGet, "/api/v1/templates/"+aliceTpl.ID+"?agentId="+inconsistentPinAgent.ID)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "broker with mismatched PinnedRuntimeBrokerID must be denied")
+	})
+
+	t.Run("halted_agent_denied", func(t *testing.T) {
+		rec := f.asBroker(t, http.MethodGet, "/api/v1/templates/"+aliceTpl.ID+"?agentId="+haltedAgent.ID)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "halted agent must not authorize user-scoped template reads")
+	})
+
+	t.Run("soft_deleted_agent_denied", func(t *testing.T) {
+		rec := f.asBroker(t, http.MethodGet, "/api/v1/templates/"+aliceTpl.ID+"?agentId="+deletedAgent.ID)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "soft-deleted agent must not authorize user-scoped template reads")
+	})
+
+	t.Run("nonexistent_agent_denied", func(t *testing.T) {
+		rec := f.asBroker(t, http.MethodGet, "/api/v1/templates/"+aliceTpl.ID+"?agentId="+tid("utpl-neg-missing-agent"))
+		assert.Equal(t, http.StatusNotFound, rec.Code)
+	})
+
+	t.Run("mismatched_template_same_owner_denied", func(t *testing.T) {
+		rec := f.asBroker(t, http.MethodGet, "/api/v1/templates/"+aliceOtherTpl.ID+"?agentId="+liveAgent.ID)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "agent bound to tpl A must not authorize reading tpl B")
+	})
+
+	t.Run("other_users_template_denied", func(t *testing.T) {
+		rec := f.asBroker(t, http.MethodGet, "/api/v1/templates/"+bobTpl.ID+"?agentId="+liveAgent.ID)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "agent bound to Alice's template must not authorize reading Bob's template")
+	})
+
+	t.Run("project_scoped_template_non_provider_still_denied_with_agentId", func(t *testing.T) {
+		projQTpl := mustCreateScopeTemplate(t, f.store, "utpl-neg-projq-tpl", store.TemplateScopeProject, f.projQ.ID, aliceID)
+		projQAgent := mustCreateBrokerAgent(t, f.store, "utpl-neg-projq-agent", f.projQ.ID, f.broker.ID, projQTpl.ID, string(state.PhaseRunning), "")
+		rec := f.asBroker(t, http.MethodGet, "/api/v1/templates/"+projQTpl.ID+"?agentId="+projQAgent.ID)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "agent-bound exemption applies only to user-scoped templates; non-provider project scope stays denied")
+	})
 }

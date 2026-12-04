@@ -195,6 +195,7 @@ var requestPathSites = []requestPathSite{
 	{"storage_helpers.go", "rewriteLocalDownloadURLs", "URL(bare)", 2, "not a request URL: a signed storage URL field"},
 	{"storage_helpers.go", "rewriteLocalUploadURLs", "URL(bare)", 2, "not a request URL: a signed storage URL field"},
 	{"template_blobs.go", "Server.generateBlobRowDownloadURLs", "URL(bare)", 1, "not a request URL: a signed storage URL field"},
+	{"template_blobs.go", "appendAgentIDToDownloadURLs", "URL(bare)", 2, "not a request URL: a signed storage URL field"},
 	{"template_blobs.go", "generateStagingUploadURLs", "URL(bare)", 3, "not a request URL: a signed storage URL field"},
 	{"template_blobs.go", "rewriteLocalBlobDownloadURLs", "URL(bare)", 2, "not a request URL: a signed storage URL field"},
 	{"template_handlers.go", "Server.handleTemplateByIDV2", "URL.Path", 1, "routing: extracts ids and sub-routes"},
