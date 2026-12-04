@@ -125,3 +125,70 @@ func TestProgramEval_L1_RefusesNonObjectRootActivation(t *testing.T) {
 		})
 	}
 }
+
+// TestMeasureContainerCost_NestedObject_I1 pins ptone/scion#10022 I1:
+// equality over nested declared objects charges container-walk cost proportional
+// to object field count and string byte sizes (parity with checkContainerWalkBound).
+func TestMeasureContainerCost_NestedObject_I1(t *testing.T) {
+	env := celengine.Environment{
+		Name:    "i1_cost",
+		Version: 1,
+		Types: []celengine.ObjectTypeDecl{
+			{
+				Name: "i1_cost.Inner",
+				Fields: map[string]celengine.Type{
+					"body": celengine.String(),
+				},
+			},
+			{
+				Name: "i1_cost.Message",
+				Fields: map[string]celengine.Type{
+					"id":    celengine.String(),
+					"inner": celengine.Object("i1_cost.Inner"),
+				},
+			},
+		},
+		Variables: []celengine.Variable{
+			{Name: "a", Type: celengine.Object("i1_cost.Message")},
+			{Name: "b", Type: celengine.Object("i1_cost.Message")},
+		},
+		Macros: celengine.MacrosStandard,
+	}
+
+	eng, err := celengine.New(env, celengine.DefaultLimits(), celengine.DefaultCacheConfig())
+	require.NoError(t, err)
+
+	prog, err := eng.Compile(`a == b`, celengine.Kind{Name: "filter", Result: celengine.Bool()})
+	require.NoError(t, err)
+
+	small := &oracleObjectVal{
+		typeName: "i1_cost.Message",
+		fields: map[string]any{
+			"id": "m1",
+			"inner": &oracleObjectVal{
+				typeName: "i1_cost.Inner",
+				fields:   map[string]any{"body": "hi"},
+			},
+		},
+	}
+	bigBody := make([]byte, 4096)
+	for i := range bigBody {
+		bigBody[i] = 'x'
+	}
+	large := &oracleObjectVal{
+		typeName: "i1_cost.Message",
+		fields: map[string]any{
+			"id": "m1",
+			"inner": &oracleObjectVal{
+				typeName: "i1_cost.Inner",
+				fields:   map[string]any{"body": string(bigBody)},
+			},
+		},
+	}
+
+	_, statsSmall, err := prog.Eval(context.Background(), map[string]any{"a": small, "b": small})
+	require.NoError(t, err)
+	_, statsLarge, err := prog.Eval(context.Background(), map[string]any{"a": large, "b": large})
+	require.NoError(t, err)
+	assert.Greater(t, statsLarge.Cost, statsSmall.Cost, "I1: larger nested Message object equality must incur higher measured cost")
+}

@@ -2640,6 +2640,10 @@ func deepCopyActivationValue(v any) (any, error) {
 	switch x := v.(type) {
 	case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, string, time.Time, time.Duration:
 		return x, nil
+	case celengine.ObjectValue:
+		// Declared CEL ObjectValue instances (e.g. *rulefacts.Object) are immutable
+		// by contract and safe to share across chain steps without copying.
+		return x, nil
 	case map[string]any:
 		return deepCopyActivationMap(x)
 	case map[string]bool:

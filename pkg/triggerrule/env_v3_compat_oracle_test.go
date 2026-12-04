@@ -221,10 +221,33 @@ func TestTriggerEnvV3_ReactionEvent_A4(t *testing.T) {
 	require.True(t, ok)
 	assert.False(t, msgObj.Has("body"), "A4: reaction message must not carry body")
 
-	// Compile & evaluate against triggerrule v3 engine.
+	// Compile & evaluate against triggerrule v3 engine using the serialized FactsJSON snapshot.
+	snapBytes, err := rulefacts.MarshalTriggerChatSnapshot(facts)
+	require.NoError(t, err)
+
 	rules, err := triggerrule.NewDefault()
+	require.NoError(t, err)
+
+	act, err := triggerrule.NewActivation(hubfire.FireEvent{
+		ID:         "ev-react-1",
+		ProjectID:  "proj-1",
+		SourceKind: "chat",
+		SourceID:   "c-1",
+		Type:       "chat.message.reaction",
+		Subject:    "chat:c-1",
+		OccurredAt: now,
+		ReceivedAt: now,
+		FactsJSON:  snapBytes,
+	}, hubfire.FireTriggerRef{ID: "tr-react", Name: "react-trig"})
 	require.NoError(t, err)
 
 	expr := `event.message.kind == "reaction" && event.message.reaction.type == "reaction.added" && event.message.reaction.emoji_name == "+1" && !has(event.message.body)`
 	require.NoError(t, rules.CompileMatch(context.Background(), triggerrule.Rule{Dialect: ruleengine.DialectCEL, Expr: expr}))
+	matched, evalErr := rules.Match(context.Background(), celengine.CacheScope{ID: "tr-react", Revision: 1}, triggerrule.Rule{Dialect: ruleengine.DialectCEL, Expr: expr}, act)
+	require.NoError(t, evalErr)
+	assert.True(t, matched, "A4: reaction event must match kind==reaction with message.reaction and no body")
+
+	textGuardMatched, evalErr := rules.Match(context.Background(), celengine.CacheScope{ID: "tr-react", Revision: 1}, triggerrule.Rule{Dialect: ruleengine.DialectCEL, Expr: `event.message.kind == "text"`}, act)
+	require.NoError(t, evalErr)
+	assert.False(t, textGuardMatched, "A4: text-guarded rule must not match reaction")
 }

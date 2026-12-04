@@ -28,6 +28,7 @@ const (
 	modulePath     = "github.com/GoogleCloudPlatform/scion"
 	celEnginePath  = modulePath + "/pkg/celengine"
 	ruleEnginePath = modulePath + "/pkg/ruleengine"
+	ruleFactsPath  = modulePath + "/pkg/rulefacts"
 	hubfirePath    = modulePath + "/pkg/hub/hubfire"
 )
 
@@ -57,6 +58,7 @@ func TestLeafImports(t *testing.T) {
 	allowedInModule := map[string]bool{
 		celEnginePath:  true,
 		ruleEnginePath: true,
+		ruleFactsPath:  true,
 		hubfirePath:    true,
 	}
 	dir := filepath.Join(root, "pkg", "triggerrule")

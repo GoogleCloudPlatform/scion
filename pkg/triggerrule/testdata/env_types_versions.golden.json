@@ -1,0 +1,203 @@
+{
+  "trigger@v3": {
+    "env_name": "trigger",
+    "version": 3,
+    "declarations": [
+      {
+        "name": "event",
+        "type": "object(trigger.Event)"
+      },
+      {
+        "name": "trigger",
+        "type": "map(string, dyn)"
+      }
+    ],
+    "types": [
+      {
+        "name": "trigger.Event",
+        "fields": {
+          "actor": "object(trigger_chat.End)",
+          "attributes": "map(string, string)",
+          "id": "string",
+          "lists": "map(string, list(string))",
+          "message": "object(trigger_chat.Message)",
+          "occurred_at": "timestamp",
+          "payload": "map(string, dyn)",
+          "received_at": "timestamp",
+          "source": "object(trigger_chat.EventSource)",
+          "subject": "string",
+          "target": "object(trigger_chat.End)",
+          "type": "string"
+        }
+      },
+      {
+        "name": "trigger_chat.Conversation",
+        "fields": {
+          "agent_count": "int",
+          "agent_participant_ids": "list(string)",
+          "id": "string",
+          "kind": "string",
+          "project_id": "string",
+          "ref": "string",
+          "surface": "string",
+          "thread_id": "string",
+          "user_count": "int",
+          "user_participant_ids": "list(string)"
+        }
+      },
+      {
+        "name": "trigger_chat.Delivery",
+        "fields": {
+          "copy": "bool",
+          "cross_project": "bool",
+          "delegated": "bool",
+          "surface": "string",
+          "via": "string"
+        }
+      },
+      {
+        "name": "trigger_chat.End",
+        "fields": {
+          "attributes": "object(trigger_chat.EndAttributes)",
+          "created_by": "object(trigger_chat.PrincipalRef)",
+          "id": "string",
+          "kind": "string",
+          "project_id": "string",
+          "root_user_id": "string",
+          "slug": "string"
+        }
+      },
+      {
+        "name": "trigger_chat.EndAttributes",
+        "fields": {
+          "labels": "map(string, string)",
+          "name": "string",
+          "template": "string",
+          "template_id": "string",
+          "template_lookup": "string",
+          "template_version": "string"
+        }
+      },
+      {
+        "name": "trigger_chat.Event",
+        "fields": {
+          "event_id": "string",
+          "event_type": "string",
+          "external": "object(trigger_chat.EventExternal)",
+          "fire_id": "string",
+          "reason": "string",
+          "schedule": "object(trigger_chat.EventSchedule)",
+          "source": "object(trigger_chat.EventSource)",
+          "status": "string",
+          "subject": "string",
+          "templated_vars": "list(string)",
+          "trigger": "object(trigger_chat.EventTrigger)",
+          "type": "string"
+        }
+      },
+      {
+        "name": "trigger_chat.EventExternal",
+        "fields": {
+          "bytes": "int",
+          "present": "bool",
+          "truncated": "bool",
+          "verified": "string"
+        }
+      },
+      {
+        "name": "trigger_chat.EventSchedule",
+        "fields": {
+          "event_id": "string",
+          "fire_at": "timestamp",
+          "id": "string",
+          "name": "string"
+        }
+      },
+      {
+        "name": "trigger_chat.EventSource",
+        "fields": {
+          "id": "string",
+          "kind": "string",
+          "name": "string"
+        }
+      },
+      {
+        "name": "trigger_chat.EventTrigger",
+        "fields": {
+          "id": "string",
+          "name": "string"
+        }
+      },
+      {
+        "name": "trigger_chat.Interaction",
+        "fields": {
+          "count": "int",
+          "kind": "string"
+        }
+      },
+      {
+        "name": "trigger_chat.Mentions",
+        "fields": {
+          "agent_count": "int",
+          "agent_ids": "list(string)",
+          "user_count": "int",
+          "user_ids": "list(string)"
+        }
+      },
+      {
+        "name": "trigger_chat.Message",
+        "fields": {
+          "artifact_count": "int",
+          "attachment_count": "int",
+          "body": "string",
+          "body_source": "string",
+          "body_truncated": "bool",
+          "bytes": "int",
+          "context": "object(trigger_chat.MessageContext)",
+          "created_at": "timestamp",
+          "event": "object(trigger_chat.Event)",
+          "has_choices": "bool",
+          "id": "string",
+          "intent": "string",
+          "interaction": "object(trigger_chat.Interaction)",
+          "kind": "string",
+          "origin": "string",
+          "reaction": "object(trigger_chat.Reaction)",
+          "system": "object(trigger_chat.SystemInfo)",
+          "type": "string",
+          "urgent": "bool"
+        }
+      },
+      {
+        "name": "trigger_chat.MessageContext",
+        "fields": {
+          "conversation": "object(trigger_chat.Conversation)",
+          "delivery": "object(trigger_chat.Delivery)",
+          "mentions": "object(trigger_chat.Mentions)"
+        }
+      },
+      {
+        "name": "trigger_chat.PrincipalRef",
+        "fields": {
+          "id": "string",
+          "kind": "string"
+        }
+      },
+      {
+        "name": "trigger_chat.Reaction",
+        "fields": {
+          "emoji": "string",
+          "emoji_name": "string",
+          "target_message_id": "string",
+          "type": "string"
+        }
+      },
+      {
+        "name": "trigger_chat.SystemInfo",
+        "fields": {
+          "category": "string"
+        }
+      }
+    ]
+  }
+}

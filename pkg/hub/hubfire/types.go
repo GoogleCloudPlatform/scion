@@ -114,6 +114,8 @@ type FireEvent struct {
 	PayloadPreview []byte           // first 16 KiB preview for overflow events, used only for external_payload
 	PayloadBytes   int              // full body size in bytes (used for overflow events)
 	PayloadRef     string           // non-empty when the full body is stored out of line in pkg/storage (§8)
+	FactsJSON      []byte           // bounded serialized ProjectObjects(trigger_chat) snapshot for chat events (R4-1 [D1])
+	Origin         string           // principal-derived origin ("user" | "agent" | ...) for chat events (R4-1 prefilter)
 	Trigger        *FireTriggerRef  // populated when fired by a trigger
 	Schedule       *FireScheduleRef // populated when fired by a schedule (§8.4)
 }
