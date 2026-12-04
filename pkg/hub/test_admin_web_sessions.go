@@ -264,9 +264,9 @@ func (s *Server) testAdminCredentialIssuer(w http.ResponseWriter, r *http.Reques
 		if st == nil {
 			return deny("workload delegation state missing", "")
 		}
-		switch st.delegation.EffectiveGrantorKind() {
+		switch st.Delegation().EffectiveGrantorKind() {
 		case store.DelegationGrantorHuman:
-			if st.offlineGatePassed || st.offline != nil {
+			if st.OfflineGatePassed() || st.Offline() != nil {
 				return deny("workload delegation state inconsistent with its grantor kind", "")
 			}
 		default:
@@ -305,7 +305,7 @@ func (s *Server) testAdminCredentialIssuer(w http.ResponseWriter, r *http.Reques
 		}
 	case CredentialKindWorkloadDelegation:
 		st := workloadDelegationCaller(ctx)
-		if st == nil || testIdentityDelegationScopes[st.delegation.Scope].adminKind != spec.kind || !testAdminDelegationManages(st, u) {
+		if st == nil || testIdentityDelegationScopes[st.Delegation().Scope].adminKind != spec.kind || !testAdminDelegationManages(st, u) {
 			return deny("workload delegation does not cover this admin-kind identity", "")
 		}
 	default:

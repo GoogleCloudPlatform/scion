@@ -110,18 +110,6 @@ func offlineAdminPermissionAdmitted(permission string) bool {
 	return permission == permissionTestIdentityIssueAdmin
 }
 
-// offlineAdminScopeAdmitted reports whether scope is the offline hub-admin
-// scope: never a super-admin variant (checked first), otherwise only the
-// one canonical scope, byte for byte.
-func offlineAdminScopeAdmitted(scope string) bool {
-	if store.IsSuperAdminIssueVariant(scope) {
-		return false
-	}
-	// store.TestInfraOfflineAdminDelegationScope is the same scope;
-	// TestOfflineAdminDelegation_Constants pins that.
-	return scope == testIdentityDelegationAdminScope
-}
-
 // offlineAdminDelegationsOn reports whether the offline hub-admin
 // delegation setting is on (immutable after New).
 func (s *Server) offlineAdminDelegationsOn() bool {
@@ -145,11 +133,11 @@ type offlineAdminState struct {
 // setting is on; and the offline gate passes again on tx at the admin
 // level. It returns errTestAdminIssuerNotLive on any failure, a store
 // error as is.
-func (s *Server) recheckOfflineAdminDelegationGrantor(ctx context.Context, tx store.Store, st *workloadDelegationState, permission string) error {
+func (s *Server) recheckOfflineAdminDelegationGrantor(ctx context.Context, tx store.Store, st *WorkloadDelegationState, permission string) error {
 	if !offlineAdminPermissionAdmitted(permission) {
 		return fmt.Errorf("%w: permission %q is not delegable offline", errTestAdminIssuerNotLive, permission)
 	}
-	if st == nil || st.delegation == nil || !st.offlineGatePassed || st.offline == nil || !st.offline.adminScope {
+	if st == nil || st.Delegation() == nil || !st.OfflineGatePassed() || st.Offline() == nil || !st.Offline().AdminScope() {
 		return fmt.Errorf("%w: no passed offline hub-admin gate for this request", errTestAdminIssuerNotLive)
 	}
 	if !s.offlineAdminDelegationsOn() {
@@ -158,7 +146,7 @@ func (s *Server) recheckOfflineAdminDelegationGrantor(ctx context.Context, tx st
 	if s.workloadIssuer == nil {
 		return fmt.Errorf("%w: no workload issuer", errTestAdminIssuerNotLive)
 	}
-	d, err := tx.GetTestIdentityDelegation(ctx, st.delegation.ID)
+	d, err := tx.GetTestIdentityDelegation(ctx, st.Delegation().ID)
 	if errors.Is(err, store.ErrNotFound) {
 		return fmt.Errorf("%w: delegation not found", errTestAdminIssuerNotLive)
 	}
@@ -170,14 +158,14 @@ func (s *Server) recheckOfflineAdminDelegationGrantor(ctx context.Context, tx st
 		return fmt.Errorf("%w: delegation grantor kind is not offline", errTestAdminIssuerNotLive)
 	case !offlineAdminScopeAdmitted(d.Scope):
 		return fmt.Errorf("%w: delegation scope is not the offline hub-admin scope", errTestAdminIssuerNotLive)
-	case d.GrantorID != st.delegation.GrantorID:
+	case d.GrantorID != st.Delegation().GrantorID:
 		return fmt.Errorf("%w: delegation grantor changed", errTestAdminIssuerNotLive)
 	}
 	facts, refusal := s.workloadIssuer.offlineGrantorGate(ctx, tx, d)
 	if refusal != nil {
 		return fmt.Errorf("%w: %s", errTestAdminIssuerNotLive, refusal.reason)
 	}
-	if facts == nil || !facts.adminScope || !facts.level.IsAdminLevel() {
+	if facts == nil || !facts.AdminScope() || !TestMode(facts.Level()).IsAdminLevel() {
 		return fmt.Errorf("%w: the hub does not run --test-mode at admin or above", errTestAdminIssuerNotLive)
 	}
 	return nil

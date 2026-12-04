@@ -103,6 +103,38 @@ func TestViewAsMemberClamp_AppliesOnEveryClampPath(t *testing.T) {
 		requireMemberView(t, got)
 	})
 
+	t.Run("hubClampBindingsForUser", func(t *testing.T) {
+		ctrl, err := hubClampBindingsForUser(ctx, s, nil, admin.ID, raw)
+		require.NoError(t, err)
+		assert.Contains(t, systemRoleNames(t, ctrl), store.SystemRoleSuperAdmin, "control: no marker, no clamp (nil authz)")
+		got, err := hubClampBindingsForUser(vam, s, nil, admin.ID, raw)
+		require.NoError(t, err)
+		requireMemberView(t, got)
+
+		ctrl, err = hubClampBindingsForUser(ctx, s, srv.authzService, admin.ID, raw)
+		require.NoError(t, err)
+		assert.Contains(t, systemRoleNames(t, ctrl), store.SystemRoleSuperAdmin, "control: no marker, no clamp (with authz)")
+		got, err = hubClampBindingsForUser(vam, s, srv.authzService, admin.ID, raw)
+		require.NoError(t, err)
+		requireMemberView(t, got)
+	})
+
+	t.Run("hubClampTestIdentityBindings", func(t *testing.T) {
+		ctrl, err := hubClampTestIdentityBindings(ctx, s, nil, principals, raw)
+		require.NoError(t, err)
+		assert.Contains(t, systemRoleNames(t, ctrl), store.SystemRoleSuperAdmin, "control: no marker, no clamp (nil authz)")
+		got, err := hubClampTestIdentityBindings(vam, s, nil, principals, raw)
+		require.NoError(t, err)
+		requireMemberView(t, got)
+
+		ctrl, err = hubClampTestIdentityBindings(ctx, s, srv.authzService, principals, raw)
+		require.NoError(t, err)
+		assert.Contains(t, systemRoleNames(t, ctrl), store.SystemRoleSuperAdmin, "control: no marker, no clamp (with authz)")
+		got, err = hubClampTestIdentityBindings(vam, s, srv.authzService, principals, raw)
+		require.NoError(t, err)
+		requireMemberView(t, got)
+	})
+
 	t.Run("nil authz and nil callers grant nothing", func(t *testing.T) {
 		got, err := clampTestIdentityBindings(vam, s, nil, principals, raw)
 		require.NoError(t, err)

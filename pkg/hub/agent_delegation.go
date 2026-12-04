@@ -104,9 +104,10 @@ func (s *Server) agentDelegationHooks() AgentDelegationHooks {
 		ReservedIdentity: func(email string) bool {
 			return s.isTransportIdentity(email)
 		},
-		Standing: s.agentStanding,
-		Policy:   s.agentDelegationPolicyNarrowing,
-		Now:      time.Now,
+		Standing:     s.agentStanding,
+		Policy:       s.agentDelegationPolicyNarrowing,
+		AdmissionFor: agentDelegationAdmissionFor,
+		Now:          time.Now,
 	}
 }
 

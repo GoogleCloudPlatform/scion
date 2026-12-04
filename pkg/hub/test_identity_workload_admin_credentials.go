@@ -75,17 +75,17 @@ var errTestAdminIdentityNotManaged = errors.New("admin-kind test identity is not
 // delegation's scope's kind, stamped with the delegation's id, and issued
 // for the delegation's grantor. Any other identity, a member-tier one
 // included, is not managed.
-func testAdminDelegationManages(st *workloadDelegationState, u *store.User) bool {
-	if st == nil || st.delegation == nil || u == nil {
+func testAdminDelegationManages(st *WorkloadDelegationState, u *store.User) bool {
+	if st == nil || st.Delegation() == nil || u == nil {
 		return false
 	}
-	spec, ok := testIdentityDelegationScopes[st.delegation.Scope]
+	spec, ok := testIdentityDelegationScopes[st.Delegation().Scope]
 	if !ok || !spec.isAdmin() {
 		return false
 	}
 	return u.IsTestAdmin() && !u.IsTestFixture() && u.Kind == string(spec.adminKind) &&
-		u.IssuerDelegationID != nil && *u.IssuerDelegationID == st.delegation.ID &&
-		u.IssuedBy != nil && *u.IssuedBy == st.delegation.GrantorID
+		u.IssuerDelegationID != nil && *u.IssuerDelegationID == st.Delegation().ID &&
+		u.IssuedBy != nil && *u.IssuedBy == st.Delegation().GrantorID
 }
 
 // testIdentityCredentialDeadline returns the latest time a credential (a
@@ -117,7 +117,7 @@ func testIdentityCredentialDeadline(u *store.User) (deadline time.Time, live boo
 // the delegation of st still manages it, it is active, and now is before
 // its credential deadline. A revoke-all or delete that ran after the
 // request read the row mints nothing.
-func recheckTestAdminIdentityForDelegation(ctx context.Context, tx store.Store, st *workloadDelegationState, id string, now time.Time) error {
+func recheckTestAdminIdentityForDelegation(ctx context.Context, tx store.Store, st *WorkloadDelegationState, id string, now time.Time) error {
 	row, err := tx.GetUser(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return errTestAdminIdentityNotManaged
@@ -187,7 +187,7 @@ func testAdminTokenAuditSummary(u *store.User, tokenTTL time.Duration, wl *testI
 // admitted it. An identity the delegation does not manage (another
 // delegation's, a human's, a member-tier one, a missing one) answers the
 // same 404 as the member path.
-func (s *Server) handleIssueTestAdminTokenThroughDelegation(w http.ResponseWriter, r *http.Request, caller UserIdentity, st *workloadDelegationState, allowed map[string]bool) {
+func (s *Server) handleIssueTestAdminTokenThroughDelegation(w http.ResponseWriter, r *http.Request, caller UserIdentity, st *WorkloadDelegationState, allowed map[string]bool) {
 	ctx := r.Context()
 	id := r.PathValue("id")
 	u, err := s.store.GetUser(ctx, id)
@@ -254,7 +254,7 @@ func (s *Server) handleIssueTestAdminTokenThroughDelegation(w http.ResponseWrite
 		if err := s.recheckWorkloadDelegation(ctx, tx, st, now); err != nil {
 			return err
 		}
-		if err := s.recheckTestAdminDelegationGrantor(ctx, tx, st.delegation.EffectiveGrantorKind(), st.delegation.GrantorID, spec.permission); err != nil {
+		if err := s.recheckTestAdminDelegationGrantor(ctx, tx, st.Delegation().EffectiveGrantorKind(), st.Delegation().GrantorID, spec.permission); err != nil {
 			return err
 		}
 		if err := recheckTestAdminIdentityForDelegation(ctx, tx, st, u.ID, now); err != nil {
@@ -291,10 +291,10 @@ func (s *Server) handleIssueTestAdminTokenThroughDelegation(w http.ResponseWrite
 		if err := s.testAdminAudit.emit(testAdminAuditEventTokenIssue, map[string]any{
 			"test_identity_id":     u.ID,
 			"kind":                 u.Kind,
-			"issuer_id":            st.delegation.GrantorID,
-			"issuer_credential_id": st.delegation.ID,
-			"issuer_delegation_id": st.delegation.ID,
-			"workload_sub":         st.sub,
+			"issuer_id":            st.Delegation().GrantorID,
+			"issuer_credential_id": st.Delegation().ID,
+			"issuer_delegation_id": st.Delegation().ID,
+			"workload_sub":         st.Sub(),
 			"issuance_id":          issuanceID,
 			"token_ttl_seconds":    int64(tokenTTL / time.Second),
 			"token_expires_at":     now.Add(tokenTTL).UTC().Format(time.RFC3339),
@@ -310,7 +310,7 @@ func (s *Server) handleIssueTestAdminTokenThroughDelegation(w http.ResponseWrite
 		case errors.Is(err, errTestIdentityDelegationNotLive):
 			writeError(w, http.StatusForbidden, ErrCodeForbidden, "workload delegation does not grant this request", nil)
 		case errors.Is(err, errTestAdminIssuerNotLive):
-			slog.WarnContext(ctx, "test admin token re-issue refused: grantor no longer a live super-admin", "test_identity_id", u.ID, "delegation_id", st.delegation.ID)
+			slog.WarnContext(ctx, "test admin token re-issue refused: grantor no longer a live super-admin", "test_identity_id", u.ID, "delegation_id", st.Delegation().ID)
 			writeError(w, http.StatusForbidden, ErrCodeForbidden, "requires "+spec.permission+" permission",
 				map[string]interface{}{"reason": testAdminReasonNotLiveAdmin})
 		case errors.Is(err, errTestAdminIdentityNotManaged):
@@ -328,8 +328,8 @@ func (s *Server) handleIssueTestAdminTokenThroughDelegation(w http.ResponseWrite
 		}
 		return
 	}
-	slog.InfoContext(ctx, "test admin token re-issued", "test_identity_id", u.ID, "issuer_id", st.delegation.GrantorID,
-		"kind", u.Kind, "delegation_id", st.delegation.ID)
+	slog.InfoContext(ctx, "test admin token re-issued", "test_identity_id", u.ID, "issuer_id", st.Delegation().GrantorID,
+		"kind", u.Kind, "delegation_id", st.Delegation().ID)
 	writeJSON(w, http.StatusOK, TestAdminIdentityTokenResponse{
 		Identity:       testAdminIdentityViewOf(u, testAdminRoleForKind(u.Kind), now),
 		AccessToken:    token,

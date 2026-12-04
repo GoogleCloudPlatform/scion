@@ -596,13 +596,13 @@ func TestAgentDelegatedMessage_OnlyTheRouteTarget(t *testing.T) {
 	decisions := f.captureDecisions(t)
 	cred := f.delegated(t, f.adtIssueGrant(t, map[string]string{"kind": "hub"}, "agent:message").ID)
 	st := adtLoadedState(t, f, cred.Token)
-	entry, ok := agentDelegationAdmissionFor(http.MethodPost, delegatedRouteID(AgentRouteActionMessage))
+	entry, ok := agentDelegationAdmissionFor(http.MethodPost, DelegatedRouteID(AgentRouteActionMessage))
 	require.True(t, ok)
 	b, err := f.store.GetAgent(context.Background(), f.agentB.ID)
 	require.NoError(t, err)
-	ctx := withStandingMemo(contextWithDelegatedTarget(
+	ctx := withStandingMemo(ContextWithDelegatedTarget(
 		ContextWithDelegatedAdmission(ContextWithDelegatedState(context.Background(), st), entry),
-		delegatedRouteTarget{Type: "agent", ID: b.ID}))
+		DelegatedRouteTarget{Type: "agent", ID: b.ID}))
 
 	decisions.reset()
 	allowed, _, _ := f.srv.authorizeAgentMessage(ctx, st.identity, f.agentC, false)
@@ -643,11 +643,11 @@ func TestAgentDelegatedMessage_OnlyTheRouteTarget(t *testing.T) {
 	}
 
 	// The agent read entry does not admit a send.
-	readEntry, ok := agentDelegationAdmissionFor(http.MethodGet, delegatedRouteID(AgentRouteRoot))
+	readEntry, ok := agentDelegationAdmissionFor(http.MethodGet, DelegatedRouteID(AgentRouteRoot))
 	require.True(t, ok)
-	rctx := withStandingMemo(contextWithDelegatedTarget(
+	rctx := withStandingMemo(ContextWithDelegatedTarget(
 		ContextWithDelegatedAdmission(ContextWithDelegatedState(context.Background(), st), readEntry),
-		delegatedRouteTarget{Type: "agent", ID: b.ID}))
+		DelegatedRouteTarget{Type: "agent", ID: b.ID}))
 	allowed, _, _ = f.srv.authorizeAgentMessage(rctx, st.identity, b, false)
 	assert.False(t, allowed)
 
@@ -656,18 +656,18 @@ func TestAgentDelegatedMessage_OnlyTheRouteTarget(t *testing.T) {
 	other.ProjectID = f.proj.ID
 	for _, tc := range []struct {
 		name   string
-		target delegatedRouteTarget
+		target DelegatedRouteTarget
 		agent  *store.Agent
 		want   bool
 	}{
-		{"by-ID route, the ID", delegatedRouteTarget{Type: "agent", ID: b.ID}, b, true},
-		{"by-ID route, the slug", delegatedRouteTarget{Type: "agent", ID: b.Slug}, b, false},
-		{"project route, the slug", delegatedRouteTarget{Type: "agent", ID: b.Slug, ProjectID: b.ProjectID}, b, true},
-		{"project route, the ID", delegatedRouteTarget{Type: "agent", ID: b.ID, ProjectID: b.ProjectID}, b, true},
-		{"project route, another project", delegatedRouteTarget{Type: "agent", ID: b.Slug, ProjectID: f.proj.ID}, b, false},
-		{"project route, agent moved", delegatedRouteTarget{Type: "agent", ID: b.ID, ProjectID: b.ProjectID}, &other, false},
-		{"project target type", delegatedRouteTarget{Type: "project", ID: b.ID}, b, false},
-		{"nil agent", delegatedRouteTarget{Type: "agent", ID: b.ID}, nil, false},
+		{"by-ID route, the ID", DelegatedRouteTarget{Type: "agent", ID: b.ID}, b, true},
+		{"by-ID route, the slug", DelegatedRouteTarget{Type: "agent", ID: b.Slug}, b, false},
+		{"project route, the slug", DelegatedRouteTarget{Type: "agent", ID: b.Slug, ProjectID: b.ProjectID}, b, true},
+		{"project route, the ID", DelegatedRouteTarget{Type: "agent", ID: b.ID, ProjectID: b.ProjectID}, b, true},
+		{"project route, another project", DelegatedRouteTarget{Type: "agent", ID: b.Slug, ProjectID: f.proj.ID}, b, false},
+		{"project route, agent moved", DelegatedRouteTarget{Type: "agent", ID: b.ID, ProjectID: b.ProjectID}, &other, false},
+		{"project target type", DelegatedRouteTarget{Type: "project", ID: b.ID}, b, false},
+		{"nil agent", DelegatedRouteTarget{Type: "agent", ID: b.ID}, nil, false},
 	} {
 		assert.Equal(t, tc.want, tc.target.namesAgent(tc.agent), tc.name)
 	}

@@ -202,7 +202,7 @@ func TestAgentDelegation_CapabilitiesArePrimaryActionOnly(t *testing.T) {
 	assert.Empty(t, a.ComputeCapabilities(context.Background(), id, agentResource(target)).Actions)
 
 	ctx := ContextWithDelegatedAdmission(context.Background(), agentDelegationAdmittedRoutes[0])
-	ctx = contextWithDelegatedTarget(ctx, delegatedRouteTarget{Type: "agent", ID: target.ID})
+	ctx = ContextWithDelegatedTarget(ctx, DelegatedRouteTarget{Type: "agent", ID: target.ID})
 	assert.Equal(t, []string{string(ActionRead)}, a.ComputeCapabilities(ctx, id, agentResource(target)).Actions)
 
 	other := &store.Agent{ID: "agent-z", ProjectID: "project-x"}
@@ -230,7 +230,7 @@ func TestAgentDelegationAdmission_MatchesCatalog(t *testing.T) {
 		assert.True(t, catalogAdmitsDelegated(spec), "catalog operation %s does not admit the delegated pair", entry.Operation)
 		found := false
 		for _, row := range agentSubRouteTable {
-			if delegatedRouteID(row.id) == entry.RouteID && row.operation(entry.Method) == entry.Operation {
+			if DelegatedRouteID(row.id) == entry.RouteID && row.operation(entry.Method) == entry.Operation {
 				found = true
 			}
 		}
@@ -383,7 +383,8 @@ func adtChainState(standing func(context.Context, string) error) (*AuthzService,
 		Policy: func() (opsettings.AgentDelegationPolicySettings, error) {
 			return opsettings.AgentDelegationPolicySettings{}, nil
 		},
-		Now: func() time.Time { return now },
+		AdmissionFor: agentDelegationAdmissionFor,
+		Now:          func() time.Time { return now },
 	}}
 	st := &DelegatedRequestState{
 		identity: id,

@@ -622,8 +622,8 @@ func TestDelegatedListRoutes_ResolveOnlyTheExactPaths(t *testing.T) {
 
 	for _, tc := range []struct {
 		meta, path string
-		routeID    delegatedRouteID
-		target     delegatedRouteTarget
+		routeID    DelegatedRouteID
+		target     DelegatedRouteTarget
 	}{
 		{"skills.list", "/api/v1/skills", skillsCollectionRouteID, hubSkillCollectionTarget},
 		{"templates.list", "/api/v1/templates", templatesCollectionRouteID, hubTemplateCollectionTarget},

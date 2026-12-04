@@ -110,6 +110,38 @@ var authzInternalSetters = map[string]authzSetterPolicy{
 			{file: "pkg/hub/authz_delegated_identity.go", fn: "delegatedAdmissionFromContext"},
 		},
 	},
+	"ContextWithDelegatedTarget": {
+		declFile: "pkg/hub/authz_delegated_identity.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/agent_delegation_routes.go", fn: "(*Server).admitDelegatedRequest"},
+		},
+	},
+	"delegatedRouteTargetKey": {
+		declFile: "pkg/hub/authz_delegated_identity.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/authz_delegated_identity.go", fn: "ContextWithDelegatedTarget"},
+			{file: "pkg/hub/authz_delegated_identity.go", fn: "delegatedTargetFromContext"},
+		},
+	},
+	"NewListFilterCollector": {
+		declFile: "pkg/hub/authz_delegated_list_state.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/agent_delegation_routes.go", fn: "(*Server).admitDelegatedRequest"},
+		},
+	},
+	"ContextWithListFilterCollector": {
+		declFile: "pkg/hub/authz_delegated_list_state.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/agent_delegation_routes.go", fn: "(*Server).admitDelegatedRequest"},
+		},
+	},
+	"listFilterCollectorKey": {
+		declFile: "pkg/hub/authz_delegated_list_state.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/authz_delegated_list_state.go", fn: "ContextWithListFilterCollector"},
+			{file: "pkg/hub/authz_delegated_list_state.go", fn: "listFilterCollectorFromContext"},
+		},
+	},
 	"NewDelegatedAgentIdentity": {
 		declFile: "pkg/hub/authz_delegated_identity.go",
 		allowed: []authzSetterCaller{
@@ -122,6 +154,44 @@ var authzInternalSetters = map[string]authzSetterPolicy{
 			{file: "pkg/hub/agent_delegation.go", fn: "(*Server).authenticateDelegatedAgentCredential"},
 		},
 	},
+	"WithReissueOverlay": {
+		declFile: "pkg/hub/authz_agent_scope_reissue_overlay.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/agent_scope_reissue_bulk.go", fn: "(*Server).runScopeReissueBulk"},
+		},
+	},
+	"reissueOverlayKey": {
+		declFile: "pkg/hub/authz_agent_scope_reissue_overlay.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/authz_agent_scope_reissue_overlay.go", fn: "WithReissueOverlay"},
+			{file: "pkg/hub/authz_agent_scope_reissue_overlay.go", fn: "reissueOverlayFrom"},
+		},
+	},
+	"NewOfflineGateFacts": {
+		declFile: "pkg/hub/authz_offline_delegation.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/test_identity_offline_delegation.go", fn: "(*workloadIssuerAuthenticator).offlineGrantorGate"},
+		},
+	},
+	"NewWorkloadDelegationState": {
+		declFile: "pkg/hub/authz_offline_delegation.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/test_identity_workload_issuer.go", fn: "(*workloadIssuerAuthenticator).authenticate"},
+		},
+	},
+	"ContextWithWorkloadDelegationState": {
+		declFile: "pkg/hub/authz_offline_delegation.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/auth.go", fn: "serveWorkloadDelegation"},
+		},
+	},
+	"workloadDelegationStateKey": {
+		declFile: "pkg/hub/authz_offline_delegation.go",
+		allowed: []authzSetterCaller{
+			{file: "pkg/hub/authz_offline_delegation.go", fn: "ContextWithWorkloadDelegationState"},
+			{file: "pkg/hub/authz_offline_delegation.go", fn: "workloadDelegationFromContext"},
+		},
+	},
 }
 
 // authzDelegatedLiteralAllowed pins every non-empty composite literal of the
@@ -131,8 +201,11 @@ var authzInternalSetters = map[string]authzSetterPolicy{
 // state, and after A3-p4 leaves only the constructors. An empty literal
 // carries no data and is not pinned.
 var authzDelegatedLiteralAllowed = map[string]authzSetterCaller{
-	"DelegatedRequestState":  {file: "pkg/hub/authz_delegated_identity.go", fn: "NewDelegatedRequestState"},
-	"DelegatedAgentIdentity": {file: "pkg/hub/authz_delegated_identity.go", fn: "NewDelegatedAgentIdentity"},
+	"DelegatedRequestState":   {file: "pkg/hub/authz_delegated_identity.go", fn: "NewDelegatedRequestState"},
+	"DelegatedAgentIdentity":  {file: "pkg/hub/authz_delegated_identity.go", fn: "NewDelegatedAgentIdentity"},
+	"ListFilterCollector":     {file: "pkg/hub/authz_delegated_list_state.go", fn: "NewListFilterCollector"},
+	"OfflineGateFacts":        {file: "pkg/hub/authz_offline_delegation.go", fn: "NewOfflineGateFacts"},
+	"WorkloadDelegationState": {file: "pkg/hub/authz_offline_delegation.go", fn: "NewWorkloadDelegationState"},
 }
 
 // TestAuthzInternalSetters_PinnedToCallers enforces that security-sensitive
@@ -229,24 +302,185 @@ func (c dryRunRecordedAuthorityChecker) CheckRecordedAuthority() { _ = withDryRu
 					"pkg/hub/authz_delegated_identity.go": `package hub
 type delegatedRequestStateKey struct{}
 type delegatedRouteAdmissionKey struct{}
+type delegatedRouteTargetKey struct{}
 func NewDelegatedAgentIdentity(c, g any) any { return nil }
 func NewDelegatedRequestState(a any) any { return nil }
 func ContextWithDelegatedState(ctx, st any) any { _ = delegatedRequestStateKey{}; return ctx }
 func delegatedStateFromContext(ctx any) any { _ = delegatedRequestStateKey{}; return nil }
 func ContextWithDelegatedAdmission(ctx, e any) any { _ = delegatedRouteAdmissionKey{}; return ctx }
 func delegatedAdmissionFromContext(ctx any) any { _ = delegatedRouteAdmissionKey{}; return nil }
+func ContextWithDelegatedTarget(ctx, t any) any { _ = delegatedRouteTargetKey{}; return ctx }
+func delegatedTargetFromContext(ctx any) any { _ = delegatedRouteTargetKey{}; return nil }
+`,
+					"pkg/hub/authz_delegated_list_state.go": `package hub
+type listFilterCollectorKey struct{}
+func NewListFilterCollector(p string) any { return nil }
+func ContextWithListFilterCollector(ctx, c any) any { _ = listFilterCollectorKey{}; return ctx }
+func listFilterCollectorFromContext(ctx any) any { _ = listFilterCollectorKey{}; return nil }
 `,
 					"pkg/hub/auth.go": `package hub
 func UnifiedAuthMiddleware() { _ = ContextWithDelegatedState(nil, nil) }
+func serveWorkloadDelegation() { _ = ContextWithWorkloadDelegationState(nil, nil) }
+`,
+					"pkg/hub/authz_offline_delegation.go": `package hub
+type workloadDelegationStateKey struct{}
+func NewOfflineGateFacts() any { return nil }
+func NewWorkloadDelegationState() any { return nil }
+func ContextWithWorkloadDelegationState(ctx, st any) any { _ = workloadDelegationStateKey{}; return ctx }
+func workloadDelegationFromContext(ctx any) any { _ = workloadDelegationStateKey{}; return nil }
+`,
+					"pkg/hub/test_identity_offline_delegation.go": `package hub
+func (a *workloadIssuerAuthenticator) offlineGrantorGate() { _ = NewOfflineGateFacts() }
+`,
+					"pkg/hub/test_identity_workload_issuer.go": `package hub
+func (a *workloadIssuerAuthenticator) authenticate() { _ = NewWorkloadDelegationState() }
 `,
 					"pkg/hub/agent_delegation_routes.go": `package hub
-func (s *Server) admitDelegatedRequest() { _ = ContextWithDelegatedAdmission(nil, nil) }
+func (s *Server) admitDelegatedRequest() {
+	_ = ContextWithDelegatedAdmission(nil, nil)
+	_ = ContextWithDelegatedTarget(nil, nil)
+	_ = ContextWithListFilterCollector(nil, NewListFilterCollector(""))
+}
 `,
 					"pkg/hub/agent_delegation.go": `package hub
 func (s *Server) authenticateDelegatedAgentCredential() { _ = NewDelegatedRequestState(NewDelegatedAgentIdentity(nil, nil)) }
 `,
+					"pkg/hub/authz_agent_scope_reissue_overlay.go": `package hub
+type reissueOverlayKey struct{}
+func WithReissueOverlay(ctx, o any) any { _ = reissueOverlayKey{}; return ctx }
+func reissueOverlayFrom(ctx any) any { _ = reissueOverlayKey{}; return nil }
+`,
+					"pkg/hub/agent_scope_reissue_bulk.go": `package hub
+func (s *Server) runScopeReissueBulk() { _ = WithReissueOverlay(nil, nil) }
+`,
 				},
 				wantErr: false,
+			},
+			{
+				name: "unauthorized_with_reissue_overlay",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = WithReissueOverlay(nil, nil) }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_reissue_overlay_key",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = reissueOverlayKey{} }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_context_with_delegated_target",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = ContextWithDelegatedTarget(nil, nil) }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_delegated_route_target_key",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = delegatedRouteTargetKey{} }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_context_with_list_filter_collector",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = ContextWithListFilterCollector(nil, nil) }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_list_filter_collector_key",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = listFilterCollectorKey{} }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_new_list_filter_collector",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = NewListFilterCollector("agent.read") }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_list_filter_collector_literal",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() any { return &ListFilterCollector{itemPermission: "agent.read"} }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_context_with_workload_delegation_state",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = ContextWithWorkloadDelegationState(nil, nil) }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_workload_delegation_state_key",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = workloadDelegationStateKey{} }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_new_workload_delegation_state",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = NewWorkloadDelegationState() }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_new_offline_gate_facts",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() { _ = NewOfflineGateFacts() }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_workload_delegation_state_literal",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() any { return &WorkloadDelegationState{offlineGatePassed: true} }
+`,
+				},
+				wantErr: true,
+			},
+			{
+				name: "unauthorized_offline_gate_facts_literal",
+				files: map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func forged() any { return &OfflineGateFacts{adminScope: true} }
+`,
+				},
+				wantErr: true,
 			},
 			{
 				name: "unauthorized_hub_subpackage_with_user_secret_chain",

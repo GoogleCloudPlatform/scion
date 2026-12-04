@@ -49,8 +49,9 @@ func newReissueOverlay() *reissueOverlay {
 	return &reissueOverlay{byAgent: map[string]*store.DelegationEdge{}, roles: map[string]AgentRole{}}
 }
 
-// withReissueOverlay returns ctx carrying o.
-func withReissueOverlay(ctx context.Context, o *reissueOverlay) context.Context {
+// WithReissueOverlay returns ctx carrying o. Pinned to
+// (*Server).runScopeReissueBulk in authzInternalSetters.
+func WithReissueOverlay(ctx context.Context, o *reissueOverlay) context.Context {
 	return context.WithValue(ctx, reissueOverlayKey{}, o)
 }
 

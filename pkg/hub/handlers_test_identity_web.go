@@ -262,13 +262,13 @@ func workloadWebCodeAdmitted(ctx context.Context, u *store.User) bool {
 	if st == nil {
 		return GetCredentialContextFromContext(ctx).Kind != CredentialKindWorkloadDelegation
 	}
-	if st.delegation == nil {
+	if st.Delegation() == nil {
 		return false
 	}
-	if st.delegation.Scope == testIdentityDelegationScope {
+	if st.Delegation().Scope == testIdentityDelegationScope {
 		return u.IsTestFixture() && !u.IsTestAdmin()
 	}
-	spec, ok := testIdentityDelegationScopes[st.delegation.Scope]
+	spec, ok := testIdentityDelegationScopes[st.Delegation().Scope]
 	if !ok || !spec.isAdmin() {
 		return false
 	}
@@ -429,7 +429,7 @@ func (s *Server) handleIssueTestIdentityWebCode(w http.ResponseWriter, r *http.R
 			}
 		}
 		if adminThroughDelegation {
-			if err := s.recheckTestAdminDelegationGrantor(ctx, tx, workload.delegation.EffectiveGrantorKind(), workload.delegation.GrantorID, adminSpec.permission); err != nil {
+			if err := s.recheckTestAdminDelegationGrantor(ctx, tx, workload.Delegation().EffectiveGrantorKind(), workload.Delegation().GrantorID, adminSpec.permission); err != nil {
 				return err
 			}
 			if err := recheckTestAdminIdentityForDelegation(ctx, tx, workload, u.ID, now); err != nil {
@@ -465,10 +465,10 @@ func (s *Server) handleIssueTestIdentityWebCode(w http.ResponseWriter, r *http.R
 				"kind":                 u.Kind,
 				"code_id":              row.ID,
 				"code_expires_at":      expiresAt.UTC().Format(time.RFC3339),
-				"issuer_id":            workload.delegation.GrantorID,
-				"issuer_credential_id": workload.delegation.ID,
-				"issuer_delegation_id": workload.delegation.ID,
-				"workload_sub":         workload.sub,
+				"issuer_id":            workload.Delegation().GrantorID,
+				"issuer_credential_id": workload.Delegation().ID,
+				"issuer_delegation_id": workload.Delegation().ID,
+				"workload_sub":         workload.Sub(),
 				"request_id":           logging.RequestIDFromContext(ctx),
 			}); err != nil {
 				return fmt.Errorf("%w: %v", errTestAdminSinkWrite, err)
@@ -481,7 +481,7 @@ func (s *Server) handleIssueTestIdentityWebCode(w http.ResponseWriter, r *http.R
 		case errors.Is(err, errTestIdentityDelegationNotLive):
 			writeError(w, http.StatusForbidden, ErrCodeForbidden, "workload delegation does not grant this request", nil)
 		case errors.Is(err, errTestAdminIssuerNotLive):
-			slog.WarnContext(ctx, "test admin web-login code refused: grantor no longer a live super-admin", "test_identity_id", u.ID, "delegation_id", workload.delegation.ID)
+			slog.WarnContext(ctx, "test admin web-login code refused: grantor no longer a live super-admin", "test_identity_id", u.ID, "delegation_id", workload.Delegation().ID)
 			writeError(w, http.StatusForbidden, ErrCodeForbidden, "requires "+adminSpec.permission+" permission",
 				map[string]interface{}{"reason": testAdminReasonNotLiveAdmin})
 		case errors.Is(err, errTestAdminIdentityNotManaged):

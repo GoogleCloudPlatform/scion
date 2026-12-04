@@ -603,13 +603,11 @@ func TestAuthzBeforeReadC2_TestIdentities(t *testing.T) {
 		allowed := map[string]bool{permissionTestIdentityIssueAdmin: true}
 
 		t.Run("unmanaged identity gets 404 and reads 0 bytes", func(t *testing.T) {
-			wl := &workloadDelegationState{
-				delegation: &store.TestIdentityDelegation{
-					ID:        otherDelegID,
-					GrantorID: issuerAID,
-					Scope:     testIdentityDelegationAdminScope,
-				},
-			}
+			wl := NewWorkloadDelegationState(&store.TestIdentityDelegation{
+				ID:        otherDelegID,
+				GrantorID: issuerAID,
+				Scope:     testIdentityDelegationAdminScope,
+			}, "", time.Time{}, "", false, nil)
 			body := newC2CountingReader(malformed)
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/test-identities/"+managedAdmin.ID+"/token", body)
 			req.SetPathValue("id", managedAdmin.ID)
@@ -650,13 +648,11 @@ func TestAuthzBeforeReadC2_TestIdentities(t *testing.T) {
 			_, err := st.CreateTestAdminUser(context.Background(), demotedAdmin, rd.ID)
 			require.NoError(t, err)
 
-			demotedWL := &workloadDelegationState{
-				delegation: &store.TestIdentityDelegation{
-					ID:        demotedDelegID,
-					GrantorID: demotedGrantor.ID,
-					Scope:     testIdentityDelegationAdminScope,
-				},
-			}
+			demotedWL := NewWorkloadDelegationState(&store.TestIdentityDelegation{
+				ID:        demotedDelegID,
+				GrantorID: demotedGrantor.ID,
+				Scope:     testIdentityDelegationAdminScope,
+			}, "", time.Time{}, "", false, nil)
 			demotedCaller := NewAuthenticatedUser(demotedGrantor.ID, demotedGrantor.Email, demotedGrantor.DisplayName, store.UserRoleMember, "api")
 
 			body := newC2CountingReader(malformed)
@@ -664,9 +660,9 @@ func TestAuthzBeforeReadC2_TestIdentities(t *testing.T) {
 			req.SetPathValue("id", demotedAdmin.ID)
 			reqCtx := contextWithCredentialContext(req.Context(), CredentialContext{
 				Kind: CredentialKindWorkloadDelegation,
-				ID:   demotedWL.delegation.ID,
+				ID:   demotedWL.Delegation().ID,
 			})
-			reqCtx = context.WithValue(reqCtx, workloadDelegationStateKey{}, demotedWL)
+			reqCtx = ContextWithWorkloadDelegationState(reqCtx, demotedWL)
 			req = req.WithContext(reqCtx)
 			rec := httptest.NewRecorder()
 			srv.handleIssueTestAdminTokenThroughDelegation(rec, req, demotedCaller, demotedWL, allowed)
@@ -676,21 +672,19 @@ func TestAuthzBeforeReadC2_TestIdentities(t *testing.T) {
 		})
 
 		t.Run("managed identity decodes body and gets 400 on malformed JSON", func(t *testing.T) {
-			wl := &workloadDelegationState{
-				delegation: &store.TestIdentityDelegation{
-					ID:        delegID,
-					GrantorID: issuerAID,
-					Scope:     testIdentityDelegationAdminScope,
-				},
-			}
+			wl := NewWorkloadDelegationState(&store.TestIdentityDelegation{
+				ID:        delegID,
+				GrantorID: issuerAID,
+				Scope:     testIdentityDelegationAdminScope,
+			}, "", time.Time{}, "", false, nil)
 			body := newC2CountingReader(malformed)
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/test-identities/"+managedAdmin.ID+"/token", body)
 			req.SetPathValue("id", managedAdmin.ID)
 			reqCtx := contextWithCredentialContext(req.Context(), CredentialContext{
 				Kind: CredentialKindWorkloadDelegation,
-				ID:   wl.delegation.ID,
+				ID:   wl.Delegation().ID,
 			})
-			reqCtx = context.WithValue(reqCtx, workloadDelegationStateKey{}, wl)
+			reqCtx = ContextWithWorkloadDelegationState(reqCtx, wl)
 			req = req.WithContext(reqCtx)
 			rec := httptest.NewRecorder()
 			srv.handleIssueTestAdminTokenThroughDelegation(rec, req, callerIdent, wl, allowed)

@@ -272,7 +272,7 @@ func (s *Server) runScopeReissueBulk(ctx context.Context, operator reissueOperat
 	if dryRun {
 		// The would-be result of each agent is handed to the agents after
 		// it, so the dry run reports exactly what --apply would change.
-		ctx = withReissueOverlay(ctx, newReissueOverlay())
+		ctx = WithReissueOverlay(ctx, newReissueOverlay())
 	}
 
 	// Group by project, then by depth.

@@ -470,49 +470,17 @@ func validPathID(id string) bool {
 	return id != "" && id != "." && id != ".." && !strings.Contains(id, "/")
 }
 
-// workloadDelegationState is the per-request state the arm attaches for
-// the handlers: the delegation loaded for this request and the verified
-// token facts the audit records. It never holds the token.
-type workloadDelegationState struct {
-	delegation *store.TestIdentityDelegation
-	sub        string
-	tokenIAT   time.Time
-	runLabel   string
-	// offlineGatePassed is true only on the state authenticate builds for
-	// THIS request after offlineGrantorGate passed for an offline
-	// delegation. It is never set anywhere else, the state lives only in
-	// this request's context, and Decide Step 5b4 adds the offline
-	// synthetic grant only when it is true.
-	offlineGatePassed bool
-	// offline holds the facts the offline gate read for this request, for
-	// the issuance audit. Nil for a human-grantor delegation.
-	offline *offlineGateFacts
-}
-
-type workloadDelegationStateKey struct{}
-
-func contextWithWorkloadDelegationState(ctx context.Context, st *workloadDelegationState) context.Context {
-	return context.WithValue(ctx, workloadDelegationStateKey{}, st)
-}
-
-// workloadDelegationFromContext returns the request's workload delegation
-// state, or nil when the request was not authenticated by the arm.
-func workloadDelegationFromContext(ctx context.Context) *workloadDelegationState {
-	st, _ := ctx.Value(workloadDelegationStateKey{}).(*workloadDelegationState)
-	return st
-}
-
 // workloadDelegationCaller returns the request's workload delegation state
 // when, and only when, the request credential is a workload delegation
 // whose credential id matches the attached delegation. Every other request
 // gets nil.
-func workloadDelegationCaller(ctx context.Context) *workloadDelegationState {
+func workloadDelegationCaller(ctx context.Context) *WorkloadDelegationState {
 	cred := GetCredentialContextFromContext(ctx)
 	if cred.Kind != CredentialKindWorkloadDelegation {
 		return nil
 	}
 	st := workloadDelegationFromContext(ctx)
-	if st == nil || st.delegation == nil || st.delegation.ID == "" || st.delegation.ID != cred.ID {
+	if st == nil || st.Delegation() == nil || st.Delegation().ID == "" || st.Delegation().ID != cred.ID {
 		return nil
 	}
 	return st
@@ -574,7 +542,7 @@ func (a *workloadIssuerAuthenticator) verifyWorkloadToken(ctx context.Context, t
 type workloadDelegationAuth struct {
 	identity   *ScopedUserIdentity
 	credential CredentialContext
-	state      *workloadDelegationState
+	state      *WorkloadDelegationState
 }
 
 // authenticate runs the whole arm for one request and returns what to
@@ -632,7 +600,7 @@ func (a *workloadIssuerAuthenticator) authenticate(ctx context.Context, r *http.
 	// value is refused (no fallthrough to the human path).
 	var (
 		grantor     *store.User
-		offlineSeen *offlineGateFacts
+		offlineSeen *OfflineGateFacts
 	)
 	switch d.EffectiveGrantorKind() {
 	case store.DelegationGrantorHuman:
@@ -662,12 +630,9 @@ func (a *workloadIssuerAuthenticator) authenticate(ctx context.Context, r *http.
 	cred := credentialContextForIdentity(identity)
 	cred.Kind = CredentialKindWorkloadDelegation
 	cred.Type = string(CredentialKindWorkloadDelegation)
-	state := &workloadDelegationState{delegation: d, sub: sub, tokenIAT: iat, runLabel: runLabel}
-	if offlineSeen != nil {
-		// Only here, after offlineGrantorGate passed for this request.
-		state.offlineGatePassed = true
-		state.offline = offlineSeen
-	}
+	// offlineGatePassed is true only here, after offlineGrantorGate passed
+	// for this request.
+	state := NewWorkloadDelegationState(d, sub, iat, runLabel, offlineSeen != nil, offlineSeen)
 	return &workloadDelegationAuth{
 		identity:   identity,
 		credential: cred,

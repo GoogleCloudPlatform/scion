@@ -630,15 +630,15 @@ func TestWorkloadDelegation_RevokedInsideTransaction(t *testing.T) {
 	e := newX2Env(t, true)
 	grantor := e.grantor(t, "x2-revoke-tx-grantor")
 	d := e.delegate(t, grantor, nil)
-	st := &workloadDelegationState{delegation: &store.TestIdentityDelegation{ID: d.ID, GrantorID: grantor.ID}, sub: x2Sub}
+	st := NewWorkloadDelegationState(&store.TestIdentityDelegation{ID: d.ID, GrantorID: grantor.ID}, x2Sub, time.Time{}, "", false, nil)
 	ctx := context.Background()
 	now := e.srv.testIdentities.clock()
 	require.NoError(t, e.srv.recheckWorkloadDelegation(ctx, e.s, st, now))
 	_, rerr := e.s.RevokeTestIdentityDelegation(ctx, d.ID, grantor.ID, now)
 	require.NoError(t, rerr)
 	assert.ErrorIs(t, e.srv.recheckWorkloadDelegation(ctx, e.s, st, now), errTestIdentityDelegationNotLive)
-	assert.ErrorIs(t, e.srv.recheckWorkloadDelegation(ctx, e.s, &workloadDelegationState{
-		delegation: &store.TestIdentityDelegation{ID: generateID(), GrantorID: grantor.ID}, sub: x2Sub}, now), errTestIdentityDelegationNotLive)
+	assert.ErrorIs(t, e.srv.recheckWorkloadDelegation(ctx, e.s, NewWorkloadDelegationState(
+		&store.TestIdentityDelegation{ID: generateID(), GrantorID: grantor.ID}, x2Sub, time.Time{}, "", false, nil), now), errTestIdentityDelegationNotLive)
 }
 
 // C2: a delegation past its stored expiry, or past the hard maximum age
@@ -727,7 +727,7 @@ func TestWorkloadDelegation_ScopeIsACeilingOnly(t *testing.T) {
 	assert.False(t, IsUnscopedLocalPlatformAdmin(scoped))
 	assert.Equal(t, CredentialKindWorkloadDelegation, auth.credential.Kind)
 	assert.Equal(t, d.ID, auth.credential.ID)
-	assert.Equal(t, d.ID, auth.state.delegation.ID)
+	assert.Equal(t, d.ID, auth.state.Delegation().ID)
 }
 
 // --- AC X2-5 / advisor (b): route confinement, no user row, no resolver -----
@@ -1251,22 +1251,22 @@ func TestWorkloadDelegation_RecheckUsesTheArmDefinition(t *testing.T) {
 	ctx := context.Background()
 	grantor := e.grantor(t, "x2-n4-grantor")
 	d := e.delegate(t, grantor, nil)
-	st := &workloadDelegationState{delegation: &store.TestIdentityDelegation{ID: d.ID, GrantorID: grantor.ID}, sub: x2Sub}
+	st := NewWorkloadDelegationState(&store.TestIdentityDelegation{ID: d.ID, GrantorID: grantor.ID}, x2Sub, time.Time{}, "", false, nil)
 	now := e.srv.testIdentities.clock()
 	require.NoError(t, e.srv.recheckWorkloadDelegation(ctx, e.s, st, now))
 
 	// Grantor or subject mismatch.
-	assert.ErrorIs(t, e.srv.recheckWorkloadDelegation(ctx, e.s, &workloadDelegationState{
-		delegation: &store.TestIdentityDelegation{ID: d.ID, GrantorID: generateID()}, sub: x2Sub}, now), errTestIdentityDelegationNotLive)
-	assert.ErrorIs(t, e.srv.recheckWorkloadDelegation(ctx, e.s, &workloadDelegationState{
-		delegation: &store.TestIdentityDelegation{ID: d.ID, GrantorID: grantor.ID}, sub: x2OtherSub}, now), errTestIdentityDelegationNotLive)
+	assert.ErrorIs(t, e.srv.recheckWorkloadDelegation(ctx, e.s, NewWorkloadDelegationState(
+		&store.TestIdentityDelegation{ID: d.ID, GrantorID: generateID()}, x2Sub, time.Time{}, "", false, nil), now), errTestIdentityDelegationNotLive)
+	assert.ErrorIs(t, e.srv.recheckWorkloadDelegation(ctx, e.s, NewWorkloadDelegationState(
+		&store.TestIdentityDelegation{ID: d.ID, GrantorID: grantor.ID}, x2OtherSub, time.Time{}, "", false, nil), now), errTestIdentityDelegationNotLive)
 
 	// Hard maximum age from creation, with a later stored expiry.
 	old := &store.TestIdentityDelegation{GrantorID: grantor.ID, WorkloadSub: x2Sub, Scope: testIdentityDelegationScope, MemberCap: 5,
 		Created: now.Add(-testIdentityDelegationMaxAge - time.Minute), ExpiresAt: now.Add(time.Hour)}
 	require.NoError(t, e.s.CreateTestIdentityDelegation(ctx, old))
-	assert.ErrorIs(t, e.srv.recheckWorkloadDelegation(ctx, e.s, &workloadDelegationState{
-		delegation: &store.TestIdentityDelegation{ID: old.ID, GrantorID: grantor.ID}, sub: x2Sub}, now), errTestIdentityDelegationNotLive)
+	assert.ErrorIs(t, e.srv.recheckWorkloadDelegation(ctx, e.s, NewWorkloadDelegationState(
+		&store.TestIdentityDelegation{ID: old.ID, GrantorID: grantor.ID}, x2Sub, time.Time{}, "", false, nil), now), errTestIdentityDelegationNotLive)
 
 	// Subject no longer allow-listed.
 	enableWorkloadIssuerForTest(e.srv, e.s, e.google, x2HubID, x2OtherSub)
@@ -1714,7 +1714,7 @@ func TestWorkloadWebCodeAdmitted(t *testing.T) {
 	superAdmin := &store.User{ID: "u-super", Kind: store.UserKindTestSuperAdmin, IssuerDelegationID: &did}
 	withState := func(scope string) context.Context {
 		c := contextWithCredentialContext(ctx, CredentialContext{Kind: CredentialKindWorkloadDelegation, ID: did})
-		return contextWithWorkloadDelegationState(c, &workloadDelegationState{delegation: &store.TestIdentityDelegation{ID: did, Scope: scope}})
+		return ContextWithWorkloadDelegationState(c, NewWorkloadDelegationState(&store.TestIdentityDelegation{ID: did, Scope: scope}, "", time.Time{}, "", false, nil))
 	}
 
 	assert.True(t, workloadWebCodeAdmitted(ctx, member), "not a workload request")

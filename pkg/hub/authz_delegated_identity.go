@@ -106,18 +106,18 @@ func isDelegatedAgentIdentity(identity Identity) bool {
 	return ok && d != nil
 }
 
-// delegatedRouteID names one exact route resolution the delegated-credential
+// DelegatedRouteID names one exact route resolution the delegated-credential
 // admission table can match: an agent sub-route RouteID (agent_routes.go),
 // or one of the exact non-agent resolutions in agent_delegation_routes.go.
-type delegatedRouteID string
+type DelegatedRouteID string
 
-// agentDelegationAdmission is one entry of the delegated-credential route
+// AgentDelegationAdmission is one entry of the delegated-credential route
 // admission table (.design/agent-delegation.md §11.1). The table itself,
 // routeGuard, and route metadata stay in pkg/hub.
-type agentDelegationAdmission struct {
+type AgentDelegationAdmission struct {
 	// Method and RouteID name one exact route resolution, never a prefix.
 	Method  string
-	RouteID delegatedRouteID
+	RouteID DelegatedRouteID
 	// Operation is the catalog operation the table supplies for the route.
 	// It must equal the resolved route's operation; an empty resolved
 	// operation never admits.
@@ -218,11 +218,56 @@ type delegatedRouteAdmissionKey struct{}
 
 // ContextWithDelegatedAdmission attaches entry to ctx under a private context
 // key. Pinned to (*Server).admitDelegatedRequest in authzInternalSetters.
-func ContextWithDelegatedAdmission(ctx context.Context, entry agentDelegationAdmission) context.Context {
+func ContextWithDelegatedAdmission(ctx context.Context, entry AgentDelegationAdmission) context.Context {
 	return context.WithValue(ctx, delegatedRouteAdmissionKey{}, entry)
 }
 
-func delegatedAdmissionFromContext(ctx context.Context) (agentDelegationAdmission, bool) {
-	entry, ok := ctx.Value(delegatedRouteAdmissionKey{}).(agentDelegationAdmission)
+func delegatedAdmissionFromContext(ctx context.Context) (AgentDelegationAdmission, bool) {
+	entry, ok := ctx.Value(delegatedRouteAdmissionKey{}).(AgentDelegationAdmission)
 	return entry, ok && entry.Operation != ""
+}
+
+// DelegatedRouteTarget is the resource a delegated request's route resolves
+// to: the agent or project named in the path.
+type DelegatedRouteTarget struct {
+	Type string
+	// ID is the path segment that names the target. On the project form of
+	// an agent sub-route it is the agent's ID or its slug in ProjectID.
+	ID string
+	// ProjectID is the project of a project-form agent sub-route, resolved
+	// the way handleProjectAgents resolves it; empty on every other route.
+	ProjectID string
+}
+
+// namesAgent reports whether the route target names agent: by ID on any
+// agent route, or by slug inside the agent's own project on the project
+// form. A project-form target also requires the agent's project.
+func (t DelegatedRouteTarget) namesAgent(agent *store.Agent) bool {
+	if t.Type != "agent" || t.ID == "" || agent == nil || agent.ID == "" {
+		return false
+	}
+	if t.ProjectID == "" {
+		return t.ID == agent.ID
+	}
+	if t.ProjectID != agent.ProjectID {
+		return false
+	}
+	return t.ID == agent.ID || (agent.Slug != "" && t.ID == agent.Slug)
+}
+
+// delegatedRouteTargetKey holds the route target routeGuard resolved for an
+// admitted delegated request. Only routeGuard sets it.
+type delegatedRouteTargetKey struct{}
+
+// ContextWithDelegatedTarget attaches target to ctx under a private context
+// key. Pinned to (*Server).admitDelegatedRequest in authzInternalSetters.
+func ContextWithDelegatedTarget(ctx context.Context, target DelegatedRouteTarget) context.Context {
+	return context.WithValue(ctx, delegatedRouteTargetKey{}, target)
+}
+
+// delegatedTargetFromContext returns the route target routeGuard stored for
+// an admitted delegated request.
+func delegatedTargetFromContext(ctx context.Context) (DelegatedRouteTarget, bool) {
+	target, ok := ctx.Value(delegatedRouteTargetKey{}).(DelegatedRouteTarget)
+	return target, ok && target.ID != "" && target.Type != ""
 }

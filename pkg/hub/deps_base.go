@@ -65,8 +65,10 @@ func credentialContextForIdentity(identity Identity) CredentialContext {
 }
 
 // newAuthzServiceWith creates an AuthzService wired with hubSeams() and w.
-// It is the SOLE non-test caller of newAuthzServiceWithSeams (authz.New at
-// A3-p4), enforced by the C1 guard (authz_seams_guard_test.go).
+// Together with (*AuthzService).withStore (which forwards an existing
+// service's own seams), these are the only non-test callers of
+// newAuthzServiceWithSeams (authz.New at A3-p4), enforced by the C1 guard
+// (authz_seams_guard_test.go).
 func newAuthzServiceWith(s store.Store, logger *slog.Logger, w authzWiring) *AuthzService {
 	return newAuthzServiceWithSeams(s, logger, hubSeams(), w)
 }

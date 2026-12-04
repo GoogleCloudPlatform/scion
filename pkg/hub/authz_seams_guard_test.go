@@ -35,8 +35,9 @@ type seamCallerSite struct {
 	fn   string
 }
 
-// authzSeamsConstructorAllowed pins the sole non-test caller of
-// newAuthzServiceWithSeams (authz.New at A3-p4) to hub's newAuthzServiceWith
+// authzSeamsConstructorAllowed pins the only non-test callers of
+// newAuthzServiceWithSeams (authz.New at A3-p4): hub's newAuthzServiceWith
+// and (*AuthzService).withStore (which forwards the receiver's own seams)
 // (sec-review-3 C1).
 var authzSeamsConstructorAllowed = []seamCallerSite{
 	{file: "pkg/hub/deps_base.go", fn: "newAuthzServiceWith"},
@@ -74,7 +75,8 @@ var authzAgentIdentitiesCallSites = map[string][]seamCallerSite{
 // struct embedding resolution, design §3.3.4 & §8 Q5):
 //
 //   - (a) newAuthzServiceWithSeams (authz.New at A3-p4) is referenced in
-//     non-test code exclusively by pkg/hub/deps_base.go:newAuthzServiceWith.
+//     non-test code exclusively by pkg/hub/deps_base.go:newAuthzServiceWith
+//     and pkg/hub/authz.go:(*AuthzService).withStore.
 //   - (b) Exactly one non-test type implements each of
 //     hubdeps.IdentityClassifier ({Contexts, LegacyPreSplitAgentJWT, EffectSource})
 //     and hubdeps.AgentIdentities ({StoredAgent, AgentToken}), declared in
@@ -887,7 +889,7 @@ func checkC1Ref(
 			where = "package-level declaration"
 		}
 		*violations = append(*violations, fmt.Sprintf(
-			"%s:%d: C1(a) newAuthzServiceWithSeams referenced in %s (only pkg/hub/deps_base.go:newAuthzServiceWith is permitted)",
+			"%s:%d: C1(a) newAuthzServiceWithSeams referenced in %s (only pkg/hub/deps_base.go:newAuthzServiceWith and pkg/hub/authz.go:(*AuthzService).withStore are permitted)",
 			displayPath, pos.Line, where,
 		))
 		return
