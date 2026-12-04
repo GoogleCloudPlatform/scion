@@ -114,7 +114,9 @@ To add agent-side credential delivery for a new provider (for example, `JIRA_*` 
 3. Ship a failing-mint test asserting that `req` retains no added credential material on error, and verify `InlineConfig` never aliases `Agent.AppliedConfig.InlineConfig`.
 4. If a provider-neutral repository or resource scope is needed on `source.CredentialScope`, add an additive `Repositories []string` field rather than changing existing fields.
 
-<!-- TODO(M6): document the reduced default agent authorization role for installation agents and how new app-shaped providers opt into it after ptone/scion#9837 merges -->
+:::note[Installation-agent default role]
+In `pkg/hub/action_dispatch_agent.go`, any `dispatch_agent` trigger whose resolved credential mode is `installation` (supplied by `TriggerSourceHubRegistration.Dispatch.DefaultCredentialModeOnAuthoring` / `DefaultCredentialModeAtRuntime`) resolves an omitted `agentRole` through the installation default ladder — project annotation `scion.io/default-installation-agent-role` → Hub `agent_defaults.default_installation_agent_role` → `baseline` — capped by existing ceilings and written solely by `nextDispatchRole`. New app-shaped sources that opt into `installation` credential mode inherit this reduced default role automatically.
+:::
 
 ## Experiment gating
 
@@ -171,7 +173,7 @@ An early leaf package for Jira Cloud webhooks already exists at `pkg/hub/trigger
 Follow the operational-mode spine in `docs-site/AGENTS.md` (link, do not duplicate; no screenshots or non-shipped media):
 
 - **Hosted admin setup page** (`docs-site/src/content/docs/hosted/single-node/<provider>.md`): registering the external app, configuring credentials under **Admin → Integrations**, installation sync, and repository/resource routing (modeled on [GitHub App Setup](/scion/hosted/single-node/github-app/)).
-- **Hosted user task guide** (`docs-site/src/content/docs/hosted/user/<provider>.md`): connecting a project, managing agent access, and configuring automation on the project provider page (modeled on `hosted/user/github.md`).
-- **Hosted user triggers reference** (`docs-site/src/content/docs/hosted/user/<provider>-triggers.md`): event types, normalized attributes (checked against the provider's golden fixtures), presets, semantics, limits, and security guidance (modeled on `hosted/user/github-triggers.md`).
+- **Hosted user task guide** (`docs-site/src/content/docs/hosted/user/<provider>.md`): connecting a project, managing agent access, and configuring automation on the project provider page (modeled on [Working with GitHub](/scion/hosted/user/github/)).
+- **Hosted user triggers reference** (`docs-site/src/content/docs/hosted/user/<provider>-triggers.md`): event types, normalized attributes (checked against the provider's golden fixtures), presets, semantics, limits, and security guidance (modeled on [GitHub triggers reference](/scion/hosted/user/github-triggers/)).
 - **Pointer in Triggers & Webhooks:** add one short paragraph in [Triggers & Webhooks](/scion/hosted/user/triggers/) linking to the user guide and triggers reference.
 - **Reference and glossary updates:** add the experiment to [Experiments](/scion/reference/experiments/), new routes to [API Reference](/scion/reference/api/), new commands to [CLI Reference](/scion/reference/cli/), any new domain terms to root `GLOSSARY.md` (and its docs projection), and an entry in [Release Notes](/scion/release-notes/).

@@ -667,9 +667,13 @@ _See also_: Trigger, Fire
 
 **GitHub command** (triggers):
 An `@<app-slug> /<name> [args]` mention in an issue, pull request, or review comment (also accepting configured `command_mention_aliases`). The GitHub source parses it into `command` and `command_args` event attributes, and the **Project GitHub page**'s Commands table configures what each GitHub command does (including dispatching an **Installation agent**).
-<!-- TODO(M6): cross-reference Installation agent definition in GLOSSARY.md after ptone/scion#9837 -->
 _Avoid_: bare "command" (collides with **Command request**), slash command
-_See also_: Project GitHub page, Trigger, Source
+_See also_: Installation agent, Project GitHub page, Trigger, Source
+
+**Installation agent** (triggers):
+An agent dispatched by a `dispatch_agent` trigger with `githubToken: installation` (the default for GitHub App sources) so it acts on GitHub as the App installation rather than a user PAT. When `agentRole` is omitted, its **Agent Authorization Role** defaults to `baseline` (configurable via project annotation `scion.io/default-installation-agent-role` or Hub `agent_defaults.default_installation_agent_role`, capped by `scion.io/max-agent-role`, Hub `default_max_agent_role`, and the rule author's delegation ceiling) and is stored on the rule with `agentRoleSource`.
+_Avoid_: bot agent, app agent
+_See also_: Agent Authorization Role, GitHub command, Trigger
 
 **Primary project** (GitHub):
 The project a Hub admin pins (`PUT /api/v1/github-app/repo-routing/{owner}/{repo}`) to receive GitHub events for a repository when several projects share it. Without one, events fan out to every associated project.

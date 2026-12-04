@@ -395,8 +395,10 @@ The Hub-executed operation a **Trigger** or **Schedule** performs when it fires 
 One execution attempt of a **Trigger** for a specific **Event** (unique per `(event_id, trigger_id, action_index)`), or one execution of a **Schedule**. Moves from `firing` (or `waiting` / `coalescing` / `deferred`) to a terminal status (`fired`, `skipped`, `failed`, `refused`, or `expired`), visible via `scion trigger history`.
 
 ### GitHub command (triggers)
-An `@<app-slug> /<name> [args]` mention in an issue, pull request, or review comment (also accepting configured `command_mention_aliases`). The GitHub source parses it into `command` and `command_args` event attributes, and the **Project GitHub page**'s Commands table configures what each GitHub command does (including dispatching an **Installation agent**). Avoid bare "command" (which collides with **Command request**) or "slash command".
-<!-- TODO(M6): link to Installation agent entry after ptone/scion#9837 -->
+An `@<app-slug> /<name> [args]` mention in an issue, pull request, or review comment (also accepting configured `command_mention_aliases`). The GitHub source parses it into `command` and `command_args` event attributes, and the **Project GitHub page**'s Commands table configures what each GitHub command does (including dispatching an [Installation agent](#installation-agent-triggers)). Avoid bare "command" (which collides with **Command request**) or "slash command".
+
+### Installation agent (triggers)
+An agent dispatched by a `dispatch_agent` trigger with `githubToken: installation` (the default for GitHub App sources) so it acts on GitHub as the App installation rather than a user PAT. When `agentRole` is omitted, its **Agent Authorization Role** defaults to `baseline` (configurable via project annotation `scion.io/default-installation-agent-role` or Hub `agent_defaults.default_installation_agent_role`, capped by `scion.io/max-agent-role`, Hub `default_max_agent_role`, and the rule author's delegation ceiling) and is stored on the rule with `agentRoleSource`. Avoid "bot agent" or "app agent".
 
 ### Primary project (GitHub)
 The project a Hub admin pins (`PUT /api/v1/github-app/repo-routing/{owner}/{repo}`) to receive GitHub events for a repository when several projects share it. Without one, events fan out to every associated project. Avoid "main project" or "default project".

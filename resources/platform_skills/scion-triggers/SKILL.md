@@ -206,24 +206,34 @@ GitHub App source (`--github` with `--type github.<event>`, or via
   `@<sender>` and never echo the raw command line, `command_args`, or untrusted
   `body`/`title` text into your reply.
 - **Agent authoring limits:** on `github` sources, agents (`baseline` and above)
-  may author `message` triggers only targeting themselves. Agents cannot author
-  `github.comment` triggers or `dispatch-agent` triggers with `--ack-comment`
-  (`github_trigger.comment` has no agent scope and is refused). Authoring a
-  `dispatch-agent` trigger on a `github` source requires the `full` role within
-  your delegation ceiling (without `--ack-comment`); agents at `baseline` or
-  below are refused. Humans configure project GitHub automation on the **project
-  GitHub page** (`/projects/{id}/github`, **Automation** tab) rather than through
+  may directly author `message` triggers only targeting themselves. Agents
+  cannot directly author `github.comment` triggers or `dispatch-agent` triggers
+  with `--ack-comment` (`github_trigger.comment` has no agent scope and is
+  refused). Directly authoring a `dispatch-agent` trigger on a `github` source
+  requires the `full` role within your delegation ceiling (without
+  `--ack-comment`); agents at `baseline` or below are refused. Humans configure
+  project GitHub automation on the **project GitHub page**
+  (`/projects/{id}/github`, **Automation** tab) rather than through
   agent-authored triggers.
-<!-- TODO(M6): Uncomment and verify against final release notes after ptone/scion#9837 merges:
-- **Default role for installation agents:** `dispatch-agent` triggers with
-  `githubToken: installation` default to the `baseline` agent role (or the
-  project's `scion.io/default-installation-agent-role` annotation / Hub
-  `agent_defaults.default_installation_agent_role` setting) unless the rule
-  author sets `agentRole` explicitly within their ceilings. Existing
-  installation rules are backfilled once at Hub startup (audited). Defaulted
-  roles are capped at fire time if project or Hub limits are lowered later;
-  explicit roles above a cap are refused.
--->
+- **Default role for installation agents:** `dispatch-agent` triggers whose
+  resolved `githubToken` is `installation` default to the `baseline` agent role
+  (resolved via project annotation `scion.io/default-installation-agent-role` →
+  Hub `agent_defaults.default_installation_agent_role` → `baseline`, capped by
+  `scion.io/max-agent-role`, Hub `default_max_agent_role`, and the author's
+  delegation ceiling) unless the rule author sets `agentRole` explicitly, and
+  store both `agentRole` and `agentRoleSource` (`explicit`,
+  `installation_default`, or `ladder`) on the rule. Pre-existing installation
+  rules with an empty `agentRole` are backfilled once at Hub startup (audited as
+  `trigger_installation_role_backfill`). Defaulted roles are capped at fire time
+  if project or Hub limits are lowered later; explicit roles above a cap are
+  refused (`403` on authoring/update, `refused` at fire). When an update to a
+  trigger that already has `dispatch_agent` actions reorders, adds, or removes
+  actions in a way that changes the count or position of `dispatch_agent`
+  actions, set `agentRole` explicitly (or `noAuth: true`, with `agentRoleSource`
+  omitted or `"explicit"`) on every `dispatch_agent` action because array
+  positions identify actions until stable action IDs land (otherwise the Hub
+  refuses the update with `400` `invalid_rule`, `details.category:
+  "agent_role_pairing"`).
 <!-- /github-app-triggers -->
 <!-- scion:end-experiment -->
 
