@@ -98,6 +98,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectsyncstate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorexclusion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorrule"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectworkspacemigration"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/relayinstance"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/rolebinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/roledefinition"
@@ -3558,6 +3559,74 @@ func init() {
 	projectvisitorruleDescID := projectvisitorruleFields[0].Descriptor()
 	// projectvisitorrule.DefaultID holds the default value on creation for the id field.
 	projectvisitorrule.DefaultID = projectvisitorruleDescID.Default.(func() uuid.UUID)
+	projectworkspacemigrationFields := schema.ProjectWorkspaceMigration{}.Fields()
+	_ = projectworkspacemigrationFields
+	// projectworkspacemigrationDescFromMode is the schema descriptor for from_mode field.
+	projectworkspacemigrationDescFromMode := projectworkspacemigrationFields[2].Descriptor()
+	// projectworkspacemigration.FromModeValidator is a validator for the "from_mode" field. It is called by the builders before save.
+	projectworkspacemigration.FromModeValidator = projectworkspacemigrationDescFromMode.Validators[0].(func(string) error)
+	// projectworkspacemigrationDescToMode is the schema descriptor for to_mode field.
+	projectworkspacemigrationDescToMode := projectworkspacemigrationFields[3].Descriptor()
+	// projectworkspacemigration.ToModeValidator is a validator for the "to_mode" field. It is called by the builders before save.
+	projectworkspacemigration.ToModeValidator = projectworkspacemigrationDescToMode.Validators[0].(func(string) error)
+	// projectworkspacemigrationDescGitRemote is the schema descriptor for git_remote field.
+	projectworkspacemigrationDescGitRemote := projectworkspacemigrationFields[4].Descriptor()
+	// projectworkspacemigration.GitRemoteValidator is a validator for the "git_remote" field. It is called by the builders before save.
+	projectworkspacemigration.GitRemoteValidator = projectworkspacemigrationDescGitRemote.Validators[0].(func(string) error)
+	// projectworkspacemigrationDescDefaultBranch is the schema descriptor for default_branch field.
+	projectworkspacemigrationDescDefaultBranch := projectworkspacemigrationFields[5].Descriptor()
+	// projectworkspacemigration.DefaultDefaultBranch holds the default value on creation for the default_branch field.
+	projectworkspacemigration.DefaultDefaultBranch = projectworkspacemigrationDescDefaultBranch.Default.(string)
+	// projectworkspacemigrationDescPreserveAs is the schema descriptor for preserve_as field.
+	projectworkspacemigrationDescPreserveAs := projectworkspacemigrationFields[6].Descriptor()
+	// projectworkspacemigration.DefaultPreserveAs holds the default value on creation for the preserve_as field.
+	projectworkspacemigration.DefaultPreserveAs = projectworkspacemigrationDescPreserveAs.Default.(string)
+	// projectworkspacemigrationDescState is the schema descriptor for state field.
+	projectworkspacemigrationDescState := projectworkspacemigrationFields[7].Descriptor()
+	// projectworkspacemigration.StateValidator is a validator for the "state" field. It is called by the builders before save.
+	projectworkspacemigration.StateValidator = projectworkspacemigrationDescState.Validators[0].(func(string) error)
+	// projectworkspacemigrationDescStep is the schema descriptor for step field.
+	projectworkspacemigrationDescStep := projectworkspacemigrationFields[8].Descriptor()
+	// projectworkspacemigration.DefaultStep holds the default value on creation for the step field.
+	projectworkspacemigration.DefaultStep = projectworkspacemigrationDescStep.Default.(string)
+	// projectworkspacemigrationDescErrorCode is the schema descriptor for error_code field.
+	projectworkspacemigrationDescErrorCode := projectworkspacemigrationFields[9].Descriptor()
+	// projectworkspacemigration.DefaultErrorCode holds the default value on creation for the error_code field.
+	projectworkspacemigration.DefaultErrorCode = projectworkspacemigrationDescErrorCode.Default.(string)
+	// projectworkspacemigrationDescErrorDetail is the schema descriptor for error_detail field.
+	projectworkspacemigrationDescErrorDetail := projectworkspacemigrationFields[10].Descriptor()
+	// projectworkspacemigration.DefaultErrorDetail holds the default value on creation for the error_detail field.
+	projectworkspacemigration.DefaultErrorDetail = projectworkspacemigrationDescErrorDetail.Default.(string)
+	// projectworkspacemigrationDescLeaseOwner is the schema descriptor for lease_owner field.
+	projectworkspacemigrationDescLeaseOwner := projectworkspacemigrationFields[11].Descriptor()
+	// projectworkspacemigration.DefaultLeaseOwner holds the default value on creation for the lease_owner field.
+	projectworkspacemigration.DefaultLeaseOwner = projectworkspacemigrationDescLeaseOwner.Default.(string)
+	// projectworkspacemigrationDescReincarnateScope is the schema descriptor for reincarnate_scope field.
+	projectworkspacemigrationDescReincarnateScope := projectworkspacemigrationFields[13].Descriptor()
+	// projectworkspacemigration.DefaultReincarnateScope holds the default value on creation for the reincarnate_scope field.
+	projectworkspacemigration.DefaultReincarnateScope = projectworkspacemigrationDescReincarnateScope.Default.(string)
+	// projectworkspacemigrationDescReincarnations is the schema descriptor for reincarnations field.
+	projectworkspacemigrationDescReincarnations := projectworkspacemigrationFields[14].Descriptor()
+	// projectworkspacemigration.DefaultReincarnations holds the default value on creation for the reincarnations field.
+	projectworkspacemigration.DefaultReincarnations = projectworkspacemigrationDescReincarnations.Default.(string)
+	// projectworkspacemigrationDescInitiatorID is the schema descriptor for initiator_id field.
+	projectworkspacemigrationDescInitiatorID := projectworkspacemigrationFields[15].Descriptor()
+	// projectworkspacemigration.DefaultInitiatorID holds the default value on creation for the initiator_id field.
+	projectworkspacemigration.DefaultInitiatorID = projectworkspacemigrationDescInitiatorID.Default.(string)
+	// projectworkspacemigrationDescCreatedAt is the schema descriptor for created_at field.
+	projectworkspacemigrationDescCreatedAt := projectworkspacemigrationFields[16].Descriptor()
+	// projectworkspacemigration.DefaultCreatedAt holds the default value on creation for the created_at field.
+	projectworkspacemigration.DefaultCreatedAt = projectworkspacemigrationDescCreatedAt.Default.(func() time.Time)
+	// projectworkspacemigrationDescUpdatedAt is the schema descriptor for updated_at field.
+	projectworkspacemigrationDescUpdatedAt := projectworkspacemigrationFields[17].Descriptor()
+	// projectworkspacemigration.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	projectworkspacemigration.DefaultUpdatedAt = projectworkspacemigrationDescUpdatedAt.Default.(func() time.Time)
+	// projectworkspacemigration.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	projectworkspacemigration.UpdateDefaultUpdatedAt = projectworkspacemigrationDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// projectworkspacemigrationDescID is the schema descriptor for id field.
+	projectworkspacemigrationDescID := projectworkspacemigrationFields[0].Descriptor()
+	// projectworkspacemigration.DefaultID holds the default value on creation for the id field.
+	projectworkspacemigration.DefaultID = projectworkspacemigrationDescID.Default.(func() uuid.UUID)
 	relayinstanceFields := schema.RelayInstance{}.Fields()
 	_ = relayinstanceFields
 	// relayinstanceDescInternalEndpoint is the schema descriptor for internal_endpoint field.

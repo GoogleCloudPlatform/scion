@@ -198,6 +198,8 @@ type Tx struct {
 	ProjectVisitorExclusion *ProjectVisitorExclusionClient
 	// ProjectVisitorRule is the client for interacting with the ProjectVisitorRule builders.
 	ProjectVisitorRule *ProjectVisitorRuleClient
+	// ProjectWorkspaceMigration is the client for interacting with the ProjectWorkspaceMigration builders.
+	ProjectWorkspaceMigration *ProjectWorkspaceMigrationClient
 	// RelayInstance is the client for interacting with the RelayInstance builders.
 	RelayInstance *RelayInstanceClient
 	// RoleBinding is the client for interacting with the RoleBinding builders.
@@ -518,6 +520,7 @@ func (tx *Tx) init() {
 	tx.ProjectSyncState = NewProjectSyncStateClient(tx.config)
 	tx.ProjectVisitorExclusion = NewProjectVisitorExclusionClient(tx.config)
 	tx.ProjectVisitorRule = NewProjectVisitorRuleClient(tx.config)
+	tx.ProjectWorkspaceMigration = NewProjectWorkspaceMigrationClient(tx.config)
 	tx.RelayInstance = NewRelayInstanceClient(tx.config)
 	tx.RoleBinding = NewRoleBindingClient(tx.config)
 	tx.RoleDefinition = NewRoleDefinitionClient(tx.config)

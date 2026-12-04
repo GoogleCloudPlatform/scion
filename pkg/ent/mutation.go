@@ -106,6 +106,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectsyncstate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorexclusion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorrule"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectworkspacemigration"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/relayinstance"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/rolebinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/roledefinition"
@@ -262,6 +263,7 @@ const (
 	TypeProjectSyncState              = "ProjectSyncState"
 	TypeProjectVisitorExclusion       = "ProjectVisitorExclusion"
 	TypeProjectVisitorRule            = "ProjectVisitorRule"
+	TypeProjectWorkspaceMigration     = "ProjectWorkspaceMigration"
 	TypeRelayInstance                 = "RelayInstance"
 	TypeRoleBinding                   = "RoleBinding"
 	TypeRoleDefinition                = "RoleDefinition"
@@ -107232,6 +107234,1430 @@ func (m *ProjectVisitorRuleMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *ProjectVisitorRuleMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown ProjectVisitorRule edge %s", name)
+}
+
+// ProjectWorkspaceMigrationMutation represents an operation that mutates the ProjectWorkspaceMigration nodes in the graph.
+type ProjectWorkspaceMigrationMutation struct {
+	config
+	op                Op
+	typ               string
+	id                *uuid.UUID
+	project_id        *uuid.UUID
+	from_mode         *string
+	to_mode           *string
+	git_remote        *string
+	default_branch    *string
+	preserve_as       *string
+	state             *string
+	step              *string
+	error_code        *string
+	error_detail      *string
+	lease_owner       *string
+	lease_expires_at  *time.Time
+	reincarnate_scope *string
+	reincarnations    *string
+	initiator_id      *string
+	created_at        *time.Time
+	updated_at        *time.Time
+	completed_at      *time.Time
+	clearedFields     map[string]struct{}
+	done              bool
+	oldValue          func(context.Context) (*ProjectWorkspaceMigration, error)
+	predicates        []predicate.ProjectWorkspaceMigration
+}
+
+var _ ent.Mutation = (*ProjectWorkspaceMigrationMutation)(nil)
+
+// projectworkspacemigrationOption allows management of the mutation configuration using functional options.
+type projectworkspacemigrationOption func(*ProjectWorkspaceMigrationMutation)
+
+// newProjectWorkspaceMigrationMutation creates new mutation for the ProjectWorkspaceMigration entity.
+func newProjectWorkspaceMigrationMutation(c config, op Op, opts ...projectworkspacemigrationOption) *ProjectWorkspaceMigrationMutation {
+	m := &ProjectWorkspaceMigrationMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeProjectWorkspaceMigration,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withProjectWorkspaceMigrationID sets the ID field of the mutation.
+func withProjectWorkspaceMigrationID(id uuid.UUID) projectworkspacemigrationOption {
+	return func(m *ProjectWorkspaceMigrationMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *ProjectWorkspaceMigration
+		)
+		m.oldValue = func(ctx context.Context) (*ProjectWorkspaceMigration, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().ProjectWorkspaceMigration.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withProjectWorkspaceMigration sets the old ProjectWorkspaceMigration of the mutation.
+func withProjectWorkspaceMigration(node *ProjectWorkspaceMigration) projectworkspacemigrationOption {
+	return func(m *ProjectWorkspaceMigrationMutation) {
+		m.oldValue = func(context.Context) (*ProjectWorkspaceMigration, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m ProjectWorkspaceMigrationMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m ProjectWorkspaceMigrationMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of ProjectWorkspaceMigration entities.
+func (m *ProjectWorkspaceMigrationMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *ProjectWorkspaceMigrationMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *ProjectWorkspaceMigrationMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().ProjectWorkspaceMigration.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *ProjectWorkspaceMigrationMutation) SetProjectID(u uuid.UUID) {
+	m.project_id = &u
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *ProjectWorkspaceMigrationMutation) ProjectID() (r uuid.UUID, exists bool) {
+	v := m.project_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the ProjectWorkspaceMigration entity.
+// If the ProjectWorkspaceMigration object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectWorkspaceMigrationMutation) OldProjectID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *ProjectWorkspaceMigrationMutation) ResetProjectID() {
+	m.project_id = nil
+}
+
+// SetFromMode sets the "from_mode" field.
+func (m *ProjectWorkspaceMigrationMutation) SetFromMode(s string) {
+	m.from_mode = &s
+}
+
+// FromMode returns the value of the "from_mode" field in the mutation.
+func (m *ProjectWorkspaceMigrationMutation) FromMode() (r string, exists bool) {
+	v := m.from_mode
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFromMode returns the old "from_mode" field's value of the ProjectWorkspaceMigration entity.
+// If the ProjectWorkspaceMigration object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectWorkspaceMigrationMutation) OldFromMode(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFromMode is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFromMode requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFromMode: %w", err)
+	}
+	return oldValue.FromMode, nil
+}
+
+// ResetFromMode resets all changes to the "from_mode" field.
+func (m *ProjectWorkspaceMigrationMutation) ResetFromMode() {
+	m.from_mode = nil
+}
+
+// SetToMode sets the "to_mode" field.
+func (m *ProjectWorkspaceMigrationMutation) SetToMode(s string) {
+	m.to_mode = &s
+}
+
+// ToMode returns the value of the "to_mode" field in the mutation.
+func (m *ProjectWorkspaceMigrationMutation) ToMode() (r string, exists bool) {
+	v := m.to_mode
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldToMode returns the old "to_mode" field's value of the ProjectWorkspaceMigration entity.
+// If the ProjectWorkspaceMigration object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectWorkspaceMigrationMutation) OldToMode(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldToMode is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldToMode requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldToMode: %w", err)
+	}
+	return oldValue.ToMode, nil
+}
+
+// ResetToMode resets all changes to the "to_mode" field.
+func (m *ProjectWorkspaceMigrationMutation) ResetToMode() {
+	m.to_mode = nil
+}
+
+// SetGitRemote sets the "git_remote" field.
+func (m *ProjectWorkspaceMigrationMutation) SetGitRemote(s string) {
+	m.git_remote = &s
+}
+
+// GitRemote returns the value of the "git_remote" field in the mutation.
+func (m *ProjectWorkspaceMigrationMutation) GitRemote() (r string, exists bool) {
+	v := m.git_remote
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGitRemote returns the old "git_remote" field's value of the ProjectWorkspaceMigration entity.
+// If the ProjectWorkspaceMigration object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectWorkspaceMigrationMutation) OldGitRemote(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGitRemote is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGitRemote requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGitRemote: %w", err)
+	}
+	return oldValue.GitRemote, nil
+}
+
+// ResetGitRemote resets all changes to the "git_remote" field.
+func (m *ProjectWorkspaceMigrationMutation) ResetGitRemote() {
+	m.git_remote = nil
+}
+
+// SetDefaultBranch sets the "default_branch" field.
+func (m *ProjectWorkspaceMigrationMutation) SetDefaultBranch(s string) {
+	m.default_branch = &s
+}
+
+// DefaultBranch returns the value of the "default_branch" field in the mutation.
+func (m *ProjectWorkspaceMigrationMutation) DefaultBranch() (r string, exists bool) {
+	v := m.default_branch
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDefaultBranch returns the old "default_branch" field's value of the ProjectWorkspaceMigration entity.
+// If the ProjectWorkspaceMigration object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectWorkspaceMigrationMutation) OldDefaultBranch(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDefaultBranch is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDefaultBranch requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDefaultBranch: %w", err)
+	}
+	return oldValue.DefaultBranch, nil
+}
+
+// ResetDefaultBranch resets all changes to the "default_branch" field.
+func (m *ProjectWorkspaceMigrationMutation) ResetDefaultBranch() {
+	m.default_branch = nil
+}
+
+// SetPreserveAs sets the "preserve_as" field.
+func (m *ProjectWorkspaceMigrationMutation) SetPreserveAs(s string) {
+	m.preserve_as = &s
+}
+
+// PreserveAs returns the value of the "preserve_as" field in the mutation.
+func (m *ProjectWorkspaceMigrationMutation) PreserveAs() (r string, exists bool) {
+	v := m.preserve_as
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPreserveAs returns the old "preserve_as" field's value of the ProjectWorkspaceMigration entity.
+// If the ProjectWorkspaceMigration object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectWorkspaceMigrationMutation) OldPreserveAs(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPreserveAs is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPreserveAs requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPreserveAs: %w", err)
+	}
+	return oldValue.PreserveAs, nil
+}
+
+// ResetPreserveAs resets all changes to the "preserve_as" field.
+func (m *ProjectWorkspaceMigrationMutation) ResetPreserveAs() {
+	m.preserve_as = nil
+}
+
+// SetState sets the "state" field.
+func (m *ProjectWorkspaceMigrationMutation) SetState(s string) {
+	m.state = &s
+}
+
+// State returns the value of the "state" field in the mutation.
+func (m *ProjectWorkspaceMigrationMutation) State() (r string, exists bool) {
+	v := m.state
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldState returns the old "state" field's value of the ProjectWorkspaceMigration entity.
+// If the ProjectWorkspaceMigration object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectWorkspaceMigrationMutation) OldState(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldState is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldState requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldState: %w", err)
+	}
+	return oldValue.State, nil
+}
+
+// ResetState resets all changes to the "state" field.
+func (m *ProjectWorkspaceMigrationMutation) ResetState() {
+	m.state = nil
+}
+
+// SetStep sets the "step" field.
+func (m *ProjectWorkspaceMigrationMutation) SetStep(s string) {
+	m.step = &s
+}
+
+// Step returns the value of the "step" field in the mutation.
+func (m *ProjectWorkspaceMigrationMutation) Step() (r string, exists bool) {
+	v := m.step
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStep returns the old "step" field's value of the ProjectWorkspaceMigration entity.
+// If the ProjectWorkspaceMigration object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectWorkspaceMigrationMutation) OldStep(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStep is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStep requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStep: %w", err)
+	}
+	return oldValue.Step, nil
+}
+
+// ClearStep clears the value of the "step" field.
+func (m *ProjectWorkspaceMigrationMutation) ClearStep() {
+	m.step = nil
+	m.clearedFields[projectworkspacemigration.FieldStep] = struct{}{}
+}
+
+// StepCleared returns if the "step" field was cleared in this mutation.
+func (m *ProjectWorkspaceMigrationMutation) StepCleared() bool {
+	_, ok := m.clearedFields[projectworkspacemigration.FieldStep]
+	return ok
+}
+
+// ResetStep resets all changes to the "step" field.
+func (m *ProjectWorkspaceMigrationMutation) ResetStep() {
+	m.step = nil
+	delete(m.clearedFields, projectworkspacemigration.FieldStep)
+}
+
+// SetErrorCode sets the "error_code" field.
+func (m *ProjectWorkspaceMigrationMutation) SetErrorCode(s string) {
+	m.error_code = &s
+}
+
+// ErrorCode returns the value of the "error_code" field in the mutation.
+func (m *ProjectWorkspaceMigrationMutation) ErrorCode() (r string, exists bool) {
+	v := m.error_code
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldErrorCode returns the old "error_code" field's value of the ProjectWorkspaceMigration entity.
+// If the ProjectWorkspaceMigration object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectWorkspaceMigrationMutation) OldErrorCode(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldErrorCode is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldErrorCode requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldErrorCode: %w", err)
+	}
+	return oldValue.ErrorCode, nil
+}
+
+// ClearErrorCode clears the value of the "error_code" field.
+func (m *ProjectWorkspaceMigrationMutation) ClearErrorCode() {
+	m.error_code = nil
+	m.clearedFields[projectworkspacemigration.FieldErrorCode] = struct{}{}
+}
+
+// ErrorCodeCleared returns if the "error_code" field was cleared in this mutation.
+func (m *ProjectWorkspaceMigrationMutation) ErrorCodeCleared() bool {
+	_, ok := m.clearedFields[projectworkspacemigration.FieldErrorCode]
+	return ok
+}
+
+// ResetErrorCode resets all changes to the "error_code" field.
+func (m *ProjectWorkspaceMigrationMutation) ResetErrorCode() {
+	m.error_code = nil
+	delete(m.clearedFields, projectworkspacemigration.FieldErrorCode)
+}
+
+// SetErrorDetail sets the "error_detail" field.
+func (m *ProjectWorkspaceMigrationMutation) SetErrorDetail(s string) {
+	m.error_detail = &s
+}
+
+// ErrorDetail returns the value of the "error_detail" field in the mutation.
+func (m *ProjectWorkspaceMigrationMutation) ErrorDetail() (r string, exists bool) {
+	v := m.error_detail
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldErrorDetail returns the old "error_detail" field's value of the ProjectWorkspaceMigration entity.
+// If the ProjectWorkspaceMigration object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectWorkspaceMigrationMutation) OldErrorDetail(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldErrorDetail is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldErrorDetail requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldErrorDetail: %w", err)
+	}
+	return oldValue.ErrorDetail, nil
+}
+
+// ClearErrorDetail clears the value of the "error_detail" field.
+func (m *ProjectWorkspaceMigrationMutation) ClearErrorDetail() {
+	m.error_detail = nil
+	m.clearedFields[projectworkspacemigration.FieldErrorDetail] = struct{}{}
+}
+
+// ErrorDetailCleared returns if the "error_detail" field was cleared in this mutation.
+func (m *ProjectWorkspaceMigrationMutation) ErrorDetailCleared() bool {
+	_, ok := m.clearedFields[projectworkspacemigration.FieldErrorDetail]
+	return ok
+}
+
+// ResetErrorDetail resets all changes to the "error_detail" field.
+func (m *ProjectWorkspaceMigrationMutation) ResetErrorDetail() {
+	m.error_detail = nil
+	delete(m.clearedFields, projectworkspacemigration.FieldErrorDetail)
+}
+
+// SetLeaseOwner sets the "lease_owner" field.
+func (m *ProjectWorkspaceMigrationMutation) SetLeaseOwner(s string) {
+	m.lease_owner = &s
+}
+
+// LeaseOwner returns the value of the "lease_owner" field in the mutation.
+func (m *ProjectWorkspaceMigrationMutation) LeaseOwner() (r string, exists bool) {
+	v := m.lease_owner
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLeaseOwner returns the old "lease_owner" field's value of the ProjectWorkspaceMigration entity.
+// If the ProjectWorkspaceMigration object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectWorkspaceMigrationMutation) OldLeaseOwner(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLeaseOwner is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLeaseOwner requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLeaseOwner: %w", err)
+	}
+	return oldValue.LeaseOwner, nil
+}
+
+// ClearLeaseOwner clears the value of the "lease_owner" field.
+func (m *ProjectWorkspaceMigrationMutation) ClearLeaseOwner() {
+	m.lease_owner = nil
+	m.clearedFields[projectworkspacemigration.FieldLeaseOwner] = struct{}{}
+}
+
+// LeaseOwnerCleared returns if the "lease_owner" field was cleared in this mutation.
+func (m *ProjectWorkspaceMigrationMutation) LeaseOwnerCleared() bool {
+	_, ok := m.clearedFields[projectworkspacemigration.FieldLeaseOwner]
+	return ok
+}
+
+// ResetLeaseOwner resets all changes to the "lease_owner" field.
+func (m *ProjectWorkspaceMigrationMutation) ResetLeaseOwner() {
+	m.lease_owner = nil
+	delete(m.clearedFields, projectworkspacemigration.FieldLeaseOwner)
+}
+
+// SetLeaseExpiresAt sets the "lease_expires_at" field.
+func (m *ProjectWorkspaceMigrationMutation) SetLeaseExpiresAt(t time.Time) {
+	m.lease_expires_at = &t
+}
+
+// LeaseExpiresAt returns the value of the "lease_expires_at" field in the mutation.
+func (m *ProjectWorkspaceMigrationMutation) LeaseExpiresAt() (r time.Time, exists bool) {
+	v := m.lease_expires_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLeaseExpiresAt returns the old "lease_expires_at" field's value of the ProjectWorkspaceMigration entity.
+// If the ProjectWorkspaceMigration object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectWorkspaceMigrationMutation) OldLeaseExpiresAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLeaseExpiresAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLeaseExpiresAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLeaseExpiresAt: %w", err)
+	}
+	return oldValue.LeaseExpiresAt, nil
+}
+
+// ClearLeaseExpiresAt clears the value of the "lease_expires_at" field.
+func (m *ProjectWorkspaceMigrationMutation) ClearLeaseExpiresAt() {
+	m.lease_expires_at = nil
+	m.clearedFields[projectworkspacemigration.FieldLeaseExpiresAt] = struct{}{}
+}
+
+// LeaseExpiresAtCleared returns if the "lease_expires_at" field was cleared in this mutation.
+func (m *ProjectWorkspaceMigrationMutation) LeaseExpiresAtCleared() bool {
+	_, ok := m.clearedFields[projectworkspacemigration.FieldLeaseExpiresAt]
+	return ok
+}
+
+// ResetLeaseExpiresAt resets all changes to the "lease_expires_at" field.
+func (m *ProjectWorkspaceMigrationMutation) ResetLeaseExpiresAt() {
+	m.lease_expires_at = nil
+	delete(m.clearedFields, projectworkspacemigration.FieldLeaseExpiresAt)
+}
+
+// SetReincarnateScope sets the "reincarnate_scope" field.
+func (m *ProjectWorkspaceMigrationMutation) SetReincarnateScope(s string) {
+	m.reincarnate_scope = &s
+}
+
+// ReincarnateScope returns the value of the "reincarnate_scope" field in the mutation.
+func (m *ProjectWorkspaceMigrationMutation) ReincarnateScope() (r string, exists bool) {
+	v := m.reincarnate_scope
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldReincarnateScope returns the old "reincarnate_scope" field's value of the ProjectWorkspaceMigration entity.
+// If the ProjectWorkspaceMigration object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectWorkspaceMigrationMutation) OldReincarnateScope(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldReincarnateScope is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldReincarnateScope requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldReincarnateScope: %w", err)
+	}
+	return oldValue.ReincarnateScope, nil
+}
+
+// ClearReincarnateScope clears the value of the "reincarnate_scope" field.
+func (m *ProjectWorkspaceMigrationMutation) ClearReincarnateScope() {
+	m.reincarnate_scope = nil
+	m.clearedFields[projectworkspacemigration.FieldReincarnateScope] = struct{}{}
+}
+
+// ReincarnateScopeCleared returns if the "reincarnate_scope" field was cleared in this mutation.
+func (m *ProjectWorkspaceMigrationMutation) ReincarnateScopeCleared() bool {
+	_, ok := m.clearedFields[projectworkspacemigration.FieldReincarnateScope]
+	return ok
+}
+
+// ResetReincarnateScope resets all changes to the "reincarnate_scope" field.
+func (m *ProjectWorkspaceMigrationMutation) ResetReincarnateScope() {
+	m.reincarnate_scope = nil
+	delete(m.clearedFields, projectworkspacemigration.FieldReincarnateScope)
+}
+
+// SetReincarnations sets the "reincarnations" field.
+func (m *ProjectWorkspaceMigrationMutation) SetReincarnations(s string) {
+	m.reincarnations = &s
+}
+
+// Reincarnations returns the value of the "reincarnations" field in the mutation.
+func (m *ProjectWorkspaceMigrationMutation) Reincarnations() (r string, exists bool) {
+	v := m.reincarnations
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldReincarnations returns the old "reincarnations" field's value of the ProjectWorkspaceMigration entity.
+// If the ProjectWorkspaceMigration object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectWorkspaceMigrationMutation) OldReincarnations(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldReincarnations is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldReincarnations requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldReincarnations: %w", err)
+	}
+	return oldValue.Reincarnations, nil
+}
+
+// ClearReincarnations clears the value of the "reincarnations" field.
+func (m *ProjectWorkspaceMigrationMutation) ClearReincarnations() {
+	m.reincarnations = nil
+	m.clearedFields[projectworkspacemigration.FieldReincarnations] = struct{}{}
+}
+
+// ReincarnationsCleared returns if the "reincarnations" field was cleared in this mutation.
+func (m *ProjectWorkspaceMigrationMutation) ReincarnationsCleared() bool {
+	_, ok := m.clearedFields[projectworkspacemigration.FieldReincarnations]
+	return ok
+}
+
+// ResetReincarnations resets all changes to the "reincarnations" field.
+func (m *ProjectWorkspaceMigrationMutation) ResetReincarnations() {
+	m.reincarnations = nil
+	delete(m.clearedFields, projectworkspacemigration.FieldReincarnations)
+}
+
+// SetInitiatorID sets the "initiator_id" field.
+func (m *ProjectWorkspaceMigrationMutation) SetInitiatorID(s string) {
+	m.initiator_id = &s
+}
+
+// InitiatorID returns the value of the "initiator_id" field in the mutation.
+func (m *ProjectWorkspaceMigrationMutation) InitiatorID() (r string, exists bool) {
+	v := m.initiator_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldInitiatorID returns the old "initiator_id" field's value of the ProjectWorkspaceMigration entity.
+// If the ProjectWorkspaceMigration object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectWorkspaceMigrationMutation) OldInitiatorID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldInitiatorID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldInitiatorID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldInitiatorID: %w", err)
+	}
+	return oldValue.InitiatorID, nil
+}
+
+// ClearInitiatorID clears the value of the "initiator_id" field.
+func (m *ProjectWorkspaceMigrationMutation) ClearInitiatorID() {
+	m.initiator_id = nil
+	m.clearedFields[projectworkspacemigration.FieldInitiatorID] = struct{}{}
+}
+
+// InitiatorIDCleared returns if the "initiator_id" field was cleared in this mutation.
+func (m *ProjectWorkspaceMigrationMutation) InitiatorIDCleared() bool {
+	_, ok := m.clearedFields[projectworkspacemigration.FieldInitiatorID]
+	return ok
+}
+
+// ResetInitiatorID resets all changes to the "initiator_id" field.
+func (m *ProjectWorkspaceMigrationMutation) ResetInitiatorID() {
+	m.initiator_id = nil
+	delete(m.clearedFields, projectworkspacemigration.FieldInitiatorID)
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *ProjectWorkspaceMigrationMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *ProjectWorkspaceMigrationMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the ProjectWorkspaceMigration entity.
+// If the ProjectWorkspaceMigration object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectWorkspaceMigrationMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *ProjectWorkspaceMigrationMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *ProjectWorkspaceMigrationMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *ProjectWorkspaceMigrationMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the ProjectWorkspaceMigration entity.
+// If the ProjectWorkspaceMigration object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectWorkspaceMigrationMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *ProjectWorkspaceMigrationMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// SetCompletedAt sets the "completed_at" field.
+func (m *ProjectWorkspaceMigrationMutation) SetCompletedAt(t time.Time) {
+	m.completed_at = &t
+}
+
+// CompletedAt returns the value of the "completed_at" field in the mutation.
+func (m *ProjectWorkspaceMigrationMutation) CompletedAt() (r time.Time, exists bool) {
+	v := m.completed_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCompletedAt returns the old "completed_at" field's value of the ProjectWorkspaceMigration entity.
+// If the ProjectWorkspaceMigration object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectWorkspaceMigrationMutation) OldCompletedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCompletedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCompletedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCompletedAt: %w", err)
+	}
+	return oldValue.CompletedAt, nil
+}
+
+// ClearCompletedAt clears the value of the "completed_at" field.
+func (m *ProjectWorkspaceMigrationMutation) ClearCompletedAt() {
+	m.completed_at = nil
+	m.clearedFields[projectworkspacemigration.FieldCompletedAt] = struct{}{}
+}
+
+// CompletedAtCleared returns if the "completed_at" field was cleared in this mutation.
+func (m *ProjectWorkspaceMigrationMutation) CompletedAtCleared() bool {
+	_, ok := m.clearedFields[projectworkspacemigration.FieldCompletedAt]
+	return ok
+}
+
+// ResetCompletedAt resets all changes to the "completed_at" field.
+func (m *ProjectWorkspaceMigrationMutation) ResetCompletedAt() {
+	m.completed_at = nil
+	delete(m.clearedFields, projectworkspacemigration.FieldCompletedAt)
+}
+
+// Where appends a list predicates to the ProjectWorkspaceMigrationMutation builder.
+func (m *ProjectWorkspaceMigrationMutation) Where(ps ...predicate.ProjectWorkspaceMigration) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the ProjectWorkspaceMigrationMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *ProjectWorkspaceMigrationMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.ProjectWorkspaceMigration, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *ProjectWorkspaceMigrationMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *ProjectWorkspaceMigrationMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (ProjectWorkspaceMigration).
+func (m *ProjectWorkspaceMigrationMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *ProjectWorkspaceMigrationMutation) Fields() []string {
+	fields := make([]string, 0, 18)
+	if m.project_id != nil {
+		fields = append(fields, projectworkspacemigration.FieldProjectID)
+	}
+	if m.from_mode != nil {
+		fields = append(fields, projectworkspacemigration.FieldFromMode)
+	}
+	if m.to_mode != nil {
+		fields = append(fields, projectworkspacemigration.FieldToMode)
+	}
+	if m.git_remote != nil {
+		fields = append(fields, projectworkspacemigration.FieldGitRemote)
+	}
+	if m.default_branch != nil {
+		fields = append(fields, projectworkspacemigration.FieldDefaultBranch)
+	}
+	if m.preserve_as != nil {
+		fields = append(fields, projectworkspacemigration.FieldPreserveAs)
+	}
+	if m.state != nil {
+		fields = append(fields, projectworkspacemigration.FieldState)
+	}
+	if m.step != nil {
+		fields = append(fields, projectworkspacemigration.FieldStep)
+	}
+	if m.error_code != nil {
+		fields = append(fields, projectworkspacemigration.FieldErrorCode)
+	}
+	if m.error_detail != nil {
+		fields = append(fields, projectworkspacemigration.FieldErrorDetail)
+	}
+	if m.lease_owner != nil {
+		fields = append(fields, projectworkspacemigration.FieldLeaseOwner)
+	}
+	if m.lease_expires_at != nil {
+		fields = append(fields, projectworkspacemigration.FieldLeaseExpiresAt)
+	}
+	if m.reincarnate_scope != nil {
+		fields = append(fields, projectworkspacemigration.FieldReincarnateScope)
+	}
+	if m.reincarnations != nil {
+		fields = append(fields, projectworkspacemigration.FieldReincarnations)
+	}
+	if m.initiator_id != nil {
+		fields = append(fields, projectworkspacemigration.FieldInitiatorID)
+	}
+	if m.created_at != nil {
+		fields = append(fields, projectworkspacemigration.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, projectworkspacemigration.FieldUpdatedAt)
+	}
+	if m.completed_at != nil {
+		fields = append(fields, projectworkspacemigration.FieldCompletedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *ProjectWorkspaceMigrationMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case projectworkspacemigration.FieldProjectID:
+		return m.ProjectID()
+	case projectworkspacemigration.FieldFromMode:
+		return m.FromMode()
+	case projectworkspacemigration.FieldToMode:
+		return m.ToMode()
+	case projectworkspacemigration.FieldGitRemote:
+		return m.GitRemote()
+	case projectworkspacemigration.FieldDefaultBranch:
+		return m.DefaultBranch()
+	case projectworkspacemigration.FieldPreserveAs:
+		return m.PreserveAs()
+	case projectworkspacemigration.FieldState:
+		return m.State()
+	case projectworkspacemigration.FieldStep:
+		return m.Step()
+	case projectworkspacemigration.FieldErrorCode:
+		return m.ErrorCode()
+	case projectworkspacemigration.FieldErrorDetail:
+		return m.ErrorDetail()
+	case projectworkspacemigration.FieldLeaseOwner:
+		return m.LeaseOwner()
+	case projectworkspacemigration.FieldLeaseExpiresAt:
+		return m.LeaseExpiresAt()
+	case projectworkspacemigration.FieldReincarnateScope:
+		return m.ReincarnateScope()
+	case projectworkspacemigration.FieldReincarnations:
+		return m.Reincarnations()
+	case projectworkspacemigration.FieldInitiatorID:
+		return m.InitiatorID()
+	case projectworkspacemigration.FieldCreatedAt:
+		return m.CreatedAt()
+	case projectworkspacemigration.FieldUpdatedAt:
+		return m.UpdatedAt()
+	case projectworkspacemigration.FieldCompletedAt:
+		return m.CompletedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *ProjectWorkspaceMigrationMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case projectworkspacemigration.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case projectworkspacemigration.FieldFromMode:
+		return m.OldFromMode(ctx)
+	case projectworkspacemigration.FieldToMode:
+		return m.OldToMode(ctx)
+	case projectworkspacemigration.FieldGitRemote:
+		return m.OldGitRemote(ctx)
+	case projectworkspacemigration.FieldDefaultBranch:
+		return m.OldDefaultBranch(ctx)
+	case projectworkspacemigration.FieldPreserveAs:
+		return m.OldPreserveAs(ctx)
+	case projectworkspacemigration.FieldState:
+		return m.OldState(ctx)
+	case projectworkspacemigration.FieldStep:
+		return m.OldStep(ctx)
+	case projectworkspacemigration.FieldErrorCode:
+		return m.OldErrorCode(ctx)
+	case projectworkspacemigration.FieldErrorDetail:
+		return m.OldErrorDetail(ctx)
+	case projectworkspacemigration.FieldLeaseOwner:
+		return m.OldLeaseOwner(ctx)
+	case projectworkspacemigration.FieldLeaseExpiresAt:
+		return m.OldLeaseExpiresAt(ctx)
+	case projectworkspacemigration.FieldReincarnateScope:
+		return m.OldReincarnateScope(ctx)
+	case projectworkspacemigration.FieldReincarnations:
+		return m.OldReincarnations(ctx)
+	case projectworkspacemigration.FieldInitiatorID:
+		return m.OldInitiatorID(ctx)
+	case projectworkspacemigration.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case projectworkspacemigration.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	case projectworkspacemigration.FieldCompletedAt:
+		return m.OldCompletedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown ProjectWorkspaceMigration field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ProjectWorkspaceMigrationMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case projectworkspacemigration.FieldProjectID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case projectworkspacemigration.FieldFromMode:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFromMode(v)
+		return nil
+	case projectworkspacemigration.FieldToMode:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetToMode(v)
+		return nil
+	case projectworkspacemigration.FieldGitRemote:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGitRemote(v)
+		return nil
+	case projectworkspacemigration.FieldDefaultBranch:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDefaultBranch(v)
+		return nil
+	case projectworkspacemigration.FieldPreserveAs:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPreserveAs(v)
+		return nil
+	case projectworkspacemigration.FieldState:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetState(v)
+		return nil
+	case projectworkspacemigration.FieldStep:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStep(v)
+		return nil
+	case projectworkspacemigration.FieldErrorCode:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetErrorCode(v)
+		return nil
+	case projectworkspacemigration.FieldErrorDetail:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetErrorDetail(v)
+		return nil
+	case projectworkspacemigration.FieldLeaseOwner:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLeaseOwner(v)
+		return nil
+	case projectworkspacemigration.FieldLeaseExpiresAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLeaseExpiresAt(v)
+		return nil
+	case projectworkspacemigration.FieldReincarnateScope:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetReincarnateScope(v)
+		return nil
+	case projectworkspacemigration.FieldReincarnations:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetReincarnations(v)
+		return nil
+	case projectworkspacemigration.FieldInitiatorID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetInitiatorID(v)
+		return nil
+	case projectworkspacemigration.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case projectworkspacemigration.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	case projectworkspacemigration.FieldCompletedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCompletedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectWorkspaceMigration field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *ProjectWorkspaceMigrationMutation) AddedFields() []string {
+	return nil
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *ProjectWorkspaceMigrationMutation) AddedField(name string) (ent.Value, bool) {
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ProjectWorkspaceMigrationMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown ProjectWorkspaceMigration numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *ProjectWorkspaceMigrationMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(projectworkspacemigration.FieldStep) {
+		fields = append(fields, projectworkspacemigration.FieldStep)
+	}
+	if m.FieldCleared(projectworkspacemigration.FieldErrorCode) {
+		fields = append(fields, projectworkspacemigration.FieldErrorCode)
+	}
+	if m.FieldCleared(projectworkspacemigration.FieldErrorDetail) {
+		fields = append(fields, projectworkspacemigration.FieldErrorDetail)
+	}
+	if m.FieldCleared(projectworkspacemigration.FieldLeaseOwner) {
+		fields = append(fields, projectworkspacemigration.FieldLeaseOwner)
+	}
+	if m.FieldCleared(projectworkspacemigration.FieldLeaseExpiresAt) {
+		fields = append(fields, projectworkspacemigration.FieldLeaseExpiresAt)
+	}
+	if m.FieldCleared(projectworkspacemigration.FieldReincarnateScope) {
+		fields = append(fields, projectworkspacemigration.FieldReincarnateScope)
+	}
+	if m.FieldCleared(projectworkspacemigration.FieldReincarnations) {
+		fields = append(fields, projectworkspacemigration.FieldReincarnations)
+	}
+	if m.FieldCleared(projectworkspacemigration.FieldInitiatorID) {
+		fields = append(fields, projectworkspacemigration.FieldInitiatorID)
+	}
+	if m.FieldCleared(projectworkspacemigration.FieldCompletedAt) {
+		fields = append(fields, projectworkspacemigration.FieldCompletedAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *ProjectWorkspaceMigrationMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *ProjectWorkspaceMigrationMutation) ClearField(name string) error {
+	switch name {
+	case projectworkspacemigration.FieldStep:
+		m.ClearStep()
+		return nil
+	case projectworkspacemigration.FieldErrorCode:
+		m.ClearErrorCode()
+		return nil
+	case projectworkspacemigration.FieldErrorDetail:
+		m.ClearErrorDetail()
+		return nil
+	case projectworkspacemigration.FieldLeaseOwner:
+		m.ClearLeaseOwner()
+		return nil
+	case projectworkspacemigration.FieldLeaseExpiresAt:
+		m.ClearLeaseExpiresAt()
+		return nil
+	case projectworkspacemigration.FieldReincarnateScope:
+		m.ClearReincarnateScope()
+		return nil
+	case projectworkspacemigration.FieldReincarnations:
+		m.ClearReincarnations()
+		return nil
+	case projectworkspacemigration.FieldInitiatorID:
+		m.ClearInitiatorID()
+		return nil
+	case projectworkspacemigration.FieldCompletedAt:
+		m.ClearCompletedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectWorkspaceMigration nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *ProjectWorkspaceMigrationMutation) ResetField(name string) error {
+	switch name {
+	case projectworkspacemigration.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case projectworkspacemigration.FieldFromMode:
+		m.ResetFromMode()
+		return nil
+	case projectworkspacemigration.FieldToMode:
+		m.ResetToMode()
+		return nil
+	case projectworkspacemigration.FieldGitRemote:
+		m.ResetGitRemote()
+		return nil
+	case projectworkspacemigration.FieldDefaultBranch:
+		m.ResetDefaultBranch()
+		return nil
+	case projectworkspacemigration.FieldPreserveAs:
+		m.ResetPreserveAs()
+		return nil
+	case projectworkspacemigration.FieldState:
+		m.ResetState()
+		return nil
+	case projectworkspacemigration.FieldStep:
+		m.ResetStep()
+		return nil
+	case projectworkspacemigration.FieldErrorCode:
+		m.ResetErrorCode()
+		return nil
+	case projectworkspacemigration.FieldErrorDetail:
+		m.ResetErrorDetail()
+		return nil
+	case projectworkspacemigration.FieldLeaseOwner:
+		m.ResetLeaseOwner()
+		return nil
+	case projectworkspacemigration.FieldLeaseExpiresAt:
+		m.ResetLeaseExpiresAt()
+		return nil
+	case projectworkspacemigration.FieldReincarnateScope:
+		m.ResetReincarnateScope()
+		return nil
+	case projectworkspacemigration.FieldReincarnations:
+		m.ResetReincarnations()
+		return nil
+	case projectworkspacemigration.FieldInitiatorID:
+		m.ResetInitiatorID()
+		return nil
+	case projectworkspacemigration.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case projectworkspacemigration.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	case projectworkspacemigration.FieldCompletedAt:
+		m.ResetCompletedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectWorkspaceMigration field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *ProjectWorkspaceMigrationMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *ProjectWorkspaceMigrationMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *ProjectWorkspaceMigrationMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *ProjectWorkspaceMigrationMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *ProjectWorkspaceMigrationMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *ProjectWorkspaceMigrationMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *ProjectWorkspaceMigrationMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown ProjectWorkspaceMigration unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *ProjectWorkspaceMigrationMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown ProjectWorkspaceMigration edge %s", name)
 }
 
 // RelayInstanceMutation represents an operation that mutates the RelayInstance nodes in the graph.

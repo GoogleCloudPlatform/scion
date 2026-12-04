@@ -124,6 +124,12 @@ var (
 	// harness; ptone/scion#8812 §3.4 S8). It wraps ErrInvalidInput.
 	ErrShellAgentOwnerImmutable = fmt.Errorf("%w: execution container ownership cannot be changed", ErrInvalidInput)
 
+	// ErrWorkspaceMigrationInProgress is returned when a project write, agent
+	// start, or concurrent migration conflicts with an active workspace
+	// migration claim on the project (ptone/scion#10857). It wraps
+	// ErrVersionConflict so HTTP error mapping treats it as 409 Conflict.
+	ErrWorkspaceMigrationInProgress = fmt.Errorf("workspace migration in progress: %w", ErrVersionConflict)
+
 	// ErrSuperAdminBindingRestricted is returned when a non-reconciler caller
 	// attempts to create a role binding for the super-admin role definition.
 	// Super-admin authority is conferred exclusively via User.Role (out-of-band)
@@ -688,6 +694,9 @@ type Store interface {
 	// Scion Applications snapshots and per-project bindings (ptone/scion#11027)
 	AppSnapshotStore
 	ProjectAppBindingStore
+
+	// In-place project workspace mode migrations (ptone/scion#10857)
+	ProjectWorkspaceMigrationStore
 }
 
 // StallCutoffs holds the activity-age cutoffs used by MarkStalledAgents.

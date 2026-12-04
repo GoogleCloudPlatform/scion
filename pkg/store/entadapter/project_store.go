@@ -65,6 +65,7 @@ const maxProjectListLimit = 1000
 // from broker/contributor state.
 type ProjectStore struct {
 	client *ent.Client
+	inTx   bool
 }
 
 // NewProjectStore creates a new Ent-backed ProjectStore.
@@ -385,59 +386,89 @@ func (s *ProjectStore) UpdateProject(ctx context.Context, p *store.Project) erro
 		return err
 	}
 
-	update := s.client.Project.UpdateOneID(uid).
-		SetName(p.Name).
-		SetSlug(p.Slug)
+	run := func(client *ent.Client) (*ent.Project, error) {
+		if _, err := lockProjectRow(ctx, client, uid); err != nil {
+			return nil, err
+		}
+		if err := checkNoActiveWorkspaceMigration(ctx, client, uid); err != nil {
+			return nil, err
+		}
 
-	if p.GitRemote != "" {
-		update.SetGitRemote(p.GitRemote)
-	} else {
-		update.ClearGitRemote()
-	}
-	if p.DefaultRuntimeBrokerID != "" {
-		update.SetDefaultRuntimeBrokerID(p.DefaultRuntimeBrokerID)
-	} else {
-		update.ClearDefaultRuntimeBrokerID()
-	}
-	if p.Labels != nil {
-		update.SetLabels(p.Labels)
-	} else {
-		update.ClearLabels()
-	}
-	if p.Annotations != nil {
-		update.SetAnnotations(p.Annotations)
-	} else {
-		update.ClearAnnotations()
-	}
-	if len(p.SharedDirs) > 0 {
-		update.SetSharedDirs(marshalRawJSON(p.SharedDirs))
-	} else {
-		update.ClearSharedDirs()
-	}
-	if p.GitHubInstallationID != nil {
-		update.SetGithubInstallationID(*p.GitHubInstallationID)
-	} else {
-		update.ClearGithubInstallationID()
-	}
-	if p.GitHubPermissions != nil {
-		update.SetGithubPermissions(marshalRawJSON(p.GitHubPermissions))
-	} else {
-		update.ClearGithubPermissions()
-	}
-	if p.GitHubAppStatus != nil {
-		update.SetGithubAppStatus(marshalRawJSON(p.GitHubAppStatus))
-	} else {
-		update.ClearGithubAppStatus()
-	}
-	if p.GitIdentity != nil {
-		update.SetGitIdentity(marshalRawJSON(p.GitIdentity))
-	} else {
-		update.ClearGitIdentity()
+		update := client.Project.UpdateOneID(uid).
+			SetName(p.Name).
+			SetSlug(p.Slug)
+
+		if p.GitRemote != "" {
+			update.SetGitRemote(p.GitRemote)
+		} else {
+			update.ClearGitRemote()
+		}
+		if p.DefaultRuntimeBrokerID != "" {
+			update.SetDefaultRuntimeBrokerID(p.DefaultRuntimeBrokerID)
+		} else {
+			update.ClearDefaultRuntimeBrokerID()
+		}
+		if p.Labels != nil {
+			update.SetLabels(p.Labels)
+		} else {
+			update.ClearLabels()
+		}
+		if p.Annotations != nil {
+			update.SetAnnotations(p.Annotations)
+		} else {
+			update.ClearAnnotations()
+		}
+		if len(p.SharedDirs) > 0 {
+			update.SetSharedDirs(marshalRawJSON(p.SharedDirs))
+		} else {
+			update.ClearSharedDirs()
+		}
+		if p.GitHubInstallationID != nil {
+			update.SetGithubInstallationID(*p.GitHubInstallationID)
+		} else {
+			update.ClearGithubInstallationID()
+		}
+		if p.GitHubPermissions != nil {
+			update.SetGithubPermissions(marshalRawJSON(p.GitHubPermissions))
+		} else {
+			update.ClearGithubPermissions()
+		}
+		if p.GitHubAppStatus != nil {
+			update.SetGithubAppStatus(marshalRawJSON(p.GitHubAppStatus))
+		} else {
+			update.ClearGithubAppStatus()
+		}
+		if p.GitIdentity != nil {
+			update.SetGitIdentity(marshalRawJSON(p.GitIdentity))
+		} else {
+			update.ClearGitIdentity()
+		}
+
+		updated, err := update.Save(ctx)
+		if err != nil {
+			return nil, mapError(err)
+		}
+		return updated, nil
 	}
 
-	updated, err := update.Save(ctx)
+	var updated *ent.Project
+	if s.inTx {
+		updated, err = run(s.client)
+	} else {
+		tx, txErr := s.client.Tx(ctx)
+		if txErr != nil {
+			return mapError(txErr)
+		}
+		defer func() { _ = tx.Rollback() }()
+		updated, err = run(tx.Client())
+		if err == nil {
+			if commitErr := tx.Commit(); commitErr != nil {
+				return mapError(commitErr)
+			}
+		}
+	}
 	if err != nil {
-		return mapError(err)
+		return err
 	}
 	p.Updated = updated.Updated
 	// owner_id and github_extra_repos are not written here, so report the
@@ -506,6 +537,9 @@ func (s *ProjectStore) UpdateProjectGitHubExtraRepos(ctx context.Context, projec
 	row, err := q.Only(ctx)
 	if err != nil {
 		return "", mapError(err)
+	}
+	if err := checkNoActiveWorkspaceMigration(ctx, tx.Client(), uid); err != nil {
+		return "", err
 	}
 
 	var current []store.GitHubExtraRepo
@@ -985,7 +1019,30 @@ func (s *ProjectStore) DeleteProject(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if err := s.client.Project.DeleteOneID(uid).Exec(ctx); err != nil {
+	run := func(client *ent.Client) error {
+		if _, err := lockProjectRow(ctx, client, uid); err != nil {
+			return err
+		}
+		if err := checkNoActiveWorkspaceMigration(ctx, client, uid); err != nil {
+			return err
+		}
+		if err := client.Project.DeleteOneID(uid).Exec(ctx); err != nil {
+			return mapError(err)
+		}
+		return nil
+	}
+	if s.inTx {
+		return run(s.client)
+	}
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := run(tx.Client()); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return mapError(err)
 	}
 	return nil

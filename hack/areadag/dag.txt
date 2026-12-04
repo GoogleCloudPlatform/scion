@@ -54,6 +54,7 @@ area        pricing
 area        projecttransfer
 area        trigger                 # imports apierr, hubfire, trigger/source
 area        webchat
+area        workspacemigrate
 
 testsupport internal/authz/authztest internal/authz
 testsupport internal/hubstorefakes
