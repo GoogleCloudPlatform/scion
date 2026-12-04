@@ -96,6 +96,13 @@ class FakeReviewEditor extends HTMLElement {
   scrollInset = 0;
   /** hasOwnMarks() answer. */
   own = false;
+  /** Out-of-mark edits passed from the page (#7506). */
+  outOfMarkEdits: unknown[] = [];
+  activeOutOfMarkIndex = -1;
+  revealed: number[] = [];
+  revealOutOfMarkEdit(index: number): void {
+    this.revealed.push(index);
+  }
   hasOwnMarks(): boolean {
     return this.own;
   }
@@ -1203,5 +1210,118 @@ describe('artifact page: graphical review editor experiment', () => {
     await settle(el);
     expect(writes).toEqual([]);
     expect($(el, '.hint-strip')!.textContent).toContain("Finish the text you're typing first.");
+  });
+
+  it('shows 1-of-N jump controls, per-flag revert, and revert-all while preserving marks (#7506)', async () => {
+    const base = 'Line one.\nLine two.\nLine three.\n';
+    mockFetch(base);
+    const el = await mount(true);
+    await startReview(el);
+    const editor = $<FakeReviewEditor>(el, 'scion-review-editor')!;
+
+    // Simulate two out-of-mark edits alongside a tracked insertion and comment.
+    const broken = 'Line ONE.\nLine {++extra ++}two.\nLine three!{>>keep me<<}\n';
+    editor.dispatchEvent(
+      new CustomEvent('review-change', {
+        detail: { text: broken, blur: false },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await settle(el);
+
+    const alert = $(el, 'sl-alert.oom-alert')!;
+    expect(alert).not.toBeNull();
+    expect(alert.textContent).toContain('Text outside marks has changed');
+    expect($(el, '.oom-counter')!.textContent).toBe('1 of 2');
+    expect(editor.outOfMarkEdits).toHaveLength(2);
+    expect(byText(el, '.edit-footer sl-button', 'Save review')!.hasAttribute('disabled')).toBe(
+      true
+    );
+
+    // Clicking Next jumps to 2 of 2 and calls revealOutOfMarkEdit(1).
+    $(el, '.oom-next-btn')!.click();
+    await settle(el);
+    expect($(el, '.oom-counter')!.textContent).toBe('2 of 2');
+    expect(editor.revealed).toEqual([1]);
+
+    // Reverting just the first flag keeps the second out-of-mark edit and all marks intact.
+    const firstEdit = editor.outOfMarkEdits[0];
+    editor.dispatchEvent(
+      new CustomEvent('review-revert-unmarked', {
+        detail: { edit: firstEdit, index: 0 },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await settle(el);
+    expect($(el, '.oom-counter')!.textContent).toBe('1 of 1');
+    expect((el as unknown as { reviewText: string }).reviewText).toContain('{++extra ++}');
+    expect((el as unknown as { reviewText: string }).reviewText).toContain('{>>keep me<<}');
+
+    // Revert all clears remaining out-of-mark edits, preserves all marks, and re-enables Save.
+    $(el, '.oom-revert-all-btn')!.click();
+    await settle(el);
+    expect($(el, 'sl-alert.oom-alert')).toBeNull();
+    expect((el as unknown as { reviewText: string }).reviewText).toBe(
+      'Line one.\nLine {++extra ++}two.\nLine three.{>>keep me<<}\n'
+    );
+    expect(byText(el, '.edit-footer sl-button', 'Save review')!.hasAttribute('disabled')).toBe(
+      false
+    );
+  });
+
+  it('never loses marks, comments, or editor state when a graphical review save is refused with 422 (#7506)', async () => {
+    const base = 'We ship in Q3.\n';
+    mockFetch(base, {
+      write: (_method, url) => {
+        if (url.includes('/finalize')) {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 'unmarked_changes',
+                message: 'unmarked changes',
+                details: {
+                  files: [{ path: 'plan.md', change: 'modified', hunks: [{ line: 1 }] }],
+                },
+              },
+            }),
+            { status: 422, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            artifact: { id: ID },
+            version: { seq: 2, state: 'pending', files: [] },
+            upload: { required: [] },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      },
+    });
+
+    const el = await mount(true);
+    await startReview(el);
+    const editor = $<FakeReviewEditor>(el, 'scion-review-editor')!;
+    const reviewed = 'We {++really ++}ship in Q3.{>>important note<<}\n';
+    editor.dispatchEvent(
+      new CustomEvent('review-change', {
+        detail: { text: reviewed, blur: false },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await settle(el);
+
+    byText(el, '.edit-footer sl-button', 'Save review')!.click();
+    await settle(el);
+
+    // Editor stays mounted with all marks and comments intact, and the error alert is shown.
+    expect($(el, 'scion-review-editor')).toBe(editor);
+    expect((el as unknown as { reviewText: string }).reviewText).toBe(reviewed);
+    expect(editor.content).toBe(reviewed);
+    const dangerAlert = $(el, 'sl-alert[variant="danger"]');
+    expect(dangerAlert).not.toBeNull();
+    expect(dangerAlert!.textContent).toContain('plan.md (line 1)');
   });
 });

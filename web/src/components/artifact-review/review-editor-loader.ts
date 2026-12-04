@@ -40,6 +40,8 @@ export interface ReviewEditorElement extends HTMLElement {
   hasOwnMarks(): boolean;
   /** Whether an input method composition is still running (its text cannot be written yet). */
   isComposing(): boolean;
+  /** Scrolls the i-th out-of-mark edit into view and opens its revert card. */
+  revealOutOfMarkEdit(index: number): void;
 }
 
 /*

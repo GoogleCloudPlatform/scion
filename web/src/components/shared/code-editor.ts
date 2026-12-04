@@ -21,8 +21,10 @@
  * The CodeMirror bundle is lazily loaded on first use.
  */
 
-import { LitElement, html, css } from 'lit';
+import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { styleMap } from 'lit/directives/style-map.js';
+import type { OutOfMarkEdit } from '../../utils/critic-unmarked.js';
 // Type-only imports: erased at build time, so CodeMirror stays in its own
 // lazily loaded chunk.
 import type * as CMView from '@codemirror/view';
@@ -175,13 +177,27 @@ export class ScionCodeEditor extends LitElement {
   @property({ type: Boolean })
   readonly = false;
 
+  /** Out-of-mark edits to highlight and flag in the right margin (ptone/scion#7506). */
+  @property({ attribute: false })
+  outOfMarkEdits: OutOfMarkEdit[] = [];
+
+  /** 0-based index of the active out-of-mark edit, or -1. */
+  @property({ type: Number })
+  activeOutOfMarkIndex = -1;
+
   @state() private loading = true;
   @state() private error: string | null = null;
+  @state() private flagTops: number[] = [];
+  @state() private openOomIndex: number | null = null;
 
   private editorView: EditorView | null = null;
   private contentInitialized = false;
   /** Holds the language extension, reconfigured once the language loads. */
   private languageCompartment: Compartment | null = null;
+  /** Holds out-of-mark highlight decorations, reconfigured when edits change. */
+  private highlightCompartment: Compartment | null = null;
+  /** Cached CodeMirror view module for building decorations synchronously after load. */
+  private cmViewMod: typeof CMView | null = null;
   /** Bumped per language request; only the latest request may apply. */
   private languageRequest = 0;
 
@@ -192,10 +208,150 @@ export class ScionCodeEditor extends LitElement {
     }
 
     .editor-container {
+      position: relative;
       border: 1px solid var(--scion-border, #e2e8f0);
       border-radius: var(--scion-radius, 0.5rem);
       overflow: hidden;
       min-height: 200px;
+    }
+
+    .editor-container.has-oom .cm-content {
+      padding-right: 2.75rem;
+    }
+
+    .editor-container .cm-oom-span {
+      background: var(--sl-color-danger-100, #fee2e2);
+      border-bottom: 2px wavy var(--sl-color-danger-600, #dc2626);
+      border-radius: var(--scion-radius-sm);
+    }
+
+    .editor-container .cm-oom-span-active {
+      background: var(--sl-color-danger-200, #fecaca);
+      outline: 2px solid var(--sl-color-danger-600, #dc2626);
+    }
+
+    .editor-container .cm-oom-caret {
+      display: inline-block;
+      width: 0;
+      height: 1.1em;
+      vertical-align: text-bottom;
+      border-left: 2px solid var(--sl-color-danger-600, #dc2626);
+      margin: 0 1px;
+    }
+
+    .oom-margin {
+      position: absolute;
+      top: 0;
+      right: 0.35rem;
+      bottom: 0;
+      width: 2.25rem;
+      pointer-events: none;
+      z-index: 4;
+    }
+
+    .oom-flag {
+      position: absolute;
+      right: 0;
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 1.75rem;
+      min-height: 1.75rem;
+      padding: 0.2rem 0.35rem;
+      border: 1px solid var(--sl-color-danger-300, #fca5a5);
+      border-radius: var(--scion-radius-sm);
+      background: var(--sl-color-danger-50, #fef2f2);
+      color: var(--sl-color-danger-600, #dc2626);
+      font: inherit;
+      font-size: 0.75rem;
+      font-weight: 600;
+      line-height: 1;
+      cursor: pointer;
+    }
+
+    .oom-flag:hover,
+    .oom-flag.active {
+      background: var(--sl-color-danger-600, #dc2626);
+      border-color: var(--sl-color-danger-700, #b91c1c);
+      color: var(--sl-color-neutral-0, #fff);
+    }
+
+    .oom-flag:focus-visible {
+      outline: 2px solid var(--sl-color-danger-600, #dc2626);
+      outline-offset: 2px;
+    }
+
+    @media (pointer: coarse) {
+      .editor-container.has-oom .cm-content {
+        padding-right: 3rem;
+      }
+      .oom-flag {
+        min-width: 2rem;
+        min-height: 2rem;
+      }
+    }
+
+    sl-popup.oom-popup {
+      z-index: 11;
+    }
+
+    .oom-card {
+      display: flex;
+      flex-direction: column;
+      gap: 0.45rem;
+      max-width: min(22rem, calc(100vw - 2rem));
+      background: var(--scion-surface, #fff);
+      color: var(--scion-text, #0f172a);
+      border: 1px solid var(--sl-color-danger-300, #fca5a5);
+      border-radius: calc(var(--scion-radius) * 0.9);
+      box-shadow: var(--sl-shadow-medium, 0 4px 16px rgba(15, 23, 42, 0.16));
+      padding: 0.55rem 0.75rem;
+      font-size: 0.8125rem;
+      line-height: 1.4;
+    }
+
+    .oom-card-title {
+      display: flex;
+      align-items: center;
+      gap: 0.35rem;
+      font-weight: 600;
+      color: var(--sl-color-danger-700, #b91c1c);
+      font-size: 0.75rem;
+    }
+
+    .oom-card-detail {
+      font-family: var(--scion-font-mono, ui-monospace, monospace);
+      font-size: 0.75rem;
+      color: var(--scion-text-muted, #64748b);
+      overflow-wrap: anywhere;
+    }
+
+    .oom-card-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 0.4rem;
+    }
+
+    .oom-revert-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      padding: 0.25rem 0.6rem;
+      border: 1px solid var(--sl-color-danger-600, #dc2626);
+      border-radius: var(--scion-radius-sm);
+      background: var(--sl-color-danger-600, #dc2626);
+      color: var(--sl-color-neutral-0, #fff);
+      font: inherit;
+      font-size: 0.75rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .oom-revert-btn:hover {
+      background: var(--sl-color-danger-700, #b91c1c);
+      border-color: var(--sl-color-danger-700, #b91c1c);
     }
 
     .editor-container .cm-editor {
@@ -296,6 +452,12 @@ export class ScionCodeEditor extends LitElement {
       // Rebuild the editor if readonly changes — simpler than dynamic reconfiguration
       void this.initEditor();
     }
+    if (changed.has('outOfMarkEdits') || changed.has('activeOutOfMarkIndex')) {
+      if (this.openOomIndex !== null && this.openOomIndex >= this.outOfMarkEdits.length) {
+        this.openOomIndex = null;
+      }
+      this.syncOutOfMarkDecorations();
+    }
   }
 
   /**
@@ -334,6 +496,145 @@ export class ScionCodeEditor extends LitElement {
   /** Get the current editor content. */
   getContent(): string {
     return this.editorView?.state.doc.toString() ?? this.content;
+  }
+
+  /** Selects and scrolls [from, to] into view (ptone/scion#7506). */
+  revealRange(from: number, to: number, openIndex?: number): void {
+    if (openIndex !== undefined && openIndex >= 0 && openIndex < this.outOfMarkEdits.length) {
+      this.openOomIndex = openIndex;
+    }
+    const view = this.editorView;
+    if (!view) return;
+    const len = view.state.doc.length;
+    const a = Math.max(0, Math.min(from, len));
+    const b = Math.max(a, Math.min(to, len));
+    view.dispatch({
+      selection: { anchor: a, head: b },
+      scrollIntoView: true,
+    });
+    view.focus();
+  }
+
+  private buildOutOfMarkExtension(): Extension {
+    const cmView = this.cmViewMod;
+    const view = this.editorView;
+    if (!cmView || !view || this.outOfMarkEdits.length === 0) return [];
+    const docLen = view.state.doc.length;
+    const ranges: CMState.Range<CMView.Decoration>[] = [];
+    this.outOfMarkEdits.forEach((edit, idx) => {
+      const from = Math.max(0, Math.min(edit.sourceFrom, docLen));
+      const to = Math.max(from, Math.min(edit.sourceTo, docLen));
+      const active = idx === this.activeOutOfMarkIndex;
+      if (to > from) {
+        ranges.push(
+          cmView.Decoration.mark({
+            class: active ? 'cm-oom-span cm-oom-span-active' : 'cm-oom-span',
+          }).range(from, to)
+        );
+      } else {
+        class CaretWidget extends cmView.WidgetType {
+          override toDOM(): HTMLElement {
+            const el = document.createElement('span');
+            el.className = 'cm-oom-caret';
+            el.setAttribute('aria-hidden', 'true');
+            return el;
+          }
+        }
+        ranges.push(cmView.Decoration.widget({ widget: new CaretWidget(), side: 0 }).range(from));
+      }
+    });
+    const decoSet = cmView.Decoration.set(ranges, true);
+    return cmView.EditorView.decorations.of(decoSet);
+  }
+
+  private syncOutOfMarkDecorations(): void {
+    if (this.editorView && this.highlightCompartment) {
+      this.editorView.dispatch({
+        effects: this.highlightCompartment.reconfigure(this.buildOutOfMarkExtension()),
+      });
+    }
+    this.measureFlagTops();
+  }
+
+  private measureFlagTops(): void {
+    const count = this.outOfMarkEdits.length;
+    if (count === 0) {
+      if (this.flagTops.length > 0) this.flagTops = [];
+      return;
+    }
+    const view = this.editorView;
+    const tops: number[] = [];
+    let prevBottom = -Infinity;
+    for (let i = 0; i < count; i++) {
+      const edit = this.outOfMarkEdits[i];
+      let y = i * 32 + 8;
+      if (view) {
+        try {
+          const pos = Math.max(0, Math.min(edit.sourceFrom, view.state.doc.length));
+          const block = view.lineBlockAt(pos);
+          if (block.top > 0 || block.height > 0) {
+            y = Math.max(4, Math.round(block.top + 4));
+          }
+        } catch {
+          // Keep fallback y in headless environments.
+        }
+      }
+      if (y < prevBottom + 4) y = prevBottom + 4;
+      tops.push(y);
+      prevBottom = y + 28;
+    }
+    this.flagTops = tops;
+  }
+
+  private onFlagClick(index: number): void {
+    this.openOomIndex = this.openOomIndex === index ? null : index;
+    this.dispatchEvent(
+      new CustomEvent('review-select-unmarked', {
+        detail: { index },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    const edit = this.outOfMarkEdits[index];
+    if (this.openOomIndex !== null && edit) {
+      this.revealRange(edit.sourceFrom, edit.sourceTo);
+    }
+  }
+
+  private onRevertFlag(index: number): void {
+    const edit = this.outOfMarkEdits[index];
+    if (!edit) return;
+    this.openOomIndex = null;
+    this.dispatchEvent(
+      new CustomEvent('review-revert-unmarked', {
+        detail: { edit, index },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  private oomSummary(edit: OutOfMarkEdit): { title: string; detail: string } {
+    const clip = (s: string): string => {
+      const oneLine = s.replace(/\n/g, '↵');
+      return oneLine.length > 48 ? `${oneLine.slice(0, 47)}…` : oneLine;
+    };
+    if (edit.kind === 'deleted') {
+      return {
+        title: `Deleted text outside marks (line ${edit.line})`,
+        detail: `Removed: "${clip(edit.expected)}"`,
+      };
+    }
+    if (edit.kind === 'inserted') {
+      return {
+        title: `Added text outside marks (line ${edit.line})`,
+        detail: `Added: "${clip(edit.actual)}"`,
+      };
+    }
+    return {
+      title: `Changed text outside marks (line ${edit.line})`,
+      detail: `"${clip(edit.expected)}" → "${clip(edit.actual)}"`,
+    };
   }
 
   /**
@@ -513,6 +814,10 @@ export class ScionCodeEditor extends LitElement {
       const languageCompartment = new Compartment();
       extensions.push(languageCompartment.of([]));
 
+      // Out-of-mark edit highlights (ptone/scion#7506).
+      const highlightCompartment = new Compartment();
+      extensions.push(highlightCompartment.of([]));
+
       // Read-only mode
       if (this.readonly) {
         extensions.push(EditorState.readOnly.of(true));
@@ -555,8 +860,11 @@ export class ScionCodeEditor extends LitElement {
         parent: container,
       });
       this.languageCompartment = languageCompartment;
+      this.highlightCompartment = highlightCompartment;
+      this.cmViewMod = cm.view;
 
       this.contentInitialized = true;
+      this.syncOutOfMarkDecorations();
       void this.applyLanguage(
         language === this.language ? languageReady : languageFor(this.language)
       );
@@ -573,8 +881,17 @@ export class ScionCodeEditor extends LitElement {
       return html`<div class="error-state">${this.error}</div>`;
     }
 
+    const hasOom = this.outOfMarkEdits.length > 0;
+    const openEdit =
+      this.openOomIndex !== null ? (this.outOfMarkEdits[this.openOomIndex] ?? null) : null;
+    const openFlagAnchor =
+      this.openOomIndex !== null
+        ? this.renderRoot.querySelector(`.oom-flag[data-flag-index="${this.openOomIndex}"]`)
+        : null;
+    const openSummary = openEdit ? this.oomSummary(openEdit) : null;
+
     return html`
-      <div class="editor-container">
+      <div class="editor-container ${hasOom ? 'has-oom' : ''}">
         ${this.loading
           ? html`
               <div class="loading-state">
@@ -584,7 +901,55 @@ export class ScionCodeEditor extends LitElement {
             `
           : ''}
         <div class="editor-mount" style="${this.loading ? 'display:none' : ''}"></div>
+        ${hasOom
+          ? html`<div class="oom-margin" role="region" aria-label="Out-of-mark edit flags">
+              ${this.outOfMarkEdits.map((edit, idx) => {
+                const top = this.flagTops[idx] ?? idx * 32 + 8;
+                const active = idx === this.activeOutOfMarkIndex;
+                return html`<button
+                  type="button"
+                  class="oom-flag ${active ? 'active' : ''}"
+                  data-flag-index=${idx}
+                  style=${styleMap({ top: `${top}px` })}
+                  aria-label=${`Out-of-mark edit ${idx + 1} of ${this.outOfMarkEdits.length} on line ${edit.line}`}
+                  aria-current=${active ? 'location' : nothing}
+                  @click=${(): void => this.onFlagClick(idx)}
+                >
+                  <sl-icon name="flag-fill" aria-hidden="true"></sl-icon>
+                </button>`;
+              })}
+            </div>`
+          : nothing}
       </div>
+      ${openEdit && openSummary
+        ? html`<sl-popup
+            class="oom-popup"
+            active
+            placement="left-start"
+            distance="6"
+            flip
+            shift
+            .anchor=${openFlagAnchor ?? undefined}
+          >
+            <div class="oom-card" role="dialog" aria-label="Out-of-mark edit">
+              <div class="oom-card-title">
+                <sl-icon name="flag-fill" aria-hidden="true"></sl-icon>
+                ${openSummary.title}
+              </div>
+              <div class="oom-card-detail">${openSummary.detail}</div>
+              <div class="oom-card-actions">
+                <button
+                  type="button"
+                  class="oom-revert-btn"
+                  @click=${(): void => this.onRevertFlag(this.openOomIndex!)}
+                >
+                  <sl-icon name="arrow-counterclockwise" aria-hidden="true"></sl-icon>
+                  Revert
+                </button>
+              </div>
+            </div>
+          </sl-popup>`
+        : nothing}
     `;
   }
 }

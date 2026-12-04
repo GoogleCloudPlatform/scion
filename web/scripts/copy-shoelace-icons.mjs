@@ -125,6 +125,7 @@ const USED_ICONS = [
   'file-earmark-code',
   'file-earmark-plus',
   'file-earmark-richtext',
+  'flag-fill',
   'file-earmark-text',
   'file-earmark-zip',
   'file-text',
