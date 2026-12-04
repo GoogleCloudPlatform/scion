@@ -87,6 +87,40 @@ func VerifySignature(body []byte, signature string, secrets SecretSet, now time.
 	}
 }
 
+// validateSignatureHeader checks that r carries exactly one syntactically valid
+// X-Hub-Signature header ("sha256=<64 lowercase hex>"). Errors wrap
+// source.SignatureFailureError with SignatureFailureReasonPrecheck so callers
+// can reject missing, duplicate, or malformed headers before loading secrets.
+func validateSignatureHeader(r *http.Request) (string, error) {
+	sigVals := r.Header.Values(HeaderSignature)
+	switch len(sigVals) {
+	case 0:
+		return "", &source.SignatureFailureError{
+			Reason: source.SignatureFailureReasonPrecheck,
+			Err:    ErrMissingSignature,
+		}
+	case 1:
+		if sigVals[0] == "" {
+			return "", &source.SignatureFailureError{
+				Reason: source.SignatureFailureReasonPrecheck,
+				Err:    ErrMissingSignature,
+			}
+		}
+		if !isValidSignatureFormat(sigVals[0]) {
+			return "", &source.SignatureFailureError{
+				Reason: source.SignatureFailureReasonPrecheck,
+				Err:    ErrMalformedSignature,
+			}
+		}
+		return sigVals[0], nil
+	default:
+		return "", &source.SignatureFailureError{
+			Reason: source.SignatureFailureReasonPrecheck,
+			Err:    ErrMalformedSignature,
+		}
+	}
+}
+
 // VerifyRequest authenticates a Jira Cloud webhook HTTP request against secrets
 // at reference time now, and extracts X-Atlassian-Webhook-Identifier (required)
 // and X-Atlassian-Webhook-Retry (optional) into a source.Delivery.
@@ -98,22 +132,12 @@ func VerifyRequest(r *http.Request, body []byte, secrets SecretSet, now time.Tim
 		return source.Delivery{}, ErrSecretNotConfigured
 	}
 
-	sigVals := r.Header.Values(HeaderSignature)
-	switch len(sigVals) {
-	case 0:
-		return source.Delivery{}, &source.SignatureFailureError{
-			Reason: source.SignatureFailureReasonPrecheck,
-			Err:    ErrMissingSignature,
-		}
-	case 1:
-		if err := VerifySignature(body, sigVals[0], secrets, now); err != nil {
-			return source.Delivery{}, err
-		}
-	default:
-		return source.Delivery{}, &source.SignatureFailureError{
-			Reason: source.SignatureFailureReasonPrecheck,
-			Err:    ErrMalformedSignature,
-		}
+	sig, err := validateSignatureHeader(r)
+	if err != nil {
+		return source.Delivery{}, err
+	}
+	if err := VerifySignature(body, sig, secrets, now); err != nil {
+		return source.Delivery{}, err
 	}
 
 	idVals := r.Header.Values(HeaderWebhookIdentifier)
@@ -154,9 +178,15 @@ type WireVerifier struct {
 }
 
 // Verify authenticates r and body and returns the extracted delivery metadata.
+// It validates X-Hub-Signature presence and syntax before loading secrets so
+// requests with missing, duplicate, or malformed headers do not trigger secret
+// lookups.
 func (v *WireVerifier) Verify(r *http.Request, body []byte, secrets source.SecretSource) (source.Delivery, error) {
 	if r == nil {
 		return source.Delivery{}, ErrInvalidWebhookHeaders
+	}
+	if _, err := validateSignatureHeader(r); err != nil {
+		return source.Delivery{}, err
 	}
 
 	var set SecretSet

@@ -1386,7 +1386,15 @@ func TestJiraWebhookIngress_TransientASAPoolErrorReturns500(t *testing.T) {
 
 type jiraWebhookFaultSecretBackend struct {
 	secret.SecretBackend
+	getFn     func(ctx context.Context, key, scope, scopeID string) (*secret.SecretWithValue, error)
 	getMetaFn func(ctx context.Context, key, scope, scopeID string) (*secret.SecretMeta, error)
+}
+
+func (f *jiraWebhookFaultSecretBackend) Get(ctx context.Context, key, scope, scopeID string) (*secret.SecretWithValue, error) {
+	if f.getFn != nil {
+		return f.getFn(ctx, key, scope, scopeID)
+	}
+	return f.SecretBackend.Get(ctx, key, scope, scopeID)
 }
 
 func (f *jiraWebhookFaultSecretBackend) GetMeta(ctx context.Context, key, scope, scopeID string) (*secret.SecretMeta, error) {
@@ -1557,4 +1565,194 @@ func TestJiraWebhookIngress_TransientSecretBackendErrorsReturn500(t *testing.T) 
 				"transient store GetSecret error on _PREVIOUS expiry must return 500 (not 401), got %d: %s", rec.Code, rec.Body.String())
 		})
 	}
+}
+
+func TestJiraWebhookIngress_PrecheckSignatureAndSkipExpiredPreviousSecret(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+
+	newCountingHarness := func(t *testing.T) (*Server, *jiraWebhookFaultSecretBackend, *bytes.Buffer, func() map[string]int, func()) {
+		t.Helper()
+		srv, s := testServer(t)
+		setExperimentOverrides(t, srv, map[string]bool{
+			experiments.Triggers:        true,
+			experiments.JiraIntegration: true,
+			experiments.JiraTriggers:    true,
+		})
+		srv.jiraWebhookIngress.nowFn = func() time.Time { return now }
+		srv.jiraNowFn = func() time.Time { return now }
+		var auditBuf bytes.Buffer
+		srv.jiraWebhookIngress.auditLogger = slog.New(slog.NewJSONHandler(&auditBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		srv.config.JiraConfig = JiraServerConfig{
+			SiteURL:         testJiraWebhookSiteURL,
+			CloudID:         testJiraWebhookCloudID,
+			WebhooksEnabled: true,
+		}
+
+		localBackend := secret.NewLocalBackendWithCipher(s, srv.hubID, srv.cipher)
+		var getCur, getPrev, getOther atomic.Int64
+		fb := &jiraWebhookFaultSecretBackend{
+			SecretBackend: localBackend,
+			getFn: func(ctx context.Context, key, scope, scopeID string) (*secret.SecretWithValue, error) {
+				switch key {
+				case JiraSecretWebhookSecret:
+					getCur.Add(1)
+				case JiraSecretWebhookSecretPrevious:
+					getPrev.Add(1)
+				default:
+					getOther.Add(1)
+				}
+				return localBackend.Get(ctx, key, scope, scopeID)
+			},
+		}
+		srv.SetSecretBackend(fb)
+
+		counts := func() map[string]int {
+			return map[string]int{
+				JiraSecretWebhookSecret:         int(getCur.Load()),
+				JiraSecretWebhookSecretPrevious: int(getPrev.Load()),
+				"other":                         int(getOther.Load()),
+			}
+		}
+		reset := func() {
+			getCur.Store(0)
+			getPrev.Store(0)
+			getOther.Store(0)
+		}
+		return srv, fb, &auditBuf, counts, reset
+	}
+
+	body := makeJiraIssuePayload(now, trigjira.EventIssueCreated, testJiraWebhookSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+	validCurSig := signJiraPayload(testJiraWebhookSecret, body)
+	validPrevSig := signJiraPayload(testJiraPrevSecret, body)
+
+	t.Run("missing_duplicate_malformed_signature_skips_secret_value_reads", func(t *testing.T) {
+		srv, _, auditBuf, counts, reset := newCountingHarness(t)
+		require.NoError(t, srv.setHubSecret(ctx, JiraSecretWebhookSecret, testJiraWebhookSecret, "Jira webhook signing secret", "admin"))
+		require.NoError(t, srv.setHubSecret(ctx, JiraSecretWebhookSecretPrevious, testJiraPrevSecret, formatJiraPreviousSecretDescription(now.Add(time.Hour)), "admin"))
+		reset()
+
+		cases := []struct {
+			name string
+			sigs []string
+		}{
+			{name: "missing", sigs: nil},
+			{name: "empty", sigs: []string{""}},
+			{name: "duplicate", sigs: []string{validCurSig, validCurSig}},
+			{name: "wrong_prefix", sigs: []string{"sha1=" + strings.Repeat("a", 40)}},
+			{name: "uppercase_hex", sigs: []string{"sha256=" + strings.Repeat("A", 64)}},
+			{name: "short_hex", sigs: []string{"sha256=" + strings.Repeat("a", 63)}},
+		}
+		for i, tc := range cases {
+			reset()
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/jira", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(trigjira.HeaderWebhookIdentifier, fmt.Sprintf("deliv-bad-sig-%d", i))
+			for _, s := range tc.sigs {
+				req.Header.Add(trigjira.HeaderSignature, s)
+			}
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+
+			assert.Equal(t, http.StatusUnauthorized, rec.Code, "case %s: got %d (%s)", tc.name, rec.Code, rec.Body.String())
+			got := counts()
+			assert.Equal(t, 0, got[JiraSecretWebhookSecret], "case %s must not read current secret value", tc.name)
+			assert.Equal(t, 0, got[JiraSecretWebhookSecretPrevious], "case %s must not read previous secret value", tc.name)
+			assert.Equal(t, 0, got["other"], "case %s must not read any other secret value", tc.name)
+		}
+		assert.Contains(t, auditBuf.String(), `"event_type":"`+trigger.AuditEventSignatureFailed+`"`)
+		assert.Contains(t, auditBuf.String(), `"reason":"`+trigger.SignatureFailureReasonPrecheck+`"`)
+	})
+
+	t.Run("unconfigured_still_returns_503_ahead_of_401_with_zero_secret_reads", func(t *testing.T) {
+		srv, _, _, counts, reset := newCountingHarness(t)
+		reset()
+
+		// No JIRA_WEBHOOK_SECRET configured, missing signature header -> 503.
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/jira", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(trigjira.HeaderWebhookIdentifier, "deliv-unconf-1")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+		got := counts()
+		assert.Equal(t, 0, got[JiraSecretWebhookSecret])
+		assert.Equal(t, 0, got[JiraSecretWebhookSecretPrevious])
+
+		// Secret configured, WebhooksEnabled=false, malformed signature -> 503.
+		require.NoError(t, srv.setHubSecret(ctx, JiraSecretWebhookSecret, testJiraWebhookSecret, "Jira webhook signing secret", "admin"))
+		srv.config.JiraConfig.WebhooksEnabled = false
+		reset()
+		req2 := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/jira", bytes.NewReader(body))
+		req2.Header.Set("Content-Type", "application/json")
+		req2.Header.Set(trigjira.HeaderSignature, "malformed")
+		req2.Header.Set(trigjira.HeaderWebhookIdentifier, "deliv-unconf-2")
+		rec2 := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec2, req2)
+		assert.Equal(t, http.StatusServiceUnavailable, rec2.Code)
+		got = counts()
+		assert.Equal(t, 0, got[JiraSecretWebhookSecret])
+		assert.Equal(t, 0, got[JiraSecretWebhookSecretPrevious])
+	})
+
+	t.Run("expired_and_zero_expiry_previous_secret_value_not_loaded", func(t *testing.T) {
+		srv, _, _, counts, reset := newCountingHarness(t)
+		require.NoError(t, srv.setHubSecret(ctx, JiraSecretWebhookSecret, testJiraWebhookSecret, "Jira webhook signing secret", "admin"))
+
+		// 1. Unexpired previous secret: loaded and accepted.
+		require.NoError(t, srv.setHubSecret(ctx, JiraSecretWebhookSecretPrevious, testJiraPrevSecret, formatJiraPreviousSecretDescription(now.Add(time.Hour)), "admin"))
+		reset()
+		reqUnexp := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/jira", bytes.NewReader(body))
+		reqUnexp.Header.Set("Content-Type", "application/json")
+		reqUnexp.Header.Set(trigjira.HeaderSignature, validPrevSig)
+		reqUnexp.Header.Set(trigjira.HeaderWebhookIdentifier, "deliv-prev-unexp")
+		recUnexp := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(recUnexp, reqUnexp)
+		assert.Equal(t, http.StatusAccepted, recUnexp.Code, "unexpired previous secret must be accepted: %s", recUnexp.Body.String())
+		got := counts()
+		assert.Equal(t, 1, got[JiraSecretWebhookSecret])
+		assert.Equal(t, 1, got[JiraSecretWebhookSecretPrevious])
+
+		// 2. Exact expiry (now == exp): previous value NOT loaded; prev sig rejected, current sig accepted.
+		require.NoError(t, srv.setHubSecret(ctx, JiraSecretWebhookSecretPrevious, testJiraPrevSecret, formatJiraPreviousSecretDescription(now), "admin"))
+		reset()
+		reqExact := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/jira", bytes.NewReader(body))
+		reqExact.Header.Set("Content-Type", "application/json")
+		reqExact.Header.Set(trigjira.HeaderSignature, validPrevSig)
+		reqExact.Header.Set(trigjira.HeaderWebhookIdentifier, "deliv-prev-exact")
+		recExact := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(recExact, reqExact)
+		assert.Equal(t, http.StatusUnauthorized, recExact.Code)
+		got = counts()
+		assert.Equal(t, 1, got[JiraSecretWebhookSecret])
+		assert.Equal(t, 0, got[JiraSecretWebhookSecretPrevious], "previous secret value must not be loaded at exact expiry")
+
+		// 3. Past expiry (now > exp): previous value NOT loaded; current sig still accepted.
+		require.NoError(t, srv.setHubSecret(ctx, JiraSecretWebhookSecretPrevious, testJiraPrevSecret, formatJiraPreviousSecretDescription(now.Add(-time.Minute)), "admin"))
+		reset()
+		reqPast := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/jira", bytes.NewReader(body))
+		reqPast.Header.Set("Content-Type", "application/json")
+		reqPast.Header.Set(trigjira.HeaderSignature, validCurSig)
+		reqPast.Header.Set(trigjira.HeaderWebhookIdentifier, "deliv-prev-past")
+		recPast := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(recPast, reqPast)
+		assert.Equal(t, http.StatusAccepted, recPast.Code)
+		got = counts()
+		assert.Equal(t, 1, got[JiraSecretWebhookSecret])
+		assert.Equal(t, 0, got[JiraSecretWebhookSecretPrevious], "previous secret value must not be loaded after expiry")
+
+		// 4. Zero / unparseable expiry metadata: previous value NOT loaded; fail-closed for prev sig.
+		require.NoError(t, srv.setHubSecret(ctx, JiraSecretWebhookSecretPrevious, testJiraPrevSecret, "no-expiry-metadata", "admin"))
+		reset()
+		reqZero := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/jira", bytes.NewReader(body))
+		reqZero.Header.Set("Content-Type", "application/json")
+		reqZero.Header.Set(trigjira.HeaderSignature, validPrevSig)
+		reqZero.Header.Set(trigjira.HeaderWebhookIdentifier, "deliv-prev-zero")
+		recZero := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(recZero, reqZero)
+		assert.Equal(t, http.StatusUnauthorized, recZero.Code)
+		got = counts()
+		assert.Equal(t, 1, got[JiraSecretWebhookSecret])
+		assert.Equal(t, 0, got[JiraSecretWebhookSecretPrevious], "previous secret value must not be loaded when expiry is zero/unparseable")
+	})
 }

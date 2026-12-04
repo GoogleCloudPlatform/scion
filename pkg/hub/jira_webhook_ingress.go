@@ -361,7 +361,8 @@ func (s *Server) jiraWebhookSecretSet(ctx context.Context) (trigjira.SecretSet, 
 	if prevMetaErr != nil {
 		return trigjira.SecretSet{}, prevMetaErr
 	}
-	if hasPrev {
+	now := s.jiraWebhookIngress.now().UTC()
+	if hasPrev && !prevExp.IsZero() && now.Before(prevExp) {
 		prev, prevErr := s.loadJiraHubSecret(ctx, JiraSecretWebhookSecretPrevious)
 		if prevErr != nil && !errors.Is(prevErr, store.ErrNotFound) {
 			return trigjira.SecretSet{}, prevErr
