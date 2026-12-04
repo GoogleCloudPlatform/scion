@@ -663,7 +663,9 @@ describe('create layout', () => {
     const el = await mount();
     expect(el.shadowRoot!.querySelector('section.group.card')).toBeNull();
     expect(el.shadowRoot!.querySelector('.fields')).toBeNull();
+    // The timezone picker and never-suspend checkbox are edit-only fields.
     const gcp = el.shadowRoot!.querySelector('#input-gcp_identity');
-    if (gcp) expect(gcp.getAttribute('size')).toBe('medium');
+    expect(gcp).not.toBeNull();
+    expect(gcp!.getAttribute('size')).toBe('medium');
   });
 });

@@ -729,8 +729,11 @@ export class ScionPageAgentEdit extends LitElement {
       sl-tab-group {
         --track-color: var(--scion-border, #e2e8f0);
       }
+      /* Shoelace makes the tab body a scroll container (overflow: auto),
+         which would keep the sticky actions bar from sticking to the page. */
       sl-tab-group::part(body) {
         padding-top: 1.25rem;
+        overflow: visible;
       }
       .loading {
         display: flex;
@@ -760,6 +763,7 @@ export class ScionPageAgentEdit extends LitElement {
         bottom: 0;
         z-index: 2;
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: 0.75rem;
         padding: 0.75rem 1.5rem;
