@@ -638,6 +638,7 @@ export class ScionPageAdminPricing extends LitElement {
     .import-file-meta {
       font-size: 0.75rem;
       color: var(--scion-text-muted);
+      overflow-wrap: anywhere;
     }
 
     .import-diff-section {
@@ -678,6 +679,9 @@ export class ScionPageAdminPricing extends LitElement {
       gap: 0.25rem;
       font-size: 0.75rem;
       font-family: var(--scion-font-mono);
+      overflow-wrap: anywhere;
+      max-height: 16rem;
+      overflow-y: auto;
     }
 
     .import-diff-key-added {
@@ -702,6 +706,7 @@ export class ScionPageAdminPricing extends LitElement {
       font-size: 0.75rem;
       font-family: var(--scion-font-mono);
       color: var(--scion-text-muted);
+      overflow-wrap: anywhere;
     }
 
     .import-diff-field-row {
@@ -709,6 +714,11 @@ export class ScionPageAdminPricing extends LitElement {
       align-items: center;
       gap: 0.375rem;
       flex-wrap: wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .import-zero-rate-keys {
+      overflow-wrap: anywhere;
     }
 
     .import-problem-truncated {
@@ -719,6 +729,7 @@ export class ScionPageAdminPricing extends LitElement {
       color: var(--sl-color-warning-800);
       font-size: 0.8125rem;
       font-weight: 500;
+      overflow-wrap: anywhere;
     }
 
     .import-problems-list {
@@ -738,6 +749,7 @@ export class ScionPageAdminPricing extends LitElement {
       background: var(--scion-surface);
       border: 1px solid var(--sl-color-danger-200);
       font-size: 0.8125rem;
+      overflow-wrap: anywhere;
     }
 
     .import-problem-location {
@@ -745,6 +757,7 @@ export class ScionPageAdminPricing extends LitElement {
       font-weight: 600;
       color: var(--sl-color-danger-700);
       margin-right: 0.5rem;
+      overflow-wrap: anywhere;
     }
 
     .import-conflict-actions {
