@@ -868,6 +868,9 @@ func runTriggerUpdate(cmd *cobra.Command, args []string) error {
 
 	updated, err := hubCtx.Client.Triggers(projectID).Update(ctx, fullID, req)
 	if err != nil {
+		if handled, hErr := handleTriggerProposalSubmitted(err); handled {
+			return hErr
+		}
 		return wrapTriggerHubError(hubCtx, fmt.Errorf("failed to update trigger: %w", formatTriggerAPIError(err)))
 	}
 

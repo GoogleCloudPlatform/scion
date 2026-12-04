@@ -602,6 +602,9 @@ func runTriggerPresetApply(cmd *cobra.Command, args []string) error {
 
 	created, err := hubCtx.Client.Triggers(projectID).Create(ctx, createReq)
 	if err != nil {
+		if handled, hErr := handleTriggerProposalSubmitted(err); handled {
+			return hErr
+		}
 		return wrapTriggerHubError(hubCtx, fmt.Errorf("failed to create trigger from preset: %w", formatTriggerAPIError(err)))
 	}
 
