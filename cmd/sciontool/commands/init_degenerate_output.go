@@ -198,10 +198,10 @@ func trimLeadingBrokenUTF8(s string) string {
 }
 
 func lastRunes(s string, maxRunes int) string {
-	runes := []rune(s)
-	if len(runes) <= maxRunes {
+	if utf8.RuneCountInString(s) <= maxRunes {
 		return s
 	}
+	runes := []rune(s)
 	return string(runes[len(runes)-maxRunes:])
 }
 

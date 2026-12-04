@@ -458,3 +458,30 @@ func TestRunDegenerateOutputWatchdog_GatedByActivityAndLiveWork(t *testing.T) {
 		t.Fatalf("fired = %d, want 0 while gated by activity/liveWork", fired)
 	}
 }
+
+func TestLastRunes(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		in       string
+		maxRunes int
+		want     string
+	}{
+		{name: "empty", in: "", maxRunes: 5, want: ""},
+		{name: "shorter ascii", in: "hello", maxRunes: 10, want: "hello"},
+		{name: "exact ascii", in: "hello", maxRunes: 5, want: "hello"},
+		{name: "longer ascii", in: "hello world", maxRunes: 5, want: "world"},
+		{name: "shorter multibyte", in: "αβγ", maxRunes: 3, want: "αβγ"},
+		{name: "longer multibyte", in: "aαβγδ", maxRunes: 3, want: "βγδ"},
+		{name: "zero max", in: "hello", maxRunes: 0, want: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := lastRunes(tc.in, tc.maxRunes); got != tc.want {
+				t.Fatalf("lastRunes(%q, %d) = %q, want %q", tc.in, tc.maxRunes, got, tc.want)
+			}
+		})
+	}
+}
