@@ -296,7 +296,7 @@ func TestJiraTokenDelivery_NoOpCases(t *testing.T) {
 	projNonCurrent := f.createProject(t, "non-current")
 	f.linkProject(t, projNonCurrent.ID, asaOK.ID, jiraapp.AccessLevelRead)
 	f.bindJiraProject(t, projNonCurrent.ID, testJiraOtherCloudID, "10001", "OLD", asaOK.ID, "")
-	f.bindJiraProject(t, projNonCurrent.ID, testJiraCloudID, "10002", "REPROOF", "other-asa-id", "")
+	f.bindJiraProject(t, projNonCurrent.ID, testJiraCloudID, "10002", "REPROOF", asaFailed.ID, "")
 	f.bindJiraProject(t, projNonCurrent.ID, testJiraCloudID, "10003", "BROKEN", asaOK.ID, jiraapp.ErrCodeProjectNotVisible)
 	agNonCurrent := f.createAgent(t, projNonCurrent.ID, "ag-non-current", map[string]string{
 		"SCION_JIRA_ENABLED": "true",

@@ -94,12 +94,17 @@ func (s *Server) AuditJiraDeliveryFailure(
 		"error_code":   errorCode,
 		"operation":    operation,
 	})
-	s.emitMutationAudit(ctx, &store.MutationAuditRecord{
+	rec := &store.MutationAuditRecord{
 		MutationType: "jira.credential_delivery.failed",
 		TargetType:   "agent",
 		TargetID:     agentID,
 		AfterSummary: string(afterSummary),
-	})
+	}
+	if auditActorFromContext(ctx).PrincipalKind == "" {
+		rec.ActorPrincipalKind = "system"
+		rec.ActorPrincipalID = "hub"
+	}
+	s.emitMutationAudit(ctx, rec)
 }
 
 // jiraCredentialInjector adapts deliverJira to the provider-keyed
