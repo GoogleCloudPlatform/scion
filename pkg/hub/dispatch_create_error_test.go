@@ -23,6 +23,8 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/gcp/gcperrors"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -204,14 +206,16 @@ func TestDispatchCreateErrorResponse_RelaysRuntimeCause(t *testing.T) {
 		name      string
 		body      string
 		wantCause string
+		wantHint  string
 	}{
-		{"runtime_forbidden relayed", `{"error":{"code":"runtime_error","message":"Failed to create agent","details":{"cause":"runtime_forbidden","other":"x"}}}`, "runtime_forbidden"},
-		{"no details", `{"error":{"code":"runtime_error","message":"Failed to create agent"}}`, ""},
-		{"runtime_unauthorized relayed", `{"error":{"code":"runtime_error","message":"Failed to create agent","details":{"cause":"runtime_unauthorized"}}}`, "runtime_unauthorized"},
-		{"well-formed unknown code dropped", `{"error":{"code":"runtime_error","message":"Failed to create agent","details":{"cause":"runtime_other"}}}`, ""},
-		{"malformed code dropped", `{"error":{"code":"runtime_error","message":"Failed to create agent","details":{"cause":"pods \"a\" is forbidden"}}}`, ""},
-		{"other error code", `{"error":{"code":"internal_error","message":"boom","details":{"cause":"runtime_forbidden"}}}`, ""},
-		{"not json", "boom", ""},
+		{"runtime_forbidden relayed", `{"error":{"code":"runtime_error","message":"Failed to create agent","details":{"cause":"runtime_forbidden","other":"x"}}}`, "runtime_forbidden", ""},
+		{"no details", `{"error":{"code":"runtime_error","message":"Failed to create agent"}}`, "", ""},
+		{"runtime_unauthorized relayed", `{"error":{"code":"runtime_error","message":"Failed to create agent","details":{"cause":"runtime_unauthorized"}}}`, "runtime_unauthorized", ""},
+		{"gcp_permission_denied relayed with safe hint", `{"error":{"code":"runtime_error","message":"Failed to download workspace from GCS","details":{"cause":"gcp_permission_denied","bucket":"secret-bucket","sa":"secret@proj.iam.gserviceaccount.com"}}}`, api.BrokerRuntimeCauseGCPPermissionDenied, gcperrors.BrokerPermissionDeniedClientHint()},
+		{"well-formed unknown code dropped", `{"error":{"code":"runtime_error","message":"Failed to create agent","details":{"cause":"runtime_other"}}}`, "", ""},
+		{"malformed code dropped", `{"error":{"code":"runtime_error","message":"Failed to create agent","details":{"cause":"pods \"a\" is forbidden"}}}`, "", ""},
+		{"other error code", `{"error":{"code":"internal_error","message":"boom","details":{"cause":"runtime_forbidden"}}}`, "", ""},
+		{"not json", "boom", "", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -238,8 +242,17 @@ func TestDispatchCreateErrorResponse_RelaysRuntimeCause(t *testing.T) {
 				}
 				return
 			}
-			if got := resp.Error.Details["cause"]; got != tt.wantCause || len(resp.Error.Details) != 1 {
-				t.Errorf("details = %v, want only cause=%q", resp.Error.Details, tt.wantCause)
+			wantLen := 1
+			if tt.wantHint != "" {
+				wantLen = 2
+			}
+			if got := resp.Error.Details["cause"]; got != tt.wantCause || len(resp.Error.Details) != wantLen {
+				t.Errorf("details = %v, want cause=%q (len=%d)", resp.Error.Details, tt.wantCause, wantLen)
+			}
+			if tt.wantHint != "" {
+				if gotHint := resp.Error.Details["hint"]; gotHint != tt.wantHint {
+					t.Errorf("details.hint = %v, want %q", gotHint, tt.wantHint)
+				}
 			}
 		})
 	}

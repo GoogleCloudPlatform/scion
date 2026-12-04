@@ -41,6 +41,7 @@ func TestAgentLaunchReport_FailedCause(t *testing.T) {
 		want      string
 	}{
 		{"runtime_error with a known cause is stored", ErrCodeRuntimeError, api.BrokerRuntimeCauseForbidden, api.BrokerRuntimeCauseForbidden},
+		{"runtime_error with gcp_permission_denied is stored", ErrCodeRuntimeError, api.BrokerRuntimeCauseGCPPermissionDenied, api.BrokerRuntimeCauseGCPPermissionDenied},
 		{"unknown cause is dropped", ErrCodeRuntimeError, "pods is forbidden: User system:serviceaccount:team-ns:scion-sa", ""},
 		{"cause on another code is dropped", "template_not_found", api.BrokerRuntimeCauseForbidden, ""},
 		// An older broker sends no cause.

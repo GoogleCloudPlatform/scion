@@ -2098,7 +2098,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			markAttemptFailed(http.StatusInternalServerError, attemptMsg)
-			RuntimeError(w, httpMessage)
+			writeRuntimeErrorWithCause(w, httpMessage, dlErr)
 			return
 		}
 	}
@@ -2630,8 +2630,9 @@ func (s *Server) logWorkspaceBootstrapFailure(req CreateAgentRequest, op string,
 	if op == opValidateWorkspaceDir {
 		level = slog.LevelWarn
 	}
-	s.agentLifecycleLog.Log(context.Background(), level, "GCS workspace bootstrap failed", "op", op,
-		"agent_id", req.ID, "project_id", req.ProjectID, "run_id", req.RunID, "error", cause)
+	args := []any{"op", op, "agent_id", req.ID, "project_id", req.ProjectID, "run_id", req.RunID, "error", cause}
+	args = append(args, runtimeFailureLogAttrs(cause)...)
+	s.agentLifecycleLog.Log(context.Background(), level, "GCS workspace bootstrap failed", args...)
 }
 
 // workspaceStorageBucket returns the bucket a create request's workspace

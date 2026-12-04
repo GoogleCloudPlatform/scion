@@ -246,6 +246,10 @@ const (
 	// BrokerRuntimeCauseUnauthorized: the runtime's own credentials were
 	// refused (expired or invalid).
 	BrokerRuntimeCauseUnauthorized = "runtime_unauthorized"
+	// BrokerRuntimeCauseGCPPermissionDenied: a broker-side GCP/GCS API call
+	// failed with HTTP 403 Permission Denied (ptone/scion#3935). Fixed code
+	// only — never includes bucket, object, project, or service account details.
+	BrokerRuntimeCauseGCPPermissionDenied = "gcp_permission_denied"
 
 	// BrokerRuntimeCauseFileOwnershipMismatch: agent or project file deletion
 	// failed with EACCES because files inside the agent directory are owned by
@@ -259,7 +263,7 @@ const (
 // BrokerRuntimeCause values.
 func IsBrokerRuntimeCause(code string) bool {
 	switch code {
-	case BrokerRuntimeCauseForbidden, BrokerRuntimeCauseUnauthorized:
+	case BrokerRuntimeCauseForbidden, BrokerRuntimeCauseUnauthorized, BrokerRuntimeCauseGCPPermissionDenied:
 		return true
 	}
 	return false

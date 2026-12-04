@@ -679,7 +679,8 @@ export interface AgentLaunch {
   error?: string;
   /**
    * The runtime cause behind a `runtime_error`, when the broker reported one
-   * (ptone/scion#4666): `runtime_forbidden` or `runtime_unauthorized`.
+   * (ptone/scion#4666, ptone/scion#3935): `runtime_forbidden`,
+   * `runtime_unauthorized`, or `gcp_permission_denied`.
    */
   cause?: string;
   /** succeeded | running_observed | failed | timed_out | lost | not_launched | superseded */

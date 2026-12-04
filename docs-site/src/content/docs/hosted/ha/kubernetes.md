@@ -864,6 +864,27 @@ Each KSA must exist in its namespace, carry the `iam.gke.io/gcp-service-account`
 - **409 `was resolved for ...` on start or restart.** The agent's profile or runtime settings changed after its identity was resolved. Restore them, or recreate the agent. On a flat Runtime Broker instance the message names the Runtime Broker instance and runtime target the identity was resolved for instead: start the agent on that instance and target, or recreate it.
 - **The agent shows the emulator variables (`GCE_METADATA_HOST`).** The agent did not run on the Kubernetes runtime. Check which profile the dispatch resolved to.
 
+#### Bucket access and diagnosing 403 errors
+
+Three different identities can access Google Cloud Storage (GCS) in a Kubernetes deployment. Grant permissions only to the specific identity that makes the failing call—never grant agent IAM roles to the Hub or Runtime Broker identity, or vice versa:
+
+| Operation | Identity that calls GCS | How to check its identity |
+| :--- | :--- | :--- |
+| Hub template, artifact, and workspace-exchange storage | The **Hub pod's** GCP identity (its Kubernetes ServiceAccount + Workload Identity binding) | Inspect the Hub deployment's `serviceAccountName` and its `iam.gke.io/gcp-service-account` annotation; check Hub logs for `403` hints. |
+| Runtime Broker workspace bootstrap or sync (`downloadWorkspaceFromGCS`, `SyncFromGCS`/`SyncToGCS`) | The **Runtime Broker pod's** GCP identity | Inspect the Runtime Broker pod's `serviceAccountName` and its `iam.gke.io/gcp-service-account` annotation, or run `scion doctor` inside the Runtime Broker pod (`gcp-identity` check reports the doctor pod's own identity). |
+| Agent pod reads or writes GCS (GCS FUSE CSI volumes, `gsutil`, `gcloud`, or GCP SDK calls inside the pod) | The **agent pod's** GCP identity (its mapped/discovered KSA in `assign` mode, or its configured/`default` KSA in `passthrough` mode) | Run `sciontool doctor` inside the agent pod (in `passthrough` mode, including GKE Workload Identity `assign` pods, it probes the link-local metadata server for the pod's own identity without requesting tokens), or inspect the pod's `spec.serviceAccountName` and that ServiceAccount's `iam.gke.io/gcp-service-account` annotation. |
+
+When a GCS or GCP call fails with HTTP `403 Permission Denied`:
+
+1. **Identify which process failed.** If agent creation fails with a Hub `runtime_error` whose `details.cause` is `gcp_permission_denied`, the Runtime Broker's GCS call failed (check the Runtime Broker logs for `gcp_403_hint`; raw bucket, object, and service account details are kept out of client responses). If a command or harness inside a running agent pod gets `403`, the agent pod's own identity lacked access.
+2. **Verify the exact identity that pod runs as.** On GKE with Workload Identity, an unannotated Kubernetes ServiceAccount presents the Workload Identity Federation pool name (`<PROJECT_ID>.svc.id.goog`) on the metadata server's `.../email` endpoint rather than a Google service account email; in IAM policies, that KSA is identified by `serviceAccount:<PROJECT_ID>.svc.id.goog[<NAMESPACE>/<KSA>]` (or `principal://iam.googleapis.com/projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<PROJECT_ID>.svc.id.goog/subject/ns/<NAMESPACE>/sa/<KSA>`).
+3. **Verify all three Workload Identity links for that identity:**
+   - The Kubernetes ServiceAccount exists in the pod's namespace and carries `iam.gke.io/gcp-service-account: <GSA email>` (when using GSA impersonation).
+   - The GSA's IAM policy grants `roles/iam.workloadIdentityUser` to `serviceAccount:<CLUSTER_PROJECT>.svc.id.goog[<NAMESPACE>/<KSA>]`.
+   - The GSA (or Workload Identity Federation principal) holds the required IAM role on the target bucket (for example `roles/storage.objectViewer` for read-only bucket access, or `roles/storage.objectUser` for read/write).
+
+   > **Warning (`block`-mode namespaces):** Never add an `iam.gke.io/gcp-service-account` annotation, grant bucket or other IAM roles, or bind `roles/iam.workloadIdentityUser` (or `roles/iam.serviceAccountTokenCreator`) to the namespace's `default` KSA or to `kubernetes_block_service_account` when `block`-mode pods share the namespace. As documented in **IAM preconditions for zero privilege** under [`block`](#block), `block`-mode pods rely on that KSA having no `iam.gke.io/gcp-service-account` annotation, no IAM role grants (directly or via namespace-, cluster-, or pool-wide principal sets), and no GSA impersonation bindings. Use a dedicated KSA or `assign` mode for pods that need bucket access.
+
 ### Slow Pod Starts and Asynchronous Create
 
 Starting an agent pod can take several minutes when the cluster has to add a node first, for example a GKE Autopilot cold start followed by a multi-minute image pull. A synchronous Hub create is bounded by the CLI's 30-second HTTP timeout and the Hub's `write_timeout`, so it is not suited to these starts.

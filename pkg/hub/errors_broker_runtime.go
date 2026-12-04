@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/gcp/gcperrors"
 )
 
 // MissingEnvVars writes a 422 Unprocessable Entity response when required
@@ -146,11 +147,12 @@ const restartStopFailedRetryAfter = "30"
 // brokerCodePattern bounds a broker error code copied into a hub response.
 var brokerCodePattern = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
 
-// brokerRuntimeCauseDetails returns {"cause": code} when err is a broker
-// runtime_error answer whose details.cause is one of the known codes
-// (api.IsBrokerRuntimeCause) and well-formed (brokerCodePattern), else nil.
-// Only the fixed code is copied, never the broker's message or any other
-// detail (ptone/scion#4555).
+// brokerRuntimeCauseDetails returns {"cause": code} (plus a fixed redacted
+// "hint" for gcp_permission_denied) when err is a broker runtime_error answer
+// whose details.cause is one of the known codes (api.IsBrokerRuntimeCause) and
+// well-formed (brokerCodePattern), else nil. Only the fixed code and Hub-owned
+// hint are returned, never the broker's message or any other detail
+// (ptone/scion#4555, ptone/scion#3935).
 func brokerRuntimeCauseDetails(err error) map[string]interface{} {
 	var se *brokerStatusError
 	if !errors.As(err, &se) || se.brokerErrorCode() != ErrCodeRuntimeError {
@@ -160,7 +162,20 @@ func brokerRuntimeCauseDetails(err error) map[string]interface{} {
 	if code = relayableRuntimeCause(code); code == "" {
 		return nil
 	}
-	return map[string]interface{}{"cause": code}
+	out := map[string]interface{}{"cause": code}
+	if hint := runtimeCauseHint(code); hint != "" {
+		out["hint"] = hint
+	}
+	return out
+}
+
+// runtimeCauseHint returns a fixed, client-safe troubleshooting hint for
+// allowlisted runtime causes that have one, or "" otherwise.
+func runtimeCauseHint(code string) string {
+	if code == api.BrokerRuntimeCauseGCPPermissionDenied {
+		return gcperrors.BrokerPermissionDeniedClientHint()
+	}
+	return ""
 }
 
 // relayableRuntimeCause returns code when it is a broker runtime cause the

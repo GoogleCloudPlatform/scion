@@ -644,6 +644,10 @@ func TestDiagnosticsGCPIdentity_UnrecognisedIdentityFormatIsInfo(t *testing.T) {
 		{name: "invalid pool consecutive dots", emailBody: "bad..proj.svc.id.goog"},
 		{name: "invalid pool empty prefix", emailBody: ".svc.id.goog"},
 		{name: "invalid pool uppercase", emailBody: "BadProj.svc.id.goog"},
+		{name: "invalid pool hyphen after dot", emailBody: "a.-b.svc.id.goog"},
+		{name: "invalid pool hyphen before dot", emailBody: "a-.b.svc.id.goog"},
+		{name: "invalid pool trailing host", emailBody: "evil.svc.id.goog.attacker.com"},
+		{name: "invalid pool leading digit", emailBody: "123proj.svc.id.goog"},
 	}
 
 	for _, tc := range cases {

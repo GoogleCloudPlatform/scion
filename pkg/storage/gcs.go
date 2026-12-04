@@ -32,6 +32,8 @@ import (
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/gcp/gcperrors"
 )
 
 // GCSStorage implements Storage using Google Cloud Storage.
@@ -245,7 +247,7 @@ func (s *GCSStorage) Upload(ctx context.Context, objectPath string, reader io.Re
 		if isGCSPreconditionFailed(err) || isGCSPreconditionFailed(closeErr) {
 			return nil, ErrPreconditionFailed
 		}
-		return nil, fmt.Errorf("failed to upload data: %w", err)
+		return nil, gcperrors.WrapHubPermissionDenied("upload data", err)
 	}
 
 	// Close and finalize
@@ -253,7 +255,7 @@ func (s *GCSStorage) Upload(ctx context.Context, objectPath string, reader io.Re
 		if isGCSPreconditionFailed(err) {
 			return nil, ErrPreconditionFailed
 		}
-		return nil, fmt.Errorf("failed to finalize upload: %w", err)
+		return nil, gcperrors.WrapHubPermissionDenied("finalize upload", err)
 	}
 
 	// Read attributes from the writer rather than calling obj.Attrs(ctx):
@@ -265,7 +267,7 @@ func (s *GCSStorage) Upload(ctx context.Context, objectPath string, reader io.Re
 		var err error
 		attrs, err = s.bucket.Object(objectPath).Attrs(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("failed to get object attributes: %w", err)
+			return nil, gcperrors.WrapHubPermissionDenied("get object attributes", err)
 		}
 	}
 
@@ -312,7 +314,7 @@ func (s *GCSStorage) Download(ctx context.Context, objectPath string) (io.ReadCl
 		if errors.Is(err, storage.ErrObjectNotExist) {
 			return nil, nil, ErrNotFound
 		}
-		return nil, nil, fmt.Errorf("failed to get object attributes: %w", err)
+		return nil, nil, gcperrors.WrapHubPermissionDenied("get object attributes", err)
 	}
 
 	// Read the generation the attributes describe, so a concurrent
@@ -322,7 +324,7 @@ func (s *GCSStorage) Download(ctx context.Context, objectPath string) (io.ReadCl
 		if errors.Is(err, storage.ErrObjectNotExist) {
 			return nil, nil, ErrNotFound
 		}
-		return nil, nil, fmt.Errorf("failed to create reader: %w", err)
+		return nil, nil, gcperrors.WrapHubPermissionDenied("create reader", err)
 	}
 
 	return reader, &Object{
@@ -349,7 +351,7 @@ func (s *GCSStorage) Delete(ctx context.Context, objectPath string) error {
 		if errors.Is(err, storage.ErrObjectNotExist) {
 			return ErrNotFound
 		}
-		return fmt.Errorf("failed to delete object: %w", err)
+		return gcperrors.WrapHubPermissionDenied("delete object", err)
 	}
 
 	return nil
@@ -369,7 +371,7 @@ func (s *GCSStorage) DeleteIfGeneration(ctx context.Context, objectPath string, 
 		if errors.As(err, &apiErr) && apiErr.Code == http.StatusPreconditionFailed {
 			return ErrPreconditionFailed
 		}
-		return fmt.Errorf("failed to delete object: %w", err)
+		return gcperrors.WrapHubPermissionDenied("delete object", err)
 	}
 	return nil
 }
@@ -458,7 +460,7 @@ func (s *GCSStorage) List(ctx context.Context, opts ListOptions) (*ListResult, e
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("failed to list objects: %w", err)
+			return nil, gcperrors.WrapHubPermissionDenied("list objects", err)
 		}
 
 		// Handle prefixes (directories)
@@ -497,7 +499,7 @@ func (s *GCSStorage) Exists(ctx context.Context, objectPath string) (bool, error
 		if errors.Is(err, storage.ErrObjectNotExist) {
 			return false, nil
 		}
-		return false, fmt.Errorf("failed to check object existence: %w", err)
+		return false, gcperrors.WrapHubPermissionDenied("check object existence", err)
 	}
 
 	return true, nil
@@ -516,7 +518,7 @@ func (s *GCSStorage) GetObject(ctx context.Context, objectPath string) (*Object,
 		if errors.Is(err, storage.ErrObjectNotExist) {
 			return nil, ErrNotFound
 		}
-		return nil, fmt.Errorf("failed to get object attributes: %w", err)
+		return nil, gcperrors.WrapHubPermissionDenied("get object attributes", err)
 	}
 
 	return &Object{
@@ -547,7 +549,7 @@ func (s *GCSStorage) Copy(ctx context.Context, srcPath, dstPath string) (*Object
 		if errors.Is(err, storage.ErrObjectNotExist) {
 			return nil, ErrNotFound
 		}
-		return nil, fmt.Errorf("failed to copy object: %w", err)
+		return nil, gcperrors.WrapHubPermissionDenied("copy object", err)
 	}
 
 	return &Object{
