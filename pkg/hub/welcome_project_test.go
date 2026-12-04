@@ -2055,3 +2055,74 @@ func TestWelcome_ExistingWelcomeSlugGetsTheNextFreeSlug(t *testing.T) {
 	assert.Equal(t, project.Name, st.ProjectName)
 	assert.Equal(t, project.Slug, f.ledger().ProjectSlug, "the ledger records the actual slug")
 }
+
+// wpSlowCreateDispatcher delays coordinator creation to verify handleWelcomeInstall
+// extends the real HTTP ResponseWriter's write deadline (ptone/scion#5698).
+type wpSlowCreateDispatcher struct {
+	createAgentDispatcher
+	delay time.Duration
+}
+
+func (d *wpSlowCreateDispatcher) DispatchAgentCreateWithGather(ctx context.Context, agent *store.Agent) (*CreateDispatchResult, error) {
+	select {
+	case <-time.After(d.delay):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return d.createAgentDispatcher.DispatchAgentCreateWithGather(ctx, agent)
+}
+
+func TestWelcome_SlowCoordinatorCreateAfterWriteTimeout_GetsResponse(t *testing.T) {
+	const (
+		listenerWriteTimeout = 200 * time.Millisecond
+		launch               = 600 * time.Millisecond
+	)
+	for _, tc := range []struct {
+		name       string
+		configured time.Duration
+	}{
+		{"standalone", listenerWriteTimeout},
+		{"combo-configured-unbounded", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shortenSyncDispatchTimeout(t, 3*time.Second)
+			require.Greater(t, launch, listenerWriteTimeout)
+			require.Less(t, launch, syncDispatchTimeout)
+
+			f := newWelcomeFixture(t)
+			f.withEmbeddedBroker()
+			f.creds = true
+			f.srv.SetDispatcher(&wpSlowCreateDispatcher{delay: launch})
+			f.srv.config.WriteTimeout = tc.configured
+
+			pv := f.preview()
+
+			hs := httptest.NewUnstartedServer(f.srv.Handler())
+			hs.Config.WriteTimeout = listenerWriteTimeout
+			hs.Start()
+			t.Cleanup(hs.Close)
+
+			body, err := json.Marshal(welcomeInstallRequest{PreviewID: pv.PreviewID})
+			require.NoError(t, err)
+			req, err := http.NewRequest(http.MethodPost, hs.URL+welcomeInstallPath, bytes.NewReader(body))
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+testDevToken)
+
+			start := time.Now()
+			resp, err := hs.Client().Do(req)
+			require.NoError(t, err, "welcome install response must not be severed at WriteTimeout")
+			defer func() { _ = resp.Body.Close() }()
+			assert.GreaterOrEqual(t, time.Since(start), launch, "coordinator launch must outlast WriteTimeout")
+
+			var got welcomeStateResponse
+			require.NoError(t, json.NewDecoder(resp.Body).Decode(&got), "response body must arrive in full")
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+			assert.Equal(t, welcomeStateStarted, got.State)
+			require.NotEmpty(t, got.AgentID)
+
+			_, err = f.store.GetAgent(context.Background(), got.AgentID)
+			assert.NoError(t, err, "coordinator agent row must exist")
+		})
+	}
+}
