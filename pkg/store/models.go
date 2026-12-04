@@ -4128,6 +4128,7 @@ type Message struct {
 	NotReached       string     `json:"-"`
 	NotReachedAt     *time.Time `json:"-"`
 	ScheduledEventID string     `json:"-"`
+	TriggerFireID    string     `json:"-"`
 	// ChatV2Origin records that the row was created by the chat-v2 send path
 	// (sendAgentRouted) so held-message redrive can translate @mentions without
 	// consulting ThreadID (ptone/scion#9633). Internal store field only.

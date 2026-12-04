@@ -103,6 +103,18 @@ func TestCreateMessageEnumeration(t *testing.T) {
 		// authority re-validation on re-drive.
 		"message_hold.go:persistScheduledMessageEvent": "Scheduled system messages are timer/cron-originated with no two-party conversation key",
 
+		// persistTriggerMessageEvent (ptone/scion#10417, visibility option A):
+		// trigger-defined message fires are event-originated system fires with
+		// no two-party human conversation; TriggerFireID records fire.ID for
+		// authority re-validation and Event envelope reconstruction on re-drive.
+		"message_hold.go:persistTriggerMessageEvent": "Trigger system messages are event-originated with no two-party conversation key",
+
+		// persistArtifactNoticeMessage (ptone/scion#10417, visibility option A):
+		// hub-authored artifact review, dismiss, and transfer notices are
+		// internal agent-delivery rows on reservedArtifactReviewChannel with no
+		// two-party human conversation.
+		"message_hold.go:persistArtifactNoticeMessage": "Artifact review/dismiss/transfer notices are internal hub-authored delivery rows with no human conversation key",
+
 		// HookStore.CreateMessage (internal/hubstorefakes, scanned through
 		// guardScanSubdirs): test-only store wrapper forwarding to embedded
 		// store.Store; not a production message creation site.

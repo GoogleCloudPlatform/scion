@@ -469,7 +469,7 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 	if req.Authority.DefinitionKind == hubfire.DefinitionKindSchedule {
 		scheduleID = req.Authority.DefinitionID
 	}
-	isEventFire := DispatchedEventUsesPhaseANoRow(req)
+	isEventFire := isDispatchedEventFire(req)
 	isOfflineQueue := isEventFire && payload.Offline == MessageOfflineQueue
 
 	// Render message-slot template for event fires before waking or queueing so
@@ -634,10 +634,15 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 	renderMessageID := ""
 	renderCreatedAt := time.Now().UTC()
 	dispatchCtx := retryCtx
-	if (s.conduitDeliverEnabled() || wakeStillInitializing) && !DispatchedEventUsesPhaseANoRow(req) {
+	if s.conduitDeliverEnabled() || wakeStillInitializing {
 		var persistErr error
-		storeMsg, persistErr = s.persistScheduledMessageEvent(retryCtx, req.ProjectID, fireID, agent, payload, structuredMsg)
+		storeMsg, persistErr = s.persistDispatchedMessageEvent(retryCtx, req, agent, payload, structuredMsg)
 		if persistErr != nil {
+			if errors.Is(persistErr, errDispatchedEventDuplicateRow) {
+				return hubfire.FireOutcome{
+					Status: hubfire.FireStatusLeaseLost,
+				}, nil
+			}
 			return hubfire.FireOutcome{}, persistErr
 		}
 		holdMsgID = storeMsg.ID
@@ -724,9 +729,9 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 						return nil, nil, errActionRecordedAuthorityRefused
 					}
 					if stillInit {
-						if holdMsgID == "" && !DispatchedEventUsesPhaseANoRow(req) {
+						if holdMsgID == "" {
 							var persistErr error
-							storeMsg, persistErr = s.persistScheduledMessageEvent(newCtx, req.ProjectID, fireID, target, payload, structuredMsg)
+							storeMsg, persistErr = s.persistDispatchedMessageEvent(newCtx, req, target, payload, structuredMsg)
 							if persistErr != nil {
 								cleanup()
 								return nil, nil, persistErr
@@ -755,6 +760,11 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		})
 	}
 	if err := fireDispatchErr; err != nil {
+		if errors.Is(err, errDispatchedEventDuplicateRow) {
+			return hubfire.FireOutcome{
+				Status: hubfire.FireStatusLeaseLost,
+			}, nil
+		}
 		if errors.Is(err, errActionRecordedAuthorityRefused) {
 			if storeMsg != nil {
 				_ = s.markFailed(retryCtx, storeMsg.ID, trigger.ErrFireRecordedAuthorityRefused)

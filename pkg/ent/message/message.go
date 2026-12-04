@@ -86,6 +86,8 @@ const (
 	FieldDelegationGrantID = "delegation_grant_id"
 	// FieldScheduledEventID holds the string denoting the scheduled_event_id field in the database.
 	FieldScheduledEventID = "scheduled_event_id"
+	// FieldTriggerFireID holds the string denoting the trigger_fire_id field in the database.
+	FieldTriggerFireID = "trigger_fire_id"
 	// FieldCreated holds the string denoting the created field in the database.
 	FieldCreated = "created"
 	// Table holds the table name of the message in the database.
@@ -131,6 +133,7 @@ var Columns = []string{
 	FieldAuthorizingUserID,
 	FieldDelegationGrantID,
 	FieldScheduledEventID,
+	FieldTriggerFireID,
 	FieldCreated,
 }
 
@@ -179,6 +182,8 @@ var (
 	ThreadIDValidator func(string) error
 	// ScheduledEventIDValidator is a validator for the "scheduled_event_id" field. It is called by the builders before save.
 	ScheduledEventIDValidator func(string) error
+	// TriggerFireIDValidator is a validator for the "trigger_fire_id" field. It is called by the builders before save.
+	TriggerFireIDValidator func(string) error
 	// DefaultCreated holds the default value on creation for the "created" field.
 	DefaultCreated func() time.Time
 	// DefaultID holds the default value on creation for the "id" field.
@@ -371,6 +376,11 @@ func ByDelegationGrantID(opts ...sql.OrderTermOption) OrderOption {
 // ByScheduledEventID orders the results by the scheduled_event_id field.
 func ByScheduledEventID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldScheduledEventID, opts...).ToFunc()
+}
+
+// ByTriggerFireID orders the results by the trigger_fire_id field.
+func ByTriggerFireID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldTriggerFireID, opts...).ToFunc()
 }
 
 // ByCreated orders the results by the created field.

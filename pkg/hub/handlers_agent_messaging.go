@@ -2417,7 +2417,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		writeJSON(w, http.StatusOK, map[string]interface{}{"status": "dropped"})
 		return
 	}
-	if req.StructuredMessage != nil && isReservedSchedulerChannel(req.StructuredMessage.Channel) {
+	if req.StructuredMessage != nil && isReservedSystemChannel(req.StructuredMessage.Channel) {
 		ValidationError(w, fmt.Sprintf("channel %q is reserved for internal use", req.StructuredMessage.Channel), nil)
 		return
 	}

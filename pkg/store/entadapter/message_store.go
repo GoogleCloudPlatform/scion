@@ -135,6 +135,7 @@ func entMessageToStore(e *ent.Message) *store.Message {
 		NotReached:            derefString(e.NotReached),
 		NotReachedAt:          timePtrUTC(e.NotReachedAt),
 		ScheduledEventID:      derefString(e.ScheduledEventID),
+		TriggerFireID:         derefString(e.TriggerFireID),
 		ChatV2Origin:          e.ChatV2Origin,
 		FanoutCopy:            e.FanoutCopy,
 		FanoutPrimaryID:       fanoutPrimaryID,
@@ -326,6 +327,9 @@ func (s *MessageStore) CreateMessage(ctx context.Context, msg *store.Message) er
 		}
 		if msg.ScheduledEventID != "" {
 			create.SetScheduledEventID(msg.ScheduledEventID)
+		}
+		if msg.TriggerFireID != "" {
+			create.SetTriggerFireID(msg.TriggerFireID)
 		}
 		if !msg.CreatedAt.IsZero() {
 			create.SetCreated(msg.CreatedAt)

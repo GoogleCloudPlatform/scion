@@ -397,6 +397,12 @@ func TestRecoverRedaction_ArtifactReviewDismissAsync(t *testing.T) {
 				OnHasActiveAgentHold: func(context.Context, string) (bool, error) {
 					return false, nil
 				},
+				OnCreateMessage: func(context.Context, *store.Message) error {
+					return nil
+				},
+				OnHasAgentDeliveryHold: func(context.Context, string) (bool, error) {
+					return false, nil
+				},
 			}
 			srv := &Server{store: st, messageLog: slog.Default()}
 			srv.SetDispatcher(&chatArtifactsPanicDispatcher{val: tc.val})
