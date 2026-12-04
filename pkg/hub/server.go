@@ -6726,6 +6726,10 @@ func (s *Server) CreateAuthenticatedDispatcher() *HTTPAgentDispatcher {
 	// GitHubAppConfig so an App configured at runtime via the admin API or
 	// operational settings takes effect without restarting the Hub.
 	dispatcher.SetGitHubAppMinter(s)
+	// Wire Jira credential delivery unconditionally; deliverJira checks the live
+	// hub.jira_integration experiment and authoritative persisted site config on
+	// every dispatch so runtime toggles take effect without restarting the Hub.
+	dispatcher.SetJiraCredentialProvider(s)
 	// Personal git tokens go only to the GitHub host, which follows the
 	// configured GitHub API base URL whether or not an App is configured.
 	dispatcher.SetGitHubWebHostProvider(s.personalTokenGitHubHost)

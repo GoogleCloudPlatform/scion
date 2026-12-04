@@ -19,9 +19,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -104,6 +106,98 @@ func (s *Server) InvalidateJiraASACache(asaID string) {
 	if m != nil {
 		m.Invalidate(asaID)
 	}
+}
+
+// Compile-time assertion that jiraSourceIdentityMinter satisfies source.IdentityMinter.
+var _ source.IdentityMinter = jiraSourceIdentityMinter{}
+
+type jiraSourceIdentityMinter struct {
+	srv *Server
+}
+
+// JiraSourceIdentityMinter returns Jira's source.IdentityMinter backed by
+// Server's shared jiraapp.Minter (in-memory cache keyed by (ASA, access_level),
+// singleflight deduplication, 10s HTTP timeout, single 5xx retry, and debounced
+// auth_failed/invalid_scope recording).
+func (s *Server) JiraSourceIdentityMinter() source.IdentityMinter {
+	return jiraSourceIdentityMinter{srv: s}
+}
+
+func (m jiraSourceIdentityMinter) Mint(
+	ctx context.Context,
+	t source.Target,
+	scope source.CredentialScope,
+) (source.Credential, error) {
+	if m.srv == nil || m.srv.store == nil {
+		return source.Credential{}, errors.New("jira minter store is not available")
+	}
+	projectID := strings.TrimSpace(t.ProjectID)
+	if projectID == "" {
+		return source.Credential{}, &jiraapp.Error{
+			Code:    jiraapp.ErrCodeInvalidConfig,
+			Message: "target project_id is required",
+		}
+	}
+	link, err := m.srv.store.GetJiraProjectLink(ctx, projectID)
+	if err != nil {
+		return source.Credential{}, err
+	}
+	accessLevel, err := resolveJiraMintAccessLevel(link.AccessLevel, scope)
+	if err != nil {
+		return source.Credential{}, err
+	}
+	tok, err := m.srv.JiraMinter().MintForASA(ctx, link.ServiceAccountID, accessLevel)
+	if err != nil {
+		return source.Credential{}, err
+	}
+	var granted map[string]string
+	if len(tok.GrantedScopes) > 0 {
+		granted = make(map[string]string, len(tok.GrantedScopes))
+		for _, sc := range tok.GrantedScopes {
+			if sc = strings.TrimSpace(sc); sc != "" {
+				granted[sc] = "granted"
+			}
+		}
+	}
+	return source.Credential{
+		Token:     tok.AccessToken,
+		ExpiresAt: tok.ExpiresAt,
+		Scope:     granted,
+	}, nil
+}
+
+// resolveJiraMintAccessLevel narrows linkAccessLevel according to an optional
+// source.CredentialScope without ever escalating a read-only project link.
+func resolveJiraMintAccessLevel(linkAccessLevel string, scope source.CredentialScope) (string, error) {
+	if len(scope.Permissions) == 0 {
+		if _, err := jiraapp.ScopeForAccessLevel(linkAccessLevel); err != nil {
+			return "", err
+		}
+		return linkAccessLevel, nil
+	}
+	wantsWrite := false
+	for _, level := range scope.Permissions {
+		switch strings.ToLower(strings.TrimSpace(level)) {
+		case "read":
+		case "write", "read_write":
+			wantsWrite = true
+		default:
+			return "", &jiraapp.Error{
+				Code:    jiraapp.ErrCodeInvalidConfig,
+				Message: fmt.Sprintf("unsupported Jira credential scope level %q", level),
+			}
+		}
+	}
+	if !wantsWrite {
+		return jiraapp.AccessLevelRead, nil
+	}
+	if linkAccessLevel != jiraapp.AccessLevelReadWrite {
+		return "", &jiraapp.Error{
+			Code:    jiraapp.ErrCodeAccessLevelNotAllowed,
+			Message: "project Jira link is read-only; write scope is not permitted",
+		}
+	}
+	return jiraapp.AccessLevelReadWrite, nil
 }
 
 // ProbeJiraASAMCPKey loads an already-stored hub-internal Rovo MCP API key
