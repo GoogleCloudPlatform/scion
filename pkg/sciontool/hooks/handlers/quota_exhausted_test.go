@@ -73,21 +73,42 @@ func TestExtractRetryAfter(t *testing.T) {
 func TestParseRetryAfterValue(t *testing.T) {
 	now := time.Date(2026, 12, 3, 22, 0, 0, 0, time.UTC)
 
-	d, ok := ParseRetryAfterValue("120", now)
-	require.True(t, ok)
-	assert.Equal(t, 2*time.Minute, d)
+	tests := []struct {
+		name   string
+		raw    string
+		want   time.Duration
+		wantOK bool
+	}{
+		{"delta seconds", "120", 2 * time.Minute, true},
+		{"delta seconds at max bound", "86400", 24 * time.Hour, true},
+		{"go duration", "1m30s", 90 * time.Second, true},
+		{"go duration ms", "1500ms", 1500 * time.Millisecond, true},
+		{"number and unit seconds", "45 seconds", 45 * time.Second, true},
+		{"number and unit minutes", "5 minutes", 5 * time.Minute, true},
+		{"http date", "Thu, 03 Dec 2026 22:05:00 GMT", 5 * time.Minute, true},
+		{"rfc3339", "2026-12-03T22:03:30Z", 3*time.Minute + 30*time.Second, true},
+		{"past http date", "Thu, 03 Dec 2026 21:55:00 GMT", 0, false},
+		{"empty", "", 0, false},
+		{"zero", "0", 0, false},
+		{"negative", "-5", 0, false},
+		{"above max bound", "86401", 0, false},
+		{"NaN", "NaN", 0, false},
+		{"+Inf", "+Inf", 0, false},
+		{"-Inf", "-Inf", 0, false},
+		{"huge float", "1e100", 0, false},
+		{"trailing words rejected", "5 minutes ago", 0, false},
+		{"leading garbage rejected", "garbage 30 seconds", 0, false},
+		{"embedded phrase rejected", "garbage wait 30 seconds", 0, false},
+		{"huge number with unit rejected", "999999999999999999999999 seconds", 0, false},
+	}
 
-	d, ok = ParseRetryAfterValue("Thu, 03 Dec 2026 22:05:00 GMT", now)
-	require.True(t, ok)
-	assert.Equal(t, 5*time.Minute, d)
-
-	d, ok = ParseRetryAfterValue("2026-12-03T22:03:30Z", now)
-	require.True(t, ok)
-	assert.Equal(t, 3*time.Minute+30*time.Second, d)
-
-	// Past date returns false.
-	_, ok = ParseRetryAfterValue("Thu, 03 Dec 2026 21:55:00 GMT", now)
-	assert.False(t, ok)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d, ok := ParseRetryAfterValue(tt.raw, now)
+			assert.Equal(t, tt.wantOK, ok)
+			assert.Equal(t, tt.want, d)
+		})
+	}
 }
 
 func TestFormatQuotaExhaustedReason(t *testing.T) {

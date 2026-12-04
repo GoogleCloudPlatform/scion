@@ -109,6 +109,9 @@ var (
 	// retryAfterPhraseRe matches "retry in 45s", "try again in 2 minutes",
 	// "wait 30 seconds", "resets in 5m".
 	retryAfterPhraseRe = regexp.MustCompile(`(?i)\b(?:retry|try again|wait|resets?)\s+(?:in\s+|after\s+)?(\d+(?:\.\d+)?)\s*(ms|millis?(?:econds?)?|s|sec(?:onds?)?|m|min(?:utes?)?|h|hours?)\b`)
+	// retryAfterNumberUnitRe matches a standalone number+unit value such as
+	// "45 seconds", "5 minutes", or "1500 ms".
+	retryAfterNumberUnitRe = regexp.MustCompile(`(?i)^(\d+(?:\.\d+)?)\s*(ms|millis?(?:econds?)?|s|sec(?:onds?)?|m|min(?:utes?)?|h|hours?)$`)
 )
 
 // ParseRetryAfterValue parses a structured retry-after value (HTTP Retry-After
@@ -121,6 +124,9 @@ func ParseRetryAfterValue(raw string, now time.Time) (time.Duration, bool) {
 	}
 	// Pure number -> seconds (HTTP Retry-After delta-seconds).
 	if f, err := strconv.ParseFloat(s, 64); err == nil {
+		if math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 || f > maxRetryAfterDuration.Seconds() {
+			return 0, false
+		}
 		return boundRetryAfter(time.Duration(math.Round(f * float64(time.Second))))
 	}
 	// Go duration ("60s", "1m30s", "1500ms", "2m").
@@ -128,7 +134,7 @@ func ParseRetryAfterValue(raw string, now time.Time) (time.Duration, bool) {
 		return boundRetryAfter(d)
 	}
 	// Number + unit word ("45 seconds", "5 minutes").
-	if m := retryAfterPhraseRe.FindStringSubmatch("wait " + s); len(m) == 3 {
+	if m := retryAfterNumberUnitRe.FindStringSubmatch(s); len(m) == 3 {
 		if d, ok := parseNumberUnit(m[1], m[2]); ok {
 			return boundRetryAfter(d)
 		}
@@ -190,6 +196,9 @@ func parseNumberUnit(numStr, unit string) (time.Duration, bool) {
 	case u == "h" || strings.HasPrefix(u, "hour"):
 		mult = time.Hour
 	default:
+		return 0, false
+	}
+	if f > float64(maxRetryAfterDuration)/float64(mult) {
 		return 0, false
 	}
 	return time.Duration(math.Round(f * float64(mult))), true
