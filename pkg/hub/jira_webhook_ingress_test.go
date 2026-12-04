@@ -1296,9 +1296,11 @@ func TestJiraWebhookIngress_TransientASAPoolErrorReturns500(t *testing.T) {
 	})
 	srv.jiraWebhookIngress.nowFn = func() time.Time { return now }
 	srv.jiraNowFn = func() time.Time { return now }
-	srv.config.Jira.SiteURL = testJiraSiteURL
-	srv.config.Jira.CloudID = testJiraCloudID
-	srv.config.Jira.WebhooksEnabled = true
+	srv.config.JiraConfig = JiraServerConfig{
+		SiteURL:         testJiraSiteURL,
+		CloudID:         testJiraCloudID,
+		WebhooksEnabled: true,
+	}
 	require.NoError(t, srv.setHubSecret(ctx, JiraSecretWebhookSecret, testJiraWebhookSecret, "Jira webhook signing secret", "admin"))
 
 	asa := &store.JiraServiceAccount{
