@@ -15,6 +15,8 @@
 package hub
 
 import (
+	"context"
+	"log/slog"
 	"net/http"
 
 	hubpricing "github.com/GoogleCloudPlatform/scion/pkg/hub/pricing"
@@ -83,6 +85,18 @@ func (s *Server) ensurePricingInitialized() {
 func (s *Server) PricingProvider() *hubpricing.Provider {
 	s.ensurePricingInitialized()
 	return s.pricingProvider
+}
+
+// CheckPricingConfigStartup inspects stored operator pricing aliases against
+// the embedded pricing snapshots at Hub startup and logs any conflicts that
+// would cause pricing to fail closed with pricing_config_invalid after an
+// upgrade. Non-fatal so administrators can still repair the configuration via
+// the Hub admin pricing API or CLI.
+func (s *Server) CheckPricingConfigStartup(ctx context.Context) {
+	if s.store == nil {
+		return
+	}
+	hubpricing.CheckStartupAliases(ctx, s.store, slog.Default())
 }
 
 func (s *Server) pricingArea() *hubpricing.Handlers {

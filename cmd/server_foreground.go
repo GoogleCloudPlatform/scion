@@ -4101,6 +4101,9 @@ func initHubServer(ctx context.Context, cfg *config.GlobalConfig, s store.Store,
 	// dispatch_agent triggers with empty agentRole and legacy explicit roles
 	// with empty agentRoleSource (ptone/scion#9837 §4.1, R1, N1).
 	runTriggerInstallationRoleBackfill(ctx, s, hubSrv)
+	// Non-fatal startup check for stored operator pricing aliases that conflict
+	// with newly bundled pricing snapshots (ptone/scion#10975).
+	hubSrv.CheckPricingConfigStartup(ctx)
 	// Test admin tier G8, second half: no federation in the stored
 	// operational settings either.
 	if err := hubSrv.VerifyTestAdminFederationOff(); err != nil {

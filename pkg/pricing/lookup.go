@@ -320,6 +320,73 @@ func ValidateConfig(overrides []PriceRow, aliases map[string]string) error {
 	return err
 }
 
+// AliasConflict describes one stored operator alias that fails validation
+// against the active pricing snapshots and overrides (for example after a
+// snapshot upgrade introduces a matching model_key or unpriceable_models entry).
+type AliasConflict struct {
+	Alias    string
+	ModelKey string
+	Reason   string
+}
+
+// CheckDefaultAliasConflicts checks every operator alias against the embedded
+// default snapshots and operator overrides, returning all conflicting aliases
+// sorted by alias name.
+func CheckDefaultAliasConflicts(overrides []PriceRow, aliases map[string]string) ([]AliasConflict, error) {
+	snaps, err := DefaultSnapshots()
+	if err != nil {
+		return nil, err
+	}
+	return CheckAliasConflicts(snaps, overrides, aliases)
+}
+
+// CheckAliasConflicts checks every operator alias against snapshots and
+// overrides using the same validateAliasRule checks enforced by NewResolver,
+// collecting all conflicts in deterministic sorted alias order instead of
+// stopping on the first error.
+func CheckAliasConflicts(snapshots []*Snapshot, overrides []PriceRow, aliases map[string]string) ([]AliasConflict, error) {
+	if len(aliases) == 0 {
+		return nil, nil
+	}
+	idx, err := buildSnapshotIndex(snapshots)
+	if err != nil {
+		return nil, err
+	}
+
+	allKnownModels := make(map[string]struct{}, len(idx.knownModels)+len(overrides))
+	for m := range idx.knownModels {
+		allKnownModels[m] = struct{}{}
+	}
+	for _, row := range overrides {
+		if row.ModelKey == "" {
+			continue
+		}
+		if _, isUnpriceable := idx.unpriceable[normalizeModelKey(row.ModelKey)]; isUnpriceable {
+			continue
+		}
+		allKnownModels[row.ModelKey] = struct{}{}
+	}
+
+	keys := make([]string, 0, len(aliases))
+	for k := range aliases {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	var conflicts []AliasConflict
+	for _, k := range keys {
+		v := aliases[k]
+		if _, err := validateAliasRule(idx, allKnownModels, k, v); err != nil {
+			conflicts = append(conflicts, AliasConflict{
+				Alias:    k,
+				ModelKey: v,
+				Reason:   err.Error(),
+			})
+		}
+	}
+	return conflicts, nil
+}
+
 // SnapshotDates returns the ordered YYYY-MM-DD effective dates of all snapshots
 // loaded into the resolver.
 func (r *Resolver) SnapshotDates() []string {

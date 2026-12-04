@@ -420,3 +420,65 @@ func AliasesToMap(aliases []*store.PricingAlias) map[string]string {
 	}
 	return m
 }
+
+// CheckStartupAliases inspects stored operator pricing aliases against the
+// embedded default pricing snapshots at Hub startup and logs an error for each
+// conflicting alias (for example when a newer snapshot adds a model_key or
+// unpriceable_models entry matching an existing admin alias).
+//
+// Non-fatal: startup continues so administrators can repair the configuration
+// via the Hub admin pricing API or CLI (export/import or deleting the alias).
+func CheckStartupAliases(ctx context.Context, st store.PricingConfigStore, logger *slog.Logger) []pricingpkg.AliasConflict {
+	return checkStartupAliases(ctx, st, nil, logger)
+}
+
+func checkStartupAliases(ctx context.Context, st store.PricingConfigStore, snapshots []*pricingpkg.Snapshot, logger *slog.Logger) []pricingpkg.AliasConflict {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if st == nil {
+		return nil
+	}
+
+	snap, err := LoadConfigSnapshot(ctx, st)
+	if err != nil {
+		logger.Warn("pricing startup check: failed to load pricing configuration", "error", err)
+		return nil
+	}
+	if len(snap.Aliases) == 0 {
+		return nil
+	}
+
+	rows := OverridesToPriceRows(snap.Overrides)
+	aliasMap := AliasesToMap(snap.Aliases)
+
+	var conflicts []pricingpkg.AliasConflict
+	if snapshots == nil {
+		conflicts, err = pricingpkg.CheckDefaultAliasConflicts(rows, aliasMap)
+	} else {
+		conflicts, err = pricingpkg.CheckAliasConflicts(snapshots, rows, aliasMap)
+	}
+	if err != nil {
+		logger.Warn("pricing startup check: failed to validate pricing aliases against snapshots",
+			"revision", snap.Revision,
+			"error", err,
+		)
+		return nil
+	}
+
+	aliasIDByName := make(map[string]string, len(snap.Aliases))
+	for _, al := range snap.Aliases {
+		aliasIDByName[al.Alias] = al.ID
+	}
+
+	for _, c := range conflicts {
+		logger.Error("pricing startup check: stored admin alias conflicts with pricing snapshot; pricing will fail closed with pricing_config_invalid until the alias is removed or replaced",
+			"alias", c.Alias,
+			"alias_id", aliasIDByName[c.Alias],
+			"model_key", c.ModelKey,
+			"revision", snap.Revision,
+			"reason", c.Reason,
+		)
+	}
+	return conflicts
+}

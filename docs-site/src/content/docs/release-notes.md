@@ -16,6 +16,10 @@ Scion release notes are published for each preview and stable release. Earlier n
 - [v0.3.0-preview.7](/scion/release-notes/v0-3-0-preview-7/)
 - [v0.3.0-preview.6](/scion/release-notes/v0-3-0-preview-6/)
 
+## Hub pricing: startup check for snapshot-conflicting admin aliases
+
+- **Pricing snapshot upgrades vs. existing admin aliases:** When a Scion upgrade bundles a pricing snapshot that adds a `model_key` or `unpriceable_models` entry matching an existing Hub admin pricing alias, the stored pricing configuration becomes invalid on upgrade and pricing fails closed (`pricing_config_invalid`) until repaired. The Hub now checks stored admin aliases against the embedded pricing snapshots at startup and logs each conflicting alias (with its `alias`, `alias_id`, `model_key`, and reason) while allowing startup to complete so administrators can remove the conflicting alias or import a repaired configuration via `scion admin pricing export` / `scion admin pricing import`. See [Pricing Configuration Format (v1)](/scion/reference/pricing-config/).
+
 ## GitHub App integration: Project GitHub page, Integrations → GitHub, extra read-only repositories, and schema-aware presets
 
 GitHub App management and automation have been consolidated into dedicated admin and project surfaces, alongside experimental extra read-only repository access and schema-aware trigger presets:
