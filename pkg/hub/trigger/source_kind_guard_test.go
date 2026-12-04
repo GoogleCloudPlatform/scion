@@ -737,6 +737,8 @@ var allowedAckCommentAfterRecordSites = map[string]string{
 	"pkg/hub/github_source_registration.go:githubDispatchAgentAckAfterRecord": "GitHub AfterRecord closure invoking postDispatchAgentAckComment",
 	// Function-pointer equality comparison in conflict detector (never invokes AfterRecord).
 	"pkg/hub/trigger_source_registry.go:ackCommentHookEqual": "pointer-equality comparison in registration conflict detector",
+	// Registration completeness nil-check (never invokes AfterRecord).
+	"pkg/hub/trigger_source_registry.go:RegisterTriggerSourceHub": "completeness nil-check at registration (never invokes AfterRecord)",
 }
 
 func ackGuardFuncName(fd *ast.FuncDecl) string {
