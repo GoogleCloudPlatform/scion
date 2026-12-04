@@ -426,6 +426,9 @@ func (s *ProjectWorkspaceMigrationStore) AcquireProjectWorkspaceMigrationLease(c
 	if err != nil {
 		return nil, false, fmt.Errorf("%w: invalid migration ID %q", store.ErrInvalidInput, id)
 	}
+	if leaseOwner == "" {
+		return nil, false, fmt.Errorf("%w: leaseOwner is required", store.ErrInvalidInput)
+	}
 	cutoff := now.UTC().Truncate(time.Microsecond)
 	exp := expiresAt.UTC().Truncate(time.Microsecond)
 
@@ -461,6 +464,9 @@ func (s *ProjectWorkspaceMigrationStore) RenewProjectWorkspaceMigrationLease(ctx
 	uid, err := parseUUID(id)
 	if err != nil {
 		return false, fmt.Errorf("%w: invalid migration ID %q", store.ErrInvalidInput, id)
+	}
+	if leaseOwner == "" {
+		return false, fmt.Errorf("%w: leaseOwner is required", store.ErrInvalidInput)
 	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	exp := expiresAt.UTC().Truncate(time.Microsecond)

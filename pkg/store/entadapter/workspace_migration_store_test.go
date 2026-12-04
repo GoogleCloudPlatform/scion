@@ -371,6 +371,14 @@ func TestProjectWorkspaceMigrationStore_LeaseAndReconcilerOps(t *testing.T) {
 		t.Fatalf("Acquire with live lease = (%v, %v), want (false, nil)", ok, err)
 	}
 
+	// Empty leaseOwner is rejected with ErrInvalidInput on Acquire and Renew.
+	if _, _, err := cs.AcquireProjectWorkspaceMigrationLease(ctx, mig.ID, "", now, now.Add(30*time.Second)); !errors.Is(err, store.ErrInvalidInput) {
+		t.Fatalf("Acquire with empty leaseOwner err = %v, want ErrInvalidInput", err)
+	}
+	if _, err := cs.RenewProjectWorkspaceMigrationLease(ctx, mig.ID, "", now.Add(30*time.Second)); !errors.Is(err, store.ErrInvalidInput) {
+		t.Fatalf("Renew with empty leaseOwner err = %v, want ErrInvalidInput", err)
+	}
+
 	// Renew succeeds for current owner, fails for other owner.
 	renewedExp := now.Add(60 * time.Second)
 	if ok, err := cs.RenewProjectWorkspaceMigrationLease(ctx, mig.ID, "replica-b", renewedExp); err != nil || ok {

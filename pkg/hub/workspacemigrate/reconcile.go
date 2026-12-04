@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -44,10 +45,10 @@ func (s *Service) launchWorker(fn func(context.Context)) {
 }
 
 // withLeaseRenewal returns a child context and a stop function that
-// periodically renews migID's lease while the worker executes. If renewal
-// fails because another replica took over the lease, the child context is
-// cancelled to fence the stale worker.
-func (s *Service) withLeaseRenewal(parent context.Context, migID string) (context.Context, func()) {
+// periodically renews migID's lease for leaseToken while the worker executes.
+// If renewal fails because another execution took over the lease, the child
+// context is cancelled to fence the stale worker.
+func (s *Service) withLeaseRenewal(parent context.Context, migID, leaseToken string) (context.Context, func()) {
 	workCtx, cancel := context.WithCancel(parent)
 	interval := s.leaseRenewInterval()
 	done := make(chan struct{})
@@ -62,16 +63,16 @@ func (s *Service) withLeaseRenewal(parent context.Context, migID string) (contex
 				return
 			case <-ticker.C:
 				exp := s.now().Add(s.leaseTTL())
-				renewed, err := s.deps.Migrations.RenewProjectWorkspaceMigrationLease(workCtx, migID, s.leaseOwner, exp)
+				renewed, err := s.deps.Migrations.RenewProjectWorkspaceMigrationLease(workCtx, migID, leaseToken, exp)
 				if err != nil {
 					if workCtx.Err() != nil {
 						return
 					}
-					slog.Warn("workspace migration: lease renewal error", "migration_id", migID, "owner", s.leaseOwner, "error", err)
+					slog.Warn("workspace migration: lease renewal error", "migration_id", migID, "owner", leaseToken, "error", err)
 					continue
 				}
 				if !renewed {
-					slog.Warn("workspace migration: lease lost; cancelling worker", "migration_id", migID, "owner", s.leaseOwner)
+					slog.Warn("workspace migration: lease lost; cancelling worker", "migration_id", migID, "owner", leaseToken)
 					cancel()
 					return
 				}
@@ -121,7 +122,7 @@ func (s *Service) Reconcile(ctx context.Context) (int, error) {
 		}
 		acqNow := s.now()
 		acquired, ok, err := s.deps.Migrations.AcquireProjectWorkspaceMigrationLease(
-			ctx, row.ID, s.leaseOwner, acqNow, acqNow.Add(s.leaseTTL()),
+			ctx, row.ID, s.newLeaseToken(), acqNow, acqNow.Add(s.leaseTTL()),
 		)
 		if err != nil {
 			slog.Warn("workspace migration reconciler: acquire lease failed", "migration_id", row.ID, "error", err)
@@ -140,7 +141,7 @@ func (s *Service) Reconcile(ctx context.Context) (int, error) {
 // resume deterministically finishes or rolls back a migration row whose lease
 // has been acquired by this replica.
 func (s *Service) resume(ctx context.Context, mig *store.ProjectWorkspaceMigration) {
-	workCtx, stopRenew := s.withLeaseRenewal(ctx, mig.ID)
+	workCtx, stopRenew := s.withLeaseRenewal(ctx, mig.ID, mig.LeaseOwner)
 	defer stopRenew()
 	ctx = workCtx
 
@@ -323,18 +324,19 @@ func (s *Service) Resolve(ctx context.Context, project *store.Project, migration
 		return nil, fmt.Errorf("paths resolver not configured for workspace migration resolve")
 	}
 
-	// Action == "retry": atomically take the lease and transition to rolling_back.
+	// Action == "retry": atomically take a fresh per-execution lease and
+	// transition to rolling_back.
 	leaseExp := now.Add(s.leaseTTL())
 	priorCode := mig.ErrorCode
 	if priorCode == "" {
 		priorCode = "rollback_failed"
 	}
-	priorDetail := mig.ErrorDetail
-	if priorDetail == "" {
-		priorDetail = "admin retry of failed rollback"
+	priorCause := extractOriginalCause(mig.ErrorDetail)
+	if priorCause == "" {
+		priorCause = "admin retry of failed rollback"
 	}
 	acquired, ok, err := s.deps.Migrations.TransitionNeedsAttentionWorkspaceMigration(
-		ctx, mig.ID, store.WorkspaceMigrationStateRollingBack, s.leaseOwner, &leaseExp, nil, priorCode, priorDetail,
+		ctx, mig.ID, store.WorkspaceMigrationStateRollingBack, s.newLeaseToken(), &leaseExp, nil, priorCode, priorCause,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("retry workspace migration: %w", err)
@@ -356,12 +358,27 @@ func (s *Service) Resolve(ctx context.Context, project *store.Project, migration
 		return acquired, nil
 	}
 
-	workCtx, stopRenew := s.withLeaseRenewal(rbBaseCtx, acquired.ID)
+	workCtx, stopRenew := s.withLeaseRenewal(rbBaseCtx, acquired.ID, acquired.LeaseOwner)
 	defer stopRenew()
-	s.rollback(workCtx, project, acquired, paths, priorCode, errors.New(priorDetail))
+	s.rollback(workCtx, project, acquired, paths, priorCode, errors.New(priorCause))
 
 	if fresh, getErr := s.deps.Migrations.GetProjectWorkspaceMigration(rbBaseCtx, acquired.ID); getErr == nil && fresh != nil {
 		return fresh, nil
 	}
 	return acquired, nil
+}
+
+// extractOriginalCause strips any prior "; rollback failed (...)" suffix and
+// "original error (<code>): " wrapper so repeated failed Resolve(retry)
+// attempts do not nest ErrorDetail.
+func extractOriginalCause(detail string) string {
+	if idx := strings.Index(detail, "; rollback failed ("); idx >= 0 {
+		detail = detail[:idx]
+	}
+	if strings.HasPrefix(detail, "original error (") {
+		if idx := strings.Index(detail, "): "); idx >= 0 {
+			detail = detail[idx+3:]
+		}
+	}
+	return strings.TrimSpace(detail)
 }

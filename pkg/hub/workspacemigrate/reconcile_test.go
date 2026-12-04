@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -495,8 +496,8 @@ func TestWorker_LeaseRenewalAndShutdownTracking(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	if res.Migration.LeaseOwner != "hub-replica-1" || res.Migration.LeaseExpiresAt == nil {
-		t.Fatalf("expected lease owner and expiry on claimed row, got %+v", res.Migration)
+	if !strings.HasPrefix(res.Migration.LeaseOwner, "hub-replica-1:") || res.Migration.LeaseExpiresAt == nil {
+		t.Fatalf("expected per-execution lease token with prefix hub-replica-1: and expiry on claimed row, got %+v", res.Migration)
 	}
 
 	// Wait until worker enters Move, then call Shutdown and confirm it waits for completion.
@@ -556,6 +557,24 @@ func TestResolve_RetryAndAbandon(t *testing.T) {
 		}
 		if !strings.Contains(retried.ErrorDetail, paths.Source) || !strings.Contains(retried.ErrorDetail, paths.Dest) {
 			t.Fatalf("error detail %q missing both paths", retried.ErrorDetail)
+		}
+
+		// A second failed retry must NOT nest "original error" / "rollback failed"
+		// and must keep the original cause plus the latest rollback error and both paths.
+		fm.rollbackErr = errors.New("still permission denied")
+		retried2, err := svc.Resolve(ctx, proj, res.Migration.ID, ResolveRequest{Action: ResolveActionRetry})
+		if err != nil {
+			t.Fatalf("Resolve(second retry failing): %v", err)
+		}
+		if retried2.State != store.WorkspaceMigrationStateNeedsAttention {
+			t.Fatalf("state = %q, want needs_attention", retried2.State)
+		}
+		if strings.Count(retried2.ErrorDetail, "original error (") != 1 || strings.Count(retried2.ErrorDetail, "; rollback failed (") != 1 {
+			t.Fatalf("repeated failed retry nested ErrorDetail: %q", retried2.ErrorDetail)
+		}
+		if !strings.Contains(retried2.ErrorDetail, "db outage") || !strings.Contains(retried2.ErrorDetail, "still permission denied") ||
+			!strings.Contains(retried2.ErrorDetail, paths.Source) || !strings.Contains(retried2.ErrorDetail, paths.Dest) {
+			t.Fatalf("repeated failed retry ErrorDetail missing cause/latest error/paths: %q", retried2.ErrorDetail)
 		}
 
 		// Clear fault and retry -> restores workspace, marks failed, releases claim.
@@ -899,5 +918,155 @@ func TestResolve_NilResolvePathsAndDetachedContext(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(paths.Source, "hello.txt")); err != nil {
 		t.Fatalf("workspace not restored: %v", err)
+	}
+}
+
+// TestLeaseFencing_SameReplicaTakeoverFencesStalledWorker verifies that when a
+// worker stalls past LeaseTTL and the SAME hub replica's reconciler sweeps
+// and takes over the row, the per-execution lease token fences the stalled
+// worker's Renew, UpdateOwned, Commit, and Rollback calls.
+func TestLeaseFencing_SameReplicaTakeoverFencesStalledWorker(t *testing.T) {
+	ctx := context.Background()
+	ms, proj, paths := setupFixture(t, false)
+
+	var mu sync.Mutex
+	rollbackCalls := 0
+	moveStarted := make(chan struct{})
+	releaseMove := make(chan struct{})
+	var firstMove atomic.Bool
+	var workerAToken string
+	var commitCheckRan bool
+	var renewOK, updateOK bool
+	var commitErr error
+
+	hm := &hookMoveMover{
+		onMove: func(mctx context.Context, p Paths) (bool, error) {
+			moved, err := (OSMover{}).Move(mctx, p)
+			if firstMove.CompareAndSwap(false, true) {
+				close(moveStarted)
+				<-releaseMove
+			}
+			return moved, err
+		},
+		onRollback: func(rctx context.Context, p Paths) error {
+			mu.Lock()
+			rollbackCalls++
+			mu.Unlock()
+			return (OSMover{}).Rollback(rctx, p)
+		},
+	}
+
+	var clockMu sync.Mutex
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+
+	// Single Service instance ("replica-a") used for BOTH Start and Reconcile.
+	var svc *Service
+	wrappedStore := &inspectCommitStore{
+		memMigrationStore: ms,
+		onCommit: func(id string) {
+			// Called while same-replica Reconcile holds the new per-execution
+			// token in state=committing, before Commit clears LeaseOwner.
+			// Worker A's old token must be rejected on Renew, UpdateOwned, and Commit.
+			mu.Lock()
+			oldTok := workerAToken
+			alreadyRan := commitCheckRan
+			commitCheckRan = true
+			mu.Unlock()
+			if alreadyRan || oldTok == "" {
+				return
+			}
+			rOK, _ := ms.RenewProjectWorkspaceMigrationLease(ctx, id, oldTok, getNow().Add(time.Minute))
+			uOK, _ := ms.UpdateOwnedProjectWorkspaceMigration(ctx, id, oldTok, store.WorkspaceMigrationStateUpdate{
+				State: store.WorkspaceMigrationStateRollingBack,
+				Step:  store.WorkspaceMigrationStateRollingBack,
+			})
+			_, _, cErr := ms.CommitProjectWorkspaceMigration(ctx, store.WorkspaceMigrationCommitInput{
+				MigrationID: id,
+				ProjectID:   proj.ID,
+				GitRemote:   "https://github.com/org/repo",
+				LeaseOwner:  oldTok,
+			})
+			mu.Lock()
+			renewOK = rOK
+			updateOK = uOK
+			commitErr = cErr
+			mu.Unlock()
+		},
+	}
+
+	svc = NewService(Deps{
+		Projects:   ms,
+		Agents:     ms,
+		Migrations: wrappedStore,
+		ResolvePaths: func(_ context.Context, _ *store.Project, _ string) (Paths, error) {
+			return paths, nil
+		},
+		Mover:              hm,
+		LeaseOwner:         "replica-a",
+		LeaseTTL:           50 * time.Millisecond,
+		LeaseRenewInterval: 10 * time.Second, // disable renewal while stalled
+		Now:                getNow,
+		SyncExecution:      false,
+	})
+
+	res, err := svc.Start(ctx, proj, "user-1", Request{
+		TargetMode: string(store.SharingModeClonePerAgent),
+		GitRemote:  "https://github.com/org/repo",
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	mu.Lock()
+	workerAToken = res.Migration.LeaseOwner
+	mu.Unlock()
+
+	<-moveStarted
+
+	// Advance clock past TTL and run Reconcile on the SAME Service ("replica-a").
+	clockMu.Lock()
+	now = now.Add(time.Minute)
+	clockMu.Unlock()
+
+	n, err := svc.Reconcile(ctx)
+	if err != nil || n != 1 {
+		t.Fatalf("same-replica Reconcile = (%d, %v), want (1, nil)", n, err)
+	}
+
+	// Release stalled Worker A and drain via Shutdown.
+	close(releaseMove)
+	shutCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := svc.Shutdown(shutCtx); err != nil {
+		t.Fatalf("svc.Shutdown: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !commitCheckRan {
+		t.Fatal("expected onCommit hook to run during same-replica takeover")
+	}
+	if renewOK {
+		t.Fatal("stalled Worker A's Renew succeeded during same-replica takeover; expected false")
+	}
+	if updateOK {
+		t.Fatal("stalled Worker A's UpdateOwned succeeded during same-replica takeover; expected false")
+	}
+	if !errors.Is(commitErr, store.ErrVersionConflict) {
+		t.Fatalf("stalled Worker A's Commit err = %v, want ErrVersionConflict", commitErr)
+	}
+	if rollbackCalls != 0 {
+		t.Fatalf("stalled Worker A called Rollback %d times, want 0", rollbackCalls)
+	}
+	final, _ := ms.GetProjectWorkspaceMigration(ctx, res.Migration.ID)
+	if final.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("final state = %q, want completed", final.State)
+	}
+	if _, err := os.Stat(filepath.Join(paths.Dest, "hello.txt")); err != nil {
+		t.Fatalf("Dest disturbed by stalled same-replica worker: %v", err)
 	}
 }

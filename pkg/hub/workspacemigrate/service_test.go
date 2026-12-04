@@ -216,6 +216,9 @@ func (m *memMigrationStore) ListExpiredProjectWorkspaceMigrations(_ context.Cont
 }
 
 func (m *memMigrationStore) AcquireProjectWorkspaceMigrationLease(_ context.Context, id, leaseOwner string, now, expiresAt time.Time) (*store.ProjectWorkspaceMigration, bool, error) {
+	if leaseOwner == "" {
+		return nil, false, store.ErrInvalidInput
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	mig, ok := m.migrations[id]
@@ -234,6 +237,9 @@ func (m *memMigrationStore) AcquireProjectWorkspaceMigrationLease(_ context.Cont
 }
 
 func (m *memMigrationStore) RenewProjectWorkspaceMigrationLease(_ context.Context, id, leaseOwner string, expiresAt time.Time) (bool, error) {
+	if leaseOwner == "" {
+		return false, store.ErrInvalidInput
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	mig, ok := m.migrations[id]

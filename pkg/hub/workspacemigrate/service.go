@@ -57,6 +57,13 @@ func NewService(deps Deps) *Service {
 	}
 }
 
+// newLeaseToken mints a unique per-execution lease token (<instanceID>:<uuid>)
+// so a same-replica takeover (reconciler sweep or admin retry) always fences
+// any stalled worker from an earlier execution on the same hub process.
+func (s *Service) newLeaseToken() string {
+	return fmt.Sprintf("%s:%s", s.leaseOwner, uuid.NewString())
+}
+
 // Shutdown stops admitting new background workers and waits for tracked
 // in-flight workers to finish cleanly before ctx expires. If ctx expires while
 // workers are still running, it cancels their context and returns ctx.Err().
@@ -226,7 +233,7 @@ func (s *Service) Start(ctx context.Context, project *store.Project, initiatorID
 		PreserveAs:       req.PreserveAs,
 		State:            store.WorkspaceMigrationStateClaimed,
 		Step:             store.WorkspaceMigrationStateClaimed,
-		LeaseOwner:       s.leaseOwner,
+		LeaseOwner:       s.newLeaseToken(),
 		LeaseExpiresAt:   &leaseExp,
 		ReincarnateScope: req.Reincarnate,
 		InitiatorID:      initiatorID,
@@ -299,7 +306,7 @@ func sameParams(active *store.ProjectWorkspaceMigration, req Request, normRemote
 
 // execute runs steps 1–4 of the workspace migration state machine (§1).
 func (s *Service) execute(ctx context.Context, project *store.Project, mig *store.ProjectWorkspaceMigration, paths Paths, rawRemote string) {
-	workCtx, stopRenew := s.withLeaseRenewal(ctx, mig.ID)
+	workCtx, stopRenew := s.withLeaseRenewal(ctx, mig.ID, mig.LeaseOwner)
 	defer stopRenew()
 	ctx = workCtx
 	// Step 1 (claimed): re-read the project and re-read agent phases/states
