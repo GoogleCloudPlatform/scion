@@ -106,6 +106,17 @@ func (s *Server) isActiveUserConversationParticipant(ctx context.Context, conver
 }
 
 func (s *Server) listChatTriggerBindings(w http.ResponseWriter, r *http.Request, projectID string) {
+	// sec10048 H1 + triggers-arch ruling: mirror handleTriggers / handleTriggerEvents
+	// by enforcing agent read scope and same-project isolation before triggerAccessDecision.
+	if !checkAgentReadScope(w, r) {
+		return
+	}
+	if agentIdent := GetAgentIdentityFromContext(r.Context()); agentIdent != nil {
+		if agentIdent.ProjectID() != projectID {
+			Forbidden(w)
+			return
+		}
+	}
 	if !s.authorizeTriggerAccess(w, r, projectID, ActionRead) {
 		return
 	}
@@ -154,6 +165,20 @@ func (s *Server) createChatTriggerBinding(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// sec10048 M1 + triggers-arch ruling: check conversation participation BEFORE
+	// revealing conversation kind (direct 409) or project membership (400), and
+	// answer 404 for both missing and unauthorized-on-existing conversations so
+	// POST is never an existence or kind oracle.
+	isParticipant, err := s.isActiveUserConversationParticipant(r.Context(), convID, userIdent.ID())
+	if err != nil {
+		writeErrorFromErr(w, err, "")
+		return
+	}
+	if !isParticipant {
+		NotFound(w, "Conversation")
+		return
+	}
+
 	conv, err := s.store.GetConversation(r.Context(), convID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
@@ -167,26 +192,17 @@ func (s *Server) createChatTriggerBinding(w http.ResponseWriter, r *http.Request
 		NotFound(w, "Conversation")
 		return
 	}
-	// Amendment A1.1: direct (1:1) conversations cannot be bound in R4.
-	if conv.Kind == "direct" {
+	// Amendment A1.1 + rev10048 O2: only group/topic conversations can be bound
+	// in R4 (refuse direct, dm, or any non-group kind with 409).
+	if mapHubConversationKind(conv.Kind) != "group" {
 		writeError(w, http.StatusConflict, "conversation_not_bindable",
-			"direct conversations cannot be bound as trigger sources", nil)
+			"only group conversations can be bound as trigger sources", nil)
 		return
 	}
 	// [D3]: binding project must equal conversation.project_id from the conversation row.
 	if conv.ProjectID == nil || *conv.ProjectID != projectID {
 		writeError(w, http.StatusBadRequest, "conversation_project_mismatch",
 			"conversation does not belong to this project", nil)
-		return
-	}
-	// Amendment A1.1: caller must be an active participant of the conversation.
-	isParticipant, err := s.isActiveUserConversationParticipant(r.Context(), conv.ID, userIdent.ID())
-	if err != nil {
-		writeErrorFromErr(w, err, "")
-		return
-	}
-	if !isParticipant {
-		writeForbidden(w, "You must be an active participant of the conversation to bind it as a trigger source")
 		return
 	}
 
@@ -233,6 +249,16 @@ func (s *Server) deleteChatTriggerBinding(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// sec10048 M1 + triggers-arch GO #3 & ruling: project-level authz BEFORE
+	// binding lookup so callers lacking trigger.delete and trigger.create receive
+	// 403 identically for existing and missing targets (no existence oracle).
+	delDec := s.triggerAccessDecision(r.Context(), projectID, ActionDelete, nil)
+	createDec := s.triggerAccessDecision(r.Context(), projectID, ActionCreate, nil)
+	if !delDec.allowed && !createDec.allowed {
+		writeForbidden(w, "You don't have permission to unbind conversations in this project")
+		return
+	}
+
 	cleanTarget := normalizeChatSourceID(targetID)
 	binding, err := s.store.GetChatTriggerBinding(r.Context(), projectID, cleanTarget)
 	if err != nil {
@@ -244,23 +270,19 @@ func (s *Server) deleteChatTriggerBinding(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// triggers-arch GO #3: DELETE authz = (participant + trigger.create) OR project trigger.delete.
-	delDec := s.triggerAccessDecision(r.Context(), projectID, ActionDelete, nil)
-	allowed := delDec.allowed
-	if !allowed {
-		createDec := s.triggerAccessDecision(r.Context(), projectID, ActionCreate, nil)
-		if createDec.allowed {
-			isPart, pErr := s.isActiveUserConversationParticipant(r.Context(), binding.ConversationID, userIdent.ID())
-			if pErr != nil {
-				writeErrorFromErr(w, pErr, "")
-				return
-			}
-			allowed = isPart
+	// Callers who hold trigger.create (not trigger.delete) must be an active
+	// participant of the bound conversation; unauthorized-on-existing answers 404
+	// identically to missing (no existence oracle).
+	if !delDec.allowed {
+		isPart, pErr := s.isActiveUserConversationParticipant(r.Context(), binding.ConversationID, userIdent.ID())
+		if pErr != nil {
+			writeErrorFromErr(w, pErr, "")
+			return
 		}
-	}
-	if !allowed {
-		writeForbidden(w, "You don't have permission to unbind this conversation")
-		return
+		if !isPart {
+			NotFound(w, "Chat trigger binding")
+			return
+		}
 	}
 
 	if err := s.store.DeleteChatTriggerBinding(r.Context(), projectID, binding.ID); err != nil {
@@ -277,7 +299,8 @@ func (s *Server) deleteChatTriggerBinding(w http.ResponseWriter, r *http.Request
 		"project_id", projectID,
 		"conversation_id", binding.ConversationID,
 		"binding_id", binding.ID,
-		"bound_by", userIdent.ID(),
+		"bound_by", binding.BoundBy,
+		"unbound_by", userIdent.ID(),
 	)
 
 	w.WriteHeader(http.StatusNoContent)

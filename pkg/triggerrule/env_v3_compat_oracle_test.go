@@ -16,6 +16,10 @@ package triggerrule_test
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -171,6 +175,219 @@ func TestTriggerEnvV3_CompatGuard_ByteIdenticalTraces(t *testing.T) {
 	)
 }
 
+// TestTriggerEnvV3_CompatGuard_AllRepoPresetsAndFixtures enforces Amendment A1
+// §A1.2 & §A1.4 (rev10048 R5): enumerates EVERY shipped preset golden and
+// GitHub/Jira event golden in the repository, compiles every rule under v3,
+// and asserts byte-identical MatchResult (Matched, Through, Dialect, Class) and
+// normalized RuleTrace JSON against a reference v2 map(string, dyn) environment.
+func TestTriggerEnvV3_CompatGuard_AllRepoPresetsAndFixtures(t *testing.T) {
+	require.Equal(t, 3, triggerrule.EnvironmentVersion)
+
+	v3Rules, err := triggerrule.NewDefault()
+	require.NoError(t, err)
+
+	// Reference v2 CEL engine: identical to pre-R4-1 env v2 where event is map(string, dyn).
+	v2Env := celengine.Environment{
+		Name:    "trigger_v2_ref",
+		Version: 2,
+		Variables: []celengine.Variable{
+			{Name: "event", Type: celengine.Map(celengine.String(), celengine.Dyn())},
+			{Name: "trigger", Type: celengine.Map(celengine.String(), celengine.Dyn())},
+		},
+		Macros: celengine.MacrosStandard,
+	}
+	v2CEL, err := celengine.New(v2Env, celengine.DefaultLimits(), celengine.DefaultCacheConfig())
+	require.NoError(t, err)
+	v2Kind := celengine.Kind{Name: "match", Result: celengine.Bool()}
+
+	type goldenRule struct {
+		Dialect string `json:"dialect"`
+		Expr    string `json:"expr"`
+	}
+	type presetGolden struct {
+		Match struct {
+			Types []string     `json:"types"`
+			Rules []goldenRule `json:"rules"`
+		} `json:"match"`
+	}
+	type eventGolden struct {
+		SourceKind       string              `json:"source_kind"`
+		SourceID         string              `json:"source_id"`
+		Type             string              `json:"type"`
+		Subject          string              `json:"subject"`
+		OccurredAt       string              `json:"occurred_at"`
+		Attributes       map[string]string   `json:"attributes"`
+		Lists            map[string][]string `json:"lists"`
+		ProjectedPayload json.RawMessage     `json:"projected_payload"`
+	}
+
+	presetFiles, err := filepath.Glob(filepath.Join("..", "hub", "trigger", "github", "testdata", "presets", "*.golden.json"))
+	require.NoError(t, err)
+	require.NotEmpty(t, presetFiles, "expected shipped preset goldens in pkg/hub/trigger/github/testdata/presets")
+
+	ghEventFiles, err := filepath.Glob(filepath.Join("..", "hub", "trigger", "github", "testdata", "*.golden.json"))
+	require.NoError(t, err)
+	jiraEventFiles, err := filepath.Glob(filepath.Join("..", "hub", "trigger", "jira", "testdata", "*.golden.json"))
+	require.NoError(t, err)
+	allEventFiles := append(ghEventFiles, jiraEventFiles...)
+	require.NotEmpty(t, allEventFiles, "expected shipped event goldens in github/jira testdata")
+
+	// Parse all event goldens into FireEvents.
+	var events []hubfire.FireEvent
+	for _, ef := range allEventFiles {
+		raw, rErr := os.ReadFile(ef)
+		require.NoError(t, rErr, "read %s", ef)
+		var eg eventGolden
+		if err := json.Unmarshal(raw, &eg); err != nil || eg.Type == "" {
+			continue
+		}
+		occ := time.Date(2026, 5, 1, 11, 0, 0, 0, time.UTC)
+		if eg.OccurredAt != "" {
+			if parsed, pErr := time.Parse(time.RFC3339, eg.OccurredAt); pErr == nil {
+				occ = parsed.UTC()
+			}
+		}
+		events = append(events, hubfire.FireEvent{
+			ID:         filepath.Base(ef),
+			ProjectID:  "proj-compat",
+			SourceKind: eg.SourceKind,
+			SourceID:   eg.SourceID,
+			Type:       eg.Type,
+			Subject:    eg.Subject,
+			OccurredAt: occ,
+			ReceivedAt: occ,
+			Attributes: eg.Attributes,
+			Lists:      eg.Lists,
+			Payload:    eg.ProjectedPayload,
+		})
+	}
+	require.NotEmpty(t, events, "expected parsed event goldens")
+
+	// Build a v2-shape raw map activation for any FireEvent.
+	buildV2Activation := func(ev hubfire.FireEvent) map[string]any {
+		attrs := ev.Attributes
+		if attrs == nil {
+			attrs = map[string]string{}
+		}
+		lists := ev.Lists
+		if lists == nil {
+			lists = map[string][]string{}
+		}
+		evMap := map[string]any{
+			"id":          ev.ID,
+			"type":        ev.Type,
+			"subject":     ev.Subject,
+			"occurred_at": ev.OccurredAt,
+			"received_at": ev.ReceivedAt,
+			"source": map[string]any{
+				"kind": ev.SourceKind,
+				"id":   ev.SourceID,
+			},
+			"attributes": attrs,
+			"lists":      lists,
+		}
+		if len(ev.Payload) > 0 {
+			var p any
+			if json.Unmarshal(ev.Payload, &p) == nil {
+				if pm, ok := p.(map[string]any); ok {
+					evMap["payload"] = pm
+				}
+			}
+		}
+		return map[string]any{
+			"event":   evMap,
+			"trigger": map[string]any{"id": "tr-compat", "name": "compat"},
+		}
+	}
+
+	compiledRules := 0
+	evaluatedPairs := 0
+	for _, pf := range presetFiles {
+		raw, rErr := os.ReadFile(pf)
+		require.NoError(t, rErr, "read %s", pf)
+		var pg presetGolden
+		require.NoError(t, json.Unmarshal(raw, &pg), "unmarshal %s", pf)
+		if len(pg.Match.Rules) == 0 {
+			continue
+		}
+		rules := make([]triggerrule.Rule, 0, len(pg.Match.Rules))
+		for _, r := range pg.Match.Rules {
+			dialect := strings.TrimSpace(r.Dialect)
+			if dialect == "" {
+				dialect = ruleengine.DialectCEL
+			}
+			rules = append(rules, triggerrule.Rule{Dialect: dialect, Expr: r.Expr})
+			// Must compile cleanly under v3.
+			cErr := v3Rules.CompileMatch(context.Background(), triggerrule.Rule{Dialect: dialect, Expr: r.Expr})
+			require.NoError(t, cErr, "preset %s rule failed v3 compile: %s", filepath.Base(pf), r.Expr)
+			compiledRules++
+		}
+
+		// Evaluate against every event golden and assert byte-identical MatchResult & RuleTrace.
+		for _, ev := range events {
+			act, aErr := triggerrule.NewActivation(ev, hubfire.FireTriggerRef{ID: "tr-compat", Name: "compat"})
+			require.NoError(t, aErr)
+			v3Res, v3Trace, v3Err := v3Rules.MatchAllWithTrace(context.Background(), celengine.CacheScope{ID: filepath.Base(pf), Revision: 1}, rules, act)
+
+			// Compute reference v2 result & trace.
+			v2Act := buildV2Activation(ev)
+			var v2Elems []triggerrule.RuleTraceElement
+			v2Matched := true
+			v2Through := 0
+			v2Class := triggerrule.MatchClassMatched
+			v2Reason := ""
+			for i, r := range rules {
+				prog, cErr := v2CEL.Compile(r.Expr, v2Kind)
+				require.NoError(t, cErr, "v2 ref compile failed for %s: %s", filepath.Base(pf), r.Expr)
+				out, _, eErr := prog.Eval(context.Background(), v2Act)
+				el := triggerrule.RuleTraceElement{Index: i + 1, Dialect: ruleengine.DialectCEL}
+				if eErr != nil {
+					v2Matched = false
+					v2Through = i + 1
+					v2Class = triggerrule.MatchClassFailed
+					el.Class = triggerrule.MatchClassFailed
+					if ee, ok := eErr.(*celengine.EvalError); ok {
+						el.Reason = ee.Reason
+					} else {
+						el.Reason = celengine.ReasonRuntime
+					}
+					v2Reason = el.Reason
+					v2Elems = append(v2Elems, el)
+					break
+				}
+				b, _ := out.Bool()
+				if !b {
+					v2Matched = false
+					v2Through = i + 1
+					v2Class = triggerrule.MatchClassFalse
+					el.Class = triggerrule.MatchClassFalse
+					v2Elems = append(v2Elems, el)
+					break
+				}
+				v2Through = i + 1
+				el.Class = triggerrule.MatchClassMatched
+				v2Elems = append(v2Elems, el)
+			}
+			v2Res := triggerrule.MatchResult{
+				Matched: v2Matched,
+				Through: v2Through,
+				Dialect: ruleengine.DialectCEL,
+				Class:   v2Class,
+				Reason:  v2Reason,
+			}
+			v2TraceJSON := triggerrule.EncodeRuleTrace(triggerrule.RuleTrace{Elements: v2Elems})
+			v3TraceJSON := triggerrule.EncodeRuleTrace(normalizeTraceDuration(v3Trace))
+
+			assert.Equal(t, v2Class == triggerrule.MatchClassFailed, v3Err != nil, "preset=%s event=%s error presence diverged between v2 and v3 (v3Err=%v)", filepath.Base(pf), ev.ID, v3Err)
+			assert.Equal(t, v2Res, v3Res, "preset=%s event=%s MatchResult diverged between v2 and v3", filepath.Base(pf), ev.ID)
+			assert.Equal(t, v2TraceJSON, v3TraceJSON, "preset=%s event=%s RuleTrace JSON diverged between v2 and v3", filepath.Base(pf), ev.ID)
+			evaluatedPairs++
+		}
+	}
+	require.Greater(t, compiledRules, 20, "expected >20 shipped preset rules compiled")
+	require.Greater(t, evaluatedPairs, 500, "expected >500 (preset x event golden) pairs verified")
+}
+
 // TestTriggerEnvV3_ReactionEvent_A4 is the R4-1 oracle test for Amendment A4:
 // a reaction event projected in trigger_chat exposes message.kind == "reaction"
 // with message.reaction.{type,emoji,emoji_name,target_message_id} and NO
@@ -222,7 +439,7 @@ func TestTriggerEnvV3_ReactionEvent_A4(t *testing.T) {
 	assert.False(t, msgObj.Has("body"), "A4: reaction message must not carry body")
 
 	// Compile & evaluate against triggerrule v3 engine using the serialized FactsJSON snapshot.
-	snapBytes, err := rulefacts.MarshalTriggerChatSnapshot(facts)
+	snapBytes, err := rulefacts.MarshalTriggerChatSnapshot(facts, 64*1024)
 	require.NoError(t, err)
 
 	rules, err := triggerrule.NewDefault()

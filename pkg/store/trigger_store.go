@@ -27,9 +27,11 @@ const (
 	MaxActiveTriggersPerSource       = 50
 	MaxTriggersPerProject            = 200
 	MaxTriggerEventListsBytes        = 8 * 1024
-	MaxTriggerEventFactsBytes        = 16 * 1024
-	MaxTriggerActions                = 8
-	MaxTriggerActionsBytes           = 64 * 1024
+	// MaxTriggerEventFactsBytes is the maximum byte size of a persisted
+	// trigger_events.facts JSON snapshot (64 KiB; triggers-arch O4 FINAL ruling).
+	MaxTriggerEventFactsBytes = 64 * 1024
+	MaxTriggerActions         = 8
+	MaxTriggerActionsBytes    = 64 * 1024
 )
 
 // WebhookEndpoint auth modes, signature modes, statuses, bound lifetimes,

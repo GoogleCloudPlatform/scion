@@ -1778,6 +1778,15 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	s.recordAdmittedH2PolicyDecisions(ctx, &h2PolicyRes, persistedMessageID)
 
 	if isGroupPost && primaryPersisted && storeMsg.ConversationID != "" && agent.ProjectID != "" {
+		var mentionAgentIDs []string
+		if resolvedMentions != nil && len(resolvedMentions.AuthorizedOrdered) > 0 {
+			mentionAgentIDs = make([]string, 0, len(resolvedMentions.AuthorizedOrdered))
+			for _, ct := range resolvedMentions.AuthorizedOrdered {
+				if ct.Agent != nil && ct.Agent.ID != "" {
+					mentionAgentIDs = append(mentionAgentIDs, ct.Agent.ID)
+				}
+			}
+		}
 		s.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
 			ProjectID:       agent.ProjectID,
 			ConversationID:  storeMsg.ConversationID,
@@ -1795,6 +1804,8 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 			SenderName:      agent.Name,
 			SenderProjectID: agent.ProjectID,
 			SenderAgent:     agent,
+			MentionUserIDs:  mentionedHumans,
+			MentionAgentIDs: mentionAgentIDs,
 			DeliverySurface: "agent_to_conversation",
 			DeliveryVia:     "explicit",
 		})
