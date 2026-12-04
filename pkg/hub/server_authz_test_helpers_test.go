@@ -62,11 +62,7 @@ func (s *Server) setTestMintDevAuthOverride(v bool) {
 	prev := s.authzService
 	w := prev.Wiring()
 	w.MintDevAuthOverride = v
-	base := prev.Store()
-	if c, ok := base.(*testFixtureClampingStore); ok {
-		base = c.Store
-	}
-	next := newAuthzServiceWith(base, prev.Logger(), w)
+	next := newAuthzServiceWith(s.store, prev.Logger(), w)
 	next.SetDecisionAuditEmitter(prev.DecisionAuditEmitter())
 	next.DecisionAuditSampleRate = prev.DecisionAuditSampleRate
 	s.setTestAuthzService(next)
@@ -83,11 +79,7 @@ func (s *Server) setTestAdminTier(t *testing.T, enabled func(string) bool, now f
 		now = w.TestAdminTier.Now
 	}
 	w.TestAdminTier = TestAdminTierHooks{Enabled: enabled, Now: now}
-	base := prev.Store()
-	if c, ok := base.(*testFixtureClampingStore); ok {
-		base = c.Store
-	}
-	next := newAuthzServiceWith(base, prev.Logger(), w)
+	next := newAuthzServiceWith(s.store, prev.Logger(), w)
 	next.SetDecisionAuditEmitter(prev.DecisionAuditEmitter())
 	next.DecisionAuditSampleRate = prev.DecisionAuditSampleRate
 	s.setTestAuthzService(next)
@@ -122,7 +114,7 @@ func seedTestDelegationEdge(t *testing.T, st store.Store, id, userID, agentID, p
 	require.NoError(t, st.CreateDelegationEdge(ctx, edge))
 	t.Cleanup(func() {
 		_, err := st.DeactivateDelegationEdge(context.Background(), store.DelegationPrincipalAgent, agentID, id, store.Deactivation{
-			Cause: store.EdgeDeactivationRevoked,
+			Cause: store.EdgeDeactivationCreateCompensation,
 			OpID:  "test-cleanup-" + id,
 		})
 		require.NoError(t, err)
