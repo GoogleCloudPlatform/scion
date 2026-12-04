@@ -41,6 +41,7 @@ func TestNewNotifySubscription_DefaultTriggersIncludeIdle(t *testing.T) {
 	sub := newNotifySubscription("project-1", store.SubscriberTypeAgent, "parent", "parent")
 	require.NotNil(t, sub)
 	assert.True(t, sub.MatchesActivity("idle"), "default triggers %v must match idle", sub.TriggerActivities)
+	assert.True(t, sub.MatchesActivity("degenerate_output"), "default triggers %v must match degenerate_output", sub.TriggerActivities)
 }
 
 // A subscribed parent with the create-default triggers receives an IDLE

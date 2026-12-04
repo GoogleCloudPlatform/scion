@@ -175,10 +175,11 @@ func TestActivityIsSticky(t *testing.T) {
 // waiting_for_input wait on a specific event and never are.
 func TestActivityIsSuspendEligible(t *testing.T) {
 	eligible := map[Activity]bool{
-		ActivityIdle:           true,
-		ActivityCompleted:      true,
-		ActivityHarnessError:   true,
-		ActivityQuotaExhausted: true,
+		ActivityIdle:             true,
+		ActivityCompleted:        true,
+		ActivityHarnessError:     true,
+		ActivityQuotaExhausted:   true,
+		ActivityDegenerateOutput: true,
 	}
 	for _, a := range append(Activities(), "") {
 		if got := a.IsSuspendEligible(); got != eligible[a] {
@@ -651,8 +652,8 @@ func TestActivityImpliesRunning(t *testing.T) {
 
 func TestActivitiesEnumeration(t *testing.T) {
 	activities := Activities()
-	if len(activities) != 14 {
-		t.Fatalf("Activities() returned %d items, want 14", len(activities))
+	if len(activities) != 15 {
+		t.Fatalf("Activities() returned %d items, want 15", len(activities))
 	}
 
 	// Verify all returned activities are valid.
@@ -854,10 +855,11 @@ func TestExitReasonLabel(t *testing.T) {
 
 func TestActivityIsRetainedOnSuspend(t *testing.T) {
 	wantRetained := map[Activity]bool{
-		ActivityIdle:           true,
-		ActivityCompleted:      true,
-		ActivityHarnessError:   true,
-		ActivityQuotaExhausted: true,
+		ActivityIdle:             true,
+		ActivityCompleted:        true,
+		ActivityHarnessError:     true,
+		ActivityQuotaExhausted:   true,
+		ActivityDegenerateOutput: true,
 	}
 	for _, a := range append(Activities(), Activity("")) {
 		want := wantRetained[a]
@@ -865,7 +867,7 @@ func TestActivityIsRetainedOnSuspend(t *testing.T) {
 			t.Errorf("Activity(%q).IsRetainedOnSuspend() = %v, want %v", a, got, want)
 		}
 	}
-	for _, upper := range []Activity{"IDLE", "COMPLETED", "HARNESS_ERROR", "Idle", "Completed", "Harness_Error"} {
+	for _, upper := range []Activity{"IDLE", "COMPLETED", "HARNESS_ERROR", "DEGENERATE_OUTPUT", "Idle", "Completed", "Harness_Error", "Degenerate_Output"} {
 		if !upper.IsRetainedOnSuspend() {
 			t.Errorf("Activity(%q).IsRetainedOnSuspend() = false, want true", upper)
 		}

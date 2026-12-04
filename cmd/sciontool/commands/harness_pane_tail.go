@@ -28,8 +28,12 @@ const (
 	// harnessPaneTarget is the harness's tmux window (pkg/runtime
 	// tmuxAgentWindowCmd: session scion, window agent).
 	harnessPaneTarget = "scion:agent"
-	// harnessPaneCaptureLines is how far back capture-pane starts.
+	// harnessPaneCaptureLines is how far back capture-pane starts for crash
+	// and first-turn tail summaries.
 	harnessPaneCaptureLines = 40
+	// harnessPaneSnapshotCaptureLines is how far back capture-pane starts
+	// for the degenerate-output watchdog.
+	harnessPaneSnapshotCaptureLines = 100
 	// harnessPaneTailLines is how many non-empty lines are kept.
 	harnessPaneTailLines = 5
 	// harnessPaneCaptureTimeout bounds one capture.
@@ -55,6 +59,21 @@ func harnessPaneTail(ctx context.Context, capture paneCaptureFunc, uid, gid int)
 		return ""
 	}
 	return lastNonEmptyLines(string(out), harnessPaneTailLines)
+}
+
+// harnessPaneSnapshot returns the raw captured text of the harness pane for
+// the degenerate-output watchdog, or "" when the capture fails.
+func harnessPaneSnapshot(ctx context.Context, capture paneCaptureFunc, uid, gid int) string {
+	if capture == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, harnessPaneCaptureTimeout)
+	defer cancel()
+	out, err := capture(ctx, uid, gid)
+	if err != nil {
+		return ""
+	}
+	return string(out)
 }
 
 // lastNonEmptyLines returns the last n lines of s that are not blank,

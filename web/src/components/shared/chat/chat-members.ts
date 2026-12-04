@@ -80,6 +80,7 @@ const TERMINAL_STATUSES = new Set([
   'limits_exceeded',
   'harness_error',
   'quota_exhausted',
+  'degenerate_output',
   'offline',
   'stopped',
   'suspended',

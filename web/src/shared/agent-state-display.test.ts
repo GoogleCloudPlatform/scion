@@ -127,6 +127,12 @@ describe('provision-only status (ptone/scion#2929)', () => {
     expect(suspendedStatusLabel({ phase: 'suspended', activity: 'HARNESS_ERROR' })).toBe(
       'suspended · harness error'
     );
+    expect(suspendedStatusLabel({ phase: 'suspended', activity: 'degenerate_output' })).toBe(
+      'suspended · degenerate output'
+    );
+    expect(suspendedStatusLabel({ phase: 'suspended', activity: 'DEGENERATE_OUTPUT' })).toBe(
+      'suspended · degenerate output'
+    );
     expect(suspendedStatusLabel({ phase: 'suspended', activity: '' })).toBeUndefined();
     expect(suspendedStatusLabel({ phase: 'suspended', activity: 'blocked' })).toBeUndefined();
     expect(suspendedStatusLabel({ phase: 'running', activity: 'completed' })).toBeUndefined();

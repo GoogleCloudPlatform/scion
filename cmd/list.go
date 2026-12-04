@@ -1106,7 +1106,7 @@ const lastActivityReasonMaxRunes = 40
 func formatAgentLastActivity(a api.AgentInfo, t time.Time) string {
 	label := a.Activity
 	switch state.Activity(a.Activity) {
-	case state.ActivityHarnessError, state.ActivityQuotaExhausted:
+	case state.ActivityHarnessError, state.ActivityQuotaExhausted, state.ActivityDegenerateOutput:
 		label = state.Activity(a.Activity).DisplayLabel()
 		if a.Detail != nil && a.Detail.Message != "" {
 			label += ": " + truncateRunes(safeText(a.Detail.Message), lastActivityReasonMaxRunes, true)

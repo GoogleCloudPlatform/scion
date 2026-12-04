@@ -138,7 +138,9 @@ export function harnessErrorHint(
   const isHarnessFailure =
     status === 'harness_error' ||
     status === 'quota_exhausted' ||
-    (status === 'suspended' && (act === 'harness_error' || act === 'quota_exhausted'));
+    status === 'degenerate_output' ||
+    (status === 'suspended' &&
+      (act === 'harness_error' || act === 'quota_exhausted' || act === 'degenerate_output'));
   if (!isHarnessFailure) {
     return undefined;
   }

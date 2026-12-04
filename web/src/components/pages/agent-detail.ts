@@ -63,6 +63,7 @@ const IDLE_SUSPEND_ACTIVITIES = new Set<string>([
   'completed',
   'harness_error',
   'quota_exhausted',
+  'degenerate_output',
 ]);
 
 interface AgentNotificationsResponse {

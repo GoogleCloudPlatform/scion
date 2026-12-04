@@ -131,6 +131,15 @@ export const ACTIVITY_DISPLAY: Record<AgentActivity, StateDisplay> = {
     pulse: false,
     label: 'quota exhausted',
   },
+  // The harness is alive but emitting degenerate repeated-token output;
+  // detail.message has the reason (ptone/scion#8368).
+  degenerate_output: {
+    emoji: '🔁',
+    icon: 'arrow-repeat',
+    variant: 'danger',
+    pulse: false,
+    label: 'degenerate output',
+  },
   stalled: { emoji: '⏳', icon: 'hourglass-bottom', variant: 'warning', pulse: false },
   offline: { emoji: '📡', icon: 'wifi-off', variant: 'neutral', pulse: false },
 };

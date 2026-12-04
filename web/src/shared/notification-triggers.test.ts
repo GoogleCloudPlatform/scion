@@ -39,6 +39,7 @@ describe('triggerLabel', () => {
       'Error',
       'Harness Error',
       'Quota Exhausted',
+      'Degenerate Output',
       'Halted',
       'Suspended',
       'Deleted',
@@ -67,6 +68,7 @@ describe('triggerLabel', () => {
       'ERROR',
       'HARNESS_ERROR',
       'QUOTA_EXHAUSTED',
+      'DEGENERATE_OUTPUT',
       'HALTED',
       'SUSPENDED',
     ]);
@@ -77,7 +79,7 @@ describe('triggerLabel', () => {
 describe('defaultTriggersHint', () => {
   it('lists the default triggers by display label', () => {
     expect(defaultTriggersHint()).toBe(
-      'You will be notified when this agent reaches: Completed, Idle, Waiting on Parent, Limits Exceeded, Stalled, Error, Harness Error, Quota Exhausted, Halted, or Suspended.'
+      'You will be notified when this agent reaches: Completed, Idle, Waiting on Parent, Limits Exceeded, Stalled, Error, Harness Error, Quota Exhausted, Degenerate Output, Halted, or Suspended.'
     );
   });
 

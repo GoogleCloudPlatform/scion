@@ -783,6 +783,14 @@ const (
 	// while surfacing distinctly in status, notifications, CLI, and web UI.
 	// Displayed as "quota exhausted".
 	ActivityQuotaExhausted Activity = "quota_exhausted"
+
+	// ActivityDegenerateOutput means the harness process is alive but
+	// emitting degenerate repeated-token output (such as repeated
+	// <end_of_image> sentinel tokens or a stuck repetition loop). The
+	// reason is in Detail.Message. It is sticky and cleared by the next
+	// turn-progress hook, and eligible for idle auto-suspend. Displayed as
+	// "degenerate output".
+	ActivityDegenerateOutput Activity = "degenerate_output"
 )
 
 // ExitReason describes why an agent process terminated. Unlike Activity
@@ -885,6 +893,7 @@ var allActivities = []Activity{
 	ActivityCrashed,
 	ActivityHarnessError,
 	ActivityQuotaExhausted,
+	ActivityDegenerateOutput,
 }
 
 // Activities returns a copy of all valid Activity values.
@@ -926,7 +935,7 @@ func (a Activity) Validate() error {
 func (a Activity) IsSticky() bool {
 	switch a {
 	case ActivityWaitingForInput, ActivityBlocked, ActivityIdle, ActivityCompleted, ActivityLimitsExceeded, ActivityCrashed,
-		ActivityHarnessError, ActivityQuotaExhausted:
+		ActivityHarnessError, ActivityQuotaExhausted, ActivityDegenerateOutput:
 		return true
 	}
 	return false
@@ -940,7 +949,7 @@ func (a Activity) IsSticky() bool {
 // new work so a message still makes the harness retry.
 func (a Activity) IsSuspendEligible() bool {
 	switch a {
-	case ActivityIdle, ActivityCompleted, ActivityHarnessError, ActivityQuotaExhausted:
+	case ActivityIdle, ActivityCompleted, ActivityHarnessError, ActivityQuotaExhausted, ActivityDegenerateOutput:
 		return true
 	}
 	return false
@@ -964,7 +973,7 @@ func SuspendEligibleActivities() []string {
 // case-insensitive.
 func (a Activity) IsRetainedOnSuspend() bool {
 	switch Activity(strings.ToLower(string(a))) {
-	case ActivityIdle, ActivityCompleted, ActivityHarnessError, ActivityQuotaExhausted:
+	case ActivityIdle, ActivityCompleted, ActivityHarnessError, ActivityQuotaExhausted, ActivityDegenerateOutput:
 		return true
 	}
 	return false
@@ -1038,7 +1047,7 @@ func (a Activity) IsTerminal() bool {
 func (a Activity) ImpliesRunning() bool {
 	switch a {
 	case ActivityWorking, ActivityThinking, ActivityExecuting,
-		ActivityWaitingForInput, ActivityBlocked, ActivityIdle, ActivityCompleted, ActivityHarnessError, ActivityQuotaExhausted:
+		ActivityWaitingForInput, ActivityBlocked, ActivityIdle, ActivityCompleted, ActivityHarnessError, ActivityQuotaExhausted, ActivityDegenerateOutput:
 		return true
 	}
 	return false
@@ -1093,6 +1102,8 @@ func (a Activity) DisplayLabel() string {
 		return "harness error"
 	case ActivityQuotaExhausted:
 		return "quota exhausted"
+	case ActivityDegenerateOutput:
+		return "degenerate output"
 	}
 	return string(a)
 }

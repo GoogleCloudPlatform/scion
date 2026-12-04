@@ -298,6 +298,8 @@ Before ptone/scion#2673 the cut points were 50 and 75 (0–49 `low`, 50–74 `me
 - **No OpenTelemetry**: `agy` has no native OTLP export; enterprise mode explicitly disables telemetry.
 - **Hooks fire project-locally only**.
 - **Runtime dependencies**: requires gnome-keyring/D-Bus and the `jq` tool inside the container.
+- **Large `read_file` outputs can stall a turn**: reading a very large file or step output in a single `read_file` call can stall the active turn while the agent remains `running`. Read large files in parts using line-range parameters (`StartLine`/`EndLine`) or shell slicing (`head`, `tail`, `sed -n`) rather than loading the entire file in one call.
+- **Degenerate repeated-token output**: `agy` sessions can occasionally collapse into repeated sentinel tokens (such as `<end_of_image>`), and sending `"continue"` rarely recovers the session. `sciontool init` detects sustained repeated-token output in the harness pane, transitions the agent to `degenerate_output`, and notifies subscribed creators/leads via `DEGENERATE_OUTPUT` so they can stop or run `scion reincarnate <agent>`.
 
 ---
 
