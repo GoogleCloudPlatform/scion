@@ -4197,6 +4197,71 @@ describe('conversation header More menu', () => {
     }
   });
 
+  it('keeps the active density item checked when Shoelace pre-toggles it before sl-select', async () => {
+    localStorage.removeItem('scion.chat.density');
+    const page = createPage();
+    document.body.appendChild(page);
+    try {
+      await page.updateComplete;
+      page.isMobileLayout = false;
+      page.v2Conversation = {
+        conversationKey: 'thread:p1:general',
+        projectId: 'p1',
+        projectSlug: 'p1',
+        threadName: 'general',
+        defaultAgent: '',
+        isDM: false,
+        peerName: '',
+        peerId: '',
+        peerKind: 'user' as const,
+      };
+      await page.updateComplete;
+
+      // 1. Toolbar density dropdown: clicking Dense while unset on desktop
+      // (already checked as the desktop default). Simulate Shoelace 2.x
+      // flipping checked to false before firing sl-select.
+      const densityMenu = page.shadowRoot?.querySelector('.density-toggle sl-menu');
+      expect(densityMenu).not.toBeNull();
+      const denseItem = densityMenu?.querySelector('sl-menu-item[value="dense"]') as
+        | (HTMLElement & { checked?: boolean })
+        | null;
+      expect(denseItem).not.toBeNull();
+      expect(denseItem!.hasAttribute('checked')).toBe(true);
+      denseItem!.checked = false;
+      denseItem!.removeAttribute('checked');
+      densityMenu!.dispatchEvent(
+        new CustomEvent('sl-select', { detail: { item: denseItem }, bubbles: true, composed: true })
+      );
+      await page.updateComplete;
+      expect(denseItem!.checked).toBe(true);
+      expect(denseItem!.hasAttribute('checked')).toBe(true);
+
+      // 2. Compact header More dropdown: re-clicking the already-active density item.
+      const moreMenu = page.shadowRoot?.querySelector('.header-more sl-menu');
+      expect(moreMenu).not.toBeNull();
+      const moreDenseItem = moreMenu?.querySelector('sl-menu-item[value="density-dense"]') as
+        | (HTMLElement & { checked?: boolean })
+        | null;
+      expect(moreDenseItem).not.toBeNull();
+      expect(moreDenseItem!.hasAttribute('checked')).toBe(true);
+      moreDenseItem!.checked = false;
+      moreDenseItem!.removeAttribute('checked');
+      moreMenu!.dispatchEvent(
+        new CustomEvent('sl-select', {
+          detail: { item: moreDenseItem },
+          bubbles: true,
+          composed: true,
+        })
+      );
+      await page.updateComplete;
+      expect(moreDenseItem!.checked).toBe(true);
+      expect(moreDenseItem!.hasAttribute('checked')).toBe(true);
+    } finally {
+      page.remove();
+      localStorage.removeItem('scion.chat.density');
+    }
+  });
+
   it('orders mobile default scale before explicit density overrides in CSS', async () => {
     const { ScionPageChat } = await import('./chat.js');
     const stylesText = Array.isArray(ScionPageChat.styles)

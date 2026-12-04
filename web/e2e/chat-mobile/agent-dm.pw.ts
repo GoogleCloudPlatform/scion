@@ -327,6 +327,9 @@ test.describe('agent DM header', () => {
     const labels = await sheet.locator('.item .label').allTextContents();
     for (const label of [
       'Open terminal',
+      'Density: Dense',
+      'Density: Comfortable',
+      'Density: Expanded',
       'Promote to thread',
       'Mute conversation',
       'Chime on',
@@ -336,8 +339,6 @@ test.describe('agent DM header', () => {
     ]) {
       expect(labels.map((l) => l.trim().replace('Chime off', 'Chime on'))).toContain(label);
     }
-    // Density has no effect in the mobile layout, so it is not offered.
-    expect(labels.join('|')).not.toContain('view');
     await sheet.locator('.cancel').click();
     await expect(openSheet(page)).toHaveCount(0);
 

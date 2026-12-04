@@ -159,6 +159,7 @@ import {
   takeChatScrollAnchor,
   type ChatScrollAnchor,
 } from '../shared/chat/chat-scroll-anchor.js';
+import { syncSingleSelectMenuChecked, type SlCheckboxMenuItem } from '../../utils/menu-checkbox.js';
 
 /**
  * Layout density options persisted under `scion.chat.density`.
@@ -7816,10 +7817,12 @@ export class ScionPageChat extends LitElement {
                   label="Display density"
                 ></sl-icon-button>
                 <sl-menu
-                  @sl-select=${(e: CustomEvent<{ item?: HTMLElement }>): void => {
-                    const value = e.detail?.item?.getAttribute('value');
+                  @sl-select=${(e: CustomEvent<{ item?: SlCheckboxMenuItem }>): void => {
+                    const item = e.detail?.item;
+                    const value = item?.getAttribute('value');
                     if (value === 'dense' || value === 'comfy' || value === 'expanded') {
                       this.setDensity(value);
+                      syncSingleSelectMenuChecked(item, this.checkedDensity() === value);
                     }
                   }}
                 >
@@ -8385,9 +8388,18 @@ export class ScionPageChat extends LitElement {
           label="More actions"
         ></sl-icon-button>
         <sl-menu
-          @sl-select=${(e: CustomEvent<{ item?: HTMLElement }>): void => {
-            const id = e.detail?.item?.getAttribute('value');
-            if (id) this.runHeaderMoreAction(id);
+          @sl-select=${(e: CustomEvent<{ item?: SlCheckboxMenuItem }>): void => {
+            const item = e.detail?.item;
+            const id = item?.getAttribute('value');
+            if (id) {
+              this.runHeaderMoreAction(id);
+              if (item?.getAttribute('type') === 'checkbox') {
+                const updated = this.v2Conversation
+                  ? this.headerMoreActions(this.v2Conversation).find((a) => a.id === id)
+                  : undefined;
+                syncSingleSelectMenuChecked(item, updated?.checked === true);
+              }
+            }
           }}
         >
           ${this.headerMoreActions(conv).map((a) =>
