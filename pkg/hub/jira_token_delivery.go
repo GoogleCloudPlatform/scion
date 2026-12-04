@@ -309,7 +309,8 @@ func (d *HTTPAgentDispatcher) deliverJira(
 		envScionJiraTokenExpiry: api.EnvKindPlain,
 	}
 
-	mcpInjected := false
+	mcpTokenInjected := false
+	mcpServerInjected := false
 	if cfg.MCPEnabled {
 		var mcpKeyField string
 		switch link.AccessLevel {
@@ -341,6 +342,7 @@ func (d *HTTPAgentDispatcher) deliverJira(
 			case strings.TrimSpace(mcpKey) != "":
 				stagedEnv[envScionJiraMCPToken] = mcpKey
 				stagedClasses[envScionJiraMCPToken] = api.EnvKindSecretInjected
+				mcpTokenInjected = true
 
 				inlineCfg := cloneInlineConfig(req.InlineConfig)
 				if inlineCfg == nil {
@@ -358,9 +360,9 @@ func (d *HTTPAgentDispatcher) deliverJira(
 						},
 						Scope: api.MCPScopeGlobal,
 					}
+					mcpServerInjected = true
 				}
 				req.InlineConfig = inlineCfg
-				mcpInjected = true
 			}
 		}
 	}
@@ -381,7 +383,8 @@ func (d *HTTPAgentDispatcher) deliverJira(
 			"asa_id", asa.ID,
 			"access_level", link.AccessLevel,
 			"expiry", stagedEnv[envScionJiraTokenExpiry],
-			"mcp_injected", mcpInjected,
+			"mcp_token_injected", mcpTokenInjected,
+			"mcp_server_injected", mcpServerInjected,
 		)
 	}
 

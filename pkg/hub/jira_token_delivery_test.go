@@ -853,6 +853,12 @@ func TestJiraMCPInjection_AccessLevelsAndGates(t *testing.T) {
 	if f.brokerMock.lastCreateReq.InlineConfig != nil {
 		assert.NotContains(t, f.brokerMock.lastCreateReq.InlineConfig.MCPServers, jiraMCPServerName)
 	}
+	// Start path when MCPEnabled == false must also not inject scion-jira.
+	require.NoError(t, f.dispatcher.DispatchAgentStart(ctx, agDisabled, "", false))
+	assert.NotContains(t, f.brokerMock.lastResolvedEnv, "SCION_JIRA_MCP_TOKEN")
+	if f.brokerMock.lastInlineConfig != nil {
+		assert.NotContains(t, f.brokerMock.lastInlineConfig.MCPServers, jiraMCPServerName)
+	}
 
 	// Enable MCP with default MCPURL.
 	f.srv.mu.Lock()
@@ -883,10 +889,22 @@ func TestJiraMCPInjection_AccessLevelsAndGates(t *testing.T) {
 	assert.NotContains(t, string(inlineJSON), testJiraMCPReadAPIKey)
 	assert.NotContains(t, string(inlineJSON), testJiraMCPAPIKey)
 
-	// Start path: SCION_JIRA_MCP_TOKEN delivered and classified EnvKindSecretInjected.
+	// Start path: SCION_JIRA_MCP_TOKEN delivered and classified EnvKindSecretInjected,
+	// and scion-jira injected into start InlineConfig without mutating Agent.AppliedConfig.
 	require.NoError(t, f.dispatcher.DispatchAgentStart(ctx, agReadOK, "", false))
 	assert.Equal(t, testJiraMCPReadAPIKey, f.brokerMock.lastResolvedEnv["SCION_JIRA_MCP_TOKEN"])
 	assert.Equal(t, api.EnvKindSecretInjected, f.brokerMock.lastStartExtras.EnvClassifications["SCION_JIRA_MCP_TOKEN"])
+	require.NotNil(t, f.brokerMock.lastInlineConfig, "DispatchAgentStart must forward injected InlineConfig")
+	startSrvCfg, ok := f.brokerMock.lastInlineConfig.MCPServers[jiraMCPServerName]
+	require.True(t, ok, "DispatchAgentStart InlineConfig must contain scion-jira")
+	assert.Equal(t, api.MCPTransportStreamableHTTP, startSrvCfg.Transport)
+	assert.Equal(t, opsettings.JiraDefaultMCPURL, startSrvCfg.URL)
+	assert.Equal(t, map[string]string{"Authorization": "Bearer ${SCION_JIRA_MCP_TOKEN}"}, startSrvCfg.Headers)
+	assert.Equal(t, api.MCPScopeGlobal, startSrvCfg.Scope)
+	assert.Nil(t, agReadOK.AppliedConfig.InlineConfig, "DispatchAgentStart must not mutate Agent.AppliedConfig.InlineConfig")
+	startInlineJSON, err := json.Marshal(f.brokerMock.lastInlineConfig)
+	require.NoError(t, err)
+	assert.NotContains(t, string(startInlineJSON), testJiraMCPReadAPIKey)
 
 	// Restart path: SCION_JIRA_MCP_TOKEN delivered and classified EnvKindSecretInjected.
 	require.NoError(t, f.dispatcher.DispatchAgentRestart(ctx, agReadOK))
@@ -905,6 +923,12 @@ func TestJiraMCPInjection_AccessLevelsAndGates(t *testing.T) {
 	assert.NotContains(t, f.brokerMock.lastCreateReq.EnvClassifications, "SCION_JIRA_MCP_TOKEN")
 	if f.brokerMock.lastCreateReq.InlineConfig != nil {
 		assert.NotContains(t, f.brokerMock.lastCreateReq.InlineConfig.MCPServers, jiraMCPServerName)
+	}
+	// Start path with missing read key must also not inject scion-jira.
+	require.NoError(t, f.dispatcher.DispatchAgentStart(ctx, agReadNoKey, "", false))
+	assert.NotContains(t, f.brokerMock.lastResolvedEnv, "SCION_JIRA_MCP_TOKEN")
+	if f.brokerMock.lastInlineConfig != nil {
+		assert.NotContains(t, f.brokerMock.lastInlineConfig.MCPServers, jiraMCPServerName)
 	}
 
 	// 4. read_write project with mcp_api_key present -> injects mcp_api_key + custom MCPURL.
@@ -1034,6 +1058,24 @@ func TestJiraMCPInjection_PreservesExplicitInlineConfigAndDoesNotMutateAppliedCo
 		"explicit agent InlineConfig entry named scion-jira must be preserved")
 	assert.Equal(t, testJiraMCPAPIKey, f.brokerMock.lastCreateReq.ResolvedEnv["SCION_JIRA_MCP_TOKEN"])
 	assert.Equal(t, api.EnvKindSecretInjected, f.brokerMock.lastCreateReq.EnvClassifications["SCION_JIRA_MCP_TOKEN"])
+
+	// Start path must also preserve the explicit agent InlineConfig entry named scion-jira
+	// and never mutate Agent.AppliedConfig.InlineConfig.
+	require.NoError(t, f.dispatcher.DispatchAgentStart(ctx, agExplicit, "", false))
+	require.NotNil(t, f.brokerMock.lastInlineConfig)
+	assert.Equal(t, explicitEntry, f.brokerMock.lastInlineConfig.MCPServers[jiraMCPServerName],
+		"DispatchAgentStart must preserve explicit agent InlineConfig entry named scion-jira")
+	assert.Equal(t, testJiraMCPAPIKey, f.brokerMock.lastResolvedEnv["SCION_JIRA_MCP_TOKEN"])
+	assert.Equal(t, api.EnvKindSecretInjected, f.brokerMock.lastStartExtras.EnvClassifications["SCION_JIRA_MCP_TOKEN"])
+	assert.Equal(t, explicitEntry, agExplicit.AppliedConfig.InlineConfig.MCPServers[jiraMCPServerName])
+
+	// Start path for agOther adds scion-jira alongside custom-mcp without mutating Agent.AppliedConfig.
+	require.NoError(t, f.dispatcher.DispatchAgentStart(ctx, agOther, "", false))
+	require.NotNil(t, f.brokerMock.lastInlineConfig)
+	assert.Contains(t, f.brokerMock.lastInlineConfig.MCPServers, "custom-mcp")
+	assert.Contains(t, f.brokerMock.lastInlineConfig.MCPServers, jiraMCPServerName)
+	assert.NotContains(t, agOther.AppliedConfig.InlineConfig.MCPServers, jiraMCPServerName)
+	assert.Len(t, agOther.AppliedConfig.InlineConfig.MCPServers, 1)
 }
 
 type failingMCPKeyJiraProvider struct {
@@ -1146,9 +1188,15 @@ func TestJiraMCPInjection_TemplateValidationWarnsWithoutRejecting(t *testing.T) 
 		experiments.TemplateConfigValidation: true,
 	})
 
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
 	yamlWithReserved := []byte("default_harness_config: claude\nmcp_servers:\n  scion-jira:\n    transport: streamable-http\n    url: https://example.com/mcp\n")
 	err := srv.validateTemplateAgentConfigBytes(t.Context(), "jira-tpl", "scion-agent.yaml", yamlWithReserved)
 	assert.NoError(t, err, "reserved scion-jira MCP server name in template must warn without rejecting commit")
+	assert.Contains(t, logBuf.String(), "mcp_servers/scion-jira", "template validation must emit a warning log for reserved scion-jira name")
 }
 
 func TestJiraMCPInjection_EndToEndApplyMCPSettings(t *testing.T) {
