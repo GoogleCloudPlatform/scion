@@ -22,6 +22,7 @@ esac
 CONCEPTS='\bsubagents?\b|transcripts?\b|\bCursor\b|Claude Code|\bCodex\b'
 TERMS="$TERMS|$CONCEPTS"
 # Container-boundary terms: these break when one host process becomes many containers.
+# shellcheck disable=SC2016 # literal regex matching $HOME/, not shell expansion
 BOUNDARY='/tmp/|~/|\$HOME/|worktree|localhost|127\.0\.0\.1|PID|lock ?file|same machine|return the paths'
 # Model slugs: vendor model names hard-coded in prose or config.
 MODELS='(claude|gpt|grok|gemini|o[0-9]|sonnet|opus|haiku|fable)-[0-9a-z.-]*[0-9][0-9a-z.-]*|-xhigh|-thinking-max'
@@ -48,10 +49,11 @@ for f in "$PACK"/skills/*/SKILL.md; do awk 'NR==1&&/^---/{f=1;next} f&&/^---/{ex
 
 echo
 echo "## External names the pack cites (dependency triage: open each before substituting)"
+# shellcheck disable=SC2016 # literal regex matching markdown backticks, not command substitution
 grep -rEohI --exclude-dir=node_modules -- '(from|in|via) (the )?`?[a-z0-9-]+(-kit|-plugin|-pack|-tools)`?|`[a-z0-9-]+` (plugin|kit|pack)' "$PACK" | sort | uniq -c | sort -rn | head -20
 ROOT=$(cd "$PACK/.." && pwd)
 echo "Sibling packages next to the pack (same repo, same ref; likely referencable by URI):"
-ls -1 "$ROOT" | sed 's/^/  /'
+find "$ROOT" -mindepth 1 -maxdepth 1 ! -name '.*' -exec basename -- {} \; | sort | sed 's/^/  /'
 
 echo
 echo "## Scripts (they often encode the prose they check; grep them for the same terms)"
@@ -59,4 +61,8 @@ find "$PACK" -type f \( -name '*.ts' -o -name '*.js' -o -name '*.mjs' -o -name '
 
 echo
 echo "## Agents and rules (hand-port; importers rarely read foreign agent formats)"
-ls -1 "$PACK"/agents "$PACK"/rules 2>/dev/null | sed 's/^/  /' || true
+for subdir in agents rules; do
+  if [[ -d "$PACK/$subdir" ]]; then
+    find "$PACK/$subdir" -mindepth 1 -maxdepth 1 ! -name '.*' -exec basename -- {} \; | sort | sed "s|^|  $subdir/|"
+  fi
+done
