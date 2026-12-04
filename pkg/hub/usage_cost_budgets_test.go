@@ -1390,3 +1390,36 @@ func TestUSDBudgets_BoundaryInstants(t *testing.T) {
 		})
 	}
 }
+
+func TestUSDBudgets_NotificationSmallValueFormattingMatchesPricing(t *testing.T) {
+	winEnd := time.Date(2026, 4, 2, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name         string
+		consumed     int64
+		cap          int64
+		wantConsumed string
+		wantCap      string
+	}{
+		{name: "sub_ten_thousandth", consumed: 49, cap: 50, wantConsumed: "<$0.0001", wantCap: "$0.0001"},
+		{name: "sub_cent_four_decimals", consumed: 4_200, cap: 9_950, wantConsumed: "$0.0042", wantCap: "$0.01"},
+		{name: "large_with_commas", consumed: 1_234_560_000, cap: 2_000_000_000, wantConsumed: "$1,234.56", wantCap: "$2,000.00"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := BudgetThresholdCrossing{
+				LimitName:    store.LimitLLMCostUSDPerProjectDay,
+				Unit:         store.LimitUnitUSDMicros,
+				ScopeKind:    store.UsageScopeKindProject,
+				ScopeID:      "proj-fmt",
+				WindowEndUTC: winEnd,
+				Consumed:     tc.consumed,
+				Cap:          tc.cap,
+				TokenAction:  store.TokenActionSuspendAndPause,
+			}
+			wantPair := tc.wantConsumed + "/" + tc.wantCap + " est."
+			assert.Contains(t, formatBudgetThresholdNotificationMessage(c, 80, nil, nil), wantPair)
+			assert.Contains(t, formatBudgetThresholdNotificationMessage(c, 100, nil, nil), wantPair)
+			assert.Contains(t, formatBudgetSuspendNoticeMessage(c, defaultBudgetSuspendGrace), wantPair)
+		})
+	}
+}

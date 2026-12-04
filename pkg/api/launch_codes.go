@@ -182,14 +182,15 @@ const (
 	// refused it or could not be reached), or the broker acknowledged a
 	// different launch. The launch ends not_launched with this code.
 	LaunchCodeDispatchFailed = "dispatch_failed"
-	// LaunchCodeBudgetExhausted: a raw-token budget covering the agent's
-	// project, billing user, or user-project scope is exhausted with a
-	// blocking action (pause_new or suspend_and_pause).
+	// LaunchCodeBudgetExhausted: a usage budget (tokens or estimated USD cost)
+	// covering the agent's project, billing user, user-project, or group scope
+	// is exhausted with a blocking action (pause_new or suspend_and_pause).
 	LaunchCodeBudgetExhausted = "budget_exhausted"
 	// LaunchCodeBudgetUnmeasured: the project sets usage.unmeasured_policy
-	// to deny while an active non-zero token cap applies, and the agent's
-	// harness does not report live token usage (unmeasured, unknown, or
-	// calls_only).
+	// to deny while an active non-zero usage budget cap applies (tokens or
+	// estimated USD cost), and either the agent's harness does not report live
+	// token usage (unmeasured, unknown, or calls_only) or an active blocking
+	// USD cost budget has unpriced usage in the current window.
 	LaunchCodeBudgetUnmeasured = "budget_unmeasured"
 	// LaunchCodeInvalidMaxDuration: the agent's resolved max_duration (from
 	// agent config, template, project default, or hub default) failed strict

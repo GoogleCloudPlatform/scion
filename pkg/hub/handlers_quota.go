@@ -1391,12 +1391,6 @@ func (s *Server) requireWritePermissionForQuota(w http.ResponseWriter, r *http.R
 	return user, true
 }
 
-// normalizeAndValidateTokenAction trims and validates an optional token_action
-// field on entitlement binding create/update requests (Tokenomics D4, P9.2b).
-// Empty or nil returns (nil, nil) which defaults to pause_new at evaluation time.
-// Non-empty values are accepted only for usage budget resource types
-// ("llm_tokens" and "llm_cost") and must be one of pause_new, suspend_and_pause,
-// or notify_only.
 // usageBudgetResourceVisible reports whether a LimitDefinition with
 // resourceType should be exposed in admin limit lists and usage summaries.
 // Non-budget resource types are always visible; usage budget resource types
@@ -1414,6 +1408,12 @@ func (s *Server) usageBudgetResourceVisible(resourceType string) bool {
 	return true
 }
 
+// normalizeAndValidateTokenAction trims and validates an optional token_action
+// field on entitlement binding create/update requests (Tokenomics D4, P9.2b).
+// Empty or nil returns (nil, nil) which defaults to pause_new at evaluation time.
+// Non-empty values are accepted only for usage budget resource types
+// ("llm_tokens" and "llm_cost") and must be one of pause_new, suspend_and_pause,
+// or notify_only.
 func normalizeAndValidateTokenAction(raw *string, resourceType string) (*string, error) {
 	if raw == nil {
 		return nil, nil

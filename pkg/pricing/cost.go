@@ -5,6 +5,8 @@ import (
 	"math/big"
 	"strings"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 )
 
 // CostSource identifies which tier of the pricing precedence produced a cost.
@@ -102,7 +104,7 @@ type tokenBreakdown struct {
 //	Operator Override (priority >= 100) > Provider-Reported USD > Catalog Price > Unpriced (nil)
 func (r *Resolver) Price(u UsageInput) PricedUsage {
 	if u.Calls < 0 {
-		nonNeg := sumNonNegativeTokens(u)
+		nonNeg, _ := telemetrycontract.SumNonNegativeTokens(u.Input, u.Output, u.CacheRead, u.CacheWrite)
 		return PricedUsage{
 			CostSource:     CostSourceUnpriced,
 			SummableTokens: nonNeg,
@@ -113,7 +115,7 @@ func (r *Resolver) Price(u UsageInput) PricedUsage {
 	}
 	tb := extractTokens(u)
 	if tb.negativeTokens {
-		nonNeg := sumNonNegativeTokens(u)
+		nonNeg, _ := telemetrycontract.SumNonNegativeTokens(u.Input, u.Output, u.CacheRead, u.CacheWrite)
 		return PricedUsage{
 			CostSource:     CostSourceUnpriced,
 			SummableTokens: nonNeg,
@@ -389,16 +391,10 @@ func extractTokens(u UsageInput) tokenBreakdown {
 		tb.cacheWrite1h = *u.CacheWrite1h
 	}
 
-	// SummableTokens matches pkg/telemetrycontract: input + output + cache_read +
-	// cache_write (cache_write_1h is a subset of cache_write and never added).
-	sum, ok := addInt64Checked(tb.input, tb.output)
-	if ok {
-		sum, ok = addInt64Checked(sum, tb.cacheRead)
-	}
-	if ok {
-		sum, ok = addInt64Checked(sum, cacheWriteTotal)
-	}
-	if !ok {
+	// SummableTokens delegates to pkg/telemetrycontract: input + output +
+	// cache_read + cache_write (cache_write_1h is a subset and never added).
+	sum, overflow := telemetrycontract.SumNonNegativeTokens(u.Input, u.Output, u.CacheRead, u.CacheWrite)
+	if overflow {
 		tb.overflow = true
 		return tb
 	}
@@ -430,20 +426,6 @@ func extractTokens(u UsageInput) tokenBreakdown {
 	}
 
 	return tb
-}
-
-func sumNonNegativeTokens(u UsageInput) int64 {
-	var total int64
-	for _, p := range []*int64{u.Input, u.Output, u.CacheRead, u.CacheWrite} {
-		if p != nil && *p > 0 {
-			if sum, ok := addInt64Checked(total, *p); ok {
-				total = sum
-			} else {
-				return math.MaxInt64
-			}
-		}
-	}
-	return total
 }
 
 func addInt64Checked(a, b int64) (int64, bool) {

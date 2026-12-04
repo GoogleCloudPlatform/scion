@@ -28,6 +28,7 @@ package telemetrycontract
 import (
 	"errors"
 	"fmt"
+	"math"
 )
 
 // Usage source selection values (SCION_USAGE_SOURCE).
@@ -282,6 +283,24 @@ func (e *UsageEvent) hasTokens() bool {
 	return e.Input != nil || e.Output != nil || e.CacheRead != nil || e.CacheWrite != nil || e.CacheWrite1h != nil || e.Reasoning != nil
 }
 
+// SumNonNegativeTokens returns input + output + cache_read + cache_write,
+// ignoring nil and non-positive fields (reasoning and cache_write_1h are
+// subsets and never added). If the sum would exceed math.MaxInt64, it
+// saturates to math.MaxInt64 and returns overflow=true.
+func SumNonNegativeTokens(input, output, cacheRead, cacheWrite *int64) (int64, bool) {
+	var total int64
+	for _, p := range []*int64{input, output, cacheRead, cacheWrite} {
+		if p == nil || *p <= 0 {
+			continue
+		}
+		if *p > math.MaxInt64-total {
+			return math.MaxInt64, true
+		}
+		total += *p
+	}
+	return total, false
+}
+
 // SummableTokens returns input + output + cache_read + cache_write (treating
 // nil fields as 0; reasoning and cache_write_1h are subsets and never added).
 // Returns (0, true) if the sum would overflow int64.
@@ -289,15 +308,9 @@ func (e *UsageEvent) SummableTokens() (int64, bool) {
 	if e == nil {
 		return 0, false
 	}
-	var total int64
-	for _, p := range []*int64{e.Input, e.Output, e.CacheRead, e.CacheWrite} {
-		if p == nil || *p <= 0 {
-			continue
-		}
-		if total > (1<<63-1)-*p {
-			return 0, true
-		}
-		total += *p
+	sum, overflow := SumNonNegativeTokens(e.Input, e.Output, e.CacheRead, e.CacheWrite)
+	if overflow {
+		return 0, true
 	}
-	return total, false
+	return sum, false
 }
