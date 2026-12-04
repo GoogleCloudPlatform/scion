@@ -535,10 +535,7 @@ func TestContract_LegacyEmptyExtRef_BackfillBehavior(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Seed messages referencing this conversation via ThreadID.
-	// Use a thread ID that would normally be the external_ref.
-	threadID := "thread:" + project.ID + ":legacy-topic-123"
-
+	// Seed messages without ConversationID.
 	msg1 := &store.Message{
 		ID:             tid("legacy-msg-1"),
 		ConversationID: "", // Empty = pre-upgrade
