@@ -33,9 +33,9 @@ import (
 )
 
 // TestAgentStore_ListIdleSuspendCandidates_Activities verifies across every
-// Activity value (plus empty) that only idle, completed, and harness_error
-// are returned when running, past the grace cutoff, and with a recent
-// heartbeat.
+// Activity value (plus empty) that only idle, completed, harness_error, and
+// quota_exhausted are returned when running, past the grace cutoff, and with
+// a recent heartbeat.
 func TestAgentStore_ListIdleSuspendCandidates_Activities(t *testing.T) {
 	ctx := context.Background()
 	s, projectID := newTestAgentStore(t)
@@ -62,7 +62,7 @@ func TestAgentStore_ListIdleSuspendCandidates_Activities(t *testing.T) {
 			wantIDs[a.ID] = string(act)
 		}
 	}
-	require.Len(t, wantIDs, 3, "expected idle, completed, and harness_error to be eligible")
+	require.Len(t, wantIDs, 4, "expected idle, completed, harness_error, and quota_exhausted to be eligible")
 
 	got, err := s.ListIdleSuspendCandidates(ctx, cutoff, heartbeatRecency, liveWorkCutoff, time.Time{}, nil, 0, false)
 	require.NoError(t, err)
