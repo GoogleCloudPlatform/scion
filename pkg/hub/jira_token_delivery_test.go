@@ -198,7 +198,7 @@ func (f *jiraDeliveryFixture) bindJiraProject(t *testing.T, projectID, cloudID, 
 	t.Helper()
 	ctx := t.Context()
 	now := f.now
-	_, err := f.store.MutateJiraProjectLink(ctx, projectID, store.JiraProjectLinkMutation{
+	res, err := f.store.MutateJiraProjectLink(ctx, projectID, store.JiraProjectLinkMutation{
 		Kind: store.JiraLinkMutationBind,
 		Binding: &store.JiraProjectBinding{
 			ID:                       tid("bind-" + projectID + "-" + jiraProjKey),
@@ -214,10 +214,14 @@ func (f *jiraDeliveryFixture) bindJiraProject(t *testing.T, projectID, cloudID, 
 	})
 	require.NoError(t, err)
 	if lastErrCode != "" {
+		checkedAt := time.Now().UTC().Add(time.Second)
+		if res != nil && res.Binding != nil && res.Binding.CheckedAt != nil && !checkedAt.After(*res.Binding.CheckedAt) {
+			checkedAt = res.Binding.CheckedAt.Add(time.Second)
+		}
 		_, err = f.store.MutateJiraProjectLink(ctx, projectID, store.JiraProjectLinkMutation{
 			Kind:                  store.JiraLinkMutationVerify,
 			ProofServiceAccountID: verifiedASAID,
-			CheckedAt:             now.Add(time.Second),
+			CheckedAt:             checkedAt,
 			BindingProofs: []store.JiraBindingProofResult{
 				{
 					JiraProjectID: jiraProjID,
