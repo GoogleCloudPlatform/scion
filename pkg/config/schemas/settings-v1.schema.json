@@ -3632,7 +3632,8 @@
         "mcp_enabled": { "type": "boolean", "description": "Hub-wide switch for scion-jira Rovo MCP server injection." },
         "mcp_url": { "type": "string", "description": "HTTPS URL of the Atlassian Rovo MCP server (default https://mcp.atlassian.com/v2/mcp)." },
         "api_base_url": { "type": "string", "description": "Base URL for Atlassian Jira REST API calls (default https://api.atlassian.com)." },
-        "auth_url": { "type": "string", "description": "Base URL for Atlassian OAuth token minting (default https://auth.atlassian.com)." }
+        "auth_url": { "type": "string", "description": "Base URL for Atlassian OAuth token minting (default https://auth.atlassian.com)." },
+        "allow_non_atlassian_endpoints": { "type": "boolean", "description": "Operator-only override allowing auth_url, api_base_url, and mcp_url to target non-Atlassian hosts (for staging/testing; never writable via HTTP API or DB opsettings)." }
       },
       "additionalProperties": false
     },

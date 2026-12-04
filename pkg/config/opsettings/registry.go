@@ -816,9 +816,10 @@ func compileSchemas() {
 		// github_app omits private_key and webhook_secret: secret material
 		// stays in the secret backend and is never stored in the DB section.
 		"github_app": withoutProperties(schemaObject(getSchemaProperty(root, "server", "github_app")), "private_key", "webhook_secret"),
-		// jira has no secret fields; strip known secret names defensively so
-		// secret material can never surface through opsettings reads or exports.
-		"jira": withoutProperties(schemaObject(getSchemaProperty(root, "server", "jira")), "webhook_secret", "client_secret", "mcp_api_key", "mcp_read_api_key"),
+		// jira has no secret fields; strip known secret names defensively and
+		// strip operator-only allow_non_atlassian_endpoints (A2 sec M1) so no
+		// DB opsettings write can enable non-Atlassian credential targets.
+		"jira": withoutProperties(schemaObject(getSchemaProperty(root, "server", "jira")), "webhook_secret", "client_secret", "mcp_api_key", "mcp_read_api_key", "allow_non_atlassian_endpoints"),
 		// scim has no secret fields; bearer tokens live in scim_tokens. Strip
 		// common secret names defensively so secrets can never surface here.
 		SCIMSectionName:    withoutProperties(schemaObject(getSchemaProperty(root, "server", "scim")), "token", "bearer_token", "api_key", "secret"),
