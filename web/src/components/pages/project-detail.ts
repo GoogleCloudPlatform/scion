@@ -186,9 +186,11 @@ import {
   usageLedgerEnabled,
 } from '../../utils/feature-flags.js';
 import {
+  BUDGET_UNIT_USD_MICROS,
   budgetStateDisplay,
-  formatTokenAmount,
+  formatBudgetAmount,
   isOverrideActive,
+  isUsdBudget,
   type UsageBudgetEntry,
   type UsageBudgetsResponse,
 } from '../../shared/usage-budgets.js';
@@ -3790,58 +3792,90 @@ export class ScionPageProjectDetail extends LitElement {
           `
         : nothing}
       ${this.tokenBudgetsFlagEnabled && this.projectBudgets.length > 0
-        ? html`
-            <div
-              class="stats-row"
-              style="margin-top: 0.5rem; align-items: center;"
-              data-testid="project-budgets-summary"
-            >
-              ${this.projectBudgets.map((b) => {
-                const info = budgetStateDisplay(b.state);
-                const windowLabel = b.limit_name.endsWith('_day')
-                  ? 'Daily Budget'
-                  : b.limit_name.endsWith('_month')
-                    ? 'Monthly Budget'
-                    : b.limit_name;
-                const capText =
-                  b.cap === null || b.cap <= 0 ? 'Unlimited' : formatTokenAmount(b.cap);
-                const overrideActive = isOverrideActive(b);
-                return html`
-                  <div class="stat" data-testid="project-budget-badge-item">
-                    <span class="stat-label">${windowLabel}</span>
-                    <span
-                      class="stat-value"
-                      style="display: inline-flex; align-items: center; gap: 0.375rem; font-size: 0.9375rem;"
+        ? (() => {
+            const visibleBudgets = this.pricingFlagEnabled
+              ? this.projectBudgets
+              : this.projectBudgets.filter((b) => !isUsdBudget(b));
+            if (visibleBudgets.length === 0) return nothing;
+            return html`
+              <div
+                class="stats-row"
+                style="margin-top: 0.5rem; align-items: center;"
+                data-testid="project-budgets-summary"
+              >
+                ${visibleBudgets.map((b) => {
+                  const info = budgetStateDisplay(b.state);
+                  const usd = isUsdBudget(b);
+                  const effectiveUnit = usd ? BUDGET_UNIT_USD_MICROS : b.unit || 'tokens';
+                  const isPartial = usd && b.coverage === 'partial';
+                  const isSaturated = Boolean(b.saturated);
+                  const windowLabel = b.limit_name.endsWith('_day')
+                    ? usd
+                      ? 'Daily Cost Budget (Est.)'
+                      : 'Daily Budget'
+                    : b.limit_name.endsWith('_month')
+                      ? usd
+                        ? 'Monthly Cost Budget (Est.)'
+                        : 'Monthly Budget'
+                      : b.limit_name;
+                  const consumedText = formatBudgetAmount(b.consumed, effectiveUnit, {
+                    saturated: isSaturated,
+                    partial: isPartial,
+                  });
+                  const capText =
+                    b.cap === null || b.cap <= 0
+                      ? 'Unlimited'
+                      : formatBudgetAmount(b.cap, effectiveUnit);
+                  const overrideActive = isOverrideActive(b);
+                  return html`
+                    <div
+                      class="stat"
+                      data-testid="project-budget-badge-item"
+                      data-budget-unit=${effectiveUnit}
                     >
-                      <span>${formatTokenAmount(b.consumed)} / ${capText}</span>
-                      <sl-badge
-                        variant=${info.variant}
-                        data-testid="project-budget-state-badge"
-                        data-state=${b.state}
+                      <span class="stat-label">${windowLabel}</span>
+                      <span
+                        class="stat-value"
+                        style="display: inline-flex; align-items: center; gap: 0.375rem; font-size: 0.9375rem;"
                       >
-                        ${info.label}
-                      </sl-badge>
-                      ${overrideActive
-                        ? html`<sl-badge variant="primary">Override</sl-badge>`
-                        : nothing}
-                    </span>
-                  </div>
-                `;
-              })}
-              <div style="display: flex; align-items: center; margin-left: auto;">
-                <a
-                  href="/projects/${encodeURIComponent(this.projectId)}/settings?configTab=limits"
-                  data-testid="project-manage-budgets-link"
-                  style="text-decoration: none;"
-                >
-                  <sl-button size="small" variant="text">
-                    <sl-icon slot="prefix" name="speedometer2"></sl-icon>
-                    Manage Budgets
-                  </sl-button>
-                </a>
+                        <span>${consumedText} / ${capText}</span>
+                        <sl-badge
+                          variant=${info.variant}
+                          data-testid="project-budget-state-badge"
+                          data-state=${b.state}
+                        >
+                          ${info.label}
+                        </sl-badge>
+                        ${isPartial
+                          ? html`<sl-badge
+                              variant="warning"
+                              data-testid="project-budget-partial-badge"
+                            >
+                              Partial
+                            </sl-badge>`
+                          : nothing}
+                        ${overrideActive
+                          ? html`<sl-badge variant="primary">Override</sl-badge>`
+                          : nothing}
+                      </span>
+                    </div>
+                  `;
+                })}
+                <div style="display: flex; align-items: center; margin-left: auto;">
+                  <a
+                    href="/projects/${encodeURIComponent(this.projectId)}/settings?configTab=limits"
+                    data-testid="project-manage-budgets-link"
+                    style="text-decoration: none;"
+                  >
+                    <sl-button size="small" variant="text">
+                      <sl-icon slot="prefix" name="speedometer2"></sl-icon>
+                      Manage Budgets
+                    </sl-button>
+                  </a>
+                </div>
               </div>
-            </div>
-          `
+            `;
+          })()
         : nothing}
       ${this.pullResult
         ? html`

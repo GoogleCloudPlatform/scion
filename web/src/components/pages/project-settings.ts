@@ -3936,9 +3936,10 @@ export class ScionPageProjectSettings extends LitElement {
                         <sl-option value="deny">Deny</sl-option>
                       </sl-select>
                       <span class="field-help"
-                        >Controls whether agents using an unmeasured harness may launch when an
-                        active blocking token cap applies. <strong>Allow</strong> proceeds with a
-                        coverage warning; <strong>Deny</strong> refuses launches until measured
+                        >Controls whether agents using an unmeasured harness (or windows with
+                        unpriced metered events on USD cost budgets) may launch when an active
+                        blocking budget cap applies. <strong>Allow</strong> proceeds with a coverage
+                        warning; <strong>Deny</strong> refuses launches until measured or priced
                         (notify-only shadow caps and shell execution containers are
                         unaffected).</span
                       >
@@ -3949,9 +3950,10 @@ export class ScionPageProjectSettings extends LitElement {
                       data-testid="project-settings-token-budgets-section"
                     >
                       <scion-token-budgets-panel
-                        heading="Project Token Budgets"
-                        emptyMessage="No project token budgets configured."
+                        heading="Project Budgets"
+                        emptyMessage="No project budgets configured."
                         .budgets=${this.projectBudgets}
+                        .unmeasuredPolicy=${this.configUsageUnmeasuredPolicy || 'allow'}
                         ?loading=${this.projectBudgetsLoading}
                         .error=${this.projectBudgetsError}
                         ?canOverride=${canEdit}

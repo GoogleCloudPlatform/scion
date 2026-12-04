@@ -29,20 +29,32 @@ import { customElement, property, state } from 'lit/decorators.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import {
+  BUDGET_UNIT_USD_MICROS,
   budgetStateDisplay,
   budgetUsagePercent,
+  formatBudgetAmount,
+  formatBudgetCoverageDetail,
+  formatBudgetExact,
   formatLimitDisplayName,
+  formatNotifiedThresholds,
   formatTokenAmount,
   formatTokenExact,
   formatUtcTimestamp,
+  isBudgetUnmeasuredDenyActive,
   isOverrideActive,
+  isUsdBudget,
   tokenActionBadgeVariant,
   tokenActionLabel,
   type GroupBudgetItem,
   type GroupBudgetMemberView,
   type UsageBudgetEntry,
 } from '../../shared/usage-budgets.js';
+import {
+  FEATURE_FLAGS_CHANGED_EVENT,
+  tokenomicsPricingEnabled,
+} from '../../utils/feature-flags.js';
 import { formatNumber } from '../../utils/format-number.js';
+import { formatUsdMicros, UNKNOWN_VALUE_DISPLAY } from '../../utils/usage-format.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
 
 export type BudgetListItem = UsageBudgetEntry | GroupBudgetItem;
@@ -85,6 +97,34 @@ export class ScionTokenBudgetsPanel extends LitElement {
 
   @property({ type: Boolean })
   showProjectScope = false;
+
+  /**
+   * Optional project unmeasured policy (`allow` | `deny`). When set to `deny`,
+   * USD budgets with unpriced metered events display an active launch-block notice.
+   */
+  @property({ type: String })
+  unmeasuredPolicy = '';
+
+  @state()
+  private pricingEnabled = tokenomicsPricingEnabled();
+
+  private readonly boundOnFeatureFlagsChanged = (): void => {
+    const next = tokenomicsPricingEnabled();
+    if (next !== this.pricingEnabled) {
+      this.pricingEnabled = next;
+    }
+  };
+
+  override connectedCallback(): void {
+    super.connectedCallback();
+    this.pricingEnabled = tokenomicsPricingEnabled();
+    window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
+  }
 
   // --- Override dialog state ---
   @state()
@@ -306,6 +346,50 @@ export class ScionTokenBudgetsPanel extends LitElement {
       justify-content: space-between;
       gap: 0.75rem;
       flex-wrap: wrap;
+    }
+
+    .coverage-banner {
+      margin-top: 0.625rem;
+      padding: 0.5rem 0.75rem;
+      border-radius: var(--scion-radius);
+      background: var(--sl-color-warning-50);
+      border: 1px solid var(--sl-color-warning-200);
+      color: var(--scion-text);
+      font-size: 0.8125rem;
+      display: flex;
+      align-items: flex-start;
+      gap: 0.5rem;
+    }
+
+    .coverage-banner sl-icon {
+      color: var(--sl-color-warning-600);
+      flex-shrink: 0;
+      margin-top: 0.125rem;
+    }
+
+    .unmeasured-deny-banner {
+      margin-top: 0.625rem;
+      padding: 0.5rem 0.75rem;
+      border-radius: var(--scion-radius);
+      background: var(--sl-color-danger-50);
+      border: 1px solid var(--sl-color-danger-200);
+      color: var(--scion-text);
+      font-size: 0.8125rem;
+      display: flex;
+      align-items: flex-start;
+      gap: 0.5rem;
+    }
+
+    .unmeasured-deny-banner sl-icon {
+      color: var(--sl-color-danger-600);
+      flex-shrink: 0;
+      margin-top: 0.125rem;
+    }
+
+    .member-cost-partial {
+      display: block;
+      font-size: 0.75rem;
+      color: var(--sl-color-warning-700);
     }
 
     .members-section {
@@ -542,10 +626,15 @@ export class ScionTokenBudgetsPanel extends LitElement {
     }
   }
 
-  private renderMemberBreakdown(members: GroupBudgetMemberView[]): TemplateResult {
+  private renderMemberBreakdown(
+    members: GroupBudgetMemberView[],
+    usdMode: boolean
+  ): TemplateResult {
     return html`
       <div class="members-section" data-testid="budget-member-breakdown">
-        <div class="members-header">Per-Member Spend Breakdown</div>
+        <div class="members-header">
+          ${usdMode ? 'Per-Member Spend Breakdown (Est.)' : 'Per-Member Spend Breakdown'}
+        </div>
         ${members.length === 0
           ? html`<div class="members-empty">No member usage recorded in this window.</div>`
           : html`
@@ -553,14 +642,21 @@ export class ScionTokenBudgetsPanel extends LitElement {
                 <thead>
                   <tr>
                     <th>Member</th>
+                    ${usdMode ? html`<th class="num">Est. Cost</th>` : nothing}
                     <th class="num">Tokens</th>
                     <th class="num">API Calls</th>
                     <th class="num">Events</th>
                   </tr>
                 </thead>
                 <tbody>
-                  ${members.map(
-                    (m) => html`
+                  ${members.map((m) => {
+                    const memberPartial =
+                      (m.cost_unpriced_events ?? 0) > 0 || (m.unmetered_events ?? 0) > 0;
+                    const costText =
+                      m.cost_usd_micros !== null && m.cost_usd_micros !== undefined
+                        ? `${memberPartial ? '≥ ' : ''}${formatUsdMicros(m.cost_usd_micros)}`
+                        : UNKNOWN_VALUE_DISPLAY;
+                    return html`
                       <tr>
                         <td>
                           <span>${m.display_name || m.email || m.user_id}</span>
@@ -568,14 +664,24 @@ export class ScionTokenBudgetsPanel extends LitElement {
                             ? html`<span class="member-sub">${m.email}</span>`
                             : nothing}
                         </td>
+                        ${usdMode
+                          ? html`
+                              <td class="num" data-testid="budget-member-cost">
+                                <span>${costText}</span>
+                                ${memberPartial
+                                  ? html`<span class="member-cost-partial">partial</span>`
+                                  : nothing}
+                              </td>
+                            `
+                          : nothing}
                         <td class="num" title=${formatTokenExact(m.tokens_summable)}>
                           ${formatTokenAmount(m.tokens_summable)}
                         </td>
                         <td class="num">${formatNumber(m.calls)}</td>
                         <td class="num">${formatNumber(m.events)}</td>
                       </tr>
-                    `
-                  )}
+                    `;
+                  })}
                 </tbody>
               </table>
             `}
@@ -594,18 +700,45 @@ export class ScionTokenBudgetsPanel extends LitElement {
       this.canOverride && Boolean(this.overrideEndpointBase) && Boolean(budget.id);
     const isClearing = this.clearingBudgetId === budget.id;
     const members = hasGroupFields(budget) ? budget.members : undefined;
+    const usd = isUsdBudget(budget);
+    const effectiveUnit = usd ? BUDGET_UNIT_USD_MICROS : budget.unit || 'tokens';
+    const isPartial = usd && budget.coverage === 'partial';
+    const isSaturated = Boolean(budget.saturated);
+    const coverageDetail = usd ? formatBudgetCoverageDetail(budget) : null;
+    const unmeasuredDeny = isBudgetUnmeasuredDenyActive(budget, this.unmeasuredPolicy);
+    const notifiedThresholds = formatNotifiedThresholds(budget.thresholds_notified);
+
+    const consumedFormatted = formatBudgetAmount(budget.consumed, effectiveUnit, {
+      saturated: isSaturated,
+      partial: isPartial,
+    });
+    const consumedTitle = formatBudgetExact(budget.consumed, effectiveUnit, {
+      saturated: isSaturated,
+    });
+    const capFormatted = isUnlimited
+      ? 'Unlimited'
+      : usd
+        ? `${formatBudgetAmount(budget.cap!, effectiveUnit)} Est.`
+        : `${formatTokenAmount(budget.cap!)} tokens`;
+    const capTitle = isUnlimited ? 'Unlimited' : formatBudgetExact(budget.cap!, effectiveUnit);
 
     return html`
       <div
         class="budget-card"
         data-testid="budget-card"
         data-limit-name=${budget.limit_name}
+        data-budget-unit=${effectiveUnit}
         data-budget-state=${budget.state}
       >
         <div class="budget-top">
           <div class="budget-heading">
             <div class="budget-name-row">
               <span class="budget-name">${formatLimitDisplayName(budget.limit_name)}</span>
+              ${usd
+                ? html`<sl-badge variant="neutral" data-testid="budget-estimate-badge"
+                    >Est.</sl-badge
+                  >`
+                : nothing}
               <sl-badge
                 variant=${stateInfo.variant}
                 data-testid="budget-state-badge"
@@ -613,6 +746,16 @@ export class ScionTokenBudgetsPanel extends LitElement {
               >
                 ${stateInfo.label}
               </sl-badge>
+              ${isPartial
+                ? html`<sl-badge variant="warning" data-testid="budget-coverage-badge">
+                    Partial coverage
+                  </sl-badge>`
+                : nothing}
+              ${unmeasuredDeny
+                ? html`<sl-badge variant="danger" data-testid="budget-unmeasured-deny-badge">
+                    Unmeasured deny
+                  </sl-badge>`
+                : nothing}
               ${activeOverride
                 ? html`<sl-badge variant="primary" data-testid="budget-override-badge">
                     Override active
@@ -651,20 +794,18 @@ export class ScionTokenBudgetsPanel extends LitElement {
 
         <div class="usage-row">
           <span class="usage-figures" data-testid="budget-consumption">
-            <span title=${formatTokenExact(budget.consumed)}
-              >${formatTokenAmount(budget.consumed)}</span
-            >
+            <span title=${consumedTitle}>${consumedFormatted}</span>
             <span class="usage-cap-muted">
               /
               ${isUnlimited
                 ? html`<span data-testid="budget-cap-unlimited">Unlimited</span>`
-                : html`<span title=${formatTokenExact(budget.cap!)}
-                    >${formatTokenAmount(budget.cap!)} tokens</span
-                  >`}
+                : html`<span title=${capTitle}>${capFormatted}</span>`}
             </span>
           </span>
           ${pct !== null
-            ? html`<span class="usage-pct" data-testid="budget-pct">${pct}%</span>`
+            ? html`<span class="usage-pct" data-testid="budget-pct"
+                >${isPartial ? '≥ ' : ''}${pct}%${isSaturated ? '+' : ''}</span
+              >`
             : nothing}
         </div>
 
@@ -686,8 +827,35 @@ export class ScionTokenBudgetsPanel extends LitElement {
             <sl-icon name="clock"></sl-icon>
             Resets ${formatUtcTimestamp(budget.window_end_utc)}
           </span>
+          ${notifiedThresholds.length > 0
+            ? html`
+                <span class="meta-item" data-testid="budget-thresholds-notified">
+                  <sl-icon name="bell"></sl-icon>
+                  Notified: ${notifiedThresholds.join(', ')}${usd ? ' (Est. USD)' : ''}
+                </span>
+              `
+            : nothing}
         </div>
 
+        ${coverageDetail
+          ? html`
+              <div class="coverage-banner" data-testid="budget-coverage-notice">
+                <sl-icon name="exclamation-triangle"></sl-icon>
+                <span>${coverageDetail}</span>
+              </div>
+            `
+          : nothing}
+        ${unmeasuredDeny
+          ? html`
+              <div class="unmeasured-deny-banner" data-testid="budget-unmeasured-deny-notice">
+                <sl-icon name="shield-exclamation"></sl-icon>
+                <span>
+                  New launches are blocked by the project's unmeasured policy
+                  (<strong>deny</strong>) while unpriced metered events exist in this window.
+                </span>
+              </div>
+            `
+          : nothing}
         ${activeOverride
           ? html`
               <div class="override-banner" data-testid="budget-override-banner">
@@ -711,7 +879,7 @@ export class ScionTokenBudgetsPanel extends LitElement {
               </div>
             `
           : nothing}
-        ${members !== undefined ? this.renderMemberBreakdown(members) : nothing}
+        ${members !== undefined ? this.renderMemberBreakdown(members, usd) : nothing}
       </div>
     `;
   }
@@ -816,9 +984,15 @@ export class ScionTokenBudgetsPanel extends LitElement {
     `;
   }
 
+  private getVisibleBudgets(): BudgetListItem[] {
+    if (this.pricingEnabled) return this.budgets;
+    return this.budgets.filter((b) => !isUsdBudget(b));
+  }
+
   override render(): TemplateResult {
+    const visibleBudgets = this.getVisibleBudgets();
     const showNonAdditive =
-      this.nonAdditive || this.budgets.some((b) => hasGroupFields(b) && b.non_additive);
+      this.nonAdditive || visibleBudgets.some((b) => hasGroupFields(b) && b.non_additive);
 
     return html`
       <div class="panel" data-testid="token-budgets-panel">
@@ -870,7 +1044,7 @@ export class ScionTokenBudgetsPanel extends LitElement {
           ? html`
               <div class="loading-state">
                 <sl-spinner></sl-spinner>
-                <span>Loading token budgets...</span>
+                <span>Loading budgets...</span>
               </div>
             `
           : this.error
@@ -879,13 +1053,13 @@ export class ScionTokenBudgetsPanel extends LitElement {
                   ${this.error}
                 </sl-alert>
               `
-            : this.budgets.length === 0
+            : visibleBudgets.length === 0
               ? html`<div class="empty-state" data-testid="token-budgets-empty">
                   ${this.emptyMessage}
                 </div>`
               : html`
                   <div class="budget-list">
-                    ${this.budgets.map((b) => this.renderBudgetCard(b))}
+                    ${visibleBudgets.map((b) => this.renderBudgetCard(b))}
                   </div>
                 `}
       </div>
