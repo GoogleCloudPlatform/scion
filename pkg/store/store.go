@@ -2173,6 +2173,11 @@ type ProjectStore interface {
 	// deletes agent memberships. Not finding any agents is not an error.
 	LockProjectAgents(ctx context.Context, projectID string) error
 
+	// GetProjectForUpdate reads a project row under a FOR UPDATE row lock
+	// (on PostgreSQL; single-writer pool on SQLite) inside the caller's
+	// transaction.
+	GetProjectForUpdate(ctx context.Context, id string) (*Project, error)
+
 	// UpdateProjectMessagingPolicy updates only the cross-project inbound
 	// policy and its revision using optimistic concurrency. The
 	// expectedRevision must match the current revision; returns

@@ -168,7 +168,26 @@ func TestProjectWorkspaceMigrationStore_ClaimCommitAndGuards(t *testing.T) {
 		t.Fatalf("agent Image lost: %q", gotAg1.AppliedConfig.Image)
 	}
 
-	// Claim is released: GetActiveProjectWorkspaceMigration returns ErrNotFound and UpdateProject succeeds.
+	// A stale project snapshot loaded BEFORE the migration committed must be
+	// rejected with ErrVersionConflict and leave git_remote, labels, and
+	// SharedDirs untouched.
+	staleProj := *proj
+	staleProj.Name = "Stale Overwrite Attempt"
+	if err := cs.UpdateProject(ctx, &staleProj); !errors.Is(err, store.ErrVersionConflict) {
+		t.Fatalf("UpdateProject with stale pre-migration snapshot err = %v, want ErrVersionConflict", err)
+	}
+	afterStale, err := cs.GetProject(ctx, proj.ID)
+	if err != nil {
+		t.Fatalf("GetProject after stale attempt: %v", err)
+	}
+	if afterStale.GitRemote != "https://github.com/org/repo" ||
+		afterStale.Labels[store.LabelWorkspaceMode] != store.WorkspaceModePerAgent ||
+		len(afterStale.SharedDirs) != 1 || afterStale.SharedDirs[0].Name != "orig-workspace" {
+		t.Fatalf("stale UpdateProject corrupted migrated project: %+v", afterStale)
+	}
+
+	// Claim is released: GetActiveProjectWorkspaceMigration returns ErrNotFound and
+	// UpdateProject with the fresh post-migration snapshot succeeds.
 	if _, err := cs.GetActiveProjectWorkspaceMigration(ctx, proj.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("GetActive after commit err = %v, want ErrNotFound", err)
 	}
