@@ -1353,9 +1353,9 @@ func TestJiraWebhookIngress_TransientASAPoolErrorReturns500(t *testing.T) {
 	rec := postDelivery("deliv-asa-blip-1", "712020:human")
 	assert.Equal(t, http.StatusInternalServerError, rec.Code, "transient ASA-pool error must answer 500 so Jira retries, got %d: %s", rec.Code, rec.Body.String())
 
-	events, err := rawStore.ListTriggerEvents(ctx, store.TriggerEventFilter{ProjectID: proj.ID})
+	events, err := rawStore.ListTriggerEvents(ctx, store.TriggerEventFilter{ProjectID: proj.ID}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
-	assert.Empty(t, events, "no trigger event should be enqueued on transient ASA-pool error")
+	assert.Empty(t, events.Items, "no trigger event should be enqueued on transient ASA-pool error")
 
 	// Healthy path: human delivery accepted (202), ASA self-actor ignored (202).
 	fault.Disarm()
@@ -1364,15 +1364,15 @@ func TestJiraWebhookIngress_TransientASAPoolErrorReturns500(t *testing.T) {
 	assert.Equal(t, http.StatusAccepted, recOK.Code, "body: %s", recOK.Body.String())
 	assert.Contains(t, recOK.Body.String(), `"status":"accepted"`)
 
-	events, err = rawStore.ListTriggerEvents(ctx, store.TriggerEventFilter{ProjectID: proj.ID})
+	events, err = rawStore.ListTriggerEvents(ctx, store.TriggerEventFilter{ProjectID: proj.ID}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
-	require.Len(t, events, 1)
+	require.Len(t, events.Items, 1)
 
 	recSelf := postDelivery("deliv-asa-healthy-self", asa.AccountID)
 	assert.Equal(t, http.StatusAccepted, recSelf.Code, "body: %s", recSelf.Body.String())
 	assert.Contains(t, recSelf.Body.String(), `"status":"ignored"`)
 
-	events, err = rawStore.ListTriggerEvents(ctx, store.TriggerEventFilter{ProjectID: proj.ID})
+	events, err = rawStore.ListTriggerEvents(ctx, store.TriggerEventFilter{ProjectID: proj.ID}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
-	assert.Len(t, events, 1, "self-actor delivery must not enqueue a second event")
+	assert.Len(t, events.Items, 1, "self-actor delivery must not enqueue a second event")
 }
