@@ -42,6 +42,9 @@ func (s *Server) setTestAuthzService(a *AuthzService) {
 		d.SetAuthzService(a)
 	}
 	if s.previewService != nil || s.capabilitiesService != nil || s.governanceService != nil {
+		if s.previewService != nil {
+			s.previewService.Close()
+		}
 		s.initBoundaryServices()
 	}
 }
