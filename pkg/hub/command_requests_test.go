@@ -2486,3 +2486,79 @@ func TestCommandRequests_RepostAfterExpiredUnsweptEmitsExpiredAudit(t *testing.T
 		}
 	}
 }
+
+// TestCommandRequests_DirectConversationRefDefaultsApprover verifies that
+// targeting a 1:1 DM via conv:<dm-id> without --approver defaults the approver
+// to the DM's human participant, while a mismatched --approver or a group
+// conversation without --approver is still refused (ptone/scion#10982).
+func TestCommandRequests_DirectConversationRefDefaultsApprover(t *testing.T) {
+	f := newCommandRequestsFixture(t, true)
+	ctx := context.Background()
+
+	dmKey, err := messages.DMConversationKey("agent", f.agent.ID, "user", f.alice.ID)
+	require.NoError(t, err)
+	projID := f.project.ID
+	dmConv := &store.Conversation{
+		ID:          api.NewUUID(),
+		ProjectID:   &projID,
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: dmKey,
+	}
+	require.NoError(t, f.store.CreateConversation(ctx, dmConv))
+	require.NoError(t, f.store.AddParticipant(ctx, &store.ConversationParticipant{ConversationID: dmConv.ID, PrincipalKind: "agent", PrincipalID: f.agent.ID}))
+	require.NoError(t, f.store.AddParticipant(ctx, &store.ConversationParticipant{ConversationID: dmConv.ID, PrincipalKind: "user", PrincipalID: f.alice.ID}))
+
+	// 1. 1:1 DM via conv:<dm-id> without --approver -> 200, approver defaults to Alice.
+	rrDM := f.doAgentJSON(t, http.MethodPost, "/api/v1/agents/"+f.agent.ID+"/outbound-message", OutboundMessageRequest{
+		ConversationRef: "conv:" + dmConv.ID,
+		CommandRequest: &messages.CommandRequestInput{
+			Key:    "dm-conv-default",
+			Script: "echo from-dm-conv\n",
+		},
+	})
+	require.Equal(t, http.StatusOK, rrDM.Code, rrDM.Body.String())
+	var sendResp struct {
+		CommandRequest *messages.CommandRequestSendResult `json:"command_request"`
+	}
+	require.NoError(t, json.Unmarshal(rrDM.Body.Bytes(), &sendResp))
+	require.NotNil(t, sendResp.CommandRequest)
+
+	row, err := f.store.GetCommandRequest(ctx, sendResp.CommandRequest.RowID)
+	require.NoError(t, err)
+	assert.Equal(t, f.alice.ID, row.ApproverUserID)
+
+	// 2. 1:1 DM via conv:<dm-id> with mismatched --approver -> 400.
+	rrWrongApprover := f.doAgentJSON(t, http.MethodPost, "/api/v1/agents/"+f.agent.ID+"/outbound-message", OutboundMessageRequest{
+		ConversationRef: "conv:" + dmConv.ID,
+		CommandRequest: &messages.CommandRequestInput{
+			Key:      "dm-conv-wrong-approver",
+			Script:   "echo mismatch\n",
+			Approver: "@" + f.bob.Email,
+		},
+	})
+	assert.Equal(t, http.StatusBadRequest, rrWrongApprover.Code, rrWrongApprover.Body.String())
+	assert.Contains(t, rrWrongApprover.Body.String(), "must match the DM recipient")
+
+	// 3. Group conversation with only one human participant still requires --approver.
+	singleHumanGroup := &store.Conversation{
+		ID:          api.NewUUID(),
+		ProjectID:   &projID,
+		Kind:        "group",
+		Surface:     "native",
+		DisplayName: "solo-human-group",
+	}
+	require.NoError(t, f.store.CreateConversation(ctx, singleHumanGroup))
+	require.NoError(t, f.store.AddParticipant(ctx, &store.ConversationParticipant{ConversationID: singleHumanGroup.ID, PrincipalKind: "agent", PrincipalID: f.agent.ID}))
+	require.NoError(t, f.store.AddParticipant(ctx, &store.ConversationParticipant{ConversationID: singleHumanGroup.ID, PrincipalKind: "user", PrincipalID: f.alice.ID}))
+
+	rrGroupNoApprover := f.doAgentJSON(t, http.MethodPost, "/api/v1/agents/"+f.agent.ID+"/outbound-message", OutboundMessageRequest{
+		ConversationRef: "conv:" + singleHumanGroup.ID,
+		CommandRequest: &messages.CommandRequestInput{
+			Key:    "group-single-human-no-app",
+			Script: "echo group\n",
+		},
+	})
+	assert.Equal(t, http.StatusBadRequest, rrGroupNoApprover.Code, rrGroupNoApprover.Body.String())
+	assert.Contains(t, rrGroupNoApprover.Body.String(), "--approver")
+}

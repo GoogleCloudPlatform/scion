@@ -395,14 +395,18 @@ Examples:
 		msgSecretRequestsPayload = nil
 		msgCommandReqPayload = nil
 		agentTarget := agentName != "" || (convRef != nil && convRef.Kind == messaging.RefAgent)
-		convTarget := convRef != nil && (convRef.Kind == messaging.RefConversation || convRef.Kind == messaging.RefThread)
+		// A #thread ref is always a thread and requires --approver; a conv:<id>
+		// ref may be a 1:1 DM (where the hub defaults the approver to the DM's
+		// human participant) or a group conversation (where the hub refuses
+		// missing --approver), so conv:<id> is resolved server-side.
+		threadTarget := convRef != nil && convRef.Kind == messaging.RefThread
 		if err := validateDecisionFlags(agentTarget, len(groupRecipients) > 0); err != nil {
 			return err
 		}
 		if err := validateSecretRequestFlags(agentTarget, len(groupRecipients) > 0); err != nil {
 			return err
 		}
-		if err := validateCommandRequestFlags(agentTarget, len(groupRecipients) > 0, convTarget); err != nil {
+		if err := validateCommandRequestFlags(agentTarget, len(groupRecipients) > 0, threadTarget); err != nil {
 			return err
 		}
 		if decisionsRequested() {
@@ -2166,14 +2170,14 @@ func init() {
 	messageCmd.Flags().StringArrayVar(&msgSecretRequests, "secret-request", nil, "Request an agent-scoped secret key from a user or conversation (repeatable; defaults to type on_demand; agents only; needs the hub.agent_secrets experiment). The body becomes the optional intro")
 	messageCmd.Flags().StringVar(&msgSecretDescription, "secret-description", "", "With a single --secret-request: description explaining what the secret is for")
 	messageCmd.Flags().StringVar(&msgSecretRequestFile, "secret-request-file", "", "Read secret request entries (JSON array of {key, description, type, target}; type defaults to on_demand — use environment only when a tool must find it in env at next restart, or file with target) from a file ('-' reads stdin, which then excludes --body-file -)")
-	messageCmd.Flags().StringVar(&msgCommandRequestKey, "command-request", "", "Propose a command to run in the approver's execution container (user DM or conversation with --approver; agents only; needs the hub.command_requests experiment)")
+	messageCmd.Flags().StringVar(&msgCommandRequestKey, "command-request", "", "Propose a command to run in the approver's execution container (user DM or group conversation/thread with --approver; agents only; needs the hub.command_requests experiment)")
 	messageCmd.Flags().StringVar(&msgCommandInline, "command", "", "With --command-request: inline shell command/script to propose")
 	messageCmd.Flags().StringVar(&msgCommandFile, "command-file", "", "With --command-request: read the proposed shell script from a file ('-' reads stdin, which then excludes --body-file -)")
 	messageCmd.Flags().StringVar(&msgCommandDescription, "description", "", "With --command-request: plain-text description of what the command does")
 	messageCmd.Flags().StringVar(&msgCommandWorkdir, "workdir", "", "With --command-request: absolute working directory inside the execution container (defaults to $HOME)")
 	messageCmd.Flags().StringVar(&msgCommandTimeout, "timeout", "", "With --command-request: execution timeout duration (e.g. 15m, 90s; default 10m, max 60m)")
 	messageCmd.Flags().BoolVar(&msgCommandShareOutput, "share-output", false, "With --command-request: ask the approver to share a redacted <= 4 KiB output tail back on completion")
-	messageCmd.Flags().StringVar(&msgCommandApprover, "approver", "", "With --command-request: named human approver (e.g. @alice@example.com); required when targeting a conversation or thread")
+	messageCmd.Flags().StringVar(&msgCommandApprover, "approver", "", "With --command-request: named human approver (e.g. @alice@example.com); required when targeting a group conversation or thread (defaults to the human participant in a 1:1 DM)")
 	messageCmd.Flags().BoolVar(&msgDecisionsUpdate, "update", false, "With --decisions/--decisions-file or --secret-request/--secret-request-file: replace items whose keys already exist (a new version each); without it, reusing an id or pending key is refused. To revise an unanswered set on one card, resend all still-pending keys of that set. To retire without a replacement, use 'scion decisions withdraw' or 'scion secret request withdraw'")
 
 	// Removed flags — kept (hidden) only so their use gets actionable
