@@ -75,10 +75,10 @@ type chatTriggerEmitInput struct {
 // chatTriggerRateLimiter enforces per-conversation and per-project token-bucket
 // rate limits on chat trigger event emission using Stage 1 §4 constants.
 type chatTriggerRateLimiter struct {
-	mu           sync.Mutex
-	convBuckets  map[string]*chatTokenBucket
-	projBuckets  map[string]*chatTokenBucket
-	lastPrune    time.Time
+	mu          sync.Mutex
+	convBuckets map[string]*chatTokenBucket
+	projBuckets map[string]*chatTokenBucket
+	lastPrune   time.Time
 }
 
 type chatTokenBucket struct {

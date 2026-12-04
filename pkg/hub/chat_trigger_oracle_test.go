@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/rulefacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -122,22 +123,6 @@ func doChatTriggerOracleReq(t *testing.T, srv *Server, user *store.User, method,
 	return rr
 }
 
-type countingChatTriggerStore struct {
-	store.Store
-	bindingLookups atomic.Int64
-	convLookups    atomic.Int64
-}
-
-func (c *countingChatTriggerStore) GetChatTriggerBindingByConversation(ctx context.Context, conversationID string) (*store.ChatTriggerBinding, error) {
-	c.bindingLookups.Add(1)
-	return c.Store.GetChatTriggerBindingByConversation(ctx, conversationID)
-}
-
-func (c *countingChatTriggerStore) GetConversation(ctx context.Context, id string) (*store.Conversation, error) {
-	c.convLookups.Add(1)
-	return c.Store.GetConversation(ctx, id)
-}
-
 // TestChatTriggerFlagOff_ZeroStoreReadsAndRoutes404 pins triggers-arch GO #2:
 // when hub.chat_triggers is off (even with hub.triggers on), binding routes
 // answer 404 and emitChatTriggerEvent performs zero store reads.
@@ -155,11 +140,23 @@ func TestChatTriggerFlagOff_ZeroStoreReadsAndRoutes404(t *testing.T) {
 	rr = doChatTriggerOracleReq(t, srv, owner, http.MethodDelete, bindPath+"/"+uuid.NewString(), nil)
 	assert.Equal(t, http.StatusNotFound, rr.Code)
 
-	// Construct a separate Server wrapping a counting store with hub.chat_triggers off
+	// Construct a separate Server wrapping a HookStore with hub.chat_triggers off
 	// and verify emitChatTriggerEvent performs zero store reads.
-	cs := &countingChatTriggerStore{Store: baseStore}
+	var bindingLookups atomic.Int64
+	var convLookups atomic.Int64
+	hs := &hubstorefakes.HookStore{
+		Store: baseStore,
+		OnGetChatTriggerBindingByConversation: func(ctx context.Context, conversationID string) (*store.ChatTriggerBinding, error) {
+			bindingLookups.Add(1)
+			return baseStore.GetChatTriggerBindingByConversation(ctx, conversationID)
+		},
+		OnGetConversation: func(ctx context.Context, id string) (*store.Conversation, error) {
+			convLookups.Add(1)
+			return baseStore.GetConversation(ctx, id)
+		},
+	}
 	flagOffSrv := &Server{
-		store:       cs,
+		store:       hs,
 		experiments: srv.experiments,
 	}
 	flagOffSrv.emitChatTriggerEvent(context.Background(), chatTriggerEmitInput{
@@ -170,8 +167,8 @@ func TestChatTriggerFlagOff_ZeroStoreReadsAndRoutes404(t *testing.T) {
 		SenderKind:     "user",
 		SenderID:       owner.ID,
 	})
-	assert.Equal(t, int64(0), cs.bindingLookups.Load(), "hub.chat_triggers off must perform zero binding lookups")
-	assert.Equal(t, int64(0), cs.convLookups.Load(), "hub.chat_triggers off must perform zero conversation lookups")
+	assert.Equal(t, int64(0), bindingLookups.Load(), "hub.chat_triggers off must perform zero binding lookups")
+	assert.Equal(t, int64(0), convLookups.Load(), "hub.chat_triggers off must perform zero conversation lookups")
 }
 
 // TestChatTriggerBinding_AuthzMatrix is the R4-1 oracle test for conversation

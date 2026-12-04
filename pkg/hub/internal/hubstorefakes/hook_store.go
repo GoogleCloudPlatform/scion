@@ -90,6 +90,7 @@ type HookStore struct {
 	OnGetAgentsByIDs                                   func(ctx context.Context, ids []string) (map[string]*store.Agent, error)
 	OnGetBrokerProjects                                func(ctx context.Context, brokerID string) ([]store.ProjectProvider, error)
 	OnGetBrokerSecret                                  func(ctx context.Context, brokerID string) (*store.BrokerSecret, error)
+	OnGetChatTriggerBindingByConversation              func(ctx context.Context, conversationID string) (*store.ChatTriggerBinding, error)
 	OnGetConversation                                  func(ctx context.Context, id string) (*store.Conversation, error)
 	OnGetConversationByExternalRef                     func(ctx context.Context, surface, externalRef string) (*store.Conversation, error)
 	OnGetConversationsByExternalRefs                   func(ctx context.Context, surface string, refs []string) (map[string]*store.Conversation, error)
@@ -1173,4 +1174,11 @@ func (h *HookStore) ListJiraProjectBindings(ctx context.Context, projectID strin
 		return h.OnListJiraProjectBindings(ctx, projectID)
 	}
 	return h.Store.ListJiraProjectBindings(ctx, projectID)
+}
+
+func (h *HookStore) GetChatTriggerBindingByConversation(ctx context.Context, conversationID string) (*store.ChatTriggerBinding, error) {
+	if h.OnGetChatTriggerBindingByConversation != nil && h.Fault.Active() {
+		return h.OnGetChatTriggerBindingByConversation(ctx, conversationID)
+	}
+	return h.Store.GetChatTriggerBindingByConversation(ctx, conversationID)
 }
