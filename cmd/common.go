@@ -1457,6 +1457,9 @@ func startAgentViaHubWithSecrets(cmd *cobra.Command, hubCtx *HubContext, agentNa
 		printDeleteInProgressWarnings(os.Stderr, err)
 		return wrapHubError(fmt.Errorf("failed to start agent via Hub: %w", err))
 	}
+	if resp == nil || (resp.EnvGather == nil && (resp.Agent == nil || (resp.Agent.ID == "" && resp.Agent.Slug == ""))) {
+		return wrapHubError(fmt.Errorf("failed to start agent '%s': Hub returned an empty response with no agent created", agentName))
+	}
 	// On `scion resume`, warn about config flags the hub does not apply to an
 	// existing agent reused in place (only once the hub has accepted the
 	// request). Exclude provisioning + GatherEnv because the env-gather branch
@@ -1565,7 +1568,10 @@ func startAgentViaHubWithSecrets(cmd *cobra.Command, hubCtx *HubContext, agentNa
 		// advisory warnings from the initial 202 response (deduplicated).
 		initialWarnings := resp.Warnings
 		resp = submitResp
-		if len(initialWarnings) > 0 && resp != nil {
+		if resp == nil || resp.Agent == nil || (resp.Agent.ID == "" && resp.Agent.Slug == "") {
+			return wrapHubError(fmt.Errorf("failed to start agent '%s': Hub returned an empty response after env submit with no agent created", agentName))
+		}
+		if len(initialWarnings) > 0 {
 			resp.Warnings = mergeUniqueWarnings(initialWarnings, resp.Warnings)
 		}
 	}
@@ -1666,6 +1672,10 @@ func startAgentViaHubWithSecrets(cmd *cobra.Command, hubCtx *HubContext, agentNa
 // not already shown as workspace notices); JSON output carries all of
 // resp.Warnings.
 func finishHubStart(hubCtx *HubContext, projectID, agentName string, resume, restarted bool, resp *hubclient.CreateAgentResponse, textWarnings []string, workspaceFinalized bool) error {
+	if resp == nil || resp.Agent == nil || (resp.Agent.ID == "" && resp.Agent.Slug == "") {
+		return wrapHubError(fmt.Errorf("failed to start agent '%s': Hub returned an empty response with no agent created", agentName))
+	}
+
 	// Decide whether to wait for the agent to reach running:
 	//   - after a workspace finalize, which dispatches the start;
 	//   - when the Hub accepted the create for an asynchronous launch;
@@ -1681,6 +1691,18 @@ func finishHubStart(hubCtx *HubContext, projectID, agentName string, resume, res
 		needWait = true
 	}
 	waitStart := time.Now()
+
+	// When we are not polling for a launch, verify the create response itself
+	// did not already report a failed agent or failed launch; otherwise
+	// scion start would print success and exit 0.
+	if !needWait && !workspaceFinalized {
+		if done, err := launchOutcome(agentName, resp.Agent, ""); done && err != nil {
+			for _, w := range textWarnings {
+				fmt.Fprintf(os.Stderr, "Warning: %s\n", w)
+			}
+			return err
+		}
+	}
 
 	finalAgent := resp.Agent
 	// notFollowed is set when the Hub accepted the launch but the wait could

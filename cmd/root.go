@@ -461,6 +461,9 @@ func showUsageForError(cmd *cobra.Command, err error, autoHelp bool) bool {
 	if isUsageError(err) {
 		return true
 	}
+	if isSilentUsageError(err) {
+		return false
+	}
 	if isAgentModeUnavailableError(err) {
 		return false
 	}
@@ -498,6 +501,23 @@ func asUsageError(err error) error {
 func isUsageError(err error) bool {
 	var ue *usageError
 	return errors.As(err, &ue)
+}
+
+// silentUsageError marks an argument or flag hint error (such as a misplaced
+// flag like `scion message --to`) that already provides targeted guidance and
+// should not dump the command's full usage block.
+type silentUsageError struct{ err error }
+
+func (e *silentUsageError) Error() string { return e.err.Error() }
+func (e *silentUsageError) Unwrap() error { return e.err }
+
+func newSilentUsageError(format string, a ...any) error {
+	return &silentUsageError{err: fmt.Errorf(format, a...)}
+}
+
+func isSilentUsageError(err error) bool {
+	var se *silentUsageError
+	return errors.As(err, &se)
 }
 
 func commandInSubtree(cmd *cobra.Command, name string) bool {

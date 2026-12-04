@@ -56,6 +56,7 @@ func cliClientTimezone() string {
 var msgInterrupt bool
 var msgAttach []string
 var msgWake bool
+var msgBody string
 var msgBodyFile string
 var msgWait string
 var msgWaitEnabled bool
@@ -176,6 +177,16 @@ func checkRemovedMessageFlags(cmd *cobra.Command) error {
 	return nil
 }
 
+// messageToFlagError returns a short targeted hint when a caller passes
+// `--to <target>` to `scion message`, without dumping the full usage block.
+func messageToFlagError(cmd *cobra.Command) error {
+	toVal, _ := cmd.Flags().GetString("to")
+	if toVal != "" {
+		return newSilentUsageError("'scion message' does not take --to; pass the recipient as the first positional argument: scion message %s <message>", toVal)
+	}
+	return newSilentUsageError("'scion message' does not take --to; pass the recipient as the first positional argument: scion message <recipient> <message> (e.g. conv:<uuid> or @<agent>)")
+}
+
 // messageCmd represents the message command
 var messageCmd = &cobra.Command{
 	Use:     "message [recipient] <message>",
@@ -273,6 +284,9 @@ Examples:
   scion message my-agent --body-file /path/to/message.txt
   echo "message with backticks" | scion message my-agent -`,
 	Args: func(cmd *cobra.Command, args []string) error {
+		if cmd.Flags().Changed("to") {
+			return messageToFlagError(cmd)
+		}
 		// Removed flags: reject here, in argument validation, so the command
 		// fails before any hook, project resolution or network call runs.
 		if cmd.Flags().Changed("raw") {
@@ -284,15 +298,22 @@ Examples:
 		if err := checkSpaceSeparatedWaitArg(cmd, args, true); err != nil {
 			return err
 		}
-		// --body-file provides the message, so we only need recipient.
+		// --message/-m or --body-file provides the message, so we only need recipient.
 		// With decisions or secret requests the body (the intro above the card) is optional.
 		bodyFile, _ := cmd.Flags().GetString("body-file")
+		withMessageFlag := cmd.Flags().Changed("message")
 		withDecisions := cmd.Flags().Changed("decisions") || cmd.Flags().Changed("decisions-file")
 		withSecretRequests := cmd.Flags().Changed("secret-request") || cmd.Flags().Changed("secret-request-file")
 		withCommandRequest := cmd.Flags().Changed("command-request")
-		if bodyFile != "" || withDecisions || withSecretRequests || withCommandRequest {
+		if withMessageFlag && bodyFile != "" {
+			return fmt.Errorf("--message/-m and --body-file are mutually exclusive")
+		}
+		if withMessageFlag || bodyFile != "" || withDecisions || withSecretRequests || withCommandRequest {
 			if len(args) < 1 {
 				return fmt.Errorf("recipient is required")
+			}
+			if len(args) > 1 && withMessageFlag {
+				return fmt.Errorf("--message/-m and positional message arguments are mutually exclusive")
 			}
 			if len(args) > 1 && bodyFile != "" {
 				return fmt.Errorf("--body-file and positional message arguments are mutually exclusive")
@@ -300,12 +321,15 @@ Examples:
 			return nil
 		}
 		if len(args) < 2 {
-			return fmt.Errorf("recipient and message are required unless --body-file is used")
+			return fmt.Errorf("recipient and message are required unless --message/-m or --body-file is used")
 		}
 		return nil
 	},
 	ValidArgsFunction: getAgentNames,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if cmd.Flags().Changed("to") {
+			return messageToFlagError(cmd)
+		}
 		// Refuse removed flags with actionable errors.
 		// Broadcasting has been removed — tell callers to address recipients
 		// explicitly or use a group conversation instead.
@@ -351,7 +375,14 @@ Examples:
 			convRef = parsedRecip.convRef
 		}
 
-		// Validate --body-file conflicts
+		// Validate --message/-m and --body-file conflicts
+		withMessageFlag := cmd.Flags().Changed("message")
+		if withMessageFlag && msgBodyFile != "" {
+			return newUsageError("--message/-m and --body-file are mutually exclusive")
+		}
+		if withMessageFlag && len(args) > 1 {
+			return newUsageError("--message/-m and positional message arguments are mutually exclusive")
+		}
 		if msgBodyFile != "" && len(args) > 1 {
 			return newUsageError("--body-file and positional message arguments are mutually exclusive")
 		}
@@ -397,11 +428,15 @@ Examples:
 			msgCommandReqPayload = payload
 		}
 
-		// Resolve body from --body-file or stdin
+		// Resolve body from --message/-m, --body-file, or stdin
 		var err error
-		message, err = resolveMessageBody(msgBodyFile, message)
-		if err != nil {
-			return err
+		if withMessageFlag {
+			message = msgBody
+		} else {
+			message, err = resolveMessageBody(msgBodyFile, message)
+			if err != nil {
+				return err
+			}
 		}
 		// ptone/scion#5132: rewrite "@agent:<slug>" mentions to "@<slug>"
 		// before sending, so the body renders by convention and the
@@ -1214,6 +1249,16 @@ func parseRecipientArg(recipient string) (recipientArg, error) {
 	// Try parsing as an S4 conversation reference first.
 	// This catches conv:<uuid>, @<agent-slug>, @<email>, #<thread>.
 	if ref, err := messaging.ParseReference(recipient); err == nil {
+		// Normalize @<agent> names to lowercase slugs to match Hub storage
+		// (consistent with bare agent names, agent:<name>, and group[...]).
+		if ref.Kind == messaging.RefAgent {
+			slug := api.Slugify(ref.Value)
+			if slug == "" {
+				return recipientArg{}, newUsageError("invalid agent reference %q: agent name must contain at least one letter or digit", recipient)
+			}
+			ref.Value = slug
+			ref.Raw = "@" + slug
+		}
 		// DEF-138: conv:<uuid> and #<thread> are now fully supported.
 		// Delivery routing through explicit conversation assertion
 		// (P-1..P-3) means the conversation_id survives to the
@@ -2114,6 +2159,7 @@ func init() {
 	messageCmd.Flags().Lookup("wait").NoOptDefVal = messageWaitDefaultSentinel
 	messageCmd.Flags().StringArrayVar(&msgArtifacts, "artifact", nil, "Reference a published artifact (work product to review, version or find later; use --attach for a file that is part of this message) (scion://artifact/<id>[@<seq>]), repeatable, at most 10. The reference is added to the message text and the recipient is shown how to fetch it; the hub attaches only artifacts you can read.")
 	messageCmd.Flags().StringArrayVar(&msgAttach, "attach", nil, "Attach a file as part of this message, repeatable (use --artifact for work product to review, version or find later). Files exceeding the hub's per-file size limit for the active attachment path are refused before uploading or staging. When the hub stores attachments as artifacts, the file is uploaded and an agent recipient gets it in ~/.scion/inbox/<message-id>/; HTML and SVG are refused. Otherwise use paths under /workspace or /scion-volumes (bare relative paths resolve to /workspace); attachments the hub cannot read are reported as warnings after an agent's send.")
+	messageCmd.Flags().StringVarP(&msgBody, "message", "m", "", "Message body (alternative to positional args or --body-file)")
 	messageCmd.Flags().StringVar(&msgBodyFile, "body-file", "", "Read message body from a file instead of positional args ('-' reads stdin; trailing CR/LF characters are trimmed)")
 	messageCmd.Flags().StringVar(&msgDecisions, "decisions", "", "Send a decision prompt: a JSON array of decisions for a user or conversation to answer (agents only; needs the web.decisions experiment). The body becomes the optional intro")
 	messageCmd.Flags().StringVar(&msgDecisionsFile, "decisions-file", "", "Read the --decisions JSON from a file ('-' reads stdin, which then excludes --body-file -)")
@@ -2132,6 +2178,7 @@ func init() {
 
 	// Removed flags — kept (hidden) only so their use gets actionable
 	// guidance instead of an unknown-flag error. See Args and RunE.
+	messageCmd.Flags().String("to", "", "Not a flag: pass the recipient as the first positional argument")
 	messageCmd.Flags().BoolP("broadcast", "b", false, "Removed: address recipients explicitly or use a group conversation instead")
 	messageCmd.Flags().BoolP("all", "a", false, "Removed: address recipients explicitly or use a group conversation instead")
 	messageCmd.Flags().String("in", "", "Removed: use 'scion schedule create --in' instead")
@@ -2143,7 +2190,8 @@ func init() {
 	messageCmd.Flags().String("thread-id", "", "Removed: address conversations with conv:<uuid> instead")
 	messageCmd.Flags().StringArray("cc", nil, "Removed: use group[...] addressing or body @mentions instead")
 
-	// Hide removed flags from help
+	// Hide removed and hint-only flags from help
+	_ = messageCmd.Flags().MarkHidden("to")
 	_ = messageCmd.Flags().MarkHidden("broadcast")
 	_ = messageCmd.Flags().MarkHidden("all")
 	_ = messageCmd.Flags().MarkHidden("in")

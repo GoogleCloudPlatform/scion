@@ -15,8 +15,11 @@
 package cmd
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/GoogleCloudPlatform/scion/pkg/version"
@@ -85,7 +88,38 @@ var versionCmd = &cobra.Command{
 	},
 }
 
+// formatRootVersionOutput renders the output for `scion --version` so it
+// matches `scion version` (supporting `--format json` and agent mode).
+func formatRootVersionOutput() string {
+	if isJSONOutput() {
+		result := map[string]interface{}{
+			"version":   version.Version,
+			"commit":    version.Commit,
+			"buildTime": version.BuildTime,
+			"short":     version.Short(),
+		}
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(result); err == nil {
+			return buf.String()
+		}
+	}
+	var b strings.Builder
+	if resolveMode() != ModeAgent {
+		b.WriteString(util.ColorFor(os.Stdout, util.GetBanner()))
+		b.WriteByte('\n')
+	}
+	b.WriteString(version.Get())
+	b.WriteByte('\n')
+	return b.String()
+}
+
 func init() {
 	rootCmd.AddCommand(versionCmd)
 	versionCmd.Flags().BoolVar(&checkUpdate, "check", false, "Check for available updates")
+
+	rootCmd.Version = version.Get()
+	cobra.AddTemplateFunc("scionVersionOutput", formatRootVersionOutput)
+	rootCmd.SetVersionTemplate("{{scionVersionOutput}}")
 }
