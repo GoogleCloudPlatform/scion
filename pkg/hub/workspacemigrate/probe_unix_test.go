@@ -68,11 +68,11 @@ func runTestGit(t *testing.T, dir string, args ...string) string {
 
 func TestParseLsRemoteOutput(t *testing.T) {
 	cases := []struct {
-		name         string
-		stdout       string
-		reqBranch    string
-		wantBranch   string
-		wantExists   bool
+		name       string
+		stdout     string
+		reqBranch  string
+		wantBranch string
+		wantExists bool
 	}{
 		{
 			name: "symref HEAD resolves custom default branch",
