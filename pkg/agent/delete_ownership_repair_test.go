@@ -14,8 +14,10 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/version"
 )
 
 // deleteRepairingRuntime embeds MockRuntime and implements
@@ -521,4 +523,449 @@ func TestResolveDeleteRepairCandidateHomes_EachContainmentLayerIndependently(t *
 			t.Fatalf("expected symlinked hubAgentDir to be rejected by agent-dir Lstat, got %v", homes)
 		}
 	})
+}
+
+func TestDeleteRepairAllowed(t *testing.T) {
+	const uid, gid = 1001, 1002
+	cases := []struct {
+		name  string
+		owner agentHomeOwner
+		want  bool
+	}{
+		{"local backend, owner is the runtime", agentHomeOwner{backend: "local", uid: uid, gid: gid}, true},
+		{"default backend, owner is the runtime", agentHomeOwner{uid: uid, gid: gid}, true},
+		{"local backend, other uid", agentHomeOwner{backend: "local", uid: 1000, gid: gid}, false},
+		{"nfs, export owned by the runtime", agentHomeOwner{backend: "nfs", uid: uid, gid: gid}, true},
+		{"nfs, export uid differs", agentHomeOwner{backend: "nfs", uid: 1000, gid: gid}, false},
+		{"nfs, export gid differs", agentHomeOwner{backend: "nfs", uid: uid, gid: 1000}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := deleteRepairAllowed(tc.owner, uid, gid); got != tc.want {
+				t.Errorf("deleteRepairAllowed(%+v, %d, %d) = %v, want %v", tc.owner, uid, gid, got, tc.want)
+			}
+		})
+	}
+}
+
+// A process ID the platform cannot report (-1, e.g. on Windows) never
+// allows a repair, even when the owner carries the same value.
+func TestDeleteRepairAllowed_UnknownProcessIDs(t *testing.T) {
+	for _, tc := range []struct{ uid, gid int }{{-1, 1002}, {1001, -1}, {-1, -1}} {
+		owner := agentHomeOwner{backend: "local", uid: tc.uid, gid: tc.gid}
+		if deleteRepairAllowed(owner, tc.uid, tc.gid) {
+			t.Errorf("deleteRepairAllowed(%+v, %d, %d) = true, want false", owner, tc.uid, tc.gid)
+		}
+	}
+}
+
+// writeNFSWorkspaceSettings makes the global settings (HOME/.scion) declare
+// the nfs workspace backend owned by uid:gid.
+func writeNFSWorkspaceSettings(t *testing.T, uid, gid int) {
+	t.Helper()
+	dir := filepath.Join(os.Getenv("HOME"), ".scion")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir settings dir: %v", err)
+	}
+	settings := fmt.Sprintf(`schema_version: "1"
+server:
+  project_storage:
+    backend: nfs
+    nfs:
+      uid: %d
+      gid: %d
+`, uid, gid)
+	if err := os.WriteFile(filepath.Join(dir, "settings.yaml"), []byte(settings), 0o644); err != nil {
+		t.Fatalf("write settings: %v", err)
+	}
+}
+
+// deleteFailingUntilRepaired makes the first removal fail with a foreign
+// owner until the returned flag is set.
+func deleteFailingUntilRepaired(t *testing.T, homeDir string) *bool {
+	t.Helper()
+	repaired := new(bool)
+	origRemove := agentFilesRemoveAll
+	setSeam(t, &agentFilesRemoveAll, func(rootDir, rel string) error {
+		if !*repaired {
+			return &AgentFilesOwnershipError{
+				Path:       filepath.Join(homeDir, ".copilot", "hooks", "scion.json"),
+				OwnerPath:  filepath.Join(homeDir, ".copilot", "hooks"),
+				OwnerUID:   0,
+				OwnerGID:   0,
+				ProcessUID: os.Getuid(),
+				ProcessGID: os.Getgid(),
+				Err:        &fs.PathError{Op: "RemoveAll", Path: "alpha", Err: fs.ErrPermission},
+			}
+		}
+		return origRemove(rootDir, rel)
+	})
+	return repaired
+}
+
+// runtimeUID and runtimeGID are the ids the nfs tests make the delete repair
+// see for the process (fixedNonRootProcessIDs), so the tests do not depend
+// on the runner's ids (uid or gid 0 maps to the nfs default owner).
+const runtimeUID, runtimeGID = 4242, 4343
+
+func fixedNonRootProcessIDs(t *testing.T) {
+	t.Helper()
+	setSeam(t, &agentFilesProcessUID, func() int { return runtimeUID })
+	setSeam(t, &agentFilesProcessGID, func() int { return runtimeGID })
+}
+
+func TestDeleteTarget_NFSExportOwnedByRuntimeRepairsAndRetries(t *testing.T) {
+	fixedNonRootProcessIDs(t)
+	projectDir, agentDir, homeDir := setupDeleteRepairProject(t, "alpha", `{"image":"scion-agent:local"}`)
+	writeNFSWorkspaceSettings(t, runtimeUID, runtimeGID)
+	repaired := deleteFailingUntilRepaired(t, homeDir)
+
+	rt := &deleteRepairingRuntime{
+		MockRuntime: &runtime.MockRuntime{},
+		localImages: map[string]bool{"scion-agent:local": true},
+		onRepair: func(runtime.AgentHomeOwnershipRepair) error {
+			*repaired = true
+			return nil
+		},
+	}
+	_, err := NewManager(rt).DeleteTarget(context.Background(), "alpha", "", runtime.RunRef{}, true, projectDir, false)
+	if err != nil {
+		t.Fatalf("DeleteTarget failed after repair: %v", err)
+	}
+	if len(rt.repairs) != 1 {
+		t.Fatalf("repairs = %d, want 1", len(rt.repairs))
+	}
+	if r := rt.repairs[0]; r.HomeDir != homeDir || r.UID != runtimeUID || r.GID != runtimeGID {
+		t.Errorf("repair = %+v, want home %s owned by %d:%d", r, homeDir, runtimeUID, runtimeGID)
+	}
+	if _, statErr := os.Stat(agentDir); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Errorf("expected agentDir %s to be removed, stat err = %v", agentDir, statErr)
+	}
+}
+
+func TestDeleteTarget_NFSExportGroupNotRuntimeSkipsRepair(t *testing.T) {
+	fixedNonRootProcessIDs(t)
+	projectDir, agentDir, homeDir := setupDeleteRepairProject(t, "alpha", `{"image":"scion-agent:local"}`)
+	writeNFSWorkspaceSettings(t, runtimeUID, runtimeGID+1)
+	deleteFailingUntilRepaired(t, homeDir)
+
+	rt := &deleteRepairingRuntime{
+		MockRuntime: &runtime.MockRuntime{},
+		localImages: map[string]bool{"scion-agent:local": true},
+	}
+	_, err := NewManager(rt).DeleteTarget(context.Background(), "alpha", "", runtime.RunRef{}, true, projectDir, false)
+	if err == nil || !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("DeleteTarget err = %v, want a permission error", err)
+	}
+	if len(rt.repairs) != 0 {
+		t.Errorf("repairs = %d, want 0: the export's group is not the runtime's", len(rt.repairs))
+	}
+	if _, statErr := os.Stat(agentDir); statErr != nil {
+		t.Errorf("agentDir should remain when the repair is skipped: %v", statErr)
+	}
+}
+
+// countingListRuntime returns a MockRuntime whose List calls are counted.
+func countingListRuntime(entries []api.AgentInfo, lists *int) *runtime.MockRuntime {
+	entryGone := false
+	return &runtime.MockRuntime{
+		ListFunc: func(_ context.Context, filter map[string]string) ([]api.AgentInfo, error) {
+			*lists++
+			if entryGone || filter["scion.name"] != "alpha" {
+				return nil, nil
+			}
+			return entries, nil
+		},
+		DeleteFunc: func(context.Context, runtime.RunRef) error {
+			entryGone = true
+			return nil
+		},
+	}
+}
+
+// A Hub-started agent has no image in scion-agent.json, and the project's
+// harness configs name the image without the hub's image_registry, so neither
+// is present locally. The broker attaches the image of the runtime entry it
+// resolved; the repair uses it, and DeleteTarget lists nothing.
+func TestDeleteTarget_RepairUsesResolvedEntryImageWithoutListing(t *testing.T) {
+	projectDir, agentDir, homeDir := setupDeleteRepairProject(t, "alpha", `{"harness":"copilot"}`)
+	repaired := deleteFailingUntilRepaired(t, homeDir)
+
+	const fullImage = "registry.example/scion/scion-copilot:latest"
+	lists := 0
+	rt := &deleteRepairingRuntime{
+		MockRuntime: countingListRuntime([]api.AgentInfo{
+			{ContainerID: "c1", Name: "alpha", Image: "registry.example/scion/scion-claude:latest"},
+		}, &lists),
+		localImages: map[string]bool{fullImage: true, "registry.example/scion/scion-claude:latest": true},
+		onRepair: func(runtime.AgentHomeOwnershipRepair) error {
+			*repaired = true
+			return nil
+		},
+	}
+	ctx := api.ContextWithDeleteRuntimeImage(context.Background(), fullImage)
+	_, err := NewManager(rt).DeleteTarget(ctx, "alpha", "", runtime.RunRef{ID: "c1"}, true, projectDir, false)
+	if err != nil {
+		t.Fatalf("DeleteTarget failed after repair: %v", err)
+	}
+	if lists != 0 {
+		t.Errorf("Runtime.List calls = %d, want 0: DeleteTarget never re-resolves", lists)
+	}
+	if len(rt.repairs) != 1 {
+		t.Fatalf("repairs = %d, want 1", len(rt.repairs))
+	}
+	if got := rt.repairs[0].Image; got != fullImage {
+		t.Errorf("repair Image = %q, want the resolved entry's image %q", got, fullImage)
+	}
+	if _, statErr := os.Stat(agentDir); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Errorf("expected agentDir %s to be removed, stat err = %v", agentDir, statErr)
+	}
+}
+
+// On a runtime without the ownership repair (Kubernetes, Cloud Run, ...) a
+// file-deleting DeleteTarget with a container ID makes no Runtime.List call.
+func TestDeleteTarget_NonRepairerRuntimeMakesNoListCall(t *testing.T) {
+	projectDir, agentDir, _ := setupDeleteRepairProject(t, "alpha", `{"harness":"copilot"}`)
+	lists := 0
+	rt := countingListRuntime([]api.AgentInfo{{ContainerID: "c1", Name: "alpha", Image: "img"}}, &lists)
+	if _, err := NewManager(rt).DeleteTarget(context.Background(), "alpha", "", runtime.RunRef{ID: "c1"}, true, projectDir, false); err != nil {
+		t.Fatalf("DeleteTarget: %v", err)
+	}
+	if lists != 0 {
+		t.Errorf("Runtime.List calls = %d, want 0", lists)
+	}
+	if _, statErr := os.Stat(agentDir); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Errorf("expected agentDir %s to be removed, stat err = %v", agentDir, statErr)
+	}
+}
+
+// Delete lists the runtime once to resolve the entry and hands that entry's
+// image to the repair; it does not list again.
+func TestDelete_ListsOnceAndRepairsWithEntryImage(t *testing.T) {
+	projectDir, agentDir, homeDir := setupDeleteRepairProject(t, "alpha", `{"harness":"copilot"}`)
+	repaired := deleteFailingUntilRepaired(t, homeDir)
+
+	const fullImage = "registry.example/scion/scion-copilot:latest"
+	lists := 0
+	rt := &deleteRepairingRuntime{
+		MockRuntime: countingListRuntime([]api.AgentInfo{{ContainerID: "c1", Name: "alpha", ProjectID: "p1", Image: fullImage}}, &lists),
+		localImages: map[string]bool{fullImage: true},
+		onRepair: func(runtime.AgentHomeOwnershipRepair) error {
+			*repaired = true
+			return nil
+		},
+	}
+	if _, err := NewManager(rt).Delete(context.Background(), "alpha", true, projectDir, "p1", false); err != nil {
+		t.Fatalf("Delete failed after repair: %v", err)
+	}
+	if lists != 1 {
+		t.Errorf("Runtime.List calls = %d, want 1", lists)
+	}
+	if len(rt.repairs) != 1 || rt.repairs[0].Image != fullImage {
+		t.Fatalf("repairs = %+v, want one on %q", rt.repairs, fullImage)
+	}
+	if _, statErr := os.Stat(agentDir); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Errorf("expected agentDir %s to be removed, stat err = %v", agentDir, statErr)
+	}
+}
+
+// writeHarnessRegistrySettings makes the global settings name the copilot
+// harness image without a registry, with image_registry set when registry
+// is not empty.
+func writeHarnessRegistrySettings(t *testing.T, registry string) {
+	t.Helper()
+	dir := filepath.Join(os.Getenv("HOME"), ".scion")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir settings dir: %v", err)
+	}
+	settings := "schema_version: \"1\"\n"
+	if registry != "" {
+		settings += "image_registry: " + registry + "\n"
+	}
+	settings += "default_harness_config: copilot\nharness_configs:\n  copilot:\n    harness: copilot\n    image: scion-copilot:latest\n"
+	if err := os.WriteFile(filepath.Join(dir, "settings.yaml"), []byte(settings), 0o644); err != nil {
+		t.Fatalf("write settings: %v", err)
+	}
+}
+
+// A retried delete (or an orphaned directory) has no container, so there is
+// no entry image; scion-agent.json records none either. Only the
+// registry-qualified harness image exists locally, and the repair must find
+// it whether image_registry comes from settings or from the node env.
+func TestDeleteTarget_ContainerlessRepairAppliesImageRegistry(t *testing.T) {
+	const fullImage = "registry.example/scion/scion-copilot:latest"
+	for _, tc := range []struct {
+		name, settingsRegistry, envRegistry string
+	}{
+		{"settings image_registry", "registry.example/scion", ""},
+		{"SCION_IMAGE_REGISTRY", "", "registry.example/scion"},
+		{"env beats settings", "other.example/elsewhere", "registry.example/scion"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SCION_IMAGE_REGISTRY", tc.envRegistry)
+			projectDir, agentDir, homeDir := setupDeleteRepairProject(t, "alpha", `{"harness":"copilot"}`)
+			writeHarnessRegistrySettings(t, tc.settingsRegistry)
+			repaired := deleteFailingUntilRepaired(t, homeDir)
+			rt := &deleteRepairingRuntime{
+				MockRuntime: &runtime.MockRuntime{},
+				localImages: map[string]bool{fullImage: true},
+				onRepair: func(runtime.AgentHomeOwnershipRepair) error {
+					*repaired = true
+					return nil
+				},
+			}
+			if _, err := NewManager(rt).DeleteTarget(context.Background(), "alpha", "", runtime.RunRef{}, true, projectDir, false); err != nil {
+				t.Fatalf("DeleteTarget failed: %v (image checks %v)", err, rt.imageChecks)
+			}
+			if len(rt.repairs) != 1 || rt.repairs[0].Image != fullImage {
+				t.Fatalf("repairs = %+v, want one on %q (image checks %v)", rt.repairs, fullImage, rt.imageChecks)
+			}
+			if _, statErr := os.Stat(agentDir); !errors.Is(statErr, fs.ErrNotExist) {
+				t.Errorf("expected agentDir %s to be removed, stat err = %v", agentDir, statErr)
+			}
+		})
+	}
+}
+
+// The entry image (a per-agent --image or the Hub's image tag) is tried
+// before the harness-config images, and an image that reads as a flag is
+// never checked.
+func TestResolveDeleteRepairImage_OrderAndFlagLikeImages(t *testing.T) {
+	t.Setenv("SCION_IMAGE_REGISTRY", "registry.example/scion")
+	settings := &config.VersionedSettings{
+		DefaultHarnessConfig: "copilot",
+		HarnessConfigs:       map[string]config.HarnessConfigEntry{"copilot": {Image: "scion-copilot:latest"}},
+	}
+	rt := &deleteRepairingRuntime{
+		MockRuntime: &runtime.MockRuntime{},
+		localImages: map[string]bool{
+			"custom/agent:v2": true,
+			"registry.example/scion/scion-copilot:latest": true,
+			"--privileged": true,
+		},
+	}
+	if got := resolveDeleteRepairImage(context.Background(), rt, "", "--privileged", "custom/agent:v2", settings); got != "custom/agent:v2" {
+		t.Errorf("image = %q, want the entry image custom/agent:v2", got)
+	}
+	for _, img := range rt.imageChecks {
+		if img == "--privileged" {
+			t.Errorf("flag-like image %q was checked", img)
+		}
+	}
+	rt.imageChecks = nil
+	if got := resolveDeleteRepairImage(context.Background(), rt, "", "", "", settings); got != "registry.example/scion/scion-copilot:latest" {
+		t.Errorf("image = %q, want the registry-qualified harness image (checks %v)", got, rt.imageChecks)
+	}
+}
+
+// As a Hub lays it out: the agent directory has no scion-agent.json, the
+// harness config lives in the global harness-configs/ directory and names
+// the bare image, and image_registry is set in settings. With the container
+// gone, the repair finds the registry-qualified image from that directory.
+func TestDeleteTarget_ContainerlessRepairUsesHarnessConfigDirWithRegistry(t *testing.T) {
+	t.Setenv("SCION_IMAGE_REGISTRY", "")
+	const fullImage = "registry.example/scion/scion-copilot:latest"
+	projectDir, agentDir, homeDir := setupDeleteRepairProject(t, "alpha", "")
+	global := filepath.Join(os.Getenv("HOME"), ".scion")
+	hcDir := filepath.Join(global, "harness-configs", "copilot")
+	if err := os.MkdirAll(hcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hcDir, "config.yaml"), []byte("harness: copilot\nimage: scion-copilot:latest\nuser: scion\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(global, "settings.yaml"), []byte("schema_version: \"1\"\nimage_registry: registry.example/scion\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repaired := deleteFailingUntilRepaired(t, homeDir)
+	rt := &deleteRepairingRuntime{
+		MockRuntime: &runtime.MockRuntime{},
+		localImages: map[string]bool{fullImage: true},
+		onRepair: func(runtime.AgentHomeOwnershipRepair) error {
+			*repaired = true
+			return nil
+		},
+	}
+	if _, err := NewManager(rt).DeleteTarget(context.Background(), "alpha", "", runtime.RunRef{}, true, projectDir, false); err != nil {
+		t.Fatalf("DeleteTarget failed: %v (image checks %v)", err, rt.imageChecks)
+	}
+	if len(rt.repairs) != 1 || rt.repairs[0].Image != fullImage {
+		t.Fatalf("repairs = %+v, want one on %q (image checks %v)", rt.repairs, fullImage, rt.imageChecks)
+	}
+	if _, statErr := os.Stat(agentDir); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Errorf("expected agentDir %s to be removed, stat err = %v", agentDir, statErr)
+	}
+}
+
+// A start may also have applied an image_tag: the version default of a
+// release build, or a SCION_IMAGE_TAG value. With the container gone and only
+// the tagged image cached, the repair finds it from the bare harness image.
+func TestDeleteTarget_ContainerlessRepairAppliesImageTag(t *testing.T) {
+	for _, tc := range []struct {
+		name, binaryVersion, envTag, registry, want string
+	}{
+		{"release version default with image_registry", "nightly-20261201", "", "registry.example/scion",
+			"registry.example/scion/scion-copilot:nightly-20261201"},
+		{"SCION_IMAGE_TAG without image_registry", "", "custom-1", "",
+			"scion-copilot:custom-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setSeam(t, &version.Version, tc.binaryVersion)
+			t.Setenv("SCION_IMAGE_TAG", tc.envTag)
+			t.Setenv("SCION_IMAGE_REGISTRY", "")
+			projectDir, agentDir, homeDir := setupDeleteRepairProject(t, "alpha", "")
+			global := filepath.Join(os.Getenv("HOME"), ".scion")
+			hcDir := filepath.Join(global, "harness-configs", "copilot")
+			if err := os.MkdirAll(hcDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(hcDir, "config.yaml"), []byte("harness: copilot\nimage: scion-copilot:latest\nuser: scion\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			settings := "schema_version: \"1\"\n"
+			if tc.registry != "" {
+				settings += "image_registry: " + tc.registry + "\n"
+			}
+			if err := os.WriteFile(filepath.Join(global, "settings.yaml"), []byte(settings), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			repaired := deleteFailingUntilRepaired(t, homeDir)
+			rt := &deleteRepairingRuntime{
+				MockRuntime: &runtime.MockRuntime{},
+				localImages: map[string]bool{tc.want: true},
+				onRepair: func(runtime.AgentHomeOwnershipRepair) error {
+					*repaired = true
+					return nil
+				},
+			}
+			if _, err := NewManager(rt).DeleteTarget(context.Background(), "alpha", "", runtime.RunRef{}, true, projectDir, false); err != nil {
+				t.Fatalf("DeleteTarget failed: %v (image checks %v)", err, rt.imageChecks)
+			}
+			if len(rt.repairs) != 1 || rt.repairs[0].Image != tc.want {
+				t.Fatalf("repairs = %+v, want one on %q (image checks %v)", rt.repairs, tc.want, rt.imageChecks)
+			}
+			if _, statErr := os.Stat(agentDir); !errors.Is(statErr, fs.ErrNotExist) {
+				t.Errorf("expected agentDir %s to be removed, stat err = %v", agentDir, statErr)
+			}
+		})
+	}
+}
+
+// A development build with no image_tag set tries no tagged image.
+func TestResolveDeleteRepairImage_DevBuildTriesNoTaggedImage(t *testing.T) {
+	setSeam(t, &version.Version, "")
+	t.Setenv("SCION_IMAGE_TAG", "")
+	t.Setenv("SCION_IMAGE_REGISTRY", "registry.example/scion")
+	t.Setenv("HOME", t.TempDir())
+	settings := &config.VersionedSettings{
+		HarnessConfigs: map[string]config.HarnessConfigEntry{"copilot": {Image: "scion-copilot:latest"}},
+	}
+	rt := &deleteRepairingRuntime{MockRuntime: &runtime.MockRuntime{}}
+	if got := resolveDeleteRepairImage(context.Background(), rt, "", "", "", settings); got != "" {
+		t.Errorf("image = %q, want none", got)
+	}
+	want := []string{"scion-copilot:latest", "registry.example/scion/scion-copilot:latest"}
+	if len(rt.imageChecks) != len(want) || rt.imageChecks[0] != want[0] || rt.imageChecks[1] != want[1] {
+		t.Errorf("image checks = %v, want %v", rt.imageChecks, want)
+	}
 }
