@@ -257,10 +257,11 @@ type JiraProjectLinkMutation struct {
 
 // JiraProjectLinkMutationResult is returned by MutateJiraProjectLink.
 type JiraProjectLinkMutationResult struct {
-	Link    *JiraProjectLink
-	Binding *JiraProjectBinding // populated for JiraLinkMutationBind
-	Created bool                // true when Bind inserted a new binding row
-	Updated bool                // true when Bind updated an existing old-cloud binding row in place
+	Link                    *JiraProjectLink
+	Binding                 *JiraProjectBinding // populated for JiraLinkMutationBind
+	Created                 bool                // true when Bind inserted a new binding row
+	Updated                 bool                // true when Bind updated an existing old-cloud binding row in place
+	PreviousTriggersEnabled bool                // populated for JiraLinkMutationSetTriggersEnabled from the locked row
 }
 
 // JiraProjectLinkStore defines persistence operations for Jira project links,

@@ -1142,6 +1142,7 @@ func TestJiraProjectLinkStore_TargetedBindingQueriesAndTriggersEnabledMutation(t
 		TriggersEnabled: true,
 	})
 	require.NoError(t, err)
+	assert.False(t, resOn.PreviousTriggersEnabled)
 	assert.True(t, resOn.Link.TriggersEnabled)
 	assert.True(t, resOn.Link.Updated.After(before.Updated))
 
@@ -1150,6 +1151,7 @@ func TestJiraProjectLinkStore_TargetedBindingQueriesAndTriggersEnabledMutation(t
 		TriggersEnabled: false,
 	})
 	require.NoError(t, err)
+	assert.True(t, resOff.PreviousTriggersEnabled)
 	assert.False(t, resOff.Link.TriggersEnabled)
 	assert.True(t, resOff.Link.Updated.After(resOn.Link.Updated))
 }

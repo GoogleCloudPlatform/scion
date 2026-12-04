@@ -458,12 +458,6 @@ func (s *Server) handlePutProjectJiraTriggerSettings(w http.ResponseWriter, r *h
 	ctx := r.Context()
 	var res *store.JiraProjectLinkMutationResult
 	err := s.store.WithTx(ctx, func(tx store.Store) error {
-		existing, txErr := tx.GetJiraProjectLink(ctx, project.ID)
-		if txErr != nil {
-			return txErr
-		}
-		beforeEnabled := existing.TriggersEnabled
-
 		mutRes, txErr := tx.MutateJiraProjectLink(ctx, project.ID, store.JiraProjectLinkMutation{
 			Kind:            store.JiraLinkMutationSetTriggersEnabled,
 			TriggersEnabled: *req.TriggersEnabled,
@@ -476,7 +470,7 @@ func (s *Server) handlePutProjectJiraTriggerSettings(w http.ResponseWriter, r *h
 			MutationType:  jiraTriggerSettingsAuditMutation,
 			TargetType:    jiraTriggerSettingsAuditTarget,
 			TargetID:      project.ID,
-			BeforeSummary: fmt.Sprintf("triggers_enabled=%t", beforeEnabled),
+			BeforeSummary: fmt.Sprintf("triggers_enabled=%t", mutRes.PreviousTriggersEnabled),
 			AfterSummary:  fmt.Sprintf("triggers_enabled=%t", mutRes.Link.TriggersEnabled),
 		}
 		auditActorFromContext(ctx).ApplyActor(rec)

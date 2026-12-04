@@ -970,6 +970,7 @@ func (s *JiraProjectLinkStore) MutateJiraProjectLink(
 			}, nil
 
 		case store.JiraLinkMutationSetTriggersEnabled:
+			prevTriggersEnabled := linkRow.TriggersEnabled
 			nextUpd := nextUpdatedStrict(linkRow.Updated, now)
 			updatedLink, err := client.JiraProjectLink.UpdateOneID(linkRow.ID).
 				SetTriggersEnabled(op.TriggersEnabled).
@@ -979,7 +980,8 @@ func (s *JiraProjectLinkStore) MutateJiraProjectLink(
 				return nil, fmt.Errorf("update jira project link triggers_enabled: %w", err)
 			}
 			return &store.JiraProjectLinkMutationResult{
-				Link: entJiraLinkToStore(updatedLink),
+				Link:                    entJiraLinkToStore(updatedLink),
+				PreviousTriggersEnabled: prevTriggersEnabled,
 			}, nil
 		}
 
