@@ -53,7 +53,7 @@ echo "## External names the pack cites (dependency triage: open each before subs
 grep -rEohI --exclude-dir=node_modules -- '(from|in|via) (the )?`?[a-z0-9-]+(-kit|-plugin|-pack|-tools)`?|`[a-z0-9-]+` (plugin|kit|pack)' "$PACK" | sort | uniq -c | sort -rn | head -20
 ROOT=$(cd "$PACK/.." && pwd)
 echo "Sibling packages next to the pack (same repo, same ref; likely referencable by URI):"
-find "$ROOT" -mindepth 1 -maxdepth 1 ! -name '.*' -exec basename -- {} \; | sort | sed 's/^/  /'
+find -H "$ROOT" -mindepth 1 -maxdepth 1 ! -name '.*' -exec basename -- {} \; | sort | sed 's/^/  /'
 
 echo
 echo "## Scripts (they often encode the prose they check; grep them for the same terms)"
@@ -63,6 +63,6 @@ echo
 echo "## Agents and rules (hand-port; importers rarely read foreign agent formats)"
 for subdir in agents rules; do
   if [[ -d "$PACK/$subdir" ]]; then
-    find "$PACK/$subdir" -mindepth 1 -maxdepth 1 ! -name '.*' -exec basename -- {} \; | sort | sed "s|^|  $subdir/|"
+    find -H "$PACK/$subdir" -mindepth 1 -maxdepth 1 ! -name '.*' -exec basename -- {} \; | sort | sed "s|^|  $subdir/|"
   fi
 done
