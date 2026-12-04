@@ -530,7 +530,7 @@ VALUES (?, ?, 'user:alice', 'agent:bot', 'retention harness', 'chat', false, fal
 	// may not land on the cutoff (it depends on the row count); this one
 	// always does, and is asserted on its own below.
 	tieID := uuid.NewString()
-	_, err = insMsg.ExecContext(ctx, tieID, projects[0], store.MessageDispatchDispatched, "web", "topic", topicConvs[0], cutoff)
+	_, err = insMsg.ExecContext(ctx, tieID, projects[0], store.MessageDispatchDispatched, "web", topicConvs[0], cutoff)
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit())
 	seedTime := time.Since(seedStart)
