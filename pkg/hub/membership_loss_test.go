@@ -879,7 +879,7 @@ func TestCeilingAgentHop_HoldLookupFaultIsCeilingError(t *testing.T) {
 	hs := &holdFaultStore{Store: f.s, fail: true}
 	orig := f.srv.authzService.Store()
 	f.srv.setTestAuthzStore(hs)
-	t.Cleanup(func() { f.srv.authzService.Store() = orig })
+	t.Cleanup(func() { f.srv.setTestAuthzStore(orig) })
 
 	_, _, err := f.srv.authzService.checkAgentHoldsPermission(ctx, f.agentA.ID, "agent.read", store.RoleScopeProject, f.projectID)
 	require.ErrorIs(t, err, errCeilingHoldLookup)

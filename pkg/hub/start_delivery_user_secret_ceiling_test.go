@@ -1694,7 +1694,8 @@ func TestStartDelivery_ViewerRootRuntimeParityAndNegatives(t *testing.T) {
 					grantProjectRole(t, f.Store, cagedID, f.ProjectID, store.ProjectRoleViewer)
 					sdShareOwnerSecrets(t, f.Server.secretBackend, cagedID)
 					f.Server.testIdentities.enabled = true
-					setAuthzTestAdminTier(f.Server.authzService, func(string) bool { return true }, time.Now)
+					f.Server.setTestAdminTier(t, func(string) bool { return true }, time.Now)
+					f.disp.SetAuthzService(f.Server.authzService)
 					parent, _ := f.agent(t, "vrn-caged-p", []string{cagedID})
 					f.recordEdge(t, store.DelegationPrincipalUser, cagedID, parent, store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, nil)
 					child, tok := f.agent(t, "vrn-caged-c", []string{cagedID, parent})

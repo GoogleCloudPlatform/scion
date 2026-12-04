@@ -610,8 +610,8 @@ func TestUserSecretParentCeiling_SingleFaultDenies(t *testing.T) {
 			f.st.userKind = map[string]string{f.userID: store.UserKindTestHubAdmin}
 			f.a = newAuthzServiceWith(f.st.asStore(), slog.Default(), authzWiring{
 				DevLocalAuthority: f.devLocal.Load,
+				TestAdminTier:     TestAdminTierHooks{Enabled: func(string) bool { return true }, Now: time.Now},
 			})
-			setAuthzTestAdminTier(f.a, func(string) bool { return true }, time.Now)
 			return base(f)
 		}, DenyCauseCeilingDelegatorLacksPermission, ""},
 		// T13
@@ -705,7 +705,7 @@ func TestUserSecretParentCeiling_UnrecordedHopNote(t *testing.T) {
 			d, note := f.a.evaluateUserSecretParentCeilingDetail(context.Background(), f.principal(), f.resource(), nil)
 			require.False(t, d.Allowed)
 			assert.Equal(t, tc.cause, d.DenyCause, "reason %q", d.Reason)
-			assert.Equal(t, tc.adoptable, note.adoptable)
+			assert.Equal(t, tc.adoptable, note.Adoptable())
 		})
 	}
 }

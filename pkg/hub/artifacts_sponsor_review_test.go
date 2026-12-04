@@ -511,7 +511,7 @@ func TestArtifactSponsorReviewAutomaticFormOnHub(t *testing.T) {
 	orig := f.srv.authzService.Store()
 	fault := &principalBindingFaultStore{Store: orig, userID: f.delegator}
 	f.srv.setTestAuthzStore(fault)
-	t.Cleanup(func() { f.srv.authzService.Store() = orig })
+	t.Cleanup(func() { f.srv.setTestAuthzStore(orig) })
 	decision := homeRead()
 	require.Positive(t, fault.firedCount(), "the fault fired")
 	require.False(t, decision.Allowed, "under the fault: CheckAccess denies")

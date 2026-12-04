@@ -56,6 +56,18 @@ type ldFixture struct {
 	d       *HTTPAgentDispatcher
 }
 
+func (m *ldFixture) setLogger(logger *slog.Logger) {
+	prev := m.authz
+	next := newAuthzServiceWith(prev.Store(), logger, prev.Wiring())
+	next.SetDecisionAuditEmitter(prev.DecisionAuditEmitter())
+	next.DecisionAuditSampleRate = prev.DecisionAuditSampleRate
+	m.authz = next
+	if m.d != nil {
+		m.d.SetAuthzService(next)
+		m.d.log = logger
+	}
+}
+
 type ldOptions struct {
 	// noEdge leaves the agent without a delegation edge.
 	noEdge bool
@@ -1172,16 +1184,15 @@ func TestDeliverySelector_AdmissionWalkOncePerPermission(t *testing.T) {
 	assert.Less(t, memo, plain, "the selection walked once, not once per item")
 
 	require.NotNil(t, sel.ident)
-	require.NotNil(t, sel.ident.admission, "a selection's credential carries a memo")
-	o, ok := sel.ident.admission.load("secret.deliver")
+	o, ok := sel.ident.AdmissionOutcome("secret.deliver")
 	require.True(t, ok)
-	assert.True(t, o.ok)
-	_, ok = sel.ident.admission.load("env_var.deliver")
+	assert.True(t, o.OK())
+	_, ok = sel.ident.AdmissionOutcome("env_var.deliver")
 	assert.False(t, ok, "each permission has its own walk")
 	allowed, err := sel.authorize(ctx, MaterialKindEnvVar, MaterialRecordEnvVar, ev.ID, ev.Key, store.ScopeProject, m.agent.ProjectID)
 	require.NoError(t, err)
 	assert.True(t, allowed)
-	_, ok = sel.ident.admission.load("env_var.deliver")
+	_, ok = sel.ident.AdmissionOutcome("env_var.deliver")
 	assert.True(t, ok)
 
 	// Explain bypasses the memo: the trace still carries the walk's steps.
@@ -1572,12 +1583,11 @@ func TestDeliverySelector_AdmissionMemoKeepsDeny(t *testing.T) {
 	})
 	require.Greater(t, first, 0, "the first item walked the chain")
 	require.NotNil(t, sel.ident)
-	require.NotNil(t, sel.ident.admission)
-	o, ok := sel.ident.admission.load("secret.deliver")
+	o, ok := sel.ident.AdmissionOutcome("secret.deliver")
 	require.True(t, ok, "the deny is memoized")
-	assert.False(t, o.ok)
-	assert.Equal(t, DenyCauseCeilingEffectExceeded, o.cause)
-	assert.NotEmpty(t, o.reason)
+	assert.False(t, o.OK())
+	assert.Equal(t, DenyCauseCeilingEffectExceeded, o.Cause())
+	assert.NotEmpty(t, o.Reason())
 
 	rest := edgeReads(func() {
 		for _, sm := range metas[1:] {
@@ -1753,8 +1763,7 @@ func TestDispatchDelivery_WithheldItemsLoggedAtWarn(t *testing.T) {
 	m := newLDFixture(t, "warn-withheld", ldOptions{edge: withBoundedCeiling("agent.read")})
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	m.authz.logger = logger
-	m.d.log = logger
+	m.setLogger(logger)
 	var keys []string
 	for _, scope := range []string{store.ScopeProject, store.ScopeHub, store.ScopeRuntimeBroker} {
 		m.env(t, "MD_WARN_ENV_"+strings.ToUpper(scope), "warn-env-value-"+scope, scope, m.scopeID(scope), false)

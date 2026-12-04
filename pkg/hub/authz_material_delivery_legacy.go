@@ -351,6 +351,16 @@ func (d *deliveryLogDedup) KeyCount() int {
 	return len(d.byKey)
 }
 
+// LegacyDeliveryLogFirst reports whether dedupKey has not been logged within
+// the legacy-delivery warning dedup window (returning true when no dedup
+// limiter is configured).
+func (a *AuthzService) LegacyDeliveryLogFirst(dedupKey string, now time.Time) bool {
+	if a == nil || a.legacyDeliveryLog == nil {
+		return true
+	}
+	return a.legacyDeliveryLog.first(dedupKey, now)
+}
+
 type deliveryLogEntry struct {
 	key string
 	at  time.Time

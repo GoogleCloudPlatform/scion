@@ -17,7 +17,6 @@ package hub
 import (
 	"context"
 	"log/slog"
-	"time"
 )
 
 // setDevLocalAuthorityEnabled updates the server's dev-local authority flag
@@ -27,19 +26,6 @@ func (s *Server) setDevLocalAuthorityEnabled(enabled bool) {
 	s.devLocalAuthority.Store(enabled)
 }
 
-// setAuthzTestAdminTier is a test-only helper for tests that toggle the admin
-// test-identity tier switch on an existing Server's AuthzService mid-test.
-// Production code wires this exclusively at construction via authzWiring.
-func setAuthzTestAdminTier(svc *AuthzService, enabled func(kind string) bool, now func() time.Time) {
-	c := svc.kindCache()
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	c.adminTier = enabled
-	c.now = now
-	c.mu.Unlock()
-}
 
 // Test-only hub seam wrappers for unit tests that call internal authz helpers
 // directly without an *AuthzService instance.

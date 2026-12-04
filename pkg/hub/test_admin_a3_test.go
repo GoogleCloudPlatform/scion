@@ -974,8 +974,9 @@ func TestTestAdminA3_UnverifiedKindGuardAnswerIsNeutral(t *testing.T) {
 
 	saved := srv.authzService
 	later := &a3LaterReadFaultStore{Store: s}
-	svc := NewAuthzService(later, saved.logger)
-	setAuthzTestAdminTier(svc, func(string) bool { return true }, time.Now)
+	svc := newAuthzServiceWith(later, saved.Logger(), authzWiring{
+		TestAdminTier: TestAdminTierHooks{Enabled: func(string) bool { return true }, Now: time.Now},
+	})
 	srv.authzService = svc
 	t.Cleanup(func() { srv.authzService = saved })
 
@@ -1044,8 +1045,9 @@ func TestTestAdminA3_KindReadFailClosedDiagnostic(t *testing.T) {
 	// (0) admin tier on, every user read failing: the account-status gate's
 	// users-row read is the first user read in decide, and it refuses
 	// before step 0c.
-	unread := NewAuthzService(newKindErrStore(s), srv.authzService.Logger())
-	setAuthzTestAdminTier(unread, func(string) bool { return true }, time.Now)
+	unread := newAuthzServiceWith(newKindErrStore(s), srv.authzService.Logger(), authzWiring{
+		TestAdminTier: TestAdminTierHooks{Enabled: func(string) bool { return true }, Now: time.Now},
+	})
 	d = unread.Decide(ctx, req)
 	t.Logf("(0) user row unreadable, tier on: allowed=%v denied_by=%q reason=%q deny_cause=%q", d.Allowed, d.DeniedBy, d.Reason, d.DenyCause)
 	assert.False(t, d.Allowed)
@@ -1056,8 +1058,9 @@ func TestTestAdminA3_KindReadFailClosedDiagnostic(t *testing.T) {
 	// (i) admin tier on, cold cache: the status gate's users-row read
 	// succeeds and the step 0c kind read after it fails.
 	laterOn := &a3LaterReadFaultStore{Store: s}
-	on := NewAuthzService(laterOn, srv.authzService.Logger())
-	setAuthzTestAdminTier(on, func(string) bool { return true }, time.Now)
+	on := newAuthzServiceWith(laterOn, srv.authzService.Logger(), authzWiring{
+		TestAdminTier: TestAdminTierHooks{Enabled: func(string) bool { return true }, Now: time.Now},
+	})
 	laterOn.budget(1)
 	d = on.Decide(ctx, req)
 	t.Logf("(i) tier on: allowed=%v denied_by=%q reason=%q", d.Allowed, d.DeniedBy, d.Reason)

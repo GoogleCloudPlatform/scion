@@ -17,6 +17,7 @@ package hub
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -64,6 +65,20 @@ func (s *Server) setTestMintDevAuthOverride(v bool) {
 	s.setTestAuthzService(next)
 }
 
+// setTestAdminTier rebuilds s.authzService with TestAdminTier configured to
+// (enabled, now) and restores the previous AuthzService via t.Cleanup.
+func (s *Server) setTestAdminTier(t *testing.T, enabled func(string) bool, now func() time.Time) {
+	t.Helper()
+	prev := s.authzService
+	w := prev.Wiring()
+	w.TestAdminTier = TestAdminTierHooks{Enabled: enabled, Now: now}
+	next := newAuthzServiceWith(prev.Store(), prev.Logger(), w)
+	next.SetDecisionAuditEmitter(prev.DecisionAuditEmitter())
+	next.DecisionAuditSampleRate = prev.DecisionAuditSampleRate
+	s.setTestAuthzService(next)
+	t.Cleanup(func() { s.setTestAuthzService(prev) })
+}
+
 // seedTestDelegationEdge creates a recorded principal delegation edge from
 // userID to agentID in projectID and registers a t.Cleanup hook to deactivate
 // it so tests that need a live authoritative source user exercise the real
@@ -91,7 +106,7 @@ func seedTestDelegationEdge(t *testing.T, st store.Store, id, userID, agentID, p
 	}
 	require.NoError(t, st.CreateDelegationEdge(ctx, edge))
 	t.Cleanup(func() {
-		_ = st.DeactivateDelegationEdge(context.Background(), id)
+		_, _ = st.DeactivateDelegationEdge(context.Background(), store.DelegationPrincipalAgent, agentID, id, store.Deactivation{})
 	})
 }
 

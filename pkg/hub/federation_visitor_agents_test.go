@@ -754,7 +754,7 @@ func TestVisitorAgents_MessageableFilterDeniesOnError(t *testing.T) {
 	// service's store as well.
 	origAuthzStore := f.srv.authzService.Store()
 	f.srv.setTestAuthzStore(faulty)
-	t.Cleanup(func() { f.srv.authzService.Store() = origAuthzStore })
+	t.Cleanup(func() { f.srv.setTestAuthzStore(origAuthzStore) })
 
 	get := func(path string) ListVisitorAgentsResponse {
 		t.Helper()
@@ -933,7 +933,7 @@ func TestVisitorAgents_MessageableFilterMemoizesAuthzInputs(t *testing.T) {
 	})
 	origAuthzStore := f.srv.authzService.Store()
 	f.srv.setTestAuthzStore(hook)
-	t.Cleanup(func() { f.srv.authzService.Store() = origAuthzStore })
+	t.Cleanup(func() { f.srv.setTestAuthzStore(origAuthzStore) })
 
 	_, alice := f.visitor(t, "sub-alice-memo", "alice-memo@corp.example")
 
@@ -1022,7 +1022,7 @@ func TestVisitorDMs_BatchesAgentReadsAndMemoizesAuthzInputs(t *testing.T) {
 	})
 	origAuthzStore := f.srv.authzService.Store()
 	f.srv.setTestAuthzStore(hook)
-	t.Cleanup(func() { f.srv.authzService.Store() = origAuthzStore })
+	t.Cleanup(func() { f.srv.setTestAuthzStore(origAuthzStore) })
 
 	_, alice := f.visitor(t, "sub-alice-dm-batch", "alice-dm-batch@corp.example")
 	_, emptyVisitor := f.visitor(t, "sub-empty-dm-batch", "empty-dm-batch@corp.example")

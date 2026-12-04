@@ -1434,7 +1434,7 @@ func gateAInstallAuthzFault(t *testing.T, srv *Server) *gateAAuthzFaultStore {
 	inner := srv.authzService.Store()
 	w := &gateAAuthzFaultStore{Store: inner}
 	srv.setTestAuthzStore(w)
-	t.Cleanup(func() { srv.authzService.Store() = inner })
+	t.Cleanup(func() { srv.setTestAuthzStore(inner) })
 	return w
 }
 

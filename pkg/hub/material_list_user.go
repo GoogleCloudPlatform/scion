@@ -84,8 +84,9 @@ func (s *Server) agentListUserSecrets(
 	if err != nil {
 		return secrets, items, false
 	}
-	eligible := make(map[string]bool, len(in.progeny))
-	for _, sec := range in.progeny {
+	progeny := in.Progeny()
+	eligible := make(map[string]bool, len(progeny))
+	for _, sec := range progeny {
 		eligible[sec.ID] = true
 	}
 
@@ -138,7 +139,7 @@ func (s *Server) agentListUserSecrets(
 		}
 		// (ii) the agent's own access constraints, with the resource context
 		// Decide step 6 builds for the same resource.
-		if !restrictionsAllow(restrictionsFromConstraints(in.constraints, closure, ResourceContext{
+		if !restrictionsAllow(restrictionsFromConstraints(in.Constraints(), closure, ResourceContext{
 			ResourceType: resource.Type,
 			ResourceID:   resource.ID,
 			OwnerID:      resource.OwnerID,

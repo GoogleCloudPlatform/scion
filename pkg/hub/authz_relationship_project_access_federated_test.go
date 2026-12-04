@@ -53,7 +53,7 @@ func installAgentOwnerOverride(t *testing.T, srv *Server) *agentOwnerOverrideSto
 	origAuthz := srv.authzService.Store()
 	override := newAgentOwnerOverrideStore(origAuthz, mu, owners)
 	srv.setTestAuthzStore(override.asStore())
-	t.Cleanup(func() { srv.authzService.Store() = origAuthz })
+	t.Cleanup(func() { srv.setTestAuthzStore(origAuthz) })
 	return override
 }
 

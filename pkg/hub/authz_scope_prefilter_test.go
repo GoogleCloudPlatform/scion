@@ -513,7 +513,7 @@ func TestAuthzScopePrefilter_ParityMatrix(t *testing.T) {
 
 		setAdminTier := func(on bool) {
 			w := origAuthz.Wiring()
-			w.TestAdminTierEnabled = func(string) bool { return on }
+			w.TestAdminTier.Enabled = func(string) bool { return on }
 			next := newAuthzServiceWith(origAuthz.Store(), origAuthz.Logger(), w)
 			next.SetDecisionAuditEmitter(origAuthz.DecisionAuditEmitter())
 			next.DecisionAuditSampleRate = origAuthz.DecisionAuditSampleRate

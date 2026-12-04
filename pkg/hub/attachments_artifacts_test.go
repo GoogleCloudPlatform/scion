@@ -864,7 +864,7 @@ func TestAttachmentArtifacts_FederatedUploadEndToEnd(t *testing.T) {
 	fs := newFederatedBindingStore(f.srv.authzService.Store())
 	orig := f.srv.authzService.Store()
 	f.srv.setTestAuthzStore(fs.asStore())
-	t.Cleanup(func() { f.srv.authzService.Store() = orig })
+	t.Cleanup(func() { f.srv.setTestAuthzStore(orig) })
 	rd, err := f.st.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
 	require.NoError(t, err)
 	fs.addBinding(&store.RoleBinding{

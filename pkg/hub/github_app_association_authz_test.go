@@ -1453,7 +1453,7 @@ func TestAuthorizeGitHubTokenSourceProject_AgentCreateOnSource(t *testing.T) {
 		{"inactive user denied", inactive, false, "is not active"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			seedTestDelegationEdge(t, st, tid("gh-src-edge-"+tc.name), tc.user.ID, agent.ID, agent.ProjectID)
+			seedTestDelegationEdge(t, s, tid("gh-src-edge-"+tc.name), tc.user.ID, agent.ID, agent.ProjectID)
 			err := srv.AuthorizeGitHubTokenSourceProject(ctx, agent, source)
 			if tc.allow {
 				assert.NoError(t, err)

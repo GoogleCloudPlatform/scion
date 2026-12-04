@@ -853,6 +853,22 @@ type userSecretSourceInputs struct {
 	progeny     []store.Secret
 }
 
+// Constraints returns the loaded access constraints for the source check.
+func (in *userSecretSourceInputs) Constraints() []*store.AccessConstraint {
+	if in == nil {
+		return nil
+	}
+	return in.constraints
+}
+
+// Progeny returns the progeny secrets eligible for the source check.
+func (in *userSecretSourceInputs) Progeny() []store.Secret {
+	if in == nil {
+		return nil
+	}
+	return in.progeny
+}
+
 // secretParentStep appends a secret_parent_ceiling_* step when explain is
 // non-nil.
 func secretParentStep(explain *[]DecisionStep, step, detail string) {

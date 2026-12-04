@@ -492,7 +492,7 @@ func TestSAParentCeiling_PatchSourceCeilingDenied(t *testing.T) {
 	// An agent source whose row cannot be read: 503.
 	saved := f.srv.authzService.Store()
 	f.srv.setTestAuthzStore((&spcFaultStore{Store: saved, agentID: f.caller.ID}).asStore())
-	t.Cleanup(func() { f.srv.authzService.Store() = saved })
+	t.Cleanup(func() { f.srv.setTestAuthzStore(saved) })
 	rec = httptest.NewRecorder()
 	r = httptest.NewRequest(http.MethodPatch, "/api/v1/agents/a", nil).WithContext(
 		contextWithIdentity(context.Background(), dcAgentIdentity(f.caller.ID, f.proj.ID, AgentRoleFull)))
@@ -519,7 +519,7 @@ func TestSAParentCeiling_PatchWithoutAssignModeSkipsSourceCeiling(t *testing.T) 
 	agent := pendingAgentForPatch(t, f, "sa-rec-block-patch")
 	saved := f.srv.authzService.Store()
 	f.srv.setTestAuthzStore(newMintAssignErrStore(saved))
-	t.Cleanup(func() { f.srv.authzService.Store() = saved })
+	t.Cleanup(func() { f.srv.setTestAuthzStore(saved) })
 	rec := patchGCPIdentityAsOwner(t, f, agent.ID, map[string]interface{}{"metadata_mode": store.GCPMetadataModeBlock})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, store.GCPMetadataModeBlock, mustGetAgent(t, f.store, agent.ID).AppliedConfig.GCPIdentity.MetadataMode)
@@ -831,7 +831,7 @@ func TestSAParentCeiling_ReincarnateRequestRecordsRequester(t *testing.T) {
 		// fails.
 		saved := srv.authzService.Store()
 		srv.setTestAuthzStore(newMintAssignErrStore(saved))
-		t.Cleanup(func() { srv.authzService.Store() = saved })
+		t.Cleanup(func() { srv.setTestAuthzStore(saved) })
 
 		// Every check before the claim passes under the fault: a dry run is
 		// planned.

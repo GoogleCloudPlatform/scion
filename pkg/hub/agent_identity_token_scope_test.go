@@ -74,7 +74,7 @@ func TestNewWiresMintIdentityTokenScope(t *testing.T) {
 			srv, err := newTestHubServer(t, cfg, s)
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
-			assert.Equal(t, tc.want, srv.authzService.mintIdentityTokenScope)
+			assert.Equal(t, tc.want, srv.authzService.MintIdentityTokenScope())
 		})
 	}
 }
@@ -89,8 +89,7 @@ func TestMintCandidateScopes_IdentityTokenOptIn(t *testing.T) {
 	assert.NotContains(t, off.mintCandidateScopes(a), ScopeIdentityToken, "opt-in off")
 	assert.NotContains(t, (&AuthzService{}).mintCandidateScopes(a), ScopeIdentityToken, "bare AuthzService")
 
-	on := f.authz(f.store, false, false)
-	on.mintIdentityTokenScope = true
+	on := newAuthzServiceWith(f.store, slog.Default(), authzWiring{MintIdentityTokenScope: true})
 	got := on.mintCandidateScopes(a)
 	assert.Equal(t, append(ScopesForRole(AgentRoleBaseline), ScopeIdentityToken), got, "role scopes, then the identity token scope")
 
@@ -136,8 +135,7 @@ func TestIdentityTokenScope_DelegationCeiling(t *testing.T) {
 	f.edge(t, store.DelegationPrincipalUser, f.userID, parent.ID, ceilPrincip, provSession)
 	child := f.agent(t, "idtok-deleg-c", AgentRoleFull)
 
-	on := f.authz(f.store, false, false)
-	on.mintIdentityTokenScope = true
+	on := newAuthzServiceWith(f.store, slog.Default(), authzWiring{MintIdentityTokenScope: true})
 	off := f.authz(f.store, false, false)
 
 	t.Run("session-created parent is issued the scope", func(t *testing.T) {

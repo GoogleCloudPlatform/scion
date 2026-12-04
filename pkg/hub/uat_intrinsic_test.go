@@ -638,9 +638,9 @@ func TestUATIntrinsic_LaunchMaterialStrictWalk(t *testing.T) {
 	h := hdIdentity(t, m.authz, m.agent.ID)
 	for _, p := range LaunchDeliveryCensusPermissionIDs() {
 		o := m.authz.hubDeliveryChainAdmission(ctx, h, p, m.agent.ID, nil)
-		assert.True(t, o.ok, "%s passes the strict admission: %s", p, o.reason)
-		assert.True(t, o.uatIntrinsic, p)
-		assert.Empty(t, o.legacyCohort, p)
+		assert.True(t, o.OK(), "%s passes the strict admission: %s", p, o.Reason())
+		assert.True(t, o.UATIntrinsic(), p)
+		assert.Empty(t, o.LegacyCohort(), p)
 		var steps []DecisionStep
 		m.authz.hubDeliveryChainAdmission(ctx, h, p, m.agent.ID, &steps)
 		assert.True(t, slices.ContainsFunc(steps, func(s DecisionStep) bool { return s.Step == "delegation_ceiling_delivery_uat_intrinsic" }),
@@ -693,9 +693,9 @@ func TestUATIntrinsic_RootNotAdmittedWithheld(t *testing.T) {
 
 			h := hdIdentity(t, m.authz, m.agent.ID)
 			o := m.authz.hubDeliveryChainAdmission(ctx, h, "env_var.deliver", m.agent.ID, nil)
-			require.False(t, o.ok)
-			assert.Equal(t, DenyCauseCeilingDelegatorLacksPermission, o.cause)
-			assert.True(t, strings.HasPrefix(o.reason, deliveryRootNotAdmittedReason), "reason %q", o.reason)
+			require.False(t, o.OK())
+			assert.Equal(t, DenyCauseCeilingDelegatorLacksPermission, o.Cause())
+			assert.True(t, strings.HasPrefix(o.Reason(), deliveryRootNotAdmittedReason), "reason %q", o.Reason())
 
 			require.NoError(t, m.d.DispatchAgentRestart(ctx, m.agent))
 			assert.Empty(t, m.client.lastRestartResolvedEnv["UI_ROOT_ENV"], "withheld")

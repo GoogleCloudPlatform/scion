@@ -168,6 +168,15 @@ func (h *hubDeliveryIdentity) OriginUserID() string { return h.deliveryOriginUse
 func (h *hubDeliveryIdentity) TokenID() string      { return "" }
 func (h *hubDeliveryIdentity) BoundAgentID() string { return h.deliveryBoundAgentID }
 
+// AdmissionOutcome returns the memoized hub-delivery admission outcome for
+// permissionID, if h carries an admission memo with an entry for it.
+func (h *hubDeliveryIdentity) AdmissionOutcome(permissionID string) (hubDeliveryAdmissionOutcome, bool) {
+	if h == nil || h.admission == nil {
+		return hubDeliveryAdmissionOutcome{}, false
+	}
+	return h.admission.load(permissionID)
+}
+
 // newHubDeliveryIdentity is the only producer of hubDeliveryIdentity. It
 // loads the agent from the store and fails for a missing, deleted or
 // project-less agent, so a hubDeliveryIdentity returned with a nil error

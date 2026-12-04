@@ -361,7 +361,7 @@ func TestConduitAuthzRecheck_AuthzLookupFaultDefers(t *testing.T) {
 	fs := newConduitFaultStore(f.srv.authzService.Store())
 	fs.failBindingsList.Store(true)
 	f.srv.setTestAuthzStore(fs.asStore())
-	t.Cleanup(func() { f.srv.authzService.Store() = fs.Store })
+	t.Cleanup(func() { f.srv.setTestAuthzStore(fs.Store) })
 
 	f.srv.publishConduitAuthzChanged(conduitAuthzMatch{UserID: f.u1.ID()})
 	f.metrics.wait(t, "notify/deferred_unavailable/pty", 1)

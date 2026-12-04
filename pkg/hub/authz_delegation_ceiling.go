@@ -637,6 +637,9 @@ type unrecordedHopNote struct {
 	adoptable bool
 }
 
+// Adoptable reports whether the recorded unrecorded hop is adoptable under V1.
+func (n unrecordedHopNote) Adoptable() bool { return n.adoptable }
+
 // logUnrecordedHop logs at Debug, server-side only, the delegate whose hop
 // denied with ceiling_unrecorded, so an admin can correlate the denial with
 // the delegation-adoption status view, and fills note when it is non-nil.

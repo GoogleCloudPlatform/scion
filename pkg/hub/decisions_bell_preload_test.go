@@ -245,10 +245,10 @@ func TestClampAllWith_CombinedEqualsSplit(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			clamp := wrapStoreForTestFixtureClamp(srv.store, authzWiring{
-				TestAdminTierEnabled: func(string) bool { return tc.tierOn },
-				TestAdminNow:         func() time.Time { return now },
-			}, baseDeps{}).(*testFixtureGrantClamp)
+			clamp := wrapAuthzStoreWithTestFixtureClampWired(srv.store, TestAdminTierHooks{
+				Enabled: func(string) bool { return tc.tierOn },
+				Now:     func() time.Time { return now },
+			}, nil, baseDeps{}).(*testFixtureGrantClamp)
 			kindOf := func(_ context.Context, _ string) (principalKind, error) {
 				return classifyUserKind(tc.user)
 			}
@@ -294,8 +294,7 @@ func TestExpandDecisionBellTopic_AuthzParityMatrix(t *testing.T) {
 		future := now.Add(time.Hour)
 		past := now.Add(-time.Hour)
 
-		setAuthzTestAdminTier(srv.authzService, func(string) bool { return adminTierEnabled }, func() time.Time { return now })
-		t.Cleanup(func() { setAuthzTestAdminTier(srv.authzService, nil, nil) })
+		srv.setTestAdminTier(t, func(string) bool { return adminTierEnabled }, func() time.Time { return now })
 
 		proj := &store.Project{
 			ID:        api.NewUUID(),

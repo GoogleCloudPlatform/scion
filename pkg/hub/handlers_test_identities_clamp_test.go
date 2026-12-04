@@ -159,7 +159,7 @@ func TestTestIdentity_AuthzStoreIsClamped(t *testing.T) {
 	assert.True(t, ok)
 	_, ok = srv.authzFor(&testFixtureGrantClamp{}).Store().(*testFixtureGrantClamp)
 	assert.True(t, ok, "a transaction-bound authorization service is clamped too")
-	assert.Nil(t, NewAuthzService(nil, nil).store)
+	assert.Nil(t, NewAuthzService(nil, nil).Store())
 }
 
 // If the kind lookup errors, the clamp fails closed: the binding read
@@ -179,7 +179,7 @@ func TestTestIdentity_ClampFailsClosedOnKindLookupError(t *testing.T) {
 	for _, g := range groups {
 		principals = append(principals, store.PrincipalRef{Type: store.RoleBindingPrincipalGroup, ID: g})
 	}
-	_, err = authz.store.ListRoleBindingsForPrincipals(ctx, principals, nil, nil)
+	_, err = authz.Store().ListRoleBindingsForPrincipals(ctx, principals, nil, nil)
 	require.Error(t, err, "an unreadable kind must not resolve to an ordinary user")
 	assert.False(t, authz.IsHubAdmin(ctx, human.ID), "fails closed")
 
@@ -270,7 +270,7 @@ func TestTestIdentity_ClampCachesShared(t *testing.T) {
 	failing.failRoles = false
 	failing.mu.Unlock()
 	assert.False(t, fx.IsHubAdmin(ctx, fixture.ID), "hub-admin is still dropped once classified")
-	assert.NotEmpty(t, c.cache.roleAllowed)
+	assert.Positive(t, c.Cache().RoleAllowedCount())
 	before := failing.roleByIDs
 	assert.False(t, fx.IsHubAdmin(ctx, fixture.ID))
 	assert.Equal(t, before, failing.roleByIDs, "classified roles are cached")

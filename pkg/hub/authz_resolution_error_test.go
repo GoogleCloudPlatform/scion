@@ -356,8 +356,9 @@ func TestAuthz_IsIndeterminate_Step0cKindReadError(t *testing.T) {
 	}
 
 	// Control 1: healthy store admits the human user.
-	healthy := NewAuthzService(s, slog.Default())
-	setAuthzTestAdminTier(healthy, func(string) bool { return true }, time.Now)
+	healthy := newAuthzServiceWith(s, slog.Default(), authzWiring{
+		TestAdminTier: TestAdminTierHooks{Enabled: func(string) bool { return true }, Now: time.Now},
+	})
 	d := healthy.Decide(ctx, reqFor(humanID, "step0c-human@test.com"))
 	require.True(t, d.Allowed, "control: human user allowed: %s", d.Reason)
 	assert.False(t, d.IsIndeterminate())
@@ -375,8 +376,9 @@ func TestAuthz_IsIndeterminate_Step0cKindReadError(t *testing.T) {
 		getUserErr:   errors.New("injected step-0c kind read failure"),
 		getUserAfter: 1,
 	})
-	svc := NewAuthzService(failing, slog.Default())
-	setAuthzTestAdminTier(svc, func(string) bool { return true }, time.Now)
+	svc := newAuthzServiceWith(failing, slog.Default(), authzWiring{
+		TestAdminTier: TestAdminTierHooks{Enabled: func(string) bool { return true }, Now: time.Now},
+	})
 
 	d = svc.Decide(ctx, reqFor(humanID, "step0c-human@test.com"))
 	assert.False(t, d.Allowed)

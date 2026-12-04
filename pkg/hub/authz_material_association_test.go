@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
@@ -68,10 +69,11 @@ func (matAssocStubIdentities) AgentToken(string, string, []string, []principal.A
 // materialAssociationCandidate, so the fact is called directly.
 func TestMaterialAssociation_FactDefensiveBranches(t *testing.T) {
 	ctx := context.Background()
-	st := hubtestutil.OpenMigratedTestStore(t)
-	ownerID := tid("mat-assoc-owner")
-	projectID := tid("mat-assoc-proj")
-	agentID := tid("mat-assoc-agent")
+	st, err := hubtestutil.OpenMigratedTestStore(t)
+	require.NoError(t, err)
+	ownerID := api.NewUUID()
+	projectID := api.NewUUID()
+	agentID := api.NewUUID()
 	require.NoError(t, st.CreateUser(ctx, &store.User{
 		ID: ownerID, Email: "mat-assoc-owner@test.local", DisplayName: "Owner", Status: store.UserStatusActive,
 	}))
@@ -94,7 +96,18 @@ func TestMaterialAssociation_FactDefensiveBranches(t *testing.T) {
 	h, err := authz.newLaunchDeliveryIdentity(ctx, agentID, false)
 	require.NoError(t, err)
 
-	res := materialDeliveryResource(MaterialKindSecret, MaterialRecordSecret, tid("mat-assoc-sec"), "MD_FACT_DF", store.ScopeProject, projectID, agentID, GrantProjectAssociation, PurposeRestart)
+	res := (Resource{
+		Type:       "secret",
+		ID:         api.NewUUID(),
+		ParentType: "project",
+		ParentID:   projectID,
+	}).WithDeliveryItem(&MaterialDeliveryItem{
+		Record:        MaterialRecordSecret,
+		Key:           "MD_FACT_DF",
+		Scope:         store.ScopeProject,
+		ScopeID:       projectID,
+		TargetAgentID: agentID,
+	})
 	rule := RelationshipRuleProjectAssociation
 
 	holds, detail := authz.materialAssociationFact(ctx, h, rule, res)
@@ -109,7 +122,7 @@ func TestMaterialAssociation_FactDefensiveBranches(t *testing.T) {
 	})
 	t.Run("bound_agent_differs", func(t *testing.T) {
 		bad := *h
-		bad.deliveryBoundAgentID = tid("md-fact-df-other")
+		bad.deliveryBoundAgentID = api.NewUUID()
 		holds, detail := authz.materialAssociationFact(ctx, &bad, rule, res)
 		assert.False(t, holds)
 		assert.Equal(t, "delivery credential is bound to a different agent", detail)
@@ -117,7 +130,7 @@ func TestMaterialAssociation_FactDefensiveBranches(t *testing.T) {
 	t.Run("evidence_agent_differs", func(t *testing.T) {
 		bad := *h
 		other := *agent
-		other.ID = tid("md-fact-df-other")
+		other.ID = api.NewUUID()
 		bad.evidence = &matAssocStubAgentIdentity{agent: &other}
 		holds, detail := authz.materialAssociationFact(ctx, &bad, rule, res)
 		assert.False(t, holds)

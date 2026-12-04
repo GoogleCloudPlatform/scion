@@ -714,6 +714,15 @@ func (a *AuthzService) MintDevAuthOverride() bool {
 	return a.mintDevAuthOverride
 }
 
+// MintIdentityTokenScope reports whether agent identity-token scope minting
+// is enabled.
+func (a *AuthzService) MintIdentityTokenScope() bool {
+	if a == nil {
+		return false
+	}
+	return a.mintIdentityTokenScope
+}
+
 // withStore returns an AuthzService bound to tx (typically a transactional
 // store inside WithTx) constructed through newAuthzServiceWithSeams using the
 // receiver's own seams and original authzWiring, sharing the wired

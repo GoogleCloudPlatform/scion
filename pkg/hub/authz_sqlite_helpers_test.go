@@ -486,7 +486,7 @@ func newRPAFixture(t *testing.T, name string) *rpaFixture {
 	f.counting = newRPAStore(s)
 	orig := srv.authzService.Store()
 	srv.setTestAuthzStore(f.counting.asStore())
-	t.Cleanup(func() { srv.authzService.Store() = orig })
+	t.Cleanup(func() { srv.setTestAuthzStore(orig) })
 	return f
 }
 

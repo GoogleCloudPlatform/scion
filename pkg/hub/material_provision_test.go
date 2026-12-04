@@ -240,7 +240,7 @@ func TestProvisionCredentials_RefusedAssociationNotSentOrFetched(t *testing.T) {
 // naming the agent and cohort, and no value.
 func TestProvisionCredentials_LegacyAgentServedWithWarn(t *testing.T) {
 	m, rec, buf := newProvisionCredsFixture(t, "pc-legacy", ldOptions{noEdge: true})
-	m.authz.logger = m.d.log
+	m.setLogger(m.d.log)
 	m.secret(t, "GH_ACME", "project-value", store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
 	m.secret(t, "GITHUB_TOKEN", "default-value", store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
 

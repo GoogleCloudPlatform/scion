@@ -51,8 +51,7 @@ func lgItems(t *testing.T, m *ldFixture) []string {
 func lgLogger(m *ldFixture) *bytes.Buffer {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	m.authz.logger = logger
-	m.d.log = logger
+	m.setLogger(logger)
 	return &buf
 }
 

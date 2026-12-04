@@ -35,7 +35,8 @@ import (
 // untouched rather than mixing a pre-existing closure with preloaded bindings.
 func TestPreloadUserAuthzInputs_SkipsPartiallyPopulatedMemoEntry(t *testing.T) {
 	ctx := context.Background()
-	rawStore := hubtestutil.OpenMigratedTestStore(t)
+	rawStore, err := hubtestutil.OpenMigratedTestStore(t)
+	require.NoError(t, err)
 	seams := authzSeams{
 		Classifier: withStoreStubClassifier{},
 		Attestor:   withStoreStubAttestor{},
@@ -66,7 +67,7 @@ func TestPreloadUserAuthzInputs_SkipsPartiallyPopulatedMemoEntry(t *testing.T) {
 	entry.refsOK = true
 	memo.mu.Unlock()
 
-	_, err := authz.preloadUserAuthzInputs(memoCtx, map[string]*store.User{u.ID: u})
+	_, err = authz.preloadUserAuthzInputs(memoCtx, map[string]*store.User{u.ID: u})
 	require.NoError(t, err)
 
 	memo.mu.Lock()

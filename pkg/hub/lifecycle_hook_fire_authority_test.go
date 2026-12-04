@@ -393,7 +393,7 @@ func TestHookFire_WriterDecisionIndeterminate_Refused(t *testing.T) {
 	h := f.hook(t, f.writer.Email)
 	orig := f.srv.authzService.Store()
 	f.srv.setTestAuthzStore(&failingRoleBindingStore{Store: orig})
-	t.Cleanup(func() { f.srv.authzService.Store() = orig })
+	t.Cleanup(func() { f.srv.setTestAuthzStore(orig) })
 
 	writer := NewAuthenticatedUser(f.writer.ID, f.writer.Email, f.writer.DisplayName, f.writer.Role, "")
 	d := f.srv.authzService.Decide(maskAuthzInputs(context.Background()), AuthzRequest{

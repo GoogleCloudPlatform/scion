@@ -141,7 +141,7 @@ func TestSchedCreateCeilingErrorDeniesWrite(t *testing.T) {
 		uat := NewScopedUserIdentityWithCeiling(owner, projectID, []string{"agent:create"}, "uat-lookup-fault",
 			permissions.FrozenPermissionCeiling{Version: permissions.CeilingVersionV1, PermissionIDs: []string{"agent.create"}})
 		srv.setTestAuthzStore(&uatLookupFailingStore{Store: s})
-		defer func() { srv.authzService.Store() = s }()
+		defer func() { srv.setTestAuthzStore(s) }()
 		_, ok, rec := fireRevisionCeiling(srv, uat, projectID)
 		assert.False(t, ok)
 		assert.Equal(t, http.StatusInternalServerError, rec.Code)

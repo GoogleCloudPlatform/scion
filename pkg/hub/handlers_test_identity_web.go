@@ -31,6 +31,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/securecookie"
@@ -785,10 +786,16 @@ const (
 	tiKindFixture
 )
 
-// testIdentityKindCached returns the cached kind of uid. The cache reuses
-// the authorization clamp's cache type and bound (testFixtureClampCache):
-// only successful reads of an existing row are stored, a missing user and
-// a read error never are.
+// webTestIdentityKindCache is the web server's bounded cache of whether a
+// user ID belongs to a test identity row. Uses testFixtureClampCacheMax as its
+// size cap without sharing the authz clamp's internal struct.
+type webTestIdentityKindCache struct {
+	mu      sync.Mutex
+	fixture map[string]bool
+}
+
+// testIdentityKindCached returns the cached kind of uid. Only successful reads
+// of an existing row are stored; a missing user and a read error never are.
 func (ws *WebServer) testIdentityKindCached(uid string) tiKind {
 	c := &ws.testIdentityKinds
 	c.mu.Lock()

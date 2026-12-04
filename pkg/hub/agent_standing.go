@@ -334,9 +334,9 @@ func (s *Server) authzFor(st store.Store) *AuthzService {
 	if st == s.store || s.authzService == nil {
 		return s.authzService
 	}
-	svc := NewAuthzService(st, s.authzService.logger)
+	svc := NewAuthzService(st, s.authzService.Logger())
 	// Share the test-identity clamp's caches (user kind is immutable).
-	shareTestFixtureClampCache(svc.store, s.authzService.store)
+	shareTestFixtureClampCache(svc.Store(), s.authzService.Store())
 	return svc
 }
 

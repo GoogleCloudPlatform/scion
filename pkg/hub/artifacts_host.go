@@ -323,20 +323,20 @@ func (h *artifactHost) recordedDelegator(ctx context.Context, userID, sponsorRef
 		return false
 	}
 	authz := h.server.authzService
-	if authz.store == nil {
+	if authz.Store() == nil {
 		return false
 	}
 	// A deleted home project ends the clause (as it ends every steward
 	// clause): admission alone does not show that the project exists (a
 	// system role, or role bindings not yet removed, may still admit to a
 	// deleted project's id).
-	if project, err := authz.store.GetProject(ctx, homeScope); err != nil || project == nil {
+	if project, err := authz.Store().GetProject(ctx, homeScope); err != nil || project == nil {
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			slog.WarnContext(ctx, "artifacts: home project lookup for the recorded delegating user failed", "error", err)
 		}
 		return false
 	}
-	user, err := authz.store.GetUser(ctx, sponsorRef)
+	user, err := authz.Store().GetUser(ctx, sponsorRef)
 	if err != nil || user == nil {
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			slog.WarnContext(ctx, "artifacts: recorded delegating user lookup failed", "error", err)
@@ -409,7 +409,7 @@ func (h *artifactHost) SponsorReviewGrant(ctx context.Context, scopeRef, sponsor
 // clause's role read and the automatic form's read-time check
 // (grantAllows), and such a user already reads the artifact.
 func (h *artifactHost) sponsorReadsHomeThroughRole(ctx context.Context, userID, homeScope string) (bool, error) {
-	if h.server == nil || h.server.authzService == nil || h.server.authzService.store == nil || userID == "" || homeScope == "" {
+	if h.server == nil || h.server.authzService == nil || h.server.authzService.Store() == nil || userID == "" || homeScope == "" {
 		return false, errors.New("artifacts: automatic review grant: authorization not available")
 	}
 	authz := h.server.authzService
@@ -419,13 +419,13 @@ func (h *artifactHost) sponsorReadsHomeThroughRole(ctx context.Context, userID, 
 	}
 	// A deleted home project's id can still be admitted through a system
 	// role, so its existence is checked first.
-	if project, err := authz.store.GetProject(ctx, homeScope); err != nil || project == nil {
+	if project, err := authz.Store().GetProject(ctx, homeScope); err != nil || project == nil {
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return false, err
 		}
 		return false, nil
 	}
-	user, err := authz.store.GetUser(ctx, userID)
+	user, err := authz.Store().GetUser(ctx, userID)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && user == nil) {
 		return false, nil
 	}

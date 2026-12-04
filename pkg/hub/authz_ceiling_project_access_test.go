@@ -107,7 +107,7 @@ func newFedHopFixture(t *testing.T, name string, withUsersRow bool) (*msFixture,
 	}
 	orig := f.srv.authzService.Store()
 	f.srv.setTestAuthzStore(fs.asStore())
-	t.Cleanup(func() { f.srv.authzService.Store() = orig })
+	t.Cleanup(func() { f.srv.setTestAuthzStore(orig) })
 	return f, fs, fedID
 }
 

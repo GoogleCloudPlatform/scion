@@ -66,7 +66,8 @@ func (withStoreStubIdentities) AgentToken(string, string, []string, []principal.
 // wired test-fixture clamp) and accounts for every field of AuthzService so
 // future field additions cannot silently drift.
 func TestAuthzService_WithStorePreservesWiringAndFields(t *testing.T) {
-	st := hubtestutil.OpenMigratedTestStore(t)
+	st, err := hubtestutil.OpenMigratedTestStore(t)
+	require.NoError(t, err)
 	var deniedCalled bool
 	w := authzWiring{
 		DevLocalAuthority:      func() bool { return true },
