@@ -1045,10 +1045,12 @@ func TestConvListMessages_RealProducerMentionVisibility(t *testing.T) {
 		require.NotEmpty(t, primary.ConversationID)
 		require.False(t, primary.FanoutCopy)
 
-		// Raw store has 2 rows in the DM conversation (primary + agentB mention copy).
+		// Raw store has 1 row in the primary DM conversation; agentB's mention copy
+		// now routes into its own user<->agentB 1:1 DM (ptone/scion#9451) rather
+		// than being stored inside user<->agentA's private DM.
 		raw, err := s.ListMessages(ctx, store.MessageFilter{ConversationID: primary.ConversationID}, store.ListOptions{Limit: 10})
 		require.NoError(t, err)
-		require.Equal(t, 2, raw.TotalCount)
+		require.Equal(t, 1, raw.TotalCount)
 
 		// Human caller sees the message once.
 		hres := listConv(t, srv, octx, primary.ConversationID, "")
@@ -1062,6 +1064,18 @@ func TestConvListMessages_RealProducerMentionVisibility(t *testing.T) {
 		require.Equal(t, 1, ares.TotalCount)
 		require.Len(t, ares.Items, 1)
 		require.Equal(t, msgID, ares.Items[0].ID)
+
+		// Mentioned agent B's copy landed as a sole-copy mention in its own DM.
+		dmBKey, err := messages.DMConversationKey("user", owner.ID(), "agent", agentB.ID)
+		require.NoError(t, err)
+		convB, err := s.GetConversationByExternalRef(ctx, "native", dmBKey)
+		require.NoError(t, err)
+		require.NotEqual(t, primary.ConversationID, convB.ID)
+		bctx := projectReaderAgentContext(t, s, agentB.ID, project.ID)
+		bres := listConv(t, srv, bctx, convB.ID, "")
+		require.Equal(t, 1, bres.TotalCount)
+		require.Len(t, bres.Items, 1)
+		require.Equal(t, messages.TypeMention, bres.Items[0].Type)
 	})
 
 	t.Run("group_fanout_unpersisted_primary_stays_visible", func(t *testing.T) {

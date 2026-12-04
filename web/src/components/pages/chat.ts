@@ -140,10 +140,11 @@ import type {
   BulkCleanupCompletedDetail,
   BulkCleanupDeletingDetail,
 } from '../shared/chat/chat-bulk-cleanup-dialog.js';
-import type {
-  MessageFilterChangeDetail,
-  PeerAgentResolvedDetail,
-  StarOpenDetail,
+import {
+  isHiddenMessageType,
+  type MessageFilterChangeDetail,
+  type PeerAgentResolvedDetail,
+  type StarOpenDetail,
 } from '../shared/chat/chat-thread.js';
 import { ChatPanelHistory, type ChatPanel } from './chat-panel-history.js';
 import '../shared/chat/chat-action-sheet.js';
@@ -3441,13 +3442,16 @@ export class ScionPageChat extends LitElement {
 
     // Auto-unarchive (design §3.6): no separate event is published when a new
     // message arrives in an archived conversation — clear archived state locally
-    // and move it back to active in the rail.
+    // and move it back to active in the rail. Hidden message types (such as
+    // `mention` fan-out copies) are never rendered in web chat and must not
+    // unarchive an archived conversation until a visible message arrives.
+    const msgType = typeof eventData?.type === 'string' ? eventData.type : undefined;
     const msgKey =
       (typeof eventData?.conversationKey === 'string' && eventData.conversationKey) ||
       (typeof eventData?.threadId === 'string' && eventData.threadId) ||
       (typeof eventData?.topicId === 'string' && eventData.topicId) ||
       '';
-    if (msgKey) {
+    if (msgKey && !isHiddenMessageType(msgType)) {
       if (this.v2Conversation?.conversationKey === msgKey && this.v2Conversation.archivedAt) {
         const { archivedAt: _dropped, ...rest } = this.v2Conversation;
         this.v2Conversation = rest;

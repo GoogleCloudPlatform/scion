@@ -208,6 +208,72 @@ describe('chat archived banner and live lifecycle events', () => {
     expect(page.v2Conversation.archivedAt).toBeUndefined();
   });
 
+  it('does not auto-unarchive an archived DM on hidden message types like mention', () => {
+    setFeatureFlag(CONVERSATION_LIFECYCLE_FLAG, true);
+    const dmKey = 'dm:user:u1:agent:a1';
+    const page = document.createElement('scion-page-chat') as any;
+    page.v2Conversation = {
+      conversationKey: dmKey,
+      conversationId: 'conv-1',
+      projectId: '',
+      projectSlug: '',
+      threadName: '',
+      defaultAgent: '',
+      isDM: true,
+      peerName: 'bot',
+      peerId: 'a1',
+      peerKind: 'agent',
+      archivedAt: '2026-12-04T00:00:00Z',
+    };
+    vi.spyOn(page, 'loadUnreadDMPeers').mockResolvedValue(undefined);
+
+    const fakeRail = {
+      isArchivedKey: vi.fn((key: string) => key === dmKey),
+      handleIncomingMessageAutoUnarchive: vi.fn(),
+    };
+    Object.defineProperty(page, 'shadowRoot', {
+      value: {
+        querySelector: (selector: string) =>
+          selector === 'scion-chat-space-rail' ? fakeRail : null,
+      },
+      configurable: true,
+    });
+
+    // Hidden message types (`mention`, `reaction`, `reaction-notice`) must not
+    // unarchive the open conversation or the archived rail item.
+    for (const hiddenType of ['mention', 'reaction', 'reaction-notice']) {
+      page.handleChatMessage(
+        new CustomEvent('chat-message-received', {
+          detail: {
+            data: {
+              conversationKey: dmKey,
+              senderId: 'u1',
+              type: hiddenType,
+            },
+          },
+        })
+      );
+      expect(page.v2Conversation.archivedAt).toBe('2026-12-04T00:00:00Z');
+      expect(fakeRail.handleIncomingMessageAutoUnarchive).not.toHaveBeenCalled();
+    }
+
+    // A visible message still auto-unarchives both the open conversation and rail item.
+    page.handleChatMessage(
+      new CustomEvent('chat-message-received', {
+        detail: {
+          data: {
+            conversationKey: dmKey,
+            senderId: 'a1',
+            type: 'message',
+          },
+        },
+      })
+    );
+    expect(page.v2Conversation.archivedAt).toBeUndefined();
+    expect(fakeRail.handleIncomingMessageAutoUnarchive).toHaveBeenCalledTimes(1);
+    expect(fakeRail.handleIncomingMessageAutoUnarchive).toHaveBeenCalledWith(dmKey);
+  });
+
   it('does not reset view or toast on topic deleted SSE when flag is off (R3)', () => {
     setFeatureFlag(CONVERSATION_LIFECYCLE_FLAG, false);
     const page = document.createElement('scion-page-chat') as any;
