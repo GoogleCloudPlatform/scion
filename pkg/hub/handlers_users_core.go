@@ -830,8 +830,12 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusConflict, ErrCodeConflict, statusErr.Error(), nil)
 		return
 	}
-	if scimErr := rejectSCIMManagedUserMutation(user.SCIMManaged, user.DisplayName, user.Status, updates.DisplayName, updates.Status); scimErr != nil {
-		writeError(w, http.StatusConflict, ErrCodeConflict, scimErr.Error(), map[string]interface{}{"reason": "scim_managed"})
+	if scimErr := s.checkSCIMManagedUserMutation(ctx, s.store, user, updates.DisplayName, updates.Status); scimErr != nil {
+		if errors.Is(scimErr, errSCIMManagedUserDisplayName) || errors.Is(scimErr, errSCIMManagedUserReactivate) {
+			writeError(w, http.StatusConflict, ErrCodeConflict, scimErr.Error(), map[string]interface{}{"reason": "scim_managed"})
+		} else {
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "user update failed: "+scimErr.Error(), nil)
+		}
 		return
 	}
 
@@ -863,7 +867,7 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 		if statusErr := rejectInvitedStatusChange(updates.Status, beforeStatus); statusErr != nil {
 			return statusErr
 		}
-		if scimErr := rejectSCIMManagedUserMutation(txUser.SCIMManaged, txUser.DisplayName, beforeStatus, updates.DisplayName, updates.Status); scimErr != nil {
+		if scimErr := s.checkSCIMManagedUserMutation(ctx, tx, txUser, updates.DisplayName, updates.Status); scimErr != nil {
 			return scimErr
 		}
 
@@ -1188,20 +1192,54 @@ var (
 	errSCIMManagedUserReactivate  = errors.New("SCIM-managed users cannot be reactivated locally; reactivate the user in your identity provider")
 )
 
-// rejectSCIMManagedUserMutation blocks local edits to IdP-owned fields
+// isAdminEmail reports whether email matches an entry in server.admin_emails
+// (case-insensitively, ignoring surrounding whitespace).
+func (s *Server) isAdminEmail(email string) bool {
+	norm := strings.ToLower(strings.TrimSpace(email))
+	if norm == "" {
+		return false
+	}
+	for _, ae := range s.AdminEmails() {
+		if strings.EqualFold(strings.TrimSpace(ae), norm) {
+			return true
+		}
+	}
+	return false
+}
+
+// isSCIMPrivilegedUser reports whether u is considered privileged by SCIM
+// (matching scimserver/users.go:isPrivilegedUser): Role=="admin", configured in
+// server.admin_emails, or holding a direct system-scope role binding.
+func (s *Server) isSCIMPrivilegedUser(ctx context.Context, st store.Store, u *store.User) (bool, error) {
+	if u.Role == store.UserRoleAdmin || s.isAdminEmail(u.Email) {
+		return true, nil
+	}
+	return userHoldsSystemRoleBinding(ctx, st, u)
+}
+
+// checkSCIMManagedUserMutation blocks local edits to IdP-owned fields
 // (displayName and reactivation from suspended) on SCIM-managed users while
-// preserving Scion-local RBAC role updates, user preferences, and break-glass
-// admin suspension.
-func rejectSCIMManagedUserMutation(scimManaged bool, currentDisplayName, currentStatus string, newDisplayName, newStatus *string) error {
-	if !scimManaged {
+// SCIM provisioning is enabled, preserving Scion-local RBAC role updates, user
+// preferences, and break-glass admin suspension. Privileged target users are
+// exempt from the local reactivation block because SCIM unconditionally refuses
+// to reactivate them (403 Forbidden), so interactive super-admins must remain
+// able to reactivate them locally.
+func (s *Server) checkSCIMManagedUserMutation(ctx context.Context, st store.Store, target *store.User, newDisplayName, newStatus *string) error {
+	if !s.isSCIMProvisioningEnabled() || !target.SCIMManaged {
 		return nil
 	}
-	if newDisplayName != nil && *newDisplayName != currentDisplayName {
+	if newDisplayName != nil && *newDisplayName != target.DisplayName {
 		return errSCIMManagedUserDisplayName
 	}
 	// Kept inline: classifies the admin reactivate target status, not an access-control check.
-	if newStatus != nil && *newStatus == store.UserStatusActive && currentStatus != store.UserStatusActive {
-		return errSCIMManagedUserReactivate
+	if newStatus != nil && *newStatus == store.UserStatusActive && target.Status != store.UserStatusActive {
+		privileged, err := s.isSCIMPrivilegedUser(ctx, st, target)
+		if err != nil {
+			return fmt.Errorf("check target privileged status: %w", err)
+		}
+		if !privileged {
+			return errSCIMManagedUserReactivate
+		}
 	}
 	return nil
 }

@@ -160,3 +160,66 @@ func TestProxyUserCache_CrossReplicaInvalidationAndReconnectClear(t *testing.T) 
 	assert.False(t, okBob, "LISTEN reconnect must Clear() ProxyUserCache")
 	assert.False(t, okCarol, "LISTEN reconnect must Clear() ProxyUserCache")
 }
+
+func TestProxyUserCache_EpochPreventsWriteAfterInvalidate(t *testing.T) {
+	c := NewProxyUserCache()
+	alice := NewAuthenticatedUser("u-alice", "alice@example.com", "Alice", "member", string(ClientTypeWeb))
+	bob := NewAuthenticatedUser("u-bob", "bob@example.com", "Bob", "member", string(ClientTypeWeb))
+
+	// Initial miss captures epoch 0; matching epoch stores cleanly.
+	_, epoch0, ok := c.GetWithEpoch("alice@example.com")
+	require.False(t, ok)
+	assert.Equal(t, uint64(0), epoch0)
+	assert.True(t, c.SetIfEpoch("alice@example.com", alice, epoch0))
+	got, epochHit, ok := c.GetWithEpoch("alice@example.com")
+	require.True(t, ok)
+	assert.Equal(t, "u-alice", got.ID())
+	assert.Equal(t, epoch0, epochHit)
+
+	// Interleaved InvalidateEmail while an uncached lookup is in flight bumps
+	// the epoch and rejects the stale SetIfEpoch.
+	_, bobEpoch, ok := c.GetWithEpoch("bob@example.com")
+	require.False(t, ok)
+	c.InvalidateEmail("bob@example.com")
+	assert.Greater(t, c.Epoch(), bobEpoch)
+	assert.False(t, c.SetIfEpoch("bob@example.com", bob, bobEpoch), "stale SetIfEpoch after InvalidateEmail must be rejected")
+	_, ok = c.Get("bob@example.com")
+	assert.False(t, ok, "rejected stale entry must not be present in cache")
+
+	// Interleaved Clear also bumps the epoch and rejects stale SetIfEpoch.
+	_, bobEpoch2, ok := c.GetWithEpoch("bob@example.com")
+	require.False(t, ok)
+	c.Clear()
+	assert.Greater(t, c.Epoch(), bobEpoch2)
+	assert.False(t, c.SetIfEpoch("bob@example.com", bob, bobEpoch2), "stale SetIfEpoch after Clear must be rejected")
+	_, ok = c.Get("bob@example.com")
+	assert.False(t, ok)
+
+	// Subsequent fresh lookup observes the new epoch and populates the cache.
+	_, bobEpoch3, ok := c.GetWithEpoch("bob@example.com")
+	require.False(t, ok)
+	assert.True(t, c.SetIfEpoch("bob@example.com", bob, bobEpoch3))
+	gotBob, ok := c.Get("bob@example.com")
+	require.True(t, ok)
+	assert.Equal(t, "u-bob", gotBob.ID())
+
+	// Concurrent stress test for race detector safety.
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				_, ep, _ := c.GetWithEpoch("alice@example.com")
+				c.SetIfEpoch("alice@example.com", alice, ep)
+				if j%10 == 0 {
+					c.InvalidateEmail("alice@example.com")
+				}
+				if j%37 == 0 {
+					c.Clear()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}

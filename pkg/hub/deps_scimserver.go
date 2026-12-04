@@ -19,7 +19,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
@@ -72,16 +71,7 @@ func (d scimDeps) ClientIP(r *http.Request) string {
 }
 
 func (d scimDeps) IsAdminEmail(email string) bool {
-	norm := strings.ToLower(strings.TrimSpace(email))
-	if norm == "" {
-		return false
-	}
-	for _, ae := range d.s.AdminEmails() {
-		if strings.EqualFold(strings.TrimSpace(ae), norm) {
-			return true
-		}
-	}
-	return false
+	return d.s.isAdminEmail(email)
 }
 
 func (d scimDeps) IsTransportIdentity(email string) bool {

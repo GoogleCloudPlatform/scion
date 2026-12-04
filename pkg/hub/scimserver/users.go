@@ -704,25 +704,9 @@ func (h *SCIMHandlers) applyUserUpdate(w http.ResponseWriter, r *http.Request, i
 	)
 
 	err := st.WithTx(ctx, func(tx store.Store) error {
-		if err := tx.LockUserRow(ctx, id, true); err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				return errSCIMNotFound
-			}
-			return fmt.Errorf("lock user row: %w", err)
-		}
-
-		txUser, err := tx.GetUser(ctx, id)
-		if errors.Is(err, store.ErrNotFound) || !isSCIMVisibleUser(txUser) {
-			return errSCIMNotFound
-		}
+		txUser, err := h.lockAndLoadSCIMUserTx(ctx, tx, id)
 		if err != nil {
-			return fmt.Errorf("load user: %w", err)
-		}
-		if txUser.Status == store.UserStatusDeleting {
-			return errSCIMDeleting
-		}
-		if h.isReservedTransportOrTestEmail(txUser.Email) {
-			return errSCIMPrivilegedRefused
+			return err
 		}
 
 		privileged, err := h.isPrivilegedUser(ctx, tx, txUser)
@@ -785,10 +769,7 @@ func (h *SCIMHandlers) applyUserUpdate(w http.ResponseWriter, r *http.Request, i
 
 		deactivating = desiredStatus == store.UserStatusSuspended && beforeStatus != store.UserStatusSuspended
 		if deactivating {
-			if err := h.d.CheckLastSuperAdminTx(ctx, tx, txUser.ID); err != nil {
-				return err
-			}
-			if err := h.d.CheckUserRemovalAdminLockoutTx(ctx, tx, now, txUser.ID, false); err != nil {
+			if err := h.checkUserDeactivationGuardsTx(ctx, tx, now, txUser.ID); err != nil {
 				return err
 			}
 		}
@@ -814,12 +795,8 @@ func (h *SCIMHandlers) applyUserUpdate(w http.ResponseWriter, r *http.Request, i
 		}
 
 		if leavingInvited {
-			roleForGrants := txUser.Role
-			if roleForGrants != store.UserRoleMember && roleForGrants != store.UserRoleViewer {
-				roleForGrants = h.scimProvisionRole()
-			}
-			if err := h.d.ApplyDefaultUserRoleGrantsTx(ctx, tx, txUser.ID, roleForGrants); err != nil {
-				return fmt.Errorf("apply default user role grants: %w", err)
+			if err := h.applyInvitedUserGrantsTx(ctx, tx, txUser); err != nil {
+				return err
 			}
 		}
 
@@ -827,11 +804,8 @@ func (h *SCIMHandlers) applyUserUpdate(w http.ResponseWriter, r *http.Request, i
 		// atomically inside the same transaction while preserving group
 		// memberships (.design/hosted/auth/groups-design.md §8.5).
 		if deactivating {
-			if err := tx.IncrementSessionGeneration(ctx, txUser.ID); err != nil {
-				return fmt.Errorf("increment session generation: %w", err)
-			}
-			if _, err := h.d.RevokeUserAccessTokensForUserTx(ctx, tx, txUser.ID); err != nil {
-				return fmt.Errorf("revoke user access tokens: %w", err)
+			if err := h.revokeUserSessionsAndTokensTx(ctx, tx, txUser.ID); err != nil {
+				return err
 			}
 		} else if emailChanged {
 			if err := tx.IncrementSessionGeneration(ctx, txUser.ID); err != nil {
@@ -872,12 +846,10 @@ func (h *SCIMHandlers) applyUserUpdate(w http.ResponseWriter, r *http.Request, i
 
 	// Post-commit revocations, cache invalidations, and audit envelopes.
 	if deactivating {
-		h.d.PublishConduitAuthzChanged(updatedUser.ID)
-		h.d.RevokeAgentDelegationGrantsForSuspendedUser(ctx, updatedUser.ID)
 		if emailChanged {
-			h.d.InvalidateProxyUserCache(oldEmail, newEmail)
+			h.afterUserSuspended(ctx, updatedUser.ID, oldEmail, newEmail)
 		} else {
-			h.d.InvalidateProxyUserCache(oldEmail)
+			h.afterUserSuspended(ctx, updatedUser.ID, oldEmail)
 		}
 		h.d.EmitSCIMAuditEvent(ctx, auditevent.SCIMEventInput{
 			Action:     auditevent.SCIMActionUserDeactivate,
@@ -969,100 +941,15 @@ func (h *SCIMHandlers) handleDeleteUserDeactivateMode(w http.ResponseWriter, r *
 		return
 	}
 
-	var userEmail string
-	err = st.WithTx(ctx, func(tx store.Store) error {
-		if err := tx.LockUserRow(ctx, id, true); err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				return errSCIMNotFound
-			}
-			return fmt.Errorf("lock user row: %w", err)
-		}
-		txUser, err := tx.GetUser(ctx, id)
-		if errors.Is(err, store.ErrNotFound) || !isSCIMVisibleUser(txUser) {
-			return errSCIMNotFound
-		}
-		if err != nil {
-			return fmt.Errorf("load user: %w", err)
-		}
-		if txUser.Status == store.UserStatusDeleting {
-			return errSCIMDeleting
-		}
-		if h.isReservedTransportOrTestEmail(txUser.Email) {
-			return errSCIMPrivilegedRefused
-		}
-		txPrivileged, err := h.isPrivilegedUser(ctx, tx, txUser)
-		if err != nil {
-			return fmt.Errorf("check privileged user in tx: %w", err)
-		}
-		if txPrivileged {
-			return errSCIMPrivilegedRefused
-		}
-
-		userEmail = strings.ToLower(strings.TrimSpace(txUser.Email))
-		beforeStatus := txUser.Status
-
-		if beforeStatus != store.UserStatusSuspended {
-			if err := h.d.CheckLastSuperAdminTx(ctx, tx, txUser.ID); err != nil {
-				return err
-			}
-			if err := h.d.CheckUserRemovalAdminLockoutTx(ctx, tx, now, txUser.ID, false); err != nil {
-				return err
-			}
-		}
-
-		txUser.Status = store.UserStatusSuspended
-		txUser.SCIMManaged = true
-		if err := tx.UpdateUser(ctx, txUser); err != nil {
-			if errors.Is(err, store.ErrUserDeleting) {
-				return errSCIMDeleting
-			}
-			return fmt.Errorf("suspend user on delete: %w", err)
-		}
-		if beforeStatus == store.UserStatusInvited {
-			roleForGrants := txUser.Role
-			if roleForGrants != store.UserRoleMember && roleForGrants != store.UserRoleViewer {
-				roleForGrants = h.scimProvisionRole()
-			}
-			if err := h.d.ApplyDefaultUserRoleGrantsTx(ctx, tx, txUser.ID, roleForGrants); err != nil {
-				return fmt.Errorf("apply default user role grants: %w", err)
-			}
-		}
-		if err := tx.IncrementSessionGeneration(ctx, txUser.ID); err != nil {
-			return fmt.Errorf("increment session generation: %w", err)
-		}
-		if _, err := h.d.RevokeUserAccessTokensForUserTx(ctx, tx, txUser.ID); err != nil {
-			return fmt.Errorf("revoke user access tokens: %w", err)
-		}
-
-		beforeSummary, _ := json.Marshal(struct {
-			Status string `json:"status"`
-		}{Status: beforeStatus})
-		afterSummary, _ := json.Marshal(struct {
-			Status string `json:"status"`
-			Mode   string `json:"delete_mode"`
-		}{Status: store.UserStatusSuspended, Mode: opsettings.SCIMDeleteModeDeactivate})
-		record := &store.MutationAuditRecord{
-			MutationType:  AuditTypeUserDeactivate,
-			TargetType:    "user",
-			TargetID:      txUser.ID,
-			BeforeSummary: string(beforeSummary),
-			AfterSummary:  string(afterSummary),
-			Timestamp:     now,
-		}
-		h.d.ApplyAuditActor(ctx, record)
-		if err := tx.CreateMutationAudit(ctx, record); err != nil {
-			return fmt.Errorf("audit user delete-deactivate: %w", err)
-		}
-		return nil
-	})
+	_, err = h.suspendAndRevokeNonPrivilegedUser(ctx, id, now, struct {
+		Status string `json:"status"`
+		Mode   string `json:"delete_mode"`
+	}{Status: store.UserStatusSuspended, Mode: opsettings.SCIMDeleteModeDeactivate})
 	if err != nil {
 		h.writeUserMutationError(w, err)
 		return
 	}
 
-	h.d.PublishConduitAuthzChanged(id)
-	h.d.RevokeAgentDelegationGrantsForSuspendedUser(ctx, id)
-	h.d.InvalidateProxyUserCache(userEmail)
 	h.d.EmitSCIMAuditEvent(ctx, auditevent.SCIMEventInput{
 		Action:     auditevent.SCIMActionUserDelete,
 		Principal:  scimPrincipalFromContext(ctx),
@@ -1116,24 +1003,9 @@ func (h *SCIMHandlers) handleDeleteUserSafeDeleteMode(w http.ResponseWriter, r *
 
 	var userEmail string
 	err = st.WithTx(ctx, func(tx store.Store) error {
-		if err := tx.LockUserRow(ctx, id, true); err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				return errSCIMNotFound
-			}
-			return fmt.Errorf("lock user row: %w", err)
-		}
-		txUser, err := tx.GetUser(ctx, id)
-		if errors.Is(err, store.ErrNotFound) || !isSCIMVisibleUser(txUser) {
-			return errSCIMNotFound
-		}
+		txUser, err := h.lockAndLoadSCIMUserTx(ctx, tx, id)
 		if err != nil {
-			return fmt.Errorf("load user in tx: %w", err)
-		}
-		if txUser.Status == store.UserStatusDeleting {
-			return errSCIMDeleting
-		}
-		if h.isReservedTransportOrTestEmail(txUser.Email) {
-			return errSCIMPrivilegedRefused
+			return err
 		}
 		txPrivileged, err := h.isPrivilegedUser(ctx, tx, txUser)
 		if err != nil {
@@ -1224,40 +1096,87 @@ func (h *SCIMHandlers) handleDeleteUserSafeDeleteMode(w http.ResponseWriter, r *
 	w.WriteHeader(http.StatusNoContent)
 }
 
-type failSafeSuspendOutcome struct {
-	suspended        bool
+// lockAndLoadSCIMUserTx locks the user row inside tx and validates that the
+// user exists, is SCIM-visible, is not currently being deleted, and is not a
+// reserved transport or test identity.
+func (h *SCIMHandlers) lockAndLoadSCIMUserTx(ctx context.Context, tx store.Store, id string) (*store.User, error) {
+	if err := tx.LockUserRow(ctx, id, true); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, errSCIMNotFound
+		}
+		return nil, fmt.Errorf("lock user row: %w", err)
+	}
+	txUser, err := tx.GetUser(ctx, id)
+	if errors.Is(err, store.ErrNotFound) || !isSCIMVisibleUser(txUser) {
+		return nil, errSCIMNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load user: %w", err)
+	}
+	if txUser.Status == store.UserStatusDeleting {
+		return nil, errSCIMDeleting
+	}
+	if h.isReservedTransportOrTestEmail(txUser.Email) {
+		return nil, errSCIMPrivilegedRefused
+	}
+	return txUser, nil
+}
+
+func (h *SCIMHandlers) checkUserDeactivationGuardsTx(ctx context.Context, tx store.Store, now time.Time, userID string) error {
+	if err := h.d.CheckLastSuperAdminTx(ctx, tx, userID); err != nil {
+		return err
+	}
+	return h.d.CheckUserRemovalAdminLockoutTx(ctx, tx, now, userID, false)
+}
+
+func (h *SCIMHandlers) applyInvitedUserGrantsTx(ctx context.Context, tx store.Store, u *store.User) error {
+	roleForGrants := u.Role
+	if roleForGrants != store.UserRoleMember && roleForGrants != store.UserRoleViewer {
+		roleForGrants = h.scimProvisionRole()
+	}
+	if err := h.d.ApplyDefaultUserRoleGrantsTx(ctx, tx, u.ID, roleForGrants); err != nil {
+		return fmt.Errorf("apply default user role grants: %w", err)
+	}
+	return nil
+}
+
+func (h *SCIMHandlers) revokeUserSessionsAndTokensTx(ctx context.Context, tx store.Store, userID string) error {
+	if err := tx.IncrementSessionGeneration(ctx, userID); err != nil {
+		return fmt.Errorf("increment session generation: %w", err)
+	}
+	if _, err := h.d.RevokeUserAccessTokensForUserTx(ctx, tx, userID); err != nil {
+		return fmt.Errorf("revoke user access tokens: %w", err)
+	}
+	return nil
+}
+
+func (h *SCIMHandlers) afterUserSuspended(ctx context.Context, userID string, emails ...string) {
+	h.d.PublishConduitAuthzChanged(userID)
+	h.d.RevokeAgentDelegationGrantsForSuspendedUser(ctx, userID)
+	h.d.InvalidateProxyUserCache(emails...)
+}
+
+type scimSuspendResult struct {
+	userEmail        string
 	alreadySuspended bool
 }
 
-func (h *SCIMHandlers) failSafeSuspendBlockedUser(ctx context.Context, r *http.Request, id string, now time.Time) (failSafeSuspendOutcome, error) {
+// suspendAndRevokeNonPrivilegedUser atomically locks the user row, refuses
+// privileged accounts, checks admin-lockout guards, marks the user suspended
+// and scim_managed, revokes all sessions and PATs, writes a user_deactivate
+// mutation audit with afterSummary, and performs post-commit conduit,
+// delegation, and ProxyUserCache invalidations.
+func (h *SCIMHandlers) suspendAndRevokeNonPrivilegedUser(ctx context.Context, id string, now time.Time, afterSummary any) (scimSuspendResult, error) {
 	st := h.d.Store()
-	var (
-		userEmail string
-		outcome   failSafeSuspendOutcome
-	)
+	var res scimSuspendResult
 	err := st.WithTx(ctx, func(tx store.Store) error {
-		if err := tx.LockUserRow(ctx, id, true); err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				return errSCIMNotFound
-			}
-			return err
-		}
-		txUser, err := tx.GetUser(ctx, id)
-		if errors.Is(err, store.ErrNotFound) || !isSCIMVisibleUser(txUser) {
-			return errSCIMNotFound
-		}
+		txUser, err := h.lockAndLoadSCIMUserTx(ctx, tx, id)
 		if err != nil {
 			return err
-		}
-		if txUser.Status == store.UserStatusDeleting {
-			return errSCIMDeleting
-		}
-		if h.isReservedTransportOrTestEmail(txUser.Email) {
-			return errSCIMPrivilegedRefused
 		}
 		txPrivileged, err := h.isPrivilegedUser(ctx, tx, txUser)
 		if err != nil {
-			return err
+			return fmt.Errorf("check privileged user in tx: %w", err)
 		}
 		if txPrivileged {
 			return errSCIMPrivilegedRefused
@@ -1265,72 +1184,74 @@ func (h *SCIMHandlers) failSafeSuspendBlockedUser(ctx context.Context, r *http.R
 
 		beforeStatus := txUser.Status
 		if beforeStatus != store.UserStatusSuspended {
-			if err := h.d.CheckLastSuperAdminTx(ctx, tx, txUser.ID); err != nil {
-				return err
-			}
-			if err := h.d.CheckUserRemovalAdminLockoutTx(ctx, tx, now, txUser.ID, false); err != nil {
+			if err := h.checkUserDeactivationGuardsTx(ctx, tx, now, txUser.ID); err != nil {
 				return err
 			}
 		}
 
-		userEmail = strings.ToLower(strings.TrimSpace(txUser.Email))
+		res.userEmail = strings.ToLower(strings.TrimSpace(txUser.Email))
+		res.alreadySuspended = beforeStatus == store.UserStatusSuspended
+
 		txUser.Status = store.UserStatusSuspended
 		txUser.SCIMManaged = true
 		if err := tx.UpdateUser(ctx, txUser); err != nil {
 			if errors.Is(err, store.ErrUserDeleting) {
 				return errSCIMDeleting
 			}
-			return err
+			return fmt.Errorf("suspend user: %w", err)
 		}
 		if beforeStatus == store.UserStatusInvited {
-			roleForGrants := txUser.Role
-			if roleForGrants != store.UserRoleMember && roleForGrants != store.UserRoleViewer {
-				roleForGrants = h.scimProvisionRole()
-			}
-			if err := h.d.ApplyDefaultUserRoleGrantsTx(ctx, tx, txUser.ID, roleForGrants); err != nil {
+			if err := h.applyInvitedUserGrantsTx(ctx, tx, txUser); err != nil {
 				return err
 			}
 		}
-		if err := tx.IncrementSessionGeneration(ctx, txUser.ID); err != nil {
-			return err
-		}
-		if _, err := h.d.RevokeUserAccessTokensForUserTx(ctx, tx, txUser.ID); err != nil {
+		if err := h.revokeUserSessionsAndTokensTx(ctx, tx, txUser.ID); err != nil {
 			return err
 		}
 
-		beforeSummary, _ := json.Marshal(struct {
+		beforeJSON, _ := json.Marshal(struct {
 			Status string `json:"status"`
 		}{Status: beforeStatus})
-		afterSummary, _ := json.Marshal(struct {
-			Status   string `json:"status"`
-			FailSafe bool   `json:"fail_safe_offboard"`
-		}{Status: store.UserStatusSuspended, FailSafe: true})
+		afterJSON, _ := json.Marshal(afterSummary)
 		record := &store.MutationAuditRecord{
 			MutationType:  AuditTypeUserDeactivate,
 			TargetType:    "user",
 			TargetID:      txUser.ID,
-			BeforeSummary: string(beforeSummary),
-			AfterSummary:  string(afterSummary),
+			BeforeSummary: string(beforeJSON),
+			AfterSummary:  string(afterJSON),
 			Timestamp:     now,
 		}
 		h.d.ApplyAuditActor(ctx, record)
 		if err := tx.CreateMutationAudit(ctx, record); err != nil {
-			return err
-		}
-		if beforeStatus == store.UserStatusSuspended {
-			outcome.alreadySuspended = true
-		} else {
-			outcome.suspended = true
+			return fmt.Errorf("audit user deactivate: %w", err)
 		}
 		return nil
 	})
 	if err != nil {
+		return scimSuspendResult{}, err
+	}
+	h.afterUserSuspended(ctx, id, res.userEmail)
+	return res, nil
+}
+
+type failSafeSuspendOutcome struct {
+	suspended        bool
+	alreadySuspended bool
+}
+
+func (h *SCIMHandlers) failSafeSuspendBlockedUser(ctx context.Context, r *http.Request, id string, now time.Time) (failSafeSuspendOutcome, error) {
+	res, err := h.suspendAndRevokeNonPrivilegedUser(ctx, id, now, struct {
+		Status   string `json:"status"`
+		FailSafe bool   `json:"fail_safe_offboard"`
+	}{Status: store.UserStatusSuspended, FailSafe: true})
+	if err != nil {
 		return failSafeSuspendOutcome{}, err
 	}
+	outcome := failSafeSuspendOutcome{
+		suspended:        !res.alreadySuspended,
+		alreadySuspended: res.alreadySuspended,
+	}
 	if outcome.suspended || outcome.alreadySuspended {
-		h.d.PublishConduitAuthzChanged(id)
-		h.d.RevokeAgentDelegationGrantsForSuspendedUser(ctx, id)
-		h.d.InvalidateProxyUserCache(userEmail)
 		h.d.EmitSCIMAuditEvent(ctx, auditevent.SCIMEventInput{
 			Action:     auditevent.SCIMActionUserDeactivate,
 			Principal:  scimPrincipalFromContext(ctx),

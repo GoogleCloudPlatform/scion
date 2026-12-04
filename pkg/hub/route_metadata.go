@@ -1679,7 +1679,7 @@ var routeMetadataTable = map[string]RouteMetadata{
 
 	// -------------------------------------------------------------------------
 	// SCIM 2.0 provisioning protocol surface (/scim/v2/*; GoogleCloudPlatform/scion#6159)
-	// Authenticated exclusively by UnifiedAuthMiddleware Step 0.5 (scion_scim_*).
+	// Authenticated exclusively by UnifiedAuthMiddleware Step 0 (scion_scim_*).
 	// -------------------------------------------------------------------------
 	"GET /scim/v2/ServiceProviderConfig": {
 		Pattern: "GET /scim/v2/ServiceProviderConfig", RouteID: "scim.serviceProviderConfig.read",
@@ -2365,7 +2365,7 @@ func (s *Server) routeGuard(meta RouteMetadata, next http.HandlerFunc) http.Hand
 			next(w, r)
 		case RouteSCIM:
 			// SCIM 2.0 routes are authenticated exclusively by UnifiedAuthMiddleware
-			// Step 0.5 with a verified scion_scim_* bearer token. Fail closed with
+			// Step 0 with a verified scion_scim_* bearer token. Fail closed with
 			// RFC 7644 401 if a request ever reaches routeGuard without it.
 			if _, ok := authctx.SCIMToken(r.Context()); !ok || GetCredentialContextFromContext(r.Context()).Kind != CredentialKindSCIM {
 				w.Header().Set("WWW-Authenticate", `Bearer realm="scim"`)

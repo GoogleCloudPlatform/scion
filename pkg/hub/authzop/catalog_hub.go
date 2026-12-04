@@ -1306,7 +1306,7 @@ var hubOperations = []OperationSpec{
 		TestRefs:         []TestRef{{Package: "pkg/hub", Function: "TestSCIMEndpoints_DiscoveryAndAuth"}},
 		Exemptions: []Exemption{{
 			Kind:   ExemptionRouteGuarded,
-			Reason: "SCIM 2.0 endpoints are authenticated exclusively by UnifiedAuthMiddleware Step 0.5 scion_scim_* bearer tokens and RouteSCIM; no user RBAC permission applies",
+			Reason: "SCIM 2.0 endpoints are authenticated exclusively by UnifiedAuthMiddleware Step 0 scion_scim_* bearer tokens and RouteSCIM; no user RBAC permission applies",
 			Scope:  "/scim/v2/* discovery",
 			Waives: []WaivedObligation{WaiveBasePermission},
 		}},
@@ -1330,7 +1330,7 @@ var hubOperations = []OperationSpec{
 		TestRefs:         []TestRef{{Package: "pkg/hub", Function: "TestSCIMEndpoints_UsersLifecycleAndOffboarding"}},
 		Exemptions: []Exemption{{
 			Kind:   ExemptionRouteGuarded,
-			Reason: "SCIM 2.0 endpoints are authenticated exclusively by UnifiedAuthMiddleware Step 0.5 scion_scim_* bearer tokens and RouteSCIM; human-only visibility is enforced in scimserver",
+			Reason: "SCIM 2.0 endpoints are authenticated exclusively by UnifiedAuthMiddleware Step 0 scion_scim_* bearer tokens and RouteSCIM; human-only visibility is enforced in scimserver",
 			Scope:  "/scim/v2/Users read",
 			Waives: []WaivedObligation{WaiveBasePermission},
 		}},

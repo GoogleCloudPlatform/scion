@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -567,10 +568,11 @@ func TestSCIMEndpoints_DiscoveryAndAuth(t *testing.T) {
 		assert.Empty(t, wsUnauthRec.Header().Values("Set-Cookie"), "devAuthMiddleware must bypass /scim/v2/Users")
 		decodeSCIMError(t, wsUnauthRec)
 
-		// 5. Maintenance mode returns RFC 7644 503 (both directly and through combo WebServer).
+		// 5. Maintenance mode returns RFC 7644 503 + Retry-After (both directly and through combo WebServer).
 		f.srv.maintenance.Set(true, "scheduled upgrade")
 		recMaint := doSCIMReq(t, ws.Handler(), f.token, http.MethodGet, "/scim/v2/Users", nil, nil)
 		assert.Equal(t, http.StatusServiceUnavailable, recMaint.Code)
+		assert.Equal(t, strconv.Itoa(shutdownRetryAfterSeconds), recMaint.Header().Get("Retry-After"))
 		errMaint := decodeSCIMError(t, recMaint)
 		assert.Equal(t, "503", errMaint.Status)
 		f.srv.maintenance.Set(false, "")
@@ -1874,4 +1876,310 @@ func TestSCIMProductContract_AllOrNothingAndManagedGuards(t *testing.T) {
 	aliceAfterDel, err := f.s.GetUser(ctx, createdUser.ID)
 	require.NoError(t, err, "default delete_mode=deactivate must preserve user row")
 	assert.Equal(t, store.UserStatusSuspended, aliceAfterDel.Status)
+}
+
+func assertSCIMManagedConflict(t *testing.T, rec *httptest.ResponseRecorder, msg string) {
+	t.Helper()
+	require.Equal(t, http.StatusConflict, rec.Code, "%s: body=%s", msg, rec.Body.String())
+	var body struct {
+		Error struct {
+			Details map[string]any `json:"details"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), "%s: body=%s", msg, rec.Body.String())
+	assert.Equal(t, "scim_managed", body.Error.Details["reason"], "%s: body=%s", msg, rec.Body.String())
+}
+
+// TestSCIMPrivilegedUserReactivationDeadlockFix verifies that privileged
+// scim_managed users (for whom SCIM reactivation is unconditionally refused
+// with 403 Forbidden) can be reactivated locally via interactive
+// PATCH /api/v1/users/{id} {"status":"active"}, while local displayName edits
+// remain locked and non-privileged scim_managed reactivation still returns
+// 409 Conflict (reason: scim_managed).
+func TestSCIMPrivilegedUserReactivationDeadlockFix(t *testing.T) {
+	ctx := context.Background()
+	f := newSCIMTestFixture(t, func(cfg *ServerConfig) {
+		cfg.AdminEmails = []string{"bootstrap-admin@example.com", "cfg-admin@example.com"}
+	})
+	h := f.srv.Handler()
+
+	// Seed a backup super-admin so non-last admin deactivation is allowed.
+	_ = createSuperAdminUser(t, f.s, "backup-super@example.com")
+
+	// (a) Non-last admin suspended via SCIM PATCH active=false (sets SCIMManaged=true),
+	// then reactivated via interactive PATCH /api/v1/users/{id} {"status":"active"}.
+	admin2 := createSuperAdminUser(t, f.s, "admin2@example.com")
+	recSCIMSusp := doSCIMReq(t, h, f.token, http.MethodPatch, "/scim/v2/Users/"+admin2.ID, map[string]any{
+		"schemas":    []string{scim.SchemaPatchOp},
+		"Operations": []map[string]any{{"op": "replace", "path": "active", "value": false}},
+	}, nil)
+	require.Equal(t, http.StatusOK, recSCIMSusp.Code, recSCIMSusp.Body.String())
+	admin2Row, err := f.s.GetUser(ctx, admin2.ID)
+	require.NoError(t, err)
+	require.True(t, admin2Row.SCIMManaged)
+	require.Equal(t, store.UserStatusSuspended, admin2Row.Status)
+
+	// SCIM cannot reactivate a privileged user (403 Forbidden).
+	recSCIMReact := doSCIMReq(t, h, f.token, http.MethodPatch, "/scim/v2/Users/"+admin2.ID, map[string]any{
+		"schemas":    []string{scim.SchemaPatchOp},
+		"Operations": []map[string]any{{"op": "replace", "path": "active", "value": true}},
+	}, nil)
+	assert.Equal(t, http.StatusForbidden, recSCIMReact.Code, recSCIMReact.Body.String())
+
+	// Local displayName edit on scim_managed privileged user is still blocked (409 scim_managed).
+	recAdminName := doSCIMAdminReq(t, f.srv, http.MethodPatch, "/api/v1/users/"+admin2.ID, map[string]any{
+		"displayName": "Blocked Local Rename",
+	})
+	assertSCIMManagedConflict(t, recAdminName, "displayName edit on scim_managed admin must stay locked")
+
+	// Interactive local reactivation succeeds (200 OK).
+	recAdminReact := doSCIMAdminReq(t, f.srv, http.MethodPatch, "/api/v1/users/"+admin2.ID, map[string]any{
+		"status": store.UserStatusActive,
+	})
+	require.Equal(t, http.StatusOK, recAdminReact.Code, "interactive reactivation of suspended scim_managed admin must succeed: %s", recAdminReact.Body.String())
+	admin2Row, err = f.s.GetUser(ctx, admin2.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.UserStatusActive, admin2Row.Status)
+
+	// (b1) SCIM-provisioned user promoted locally to admin, suspended via SCIM,
+	// then reactivated locally via interactive PATCH /api/v1/users/{id}.
+	recProvAdmin := doSCIMReq(t, h, f.token, http.MethodPost, "/scim/v2/Users", map[string]any{
+		"schemas":     []string{scim.SchemaCoreUser},
+		"userName":    "promoted-scim@example.com",
+		"displayName": "Promoted SCIM User",
+		"active":      true,
+	}, nil)
+	require.Equal(t, http.StatusCreated, recProvAdmin.Code, recProvAdmin.Body.String())
+	var promotedSCIM scim.User
+	require.NoError(t, json.Unmarshal(recProvAdmin.Body.Bytes(), &promotedSCIM))
+
+	recPromote := doSCIMAdminReq(t, f.srv, http.MethodPatch, "/api/v1/users/"+promotedSCIM.ID, map[string]any{
+		"role": store.UserRoleAdmin,
+	})
+	require.Equal(t, http.StatusOK, recPromote.Code, recPromote.Body.String())
+
+	recSuspPromoted := doSCIMReq(t, h, f.token, http.MethodPatch, "/scim/v2/Users/"+promotedSCIM.ID, map[string]any{
+		"schemas":    []string{scim.SchemaPatchOp},
+		"Operations": []map[string]any{{"op": "replace", "path": "active", "value": false}},
+	}, nil)
+	require.Equal(t, http.StatusOK, recSuspPromoted.Code, recSuspPromoted.Body.String())
+
+	recReactPromoted := doSCIMAdminReq(t, f.srv, http.MethodPatch, "/api/v1/users/"+promotedSCIM.ID, map[string]any{
+		"status": store.UserStatusActive,
+	})
+	require.Equal(t, http.StatusOK, recReactPromoted.Code, "interactive reactivation of promoted scim_managed user must succeed: %s", recReactPromoted.Body.String())
+	promotedRow, err := f.s.GetUser(ctx, promotedSCIM.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.UserStatusActive, promotedRow.Status)
+
+	// (b2) SCIM-provisioned user granted a direct system-scope role binding (hub-admin),
+	// suspended, then reactivated locally via interactive PATCH /api/v1/users/{id}.
+	recProvSys := doSCIMReq(t, h, f.token, http.MethodPost, "/scim/v2/Users", map[string]any{
+		"schemas":     []string{scim.SchemaCoreUser},
+		"userName":    "sysbound-scim@example.com",
+		"displayName": "SysBound SCIM User",
+		"active":      true,
+	}, nil)
+	require.Equal(t, http.StatusCreated, recProvSys.Code, recProvSys.Body.String())
+	var sysBoundSCIM scim.User
+	require.NoError(t, json.Unmarshal(recProvSys.Body.Bytes(), &sysBoundSCIM))
+
+	hubAdminRD, err := f.s.GetRoleDefinitionByName(ctx, store.SystemRoleHubAdmin, store.RoleScopeSystem)
+	require.NoError(t, err)
+	_, err = f.s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: hubAdminRD.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      sysBoundSCIM.ID,
+		ScopeType:        store.RoleScopeSystem,
+		CreatedBy:        store.AdminAPICreatedBy,
+	})
+	require.NoError(t, err)
+
+	recSuspSys := doSCIMReq(t, h, f.token, http.MethodPatch, "/scim/v2/Users/"+sysBoundSCIM.ID, map[string]any{
+		"schemas":    []string{scim.SchemaPatchOp},
+		"Operations": []map[string]any{{"op": "replace", "path": "active", "value": false}},
+	}, nil)
+	require.Equal(t, http.StatusOK, recSuspSys.Code, recSuspSys.Body.String())
+
+	// SCIM reactivation refused with 403 because of direct system-scope binding.
+	recSCIMReactSys := doSCIMReq(t, h, f.token, http.MethodPatch, "/scim/v2/Users/"+sysBoundSCIM.ID, map[string]any{
+		"schemas":    []string{scim.SchemaPatchOp},
+		"Operations": []map[string]any{{"op": "replace", "path": "active", "value": true}},
+	}, nil)
+	assert.Equal(t, http.StatusForbidden, recSCIMReactSys.Code, recSCIMReactSys.Body.String())
+
+	// Interactive local reactivation succeeds.
+	recReactSys := doSCIMAdminReq(t, f.srv, http.MethodPatch, "/api/v1/users/"+sysBoundSCIM.ID, map[string]any{
+		"status": store.UserStatusActive,
+	})
+	require.Equal(t, http.StatusOK, recReactSys.Code, "interactive reactivation of system-binding scim_managed user must succeed: %s", recReactSys.Body.String())
+	sysRow, err := f.s.GetUser(ctx, sysBoundSCIM.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.UserStatusActive, sysRow.Status)
+
+	// (b3) SCIM-managed user matching server.admin_emails (even with Role=="member")
+	// can also be reactivated locally.
+	cfgAdminUser := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "cfg-admin@example.com",
+		DisplayName: "Config Admin Email",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusSuspended,
+		Kind:        store.UserKindHuman,
+		SCIMManaged: true,
+		Created:     time.Now().UTC(),
+	}
+	require.NoError(t, f.s.CreateUser(ctx, cfgAdminUser))
+	recReactCfgAdmin := doSCIMAdminReq(t, f.srv, http.MethodPatch, "/api/v1/users/"+cfgAdminUser.ID, map[string]any{
+		"status": store.UserStatusActive,
+	})
+	require.Equal(t, http.StatusOK, recReactCfgAdmin.Code, "interactive reactivation of admin_emails scim_managed user must succeed: %s", recReactCfgAdmin.Body.String())
+
+	// (c) Non-privileged scim_managed user local reactivation still returns 409 (reason: scim_managed).
+	recProvMember := doSCIMReq(t, h, f.token, http.MethodPost, "/scim/v2/Users", map[string]any{
+		"schemas":     []string{scim.SchemaCoreUser},
+		"userName":    "regular-scim@example.com",
+		"displayName": "Regular SCIM User",
+		"active":      true,
+	}, nil)
+	require.Equal(t, http.StatusCreated, recProvMember.Code, recProvMember.Body.String())
+	var regularSCIM scim.User
+	require.NoError(t, json.Unmarshal(recProvMember.Body.Bytes(), &regularSCIM))
+
+	recSuspRegular := doSCIMReq(t, h, f.token, http.MethodPatch, "/scim/v2/Users/"+regularSCIM.ID, map[string]any{
+		"schemas":    []string{scim.SchemaPatchOp},
+		"Operations": []map[string]any{{"op": "replace", "path": "active", "value": false}},
+	}, nil)
+	require.Equal(t, http.StatusOK, recSuspRegular.Code, recSuspRegular.Body.String())
+
+	recReactRegular := doSCIMAdminReq(t, f.srv, http.MethodPatch, "/api/v1/users/"+regularSCIM.ID, map[string]any{
+		"status": store.UserStatusActive,
+	})
+	assertSCIMManagedConflict(t, recReactRegular, "non-privileged scim_managed local reactivation must still return 409 scim_managed")
+}
+
+// TestSCIMManagedLocksGatedOnSCIMEnabled verifies that local write locks on
+// scim_managed users and groups only apply while SCIM provisioning is enabled:
+// disabling SCIM unlocks local edits/reactivation/group management, and
+// re-enabling SCIM re-applies the 409 Conflict (reason: scim_managed) locks.
+func TestSCIMManagedLocksGatedOnSCIMEnabled(t *testing.T) {
+	ctx := context.Background()
+	f := newSCIMTestFixture(t, nil)
+	h := f.srv.Handler()
+
+	// Provision two SCIM users and two SCIM groups while SCIM is enabled.
+	recAlice := doSCIMReq(t, h, f.token, http.MethodPost, "/scim/v2/Users", map[string]any{
+		"schemas":     []string{scim.SchemaCoreUser},
+		"userName":    "alice-toggle@example.com",
+		"displayName": "Alice Toggle",
+		"active":      true,
+	}, nil)
+	require.Equal(t, http.StatusCreated, recAlice.Code, recAlice.Body.String())
+	var alice scim.User
+	require.NoError(t, json.Unmarshal(recAlice.Body.Bytes(), &alice))
+
+	recBob := doSCIMReq(t, h, f.token, http.MethodPost, "/scim/v2/Users", map[string]any{
+		"schemas":     []string{scim.SchemaCoreUser},
+		"userName":    "bob-toggle@example.com",
+		"displayName": "Bob Toggle",
+		"active":      true,
+	}, nil)
+	require.Equal(t, http.StatusCreated, recBob.Code, recBob.Body.String())
+	var bob scim.User
+	require.NoError(t, json.Unmarshal(recBob.Body.Bytes(), &bob))
+
+	recGrp1 := doSCIMReq(t, h, f.token, http.MethodPost, "/scim/v2/Groups", map[string]any{
+		"schemas":     []string{scim.SchemaCoreGroup},
+		"displayName": "SCIM Toggle Keep",
+		"members":     []map[string]any{{"value": alice.ID}},
+	}, nil)
+	require.Equal(t, http.StatusCreated, recGrp1.Code, recGrp1.Body.String())
+	var grpKeep scim.Group
+	require.NoError(t, json.Unmarshal(recGrp1.Body.Bytes(), &grpKeep))
+
+	recGrp2 := doSCIMReq(t, h, f.token, http.MethodPost, "/scim/v2/Groups", map[string]any{
+		"schemas":     []string{scim.SchemaCoreGroup},
+		"displayName": "SCIM Toggle Delete",
+	}, nil)
+	require.Equal(t, http.StatusCreated, recGrp2.Code, recGrp2.Body.String())
+	var grpDel scim.Group
+	require.NoError(t, json.Unmarshal(recGrp2.Body.Bytes(), &grpDel))
+
+	// Suspend alice while SCIM is enabled so we can test reactivation.
+	recSusp := doSCIMAdminReq(t, f.srv, http.MethodPatch, "/api/v1/users/"+alice.ID, map[string]any{
+		"status": store.UserStatusSuspended,
+	})
+	require.Equal(t, http.StatusOK, recSusp.Code, recSusp.Body.String())
+
+	// Disable SCIM provisioning via admin config API.
+	recDisable := doSCIMAdminReq(t, f.srv, http.MethodPut, "/api/v1/admin/scim/config", map[string]any{
+		"enabled": false,
+	})
+	require.Equal(t, http.StatusOK, recDisable.Code, recDisable.Body.String())
+	require.False(t, f.srv.isSCIMProvisioningEnabled())
+
+	// With SCIM disabled, all local user and group operations succeed.
+	recUserEdit := doSCIMAdminReq(t, f.srv, http.MethodPatch, "/api/v1/users/"+alice.ID, map[string]any{
+		"displayName": "Alice Local Edit",
+		"status":      store.UserStatusActive,
+	})
+	require.Equal(t, http.StatusOK, recUserEdit.Code, "user edit + reactivation must succeed when SCIM is disabled: %s", recUserEdit.Body.String())
+	aliceRow, err := f.s.GetUser(ctx, alice.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Alice Local Edit", aliceRow.DisplayName)
+	assert.Equal(t, store.UserStatusActive, aliceRow.Status)
+
+	recGrpUpdate := doSCIMAdminReq(t, f.srv, http.MethodPatch, "/api/v1/groups/"+grpKeep.ID, map[string]any{
+		"name": "Locally Renamed While Disabled",
+	})
+	require.Equal(t, http.StatusOK, recGrpUpdate.Code, "group update must succeed when SCIM is disabled: %s", recGrpUpdate.Body.String())
+
+	recAddMem := doSCIMAdminReq(t, f.srv, http.MethodPost, "/api/v1/groups/"+grpKeep.ID+"/members", map[string]any{
+		"memberType": store.GroupMemberTypeUser,
+		"memberId":   bob.ID,
+		"role":       store.GroupMemberRoleMember,
+	})
+	require.Contains(t, []int{http.StatusOK, http.StatusCreated}, recAddMem.Code, "human member add must succeed when SCIM is disabled: %s", recAddMem.Body.String())
+
+	recRemMem := doSCIMAdminReq(t, f.srv, http.MethodDelete, "/api/v1/groups/"+grpKeep.ID+"/members/user/"+bob.ID, nil)
+	require.Contains(t, []int{http.StatusOK, http.StatusNoContent}, recRemMem.Code, "human member remove must succeed when SCIM is disabled: %s", recRemMem.Body.String())
+
+	recDelGrp := doSCIMAdminReq(t, f.srv, http.MethodDelete, "/api/v1/groups/"+grpDel.ID, nil)
+	require.Contains(t, []int{http.StatusOK, http.StatusNoContent}, recDelGrp.Code, "group delete must succeed when SCIM is disabled: %s", recDelGrp.Body.String())
+
+	// Re-enable SCIM provisioning and confirm all scim_managed locks re-engage with 409.
+	recReenable := doSCIMAdminReq(t, f.srv, http.MethodPut, "/api/v1/admin/scim/config", map[string]any{
+		"enabled": true,
+	})
+	require.Equal(t, http.StatusOK, recReenable.Code, recReenable.Body.String())
+	require.True(t, f.srv.isSCIMProvisioningEnabled())
+
+	recSuspAgain := doSCIMAdminReq(t, f.srv, http.MethodPatch, "/api/v1/users/"+alice.ID, map[string]any{
+		"status": store.UserStatusSuspended,
+	})
+	require.Equal(t, http.StatusOK, recSuspAgain.Code, recSuspAgain.Body.String())
+
+	assertSCIMManagedConflict(t, doSCIMAdminReq(t, f.srv, http.MethodPatch, "/api/v1/users/"+alice.ID, map[string]any{
+		"displayName": "Blocked After Re-enable",
+	}), "user displayName must re-lock after SCIM re-enable")
+
+	assertSCIMManagedConflict(t, doSCIMAdminReq(t, f.srv, http.MethodPatch, "/api/v1/users/"+alice.ID, map[string]any{
+		"status": store.UserStatusActive,
+	}), "non-privileged user reactivation must re-lock after SCIM re-enable")
+
+	assertSCIMManagedConflict(t, doSCIMAdminReq(t, f.srv, http.MethodPatch, "/api/v1/groups/"+grpKeep.ID, map[string]any{
+		"name": "Blocked Rename After Re-enable",
+	}), "group update must re-lock after SCIM re-enable")
+
+	assertSCIMManagedConflict(t, doSCIMAdminReq(t, f.srv, http.MethodPost, "/api/v1/groups/"+grpKeep.ID+"/members", map[string]any{
+		"memberType": store.GroupMemberTypeUser,
+		"memberId":   bob.ID,
+		"role":       store.GroupMemberRoleMember,
+	}), "group add human member must re-lock after SCIM re-enable")
+
+	assertSCIMManagedConflict(t, doSCIMAdminReq(t, f.srv, http.MethodDelete, "/api/v1/groups/"+grpKeep.ID+"/members/user/"+alice.ID, nil),
+		"group remove human member must re-lock after SCIM re-enable")
+
+	assertSCIMManagedConflict(t, doSCIMAdminReq(t, f.srv, http.MethodDelete, "/api/v1/groups/"+grpKeep.ID, nil),
+		"group delete must re-lock after SCIM re-enable")
 }
