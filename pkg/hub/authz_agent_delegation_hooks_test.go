@@ -34,9 +34,13 @@ func TestAgentDelegationHooks_CompleteRequiresAdmissionFor(t *testing.T) {
 			Audience:         func() string { return "hub" },
 			ReservedIdentity: func(string) bool { return false },
 			Standing:         func(context.Context, string) error { return nil },
-			Policy:           func() (opsettings.AgentDelegationPolicySettings, error) { return opsettings.AgentDelegationPolicySettings{}, nil },
-			AdmissionFor:     func(string, DelegatedRouteID) (AgentDelegationAdmission, bool) { return AgentDelegationAdmission{}, true },
-			Now:              time.Now,
+			Policy: func() (opsettings.AgentDelegationPolicySettings, error) {
+				return opsettings.AgentDelegationPolicySettings{}, nil
+			},
+			AdmissionFor: func(string, DelegatedRouteID) (AgentDelegationAdmission, bool) {
+				return AgentDelegationAdmission{}, true
+			},
+			Now: time.Now,
 		}
 	}
 
