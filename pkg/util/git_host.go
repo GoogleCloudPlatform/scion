@@ -521,6 +521,9 @@ func HostGitCommand(ctx context.Context, dir string, opts HostGitOptions, args .
 	case !opts.Network && opts.Remote != nil:
 		return nil, errHostGitRemoteWithoutNetwork
 	}
+	if args[0] == "ls-remote" && (!opts.Network || opts.Ceiling != CeilingOn) {
+		return nil, errHostGitLsRemoteGuard
+	}
 	env := opts.Env
 	if env == nil {
 		env = HostGitEnv(os.Environ())
@@ -746,6 +749,11 @@ var errHostGitArgsOption = errors.New("host-side git: the first argument must be
 // errHostGitDiscoverySubcommand refuses, in discovery mode, a subcommand
 // outside hostGitDiscoverySubcommands.
 var errHostGitDiscoverySubcommand = errors.New("host-side git: without a repository at the command's directory only read-only subcommands run; refusing")
+
+// errHostGitLsRemoteGuard refuses ls-remote unless Network:true (which also
+// requires Remote != nil) and CeilingOn are set, so ls-remote never bypasses
+// HostGitRemoteEnv or discovers an unchecked ancestor repository.
+var errHostGitLsRemoteGuard = errors.New("host-side git: ls-remote requires Network:true and CeilingOn; refusing")
 
 // errHostGitCeilingInvalid refuses a Ceiling value other than CeilingOn and
 // CeilingOff.

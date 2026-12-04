@@ -222,9 +222,10 @@ func (s *Service) preflight(ctx context.Context, project *store.Project, initiat
 			} else {
 				rawRemote = project.GitRemote
 			}
-		} else if !strings.Contains(rawRemote, "://") && !strings.Contains(rawRemote, ":") {
-			// Canonical schemeless remote supplied on an existing git project:
-			// preserve the project's clone-url label (e.g. SSH) if it matches.
+		} else if isSchemelessCanonicalRemote(rawRemote) {
+			// Canonical schemeless remote (including host:port/org/repo)
+			// supplied on an existing git project: preserve the project's
+			// clone-url label (e.g. SSH) if it matches.
 			if cl := strings.TrimSpace(project.Labels[store.LabelCloneURL]); cl != "" &&
 				util.NormalizeGitRemote(rawRemote) == util.NormalizeGitRemote(project.GitRemote) {
 				rawRemote = cl
@@ -534,7 +535,20 @@ func (s *Service) preflight(ctx context.Context, project *store.Project, initiat
 			// Read-only git workspace inspection for dirty files and unpushed commits (§1, §2).
 			if s.deps.GitProbe != nil {
 				wsStatus, wsErr := s.deps.GitProbe.InspectWorkspace(ctx, paths.Source)
-				if wsErr == nil && wsStatus.IsGitRepo {
+				if wsErr != nil {
+					res.add(PreflightCheck{
+						Check:  CheckWorkspaceGitInspectSkipped,
+						Status: CheckStatusWarn,
+						Detail: fmt.Sprintf("workspace git inspection skipped (%v); uncommitted changes and unpushed commits could not be verified", wsErr),
+					})
+				} else if wsStatus.IsGitRepo {
+					if wsStatus.InspectSkippedReason != "" {
+						res.add(PreflightCheck{
+							Check:  CheckWorkspaceGitInspectSkipped,
+							Status: CheckStatusWarn,
+							Detail: fmt.Sprintf("workspace git inspection skipped (%s); uncommitted changes and unpushed commits could not be verified", wsStatus.InspectSkippedReason),
+						})
+					}
 					if wsStatus.UncommittedChanges > 0 {
 						res.add(PreflightCheck{
 							Check:  CheckUncommittedChanges,
@@ -589,4 +603,20 @@ func (s *Service) listAllProjectAgents(ctx context.Context, projectID string) ([
 		}
 		cursor = page.NextCursor
 	}
+}
+
+// isSchemelessCanonicalRemote reports whether raw is a schemeless canonical
+// remote (such as "github.com/org/repo" or "git.example.com:8443/org/repo"),
+// distinguishing it from scheme URLs ("https://...", "ssh://...") and SCP-style
+// SSH remotes ("git@host:org/repo").
+func isSchemelessCanonicalRemote(raw string) bool {
+	if strings.Contains(raw, "://") {
+		return false
+	}
+	if prefix, _, hasColon := strings.Cut(raw, ":"); hasColon {
+		if !strings.Contains(prefix, "/") && strings.Contains(prefix, "@") {
+			return false
+		}
+	}
+	return true
 }

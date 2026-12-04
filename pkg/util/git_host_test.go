@@ -2760,6 +2760,62 @@ func TestRunHostGit_DiscoveryRunsOnlyRevParse(t *testing.T) {
 	}
 }
 
+// Discovery-mode ls-remote requires both Network:true (with Remote != nil) and
+// Ceiling:CeilingOn. Missing either is refused with a path-free error before
+// git executes; supplying both succeeds against a local bare repository.
+func TestRunHostGit_DiscoveryLsRemoteGuard(t *testing.T) {
+	leaf := ceilingLeaf(t, ceilingFixture(t, false), "sub/leaf")
+	remote := NewHostGitRemoteWithProvider("https://example.invalid/org/repo.git", "", "")
+
+	// (a) Network: false -> refused before git runs.
+	log := fakeGitOnPath(t)
+	res := RunHostGit(context.Background(), leaf, HostGitOptions{Env: ceilingEnv()}, "ls-remote", "--", "https://example.invalid/org/repo.git")
+	if !errors.Is(res.Err, errHostGitLsRemoteGuard) || res.ExitCode != -1 {
+		t.Errorf("ls-remote Network:false: exit %d, err %v; want errHostGitLsRemoteGuard", res.ExitCode, res.Err)
+	}
+	if strings.Contains(res.Err.Error(), leaf) {
+		t.Errorf("ls-remote Network:false: refusal names directory: %q", res.Err)
+	}
+
+	// (b) Network: true, Ceiling: CeilingOff -> refused before git runs.
+	res = RunHostGit(context.Background(), leaf, HostGitOptions{
+		Env:     ceilingEnv(),
+		Network: true,
+		Remote:  remote,
+		Ceiling: CeilingOff,
+	}, "ls-remote", "--", "https://example.invalid/org/repo.git")
+	if !errors.Is(res.Err, errHostGitLsRemoteGuard) || res.ExitCode != -1 {
+		t.Errorf("ls-remote CeilingOff: exit %d, err %v; want errHostGitLsRemoteGuard", res.ExitCode, res.Err)
+	}
+	if strings.Contains(res.Err.Error(), leaf) {
+		t.Errorf("ls-remote CeilingOff: refusal names directory: %q", res.Err)
+	}
+	if calls := fakeGitCalls(t, log); len(calls) != 0 {
+		t.Errorf("git ran %d times for refused ls-remote calls", len(calls))
+	}
+
+	// (c) Network: true, Remote != nil, Ceiling: CeilingOn -> allowed and runs.
+	res = RunHostGit(context.Background(), leaf, HostGitOptions{
+		Env:     ceilingEnv(),
+		Network: true,
+		Remote:  remote,
+		Ceiling: CeilingOn,
+	}, "ls-remote", "--", "https://example.invalid/org/repo.git")
+	if errors.Is(res.Err, errHostGitLsRemoteGuard) || errors.Is(res.Err, errHostGitDiscoverySubcommand) {
+		t.Errorf("ls-remote Network:true CeilingOn: unexpectedly refused: %v", res.Err)
+	}
+	calls := fakeGitCalls(t, log)
+	foundLsRemote := false
+	for _, c := range calls {
+		if strings.Contains(c.argv, "ls-remote") {
+			foundLsRemote = true
+		}
+	}
+	if !foundLsRemote {
+		t.Errorf("expected allowed ls-remote call to execute git ls-remote, calls = %+v", calls)
+	}
+}
+
 // Discovery mode runs git, and its config listing, in the directory as
 // resolved before it starts: a symlink repointed right after resolution
 // (here from the hostGitAfterResolve test hook) does not move them, and the

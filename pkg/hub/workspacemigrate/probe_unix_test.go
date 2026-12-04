@@ -363,3 +363,102 @@ func TestService_GitSharedProjectAndProbeOutcomes(t *testing.T) {
 		t.Fatalf("agent AppliedConfig not rewritten to develop: %+v", ag.AppliedConfig)
 	}
 }
+
+func TestInspectWorkspaceGit_HostileRepoRefusedWithoutExecution(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not installed")
+	}
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	wsDir := filepath.Join(tmp, "hostile-ws")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, wsDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(wsDir, "README.md"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, wsDir, "add", "README.md")
+	runTestGit(t, wsDir, "commit", "-m", "init")
+
+	// Write a canary executable and configure core.fsmonitor + core.hooksPath
+	// directly in .git/config.
+	marker := filepath.Join(tmp, "pwned.marker")
+	canary := filepath.Join(tmp, "canary.sh")
+	if err := os.WriteFile(canary, []byte("#!/bin/sh\ntouch '"+marker+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hooksDir := filepath.Join(tmp, "hooks")
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(wsDir, ".git", "config")
+	f, err := os.OpenFile(cfgPath, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, wErr := f.WriteString("\n[core]\n\tfsmonitor = " + canary + "\n\thooksPath = " + hooksDir + "\n")
+	_ = f.Close()
+	if wErr != nil {
+		t.Fatal(wErr)
+	}
+
+	st, err := InspectWorkspaceGit(ctx, wsDir)
+	if err != nil {
+		t.Fatalf("InspectWorkspaceGit returned error: %v", err)
+	}
+	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+		t.Fatalf("hostile core.fsmonitor executed (marker exists, statErr=%v)", statErr)
+	}
+	if !st.IsGitRepo {
+		t.Fatalf("IsGitRepo = false, want true")
+	}
+	if st.InspectSkippedReason == "" {
+		t.Fatalf("InspectSkippedReason = empty, want policy refusal reason so caller emits a warn")
+	}
+
+	// Verify Service.DryRun surfaces CheckWorkspaceGitInspectSkipped as a warn.
+	ms := newMemStore()
+	svcTmp := t.TempDir()
+	svc, proj, _ := makeTestService(t, ms, svcTmp, false, nil)
+	svc.deps.GitProbe = &stubGitProbe{
+		remoteRes: RemoteProbeResult{Reachable: true, BranchExists: true, ResolvedBranch: "main"},
+		wsStatus:  st,
+	}
+	dry, err := svc.DryRun(ctx, proj, "u1", Request{
+		TargetMode: "clone-per-agent",
+		GitRemote:  "https://github.com/org/repo",
+		DryRun:     true,
+	})
+	if err != nil {
+		t.Fatalf("DryRun: %v", err)
+	}
+	foundSkipWarn := false
+	for _, c := range dry.Preflight {
+		if c.Check == CheckWorkspaceGitInspectSkipped && c.Status == CheckStatusWarn {
+			foundSkipWarn = true
+		}
+	}
+	if !foundSkipWarn {
+		t.Fatalf("expected %q warn in preflight, got %+v", CheckWorkspaceGitInspectSkipped, dry.Preflight)
+	}
+}
+
+func TestIsSchemelessCanonicalRemote(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want bool
+	}{
+		{"github.com/org/repo", true},
+		{"git.example.com:8443/org/repo", true},
+		{"https://github.com/org/repo", false},
+		{"ssh://git@github.com/org/repo.git", false},
+		{"git@github.com:org/repo.git", false},
+	}
+	for _, tc := range cases {
+		if got := isSchemelessCanonicalRemote(tc.raw); got != tc.want {
+			t.Errorf("isSchemelessCanonicalRemote(%q) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+}

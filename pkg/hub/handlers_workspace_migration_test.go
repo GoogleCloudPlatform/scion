@@ -1465,7 +1465,8 @@ func TestProjectWorkspaceMigration_GitSharedProjectFullFlow(t *testing.T) {
 		t.Fatalf("no credentials block code = %q, want %q (body=%s)", blockResp.Code, workspacemigrate.CheckRemoteUnreachable, rec.Body.String())
 	}
 
-	// 2. Add a user-scope GITHUB_TOKEN (no project secret) -> dryRun warns credentials_unverified (not blocked!).
+	// 2a. User-scope GITHUB_TOKEN on a NON-ALLOWED host (default github.com !=
+	//     127.0.0.1:<port>) must still BLOCK with remote_unreachable.
 	if _, _, err := backend.Set(ctx, &secret.SetSecretInput{
 		Name: "GITHUB_TOKEN", Value: "user-only-token", SecretType: store.SecretTypeEnvironment,
 		Target: "GITHUB_TOKEN", Scope: store.ScopeUser, ScopeID: DevUserID,
@@ -1473,6 +1474,20 @@ func TestProjectWorkspaceMigration_GitSharedProjectFullFlow(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("set user secret: %v", err)
 	}
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("user-secret non-allowed host: status=%d, want 409 (body=%s)", rec.Code, rec.Body.String())
+	}
+	blockResp.Code = ""
+	if err := json.Unmarshal(rec.Body.Bytes(), &blockResp); err != nil || blockResp.Code != workspacemigrate.CheckRemoteUnreachable {
+		t.Fatalf("user-secret non-allowed host code = %q, want %q", blockResp.Code, workspacemigrate.CheckRemoteUnreachable)
+	}
+
+	// 2b. Once tlsSrv.URL is the configured GitHub host, HTTP 401 with user-scope
+	//     GITHUB_TOKEN (no project secret) warns credentials_unverified (not blocked!).
+	srv.config.GitHubAppConfig.APIBaseURL = tlsSrv.URL
 	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
 		"targetMode": "clone-per-agent",
 		"dryRun":     true,
@@ -1497,6 +1512,31 @@ func TestProjectWorkspaceMigration_GitSharedProjectFullFlow(t *testing.T) {
 	}
 	if !foundUnverified {
 		t.Fatalf("expected credentials_unverified warn, got %+v", dryResp.Preflight)
+	}
+
+	// 2c. Transport failure (connection refused) on an ALLOWED host with a
+	//     user-scope secret must still BLOCK with remote_unreachable, never warn.
+	deadSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	deadURL := deadSrv.URL + "/org/repo.git"
+	deadSrv.Close()
+	deadProbe := &hubWorkspaceMigrationGitProbe{srv: srv}
+	origAPIBase := srv.config.GitHubAppConfig.APIBaseURL
+	srv.config.GitHubAppConfig.APIBaseURL = deadSrv.URL
+	deadRes, deadErr := deadProbe.ProbeRemote(ctx, workspacemigrate.RemoteProbeInput{
+		Project:          proj,
+		InitiatorID:      DevUserID,
+		RemoteURL:        deadURL,
+		NormalizedRemote: util.NormalizeGitRemote(deadURL),
+		Branch:           "main",
+	})
+	srv.config.GitHubAppConfig.APIBaseURL = origAPIBase
+	if deadErr != nil {
+		t.Fatalf("deadProbe.ProbeRemote err: %v", deadErr)
+	}
+	if deadRes.Reachable || deadRes.CredentialsUnverified {
+		t.Fatalf("connection refused on allowed host = %+v, want Reachable=false CredentialsUnverified=false", deadRes)
 	}
 
 	// 3. Add project-scope GITHUB_TOKEN so authenticated ls-remote succeeds.
@@ -1617,5 +1657,69 @@ func TestProjectWorkspaceMigration_GitSharedProjectFullFlow(t *testing.T) {
 		newAg.AppliedConfig.GitClone.URL != remoteURL || newAg.AppliedConfig.GitClone.Branch != "main" {
 		t.Fatalf("new agent AppliedConfig = %+v (GitClone=%+v), want clone of %s@main",
 			newAg.AppliedConfig, newAg.AppliedConfig.GitClone, remoteURL)
+	}
+}
+
+func TestDeriveWorkspaceMigrationGitConfig_SSHCredentialsAndHostPort(t *testing.T) {
+	// (a) Schemeless host:port/org/repo must NOT be misclassified as SSH.
+	norm, labels, cloneCfg := deriveWorkspaceMigrationGitConfig("git.example.com:8443/org/repo", "main")
+	if norm != "git.example.com:8443/org/repo" {
+		t.Fatalf("host:port norm = %q, want git.example.com:8443/org/repo", norm)
+	}
+	if labels[store.LabelCloneURL] != "https://git.example.com:8443/org/repo.git" {
+		t.Fatalf("host:port LabelCloneURL = %q, want https://git.example.com:8443/org/repo.git", labels[store.LabelCloneURL])
+	}
+	if cloneCfg == nil || cloneCfg.URL != "https://git.example.com:8443/org/repo.git" {
+		t.Fatalf("host:port GitClone.URL = %+v, want https://git.example.com:8443/org/repo.git", cloneCfg)
+	}
+
+	// (b) ssh:// URL with embedded password must strip password everywhere.
+	_, sshLabels, sshCloneCfg := deriveWorkspaceMigrationGitConfig("ssh://git:supersecret@github.com/org/repo.git", "main")
+	for k, v := range sshLabels {
+		if strings.Contains(v, "supersecret") {
+			t.Fatalf("SSH secret leaked into label %s = %q", k, v)
+		}
+	}
+	if sshLabels[store.LabelCloneURL] != "ssh://git@github.com/org/repo.git" {
+		t.Fatalf("SSH LabelCloneURL = %q, want ssh://git@github.com/org/repo.git", sshLabels[store.LabelCloneURL])
+	}
+	if sshCloneCfg == nil || sshCloneCfg.URL != "ssh://git@github.com/org/repo.git" || strings.Contains(sshCloneCfg.URL, "supersecret") {
+		t.Fatalf("SSH GitClone.URL = %+v, want ssh://git@github.com/org/repo.git without secret", sshCloneCfg)
+	}
+
+	// (c) SCP-style SSH remote is preserved as SSH.
+	_, scpLabels, scpCloneCfg := deriveWorkspaceMigrationGitConfig("git@github.com:org/repo.git", "main")
+	if scpLabels[store.LabelCloneURL] != "git@github.com:org/repo.git" || scpCloneCfg.URL != "git@github.com:org/repo.git" {
+		t.Fatalf("SCP SSH = (%q, %+v), want git@github.com:org/repo.git", scpLabels[store.LabelCloneURL], scpCloneCfg)
+	}
+}
+
+func TestIsLsRemoteAuthOrPrivateRepoError(t *testing.T) {
+	authCases := []string{
+		"fatal: Authentication failed for 'https://github.com/org/repo.git/'",
+		"fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+		"remote: Repository not found.",
+		"fatal: unable to access 'https://github.com/org/repo.git/': The requested URL returned error: 401",
+		"fatal: unable to access 'https://github.com/org/repo.git/': The requested URL returned error: 403",
+		"Permission denied (publickey).",
+	}
+	for _, msg := range authCases {
+		if !isLsRemoteAuthOrPrivateRepoError(msg) {
+			t.Errorf("isLsRemoteAuthOrPrivateRepoError(%q) = false, want true", msg)
+		}
+	}
+
+	transportCases := []string{
+		"",
+		"fatal: unable to access 'https://githbu.com/org/repo.git/': Could not resolve host: githbu.com",
+		"fatal: unable to access 'https://127.0.0.1:9999/org/repo.git/': Failed to connect to 127.0.0.1 port 9999: Connection refused",
+		"fatal: unable to access 'https://github.com/org/repo.git/': SSL certificate problem: self-signed certificate",
+		"fatal: unable to access 'https://github.com/org/repo.git/': The requested URL returned error: 502",
+		"context deadline exceeded",
+	}
+	for _, msg := range transportCases {
+		if isLsRemoteAuthOrPrivateRepoError(msg) {
+			t.Errorf("isLsRemoteAuthOrPrivateRepoError(%q) = true, want false", msg)
+		}
 	}
 }

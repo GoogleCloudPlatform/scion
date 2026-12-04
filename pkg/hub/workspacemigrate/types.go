@@ -59,12 +59,13 @@ const (
 	CheckStorageMigrationRunning   = "storage_migration_running"
 	CheckMigrationActive           = "migration_active"
 
-	CheckUncommittedChanges       = "uncommitted_changes"
-	CheckUnpushedCommits          = "unpushed_commits"
-	CheckCredentialsUnverified    = "credentials_unverified"
-	CheckRunningAgents            = "running_agents"
-	CheckLocalBackendSingleBroker = "local_backend_single_broker"
-	CheckPermissionsIrregular     = "permissions_irregular"
+	CheckUncommittedChanges         = "uncommitted_changes"
+	CheckUnpushedCommits            = "unpushed_commits"
+	CheckWorkspaceGitInspectSkipped = "workspace_git_inspect_skipped"
+	CheckCredentialsUnverified      = "credentials_unverified"
+	CheckRunningAgents              = "running_agents"
+	CheckLocalBackendSingleBroker   = "local_backend_single_broker"
+	CheckPermissionsIrregular       = "permissions_irregular"
 )
 
 // Sentinel errors returned by Service methods.
@@ -170,9 +171,10 @@ type RemoteProbeResult struct {
 
 // WorkspaceGitStatus holds read-only git status counts for a shared workspace.
 type WorkspaceGitStatus struct {
-	IsGitRepo          bool
-	UncommittedChanges int
-	UnpushedCommits    int
+	IsGitRepo            bool
+	UncommittedChanges   int
+	UnpushedCommits      int
+	InspectSkippedReason string
 }
 
 // GitProbe performs read-only remote reachability checks and local workspace

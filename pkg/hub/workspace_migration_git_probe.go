@@ -30,7 +30,10 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
-const workspaceMigrationProbeTimeout = 15 * time.Second
+const (
+	workspaceMigrationProbeTimeout   = 15 * time.Second
+	workspaceMigrationInspectTimeout = 15 * time.Second
+)
 
 // hubWorkspaceMigrationGitProbe implements workspacemigrate.GitProbe using the
 // hub's project git credentials (GitHub App installation, project token secret,
@@ -40,7 +43,9 @@ type hubWorkspaceMigrationGitProbe struct {
 }
 
 func (p *hubWorkspaceMigrationGitProbe) InspectWorkspace(ctx context.Context, workspaceDir string) (workspacemigrate.WorkspaceGitStatus, error) {
-	return workspacemigrate.InspectWorkspaceGit(ctx, workspaceDir)
+	inspectCtx, cancel := context.WithTimeout(ctx, workspaceMigrationInspectTimeout)
+	defer cancel()
+	return workspacemigrate.InspectWorkspaceGit(inspectCtx, workspaceDir)
 }
 
 func (p *hubWorkspaceMigrationGitProbe) ProbeRemote(ctx context.Context, in workspacemigrate.RemoteProbeInput) (workspacemigrate.RemoteProbeResult, error) {
@@ -82,10 +87,13 @@ func (p *hubWorkspaceMigrationGitProbe) ProbeRemote(ctx context.Context, in work
 	}
 
 	// When no project-level credential is configured and anonymous ls-remote
-	// fails, check whether only a user-scoped git secret exists (resolved at
-	// agent dispatch time). If so, return credentials_unverified warn rather
-	// than blocking (§2).
-	if !res.Reachable && !hasProjectCred && p.srv.hasUserScopeGitSecret(probeCtx, &probeProj, in.InitiatorID) {
+	// fails with an auth/private-repo error (never on timeout, DNS, TLS, or
+	// transport failure), check whether a host-allowed user-scoped git secret
+	// exists (resolved at agent dispatch time). If so, return
+	// credentials_unverified warn rather than blocking (§2).
+	if !res.Reachable && !hasProjectCred && probeCtx.Err() == nil &&
+		isLsRemoteAuthOrPrivateRepoError(res.Detail) &&
+		p.srv.hasUserScopeGitSecret(probeCtx, &probeProj, in.InitiatorID) {
 		fallbackBranch := strings.TrimSpace(in.Branch)
 		if fallbackBranch == "" && in.Project != nil {
 			fallbackBranch = strings.TrimSpace(in.Project.Labels[store.LabelDefaultBranch])
@@ -101,6 +109,32 @@ func (p *hubWorkspaceMigrationGitProbe) ProbeRemote(ctx context.Context, in work
 	}
 
 	return res, nil
+}
+
+// isLsRemoteAuthOrPrivateRepoError reports whether an ls-remote failure detail
+// indicates missing authentication or an unauthenticated private repository
+// (such as HTTP 401/403, terminal prompts disabled, or GitHub's "Repository not
+// found" for private repos). Transport, DNS, TLS, connection, and timeout
+// errors return false so they block with remote_unreachable.
+func isLsRemoteAuthOrPrivateRepoError(detail string) bool {
+	lower := strings.ToLower(strings.TrimSpace(detail))
+	if lower == "" {
+		return false
+	}
+	for _, needle := range []string{
+		"authentication failed",
+		"could not read username",
+		"terminal prompts disabled",
+		"returned error: 401",
+		"returned error: 403",
+		"repository not found",
+		"permission denied",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 // resolveProjectOnlyGitCredential resolves only project-scoped HTTPS git
@@ -155,28 +189,39 @@ func (s *Server) resolveProjectOnlyGitCredential(ctx context.Context, project *s
 
 // hasUserScopeGitSecret reports whether a user-scoped git token secret exists
 // (by metadata only — never reading the secret value) for the migration
-// initiator or project creator.
+// initiator or project creator AND the remote is on a host where personal
+// tokens are allowed at dispatch (matching resolveGitCredential and
+// withholdTokenRemote).
 func (s *Server) hasUserScopeGitSecret(ctx context.Context, project *store.Project, initiatorID string) bool {
-	if s.secretBackend == nil {
+	if s.secretBackend == nil || project == nil || project.GitRemote == "" {
 		return false
 	}
 	var userIDs []string
 	if initiatorID != "" {
 		userIDs = append(userIDs, initiatorID)
 	}
-	if project != nil && project.CreatedBy != "" && project.CreatedBy != initiatorID {
+	if project.CreatedBy != "" && project.CreatedBy != initiatorID {
 		userIDs = append(userIDs, project.CreatedBy)
 	}
 	if len(userIDs) == 0 {
 		return false
 	}
 
+	ghHost := s.personalTokenGitHubHost()
 	key := "GITHUB_TOKEN"
-	if s.experimentEnabled(experiments.SCMMultiProvider) && project != nil {
-		if repo, ok := parseProjectSCMRemote(project.GitRemote, s.personalTokenGitHubHost()); ok {
-			if dk := scmauth.DefaultKey(repo.Provider); dk != "" {
-				key = dk
-			}
+	if s.experimentEnabled(experiments.SCMMultiProvider) {
+		repo, ok := parseProjectSCMRemote(project.GitRemote, ghHost)
+		if !ok || !personalTokenHostAllowedForProvider(project.GitRemote, repo.Provider, ghHost) {
+			return false
+		}
+		dk := scmauth.DefaultKey(repo.Provider)
+		if dk == "" {
+			return false
+		}
+		key = dk
+	} else {
+		if !personalTokenHostAllowed(project.GitRemote, ghHost) {
+			return false
 		}
 	}
 

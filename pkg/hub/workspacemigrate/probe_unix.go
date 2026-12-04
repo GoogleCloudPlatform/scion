@@ -152,17 +152,23 @@ func InspectWorkspaceGit(ctx context.Context, workspaceDir string) (WorkspaceGit
 
 	// 1. Uncommitted / untracked files.
 	stRes := util.RunHostGit(ctx, workspaceDir, opts, "status", "--porcelain")
-	if stRes.Err == nil && stRes.ExitCode == 0 {
-		for _, line := range strings.Split(string(stRes.Stdout), "\n") {
-			if strings.TrimSpace(line) != "" {
-				status.UncommittedChanges++
-			}
+	if stRes.Err != nil || stRes.ExitCode != 0 {
+		status.InspectSkippedReason = sanitizeGitError("git status", stRes.Stderr, stRes.Err)
+		return status, nil
+	}
+	for _, line := range strings.Split(string(stRes.Stdout), "\n") {
+		if strings.TrimSpace(line) != "" {
+			status.UncommittedChanges++
 		}
 	}
 
 	// 2. Unpushed commits ahead of upstream tracking branch.
 	revRes := util.RunHostGit(ctx, workspaceDir, opts, "rev-list", "--count", "@{u}..")
-	if revRes.Err == nil && revRes.ExitCode == 0 {
+	if revRes.Err != nil {
+		status.InspectSkippedReason = sanitizeGitError("git rev-list", revRes.Stderr, revRes.Err)
+		return status, nil
+	}
+	if revRes.ExitCode == 0 {
 		if n, err := strconv.Atoi(strings.TrimSpace(string(revRes.Stdout))); err == nil && n > 0 {
 			status.UnpushedCommits = n
 		}
@@ -171,16 +177,39 @@ func InspectWorkspaceGit(ctx context.Context, workspaceDir string) (WorkspaceGit
 
 	// Fallback when no upstream tracking branch is configured: count commits on
 	// HEAD not reachable from any remote-tracking ref.
-	if revRes.Err == nil && revRes.ExitCode != 0 {
-		fbRes := util.RunHostGit(ctx, workspaceDir, opts, "rev-list", "--count", "HEAD", "--not", "--remotes")
-		if fbRes.Err == nil && fbRes.ExitCode == 0 {
-			if n, err := strconv.Atoi(strings.TrimSpace(string(fbRes.Stdout))); err == nil && n > 0 {
-				status.UnpushedCommits = n
-			}
+	fbRes := util.RunHostGit(ctx, workspaceDir, opts, "rev-list", "--count", "HEAD", "--not", "--remotes")
+	if fbRes.Err != nil {
+		status.InspectSkippedReason = sanitizeGitError("git rev-list", fbRes.Stderr, fbRes.Err)
+		return status, nil
+	}
+	if fbRes.ExitCode == 0 {
+		if n, err := strconv.Atoi(strings.TrimSpace(string(fbRes.Stdout))); err == nil && n > 0 {
+			status.UnpushedCommits = n
 		}
 	}
 
 	return status, nil
+}
+
+func sanitizeGitError(op string, stderr []byte, runErr error) string {
+	if runErr != nil {
+		msg := strings.TrimSpace(runErr.Error())
+		if len(msg) > 240 {
+			msg = msg[:240] + "..."
+		}
+		return msg
+	}
+	for _, raw := range strings.Split(string(stderr), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		if len(line) > 240 {
+			line = line[:240] + "..."
+		}
+		return line
+	}
+	return op + " failed"
 }
 
 func sanitizeLsRemoteError(stderr []byte, runErr error) string {
