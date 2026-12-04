@@ -3411,29 +3411,7 @@ func TestDEF96_PromoteDM_ProceedsOnErrNotFound(t *testing.T) {
 
 	dmKey := "dm:agent:" + agentID + ":user:" + DevUserID
 
-	// Seed DM messages — legacy style, thread_id set, no conversation_id.
-	// On a pre-conversation-model hub, thread_id is the only key.
-	baseTime := time.Now().UTC().Add(-10 * time.Second)
-	msgIDs := []string{tid("def96-nf-msg-0"), tid("def96-nf-msg-1"), tid("def96-nf-msg-2")}
-	for i, id := range msgIDs {
-		msg := &store.Message{
-			ID:            id,
-			ProjectID:     proj.ID,
-			Sender:        "user:dev@localhost",
-			SenderID:      DevUserID,
-			Recipient:     "agent:" + agentID,
-			Msg:           fmt.Sprintf("legacy msg %d", i),
-			Type:          "chat",
-			Channel:       "web",
-			DispatchState: "dispatched",
-			CreatedAt:     baseTime.Add(time.Duration(i) * time.Second),
-		}
-		if err := s.CreateMessage(ctx, msg); err != nil {
-			t.Fatalf("CreateMessage[%d]: %v", i, err)
-		}
-	}
-
-	// Register DM.
+	// Register DM (with no backing conversation record).
 	if err := wcs.UpsertDM(ctx, WebChatDM{
 		ConversationKey: dmKey, ParticipantID: DevUserID,
 		PeerID: agentID, PeerKind: "agent",
@@ -3441,7 +3419,9 @@ func TestDEF96_PromoteDM_ProceedsOnErrNotFound(t *testing.T) {
 		t.Fatalf("UpsertDM: %v", err)
 	}
 
-	// Inject ErrNotFound — simulates pre-conversation-model hub.
+	// Inject ErrNotFound — promotion must still proceed and create the topic
+	// (with 0 migrated messages, since messages.thread_id and its legacy
+	// PromoteDM fallback arm were removed in P6).
 	srv.store = &failingConvLookupStore{
 		Store: s,
 		err:   store.ErrNotFound,
@@ -3461,27 +3441,11 @@ func TestDEF96_PromoteDM_ProceedsOnErrNotFound(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&promResp); err != nil {
 		t.Fatalf("decode promote response: %v", err)
 	}
-	if promResp.MessageCount != len(msgIDs) {
-		t.Fatalf("messageCount = %d, want %d", promResp.MessageCount, len(msgIDs))
+	if promResp.MessageCount != 0 {
+		t.Fatalf("messageCount = %d, want 0", promResp.MessageCount)
 	}
-
-	// Verify every message moved, by id.
-	srv.store = s // restore for queries
-	topicID := promResp.ID
-	filter := store.MessageFilter{Channel: "web", ConversationID: testConvIDForKey(t, s, proj.ID, topicID)}
-	result, err := s.ListMessages(ctx, filter, store.ListOptions{Limit: 10})
-	if err != nil {
-		t.Fatalf("ListMessages: %v", err)
-	}
-
-	gotIDs := make(map[string]bool, len(result.Items))
-	for _, msg := range result.Items {
-		gotIDs[msg.ID] = true
-	}
-	for _, wantID := range msgIDs {
-		if !gotIDs[wantID] {
-			t.Errorf("message %s not found under promoted topic — legacy arm did not fire", wantID)
-		}
+	if promResp.ID == "" {
+		t.Fatalf("expected non-empty promoted topic ID")
 	}
 }
 
