@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/templatecache"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 func readAgentConfig(t *testing.T, cfgPath string) (api.ScionConfig, string) {
@@ -108,7 +109,7 @@ func TestApplyInlineConfigUpdate_ClearedFieldsRevertToInherited(t *testing.T) {
 			t.Errorf("start #%d: system_prompt = %q, want cleared", i+1, got.SystemPrompt)
 		}
 		if _, ok := got.Env["FOO"]; ok {
-			t.Errorf("start #%d: env FOO still set: %v", i+1, got.Env)
+			t.Errorf("start #%d: env FOO still set: %s", i+1, testutil.FormatEnvMap(got.Env))
 		}
 		if got.Env["BAR"] != "kept" || !api.IntPtrEqual(got.MaxModelCalls, api.IntPtr(40)) || got.Harness != "claude" {
 			t.Errorf("start #%d: a field that was not cleared changed: %+v", i+1, got)
@@ -256,7 +257,7 @@ func TestStartAgent_ClearedFieldsAppliedBeforeStart(t *testing.T) {
 		t.Errorf("cleared limits kept: max_turns=%d thinking_level=%v", o.file.MaxTurns, o.file.ThinkingLevel)
 	}
 	if _, ok := o.file.Env["FOO"]; ok || o.file.Env["BAR"] != "kept" {
-		t.Errorf("env = %v, want only BAR", o.file.Env)
+		t.Errorf("env = %s, want only BAR", testutil.FormatEnvMap(o.file.Env))
 	}
 	if strings.Contains(o.raw, "cleared_fields") {
 		t.Errorf("cleared_fields written to scion-agent.json: %s", o.raw)
@@ -437,7 +438,7 @@ func TestStartAgent_ClearedLimitHydratedTemplate(t *testing.T) {
 				t.Errorf("max_turns: file %s, effective %s; want %d", api.FormatCountLimit(o.file.MaxTurns), api.FormatCountLimit(o.effective.MaxTurns), tc.wantMaxTurns)
 			}
 			if _, ok := o.file.Env["FOO"]; ok {
-				t.Errorf("env FOO kept: %v", o.file.Env)
+				t.Errorf("env FOO kept: %s", testutil.FormatEnvMap(o.file.Env))
 			}
 		})
 	}

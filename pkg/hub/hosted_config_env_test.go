@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hostedguard"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -108,7 +109,7 @@ func TestCreateAgent_HostedAcceptsMemberSettableEnv(t *testing.T) {
 	got, err := s.GetAgentBySlug(context.Background(), project.ID, "hosted-literal-env")
 	require.NoError(t, err)
 	require.NotNil(t, got.AppliedConfig.InlineConfig)
-	assert.Equal(t, env, got.AppliedConfig.InlineConfig.Env)
+	testutil.AssertEnvMapEqual(t, env, got.AppliedConfig.InlineConfig.Env)
 	require.NotNil(t, disp.capturedAgent, "dispatched")
 }
 

@@ -22,6 +22,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -111,7 +112,7 @@ func TestReincarnate_AutoExposeRederivesProjectTier(t *testing.T) {
 			})
 
 			if tc.want == "" {
-				assert.NotContains(t, fresh.Env, aeKey)
+				testutil.AssertEnvMapNotContainsKey(t, fresh.Env, aeKey)
 			} else {
 				assert.Equal(t, tc.want, fresh.Env[aeKey])
 			}
@@ -193,7 +194,7 @@ func TestReincarnate_AutoExposeLegacyRecordIsStripped(t *testing.T) {
 				inlineEnv:   map[string]string{"KEEP": "1", aeKey: "true"},
 			})
 			if tc.want == "" {
-				assert.NotContains(t, fresh.Env, aeKey)
+				testutil.AssertEnvMapNotContainsKey(t, fresh.Env, aeKey)
 			} else {
 				assert.Equal(t, tc.want, fresh.Env[aeKey])
 			}

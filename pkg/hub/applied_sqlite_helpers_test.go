@@ -30,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -65,9 +66,9 @@ func assertEnvHidden(t *testing.T, view rawAppliedConfigView, context string) {
 	if view.AppliedConfig == nil {
 		return // appliedConfig itself absent is the strongest form of hidden
 	}
-	assert.Nil(t, view.AppliedConfig.Env, "%s: appliedConfig.env must be absent", context)
+	testutil.AssertEnvMapNil(t, view.AppliedConfig.Env, "%s: appliedConfig.env must be absent", context)
 	if view.AppliedConfig.InlineConfig != nil {
-		assert.Nil(t, view.AppliedConfig.InlineConfig.Env, "%s: appliedConfig.inlineConfig.env must be absent", context)
+		testutil.AssertEnvMapNil(t, view.AppliedConfig.InlineConfig.Env, "%s: appliedConfig.inlineConfig.env must be absent", context)
 	}
 }
 

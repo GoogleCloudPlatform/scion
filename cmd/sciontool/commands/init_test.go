@@ -1258,7 +1258,7 @@ func TestConfigureGitCommand_PropagatesTrustBundleEnv(t *testing.T) {
 	configureGitCommand(cmd, os.Getuid(), os.Getgid())
 
 	if !slices.Contains(cmd.Env, "GIT_SSL_CAINFO=/run/ate/trust-bundle.pem") {
-		t.Errorf("cmd.Env = %v, want it to contain GIT_SSL_CAINFO=/run/ate/trust-bundle.pem", cmd.Env)
+		t.Errorf("cmd.Env = %s, want it to contain GIT_SSL_CAINFO=/run/ate/trust-bundle.pem", testutil.FormatEnvSlice(cmd.Env))
 	}
 }
 

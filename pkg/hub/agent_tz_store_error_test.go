@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // A failed read of a storage-scope TZ must never let a lower-precedence
@@ -152,7 +153,7 @@ func TestAgentTZStoreError_ProvisionSendsNoTZ(t *testing.T) {
 	f, _ := newTZStoreErrFixture(t, true)
 	require.NoError(t, f.d.DispatchAgentProvision(context.Background(), f.agent))
 	require.NotNil(t, f.client.lastCreateReq)
-	assert.NotContains(t, f.client.lastCreateReq.ResolvedEnv, agentTZEnvKey)
+	testutil.AssertEnvMapNotContainsKey(t, f.client.lastCreateReq.ResolvedEnv, agentTZEnvKey)
 	assert.Contains(t, f.logs.String(), "failed to read stored TZ settings; provisioning without TZ")
 	assertTZLogScopeOnly(t, f.logs.String())
 }

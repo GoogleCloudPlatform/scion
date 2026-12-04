@@ -25,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/telemetry"
 	"github.com/GoogleCloudPlatform/scion/pkg/stagedsecrets"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 func TestLateTelemetrySecretTargetsChangeReceiverMode(t *testing.T) {
@@ -104,10 +105,10 @@ func TestPrepareContainerSecretEnv(t *testing.T) {
 		t.Fatalf("prepareContainerSecretEnv failed: %v", err)
 	}
 	if len(config.Env) != 3 {
-		t.Fatalf("environment entries = %v, want existing, staged secrets, and telemetry credentials", config.Env)
+		t.Fatalf("environment entries = %s, want existing, staged secrets, and telemetry credentials", testutil.FormatEnvSlice(config.Env))
 	}
 	if config.Env[0] != "EXISTING=value" {
-		t.Errorf("existing environment moved or changed: %v", config.Env)
+		t.Errorf("existing environment moved or changed: %s", testutil.FormatEnvSlice(config.Env))
 	}
 
 	prefix := stagedsecrets.EnvVar + "="
@@ -138,7 +139,7 @@ func TestPrepareContainerSecretEnv(t *testing.T) {
 		t.Fatalf("prepareContainerSecretEnv with environment/on_demand secrets failed: %v", err)
 	}
 	if len(envAndOnDemandOnly.Env) != 1 || envAndOnDemandOnly.Env[0] != "EXISTING=value" {
-		t.Errorf("environment/on_demand secrets changed staged environment: %v", envAndOnDemandOnly.Env)
+		t.Errorf("environment/on_demand secrets changed staged environment: %s", testutil.FormatEnvSlice(envAndOnDemandOnly.Env))
 	}
 }
 

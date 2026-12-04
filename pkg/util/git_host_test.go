@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/scm"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // hostGitTestEnv isolates git from the host's global and system config and
@@ -1304,13 +1305,13 @@ func TestScopedCredentialHelperEnv(t *testing.T) {
 	joined := strings.Join(env, "\n")
 	// An empty generic reset, then the host-scoped helper.
 	if !strings.Contains(joined, "GIT_CONFIG_KEY_0=credential.helper\nGIT_CONFIG_VALUE_0=\n") {
-		t.Errorf("missing the empty credential.helper reset: %q", env)
+		t.Errorf("missing the empty credential.helper reset: %s", testutil.FormatEnvSlice(env))
 	}
 	if !strings.Contains(joined, "GIT_CONFIG_KEY_1=credential.https://github.com.helper") {
-		t.Errorf("credential not scoped to the host: %q", env)
+		t.Errorf("credential not scoped to the host: %s", testutil.FormatEnvSlice(env))
 	}
 	if !strings.Contains(joined, "GIT_CONFIG_COUNT=2") {
-		t.Errorf("wrong count: %q", env)
+		t.Errorf("wrong count: %s", testutil.FormatEnvSlice(env))
 	}
 	// Respects an existing count (starts at 2 -> adds 2 more -> 4).
 	env2, _ := ScopedCredentialHelperEnv([]string{"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=x.y", "GIT_CONFIG_VALUE_0=z", "GIT_CONFIG_KEY_1=a.b", "GIT_CONFIG_VALUE_1=c"}, "https://h/o/r", "t", "")

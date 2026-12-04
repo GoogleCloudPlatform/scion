@@ -23,6 +23,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -478,7 +479,7 @@ func TestD6_UpdateAgentReincarnationSnapshotsNeverRewindsUpdatedAt(t *testing.T)
 	require.NoError(t, err)
 	assert.True(t, got.UpdatedAt.Equal(newTime),
 		"updated_at must not move backwards: got %v, want %v", got.UpdatedAt, newTime)
-	assert.Equal(t, map[string]string{"SECRET": "1"}, got.PreviousAppliedConfig.Env,
+	testutil.AssertEnvMapEqual(t, map[string]string{"SECRET": "1"}, got.PreviousAppliedConfig.Env,
 		"failed snapshot CAS must not overwrite snapshots")
 
 	// The active reincarnation must NOT appear stale after the failed snapshot write.

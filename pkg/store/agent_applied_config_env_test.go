@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // TestAgentAppliedConfigMarshalJSONHidesEnvByDefault is the guard for the
@@ -131,7 +132,7 @@ func TestAgentAppliedConfigMarshalJSONHidesEnvByDefault(t *testing.T) {
 	t.Run("marshal after ResponseView(false) hides InlineConfig.Env and the telemetry header map", func(t *testing.T) {
 		got := decodeInlineConfig(t, cfg.ResponseView(false))
 		if got.Env != nil {
-			t.Errorf("expected InlineConfig.Env to be absent when canAttach is false, got: %+v", got.Env)
+			t.Errorf("expected InlineConfig.Env to be absent when canAttach is false, got: %s", testutil.FormatEnvMap(got.Env))
 		}
 		if got.Telemetry != nil && got.Telemetry.Cloud != nil && got.Telemetry.Cloud.Headers != nil {
 			t.Errorf("expected the telemetry header map to be absent when canAttach is false, got: %+v", got.Telemetry.Cloud.Headers)
@@ -141,10 +142,10 @@ func TestAgentAppliedConfigMarshalJSONHidesEnvByDefault(t *testing.T) {
 	t.Run("marshal after ResponseView(true) includes InlineConfig.Env minus GITHUB_TOKEN, and the telemetry header map", func(t *testing.T) {
 		got := decodeInlineConfig(t, cfg.ResponseView(true))
 		if got.Env["INLINE_PLAIN_VAR"] != "inline-plain-value" {
-			t.Errorf("expected INLINE_PLAIN_VAR to be present, got: %+v", got.Env)
+			t.Errorf("expected INLINE_PLAIN_VAR to be present, got: %s", testutil.FormatEnvMap(got.Env))
 		}
 		if _, ok := got.Env["GITHUB_TOKEN"]; ok {
-			t.Errorf("GITHUB_TOKEN must never be marshaled in InlineConfig.Env either, got: %+v", got.Env)
+			t.Errorf("GITHUB_TOKEN must never be marshaled in InlineConfig.Env either, got: %s", testutil.FormatEnvMap(got.Env))
 		}
 		if got.Telemetry == nil || got.Telemetry.Cloud == nil {
 			t.Fatal("expected telemetry cloud config to survive the response view")
@@ -186,7 +187,7 @@ func TestAgentAppliedConfigMarshalJSONHidesEnvByDefault(t *testing.T) {
 			t.Fatalf("unmarshal: %v", err)
 		}
 		if decoded.InlineConfig.Env["PLAIN_VAR"] != "v" {
-			t.Errorf("expected the untouched original to still marshal its own InlineConfig.Env directly (no gate exists on the type itself), got: %+v", decoded.InlineConfig.Env)
+			t.Errorf("expected the untouched original to still marshal its own InlineConfig.Env directly (no gate exists on the type itself), got: %s", testutil.FormatEnvMap(decoded.InlineConfig.Env))
 		}
 	})
 

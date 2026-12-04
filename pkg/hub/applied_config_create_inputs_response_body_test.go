@@ -26,6 +26,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // rawCreateInputsView decodes just the createInputs inline env of an agent
@@ -78,7 +79,7 @@ func TestGetProjectAgentResponseBody_CreateInputsEnvHiding(t *testing.T) {
 		withCreateInputs(t, f)
 		view := get(t, f, f.plainMember)
 		if ic := view.AppliedConfig.CreateInputs.InlineConfig; ic != nil {
-			assert.Nil(t, ic.Env, "appliedConfig.createInputs.inlineConfig.env must be absent")
+			testutil.AssertEnvMapNil(t, ic.Env, "appliedConfig.createInputs.inlineConfig.env must be absent")
 		}
 	})
 
@@ -89,6 +90,6 @@ func TestGetProjectAgentResponseBody_CreateInputsEnvHiding(t *testing.T) {
 		ic := view.AppliedConfig.CreateInputs.InlineConfig
 		require.NotNil(t, ic)
 		assert.Equal(t, "create-plain-value", ic.Env["CREATE_PLAIN_VAR"])
-		assert.NotContains(t, ic.Env, "GITHUB_TOKEN")
+		testutil.AssertEnvMapNotContainsKey(t, ic.Env, "GITHUB_TOKEN")
 	})
 }

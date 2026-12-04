@@ -44,6 +44,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime/substrate"
 	sciontoolsubstrate "github.com/GoogleCloudPlatform/scion/pkg/sciontool/substrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/substratecaps"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	ateapipb "github.com/GoogleCloudPlatform/scion/third_party/ateapipb"
 )
 
@@ -500,7 +501,7 @@ func TestSubstrateRun_HappyPath(t *testing.T) {
 		t.Errorf("bootstrap env SCION_RUNTIME = %q, want substrate", fa.lastBootstrap.Env["SCION_RUNTIME"])
 	}
 	if fa.lastBootstrap.Env["SCION_AGENT_ID"] != "agent-1" {
-		t.Errorf("bootstrap env did not carry cfg.Env through: %v", fa.lastBootstrap.Env)
+		t.Errorf("bootstrap env did not carry cfg.Env through: %s", testutil.FormatEnvMap(fa.lastBootstrap.Env))
 	}
 
 	substrateAgentStateMu.Lock()

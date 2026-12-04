@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -203,7 +204,7 @@ func TestAppliedConfigEnvCleanupContinuesPastFailedReincarnationUpdate(t *testin
 	assert.Contains(t, log, "Scanned 2 reincarnation record(s);")
 
 	failed := f.get(t, failID)
-	assert.Contains(t, failed.PreviousAppliedConfig.Env, "GITHUB_TOKEN", "the failed record is left as it was")
+	testutil.AssertEnvMapContainsKey(t, failed.PreviousAppliedConfig.Env, "GITHUB_TOKEN", "the failed record is left as it was")
 	cleaned := f.get(t, okID)
 	for name, cfg := range map[string]*store.AgentAppliedConfig{"previous": cleaned.PreviousAppliedConfig, "new": cleaned.NewAppliedConfig} {
 		assertEnvKeys(t, cfg.Env, []string{"INLINE_PLAIN"}, name+".env")
@@ -239,8 +240,8 @@ func TestAppliedConfigEnvCleanupSkipsNonTerminalReincarnations(t *testing.T) {
 	log := f.run(t, nil)
 
 	rec := f.get(t, id)
-	assert.Equal(t, cleanupSnapshotFixture().Env, rec.PreviousAppliedConfig.Env)
-	assert.Equal(t, cleanupSnapshotFixture().CreateInputs.InlineConfig.Env, rec.NewAppliedConfig.CreateInputs.InlineConfig.Env)
+	testutil.AssertEnvMapEqual(t, cleanupSnapshotFixture().Env, rec.PreviousAppliedConfig.Env)
+	testutil.AssertEnvMapEqual(t, cleanupSnapshotFixture().CreateInputs.InlineConfig.Env, rec.NewAppliedConfig.CreateInputs.InlineConfig.Env)
 	assert.Contains(t, log, "skipped 1 non-terminal reincarnation record(s)")
 	assert.NotContains(t, log, "reincarnation="+id)
 }
@@ -364,7 +365,7 @@ func TestAppliedConfigEnvCleanupSameTimestampAcrossPageBoundary(t *testing.T) {
 	for _, id := range agentIDs {
 		a, err := f.store.GetAgent(ctx, id)
 		require.NoError(t, err)
-		assert.NotContains(t, a.AppliedConfig.Env, "GITHUB_TOKEN", "agent %s env must be cleaned", id)
+		testutil.AssertEnvMapNotContainsKey(t, a.AppliedConfig.Env, "GITHUB_TOKEN", "agent %s env must be cleaned", id)
 		require.NotNil(t, a.AppliedConfig.CreateInputs)
 		assertEnvKeys(t, a.AppliedConfig.CreateInputs.InlineConfig.Env, []string{"INLINE_PLAIN"},
 			"createInputs.inlineConfig.env of "+id)
@@ -374,7 +375,7 @@ func TestAppliedConfigEnvCleanupSameTimestampAcrossPageBoundary(t *testing.T) {
 		for name, snap := range map[string]*store.AgentAppliedConfig{
 			"previous": rec.PreviousAppliedConfig, "new": rec.NewAppliedConfig,
 		} {
-			assert.NotContains(t, snap.Env, "GITHUB_TOKEN", "record %s %s snapshot env", id, name)
+			testutil.AssertEnvMapNotContainsKey(t, snap.Env, "GITHUB_TOKEN", "record %s %s snapshot env", id, name)
 			assertEnvKeys(t, snap.CreateInputs.InlineConfig.Env, []string{"INLINE_PLAIN"},
 				"record "+id+" "+name+" createInputs.inlineConfig.env")
 		}

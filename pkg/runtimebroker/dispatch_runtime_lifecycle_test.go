@@ -32,6 +32,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // These tests pin that the create response, the start path without a
@@ -305,10 +306,10 @@ func TestStartAgent_NoProjectPathResolvesFromAgentProject(t *testing.T) {
 				t.Errorf("default runtime Start calls = %d, want 0", f.defaultMgr.StartCalls())
 			}
 			if !slices.Contains(env, "SCION_HUB_ENDPOINT="+lifecycleHubEndpoint) {
-				t.Errorf("want SCION_HUB_ENDPOINT=%s (no docker-bridge rewrite), got env %v", lifecycleHubEndpoint, env)
+				t.Errorf("want SCION_HUB_ENDPOINT=%s (no docker-bridge rewrite), got env %s", lifecycleHubEndpoint, testutil.FormatEnvSlice(env))
 			}
 			if slices.Contains(env, "SCION_HUB_ENDPOINT="+lifecycleBridgedHubEP) {
-				t.Errorf("hub endpoint was rewritten for docker: %v", env)
+				t.Errorf("hub endpoint was rewritten for docker: %s", testutil.FormatEnvSlice(env))
 			}
 		})
 	}
@@ -340,7 +341,7 @@ func TestRestartAgent_FindsAgentOnNonDefaultRuntime(t *testing.T) {
 		t.Errorf("default runtime Start calls = %d, want 0", f.defaultMgr.StartCalls())
 	}
 	if !slices.Contains(env, "SCION_HUB_ENDPOINT="+lifecycleHubEndpoint) {
-		t.Errorf("want SCION_HUB_ENDPOINT=%s (no docker-bridge rewrite), got env %v", lifecycleHubEndpoint, env)
+		t.Errorf("want SCION_HUB_ENDPOINT=%s (no docker-bridge rewrite), got env %s", lifecycleHubEndpoint, testutil.FormatEnvSlice(env))
 	}
 }
 
@@ -497,7 +498,7 @@ func TestProjectScopedLookup_SameNameInTwoProjects(t *testing.T) {
 				t.Errorf("default runtime Start calls = %d, want 0", f.defaultMgr.StartCalls())
 			}
 			if !slices.Contains(env, "SCION_HUB_ENDPOINT="+lifecycleHubEndpoint) {
-				t.Errorf("want SCION_HUB_ENDPOINT=%s (no docker-bridge rewrite), got env %v", lifecycleHubEndpoint, env)
+				t.Errorf("want SCION_HUB_ENDPOINT=%s (no docker-bridge rewrite), got env %s", lifecycleHubEndpoint, testutil.FormatEnvSlice(env))
 			}
 			if op == "restart" {
 				if f.defaultMgr.stopCalls != 0 {

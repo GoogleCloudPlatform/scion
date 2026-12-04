@@ -35,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // Launch material for an agent without credentials (noauth_delivery.go):
@@ -446,7 +447,7 @@ func TestCreateNoAuth_SecretStoredEnvWithheld(t *testing.T) {
 
 	req, err := m.d.buildCreateRequest(ctx, m.agent, "TestCreateNoAuth_SecretStoredEnvWithheld")
 	require.NoError(t, err)
-	assert.NotContains(t, req.ResolvedEnv, "NA_SECRET_SETTING")
+	testutil.AssertEnvMapNotContainsKey(t, req.ResolvedEnv, "NA_SECRET_SETTING")
 	assert.Equal(t, naPlainValue, req.ResolvedEnv[naPlainKey])
 	assert.Equal(t, "na-git-token-setting", req.ResolvedEnv[noAuthGitTokenKey], "a stored git token setting is kept")
 
@@ -532,7 +533,7 @@ func TestNoAuth_CredentialNamesFromMetadata(t *testing.T) {
 	assert.NotContains(t, m.client.lastResolvedEnv, "ACME_KEY", "a name a stored harness config declares is withheld")
 	req, err := m.d.buildCreateRequest(ctx, m.agent, "TestNoAuth_CredentialNamesFromMetadata")
 	require.NoError(t, err)
-	assert.NotContains(t, req.ResolvedEnv, "ACME_KEY")
+	testutil.AssertEnvMapNotContainsKey(t, req.ResolvedEnv, "ACME_KEY")
 
 	// A harness config read error fails the dispatch, never withholding
 	// nothing.
@@ -593,7 +594,7 @@ func TestNoAuth_PersistedCredentialConfigEnvWithheld(t *testing.T) {
 		m.agent.AppliedConfig.Env = map[string]string{"COPILOT_GITHUB_TOKEN": "na-canary-saved-copilot"}
 		req, err := m.d.buildCreateRequest(ctx, m.agent, "TestNoAuth_PersistedCredentialConfigEnvWithheld")
 		require.NoError(t, err)
-		assert.NotContains(t, req.ResolvedEnv, "COPILOT_GITHUB_TOKEN")
+		testutil.AssertEnvMapNotContainsKey(t, req.ResolvedEnv, "COPILOT_GITHUB_TOKEN")
 		assert.NotContains(t, req.EnvClassifications, "COPILOT_GITHUB_TOKEN")
 	})
 }
@@ -818,12 +819,12 @@ func TestProvisionNoAuth_CredentialNamesUnreadable(t *testing.T) {
 
 	req, err := d.buildCreateRequestFor(ctx, m.agent, "TestProvisionNoAuth_CredentialNamesUnreadable", continueOnSecretResolutionError)
 	require.NoError(t, err, "a provision goes on")
-	assert.NotContains(t, req.ResolvedEnv, "ACME_KEY")
-	assert.NotContains(t, req.ResolvedEnv, naPlainKey, "no stored setting without the credential names")
-	assert.NotContains(t, req.ResolvedEnv, "NA_SAVED_ORDINARY", "no saved config env key without the credential names")
+	testutil.AssertEnvMapNotContainsKey(t, req.ResolvedEnv, "ACME_KEY")
+	testutil.AssertEnvMapNotContainsKey(t, req.ResolvedEnv, naPlainKey, "no stored setting without the credential names")
+	testutil.AssertEnvMapNotContainsKey(t, req.ResolvedEnv, "NA_SAVED_ORDINARY", "no saved config env key without the credential names")
 	assert.Equal(t, "na-explicit", req.ResolvedEnv["NA_EXPLICIT"], "the requester's own key")
 	assert.Equal(t, "na-git-token-setting", req.ResolvedEnv[noAuthGitTokenKey], "a project git token setting")
-	assert.NotContains(t, req.ResolvedEnv, "NA_HUB_ORDINARY")
+	testutil.AssertEnvMapNotContainsKey(t, req.ResolvedEnv, "NA_HUB_ORDINARY")
 
 	// Create fails instead.
 	_, err = d.buildCreateRequest(ctx, m.agent, "TestProvisionNoAuth_CredentialNamesUnreadable")
@@ -970,7 +971,7 @@ func TestProvisionNoAuth_CredentialNamesUnreadableGitTokenScopes(t *testing.T) {
 			if scope == store.ScopeUser {
 				assert.Equal(t, "na-git-token-setting", req.ResolvedEnv[noAuthGitTokenKey], "the owner's setting is kept")
 			} else {
-				assert.NotContains(t, req.ResolvedEnv, noAuthGitTokenKey, "withheld from %s", scope)
+				testutil.AssertEnvMapNotContainsKey(t, req.ResolvedEnv, noAuthGitTokenKey, "withheld from %s", scope)
 			}
 		})
 	}

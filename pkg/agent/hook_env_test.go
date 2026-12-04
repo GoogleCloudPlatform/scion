@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/envpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 func TestSanitizeHarnessConfigEnv(t *testing.T) {
@@ -285,7 +286,7 @@ func TestStart_HookWithheldEnv_EndToEnd(t *testing.T) {
 		"SETTINGS_ONLY",
 	}
 	if !slices.Equal(captured.HookWithheldEnv, wantWithheld) {
-		t.Errorf("RunConfig.HookWithheldEnv = %v, want %v (RunConfig.Env=%v)", captured.HookWithheldEnv, wantWithheld, captured.Env)
+		t.Errorf("RunConfig.HookWithheldEnv = %v, want %v (RunConfig.Env=%s)", captured.HookWithheldEnv, wantWithheld, testutil.FormatEnvSlice(captured.Env))
 	}
 
 	envMap := make(map[string]string, len(captured.Env))

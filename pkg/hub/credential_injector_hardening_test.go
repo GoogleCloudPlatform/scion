@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // TestCredentialInjectorRegistry_DeepClonesInlineConfigNestedMaps pins B1
@@ -141,12 +142,12 @@ func TestCredentialInjectorRegistry_DeepClonesInlineConfigNestedMaps(t *testing.
 
 	// The stored Agent.AppliedConfig.InlineConfig and every nested map/slice
 	// must be completely untouched.
-	assert.Equal(t, map[string]string{"EXISTING_ENV": "original"}, storedInline.Env)
+	testutil.AssertEnvMapEqual(t, map[string]string{"EXISTING_ENV": "original"}, storedInline.Env)
 	assert.NotContains(t, storedInline.MCPServers, "injected-mcp")
 	assert.Equal(t, map[string]string{"Authorization": "Bearer original"}, storedInline.MCPServers["existing"].Headers)
-	assert.Equal(t, map[string]string{"MCP_KEY": "original"}, storedInline.MCPServers["existing"].Env)
+	testutil.AssertEnvMapEqual(t, map[string]string{"MCP_KEY": "original"}, storedInline.MCPServers["existing"].Env)
 	assert.Equal(t, []string{"--original"}, storedInline.MCPServers["existing"].Args)
-	assert.Equal(t, map[string]string{"SVC_KEY": "original"}, storedInline.Services[0].Env)
+	testutil.AssertEnvMapEqual(t, map[string]string{"SVC_KEY": "original"}, storedInline.Services[0].Env)
 	assert.Equal(t, []string{"orig-cmd"}, storedInline.Services[0].Command)
 	assert.Equal(t, map[string]string{"service.name": "orig-svc"}, storedInline.Telemetry.Resource)
 	assert.Equal(t, map[string]string{"pool": "orig-pool"}, storedInline.Kubernetes.NodeSelector)
@@ -231,14 +232,14 @@ func TestCredentialInjectorRegistry_FailingInjectorRollsBackAdditionsPreservesSt
 		assert.Empty(t, res.ProjectBoundTokens(), "OwnProjectToken from failing injector must be discarded")
 
 		// Additions/overwrites rolled back; strips preserved.
-		assert.Equal(t, map[string]string{"KEEP_ENV": "original-val"}, req.ResolvedEnv)
+		testutil.AssertEnvMapEqual(t, map[string]string{"KEEP_ENV": "original-val"}, req.ResolvedEnv)
 		assert.Equal(t, map[string]api.EnvKind{"KEEP_ENV": api.EnvKindPlain}, req.EnvClassifications)
 		assert.Equal(t, []ResolvedSecret{
 			{Name: "KEEP_SECRET", Type: store.SecretTypeEnvironment, Target: "KEEP_SECRET", Value: "keep"},
 		}, req.ResolvedSecrets)
 		assert.Equal(t, []string{"KEEP_NEEDED"}, req.AvailableAsNeededKeys)
 		require.NotNil(t, req.InlineConfig)
-		assert.Equal(t, map[string]string{"ORIG_INLINE": "ok"}, req.InlineConfig.Env)
+		testutil.AssertEnvMapEqual(t, map[string]string{"ORIG_INLINE": "ok"}, req.InlineConfig.Env)
 		assert.Contains(t, req.InlineConfig.MCPServers, "orig-mcp")
 		assert.NotContains(t, req.InlineConfig.MCPServers, "leaked-mcp")
 
@@ -274,7 +275,7 @@ func TestCredentialInjectorRegistry_FailingInjectorRollsBackAdditionsPreservesSt
 
 		reg.Run(t.Context(), disp, req)
 
-		assert.Equal(t, map[string]string{"OK": "1"}, req.ResolvedEnv)
+		testutil.AssertEnvMapEqual(t, map[string]string{"OK": "1"}, req.ResolvedEnv)
 		logText := logBuf.String()
 		assert.Contains(t, logText, "provider=failing-untyped")
 		assert.Contains(t, logText, "error_code=unclassified_error")

@@ -33,6 +33,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // writeSharedProjectConfig seeds the hub's shared project configuration
@@ -582,7 +583,7 @@ func TestStart_SharedLayoutLocalRuntimeAgentWorkspaceOnShare(t *testing.T) {
 				assert.NotEqual(t, filepath.Join(root, "workspace"), cfg.Workspace, "never the project's shared checkout")
 				assert.Equal(t, "nfs", cfg.WorkspaceBackendName)
 				assert.Equal(t, "test-agent", cfg.NFSAgentDirName)
-				assert.Contains(t, cfg.Env, "SCION_WORKSPACE_MODE="+mode.name, "the mode is kept")
+				testutil.AssertEnvSliceContains(t, cfg.Env, "SCION_WORKSPACE_MODE="+mode.name, "the mode is kept")
 				assert.NoDirExists(t, filepath.Join(ext, "workspace"), "nothing is placed below the broker-local agent state dir")
 				assert.FileExists(t, filepath.Join(ext, "scion-agent.json"), "agent state stays in the broker-local external root")
 			})
@@ -1101,7 +1102,7 @@ func TestStart_SharedLayoutCloudRunClonePerAgentStarts(t *testing.T) {
 	require.NoError(t, err, "a Cloud Run clone-per-agent start on a shared Layout is admitted")
 	require.NotNil(t, cfg.GitClone, "the runtime gets the clone to make in-container")
 	assert.Equal(t, "nfs", cfg.WorkspaceBackendName, "home and secrets stay on the nfs backend")
-	assert.Contains(t, cfg.Env, "SCION_WORKSPACE_MODE=clone-per-agent")
+	testutil.AssertEnvSliceContains(t, cfg.Env, "SCION_WORKSPACE_MODE=clone-per-agent")
 	assert.Empty(t, cfg.NFSAgentDirName, "the broker selects no agent directory; the runtime creates the workspace")
 	assert.Equal(t, filepath.Join(root, "workspace"), cfg.Workspace,
 		"the runtime gets the project's workspace path on the share, from which it derives the agent's workspace, home and secrets")

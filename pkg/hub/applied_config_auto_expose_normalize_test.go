@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -189,7 +190,7 @@ func TestAutoExposeEnvNormalize_LeavesOthersAlone(t *testing.T) {
 			assert.NotContains(t, log, "RE-DERIVE")
 
 			got := reloadAgent(t, s, agent.ID)
-			assert.Equal(t, wantApplied, got.AppliedConfig.Env)
+			testutil.AssertEnvMapEqual(t, wantApplied, got.AppliedConfig.Env)
 			assert.Equal(t, wantInline, inlineEnv(got))
 			assert.Equal(t, agent.StateVersion, got.StateVersion, "no write")
 		})
@@ -248,11 +249,11 @@ func TestEnvCleanup_AutoExposeKeysExemptFromAllowlist(t *testing.T) {
 	var buf bytes.Buffer
 	require.NoError(t, (&AppliedConfigEnvCleanupExecutor{Store: s}).Run(context.Background(), &buf, nil))
 
-	assert.Equal(t, derived, reloadAgent(t, s, agent.ID).AppliedConfig.Env)
+	testutil.AssertEnvMapEqual(t, derived, reloadAgent(t, s, agent.ID).AppliedConfig.Env)
 	rec, err := s.GetAgentReincarnation(context.Background(), recID)
 	require.NoError(t, err)
-	assert.Equal(t, derived, rec.PreviousAppliedConfig.Env, "previous snapshot")
-	assert.Equal(t, derived, rec.NewAppliedConfig.Env, "new snapshot")
+	testutil.AssertEnvMapEqual(t, derived, rec.PreviousAppliedConfig.Env, "previous snapshot")
+	testutil.AssertEnvMapEqual(t, derived, rec.NewAppliedConfig.Env, "new snapshot")
 }
 
 // TestAutoExposeEnvNormalize_LeavesInlineTZToTZCleanup pins F2:
@@ -306,7 +307,7 @@ func TestAutoExposeEnvNormalize_ProjectLookup(t *testing.T) {
 		assert.Contains(t, log, "RE-DERIVE agent="+agent.ID)
 		got := reloadAgent(t, s, agent.ID)
 		assert.NotContains(t, inlineEnv(got), aeKey)
-		assert.NotContains(t, got.AppliedConfig.Env, aeKey)
+		testutil.AssertEnvMapNotContainsKey(t, got.AppliedConfig.Env, aeKey)
 	})
 	t.Run("lookup error skips the agent", func(t *testing.T) {
 		_, s, _, agent := setupAENormalizeAgent(t, aeNormalizeAgent{
@@ -338,10 +339,10 @@ func TestAutoExposeEnvNormalize_TemplateIsNotATier(t *testing.T) {
 	})
 	fresh, _, err := srv.buildFreshAppliedConfig(context.Background(), agent, project, "")
 	require.NoError(t, err)
-	require.NotContains(t, fresh.Env, aeKey)
+	testutil.RequireEnvMapNotContainsKey(t, fresh.Env, aeKey)
 
 	runAENormalize(t, s, nil)
-	assert.NotContains(t, reloadAgent(t, s, agent.ID).AppliedConfig.Env, aeKey)
+	testutil.AssertEnvMapNotContainsKey(t, reloadAgent(t, s, agent.ID).AppliedConfig.Env, aeKey)
 }
 
 // templateLookupStore makes GetTemplate fail with err.
@@ -368,7 +369,7 @@ func TestAutoExposeEnvNormalize_IgnoresTemplateLookup(t *testing.T) {
 	assert.Contains(t, log, "re-derived auto-expose on 1 agent(s)")
 	got := reloadAgent(t, s, agent.ID)
 	assert.NotContains(t, inlineEnv(got), aeKey)
-	assert.NotContains(t, got.AppliedConfig.Env, aeKey)
+	testutil.AssertEnvMapNotContainsKey(t, got.AppliedConfig.Env, aeKey)
 }
 
 // failingUpdateStore rejects every agent update.
@@ -408,7 +409,7 @@ func TestAutoExposeEnvNormalize_TouchesOnlyAutoExpose(t *testing.T) {
 	})
 	runAENormalize(t, s, nil)
 	got := reloadAgent(t, s, agent.ID)
-	assert.Equal(t, map[string]string{"KEEP": "1", "GITHUB_TOKEN": "x", "UNSOURCED_VAR": "y", "SCION_AUTO_EXPOSE_MODE": "all"}, got.AppliedConfig.Env)
+	testutil.AssertEnvMapEqual(t, map[string]string{"KEEP": "1", "GITHUB_TOKEN": "x", "UNSOURCED_VAR": "y", "SCION_AUTO_EXPOSE_MODE": "all"}, got.AppliedConfig.Env)
 	assert.Equal(t, map[string]string{"KEEP": "1", "GITHUB_TOKEN": "x"}, inlineEnv(got))
 }
 
@@ -425,7 +426,7 @@ func TestEnvCleanup_AutoExposeSecretStillStripped(t *testing.T) {
 	}))
 	var buf bytes.Buffer
 	require.NoError(t, (&AppliedConfigEnvCleanupExecutor{Store: s}).Run(context.Background(), &buf, nil))
-	assert.Equal(t, map[string]string{aeKey: "true"}, reloadAgent(t, s, agent.ID).AppliedConfig.Env)
+	testutil.AssertEnvMapEqual(t, map[string]string{aeKey: "true"}, reloadAgent(t, s, agent.ID).AppliedConfig.Env)
 }
 
 // TestAutoExposeEnvNormalize_RerunsThroughExecuteMigration runs the migration

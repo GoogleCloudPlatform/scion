@@ -1434,7 +1434,7 @@ func TestBuildPod_AutomountChangeLeavesEnvAndVolumesUnchanged(t *testing.T) {
 		for i := range p[0] {
 			// Harness env comes from a map, so compare env in name order.
 			if !reflect.DeepEqual(sortedEnv(p[0][i].Env), sortedEnv(p[1][i].Env)) {
-				t.Errorf("container %q env differs:\n plain %v\n block %v", p[0][i].Name, p[0][i].Env, p[1][i].Env)
+				t.Errorf("container %q env differs: %s", p[0][i].Name, diffK8sEnvVars(p[0][i].Env, p[1][i].Env))
 			}
 			if !reflect.DeepEqual(p[0][i].VolumeMounts, p[1][i].VolumeMounts) {
 				t.Errorf("container %q mounts differ:\n plain %v\n block %v", p[0][i].Name, p[0][i].VolumeMounts, p[1][i].VolumeMounts)
@@ -1469,4 +1469,48 @@ func sortedEnv(env []corev1.EnvVar) []corev1.EnvVar {
 		return out[i].Value < out[j].Value
 	})
 	return out
+}
+
+// diffK8sEnvVars summarizes differences between two Kubernetes EnvVar slices
+// by variable name only, without printing values.
+func diffK8sEnvVars(want, got []corev1.EnvVar) string {
+	wantByName := make(map[string][]corev1.EnvVar, len(want))
+	for _, e := range want {
+		wantByName[e.Name] = append(wantByName[e.Name], e)
+	}
+	gotByName := make(map[string][]corev1.EnvVar, len(got))
+	for _, e := range got {
+		gotByName[e.Name] = append(gotByName[e.Name], e)
+	}
+	var missing, extra, changed []string
+	for name, w := range wantByName {
+		g, ok := gotByName[name]
+		if !ok {
+			missing = append(missing, name)
+		} else if !reflect.DeepEqual(w, g) {
+			changed = append(changed, name)
+		}
+	}
+	for name := range gotByName {
+		if _, ok := wantByName[name]; !ok {
+			extra = append(extra, name)
+		}
+	}
+	sort.Strings(missing)
+	sort.Strings(extra)
+	sort.Strings(changed)
+	var parts []string
+	if len(missing) > 0 {
+		parts = append(parts, fmt.Sprintf("missing=%v", missing))
+	}
+	if len(extra) > 0 {
+		parts = append(parts, fmt.Sprintf("extra=%v", extra))
+	}
+	if len(changed) > 0 {
+		parts = append(parts, fmt.Sprintf("changed=%v", changed))
+	}
+	if len(parts) == 0 {
+		return "order differs"
+	}
+	return strings.Join(parts, ", ")
 }

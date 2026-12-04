@@ -40,6 +40,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1434,9 +1435,9 @@ func TestReincarnateAgent_RowEnvMatchesFreshConfigAfterReprovision(t *testing.T)
 	require.NotNil(t, final.AppliedConfig)
 	fresh, _, err := srv.buildFreshAppliedConfig(ctx, final, project, "")
 	require.NoError(t, err)
-	assert.Equal(t, fresh.Env, final.AppliedConfig.Env, "the row's env must equal the fresh derivation's env")
-	assert.NotContains(t, final.AppliedConfig.Env, "STORED_VAR")
-	assert.NotContains(t, final.AppliedConfig.Env, "RESOLVED_VAR")
+	testutil.AssertEnvMapEqual(t, fresh.Env, final.AppliedConfig.Env, "the row's env must equal the fresh derivation's env")
+	testutil.AssertEnvMapNotContainsKey(t, final.AppliedConfig.Env, "STORED_VAR")
+	testutil.AssertEnvMapNotContainsKey(t, final.AppliedConfig.Env, "RESOLVED_VAR")
 	assert.Equal(t, KeyDiff{}, computeReincarnationPlan(final.AppliedConfig, fresh, nil, planImageContext{SameBroker: true}).EnvKeys, "the next plan must show no env change")
 }
 
@@ -2047,16 +2048,16 @@ func TestReincarnateAgent_FreshConfigDoesNotAliasEnv(t *testing.T) {
 	fresh, _, err := srv.buildFreshAppliedConfig(context.Background(), agent, project, "")
 	require.NoError(t, err)
 
-	assert.NotContains(t, fresh.Env, "TEMPLATE_DEFAULT_KEY", "template env is not copied into AppliedConfig.Env (ptone/scion#4222)")
+	testutil.AssertEnvMapNotContainsKey(t, fresh.Env, "TEMPLATE_DEFAULT_KEY", "template env is not copied into AppliedConfig.Env (ptone/scion#4222)")
 	require.Equal(t, "explicit-value", fresh.Env["EXPLICIT_KEY"])
 	require.NotNil(t, fresh.InlineConfig)
-	assert.NotContains(t, fresh.InlineConfig.Env, "TEMPLATE_DEFAULT_KEY",
+	testutil.AssertEnvMapNotContainsKey(t, fresh.InlineConfig.Env, "TEMPLATE_DEFAULT_KEY",
 		"template env must NOT appear in the new generation's InlineConfig.Env")
 	assert.Equal(t, "explicit-value", fresh.InlineConfig.Env["EXPLICIT_KEY"])
 
 	// Mutating AppliedConfig.Env after the fact must not reach InlineConfig.Env.
 	fresh.Env["MUTATED_AFTER"] = "x"
-	assert.NotContains(t, fresh.InlineConfig.Env, "MUTATED_AFTER")
+	testutil.AssertEnvMapNotContainsKey(t, fresh.InlineConfig.Env, "MUTATED_AFTER")
 }
 
 func containsAll(s string, subs ...string) bool {
@@ -4082,7 +4083,7 @@ func TestSweepStaleReincarnations_RestoresPreviousEnvIntoAgentRow(t *testing.T) 
 	require.NotNil(t, after.AppliedConfig)
 	assert.Equal(t, previous.AppliedConfig, after.AppliedConfig,
 		"rollback must restore the previous applied config exactly, env maps included")
-	assert.Equal(t, map[string]string{"EXPLICIT_VAR": "explicit-value"}, after.AppliedConfig.Env)
+	testutil.AssertEnvMapEqual(t, map[string]string{"EXPLICIT_VAR": "explicit-value"}, after.AppliedConfig.Env)
 }
 
 // TestSweepStaleReincarnations_IgnoresTerminalRecords is the companion test:
@@ -5807,7 +5808,7 @@ func TestReincarnateAgent_AC2b_Matrix_CreateAndReincarnateAgree(t *testing.T) {
 				assert.Equal(t, *want.ThinkingLevel, *fresh.ThinkingLevel, "ThinkingLevel must match what create produced")
 			}
 			assert.Equal(t, want.Image, fresh.Image, "Image must match what create produced")
-			assert.Equal(t, wantEnv, fresh.Env, "Env must match what create produced")
+			testutil.AssertEnvMapEqual(t, wantEnv, fresh.Env, "Env must match what create produced")
 			assert.Equal(t, want.HarnessConfigID, fresh.HarnessConfigID, "HarnessConfigID must match what create produced")
 			assert.Equal(t, want.HarnessConfigHash, fresh.HarnessConfigHash, "HarnessConfigHash must match what create produced")
 			assert.Equal(t, want.TemplateHash, fresh.TemplateHash, "TemplateHash must match what create produced")

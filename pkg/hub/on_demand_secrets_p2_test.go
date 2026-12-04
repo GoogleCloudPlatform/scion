@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -685,7 +686,7 @@ func TestOnDemandSecret_P2_NoAuthCreateAndStartShadowing(t *testing.T) {
 	spy.reset()
 	reqA, err := d.buildCreateRequestFor(ctx, &noAuthAgent, "test-r1-a", failOnSecretResolutionError)
 	require.NoError(t, err)
-	assert.NotContains(t, reqA.ResolvedEnv, noAuthGitTokenKey)
+	testutil.AssertEnvMapNotContainsKey(t, reqA.ResolvedEnv, noAuthGitTokenKey)
 	assert.NotContains(t, spy.getCalls, store.ScopeProject+"/"+noAuthGitTokenKey, "create must not call Get for project on_demand GITHUB_TOKEN")
 	assert.NotContains(t, spy.fetchedNames, store.ScopeProject+"/"+noAuthGitTokenKey, "create must not call FetchValues for project on_demand GITHUB_TOKEN")
 
@@ -714,7 +715,7 @@ func TestOnDemandSecret_P2_NoAuthCreateAndStartShadowing(t *testing.T) {
 	spy.reset()
 	reqB, err := d.buildCreateRequestFor(ctx, &noAuthAgent, "test-r1-b", failOnSecretResolutionError)
 	require.NoError(t, err)
-	assert.NotContains(t, reqB.ResolvedEnv, noAuthGitTokenKey, "agent on_demand GITHUB_TOKEN must shadow project/user tokens on create")
+	testutil.AssertEnvMapNotContainsKey(t, reqB.ResolvedEnv, noAuthGitTokenKey, "agent on_demand GITHUB_TOKEN must shadow project/user tokens on create")
 	assert.Empty(t, spy.getCalls, "create must not read any shadowed GITHUB_TOKEN via Get")
 	assert.Empty(t, spy.fetchedNames, "create must not read any shadowed GITHUB_TOKEN via FetchValues")
 

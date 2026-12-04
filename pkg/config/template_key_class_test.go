@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // Tests for the template key classification (ptone/scion#4524).
@@ -77,7 +78,7 @@ func TestStripTemplateEnvironmentKeys_AllEnvironmentKeys(t *testing.T) {
 		"MY_FLAG":                     "1",
 	}
 	if !reflect.DeepEqual(got.Env, wantEnv) {
-		t.Errorf("Env = %v, want every non-SCION_ key kept", got.Env)
+		t.Errorf("Env mismatch (%s), want every non-SCION_ key kept", testutil.DiffEnvMaps(wantEnv, got.Env))
 	}
 	if got.HarnessConfig != "claude" || got.Model != "opus" || len(got.Skills) != 1 {
 		t.Errorf("job keys changed: %+v", got)
@@ -107,7 +108,7 @@ func TestStripTemplateEnvironmentKeys_OnlyReservedEnvDropsEnvMap(t *testing.T) {
 		t.Errorf("ignored = %v", ignored)
 	}
 	if got.Env != nil {
-		t.Errorf("Env = %v, want nil", got.Env)
+		t.Errorf("Env = %s, want nil", testutil.FormatEnvMap(got.Env))
 	}
 }
 
@@ -181,12 +182,12 @@ func TestStripTemplateEnvironmentKeys_CopyDoesNotAliasEnv(t *testing.T) {
 		t.Fatalf("ignored = %v, want [image]", ignored)
 	}
 	if !reflect.DeepEqual(got.Env, map[string]string{"MY_FLAG": "1"}) {
-		t.Fatalf("Env = %v, want the non-reserved key kept", got.Env)
+		t.Fatalf("Env = %s, want the non-reserved key kept", testutil.FormatEnvMap(got.Env))
 	}
 	got.Env["MY_FLAG"] = "changed"
 	got.Env["NEW"] = "x"
 	if !reflect.DeepEqual(cfg.Env, map[string]string{"MY_FLAG": "1"}) {
-		t.Errorf("mutating the stripped copy's Env changed the input: %v", cfg.Env)
+		t.Errorf("mutating the stripped copy's Env changed the input: %s", testutil.FormatEnvMap(cfg.Env))
 	}
 }
 
@@ -194,7 +195,7 @@ func TestStripTemplateEnvironmentKeys_CopyDoesNotAliasEnv(t *testing.T) {
 func TestStripTemplateEnvironmentKeys_NilEnvStaysNil(t *testing.T) {
 	got, _ := StripTemplateEnvironmentKeys(&api.ScionConfig{Image: "tpl:1"})
 	if got.Env != nil {
-		t.Errorf("Env = %v, want nil", got.Env)
+		t.Errorf("Env = %s, want nil", testutil.FormatEnvMap(got.Env))
 	}
 }
 

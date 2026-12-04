@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"gopkg.in/yaml.v3"
 )
 
@@ -120,7 +121,7 @@ func TestApplyClearedFields_Inherits(t *testing.T) {
 		t.Errorf("a key the inherited config leaves unset is unset: thinking_level=%v max_duration=%q", cfg.ThinkingLevel, cfg.MaxDuration)
 	}
 	if _, ok := cfg.Env["FOO"]; ok {
-		t.Errorf("env keys are removed, never copied: %v", cfg.Env)
+		t.Errorf("env keys are removed, never copied: %s", testutil.FormatEnvMap(cfg.Env))
 	}
 }
 

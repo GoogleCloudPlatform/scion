@@ -32,6 +32,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 var (
@@ -254,7 +256,7 @@ func TestSandboxExecutor_BuildCommand_SysProcAttr(t *testing.T) {
 	}
 	wantEnv := BuildNormalizeEnv("/home/scion")
 	if !reflect.DeepEqual(cmd.Env, wantEnv) {
-		t.Errorf("cmd.Env = %v, want %v", cmd.Env, wantEnv)
+		t.Errorf("cmd.Env mismatch: %s", testutil.DiffEnvSlices(wantEnv, cmd.Env))
 	}
 }
 

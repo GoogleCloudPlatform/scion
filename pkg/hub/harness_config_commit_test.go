@@ -34,6 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -232,7 +233,7 @@ func TestHarnessConfigCommit_DerivedFieldsFollowConfigYAMLOnEveryPath(t *testing
 			assert.Equal(t, "drop-to-shell", full.Config.NoAuthBehavior)
 			require.NotNil(t, full.Config.AuthMeta)
 			assert.Contains(t, full.Config.AuthMeta.Types, "api-key")
-			assert.Equal(t, map[string]string{"TZ": "Europe/Paris"}, full.Config.Env)
+			testutil.AssertEnvMapEqual(t, map[string]string{"TZ": "Europe/Paris"}, full.Config.Env)
 			assert.Equal(t, []api.RequiredSecret{{Key: "EXAMPLE_API_KEY"}}, full.Config.Secrets)
 			assert.Equal(t, "scion", full.Config.User)
 			assert.Equal(t, []string{"--verbose"}, full.Config.Args)

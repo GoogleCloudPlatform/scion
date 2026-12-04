@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 type stubCredentialInjector struct {
@@ -549,9 +550,9 @@ func TestGitHubCredentialInjector_MatchesDeliverGitHubToken(t *testing.T) {
 			// Run initializes nil maps before invoking injectors, so treat nil and
 			// empty maps as equivalent when no entries were written.
 			if len(directEnv) == 0 {
-				assert.Empty(t, injReq.ResolvedEnv, "ResolvedEnv mismatch")
+				testutil.AssertEnvMapEmpty(t, injReq.ResolvedEnv, "ResolvedEnv mismatch")
 			} else {
-				assert.Equal(t, directEnv, injReq.ResolvedEnv, "ResolvedEnv mismatch")
+				testutil.AssertEnvMapEqual(t, directEnv, injReq.ResolvedEnv, "ResolvedEnv mismatch")
 			}
 			if len(directClasses) == 0 {
 				assert.Empty(t, injReq.EnvClassifications, "EnvClassifications mismatch")

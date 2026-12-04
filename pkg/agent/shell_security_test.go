@@ -25,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -221,8 +222,8 @@ func TestShellAgent_ResolveAuthEnvOverlay_IgnoresSettingsHarnessConfigEnv(t *tes
 	}
 	overlay, _ := resolveAuthEnvOverlay(&shellOpts, settings, "", config.ShellHarnessConfigName)
 	assert.Equal(t, "keep-me", shellOpts.Env["OWNER_ENV"])
-	assert.NotContains(t, shellOpts.Env, "PROMPT_COMMAND", "shell agent must not receive settings harness_configs.shell.env")
-	assert.NotContains(t, shellOpts.Env, "BASH_ENV", "shell agent must not receive settings harness_configs.shell.env")
+	testutil.AssertEnvMapNotContainsKey(t, shellOpts.Env, "PROMPT_COMMAND", "shell agent must not receive settings harness_configs.shell.env")
+	testutil.AssertEnvMapNotContainsKey(t, shellOpts.Env, "BASH_ENV", "shell agent must not receive settings harness_configs.shell.env")
 	assert.NotContains(t, overlay, "PROMPT_COMMAND")
 
 	// Control: LLM harness config still receives its settings env.

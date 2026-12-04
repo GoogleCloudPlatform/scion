@@ -37,6 +37,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -212,8 +213,8 @@ func TestStartNFSAgentDir_ExistingAgentLayoutIsSticky(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, cfg.NFSAgentDirName)
 		assert.Empty(t, cfg.NFSAgentBranch)
-		assert.Contains(t, cfg.Env, "SCION_WORKSPACE_MODE=shared-plain")
-		assert.NotContains(t, cfg.Env, "SCION_WORKSPACE_MODE=clone-per-agent")
+		testutil.AssertEnvSliceContains(t, cfg.Env, "SCION_WORKSPACE_MODE=shared-plain")
+		testutil.AssertEnvSliceNotContains(t, cfg.Env, "SCION_WORKSPACE_MODE=clone-per-agent")
 		assert.NoDirExists(t, nfsTestAgentDir(mountRoot, "test-agent"))
 		assert.NoFileExists(t, filepath.Join(agentDir, nfsAgentDirRecordFile))
 	})
@@ -223,7 +224,7 @@ func TestStartNFSAgentDir_ExistingAgentLayoutIsSticky(t *testing.T) {
 		cfg, _, _, agentDir, err := startNFSAgentDirAgentFull(t, "test-agent", "kubernetes", mountRoot, cpa, testGitClone, false)
 		require.NoError(t, err)
 		assert.Equal(t, "test-agent", cfg.NFSAgentDirName)
-		assert.Contains(t, cfg.Env, "SCION_WORKSPACE_MODE=clone-per-agent")
+		testutil.AssertEnvSliceContains(t, cfg.Env, "SCION_WORKSPACE_MODE=clone-per-agent")
 		assert.FileExists(t, filepath.Join(agentDir, nfsAgentDirRecordFile))
 	})
 }
@@ -262,7 +263,7 @@ func TestStartNFSAgentDir_ProvisionThenStart(t *testing.T) {
 			_, err = mgr.Start(context.Background(), opts)
 			require.NoError(t, err)
 			assert.Equal(t, "test-agent", cfg.NFSAgentDirName)
-			assert.NotContains(t, cfg.Env, "SCION_WORKSPACE_MODE=shared-plain")
+			testutil.AssertEnvSliceNotContains(t, cfg.Env, "SCION_WORKSPACE_MODE=shared-plain")
 			assert.DirExists(t, nfsTestAgentDir(mountRoot, "test-agent"))
 		})
 	}

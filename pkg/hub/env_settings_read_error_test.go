@@ -32,6 +32,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // A failed read of the agent's stored environment settings
@@ -300,7 +301,7 @@ func TestEnvReadError_ProvisionContinues(t *testing.T) {
 			require.True(t, f.client.createCalled, "the provision request is sent")
 			require.NotNil(t, f.client.lastCreateReq)
 			assert.True(t, f.client.lastCreateReq.ProvisionOnly)
-			assert.NotContains(t, f.client.lastCreateReq.ResolvedEnv, "FAKE_STORED_KEY")
+			testutil.AssertEnvMapNotContainsKey(t, f.client.lastCreateReq.ResolvedEnv, "FAKE_STORED_KEY")
 			assert.Contains(t, f.logs.String(), "failed to read stored env settings; provisioning without them")
 		})
 	}

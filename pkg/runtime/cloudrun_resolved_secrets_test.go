@@ -26,6 +26,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/stagedsecrets"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // Placeholder values only; none of these are real credentials.
@@ -412,7 +413,7 @@ func TestApplyResolvedSecretsToEnv_CollisionKeepsCfgEnv(t *testing.T) {
 	}
 	want := []string{"PRESET_KEY=from-env", "SAME_TARGET=second-value"}
 	if strings.Join(cfg.Env, "\n") != strings.Join(want, "\n") {
-		t.Errorf("Env = %q, want %q", cfg.Env, want)
+		t.Errorf("Env mismatch: %s", testutil.DiffEnvSlices(want, cfg.Env))
 	}
 }
 

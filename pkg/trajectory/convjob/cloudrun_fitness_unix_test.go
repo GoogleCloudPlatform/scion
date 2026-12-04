@@ -30,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/trajectory"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // TestCloudRunFitness_NonRootReadOnlyCwdAndWorkDir exercises the full
@@ -182,7 +183,7 @@ func TestCloudRunFitness_NonRootReadOnlyCwdAndWorkDir(t *testing.T) {
 	}
 	childEnv := strings.Join(childEnvLines, "\n")
 	if strings.Contains(childEnv, "SCION_HUB_TOKEN") || strings.Contains(childEnv, "GOOGLE_API_KEY") || strings.Contains(childEnv, "must-not-leak") {
-		t.Fatalf("ambient secrets leaked into sandboxed child environment:\n%s", childEnv)
+		t.Fatalf("ambient secrets leaked into sandboxed child environment (keys: %v)", testutil.EnvSliceKeys(strings.Split(strings.TrimSpace(childEnv), "\n")))
 	}
 
 	// 3. CLI exit code check: --max-address-space-mib above

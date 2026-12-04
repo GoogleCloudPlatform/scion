@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1155,7 +1156,7 @@ func TestAgentPendingConfig_HeldSaveUsesTheStartRules(t *testing.T) {
 		assert.Contains(t, starts[0].inline.ClearedFields, "max_duration")
 		assert.Contains(t, starts[0].inline.ClearedFields, api.ClearedEnvPathPrefix+"DROP")
 		assert.Empty(t, starts[0].inline.MaxDuration)
-		assert.NotContains(t, starts[0].inline.Env, "DROP")
+		testutil.AssertEnvMapNotContainsKey(t, starts[0].inline.Env, "DROP")
 		assert.Nil(t, pendingReloadAgent(t, s, agent.ID).PendingConfig)
 	})
 

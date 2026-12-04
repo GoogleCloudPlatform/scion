@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/scm"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 func TestScopedCredentialHelperEnv_PerProvider(t *testing.T) {
@@ -101,7 +102,7 @@ func TestScopedCredentialHelperEnv_PerProvider(t *testing.T) {
 			t.Fatal("expected ok=false for unrecognized provider")
 		}
 		if len(env) != 1 || env[0] != "FOO=bar" {
-			t.Errorf("expected base returned unchanged, got %q", env)
+			t.Errorf("expected base returned unchanged, got %s", testutil.FormatEnvSlice(env))
 		}
 	})
 }

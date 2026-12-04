@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -462,8 +463,8 @@ func TestUpdateAgentReincarnationSnapshots(t *testing.T) {
 
 		got, err := s.GetAgentReincarnation(ctx, rec.ID)
 		require.NoError(t, err)
-		assert.Equal(t, map[string]string{"A": "1"}, got.PreviousAppliedConfig.Env)
-		assert.Empty(t, got.NewAppliedConfig.Env)
+		testutil.AssertEnvMapEqual(t, map[string]string{"A": "1"}, got.PreviousAppliedConfig.Env)
+		testutil.AssertEnvMapEmpty(t, got.NewAppliedConfig.Env)
 		assert.Equal(t, "new", got.NewAppliedConfig.Image)
 		assert.Equal(t, store.AgentReincarnationStateCompleted, got.State)
 		assert.True(t, rec.UpdatedAt.Equal(got.UpdatedAt), "a snapshot rewrite must not move updated_at: before %v, after %v", rec.UpdatedAt, got.UpdatedAt)
@@ -480,7 +481,7 @@ func TestUpdateAgentReincarnationSnapshots(t *testing.T) {
 
 		got, err := s.GetAgentReincarnation(ctx, rec.ID)
 		require.NoError(t, err)
-		assert.Equal(t, map[string]string{"A": "1", "B": "2"}, got.PreviousAppliedConfig.Env)
+		testutil.AssertEnvMapEqual(t, map[string]string{"A": "1", "B": "2"}, got.PreviousAppliedConfig.Env)
 	})
 
 	t.Run("nil snapshot leaves that column unchanged", func(t *testing.T) {
@@ -495,8 +496,8 @@ func TestUpdateAgentReincarnationSnapshots(t *testing.T) {
 
 		got, err := s.GetAgentReincarnation(ctx, rec.ID)
 		require.NoError(t, err)
-		assert.Equal(t, map[string]string{"A": "1", "B": "2"}, got.PreviousAppliedConfig.Env)
-		assert.Equal(t, map[string]string{"D": "4"}, got.NewAppliedConfig.Env)
+		testutil.AssertEnvMapEqual(t, map[string]string{"A": "1", "B": "2"}, got.PreviousAppliedConfig.Env)
+		testutil.AssertEnvMapEqual(t, map[string]string{"D": "4"}, got.NewAppliedConfig.Env)
 	})
 
 	t.Run("missing record reports no match", func(t *testing.T) {
