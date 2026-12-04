@@ -2027,7 +2027,17 @@ func TestProjectWorkspaceMigration_HostedDestinationVetting(t *testing.T) {
 // sentinels keep their fixed user-facing messages.
 func TestWorkspaceMigrationGitProbe_SSHStoreErrorScrubbed(t *testing.T) {
 	ctx := context.Background()
+	rawDBErr := errors.New("sqlite3: unable to open database file /var/lib/scion/hub.db")
 	srv, s := testServer(t)
+	_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnGetProjectGitSSHKey: func(_ context.Context, _ string) (*store.ProjectGitSSHKey, error) {
+				return nil, rawDBErr
+			},
+		}
+	})
 	srv.workstation = true
 	srv.SetExperimentOverrides(map[string]bool{
 		experiments.GitProjectSSHKey: true,
@@ -2061,13 +2071,7 @@ func TestWorkspaceMigrationGitProbe_SSHStoreErrorScrubbed(t *testing.T) {
 
 	// Unexpected store error must propagate as err (scrubbed 500 at HTTP layer),
 	// never copied into RemoteProbeResult.Detail.
-	rawDBErr := errors.New("sqlite3: unable to open database file /var/lib/scion/hub.db")
-	srv.store = &hubstorefakes.HookStore{
-		Store: s,
-		OnGetProjectGitSSHKey: func(_ context.Context, _ string) (*store.ProjectGitSSHKey, error) {
-			return nil, rawDBErr
-		},
-	}
+	fault.Arm()
 	res, err = probe.ProbeRemote(ctx, workspacemigrate.RemoteProbeInput{
 		Project:          proj,
 		RemoteURL:        "git@github.com:org/repo.git",
