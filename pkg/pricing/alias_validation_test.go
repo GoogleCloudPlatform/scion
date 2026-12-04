@@ -252,3 +252,52 @@ func TestValidateConfigAndSnapshotDates(t *testing.T) {
 		t.Fatalf("ActiveSnapshotDate = %q, want %q", active, dates[len(dates)-1])
 	}
 }
+
+func TestCheckAliasConflicts_SnapshotUpgrade(t *testing.T) {
+	snap1 := testAliasSnapshot()
+
+	adminAliases := map[string]string{
+		"future-model":       "model-a",
+		"future-unpriceable": "model-b",
+		"still-valid":        "model-a",
+	}
+
+	// Against snap1, all admin aliases are valid.
+	conflicts, err := CheckAliasConflicts([]*Snapshot{snap1}, nil, adminAliases)
+	if err != nil {
+		t.Fatalf("CheckAliasConflicts(snap1): %v", err)
+	}
+	if len(conflicts) != 0 {
+		t.Fatalf("expected 0 conflicts against snap1, got %+v", conflicts)
+	}
+
+	// Future snapshot adds a model_key equal to "future-model" and an
+	// unpriceable_models entry equal to "future-unpriceable".
+	snap2 := testAliasSnapshot()
+	snap2.EffectiveDate = "2026-12-10"
+	snap2.Prices = append(append([]PriceRow(nil), snap2.Prices...), PriceRow{
+		ModelKey:      "future-model",
+		Provider:      "anthropic",
+		ServiceTier:   ServiceTierDefault,
+		InputPer1M:    "4",
+		OutputPer1M:   "20",
+		PricingSource: PricingSourceLiteLLM,
+		Priority:      PriorityCatalog,
+	})
+	snap2.UnpriceableModels = append(append([]string(nil), snap2.UnpriceableModels...), "future-unpriceable")
+
+	conflicts, err = CheckAliasConflicts([]*Snapshot{snap1, snap2}, nil, adminAliases)
+	if err != nil {
+		t.Fatalf("CheckAliasConflicts(snap1, snap2): %v", err)
+	}
+	if len(conflicts) != 2 {
+		t.Fatalf("expected 2 conflicts after snapshot upgrade, got %d: %+v", len(conflicts), conflicts)
+	}
+	// Deterministic sorted order by alias name.
+	if conflicts[0].Alias != "future-model" || conflicts[0].ModelKey != "model-a" || !strings.Contains(conflicts[0].Reason, "shadows existing model_key") {
+		t.Errorf("conflicts[0] = %+v, want future-model shadowing model_key", conflicts[0])
+	}
+	if conflicts[1].Alias != "future-unpriceable" || conflicts[1].ModelKey != "model-b" || !strings.Contains(conflicts[1].Reason, "unpriceable_models") {
+		t.Errorf("conflicts[1] = %+v, want future-unpriceable conflicting with unpriceable_models", conflicts[1])
+	}
+}
