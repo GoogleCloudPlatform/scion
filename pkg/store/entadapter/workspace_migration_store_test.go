@@ -106,6 +106,13 @@ func TestProjectWorkspaceMigrationStore_ClaimCommitAndGuards(t *testing.T) {
 		t.Fatalf("CreateProjectGitSSHKey while claimed err = %v, want ErrWorkspaceMigrationInProgress", err)
 	}
 
+	// Capture a pre-migration agent snapshot to verify state_version bumps
+	// on commit and rejects stale writes afterward.
+	ag1Before, err := cs.GetAgent(ctx, ag1.ID)
+	if err != nil {
+		t.Fatalf("GetAgent before commit: %v", err)
+	}
+
 	// Move to committing state and commit atomically.
 	mig.State = store.WorkspaceMigrationStateCommitting
 	mig.Step = store.WorkspaceMigrationStateCommitting
@@ -166,6 +173,25 @@ func TestProjectWorkspaceMigrationStore_ClaimCommitAndGuards(t *testing.T) {
 	}
 	if gotAg1.AppliedConfig.Image != "img:latest" {
 		t.Fatalf("agent Image lost: %q", gotAg1.AppliedConfig.Image)
+	}
+	if gotAg1.StateVersion <= ag1Before.StateVersion {
+		t.Fatalf("agent StateVersion = %d, want > %d", gotAg1.StateVersion, ag1Before.StateVersion)
+	}
+
+	// A stale agent snapshot loaded BEFORE the migration committed must be
+	// rejected with ErrVersionConflict and leave applied_config on GitClone.
+	staleAg := *ag1Before
+	staleAg.TaskSummary = "stale overwrite"
+	if err := cs.UpdateAgent(ctx, &staleAg); !errors.Is(err, store.ErrVersionConflict) {
+		t.Fatalf("UpdateAgent with stale pre-migration snapshot err = %v, want ErrVersionConflict", err)
+	}
+	afterStaleAg, err := cs.GetAgent(ctx, ag1.ID)
+	if err != nil {
+		t.Fatalf("GetAgent after stale attempt: %v", err)
+	}
+	if afterStaleAg.AppliedConfig == nil || afterStaleAg.AppliedConfig.Workspace != "" ||
+		afterStaleAg.AppliedConfig.GitClone == nil || afterStaleAg.AppliedConfig.GitClone.URL != "https://github.com/org/repo.git" {
+		t.Fatalf("stale UpdateAgent corrupted migrated applied_config: %+v", afterStaleAg.AppliedConfig)
 	}
 
 	// A stale project snapshot loaded BEFORE the migration committed must be

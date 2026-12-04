@@ -188,6 +188,13 @@ func TestProjectWorkspaceMigration_FullFlowAndGuards(t *testing.T) {
 		t.Fatalf("stop agRunning: %v", err)
 	}
 
+	// Capture pre-migration agent snapshot to verify stale PATCH conflicts
+	// after the migration commits and leaves applied_config on GitClone.
+	preMigAg, err := s.GetAgent(ctx, agStopped.ID)
+	if err != nil {
+		t.Fatalf("GetAgent agStopped before migration: %v", err)
+	}
+
 	// 5. Full migration flow on shared backend.
 	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
 		"targetMode":    "clone-per-agent",
@@ -248,6 +255,33 @@ func TestProjectWorkspaceMigration_FullFlowAndGuards(t *testing.T) {
 			ag.AppliedConfig.GitClone.URL != "https://github.com/org/repo.git" || ag.AppliedConfig.GitClone.Branch != "main" {
 			t.Fatalf("agent %s AppliedConfig not rewritten: %+v", ag.Slug, ag.AppliedConfig)
 		}
+		if id == agStopped.ID && ag.StateVersion <= preMigAg.StateVersion {
+			t.Fatalf("agStopped StateVersion = %d, want > pre-migration %d", ag.StateVersion, preMigAg.StateVersion)
+		}
+	}
+
+	// Stale PATCH using the pre-migration stateVersion must conflict, and a
+	// stale store UpdateAgent with the pre-migration snapshot must also fail
+	// with ErrVersionConflict while applied_config stays on GitClone with Workspace == "".
+	stalePatchRec := doRequest(t, srv, http.MethodPatch, "/api/v1/agents/"+agStopped.ID, map[string]any{
+		"stateVersion": preMigAg.StateVersion,
+		"taskSummary":  "stale patch after migration",
+	})
+	if stalePatchRec.Code != http.StatusConflict {
+		t.Fatalf("stale PATCH /agents/{id} after migration: status=%d, want 409 (body=%s)", stalePatchRec.Code, stalePatchRec.Body.String())
+	}
+	staleAgSnap := *preMigAg
+	staleAgSnap.TaskSummary = "stale update after migration"
+	if err := s.UpdateAgent(ctx, &staleAgSnap); !errors.Is(err, store.ErrVersionConflict) {
+		t.Fatalf("stale UpdateAgent after migration: err = %v, want ErrVersionConflict", err)
+	}
+	afterStalePatch, err := s.GetAgent(ctx, agStopped.ID)
+	if err != nil {
+		t.Fatalf("GetAgent agStopped after stale PATCH: %v", err)
+	}
+	if afterStalePatch.AppliedConfig == nil || afterStalePatch.AppliedConfig.Workspace != "" ||
+		afterStalePatch.AppliedConfig.GitClone == nil || afterStalePatch.AppliedConfig.GitClone.URL != "https://github.com/org/repo.git" {
+		t.Fatalf("agStopped AppliedConfig corrupted after stale PATCH: %+v", afterStalePatch.AppliedConfig)
 	}
 
 	// Stale-mode agent create straddling the commit (AppliedConfig resolved
@@ -493,6 +527,21 @@ func TestProjectWorkspaceMigration_FullFlowAndGuards(t *testing.T) {
 	}
 	if err := json.Unmarshal(reincRec.Body.Bytes(), &apiErrResp); err != nil || apiErrResp.Error.Code != "workspace_migration_in_progress" {
 		t.Fatalf("HTTP POST /agents/{id}/reincarnate error code = %q (err=%v, body=%s), want workspace_migration_in_progress", apiErrResp.Error.Code, err, reincRec.Body.String())
+	}
+
+	apiErrResp.Error.Code = ""
+	patchRec := doRequest(t, rSrv, http.MethodPatch, "/api/v1/agents/"+rAgent.ID, map[string]any{
+		"taskSummary": "blocked during migration",
+	})
+	if patchRec.Code != http.StatusConflict {
+		t.Fatalf("HTTP PATCH /agents/{id} while claimed: status=%d, want 409 (body=%s)", patchRec.Code, patchRec.Body.String())
+	}
+	if err := json.Unmarshal(patchRec.Body.Bytes(), &apiErrResp); err != nil || apiErrResp.Error.Code != "workspace_migration_in_progress" {
+		t.Fatalf("HTTP PATCH /agents/{id} error code = %q (err=%v, body=%s), want workspace_migration_in_progress", apiErrResp.Error.Code, err, patchRec.Body.String())
+	}
+	gotRAgAfterPatch, err := rStore.GetAgent(ctx, rAgent.ID)
+	if err != nil || gotRAgAfterPatch.TaskSummary == "blocked during migration" {
+		t.Fatalf("rAgent after blocked PATCH = (%+v, %v), expected taskSummary unchanged", gotRAgAfterPatch, err)
 	}
 }
 
