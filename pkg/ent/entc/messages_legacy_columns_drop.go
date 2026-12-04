@@ -288,7 +288,7 @@ func DropMessagesLegacyColumnsForTest(ctx context.Context, client *ent.Client) e
 // Safety invariant: a message is matched to a conversation only when the
 // candidate is NOT soft-deleted (deleted_at IS NULL), is project-compatible
 // (same project_id, or project_id IS NULL for direct/project-less conversations
-// mirroring UpsertConversationByExternalRef), and is the ONLY matching
+// mirroring the store's external-ref upsert project rule), and is the ONLY matching
 // candidate (no ambiguity across surfaces or rows). Unresolvable or ambiguous
 // rows remain conversation_id IS NULL so the precondition check safely aborts
 // the drop.
