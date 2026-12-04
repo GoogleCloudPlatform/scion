@@ -229,8 +229,9 @@ type authzInputMemo struct {
 	edges map[string][]*store.DelegationEdge
 
 	// users memoizes users-row lookups for decide's account-status gate
-	// (principalStatusGate) and clampTestIdentityBindings, keyed by user ID.
-	// A found row and a not-found result are stored; a store fault is not.
+	// (principalStatusGate), requireActiveUser, and clampTestIdentityBindings,
+	// keyed by user ID. A found row and a not-found result are stored; a store
+	// fault is not.
 	users map[string]memoUser
 
 	// directUserBindings memoizes direct user role bindings for

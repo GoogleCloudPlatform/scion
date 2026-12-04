@@ -46,7 +46,7 @@ import (
 
 // An incomplete fit request with stats=1 costs one read decision per stats
 // candidate, the paged cost of its one returned row (one read decision per
-// candidate for the readable count, one 50-row fill batch, 9 capability
+// candidate for the single-pass count + first-page fill, 9 capability
 // decisions for the row) and 4 scope decisions.
 func TestListAgentsSorted_StatsWithIncompleteFitDecisionCount(t *testing.T) {
 	f := globalSortedSetup(t)
@@ -68,7 +68,7 @@ func TestListAgentsSorted_StatsWithIncompleteFitDecisionCount(t *testing.T) {
 	require.NotNil(t, resp.Stats.Agents)
 	assert.Len(t, *resp.Stats.Agents, 1201)
 
-	assert.Len(t, emitter.records, 1201+1201+50+13, "stats reads, count-pass reads, one fill batch, 9 for the row, 4 scope")
+	assert.Len(t, emitter.records, 1201+1201+13, "stats reads, single-pass count+fill reads, 9 for the row, 4 scope")
 }
 
 // failingStatsStore fails the global endpoint's stats read (the stats

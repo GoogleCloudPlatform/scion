@@ -364,6 +364,21 @@ func TestAuthorizedList_SinglePassEmptyCursor(t *testing.T) {
 			wantFetches: 1,
 		},
 		{
+			name:      "page fills at end of batch 1, batch 2 starts with denied then allowed",
+			items:     makeItems(60, func(i int) bool { return i < 50 || i == 53 }),
+			pageLimit: 50,
+			wantItemIDs: func() []string {
+				s := make([]string, 50)
+				for i := range s {
+					s[i] = fmt.Sprintf("%04d", i)
+				}
+				return s
+			}(),
+			wantNext:    "0052",
+			wantTotal:   51,
+			wantFetches: 2,
+		},
+		{
 			name:      "pageLimit larger than pool",
 			items:     makeItems(120, func(i int) bool { return i%2 == 0 }),
 			pageLimit: 500,
