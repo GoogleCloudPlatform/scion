@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 func TestCheckMemberConfig_Volumes(t *testing.T) {
@@ -216,7 +217,7 @@ func TestCheckMemberEnv_MessageNeverHasValue(t *testing.T) {
 	} {
 		err := CheckMemberEnv(env, Origin{Kind: OriginHarnessConfig, Name: "claude"})
 		if err == nil {
-			t.Fatalf("env %v not refused", env)
+			t.Fatalf("env %s not refused", testutil.FormatEnvMap(env))
 		}
 		if strings.Contains(err.Error(), secret) {
 			t.Errorf("message %q echoes the value", err.Error())

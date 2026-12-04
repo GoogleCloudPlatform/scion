@@ -21,6 +21,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // sharedCloneFakeGit puts a fake git first on PATH. Every invocation's argv
@@ -151,7 +153,7 @@ func TestCloneSharedWorkspaceHardened_ArgsAndEnvOnEveryClone(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := strings.Count(string(env), "GIT_ALLOW_PROTOCOL=https:ssh:git\n"); got != 2 {
-		t.Errorf("every clone must carry the caller's GIT_ALLOW_PROTOCOL, got:\n%s", env)
+		t.Errorf("every clone must carry the caller's GIT_ALLOW_PROTOCOL (got %d, keys: %v)", got, testutil.EnvSliceKeys(strings.Split(strings.TrimSpace(string(env)), "\n")))
 	}
 }
 
