@@ -671,13 +671,23 @@ describe('SSEClient connected event', () => {
 });
 
 it('uses an explicit trusted deployment endpoint without changing the default', () => {
-  const scoped = new SSEClient('https://hub.example/team/events');
+  const scoped = new SSEClient('https://hub.example/team/events', { kind: 'terminal-metadata' });
   scoped.connect(['agent.one.>']);
-  expect(latest().url).toBe('https://hub.example/team/events?sub=agent.one.%3E');
+  const scopedUrl = new URL(latest().url);
+  expect(`${scopedUrl.origin}${scopedUrl.pathname}`).toBe('https://hub.example/team/events');
+  expect(scopedUrl.searchParams.getAll('sub')).toEqual(['agent.one.>']);
+  expect(scopedUrl.searchParams.get('browser')).toBeTruthy();
+  expect(scopedUrl.searchParams.get('tab')).toBeTruthy();
+  expect(scopedUrl.searchParams.get('kind')).toBe('terminal-metadata');
   scoped.disconnect();
   const normal = new SSEClient();
   normal.connect(['project.one.>']);
-  expect(latest().url).toBe('/events?sub=project.one.%3E');
+  const normalUrl = new URL(latest().url, 'http://localhost');
+  expect(normalUrl.pathname).toBe('/events');
+  expect(normalUrl.searchParams.getAll('sub')).toEqual(['project.one.>']);
+  expect(normalUrl.searchParams.get('browser')).toBeTruthy();
+  expect(normalUrl.searchParams.get('tab')).toBeTruthy();
+  expect(normalUrl.searchParams.get('kind')).toBe('other');
   normal.disconnect();
 });
 
@@ -1257,7 +1267,7 @@ describe('SSEClient first reconnect full jitter (ptone/scion#5236)', () => {
 
   it('leaves a superseded stream with another reason, or unparsable data, alone', () => {
     const client = jitterClient([]);
-    latest().dispatchEvent(new MessageEvent('superseded', { data: '{"reason":"tab"}' }));
+    latest().dispatchEvent(new MessageEvent('superseded', { data: '{"reason":"unknown"}' }));
     latest().dispatchEvent(new MessageEvent('superseded', { data: 'not json' }));
     expect(latest().closed).toBe(false);
     vi.advanceTimersByTime(5_000);
@@ -1341,5 +1351,125 @@ describe('SSEClient first reconnect full jitter (ptone/scion#5236)', () => {
       buckets.set(Math.floor(t / 100), (buckets.get(Math.floor(t / 100)) ?? 0) + 1);
     expect(Math.max(...buckets.values())).toBeLessThanOrEqual(10);
     for (const client of clients) client.disconnect();
+  });
+});
+
+describe('SSEClient supersede, cap pause, and pagehide close (ptone/scion#5109, #5231, #5232)', () => {
+  it('closes the EventSource immediately on pagehide', () => {
+    const client = connectAndOpen();
+    const es = latest();
+    expect(es.readyState).toBe(FakeEventSource.OPEN);
+
+    window.dispatchEvent(new Event('pagehide'));
+    expect(es.readyState).toBe(FakeEventSource.CLOSED);
+    client.disconnect();
+  });
+
+  it('visible tab superseded by tab reason regenerates tab ID and reconnects once', () => {
+    setVisibility('visible');
+    const client = new SSEClient('/events', {
+      kind: 'view',
+      random: (): number => 0.5,
+      hiddenCloseEnabled: (): boolean => false,
+    });
+    client.connect(['project.one.>']);
+    latest().simulateOpen();
+    const firstTab = new URL(latest().url, 'http://localhost').searchParams.get('tab');
+    expect(firstTab).toBeTruthy();
+
+    latest().dispatchEvent(
+      new MessageEvent('superseded', { data: JSON.stringify({ reason: 'tab' }) })
+    );
+    expect(FakeEventSource.instances[0].readyState).toBe(FakeEventSource.CLOSED);
+
+    // Reconnects after jittered delay with a new tab ID.
+    vi.advanceTimersByTime(1_000);
+    expect(FakeEventSource.instances).toHaveLength(2);
+    const secondTab = new URL(latest().url, 'http://localhost').searchParams.get('tab');
+    expect(secondTab).toBeTruthy();
+    expect(secondTab).not.toBe(firstTab);
+
+    // A second supersede before the replacement opens does not spin infinitely.
+    latest().dispatchEvent(
+      new MessageEvent('superseded', { data: JSON.stringify({ reason: 'tab' }) })
+    );
+    vi.advanceTimersByTime(60_000);
+    expect(FakeEventSource.instances).toHaveLength(2);
+    client.disconnect();
+  });
+
+  it('hidden tab superseded by tab reason stays closed until visible', () => {
+    const client = new SSEClient('/events', {
+      kind: 'view',
+      random: (): number => 0.5,
+      hiddenCloseEnabled: (): boolean => false,
+    });
+    client.connect(['project.one.>']);
+    latest().simulateOpen();
+
+    setVisibility('hidden');
+    latest().dispatchEvent(
+      new MessageEvent('superseded', { data: JSON.stringify({ reason: 'tab' }) })
+    );
+    expect(FakeEventSource.instances[0].readyState).toBe(FakeEventSource.CLOSED);
+
+    vi.advanceTimersByTime(60_000);
+    expect(FakeEventSource.instances).toHaveLength(1);
+
+    // Becoming visible reopens the stream.
+    setVisibility('visible');
+    expect(FakeEventSource.instances).toHaveLength(2);
+    client.disconnect();
+  });
+
+  it('enters paused state on cap supersede, polls every 60s while visible, and resumes on focus or navigation', () => {
+    setVisibility('visible');
+    const client = new SSEClient('/events', {
+      kind: 'view',
+      random: (): number => 0.5,
+      hiddenCloseEnabled: (): boolean => false,
+    });
+    const pausedEvents: boolean[] = [];
+    let pollCount = 0;
+    client.addEventListener('paused', (e) => pausedEvents.push(e.detail.paused));
+    client.addEventListener('poll-resync', () => pollCount++);
+
+    client.connect(['project.one.>']);
+    latest().simulateOpen();
+
+    latest().dispatchEvent(
+      new MessageEvent('superseded', { data: JSON.stringify({ reason: 'cap' }) })
+    );
+    expect(client.isPaused).toBe(true);
+    expect(pausedEvents).toEqual([true]);
+    expect(FakeEventSource.instances[0].readyState).toBe(FakeEventSource.CLOSED);
+
+    // Does not auto-reconnect, but polls every 60s while visible.
+    vi.advanceTimersByTime(120_000);
+    expect(FakeEventSource.instances).toHaveLength(1);
+    expect(pollCount).toBe(2);
+
+    // Does not poll while hidden.
+    setVisibility('hidden');
+    vi.advanceTimersByTime(120_000);
+    expect(pollCount).toBe(2);
+
+    // Returning focus resumes live updates and clears paused state.
+    setVisibility('visible');
+    expect(client.isPaused).toBe(false);
+    expect(pausedEvents).toEqual([true, false]);
+    expect(FakeEventSource.instances).toHaveLength(2);
+
+    // Pause again and verify navigation (connect) also clears pause and reconnects.
+    latest().simulateOpen();
+    latest().dispatchEvent(
+      new MessageEvent('superseded', { data: JSON.stringify({ reason: 'cap' }) })
+    );
+    expect(client.isPaused).toBe(true);
+
+    client.connect(['project.two.>']);
+    expect(client.isPaused).toBe(false);
+    expect(FakeEventSource.instances).toHaveLength(3);
+    client.disconnect();
   });
 });

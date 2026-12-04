@@ -38,6 +38,14 @@ const (
 	SSEMinHeartbeatInterval = 5 * time.Second
 	SSEMaxHeartbeatInterval = time.Minute
 
+	// SSEDefaultMaxStreamsPerUser is the default
+	// server.hub.sse.max_streams_per_user per hub instance (ptone/scion#5232).
+	SSEDefaultMaxStreamsPerUser = 8
+	// SSEMinMaxStreamsPerUser and SSEMaxMaxStreamsPerUser bound
+	// max_streams_per_user.
+	SSEMinMaxStreamsPerUser = 1
+	SSEMaxMaxStreamsPerUser = 1000
+
 	// MinPlatformRequestTimeout and MaxPlatformRequestTimeout bound
 	// server.hub.platform_request_timeout. The minimum keeps the clamped
 	// conduit lifetime cap (0.8 of the timeout, jittered down to 0.8 of
@@ -66,10 +74,17 @@ type HubSSEConfig struct {
 	// HeartbeatInterval is the interval between events stream heartbeats
 	// ("" = SSEDefaultHeartbeatInterval).
 	HeartbeatInterval string `json:"heartbeatInterval,omitempty" yaml:"heartbeatInterval,omitempty" koanf:"heartbeatInterval"`
+	// MaxStreamsPerUser is the maximum concurrent events streams one user
+	// may hold on a single hub instance (0 = SSEDefaultMaxStreamsPerUser).
+	// When exceeded, the oldest stream of that user is closed with
+	// event: superseded {"reason":"cap"}.
+	MaxStreamsPerUser int `json:"maxStreamsPerUser,omitempty" yaml:"maxStreamsPerUser,omitempty" koanf:"maxStreamsPerUser"`
 }
 
 // IsZero reports whether no events stream setting is configured.
-func (c HubSSEConfig) IsZero() bool { return c.MaxConnectionAge == "" && c.HeartbeatInterval == "" }
+func (c HubSSEConfig) IsZero() bool {
+	return c.MaxConnectionAge == "" && c.HeartbeatInterval == "" && c.MaxStreamsPerUser == 0
+}
 
 // MaxConnectionAgeDuration parses MaxConnectionAge ("" =
 // SSEDefaultMaxConnectionAge).
@@ -85,12 +100,28 @@ func (c HubSSEConfig) HeartbeatIntervalDuration() (time.Duration, error) {
 		SSEDefaultHeartbeatInterval, SSEMinHeartbeatInterval, SSEMaxHeartbeatInterval)
 }
 
+// EffectiveMaxStreamsPerUser returns the per-user concurrent events stream
+// cap (0 = SSEDefaultMaxStreamsPerUser).
+func (c HubSSEConfig) EffectiveMaxStreamsPerUser() (int, error) {
+	if c.MaxStreamsPerUser == 0 {
+		return SSEDefaultMaxStreamsPerUser, nil
+	}
+	if c.MaxStreamsPerUser < SSEMinMaxStreamsPerUser || c.MaxStreamsPerUser > SSEMaxMaxStreamsPerUser {
+		return 0, fmt.Errorf("invalid server.hub.sse.max_streams_per_user %d: must be between %d and %d",
+			c.MaxStreamsPerUser, SSEMinMaxStreamsPerUser, SSEMaxMaxStreamsPerUser)
+	}
+	return c.MaxStreamsPerUser, nil
+}
+
 // Validate checks every events stream setting.
 func (c HubSSEConfig) Validate() error {
 	if _, err := c.MaxConnectionAgeDuration(); err != nil {
 		return err
 	}
-	_, err := c.HeartbeatIntervalDuration()
+	if _, err := c.HeartbeatIntervalDuration(); err != nil {
+		return err
+	}
+	_, err := c.EffectiveMaxStreamsPerUser()
 	return err
 }
 

@@ -56,12 +56,88 @@ export interface SSEUpdateEvent {
   data: unknown;
 }
 
+/** Stream kind reported via the `kind` query parameter on `/events`. */
+export type SSEStreamKind = 'view' | 'agent-feed' | 'terminal-metadata' | 'other';
+
+/** Storage keys for stable browser and tab identifiers (ptone/scion#5231). */
+export const BROWSER_ID_STORAGE_KEY = 'scion:sse:browser-id';
+export const TAB_ID_STORAGE_KEY = 'scion:sse:tab-id';
+
+let fallbackBrowserId: string | null = null;
+let fallbackTabId: string | null = null;
+
+function generateStreamId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+/** Return the browser-profile UUID persisted in localStorage (with in-memory fallback). */
+export function getSSEBrowserId(): string {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const existing = localStorage.getItem(BROWSER_ID_STORAGE_KEY);
+      if (existing) return existing;
+      const created = generateStreamId();
+      localStorage.setItem(BROWSER_ID_STORAGE_KEY, created);
+      return created;
+    }
+  } catch {
+    // Storage may be unavailable in private/sandboxed contexts.
+  }
+  if (!fallbackBrowserId) fallbackBrowserId = generateStreamId();
+  return fallbackBrowserId;
+}
+
+/** Return the per-tab UUID persisted in sessionStorage (with in-memory fallback). */
+export function getSSETabId(): string {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const existing = sessionStorage.getItem(TAB_ID_STORAGE_KEY);
+      if (existing) return existing;
+      const created = generateStreamId();
+      sessionStorage.setItem(TAB_ID_STORAGE_KEY, created);
+      return created;
+    }
+  } catch {
+    // Storage may be unavailable in private/sandboxed contexts.
+  }
+  if (!fallbackTabId) fallbackTabId = generateStreamId();
+  return fallbackTabId;
+}
+
+/**
+ * Generate and persist a new per-tab UUID (used when a visible tab is
+ * superseded because browser tab duplication copied sessionStorage).
+ */
+export function regenerateSSETabId(): string {
+  const created = generateStreamId();
+  fallbackTabId = created;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(TAB_ID_STORAGE_KEY, created);
+    }
+  } catch {
+    // Ignore storage errors; fallbackTabId holds the new ID.
+  }
+  return created;
+}
+
+/** Reset in-memory fallback IDs (for unit tests). */
+export function resetSSEIdentityForTest(): void {
+  fallbackBrowserId = null;
+  fallbackTabId = null;
+}
+
 type SSEClientEventMap = {
   update: CustomEvent<SSEUpdateEvent>;
   connected: CustomEvent<{ connectionId: string; subjects: string[] }>;
   disconnected: CustomEvent<void>;
   'handshake-failed': CustomEvent<void>;
   reconnecting: CustomEvent<{ attempt: number }>;
+  paused: CustomEvent<{ paused: boolean }>;
+  'poll-resync': CustomEvent<void>;
 };
 
 /** Injectable dependencies and timings, for tests. */
@@ -80,12 +156,24 @@ export interface SSEClientOptions {
   firstReconnectJitterMs?: number;
   /** Override for soft page reload on `event: reconnect` with `reason: session_mode`. */
   reloadPage?: () => void;
+  /** Stream kind sent as `kind` query param on `/events`. Defaults to `'other'`. */
+  kind?: SSEStreamKind;
+  /**
+   * Whether to send the per-tab `tab` query param. Defaults to `true`.
+   * Overflow batches of multi-stream consumers (e.g. TerminalMetadata) set
+   * this to `false` so parallel batches do not supersede each other.
+   */
+  includeTabId?: boolean;
+  /** Polling interval while paused due to per-user stream cap. Defaults to 60s. */
+  capPollIntervalMs?: number;
 }
 
 /** How long a hidden tab keeps its stream open (ptone/scion#5235). */
 export const SSE_HIDDEN_CLOSE_MS = 60_000;
 /** Upper bound of the first reconnect's full-jitter delay (ptone/scion#5236). */
 export const SSE_FIRST_RECONNECT_JITTER_MS = 2_000;
+/** Polling interval while a tab is paused by the per-user stream cap (ptone/scion#5232). */
+export const SSE_CAP_POLL_INTERVAL_MS = 60_000;
 
 export class SSEClient extends EventTarget {
   private eventSource: EventSource | null = null;
@@ -117,6 +205,7 @@ export class SSEClient extends EventTarget {
   private onOnline: (() => void) | null = null;
   private onOffline: (() => void) | null = null;
   private onPageHide: (() => void) | null = null;
+  private onFocus: (() => void) | null = null;
 
   /**
    * How long a connection may stay silent before it is presumed dead. The
@@ -171,6 +260,9 @@ export class SSEClient extends EventTarget {
   private readonly hiddenCloseMs: number;
   private readonly firstReconnectJitterMs: number;
   private readonly reloadPage: () => void;
+  private kind: SSEStreamKind;
+  private readonly includeTabId: boolean;
+  private readonly capPollIntervalMs: number;
   /** Armed while the tab is hidden; closes the stream when it fires. */
   private hiddenCloseTimer: ReturnType<typeof setTimeout> | null = null;
   /**
@@ -179,6 +271,23 @@ export class SSEClient extends EventTarget {
    * connect()) clears it.
    */
   private hiddenClosed = false;
+  /**
+   * Set when `event: superseded` with `reason: tab` arrives while the tab is
+   * hidden: stay closed until the tab becomes visible again.
+   */
+  private tabSupersededWhileHidden = false;
+  /**
+   * Guards duplicate-tab recovery so a visible tab regenerates its tab ID and
+   * reconnects at most once per live connection.
+   */
+  private tabRegeneratedSinceOpen = false;
+  /**
+   * Set when `event: superseded` with `reason: cap` arrives: live updates are
+   * paused, no auto-reconnect runs, and a 60s visibility-gated poll refreshes
+   * lists until the next navigation or tab focus.
+   */
+  private pausedForCap = false;
+  private capPollTimer: ReturnType<typeof setInterval> | null = null;
   /**
    * Set when `event: reconnect` with `reason: session_mode` arrives while the
    * tab is hidden. Consumed on the next return to visibility so background tabs
@@ -201,23 +310,44 @@ export class SSEClient extends EventTarget {
       ((): void => {
         if (typeof window !== 'undefined') window.location.reload();
       });
+    this.kind = options.kind ?? 'other';
+    this.includeTabId = options.includeTabId ?? true;
+    this.capPollIntervalMs = options.capPollIntervalMs ?? SSE_CAP_POLL_INTERVAL_MS;
+  }
+
+  /** Update the stream kind sent on subsequent connections. */
+  setKind(kind: SSEStreamKind): void {
+    this.kind = kind;
+  }
+
+  /** Whether live updates are currently paused due to the per-user stream cap. */
+  get isPaused(): boolean {
+    return this.pausedForCap;
   }
 
   /**
-   * Build the SSE URL with subscription subjects as query parameters.
-   * Maps to the WatchRequest pattern.
+   * Build the SSE URL with subscription subjects and stream identity query parameters.
+   * Maps to the WatchRequest pattern plus phase-1 browser/tab/kind identity (ptone/scion#5231).
    */
   private buildUrl(subjects: string[]): string {
-    const params = subjects.map((s) => `sub=${encodeURIComponent(s)}`).join('&');
-    return `${this.endpoint}?${params}`;
+    const params = subjects.map((s) => `sub=${encodeURIComponent(s)}`);
+    params.push(`browser=${encodeURIComponent(getSSEBrowserId())}`);
+    if (this.includeTabId) {
+      params.push(`tab=${encodeURIComponent(getSSETabId())}`);
+    }
+    params.push(`kind=${encodeURIComponent(this.kind)}`);
+    return `${this.endpoint}?${params.join('&')}`;
   }
 
   /**
    * Open a connection scoped to the given subjects.
    * Closes any existing connection first.
    */
-  connect(subjects: string[]): void {
+  connect(subjects: string[], kind?: SSEStreamKind): void {
     this.disconnect();
+    if (kind !== undefined) {
+      this.kind = kind;
+    }
     this.subjects = subjects;
     this.reconnectAttempts = 0;
     this.openConnection();
@@ -239,8 +369,10 @@ export class SSEClient extends EventTarget {
 
     this.watchVisibility();
     // Any reopen (shown again, a bfcache restore, connect()) ends a
-    // hidden-tab close.
+    // hidden-tab close, hidden supersede, or cap-paused state.
     this.hiddenClosed = false;
+    this.tabSupersededWhileHidden = false;
+    this.clearCapPaused();
     // A connection opened while the tab is already hidden (a scope change in
     // a background tab) is subject to the same hidden-tab close.
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
@@ -264,6 +396,7 @@ export class SSEClient extends EventTarget {
     es.onopen = () => {
       if (es !== this.eventSource) return;
       this.reconnectAttempts = 0;
+      this.tabRegeneratedSinceOpen = false;
       this.connectionOpen = true;
       this.markActivity();
       console.info('[SSE] Connected');
@@ -354,14 +487,13 @@ export class SSEClient extends EventTarget {
       onServerClose();
     });
 
-    // The hub closes a stream that reached its maximum age with
-    // `event: superseded` and reason max_age (phase 1 of ptone/scion#5219).
-    // Every stream of an instance can reach it in the same window, so it
-    // takes the same jittered reopen as `reconnect`. Any other reason is not
-    // handled here: when the hub then ends the stream, onerror sees a live
-    // connection drop and reconnects through scheduleReconnect(true), within
-    // 0-2 s. Phase 1 must handle the same-tab supersede case itself (a
-    // reconnect with the same tab id would supersede the newer stream).
+    // Handle server-initiated supersede events (phase 1 of ptone/scion#5219):
+    // - max_age: jittered reconnect.
+    // - tab: hidden tab stays closed until visible; visible tab regenerates
+    //   its tab ID and reconnects once (browser tab duplication copies
+    //   sessionStorage; ptone/scion#5231).
+    // - cap: do not auto-reconnect; enter paused state with 60s visible poll
+    //   and resume on next navigation or focus (ptone/scion#5232).
     this.eventSource.addEventListener('superseded', (event) => {
       if (es !== this.eventSource) return;
       let reason: unknown;
@@ -370,7 +502,39 @@ export class SSEClient extends EventTarget {
       } catch {
         return;
       }
-      if (reason === 'max_age') onServerClose();
+      if (reason === 'max_age') {
+        onServerClose();
+        return;
+      }
+      if (reason === 'tab') {
+        this.generation++;
+        if (this.reconnectTimer !== null) {
+          clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = null;
+        }
+        this.stopStaleCheck();
+        this.clearResumeCheck();
+        es.close();
+        this.eventSource = null;
+        if (this.connectionOpen) {
+          this.connectionOpen = false;
+          this.dispatchEvent(new CustomEvent('disconnected'));
+        }
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          this.tabSupersededWhileHidden = true;
+          return;
+        }
+        if (!this.tabRegeneratedSinceOpen) {
+          this.tabRegeneratedSinceOpen = true;
+          regenerateSSETabId();
+          this.reconnectAttempts = 0;
+          this.scheduleReconnect(true);
+        }
+        return;
+      }
+      if (reason === 'cap') {
+        this.enterCapPaused();
+      }
     });
 
     // A heartbeat sent as a named event (not a comment) is visible here and
@@ -454,9 +618,15 @@ export class SSEClient extends EventTarget {
    * instead (ptone/scion#5236). Later attempts keep the proportional jitter.
    */
   private scheduleReconnect(fullJitter = false): void {
-    // A retry already queued, a deliberate disconnect, or a stream closed
-    // for a hidden tab cancels this one.
-    if (this.reconnectTimer !== null || this.subjects.length === 0 || this.hiddenClosed) {
+    // A retry already queued, a deliberate disconnect, a hidden-tab close/supersede,
+    // or a cap-paused tab cancels this one.
+    if (
+      this.reconnectTimer !== null ||
+      this.subjects.length === 0 ||
+      this.hiddenClosed ||
+      this.tabSupersededWhileHidden ||
+      this.pausedForCap
+    ) {
       return;
     }
 
@@ -680,6 +850,53 @@ export class SSEClient extends EventTarget {
     }, this.staleCheckIntervalMs);
   }
 
+  private enterCapPaused(): void {
+    console.info(
+      '[SSE] Per-user stream cap reached, pausing live updates until focus or navigation'
+    );
+    this.generation++;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.stopStaleCheck();
+    this.clearResumeCheck();
+    this.closeEventSource();
+    if (this.connectionOpen) {
+      this.connectionOpen = false;
+      this.dispatchEvent(new CustomEvent('disconnected'));
+    }
+    if (!this.pausedForCap) {
+      this.pausedForCap = true;
+      this.dispatchEvent(new CustomEvent('paused', { detail: { paused: true } }));
+    }
+    this.startCapPoll();
+  }
+
+  private clearCapPaused(): void {
+    this.stopCapPoll();
+    if (this.pausedForCap) {
+      this.pausedForCap = false;
+      this.dispatchEvent(new CustomEvent('paused', { detail: { paused: false } }));
+    }
+  }
+
+  private startCapPoll(): void {
+    if (this.capPollTimer !== null) return;
+    this.capPollTimer = setInterval(() => {
+      if (!this.pausedForCap || this.subjects.length === 0) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      this.dispatchEvent(new CustomEvent('poll-resync'));
+    }, this.capPollIntervalMs);
+  }
+
+  private stopCapPoll(): void {
+    if (this.capPollTimer !== null) {
+      clearInterval(this.capPollTimer);
+      this.capPollTimer = null;
+    }
+  }
+
   private stopStaleCheck(): void {
     if (this.staleCheckTimer !== null) {
       clearInterval(this.staleCheckTimer);
@@ -745,13 +962,26 @@ export class SSEClient extends EventTarget {
     };
     this.onOnline = (): void => this.onResume();
     this.onOffline = (): void => this.markSuspended();
-    this.onPageHide = (): void => this.markSuspended();
+    this.onPageHide = (): void => {
+      this.markSuspended();
+      // Close the EventSource promptly on page hide/navigation so the browser
+      // sends FIN instead of leaving the stream open behind a proxy
+      // (ptone/scion#5109). Keep connectionOpen intact so a bfcache pageshow
+      // restore still reports disconnected and resyncs via onResume().
+      this.closeEventSource();
+    };
+    this.onFocus = (): void => {
+      if (this.pausedForCap && this.subjects.length > 0) {
+        this.onResume();
+      }
+    };
     document.addEventListener('visibilitychange', this.onVisibilityChange);
     if (typeof window !== 'undefined') {
       window.addEventListener('pageshow', this.onPageShow);
       window.addEventListener('pagehide', this.onPageHide);
       window.addEventListener('online', this.onOnline);
       window.addEventListener('offline', this.onOffline);
+      window.addEventListener('focus', this.onFocus);
     }
   }
 
@@ -783,16 +1013,21 @@ export class SSEClient extends EventTarget {
       if (this.onPageHide) window.removeEventListener('pagehide', this.onPageHide);
       if (this.onOnline) window.removeEventListener('online', this.onOnline);
       if (this.onOffline) window.removeEventListener('offline', this.onOffline);
+      if (this.onFocus) window.removeEventListener('focus', this.onFocus);
     }
     this.onPageShow = null;
     this.onPageHide = null;
     this.onOnline = null;
     this.onOffline = null;
+    this.onFocus = null;
 
     this.stopStaleCheck();
     this.clearResumeCheck();
     this.clearHiddenClose();
+    this.clearCapPaused();
     this.hiddenClosed = false;
+    this.tabSupersededWhileHidden = false;
+    this.tabRegeneratedSinceOpen = false;
     this.pendingSessionModeReload = false;
     this.heartbeatSeen = false;
     this.suspendedAt = null;

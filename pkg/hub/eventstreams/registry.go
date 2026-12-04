@@ -18,7 +18,9 @@
 // (ptone/scion#5228), and classifies published events for
 // scion.hub.events.published. Phase 0 of ptone/scion#5219 added it to
 // observe; phase 1 records each stream's jittered maximum age on it
-// (ptone/scion#5230). Supersede by key and the per-user cap come later.
+// (ptone/scion#5230), supersedes earlier streams with the same
+// (user, browser, tab, kind) key (ptone/scion#5231), and enforces the
+// per-user concurrent stream cap (ptone/scion#5232).
 //
 // The package has no dependency on pkg/hub; the hub's events handler
 // registers each stream after it subscribes and closes it on every exit
@@ -70,11 +72,10 @@ const (
 	// CloseMaxAge: the stream reached its maximum age and the server sent a
 	// reconnect hint.
 	CloseMaxAge CloseReason = "max_age"
-	// CloseSuperseded: a newer stream with the same key replaced it. Set by
-	// phase 1 of ptone/scion#5219; unused until then.
+	// CloseSuperseded: a newer stream with the same (user, browser, tab, kind)
+	// key replaced it (ptone/scion#5231).
 	CloseSuperseded CloseReason = "superseded"
-	// CloseCap: the user reached the per-instance stream cap. Set by phase 1
-	// of ptone/scion#5219; unused until then.
+	// CloseCap: the user reached the per-instance stream cap (ptone/scion#5232).
 	CloseCap CloseReason = "cap"
 	// ClosePublisher: the event publisher closed the subscription.
 	ClosePublisher CloseReason = "publisher"
@@ -165,10 +166,35 @@ type Stream struct {
 	connectedAt time.Time
 	subjects    int
 
+	// evictCh receives CloseSuperseded or CloseCap when the registry closes
+	// this stream in favor of a newer one. Buffered (size 1) so signaling
+	// never blocks under Registry.mu.
+	evictCh  chan CloseReason
+	evicting bool // guarded by reg.mu
+
 	maxAge atomic.Int64 // time.Duration; 0 until SetMaxAge
 	events atomic.Int64
 	bytes  atomic.Int64
 	closed atomic.Bool
+}
+
+// Evicted returns a channel that receives CloseSuperseded or CloseCap when
+// the registry closes this stream because a newer stream superseded it or
+// the user exceeded the per-instance stream cap.
+func (s *Stream) Evicted() <-chan CloseReason { return s.evictCh }
+
+// signalEvictLocked marks s as evicting and sends reason on evictCh.
+// Caller must hold s.reg.mu.Lock().
+func (s *Stream) signalEvictLocked(reason CloseReason) bool {
+	if s.evicting {
+		return false
+	}
+	s.evicting = true
+	select {
+	case s.evictCh <- reason:
+	default:
+	}
+	return true
 }
 
 // SetMaxAge records the stream's maximum age (after jitter), so Info and
@@ -241,16 +267,32 @@ func (s *Stream) Close(reason CloseReason, logger *slog.Logger) {
 }
 
 // Registry tracks the streams open on this hub instance. The zero value is
-// ready to use, with metrics disabled.
+// ready to use, with metrics disabled and no per-user cap.
 type Registry struct {
-	mu      sync.Mutex
-	streams map[*Stream]struct{}
-	perKind map[Kind]int
-	perUser map[string]int
+	mu         sync.Mutex
+	streams    map[*Stream]struct{}
+	perKind    map[Kind]int
+	perUser    map[string]int
+	maxPerUser int
 
 	metrics atomic.Pointer[recorderBox]
 	// clock, when set, replaces time.Now. Tests only.
 	clock func() time.Time
+}
+
+// SetMaxStreamsPerUser sets the maximum concurrent active streams one user may
+// hold on this hub instance. Values <= 0 disable the cap.
+func (r *Registry) SetMaxStreamsPerUser(n int) {
+	r.mu.Lock()
+	r.maxPerUser = n
+	r.mu.Unlock()
+}
+
+// MaxStreamsPerUser returns the configured per-user cap (<= 0 means uncapped).
+func (r *Registry) MaxStreamsPerUser() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.maxPerUser
 }
 
 // recorderBox lets an interface value sit in an atomic.Pointer.
@@ -282,16 +324,41 @@ func (r *Registry) now() time.Time {
 	return time.Now()
 }
 
+// capHit records one stream evicted due to the per-user cap so the metric
+// and Warn log can be emitted after releasing r.mu.
+type capHit struct {
+	victim         Key
+	currentStreams int
+	cap            int
+}
+
 // Register adds a stream with the given key and subject count and returns
 // it. An empty Kind is KindOther. The caller must Close the stream on every
 // exit path.
 func (r *Registry) Register(key Key, subjects int) *Stream {
+	return r.RegisterWithLogger(key, subjects, nil)
+}
+
+// RegisterWithLogger adds a stream with the given key and subject count,
+// superseding any active stream with the same (UserID, BrowserID, TabID, Kind)
+// key and evicting the oldest stream(s) of UserID if the per-user cap is
+// exceeded. Cap hits are logged at Warn to logger (slog.Default() if nil) and
+// counted on scion.hub.sse.cap_reached.
+func (r *Registry) RegisterWithLogger(key Key, subjects int, logger *slog.Logger) *Stream {
 	if key.Kind == "" {
 		key.Kind = KindOther
 	}
-	s := &Stream{reg: r, key: key, connectedAt: r.now(), subjects: subjects}
+	s := &Stream{
+		reg:         r,
+		key:         key,
+		connectedAt: r.now(),
+		subjects:    subjects,
+		evictCh:     make(chan CloseReason, 1),
+	}
 	m := r.recorder()
 	ctx := context.Background()
+
+	var hits []capHit
 
 	r.mu.Lock()
 	if r.streams == nil {
@@ -299,6 +366,26 @@ func (r *Registry) Register(key Key, subjects int) *Stream {
 		r.perKind = make(map[Kind]int)
 		r.perUser = make(map[string]int)
 	}
+
+	// Step 1: supersede any active stream with the same (user, browser, tab, kind).
+	// Scoped strictly under UserID so one user can never close another user's stream.
+	// Evaluated before the per-user cap so navigating within a tab at the cap
+	// replaces that tab's own stream instead of evicting another open tab.
+	if key.UserID != "" && key.HasClientIDs() {
+		for existing := range r.streams {
+			if existing.evicting {
+				continue
+			}
+			if existing.key.UserID == key.UserID &&
+				existing.key.BrowserID == key.BrowserID &&
+				existing.key.TabID == key.TabID &&
+				existing.key.Kind == key.Kind {
+				existing.signalEvictLocked(CloseSuperseded)
+			}
+		}
+	}
+
+	// Step 2: register the new stream and update gauges.
 	r.streams[s] = struct{}{}
 	r.perKind[key.Kind]++
 	r.perUser[key.UserID]++
@@ -306,9 +393,62 @@ func (r *Registry) Register(key Key, subjects int) *Stream {
 	// is the current one.
 	m.RecordStreams(ctx, string(key.Kind), int64(r.perKind[key.Kind]))
 	m.RecordUsers(ctx, int64(len(r.perUser)))
+
+	// Step 3: enforce per-user cap by evicting the oldest active stream(s)
+	// of this user (excluding the newly registered stream).
+	if r.maxPerUser > 0 && key.UserID != "" {
+		var candidates []*Stream
+		activeCount := 0
+		for existing := range r.streams {
+			if existing.evicting || existing.key.UserID != key.UserID {
+				continue
+			}
+			activeCount++
+			if existing != s {
+				candidates = append(candidates, existing)
+			}
+		}
+		if activeCount > r.maxPerUser && len(candidates) > 0 {
+			sort.Slice(candidates, func(i, j int) bool {
+				if !candidates[i].connectedAt.Equal(candidates[j].connectedAt) {
+					return candidates[i].connectedAt.Before(candidates[j].connectedAt)
+				}
+				return candidates[i].key.ConnID < candidates[j].key.ConnID
+			})
+			for _, victim := range candidates {
+				if activeCount <= r.maxPerUser {
+					break
+				}
+				if victim.signalEvictLocked(CloseCap) {
+					hits = append(hits, capHit{
+						victim:         victim.key,
+						currentStreams: activeCount,
+						cap:            r.maxPerUser,
+					})
+					activeCount--
+				}
+			}
+		}
+	}
 	r.mu.Unlock()
 
 	m.IncConnects(ctx, string(key.Kind))
+	for _, hit := range hits {
+		m.IncCapReached(ctx, string(hit.victim.Kind))
+		log := logger
+		if log == nil {
+			log = slog.Default()
+		}
+		log.Warn("sse cap reached",
+			slog.String("user_id", hit.victim.UserID),
+			slog.String("browser_id", hit.victim.BrowserID),
+			slog.String("tab_id", hit.victim.TabID),
+			slog.String("kind", string(hit.victim.Kind)),
+			slog.String("conn_id", hit.victim.ConnID),
+			slog.Int("current_streams", hit.currentStreams),
+			slog.Int("cap", hit.cap),
+		)
+	}
 	return s
 }
 

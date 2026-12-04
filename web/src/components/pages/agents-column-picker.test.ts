@@ -146,30 +146,40 @@ describe('Hub-wide agents list column picker (scion-page-agents)', () => {
       AGENT_COLUMNS_STORAGE_KEY,
       JSON.stringify({ hidden: ['template', 'task'] })
     );
-    const getItemSpy = vi.spyOn(Storage.prototype, 'getItem');
-    const el = await mountAgentsPage();
+    const getItemSpy = vi.spyOn(localStorage, 'getItem');
+    try {
+      const el = await mountAgentsPage();
 
-    expect(getItemSpy.mock.calls.some(([key]) => key === AGENT_COLUMNS_STORAGE_KEY)).toBe(false);
-    expect(el.shadowRoot?.querySelector('[data-testid="columns-picker-trigger"]')).toBeNull();
-    expect(headerLabels(el)).toEqual([
-      'Name',
-      'Project',
-      'Template',
-      'Status',
-      'Traits',
-      'Updated',
-      'Task',
-      'Actions',
-    ]);
-    expect(el.shadowRoot!.querySelectorAll('table tbody tr td').length).toBe(8);
+      expect(getItemSpy.mock.calls.some(([key]) => key === AGENT_COLUMNS_STORAGE_KEY)).toBe(false);
+      expect(el.shadowRoot?.querySelector('[data-testid="columns-picker-trigger"]')).toBeNull();
+      expect(headerLabels(el)).toEqual([
+        'Name',
+        'Project',
+        'Template',
+        'Status',
+        'Traits',
+        'Updated',
+        'Task',
+        'Actions',
+      ]);
+      expect(el.shadowRoot!.querySelectorAll('table tbody tr td').length).toBe(8);
 
-    // Late flag enable hydrates persisted hidden columns on demand
-    setFeatureFlag(AGENTS_COLUMN_PICKER_FLAG, true);
-    await el.updateComplete;
-    expect(getItemSpy.mock.calls.some(([key]) => key === AGENT_COLUMNS_STORAGE_KEY)).toBe(true);
-    expect(el.shadowRoot?.querySelector('[data-testid="columns-picker-trigger"]')).not.toBeNull();
-    expect(headerLabels(el)).toEqual(['Name', 'Project', 'Status', 'Traits', 'Updated', 'Actions']);
-    getItemSpy.mockRestore();
+      // Late flag enable hydrates persisted hidden columns on demand
+      setFeatureFlag(AGENTS_COLUMN_PICKER_FLAG, true);
+      await el.updateComplete;
+      expect(getItemSpy.mock.calls.some(([key]) => key === AGENT_COLUMNS_STORAGE_KEY)).toBe(true);
+      expect(el.shadowRoot?.querySelector('[data-testid="columns-picker-trigger"]')).not.toBeNull();
+      expect(headerLabels(el)).toEqual([
+        'Name',
+        'Project',
+        'Status',
+        'Traits',
+        'Updated',
+        'Actions',
+      ]);
+    } finally {
+      getItemSpy.mockRestore();
+    }
   });
 
   it('renders the picker in list view when enabled with both Name and Actions pinned and disabled', async () => {

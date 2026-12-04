@@ -70,6 +70,16 @@ func sseHeartbeatIntervalSetting(cfg *config.GlobalConfig) time.Duration {
 	return d
 }
 
+// sseMaxStreamsPerUserSetting returns server.hub.sse.max_streams_per_user
+// (default 8).
+func sseMaxStreamsPerUserSetting(cfg *config.GlobalConfig) int {
+	n, err := cfg.Hub.SSE.EffectiveMaxStreamsPerUser()
+	if err != nil {
+		return config.SSEDefaultMaxStreamsPerUser
+	}
+	return n
+}
+
 // conduitLifetimeJitter returns the per-session jitter of the conduit
 // lifetime cap (relay.Config.JitterLifetimeCap): symmetric +/-20% when a
 // platform request timeout is declared, otherwise only downwards, because

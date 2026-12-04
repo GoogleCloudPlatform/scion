@@ -2199,6 +2199,9 @@ type V1ServerHubSSEConfig struct {
 	// HeartbeatInterval is the interval between events stream heartbeats
 	// (e.g. "30s"; default "30s", 5s-1m).
 	HeartbeatInterval string `json:"heartbeat_interval,omitempty" yaml:"heartbeat_interval,omitempty" koanf:"heartbeat_interval"`
+	// MaxStreamsPerUser is the maximum concurrent events streams one user
+	// may hold on a single hub instance (default 8, 1-1000).
+	MaxStreamsPerUser int `json:"max_streams_per_user,omitempty" yaml:"max_streams_per_user,omitempty" koanf:"max_streams_per_user"`
 }
 
 // V1ServerHubPortProxyConfig holds the agent port proxy settings of the
@@ -5385,7 +5388,11 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 			gc.Hub.PortProxy = HubPortProxyConfig{ResponseHeaderTimeout: p.ResponseHeaderTimeout, ViewTTL: p.ViewTTL}
 		}
 		if c := v1.Hub.SSE; c != nil {
-			gc.Hub.SSE = HubSSEConfig{MaxConnectionAge: c.MaxConnectionAge, HeartbeatInterval: c.HeartbeatInterval}
+			gc.Hub.SSE = HubSSEConfig{
+				MaxConnectionAge:  c.MaxConnectionAge,
+				HeartbeatInterval: c.HeartbeatInterval,
+				MaxStreamsPerUser: c.MaxStreamsPerUser,
+			}
 		}
 		gc.Hub.PlatformRequestTimeout = v1.Hub.PlatformRequestTimeout
 		if o := v1.Hub.Observability; o != nil {
@@ -6012,7 +6019,11 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 		v1Hub.PortProxy = &V1ServerHubPortProxyConfig{ResponseHeaderTimeout: p.ResponseHeaderTimeout, ViewTTL: p.ViewTTL}
 	}
 	if c := gc.Hub.SSE; !c.IsZero() {
-		v1Hub.SSE = &V1ServerHubSSEConfig{MaxConnectionAge: c.MaxConnectionAge, HeartbeatInterval: c.HeartbeatInterval}
+		v1Hub.SSE = &V1ServerHubSSEConfig{
+			MaxConnectionAge:  c.MaxConnectionAge,
+			HeartbeatInterval: c.HeartbeatInterval,
+			MaxStreamsPerUser: c.MaxStreamsPerUser,
+		}
 	}
 	v1Hub.PlatformRequestTimeout = gc.Hub.PlatformRequestTimeout
 	if o := gc.Hub.Observability; !o.IsZero() {
