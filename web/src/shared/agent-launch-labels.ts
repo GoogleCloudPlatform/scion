@@ -101,8 +101,8 @@ export const LAUNCH_CODE_LABELS: Readonly<Record<string, string>> = {
   pod_disrupted: 'the agent pod was preempted, evicted or deleted while starting',
   broker_restarted: 'the runtime broker restarted during the launch',
   dispatch_failed: 'the runtime broker did not accept the launch',
-  budget_exhausted: 'the token budget has been exhausted',
-  budget_unmeasured: "the harness is not measured for token usage under this project's policy",
+  budget_exhausted: 'the usage budget has been exhausted',
+  budget_unmeasured: "usage is not measured or priced under this project's policy",
   invalid_max_duration:
     'invalid max_duration: must be a non-negative duration such as 30m or 2h (check the agent, template, project or hub default)',
   skill_scheme_unsupported_by_broker:
