@@ -580,6 +580,97 @@ describe('agent edit page grouping', () => {
   });
 });
 
+describe('agent edit page focus under the sticky actions bar', () => {
+  function rect(top: number, bottom: number): DOMRect {
+    return {
+      top,
+      bottom,
+      left: 0,
+      right: 100,
+      width: 100,
+      height: bottom - top,
+      x: 0,
+      y: top,
+    } as DOMRect;
+  }
+
+  async function setup(): Promise<{
+    el: ScionPageAgentEdit;
+    control: HTMLElement;
+    scrolled: Array<ScrollIntoViewOptions | boolean | undefined>;
+  }> {
+    const el = await mount(makeAgent('stopped', 1));
+    const bar = el.shadowRoot!.querySelector<HTMLElement>('.actions')!;
+    bar.getBoundingClientRect = () => rect(800, 860);
+    const control = formOf(el)!.shadowRoot!.querySelector<HTMLElement>('sl-input')!;
+    const scrolled: Array<ScrollIntoViewOptions | boolean | undefined> = [];
+    control.scrollIntoView = (arg?: ScrollIntoViewOptions | boolean) => {
+      scrolled.push(arg);
+    };
+    return { el, control, scrolled };
+  }
+
+  function focusIn(target: HTMLElement): void {
+    target.dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: true }));
+  }
+
+  it('scrolls a focused control that lands under the bar to the middle of the view', async () => {
+    const { control, scrolled } = await setup();
+    control.getBoundingClientRect = () => rect(820, 850);
+    focusIn(control);
+    expect(scrolled).toEqual([{ block: 'center' }]);
+  });
+
+  it('scrolls a focused control that is still below the view to the middle', async () => {
+    // Tab focuses the control before the browser scrolls it into view, and
+    // that scroll would stop with the control just under the bar.
+    const { control, scrolled } = await setup();
+    control.getBoundingClientRect = () => rect(2000, 2030);
+    focusIn(control);
+    expect(scrolled).toEqual([{ block: 'center' }]);
+  });
+
+  it('sees focus moving between two controls inside the form', async () => {
+    // A browser stops that focusin at the form's boundary (target and
+    // relatedTarget both retarget to the form), so the page has to listen
+    // inside the form. A non-composed focusin on the form's shadow root
+    // stands in for it here: it never reaches the page element itself.
+    const { el, control, scrolled } = await setup();
+    control.getBoundingClientRect = () => rect(820, 850);
+    const onPage: Event[] = [];
+    el.addEventListener('focusin', (e) => onPage.push(e));
+    control.dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: false }));
+    expect(onPage).toEqual([]);
+    expect(scrolled).toEqual([{ block: 'center' }]);
+  });
+
+  it('leaves a focused control above the bar where it is', async () => {
+    const { control, scrolled } = await setup();
+    control.getBoundingClientRect = () => rect(300, 330);
+    focusIn(control);
+    expect(scrolled).toEqual([]);
+  });
+
+  it('ignores focus on the bar’s own buttons', async () => {
+    const { el, scrolled } = await setup();
+    const save = button(el, 'save')!;
+    const saveScrolled: unknown[] = [];
+    save.scrollIntoView = () => saveScrolled.push(true);
+    save.getBoundingClientRect = () => rect(810, 850);
+    focusIn(save);
+    expect(saveScrolled).toEqual([]);
+    expect(scrolled).toEqual([]);
+  });
+
+  it('stops listening once the page is removed', async () => {
+    const { el, control, scrolled } = await setup();
+    control.getBoundingClientRect = () => rect(820, 850);
+    el.remove();
+    focusIn(control);
+    expect(scrolled).toEqual([]);
+  });
+});
+
 describe('agent edit page Clear of a stored value', () => {
   it('clearing a previously set Max turns sends null and reports it in the toast', async () => {
     const el = await mount(makeAgent('stopped', 5), makeAgent('stopped', 6));

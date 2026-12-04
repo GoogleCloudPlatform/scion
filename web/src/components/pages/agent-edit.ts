@@ -304,6 +304,49 @@ export class ScionPageAgentEdit extends LitElement {
     );
   }
 
+  /**
+   * Keyboard focus can land a form control under the sticky actions bar:
+   * the browser scrolls a newly focused control only just into view, and
+   * the bar covers the bottom of the view. So when a focused control's
+   * bottom edge is past the bar's top edge (under the bar, or still below
+   * the view), bring it to the middle of the view now; the browser's own
+   * scroll, which runs after focusin, then finds it visible and leaves it.
+   * composedPath()[0] is the control that really has focus (inside the
+   * Shoelace component's shadow root), so scrollIntoView moves whichever
+   * ancestor actually scrolls.
+   */
+  private readonly onFormFocusIn = (e: Event): void => {
+    const bar = this.renderRoot.querySelector<HTMLElement>('.actions');
+    const target = e.composedPath()[0];
+    if (!bar || !(target instanceof HTMLElement)) return;
+    if (target.getBoundingClientRect().bottom > bar.getBoundingClientRect().top) {
+      target.scrollIntoView({ block: 'center' });
+    }
+  };
+
+  /**
+   * The form's shadow root the focus listener is on. It listens there, not
+   * on this element: focus moving between two controls inside the form is
+   * retargeted to the form at its boundary, where target and relatedTarget
+   * become the same node, so that focusin never propagates out of the form.
+   */
+  private formFocusRoot: ShadowRoot | null = null;
+
+  private syncFormFocusListener(): void {
+    const root = this.isConnected
+      ? (this.renderRoot.querySelector('scion-agent-config-form')?.shadowRoot ?? null)
+      : null;
+    if (root === this.formFocusRoot) return;
+    this.formFocusRoot?.removeEventListener('focusin', this.onFormFocusIn);
+    root?.addEventListener('focusin', this.onFormFocusIn);
+    this.formFocusRoot = root;
+  }
+
+  override updated(changed: Map<string, unknown>): void {
+    super.updated(changed);
+    this.syncFormFocusListener();
+  }
+
   override connectedCallback(): void {
     super.connectedCallback();
     if (typeof window !== 'undefined') {
@@ -321,6 +364,7 @@ export class ScionPageAgentEdit extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.syncFormFocusListener();
     if (typeof window !== 'undefined') {
       window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
     }
