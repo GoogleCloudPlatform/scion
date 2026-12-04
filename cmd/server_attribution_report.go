@@ -257,24 +257,6 @@ func runAttributionReportForProject(ctx context.Context, s store.Store, projectI
 			return nil, fmt.Errorf("listing messages: %w", err)
 		}
 
-		var legacyThreadIDs map[string]string
-		if lr, ok := s.(store.LegacyThreadIDReader); ok {
-			unattributedIDs := make([]string, 0, len(page.Items))
-			for i := range page.Items {
-				m := &page.Items[i]
-				if m.ConversationID == "" && !m.Broadcasted {
-					unattributedIDs = append(unattributedIDs, m.ID)
-				}
-			}
-			if len(unattributedIDs) > 0 {
-				var lrErr error
-				legacyThreadIDs, lrErr = lr.GetMessageLegacyThreadIDs(ctx, unattributedIDs)
-				if lrErr != nil {
-					return nil, fmt.Errorf("reading legacy message thread_ids: %w", lrErr)
-				}
-			}
-		}
-
 		for i := range page.Items {
 			msg := &page.Items[i]
 			report.Total++
@@ -289,9 +271,8 @@ func runAttributionReportForProject(ctx context.Context, s store.Store, projectI
 				continue
 			}
 
-			// Collect diagnostic examples using DeriveConversationKey
-			// (thread-key precedence handles Divergence 1).
-			collectDiagnosticExample(report, msg, legacyThreadIDs[msg.ID], projectID)
+			// Collect diagnostic examples using DeriveConversationKey.
+			collectDiagnosticExample(report, msg, "", projectID)
 		}
 
 		if page.NextCursor == "" {

@@ -610,7 +610,7 @@ test-store-postgres-tail: test-store-postgres-env-check
 		exit 1; \
 	fi
 	@go test -tags integration -count=1 -timeout 10m -v \
-		-run '^(TestSkillStore_CreateAgainstOldSchemaWithVisibilityColumn_Postgres|TestMigrateSkillCoreScope_Postgres|TestMigrateMessageModeRename_Postgres|TestAutoMigrateNoOp_Postgres|TestEnsureChatSearchTrigramIndex_Postgres|TestEnsureChatSearchTrigramIndex_RestrictedRole_Postgres)$$' \
+		-run '^(TestSkillStore_CreateAgainstOldSchemaWithVisibilityColumn_Postgres|TestMigrateSkillCoreScope_Postgres|TestMigrateMessageModeRename_Postgres|TestAutoMigrateNoOp_Postgres|TestMessagesLegacyColumnsDrop_Postgres|TestEnsureChatSearchTrigramIndex_Postgres|TestEnsureChatSearchTrigramIndex_RestrictedRole_Postgres)$$' \
 		./pkg/ent/entc/ > /tmp/test-launch-store-postgres-entc.log 2>&1; \
 	status=$$?; \
 	cat /tmp/test-launch-store-postgres-entc.log; \

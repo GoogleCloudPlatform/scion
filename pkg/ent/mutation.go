@@ -80152,7 +80152,6 @@ type MessageMutation struct {
 	fanout_copy             *bool
 	fanout_primary_id       *uuid.UUID
 	channel                 *string
-	thread_id               *string
 	conversation_id         *uuid.UUID
 	conversation_seq        *int64
 	addconversation_seq     *int64
@@ -81502,55 +81501,6 @@ func (m *MessageMutation) ResetChannel() {
 	delete(m.clearedFields, message.FieldChannel)
 }
 
-// SetThreadID sets the "thread_id" field.
-func (m *MessageMutation) SetThreadID(s string) {
-	m.thread_id = &s
-}
-
-// ThreadID returns the value of the "thread_id" field in the mutation.
-func (m *MessageMutation) ThreadID() (r string, exists bool) {
-	v := m.thread_id
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldThreadID returns the old "thread_id" field's value of the Message entity.
-// If the Message object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *MessageMutation) OldThreadID(ctx context.Context) (v string, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldThreadID is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldThreadID requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldThreadID: %w", err)
-	}
-	return oldValue.ThreadID, nil
-}
-
-// ClearThreadID clears the value of the "thread_id" field.
-func (m *MessageMutation) ClearThreadID() {
-	m.thread_id = nil
-	m.clearedFields[message.FieldThreadID] = struct{}{}
-}
-
-// ThreadIDCleared returns if the "thread_id" field was cleared in this mutation.
-func (m *MessageMutation) ThreadIDCleared() bool {
-	_, ok := m.clearedFields[message.FieldThreadID]
-	return ok
-}
-
-// ResetThreadID resets all changes to the "thread_id" field.
-func (m *MessageMutation) ResetThreadID() {
-	m.thread_id = nil
-	delete(m.clearedFields, message.FieldThreadID)
-}
-
 // SetConversationID sets the "conversation_id" field.
 func (m *MessageMutation) SetConversationID(u uuid.UUID) {
 	m.conversation_id = &u
@@ -82034,7 +81984,7 @@ func (m *MessageMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *MessageMutation) Fields() []string {
-	fields := make([]string, 0, 38)
+	fields := make([]string, 0, 37)
 	if m.project_id != nil {
 		fields = append(fields, message.FieldProjectID)
 	}
@@ -82118,9 +82068,6 @@ func (m *MessageMutation) Fields() []string {
 	}
 	if m.channel != nil {
 		fields = append(fields, message.FieldChannel)
-	}
-	if m.thread_id != nil {
-		fields = append(fields, message.FieldThreadID)
 	}
 	if m.conversation_id != nil {
 		fields = append(fields, message.FieldConversationID)
@@ -82213,8 +82160,6 @@ func (m *MessageMutation) Field(name string) (ent.Value, bool) {
 		return m.FanoutPrimaryID()
 	case message.FieldChannel:
 		return m.Channel()
-	case message.FieldThreadID:
-		return m.ThreadID()
 	case message.FieldConversationID:
 		return m.ConversationID()
 	case message.FieldConversationSeq:
@@ -82298,8 +82243,6 @@ func (m *MessageMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldFanoutPrimaryID(ctx)
 	case message.FieldChannel:
 		return m.OldChannel(ctx)
-	case message.FieldThreadID:
-		return m.OldThreadID(ctx)
 	case message.FieldConversationID:
 		return m.OldConversationID(ctx)
 	case message.FieldConversationSeq:
@@ -82523,13 +82466,6 @@ func (m *MessageMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetChannel(v)
 		return nil
-	case message.FieldThreadID:
-		v, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetThreadID(v)
-		return nil
 	case message.FieldConversationID:
 		v, ok := value.(uuid.UUID)
 		if !ok {
@@ -82689,9 +82625,6 @@ func (m *MessageMutation) ClearedFields() []string {
 	if m.FieldCleared(message.FieldChannel) {
 		fields = append(fields, message.FieldChannel)
 	}
-	if m.FieldCleared(message.FieldThreadID) {
-		fields = append(fields, message.FieldThreadID)
-	}
 	if m.FieldCleared(message.FieldConversationID) {
 		fields = append(fields, message.FieldConversationID)
 	}
@@ -82780,9 +82713,6 @@ func (m *MessageMutation) ClearField(name string) error {
 		return nil
 	case message.FieldChannel:
 		m.ClearChannel()
-		return nil
-	case message.FieldThreadID:
-		m.ClearThreadID()
 		return nil
 	case message.FieldConversationID:
 		m.ClearConversationID()
@@ -82899,9 +82829,6 @@ func (m *MessageMutation) ResetField(name string) error {
 		return nil
 	case message.FieldChannel:
 		m.ResetChannel()
-		return nil
-	case message.FieldThreadID:
-		m.ResetThreadID()
 		return nil
 	case message.FieldConversationID:
 		m.ResetConversationID()

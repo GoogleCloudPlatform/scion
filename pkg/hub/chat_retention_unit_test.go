@@ -168,18 +168,20 @@ func (f *fakeChatRetentionStore) ListChatRetentionDeletedTopics(ctx context.Cont
 	return out, nil
 }
 
-func (f *fakeChatRetentionStore) SelectChatRetentionConversationMessages(ctx context.Context, conversationID, threadID string, limit int) ([]store.ChatRetentionCandidate, error) {
+func (f *fakeChatRetentionStore) SelectChatRetentionConversationMessages(ctx context.Context, conversationID string, limit int) ([]store.ChatRetentionCandidate, error) {
 	f.conversationSelects++
-	if f.conversationSelectFail[conversationID] || f.conversationSelectFail[threadID] {
+	if f.conversationSelectFail[conversationID] {
 		return nil, errors.New("select timed out")
+	}
+	if conversationID == "" {
+		return nil, nil
 	}
 	var out []store.ChatRetentionCandidate
 	for _, m := range f.msgs {
 		if len(out) == limit {
 			break
 		}
-		match := (conversationID != "" && m.conv == conversationID) || (threadID != "" && m.conv == "" && m.thread == threadID)
-		if !match || m.state == "pending" || m.state == "deferred" {
+		if m.conv != conversationID || m.state == "pending" || m.state == "deferred" {
 			continue
 		}
 		out = append(out, store.ChatRetentionCandidate{ID: m.id, Created: m.created, ProjectID: m.project, ConversationID: m.conv})
@@ -187,24 +189,23 @@ func (f *fakeChatRetentionStore) SelectChatRetentionConversationMessages(ctx con
 	return out, nil
 }
 
-func (f *fakeChatRetentionStore) SelectChatRetentionConversationPage(ctx context.Context, conversationID, threadID string, after store.ChatRetentionPosition, limit int) ([]store.ChatRetentionCandidate, error) {
+func (f *fakeChatRetentionStore) SelectChatRetentionConversationPage(ctx context.Context, conversationID string, after store.ChatRetentionPosition, limit int) ([]store.ChatRetentionCandidate, error) {
 	f.conversationSelects++
-	if (conversationID == "") == (threadID == "") {
-		return nil, errors.New("exactly one of a conversation and a thread")
+	if conversationID == "" {
+		return nil, errors.New("conversation id required")
 	}
 	var out []store.ChatRetentionCandidate
 	for _, m := range f.msgs { // sorted by (created, id)
 		if len(out) == limit {
 			break
 		}
-		match := (conversationID != "" && m.conv == conversationID) || (threadID != "" && m.conv == "" && m.thread == threadID)
-		if !match || m.state == "pending" || m.state == "deferred" {
+		if m.conv != conversationID || m.state == "pending" || m.state == "deferred" {
 			continue
 		}
 		if !after.IsStart() && (m.created.Before(after.Created) || (m.created.Equal(after.Created) && m.id <= after.ID)) {
 			continue
 		}
-		out = append(out, store.ChatRetentionCandidate{ID: m.id, Created: m.created, ProjectID: m.project, ConversationID: m.conv, ThreadID: m.thread})
+		out = append(out, store.ChatRetentionCandidate{ID: m.id, Created: m.created, ProjectID: m.project, ConversationID: m.conv})
 	}
 	return out, nil
 }

@@ -2041,9 +2041,6 @@ func (s *PgWebChatStore) runMigrations() error {
 	if err := s.seedFromWave1(); err != nil {
 		return fmt.Errorf("wave-1 seed: %w", err)
 	}
-	if err := s.addThreadIDIndex(); err != nil {
-		return fmt.Errorf("thread_id index: %w", err)
-	}
 	if err := s.addTopicConversationID(); err != nil {
 		return fmt.Errorf("topic conversation_id: %w", err)
 	}
@@ -2238,6 +2235,13 @@ func (s *PgWebChatStore) backfillNativeMessageConversations() error {
 	if !hasConvCol {
 		slog.Debug("Webchat native message conversation backfill deferred: messages.conversation_id column does not exist yet")
 		return nil
+	}
+	hasThreadCol, err := s.columnExists(context.Background(), "messages", "thread_id")
+	if err != nil {
+		return fmt.Errorf("check messages.thread_id column: %w", err)
+	}
+	if !hasThreadCol {
+		return s.markMigrationCompleted(migrationName)
 	}
 	messagesTable, err := s.table(context.Background(), "messages")
 	if err != nil {
@@ -2986,20 +2990,11 @@ func (s *PgWebChatStore) PromoteDM(ctx context.Context, topic WebChatTopic, keys
 		}
 	}
 
-	// Step 2: Re-key all messages — set thread_id AND conversation_id in a
-	// single UPDATE so there is no window where one has moved and the other
-	// has not.
-	//
-	// The WHERE uses two arms:
-	//   1. conversation_id = directConvID (modern population — 99.7% of DM rows)
-	//   2. thread_id = dmKey (legacy arm — pre-conversation-stamp rows)
-	// NULLIF($N, '')::uuid on arm 1 turns an empty directConvID into NULL so it
-	// never matches, preventing it from matching every unstamped message on the
-	// hub (design §3.1 C2), while keeping the conversation_id uuid comparison
-	// sargable for index usage.
-	//
-	// C2a guard: if topic.ConversationID is empty, set only thread_id to
-	// avoid blanking conversation_id on moved rows (design §3.1 C2a).
+	// Step 2: Re-key all messages to topic.ConversationID (P6: messages.thread_id
+	// is dropped). NULLIF($2, '')::uuid turns an empty directConvID into NULL so
+	// it never matches, preventing it from matching every unstamped message on
+	// the hub (design §3.1 C2), while keeping the conversation_id uuid
+	// comparison sargable for index usage.
 	var res sql.Result
 	if topic.ConversationID != "" {
 		// Clear conversation_seq while moving rows so merged arms never
@@ -3008,11 +3003,9 @@ func (s *PgWebChatStore) PromoteDM(ctx context.Context, topic WebChatTopic, keys
 		// conversations.last_message_seq in the same tx (ptone/scion#8136).
 		res, err = tx.ExecContext(ctx,
 			`UPDATE `+messagesTable+` SET conversation_id = $1, conversation_seq = NULL
-			 WHERE conversation_id = NULLIF($2, '')::uuid
-			    OR (conversation_id IS NULL AND thread_id = $3)`,
+			 WHERE conversation_id = NULLIF($2, '')::uuid`,
 			topic.ConversationID,
-			directConvID,
-			dmKey)
+			directConvID)
 		if err != nil {
 			return nil, fmt.Errorf("webchat store: re-key messages in promote: %w", err)
 		}
@@ -3166,38 +3159,6 @@ func (s *PgWebChatStore) columnExists(ctx context.Context, table, column string)
 		return false, err
 	}
 	return pgTableColumnExists(ctx, s.db, schema, table, column)
-}
-
-// addThreadIDIndex creates an index on messages.thread_id for query performance.
-func (s *PgWebChatStore) addThreadIDIndex() error {
-	done, err := s.migrationCompleted("thread_id_index")
-	if err != nil {
-		return err
-	}
-	if done {
-		return nil
-	}
-
-	// As in migrateThreadIDs: with no messages table there is nothing to
-	// index, so leave the migration unrecorded for the next Init.
-	tableExists, err := s.tableExists(context.Background(), "messages")
-	if err != nil {
-		return err
-	}
-	if !tableExists {
-		slog.Debug("Webchat thread_id index deferred: messages table does not exist yet")
-		return nil
-	}
-	messagesTable, err := s.table(context.Background(), "messages")
-	if err != nil {
-		return err
-	}
-
-	_, err = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_messages_thread_id ON ` + messagesTable + ` (thread_id)`)
-	if err != nil {
-		return fmt.Errorf("create thread_id index: %w", err)
-	}
-	return s.markMigrationCompleted("thread_id_index")
 }
 
 // pgUUIDShapeRegex is a quoted SQL literal for the case-insensitive (~*)

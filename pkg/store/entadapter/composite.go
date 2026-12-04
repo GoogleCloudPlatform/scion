@@ -1145,9 +1145,6 @@ func (c *CompositeStore) Migrate(ctx context.Context) error {
 	if err := c.MigrateGitHubTokenInjectionMode(ctx); err != nil {
 		return fmt.Errorf("github token injection mode migration: %w", err)
 	}
-	if err := c.BackfillDecisionChatKeys(ctx); err != nil {
-		return fmt.Errorf("decision chat_key backfill: %w", err)
-	}
 	if err := c.BackfillConversationMessageSeqs(ctx); err != nil {
 		return fmt.Errorf("conversation message seq backfill: %w", err)
 	}

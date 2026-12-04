@@ -334,22 +334,6 @@ func TestOutboundThreadConversationState(t *testing.T) {
 	}
 }
 
-func TestOutboundThreadGateApplies(t *testing.T) {
-	for channel, want := range map[string]bool{
-		"":                 true,
-		"web":              true,
-		"native":           true,
-		"slack":            false,
-		"teams":            false,
-		"gchat":            false,
-		"telegram":         false,
-		"discord":          false,
-		"custom-plugin-ch": false, // unknown names are plugins, not native
-	} {
-		assert.Equal(t, want, outboundThreadGateApplies(channel), "channel %q", channel)
-	}
-}
-
 // An inbound external thread creates its conversation under the channel's
 // surface, and an outbound reply via conversation_ref reuses that exact
 // conversation without creating any native conversation.
@@ -381,12 +365,4 @@ func TestOutbound_ExternalChannelThread_SharesInboundConversation(t *testing.T) 
 	require.NoError(t, err)
 	_, err = s.GetConversationByExternalRef(context.Background(), "native", extRef)
 	assert.ErrorIs(t, err, store.ErrNotFound, "no native conversation for an external thread")
-}
-
-func TestOutboundThreadSurface(t *testing.T) {
-	assert.Equal(t, "slack", outboundThreadSurface("group", "slack"))
-	assert.Equal(t, "", outboundThreadSurface("group", "web"))
-	assert.Equal(t, "", outboundThreadSurface("group", ""))
-	assert.Equal(t, "", outboundThreadSurface("group", "no-such-channel"))
-	assert.Equal(t, "", outboundThreadSurface("direct", "slack"))
 }

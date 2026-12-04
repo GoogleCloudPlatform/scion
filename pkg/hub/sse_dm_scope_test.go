@@ -296,7 +296,11 @@ func TestPublishUserMessage_DMSubjectsScoped(t *testing.T) {
 				payloads = append(payloads, data)
 			}}
 			msg.CreatedAt = time.Unix(0, 0)
-			b.PublishUserMessage(context.Background(), msg, nil, nil, WithChatConversationKey(tc.dmKey), WithChatConversationKind("direct"))
+			msg.ConversationID = "conv-dm-" + msg.ID
+			b.SetConversationResolver(func(_ context.Context, _ string) (string, string) {
+				return "direct", tc.dmKey
+			})
+			b.PublishUserMessage(context.Background(), msg, nil, nil, WithChatConversationKind("direct"))
 			require.NotEmpty(t, subjects)
 
 			participants := dmUserParticipants(tc.dmKey)

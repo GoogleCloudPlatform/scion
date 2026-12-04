@@ -58,21 +58,7 @@ func seedDecisionPromptForBackfillTest(t *testing.T, cs *CompositeStore, project
 	})
 	require.NoError(t, err)
 	require.Len(t, res.Decisions, 1)
-	// Simulate pre-P5e prompt row with messages.thread_id populated so
-	// BackfillDecisionChatKeys can backfill decisions.chat_key from it.
-	if threadID != "" {
-		require.NoError(t, cs.client.Message.UpdateOneID(uuid.MustParse(msgID)).SetThreadID(threadID).Exec(ctx))
-	}
 	return msgID, res.Decisions[0].RowID
-}
-
-func clearDecisionChatKey(t *testing.T, cs *CompositeStore, rowID string) {
-	t.Helper()
-	db := cs.DB()
-	require.NotNil(t, db)
-	_, err := db.ExecContext(context.Background(),
-		rebindForDialect(cs.Dialect(), "UPDATE decisions SET chat_key = NULL WHERE id = ?"), rowID)
-	require.NoError(t, err)
 }
 
 func rawDecisionChatKey(t *testing.T, cs *CompositeStore, rowID string) sql.NullString {
@@ -100,110 +86,6 @@ func TestCreateDecisionPrompt_PopulatesChatKey(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, gotNoThread.ChatKey)
 	assert.False(t, rawDecisionChatKey(t, cs, noThreadRowID).Valid)
-}
-
-func TestBackfillDecisionChatKeys_PopulatesPresentAndSkipsPurged(t *testing.T) {
-	cs := newTestCompositeStore(t)
-	ctx := context.Background()
-	projectID := backfillTestProject(t, cs, "decision-chat-key-backfill")
-	agentID := uuid.New().String()
-
-	// 1. Legacy row whose prompt message still exists in messages.
-	_, presentRowID := seedDecisionPromptForBackfillTest(t, cs, projectID, agentID, "dm:agent:"+agentID+":user:u1", "D1")
-	clearDecisionChatKey(t, cs, presentRowID)
-	require.False(t, rawDecisionChatKey(t, cs, presentRowID).Valid)
-
-	// 2. Legacy row whose prompt message was already purged by chat retention.
-	purgedMsgID, purgedRowID := seedDecisionPromptForBackfillTest(t, cs, projectID, agentID, "dm:agent:"+agentID+":user:u2", "D2")
-	clearDecisionChatKey(t, cs, purgedRowID)
-	_, err := cs.DB().ExecContext(ctx, rebindForDialect(cs.Dialect(), "DELETE FROM messages WHERE id = ?"), purgedMsgID)
-	require.NoError(t, err)
-
-	// 3. Legacy row whose prompt message has a NULL thread_id.
-	_, nullThreadRowID := seedDecisionPromptForBackfillTest(t, cs, projectID, agentID, "", "D3")
-	clearDecisionChatKey(t, cs, nullThreadRowID)
-
-	// 4. Legacy row whose prompt message has a literal empty-string thread_id ('').
-	emptyThreadMsgID, emptyThreadRowID := seedDecisionPromptForBackfillTest(t, cs, projectID, agentID, "topic-to-blank", "D4")
-	clearDecisionChatKey(t, cs, emptyThreadRowID)
-	_, err = cs.DB().ExecContext(ctx,
-		rebindForDialect(cs.Dialect(), "UPDATE messages SET thread_id = '' WHERE id = ?"),
-		emptyThreadMsgID)
-	require.NoError(t, err)
-
-	// Clear marker if newTestCompositeStore ran Migrate at init.
-	_, _ = cs.DB().ExecContext(ctx,
-		rebindForDialect(cs.Dialect(), "DELETE FROM hub_settings WHERE section = ?"),
-		decisionChatKeyBackfillMarkerSection)
-
-	require.NoError(t, cs.BackfillDecisionChatKeys(ctx))
-
-	gotPresent, err := cs.GetDecision(ctx, presentRowID)
-	require.NoError(t, err)
-	assert.Equal(t, "dm:agent:"+agentID+":user:u1", gotPresent.ChatKey)
-
-	gotPurged, err := cs.GetDecision(ctx, purgedRowID)
-	require.NoError(t, err)
-	assert.Empty(t, gotPurged.ChatKey)
-	assert.False(t, rawDecisionChatKey(t, cs, purgedRowID).Valid)
-
-	assert.False(t, rawDecisionChatKey(t, cs, nullThreadRowID).Valid)
-	assert.False(t, rawDecisionChatKey(t, cs, emptyThreadRowID).Valid)
-}
-
-func TestBackfillDecisionChatKeys_IdempotentWithAndWithoutMarker(t *testing.T) {
-	cs := newTestCompositeStore(t)
-	ctx := context.Background()
-	projectID := backfillTestProject(t, cs, "decision-chat-key-idempotent")
-	agentID := uuid.New().String()
-
-	msgID, rowID := seedDecisionPromptForBackfillTest(t, cs, projectID, agentID, "topic-initial", "D1")
-	clearDecisionChatKey(t, cs, rowID)
-	_, _ = cs.DB().ExecContext(ctx,
-		rebindForDialect(cs.Dialect(), "DELETE FROM hub_settings WHERE section = ?"),
-		decisionChatKeyBackfillMarkerSection)
-
-	require.NoError(t, cs.BackfillDecisionChatKeys(ctx))
-	assert.Equal(t, "topic-initial", rawDecisionChatKey(t, cs, rowID).String)
-
-	// Mutate messages.thread_id and re-run WITH marker and WITHOUT marker:
-	// an already-populated chat_key must never be overwritten.
-	_, err := cs.DB().ExecContext(ctx,
-		rebindForDialect(cs.Dialect(), "UPDATE messages SET thread_id = ? WHERE id = ?"),
-		"topic-mutated", msgID)
-	require.NoError(t, err)
-
-	// Re-run with marker present (short-circuits).
-	require.NoError(t, cs.BackfillDecisionChatKeys(ctx))
-	assert.Equal(t, "topic-initial", rawDecisionChatKey(t, cs, rowID).String)
-
-	// Re-run with marker cleared (SQL WHERE chat_key IS NULL still skips set rows).
-	_, err = cs.DB().ExecContext(ctx,
-		rebindForDialect(cs.Dialect(), "DELETE FROM hub_settings WHERE section = ?"),
-		decisionChatKeyBackfillMarkerSection)
-	require.NoError(t, err)
-	require.NoError(t, cs.BackfillDecisionChatKeys(ctx))
-	assert.Equal(t, "topic-initial", rawDecisionChatKey(t, cs, rowID).String)
-}
-
-func TestCompositeStore_Migrate_BackfillsDecisionChatKeys(t *testing.T) {
-	cs := newTestCompositeStore(t)
-	ctx := context.Background()
-	projectID := backfillTestProject(t, cs, "decision-chat-key-migrate-wiring")
-	agentID := uuid.New().String()
-
-	_, rowID := seedDecisionPromptForBackfillTest(t, cs, projectID, agentID, "topic-migrate-wired", "D1")
-	clearDecisionChatKey(t, cs, rowID)
-	_, _ = cs.DB().ExecContext(ctx,
-		rebindForDialect(cs.Dialect(), "DELETE FROM hub_settings WHERE section = ?"),
-		decisionChatKeyBackfillMarkerSection)
-
-	require.NoError(t, cs.Migrate(ctx))
-
-	got, err := cs.GetDecision(ctx, rowID)
-	require.NoError(t, err)
-	assert.Equal(t, "topic-migrate-wired", got.ChatKey,
-		"CompositeStore.Migrate must run BackfillDecisionChatKeys")
 }
 
 func TestRecordAnswerAndSet_SurfaceDecisionsPage(t *testing.T) {

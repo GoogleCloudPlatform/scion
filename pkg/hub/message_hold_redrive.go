@@ -1212,22 +1212,6 @@ func shouldTranslateHeldWebMentions(row *store.Message) bool {
 	return strings.Contains(row.Msg, "@")
 }
 
-// hasCandidateChatV2Key mirrors chatKeyReadAudience + authorizeDMKeyParticipant
-// + authorizeDMPeer (handlers_chat_send.go) on pure row fields: either a
-// canonical chat-v2 agent DM key naming senderID, or a valid non-"agent:"
-// candidate topic key to be verified against WebChatStore.
-// Read-only fallback for pre-upgrade held rows without the chat_v2_origin
-// marker; remove in P6.
-func hasCandidateChatV2Key(key, senderID string) bool {
-	if !validChatTopicKey(key) {
-		return false
-	}
-	if strings.HasPrefix(key, "dm:") {
-		return isCanonicalChatAgentDMKey(key, senderID)
-	}
-	return !strings.HasPrefix(key, "agent:")
-}
-
 func isCanonicalChatAgentDMKey(key, senderID string) bool {
 	if senderID == "" || !validDMKey(key) {
 		return false
@@ -1246,65 +1230,38 @@ func (s *Server) enrichHeldWebMentions(
 	sm *messages.StructuredMessage,
 	cache *heldWebMentionCache,
 ) error {
-	if row.ChatV2Origin {
-		if row.ConversationID == "" {
+	if !row.ChatV2Origin || row.ConversationID == "" {
+		return nil
+	}
+	conv, err := s.store.GetConversation(ctx, row.ConversationID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
 			return nil
 		}
-		conv, err := s.store.GetConversation(ctx, row.ConversationID)
+		return fmt.Errorf("held mention conversation lookup: %w", err)
+	}
+	if conv == nil || (conv.Surface != "" && conv.Surface != "native") {
+		return nil
+	}
+	switch conv.Kind {
+	case "direct":
+		if !isCanonicalChatAgentDMKey(conv.ExternalRef, row.SenderID) {
+			return nil
+		}
+	case "group":
+		_, topicID, parseErr := messaging.ParseThreadConversationExternalRef(conv.ExternalRef)
+		if parseErr != nil || topicID == "" {
+			return nil
+		}
+		isTopic, err := s.isProjectChatV2Topic(ctx, row.ProjectID, topicID, cache)
 		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				return nil
-			}
-			return fmt.Errorf("held mention conversation lookup: %w", err)
+			return err
 		}
-		if conv == nil || (conv.Surface != "" && conv.Surface != "native") {
+		if !isTopic {
 			return nil
 		}
-		switch conv.Kind {
-		case "direct":
-			if !isCanonicalChatAgentDMKey(conv.ExternalRef, row.SenderID) {
-				return nil
-			}
-		case "group":
-			_, topicID, parseErr := messaging.ParseThreadConversationExternalRef(conv.ExternalRef)
-			if parseErr != nil || topicID == "" {
-				return nil
-			}
-			isTopic, err := s.isProjectChatV2Topic(ctx, row.ProjectID, topicID, cache)
-			if err != nil {
-				return err
-			}
-			if !isTopic {
-				return nil
-			}
-		default:
-			return nil
-		}
-	} else {
-		// Read-only fallback for pre-upgrade held rows without the
-		// chat_v2_origin marker; reads the retired messages.thread_id column
-		// via store.LegacyThreadIDReader. Remove in P6.
-		lr, ok := s.store.(store.LegacyThreadIDReader)
-		if !ok {
-			return nil
-		}
-		legacyIDs, err := lr.GetMessageLegacyThreadIDs(ctx, []string{row.ID})
-		if err != nil {
-			return fmt.Errorf("held mention legacy thread_id lookup: %w", err)
-		}
-		legacyThreadID := legacyIDs[row.ID]
-		if !hasCandidateChatV2Key(legacyThreadID, row.SenderID) {
-			return nil
-		}
-		if !strings.HasPrefix(legacyThreadID, "dm:") {
-			isTopic, err := s.isProjectChatV2Topic(ctx, row.ProjectID, legacyThreadID, cache)
-			if err != nil {
-				return err
-			}
-			if !isTopic {
-				return nil
-			}
-		}
+	default:
+		return nil
 	}
 
 	var (

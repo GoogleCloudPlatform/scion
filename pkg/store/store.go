@@ -4348,18 +4348,6 @@ type GitHubInstallationFilter struct {
 // Messages (Bidirectional Human-Agent Messaging)
 // =============================================================================
 
-// LegacyThreadIDReader is an optional read-only interface implemented by store
-// backends while the retired messages.thread_id column still exists (P5e).
-// It allows pre-P5e migration/attribution readers (messaging/backfill.go,
-// server_attribution_report.go, and the message_hold_redrive pre-upgrade
-// fallback) to inspect legacy thread_id values without keeping ThreadID on
-// store.Message.
-//
-// TODO(P6): remove once messages.thread_id is dropped.
-type LegacyThreadIDReader interface {
-	GetMessageLegacyThreadIDs(ctx context.Context, ids []string) (map[string]string, error)
-}
-
 // MessageStore manages persisted structured messages.
 type MessageStore interface {
 	// CreateMessage persists a new message.

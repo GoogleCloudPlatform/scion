@@ -95,7 +95,7 @@ package version
 //     failed/chain_unsupported through on_failed (which admits when
 //     on_failed=admit), creating a supported-downgrade bypass.
 //
-// Current floor (nightly-20261204):
+// Earlier guarded migrations (nightly-20261204):
 //   - Legacy message-policy column removal (R-D): message_policies drops the
 //     retired violation_rule, system_one_rule, reject_reason, and
 //     reject_remediation columns, tightens chain to NOT NULL, deletes any
@@ -107,4 +107,12 @@ package version
 //     message rows store NULL/empty thread_id and rely on conversation_id; older
 //     binaries read messages.thread_id for native history, stars, search, and
 //     SSE DM privacy and cannot read rows created after P5e.
-const DowngradeFloor = "nightly-20261204"
+//
+// Current floor (nightly-20261205):
+//   - Destructive drop of messages.thread_id and its three indexes
+//     (message_thread_id_channel_created_id, message_thread_id_created_id,
+//     idx_messages_thread_id) via dropMessagesLegacyColumns in AutoMigrate
+//     (ptone/scion#9002, P6 of epic #8959). Pre-P6 binaries still define
+//     thread_id on the Ent Message schema and select/query messages.thread_id
+//     in Ent and raw SQL, failing once the column is physically dropped.
+const DowngradeFloor = "nightly-20261205"

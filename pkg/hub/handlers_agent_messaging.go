@@ -210,60 +210,6 @@ const (
 	outboundThreadDeleted
 )
 
-// outboundThreadGateApplies reports whether the ptone/scion#2026
-// existing-thread check applies to an outbound send on channel (after S2
-// reply affinity). It applies only to native delivery: the web channel or no
-// channel. External channel plugins (Slack, Teams, Google Chat, ...) deliver
-// to the ThreadID themselves, so for them the thread need not exist as a
-// conversation on the Hub. ChannelToSurfaceStrict is used rather than
-// ChannelToSurface because the latter maps unknown channel names (plugins
-// can be registered under any name) to "native".
-//
-// An empty channel is gated on purpose so a caller cannot target a
-// native conversation without a resolved conversation reference.
-func outboundThreadGateApplies(channel string) bool {
-	surface, err := messaging.ChannelToSurfaceStrict(channel)
-	return err == nil && surface == "native"
-}
-
-// outboundThreadSurface returns the conversation surface for an outbound
-// thread send (kind "group") on an external channel, matching the surface
-// the inbound path stores the same thread under. It returns "" for other
-// kinds, native channels and channels with no known surface, which keep
-// the default native surface.
-func outboundThreadSurface(kind, channel string) string {
-	if kind != "group" {
-		return ""
-	}
-	surface, err := messaging.ChannelToSurfaceStrict(channel)
-	if err != nil || surface == "native" {
-		return ""
-	}
-	return surface
-}
-
-// outboundThreadGateApplies is the Server-aware counterpart of
-// outboundThreadGateApplies, consulting any surface declared at broker plugin
-// registration before falling back to name-based mapping.
-func (s *Server) outboundThreadGateApplies(channel string) bool {
-	surface, err := s.channelToSurfaceStrict(channel)
-	return err == nil && surface == "native"
-}
-
-// outboundThreadSurface is the Server-aware counterpart of
-// outboundThreadSurface, consulting any surface declared at broker plugin
-// registration before falling back to name-based mapping.
-func (s *Server) outboundThreadSurface(kind, channel string) string {
-	if kind != "group" {
-		return ""
-	}
-	surface, err := s.channelToSurfaceStrict(channel)
-	if err != nil || surface == "native" {
-		return ""
-	}
-	return surface
-}
-
 // outboundThreadConversationState reports whether a free-text thread key
 // (extRef = "thread:<project>:<threadID>") names a conversation that
 // ResolveOrCreateConversationByKey would reuse rather than mint, and whether
@@ -3079,19 +3025,11 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 	// conversations (a mention target is by definition not a DM
 	// participant, invariant D-1) or when nothing resolved.
 	var groupConversationID string
-	// groupConversationThreadKey is the same resolved group conversation's
-	// own canonical external_ref, passed to processMentions alongside
-	// groupConversationID so a mention row's thread key can be set from this
-	// server-resolved value instead of from the primary message's own
-	// caller-supplied thread_id. Empty whenever groupConversationID is.
-	var groupConversationThreadKey string
 	// mentionParticipantGroupID is groupConversationID, but only when the
-	// group came from an existing, caller-referenced conversation — the
-	// same condition that gates groupConversationThreadKey. It is what
+	// group came from an existing, caller-referenced conversation. It is what
 	// processMentions actually registers mentioned agents into, kept
 	// separate from groupConversationID (which registerGroupPrimary still
-	// uses unconditionally for the PRIMARY recipient) so a mention's
-	// participant registration follows the same rule as its thread key.
+	// uses unconditionally for the PRIMARY recipient).
 	var mentionParticipantGroupID string
 	var boundUserAttachments []AttachmentRef
 	if structuredMsg != nil {
@@ -3432,7 +3370,6 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		if convResult != nil && convResult.Kind == "group" {
 			groupConversationID = convResult.ConversationID
 			if groupConvIsExistingReference {
-				groupConversationThreadKey = convResult.ExternalRef
 				mentionParticipantGroupID = convResult.ConversationID
 			}
 		}
@@ -3986,7 +3923,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		if persistedMsgID != "" {
 			mentionCtx = withMentionParentMessageID(mentionCtx, persistedMsgID)
 		}
-		mentionResults = s.processMentions(mentionCtx, req.Mentions, agent, structuredMsg, mentionParticipantGroupID, groupConversationThreadKey, mentionParentAttachments{
+		mentionResults = s.processMentions(mentionCtx, req.Mentions, agent, structuredMsg, mentionParticipantGroupID, mentionParentAttachments{
 			messageID:   persistedMsgID,
 			attachments: boundUserAttachments,
 		})
@@ -5102,21 +5039,12 @@ func (s *Server) publishBroadcastDeliveryFailed(ctx context.Context, targetAgent
 // dispatched mention recipients should be recorded as participants of
 // (design doc §3.3, F2b). Pass "" to skip participant registration (direct
 // conversations, no conversation resolved, or a group conversation that was
-// not an existing, caller-referenced one — matching the same condition
-// groupConversationThreadKey uses, so registration and thread key stay
-// consistent with each other). The primary recipient is registered
+// not an existing, caller-referenced one). The primary recipient is registered
 // separately by handleAgentMessage's callers — either the caller-supplied
 // conversation_id case's own pre-dispatch registration, or (for a
 // thread-derived group) registerGroupPrimary, called at each dispatch path
 // right before it calls this function.
 //
-// groupConversationThreadKey is that same group conversation's own canonical
-// external_ref, or "" when groupConversationID is. It is the ONLY source for
-// a mention row's ThreadID: the primary message's own thread_id is never
-// copied onto a mention row, in any shape. When no group context was
-// resolved, a mention row simply gets no thread key at all — the fresh
-// conversation it lands in (see fanOutAgentMentions's equivalent treatment)
-// already identifies it.
 // mentionParentAttachments carries the parent message's persisted ID and
 // artifact attachments into processMentions so each mention copy can deliver
 // them to its target agent and record an addressee row on the parent
@@ -5126,7 +5054,7 @@ type mentionParentAttachments struct {
 	attachments []AttachmentRef
 }
 
-func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, primaryAgent *store.Agent, originalMsg *messages.StructuredMessage, groupConversationID, groupConversationThreadKey string, parent ...mentionParentAttachments) []messages.MentionResult {
+func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, primaryAgent *store.Agent, originalMsg *messages.StructuredMessage, groupConversationID string, parent ...mentionParentAttachments) []messages.MentionResult {
 	if len(mentionSlugs) == 0 {
 		return nil
 	}

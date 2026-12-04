@@ -710,14 +710,14 @@ func (sw *chatRetentionSweeper) walkDeleted(ctx context.Context, p chatRetention
 	var candidateErr error
 	// visit drains one candidate. stop is true when the phase must end:
 	// out of time, or the context is done (err is then set).
-	visit := func(conversationID, threadID string) (stop bool, err error) {
-		done, err := sw.drainDeleted(ctx, conversationID, threadID, run, res, pacer, end, &chunk, p.Config.ChunkSize)
+	visit := func(conversationID string) (stop bool, err error) {
+		done, err := sw.drainDeleted(ctx, conversationID, run, res, pacer, end, &chunk, p.Config.ChunkSize)
 		if err != nil {
 			if ctx.Err() != nil {
 				return true, err
 			}
 			slog.Warn("chat retention: deleted conversation purge failed; skipped this tick",
-				"conversation", conversationID, "topic", threadID, "error", err)
+				"conversation", conversationID, "error", err)
 			candidateErr = firstChatRetentionErr(candidateErr, err)
 			return false, nil
 		}
@@ -737,7 +737,7 @@ func (sw *chatRetentionSweeper) walkDeleted(ctx context.Context, p chatRetention
 		}
 		for _, id := range ids {
 			seen[id] = true
-			if stop, err := visit(id, ""); stop {
+			if stop, err := visit(id); stop {
 				return firstChatRetentionErr(candidateErr, err)
 			}
 		}
@@ -759,10 +759,11 @@ func (sw *chatRetentionSweeper) walkDeleted(ctx context.Context, p chatRetention
 		}
 		for _, t := range topics {
 			conv := t.ConversationID
-			if seen[conv] {
-				conv = ""
+			if conv == "" || seen[conv] {
+				continue
 			}
-			if stop, err := visit(conv, t.ID); stop {
+			seen[conv] = true
+			if stop, err := visit(conv); stop {
 				return firstChatRetentionErr(candidateErr, err)
 			}
 		}
@@ -782,12 +783,10 @@ func chatRetentionWithTimeout(ctx context.Context, f func(context.Context) error
 	return f(cctx)
 }
 
-// drainDeleted purges the messages of one deleted conversation (by
-// conversationID, and by threadID for a legacy topic's messages) in
-// chunks of at most *chunk messages, adapting *chunk to the transaction
-// time up to maxChunk. done is false when the phase must stop first (end
-// passed).
-func (sw *chatRetentionSweeper) drainDeleted(ctx context.Context, conversationID, threadID string, run *store.ChatRetentionRun, res *chatRetentionTickResult, pacer *chatRetentionPacer, end time.Time, chunk *int, maxChunk int) (done bool, err error) {
+// drainDeleted purges the messages of one deleted conversation in chunks of at
+// most *chunk messages, adapting *chunk to the transaction time up to
+// maxChunk. done is false when the phase must stop first (end passed).
+func (sw *chatRetentionSweeper) drainDeleted(ctx context.Context, conversationID string, run *store.ChatRetentionRun, res *chatRetentionTickResult, pacer *chatRetentionPacer, end time.Time, chunk *int, maxChunk int) (done bool, err error) {
 	for {
 		ok, err := pacer.wait(ctx, end)
 		if err != nil || !ok {
@@ -799,7 +798,7 @@ func (sw *chatRetentionSweeper) drainDeleted(ctx context.Context, conversationID
 		var tx time.Duration
 		err = chatRetentionWithTimeout(ctx, func(cctx context.Context) error {
 			var err error
-			cands, err = sw.store.SelectChatRetentionConversationMessages(cctx, conversationID, threadID, limit)
+			cands, err = sw.store.SelectChatRetentionConversationMessages(cctx, conversationID, limit)
 			if err != nil || len(cands) == 0 {
 				return err
 			}

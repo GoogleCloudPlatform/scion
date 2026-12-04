@@ -2729,20 +2729,16 @@ func init() {
 	messageDescChannel := messageFields[28].Descriptor()
 	// message.ChannelValidator is a validator for the "channel" field. It is called by the builders before save.
 	message.ChannelValidator = messageDescChannel.Validators[0].(func(string) error)
-	// messageDescThreadID is the schema descriptor for thread_id field.
-	messageDescThreadID := messageFields[29].Descriptor()
-	// message.ThreadIDValidator is a validator for the "thread_id" field. It is called by the builders before save.
-	message.ThreadIDValidator = messageDescThreadID.Validators[0].(func(string) error)
 	// messageDescScheduledEventID is the schema descriptor for scheduled_event_id field.
-	messageDescScheduledEventID := messageFields[36].Descriptor()
+	messageDescScheduledEventID := messageFields[35].Descriptor()
 	// message.ScheduledEventIDValidator is a validator for the "scheduled_event_id" field. It is called by the builders before save.
 	message.ScheduledEventIDValidator = messageDescScheduledEventID.Validators[0].(func(string) error)
 	// messageDescTriggerFireID is the schema descriptor for trigger_fire_id field.
-	messageDescTriggerFireID := messageFields[37].Descriptor()
+	messageDescTriggerFireID := messageFields[36].Descriptor()
 	// message.TriggerFireIDValidator is a validator for the "trigger_fire_id" field. It is called by the builders before save.
 	message.TriggerFireIDValidator = messageDescTriggerFireID.Validators[0].(func(string) error)
 	// messageDescCreated is the schema descriptor for created field.
-	messageDescCreated := messageFields[38].Descriptor()
+	messageDescCreated := messageFields[37].Descriptor()
 	// message.DefaultCreated holds the default value on creation for the created field.
 	message.DefaultCreated = messageDescCreated.Default.(func() time.Time)
 	// messageDescID is the schema descriptor for id field.

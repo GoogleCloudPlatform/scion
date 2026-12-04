@@ -541,37 +541,29 @@ func TestM9_Gate4_PerCauseCoverage(t *testing.T) {
 	// The brief says "all four derive causes land in the permanent bucket"
 	// — let's verify the ones that can be triggered through the backfill.
 
-	// Cause 3: dm_key_parse — ThreadID starts with "dm:" but cannot be parsed.
+	// Cause 3: unknown principal kind — principal_pair failure.
 	legacyMsgID_550 := uuid.NewString()
 	err = s.CreateMessage(ctx, &store.Message{
-		ID:        legacyMsgID_550,
-		ProjectID: projectID,
-		Msg:       "dm_key_parse cause",
-		Sender:    "user:alice@example.com",
-		Recipient: "agent:some-bot",
+		ID:          legacyMsgID_550,
+		ProjectID:   projectID,
+		Msg:         "unknown principal kind cause",
+		Sender:      "robot:helper",
+		SenderID:    uuid.NewString(),
+		Recipient:   "agent:some-bot",
+		RecipientID: uuid.NewString(),
 	})
 	require.NoError(t, err)
-	setLegacyMessageThreadID(t, s, legacyMsgID_550, "dm:invalid:key:format:too:many:parts")
 
-	// Cause 4: dm_key_not_canonical — ThreadID is dm: with valid parts but
-	// the IDs are in wrong order (not canonical).
-	id1 := uuid.NewString()
-	id2 := uuid.NewString()
-	// Ensure id1 > id2 so the key is not canonical (canonical requires id1 < id2).
-	if id1 < id2 {
-		id1, id2 = id2, id1
-	}
-	nonCanonicalKey := "dm:" + id1 + ":" + id2
+	// Cause 4: non-UUID principal — principal_pair failure.
 	legacyMsgID_569 := uuid.NewString()
 	err = s.CreateMessage(ctx, &store.Message{
 		ID:        legacyMsgID_569,
 		ProjectID: projectID,
-		Msg:       "dm_key_not_canonical cause",
+		Msg:       "non-uuid principal cause",
 		Sender:    "user:alice@example.com",
 		Recipient: "agent:some-bot",
 	})
 	require.NoError(t, err)
-	setLegacyMessageThreadID(t, s, legacyMsgID_569, nonCanonicalKey)
 
 	// Run the backfill.
 	buf, restore := captureSlog(t)
@@ -892,12 +884,11 @@ func TestM9_GateC_PerProjectIdentityFromLog(t *testing.T) {
 	err = s.CreateMessage(ctx, &store.Message{
 		ID:        legacyMsgID_894,
 		ProjectID: pidA,
-		Msg:       "hazardA-inferred",
+		Msg:       "hazardA-unattributed",
 		Sender:    "user:alice@example.com",
 		Recipient: "agent:some-bot",
 	})
 	require.NoError(t, err)
-	setLegacyMessageThreadID(t, s, legacyMsgID_894, "thread-gateC-hazardA")
 
 	// ---- Project B: clean attributed ----
 	pidB := uuid.NewString()
@@ -1165,17 +1156,15 @@ func TestM9_BootLogPerCause(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// dm_key_parse: dm: prefix with invalid format.
 	legacyMsgID_1171 := uuid.NewString()
 	err = s.CreateMessage(ctx, &store.Message{
 		ID:        legacyMsgID_1171,
 		ProjectID: projectID,
-		Msg:       "dm_key_parse",
+		Msg:       "principal_pair_failure",
 		Sender:    "user:alice@example.com",
 		Recipient: "agent:some-bot",
 	})
 	require.NoError(t, err)
-	setLegacyMessageThreadID(t, s, legacyMsgID_1171, "dm:invalid:key:format:too:many:parts")
 
 	buf, restore := captureSlog(t)
 	defer restore()

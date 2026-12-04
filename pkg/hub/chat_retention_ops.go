@@ -82,11 +82,10 @@ type chatRetentionPreview struct {
 	chunk int
 	// owed is true after a selection, until the pause has been slept.
 	owed bool
-	// convs holds the conversations, and threads the legacy topics, whose
-	// messages the deleted-conversation phase counted. The main walk
-	// skips them: the sweep deletes them in that phase first.
-	convs   map[string]bool
-	threads map[string]bool
+	// convs holds the conversations whose messages the deleted-conversation
+	// phase counted. The main walk skips them: the sweep deletes them in
+	// that phase first.
+	convs map[string]bool
 }
 
 // Preview walks the selections a sweep under p would delete, in the same
@@ -101,7 +100,7 @@ func (sw *chatRetentionSweeper) Preview(ctx context.Context, p chatRetentionPoli
 		return res, nil
 	}
 	pv := &chatRetentionPreview{sw: sw, p: p, res: &res, chunk: p.Config.ChunkSize,
-		convs: map[string]bool{}, threads: map[string]bool{}}
+		convs: map[string]bool{}}
 	if err := pv.deleted(ctx); err != nil {
 		return res, err
 	}
@@ -195,9 +194,6 @@ func (pv *chatRetentionPreview) deleted(ctx context.Context) error {
 					return err
 				}
 			}
-			if err := pv.legacyTopic(ctx, t.ID); err != nil {
-				return err
-			}
 		}
 		if len(topics) < chatRetentionCandidatePage {
 			break
@@ -213,24 +209,14 @@ func (pv *chatRetentionPreview) conversation(ctx context.Context, id string) err
 		return nil
 	}
 	pv.convs[id] = true
-	return pv.walkConversation(ctx, id, "")
+	return pv.walkConversation(ctx, id)
 }
 
-// legacyTopic counts a deleted topic's messages that have no
-// conversation, once.
-func (pv *chatRetentionPreview) legacyTopic(ctx context.Context, id string) error {
-	if pv.threads[id] {
-		return nil
-	}
-	pv.threads[id] = true
-	return pv.walkConversation(ctx, "", id)
-}
-
-func (pv *chatRetentionPreview) walkConversation(ctx context.Context, conversationID, threadID string) error {
+func (pv *chatRetentionPreview) walkConversation(ctx context.Context, conversationID string) error {
 	var pos store.ChatRetentionPosition
 	for {
 		rows, limit, err := pv.selectPage(ctx, func(cctx context.Context, limit int) ([]store.ChatRetentionCandidate, error) {
-			return pv.sw.store.SelectChatRetentionConversationPage(cctx, conversationID, threadID, pos, limit)
+			return pv.sw.store.SelectChatRetentionConversationPage(cctx, conversationID, pos, limit)
 		})
 		if err != nil {
 			return err
@@ -259,9 +245,6 @@ func (pv *chatRetentionPreview) main(ctx context.Context) error {
 		}
 		for _, c := range rows {
 			if c.ConversationID != "" && pv.convs[c.ConversationID] {
-				continue
-			}
-			if c.ConversationID == "" && c.ThreadID != "" && pv.threads[c.ThreadID] {
 				continue
 			}
 			pv.count(c.ProjectID, false)

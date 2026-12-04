@@ -19,7 +19,6 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -31,20 +30,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// setLegacyMessageThreadID stamps the retired messages.thread_id column
-// directly on SQLite so pre-P5e backfill and attribution tests can seed legacy
-// rows after P5e stops writing messages.thread_id on CreateMessage.
-func setLegacyMessageThreadID(t *testing.T, s store.Store, msgID, threadID string) {
-	t.Helper()
-	if threadID == "" {
-		return
-	}
-	dbProvider, ok := s.(interface{ DB() *sql.DB })
-	require.True(t, ok, "store %T does not expose DB() *sql.DB", s)
-	_, err := dbProvider.DB().Exec(`UPDATE messages SET thread_id = ? WHERE id = ?`, threadID, msgID)
-	require.NoError(t, err)
-}
 
 // ---------------------------------------------------------------------------
 // Store wrappers for fault injection
@@ -186,7 +171,6 @@ func seedBackfillProjectWithMessage(t *testing.T, ctx context.Context, s store.S
 		// ConversationID is empty — this message is unattributed.
 	})
 	require.NoError(t, err)
-	setLegacyMessageThreadID(t, s, messageID, "thread:"+uuid.NewString())
 
 	return projectID, messageID
 }

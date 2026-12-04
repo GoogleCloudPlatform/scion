@@ -523,26 +523,6 @@ func (_u *MessageUpdate) ClearChannel() *MessageUpdate {
 	return _u
 }
 
-// SetThreadID sets the "thread_id" field.
-func (_u *MessageUpdate) SetThreadID(v string) *MessageUpdate {
-	_u.mutation.SetThreadID(v)
-	return _u
-}
-
-// SetNillableThreadID sets the "thread_id" field if the given value is not nil.
-func (_u *MessageUpdate) SetNillableThreadID(v *string) *MessageUpdate {
-	if v != nil {
-		_u.SetThreadID(*v)
-	}
-	return _u
-}
-
-// ClearThreadID clears the value of the "thread_id" field.
-func (_u *MessageUpdate) ClearThreadID() *MessageUpdate {
-	_u.mutation.ClearThreadID()
-	return _u
-}
-
 // SetConversationID sets the "conversation_id" field.
 func (_u *MessageUpdate) SetConversationID(v uuid.UUID) *MessageUpdate {
 	_u.mutation.SetConversationID(v)
@@ -662,11 +642,6 @@ func (_u *MessageUpdate) check() error {
 	if v, ok := _u.mutation.Channel(); ok {
 		if err := message.ChannelValidator(v); err != nil {
 			return &ValidationError{Name: "channel", err: fmt.Errorf(`ent: validator failed for field "Message.channel": %w`, err)}
-		}
-	}
-	if v, ok := _u.mutation.ThreadID(); ok {
-		if err := message.ThreadIDValidator(v); err != nil {
-			return &ValidationError{Name: "thread_id", err: fmt.Errorf(`ent: validator failed for field "Message.thread_id": %w`, err)}
 		}
 	}
 	return nil
@@ -818,12 +793,6 @@ func (_u *MessageUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.ChannelCleared() {
 		_spec.ClearField(message.FieldChannel, field.TypeString)
-	}
-	if value, ok := _u.mutation.ThreadID(); ok {
-		_spec.SetField(message.FieldThreadID, field.TypeString, value)
-	}
-	if _u.mutation.ThreadIDCleared() {
-		_spec.ClearField(message.FieldThreadID, field.TypeString)
 	}
 	if value, ok := _u.mutation.ConversationID(); ok {
 		_spec.SetField(message.FieldConversationID, field.TypeUUID, value)
@@ -1372,26 +1341,6 @@ func (_u *MessageUpdateOne) ClearChannel() *MessageUpdateOne {
 	return _u
 }
 
-// SetThreadID sets the "thread_id" field.
-func (_u *MessageUpdateOne) SetThreadID(v string) *MessageUpdateOne {
-	_u.mutation.SetThreadID(v)
-	return _u
-}
-
-// SetNillableThreadID sets the "thread_id" field if the given value is not nil.
-func (_u *MessageUpdateOne) SetNillableThreadID(v *string) *MessageUpdateOne {
-	if v != nil {
-		_u.SetThreadID(*v)
-	}
-	return _u
-}
-
-// ClearThreadID clears the value of the "thread_id" field.
-func (_u *MessageUpdateOne) ClearThreadID() *MessageUpdateOne {
-	_u.mutation.ClearThreadID()
-	return _u
-}
-
 // SetConversationID sets the "conversation_id" field.
 func (_u *MessageUpdateOne) SetConversationID(v uuid.UUID) *MessageUpdateOne {
 	_u.mutation.SetConversationID(v)
@@ -1524,11 +1473,6 @@ func (_u *MessageUpdateOne) check() error {
 	if v, ok := _u.mutation.Channel(); ok {
 		if err := message.ChannelValidator(v); err != nil {
 			return &ValidationError{Name: "channel", err: fmt.Errorf(`ent: validator failed for field "Message.channel": %w`, err)}
-		}
-	}
-	if v, ok := _u.mutation.ThreadID(); ok {
-		if err := message.ThreadIDValidator(v); err != nil {
-			return &ValidationError{Name: "thread_id", err: fmt.Errorf(`ent: validator failed for field "Message.thread_id": %w`, err)}
 		}
 	}
 	return nil
@@ -1697,12 +1641,6 @@ func (_u *MessageUpdateOne) sqlSave(ctx context.Context) (_node *Message, err er
 	}
 	if _u.mutation.ChannelCleared() {
 		_spec.ClearField(message.FieldChannel, field.TypeString)
-	}
-	if value, ok := _u.mutation.ThreadID(); ok {
-		_spec.SetField(message.FieldThreadID, field.TypeString, value)
-	}
-	if _u.mutation.ThreadIDCleared() {
-		_spec.ClearField(message.FieldThreadID, field.TypeString)
 	}
 	if value, ok := _u.mutation.ConversationID(); ok {
 		_spec.SetField(message.FieldConversationID, field.TypeUUID, value)

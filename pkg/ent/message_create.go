@@ -384,20 +384,6 @@ func (_c *MessageCreate) SetNillableChannel(v *string) *MessageCreate {
 	return _c
 }
 
-// SetThreadID sets the "thread_id" field.
-func (_c *MessageCreate) SetThreadID(v string) *MessageCreate {
-	_c.mutation.SetThreadID(v)
-	return _c
-}
-
-// SetNillableThreadID sets the "thread_id" field if the given value is not nil.
-func (_c *MessageCreate) SetNillableThreadID(v *string) *MessageCreate {
-	if v != nil {
-		_c.SetThreadID(*v)
-	}
-	return _c
-}
-
 // SetConversationID sets the "conversation_id" field.
 func (_c *MessageCreate) SetConversationID(v uuid.UUID) *MessageCreate {
 	_c.mutation.SetConversationID(v)
@@ -686,11 +672,6 @@ func (_c *MessageCreate) check() error {
 			return &ValidationError{Name: "channel", err: fmt.Errorf(`ent: validator failed for field "Message.channel": %w`, err)}
 		}
 	}
-	if v, ok := _c.mutation.ThreadID(); ok {
-		if err := message.ThreadIDValidator(v); err != nil {
-			return &ValidationError{Name: "thread_id", err: fmt.Errorf(`ent: validator failed for field "Message.thread_id": %w`, err)}
-		}
-	}
 	if v, ok := _c.mutation.ScheduledEventID(); ok {
 		if err := message.ScheduledEventIDValidator(v); err != nil {
 			return &ValidationError{Name: "scheduled_event_id", err: fmt.Errorf(`ent: validator failed for field "Message.scheduled_event_id": %w`, err)}
@@ -851,10 +832,6 @@ func (_c *MessageCreate) createSpec() (*Message, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.Channel(); ok {
 		_spec.SetField(message.FieldChannel, field.TypeString, value)
 		_node.Channel = value
-	}
-	if value, ok := _c.mutation.ThreadID(); ok {
-		_spec.SetField(message.FieldThreadID, field.TypeString, value)
-		_node.ThreadID = value
 	}
 	if value, ok := _c.mutation.ConversationID(); ok {
 		_spec.SetField(message.FieldConversationID, field.TypeUUID, value)
@@ -1379,24 +1356,6 @@ func (u *MessageUpsert) UpdateChannel() *MessageUpsert {
 // ClearChannel clears the value of the "channel" field.
 func (u *MessageUpsert) ClearChannel() *MessageUpsert {
 	u.SetNull(message.FieldChannel)
-	return u
-}
-
-// SetThreadID sets the "thread_id" field.
-func (u *MessageUpsert) SetThreadID(v string) *MessageUpsert {
-	u.Set(message.FieldThreadID, v)
-	return u
-}
-
-// UpdateThreadID sets the "thread_id" field to the value that was provided on create.
-func (u *MessageUpsert) UpdateThreadID() *MessageUpsert {
-	u.SetExcluded(message.FieldThreadID)
-	return u
-}
-
-// ClearThreadID clears the value of the "thread_id" field.
-func (u *MessageUpsert) ClearThreadID() *MessageUpsert {
-	u.SetNull(message.FieldThreadID)
 	return u
 }
 
@@ -2019,27 +1978,6 @@ func (u *MessageUpsertOne) UpdateChannel() *MessageUpsertOne {
 func (u *MessageUpsertOne) ClearChannel() *MessageUpsertOne {
 	return u.Update(func(s *MessageUpsert) {
 		s.ClearChannel()
-	})
-}
-
-// SetThreadID sets the "thread_id" field.
-func (u *MessageUpsertOne) SetThreadID(v string) *MessageUpsertOne {
-	return u.Update(func(s *MessageUpsert) {
-		s.SetThreadID(v)
-	})
-}
-
-// UpdateThreadID sets the "thread_id" field to the value that was provided on create.
-func (u *MessageUpsertOne) UpdateThreadID() *MessageUpsertOne {
-	return u.Update(func(s *MessageUpsert) {
-		s.UpdateThreadID()
-	})
-}
-
-// ClearThreadID clears the value of the "thread_id" field.
-func (u *MessageUpsertOne) ClearThreadID() *MessageUpsertOne {
-	return u.Update(func(s *MessageUpsert) {
-		s.ClearThreadID()
 	})
 }
 
@@ -2836,27 +2774,6 @@ func (u *MessageUpsertBulk) UpdateChannel() *MessageUpsertBulk {
 func (u *MessageUpsertBulk) ClearChannel() *MessageUpsertBulk {
 	return u.Update(func(s *MessageUpsert) {
 		s.ClearChannel()
-	})
-}
-
-// SetThreadID sets the "thread_id" field.
-func (u *MessageUpsertBulk) SetThreadID(v string) *MessageUpsertBulk {
-	return u.Update(func(s *MessageUpsert) {
-		s.SetThreadID(v)
-	})
-}
-
-// UpdateThreadID sets the "thread_id" field to the value that was provided on create.
-func (u *MessageUpsertBulk) UpdateThreadID() *MessageUpsertBulk {
-	return u.Update(func(s *MessageUpsert) {
-		s.UpdateThreadID()
-	})
-}
-
-// ClearThreadID clears the value of the "thread_id" field.
-func (u *MessageUpsertBulk) ClearThreadID() *MessageUpsertBulk {
-	return u.Update(func(s *MessageUpsert) {
-		s.ClearThreadID()
 	})
 }
 
