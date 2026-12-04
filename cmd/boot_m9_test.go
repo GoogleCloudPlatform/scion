@@ -1005,18 +1005,16 @@ func TestM9_GateC_PerProjectIdentityFromLog(t *testing.T) {
 		"fixture: Project A must produce a 'project completed' log line "+
 			"(no write failures that would prevent completion under #1491)")
 
-	// Project A must have derive_failures > 0 (from the derive-refused message).
+	// Project A must have derive_failures > 0 (from the derive-refused messages).
 	df, _ := extractLoggedInt(lineA, "derive_failures")
 	require.Greater(t, df, 0,
 		"fixture: Project A must have derive_failures > 0")
 
-	// Project A must have inferred > 0 (gteam's hazardA population).
-	// The thread-keyed message with non-UUID principals triggers hazardA,
-	// which produces an Inferred count without AddParticipant write failures
-	// (group conversations don't enforce the DM participant-key check).
-	inf, _ := extractLoggedInt(lineA, "inferred")
-	require.Greater(t, inf, 0,
-		"fixture: Project A must have inferred > 0 to represent gteam's hazardA population")
+	// With messages.thread_id dropped in P6, non-UUID principals cannot be
+	// inferred via a legacy thread key and instead land in derive_failures.
+	inf, ok := extractLoggedInt(lineA, "inferred")
+	require.True(t, ok, "boot log must still record inferred field")
+	require.Equal(t, 0, inf)
 }
 
 // ---------------------------------------------------------------------------
