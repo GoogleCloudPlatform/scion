@@ -3619,6 +3619,11 @@ type Server struct {
 	moveBundleTouchInterval    time.Duration
 	moveBundleProgressInterval time.Duration
 
+	// onReincarnationWorkerDone, when non-nil, is invoked when a
+	// runReincarnationWorker goroutine exits. Only tests set it, on their own
+	// Server, to synchronize on worker exit without sleep-based assertions.
+	onReincarnationWorkerDone func(reincarnationID string)
+
 	// conduitAuthorizeActionTestHook, when non-nil, decides each action in
 	// authorizeConduitUserStream instead of authorizeConduitAction. Only
 	// tests set it, on their own Server; production code never does.

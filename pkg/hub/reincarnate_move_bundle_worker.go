@@ -79,21 +79,41 @@ func (s *Server) moveBundleProgressEvery() time.Duration {
 // agents.reincarnation_updated_at via updateReincarnationStep (design §3.7).
 //
 // Returns (true, nil) when the CAS succeeded, (false, nil) when another writer
-// (such as the stale sweep) already moved the record out of expectState, or
-// (false, err) on a persistent store error. When message is non-nil it is
-// written in the same agent-row update.
+// (such as the stale sweep) already moved the record out of expectState,
+// (false, errReincarnationYieldedToDelete) when an active delete claimed the
+// agent row, or (false, err) on a persistent store error. When message is
+// non-nil it is written in the same agent-row update.
 func (s *Server) touchReincarnation(ctx context.Context, agentID, rid, expectState string, message *string) (bool, error) {
 	touchNow, ok, err := s.tryAdvanceReincarnation(ctx, rid, expectState, expectState, reincarnationStepMaxAttempts, nil)
-	if err != nil || !ok {
-		return ok, err
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		// Hard-deleting the agent cascade-deletes its reincarnation record,
+		// causing the CAS above to return ok=false. Distinguish that from a
+		// stale-sweep CAS loss so the caller treats it as a delete yield and
+		// cleans up source/staging state.
+		if _, gerr := s.store.GetAgent(ctx, agentID); errors.Is(gerr, store.ErrNotFound) {
+			s.agentLifecycleLog.Info("move bundle: agent hard-deleted during touch, yielding",
+				"agent_id", agentID, "reincarnation_id", rid, "state", expectState)
+			return false, errReincarnationYieldedToDelete
+		}
+		return false, nil
 	}
 	upd := reincarnationStepUpdate{
 		reincarnationState: expectState,
 		now:                touchNow,
 		message:            message,
 		fence:              reincarnationRecordFence(rid, expectState),
+		yieldOnDelete:      true,
 	}
-	if _, err := s.updateReincarnationStep(ctx, agentID, upd, reincarnationStepMaxAttempts); err != nil {
+	touchedAgent, err := s.updateReincarnationStep(ctx, agentID, upd, reincarnationStepMaxAttempts)
+	if err != nil {
+		if errors.Is(err, errReincarnationYieldedToDelete) {
+			s.agentLifecycleLog.Info("move bundle: delete claimed during touch, yielding",
+				"agent_id", agentID, "reincarnation_id", rid, "state", expectState)
+			return false, errReincarnationYieldedToDelete
+		}
 		if errors.Is(err, errReincarnationFenceLost) {
 			s.agentLifecycleLog.Warn("move bundle: lost ownership fence on touch, treating as CAS lost",
 				"agent_id", agentID, "reincarnation_id", rid, "state", expectState)
@@ -101,6 +121,8 @@ func (s *Server) touchReincarnation(ctx context.Context, agentID, rid, expectSta
 		}
 		s.agentLifecycleLog.Warn("move bundle: failed to bump agent reincarnation_updated_at on touch",
 			"agent_id", agentID, "reincarnation_id", rid, "state", expectState, "error", err)
+	} else if message != nil {
+		s.publishReincarnationStepStatus(ctx, touchedAgent)
 	}
 	return true, nil
 }
@@ -145,7 +167,9 @@ func (s *Server) runMoveBundleExport(ctx context.Context, md agentMoveDispatcher
 	}
 
 	initialMsg := moveBundleProgressMessage("uploading snapshot", api.MoveBundleProgress{})
-	if touched, touchErr := s.touchReincarnation(ctx, agent.ID, reincarnationID, store.AgentReincarnationStateStopping, reincarnateStrPtr(initialMsg)); touchErr == nil && !touched {
+	if touched, touchErr := s.touchReincarnation(ctx, agent.ID, reincarnationID, store.AgentReincarnationStateStopping, reincarnateStrPtr(initialMsg)); errors.Is(touchErr, errReincarnationYieldedToDelete) {
+		return bundle.Manifest{}, "", false, errReincarnationYieldedToDelete
+	} else if touchErr == nil && !touched {
 		return bundle.Manifest{}, "", true, nil
 	} else if touchErr == nil && lastMsg != nil {
 		*lastMsg = initialMsg
@@ -287,7 +311,9 @@ func (s *Server) verifyAndPersistMoveBundleManifest(ctx context.Context, reincar
 func (s *Server) runMoveBundleImport(ctx context.Context, md agentMoveDispatcher, agent *store.Agent, reincarnationID string, manifest bundle.Manifest, manifestHash string, lastMsg *string) (bool, error) {
 	limits := s.MoveBundleImportLimits()
 	initialMsg := moveBundleProgressMessage("restoring snapshot", api.MoveBundleProgress{})
-	if touched, touchErr := s.touchReincarnation(ctx, agent.ID, reincarnationID, store.AgentReincarnationStateProvisioning, reincarnateStrPtr(initialMsg)); touchErr == nil && !touched {
+	if touched, touchErr := s.touchReincarnation(ctx, agent.ID, reincarnationID, store.AgentReincarnationStateProvisioning, reincarnateStrPtr(initialMsg)); errors.Is(touchErr, errReincarnationYieldedToDelete) {
+		return false, errReincarnationYieldedToDelete
+	} else if touchErr == nil && !touched {
 		return true, nil
 	} else if touchErr == nil && lastMsg != nil {
 		*lastMsg = initialMsg
@@ -374,6 +400,9 @@ func (s *Server) pollMoveBundleJob(ctx context.Context, p moveBundlePollParams) 
 				msgPtr = reincarnateStrPtr(msg)
 			}
 			touched, touchErr := s.touchReincarnation(ctx, p.agentID, p.reincarnationID, p.expectState, msgPtr)
+			if errors.Is(touchErr, errReincarnationYieldedToDelete) {
+				return nil, false, errReincarnationYieldedToDelete
+			}
 			if touchErr == nil && !touched {
 				// Lost CAS ownership (e.g. stale sweep failed the record):
 				// stop polling immediately without side effects.

@@ -634,8 +634,9 @@ func TestStartDispatch_StaleSnapshotConflicts(t *testing.T) {
 	})
 }
 
-// ptone/scion#2014: the heartbeat guard also holds during a non-start op. A
-// stopped heartbeat that lands mid-stop is not applied over running; the stop
+// ptone/scion#2014 / ptone/scion#2880: the heartbeat guard also holds during a
+// non-start op. The stop handler CASes the row to stopping before dispatch; a
+// stopped heartbeat that lands mid-stop is not applied over stopping; the stop
 // writes stopped itself and releases the slot.
 func TestHeartbeatPhaseGuard_DuringStop(t *testing.T) {
 	srv, s := testServer(t)
@@ -655,7 +656,8 @@ func TestHeartbeatPhaseGuard_DuringStop(t *testing.T) {
 	}
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+a.ID+"/stop", nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Equal(t, string(state.PhaseRunning), midPhase, "guarded during the stop op")
+	assert.Equal(t, string(state.PhaseStopping), midPhase, "guarded during the stop op (phase remains stopping, not stopped)")
+	assert.NotEqual(t, string(state.PhaseStopped), midPhase, "mid-stop heartbeat must not apply stopped")
 	got, err := s.GetAgent(ctx, a.ID)
 	require.NoError(t, err)
 	assert.Equal(t, string(state.PhaseStopped), got.Phase)
