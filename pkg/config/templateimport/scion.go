@@ -150,10 +150,14 @@ func ValidateScionTemplateConfig(dir, templateName string) []string {
 		if err != nil {
 			return []string{fmt.Sprintf("template %s: agent config %s is invalid: %v", templateName, name, err)}
 		}
+		var warnings []string
 		if len(findings) > 0 {
-			return []string{config.FormatAgentConfigValidationError(templateName, name, findings)}
+			warnings = append(warnings, config.FormatAgentConfigValidationError(templateName, name, findings))
 		}
-		return nil
+		for _, w := range config.TemplateAgentConfigWarnings(name, data) {
+			warnings = append(warnings, fmt.Sprintf("template %s: agent config %s: %s", templateName, name, w))
+		}
+		return warnings
 	}
 	return nil
 }

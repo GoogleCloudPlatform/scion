@@ -782,6 +782,10 @@ func welcomeCheckTemplateAuth(root *os.Root, tpl string, fullSchema bool) error 
 				"template", tpl, "file", fileName, "path", f.Path, "finding", f.Message)
 		}
 	}
+	for _, w := range config.TemplateAgentConfigWarnings(fileName, data) {
+		slog.Warn("welcome preview: template agent config warning",
+			"template", tpl, "file", fileName, "warning", w)
+	}
 	return nil
 }
 

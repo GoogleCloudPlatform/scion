@@ -3938,6 +3938,7 @@ type startEnvResult struct {
 	env             map[string]string
 	classifications map[string]api.EnvKind
 	secrets         []ResolvedSecret
+	inlineConfig    *api.ScionConfig
 	storageEnvCount int
 	projectInfo     projectDispatchInfo
 	workspace       WorkspaceDispatchSpec
@@ -4269,17 +4270,25 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 		}
 	}
 
+	var inlineConfig *api.ScionConfig
+	if site == mintSiteStart && agent.AppliedConfig != nil {
+		tel := d.dispatchTelemetry(agent, projectInfo.telemetryPolicy)
+		inlineConfig = tel.inlineConfig(agent.AppliedConfig.InlineConfig)
+	}
+
 	injReq := CredentialInjectionRequest{
 		Agent:              agent,
 		Operation:          caller,
 		ResolvedEnv:        resolvedEnv,
 		EnvClassifications: envClassifications,
 		ResolvedSecrets:    resolvedSecrets,
+		InlineConfig:       inlineConfig,
 	}
 	injRes := d.runCredentialInjectors(ctx, &injReq)
 	resolvedEnv = injReq.ResolvedEnv
 	envClassifications = injReq.EnvClassifications
 	resolvedSecrets = injReq.ResolvedSecrets
+	inlineConfig = injReq.InlineConfig
 	projectToken := gitToken.projectBound()
 	// Defense in depth: the noAuth fetch above is already skipped for installation-only agents.
 	if usesInstallationGitHubToken(agent) {
@@ -4325,6 +4334,7 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 		env:             resolvedEnv,
 		classifications: envClassifications,
 		secrets:         resolvedSecrets,
+		inlineConfig:    inlineConfig,
 		storageEnvCount: len(envFromStorage),
 		projectInfo:     projectInfo,
 		workspace:       wsSpec,
@@ -4605,12 +4615,11 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 	tel.injectRequesterEnabled(resolvedEnv, &envClassifications)
 	d.warnGCPTelemetryBlockedWithoutCredentials(ctx, agent, tel, resolvedEnv, startEnv.secrets)
 
-	// Thread through updated InlineConfig so the broker can apply config
-	// changes (e.g. max_turns) made after initial provisioning.
-	var inlineConfig *api.ScionConfig
-	if agent.AppliedConfig != nil {
-		inlineConfig = tel.inlineConfig(agent.AppliedConfig.InlineConfig)
-	}
+	// Thread through updated InlineConfig (prepared in buildStartEnv with
+	// telemetry stripped and credential-injector MCP overrides applied) so
+	// the broker can apply config changes (e.g. max_turns, injected MCP
+	// servers) made after initial provisioning.
+	inlineConfig := startEnv.inlineConfig
 	// A broker that does not re-render provision-rendered keys at start
 	// (no changedFields capability) starts with their previous files: say
 	// so in the start response (ptone/scion#3982).
