@@ -761,6 +761,31 @@ export class ScionPageArtifactDetail extends LitElement {
         font-size: 0.8125rem;
         color: var(--sl-color-neutral-600);
       }
+      .owner-meta {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+      }
+      .owner-agent-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+        color: var(--scion-primary);
+        text-decoration: none;
+      }
+      .owner-agent-link:hover,
+      .owner-agent-link:focus-visible {
+        text-decoration: underline;
+      }
+      .owner-agent-name {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+      }
+      .owner-agent-icon {
+        font-size: 0.875rem;
+        flex-shrink: 0;
+      }
       .attachment-provenance {
         display: inline-flex;
         align-items: center;
@@ -1970,6 +1995,36 @@ export class ScionPageArtifactDetail extends LitElement {
   private goneOwner(kind: string, ref: string): TemplateResult {
     const name = this.names.get(`${kind}:${ref}`) || shortId(ref);
     return html`<span class="owner-gone">${name}</span>${kind === 'agent' ? ' (agent)' : ''}`;
+  }
+
+  /**
+   * Renders the artifact owner in the header metadata strip:
+   * - deleted owner: struck-through non-link display (ptone/scion#4529);
+   * - live agent owner: robot icon before the agent name, linked to the agent
+   *   detail page when ownerRef is present (ptone/scion#10981);
+   * - human / other owner: plain principal label.
+   */
+  private renderOwner(a: Artifact): TemplateResult {
+    if (a.ownerDeleted) return this.goneOwner(a.ownerKind, a.ownerRef);
+    if (a.ownerKind === 'agent') {
+      const ref = (a.ownerRef ?? '').trim();
+      const name = this.names.get(`agent:${a.ownerRef}`) || shortId(ref) || 'Unknown';
+      const icon = html`<sl-icon
+        class="owner-agent-icon"
+        name="robot"
+        aria-hidden="true"
+      ></sl-icon>`;
+      if (!ref) {
+        return html`<span class="owner-agent-name">${icon}${name}</span> (agent)`;
+      }
+      return html`<a
+          class="owner-agent-link"
+          href=${`/agents/${encodeURIComponent(ref)}`}
+          aria-label=${`${name} (agent)`}
+          >${icon}${name}</a
+        >${' (agent)'}`;
+    }
+    return html`${this.label(a.ownerKind, a.ownerRef)}`;
   }
 
   /** Delete… is offered exactly when the hub reports canRetire. */
@@ -3668,7 +3723,6 @@ export class ScionPageArtifactDetail extends LitElement {
 
   private renderHeader(): TemplateResult {
     const { artifact: a, version: v } = this.data!;
-    const owner = this.label(a.ownerKind, a.ownerRef);
     const f = this.entry;
     const ownFiles = v ? v.files.filter((x) => !isRemoteFile(x)) : [];
     // Every action needs a version, edit rights or (for Share) the right
@@ -3721,7 +3775,7 @@ export class ScionPageArtifactDetail extends LitElement {
             </sl-badge>`
           : nothing}
         <div slot="meta" class="meta">
-          <span>Owner: ${a.ownerDeleted ? this.goneOwner(a.ownerKind, a.ownerRef) : owner}</span>
+          <span class="owner-meta">Owner: ${this.renderOwner(a)}</span>
           ${a.formerOwnerKind && a.formerOwnerRef && a.transferredAt
             ? html`<span class="transferred-from">
                 Transferred from ${this.formerOwnerLabel(a.formerOwnerKind, a.formerOwnerRef)} ·
