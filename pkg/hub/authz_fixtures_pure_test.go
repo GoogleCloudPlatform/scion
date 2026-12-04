@@ -60,7 +60,10 @@ func pureAuthzTestSetupWithDevLocal(t testing.TB) (*AuthzService, store.Store, f
 	t.Helper()
 	s, err := hubtestutil.OpenMigratedTestStore(t)
 	require.NoError(t, err)
-	_ = s.DeleteHubSetting(context.Background(), "migration_delegation_edge_backfill_v1")
+	ctx := context.Background()
+	reconcileBuiltInRoles(ctx, s)
+	seedDefaultGroupsAndBindings(ctx, s)
+	_ = s.DeleteHubSetting(ctx, "migration_delegation_edge_backfill_v1")
 	var devLocal atomic.Bool
 	a := newAuthzServiceWithSeams(s, slog.Default(), hubSeams(), authzWiring{
 		DevLocalAuthority: devLocal.Load,

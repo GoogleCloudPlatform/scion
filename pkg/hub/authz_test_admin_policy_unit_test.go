@@ -40,7 +40,12 @@ func TestTestAdminPolicy_CageWithoutKindCache(t *testing.T) {
 	s, err := hubtestutil.OpenMigratedTestStore(t)
 	require.NoError(t, err)
 
-	superRD, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleSuperAdmin, store.RoleScopeSystem)
+	superRD, err := s.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		Name:        store.SystemRoleSuperAdmin,
+		ScopeType:   store.RoleScopeSystem,
+		Permissions: []string{"hub.config.update"},
+		IsSystem:    true,
+	})
 	require.NoError(t, err)
 
 	exp := time.Now().Add(time.Hour)
@@ -61,6 +66,7 @@ func TestTestAdminPolicy_CageWithoutKindCache(t *testing.T) {
 			PrincipalType:    store.RoleBindingPrincipalUser,
 			PrincipalID:      u.ID,
 			ScopeType:        store.RoleScopeSystem,
+			CreatedBy:        store.SystemReconcileCreatedBy,
 		})
 		require.NoError(t, err)
 	}
