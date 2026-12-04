@@ -449,10 +449,10 @@ func TestChatSearchDMAuthz(t *testing.T) {
 
 	// A user-to-user DM row carrying a project ID, and an ordinary project
 	// thread message, inserted directly with the columns search reads.
-	insert := func(id, thread, convID, msg string) {
+	insert := func(id, _, convID, msg string) {
 		_, err := db.ExecContext(ctx,
-			`INSERT INTO messages (id, project_id, thread_id, conversation_id, sender, recipient, msg, type, channel, created) VALUES (?, ?, ?, ?, 'x', 'y', ?, 'instruction', 'web', ?)`,
-			id, proj.ID, thread, convID, msg, time.Now().UTC().Format(time.RFC3339Nano))
+			`INSERT INTO messages (id, project_id, conversation_id, sender, recipient, msg, type, channel, created) VALUES (?, ?, ?, 'x', 'y', ?, 'instruction', 'web', ?)`,
+			id, proj.ID, convID, msg, time.Now().UTC().Format(time.RFC3339Nano))
 		require.NoError(t, err)
 	}
 	userDM := "dm:user:" + DevUserID + ":user:" + tid("search-erin")

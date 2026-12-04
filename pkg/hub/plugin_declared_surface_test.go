@@ -230,10 +230,6 @@ func TestPluginDeclaredSurface_CustomNamedInstanceBindsToDeclaredSurface(t *test
 	// Read-switch endpoint resolves the thread on the declared "slack" surface.
 	readRec := doRequest(t, srv, http.MethodGet, "/api/v1/agents/"+agent.ID+"/messages?channel=slack-eu&thread_id="+threadID, nil)
 	require.Equal(t, http.StatusOK, readRec.Code, "read-switch body: %s", readRec.Body.String())
-
-	// Outbound gate and surface helpers reflect the declared surface.
-	assert.False(t, srv.outboundThreadGateApplies("slack-eu"))
-	assert.Equal(t, "slack", srv.outboundThreadSurface("group", "slack-eu"))
 }
 
 // ptone/scion#10233: plugins without a declared surface preserve existing
@@ -262,10 +258,6 @@ func TestPluginDeclaredSurface_DefaultAndNativeBehavior(t *testing.T) {
 	assert.Equal(t, "native", bp.ChannelToSurface("custom-unmapped", slog.Default()))
 	_, err = bp.ChannelToSurfaceStrict("custom-unmapped")
 	require.Error(t, err)
-
-	// Custom plugin declaring "native" is gated like native.
-	assert.True(t, srv.outboundThreadGateApplies("custom-native"))
-	assert.Equal(t, "", srv.outboundThreadSurface("group", "custom-native"))
 
 	// Custom plugin with both ChannelID and Surface resolves by ChannelID and Name.
 	assert.Equal(t, "gchat", bp.ChannelToSurface("gchat-eu", slog.Default()))

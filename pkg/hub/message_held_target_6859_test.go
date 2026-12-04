@@ -500,7 +500,7 @@ func TestHeldTargetSend_MentionLookupFault(t *testing.T) {
 	admin := NewAuthenticatedUser(tid("mention-fault-admin"), "mention-fault-admin@test.com", "Admin", "admin", "cli")
 	original := messages.NewInstruction("user:tester", "agent:"+primary.Slug, "hey @mention-fault-target @mention-fault-peer")
 	original.SenderID = tid("mention-fault-user")
-	results := srv.processMentions(contextWithIdentity(context.Background(), admin), []string{target.Slug, peer.Slug}, primary, original, "", "")
+	results := srv.processMentions(contextWithIdentity(context.Background(), admin), []string{target.Slug, peer.Slug}, primary, original, "")
 
 	byslug := map[string]messages.MentionResult{}
 	for _, r := range results {

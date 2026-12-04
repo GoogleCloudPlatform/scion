@@ -312,13 +312,9 @@ func TestMessageStarStore_SQLite(t *testing.T) {
 				ID: id, ProjectID: projectID, Sender: "user:x@test.com", Recipient: "chat", Msg: "m " + id,
 				Type: "chat", Channel: channel, ConversationID: conversationID, CreatedAt: created,
 			}))
-			if threadID != "" {
-				_, err := db.Exec(`UPDATE messages SET thread_id = ? WHERE id = ?`, threadID, id)
-				require.NoError(t, err)
-			}
 		},
 		moveMsg: func(t *testing.T, id, threadID string) {
-			_, err := db.Exec(`UPDATE messages SET thread_id = ?, conversation_id = COALESCE((SELECT conversation_id FROM webchat_topic WHERE id = ?), conversation_id) WHERE id = ?`, threadID, threadID, id)
+			_, err := db.Exec(`UPDATE messages SET conversation_id = COALESCE((SELECT conversation_id FROM webchat_topic WHERE id = ?), conversation_id) WHERE id = ?`, threadID, id)
 			require.NoError(t, err)
 		},
 		addTopic: func(t *testing.T, id string) {
@@ -395,8 +391,7 @@ func TestMessageStarStore_SQLite(t *testing.T) {
 			require.NoError(t, s.DeleteConversation(context.Background(), id))
 		},
 		nullThreadID: func(t *testing.T, id string) {
-			_, err := db.Exec(`UPDATE messages SET thread_id = NULL WHERE id = ?`, id)
-			require.NoError(t, err)
+			// P6 dropped messages.thread_id; no-op.
 		},
 	}
 	require.NotNil(t, env.stars)
@@ -437,7 +432,7 @@ func TestMessageStarStore_Postgres(t *testing.T) {
 	t.Cleanup(func() { _, _ = db.Exec("DROP SCHEMA " + schema + " CASCADE") })
 	// The Ent-managed messages columns the chat store reads and updates.
 	_, err = db.ExecContext(ctx, `CREATE TABLE messages (
-    id uuid PRIMARY KEY, project_id uuid, created timestamptz NOT NULL, channel text, thread_id text,
+    id uuid PRIMARY KEY, project_id uuid, created timestamptz NOT NULL, channel text,
     conversation_id uuid, conversation_seq bigint, msg text, sender text, sender_id text, recipient text, recipient_id text)`)
 	require.NoError(t, err)
 	// The Ent-managed tables the lifecycle contract reaches: users and
@@ -464,12 +459,12 @@ CREATE TABLE conversations (
 			if conversationID != "" {
 				conv = conversationID
 			}
-			_, err := db.Exec(`INSERT INTO messages (id, created, channel, thread_id, conversation_id, msg, sender)
-VALUES ($1, $2, $3, $4, $5, $6, 'user:x@test.com')`, id, created, channel, threadID, conv, "m "+id)
+			_, err := db.Exec(`INSERT INTO messages (id, created, channel, conversation_id, msg, sender)
+VALUES ($1, $2, $3, $4, $5, 'user:x@test.com')`, id, created, channel, conv, "m "+id)
 			require.NoError(t, err)
 		},
 		moveMsg: func(t *testing.T, id, threadID string) {
-			_, err := db.Exec(`UPDATE messages SET thread_id = $1, conversation_id = COALESCE((SELECT NULLIF(conversation_id, '')::uuid FROM webchat_topic WHERE id = $2), conversation_id) WHERE id = $3`, threadID, threadID, id)
+			_, err := db.Exec(`UPDATE messages SET conversation_id = COALESCE((SELECT NULLIF(conversation_id, '')::uuid FROM webchat_topic WHERE id = $1), conversation_id) WHERE id = $2`, threadID, id)
 			require.NoError(t, err)
 		},
 		addTopic: func(t *testing.T, id string) {
@@ -546,8 +541,7 @@ VALUES ($1, 'direct', 'native', $2, 'active', NOW(), NOW())`, id, ref)
 			require.NoError(t, err)
 		},
 		nullThreadID: func(t *testing.T, id string) {
-			_, err := db.Exec(`UPDATE messages SET thread_id = NULL WHERE id = $1`, id)
-			require.NoError(t, err)
+			// P6 dropped messages.thread_id; no-op.
 		},
 	}
 	require.NotNil(t, env.stars)

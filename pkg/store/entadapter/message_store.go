@@ -995,45 +995,6 @@ func (s *MessageStore) CountUnreachableUnbackfilledMessages(ctx context.Context)
 	return count, nil
 }
 
-// GetMessageLegacyThreadIDs implements store.LegacyThreadIDReader.
-// Read-only lookup of the retired messages.thread_id column for pre-P5e rows.
-// TODO(P6): remove once messages.thread_id is dropped.
-func (s *MessageStore) GetMessageLegacyThreadIDs(ctx context.Context, ids []string) (map[string]string, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	uids := make([]uuid.UUID, 0, len(ids))
-	for _, id := range ids {
-		if u, err := parseUUID(id); err == nil {
-			uids = append(uids, u)
-		}
-	}
-	if len(uids) == 0 {
-		return nil, nil
-	}
-	var rows []struct {
-		ID       uuid.UUID `json:"id"`
-		ThreadID string    `json:"thread_id"`
-	}
-	err := s.client.Message.Query().
-		Where(
-			message.IDIn(uids...),
-			message.ThreadIDNEQ(""),
-		).
-		Select(message.FieldID, message.FieldThreadID).
-		Scan(ctx, &rows)
-	if err != nil {
-		return nil, mapError(err)
-	}
-	out := make(map[string]string, len(rows))
-	for _, r := range rows {
-		if r.ThreadID != "" {
-			out[r.ID.String()] = r.ThreadID
-		}
-	}
-	return out, nil
-}
-
 // logDefaultedPending writes the entered-pending line for a row whose writer
 // left DispatchState empty, so the schema default "pending" applied
 // (ptone/scion#4827). Only identifiers and routing fields are logged: never

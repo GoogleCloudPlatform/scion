@@ -2540,8 +2540,8 @@ func seedSearchConversation(t *testing.T, db *sql.DB, projectID, threadID string
 func insertTestMessage(t *testing.T, db *sql.DB, id, projectID, threadID, sender, msg string, created time.Time) {
 	t.Helper()
 	convID := seedSearchConversation(t, db, projectID, threadID)
-	const query = `INSERT INTO messages (id, project_id, thread_id, conversation_id, sender, msg, channel, created) VALUES (?, ?, ?, ?, ?, ?, 'web', ?)`
-	_, err := db.Exec(query, id, projectID, threadID, nullableString(convID), sender, msg, created.UTC())
+	const query = `INSERT INTO messages (id, project_id, conversation_id, sender, msg, channel, created) VALUES (?, ?, ?, ?, ?, 'web', ?)`
+	_, err := db.Exec(query, id, projectID, nullableString(convID), sender, msg, created.UTC())
 	if err != nil {
 		t.Fatalf("insert test message: %v", err)
 	}
@@ -6152,8 +6152,8 @@ func sortedTo(to []string) []string {
 func (p *readStateAtPublishSpy) PublishUserMessage(ctx context.Context, msg *store.Message, _ []AttachmentRef, _ []artifacts.MessageRef, opts ...ChatEventOption) {
 	p.called = true
 	p.messageID = msg.ID
-	chatKey := chatEventOptionsOf(opts).conversationKey
-	if chatKey == "" && p.resolveConv != nil && msg.ConversationID != "" {
+	var chatKey string
+	if p.resolveConv != nil && msg.ConversationID != "" {
 		_, chatKey = p.resolveConv(ctx, msg.ConversationID)
 	}
 	p.readStateAtPublish, _ = p.wcs.GetReadState(ctx, msg.SenderID, chatKey)

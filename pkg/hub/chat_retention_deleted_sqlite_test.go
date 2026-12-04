@@ -94,23 +94,24 @@ func TestChatRetention_DeletedConversationsSQLite(t *testing.T) {
 
 			goneConv := f.deletedConversation(now.Add(-40 * day))
 			graceConv := f.deletedConversation(now.Add(-10 * day))
-			legacyTopic := f.rawTopic("", now.Add(-31*day))
+			legacyConv := api.NewUUID()
+			legacyTopic := f.rawTopic(legacyConv, now.Add(-31*day))
 			liveConv := api.NewUUID()
 			linkedTopic := f.rawTopic(liveConv, now.Add(-60*day))
-			liveTopic := f.rawTopic(api.NewUUID(), time.Time{})
+			liveTopicConv := api.NewUUID()
+			liveTopic := f.rawTopic(liveTopicConv, time.Time{})
 
 			purge := []string{
 				f.message(chatRetentionSeed{created: recent, channel: "web", conv: goneConv}),
 				f.message(chatRetentionSeed{created: recent, channel: "web", conv: goneConv, state: store.MessageDispatchFailed}),
-				f.message(chatRetentionSeed{created: recent, channel: "web", thread: legacyTopic}),
+				f.message(chatRetentionSeed{created: recent, channel: "web", conv: legacyConv, thread: legacyTopic}),
 				f.message(chatRetentionSeed{created: recent, channel: "web", conv: liveConv, thread: linkedTopic}),
-				f.message(chatRetentionSeed{created: recent, channel: "web", thread: linkedTopic}), // pre-stamp row
 			}
 			keep := []string{
 				f.message(chatRetentionSeed{created: recent, channel: "web", conv: goneConv, state: store.MessageDispatchPending}),
-				f.message(chatRetentionSeed{created: recent, channel: "web", thread: legacyTopic, state: store.MessageDispatchDeferred}),
+				f.message(chatRetentionSeed{created: recent, channel: "web", conv: legacyConv, thread: legacyTopic, state: store.MessageDispatchDeferred}),
 				f.message(chatRetentionSeed{created: recent, channel: "web", conv: graceConv}),
-				f.message(chatRetentionSeed{created: now.Add(-400 * day), channel: "web", thread: liveTopic}),
+				f.message(chatRetentionSeed{created: now.Add(-400 * day), channel: "web", conv: liveTopicConv, thread: liveTopic}),
 				f.message(chatRetentionSeed{created: recent, channel: "web", conv: api.NewUUID(), thread: linkedTopic}), // re-keyed elsewhere
 			}
 
@@ -387,7 +388,6 @@ func TestChatRetention_DeleteTopicSweepSQLite(t *testing.T) {
 	require.NoError(t, err)
 
 	mConv := f.message(chatRetentionSeed{created: now.Add(-time.Hour), channel: "web", conv: convID, thread: topicID})
-	mLegacy := f.message(chatRetentionSeed{created: now.Add(-time.Hour), channel: "web", thread: topicID})
 	mKeep := f.message(chatRetentionSeed{created: now.Add(-time.Hour), channel: "web", conv: keeperConvID, thread: keeperID})
 
 	require.NoError(t, f.wcs.DeleteTopic(f.ctx, topicID))
@@ -408,9 +408,8 @@ func TestChatRetention_DeleteTopicSweepSQLite(t *testing.T) {
 
 	// Messages of the deleted topic/conversation are purged exactly once; keeper stays.
 	assert.False(t, f.exists(mConv), "conversation-stamped message must be purged")
-	assert.False(t, f.exists(mLegacy), "legacy thread-only message must be purged")
 	assert.True(t, f.exists(mKeep), "keeper topic message must survive")
-	assert.Equal(t, int64(2), res.Purged.DeletedConv, "messages must be counted once across conversation+topic passes")
+	assert.Equal(t, int64(1), res.Purged.DeletedConv, "messages must be counted once across conversation+topic passes")
 	assert.Equal(t, chatRetentionNoOrphans(), chatRetentionOrphans(t, f.db))
 
 	// Neither row is left live without the other after the sweep.

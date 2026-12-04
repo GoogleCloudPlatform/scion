@@ -237,14 +237,15 @@ func TestPromoteDM_DualWrite_WritesConversation(t *testing.T) {
 
 	ctx := context.Background()
 	dmKey := "dm:agent:agent-1:user:user-1"
+	directConvID := uuid.New().String()
 
 	// Seed DM data.
 	_, err := db.Exec(`
-INSERT INTO messages (id, project_id, sender, sender_id, recipient, recipient_id, channel, thread_id, msg, created)
+INSERT INTO messages (id, project_id, sender, sender_id, recipient, recipient_id, channel, conversation_id, msg, created)
 VALUES
     ('msg-1', 'proj-1', 'user:alice', 'user-1', 'agent:coder', 'agent-1', 'web', ?, 'hello', '2026-08-22T10:00:00Z'),
     ('msg-2', 'proj-1', 'agent:coder', 'agent-1', 'user:alice', 'user-1', 'web', ?, 'hi back', '2026-08-22T10:01:00Z')
-`, dmKey, dmKey)
+`, directConvID, directConvID)
 	require.NoError(t, err)
 
 	require.NoError(t, s.UpsertDM(ctx, WebChatDM{
@@ -266,7 +267,7 @@ VALUES
 		LastActivityAt: now,
 	}
 
-	result, err := s.PromoteDM(ctx, topic, PromoteKeys{DMKey: dmKey})
+	result, err := s.PromoteDM(ctx, topic, PromoteKeys{DMKey: dmKey, DirectConversationID: directConvID})
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, 2, result.MessageCount)
@@ -1032,29 +1033,21 @@ VALUES ('msg-wg-bystander', 'proj-other', 'user:bob', 'user-other', 'agent:other
 		LastActivityAt: now,
 	}
 
-	// DirectConversationID is empty — the unresolved case.
+	// DirectConversationID is empty — the unresolved case. With P6 dropping
+	// messages.thread_id, the wildcard guard ensures 0 unstamped messages match.
 	result, err := s.PromoteDM(ctx, topic, PromoteKeys{
 		DMKey:                dmKey,
 		DirectConversationID: "",
 	})
 	require.NoError(t, err)
-	require.Equal(t, 2, result.MessageCount, "should move exactly the 2 DM messages")
+	require.Equal(t, 0, result.MessageCount, "empty DirectConversationID must not match unstamped messages")
 
-	// The DM messages should have moved to the new topic's conversation_id.
-	var movedCount int
-	require.NoError(t, db.QueryRow(
-		`SELECT COUNT(*) FROM messages WHERE conversation_id = ?`, result.ConversationID).Scan(&movedCount))
-	require.Equal(t, 2, movedCount, "DM messages should be re-pointed to new topic conversation")
-
-	// The bystander message must NOT have moved — its thread_id and
-	// conversation_id must be unchanged.
-	var bystanderThreadID, bystanderConvID string
+	// The bystander message must NOT have moved — its conversation_id must be unchanged.
+	var bystanderConvID string
 	err = db.QueryRow(
-		`SELECT thread_id, conversation_id FROM messages WHERE id = 'msg-wg-bystander'`).
-		Scan(&bystanderThreadID, &bystanderConvID)
+		`SELECT conversation_id FROM messages WHERE id = 'msg-wg-bystander'`).
+		Scan(&bystanderConvID)
 	require.NoError(t, err)
-	require.Equal(t, "unrelated-thread", bystanderThreadID,
-		"bystander thread_id must be unchanged — wildcard guard failed")
 	require.Equal(t, "", bystanderConvID,
 		"bystander conversation_id must be unchanged — wildcard guard failed")
 }

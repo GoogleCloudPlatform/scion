@@ -465,7 +465,7 @@ func TestArtifactHostMessageRoute(t *testing.T) {
 		CreatedAt: now,
 	}))
 
-	// 1. Topic message without ConversationID (legacy thread_id only -> returns false).
+	// 1. Topic message without ConversationID -> returns false.
 	require.NoError(t, s.CreateMessage(ctx, &store.Message{
 		ID:        msgTopicID,
 		ProjectID: projID,
@@ -475,9 +475,8 @@ func TestArtifactHostMessageRoute(t *testing.T) {
 		Type:      "instruction",
 		CreatedAt: now,
 	}))
-	testSetLegacyMessageThreadID(t, s, msgTopicID, topicID)
 
-	// 2. DM thread message without ConversationID (legacy thread_id only -> returns false).
+	// 2. DM message without ConversationID -> returns false.
 	require.NoError(t, s.CreateMessage(ctx, &store.Message{
 		ID:        msgDMThreadID,
 		ProjectID: projID,
@@ -487,7 +486,6 @@ func TestArtifactHostMessageRoute(t *testing.T) {
 		Type:      "instruction",
 		CreatedAt: now,
 	}))
-	testSetLegacyMessageThreadID(t, s, msgDMThreadID, dmKey)
 
 	// 3. Direct conversation without ThreadID.
 	convDM := &store.Conversation{

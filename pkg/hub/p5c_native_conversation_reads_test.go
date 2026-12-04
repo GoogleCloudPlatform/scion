@@ -185,12 +185,7 @@ func TestSearchChatMessages_ConversationIDWithoutThreadID(t *testing.T) {
 		assert.Equal(t, 2, cnt, label)
 	}
 
-	verify("with thread_id set")
-
-	// Null every message row's thread_id and verify every read still passes.
-	_, err = db.Exec(`UPDATE messages SET thread_id = NULL`)
-	require.NoError(t, err)
-	verify("with thread_id nulled")
+	verify("without thread_id column")
 }
 
 // TestP5c_WriteGapAndRecentMessages verifies:
@@ -253,11 +248,10 @@ func TestP5c_WriteGapAndRecentMessages(t *testing.T) {
 		Sender:    "user:a",
 		Recipient: "chat",
 		Channel:   "web",
-		Msg:       "orphan thread_id row",
+		Msg:       "orphan row without conversation",
 		Type:      messages.TypeChat,
 		CreatedAt: time.Now().UTC(),
 	}))
-	testSetLegacyMessageThreadID(t, s, orphanMsgID, topicID)
 	msgs, err := srv.conversationRecentMessages(ctx, topicID, false, nil, 10)
 	require.NoError(t, err)
 	assert.Nil(t, msgs, "topic branch with no resolved conversation must return nil")
@@ -352,28 +346,7 @@ func TestP5c_HeldWebMentionsOriginMarker(t *testing.T) {
 	sm2 := &messages.StructuredMessage{Msg: row2.Msg}
 	require.True(t, shouldTranslateHeldWebMentions(row2))
 	require.NoError(t, srv.enrichHeldWebMentions(ctx, row2, sm2, newHeldWebMentionCache()))
-	assert.Equal(t, "Ping @alice-smith please", sm2.Msg, "unmarked row without thread_id must stay verbatim")
-
-	// 3. Pre-upgrade held row without marker (thread_id still set) -> fallback translates.
-	legacyID := uuid.NewString()
-	row3 := &store.Message{
-		ID:             legacyID,
-		ProjectID:      proj.ID,
-		Sender:         "user:dev",
-		SenderID:       DevUserID,
-		Recipient:      "agent:bot",
-		Channel:        "web",
-		ConversationID: topicConvID,
-		Msg:            "Ping @alice-smith please",
-		Type:           messages.TypeInstruction,
-		CreatedAt:      time.Now().UTC(),
-	}
-	require.NoError(t, s.CreateMessage(ctx, row3))
-	testSetLegacyMessageThreadID(t, s, legacyID, topicID)
-	sm3 := &messages.StructuredMessage{Msg: row3.Msg}
-	require.True(t, shouldTranslateHeldWebMentions(row3))
-	require.NoError(t, srv.enrichHeldWebMentions(ctx, row3, sm3, newHeldWebMentionCache()))
-	assert.Equal(t, "Ping @alice.smith@test.com please", sm3.Msg, "pre-upgrade unmarked row must translate via fallback")
+	assert.Equal(t, "Ping @alice-smith please", sm2.Msg, "unmarked row must stay verbatim")
 }
 
 // TestP5c_F1StoredReadersWithoutThreadID verifies F1: scheduled-send reply-to,

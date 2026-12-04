@@ -41,9 +41,7 @@ const (
 )
 
 // ChatRetentionDeletedTopic is a soft-deleted web chat topic whose
-// messages the deleted-conversation phase purges. ConversationID is "" for
-// a legacy topic that was never linked to a conversation; its messages are
-// keyed by thread_id = ID.
+// messages the deleted-conversation phase purges via ConversationID.
 type ChatRetentionDeletedTopic struct {
 	ID             string
 	ConversationID string
@@ -64,10 +62,6 @@ type ChatRetentionCandidate struct {
 	Created        time.Time
 	ProjectID      string
 	ConversationID string // "" when the message has no conversation
-	// ThreadID is the message's thread_id ("" when none). Only
-	// SelectChatRetentionCandidates and SelectChatRetentionConversationPage
-	// fill it.
-	ThreadID string
 }
 
 // ChatRetentionPosition is a position in the (created, id) walk. The zero
@@ -255,20 +249,15 @@ type ChatRetentionStore interface {
 
 	// SelectChatRetentionConversationMessages returns up to limit
 	// messages of one deleted conversation, skipping pending and deferred
-	// messages: those with conversation_id = conversationID, then, when
-	// threadID is set, those with thread_id = threadID and no
-	// conversation_id (a legacy topic's messages). Either ID may be "".
-	// Served by the conversation_id and thread_id indexes.
-	SelectChatRetentionConversationMessages(ctx context.Context, conversationID, threadID string, limit int) ([]ChatRetentionCandidate, error)
+	// messages (conversation_id = conversationID). Served by the
+	// conversation_id index.
+	SelectChatRetentionConversationMessages(ctx context.Context, conversationID string, limit int) ([]ChatRetentionCandidate, error)
 
 	// SelectChatRetentionConversationPage returns up to limit messages of
 	// one deleted conversation after the position after, in (created, id)
 	// order, skipping pending and deferred messages, for a walk that
-	// deletes nothing (the preview). Exactly one of the IDs is set:
-	// conversationID selects conversation_id = conversationID, threadID
-	// selects a legacy topic's messages (thread_id = threadID and no
-	// conversation_id).
-	SelectChatRetentionConversationPage(ctx context.Context, conversationID, threadID string, after ChatRetentionPosition, limit int) ([]ChatRetentionCandidate, error)
+	// deletes nothing (the preview).
+	SelectChatRetentionConversationPage(ctx context.Context, conversationID string, after ChatRetentionPosition, limit int) ([]ChatRetentionCandidate, error)
 
 	// ChatAttachmentLinked reports whether any message links attachment
 	// id.

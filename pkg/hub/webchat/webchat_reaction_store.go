@@ -387,8 +387,7 @@ func (s *SqliteWebChatStore) DeleteMessageReactionsOfConversation(ctx context.Co
 		subquery += `
 UNION
 SELECT id FROM messages
- WHERE thread_id = ?
-    OR conversation_id IN (
+ WHERE conversation_id IN (
         SELECT conversation_id FROM webchat_topic
          WHERE id = ? AND conversation_id IS NOT NULL AND conversation_id != ''
     )
@@ -396,7 +395,7 @@ SELECT id FROM messages
         SELECT DISTINCT conversation_id FROM webchat_message_reaction
          WHERE conversation_key = ? AND conversation_id != ''
     )`
-		subArgs = append(subArgs, conversationKey, conversationKey, conversationKey)
+		subArgs = append(subArgs, conversationKey, conversationKey)
 		if hasConv {
 			subquery += `
     OR conversation_id IN (

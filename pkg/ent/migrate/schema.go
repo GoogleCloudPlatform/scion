@@ -2733,7 +2733,6 @@ var (
 		{Name: "fanout_copy", Type: field.TypeBool, Default: false},
 		{Name: "fanout_primary_id", Type: field.TypeUUID, Nullable: true},
 		{Name: "channel", Type: field.TypeString, Nullable: true, Size: 64},
-		{Name: "thread_id", Type: field.TypeString, Nullable: true, Size: 256},
 		{Name: "conversation_id", Type: field.TypeUUID, Nullable: true},
 		{Name: "conversation_seq", Type: field.TypeInt64, Nullable: true},
 		{Name: "sender_project_id", Type: field.TypeUUID, Nullable: true},
@@ -2763,60 +2762,55 @@ var (
 			{
 				Name:    "message_created",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[38]},
+				Columns: []*schema.Column{MessagesColumns[37]},
 			},
 			{
 				Name:    "message_conversation_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[30]},
+				Columns: []*schema.Column{MessagesColumns[29]},
 			},
 			{
 				Name:    "message_conversation_id_conversation_seq",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[30], MessagesColumns[31]},
+				Columns: []*schema.Column{MessagesColumns[29], MessagesColumns[30]},
 			},
 			{
 				Name:    "message_conversation_id_channel_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[30], MessagesColumns[28], MessagesColumns[38], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[29], MessagesColumns[28], MessagesColumns[37], MessagesColumns[0]},
 			},
 			{
 				Name:    "message_non_mention_conv_channel_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[30], MessagesColumns[28], MessagesColumns[38], MessagesColumns[0], MessagesColumns[7]},
+				Columns: []*schema.Column{MessagesColumns[29], MessagesColumns[28], MessagesColumns[37], MessagesColumns[0], MessagesColumns[7]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "type <> 'mention'",
 				},
 			},
 			{
-				Name:    "message_thread_id_channel_created_id",
-				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[29], MessagesColumns[28], MessagesColumns[38], MessagesColumns[0]},
-			},
-			{
 				Name:    "message_project_id_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[1], MessagesColumns[38], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[1], MessagesColumns[37], MessagesColumns[0]},
 			},
 			{
 				Name:    "message_sender_id_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[3], MessagesColumns[38], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[3], MessagesColumns[37], MessagesColumns[0]},
 			},
 			{
 				Name:    "message_recipient_id_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[5], MessagesColumns[38], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[5], MessagesColumns[37], MessagesColumns[0]},
 			},
 			{
 				Name:    "message_project_id_sender_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[1], MessagesColumns[2], MessagesColumns[38], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[1], MessagesColumns[2], MessagesColumns[37], MessagesColumns[0]},
 			},
 			{
 				Name:    "message_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[38], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[37], MessagesColumns[0]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "dispatch_state = 'pending'",
 				},
@@ -2824,7 +2818,7 @@ var (
 			{
 				Name:    "message_failed_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[38], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[37], MessagesColumns[0]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "dispatch_state = 'failed'",
 				},
@@ -2840,7 +2834,7 @@ var (
 			{
 				Name:    "message_awaiting_session_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[38], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[37], MessagesColumns[0]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "dispatch_state = 'awaiting_session'",
 				},
@@ -2848,7 +2842,7 @@ var (
 			{
 				Name:    "message_awaiting_session_recipient_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[5], MessagesColumns[38], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[5], MessagesColumns[37], MessagesColumns[0]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "dispatch_state = 'awaiting_session'",
 				},
@@ -2856,15 +2850,10 @@ var (
 			{
 				Name:    "message_sender_id_recipient_id_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[3], MessagesColumns[5], MessagesColumns[38], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[3], MessagesColumns[5], MessagesColumns[37], MessagesColumns[0]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "recipient_id IS NOT NULL",
 				},
-			},
-			{
-				Name:    "message_thread_id_created_id",
-				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[29], MessagesColumns[38], MessagesColumns[0]},
 			},
 			{
 				Name:    "message_fanout_primary_id",
@@ -2877,7 +2866,7 @@ var (
 			{
 				Name:    "message_trigger_fire_id_unique",
 				Unique:  true,
-				Columns: []*schema.Column{MessagesColumns[37]},
+				Columns: []*schema.Column{MessagesColumns[36]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "trigger_fire_id IS NOT NULL",
 				},

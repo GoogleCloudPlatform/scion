@@ -168,24 +168,6 @@ func (s *BackfillService) Run(ctx context.Context, cfg BackfillConfig) (*Backfil
 			return nil, fmt.Errorf("listing messages: %w", err)
 		}
 
-		var legacyThreadIDs map[string]string
-		if lr, ok := s.msgStore.(store.LegacyThreadIDReader); ok {
-			unattributedIDs := make([]string, 0, len(page.Items))
-			for i := range page.Items {
-				m := &page.Items[i]
-				if !m.Broadcasted && m.ConversationID == "" {
-					unattributedIDs = append(unattributedIDs, m.ID)
-				}
-			}
-			if len(unattributedIDs) > 0 {
-				var lrErr error
-				legacyThreadIDs, lrErr = lr.GetMessageLegacyThreadIDs(ctx, unattributedIDs)
-				if lrErr != nil {
-					return nil, fmt.Errorf("reading legacy message thread_ids: %w", lrErr)
-				}
-			}
-		}
-
 		for i := range page.Items {
 			msg := &page.Items[i]
 			result.TotalProcessed++
@@ -202,7 +184,7 @@ func (s *BackfillService) Run(ctx context.Context, cfg BackfillConfig) (*Backfil
 				continue
 			}
 
-			g, deriveErr := s.groupForMessage(msg, legacyThreadIDs[msg.ID], cfg.ProjectID, groups)
+			g, deriveErr := s.groupForMessage(msg, "", cfg.ProjectID, groups)
 			if deriveErr != nil {
 				// Classify and record the derive failure (DEF-114).
 				var de *DeriveError

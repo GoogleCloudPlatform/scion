@@ -97,7 +97,6 @@ func TestP5e_PreP5eFixture_ListStarPaginateSearchAndSSEPrivacy(t *testing.T) {
 			DispatchState:  store.MessageDispatchDispatched,
 			CreatedAt:      now.Add(time.Duration(i) * time.Second),
 		}))
-		testSetLegacyMessageThreadID(t, s, mid, topicID)
 	}
 
 	dmMsgID := uuid.NewString()
@@ -116,7 +115,6 @@ func TestP5e_PreP5eFixture_ListStarPaginateSearchAndSSEPrivacy(t *testing.T) {
 		DispatchState:  store.MessageDispatchDispatched,
 		CreatedAt:      now.Add(5 * time.Second),
 	}))
-	testSetLegacyMessageThreadID(t, s, dmMsgID, dmKey)
 
 	// 1. List + paginate by ConversationID; verify JSON response has no threadId.
 	page1, err := s.ListMessages(ctx, store.MessageFilter{ConversationID: topicConvID}, store.ListOptions{Limit: 2})
@@ -344,31 +342,7 @@ func TestP5e_HoldRedrive_LegacyThreadIDFallback(t *testing.T) {
 	require.NoError(t, srv.enrichHeldWebMentions(ctx, newRow, smNew, newHeldWebMentionCache()))
 	assert.Contains(t, smNew.Msg, "bob@example.com", "new-binary ChatV2Origin row must translate @mention without thread_id")
 
-	// Pre-P5e row: ChatV2Origin=false, ConversationID empty, legacy thread_id set in DB.
-	legacyRow := &store.Message{
-		ID:            uuid.NewString(),
-		ProjectID:     proj.ID,
-		Sender:        "user:" + alice.Email,
-		SenderID:      alice.ID,
-		Recipient:     "agent:" + agent.Slug,
-		RecipientID:   agent.ID,
-		AgentID:       agent.ID,
-		Msg:           "hey @bob-jones legacy check",
-		Type:          "instruction",
-		Channel:       "web",
-		ChatV2Origin:  false,
-		DispatchState: store.MessageDispatchPending,
-		CreatedAt:     time.Now().UTC(),
-	}
-	require.NoError(t, s.CreateMessage(ctx, legacyRow))
-	testSetLegacyMessageThreadID(t, s, legacyRow.ID, dmKey)
-
-	require.True(t, shouldTranslateHeldWebMentions(legacyRow))
-	smLegacy := &messages.StructuredMessage{Msg: legacyRow.Msg}
-	require.NoError(t, srv.enrichHeldWebMentions(ctx, legacyRow, smLegacy, newHeldWebMentionCache()))
-	assert.Contains(t, smLegacy.Msg, "bob@example.com", "pre-P5e row without ChatV2Origin must translate @mention via LegacyThreadIDReader")
-
-	// Non-chat-v2 direct row: ChatV2Origin=false, thread_id NULL -> must NOT translate.
+	// Non-chat-v2 direct row: ChatV2Origin=false -> must NOT translate.
 	directRow := &store.Message{
 		ID:            uuid.NewString(),
 		ProjectID:     proj.ID,

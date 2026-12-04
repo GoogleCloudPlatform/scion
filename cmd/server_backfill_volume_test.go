@@ -18,12 +18,10 @@ package cmd
 
 import (
 	"context"
-	"fmt"
 	"math/rand"
 	"testing"
 	"time"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -31,22 +29,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// volumeMalformedThreadIDs are the malformed DM ThreadIDs seedVolumeMessages
-// uses; backfill key derivation fails on each of them.
-var volumeMalformedThreadIDs = []string{
-	"dm:invalid:bad:format",
-	"dm:not-a-uuid:also-not",
-	"dm:user:notauuid:agent:alsonotauuid",
-	"dm:foo:bar:baz:qux",
-	"dm:user:123:agent:456",
-}
-
 // seedVolumeMessages creates count messages with a realistic distribution:
 //
-//	~60% DM-style ThreadIDs (canonical dm:<kind>:<uuid>:<kind>:<uuid>)
-//	~15% non-DM ThreadIDs (topic/thread style)
-//	~10% malformed DM ThreadIDs (parse failures)
-//	~10% empty ThreadID (legacy — derive key from sender/recipient)
+//	~85% derivable principal-pair messages
+//	~10% malformed non-UUID principals (key-derivation errors)
 //	~5%  pre-backfilled (ConversationID already set)
 //
 // It uses deterministic seeding for reproducibility and at least 20 distinct
@@ -71,14 +57,6 @@ func seedVolumeMessages(t *testing.T, ctx context.Context, s store.Store, projec
 		}
 	}
 
-	// Pre-compute canonical DM keys for each pair.
-	dmKeys := make([]string, numPairs)
-	for i, p := range pairs {
-		key, err := messages.DMConversationKey("user", p.senderID, "agent", p.recipientID)
-		require.NoError(t, err)
-		dmKeys[i] = key
-	}
-
 	baseTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 	// Distribute categories uniformly via modular arithmetic so any
@@ -99,27 +77,15 @@ func seedVolumeMessages(t *testing.T, ctx context.Context, s store.Store, projec
 			CreatedAt:   baseTime.Add(time.Duration(i) * time.Millisecond),
 		}
 
-		var legacyThreadID string
 		category := i % 100
 		switch {
-		case category < 60:
-			// 60% — DM-style ThreadID in canonical form.
-			legacyThreadID = dmKeys[pairIdx]
-
-		case category < 75:
-			// 15% — non-DM ThreadID (topic/thread style).
-			legacyThreadID = fmt.Sprintf("topic-%d", rng.Intn(50))
-
-		case category < 85:
-			// 10% — malformed DM ThreadID → key-derivation errors.
-			legacyThreadID = volumeMalformedThreadIDs[rng.Intn(len(volumeMalformedThreadIDs))]
+		case category < 85 && category >= 75:
+			// 10% — malformed non-UUID sender → key-derivation errors.
+			msg.Sender = "user:malformed@example.com"
+			msg.SenderID = "malformed@example.com"
 			malformedCount++
 
-		case category < 95:
-			// 10% — empty ThreadID (legacy), key derived from sender/recipient.
-			legacyThreadID = ""
-
-		default:
+		case category >= 95:
 			// 5% — pre-backfilled, ConversationID already set.
 			msg.ConversationID = uuid.NewString()
 			preBackfilledCount++
@@ -127,9 +93,6 @@ func seedVolumeMessages(t *testing.T, ctx context.Context, s store.Store, projec
 
 		err := s.CreateMessage(ctx, msg)
 		require.NoError(t, err, "creating message %d", i)
-		if legacyThreadID != "" {
-			setLegacyMessageThreadID(t, s, msg.ID, legacyThreadID)
-		}
 	}
 
 	return malformedCount, preBackfilledCount
@@ -287,29 +250,16 @@ func verifyStamped(t *testing.T, ctx context.Context, s store.Store, projectID s
 	require.NoError(t, err)
 	require.Len(t, msgs.Items, sampleSize, "execute: sample size")
 
-	malformed := make(map[string]bool, len(volumeMalformedThreadIDs))
-	for _, id := range volumeMalformedThreadIDs {
-		malformed[id] = true
-	}
-	ids := make([]string, len(msgs.Items))
-	for i, msg := range msgs.Items {
-		ids[i] = msg.ID
-	}
-	var legacyThreadIDs map[string]string
-	if lr, ok := s.(store.LegacyThreadIDReader); ok {
-		legacyThreadIDs, err = lr.GetMessageLegacyThreadIDs(ctx, ids)
-		require.NoError(t, err)
-	}
 	var missing, unexpected []string
 	for _, msg := range msgs.Items {
-		tid := legacyThreadIDs[msg.ID]
+		isMalformed := msg.SenderID == "malformed@example.com"
 		switch {
-		case malformed[tid] && msg.ConversationID != "":
+		case isMalformed && msg.ConversationID != "":
 			unexpected = append(unexpected, msg.ID)
-		case !malformed[tid] && msg.ConversationID == "":
+		case !isMalformed && msg.ConversationID == "":
 			missing = append(missing, msg.ID)
 		}
 	}
 	assert.Empty(t, missing, "execute: sampled messages with a derivable key but no ConversationID")
-	assert.Empty(t, unexpected, "execute: sampled messages with a malformed ThreadID but a ConversationID")
+	assert.Empty(t, unexpected, "execute: sampled messages with a malformed principal but a ConversationID")
 }

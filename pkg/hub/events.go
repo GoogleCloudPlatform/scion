@@ -1503,15 +1503,13 @@ func (p *eventBuilder) PublishUserMessage(ctx context.Context, msg *store.Messag
 	// reads agent.<id>.message (ptone/scion#4596).
 	chatOpts := chatEventOptionsOf(opts)
 	convKind := chatOpts.conversationKind
-	chatKey := chatOpts.conversationKey
-	if (convKind == "" || chatKey == "") && msg.ConversationID != "" {
+	var chatKey string
+	if msg.ConversationID != "" {
 		rKind, rKey := p.resolveConversation(ctx, msg.ConversationID)
 		if convKind == "" {
 			convKind = rKind
 		}
-		if chatKey == "" {
-			chatKey = rKey
-		}
+		chatKey = rKey
 	}
 	evt := userMessageEvent(msg, legacyAttachmentRefs(attachments), chatKey)
 	chatEvt := withChatDecisionPayload(withChatArtifactRefs(userMessageEvent(msg, attachments, chatKey), artifactRefs), chatOpts.decision)
@@ -1596,9 +1594,6 @@ type chatEventOptions struct {
 	// conversationKind is the resolved conversation kind ("direct", "group",
 	// etc.) when known by the caller.
 	conversationKind string
-	// conversationKey is the native web chat projection key ("dm:..." or
-	// topic UUID) when already known by the caller.
-	conversationKey string
 }
 
 // WithChatConversationKind records the resolved conversation kind on a
@@ -1606,14 +1601,6 @@ type chatEventOptions struct {
 func WithChatConversationKind(kind string) ChatEventOption {
 	return func(o *chatEventOptions) {
 		o.conversationKind = kind
-	}
-}
-
-// WithChatConversationKey records the native chat projection key ("dm:..." or
-// topic UUID) on a PublishUserMessage / PublishChatMemberMessage call.
-func WithChatConversationKey(key string) ChatEventOption {
-	return func(o *chatEventOptions) {
-		o.conversationKey = key
 	}
 }
 
@@ -1693,8 +1680,8 @@ func (p *eventBuilder) PublishChatMemberMessage(ctx context.Context, msg *store.
 		return
 	}
 	chatOpts := chatEventOptionsOf(opts)
-	chatKey := chatOpts.conversationKey
-	if chatKey == "" && msg.ConversationID != "" {
+	var chatKey string
+	if msg.ConversationID != "" {
 		_, chatKey = p.resolveConversation(ctx, msg.ConversationID)
 	}
 	evt := withChatDecisionPayload(withChatArtifactRefs(userMessageEvent(msg, attachments, chatKey), artifactRefs), chatOpts.decision)

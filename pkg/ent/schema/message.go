@@ -156,11 +156,6 @@ func (Message) Fields() []ent.Field {
 		field.String("channel").
 			Optional().
 			MaxLen(64),
-		// thread_id groups messages into a conversation thread. By
-		// convention, web-originated messages use "agent:<agentID>".
-		field.String("thread_id").
-			Optional().
-			MaxLen(256),
 		// conversation_id links this message to a Conversation record.
 		// Populated by backfill (Phase 4) and dual-write (Phase 5).
 		field.UUID("conversation_id", uuid.UUID{}).
@@ -255,7 +250,6 @@ func (Message) Indexes() []ent.Index {
 		index.Fields("conversation_id", "channel", "created", "id", "type").
 			StorageKey("message_non_mention_conv_channel_created_id").
 			Annotations(entsql.IndexWhere("type <> 'mention'")),
-		index.Fields("thread_id", "channel", "created", "id"),
 		// Project-scoped pages (the conversation backfill, project message
 		// listings) filter on project_id and order by created, id with a
 		// (created, id) keyset cursor. Without this index every page reads
@@ -324,11 +318,6 @@ func (Message) Indexes() []ent.Index {
 		// uses it.
 		index.Fields("sender_id", "recipient_id", "created", "id").
 			Annotations(entsql.IndexWhere("recipient_id IS NOT NULL")),
-		// The same check's thread lookup filters on thread_id alone. The
-		// (thread_id, channel, created, id) index has channel between the
-		// filter and the order, so it cannot serve that ORDER BY without
-		// sorting the whole thread.
-		index.Fields("thread_id", "created", "id"),
 		// Lookup fan-out copies of purged primaries in chat retention without
 		// scanning the messages table (ptone/scion#10862). Partial on non-NULL
 		// so only fan-out copies enter the index.

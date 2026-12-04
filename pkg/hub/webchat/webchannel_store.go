@@ -2435,9 +2435,6 @@ func (s *SqliteWebChatStore) runMigrations() error {
 	if err := s.seedFromWave1(); err != nil {
 		return fmt.Errorf("wave-1 seed: %w", err)
 	}
-	if err := s.addThreadIDIndex(); err != nil {
-		return fmt.Errorf("thread_id index: %w", err)
-	}
 	if err := s.addTopicConversationID(); err != nil {
 		return fmt.Errorf("topic conversation_id: %w", err)
 	}
@@ -2687,6 +2684,13 @@ func (s *SqliteWebChatStore) backfillNativeMessageConversations() error {
 	if hasConvCol == 0 {
 		slog.Debug("Webchat native message conversation backfill deferred: messages.conversation_id column does not exist yet")
 		return nil
+	}
+	var hasThreadCol int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = 'thread_id'`).Scan(&hasThreadCol); err != nil {
+		return fmt.Errorf("check messages.thread_id column: %w", err)
+	}
+	if hasThreadCol == 0 {
+		return s.markMigrationCompleted(migrationName)
 	}
 
 	_, err = s.db.Exec(`
@@ -3585,13 +3589,8 @@ func (s *SqliteWebChatStore) PromoteDM(ctx context.Context, topic WebChatTopic, 
 		}
 	}
 
-	// Step 2: Re-point all messages to topic.ConversationID (P5e: messages.thread_id
-	// is no longer written).
-	//
-	// The WHERE uses two arms:
-	//   1. conversation_id = directConvID (modern population)
-	//   2. thread_id = dmKey (legacy arm — pre-P5e unbackfilled rows)
-	// The ? <> '' guard on arm 1 prevents an empty directConvID from matching
+	// Step 2: Re-point all messages to topic.ConversationID (P6: messages.thread_id
+	// is dropped). The ? <> '' guard prevents an empty directConvID from matching
 	// every unstamped message on the hub (design §3.1 C2).
 	var res sql.Result
 	if topic.ConversationID != "" {
@@ -3602,11 +3601,9 @@ func (s *SqliteWebChatStore) PromoteDM(ctx context.Context, topic WebChatTopic, 
 			// conversations.last_message_seq in the same tx (ptone/scion#8136).
 			res, err = tx.ExecContext(ctx,
 				`UPDATE messages SET conversation_id = ?, conversation_seq = NULL
-				 WHERE (? <> '' AND conversation_id = ?)
-				    OR ((conversation_id IS NULL OR conversation_id = '') AND thread_id = ?)`,
+				 WHERE (? <> '' AND conversation_id = ?)`,
 				topic.ConversationID,
-				directConvID, directConvID,
-				dmKey)
+				directConvID, directConvID)
 			if err != nil {
 				return nil, fmt.Errorf("webchat store: re-key messages in promote: %w", err)
 			}
@@ -3618,11 +3615,9 @@ func (s *SqliteWebChatStore) PromoteDM(ctx context.Context, topic WebChatTopic, 
 		} else {
 			res, err = tx.ExecContext(ctx,
 				`UPDATE messages SET conversation_id = ?
-				 WHERE (? <> '' AND conversation_id = ?)
-				    OR ((conversation_id IS NULL OR conversation_id = '') AND thread_id = ?)`,
+				 WHERE (? <> '' AND conversation_id = ?)`,
 				topic.ConversationID,
-				directConvID, directConvID,
-				dmKey)
+				directConvID, directConvID)
 			if err != nil {
 				return nil, fmt.Errorf("webchat store: re-key messages in promote: %w", err)
 			}
@@ -3721,34 +3716,6 @@ func (s *SqliteWebChatStore) tableExists(ctx context.Context, table string) (boo
 		return false, fmt.Errorf("webchat store: check table %s exists: %w", table, err)
 	}
 	return count > 0, nil
-}
-
-// addThreadIDIndex creates an index on messages.thread_id for query performance.
-func (s *SqliteWebChatStore) addThreadIDIndex() error {
-	done, err := s.migrationCompleted("thread_id_index")
-	if err != nil {
-		return err
-	}
-	if done {
-		return nil
-	}
-
-	// As in migrateThreadIDs: with no messages table there is nothing to
-	// index, so leave the migration unrecorded for the next Init.
-	tableExists, err := s.tableExists(context.Background(), "messages")
-	if err != nil {
-		return err
-	}
-	if !tableExists {
-		slog.Debug("Webchat thread_id index deferred: messages table does not exist yet")
-		return nil
-	}
-
-	_, err = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_messages_thread_id ON messages (thread_id)`)
-	if err != nil {
-		return fmt.Errorf("create thread_id index: %w", err)
-	}
-	return s.markMigrationCompleted("thread_id_index")
 }
 
 // truncateSnippet truncates content to maxLen runes for display.

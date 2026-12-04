@@ -40,7 +40,7 @@ func seedPreviewFixture(h *chatRetentionUnitHarness) {
 	deleted := now.Add(-40 * day)
 	h.st.convDeleted = map[string]time.Time{"gone": deleted, "inside-grace": now.Add(-5 * day)}
 	h.st.topics = []fakeChatRetentionTopic{
-		{id: "legacy-topic", deleted: deleted},
+		{id: "legacy-topic", conv: "legacy-conv", deleted: deleted},
 		{id: "linked-topic", conv: "live-linked", deleted: deleted},
 		{id: "live-topic", conv: "live"},
 	}
@@ -52,10 +52,10 @@ func seedPreviewFixture(h *chatRetentionUnitHarness) {
 	for i := 0; i < 30; i++ {
 		h.st.addConv(fmt.Sprintf("gone-old-%03d", i), old.Add(time.Duration(i)*time.Second), "p1", "delivered", "gone", "")
 		h.st.addConv(fmt.Sprintf("gone-new-%03d", i), now.Add(-time.Hour), "p2", "delivered", "gone", "")
-		h.st.addConv(fmt.Sprintf("legacy-old-%03d", i), old.Add(time.Duration(i)*time.Second), "p2", "delivered", "", "legacy-topic")
+		h.st.addConv(fmt.Sprintf("legacy-old-%03d", i), old.Add(time.Duration(i)*time.Second), "p2", "delivered", "legacy-conv", "legacy-topic")
 	}
 	h.st.addConv("linked-1", now.Add(-time.Hour), "p1", "delivered", "live-linked", "linked-topic")
-	h.st.addConv("linked-legacy-1", old, "p1", "delivered", "", "linked-topic")
+	h.st.addConv("linked-2", old, "p1", "delivered", "live-linked", "linked-topic")
 	h.st.addConv("grace-1", now.Add(-time.Hour), "p1", "delivered", "inside-grace", "")
 	h.st.addConv("pending-old", old, "p1", "pending", "live", "")
 	h.st.addConv("deferred-gone", old, "p1", "deferred", "gone", "")

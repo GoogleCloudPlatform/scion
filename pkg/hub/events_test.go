@@ -1030,19 +1030,23 @@ func TestPublishUserMessage_ChatMessageSubject(t *testing.T) {
 
 	topicUUID := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 	msg := &store.Message{
-		ID:          "msg-1",
-		ProjectID:   "proj1",
-		Sender:      "agent:coder",
-		SenderID:    "agent-uuid-1",
-		Recipient:   "user:alice",
-		RecipientID: "user-uuid-1",
-		Msg:         "hello from agent",
-		Type:        "assistant-reply",
-		Channel:     "web",
-		CreatedAt:   time.Now(),
+		ID:             "msg-1",
+		ProjectID:      "proj1",
+		Sender:         "agent:coder",
+		SenderID:       "agent-uuid-1",
+		Recipient:      "user:alice",
+		RecipientID:    "user-uuid-1",
+		Msg:            "hello from agent",
+		Type:           "assistant-reply",
+		Channel:        "web",
+		ConversationID: "conv-topic-1",
+		CreatedAt:      time.Now(),
 	}
+	pub.SetConversationResolver(func(_ context.Context, _ string) (string, string) {
+		return "group", topicUUID
+	})
 
-	pub.PublishUserMessage(context.Background(), msg, nil, nil, WithChatConversationKey(topicUUID))
+	pub.PublishUserMessage(context.Background(), msg, nil, nil)
 
 	// Should receive on project.proj1.chat.message
 	select {
@@ -1071,19 +1075,23 @@ func TestPublishUserMessage_NoChatMessageForDM(t *testing.T) {
 
 	// DM thread_id should NOT produce a project.*.chat.message event.
 	msg := &store.Message{
-		ID:          "msg-2",
-		ProjectID:   "proj1",
-		Sender:      "agent:coder",
-		SenderID:    "agent-uuid-1",
-		Recipient:   "user:alice",
-		RecipientID: "user-uuid-1",
-		Msg:         "DM message",
-		Type:        "assistant-reply",
-		Channel:     "web",
-		CreatedAt:   time.Now(),
+		ID:             "msg-2",
+		ProjectID:      "proj1",
+		Sender:         "agent:coder",
+		SenderID:       "agent-uuid-1",
+		Recipient:      "user:alice",
+		RecipientID:    "user-uuid-1",
+		Msg:            "DM message",
+		Type:           "assistant-reply",
+		Channel:        "web",
+		ConversationID: "conv-dm-1",
+		CreatedAt:      time.Now(),
 	}
+	pub.SetConversationResolver(func(_ context.Context, _ string) (string, string) {
+		return "direct", "dm:agent:agent-uuid-1:user:user-uuid-1"
+	})
 
-	pub.PublishUserMessage(context.Background(), msg, nil, nil, WithChatConversationKey("dm:agent:agent-uuid-1:user:user-uuid-1"), WithChatConversationKind("direct"))
+	pub.PublishUserMessage(context.Background(), msg, nil, nil, WithChatConversationKind("direct"))
 
 	select {
 	case evt := <-ch:
@@ -1102,19 +1110,23 @@ func TestPublishUserMessage_NoChatMessageForLegacyThread(t *testing.T) {
 
 	// Legacy agent:<slug> thread_id should NOT produce chat.message.
 	msg := &store.Message{
-		ID:          "msg-3",
-		ProjectID:   "proj1",
-		Sender:      "agent:coder",
-		SenderID:    "agent-uuid-1",
-		Recipient:   "user:alice",
-		RecipientID: "user-uuid-1",
-		Msg:         "legacy",
-		Type:        "assistant-reply",
-		Channel:     "web",
-		CreatedAt:   time.Now(),
+		ID:             "msg-3",
+		ProjectID:      "proj1",
+		Sender:         "agent:coder",
+		SenderID:       "agent-uuid-1",
+		Recipient:      "user:alice",
+		RecipientID:    "user-uuid-1",
+		Msg:            "legacy",
+		Type:           "assistant-reply",
+		Channel:        "web",
+		ConversationID: "conv-legacy-1",
+		CreatedAt:      time.Now(),
 	}
+	pub.SetConversationResolver(func(_ context.Context, _ string) (string, string) {
+		return "group", "agent:coder"
+	})
 
-	pub.PublishUserMessage(context.Background(), msg, nil, nil, WithChatConversationKey("agent:coder"))
+	pub.PublishUserMessage(context.Background(), msg, nil, nil)
 
 	select {
 	case evt := <-ch:
@@ -1132,19 +1144,23 @@ func TestPublishUserMessage_NoChatMessageForNonWebChannel(t *testing.T) {
 	defer unsub()
 
 	msg := &store.Message{
-		ID:          "msg-4",
-		ProjectID:   "proj1",
-		Sender:      "agent:coder",
-		SenderID:    "agent-uuid-1",
-		Recipient:   "user:alice",
-		RecipientID: "user-uuid-1",
-		Msg:         "discord message",
-		Type:        "assistant-reply",
-		Channel:     "discord",
-		CreatedAt:   time.Now(),
+		ID:             "msg-4",
+		ProjectID:      "proj1",
+		Sender:         "agent:coder",
+		SenderID:       "agent-uuid-1",
+		Recipient:      "user:alice",
+		RecipientID:    "user-uuid-1",
+		Msg:            "discord message",
+		Type:           "assistant-reply",
+		Channel:        "discord",
+		ConversationID: "conv-discord-1",
+		CreatedAt:      time.Now(),
 	}
+	pub.SetConversationResolver(func(_ context.Context, _ string) (string, string) {
+		return "group", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	})
 
-	pub.PublishUserMessage(context.Background(), msg, nil, nil, WithChatConversationKey("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"))
+	pub.PublishUserMessage(context.Background(), msg, nil, nil)
 
 	select {
 	case evt := <-ch:
@@ -1221,12 +1237,16 @@ func TestPublishUserMessage_DispatchFailureFields(t *testing.T) {
 				Msg:                   "hello",
 				Type:                  "chat",
 				Channel:               "web",
+				ConversationID:        "conv-fail-1",
 				CreatedAt:             time.Now(),
 				DispatchState:         tt.dispatchState,
 				DispatchFailureReason: tt.failureReason,
 			}
+			pub.SetConversationResolver(func(_ context.Context, _ string) (string, string) {
+				return "group", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+			})
 
-			pub.PublishUserMessage(context.Background(), msg, nil, nil, WithChatConversationKey("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"))
+			pub.PublishUserMessage(context.Background(), msg, nil, nil)
 
 			select {
 			case evt := <-ch:
@@ -1359,19 +1379,23 @@ func TestPublishUserMessage_DMChatSubject(t *testing.T) {
 	defer unsubP()
 
 	msg := &store.Message{
-		ID:          "dm-msg-1",
-		ProjectID:   "proj1",
-		Sender:      "user:alice@example.com",
-		SenderID:    userUUID,
-		Recipient:   "agent:coder",
-		RecipientID: agentUUID,
-		Msg:         "hello agent",
-		Type:        "instruction",
-		Channel:     "web",
-		CreatedAt:   time.Now(),
+		ID:             "dm-msg-1",
+		ProjectID:      "proj1",
+		Sender:         "user:alice@example.com",
+		SenderID:       userUUID,
+		Recipient:      "agent:coder",
+		RecipientID:    agentUUID,
+		Msg:            "hello agent",
+		Type:           "instruction",
+		Channel:        "web",
+		ConversationID: "conv-agent-dm-1",
+		CreatedAt:      time.Now(),
 	}
+	pub.SetConversationResolver(func(_ context.Context, _ string) (string, string) {
+		return "direct", dmKey
+	})
 
-	pub.PublishUserMessage(context.Background(), msg, nil, nil, WithChatConversationKey(dmKey), WithChatConversationKind("direct"))
+	pub.PublishUserMessage(context.Background(), msg, nil, nil, WithChatConversationKind("direct"))
 
 	// Should receive on user.{agentUUID}.chat.dm
 	select {
@@ -1423,19 +1447,23 @@ func TestPublishUserMessage_UserDM_BothSidesReceive(t *testing.T) {
 	defer unsub2()
 
 	msg := &store.Message{
-		ID:          "dm-msg-2",
-		ProjectID:   "",
-		Sender:      "user:alice@example.com",
-		SenderID:    user1,
-		Recipient:   "user:bob@example.com",
-		RecipientID: user2,
-		Msg:         "hey bob",
-		Type:        "chat",
-		Channel:     "web",
-		CreatedAt:   time.Now(),
+		ID:             "dm-msg-2",
+		ProjectID:      "",
+		Sender:         "user:alice@example.com",
+		SenderID:       user1,
+		Recipient:      "user:bob@example.com",
+		RecipientID:    user2,
+		Msg:            "hey bob",
+		Type:           "chat",
+		Channel:        "web",
+		ConversationID: "conv-user-dm-1",
+		CreatedAt:      time.Now(),
 	}
+	pub.SetConversationResolver(func(_ context.Context, _ string) (string, string) {
+		return "direct", dmKey
+	})
 
-	pub.PublishUserMessage(context.Background(), msg, nil, nil, WithChatConversationKey(dmKey), WithChatConversationKind("direct"))
+	pub.PublishUserMessage(context.Background(), msg, nil, nil, WithChatConversationKind("direct"))
 
 	// Both users should receive the DM event.
 	for _, ch := range []<-chan Event{ch1, ch2} {
