@@ -33,11 +33,12 @@ import (
 )
 
 type stubGitProbe struct {
-	remoteRes RemoteProbeResult
-	remoteErr error
-	wsStatus  WorkspaceGitStatus
-	wsErr     error
-	lastInput RemoteProbeInput
+	remoteRes    RemoteProbeResult
+	remoteErr    error
+	wsStatus     WorkspaceGitStatus
+	wsErr        error
+	lastInput    RemoteProbeInput
+	inspectCalls int
 }
 
 func (p *stubGitProbe) ProbeRemote(_ context.Context, in RemoteProbeInput) (RemoteProbeResult, error) {
@@ -46,6 +47,7 @@ func (p *stubGitProbe) ProbeRemote(_ context.Context, in RemoteProbeInput) (Remo
 }
 
 func (p *stubGitProbe) InspectWorkspace(_ context.Context, _ string) (WorkspaceGitStatus, error) {
+	p.inspectCalls++
 	return p.wsStatus, p.wsErr
 }
 
@@ -418,17 +420,18 @@ func TestInspectWorkspaceGit_HostileRepoRefusedWithoutExecution(t *testing.T) {
 		t.Fatalf("InspectSkippedReason = empty, want policy refusal reason so caller emits a warn")
 	}
 
-	// Verify Service.DryRun surfaces CheckWorkspaceGitInspectSkipped as a warn.
+	// Verify Service.DryRun on a git shared project surfaces CheckWorkspaceGitInspectSkipped as a warn.
 	ms := newMemStore()
 	svcTmp := t.TempDir()
 	svc, proj, _ := makeTestService(t, ms, svcTmp, false, nil)
+	proj.GitRemote = "github.com/org/repo"
+	proj.Labels[store.LabelWorkspaceMode] = store.WorkspaceModeShared
 	svc.deps.GitProbe = &stubGitProbe{
 		remoteRes: RemoteProbeResult{Reachable: true, BranchExists: true, ResolvedBranch: "main"},
 		wsStatus:  st,
 	}
 	dry, err := svc.DryRun(ctx, proj, "u1", Request{
 		TargetMode: "clone-per-agent",
-		GitRemote:  "https://github.com/org/repo",
 		DryRun:     true,
 	})
 	if err != nil {
@@ -536,13 +539,14 @@ func TestInspectWorkspaceGit_RejectsGitdirFileAndSymlinkWithoutPathLeak(t *testi
 			// Verify PreflightCheck.Detail also contains no absolute host path.
 			ms := newMemStore()
 			svc, proj, _ := makeTestService(t, ms, t.TempDir(), false, nil)
+			proj.GitRemote = "github.com/org/repo"
+			proj.Labels[store.LabelWorkspaceMode] = store.WorkspaceModeShared
 			svc.deps.GitProbe = &stubGitProbe{
 				remoteRes: RemoteProbeResult{Reachable: true, BranchExists: true, ResolvedBranch: "main"},
 				wsStatus:  st,
 			}
 			dry, err := svc.DryRun(ctx, proj, "u1", Request{
 				TargetMode: "clone-per-agent",
-				GitRemote:  "https://github.com/org/repo",
 				DryRun:     true,
 			})
 			if err != nil {
@@ -583,14 +587,148 @@ func TestWorkspaceInspectHostGitOptions_SetsSafeDirectory(t *testing.T) {
 	}
 }
 
-func TestSanitizeLsRemoteError_PrefersFatalOverRemoteBanner(t *testing.T) {
-	stderr := []byte("remote: HTTP Basic: Access denied. If a password was provided for Git authentication...\nfatal: Authentication failed for 'https://gitlab.com/org/repo.git/'\n")
-	got := sanitizeLsRemoteError(stderr, nil)
-	if !strings.HasPrefix(got, "fatal: Authentication failed") {
-		t.Fatalf("sanitizeLsRemoteError = %q, want fatal line preferred over remote banner", got)
+func TestSanitizeLsRemoteError_FixedCategoriesNoRawLeak(t *testing.T) {
+	cases := []struct {
+		name   string
+		stderr string
+		runErr error
+		want   string
+	}{
+		{
+			name:   "GitLab banner plus auth failure maps to authentication failed",
+			stderr: "remote: HTTP Basic: Access denied.\nfatal: Authentication failed for 'https://gitlab.internal:8443/org/repo.git/'\n",
+			want:   "authentication failed",
+		},
+		{
+			name:   "SSH permission denied with temp key path maps to authentication failed",
+			stderr: "Warning: Identity file /tmp/scion-ssh-key-12345 not accessible\nPermission denied (publickey).\n",
+			want:   "authentication failed",
+		},
+		{
+			name:   "repository not found maps to repository or branch not found",
+			stderr: "remote: Repository not found.\nfatal: repository 'https://github.com/org/missing.git/' not found\n",
+			want:   "repository or branch not found",
+		},
+		{
+			name:   "connection refused with internal IP maps to remote unreachable",
+			stderr: "fatal: unable to access 'https://10.0.0.5:8443/org/repo.git/': Failed to connect to 10.0.0.5 port 8443: Connection refused\n",
+			want:   "remote unreachable",
+		},
+		{
+			name:   "timeout error maps to remote unreachable",
+			runErr: context.DeadlineExceeded,
+			want:   "remote unreachable",
+		},
+		{
+			name:   "unknown error with host path maps to ls-remote failed without leaking path",
+			runErr: errors.New("exec failed in /var/lib/scion/tmp/probe-123"),
+			want:   "ls-remote failed",
+		},
 	}
-	full := boundStderr(stderr, maxProbeStderrBytes)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := sanitizeLsRemoteError([]byte(tc.stderr), tc.runErr)
+			if got != tc.want {
+				t.Fatalf("sanitizeLsRemoteError = %q, want %q", got, tc.want)
+			}
+			for _, forbidden := range []string{"/", "http", "10.0.0.5", "/tmp", "/var", "gitlab.internal"} {
+				if strings.Contains(strings.ToLower(got), forbidden) {
+					t.Fatalf("sanitizeLsRemoteError leaked %q in %q", forbidden, got)
+				}
+			}
+		})
+	}
+
+	// Verify boundStderr retains the full multi-line stderr for internal classification.
+	multi := []byte("remote: HTTP Basic: Access denied.\nfatal: Authentication failed for 'https://gitlab.com/org/repo.git/'\n")
+	full := boundStderr(multi, maxProbeStderrBytes)
 	if !strings.Contains(full, "HTTP Basic: Access denied") || !strings.Contains(full, "Authentication failed") {
 		t.Fatalf("boundStderr lost lines: %q", full)
+	}
+}
+
+func TestService_WorkspaceGitInspectGatedByProjectModeAndActiveAgents(t *testing.T) {
+	ctx := context.Background()
+
+	// (a) Non-git project: InspectWorkspace must never be called, and warn is emitted.
+	ms := newMemStore()
+	svc, nonGitProj, _ := makeTestService(t, ms, t.TempDir(), false, nil)
+	probe := &stubGitProbe{
+		remoteRes: RemoteProbeResult{Reachable: true, BranchExists: true, ResolvedBranch: "main"},
+		wsStatus:  WorkspaceGitStatus{IsGitRepo: true, UncommittedChanges: 5, UnpushedCommits: 2},
+	}
+	svc.deps.GitProbe = probe
+	dry, err := svc.DryRun(ctx, nonGitProj, "u1", Request{
+		TargetMode: "clone-per-agent",
+		GitRemote:  "https://github.com/org/repo",
+		DryRun:     true,
+	})
+	if err != nil {
+		t.Fatalf("non-git DryRun: %v", err)
+	}
+	if probe.inspectCalls != 0 {
+		t.Fatalf("non-git project called InspectWorkspace %d time(s), want 0", probe.inspectCalls)
+	}
+	hasSkipWarn := false
+	for _, c := range dry.Preflight {
+		if c.Check == CheckWorkspaceGitInspectSkipped && c.Status == CheckStatusWarn {
+			hasSkipWarn = true
+		}
+	}
+	if !hasSkipWarn {
+		t.Fatalf("non-git project missing %q warn: %+v", CheckWorkspaceGitInspectSkipped, dry.Preflight)
+	}
+
+	// (b) Git shared project with a running agent: InspectWorkspace must NOT be called, warn emitted.
+	ms2 := newMemStore()
+	svc2, gitProj, _ := makeTestService(t, ms2, t.TempDir(), false, nil)
+	gitProj.GitRemote = "github.com/org/repo"
+	gitProj.Labels[store.LabelWorkspaceMode] = store.WorkspaceModeShared
+	svc2.deps.SupportedRunningRuntimes = map[string]bool{"docker": true}
+	probe2 := &stubGitProbe{
+		remoteRes: RemoteProbeResult{Reachable: true, BranchExists: true, ResolvedBranch: "main"},
+		wsStatus:  WorkspaceGitStatus{IsGitRepo: true, UncommittedChanges: 3, UnpushedCommits: 1},
+	}
+	svc2.deps.GitProbe = probe2
+	ag := &store.Agent{
+		ID: uuid.New().String(), Slug: "active-ag", ProjectID: gitProj.ID,
+		Phase: string(state.PhaseRunning), Runtime: "docker",
+	}
+	ms2.agents[ag.ID] = ag
+
+	dry2, err := svc2.DryRun(ctx, gitProj, "u1", Request{TargetMode: "clone-per-agent", DryRun: true})
+	if err != nil {
+		t.Fatalf("running-agent DryRun: %v", err)
+	}
+	if probe2.inspectCalls != 0 {
+		t.Fatalf("git project with running agent called InspectWorkspace %d time(s), want 0", probe2.inspectCalls)
+	}
+	hasSkipWarn = false
+	for _, c := range dry2.Preflight {
+		if c.Check == CheckWorkspaceGitInspectSkipped && c.Status == CheckStatusWarn {
+			hasSkipWarn = true
+		}
+	}
+	if !hasSkipWarn {
+		t.Fatalf("git project with running agent missing %q warn: %+v", CheckWorkspaceGitInspectSkipped, dry2.Preflight)
+	}
+
+	// (c) Git shared project with a transitioning agent: InspectWorkspace must NOT be called.
+	ag.Phase = string(state.PhaseStarting)
+	if _, err := svc2.DryRun(ctx, gitProj, "u1", Request{TargetMode: "clone-per-agent", DryRun: true}); err != nil {
+		t.Fatalf("transitioning-agent DryRun: %v", err)
+	}
+	if probe2.inspectCalls != 0 {
+		t.Fatalf("git project with transitioning agent called InspectWorkspace %d time(s), want 0", probe2.inspectCalls)
+	}
+
+	// (d) Git shared project with only stopped agents: InspectWorkspace IS called.
+	ag.Phase = string(state.PhaseStopped)
+	if _, err := svc2.DryRun(ctx, gitProj, "u1", Request{TargetMode: "clone-per-agent", DryRun: true}); err != nil {
+		t.Fatalf("stopped-agent DryRun: %v", err)
+	}
+	if probe2.inspectCalls != 1 {
+		t.Fatalf("git project with stopped agent called InspectWorkspace %d time(s), want 1", probe2.inspectCalls)
 	}
 }

@@ -42,6 +42,11 @@ func ValidateRequest(req *Request) error {
 	if req.TargetMode != string(store.SharingModeClonePerAgent) {
 		return fmt.Errorf("%w: targetMode must be %q", ErrInvalidRequest, store.SharingModeClonePerAgent)
 	}
+	if req.DefaultBranch != "" {
+		if err := validateDefaultBranch(req.DefaultBranch); err != nil {
+			return fmt.Errorf("%w: defaultBranch: %v", ErrInvalidRequest, err)
+		}
+	}
 	if req.PreserveAs == "" {
 		req.PreserveAs = DefaultPreserveAs
 	}
@@ -532,36 +537,54 @@ func (s *Service) preflight(ctx context.Context, project *store.Project, initiat
 				}
 			}
 
-			// Read-only git workspace inspection for dirty files and unpushed commits (§1, §2).
+			// Read-only git workspace inspection for dirty files and unpushed
+			// commits (§1, §2). Only run on git shared-workspace projects when
+			// no agents are active (running or transitioning). Non-git projects
+			// never run hub-side git status.
 			if s.deps.GitProbe != nil {
-				wsStatus, wsErr := s.deps.GitProbe.InspectWorkspace(ctx, paths.Source)
-				if wsErr != nil {
+				switch {
+				case project.GitRemote == "":
 					res.add(PreflightCheck{
 						Check:  CheckWorkspaceGitInspectSkipped,
 						Status: CheckStatusWarn,
-						Detail: fmt.Sprintf("workspace git inspection skipped (%v); uncommitted changes and unpushed commits could not be verified", wsErr),
+						Detail: "workspace git inspection skipped for non-git project",
 					})
-				} else if wsStatus.IsGitRepo {
-					if wsStatus.InspectSkippedReason != "" {
+				case len(cls.running) > 0 || len(cls.transitioning) > 0 || len(cls.blockedDeletions) > 0:
+					res.add(PreflightCheck{
+						Check:  CheckWorkspaceGitInspectSkipped,
+						Status: CheckStatusWarn,
+						Detail: "workspace git inspection skipped while agents are active; uncommitted changes and unpushed commits could not be verified",
+					})
+				default:
+					wsStatus, wsErr := s.deps.GitProbe.InspectWorkspace(ctx, paths.Source)
+					if wsErr != nil {
 						res.add(PreflightCheck{
 							Check:  CheckWorkspaceGitInspectSkipped,
 							Status: CheckStatusWarn,
-							Detail: fmt.Sprintf("workspace git inspection skipped (%s); uncommitted changes and unpushed commits could not be verified", wsStatus.InspectSkippedReason),
+							Detail: "workspace git inspection skipped; uncommitted changes and unpushed commits could not be verified",
 						})
-					}
-					if wsStatus.UncommittedChanges > 0 {
-						res.add(PreflightCheck{
-							Check:  CheckUncommittedChanges,
-							Status: CheckStatusWarn,
-							Detail: fmt.Sprintf("workspace has %d uncommitted change(s); all files will be preserved in %s (nothing is pushed)", wsStatus.UncommittedChanges, req.PreserveAs),
-						})
-					}
-					if wsStatus.UnpushedCommits > 0 {
-						res.add(PreflightCheck{
-							Check:  CheckUnpushedCommits,
-							Status: CheckStatusWarn,
-							Detail: fmt.Sprintf("workspace has %d unpushed commit(s); local git history will be preserved in %s (nothing is pushed)", wsStatus.UnpushedCommits, req.PreserveAs),
-						})
+					} else if wsStatus.IsGitRepo {
+						if wsStatus.InspectSkippedReason != "" {
+							res.add(PreflightCheck{
+								Check:  CheckWorkspaceGitInspectSkipped,
+								Status: CheckStatusWarn,
+								Detail: fmt.Sprintf("workspace git inspection skipped (%s); uncommitted changes and unpushed commits could not be verified", wsStatus.InspectSkippedReason),
+							})
+						}
+						if wsStatus.UncommittedChanges > 0 {
+							res.add(PreflightCheck{
+								Check:  CheckUncommittedChanges,
+								Status: CheckStatusWarn,
+								Detail: fmt.Sprintf("workspace has %d uncommitted change(s); all files will be preserved in %s (nothing is pushed)", wsStatus.UncommittedChanges, req.PreserveAs),
+							})
+						}
+						if wsStatus.UnpushedCommits > 0 {
+							res.add(PreflightCheck{
+								Check:  CheckUnpushedCommits,
+								Status: CheckStatusWarn,
+								Detail: fmt.Sprintf("workspace has %d unpushed commit(s); local git history will be preserved in %s (nothing is pushed)", wsStatus.UnpushedCommits, req.PreserveAs),
+							})
+						}
 					}
 				}
 			}
@@ -619,4 +642,25 @@ func isSchemelessCanonicalRemote(raw string) bool {
 		}
 	}
 	return true
+}
+
+// validateDefaultBranch checks that a non-empty branch name is a safe git
+// branch name without glob characters, whitespace, or ref-traversal syntax.
+func validateDefaultBranch(branch string) error {
+	if len(branch) > 255 {
+		return fmt.Errorf("exceeds 255 characters")
+	}
+	if !util.IsPrintableASCII(branch) {
+		return fmt.Errorf("must contain printable ASCII characters only")
+	}
+	if strings.ContainsAny(branch, " \t\r\n*?[\\~^:") {
+		return fmt.Errorf("contains disallowed whitespace or git ref characters")
+	}
+	if strings.Contains(branch, "..") || strings.Contains(branch, "@{") {
+		return fmt.Errorf("contains disallowed ref sequence")
+	}
+	if strings.HasPrefix(branch, "-") || strings.HasPrefix(branch, "/") || strings.HasSuffix(branch, "/") {
+		return fmt.Errorf("must not start with '-' or start/end with '/'")
+	}
+	return nil
 }

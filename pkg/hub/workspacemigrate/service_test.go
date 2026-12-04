@@ -311,6 +311,16 @@ func TestValidateRequest(t *testing.T) {
 	if err := ValidateRequest(&r); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("bad preserveAs err = %v", err)
 	}
+	for _, badBranch := range []string{"*", "main..dev", "-flag", "feat/a b", "/main", "main/", "a@{0}"} {
+		rb := Request{TargetMode: "clone-per-agent", DefaultBranch: badBranch}
+		if err := ValidateRequest(&rb); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("bad defaultBranch %q: err = %v, want ErrInvalidRequest", badBranch, err)
+		}
+	}
+	r = Request{TargetMode: "clone-per-agent", DefaultBranch: "release/v1.2", GitRemote: "https://github.com/org/repo"}
+	if err := ValidateRequest(&r); err != nil {
+		t.Fatalf("valid defaultBranch err = %v", err)
+	}
 	r = Request{TargetMode: "clone-per-agent", GitRemote: "https://github.com/org/repo"}
 	if err := ValidateRequest(&r); err != nil {
 		t.Fatalf("valid request err = %v", err)

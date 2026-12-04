@@ -271,35 +271,53 @@ func boundStderr(stderr []byte, maxBytes int) string {
 	return string(stderr[:maxBytes])
 }
 
-// sanitizeLsRemoteError selects the most informative single display line from
-// git ls-remote stderr (preferring the first fatal:/error: line over preceding
-// remote: banners) and bounds its length.
+// sanitizeLsRemoteError maps git ls-remote failures to fixed, path- and
+// URL-free category strings so raw git or libcurl stderr never leaks into API
+// responses. Full bounded stderr is retained separately in RawStderr for
+// internal classification.
 func sanitizeLsRemoteError(stderr []byte, runErr error) string {
-	var firstNonEmpty string
-	for _, raw := range strings.Split(string(stderr), "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" {
-			continue
-		}
-		if firstNonEmpty == "" {
-			firstNonEmpty = line
-		}
-		lower := strings.ToLower(line)
-		if strings.HasPrefix(lower, "fatal:") || strings.HasPrefix(lower, "error:") {
-			if len(line) > 240 {
-				line = line[:240] + "..."
-			}
-			return line
+	lower := strings.ToLower(string(stderr))
+
+	for _, needle := range []string{
+		"authentication failed",
+		"access denied",
+		"could not read username",
+		"terminal prompts disabled",
+		"returned error: 401",
+		"returned error: 403",
+		"permission denied",
+	} {
+		if strings.Contains(lower, needle) {
+			return "authentication failed"
 		}
 	}
-	if firstNonEmpty != "" {
-		if len(firstNonEmpty) > 240 {
-			firstNonEmpty = firstNonEmpty[:240] + "..."
+
+	if strings.Contains(lower, "repository not found") || strings.Contains(lower, "returned error: 404") {
+		return "repository or branch not found"
+	}
+
+	if errors.Is(runErr, context.DeadlineExceeded) {
+		return "remote unreachable"
+	}
+	for _, needle := range []string{
+		"could not resolve host",
+		"failed to connect",
+		"connection refused",
+		"connection timed out",
+		"operation timed out",
+		"network is unreachable",
+		"no route to host",
+		"connection reset",
+		"ssl certificate",
+		"certificate verification",
+		"tls",
+		"unable to access",
+		"returned error: 5",
+	} {
+		if strings.Contains(lower, needle) {
+			return "remote unreachable"
 		}
-		return firstNonEmpty
 	}
-	if runErr != nil {
-		return runErr.Error()
-	}
-	return "git ls-remote failed"
+
+	return "ls-remote failed"
 }

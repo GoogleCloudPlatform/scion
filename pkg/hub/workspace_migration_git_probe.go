@@ -16,6 +16,9 @@ package hub
 
 import (
 	"context"
+	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -28,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/ssrfclient"
 )
 
 const (
@@ -51,6 +55,16 @@ func (p *hubWorkspaceMigrationGitProbe) InspectWorkspace(ctx context.Context, wo
 func (p *hubWorkspaceMigrationGitProbe) ProbeRemote(ctx context.Context, in workspacemigrate.RemoteProbeInput) (workspacemigrate.RemoteProbeResult, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, workspaceMigrationProbeTimeout)
 	defer cancel()
+
+	// On non-workstation hubs, validate the target host before any credential
+	// lookup or git execution, failing closed on lookup failures or blocked
+	// private/local addresses.
+	if err := p.vetRemoteHost(probeCtx, in.RemoteURL); err != nil {
+		return workspacemigrate.RemoteProbeResult{
+			Reachable: false,
+			Detail:    "remote unreachable",
+		}, nil
+	}
 
 	var probeProj store.Project
 	if in.Project != nil {
@@ -157,8 +171,10 @@ func (s *Server) resolveProjectOnlyGitCredential(ctx context.Context, project *s
 				return scm.GitHub, token, true
 			}
 		}
-		if val := s.credentialForImport(ctx, secret.ScopeProject, project.ID, "GITHUB_TOKEN"); val != "" {
-			return scm.GitHub, val, true
+		if personalTokenHostAllowed(project.GitRemote, s.personalTokenGitHubHost()) {
+			if val := s.credentialForImport(ctx, secret.ScopeProject, project.ID, "GITHUB_TOKEN"); val != "" {
+				return scm.GitHub, val, true
+			}
 		}
 		return "", "", false
 	}
@@ -236,4 +252,49 @@ func (s *Server) hasUserScopeGitSecret(ctx context.Context, project *store.Proje
 		}
 	}
 	return false
+}
+
+// vetRemoteHost resolves the destination host of remoteURL (HTTPS, git, or SSH)
+// on non-workstation hubs and rejects lookup failures, empty results, or any IP
+// blocked by ssrfclient.IsBlockedPrivateOrLocal. Workstation hubs permit local
+// and private remotes.
+func (p *hubWorkspaceMigrationGitProbe) vetRemoteHost(ctx context.Context, remoteURL string) error {
+	if p.srv.workstation {
+		return nil
+	}
+	host := extractProbeRemoteHost(remoteURL)
+	if host == "" {
+		return fmt.Errorf("remote host could not be parsed")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ssrfclient.IsBlockedPrivateOrLocal(ip) {
+			return fmt.Errorf("remote host resolves to a blocked address")
+		}
+		return nil
+	}
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil || len(ips) == 0 {
+		return fmt.Errorf("remote host could not be resolved")
+	}
+	for _, ip := range ips {
+		if ssrfclient.IsBlockedPrivateOrLocal(ip.IP) {
+			return fmt.Errorf("remote host resolves to a blocked address")
+		}
+	}
+	return nil
+}
+
+func extractProbeRemoteHost(remoteURL string) string {
+	trimmed := strings.TrimSpace(remoteURL)
+	if isSSHCloneURL(trimmed) {
+		if host, _, ok := provision.ParseSSHCloneHostPort(trimmed); ok {
+			return host
+		}
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
 }
