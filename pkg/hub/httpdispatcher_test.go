@@ -780,11 +780,14 @@ func TestHTTPAgentDispatcher_DispatchAgentReprovision(t *testing.T) {
 	if !mockClient.lastCreateReq.Reprovision {
 		t.Error("expected Reprovision to be true in the request")
 	}
-	if mockClient.lastCreateReq.Config == nil || mockClient.lastCreateReq.Config.TemplateHash != "new-generation-hash" {
-		t.Errorf("expected the new generation's TemplateHash to be sent, got %+v", mockClient.lastCreateReq.Config)
+	if mockClient.lastCreateReq.Config == nil {
+		t.Fatal("expected non-nil Config in CreateAgent request")
 	}
-	if mockClient.lastCreateReq.Config == nil || mockClient.lastCreateReq.Config.Image != "new-generation-image:v2" {
-		t.Errorf("expected the new generation's Image to be sent, got %+v", mockClient.lastCreateReq.Config)
+	if mockClient.lastCreateReq.Config.TemplateHash != "new-generation-hash" {
+		t.Errorf("expected the new generation's TemplateHash to be sent, got %q", mockClient.lastCreateReq.Config.TemplateHash)
+	}
+	if mockClient.lastCreateReq.Config.Image != "new-generation-image:v2" {
+		t.Errorf("expected the new generation's Image to be sent, got %q", mockClient.lastCreateReq.Config.Image)
 	}
 	if mockClient.lastEndpoint != "http://localhost:9800" {
 		t.Errorf("expected endpoint 'http://localhost:9800', got '%s'", mockClient.lastEndpoint)

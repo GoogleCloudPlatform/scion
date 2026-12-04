@@ -220,7 +220,8 @@ func TestExplicitTimezone_StoreRoundTrip(t *testing.T) {
 		t.Fatal("AppliedConfig is nil after read")
 	}
 	if got.AppliedConfig.ExplicitTimezone != "Asia/Kathmandu" || !got.AppliedConfig.ExplicitTimezoneLegacy || !got.AppliedConfig.ExplicitTimezoneUnpinned {
-		t.Fatalf("read back %+v; want the three timezone fields preserved", got.AppliedConfig)
+		t.Fatalf("read back ExplicitTimezone=%q Legacy=%v Unpinned=%v; want the three timezone fields preserved",
+			got.AppliedConfig.ExplicitTimezone, got.AppliedConfig.ExplicitTimezoneLegacy, got.AppliedConfig.ExplicitTimezoneUnpinned)
 	}
 }
 

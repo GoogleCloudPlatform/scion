@@ -34,6 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -350,7 +351,7 @@ func TestSkippedSecretWarning_SyncStart(t *testing.T) {
 	assert.Contains(t, sentSecretNames(f.client.lastStartResolvedSecrets), swItemB, "the broker receives B")
 	assert.NotContains(t, sentSecretNames(f.client.lastStartResolvedSecrets), swItemA, "the broker never receives A")
 	assert.Equal(t, swItemBValue, f.client.lastResolvedEnv[swItemB])
-	assert.NotContains(t, f.client.lastResolvedEnv, swItemA)
+	testutil.AssertEnvMapNotContainsKey(t, f.client.lastResolvedEnv, swItemA)
 
 	assert.Equal(t, []string{swWarning(swItemA+" (project)", "started")}, lifecycleWarnings(t, rec.Body.Bytes()))
 	assertOneSkipLine(t, f.logs, f.agent.ID, PurposeDispatch, []skippedSecretLogItem{{swItemA, "project", skipClassAccess}})
@@ -417,7 +418,7 @@ func TestSkippedSecretWarning_Restart(t *testing.T) {
 	assert.Contains(t, sentSecretNames(f.client.lastStartResolvedSecrets), swItemB, "the start leg carries B")
 	assert.NotContains(t, sentSecretNames(f.client.lastStartResolvedSecrets), swItemA)
 	assert.Equal(t, swItemBValue, f.client.lastResolvedEnv[swItemB])
-	assert.NotContains(t, f.client.lastResolvedEnv, swItemA)
+	testutil.AssertEnvMapNotContainsKey(t, f.client.lastResolvedEnv, swItemA)
 
 	assert.Equal(t, []string{swWarning(swItemA+" (project)", "started")}, lifecycleWarnings(t, rec.Body.Bytes()))
 	assertOneSkipLine(t, f.logs, f.agent.ID, PurposeDispatch, []skippedSecretLogItem{{swItemA, "project", skipClassAccess}})
@@ -437,7 +438,7 @@ func TestSkippedSecretWarning_DispatchAgentRestartVerb(t *testing.T) {
 	assert.Contains(t, sentSecretNames(f.client.lastRestartExtras.ResolvedSecrets), swItemB, "the restart request carries B")
 	assert.NotContains(t, sentSecretNames(f.client.lastRestartExtras.ResolvedSecrets), swItemA)
 	assert.Equal(t, swItemBValue, f.client.lastRestartResolvedEnv[swItemB])
-	assert.NotContains(t, f.client.lastRestartResolvedEnv, swItemA)
+	testutil.AssertEnvMapNotContainsKey(t, f.client.lastRestartResolvedEnv, swItemA)
 
 	assert.Equal(t, []string{swWarning(swItemA+" (project)", "restarted")}, warns.Warnings())
 	assertOneSkipLine(t, f.logs, f.agent.ID, PurposeRestart, []skippedSecretLogItem{{swItemA, "project", skipClassAccess}})

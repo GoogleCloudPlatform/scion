@@ -25,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -99,8 +100,8 @@ func TestApplyAgentUpdate_AutoExposeUntouchedSave(t *testing.T) {
 			updated := patchAndReload(t, srv, s, agent.ID, body(t))
 
 			assert.Equal(t, "true", updated.AppliedConfig.Env[aePorts], "project-derived value must survive the save")
-			assert.NotContains(t, inlineEnv(updated), aePorts, "a derived value must not become explicit")
-			assert.NotContains(t, createInputsEnv(updated), aePorts, "an untouched control records nothing in CreateInputs")
+			testutil.AssertEnvMapNotContainsKey(t, inlineEnv(updated), aePorts, "a derived value must not become explicit")
+			testutil.AssertEnvMapNotContainsKey(t, createInputsEnv(updated), aePorts, "an untouched control records nothing in CreateInputs")
 		})
 	}
 }
@@ -133,8 +134,8 @@ func TestApplyAgentUpdate_AutoExposeRowEditKeepsDerivedValue(t *testing.T) {
 
 			assert.Equal(t, tc.want, updated.AppliedConfig.Env[aePorts])
 			assert.Equal(t, "bar", updated.AppliedConfig.Env["FOO"])
-			assert.NotContains(t, inlineEnv(updated), aePorts)
-			assert.Equal(t, map[string]string{"FOO": "bar"}, createInputsEnv(updated))
+			testutil.AssertEnvMapNotContainsKey(t, inlineEnv(updated), aePorts)
+			testutil.AssertEnvMapEqual(t, map[string]string{"FOO": "bar"}, createInputsEnv(updated))
 		})
 	}
 }
@@ -233,7 +234,7 @@ func TestApplyAgentUpdate_AutoExposeToggleIsExplicit(t *testing.T) {
 
 			assert.Equal(t, tc.send, updated.AppliedConfig.Env[aePorts])
 			assert.Equal(t, tc.send, inlineEnv(updated)[aePorts])
-			assert.Equal(t, map[string]string{aePorts: tc.send}, createInputsEnv(updated))
+			testutil.AssertEnvMapEqual(t, map[string]string{aePorts: tc.send}, createInputsEnv(updated))
 
 			// A later save that does not touch the control keeps it.
 			after := patchAndReload(t, srv, s, agent.ID, configureRowEditBody(t))
@@ -280,7 +281,7 @@ func TestApplyAgentUpdate_AutoExposeToggleOverHubStampIsExplicit(t *testing.T) {
 			}))
 
 			assert.Equal(t, "true", updated.AppliedConfig.Env[aePorts])
-			assert.Equal(t, map[string]string{aePorts: "true"}, createInputsEnv(updated),
+			testutil.AssertEnvMapEqual(t, map[string]string{aePorts: "true"}, createInputsEnv(updated),
 				"a value equal to the hub stamp is still the user's explicit choice")
 		})
 	}
@@ -308,7 +309,7 @@ func TestApplyAgentUpdate_AutoExposeHubStampIsNotExplicitOnRowEdit(t *testing.T)
 			updated := patchAndReload(t, srv, s, agent.ID, configureRowEditBody(t))
 
 			assert.Equal(t, "false", updated.AppliedConfig.Env[aePorts], "the project tier must win over a hub stamp")
-			assert.Equal(t, map[string]string{"FOO": "bar"}, createInputsEnv(updated))
+			testutil.AssertEnvMapEqual(t, map[string]string{"FOO": "bar"}, createInputsEnv(updated))
 		})
 	}
 }
@@ -328,7 +329,7 @@ func TestApplyAgentUpdate_AutoExposeProjectLookupFailure(t *testing.T) {
 
 	assert.Equal(t, "true", updated.AppliedConfig.Env[aePorts], "the old value is kept, not re-derived from the project")
 	assert.Equal(t, "bar", updated.AppliedConfig.Env["FOO"])
-	assert.Equal(t, map[string]string{"FOO": "bar"}, createInputsEnv(updated))
+	testutil.AssertEnvMapEqual(t, map[string]string{"FOO": "bar"}, createInputsEnv(updated))
 }
 
 // TestApplyAgentUpdate_AutoExposeClearedListReplacesPrevious pins that an
@@ -376,7 +377,7 @@ func TestApplyAgentUpdate_PatchEnvDoesNotAliasInline(t *testing.T) {
 	})
 	updated := patchAndReload(t, srv, s, agent.ID, configureRowEditBody(t))
 	assert.Equal(t, "true", updated.AppliedConfig.Env[aePorts])
-	assert.Equal(t, map[string]string{"TEMPLATE_KEY": "x", "FOO": "bar"}, inlineEnv(updated))
+	testutil.AssertEnvMapEqual(t, map[string]string{"TEMPLATE_KEY": "x", "FOO": "bar"}, inlineEnv(updated))
 }
 
 func TestDiffExplicitEnvKeys(t *testing.T) {

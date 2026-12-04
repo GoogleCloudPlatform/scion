@@ -202,8 +202,8 @@ func TestReincarnateMoveStartCarriesProvisionGatheredEnv(t *testing.T) {
 		require.NoError(t, m.d.DispatchAgentStart(ctx, m.agent, "task", false))
 		require.True(t, m.client.startCalled)
 
-		assert.NotContains(t, m.client.lastResolvedEnv, "GOOGLE_CLOUD_PROJECT")
-		assert.NotContains(t, m.client.lastResolvedEnv, "GOOGLE_CLOUD_REGION")
+		testutil.AssertEnvMapNotContainsKey(t, m.client.lastResolvedEnv, "GOOGLE_CLOUD_PROJECT")
+		testutil.AssertEnvMapNotContainsKey(t, m.client.lastResolvedEnv, "GOOGLE_CLOUD_REGION")
 	})
 }
 
@@ -241,7 +241,7 @@ func TestPlainResumeCarriesCreateGatheredAsNeededEnv(t *testing.T) {
 	env := m.client.lastResolvedEnv
 	assert.Equal(t, "vertex-project-value", env["GOOGLE_CLOUD_PROJECT"])
 	assert.Equal(t, "vertex-location-value", env["GOOGLE_CLOUD_REGION"], "the alternative secret name fills the canonical key")
-	assert.NotContains(t, env, "UNRELATED_AS_NEEDED_SECRET", "unrelated as_needed secrets must not be admitted on resume")
+	testutil.AssertEnvMapNotContainsKey(t, env, "UNRELATED_AS_NEEDED_SECRET", "unrelated as_needed secrets must not be admitted on resume")
 	for _, s := range m.client.lastStartResolvedSecrets {
 		assert.NotEqual(t, "UNRELATED_AS_NEEDED_SECRET", s.Target, "unrelated as_needed secret must not be delivered in resolved secrets")
 	}
@@ -314,7 +314,7 @@ func TestPlainResumeResolvesRotatedAndSkipsDeletedAsNeededEnv(t *testing.T) {
 		require.NoError(t, m.d.DispatchAgentStart(ctx, reloaded, "", true))
 		require.True(t, m.client.startCalled)
 		assert.Equal(t, "vertex-project-value", m.client.lastResolvedEnv["GOOGLE_CLOUD_PROJECT"])
-		assert.NotContains(t, m.client.lastResolvedEnv, "GOOGLE_CLOUD_REGION")
+		testutil.AssertEnvMapNotContainsKey(t, m.client.lastResolvedEnv, "GOOGLE_CLOUD_REGION")
 		for _, s := range m.client.lastStartResolvedSecrets {
 			assert.NotEqual(t, "GOOGLE_CLOUD_REGION", s.Target)
 		}
@@ -566,7 +566,7 @@ func assertReincarnateStartAuthorizesGatheredEnv(t *testing.T, prefix string, ru
 			run(t, m)
 
 			assert.Equal(t, "vertex-project-value", m.client.lastResolvedEnv["GOOGLE_CLOUD_PROJECT"], "the admitted item is delivered")
-			assert.NotContains(t, m.client.lastResolvedEnv, "GOOGLE_CLOUD_REGION", "the refused item is not delivered")
+			testutil.AssertEnvMapNotContainsKey(t, m.client.lastResolvedEnv, "GOOGLE_CLOUD_REGION", "the refused item is not delivered")
 			for _, s := range m.client.lastStartResolvedSecrets {
 				assert.NotEqual(t, "GOOGLE_CLOUD_REGION", s.Target, "the refused item is not delivered as a secret either")
 			}

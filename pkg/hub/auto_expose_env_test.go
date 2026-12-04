@@ -179,8 +179,8 @@ func TestCreateAgent_AppliedEnvDoesNotAliasInlineEnv(t *testing.T) {
 		requestEnv:  map[string]string{"OTHER": "x"},
 	})
 
-	assert.Equal(t, map[string]string{"OTHER": "x"}, inlineEnv(ag), "InlineConfig.Env")
-	assert.Equal(t, map[string]string{"OTHER": "x"}, createInputsEnv(ag), "CreateInputs.InlineConfig.Env")
+	testutil.AssertEnvMapEqual(t, map[string]string{"OTHER": "x"}, inlineEnv(ag), "InlineConfig.Env")
+	testutil.AssertEnvMapEqual(t, map[string]string{"OTHER": "x"}, createInputsEnv(ag), "CreateInputs.InlineConfig.Env")
 	testutil.AssertEnvMapEqual(t, map[string]string{"OTHER": "x", aeKey: "true"}, ag.AppliedConfig.Env, "AppliedConfig.Env")
 }
 
