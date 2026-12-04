@@ -39,6 +39,10 @@ const (
 	HeaderPricingConfigValid = "X-Scion-Pricing-Config-Valid"
 
 	errCodePayloadTooLarge = "payload_too_large"
+
+	// maxLoggedDiffKeys caps the number of added/changed/removed keys included
+	// per section in the import audit log line.
+	maxLoggedDiffKeys = 50
 )
 
 // ImportDiffSection summarizes added, changed, removed, and unchanged entries
@@ -213,9 +217,15 @@ func (h *Handlers) importConfig(w http.ResponseWriter, r *http.Request, caller C
 		"overrides_added", diff.Overrides.Added,
 		"overrides_changed", diff.Overrides.Changed,
 		"overrides_removed", diff.Overrides.Removed,
+		"overrides_added_keys", cappedQuotedKeys(diff.Overrides.AddedKeys, maxLoggedDiffKeys),
+		"overrides_changed_keys", cappedQuotedKeys(diff.Overrides.ChangedKeys, maxLoggedDiffKeys),
+		"overrides_removed_keys", cappedQuotedKeys(diff.Overrides.RemovedKeys, maxLoggedDiffKeys),
 		"aliases_added", diff.Aliases.Added,
 		"aliases_changed", diff.Aliases.Changed,
 		"aliases_removed", diff.Aliases.Removed,
+		"aliases_added_keys", cappedQuotedKeys(diff.Aliases.AddedKeys, maxLoggedDiffKeys),
+		"aliases_changed_keys", cappedQuotedKeys(diff.Aliases.ChangedKeys, maxLoggedDiffKeys),
+		"aliases_removed_keys", cappedQuotedKeys(diff.Aliases.RemovedKeys, maxLoggedDiffKeys),
 		"actor_id", caller.UserID,
 	)
 
@@ -459,6 +469,26 @@ func optStrEqual(a, b *string) bool {
 		return false
 	}
 	return *a == *b
+}
+
+func cappedQuotedKeys(keys []string, limit int) []string {
+	if len(keys) == 0 || limit <= 0 {
+		return nil
+	}
+	n := len(keys)
+	truncated := 0
+	if n > limit {
+		truncated = n - limit
+		n = limit
+	}
+	out := make([]string, 0, n+1)
+	for i := 0; i < n; i++ {
+		out = append(out, strconv.Quote(keys[i]))
+	}
+	if truncated > 0 {
+		out = append(out, fmt.Sprintf("... (+%d more)", truncated))
+	}
+	return out
 }
 
 func cloneStringPtr(p *string) *string {

@@ -21,6 +21,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -535,4 +537,66 @@ func TestHandlers_Import_DryRunStaleIfMatchReturns412(t *testing.T) {
 
 	rec := doRawPricingReq(t, h.HandleImport, http.MethodPost, "/api/v1/admin/pricing/import?dry_run=true", validDoc, map[string]string{"If-Match": `"rev-99"`})
 	assert.Equal(t, http.StatusPreconditionFailed, rec.Code)
+}
+
+func TestCappedQuotedKeys(t *testing.T) {
+	assert.Nil(t, cappedQuotedKeys(nil, 50))
+	assert.Equal(t, []string{`"a"`, `"b\tc"`}, cappedQuotedKeys([]string{"a", "b\tc"}, 50))
+
+	many := make([]string, 55)
+	for i := range many {
+		many[i] = fmt.Sprintf("key-%02d", i)
+	}
+	got := cappedQuotedKeys(many, 50)
+	require.Len(t, got, 51)
+	assert.Equal(t, `"key-00"`, got[0])
+	assert.Equal(t, `"key-49"`, got[49])
+	assert.Equal(t, "... (+5 more)", got[50])
+}
+
+func TestHandlers_Import_LogsCappedQuotedKeysWithActorAndRevision(t *testing.T) {
+	h, _ := newTestPricingHandlers(t)
+
+	var logBuf bytes.Buffer
+	orig := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(orig) })
+
+	// Import 1: add an override and an alias.
+	doc1 := []byte(`{
+		"format":"scion.pricing-config",
+		"version":1,
+		"overrides":[{
+			"model_key":"claude-sonnet-4-6",
+			"provider":"anthropic",
+			"effective_from":"2026-12-01T00:00:00Z",
+			"input_per_1m":"3.00",
+			"output_per_1m":"15.00"
+		}],
+		"aliases":[{
+			"alias":"audit-alias",
+			"model_key":"claude-sonnet-4-6"
+		}]
+	}`)
+	rec := doRawPricingReq(t, h.HandleImport, http.MethodPost, "/api/v1/admin/pricing/import", doc1, map[string]string{"If-Match": `"rev-0"`})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// Parse the JSON log line for "pricing config imported".
+	var found map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(logBuf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var entry map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &entry))
+		if entry["msg"] == "pricing config imported" {
+			found = entry
+		}
+	}
+	require.NotNil(t, found, "expected 'pricing config imported' log entry, got: %s", logBuf.String())
+	assert.Equal(t, "admin-user-1", found["actor_id"])
+	assert.Equal(t, float64(1), found["pricing_revision"])
+	assert.Equal(t, float64(0), found["previous_revision"])
+	assert.Equal(t, []any{`"claude-sonnet-4-6|default|0|100|2026-12-01T00:00:00Z"`}, found["overrides_added_keys"])
+	assert.Equal(t, []any{`"audit-alias"`}, found["aliases_added_keys"])
 }
