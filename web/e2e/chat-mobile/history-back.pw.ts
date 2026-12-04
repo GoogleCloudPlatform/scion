@@ -196,6 +196,19 @@ test.describe('horizontal drags never navigate browser history', () => {
       md.prepend(pre);
       pre.scrollIntoView({ block: 'center' });
       (window as unknown as { __wide: HTMLElement }).__wide = pre;
+      return true;
+    });
+    expect(box, 'the code block was placed').not.toBeNull();
+    // Let chat-thread's ResizeObserver bottom-pin settle after the message
+    // grew taller, then measure the code block's settled viewport rect.
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+        )
+    );
+    const preBox = await page.evaluate(() => {
+      const pre = (window as unknown as { __wide: HTMLElement }).__wide;
       const r = pre.getBoundingClientRect();
       return {
         left: r.left,
@@ -206,13 +219,12 @@ test.describe('horizontal drags never navigate browser history', () => {
         scrollable: pre.scrollWidth > pre.clientWidth,
       };
     });
-    expect(box, 'the code block was placed').not.toBeNull();
-    expect(box!.overflowX, 'the code block is its own sideways scroller').toBe('auto');
-    expect(box!.scrollable, 'the long line overflows the code block').toBe(true);
+    expect(preBox.overflowX, 'the code block is its own sideways scroller').toBe('auto');
+    expect(preBox.scrollable, 'the long line overflows the code block').toBe(true);
     await watchForNavigation(page);
-    const y = box!.top + box!.height / 2;
+    const y = preBox.top + preBox.height / 2;
     // Drag leftward across the block, then back rightward.
-    await touchSwipe(page, box!.left + box!.width - 20, y, box!.left + 40, y, 8, 400);
+    await touchSwipe(page, preBox.left + preBox.width - 20, y, preBox.left + 40, y, 8, 400);
     await page.waitForTimeout(SETTLE_MS);
     const scrolled = await page.evaluate(
       () => (window as unknown as { __wide: HTMLElement }).__wide.scrollLeft
@@ -224,7 +236,7 @@ test.describe('horizontal drags never navigate browser history', () => {
     // start: nothing is left to scroll, and that drag must not fall through
     // to history navigation either.
     for (let i = 0; i < 2; i++) {
-      await touchSwipe(page, box!.left + 40, y, box!.left + box!.width - 20, y, 8, 400);
+      await touchSwipe(page, preBox.left + 40, y, preBox.left + preBox.width - 20, y, 8, 400);
       await page.waitForTimeout(SETTLE_MS);
     }
     expect(

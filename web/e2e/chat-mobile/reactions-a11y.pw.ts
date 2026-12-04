@@ -352,8 +352,11 @@ test('desktop: keyboard picker navigation, chip toggle, and axe clean (light & d
   expect(reactionCalls[0].method).toBe('DELETE');
   await expect(thumbChip).toHaveAttribute('aria-pressed', 'false');
 
-  // Keyboard open picker from toolbar trigger.
-  const trigger = liveMsg.locator('.msg-react-btn');
+  // Left-aligned/agent bubbles omit the inline toolbar react button (ptone/scion#10932)
+  // and open the chip picker via the trailing add-chip (and the 4x3 grid in the desktop
+  // context menu).
+  await expect(liveMsg.locator('.msg-react-btn')).toHaveCount(0);
+  const trigger = liveMsg.locator('.reaction-add-chip');
   await expect(trigger).toHaveAttribute('aria-haspopup', 'grid');
   await expect(trigger).toHaveAttribute('aria-expanded', 'false');
   await trigger.focus();
@@ -387,6 +390,15 @@ test('desktop: keyboard picker navigation, chip toggle, and axe clean (light & d
   await expect(trigger).toBeFocused();
   await expect.poll(() => reactionCalls.length).toBe(2);
   expect(reactionCalls[1].method).toBe('PUT');
+
+  // Desktop context menu includes the 4x3 quick-reaction grid at the bottom and passes axe.
+  await liveMsg.locator('.msg-actions').click();
+  const ctxReactions = page.locator('.context-menu .context-menu-reactions');
+  await expect(ctxReactions).toBeVisible();
+  await expect(ctxReactions.locator('.context-menu-react-btn')).toHaveCount(12);
+  await assertNoSeriousAxeViolations(page, 'desktop dark with context menu reactions open');
+  await page.keyboard.press('Escape');
+  await expect(ctxReactions).toHaveCount(0);
 });
 
 test('desktop: read-only member sees disabled chips and passes axe', async ({
