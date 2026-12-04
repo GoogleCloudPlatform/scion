@@ -648,6 +648,16 @@ func TestNotificationDispatcher_ProjectSubscriptionDedupIsPerAgent(t *testing.T)
 		return out
 	}
 
+	// Agent B enters waiting_for_input before Agent A's notification is stored,
+	// so B's ActivitySince <= A's notification CreatedAt. Without per-agent
+	// scoping in GetLastNotification, A's notification would be returned as
+	// lastNotif for B and activityEnteredAfter would return false, suppressing B.
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, secondAgent.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityWaitingForInput),
+		Message:  "Question from B",
+	}))
+
 	// Agent A asks a question -> notified.
 	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
 		Phase:    string(state.PhaseRunning),
@@ -657,13 +667,21 @@ func TestNotificationDispatcher_ProjectSubscriptionDedupIsPerAgent(t *testing.T)
 	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
 	require.Eventually(t, func() bool { return len(callsFor(env.watched.Slug)) == 1 }, 2*time.Second, 5*time.Millisecond)
 
-	// Agent B asks a question on the same project subscription -> must ALSO notify (not suppressed by A).
-	require.NoError(t, env.store.UpdateAgentStatus(ctx, secondAgent.ID, store.AgentStatusUpdate{
-		Phase:    string(state.PhaseRunning),
-		Activity: string(state.ActivityWaitingForInput),
-		Message:  "Question from B",
-	}))
-	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, secondAgent.ID))
+	// Confirm B's waiting_for_input entry is not after A's stored notification
+	// CreatedAt, so the WAITING_FOR_INPUT step independently requires per-agent
+	// scoping rather than passing via per-period timestamp comparison.
+	aNotif, err := env.store.GetLastNotification(ctx, projectSub.ID, env.watched.ID)
+	require.NoError(t, err)
+	require.NotNil(t, aNotif)
+	secondFresh := mustGetAgent(t, env.store, secondAgent.ID)
+	require.NotNil(t, secondFresh.ActivitySince)
+	require.False(t, secondFresh.ActivitySince.After(aNotif.CreatedAt),
+		"precondition: agent B's ActivitySince (%v) must not be after agent A's notification CreatedAt (%v)",
+		*secondFresh.ActivitySince, aNotif.CreatedAt)
+
+	// Agent B's waiting_for_input event arrives on the same project subscription
+	// -> must ALSO notify (not suppressed by A).
+	env.pub.PublishAgentStatus(ctx, secondFresh)
 	require.Eventually(t, func() bool { return len(callsFor(secondAgent.Slug)) == 1 }, 2*time.Second, 5*time.Millisecond)
 
 	// Unchanged repeats from A and B stay deduplicated independently.
