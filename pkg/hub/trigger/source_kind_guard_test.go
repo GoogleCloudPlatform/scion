@@ -214,6 +214,7 @@ var allowedJiraLiteralOrConstFiles = map[string]string{
 	"pkg/hub/handlers_jira.go":           "Jira site configuration handler",
 	"pkg/hub/handlers_jira_links.go":     "Jira project links subroute prefix",
 	"pkg/hub/handlers_projects_core.go":  "Project /jira subroute dispatch",
+	"pkg/hub/jira_token_delivery.go":     "Jira credential injector provider name",
 	"pkg/hub/operational_settings.go":    "Jira opsettings section registration",
 	"pkg/hub/project_subroutes.go":       "Project /jira subroute allowlist",
 	"pkg/hub/test_admin_policy.go":       "Test-admin policy Jira opsettings section",
