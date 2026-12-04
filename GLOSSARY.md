@@ -665,6 +665,32 @@ A durable, atomic per-`(trigger_id, action_index, subject)` lease (`trigger_subj
 _Avoid_: subject lock, dedup lock
 _See also_: Trigger, Fire
 
+**GitHub command** (triggers):
+An `@<app-slug> /<name> [args]` mention in an issue, pull request, or review comment (also accepting configured `command_mention_aliases`). The GitHub source parses it into `command` and `command_args` event attributes, and the **Project GitHub page**'s Commands table configures what each GitHub command does (including dispatching an **Installation agent**).
+<!-- TODO(M6): cross-reference Installation agent definition in GLOSSARY.md after ptone/scion#9837 -->
+_Avoid_: bare "command" (collides with **Command request**), slash command
+_See also_: Project GitHub page, Trigger, Source
+
+**Primary project** (GitHub):
+The project a Hub admin pins (`PUT /api/v1/github-app/repo-routing/{owner}/{repo}`) to receive GitHub events for a repository when several projects share it. Without one, events fan out to every associated project.
+_Avoid_: main project, default project
+_See also_: Project, Source, Project GitHub page
+
+**Extra read-only repository**:
+A repository in the same GitHub App installation account that a project lists (up to 20, behind `hub.github_extra_repos` and governed by `server.github_app.extra_repos_policy`) so its agents and Hub-side `gh://` skill resolution can read it with a separate read-only installation token.
+_Avoid_: sibling token, secondary repo
+_See also_: Project GitHub page, Project
+
+**Project GitHub page**:
+The per-project page (`/projects/{id}/github`) with **Automation**, **Agent access**, and **Connection** tabs. It is the only place GitHub automation is configured (GitHub rules on the project **Triggers** page are read-only and link back here).
+_Avoid_: GitHub settings card
+_See also_: GitHub command, Extra read-only repository, Primary project
+
+**App-shaped source** (triggers):
+A trigger **Source** backed by an installed provider app (GitHub today) that shares the `pkg/hub/trigger/source` seams: installation tenancy, a shared webhook route, and provider actions.
+_Avoid_: integration source
+_See also_: Source, Trigger, Action
+
 ## Observability
 
 Scion produces two distinct families of metrics. They serve different audiences, use different prefixes, and flow through different pipelines — but both export to the same Cloud Monitoring backend.

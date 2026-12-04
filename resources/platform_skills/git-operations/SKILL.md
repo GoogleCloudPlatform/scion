@@ -51,3 +51,7 @@ After rebasing a deletion, **grep for the deleted name**. Any inbound-reference 
 
 - **Bypass interactive editors with `GIT_EDITOR=true`:** Use `GIT_EDITOR=true git rebase --continue` (or `--no-edit` on `commit`/`merge`). Do **not** rely on `git -c core.editor=true <subcommand>` — agent harnesses often export `GIT_EDITOR=false` in command subshells, which overrides `-c core.editor` and aborts the command.
 - **Keep disallowed keys out of `.git/config`:** Never write `core.editor`, `core.hooksPath`, or other command-running/credential keys into repository git config; Runtime Brokers refuse to start or resume an agent whose checkout sets unallowed repository config keys. Pass non-editor options per command (`git -c <key>=<val> <subcommand>`).
+
+## Extra Read-Only Repositories
+
+If your project lists extra read-only repositories, `git clone https://<host>/<owner>/<repo>` (as well as `git fetch` and `git submodule update`) works for them through the git credential helper using a separate read-only token (`contents: read`). You cannot push to extra read-only repositories, and `gh` uses only the project repository's token.

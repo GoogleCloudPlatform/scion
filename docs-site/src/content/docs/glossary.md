@@ -392,7 +392,23 @@ A project-scoped automation rule (`scion trigger`) attached to a **Source** that
 The Hub-executed operation a **Trigger** or **Schedule** performs when it fires (`message`, `dispatch_agent`, or `exec`), sharing one fire core and recorded-authority check. Stage 1 triggers authorize `message` actions.
 
 ### Fire (triggers / schedules)
-One execution attempt of a **Trigger** for a specific **Event** (unique per `(event_id, trigger_id)`), or one execution of a **Schedule**. Moves from `firing` to a terminal status (`fired`, `skipped`, `failed`, or `refused`), visible via `scion trigger history`.
+One execution attempt of a **Trigger** for a specific **Event** (unique per `(event_id, trigger_id, action_index)`), or one execution of a **Schedule**. Moves from `firing` (or `waiting` / `coalescing` / `deferred`) to a terminal status (`fired`, `skipped`, `failed`, `refused`, or `expired`), visible via `scion trigger history`.
+
+### GitHub command (triggers)
+An `@<app-slug> /<name> [args]` mention in an issue, pull request, or review comment (also accepting configured `command_mention_aliases`). The GitHub source parses it into `command` and `command_args` event attributes, and the **Project GitHub page**'s Commands table configures what each GitHub command does (including dispatching an **Installation agent**). Avoid bare "command" (which collides with **Command request**) or "slash command".
+<!-- TODO(M6): link to Installation agent entry after ptone/scion#9837 -->
+
+### Primary project (GitHub)
+The project a Hub admin pins (`PUT /api/v1/github-app/repo-routing/{owner}/{repo}`) to receive GitHub events for a repository when several projects share it. Without one, events fan out to every associated project. Avoid "main project" or "default project".
+
+### Extra read-only repository
+A repository in the same GitHub App installation account that a project lists (up to 20, behind `hub.github_extra_repos` and governed by `server.github_app.extra_repos_policy`) so its agents and Hub-side `gh://` skill resolution can read it with a separate read-only installation token. Avoid "sibling token" or "secondary repo".
+
+### Project GitHub page
+The per-project page (`/projects/{id}/github`) with **Automation**, **Agent access**, and **Connection** tabs. It is the only place GitHub automation is configured (GitHub rules on the project **Triggers** page are read-only and link back here). Avoid "GitHub settings card".
+
+### App-shaped source (triggers)
+A trigger **Source** backed by an installed provider app (GitHub today) that shares the `pkg/hub/trigger/source` seams: installation tenancy, a shared webhook route, and provider actions. Avoid "integration source".
 
 ## Observability
 
