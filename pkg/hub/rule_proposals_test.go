@@ -1662,4 +1662,3 @@ func TestRuleProposals_ApproveRejectRefusalMatrix(t *testing.T) {
 		assert.Equal(t, http.StatusMethodNotAllowed, rr.Code, "flag-on 405 %s %s: %s", c.method, c.path, rr.Body.String())
 	}
 }
-

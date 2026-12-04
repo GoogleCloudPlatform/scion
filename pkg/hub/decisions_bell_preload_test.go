@@ -711,7 +711,6 @@ func TestExpandDecisionBellTopic_AuthzParityMatrix(t *testing.T) {
 	t.Run("admin_tier_disabled", func(t *testing.T) { runMatrix(t, false) })
 }
 
-
 // TestExpandDecisionBellTopic_QueryCountConstantInMembers implements design §7
 // item 4: asserts that SQL query count for topic expansion at 50 members equals
 // that at 300 members (for both direct and group-bound topologies), stays

@@ -47,11 +47,11 @@ func (withStoreStubAttestor) AncestryIsHubAttested(principal.Identity) bool { re
 
 type withStoreStubCallers struct{}
 
-func (withStoreStubCallers) Identity(context.Context) principal.Identity        { return nil }
-func (withStoreStubCallers) User(context.Context) principal.UserIdentity        { return nil }
-func (withStoreStubCallers) Broker(context.Context) principal.BrokerIdentity    { return nil }
-func (withStoreStubCallers) ViewAsMember(context.Context) (string, bool)        { return "", false }
-func (withStoreStubCallers) Route(context.Context) string                       { return "" }
+func (withStoreStubCallers) Identity(context.Context) principal.Identity     { return nil }
+func (withStoreStubCallers) User(context.Context) principal.UserIdentity     { return nil }
+func (withStoreStubCallers) Broker(context.Context) principal.BrokerIdentity { return nil }
+func (withStoreStubCallers) ViewAsMember(context.Context) (string, bool)     { return "", false }
+func (withStoreStubCallers) Route(context.Context) string                    { return "" }
 
 type withStoreStubIdentities struct{}
 

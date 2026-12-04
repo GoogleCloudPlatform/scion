@@ -1232,4 +1232,3 @@ func TestDelegationCeiling_CrossProjectChainDenied(t *testing.T) {
 	assert.True(t, decisionQ.Allowed,
 		"parent agent operating in its own project Q should be allowed (sanity check)")
 }
-

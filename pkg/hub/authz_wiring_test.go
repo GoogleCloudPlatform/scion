@@ -26,7 +26,6 @@ func (s *Server) setDevLocalAuthorityEnabled(enabled bool) {
 	s.devLocalAuthority.Store(enabled)
 }
 
-
 // Test-only hub seam wrappers for unit tests that call internal authz helpers
 // directly without an *AuthzService instance.
 func agentScopeRestriction(agent AgentIdentity, resource Resource) Restriction {

@@ -299,7 +299,6 @@ func TestProgeny_ListAndPointReadConsistent(t *testing.T) {
 	}
 }
 
-
 // Through Decide, an owner lookup error and an agent-owned source whose
 // root user is suspended each reject the progeny candidate as
 // source_inactive, while the active controls are admitted.

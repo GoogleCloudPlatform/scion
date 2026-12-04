@@ -961,4 +961,3 @@ func TestBindingScopeIndex_RandomKernelParity(t *testing.T) {
 		require.Equal(t, want, got, "iter %d mismatch pid=%q perm=%q res=%+v", iter, pid, perm, res)
 	}
 }
-

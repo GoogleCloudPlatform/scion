@@ -1549,7 +1549,6 @@ func TestDispatchDelivery_LocalSelectionMatchesResolve(t *testing.T) {
 	}
 }
 
-
 // TestDeliverySelector_AdmissionMemoKeepsDeny: a denied admission walk is
 // memoized too. The first item stores the deny with its cause, and every
 // later item under the same permission in that selection is denied with the

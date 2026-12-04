@@ -35,9 +35,9 @@ type matAssocStubAgentIdentity struct {
 	agent *store.Agent
 }
 
-func (s *matAssocStubAgentIdentity) ID() string                         { return s.agent.ID }
-func (s *matAssocStubAgentIdentity) Type() string                       { return "agent" }
-func (s *matAssocStubAgentIdentity) ProjectID() string                  { return s.agent.ProjectID }
+func (s *matAssocStubAgentIdentity) ID() string                          { return s.agent.ID }
+func (s *matAssocStubAgentIdentity) Type() string                        { return "agent" }
+func (s *matAssocStubAgentIdentity) ProjectID() string                   { return s.agent.ProjectID }
 func (s *matAssocStubAgentIdentity) Scopes() []principal.AgentTokenScope { return nil }
 func (s *matAssocStubAgentIdentity) HasScope(principal.AgentTokenScope) bool {
 	return false

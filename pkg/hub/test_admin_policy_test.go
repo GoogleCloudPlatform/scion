@@ -967,7 +967,6 @@ func TestTestAdminPolicy_SecretValueReadsDenied(t *testing.T) {
 	}
 }
 
-
 // Review RN2: adding a deny-classified permission to a custom role that
 // is already bound to a human (PUT /api/v1/admin/roles/{id}) is refused to
 // both admin kinds; a human super-admin may.
