@@ -26,6 +26,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -920,5 +921,135 @@ func TestSystemCheck_RuntimeDaemonReachability(t *testing.T) {
 		assert.Equal(t, "pass", rt.Status)
 		assert.Equal(t, "detected runtime: docker", rt.Message)
 		assert.True(t, resp.Ready)
+	})
+}
+
+func TestHandleSystemCheck_GitVersionUpgradeReflectedOnRecheck(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake git binary requires unix")
+	}
+
+	writeFakeGit := func(t *testing.T, dir, version string) string {
+		t.Helper()
+		path := filepath.Join(dir, "git")
+		script := fmt.Sprintf("#!/bin/sh\necho 'git version %s'\n", version)
+		require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
+		return path
+	}
+
+	findGit := func(t *testing.T, results []DiagnosticResult) DiagnosticResult {
+		t.Helper()
+		for _, r := range results {
+			if r.Name == "git" {
+				return r
+			}
+		}
+		t.Fatalf("no git diagnostic in results: %+v", results)
+		return DiagnosticResult{}
+	}
+
+	setupHome := func(t *testing.T) {
+		t.Helper()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		globalDir := filepath.Join(home, ".scion")
+		require.NoError(t, os.MkdirAll(globalDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte("schema_version: \"1\"\n"), 0o644))
+	}
+
+	stubRuntime := func(t *testing.T) {
+		t.Helper()
+		restore := config.OverrideRuntimeDetection(
+			func(bin string) (string, error) {
+				if bin == "docker" {
+					return "/usr/bin/docker", nil
+				}
+				return "", errors.New("not found")
+			},
+			func(bin string, args []string) error {
+				if bin == "docker" {
+					return nil
+				}
+				return errors.New("not found")
+			},
+		)
+		t.Cleanup(restore)
+	}
+
+	t.Run("upgrading git earlier in PATH updates both git diagnostic and gitVersionOK on re-check", func(t *testing.T) {
+		srv, _ := testWorkstationServer(t)
+		setupHome(t)
+		stubRuntime(t)
+
+		brewDir := t.TempDir()
+		sysDir := t.TempDir()
+		writeFakeGit(t, sysDir, "2.39.5")
+		t.Setenv("SCION_GIT_BINARY", "")
+		t.Setenv("PATH", brewDir+string(os.PathListSeparator)+sysDir)
+
+		// Initial check: only old system git 2.39.5 exists.
+		rec1 := doWorkstationRequest(t, srv, http.MethodGet, "/api/v1/system/check", nil)
+		require.Equal(t, http.StatusOK, rec1.Code, rec1.Body.String())
+		var check1 systemCheckResponse
+		require.NoError(t, json.Unmarshal(rec1.Body.Bytes(), &check1))
+
+		git1 := findGit(t, check1.Results)
+		assert.Equal(t, "pass", git1.Status)
+		assert.Equal(t, "git version 2.39.5", git1.Message)
+		assert.Equal(t, "2.39.5", check1.GitVersion)
+		assert.False(t, check1.GitVersionOK)
+
+		statusRec1 := doWorkstationRequest(t, srv, http.MethodGet, "/api/v1/system/status", nil)
+		require.Equal(t, http.StatusOK, statusRec1.Code, statusRec1.Body.String())
+		var status1 OnboardingStatus
+		require.NoError(t, json.Unmarshal(statusRec1.Body.Bytes(), &status1))
+		assert.Equal(t, "2.39.5", status1.GitVersion)
+		assert.False(t, status1.GitVersionOK)
+
+		// Simulate `brew install git` placing 2.56.0 into brewDir (earlier in PATH).
+		writeFakeGit(t, brewDir, "2.56.0")
+
+		// Re-check: both /api/v1/system/check and /api/v1/system/status see 2.56.0.
+		rec2 := doWorkstationRequest(t, srv, http.MethodGet, "/api/v1/system/check", nil)
+		require.Equal(t, http.StatusOK, rec2.Code, rec2.Body.String())
+		var check2 systemCheckResponse
+		require.NoError(t, json.Unmarshal(rec2.Body.Bytes(), &check2))
+
+		git2 := findGit(t, check2.Results)
+		assert.Equal(t, "pass", git2.Status)
+		assert.Equal(t, "git version 2.56.0", git2.Message)
+		assert.Equal(t, "2.56.0", check2.GitVersion)
+		assert.True(t, check2.GitVersionOK)
+
+		statusRec2 := doWorkstationRequest(t, srv, http.MethodGet, "/api/v1/system/status", nil)
+		require.Equal(t, http.StatusOK, statusRec2.Code, statusRec2.Body.String())
+		var status2 OnboardingStatus
+		require.NoError(t, json.Unmarshal(statusRec2.Body.Bytes(), &status2))
+		assert.Equal(t, "2.56.0", status2.GitVersion)
+		assert.True(t, status2.GitVersionOK)
+	})
+
+	t.Run("SCION_GIT_BINARY override is honored consistently by system check and status", func(t *testing.T) {
+		srv, _ := testWorkstationServer(t)
+		setupHome(t)
+		stubRuntime(t)
+
+		sysDir := t.TempDir()
+		overrideDir := t.TempDir()
+		writeFakeGit(t, sysDir, "2.39.5")
+		overrideGit := writeFakeGit(t, overrideDir, "2.56.0")
+		t.Setenv("PATH", sysDir)
+		t.Setenv("SCION_GIT_BINARY", overrideGit)
+
+		rec := doWorkstationRequest(t, srv, http.MethodGet, "/api/v1/system/check", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var check systemCheckResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &check))
+
+		gitDiag := findGit(t, check.Results)
+		assert.Equal(t, "pass", gitDiag.Status)
+		assert.Equal(t, "git version 2.56.0", gitDiag.Message)
+		assert.Equal(t, "2.56.0", check.GitVersion)
+		assert.True(t, check.GitVersionOK)
 	})
 }

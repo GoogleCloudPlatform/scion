@@ -175,6 +175,13 @@ func isCompleteShellWord(s string) bool {
 
 // GetGitVersion returns the git version string and the path to the git binary used.
 func GetGitVersion() (string, string, error) {
+	return GetGitVersionContext(context.Background())
+}
+
+// GetGitVersionContext returns the git version string and the path to the git
+// binary used, honoring ctx for cancellation and deadlines. It checks
+// SCION_GIT_BINARY first and otherwise resolves "git" from PATH on every call.
+func GetGitVersionContext(ctx context.Context) (string, string, error) {
 	gitPath := os.Getenv("SCION_GIT_BINARY")
 	if gitPath == "" {
 		var err error
@@ -183,7 +190,7 @@ func GetGitVersion() (string, string, error) {
 			return "", "", err
 		}
 	}
-	cmd := exec.Command(gitPath, "--version")
+	cmd := exec.CommandContext(ctx, gitPath, "--version")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", gitPath, err
@@ -191,6 +198,11 @@ func GetGitVersion() (string, string, error) {
 	// Output is usually "git version 2.48.0"
 	version := strings.TrimPrefix(strings.TrimSpace(string(output)), "git version ")
 	return version, gitPath, nil
+}
+
+// CheckGitVersionString returns an error if version is less than 2.48.0.
+func CheckGitVersionString(version string) error {
+	return CompareGitVersion(version, 2, 48)
 }
 
 // CheckGitVersion returns an error if the git version is less than 2.48.0.
@@ -203,7 +215,7 @@ func CheckGitVersion() error {
 		return fmt.Errorf("failed to get git version: %w", err)
 	}
 
-	if err := CompareGitVersion(version, 2, 48); err != nil {
+	if err := CheckGitVersionString(version); err != nil {
 		return fmt.Errorf("git version 2.48.0 or newer is required; scion requires worktree support with relative paths (found %s at %s)", version, gitPath)
 	}
 

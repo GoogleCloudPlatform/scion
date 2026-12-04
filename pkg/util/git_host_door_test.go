@@ -68,8 +68,7 @@ const hostGitDoorReasonNotGit = "the command is chosen at run time and is not gi
 // its last site or cover a new one.
 var hostGitDoorAllowlist = map[string]hostGitDoorEntry{
 	// Permanent: reports the git version; reads no repository.
-	"pkg/util/git.go:GetGitVersion":                {2, "git --version only; runs in no repository"},
-	"pkg/hub/system_handlers.go:GatherDiagnostics": {5, "git --version only; runs in no repository"},
+	"pkg/util/git.go:GetGitVersionContext": {2, "git --version only; runs in no repository"},
 
 	// Permanent: accepted by security; conditions held by the tests each
 	// reason names. These are the checks that read the repository before

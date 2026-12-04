@@ -201,6 +201,8 @@ interface DiagnosticResult {
 interface SystemCheckResponse {
   results: DiagnosticResult[];
   ready: boolean;
+  gitVersion?: string;
+  gitVersionOK?: boolean;
 }
 
 interface RuntimeResponse {
@@ -965,10 +967,34 @@ export class ScionPageOnboarding extends LitElement {
       const data = (await res.json()) as SystemCheckResponse;
       this.checkResults = data.results;
       this.checkReady = data.ready;
+      if (data.gitVersion !== undefined) {
+        this.gitVersion = data.gitVersion;
+      } else if (data.gitVersionOK !== undefined) {
+        this.gitVersion = '';
+      }
+      if (data.gitVersionOK !== undefined) {
+        this.gitVersionOK = data.gitVersionOK;
+      }
+      if (data.gitVersion !== undefined || data.gitVersionOK !== undefined) {
+        this.updateCachedOnboardingGitVersion(this.gitVersion, this.gitVersionOK);
+      }
     } catch {
       this.error = 'Failed to connect to the server.';
     } finally {
       this.stepLoading = false;
+    }
+  }
+
+  private updateCachedOnboardingGitVersion(gitVersion: string, gitVersionOK: boolean): void {
+    const stored = sessionStorage.getItem(ONBOARDING_STATUS_KEY);
+    if (!stored) return;
+    try {
+      const status = JSON.parse(stored) as OnboardingStatus;
+      status.gitVersion = gitVersion;
+      status.gitVersionOK = gitVersionOK;
+      sessionStorage.setItem(ONBOARDING_STATUS_KEY, JSON.stringify(status));
+    } catch {
+      /* ignore parse errors */
     }
   }
 
