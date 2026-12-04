@@ -343,6 +343,17 @@ var agentAllowed = map[string]bool{
 	"system-one":           true,
 	"system-one.evaluate":  true,
 	"system-one.instances": true,
+
+	// Rule authoring proposals (ptone/scion#10467; agent/Windows availability
+	// confirmed by ptone, decision rule_proposals_cli_modes):
+	// Agents may list, show, and withdraw their own proposals (Hub enforces
+	// hub.rule_proposals and caller-scoped ownership). rule.proposals.approve
+	// and rule.proposals.reject are human-only and deliberately absent.
+	"rule":                    true,
+	"rule.proposals":          true,
+	"rule.proposals.list":     true,
+	"rule.proposals.show":     true,
+	"rule.proposals.withdraw": true,
 }
 
 // resolveMode determines the active CLI mode from environment and settings.

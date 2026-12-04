@@ -514,3 +514,32 @@ func TestTriggerCLI_Proposal202Messaging(t *testing.T) {
 		assertProposalOutput(t, out)
 	})
 }
+
+func TestRuleProposals_AgentModeAndWindowsGate(t *testing.T) {
+	for _, path := range []string{
+		"rule",
+		"rule.proposals",
+		"rule.proposals.list",
+		"rule.proposals.show",
+		"rule.proposals.withdraw",
+	} {
+		assert.True(t, agentAllowed[path], "agentAllowed must include %s", path)
+	}
+	for _, path := range []string{
+		"rule.proposals.approve",
+		"rule.proposals.reject",
+	} {
+		assert.False(t, agentAllowed[path], "agentAllowed must NOT include human-only %s", path)
+	}
+	for _, path := range []string{
+		"rule",
+		"rule.proposals",
+		"rule.proposals.list",
+		"rule.proposals.show",
+		"rule.proposals.approve",
+		"rule.proposals.reject",
+		"rule.proposals.withdraw",
+	} {
+		assert.True(t, windowsAllowed[path], "windowsAllowed must include %s", path)
+	}
+}

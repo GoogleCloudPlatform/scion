@@ -222,6 +222,11 @@ The existing `TestCheckAgentContainerContext` tests should be extended to cover 
 | `notifications` (all) | Y | Y |
 | `restore` | Y | - |
 | `resume` | Y | Y |
+| `rule proposals list` | Y | Y (Hub enforces `hub.rule_proposals` and caller-scoped ownership, ptone/scion#10467) |
+| `rule proposals show` | Y | Y (own proposals only, ptone/scion#10467) |
+| `rule proposals withdraw` | Y | Y (proposing agent only, ptone/scion#10467) |
+| `rule proposals approve` | Y | - (human-only; Hub rejects agent identities, ptone/scion#10467) |
+| `rule proposals reject` | Y | - (human-only; Hub rejects agent identities, ptone/scion#10467) |
 | `schedule list` | Y | Y |
 | `schedule get` | Y | Y |
 | `schedule cancel` | Y | Y |
