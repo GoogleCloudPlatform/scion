@@ -32,7 +32,40 @@ type CredentialInjectorMeta interface {
 type CredentialInjectionResult struct {
 	// OwnProjectToken is an optional provider-minted token bound to the agent's
 	// own project (never a cross-project token-source token). The hub dispatch
-	// runner surfaces non-empty values keyed by Provider() to post-injection
-	// hooks such as git remote-restriction checks.
+	// runner surfaces non-empty values in the registration-ordered
+	// ProjectBoundTokens() slice to post-injection hooks such as git
+	// remote-restriction checks.
 	OwnProjectToken string
+}
+
+// CredentialInjectionError is a typed, secret-free error returned by a
+// CredentialInjector. The dispatch runner logs only Code and Reason (never raw
+// wrapped error text) so upstream HTTP bodies or credential material cannot
+// leak into logs.
+type CredentialInjectionError struct {
+	// Code is a stable machine-readable error class (e.g. "asa_auth_failed",
+	// "atlassian_timeout").
+	Code string
+	// Reason is an optional short, secret-free human summary.
+	Reason string
+	// Err is the optional underlying cause for programmatic inspection via
+	// errors.Is / errors.As. The runner never logs Err verbatim.
+	Err error
+}
+
+func (e *CredentialInjectionError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Reason != "" {
+		return e.Code + ": " + e.Reason
+	}
+	return e.Code
+}
+
+func (e *CredentialInjectionError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
 }
