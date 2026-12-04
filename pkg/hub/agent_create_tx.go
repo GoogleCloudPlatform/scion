@@ -183,20 +183,22 @@ func (s *Server) commitAgentCreate(ctx context.Context, w agentCreateWrite) erro
 			// was resolved for.
 			if agent.ProjectID != "" {
 				lockedProj, projErr := tx.GetProjectForUpdate(ctx, agent.ProjectID)
-				if projErr != nil {
+				if projErr != nil && !errors.Is(projErr, store.ErrNotFound) {
 					return projErr
 				}
-				if err := checkWorkspaceMigrationClaimInStore(ctx, tx, agent.ProjectID); err != nil {
-					return err
-				}
-				if agent.AppliedConfig != nil {
-					resolvedForShared := agent.AppliedConfig.Workspace != "" && agent.AppliedConfig.GitClone == nil
-					resolvedForClone := agent.AppliedConfig.GitClone != nil
-					if resolvedForShared && !mountsHubProjectWorkspace(lockedProj) {
-						return fmt.Errorf("project workspace mode changed during agent create: %w", store.ErrVersionConflict)
+				if lockedProj != nil {
+					if err := checkWorkspaceMigrationClaimInStore(ctx, tx, agent.ProjectID); err != nil {
+						return err
 					}
-					if resolvedForClone && mountsHubProjectWorkspace(lockedProj) {
-						return fmt.Errorf("project workspace mode changed during agent create: %w", store.ErrVersionConflict)
+					if agent.AppliedConfig != nil {
+						resolvedForShared := agent.AppliedConfig.Workspace != "" && agent.AppliedConfig.GitClone == nil
+						resolvedForClone := agent.AppliedConfig.GitClone != nil
+						if resolvedForShared && !mountsHubProjectWorkspace(lockedProj) {
+							return fmt.Errorf("project workspace mode changed during agent create: %w", store.ErrVersionConflict)
+						}
+						if resolvedForClone && mountsHubProjectWorkspace(lockedProj) {
+							return fmt.Errorf("project workspace mode changed during agent create: %w", store.ErrVersionConflict)
+						}
 					}
 				}
 			}

@@ -266,7 +266,8 @@ func TestProjectWorkspaceMigration_FullFlowAndGuards(t *testing.T) {
 				Image:     "scion-agent:test",
 			},
 		},
-		Slug: "stale-shared-ag",
+		Slug:       "stale-shared-ag",
+		Provenance: store.AuthorityProvenance{ProvenanceVersion: 1},
 		Edge: &store.DelegationEdge{
 			ID:            uuid.New().String(),
 			DelegatorType: store.DelegationPrincipalUser,
