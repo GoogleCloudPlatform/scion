@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
@@ -479,7 +480,7 @@ func TestBrokerCatalogScope_UserTemplate_AgentBoundNegativeCases(t *testing.T) {
 
 	liveAgent := mustCreateBrokerAgent(t, f.store, "utpl-neg-live-agent", f.projP.ID, f.broker.ID, aliceTpl.ID, string(state.PhaseRunning), "")
 	haltedAgent := mustCreateBrokerAgent(t, f.store, "utpl-neg-halted-agent", f.projP.ID, f.broker.ID, aliceTpl.ID, string(state.PhaseHalted), "")
-	inconsistentPinAgent := mustCreateBrokerAgent(t, f.store, "utpl-neg-badpin-agent", f.projP.ID, f.broker.ID, aliceTpl.ID, string(state.PhaseRunning), otherBroker.ID)
+	otherPinnedAgent := mustCreateBrokerAgent(t, f.store, "utpl-neg-other-pinned-agent", f.projP.ID, otherBroker.ID, aliceTpl.ID, string(state.PhaseRunning), otherBroker.ID)
 
 	deletedAgent := mustCreateBrokerAgent(t, f.store, "utpl-neg-deleted-agent", f.projP.ID, f.broker.ID, aliceTpl.ID, string(state.PhaseStopped), "")
 	deletedAt := time.Now().UTC()
@@ -514,9 +515,9 @@ func TestBrokerCatalogScope_UserTemplate_AgentBoundNegativeCases(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, f.asSpecificBroker(t, otherBroker.ID, otherSecret, http.MethodGet, "/api/v1/templates/"+aliceTpl.ID+"/files/scion-agent.yaml?raw=1&agentId="+liveAgent.ID).Code)
 	})
 
-	t.Run("inconsistent_flat_pin_denied", func(t *testing.T) {
-		rec := f.asBroker(t, http.MethodGet, "/api/v1/templates/"+aliceTpl.ID+"?agentId="+inconsistentPinAgent.ID)
-		assert.Equal(t, http.StatusNotFound, rec.Code, "broker with mismatched PinnedRuntimeBrokerID must be denied")
+	t.Run("flat_pinned_other_broker_denied", func(t *testing.T) {
+		rec := f.asBroker(t, http.MethodGet, "/api/v1/templates/"+aliceTpl.ID+"?agentId="+otherPinnedAgent.ID)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "broker must be denied when agent is validly pinned to another broker")
 	})
 
 	t.Run("halted_agent_denied", func(t *testing.T) {
@@ -550,4 +551,46 @@ func TestBrokerCatalogScope_UserTemplate_AgentBoundNegativeCases(t *testing.T) {
 		rec := f.asBroker(t, http.MethodGet, "/api/v1/templates/"+projQTpl.ID+"?agentId="+projQAgent.ID)
 		assert.Equal(t, http.StatusNotFound, rec.Code, "agent-bound exemption applies only to user-scoped templates; non-provider project scope stays denied")
 	})
+}
+
+// TestBrokerMayReadUserTemplateForAgent_MismatchedPinnedBrokerDenied covers
+// the defense-in-depth PinnedRuntimeBrokerID check in
+// brokerMayReadUserTemplateForAgent. entadapter.CreateAgent rejects persisting
+// an agent where RuntimeBrokerID != PinnedRuntimeBrokerID, so this unit test
+// uses hubstorefakes.HookStore to return that state directly.
+func TestBrokerMayReadUserTemplateForAgent_MismatchedPinnedBrokerDenied(t *testing.T) {
+	const (
+		brokerID      = "broker-a"
+		otherBrokerID = "broker-b"
+		templateID    = "tpl-user-1"
+		agentID       = "agent-pinned-mismatch"
+	)
+	tpl := &store.Template{
+		ID:      templateID,
+		Scope:   store.TemplateScopeUser,
+		ScopeID: "user-1",
+	}
+	broker := NewBrokerIdentity(brokerID)
+
+	mkServer := func(pinnedBrokerID string) *Server {
+		return &Server{
+			store: &hubstorefakes.HookStore{
+				OnGetAgent: func(_ context.Context, id string) (*store.Agent, error) {
+					require.Equal(t, agentID, id)
+					return &store.Agent{
+						ID:                    agentID,
+						RuntimeBrokerID:       brokerID,
+						PinnedRuntimeBrokerID: pinnedBrokerID,
+						Phase:                 string(state.PhaseRunning),
+						AppliedConfig:         &store.AgentAppliedConfig{TemplateID: templateID},
+					}, nil
+				},
+			},
+		}
+	}
+
+	assert.True(t, mkServer(brokerID).brokerMayReadUserTemplateForAgent(context.Background(), broker, tpl, agentID),
+		"matching PinnedRuntimeBrokerID should be allowed")
+	assert.False(t, mkServer(otherBrokerID).brokerMayReadUserTemplateForAgent(context.Background(), broker, tpl, agentID),
+		"mismatched PinnedRuntimeBrokerID must be denied even when RuntimeBrokerID matches")
 }
