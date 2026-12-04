@@ -16,6 +16,7 @@ package runtimebroker
 
 import (
 	"context"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -359,6 +360,18 @@ func TestBuildStartContext_TelemetryOverride(t *testing.T) {
 	}
 }
 
+func formatResolvedSecretMeta(rs api.ResolvedSecret) string {
+	return fmt.Sprintf("{Name:%q Type:%q Target:%q}", rs.Name, rs.Type, rs.Target)
+}
+
+func formatResolvedSecretsMeta(secrets []api.ResolvedSecret) []string {
+	out := make([]string, len(secrets))
+	for i, rs := range secrets {
+		out[i] = formatResolvedSecretMeta(rs)
+	}
+	return out
+}
+
 func TestBuildStartContext_ResolvedSecrets(t *testing.T) {
 	cfg := DefaultServerConfig()
 	cfg.StateDir = t.TempDir()
@@ -379,7 +392,7 @@ func TestBuildStartContext_ResolvedSecrets(t *testing.T) {
 	}
 
 	if len(sc.Opts.ResolvedSecrets) != 1 || sc.Opts.ResolvedSecrets[0].Name != "API_KEY" {
-		t.Errorf("expected resolved secrets to be passed through, got %v", sc.Opts.ResolvedSecrets)
+		t.Errorf("expected resolved secret API_KEY to be passed through, got %v", formatResolvedSecretsMeta(sc.Opts.ResolvedSecrets))
 	}
 }
 
@@ -411,11 +424,11 @@ func TestBuildStartContext_DropsReservedTargetResolvedSecret(t *testing.T) {
 
 	for _, rs := range sc.Opts.ResolvedSecrets {
 		if rs.Target == "SCION_METADATA_MODE" {
-			t.Errorf("expected reserved-target secret to be dropped, found it in opts.ResolvedSecrets: %+v", rs)
+			t.Errorf("expected reserved-target secret to be dropped, found it in opts.ResolvedSecrets: %s", formatResolvedSecretMeta(rs))
 		}
 	}
 	if len(sc.Opts.ResolvedSecrets) != 1 || sc.Opts.ResolvedSecrets[0].Name != "API_KEY" {
-		t.Errorf("expected only the non-reserved secret to pass through, got %v", sc.Opts.ResolvedSecrets)
+		t.Errorf("expected only the non-reserved secret API_KEY to pass through, got %v", formatResolvedSecretsMeta(sc.Opts.ResolvedSecrets))
 	}
 }
 
