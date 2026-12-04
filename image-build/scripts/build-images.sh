@@ -957,11 +957,95 @@ compute_tags() {
   echo "${tags}"
 }
 
+# RUNTIME_STOPPED_PATTERN: error signatures indicating the local container
+# runtime (Docker/BuildKit or Podman) stopped, restarted, or became unreachable
+# during a build. Kept narrow so ordinary Dockerfile RUN, compiler, or registry
+# errors do not trigger the runtime-stopped hint.
+#
+# Sources:
+#   - BuildKit / grpc-go: moby/buildkit client/solve.go ("failed to receive
+#     status") + grpc-go transport/http2_client.go ("rpc error: code =
+#     Unavailable desc = error reading from server: EOF", "transport is
+#     closing", "connection error:").
+#   - Docker CLI / buildx: docker/cli cli/command/cli.go & client/errors.go
+#     ("Cannot connect to the Docker daemon", "Is the docker daemon running",
+#     "failed to connect to the docker API", "error during connect: ...").
+#   - Podman: containers/podman cmd/podman/root.go & pkg/bindings/connection.go
+#     ("Cannot connect to Podman", "unable to connect to Podman socket",
+#     "failed to connect to Podman", "Is the podman machine running",
+#     "connection to the podman service", podman.sock disconnect/refused).
+RUNTIME_STOPPED_PATTERN='failed to receive status:.*rpc error: code = Unavailable|rpc error: code = Unavailable desc = (error reading from server: EOF|transport is closing|connection error:)|Cannot connect to the Docker daemon|Is the docker daemon running|failed to connect to the docker API|error during connect:.*(docker\.sock|docker_engine|/_ping|connection refused|no such file or directory|EOF)|Cannot connect to Podman|unable to connect to Podman socket|failed to connect to Podman|Is the podman machine running|connection to the podman service|podman\.sock.*(connection refused|no such file or directory|EOF|broken pipe|reset by peer)'
+
+output_indicates_runtime_stopped() {
+  local log_file="$1"
+  [[ -s "${log_file}" ]] && grep -qiE "${RUNTIME_STOPPED_PATTERN}" "${log_file}"
+}
+
+rerun_cmd_for_step() {
+  local step="$1"
+  local -a cmd=("$0")
+  if [[ "${BUILDER}" != "local-docker" ]]; then
+    cmd+=(--builder "${BUILDER}")
+  fi
+  if [[ "${REGISTRY_EXPLICIT}" == "true" ]]; then
+    cmd+=(--registry "${REGISTRY}")
+  fi
+  cmd+=(--target "${step}")
+  if [[ "${TAG_EXPLICIT}" == "true" ]]; then
+    cmd+=(--tag "${TAG}")
+  fi
+  if [[ "${BINARIES}" != "source" ]]; then
+    cmd+=(--binaries "${BINARIES}")
+  fi
+  if [[ "${PLATFORM_EXPLICIT}" == "true" ]]; then
+    cmd+=(--platform "${PLATFORM}")
+  fi
+  if [[ "${PUSH}" == "true" ]]; then
+    cmd+=(--push)
+  fi
+  if [[ "${ALLOW_STALE_BASE}" == "true" ]]; then
+    cmd+=(--allow-stale-base)
+  fi
+  if [[ "${STRICT_BASE}" == "true" ]]; then
+    cmd+=(--strict-base)
+  fi
+  local out="" arg
+  for arg in "${cmd[@]}"; do
+    if [[ -n "${out}" ]]; then
+      out="${out} "
+    fi
+    out="${out}$(printf '%q' "${arg}")"
+  done
+  printf '%s\n' "${out}"
+}
+
+print_runtime_stopped_hint() {
+  local step="$1"
+  local runtime="Docker"
+  if [[ "${BUILDER}" == "local-podman" ]]; then
+    runtime="Podman"
+  fi
+  local rerun
+  rerun="$(rerun_cmd_for_step "${step}")"
+  echo "" >&2
+  echo "Hint: the container runtime (${runtime}) appears to have stopped or restarted while building '${step}'." >&2
+  echo "  Check that ${runtime} is running, then rerun the failed target:" >&2
+  echo "    ${rerun}" >&2
+}
+
 FAILED_STEPS=()
 
 if [[ "${BUILDER_MODE}" == "target" ]]; then
   builder_run_target "${TARGET}" "${REGISTRY}" "${TAG}" "${PUSH}"
 else
+  STEP_LOG_FILE=""
+  cleanup_step_log() {
+    if [[ -n "${STEP_LOG_FILE}" ]]; then
+      rm -f -- "${STEP_LOG_FILE}"
+    fi
+  }
+  trap cleanup_step_log EXIT
+
   for step in "${STEPS[@]}"; do
     image_name="$(step_image_name "${step}")"
     dockerfile="$(step_dockerfile "${step}")"
@@ -978,29 +1062,61 @@ else
       build_arg_flags+=(--build-arg "${line}")
     done < <(step_build_args "${step}")
 
-    if [[ "${CONTINUE_ON_ERROR}" == "true" ]]; then
-      set +e
+    if [[ "${DRY_RUN}" == "true" ]]; then
+      DRY_RUN="${DRY_RUN}" \
+      builder_build \
+        --image-name "${image_name}" \
+        --context-dir "${context_dir}" \
+        --dockerfile "${dockerfile}" \
+        --tags "${tags}" \
+        --platforms "${PLATFORMS}" \
+        ${build_arg_flags[@]+"${build_arg_flags[@]}"} \
+        --push "${PUSH}" \
+        --load "${LOAD}"
+      continue
     fi
 
-    DRY_RUN="${DRY_RUN}" \
-    builder_build \
-      --image-name "${image_name}" \
-      --context-dir "${context_dir}" \
-      --dockerfile "${dockerfile}" \
-      --tags "${tags}" \
-      --platforms "${PLATFORMS}" \
-      ${build_arg_flags[@]+"${build_arg_flags[@]}"} \
-      --push "${PUSH}" \
-      --load "${LOAD}"
-    build_rc=$?
+    step_log="$(mktemp "${TMPDIR:-/tmp}/build-images-step.XXXXXX")"
+    STEP_LOG_FILE="${step_log}"
+    build_rc=0
+    set +e
+    {
+      # Keep set -e inside the subshell so builder_build aborts immediately
+      # on the failing docker/podman command instead of continuing to its
+      # trailing "done." echo and masking the exit code.
+      (
+        set -e
+        DRY_RUN="${DRY_RUN}" \
+        builder_build \
+          --image-name "${image_name}" \
+          --context-dir "${context_dir}" \
+          --dockerfile "${dockerfile}" \
+          --tags "${tags}" \
+          --platforms "${PLATFORMS}" \
+          ${build_arg_flags[@]+"${build_arg_flags[@]}"} \
+          --push "${PUSH}" \
+          --load "${LOAD}"
+      ) 2>&1 1>&3 | tee "${step_log}" >&2
+      build_rc="${PIPESTATUS[0]}"
+    } 3>&1
+    set -e
 
-    if [[ "${CONTINUE_ON_ERROR}" == "true" ]]; then
-      set -e
-      if [[ ${build_rc} -ne 0 ]]; then
+    if [[ ${build_rc} -ne 0 ]]; then
+      if output_indicates_runtime_stopped "${step_log}"; then
+        print_runtime_stopped_hint "${step}"
+      fi
+      rm -f -- "${step_log}"
+      STEP_LOG_FILE=""
+      if [[ "${CONTINUE_ON_ERROR}" == "true" ]]; then
         echo ""
         echo "Error: step '${step}' failed (exit ${build_rc}). Continuing..." >&2
         FAILED_STEPS+=("${step}")
+      else
+        exit "${build_rc}"
       fi
+    else
+      rm -f -- "${step_log}"
+      STEP_LOG_FILE=""
     fi
   done
 fi

@@ -287,7 +287,20 @@ case "$*" in
   "buildx imagetools inspect "*)
     grep -qxF "remote:${ref}" "${STUB_PRESENT:?}" || { echo "ERROR: ${ref}: not found" >&2; exit 1; } ;;
   "buildx build "*|"build "*)
-    printf 'SOURCE_DATE_EPOCH=%s\n' "${SOURCE_DATE_EPOCH-<unset>}" >> "${STUB_ENV_LOG:?}" ;;
+    printf 'SOURCE_DATE_EPOCH=%s\n' "${SOURCE_DATE_EPOCH-<unset>}" >> "${STUB_ENV_LOG:?}"
+    if [ -n "${STUB_BUILD_FAIL_STDERR:-}" ]; then
+      should_fail="true"
+      if [ -n "${STUB_BUILD_FAIL_TARGET:-}" ]; then
+        should_fail="false"
+        case "$*" in
+          *"-t ${STUB_BUILD_FAIL_TARGET}:"*|*"-t "*"/${STUB_BUILD_FAIL_TARGET}:"*) should_fail="true" ;;
+        esac
+      fi
+      if [ "${should_fail}" = "true" ]; then
+        printf '%s\n' "${STUB_BUILD_FAIL_STDERR}" >&2
+        exit "${STUB_BUILD_FAIL_RC:-1}"
+      fi
+    fi ;;
   "config get-value project")
     echo "stub-project" ;;
 esac
@@ -303,7 +316,7 @@ cp "${STUBBIN}/gcloud" "${NODOCKER}/gcloud"
 
 TOOLBIN="${TMP}/toolbin"
 mkdir -p "${TOOLBIN}"
-for tool in git bash sed grep awk date mktemp dirname basename find sort cat tr head rm mkdir cut env; do
+for tool in git bash sed grep awk date mktemp dirname basename find sort cat tr head rm mkdir cut env tee; do
   p="$(command -v "${tool}")" || { echo "required tool missing: ${tool}" >&2; exit 2; }
   ln -s "${p}" "${TOOLBIN}/${tool}"
 done
@@ -1502,6 +1515,109 @@ for f in cloudbuild.yaml cloudbuild-common.yaml cloudbuild-scion-base.yaml cloud
   check_contains "cloudbuild: ${f} defaults _SCION_BINARIES to source" "_SCION_BINARIES: 'source'" "$(cat "${y}")"
   check_contains "cloudbuild: ${f} defaults _SCION_RELEASE_TAG to empty" "_SCION_RELEASE_TAG: ''" "$(cat "${y}")"
 done
+
+# ---------------------------------------------------------------------------
+# Runtime-stopped failure hints (ptone/scion#7444)
+# ---------------------------------------------------------------------------
+
+# 1. Exact issue #7444 BuildKit gRPC EOF mid-build on a multi-step target:
+#    hint names Docker and the failed step, gives the exact rerun command,
+#    preserves original error output and exact exit status.
+present
+RUN_ENV=(
+  "STUB_BUILD_FAIL_TARGET=scion-base"
+  "STUB_BUILD_FAIL_STDERR=ERROR: failed to build: failed to receive status: rpc error: code = Unavailable desc = error reading from server: EOF"
+  "STUB_BUILD_FAIL_RC=42"
+)
+run_bi "${OFF}" --target all --tag v1.2.3
+RUN_ENV=()
+check_rc "runtime-stopped (buildkit EOF): exit status preserved" 42 "${RC}"
+check_contains "runtime-stopped (buildkit EOF): original error visible" "rpc error: code = Unavailable desc = error reading from server: EOF" "${OUT}"
+check_contains "runtime-stopped (buildkit EOF): hint mentions Docker and step" "Hint: the container runtime (Docker) appears to have stopped or restarted while building 'scion-base'." "${OUT}"
+check_contains "runtime-stopped (buildkit EOF): hint gives rerun command with step and flags" "build-images.sh --target scion-base --tag v1.2.3" "${OUT}"
+
+# 2. Other Docker / BuildKit runtime-stopped signatures trigger the hint.
+for msg in \
+  'ERROR: failed to build: rpc error: code = Unavailable desc = transport is closing' \
+  'ERROR: failed to solve: rpc error: code = Unavailable desc = connection error: desc = "transport: Error while dialing: dial unix /var/run/docker.sock: connect: connection refused"' \
+  'ERROR: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?' \
+  'ERROR: failed to connect to the docker API at unix:///Users/dev/.docker/run/docker.sock; check if the path is correct and if the daemon is running' \
+  'ERROR: error during connect: Head "http://%2Fvar%2Frun%2Fdocker.sock/_ping": EOF'; do
+  present
+  RUN_ENV=(
+    "STUB_BUILD_FAIL_STDERR=${msg}"
+    "STUB_BUILD_FAIL_RC=1"
+  )
+  run_bi "${OFF}" --target core-base
+  RUN_ENV=()
+  check_rc "runtime-stopped (docker: ${msg:0:45}): exit 1" 1 "${RC}"
+  check_contains "runtime-stopped (docker: ${msg:0:45}): original error visible" "${msg}" "${OUT}"
+  check_contains "runtime-stopped (docker: ${msg:0:45}): hint printed" "Hint: the container runtime (Docker) appears to have stopped or restarted while building 'core-base'." "${OUT}"
+done
+
+# 3. Podman runtime-stopped signatures trigger the Podman hint with --builder local-podman.
+for msg in \
+  'Cannot connect to Podman. Please verify your connection to the Linux system using podman system connection list, or try podman machine init and podman machine start to manage a new Linux VM' \
+  'Error: unable to connect to Podman socket: Get "http://d/v4.0.0/libpod/_ping": dial unix /run/user/1000/podman/podman.sock: connect: connection refused' \
+  'Error: Post "http://d/v4.0.0/libpod/build": read unix @->/run/user/1000/podman/podman.sock: EOF'; do
+  present
+  RUN_ENV=(
+    "STUB_BUILD_FAIL_STDERR=${msg}"
+    "STUB_BUILD_FAIL_RC=125"
+  )
+  run_bi "${OFF}" --builder local-podman --target core-base
+  RUN_ENV=()
+  check_rc "runtime-stopped (podman: ${msg:0:45}): exit 125 preserved" 125 "${RC}"
+  check_contains "runtime-stopped (podman: ${msg:0:45}): original error visible" "${msg}" "${OUT}"
+  check_contains "runtime-stopped (podman: ${msg:0:45}): hint names Podman" "Hint: the container runtime (Podman) appears to have stopped or restarted while building 'core-base'." "${OUT}"
+  check_contains "runtime-stopped (podman: ${msg:0:45}): rerun command keeps --builder local-podman" "build-images.sh --builder local-podman --target core-base" "${OUT}"
+done
+
+# 4. --continue-on-error still prints the hint for the failed step and continues.
+present
+RUN_ENV=(
+  "STUB_BUILD_FAIL_TARGET=core-base"
+  "STUB_BUILD_FAIL_STDERR=ERROR: failed to build: failed to receive status: rpc error: code = Unavailable desc = error reading from server: EOF"
+  "STUB_BUILD_FAIL_RC=1"
+)
+run_bi "${OFF}" --target all --continue-on-error
+RUN_ENV=()
+check_rc "runtime-stopped (--continue-on-error): exit 1" 1 "${RC}"
+check_contains "runtime-stopped (--continue-on-error): hint printed" "Hint: the container runtime (Docker) appears to have stopped or restarted while building 'core-base'." "${OUT}"
+check_contains "runtime-stopped (--continue-on-error): continued to later steps" "Error: step 'core-base' failed (exit 1). Continuing..." "${OUT}"
+check_contains "runtime-stopped (--continue-on-error): summary lists failed step" "  - core-base" "${OUT}"
+
+# 5. Unrelated build failures MUST NOT trigger the runtime-stopped hint.
+for msg in \
+  'ERROR: failed to solve: process "/bin/sh -c apt-get install -y missing" did not complete successfully: exit code: 100' \
+  'ERROR: failed to solve: ghcr.io/org/scion-base:latest: failed to resolve source metadata: 401 Unauthorized' \
+  '#7 12.34 curl: (56) Recv failure: Connection reset by peer
+#7 12.34 gzip: stdin: unexpected EOF
+ERROR: failed to solve: process "/bin/sh -c curl -fsSL https://example.com/foo.tgz | tar xz" did not complete successfully: exit code: 1' \
+  'ERROR: failed to solve: received unexpected HTTP status: 503 Service Unavailable'; do
+  present
+  RUN_ENV=(
+    "STUB_BUILD_FAIL_STDERR=${msg}"
+    "STUB_BUILD_FAIL_RC=7"
+  )
+  run_bi "${OFF}" --target core-base
+  RUN_ENV=()
+  check_rc "unrelated failure (docker: ${msg:0:45}): exit 7 preserved" 7 "${RC}"
+  check_contains "unrelated failure (docker: ${msg:0:45}): original error visible" "${msg}" "${OUT}"
+  check_not_contains "unrelated failure (docker: ${msg:0:45}): no runtime-stopped hint" "Hint: the container runtime" "${OUT}"
+done
+
+# Unrelated Podman failure does not trigger the hint either.
+present
+RUN_ENV=(
+  'STUB_BUILD_FAIL_STDERR=Error: building at STEP "RUN exit 1": while running runtime: exit status 1'
+  "STUB_BUILD_FAIL_RC=1"
+)
+run_bi "${OFF}" --builder local-podman --target core-base
+RUN_ENV=()
+check_rc "unrelated failure (podman): exit 1 preserved" 1 "${RC}"
+check_contains "unrelated failure (podman): original error visible" 'Error: building at STEP "RUN exit 1"' "${OUT}"
+check_not_contains "unrelated failure (podman): no runtime-stopped hint" "Hint: the container runtime" "${OUT}"
 
 echo ""
 echo "${PASSES} passed, ${FAILS} failed"
