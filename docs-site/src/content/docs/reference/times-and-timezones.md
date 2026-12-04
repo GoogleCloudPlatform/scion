@@ -53,7 +53,7 @@ The CLI shows times in the local zone of the machine it runs on. Inside an agent
 - `--tz Local` and names that are not IANA zones are rejected.
 - JSON output (`--format json`) is unchanged by either flag; it always carries UTC `Z` timestamps.
 - There is no environment-variable override for CLI display formatting. The CLI does not read the Hub display preference.
-- When you send a message from the CLI (`scion message` or `scion broadcast`) and have no pinned profile time zone, the CLI sends the host's local IANA zone (from `TZ` or the system zone) so the Hub can stamp `sender_timezone` with `sender_timezone_source: "auto"`. A pinned profile time zone still takes precedence.
+- When you send a message from the CLI (`scion message`) and have no pinned profile time zone, the CLI sends the host's local IANA zone (from `TZ` or the system zone) so the Hub can stamp `sender_timezone` with `sender_timezone_source: "auto"`. A pinned profile time zone still takes precedence.
 
 ### 24-hour clock
 

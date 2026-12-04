@@ -622,4 +622,45 @@ describe('scion-agent-message-viewer compose send payload', () => {
     expect(el.sendError).toBe('Agent ID is required to send a message.');
     expect(el.sending).toBe(false);
   });
+
+  it('renders the read-only broadcast badge for historical broadcasted rows', async () => {
+    const el: AnyEl = document.createElement('scion-agent-message-viewer');
+    el.projectId = 'p1';
+    el.agentId = 'agent-reviewer-id';
+    document.body.appendChild(el);
+    el.mergeHubMessages([
+      {
+        id: 'hist-bcast-1',
+        projectId: 'p1',
+        sender: 'user:alice@example.com',
+        senderId: 'u-alice',
+        recipient: 'agent:reviewer',
+        recipientId: 'agent-reviewer-id',
+        msg: 'historical broadcast',
+        type: 'instruction',
+        broadcasted: true,
+        agentId: 'agent-reviewer-id',
+        createdAt: '2026-09-23T15:00:00.000Z',
+      },
+      {
+        id: 'hist-dm-1',
+        projectId: 'p1',
+        sender: 'user:alice@example.com',
+        senderId: 'u-alice',
+        recipient: 'agent:reviewer',
+        recipientId: 'agent-reviewer-id',
+        msg: 'ordinary message',
+        type: 'instruction',
+        broadcasted: false,
+        agentId: 'agent-reviewer-id',
+        createdAt: '2026-09-23T15:01:00.000Z',
+      },
+    ]);
+    await el.updateComplete;
+
+    const badges = Array.from(
+      el.shadowRoot.querySelectorAll('.badge-broadcast') as NodeListOf<HTMLElement>
+    ).map((n) => (n.textContent ?? '').trim());
+    expect(badges).toEqual(['broadcast']);
+  });
 });

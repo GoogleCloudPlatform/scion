@@ -26,8 +26,8 @@ import (
 type clientTimezoneContextKey struct{}
 
 // withClientTimezone attaches a client-supplied IANA time zone to ctx for
-// downstream send helpers (handleGroupMessage, broadcastDirect,
-// processMentions) without altering their signatures.
+// downstream send helpers (handleGroupMessage, processMentions) without
+// altering their signatures.
 func withClientTimezone(ctx context.Context, tz string) context.Context {
 	if tz == "" {
 		return ctx

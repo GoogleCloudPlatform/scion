@@ -289,7 +289,7 @@ const messageReasonSenderNotPermitted = "sender agent is not permitted to send m
 
 // authorizeAgentMessage is the single choke point for ALL messaging
 // authorization. It implements the decision logic from design doc Section 5
-// (D1-D10). Every ingress (direct API, chat v2, broadcast, broker inbound)
+// (D1-D10). Every ingress (direct API, chat v2, broker inbound)
 // must call this function before delivering a message.
 //
 // The decision table evaluates in this order:

@@ -13,7 +13,7 @@ This example uses three agent templates:
 ## How It Works
 
 ### Communication
-All game communication happens via **group (broadcast) messages** through the scion CLI. Players announce their actions (fold, call, raise) publicly. The dealer announces game state transitions (flop, turn, river, showdown).
+All game communication happens via **group conversation messages** (`scion message conv:<id>` or explicit `group[...]` sends) through the scion CLI. Players announce their actions (fold, call, raise) publicly. The dealer announces game state transitions (flop, turn, river, showdown).
 
 The dealer sends **direct messages** to the auditor with private information (each player's hole cards) so the auditor can independently verify fair play.
 

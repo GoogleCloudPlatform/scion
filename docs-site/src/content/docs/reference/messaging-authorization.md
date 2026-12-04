@@ -99,14 +99,14 @@ DM but cannot reply across projects until an authorized actor grants it
 - No general membership in the other project.
 - No access to the other project's agents, files, settings, or resources.
 - No cross-Hub communication (that remains on A2A/OIDC).
-- No project group, broadcast, or plugin channel access across projects.
+- No project group or plugin channel access across projects.
 - The `any` policy does not open `none`, `owner`, `direct`, or `tree` recipients.
 
 ### Scope
 
 The first release supports cross-project agent DMs, explicitly addressed
 DM fan-out, and scheduled direct messages. Project-owned group
-conversations, native topics, project broadcasts, and plugin channels
+conversations, native topics, and plugin channels
 retain their current project boundaries. Foreign project rooms are
 unsupported in the first release; group support is an intended future
 extension.
@@ -225,7 +225,7 @@ string `"true"`; a boolean `true` is ignored).
 All messaging falls into one of two planes:
 
 - **Message plane**: Anything relaying another principal's free text. This
-  includes user messages, agent-to-agent messages, mentions, and broadcasts.
+  includes user messages, agent-to-agent messages, and mentions.
   Message-plane delivery obeys all mode checks.
 
 - **System plane**: Hub-generated operational notices with fixed templates.
@@ -448,7 +448,6 @@ fan-out, wake, event, or sender resolution. Both spellings and every value
 | Route | Field checked |
 |------|---------|
 | `POST /api/v1/agents/:id/message` and the project-scoped equivalent | `raw`, `structured_message.raw` |
-| `POST /api/v1/projects/:projectId/broadcast` | `raw`, `structured_message.raw` |
 | `POST /api/v1/broker/inbound`, `POST /api/v1/broker/inbound/routed` (Message Broker plugins) | `raw`, `message.raw` |
 | Scheduled events and recurring schedules (advanced `payload` JSON) | `raw` |
 

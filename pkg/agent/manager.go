@@ -218,7 +218,7 @@ const msgBufferPrefix = "scion-msg"
 // counter alone is only unique within the process that owns it: every
 // AgentManager in one broker process shares this package-level counter, so
 // it tells their deliveries apart, but a short-lived CLI invocation (scion
-// message, scion broadcast) starts a fresh process whose counter restarts at
+// message) starts a fresh process whose counter restarts at
 // 1, so two such processes — two concurrent CLI calls, or a CLI call racing
 // the broker, against the same agent — would otherwise both name their first
 // delivery "scion-msg-1". msgBufferNonce below supplies the part that tells

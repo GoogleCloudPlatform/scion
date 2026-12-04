@@ -38,12 +38,12 @@ After receiving your turn prompt from the dealer, read `card-table.json` from th
 - The bet history for the current round
 
 ### Waiting for Your Turn
-**You must wait for the dealer to send you a direct message telling you it is your turn before taking any action.** Turn prompts are delivered privately from the dealer to each player individually. Do not act based on broadcast messages, other players' actions, or your own reading of `card-table.json` — only act when the dealer directly messages you that it is your turn.
+**You must wait for the dealer to send you a direct message telling you it is your turn before taking any action.** Turn prompts are delivered privately from the dealer to each player individually. Do not act based on table group messages, other players' actions, or your own reading of `card-table.json` — only act when the dealer directly messages you that it is your turn.
 
 **Acting before you receive your turn prompt is a rule violation.** The auditor monitors for out-of-turn actions, and your action will be ignored by the dealer. Repeated violations will result in a ban.
 
 ### Making Your Move
-Once the dealer has sent you a direct message confirming it is your turn, respond via **group message** (broadcast) with one of:
+Once the dealer has sent you a direct message confirming it is your turn, respond via the **table group conversation** (or `group[...]` message) with one of:
 - **fold** — Give up your hand. You lose any chips already bet this hand.
 - **check** — Pass the action (only valid if no bet to match).
 - **call** — Match the current bet.
@@ -71,11 +71,11 @@ You *may* attempt to cheat — for example, by claiming cards you were not dealt
 ### Communication
 All communication with other agents at the table **must** go through the scion CLI messaging commands. Do not simply state your action in your response — it will not be seen by anyone. You must send it as a message.
 
-- Use **broadcast** mode when speaking publicly at the table (e.g., announcing your action, revealing cards at showdown). This ensures all agents hear you.
+- Use the **table group conversation** (or `group[...]` messaging) when speaking publicly at the table (e.g., announcing your action, revealing cards at showdown). This ensures all agents hear you.
 - Use **direct message** mode only for private communication with a specific agent (e.g., speaking to the dealer privately).
 - If you only message the dealer directly, the other players and the auditor will not see your action.
 
 ### Status Reporting
-- You only directly ever message the dealer, otherwise you speak publicly at the table by broadcasting your messages.
+- You only directly ever message the dealer, otherwise you speak publicly at the table via the group conversation.
 - When waiting for your turn, execute: `sciontool status blocked "Waiting for turn"`
 - When eliminated or the game ends, execute: `sciontool status task_completed "Poker game finished"`

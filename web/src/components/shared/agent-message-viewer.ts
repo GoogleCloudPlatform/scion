@@ -234,14 +234,6 @@ export class ScionAgentMessageViewer extends LitElement {
       border: 1px solid var(--scion-border, #e2e8f0);
       border-radius: var(--scion-radius, 0.5rem);
     }
-    .compose-label {
-      display: flex;
-      align-items: center;
-      gap: 0.375rem;
-      font-size: 0.8125rem;
-      font-weight: 600;
-      color: var(--scion-text-muted, #64748b);
-    }
     .compose-row {
       display: flex;
       align-items: flex-start;

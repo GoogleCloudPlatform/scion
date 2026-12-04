@@ -88,7 +88,7 @@ chat-integration messages routed to a held primary agent return
 `409 agent_not_running` (message `agent "<slug>" is suspended. A hub admin can lift the hold.`);
 `@`-mentions of a held agent on a user or routed message report `not_running` /
 `error` for that mention while unheld recipients still receive the message; topic
-messages and project broadcasts skip held agents without storing or dispatching to
+messages skip held agents without storing or dispatching to
 them (and notify an agent sender with `DELIVERY_FAILED`); and `group[...]` sends
 report `failed` for a held member without storing or dispatching to it while
 delivering to unheld members (while a held agent is actively reincarnating,
