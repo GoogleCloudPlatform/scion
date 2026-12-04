@@ -117,7 +117,6 @@ func TestStoredMessageDispatch(t *testing.T) {
 func TestShouldTranslateHeldWebMentions(t *testing.T) {
 	senderID := uuid.NewString()
 	agentID := uuid.NewString()
-	topicID := uuid.NewString()
 	convID := uuid.NewString()
 	base := func() *store.Message {
 		return &store.Message{
@@ -146,8 +145,7 @@ func TestShouldTranslateHeldWebMentions(t *testing.T) {
 
 	dmKey, err := messages.DMConversationKey("agent", agentID, "user", senderID)
 	require.NoError(t, err)
-	assert.True(t, hasCandidateChatV2Key(topicID, senderID))
-	assert.True(t, hasCandidateChatV2Key(dmKey, senderID))
+	assert.True(t, isCanonicalChatAgentDMKey(dmKey, senderID))
 
 	otherUser := uuid.NewString()
 	userDMKey, err := messages.DMConversationKey("user", senderID, "user", otherUser)
@@ -164,7 +162,7 @@ func TestShouldTranslateHeldWebMentions(t *testing.T) {
 		"dm:user:" + senderID + ":agent:" + agentID,
 		"dm:malformed",
 	} {
-		assert.False(t, hasCandidateChatV2Key(badKey, senderID), "key %q must not match chat-v2 candidate", badKey)
+		assert.False(t, isCanonicalChatAgentDMKey(badKey, senderID), "key %q must not match canonical agent DM key", badKey)
 	}
 
 	cases := []struct {
