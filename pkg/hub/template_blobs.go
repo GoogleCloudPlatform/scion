@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
@@ -724,6 +725,23 @@ func rewriteLocalBlobDownloadURLs(urls []DownloadURLInfo, hubEndpoint, resourceT
 	for i := range urls {
 		if local[i] && urls[i].Hash != "" {
 			urls[i].URL += "&hash=" + url.QueryEscape(urls[i].Hash)
+		}
+	}
+	return urls
+}
+
+// appendAgentIDToDownloadURLs appends &agentId=<escaped> to rewritten HTTP
+// local-storage download URLs so a broker downloading a user-scoped template's
+// files carries the same signed agent binding as the /download request
+// (ptone/scion#5770).
+func appendAgentIDToDownloadURLs(urls []DownloadURLInfo, agentID string) []DownloadURLInfo {
+	if agentID == "" {
+		return urls
+	}
+	suffix := "&" + api.AgentIDQueryParam + "=" + url.QueryEscape(agentID)
+	for i := range urls {
+		if strings.Contains(urls[i].URL, "?") {
+			urls[i].URL += suffix
 		}
 	}
 	return urls

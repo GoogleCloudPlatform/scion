@@ -1543,7 +1543,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		if req.Config != nil && (req.Config.TemplateID != "" || req.Config.TemplateHash != "") {
 			hubConn := s.resolveHubConnection(r)
 			if hubConn != nil {
-				tplPath, err := s.hydrateTemplate(ctx, req.Config, hubConn)
+				tplPath, err := s.hydrateTemplate(hubclient.WithTemplateAgentID(ctx, req.ID), req.Config, hubConn)
 				if err != nil {
 					sce := &startContextError{
 						Status:      http.StatusInternalServerError,
@@ -1754,7 +1754,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 				s.writeStartContextError(w, sce, "create agent", "agent_id", req.ID, "profile", createRequestProfile(req))
 			}
 			if !tplHydrated && (req.Config.TemplateID != "" || req.Config.TemplateHash != "") {
-				tplPath, err := s.hydrateTemplate(ctx, req.Config, hubConn)
+				tplPath, err := s.hydrateTemplate(hubclient.WithTemplateAgentID(ctx, req.ID), req.Config, hubConn)
 				if err != nil {
 					failHydrate("template", err)
 					return
@@ -4354,6 +4354,9 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 	// own worktree path, not the shared "worktrees" parent directory every
 	// agent's worktree lives under.
 	startAgentID := startReq.ResolvedEnv["SCION_AGENT_ID"]
+	if startAgentID == "" {
+		startAgentID = hubAgentID
+	}
 
 	// If the request names no project, recover the project path from the
 	// agent's existing container, found by the same project-scoped search
@@ -5555,11 +5558,15 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 			s.releaseOwnedStart(sc.Opts.RunID)
 		}
 	}()
+	restartAgentID := restartReq.ResolvedEnv["SCION_AGENT_ID"]
+	if restartAgentID == "" {
+		restartAgentID = r.URL.Query().Get(api.AgentIDQueryParam)
+	}
 	sc, err := s.buildStartContext(ctx, startContextInputs{
 		Name: agentName,
 		// The Hub UUID, as on start: a worktree-per-agent restart resolves
 		// this agent's own worktree from it.
-		AgentID:                     restartReq.ResolvedEnv["SCION_AGENT_ID"],
+		AgentID:                     restartAgentID,
 		ProjectPath:                 projectPath,
 		ProjectPathFromContainer:    projectPathFromContainer,
 		ProjectSlug:                 restartProjectSlug,

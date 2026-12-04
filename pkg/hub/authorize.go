@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
@@ -294,6 +295,36 @@ func (s *Server) brokerMayReadCatalogResource(ctx context.Context, broker Broker
 	default:
 		return false
 	}
+}
+
+// brokerMayReadUserTemplateForAgent reports whether an authenticated runtime
+// broker may read a user-scoped template on behalf of a specific dispatched
+// agent (ptone/scion#5770). The signed request must name a live, non-halted
+// agent assigned to this exact broker whose Hub-recorded AppliedConfig.TemplateID
+// matches template.ID. Never matches by template slug, and never applies to
+// list or directory-listing endpoints.
+func (s *Server) brokerMayReadUserTemplateForAgent(ctx context.Context, broker BrokerIdentity, template *store.Template, agentID string) bool {
+	if isNilIdentity(broker) || template == nil || template.Scope != store.TemplateScopeUser || template.ID == "" {
+		return false
+	}
+	if s.store == nil || agentID == "" {
+		return false
+	}
+	agent, err := s.store.GetAgent(ctx, agentID)
+	if err != nil || agent == nil {
+		return false
+	}
+	if !agent.DeletedAt.IsZero() || agent.Phase == string(state.PhaseHalted) {
+		return false
+	}
+	brokerID := broker.BrokerID()
+	if brokerID == "" || agent.RuntimeBrokerID != brokerID {
+		return false
+	}
+	if agent.PinnedRuntimeBrokerID != "" && agent.PinnedRuntimeBrokerID != brokerID {
+		return false
+	}
+	return agent.AppliedConfig != nil && agent.AppliedConfig.TemplateID == template.ID
 }
 
 // agentCreateDenyMessage is the client message for a denied agent creation.

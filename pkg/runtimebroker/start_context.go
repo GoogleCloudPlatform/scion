@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
@@ -1215,7 +1216,7 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 			opts.Template = in.Prehydrated.TemplatePath
 		}
 	} else if hubConn != nil && in.Config != nil {
-		templatePath, err := s.hydrateTemplate(ctx, in.Config, hubConn)
+		templatePath, err := s.hydrateTemplate(hubclient.WithTemplateAgentID(ctx, in.AgentID), in.Config, hubConn)
 		if err != nil {
 			span.SetStatus(codes.Error, err.Error())
 			return nil, &startContextError{
@@ -3222,7 +3223,7 @@ func (s *Server) applyStartTemplateEnvSource(ctx context.Context, in startContex
 	if hubConn == nil {
 		return
 	}
-	templatePath, err := s.hydrateTemplate(ctx, &CreateAgentConfig{
+	templatePath, err := s.hydrateTemplate(hubclient.WithTemplateAgentID(ctx, in.AgentID), &CreateAgentConfig{
 		Template:     templateSlug,
 		TemplateID:   in.TemplateID,
 		TemplateHash: in.TemplateHash,
@@ -3266,7 +3267,7 @@ func (s *Server) applyStartTemplateIdentity(ctx context.Context, in startContext
 	if !needsProvision || hubConn == nil {
 		return nil
 	}
-	templatePath, err := s.hydrateTemplate(ctx, &CreateAgentConfig{
+	templatePath, err := s.hydrateTemplate(hubclient.WithTemplateAgentID(ctx, in.AgentID), &CreateAgentConfig{
 		Template:     templateSlug,
 		TemplateID:   in.TemplateID,
 		TemplateHash: in.TemplateHash,
