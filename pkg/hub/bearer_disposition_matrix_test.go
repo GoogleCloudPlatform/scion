@@ -113,18 +113,6 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route answers 404 while the hub.jira_triggers experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives GET and PUT with project- and hub-boundary tokens carrying and lacking project:read and project:update, cross-project tokens, viewer/non-member RBAC, and visitors",
 		Pin:    "TestProjectJiraTriggerSettings_ScopedTokensAndRBAC",
 	},
-	{OperationID: "trigger.chat.bindings.read", Method: "GET", Pattern: "/api/v1/projects/{id}/trigger-sources/chat/bindings"}: {
-		Reason: "the route answers 404 while the hub.chat_triggers experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives GET, POST, and DELETE",
-		Pin:    "TestChatTriggerBinding_AuthzMatrix",
-	},
-	{OperationID: "trigger.chat.bindings.create", Method: "POST", Pattern: "/api/v1/projects/{id}/trigger-sources/chat/bindings"}: {
-		Reason: "the route answers 404 while the hub.chat_triggers experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives GET, POST, and DELETE",
-		Pin:    "TestChatTriggerBinding_AuthzMatrix",
-	},
-	{OperationID: "trigger.chat.bindings.delete", Method: "DELETE", Pattern: "/api/v1/projects/{id}/trigger-sources/chat/bindings/{bindingId}"}: {
-		Reason: "the route answers 404 while the hub.chat_triggers experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives GET, POST, and DELETE",
-		Pin:    "TestChatTriggerBinding_AuthzMatrix",
-	},
 	{OperationID: "trigger.github.options.read", Method: "GET", Pattern: "/api/v1/projects/{id}/github/options"}: {
 		Reason: "the route answers 404 while the hub.github_triggers experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives GET with project- and hub-boundary tokens carrying and lacking trigger:create",
 		Pin:    "TestProjectGitHubOptions_ScopedTokens",
