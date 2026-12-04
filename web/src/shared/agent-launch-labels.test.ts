@@ -122,6 +122,12 @@ describe('launch labels', () => {
     expect(launchCodeLabel('volume_mount_failed')).toBe('an agent volume could not be mounted');
     expect(launchCodeLabel('volume_unhealthy')).toBe('an agent volume is mounted but not usable');
     expect(launchCodeLabel('launch_timeout')).toBe('the launch timed out');
+    expect(launchCodeLabel('budget_exhausted')).toBe('the usage budget has been exhausted');
+    expect(launchCodeLabel('budget_unmeasured')).toBe(
+      "usage is not measured or priced under this project's policy"
+    );
+    expect(launchCodeLabel('budget_exhausted')).not.toMatch(/token/i);
+    expect(launchCodeLabel('budget_unmeasured')).not.toMatch(/token/i);
   });
 
   it('shows a step or code without a label with "_" as a space', () => {
