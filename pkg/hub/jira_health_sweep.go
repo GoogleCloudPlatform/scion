@@ -329,6 +329,10 @@ func (s *Server) triggerJiraHealthSweepPrompt() {
 	}
 
 	s.jiraSweepMu.Lock()
+	if s.jiraSweepStopped {
+		s.jiraSweepMu.Unlock()
+		return
+	}
 	s.jiraSweepPromptDirty = true
 	if s.jiraSweepPromptWorkerActive {
 		s.jiraSweepMu.Unlock()
@@ -339,6 +343,27 @@ func (s *Server) triggerJiraHealthSweepPrompt() {
 	s.jiraSweepMu.Unlock()
 
 	go s.runJiraHealthSweepPromptWorker(runCtx)
+}
+
+// waitJiraHealthSweepPrompt closes admission for new prompt health sweeps and
+// waits for any active prompt-sweep worker goroutine to exit and release
+// store.LockJiraHealthCheck after scheduler.Stop() has canceled its context,
+// bounded by ctx.
+func (s *Server) waitJiraHealthSweepPrompt(ctx context.Context) {
+	s.jiraSweepMu.Lock()
+	s.jiraSweepStopped = true
+	s.jiraSweepMu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		s.jiraSweepPromptWg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		slog.Warn("Jira prompt health sweep worker did not exit before shutdown context expired", "error", ctx.Err())
+	}
 }
 
 func (s *Server) jiraPromptSweepRetryPolicy() (initial, maxBackoff, timeout time.Duration) {
@@ -381,8 +406,10 @@ func (s *Server) runJiraHealthSweepPromptWorker(runCtx context.Context) {
 		if !acquired {
 			continue
 		}
-		s.runJiraHealthSweepUnderLock(runCtx)
-		release()
+		func() {
+			defer release()
+			s.runJiraHealthSweepUnderLock(runCtx)
+		}()
 	}
 }
 

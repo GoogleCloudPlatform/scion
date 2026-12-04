@@ -3365,6 +3365,7 @@ type Server struct {
 	// coalesced prompt-sweep worker (dirty flag + bounded lock-retry worker).
 	jiraSweepMu                 sync.Mutex
 	jiraSweepRunning            bool
+	jiraSweepStopped            bool
 	jiraSweepPromptDirty        bool
 	jiraSweepPromptWorkerActive bool
 	jiraSweepPromptWg           sync.WaitGroup
@@ -8938,6 +8939,7 @@ func (s *Server) CleanupBackgroundResources(ctx context.Context) error {
 		if scheduler != nil {
 			scheduler.Stop()
 		}
+		s.waitJiraHealthSweepPrompt(ctx)
 		s.stopUserDeletionWork(ctx)
 		s.stopTriggerDrainer(ctx)
 		s.stopGroupBudgetSeedDrainer(ctx)

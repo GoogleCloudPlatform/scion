@@ -243,10 +243,6 @@ func TestJiraHealthSweep_ScheduleSyncAndPromptSiteChange(t *testing.T) {
 
 	sched := NewScheduler(s, slog.Default())
 	sched.Start(ctx)
-	t.Cleanup(func() {
-		sched.Stop()
-		srv.jiraSweepPromptWg.Wait()
-	})
 
 	srv.mu.Lock()
 	srv.scheduler = sched
@@ -420,10 +416,6 @@ func TestJiraHealthSweep_InFlightSiteSwitchABARerunsOnSiteA(t *testing.T) {
 
 	sched := NewScheduler(s, slog.Default())
 	sched.Start(ctx)
-	t.Cleanup(func() {
-		sched.Stop()
-		srv.jiraSweepPromptWg.Wait()
-	})
 
 	srv.mu.Lock()
 	srv.scheduler = sched
@@ -561,10 +553,6 @@ func TestJiraHardening_YAMLPreservesAllowNonAtlassianAndCloudIDResolutionTrigger
 	// triggers a prompt sweep.
 	sched := NewScheduler(s, slog.Default())
 	sched.Start(ctx)
-	t.Cleanup(func() {
-		sched.Stop()
-		srv.jiraSweepPromptWg.Wait()
-	})
 	srv.mu.Lock()
 	srv.scheduler = sched
 	srv.jiraSweepPacer = jiraapp.NoopPacer{}
@@ -656,10 +644,6 @@ func TestJiraHealthSweep_PromptRetriesAdvisoryLockAndCoversScheduledFinishAndCro
 
 	sched := NewScheduler(wrapped, slog.Default())
 	sched.Start(ctx)
-	t.Cleanup(func() {
-		sched.Stop()
-		srv.jiraSweepPromptWg.Wait()
-	})
 
 	srv.mu.Lock()
 	srv.scheduler = sched
@@ -801,10 +785,6 @@ func TestJiraHealthSweep_ApplySnapshotTriggersPromptSweep(t *testing.T) {
 
 	sched := NewScheduler(s, slog.Default())
 	sched.Start(ctx)
-	t.Cleanup(func() {
-		sched.Stop()
-		srv.jiraSweepPromptWg.Wait()
-	})
 
 	srv.mu.Lock()
 	srv.scheduler = sched
@@ -850,4 +830,208 @@ func TestJiraHealthSweep_ApplySnapshotTriggersPromptSweep(t *testing.T) {
 
 	require.Eventually(t, func() bool { return siteBHits.Load() >= 1 }, 2*time.Second, 20*time.Millisecond,
 		"ApplySnapshot switching server.jira from site A to site B must trigger a prompt sweep on site B")
+}
+
+// TestJiraHealthSweep_ShutdownWaitsForBlockedPromptWorkerAndLockRelease
+// verifies that Server.Shutdown waits on jiraSweepPromptWg after
+// scheduler.Stop(), does not return until an in-flight prompt sweep worker has
+// exited and released store.LockJiraHealthCheck, and respects ctx cancellation
+// if a worker is non-cooperative.
+func TestJiraHealthSweep_ShutdownWaitsForBlockedPromptWorkerAndLockRelease(t *testing.T) {
+	t.Run("waits_for_worker_exit_and_lock_release", func(t *testing.T) {
+		ctx := context.Background()
+		var (
+			lockMu   sync.Mutex
+			lockHeld bool
+		)
+		srv, s, wrapped, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: f,
+				OnTryAdvisoryLock: func(_ context.Context, key store.AdvisoryLockKey) (bool, func() error, error) {
+					if key != store.LockJiraHealthCheck {
+						return true, func() error { return nil }, nil
+					}
+					lockMu.Lock()
+					defer lockMu.Unlock()
+					if lockHeld {
+						return false, func() error { return nil }, nil
+					}
+					lockHeld = true
+					var once sync.Once
+					return true, func() error {
+						once.Do(func() {
+							lockMu.Lock()
+							lockHeld = false
+							lockMu.Unlock()
+						})
+						return nil
+					}, nil
+				},
+			}
+		})
+		fault.Arm()
+		setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+
+		sched := NewScheduler(wrapped, slog.Default())
+		sched.Start(ctx)
+		srv.mu.Lock()
+		srv.scheduler = sched
+		srv.jiraSweepPacer = jiraapp.NoopPacer{}
+		srv.jiraSweepPromptRetryInitial = 10 * time.Millisecond
+		srv.jiraSweepPromptRetryMax = 25 * time.Millisecond
+		srv.config.JiraConfig = JiraServerConfig{
+			SiteURL: "https://shutdown-site.atlassian.net",
+			CloudID: "55555555-2222-3333-4444-555555555555",
+		}
+		srv.mu.Unlock()
+
+		inHTTP := make(chan struct{}, 1)
+		releaseHTTP := make(chan struct{})
+		t.Cleanup(func() {
+			select {
+			case <-releaseHTTP:
+			default:
+				close(releaseHTTP)
+			}
+		})
+		// Block inside the HTTP transport until releaseHTTP is closed so the
+		// worker remains in-flight holding LockJiraHealthCheck while Shutdown runs.
+		srv.jiraHTTPClient = &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				select {
+				case inHTTP <- struct{}{}:
+				default:
+				}
+				<-releaseHTTP
+				if err := req.Context().Err(); err != nil {
+					return nil, err
+				}
+				return nil, context.Canceled
+			}),
+		}
+
+		asa := &store.JiraServiceAccount{ID: uuid.NewString(), Name: "sd-asa", ClientID: "cid-sd", AccountID: "acc-sd"}
+		require.NoError(t, s.CreateJiraServiceAccount(ctx, asa))
+		require.NoError(t, srv.SetJiraASASecret(ctx, asa.ID, JiraASASecretFieldClientSecret, "sec-sd", "admin"))
+
+		srv.triggerJiraHealthSweepPrompt()
+		select {
+		case <-inHTTP:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for prompt sweep worker to reach HTTP call")
+		}
+
+		lockMu.Lock()
+		require.True(t, lockHeld, "prompt sweep worker must hold LockJiraHealthCheck while executing")
+		lockMu.Unlock()
+
+		shutdownDone := make(chan error, 1)
+		go func() {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			shutdownDone <- srv.Shutdown(shutdownCtx)
+		}()
+
+		select {
+		case err := <-shutdownDone:
+			t.Fatalf("Shutdown returned before blocked prompt worker exited (err=%v)", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+
+		lockMu.Lock()
+		require.True(t, lockHeld, "LockJiraHealthCheck must still be held while worker is blocked")
+		lockMu.Unlock()
+
+		close(releaseHTTP)
+
+		select {
+		case err := <-shutdownDone:
+			require.NoError(t, err)
+		case <-time.After(2 * time.Second):
+			t.Fatal("Shutdown did not return promptly after prompt worker unblocked")
+		}
+
+		lockMu.Lock()
+		require.False(t, lockHeld, "LockJiraHealthCheck must be released before Shutdown returns")
+		lockMu.Unlock()
+
+		srv.jiraSweepMu.Lock()
+		require.False(t, srv.jiraSweepRunning, "jiraSweepRunning must be cleared before Shutdown returns")
+		require.False(t, srv.jiraSweepPromptWorkerActive, "jiraSweepPromptWorkerActive must be cleared before Shutdown returns")
+		srv.jiraSweepMu.Unlock()
+	})
+
+	t.Run("bounded_by_shutdown_ctx", func(t *testing.T) {
+		ctx := context.Background()
+		srv, s := testServer(t)
+		setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+
+		sched := NewScheduler(s, slog.Default())
+		sched.Start(ctx)
+		srv.mu.Lock()
+		srv.scheduler = sched
+		srv.jiraSweepPacer = jiraapp.NoopPacer{}
+		srv.jiraSweepPromptRetryInitial = 10 * time.Millisecond
+		srv.jiraSweepPromptRetryMax = 25 * time.Millisecond
+		srv.config.JiraConfig = JiraServerConfig{
+			SiteURL: "https://shutdown-bound.atlassian.net",
+			CloudID: "66666666-2222-3333-4444-555555555555",
+		}
+		srv.mu.Unlock()
+
+		inHTTP := make(chan struct{}, 1)
+		releaseHTTP := make(chan struct{})
+		// Unblock before testServer cleanup closes the store.
+		t.Cleanup(func() {
+			select {
+			case <-releaseHTTP:
+			default:
+				close(releaseHTTP)
+			}
+			srv.jiraSweepPromptWg.Wait()
+		})
+
+		// Use a custom RoundTripper that ignores req.Context() cancellation so
+		// we can deterministically observe waitJiraHealthSweepPrompt respecting
+		// the shutdown context deadline.
+		srv.jiraHTTPClient = &http.Client{
+			Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+				select {
+				case inHTTP <- struct{}{}:
+				default:
+				}
+				<-releaseHTTP
+				return nil, context.Canceled
+			}),
+		}
+
+		asa := &store.JiraServiceAccount{ID: uuid.NewString(), Name: "sd-bound-asa", ClientID: "cid-b", AccountID: "acc-b"}
+		require.NoError(t, s.CreateJiraServiceAccount(ctx, asa))
+		require.NoError(t, srv.SetJiraASASecret(ctx, asa.ID, JiraASASecretFieldClientSecret, "sec-b", "admin"))
+
+		srv.triggerJiraHealthSweepPrompt()
+		select {
+		case <-inHTTP:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for prompt sweep worker to reach HTTP transport")
+		}
+
+		shortCtx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+		defer cancel()
+		shutdownDone := make(chan error, 1)
+		go func() {
+			shutdownDone <- srv.Shutdown(shortCtx)
+		}()
+
+		select {
+		case err := <-shutdownDone:
+			require.NoError(t, err)
+		case <-time.After(2 * time.Second):
+			t.Fatal("Shutdown must return when shutdown ctx expires even if prompt worker is stuck")
+		}
+
+		close(releaseHTTP)
+		srv.jiraSweepPromptWg.Wait()
+	})
 }
