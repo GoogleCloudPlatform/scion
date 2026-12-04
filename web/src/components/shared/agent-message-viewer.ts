@@ -186,14 +186,6 @@ export class ScionAgentMessageViewer extends LitElement {
   contextLabel = '';
 
   /**
-   * URL for broadcasting a message to all running agents in a project.
-   * When set, the compose box uses the broadcast API instead of the
-   * agent-scoped message endpoint.
-   */
-  @property()
-  broadcastUrl = '';
-
-  /**
    * Host project ID when mounted in a project or agent view. Cross-project
    * badges are computed from message provenance rather than this property.
    */
@@ -845,31 +837,22 @@ export class ScionAgentMessageViewer extends LitElement {
     const text = this.composeText.trim();
     if (!text || this.sending) return;
 
+    if (!this.agentId) {
+      this.sendError = 'Agent ID is required to send a message.';
+      return;
+    }
+
     this.sending = true;
     this.sendError = null;
 
     try {
-      let url: string;
-      let body: Record<string, unknown>;
-
       const clientTz = autoDetectedClientTimeZone();
-      if (this.broadcastUrl) {
-        // Broadcast mode: always sends structured_message
-        url = this.broadcastUrl;
-        body = {
-          structured_message: { msg: text },
-          interrupt: this.composeInterrupt,
-          ...(clientTz ? { client_timezone: clientTz } : {}),
-        };
-      } else {
-        // Agent-scoped mode
-        url = `/api/v1/agents/${this.agentId}/message`;
-        body = {
-          structured_message: { msg: text },
-          interrupt: this.composeInterrupt,
-          ...(clientTz ? { client_timezone: clientTz } : {}),
-        };
-      }
+      const url = `/api/v1/agents/${this.agentId}/message`;
+      const body: Record<string, unknown> = {
+        structured_message: { msg: text },
+        interrupt: this.composeInterrupt,
+        ...(clientTz ? { client_timezone: clientTz } : {}),
+      };
 
       const res = await apiFetch(url, {
         method: 'POST',
@@ -947,26 +930,12 @@ export class ScionAgentMessageViewer extends LitElement {
   }
 
   private renderCompose() {
-    const isBroadcast = !!this.broadcastUrl;
-    const placeholder = isBroadcast
-      ? 'Broadcast message to all running agents in project...'
-      : 'Send a message to this agent...';
-    const buttonLabel = isBroadcast ? 'Broadcast' : 'Send';
-
     return html`
       <div class="compose-box">
-        ${isBroadcast
-          ? html`
-              <div class="compose-label">
-                <sl-icon name="broadcast-pin" style="font-size: 0.875rem;"></sl-icon>
-                Broadcast to all running agents in this project
-              </div>
-            `
-          : nothing}
         <div class="compose-row">
           <div class="compose-input">
             <sl-input
-              placeholder=${placeholder}
+              placeholder="Send a message to this agent..."
               size="small"
               .value=${this.composeText}
               @sl-input=${(e: Event) => {
@@ -990,13 +959,13 @@ export class ScionAgentMessageViewer extends LitElement {
             </label>
             <sl-button
               size="small"
-              variant=${isBroadcast ? 'warning' : 'primary'}
+              variant="primary"
               ?loading=${this.sending}
               ?disabled=${!this.composeText.trim() || this.sending}
               @click=${this.handleSend}
             >
-              <sl-icon slot="prefix" name=${isBroadcast ? 'broadcast-pin' : 'send'}></sl-icon>
-              ${buttonLabel}
+              <sl-icon slot="prefix" name="send"></sl-icon>
+              Send
             </sl-button>
           </div>
         </div>

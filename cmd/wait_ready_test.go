@@ -231,19 +231,6 @@ func TestRemainingWaitReadyTimeout(t *testing.T) {
 	assert.Equal(t, minWaitReadyTimeout, remainingWaitReadyTimeout(time.Now().Add(-2*time.Minute)))
 }
 
-func TestPrintBroadcastAccepted_Starting(t *testing.T) {
-	out := captureStdout(t, func() {
-		printBroadcastAccepted(&hubclient.BroadcastResponse{Targeted: 3, Starting: 1})
-	})
-	assert.Contains(t, out, "Broadcast accepted (3 running agents targeted).")
-	assert.Contains(t, out, "1 targeted agent(s) still starting")
-
-	out = captureStdout(t, func() {
-		printBroadcastAccepted(&hubclient.BroadcastResponse{Targeted: 3})
-	})
-	assert.NotContains(t, out, "starting")
-}
-
 // Hub path: --wait-ready with JSON output. The agent reaches running but
 // stays initializing, so the command writes details.ready=false, prints no
 // error banner, and exits 3.

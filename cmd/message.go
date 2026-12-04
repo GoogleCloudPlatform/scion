@@ -24,7 +24,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -308,20 +307,19 @@ Examples:
 	ValidArgsFunction: getAgentNames,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// Refuse removed flags with actionable errors.
-		// In agent mode, scion broadcast is not available (not in agentAllowed),
-		// so the error must not recommend it — tell agents to address recipients
-		// explicitly instead.
+		// Broadcasting has been removed — tell callers to address recipients
+		// explicitly or use a group conversation instead.
 		if cmd.Flags().Changed("broadcast") {
 			if resolveMode() == ModeAgent {
 				return newUsageError("--broadcast has been removed from 'scion message'; broadcasting is not available in agent mode — address your recipients explicitly (e.g. @agent-name)")
 			}
-			return newUsageError("--broadcast has been removed from 'scion message'; use 'scion broadcast' instead")
+			return newUsageError("--broadcast has been removed; project broadcast has been removed — address recipients explicitly (e.g. @agent-name, group[...]) or use a group conversation")
 		}
 		if cmd.Flags().Changed("all") {
 			if resolveMode() == ModeAgent {
 				return newUsageError("--all has been removed from 'scion message'; broadcasting is not available in agent mode — address your recipients explicitly (e.g. @agent-name)")
 			}
-			return newUsageError("--all has been removed from 'scion message'; use 'scion broadcast --all' instead")
+			return newUsageError("--all has been removed; project broadcast has been removed — address recipients explicitly (e.g. @agent-name, group[...]) or use a group conversation")
 		}
 		// Guard direct RunE invocations (Cobra runs Args first).
 		if err := checkRemovedMessageFlags(cmd); err != nil {
@@ -1070,39 +1068,6 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 		}
 		printAgentSendConfirmation(ref.Value, fmt.Sprintf("'%s'", ref.Value), humanResp)
 	})
-}
-
-func printBroadcastAccepted(resp *hubclient.BroadcastResponse) {
-	if resp == nil {
-		fmt.Println("Broadcast accepted.")
-		return
-	}
-	if resp.Targeted == 0 {
-		if resp.Skipped > 0 {
-			fmt.Printf("No running agents to broadcast to (%d agents skipped).\n", resp.Skipped)
-		} else {
-			fmt.Println("No running agents found to broadcast to.")
-		}
-		return
-	}
-	if resp.Skipped > 0 {
-		phases := make([]string, 0, len(resp.SkippedBreakdown))
-		for phase := range resp.SkippedBreakdown {
-			phases = append(phases, phase)
-		}
-		sort.Strings(phases)
-		parts := make([]string, 0, len(phases))
-		for _, phase := range phases {
-			parts = append(parts, fmt.Sprintf("%d %s", resp.SkippedBreakdown[phase], phase))
-		}
-		fmt.Printf("Broadcast accepted (%d running agents targeted, %d skipped: %s).\n",
-			resp.Targeted, resp.Skipped, strings.Join(parts, ", "))
-	} else {
-		fmt.Printf("Broadcast accepted (%d running agents targeted).\n", resp.Targeted)
-	}
-	if resp.Starting > 0 {
-		fmt.Printf("%d targeted agent(s) still starting; the message is held until they are ready.\n", resp.Starting)
-	}
 }
 
 func sendOutboundMessageViaHub(hubCtx *HubContext, userRecipient string, message string, urgent bool) error {
@@ -2165,8 +2130,8 @@ func init() {
 
 	// Removed flags — kept (hidden) only so their use gets actionable
 	// guidance instead of an unknown-flag error. See Args and RunE.
-	messageCmd.Flags().BoolP("broadcast", "b", false, "Removed: use 'scion broadcast' instead")
-	messageCmd.Flags().BoolP("all", "a", false, "Removed: use 'scion broadcast --all' instead")
+	messageCmd.Flags().BoolP("broadcast", "b", false, "Removed: address recipients explicitly or use a group conversation instead")
+	messageCmd.Flags().BoolP("all", "a", false, "Removed: address recipients explicitly or use a group conversation instead")
 	messageCmd.Flags().String("in", "", "Removed: use 'scion schedule create --in' instead")
 	messageCmd.Flags().String("at", "", "Removed: use 'scion schedule create --at' instead")
 	messageCmd.Flags().Bool("plain", false, "Removed: plain-text delivery is no longer supported on 'scion message'")

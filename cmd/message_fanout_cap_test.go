@@ -32,9 +32,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Tests for ptone/scion#3521: group sends and broadcast --all keep at most
-// maxFanOutConcurrency sends in flight, without changing the per-recipient
-// results, their order, or the interrupt semantics from ptone/scion#3510.
+// Tests for ptone/scion#3521: group sends keep at most maxFanOutConcurrency
+// sends in flight, without changing the per-recipient results, their order,
+// or the interrupt semantics from ptone/scion#3510.
 
 // fanOutStallGuard bounds how long a test waits for the next fan-out event.
 // It is only a failure guard; no test relies on it for synchronisation.
@@ -298,33 +298,6 @@ func TestSendGroupMessage3521_InterruptWithQueuedRecipients(t *testing.T) {
 		wantRetry = append(wantRetry, "agent:"+names[i])
 	}
 	assertRetryRoundTrips(t, got.RetryRecipient, wantRetry...)
-}
-
-// broadcast --all fans out on its own path; it is capped the same way.
-func TestBroadcastAll3521_FanOutIsCapped(t *testing.T) {
-	orig := saveMessageTestState()
-	defer orig.restore()
-	origAll, origInterrupt, origHook := bcastAll, bcastInterrupt, broadcastQueuedHook
-	defer func() { bcastAll, bcastInterrupt, broadcastQueuedHook = origAll, origInterrupt, origHook }()
-
-	const total = 40
-	h := newGateHub(t, fanOutNames(total))
-	queued := make(chan struct{}, total)
-	bcastAll, bcastInterrupt = true, false
-	broadcastQueuedHook = func() { queued <- struct{}{} }
-
-	done := make(chan struct{})
-	var sendErr error
-	var out string
-	go func() {
-		defer close(done)
-		out = captureStdout(t, func() { sendErr = broadcastViaHub(h.hubCtx(t), "maintenance") })
-	}()
-	driveGate(t, h, queued, total, done)
-
-	require.NoError(t, sendErr)
-	assert.Equal(t, maxFanOutConcurrency, h.peakInFlight(), "at most maxFanOutConcurrency sends may be in flight")
-	assert.Equal(t, total, strings.Count(out, "Message accepted for agent"), out)
 }
 
 // boundedFanOut starts calls in index order and, with a limit of 1, runs

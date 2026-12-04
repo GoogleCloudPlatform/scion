@@ -115,8 +115,15 @@ func resetMessageFlags() func() {
 	}
 }
 
+// TestBroadcastCmd_Removed verifies that the top-level 'broadcast' command is no longer registered.
+func TestBroadcastCmd_Removed(t *testing.T) {
+	for _, c := range rootCmd.Commands() {
+		assert.NotEqual(t, "broadcast", c.Name(), "scion broadcast command must be removed")
+	}
+}
+
 // TestDeprecatedFlag_Broadcast tests that --broadcast is refused in human mode
-// with an error pointing at scion broadcast.
+// without recommending the removed scion broadcast command.
 func TestDeprecatedFlag_Broadcast(t *testing.T) {
 	orig := saveMessageTestState()
 	defer orig.restore()
@@ -132,11 +139,12 @@ func TestDeprecatedFlag_Broadcast(t *testing.T) {
 	err := messageCmd.RunE(messageCmd, []string{"hello"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "--broadcast has been removed")
-	assert.Contains(t, err.Error(), "scion broadcast")
+	assert.Contains(t, err.Error(), "group conversation")
+	assert.NotContains(t, err.Error(), "scion broadcast")
 }
 
-// TestDeprecatedFlag_All tests that --all is refused in human mode with an
-// error pointing at scion broadcast --all.
+// TestDeprecatedFlag_All tests that --all is refused in human mode without
+// recommending the removed scion broadcast command.
 func TestDeprecatedFlag_All(t *testing.T) {
 	orig := saveMessageTestState()
 	defer orig.restore()
@@ -150,7 +158,8 @@ func TestDeprecatedFlag_All(t *testing.T) {
 	err := messageCmd.RunE(messageCmd, []string{"hello"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "--all has been removed")
-	assert.Contains(t, err.Error(), "scion broadcast --all")
+	assert.Contains(t, err.Error(), "group conversation")
+	assert.NotContains(t, err.Error(), "scion broadcast")
 }
 
 // TestDeprecatedFlag_Broadcast_AgentMode tests that --broadcast in agent mode
@@ -348,7 +357,8 @@ func TestDeprecatedFlag_BroadcastRefusedViaRunE(t *testing.T) {
 	err := messageCmd.RunE(messageCmd, []string{"agent1", "hello"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "--broadcast has been removed")
-	assert.Contains(t, err.Error(), "scion broadcast")
+	assert.Contains(t, err.Error(), "group conversation")
+	assert.NotContains(t, err.Error(), "scion broadcast")
 }
 
 // TestDeprecatedFlags_Hidden verifies that deprecated and removed flags
@@ -379,19 +389,6 @@ func TestRetainedFlags_NotHidden(t *testing.T) {
 		require.NotNil(t, f, "flag --%s should exist", name)
 		assert.False(t, f.Hidden, "flag --%s should NOT be hidden", name)
 	}
-}
-
-// TestBroadcastCmd_IsRegistered verifies the broadcast command is available
-// on the root command.
-func TestBroadcastCmd_IsRegistered(t *testing.T) {
-	found := false
-	for _, cmd := range rootCmd.Commands() {
-		if cmd.Name() == "broadcast" {
-			found = true
-			break
-		}
-	}
-	assert.True(t, found, "broadcast command should be registered on rootCmd")
 }
 
 // findReplacementProblems scans guidance text for replacement command
@@ -545,7 +542,7 @@ func TestRemovedFlags_ReplacementsExist(t *testing.T) {
 	})
 	t.Run("accepts_valid_replacement", func(t *testing.T) {
 		problems, checked := findReplacementProblems(
-			"Warning: --x is deprecated, use 'scion broadcast --all' instead")
+			"Warning: --x is deprecated, use 'scion stop --all' instead")
 		assert.Empty(t, problems, "should accept valid replacement command and flag")
 		assert.Equal(t, 1, checked, "should have checked exactly one reference")
 	})

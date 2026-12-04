@@ -172,10 +172,6 @@ func TestPathEscape_Agents(t *testing.T) {
 			}},
 		pathEscapeCase{"project/StopAll", "/api/v1/projects/{id}/agents/stop-all",
 			func(ctx context.Context, c Client, id string) { _, _ = c.ProjectAgents(id).StopAll(ctx) }},
-		pathEscapeCase{"project/BroadcastMessage", "/api/v1/projects/{id}/broadcast",
-			func(ctx context.Context, c Client, id string) {
-				_, _ = c.ProjectAgents(id).BroadcastMessage(ctx, msg, false)
-			}},
 	)
 	runPathEscapeCases(t, cases)
 }

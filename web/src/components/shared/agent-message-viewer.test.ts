@@ -605,32 +605,21 @@ describe('scion-agent-message-viewer compose send payload', () => {
     expect('plain' in body.structured_message).toBe(false);
   });
 
-  it('sends broadcast structured_message without plain field', async () => {
+  it('refuses to send and surfaces an error when agentId is empty', async () => {
     const el: AnyEl = document.createElement('scion-agent-message-viewer');
-    el.broadcastUrl = '/api/v1/projects/p1/broadcast';
     el.canSend = true;
     document.body.appendChild(el);
     await el.updateComplete;
     apiFetchMock.mockClear();
 
-    el.composeText = 'broadcast msg';
+    el.composeText = 'ping without agent';
     await el.handleSend();
 
     const postCall = apiFetchMock.mock.calls.find(
       ([, init]: [string, RequestInit?]) => init?.method === 'POST'
-    ) as [string, RequestInit] | undefined;
-    expect(postCall).toBeDefined();
-    const [url, init] = postCall!;
-    expect(url).toBe('/api/v1/projects/p1/broadcast');
-    const body = JSON.parse(init.body as string) as {
-      structured_message: Record<string, unknown>;
-      interrupt: boolean;
-    };
-    expect(body).toMatchObject({
-      structured_message: { msg: 'broadcast msg' },
-      interrupt: false,
-    });
-    expect(body.structured_message).toEqual({ msg: 'broadcast msg' });
-    expect('plain' in body.structured_message).toBe(false);
+    );
+    expect(postCall).toBeUndefined();
+    expect(el.sendError).toBe('Agent ID is required to send a message.');
+    expect(el.sending).toBe(false);
   });
 });

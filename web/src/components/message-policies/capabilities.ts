@@ -28,7 +28,7 @@
  *   on `_capabilities.actions`, and server validation remains authoritative.
  * - If `chain_authoring` is ABSENT (older hub) or `enabled === false`, policy
  *   authoring is unavailable on this hub (no legacy fallback; read views stay).
- * - `group_post`, `group_set`, `mention_fanout`, and `broadcast` are NEVER
+ * - `group_post`, `group_set`, and `mention_fanout` are NEVER
  *   chain-authorable and are stripped by `sanitizeChainAuthoringCapabilities`.
  */
 
@@ -54,7 +54,6 @@ export const NEVER_CHAIN_AUTHORABLE_SURFACES: ReadonlySet<string> = new Set([
   'group_post',
   'group_set',
   'mention_fanout',
-  'broadcast',
 ]);
 
 const KNOWN_MODES: ReadonlySet<string> = new Set<MessagePolicyMode>(['enforce', 'shadow']);
@@ -267,7 +266,7 @@ export function hasJudgmentStepAdmission(
 /**
  * Sanitizes a raw `chain_authoring` payload:
  * - Absent / null / `enabled !== true` returns `DISABLED_CHAIN_CAPABILITIES`.
- * - Strips never-authorable surfaces (`group_post`, `group_set`, `mention_fanout`, `broadcast`).
+ * - Strips never-authorable surfaces (`group_post`, `group_set`, `mention_fanout`).
  * - Deduplicates and filters `modes` and `step_kinds` `{role, dialect}` pairs to closed tokens.
  * - Normalizes `max_steps` to a non-negative integer.
  */

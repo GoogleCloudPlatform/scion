@@ -49,7 +49,7 @@ func newMessagePolicyCreateCmd() *cobra.Command {
 Message policies evaluate ONLY outbound agent sends on surfaces enforced by
 this Hub (reported under 'Coverage (this Hub)' by 'scion message-policy list':
 agent_to_user, agent_to_conversation, agent_dm, and mention_delivery). Uncovered
-agent paths, broadcasts, scheduled deliveries, user-originated sends, and
+agent paths, scheduled deliveries, user-originated sends, and
 inbound external bridges are NOT evaluated. Supplying an uncovered surface
 returns 400 surface_not_covered.
 

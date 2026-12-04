@@ -81,8 +81,8 @@ func newMessagePolicyCmd() *cobra.Command {
 Each Hub reports its active enforcement coverage (coverage.enforced_surfaces and
 coverage.uncovered_agent_paths) in list and get responses. Currently enforced
 outbound agent surfaces are agent_to_user and agent_to_conversation; uncovered
-agent paths (agent_dm, group_post, group_set, mention_fanout, mention_delivery,
-broadcast), scheduled deliveries, user-originated sends, and inbound external
+agent paths (agent_dm, group_post, group_set, mention_fanout, mention_delivery),
+scheduled deliveries, user-originated sends, and inbound external
 bridges are NOT evaluated.
 
 In agent mode, only read-only inspection ('list' and 'get') is available;

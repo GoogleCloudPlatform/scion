@@ -103,32 +103,6 @@ func newMessageMockHubServer(t *testing.T, projectID string, runningAgents []hub
 				"agents": runningAgents,
 			})
 
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/"+projectID+"/broadcast":
-			var body struct {
-				StructuredMessage *messages.StructuredMessage `json:"structured_message"`
-				Interrupt         bool                        `json:"interrupt"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			for _, a := range runningAgents {
-				sm := sentMessage{
-					AgentName:     a.Name,
-					StructuredMsg: body.StructuredMessage,
-					Interrupt:     body.Interrupt,
-				}
-				if body.StructuredMessage != nil {
-					sm.Message = body.StructuredMessage.Msg
-				}
-				mu.Lock()
-				sent = append(sent, sm)
-				mu.Unlock()
-			}
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				"status":   "accepted",
-				"total":    len(runningAgents),
-				"targeted": len(runningAgents),
-				"skipped":  0,
-			})
-
 		case r.Method == http.MethodPost:
 			// Extract agent name from path: /api/v1/projects/<projectID>/agents/<name>/message
 			// or /api/v1/agents/<name>/message

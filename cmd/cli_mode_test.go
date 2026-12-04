@@ -125,7 +125,6 @@ func buildTestTree() *cobra.Command {
 
 	// Top-level commands
 	for _, name := range []string{
-		"broadcast",
 		"create", "delete", "list", "start", "stop", "attach", "look", "logs",
 		"message", "resume", "restore", "sync", "clean", "cdw", "init",
 		"doctor", "version",
@@ -341,7 +340,7 @@ func TestApplyModeRestrictions_Agent(t *testing.T) {
 
 	// These should be removed
 	absent := []string{
-		"attach", "broadcast", "broker", "cdw", "clean", "completion", "config", "doctor",
+		"attach", "broker", "cdw", "clean", "completion", "config", "doctor",
 		"hub.enable", "hub.disable", "hub.link", "hub.unlink", "hub.auth", "hub.token", "hub.brokers",
 		"init", "messages", "restore", "server", "sync",
 		// "project" itself remains (see expected list above), and of
@@ -467,7 +466,7 @@ func TestAgentAllowedList(t *testing.T) {
 	}
 
 	notAllowed := []string{
-		"attach", "broadcast", "restore", "sync", "clean", "cdw", "init",
+		"attach", "restore", "sync", "clean", "cdw", "init",
 		"completion", "config", "doctor", "messages",
 		"server", "broker",
 		"config.set", "config.unset", "config.validate", "config.migrate",

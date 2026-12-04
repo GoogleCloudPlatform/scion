@@ -249,7 +249,6 @@ func TestMessagePolicyHandlers_CRUDCoverageAndCacheInvalidation(t *testing.T) {
 		store.MessagePolicySurfaceGroupPost,
 		store.MessagePolicySurfaceGroupSet,
 		store.MessagePolicySurfaceMentionFanout,
-		"broadcast",
 	}, created.Coverage.UncoveredAgentPaths)
 
 	// Duplicate name in the same project -> 409 Conflict.
@@ -281,7 +280,7 @@ func TestMessagePolicyHandlers_CRUDCoverageAndCacheInvalidation(t *testing.T) {
 	assert.Equal(t, 1, listed.TotalCount)
 	assert.Contains(t, listed.Coverage.EnforcedSurfaces, "agent_dm")
 	assert.Contains(t, listed.Coverage.EnforcedSurfaces, "mention_delivery")
-	assert.Contains(t, listed.Coverage.UncoveredAgentPaths, "broadcast")
+	assert.NotContains(t, listed.Coverage.UncoveredAgentPaths, "broadcast")
 
 	// Prime the compiled program cache at revision 1 before editing.
 	sampleFacts := messagepolicy.Facts{
