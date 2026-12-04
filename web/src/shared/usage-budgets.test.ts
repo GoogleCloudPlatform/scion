@@ -129,7 +129,10 @@ describe('unit-aware budget helpers', () => {
   it('formats exact tooltip strings with unit and Est. label for USD', () => {
     expect(formatBudgetExact(12_500_000, BUDGET_UNIT_USD_MICROS)).toContain('$12.5');
     expect(formatBudgetExact(12_500_000, BUDGET_UNIT_USD_MICROS)).toContain('Est.');
-    expect(formatBudgetExact(1_000_000, BUDGET_UNIT_TOKENS)).toContain('tokens');
+    expect(formatBudgetExact(850_000, BUDGET_UNIT_TOKENS)).toBe('850,000 tokens');
+    expect(formatBudgetExact(850_000, BUDGET_UNIT_TOKENS, { saturated: true })).toBe(
+      '850,000+ tokens'
+    );
   });
 
   it('builds honest partial coverage detail naming unpriced events, tokens, and unmetered events', () => {
