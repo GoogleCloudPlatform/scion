@@ -333,14 +333,20 @@ func splitConfigKey(key string) (section, subsection, variable string) {
 // (checkRepoConfigPolicy) is the primary control and already refuses any
 // non-standard filter driver.
 func readFilterPins(ctx context.Context, dir string, lead []string, env []string) ([]string, error) {
+	ctx, cancel := withHostGitCheckTimeout(ctx)
+	defer cancel()
 	listArgs := append(append([]string{}, lead...), "config", "--show-scope", "-z", "--list")
 	cmd := exec.CommandContext(ctx, "git", listArgs...)
 	cmd.Dir = dir
 	cmd.Env = env
+	cmd.WaitDelay = hostGitCheckWaitDelay
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
+			err = fmt.Errorf("%w: %w", ctxErr, err)
+		}
 		return nil, fmt.Errorf("read git config in %s: %w: %s", dir, err, strings.TrimSpace(stderr.String()))
 	}
 
@@ -754,6 +760,25 @@ const hostGitVerifyTimeout = 30 * time.Second
 // to close after git exits or is killed, so a descendant holding them open
 // cannot keep the call running.
 const hostGitWaitDelay = 5 * time.Second
+
+// hostGitCheckTimeout bounds read-only host-git checker invocations
+// (readFilterPins, crossCheckAgainstGit, seedGitlinks) when the caller passes
+// a context without a deadline. Overridden in tests.
+var hostGitCheckTimeout = hostGitVerifyTimeout
+
+// hostGitCheckWaitDelay bounds how long read-only host-git checker invocations
+// wait for git's output pipes to close after git exits or is killed.
+// Overridden in tests.
+var hostGitCheckWaitDelay = hostGitWaitDelay
+
+// withHostGitCheckTimeout returns ctx unchanged when it already carries a
+// deadline, or wraps it with hostGitCheckTimeout otherwise.
+func withHostGitCheckTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, hostGitCheckTimeout)
+}
 
 // setEnvValue returns env without any key= entry, with key=value appended.
 func setEnvValue(env []string, key, value string) []string {
