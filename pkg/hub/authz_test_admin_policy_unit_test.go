@@ -44,7 +44,6 @@ func TestTestAdminPolicy_CageWithoutKindCache(t *testing.T) {
 		Name:        store.SystemRoleSuperAdmin,
 		ScopeType:   store.RoleScopeSystem,
 		Permissions: []string{"hub.config.update"},
-		IsSystem:    true,
 	})
 	require.NoError(t, err)
 
