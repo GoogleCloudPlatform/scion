@@ -23,6 +23,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -36,6 +37,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	trigjira "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/jira"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -800,4 +803,464 @@ func TestJiraTriggerAuthoring_CreateValidations(t *testing.T) {
 	rec = doJiraAdminReq(t, h.srv, http.MethodPost, "/api/v1/projects/"+linkedProj.ID+"/triggers", baseReq(""))
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	assert.Contains(t, rec.Body.String(), ErrCodeExperimentDisabled)
+}
+
+func TestJiraTransientSiteConfigErrors(t *testing.T) {
+	ctx := context.Background()
+	dbErr := errors.New("database temporarily unavailable")
+
+	newFaultEnv := func(t *testing.T, onGetHubSetting func(context.Context, string) (*store.HubSetting, error)) (*Server, store.Store, *store.Project, *storeFaultSwitch) {
+		t.Helper()
+		srv, rawStore, hooks, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store:           inner,
+				Fault:           f,
+				OnGetHubSetting: onGetHubSetting,
+			}
+		})
+		setExperimentOverrides(t, srv, map[string]bool{
+			experiments.Triggers:        true,
+			experiments.JiraIntegration: true,
+			experiments.JiraTriggers:    true,
+		})
+		ops := NewOperationalSettings(hooks, emptyKoanf(), emptyKoanf())
+		srv.SetOperationalSettings(ops)
+		require.NoError(t, srv.setHubSecret(ctx, JiraSecretWebhookSecret, testJiraWebhookSecret, "Jira webhook signing secret", "admin"))
+
+		asa := &store.JiraServiceAccount{
+			ID:            uuid.NewString(),
+			Name:          "trans-asa",
+			ClientID:      "cid-trans",
+			AccountID:     "712020:asa-trans",
+			DisplayName:   "Trans ASA",
+			GrantedScopes: []string{"read:jira-work", "write:jira-work"},
+			Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+		}
+		require.NoError(t, rawStore.CreateJiraServiceAccount(ctx, asa))
+		proj := &store.Project{ID: uuid.NewString(), Name: "TransProj", Slug: "trans-proj-" + uuid.NewString()[:8]}
+		require.NoError(t, rawStore.CreateProject(ctx, proj))
+		require.NoError(t, rawStore.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+			ProjectID:        proj.ID,
+			ServiceAccountID: asa.ID,
+			AccessLevel:      store.JiraAccessLevelReadWrite,
+			TriggersEnabled:  true,
+		}))
+		_, err := rawStore.MutateJiraProjectLink(ctx, proj.ID, store.JiraProjectLinkMutation{
+			Kind:                     store.JiraLinkMutationBind,
+			ExpectedServiceAccountID: asa.ID,
+			Binding: &store.JiraProjectBinding{
+				ProjectID:                proj.ID,
+				CloudID:                  testJiraCloudID,
+				JiraProjectID:            "10001",
+				JiraProjectKey:           "ENG",
+				VerifiedAt:               time.Now().UTC(),
+				VerifiedServiceAccountID: asa.ID,
+			},
+			CheckedAt: time.Now().UTC(),
+		})
+		require.NoError(t, err)
+		agent := &store.Agent{ID: uuid.NewString(), Name: "trans-agent", Slug: "trans-agent", ProjectID: proj.ID}
+		require.NoError(t, rawStore.CreateAgent(ctx, agent))
+		return srv, rawStore, proj, fault
+	}
+
+	t.Run("transient DB error returns retryable error in authorizer, 500 in authoring, 500 in webhook ingress", func(t *testing.T) {
+		srv, _, proj, fault := newFaultEnv(t, func(_ context.Context, section string) (*store.HubSetting, error) {
+			if section == "jira" {
+				return nil, dbErr
+			}
+			return nil, store.ErrNotFound
+		})
+		fault.Enable()
+
+		// Authorizer must return non-nil error (retryable), never (false, nil).
+		ev := &store.TriggerEvent{
+			ID:         uuid.NewString(),
+			ProjectID:  proj.ID,
+			SourceKind: store.TriggerSourceKindJira,
+			SourceID:   testJiraCloudID,
+			Attributes: map[string]string{"project_id": "10001"},
+		}
+		allowed, err := authorizeJiraEventSource(ctx, srv, ev)
+		assert.False(t, allowed)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, dbErr)
+
+		// Authoring must answer 500 (not 409 jira_not_linked).
+		createBody := map[string]any{
+			"name":   "jira-trans-err",
+			"source": map[string]any{"kind": store.TriggerSourceKindJira, "id": ""},
+			"match":  map[string]any{"types": []string{trigjira.TypeIssueCreated}},
+			"action": map[string]any{"type": store.TriggerActionMessage, "agentName": "trans-agent", "message": "hi"},
+		}
+		rec := doJiraAdminReq(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/triggers", createBody)
+		assert.Equal(t, http.StatusInternalServerError, rec.Code, "transient GetHubSetting error must return 500, got %d: %s", rec.Code, rec.Body.String())
+
+		// Webhook ingress must answer 500 (not 503 "not configured").
+		body := makeJiraIssuePayload(time.Now().UTC(), trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/jira", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(trigjira.HeaderSignature, signJiraPayload(testJiraWebhookSecret, body))
+		req.Header.Set(trigjira.HeaderWebhookIdentifier, "deliv-trans-500")
+		whRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(whRec, req)
+		assert.Equal(t, http.StatusInternalServerError, whRec.Code, "transient GetHubSetting error at ingress must return 500, got %d: %s", whRec.Code, whRec.Body.String())
+	})
+
+	t.Run("context.Canceled returns non-nil error from authorizer and non-409 from authoring", func(t *testing.T) {
+		srv, _, proj, fault := newFaultEnv(t, func(_ context.Context, section string) (*store.HubSetting, error) {
+			if section == "jira" {
+				return nil, context.Canceled
+			}
+			return nil, store.ErrNotFound
+		})
+		fault.Enable()
+
+		ev := &store.TriggerEvent{
+			ID:         uuid.NewString(),
+			ProjectID:  proj.ID,
+			SourceKind: store.TriggerSourceKindJira,
+			SourceID:   testJiraCloudID,
+			Attributes: map[string]string{"project_id": "10001"},
+		}
+		allowed, err := authorizeJiraEventSource(ctx, srv, ev)
+		assert.False(t, allowed)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, context.Canceled)
+
+		// Authoring hook must not return 409 jira_not_linked on context.Canceled.
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+proj.ID+"/triggers", nil)
+		ok := srv.authorizeJiraTriggerSource(w, req, proj, "")
+		assert.False(t, ok)
+		assert.NotEqual(t, http.StatusConflict, w.Code)
+	})
+}
+
+func TestProjectJiraTriggerSettings_ScopedTokensAndRBAC(t *testing.T) {
+	srv, s := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.Triggers:        true,
+		experiments.JiraIntegration: true,
+		experiments.JiraTriggers:    true,
+	})
+
+	ctx := context.Background()
+	ownerID := tid("jira-tok-owner")
+	projID := tid("jira-tok-proj")
+	otherProjID := tid("jira-tok-other")
+	createRS1Project(t, s, projID, ownerID)
+	require.NoError(t, s.CreateProject(ctx, &store.Project{
+		ID:      otherProjID,
+		Name:    "jira-tok-other",
+		Slug:    "jira-tok-other",
+		Created: time.Now(),
+		Updated: time.Now(),
+	}))
+	bindProjectRoleForGitHubTriggerTest(t, s, otherProjID, ownerID, store.ProjectRoleOwner)
+
+	// Link projID to a Jira ASA so PUT succeeds when authorized.
+	asa := &store.JiraServiceAccount{
+		ID:            uuid.NewString(),
+		Name:          "jira-tok-asa",
+		ClientID:      "cid-jira-tok",
+		AccountID:     "712020:asa-tok",
+		DisplayName:   "Tok ASA",
+		GrantedScopes: []string{"read:jira-work", "write:jira-work"},
+		Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+	}
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, asa))
+	require.NoError(t, s.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+		ProjectID:        projID,
+		ServiceAccountID: asa.ID,
+		AccessLevel:      store.JiraAccessLevelReadWrite,
+		TriggersEnabled:  false,
+	}))
+
+	// 1. Non-admin project reader (viewer): GET 200, PUT 403.
+	viewerUser := createUserForGitHubTriggerTest(t, s, "jira-set-viewer", store.UserRoleMember)
+	bindProjectRoleForGitHubTriggerTest(t, s, projID, viewerUser.ID, store.ProjectRoleViewer)
+
+	// 2. Non-member user: GET 403, PUT 403.
+	nonMemberUser := createUserForGitHubTriggerTest(t, s, "jira-set-nonmember", store.UserRoleMember)
+
+	path := "/api/v1/projects/" + projID + "/trigger-sources/jira"
+	putEnabled := true
+	putBody := ProjectJiraTriggerSettingsUpdateRequest{TriggersEnabled: &putEnabled}
+	putBodyBytes, err := json.Marshal(putBody)
+	require.NoError(t, err)
+
+	rec := doRawTriggerSettingsAsUser(t, srv, viewerUser, http.MethodGet, path, nil)
+	assert.Equal(t, http.StatusOK, rec.Code, "project viewer must be allowed GET: %s", rec.Body.String())
+
+	rec = doRawTriggerSettingsAsUser(t, srv, viewerUser, http.MethodPut, path, putBodyBytes)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "project viewer must be refused PUT: %s", rec.Body.String())
+
+	rec = doRawTriggerSettingsAsUser(t, srv, nonMemberUser, http.MethodGet, path, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "non-member must be refused GET: %s", rec.Body.String())
+
+	rec = doRawTriggerSettingsAsUser(t, srv, nonMemberUser, http.MethodPut, path, putBodyBytes)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "non-member must be refused PUT: %s", rec.Body.String())
+
+	// 3. Visitor identity refused on both GET and PUT.
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		var bodyReader *bytes.Reader
+		if method == http.MethodPut {
+			bodyReader = bytes.NewReader(putBodyBytes)
+		} else {
+			bodyReader = bytes.NewReader(nil)
+		}
+		vReq := httptest.NewRequest(method, path, bodyReader)
+		vReq = vReq.WithContext(contextWithIdentity(vReq.Context(), &VisitorIdentity{UserID: "vis-1"}))
+		vRec := httptest.NewRecorder()
+		srv.handleProjectJiraTriggerSettings(vRec, vReq, projID)
+		assert.Equal(t, http.StatusForbidden, vRec.Code, "visitor must be refused on %s", method)
+	}
+
+	// 4. Scoped UATs (project-boundary, hub-boundary, cross-project).
+	mintHub := func(scopes ...string) string {
+		key, _, mErr := srv.uatService.CreateTokenWithParams(rs4MintContext(ownerID), CreateTokenParams{
+			UserID: ownerID, Name: "jira-hub-" + tid("tok"), Boundary: hubBoundary(), Scopes: scopes,
+		})
+		require.NoError(t, mErr)
+		return key
+	}
+	mintProj := func(targetProjID string, scopes ...string) string {
+		key, _, mErr := srv.uatService.CreateTokenWithParams(rs4MintContext(ownerID), CreateTokenParams{
+			UserID: ownerID, Name: "jira-proj-" + tid("tok"), Boundary: projectBoundary(targetProjID), Scopes: scopes,
+		})
+		require.NoError(t, mErr)
+		return key
+	}
+
+	projReadTok := mintProj(projID, "project:read")
+	projUpdateTok := mintProj(projID, "project:update")
+	otherProjBothTok := mintProj(otherProjID, "project:read", "project:update")
+	hubReadTok := mintHub("project:read")
+	hubUpdateTok := mintHub("project:update")
+	hubUnrelatedTok := mintHub("template:read")
+
+	// GET requires project:read on a covering boundary (projID or hub).
+	rec = doRequestWithToken(t, srv, projReadTok, http.MethodGet, path, nil)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	rec = doRequestWithToken(t, srv, hubReadTok, http.MethodGet, path, nil)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	rec = doRequestWithToken(t, srv, projUpdateTok, http.MethodGet, path, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "project:update without project:read must fail GET: %s", rec.Body.String())
+
+	rec = doRequestWithToken(t, srv, otherProjBothTok, http.MethodGet, path, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "cross-project UAT must fail GET: %s", rec.Body.String())
+
+	rec = doRequestWithToken(t, srv, hubUnrelatedTok, http.MethodGet, path, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "unrelated hub UAT must fail GET: %s", rec.Body.String())
+
+	// PUT requires project:update on a covering boundary (projID or hub).
+	rec = doRequestWithToken(t, srv, projReadTok, http.MethodPut, path, putBody)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "project:read without project:update must fail PUT: %s", rec.Body.String())
+
+	rec = doRequestWithToken(t, srv, otherProjBothTok, http.MethodPut, path, putBody)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "cross-project UAT must fail PUT: %s", rec.Body.String())
+
+	rec = doRequestWithToken(t, srv, hubUnrelatedTok, http.MethodPut, path, putBody)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "unrelated hub UAT must fail PUT: %s", rec.Body.String())
+
+	rec = doRequestWithToken(t, srv, projUpdateTok, http.MethodPut, path, putBody)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	putDisabled := false
+	rec = doRequestWithToken(t, srv, hubUpdateTok, http.MethodPut, path, ProjectJiraTriggerSettingsUpdateRequest{TriggersEnabled: &putDisabled})
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+}
+
+type jiraSelfActorRaceStore struct {
+	store.Store
+	onList func(ctx context.Context) ([]store.JiraServiceAccount, error)
+}
+
+func (s *jiraSelfActorRaceStore) ListJiraServiceAccounts(ctx context.Context) ([]store.JiraServiceAccount, error) {
+	if s.onList != nil {
+		return s.onList(ctx)
+	}
+	return s.Store.ListJiraServiceAccounts(ctx)
+}
+
+func TestJiraSelfActorCache_LostInvalidationRace(t *testing.T) {
+	var calls int
+	var srvRef *Server
+	srv, rawStore, _, _ := testServerWithStoreFault(t, func(inner store.Store, _ *storeFaultSwitch) *jiraSelfActorRaceStore {
+		return &jiraSelfActorRaceStore{
+			Store: inner,
+			onList: func(ctx context.Context) ([]store.JiraServiceAccount, error) {
+				calls++
+				if calls == 1 {
+					// Simulate an ASA pool write invalidating the cache while this
+					// ListJiraServiceAccounts call is in flight.
+					srvRef.invalidateJiraSelfActorCache()
+					return []store.JiraServiceAccount{{AccountID: "712020:stale-asa"}}, nil
+				}
+				return inner.ListJiraServiceAccounts(ctx)
+			},
+		}
+	})
+	srvRef = srv
+	ctx := context.Background()
+
+	// Seed the real ASA that represents the post-invalidation pool state.
+	require.NoError(t, rawStore.CreateJiraServiceAccount(ctx, &store.JiraServiceAccount{
+		ID:            uuid.NewString(),
+		Name:          "fresh-asa",
+		ClientID:      "cid-fresh",
+		AccountID:     "712020:fresh-asa",
+		DisplayName:   "Fresh ASA",
+		GrantedScopes: []string{"read:jira-work"},
+		Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+	}))
+
+	// First call returns the in-flight snapshot, but MUST NOT cache it because
+	// generation changed while ListJiraServiceAccounts was in flight.
+	first, err := srv.jiraSelfActorAccountIDs(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, first, "712020:stale-asa")
+
+	// Second call must re-query the store and observe the fresh ASA.
+	second, err := srv.jiraSelfActorAccountIDs(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 2, calls, "stale snapshot must not have been cached after in-flight invalidation")
+	assert.Contains(t, second, "712020:fresh-asa")
+	assert.NotContains(t, second, "712020:stale-asa")
+}
+
+type jiraKeyFallbackStore struct {
+	store.Store
+	byCloud []store.JiraProjectBinding
+}
+
+func (s *jiraKeyFallbackStore) ListJiraProjectBindingsByCloud(_ context.Context, _ string) ([]store.JiraProjectBinding, error) {
+	return s.byCloud, nil
+}
+
+func TestJiraKeyFallbackTargets_IneligibleFirstBindingDoesNotHideEligibleSecond(t *testing.T) {
+	ctx := context.Background()
+	var projID string
+	var asaID string
+	var fakeStore *jiraKeyFallbackStore
+
+	srv, rawStore, wrapped, _ := testServerWithStoreFault(t, func(inner store.Store, _ *storeFaultSwitch) *jiraKeyFallbackStore {
+		return &jiraKeyFallbackStore{Store: inner}
+	})
+	fakeStore = wrapped
+
+	asa := &store.JiraServiceAccount{
+		ID:            uuid.NewString(),
+		Name:          "kf-asa",
+		ClientID:      "cid-kf",
+		AccountID:     "712020:asa-kf",
+		DisplayName:   "KF ASA",
+		GrantedScopes: []string{"read:jira-work"},
+		Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+	}
+	require.NoError(t, rawStore.CreateJiraServiceAccount(ctx, asa))
+	asaID = asa.ID
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "KFProj", Slug: "kf-proj-" + uuid.NewString()[:8]}
+	require.NoError(t, rawStore.CreateProject(ctx, proj))
+	projID = proj.ID
+
+	require.NoError(t, rawStore.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+		ProjectID:        projID,
+		ServiceAccountID: asaID,
+		AccessLevel:      store.JiraAccessLevelRead,
+		TriggersEnabled:  true,
+	}))
+
+	// Same project has two bindings with key "ENG": first has a proof error
+	// (ineligible), second is ok (eligible).
+	fakeStore.byCloud = []store.JiraProjectBinding{
+		{
+			ID:                       uuid.NewString(),
+			ProjectID:                projID,
+			CloudID:                  testJiraCloudID,
+			JiraProjectID:            "10099",
+			JiraProjectKey:           "ENG",
+			VerifiedServiceAccountID: asaID,
+			LastErrorCode:            "jira_project_not_visible",
+		},
+		{
+			ID:                       uuid.NewString(),
+			ProjectID:                projID,
+			CloudID:                  testJiraCloudID,
+			JiraProjectID:            "10001",
+			JiraProjectKey:           "ENG",
+			VerifiedServiceAccountID: asaID,
+		},
+	}
+
+	reqState := &jiraWebhookRequestState{
+		jiraProjectKey:         "ENG",
+		projectNeedsResolution: true,
+	}
+	res := &jiraInstallationResolver{
+		srv:      srv,
+		cfg:      JiraServerConfig{SiteURL: testJiraSiteURL, CloudID: testJiraCloudID, WebhooksEnabled: true},
+		reqState: reqState,
+	}
+
+	targets, err := res.Targets(ctx, source.Installation{ID: testJiraCloudID, Active: true}, nil)
+	require.NoError(t, err)
+	require.Len(t, targets, 1, "eligible second binding must not be hidden by ineligible first binding for the same project")
+	assert.Equal(t, projID, targets[0].ProjectID)
+	assert.Equal(t, "10001", reqState.resolvedJiraProjectID)
+}
+
+func TestJiraTriggerAuthoring_AckCommentRefused(t *testing.T) {
+	h := newJiraWebhookTestHarness(t)
+	asa := h.seedASA(t, "ack-asa", "712020:asa-ack", store.JiraASAStateOK)
+	proj := h.seedProjectLinkAndBinding(t, "ack-proj", asa, true, testJiraCloudID, "10001", "ENG", asa.ID, "")
+
+	// Creating a jira dispatch_agent trigger with ackComment must be refused.
+	createBody := map[string]any{
+		"name":   "jira-ack-refused",
+		"source": map[string]any{"kind": store.TriggerSourceKindJira, "id": ""},
+		"match":  map[string]any{"types": []string{trigjira.TypeIssueCreated}},
+		"action": map[string]any{
+			"type":     store.TriggerActionDispatchAgent,
+			"template": "default",
+			"task":     "Handle Jira issue",
+			"ackComment": map[string]any{
+				"template": "Working on it",
+			},
+		},
+	}
+	rec := doJiraAdminReq(t, h.srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/triggers", createBody)
+	assert.Equal(t, http.StatusBadRequest, rec.Code, "jira dispatch_agent trigger with ackComment must be refused: %s", rec.Body.String())
+
+	// Also pin the fail-closed guard in trigger_authz.go when a source kind
+	// registers AckComment with ParsePayload set and AuthorizeAuthoring nil.
+	const badAckKind = "test-nil-authz-ack"
+	trigger.RegisterTestSourceKind(t, badAckKind, trigger.SourceKindPolicy{
+		ReplayProtected:    true,
+		AuthoringSupported: true,
+	})
+	RegisterTestTriggerSourceHub(t, badAckKind, TriggerSourceHubRegistration{
+		AckComment: &TriggerSourceAckCommentHook{
+			ParsePayload: testAckParsePayload,
+			// AuthorizeAuthoring intentionally nil.
+			AfterRecord: testAckAfterRecord,
+		},
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+proj.ID+"/triggers", nil)
+	req = req.WithContext(contextWithIdentity(req.Context(), NewDevUserIdentity()))
+	w := httptest.NewRecorder()
+	spec := &TriggerActionSpec{
+		Type:       store.TriggerActionDispatchAgent,
+		Template:   "default",
+		Task:       "Run",
+		AckComment: &DispatchAgentAckComment{Body: "Working on it"},
+	}
+	_, _, _, ok := h.srv.authorizeTriggerDispatchAgentAuthoring(w, req, proj.ID, badAckKind, "", spec, nil, nil, nil)
+	assert.False(t, ok, "AckComment with nil AuthorizeAuthoring must fail closed")
+	assert.Equal(t, http.StatusForbidden, w.Code)
 }

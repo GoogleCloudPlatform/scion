@@ -136,7 +136,10 @@ func authorizeJiraEventSource(ctx context.Context, srv *Server, ev *store.Trigge
 	if srv == nil || srv.store == nil {
 		return false, nil
 	}
-	cfg := srv.authoritativeJiraConfig(ctx)
+	cfg, _, err := srv.authoritativeJiraConfigWithRevision(ctx)
+	if err != nil {
+		return false, err
+	}
 	currentCloudID := strings.TrimSpace(cfg.CloudID)
 	if currentCloudID == "" || strings.TrimSpace(ev.SourceID) != currentCloudID {
 		return false, nil
@@ -285,7 +288,17 @@ func (s *Server) authorizeJiraTriggerSource(w http.ResponseWriter, r *http.Reque
 	}
 
 	ctx := r.Context()
-	cfg := s.authoritativeJiraConfig(ctx)
+	cfg, _, err := s.authoritativeJiraConfigWithRevision(ctx)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			writeErrorFromErr(w, err, "")
+			return false
+		}
+		slog.ErrorContext(ctx, "Failed to read Jira site configuration for trigger authoring",
+			"project_id", project.ID, "error", err)
+		InternalError(w)
+		return false
+	}
 	currentCloudID := strings.TrimSpace(cfg.CloudID)
 	if currentCloudID == "" {
 		writeError(w, http.StatusConflict, ErrCodeJiraNotLinked,
@@ -443,20 +456,14 @@ func (s *Server) handlePutProjectJiraTriggerSettings(w http.ResponseWriter, r *h
 	}
 
 	ctx := r.Context()
-	existing, err := s.store.GetJiraProjectLink(ctx, project.ID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusConflict, ErrCodeJiraNotLinked,
-				"project must be linked to Jira before configuring Jira triggers", nil)
-			return
-		}
-		InternalError(w)
-		return
-	}
-	beforeEnabled := existing.TriggersEnabled
-
 	var res *store.JiraProjectLinkMutationResult
-	err = s.store.WithTx(ctx, func(tx store.Store) error {
+	err := s.store.WithTx(ctx, func(tx store.Store) error {
+		existing, txErr := tx.GetJiraProjectLink(ctx, project.ID)
+		if txErr != nil {
+			return txErr
+		}
+		beforeEnabled := existing.TriggersEnabled
+
 		mutRes, txErr := tx.MutateJiraProjectLink(ctx, project.ID, store.JiraProjectLinkMutation{
 			Kind:            store.JiraLinkMutationSetTriggersEnabled,
 			TriggersEnabled: *req.TriggersEnabled,

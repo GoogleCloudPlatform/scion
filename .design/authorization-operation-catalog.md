@@ -7494,7 +7494,7 @@
 
 ### Tests
 
-- `pkg/hub:TestProjectJiraTriggerSettings_GetPutAuthzAndExperiment`
+- `pkg/hub:TestProjectJiraTriggerSettings_ScopedTokensAndRBAC`
 
 ---
 
@@ -7534,7 +7534,7 @@
 
 ### Tests
 
-- `pkg/hub:TestProjectJiraTriggerSettings_GetPutAuthzAndExperiment`
+- `pkg/hub:TestProjectJiraTriggerSettings_ScopedTokensAndRBAC`
 
 ---
 

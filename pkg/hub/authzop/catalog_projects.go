@@ -3494,7 +3494,7 @@ var projectOperations = []OperationSpec{
 		DelegationKind:   DelegationNone,
 		AuthorityEval:    AuthorityEvalNone,
 		DenialCodes:      []DenialCode{DenialForbidden},
-		TestRefs:         []TestRef{{Package: "pkg/hub", Function: "TestProjectJiraTriggerSettings_GetPutAuthzAndExperiment"}},
+		TestRefs:         []TestRef{{Package: "pkg/hub", Function: "TestProjectJiraTriggerSettings_ScopedTokensAndRBAC"}},
 		Bearer:           AdmitOn(BearerTargetProjectPath, BearerBoundaryProject, BearerBoundaryHub),
 	},
 	{
@@ -3519,7 +3519,7 @@ var projectOperations = []OperationSpec{
 			Atomic:        true,
 		},
 		DenialCodes: []DenialCode{DenialForbidden},
-		TestRefs:    []TestRef{{Package: "pkg/hub", Function: "TestProjectJiraTriggerSettings_GetPutAuthzAndExperiment"}},
+		TestRefs:    []TestRef{{Package: "pkg/hub", Function: "TestProjectJiraTriggerSettings_ScopedTokensAndRBAC"}},
 		Bearer:      AdmitOn(BearerTargetProjectPath, BearerBoundaryProject, BearerBoundaryHub),
 	},
 }

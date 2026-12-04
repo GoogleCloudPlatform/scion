@@ -106,12 +106,12 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Pin:    "TestProjectGitHubTriggerSettings_ScopedTokens",
 	},
 	{OperationID: "project.triggersources.jira.read", Method: "GET", Pattern: "/api/v1/projects/{id}/trigger-sources/jira"}: {
-		Reason: "the route answers 404 while the hub.jira_triggers experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives GET and PUT authz checks",
-		Pin:    "TestProjectJiraTriggerSettings_GetPutAuthzAndExperiment",
+		Reason: "the route answers 404 while the hub.jira_triggers experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives GET and PUT with project- and hub-boundary tokens carrying and lacking project:read and project:update, cross-project tokens, viewer/non-member RBAC, and visitors",
+		Pin:    "TestProjectJiraTriggerSettings_ScopedTokensAndRBAC",
 	},
 	{OperationID: "project.triggersources.jira.update", Method: "PUT", Pattern: "/api/v1/projects/{id}/trigger-sources/jira"}: {
-		Reason: "the route answers 404 while the hub.jira_triggers experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives GET and PUT authz checks",
-		Pin:    "TestProjectJiraTriggerSettings_GetPutAuthzAndExperiment",
+		Reason: "the route answers 404 while the hub.jira_triggers experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives GET and PUT with project- and hub-boundary tokens carrying and lacking project:read and project:update, cross-project tokens, viewer/non-member RBAC, and visitors",
+		Pin:    "TestProjectJiraTriggerSettings_ScopedTokensAndRBAC",
 	},
 	{OperationID: "trigger.github.options.read", Method: "GET", Pattern: "/api/v1/projects/{id}/github/options"}: {
 		Reason: "the route answers 404 while the hub.github_triggers experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives GET with project- and hub-boundary tokens carrying and lacking trigger:create",

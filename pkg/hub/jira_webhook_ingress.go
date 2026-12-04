@@ -74,6 +74,7 @@ type jiraWebhookIngressState struct {
 	selfActors          map[string]struct{}
 	selfActorsExpiresAt time.Time
 	selfActorsValid     bool
+	selfActorsGen       uint64
 
 	lastDeliveryAt     *time.Time
 	lastDeliveryResult string
@@ -291,6 +292,7 @@ func (st *jiraWebhookIngressState) lastDelivery() (*time.Time, string) {
 
 func (st *jiraWebhookIngressState) invalidateSelfActors() {
 	st.mu.Lock()
+	st.selfActorsGen++
 	st.selfActorsValid = false
 	st.selfActors = nil
 	st.selfActorsExpiresAt = time.Time{}
@@ -318,6 +320,7 @@ func (s *Server) jiraSelfActorAccountIDs(ctx context.Context) (map[string]struct
 		s.jiraWebhookIngress.mu.Unlock()
 		return cached, nil
 	}
+	gen := s.jiraWebhookIngress.selfActorsGen
 	s.jiraWebhookIngress.mu.Unlock()
 
 	accounts, err := s.store.ListJiraServiceAccounts(ctx)
@@ -332,9 +335,11 @@ func (s *Server) jiraSelfActorAccountIDs(ctx context.Context) (map[string]struct
 	}
 
 	s.jiraWebhookIngress.mu.Lock()
-	s.jiraWebhookIngress.selfActors = set
-	s.jiraWebhookIngress.selfActorsExpiresAt = now.Add(jiraSelfActorCacheTTL)
-	s.jiraWebhookIngress.selfActorsValid = true
+	if s.jiraWebhookIngress.selfActorsGen == gen {
+		s.jiraWebhookIngress.selfActors = set
+		s.jiraWebhookIngress.selfActorsExpiresAt = now.Add(jiraSelfActorCacheTTL)
+		s.jiraWebhookIngress.selfActorsValid = true
+	}
 	s.jiraWebhookIngress.mu.Unlock()
 	return set, nil
 }
@@ -352,8 +357,15 @@ func (s *Server) jiraWebhookSecretSet(ctx context.Context) (trigjira.SecretSet, 
 	}
 
 	set := trigjira.SecretSet{Current: cur}
-	if prevExp, ok := s.jiraPreviousSecretExpiryRaw(ctx); ok {
+	prevExp, hasPrev, prevMetaErr := s.jiraPreviousSecretExpiryRaw(ctx)
+	if prevMetaErr != nil {
+		return trigjira.SecretSet{}, prevMetaErr
+	}
+	if hasPrev {
 		prev, prevErr := s.loadJiraHubSecret(ctx, JiraSecretWebhookSecretPrevious)
+		if prevErr != nil && !errors.Is(prevErr, store.ErrNotFound) {
+			return trigjira.SecretSet{}, prevErr
+		}
 		if prevErr == nil && prev != "" {
 			set.Previous = prev
 			set.PreviousExpiresAt = prevExp
@@ -365,24 +377,39 @@ func (s *Server) jiraWebhookSecretSet(ctx context.Context) (trigjira.SecretSet, 
 // jiraPreviousSecretExpiryRaw parses the expiry timestamp on
 // JIRA_WEBHOOK_SECRET_PREVIOUS without comparing against s.jiraNow() so
 // trigjira.VerifySignature evaluates expiry using the delivery's own clock.
-func (s *Server) jiraPreviousSecretExpiryRaw(ctx context.Context) (time.Time, bool) {
+// Transient backend/store errors are returned so callers answer 500 (retryable)
+// instead of falsely dropping a valid previous-secret delivery.
+func (s *Server) jiraPreviousSecretExpiryRaw(ctx context.Context) (time.Time, bool, error) {
 	var desc string
 	if s.secretBackend != nil {
 		meta, err := s.secretBackend.GetMeta(ctx, JiraSecretWebhookSecretPrevious, store.ScopeHub, s.hubID)
-		if err != nil || meta == nil || meta.SecretType != store.SecretTypeInternal {
-			return time.Time{}, false
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return time.Time{}, false, nil
+			}
+			return time.Time{}, false, err
+		}
+		if meta == nil || meta.SecretType != store.SecretTypeInternal {
+			return time.Time{}, false, nil
 		}
 		desc = meta.Description
 	} else if s.store != nil {
 		sec, err := s.store.GetSecret(ctx, JiraSecretWebhookSecretPrevious, store.ScopeHub, s.hubID)
-		if err != nil || sec == nil || sec.SecretType != store.SecretTypeInternal {
-			return time.Time{}, false
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return time.Time{}, false, nil
+			}
+			return time.Time{}, false, err
+		}
+		if sec == nil || sec.SecretType != store.SecretTypeInternal {
+			return time.Time{}, false, nil
 		}
 		desc = sec.Description
 	} else {
-		return time.Time{}, false
+		return time.Time{}, false, nil
 	}
-	return parseJiraPreviousSecretExpiresAt(desc)
+	exp, ok := parseJiraPreviousSecretExpiresAt(desc)
+	return exp, ok, nil
 }
 
 type jiraRouteLimiter struct {
@@ -565,7 +592,6 @@ func (r *jiraInstallationResolver) Targets(ctx context.Context, inst source.Inst
 		if _, dup := seenProjects[b.ProjectID]; dup {
 			continue
 		}
-		seenProjects[b.ProjectID] = struct{}{}
 
 		link, err := r.srv.store.GetJiraProjectLink(ctx, b.ProjectID)
 		if err != nil {
@@ -593,6 +619,7 @@ func (r *jiraInstallationResolver) Targets(ctx context.Context, inst source.Inst
 		if !isJiraBindingEligibleForTriggers(b, link, asa, currentCloudID) {
 			continue
 		}
+		seenProjects[b.ProjectID] = struct{}{}
 
 		if r.reqState.resolvedJiraProjectID == "" && b.JiraProjectID != "" {
 			r.reqState.resolvedJiraProjectID = b.JiraProjectID
@@ -669,11 +696,28 @@ func (s *Server) handleJiraWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	cfg := s.authoritativeJiraConfig(ctx)
+	cfg, _, cfgErr := s.authoritativeJiraConfigWithRevision(ctx)
+	if cfgErr != nil {
+		slog.WarnContext(ctx, "Jira webhook rejected due to transient site config lookup failure", "error", cfgErr)
+		serverTriggerMetrics{srv: s}.RecordDelivery(store.TriggerSourceKindJira, "error")
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error", nil)
+		return
+	}
 	if strings.TrimSpace(cfg.SiteURL) == "" ||
 		strings.TrimSpace(cfg.CloudID) == "" ||
-		!cfg.WebhooksEnabled ||
-		!s.hasStoredJiraSecret(ctx, JiraSecretWebhookSecret) {
+		!cfg.WebhooksEnabled {
+		serverTriggerMetrics{srv: s}.RecordDelivery(store.TriggerSourceKindJira, "error")
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "Jira webhook is not configured", nil)
+		return
+	}
+	hasSecret, secErr := s.hasStoredJiraSecretChecked(ctx, JiraSecretWebhookSecret)
+	if secErr != nil {
+		slog.WarnContext(ctx, "Jira webhook rejected due to transient secret lookup failure", "error", secErr)
+		serverTriggerMetrics{srv: s}.RecordDelivery(store.TriggerSourceKindJira, "error")
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error", nil)
+		return
+	}
+	if !hasSecret {
 		serverTriggerMetrics{srv: s}.RecordDelivery(store.TriggerSourceKindJira, "error")
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "Jira webhook is not configured", nil)
 		return
