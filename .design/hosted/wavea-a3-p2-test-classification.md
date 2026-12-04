@@ -13,9 +13,9 @@ This document classifies every `pkg/hub/authz*_test.go` file for the upcoming me
 - **W->split:** Originally accessed unexported `authz` struct fields directly; the pure white-box subtests were extracted into Class-I `*_unit_test.go` files and the hub-wired remainder stays in `pkg/hub`.
 
 ### Counts
-- **Total `pkg/hub/authz*_test.go` files:** 83 (80 `authz_*` + 3 `authzop_*` out-of-scope)
+- **Total `pkg/hub/authz*_test.go` files:** 84 (81 `authz_*` + 3 `authzop_*` out-of-scope)
 - **E:** 21
-- **I:** 13
+- **I:** 14
 - **Out of scope (`authzop`):** 3
 - **W:** 31
 - **W (guard):** 5
@@ -29,23 +29,24 @@ This document classifies every `pkg/hub/authz*_test.go` file for the upcoming me
 - `test_admin_policy_test.go` -> `authz_test_admin_policy_unit_test.go` (`TestTestAdminPolicy_CageWithoutKindCache`)
 - `delegation_ceiling_test.go` -> `authz_delegation_ceiling_cache_test.go` (`TestDelegationCeiling_RequestScopedCache`, `TestDelegationCeiling_EffectivePermissionsCacheNotAliased`)
 
-## Exact A3-p4 `hack/pkgmove` File List (67 files: 54 non-test + 13 Class-I tests)
+## Exact A3-p4 `hack/pkgmove` File List (68 files: 54 non-test + 14 Class-I tests)
 
 - **Non-test (54 files):** `ls pkg/hub/authz*.go | grep -v '_test\.go$' | grep -v '^pkg/hub/authzop_'`
-- **Class-I test files (13 files):**
+- **Class-I test files (14 files):**
   1. `pkg/hub/authz_pure_unit_helpers_test.go`
   2. `pkg/hub/authz_adoption_details_test.go`
-  3. `pkg/hub/authz_with_store_test.go`
-  4. `pkg/hub/authz_material_association_test.go`
-  5. `pkg/hub/authz_preload_unit_test.go`
-  6. `pkg/hub/authz_scope_prefilter_unit_test.go`
-  7. `pkg/hub/authz_test_admin_policy_unit_test.go`
-  8. `pkg/hub/authz_delegation_ceiling_cache_test.go`
-  9. `pkg/hub/authz_delivery_corrupted_unit_test.go`
-  10. `pkg/hub/authz_execution_project_resolver_unit_test.go`
-  11. `pkg/hub/authz_relationship_stage_unit_test.go`
-  12. `pkg/hub/authz_relationship_progeny_pairs_test.go`
-  13. `pkg/hub/authz_progeny_adapter_unit_test.go`
+  3. `pkg/hub/authz_agent_delegation_hooks_test.go`
+  4. `pkg/hub/authz_with_store_test.go`
+  5. `pkg/hub/authz_material_association_test.go`
+  6. `pkg/hub/authz_preload_unit_test.go`
+  7. `pkg/hub/authz_scope_prefilter_unit_test.go`
+  8. `pkg/hub/authz_test_admin_policy_unit_test.go`
+  9. `pkg/hub/authz_delegation_ceiling_cache_test.go`
+  10. `pkg/hub/authz_delivery_corrupted_unit_test.go`
+  11. `pkg/hub/authz_execution_project_resolver_unit_test.go`
+  12. `pkg/hub/authz_relationship_stage_unit_test.go`
+  13. `pkg/hub/authz_relationship_progeny_pairs_test.go`
+  14. `pkg/hub/authz_progeny_adapter_unit_test.go`
 
 ## A3-p4 Handoff Notes
 
@@ -58,6 +59,7 @@ This document classifies every `pkg/hub/authz*_test.go` file for the upcoming me
 |---|---|---|
 | `authz_actor_status_view_helpers_test.go` | E | End-to-end / HTTP / `Server` integration test; stays in `pkg/hub` |
 | `authz_adoption_details_test.go` | I | Pure internal `authz` unit test (zero hub dependencies); moves with `authz*.go` at A3-p4 |
+| `authz_agent_delegation_hooks_test.go` | I | Pure internal `authz` unit test (zero hub dependencies); moves with `authz*.go` at A3-p4 |
 | `authz_agent_assign_baseline_test.go` | W | Uses hub fixtures/identities/seams (`authz_fixtures_pure_test.go` / `hubSeams` / `tid`); stays in `pkg/hub` |
 | `authz_agent_baseline_test.go` | W | Uses hub fixtures/identities/seams (`authz_fixtures_pure_test.go` / `hubSeams` / `tid`); stays in `pkg/hub` |
 | `authz_bearer_test.go` | E | End-to-end / HTTP / `Server` integration test; stays in `pkg/hub` |
