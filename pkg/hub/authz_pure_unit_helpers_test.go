@@ -383,9 +383,11 @@ func pureCreateDCEdge(t *testing.T, st store.Store, delegatorType, delegatorID, 
 func pureCreateUser(t *testing.T, st store.Store, userID, email, projectID, projectRole string) {
 	t.Helper()
 	ctx := context.Background()
-	require.NoError(t, st.CreateUser(ctx, &store.User{
-		ID: userID, Email: email, DisplayName: email, Role: store.UserRoleMember, Status: store.UserStatusActive,
-	}))
+	if _, err := st.GetUser(ctx, userID); err != nil {
+		require.NoError(t, st.CreateUser(ctx, &store.User{
+			ID: userID, Email: email, DisplayName: email, Role: store.UserRoleMember, Status: store.UserStatusActive,
+		}))
+	}
 	if projectID != "" && projectRole != "" {
 		rd, err := st.GetRoleDefinitionByName(ctx, projectRole, store.RoleScopeProject)
 		require.NoError(t, err)
@@ -434,11 +436,9 @@ func pureWithDeliveryCredentialKinds(t *testing.T, kinds ...CredentialKind) {
 }
 
 var pureNotAdmittedReasons = []string{
-	"not admitted by credential policy",
-	"credential kind not admitted",
-	"credential kind is not admitted for this permission",
-	"delivery credential is limited to deliver permissions",
-	"delivery permission requires an internal delivery credential",
+	"credential kind does not match identity",
+	"unrecognized credential kind",
+	deliveryGateReason,
 }
 
 func pureAssertRequestNotAdmitted(t *testing.T, d Decision, msg string) {

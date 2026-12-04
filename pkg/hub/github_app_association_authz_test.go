@@ -1533,6 +1533,7 @@ func TestGitHubTokenRefresh_ResolvesSourceLikeCreate(t *testing.T) {
 	}
 	member := newUser("refresh-src-member")
 	grantProjectRole(t, st, member.ID, source.ID, store.ProjectRoleMember)
+	grantProjectRole(t, st, member.ID, target.ID, store.ProjectRoleMember)
 	outsider := newUser("refresh-src-outsider")
 	grantProjectRole(t, st, outsider.ID, target.ID, store.ProjectRoleMember)
 

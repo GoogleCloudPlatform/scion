@@ -222,8 +222,13 @@ func TestOwnerMaterialChain_TestAdminDecisionOncePerSite(t *testing.T) {
 	require.NoError(t, err)
 	omcTASeed(t, f.Server.secretBackend, f.ProjectID, f.UserID)
 	armed, faults := false, 0
-	f.Server.setTestAuthzStore(omcFlakyKindStore{Store: f.Server.authzService.Store(), userID: f.UserID, armed: &armed, faults: &faults})
-	f.disp.SetAuthzService(f.Server.authzService)
+	flakyAuthz := newAuthzServiceWith(
+		omcFlakyKindStore{Store: f.Store, userID: f.UserID, armed: &armed, faults: &faults},
+		f.Server.authzService.Logger(),
+		f.Server.authzService.Wiring(),
+	)
+	f.Server.setTestAuthzService(flakyAuthz)
+	f.disp.SetAuthzService(flakyAuthz)
 
 	// The armed fault lands on the test-admin decision: it reads the root
 	// user's kind first, and a failed read decides restricted with nothing
