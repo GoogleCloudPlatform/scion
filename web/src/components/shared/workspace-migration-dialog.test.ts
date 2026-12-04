@@ -1,0 +1,462 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
+
+vi.mock('../../utils/toast.js', () => ({
+  showToast: vi.fn(),
+}));
+
+import type { Project } from '../../shared/types.js';
+import type { ProjectWorkspaceMigration } from '../../client/workspace-migration.js';
+import type { ScionWorkspaceMigrationDialog } from './workspace-migration-dialog.js';
+import {
+  WORKSPACE_MIGRATION_COMPLETED_EVENT,
+  WORKSPACE_MIGRATION_UPDATED_EVENT,
+} from './workspace-migration-dialog.js';
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function makeProject(overrides: Partial<Project> = {}): Project {
+  return {
+    id: 'proj-1',
+    name: 'Shared Project',
+    slug: 'shared-project',
+    path: '/workspace',
+    status: 'active',
+    agentCount: 2,
+    projectType: 'hub-managed',
+    _capabilities: { actions: ['read', 'update'] },
+    ...overrides,
+  };
+}
+
+function makeMigration(
+  overrides: Partial<ProjectWorkspaceMigration> = {}
+): ProjectWorkspaceMigration {
+  return {
+    id: 'mig-1',
+    projectId: 'proj-1',
+    fromMode: 'shared-plain',
+    toMode: 'clone-per-agent',
+    gitRemote: 'https://github.com/org/repo',
+    defaultBranch: 'main',
+    preserveAs: 'orig-workspace',
+    state: 'claimed',
+    step: 'claimed',
+    createdAt: '2026-12-04T08:00:00Z',
+    updatedAt: '2026-12-04T08:00:00Z',
+    ...overrides,
+  };
+}
+
+async function mountDialog(opts: {
+  project?: Project;
+  runningAgentCount?: number;
+  totalAgentCount?: number;
+}): Promise<ScionWorkspaceMigrationDialog> {
+  const el = document.createElement(
+    'scion-workspace-migration-dialog'
+  ) as ScionWorkspaceMigrationDialog;
+  el.project = opts.project ?? makeProject();
+  el.runningAgentCount = opts.runningAgentCount ?? 0;
+  el.totalAgentCount = opts.totalAgentCount ?? 0;
+  el.pollIntervalMs = 20;
+  el.dryRunDebounceMs = 0;
+  document.body.appendChild(el);
+  await el.updateComplete;
+  return el;
+}
+
+describe('scion-workspace-migration-dialog', () => {
+  beforeAll(async () => {
+    await import('./workspace-migration-dialog.js');
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('defaults reincarnate scope to running when runningAgentCount > 0 and none when 0', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(jsonResponse({ preflight: [] })))
+    );
+
+    const elRunning = await mountDialog({ runningAgentCount: 2, totalAgentCount: 3 });
+    elRunning.show();
+    await elRunning.updateComplete;
+    const groupRunning = elRunning.shadowRoot?.querySelector(
+      '[data-reincarnate-group]'
+    ) as HTMLInputElement;
+    expect(groupRunning.value).toBe('running');
+
+    const elNone = await mountDialog({ runningAgentCount: 0, totalAgentCount: 3 });
+    elNone.show();
+    await elNone.updateComplete;
+    const groupNone = elNone.shadowRoot?.querySelector(
+      '[data-reincarnate-group]'
+    ) as HTMLInputElement;
+    expect(groupNone.value).toBe('none');
+  });
+
+  it('shows read-only remote for git shared projects and runs dryRun immediately', async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(jsonResponse({ preflight: [] })));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = await mountDialog({
+      project: makeProject({
+        gitRemote: 'https://github.com/org/existing',
+        labels: { 'scion.dev/workspace-mode': 'shared' },
+      }),
+    });
+    el.show();
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('[data-readonly-remote]')?.textContent).toContain(
+      'https://github.com/org/existing'
+    );
+    expect(el.shadowRoot?.querySelector('[data-remote-input]')).toBeNull();
+  });
+
+  it('validates remote URL client-side and blocks submit until valid, dryRun ok, and confirmed', async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(jsonResponse({ preflight: [] })));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = await mountDialog({});
+    el.show();
+    await el.updateComplete;
+
+    const remoteInput = el.shadowRoot?.querySelector('[data-remote-input]') as HTMLInputElement;
+    const submitBtn = () =>
+      el.shadowRoot?.querySelector('[data-migrate-submit]') as HTMLElement & {
+        disabled: boolean;
+      };
+
+    expect(submitBtn().hasAttribute('disabled')).toBe(true);
+
+    // Enter invalid remote
+    remoteInput.value = 'not a url';
+    remoteInput.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('[data-remote-error]')).not.toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Enter valid remote -> triggers dryRun
+    remoteInput.value = 'https://github.com/org/repo';
+    remoteInput.dispatchEvent(new Event('sl-input'));
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(el.shadowRoot?.querySelector('.status-ok')).not.toBeNull();
+    });
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('[data-remote-error]')).toBeNull();
+    // Still disabled until checkbox confirmed
+    expect(submitBtn().hasAttribute('disabled')).toBe(true);
+
+    // Check confirmation checkbox -> enabled
+    const checkbox = el.shadowRoot?.querySelector('[data-confirm-checkbox]') as HTMLInputElement;
+    checkbox.checked = true;
+    checkbox.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(submitBtn().hasAttribute('disabled')).toBe(false);
+  });
+
+  it('renders block checks with fix links, warnings in amber, preserve_dir_conflict rename field, and unknown checks generically', async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        jsonResponse({
+          preflight: [
+            { check: 'remote_unreachable', status: 'block', detail: '403 from remote' },
+            { check: 'preserve_dir_conflict', status: 'block', detail: 'orig-workspace exists' },
+            { check: 'uncommitted_changes', status: 'warn', detail: '3 dirty files' },
+            { check: 'future_unknown_check', status: 'warn', detail: 'custom detail' },
+          ],
+        })
+      )
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = await mountDialog({});
+    el.show();
+    await el.updateComplete;
+
+    const remoteInput = el.shadowRoot?.querySelector('[data-remote-input]') as HTMLInputElement;
+    remoteInput.value = 'https://github.com/org/repo';
+    remoteInput.dispatchEvent(new Event('sl-input'));
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelectorAll('.check-item').length).toBe(4);
+    });
+    await el.updateComplete;
+
+    const unreachable = el.shadowRoot?.querySelector('[data-check-code="remote_unreachable"]');
+    expect(unreachable?.classList.contains('status-block')).toBe(true);
+    expect(unreachable?.querySelector('a[href="/projects/proj-1/github"]')).not.toBeNull();
+
+    // preserve_dir_conflict reveals rename field prefilled with orig-workspace-2
+    const preserveInput = el.shadowRoot?.querySelector(
+      '[data-preserve-as-input]'
+    ) as HTMLInputElement | null;
+    expect(preserveInput).not.toBeNull();
+    expect(preserveInput?.value).toBe('orig-workspace-2');
+
+    // Warning in amber
+    const dirty = el.shadowRoot?.querySelector('[data-check-code="uncommitted_changes"]');
+    expect(dirty?.classList.contains('status-warn')).toBe(true);
+    expect(dirty?.textContent).toContain('3 dirty files');
+
+    // Unknown check rendered generically
+    const unknown = el.shadowRoot?.querySelector('[data-check-code="future_unknown_check"]');
+    expect(unknown?.textContent).toContain('Future unknown check');
+    expect(unknown?.textContent).toContain('custom detail');
+
+    // Submit remains disabled while blocked even if confirmed
+    const checkbox = el.shadowRoot?.querySelector('[data-confirm-checkbox]') as HTMLInputElement;
+    checkbox.checked = true;
+    checkbox.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    const submitBtn = el.shadowRoot?.querySelector('[data-migrate-submit]');
+    expect(submitBtn?.hasAttribute('disabled')).toBe(true);
+  });
+
+  it('ignores bubbled sl-hide events from child elements', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(jsonResponse({ preflight: [] })))
+    );
+    const el = await mountDialog({});
+    el.show();
+    await el.updateComplete;
+
+    const dialog = el.shadowRoot?.querySelector('sl-dialog') as HTMLElement;
+    const child = el.shadowRoot?.querySelector('[data-remote-input]') as HTMLElement;
+    child.dispatchEvent(new CustomEvent('sl-hide', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(dialog.hasAttribute('open')).toBe(true);
+
+    // Direct sl-hide on the dialog itself closes it
+    dialog.dispatchEvent(new CustomEvent('sl-hide', { bubbles: false }));
+    await el.updateComplete;
+    expect(dialog.hasAttribute('open')).toBe(false);
+  });
+
+  it('polls through active states to completed and dispatches completion event', async () => {
+    const pollStates: ProjectWorkspaceMigration[] = [
+      makeMigration({ state: 'moving', step: 'moving' }),
+      makeMigration({ state: 'committing', step: 'committing' }),
+      makeMigration({
+        state: 'reincarnating',
+        step: 'reincarnating',
+        reincarnateScope: 'running',
+        reincarnations: [
+          { agentId: 'ag-1', outcome: 'completed' },
+          { agentId: 'ag-2', outcome: 'pending' },
+        ],
+      }),
+      makeMigration({
+        state: 'completed',
+        step: 'completed',
+        reincarnateScope: 'running',
+        reincarnations: [
+          { agentId: 'ag-1', outcome: 'completed' },
+          { agentId: 'ag-2', outcome: 'completed' },
+        ],
+      }),
+    ];
+    let pollIdx = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request, init?: RequestInit) => {
+        const href = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+        if (href.endsWith('/workspace-migrations') && init?.method === 'POST') {
+          const body = JSON.parse(typeof init.body === 'string' ? init.body : '{}') as {
+            dryRun?: boolean;
+          };
+          if (body.dryRun) {
+            return Promise.resolve(jsonResponse({ preflight: [] }));
+          }
+          return Promise.resolve(
+            jsonResponse(
+              { migration: makeMigration({ state: 'claimed', reincarnateScope: 'running' }) },
+              202
+            )
+          );
+        }
+        if (href.endsWith('/workspace-migrations/latest')) {
+          const next = pollStates[Math.min(pollIdx++, pollStates.length - 1)];
+          return Promise.resolve(jsonResponse({ migration: next }));
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    const el = await mountDialog({ runningAgentCount: 2, totalAgentCount: 2 });
+    const completedSpy = vi.fn();
+    el.addEventListener(WORKSPACE_MIGRATION_COMPLETED_EVENT, completedSpy);
+
+    el.show();
+    await el.updateComplete;
+
+    const remoteInput = el.shadowRoot?.querySelector('[data-remote-input]') as HTMLInputElement;
+    remoteInput.value = 'https://github.com/org/repo';
+    remoteInput.dispatchEvent(new Event('sl-input'));
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('.status-ok')).not.toBeNull();
+    });
+
+    const checkbox = el.shadowRoot?.querySelector('[data-confirm-checkbox]') as HTMLInputElement;
+    checkbox.checked = true;
+    checkbox.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+
+    const submitBtn = el.shadowRoot?.querySelector('[data-migrate-submit]') as HTMLElement;
+    submitBtn.click();
+
+    await vi.waitFor(
+      () => {
+        expect(completedSpy).toHaveBeenCalledTimes(1);
+      },
+      { timeout: 3000 }
+    );
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('sl-dialog')?.hasAttribute('open')).toBe(false);
+  });
+
+  it('handles completed_with_warnings with failed/skipped agents and Retry button', async () => {
+    let reincarnateCalled = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request, init?: RequestInit) => {
+        const href = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+        if (href.endsWith('/mig-1/reincarnate') && init?.method === 'POST') {
+          reincarnateCalled = true;
+          return Promise.resolve(
+            jsonResponse(
+              {
+                migration: makeMigration({
+                  state: 'completed',
+                  reincarnateScope: 'running',
+                  reincarnations: [
+                    { agentId: 'ag-1', outcome: 'completed' },
+                    { agentId: 'ag-2', outcome: 'completed' },
+                  ],
+                }),
+              },
+              202
+            )
+          );
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    const el = await mountDialog({});
+    const completedSpy = vi.fn();
+    el.addEventListener(WORKSPACE_MIGRATION_COMPLETED_EVENT, completedSpy);
+
+    el.show(
+      makeMigration({
+        state: 'completed_with_warnings',
+        reincarnateScope: 'running',
+        reincarnations: [
+          { agentId: 'ag-1', outcome: 'failed', detail: 'broker offline' },
+          { agentId: 'ag-2', outcome: 'skipped', detail: 'permission denied' },
+        ],
+      })
+    );
+    await el.updateComplete;
+
+    const listText = el.shadowRoot?.querySelector('[data-reincarnation-list]')?.textContent ?? '';
+    expect(listText).toContain('ag-1');
+    expect(listText).toContain('broker offline');
+    expect(listText).toContain('ag-2');
+    expect(listText).toContain('permission denied');
+
+    const retryBtn = el.shadowRoot?.querySelector('[data-retry-reincarnate]') as HTMLElement;
+    expect(retryBtn).not.toBeNull();
+    retryBtn.click();
+
+    await vi.waitFor(() => {
+      expect(reincarnateCalled).toBe(true);
+      expect(completedSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('renders failed error mapping and needs_attention update event', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          jsonResponse({
+            migration: makeMigration({
+              state: 'failed',
+              step: 'moving',
+              errorCode: 'move_failed',
+              errorDetail: 'rename EACCES',
+            }),
+          })
+        )
+      )
+    );
+
+    const el = await mountDialog({});
+    el.show(makeMigration({ state: 'moving' }));
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-migration-failed]')).not.toBeNull();
+    });
+    const failedText = el.shadowRoot?.querySelector('[data-migration-failed]')?.textContent ?? '';
+    expect(failedText).toContain('Moving the workspace directory failed.');
+    expect(failedText).toContain('rename EACCES');
+    expect(failedText).toContain('Nothing was changed.');
+
+    // Now test needs_attention
+    const updatedSpy = vi.fn();
+    el.addEventListener(WORKSPACE_MIGRATION_UPDATED_EVENT, updatedSpy);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          jsonResponse({
+            migration: makeMigration({
+              state: 'needs_attention',
+              errorCode: 'rollback_failed',
+              errorDetail: 'src=/a dest=/b',
+            }),
+          })
+        )
+      )
+    );
+    el.show(makeMigration({ state: 'rolling_back' }));
+    await vi.waitFor(() => {
+      expect(updatedSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(el.shadowRoot?.querySelector('[data-migration-needs-attention]')?.textContent).toContain(
+      'src=/a dest=/b'
+    );
+  });
+});
