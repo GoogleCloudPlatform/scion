@@ -462,3 +462,135 @@ func TestIsSchemelessCanonicalRemote(t *testing.T) {
 		}
 	}
 }
+
+func TestInspectWorkspaceGit_RejectsGitdirFileAndSymlinkWithoutPathLeak(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not installed")
+	}
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	// Create a valid foreign git repo with a dirty file and local commit.
+	foreignRepo := filepath.Join(tmp, "foreign-tenant-repo")
+	if err := os.MkdirAll(foreignRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, foreignRepo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(foreignRepo, "secret.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, foreignRepo, "add", "secret.txt")
+	runTestGit(t, foreignRepo, "commit", "-m", "foreign commit")
+	if err := os.WriteFile(filepath.Join(foreignRepo, "dirty.txt"), []byte("dirty\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	foreignGitDir := filepath.Join(foreignRepo, ".git")
+
+	cases := []struct {
+		name  string
+		setup func(wsDir string)
+	}{
+		{
+			name: "gitdir file pointing outside workspace",
+			setup: func(wsDir string) {
+				if err := os.WriteFile(filepath.Join(wsDir, ".git"), []byte("gitdir: "+foreignGitDir+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "symlink pointing outside workspace",
+			setup: func(wsDir string) {
+				if err := os.Symlink(foreignGitDir, filepath.Join(wsDir, ".git")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wsDir := filepath.Join(tmp, strings.ReplaceAll(tc.name, " ", "-"))
+			if err := os.MkdirAll(wsDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(wsDir)
+
+			st, err := InspectWorkspaceGit(ctx, wsDir)
+			if err != nil {
+				t.Fatalf("InspectWorkspaceGit err: %v", err)
+			}
+			if !st.IsGitRepo {
+				t.Fatalf("IsGitRepo = false, want true")
+			}
+			if st.UncommittedChanges != 0 || st.UnpushedCommits != 0 {
+				t.Fatalf("must not read counts from foreign repo: got dirty=%d unpushed=%d", st.UncommittedChanges, st.UnpushedCommits)
+			}
+			if st.InspectSkippedReason == "" {
+				t.Fatalf("InspectSkippedReason = empty, want path-free skip reason")
+			}
+			if strings.Contains(st.InspectSkippedReason, "/") {
+				t.Fatalf("InspectSkippedReason leaked a path: %q", st.InspectSkippedReason)
+			}
+
+			// Verify PreflightCheck.Detail also contains no absolute host path.
+			ms := newMemStore()
+			svc, proj, _ := makeTestService(t, ms, t.TempDir(), false, nil)
+			svc.deps.GitProbe = &stubGitProbe{
+				remoteRes: RemoteProbeResult{Reachable: true, BranchExists: true, ResolvedBranch: "main"},
+				wsStatus:  st,
+			}
+			dry, err := svc.DryRun(ctx, proj, "u1", Request{
+				TargetMode: "clone-per-agent",
+				GitRemote:  "https://github.com/org/repo",
+				DryRun:     true,
+			})
+			if err != nil {
+				t.Fatalf("DryRun: %v", err)
+			}
+			found := false
+			for _, c := range dry.Preflight {
+				if c.Check == CheckWorkspaceGitInspectSkipped {
+					found = true
+					if c.Status != CheckStatusWarn {
+						t.Fatalf("status = %q, want warn", c.Status)
+					}
+					if strings.Contains(c.Detail, "/") {
+						t.Fatalf("PreflightCheck.Detail leaked a host path: %q", c.Detail)
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("expected %q warn in preflight, got %+v", CheckWorkspaceGitInspectSkipped, dry.Preflight)
+			}
+		})
+	}
+}
+
+func TestWorkspaceInspectHostGitOptions_SetsSafeDirectory(t *testing.T) {
+	resolved := "/var/lib/scion/projects/p1/workspace"
+	opts := workspaceInspectHostGitOptions(resolved)
+	want := "safe.directory=" + resolved
+	found := false
+	for _, cfg := range opts.Config {
+		if cfg == want {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("opts.Config = %v, want %q", opts.Config, want)
+	}
+}
+
+func TestSanitizeLsRemoteError_PrefersFatalOverRemoteBanner(t *testing.T) {
+	stderr := []byte("remote: HTTP Basic: Access denied. If a password was provided for Git authentication...\nfatal: Authentication failed for 'https://gitlab.com/org/repo.git/'\n")
+	got := sanitizeLsRemoteError(stderr, nil)
+	if !strings.HasPrefix(got, "fatal: Authentication failed") {
+		t.Fatalf("sanitizeLsRemoteError = %q, want fatal line preferred over remote banner", got)
+	}
+	full := boundStderr(stderr, maxProbeStderrBytes)
+	if !strings.Contains(full, "HTTP Basic: Access denied") || !strings.Contains(full, "Authentication failed") {
+		t.Fatalf("boundStderr lost lines: %q", full)
+	}
+}

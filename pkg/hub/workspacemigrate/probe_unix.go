@@ -29,6 +29,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
+const maxProbeStderrBytes = 8192
+
 // RunLsRemote executes `git ls-remote --symref -- <remoteURL> HEAD refs/heads/<branch>`
 // through util.RunHostGit and util.HostGitRemote in an empty temporary directory
 // so no local repository config or host credentials are ever consulted (§2).
@@ -63,6 +65,7 @@ func RunLsRemote(ctx context.Context, remote *util.HostGitRemote, remoteURL, bra
 		return RemoteProbeResult{
 			Reachable: false,
 			Detail:    sanitizeLsRemoteError(res.Stderr, res.Err),
+			RawStderr: boundStderr(res.Stderr, maxProbeStderrBytes),
 		}, nil
 	}
 
@@ -131,27 +134,69 @@ func ParseLsRemoteOutput(stdout, requestedBranch string) RemoteProbeResult {
 	}
 }
 
-// InspectWorkspaceGit runs read-only `git status --porcelain` and
-// `git rev-list --count @{u}..` (falling back to `HEAD --not --remotes` when no
-// upstream tracking branch is configured) on workspaceDir via util.RunHostGit.
-func InspectWorkspaceGit(ctx context.Context, workspaceDir string) (WorkspaceGitStatus, error) {
-	if _, err := os.Lstat(filepath.Join(workspaceDir, ".git")); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return WorkspaceGitStatus{IsGitRepo: false}, nil
-		}
-		return WorkspaceGitStatus{}, err
-	}
-
-	status := WorkspaceGitStatus{IsGitRepo: true}
+// workspaceInspectHostGitOptions constructs the read-only util.HostGitOptions
+// used by InspectWorkspaceGit after workspaceDir/.git has been verified to be a
+// real directory inside resolvedWS. Setting safe.directory prevents cross-UID
+// shared-storage workspaces from failing with dubious ownership.
+func workspaceInspectHostGitOptions(resolvedWS string) util.HostGitOptions {
 	env := append(util.HostGitEnv(os.Environ()), "GIT_OPTIONAL_LOCKS=0")
-	opts := util.HostGitOptions{
+	return util.HostGitOptions{
+		Config:        []string{"safe.directory=" + resolvedWS},
 		Env:           env,
 		SkipLFSSmudge: true,
 		Audience:      util.AudienceRemote,
 	}
+}
+
+// InspectWorkspaceGit runs read-only `git status --porcelain` and
+// `git rev-list --count @{u}..` (falling back to `HEAD --not --remotes` when no
+// upstream tracking branch is configured) on workspaceDir via util.RunHostGit.
+//
+// `.git` must be a real directory (not a symlink and not a `gitdir:` file)
+// resolving inside workspaceDir; otherwise inspection is skipped with a
+// path-free reason without invoking git.
+func InspectWorkspaceGit(ctx context.Context, workspaceDir string) (WorkspaceGitStatus, error) {
+	resolvedWS, err := filepath.EvalSymlinks(workspaceDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return WorkspaceGitStatus{IsGitRepo: false}, nil
+		}
+		return WorkspaceGitStatus{
+			IsGitRepo:            true,
+			InspectSkippedReason: "unable to resolve workspace directory",
+		}, nil
+	}
+
+	gitPath := filepath.Join(resolvedWS, ".git")
+	fi, err := os.Lstat(gitPath)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return WorkspaceGitStatus{IsGitRepo: false}, nil
+		}
+		return WorkspaceGitStatus{
+			IsGitRepo:            true,
+			InspectSkippedReason: "unable to inspect .git entry",
+		}, nil
+	}
+	if !fi.IsDir() {
+		return WorkspaceGitStatus{
+			IsGitRepo:            true,
+			InspectSkippedReason: ".git is not a real directory",
+		}, nil
+	}
+	resolvedGit, err := filepath.EvalSymlinks(gitPath)
+	if err != nil || resolvedGit != gitPath {
+		return WorkspaceGitStatus{
+			IsGitRepo:            true,
+			InspectSkippedReason: ".git does not resolve inside workspace",
+		}, nil
+	}
+
+	status := WorkspaceGitStatus{IsGitRepo: true}
+	opts := workspaceInspectHostGitOptions(resolvedWS)
 
 	// 1. Uncommitted / untracked files.
-	stRes := util.RunHostGit(ctx, workspaceDir, opts, "status", "--porcelain")
+	stRes := util.RunHostGit(ctx, resolvedWS, opts, "status", "--porcelain")
 	if stRes.Err != nil || stRes.ExitCode != 0 {
 		status.InspectSkippedReason = sanitizeGitError("git status", stRes.Stderr, stRes.Err)
 		return status, nil
@@ -163,7 +208,7 @@ func InspectWorkspaceGit(ctx context.Context, workspaceDir string) (WorkspaceGit
 	}
 
 	// 2. Unpushed commits ahead of upstream tracking branch.
-	revRes := util.RunHostGit(ctx, workspaceDir, opts, "rev-list", "--count", "@{u}..")
+	revRes := util.RunHostGit(ctx, resolvedWS, opts, "rev-list", "--count", "@{u}..")
 	if revRes.Err != nil {
 		status.InspectSkippedReason = sanitizeGitError("git rev-list", revRes.Stderr, revRes.Err)
 		return status, nil
@@ -177,7 +222,7 @@ func InspectWorkspaceGit(ctx context.Context, workspaceDir string) (WorkspaceGit
 
 	// Fallback when no upstream tracking branch is configured: count commits on
 	// HEAD not reachable from any remote-tracking ref.
-	fbRes := util.RunHostGit(ctx, workspaceDir, opts, "rev-list", "--count", "HEAD", "--not", "--remotes")
+	fbRes := util.RunHostGit(ctx, resolvedWS, opts, "rev-list", "--count", "HEAD", "--not", "--remotes")
 	if fbRes.Err != nil {
 		status.InspectSkippedReason = sanitizeGitError("git rev-list", fbRes.Stderr, fbRes.Err)
 		return status, nil
@@ -191,37 +236,67 @@ func InspectWorkspaceGit(ctx context.Context, workspaceDir string) (WorkspaceGit
 	return status, nil
 }
 
-func sanitizeGitError(op string, stderr []byte, runErr error) string {
+// sanitizeGitError returns a bounded, host-path-free summary for workspace git
+// inspection failures so no server filesystem paths leak into PreflightCheck.Detail.
+func sanitizeGitError(op string, _ []byte, runErr error) string {
 	if runErr != nil {
-		msg := strings.TrimSpace(runErr.Error())
-		if len(msg) > 240 {
-			msg = msg[:240] + "..."
+		if errors.Is(runErr, context.DeadlineExceeded) {
+			return op + " timed out"
 		}
-		return msg
+		if errors.Is(runErr, context.Canceled) {
+			return op + " canceled"
+		}
+		var refused *util.RepoConfigRefusedError
+		if errors.As(runErr, &refused) {
+			msg := strings.TrimSpace(refused.Error())
+			if !strings.Contains(msg, "/") && !strings.Contains(msg, `\`) {
+				if len(msg) > 240 {
+					msg = msg[:240] + "..."
+				}
+				return msg
+			}
+			return "repository git config refused by host policy"
+		}
+		if errors.Is(runErr, util.ErrRepoConfigChanged) {
+			return "repository git config changed during inspection"
+		}
 	}
-	for _, raw := range strings.Split(string(stderr), "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" {
-			continue
-		}
-		if len(line) > 240 {
-			line = line[:240] + "..."
-		}
-		return line
-	}
-	return op + " failed"
+	return op + " refused or failed"
 }
 
+func boundStderr(stderr []byte, maxBytes int) string {
+	if len(stderr) <= maxBytes {
+		return string(stderr)
+	}
+	return string(stderr[:maxBytes])
+}
+
+// sanitizeLsRemoteError selects the most informative single display line from
+// git ls-remote stderr (preferring the first fatal:/error: line over preceding
+// remote: banners) and bounds its length.
 func sanitizeLsRemoteError(stderr []byte, runErr error) string {
+	var firstNonEmpty string
 	for _, raw := range strings.Split(string(stderr), "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
 		}
-		if len(line) > 240 {
-			line = line[:240] + "..."
+		if firstNonEmpty == "" {
+			firstNonEmpty = line
 		}
-		return line
+		lower := strings.ToLower(line)
+		if strings.HasPrefix(lower, "fatal:") || strings.HasPrefix(lower, "error:") {
+			if len(line) > 240 {
+				line = line[:240] + "..."
+			}
+			return line
+		}
+	}
+	if firstNonEmpty != "" {
+		if len(firstNonEmpty) > 240 {
+			firstNonEmpty = firstNonEmpty[:240] + "..."
+		}
+		return firstNonEmpty
 	}
 	if runErr != nil {
 		return runErr.Error()

@@ -167,6 +167,9 @@ type RemoteProbeResult struct {
 	ResolvedBranch        string
 	CredentialsUnverified bool
 	Detail                string
+	// RawStderr holds bounded raw stderr from git ls-remote for internal
+	// error classification (never returned directly in API responses).
+	RawStderr string
 }
 
 // WorkspaceGitStatus holds read-only git status counts for a shared workspace.

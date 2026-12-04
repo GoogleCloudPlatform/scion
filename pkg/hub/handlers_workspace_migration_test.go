@@ -1687,7 +1687,13 @@ func TestDeriveWorkspaceMigrationGitConfig_SSHCredentialsAndHostPort(t *testing.
 		t.Fatalf("SSH GitClone.URL = %+v, want ssh://git@github.com/org/repo.git without secret", sshCloneCfg)
 	}
 
-	// (c) SCP-style SSH remote is preserved as SSH.
+	// (c) Uppercase SSH:// scheme is lowercased and credentials are stripped.
+	_, upperLabels, upperCloneCfg := deriveWorkspaceMigrationGitConfig("SSH://git:supersecret@github.com/org/repo.git", "main")
+	if upperLabels[store.LabelCloneURL] != "ssh://git@github.com/org/repo.git" || upperCloneCfg.URL != "ssh://git@github.com/org/repo.git" {
+		t.Fatalf("uppercase SSH:// = (%q, %+v), want ssh://git@github.com/org/repo.git", upperLabels[store.LabelCloneURL], upperCloneCfg)
+	}
+
+	// (d) SCP-style SSH remote is preserved as SSH.
 	_, scpLabels, scpCloneCfg := deriveWorkspaceMigrationGitConfig("git@github.com:org/repo.git", "main")
 	if scpLabels[store.LabelCloneURL] != "git@github.com:org/repo.git" || scpCloneCfg.URL != "git@github.com:org/repo.git" {
 		t.Fatalf("SCP SSH = (%q, %+v), want git@github.com:org/repo.git", scpLabels[store.LabelCloneURL], scpCloneCfg)
@@ -1702,6 +1708,8 @@ func TestIsLsRemoteAuthOrPrivateRepoError(t *testing.T) {
 		"fatal: unable to access 'https://github.com/org/repo.git/': The requested URL returned error: 401",
 		"fatal: unable to access 'https://github.com/org/repo.git/': The requested URL returned error: 403",
 		"Permission denied (publickey).",
+		// Multi-line GitLab-style banner preceding fatal auth error.
+		"remote: Warning: notice banner\nremote: HTTP Basic: Access denied. If a password was provided...\nfatal: Authentication failed for 'https://gitlab.com/org/repo.git/'\n",
 	}
 	for _, msg := range authCases {
 		if !isLsRemoteAuthOrPrivateRepoError(msg) {
@@ -1716,10 +1724,49 @@ func TestIsLsRemoteAuthOrPrivateRepoError(t *testing.T) {
 		"fatal: unable to access 'https://github.com/org/repo.git/': SSL certificate problem: self-signed certificate",
 		"fatal: unable to access 'https://github.com/org/repo.git/': The requested URL returned error: 502",
 		"context deadline exceeded",
+		// Multi-line banner preceding transport failure must still block.
+		"remote: proxy banner\nfatal: unable to access 'https://gitlab.com/org/repo.git/': Could not resolve host: gitlab.com\n",
 	}
 	for _, msg := range transportCases {
 		if isLsRemoteAuthOrPrivateRepoError(msg) {
 			t.Errorf("isLsRemoteAuthOrPrivateRepoError(%q) = true, want false", msg)
 		}
+	}
+}
+
+func TestHasUserScopeGitSecret_FiltersNonProvisionSecretType(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	backend := secret.NewLocalBackend(s, "wm-type-hub", "wm-type-secret")
+	srv.SetSecretBackend(backend)
+
+	proj := &store.Project{
+		ID:        uuid.New().String(),
+		GitRemote: "github.com/org/repo",
+		CreatedBy: DevUserID,
+	}
+
+	// Internal secret type must NOT qualify as a user-scope git credential.
+	if _, _, err := backend.Set(ctx, &secret.SetSecretInput{
+		Name: "GITHUB_TOKEN", Value: "internal-val", SecretType: store.SecretTypeInternal,
+		Target: "GITHUB_TOKEN", Scope: store.ScopeUser, ScopeID: DevUserID,
+		CreatedBy: DevUserID, UpdatedBy: DevUserID,
+	}); err != nil {
+		t.Fatalf("set internal secret: %v", err)
+	}
+	if srv.hasUserScopeGitSecret(ctx, proj, DevUserID) {
+		t.Fatalf("hasUserScopeGitSecret = true for internal secret type, want false")
+	}
+
+	// Environment secret type qualifies on an allowed host.
+	if _, _, err := backend.Set(ctx, &secret.SetSecretInput{
+		Name: "GITHUB_TOKEN", Value: "env-val", SecretType: store.SecretTypeEnvironment,
+		Target: "GITHUB_TOKEN", Scope: store.ScopeUser, ScopeID: DevUserID,
+		CreatedBy: DevUserID, UpdatedBy: DevUserID,
+	}); err != nil {
+		t.Fatalf("set environment secret: %v", err)
+	}
+	if !srv.hasUserScopeGitSecret(ctx, proj, DevUserID) {
+		t.Fatalf("hasUserScopeGitSecret = false for environment secret on allowed host, want true")
 	}
 }

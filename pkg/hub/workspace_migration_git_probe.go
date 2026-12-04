@@ -91,8 +91,12 @@ func (p *hubWorkspaceMigrationGitProbe) ProbeRemote(ctx context.Context, in work
 	// transport failure), check whether a host-allowed user-scoped git secret
 	// exists (resolved at agent dispatch time). If so, return
 	// credentials_unverified warn rather than blocking (§2).
+	classifyText := res.RawStderr
+	if classifyText == "" {
+		classifyText = res.Detail
+	}
 	if !res.Reachable && !hasProjectCred && probeCtx.Err() == nil &&
-		isLsRemoteAuthOrPrivateRepoError(res.Detail) &&
+		isLsRemoteAuthOrPrivateRepoError(classifyText) &&
 		p.srv.hasUserScopeGitSecret(probeCtx, &probeProj, in.InitiatorID) {
 		fallbackBranch := strings.TrimSpace(in.Branch)
 		if fallbackBranch == "" && in.Project != nil {
@@ -123,6 +127,7 @@ func isLsRemoteAuthOrPrivateRepoError(detail string) bool {
 	}
 	for _, needle := range []string{
 		"authentication failed",
+		"access denied",
 		"could not read username",
 		"terminal prompts disabled",
 		"returned error: 401",
@@ -226,7 +231,7 @@ func (s *Server) hasUserScopeGitSecret(ctx context.Context, project *store.Proje
 	}
 
 	for _, uid := range userIDs {
-		if meta, err := s.secretBackend.GetMeta(ctx, key, store.ScopeUser, uid); err == nil && meta != nil {
+		if meta, err := s.secretBackend.GetMeta(ctx, key, store.ScopeUser, uid); err == nil && meta != nil && isProvisionCredentialSecretType(meta.SecretType) {
 			return true
 		}
 	}

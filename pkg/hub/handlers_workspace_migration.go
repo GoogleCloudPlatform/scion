@@ -116,12 +116,21 @@ func isRawSSHRemote(raw string) bool {
 	return ok
 }
 
+// normalizeRawSSHScheme lowercases an explicit scheme prefix (e.g. SSH:// -> ssh://)
+// while leaving SCP-style addresses unchanged.
+func normalizeRawSSHScheme(raw string) string {
+	if scheme, rest, ok := strings.Cut(raw, "://"); ok {
+		return strings.ToLower(scheme) + "://" + rest
+	}
+	return raw
+}
+
 func deriveWorkspaceMigrationGitConfig(rawRemote, defaultBranch string) (string, map[string]string, *api.GitCloneConfig) {
 	strippedRaw := util.StripGitURLCredentials(strings.TrimSpace(rawRemote))
 	normRemote := util.NormalizeGitRemote(strippedRaw)
 	cloneURL := util.ToHTTPSCloneURL(normRemote)
 	if isRawSSHRemote(strippedRaw) {
-		cloneURL = strippedRaw
+		cloneURL = normalizeRawSSHScheme(strippedRaw)
 	}
 	sourceURL := util.SanitizeGitSourceURL(normRemote)
 	if defaultBranch == "" {
