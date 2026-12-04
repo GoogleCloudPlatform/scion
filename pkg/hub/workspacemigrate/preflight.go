@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -549,6 +551,12 @@ func (s *Service) preflight(ctx context.Context, project *store.Project, initiat
 						Status: CheckStatusWarn,
 						Detail: "workspace git inspection skipped for non-git project",
 					})
+				case project.SharingMode() != store.SharingModeSharedPlain || project.IsLinkedOrigin() || project.ProjectType == store.ProjectTypeLinked:
+					res.add(PreflightCheck{
+						Check:  CheckWorkspaceGitInspectSkipped,
+						Status: CheckStatusWarn,
+						Detail: "workspace git inspection skipped because project is not a hub-managed shared-plain workspace",
+					})
 				case len(cls.running) > 0 || len(cls.transitioning) > 0 || len(cls.blockedDeletions) > 0:
 					res.add(PreflightCheck{
 						Check:  CheckWorkspaceGitInspectSkipped,
@@ -645,22 +653,28 @@ func isSchemelessCanonicalRemote(raw string) bool {
 }
 
 // validateDefaultBranch checks that a non-empty branch name is a safe git
-// branch name without glob characters, whitespace, or ref-traversal syntax.
+// branch name (accepting valid non-ASCII UTF-8) without control/whitespace
+// characters, glob characters, or ref-traversal syntax.
 func validateDefaultBranch(branch string) error {
 	if len(branch) > 255 {
 		return fmt.Errorf("exceeds 255 characters")
 	}
-	if !util.IsPrintableASCII(branch) {
-		return fmt.Errorf("must contain printable ASCII characters only")
+	if !utf8.ValidString(branch) {
+		return fmt.Errorf("must be valid UTF-8")
 	}
-	if strings.ContainsAny(branch, " \t\r\n*?[\\~^:") {
-		return fmt.Errorf("contains disallowed whitespace or git ref characters")
+	for _, r := range branch {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return fmt.Errorf("contains disallowed control or whitespace characters")
+		}
 	}
-	if strings.Contains(branch, "..") || strings.Contains(branch, "@{") {
+	if strings.ContainsAny(branch, "*?[\\~^:") {
+		return fmt.Errorf("contains disallowed git ref characters")
+	}
+	if strings.Contains(branch, "..") || strings.Contains(branch, "@{") || strings.Contains(branch, "//") {
 		return fmt.Errorf("contains disallowed ref sequence")
 	}
-	if strings.HasPrefix(branch, "-") || strings.HasPrefix(branch, "/") || strings.HasSuffix(branch, "/") {
-		return fmt.Errorf("must not start with '-' or start/end with '/'")
+	if branch == "@" || strings.HasPrefix(branch, "-") || strings.HasPrefix(branch, "/") || strings.HasSuffix(branch, "/") || strings.HasSuffix(branch, ".") || strings.HasSuffix(branch, ".lock") {
+		return fmt.Errorf("invalid git branch name")
 	}
 	return nil
 }

@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -43,7 +44,8 @@ const (
 // hub's project git credentials (GitHub App installation, project token secret,
 // or project SSH key) through util.HostGitRemote (§2).
 type hubWorkspaceMigrationGitProbe struct {
-	srv *Server
+	srv          *Server
+	lookupIPAddr func(ctx context.Context, host string) ([]net.IPAddr, error)
 }
 
 func (p *hubWorkspaceMigrationGitProbe) InspectWorkspace(ctx context.Context, workspaceDir string) (workspacemigrate.WorkspaceGitStatus, error) {
@@ -77,17 +79,23 @@ func (p *hubWorkspaceMigrationGitProbe) ProbeRemote(ctx context.Context, in work
 
 	if isSSHCloneURL(in.RemoteURL) {
 		if err := p.srv.refuseSSHCloneURL(probeCtx, &probeProj, in.RemoteURL); err != nil {
-			return workspacemigrate.RemoteProbeResult{
-				Reachable: false,
-				Detail:    err.Error(),
-			}, nil
+			if detail, ok := sshProbeKnownDetail(err); ok {
+				return workspacemigrate.RemoteProbeResult{
+					Reachable: false,
+					Detail:    detail,
+				}, nil
+			}
+			return workspacemigrate.RemoteProbeResult{}, err
 		}
 		_, h, err := p.srv.resolveHostGitAccess(probeCtx, &probeProj, in.RemoteURL)
 		if err != nil {
-			return workspacemigrate.RemoteProbeResult{
-				Reachable: false,
-				Detail:    err.Error(),
-			}, nil
+			if detail, ok := sshProbeKnownDetail(err); ok {
+				return workspacemigrate.RemoteProbeResult{
+					Reachable: false,
+					Detail:    detail,
+				}, nil
+			}
+			return workspacemigrate.RemoteProbeResult{}, err
 		}
 		remote := util.NewHostGitRemoteSSH(in.RemoteURL, h.SSHIdentity)
 		return workspacemigrate.RunLsRemote(probeCtx, remote, in.RemoteURL, in.Branch, extraConfig, extraEnv)
@@ -254,10 +262,34 @@ func (s *Server) hasUserScopeGitSecret(ctx context.Context, project *store.Proje
 	return false
 }
 
+// sshProbeKnownDetail returns the fixed user-facing message for known SSH
+// policy/configuration sentinels. Unexpected internal/store errors return
+// ("", false) so callers propagate them as scrubbed internal errors rather than
+// copying raw store error text into PreflightCheck.Detail.
+func sshProbeKnownDetail(err error) (string, bool) {
+	var unpinned *sshHostKeyUnpinnedError
+	switch {
+	case errors.Is(err, errSSHCloneURLUnsupported):
+		return errSSHCloneURLUnsupported.Error(), true
+	case errors.Is(err, errSSHCloneURLProjectSecretHTTPSOnly):
+		return errSSHCloneURLProjectSecretHTTPSOnly.Error(), true
+	case errors.Is(err, errSSHCloneURLProjectTokenHTTPSOnly):
+		return errSSHCloneURLProjectTokenHTTPSOnly.Error(), true
+	case errors.Is(err, errSSHCloneURLNoKey):
+		return errSSHCloneURLNoKey.Error(), true
+	case errors.Is(err, ErrProjectSSHKeyRotating):
+		return ErrProjectSSHKeyRotating.Error(), true
+	case errors.As(err, &unpinned):
+		return unpinned.Error(), true
+	default:
+		return "", false
+	}
+}
+
 // vetRemoteHost resolves the destination host of remoteURL (HTTPS, git, or SSH)
-// on non-workstation hubs and rejects lookup failures, empty results, or any IP
-// blocked by ssrfclient.IsBlockedPrivateOrLocal. Workstation hubs permit local
-// and private remotes.
+// on non-workstation hubs and rejects lookup failures, empty results, zone-scoped
+// addresses, or any IP blocked by ssrfclient.IsBlockedPrivateOrLocal.
+// Workstation hubs permit local and private remotes.
 func (p *hubWorkspaceMigrationGitProbe) vetRemoteHost(ctx context.Context, remoteURL string) error {
 	if p.srv.workstation {
 		return nil
@@ -266,18 +298,25 @@ func (p *hubWorkspaceMigrationGitProbe) vetRemoteHost(ctx context.Context, remot
 	if host == "" {
 		return fmt.Errorf("remote host could not be parsed")
 	}
+	if strings.Contains(host, "%") {
+		return fmt.Errorf("remote host resolves to a blocked address")
+	}
 	if ip := net.ParseIP(host); ip != nil {
 		if ssrfclient.IsBlockedPrivateOrLocal(ip) {
 			return fmt.Errorf("remote host resolves to a blocked address")
 		}
 		return nil
 	}
-	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	lookup := p.lookupIPAddr
+	if lookup == nil {
+		lookup = net.DefaultResolver.LookupIPAddr
+	}
+	ips, err := lookup(ctx, host)
 	if err != nil || len(ips) == 0 {
 		return fmt.Errorf("remote host could not be resolved")
 	}
 	for _, ip := range ips {
-		if ssrfclient.IsBlockedPrivateOrLocal(ip.IP) {
+		if ip.Zone != "" || ssrfclient.IsBlockedPrivateOrLocal(ip.IP) {
 			return fmt.Errorf("remote host resolves to a blocked address")
 		}
 	}

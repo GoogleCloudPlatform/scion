@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -2017,5 +2018,124 @@ func TestProjectWorkspaceMigration_HostedDestinationVetting(t *testing.T) {
 	mu.Unlock()
 	if wsHits == 0 {
 		t.Fatalf("expected workstation hub to probe local bare repo, got 0 hits")
+	}
+}
+
+type failingSSHKeyStore struct {
+	store.Store
+	sshKeyErr error
+}
+
+func (f *failingSSHKeyStore) GetProjectGitSSHKey(_ context.Context, _ string) (*store.ProjectGitSSHKey, error) {
+	return nil, f.sshKeyErr
+}
+
+// TestWorkspaceMigrationGitProbe_SSHStoreErrorScrubbed verifies that unexpected
+// store/DB errors during SSH probe setup are returned as internal errors rather
+// than copied verbatim into RemoteProbeResult.Detail, while known SSH policy
+// sentinels keep their fixed user-facing messages.
+func TestWorkspaceMigrationGitProbe_SSHStoreErrorScrubbed(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	srv.workstation = true
+	srv.SetExperimentOverrides(map[string]bool{
+		experiments.GitProjectSSHKey: true,
+	})
+
+	proj := &store.Project{
+		ID:          uuid.New().String(),
+		Slug:        "ssh-fault-proj",
+		Name:        "SSH Fault Project",
+		GitRemote:   "github.com/org/repo",
+		ProjectType: store.ProjectTypeHub,
+		Labels:      map[string]string{store.LabelWorkspaceMode: store.WorkspaceModeShared},
+	}
+	if err := s.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	// Known sentinel (no project SSH key) returns fixed Detail with nil error.
+	probe := &hubWorkspaceMigrationGitProbe{srv: srv}
+	res, err := probe.ProbeRemote(ctx, workspacemigrate.RemoteProbeInput{
+		Project:          proj,
+		RemoteURL:        "git@github.com:org/repo.git",
+		NormalizedRemote: "github.com/org/repo",
+	})
+	if err != nil {
+		t.Fatalf("known sentinel returned unexpected err: %v", err)
+	}
+	if res.Reachable || res.Detail != errSSHCloneURLNoKey.Error() {
+		t.Fatalf("known sentinel: got Reachable=%v Detail=%q, want false / %q", res.Reachable, res.Detail, errSSHCloneURLNoKey.Error())
+	}
+
+	// Unexpected store error must propagate as err (scrubbed 500 at HTTP layer),
+	// never copied into RemoteProbeResult.Detail.
+	rawDBErr := errors.New("sqlite3: unable to open database file /var/lib/scion/hub.db")
+	srv.store = &failingSSHKeyStore{Store: s, sshKeyErr: rawDBErr}
+	res, err = probe.ProbeRemote(ctx, workspacemigrate.RemoteProbeInput{
+		Project:          proj,
+		RemoteURL:        "git@github.com:org/repo.git",
+		NormalizedRemote: "github.com/org/repo",
+	})
+	if !errors.Is(err, rawDBErr) {
+		t.Fatalf("store fault: got err=%v, want %v", err, rawDBErr)
+	}
+	if res.Detail != "" {
+		t.Fatalf("store fault leaked detail into RemoteProbeResult.Detail: %q", res.Detail)
+	}
+}
+
+// TestWorkspaceMigrationGitProbe_VetRemoteHostMultiIPAndMappedIPv6 verifies
+// vetRemoteHost rejects multi-record DNS responses containing any private IP,
+// zone-scoped IP addresses, and IPv4-mapped IPv6 literals on hosted hubs, while
+// allowing purely public resolutions.
+func TestWorkspaceMigrationGitProbe_VetRemoteHostMultiIPAndMappedIPv6(t *testing.T) {
+	ctx := context.Background()
+	srv, _ := testServer(t)
+	srv.workstation = false
+
+	// 1. Multi-record DNS: one public IP + one private IP -> blocked.
+	probeMixed := &hubWorkspaceMigrationGitProbe{
+		srv: srv,
+		lookupIPAddr: func(_ context.Context, _ string) ([]net.IPAddr, error) {
+			return []net.IPAddr{
+				{IP: net.ParseIP("93.184.216.34")},
+				{IP: net.ParseIP("10.0.0.1")},
+			}, nil
+		},
+	}
+	if err := probeMixed.vetRemoteHost(ctx, "https://mixed.example.com/org/repo.git"); err == nil {
+		t.Fatalf("expected host with public + private IP records to be blocked")
+	}
+
+	// 2. Zone-scoped IP returned by resolver -> blocked.
+	probeZone := &hubWorkspaceMigrationGitProbe{
+		srv: srv,
+		lookupIPAddr: func(_ context.Context, _ string) ([]net.IPAddr, error) {
+			return []net.IPAddr{
+				{IP: net.ParseIP("93.184.216.34"), Zone: "eth0"},
+			}, nil
+		},
+	}
+	if err := probeZone.vetRemoteHost(ctx, "https://zoned.example.com/org/repo.git"); err == nil {
+		t.Fatalf("expected zone-scoped IP address to be blocked")
+	}
+
+	// 3. IPv4-mapped IPv6 literal -> blocked.
+	if err := probeMixed.vetRemoteHost(ctx, "https://[::ffff:127.0.0.1]/org/repo.git"); err == nil {
+		t.Fatalf("expected IPv4-mapped IPv6 loopback literal to be blocked")
+	}
+
+	// 4. Purely public IP resolution -> allowed.
+	probePublic := &hubWorkspaceMigrationGitProbe{
+		srv: srv,
+		lookupIPAddr: func(_ context.Context, _ string) ([]net.IPAddr, error) {
+			return []net.IPAddr{
+				{IP: net.ParseIP("93.184.216.34")},
+			}, nil
+		},
+	}
+	if err := probePublic.vetRemoteHost(ctx, "https://public.example.com/org/repo.git"); err != nil {
+		t.Fatalf("expected purely public host to be allowed, got: %v", err)
 	}
 }

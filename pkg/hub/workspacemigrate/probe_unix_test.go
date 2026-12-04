@@ -116,6 +116,23 @@ func TestParseLsRemoteOutput(t *testing.T) {
 			wantBranch: "nonexistent",
 			wantExists: false,
 		},
+		{
+			name: "flag-like symref HEAD is rejected and falls back to main",
+			stdout: "ref: refs/heads/--upload-pack=evil\tHEAD\n" +
+				"1111111111111111111111111111111111111111\tHEAD\n" +
+				"1111111111111111111111111111111111111111\trefs/heads/main\n",
+			reqBranch:  "",
+			wantBranch: "main",
+			wantExists: true,
+		},
+		{
+			name: "valid non-ASCII UTF-8 symref HEAD is accepted",
+			stdout: "ref: refs/heads/feature/café\tHEAD\n" +
+				"1111111111111111111111111111111111111111\tHEAD\n",
+			reqBranch:  "",
+			wantBranch: "feature/café",
+			wantExists: true,
+		},
 	}
 
 	for _, tc := range cases {
@@ -730,5 +747,67 @@ func TestService_WorkspaceGitInspectGatedByProjectModeAndActiveAgents(t *testing
 	}
 	if probe2.inspectCalls != 1 {
 		t.Fatalf("git project with stopped agent called InspectWorkspace %d time(s), want 1", probe2.inspectCalls)
+	}
+
+	// (e) Non-shared-plain (clone-per-agent) git project with a custom ResolvePaths
+	// pointing at an existing directory: InspectWorkspace must NOT be called and
+	// workspace_git_inspect_skipped warn is emitted.
+	ms3 := newMemStore()
+	nonSharedTmp := t.TempDir()
+	svc3, cloneProj, _ := makeTestService(t, ms3, nonSharedTmp, false, nil)
+	cloneProj.GitRemote = "github.com/org/repo"
+	cloneProj.Labels[store.LabelWorkspaceMode] = store.WorkspaceModePerAgent
+	customSrc := t.TempDir()
+	svc3.deps.ResolvePaths = func(_ context.Context, _ *store.Project, preserveAs string) (Paths, error) {
+		return Paths{
+			Source:           customSrc,
+			Dest:             filepath.Join(nonSharedTmp, "sd", preserveAs),
+			SharedDirsParent: filepath.Join(nonSharedTmp, "sd"),
+			OwnerGID:         os.Getgid(),
+		}, nil
+	}
+	probe3 := &stubGitProbe{
+		remoteRes: RemoteProbeResult{Reachable: true, BranchExists: true, ResolvedBranch: "main"},
+		wsStatus:  WorkspaceGitStatus{IsGitRepo: true, UncommittedChanges: 2},
+	}
+	svc3.deps.GitProbe = probe3
+	dry3, err := svc3.DryRun(ctx, cloneProj, "u1", Request{TargetMode: "clone-per-agent", DryRun: true})
+	if err != nil {
+		t.Fatalf("non-shared-plain DryRun: %v", err)
+	}
+	if probe3.inspectCalls != 0 {
+		t.Fatalf("non-shared-plain git project called InspectWorkspace %d time(s), want 0", probe3.inspectCalls)
+	}
+	hasSkipWarn = false
+	for _, c := range dry3.Preflight {
+		if c.Check == CheckWorkspaceGitInspectSkipped && c.Status == CheckStatusWarn {
+			hasSkipWarn = true
+		}
+	}
+	if !hasSkipWarn {
+		t.Fatalf("non-shared-plain git project missing %q warn: %+v", CheckWorkspaceGitInspectSkipped, dry3.Preflight)
+	}
+
+	// (f) Linked git project with a custom ResolvePaths pointing at an existing
+	// directory: InspectWorkspace must NOT be called and workspace_git_inspect_skipped
+	// warn is emitted.
+	linkedProj := *cloneProj
+	linkedProj.Labels = map[string]string{store.LabelWorkspaceMode: store.WorkspaceModeShared}
+	linkedProj.ProjectType = store.ProjectTypeLinked
+	dry4, err := svc3.DryRun(ctx, &linkedProj, "u1", Request{TargetMode: "clone-per-agent", DryRun: true})
+	if err != nil {
+		t.Fatalf("linked-project DryRun: %v", err)
+	}
+	if probe3.inspectCalls != 0 {
+		t.Fatalf("linked git project called InspectWorkspace %d time(s), want 0", probe3.inspectCalls)
+	}
+	hasSkipWarn = false
+	for _, c := range dry4.Preflight {
+		if c.Check == CheckWorkspaceGitInspectSkipped && c.Status == CheckStatusWarn {
+			hasSkipWarn = true
+		}
+	}
+	if !hasSkipWarn {
+		t.Fatalf("linked git project missing %q warn: %+v", CheckWorkspaceGitInspectSkipped, dry4.Preflight)
 	}
 }
