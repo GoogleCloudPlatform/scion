@@ -920,7 +920,8 @@ var projectOperations = []OperationSpec{
 			{Package: "pkg/hub/authzop", Function: "TestCatalogValidation"},
 			{Package: "pkg/hub", Function: "TestProjectWorkspaceMigration_FullFlowAndGuards"},
 		},
-		Bearer: AdmitOn(BearerTargetProjectPath, BearerBoundaryProject, BearerBoundaryHub),
+		Bearer: BearerDisposition{Kind: BearerAdmit, Target: BearerTargetProjectPath,
+			Boundaries: []BearerBoundary{BearerBoundaryProject, BearerBoundaryHub}, Pin: "TestProjectWorkspaceMigration_FullFlowAndGuards"},
 	},
 	{
 		ID:          "project.import",

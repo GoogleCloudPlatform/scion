@@ -49,14 +49,20 @@ func (m *failMoveMover) Move(ctx context.Context, paths workspacemigrate.Paths) 
 
 func configureSharedStorageForMigrationTest(t *testing.T, srv *Server) string {
 	t.Helper()
-	shareRoot := t.TempDir()
-	srv.config.ProjectStorageConfig = &config.ProjectStorageConfig{
+	mountRoot := t.TempDir()
+	shareRoot := filepath.Join(mountRoot, "primary")
+	if err := os.MkdirAll(shareRoot, 0o755); err != nil {
+		t.Fatalf("mkdir shareRoot: %v", err)
+	}
+	srv.config.ProjectStorageConfig = &config.V1ProjectStorageConfig{
 		Backend: config.WorkspaceStorageBackendNFS,
-		NFS: &config.NFSWorkspaceConfig{
-			MountRoot:   shareRoot,
-			SubpathRoot: "projects",
-			UID:         os.Getuid(),
-			GID:         os.Getgid(),
+		NFS: &config.V1NFSConfig{
+			MountRoot: mountRoot,
+			Shares: []config.V1NFSShare{{
+				ID:     "primary",
+				Server: "127.0.0.1",
+				Export: "/export",
+			}},
 		},
 	}
 	srv.workspaceMigrateSync = true
@@ -325,8 +331,7 @@ func TestProjectWorkspaceMigration_RollbackOnFaults(t *testing.T) {
 
 	// 2. Fault injected at Commit -> move succeeds, commit fails, rollback restores workspace!
 	srv.workspaceMigrateTestMover = nil
-	fault.Enable()
-	defer fault.Disable()
+	fault.Arm()
 
 	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
 		"targetMode": "clone-per-agent",
