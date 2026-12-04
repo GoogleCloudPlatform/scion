@@ -104,7 +104,7 @@ function parseSourceHubRevision(rawJson: string): number | null {
   try {
     const parsed = JSON.parse(rawJson) as { source?: { hub_revision?: unknown } } | null;
     const rev = parsed?.source?.hub_revision;
-    if (typeof rev === 'number' && Number.isInteger(rev) && rev >= 0) {
+    if (typeof rev === 'number' && Number.isSafeInteger(rev) && rev >= 0) {
       return rev;
     }
   } catch {
@@ -298,11 +298,17 @@ export class ScionPageAdminPricing extends LitElement {
   @state() private importUseCurrentRevision = false;
   @state() private importPreviewLoading = false;
   @state() private importApplying = false;
-  @state() private importDiff: PricingImportResponse | null = null;
+  @state() private importPreviewedSnapshot: Readonly<{
+    body: string;
+    ifMatch: string;
+    diff: PricingImportResponse;
+  }> | null = null;
   @state() private importProblems: PricingImportProblem[] = [];
   @state() private importError: string | null = null;
   @state() private importConflict = false;
   @state() private importTooLarge = false;
+  private importRequestSeq = 0;
+  private importAbortController: AbortController | null = null;
 
   private readonly boundOnFeatureFlagsChanged = (): void => {
     const next = tokenomicsPricingEnabled();
@@ -1211,7 +1217,15 @@ export class ScionPageAdminPricing extends LitElement {
     }
   }
 
+  private cancelInFlightImportPreview(): number {
+    this.importRequestSeq += 1;
+    this.importAbortController?.abort();
+    this.importAbortController = null;
+    return this.importRequestSeq;
+  }
+
   private openImportDialog(): void {
+    this.cancelInFlightImportPreview();
     this.showImportDialog = true;
     this.importFileName = '';
     this.importRawBody = '';
@@ -1219,7 +1233,7 @@ export class ScionPageAdminPricing extends LitElement {
     this.importUseCurrentRevision = false;
     this.importPreviewLoading = false;
     this.importApplying = false;
-    this.importDiff = null;
+    this.importPreviewedSnapshot = null;
     this.importProblems = [];
     this.importError = null;
     this.importConflict = false;
@@ -1227,9 +1241,11 @@ export class ScionPageAdminPricing extends LitElement {
   }
 
   private closeImportDialog(): void {
+    this.cancelInFlightImportPreview();
     this.showImportDialog = false;
     this.importPreviewLoading = false;
     this.importApplying = false;
+    this.importPreviewedSnapshot = null;
   }
 
   private getImportExpectedRevision(): number {
@@ -1244,16 +1260,24 @@ export class ScionPageAdminPricing extends LitElement {
     const file = input.files?.[0];
     if (!file) return;
 
+    const seq = this.cancelInFlightImportPreview();
     this.importFileName = file.name;
-    this.importDiff = null;
+    this.importRawBody = '';
+    this.importSourceRevision = null;
+    this.importPreviewedSnapshot = null;
     this.importProblems = [];
     this.importError = null;
     this.importConflict = false;
     this.importTooLarge = false;
     this.importUseCurrentRevision = false;
+    this.importPreviewLoading = false;
+
+    if (file.size === 0) {
+      this.importError = `File "${file.name}" is empty (0 bytes). Choose a valid pricing configuration JSON file.`;
+      return;
+    }
 
     if (file.size > MAX_PRICING_CONFIG_BYTES) {
-      this.importRawBody = '';
       this.importTooLarge = true;
       this.importError = `File "${file.name}" is ${formatNumber(file.size)} bytes, which exceeds the 2 MiB (${formatNumber(MAX_PRICING_CONFIG_BYTES)} bytes) maximum size limit.`;
       return;
@@ -1261,55 +1285,76 @@ export class ScionPageAdminPricing extends LitElement {
 
     try {
       const text = await file.text();
+      if (seq !== this.importRequestSeq) return;
+      if (text.length === 0) {
+        this.importError = `File "${file.name}" is empty (0 bytes). Choose a valid pricing configuration JSON file.`;
+        return;
+      }
       this.importRawBody = text;
       this.importSourceRevision = parseSourceHubRevision(text);
       await this.runImportDryRun();
     } catch (err) {
+      if (seq !== this.importRequestSeq) return;
       this.importError = err instanceof Error ? err.message : 'Failed to read selected file';
     }
   }
 
   private async runImportDryRun(): Promise<void> {
     if (!this.importRawBody) return;
+    const seq = this.cancelInFlightImportPreview();
+    const controller = new AbortController();
+    this.importAbortController = controller;
+
     this.importPreviewLoading = true;
-    this.importDiff = null;
+    this.importPreviewedSnapshot = null;
     this.importProblems = [];
     this.importError = null;
     this.importConflict = false;
     this.importTooLarge = false;
 
+    const body = this.importRawBody;
     const expectedRev = this.getImportExpectedRevision();
+    const ifMatch = formatConfigRevisionEtag(expectedRev);
+    const sourceRev = this.importSourceRevision;
+    const useCurrentRev = this.importUseCurrentRevision;
+
     try {
       const res = await apiFetch('/api/v1/admin/pricing/import?dry_run=true', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'If-Match': formatConfigRevisionEtag(expectedRev),
+          'If-Match': ifMatch,
         },
-        body: this.importRawBody,
+        body,
+        signal: controller.signal,
       });
+      if (seq !== this.importRequestSeq) return;
 
       if (res.status === 413) {
         this.importTooLarge = true;
-        this.importError = await extractApiError(
+        const msg = await extractApiError(
           res,
           `Pricing config document exceeds the maximum size of 2 MiB (${formatNumber(MAX_PRICING_CONFIG_BYTES)} bytes).`
         );
+        if (seq !== this.importRequestSeq) return;
+        this.importError = msg;
         return;
       }
 
       if (res.status === 412) {
+        await this.loadAll();
+        if (seq !== this.importRequestSeq) return;
         this.importConflict = true;
         this.importError =
-          this.importSourceRevision !== null && !this.importUseCurrentRevision
-            ? `This file was exported from revision #${this.importSourceRevision}, which is stale because the Hub pricing configuration has changed concurrently (412 Precondition Failed). Re-export to merge changes, or re-preview against the current Hub revision.`
+          sourceRev !== null && !useCurrentRev
+            ? `This file was exported from revision #${sourceRev}, which is stale because the Hub pricing configuration has changed concurrently (412 Precondition Failed). Re-export to merge changes, or re-preview against the current Hub revision.`
             : `The Hub pricing configuration changed concurrently (412 Precondition Failed). The page has been refreshed — re-preview against the current revision before applying.`;
-        await this.loadAll();
         return;
       }
 
       if (res.status === 400) {
         const bodyText = await res.text();
+        if (seq !== this.importRequestSeq) return;
         const parsed = parseImportValidationError(
           bodyText,
           'Pricing configuration validation failed.'
@@ -1320,80 +1365,103 @@ export class ScionPageAdminPricing extends LitElement {
       }
 
       if (!res.ok) {
-        this.importError = await extractApiError(res, `Dry-run validation failed (${res.status})`);
+        const msg = await extractApiError(res, `Dry-run validation failed (${res.status})`);
+        if (seq !== this.importRequestSeq) return;
+        this.importError = msg;
         return;
       }
 
-      this.importDiff = (await res.json()) as PricingImportResponse;
+      const diff = (await res.json()) as PricingImportResponse;
+      if (seq !== this.importRequestSeq) return;
+      this.importPreviewedSnapshot = Object.freeze({ body, ifMatch, diff });
     } catch (err) {
+      if (seq !== this.importRequestSeq) return;
+      if (err instanceof DOMException && err.name === 'AbortError') return;
       this.importError = err instanceof Error ? err.message : 'Dry-run validation failed';
     } finally {
-      this.importPreviewLoading = false;
+      if (seq === this.importRequestSeq) {
+        this.importPreviewLoading = false;
+        if (this.importAbortController === controller) {
+          this.importAbortController = null;
+        }
+      }
     }
   }
 
   private async applyImport(): Promise<void> {
-    if (!this.importRawBody || !this.importDiff) return;
+    const snap = this.importPreviewedSnapshot;
+    if (!snap) return;
+    const seq = this.importRequestSeq;
     this.importApplying = true;
     this.importError = null;
     this.importConflict = false;
     this.importTooLarge = false;
 
-    const expectedRev = this.getImportExpectedRevision();
     try {
       const res = await apiFetch('/api/v1/admin/pricing/import', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'If-Match': formatConfigRevisionEtag(expectedRev),
+          'If-Match': snap.ifMatch,
         },
-        body: this.importRawBody,
+        body: snap.body,
       });
+      if (seq !== this.importRequestSeq) return;
 
       if (res.status === 413) {
         this.importTooLarge = true;
-        this.importDiff = null;
-        this.importError = await extractApiError(
+        this.importPreviewedSnapshot = null;
+        const msg = await extractApiError(
           res,
           `Pricing config document exceeds the maximum size of 2 MiB (${formatNumber(MAX_PRICING_CONFIG_BYTES)} bytes).`
         );
+        if (seq !== this.importRequestSeq) return;
+        this.importError = msg;
         return;
       }
 
       if (res.status === 412) {
+        this.importPreviewedSnapshot = null;
+        await this.loadAll();
+        if (seq !== this.importRequestSeq) return;
         this.importConflict = true;
-        this.importDiff = null;
         this.importError =
           'The Hub pricing configuration changed concurrently while applying the import (412 Precondition Failed). The page has been refreshed — re-preview against the current revision before retrying.';
-        await this.loadAll();
         return;
       }
 
       if (res.status === 400) {
         const bodyText = await res.text();
+        if (seq !== this.importRequestSeq) return;
         const parsed = parseImportValidationError(
           bodyText,
           'Pricing configuration validation failed.'
         );
-        this.importDiff = null;
+        this.importPreviewedSnapshot = null;
         this.importError = parsed.message;
         this.importProblems = parsed.problems;
         return;
       }
 
       if (!res.ok) {
-        this.importError = await extractApiError(res, `Import failed (${res.status})`);
+        const msg = await extractApiError(res, `Import failed (${res.status})`);
+        if (seq !== this.importRequestSeq) return;
+        this.importError = msg;
         return;
       }
 
       const applied = (await res.json()) as PricingImportResponse;
+      if (seq !== this.importRequestSeq) return;
       this.closeImportDialog();
       this.importSuccessMessage = `Pricing configuration imported (revision #${applied.previous_revision} → #${applied.pricing_revision}). Changes apply to usage recorded after saving.`;
       await this.loadAll();
     } catch (err) {
+      if (seq !== this.importRequestSeq) return;
       this.importError = err instanceof Error ? err.message : 'Failed to apply import';
     } finally {
-      this.importApplying = false;
+      if (seq === this.importRequestSeq) {
+        this.importApplying = false;
+      }
     }
   }
 
@@ -1515,13 +1583,16 @@ export class ScionPageAdminPricing extends LitElement {
 
   private renderImportDialog(): TemplateResult | typeof nothing {
     if (!this.showImportDialog) return nothing;
-    const expectedRev = this.getImportExpectedRevision();
+    const displayedIfMatch =
+      this.importPreviewedSnapshot?.ifMatch ??
+      formatConfigRevisionEtag(this.getImportExpectedRevision());
     const canApply =
-      Boolean(this.importDiff) &&
+      Boolean(this.importPreviewedSnapshot) &&
       !this.importPreviewLoading &&
       !this.importApplying &&
       !this.importConflict &&
       !this.importTooLarge &&
+      !this.importError &&
       this.importProblems.length === 0;
 
     return html`
@@ -1557,7 +1628,7 @@ export class ScionPageAdminPricing extends LitElement {
           ${this.importFileName
             ? html`<div class="import-file-meta">
                 Selected: <strong>${this.importFileName}</strong> · CAS If-Match:
-                <span class="mono">${formatConfigRevisionEtag(expectedRev)}</span>
+                <span class="mono">${displayedIfMatch}</span>
               </div>`
             : html`<div class="import-file-meta">
                 Choose a <code>scion.pricing-config</code> v1 JSON file to run a dry-run diff
@@ -1596,7 +1667,7 @@ export class ScionPageAdminPricing extends LitElement {
               >
                 <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
                 <div><strong>Revision conflict (412):</strong> ${this.importError}</div>
-                ${this.importRawBody
+                ${this.importRawBody && !this.importPreviewLoading
                   ? html`
                       <div class="import-conflict-actions">
                         <sl-button
@@ -1659,9 +1730,10 @@ export class ScionPageAdminPricing extends LitElement {
               </sl-alert>
             `
           : nothing}
-        ${this.importDiff
+        ${this.importPreviewedSnapshot
           ? (() => {
-              const zeroRateKeys = this.collectZeroRateKeys(this.importDiff.diff);
+              const previewDiff = this.importPreviewedSnapshot.diff;
+              const zeroRateKeys = this.collectZeroRateKeys(previewDiff.diff);
               return html`
                 <div data-testid="pricing-import-diff">
                   ${zeroRateKeys.length > 0
@@ -1676,7 +1748,9 @@ export class ScionPageAdminPricing extends LitElement {
                           <div>
                             <strong>Zero-rate warning:</strong> One or more imported overrides set a
                             rate to <code>0</code> (matching tokens will be priced at $0.00):
-                            <span class="mono">${zeroRateKeys.join(', ')}</span>
+                            <span class="mono import-zero-rate-keys"
+                              >${zeroRateKeys.join(', ')}</span
+                            >
                           </div>
                         </sl-alert>
                       `
@@ -1685,10 +1759,10 @@ export class ScionPageAdminPricing extends LitElement {
                     style="font-size: 0.8125rem; color: var(--scion-text-muted); margin-bottom: 0.5rem;"
                   >
                     Dry-run preview against Hub revision
-                    <strong>#${this.importDiff.previous_revision}</strong>:
+                    <strong>#${previewDiff.previous_revision}</strong>:
                   </div>
-                  ${this.renderImportDiffSection('Overrides', this.importDiff.diff.overrides)}
-                  ${this.renderImportDiffSection('Aliases', this.importDiff.diff.aliases)}
+                  ${this.renderImportDiffSection('Overrides', previewDiff.diff.overrides)}
+                  ${this.renderImportDiffSection('Aliases', previewDiff.diff.aliases)}
                 </div>
               `;
             })()

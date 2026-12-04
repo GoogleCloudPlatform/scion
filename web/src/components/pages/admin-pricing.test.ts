@@ -1028,4 +1028,288 @@ describe('scion-page-admin-pricing', () => {
     ).toContain('2 MiB');
     expect(seenIfMatch.length).toBe(callsBeforeOversize);
   });
+
+  it('drops stale slow dry-run responses (File A slow, File B fast succeeds or fails) so Apply never submits unpreviewed content', async () => {
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+
+    let resolveFileADryRun: ((res: Response) => void) | null = null;
+    const applyRequests: Array<{ body: string; ifMatch: string | undefined }> = [];
+    let fileBShouldFail = false;
+
+    const fetchMock = makeFetchRouter({
+      onImport: (url, init) => {
+        const body = typeof init?.body === 'string' ? init.body : '';
+        const headers = (init?.headers as Record<string, string>) || {};
+        if (!url.includes('dry_run=true')) {
+          applyRequests.push({ body, ifMatch: headers['If-Match'] });
+          return jsonResponse({
+            dry_run: false,
+            previous_revision: 4,
+            pricing_revision: 5,
+            diff: {
+              overrides: { added: 1, changed: 0, removed: 0, unchanged: 0 },
+              aliases: { added: 0, changed: 0, removed: 0, unchanged: 0 },
+            },
+          });
+        }
+        if (body.includes('file-a')) {
+          return new Promise<Response>((resolve) => {
+            resolveFileADryRun = resolve;
+          }) as unknown as Response;
+        }
+        if (fileBShouldFail) {
+          return jsonResponse({ error: { message: 'internal server error' } }, 500);
+        }
+        return jsonResponse({
+          dry_run: true,
+          previous_revision: 4,
+          pricing_revision: 4,
+          diff: {
+            overrides: {
+              added: 1,
+              changed: 0,
+              removed: 0,
+              unchanged: 0,
+              added_keys: ['model-from-file-b|default|0|100|2026-12-01T00:00:00Z'],
+            },
+            aliases: { added: 0, changed: 0, removed: 0, unchanged: 0 },
+          },
+        });
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = await mount();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-testid="pricing-import-btn"]')).not.toBeNull();
+    });
+    (el.shadowRoot!.querySelector('[data-testid="pricing-import-btn"]') as HTMLElement).click();
+    await el.updateComplete;
+
+    // Case 1: File A slow, File B fast succeeds -> late File A response ignored; Apply sends File B
+    const bodyA = JSON.stringify({ format: 'scion.pricing-config', version: 1, tag: 'file-a' });
+    const bodyB = JSON.stringify({ format: 'scion.pricing-config', version: 1, tag: 'file-b' });
+    selectImportFile(el, 'file-a.json', bodyA);
+    await vi.waitFor(() => {
+      expect(resolveFileADryRun).not.toBeNull();
+    });
+    selectImportFile(el, 'file-b.json', bodyB);
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="pricing-import-diff"]')?.textContent
+      ).toContain('model-from-file-b');
+    });
+
+    // Late resolution of File A must NOT overwrite File B's diff
+    resolveFileADryRun!(
+      jsonResponse({
+        dry_run: true,
+        previous_revision: 4,
+        pricing_revision: 4,
+        diff: {
+          overrides: {
+            added: 1,
+            changed: 0,
+            removed: 0,
+            unchanged: 0,
+            added_keys: ['model-from-file-a|default|0|100|2026-12-01T00:00:00Z'],
+          },
+          aliases: { added: 0, changed: 0, removed: 0, unchanged: 0 },
+        },
+      })
+    );
+    await Promise.resolve();
+    await el.updateComplete;
+
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="pricing-import-diff"]')?.textContent
+    ).toContain('model-from-file-b');
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="pricing-import-diff"]')?.textContent
+    ).not.toContain('model-from-file-a');
+
+    // Apply must submit File B's exact body
+    (
+      el.shadowRoot!.querySelector('[data-testid="pricing-import-apply-btn"]') as HTMLElement
+    ).click();
+    await vi.waitFor(() => {
+      expect(applyRequests.length).toBe(1);
+    });
+    expect(applyRequests[0].body).toBe(bodyB);
+    expect(applyRequests[0].ifMatch).toBe('"rev-4"');
+
+    // Case 2: Re-open dialog; File A slow, File B fails (500) -> late File A ignored, Apply stays disabled
+    resolveFileADryRun = null;
+    fileBShouldFail = true;
+    (el.shadowRoot!.querySelector('[data-testid="pricing-import-btn"]') as HTMLElement).click();
+    await el.updateComplete;
+
+    selectImportFile(el, 'file-a.json', bodyA);
+    await vi.waitFor(() => {
+      expect(resolveFileADryRun).not.toBeNull();
+    });
+    selectImportFile(el, 'file-b-fail.json', bodyB);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-testid="pricing-import-error"]')).not.toBeNull();
+    });
+
+    resolveFileADryRun!(
+      jsonResponse({
+        dry_run: true,
+        previous_revision: 4,
+        pricing_revision: 4,
+        diff: {
+          overrides: {
+            added: 1,
+            changed: 0,
+            removed: 0,
+            unchanged: 0,
+            added_keys: ['model-from-file-a|default|0|100|2026-12-01T00:00:00Z'],
+          },
+          aliases: { added: 0, changed: 0, removed: 0, unchanged: 0 },
+        },
+      })
+    );
+    await Promise.resolve();
+    await el.updateComplete;
+
+    expect(el.shadowRoot!.querySelector('[data-testid="pricing-import-diff"]')).toBeNull();
+    expect(
+      el
+        .shadowRoot!.querySelector('[data-testid="pricing-import-apply-btn"]')
+        ?.hasAttribute('disabled')
+    ).toBe(true);
+  });
+
+  it('keeps previewed If-Match immutable on Apply even when live pricingRevision advances, and surfaces 0-byte empty file error', async () => {
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+    let serverRev = 4;
+    const importCalls: Array<{ url: string; ifMatch: string | undefined; body: string }> = [];
+
+    const fetchMock = vi.fn(
+      (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url === '/api/v1/admin/pricing/overrides' && method === 'GET') {
+          return Promise.resolve(
+            jsonResponse({
+              overrides: [SAMPLE_OVERRIDE],
+              total_count: 1,
+              pricing_revision: serverRev,
+            })
+          );
+        }
+        if (url === '/api/v1/admin/pricing/aliases' && method === 'GET') {
+          return Promise.resolve(
+            jsonResponse({ aliases: [SAMPLE_ALIAS], total_count: 1, pricing_revision: serverRev })
+          );
+        }
+        if (url.startsWith('/api/v1/admin/pricing/catalog') && method === 'GET') {
+          return Promise.resolve(
+            jsonResponse({
+              snapshot_dates: ['2026-12-02'],
+              active_snapshot_date: '2026-12-02',
+              pricing_revision: serverRev,
+            })
+          );
+        }
+        if (url.startsWith('/api/v1/admin/pricing/import') && method === 'POST') {
+          const headers = (init?.headers as Record<string, string>) || {};
+          const body = typeof init?.body === 'string' ? init.body : '';
+          importCalls.push({ url, ifMatch: headers['If-Match'], body });
+          if (url.includes('dry_run=true')) {
+            return Promise.resolve(
+              jsonResponse({
+                dry_run: true,
+                previous_revision: serverRev,
+                pricing_revision: serverRev,
+                diff: {
+                  overrides: {
+                    added: 0,
+                    changed: 1,
+                    removed: 0,
+                    unchanged: 0,
+                    changed_details: [
+                      {
+                        key: 'claude-sonnet-4-6|default|0|100|2026-12-01T00:00:00Z',
+                        changes: [{ field: 'input_per_1m', old: '2.7', new: '0', zero_rate: true }],
+                      },
+                    ],
+                  },
+                  aliases: { added: 0, changed: 0, removed: 0, unchanged: 1 },
+                },
+              })
+            );
+          }
+          return Promise.resolve(
+            jsonResponse(
+              { error: { code: 'precondition_failed', message: 'revision changed' } },
+              412
+            )
+          );
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      }
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = await mount();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-testid="pricing-import-btn"]')).not.toBeNull();
+    });
+    (el.shadowRoot!.querySelector('[data-testid="pricing-import-btn"]') as HTMLElement).click();
+    await el.updateComplete;
+
+    // 0-byte empty file -> immediate clear error, no network call
+    selectImportFile(el, 'empty.json', '', 0);
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="pricing-import-error"]')?.textContent
+    ).toContain('empty (0 bytes)');
+    expect(importCalls.length).toBe(0);
+
+    // Externally authored file without source.hub_revision -> previews at rev-4
+    const externalBody = JSON.stringify({
+      format: 'scion.pricing-config',
+      version: 1,
+      overrides: [],
+      aliases: [],
+    });
+    selectImportFile(el, 'external.json', externalBody);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-testid="pricing-import-diff"]')).not.toBeNull();
+    });
+    expect(importCalls[0].ifMatch).toBe('"rev-4"');
+    // Zero-rate badge on changed_details row
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="pricing-import-zero-rate-warning"]')
+    ).not.toBeNull();
+    expect(
+      el.shadowRoot!.querySelectorAll('[data-testid="pricing-import-zero-rate-badge"]').length
+    ).toBe(1);
+
+    // Live pricingRevision advances to 9 before Apply is clicked
+    serverRev = 9;
+    (el as unknown as { pricingRevision: number }).pricingRevision = 9;
+    await el.updateComplete;
+
+    // Apply MUST still send previewed If-Match ("rev-4"), NOT drifted "rev-9", and handle 412
+    (
+      el.shadowRoot!.querySelector('[data-testid="pricing-import-apply-btn"]') as HTMLElement
+    ).click();
+    await vi.waitFor(() => {
+      expect(importCalls.length).toBe(2);
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="pricing-import-conflict"]')
+      ).not.toBeNull();
+    });
+    expect(importCalls[1].ifMatch).toBe('"rev-4"');
+    expect(importCalls[1].body).toBe(externalBody);
+    // Re-preview button reflects refreshed rev #9 after loadAll()
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="pricing-import-use-current-rev-btn"]')
+        ?.textContent
+    ).toContain('Rev #9');
+  });
 });
