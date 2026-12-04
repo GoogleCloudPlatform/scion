@@ -102,6 +102,35 @@ EOF
 		fail "summary2 included indented subtest"
 	fi
 
+	# 3. Large logs (> pipe buffer) must not fail with SIGPIPE under pipefail (ptone/scion#10950).
+	awk 'BEGIN { for (i = 1; i <= 5000; i++) printf "ok  \tgithub.com/GoogleCloudPlatform/scion/pkg/large/p%04d\t%.2fs\n", i, i / 100 }' >"$tmp/large-pkg.log"
+	: >"$tmp/summary3.md"
+	if ! out=$("$self" --shard large-pkg --wall 100 --deadline 900 --log "$tmp/large-pkg.log" --summary "$tmp/summary3.md" 2>&1); then
+		fail "large package-level shard failed (possible SIGPIPE): $out"
+	else
+		# shellcheck disable=SC2016 # literal Markdown backticks
+		if ! grep -qF '| `pkg/large/p5000` | 50.00s |' "$tmp/summary3.md"; then
+			fail "summary3 missing top package pkg/large/p5000: $(cat "$tmp/summary3.md")"
+		fi
+		if grep -qF 'pkg/large/p4995' "$tmp/summary3.md"; then
+			fail "summary3 included 6th package (should cap at top 5)"
+		fi
+	fi
+
+	awk 'BEGIN { for (i = 1; i <= 5000; i++) printf "--- PASS: TestLarge%04d (%.2fs)\n", i, i / 100 }' >"$tmp/large-split.log"
+	: >"$tmp/summary4.md"
+	if ! out=$("$self" --shard large-split --wall 100 --deadline 900 --log "$tmp/large-split.log" --split --summary "$tmp/summary4.md" 2>&1); then
+		fail "large split shard failed (possible SIGPIPE): $out"
+	else
+		# shellcheck disable=SC2016 # literal Markdown backticks
+		if ! grep -qF '| `TestLarge5000` | 50.00s |' "$tmp/summary4.md"; then
+			fail "summary4 missing top test TestLarge5000: $(cat "$tmp/summary4.md")"
+		fi
+		if grep -qF 'TestLarge4995' "$tmp/summary4.md"; then
+			fail "summary4 included 6th test (should cap at top 5)"
+		fi
+	fi
+
 	if [ "$fails" -ne 0 ]; then
 		echo "fastshard report selftest: $fails failure(s)" >&2
 		return 1
@@ -182,7 +211,7 @@ if [ -n "$log_file" ] && [ -f "$log_file" ]; then
 				gsub(/[()s]/, "", dur)
 				printf "%.2f\t%s\n", dur + 0, name
 			}
-			' "$log_file" | LC_ALL=C sort -t$'\t' -k1,1nr | head -n 5
+			' "$log_file" | LC_ALL=C sort -t$'\t' -k1,1nr | awk 'NR<=5'
 		)
 	else
 		top_rows=$(
@@ -194,7 +223,7 @@ if [ -n "$log_file" ] && [ -f "$log_file" ]; then
 				sub(/s$/, "", dur)
 				printf "%.2f\t%s\n", dur + 0, pkg
 			}
-			' "$log_file" | LC_ALL=C sort -t$'\t' -k1,1nr | head -n 5
+			' "$log_file" | LC_ALL=C sort -t$'\t' -k1,1nr | awk 'NR<=5'
 		)
 	fi
 fi
