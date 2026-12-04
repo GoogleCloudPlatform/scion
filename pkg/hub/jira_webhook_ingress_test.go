@@ -1,0 +1,803 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build !no_sqlite
+
+package hub
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	trigjira "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/jira"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+const (
+	testJiraSiteURL       = "https://acme.atlassian.net"
+	testJiraCloudID       = "11111111-1111-4111-8111-111111111111"
+	testJiraOtherCloudID  = "22222222-2222-4222-8222-222222222222"
+	testJiraWebhookSecret = "jira-current-signing-secret-256-bits"
+	testJiraPrevSecret    = "jira-previous-signing-secret-256-bits"
+)
+
+func signJiraPayload(secret string, body []byte) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(body)
+	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+func makeJiraIssuePayload(ts time.Time, eventName, selfURL, jiraProjID, jiraProjKey, issueKey, actorAccountID string) []byte {
+	projBlock := ""
+	if jiraProjID != "" || jiraProjKey != "" {
+		projBlock = fmt.Sprintf(`,"project":{"id":%q,"key":%q,"name":"Project"}`, jiraProjID, jiraProjKey)
+	}
+	selfBlock := ""
+	if selfURL != "" {
+		selfBlock = fmt.Sprintf(`"self":%q,`, selfURL)
+	}
+	return []byte(fmt.Sprintf(`{
+		"webhookEvent": %q,
+		"timestamp": %d,
+		"user": {"accountId": %q, "accountType": "atlassian", "displayName": "Test User"},
+		"issue": {
+			"id": "50001",
+			%s
+			"key": %q,
+			"fields": {
+				"summary": "Fix webhook routing",
+				"status": {"id": "1", "name": "Open"},
+				"issuetype": {"id": "10001", "name": "Bug"},
+				"priority": {"id": "2", "name": "High"},
+				"labels": ["backend"]
+				%s
+			}
+		}
+	}`, eventName, ts.UnixMilli(), actorAccountID, selfBlock, issueKey, projBlock))
+}
+
+func makeJiraCommentUpdatedPayload(ts time.Time, selfURL, jiraProjID, jiraProjKey, authorID, updateAuthorID string) []byte {
+	return []byte(fmt.Sprintf(`{
+		"webhookEvent": "comment_updated",
+		"timestamp": %d,
+		"user": {"accountId": "712020:top-user", "accountType": "atlassian"},
+		"issue": {
+			"id": "50002",
+			"self": %q,
+			"key": "%s-2",
+			"fields": {
+				"summary": "Comment update test",
+				"project": {"id": %q, "key": %q}
+			}
+		},
+		"comment": {
+			"id": "9001",
+			"author": {"accountId": %q, "accountType": "atlassian"},
+			"updateAuthor": {"accountId": %q, "accountType": "atlassian"},
+			"body": "Edited comment"
+		}
+	}`, ts.UnixMilli(), selfURL, jiraProjKey, jiraProjID, jiraProjKey, authorID, updateAuthorID))
+}
+
+type jiraTestHarness struct {
+	srv      *Server
+	store    store.Store
+	now      time.Time
+	auditBuf *bytes.Buffer
+}
+
+func newJiraWebhookTestHarness(t *testing.T) *jiraTestHarness {
+	t.Helper()
+	srv, s := testServer(t)
+	h := &jiraTestHarness{
+		srv:      srv,
+		store:    s,
+		now:      time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC),
+		auditBuf: &bytes.Buffer{},
+	}
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.Triggers:        true,
+		experiments.JiraIntegration: true,
+		experiments.JiraTriggers:    true,
+	})
+	srv.jiraWebhookIngress.nowFn = func() time.Time { return h.now }
+	srv.jiraWebhookIngress.auditLogger = slog.New(slog.NewJSONHandler(h.auditBuf, nil))
+	srv.jiraNowFn = func() time.Time { return h.now }
+
+	h.setSiteConfig(testJiraSiteURL, testJiraCloudID, true)
+	h.setWebhookSecret(t, testJiraWebhookSecret)
+	return h
+}
+
+func (h *jiraTestHarness) setSiteConfig(siteURL, cloudID string, webhooksEnabled bool) {
+	h.srv.mu.Lock()
+	h.srv.config.JiraConfig = JiraServerConfig{
+		SiteURL:         siteURL,
+		CloudID:         cloudID,
+		WebhooksEnabled: webhooksEnabled,
+	}
+	h.srv.mu.Unlock()
+}
+
+func (h *jiraTestHarness) setWebhookSecret(t *testing.T, secret string) {
+	t.Helper()
+	require.NoError(t, h.srv.setHubSecret(context.Background(), JiraSecretWebhookSecret, secret, "Jira webhook signing secret", "admin"))
+}
+
+func (h *jiraTestHarness) setPreviousWebhookSecret(t *testing.T, secret string, expiresAt time.Time) {
+	t.Helper()
+	require.NoError(t, h.srv.setHubSecret(context.Background(), JiraSecretWebhookSecretPrevious, secret, formatJiraPreviousSecretDescription(expiresAt), "admin"))
+}
+
+func (h *jiraTestHarness) seedASA(t *testing.T, name, accountID, state string) *store.JiraServiceAccount {
+	t.Helper()
+	sa := &store.JiraServiceAccount{
+		ID:            uuid.NewString(),
+		Name:          name,
+		ClientID:      "cid-" + name,
+		AccountID:     accountID,
+		DisplayName:   "ASA " + name,
+		GrantedScopes: []string{"read:jira-work", "write:jira-work"},
+		Status:        store.JiraServiceAccountStatus{State: state},
+	}
+	require.NoError(t, h.store.CreateJiraServiceAccount(context.Background(), sa))
+	h.srv.invalidateJiraSelfActorCache()
+	return sa
+}
+
+func (h *jiraTestHarness) seedProjectLinkAndBinding(
+	t *testing.T,
+	slug string,
+	asa *store.JiraServiceAccount,
+	triggersEnabled bool,
+	cloudID, jiraProjID, jiraProjKey, verifiedASAID, lastErrCode string,
+) *store.Project {
+	t.Helper()
+	ctx := context.Background()
+	proj := &store.Project{
+		ID:   uuid.NewString(),
+		Name: "Project " + slug,
+		Slug: slug,
+	}
+	require.NoError(t, h.store.CreateProject(ctx, proj))
+	if asa != nil {
+		require.NoError(t, h.store.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+			ProjectID:        proj.ID,
+			ServiceAccountID: asa.ID,
+			AccessLevel:      store.JiraAccessLevelReadWrite,
+			TriggersEnabled:  triggersEnabled,
+		}))
+		if jiraProjID != "" {
+			if verifiedASAID == "" {
+				verifiedASAID = asa.ID
+			}
+			_, err := h.store.MutateJiraProjectLink(ctx, proj.ID, store.JiraProjectLinkMutation{
+				Kind:                     store.JiraLinkMutationBind,
+				ExpectedServiceAccountID: asa.ID,
+				Binding: &store.JiraProjectBinding{
+					ProjectID:                proj.ID,
+					CloudID:                  cloudID,
+					JiraProjectID:            jiraProjID,
+					JiraProjectKey:           jiraProjKey,
+					VerifiedAt:               h.now,
+					VerifiedServiceAccountID: verifiedASAID,
+				},
+				CheckedAt: h.now,
+			})
+			require.NoError(t, err)
+			if lastErrCode != "" {
+				_, err = h.store.MutateJiraProjectLink(ctx, proj.ID, store.JiraProjectLinkMutation{
+					Kind:                     store.JiraLinkMutationVerify,
+					ExpectedServiceAccountID: asa.ID,
+					ProofServiceAccountID:    asa.ID,
+					CheckedAt:                h.now.Add(time.Second),
+					BindingProofs: []store.JiraBindingProofResult{{
+						JiraProjectID: jiraProjID,
+						CloudID:       cloudID,
+						Succeeded:     false,
+						LastErrorCode: lastErrCode,
+					}},
+				})
+				require.NoError(t, err)
+			}
+		}
+	}
+	return proj
+}
+
+func (h *jiraTestHarness) postWebhook(body []byte, sig, deliveryID, contentType, remoteAddr string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/jira", bytes.NewReader(body))
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	if sig != "" {
+		req.Header.Set(trigjira.HeaderSignature, sig)
+	}
+	if deliveryID != "" {
+		req.Header.Set(trigjira.HeaderWebhookIdentifier, deliveryID)
+	}
+	if remoteAddr != "" {
+		req.RemoteAddr = remoteAddr
+	}
+	rec := httptest.NewRecorder()
+	h.srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestJiraWebhookIngress_RefusalOrder(t *testing.T) {
+	t.Run("404 when hub.jira_integration off (reaches handler unauthenticated)", func(t *testing.T) {
+		h := newJiraWebhookTestHarness(t)
+		setExperimentOverrides(t, h.srv, map[string]bool{
+			experiments.Triggers:        true,
+			experiments.JiraIntegration: false,
+			experiments.JiraTriggers:    true,
+		})
+		body := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+		rec := h.postWebhook(body, signJiraPayload(testJiraWebhookSecret, body), "deliv-404", "application/json", "203.0.113.10:1234")
+		assert.Equal(t, http.StatusNotFound, rec.Code)
+	})
+
+	t.Run("405 on GET", func(t *testing.T) {
+		h := newJiraWebhookTestHarness(t)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/webhooks/jira", nil)
+		rec := httptest.NewRecorder()
+		h.srv.Handler().ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+		assert.Equal(t, http.MethodPost, rec.Header().Get("Allow"))
+	})
+
+	t.Run("503 content-free when unconfigured, webhooks_enabled=false, or secret missing", func(t *testing.T) {
+		for _, tc := range []struct {
+			name            string
+			siteURL         string
+			cloudID         string
+			webhooksEnabled bool
+			deleteSecret    bool
+		}{
+			{"no site_url", "", testJiraCloudID, true, false},
+			{"no cloud_id", testJiraSiteURL, "", true, false},
+			{"webhooks_enabled=false", testJiraSiteURL, testJiraCloudID, false, false},
+			{"no secret", testJiraSiteURL, testJiraCloudID, true, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				h := newJiraWebhookTestHarness(t)
+				h.setSiteConfig(tc.siteURL, tc.cloudID, tc.webhooksEnabled)
+				if tc.deleteSecret {
+					require.NoError(t, h.srv.deleteJiraHubSecret(context.Background(), JiraSecretWebhookSecret))
+				}
+				body := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+				rec := h.postWebhook(body, signJiraPayload(testJiraWebhookSecret, body), "deliv-503", "application/json", "203.0.113.10:1234")
+				assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+				assert.NotContains(t, rec.Body.String(), testJiraWebhookSecret)
+			})
+		}
+	})
+
+	t.Run("415 on non-JSON Content-Type", func(t *testing.T) {
+		h := newJiraWebhookTestHarness(t)
+		body := []byte(`{"webhookEvent":"jira:issue_created"}`)
+		rec := h.postWebhook(body, signJiraPayload(testJiraWebhookSecret, body), "deliv-415", "text/plain", "203.0.113.10:1234")
+		assert.Equal(t, http.StatusUnsupportedMediaType, rec.Code)
+	})
+
+	t.Run("413 on body > 1 MiB", func(t *testing.T) {
+		h := newJiraWebhookTestHarness(t)
+		bigBody := bytes.Repeat([]byte("a"), int(JiraWebhookMaxBodyBytes)+16)
+		rec := h.postWebhook(bigBody, signJiraPayload(testJiraWebhookSecret, bigBody), "deliv-413", "application/json", "203.0.113.10:1234")
+		assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+	})
+
+	t.Run("401 on missing/bad signature with per-IP rate-limited audit", func(t *testing.T) {
+		h := newJiraWebhookTestHarness(t)
+		body := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+
+		rec1 := h.postWebhook(body, "", "deliv-401-1", "application/json", "203.0.113.20:1111")
+		assert.Equal(t, http.StatusUnauthorized, rec1.Code)
+
+		rec2 := h.postWebhook(body, signJiraPayload("wrong-secret", body), "deliv-401-2", "application/json", "203.0.113.20:2222")
+		assert.Equal(t, http.StatusUnauthorized, rec2.Code)
+
+		// Different IP gets its own audit line within the same minute.
+		rec3 := h.postWebhook(body, signJiraPayload("wrong-secret", body), "deliv-401-3", "application/json", "203.0.113.21:3333")
+		assert.Equal(t, http.StatusUnauthorized, rec3.Code)
+
+		auditLines := strings.Split(strings.TrimSpace(h.auditBuf.String()), "\n")
+		require.Len(t, auditLines, 2, "second failure from same IP must be suppressed; different IP audited")
+		assert.Contains(t, auditLines[0], `"source_ip":"203.0.113.20"`)
+		assert.Contains(t, auditLines[1], `"source_ip":"203.0.113.21"`)
+
+		// After interval elapses, suppressed_count is reported for 203.0.113.20.
+		h.now = h.now.Add(2 * time.Minute)
+		rec4 := h.postWebhook(body, signJiraPayload("wrong-secret", body), "deliv-401-4", "application/json", "203.0.113.20:4444")
+		assert.Equal(t, http.StatusUnauthorized, rec4.Code)
+		assert.Contains(t, h.auditBuf.String(), `"suppressed_count":1`)
+	})
+
+	t.Run("previous secret rotation: unexpired accepted, expired refused", func(t *testing.T) {
+		h := newJiraWebhookTestHarness(t)
+		asa := h.seedASA(t, "rot-asa", "712020:asa-rot", store.JiraASAStateOK)
+		h.seedProjectLinkAndBinding(t, "rot-proj", asa, true, testJiraCloudID, "10001", "ENG", asa.ID, "")
+
+		// Unexpired previous secret -> 202 queued.
+		h.setPreviousWebhookSecret(t, testJiraPrevSecret, h.now.Add(time.Hour))
+		body1 := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+		rec := h.postWebhook(body1, signJiraPayload(testJiraPrevSecret, body1), "deliv-prev-ok", "application/json", "203.0.113.10:1234")
+		assert.Equal(t, http.StatusAccepted, rec.Code)
+
+		// Expired previous secret -> 401.
+		h.setPreviousWebhookSecret(t, testJiraPrevSecret, h.now.Add(-time.Minute))
+		body2 := makeJiraIssuePayload(h.now, trigjira.EventIssueUpdated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+		rec = h.postWebhook(body2, signJiraPayload(testJiraPrevSecret, body2), "deliv-prev-exp", "application/json", "203.0.113.10:1234")
+		assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	})
+
+	t.Run("200 ignored when hub.jira_triggers is off", func(t *testing.T) {
+		h := newJiraWebhookTestHarness(t)
+		setExperimentOverrides(t, h.srv, map[string]bool{
+			experiments.Triggers:        true,
+			experiments.JiraIntegration: true,
+			experiments.JiraTriggers:    false,
+		})
+		body := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+		rec := h.postWebhook(body, signJiraPayload(testJiraWebhookSecret, body), "deliv-flag-off", "application/json", "203.0.113.10:1234")
+		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.Contains(t, rec.Body.String(), `"status":"ignored"`)
+	})
+
+	t.Run("400 when X-Atlassian-Webhook-Identifier missing", func(t *testing.T) {
+		h := newJiraWebhookTestHarness(t)
+		body := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+		rec := h.postWebhook(body, signJiraPayload(testJiraWebhookSecret, body), "", "application/json", "203.0.113.10:1234")
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+	})
+
+	t.Run("503 Retry-After: 5 when verified rate limit exceeded", func(t *testing.T) {
+		h := newJiraWebhookTestHarness(t)
+		h.srv.jiraWebhookIngress.bucketBurst = 1
+		h.srv.jiraWebhookIngress.bucketRate = 0.01
+
+		body1 := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+		rec1 := h.postWebhook(body1, signJiraPayload(testJiraWebhookSecret, body1), "deliv-rl-1", "application/json", "203.0.113.10:1234")
+		assert.Equal(t, http.StatusAccepted, rec1.Code)
+
+		body2 := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50002", "10001", "ENG", "ENG-2", "712020:human")
+		rec2 := h.postWebhook(body2, signJiraPayload(testJiraWebhookSecret, body2), "deliv-rl-2", "application/json", "203.0.113.10:1234")
+		assert.Equal(t, http.StatusServiceUnavailable, rec2.Code)
+		assert.Equal(t, "5", rec2.Header().Get("Retry-After"))
+	})
+
+	t.Run("400 on stale timestamp both directions", func(t *testing.T) {
+		h := newJiraWebhookTestHarness(t)
+		for _, tc := range []struct {
+			name string
+			ts   time.Time
+		}{
+			{"too old (>6h)", h.now.Add(-6*time.Hour - time.Second)},
+			{"too far in future (>5m)", h.now.Add(5*time.Minute + time.Second)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				body := makeJiraIssuePayload(tc.ts, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+				rec := h.postWebhook(body, signJiraPayload(testJiraWebhookSecret, body), "deliv-stale-"+tc.name, "application/json", "203.0.113.10:1234")
+				assert.Equal(t, http.StatusBadRequest, rec.Code)
+				assert.Contains(t, rec.Body.String(), `"invalid_request"`)
+			})
+		}
+	})
+
+	t.Run("202 skipped on unsupported event family", func(t *testing.T) {
+		h := newJiraWebhookTestHarness(t)
+		body := []byte(fmt.Sprintf(`{"webhookEvent":"worklog_created","timestamp":%d}`, h.now.UnixMilli()))
+		rec := h.postWebhook(body, signJiraPayload(testJiraWebhookSecret, body), "deliv-unsup", "application/json", "203.0.113.10:1234")
+		assert.Equal(t, http.StatusAccepted, rec.Code)
+		var resp source.AcceptedResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, source.RouteStatusSkipped, resp.Status)
+		assert.Equal(t, trigjira.IgnoreReasonUnsupportedEvent, resp.Reason)
+	})
+
+	t.Run("202 skipped + audit on site mismatch and missing issue.self", func(t *testing.T) {
+		h := newJiraWebhookTestHarness(t)
+		wrongSelf := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, "https://evil.atlassian.net/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+		rec := h.postWebhook(wrongSelf, signJiraPayload(testJiraWebhookSecret, wrongSelf), "deliv-mismatch", "application/json", "203.0.113.10:1234")
+		assert.Equal(t, http.StatusAccepted, rec.Code)
+		var resp source.AcceptedResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, source.RouteStatusSkipped, resp.Status)
+		assert.Equal(t, trigjira.IgnoreReasonSiteMismatch, resp.Reason)
+		assert.Contains(t, h.auditBuf.String(), `"reason":"site_mismatch"`)
+
+		// Advance clock past audit window and test missing issue.self.
+		h.now = h.now.Add(2 * time.Minute)
+		h.auditBuf.Reset()
+		missingSelf := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, "", "10001", "ENG", "ENG-1", "712020:human")
+		rec = h.postWebhook(missingSelf, signJiraPayload(testJiraWebhookSecret, missingSelf), "deliv-missing-self", "application/json", "203.0.113.10:1234")
+		assert.Equal(t, http.StatusAccepted, rec.Code)
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, source.RouteStatusSkipped, resp.Status)
+		assert.Equal(t, trigjira.IgnoreReasonSiteMismatch, resp.Reason)
+		assert.Contains(t, h.auditBuf.String(), `missing or non-https issue.self reported as site_mismatch`)
+	})
+
+	t.Run("202 no_project on empty key when ProjectIDNeedsResolution and on unbound project", func(t *testing.T) {
+		h := newJiraWebhookTestHarness(t)
+		noKeyBody := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "", "", "", "712020:human")
+		rec := h.postWebhook(noKeyBody, signJiraPayload(testJiraWebhookSecret, noKeyBody), "deliv-nokey", "application/json", "203.0.113.10:1234")
+		assert.Equal(t, http.StatusAccepted, rec.Code)
+		var resp source.AcceptedResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, source.RouteStatusNoProject, resp.Status)
+
+		// Also verify GET /api/v1/jira readiness surfaces last_delivery_at and last_delivery_result.
+		getRec := doJiraAdminReq(t, h.srv, http.MethodGet, "/api/v1/jira", nil)
+		require.Equal(t, http.StatusOK, getRec.Code)
+		var cfgResp JiraConfigResponse
+		require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &cfgResp))
+		require.NotNil(t, cfgResp.Readiness.LastDeliveryAt)
+		assert.Equal(t, source.RouteStatusNoProject, cfgResp.Readiness.LastDeliveryResult)
+	})
+}
+
+func TestJiraWebhookIngress_ReplayProtection(t *testing.T) {
+	h := newJiraWebhookTestHarness(t)
+	asa := h.seedASA(t, "rep-asa", "712020:asa-rep", store.JiraASAStateOK)
+	p1 := h.seedProjectLinkAndBinding(t, "rep-p1", asa, true, testJiraCloudID, "10001", "ENG", asa.ID, "")
+	p2 := h.seedProjectLinkAndBinding(t, "rep-p2", asa, true, testJiraCloudID, "10001", "ENG", asa.ID, "")
+
+	body := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+	sig := signJiraPayload(testJiraWebhookSecret, body)
+
+	// 1. First delivery queues one event per project.
+	rec1 := h.postWebhook(body, sig, "Deliv-Replay-1", "application/json", "203.0.113.10:1234")
+	require.Equal(t, http.StatusAccepted, rec1.Code)
+	var resp1 source.AcceptedResponse
+	require.NoError(t, json.Unmarshal(rec1.Body.Bytes(), &resp1))
+	assert.Equal(t, source.RouteStatusQueued, resp1.Status)
+	require.Len(t, resp1.Events, 2)
+
+	// 2. Same identifier -> duplicate for both projects.
+	rec2 := h.postWebhook(body, sig, "deliv-replay-1", "application/json", "203.0.113.10:1234")
+	require.Equal(t, http.StatusAccepted, rec2.Code)
+	var resp2 source.AcceptedResponse
+	require.NoError(t, json.Unmarshal(rec2.Body.Bytes(), &resp2))
+	assert.Equal(t, source.RouteStatusDuplicate, resp2.Status)
+	require.Len(t, resp2.Events, 2)
+	for _, ev := range resp2.Events {
+		assert.Equal(t, source.TargetStatusDuplicate, ev.Status)
+	}
+
+	// 3. Same body with FRESH identifier -> duplicate per project via body_sha256.
+	rec3 := h.postWebhook(body, sig, "deliv-replay-fresh-id", "application/json", "203.0.113.10:1234")
+	require.Equal(t, http.StatusAccepted, rec3.Code)
+	var resp3 source.AcceptedResponse
+	require.NoError(t, json.Unmarshal(rec3.Body.Bytes(), &resp3))
+	assert.Equal(t, source.RouteStatusDuplicate, resp3.Status)
+	require.Len(t, resp3.Events, 2)
+	for _, ev := range resp3.Events {
+		assert.Equal(t, source.TargetStatusDuplicate, ev.Status)
+	}
+
+	// Confirm exactly 1 trigger_events row exists per project.
+	ctx := context.Background()
+	for _, pid := range []string{p1.ID, p2.ID} {
+		list, err := h.store.ListTriggerEvents(ctx, store.TriggerEventFilter{
+			ProjectID:  pid,
+			SourceKind: store.TriggerSourceKindJira,
+		}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		assert.Len(t, list.Items, 1, "project %s must have exactly one trigger_event row", pid)
+	}
+}
+
+func TestJiraWebhookIngress_FanOutIsolationKeyFallbackAndSelfDrop(t *testing.T) {
+	h := newJiraWebhookTestHarness(t)
+	asaOK := h.seedASA(t, "fan-ok", "712020:asa-shared", store.JiraASAStateOK)
+	asaOther := h.seedASA(t, "fan-other", "712020:asa-other", store.JiraASAStateOK)
+	asaFailed := h.seedASA(t, "fan-failed", "712020:asa-failed", store.JiraASAStateAuthFailed)
+
+	// Eligible projects (both share asaOK).
+	pOK1 := h.seedProjectLinkAndBinding(t, "fan-ok-1", asaOK, true, testJiraCloudID, "10001", "ENG", asaOK.ID, "")
+	pOK2 := h.seedProjectLinkAndBinding(t, "fan-ok-2", asaOK, true, testJiraCloudID, "10001", "ENG", asaOK.ID, "")
+
+	// Ineligible projects.
+	pUnbound := h.seedProjectLinkAndBinding(t, "fan-unbound", asaOK, true, testJiraCloudID, "", "", "", "")
+	pTrigOff := h.seedProjectLinkAndBinding(t, "fan-trig-off", asaOK, false, testJiraCloudID, "10001", "ENG", asaOK.ID, "")
+	pASAFail := h.seedProjectLinkAndBinding(t, "fan-asa-fail", asaFailed, true, testJiraCloudID, "10001", "ENG", asaFailed.ID, "")
+	pSiteMis := h.seedProjectLinkAndBinding(t, "fan-site-mis", asaOK, true, testJiraOtherCloudID, "10001", "ENG", asaOK.ID, "")
+	pReproof := h.seedProjectLinkAndBinding(t, "fan-reproof", asaOK, true, testJiraCloudID, "10001", "ENG", asaOther.ID, "")
+	pErrBind := h.seedProjectLinkAndBinding(t, "fan-err-bind", asaOK, true, testJiraCloudID, "10001", "ENG", asaOK.ID, "jira_project_not_visible")
+	pOtherJP := h.seedProjectLinkAndBinding(t, "fan-other-jp", asaOK, true, testJiraCloudID, "10002", "OPS", asaOK.ID, "")
+
+	// 1. Indexed fan-out by numeric jira_project_id "10001".
+	body := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+	rec := h.postWebhook(body, signJiraPayload(testJiraWebhookSecret, body), "deliv-fanout-1", "application/json", "203.0.113.10:1234")
+	require.Equal(t, http.StatusAccepted, rec.Code)
+	var resp source.AcceptedResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.Equal(t, source.RouteStatusQueued, resp.Status)
+	require.Len(t, resp.Events, 2)
+
+	gotPIDs := []string{resp.Events[0].ProjectID, resp.Events[1].ProjectID}
+	assert.ElementsMatch(t, []string{pOK1.ID, pOK2.ID}, gotPIDs)
+
+	ctx := context.Background()
+	for _, ineligible := range []*store.Project{pUnbound, pTrigOff, pASAFail, pSiteMis, pReproof, pErrBind, pOtherJP} {
+		list, err := h.store.ListTriggerEvents(ctx, store.TriggerEventFilter{
+			ProjectID:  ineligible.ID,
+			SourceKind: store.TriggerSourceKindJira,
+		}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		assert.Empty(t, list.Items, "ineligible project %s must receive 0 trigger_events", ineligible.Slug)
+	}
+
+	// 2. Key-only payload (fields.project omitted, issue.key="ENG-42") resolves by key and backfills project_id.
+	keyOnlyBody := makeJiraIssuePayload(h.now, trigjira.EventIssueUpdated, testJiraSiteURL+"/rest/api/3/issue/50001", "", "", "ENG-42", "712020:human")
+	recKey := h.postWebhook(keyOnlyBody, signJiraPayload(testJiraWebhookSecret, keyOnlyBody), "deliv-keyonly-1", "application/json", "203.0.113.10:1234")
+	require.Equal(t, http.StatusAccepted, recKey.Code)
+	var respKey source.AcceptedResponse
+	require.NoError(t, json.Unmarshal(recKey.Body.Bytes(), &respKey))
+	assert.Equal(t, source.RouteStatusQueued, respKey.Status)
+	require.Len(t, respKey.Events, 2)
+
+	evRow, err := h.store.GetTriggerEvent(ctx, respKey.Events[0].EventID)
+	require.NoError(t, err)
+	assert.Equal(t, "10001", evRow.Attributes["project_id"], "Finalize must backfill resolved jira_project_id for key-only payloads")
+
+	// 3. Shared-ASA self-actor drop: comment_updated where updateAuthor is the shared ASA is dropped for BOTH projects.
+	selfBody := makeJiraCommentUpdatedPayload(h.now, testJiraSiteURL+"/rest/api/3/issue/50002", "10001", "ENG", "712020:human", asaOK.AccountID)
+	recSelf := h.postWebhook(selfBody, signJiraPayload(testJiraWebhookSecret, selfBody), "deliv-self-1", "application/json", "203.0.113.10:1234")
+	require.Equal(t, http.StatusAccepted, recSelf.Code)
+	var respSelf source.AcceptedResponse
+	require.NoError(t, json.Unmarshal(recSelf.Body.Bytes(), &respSelf))
+	assert.Equal(t, source.RouteStatusIgnored, respSelf.Status)
+	assert.Equal(t, "self", respSelf.Reason)
+	assert.Empty(t, respSelf.Events)
+
+	// Confirm neither project received an event for the self comment.
+	for _, pid := range []string{pOK1.ID, pOK2.ID} {
+		list, err := h.store.ListTriggerEvents(ctx, store.TriggerEventFilter{
+			ProjectID:  pid,
+			SourceKind: store.TriggerSourceKindJira,
+		}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		assert.Len(t, list.Items, 2, "project %s must still have only the 2 non-self events", pid)
+	}
+}
+
+func TestJiraAuthorizer_ReadOnlyAndRevocation(t *testing.T) {
+	h := newJiraWebhookTestHarness(t)
+	ctx := context.Background()
+	asa := h.seedASA(t, "authz-asa", "712020:asa-authz", store.JiraASAStateOK)
+	proj := h.seedProjectLinkAndBinding(t, "authz-proj", asa, true, testJiraCloudID, "10001", "ENG", asa.ID, "")
+
+	ev := &store.TriggerEvent{
+		ID:         uuid.NewString(),
+		ProjectID:  proj.ID,
+		SourceKind: store.TriggerSourceKindJira,
+		SourceID:   testJiraCloudID,
+		Attributes: map[string]string{"project_id": "10001"},
+	}
+
+	// Initially authorized.
+	allowed, err := authorizeJiraEventSource(ctx, h.srv, ev)
+	require.NoError(t, err)
+	assert.True(t, allowed)
+
+	// Site cloud_id changed -> derived site_mismatch -> refused (without modifying DB rows).
+	h.setSiteConfig(testJiraSiteURL, testJiraOtherCloudID, true)
+	allowed, err = authorizeJiraEventSource(ctx, h.srv, ev)
+	require.NoError(t, err)
+	assert.False(t, allowed)
+	h.setSiteConfig(testJiraSiteURL, testJiraCloudID, true)
+
+	// triggers_enabled turned off -> refused.
+	_, err = h.store.MutateJiraProjectLink(ctx, proj.ID, store.JiraProjectLinkMutation{
+		Kind:            store.JiraLinkMutationSetTriggersEnabled,
+		TriggersEnabled: false,
+	})
+	require.NoError(t, err)
+	allowed, err = authorizeJiraEventSource(ctx, h.srv, ev)
+	require.NoError(t, err)
+	assert.False(t, allowed)
+
+	// Re-enable triggers_enabled -> authorized again.
+	_, err = h.store.MutateJiraProjectLink(ctx, proj.ID, store.JiraProjectLinkMutation{
+		Kind:            store.JiraLinkMutationSetTriggersEnabled,
+		TriggersEnabled: true,
+	})
+	require.NoError(t, err)
+	allowed, err = authorizeJiraEventSource(ctx, h.srv, ev)
+	require.NoError(t, err)
+	assert.True(t, allowed)
+
+	// ASA state transitions to auth_failed -> refused.
+	_, err = h.store.UpdateJiraServiceAccountStatus(ctx, asa.ID, store.JiraServiceAccountStatusUpdate{
+		Status:    store.JiraServiceAccountStatus{State: store.JiraASAStateAuthFailed, LastErrorCode: "asa_auth_failed"},
+		CheckedAt: h.now.Add(time.Minute),
+	})
+	require.NoError(t, err)
+	allowed, err = authorizeJiraEventSource(ctx, h.srv, ev)
+	require.NoError(t, err)
+	assert.False(t, allowed)
+
+	// Restore ASA to ok -> authorized again.
+	_, err = h.store.UpdateJiraServiceAccountStatus(ctx, asa.ID, store.JiraServiceAccountStatusUpdate{
+		Status:    store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+		CheckedAt: h.now.Add(2 * time.Minute),
+	})
+	require.NoError(t, err)
+	allowed, err = authorizeJiraEventSource(ctx, h.srv, ev)
+	require.NoError(t, err)
+	assert.True(t, allowed)
+
+	// Binding removed -> refused.
+	_, err = h.store.MutateJiraProjectLink(ctx, proj.ID, store.JiraProjectLinkMutation{
+		Kind:          store.JiraLinkMutationUnbind,
+		JiraProjectID: "10001",
+	})
+	require.NoError(t, err)
+	allowed, err = authorizeJiraEventSource(ctx, h.srv, ev)
+	require.NoError(t, err)
+	assert.False(t, allowed)
+
+	// Link deleted -> refused.
+	require.NoError(t, h.store.DeleteJiraProjectLink(ctx, proj.ID))
+	allowed, err = authorizeJiraEventSource(ctx, h.srv, ev)
+	require.NoError(t, err)
+	assert.False(t, allowed)
+}
+
+func TestProjectJiraTriggerSettings_GetPutAuthzAndExperiment(t *testing.T) {
+	h := newJiraWebhookTestHarness(t)
+	ctx := context.Background()
+	asa := h.seedASA(t, "set-asa", "712020:asa-set", store.JiraASAStateOK)
+	unlinkedProj := h.seedProjectLinkAndBinding(t, "set-unlinked", nil, false, "", "", "", "", "")
+	linkedProj := h.seedProjectLinkAndBinding(t, "set-linked", asa, false, testJiraCloudID, "10001", "ENG", asa.ID, "")
+
+	// 1. GET unlinked -> {triggers_enabled: false, linked: false}.
+	rec := doJiraAdminReq(t, h.srv, http.MethodGet, "/api/v1/projects/"+unlinkedProj.ID+"/trigger-sources/jira", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var resp ProjectJiraTriggerSettingsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.False(t, resp.TriggersEnabled)
+	assert.False(t, resp.Linked)
+
+	// 2. PUT unlinked -> 409 jira_not_linked.
+	rec = doJiraAdminReq(t, h.srv, http.MethodPut, "/api/v1/projects/"+unlinkedProj.ID+"/trigger-sources/jira", map[string]any{"triggers_enabled": true})
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Contains(t, rec.Body.String(), ErrCodeJiraNotLinked)
+
+	// 3. PUT linked -> enables triggers_enabled and persists.
+	rec = doJiraAdminReq(t, h.srv, http.MethodPut, "/api/v1/projects/"+linkedProj.ID+"/trigger-sources/jira", map[string]any{"triggers_enabled": true})
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.True(t, resp.TriggersEnabled)
+	assert.True(t, resp.Linked)
+
+	link, err := h.store.GetJiraProjectLink(ctx, linkedProj.ID)
+	require.NoError(t, err)
+	assert.True(t, link.TriggersEnabled)
+
+	// 4. PUT linked -> disables triggers_enabled.
+	rec = doJiraAdminReq(t, h.srv, http.MethodPut, "/api/v1/projects/"+linkedProj.ID+"/trigger-sources/jira", map[string]any{"triggers_enabled": false})
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.False(t, resp.TriggersEnabled)
+
+	// 5. Agent identity refused on both GET and PUT (matching GitHub).
+	agent := &store.Agent{ID: uuid.NewString(), Name: "agent-jira-set", Slug: "agent-jira-set", ProjectID: linkedProj.ID}
+	require.NoError(t, h.store.CreateAgent(ctx, agent))
+	agentToken, cred, err := h.srv.GetAgentTokenService().SignAgentToken(AgentTokenGrant{
+		AgentID:   agent.ID,
+		ProjectID: linkedProj.ID,
+		Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate},
+	}, "run-jira-settings")
+	require.NoError(t, err)
+	require.NoError(t, h.store.CreateAgentCredential(ctx, cred))
+
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		var bodyReader *bytes.Reader
+		if method == http.MethodPut {
+			bodyReader = bytes.NewReader([]byte(`{"triggers_enabled":true}`))
+		} else {
+			bodyReader = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, "/api/v1/projects/"+linkedProj.ID+"/trigger-sources/jira", bodyReader)
+		req.Header.Set("Authorization", "Bearer "+agentToken)
+		req.Header.Set("Content-Type", "application/json")
+		aRec := httptest.NewRecorder()
+		h.srv.Handler().ServeHTTP(aRec, req)
+		assert.Equal(t, http.StatusForbidden, aRec.Code, "agent must be refused on %s trigger-sources/jira", method)
+	}
+
+	// 6. Experiment off -> 404.
+	setExperimentOverrides(t, h.srv, map[string]bool{
+		experiments.Triggers:        true,
+		experiments.JiraIntegration: true,
+		experiments.JiraTriggers:    false,
+	})
+	rec = doJiraAdminReq(t, h.srv, http.MethodGet, "/api/v1/projects/"+linkedProj.ID+"/trigger-sources/jira", nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+func TestJiraTriggerAuthoring_CreateValidations(t *testing.T) {
+	h := newJiraWebhookTestHarness(t)
+	asa := h.seedASA(t, "auth-asa", "712020:asa-auth", store.JiraASAStateOK)
+	linkedProj := h.seedProjectLinkAndBinding(t, "auth-linked", asa, true, testJiraCloudID, "10001", "ENG", asa.ID, "")
+	unlinkedProj := h.seedProjectLinkAndBinding(t, "auth-unlinked", nil, false, "", "", "", "", "")
+
+	agent := &store.Agent{ID: uuid.NewString(), Name: "target-agent", Slug: "target-agent", ProjectID: linkedProj.ID}
+	require.NoError(t, h.store.CreateAgent(context.Background(), agent))
+
+	baseReq := func(sourceID string) map[string]any {
+		return map[string]any{
+			"name": "jira-issue-notify",
+			"source": map[string]any{
+				"kind": store.TriggerSourceKindJira,
+				"id":   sourceID,
+			},
+			"match": map[string]any{
+				"types": []string{trigjira.TypeIssueCreated},
+			},
+			"action": map[string]any{
+				"type":      store.TriggerActionMessage,
+				"agentName": agent.Name,
+				"template":  "Issue created",
+			},
+		}
+	}
+
+	// Non-empty source.id rejected (400).
+	rec := doJiraAdminReq(t, h.srv, http.MethodPost, "/api/v1/projects/"+linkedProj.ID+"/triggers", baseReq("10001"))
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+	// Unlinked project rejected (409 jira_not_linked).
+	agentUnlinked := &store.Agent{ID: uuid.NewString(), Name: "target-unlinked", Slug: "target-unlinked", ProjectID: unlinkedProj.ID}
+	require.NoError(t, h.store.CreateAgent(context.Background(), agentUnlinked))
+	unlinkedBody := baseReq("")
+	unlinkedBody["action"].(map[string]any)["agentName"] = agentUnlinked.Name
+	rec = doJiraAdminReq(t, h.srv, http.MethodPost, "/api/v1/projects/"+unlinkedProj.ID+"/triggers", unlinkedBody)
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Contains(t, rec.Body.String(), ErrCodeJiraNotLinked)
+
+	// Linked + ASA ok + verified binding succeeds (201).
+	rec = doJiraAdminReq(t, h.srv, http.MethodPost, "/api/v1/projects/"+linkedProj.ID+"/triggers", baseReq(""))
+	assert.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+
+	// hub.jira_triggers off -> 400 experiment_disabled.
+	setExperimentOverrides(t, h.srv, map[string]bool{
+		experiments.Triggers:        true,
+		experiments.JiraIntegration: true,
+		experiments.JiraTriggers:    false,
+	})
+	rec = doJiraAdminReq(t, h.srv, http.MethodPost, "/api/v1/projects/"+linkedProj.ID+"/triggers", baseReq(""))
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Contains(t, rec.Body.String(), ErrCodeExperimentDisabled)
+}

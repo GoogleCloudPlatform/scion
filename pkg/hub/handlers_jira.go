@@ -258,6 +258,7 @@ func (s *Server) buildJiraConfigResponse(ctx context.Context, cfg JiraServerConf
 	cfg = withJiraDefaults(cfg)
 	secretSet := s.hasStoredJiraSecret(ctx, JiraSecretWebhookSecret)
 	prevExpiresAt := s.jiraPreviousSecretExpiresAt(ctx)
+	lastDeliveryAt, lastDeliveryResult := s.jiraWebhookIngress.lastDelivery()
 
 	return JiraConfigResponse{
 		SiteURL:                 cfg.SiteURL,
@@ -272,7 +273,9 @@ func (s *Server) buildJiraConfigResponse(ctx context.Context, cfg JiraServerConf
 		PreviousSecretExpiresAt: prevExpiresAt,
 		WebhookURL:              s.jiraWebhookURL(),
 		Readiness: JiraReadiness{
-			CloudIDResolved: cfg.CloudID != "",
+			CloudIDResolved:    cfg.CloudID != "",
+			LastDeliveryAt:     lastDeliveryAt,
+			LastDeliveryResult: lastDeliveryResult,
 		},
 		CloudIDError: cloudIDError,
 	}

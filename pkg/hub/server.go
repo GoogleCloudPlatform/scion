@@ -2832,6 +2832,9 @@ type Server struct {
 	// rejection is logged at most once per process, so a hub being repeatedly
 	// probed on the GitHub webhook endpoint does not fill its log.
 	githubWebhookNoSecretWarnOnce sync.Once
+	// jiraWebhookNoSecretWarnOnce ensures the Jira "no webhook secret configured"
+	// rejection is logged at most once per process.
+	jiraWebhookNoSecretWarnOnce sync.Once
 
 	// startupGitHubAppPrivateKey records whether GitHubAppConfig.PrivateKey
 	// was populated at server startup (env/config). githubAppPrivateKeyFromSecret
@@ -3624,6 +3627,7 @@ type Server struct {
 	durableQueue           *durablequeue.StoreQueue
 	webhookIngress         *trigger.Ingress
 	githubWebhookIngress   githubWebhookIngressState
+	jiraWebhookIngress     jiraWebhookIngressState
 	triggerMetricsSnapshot *TriggerSnapshotMetrics
 	triggerMetrics         atomic.Pointer[triggerMetricsHolder]
 
@@ -9704,6 +9708,7 @@ func (s *Server) registerRoutes() {
 
 	// GitHub App webhook and setup callback (unauthenticated — uses webhook signature)
 	s.mux.HandleFunc("/api/v1/webhooks/github", s.guarded("/api/v1/webhooks/github", s.handleGitHubWebhook))
+	s.mux.HandleFunc("/api/v1/webhooks/jira", s.guarded("/api/v1/webhooks/jira", s.requireExperiment(experiments.JiraIntegration, s.handleJiraWebhook)))
 	s.mux.HandleFunc("/github-app/setup", s.guarded("/github-app/setup", s.handleGitHubAppSetup))
 
 	// Generic signed webhook ingress (unauthenticated — scion_v1 HMAC signature,

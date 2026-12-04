@@ -260,6 +260,7 @@ const (
 	ExternalVerifiedStripeV1                  = "stripe-v1"
 	ExternalVerifiedHMACSHA256Body            = "hmac-sha256-body"
 	ExternalVerifiedGitHubHMACSHA256Projected = "github-hmac-sha256+projected"
+	ExternalVerifiedJiraHMACSHA256            = "jira-hmac-sha256"
 	ExternalVerifiedUnverified                = "unverified"
 )
 

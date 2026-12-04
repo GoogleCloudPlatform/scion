@@ -1979,6 +1979,10 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "/api/v1/webhooks/github", RouteID: "webhooks.github",
 		Classification: RouteWebhook,
 	},
+	"/api/v1/webhooks/jira": {
+		Pattern: "/api/v1/webhooks/jira", RouteID: "webhooks.jira",
+		Classification: RouteWebhook,
+	},
 	"/api/v1/hooks/{id}": {
 		Pattern: "/api/v1/hooks/{id}", RouteID: "hooks.receive",
 		Classification: RouteWebhook,

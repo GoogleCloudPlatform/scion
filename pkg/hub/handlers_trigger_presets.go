@@ -57,14 +57,14 @@ func (s *Server) handleListTriggerPresets(w http.ResponseWriter, r *http.Request
 	ctx := r.Context()
 	presets := make([]source.Preset, 0)
 	if sourceKind != "" {
-		if policy, hasPolicy := trigger.LookupSourceKind(sourceKind); !hasPolicy || s.sourceKindPolicyEnabled(ctx, policy) {
+		if policy, hasPolicy := trigger.LookupSourceKind(sourceKind); hasPolicy && s.sourceKindPolicyEnabled(ctx, policy) {
 			if reg, ok := LookupTriggerSourceHub(sourceKind); ok && reg.Presets != nil && reg.Presets.Catalog != nil {
 				presets = append(presets, reg.Presets.Catalog.List()...)
 			}
 		}
 	} else {
 		for _, kind := range registeredTriggerSourcePresetKinds() {
-			if policy, hasPolicy := trigger.LookupSourceKind(kind); hasPolicy && !s.sourceKindPolicyEnabled(ctx, policy) {
+			if policy, hasPolicy := trigger.LookupSourceKind(kind); !hasPolicy || !s.sourceKindPolicyEnabled(ctx, policy) {
 				continue
 			}
 			if reg, ok := LookupTriggerSourceHub(kind); ok && reg.Presets != nil && reg.Presets.Catalog != nil {
@@ -139,7 +139,7 @@ func (s *Server) handleCompileTriggerPreset(w http.ResponseWriter, r *http.Reque
 	}
 	if hasDot {
 		policy, hasPolicy := trigger.LookupSourceKind(kind)
-		if hasPolicy && !s.sourceKindPolicyEnabled(ctx, policy) {
+		if !hasPolicy || !s.sourceKindPolicyEnabled(ctx, policy) {
 			cErr = unknownPresetErr()
 		} else if reg, ok := LookupTriggerSourceHub(kind); ok && reg.Presets != nil && reg.Presets.Compile != nil {
 			compiled, cErr = reg.Presets.Compile(presetID, req.Fields)

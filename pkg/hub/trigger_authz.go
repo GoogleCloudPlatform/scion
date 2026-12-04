@@ -792,10 +792,13 @@ func (s *Server) authorizeTriggerDispatchAgentAuthoring(
 	}
 
 	if spec.AckComment != nil {
-		if reg, ok := LookupTriggerSourceHub(sourceKind); ok && reg.AckComment != nil && reg.AckComment.AuthorizeAuthoring != nil {
-			if !reg.AckComment.AuthorizeAuthoring(w, r, s, projectID) {
-				return "", false, dispatchRoleCauseNone, false
-			}
+		reg, ok := LookupTriggerSourceHub(sourceKind)
+		if !ok || reg.AckComment == nil || reg.AckComment.AuthorizeAuthoring == nil {
+			Forbidden(w)
+			return "", false, dispatchRoleCauseNone, false
+		}
+		if !reg.AckComment.AuthorizeAuthoring(w, r, s, projectID) {
+			return "", false, dispatchRoleCauseNone, false
 		}
 	}
 

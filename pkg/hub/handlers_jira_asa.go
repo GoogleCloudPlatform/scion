@@ -763,7 +763,11 @@ func (s *Server) handleCreateJiraServiceAccount(w http.ResponseWriter, r *http.R
 		userID:    userID,
 		mutations: mutations,
 		rowCommit: func(opCtx context.Context) error {
-			return s.store.CreateJiraServiceAccount(opCtx, sa)
+			if err := s.store.CreateJiraServiceAccount(opCtx, sa); err != nil {
+				return err
+			}
+			s.invalidateJiraSelfActorCache()
+			return nil
 		},
 	}); err != nil {
 		var ce *jiraASACommitError
@@ -1161,7 +1165,11 @@ func (s *Server) handleUpdateJiraServiceAccount(w http.ResponseWriter, r *http.R
 		userID:    userID,
 		mutations: mutations,
 		rowCommit: func(opCtx context.Context) error {
-			return s.store.UpdateJiraServiceAccount(opCtx, &next, expectedUpdated)
+			if err := s.store.UpdateJiraServiceAccount(opCtx, &next, expectedUpdated); err != nil {
+				return err
+			}
+			s.invalidateJiraSelfActorCache()
+			return nil
 		},
 		postCommit: func(opCtx context.Context) {
 			if postCommit != nil {
@@ -1312,10 +1320,15 @@ func (s *Server) handleDeleteJiraServiceAccount(w http.ResponseWriter, r *http.R
 				if delErr != nil {
 					return delErr
 				}
+				s.invalidateJiraSelfActorCache()
 				unlinkedProjectIDs = deletedIDs
 				return nil
 			}
-			return s.store.DeleteJiraServiceAccount(opCtx, asaID)
+			if err := s.store.DeleteJiraServiceAccount(opCtx, asaID); err != nil {
+				return err
+			}
+			s.invalidateJiraSelfActorCache()
+			return nil
 		},
 	}); err != nil {
 		var ce *jiraASACommitError

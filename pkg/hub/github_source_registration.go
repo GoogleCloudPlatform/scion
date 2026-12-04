@@ -304,3 +304,37 @@ func compileGitHubTriggerPreset(presetID string, fields map[string]any) (any, *T
 func handleGitHubTriggerSourceSettings(srv *Server, w http.ResponseWriter, r *http.Request, projectID string) {
 	srv.handleProjectGitHubTriggerSettings(w, r, projectID)
 }
+
+// authorizeGitHubTriggerSource validates Stage 3 §4.2 / §8.2 GitHub trigger
+// authoring requirements without making any outbound GitHub HTTP call:
+// hub.github_triggers must be enabled (400 experiment_disabled), source.id must
+// be "" (400), and the project must have an authorized GitHub App association
+// (409 github_not_associated).
+func (s *Server) authorizeGitHubTriggerSource(w http.ResponseWriter, r *http.Request, project *store.Project, rawSourceID string) bool {
+	if !s.githubTriggersEnabled() {
+		writeError(w, http.StatusBadRequest, ErrCodeExperimentDisabled,
+			"GitHub triggers require the hub.github_triggers experiment to be enabled", nil)
+		return false
+	}
+	if rawSourceID != "" {
+		ValidationError(w, "source.id must be empty for github triggers", nil)
+		return false
+	}
+	authorized, err := s.hasAuthorizedGitHubAssociationCached(r.Context(), project)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			writeErrorFromErr(w, err, "")
+			return false
+		}
+		slog.ErrorContext(r.Context(), "Failed to check GitHub App association for trigger authoring",
+			"project_id", project.ID, "error", err)
+		InternalError(w)
+		return false
+	}
+	if !authorized {
+		writeError(w, http.StatusConflict, ErrCodeGitHubNotAssociated,
+			"project does not have an authorized GitHub App association", nil)
+		return false
+	}
+	return true
+}

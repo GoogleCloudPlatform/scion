@@ -1,0 +1,690 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package hub
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"mime"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	trigjira "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/jira"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
+)
+
+// Jira Cloud webhook ingress limits, audit event names, and cache bounds (§3.4).
+const (
+	JiraWebhookMaxBodyBytes       int64 = 1 * 1024 * 1024 // 1 MiB
+	JiraWebhookVerifiedRatePerSec       = 50.0
+	JiraWebhookVerifiedBurst            = 250
+
+	JiraAuditEventRejected            = "trigger.jira.rejected"
+	JiraAuditRejectReasonSiteMismatch = "site_mismatch"
+
+	jiraSelfActorCacheTTL         = 60 * time.Second
+	jiraSigFailureAuditInterval   = time.Minute
+	jiraSiteMismatchAuditInterval = time.Minute
+	maxJiraSigFailureAuditIPs     = 4096
+)
+
+type jiraSigFailureWindow struct {
+	lastAudit  time.Time
+	suppressed int
+}
+
+// jiraWebhookIngressState holds the per-Server verified token bucket,
+// per-IP rate-limited signature-failure audit map, rate-limited site-mismatch
+// audit window, 60 s ASA self-actor account-ID cache, and last-delivery
+// readiness summary for POST /api/v1/webhooks/jira. Zero value is ready to use.
+type jiraWebhookIngressState struct {
+	mu sync.Mutex
+
+	bucketInit      bool
+	bucketTokens    float64
+	bucketLastCheck time.Time
+	bucketRate      float64
+	bucketBurst     int
+
+	sigFailureAuditByIP map[string]jiraSigFailureWindow
+
+	lastSiteMismatchAudit    time.Time
+	suppressedSiteMismatches int
+
+	selfActors          map[string]struct{}
+	selfActorsExpiresAt time.Time
+	selfActorsValid     bool
+
+	lastDeliveryAt     *time.Time
+	lastDeliveryResult string
+
+	nowFn       func() time.Time
+	auditLogger *slog.Logger
+}
+
+func (st *jiraWebhookIngressState) now() time.Time {
+	st.mu.Lock()
+	fn := st.nowFn
+	st.mu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	return timeNow()
+}
+
+func (st *jiraWebhookIngressState) auditLog() *slog.Logger {
+	st.mu.Lock()
+	l := st.auditLogger
+	st.mu.Unlock()
+	if l != nil {
+		return l
+	}
+	return logging.Subsystem("hub.audit")
+}
+
+func (st *jiraWebhookIngressState) allowVerified(now time.Time) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	rate := st.bucketRate
+	if rate <= 0 {
+		rate = JiraWebhookVerifiedRatePerSec
+	}
+	burst := st.bucketBurst
+	if burst == 0 {
+		burst = JiraWebhookVerifiedBurst
+	}
+	if burst < 0 {
+		return false
+	}
+
+	if !st.bucketInit {
+		st.bucketInit = true
+		st.bucketTokens = float64(burst) - 1
+		st.bucketLastCheck = now
+		return true
+	}
+
+	elapsed := now.Sub(st.bucketLastCheck).Seconds()
+	if elapsed > 0 {
+		st.bucketTokens += elapsed * rate
+		if st.bucketTokens > float64(burst) {
+			st.bucketTokens = float64(burst)
+		}
+		st.bucketLastCheck = now
+	}
+	if st.bucketTokens >= 1 {
+		st.bucketTokens--
+		return true
+	}
+	return false
+}
+
+func (st *jiraWebhookIngressState) recordSignatureFailureAudit(ctx context.Context, now time.Time, sourceIP, reason string) {
+	reason = trigger.NormalizeSignatureFailureReason(reason)
+	if reason == "" {
+		reason = trigger.SignatureFailureReasonMismatch
+	}
+	ipKey := strings.TrimSpace(sourceIP)
+	if ipKey == "" {
+		ipKey = "unknown"
+	}
+
+	st.mu.Lock()
+	if st.sigFailureAuditByIP == nil {
+		st.sigFailureAuditByIP = make(map[string]jiraSigFailureWindow)
+	}
+	if win, ok := st.sigFailureAuditByIP[ipKey]; ok && !win.lastAudit.IsZero() && now.Sub(win.lastAudit) < jiraSigFailureAuditInterval {
+		win.suppressed++
+		st.sigFailureAuditByIP[ipKey] = win
+		st.mu.Unlock()
+		return
+	}
+	if len(st.sigFailureAuditByIP) >= maxJiraSigFailureAuditIPs {
+		var oldestKey string
+		var oldestTime time.Time
+		hasOldest := false
+		for k, w := range st.sigFailureAuditByIP {
+			if now.Sub(w.lastAudit) >= jiraSigFailureAuditInterval {
+				delete(st.sigFailureAuditByIP, k)
+				continue
+			}
+			if !hasOldest || w.lastAudit.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = w.lastAudit
+				hasOldest = true
+			}
+		}
+		if len(st.sigFailureAuditByIP) >= maxJiraSigFailureAuditIPs && hasOldest {
+			delete(st.sigFailureAuditByIP, oldestKey)
+		}
+	}
+	suppressed := st.sigFailureAuditByIP[ipKey].suppressed
+	st.sigFailureAuditByIP[ipKey] = jiraSigFailureWindow{lastAudit: now}
+	l := st.auditLogger
+	st.mu.Unlock()
+
+	if l == nil {
+		l = logging.Subsystem("hub.audit")
+	}
+	attrs := []slog.Attr{
+		slog.String("event_type", trigger.AuditEventSignatureFailed),
+		slog.String("source_kind", store.TriggerSourceKindJira),
+		slog.String("reason", reason),
+		slog.String("source_ip", ipKey),
+	}
+	if suppressed > 0 {
+		attrs = append(attrs, slog.Int("suppressed_count", suppressed))
+	}
+	if reqID := logging.RequestIDFromContext(ctx); reqID != "" {
+		attrs = append(attrs, slog.String(logging.AttrRequestID, reqID))
+	}
+	l.LogAttrs(ctx, slog.LevelWarn, trigger.AuditEventSignatureFailed, attrs...)
+}
+
+func (st *jiraWebhookIngressState) recordSiteMismatchAudit(ctx context.Context, now time.Time, missingIssueSelf bool) {
+	st.mu.Lock()
+	if !st.lastSiteMismatchAudit.IsZero() && now.Sub(st.lastSiteMismatchAudit) < jiraSiteMismatchAuditInterval {
+		st.suppressedSiteMismatches++
+		st.mu.Unlock()
+		return
+	}
+	suppressed := st.suppressedSiteMismatches
+	st.suppressedSiteMismatches = 0
+	st.lastSiteMismatchAudit = now
+	l := st.auditLogger
+	st.mu.Unlock()
+
+	if l == nil {
+		l = logging.Subsystem("hub.audit")
+	}
+	detail := "issue.self host does not match configured Jira Cloud site"
+	if missingIssueSelf {
+		detail = "missing or non-https issue.self reported as site_mismatch"
+	}
+	attrs := []slog.Attr{
+		slog.String("event_type", JiraAuditEventRejected),
+		slog.String("source_kind", store.TriggerSourceKindJira),
+		slog.String("reason", JiraAuditRejectReasonSiteMismatch),
+		slog.String("detail", detail),
+	}
+	if suppressed > 0 {
+		attrs = append(attrs, slog.Int("suppressed_count", suppressed))
+	}
+	if reqID := logging.RequestIDFromContext(ctx); reqID != "" {
+		attrs = append(attrs, slog.String(logging.AttrRequestID, reqID))
+	}
+	l.LogAttrs(ctx, slog.LevelWarn, JiraAuditEventRejected, attrs...)
+}
+
+func (st *jiraWebhookIngressState) recordReceiptAudit(ctx context.Context, rec source.ReceiptAuditRecord) {
+	l := st.auditLog()
+	attrs := []slog.Attr{
+		slog.String("event_type", trigger.AuditEventReceived),
+		slog.String("source_kind", store.TriggerSourceKindJira),
+		slog.String("delivery", rec.Delivery),
+		slog.String("event", rec.Event),
+		slog.Int("payload_bytes", rec.PayloadBytes),
+		slog.String("result", rec.Result),
+	}
+	if rec.Action != "" {
+		attrs = append(attrs, slog.String("action", rec.Action))
+	}
+	if rec.InstallationID != "" {
+		attrs = append(attrs, slog.String("cloud_id", rec.InstallationID))
+	}
+	if rec.Resource != "" {
+		attrs = append(attrs, slog.String("jira_project", rec.Resource))
+	}
+	if len(rec.ProjectIDs) > 0 {
+		attrs = append(attrs, slog.Any("project_ids", rec.ProjectIDs))
+	}
+	if len(rec.Events) > 0 {
+		attrs = append(attrs, slog.Any("events", rec.Events))
+	}
+	if len(rec.SkippedProjects) > 0 {
+		attrs = append(attrs, slog.Any("skipped_projects", rec.SkippedProjects))
+	}
+	if reqID := logging.RequestIDFromContext(ctx); reqID != "" {
+		attrs = append(attrs, slog.String(logging.AttrRequestID, reqID))
+	}
+	l.LogAttrs(ctx, slog.LevelInfo, trigger.AuditEventReceived, attrs...)
+}
+
+func (st *jiraWebhookIngressState) recordLastDelivery(now time.Time, result string) {
+	t := now.UTC()
+	st.mu.Lock()
+	st.lastDeliveryAt = &t
+	st.lastDeliveryResult = result
+	st.mu.Unlock()
+}
+
+func (st *jiraWebhookIngressState) lastDelivery() (*time.Time, string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.lastDeliveryAt == nil {
+		return nil, ""
+	}
+	t := *st.lastDeliveryAt
+	return &t, st.lastDeliveryResult
+}
+
+func (st *jiraWebhookIngressState) invalidateSelfActors() {
+	st.mu.Lock()
+	st.selfActorsValid = false
+	st.selfActors = nil
+	st.selfActorsExpiresAt = time.Time{}
+	st.mu.Unlock()
+}
+
+// invalidateJiraSelfActorCache clears the cached pool Atlassian service account
+// account-ID set used by the webhook self-actor loop guard. Called after every
+// ASA pool write (create, update, delete, force delete).
+func (s *Server) invalidateJiraSelfActorCache() {
+	if s == nil {
+		return
+	}
+	s.jiraWebhookIngress.invalidateSelfActors()
+}
+
+func (s *Server) jiraSelfActorAccountIDs(ctx context.Context) (map[string]struct{}, error) {
+	if s == nil || s.store == nil {
+		return nil, source.ErrUnavailable
+	}
+	now := s.jiraWebhookIngress.now().UTC()
+	s.jiraWebhookIngress.mu.Lock()
+	if s.jiraWebhookIngress.selfActorsValid && now.Before(s.jiraWebhookIngress.selfActorsExpiresAt) {
+		cached := s.jiraWebhookIngress.selfActors
+		s.jiraWebhookIngress.mu.Unlock()
+		return cached, nil
+	}
+	s.jiraWebhookIngress.mu.Unlock()
+
+	accounts, err := s.store.ListJiraServiceAccounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	set := make(map[string]struct{}, len(accounts))
+	for _, sa := range accounts {
+		if id := strings.TrimSpace(sa.AccountID); id != "" {
+			set[id] = struct{}{}
+		}
+	}
+
+	s.jiraWebhookIngress.mu.Lock()
+	s.jiraWebhookIngress.selfActors = set
+	s.jiraWebhookIngress.selfActorsExpiresAt = now.Add(jiraSelfActorCacheTTL)
+	s.jiraWebhookIngress.selfActorsValid = true
+	s.jiraWebhookIngress.mu.Unlock()
+	return set, nil
+}
+
+func (s *Server) jiraWebhookSecretSet(ctx context.Context) (trigjira.SecretSet, error) {
+	cur, err := s.loadJiraHubSecret(ctx, JiraSecretWebhookSecret)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return trigjira.SecretSet{}, trigjira.ErrSecretNotConfigured
+		}
+		return trigjira.SecretSet{}, err
+	}
+	if cur == "" {
+		return trigjira.SecretSet{}, trigjira.ErrSecretNotConfigured
+	}
+
+	set := trigjira.SecretSet{Current: cur}
+	if prevExp, ok := s.jiraPreviousSecretExpiryRaw(ctx); ok {
+		prev, prevErr := s.loadJiraHubSecret(ctx, JiraSecretWebhookSecretPrevious)
+		if prevErr == nil && prev != "" {
+			set.Previous = prev
+			set.PreviousExpiresAt = prevExp
+		}
+	}
+	return set, nil
+}
+
+// jiraPreviousSecretExpiryRaw parses the expiry timestamp on
+// JIRA_WEBHOOK_SECRET_PREVIOUS without comparing against s.jiraNow() so
+// trigjira.VerifySignature evaluates expiry using the delivery's own clock.
+func (s *Server) jiraPreviousSecretExpiryRaw(ctx context.Context) (time.Time, bool) {
+	var desc string
+	if s.secretBackend != nil {
+		meta, err := s.secretBackend.GetMeta(ctx, JiraSecretWebhookSecretPrevious, store.ScopeHub, s.hubID)
+		if err != nil || meta == nil || meta.SecretType != store.SecretTypeInternal {
+			return time.Time{}, false
+		}
+		desc = meta.Description
+	} else if s.store != nil {
+		sec, err := s.store.GetSecret(ctx, JiraSecretWebhookSecretPrevious, store.ScopeHub, s.hubID)
+		if err != nil || sec == nil || sec.SecretType != store.SecretTypeInternal {
+			return time.Time{}, false
+		}
+		desc = sec.Description
+	} else {
+		return time.Time{}, false
+	}
+	return parseJiraPreviousSecretExpiresAt(desc)
+}
+
+type jiraRouteLimiter struct {
+	st *jiraWebhookIngressState
+}
+
+func (l jiraRouteLimiter) Allow(now time.Time) bool {
+	return l.st.allowVerified(now)
+}
+
+type jiraRouteAudit struct {
+	st       *jiraWebhookIngressState
+	sourceIP string
+}
+
+func (a jiraRouteAudit) RecordReceipt(ctx context.Context, rec source.ReceiptAuditRecord) {
+	a.st.recordLastDelivery(a.st.now(), rec.Result)
+	a.st.recordReceiptAudit(ctx, rec)
+}
+
+func (a jiraRouteAudit) RecordSignatureFailure(ctx context.Context, now time.Time, reason string) {
+	a.st.recordSignatureFailureAudit(ctx, now, a.sourceIP, reason)
+}
+
+func (a jiraRouteAudit) RecordTargetMismatch(ctx context.Context, now time.Time) {
+	a.st.recordSiteMismatchAudit(ctx, now, false)
+}
+
+func (a jiraRouteAudit) RecordSelfIgnored(_ context.Context) {
+	a.st.recordLastDelivery(a.st.now(), "ignored_self")
+}
+
+// jiraWebhookRequestState holds per-delivery routing metadata shared between
+// the Jira normalizer and installation resolver within one ServeHTTP call.
+type jiraWebhookRequestState struct {
+	jiraProjectID          string
+	jiraProjectKey         string
+	projectNeedsResolution bool
+	resolvedJiraProjectID  string
+}
+
+type jiraSourceNormalizer struct {
+	srv      *Server
+	cfg      JiraServerConfig
+	reqState *jiraWebhookRequestState
+}
+
+var (
+	_ source.Normalizer           = (*jiraSourceNormalizer)(nil)
+	_ source.FinalizingNormalizer = (*jiraSourceNormalizer)(nil)
+)
+
+func (n *jiraSourceNormalizer) Normalize(ctx context.Context, d source.Delivery, payload any, _ source.Target) (source.Event, error) {
+	raw, ok := payload.([]byte)
+	if !ok {
+		return source.Event{}, trigjira.ErrUnsupportedPayload
+	}
+	now := d.ReceivedAt
+	if now.IsZero() {
+		now = n.srv.jiraWebhookIngress.now().UTC()
+	}
+	retry := ""
+	if d.Headers != nil {
+		retry = d.Headers[trigjira.HeaderWebhookRetry]
+	}
+
+	res, err := trigjira.Normalize(raw, trigjira.Options{
+		Now:              now,
+		ExpectedSiteHost: n.cfg.SiteURL,
+		CloudID:          n.cfg.CloudID,
+		DeliveryID:       d.ID,
+		Retry:            retry,
+		Headers:          d.Headers,
+	})
+	if err != nil {
+		return source.Event{}, err
+	}
+
+	if !res.Handled {
+		// res.Event.SourceID is guaranteed empty by trigjira.Normalize for every
+		// !Handled result, so RouteDeps.ServeHTTP short-circuits at step 4 with
+		// HTTP 202 skipped without touching the DB.
+		switch res.IgnoredReason {
+		case trigjira.IgnoreReasonSiteMismatch:
+			n.srv.jiraWebhookIngress.recordSiteMismatchAudit(ctx, now, res.SiteHost == "")
+			return res.Event, trigjira.ErrSiteMismatch
+		case trigjira.IgnoreReasonUnsupportedEvent:
+			return res.Event, trigjira.ErrUnsupportedEvent
+		default:
+			return res.Event, source.ErrSkip{Reason: res.IgnoredReason}
+		}
+	}
+
+	n.reqState.jiraProjectID = res.JiraProjectID
+	n.reqState.jiraProjectKey = res.JiraProjectKey
+	n.reqState.projectNeedsResolution = res.ProjectIDNeedsResolution
+	return res.Event, nil
+}
+
+func (n *jiraSourceNormalizer) Finalize(_ context.Context, _ source.Delivery, _ any, ev source.Event) (source.Event, error) {
+	if n.reqState.projectNeedsResolution && n.reqState.resolvedJiraProjectID != "" {
+		if ev.Attributes == nil {
+			ev.Attributes = make(map[string]string)
+		}
+		if strings.TrimSpace(ev.Attributes["project_id"]) == "" {
+			ev.Attributes["project_id"] = n.reqState.resolvedJiraProjectID
+		}
+	}
+	return ev, nil
+}
+
+type jiraInstallationResolver struct {
+	srv      *Server
+	cfg      JiraServerConfig
+	reqState *jiraWebhookRequestState
+}
+
+var _ source.InstallationResolver = (*jiraInstallationResolver)(nil)
+
+func (r *jiraInstallationResolver) OnLifecycle(_ context.Context, _ source.Delivery, _ any) (bool, error) {
+	return false, nil
+}
+
+func (r *jiraInstallationResolver) Installation(_ context.Context, _ source.Delivery, _ any) (source.Installation, error) {
+	cloudID := strings.TrimSpace(r.cfg.CloudID)
+	if cloudID == "" {
+		return source.Installation{}, source.ErrInstallationNotFound
+	}
+	return source.Installation{
+		ID:     cloudID,
+		Active: true,
+	}, nil
+}
+
+func (r *jiraInstallationResolver) Targets(ctx context.Context, inst source.Installation, _ any) ([]source.Target, error) {
+	if r.srv == nil || r.srv.store == nil {
+		return nil, fmt.Errorf("%w: trigger store is not available", source.ErrUnavailable)
+	}
+	currentCloudID := strings.TrimSpace(inst.ID)
+	if currentCloudID == "" {
+		return nil, nil
+	}
+
+	var bindings []store.JiraProjectBinding
+	if r.reqState.projectNeedsResolution {
+		key := strings.TrimSpace(r.reqState.jiraProjectKey)
+		if key == "" {
+			return nil, nil
+		}
+		allCloudBindings, err := r.srv.store.ListJiraProjectBindingsByCloud(ctx, currentCloudID)
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range allCloudBindings {
+			if strings.EqualFold(strings.TrimSpace(b.JiraProjectKey), key) {
+				bindings = append(bindings, b)
+			}
+		}
+	} else {
+		jiraProjectID := strings.TrimSpace(r.reqState.jiraProjectID)
+		if jiraProjectID == "" {
+			return nil, nil
+		}
+		var err error
+		bindings, err = r.srv.store.ListJiraProjectBindingsForJiraProject(ctx, currentCloudID, jiraProjectID)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if len(bindings) == 0 {
+		return nil, nil
+	}
+
+	seenProjects := make(map[string]struct{}, len(bindings))
+	asaCache := make(map[string]*store.JiraServiceAccount)
+	var targets []source.Target
+
+	for _, b := range bindings {
+		if _, dup := seenProjects[b.ProjectID]; dup {
+			continue
+		}
+		seenProjects[b.ProjectID] = struct{}{}
+
+		link, err := r.srv.store.GetJiraProjectLink(ctx, b.ProjectID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			return nil, err
+		}
+		if link == nil {
+			continue
+		}
+
+		asa, cached := asaCache[link.ServiceAccountID]
+		if !cached {
+			asa, err = r.srv.store.GetJiraServiceAccount(ctx, link.ServiceAccountID)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					asaCache[link.ServiceAccountID] = nil
+					continue
+				}
+				return nil, err
+			}
+			asaCache[link.ServiceAccountID] = asa
+		}
+		if !isJiraBindingEligibleForTriggers(b, link, asa, currentCloudID) {
+			continue
+		}
+
+		if r.reqState.resolvedJiraProjectID == "" && b.JiraProjectID != "" {
+			r.reqState.resolvedJiraProjectID = b.JiraProjectID
+		}
+		targets = append(targets, source.Target{
+			ProjectID:      b.ProjectID,
+			InstallationID: currentCloudID,
+			Resource:       b.JiraProjectKey,
+		})
+	}
+
+	sort.Slice(targets, func(i, j int) bool {
+		return targets[i].ProjectID < targets[j].ProjectID
+	})
+	return targets, nil
+}
+
+func (s *Server) jiraSourceRouteDeps(r *http.Request, cfg JiraServerConfig) source.RouteDeps {
+	reqState := &jiraWebhookRequestState{}
+	sourceIP := ""
+	if r != nil {
+		sourceIP = trustedClientIP(r, s.clientIPTrustedNets)
+	}
+	return source.RouteDeps{
+		Kind: store.TriggerSourceKindJira,
+		Verifier: &trigjira.WireVerifier{
+			SecretsFn: s.jiraWebhookSecretSet,
+			Now:       s.jiraWebhookIngress.now,
+		},
+		Resolver: &jiraInstallationResolver{
+			srv:      s,
+			cfg:      cfg,
+			reqState: reqState,
+		},
+		Normalizer: &jiraSourceNormalizer{
+			srv:      s,
+			cfg:      cfg,
+			reqState: reqState,
+		},
+		Actor: &trigjira.ActorIdentity{
+			Resolve: s.jiraSelfActorAccountIDs,
+		},
+		Sink:    &triggerSourceEventSink{srv: s, now: s.jiraWebhookIngress.now},
+		Limiter: jiraRouteLimiter{st: &s.jiraWebhookIngress},
+		Audit:   jiraRouteAudit{st: &s.jiraWebhookIngress, sourceIP: sourceIP},
+		Metrics: serverTriggerMetrics{srv: s},
+		MaxBody: JiraWebhookMaxBodyBytes,
+		Now:     s.jiraWebhookIngress.now,
+		ContentEnabled: func(context.Context) bool {
+			return s.jiraTriggersEnabled()
+		},
+		OnSecretNotConfigured: func() {
+			s.jiraWebhookNoSecretWarnOnce.Do(func() {
+				slog.Warn("Jira webhook received but no webhook secret is configured; rejecting")
+			})
+		},
+		SecretNotConfiguredMessage: "Jira webhook is not configured",
+		PersistErrorMessage:        "failed to persist jira trigger event",
+		WriteError: func(w http.ResponseWriter, status int, code, message string) {
+			writeError(w, status, code, message, nil)
+		},
+	}
+}
+
+// handleJiraWebhook handles POST /api/v1/webhooks/jira.
+// SECURITY-GATE: webhook signature — unauthenticated route gated by
+// hub.jira_integration; RouteDeps.ServeHTTP verifies the webhook secret and
+// HMAC-SHA256 signature via trigjira.WireVerifier before parsing or routing.
+func (s *Server) handleJiraWebhook(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Method not allowed", nil)
+		return
+	}
+
+	ctx := r.Context()
+	cfg := s.authoritativeJiraConfig(ctx)
+	if strings.TrimSpace(cfg.SiteURL) == "" ||
+		strings.TrimSpace(cfg.CloudID) == "" ||
+		!cfg.WebhooksEnabled ||
+		!s.hasStoredJiraSecret(ctx, JiraSecretWebhookSecret) {
+		serverTriggerMetrics{srv: s}.RecordDelivery(store.TriggerSourceKindJira, "error")
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "Jira webhook is not configured", nil)
+		return
+	}
+
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || !strings.EqualFold(mediaType, "application/json") {
+		serverTriggerMetrics{srv: s}.RecordDelivery(store.TriggerSourceKindJira, "error")
+		writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json", nil)
+		return
+	}
+
+	s.jiraSourceRouteDeps(r, cfg).ServeHTTP(w, r)
+}
