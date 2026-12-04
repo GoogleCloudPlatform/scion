@@ -175,26 +175,37 @@ func sameParams(active *store.ProjectWorkspaceMigration, req Request, normRemote
 
 // execute runs steps 1–4 of the workspace migration state machine (§1).
 func (s *Service) execute(ctx context.Context, project *store.Project, mig *store.ProjectWorkspaceMigration, paths Paths) {
-	// Step 1 (claimed): re-read agent phases (the §4 double-check).
-	// If any agent entered a transitioning phase after preflight, fail cleanly
-	// with no filesystem side effects.
+	// Step 1 (claimed): re-read the project and re-read agent phases/states
+	// using the same classification helper as preflight. Any failure here
+	// exits cleanly with no filesystem side effects.
+	if s.deps.Projects != nil {
+		freshProj, err := s.deps.Projects.GetProject(ctx, project.ID)
+		if err != nil {
+			s.markFailed(ctx, mig, "project_recheck_failed", err.Error())
+			return
+		}
+		if freshProj.Slug != project.Slug {
+			s.markFailed(ctx, mig, "project_changed", fmt.Sprintf("project slug changed from %q to %q before move; retry migration", project.Slug, freshProj.Slug))
+			return
+		}
+		if freshProj.SharingMode() != store.SharingModeSharedPlain {
+			s.markFailed(ctx, mig, CheckNotSharedWorkspace, fmt.Sprintf("project workspace mode changed to %q before move", freshProj.SharingMode()))
+			return
+		}
+	}
+
 	agents, err := s.listAllProjectAgents(ctx, project.ID)
 	if err != nil {
 		s.markFailed(ctx, mig, "agent_recheck_failed", err.Error())
 		return
 	}
-	var transitioning []string
-	for _, ag := range agents {
-		if IsTransitioningPhase(ag.Phase) || ag.DeletionState != "" {
-			name := ag.Slug
-			if name == "" {
-				name = ag.ID
-			}
-			transitioning = append(transitioning, name)
-		}
+	cls := classifyAgents(agents, s.supportedRunningRuntimes())
+	if blocked, detail, _ := transitioningBlock(cls); blocked {
+		s.markFailed(ctx, mig, CheckAgentsTransitioning, detail)
+		return
 	}
-	if len(transitioning) > 0 {
-		s.markFailed(ctx, mig, CheckAgentsTransitioning, fmt.Sprintf("agent(s) started transitioning during claim: %s", strings.Join(transitioning, ", ")))
+	if len(cls.unsupportedRuntime) > 0 {
+		s.markFailed(ctx, mig, CheckRunningUnsupportedRuntime, fmt.Sprintf("stop running agent(s) on unsupported runtime(s) before migrating: %s", strings.Join(cls.unsupportedRuntime, ", ")))
 		return
 	}
 
@@ -206,8 +217,11 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 		return
 	}
 
+	var moved bool
 	moveFn := func(lockCtx context.Context) error {
-		return s.mover().Move(lockCtx, paths)
+		var mErr error
+		moved, mErr = s.mover().Move(lockCtx, paths)
+		return mErr
 	}
 	if s.deps.WithProvisionLock != nil {
 		err = s.deps.WithProvisionLock(ctx, project, moveFn)
@@ -215,6 +229,12 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 		err = moveFn(ctx)
 	}
 	if err != nil {
+		// If Move failed before renaming, do not call Rollback (which could
+		// touch a foreign destination directory); go straight to failed.
+		if !moved {
+			s.markFailed(ctx, mig, "move_failed", err.Error())
+			return
+		}
 		s.rollback(ctx, project, mig, paths, "move_failed", err)
 		return
 	}
@@ -248,6 +268,18 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 		CompletedAt:     &completedAt,
 	})
 	if err != nil {
+		// If the DB applied the commit before returning an error (e.g. a
+		// dropped connection on COMMIT), re-read the row and do NOT roll back
+		// an already-committed migration.
+		if freshMig, getErr := s.deps.Migrations.GetProjectWorkspaceMigration(ctx, mig.ID); getErr == nil && freshMig != nil && isCommittedMigrationState(freshMig.State) {
+			*mig = *freshMig
+			if s.deps.PublishProjectUpdated != nil && s.deps.Projects != nil {
+				if freshProj, pErr := s.deps.Projects.GetProject(ctx, project.ID); pErr == nil && freshProj != nil {
+					s.deps.PublishProjectUpdated(ctx, freshProj)
+				}
+			}
+			return
+		}
 		s.rollback(ctx, project, mig, paths, "commit_failed", err)
 		return
 	}
@@ -256,6 +288,17 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 	// Step 4: publish project update.
 	if s.deps.PublishProjectUpdated != nil && updatedProj != nil {
 		s.deps.PublishProjectUpdated(ctx, updatedProj)
+	}
+}
+
+func isCommittedMigrationState(st string) bool {
+	switch st {
+	case store.WorkspaceMigrationStateCompleted,
+		store.WorkspaceMigrationStateCompletedWithWarnings,
+		store.WorkspaceMigrationStateReincarnating:
+		return true
+	default:
+		return false
 	}
 }
 

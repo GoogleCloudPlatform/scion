@@ -128,14 +128,18 @@ func (OSMover) CountIrregularPermissions(src string, gid int) (int, error) {
 // Move atomically renames paths.Source to paths.Dest, applies the shared-dir
 // leaf contract to the top-level directory on shared backends, and moves
 // .scion/ back to paths.Source on the local backend (§1 step 2).
-func (OSMover) Move(_ context.Context, paths Paths) error {
+//
+// moved is true only once os.Rename has moved paths.Source to paths.Dest (or
+// when the move was already complete). Pre-rename errors return moved=false so
+// callers do not roll back a foreign destination directory.
+func (OSMover) Move(_ context.Context, paths Paths) (bool, error) {
 	// Ensure parent shared-dirs/ directory exists.
 	parentMode := os.FileMode(0o755)
 	if !paths.LocalBackend {
 		parentMode = 0o2755
 	}
 	if err := os.MkdirAll(paths.SharedDirsParent, parentMode); err != nil {
-		return fmt.Errorf("ensure shared-dirs parent: %w", err)
+		return false, fmt.Errorf("ensure shared-dirs parent: %w", err)
 	}
 	if !paths.LocalBackend {
 		// Ensure setgid bit on shared-dirs/ parent (os.MkdirAll is subject to umask).
@@ -146,29 +150,29 @@ func (OSMover) Move(_ context.Context, paths Paths) error {
 	// already completed.
 	srcExists, err := (OSMover{}).DirExists(paths.Source)
 	if err != nil {
-		return fmt.Errorf("stat source: %w", err)
+		return false, fmt.Errorf("stat source: %w", err)
 	}
 	dstExists, err := (OSMover{}).DirExists(paths.Dest)
 	if err != nil {
-		return fmt.Errorf("stat dest: %w", err)
+		return false, fmt.Errorf("stat dest: %w", err)
 	}
 	if !srcExists && dstExists {
-		return nil
+		return true, nil
 	}
 	if !srcExists {
-		return fmt.Errorf("source workspace missing: %s", paths.Source)
+		return false, fmt.Errorf("source workspace missing: %s", paths.Source)
 	}
 	if dstExists {
-		return fmt.Errorf("destination already exists: %s", paths.Dest)
+		return false, fmt.Errorf("destination already exists: %s", paths.Dest)
 	}
 
 	if err := os.Rename(paths.Source, paths.Dest); err != nil {
-		return fmt.Errorf("rename workspace to %s: %w", paths.Dest, err)
+		return false, fmt.Errorf("rename workspace to %s: %w", paths.Dest, err)
 	}
 
 	if !paths.LocalBackend {
 		if err := applyTopLevelLeafContract(paths.Dest); err != nil {
-			return fmt.Errorf("apply shared-dir leaf contract: %w", err)
+			return true, fmt.Errorf("apply shared-dir leaf contract: %w", err)
 		}
 	} else {
 		// On the local backend, move .scion back out of the preserved tree so
@@ -177,14 +181,14 @@ func (OSMover) Move(_ context.Context, paths Paths) error {
 		movedScion := filepath.Join(paths.Dest, ".scion")
 		if _, statErr := os.Lstat(movedScion); statErr == nil {
 			if err := os.MkdirAll(paths.Source, 0o755); err != nil {
-				return fmt.Errorf("recreate local project dir for .scion: %w", err)
+				return true, fmt.Errorf("recreate local project dir for .scion: %w", err)
 			}
 			if err := os.Rename(movedScion, filepath.Join(paths.Source, ".scion")); err != nil {
-				return fmt.Errorf("restore .scion to local project dir: %w", err)
+				return true, fmt.Errorf("restore .scion to local project dir: %w", err)
 			}
 		}
 	}
-	return nil
+	return true, nil
 }
 
 // Rollback moves paths.Dest back to paths.Source (restoring .scion on local

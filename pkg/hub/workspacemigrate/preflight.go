@@ -76,6 +76,74 @@ func IsRunningPhase(phase string) bool {
 	return state.Phase(phase) == state.PhaseRunning
 }
 
+// agentClassification is the shared classification of a project's agents used
+// by both Preflight and the post-claim recheck in execute so both enforce
+// identical transitioning, reincarnation, and default-deny runtime gates.
+type agentClassification struct {
+	transitioning      []string
+	blockedDeletions   []string
+	running            []string
+	unsupportedRuntime []string
+}
+
+// classifyAgents partitions agents into transitioning (including in-flight
+// reincarnations and active deletions), failed/held deletions, and agents that
+// may still hold a live container (PhaseRunning or ContainerStatusStopQueued)
+// along with any whose runtime is not in allowlist.
+func classifyAgents(agents []store.Agent, allowlist map[string]bool) agentClassification {
+	var cls agentClassification
+	for _, ag := range agents {
+		label := ag.Slug
+		if label == "" {
+			label = ag.ID
+		}
+		if ag.DeletionState == "failed" || ag.DeletionState == "held" {
+			cls.blockedDeletions = append(cls.blockedDeletions, fmt.Sprintf("%s (%s)", label, ag.DeletionState))
+			continue
+		}
+		if IsTransitioningPhase(ag.Phase) || ag.DeletionState != "" || store.ReincarnationInFlight(ag.ReincarnationState) {
+			cls.transitioning = append(cls.transitioning, label)
+			continue
+		}
+		if IsRunningPhase(ag.Phase) || ag.ContainerStatus == store.ContainerStatusStopQueued {
+			cls.running = append(cls.running, label)
+			rt := strings.ToLower(strings.TrimSpace(ag.Runtime))
+			if rt == "" || !allowlist[rt] {
+				rtLabel := rt
+				if rtLabel == "" {
+					rtLabel = "unknown"
+				}
+				cls.unsupportedRuntime = append(cls.unsupportedRuntime, fmt.Sprintf("%s (%s)", label, rtLabel))
+			}
+		}
+	}
+	sort.Strings(cls.transitioning)
+	sort.Strings(cls.blockedDeletions)
+	sort.Strings(cls.running)
+	sort.Strings(cls.unsupportedRuntime)
+	return cls
+}
+
+// transitioningBlock returns whether cls blocks on transitioning or
+// failed/held-deletion agents, together with a human-readable detail and the
+// combined sorted agent list.
+func transitioningBlock(cls agentClassification) (bool, string, []string) {
+	if len(cls.transitioning) == 0 && len(cls.blockedDeletions) == 0 {
+		return false, "", nil
+	}
+	var all []string
+	all = append(all, cls.blockedDeletions...)
+	all = append(all, cls.transitioning...)
+	switch {
+	case len(cls.blockedDeletions) > 0 && len(cls.transitioning) > 0:
+		return true, fmt.Sprintf("%d agent(s) have a failed/held deletion (resolve before migrating) and %d agent(s) are transitioning (retry once settled)", len(cls.blockedDeletions), len(cls.transitioning)), all
+	case len(cls.blockedDeletions) > 0:
+		return true, fmt.Sprintf("%d agent(s) have a failed/held deletion; resolve before migrating: %s", len(cls.blockedDeletions), strings.Join(cls.blockedDeletions, ", ")), all
+	default:
+		return true, fmt.Sprintf("%d agent(s) are transitioning; retry once settled", len(cls.transitioning)), all
+	}
+}
+
 func (r *PreflightResult) add(c PreflightCheck) {
 	r.Checks = append(r.Checks, c)
 	if c.Status == CheckStatusBlock && !r.Blocked {
@@ -189,56 +257,20 @@ func (s *Service) Preflight(ctx context.Context, project *store.Project, req Req
 		}
 	}
 
-	// 7. Agent phase checks: transitioning (block), running (warn), unsupported runtime (block).
+	// 7. Agent phase checks: transitioning/reincarnating/failed-deletion (block),
+	// running / stop_queued (warn), unsupported runtime (block, default-deny).
 	agents, err := s.listAllProjectAgents(ctx, project.ID)
 	if err != nil {
 		return res, paths, fmt.Errorf("list project agents: %w", err)
 	}
-	reincarnatingSet := map[string]bool{}
-	if s.deps.Reincarnations != nil {
-		if activeIDs, rErr := s.deps.Reincarnations.HasActiveAgentReincarnation(ctx, project.ID); rErr == nil {
-			for _, id := range activeIDs {
-				reincarnatingSet[id] = true
-			}
-		}
-	}
+	cls := classifyAgents(agents, s.supportedRunningRuntimes())
 
-	var transitioning []string
-	var running []string
-	var unsupportedRuntime []string
-	allowlist := s.supportedRunningRuntimes()
-
-	for _, ag := range agents {
-		label := ag.Slug
-		if label == "" {
-			label = ag.ID
-		}
-		if IsTransitioningPhase(ag.Phase) || ag.DeletionState != "" || reincarnatingSet[ag.ID] {
-			transitioning = append(transitioning, label)
-			continue
-		}
-		if IsRunningPhase(ag.Phase) {
-			running = append(running, label)
-			rt := strings.ToLower(strings.TrimSpace(ag.Runtime))
-			if rt == "" || !allowlist[rt] {
-				rtLabel := rt
-				if rtLabel == "" {
-					rtLabel = "unknown"
-				}
-				unsupportedRuntime = append(unsupportedRuntime, fmt.Sprintf("%s (%s)", label, rtLabel))
-			}
-		}
-	}
-	sort.Strings(transitioning)
-	sort.Strings(running)
-	sort.Strings(unsupportedRuntime)
-
-	if len(transitioning) > 0 {
+	if blocked, detail, affected := transitioningBlock(cls); blocked {
 		res.add(PreflightCheck{
 			Check:  CheckAgentsTransitioning,
 			Status: CheckStatusBlock,
-			Detail: fmt.Sprintf("%d agent(s) are transitioning; retry once settled", len(transitioning)),
-			Agents: transitioning,
+			Detail: detail,
+			Agents: affected,
 		})
 	} else {
 		res.add(PreflightCheck{
@@ -247,21 +279,21 @@ func (s *Service) Preflight(ctx context.Context, project *store.Project, req Req
 		})
 	}
 
-	if len(unsupportedRuntime) > 0 {
+	if len(cls.unsupportedRuntime) > 0 {
 		res.add(PreflightCheck{
 			Check:  CheckRunningUnsupportedRuntime,
 			Status: CheckStatusBlock,
-			Detail: fmt.Sprintf("stop running agent(s) on unsupported runtime(s) before migrating: %s", strings.Join(unsupportedRuntime, ", ")),
-			Agents: unsupportedRuntime,
+			Detail: fmt.Sprintf("stop running agent(s) on unsupported runtime(s) before migrating: %s", strings.Join(cls.unsupportedRuntime, ", ")),
+			Agents: cls.unsupportedRuntime,
 		})
 	}
 
-	if len(running) > 0 {
+	if len(cls.running) > 0 {
 		res.add(PreflightCheck{
 			Check:  CheckRunningAgents,
 			Status: CheckStatusWarn,
-			Detail: fmt.Sprintf("%d running agent(s) will keep using the old workspace mount (now %s) until their next restart", len(running), req.PreserveAs),
-			Agents: running,
+			Detail: fmt.Sprintf("%d running agent(s) will keep using the old workspace mount (now %s) until their next restart", len(cls.running), req.PreserveAs),
+			Agents: cls.running,
 		})
 	}
 

@@ -35,13 +35,15 @@ import (
 )
 
 type memMigrationStore struct {
-	mu          sync.Mutex
-	projects    map[string]*store.Project
-	agents      map[string]*store.Agent
-	migrations  map[string]*store.ProjectWorkspaceMigration
-	order       []string
-	commitErr   error
-	commitCalls int
+	mu            sync.Mutex
+	projects      map[string]*store.Project
+	agents        map[string]*store.Agent
+	migrations    map[string]*store.ProjectWorkspaceMigration
+	order         []string
+	commitErr     error
+	commitThenErr error // applies commit to store, then returns error
+	onCreateClaim func()
+	commitCalls   int
 }
 
 func newMemStore() *memMigrationStore {
@@ -91,6 +93,12 @@ func (m *memMigrationStore) CreateProjectWorkspaceMigration(_ context.Context, m
 	cp := *mig
 	m.migrations[mig.ID] = &cp
 	m.order = append(m.order, mig.ID)
+	hook := m.onCreateClaim
+	if hook != nil {
+		m.mu.Unlock()
+		hook()
+		m.mu.Lock()
+	}
 	return nil
 }
 
@@ -177,6 +185,9 @@ func (m *memMigrationStore) CommitProjectWorkspaceMigration(_ context.Context, i
 	mig.State = in.FinalState
 	mig.Step = in.FinalState
 	mig.CompletedAt = in.CompletedAt
+	if m.commitThenErr != nil {
+		return nil, nil, m.commitThenErr
+	}
 	pCopy := *p
 	mCopy := *mig
 	return &pCopy, &mCopy, nil
@@ -196,9 +207,9 @@ func (f *faultMover) SameFilesystem(src, dstParent string) (bool, error) {
 	return f.OSMover.SameFilesystem(src, dstParent)
 }
 
-func (f *faultMover) Move(ctx context.Context, paths Paths) error {
+func (f *faultMover) Move(ctx context.Context, paths Paths) (bool, error) {
 	if f.moveErr != nil {
-		return f.moveErr
+		return false, f.moveErr
 	}
 	return f.OSMover.Move(ctx, paths)
 }
@@ -257,7 +268,6 @@ func makeTestService(t *testing.T, ms *memMigrationStore, baseDir string, localB
 				Dest:             filepath.Join(sdParent, preserveAs),
 				SharedDirsParent: sdParent,
 				LocalBackend:     localBackend,
-				OwnerUID:         os.Getuid(),
 				OwnerGID:         os.Getgid(),
 			}, nil
 		},
@@ -543,5 +553,213 @@ func TestService_PreflightBlocksAndIdempotentReplay(t *testing.T) {
 	diffRes, err := svc.Start(ctx, proj, "u1", Request{TargetMode: "clone-per-agent", GitRemote: "https://github.com/org/other"})
 	if !errors.Is(err, ErrPreflightBlocked) || diffRes.Preflight.BlockCode != CheckMigrationActive {
 		t.Fatalf("different params while active: res=%+v err=%v", diffRes, err)
+	}
+}
+
+// TestService_ReincarnationInFlightBlockedInPreflightAndRecheck verifies that
+// an agent with ReincarnationState=pending blocks preflight with
+// agents_transitioning, and one that becomes pending between preflight and the
+// post-claim recheck fails the migration with agents_transitioning and no move.
+func TestService_ReincarnationInFlightBlockedInPreflightAndRecheck(t *testing.T) {
+	ctx := context.Background()
+	ms := newMemStore()
+	tmp := t.TempDir()
+	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+
+	// (a) ReincarnationState=pending during preflight -> blocked.
+	ag := &store.Agent{
+		ID:                 "ag-reinc",
+		Slug:               "reinc-ag",
+		ProjectID:          proj.ID,
+		Phase:              string(state.PhaseStopped),
+		ReincarnationState: store.ReincarnationStatePending,
+	}
+	ms.agents[ag.ID] = ag
+	res, err := svc.Start(ctx, proj, "u1", Request{TargetMode: "clone-per-agent", GitRemote: "https://github.com/org/repo"})
+	if !errors.Is(err, ErrPreflightBlocked) || res.Preflight.BlockCode != CheckAgentsTransitioning {
+		t.Fatalf("preflight pending reincarnation: err=%v code=%q", err, res.Preflight.BlockCode)
+	}
+
+	// (b) Stopped during preflight, flipped to ReincarnationState=pending before recheck.
+	ag.ReincarnationState = ""
+	ms.onCreateClaim = func() {
+		ms.mu.Lock()
+		defer ms.mu.Unlock()
+		ms.agents[ag.ID].ReincarnationState = store.ReincarnationStatePending
+	}
+	res, err = svc.Start(ctx, proj, "u1", Request{TargetMode: "clone-per-agent", GitRemote: "https://github.com/org/repo"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if res.Migration.State != store.WorkspaceMigrationStateFailed || res.Migration.ErrorCode != CheckAgentsTransitioning {
+		t.Fatalf("recheck pending reincarnation: state=%q code=%q, want failed/agents_transitioning", res.Migration.State, res.Migration.ErrorCode)
+	}
+	// Workspace must remain untouched on disk.
+	srcFile := filepath.Join(tmp, "projects", proj.ID, "workspace", "hello.txt")
+	if _, statErr := os.Stat(srcFile); statErr != nil {
+		t.Fatalf("workspace moved despite recheck failure: %v", statErr)
+	}
+}
+
+// TestService_RecheckEnforcesRuntimeGateAndStopQueued verifies that:
+// (a) a stopped agent flipped to running on an unverified runtime before the
+// post-claim recheck fails with running_unsupported_runtime and no move;
+// (b) a stopped agent with ContainerStatus=stop_queued blocks preflight with
+// running_unsupported_runtime.
+func TestService_RecheckEnforcesRuntimeGateAndStopQueued(t *testing.T) {
+	ctx := context.Background()
+	ms := newMemStore()
+	tmp := t.TempDir()
+	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+
+	// (a) Stopped at preflight, becomes running (docker) before post-claim recheck.
+	ag := &store.Agent{
+		ID:        "ag-r2a",
+		Slug:      "r2a-ag",
+		ProjectID: proj.ID,
+		Phase:     string(state.PhaseStopped),
+		Runtime:   "docker",
+	}
+	ms.agents[ag.ID] = ag
+	ms.onCreateClaim = func() {
+		ms.mu.Lock()
+		defer ms.mu.Unlock()
+		ms.agents[ag.ID].Phase = string(state.PhaseRunning)
+	}
+	res, err := svc.Start(ctx, proj, "u1", Request{TargetMode: "clone-per-agent", GitRemote: "https://github.com/org/repo"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if res.Migration.State != store.WorkspaceMigrationStateFailed || res.Migration.ErrorCode != CheckRunningUnsupportedRuntime {
+		t.Fatalf("recheck running docker: state=%q code=%q, want failed/running_unsupported_runtime", res.Migration.State, res.Migration.ErrorCode)
+	}
+	srcFile := filepath.Join(tmp, "projects", proj.ID, "workspace", "hello.txt")
+	if _, statErr := os.Stat(srcFile); statErr != nil {
+		t.Fatalf("workspace moved despite recheck runtime block: %v", statErr)
+	}
+
+	// (b) Stopped agent with ContainerStatus=stop_queued blocks preflight with running_unsupported_runtime.
+	ms.onCreateClaim = nil
+	ms.agents[ag.ID] = &store.Agent{
+		ID:              "ag-r2a",
+		Slug:            "r2a-ag",
+		ProjectID:       proj.ID,
+		Phase:           string(state.PhaseStopped),
+		ContainerStatus: store.ContainerStatusStopQueued,
+		Runtime:         "docker",
+	}
+	res, err = svc.Start(ctx, proj, "u1", Request{TargetMode: "clone-per-agent", GitRemote: "https://github.com/org/repo"})
+	if !errors.Is(err, ErrPreflightBlocked) || res.Preflight.BlockCode != CheckRunningUnsupportedRuntime {
+		t.Fatalf("stop_queued preflight: err=%v code=%q, want ErrPreflightBlocked/running_unsupported_runtime", err, res.Preflight.BlockCode)
+	}
+}
+
+// TestService_PreRenameDestConflictDoesNotRollbackForeignDir verifies that
+// if Dest is created between preflight and Move, Move fails with moved=false
+// and the migration goes straight to failed without touching either Source or
+// the foreign Dest.
+func TestService_PreRenameDestConflictDoesNotRollbackForeignDir(t *testing.T) {
+	ctx := context.Background()
+	ms := newMemStore()
+	tmp := t.TempDir()
+	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+
+	destDir := filepath.Join(tmp, "projects", proj.ID, "shared-dirs", "orig-workspace")
+	ms.onCreateClaim = func() {
+		_ = os.MkdirAll(destDir, 0o755)
+		_ = os.WriteFile(filepath.Join(destDir, "foreign.txt"), []byte("foreign data"), 0o644)
+	}
+
+	res, err := svc.Start(ctx, proj, "u1", Request{TargetMode: "clone-per-agent", GitRemote: "https://github.com/org/repo"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if res.Migration.State != store.WorkspaceMigrationStateFailed || res.Migration.ErrorCode != "move_failed" {
+		t.Fatalf("state=%q code=%q, want failed/move_failed (not needs_attention)", res.Migration.State, res.Migration.ErrorCode)
+	}
+	// Claim must be released, and both Source and foreign Dest must be intact.
+	if _, err := ms.GetActiveProjectWorkspaceMigration(ctx, proj.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("claim should be released, got err=%v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(tmp, "projects", proj.ID, "workspace", "hello.txt")); err != nil || string(got) != "hello world" {
+		t.Fatalf("source altered: (%q, %v)", string(got), err)
+	}
+	if got, err := os.ReadFile(filepath.Join(destDir, "foreign.txt")); err != nil || string(got) != "foreign data" {
+		t.Fatalf("foreign dest altered: (%q, %v)", string(got), err)
+	}
+}
+
+// TestService_CommitErrorAfterApplyDoesNotRollback verifies that
+// if CommitProjectWorkspaceMigration returns an error after the DB commit
+// already persisted completed, execute re-reads the row and does not roll back.
+func TestService_CommitErrorAfterApplyDoesNotRollback(t *testing.T) {
+	ctx := context.Background()
+	ms := newMemStore()
+	tmp := t.TempDir()
+	ms.commitThenErr = errors.New("connection reset after COMMIT")
+	svc, proj, published := makeTestService(t, ms, tmp, false, nil)
+
+	res, err := svc.Start(ctx, proj, "u1", Request{TargetMode: "clone-per-agent", GitRemote: "https://github.com/org/repo"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if res.Migration.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("state=%q, want completed", res.Migration.State)
+	}
+	if *published != 1 {
+		t.Fatalf("published=%d, want 1", *published)
+	}
+	destFile := filepath.Join(tmp, "projects", proj.ID, "shared-dirs", "orig-workspace", "hello.txt")
+	if got, err := os.ReadFile(destFile); err != nil || string(got) != "hello world" {
+		t.Fatalf("workspace was wrongly rolled back: (%q, %v)", string(got), err)
+	}
+}
+
+// TestService_FailedDeletionDetailAndProjectSlugChangeRecheck verifies
+// distinct detail text for failed/held deletions and that a project slug
+// change between preflight and claim recheck fails with no move.
+func TestService_FailedDeletionDetailAndProjectSlugChangeRecheck(t *testing.T) {
+	ctx := context.Background()
+	ms := newMemStore()
+	tmp := t.TempDir()
+	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+
+	// Failed deletion gets distinct detail (not "retry once settled").
+	ms.agents["a-del"] = &store.Agent{
+		ID:            "a-del",
+		Slug:          "stuck-ag",
+		ProjectID:     proj.ID,
+		Phase:         string(state.PhaseStopped),
+		DeletionState: "failed",
+	}
+	res, err := svc.Start(ctx, proj, "u1", Request{TargetMode: "clone-per-agent", GitRemote: "https://github.com/org/repo"})
+	if !errors.Is(err, ErrPreflightBlocked) || res.Preflight.BlockCode != CheckAgentsTransitioning {
+		t.Fatalf("failed deletion block: err=%v code=%q", err, res.Preflight.BlockCode)
+	}
+	for _, c := range res.Preflight.Checks {
+		if c.Check == CheckAgentsTransitioning {
+			if strings.Contains(c.Detail, "retry once settled") || !strings.Contains(c.Detail, "failed/held deletion") {
+				t.Fatalf("unexpected failed-deletion detail: %q", c.Detail)
+			}
+		}
+	}
+	delete(ms.agents, "a-del")
+
+	// Slug renamed between preflight and post-claim recheck -> fails with no move.
+	projSnap := *proj
+	ms.onCreateClaim = func() {
+		ms.mu.Lock()
+		defer ms.mu.Unlock()
+		ms.projects[proj.ID].Slug = "demo-renamed"
+	}
+	res, err = svc.Start(ctx, &projSnap, "u1", Request{TargetMode: "clone-per-agent", GitRemote: "https://github.com/org/repo"})
+	if err != nil {
+		t.Fatalf("Start after slug rename: %v", err)
+	}
+	if res.Migration.State != store.WorkspaceMigrationStateFailed || res.Migration.ErrorCode != "project_changed" {
+		t.Fatalf("slug-change recheck: state=%q code=%q, want failed/project_changed", res.Migration.State, res.Migration.ErrorCode)
+	}
+	if _, statErr := os.Stat(filepath.Join(tmp, "projects", proj.ID, "workspace", "hello.txt")); statErr != nil {
+		t.Fatalf("workspace moved despite slug change: %v", statErr)
 	}
 }
