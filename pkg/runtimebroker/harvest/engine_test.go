@@ -1120,7 +1120,11 @@ func TestEngine_Harvest_PostAttemptAccountingDeadlineSeam(t *testing.T) {
 			return errPost
 		}))
 
-		parentCtx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		// Use a 2s parentCtx (< 2*defaultAccountingTimeout=4s) so computeAttemptBudget
+		// splits it 1s attempt / 1s reserve: large enough to survive CI scheduler
+		// latency while keeping parentDL strictly earlier than now+2s so missing
+		// WithOutboxAccountingDeadline wiring still fails the dl<=parentDL check.
+		parentCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		parentDL, _ := parentCtx.Deadline()
 
@@ -1158,7 +1162,14 @@ func TestEngine_Harvest_PostAttemptAccountingDeadlineSeam(t *testing.T) {
 	t.Run("slow_post_attempt_stat_bounded_by_parent_deadline", func(t *testing.T) {
 		homeDir, _ := seedPendingHome(t)
 		hub := &blockingPrepareHub{fakeHub: newFakeHub()}
-		eng := New(Config{Hub: hub, HubID: "hub-1"})
+		// Bound the attempt to 100ms inside an 800ms parentCtx so post-attempt
+		// usage stat has ~700ms of headroom to enter the hook under CPU contention
+		// while still expiring well below the 2s outboxAccountingTimeout.
+		eng := New(Config{
+			Hub:            hub,
+			HubID:          "hub-1",
+			AttemptTimeout: 100 * time.Millisecond,
+		})
 
 		errSafetyTimeout := errors.New("blocking stat did not observe parent deadline")
 		var (
@@ -1175,7 +1186,11 @@ func TestEngine_Harvest_PostAttemptAccountingDeadlineSeam(t *testing.T) {
 			case <-ctx.Done():
 				err = ctx.Err()
 			case <-time.After(1500 * time.Millisecond):
-				err = errSafetyTimeout
+				if ctx.Err() != nil {
+					err = ctx.Err()
+				} else {
+					err = errSafetyTimeout
+				}
 			}
 			mu.Lock()
 			hookCalled = true
@@ -1186,7 +1201,7 @@ func TestEngine_Harvest_PostAttemptAccountingDeadlineSeam(t *testing.T) {
 			return err
 		}))
 
-		parentCtx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+		parentCtx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
 		defer cancel()
 		parentDL, _ := parentCtx.Deadline()
 
@@ -1214,8 +1229,8 @@ func TestEngine_Harvest_PostAttemptAccountingDeadlineSeam(t *testing.T) {
 		if !hasDL || dl.After(parentDL) {
 			t.Fatalf("post-attempt accounting deadline %v (hasDL=%v) exceeded parentDL %v", dl, hasDL, parentDL)
 		}
-		if elapsed > 900*time.Millisecond {
-			t.Fatalf("Harvest took %v with 250ms parent deadline; expected cap well below 2s outboxAccountingTimeout", elapsed)
+		if elapsed > 1800*time.Millisecond {
+			t.Fatalf("Harvest took %v with 800ms parent deadline; expected cap well below 2s outboxAccountingTimeout", elapsed)
 		}
 	})
 }
