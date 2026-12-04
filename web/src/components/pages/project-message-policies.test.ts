@@ -34,7 +34,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 const SAMPLE_COVERAGE = {
   enforced_surfaces: ['agent_to_user', 'agent_to_conversation', 'agent_dm', 'mention_delivery'],
-  uncovered_agent_paths: ['group_post', 'group_set', 'mention_fanout', 'broadcast'],
+  uncovered_agent_paths: ['group_post', 'group_set', 'mention_fanout'],
 };
 
 const SAMPLE_POLICIES = [

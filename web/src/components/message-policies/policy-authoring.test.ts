@@ -62,7 +62,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 const COVERAGE = {
   enforced_surfaces: ['agent_to_user', 'agent_to_conversation', 'agent_dm', 'mention_delivery'],
-  uncovered_agent_paths: ['group_post', 'group_set', 'mention_fanout', 'broadcast'],
+  uncovered_agent_paths: ['group_post', 'group_set', 'mention_fanout'],
 };
 
 const LEGACY_POLICY: MessagePolicy = {
@@ -263,18 +263,11 @@ describe('R-A field -> request mapping and error mapping (pure helpers)', () => 
 });
 
 describe('U2 admission capabilities seam (CAP contract: absent, off, Pre-W, Post-W)', () => {
-  it('always strips group_post, group_set, mention_fanout, and broadcast from capabilities', () => {
+  it('always strips group_post, group_set, and mention_fanout from capabilities', () => {
     const sanitized = sanitizeChainAuthoringCapabilities({
       enabled: true,
       chain_version: 1,
-      surfaces: [
-        'agent_to_user',
-        'group_post',
-        'group_set',
-        'mention_fanout',
-        'broadcast',
-        'agent_dm',
-      ],
+      surfaces: ['agent_to_user', 'group_post', 'group_set', 'mention_fanout', 'agent_dm'],
       modes: ['enforce', 'shadow'],
       step_kinds: [
         { role: 'guard', dialect: 'cel' },

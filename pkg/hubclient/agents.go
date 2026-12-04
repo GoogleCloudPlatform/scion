@@ -92,15 +92,6 @@ type AgentService interface {
 	// paths do not fan mentions out client-side; the server does it.
 	SendStructuredMessageWithOptions(ctx context.Context, agentID string, msg *messages.StructuredMessage, opts SendMessageOptions) (*MessageResponse, error)
 
-	// BroadcastMessage broadcasts a structured message to all running agents in the project.
-	// Uses the Hub's broadcast endpoint which routes through the message broker (if available)
-	// or performs direct fan-out as a fallback.
-	BroadcastMessage(ctx context.Context, msg *messages.StructuredMessage, interrupt bool) (*BroadcastResponse, error)
-
-	// BroadcastMessageWithOptions broadcasts a structured message with optional
-	// parameters such as the client's auto-detected time zone.
-	BroadcastMessageWithOptions(ctx context.Context, msg *messages.StructuredMessage, opts BroadcastOptions) (*BroadcastResponse, error)
-
 	// SubmitEnv submits gathered environment variables for an agent after a 202 env-gather response.
 	SubmitEnv(ctx context.Context, agentID string, req *SubmitEnvRequest) (*CreateAgentResponse, error)
 
@@ -1070,16 +1061,6 @@ type SendMessageOptions struct {
 	ThreadRef string
 }
 
-// BroadcastOptions holds optional parameters for BroadcastMessageWithOptions.
-type BroadcastOptions struct {
-	// Interrupt the harness before sending.
-	Interrupt bool
-	// ClientTimezone is the client's auto-detected IANA time zone name, used
-	// by the hub when the human sender has no pinned profile time zone
-	// (ptone/scion#10366).
-	ClientTimezone string
-}
-
 // SendStructuredMessage sends a structured message to an agent.
 // If notify is true, the sender subscribes to status notifications for the target agent.
 // If wake is true, a suspended agent will be resumed before delivering the message.
@@ -1307,46 +1288,6 @@ func (s *agentService) SendOutboundMessage(ctx context.Context, agentID string, 
 	}
 	// No body is valid here: the CLI prints a minimal confirmation on a 204.
 	return apiclient.DecodeResponse[OutboundMessageResult](resp)
-}
-
-// BroadcastResponse is the parsed response from a broadcast message delivery.
-type BroadcastResponse struct {
-	Status           string         `json:"status"`
-	Total            int            `json:"total"`
-	Targeted         int            `json:"targeted"`
-	Skipped          int            `json:"skipped"`
-	SkippedBreakdown map[string]int `json:"skipped_breakdown,omitempty"`
-	// Starting counts targeted agents that are still initializing; the
-	// message is held until their harness is ready. Included in Targeted.
-	Starting int `json:"starting,omitempty"`
-}
-
-// BroadcastMessage broadcasts a structured message to all running agents in the project.
-func (s *agentService) BroadcastMessage(ctx context.Context, msg *messages.StructuredMessage, interrupt bool) (*BroadcastResponse, error) {
-	return s.BroadcastMessageWithOptions(ctx, msg, BroadcastOptions{Interrupt: interrupt})
-}
-
-// BroadcastMessageWithOptions broadcasts a structured message to all running
-// agents in the project with optional parameters.
-func (s *agentService) BroadcastMessageWithOptions(ctx context.Context, msg *messages.StructuredMessage, opts BroadcastOptions) (*BroadcastResponse, error) {
-	if s.projectID == "" {
-		return nil, fmt.Errorf("broadcast requires a project-scoped agent service")
-	}
-	body := struct {
-		StructuredMessage *messages.StructuredMessage `json:"structured_message"`
-		Interrupt         bool                        `json:"interrupt,omitempty"`
-		ClientTimezone    string                      `json:"client_timezone,omitempty"`
-	}{
-		StructuredMessage: msg,
-		Interrupt:         opts.Interrupt,
-		ClientTimezone:    opts.ClientTimezone,
-	}
-	resp, err := s.c.post(ctx, "/api/v1/projects/"+url.PathEscape(s.projectID)+"/broadcast", body, nil)
-	if err != nil {
-		return nil, err
-	}
-	// No body is valid here: the CLI reports "Broadcast accepted." on a 204.
-	return apiclient.DecodeResponse[BroadcastResponse](resp)
 }
 
 // Exec executes a command in an agent container.

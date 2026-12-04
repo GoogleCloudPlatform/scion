@@ -402,7 +402,7 @@ func TestAuthoringValidationAndCoverage(t *testing.T) {
 		messagepolicy.SurfaceMentionDelivery,
 	}, cov.EnforcedSurfaces)
 	assert.Contains(t, cov.UncoveredAgentPaths, messagepolicy.SurfaceGroupSet)
-	assert.Contains(t, cov.UncoveredAgentPaths, "broadcast")
+	assert.NotContains(t, cov.UncoveredAgentPaths, "broadcast")
 	assert.NotContains(t, cov.UncoveredAgentPaths, messagepolicy.SurfaceAgentDM)
 	assert.NotContains(t, cov.UncoveredAgentPaths, messagepolicy.SurfaceMentionDelivery)
 

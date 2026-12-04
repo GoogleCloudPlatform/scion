@@ -4012,8 +4012,6 @@ export class ScionPageProjectDetail extends LitElement {
               <scion-agent-message-viewer
                 logsUrl=${`/api/v1/projects/${this.projectId}/message-logs`}
                 streamUrl=${`/api/v1/projects/${this.projectId}/message-logs/stream`}
-                broadcastUrl=${`/api/v1/projects/${this.projectId}/broadcast`}
-                ?canSend=${true}
               ></scion-agent-message-viewer>
             `
           : nothing}

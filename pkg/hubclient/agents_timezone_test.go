@@ -61,34 +61,3 @@ func TestSendStructuredMessageWithOptions_ClientTimezone(t *testing.T) {
 		t.Errorf("expected client_timezone omitted when empty, got %v", captured["client_timezone"])
 	}
 }
-
-func TestBroadcastMessageWithOptions_ClientTimezone(t *testing.T) {
-	var captured map[string]any
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer func() { _ = r.Body.Close() }()
-		if err := json.NewDecoder(r.Body).Decode(&captured); err != nil {
-			t.Fatalf("decode body: %v", err)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusAccepted)
-		_, _ = w.Write([]byte(`{"status":"accepted","total":1,"targeted":1}`))
-	}))
-	defer srv.Close()
-
-	client, err := New(srv.URL)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-
-	msg := messages.NewInstruction("user:alice", "", "hi all")
-	msg.Broadcasted = true
-	_, err = client.ProjectAgents("proj-1").BroadcastMessageWithOptions(context.Background(), msg, BroadcastOptions{
-		ClientTimezone: "Europe/Berlin",
-	})
-	if err != nil {
-		t.Fatalf("BroadcastMessageWithOptions: %v", err)
-	}
-	if got := captured["client_timezone"]; got != "Europe/Berlin" {
-		t.Errorf("client_timezone = %v, want Europe/Berlin", got)
-	}
-}

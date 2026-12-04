@@ -64,7 +64,6 @@ const USED_ICONS = [
   'box-arrow-in-right',
   'box-arrow-right',
   'box-arrow-up-right',
-  'broadcast-pin',
   'bucket',
   'building',
   'calculator',

@@ -196,7 +196,8 @@ func TestMessagePolicyCLI_CreateListGetDelete_TextAndJSON(t *testing.T) {
 	assert.Contains(t, out, "Coverage (this Hub):")
 	assert.NotContains(t, out, "M1")
 	assert.Contains(t, out, "enforced_surfaces:     agent_to_user, agent_to_conversation, agent_dm, mention_delivery")
-	assert.Contains(t, out, "uncovered_agent_paths: group_post, group_set, mention_fanout, broadcast")
+	assert.Contains(t, out, "uncovered_agent_paths: group_post, group_set, mention_fanout")
+	assert.NotContains(t, out, "broadcast")
 
 	// 2. Create from YAML file with --format json
 	specPath := filepath.Join(t.TempDir(), "policy.yaml")
@@ -225,7 +226,8 @@ on_failed: reject
 	require.NoError(t, err)
 	assert.Contains(t, listOut, "no-prose-choices")
 	assert.Contains(t, listOut, "enforced_surfaces:     agent_to_user, agent_to_conversation, agent_dm, mention_delivery")
-	assert.Contains(t, listOut, "uncovered_agent_paths: group_post, group_set, mention_fanout, broadcast")
+	assert.Contains(t, listOut, "uncovered_agent_paths: group_post, group_set, mention_fanout")
+	assert.NotContains(t, listOut, "broadcast")
 
 	listJSON, err := runMessagePolicyCLI(t, "--format", "json", "list")
 	require.NoError(t, err)

@@ -244,7 +244,6 @@ func Coverage() CoverageInfo {
 			SurfaceGroupPost,
 			SurfaceGroupSet,
 			SurfaceMentionFanout,
-			"broadcast",
 		},
 	}
 }

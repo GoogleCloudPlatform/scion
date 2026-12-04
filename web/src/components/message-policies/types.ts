@@ -323,7 +323,6 @@ const SURFACE_LABELS: Record<string, string> = {
   group_post: 'group post',
   group_set: 'group-set fan-out',
   mention_fanout: 'mention fan-out',
-  broadcast: 'broadcast',
 };
 
 export function formatSurfaceLabel(surface: string): string {

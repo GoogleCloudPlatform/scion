@@ -2093,7 +2093,7 @@ export class ScionMessagePolicyForm extends LitElement {
             </div>
             <p class="help-text">
               Only server-admitted surfaces for this policy format are offered. Group posts,
-              group-set fan-out, mention fan-out, and broadcast are never chain-authorable.
+              group-set fan-out, and mention fan-out are never chain-authorable.
             </p>
           </div>
 

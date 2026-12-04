@@ -282,7 +282,7 @@ func TestMessagePolicyChainAuthoring_ResponseGoldens(t *testing.T) {
 		},
 		"coverage": map[string]any{
 			"enforced_surfaces":     []any{"agent_to_user", "agent_to_conversation", "agent_dm", "mention_delivery"},
-			"uncovered_agent_paths": []any{"group_post", "group_set", "mention_fanout", "broadcast"},
+			"uncovered_agent_paths": []any{"group_post", "group_set", "mention_fanout"},
 		},
 	}
 
@@ -325,7 +325,7 @@ func TestMessagePolicyChainAuthoring_ResponseGoldens(t *testing.T) {
 		"policies": []any{wantPreCAPPolicy},
 		"coverage": map[string]any{
 			"enforced_surfaces":     []any{"agent_to_user", "agent_to_conversation", "agent_dm", "mention_delivery"},
-			"uncovered_agent_paths": []any{"group_post", "group_set", "mention_fanout", "broadcast"},
+			"uncovered_agent_paths": []any{"group_post", "group_set", "mention_fanout"},
 		},
 		"total_count": float64(1),
 	}

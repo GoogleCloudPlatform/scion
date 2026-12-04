@@ -335,11 +335,11 @@ func TestCoverage_PinnedToGatedSites(t *testing.T) {
 		messagepolicy.SurfaceGroupPost,
 		messagepolicy.SurfaceGroupSet,
 		messagepolicy.SurfaceMentionFanout,
-		"broadcast",
 	} {
 		assert.False(t, messagepolicy.IsCoveredSurface(uncovered), "surface %q must stay uncovered", uncovered)
 		assert.Contains(t, cov.UncoveredAgentPaths, uncovered)
 	}
+	assert.NotContains(t, cov.UncoveredAgentPaths, "broadcast")
 
 	_, files := parseNonTestHubFiles(t)
 

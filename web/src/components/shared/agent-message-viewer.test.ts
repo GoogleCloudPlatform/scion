@@ -604,33 +604,4 @@ describe('scion-agent-message-viewer compose send payload', () => {
     expect(body.structured_message).toEqual({ msg: 'ping agent' });
     expect('plain' in body.structured_message).toBe(false);
   });
-
-  it('sends broadcast structured_message without plain field', async () => {
-    const el: AnyEl = document.createElement('scion-agent-message-viewer');
-    el.broadcastUrl = '/api/v1/projects/p1/broadcast';
-    el.canSend = true;
-    document.body.appendChild(el);
-    await el.updateComplete;
-    apiFetchMock.mockClear();
-
-    el.composeText = 'broadcast msg';
-    await el.handleSend();
-
-    const postCall = apiFetchMock.mock.calls.find(
-      ([, init]: [string, RequestInit?]) => init?.method === 'POST'
-    ) as [string, RequestInit] | undefined;
-    expect(postCall).toBeDefined();
-    const [url, init] = postCall!;
-    expect(url).toBe('/api/v1/projects/p1/broadcast');
-    const body = JSON.parse(init.body as string) as {
-      structured_message: Record<string, unknown>;
-      interrupt: boolean;
-    };
-    expect(body).toMatchObject({
-      structured_message: { msg: 'broadcast msg' },
-      interrupt: false,
-    });
-    expect(body.structured_message).toEqual({ msg: 'broadcast msg' });
-    expect('plain' in body.structured_message).toBe(false);
-  });
 });
