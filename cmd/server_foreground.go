@@ -5363,6 +5363,16 @@ func startRuntimeBroker(ctx context.Context, cmd *cobra.Command, cfg *config.Glo
 		}
 	}
 
+	// In co-located mode on any DB-backed Hub, install the global settings
+	// overlay before broker registration so both registration and dispatch
+	// see the Hub's stored runtimes, profiles, harness_configs and
+	// image_registry (see installColocatedSettingsOverlay).
+	// Ordering invariant: the broker's default runtime (rt, from
+	// resolveBrokerDefaultRuntime) is resolved above, before the overlay
+	// exists, so it comes from the settings file and startup never sees an
+	// overlay-only active_profile error.
+	overlayInstalled := installColocatedSettingsOverlay(cfg, hubSrv)
+
 	// Co-located registration and credential generation
 	var inMemoryCreds *brokercredentials.BrokerCredentials
 	var colocatedBrokerRegistered bool
@@ -5373,7 +5383,8 @@ func startRuntimeBroker(ctx context.Context, cmd *cobra.Command, cfg *config.Glo
 		}
 		warnColocatedBrokerEndpointTransport(rhEndpoint)
 
-		effectiveID, regErr := registerGlobalProjectAndBrokerPresence(ctx, s, hubSrv.BrokerPresent, brokerID, brokerName, rhEndpoint, rt, serverAutoProvide, brokerSettings, loadBrokerRegistrationWorkspaceStorage(), loadBrokerProfileTypeSettings())
+		regSettings, regProfileVS := loadColocatedBrokerRegistrationSettings(brokerSettings)
+		effectiveID, regErr := registerGlobalProjectAndBrokerPresence(ctx, s, hubSrv.BrokerPresent, brokerID, brokerName, rhEndpoint, rt, serverAutoProvide, regSettings, loadBrokerRegistrationWorkspaceStorage(), regProfileVS)
 		if regErr != nil {
 			// ERROR, not a warning: the co-located broker is how this process
 			// runs agents. Losing it silently left the Hub reporting healthy
@@ -5574,17 +5585,10 @@ func startRuntimeBroker(ctx context.Context, cmd *cobra.Command, cfg *config.Glo
 		rhCfg.ColocatedHubID = hubSrv.HubID()
 	}
 
-	// In co-located mode on any DB-backed Hub, install the global settings
-	// overlay so the broker sees the Hub's stored runtimes, profiles,
-	// harness_configs and image_registry (see installColocatedSettingsOverlay).
-	// Ordering invariant: the broker's default runtime (rt, from
-	// resolveBrokerDefaultRuntime) is resolved above, before the overlay
-	// exists, so it comes from the settings file and startup never sees an
-	// overlay-only active_profile error.
-	if installColocatedSettingsOverlay(cfg, hubSrv) {
-		// Built-in profile retention (ptone/scion#5113): enabled only for the
-		// legacy co-located broker, whose ID is known here (registered above).
-		// A failed registration leaves it disabled: the overlay is unchanged.
+	// Built-in profile retention (ptone/scion#5113): enabled only for the
+	// legacy co-located broker, whose ID is known here (registered above).
+	// A failed registration leaves it disabled: the overlay is unchanged.
+	if overlayInstalled {
 		enableColocatedProfileReferences(ctx, hubSrv)
 	}
 	// Kubernetes placement defaults: sibling runtime entries must agree.

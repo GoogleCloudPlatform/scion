@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -127,7 +128,7 @@ func refreshDetectedGCPHost(ctx context.Context, s store.Store, broker *store.Ru
 // existing broker was found by name (deduplication). workspaceStorage is the
 // broker's workspace storage descriptor; nil leaves an existing record's
 // descriptor unchanged. profileTypeSettings resolves each profile's runtime
-// type (loadBrokerProfileTypeSettings); nil registers runtime keys as types.
+// type (loadColocatedBrokerRegistrationSettings); nil registers runtime keys as types.
 // It repairs orphaned agents on the store's guards alone; the co-located
 // broker registers through registerGlobalProjectAndBrokerPresence.
 func registerGlobalProjectAndBroker(ctx context.Context, s store.Store, brokerID, brokerName, endpoint string, rt runtime.Runtime, autoProvide bool, settings *config.Settings, workspaceStorage *api.BrokerWorkspaceStorage, profileTypeSettings *config.VersionedSettings) (string, error) {
@@ -416,25 +417,78 @@ func isLocalOnlyRuntime(runtimeType string) bool {
 	return false
 }
 
-// loadBrokerProfileTypeSettings loads the global settings (plus the DB
-// settings overlay, when installed) that buildStoreBrokerProfiles resolves
-// profile runtime types from. On failure it logs a warning and returns nil:
-// profiles then register their runtime key as their type, and registration
-// goes ahead.
-func loadBrokerProfileTypeSettings() *config.VersionedSettings {
-	vs, _, err := config.LoadGlobalSettingsWithOverlay()
+// loadColocatedBrokerRegistrationSettings loads the effective global settings
+// (embedded defaults, global settings file, environment, and the installed DB
+// settings overlay) for co-located broker registration — the same overlaid
+// profile view that dispatch and /info read via config.LoadEffectiveSettings.
+//
+// When a settings overlay is installed, the returned *config.Settings carries
+// the overlaid profiles (excluding retained built-in profiles, matching
+// runtimebroker's buildInfoProfiles), overlaid runtimes, and overlaid active
+// profile (including single-stored-profile fallback). When no overlay is
+// installed or effective settings cannot be loaded, it falls back to
+// fileSettings so non-overlay registration behaves as before.
+func loadColocatedBrokerRegistrationSettings(fileSettings *config.Settings) (*config.Settings, *config.VersionedSettings) {
+	vs, _, err := loadServerEffectiveSettings()
 	if err != nil {
-		log.Printf("Warning: could not load settings to resolve broker profile runtime types; registering each profile's runtime key as its type: %v", err)
+		log.Printf("Warning: could not load effective settings for broker registration; falling back to file settings: %v", err)
+		return fileSettings, nil
+	}
+	if config.GetGlobalSettingsOverlay() == nil {
+		return fileSettings, vs
+	}
+	return registrationSettingsFromEffective(vs), vs
+}
+
+// registrationSettingsFromEffective builds the *config.Settings profile and
+// runtime view that buildStoreBrokerProfiles and registerGlobalProjectAndBroker
+// register from an effective *config.VersionedSettings. Retained built-in
+// profiles (ptone/scion#5113) are excluded so registration matches /info
+// (runtimebroker.buildInfoProfiles).
+func registrationSettingsFromEffective(vs *config.VersionedSettings) *config.Settings {
+	if vs == nil {
 		return nil
 	}
-	return vs
+	out := &config.Settings{
+		ActiveProfile: vs.ActiveProfile,
+	}
+	if len(vs.Runtimes) > 0 {
+		out.Runtimes = make(map[string]config.RuntimeConfig, len(vs.Runtimes))
+		for name, rt := range vs.Runtimes {
+			out.Runtimes[name] = config.RuntimeConfig{
+				Host:      rt.Host,
+				Context:   rt.Context,
+				Namespace: rt.Namespace,
+				Env:       rt.Env,
+				Sync:      rt.Sync,
+			}
+		}
+	}
+	if len(vs.Profiles) > 0 {
+		retained := make(map[string]bool)
+		for _, name := range vs.RetainedProfileNames() {
+			retained[name] = true
+		}
+		out.Profiles = make(map[string]config.ProfileConfig, len(vs.Profiles))
+		for name, p := range vs.Profiles {
+			if retained[name] {
+				continue
+			}
+			out.Profiles[name] = config.ProfileConfig{
+				Runtime:   p.Runtime,
+				Volumes:   p.Volumes,
+				Resources: p.Resources,
+			}
+		}
+	}
+	return out
 }
 
 // buildStoreBrokerProfiles builds store.BrokerProfile objects from settings.Profiles.
 // Each profile's Type is its resolved runtime type (the runtime entry's
 // explicit type, else its key), so the local-only filter and the attach
 // answer below also use the resolved type. Types resolve from
-// profileTypeSettings (see loadBrokerProfileTypeSettings); nil keeps each
+// profileTypeSettings (see loadColocatedBrokerRegistrationSettings); nil keeps each
 // profile's runtime key as its type.
 // If no profiles are defined in settings, returns a default profile with the detected runtime type.
 // When the detected default runtime is not local-only (e.g. cloudrun, kubernetes),
@@ -463,8 +517,15 @@ func buildStoreBrokerProfiles(settings *config.Settings, profileTypeSettings *co
 		}
 	}
 
+	names := make([]string, 0, len(settings.Profiles))
+	for name := range settings.Profiles {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+
 	var profiles []store.BrokerProfile
-	for name, profileCfg := range settings.Profiles {
+	for _, name := range names {
+		profileCfg := settings.Profiles[name]
 		// Determine runtime type from the profile's runtime reference:
 		// the resolved type of the runtime entry it names, else the key.
 		runtimeType := profileCfg.Runtime
