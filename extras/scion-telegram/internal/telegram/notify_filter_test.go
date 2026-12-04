@@ -17,8 +17,10 @@ package telegram
 import (
 	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -34,7 +36,7 @@ func TestParseProjectNotifyFilter(t *testing.T) {
 		"empty":      {raw: "", want: nil},
 		"whitespace": {raw: "  ", want: nil},
 		"normalised": {
-			raw: `{"Alpha": ["completed", " WAITING_FOR_INPUT ", ""], "proj-9": ["STALLED"]}`,
+			raw: `{"Alpha": ["completed", " WAITING_FOR_INPUT "], "proj-9": ["STALLED"]}`,
 			want: projectNotifyFilter{
 				"alpha":  {"COMPLETED": true, "WAITING_FOR_INPUT": true},
 				"proj-9": {"STALLED": true},
@@ -49,6 +51,10 @@ func TestParseProjectNotifyFilter(t *testing.T) {
 			want: projectNotifyFilter{},
 		},
 		"not json":        {raw: "alpha=COMPLETED", wantErr: true},
+		"null value":      {raw: "null", wantErr: true},
+		"null list":       {raw: `{"alpha": null}`, wantErr: true},
+		"empty status":    {raw: `{"alpha": [""]}`, wantErr: true},
+		"colliding keys":  {raw: `{"Alpha": ["COMPLETED"], " alpha": ["ERROR"]}`, wantErr: true},
 		"wrong json type": {raw: `{"alpha": "COMPLETED"}`, wantErr: true},
 	}
 	for name, tc := range cases {
@@ -162,4 +168,62 @@ func TestV2_Publish_ProjectNotifyFilter_ByProjectID(t *testing.T) {
 	completed := stateChangeFor("user:alice@example.com")
 	require.NoError(t, b.Publish(ctx, "scion.project.proj-1.agent.coder.messages", completed))
 	assert.Len(t, tgSrv.getSentMessages(), 1, "status matching is case-insensitive")
+}
+
+func TestProjectNotifyFilter_UnknownStatuses(t *testing.T) {
+	f, err := parseProjectNotifyFilter(`{"alpha": ["COMPLETE", "ERROR"], "beta": ["WAITING", "COMPLETE"]}`)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"COMPLETE", "WAITING"}, f.unknownStatuses())
+}
+
+func TestV2_Publish_ProjectNotifyFilter_UserTopicLogsSender(t *testing.T) {
+	// The Hub publishes user notifications on scion.project.<id>.user.<uid>.messages;
+	// the topic has no agent, so the log falls back to the sender.
+	b, tgSrv, hub, principal := newDMScopeBroker(t)
+	var logBuf bytes.Buffer
+	b.log = slog.New(slog.NewTextHandler(&logBuf, nil))
+	hub.userProjects = map[string][]ProjectOption{principal: {{ID: "proj-1", Slug: "alpha"}}}
+	b.projectSlugMap = map[string]string{"proj-1": "alpha"}
+	b.notifyFilter = projectNotifyFilter{"alpha": {"COMPLETED": true}}
+
+	stalled := stateChangeFor("user:alice@example.com")
+	stalled.Sender = "agent:coder"
+	stalled.Status = " stalled "
+	require.NoError(t, b.Publish(context.Background(), "scion.project.proj-1.user.u-1.messages", stalled))
+	assert.Empty(t, tgSrv.getSentMessages())
+	assert.Contains(t, logBuf.String(), "agent=coder")
+}
+
+func TestV2_ProjectNotifyFilter_ConcurrentConfigurePublish(t *testing.T) {
+	// Run with -race: Configure replaces projectSlugMap while Publish resolves
+	// the slug of a project without a group link.
+	tgSrv := newFakeTGServerV2(t)
+	b := NewV2(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	defer b.Close()
+	cfg := map[string]string{
+		"bot_token":                    "test-token",
+		"api_base_url":                 tgSrv.srv.URL,
+		"db_path":                      filepath.Join(t.TempDir(), "test.db"),
+		"project_slug_map":             `{"proj-1":"alpha"}`,
+		configKeyProjectNotifyStatuses: `{"alpha": ["COMPLETED"]}`,
+	}
+	require.NoError(t, b.Configure(cfg))
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 50; i++ {
+			_ = b.Configure(cfg)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 50; i++ {
+			m := stateChangeFor("user:alice@example.com")
+			m.Status = "STALLED"
+			_ = b.Publish(context.Background(), "scion.project.proj-1.agent.coder.messages", m)
+		}
+	}()
+	wg.Wait()
 }

@@ -422,6 +422,10 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	if err != nil {
 		return nil, err
 	}
+	if unknown := notifyFilter.unknownStatuses(); len(unknown) > 0 {
+		b.log.Warn("Unrecognized status in "+configKeyProjectNotifyStatuses+": notifications with it are sent only if the Hub uses this exact status",
+			"statuses", strings.Join(unknown, ","))
+	}
 
 	webhookURL := config["webhook_url"]
 	webhookSecret := config["webhook_secret"]
@@ -1896,7 +1900,10 @@ func (b *TelegramBrokerV2) resolveProjectSlug(ctx context.Context, store Store, 
 		}
 	}
 	if slug == "" && projectID != "" {
+		// Configure replaces projectSlugMap under b.mu; callers run without it.
+		b.mu.RLock()
 		slug = b.projectSlugMap[projectID]
+		b.mu.RUnlock()
 	}
 	return slug
 }

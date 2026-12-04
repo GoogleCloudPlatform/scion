@@ -27,6 +27,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
@@ -45,8 +46,21 @@ const configKeyProjectNotifyStatuses = "project_notify_statuses"
 // upper-cased statuses that are sent to Telegram for that project.
 type projectNotifyFilter map[string]map[string]bool
 
+// knownNotifyStatuses are the agent statuses the Hub sends notifications for
+// today. A status outside this list is accepted (new Hub statuses must not
+// break the config) but logged as a warning by Configure, since a typo such as
+// "COMPLETE" would otherwise silently mute that status.
+var knownNotifyStatuses = map[string]bool{
+	"COMPLETED": true, "IDLE": true, "WAITING_FOR_INPUT": true, "LIMITS_EXCEEDED": true,
+	"STALLED": true, "ERROR": true, "HARNESS_ERROR": true, "HALTED": true,
+	"SUSPENDED": true, "STOPPED": true, "DELETED": true,
+}
+
 // parseProjectNotifyFilter parses the project_notify_statuses config value.
-// An empty value yields a nil filter (every status is sent).
+// An empty value yields a nil filter (every status is sent). JSON null (for
+// the whole value or for a project's list), an empty status string, and two
+// project keys that are equal after trimming and lower-casing are rejected,
+// so that a misconfiguration fails Configure instead of muting a project.
 func parseProjectNotifyFilter(raw string) (projectNotifyFilter, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
@@ -55,21 +69,49 @@ func parseProjectNotifyFilter(raw string) (projectNotifyFilter, error) {
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
 		return nil, fmt.Errorf("invalid %s: %w", configKeyProjectNotifyStatuses, err)
 	}
+	if m == nil {
+		return nil, fmt.Errorf("invalid %s: expected a JSON object, got null", configKeyProjectNotifyStatuses)
+	}
 	f := make(projectNotifyFilter, len(m))
 	for project, statuses := range m {
 		key := strings.ToLower(strings.TrimSpace(project))
 		if key == "" {
 			continue
 		}
+		if statuses == nil {
+			return nil, fmt.Errorf("invalid %s: project %q has null instead of a list (use [] to mute it)", configKeyProjectNotifyStatuses, project)
+		}
+		if _, dup := f[key]; dup {
+			return nil, fmt.Errorf("invalid %s: project %q is listed more than once (keys are case-insensitive)", configKeyProjectNotifyStatuses, key)
+		}
 		allowed := make(map[string]bool, len(statuses))
 		for _, s := range statuses {
-			if s = strings.ToUpper(strings.TrimSpace(s)); s != "" {
-				allowed[s] = true
+			s = strings.ToUpper(strings.TrimSpace(s))
+			if s == "" {
+				return nil, fmt.Errorf("invalid %s: project %q has an empty status", configKeyProjectNotifyStatuses, project)
 			}
+			allowed[s] = true
 		}
 		f[key] = allowed
 	}
 	return f, nil
+}
+
+// unknownStatuses returns, sorted, the statuses of the filter that are not in
+// knownNotifyStatuses.
+func (f projectNotifyFilter) unknownStatuses() []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, allowed := range f {
+		for s := range allowed {
+			if !knownNotifyStatuses[s] && !seen[s] {
+				seen[s] = true
+				out = append(out, s)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // statusesFor returns the allowed statuses for the first of keys that the
@@ -91,13 +133,22 @@ func (f projectNotifyFilter) statusesFor(keys ...string) (map[string]bool, bool)
 // Telegram. Messages without a status, and projects the filter does not
 // list, are never suppressed.
 func (b *TelegramBrokerV2) notifySuppressed(ctx context.Context, store Store, filter projectNotifyFilter, msg *messages.StructuredMessage, projectID, agentSlug string) bool {
-	if len(filter) == 0 || msg == nil || msg.Status == "" || projectID == "" ||
+	status := ""
+	if msg != nil {
+		status = strings.ToUpper(strings.TrimSpace(msg.Status))
+	}
+	if len(filter) == 0 || msg == nil || status == "" || projectID == "" ||
 		(msg.Type != messages.TypeStateChange && msg.Type != messages.TypeInputNeeded) {
 		return false
 	}
 	allowed, ok := filter.statusesFor(b.resolveProjectSlug(ctx, store, projectID), projectID)
-	if !ok || allowed[strings.ToUpper(msg.Status)] {
+	if !ok || allowed[status] {
 		return false
+	}
+	if agentSlug == "" {
+		// Hub user notifications arrive on scion.project.<id>.user.<uid>.messages,
+		// whose topic carries no agent; the sender does.
+		agentSlug = strings.TrimPrefix(msg.Sender, "agent:")
 	}
 	b.log.Info("Notification not sent to Telegram: status not enabled for the project in "+configKeyProjectNotifyStatuses,
 		"project_id", projectID, "agent", agentSlug, "status", msg.Status, "type", msg.Type)

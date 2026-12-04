@@ -237,8 +237,10 @@ plugins:
 - The Hub still records every notification and shows it in the web inbox; only the Telegram card is skipped. Subscriptions and their Hub-side deduplication are unchanged.
 - A project that is not listed keeps the default (every status). A project listed with an empty list (`[]`) gets no notification cards in Telegram.
 - Project keys and statuses are matched case-insensitively.
+- The statuses the Hub notifies about today are `COMPLETED`, `IDLE`, `WAITING_FOR_INPUT`, `LIMITS_EXCEEDED`, `STALLED`, `ERROR`, `HARNESS_ERROR`, `HALTED`, `SUSPENDED`, `STOPPED` and `DELETED`. Any other status is accepted, so that new Hub statuses keep working, but logged as a warning at startup, since a typo (for example `COMPLETE`) would otherwise mute that status.
+- The filter applies to the default broker (V2), not to the legacy broker enabled with `SCION_TELEGRAM_V1=1`.
 - Each skipped card is logged at INFO level (`Notification not sent to Telegram`) with the project, agent and status.
-- An invalid value makes the plugin refuse the configuration, like other malformed settings.
+- An invalid value makes the plugin refuse the configuration, like other malformed settings. This includes `null` instead of a list, an empty status string, and the same project listed twice with different case.
 
 In standalone mode the same setting is read from `TELEGRAM_PROJECT_NOTIFY_STATUSES`.
 
