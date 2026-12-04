@@ -60,13 +60,17 @@ const (
 	degenerateOutputMinLongTokenRunes      = 100
 	degenerateOutputMinSubstrRunes         = 4
 	degenerateOutputMaxSubstrRunes         = 32
+	degenerateOutputUnspacedMinDensity     = 0.50
 
 	degenerateOutputReasonSource = "degenerate output"
 )
 
 var (
 	degenerateANSIRe = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]`)
-	specialTokenRe   = regexp.MustCompile(`<\|[a-zA-Z0-9_]{3,32}\|>|<[a-zA-Z0-9_]{3,32}>`)
+	// specialTokenRe matches piped sentinel tokens (<|endoftext|>) and unpiped
+	// underscore-delimited special tokens (<end_of_image>, <end_of_turn>) while
+	// excluding bare HTML/XML tags without underscores (such as <wbr> or <div>).
+	specialTokenRe = regexp.MustCompile(`<\|[a-zA-Z0-9_]{3,32}\|>|<[a-zA-Z0-9]{0,31}_[a-zA-Z0-9_]{0,31}>`)
 )
 
 // runDegenerateOutputWatchdog periodically captures the harness pane and
@@ -103,7 +107,19 @@ func runDegenerateOutputWatchdog(ctx context.Context, cfg harnessWatchdogConfig)
 		}
 		snap := cfg.PaneSnapshot(ctx)
 		reason, fp, ok := detectDegenerateOutput(snap)
-		if !ok || fp == lastReportedFP {
+		if !ok {
+			consecutive = 0
+			// Clear stale-tail deduplication once genuine non-empty normal
+			// output has replaced the pane tail, so a subsequent collapse into
+			// the same saturated tail (identical 4,096-rune fingerprint) can
+			// re-fire. Transient empty snapshots (fp == "") keep lastReportedFP
+			// intact.
+			if fp != "" {
+				lastReportedFP = ""
+			}
+			continue
+		}
+		if fp == lastReportedFP {
 			consecutive = 0
 			continue
 		}
@@ -210,6 +226,31 @@ func hasAlphaNum(s string) bool {
 	return false
 }
 
+// hasAlphaNumAndVariety reports whether runes contains at least one letter or
+// digit and at least two distinct runes. Requiring two distinct runes excludes
+// single-character runs (such as 128-char hex-zero digests "0000..." or
+// base64 zero-buffer padding "AAAA...") without allocating a string.
+func hasAlphaNumAndVariety(runes []rune) bool {
+	if len(runes) < 2 {
+		return false
+	}
+	first := runes[0]
+	alphaNum := false
+	distinct := false
+	for _, r := range runes {
+		if !alphaNum && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
+			alphaNum = true
+		}
+		if r != first {
+			distinct = true
+		}
+		if alphaNum && distinct {
+			return true
+		}
+	}
+	return false
+}
+
 func countNonSpaceRunes(s string) int {
 	n := 0
 	for _, r := range s {
@@ -229,6 +270,12 @@ func detectSpecialTokenLoop(slice string) (token string, count int, ok bool) {
 	bestTok := ""
 	bestCount := 0
 	for _, m := range matches {
+		if !strings.HasPrefix(m, "<|") {
+			innerLen := len(m) - 2
+			if innerLen < 3 || innerLen > 32 || !hasAlphaNum(m) {
+				continue
+			}
+		}
 		counts[m]++
 		if counts[m] > bestCount {
 			bestCount = counts[m]
@@ -256,10 +303,18 @@ func detectGeneralTokenLoop(slice string) (string, bool) {
 	}
 
 	// Check 2c: unspaced repeated substring inside a very long token.
-	for _, tok := range rawTokens {
-		if utf8.RuneCountInString(tok) >= degenerateOutputMinLongTokenRunes {
-			if sub, reps, ok := detectUnspacedRepeat(tok); ok {
-				return fmt.Sprintf("repeated token %q (%dx consecutively)", sub, reps), true
+	// Require the matched repeat span to account for at least 50% of
+	// non-whitespace runes in the tail window so a single long token embedded
+	// in normal output cannot false-positive.
+	if nonSpace := countNonSpaceRunes(slice); nonSpace > 0 {
+		for _, tok := range rawTokens {
+			if utf8.RuneCountInString(tok) >= degenerateOutputMinLongTokenRunes {
+				if sub, reps, ok := detectUnspacedRepeat(tok); ok {
+					spanRunes := reps * utf8.RuneCountInString(sub)
+					if float64(spanRunes)/float64(nonSpace) >= degenerateOutputUnspacedMinDensity {
+						return fmt.Sprintf("repeated token %q (%dx consecutively)", sub, reps), true
+					}
+				}
 			}
 		}
 	}
@@ -350,7 +405,7 @@ func detectUnspacedRepeat(tok string) (sub string, reps int, ok bool) {
 		}
 		for i := 0; i <= n-unitLen*degenerateOutputRepeatMinConsecutive; i++ {
 			unit := runes[i : i+unitLen]
-			if !hasAlphaNum(string(unit)) {
+			if !hasAlphaNumAndVariety(unit) {
 				continue
 			}
 			count := 1

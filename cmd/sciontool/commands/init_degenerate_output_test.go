@@ -151,6 +151,15 @@ func TestExample() {
 		{name: "progress bars and spinners", pane: progressLines.String()},
 		{name: "markdown table", pane: tableLines.String()},
 		{name: "code and comments mentioning end_of_image", pane: codeCitingToken},
+		{name: "128-char zero hex digest", pane: "expected digest: " + strings.Repeat("0", 128) + "\nactual digest:   abcdef123456\n"},
+		{name: "104-char base64 zero-buffer block", pane: "payload: " + strings.Repeat("A", 104) + "=="},
+		{name: "single-character repeated test fixture", pane: "fixture: " + strings.Repeat("a", 128) + "\n"},
+		{
+			name: "user-pasted unspaced repeat embedded in normal output",
+			pane: logLines.String() + "\nfixture: " + strings.Repeat("foobaz", 30) + "\n",
+		},
+		{name: "bare HTML wbr tags spaced", pane: strings.Repeat("<wbr> ", 15)},
+		{name: "bare HTML wbr tags unspaced", pane: strings.Repeat("<wbr>", 15)},
 	}
 
 	for _, tc := range cases {
@@ -158,6 +167,31 @@ func TestExample() {
 			t.Parallel()
 			if reason, _, ok := detectDegenerateOutput(tc.pane); ok {
 				t.Fatalf("detectDegenerateOutput() false positive: reason=%q", reason)
+			}
+		})
+	}
+}
+
+func TestDetectSpecialTokenLoop_ExcludesBareHTMLTags(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		in   string
+		want bool
+	}{
+		{"bare HTML wbr", strings.Repeat("<wbr>", 20), false},
+		{"bare HTML div", strings.Repeat("<div>", 20), false},
+		{"too short underscore tag", strings.Repeat("<a_>", 20), false},
+		{"underscores only", strings.Repeat("<___>", 20), false},
+		{"antigravity end_of_image", strings.Repeat("<end_of_image>", 15), true},
+		{"piped sentinel endoftext", strings.Repeat("<|endoftext|>", 15), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, _, got := detectSpecialTokenLoop(tc.in)
+			if got != tc.want {
+				t.Fatalf("detectSpecialTokenLoop(%q) = %v, want %v", tc.name, got, tc.want)
 			}
 		})
 	}
@@ -179,6 +213,7 @@ func TestRunDegenerateOutputWatchdog_ConsecutiveTicksAndDedup(t *testing.T) {
 		hubMsg   string
 	)
 	reportedCh := make(chan struct{}, 4)
+	paneReadCh := make(chan struct{}, 16)
 
 	cfg := harnessWatchdogConfig{
 		NewTicker: func(time.Duration) (<-chan time.Time, func()) {
@@ -196,8 +231,13 @@ func TestRunDegenerateOutputWatchdog_ConsecutiveTicksAndDedup(t *testing.T) {
 		},
 		PaneSnapshot: func(context.Context) string {
 			mu.Lock()
-			defer mu.Unlock()
-			return pane
+			p := pane
+			mu.Unlock()
+			select {
+			case paneReadCh <- struct{}{}:
+			default:
+			}
+			return p
 		},
 		SetHarnessFailure: func(act state.Activity, reason string, allow func(state.Activity) bool) (bool, error) {
 			mu.Lock()
@@ -229,8 +269,18 @@ func TestRunDegenerateOutputWatchdog_ConsecutiveTicksAndDedup(t *testing.T) {
 		runDegenerateOutputWatchdog(ctx, cfg)
 	}()
 
+	waitPaneRead := func() {
+		t.Helper()
+		select {
+		case <-paneReadCh:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for watchdog pane snapshot")
+		}
+	}
+
 	// Tick 1: first match should not fire yet (needs 2 consecutive ticks).
 	ticks <- time.Now()
+	waitPaneRead()
 	select {
 	case <-reportedCh:
 		t.Fatalf("fired on first matching tick; want confirmation on 2nd tick")
@@ -239,6 +289,7 @@ func TestRunDegenerateOutputWatchdog_ConsecutiveTicksAndDedup(t *testing.T) {
 
 	// Tick 2: second consecutive match fires degenerate_output.
 	ticks <- time.Now()
+	waitPaneRead()
 	select {
 	case <-reportedCh:
 	case <-time.After(2 * time.Second):
@@ -257,29 +308,75 @@ func TestRunDegenerateOutputWatchdog_ConsecutiveTicksAndDedup(t *testing.T) {
 	}
 
 	// Simulate recovery to working while the same stale pane tail is still visible:
-	// stale-tail dedup must prevent re-firing on the same fingerprint.
+	// stale-tail dedup must prevent re-firing on the same fingerprint, even across
+	// a transient empty capture.
 	activity = state.ActivityWorking
 	mu.Unlock()
 
 	ticks <- time.Now()
+	waitPaneRead()
 	ticks <- time.Now()
+	waitPaneRead()
 	select {
 	case <-reportedCh:
 		t.Fatalf("re-fired on identical stale pane fingerprint")
 	case <-time.After(40 * time.Millisecond):
 	}
 
-	// New distinct degenerate burst on the pane should fire again after 2 ticks.
 	mu.Lock()
+	pane = ""
+	mu.Unlock()
+	ticks <- time.Now()
+	waitPaneRead()
+	mu.Lock()
+	pane = strings.Repeat("<end_of_image>", 20)
+	mu.Unlock()
+	ticks <- time.Now()
+	waitPaneRead()
+	ticks <- time.Now()
+	waitPaneRead()
+	select {
+	case <-reportedCh:
+		t.Fatalf("transient empty capture must not reset stale-tail dedup")
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	// Once normal non-empty output replaces the pane tail, stale-tail dedup
+	// resets so a subsequent collapse into the exact same saturated tail
+	// fingerprint fires again after 2 ticks.
+	mu.Lock()
+	pane = "Normal progress: compiled package successfully.\n"
+	mu.Unlock()
+	ticks <- time.Now()
+	waitPaneRead()
+
+	mu.Lock()
+	pane = strings.Repeat("<end_of_image>", 20)
+	mu.Unlock()
+	ticks <- time.Now()
+	waitPaneRead()
+	ticks <- time.Now()
+	waitPaneRead()
+	select {
+	case <-reportedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for re-fire after normal output followed by identical collapse")
+	}
+
+	// New distinct degenerate burst on the pane should also fire again after 2 ticks.
+	mu.Lock()
+	activity = state.ActivityThinking
 	pane = "New turn:\n" + strings.Repeat("<end_of_image>", 25)
 	mu.Unlock()
 
 	ticks <- time.Now()
+	waitPaneRead()
 	ticks <- time.Now()
+	waitPaneRead()
 	select {
 	case <-reportedCh:
 	case <-time.After(2 * time.Second):
-		t.Fatalf("timed out waiting for second degenerate_output report on new burst")
+		t.Fatalf("timed out waiting for third degenerate_output report on new burst")
 	}
 
 	cancel()

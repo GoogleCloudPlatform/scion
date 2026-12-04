@@ -1162,6 +1162,18 @@ func (c waitingClear) clearsHarnessError() bool {
 	return c == clearAnyWaiting || c == clearHarnessError || c == clearModelStart
 }
 
+// clearsDegenerateOutput reports whether an event with clear rule c replaces
+// degenerate_output. Unlike harness_error, an error-free model-end
+// (clearHarnessError) does NOT clear degenerate_output: a collapsed model
+// invocation that triggered the watchdog mid-turn emits PostInvocation
+// (EventModelEnd) when it ends (for example, hitting max output tokens), which
+// is the end of the broken turn rather than genuine new progress. Only genuine
+// new-turn / new-work progress (model-start, tool-start, or isNewWorkEvent)
+// clears degenerate_output.
+func (c waitingClear) clearsDegenerateOutput() bool {
+	return c == clearAnyWaiting || c == clearModelStart
+}
+
 // stickyBlocksUpdate reports whether the activity recorded in info is sticky
 // and must not be overwritten by an event with the given clear rule. Only
 // waiting_for_input and harness_error (see clearsHarnessError) can be
@@ -1177,6 +1189,9 @@ func stickyBlocksUpdate(info map[string]interface{}, clear waitingClear, subagen
 	currentActivity, _ := info["activity"].(string)
 	if !isStickyActivity(currentActivity) {
 		return false, false
+	}
+	if currentActivity == string(state.ActivityDegenerateOutput) {
+		return !clear.clearsDegenerateOutput(), false
 	}
 	if isHarnessFailureActivity(state.Activity(currentActivity)) {
 		return !clear.clearsHarnessError(), false
