@@ -29,6 +29,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/envpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/mcpauth"
 	"github.com/creack/pty"
@@ -41,7 +42,7 @@ const (
 
 	// mcpAuthNonceEnvVar is injected into container-side processes for causal
 	// cleanup without affecting unrelated processes.
-	mcpAuthNonceEnvVar = "SCION_MCP_AUTH_NONCE"
+	mcpAuthNonceEnvVar = envpolicy.MCPAuthNonceEnvVar
 )
 
 // mcpAuthTarget describes the resolved Docker container placement on this broker.
@@ -1027,7 +1028,7 @@ func (e *dockerMCPAuthExecutor) ContainerExists(ctx context.Context, target mcpA
 	return err == nil && strings.TrimSpace(string(out)) == "true"
 }
 
-func (e *dockerMCPAuthExecutor) RunExec(ctx context.Context, target mcpAuthTarget, nonce string, argv []string) (int, string, error) {
+func dockerMCPAuthExecArgs(target mcpAuthTarget, nonce string, argv []string) []string {
 	args := []string{"exec"}
 	if target.ExecUser != "" {
 		args = append(args, "--user", target.ExecUser)
@@ -1035,11 +1036,34 @@ func (e *dockerMCPAuthExecutor) RunExec(ctx context.Context, target mcpAuthTarge
 	if target.WorkDir != "" {
 		args = append(args, "-w", target.WorkDir)
 	}
+	args = append(args, "-e", envpolicy.HookSuppressEnvVar+"=1")
 	if nonce != "" {
 		args = append(args, "-e", mcpAuthNonceEnvVar+"="+nonce)
 	}
 	args = append(args, target.ContainerID)
 	args = append(args, argv...)
+	return args
+}
+
+func dockerMCPAuthLoginPTYArgs(target mcpAuthTarget, nonce string, argv []string) []string {
+	args := []string{"exec", "-it"}
+	if target.ExecUser != "" {
+		args = append(args, "--user", target.ExecUser)
+	}
+	if target.WorkDir != "" {
+		args = append(args, "-w", target.WorkDir)
+	}
+	args = append(args, "-e", envpolicy.HookSuppressEnvVar+"=1")
+	if nonce != "" {
+		args = append(args, "-e", mcpAuthNonceEnvVar+"="+nonce)
+	}
+	args = append(args, target.ContainerID)
+	args = append(args, argv...)
+	return args
+}
+
+func (e *dockerMCPAuthExecutor) RunExec(ctx context.Context, target mcpAuthTarget, nonce string, argv []string) (int, string, error) {
+	args := dockerMCPAuthExecArgs(target, nonce, argv)
 
 	cmd := exec.CommandContext(ctx, target.RuntimeCmd, args...)
 	var out limitedBuffer
@@ -1060,18 +1084,7 @@ func (e *dockerMCPAuthExecutor) RunExec(ctx context.Context, target mcpAuthTarge
 }
 
 func (e *dockerMCPAuthExecutor) StartLoginPTY(ctx context.Context, target mcpAuthTarget, nonce string, argv []string) (mcpAuthLoginProcess, error) {
-	args := []string{"exec", "-it"}
-	if target.ExecUser != "" {
-		args = append(args, "--user", target.ExecUser)
-	}
-	if target.WorkDir != "" {
-		args = append(args, "-w", target.WorkDir)
-	}
-	if nonce != "" {
-		args = append(args, "-e", mcpAuthNonceEnvVar+"="+nonce)
-	}
-	args = append(args, target.ContainerID)
-	args = append(args, argv...)
+	args := dockerMCPAuthLoginPTYArgs(target, nonce, argv)
 
 	// Do not bind cmd to ctx via exec.CommandContext so Terminate can clean up
 	// the container-side process before closing PTY / signaling host docker exec.
