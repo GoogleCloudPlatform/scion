@@ -36,6 +36,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -586,4 +587,239 @@ func TestJiraHardening_YAMLPreservesAllowNonAtlassianAndCloudIDResolutionTrigger
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Eventually(t, func() bool { return sweepHits.Load() >= 1 }, 2*time.Second, 20*time.Millisecond,
 		"resolving empty cloud_id on the same site_url must trigger a prompt sweep")
+}
+
+// TestJiraHealthSweep_PromptRetriesAdvisoryLockAndCoversScheduledFinishAndCrossReplica
+// verifies the retry-based prompt sweep across:
+//  1. A prompt trigger arriving concurrently with a finishing scheduled sweep
+//     that still holds store.LockJiraHealthCheck.
+//  2. Cross-replica contention where another replica holds LockJiraHealthCheck
+//     and does not re-run on site change; the try-lock loser retries and sweeps
+//     the new site once the lock is released.
+//  3. Clean cancellation on scheduler shutdown with no leaked worker goroutine.
+func TestJiraHealthSweep_PromptRetriesAdvisoryLockAndCoversScheduledFinishAndCrossReplica(t *testing.T) {
+	ctx := context.Background()
+	var (
+		lockMu       sync.Mutex
+		lockHeld     bool
+		lockAttempts atomic.Int32
+	)
+	tryAcquireFakeLock := func() (bool, func() error) {
+		lockAttempts.Add(1)
+		lockMu.Lock()
+		defer lockMu.Unlock()
+		if lockHeld {
+			return false, func() error { return nil }
+		}
+		lockHeld = true
+		var once sync.Once
+		return true, func() error {
+			once.Do(func() {
+				lockMu.Lock()
+				lockHeld = false
+				lockMu.Unlock()
+			})
+			return nil
+		}
+	}
+
+	srv, s, wrapped, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnTryAdvisoryLock: func(_ context.Context, key store.AdvisoryLockKey) (bool, func() error, error) {
+				if key == store.LockJiraHealthCheck {
+					ok, rel := tryAcquireFakeLock()
+					return ok, rel, nil
+				}
+				return true, func() error { return nil }, nil
+			},
+		}
+	})
+	fault.Arm()
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+
+	sched := NewScheduler(wrapped, slog.Default())
+	sched.Start(ctx)
+	t.Cleanup(func() {
+		sched.Stop()
+		srv.jiraSweepPromptWg.Wait()
+	})
+
+	srv.mu.Lock()
+	srv.scheduler = sched
+	srv.jiraSweepPacer = jiraapp.NoopPacer{}
+	srv.jiraSweepPromptRetryInitial = 10 * time.Millisecond
+	srv.jiraSweepPromptRetryMax = 25 * time.Millisecond
+	srv.jiraSweepPromptRetryTimeout = 5 * time.Second
+	srv.mu.Unlock()
+
+	cloudA := "11111111-2222-3333-4444-555555555555"
+	cloudB := "22222222-2222-3333-4444-555555555555"
+	var siteAProjectHits atomic.Int32
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/oauth/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "tok-retry", "expires_in": 3600, "scope": "read:jira-work"})
+		case "/ex/jira/" + cloudA + "/rest/api/3/myself", "/ex/jira/" + cloudB + "/rest/api/3/myself":
+			_ = json.NewEncoder(w).Encode(map[string]any{"accountId": "acc-retry", "displayName": "ASA", "active": true})
+		case "/ex/jira/" + cloudA + "/rest/api/3/project/10001":
+			siteAProjectHits.Add(1)
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+	srv.jiraHTTPClient = jiraSweepRedirectClient(ts)
+
+	t0 := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+	asa := &store.JiraServiceAccount{
+		ID: uuid.NewString(), Name: "retry-asa", ClientID: "cid-retry", AccountID: "acc-retry",
+		GrantedScopes: []string{"read:jira-work"},
+		Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK, CheckedAt: &t0},
+	}
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, asa))
+	require.NoError(t, srv.SetJiraASASecret(ctx, asa.ID, JiraASASecretFieldClientSecret, "sec-retry", "admin"))
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "RetryProj", Slug: "retry-proj"}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	require.NoError(t, s.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+		ProjectID: proj.ID, ServiceAccountID: asa.ID, AccessLevel: store.JiraAccessLevelRead,
+	}))
+	_, err := s.MutateJiraProjectLink(ctx, proj.ID, store.JiraProjectLinkMutation{
+		Kind:                     store.JiraLinkMutationBind,
+		ExpectedServiceAccountID: asa.ID,
+		Binding: &store.JiraProjectBinding{
+			ProjectID: proj.ID, CloudID: cloudA, JiraProjectID: "10001", JiraProjectKey: "ENG",
+			VerifiedServiceAccountID: asa.ID,
+		},
+		CheckedAt: t0,
+	})
+	require.NoError(t, err)
+
+	// Subcase 1: Trigger concurrently with a finishing scheduled sweep that
+	// still holds LockJiraHealthCheck (after its RunOnce returned).
+	srv.mu.Lock()
+	srv.config.JiraConfig = JiraServerConfig{SiteURL: "https://site-a.atlassian.net", CloudID: cloudA}
+	srv.mu.Unlock()
+
+	acquired, releaseScheduled := tryAcquireFakeLock()
+	require.True(t, acquired)
+	attemptsBefore := lockAttempts.Load()
+
+	srv.triggerJiraHealthSweepPrompt()
+	// Wait until the prompt worker has attempted and lost TryAdvisoryLock at least once.
+	require.Eventually(t, func() bool { return lockAttempts.Load() > attemptsBefore }, 2*time.Second, 5*time.Millisecond)
+	assert.Equal(t, int32(0), siteAProjectHits.Load(), "prompt sweep must not run while scheduled sweep holds advisory lock")
+
+	// Finishing scheduled sweep releases advisory lock -> prompt worker acquires and sweeps site A.
+	require.NoError(t, releaseScheduled())
+	require.Eventually(t, func() bool {
+		if siteAProjectHits.Load() < 1 {
+			return false
+		}
+		b, bErr := s.GetJiraProjectBinding(ctx, proj.ID, "10001")
+		return bErr == nil && b.LastErrorCode == jiraapp.ErrCodeProjectNotVisible
+	}, 2*time.Second, 15*time.Millisecond, "prompt sweep must retry lock acquisition and sweep site A")
+	srv.jiraSweepPromptWg.Wait()
+
+	// Subcase 2: Cross-replica contention — another replica holds LockJiraHealthCheck
+	// while this replica performs PUT /api/v1/jira?force=true (B -> A). Even though
+	// the remote lock holder does not re-run, this replica retries and sweeps A.
+	srv.mu.Lock()
+	srv.config.JiraConfig = JiraServerConfig{SiteURL: "https://site-b.atlassian.net", CloudID: cloudB}
+	srv.mu.Unlock()
+
+	acquired, releaseRemote := tryAcquireFakeLock()
+	require.True(t, acquired)
+	hitsBefore := siteAProjectHits.Load()
+	attemptsBefore = lockAttempts.Load()
+
+	rec := doJiraSweepAdminReq(t, srv, http.MethodPut, "/api/v1/jira?force=true", map[string]any{
+		"site_url": "https://site-a.atlassian.net",
+		"cloud_id": cloudA,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// Confirm this replica lost TryAdvisoryLock and is retrying.
+	require.Eventually(t, func() bool { return lockAttempts.Load() >= attemptsBefore+2 }, 2*time.Second, 5*time.Millisecond)
+	assert.Equal(t, hitsBefore, siteAProjectHits.Load())
+
+	// Remote replica releases lock -> this replica acquires and sweeps site A.
+	require.NoError(t, releaseRemote())
+	require.Eventually(t, func() bool { return siteAProjectHits.Load() > hitsBefore }, 2*time.Second, 15*time.Millisecond,
+		"try-lock loser replica must retry and sweep site A after remote holder releases lock")
+	srv.jiraSweepPromptWg.Wait()
+
+	// Subcase 3: Shutdown cancels pending retry cleanly with no goroutine leak.
+	acquired, releaseShutdown := tryAcquireFakeLock()
+	require.True(t, acquired)
+	defer func() { _ = releaseShutdown() }()
+	attemptsBefore = lockAttempts.Load()
+
+	srv.triggerJiraHealthSweepPrompt()
+	require.Eventually(t, func() bool { return lockAttempts.Load() > attemptsBefore }, 2*time.Second, 5*time.Millisecond)
+
+	sched.Stop()
+	done := make(chan struct{})
+	go func() {
+		srv.jiraSweepPromptWg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("prompt sweep worker goroutine did not exit promptly on scheduler shutdown")
+	}
+}
+
+// TestJiraHealthSweep_ApplySnapshotTriggersPromptSweep verifies that updating
+// server.jira site_url/cloud_id via ApplySnapshot (PUT /api/v1/admin/server-config)
+// triggers a prompt health sweep when the site has a resolved cloud_id.
+func TestJiraHealthSweep_ApplySnapshotTriggersPromptSweep(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+
+	sched := NewScheduler(s, slog.Default())
+	sched.Start(ctx)
+	t.Cleanup(func() {
+		sched.Stop()
+		srv.jiraSweepPromptWg.Wait()
+	})
+
+	srv.mu.Lock()
+	srv.scheduler = sched
+	srv.jiraSweepPacer = jiraapp.NoopPacer{}
+	srv.mu.Unlock()
+
+	cloudID := "44444444-2222-3333-4444-555555555555"
+	var sweepHits atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/oauth/token" {
+			sweepHits.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "tok-snap", "expires_in": 3600, "scope": "read:jira-work"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"accountId": "acc-snap", "displayName": "ASA", "active": true})
+	}))
+	defer ts.Close()
+	srv.jiraHTTPClient = jiraSweepRedirectClient(ts)
+
+	asa := &store.JiraServiceAccount{ID: uuid.NewString(), Name: "snap-asa", ClientID: "cid-snap", AccountID: "acc-snap"}
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, asa))
+	require.NoError(t, srv.SetJiraASASecret(ctx, asa.ID, JiraASASecretFieldClientSecret, "sec-snap", "admin"))
+
+	ApplySnapshot(srv, Layer1Snapshot{
+		FromOperationalSettings: true,
+		JiraSiteURL:             "https://snap.atlassian.net",
+		JiraCloudID:             cloudID,
+	})
+
+	require.Eventually(t, func() bool { return sweepHits.Load() >= 1 }, 2*time.Second, 20*time.Millisecond,
+		"ApplySnapshot changing server.jira to a resolved site must trigger a prompt sweep")
 }

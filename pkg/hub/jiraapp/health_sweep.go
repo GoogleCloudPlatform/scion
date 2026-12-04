@@ -298,6 +298,13 @@ func (h *HealthSweeper) RunOnce(ctx context.Context) HealthSweepSummary {
 		h.reconcileOrphanSecrets(ctx, liveASAIDs, &summary)
 	}
 
+	// Re-check persisted site cloud_id after the ASA loop and orphan secret
+	// reconciliation (including when the pool has 0 ASAs) so a site change
+	// landing near the end of RunOnce is observed as AbortedSiteChanged.
+	if ctx.Err() == nil && strings.TrimSpace(h.siteConfig(ctx).CloudID) != capturedCloud {
+		summary.AbortedSiteChanged = true
+	}
+
 	return summary
 }
 
@@ -519,9 +526,10 @@ func (h *HealthSweeper) recordASAStatus(
 		summary.ASAsStaleSkipped++
 		return
 	}
-	if state == store.JiraASAStateOK {
+	switch state {
+	case store.JiraASAStateOK:
 		summary.ASAsOK++
-	} else {
+	case store.JiraASAStateAuthFailed:
 		summary.ASAsAuthFailed++
 	}
 }

@@ -3361,14 +3361,18 @@ type Server struct {
 	jiraHealthLock chan struct{}
 	// jiraScheduleMu serializes syncJiraHealthCheckSchedule (acquired before s.mu).
 	jiraScheduleMu sync.Mutex
-	// jiraSweepMu coalesces prompt health-sweep runs triggered by site changes
-	// and prevents overlapping in-process sweeps on SQLite/single-replica hubs.
-	jiraSweepMu           sync.Mutex
-	jiraSweepRunning      bool
-	jiraSweepPending      bool
-	jiraSweepRerun        bool
-	jiraSweepPacer        jiraapp.Pacer
-	jiraOrphanGraceWindow time.Duration
+	// jiraSweepMu coordinates the in-process sweep running flag and the single
+	// coalesced prompt-sweep worker (dirty flag + bounded lock-retry worker).
+	jiraSweepMu                 sync.Mutex
+	jiraSweepRunning            bool
+	jiraSweepPromptDirty        bool
+	jiraSweepPromptWorkerActive bool
+	jiraSweepPromptWg           sync.WaitGroup
+	jiraSweepPromptRetryInitial time.Duration
+	jiraSweepPromptRetryMax     time.Duration
+	jiraSweepPromptRetryTimeout time.Duration
+	jiraSweepPacer              jiraapp.Pacer
+	jiraOrphanGraceWindow       time.Duration
 	// scimNowFn overrides time.Now for SCIM token timestamps (test seam).
 	scimNowFn func() time.Time
 	// githubAppIdentity caches GET /app metadata, subscribed events, and

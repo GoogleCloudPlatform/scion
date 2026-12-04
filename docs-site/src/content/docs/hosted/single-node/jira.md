@@ -258,7 +258,7 @@ When no Jira site with a resolved `cloud_id` is configured (before initial setup
 
 The Hub runs a periodic **Jira health sweep every 6 hours** (coordinated as a cluster singleton across HA replicas under `LockJiraHealthCheck`, where other replicas skip if a sweep is already running) and paces all outbound Atlassian API calls at **≤ 2 req/s** (500 ms minimum spacing, zero burst) to stay within Jira Cloud rate limits. The sweep is a no-op while `hub.jira_integration` is off.
 
-In addition to the 6-hour schedule, connecting or changing the Jira Cloud site via `PUT /api/v1/jira` (when the site has a resolved `cloud_id`) triggers an asynchronous, coalesced **prompt health sweep**.
+In addition to the 6-hour schedule, connecting or changing the Jira Cloud site via `PUT /api/v1/jira` or `PUT /api/v1/admin/server-config` (when the site has a resolved `cloud_id`) triggers an asynchronous, coalesced **prompt health sweep**. If another sweep already holds `LockJiraHealthCheck`, the prompt trigger retries lock acquisition with bounded exponential backoff (up to 30 minutes, canceled cleanly on shutdown) and then sweeps the current persisted site configuration rather than dropping the trigger.
 
 On each run, the sweep:
 

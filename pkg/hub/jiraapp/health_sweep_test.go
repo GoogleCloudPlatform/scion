@@ -445,3 +445,120 @@ func TestIntervalPacer_EnforcesMinimumSpacing(t *testing.T) {
 	elapsed := time.Since(start)
 	assert.GreaterOrEqual(t, elapsed, 45*time.Millisecond, "3 calls at 25ms spacing must take >= ~50ms")
 }
+
+type hookOrphanSecretStore struct {
+	onList func()
+}
+
+func (h *hookOrphanSecretStore) ListJiraASASecrets(_ context.Context) ([]OrphanSecretMeta, error) {
+	if h.onList != nil {
+		h.onList()
+	}
+	return nil, nil
+}
+
+func (h *hookOrphanSecretStore) DeleteJiraASASecret(_ context.Context, _, _ string) error {
+	return nil
+}
+
+func TestHealthSweeper_SiteChangeDuringOrphanReconcileSetsAbortedAndInvalidScopeNotAuthFailed(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Site change landing during orphan-secret reconciliation (both with
+	// ASAs present and with 0 ASAs) must set AbortedSiteChanged=true.
+	for _, numASAs := range []int{0, 1} {
+		name := "with_0_ASAs"
+		if numASAs == 1 {
+			name = "with_1_ASA"
+		}
+		t.Run("site_change_in_orphan_reconcile_"+name, func(t *testing.T) {
+			st := newFakeLinkStore()
+			if numASAs == 1 {
+				asaID := uuid.NewString()
+				st.asas[asaID] = store.JiraServiceAccount{
+					ID: asaID, Name: "asa-1", ClientID: "cid-1", AccountID: "acc-1",
+				}
+			}
+
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/oauth/token" {
+					_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "tok", "expires_in": 3600, "scope": "read:jira-work"})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"accountId": "acc-1", "displayName": "ASA", "active": true})
+			}))
+			defer ts.Close()
+
+			var mu sync.Mutex
+			currentCloud := "cloud-B"
+			sweeper := NewHealthSweeper(HealthSweeperConfig{
+				Store: st,
+				Client: NewClient(ClientConfig{
+					Endpoints:                  Endpoints{AuthURL: ts.URL, APIBaseURL: ts.URL},
+					HTTPClient:                 ts.Client(),
+					AllowNonAtlassianEndpoints: true,
+				}),
+				Credentials: func(context.Context, string) (string, string, error) { return "cid-1", "sec", nil },
+				SiteConfigFunc: func(context.Context) SiteConfig {
+					mu.Lock()
+					defer mu.Unlock()
+					return SiteConfig{SiteURL: "https://acme.atlassian.net", CloudID: currentCloud}
+				},
+				EnabledFunc: func() bool { return true },
+				OrphanSecrets: &hookOrphanSecretStore{
+					onList: func() {
+						mu.Lock()
+						currentCloud = "cloud-A"
+						mu.Unlock()
+					},
+				},
+				Pacer: NoopPacer{},
+			})
+
+			sum := sweeper.RunOnce(ctx)
+			assert.True(t, sum.AbortedSiteChanged, "site change during orphan reconcile must set AbortedSiteChanged")
+		})
+	}
+
+	// 2. invalid_scope on MintToken preserves ASA state and does NOT increment ASAsAuthFailed.
+	t.Run("invalid_scope_not_counted_as_auth_failed", func(t *testing.T) {
+		st := newFakeLinkStore()
+		asaID := uuid.NewString()
+		t0 := time.Date(2026, 12, 4, 1, 0, 0, 0, time.UTC)
+		st.asas[asaID] = store.JiraServiceAccount{
+			ID: asaID, Name: "asa-scope", ClientID: "cid-scope", AccountID: "acc-scope",
+			Status: store.JiraServiceAccountStatus{State: store.JiraASAStateOK, CheckedAt: &t0},
+		}
+
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_scope"}`))
+		}))
+		defer ts.Close()
+
+		now := t0.Add(time.Hour)
+		sweeper := NewHealthSweeper(HealthSweeperConfig{
+			Store: st,
+			Client: NewClient(ClientConfig{
+				Endpoints:                  Endpoints{AuthURL: ts.URL, APIBaseURL: ts.URL},
+				HTTPClient:                 ts.Client(),
+				Now:                        func() time.Time { return now },
+				AllowNonAtlassianEndpoints: true,
+			}),
+			Credentials:    func(context.Context, string) (string, string, error) { return "cid-scope", "sec", nil },
+			SiteConfigFunc: func(context.Context) SiteConfig { return SiteConfig{SiteURL: "https://acme.atlassian.net", CloudID: "cloud-A"} },
+			EnabledFunc:    func() bool { return true },
+			Pacer:          NoopPacer{},
+			Now:            func() time.Time { return now },
+		})
+
+		sum := sweeper.RunOnce(ctx)
+		assert.Equal(t, 0, sum.ASAsAuthFailed, "invalid_scope must not increment ASAsAuthFailed")
+		got, err := st.GetJiraServiceAccount(ctx, asaID)
+		require.NoError(t, err)
+		assert.Equal(t, store.JiraASAStateOK, got.Status.State, "invalid_scope must preserve existing ASA state")
+		assert.Equal(t, ErrCodeInvalidScope, got.Status.LastErrorCode)
+	})
+}
