@@ -42,6 +42,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	trigjira "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/jira"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -1381,4 +1382,179 @@ func TestJiraWebhookIngress_TransientASAPoolErrorReturns500(t *testing.T) {
 	events, err = rawStore.ListTriggerEvents(ctx, store.TriggerEventFilter{ProjectID: proj.ID}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
 	assert.Len(t, events.Items, 1, "self-actor delivery must not enqueue a second event")
+}
+
+type jiraWebhookFaultSecretBackend struct {
+	secret.SecretBackend
+	getMetaFn func(ctx context.Context, key, scope, scopeID string) (*secret.SecretMeta, error)
+}
+
+func (f *jiraWebhookFaultSecretBackend) GetMeta(ctx context.Context, key, scope, scopeID string) (*secret.SecretMeta, error) {
+	if f.getMetaFn != nil {
+		return f.getMetaFn(ctx, key, scope, scopeID)
+	}
+	return f.SecretBackend.GetMeta(ctx, key, scope, scopeID)
+}
+
+func TestJiraWebhookIngress_TransientSecretBackendErrorsReturn500(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	backendErr := errors.New("secret backend unavailable")
+
+	postSigned := func(srv *Server, secretVal, deliveryID string) *httptest.ResponseRecorder {
+		body := makeJiraIssuePayload(now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/jira", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(trigjira.HeaderSignature, signJiraPayload(secretVal, body))
+		req.Header.Set(trigjira.HeaderWebhookIdentifier, deliveryID)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	for _, tc := range []struct {
+		name     string
+		faultErr error
+	}{
+		{name: "store_error", faultErr: backendErr},
+		{name: "context_canceled", faultErr: context.Canceled},
+	} {
+		t.Run("secretBackend_GetMeta_precheck/"+tc.name, func(t *testing.T) {
+			srv, s := testServer(t)
+			setExperimentOverrides(t, srv, map[string]bool{
+				experiments.Triggers:        true,
+				experiments.JiraIntegration: true,
+				experiments.JiraTriggers:    true,
+			})
+			srv.jiraWebhookIngress.nowFn = func() time.Time { return now }
+			srv.jiraNowFn = func() time.Time { return now }
+			srv.config.JiraConfig = JiraServerConfig{
+				SiteURL:         testJiraSiteURL,
+				CloudID:         testJiraCloudID,
+				WebhooksEnabled: true,
+			}
+			localBackend := secret.NewLocalBackendWithCipher(s, srv.hubID, srv.cipher)
+			fb := &jiraWebhookFaultSecretBackend{SecretBackend: localBackend}
+			srv.SetSecretBackend(fb)
+			require.NoError(t, srv.setHubSecret(ctx, JiraSecretWebhookSecret, testJiraWebhookSecret, "Jira webhook signing secret", "admin"))
+
+			fb.getMetaFn = func(ctx context.Context, key, scope, scopeID string) (*secret.SecretMeta, error) {
+				if key == JiraSecretWebhookSecret {
+					return nil, tc.faultErr
+				}
+				return localBackend.GetMeta(ctx, key, scope, scopeID)
+			}
+
+			rec := postSigned(srv, testJiraWebhookSecret, "deliv-meta-precheck-"+tc.name)
+			assert.Equal(t, http.StatusInternalServerError, rec.Code,
+				"transient GetMeta error on pre-check must return 500 (not 503), got %d: %s", rec.Code, rec.Body.String())
+		})
+
+		t.Run("secretBackend_GetMeta_previous_expiry/"+tc.name, func(t *testing.T) {
+			srv, s := testServer(t)
+			setExperimentOverrides(t, srv, map[string]bool{
+				experiments.Triggers:        true,
+				experiments.JiraIntegration: true,
+				experiments.JiraTriggers:    true,
+			})
+			srv.jiraWebhookIngress.nowFn = func() time.Time { return now }
+			srv.jiraNowFn = func() time.Time { return now }
+			srv.config.JiraConfig = JiraServerConfig{
+				SiteURL:         testJiraSiteURL,
+				CloudID:         testJiraCloudID,
+				WebhooksEnabled: true,
+			}
+			localBackend := secret.NewLocalBackendWithCipher(s, srv.hubID, srv.cipher)
+			fb := &jiraWebhookFaultSecretBackend{SecretBackend: localBackend}
+			srv.SetSecretBackend(fb)
+			require.NoError(t, srv.setHubSecret(ctx, JiraSecretWebhookSecret, testJiraWebhookSecret, "Jira webhook signing secret", "admin"))
+			require.NoError(t, srv.setHubSecret(ctx, JiraSecretWebhookSecretPrevious, "prev-secret-val", formatJiraPreviousSecretDescription(now.Add(time.Hour)), "admin"))
+
+			fb.getMetaFn = func(ctx context.Context, key, scope, scopeID string) (*secret.SecretMeta, error) {
+				if key == JiraSecretWebhookSecretPrevious {
+					return nil, tc.faultErr
+				}
+				return localBackend.GetMeta(ctx, key, scope, scopeID)
+			}
+
+			rec := postSigned(srv, "prev-secret-val", "deliv-meta-prev-"+tc.name)
+			assert.Equal(t, http.StatusInternalServerError, rec.Code,
+				"transient GetMeta error on _PREVIOUS expiry must return 500 (not 401), got %d: %s", rec.Code, rec.Body.String())
+		})
+
+		t.Run("store_GetSecret_precheck/"+tc.name, func(t *testing.T) {
+			var failKey atomic.Value
+			failKey.Store("")
+			srv, _, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+				return &hubstorefakes.HookStore{
+					Store: inner,
+					Fault: f,
+					OnGetSecret: func(ctx context.Context, key, scope, scopeID string) (*store.Secret, error) {
+						if k, _ := failKey.Load().(string); k != "" && key == k {
+							return nil, tc.faultErr
+						}
+						return inner.GetSecret(ctx, key, scope, scopeID)
+					},
+				}
+			})
+			srv.SetSecretBackend(nil)
+			setExperimentOverrides(t, srv, map[string]bool{
+				experiments.Triggers:        true,
+				experiments.JiraIntegration: true,
+				experiments.JiraTriggers:    true,
+			})
+			srv.jiraWebhookIngress.nowFn = func() time.Time { return now }
+			srv.jiraNowFn = func() time.Time { return now }
+			srv.config.JiraConfig = JiraServerConfig{
+				SiteURL:         testJiraSiteURL,
+				CloudID:         testJiraCloudID,
+				WebhooksEnabled: true,
+			}
+			require.NoError(t, srv.setHubSecret(ctx, JiraSecretWebhookSecret, testJiraWebhookSecret, "Jira webhook signing secret", "admin"))
+
+			failKey.Store(JiraSecretWebhookSecret)
+			fault.Arm()
+			rec := postSigned(srv, testJiraWebhookSecret, "deliv-store-precheck-"+tc.name)
+			assert.Equal(t, http.StatusInternalServerError, rec.Code,
+				"transient store GetSecret error on pre-check must return 500 (not 503), got %d: %s", rec.Code, rec.Body.String())
+		})
+
+		t.Run("store_GetSecret_previous_expiry/"+tc.name, func(t *testing.T) {
+			var failKey atomic.Value
+			failKey.Store("")
+			srv, _, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+				return &hubstorefakes.HookStore{
+					Store: inner,
+					Fault: f,
+					OnGetSecret: func(ctx context.Context, key, scope, scopeID string) (*store.Secret, error) {
+						if k, _ := failKey.Load().(string); k != "" && key == k {
+							return nil, tc.faultErr
+						}
+						return inner.GetSecret(ctx, key, scope, scopeID)
+					},
+				}
+			})
+			srv.SetSecretBackend(nil)
+			setExperimentOverrides(t, srv, map[string]bool{
+				experiments.Triggers:        true,
+				experiments.JiraIntegration: true,
+				experiments.JiraTriggers:    true,
+			})
+			srv.jiraWebhookIngress.nowFn = func() time.Time { return now }
+			srv.jiraNowFn = func() time.Time { return now }
+			srv.config.JiraConfig = JiraServerConfig{
+				SiteURL:         testJiraSiteURL,
+				CloudID:         testJiraCloudID,
+				WebhooksEnabled: true,
+			}
+			require.NoError(t, srv.setHubSecret(ctx, JiraSecretWebhookSecret, testJiraWebhookSecret, "Jira webhook signing secret", "admin"))
+			require.NoError(t, srv.setHubSecret(ctx, JiraSecretWebhookSecretPrevious, "prev-secret-val", formatJiraPreviousSecretDescription(now.Add(time.Hour)), "admin"))
+
+			failKey.Store(JiraSecretWebhookSecretPrevious)
+			fault.Arm()
+			rec := postSigned(srv, "prev-secret-val", "deliv-store-prev-"+tc.name)
+			assert.Equal(t, http.StatusInternalServerError, rec.Code,
+				"transient store GetSecret error on _PREVIOUS expiry must return 500 (not 401), got %d: %s", rec.Code, rec.Body.String())
+		})
+	}
 }

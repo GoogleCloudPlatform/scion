@@ -1497,28 +1497,19 @@ func TestCredentialInjectorNeutralDispatchGuard(t *testing.T) {
 // defeated.
 func TestCredentialInjectorNeutralDispatchGuard_NegativeControls(t *testing.T) {
 	root := findModuleRoot(t)
-	dispPath := filepath.Join(root, "pkg", "hub", "httpdispatcher.go")
-	baseSrc, err := os.ReadFile(dispPath)
-	require.NoError(t, err)
 
 	t.Run("M1_OwnProjectToken_fails_compile", func(t *testing.T) {
-		m1Appendix := `
-func rogueM1OwnProjectToken(injRes CredentialInjectionRunResult) []string {
-	return []string{injRes.OwnProjectToken(githubCredentialProvider)}
-}
-`
-		cfg := &packages.Config{
-			Mode:  packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
-			Dir:   root,
-			Tests: false,
-			Overlay: map[string][]byte{
-				dispPath: append(append([]byte(nil), baseSrc...), []byte(m1Appendix)...),
-			},
+		pkgs := loadHubAndTriggerPackages(t, root, nil)
+		var hubPkg *packages.Package
+		for _, p := range pkgs {
+			if p.PkgPath == hubPkgPath {
+				hubPkg = p
+				break
+			}
 		}
-		pkgs, loadErr := packages.Load(cfg, "./pkg/hub")
-		require.NoError(t, loadErr)
-		require.Len(t, pkgs, 1)
-		assert.NotEmpty(t, pkgs[0].Errors, "M1 mutant calling OwnProjectToken must fail to type-check")
+		require.NotNil(t, hubPkg, "pkg/hub not found in loaded packages")
+		err := types.CheckExpr(hubPkg.Fset, hubPkg.Types, token.NoPos, "CredentialInjectionRunResult{}.OwnProjectToken(githubCredentialProvider)", &types.Info{})
+		assert.Error(t, err, "M1 mutant calling OwnProjectToken must fail to type-check")
 	})
 
 	t.Run("M1_const_alias_M4_method_value_M5_direct_registry_register_O2_direct_injector_type", func(t *testing.T) {

@@ -76,6 +76,7 @@ type HookStore struct {
 	OnListJiraProjectBindings                          func(ctx context.Context, projectID string) ([]store.JiraProjectBinding, error)
 	OnListJiraProjectBindingsByCloud                   func(ctx context.Context, cloudID string) ([]store.JiraProjectBinding, error)
 	OnListJiraServiceAccounts                          func(ctx context.Context) ([]store.JiraServiceAccount, error)
+	OnGetSecret                                        func(ctx context.Context, key, scope, scopeID string) (*store.Secret, error)
 	OnDeleteUser                                       func(ctx context.Context, id string) error
 	OnTransitionRuleProposalStatus                     func(ctx context.Context, id, fromStatus, toStatus string, tr store.RuleProposalTransition) (*store.RuleProposal, bool, error)
 	OnTryAdvisoryLock                                  func(ctx context.Context, key store.AdvisoryLockKey) (bool, func() error, error)
@@ -1189,4 +1190,11 @@ func (h *HookStore) ListJiraServiceAccounts(ctx context.Context) ([]store.JiraSe
 		return h.OnListJiraServiceAccounts(ctx)
 	}
 	return h.Store.ListJiraServiceAccounts(ctx)
+}
+
+func (h *HookStore) GetSecret(ctx context.Context, key, scope, scopeID string) (*store.Secret, error) {
+	if h.OnGetSecret != nil && h.Fault.Active() {
+		return h.OnGetSecret(ctx, key, scope, scopeID)
+	}
+	return h.Store.GetSecret(ctx, key, scope, scopeID)
 }
