@@ -79,6 +79,9 @@ export class ScionTimezonePicker extends LitElement {
   /** Disabled state. */
   @property({ type: Boolean }) disabled = false;
 
+  /** Size of the search input, as on Shoelace inputs. */
+  @property() size: 'small' | 'medium' | 'large' = 'medium';
+
   /** Current zone value. Empty string means the empty entry, if any. */
   @property() value = '';
 
@@ -345,6 +348,7 @@ export class ScionTimezonePicker extends LitElement {
       <div class="timezone-search-container">
         <sl-input
           label=${this.label}
+          size=${this.size}
           placeholder=${this.placeholder}
           value=${this.searchQuery}
           type="text"

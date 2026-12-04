@@ -657,3 +657,13 @@ describe('create mode: GCP identity inherited placeholder', () => {
     );
   });
 });
+
+describe('create layout', () => {
+  it('keeps the tabbed layout: no edit cards and medium-size controls', async () => {
+    const el = await mount();
+    expect(el.shadowRoot!.querySelector('section.group.card')).toBeNull();
+    expect(el.shadowRoot!.querySelector('.fields')).toBeNull();
+    const gcp = el.shadowRoot!.querySelector('#input-gcp_identity');
+    if (gcp) expect(gcp.getAttribute('size')).toBe('medium');
+  });
+});

@@ -1129,3 +1129,31 @@ describe('GCP identity in edit mode', () => {
     expect(el.collectTopLevel()).toEqual({});
   });
 });
+
+describe('edit layout', () => {
+  it('renders each section as a card whose fields sit in a .fields grid', async () => {
+    const el = await mount('running');
+    const sections = Array.from(el.shadowRoot!.querySelectorAll<HTMLElement>('section.group'));
+    expect(sections.length).toBeGreaterThan(0);
+    for (const section of sections) {
+      expect(section.classList.contains('card')).toBe(true);
+      const grid = section.querySelector(':scope > .fields');
+      expect(grid).not.toBeNull();
+      expect(grid!.querySelectorAll('.field').length).toBeGreaterThan(0);
+    }
+  });
+
+  it('tags each field with its control so long controls can span the grid row', async () => {
+    const el = await mount('running');
+    expect(field(el, 'name').dataset.control).toBe('name');
+    expect(el.shadowRoot!.querySelector('.field[data-control="env"]')).not.toBeNull();
+  });
+
+  it('renders the timezone picker and GCP identity select at the small size, like the other inputs', async () => {
+    const el = await mount('running');
+    const picker = el.shadowRoot!.querySelector('.field[data-control="timezone"] scion-timezone-picker');
+    expect(picker).not.toBeNull();
+    expect(picker!.getAttribute('size')).toBe('small');
+    expect(el.shadowRoot!.querySelector('#input-gcp_identity')!.getAttribute('size')).toBe('small');
+  });
+});
