@@ -792,3 +792,40 @@ func TestClassifyAgents_InFlightStartClaimAndLaunchAreTransitioning(t *testing.T
 		t.Fatalf("running = %v, want empty", cls.running)
 	}
 }
+
+// TestService_PreserveDirConflictBetweenPreflightAndClaim verifies that if a
+// shared directory matching mig.PreserveAs is declared on the project between
+// preflight and claim, execute fails cleanly with preserve_dir_conflict and
+// leaves the workspace untouched.
+func TestService_PreserveDirConflictBetweenPreflightAndClaim(t *testing.T) {
+	ctx := context.Background()
+	ms := newMemStore()
+	tmp := t.TempDir()
+	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+
+	projSnap := *proj
+	ms.onCreateClaim = func() {
+		ms.mu.Lock()
+		defer ms.mu.Unlock()
+		ms.projects[proj.ID].SharedDirs = append(ms.projects[proj.ID].SharedDirs, api.SharedDir{
+			Name:     "orig-workspace",
+			ReadOnly: false,
+		})
+	}
+	res, err := svc.Start(ctx, &projSnap, "u1", Request{
+		TargetMode: "clone-per-agent",
+		GitRemote:  "https://github.com/org/repo",
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if res.Migration.State != store.WorkspaceMigrationStateFailed || res.Migration.ErrorCode != CheckPreserveDirConflict {
+		t.Fatalf("state=%q code=%q, want failed/%s", res.Migration.State, res.Migration.ErrorCode, CheckPreserveDirConflict)
+	}
+	if _, statErr := os.Stat(filepath.Join(tmp, "projects", proj.ID, "workspace", "hello.txt")); statErr != nil {
+		t.Fatalf("workspace moved despite preserve_dir_conflict: %v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(tmp, "projects", proj.ID, "shared-dirs", "orig-workspace")); !os.IsNotExist(statErr) {
+		t.Fatalf("preserve destination should not exist, statErr=%v", statErr)
+	}
+}
