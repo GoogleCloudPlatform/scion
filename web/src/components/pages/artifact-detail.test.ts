@@ -1130,11 +1130,125 @@ describe('artifact page', () => {
     expect(el.shadowRoot!.querySelector('.meta')!.textContent).toContain(
       'Owner: metrics-agent (agent)'
     );
+    const ownerLink = el.shadowRoot!.querySelector('.meta a.owner-agent-link');
+    expect(ownerLink).not.toBeNull();
+    expect(ownerLink!.getAttribute('href')).toBe('/agents/agent-1');
+    expect(ownerLink!.getAttribute('aria-label')).toBe('metrics-agent (agent)');
+    expect(ownerLink!.textContent!.trim()).toBe('metrics-agent');
+    const robotIcon = ownerLink!.querySelector('sl-icon[name="robot"]');
+    expect(robotIcon).not.toBeNull();
+    expect(robotIcon!.getAttribute('aria-hidden')).toBe('true');
     expect(el.shadowRoot!.querySelector('.untrusted-bar')!.textContent).toContain(
       'Content published by metrics-agent (agent)'
     );
     const history = el.shadowRoot!.querySelector('sl-tab-panel[name="history"] tbody tr')!;
     expect(history.textContent).toContain('Jane Doe');
+  });
+
+  it('renders agent owner with robot icon and agent detail link, and degrades gracefully for deleted, missing, and user owners (ptone/scion#10981)', async () => {
+    // 1. Live agent owner with URI-encodable ref
+    const agentMeta = artifact('notes.md', 'text/markdown');
+    agentMeta.artifact.ownerKind = 'agent';
+    agentMeta.artifact.ownerRef = 'agent/special id';
+    mockFetch(agentMeta);
+    const inner = globalThis.fetch as unknown as (
+      i: RequestInfo | URL,
+      n?: RequestInit
+    ) => Promise<Response>;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestUrl(input);
+        if (url === `/api/v1/agents/${encodeURIComponent('agent/special id')}`) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ name: 'release-bot' }), { status: 200 })
+          );
+        }
+        if (url === '/api/v1/users/u-42') {
+          return Promise.resolve(
+            new Response(JSON.stringify({ displayName: 'Alex Rivera' }), { status: 200 })
+          );
+        }
+        return inner(input, init);
+      })
+    );
+    let el = await mount(true);
+    const ownerMeta = el.shadowRoot!.querySelector('.meta .owner-meta')!;
+    const link = ownerMeta.querySelector('a.owner-agent-link')!;
+    expect(link).not.toBeNull();
+    expect(link.getAttribute('href')).toBe('/agents/agent%2Fspecial%20id');
+    expect(link.getAttribute('aria-label')).toBe('release-bot (agent)');
+    expect(link.textContent!.trim()).toBe('release-bot');
+    const icon = link.querySelector('sl-icon');
+    expect(icon?.getAttribute('name')).toBe('robot');
+    expect(icon?.getAttribute('aria-hidden')).toBe('true');
+    expect(ownerMeta.textContent).toContain('Owner: release-bot (agent)');
+    el.remove();
+
+    // 2. Deleted agent owner: keeps struck-through non-link display and owner-deleted badge
+    resetPrincipalNames();
+    const deletedMeta = artifact('notes.md', 'text/markdown');
+    deletedMeta.artifact.ownerKind = 'agent';
+    deletedMeta.artifact.ownerRef = '9d0e1f2a-3b4c-4d5e-8f6a-7b8c9d0e1f2a';
+    deletedMeta.artifact.ownerDeleted = true;
+    mockFetch(deletedMeta);
+    el = await mount(true);
+    const deletedOwnerMeta = el.shadowRoot!.querySelector('.meta .owner-meta')!;
+    expect(deletedOwnerMeta.querySelector('a.owner-agent-link')).toBeNull();
+    expect(deletedOwnerMeta.querySelector('sl-icon[name="robot"]')).toBeNull();
+    expect(deletedOwnerMeta.querySelector('.owner-gone')?.textContent).toBe('9d0e1f2a…');
+    expect(deletedOwnerMeta.textContent).toContain('Owner: 9d0e1f2a… (agent)');
+    expect(el.shadowRoot!.querySelector('sl-badge.owner-deleted')).not.toBeNull();
+    el.remove();
+
+    // 3. Missing/whitespace agent ref: returns Unknown early without querying names or emitting a link
+    resetPrincipalNames();
+    for (const emptyRef of ['', '   ']) {
+      const missingMeta = artifact('notes.md', 'text/markdown');
+      missingMeta.artifact.ownerKind = 'agent';
+      missingMeta.artifact.ownerRef = emptyRef;
+      mockFetch(missingMeta);
+      el = await mount(true);
+      const priv = el as unknown as { names: Map<string, string> };
+      const spyNames = new Map<string, string>([[`agent:${emptyRef}`, 'should-not-match']]);
+      const getSpy = vi.spyOn(spyNames, 'get');
+      priv.names = spyNames;
+      await el.updateComplete;
+      const missingOwnerMeta = el.shadowRoot!.querySelector('.meta .owner-meta')!;
+      expect(missingOwnerMeta.querySelector('a')).toBeNull();
+      expect(missingOwnerMeta.querySelector('sl-icon[name="robot"]')).not.toBeNull();
+      expect(missingOwnerMeta.textContent).toContain('Owner: Unknown (agent)');
+      expect(missingOwnerMeta.textContent).not.toContain('should-not-match');
+      expect(getSpy).not.toHaveBeenCalledWith(`agent:${emptyRef}`);
+      el.remove();
+    }
+
+    // 4. Human user owner: renders as before (no robot icon, no agent link)
+    resetPrincipalNames();
+    const userMeta = artifact('notes.md', 'text/markdown');
+    userMeta.artifact.ownerKind = 'user';
+    userMeta.artifact.ownerRef = 'u-42';
+    mockFetch(userMeta);
+    const userInner = globalThis.fetch as unknown as (
+      i: RequestInfo | URL,
+      n?: RequestInit
+    ) => Promise<Response>;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        if (requestUrl(input) === '/api/v1/users/u-42') {
+          return Promise.resolve(
+            new Response(JSON.stringify({ displayName: 'Alex Rivera' }), { status: 200 })
+          );
+        }
+        return userInner(input, init);
+      })
+    );
+    el = await mount(true);
+    const userOwnerMeta = el.shadowRoot!.querySelector('.meta .owner-meta')!;
+    expect(userOwnerMeta.querySelector('a')).toBeNull();
+    expect(userOwnerMeta.querySelector('sl-icon[name="robot"]')).toBeNull();
+    expect(userOwnerMeta.textContent).toContain('Owner: Alex Rivera');
   });
 
   it('forgets the HTML view timer when the page reloads', async () => {
