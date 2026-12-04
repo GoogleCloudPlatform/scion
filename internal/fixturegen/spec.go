@@ -664,6 +664,16 @@ func Spec() []TableFixture {
 				"created": baseTime, "expires_at": baseTime.Add(90 * 24 * time.Hour), "revoked": false,
 			},
 		}},
+		{Table: "project_workspace_migration", Rows: []row{
+			{
+				"id": "5d000000-0000-0000-0000-000000000001", "project_id": projectID,
+				"from_mode": "shared-plain", "to_mode": "clone-per-agent",
+				"git_remote": "github.com/org/repo", "default_branch": "main",
+				"preserve_as": "orig-workspace", "state": "completed", "step": "completed",
+				"reincarnate_scope": "none", "initiator_id": userID,
+				"created_at": baseTime, "updated_at": baseTime, "completed_at": baseTime,
+			},
+		}},
 		{Table: "api_keys", Rows: []row{
 			{ // NULL expires_at / last_used optionals
 				"id": "a9000000-0000-0000-0000-000000000001", "user_id": userID, "name": "legacy-key",
