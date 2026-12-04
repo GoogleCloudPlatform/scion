@@ -370,8 +370,8 @@ func TestService_ReincarnateBatch_AllScopeAndStateGuards(t *testing.T) {
 		t.Fatalf("seen=%v state=%q", seen, after.State)
 	}
 
-	// State guards: reincarnating -> ErrReincarnationInProgress; failed -> ErrMigrationNotCommitted.
-	ms.migrations["m-reinc"] = &store.ProjectWorkspaceMigration{ID: "m-reinc", ProjectID: proj.ID, State: store.WorkspaceMigrationStateReincarnating}
+	// State guards: fresh reincarnating -> ErrReincarnationInProgress; failed -> ErrMigrationNotCommitted.
+	ms.migrations["m-reinc"] = &store.ProjectWorkspaceMigration{ID: "m-reinc", ProjectID: proj.ID, State: store.WorkspaceMigrationStateReincarnating, UpdatedAt: fixedNow}
 	if _, err := svc.ReincarnateBatch(ctx, proj, "m-reinc", ReincarnateRequest{}); !errors.Is(err, ErrReincarnationInProgress) {
 		t.Fatalf("reincarnating guard err = %v, want ErrReincarnationInProgress", err)
 	}
@@ -382,5 +382,243 @@ func TestService_ReincarnateBatch_AllScopeAndStateGuards(t *testing.T) {
 	ms.migrations["m-other"] = &store.ProjectWorkspaceMigration{ID: "m-other", ProjectID: "other-proj", State: store.WorkspaceMigrationStateCompleted}
 	if _, err := svc.ReincarnateBatch(ctx, proj, "m-other", ReincarnateRequest{}); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("wrong project guard err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestService_ReincarnateBatch_ConcurrentOnlyOneWins(t *testing.T) {
+	ctx := context.Background()
+	ms := newMemStore()
+	tmp := t.TempDir()
+	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+	svc.deps.SyncExecution = false
+
+	fixedNow := time.Date(2026, 12, 4, 6, 0, 0, 0, time.UTC)
+	svc.deps.Now = func() time.Time { return fixedNow }
+
+	ms.agents["a1"] = &store.Agent{ID: "a1", Slug: "alpha", ProjectID: proj.ID, Phase: string(state.PhaseStopped)}
+	mig := &store.ProjectWorkspaceMigration{
+		ID:          "mig-concurrent",
+		ProjectID:   proj.ID,
+		State:       store.WorkspaceMigrationStateCompleted,
+		Step:        store.WorkspaceMigrationStateCompleted,
+		CompletedAt: &fixedNow,
+		UpdatedAt:   fixedNow,
+	}
+	ms.migrations[mig.ID] = mig
+
+	release := make(chan struct{})
+	var batchCalls atomic.Int32
+	svc.deps.Reincarnator = &fakeReincarnator{
+		fn: func(_ context.Context, ag store.Agent, _ string) ReincarnateResult {
+			batchCalls.Add(1)
+			<-release
+			return ReincarnateResult{
+				ReincarnationID: "reinc-" + ag.ID,
+				Outcome:         store.WorkspaceMigrationReincarnationOutcomeCompleted,
+			}
+		},
+	}
+
+	const callers = 5
+	startCh := make(chan struct{})
+	var wins, inProgress atomic.Int32
+	var wg sync.WaitGroup
+	for range callers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-startCh
+			_, err := svc.ReincarnateBatch(ctx, proj, mig.ID, ReincarnateRequest{Scope: ReincarnateScopeAll})
+			if err == nil {
+				wins.Add(1)
+			} else if errors.Is(err, ErrReincarnationInProgress) {
+				inProgress.Add(1)
+			} else {
+				t.Errorf("unexpected error: %v", err)
+			}
+		}()
+	}
+	close(startCh)
+	wg.Wait()
+	close(release)
+
+	// Wait for the single winning background batch to settle.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		cur, _ := ms.GetProjectWorkspaceMigration(ctx, mig.ID)
+		if cur != nil && cur.State == store.WorkspaceMigrationStateCompleted {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if wins.Load() != 1 || inProgress.Load() != callers-1 {
+		t.Fatalf("concurrent ReincarnateBatch: wins=%d inProgress=%d, want 1 and %d", wins.Load(), inProgress.Load(), callers-1)
+	}
+	if batchCalls.Load() != 1 {
+		t.Fatalf("reincarnator invoked %d times, want 1", batchCalls.Load())
+	}
+}
+
+func TestService_ReincarnateBatch_AbandonedRowTakenOver(t *testing.T) {
+	ctx := context.Background()
+	ms := newMemStore()
+	tmp := t.TempDir()
+	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+
+	fixedNow := time.Date(2026, 12, 4, 6, 30, 0, 0, time.UTC)
+	svc.deps.Now = func() time.Time { return fixedNow }
+	svc.deps.ReincarnateStaleAfter = 11 * time.Minute
+
+	ms.agents["a1"] = &store.Agent{ID: "a1", Slug: "alpha", ProjectID: proj.ID, Phase: string(state.PhaseStopped)}
+	completedAt := fixedNow.Add(-20 * time.Minute)
+	ms.migrations["m-abandoned"] = &store.ProjectWorkspaceMigration{
+		ID:          "m-abandoned",
+		ProjectID:   proj.ID,
+		State:       store.WorkspaceMigrationStateReincarnating,
+		Step:        store.WorkspaceMigrationStateReincarnating,
+		CompletedAt: &completedAt,
+		UpdatedAt:   fixedNow.Add(-15 * time.Minute), // older than 11m
+	}
+
+	svc.deps.Reincarnator = &fakeReincarnator{
+		fn: func(_ context.Context, ag store.Agent, _ string) ReincarnateResult {
+			return ReincarnateResult{ReincarnationID: "reinc-recovered-" + ag.ID, Outcome: store.WorkspaceMigrationReincarnationOutcomeCompleted}
+		},
+	}
+
+	after, err := svc.ReincarnateBatch(ctx, proj, "m-abandoned", ReincarnateRequest{Scope: ReincarnateScopeAll})
+	if err != nil {
+		t.Fatalf("ReincarnateBatch takeover err = %v, want nil", err)
+	}
+	if after.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("state after takeover = %q, want completed", after.State)
+	}
+	if len(after.Reincarnations) != 1 || after.Reincarnations[0].ReincarnationID != "reinc-recovered-a1" {
+		t.Fatalf("reincarnations = %+v", after.Reincarnations)
+	}
+}
+
+func TestService_BatchReincarnate_PanicRecovery(t *testing.T) {
+	ctx := context.Background()
+	ms := newMemStore()
+	tmp := t.TempDir()
+	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+	svc.deps.SupportedRunningRuntimes = map[string]bool{"docker": true}
+
+	fixedNow := time.Date(2026, 12, 4, 6, 0, 0, 0, time.UTC)
+	svc.deps.Now = func() time.Time { return fixedNow }
+
+	ms.agents["a1"] = &store.Agent{ID: "a1", Slug: "alpha", ProjectID: proj.ID, Phase: string(state.PhaseRunning), Runtime: "docker", StartedAt: fixedNow.Add(-time.Hour)}
+	ms.agents["a2"] = &store.Agent{ID: "a2", Slug: "boom", ProjectID: proj.ID, Phase: string(state.PhaseRunning), Runtime: "docker", StartedAt: fixedNow.Add(-time.Hour)}
+	ms.agents["a3"] = &store.Agent{ID: "a3", Slug: "charlie", ProjectID: proj.ID, Phase: string(state.PhaseRunning), Runtime: "docker", StartedAt: fixedNow.Add(-time.Hour)}
+
+	svc.deps.Reincarnator = &fakeReincarnator{
+		fn: func(_ context.Context, ag store.Agent, _ string) ReincarnateResult {
+			if ag.ID == "a2" {
+				panic("simulated worker crash")
+			}
+			return ReincarnateResult{ReincarnationID: "reinc-" + ag.ID, Outcome: store.WorkspaceMigrationReincarnationOutcomeCompleted}
+		},
+	}
+
+	res, err := svc.Start(ctx, proj, "user-1", Request{
+		TargetMode:  "clone-per-agent",
+		GitRemote:   "https://github.com/org/repo",
+		Reincarnate: ReincarnateScopeRunning,
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if res.Migration.State != store.WorkspaceMigrationStateCompletedWithWarnings {
+		t.Fatalf("state = %q, want completed_with_warnings", res.Migration.State)
+	}
+	if !strings.Contains(res.Migration.ErrorDetail, "boom") {
+		t.Fatalf("errorDetail = %q, want mention of boom", res.Migration.ErrorDetail)
+	}
+	byID := map[string]store.WorkspaceMigrationReincarnation{}
+	for _, r := range res.Migration.Reincarnations {
+		byID[r.AgentID] = r
+	}
+	if byID["a1"].Outcome != store.WorkspaceMigrationReincarnationOutcomeCompleted ||
+		byID["a3"].Outcome != store.WorkspaceMigrationReincarnationOutcomeCompleted {
+		t.Fatalf("sibling agents did not complete: %+v", byID)
+	}
+	if byID["a2"].Outcome != store.WorkspaceMigrationReincarnationOutcomeFailed ||
+		!strings.Contains(byID["a2"].Detail, "simulated worker crash") {
+		t.Fatalf("panicking agent entry = %+v, want failed with panic detail", byID["a2"])
+	}
+}
+
+func TestService_ReincarnateBatch_AggregateOutcomeAcrossBatches(t *testing.T) {
+	ctx := context.Background()
+	ms := newMemStore()
+	tmp := t.TempDir()
+	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+	svc.deps.SupportedRunningRuntimes = map[string]bool{"docker": true}
+
+	fixedNow := time.Date(2026, 12, 4, 6, 0, 0, 0, time.UTC)
+	svc.deps.Now = func() time.Time { return fixedNow }
+
+	ms.agents["a1"] = &store.Agent{ID: "a1", Slug: "alpha", ProjectID: proj.ID, Phase: string(state.PhaseRunning), Runtime: "docker", StartedAt: fixedNow.Add(-time.Hour)}
+	ms.agents["a2"] = &store.Agent{ID: "a2", Slug: "beta", ProjectID: proj.ID, Phase: string(state.PhaseRunning), Runtime: "docker", StartedAt: fixedNow.Add(-time.Hour)}
+
+	// Batch 1: alpha succeeds, beta fails -> completed_with_warnings.
+	svc.deps.Reincarnator = &fakeReincarnator{
+		fn: func(_ context.Context, ag store.Agent, _ string) ReincarnateResult {
+			if ag.ID == "a2" {
+				return ReincarnateResult{ReincarnationID: "r-fail", Outcome: store.WorkspaceMigrationReincarnationOutcomeFailed, Detail: "start failed"}
+			}
+			ms.mu.Lock()
+			ms.agents[ag.ID].StartedAt = fixedNow.Add(time.Second)
+			ms.mu.Unlock()
+			return ReincarnateResult{ReincarnationID: "r-a1", Outcome: store.WorkspaceMigrationReincarnationOutcomeCompleted}
+		},
+	}
+	res, err := svc.Start(ctx, proj, "user-1", Request{
+		TargetMode:  "clone-per-agent",
+		GitRemote:   "https://github.com/org/repo",
+		Reincarnate: ReincarnateScopeRunning,
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if res.Migration.State != store.WorkspaceMigrationStateCompletedWithWarnings {
+		t.Fatalf("batch 1 state = %q, want completed_with_warnings", res.Migration.State)
+	}
+
+	// Stop beta so batch 2 (scope=running) does not target beta.
+	ms.mu.Lock()
+	ms.agents["a2"].Phase = string(state.PhaseStopped)
+	ms.mu.Unlock()
+
+	// Batch 2 (scope=running, 0 targets): beta's latest outcome is still failed,
+	// so state must remain completed_with_warnings (not flip to completed).
+	afterBatch2, err := svc.ReincarnateBatch(ctx, proj, res.Migration.ID, ReincarnateRequest{Scope: ReincarnateScopeRunning})
+	if err != nil {
+		t.Fatalf("batch 2: %v", err)
+	}
+	if afterBatch2.State != store.WorkspaceMigrationStateCompletedWithWarnings {
+		t.Fatalf("batch 2 state = %q, want completed_with_warnings (beta still failed)", afterBatch2.State)
+	}
+	if !strings.Contains(afterBatch2.ErrorDetail, "beta") {
+		t.Fatalf("batch 2 errorDetail = %q, want mention of beta", afterBatch2.ErrorDetail)
+	}
+
+	// Batch 3 (scope=all): beta succeeds -> all latest outcomes are completed -> state becomes completed.
+	svc.deps.Reincarnator = &fakeReincarnator{
+		fn: func(_ context.Context, ag store.Agent, _ string) ReincarnateResult {
+			return ReincarnateResult{ReincarnationID: "r-retry-" + ag.ID, Outcome: store.WorkspaceMigrationReincarnationOutcomeCompleted}
+		},
+	}
+	afterBatch3, err := svc.ReincarnateBatch(ctx, proj, res.Migration.ID, ReincarnateRequest{Scope: ReincarnateScopeAll})
+	if err != nil {
+		t.Fatalf("batch 3: %v", err)
+	}
+	if afterBatch3.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("batch 3 state = %q, want completed", afterBatch3.State)
+	}
+	if afterBatch3.ErrorCode != "" || afterBatch3.ErrorDetail != "" {
+		t.Fatalf("batch 3 errors not cleared: code=%q detail=%q", afterBatch3.ErrorCode, afterBatch3.ErrorDetail)
 	}
 }

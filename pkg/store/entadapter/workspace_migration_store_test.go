@@ -19,12 +19,15 @@ package entadapter_test
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectworkspacemigration"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
@@ -477,5 +480,96 @@ func TestProjectWorkspaceMigrationStore_LeaseAndReconcilerOps(t *testing.T) {
 		ctx, mig.ID, store.WorkspaceMigrationStateRollingBack, "replica-b", &newExp, nil, "", "",
 	); err != nil || ok {
 		t.Fatalf("second TransitionNeedsAttention = (%v, %v), want (false, nil)", ok, err)
+	}
+}
+
+func TestProjectWorkspaceMigrationStore_StartReincarnationCASAndRecovery(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+
+	proj := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "CAS Reincarnate Project",
+		Slug: "cas-reinc-proj",
+	}
+	if err := cs.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	mig := &store.ProjectWorkspaceMigration{
+		ProjectID:        proj.ID,
+		FromMode:         string(store.SharingModeSharedPlain),
+		ToMode:           string(store.SharingModeClonePerAgent),
+		GitRemote:        "https://github.com/org/repo",
+		DefaultBranch:    "main",
+		PreserveAs:       "orig-workspace",
+		State:            store.WorkspaceMigrationStateCompleted,
+		Step:             store.WorkspaceMigrationStateCompleted,
+		ReincarnateScope: "none",
+		CompletedAt:      &now,
+	}
+	if err := cs.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+		t.Fatalf("CreateProjectWorkspaceMigration: %v", err)
+	}
+
+	// Wrong project returns ErrNotFound.
+	if _, err := cs.StartProjectWorkspaceMigrationReincarnation(ctx, uuid.New().String(), mig.ID, "running", now.Add(-time.Hour)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("wrong project err = %v, want ErrNotFound", err)
+	}
+
+	// 5 concurrent CAS attempts: exactly 1 must win and 4 must get ErrVersionConflict.
+	const callers = 5
+	var wins, conflicts atomic.Int32
+	startCh := make(chan struct{})
+	var wg sync.WaitGroup
+	for range callers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-startCh
+			_, err := cs.StartProjectWorkspaceMigrationReincarnation(ctx, proj.ID, mig.ID, "running", time.Now().UTC().Add(-11*time.Minute))
+			if err == nil {
+				wins.Add(1)
+			} else if errors.Is(err, store.ErrVersionConflict) {
+				conflicts.Add(1)
+			} else {
+				t.Errorf("unexpected CAS error: %v", err)
+			}
+		}()
+	}
+	close(startCh)
+	wg.Wait()
+
+	if wins.Load() != 1 || conflicts.Load() != callers-1 {
+		t.Fatalf("concurrent CAS: wins=%d conflicts=%d, want 1 and %d", wins.Load(), conflicts.Load(), callers-1)
+	}
+
+	// Fresh reincarnating row must reject takeover with ErrVersionConflict.
+	if _, err := cs.StartProjectWorkspaceMigrationReincarnation(ctx, proj.ID, mig.ID, "all", time.Now().UTC().Add(-11*time.Minute)); !errors.Is(err, store.ErrVersionConflict) {
+		t.Fatalf("fresh reincarnating takeover err = %v, want ErrVersionConflict", err)
+	}
+
+	// Backdate updated_at directly to simulate a crashed/abandoned batch older than staleBefore.
+	migUID := uuid.MustParse(mig.ID)
+	abandonedAt := time.Now().UTC().Add(-20 * time.Minute).Truncate(time.Microsecond)
+	if _, err := client.ProjectWorkspaceMigration.Update().
+		Where(projectworkspacemigration.IDEQ(migUID)).
+		SetUpdatedAt(abandonedAt).
+		Save(ctx); err != nil {
+		t.Fatalf("backdate updated_at: %v", err)
+	}
+
+	// Abandoned reincarnating row must be taken over cleanly via the same CAS.
+	recovered, err := cs.StartProjectWorkspaceMigrationReincarnation(ctx, proj.ID, mig.ID, "all", time.Now().UTC().Add(-11*time.Minute))
+	if err != nil {
+		t.Fatalf("abandoned reincarnating takeover err = %v, want nil", err)
+	}
+	if recovered.State != store.WorkspaceMigrationStateReincarnating || recovered.ReincarnateScope != "all" {
+		t.Fatalf("recovered = %+v, want reincarnating/all", recovered)
+	}
+	if !recovered.UpdatedAt.After(abandonedAt) {
+		t.Fatalf("recovered.UpdatedAt = %v, want > %v", recovered.UpdatedAt, abandonedAt)
 	}
 }

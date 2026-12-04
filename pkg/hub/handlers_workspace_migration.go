@@ -313,25 +313,45 @@ func (b *bufferedResponseWriter) Header() http.Header         { return b.header 
 func (b *bufferedResponseWriter) WriteHeader(statusCode int)  { b.status = statusCode }
 func (b *bufferedResponseWriter) Write(p []byte) (int, error) { return b.body.Write(p) }
 
-func extractAPIErrorMessage(body []byte, status int) string {
+func extractAPIError(body []byte, status int) (code, msg string) {
 	var envelope struct {
 		Error struct {
+			Code    string `json:"code"`
 			Message string `json:"message"`
 		} `json:"error"`
+		Code    string `json:"code"`
 		Message string `json:"message"`
 	}
 	if err := json.Unmarshal(body, &envelope); err == nil {
-		if envelope.Error.Message != "" {
-			return envelope.Error.Message
+		code = envelope.Error.Code
+		if code == "" {
+			code = envelope.Code
 		}
-		if envelope.Message != "" {
-			return envelope.Message
+		msg = envelope.Error.Message
+		if msg == "" {
+			msg = envelope.Message
+		}
+		if msg != "" {
+			return code, msg
 		}
 	}
 	if txt := strings.TrimSpace(string(body)); txt != "" {
-		return txt
+		return code, txt
 	}
-	return http.StatusText(status)
+	return code, http.StatusText(status)
+}
+
+// classifyReincarnateHTTPError maps a non-202 response from
+// handleReincarnateAgent to a batch outcome. Only caller-permission denials
+// (HTTP 403 with ErrCodeForbidden or empty code) are classified as "skipped";
+// non-permission 403s such as broker_policy.admin_managed_only and
+// identity_assign_denied are genuine reincarnation failures.
+func classifyReincarnateHTTPError(status int, body []byte) (outcome, detail string) {
+	code, msg := extractAPIError(body, status)
+	if status == http.StatusForbidden && (code == "" || code == ErrCodeForbidden) {
+		return store.WorkspaceMigrationReincarnationOutcomeSkipped, msg
+	}
+	return store.WorkspaceMigrationReincarnationOutcomeFailed, msg
 }
 
 // hubAgentReincarnator adapts Server.handleReincarnateAgent to
@@ -370,16 +390,11 @@ func (r *hubAgentReincarnator) ReincarnateAgent(ctx context.Context, agent store
 	bw := newBufferedResponseWriter()
 	r.srv.handleReincarnateAgent(bw, req, agent.ID)
 
-	if bw.status == http.StatusForbidden {
-		return workspacemigrate.ReincarnateResult{
-			Outcome: store.WorkspaceMigrationReincarnationOutcomeSkipped,
-			Detail:  extractAPIErrorMessage(bw.body.Bytes(), bw.status),
-		}
-	}
 	if bw.status != http.StatusAccepted {
+		outcome, detail := classifyReincarnateHTTPError(bw.status, bw.body.Bytes())
 		return workspacemigrate.ReincarnateResult{
-			Outcome: store.WorkspaceMigrationReincarnationOutcomeFailed,
-			Detail:  extractAPIErrorMessage(bw.body.Bytes(), bw.status),
+			Outcome: outcome,
+			Detail:  detail,
 		}
 	}
 

@@ -147,6 +147,7 @@ func (m *memMigrationStore) UpdateProjectWorkspaceMigration(_ context.Context, m
 		return store.ErrNotFound
 	}
 	cp := *mig
+	cp.Reincarnations = append([]store.WorkspaceMigrationReincarnation(nil), mig.Reincarnations...)
 	m.migrations[mig.ID] = &cp
 	return nil
 }
@@ -278,6 +279,30 @@ func (m *memMigrationStore) TransitionNeedsAttentionWorkspaceMigration(_ context
 	mig.ErrorDetail = errorDetail
 	cp := *mig
 	return &cp, true, nil
+}
+
+func (m *memMigrationStore) StartProjectWorkspaceMigrationReincarnation(_ context.Context, projectID, migrationID, scope string, staleBefore time.Time) (*store.ProjectWorkspaceMigration, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mig, ok := m.migrations[migrationID]
+	if !ok || mig.ProjectID != projectID {
+		return nil, store.ErrNotFound
+	}
+	allowed := mig.State == store.WorkspaceMigrationStateCompleted ||
+		mig.State == store.WorkspaceMigrationStateCompletedWithWarnings ||
+		(mig.State == store.WorkspaceMigrationStateReincarnating && !staleBefore.IsZero() && mig.UpdatedAt.Before(staleBefore))
+	if !allowed {
+		return nil, store.ErrVersionConflict
+	}
+	mig.State = store.WorkspaceMigrationStateReincarnating
+	mig.Step = store.WorkspaceMigrationStateReincarnating
+	mig.ReincarnateScope = scope
+	mig.ErrorCode = ""
+	mig.ErrorDetail = ""
+	mig.UpdatedAt = time.Now().UTC().Truncate(time.Microsecond)
+	cp := *mig
+	cp.Reincarnations = append([]store.WorkspaceMigrationReincarnation(nil), mig.Reincarnations...)
+	return &cp, nil
 }
 
 func (m *memMigrationStore) CommitProjectWorkspaceMigration(_ context.Context, in store.WorkspaceMigrationCommitInput) (*store.Project, *store.ProjectWorkspaceMigration, error) {

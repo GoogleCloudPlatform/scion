@@ -211,4 +211,13 @@ type ProjectWorkspaceMigrationStore interface {
 	// agent's applied_config (Workspace="", GitClone=AgentGitClone, Branch="");
 	// and transitions the migration row to FinalState (releasing the claim).
 	CommitProjectWorkspaceMigration(ctx context.Context, in WorkspaceMigrationCommitInput) (*Project, *ProjectWorkspaceMigration, error)
+
+	// StartProjectWorkspaceMigrationReincarnation atomically transitions
+	// migrationID (belonging to projectID) into the "reincarnating" state when
+	// it is currently "completed" or "completed_with_warnings", or when it is
+	// in "reincarnating" with updated_at strictly before staleBefore (crash
+	// recovery for an abandoned batch). Returns ErrNotFound if no matching
+	// migration exists for projectID, or ErrVersionConflict if the CAS
+	// predicate did not match.
+	StartProjectWorkspaceMigrationReincarnation(ctx context.Context, projectID, migrationID, scope string, staleBefore time.Time) (*ProjectWorkspaceMigration, error)
 }

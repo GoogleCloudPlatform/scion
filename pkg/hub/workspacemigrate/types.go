@@ -42,6 +42,12 @@ const (
 	// reincarnations (design §1 step 5).
 	DefaultReincarnateConcurrency = 4
 
+	// DefaultReincarnateStaleAfter is the age after which a row left in
+	// "reincarnating" without an updated_at bump (e.g. after a hub crash) is
+	// considered abandoned and eligible for takeover by a new batch. Exceeds
+	// the per-agent reincarnation wait timeout (10m) plus margin.
+	DefaultReincarnateStaleAfter = 11 * time.Minute
+
 	DefaultLeaseTTL           = 30 * time.Second
 	DefaultLeaseRenewInterval = 10 * time.Second
 )
@@ -281,6 +287,10 @@ type Deps struct {
 	// ReincarnateConcurrency caps concurrent agent reincarnations; defaults to
 	// DefaultReincarnateConcurrency (4) when <= 0.
 	ReincarnateConcurrency int
+	// ReincarnateStaleAfter is the age after which a row stuck in "reincarnating"
+	// is treated as abandoned for CAS takeover; defaults to
+	// DefaultReincarnateStaleAfter (11m) when <= 0.
+	ReincarnateStaleAfter time.Duration
 	// SupportedRunningRuntimes is the allowlist of agent runtimes verified to
 	// survive an in-place directory rename while running (§3). If nil,
 	// DefaultSupportedRunningRuntimes() is used.

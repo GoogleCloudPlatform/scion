@@ -716,3 +716,67 @@ func (s *ProjectWorkspaceMigrationStore) CommitProjectWorkspaceMigration(ctx con
 	}
 	return proj, mig, nil
 }
+
+// StartProjectWorkspaceMigrationReincarnation atomically transitions a
+// committed migration (or an abandoned reincarnating migration whose updated_at
+// predates staleBefore) into the "reincarnating" state via a single conditional
+// UPDATE.
+func (s *ProjectWorkspaceMigrationStore) StartProjectWorkspaceMigrationReincarnation(ctx context.Context, projectID, migrationID, scope string, staleBefore time.Time) (*store.ProjectWorkspaceMigration, error) {
+	projUID, err := parseUUID(projectID)
+	if err != nil {
+		return nil, store.ErrNotFound
+	}
+	migUID, err := parseUUID(migrationID)
+	if err != nil {
+		return nil, store.ErrNotFound
+	}
+
+	statePred := projectworkspacemigration.StateIn(
+		store.WorkspaceMigrationStateCompleted,
+		store.WorkspaceMigrationStateCompletedWithWarnings,
+	)
+	if !staleBefore.IsZero() {
+		cutoff := staleBefore.UTC().Truncate(time.Microsecond)
+		statePred = projectworkspacemigration.Or(
+			statePred,
+			projectworkspacemigration.And(
+				projectworkspacemigration.StateEQ(store.WorkspaceMigrationStateReincarnating),
+				projectworkspacemigration.UpdatedAtLT(cutoff),
+			),
+		)
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	affected, err := s.client.ProjectWorkspaceMigration.Update().
+		Where(
+			projectworkspacemigration.IDEQ(migUID),
+			projectworkspacemigration.ProjectIDEQ(projUID),
+			statePred,
+		).
+		SetState(store.WorkspaceMigrationStateReincarnating).
+		SetStep(store.WorkspaceMigrationStateReincarnating).
+		SetReincarnateScope(scope).
+		SetErrorCode("").
+		SetErrorDetail("").
+		SetUpdatedAt(now).
+		Save(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	if affected == 0 {
+		row, getErr := s.client.ProjectWorkspaceMigration.Get(ctx, migUID)
+		if getErr != nil {
+			return nil, mapError(getErr)
+		}
+		if row.ProjectID != projUID {
+			return nil, store.ErrNotFound
+		}
+		return nil, store.ErrVersionConflict
+	}
+
+	row, err := s.client.ProjectWorkspaceMigration.Get(ctx, migUID)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return workspaceMigrationFromEnt(row), nil
+}

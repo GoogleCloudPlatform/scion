@@ -2808,3 +2808,55 @@ func TestProjectWorkspaceMigration_BatchReincarnate(t *testing.T) {
 		t.Fatalf("agForeign after admin batch reincarnate: gen=%d err=%v, want 2", agForeignAfter.Generation, err)
 	}
 }
+
+func TestClassifyReincarnateHTTPError_NonPermission403IsFailed(t *testing.T) {
+	cases := []struct {
+		name        string
+		status      int
+		body        string
+		wantOutcome string
+	}{
+		{
+			name:        "caller permission forbidden code is skipped",
+			status:      http.StatusForbidden,
+			body:        `{"error":{"code":"` + ErrCodeForbidden + `","message":"missing agent.lifecycle"}}`,
+			wantOutcome: store.WorkspaceMigrationReincarnationOutcomeSkipped,
+		},
+		{
+			name:        "caller permission empty code 403 is skipped",
+			status:      http.StatusForbidden,
+			body:        `{"message":"forbidden"}`,
+			wantOutcome: store.WorkspaceMigrationReincarnationOutcomeSkipped,
+		},
+		{
+			name:        "broker policy admin_managed_only 403 is failed",
+			status:      http.StatusForbidden,
+			body:        `{"error":{"code":"` + ErrCodeBrokerPolicyAdminManagedOnly + `","message":"broker is admin-managed only"}}`,
+			wantOutcome: store.WorkspaceMigrationReincarnationOutcomeFailed,
+		},
+		{
+			name:        "identity_assign_denied 403 is failed",
+			status:      http.StatusForbidden,
+			body:        `{"error":{"code":"` + ErrCodeIdentityAssignDenied + `","message":"GCP service account not admissible"}}`,
+			wantOutcome: store.WorkspaceMigrationReincarnationOutcomeFailed,
+		},
+		{
+			name:        "conflict 409 is failed",
+			status:      http.StatusConflict,
+			body:        `{"error":{"code":"conflict","message":"already pending"}}`,
+			wantOutcome: store.WorkspaceMigrationReincarnationOutcomeFailed,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			outcome, detail := classifyReincarnateHTTPError(tc.status, []byte(tc.body))
+			if outcome != tc.wantOutcome {
+				t.Fatalf("outcome = %q, want %q (detail=%q)", outcome, tc.wantOutcome, detail)
+			}
+			if detail == "" {
+				t.Fatal("expected non-empty detail")
+			}
+		})
+	}
+}

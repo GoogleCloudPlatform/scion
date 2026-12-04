@@ -16,8 +16,10 @@ package workspacemigrate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -66,6 +68,13 @@ func (s *Service) reincarnateConcurrency() int {
 		return s.deps.ReincarnateConcurrency
 	}
 	return DefaultReincarnateConcurrency
+}
+
+func (s *Service) reincarnateStaleAfter() time.Duration {
+	if s.deps.ReincarnateStaleAfter > 0 {
+		return s.deps.ReincarnateStaleAfter
+	}
+	return DefaultReincarnateStaleAfter
 }
 
 func migrationCommitCutoff(mig *store.ProjectWorkspaceMigration) time.Time {
@@ -122,6 +131,10 @@ func (s *Service) PopulateStaleAgents(ctx context.Context, mig *store.ProjectWor
 
 // ReincarnateBatch runs a post-commit batch reincarnation for an already
 // committed migration (POST /api/v1/projects/{id}/workspace-migrations/{mid}/reincarnate).
+// The transition into "reincarnating" uses an atomic compare-and-set in the
+// store so concurrent requests cannot both run, while an abandoned
+// "reincarnating" row (updated_at older than ReincarnateStaleAfter) can be
+// recovered.
 func (s *Service) ReincarnateBatch(ctx context.Context, project *store.Project, migrationID string, req ReincarnateRequest) (*store.ProjectWorkspaceMigration, error) {
 	if project == nil {
 		return nil, store.ErrNotFound
@@ -131,29 +144,20 @@ func (s *Service) ReincarnateBatch(ctx context.Context, project *store.Project, 
 		return nil, err
 	}
 
-	mig, err := s.deps.Migrations.GetProjectWorkspaceMigration(ctx, migrationID)
+	staleBefore := s.now().Add(-s.reincarnateStaleAfter())
+	mig, err := s.deps.Migrations.StartProjectWorkspaceMigrationReincarnation(ctx, project.ID, migrationID, scope, staleBefore)
 	if err != nil {
+		if errors.Is(err, store.ErrVersionConflict) {
+			cur, getErr := s.deps.Migrations.GetProjectWorkspaceMigration(ctx, migrationID)
+			if getErr == nil && cur != nil {
+				if cur.State == store.WorkspaceMigrationStateReincarnating {
+					return nil, ErrReincarnationInProgress
+				}
+				return nil, fmt.Errorf("%w: migration is in state %q", ErrMigrationNotCommitted, cur.State)
+			}
+			return nil, ErrReincarnationInProgress
+		}
 		return nil, err
-	}
-	if mig == nil || mig.ProjectID != project.ID {
-		return nil, store.ErrNotFound
-	}
-
-	switch mig.State {
-	case store.WorkspaceMigrationStateReincarnating:
-		return nil, ErrReincarnationInProgress
-	case store.WorkspaceMigrationStateCompleted, store.WorkspaceMigrationStateCompletedWithWarnings:
-	default:
-		return nil, fmt.Errorf("%w: migration is in state %q", ErrMigrationNotCommitted, mig.State)
-	}
-
-	mig.State = store.WorkspaceMigrationStateReincarnating
-	mig.Step = store.WorkspaceMigrationStateReincarnating
-	mig.ReincarnateScope = scope
-	mig.ErrorCode = ""
-	mig.ErrorDetail = ""
-	if err := s.deps.Migrations.UpdateProjectWorkspaceMigration(ctx, mig); err != nil {
-		return nil, fmt.Errorf("transition migration to reincarnating: %w", err)
 	}
 
 	if s.deps.SyncExecution {
@@ -176,8 +180,27 @@ func (s *Service) ReincarnateBatch(ctx context.Context, project *store.Project, 
 
 // runReincarnating executes design §1 step 5: reincarnates every agent in scope
 // with a bounded concurrency limit (default 4), recording each outcome from its
-// reincarnation record. It never rolls back the migration.
+// reincarnation record. It never rolls back the migration, recovers panics in
+// both the orchestrator and per-agent workers, and derives the final state
+// (completed vs completed_with_warnings) from the latest outcome per agent
+// across all recorded reincarnations.
 func (s *Service) runReincarnating(ctx context.Context, mig *store.ProjectWorkspaceMigration, scope string) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("workspace migration: panic in batch reincarnation orchestrator",
+				"migration_id", mig.ID, "project_id", mig.ProjectID,
+				"panic", r, "stack", string(debug.Stack()))
+			mig.State = store.WorkspaceMigrationStateCompletedWithWarnings
+			mig.Step = store.WorkspaceMigrationStateCompletedWithWarnings
+			mig.ErrorCode = "reincarnation_panic"
+			mig.ErrorDetail = fmt.Sprintf("panic during batch reincarnation: %v", r)
+			if uErr := s.deps.Migrations.UpdateProjectWorkspaceMigration(ctx, mig); uErr != nil {
+				slog.Error("workspace migration: failed to persist panic recovery state",
+					"migration_id", mig.ID, "project_id", mig.ProjectID, "error", uErr)
+			}
+		}
+	}()
+
 	agents, err := s.listAllProjectAgents(ctx, mig.ProjectID)
 	if err != nil {
 		mig.State = store.WorkspaceMigrationStateCompletedWithWarnings
@@ -205,69 +228,47 @@ func (s *Service) runReincarnating(ctx context.Context, mig *store.ProjectWorksp
 	}
 	sortAgentsDeterministically(targets)
 
-	if len(targets) == 0 {
-		mig.State = store.WorkspaceMigrationStateCompleted
-		mig.Step = store.WorkspaceMigrationStateCompleted
-		mig.ErrorCode = ""
-		mig.ErrorDetail = ""
-		if uErr := s.deps.Migrations.UpdateProjectWorkspaceMigration(ctx, mig); uErr != nil {
-			slog.Error("workspace migration: failed to persist completed state after empty reincarnation batch",
-				"migration_id", mig.ID, "project_id", mig.ProjectID, "error", uErr)
+	if len(targets) > 0 {
+		concurrency := s.reincarnateConcurrency()
+		sem := make(chan struct{}, concurrency)
+
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+
+		for _, ag := range targets {
+			wg.Add(1)
+			go func(target store.Agent) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+
+				slug := target.Slug
+				if slug == "" {
+					slug = target.ID
+				}
+				res := s.callReincarnatorSafely(ctx, mig, target, HandoffNote(mig.PreserveAs, slug))
+
+				entry := store.WorkspaceMigrationReincarnation{
+					AgentID:         target.ID,
+					ReincarnationID: res.ReincarnationID,
+					Outcome:         res.Outcome,
+					Detail:          res.Detail,
+				}
+
+				mu.Lock()
+				upsertReincarnationEntry(mig, entry)
+				// Best-effort live progress persistence while reincarnating.
+				_ = s.deps.Migrations.UpdateProjectWorkspaceMigration(ctx, mig)
+				mu.Unlock()
+			}(ag)
 		}
-		return
+		wg.Wait()
 	}
 
-	concurrency := s.reincarnateConcurrency()
-	sem := make(chan struct{}, concurrency)
-
-	var mu sync.Mutex
-	var failedAgents []string
-	var wg sync.WaitGroup
-
-	for _, ag := range targets {
-		wg.Add(1)
-		go func(target store.Agent) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-
-			slug := target.Slug
-			if slug == "" {
-				slug = target.ID
-			}
-			var res ReincarnateResult
-			if s.deps.Reincarnator == nil {
-				res = ReincarnateResult{
-					Outcome: store.WorkspaceMigrationReincarnationOutcomeFailed,
-					Detail:  "reincarnate service unavailable",
-				}
-			} else {
-				res = s.deps.Reincarnator.ReincarnateAgent(ctx, target, HandoffNote(mig.PreserveAs, slug))
-				if res.Outcome == "" {
-					res.Outcome = store.WorkspaceMigrationReincarnationOutcomeFailed
-				}
-			}
-
-			entry := store.WorkspaceMigrationReincarnation{
-				AgentID:         target.ID,
-				ReincarnationID: res.ReincarnationID,
-				Outcome:         res.Outcome,
-				Detail:          res.Detail,
-			}
-
-			mu.Lock()
-			upsertReincarnationEntry(mig, entry)
-			if res.Outcome == store.WorkspaceMigrationReincarnationOutcomeFailed {
-				failedAgents = append(failedAgents, slug)
-			}
-			// Best-effort live progress persistence while reincarnating.
-			_ = s.deps.Migrations.UpdateProjectWorkspaceMigration(ctx, mig)
-			mu.Unlock()
-		}(ag)
-	}
-	wg.Wait()
-
-	sort.Strings(failedAgents)
+	// Derive final state from the latest outcome per agent across all recorded
+	// reincarnations (including earlier batches whose failures have not yet been
+	// resolved).
+	failedAgents := collectFailedReincarnationAgents(mig.Reincarnations, agents)
 	if len(failedAgents) > 0 {
 		mig.State = store.WorkspaceMigrationStateCompletedWithWarnings
 		mig.Step = store.WorkspaceMigrationStateCompletedWithWarnings
@@ -283,6 +284,59 @@ func (s *Service) runReincarnating(ctx context.Context, mig *store.ProjectWorksp
 		slog.Error("workspace migration: failed to persist final reincarnation state",
 			"migration_id", mig.ID, "project_id", mig.ProjectID, "state", mig.State, "error", uErr)
 	}
+}
+
+func (s *Service) callReincarnatorSafely(ctx context.Context, mig *store.ProjectWorkspaceMigration, target store.Agent, handoff string) (res ReincarnateResult) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("workspace migration: panic in per-agent reincarnation worker",
+				"migration_id", mig.ID, "project_id", mig.ProjectID, "agent_id", target.ID,
+				"panic", r, "stack", string(debug.Stack()))
+			res = ReincarnateResult{
+				Outcome: store.WorkspaceMigrationReincarnationOutcomeFailed,
+				Detail:  fmt.Sprintf("panic during reincarnation: %v", r),
+			}
+		}
+	}()
+	if s.deps.Reincarnator == nil {
+		return ReincarnateResult{
+			Outcome: store.WorkspaceMigrationReincarnationOutcomeFailed,
+			Detail:  "reincarnate service unavailable",
+		}
+	}
+	res = s.deps.Reincarnator.ReincarnateAgent(ctx, target, handoff)
+	if res.Outcome == "" {
+		res.Outcome = store.WorkspaceMigrationReincarnationOutcomeFailed
+	}
+	return res
+}
+
+// collectFailedReincarnationAgents returns the sorted display names (slug if
+// available, else agent ID) for every agent whose latest recorded reincarnation
+// outcome is "failed".
+func collectFailedReincarnationAgents(entries []store.WorkspaceMigrationReincarnation, agents []store.Agent) []string {
+	slugByID := make(map[string]string, len(agents))
+	for _, ag := range agents {
+		if ag.Slug != "" {
+			slugByID[ag.ID] = ag.Slug
+		}
+	}
+	latestByAgent := make(map[string]string, len(entries))
+	for _, e := range entries {
+		latestByAgent[e.AgentID] = e.Outcome
+	}
+	var failed []string
+	for agentID, outcome := range latestByAgent {
+		if outcome == store.WorkspaceMigrationReincarnationOutcomeFailed {
+			label := slugByID[agentID]
+			if label == "" {
+				label = agentID
+			}
+			failed = append(failed, label)
+		}
+	}
+	sort.Strings(failed)
+	return failed
 }
 
 func upsertReincarnationEntry(mig *store.ProjectWorkspaceMigration, entry store.WorkspaceMigrationReincarnation) {
