@@ -1508,7 +1508,9 @@ func TestCredentialInjectorNeutralDispatchGuard_NegativeControls(t *testing.T) {
 			}
 		}
 		require.NotNil(t, hubPkg, "pkg/hub not found in loaded packages")
-		err := types.CheckExpr(hubPkg.Fset, hubPkg.Types, token.NoPos, "CredentialInjectionRunResult{}.OwnProjectToken(githubCredentialProvider)", &types.Info{})
+		expr, parseErr := parser.ParseExpr("CredentialInjectionRunResult{}.OwnProjectToken(githubCredentialProvider)")
+		require.NoError(t, parseErr)
+		err := types.CheckExpr(hubPkg.Fset, hubPkg.Types, token.NoPos, expr, &types.Info{})
 		assert.Error(t, err, "M1 mutant calling OwnProjectToken must fail to type-check")
 	})
 
