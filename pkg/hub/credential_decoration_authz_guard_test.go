@@ -86,7 +86,7 @@ var decorationGuardAllowed = map[string]bool{
 	"internal/principal/identity_credential.go:(CredentialDecoration).IsZero":       true,
 	"internal/principal/identity_credential.go:(CredentialDecoration).LogValue":     true,
 	"internal/principal/identity_credential.go:(CredentialDecoration).Clone":        true,
-	"credential_decoration.go:CredentialDecorationFromContext":                      true,
+	"authz_decision_audit.go:CredentialDecorationFromContext":                       true,
 
 	// E.2a (ptone/scion#2127, plan §3.1-§3.3): these are rendering/audit
 	// builders, not authorization decisions — they read decoration to log or
