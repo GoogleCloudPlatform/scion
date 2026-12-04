@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/metadata"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/services"
 	"github.com/GoogleCloudPlatform/scion/pkg/stagedsecrets"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 )
 
@@ -1533,6 +1534,6 @@ func TestRunInit_InContainerIgnoresFirewallPolicyEnv(t *testing.T) {
 		t.Fatal("expected runInitFirewall to be called")
 	}
 	if len(gotExtraEnv) != 0 {
-		t.Fatalf("in-container runInitFirewall received extraEnv = %v, want empty (call site B must ignore SCION_INIT_FIREWALL_*)", gotExtraEnv)
+		t.Fatalf("in-container runInitFirewall received extraEnv = %s, want empty (call site B must ignore SCION_INIT_FIREWALL_*)", testutil.FormatEnvSlice(gotExtraEnv))
 	}
 }

@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // Tests for the template env layer (ptone/scion#4524 rework): a template's
@@ -389,7 +390,7 @@ func TestStart_TemplateEnvLegacyBakedKeysDemoted(t *testing.T) {
 		t.Fatal(err)
 	}
 	if after.Env["TPL_BAKED"] != "same" {
-		t.Errorf("stored scion-agent.json was rewritten: Env = %v", after.Env)
+		t.Errorf("stored scion-agent.json was rewritten: Env = %s", testutil.FormatEnvMap(after.Env))
 	}
 }
 
@@ -400,10 +401,10 @@ func TestDemoteLegacyTemplateEnv(t *testing.T) {
 		t.Errorf("demoted = %v, want [EQ]", demoted)
 	}
 	if want := map[string]string{"DIFF": "mine", "OWN": "x"}; !reflect.DeepEqual(got.Env, want) {
-		t.Errorf("Env = %v, want %v (only the equal-value key demoted)", got.Env, want)
+		t.Errorf("Env mismatch (%s) (only the equal-value key demoted)", testutil.DiffEnvMaps(want, got.Env))
 	}
 	if cfg.Env["EQ"] != "v" || got.Model != "m" {
-		t.Errorf("input modified or job keys lost: cfg=%v got=%+v", cfg.Env, got)
+		t.Errorf("input modified or job keys lost: cfg.Env=%s got.Model=%q got.Env=%s", testutil.FormatEnvMap(cfg.Env), got.Model, testutil.FormatEnvMap(got.Env))
 	}
 	if same, none := demoteLegacyTemplateEnv(cfg, map[string]string{"OTHER": "1"}); same != cfg || none != nil {
 		t.Error("nothing to demote: want cfg itself and no demoted keys")

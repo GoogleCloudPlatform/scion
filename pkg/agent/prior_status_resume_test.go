@@ -26,6 +26,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 func hasEnvKey(env []string, key string) bool {
@@ -81,7 +82,7 @@ func TestStart_FreshStartWithPriorCompleted_SendsCompletionNoticeOnly(t *testing
 		t.Errorf("RunConfig.Task =\n  %q\nwant:\n  %q", got.Task, wantNotice)
 	}
 	if hasEnvKey(got.Env, envInitialTask) {
-		t.Errorf("SCION_INITIAL_TASK must not be set for a completion notice; env=%v", got.Env)
+		t.Errorf("SCION_INITIAL_TASK must not be set for a completion notice; env=%s", testutil.FormatEnvSlice(got.Env))
 	}
 	diskPrompt, err := os.ReadFile(filepath.Join(agentDir, "prompt.md"))
 	if err != nil {
@@ -766,7 +767,7 @@ func TestStart_HermesFreshStartWithPriorCompleted(t *testing.T) {
 			t.Errorf("RunConfig.Task = %q, want empty", got.Task)
 		}
 		if hasEnvKey(got.Env, envInitialTask) {
-			t.Errorf("SCION_INITIAL_TASK must not be set for a promptless restart; env=%v", got.Env)
+			t.Errorf("SCION_INITIAL_TASK must not be set for a promptless restart; env=%s", testutil.FormatEnvSlice(got.Env))
 		}
 		diskPrompt, err := os.ReadFile(filepath.Join(agentDir, "prompt.md"))
 		if err != nil {

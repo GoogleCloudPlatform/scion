@@ -15,6 +15,7 @@
 package runtime
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -119,5 +120,7 @@ func TestBuildPod_NFSEmptyAgentDir_FlagAloneIgnored(t *testing.T) {
 	base, err := newNFSTestK8sRuntime().buildPod("default", nfsBaseConfig("epa-flag"))
 	require.NoError(t, err)
 	assert.Equal(t, base.Spec.Containers[0].VolumeMounts, pod.Spec.Containers[0].VolumeMounts)
-	assert.Equal(t, base.Spec.InitContainers[0].Env, pod.Spec.InitContainers[0].Env)
+	if !reflect.DeepEqual(base.Spec.InitContainers[0].Env, pod.Spec.InitContainers[0].Env) {
+		t.Errorf("init container env differs: %s", diffK8sEnvVars(base.Spec.InitContainers[0].Env, pod.Spec.InitContainers[0].Env))
+	}
 }

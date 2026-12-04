@@ -25,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -60,7 +61,7 @@ func TestAgentStore_SetAgentNativeCloudRun(t *testing.T) {
 	assert.Equal(t, "working", got.Activity)
 	assert.Equal(t, "example/image:1", got.AppliedConfig.Image)
 	assert.Equal(t, "cr", got.AppliedConfig.Profile)
-	assert.Equal(t, map[string]string{"A": "1"}, got.AppliedConfig.Env)
+	testutil.AssertEnvMapEqual(t, map[string]string{"A": "1"}, got.AppliedConfig.Env)
 	require.NotNil(t, got.AppliedConfig.GCPIdentity)
 	assert.Equal(t, "sa-1", got.AppliedConfig.GCPIdentity.ServiceAccountID)
 

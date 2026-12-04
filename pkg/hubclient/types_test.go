@@ -450,7 +450,7 @@ func TestAgent_JSON_DecodesAppliedGCPIdentity(t *testing.T) {
 		t.Fatalf("unmarshal: %v", err)
 	}
 	if a.AppliedConfig == nil || a.AppliedConfig.GCPIdentity == nil {
-		t.Fatalf("appliedConfig.gcpIdentity not decoded: %+v", a.AppliedConfig)
+		t.Fatalf("appliedConfig.gcpIdentity not decoded (appliedConfigNil=%v, gcpIdentityNil=%v)", a.AppliedConfig == nil, a.AppliedConfig == nil || a.AppliedConfig.GCPIdentity == nil)
 	}
 	want := GCPIdentity{
 		MetadataMode:        "assign",

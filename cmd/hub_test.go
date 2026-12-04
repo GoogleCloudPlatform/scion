@@ -28,6 +28,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -386,7 +387,7 @@ func TestDefaultBranchProbeCmd_PreservesEnvironment(t *testing.T) {
 	cmd := defaultBranchProbeCmd(context.Background(), "https://example.com/org/repo.git")
 
 	if !slices.Contains(cmd.Env, "GIT_SSL_CAINFO=/tmp/trust-bundle.pem") {
-		t.Errorf("cmd.Env = %v, want it to contain GIT_SSL_CAINFO=/tmp/trust-bundle.pem", cmd.Env)
+		t.Errorf("cmd.Env = %s, want it to contain GIT_SSL_CAINFO=/tmp/trust-bundle.pem", testutil.FormatEnvSlice(cmd.Env))
 	}
 }
 

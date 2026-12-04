@@ -24,6 +24,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 const wantEmptyGenericMsg = "generic harness needs a task, harness args or command_args"
@@ -433,7 +434,7 @@ func TestStart_GenericHarnessSkipsModelFlag(t *testing.T) {
 			t.Errorf("GetCommand() = %v, want [/usr/local/bin/run.sh] (must not prepend --model)", gotCmd)
 		}
 		if !hasEnv(gotCfg.Env, "SCION_MODEL=some-model") {
-			t.Errorf("expected SCION_MODEL=some-model in env, got %v", gotCfg.Env)
+			t.Errorf("expected SCION_MODEL=some-model in env, got %s", testutil.FormatEnvSlice(gotCfg.Env))
 		}
 	})
 

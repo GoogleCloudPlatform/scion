@@ -28,6 +28,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/rootexec"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 func TestDetectAgyVersionManaged_Sec_HardenedEnv(t *testing.T) {
@@ -58,7 +59,7 @@ func TestDetectAgyVersionManaged_Sec_HardenedEnv(t *testing.T) {
 	}
 	wantEnv := rootexec.Env("HOME=/nonexistent")
 	if len(captured.Env) != len(wantEnv) {
-		t.Fatalf("cmd.Env = %v, want %v", captured.Env, wantEnv)
+		t.Fatalf("cmd.Env mismatch: %s", testutil.DiffEnvSlices(wantEnv, captured.Env))
 	}
 	for i := range wantEnv {
 		if captured.Env[i] != wantEnv[i] {

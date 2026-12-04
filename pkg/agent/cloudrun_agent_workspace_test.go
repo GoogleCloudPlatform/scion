@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -148,7 +149,7 @@ func TestStart_CloudRunClonePerAgentRecordAndKeepShared(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.FileExists(t, filepath.Join(ext, cloudRunAgentWorkspaceRecordFile), "a create records the agent's own workspace")
-	assert.Contains(t, cfg.Env, "SCION_WORKSPACE_MODE=clone-per-agent")
+	testutil.AssertEnvSliceContains(t, cfg.Env, "SCION_WORKSPACE_MODE=clone-per-agent")
 
 	cfg, _, ext, _, err = sharedLayoutStart(t, "cloudrun", func(o *api.StartOptions) {
 		o.GitClone = gc
@@ -157,8 +158,8 @@ func TestStart_CloudRunClonePerAgentRecordAndKeepShared(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.NoFileExists(t, filepath.Join(ext, cloudRunAgentWorkspaceRecordFile))
-	assert.Contains(t, cfg.Env, "SCION_WORKSPACE_MODE=shared-plain", "an existing agent keeps the shared checkout")
-	assert.NotContains(t, cfg.Env, "SCION_WORKSPACE_MODE=clone-per-agent")
+	testutil.AssertEnvSliceContains(t, cfg.Env, "SCION_WORKSPACE_MODE=shared-plain", "an existing agent keeps the shared checkout")
+	testutil.AssertEnvSliceNotContains(t, cfg.Env, "SCION_WORKSPACE_MODE=clone-per-agent")
 }
 
 // A provision-only create records the agent's own workspace, so its later
@@ -191,8 +192,8 @@ func TestProvisionThenStart_CloudRunClonePerAgentKeepsOwnWorkspace(t *testing.T)
 	opts.Env = env()
 	_, err = mgr.Start(context.Background(), opts)
 	require.NoError(t, err)
-	assert.Contains(t, cfg.Env, "SCION_WORKSPACE_MODE=clone-per-agent")
-	assert.NotContains(t, cfg.Env, "SCION_WORKSPACE_MODE=shared-plain")
+	testutil.AssertEnvSliceContains(t, cfg.Env, "SCION_WORKSPACE_MODE=clone-per-agent")
+	testutil.AssertEnvSliceNotContains(t, cfg.Env, "SCION_WORKSPACE_MODE=shared-plain")
 }
 
 // A provision-only create that fails after the agent directory exists
@@ -235,5 +236,5 @@ func TestProvisionFailedThenStart_CloudRunClonePerAgentKeepsOwnWorkspace(t *test
 	opts.Env = env()
 	_, err = mgr.Start(context.Background(), opts)
 	require.NoError(t, err)
-	assert.Contains(t, cfg.Env, "SCION_WORKSPACE_MODE=clone-per-agent", "the failed create is not mistaken for a legacy agent")
+	testutil.AssertEnvSliceContains(t, cfg.Env, "SCION_WORKSPACE_MODE=clone-per-agent", "the failed create is not mistaken for a legacy agent")
 }

@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // Flat Runtime Broker profile resolution (.design/flat-runtime-brokers-contract.md
@@ -168,7 +169,7 @@ func TestFlatProfileResolution_ProvisionSkipsProfileTier(t *testing.T) {
 		assert.NotEqual(t, "7777Mi", flatCfg.Resources.Requests.Memory, "active-profile resources are not provisioned for a flat agent")
 		assert.NotEqual(t, "7", flatCfg.Resources.Limits.CPU, "active-profile harness override resources are not provisioned for a flat agent")
 	}
-	assert.NotContains(t, flatCfg.Env, "PROFILE_ONLY_ENV", "active-profile harness override env is not provisioned for a flat agent")
+	testutil.AssertEnvMapNotContainsKey(t, flatCfg.Env, "PROFILE_ONLY_ENV", "active-profile harness override env is not provisioned for a flat agent")
 	assert.NotContains(t, flatCfg.Image, "profile-only-image", "active-profile harness override image is not provisioned for a flat agent")
 	// Non-profile defaults still apply: the settings harness config's env
 	// and the harness config's own image.

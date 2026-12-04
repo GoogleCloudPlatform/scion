@@ -24,6 +24,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/k8s"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -332,7 +333,7 @@ func TestRun_TransportCredential_Absent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(want.Spec.Containers[0].Env, pod.Spec.Containers[0].Env) {
-		t.Errorf("pod env changed when the credential is absent:\n got: %+v\nwant: %+v", pod.Spec.Containers[0].Env, want.Spec.Containers[0].Env)
+		t.Errorf("pod env changed when the credential is absent: %s", diffK8sEnvVars(want.Spec.Containers[0].Env, pod.Spec.Containers[0].Env))
 	}
 }
 
@@ -343,7 +344,7 @@ func TestDivertTransportCredential_Absent(t *testing.T) {
 	gotEnv, gotSecrets := divertTransportCredential(env, secrets)
 
 	if !reflect.DeepEqual(gotEnv, env) || !reflect.DeepEqual(gotSecrets, secrets) {
-		t.Errorf("inputs must be returned unchanged when no credential value is present: env=%v secrets=%v", gotEnv, gotSecrets)
+		t.Errorf("inputs must be returned unchanged when no credential value is present: envDiff=%q secretsLen=%d/%d", testutil.DiffEnvSlices(env, gotEnv), len(gotSecrets), len(secrets))
 	}
 }
 
@@ -362,7 +363,7 @@ func TestDivertTransportCredential_ConflictsDropped(t *testing.T) {
 	gotEnv, gotSecrets := divertTransportCredential(env, secrets)
 
 	if !reflect.DeepEqual(gotEnv, []string{"A=1", "B=2"}) {
-		t.Errorf("env = %v, want credential removed", gotEnv)
+		t.Errorf("env = %s, want credential removed", testutil.FormatEnvSlice(gotEnv))
 	}
 	var names []string
 	for _, s := range gotSecrets {
@@ -389,7 +390,7 @@ func TestDivertTransportCredential_LastNonEmptyWins(t *testing.T) {
 	}
 	gotEnv, gotSecrets := divertTransportCredential(env, nil)
 	if len(gotEnv) != 0 {
-		t.Errorf("all credential entries must leave env, got %v", gotEnv)
+		t.Errorf("all credential entries must leave env, got %s", testutil.FormatEnvSlice(gotEnv))
 	}
 	if len(gotSecrets) != 1 || gotSecrets[0].Value != testTransportValueNew {
 		t.Errorf("expected single entry with the last non-empty value, got %+v", gotSecrets)

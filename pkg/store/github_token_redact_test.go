@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 func TestGitHubTokenSerializerStrip_InstallationOnlyVsNonInstallation(t *testing.T) {
@@ -72,7 +73,7 @@ func TestGitHubTokenSerializerStrip_InstallationOnlyVsNonInstallation(t *testing
 			"createInputs.inlineConfig.env":  decoded.CreateInputs.InlineConfig.Env,
 		} {
 			if len(envMap) != 1 || envMap["SAFE_VAR"] != "keep_me" {
-				t.Errorf("%s = %v, want only SAFE_VAR=keep_me", name, envMap)
+				t.Errorf("%s = %s, want only SAFE_VAR=keep_me", name, testutil.FormatEnvMap(envMap))
 			}
 		}
 
@@ -94,7 +95,7 @@ func TestGitHubTokenSerializerStrip_InstallationOnlyVsNonInstallation(t *testing
 			t.Fatalf("unmarshal pending view: %v", err)
 		}
 		if len(decodedPending.Config.Env) != 1 || decodedPending.Config.Env["SAFE_VAR"] != "keep_me" {
-			t.Errorf("pendingConfig.env = %v, want only SAFE_VAR=keep_me", decodedPending.Config.Env)
+			t.Errorf("pendingConfig.env = %s, want only SAFE_VAR=keep_me", testutil.FormatEnvMap(decodedPending.Config.Env))
 		}
 	})
 
@@ -135,7 +136,7 @@ func TestGitHubTokenSerializerStrip_InstallationOnlyVsNonInstallation(t *testing
 					t.Errorf("pref=%q %s must strip GITHUB_TOKEN", pref, name)
 				}
 				if envMap["GH_TOKEN"] != "ghp_2" || envMap["GH_ENTERPRISE_TOKEN"] != "ghp_3" || envMap["SAFE_VAR"] != "keep_me" {
-					t.Errorf("pref=%q %s = %v, want GH_TOKEN, GH_ENTERPRISE_TOKEN, SAFE_VAR preserved", pref, name, envMap)
+					t.Errorf("pref=%q %s = %s, want GH_TOKEN, GH_ENTERPRISE_TOKEN, SAFE_VAR preserved", pref, name, testutil.FormatEnvMap(envMap))
 				}
 			}
 		}
@@ -161,7 +162,7 @@ func TestGitHubTokenSerializerStrip_InstallationOnlyVsNonInstallation(t *testing
 			t.Errorf("pendingConfig.env must strip GITHUB_TOKEN")
 		}
 		if decodedPending.Config.Env["GH_TOKEN"] != "ghp_2" || decodedPending.Config.Env["GH_ENTERPRISE_TOKEN"] != "ghp_3" {
-			t.Errorf("pendingConfig.env = %v, want GH_TOKEN and GH_ENTERPRISE_TOKEN preserved", decodedPending.Config.Env)
+			t.Errorf("pendingConfig.env = %s, want GH_TOKEN and GH_ENTERPRISE_TOKEN preserved", testutil.FormatEnvMap(decodedPending.Config.Env))
 		}
 	})
 }

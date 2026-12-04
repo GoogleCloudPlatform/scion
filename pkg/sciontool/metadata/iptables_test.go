@@ -21,6 +21,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // plantFakeIPTablesOnPATH points $PATH at a directory containing a fake
@@ -133,7 +135,8 @@ func TestIptablesCmd_EnvIsFromScratch(t *testing.T) {
 	}
 	for _, kv := range cmd.Env {
 		if strings.Contains(kv, "should/not/leak") {
-			t.Errorf("cmd.Env = %v, leaked an ambient environment value: %q", cmd.Env, kv)
+			k, _, _ := strings.Cut(kv, "=")
+			t.Errorf("cmd.Env = %s, leaked an ambient environment value for key %q", testutil.FormatEnvSlice(cmd.Env), k)
 		}
 	}
 }
@@ -600,7 +603,8 @@ func TestIP6TablesCmd_EnvIsFromScratch(t *testing.T) {
 	}
 	for _, kv := range cmd.Env {
 		if strings.Contains(kv, "should/not/leak") {
-			t.Errorf("cmd.Env = %v, leaked ambient env: %q", cmd.Env, kv)
+			k, _, _ := strings.Cut(kv, "=")
+			t.Errorf("cmd.Env = %s, leaked ambient env for key %q", testutil.FormatEnvSlice(cmd.Env), k)
 		}
 	}
 }
