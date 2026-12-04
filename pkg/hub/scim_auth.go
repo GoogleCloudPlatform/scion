@@ -540,7 +540,7 @@ func serveSCIMAuth(w http.ResponseWriter, r *http.Request, next http.Handler, cf
 		}
 	}
 
-	ctx = authctx.WithSCIMToken(ctx, authctx.SCIMTokenInfo{
+	ctx = authctx.WithSCIMToken(ctx, authctx.SCIMTokenMeta{
 		ID:     tok.ID,
 		Name:   tok.Name,
 		Prefix: tok.Prefix,

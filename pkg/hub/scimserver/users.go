@@ -60,13 +60,20 @@ func isSCIMVisibleUser(u *store.User) bool {
 	return u != nil && u.IsHumanKind() && u.ID != principal.DevUserID
 }
 
+func (h *SCIMHandlers) isTransportIdentity(email string) bool {
+	norm := strings.ToLower(strings.TrimSpace(email))
+	if norm == "" {
+		return false
+	}
+	return h.d.IsTransportIdentity(norm)
+}
+
 func (h *SCIMHandlers) isReservedTransportOrTestEmail(email string) bool {
 	norm := strings.ToLower(strings.TrimSpace(email))
 	if norm == "" {
 		return false
 	}
-	return h.d.IsReservedPlatformIdentity(norm) ||
-		h.d.IsProxyDriverPrincipal(norm) ||
+	return h.isTransportIdentity(norm) ||
 		store.IsReservedTestIdentityEmail(norm) ||
 		store.IsFederatedSyntheticEmail(norm)
 }
@@ -406,7 +413,7 @@ func (h *SCIMHandlers) HandleCreateUser(w http.ResponseWriter, r *http.Request) 
 		})
 		return
 	}
-	if h.isReservedOrPrivilegedEmail(email) {
+	if h.isTransportIdentity(email) || h.isReservedOrPrivilegedEmail(email) {
 		scim.WriteError(w, &scim.ProtocolError{
 			Status: http.StatusForbidden,
 			Detail: errSCIMReservedEmail.Error(),

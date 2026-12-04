@@ -16,10 +16,10 @@ package authctx
 
 import "context"
 
-// SCIMTokenInfo carries the authenticated SCIM 2.0 provisioning bearer token
+// SCIMTokenMeta carries the authenticated SCIM 2.0 provisioning bearer token
 // metadata attached by UnifiedAuthMiddleware Step 0.5. It carries no raw
 // bearer secret or key hash.
-type SCIMTokenInfo struct {
+type SCIMTokenMeta struct {
 	ID     string
 	Name   string
 	Prefix string
@@ -27,21 +27,21 @@ type SCIMTokenInfo struct {
 
 type scimTokenKey struct{}
 
-// WithSCIMToken returns a copy of ctx carrying info as the authenticated SCIM
+// WithSCIMToken returns a copy of ctx carrying meta as the authenticated SCIM
 // provisioning bearer token for the request.
-func WithSCIMToken(ctx context.Context, info SCIMTokenInfo) context.Context {
-	return context.WithValue(ctx, scimTokenKey{}, info)
+func WithSCIMToken(ctx context.Context, meta SCIMTokenMeta) context.Context {
+	return context.WithValue(ctx, scimTokenKey{}, meta)
 }
 
 // SCIMToken returns the authenticated SCIM bearer token metadata recorded on
 // ctx. ok is false when the request was not authenticated by a SCIM token.
-func SCIMToken(ctx context.Context) (SCIMTokenInfo, bool) {
+func SCIMToken(ctx context.Context) (SCIMTokenMeta, bool) {
 	if ctx == nil {
-		return SCIMTokenInfo{}, false
+		return SCIMTokenMeta{}, false
 	}
-	info, ok := ctx.Value(scimTokenKey{}).(SCIMTokenInfo)
-	if !ok || info.ID == "" {
-		return SCIMTokenInfo{}, false
+	meta, ok := ctx.Value(scimTokenKey{}).(SCIMTokenMeta)
+	if !ok || meta.ID == "" {
+		return SCIMTokenMeta{}, false
 	}
-	return info, true
+	return meta, true
 }

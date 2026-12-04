@@ -902,7 +902,7 @@ var principalContextSetterFiles = map[string]map[string]bool{
 	},
 	"contextWithCredentialContext": {
 		"internal/principal/identity.go": true, "zz_alias_principal.go": true,
-		"auth.go": true, "auth_external_bearer.go": true, "brokerauth.go": true,
+		"auth.go": true, "auth_external_bearer.go": true, "brokerauth.go": true, "scim_auth.go": true,
 	},
 	"contextWithBrokerOnBehalfOf": {
 		"internal/principal/identity.go": true, "zz_alias_principal.go": true,
