@@ -202,7 +202,7 @@ func (f *jiraDeliveryFixture) bindJiraProject(t *testing.T, projectID, cloudID, 
 			JiraProjectKey:           jiraProjKey,
 			VerifiedAt:               now,
 			VerifiedServiceAccountID: verifiedASAID,
-			CheckedAt:                now,
+			CheckedAt:                &now,
 			CreatedBy:                f.user.ID,
 		},
 	})
