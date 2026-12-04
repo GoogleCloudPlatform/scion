@@ -393,6 +393,14 @@ func (svc *ProjectDeletionService) Delete(ctx context.Context, req ProjectDelete
 				HTTPStatus: gdErr.decision.HTTPStatus,
 			}
 		}
+		if errors.Is(txErr, store.ErrWorkspaceMigrationInProgress) {
+			return nil, &ProjectDeleteDecision{
+				Allowed:    false,
+				DenialCode: "workspace_migration_in_progress",
+				Reason:     "A workspace migration is in progress for this project; retry after it completes",
+				HTTPStatus: 409,
+			}
+		}
 		svc.logger.Error("project deletion transaction failed",
 			"project_id", req.ProjectID, "error", txErr)
 		return nil, &ProjectDeleteDecision{

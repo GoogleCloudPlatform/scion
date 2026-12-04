@@ -72,6 +72,7 @@
         "experiments.hub.user_delete_force_cascade:boolean",
         "experiments.hub.view_as_member:boolean",
         "experiments.hub.welcome_project:boolean",
+        "experiments.hub.workspace_migration:boolean",
         "experiments.lifecycle.idle_suspend:boolean",
         "experiments.lifecycle.never_suspend:boolean",
         "experiments.scm.multi_provider:boolean",

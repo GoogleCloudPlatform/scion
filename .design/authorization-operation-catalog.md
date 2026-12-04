@@ -3620,7 +3620,7 @@
 
 **Credentials:** `session_jwt`, `scoped_uat`
 
-**Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`)
+**Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`; pinned by `TestProjectWorkspaceMigration_FullFlowAndGuards`)
 
 **Base Permission:** `project.update`
 

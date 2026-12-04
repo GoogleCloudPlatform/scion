@@ -93,6 +93,14 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route answers 404 while the hub.github_triggers experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives GET, PUT and DELETE with hub- and project-boundary tokens carrying and lacking hub_github_app:read and hub_github_app:update",
 		Pin:    "TestGitHubAppRepoRouting_ScopedTokens",
 	},
+	{OperationID: "project.workspacemigrate", Method: "POST", Pattern: "/api/v1/projects/{id}/workspace-migrations"}: {
+		Reason: "the route answers 404 while the hub.workspace_migration experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables hub.workspace_migration and drives POST with project.update authorization",
+		Pin:    "TestProjectWorkspaceMigration_FullFlowAndGuards",
+	},
+	{OperationID: "project.workspacemigrate", Method: "GET", Pattern: "/api/v1/projects/{id}/workspace-migrations/latest"}: {
+		Reason: "the route answers 404 while the hub.workspace_migration experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables hub.workspace_migration and drives GET with project.update authorization",
+		Pin:    "TestProjectWorkspaceMigration_FullFlowAndGuards",
+	},
 	{OperationID: "hub.githubapp.update", Method: "DELETE", Pattern: "/api/v1/github-app/repo-routing/{owner}/{repo}"}: {
 		Reason: "the route answers 404 while the hub.github_triggers experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives GET, PUT and DELETE with hub- and project-boundary tokens carrying and lacking hub_github_app:read and hub_github_app:update",
 		Pin:    "TestGitHubAppRepoRouting_ScopedTokens",
