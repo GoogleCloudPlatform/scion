@@ -2234,9 +2234,7 @@ func TestProjectWorkspaceMigration_ResolveAndReconciler(t *testing.T) {
 	}
 
 	// 4. Enable experiment and test POST /workspace-migrations/{mid}/resolve authz and behavior.
-	if err := srv.experiments.Set(experiments.WorkspaceMigration, true); err != nil {
-		t.Fatalf("enable experiment: %v", err)
-	}
+	setServerExperimentDefault(t, srv, experiments.WorkspaceMigration, true)
 
 	projAttn := &store.Project{
 		ID:   uuid.New().String(),
