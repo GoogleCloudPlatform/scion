@@ -361,6 +361,7 @@ func TestRestartWindow_LateAsyncLaunchReportOfReplacedRunMovesNothing(t *testing
 		a := f.get(t)
 		a.Activity = ""
 		require.NoError(t, f.s.UpdateAgent(ctx, a))
+		require.NoError(t, f.s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{ClearActivity: true}))
 		require.Empty(t, f.get(t).Activity)
 	}
 	assertWindowKept := func(t *testing.T, f haltFixture, before *store.Agent) {

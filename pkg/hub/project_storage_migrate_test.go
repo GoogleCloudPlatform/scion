@@ -441,6 +441,7 @@ func TestProjectStorageMigrate_CloudRunHomes(t *testing.T) {
 
 	running.Phase = "stopped"
 	require.NoError(t, f.srv.store.UpdateAgent(ctx, running))
+	require.NoError(t, f.srv.store.UpdateAgentStatus(ctx, running.ID, store.AgentStatusUpdate{Phase: "stopped"}))
 	log, err = runStorageMigrate(t, f.srv, false)
 	require.NoError(t, err, log)
 	got, err := os.ReadFile(filepath.Join(root, "agents", "ops", "home-"+running.ID, ".bashrc"))

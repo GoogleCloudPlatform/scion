@@ -462,6 +462,7 @@ func TestDecisionPromptDismiss_DeliveryStatus(t *testing.T) {
 	//    dispatched, deliveryStatus unreachable.
 	f.agent.Phase = string(state.PhaseSuspended)
 	require.NoError(t, f.store.UpdateAgent(ctx, f.agent))
+	require.NoError(t, f.store.UpdateAgentStatus(ctx, f.agent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseSuspended)}))
 	before := len(f.dispatcher.getMessages())
 	suspOut := decodeDismissResponse(t, doRequestAsUser(t, f.srv, f.bob, http.MethodPost, "/api/v1/decision-prompts/"+suspMsg.ID+"/dismiss", map[string]interface{}{
 		"reason":         "Stale",

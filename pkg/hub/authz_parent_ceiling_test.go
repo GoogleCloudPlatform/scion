@@ -93,6 +93,7 @@ func TestParentCeiling_StoppedDelegatorAllows(t *testing.T) {
 	require.NoError(t, err)
 	p.Phase = "stopped"
 	require.NoError(t, f.store.UpdateAgent(context.Background(), p))
+	require.NoError(t, f.store.UpdateAgentStatus(context.Background(), p.ID, store.AgentStatusUpdate{Phase: "stopped"}))
 
 	d := f.projectRead(t, child)
 	assert.True(t, d.Allowed, "a stopped parent is live: reason %q", d.Reason)

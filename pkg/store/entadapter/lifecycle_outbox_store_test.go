@@ -510,11 +510,8 @@ func TestLifecycleStore_HardFinalize(t *testing.T) {
 func TestLifecycleStore_UnobservedWriteThenHardFinalize(t *testing.T) {
 	f := newLifecycleFixture(t)
 	a := f.create("lc-gap")
-	got, err := f.cs.GetAgent(context.Background(), a.ID)
-	require.NoError(t, err)
-	got.Phase = "stopped"
 	f.cs.SetAgentWriteObserver(nil)
-	require.NoError(t, f.cs.UpdateAgent(context.Background(), got))
+	require.NoError(t, f.cs.UpdateAgentStatus(context.Background(), a.ID, store.AgentStatusUpdate{Phase: "stopped"}))
 	f.cs.SetAgentWriteObserver(f.obs)
 	f.finalize(context.Background(), a.ID, store.DeletionFinalizeHard)
 	evs, _ := lifecycleEvents(t, f.cs, a.ID)

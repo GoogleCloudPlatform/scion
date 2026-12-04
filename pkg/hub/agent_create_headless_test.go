@@ -1947,15 +1947,15 @@ func TestHeadlessCreate_HomeFilesPendingBlocksConcurrentStart(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, agentHomeFilesPending(row), "persistAcceptedLaunch must preserve cleared HomeFilesPending")
 
-		// mergeDispatchedAgent must also preserve cleared HomeFilesPending.
+		// mergeDispatchedAgentConfig must also preserve cleared HomeFilesPending.
 		staleSrc := &store.Agent{
 			AppliedConfig: &store.AgentAppliedConfig{
 				CreateInputs: &store.AgentCreateInputs{HomeFilesPending: true},
 			},
 		}
-		mergeDispatchedAgent(row, staleSrc)
-		assert.False(t, agentHomeFilesPending(row), "mergeDispatchedAgent must not resurrect HomeFilesPending")
-		assert.True(t, agentHomeFilesPending(staleSrc), "mergeDispatchedAgent must not mutate src")
+		mergeDispatchedAgentConfig(row, staleSrc)
+		assert.False(t, agentHomeFilesPending(row), "mergeDispatchedAgentConfig must not resurrect HomeFilesPending")
+		assert.True(t, agentHomeFilesPending(staleSrc), "mergeDispatchedAgentConfig must not mutate src")
 
 		// Agent is startable (not blocked by errHomeFilesNotDelivered).
 		startErr := f.srv.startAgentCore(ctx, row, StartOpts{Kind: store.StartClaimUser})

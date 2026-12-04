@@ -76,6 +76,7 @@ func attachScheduledWakeBroker(t *testing.T, f *scheduledSendFixture, phase stri
 	f.agent.Phase = phase
 	f.agent.MessageMode = store.MessageModeProject
 	require.NoError(t, f.store.UpdateAgent(ctx, f.agent))
+	require.NoError(t, f.store.UpdateAgentStatus(ctx, f.agent.ID, store.AgentStatusUpdate{Phase: phase}))
 
 	return &scheduledWakeFixture{
 		scheduledSendFixture: f,

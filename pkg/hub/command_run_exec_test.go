@@ -125,6 +125,7 @@ func newCmdRunExecFixture(t *testing.T, capture *execCapture) *cmdRunExecFixture
 	ag.OwnerID = f.owner.ID()
 	ag.Phase = string(state.PhaseRunning)
 	require.NoError(t, f.store.UpdateAgent(ctx, ag))
+	require.NoError(t, f.store.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)}))
 	f.launched = ag
 
 	// Register it as f.owner's execution container.
@@ -381,6 +382,7 @@ func TestCommandRunExec_OutcomeMapping(t *testing.T) {
 		require.NoError(t, err)
 		ag.Phase = string(state.PhaseStopped)
 		require.NoError(t, f.store.UpdateAgent(ctx, ag))
+		require.NoError(t, f.store.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 
 		req, run := f.createApprovedRun(t, "phase-stopped", "echo nope", "", 30)
 		f.srv.EnqueueCommandRun(req, run)

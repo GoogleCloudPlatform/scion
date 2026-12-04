@@ -2081,6 +2081,18 @@ func setRawAgentTimes(t *testing.T, s store.Store, id, created, updated, lastAct
 	require.NoError(t, err)
 }
 
+// setRawAgentColumn sets a single runtime-status column directly in SQLite for
+// test setup (e.g. stalled_from_activity or backdated last_activity_event) now
+// that UpdateAgent no longer writes runtime status columns (ptone/scion#9919).
+func setRawAgentColumn(t *testing.T, s store.Store, id, column string, value any) {
+	t.Helper()
+	dbProvider, ok := s.(interface{ DB() *sql.DB })
+	require.True(t, ok, "store must expose DB()")
+	_, err := dbProvider.DB().ExecContext(context.Background(),
+		"UPDATE agents SET "+column+" = ? WHERE id = ?", value, id)
+	require.NoError(t, err)
+}
+
 // noScopeUser creates a user with no hub membership and no project bindings,
 // whose list scope resolves to None.
 func noScopeUser(t *testing.T, s store.Store) *store.User {
@@ -2702,8 +2714,11 @@ func devCreatedChild(t *testing.T, f *mintFixture, name string) *store.Agent {
 	require.Len(t, edges, 1)
 	require.Equal(t, store.SourceCredentialDevLocal, edges[0].SourceCredentialKind)
 	child.RuntimeBrokerID = f.brokerID
-	child.Phase = string(state.PhaseStopped)
 	require.NoError(t, f.store.UpdateAgent(context.Background(), child))
+	require.NoError(t, f.store.UpdateAgentStatus(context.Background(), child.ID, store.AgentStatusUpdate{
+		Phase: string(state.PhaseStopped),
+	}))
+	child.Phase = string(state.PhaseStopped)
 	return child
 }
 

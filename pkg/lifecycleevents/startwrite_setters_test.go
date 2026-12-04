@@ -32,8 +32,10 @@ import (
 // be a start path's own post-dispatch write, or the evidence rule must be
 // revisited. Changing this set is a deliberate decision.
 var pinnedStartWriteSetters = map[string]int{
-	"handlers_agent_lifecycle.go:Server.handleAgentLifecycle": 1, // the start/restart final write
-	"start_claim.go:Server.writeStartedStatus":                1,
+	"handlers_agent_lifecycle.go:Server.handleAgentLifecycle":      1, // the start/restart final write
+	"handlers_agents_core.go:Server.persistDispatchedStatus":       1, // post-dispatch status write (E(iv) under WithDispatchResult, E(i) for afterStart)
+	"handlers_agents_core.go:Server.updateManagedAgentAfterCreate": 1, // managed create post-create status write
+	"start_claim.go:Server.writeStartedStatus":                     1,
 	// wakeAgentForDM delegates to wakeAgentForDMAuthorized (ptone/scion#9421);
 	// same two post-dispatch writes: the starting write (not E: not running) and the running write.
 	"wake_dm.go:Server.wakeAgentForDMAuthorized": 2,

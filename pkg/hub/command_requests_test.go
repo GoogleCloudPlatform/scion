@@ -457,6 +457,7 @@ func TestCommandRequests_EndToEnd(t *testing.T) {
 	// 8. Stopped execution container -> 409 exec_container_stopped, row stays pending (D5).
 	f.execAgent.Phase = string(state.PhaseStopped)
 	require.NoError(t, f.store.UpdateAgent(ctx, f.execAgent))
+	require.NoError(t, f.store.UpdateAgentStatus(ctx, f.execAgent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 	rrStopped := f.doUserJSON(t, http.MethodPost, "/api/v1/command-requests/"+v2ID+"/approve", f.alice, messages.ApproveCommandRequestBody{
 		CommandSHA256: v2Hash,
 	})
@@ -469,6 +470,7 @@ func TestCommandRequests_EndToEnd(t *testing.T) {
 	// Start container -> ready.
 	f.execAgent.Phase = string(state.PhaseRunning)
 	require.NoError(t, f.store.UpdateAgent(ctx, f.execAgent))
+	require.NoError(t, f.store.UpdateAgentStatus(ctx, f.execAgent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)}))
 
 	// 9. Approving replaced v1 -> 409 replaced (S3).
 	rrOld := f.doUserJSON(t, http.MethodPost, "/api/v1/command-requests/"+v1ID+"/approve", f.alice, messages.ApproveCommandRequestBody{

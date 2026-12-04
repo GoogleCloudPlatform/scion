@@ -21,51 +21,36 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// TestMergeDispatchedAgent_ExitFields pins mergeDispatchedAgent's exit-field
-// copy, used by the version-conflict retry in the create-resume (stopped/error)
-// path: a clear performed on the in-memory src agent before dispatch must
-// survive the retry's merge onto a freshly re-read dst, but only while dst
-// is non-terminal and src reports running — mirroring the other
-// running-phase fields the merge already carries (Activity, ContainerStatus,
-// RuntimeState).
+// TestMergeDispatchedAgent_ExitFields pins mergeDispatchedAgentConfig's
+// separation of concerns (ptone/scion#9919): config retries merge only
+// config/metadata fields and never mutate runtime status fields (phase, exit
+// fields, activity, message); status writes go through persistDispatchedStatus
+// -> UpdateAgentStatus.
 func TestMergeDispatchedAgent_ExitFields(t *testing.T) {
-	t.Run("running dst and running src: src's clear is carried through", func(t *testing.T) {
-		ec := 137
-		dst := &store.Agent{Phase: string(state.PhaseRunning), ExitReason: "preempted", ExitCode: &ec}
-		src := &store.Agent{Phase: string(state.PhaseRunning), ExitReason: "", ExitCode: nil}
+	ec := 137
+	dst := &store.Agent{
+		Phase:      string(state.PhaseStopped),
+		ExitReason: "crashed",
+		ExitCode:   &ec,
+		Image:      "old:v1",
+	}
+	src := &store.Agent{
+		Phase:      string(state.PhaseRunning),
+		ExitReason: "",
+		ExitCode:   nil,
+		Image:      "new:v2",
+		Runtime:    "docker",
+	}
 
-		mergeDispatchedAgent(dst, src)
+	mergeDispatchedAgentConfig(dst, src)
 
-		if dst.ExitReason != "" {
-			t.Errorf("expected ExitReason cleared, got %q", dst.ExitReason)
-		}
-		if dst.ExitCode != nil {
-			t.Errorf("expected ExitCode cleared, got %v", *dst.ExitCode)
-		}
-	})
-
-	t.Run("terminal dst: its phase and reason are both kept", func(t *testing.T) {
-		dst := &store.Agent{Phase: string(state.PhaseStopped), ExitReason: "crashed"}
-		src := &store.Agent{Phase: string(state.PhaseRunning), ExitReason: "", ExitCode: nil}
-
-		mergeDispatchedAgent(dst, src)
-
-		if dst.Phase != string(state.PhaseStopped) {
-			t.Errorf("expected phase to stay stopped, got %q", dst.Phase)
-		}
-		if dst.ExitReason != "crashed" {
-			t.Errorf("expected ExitReason to stay crashed, got %q", dst.ExitReason)
-		}
-	})
-
-	t.Run("non-terminal dst but src not running: dst's reason is kept", func(t *testing.T) {
-		dst := &store.Agent{Phase: string(state.PhaseRunning), ExitReason: "evicted"}
-		src := &store.Agent{Phase: string(state.PhaseProvisioning)}
-
-		mergeDispatchedAgent(dst, src)
-
-		if dst.ExitReason != "evicted" {
-			t.Errorf("expected ExitReason to stay evicted, got %q", dst.ExitReason)
-		}
-	})
+	if dst.Image != "new:v2" || dst.Runtime != "docker" {
+		t.Errorf("expected config fields merged, got image=%q runtime=%q", dst.Image, dst.Runtime)
+	}
+	if dst.Phase != string(state.PhaseStopped) {
+		t.Errorf("expected phase untouched, got %q", dst.Phase)
+	}
+	if dst.ExitReason != "crashed" || dst.ExitCode == nil || *dst.ExitCode != 137 {
+		t.Errorf("expected exit fields untouched, got reason=%q code=%v", dst.ExitReason, dst.ExitCode)
+	}
 }

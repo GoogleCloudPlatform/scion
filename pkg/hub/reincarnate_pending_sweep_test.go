@@ -262,10 +262,10 @@ func TestSweepStaleReincarnations_OrphanNonPendingKeepsGeneralBound(t *testing.T
 	srv, s, project, broker := setupReincarnateTestServer(t, disp)
 	agent := newReincarnateTestAgent(t, s, project, broker, nil)
 	agent.ReincarnationState = store.ReincarnationStateStarting
-	agent.Message = "migrating to generation 2"
 	stamp := time.Now().Add(-5 * time.Minute)
 	agent.ReincarnationUpdatedAt = &stamp
 	require.NoError(t, s.UpdateAgent(ctx, agent))
+	require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{Message: "migrating to generation 2"}))
 	before := snapshotAgent(t, s, agent.ID)
 
 	n, err := srv.sweepStaleReincarnations(ctx)

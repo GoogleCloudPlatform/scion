@@ -822,6 +822,7 @@ func TestPassthrough_RecordedProfileSurvivesProjectActiveProfileChange(t *testin
 			require.NoError(t, err)
 			stopped.Phase = string(state.PhaseStopped)
 			require.NoError(t, s.UpdateAgent(ctx, stopped))
+			require.NoError(t, s.UpdateAgentStatus(ctx, stopped.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 			rec = doRequestAsUser(t, srv, owner, http.MethodPost, "/api/v1/agents/"+resp.Agent.ID+"/start", nil)
 			require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
 			require.True(t, disp.startCalled)

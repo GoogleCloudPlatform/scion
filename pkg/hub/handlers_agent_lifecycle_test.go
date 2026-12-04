@@ -146,6 +146,7 @@ func TestUpdateAgentStatus_ReincarnationInFlight_PostedMessageDiscarded(t *testi
 	agent.Message = "migrating to generation 2"
 	agent.ReincarnationState = store.ReincarnationStateProvisioning
 	require.NoError(t, s.UpdateAgent(context.Background(), agent))
+	require.NoError(t, s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{Message: "migrating to generation 2"}))
 
 	// Simulate the OLD container's dying-gasp crash report racing the
 	// migration — the exact scenario Guard 0b exists for.
@@ -306,9 +307,10 @@ func TestStatusUpdateIsEmpty_EveryFieldCounts(t *testing.T) {
 	// StartWrite only selects which delete guard applies to the write
 	// (GoogleCloudPlatform/scion#2679); on its own it writes nothing.
 	require.True(t, statusUpdateIsEmpty(store.AgentStatusUpdate{StartWrite: true}), "an update with only StartWrite is empty")
-	// IfPhase, like IfRunID, is a precondition on the write
-	// (ptone/scion#3414); on its own it writes nothing.
+	// IfPhase and IfNotTerminalPhase, like IfRunID, are preconditions on the
+	// write (ptone/scion#3414, ptone/scion#9919); on their own they write nothing.
 	require.True(t, statusUpdateIsEmpty(store.AgentStatusUpdate{IfPhase: "x"}), "an update with only IfPhase is empty")
+	require.True(t, statusUpdateIsEmpty(store.AgentStatusUpdate{IfNotTerminalPhase: true}), "an update with only IfNotTerminalPhase is empty")
 	// GuardReincarnation only turns on the store's reincarnation guard for
 	// the write (ptone/scion#2887); on its own it writes nothing.
 	require.True(t, statusUpdateIsEmpty(store.AgentStatusUpdate{GuardReincarnation: true}), "an update with only GuardReincarnation is empty")
@@ -320,7 +322,7 @@ func TestStatusUpdateIsEmpty_EveryFieldCounts(t *testing.T) {
 	// condition or report on the write.
 	// SuspendReason (ptone/scion#7826) qualifies a Phase write and writes
 	// nothing on its own.
-	statusUpdatePreconditionFields := map[string]bool{"IfPhase": true, "IfRunID": true, "IfIdleSuspendCommit": true, "IfIdleSuspendRecover": true,
+	statusUpdatePreconditionFields := map[string]bool{"IfPhase": true, "IfNotTerminalPhase": true, "IfRunID": true, "IfIdleSuspendCommit": true, "IfIdleSuspendRecover": true,
 		"IfNoStartClaim": true, "IfNoActiveIdleClaim": true, "IfAutoWakeReason": true, "StartWrite": true, "GuardReincarnation": true,
 		"ReportSource": true, "ReportRunID": true, "ReportAgentToken": true, "Restore": true, "Result": true,
 		"SuspendReason": true, "RetainedActivity": true, "BackgroundLivenessCaps": true}

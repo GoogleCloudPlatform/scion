@@ -51,9 +51,9 @@ func TestUpdateAgentAfterDispatch_PreRunningStatusAdvance_PersistsBrokerEcho(t *
 			_, _, agent := setupOnlineBrokerAgent(t, s, "dispatch-r1-"+string(tc.advanceTo))
 
 			// Put the agent in created phase as it would be before dispatch returns.
-			cur := mustGetAgent(t, s, agent.ID)
-			cur.Phase = string(state.PhaseCreated)
-			require.NoError(t, s.UpdateAgent(ctx, cur))
+			require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
+				Phase: string(state.PhaseCreated),
+			}))
 
 			dispatched := mustGetAgent(t, s, agent.ID)
 

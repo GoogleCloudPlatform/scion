@@ -1999,6 +1999,7 @@ func TestTriggerDispatchE2E_SubjectModeSkip_WakeInFlightThenFiresAfter(t *testin
 	f.targetAgent.RuntimeBrokerID = broker.ID
 	f.targetAgent.Phase = string(state.PhaseSuspended)
 	require.NoError(t, f.store.UpdateAgent(ctx, f.targetAgent))
+	require.NoError(t, f.store.UpdateAgentStatus(ctx, f.targetAgent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseSuspended)}))
 
 	wakeStarted := make(chan struct{})
 	releaseWake := make(chan struct{})

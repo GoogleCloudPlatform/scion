@@ -952,6 +952,7 @@ func TestAttachmentArtifacts_LostBindChatV2AgentRouted(t *testing.T) {
 	f.aa.Phase = "running"
 	f.aa.RuntimeBrokerID = brokerID
 	require.NoError(t, f.st.UpdateAgent(ctx, f.aa))
+	require.NoError(t, f.st.UpdateAgentStatus(ctx, f.aa.ID, store.AgentStatusUpdate{Phase: "running"}))
 	f.srv.SetDispatcher(&recordingDispatcher{})
 
 	dm := dmKeyFor(t, "agent", f.aa.ID, "user", f.ua.ID)

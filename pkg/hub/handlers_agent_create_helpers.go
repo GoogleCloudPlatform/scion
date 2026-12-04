@@ -1753,15 +1753,22 @@ func (s *Server) handleExistingAgent(
 			existingAgent.ExitReason = ""
 			existingAgent.ExitCode = nil
 			// The row read starting during the dispatch (beginStartDispatch),
-			// so clear the rest of the prior generation's remnants here, as
-			// ClearTerminalRemnants does for a status write.
+			// so clear the rest of the prior generation's remnants via
+			// UpdateAgentStatus (ClearTerminalRemnants). Leaving Activity empty
+			// preserves any live activity (e.g. idle) the resumed container
+			// already reported before afterStart ran (ptone/scion#9859).
 			existingAgent.Activity = ""
 			existingAgent.ToolName = ""
 			existingAgent.Message = ""
 			existingAgent.StalledFromActivity = ""
-			if err := s.store.UpdateAgent(ctx, existingAgent); err != nil {
+			if softDeleted, err := s.persistDispatchedConfig(ctx, existingAgent); err != nil {
 				afterErr = err
-				s.agentLifecycleLog.Warn("Failed to update agent status after resume", "agent_id", existingAgent.ID, "error", err)
+				s.agentLifecycleLog.Warn("Failed to update agent config after resume", "agent_id", existingAgent.ID, "error", err)
+			} else if !softDeleted {
+				if err := s.persistDispatchedStatus(ctx, existingAgent, false); err != nil {
+					afterErr = err
+					s.agentLifecycleLog.Warn("Failed to update agent status after resume", "agent_id", existingAgent.ID, "error", err)
+				}
 			}
 			return nil
 		}
@@ -1934,9 +1941,14 @@ func (s *Server) handleExistingAgent(
 				existingAgent.ToolName = ""
 				existingAgent.Message = ""
 				existingAgent.StalledFromActivity = ""
-				if err := s.updateAgentAfterDispatch(ctx, existingAgent); err != nil {
+				if softDeleted, err := s.persistDispatchedConfig(ctx, existingAgent); err != nil {
 					afterErr = err
-					s.agentLifecycleLog.Warn("Failed to update agent status after resume", "agent_id", existingAgent.ID, "error", err)
+					s.agentLifecycleLog.Warn("Failed to update agent config after resume", "agent_id", existingAgent.ID, "error", err)
+				} else if !softDeleted {
+					if err := s.persistDispatchedStatus(ctx, existingAgent, false); err != nil {
+						afterErr = err
+						s.agentLifecycleLog.Warn("Failed to update agent status after resume", "agent_id", existingAgent.ID, "error", err)
+					}
 				}
 				return nil
 			}
@@ -2279,10 +2291,15 @@ func (s *Server) handleExistingAgent(
 			// the equivalent clear in the resume branches above.
 			existingAgent.ExitReason = ""
 			existingAgent.ExitCode = nil
-			if err := s.store.UpdateAgent(ctx, existingAgent); err != nil {
+			if softDeleted, err := s.persistDispatchedConfig(ctx, existingAgent); err != nil {
 				// Log but continue — agent was started.
 				afterErr = err
-				s.agentLifecycleLog.Warn("Failed to update agent status after start", "agent_id", existingAgent.ID, "error", err)
+				s.agentLifecycleLog.Warn("Failed to update agent config after start", "agent_id", existingAgent.ID, "error", err)
+			} else if !softDeleted {
+				if err := s.persistDispatchedStatus(ctx, existingAgent, false); err != nil {
+					afterErr = err
+					s.agentLifecycleLog.Warn("Failed to update agent status after start", "agent_id", existingAgent.ID, "error", err)
+				}
 			}
 			return nil
 		}

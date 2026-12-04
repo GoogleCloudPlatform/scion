@@ -367,6 +367,7 @@ func TestUpdateAgent_AllowsConfigUpdateWhenStoppedAndRejectsWhenRunning(t *testi
 		agent := seedCreatedAgentForHarnessTest(t, s, "stopped-model-update", "claude")
 		agent.Phase = string(state.PhaseStopped)
 		require.NoError(t, s.UpdateAgent(ctx, agent))
+		require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 
 		rec := doRequest(t, srv, http.MethodPatch, "/api/v1/agents/"+agent.ID, map[string]interface{}{
 			"config": map[string]interface{}{
@@ -390,6 +391,7 @@ func TestUpdateAgent_AllowsConfigUpdateWhenStoppedAndRejectsWhenRunning(t *testi
 		agent := seedCreatedAgentForHarnessTest(t, s, "running-model-update", "claude")
 		agent.Phase = string(state.PhaseRunning)
 		require.NoError(t, s.UpdateAgent(ctx, agent))
+		require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)}))
 
 		rec := doRequest(t, srv, http.MethodPatch, "/api/v1/agents/"+agent.ID, map[string]interface{}{
 			"config": map[string]interface{}{

@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -75,12 +76,14 @@ func TestHeartbeatStopReason_OOMKilledAfterCrashReport(t *testing.T) {
 			srv, s, brokerID, projectID, agentSlug := setupHeartbeatExitCodeTest(t)
 
 			agent := getAgentState(t, s, agentSlug, projectID)
-			agent.Phase = "error"
-			agent.ExitReason = tc.storedRsn
-			agent.Message = tc.storedMsg
 			stored := 137
-			agent.ExitCode = &stored
-			require.NoError(t, s.UpdateAgent(context.Background(), agent))
+			require.NoError(t, s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{
+				Phase:        "error",
+				ExitReason:   tc.storedRsn,
+				Message:      tc.storedMsg,
+				ExitCode:     &stored,
+				ReportSource: store.StatusReportSourceRuntime,
+			}))
 
 			ec := 137
 			code := sendHeartbeat(t, srv, brokerID, projectID, brokerAgentHeartbeat{
@@ -106,9 +109,10 @@ func TestHeartbeatStopReason_OOMKilledDoesNotMoveStopped(t *testing.T) {
 	srv, s, brokerID, projectID, agentSlug := setupHeartbeatExitCodeTest(t)
 
 	agent := getAgentState(t, s, agentSlug, projectID)
-	agent.Phase = "stopped"
-	agent.Message = "Agent stopped"
-	require.NoError(t, s.UpdateAgent(context.Background(), agent))
+	require.NoError(t, s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{
+		Phase:   "stopped",
+		Message: "Agent stopped",
+	}))
 
 	ec := 137
 	code := sendHeartbeat(t, srv, brokerID, projectID, brokerAgentHeartbeat{
@@ -144,11 +148,12 @@ func TestHeartbeatStopReason_TombstoneAfterCleanStop(t *testing.T) {
 			srv, s, brokerID, projectID, agentSlug := setupHeartbeatExitCodeTest(t)
 
 			agent := getAgentState(t, s, agentSlug, projectID)
-			agent.Phase = "stopped"
-			agent.Message = "Agent stopped"
 			zero := 0
-			agent.ExitCode = &zero
-			require.NoError(t, s.UpdateAgent(context.Background(), agent))
+			require.NoError(t, s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{
+				Phase:    "stopped",
+				Message:  "Agent stopped",
+				ExitCode: &zero,
+			}))
 
 			code := sendHeartbeat(t, srv, brokerID, projectID, brokerAgentHeartbeat{
 				Slug:            agentSlug,

@@ -249,6 +249,7 @@ func TestManagedStart_HardDeleteBeforeFinalWrite_Answers409(t *testing.T) {
 				require.NoError(t, err)
 				a.Phase = string(tc.from)
 				require.NoError(t, s.UpdateAgent(context.Background(), a))
+				require.NoError(t, s.UpdateAgentStatus(context.Background(), a.ID, store.AgentStatusUpdate{Phase: string(tc.from)}))
 			}
 			p := &deleteBeforeStartWriteStore{Store: s, phase: tc.write, pub: recordAgentEvents(t, srv)}
 			srv.store = p

@@ -422,6 +422,7 @@ func TestAgentSecretRead_ProjectScopeStoppedParentRetainsAuthority(t *testing.T)
 	require.NoError(t, err)
 	parent.Phase = "stopped"
 	require.NoError(t, f.Store.UpdateAgent(ctx, parent))
+	require.NoError(t, f.Store.UpdateAgentStatus(ctx, parent.ID, store.AgentStatusUpdate{Phase: "stopped"}))
 
 	rec := doRequestWithAgentToken(t, f.Server, http.MethodGet, "/api/v1/agents/"+childID+"/secrets/STOPPED_PARENT_KEY", nil, childToken)
 	if rec.Code != http.StatusOK {

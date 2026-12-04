@@ -771,6 +771,7 @@ func TestNotificationDispatcher_WaitingForInputWithMessage(t *testing.T) {
 	// Update the watched agent with a message
 	env.watched.Message = "Please approve the PR"
 	require.NoError(t, env.store.UpdateAgent(context.Background(), env.watched))
+	require.NoError(t, env.store.UpdateAgentStatus(context.Background(), env.watched.ID, store.AgentStatusUpdate{Message: "Please approve the PR"}))
 
 	env.nd.Start()
 	defer env.nd.Stop()
@@ -819,8 +820,7 @@ func TestNotificationDispatcher_StalledActivity(t *testing.T) {
 	require.NoError(t, env.store.CreateNotificationSubscription(ctx, stalledSub))
 
 	// Set stalled context on the watched agent
-	env.watched.StalledFromActivity = "thinking"
-	require.NoError(t, env.store.UpdateAgent(ctx, env.watched))
+	setRawAgentColumn(t, env.store, env.watched.ID, "stalled_from_activity", "thinking")
 
 	env.nd.Start()
 	defer env.nd.Stop()
@@ -905,6 +905,7 @@ func TestNotificationDispatcher_HarnessError(t *testing.T) {
 			}))
 			env.watched.Message = "model API: APIError (status 400)"
 			require.NoError(t, env.store.UpdateAgent(ctx, env.watched))
+			require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{Message: "model API: APIError (status 400)"}))
 
 			env.nd.Start()
 			defer env.nd.Stop()

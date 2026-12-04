@@ -331,6 +331,7 @@ func TestPatchAgent_EnvEditRequiresAttach(t *testing.T) {
 		require.NoError(t, err)
 		cur.Phase = string(state.PhaseRunning)
 		require.NoError(t, s.UpdateAgent(ctx, cur))
+		require.NoError(t, s.UpdateAgentStatus(ctx, cur.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)}))
 		var active []experiments.Experiment
 		for _, e := range experiments.Default().All() {
 			if e.Name == experiments.AgentEditHeld {
@@ -347,6 +348,7 @@ func TestPatchAgent_EnvEditRequiresAttach(t *testing.T) {
 			cur, _ := s.GetAgent(ctx, agent.ID)
 			cur.Phase = string(state.PhaseStopped)
 			_ = s.UpdateAgent(ctx, cur)
+			_ = s.UpdateAgentStatus(ctx, cur.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)})
 		}()
 
 		rec := doRequestAsUser(t, srv, projOwner, http.MethodPatch, "/api/v1/agents/"+agent.ID, map[string]interface{}{
@@ -459,6 +461,7 @@ func TestPatchAgent_HeldEnvPatchMergeAndFold(t *testing.T) {
 	require.NoError(t, err)
 	cur.Phase = string(state.PhaseStopped)
 	require.NoError(t, s.UpdateAgent(ctx, cur))
+	require.NoError(t, s.UpdateAgentStatus(ctx, cur.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 
 	rec = patchAgentConfig(t, srv, agent.ID, map[string]interface{}{
 		"model": "after-fold",

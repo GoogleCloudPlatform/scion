@@ -51,6 +51,7 @@ func TestReincarnateOrphanSweep_DoesNotOverwriteCompletedGeneration(t *testing.T
 		agent.ReincarnationState = store.ReincarnationStateStarting
 		agent.ReincarnationUpdatedAt = &stale
 		require.NoError(t, s.UpdateAgent(ctx, agent))
+		require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStarting)}))
 
 		compAt := time.Now()
 		require.NoError(t, s.CreateAgentReincarnation(ctx, &store.AgentReincarnation{
@@ -87,6 +88,7 @@ func TestReincarnateOrphanSweep_DoesNotOverwriteCompletedGeneration(t *testing.T
 		agent.ReincarnationUpdatedAt = &stale
 		agent.Message = reincarnationMigratingMessage(2)
 		require.NoError(t, s.UpdateAgent(ctx, agent))
+		require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStarting), Message: reincarnationMigratingMessage(2)}))
 
 		newCfg := &store.AgentAppliedConfig{
 			Harness: "claude",
@@ -132,6 +134,7 @@ func TestReincarnateOrphanSweep_DoesNotOverwriteCompletedGeneration(t *testing.T
 		agent.ReincarnationState = store.ReincarnationStateStarting
 		agent.ReincarnationUpdatedAt = &stale
 		require.NoError(t, s.UpdateAgent(ctx, agent))
+		require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStarting)}))
 
 		var once sync.Once
 		installStoreFault(t, srv, func(inner store.Store, _ *storeFaultSwitch) *hubstorefakes.HookStore {
@@ -152,6 +155,7 @@ func TestReincarnateOrphanSweep_DoesNotOverwriteCompletedGeneration(t *testing.T
 							cur.ReincarnationUpdatedAt = &now
 							cur.Message = ""
 							require.NoError(t, inner.UpdateAgent(ctx, cur))
+							require.NoError(t, inner.UpdateAgentStatus(ctx, cur.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning), ClearTerminalRemnants: true}))
 						})
 					}
 					return orphans, err
@@ -187,6 +191,7 @@ func TestReincarnateOrphanSweep_DoesNotOverwriteNewlyClaimedReincarnation(t *tes
 	agent.ReincarnationState = store.ReincarnationStateStarting
 	agent.ReincarnationUpdatedAt = &stale
 	require.NoError(t, s.UpdateAgent(ctx, agent))
+	require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStarting)}))
 
 	var once sync.Once
 	installStoreFault(t, srv, func(inner store.Store, _ *storeFaultSwitch) *hubstorefakes.HookStore {
@@ -206,6 +211,7 @@ func TestReincarnateOrphanSweep_DoesNotOverwriteNewlyClaimedReincarnation(t *tes
 						cur.ReincarnationUpdatedAt = &claimedAt
 						cur.Message = "migrating to generation 2"
 						require.NoError(t, inner.UpdateAgent(ctx, cur))
+						require.NoError(t, inner.UpdateAgentStatus(ctx, cur.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopping), Message: "migrating to generation 2"}))
 						require.NoError(t, inner.CreateAgentReincarnation(ctx, &store.AgentReincarnation{
 							AgentID:        agent.ID,
 							FromGeneration: 1,
@@ -345,6 +351,10 @@ func TestReincarnateMoveRollback_FencedAgainstNewerReincarnation(t *testing.T) {
 			hookErrCh <- err
 			return
 		}
+		if err := f.s.UpdateAgentStatus(ctx, cur.ID, store.AgentStatusUpdate{Phase: "error"}); err != nil {
+			hookErrCh <- err
+			return
+		}
 
 		cur, err = f.s.GetAgent(ctx, f.agent.ID)
 		if err != nil {
@@ -367,6 +377,13 @@ func TestReincarnateMoveRollback_FencedAgainstNewerReincarnation(t *testing.T) {
 		cur.AppliedConfig = r2Cfg
 		cur.Message = "r2 in flight"
 		if err := f.s.UpdateAgent(ctx, cur); err != nil {
+			hookErrCh <- err
+			return
+		}
+		if err := f.s.UpdateAgentStatus(ctx, cur.ID, store.AgentStatusUpdate{
+			Phase:   string(state.PhaseStopping),
+			Message: "r2 in flight",
+		}); err != nil {
 			hookErrCh <- err
 			return
 		}
@@ -471,6 +488,7 @@ func TestReincarnateMoveRollback_PreCleanupFenceSkipsTargetDelete(t *testing.T) 
 						a.Phase = "error"
 						a.ReincarnationUpdatedAt = &now
 						require.NoError(t, inner.UpdateAgent(ctx, a))
+						require.NoError(t, inner.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: "error"}))
 
 						a, gerr = inner.GetAgent(ctx, f.agent.ID)
 						require.NoError(t, gerr)
@@ -485,6 +503,7 @@ func TestReincarnateMoveRollback_PreCleanupFenceSkipsTargetDelete(t *testing.T) 
 						a.AppliedConfig = r2Cfg
 						a.Message = "r2 pre-cleanup active"
 						require.NoError(t, inner.UpdateAgent(ctx, a))
+						require.NoError(t, inner.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopping), Message: "r2 pre-cleanup active"}))
 
 						require.NoError(t, inner.CreateAgentReincarnation(ctx, &store.AgentReincarnation{
 							AgentID:        f.agent.ID,
@@ -549,6 +568,7 @@ func TestReincarnateWorkerStepsAndTouch_FencedWhenOwnershipLost(t *testing.T) {
 	cur.Phase = string(state.PhaseStopping)
 	cur.Message = "r2 active"
 	require.NoError(t, s.UpdateAgent(ctx, cur))
+	require.NoError(t, s.UpdateAgentStatus(ctx, cur.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopping), Message: "r2 active"}))
 
 	rec2 := &store.AgentReincarnation{
 		AgentID:        agent.ID,
@@ -649,6 +669,7 @@ func TestReincarnateTouch_FencedBetweenRecordCASAndAgentWrite(t *testing.T) {
 						require.NoError(t, gerr)
 						a.Message = "r2 owns agent"
 						require.NoError(t, inner.UpdateAgent(ctx, a))
+						require.NoError(t, inner.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Message: "r2 owns agent"}))
 
 						require.NoError(t, inner.CreateAgentReincarnation(ctx, &store.AgentReincarnation{
 							AgentID:        agent.ID,

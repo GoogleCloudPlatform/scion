@@ -70,6 +70,7 @@ func newExecRouteFixtureWith(t *testing.T, srvMod func(*Server)) *execRouteFixtu
 	require.NoError(t, err)
 	a.Phase = "running"
 	require.NoError(t, f.store.UpdateAgent(ctx, a))
+	require.NoError(t, f.store.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: "running"}))
 	got, err := f.store.GetAgent(ctx, a.ID)
 	require.NoError(t, err)
 	require.Equal(t, f.launched.RunID, got.RunID)

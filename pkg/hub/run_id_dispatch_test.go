@@ -740,24 +740,14 @@ func TestDeleteClaimedDuringDispatch(t *testing.T) {
 func TestDeleteClaimedDuringDispatch_PrecedesIncompleteCreate(t *testing.T) {
 	ctx := context.Background()
 	f := newRunIDFixture(t, "runid-claimed-launch")
-	created, err := f.store.GetAgent(ctx, f.agent.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	created.Phase = "created"
-	if err := f.store.UpdateAgent(ctx, created); err != nil {
-		t.Fatalf("UpdateAgent: %v", err)
+	if err := f.store.UpdateAgentStatus(ctx, f.agent.ID, store.AgentStatusUpdate{Phase: "created", Restore: true}); err != nil {
+		t.Fatalf("UpdateAgentStatus(created): %v", err)
 	}
 	if _, err := f.store.BeginLaunch(ctx, f.agent.ID, store.LaunchKindCreate, time.Minute); err != nil {
 		t.Fatalf("BeginLaunch: %v", err)
 	}
-	row, err := f.store.GetAgent(ctx, f.agent.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	row.Phase = "stopping"
-	if err := f.store.UpdateAgent(ctx, row); err != nil {
-		t.Fatalf("UpdateAgent: %v", err)
+	if err := f.store.UpdateAgentStatus(ctx, f.agent.ID, store.AgentStatusUpdate{Phase: "stopping", Restore: true}); err != nil {
+		t.Fatalf("UpdateAgentStatus(stopping): %v", err)
 	}
 	lease := time.Now().Add(time.Minute)
 	deleting := store.DeletionStateDeleting

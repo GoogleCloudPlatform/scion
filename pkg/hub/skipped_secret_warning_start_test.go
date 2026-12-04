@@ -252,6 +252,7 @@ func newSWFixture(t *testing.T, name string, opts swOptions) *swFixture {
 	}))
 	m.agent.Phase = string(state.PhaseStopped)
 	require.NoError(t, m.store.UpdateAgent(ctx, m.agent))
+	require.NoError(t, m.store.UpdateAgentStatus(ctx, m.agent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 
 	_, metaA, err := m.backend.Set(ctx, &secret.SetSecretInput{
 		Name: swItemA, Value: swValueSentinel, SecretType: store.SecretTypeEnvironment, Target: swItemA,

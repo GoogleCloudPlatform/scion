@@ -478,10 +478,14 @@ func TestLifecycleStore2_ConfiguredOnlyFromResolution(t *testing.T) {
 func TestLifecycleStore2_SyncDispatchResult(t *testing.T) {
 	ctx := context.Background()
 	dispatch := func(f *lifecycleFixture, id string, r lifecycleevents.DispatchResult, phase string) {
-		f.update(lifecycleevents.WithDispatchResult(ctx, r), id, func(a *store.Agent) {
-			a.Phase = phase
+		dctx := lifecycleevents.WithDispatchResult(ctx, r)
+		f.update(dctx, id, func(a *store.Agent) {
 			a.AppliedConfig = &store.AgentAppliedConfig{Model: "resolved"}
 		})
+		require.NoError(t, f.cs.UpdateAgentStatus(dctx, id, store.AgentStatusUpdate{
+			Phase:      phase,
+			StartWrite: true,
+		}))
 	}
 	f, a := newS2Fixture(t)
 	f.mint(a.ID, "R1")
@@ -917,16 +921,16 @@ func TestLifecycleStore2_ReincarnationFailsAfterMint(t *testing.T) {
 	_, err = f.cs.ClaimAgentReincarnation(ctx, a.ID, cur.StateVersion, time.Now())
 	require.NoError(t, err)
 	f.update(lifecycleevents.WithConfigResolution(ctx), a.ID, func(a *store.Agent) {
-		a.Phase = "starting"
 		a.ReincarnationState = store.ReincarnationStatePending
 		a.AppliedConfig = &store.AgentAppliedConfig{Model: "next"}
 	})
+	require.NoError(t, f.cs.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: "starting"}))
 	f.mint(a.ID, "R2")
 	f.update(ctx, a.ID, func(a *store.Agent) {
-		a.Phase = "error"
 		a.ReincarnationState = store.ReincarnationStateFailed
 		a.AppliedConfig = nil
 	})
+	require.NoError(t, f.cs.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: "error"}))
 	assert.Equal(t, "created@1[/1] started@2[R1/1] configured@3[/2] stopped@4(superseded)[R1/1] metadata_changed@5[R2/1] launch_failed@6(launch_error)[/1]",
 		lcFull(f.events(a.ID)))
 }

@@ -61,6 +61,7 @@ func setLauncherReadPhase(t *testing.T, f *bypassAgentsFixture, id string, phase
 	require.NoError(t, err)
 	a.Phase = string(phase)
 	require.NoError(t, f.store.UpdateAgent(ctx, a))
+	require.NoError(t, f.store.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: string(phase)}))
 }
 
 // launcherReadPaths returns both single-agent GET routes for a.

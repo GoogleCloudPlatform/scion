@@ -377,6 +377,7 @@ func TestAgentRefresh_SuspendedAgentDenied(t *testing.T) {
 			if tc.suspended {
 				agent.Phase = "suspended"
 				require.NoError(t, s.UpdateAgent(ctx, agent))
+				require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{Phase: "suspended"}))
 			}
 
 			credentialID := ""

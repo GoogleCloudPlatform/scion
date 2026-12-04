@@ -554,14 +554,16 @@ func AgentDomain() Domain[store.Agent] {
 		},
 		Mutate: func(a *store.Agent) {
 			a.Name = "Renamed " + a.Name
-			a.Phase = "stopped"
+			a.Image = "updated:image"
+			a.Phase = "stopped" // ignored by UpdateAgent (ptone/scion#9919)
 		},
 		Update: func(ctx context.Context, s store.Store, a *store.Agent) error {
 			return s.UpdateAgent(ctx, a)
 		},
 		VerifyMutated: func(t *testing.T, got *store.Agent) {
 			assert.Contains(t, got.Name, "Renamed ")
-			assert.Equal(t, "stopped", got.Phase)
+			assert.Equal(t, "updated:image", got.Image)
+			assert.Equal(t, "running", got.Phase, "UpdateAgent must not overwrite runtime status phase")
 			assert.Equal(t, int64(2), got.StateVersion, "UpdateAgent should bump state_version")
 		},
 		// DeleteAgent is a hard delete; soft-delete (deleted_at via UpdateAgent)

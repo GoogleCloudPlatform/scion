@@ -346,6 +346,7 @@ func TestAgentLimits_StoredOverCeilingClampedOnStart(t *testing.T) {
 	require.NoError(t, err)
 	ag.Phase = string(state.PhaseStopped)
 	require.NoError(t, s.UpdateAgent(context.Background(), ag))
+	require.NoError(t, s.UpdateAgentStatus(context.Background(), ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 
 	// Enable experiment + ceiling 50.
 	setAgentLimitsOpSettings(t, srv, true, `{"max_turns":50}`)
@@ -772,11 +773,11 @@ func TestAgentLimits_AgentPatchCeilings(t *testing.T) {
 	// ("gemini") that supports max_turns and max_model_calls.
 	ag, err := s.GetAgent(context.Background(), agentID)
 	require.NoError(t, err)
-	ag.Phase = string(state.PhaseStopped)
 	if ag.AppliedConfig != nil {
 		ag.AppliedConfig.Harness = "gemini"
 	}
 	require.NoError(t, s.UpdateAgent(context.Background(), ag))
+	require.NoError(t, s.UpdateAgentStatus(context.Background(), agentID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 
 	// Enable ceilings.
 	setAgentLimitsOpSettings(t, srv, true, `{"max_turns":50,"max_model_calls":100,"max_duration":"2h"}`)
@@ -833,6 +834,7 @@ func TestAgentLimits_AgentPatchCeilings(t *testing.T) {
 	require.NoError(t, err)
 	ag.Phase = string(state.PhaseRunning)
 	require.NoError(t, s.UpdateAgent(context.Background(), ag))
+	require.NoError(t, s.UpdateAgentStatus(context.Background(), ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)}))
 
 	heldStore := newFakeHubSettingStore()
 	heldStore.seed("experiments", json.RawMessage(fmt.Sprintf(
@@ -917,6 +919,7 @@ func TestAgentLimits_OldBrokerRefusalAndCapability(t *testing.T) {
 	require.NoError(t, err)
 	ag.Phase = string(state.PhaseStopped)
 	require.NoError(t, s.UpdateAgent(context.Background(), ag))
+	require.NoError(t, s.UpdateAgentStatus(context.Background(), ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 
 	rec = doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentID+"/start", nil)
 	require.Equal(t, http.StatusPreconditionFailed, rec.Code, rec.Body.String())
@@ -926,6 +929,7 @@ func TestAgentLimits_OldBrokerRefusalAndCapability(t *testing.T) {
 	// Restart of the existing agent on the old broker is also refused with 412 limit_ceilings_unsupported.
 	ag.Phase = string(state.PhaseRunning)
 	require.NoError(t, s.UpdateAgent(context.Background(), ag))
+	require.NoError(t, s.UpdateAgentStatus(context.Background(), ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)}))
 	rec = doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentID+"/restart", nil)
 	require.Equal(t, http.StatusPreconditionFailed, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), api.LaunchCodeLimitCeilingsUnsupported)
@@ -934,6 +938,7 @@ func TestAgentLimits_OldBrokerRefusalAndCapability(t *testing.T) {
 	setProjectBrokerLimitCeilingsCap(t, s, project, true)
 	ag.Phase = string(state.PhaseStopped)
 	require.NoError(t, s.UpdateAgent(context.Background(), ag))
+	require.NoError(t, s.UpdateAgentStatus(context.Background(), ag.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 	rec = doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentID+"/start", nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.NotNil(t, brokerClient.lastStartHubDefaults)
@@ -1052,11 +1057,11 @@ func TestMaxDuration_UnconditionalValidationWithoutCeilings(t *testing.T) {
 
 		ag, err := s.GetAgent(context.Background(), agentID)
 		require.NoError(t, err)
-		ag.Phase = string(state.PhaseStopped)
 		if ag.AppliedConfig != nil {
 			ag.AppliedConfig.Harness = "gemini"
 		}
 		require.NoError(t, s.UpdateAgent(context.Background(), ag))
+		require.NoError(t, s.UpdateAgentStatus(context.Background(), agentID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 
 		type errBody struct {
 			Error struct {

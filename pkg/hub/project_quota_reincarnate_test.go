@@ -447,6 +447,7 @@ func TestProjectQuota_MoveToFullTargetRefusedHoldsNoSlot(t *testing.T) {
 	a.Phase = string(state.PhaseStopped)
 	a.ReincarnationState = store.ReincarnationStatePending
 	require.NoError(t, f.s.UpdateAgent(ctx, a))
+	require.NoError(t, f.s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 	_, err = f.s.SetAgentRunID(ctx, a.ID, "run-src", nil)
 	require.NoError(t, err)
 	created := seedProjectRow(t, f.s, a)
@@ -490,6 +491,7 @@ func TestProjectQuota_MoveToFullTargetRefusedReleasesHeldSourceSlot(t *testing.T
 	a.Phase = string(state.PhaseStopped)
 	a.ReincarnationState = store.ReincarnationStatePending
 	require.NoError(t, f.s.UpdateAgent(ctx, a))
+	require.NoError(t, f.s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 	_, err = f.s.SetAgentRunID(ctx, a.ID, "run-src", nil)
 	require.NoError(t, err)
 	reserveBrokerSlot(t, f.s, f.src, a.ID)

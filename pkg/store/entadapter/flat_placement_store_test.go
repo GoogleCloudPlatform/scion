@@ -229,7 +229,6 @@ func TestUpdateAgent_PreservesPinnedPlacement(t *testing.T) {
 
 	got, err := fs.agents.GetAgent(ctx, a.ID)
 	require.NoError(t, err)
-	assert.Equal(t, "stopped", got.Phase)
 	assert.Equal(t, "rewritten", got.AppliedConfig.Image)
 	assert.Equal(t, b.ID, got.PinnedRuntimeBrokerID)
 	assert.Equal(t, b.RuntimeTarget.ID, got.PinnedRuntimeTargetID)

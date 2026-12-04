@@ -63,6 +63,7 @@ func (f *schedFire) setRunning(t *testing.T, agent *store.Agent) {
 	require.NoError(t, err)
 	a.Phase = "running"
 	require.NoError(t, f.store.UpdateAgent(ctx, a))
+	require.NoError(t, f.store.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: "running"}))
 	*agent = *a
 }
 
@@ -313,8 +314,15 @@ func TestScheduledExecFire_Preflight(t *testing.T) {
 			f := newSchedExec(t, "sexec-pre")
 			a, err := f.store.GetAgent(ctx, f.target.ID)
 			require.NoError(t, err)
+			origPhase := a.Phase
 			tc.mutate(a)
 			require.NoError(t, f.store.UpdateAgent(ctx, a))
+			if a.Phase != origPhase {
+				require.NoError(t, f.store.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+					Phase:   a.Phase,
+					Restore: true,
+				}))
+			}
 			evt := withSessionRevision(f.execEvent(f.target, "true"), f.creator.ID)
 			err = fireScheduledActionForTest(ctx, f.srv, scheduledEventTypeExec, evt)
 			reason, ok := asScheduledSkip(err)

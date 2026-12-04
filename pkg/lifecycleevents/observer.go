@@ -437,13 +437,29 @@ func writeFacts(ctx context.Context, w store.AgentWrite, f *Facts) {
 	afterRun := f.AfterRunID
 	switch w.Op {
 	case store.AgentWriteStatus:
-		switch {
-		case h.StartWrite:
-			f.Evidence = EvidenceStartWrite
-		case h.AgentReport && h.ReportRunID != "" && h.ReportRunID == afterRun:
-			f.Evidence = EvidenceReportRun
-		case h.AgentReport && h.ReportRunID == "":
-			f.Evidence = EvidenceReportNoRun
+		if r, ok := DispatchResultFrom(ctx); ok {
+			switch {
+			case r.RunID == "" || r.RunID != afterRun:
+				f.Evidence = EvidenceDispatchStale
+			case r.BrokerEvidence:
+				f.Evidence = EvidenceDispatchResult
+			case r.NoBrokerRun:
+				f.Evidence = EvidenceDispatchNoBrokerRun
+			case r.BrokerNamedRun:
+				f.Evidence = EvidenceDispatchNotRunning
+			default:
+				// A legacy answer that was not running (the Hub forced
+				// running), or one naming another run: no evidence (F2).
+			}
+		} else {
+			switch {
+			case h.StartWrite:
+				f.Evidence = EvidenceStartWrite
+			case h.AgentReport && h.ReportRunID != "" && h.ReportRunID == afterRun:
+				f.Evidence = EvidenceReportRun
+			case h.AgentReport && h.ReportRunID == "":
+				f.Evidence = EvidenceReportNoRun
+			}
 		}
 		switch StartOutcomeFrom(ctx) {
 		case StartOutcomeRestartFailed:

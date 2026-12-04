@@ -651,21 +651,20 @@ func TestClearLaunchResumePhaseHook(t *testing.T) {
 		assert.Empty(t, got.LaunchResumePhase)
 	})
 
-	t.Run("UpdateAgent never writes it and its stopped write clears it", func(t *testing.T) {
+	t.Run("UpdateAgent never writes it and UpdateAgentStatus stopped write clears it", func(t *testing.T) {
 		s, projectID := newTestAgentStore(t)
 		a := createAgentInPhase(t, ctx, s, projectID, "hook-update", "error")
 		setRowMemory(t, ctx, s, a.ID, "suspended")
 		cur, err := s.GetAgent(ctx, a.ID)
 		require.NoError(t, err)
 		cur.LaunchResumePhase = "provisioning" // ignored: UpdateAgent never writes it
-		cur.Message = "touched"
+		cur.Phase = "stopped"                  // ignored: UpdateAgent never writes phase
 		require.NoError(t, s.UpdateAgent(ctx, cur))
 		got, err := s.GetAgent(ctx, a.ID)
 		require.NoError(t, err)
-		assert.Equal(t, "suspended", got.LaunchResumePhase, "a whole-row write of phase error keeps the stored memory")
+		assert.Equal(t, "suspended", got.LaunchResumePhase, "UpdateAgent keeps the stored memory")
 
-		got.Phase = "stopped"
-		require.NoError(t, s.UpdateAgent(ctx, got))
+		require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: "stopped"}))
 		got, err = s.GetAgent(ctx, a.ID)
 		require.NoError(t, err)
 		assert.Empty(t, got.LaunchResumePhase)

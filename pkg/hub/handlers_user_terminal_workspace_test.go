@@ -370,6 +370,7 @@ func TestTerminalWorkspace_Pruning(t *testing.T) {
 	agentE := twAgent(t, s, alice.ID)
 	agentE.Phase = "stopped" // stopped, but still owned/attachable: must be kept
 	require.NoError(t, s.UpdateAgent(ctx, agentE))
+	require.NoError(t, s.UpdateAgentStatus(ctx, agentE.ID, store.AgentStatusUpdate{Phase: "stopped"}))
 
 	stored := []string{agentA.ID, agentB.ID, agentCID, agentD.ID, agentE.ID}
 	putRec := doRequestAsUser(t, srv, alice, http.MethodPut, terminalWorkspacePath,

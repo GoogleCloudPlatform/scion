@@ -762,6 +762,7 @@ func TestSyncAgentAfterStopRecord_Hardening(t *testing.T) {
 		agent := setupBrokerAgentInPhase(t, s, "autosusp-sync-panic", state.PhaseRunning)
 		agent.Activity = string(state.ActivityStalled)
 		require.NoError(t, s.UpdateAgent(ctx, agent))
+		require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{Activity: string(state.ActivityStalled)}))
 		_, err := s.ClaimAgentStart(ctx, agent.ID, "hub-autosusp-panic", store.StartClaimUser, "", time.Minute)
 		require.NoError(t, err)
 		agent = mustGetAgent(t, s, agent.ID)
@@ -806,6 +807,7 @@ func TestSyncAgentAfterStopRecord_Hardening(t *testing.T) {
 		agent := setupBrokerAgentInPhase(t, s, "sync-cancel-timeout", state.PhaseSuspended)
 		agent.Activity = string(state.ActivityWaitingForInput)
 		require.NoError(t, s.UpdateAgent(ctx, agent))
+		require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{Activity: string(state.ActivityWaitingForInput)}))
 
 		// Cancelled context must still refresh from the store.
 		localCopy := *agent

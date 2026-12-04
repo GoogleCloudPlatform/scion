@@ -362,6 +362,7 @@ func TestAlignClonedProjectIdentities_WaitsForAgentsToStop(t *testing.T) {
 	for _, phase := range []string{"created", "running", "suspended"} {
 		agent.Phase = phase
 		require.NoError(t, st.UpdateAgent(ctx, agent))
+		require.NoError(t, st.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{Phase: phase}))
 
 		counts := srv.alignClonedProjectIdentities(ctx)
 		assert.Equal(t, 1, counts.skippedInUse, phase)
@@ -374,6 +375,7 @@ func TestAlignClonedProjectIdentities_WaitsForAgentsToStop(t *testing.T) {
 
 	agent.Phase = "stopped"
 	require.NoError(t, st.UpdateAgent(ctx, agent))
+	require.NoError(t, st.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{Phase: "stopped"}))
 
 	counts := srv.alignClonedProjectIdentities(ctx)
 	assert.Equal(t, 1, counts.aligned)

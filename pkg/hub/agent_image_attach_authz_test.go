@@ -269,6 +269,7 @@ func TestPatchAgent_ImageEditRequiresAttach(t *testing.T) {
 		require.NoError(t, err)
 		cur.Phase = string(state.PhaseRunning)
 		require.NoError(t, s.UpdateAgent(ctx, cur))
+		require.NoError(t, s.UpdateAgentStatus(ctx, cur.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)}))
 		var active []experiments.Experiment
 		for _, e := range experiments.Default().All() {
 			if e.Name == experiments.AgentEditHeld {
@@ -285,6 +286,7 @@ func TestPatchAgent_ImageEditRequiresAttach(t *testing.T) {
 			cur, _ := s.GetAgent(ctx, agent.ID)
 			cur.Phase = string(state.PhaseStopped)
 			_ = s.UpdateAgent(ctx, cur)
+			_ = s.UpdateAgentStatus(ctx, cur.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)})
 		}()
 
 		for _, tc := range []struct {

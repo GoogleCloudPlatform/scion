@@ -776,6 +776,7 @@ func TestGitHubTriggerCommandMatrix_E2E(t *testing.T) {
 	fixAgent.Phase = string(state.PhaseRunning)
 	fixAgent.ContainerStatus = "running"
 	require.NoError(t, f.sched.store.UpdateAgent(ctx, fixAgent))
+	require.NoError(t, f.sched.store.UpdateAgentStatus(ctx, fixAgent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning), ContainerStatus: "running"}))
 
 	// 1d. /plan on Issue #101 -> template="plan", branch="" (none), ack comment.
 	evPlan := postAndDrain(t, "issue_comment", syntheticIssueCommentPayload(

@@ -263,6 +263,7 @@ func TestResumePathsClearRetainedSuspendActivity(t *testing.T) {
 		agent.Activity = string(state.ActivityCompleted)
 		agent.ToolName = "bash"
 		require.NoError(t, f.store.UpdateAgent(context.Background(), agent))
+		require.NoError(t, f.store.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{Activity: string(state.ActivityCompleted), ToolName: "bash"}))
 
 		rec := doRequestAsUser(t, f.srv, f.owner, http.MethodPost, "/api/v1/agents", map[string]any{
 			"name":      agent.Slug,
@@ -288,6 +289,7 @@ func TestResumePathsClearRetainedSuspendActivity(t *testing.T) {
 		srv, s, _, target := createWakeDMFixtures(t, string(state.PhaseSuspended))
 		target.Activity = string(state.ActivityCompleted)
 		require.NoError(t, s.UpdateAgent(context.Background(), target))
+		require.NoError(t, s.UpdateAgentStatus(context.Background(), target.ID, store.AgentStatusUpdate{Activity: string(state.ActivityCompleted)}))
 
 		disp := &wakeTrackingDispatcher{}
 		srv.SetDispatcher(disp)
@@ -314,6 +316,7 @@ func TestResumePathsClearRetainedSuspendActivity(t *testing.T) {
 		srv, s, _, target := createWakeDMFixtures(t, string(state.PhaseSuspended))
 		target.Activity = string(state.ActivityCompleted)
 		require.NoError(t, s.UpdateAgent(context.Background(), target))
+		require.NoError(t, s.UpdateAgentStatus(context.Background(), target.ID, store.AgentStatusUpdate{Activity: string(state.ActivityCompleted)}))
 
 		srv.SetDispatcher(&wakeTrackingDispatcher{startReturnErr: assert.AnError})
 

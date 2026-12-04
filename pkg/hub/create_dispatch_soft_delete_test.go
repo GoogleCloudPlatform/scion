@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -36,10 +37,10 @@ func TestUpdateAgentAfterDispatch_KeepsSoftDelete(t *testing.T) {
 	agent := setupBrokerAgentInPhase(t, s, "keep-soft", state.PhaseProvisioning)
 	inFlight := mustGetAgent(t, s, agent.ID) // the create's copy, before the delete
 
-	row := mustGetAgent(t, s, agent.ID)
-	row.Phase = string(state.PhaseStopped)
-	require.NoError(t, s.UpdateAgent(ctx, row))
-	markAgentSoftDeletedAt(t, ctx, s, row.ID, time.Now())
+	require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
+		Phase: string(state.PhaseStopped),
+	}))
+	markAgentSoftDeletedAt(t, ctx, s, agent.ID, time.Now())
 
 	inFlight.Phase = string(state.PhaseRunning)
 	assert.True(t, srv.preserveTerminalPhase(ctx, inFlight), "a soft-deleted row reports softDeleted")

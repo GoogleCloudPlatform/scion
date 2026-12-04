@@ -183,6 +183,7 @@ func TestExecuteAgentDM_ReincarnatingTarget_Defers(t *testing.T) {
 	target.ReincarnationState = store.ReincarnationStateStarting
 	target.Phase = string(state.PhaseStarting)
 	require.NoError(t, s.UpdateAgent(ctx, target))
+	require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStarting)}))
 
 	input := deliveryDMInput(sender, target, "hello during migration")
 	result, dmErr := srv.ExecuteAgentDM(ctx, input)
@@ -209,6 +210,7 @@ func TestExecuteAgentDM_ReincarnatingTarget_WakeRequested_StillDefers(t *testing
 	target.ReincarnationState = store.ReincarnationStateProvisioning
 	target.Phase = string(state.PhaseProvisioning)
 	require.NoError(t, s.UpdateAgent(ctx, target))
+	require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{Phase: string(state.PhaseProvisioning)}))
 
 	input := deliveryDMInput(sender, target, "hello with wake")
 	input.Wake = true
@@ -344,6 +346,7 @@ func TestHandleAgentMessage_AgentSender_ReincarnatingTarget_Returns202Deferred(t
 	target.ReincarnationState = store.ReincarnationStateStarting
 	target.Phase = string(state.PhaseStarting)
 	require.NoError(t, s.UpdateAgent(ctx, target))
+	require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStarting)}))
 
 	body := map[string]interface{}{
 		"structured_message": &messages.StructuredMessage{

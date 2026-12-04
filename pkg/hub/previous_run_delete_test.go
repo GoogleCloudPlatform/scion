@@ -107,6 +107,7 @@ func newPrevRunFixture(t *testing.T, name string, phase state.Phase) *prevRunFix
 	require.Empty(t, a.PreviousRunIDs, "a first create has no previous run")
 	a.Phase = string(phase)
 	require.NoError(t, s.UpdateAgent(context.Background(), a))
+	require.NoError(t, s.UpdateAgentStatus(context.Background(), a.ID, store.AgentStatusUpdate{Phase: string(phase)}))
 	return &prevRunFixture{srv: srv, store: s, broker: b, agent: a, firstRun: sent.RunID}
 }
 
@@ -278,6 +279,7 @@ func TestPreviousRunDelete_TwoUnsettledStarts_KeepsOldestRun(t *testing.T) {
 		if a.Phase != string(state.PhaseStopped) {
 			a.Phase = string(state.PhaseStopped)
 			require.NoError(t, f.store.UpdateAgent(context.Background(), a))
+			require.NoError(t, f.store.UpdateAgentStatus(context.Background(), a.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 		}
 	}
 	require.Len(t, runs, 2)
@@ -373,6 +375,7 @@ func (f *prevRunFixture) stopAgent(t *testing.T) {
 	if a.Phase != string(state.PhaseStopped) {
 		a.Phase = string(state.PhaseStopped)
 		require.NoError(t, f.store.UpdateAgent(context.Background(), a))
+		require.NoError(t, f.store.UpdateAgentStatus(context.Background(), a.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 	}
 }
 

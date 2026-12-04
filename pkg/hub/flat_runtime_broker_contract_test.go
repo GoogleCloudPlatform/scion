@@ -349,6 +349,7 @@ func TestFlatCreate_ExperimentOffExistingPinnedAgentLifecycleWorks(t *testing.T)
 	require.NoError(t, err)
 	got.Phase = string(state.PhaseStopped)
 	require.NoError(t, f.s.UpdateAgent(context.Background(), got))
+	require.NoError(t, f.s.UpdateAgentStatus(context.Background(), got.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 	f.client.startCalled = false
 	rec = f.create(t, map[string]interface{}{"name": "resume-me", "task": "t", "resume": true, "expectedRuntimeTargetId": f.flat.RuntimeTarget.ID})
 	require.Truef(t, rec.Code == http.StatusOK || rec.Code == http.StatusCreated, "matching target accepted with the experiment off: %d %s", rec.Code, rec.Body.String())

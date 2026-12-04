@@ -102,8 +102,9 @@ func TestAgentStore_CRUD(t *testing.T) {
 	_, err = s.GetAgentBySlug(ctx, projectID, "does-not-exist")
 	assert.ErrorIs(t, err, store.ErrNotFound)
 
-	// Update bumps state_version and persists changes.
+	// Update bumps state_version and persists config/identity changes without touching runtime status.
 	got.Name = "Renamed"
+	got.Image = "updated:v2"
 	got.Phase = "stopped"
 	require.NoError(t, s.UpdateAgent(ctx, got))
 	assert.Equal(t, int64(2), got.StateVersion)
@@ -111,7 +112,8 @@ func TestAgentStore_CRUD(t *testing.T) {
 	reread, err := s.GetAgent(ctx, a.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "Renamed", reread.Name)
-	assert.Equal(t, "stopped", reread.Phase)
+	assert.Equal(t, "updated:v2", reread.Image)
+	assert.Equal(t, "running", reread.Phase, "UpdateAgent must not overwrite runtime status phase")
 	assert.Equal(t, int64(2), reread.StateVersion)
 
 	// Delete is a hard delete.
@@ -1185,14 +1187,23 @@ func TestAgentStore_ExitCodeExitReason_Persistence(t *testing.T) {
 		assert.Equal(t, "crashed", got.ExitReason, "empty ExitReason in status update must not clear existing value")
 	})
 
-	t.Run("UpdateAgent round-trips ExitCode and ExitReason", func(t *testing.T) {
+	t.Run("UpdateAgent preserves ExitCode and ExitReason written by UpdateAgentStatus", func(t *testing.T) {
 		s, projectID := newTestAgentStore(t)
 		a := makeAgent(projectID, "exit-update")
 		require.NoError(t, s.CreateAgent(ctx, a))
 
 		ec := 42
-		a.ExitCode = &ec
-		a.ExitReason = "limits_exceeded"
+		require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+			Phase:      "error",
+			Activity:   "crashed",
+			ExitCode:   &ec,
+			ExitReason: "limits_exceeded",
+		}))
+
+		// Stale UpdateAgent with nil ExitCode and empty ExitReason must not clobber them.
+		a.ExitCode = nil
+		a.ExitReason = ""
+		a.TaskSummary = "metadata edit"
 		require.NoError(t, s.UpdateAgent(ctx, a))
 
 		got, err := s.GetAgent(ctx, a.ID)
@@ -1200,6 +1211,7 @@ func TestAgentStore_ExitCodeExitReason_Persistence(t *testing.T) {
 		require.NotNil(t, got.ExitCode)
 		assert.Equal(t, 42, *got.ExitCode)
 		assert.Equal(t, "limits_exceeded", got.ExitReason)
+		assert.Equal(t, "metadata edit", got.TaskSummary)
 	})
 
 	t.Run("restart clears ExitCode and ExitReason", func(t *testing.T) {
@@ -1237,31 +1249,32 @@ func TestAgentStore_ExitCodeExitReason_Persistence(t *testing.T) {
 		assert.Equal(t, "", got.ExitReason, "ExitReason must be cleared on restart")
 	})
 
-	t.Run("UpdateAgent clears nil ExitCode", func(t *testing.T) {
+	t.Run("UpdateAgentStatus ClearExit clears ExitCode and ExitReason", func(t *testing.T) {
 		s, projectID := newTestAgentStore(t)
 		a := makeAgent(projectID, "exit-clear")
 		require.NoError(t, s.CreateAgent(ctx, a))
 
-		// Set an exit code via UpdateAgent
 		ec := 42
-		a.ExitCode = &ec
-		a.ExitReason = "crashed"
-		require.NoError(t, s.UpdateAgent(ctx, a))
+		require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+			Phase:      "error",
+			Activity:   "crashed",
+			ExitCode:   &ec,
+			ExitReason: "crashed",
+		}))
 
 		got, err := s.GetAgent(ctx, a.ID)
 		require.NoError(t, err)
 		require.NotNil(t, got.ExitCode)
 		assert.Equal(t, 42, *got.ExitCode)
 
-		// Clear ExitCode by setting it to nil via UpdateAgent
-		got.ExitCode = nil
-		got.ExitReason = ""
-		require.NoError(t, s.UpdateAgent(ctx, got))
+		require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+			ClearExit: true,
+		}))
 
 		got2, err := s.GetAgent(ctx, a.ID)
 		require.NoError(t, err)
-		assert.Nil(t, got2.ExitCode, "nil ExitCode via UpdateAgent must clear the field")
-		assert.Equal(t, "", got2.ExitReason, "empty ExitReason via UpdateAgent must clear the field")
+		assert.Nil(t, got2.ExitCode, "ClearExit via UpdateAgentStatus must clear ExitCode")
+		assert.Equal(t, "", got2.ExitReason, "ClearExit via UpdateAgentStatus must clear ExitReason")
 	})
 }
 
@@ -2263,10 +2276,7 @@ func TestUpdateAgentStatus_ClearTerminalRemnants(t *testing.T) {
 	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
 		Phase: "starting", Message: "Agent crashed with exit code 137", ExitCode: &code, ExitReason: "crashed",
 	}))
-	row, err := s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	row.StalledFromActivity = "working"
-	require.NoError(t, s.UpdateAgent(ctx, row))
+	require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).SetStalledFromActivity("working").Exec(ctx))
 
 	// Starting -> running is the new run's first running write, so it clears
 	// stale remnants (message, stalled marker, exit fields) even without the flag.
@@ -2283,10 +2293,7 @@ func TestUpdateAgentStatus_ClearTerminalRemnants(t *testing.T) {
 	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
 		Message: "Agent crashed with exit code 137", ExitCode: &code, ExitReason: "crashed",
 	}))
-	row, err = s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	row.StalledFromActivity = "working"
-	require.NoError(t, s.UpdateAgent(ctx, row))
+	require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).SetStalledFromActivity("working").Exec(ctx))
 	got, err = s.GetAgent(ctx, a.ID)
 	require.NoError(t, err)
 	require.NotEmpty(t, got.Message)

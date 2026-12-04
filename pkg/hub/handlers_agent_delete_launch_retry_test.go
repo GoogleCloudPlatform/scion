@@ -144,6 +144,7 @@ func TestPerformAgentDelete_H3_StaleSnapshotRaceOnPlainCreatedRow(t *testing.T) 
 	require.NoError(t, err)
 	racer.Message = "concurrent write"
 	require.NoError(t, s.UpdateAgent(ctx, racer))
+	require.NoError(t, s.UpdateAgentStatus(ctx, racer.ID, store.AgentStatusUpdate{Message: "concurrent write"}))
 	require.NotEqual(t, stale.StateVersion, racer.StateVersion)
 
 	releases := countQuotaReleases(t, srv)

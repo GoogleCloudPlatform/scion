@@ -639,8 +639,8 @@ func (s *Server) handleWorkspaceSyncToFinalize(w http.ResponseWriter, r *http.Re
 				"agent_id", agent.ID)
 			writeDeletedDuringCreate(w, agent.ID, dispatchWarns.Warnings())
 			return
-		} else if err := s.store.UpdateAgent(ctx, agent); err != nil {
-			// Update agent status from broker response
+		} else if err := s.updateAgentAfterDispatch(ctx, agent); err != nil {
+			// Update agent config and status from broker response
 			s.workspaceLog.Warn("Failed to update agent status after dispatch", "error", err)
 		}
 

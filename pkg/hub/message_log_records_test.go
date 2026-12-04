@@ -1105,6 +1105,7 @@ func TestMessageLog_HandleAgentMessage_Refused_LogsRefusalNotReceived(t *testing
 		srv, s, _, sender, target, _, _, _ := paritySetup(t)
 		target.Phase = string(state.PhaseStopped)
 		require.NoError(t, s.UpdateAgent(context.Background(), target))
+		require.NoError(t, s.UpdateAgentStatus(context.Background(), target.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 
 		logger, buf := newJSONMessageLogger()
 		srv.SetMessageLogger(logger)
@@ -1151,6 +1152,7 @@ func TestMessageLog_HandleAgentMessage_Refused_LogsRefusalNotReceived(t *testing
 		srv, s, _, _, target, _, _, _ := paritySetup(t)
 		target.Phase = string(state.PhaseStopped)
 		require.NoError(t, s.UpdateAgent(context.Background(), target))
+		require.NoError(t, s.UpdateAgentStatus(context.Background(), target.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 
 		logger, buf := newJSONMessageLogger()
 		srv.SetMessageLogger(logger)

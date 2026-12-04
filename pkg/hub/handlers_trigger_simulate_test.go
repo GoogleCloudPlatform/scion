@@ -973,6 +973,7 @@ func TestTriggerSimulate(t *testing.T) {
 		// while hook-level Decide denies agent.message, agent.create, and github_trigger.comment.
 		stoppedAgent.Phase = string(state.PhaseStopped)
 		require.NoError(t, f.store.UpdateAgent(ctx, stoppedAgent))
+		require.NoError(t, f.store.UpdateAgentStatus(ctx, stoppedAgent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 		_, err = f.store.CreateAgentHolds(ctx, []*store.AgentHold{{
 			ID:                api.NewUUID(),
 			AgentID:           heldAgent.ID,

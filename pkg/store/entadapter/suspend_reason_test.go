@@ -111,6 +111,9 @@ func TestSuspendReason_RecordedAndCleared(t *testing.T) {
 		require.NoError(t, err)
 		got.Phase = string(state.PhaseRunning)
 		require.NoError(t, s.UpdateAgent(ctx, got))
+		assert.Equal(t, "user", suspendReasonOf(t, ctx, s, a.ID), "UpdateAgent ignores phase and preserves suspend_reason")
+
+		require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)}))
 		assert.Empty(t, suspendReasonOf(t, ctx, s, a.ID))
 	})
 

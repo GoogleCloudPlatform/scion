@@ -4758,6 +4758,7 @@ func TestHandleAgentExec_BrokerAgentNotFound_ConcurrentChange(t *testing.T) {
 				require.NoError(t, err)
 				a.Message = "touched"
 				require.NoError(t, s.UpdateAgent(context.Background(), a))
+				require.NoError(t, s.UpdateAgentStatus(context.Background(), a.ID, store.AgentStatusUpdate{Message: "touched"}))
 			},
 		},
 		{

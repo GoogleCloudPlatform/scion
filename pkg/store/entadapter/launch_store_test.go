@@ -22,7 +22,6 @@ package entadapter
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -274,62 +273,36 @@ func TestLaunchStore_S2_UpdateAgentIgnoresCallerLaunchFields(t *testing.T) {
 	fresh.LaunchState = ""
 	fresh.LaunchID = "forged"
 	fresh.LaunchError = "forged-error"
-	fresh.Message = "hello"
+	fresh.TaskSummary = "hello"
 	require.NoError(t, s.UpdateAgent(ctx, fresh))
 
 	after, err := s.GetAgent(ctx, a.ID)
 	require.NoError(t, err)
 	assert.Equal(t, launchID, after.LaunchID, "UpdateAgent must not let the caller's struct overwrite launch_id")
 	assert.Equal(t, store.LaunchStateActive, after.LaunchState, "UpdateAgent must not let the caller's struct overwrite launch_state")
-	assert.Equal(t, "", after.LaunchError, "launch_error was already empty and UpdateAgent doesn't touch it outside the running rule")
-	assert.Equal(t, "hello", after.Message)
+	assert.Equal(t, "", after.LaunchError, "launch_error was already empty and UpdateAgent doesn't touch it")
+	assert.Equal(t, "hello", after.TaskSummary)
 }
 
-func TestLaunchStore_S2_RunningClearsLaunchErrorViaUpdateAgent(t *testing.T) {
+func TestLaunchStore_S2_UpdateAgentIgnoresRunningPhaseAndLaunchFields(t *testing.T) {
 	ctx := context.Background()
 	s, projectID := newTestAgentStore(t)
 	a := createLaunchableAgent(t, ctx, s, projectID, "s2-clear-ua")
 
 	launchID, err := s.BeginLaunch(ctx, a.ID, store.LaunchKindCreate, 5*time.Minute)
 	require.NoError(t, err)
-	require.NoError(t, s.EndLaunch(ctx, a.ID, launchID, store.LaunchEndReasonFailed))
-
-	// Give the ROW a genuine non-empty launch_error (white-box, via the ent
-	// client directly) before the running write. UpdateAgent never sets
-	// launch_* columns from the caller's struct, so setting got.LaunchError
-	// below would silently no-op and this test would pass whether or not
-	// UpdateAgent's T3 clear exists at all.
 	setAgentLaunchError(t, ctx, s, a.ID, "launch_timeout")
 
 	got, err := s.GetAgent(ctx, a.ID)
 	require.NoError(t, err)
-	require.Equal(t, "launch_timeout", got.LaunchError, "setup: the row must carry a non-empty launch_error before the running write")
 	got.Phase = "running"
 	require.NoError(t, s.UpdateAgent(ctx, got))
 
 	after, err := s.GetAgent(ctx, a.ID)
 	require.NoError(t, err)
-	assert.Equal(t, "", after.LaunchError, "a running write must clear launch_error (T3)")
-}
-
-func TestLaunchStore_S2_RunningEndsActiveLaunchViaUpdateAgent(t *testing.T) {
-	ctx := context.Background()
-	s, projectID := newTestAgentStore(t)
-	a := createLaunchableAgent(t, ctx, s, projectID, "s2-end-ua")
-
-	launchID, err := s.BeginLaunch(ctx, a.ID, store.LaunchKindCreate, 5*time.Minute)
-	require.NoError(t, err)
-
-	got, err := s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	got.Phase = "running"
-	require.NoError(t, s.UpdateAgent(ctx, got))
-
-	after, err := s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	assert.Equal(t, store.LaunchStateEnded, after.LaunchState)
-	assert.Equal(t, store.LaunchEndReasonRunningObserved, after.LaunchEndReason)
-	assert.Equal(t, launchID, after.LaunchID, "launch_id is kept after the launch ends")
+	assert.Equal(t, store.LaunchStateActive, after.LaunchState, "UpdateAgent must not end an active launch")
+	assert.Equal(t, launchID, after.LaunchID)
+	assert.Equal(t, "launch_timeout", after.LaunchError, "UpdateAgent must not clear launch_error")
 }
 
 func TestLaunchStore_S2_RunningEndsActiveLaunchViaUpdateAgentStatus(t *testing.T) {
@@ -464,15 +437,10 @@ func TestLaunchStore_S2_RunningEndsActiveLaunchInsideWithTx(t *testing.T) {
 	launchID, err := composite.BeginLaunch(ctx, a.ID, store.LaunchKindCreate, 5*time.Minute)
 	require.NoError(t, err)
 
-	// A running write via UpdateAgent inside store.WithTx must end the active
-	// launch without a nested-transaction error.
+	// A running write via UpdateAgentStatus inside store.WithTx must end the
+	// active launch without a nested-transaction error.
 	err = composite.WithTx(ctx, func(tx store.Store) error {
-		got, err := tx.GetAgent(ctx, a.ID)
-		if err != nil {
-			return err
-		}
-		got.Phase = "running"
-		return tx.UpdateAgent(ctx, got)
+		return tx.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: "running"})
 	})
 	require.NoError(t, err)
 
@@ -481,288 +449,6 @@ func TestLaunchStore_S2_RunningEndsActiveLaunchInsideWithTx(t *testing.T) {
 	assert.Equal(t, store.LaunchStateEnded, after.LaunchState)
 	assert.Equal(t, store.LaunchEndReasonRunningObserved, after.LaunchEndReason)
 	assert.Equal(t, launchID, after.LaunchID)
-}
-
-// TestLaunchStore_S2_RunningWriteRollsBackTogetherOnSecondStatementFailure
-// proves the CAS update and the conditional end-active-launch update inside
-// updateAgentRunningTx commit or roll back together: an injected failure
-// between the two statements must leave the phase write undone, along with
-// the caller's copy of state_version.
-func TestLaunchStore_S2_RunningWriteRollsBackTogetherOnSecondStatementFailure(t *testing.T) {
-	ctx := context.Background()
-	s, projectID := newTestAgentStore(t)
-	a := createLaunchableAgent(t, ctx, s, projectID, "s2-atomic-fail")
-
-	_, err := s.BeginLaunch(ctx, a.ID, store.LaunchKindCreate, 5*time.Minute)
-	require.NoError(t, err)
-
-	before, err := s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	require.Equal(t, store.LaunchStateActive, before.LaunchState, "setup: an active launch is required to force the transactional path")
-
-	injected := errors.New("injected failure between the CAS and the end-launch update")
-	agentRunningTxFailureHook = func() error { return injected }
-	t.Cleanup(func() { agentRunningTxFailureHook = nil })
-
-	got, err := s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	got.Phase = "running"
-	err = s.UpdateAgent(ctx, got)
-	require.ErrorIs(t, err, injected)
-	assert.Equal(t, before.StateVersion, got.StateVersion, "UpdateAgent must not advance the caller's copy of state_version when the transaction fails")
-
-	after, err := s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	assert.Equal(t, before.Phase, after.Phase, "the phase write must roll back along with the failed second statement")
-	assert.Equal(t, before.StateVersion, after.StateVersion, "state_version must not advance when the transaction fails")
-	assert.Equal(t, store.LaunchStateActive, after.LaunchState, "the launch must still be active; the end-launch write must roll back too")
-}
-
-// TestLaunchStore_S2_RunningTxEndLaunchGuardKeepsRaceEndedReason proves the
-// transactional path's end-launch UPDATE is genuinely gated on the row's
-// launch_state at write time, not on the probe's earlier read: if a
-// concurrent EndLaunch (which never bumps state_version) lands between the
-// probe finding the launch active and the transaction actually starting,
-// the running write must still succeed, but must leave the launch's
-// already-recorded end reason alone rather than overwriting it with
-// running_observed.
-func TestLaunchStore_S2_RunningTxEndLaunchGuardKeepsRaceEndedReason(t *testing.T) {
-	ctx := context.Background()
-	s, projectID := newTestAgentStore(t)
-
-	a := createLaunchableAgent(t, ctx, s, projectID, "s2-tx-guard-race")
-	launchID, err := s.BeginLaunch(ctx, a.ID, store.LaunchKindCreate, 5*time.Minute)
-	require.NoError(t, err)
-
-	// agentRunningTxEnterHook fires after the probe has found the launch
-	// active but before s.client.Tx(ctx) opens, so EndLaunch's own separate
-	// transaction runs cleanly first, with no nested-tx or lock issue.
-	agentRunningTxEnterHook = func() {
-		require.NoError(t, s.EndLaunch(ctx, a.ID, launchID, store.LaunchEndReasonNotLaunched))
-	}
-	t.Cleanup(func() { agentRunningTxEnterHook = nil })
-
-	got, err := s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	got.Phase = "running"
-	require.NoError(t, s.UpdateAgent(ctx, got))
-
-	after, err := s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "running", after.Phase, "the phase write itself must still succeed")
-	assert.Equal(t, store.LaunchStateEnded, after.LaunchState)
-	assert.Equal(t, store.LaunchEndReasonNotLaunched, after.LaunchEndReason, "the end-launch UPDATE's launch_state='active' guard must see the row already ended and no-op, not overwrite the recorded reason with running_observed")
-}
-
-// withAgentRunningTxEnterTripwire installs agentRunningTxEnterHook as a
-// call-recording tripwire for the duration of the test: the returned bool
-// starts false and is set true the moment UpdateAgent's running branch
-// decides to enter the transactional path at all. Unlike
-// agentRunningTxFailureHook (which only fires once inside the transaction,
-// after its CAS has already matched a row), this is the only hook that can
-// prove a stale-version or not-found running write never got there.
-func withAgentRunningTxEnterTripwire(t *testing.T) *bool {
-	t.Helper()
-	called := false
-	agentRunningTxEnterHook = func() { called = true }
-	t.Cleanup(func() { agentRunningTxEnterHook = nil })
-	return &called
-}
-
-// TestLaunchStore_S2_RunningWriteOnNoLaunchRowStaysOnFastPath proves the
-// fast path stays inert for a row that has never had a launch, using
-// withAgentRunningTxEnterTripwire's hook as a tripwire that must NOT fire
-// for (a) a successful running write, (b) a stale-version running write
-// (ErrVersionConflict), or (c) a running write on a non-existent row
-// (ErrNotFound) — none of these may ever reach the transactional path.
-// A positive control then proves the tripwire is live: a running write on a
-// row with a genuinely active launch DOES enter it.
-func TestLaunchStore_S2_RunningWriteOnNoLaunchRowStaysOnFastPath(t *testing.T) {
-	ctx := context.Background()
-	s, projectID := newTestAgentStore(t)
-	entered := withAgentRunningTxEnterTripwire(t)
-
-	// (a) A normal running write on a row that never had a launch
-	// (launch_state stays "") must succeed via the single-statement fast
-	// path alone.
-	a := makeAgent(projectID, "s2-fastpath-inert-ok")
-	a.Phase = "provisioning"
-	require.NoError(t, s.CreateAgent(ctx, a))
-	got, err := s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	got.Phase = "running"
-	require.NoError(t, s.UpdateAgent(ctx, got))
-	assert.False(t, *entered, "a successful running write on a row with no launch must stay on the single-statement fast path")
-
-	// (b) A stale-version running write on such a row must return
-	// ErrVersionConflict without ever taking the transactional path either.
-	*entered = false
-	b := makeAgent(projectID, "s2-fastpath-inert-conflict")
-	b.Phase = "provisioning"
-	require.NoError(t, s.CreateAgent(ctx, b))
-	stale, err := s.GetAgent(ctx, b.ID)
-	require.NoError(t, err)
-
-	fresh, err := s.GetAgent(ctx, b.ID)
-	require.NoError(t, err)
-	fresh.Message = "concurrent write"
-	require.NoError(t, s.UpdateAgent(ctx, fresh)) // bumps state_version out from under `stale`
-
-	stale.Phase = "running"
-	err = s.UpdateAgent(ctx, stale)
-	assert.ErrorIs(t, err, store.ErrVersionConflict)
-	assert.False(t, *entered, "a stale-version running write on a row with no launch must not take the transactional path")
-
-	// (c) A running write on a non-existent row must return ErrNotFound
-	// without taking the transactional path either.
-	*entered = false
-	ghost := makeAgent(projectID, "s2-fastpath-inert-notfound")
-	ghost.ID = uuid.NewString()
-	ghost.Phase = "running"
-	err = s.UpdateAgent(ctx, ghost)
-	assert.ErrorIs(t, err, store.ErrNotFound)
-	assert.False(t, *entered, "a running write on a non-existent row must not take the transactional path")
-
-	// Positive control: a row that genuinely has an active launch DOES enter
-	// the transactional path, proving the tripwire is live rather than
-	// permanently disconnected. It also pins the shape of that path: the
-	// probe runs (before_probe), but the row is already active-launch on the
-	// very first read, so there is no "it cleared in between" race to retry
-	// into — the retry (before_retry) must not run. Ignoring the probe's
-	// launch_state (so this row would needlessly retry the fast path before
-	// the tx) would pass every other test in this file but fail this one.
-	*entered = false
-	var racePoints []string
-	withAgentRunningRaceHook(t, func(point string) { racePoints = append(racePoints, point) })
-	c := createLaunchableAgent(t, ctx, s, projectID, "s2-fastpath-active-control")
-	_, err = s.BeginLaunch(ctx, c.ID, store.LaunchKindCreate, 5*time.Minute)
-	require.NoError(t, err)
-	gotC, err := s.GetAgent(ctx, c.ID)
-	require.NoError(t, err)
-	gotC.Phase = "running"
-	require.NoError(t, s.UpdateAgent(ctx, gotC))
-	assert.True(t, *entered, "a running write on a row with an active launch must take the transactional path")
-	assert.Contains(t, racePoints, "before_probe", "the probe must run for an active-launch row")
-	assert.NotContains(t, racePoints, "before_retry", "an active-launch row must go straight to the tx after the probe, never retrying the fast path")
-}
-
-// withAgentRunningRaceHook installs agentRunningRaceHook for the duration of
-// the test, so a test can land a concurrent write in the exact window
-// between UpdateAgent's own autocommitted statements a real race would.
-func withAgentRunningRaceHook(t *testing.T, fn func(point string)) {
-	t.Helper()
-	agentRunningRaceHook = fn
-	t.Cleanup(func() { agentRunningRaceHook = nil })
-}
-
-// TestLaunchStore_S2_RunningWriteRetryRaceEndLaunchSucceedsOnFastPath proves
-// a concurrent EndLaunch landing between the fast path's first miss and the
-// probe — the narrow race the retry exists for — must still resolve on the
-// retried fast path, never the transactional one.
-func TestLaunchStore_S2_RunningWriteRetryRaceEndLaunchSucceedsOnFastPath(t *testing.T) {
-	ctx := context.Background()
-	s, projectID := newTestAgentStore(t)
-	entered := withAgentRunningTxEnterTripwire(t)
-
-	a := createLaunchableAgent(t, ctx, s, projectID, "s2-race-endlaunch")
-	launchID, err := s.BeginLaunch(ctx, a.ID, store.LaunchKindCreate, 5*time.Minute)
-	require.NoError(t, err)
-
-	withAgentRunningRaceHook(t, func(point string) {
-		if point == "before_probe" {
-			require.NoError(t, s.EndLaunch(ctx, a.ID, launchID, store.LaunchEndReasonNotLaunched))
-		}
-	})
-
-	got, err := s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	got.Phase = "running"
-	require.NoError(t, s.UpdateAgent(ctx, got))
-	assert.False(t, *entered, "a race ended by a concurrent EndLaunch must resolve on the retried fast path, not the transactional one")
-
-	after, err := s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "running", after.Phase)
-	assert.Equal(t, store.LaunchStateEnded, after.LaunchState)
-	assert.Equal(t, store.LaunchEndReasonNotLaunched, after.LaunchEndReason, "EndLaunch's reason must not be overwritten by the running write")
-}
-
-// TestLaunchStore_S2_RunningWriteRetryRaceVersionBumpReturnsConflictViaTx
-// proves an unrelated concurrent write that bumps state_version in the
-// window between the probe and the retry must surface as
-// ErrVersionConflict, and that it is updateAgentRunningTx's own CAS (not a
-// value returned before entering the transactional path) that detects it:
-// if that CAS miss were swallowed, this test would see a nil error instead.
-func TestLaunchStore_S2_RunningWriteRetryRaceVersionBumpReturnsConflictViaTx(t *testing.T) {
-	ctx := context.Background()
-	s, projectID := newTestAgentStore(t)
-	entered := withAgentRunningTxEnterTripwire(t)
-
-	a := createLaunchableAgent(t, ctx, s, projectID, "s2-race-versionbump")
-	launchID, err := s.BeginLaunch(ctx, a.ID, store.LaunchKindCreate, 5*time.Minute)
-	require.NoError(t, err)
-
-	withAgentRunningRaceHook(t, func(point string) {
-		switch point {
-		case "before_probe":
-			require.NoError(t, s.EndLaunch(ctx, a.ID, launchID, store.LaunchEndReasonNotLaunched))
-		case "before_retry":
-			// An unrelated concurrent write bumps state_version without
-			// touching launch_state.
-			fresh, err := s.GetAgent(ctx, a.ID)
-			require.NoError(t, err)
-			fresh.Message = "concurrent unrelated write"
-			require.NoError(t, s.UpdateAgent(ctx, fresh))
-		}
-	})
-
-	got, err := s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	got.Phase = "running"
-	err = s.UpdateAgent(ctx, got)
-	assert.ErrorIs(t, err, store.ErrVersionConflict)
-	assert.True(t, *entered, "a version conflict discovered only after the retry must still be classified inside the transactional path")
-}
-
-// TestLaunchStore_S2_RunningWriteRetryRaceRelaunchEndsNewLaunchViaTx proves
-// an EndLaunch followed by a BeginLaunch landing in the retry window
-// (neither bumps state_version) must still succeed, ending the newly
-// re-activated launch as running_observed atomically with the phase write
-// via the transactional path.
-func TestLaunchStore_S2_RunningWriteRetryRaceRelaunchEndsNewLaunchViaTx(t *testing.T) {
-	ctx := context.Background()
-	s, projectID := newTestAgentStore(t)
-	entered := withAgentRunningTxEnterTripwire(t)
-
-	a := createLaunchableAgent(t, ctx, s, projectID, "s2-race-relaunch")
-	launchID, err := s.BeginLaunch(ctx, a.ID, store.LaunchKindCreate, 5*time.Minute)
-	require.NoError(t, err)
-
-	var newLaunchID string
-	withAgentRunningRaceHook(t, func(point string) {
-		switch point {
-		case "before_probe":
-			require.NoError(t, s.EndLaunch(ctx, a.ID, launchID, store.LaunchEndReasonNotLaunched))
-		case "before_retry":
-			var err error
-			newLaunchID, err = s.BeginLaunch(ctx, a.ID, store.LaunchKindCreate, 5*time.Minute)
-			require.NoError(t, err)
-		}
-	})
-
-	got, err := s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	got.Phase = "running"
-	require.NoError(t, s.UpdateAgent(ctx, got))
-	assert.True(t, *entered, "a re-activated launch discovered only after the retry must be ended inside the transactional path")
-
-	after, err := s.GetAgent(ctx, a.ID)
-	require.NoError(t, err)
-	require.NotEmpty(t, newLaunchID, "setup: the race hook must have re-launched")
-	assert.Equal(t, "running", after.Phase)
-	assert.Equal(t, newLaunchID, after.LaunchID, "the row must carry the re-activated launch's ID")
-	assert.Equal(t, store.LaunchStateEnded, after.LaunchState)
-	assert.Equal(t, store.LaunchEndReasonRunningObserved, after.LaunchEndReason, "the re-activated launch must be ended as running_observed by the phase=running write")
 }
 
 // --- S-3: predicate truth tables --------------------------------------------

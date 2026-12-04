@@ -404,6 +404,7 @@ func TestHandleBrokerInboundRouted_SecondaryFailureReported(t *testing.T) {
 	ctx := context.Background()
 	env.agent2.Phase = string(state.PhaseStopped)
 	require.NoError(t, env.store.UpdateAgent(ctx, env.agent2))
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.agent2.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}))
 
 	rec := env.doRoutedRequest(t, routedInboundRequest{
 		ProjectID:    env.project.ID,

@@ -352,6 +352,7 @@ func TestExecuteAgentKeys_RunningPhaseGate(t *testing.T) {
 
 				f.agentInA.Phase = phase
 				require.NoError(t, f.store.UpdateAgent(context.Background(), f.agentInA))
+				require.NoError(t, f.store.UpdateAgentStatus(context.Background(), f.agentInA.ID, store.AgentStatusUpdate{Phase: phase}))
 
 				log := installSentinelLogCapture(t)
 				rec := doRequestWithAgentToken(t, f.srv, http.MethodPost, shape.path(f.agentInA), validKeysBody, token)

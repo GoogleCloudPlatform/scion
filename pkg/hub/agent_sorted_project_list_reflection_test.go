@@ -272,6 +272,7 @@ func reflectFillStoreAgent(t *testing.T, projectID string) *store.Agent {
 		"CreatedBy":     func(f reflect.Value) { f.SetString(uuid.New().String()) },
 		"MessageMode":   func(f reflect.Value) { f.SetString("project") },
 		"SuspendPolicy": func(f reflect.Value) { f.SetString(store.SuspendPolicyNever) },
+		"ExitReason":    func(f reflect.Value) { f.SetString(string(state.ExitReasonPreempted)) },
 		"AppliedConfig": func(f reflect.Value) {
 			f.Set(reflect.ValueOf(&store.AgentAppliedConfig{Image: "reflect-image", Task: "reflect-task"}))
 		},
@@ -408,10 +409,15 @@ func TestListProjectAgentsSorted_MemberProjectionEquality(t *testing.T) {
 
 	full := reflectFillStoreAgent(t, f.project.ID)
 	require.NoError(t, f.store.CreateAgent(ctx, full))
-	// CreateAgent does not persist ExitCode/ExitReason/ReincarnationState/
-	// ReincarnationUpdatedAt; one UpdateAgent call (same struct, now with
-	// Create's assigned StateVersion) applies those too.
+	// CreateAgent does not persist ReincarnationState/ReincarnationUpdatedAt
+	// (applied by UpdateAgent) or ExitCode/ExitReason (runtime status columns
+	// applied by UpdateAgentStatus).
 	require.NoError(t, f.store.UpdateAgent(ctx, full))
+	require.NoError(t, f.store.UpdateAgentStatus(ctx, full.ID, store.AgentStatusUpdate{
+		ExitCode:     full.ExitCode,
+		ExitReason:   full.ExitReason,
+		ReportSource: store.StatusReportSourceRuntime,
+	}))
 
 	members, err := f.store.ListAgentMembers(ctx, store.AgentFilter{ProjectID: f.project.ID, IDs: []string{full.ID}}, "updated", "desc", 10)
 	require.NoError(t, err)
