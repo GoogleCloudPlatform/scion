@@ -60,6 +60,7 @@ func TestEventStreamMemoryBaseline(t *testing.T) {
 	}
 	ws, _, ts, _ := newStreamTestServer(t, func(cfg *WebServerConfig) {
 		cfg.SSEHeartbeatInterval = 200 * time.Millisecond
+		cfg.SSEMaxStreamsPerUser = memoryBaselineStreams
 	})
 	transport := &http.Transport{}
 	client := &http.Client{Transport: transport}
