@@ -2039,15 +2039,14 @@ func TestWorkspaceMigrationGitProbe_SSHStoreErrorScrubbed(t *testing.T) {
 		}
 	})
 	srv.workstation = true
-	setServerExperimentDefault(t, srv, experiments.GitProjectSSHKey, true)
+	setServerExperimentDefault(t, srv, experiments.ProjectSSHKey, true)
 
 	proj := &store.Project{
-		ID:          uuid.New().String(),
-		Slug:        "ssh-fault-proj",
-		Name:        "SSH Fault Project",
-		GitRemote:   "github.com/org/repo",
-		ProjectType: store.ProjectTypeHub,
-		Labels:      map[string]string{store.LabelWorkspaceMode: store.WorkspaceModeShared},
+		ID:        uuid.New().String(),
+		Slug:      "ssh-fault-proj",
+		Name:      "SSH Fault Project",
+		GitRemote: "github.com/org/repo",
+		Labels:    map[string]string{store.LabelWorkspaceMode: store.WorkspaceModeShared},
 	}
 	if err := s.CreateProject(ctx, proj); err != nil {
 		t.Fatalf("CreateProject: %v", err)
