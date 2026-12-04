@@ -19,6 +19,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -203,5 +204,43 @@ func TestHookStore_TriggerUnsetHooksDelegateVerbatim(t *testing.T) {
 	}
 	if gotTrigger != wantTrigger || gotMask != wantMask || gotPrevRev != 7 || !gotPrevRevKnown || gotAttr != wantAttr || *gotAttr != *wantAttr {
 		t.Fatalf("UpdateTrigger did not delegate verbatim: got (%p, %+v, %d, %v, %p/%+v)", gotTrigger, gotMask, gotPrevRev, gotPrevRevKnown, gotAttr, gotAttr)
+	}
+}
+
+func TestHookStore_DBNowHook(t *testing.T) {
+	ctx := context.Background()
+	innerTime := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	pinnedTime := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+	inner := &HookStore{
+		OnDBNow: func(_ context.Context) (time.Time, error) {
+			return innerTime, nil
+		},
+	}
+
+	sw := &hubtestutil.StoreFaultSwitch{}
+	h := &HookStore{
+		Store: inner,
+		Fault: sw,
+		OnDBNow: func(_ context.Context) (time.Time, error) {
+			return pinnedTime, nil
+		},
+	}
+
+	got, err := h.DBNow(ctx)
+	if err != nil || !got.Equal(innerTime) {
+		t.Fatalf("DBNow before Arm: got (%v, %v), want (%v, nil)", got, err, innerTime)
+	}
+
+	sw.Arm()
+	got, err = h.DBNow(ctx)
+	if err != nil || !got.Equal(pinnedTime) {
+		t.Fatalf("DBNow after Arm: got (%v, %v), want (%v, nil)", got, err, pinnedTime)
+	}
+
+	unset := &HookStore{Store: inner}
+	got, err = unset.DBNow(ctx)
+	if err != nil || !got.Equal(innerTime) {
+		t.Fatalf("DBNow unset hook: got (%v, %v), want (%v, nil)", got, err, innerTime)
 	}
 }

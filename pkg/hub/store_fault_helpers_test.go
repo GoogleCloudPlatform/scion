@@ -83,6 +83,9 @@ import (
 
 // installStoreFault wraps srv's current store with wrap, installs the
 // wrapper as srv.store, and returns it together with its (disarmed) switch.
+// Beyond fault injection, it can also pin store.DBNow via
+// hubstorefakes.HookStore.OnDBNow so handler tests that read the database
+// clock stay deterministic across UTC midnight boundaries.
 // Call it right after constructing srv and before any setup that can reach
 // emitMutationAudit or otherwise start goroutines reading srv.store; never
 // call it on a server whose setup has already run. New() itself starts the
