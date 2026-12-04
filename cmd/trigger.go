@@ -791,6 +791,9 @@ func runTriggerCreate(cmd *cobra.Command, args []string) error {
 
 	created, err := hubCtx.Client.Triggers(projectID).Create(ctx, req)
 	if err != nil {
+		if handled, hErr := handleTriggerProposalSubmitted(err); handled {
+			return hErr
+		}
 		return wrapTriggerHubError(hubCtx, fmt.Errorf("failed to create trigger: %w", formatTriggerAPIError(err)))
 	}
 
@@ -932,6 +935,9 @@ func runTriggerDelete(cmd *cobra.Command, args []string) error {
 	}
 
 	if err := hubCtx.Client.Triggers(projectID).Delete(ctx, fullID); err != nil {
+		if handled, hErr := handleTriggerProposalSubmitted(err); handled {
+			return hErr
+		}
 		return wrapTriggerHubError(hubCtx, fmt.Errorf("failed to delete trigger: %w", err))
 	}
 
@@ -955,6 +961,9 @@ func runTriggerPause(cmd *cobra.Command, args []string) error {
 	}
 
 	if _, err := hubCtx.Client.Triggers(projectID).Pause(ctx, fullID); err != nil {
+		if handled, hErr := handleTriggerProposalSubmitted(err); handled {
+			return hErr
+		}
 		return wrapTriggerHubError(hubCtx, fmt.Errorf("failed to pause trigger: %w", err))
 	}
 
@@ -978,6 +987,9 @@ func runTriggerResume(cmd *cobra.Command, args []string) error {
 	}
 
 	if _, err := hubCtx.Client.Triggers(projectID).Resume(ctx, fullID); err != nil {
+		if handled, hErr := handleTriggerProposalSubmitted(err); handled {
+			return hErr
+		}
 		return wrapTriggerHubError(hubCtx, fmt.Errorf("failed to resume trigger: %w", formatTriggerAPIError(err)))
 	}
 

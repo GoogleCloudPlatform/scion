@@ -129,6 +129,7 @@ func (m *mockHubClient) WebhookEndpoints(projectID string) hubclient.WebhookEndp
 }
 func (m *mockHubClient) Triggers(projectID string) hubclient.TriggerService           { return nil }
 func (m *mockHubClient) TriggerEvents(projectID string) hubclient.TriggerEventService { return nil }
+func (m *mockHubClient) RuleProposals(projectID string) hubclient.RuleProposalService { return nil }
 func (m *mockHubClient) GCPServiceAccounts() hubclient.GCPServiceAccountService       { return nil }
 func (m *mockHubClient) Messages() hubclient.MessageService                           { return nil }
 func (m *mockHubClient) Messaging() hubclient.MessagingService                        { return nil }

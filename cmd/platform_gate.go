@@ -177,6 +177,17 @@ var windowsAllowed = map[string]bool{
 	"message-policy.test":      true,
 	"message-policy.decisions": true,
 
+	// Rule authoring proposals (ptone/scion#10467; agent/Windows availability
+	// confirmed by ptone, decision rule_proposals_cli_modes): pure Hub API calls,
+	// no local writes.
+	"rule":                    true,
+	"rule.proposals":          true,
+	"rule.proposals.list":     true,
+	"rule.proposals.show":     true,
+	"rule.proposals.approve":  true,
+	"rule.proposals.reject":   true,
+	"rule.proposals.withdraw": true,
+
 	// Standalone System One evaluation (ptone/scion#10138, ptone/scion#10139, D7(a)):
 	// pure Hub API calls and read-only user input files (--spec, --input); no local writes.
 	"system-one":           true,
