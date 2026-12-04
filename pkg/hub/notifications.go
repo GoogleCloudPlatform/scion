@@ -955,6 +955,12 @@ func (nd *NotificationDispatcher) createInboxMessage(ctx context.Context, sub *s
 // ERROR, which matches only phase error (the harness process is dead).
 const NotificationStatusHarnessError = "HARNESS_ERROR"
 
+// NotificationStatusQuotaExhausted is the notification trigger and status of a
+// running agent whose model API calls failed with HTTP 429 /
+// RESOURCE_EXHAUSTED quota or rate-limit exhaustion (activity quota_exhausted,
+// ptone/scion#8911).
+const NotificationStatusQuotaExhausted = "QUOTA_EXHAUSTED"
+
 // formatNotificationMessage formats a notification message based on agent state and status.
 func formatNotificationMessage(agent *store.Agent, status string) string {
 	upper := strings.ToUpper(status)
@@ -1006,6 +1012,12 @@ func formatNotificationMessage(agent *store.Agent, status string) string {
 		return msg
 	case NotificationStatusHarnessError:
 		msg := fmt.Sprintf("%s has a HARNESS_ERROR (harness alive; a new message retries)", agent.Slug)
+		if agent.Message != "" {
+			msg += ": " + agent.Message
+		}
+		return msg
+	case NotificationStatusQuotaExhausted:
+		msg := fmt.Sprintf("%s hit model quota/rate limit (QUOTA_EXHAUSTED; harness alive; retry later or run `scion reincarnate %s --harness <other>`)", agent.Slug, agent.Slug)
 		if agent.Message != "" {
 			msg += ": " + agent.Message
 		}

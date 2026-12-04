@@ -774,6 +774,15 @@ const (
 	// sciontool sets it, from a harness signal; a dead harness is
 	// PhaseError instead. Displayed as "harness error".
 	ActivityHarnessError Activity = "harness_error"
+
+	// ActivityQuotaExhausted means the harness process is alive at its
+	// prompt but model calls failed with HTTP 429 / RESOURCE_EXHAUSTED
+	// quota or rate-limit exhaustion. The reason (plus any parsed
+	// retry-after hint) is in Detail.Message. It shares harness_error's
+	// sticky, suspend-eligible, and turn-progress clearing semantics,
+	// while surfacing distinctly in status, notifications, CLI, and web UI.
+	// Displayed as "quota exhausted".
+	ActivityQuotaExhausted Activity = "quota_exhausted"
 )
 
 // ExitReason describes why an agent process terminated. Unlike Activity
@@ -875,6 +884,7 @@ var allActivities = []Activity{
 	ActivityOffline,
 	ActivityCrashed,
 	ActivityHarnessError,
+	ActivityQuotaExhausted,
 }
 
 // Activities returns a copy of all valid Activity values.
@@ -916,7 +926,7 @@ func (a Activity) Validate() error {
 func (a Activity) IsSticky() bool {
 	switch a {
 	case ActivityWaitingForInput, ActivityBlocked, ActivityIdle, ActivityCompleted, ActivityLimitsExceeded, ActivityCrashed,
-		ActivityHarnessError:
+		ActivityHarnessError, ActivityQuotaExhausted:
 		return true
 	}
 	return false
@@ -930,7 +940,7 @@ func (a Activity) IsSticky() bool {
 // new work so a message still makes the harness retry.
 func (a Activity) IsSuspendEligible() bool {
 	switch a {
-	case ActivityIdle, ActivityCompleted, ActivityHarnessError:
+	case ActivityIdle, ActivityCompleted, ActivityHarnessError, ActivityQuotaExhausted:
 		return true
 	}
 	return false
@@ -954,7 +964,7 @@ func SuspendEligibleActivities() []string {
 // case-insensitive.
 func (a Activity) IsRetainedOnSuspend() bool {
 	switch Activity(strings.ToLower(string(a))) {
-	case ActivityIdle, ActivityCompleted, ActivityHarnessError:
+	case ActivityIdle, ActivityCompleted, ActivityHarnessError, ActivityQuotaExhausted:
 		return true
 	}
 	return false
@@ -1028,7 +1038,7 @@ func (a Activity) IsTerminal() bool {
 func (a Activity) ImpliesRunning() bool {
 	switch a {
 	case ActivityWorking, ActivityThinking, ActivityExecuting,
-		ActivityWaitingForInput, ActivityBlocked, ActivityIdle, ActivityCompleted, ActivityHarnessError:
+		ActivityWaitingForInput, ActivityBlocked, ActivityIdle, ActivityCompleted, ActivityHarnessError, ActivityQuotaExhausted:
 		return true
 	}
 	return false
@@ -1081,6 +1091,8 @@ func (a Activity) DisplayLabel() string {
 		return "starting"
 	case ActivityHarnessError:
 		return "harness error"
+	case ActivityQuotaExhausted:
+		return "quota exhausted"
 	}
 	return string(a)
 }

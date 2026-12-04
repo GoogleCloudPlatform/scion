@@ -59,6 +59,7 @@ var agentCommonKeys = []filterquery.Key{
 			string(state.ActivityOffline),
 			string(state.ActivityCrashed),
 			string(state.ActivityHarnessError),
+			string(state.ActivityQuotaExhausted),
 		},
 		MultiValued: false,
 	},

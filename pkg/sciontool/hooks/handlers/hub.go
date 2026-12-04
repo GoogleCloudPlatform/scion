@@ -233,13 +233,13 @@ func (h *HubHandler) Handle(event *hooks.Event) error {
 		// StatusHandler has recorded harness_error locally unless it kept
 		// completed, limits_exceeded or crashed; the Hub follows it.
 		if isTurnEndError(event) {
-			if readLocalActivity() != string(state.ActivityHarnessError) {
-				log.Debug("Hub: Skipping harness_error (local status held)")
+			act, reason := turnEndError(event)
+			if readLocalActivity() != string(act) {
+				log.Debug("Hub: Skipping %s (local status held)", act)
 				return nil
 			}
-			reason := harnessErrorReason(event)
-			log.Debug("Hub: Reporting harness_error")
-			err = h.client.UpdateStatus(ctx, HarnessErrorStatusUpdate(reason))
+			log.Debug("Hub: Reporting %s", act)
+			err = h.client.UpdateStatus(ctx, HarnessFailureStatusUpdate(act, reason))
 			break
 		}
 		// A sub-agent's failed turn is not the parent's and changes

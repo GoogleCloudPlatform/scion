@@ -121,6 +121,25 @@ func TestAPIOutcomeFromRecord(t *testing.T) {
 	if o.Status != 0 || !o.At.Equal(received) || o.Message != `{"error":{}}` {
 		t.Errorf("record without time or status = %+v", o)
 	}
+
+	// Retry-after extraction from structured OTel attributes.
+	o = apiOutcomeFromRecord(&logspb.LogRecord{Attributes: []*commonpb.KeyValue{
+		str("status_code", "429"),
+		str("error.message", "RESOURCE_EXHAUSTED"),
+		str("http.response.header.retry-after", "60"),
+	}}, failure, received)
+	if o.Status != 429 || o.RetryAfter != "60" {
+		t.Errorf("429 retry-after header record = %+v", o)
+	}
+
+	o = apiOutcomeFromRecord(&logspb.LogRecord{Attributes: []*commonpb.KeyValue{
+		str("status_code", "429"),
+		str("error", "rate limited"),
+		{Key: "retry_after_ms", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: 45000}}},
+	}}, failure, received)
+	if o.Status != 429 || o.RetryAfter != "45000ms" {
+		t.Errorf("429 retry_after_ms record = %+v", o)
+	}
 }
 
 func TestProviderErrorMessage(t *testing.T) {

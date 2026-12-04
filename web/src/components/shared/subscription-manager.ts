@@ -596,6 +596,8 @@ export class ScionSubscriptionManager extends LitElement {
         return 'Agent encountered an error.';
       case 'HARNESS_ERROR':
         return "Agent's harness reported a model or API error; a new message retries.";
+      case 'QUOTA_EXHAUSTED':
+        return "Agent's model provider returned a quota or rate-limit (429) error; retry later or reincarnate on another harness.";
       case 'SUSPENDED':
         return 'Agent was suspended.';
       case 'DELETED':

@@ -6,6 +6,7 @@ package telemetry
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -35,6 +36,10 @@ type APIOutcome struct {
 	Message string
 	// Model is the model attribute, if any.
 	Model string
+	// RetryAfter is the raw retry-after attribute value reported by the
+	// harness/provider, if any (for example "60", "30s", "1500ms", or an
+	// HTTP-date).
+	RetryAfter string
 }
 
 // APIOutcomeObserver receives each APIOutcome the usage deriver derives. It
@@ -55,6 +60,15 @@ var apiOutcomeStatusAttrs = []string{"status_code", "http.response.status_code",
 // in order: codex and gemini_cli set error.message, claude_code error,
 // grok-build error_category.
 var apiOutcomeMessageAttrs = []string{"error.message", "error", "error_category"}
+
+// apiOutcomeRetryAfterAttrs are the attributes a retry-after hint is read
+// from, in order.
+var apiOutcomeRetryAfterAttrs = []string{
+	"retry_after",
+	"http.response.header.retry-after",
+	"http.response.header.retry_after",
+	"retry-after",
+}
 
 // apiOutcomeFromRecord builds the outcome of a record a usage rule matched
 // as increment.
@@ -83,6 +97,17 @@ func apiOutcomeFromRecord(record *logspb.LogRecord, increment usageIncrement, re
 			if msg := strings.TrimSpace(logAttrString(record.Attributes, key)); msg != "" {
 				outcome.Message = capRunes(providerErrorMessage(msg), apiOutcomeMessageMaxRunes)
 				break
+			}
+		}
+		for _, key := range apiOutcomeRetryAfterAttrs {
+			if v := strings.TrimSpace(logAttrString(record.Attributes, key)); v != "" {
+				outcome.RetryAfter = capRunes(v, 128)
+				break
+			}
+		}
+		if outcome.RetryAfter == "" && logAttrPresent(record.Attributes, "retry_after_ms") {
+			if ms, err := logAttrInt(record.Attributes, "retry_after_ms"); err == nil && ms > 0 {
+				outcome.RetryAfter = strconv.FormatInt(ms, 10) + "ms"
 			}
 		}
 	}

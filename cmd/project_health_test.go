@@ -183,6 +183,26 @@ func TestSummarizeAgents_CountsHarnessErrorWithErrors(t *testing.T) {
 	assert.Contains(t, buf.String(), "1 agent(s) have a harness error")
 }
 
+func TestSummarizeAgents_CountsQuotaExhausted(t *testing.T) {
+	sum := summarizeAgents([]hubclient.Agent{
+		{Name: "a", Phase: "running", Activity: "quota_exhausted"},
+		{Name: "b", Phase: "running", Activity: "working"},
+	})
+	assert.Equal(t, 2, sum.Total)
+	assert.Equal(t, 2, sum.Running)
+	assert.Equal(t, 1, sum.QuotaExhausted)
+	assert.Equal(t, 0, sum.HarnessError)
+	assert.Contains(t, formatActivitySummary(sum), "QuotaExhausted=1")
+
+	var buf bytes.Buffer
+	printProjectHealthReports(&buf, []ProjectHealthReport{{
+		ID: "p", Name: "p", Slug: "p", Summary: sum,
+		Agents: []hubclient.Agent{{Name: "a", Phase: "running", Activity: "quota_exhausted"}},
+	}})
+	assert.Contains(t, buf.String(), "1 agent(s) hit model quota/rate limits")
+	assert.Contains(t, buf.String(), "scion reincarnate")
+}
+
 // idle is counted on its own and shown in the activity line; it is a
 // healthy state, so it is not lumped into Other.
 func TestProjectHealthSummary_IdleCount(t *testing.T) {

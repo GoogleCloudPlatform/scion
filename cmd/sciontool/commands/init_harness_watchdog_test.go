@@ -274,7 +274,7 @@ func TestAPIErrorWatchdog_RetriedTransientErrorDoesNotFire(t *testing.T) {
 		assert.Equal(t, "thinking", f.info()["activity"])
 		assert.Empty(t, f.recorded())
 	})
-	for _, status := range []int{408, 409, 429, 500, 503, 0} {
+	for _, status := range []int{408, 409, 500, 503, 0} {
 		t.Run("retryable "+itoa(status)+" alone", func(t *testing.T) {
 			f := newWatchdogFixture(t, "working")
 			f.outcome(5*time.Second, false, status, "x")
@@ -863,4 +863,86 @@ func TestNewHarnessWatchdogConfig_ShellSkipsPaneTail(t *testing.T) {
 	})
 	require.NotNil(t, llmCfg.PaneTail, "non-shell harness must wire PaneTail capture")
 	assert.Equal(t, "gh auth token | ghp_secret", llmCfg.PaneTail(context.Background()))
+}
+
+func TestAPIErrorWatchdog_QuotaExhausted(t *testing.T) {
+	t.Run("swallowed_429_quiet_period_reports_quota_exhausted_with_retry_after", func(t *testing.T) {
+		f := newWatchdogFixture(t, "thinking")
+		var gotActivity state.Activity
+		var gotReason string
+		f.cfg.SetHarnessFailure = f.status.SetHarnessFailureIf
+		f.cfg.ReportFailure = func(_ context.Context, act state.Activity, reason string) error {
+			gotActivity, gotReason = act, reason
+			return nil
+		}
+
+		f.cfg.Outcomes.Observe(telemetry.APIOutcome{
+			At:         watchdogLaunch.Add(10 * time.Second),
+			OK:         false,
+			Status:     429,
+			Message:    "RESOURCE_EXHAUSTED: TPM quota exhausted",
+			RetryAfter: "60",
+		})
+		f.turnEnd(11 * time.Second)
+
+		// Before grace period: does not fire.
+		act, reason, _, ok := apiFailureDecision(f.cfg, watchdogLaunch.Add(30*time.Second), time.Time{})
+		assert.False(t, ok)
+		assert.Empty(t, act)
+		assert.Empty(t, reason)
+
+		// After apiErrorGrace (30s past turnEnd at 11s -> 41s): fires quota_exhausted with retry-after.
+		act, reason, failureAt, ok := apiFailureDecision(f.cfg, watchdogLaunch.Add(42*time.Second), time.Time{})
+		require.True(t, ok)
+		assert.Equal(t, state.ActivityQuotaExhausted, act)
+		assert.Contains(t, reason, "model API 429")
+		assert.Contains(t, reason, "(retry after 1m)")
+		assert.Equal(t, watchdogLaunch.Add(10*time.Second), failureAt)
+
+		require.True(t, reportHarnessFailure(context.Background(), f.cfg, act, reason, isAPIErrorReplaceable))
+		assert.Equal(t, state.ActivityQuotaExhausted, gotActivity)
+		assert.Equal(t, reason, gotReason)
+		assert.Equal(t, "quota_exhausted", f.info()["activity"])
+	})
+
+	t.Run("transient_429_then_200_does_not_fire", func(t *testing.T) {
+		f := newWatchdogFixture(t, "thinking")
+		f.outcome(10*time.Second, false, 429, "RESOURCE_EXHAUSTED")
+		f.outcome(20*time.Second, true, 200, "")
+		_, _, _, ok := apiFailureDecision(f.cfg, watchdogLaunch.Add(5*time.Minute), time.Time{})
+		assert.False(t, ok)
+	})
+
+	t.Run("sustained_429_retry_loop_fires_quota_exhausted", func(t *testing.T) {
+		f := newWatchdogFixture(t, "thinking")
+		// Repeated 429s every 45s keep resetting quietSince, but 3+ consecutive
+		// 429s spanning >= 120s trigger quota_exhausted.
+		f.outcome(10*time.Second, false, 429, "TPM quota exhausted")
+		f.outcome(55*time.Second, false, 429, "TPM quota exhausted")
+		// Only 2 failures so far -> does not fire yet.
+		_, _, _, ok := apiFailureDecision(f.cfg, watchdogLaunch.Add(135*time.Second), time.Time{})
+		assert.False(t, ok)
+
+		// 3rd consecutive 429 at 130s (120s after first at 10s) -> fires even though quietSince is only 5s ago.
+		f.outcome(130*time.Second, false, 429, "TPM quota exhausted")
+		act, reason, _, ok := apiFailureDecision(f.cfg, watchdogLaunch.Add(135*time.Second), time.Time{})
+		require.True(t, ok)
+		assert.Equal(t, state.ActivityQuotaExhausted, act)
+		assert.Contains(t, reason, "TPM quota exhausted")
+	})
+
+	t.Run("first_turn_pending_429_reports_quota_exhausted", func(t *testing.T) {
+		f := newWatchdogFixture(t, "thinking")
+		f.cfg.PendingError = func() (handlers.PendingHarnessError, bool) {
+			return handlers.PendingHarnessError{
+				At:     watchdogLaunch.Add(5 * time.Second),
+				Event:  hooks.EventModelEnd,
+				Reason: "model API: API error 429: rate limit exceeded; retry in 30s",
+			}, true
+		}
+		act, reason, ok := firstTurnFailure(context.Background(), f.cfg)
+		require.True(t, ok)
+		assert.Equal(t, state.ActivityQuotaExhausted, act)
+		assert.Contains(t, reason, "(retry after 30s)")
+	})
 }

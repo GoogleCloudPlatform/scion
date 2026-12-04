@@ -100,10 +100,10 @@ func detailMessage(info map[string]interface{}) string {
 // detail.message) shows the cleared error. A write that set its own
 // message keeps it.
 func dropStaleHarnessErrorReason(info map[string]interface{}, prevActivity, prevMessage string) {
-	if prevActivity != string(state.ActivityHarnessError) || prevMessage == "" {
+	if !isHarnessFailureActivity(state.Activity(prevActivity)) || prevMessage == "" {
 		return
 	}
-	if current, _ := info["activity"].(string); current == string(state.ActivityHarnessError) {
+	if current, _ := info["activity"].(string); isHarnessFailureActivity(state.Activity(current)) {
 		return
 	}
 	if detailMessage(info) == prevMessage {
@@ -325,9 +325,10 @@ func (h *StatusHandler) Handle(event *hooks.Event) error {
 	}
 
 	// The parent's turn ended on an error the harness reported: the harness
-	// is alive at its prompt but the turn failed (see setHarnessError).
+	// is alive at its prompt but the turn failed (see setHarnessFailure).
 	if isTurnEndError(event) {
-		return h.setHarnessError(harnessErrorReason(event), parentWorkSessionID(event))
+		act, reason := turnEndError(event)
+		return h.setHarnessFailure(act, reason, parentWorkSessionID(event))
 	}
 
 	result := eventToPhaseActivity(event)
@@ -472,14 +473,17 @@ func isHarnessProgressEvent(event *hooks.Event) bool {
 	return false
 }
 
-// setHarnessError records that the harness reported a turn-ending error:
-// activity harness_error with reason in detail.message. It replaces every
-// activity except completed (the agent finished its task before the turn
-// failed) and the terminal limits_exceeded and crashed. Like
-// SetHarnessErrorIf, it writes only while the phase is running (or not
-// recorded): a turn error reported while the agent stops or after it
-// stopped is not a live harness at its prompt. It is one locked update.
-func (h *StatusHandler) setHarnessError(reason, sessionID string) error {
+// setHarnessFailure records that the harness reported a turn-ending error:
+// activity harness_error or quota_exhausted with reason in detail.message. It
+// replaces every activity except completed (the agent finished its task before
+// the turn failed) and the terminal limits_exceeded and crashed. Like
+// SetHarnessFailureIf, it writes only while the phase is running (or not
+// recorded): a turn error reported while the agent stops or after it stopped
+// is not a live harness at its prompt. It is one locked update.
+func (h *StatusHandler) setHarnessFailure(activity state.Activity, reason, sessionID string) error {
+	if !isHarnessFailureActivity(activity) {
+		activity = state.ActivityHarnessError
+	}
 	return h.update(func(info map[string]interface{}) bool {
 		if phase := stringField(info, "phase"); phase != "" && phase != string(state.PhaseRunning) {
 			return false
@@ -489,7 +493,7 @@ func (h *StatusHandler) setHarnessError(reason, sessionID string) error {
 			return false
 		}
 		recordPrimarySessionID(info, sessionID, false)
-		applyActivity(info, state.ActivityHarnessError, "")
+		applyActivity(info, activity, "")
 		applyMessage(info, reason)
 		return true
 	})
@@ -1174,7 +1178,7 @@ func stickyBlocksUpdate(info map[string]interface{}, clear waitingClear, subagen
 	if !isStickyActivity(currentActivity) {
 		return false, false
 	}
-	if currentActivity == string(state.ActivityHarnessError) {
+	if isHarnessFailureActivity(state.Activity(currentActivity)) {
 		return !clear.clearsHarnessError(), false
 	}
 	if currentActivity != string(state.ActivityWaitingForInput) {

@@ -174,9 +174,10 @@ func TestIdleSuspend_EveryActivityTable(t *testing.T) {
 	all = append(all, "")
 
 	eligible := map[string]bool{
-		string(state.ActivityIdle):         true,
-		string(state.ActivityCompleted):    true,
-		string(state.ActivityHarnessError): true,
+		string(state.ActivityIdle):           true,
+		string(state.ActivityCompleted):      true,
+		string(state.ActivityHarnessError):   true,
+		string(state.ActivityQuotaExhausted): true,
 	}
 
 	for _, act := range all {

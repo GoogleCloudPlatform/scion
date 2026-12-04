@@ -134,10 +134,12 @@ export function harnessErrorHint(
   agent: Pick<Agent, 'activity' | 'detail' | 'message'>,
   status: string
 ): string | undefined {
-  const isHarnessError =
+  const act = agent.activity?.toLowerCase();
+  const isHarnessFailure =
     status === 'harness_error' ||
-    (status === 'suspended' && agent.activity?.toLowerCase() === 'harness_error');
-  if (!isHarnessError) {
+    status === 'quota_exhausted' ||
+    (status === 'suspended' && (act === 'harness_error' || act === 'quota_exhausted'));
+  if (!isHarnessFailure) {
     return undefined;
   }
   return agent.detail?.message || agent.message || undefined;

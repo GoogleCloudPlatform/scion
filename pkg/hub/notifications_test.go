@@ -538,6 +538,18 @@ func TestFormatNotificationMessage(t *testing.T) {
 			expected: "bot has a HARNESS_ERROR (harness alive; a new message retries): model API: APIError (status 400)",
 		},
 		{
+			name:     "QUOTA_EXHAUSTED without message",
+			agent:    &store.Agent{Slug: "bot"},
+			status:   "QUOTA_EXHAUSTED",
+			expected: "bot hit model quota/rate limit (QUOTA_EXHAUSTED; harness alive; retry later or run `scion reincarnate bot --harness <other>`)",
+		},
+		{
+			name:     "QUOTA_EXHAUSTED from the activity value",
+			agent:    &store.Agent{Slug: "bot", Message: "model API: RESOURCE_EXHAUSTED (code 429): TPM quota exhausted (retry after 5m)"},
+			status:   "quota_exhausted",
+			expected: "bot hit model quota/rate limit (QUOTA_EXHAUSTED; harness alive; retry later or run `scion reincarnate bot --harness <other>`): model API: RESOURCE_EXHAUSTED (code 429): TPM quota exhausted (retry after 5m)",
+		},
+		{
 			name:     "Unknown status",
 			agent:    &store.Agent{Slug: "bot"},
 			status:   "SOMETHING_ELSE",
@@ -614,8 +626,9 @@ func TestFormatStallAge(t *testing.T) {
 func TestNewNotifySubscription_DefaultTriggersIncludeHarnessError(t *testing.T) {
 	sub := newNotifySubscription("p1", store.SubscriberTypeAgent, "parent", "test")
 	require.NotNil(t, sub)
-	assert.Equal(t, []string{"COMPLETED", "IDLE", "WAITING_FOR_INPUT", "LIMITS_EXCEEDED", "STALLED", "ERROR", "HARNESS_ERROR", "HALTED", "SUSPENDED"}, sub.TriggerActivities)
+	assert.Equal(t, []string{"COMPLETED", "IDLE", "WAITING_FOR_INPUT", "LIMITS_EXCEEDED", "STALLED", "ERROR", "HARNESS_ERROR", "QUOTA_EXHAUSTED", "HALTED", "SUSPENDED"}, sub.TriggerActivities)
 	assert.True(t, sub.MatchesActivity("harness_error"))
+	assert.True(t, sub.MatchesActivity("quota_exhausted"))
 	assert.True(t, sub.MatchesActivity("suspended"))
 }
 

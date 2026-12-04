@@ -602,6 +602,7 @@ var allowedTriggerActivities = []string{
 	"STALLED",
 	"ERROR",
 	NotificationStatusHarnessError,
+	NotificationStatusQuotaExhausted,
 	NotificationStatusHalted,
 	"SUSPENDED",
 	"STOPPED",

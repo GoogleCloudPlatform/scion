@@ -55,9 +55,12 @@ func (h *LoggingHandler) eventToTag(event *hooks.Event) string {
 		}
 		return string(state.ActivityThinking)
 	case hooks.EventAgentEnd:
+		if isTurnEndError(event) {
+			return string(ClassifyHarnessError(0, event.Data.Error))
+		}
 		return string(state.ActivityWorking)
 	case hooks.EventAgentError:
-		return string(state.ActivityHarnessError)
+		return string(ClassifyHarnessError(0, event.Data.Error))
 	case hooks.EventNotification:
 		return string(state.ActivityWaitingForInput)
 	case hooks.EventResponseComplete:

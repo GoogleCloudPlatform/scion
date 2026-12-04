@@ -92,6 +92,7 @@ func TestActivityIsValid(t *testing.T) {
 		{ActivityOffline, true},
 		{ActivityCrashed, true},
 		{ActivityHarnessError, true},
+		{ActivityQuotaExhausted, true},
 		// Empty is valid (omitempty / non-running phase).
 		{"", true},
 		// Legacy values that should NOT be valid.
@@ -147,6 +148,7 @@ func TestActivityIsSticky(t *testing.T) {
 		{ActivityLimitsExceeded, true},
 		{ActivityCrashed, true},
 		{ActivityHarnessError, true},
+		{ActivityQuotaExhausted, true},
 		{ActivityWorking, false},
 		{ActivityThinking, false},
 		{ActivityExecuting, false},
@@ -173,9 +175,10 @@ func TestActivityIsSticky(t *testing.T) {
 // waiting_for_input wait on a specific event and never are.
 func TestActivityIsSuspendEligible(t *testing.T) {
 	eligible := map[Activity]bool{
-		ActivityIdle:         true,
-		ActivityCompleted:    true,
-		ActivityHarnessError: true,
+		ActivityIdle:           true,
+		ActivityCompleted:      true,
+		ActivityHarnessError:   true,
+		ActivityQuotaExhausted: true,
 	}
 	for _, a := range append(Activities(), "") {
 		if got := a.IsSuspendEligible(); got != eligible[a] {
@@ -631,7 +634,7 @@ func TestPhaseIsActivePhase(t *testing.T) {
 
 func TestActivityImpliesRunning(t *testing.T) {
 	implies := []Activity{ActivityWorking, ActivityThinking, ActivityExecuting,
-		ActivityWaitingForInput, ActivityBlocked, ActivityIdle, ActivityCompleted, ActivityHarnessError}
+		ActivityWaitingForInput, ActivityBlocked, ActivityIdle, ActivityCompleted, ActivityHarnessError, ActivityQuotaExhausted}
 	for _, a := range implies {
 		if !a.ImpliesRunning() {
 			t.Errorf("Activity(%q).ImpliesRunning() = false, want true", a)
@@ -648,8 +651,8 @@ func TestActivityImpliesRunning(t *testing.T) {
 
 func TestActivitiesEnumeration(t *testing.T) {
 	activities := Activities()
-	if len(activities) != 13 {
-		t.Fatalf("Activities() returned %d items, want 13", len(activities))
+	if len(activities) != 14 {
+		t.Fatalf("Activities() returned %d items, want 14", len(activities))
 	}
 
 	// Verify all returned activities are valid.
@@ -795,6 +798,35 @@ func TestHarnessErrorClassification(t *testing.T) {
 	}
 }
 
+func TestQuotaExhaustedClassification(t *testing.T) {
+	a := ActivityQuotaExhausted
+	if !a.IsSticky() || !a.ImpliesRunning() {
+		t.Errorf("quota_exhausted must be sticky and imply running")
+	}
+	if a.IsTerminal() || a.IsPlatformSet() {
+		t.Errorf("quota_exhausted must be non-terminal and not platform-set")
+	}
+	if got := a.DisplayLabel(); got != "quota exhausted" {
+		t.Errorf("DisplayLabel() = %q, want %q", got, "quota exhausted")
+	}
+	running := AgentState{Phase: PhaseRunning, Activity: a}
+	if err := running.Validate(); err != nil {
+		t.Errorf("running/quota_exhausted should validate: %v", err)
+	}
+	if got := running.DisplayStatus(); got != "quota_exhausted" {
+		t.Errorf("DisplayStatus() = %q, want quota_exhausted", got)
+	}
+	if !running.AcceptsInput() {
+		t.Error("a quota_exhausted agent is alive at its prompt and accepts input")
+	}
+	if err := (AgentState{Phase: PhaseStopped, Activity: a}).Validate(); err == nil {
+		t.Error("stopped/quota_exhausted should not validate")
+	}
+	if err := (AgentState{Phase: PhaseSuspended, Activity: a}).Validate(); err != nil {
+		t.Errorf("suspended/quota_exhausted should validate as a retained suspend activity: %v", err)
+	}
+}
+
 func TestReadyTiming(t *testing.T) {
 	if ReadySettleSession != 8*time.Second || ReadyDeadline != 90*time.Second {
 		t.Errorf("readiness timing changed: settle=%s deadline=%s", ReadySettleSession, ReadyDeadline)
@@ -822,9 +854,10 @@ func TestExitReasonLabel(t *testing.T) {
 
 func TestActivityIsRetainedOnSuspend(t *testing.T) {
 	wantRetained := map[Activity]bool{
-		ActivityIdle:         true,
-		ActivityCompleted:    true,
-		ActivityHarnessError: true,
+		ActivityIdle:           true,
+		ActivityCompleted:      true,
+		ActivityHarnessError:   true,
+		ActivityQuotaExhausted: true,
 	}
 	for _, a := range append(Activities(), Activity("")) {
 		want := wantRetained[a]
@@ -854,9 +887,11 @@ func TestRetainedSuspendActivity(t *testing.T) {
 		{"completed kept", ActivityCompleted, "", ActivityCompleted},
 		{"idle kept", ActivityIdle, "", ActivityIdle},
 		{"harness_error kept", ActivityHarnessError, "", ActivityHarnessError},
+		{"quota_exhausted kept", ActivityQuotaExhausted, "", ActivityQuotaExhausted},
 		{"uppercase COMPLETED normalized", "COMPLETED", "", ActivityCompleted},
 		{"uppercase IDLE normalized", "IDLE", "", ActivityIdle},
 		{"uppercase HARNESS_ERROR normalized", "HARNESS_ERROR", "", ActivityHarnessError},
+		{"uppercase QUOTA_EXHAUSTED normalized", "QUOTA_EXHAUSTED", "", ActivityQuotaExhausted},
 		{"working cleared", ActivityWorking, "", ""},
 		{"blocked cleared", ActivityBlocked, "", ""},
 		{"waiting_for_input cleared", ActivityWaitingForInput, "", ""},
@@ -865,6 +900,7 @@ func TestRetainedSuspendActivity(t *testing.T) {
 		{"stalled from completed restores completed", ActivityStalled, ActivityCompleted, ActivityCompleted},
 		{"stalled from idle restores idle", ActivityStalled, ActivityIdle, ActivityIdle},
 		{"stalled from harness_error restores harness_error", ActivityStalled, ActivityHarnessError, ActivityHarnessError},
+		{"stalled from quota_exhausted restores quota_exhausted", ActivityStalled, ActivityQuotaExhausted, ActivityQuotaExhausted},
 		{"uppercase STALLED from IDLE restores idle", "STALLED", "IDLE", ActivityIdle},
 		{"stalled from working cleared", ActivityStalled, ActivityWorking, ""},
 		{"stalled from blocked cleared", ActivityStalled, ActivityBlocked, ""},
@@ -908,6 +944,7 @@ func TestRetainedStopActivity(t *testing.T) {
 		{"working cleared", ActivityWorking, "", ""},
 		{"blocked cleared", ActivityBlocked, "", ""},
 		{"harness_error cleared", ActivityHarnessError, "", ""},
+		{"quota_exhausted cleared", ActivityQuotaExhausted, "", ""},
 		{"empty stays empty", "", "", ""},
 		{"stalled from completed restores completed", ActivityStalled, ActivityCompleted, ActivityCompleted},
 		{"stalled from working cleared", ActivityStalled, ActivityWorking, ""},
@@ -936,6 +973,7 @@ func TestRetainedHaltActivity(t *testing.T) {
 		{"working cleared", ActivityWorking, "", ""},
 		{"blocked cleared", ActivityBlocked, "", ""},
 		{"harness_error cleared", ActivityHarnessError, "", ""},
+		{"quota_exhausted cleared", ActivityQuotaExhausted, "", ""},
 		{"empty stays empty", "", "", ""},
 		{"stalled from completed restores completed", ActivityStalled, ActivityCompleted, ActivityCompleted},
 		{"stalled from working cleared", ActivityStalled, ActivityWorking, ""},

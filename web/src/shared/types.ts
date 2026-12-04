@@ -562,6 +562,7 @@ export type AgentActivity =
   | 'completed'
   | 'limits_exceeded'
   | 'harness_error'
+  | 'quota_exhausted'
   | 'stalled'
   | 'offline';
 
@@ -611,7 +612,12 @@ export function isTerminalAvailable(agent: {
  */
 export function isRetainedSuspendActivity(activity: string | undefined): boolean {
   const lower = activity?.toLowerCase();
-  return lower === 'idle' || lower === 'completed' || lower === 'harness_error';
+  return (
+    lower === 'idle' ||
+    lower === 'completed' ||
+    lower === 'harness_error' ||
+    lower === 'quota_exhausted'
+  );
 }
 
 /**

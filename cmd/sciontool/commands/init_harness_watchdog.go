@@ -72,6 +72,14 @@ const (
 
 	// firstTurnReasonSource is the first-turn watchdog's reason source.
 	firstTurnReasonSource = "harness did not start the initial task"
+
+	// quotaSustainedMinFailures and quotaSustainedWindow detect a harness
+	// stuck in an endless 429 retry loop (where each new 429 resets the
+	// quiet period): after at least 3 consecutive 429/quota failures
+	// spanning 120 s without a success, the watchdog reports
+	// quota_exhausted before the 5-minute stall threshold.
+	quotaSustainedMinFailures = 3
+	quotaSustainedWindow      = 120 * time.Second
 )
 
 // envInitialTask is set to "1" in the agent's environment when the agent was
@@ -130,8 +138,17 @@ type harnessWatchdogConfig struct {
 	// SetHarnessError records harness_error locally when allow accepts the
 	// current activity (handlers.StatusHandler.SetHarnessErrorIf).
 	SetHarnessError func(reason string, allow func(state.Activity) bool) (bool, error)
+	// SetHarnessFailure records a classified harness failure activity
+	// (harness_error or quota_exhausted) locally when allow accepts the
+	// current activity (handlers.StatusHandler.SetHarnessFailureIf). When
+	// nil, reportHarnessFailure falls back to SetHarnessError.
+	SetHarnessFailure func(activity state.Activity, reason string, allow func(state.Activity) bool) (bool, error)
 	// Report sends harness_error with reason to the Hub. Nil without a Hub.
 	Report func(ctx context.Context, reason string) error
+	// ReportFailure sends a classified harness failure activity
+	// (harness_error or quota_exhausted) with reason to the Hub. When nil,
+	// reportHarnessFailure falls back to Report.
+	ReportFailure func(ctx context.Context, activity state.Activity, reason string) error
 
 	// FirstTurn enables the first-turn watchdog: the agent was started
 	// with a task and its harness declares turn hooks.
@@ -194,13 +211,13 @@ func runAPIErrorWatchdog(ctx context.Context, cfg harnessWatchdogConfig) {
 			return
 		case <-ticks:
 		}
-		reason, failureAt, ok := apiErrorReason(cfg, cfg.now(), reported)
+		activity, reason, failureAt, ok := apiFailureDecision(cfg, cfg.now(), reported)
 		if !ok {
 			continue
 		}
-		if reportHarnessError(ctx, cfg, reason, isAPIErrorReplaceable) {
+		if reportHarnessFailure(ctx, cfg, activity, reason, isAPIErrorReplaceable) {
 			reported = failureAt
-			log.Info("harness_error: %s", reason)
+			log.Info("%s: %s", activity, reason)
 		}
 	}
 }
@@ -228,12 +245,26 @@ func runAPIErrorWatchdog(ctx context.Context, cfg harnessWatchdogConfig) {
 //
 // It returns the reason and the failure's time.
 func apiErrorReason(cfg harnessWatchdogConfig, now, reported time.Time) (string, time.Time, bool) {
-	latest, ok := cfg.Outcomes.Candidate(cfg.ConfiguredModel, cfg.LaunchedAt)
-	if !ok || latest.OK || !isNonRetryableAPIStatus(latest.Status) {
-		return "", time.Time{}, false
+	_, reason, failureAt, ok := apiFailureDecision(cfg, now, reported)
+	return reason, failureAt, ok
+}
+
+// apiFailureDecision decides whether the API-error watchdog reports
+// harness_error (for non-retryable 400/401/403/404) or quota_exhausted (for
+// 429 / RESOURCE_EXHAUSTED either after the quiet period or after a sustained
+// retry streak of at least quotaSustainedMinFailures spanning
+// quotaSustainedWindow).
+func apiFailureDecision(cfg harnessWatchdogConfig, now, reported time.Time) (state.Activity, string, time.Time, bool) {
+	latest, consecutive429s, first429At, ok := cfg.Outcomes.CandidateWithQuotaStreak(cfg.ConfiguredModel, cfg.LaunchedAt)
+	if !ok || latest.OK {
+		return "", "", time.Time{}, false
+	}
+	isQuota := handlers.ClassifyHarnessError(latest.Status, latest.Message) == state.ActivityQuotaExhausted
+	if !isQuota && !isNonRetryableAPIStatus(latest.Status) {
+		return "", "", time.Time{}, false
 	}
 	if latest.At.Before(cfg.LaunchedAt) || latest.At.Equal(reported) {
-		return "", time.Time{}, false
+		return "", "", time.Time{}, false
 	}
 	quietSince := latest.At
 	if cfg.LastTurnEventAt != nil {
@@ -251,24 +282,40 @@ func apiErrorReason(cfg harnessWatchdogConfig, now, reported time.Time) (string,
 		}
 	}
 	if cfg.LocalActivity == nil {
-		return "", time.Time{}, false
+		return "", "", time.Time{}, false
 	}
 	activity := cfg.LocalActivity()
 	if !isAPIErrorReplaceable(activity) {
-		return "", time.Time{}, false
+		return "", "", time.Time{}, false
 	}
 	grace := apiErrorThinkingGrace
 	if statusChangedAfterFailure && activity == state.ActivityWorking {
 		grace = apiErrorGrace
 	}
-	if now.Sub(quietSince) < grace {
-		return "", time.Time{}, false
+	sustainedQuota := isQuota &&
+		consecutive429s >= quotaSustainedMinFailures &&
+		!first429At.IsZero() &&
+		now.Sub(first429At) >= quotaSustainedWindow
+	if now.Sub(quietSince) < grace && !sustainedQuota {
+		return "", "", time.Time{}, false
 	}
 	if cfg.LiveWork != nil && cfg.LiveWork() {
-		return "", time.Time{}, false
+		return "", "", time.Time{}, false
 	}
-	source := fmt.Sprintf("model API %d", latest.Status)
-	return handlers.FormatHarnessErrorReason(source, latest.Message), latest.At, true
+	source := "model API"
+	if latest.Status > 0 {
+		source = fmt.Sprintf("model API %d", latest.Status)
+	}
+	if isQuota {
+		var retryAfter time.Duration
+		if latest.RetryAfter != "" {
+			if d, ok := handlers.ParseRetryAfterValue(latest.RetryAfter, latest.At); ok {
+				retryAfter = d
+			}
+		}
+		return state.ActivityQuotaExhausted, handlers.FormatQuotaExhaustedReason(source, latest.Message, retryAfter), latest.At, true
+	}
+	return state.ActivityHarnessError, handlers.FormatHarnessErrorReason(source, latest.Message), latest.At, true
 }
 
 // isAPIErrorReplaceable reports whether the API-error watchdog may replace
@@ -297,14 +344,14 @@ func runFirstTurnWatchdog(ctx context.Context, cfg harnessWatchdogConfig, readyA
 	// that lands while the report is being made is after reportedAt and
 	// retracts it.
 	reportedAt := cfg.now()
-	reason, ok := firstTurnReason(ctx, cfg)
+	activity, reason, ok := firstTurnFailure(ctx, cfg)
 	if !ok {
 		return
 	}
-	if !reportHarnessError(ctx, cfg, reason, isFirstTurnReplaceable) {
+	if !reportHarnessFailure(ctx, cfg, activity, reason, isFirstTurnReplaceable) {
 		return
 	}
-	log.Info("harness_error: %s", reason)
+	log.Info("%s: %s", activity, reason)
 	watchFirstTurnRetraction(ctx, cfg, reason, reportedAt)
 }
 
@@ -335,8 +382,11 @@ func watchFirstTurnRetraction(ctx context.Context, cfg harnessWatchdogConfig, re
 			return
 		case <-ticks:
 		}
-		if cfg.LocalActivity != nil && cfg.LocalActivity() != state.ActivityHarnessError {
-			return
+		if cfg.LocalActivity != nil {
+			act := cfg.LocalActivity()
+			if act != state.ActivityHarnessError && act != state.ActivityQuotaExhausted {
+				return
+			}
 		}
 		at, ok := cfg.LastTurnEventAt()
 		if !ok || !at.After(reportedAt) {
@@ -378,6 +428,11 @@ func watchFirstTurnRetraction(ctx context.Context, cfg harnessWatchdogConfig, re
 // The reason carries the pending error from this run when there is one,
 // and the harness pane's tail otherwise (Q-B2 = a).
 func firstTurnReason(ctx context.Context, cfg harnessWatchdogConfig) (string, bool) {
+	_, reason, ok := firstTurnFailure(ctx, cfg)
+	return reason, ok
+}
+
+func firstTurnFailure(ctx context.Context, cfg harnessWatchdogConfig) (state.Activity, string, bool) {
 	var pending handlers.PendingHarnessError
 	hasPending := false
 	if cfg.PendingError != nil {
@@ -389,19 +444,22 @@ func firstTurnReason(ctx context.Context, cfg harnessWatchdogConfig) (string, bo
 		if at, ok := cfg.LastTurnEventAt(); ok && !at.Before(cfg.LaunchedAt) {
 			endedOnModelError := hasPending && pending.Event == hooks.EventModelEnd && pending.At.After(at)
 			if !endedOnModelError {
-				return "", false
+				return "", "", false
 			}
 		}
 	}
 	if hasPending && pending.Reason != "" {
-		return handlers.FormatHarnessErrorReason(firstTurnReasonSource, pending.Reason), true
+		if handlers.ClassifyHarnessError(0, pending.Reason) == state.ActivityQuotaExhausted {
+			return state.ActivityQuotaExhausted, handlers.FormatQuotaExhaustedReason(firstTurnReasonSource, pending.Reason, 0), true
+		}
+		return state.ActivityHarnessError, handlers.FormatHarnessErrorReason(firstTurnReasonSource, pending.Reason), true
 	}
 	detail := ""
 	if cfg.PaneTail != nil {
 		detail = cfg.PaneTail(ctx)
 	}
 	// A pane tail's newest lines are at its end: keep the end when cutting.
-	return handlers.FormatHarnessTailReason(firstTurnReasonSource, detail), true
+	return state.ActivityHarnessError, handlers.FormatHarnessTailReason(firstTurnReasonSource, detail), true
 }
 
 // isFirstTurnReplaceable reports whether the first-turn watchdog may
@@ -416,22 +474,38 @@ func isFirstTurnReplaceable(activity state.Activity) bool {
 // current activity and, if it did, reports it to the Hub. It reports
 // whether the local record was written.
 func reportHarnessError(ctx context.Context, cfg harnessWatchdogConfig, reason string, allow func(state.Activity) bool) bool {
-	if cfg.SetHarnessError == nil {
+	return reportHarnessFailure(ctx, cfg, state.ActivityHarnessError, reason, allow)
+}
+
+func reportHarnessFailure(ctx context.Context, cfg harnessWatchdogConfig, activity state.Activity, reason string, allow func(state.Activity) bool) bool {
+	var wrote bool
+	var err error
+	switch {
+	case cfg.SetHarnessFailure != nil:
+		wrote, err = cfg.SetHarnessFailure(activity, reason, allow)
+	case cfg.SetHarnessError != nil:
+		wrote, err = cfg.SetHarnessError(reason, allow)
+	default:
 		return false
 	}
-	wrote, err := cfg.SetHarnessError(reason, allow)
 	if err != nil {
-		log.Error("harness_error: updating local status: %v", err)
+		log.Error("%s: updating local status: %v", activity, err)
 		return false
 	}
 	if !wrote {
 		return false
 	}
-	if cfg.Report != nil {
+	if cfg.ReportFailure != nil {
+		reportCtx, cancel := context.WithTimeout(ctx, harnessWatchdogReportTimeout)
+		defer cancel()
+		if err := cfg.ReportFailure(reportCtx, activity, reason); err != nil {
+			log.Error("%s: reporting to Hub: %v", activity, err)
+		}
+	} else if cfg.Report != nil {
 		reportCtx, cancel := context.WithTimeout(ctx, harnessWatchdogReportTimeout)
 		defer cancel()
 		if err := cfg.Report(reportCtx, reason); err != nil {
-			log.Error("harness_error: reporting to Hub: %v", err)
+			log.Error("%s: reporting to Hub: %v", activity, err)
 		}
 	}
 	return true
@@ -499,6 +573,7 @@ func newHarnessWatchdogConfig(d harnessWatchdogDeps) harnessWatchdogConfig {
 		statusPath := d.StatusHandler.StatusPath
 		cfg.LocalActivity = d.StatusHandler.CurrentActivity
 		cfg.SetHarnessError = d.StatusHandler.SetHarnessErrorIf
+		cfg.SetHarnessFailure = d.StatusHandler.SetHarnessFailureIf
 		cfg.RestoreFromHarnessError = d.StatusHandler.RestoreFromHarnessErrorIf
 		cfg.LastStatusChangeAt = func() (time.Time, bool) { return fileModTime(statusPath) }
 	}
@@ -510,6 +585,9 @@ func newHarnessWatchdogConfig(d harnessWatchdogDeps) harnessWatchdogConfig {
 		client := d.HubClient
 		cfg.Report = func(ctx context.Context, reason string) error {
 			return client.UpdateStatus(ctx, handlers.HarnessErrorStatusUpdate(reason))
+		}
+		cfg.ReportFailure = func(ctx context.Context, activity state.Activity, reason string) error {
+			return client.UpdateStatus(ctx, handlers.HarnessFailureStatusUpdate(activity, reason))
 		}
 		cfg.ReportActivity = func(ctx context.Context, activity state.Activity, message string) error {
 			as := state.AgentState{Phase: state.PhaseRunning, Activity: activity}

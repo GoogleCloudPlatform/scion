@@ -58,7 +58,12 @@ import { agentParentTrail, current, type Named } from '../../client/crumbs.js';
 import { projectDisplayName, projectLabelNow } from '../../client/project-label.js';
 import { isZeroDurationLimit } from '../../shared/duration-limit.js';
 
-const IDLE_SUSPEND_ACTIVITIES = new Set<string>(['idle', 'completed', 'harness_error']);
+const IDLE_SUSPEND_ACTIVITIES = new Set<string>([
+  'idle',
+  'completed',
+  'harness_error',
+  'quota_exhausted',
+]);
 
 interface AgentNotificationsResponse {
   userNotifications: Notification[];

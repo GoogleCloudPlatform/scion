@@ -163,6 +163,24 @@ func TestWaitForAgentAcceptsInput_HarnessError(t *testing.T) {
 	assert.NotContains(t, err.Error(), "\x1b", "the agent-controlled reason is made safe for the terminal")
 }
 
+func TestWaitForAgentAcceptsInput_QuotaExhausted(t *testing.T) {
+	fastWaitReadyPoll(t)
+	_, err := waitForAgentAcceptsInput(context.Background(), waitReadyOptions{
+		AgentName: "a1",
+		Get: probeSequence(
+			readyProbe{Phase: "running", Activity: "initializing"},
+			readyProbe{Phase: "running", Activity: "quota_exhausted", Message: "model API: RESOURCE_EXHAUSTED (code 429) (retry after 5m)"},
+		),
+		Timeout: 5 * time.Second,
+	})
+	require.Error(t, err)
+	var te *waitReadyTimeoutError
+	assert.False(t, errors.As(err, &te), "a quota exhaustion error is not a timeout")
+	assert.Equal(t, 1, exitCodeFor(err))
+	assert.Contains(t, err.Error(), "agent 'a1' hit model quota/rate limit")
+	assert.Contains(t, err.Error(), "retry after 5m")
+}
+
 // The Hub's message reaches the probe, and a crash's reason is part of
 // the error when the agent leaves the running phase.
 func TestWaitForAgentAcceptsInput_ErrorPhaseCarriesReason(t *testing.T) {
