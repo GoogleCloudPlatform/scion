@@ -49,6 +49,28 @@ func TestBundledHarnessConfigs_LivenessHarnessRootDepth(t *testing.T) {
 	}
 }
 
+// The bundled Claude harness opts into sciontool's background-exit wake nudge
+// (ptone/scion#10929) because Claude Code can miss background-shell completion
+// notifications while blocked. Every other bundled harness leaves it unset.
+func TestBundledHarnessConfigs_WakeOnBackgroundExit(t *testing.T) {
+	want := map[string]string{"claude": "true"}
+	for _, name := range bundledHarnessNames(t) {
+		t.Run(name, func(t *testing.T) {
+			data, err := fs.ReadFile(harnesses.FS, name+"/config.yaml")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var entry HarnessConfigEntry
+			if err := yaml.Unmarshal(data, &entry); err != nil {
+				t.Fatal(err)
+			}
+			if got := entry.Env[state.WakeOnBackgroundExitHintEnv]; got != want[name] {
+				t.Errorf("%s/config.yaml env %s = %q, want %q", name, state.WakeOnBackgroundExitHintEnv, got, want[name])
+			}
+		})
+	}
+}
+
 // Shipped harness configs must not set any SCION_* key in env or env_template:
 // hints use HARNESS_HINT_* and SCION_AGENT_NAME is set by the runtime/harness.
 func TestBundledHarnessConfigs_NoReservedScionEnvKeys(t *testing.T) {

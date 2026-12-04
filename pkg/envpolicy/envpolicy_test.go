@@ -374,8 +374,8 @@ func TestClassifyHarnessConfigEnvKey(t *testing.T) {
 
 func TestHarnessHintsAndLegacyMapInvariants(t *testing.T) {
 	hints := HarnessHints()
-	if len(hints) != 4 {
-		t.Fatalf("len(HarnessHints()) = %d, want 4", len(hints))
+	if len(hints) != 5 {
+		t.Fatalf("len(HarnessHints()) = %d, want 5", len(hints))
 	}
 	hintSet := make(map[string]bool, len(hints))
 	for _, h := range hints {
