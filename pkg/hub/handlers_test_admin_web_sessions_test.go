@@ -911,7 +911,7 @@ func TestAdminWebSessions_MemberMintDecidesOnlyTheMemberCapability(t *testing.T)
 	e := newWS4Env(t, false, true)
 	fx := e.issue()
 	rec := &ws4DecisionRecorder{}
-	prev := e.srv.authzService.decisionAuditEmitter
+	prev := e.srv.authzService.DecisionAuditEmitter()
 	e.srv.authzService.SetDecisionAuditEmitter(rec)
 	t.Cleanup(func() { e.srv.authzService.SetDecisionAuditEmitter(prev) })
 

@@ -561,7 +561,7 @@ func assertReincarnateStartAuthorizesGatheredEnv(t *testing.T, prefix string, ru
 			m := newLDFixture(t, prefix+"-"+strings.ReplaceAll(tc.name, " ", "-"), ldOptions{})
 			tc.store(m)
 			// The delivery decision refuses the region item only.
-			hdWithStore(t, m.authz, &ldHiddenKeyStore{Store: m.store, hidden: "GOOGLE_CLOUD_REGION"})
+			m.setAuthzStore(t, &ldHiddenKeyStore{Store: m.store, hidden: "GOOGLE_CLOUD_REGION"})
 
 			run(t, m)
 

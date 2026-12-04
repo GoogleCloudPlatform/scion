@@ -731,7 +731,7 @@ func TestScheduledTargetReadable_LookupErrorTreatedAsUnreadable(t *testing.T) {
 	require.False(t, unknownOK, unknown.Body.String())
 	require.Equal(t, http.StatusNotFound, unknown.Code, unknown.Body.String())
 
-	srv.authzService = NewAuthzService(grantLookupFaultStore{Store: s}, srv.authzService.logger)
+	srv.authzService = NewAuthzService(grantLookupFaultStore{Store: s}, srv.authzService.Logger())
 	assert.False(t, srv.scheduledTargetReadable(ctx, author, agentA), "a failed decision is not readable")
 	gotOK, got := authoring(agentA.ID)
 	assert.Equal(t, unknownOK, gotOK, got.Body.String())

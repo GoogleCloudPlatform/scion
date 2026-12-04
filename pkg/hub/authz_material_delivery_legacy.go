@@ -96,6 +96,30 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
+// MaterialPurpose identifies why material selection is running. Runtime
+// material reads use only the runtime-read purpose; launch-delivery purposes
+// follow below.
+type MaterialPurpose string
+
+// Launch-delivery purposes (material_delivery.go). Each is authorized under
+// the internal delivery credential (hubDeliveryIdentity), never under an
+// agent token.
+const (
+	// PurposeDispatch is the material assembled for an agent start
+	// (buildStartEnv at the start mint site).
+	PurposeDispatch MaterialPurpose = "dispatch"
+	// PurposeRestart is the material assembled for an agent restart
+	// (buildStartEnv at the restart mint site).
+	PurposeRestart MaterialPurpose = "restart"
+	// PurposeAvailabilityProbe asks whether a key would be delivered,
+	// without ever reading a value (the hub-side auth credential probe).
+	PurposeAvailabilityProbe MaterialPurpose = "availability_probe"
+	// PurposeProvisionCredential is the project-scope secrets the broker
+	// uses as GitHub credentials to fetch the agent's gh:// skills
+	// (resolveProvisionCredentials); never placed in the container.
+	PurposeProvisionCredential MaterialPurpose = "provision_credential"
+)
+
 // Fallback cohorts (see the file comment).
 const (
 	legacyDeliveryCohortNoEdge          = "legacy_no_edge"
@@ -153,6 +177,9 @@ type hubDeliveryLegacyNote struct {
 	cohort string
 	depth  int
 }
+
+// Cohort returns the recorded legacy cohort, if any.
+func (n hubDeliveryLegacyNote) Cohort() string { return n.cohort }
 
 func (n *hubDeliveryLegacyNote) note(cohort string, depth int) {
 	if n.cohort == "" {
@@ -302,6 +329,36 @@ type deliveryLogDedup struct {
 	window time.Duration
 	order  *list.List // front = most recently logged; values are *deliveryLogEntry
 	byKey  map[string]*list.Element
+}
+
+// OrderLen returns the number of entries in the dedup LRU order list.
+func (d *deliveryLogDedup) OrderLen() int {
+	if d == nil {
+		return 0
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.order.Len()
+}
+
+// KeyCount returns the number of keys currently tracked in the dedup map.
+func (d *deliveryLogDedup) KeyCount() int {
+	if d == nil {
+		return 0
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.byKey)
+}
+
+// LegacyDeliveryLogFirst reports whether dedupKey has not been logged within
+// the legacy-delivery warning dedup window (returning true when no dedup
+// limiter is configured).
+func (a *AuthzService) LegacyDeliveryLogFirst(dedupKey string, now time.Time) bool {
+	if a == nil || a.legacyDeliveryLog == nil {
+		return true
+	}
+	return a.legacyDeliveryLog.first(dedupKey, now)
 }
 
 type deliveryLogEntry struct {

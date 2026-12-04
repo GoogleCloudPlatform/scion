@@ -527,7 +527,7 @@ func TestReincarnateCeilingLookupFault503(t *testing.T) {
 	grantAgentLifecycleAtProject(t, s, user.ID, project.ID)
 	grantAgentDelegationAtProject(t, s, user.ID, project.ID)
 	requester := uatRequester(t, user, project.ID, "uat-"+tid("ceiling-fault"))
-	srv.authzService.store = &uatLookupErrStore{Store: s}
+	srv.setTestAuthzStore(&uatLookupErrStore{Store: s})
 
 	for _, dryRun := range []bool{true, false} {
 		rec := httptest.NewRecorder()

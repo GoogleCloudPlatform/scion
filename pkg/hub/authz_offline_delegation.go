@@ -62,6 +62,7 @@ func NewOfflineGateFacts(hubID string, markerCreatedAt time.Time, level string, 
 	}
 }
 
+// HubID returns the hub ID recorded when the offline gate passed.
 func (f *OfflineGateFacts) HubID() string {
 	if f == nil {
 		return ""
@@ -69,6 +70,7 @@ func (f *OfflineGateFacts) HubID() string {
 	return f.hubID
 }
 
+// MarkerCreatedAt returns the timestamp of the hub offline marker read by the gate.
 func (f *OfflineGateFacts) MarkerCreatedAt() time.Time {
 	if f == nil {
 		return time.Time{}
@@ -76,6 +78,7 @@ func (f *OfflineGateFacts) MarkerCreatedAt() time.Time {
 	return f.markerCreatedAt
 }
 
+// Level returns the test-identity level string recorded by the offline gate.
 func (f *OfflineGateFacts) Level() string {
 	if f == nil {
 		return ""
@@ -83,6 +86,7 @@ func (f *OfflineGateFacts) Level() string {
 	return f.level
 }
 
+// AdminScope reports whether the offline gate admitted the hub-admin scope.
 func (f *OfflineGateFacts) AdminScope() bool {
 	if f == nil {
 		return false
@@ -114,6 +118,8 @@ type WorkloadDelegationState struct {
 }
 
 // NewWorkloadDelegationState constructs a per-request WorkloadDelegationState.
+// offlineGatePassed is derived from offline != nil so callers cannot construct
+// an inconsistent state where offlineGatePassed is true without OfflineGateFacts.
 // Pinned to (*workloadIssuerAuthenticator).authenticate in
 // authzInternalSetters.
 func NewWorkloadDelegationState(
@@ -121,7 +127,6 @@ func NewWorkloadDelegationState(
 	sub string,
 	tokenIAT time.Time,
 	runLabel string,
-	offlineGatePassed bool,
 	offline *OfflineGateFacts,
 ) *WorkloadDelegationState {
 	return &WorkloadDelegationState{
@@ -129,11 +134,12 @@ func NewWorkloadDelegationState(
 		sub:               sub,
 		tokenIAT:          tokenIAT,
 		runLabel:          runLabel,
-		offlineGatePassed: offlineGatePassed,
+		offlineGatePassed: offline != nil,
 		offline:           offline,
 	}
 }
 
+// Delegation returns the stored test-identity delegation row loaded for this request.
 func (s *WorkloadDelegationState) Delegation() *store.TestIdentityDelegation {
 	if s == nil {
 		return nil
@@ -141,6 +147,7 @@ func (s *WorkloadDelegationState) Delegation() *store.TestIdentityDelegation {
 	return s.delegation
 }
 
+// Sub returns the verified workload token subject claim.
 func (s *WorkloadDelegationState) Sub() string {
 	if s == nil {
 		return ""
@@ -148,6 +155,7 @@ func (s *WorkloadDelegationState) Sub() string {
 	return s.sub
 }
 
+// TokenIAT returns the verified workload token issued-at timestamp.
 func (s *WorkloadDelegationState) TokenIAT() time.Time {
 	if s == nil {
 		return time.Time{}
@@ -155,6 +163,7 @@ func (s *WorkloadDelegationState) TokenIAT() time.Time {
 	return s.tokenIAT
 }
 
+// RunLabel returns the optional run label carried on the workload request.
 func (s *WorkloadDelegationState) RunLabel() string {
 	if s == nil {
 		return ""
@@ -162,6 +171,7 @@ func (s *WorkloadDelegationState) RunLabel() string {
 	return s.runLabel
 }
 
+// OfflineGatePassed reports whether the request passed the offline grantor gate.
 func (s *WorkloadDelegationState) OfflineGatePassed() bool {
 	if s == nil {
 		return false
@@ -169,6 +179,8 @@ func (s *WorkloadDelegationState) OfflineGatePassed() bool {
 	return s.offlineGatePassed
 }
 
+// Offline returns the live OfflineGateFacts recorded when the offline gate passed,
+// or nil for a human-grantor delegation.
 func (s *WorkloadDelegationState) Offline() *OfflineGateFacts {
 	if s == nil {
 		return nil

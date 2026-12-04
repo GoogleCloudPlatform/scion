@@ -468,7 +468,7 @@ func TestTriggerAgentFloor_PrincipalRouteMatrix(t *testing.T) {
 // remain authorized.
 func TestTriggerAgentFloor_FireTimeDowngradeRefused(t *testing.T) {
 	f := setupTriggersTestFixture(t)
-	f.srv.authzService.mintDevAuthOverride = false
+	f.srv.setTestMintDevAuthOverride(false)
 	ctx := context.Background()
 
 	ag, agAuth, edgeID := createRoleAgentForFloorTest(t, f, "downgrade-agent", AgentRoleBaseline)
@@ -669,7 +669,7 @@ func TestTriggerAgentFloor_ReadonlyDisableMixedBodies(t *testing.T) {
 // fires under the owner's authority (user path unchanged).
 func TestTriggerAgentFloor_DowngradedAgentTrigger_UserResumeReattributes(t *testing.T) {
 	f := setupTriggersTestFixture(t)
-	f.srv.authzService.mintDevAuthOverride = false
+	f.srv.setTestMintDevAuthOverride(false)
 	ctx := context.Background()
 	ag, agAuth, _ := createRoleAgentForFloorTest(t, f, "probe-dg", AgentRoleBaseline)
 

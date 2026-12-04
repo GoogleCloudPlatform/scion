@@ -120,7 +120,7 @@ func setupRuleAuthorDirectOracleFixture(t *testing.T) *ruleAuthorDirectOracleFix
 	// Count agent role-binding / group lookups in authzService to pin that
 	// rule.author_direct is never read when hub.rule_proposals is off or on
 	// CEL-only fire paths (arch-pre-checkpoint constraint (a)/(b)).
-	authzHook := &hubstorefakes.HookStore{Store: srv.authzService.store, Fault: &storeFaultSwitch{}}
+	authzHook := &hubstorefakes.HookStore{Store: srv.authzService.Store(), Fault: &storeFaultSwitch{}}
 	authzHook.Fault.Arm()
 	authzHook.OnGetEffectiveGroupsForAgent = func(ctx context.Context, agentID string) ([]string, error) {
 		f.agentRoleBindingLookups.Add(1)
@@ -135,7 +135,7 @@ func setupRuleAuthorDirectOracleFixture(t *testing.T) *ruleAuthorDirectOracleFix
 		}
 		return s.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, scopeIDs)
 	}
-	srv.authzService.store = authzHook
+	srv.setTestAuthzStore(authzHook)
 	f.authzHook = authzHook
 
 	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

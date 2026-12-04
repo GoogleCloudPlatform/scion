@@ -51,8 +51,7 @@ func lgItems(t *testing.T, m *ldFixture) []string {
 func lgLogger(m *ldFixture) *bytes.Buffer {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	m.authz.logger = logger
-	m.d.log = logger
+	m.setLogger(logger)
 	return &buf
 }
 
@@ -500,7 +499,7 @@ func TestDispatchDelivery_DuplicateEdgesWithheldWithCause(t *testing.T) {
 	m := newLDFixture(t, "lg-dup", ldOptions{noEdge: true})
 	m.env(t, "LG_DUP_ENV", "v", store.ScopeProject, m.agent.ProjectID, false)
 	buf := lgLogger(m)
-	hdWithStore(t, m.authz, &lgDupEdgeStore{Store: m.store, agentID: m.agent.ID, projectID: m.agent.ProjectID, ownerID: m.projectOwnerID})
+	m.setAuthzStore(t, &lgDupEdgeStore{Store: m.store, agentID: m.agent.ID, projectID: m.agent.ProjectID, ownerID: m.projectOwnerID})
 
 	env, _, err := m.d.selectDeliveryEnv(context.Background(), newDeliverySelector(m.authz, m.agent, PurposeRestart), m.agent, nil)
 	require.NoError(t, err)
@@ -520,7 +519,7 @@ func TestDispatchDelivery_LegacyFallbackKeepsEarlierDenials(t *testing.T) {
 	m := newLDFixture(t, "lg-earlier", ldOptions{noEdge: true})
 	m.env(t, "LG_PROJECT_ENV", "p", store.ScopeProject, m.agent.ProjectID, false)
 	m.env(t, "LG_HUB_ENV", "h", store.ScopeHub, m.hubID, false)
-	hdWithStore(t, m.authz, newLDProjectEnvHiddenStore(m.store))
+	m.setAuthzStore(t, newLDProjectEnvHiddenStore(m.store))
 
 	sel := newDeliverySelector(m.authz, m.agent, PurposeRestart)
 	env, _, err := m.d.selectDeliveryEnv(context.Background(), sel, m.agent, nil)
@@ -650,8 +649,8 @@ func TestDeliveryLogDedup_BoundedLRU(t *testing.T) {
 		assert.False(t, d.first(k, now.Add(4*time.Minute)), "%s is still remembered", k)
 	}
 	assert.True(t, d.first("d", now.Add(2*time.Minute+time.Hour)), "past the window a key logs again")
-	assert.LessOrEqual(t, d.order.Len(), 3)
-	assert.Equal(t, d.order.Len(), len(d.byKey))
+	assert.LessOrEqual(t, d.OrderLen(), 3)
+	assert.Equal(t, d.OrderLen(), d.KeyCount())
 }
 
 // TestLegacyDeliveryFallback_OnlyDeliverPermissions pins the permission
@@ -698,14 +697,14 @@ func TestLegacyDeliveryFallback_OnlyDeliverPermissions(t *testing.T) {
 	ctx := context.Background()
 	id := tid("lg-perm-bound")
 	hdAgent(t, f.store, id, f.projectAlpha.ID, []string{f.projectOwnerID})
-	h := hdIdentity(t, f.authz, id)
-	h.legacyFallback = true
+	h, err := f.authz.newLaunchDeliveryIdentity(ctx, id, true)
+	require.NoError(t, err)
 	ok := f.authz.hubDeliveryAdmissionOutcomeFor(ctx, h, "secret.deliver", id, nil)
-	assert.True(t, ok.ok, "control: a deliver permission is served: %s", ok.reason)
+	assert.True(t, ok.OK(), "control: a deliver permission is served: %s", ok.Reason())
 	for _, p := range []string{"secret.use", "project.secret_read", "agent.create"} {
 		o := f.authz.hubDeliveryAdmissionOutcomeFor(ctx, h, p, id, nil)
-		assert.False(t, o.ok, "%s: %s", p, o.reason)
-		assert.Empty(t, o.legacyCohort, p)
+		assert.False(t, o.OK(), "%s: %s", p, o.Reason())
+		assert.Empty(t, o.LegacyCohort(), p)
 	}
 
 	// The walk itself: with a legacy note, a non-deliver permission gets
@@ -718,9 +717,9 @@ func TestLegacyDeliveryFallback_OnlyDeliverPermissions(t *testing.T) {
 	assert.Equal(t, strictReason, walkReason)
 	assert.Equal(t, strictCause, walkCause)
 	assert.Equal(t, DenyCauseCeilingProvenanceMissing, walkCause)
-	assert.Empty(t, note.cohort, "no legacy hop is noted for a non-deliver permission")
+	assert.Empty(t, note.Cohort(), "no legacy hop is noted for a non-deliver permission")
 	var deliverNote hubDeliveryLegacyNote
 	deliverOK, _, _ := f.authz.hubDeliveryWalk(ctx, id, f.projectAlpha.ID, "secret.deliver", nil, &deliverNote)
 	assert.True(t, deliverOK, "control: the tolerant walk serves a deliver permission")
-	assert.Equal(t, legacyDeliveryCohortNoEdge, deliverNote.cohort)
+	assert.Equal(t, legacyDeliveryCohortNoEdge, deliverNote.Cohort())
 }

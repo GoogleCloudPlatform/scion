@@ -669,7 +669,7 @@ func TestFContract_EffectiveAgentAuthority(t *testing.T) {
 	t.Run("missing edge", func(t *testing.T) {
 		f := newProvenanceFixture(t, "fc-missing", false)
 		ag := f.agent(t, "fc-missing", AgentRoleFull)
-		f.a.backfillDone.Store(true)
+		setBackfillCompleted(t, f.a.Store())
 		_, _, err := f.a.EffectiveAgentAuthority(ctx, ag, AgentAuthorityOptions{})
 		assert.ErrorIs(t, err, ErrProvenanceMissing)
 		_, err = f.a.AgentEffectCeiling(ctx, ag.ID, AgentAuthorityOptions{})
@@ -887,7 +887,7 @@ func TestUnrecordedConsumerPolicyTable(t *testing.T) {
 	for i, r := range rows {
 		t.Run(r.consumer, func(t *testing.T) {
 			f := newProvenanceFixture(t, fmt.Sprintf("policy-%d", i), false)
-			f.a.backfillDone.Store(true)
+			setBackfillCompleted(t, f.a.Store())
 			unrec := f.agent(t, fmt.Sprintf("policy-%d-u", i), AgentRoleFull)
 			f.edge(t, store.DelegationPrincipalUser, f.userID, unrec.ID, store.EffectCeiling{}, store.AuthorityProvenance{})
 			missing := f.agent(t, fmt.Sprintf("policy-%d-m", i), AgentRoleFull)

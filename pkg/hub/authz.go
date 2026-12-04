@@ -248,6 +248,12 @@ type Decision struct {
 	Provenance *DecisionProvenance `json:"provenance,omitempty"`
 }
 
+// AdoptionRemediable reports whether a ceiling_unrecorded denial can be
+// addressed by delegation-provenance adoption.
+func (d Decision) AdoptionRemediable() bool {
+	return d.adoptionRemediable
+}
+
 // ParentProof returns a copy of the parent authority proof attached by step 10,
 // or nil when the permission has no parent ceiling.
 func (d Decision) ParentProof() *ParentProof {
@@ -665,6 +671,56 @@ func (a *AuthzService) logCheckFault(ctx context.Context, site, warnMsg string, 
 // SetDecisionAuditEmitter configures the decision audit emitter.
 func (a *AuthzService) SetDecisionAuditEmitter(emitter DecisionAuditEmitter) {
 	a.decisionAuditEmitter = emitter
+}
+
+// DecisionAuditEmitter returns the configured decision audit emitter, if any.
+func (a *AuthzService) DecisionAuditEmitter() DecisionAuditEmitter {
+	if a == nil {
+		return nil
+	}
+	return a.decisionAuditEmitter
+}
+
+// Store returns the backing store configured on a (including any test-fixture
+// grant clamp wrapper).
+func (a *AuthzService) Store() store.Store {
+	if a == nil {
+		return nil
+	}
+	return a.store
+}
+
+// Logger returns the logger configured on a.
+func (a *AuthzService) Logger() *slog.Logger {
+	if a == nil {
+		return nil
+	}
+	return a.logger
+}
+
+// Wiring returns a copy of the construction-time authzWiring configured on a.
+func (a *AuthzService) Wiring() authzWiring {
+	if a == nil {
+		return authzWiring{}
+	}
+	return a.wiring
+}
+
+// MintDevAuthOverride reports whether dev-auth mint scope override is enabled.
+func (a *AuthzService) MintDevAuthOverride() bool {
+	if a == nil {
+		return false
+	}
+	return a.mintDevAuthOverride
+}
+
+// MintIdentityTokenScope reports whether agent identity-token scope minting
+// is enabled.
+func (a *AuthzService) MintIdentityTokenScope() bool {
+	if a == nil {
+		return false
+	}
+	return a.mintIdentityTokenScope
 }
 
 // withStore returns an AuthzService bound to tx (typically a transactional

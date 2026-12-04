@@ -354,8 +354,8 @@ func TestAgentSecretRead_UnrecordedChainRefused(t *testing.T) {
 					EffectCeiling:       store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
 				}
 			}
-			f.Server.authzService.store = uscEdgesStore{Store: f.Server.authzService.store, agentID: f.AgentID,
-				edges: []*store.DelegationEdge{edge(tid("usc-dup-1")), edge(tid("usc-dup-2"))}}
+			f.Server.setTestAuthzStore(uscEdgesStore{Store: f.Server.authzService.Store(), agentID: f.AgentID,
+				edges: []*store.DelegationEdge{edge(tid("usc-dup-1")), edge(tid("usc-dup-2"))}})
 		}},
 	}
 	// The edge override stands in for the authorization store only, so that
@@ -373,8 +373,8 @@ func TestAgentSecretRead_UnrecordedChainRefused(t *testing.T) {
 
 			chain := f.Server.authzService.userSecretChainVerdict(context.Background(),
 				newFullAgentIdentity(f.AgentID, f.ProjectID, []string{f.UserID}, []AgentTokenScope{ScopeProjectSecretRead}), nil)
-			require.False(t, chain.decision.Allowed)
-			require.True(t, chain.unrecorded, "the chain has no recorded provenance: %q", chain.decision.Reason)
+			require.False(t, chain.Decision().Allowed)
+			require.True(t, chain.Unrecorded(), "the chain has no recorded provenance: %q", chain.Decision().Reason)
 
 			item := f.userItem(t, f.AgentID, userScopeCeilingKey)
 			assert.False(t, item.Allowed)
@@ -405,9 +405,9 @@ func TestAgentSecretRead_UnrecordedChainRefused(t *testing.T) {
 		child, token := f.mixedChain(t, "mixed", store.EffectCeiling{Kind: store.EffectCeilingPrincipal})
 		chain := f.Server.authzService.userSecretChainVerdict(context.Background(),
 			newFullAgentIdentity(child, f.ProjectID, []string{f.UserID, f.mixedParent}, []AgentTokenScope{ScopeProjectSecretRead}), nil)
-		require.False(t, chain.decision.Allowed)
-		assert.True(t, chain.unrecorded, "the deny is the unrecorded upper hop: %q", chain.decision.Reason)
-		assert.Equal(t, DenyCauseCeilingUnrecorded, chain.decision.DenyCause, "reason %q", chain.decision.Reason)
+		require.False(t, chain.Decision().Allowed)
+		assert.True(t, chain.Unrecorded(), "the deny is the unrecorded upper hop: %q", chain.Decision().Reason)
+		assert.Equal(t, DenyCauseCeilingUnrecorded, chain.Decision().DenyCause, "reason %q", chain.Decision().Reason)
 		assert.Equal(t, ReasonChainUnrecorded, f.userItem(t, child, userScopeCeilingKey).Reason)
 		f.assertReadAndListAgree(t, child, token, userScopeCeilingKey, false)
 	})
@@ -511,9 +511,9 @@ func TestAgentSecretRead_MixedChainEnforcesRecordedHops(t *testing.T) {
 
 			chain := f.Server.authzService.userSecretChainVerdict(context.Background(),
 				newFullAgentIdentity(child, f.ProjectID, []string{f.UserID, f.mixedParent}, []AgentTokenScope{ScopeProjectSecretRead}), nil)
-			require.False(t, chain.decision.Allowed)
-			assert.False(t, chain.unrecorded, "the deny is the recorded lower hop: %q", chain.decision.Reason)
-			assert.Equal(t, tc.cause, chain.decision.DenyCause, "reason %q", chain.decision.Reason)
+			require.False(t, chain.Decision().Allowed)
+			assert.False(t, chain.Unrecorded(), "the deny is the recorded lower hop: %q", chain.Decision().Reason)
+			assert.Equal(t, tc.cause, chain.Decision().DenyCause, "reason %q", chain.Decision().Reason)
 
 			f.assertReadAndListAgree(t, child, token, userScopeCeilingKey, false)
 		})
@@ -586,9 +586,9 @@ func TestAgentSecretRead_UserScopeMultiHopBounded(t *testing.T) {
 	// The deny is the recorded ceiling of A2's own hop.
 	ident := newFullAgentIdentity(a2, f.ProjectID, []string{f.UserID, a1}, []AgentTokenScope{ScopeProjectSecretRead})
 	chain := f.Server.authzService.userSecretChainVerdict(context.Background(), ident, nil)
-	require.False(t, chain.decision.Allowed)
-	assert.False(t, chain.unrecorded)
-	assert.Equal(t, DenyCauseCeilingEffectExceeded, chain.decision.DenyCause, "reason %q", chain.decision.Reason)
+	require.False(t, chain.Decision().Allowed)
+	assert.False(t, chain.Unrecorded())
+	assert.Equal(t, DenyCauseCeilingEffectExceeded, chain.Decision().DenyCause, "reason %q", chain.Decision().Reason)
 
 	// Another user U2 in the same project shares secrets with their own
 	// progeny, one under the same key as U1's.
@@ -718,8 +718,8 @@ func TestAgentSecretList_RecordedChainLoads(t *testing.T) {
 		for i := 0; i < n; i++ {
 			f.shareUserSecret(t, f.UserID, "USCW_KEY_"+string(rune('A'+i)), f.UserID)
 		}
-		counter := newUSPStore(f.Server.authzService.store)
-		f.Server.authzService.store = counter.asStore()
+		counter := newUSPStore(f.Server.authzService.Store())
+		f.Server.setTestAuthzStore(counter.asStore())
 		code, keys := f.listKeys(t, f.AgentID, f.Token, scope)
 		require.Equal(t, http.StatusOK, code)
 		userKeys := 0
@@ -744,9 +744,9 @@ func TestAgentSecretList_RecordedChainLoads(t *testing.T) {
 	})
 	t.Run("constraint load failure lists no user key", func(t *testing.T) {
 		f := newUserScopeCeilingFixture(t, "uscw-fault", store.EffectCeiling{Kind: store.EffectCeilingPrincipal})
-		fault := newUSPStore(f.Server.authzService.store)
+		fault := newUSPStore(f.Server.authzService.Store())
 		fault.failConstraints = true
-		f.Server.authzService.store = fault.asStore()
+		f.Server.setTestAuthzStore(fault.asStore())
 		code, keys := f.listKeys(t, f.AgentID, f.Token, store.ScopeUser)
 		assert.Equal(t, http.StatusInternalServerError, code)
 		assert.Empty(t, keys)
@@ -756,9 +756,9 @@ func TestAgentSecretList_RecordedChainLoads(t *testing.T) {
 		// the request-scoped load reads the table, then builds the terminal
 		// user's closure, so the fault lands there and nowhere earlier.
 		f := newUserScopeCeilingFixture(t, "uscw-closure-fault", store.EffectCeiling{Kind: store.EffectCeilingPrincipal})
-		counter := newUSPStore(f.Server.authzService.store)
+		counter := newUSPStore(f.Server.authzService.Store())
 		counter.failGroupsAfterConstraints = true
-		f.Server.authzService.store = counter.asStore()
+		f.Server.setTestAuthzStore(counter.asStore())
 		code, keys := f.listKeys(t, f.AgentID, f.Token, store.ScopeUser)
 		assert.Equal(t, http.StatusInternalServerError, code)
 		assert.Empty(t, keys)
@@ -895,8 +895,8 @@ func TestAgentSecretRead_ReusedVerdictRecordsUATIntrinsicOnce(t *testing.T) {
 
 	uses0, verdicts0 := a.UATIntrinsicUses(), count(id)
 	chain := a.userSecretChainVerdict(ctx, ident, nil)
-	require.True(t, chain.decision.Allowed, "fixture: the chain admits the secret: %s", chain.decision.Reason)
-	require.True(t, chain.uatIntrinsic, "fixture: S3c passes only through the intrinsic rule")
+	require.True(t, chain.Decision().Allowed, "fixture: the chain admits the secret: %s", chain.Decision().Reason)
+	require.True(t, chain.UATIntrinsic(), "fixture: S3c passes only through the intrinsic rule")
 	assert.Equal(t, 1, count(id)-verdicts0, "one verdict computed")
 	assert.Equal(t, uses0, a.UATIntrinsicUses(), "computing the verdict counts no use")
 

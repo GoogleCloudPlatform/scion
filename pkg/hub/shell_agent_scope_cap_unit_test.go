@@ -62,7 +62,7 @@ func TestMintCandidateScopes_ShellAgentCapped(t *testing.T) {
 							HarnessConfig: sig.colHarnessConfig,
 							AppliedConfig: applied,
 						}
-						authz := &AuthzService{mintDevAuthOverride: devAuth}
+						authz := newAuthzServiceWith(nil, nil, authzWiring{MintDevAuthOverride: devAuth})
 						got := authz.mintCandidateScopes(agent)
 
 						// Invariant 1/2/3/4: result is always a subset of shellRuntimeScopes.
@@ -109,10 +109,10 @@ func TestMintCandidateScopes_ShellAgentCapped(t *testing.T) {
 			ID:            "shell-nil-applied",
 			HarnessConfig: config.ShellHarnessConfigName,
 		}
-		gotNoDev := (&AuthzService{mintDevAuthOverride: false}).mintCandidateScopes(agent)
+		gotNoDev := newAuthzServiceWith(nil, nil, authzWiring{MintDevAuthOverride: false}).mintCandidateScopes(agent)
 		assert.Empty(t, gotNoDev)
 
-		gotDev := (&AuthzService{mintDevAuthOverride: true}).mintCandidateScopes(agent)
+		gotDev := newAuthzServiceWith(nil, nil, authzWiring{MintDevAuthOverride: true}).mintCandidateScopes(agent)
 		assert.Equal(t, shellRuntimeScopes, gotDev)
 	})
 }
@@ -147,7 +147,7 @@ func TestMintCandidateScopes_NonShellUnchanged(t *testing.T) {
 							HarnessConfig: hc,
 							AppliedConfig: applied,
 						}
-						authz := &AuthzService{mintDevAuthOverride: devAuth}
+						authz := newAuthzServiceWith(nil, nil, authzWiring{MintDevAuthOverride: devAuth})
 						got := authz.mintCandidateScopes(agent)
 
 						effectiveRole := role

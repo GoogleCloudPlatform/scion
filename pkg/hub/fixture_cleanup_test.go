@@ -1167,7 +1167,7 @@ func TestFixtureCleanup_AdminScopeDelegationRefused(t *testing.T) {
 		cred := credentialContextForIdentity(ident)
 		cred.Kind = CredentialKindWorkloadDelegation
 		c := contextWithCredentialContext(contextWithIdentity(context.Background(), ident), cred)
-		c = ContextWithWorkloadDelegationState(c, NewWorkloadDelegationState(dl, "", time.Time{}, "", false, nil))
+		c = ContextWithWorkloadDelegationState(c, NewWorkloadDelegationState(dl, "", time.Time{}, "", nil))
 		assert.False(t, e.srv.canPurgeTestAdminIdentity(c, ident, super.ID), "scope %s", dl.Scope)
 	}
 	assert.True(t, e.srv.canPurgeTestAdminIdentity(context.Background(), NewAuthenticatedUser(super.ID, super.Email, super.DisplayName, super.Role, string(ClientTypeAPI)), super.ID))

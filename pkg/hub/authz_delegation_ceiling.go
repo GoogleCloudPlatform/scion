@@ -37,6 +37,14 @@ type delegationCeilingCache struct {
 	authority map[string]delegatorAuthorityResult
 }
 
+// AuthorityCount returns the number of cached delegator authority entries.
+func (c *delegationCeilingCache) AuthorityCount() int {
+	if c == nil {
+		return 0
+	}
+	return len(c.authority)
+}
+
 // delegatorAuthorityResult is one cached resolveUserDelegatorAuthority result.
 type delegatorAuthorityResult struct {
 	allowed bool
@@ -636,6 +644,9 @@ func (a *AuthzService) walkDelegationChainHops(
 type unrecordedHopNote struct {
 	adoptable bool
 }
+
+// Adoptable reports whether the recorded unrecorded hop is adoptable under V1.
+func (n unrecordedHopNote) Adoptable() bool { return n.adoptable }
 
 // logUnrecordedHop logs at Debug, server-side only, the delegate whose hop
 // denied with ceiling_unrecorded, so an admin can correlate the denial with

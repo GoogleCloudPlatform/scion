@@ -142,19 +142,15 @@ const requestDoneSummaryMsg = "authorization checks stopped after the request co
 
 // requestDoneNoteCount reads the note's count under its lock.
 func requestDoneNoteCount(n *authzStoppedNote) int {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.count
+	return n.Count()
 }
 
 // requestDoneNoteField reads the note's first site or class under its lock.
 func requestDoneNoteField(n *authzStoppedNote, field string) string {
-	n.mu.Lock()
-	defer n.mu.Unlock()
 	if field == "site" {
-		return n.firstSite
+		return n.FirstSite()
 	}
-	return n.class
+	return n.Class()
 }
 
 // requestDoneCounts is the shared read counter for a request-end fixture,
@@ -339,11 +335,11 @@ func newRequestDoneFixture(t *testing.T, name string) (*msFixture, *requestDoneS
 	srv, s, wrapped, fault := testServerWithStoreFault(t, func(inner store.Store, fs *storeFaultSwitch) *requestDoneStore {
 		return &requestDoneStore{Store: inner, fault: fs, counter: counter}
 	})
-	srv.authzService.store = &requestDoneStore{
-		Store:   srv.authzService.store,
+	srv.setTestAuthzStore(&requestDoneStore{
+		Store:   srv.authzService.Store(),
 		fault:   fault,
 		counter: counter,
-	}
+	})
 	return newMSFixtureOn(t, name, srv, s), wrapped, fault
 }
 
@@ -358,7 +354,7 @@ func TestAuthzRequestDone_FixtureCountsAuthzServiceStoreReads(t *testing.T) {
 	user := NewAuthenticatedUser(f.userID, f.userID+"@test.com", "User", "member", "web")
 	_ = f.srv.authzService.CheckAccess(context.Background(), user, agentResource(f.agentA), ActionRead)
 
-	assert.Positive(t, rs.total(), "reads through srv.authzService.store must be counted")
+	assert.Positive(t, rs.total(), "reads through srv.authzService.Store() must be counted")
 	assert.Positive(t, rs.countOf("GetEffectiveGroups")+rs.countOf("ListRoleBindingsForPrincipals"),
 		"authzService principal/binding reads must be reflected in rs counts")
 }

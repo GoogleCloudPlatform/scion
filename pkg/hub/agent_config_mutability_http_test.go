@@ -571,7 +571,7 @@ func TestAgentEditAccess_RoleNeedsCeiling(t *testing.T) {
 	agent := newReincarnateTestAgent(t, s, project, broker, func(a *store.Agent) {
 		a.Phase = string(state.PhaseStopped)
 	})
-	srv.authzService.mintDevAuthOverride = false
+	srv.setTestMintDevAuthOverride(false)
 	caps := &Capabilities{Actions: []string{string(ActionRead), string(ActionUpdate), string(ActionLifecycle)}}
 
 	for _, tc := range []struct {

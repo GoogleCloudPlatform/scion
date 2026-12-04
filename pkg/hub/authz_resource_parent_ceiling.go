@@ -811,6 +811,11 @@ type userSecretChain struct {
 	shapeAgentID string
 }
 
+func (c userSecretChain) Decision() ParentCeilingDecision { return c.decision }
+func (c userSecretChain) User() *store.User               { return c.user }
+func (c userSecretChain) Unrecorded() bool                { return c.unrecorded }
+func (c userSecretChain) UATIntrinsic() bool              { return c.uatIntrinsic }
+
 // Where an unrecorded chain stops (userSecretChain.shape). At depth 0 the
 // shape is the agent's own edge's; a stop further up is unrecorded_above.
 const (
@@ -846,6 +851,22 @@ type userSecretSourceInputs struct {
 	constraints []*store.AccessConstraint
 	userClosure map[string]struct{}
 	progeny     []store.Secret
+}
+
+// Constraints returns the loaded access constraints for the source check.
+func (in *userSecretSourceInputs) Constraints() []*store.AccessConstraint {
+	if in == nil {
+		return nil
+	}
+	return in.constraints
+}
+
+// Progeny returns the progeny secrets eligible for the source check.
+func (in *userSecretSourceInputs) Progeny() []store.Secret {
+	if in == nil {
+		return nil
+	}
+	return in.progeny
 }
 
 // secretParentStep appends a secret_parent_ceiling_* step when explain is
@@ -1316,4 +1337,19 @@ func userSecretSourceCheck(chain userSecretChain, in *userSecretSourceInputs, re
 	// S9
 	secretParentStep(explain, "allowed", fmt.Sprintf("user %s owns and shares secret %s", chain.user.ID, r.ID))
 	return ParentCeilingDecision{Allowed: true, Proof: proof}
+}
+
+// saAssignPolicyPreconditions applies the service-account rules that do not
+// depend on the caller or on GCP IAM.
+func saAssignPolicyPreconditions(sa *store.GCPServiceAccount, projectID, iamCheckMode string) *saAssignPrecondition {
+	if sa == nil || !sa.ReachableFromProject(projectID) {
+		return &saAssignPrecondition{Kind: saAssignPreconditionUnreachable}
+	}
+	if !gcpServiceAccountVerified(sa) {
+		return &saAssignPrecondition{Kind: saAssignPreconditionUnverified}
+	}
+	if sa.Scope == store.ScopeHub && iamCheckMode != SAAssignCheckEnforce {
+		return &saAssignPrecondition{Kind: saAssignPreconditionHubMode}
+	}
+	return nil
 }

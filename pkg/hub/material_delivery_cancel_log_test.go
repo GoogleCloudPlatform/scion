@@ -42,8 +42,7 @@ func TestDispatchDelivery_WithheldWarnsQuietAfterRequestEnds(t *testing.T) {
 	m := newLDFixture(t, "warn-ended", ldOptions{edge: withBoundedCeiling("agent.read")})
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	m.authz.logger = logger
-	m.d.log = logger
+	m.setLogger(logger)
 	m.secret(t, "MD_ENDED_SECRET", "ended-secret-value", store.SecretTypeEnvironment, store.ScopeProject, m.scopeID(store.ScopeProject))
 
 	const itemMsg = "launch material withheld: not authorized for delivery"

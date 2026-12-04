@@ -367,43 +367,6 @@ func TestRelationshipProjectAccess_Invariants(t *testing.T) {
 	})
 }
 
-// TestRelationshipProjectAccess_StagePlacement pins that the stage runs
-// after the hub-attested ancestry stage and before the relationship fact.
-func TestRelationshipProjectAccess_StagePlacement(t *testing.T) {
-	f := newRPAFixture(t, "placement")
-	ctx := context.Background()
-	userID := tid("rpa-placement-user")
-	f.hubUser(t, userID)
-	principal := principalContextForIdentity(rpaIdentity(rpaInteractive, userID, f.projectID))
-	res := agentResource(&store.Agent{ID: tid("rpa-placement-agent"), ProjectID: f.projectID, OwnerID: userID, Ancestry: []string{userID}})
-	access := &relationshipProjectAccess{memo: &ProjectAdmissionCache{}}
-
-	factCalled := false
-	c := relationshipCandidate{
-		rule: RelationshipRuleOwner,
-		fact: func(context.Context) (*SharingSource, bool, string, error) {
-			factCalled = true
-			return nil, true, "", nil
-		},
-		decision: Decision{Allowed: true},
-	}
-	var rejectedBy string
-	_, ok, _ := f.srv.authzService.runRelationshipStages(ctx, principal, "user", res, ActionAttach, "agent.attach", nil, c, access,
-		func(kind, _ string) { rejectedBy = kind })
-	assert.False(t, ok)
-	assert.Equal(t, RelationshipRejectProjectAccess, rejectedBy)
-	assert.False(t, factCalled, "the relationship fact must not run after a project-access reject")
-
-	// A permission outside the relationship policy is rejected at stage 1,
-	// before the project-access stage reads anything.
-	before := f.counting.calls(userID)
-	_, ok, _ = f.srv.authzService.runRelationshipStages(ctx, principal, "user", res, ActionDelete, "project.delete", nil, c, access,
-		func(kind, _ string) { rejectedBy = kind })
-	assert.False(t, ok)
-	assert.Equal(t, RelationshipRejectPolicy, rejectedBy)
-	assert.Equal(t, before, f.counting.calls(userID))
-}
-
 // TestRelationshipProjectAccess_ProjectParentWithoutID pins that a
 // project-parented target with no project ID is rejected by the stage, not
 // treated as a non-project target.

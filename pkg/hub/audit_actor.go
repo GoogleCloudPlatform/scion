@@ -16,8 +16,6 @@ package hub
 
 import (
 	"context"
-	"encoding/json"
-	"sort"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
@@ -194,90 +192,5 @@ func (a AuditActor) ApplyActor(record *store.MutationAuditRecord) {
 	}
 }
 
-// maxAuditLabelsBytes is the plan's bound on the serialized credential_labels
-// audit snapshot (plan §3.2/§3.3/§3.6: "credential_labels JSON ≤ 1 KiB").
-const maxAuditLabelsBytes = 1024
-
-// auditLabelsTruncatedMarker is the fixed key added whenever any source
-// entry was dropped — by the count cap or the byte cap — so a truncated
-// snapshot is distinguishable from a complete one that merely happens to be
-// small. A source key that would render as this exact string is renamed so
-// it can never be mistaken for the marker.
-const auditLabelsTruncatedMarker = "_truncated"
-
-// boundedLabelsJSON renders a credential decoration's labels as a bounded,
-// sanitized JSON object for audit snapshotting. It never trusts labels to
-// already satisfy the bounded schema — a row written directly to the store
-// (a legacy row, or one written outside ValidateCredentialMetadata) skips
-// validation — so it applies the same per-key and per-value treatment
-// CredentialDecoration.LogValue uses: a key that fails the bounded shape is
-// sanitized like a value, and every value is sanitized and length-capped.
-// The result is capped at uatMaxLabelCount entries (sorted by key, so the
-// selection is deterministic) and at maxAuditLabelsBytes total — JSON
-// escaping (e.g. a literal `<` becomes the six-byte escape sequence
-// `\u003c`) can widen sanitized content past the per-field
-// caps' sum, so the byte cap is a real path, not a defensive no-op. If
-// entries are dropped by either cap, auditLabelsTruncatedMarker is set,
-// so the output is always valid, bounded, unambiguously-marked JSON.
-func boundedLabelsJSON(labels map[string]string) string {
-	if len(labels) == 0 {
-		return ""
-	}
-	keys := make([]string, 0, len(labels))
-	for k := range labels {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	countTruncated := len(keys) > uatMaxLabelCount
-	if countTruncated {
-		keys = keys[:uatMaxLabelCount]
-	}
-
-	build := func(keys []string, truncated bool) (string, bool) {
-		out := make(map[string]string, len(keys)+1)
-		for _, k := range keys {
-			renderKey := k
-			if !isValidLabelKeyShape(k) {
-				renderKey = sanitizeForLog(k, uatMaxLabelKeyBytes)
-			}
-			// A source key must never be able to render as the marker key:
-			// that would let issuer-supplied content spoof a truncation
-			// state that did not occur.
-			if renderKey == auditLabelsTruncatedMarker {
-				renderKey = renderKey + "_key"
-			}
-			// Two distinct source keys can sanitize or get renamed to the
-			// same renderKey (for example two differently-invalid keys that
-			// both sanitize to the same replacement string, or a legacy key
-			// literally named "_truncated" colliding with another key
-			// already renamed to "_truncated_key"). Overwriting silently
-			// would lose one entry with no sign it happened, so a collision
-			// is treated as a dropped entry instead.
-			if _, exists := out[renderKey]; exists {
-				truncated = true
-				continue
-			}
-			out[renderKey] = sanitizeForLog(labels[k], uatMaxLabelValueBytes)
-		}
-		if truncated {
-			out[auditLabelsTruncatedMarker] = "true"
-		}
-		b, err := json.Marshal(out)
-		if err != nil {
-			return "", false
-		}
-		return string(b), len(b) <= maxAuditLabelsBytes
-	}
-
-	if out, ok := build(keys, countTruncated); ok {
-		return out
-	}
-	for len(keys) > 0 {
-		keys = keys[:len(keys)-1]
-		if out, ok := build(keys, true); ok {
-			return out
-		}
-	}
-	out, _ := build(nil, true)
-	return out
-}
+// maxAuditLabelsBytes, auditLabelsTruncatedMarker, and boundedLabelsJSON live
+// in authz_decision_audit.go.

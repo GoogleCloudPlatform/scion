@@ -36,8 +36,8 @@ import (
 func authzSeesUserActive(t *testing.T, srv *Server, userID string) {
 	t.Helper()
 	require.NotNil(t, srv.authzService)
-	inner := srv.authzService.store
-	srv.authzService.store = &hubstorefakes.HookStore{
+	inner := srv.authzService.Store()
+	srv.setTestAuthzStore(&hubstorefakes.HookStore{
 		Store: inner,
 		OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
 			u, err := inner.GetUser(ctx, id)
@@ -48,7 +48,7 @@ func authzSeesUserActive(t *testing.T, srv *Server, userID string) {
 			active.Status = store.UserStatusActive
 			return &active, nil
 		},
-	}
+	})
 	if srv.authConfig.UserStore != nil {
 		srv.authConfig.UserStore = &authActiveUserView{UserStore: srv.authConfig.UserStore, userID: userID}
 	}

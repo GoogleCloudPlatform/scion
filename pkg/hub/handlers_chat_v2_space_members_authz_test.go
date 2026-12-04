@@ -249,7 +249,7 @@ func TestSpaceMembers_AgentListScopeErrorReturns500(t *testing.T) {
 	createSpaceMembersAgents(t, s, proj.ID, DevUserID, "authz-scope-err", 3)
 	wrapped := &spaceMembersAuthzStore{Store: s}
 	srv.store = wrapped
-	srv.authzService.store = wrapped
+	srv.setTestAuthzStore(wrapped)
 	logs := captureSpaceMembersLogs(t)
 
 	rec := doRequest(t, srv, http.MethodGet, "/api/v1/chat/spaces/"+proj.ID+"/members", nil)

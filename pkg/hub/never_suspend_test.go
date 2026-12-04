@@ -1170,7 +1170,7 @@ func TestNeverSuspend_ForcePrincipalAllowlist(t *testing.T) {
 	}{
 		{"nil", nil},
 		{"BrokerIdentity", &brokerIdentityImpl{brokerID: "broker-1"}},
-		{"DelegatedAgentIdentity", &DelegatedAgentIdentity{agentID: tid("ns-delegated-agent")}},
+		{"DelegatedAgentIdentity", newTestDelegatedAgentIdentity(tid("ns-delegated-agent"), "", "", "")},
 		{"FederatedServiceIdentity", NewFederatedServiceIdentity("https://issuer.example", "svc", "svc@test.com", nil)},
 		{"FederatedUserIdentity", NewFederatedUserIdentity("https://issuer.example", "sub", "fed@test.com", "Fed", "member", nil)},
 	}

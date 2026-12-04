@@ -457,7 +457,7 @@ func newFedFixture(t *testing.T, name string) *fedFixture {
 	f := newRPAFixture(t, "fed"+name)
 	owners := installAgentOwnerOverride(t, f.srv)
 	fs := newFederatedBindingStore(owners.asStore())
-	f.srv.authzService.store = fs.asStore()
+	f.srv.setTestAuthzStore(fs.asStore())
 	return &fedFixture{rpaFixture: f, fed: fs, owners: owners}
 }
 
@@ -484,9 +484,9 @@ func newRPAFixture(t *testing.T, name string) *rpaFixture {
 	}
 	createRS1Project(t, s, f.projectID, f.ownerID)
 	f.counting = newRPAStore(s)
-	orig := srv.authzService.store
-	srv.authzService.store = f.counting.asStore()
-	t.Cleanup(func() { srv.authzService.store = orig })
+	orig := srv.authzService.Store()
+	srv.setTestAuthzStore(f.counting.asStore())
+	t.Cleanup(func() { srv.setTestAuthzStore(orig) })
 	return f
 }
 

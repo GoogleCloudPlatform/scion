@@ -50,13 +50,6 @@ import (
 	"go.opentelemetry.io/otel/codes"
 )
 
-// permissionProjectSecretRead is the registry permission ID declared on
-// ResourceProject (pkg/hub/permissions/registry.go). In non-test code it is
-// kept for the compatibility progeny/secret relationship row
-// (storeProgenyAdapter.ReadPermissions, TestRelationshipCharacterization_Progeny);
-// dispatcher resolution authorizes user-scope progeny secrets via secret.use.
-const permissionProjectSecretRead = "project.secret_read"
-
 // HTTPRuntimeBrokerClient is an HTTP-based implementation of RuntimeBrokerClient.
 // It communicates with remote runtime brokers via their REST API.
 type HTTPRuntimeBrokerClient struct {

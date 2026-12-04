@@ -638,9 +638,9 @@ func TestUATIntrinsic_LaunchMaterialStrictWalk(t *testing.T) {
 	h := hdIdentity(t, m.authz, m.agent.ID)
 	for _, p := range LaunchDeliveryCensusPermissionIDs() {
 		o := m.authz.hubDeliveryChainAdmission(ctx, h, p, m.agent.ID, nil)
-		assert.True(t, o.ok, "%s passes the strict admission: %s", p, o.reason)
-		assert.True(t, o.uatIntrinsic, p)
-		assert.Empty(t, o.legacyCohort, p)
+		assert.True(t, o.OK(), "%s passes the strict admission: %s", p, o.Reason())
+		assert.True(t, o.UATIntrinsic(), p)
+		assert.Empty(t, o.LegacyCohort(), p)
 		var steps []DecisionStep
 		m.authz.hubDeliveryChainAdmission(ctx, h, p, m.agent.ID, &steps)
 		assert.True(t, slices.ContainsFunc(steps, func(s DecisionStep) bool { return s.Step == "delegation_ceiling_delivery_uat_intrinsic" }),
@@ -693,9 +693,9 @@ func TestUATIntrinsic_RootNotAdmittedWithheld(t *testing.T) {
 
 			h := hdIdentity(t, m.authz, m.agent.ID)
 			o := m.authz.hubDeliveryChainAdmission(ctx, h, "env_var.deliver", m.agent.ID, nil)
-			require.False(t, o.ok)
-			assert.Equal(t, DenyCauseCeilingDelegatorLacksPermission, o.cause)
-			assert.True(t, strings.HasPrefix(o.reason, deliveryRootNotAdmittedReason), "reason %q", o.reason)
+			require.False(t, o.OK())
+			assert.Equal(t, DenyCauseCeilingDelegatorLacksPermission, o.Cause())
+			assert.True(t, strings.HasPrefix(o.Reason(), deliveryRootNotAdmittedReason), "reason %q", o.Reason())
 
 			require.NoError(t, m.d.DispatchAgentRestart(ctx, m.agent))
 			assert.Empty(t, m.client.lastRestartResolvedEnv["UI_ROOT_ENV"], "withheld")
@@ -733,18 +733,18 @@ func TestUATIntrinsic_PreExistingDescendantWithheld(t *testing.T) {
 	ctx := context.Background()
 
 	parent := m.authz.hubDeliveryChainAdmission(ctx, hdIdentity(t, m.authz, p), "env_var.deliver", p, nil)
-	require.True(t, parent.ok, "control: the token-created parent is delivered; reason %q", parent.reason)
+	require.True(t, parent.OK(), "control: the token-created parent is delivered; reason %q", parent.Reason())
 
 	for _, perm := range LaunchDeliveryCensusPermissionIDs() {
 		strict := m.authz.hubDeliveryChainAdmission(ctx, hdIdentity(t, m.authz, m.agent.ID), perm, m.agent.ID, nil)
-		require.False(t, strict.ok, "%s", perm)
-		assert.Equal(t, DenyCauseCeilingEffectExceeded, strict.cause, "%s: reason %q", perm, strict.reason)
-		lh := hdIdentity(t, m.authz, m.agent.ID)
-		lh.legacyFallback = true
+		require.False(t, strict.OK(), "%s", perm)
+		assert.Equal(t, DenyCauseCeilingEffectExceeded, strict.Cause(), "%s: reason %q", perm, strict.Reason())
+		lh, err := m.authz.newLaunchDeliveryIdentity(ctx, m.agent.ID, true)
+		require.NoError(t, err)
 		o := m.authz.hubDeliveryAdmissionOutcomeFor(ctx, lh, perm, m.agent.ID, nil)
-		assert.False(t, o.ok, "%s: the fallback does not serve it; reason %q", perm, o.reason)
-		assert.Empty(t, o.legacyCohort, perm)
-		assert.Equal(t, strict.cause, o.cause, "%s: the fallback returns the strict deny", perm)
+		assert.False(t, o.OK(), "%s: the fallback does not serve it; reason %q", perm, o.Reason())
+		assert.Empty(t, o.LegacyCohort(), perm)
+		assert.Equal(t, strict.Cause(), o.Cause(), "%s: the fallback returns the strict deny", perm)
 	}
 
 	buf := lgLogger(m)
@@ -763,7 +763,7 @@ func TestUATIntrinsic_PreExistingDescendantWithheld(t *testing.T) {
 		withBoundedCeiling("agent.read", "secret.deliver", "env_var.deliver", "skill_injection.deliver"))
 	for _, perm := range LaunchDeliveryCensusPermissionIDs() {
 		o := m.authz.hubDeliveryChainAdmission(ctx, hdIdentity(t, m.authz, fresh), perm, fresh, nil)
-		assert.True(t, o.ok, "%s: an edge that carries deliver is delivered; reason %q", perm, o.reason)
+		assert.True(t, o.OK(), "%s: an edge that carries deliver is delivered; reason %q", perm, o.Reason())
 	}
 }
 
@@ -796,12 +796,12 @@ func TestUATIntrinsic_InconsistentEdgeGetsNoIntrinsic(t *testing.T) {
 
 	// The hub delivery walk: the strict walk refuses, and no fallback cohort
 	// serves it.
-	h := hdIdentity(t, f.Server.authzService, id)
-	h.legacyFallback = true
+	h, err := f.Server.authzService.newLaunchDeliveryIdentity(ctx, id, true)
+	require.NoError(t, err)
 	o := f.Server.authzService.hubDeliveryAdmissionOutcomeFor(ctx, h, "env_var.deliver", id, nil)
-	assert.False(t, o.ok, "reason %q", o.reason)
-	assert.Equal(t, DenyCauseCeilingEffectExceeded, o.cause)
-	assert.Empty(t, o.legacyCohort)
+	assert.False(t, o.OK(), "reason %q", o.Reason())
+	assert.Equal(t, DenyCauseCeilingEffectExceeded, o.Cause())
+	assert.Empty(t, o.LegacyCohort())
 
 	// The role cap: the ceiling it reads is the stored one.
 	assert.Equal(t, edge.EffectCeiling, uatHopEffectCeiling(edge.DelegatorType, edge.DelegatorID, edge.AuthorityProvenance, edge.EffectCeiling))
@@ -846,7 +846,7 @@ func TestUATIntrinsic_NotUnlocked(t *testing.T) {
 	ctx := context.Background()
 	agent.AppliedConfig.AgentRole = string(AgentRoleFull)
 	require.NoError(t, f.store.UpdateAgent(ctx, agent))
-	f.srv.authzService.mintDevAuthOverride = false
+	f.srv.setTestMintDevAuthOverride(false)
 	scopes, err := f.srv.authzService.ceilingFilteredAgentScopes(ctx, agent, f.srv.authzService.mintCandidateScopes(agent))
 	require.NoError(t, err)
 	assert.NotContains(t, scopes, ScopeProjectSecretRead, "check 4 still refuses the runtime read and list")

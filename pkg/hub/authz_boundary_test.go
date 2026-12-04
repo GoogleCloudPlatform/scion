@@ -985,12 +985,10 @@ func TestProjectTargetAdmission_MemoReusesResult(t *testing.T) {
 // for the global catalog) must not collide in the cache.
 func TestProjectAdmissionCache_KeyIncludesClass(t *testing.T) {
 	memo := NewProjectAdmissionCache()
-	base := projectAdmissionCacheKey{
-		principalKind: PrincipalKindUser, principalID: "u1", projectID: "p1", permissionID: "skill.read",
-		class: ProjectTargetClass{ResourceType: permissions.ResourceSkill, ScopeKind: store.SkillScopeProject},
-	}
-	other := base
-	other.class = ProjectTargetClass{ResourceType: permissions.ResourceSkill, ScopeKind: store.SkillScopeGlobal}
+	base := newProjectAdmissionCacheKey(PrincipalKindUser, "u1", "p1", "skill.read",
+		ProjectTargetClass{ResourceType: permissions.ResourceSkill, ScopeKind: store.SkillScopeProject})
+	other := newProjectAdmissionCacheKey(PrincipalKindUser, "u1", "p1", "skill.read",
+		ProjectTargetClass{ResourceType: permissions.ResourceSkill, ScopeKind: store.SkillScopeGlobal})
 
 	memo.put(base, ProjectAdmissionResult{Admitted: true, Source: ProjectAccessSourceMembership})
 
@@ -1009,9 +1007,7 @@ func TestProjectAdmissionCache_KeyIncludesClass(t *testing.T) {
 // cleanly rather than panicking.
 func TestProjectAdmissionCache_ZeroValueUsable(t *testing.T) {
 	var memo ProjectAdmissionCache
-	key := projectAdmissionCacheKey{
-		principalKind: PrincipalKindUser, principalID: "u1", projectID: "p1", permissionID: "agent.read",
-	}
+	key := newProjectAdmissionCacheKey(PrincipalKindUser, "u1", "p1", "agent.read", ProjectTargetClass{})
 
 	if _, ok := memo.get(key); ok {
 		t.Error("get on a zero-value cache before any put must miss, not hit")
@@ -1032,9 +1028,7 @@ func TestProjectAdmissionCache_ZeroValueUsable(t *testing.T) {
 // NewProjectAdmissionCache.
 func TestProjectAdmissionCache_LiteralWithoutMapUsable(t *testing.T) {
 	memo := &ProjectAdmissionCache{}
-	key := projectAdmissionCacheKey{
-		principalKind: PrincipalKindUser, principalID: "u2", projectID: "p2", permissionID: "agent.create",
-	}
+	key := newProjectAdmissionCacheKey(PrincipalKindUser, "u2", "p2", "agent.create", ProjectTargetClass{})
 
 	memo.put(key, ProjectAdmissionResult{Admitted: false})
 
@@ -1056,12 +1050,7 @@ func TestProjectAdmissionCache_ZeroValueConcurrentSafe(t *testing.T) {
 	for i := 0; i < n; i++ {
 		go func() {
 			defer wg.Done()
-			key := projectAdmissionCacheKey{
-				principalKind: PrincipalKindUser,
-				principalID:   "u",
-				projectID:     "p",
-				permissionID:  string(rune('a' + i%26)),
-			}
+			key := newProjectAdmissionCacheKey(PrincipalKindUser, "u", "p", string(rune('a'+i%26)), ProjectTargetClass{})
 			memo.put(key, ProjectAdmissionResult{Admitted: true})
 			memo.get(key)
 		}()
@@ -1069,15 +1058,11 @@ func TestProjectAdmissionCache_ZeroValueConcurrentSafe(t *testing.T) {
 	wg.Wait()
 
 	for i := 0; i < 26; i++ {
-		key := projectAdmissionCacheKey{
-			principalKind: PrincipalKindUser,
-			principalID:   "u",
-			projectID:     "p",
-			permissionID:  string(rune('a' + i)),
-		}
+		permID := string(rune('a' + i))
+		key := newProjectAdmissionCacheKey(PrincipalKindUser, "u", "p", permID, ProjectTargetClass{})
 		got, ok := memo.get(key)
 		if !ok || !got.Admitted {
-			t.Errorf("get(%q) after concurrent puts = %+v, ok=%v, want the stored value", key.permissionID, got, ok)
+			t.Errorf("get(%q) after concurrent puts = %+v, ok=%v, want the stored value", permID, got, ok)
 		}
 	}
 }

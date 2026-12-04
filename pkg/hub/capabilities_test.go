@@ -484,7 +484,7 @@ func TestListEndpointsFailClosedOnStoreOrAuthorizationError(t *testing.T) {
 				failingStore := &authorizedListHandlerFailingStore{Store: baseStore}
 				failure.configure(failingStore)
 				srv.store = failingStore
-				srv.authzService = NewAuthzService(failingStore, srv.authzService.logger)
+				srv.authzService = NewAuthzService(failingStore, srv.authzService.Logger())
 
 				identity := NewScopedUserIdentity(NewAuthenticatedUser(tid("failed-list-user"), "failed-list@example.com", "Failed List", store.UserRoleAdmin, "api"), "", []string{"template:read", "harness_config:read", "group:read"})
 				rec := httptest.NewRecorder()

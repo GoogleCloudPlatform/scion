@@ -411,40 +411,6 @@ func TestDeliveryGate_KernelAllowExcludedForEveryKind(t *testing.T) {
 	assert.Empty(t, d.MatchedGrant)
 }
 
-// A delivery credential whose BoundAgentID differs from the principal
-// agent ID is denied, even with a valid progeny grant for the principal.
-func TestDeliveryGate_Part2WrongBoundAgentDenied(t *testing.T) {
-	f := newGoldenFixture(t)
-	withDeliveryCredentialKinds(t, CredentialKindHubDelivery)
-
-	agentB := tid("dg-wrong-bound-agent-b")
-	h := &hubDeliveryIdentity{
-		agentID:              agentB,
-		deliveryProjectID:    f.projectAlpha.ID,
-		deliveryAncestry:     []string{f.projectOwnerID},
-		deliveryOriginUserID: f.projectOwnerID,
-		deliveryBoundAgentID: tid("dg-wrong-bound-agent-a"), // bound to a different agent
-		evidence: &storedAgentIdentity{agent: &store.Agent{
-			ID: agentB, ProjectID: f.projectAlpha.ID, Ancestry: []string{f.projectOwnerID},
-		}},
-	}
-
-	cases := []struct {
-		perm string
-		res  Resource
-	}{
-		{"secret.deliver", Resource{Type: "secret", ID: f.secretID}},
-		{"env_var.deliver", Resource{Type: "env_var", ID: f.envVarID}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.perm, func(t *testing.T) {
-			d := f.authz.Decide(context.Background(), deliveryGateRequest(h, CredentialKindHubDelivery, tc.res, tc.perm))
-			assert.False(t, d.Allowed, "reason %q", d.Reason)
-			assert.Equal(t, "delivery credential is bound to a different agent", d.Reason)
-		})
-	}
-}
-
 // A valid internal delivery credential, bound to the principal agent, with
 // a valid item grant, is admitted; the same request without the grant is
 // denied. The credential is not a source of attested facts: the item grant

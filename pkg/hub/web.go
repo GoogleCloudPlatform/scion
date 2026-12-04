@@ -367,7 +367,7 @@ type WebServer struct {
 	// test identity row (kind test_fixture or a reserved-domain email),
 	// for classifyTestIdentitySession's fast path; see the soundness note
 	// there.
-	testIdentityKinds testFixtureClampCache
+	testIdentityKinds webTestIdentityKindCache
 
 	// fingerprintedAssets holds the request paths (/assets/x-<hash>.js) of
 	// the files Vite fingerprinted, read from its build manifest when assets

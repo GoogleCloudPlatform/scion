@@ -385,9 +385,9 @@ func (s *Server) authorizeRuntimeUserItem(ctx context.Context, ident AgentIdenti
 	resource := userSecretResource(meta.ID, meta.ScopeID)
 	chain := s.authzService.userSecretChainVerdict(ctx, ident, nil)
 	switch {
-	case chain.decision.DenyCause == DenyCauseCeilingError:
+	case chain.Decision().DenyCause == DenyCauseCeilingError:
 		return ItemResult{Candidate: cand, Reason: ReasonBackendError}
-	case !chain.decision.Allowed && chain.unrecorded:
+	case !chain.Decision().Allowed && chain.Unrecorded():
 		s.warnUnrecordedChainRefusal(ctx, "read", ident.ID(), chain)
 		return ItemResult{Candidate: cand, Reason: ReasonChainUnrecorded}
 	default:
@@ -479,7 +479,7 @@ func (s *Server) warnUnrecordedChainRefusal(ctx context.Context, path, agentID s
 	}
 	slog.WarnContext(ctx, "runtime user secret refused: the agent's delegation chain is not recorded; re-delegate the agent to record it",
 		"path", path, "agent_id", agentID, "reason", ReasonChainUnrecorded,
-		"deny_cause", string(chain.decision.DenyCause), "detail", chain.decision.Reason,
+		"deny_cause", string(chain.Decision().DenyCause), "detail", chain.Decision().Reason,
 		"suppressed_since_last", suppressed)
 }
 

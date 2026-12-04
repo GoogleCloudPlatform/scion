@@ -1282,15 +1282,6 @@ func (s *Server) resolveAgentGCPAssignment(agentRecord *store.Agent) (*store.GCP
 	return agentRecord.AppliedConfig.GCPIdentity, true
 }
 
-// gcpServiceAccountVerified reports whether sa's stored verification state
-// admits it for use by an agent: the Verified flag and the persisted status
-// must both say verified. This is the single verified predicate; every
-// assign, default, start and token-mint check uses it rather than reading
-// sa.Verified directly.
-func gcpServiceAccountVerified(sa *store.GCPServiceAccount) bool {
-	return sa != nil && sa.Verified && sa.VerificationStatus == store.GCPVerificationVerified
-}
-
 // Reasons checkGCPAssignmentAdmissible refuses an agent's GCP identity
 // assignment. Each is phrased so it can be shown to the user as is.
 var (

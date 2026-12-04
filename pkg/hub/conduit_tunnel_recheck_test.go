@@ -372,8 +372,8 @@ func TestConduitTunnelRecheck_TunnelActionFaultDefers(t *testing.T) {
 	t.Run("authz lookup fails", func(t *testing.T) {
 		var bs *bindingsFaultStore
 		f := newRecheckFixture(t, nil, -1, func(f *recheckFixture) {
-			bs = &bindingsFaultStore{Store: f.srv.authzService.store}
-			f.srv.authzService.store = bs
+			bs = &bindingsFaultStore{Store: f.srv.authzService.Store()}
+			f.srv.setTestAuthzStore(bs)
 		})
 		w := f.openTunnel(t, f.u1, grant.StreamKindSSH, 2)
 		require.NoError(t, f.store.DeleteRoleBinding(ctx, f.portBind[f.u1.ID()]))

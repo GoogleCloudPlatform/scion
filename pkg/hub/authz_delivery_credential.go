@@ -117,6 +117,21 @@ type hubDeliveryAdmissionOutcome struct {
 	uatIntrinsic bool
 }
 
+// OK reports whether hub delivery admission succeeded.
+func (o hubDeliveryAdmissionOutcome) OK() bool { return o.ok }
+
+// Reason returns the admission outcome reason string.
+func (o hubDeliveryAdmissionOutcome) Reason() string { return o.reason }
+
+// Cause returns the structured deny cause when OK() is false.
+func (o hubDeliveryAdmissionOutcome) Cause() DenyCause { return o.cause }
+
+// LegacyCohort returns the legacy fallback cohort when admitted via fallback.
+func (o hubDeliveryAdmissionOutcome) LegacyCohort() string { return o.legacyCohort }
+
+// UATIntrinsic reports whether admission relied on the UAT intrinsic rule.
+func (o hubDeliveryAdmissionOutcome) UATIntrinsic() bool { return o.uatIntrinsic }
+
 func newHubDeliveryAdmissionMemo() *hubDeliveryAdmissionMemo {
 	return &hubDeliveryAdmissionMemo{outcomes: make(map[string]hubDeliveryAdmissionOutcome)}
 }
@@ -152,6 +167,28 @@ func (h *hubDeliveryIdentity) Ancestry() []string {
 func (h *hubDeliveryIdentity) OriginUserID() string { return h.deliveryOriginUserID }
 func (h *hubDeliveryIdentity) TokenID() string      { return "" }
 func (h *hubDeliveryIdentity) BoundAgentID() string { return h.deliveryBoundAgentID }
+
+// AdmissionOutcome returns the memoized hub-delivery admission outcome for
+// permissionID, if h carries an admission memo with an entry for it.
+func (h *hubDeliveryIdentity) AdmissionOutcome(permissionID string) (hubDeliveryAdmissionOutcome, bool) {
+	if h == nil || h.admission == nil {
+		return hubDeliveryAdmissionOutcome{}, false
+	}
+	return h.admission.load(permissionID)
+}
+
+// HasAdmissionMemo reports whether h carries a launch admission memo.
+func (h *hubDeliveryIdentity) HasAdmissionMemo() bool {
+	return h != nil && h.admission != nil
+}
+
+// Evidence returns the stored-agent evidence backing h, if any.
+func (h *hubDeliveryIdentity) Evidence() AgentIdentity {
+	if h == nil {
+		return nil
+	}
+	return h.evidence
+}
 
 // newHubDeliveryIdentity is the only producer of hubDeliveryIdentity. It
 // loads the agent from the store and fails for a missing, deleted or

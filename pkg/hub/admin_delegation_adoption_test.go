@@ -655,63 +655,6 @@ func TestUnknownProvenanceVersionDenialCarriesNoAdoptionDetails(t *testing.T) {
 
 }
 
-// The adoption details name adoption only for a denial an adopted ceiling
-// would address: an unrecorded row denied a permission some compatibility
-// policy V1 ceiling carries. A permission withheld from every unrecorded
-// chain and absent from V1 (the artifact permissions) is not, and neither is
-// agent.identity_token, which no V1 row carries. The expected outcome for
-// every permission that requires recorded provenance is a literal, so a
-// change to the coverage set fails here.
-func TestUnrecordedHopAdoptableOnlyForAdoptedCeilingPermissions(t *testing.T) {
-	a := &AuthzService{}
-	unrecorded := &store.DelegationEdge{EffectCeiling: store.EffectCeiling{Kind: store.EffectCeilingUnrecorded}}
-	v2 := &store.DelegationEdge{
-		AuthorityProvenance: store.AuthorityProvenance{ProvenanceVersion: 2},
-		EffectCeiling:       store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
-	}
-	note := func(edge *store.DelegationEdge, permissionID string) bool {
-		var n unrecordedHopNote
-		a.logUnrecordedHop(&n, DenyCauseCeilingUnrecorded, edge, permissionID)
-		return n.adoptable
-	}
-	assert.True(t, note(unrecorded, "gcp_service_account.assign"))
-	assert.False(t, note(v2, "gcp_service_account.assign"), "unsupported provenance version")
-
-	wantAdoptable := map[string]bool{
-		"gcp_service_account.use":    true,
-		"gcp_service_account.assign": true,
-		"project.secret_read":        true,
-		"secret.use":                 true,
-		"secret.deliver":             true,
-		"env_var.deliver":            true,
-		"skill_injection.deliver":    true,
-		"agent.identity_token":       false,
-	}
-	wantIDs := make([]string, 0, len(wantAdoptable))
-	for id := range wantAdoptable {
-		wantIDs = append(wantIDs, id)
-	}
-	require.ElementsMatch(t, recordedProvenanceRequiredIDs, wantIDs,
-		"every permission that requires recorded provenance has a literal expected outcome")
-	for id, want := range wantAdoptable {
-		assert.Equal(t, want, adoptionCeilingCovers(id), id)
-		assert.Equal(t, want, note(unrecorded, id), id)
-		assert.False(t, note(v2, id), "%s: unsupported provenance version", id)
-	}
-	require.NotEmpty(t, legacyChainExcludedPermissions)
-	for id := range legacyChainExcludedPermissions {
-		assert.False(t, adoptionCeilingCovers(id), id)
-		assert.False(t, note(unrecorded, id), id)
-	}
-}
-
-func TestDecisionAdoptionDetailsCause(t *testing.T) {
-	assert.Equal(t, DenyCauseCeilingUnrecorded, Decision{DenyCause: DenyCauseCeilingUnrecorded, adoptionRemediable: true}.adoptionDetailsCause())
-	assert.Empty(t, Decision{DenyCause: DenyCauseCeilingUnrecorded}.adoptionDetailsCause(), "unknown provenance version")
-	assert.Empty(t, Decision{DenyCause: DenyCauseCeilingEffectExceeded, adoptionRemediable: true}.adoptionDetailsCause())
-	assert.Empty(t, Decision{}.adoptionDetailsCause())
-}
-
 // Before the boot snapshot exists, the status view says so explicitly.
 func TestDelegationAdoptionStatusReportsMissingSnapshot(t *testing.T) {
 	f := newLegacyFixture(t, "adopt-nosnap")

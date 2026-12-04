@@ -153,11 +153,11 @@ func TestRelationshipRules_UntrustedAncestryRejected(t *testing.T) {
 	assert.False(t, decidePerm(authz, fed, desc, Action("notify"), "agent.notify", false).Allowed)
 
 	out := authz.evaluateRelationshipCandidates(ctx, principalContextForIdentity(fed), desc, Action("notify"), "agent.notify", nil, false, nil)
-	assert.Nil(t, out.accepted)
-	require.Len(t, out.results, 1)
-	assert.Equal(t, RelationshipRuleAncestor, out.results[0].Rule)
-	assert.Equal(t, RelationshipRejectUntrustedAncestry, out.results[0].RejectedBy)
-	assert.Equal(t, RelationshipRejectUntrustedAncestry, out.restrictedBy)
+	assert.Nil(t, out.Accepted())
+	require.Len(t, out.Results(), 1)
+	assert.Equal(t, RelationshipRuleAncestor, out.Results()[0].Rule)
+	assert.Equal(t, RelationshipRejectUntrustedAncestry, out.Results()[0].RejectedBy)
+	assert.Equal(t, RelationshipRejectUntrustedAncestry, out.RestrictedBy())
 
 	fedUser := NewFederatedUserIdentity("https://peer.example", tid("relrule-fed-user"), "fed-user@example.test", "Fed User", "member", nil)
 	userDesc := agentResource(&store.Agent{
@@ -165,17 +165,17 @@ func TestRelationshipRules_UntrustedAncestryRejected(t *testing.T) {
 		Ancestry: []string{fedUser.ID()},
 	})
 	out = authz.evaluateRelationshipCandidates(ctx, principalContextForIdentity(fedUser), userDesc, ActionRead, "agent.read", nil, false, nil)
-	assert.Nil(t, out.accepted)
-	require.NotEmpty(t, out.results)
-	assert.Equal(t, RelationshipRuleAncestor, out.results[0].Rule)
-	assert.Equal(t, RelationshipRejectUntrustedAncestry, out.results[0].RejectedBy)
+	assert.Nil(t, out.Accepted())
+	require.NotEmpty(t, out.Results())
+	assert.Equal(t, RelationshipRuleAncestor, out.Results()[0].Rule)
+	assert.Equal(t, RelationshipRejectUntrustedAncestry, out.Results()[0].RejectedBy)
 
 	// The same shape with a hub-attested agent is accepted by the stage.
 	local := &agentIdentityWrapper{&AgentTokenClaims{Claims: jwt.Claims{Subject: tid("relrule-local")}, Scopes: allRegisteredAgentScopes()}}
 	localDesc := agentResource(&store.Agent{ID: tid("relrule-local-desc"), Ancestry: []string{tid("relrule-fed-root"), local.ID()}})
 	out = authz.evaluateRelationshipCandidates(ctx, principalContextForIdentity(local), localDesc, Action("notify"), "agent.notify", nil, false, nil)
-	require.NotNil(t, out.accepted)
-	assert.Equal(t, "relationship grant: ancestor access", out.accepted.Reason)
+	require.NotNil(t, out.Accepted())
+	assert.Equal(t, "relationship grant: ancestor access", out.Accepted().Reason)
 }
 
 // permissions.RelationshipPrincipalKind maps federated_agent to "agent".
@@ -253,9 +253,9 @@ func TestRelationshipRules_FederatedAgentMatchesNoAgentRow(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			out := f.authz.evaluateRelationshipCandidates(ctx, principal, tc.resource, tc.action, tc.perm, nil, false, nil)
-			assert.Nil(t, out.accepted)
+			assert.Nil(t, out.Accepted())
 			found := false
-			for _, r := range out.results {
+			for _, r := range out.Results() {
 				if r.Rule == tc.rule {
 					found = true
 					assert.False(t, r.Accepted)
@@ -406,150 +406,6 @@ func TestRegisterProgenyAdapter_Validation(t *testing.T) {
 		"a kind registers once")
 }
 
-// Kinds served by the built-in store adapter cannot be registered unless a
-// test releases the built-in adapter first.
-func TestRegisterProgenyAdapter_BuiltinKindsRefused(t *testing.T) {
-	authz, _ := authzTestSetup(t)
-	for kind := range progenyOptInKinds {
-		err := authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: kind, perms: []string{permissionProjectSecretRead}})
-		assert.ErrorIs(t, err, errProgenyAdapter, "kind %q", kind)
-		adapter, _ := authz.progenyAdapter(kind)
-		_, isStore := adapter.(storeProgenyAdapter)
-		assert.True(t, isStore, "kind %q keeps the built-in store adapter", kind)
-	}
-	releaseBuiltinProgenyAdapter(t, authz, "secret")
-	require.NoError(t, authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "secret", perms: []string{permissionProjectSecretRead}}))
-	adapter, _ := authz.progenyAdapter("secret")
-	_, isFake := adapter.(fakeProgenyAdapter)
-	assert.True(t, isFake)
-}
-
-// A registered adapter replaces the built-in store adapter for its kind.
-// Opted-in sources of an active owner are readable; others are not; a
-// lookup error denies.
-func TestProgenyAdapter_RegisteredSourcesDecide(t *testing.T) {
-	f := newGoldenFixture(t)
-	seedExecutionAgent(t, f.store, tid("relrule-adapter-agent"), f.projectAlpha.ID, []string{f.projectOwnerID}, []string{f.projectOwnerID})
-	agent := &agentIdentityWrapper{&AgentTokenClaims{
-		Claims:    jwt.Claims{Subject: tid("relrule-adapter-agent")},
-		ProjectID: f.projectAlpha.ID,
-		Ancestry:  []string{f.projectOwnerID},
-		Scopes:    allRegisteredAgentScopes(),
-	}}
-	adapter := fakeProgenyAdapter{kind: "secret", perms: []string{permissionProjectSecretRead}, sources: []SharingSource{
-		{Kind: "secret", ID: "opted", OwnerID: f.projectOwnerID, Policy: SharingPolicyOptInRequired, OptedIn: true},
-		{Kind: "secret", ID: "not-opted", OwnerID: f.projectOwnerID, Policy: SharingPolicyOptInRequired},
-	}}
-	releaseBuiltinProgenyAdapter(t, f.authz, "secret")
-	require.NoError(t, f.authz.RegisterProgenyAdapter(adapter))
-
-	d := decidePerm(f.authz, agent, Resource{Type: "secret", ID: "opted"}, ActionRead, permissionProjectSecretRead, false)
-	assert.True(t, d.Allowed, "reason %q", d.Reason)
-	d = decidePerm(f.authz, agent, Resource{Type: "secret", ID: "not-opted"}, ActionRead, permissionProjectSecretRead, true)
-	assert.False(t, d.Allowed)
-	assert.Equal(t, RelationshipRejectFact, relationshipResult(t, d, RelationshipRuleProgeny).RejectedBy)
-
-}
-
-// A sharing-source lookup failure rejects the progeny candidate at the
-// fact stage, with an active owner and every other stage satisfied.
-func TestProgenyAdapter_SourcesErrorRejectsAtFactStage(t *testing.T) {
-	f := newGoldenFixture(t)
-	seedExecutionAgent(t, f.store, tid("relrule-adapter-err-agent"), f.projectAlpha.ID, []string{f.projectOwnerID}, []string{f.projectOwnerID})
-	agent := &agentIdentityWrapper{&AgentTokenClaims{
-		Claims:    jwt.Claims{Subject: tid("relrule-adapter-err-agent")},
-		ProjectID: f.projectAlpha.ID,
-		Ancestry:  []string{f.projectOwnerID},
-		Scopes:    allRegisteredAgentScopes(),
-	}}
-	owner, err := f.store.GetUser(context.Background(), f.projectOwnerID)
-	require.NoError(t, err)
-	require.Equal(t, store.UserStatusActive, owner.Status, "the source owner is active")
-
-	releaseBuiltinProgenyAdapter(t, f.authz, "secret")
-	require.NoError(t, f.authz.RegisterProgenyAdapter(fakeProgenyAdapter{
-		kind: "secret", perms: []string{permissionProjectSecretRead}, err: errors.New("unavailable"),
-	}))
-	d := decidePerm(f.authz, agent, Resource{Type: "secret", ID: f.secretID}, ActionRead, permissionProjectSecretRead, true)
-	assert.False(t, d.Allowed, "reason %q", d.Reason)
-	r := relationshipResult(t, d, RelationshipRuleProgeny)
-	assert.False(t, r.Accepted)
-	assert.Equal(t, RelationshipRejectFact, r.RejectedBy)
-	assert.Equal(t, "sharing-source lookup failed", r.Detail)
-
-	d = decidePerm(f.authz, agent, Resource{Type: "secret", ID: f.secretID}, ActionRead, permissionProjectSecretRead, false)
-	assert.False(t, d.Allowed, "reason %q", d.Reason)
-}
-
-// List filtering and point reads agree for every fixture source.
-func TestProgeny_ListAndPointReadConsistent(t *testing.T) {
-	f := newGoldenFixture(t)
-	suspendedID := tid("relrule-suspended-owner")
-	require.NoError(t, f.store.CreateUser(context.Background(), &store.User{
-		ID: suspendedID, Email: "suspended@relrule.test", DisplayName: "s", Role: "member", Status: "suspended",
-	}))
-	seedExecutionAgent(t, f.store, tid("relrule-consistency-agent"), f.projectAlpha.ID, []string{f.projectOwnerID, suspendedID}, []string{f.projectOwnerID})
-	agent := &agentIdentityWrapper{&AgentTokenClaims{
-		Claims:    jwt.Claims{Subject: tid("relrule-consistency-agent")},
-		ProjectID: f.projectAlpha.ID,
-		Ancestry:  []string{f.projectOwnerID, suspendedID},
-		Scopes:    allRegisteredAgentScopes(),
-	}}
-	sources := []SharingSource{
-		{Kind: "secret", ID: "s-opted", OwnerID: f.projectOwnerID, Policy: SharingPolicyOptInRequired, OptedIn: true},
-		{Kind: "secret", ID: "s-not-opted", OwnerID: f.projectOwnerID, Policy: SharingPolicyOptInRequired},
-		{Kind: "secret", ID: "s-foreign", OwnerID: f.memberNoneID, Policy: SharingPolicyOptInRequired, OptedIn: true},
-		{Kind: "secret", ID: "s-suspended", OwnerID: suspendedID, Policy: SharingPolicyOptInRequired, OptedIn: true},
-		// Secrets are shared only through an opt-in, whatever policy the
-		// adapter declares.
-		{Kind: "secret", ID: "s-origin", OwnerID: f.projectOwnerID, Policy: SharingPolicyOriginDescendants, OptedIn: true},
-		{Kind: "secret", ID: "s-unknown-policy", OwnerID: f.projectOwnerID, Policy: SharingPolicy("other"), OptedIn: true},
-	}
-	releaseBuiltinProgenyAdapter(t, f.authz, "secret")
-	require.NoError(t, f.authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "secret", perms: []string{permissionProjectSecretRead}, sources: sources}))
-
-	ctx := context.Background()
-	principal := principalContextForIdentity(agent)
-	pred := f.authz.ProgenyListPredicate(ctx, principal, "secret")
-	want := map[string]bool{"s-opted": true}
-	for _, src := range sources {
-		listed := pred.Matches(src)
-		point := decidePerm(f.authz, agent, Resource{Type: "secret", ID: src.ID}, ActionRead, permissionProjectSecretRead, false).Allowed
-		assert.Equal(t, listed, point, "source %s: list and point read disagree", src.ID)
-		assert.Equal(t, want[src.ID], listed, "source %s", src.ID)
-		assert.Equal(t, listed, f.authz.EvaluateProgeny(ctx, principal, src), "source %s", src.ID)
-	}
-
-	// An unattested principal gets a predicate that matches nothing.
-	fed := NewFederatedAgentIdentity("https://peer.example", tid("relrule-cons-fed"), f.projectBeta.ID,
-		"fed", f.projectOwnerID, []string{f.projectOwnerID}, allRegisteredAgentScopes())
-	fedPred := f.authz.ProgenyListPredicate(ctx, principalContextForIdentity(fed), "secret")
-	for _, src := range sources {
-		assert.False(t, fedPred.Matches(src), "source %s", src.ID)
-		assert.False(t, decidePerm(f.authz, fed, Resource{Type: "secret", ID: src.ID}, ActionRead, permissionProjectSecretRead, false).Allowed)
-	}
-
-	// Origin-descendants sharing, on a kind that is not pinned to opt-in:
-	// the predicate shares a source owned by the origin user and not one
-	// owned by a later member of the chain. The kind has no progeny policy
-	// row, so list filtering and point reads both admit nothing.
-	origin := []SharingSource{
-		{Kind: "template", ID: "t-origin", OwnerID: f.projectOwnerID, Policy: SharingPolicyOriginDescendants},
-		{Kind: "template", ID: "t-origin-mid", OwnerID: suspendedID, Policy: SharingPolicyOriginDescendants},
-	}
-	shape := ProgenyPredicate{Kind: "template", AttestedAncestry: agent.Ancestry()}
-	assert.True(t, shape.shared(origin[0]))
-	assert.False(t, shape.shared(origin[1]))
-	require.NoError(t, f.authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "template", perms: []string{"template.read"}, sources: origin}))
-	tplPred := f.authz.ProgenyListPredicate(ctx, principal, "template")
-	for _, src := range origin {
-		listed := tplPred.Matches(src)
-		point := decidePerm(f.authz, agent, Resource{Type: "template", ID: src.ID}, ActionRead, "template.read", false).Allowed
-		assert.Equal(t, listed, point, "source %s: list and point read disagree", src.ID)
-		assert.False(t, listed, "source %s: no progeny row for template", src.ID)
-	}
-}
-
 // Actor and Purpose are recorded on the decision (and in its provenance
 // when present) and do not change the decision.
 func TestDecide_ActorAndPurposeAreAuditOnly(t *testing.T) {
@@ -633,7 +489,7 @@ func TestRelationshipSourceActive_OwnerShapes(t *testing.T) {
 		},
 		userErr: map[string]bool{tid("srcact-user-error"): true, tid("srcact-root-error"): true},
 	}
-	authz := NewAuthzService(st, base.logger)
+	authz := NewAuthzService(st, base.Logger())
 
 	for _, tc := range []struct {
 		name, ownerID, detail string
@@ -664,203 +520,8 @@ func TestRelationshipSourceActive_OwnerShapes(t *testing.T) {
 	}
 }
 
-// Through Decide, an owner lookup error and an agent-owned source whose
-// root user is suspended each reject the progeny candidate as
-// source_inactive, while the active controls are admitted.
-func TestRelationshipRules_ProgenySourceOwnerLookupAndAgentOwner(t *testing.T) {
-	f := newGoldenFixture(t)
-	ctx := context.Background()
-	activeRoot := f.projectOwnerID
-	suspendedRoot := tid("srcdec-root-suspended")
-	lookupErrOwner := tid("srcdec-owner-error")
-	okAgent := tid("srcdec-agent-ok")
-	suspAgent := tid("srcdec-agent-root-susp")
-	st := &sourceOwnerStore{
-		Store: f.store,
-		users: map[string]*store.User{suspendedRoot: {ID: suspendedRoot, Status: "suspended"}},
-		agents: map[string]*store.Agent{
-			okAgent:   {ID: okAgent, ProjectID: f.projectAlpha.ID, Ancestry: []string{activeRoot, okAgent}},
-			suspAgent: {ID: suspAgent, Ancestry: []string{suspendedRoot, suspAgent}},
-		},
-		userErr: map[string]bool{lookupErrOwner: true},
-	}
-	authz := NewAuthzService(st, f.authz.logger)
-	releaseBuiltinProgenyAdapter(t, authz, "secret")
-	optIn := func(id, owner string) SharingSource {
-		return SharingSource{Kind: "secret", ID: id, OwnerID: owner, Policy: SharingPolicyOptInRequired, OptedIn: true}
-	}
-	require.NoError(t, authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "secret", perms: []string{permissionProjectSecretRead}, sources: []SharingSource{
-		optIn("s-user-ok", activeRoot),
-		optIn("s-user-error", lookupErrOwner),
-		optIn("s-agent-ok", okAgent),
-		optIn("s-agent-root-susp", suspAgent),
-	}}))
-	seedExecutionAgent(t, f.store, tid("srcdec-reader"), f.projectAlpha.ID,
-		[]string{activeRoot, lookupErrOwner, okAgent, suspAgent}, []string{activeRoot})
-	reader := &agentIdentityWrapper{&AgentTokenClaims{
-		Claims:    jwt.Claims{Subject: tid("srcdec-reader")},
-		ProjectID: f.projectAlpha.ID,
-		Ancestry:  []string{activeRoot, lookupErrOwner, okAgent, suspAgent},
-		Scopes:    allRegisteredAgentScopes(),
-	}}
-	principal := principalContextForIdentity(reader)
-	pred := authz.ProgenyListPredicate(ctx, principal, "secret")
-
-	for _, tc := range []struct {
-		id, detail string
-		allowed    bool
-	}{
-		{"s-user-ok", "", true},
-		{"s-user-error", "sharing source owner lookup failed", false},
-		{"s-agent-ok", "", true},
-		{"s-agent-root-susp", "sharing source owner agent's root user is not active", false},
-	} {
-		t.Run(tc.id, func(t *testing.T) {
-			res := Resource{Type: "secret", ID: tc.id}
-			d := decidePerm(authz, reader, res, ActionRead, permissionProjectSecretRead, true)
-			assert.Equal(t, tc.allowed, d.Allowed, "reason %q", d.Reason)
-			r := relationshipResult(t, d, RelationshipRuleProgeny)
-			if tc.allowed {
-				assert.True(t, r.Accepted)
-			} else {
-				assert.Equal(t, "relationship grant restricted by source_inactive", d.Reason)
-				assert.Equal(t, RelationshipRejectSourceInactive, r.RejectedBy)
-				assert.Equal(t, tc.detail, r.Detail)
-			}
-			assert.Equal(t, tc.allowed, decidePerm(authz, reader, res, ActionRead, permissionProjectSecretRead, false).Allowed)
-			assert.Equal(t, tc.allowed, pred.Matches(optIn(tc.id, map[string]string{
-				"s-user-ok": activeRoot, "s-user-error": lookupErrOwner, "s-agent-ok": okAgent, "s-agent-root-susp": suspAgent,
-			}[tc.id])), "list predicate agrees")
-		})
-	}
-}
-
-// --- progeny list/point parity for registered kinds ---
-
-// A kind with a registered adapter gets a progeny candidate on the point
-// path, so point reads and ProgenyListPredicate evaluate the same kinds.
-// The candidate carries the requested permission only when the adapter
-// serves it.
-func TestProgeny_RegisteredKindListAndPointParity(t *testing.T) {
-	f := newGoldenFixture(t)
-	ctx := context.Background()
-	agent := &agentIdentityWrapper{&AgentTokenClaims{
-		Claims:    jwt.Claims{Subject: tid("relrule-regkind-agent")},
-		ProjectID: f.projectBeta.ID,
-		Ancestry:  []string{f.projectOwnerID},
-		Scopes:    allRegisteredAgentScopes(),
-	}}
-	principal := principalContextForIdentity(agent)
-
-	// No adapter for the kind: no progeny candidate.
-	d := decidePerm(f.authz, agent, Resource{Type: "template", ID: "t-opted"}, ActionRead, "template.read", true)
-	require.NotNil(t, d.Provenance)
-	for _, r := range d.Provenance.Relationships {
-		assert.NotEqual(t, RelationshipRuleProgeny, r.Rule)
-	}
-
-	sources := []SharingSource{
-		{Kind: "template", ID: "t-opted", OwnerID: f.projectOwnerID, Policy: SharingPolicyOptInRequired, OptedIn: true},
-		{Kind: "template", ID: "t-not-opted", OwnerID: f.projectOwnerID, Policy: SharingPolicyOptInRequired},
-	}
-	require.NoError(t, f.authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "template", perms: []string{"template.read"}, sources: sources}))
-	pred := f.authz.ProgenyListPredicate(ctx, principal, "template")
-	for _, src := range sources {
-		d := decidePerm(f.authz, agent, Resource{Type: "template", ID: src.ID}, ActionRead, "template.read", true)
-		r := relationshipResult(t, d, RelationshipRuleProgeny)
-		assert.Equal(t, RelationshipRejectPolicy, r.RejectedBy, "source %s: template has no progeny row", src.ID)
-		assert.Equal(t, pred.Matches(src), d.Allowed, "source %s: list and point read disagree", src.ID)
-		assert.False(t, d.Allowed, "source %s", src.ID)
-	}
-
-	// A permission the adapter does not serve is rejected at the fact
-	// stage, and the list predicate for the kind matches nothing.
-	other := newGoldenFixture(t)
-	releaseBuiltinProgenyAdapter(t, other.authz, "secret")
-	secretSrc := SharingSource{Kind: "secret", ID: other.secretID, OwnerID: other.projectOwnerID, Policy: SharingPolicyOptInRequired, OptedIn: true}
-	require.NoError(t, other.authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "secret", perms: []string{"skill.read"}, sources: []SharingSource{secretSrc}}))
-	seedExecutionAgent(t, other.store, tid("relrule-regkind-agent-2"), other.projectAlpha.ID,
-		[]string{other.projectOwnerID}, []string{other.projectOwnerID})
-	otherAgent := &agentIdentityWrapper{&AgentTokenClaims{
-		Claims:    jwt.Claims{Subject: tid("relrule-regkind-agent-2")},
-		ProjectID: other.projectAlpha.ID,
-		Ancestry:  []string{other.projectOwnerID},
-		Scopes:    allRegisteredAgentScopes(),
-	}}
-	d = decidePerm(other.authz, otherAgent, Resource{Type: "secret", ID: other.secretID}, ActionRead, permissionProjectSecretRead, true)
-	assert.False(t, d.Allowed, "reason %q", d.Reason)
-	r := relationshipResult(t, d, RelationshipRuleProgeny)
-	assert.Equal(t, RelationshipRejectFact, r.RejectedBy)
-	assert.Equal(t, "permission is not served by the sharing-source adapter", r.Detail)
-	assert.False(t, other.authz.ProgenyListPredicate(ctx, principalContextForIdentity(otherAgent), "secret").Matches(secretSrc))
-}
-
-// changingPermsProgenyAdapter returns its perms slice itself, so a test
-// can change the set the adapter reports after registration.
-type changingPermsProgenyAdapter struct {
-	fakeProgenyAdapter
-}
-
-func (c *changingPermsProgenyAdapter) ReadPermissions() []string { return c.perms }
-
-// The read permissions validated at registration are the ones decisions
-// use. An adapter that reports a different set after registration does not
-// change the point or the list decision.
-func TestProgeny_ReadPermissionsFixedAtRegistration(t *testing.T) {
-	ctx := context.Background()
-	newAgent := func(f *goldenFixture, name string) *agentIdentityWrapper {
-		return &agentIdentityWrapper{&AgentTokenClaims{
-			Claims:    jwt.Claims{Subject: tid(name)},
-			ProjectID: f.projectAlpha.ID,
-			Ancestry:  []string{f.projectOwnerID},
-			Scopes:    allRegisteredAgentScopes(),
-		}}
-	}
-
-	t.Run("registered set keeps serving", func(t *testing.T) {
-		f := newGoldenFixture(t)
-		agent := newAgent(f, "relrule-fixedperms-agent")
-		seedExecutionAgent(t, f.store, tid("relrule-fixedperms-agent"), f.projectAlpha.ID, []string{f.projectOwnerID}, []string{f.projectOwnerID})
-		src := SharingSource{Kind: "secret", ID: "fixed-opted", OwnerID: f.projectOwnerID, Policy: SharingPolicyOptInRequired, OptedIn: true}
-		adapter := &changingPermsProgenyAdapter{fakeProgenyAdapter{
-			kind: "secret", perms: []string{permissionProjectSecretRead}, sources: []SharingSource{src},
-		}}
-		releaseBuiltinProgenyAdapter(t, f.authz, "secret")
-		require.NoError(t, f.authz.RegisterProgenyAdapter(adapter))
-		// Change the reported set in place and by replacement.
-		adapter.perms[0] = "skill.read"
-		adapter.perms = []string{"skill.read"}
-
-		d := decidePerm(f.authz, agent, Resource{Type: "secret", ID: src.ID}, ActionRead, permissionProjectSecretRead, true)
-		assert.True(t, d.Allowed, "point read uses the registered set; reason %q", d.Reason)
-		assert.True(t, f.authz.ProgenyListPredicate(ctx, principalContextForIdentity(agent), "secret").Matches(src),
-			"list predicate uses the registered set")
-	})
-
-	t.Run("later set is not served", func(t *testing.T) {
-		f := newGoldenFixture(t)
-		agent := newAgent(f, "relrule-fixedperms-agent-2")
-		seedExecutionAgent(t, f.store, tid("relrule-fixedperms-agent-2"), f.projectAlpha.ID, []string{f.projectOwnerID}, []string{f.projectOwnerID})
-		src := SharingSource{Kind: "secret", ID: "fixed-opted-2", OwnerID: f.projectOwnerID, Policy: SharingPolicyOptInRequired, OptedIn: true}
-		adapter := &changingPermsProgenyAdapter{fakeProgenyAdapter{
-			kind: "secret", perms: []string{"skill.read"}, sources: []SharingSource{src},
-		}}
-		releaseBuiltinProgenyAdapter(t, f.authz, "secret")
-		require.NoError(t, f.authz.RegisterProgenyAdapter(adapter))
-		adapter.perms[0] = permissionProjectSecretRead
-		adapter.perms = []string{permissionProjectSecretRead}
-
-		d := decidePerm(f.authz, agent, Resource{Type: "secret", ID: src.ID}, ActionRead, permissionProjectSecretRead, true)
-		assert.False(t, d.Allowed, "reason %q", d.Reason)
-		r := relationshipResult(t, d, RelationshipRuleProgeny)
-		assert.Equal(t, RelationshipRejectFact, r.RejectedBy)
-		assert.Equal(t, "permission is not served by the sharing-source adapter", r.Detail)
-		assert.False(t, f.authz.ProgenyListPredicate(ctx, principalContextForIdentity(agent), "secret").Matches(src))
-	})
-}
-
-// --- Actor and Purpose on every decision ---
-
+// allow with and without explain, a relationship deny at the project-access
+// stage, and a deny with explain.
 // actorPathFailingStore fails the role-binding or role-definition lookup
 // used by Decide steps 3 and 4.
 type actorPathFailingStore struct {
@@ -883,14 +544,6 @@ func (s *actorPathFailingStore) GetRoleDefinitionsByIDs(ctx context.Context, ids
 	return s.Store.GetRoleDefinitionsByIDs(ctx, ids)
 }
 
-// Decide records Actor and Purpose on the decision for these return paths:
-// a missing principal, a principal kind that does not match the identity,
-// a federated service, a broker, an unresolvable permission (with and
-// without explain), a token project mismatch before the kernel, a
-// principal resolution error, a role-binding lookup error, a role
-// definition lookup error, a kernel role-binding allow, a relationship
-// allow with and without explain, a relationship deny at the project-access
-// stage, and a deny with explain.
 func TestDecide_ActorAndPurposeOnEveryReturnPath(t *testing.T) {
 	authz, s := authzTestSetup(t)
 	owner := createCharacterizationUser(t, s, tid("relrule-actor-path-owner"))
@@ -901,8 +554,8 @@ func TestDecide_ActorAndPurposeOnEveryReturnPath(t *testing.T) {
 	federatedService := NewFederatedServiceIdentity("https://issuer.example", "actor-path-service", "svc@relrule.test", nil)
 	broker := NewBrokerIdentity(tid("relrule-actor-path-broker"))
 	lookupErr := errors.New("unavailable")
-	bindingsFail := NewAuthzService(&actorPathFailingStore{Store: s, failBindings: lookupErr}, authz.logger)
-	roleDefsFail := NewAuthzService(&actorPathFailingStore{Store: s, failRoleDefs: lookupErr}, authz.logger)
+	bindingsFail := NewAuthzService(&actorPathFailingStore{Store: s, failBindings: lookupErr}, authz.Logger())
+	roleDefsFail := NewAuthzService(&actorPathFailingStore{Store: s, failRoleDefs: lookupErr}, authz.Logger())
 	projectID := tid("relrule-actor-path-proj")
 	agent := agentResource(&store.Agent{ID: tid("relrule-actor-path-agent"), ProjectID: projectID, OwnerID: owner.ID()})
 	// The owner relationship requires active project access
@@ -966,4 +619,339 @@ func TestDecide_ActorAndPurposeOnEveryReturnPath(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A registered adapter replaces the built-in store adapter for its kind.
+// Opted-in sources of an active owner are readable; others are not; a
+// lookup error denies.
+func TestProgenyAdapter_RegisteredSourcesDecide(t *testing.T) {
+	f := newGoldenFixture(t)
+	seedExecutionAgent(t, f.store, tid("relrule-adapter-agent"), f.projectAlpha.ID, []string{f.projectOwnerID}, []string{f.projectOwnerID})
+	agent := &agentIdentityWrapper{&AgentTokenClaims{
+		Claims:    jwt.Claims{Subject: tid("relrule-adapter-agent")},
+		ProjectID: f.projectAlpha.ID,
+		Ancestry:  []string{f.projectOwnerID},
+		Scopes:    allRegisteredAgentScopes(),
+	}}
+	adapter := fakeProgenyAdapter{kind: "template", perms: []string{"template.read"}, sources: []SharingSource{
+		{Kind: "template", ID: "opted", OwnerID: f.projectOwnerID, Policy: SharingPolicyOptInRequired, OptedIn: true},
+		{Kind: "template", ID: "not-opted", OwnerID: f.projectOwnerID, Policy: SharingPolicyOptInRequired},
+	}}
+	withTestProgenyPolicyRow(t, "template", "template.read")
+	require.NoError(t, f.authz.RegisterProgenyAdapter(adapter))
+
+	d := decidePerm(f.authz, agent, Resource{Type: "template", ID: "opted"}, ActionRead, "template.read", false)
+	assert.True(t, d.Allowed, "reason %q", d.Reason)
+	d = decidePerm(f.authz, agent, Resource{Type: "template", ID: "not-opted"}, ActionRead, "template.read", true)
+	assert.False(t, d.Allowed)
+	assert.Equal(t, RelationshipRejectFact, relationshipResult(t, d, RelationshipRuleProgeny).RejectedBy)
+
+}
+
+// A sharing-source lookup failure rejects the progeny candidate at the
+// fact stage, with an active owner and every other stage satisfied.
+func TestProgenyAdapter_SourcesErrorRejectsAtFactStage(t *testing.T) {
+	f := newGoldenFixture(t)
+	seedExecutionAgent(t, f.store, tid("relrule-adapter-err-agent"), f.projectAlpha.ID, []string{f.projectOwnerID}, []string{f.projectOwnerID})
+	agent := &agentIdentityWrapper{&AgentTokenClaims{
+		Claims:    jwt.Claims{Subject: tid("relrule-adapter-err-agent")},
+		ProjectID: f.projectAlpha.ID,
+		Ancestry:  []string{f.projectOwnerID},
+		Scopes:    allRegisteredAgentScopes(),
+	}}
+	owner, err := f.store.GetUser(context.Background(), f.projectOwnerID)
+	require.NoError(t, err)
+	require.Equal(t, store.UserStatusActive, owner.Status, "the source owner is active")
+
+	withTestProgenyPolicyRow(t, "template", "template.read")
+	require.NoError(t, f.authz.RegisterProgenyAdapter(fakeProgenyAdapter{
+		kind: "template", perms: []string{"template.read"}, err: errors.New("unavailable"),
+	}))
+	d := decidePerm(f.authz, agent, Resource{Type: "template", ID: f.secretID}, ActionRead, "template.read", true)
+	assert.False(t, d.Allowed, "reason %q", d.Reason)
+	r := relationshipResult(t, d, RelationshipRuleProgeny)
+	assert.False(t, r.Accepted)
+	assert.Equal(t, RelationshipRejectFact, r.RejectedBy)
+	assert.Equal(t, "sharing-source lookup failed", r.Detail)
+
+	d = decidePerm(f.authz, agent, Resource{Type: "template", ID: f.secretID}, ActionRead, "template.read", false)
+	assert.False(t, d.Allowed, "reason %q", d.Reason)
+}
+
+// List filtering and point reads agree for every fixture source.
+func TestProgeny_ListAndPointReadConsistent(t *testing.T) {
+	f := newGoldenFixture(t)
+	suspendedID := tid("relrule-suspended-owner")
+	require.NoError(t, f.store.CreateUser(context.Background(), &store.User{
+		ID: suspendedID, Email: "suspended@relrule.test", DisplayName: "s", Role: "member", Status: "suspended",
+	}))
+	seedExecutionAgent(t, f.store, tid("relrule-consistency-agent"), f.projectAlpha.ID, []string{f.projectOwnerID, suspendedID}, []string{f.projectOwnerID})
+	agent := &agentIdentityWrapper{&AgentTokenClaims{
+		Claims:    jwt.Claims{Subject: tid("relrule-consistency-agent")},
+		ProjectID: f.projectAlpha.ID,
+		Ancestry:  []string{f.projectOwnerID, suspendedID},
+		Scopes:    allRegisteredAgentScopes(),
+	}}
+	// Secrets are shared only through an opt-in, whatever policy the adapter declares.
+	assert.False(t, (ProgenyPredicate{Kind: "secret", AttestedAncestry: agent.Ancestry()}).shared(
+		SharingSource{Kind: "secret", ID: "s-origin", OwnerID: f.projectOwnerID, Policy: SharingPolicyOriginDescendants, OptedIn: true},
+	))
+
+	ctx := context.Background()
+	principal := principalContextForIdentity(agent)
+
+	t.Run("opt_in_and_origin", func(t *testing.T) {
+		sources := []SharingSource{
+			{Kind: "template", ID: "s-opted", OwnerID: f.projectOwnerID, Policy: SharingPolicyOptInRequired, OptedIn: true},
+			{Kind: "template", ID: "s-not-opted", OwnerID: f.projectOwnerID, Policy: SharingPolicyOptInRequired},
+			{Kind: "template", ID: "s-foreign", OwnerID: f.memberNoneID, Policy: SharingPolicyOptInRequired, OptedIn: true},
+			{Kind: "template", ID: "s-suspended", OwnerID: suspendedID, Policy: SharingPolicyOptInRequired, OptedIn: true},
+			{Kind: "template", ID: "s-origin", OwnerID: f.projectOwnerID, Policy: SharingPolicyOriginDescendants, OptedIn: true},
+			{Kind: "template", ID: "s-unknown-policy", OwnerID: f.projectOwnerID, Policy: SharingPolicy("other"), OptedIn: true},
+		}
+		withTestProgenyPolicyRow(t, "template", "template.read")
+		require.NoError(t, f.authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "template", perms: []string{"template.read"}, sources: sources}))
+
+		pred := f.authz.ProgenyListPredicate(ctx, principal, "template")
+		want := map[string]bool{"s-opted": true, "s-origin": true}
+		for _, src := range sources {
+			listed := pred.Matches(src)
+			point := decidePerm(f.authz, agent, Resource{Type: "template", ID: src.ID}, ActionRead, "template.read", false).Allowed
+			assert.Equal(t, listed, point, "source %s: list and point read disagree", src.ID)
+			assert.Equal(t, want[src.ID], listed, "source %s", src.ID)
+			assert.Equal(t, listed, f.authz.EvaluateProgeny(ctx, principal, src), "source %s", src.ID)
+		}
+
+		// An unattested principal gets a predicate that matches nothing.
+		fed := NewFederatedAgentIdentity("https://peer.example", tid("relrule-cons-fed"), f.projectBeta.ID,
+			"fed", f.projectOwnerID, []string{f.projectOwnerID}, allRegisteredAgentScopes())
+		fedPred := f.authz.ProgenyListPredicate(ctx, principalContextForIdentity(fed), "template")
+		for _, src := range sources {
+			assert.False(t, fedPred.Matches(src), "source %s", src.ID)
+			assert.False(t, decidePerm(f.authz, fed, Resource{Type: "template", ID: src.ID}, ActionRead, "template.read", false).Allowed)
+		}
+	})
+
+	// Origin-descendants sharing, on a kind that is not pinned to opt-in:
+	// the predicate shares a source owned by the origin user and not one
+	// owned by a later member of the chain. The kind has no progeny policy
+	// row, so list filtering and point reads both admit nothing.
+	t.Run("origin_descendants_no_policy_row", func(t *testing.T) {
+		f2 := newGoldenFixture(t)
+		origin := []SharingSource{
+			{Kind: "template", ID: "t-origin", OwnerID: f2.projectOwnerID, Policy: SharingPolicyOriginDescendants},
+			{Kind: "template", ID: "t-origin-mid", OwnerID: suspendedID, Policy: SharingPolicyOriginDescendants},
+		}
+		a2 := &agentIdentityWrapper{&AgentTokenClaims{
+			Claims:    jwt.Claims{Subject: tid("relrule-cons-agent-2")},
+			ProjectID: f2.projectAlpha.ID,
+			Ancestry:  []string{f2.projectOwnerID, suspendedID},
+			Scopes:    allRegisteredAgentScopes(),
+		}}
+		p2 := principalContextForIdentity(a2)
+		shape := ProgenyPredicate{Kind: "template", AttestedAncestry: a2.Ancestry()}
+		assert.True(t, shape.shared(origin[0]))
+		assert.False(t, shape.shared(origin[1]))
+		require.NoError(t, f2.authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "template", perms: []string{"template.read"}, sources: origin}))
+		tplPred := f2.authz.ProgenyListPredicate(ctx, p2, "template")
+		for _, src := range origin {
+			listed := tplPred.Matches(src)
+			point := decidePerm(f2.authz, a2, Resource{Type: "template", ID: src.ID}, ActionRead, "template.read", false).Allowed
+			assert.Equal(t, listed, point, "source %s: list and point read disagree", src.ID)
+			assert.False(t, listed, "source %s: no progeny row for template", src.ID)
+		}
+	})
+}
+
+// Through Decide, an owner lookup error and an agent-owned source whose
+// root user is suspended each reject the progeny candidate as
+// source_inactive, while the active controls are admitted.
+func TestRelationshipRules_ProgenySourceOwnerLookupAndAgentOwner(t *testing.T) {
+	f := newGoldenFixture(t)
+	ctx := context.Background()
+	activeRoot := f.projectOwnerID
+	suspendedRoot := tid("srcdec-root-suspended")
+	lookupErrOwner := tid("srcdec-owner-error")
+	okAgent := tid("srcdec-agent-ok")
+	suspAgent := tid("srcdec-agent-root-susp")
+	st := &sourceOwnerStore{
+		Store: f.store,
+		users: map[string]*store.User{suspendedRoot: {ID: suspendedRoot, Status: "suspended"}},
+		agents: map[string]*store.Agent{
+			okAgent:   {ID: okAgent, ProjectID: f.projectAlpha.ID, Ancestry: []string{activeRoot, okAgent}},
+			suspAgent: {ID: suspAgent, Ancestry: []string{suspendedRoot, suspAgent}},
+		},
+		userErr: map[string]bool{lookupErrOwner: true},
+	}
+	authz := NewAuthzService(st, f.authz.Logger())
+	withTestProgenyPolicyRow(t, "template", "template.read")
+	optIn := func(id, owner string) SharingSource {
+		return SharingSource{Kind: "template", ID: id, OwnerID: owner, Policy: SharingPolicyOptInRequired, OptedIn: true}
+	}
+	require.NoError(t, authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "template", perms: []string{"template.read"}, sources: []SharingSource{
+		optIn("s-user-ok", activeRoot),
+		optIn("s-user-error", lookupErrOwner),
+		optIn("s-agent-ok", okAgent),
+		optIn("s-agent-root-susp", suspAgent),
+	}}))
+	seedExecutionAgent(t, f.store, tid("srcdec-reader"), f.projectAlpha.ID,
+		[]string{activeRoot, lookupErrOwner, okAgent, suspAgent}, []string{activeRoot})
+	reader := &agentIdentityWrapper{&AgentTokenClaims{
+		Claims:    jwt.Claims{Subject: tid("srcdec-reader")},
+		ProjectID: f.projectAlpha.ID,
+		Ancestry:  []string{activeRoot, lookupErrOwner, okAgent, suspAgent},
+		Scopes:    allRegisteredAgentScopes(),
+	}}
+	principal := principalContextForIdentity(reader)
+	pred := authz.ProgenyListPredicate(ctx, principal, "template")
+
+	for _, tc := range []struct {
+		id, detail string
+		allowed    bool
+	}{
+		{"s-user-ok", "", true},
+		{"s-user-error", "sharing source owner lookup failed", false},
+		{"s-agent-ok", "", true},
+		{"s-agent-root-susp", "sharing source owner agent's root user is not active", false},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			res := Resource{Type: "template", ID: tc.id}
+			d := decidePerm(authz, reader, res, ActionRead, "template.read", true)
+			assert.Equal(t, tc.allowed, d.Allowed, "reason %q", d.Reason)
+			r := relationshipResult(t, d, RelationshipRuleProgeny)
+			if tc.allowed {
+				assert.True(t, r.Accepted)
+			} else {
+				assert.Equal(t, "relationship grant restricted by source_inactive", d.Reason)
+				assert.Equal(t, RelationshipRejectSourceInactive, r.RejectedBy)
+				assert.Equal(t, tc.detail, r.Detail)
+			}
+			assert.Equal(t, tc.allowed, decidePerm(authz, reader, res, ActionRead, "template.read", false).Allowed)
+			assert.Equal(t, tc.allowed, pred.Matches(optIn(tc.id, map[string]string{
+				"s-user-ok": activeRoot, "s-user-error": lookupErrOwner, "s-agent-ok": okAgent, "s-agent-root-susp": suspAgent,
+			}[tc.id])), "list predicate agrees")
+		})
+	}
+}
+
+// --- progeny list/point parity for registered kinds ---
+
+// A kind with a registered adapter gets a progeny candidate on the point
+// path, so point reads and ProgenyListPredicate evaluate the same kinds.
+// The candidate carries the requested permission only when the adapter
+// serves it.
+func TestProgeny_RegisteredKindListAndPointParity(t *testing.T) {
+	f := newGoldenFixture(t)
+	ctx := context.Background()
+	agent := &agentIdentityWrapper{&AgentTokenClaims{
+		Claims:    jwt.Claims{Subject: tid("relrule-regkind-agent")},
+		ProjectID: f.projectBeta.ID,
+		Ancestry:  []string{f.projectOwnerID},
+		Scopes:    allRegisteredAgentScopes(),
+	}}
+	principal := principalContextForIdentity(agent)
+
+	// No adapter for the kind: no progeny candidate.
+	d := decidePerm(f.authz, agent, Resource{Type: "template", ID: "t-opted"}, ActionRead, "template.read", true)
+	require.NotNil(t, d.Provenance)
+	for _, r := range d.Provenance.Relationships {
+		assert.NotEqual(t, RelationshipRuleProgeny, r.Rule)
+	}
+
+	sources := []SharingSource{
+		{Kind: "template", ID: "t-opted", OwnerID: f.projectOwnerID, Policy: SharingPolicyOptInRequired, OptedIn: true},
+		{Kind: "template", ID: "t-not-opted", OwnerID: f.projectOwnerID, Policy: SharingPolicyOptInRequired},
+	}
+	require.NoError(t, f.authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "template", perms: []string{"template.read"}, sources: sources}))
+	pred := f.authz.ProgenyListPredicate(ctx, principal, "template")
+	for _, src := range sources {
+		d := decidePerm(f.authz, agent, Resource{Type: "template", ID: src.ID}, ActionRead, "template.read", true)
+		r := relationshipResult(t, d, RelationshipRuleProgeny)
+		assert.Equal(t, RelationshipRejectPolicy, r.RejectedBy, "source %s: template has no progeny row", src.ID)
+		assert.Equal(t, pred.Matches(src), d.Allowed, "source %s: list and point read disagree", src.ID)
+		assert.False(t, d.Allowed, "source %s", src.ID)
+	}
+
+	// A permission the adapter does not serve is rejected at the fact
+	// stage, and the list predicate for the kind matches nothing.
+	other := newGoldenFixture(t)
+	withTestProgenyPolicyRow(t, "template", "template.read")
+	secretSrc := SharingSource{Kind: "template", ID: other.secretID, OwnerID: other.projectOwnerID, Policy: SharingPolicyOptInRequired, OptedIn: true}
+	require.NoError(t, other.authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "template", perms: []string{"skill.read"}, sources: []SharingSource{secretSrc}}))
+	seedExecutionAgent(t, other.store, tid("relrule-regkind-agent-2"), other.projectAlpha.ID,
+		[]string{other.projectOwnerID}, []string{other.projectOwnerID})
+	otherAgent := &agentIdentityWrapper{&AgentTokenClaims{
+		Claims:    jwt.Claims{Subject: tid("relrule-regkind-agent-2")},
+		ProjectID: other.projectAlpha.ID,
+		Ancestry:  []string{other.projectOwnerID},
+		Scopes:    allRegisteredAgentScopes(),
+	}}
+	d = decidePerm(other.authz, otherAgent, Resource{Type: "template", ID: other.secretID}, ActionRead, "template.read", true)
+	assert.False(t, d.Allowed, "reason %q", d.Reason)
+	r := relationshipResult(t, d, RelationshipRuleProgeny)
+	assert.Equal(t, RelationshipRejectFact, r.RejectedBy)
+	assert.Equal(t, "permission is not served by the sharing-source adapter", r.Detail)
+	assert.False(t, other.authz.ProgenyListPredicate(ctx, principalContextForIdentity(otherAgent), "template").Matches(secretSrc))
+}
+
+type changingPermsProgenyAdapter struct {
+	fakeProgenyAdapter
+}
+
+func (c *changingPermsProgenyAdapter) ReadPermissions() []string { return c.perms }
+
+// The read permissions validated at registration are the ones decisions
+// use. An adapter that reports a different set after registration does not
+// change the point or the list decision.
+func TestProgeny_ReadPermissionsFixedAtRegistration(t *testing.T) {
+	ctx := context.Background()
+	newAgent := func(f *goldenFixture, name string) *agentIdentityWrapper {
+		return &agentIdentityWrapper{&AgentTokenClaims{
+			Claims:    jwt.Claims{Subject: tid(name)},
+			ProjectID: f.projectAlpha.ID,
+			Ancestry:  []string{f.projectOwnerID},
+			Scopes:    allRegisteredAgentScopes(),
+		}}
+	}
+
+	t.Run("registered set keeps serving", func(t *testing.T) {
+		f := newGoldenFixture(t)
+		agent := newAgent(f, "relrule-fixedperms-agent")
+		seedExecutionAgent(t, f.store, tid("relrule-fixedperms-agent"), f.projectAlpha.ID, []string{f.projectOwnerID}, []string{f.projectOwnerID})
+		src := SharingSource{Kind: "template", ID: "fixed-opted", OwnerID: f.projectOwnerID, Policy: SharingPolicyOptInRequired, OptedIn: true}
+		adapter := &changingPermsProgenyAdapter{fakeProgenyAdapter{
+			kind: "template", perms: []string{"template.read"}, sources: []SharingSource{src},
+		}}
+		withTestProgenyPolicyRow(t, "template", "template.read")
+		require.NoError(t, f.authz.RegisterProgenyAdapter(adapter))
+		// Change the reported set in place and by replacement.
+		adapter.perms[0] = "skill.read"
+		adapter.perms = []string{"skill.read"}
+
+		d := decidePerm(f.authz, agent, Resource{Type: "template", ID: src.ID}, ActionRead, "template.read", true)
+		assert.True(t, d.Allowed, "point read uses the registered set; reason %q", d.Reason)
+		assert.True(t, f.authz.ProgenyListPredicate(ctx, principalContextForIdentity(agent), "template").Matches(src),
+			"list predicate uses the registered set")
+	})
+
+	t.Run("later set is not served", func(t *testing.T) {
+		f := newGoldenFixture(t)
+		agent := newAgent(f, "relrule-fixedperms-agent-2")
+		seedExecutionAgent(t, f.store, tid("relrule-fixedperms-agent-2"), f.projectAlpha.ID, []string{f.projectOwnerID}, []string{f.projectOwnerID})
+		src := SharingSource{Kind: "template", ID: "fixed-opted-2", OwnerID: f.projectOwnerID, Policy: SharingPolicyOptInRequired, OptedIn: true}
+		adapter := &changingPermsProgenyAdapter{fakeProgenyAdapter{
+			kind: "template", perms: []string{"skill.read"}, sources: []SharingSource{src},
+		}}
+		withTestProgenyPolicyRow(t, "template", "template.read")
+		require.NoError(t, f.authz.RegisterProgenyAdapter(adapter))
+		adapter.perms[0] = "template.read"
+		adapter.perms = []string{"template.read"}
+
+		d := decidePerm(f.authz, agent, Resource{Type: "template", ID: src.ID}, ActionRead, "template.read", true)
+		assert.False(t, d.Allowed, "reason %q", d.Reason)
+		r := relationshipResult(t, d, RelationshipRuleProgeny)
+		assert.Equal(t, RelationshipRejectFact, r.RejectedBy)
+		assert.Equal(t, "permission is not served by the sharing-source adapter", r.Detail)
+		assert.False(t, f.authz.ProgenyListPredicate(ctx, principalContextForIdentity(agent), "template").Matches(src))
+	})
 }

@@ -570,7 +570,7 @@ func TestAdditiveCeilingOptionalRoleScope_NoDelegation403OrWidening(t *testing.T
 	deploy := withholdRoleScopesForTest(t, addedScope)
 
 	f := newChainFixture(t, "additive-optional")
-	f.srv.authzService.mintDevAuthOverride = false
+	f.srv.setTestMintDevAuthOverride(false)
 	ctx := context.Background()
 
 	// Pre-deploy binary: session user creates coord (principal ceiling), and

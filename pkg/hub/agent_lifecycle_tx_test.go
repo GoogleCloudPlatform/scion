@@ -554,7 +554,7 @@ func TestReincarnateOverCeilingForbidden(t *testing.T) {
 	})
 	// Without the dev-auth mint override the requester's coverage is its
 	// stored role, none, which does not cover baseline's project:read.
-	srv.authzService.mintDevAuthOverride = false
+	srv.setTestMintDevAuthOverride(false)
 
 	for _, dryRun := range []bool{true, false} {
 		rec := httptest.NewRecorder()

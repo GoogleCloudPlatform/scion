@@ -223,7 +223,7 @@ func TestLegacyAdoptedSecretUseFallback_Predicate(t *testing.T) {
 
 	t.Run("lookup error", func(t *testing.T) {
 		e := cohortEdge(AgentRoleBaseline)
-		failing := &AuthzService{store: &lafAdoptionErrStore{Store: mf.Store}}
+		failing := NewAuthzService(&lafAdoptionErrStore{Store: mf.Store}, nil)
 		fb, err := failing.legacyAdoptedSecretUseFallback(ctx, agent, e, 0)
 		require.Error(t, err)
 		assert.Nil(t, fb)
@@ -248,7 +248,7 @@ func newLAFFixture(t *testing.T, name string) *lafFixture {
 	sdShareOwnerSecrets(t, base.Server.secretBackend, base.UserID)
 	// Model production: the test server's dev-auth mint override raises
 	// every agent token to the full role's scopes.
-	base.Server.authzService.mintDevAuthOverride = false
+	base.Server.setTestMintDevAuthOverride(false)
 	return &lafFixture{sdFixture: &sdFixture{userScopeCeilingFixture: base, disp: sdDispatcher(base.Server, base.Store)}}
 }
 
@@ -350,7 +350,7 @@ func TestLegacyAdoptedFallback_CohortDeliversOwnerSecrets(t *testing.T) {
 	}{{b, "adopted_baseline"}, {r, "adopted_readonly"}} {
 		d := f.ceiling(t, tc.id, sdAlwaysKey)
 		require.True(t, d.Allowed, "the ceiling allows the owner's secret under the fallback; reason %q", d.Reason)
-		require.NotNil(t, d.legacyFallback)
+		require.NotNil(t, d.LegacyFallback())
 		assertCohortDelivery(t, f.delivery(t, tc.id), tc.cohort)
 		assert.Contains(t, log.String(), "cohort="+tc.cohort)
 	}
@@ -369,7 +369,7 @@ func TestLegacyAdoptedFallback_FullAdoptedNotCounted(t *testing.T) {
 	before := f.Server.authzService.LegacyAdoptedFallbackUses()
 	d := f.ceiling(t, full, sdAlwaysKey)
 	require.True(t, d.Allowed, d.Reason)
-	assert.Nil(t, d.legacyFallback)
+	assert.Nil(t, d.LegacyFallback())
 	got := f.delivery(t, full)
 	assert.True(t, got.start && got.restart && got.read && got.list, "a full adopted agent keeps every path: %+v", got)
 	assert.Equal(t, before, f.Server.authzService.LegacyAdoptedFallbackUses())
@@ -471,7 +471,7 @@ func TestLegacyAdoptedFallback_OnlyOwnersOwnSecrets(t *testing.T) {
 	ident := newFullAgentIdentity(b, f.ProjectID, agent.Ancestry, nil)
 	d := f.Server.authzService.EvaluateUserSecretParentCeiling(context.Background(), ident, userSecretResource(meta.ID, meta.ScopeID))
 	require.False(t, d.Allowed)
-	assert.Nil(t, d.legacyFallback)
+	assert.Nil(t, d.LegacyFallback())
 	assert.False(t, f.read(t, b, f.token(t, b), "LAF_FOREIGN_AUTHOR"))
 	_, keys := f.listKeys(t, b, f.token(t, b), "user")
 	assert.NotContains(t, keys, "LAF_FOREIGN_AUTHOR")
@@ -502,8 +502,8 @@ func TestLegacyAdoptedFallback_MixedRoleCohorts(t *testing.T) {
 		require.Equal(t, lafV1(t, AgentRole(tc.rowRole), false), edges[0].EffectCeiling.PermissionIDs, "adoption ceilings at the lower role's row")
 		d := f.ceiling(t, tc.id, sdAlwaysKey)
 		require.True(t, d.Allowed, d.Reason)
-		require.NotNil(t, d.legacyFallback)
-		assert.Equal(t, tc.rowRole, d.legacyFallback.Role)
+		require.NotNil(t, d.LegacyFallback())
+		assert.Equal(t, tc.rowRole, d.LegacyFallback().Role)
 		assertCohortDelivery(t, f.delivery(t, tc.id), tc.edgeRole+" at "+tc.rowRole)
 		assert.Contains(t, log.String(), "cohort=adopted_"+tc.rowRole)
 	}

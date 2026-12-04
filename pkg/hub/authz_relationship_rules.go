@@ -144,6 +144,17 @@ type relationshipCandidate struct {
 	decision Decision
 }
 
+// Rule returns the relationship rule identifier for c.
+func (c relationshipCandidate) Rule() RelationshipRuleID { return c.rule }
+
+// HasFact reports whether c carries a stage-3 fact resolver.
+func (c relationshipCandidate) HasFact() bool { return c.fact != nil }
+
+// EvalFact invokes c's stage-3 fact resolver.
+func (c relationshipCandidate) EvalFact(ctx context.Context) (*SharingSource, bool, string, error) {
+	return c.fact(ctx)
+}
+
 // relationshipOutcome is the result of evaluating all candidates.
 type relationshipOutcome struct {
 	results  []RelationshipCandidateResult
@@ -160,6 +171,15 @@ type relationshipOutcome struct {
 	// resulting deny as DenyCauseResolutionError.
 	lookupFault bool
 }
+
+// Results returns the per-candidate relationship evaluation results.
+func (o relationshipOutcome) Results() []RelationshipCandidateResult { return o.results }
+
+// Accepted returns the winning allow decision, if any.
+func (o relationshipOutcome) Accepted() *Decision { return o.accepted }
+
+// RestrictedBy returns the first restriction rejection kind, if any.
+func (o relationshipOutcome) RestrictedBy() string { return o.restrictedBy }
 
 // relationshipProjectAccess enables the project-access stage (2c) for one
 // evaluation and carries the admission memo. A nil

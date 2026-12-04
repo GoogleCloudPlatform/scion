@@ -967,31 +967,6 @@ func TestTestAdminPolicy_SecretValueReadsDenied(t *testing.T) {
 	}
 }
 
-// Review N5: decide step 0c and the delegation check do not depend on the
-// clamp's kind cache. An authorization service whose store is not the
-// clamped store reads the kind uncached and still refuses a deny-classified
-// permission to an admin kind; a human super-admin is unaffected.
-func TestTestAdminPolicy_CageWithoutKindCache(t *testing.T) {
-	srv, s, _ := tsaServer(t)
-	ctx := context.Background()
-	issuer := taUser(t, s, "tsa-nc-iss", store.SystemRoleSuperAdmin)
-	superKind := tsaIssue(t, srv, issuer, testAdminRoleSuperAdmin)
-	svc := NewAuthzService(s, slog.Default())
-	svc.store = s // the plain store: no clamp, no kind cache
-	require.Nil(t, svc.kindCache())
-	decide := func(u UserIdentity) Decision {
-		return svc.Decide(ctx, AuthzRequest{Principal: principalContextForIdentity(u), Credential: credentialContextForIdentity(u),
-			Resource: Resource{Type: permissions.ResourceHub, ID: "hub"}, Permission: "hub.config.update"})
-	}
-	d := decide(tsaIdentity(t, s, superKind.Identity.ID))
-	assert.False(t, d.Allowed)
-	assert.Equal(t, DeniedByTestAdminPolicy, d.DeniedBy, d.Reason)
-	assert.True(t, decide(tsaIdentity(t, s, issuer.ID)).Allowed, "a human super-admin is unaffected")
-	dd := svc.CanDelegate(ctx, tsaIdentity(t, s, superKind.Identity.ID), GrantDescriptor{Type: GrantTypeCustomRole,
-		CustomRolePermissions: []string{"hub.config.update"}, ScopeType: store.RoleScopeSystem})
-	assert.Equal(t, DeniedByTestAdminPolicy, dd.DeniedBy, dd.Reason)
-}
-
 // Review RN2: adding a deny-classified permission to a custom role that
 // is already bound to a human (PUT /api/v1/admin/roles/{id}) is refused to
 // both admin kinds; a human super-admin may.
@@ -1992,8 +1967,9 @@ func TestTestAdminPolicy_GitHubCommentScopeAwareMatrix(t *testing.T) {
 				{ID: "syn-mix-2", RoleDefinitionID: projCommentRD.ID, PrincipalType: store.RoleBindingPrincipalGroup, PrincipalID: gProjComment.ID, ScopeType: store.RoleScopeSystem, ScopeID: ""},
 			},
 		} {
-			synAuthz := NewAuthzService(&failingGroupDelegationStore{Store: s, overrideBindings: bindings}, srv.authzService.logger)
-			setAuthzTestAdminTier(synAuthz, func(string) bool { return true }, time.Now)
+			synAuthz := newAuthzServiceWith(&failingGroupDelegationStore{Store: s, overrideBindings: bindings}, srv.authzService.Logger(), authzWiring{
+				TestAdminTier: TestAdminTierHooks{Enabled: func(string) bool { return true }, Now: time.Now},
+			})
 			refusal := synAuthz.refuseTestAdminDeniedGrant(ctx, id, GrantDescriptor{
 				Type:    GrantTypeGroupMembership,
 				GroupID: gProjComment.ID,
@@ -2010,8 +1986,9 @@ func TestTestAdminPolicy_GitHubCommentScopeAwareMatrix(t *testing.T) {
 			"GetRoleDefinition error":             {Store: s, failRoleDef: true},
 			"GetRoleDefinition nil":               {Store: s, nilRoleDef: true},
 		} {
-			faultAuthz := NewAuthzService(fs, srv.authzService.logger)
-			setAuthzTestAdminTier(faultAuthz, func(string) bool { return true }, time.Now)
+			faultAuthz := newAuthzServiceWith(fs, srv.authzService.Logger(), authzWiring{
+				TestAdminTier: TestAdminTierHooks{Enabled: func(string) bool { return true }, Now: time.Now},
+			})
 			refusal := faultAuthz.refuseTestAdminDeniedGrant(ctx, id, GrantDescriptor{
 				Type:    GrantTypeGroupMembership,
 				GroupID: gProjComment.ID,

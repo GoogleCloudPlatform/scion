@@ -56,7 +56,7 @@ func TestDecisionAuditRemoval_NoPersistence(t *testing.T) {
 			require.True(t, delegated.Allowed, delegated.Reason)
 			// Decisions go only to the in-memory decision logger, never to a
 			// store table.
-			require.Same(t, srv.decisionAuditLogger, srv.authzService.decisionAuditEmitter)
+			require.Same(t, srv.decisionAuditLogger, srv.authzService.DecisionAuditEmitter())
 			requireNoDecisionPersistenceTable(t, cs)
 			require.NoError(t, srv.Shutdown(ctx))
 			srv.authzService.Decide(ctx, AuthzRequest{})

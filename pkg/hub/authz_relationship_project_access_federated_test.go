@@ -50,10 +50,10 @@ func installAgentOwnerOverride(t *testing.T, srv *Server) *agentOwnerOverrideSto
 	origSrv := srv.store
 	srv.store = newAgentOwnerOverrideStore(origSrv, mu, owners).asStore()
 	t.Cleanup(func() { srv.store = origSrv })
-	origAuthz := srv.authzService.store
+	origAuthz := srv.authzService.Store()
 	override := newAgentOwnerOverrideStore(origAuthz, mu, owners)
-	srv.authzService.store = override.asStore()
-	t.Cleanup(func() { srv.authzService.store = origAuthz })
+	srv.setTestAuthzStore(override.asStore())
+	t.Cleanup(func() { srv.setTestAuthzStore(origAuthz) })
 	return override
 }
 
@@ -176,7 +176,7 @@ func TestRelationshipProjectAccess_Federated(t *testing.T) {
 				require.Error(t, err, "scope %q", c.ScopeType)
 				assert.True(t, isProjectAccessLookupFault(err))
 				assert.False(t, adm.Admitted)
-				_, cached := memo.get(projectAdmissionCacheKey{principalKind: PrincipalKindFederatedUser, principalID: fed.ID(), projectID: f.projectID, permissionID: "agent.attach", class: ProjectTargetClass{ResourceType: "agent"}})
+				_, cached := memo.get(newProjectAdmissionCacheKey(PrincipalKindFederatedUser, fed.ID(), f.projectID, "agent.attach", ProjectTargetClass{ResourceType: "agent"}))
 				assert.False(t, cached, "a fault is never memoized")
 			}
 		})

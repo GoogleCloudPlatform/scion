@@ -64,6 +64,10 @@ var errAuthzInputsOutOfOrder = errors.New("authz input handle: dependency not lo
 // always land in the same entry, and different principals never collide.
 type principalKey struct{ normType, id string }
 
+func newPrincipalKey(normType, id string) principalKey {
+	return principalKey{normType: normType, id: id}
+}
+
 // memoEntry holds one principal's memoized, UNFILTERED authorization inputs:
 // the full closure from authorizationPrincipals, the bindings for exactly
 // that closure with (nil, nil) scope filters, and the role definitions for
@@ -84,6 +88,60 @@ type memoEntry struct {
 
 	roleDefs   map[string]*RolePermissions
 	roleDefsOK bool
+}
+
+// Refs returns the memoized principal closure and whether it has been populated.
+func (e *memoEntry) Refs() ([]store.PrincipalRef, bool) {
+	if e == nil {
+		return nil, false
+	}
+	return e.refs, e.refsOK
+}
+
+// Bindings returns the memoized unfiltered role bindings and whether they have
+// been populated.
+func (e *memoEntry) Bindings() ([]*store.RoleBinding, bool) {
+	if e == nil {
+		return nil, false
+	}
+	return e.bindings, e.bindingsOK
+}
+
+// RoleDefs returns the memoized role definitions map and whether it has been
+// populated.
+func (e *memoEntry) RoleDefs() (map[string]*RolePermissions, bool) {
+	if e == nil {
+		return nil, false
+	}
+	return e.roleDefs, e.roleDefsOK
+}
+
+// EdgesSnapshot returns a shallow copy of the memoized delegation edges map.
+func (m *authzInputMemo) EdgesSnapshot() map[string][]*store.DelegationEdge {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[string][]*store.DelegationEdge, len(m.edges))
+	for k, v := range m.edges {
+		out[k] = v
+	}
+	return out
+}
+
+// ConstraintsSnapshot returns the memoized access-constraint slice and whether
+// the slot has been loaded.
+func (m *authzInputMemo) ConstraintsSnapshot() ([]*store.AccessConstraint, bool) {
+	if m == nil {
+		return nil, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.constraints == nil {
+		return nil, false
+	}
+	return *m.constraints, true
 }
 
 // indexedBinding pairs a role binding with its original index in
@@ -524,7 +582,7 @@ type principalInputs struct {
 func (a *AuthzService) inputsFor(ctx context.Context, identity Identity) *principalInputs {
 	h := &principalInputs{ctx: ctx, identity: identity, a: a}
 	if identity != nil {
-		h.key = principalKey{normType: NormalizePrincipalType(identity.Type()), id: identity.ID()}
+		h.key = newPrincipalKey(NormalizePrincipalType(identity.Type()), identity.ID())
 	}
 	h.memo = authzInputMemoFromContext(ctx)
 	return h
@@ -542,7 +600,7 @@ func (a *AuthzService) inputsForPrincipal(ctx context.Context, principal Princip
 		return nil
 	}
 	h := a.inputsFor(ctx, principal.Identity)
-	want := principalKey{normType: NormalizePrincipalType(string(principal.Kind)), id: principal.ID}
+	want := newPrincipalKey(NormalizePrincipalType(string(principal.Kind)), principal.ID)
 	if h.key != want || !h.memoEligible() {
 		return nil
 	}

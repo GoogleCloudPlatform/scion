@@ -2437,25 +2437,27 @@ func TestParity_X3_Immutability(t *testing.T) {
 
 	memo := authzInputMemoFromContext(ctx)
 	require.NotNil(t, memo)
-	key := principalKey{normType: "agent", id: f.agentID}
+	key := newPrincipalKey("agent", f.agentID)
 	entry := memo.entryFor(key)
-	require.True(t, entry.roleDefsOK)
-	require.NotEmpty(t, entry.roleDefs, "the fixture must produce a non-empty stored roleDefs map (via x3-real-role above), or the mutation checks below are vacuous on an empty map")
+	storedRoleDefs, roleDefsOK := entry.RoleDefs()
+	require.True(t, roleDefsOK)
+	require.NotEmpty(t, storedRoleDefs, "the fixture must produce a non-empty stored roleDefs map (via x3-real-role above), or the mutation checks below are vacuous on an empty map")
 
 	// Map-IDENTITY check. Unlike "delete a key, compare lengths," this
 	// works even on an EMPTY map, because it compares the map header's
 	// pointer value directly: if the clone were dropped from BOTH
 	// RoleDefs() return paths, rd0 would BE entry.roleDefs — the exact
 	// same backing map, same pointer — regardless of how many keys it has.
-	assert.NotEqual(t, reflect.ValueOf(entry.roleDefs).Pointer(), reflect.ValueOf(rd0).Pointer(),
+	assert.NotEqual(t, reflect.ValueOf(storedRoleDefs).Pointer(), reflect.ValueOf(rd0).Pointer(),
 		"the MISS path's RoleDefs() must return a DIFFERENT map (a clone), not the stored map itself")
 
-	before0 := len(entry.roleDefs)
+	before0 := len(storedRoleDefs)
 	for id := range rd0 {
 		delete(rd0, id)
 		break
 	}
-	assert.Equal(t, before0, len(entry.roleDefs), "the MISS path's RoleDefs() must also return a clone; mutating it must not affect the stored map")
+	storedRoleDefs, _ = entry.RoleDefs()
+	assert.Equal(t, before0, len(storedRoleDefs), "the MISS path's RoleDefs() must also return a clone; mutating it must not affect the stored map")
 
 	// Decision 2 (conceptually): a hit handle reads the same entry.
 	in1 := authz.inputsFor(ctx, f.agent)
@@ -2466,17 +2468,19 @@ func TestParity_X3_Immutability(t *testing.T) {
 	rd1, err := in1.RoleDefs() // HIT
 	require.NoError(t, err)
 
-	assert.NotEqual(t, reflect.ValueOf(entry.roleDefs).Pointer(), reflect.ValueOf(rd1).Pointer(),
+	storedRoleDefs, _ = entry.RoleDefs()
+	assert.NotEqual(t, reflect.ValueOf(storedRoleDefs).Pointer(), reflect.ValueOf(rd1).Pointer(),
 		"the HIT path's RoleDefs() must return a DIFFERENT map (a clone), not the stored map itself")
 	assert.NotEqual(t, reflect.ValueOf(rd0).Pointer(), reflect.ValueOf(rd1).Pointer(),
 		"two separate RoleDefs() calls must return two SEPARATE clones, not the same map handed out twice")
 
-	before1 := len(entry.roleDefs)
+	before1 := len(storedRoleDefs)
 	for id := range rd1 {
 		delete(rd1, id)
 		break
 	}
-	assert.Equal(t, before1, len(entry.roleDefs), "the HIT path's RoleDefs() must also return a clone; mutating it must not affect the stored map")
+	storedRoleDefs, _ = entry.RoleDefs()
+	assert.Equal(t, before1, len(storedRoleDefs), "the HIT path's RoleDefs() must also return a clone; mutating it must not affect the stored map")
 
 	// Deep-copy the *RolePermissions POINTEE and its Permissions map, not
 	// just the pointer — the same class of hazard as the bindings/edges/
@@ -2507,7 +2511,7 @@ func TestParity_X3_Immutability(t *testing.T) {
 		}
 		return out
 	}
-	roleDefsBeforeDecide := deepCopyRoleDefs(entry.roleDefs)
+	roleDefsBeforeDecide := deepCopyRoleDefs(storedRoleDefs)
 
 	// append(nil, emptySlice...) collapses a non-nil-but-empty slice back to
 	// nil (nothing to append), which would make an "unchanged" comparison
@@ -2591,19 +2595,20 @@ func TestParity_X3_Immutability(t *testing.T) {
 	// unrelated one.
 	assert.Equal(t, "agent-jwt-scope", popDecision.MatchedGrant, "the populating memo-ctx decision's MatchedGrant must be the 5b synthetic grant, exactly like the context.Background() explain call above")
 
-	refsSnapshot := copyRefs(entry.refs)
-	bindingsSnapshot := deepCopyBindings(entry.bindings)
-	memo.mu.Lock()
-	edgesSnapshot := make(map[string][]*store.DelegationEdge, len(memo.edges))
-	for k, v := range memo.edges {
+	storedRefs, _ := entry.Refs()
+	storedBindings, _ := entry.Bindings()
+	refsSnapshot := copyRefs(storedRefs)
+	bindingsSnapshot := deepCopyBindings(storedBindings)
+	edgesNow := memo.EdgesSnapshot()
+	edgesSnapshot := make(map[string][]*store.DelegationEdge, len(edgesNow))
+	for k, v := range edgesNow {
 		edgesSnapshot[k] = deepCopyEdges(v)
 	}
 	var constraintsSnapshot []*store.AccessConstraint
-	constraintsWereLoaded := memo.constraints != nil
+	rawConstraints, constraintsWereLoaded := memo.ConstraintsSnapshot()
 	if constraintsWereLoaded {
-		constraintsSnapshot = deepCopyConstraints(*memo.constraints)
+		constraintsSnapshot = deepCopyConstraints(rawConstraints)
 	}
-	memo.mu.Unlock()
 
 	// The snapshots above must be non-empty, or the "unchanged after
 	// further decisions" checks at the end of this test are vacuous —
@@ -2651,20 +2656,23 @@ func TestParity_X3_Immutability(t *testing.T) {
 	// the stronger of the two checks (it also catches any OTHER stored-map
 	// mutation, not just a "synthetic" substring), but both are kept: the
 	// substring check gives a readable failure naming the exact leaked key.
-	for id, rp := range entry.roleDefs {
+	storedRoleDefsAfter, _ := entry.RoleDefs()
+	for id, rp := range storedRoleDefsAfter {
 		assert.NotContains(t, id, "synthetic", "stored roleDefs must not contain a synthetic role id %q: %+v", id, rp)
 	}
-	assert.Equal(t, roleDefsBeforeDecide, entry.roleDefs, "stored roleDefs must be unchanged after the memo-ctx decisions above (including one on the skill resource, which exercises the 5b2 synthetic-role path) — if this fails, decide's synthetic-role write escaped its own local clone into the memo's stored map")
+	assert.Equal(t, roleDefsBeforeDecide, storedRoleDefsAfter, "stored roleDefs must be unchanged after the memo-ctx decisions above (including one on the skill resource, which exercises the 5b2 synthetic-role path) — if this fails, decide's synthetic-role write escaped its own local clone into the memo's stored map")
 
-	assert.Equal(t, refsSnapshot, entry.refs, "stored refs must be unchanged after further decisions")
-	assert.Equal(t, bindingsSnapshot, entry.bindings, "stored bindings must be unchanged after further decisions")
-	memo.mu.Lock()
+	storedRefsAfter, _ := entry.Refs()
+	storedBindingsAfter, _ := entry.Bindings()
+	assert.Equal(t, refsSnapshot, storedRefsAfter, "stored refs must be unchanged after further decisions")
+	assert.Equal(t, bindingsSnapshot, storedBindingsAfter, "stored bindings must be unchanged after further decisions")
+	edgesAfter := memo.EdgesSnapshot()
 	for k, v := range edgesSnapshot {
-		assert.Equal(t, v, memo.edges[k], "stored edges for %q must be unchanged after further decisions", k)
+		assert.Equal(t, v, edgesAfter[k], "stored edges for %q must be unchanged after further decisions", k)
 	}
-	require.NotNil(t, memo.constraints)
-	assert.Equal(t, constraintsSnapshot, *memo.constraints, "stored constraint rows must be unchanged after further decisions")
-	memo.mu.Unlock()
+	constraintsAfter, constraintsLoadedAfter := memo.ConstraintsSnapshot()
+	require.True(t, constraintsLoadedAfter)
+	assert.Equal(t, constraintsSnapshot, constraintsAfter, "stored constraint rows must be unchanged after further decisions")
 }
 
 // =============================================================================
@@ -3068,12 +3076,13 @@ func TestParity_X2c_DeterministicLostRace(t *testing.T) {
 			require.NoError(t, err)
 
 			memo := authzInputMemoFromContext(mctx)
-			key := principalKey{normType: "user", id: f.userID}
+			key := newPrincipalKey("user", f.userID)
 			entry := memo.entryFor(key)
-			require.True(t, entry.refsOK)
+			entryRefs, refsOK := entry.Refs()
+			require.True(t, refsOK)
 			// The entry must hold A's refs (the real group), not B's.
 			var entryHasGroupB bool
-			for _, r := range entry.refs {
+			for _, r := range entryRefs {
 				if r.ID == groupB.ID {
 					entryHasGroupB = true
 				}

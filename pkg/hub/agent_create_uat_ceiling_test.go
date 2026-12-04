@@ -182,7 +182,7 @@ func TestUATMinimalCeilingCapsToBaseline(t *testing.T) {
 	// Without the dev-auth mint override, the child's first token carries
 	// exactly the baseline scopes: project:read and the four self operations.
 	m := &mintFixture{srv: f.srv, store: f.store, projectID: f.proj.ID}
-	f.srv.authzService.mintDevAuthOverride = false
+	f.srv.setTestMintDevAuthOverride(false)
 	token, err := f.srv.issueAgentTokenForTest(context.Background(), agent)
 	require.NoError(t, err)
 	baseline := []AgentTokenScope{
@@ -210,7 +210,7 @@ func TestUATMinimalCeilingCapsToBaseline(t *testing.T) {
 
 	// With the dev-auth mint override, the role is raised to full before the
 	// ceiling filter, so the first mint equals the refreshed set.
-	f.srv.authzService.mintDevAuthOverride = true
+	f.srv.setTestMintDevAuthOverride(true)
 	agent.AppliedConfig.AgentRole = string(AgentRoleBaseline)
 	require.NoError(t, f.store.UpdateAgent(context.Background(), agent))
 	devToken, err := f.srv.issueAgentTokenForTest(context.Background(), agent)

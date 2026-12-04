@@ -251,7 +251,7 @@ func TestSpaceMembers_CancelledContextStopsAttachChecks(t *testing.T) {
 		}
 	}
 	srv.store = wrapped.asStore()
-	srv.authzService.store = wrapped.asStore()
+	srv.setTestAuthzStore(wrapped.asStore())
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/chat/spaces/"+proj.ID+"/members", nil).WithContext(ctx)
 	req.Header.Set("Authorization", "Bearer "+testDevToken)

@@ -190,12 +190,12 @@ func (s *standingFaultStore) ListRoleBindingsForPrincipals(ctx context.Context, 
 func installStandingFaults(t *testing.T, f *msFixture) *standingFaultStore {
 	t.Helper()
 	fs := &standingFaultStore{Store: f.s}
-	origSrv, origAuthz := f.srv.store, f.srv.authzService.store
+	origSrv, origAuthz := f.srv.store, f.srv.authzService.Store()
 	f.srv.store = fs
-	f.srv.authzService.store = fs
+	f.srv.setTestAuthzStore(fs)
 	t.Cleanup(func() {
 		f.srv.store = origSrv
-		f.srv.authzService.store = origAuthz
+		f.srv.setTestAuthzStore(origAuthz)
 	})
 	return fs
 }

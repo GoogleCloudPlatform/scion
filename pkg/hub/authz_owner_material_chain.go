@@ -59,6 +59,14 @@ type ownerChainVerdict struct {
 	reason         string // withhold reason, or legacy cohort
 }
 
+func newOwnerChainVerdict(outcome ownerChainOutcome, terminalUserID, reason string) ownerChainVerdict {
+	return ownerChainVerdict{outcome: outcome, terminalUserID: terminalUserID, reason: reason}
+}
+
+func (v ownerChainVerdict) Outcome() ownerChainOutcome { return v.outcome }
+func (v ownerChainVerdict) TerminalUserID() string     { return v.terminalUserID }
+func (v ownerChainVerdict) Reason() string             { return v.reason }
+
 // ownerChainVerdictObserver is a test seam: when it holds a function, that
 // function is called with the agent ID each time ownerChainVerdict follows
 // a chain. Only tests store one; it is empty in production. It is atomic so
@@ -159,6 +167,17 @@ type ownerChainMemo struct {
 	userChains map[string]userSecretChain
 }
 
+// Verdict returns the memoized owner-chain verdict for agentID, if present.
+func (m *ownerChainMemo) Verdict(agentID string) (ownerChainVerdict, bool) {
+	if m == nil {
+		return ownerChainVerdict{}, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.verdicts[agentID]
+	return v, ok
+}
+
 // withOwnerChainMemo returns ctx with a verdict memo for one dispatch, or
 // ctx itself when it already carries one (a nested dispatch call).
 func withOwnerChainMemo(ctx context.Context) context.Context {
@@ -221,6 +240,10 @@ type ownerRowOutcome struct {
 	reason  string
 }
 
+func (o ownerRowOutcome) Deliver() bool   { return o.deliver }
+func (o ownerRowOutcome) Outcome() string { return o.outcome }
+func (o ownerRowOutcome) Reason() string  { return o.reason }
+
 // ownerChainCheck applies the rule to one agent's rows. The verdict is
 // computed on the first row. It counts and logs nothing. A nil check allows
 // every row: no authorization service is configured, the agent has no
@@ -243,6 +266,13 @@ func newOwnerChainCheck(a *AuthzService, agent *store.Agent) *ownerChainCheck {
 		return nil
 	}
 	return &ownerChainCheck{a: a, agent: agent}
+}
+
+func (c *ownerChainCheck) Agent() *store.Agent {
+	if c == nil {
+		return nil
+	}
+	return c.agent
 }
 
 // decide applies the rule to a row of rowOwner not shared with progeny:
@@ -392,6 +422,20 @@ const (
 
 type ownerMaterialCounts struct{ secrets, envVars int }
 
+func (c *ownerMaterialCounts) Secrets() int {
+	if c == nil {
+		return 0
+	}
+	return c.secrets
+}
+
+func (c *ownerMaterialCounts) EnvVars() int {
+	if c == nil {
+		return 0
+	}
+	return c.envVars
+}
+
 func (c *ownerMaterialCounts) add(kind string) {
 	if kind == ownerMaterialKindEnvVar {
 		c.envVars++
@@ -417,12 +461,17 @@ type OTelOwnerMaterialChainMetrics struct {
 	total metric.Int64Counter
 }
 
+// ReasonChainUnrecorded: a user-scope read by an agent whose delegation
+// chain has no recorded provenance (it cannot be fully evaluated).
+// Re-delegating the agent records the chain.
+const ReasonChainUnrecorded = "chain_unrecorded"
+
 // NewOTelOwnerMaterialChainMetrics creates the counter.
 func NewOTelOwnerMaterialChainMetrics(mp metric.MeterProvider) (*OTelOwnerMaterialChainMetrics, error) {
 	if mp == nil {
 		return nil, errors.New("otel owner material chain metrics: nil MeterProvider")
 	}
-	c, err := mp.Meter(instrumentationScope).Int64Counter("scion.hub.user_material.owner_chain",
+	c, err := mp.Meter(authzInstrumentationScope).Int64Counter("scion.hub.user_material.owner_chain",
 		metric.WithUnit("{evaluation}"),
 		metric.WithDescription("start-time evaluations of an owner's unshared user-scope row that withheld it, per site"))
 	if err != nil {

@@ -138,10 +138,10 @@ func (g *ownerMaterialGate) allow(ctx context.Context, kind, rowOwner string) bo
 		return true
 	}
 	o := g.check.decide(ctx, rowOwner)
-	if o.outcome != "" {
-		g.count(o.outcome, o.reason, kind)
+	if o.Outcome() != "" {
+		g.count(o.Outcome(), o.Reason(), kind)
 	}
-	return o.deliver
+	return o.Deliver()
 }
 
 // withholdShared counts an owner row shared with progeny that start-time
@@ -170,10 +170,10 @@ func (g *ownerMaterialGate) allowSharedNoAncestry(ctx context.Context, kind, row
 		return false
 	}
 	o := g.check.decideShared(ctx, rowOwner)
-	if o.outcome != "" {
-		g.count(o.outcome, o.reason, kind)
+	if o.Outcome() != "" {
+		g.count(o.Outcome(), o.Reason(), kind)
 	}
-	return o.deliver
+	return o.Deliver()
 }
 
 // count adds one row of kind under outcome and reason.
@@ -228,7 +228,7 @@ func (g *ownerMaterialGate) flush(ctx context.Context, site string) {
 		return
 	}
 	a := g.d.authzService
-	agent := g.check.agent
+	agent := g.check.Agent()
 	log := g.d.log
 	if log == nil {
 		log = slog.Default()
@@ -240,7 +240,7 @@ func (g *ownerMaterialGate) flush(ctx context.Context, site string) {
 		}
 		log.WarnContext(ctx, ownerMaterialWithheldMsg,
 			"site", site, "agent_id", agent.ID, "reason", k.reason,
-			"secrets", c.secrets, "env_vars", c.envVars)
+			"secrets", c.Secrets(), "env_vars", c.EnvVars())
 	}
 	g.counts = nil
 }

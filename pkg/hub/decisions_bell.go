@@ -850,11 +850,11 @@ func (s *Server) expandDecisionBellTopic(ctx context.Context, projectID, chatKey
 		var mem EffectiveMembershipResult
 		if preloaded != nil {
 			in := preloaded[uid]
-			if in == nil || in.err != nil {
+			if in == nil || in.Err() != nil {
 				continue
 			}
-			directBindings, groupBindings := splitUserAndGroupBindings(in.bindings)
-			mem = evaluateEffectiveMembership(uid, projectID, now, directBindings, groupBindings, in.rawRoleDefs)
+			directBindings, groupBindings := splitUserAndGroupBindings(in.Bindings())
+			mem = evaluateEffectiveMembership(uid, projectID, now, directBindings, groupBindings, in.RawRoleDefs())
 		} else {
 			mem = s.CheckEffectiveMembership(ctx, uid, projectID)
 		}

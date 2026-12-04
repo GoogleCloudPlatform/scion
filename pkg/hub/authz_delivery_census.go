@@ -360,6 +360,15 @@ type ownerUnsharedRowNames struct {
 	err              error
 }
 
+// Secrets returns the deliverable unshared user secret names.
+func (n ownerUnsharedRowNames) Secrets() []string { return n.secrets }
+
+// SharedSecrets returns the deliverable shared user secret names.
+func (n ownerUnsharedRowNames) SharedSecrets() []string { return n.sharedSecrets }
+
+// Err returns any lookup error encountered while listing owner rows.
+func (n ownerUnsharedRowNames) Err() error { return n.err }
+
 // ownerMaterialChainCensusRow applies the rule's row decision, as a start
 // does, to agent's owner rows. It returns the row and true when the rule
 // withholds them. rows caches the owner row names by owner.

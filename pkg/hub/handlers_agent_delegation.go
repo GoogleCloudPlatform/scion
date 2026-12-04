@@ -201,7 +201,7 @@ func (s *Server) handleAgentDelegationExchange(w http.ResponseWriter, r *http.Re
 // through the shared builder. It changes nothing about the response.
 func (s *Server) recordAgentDelegationDeny(ctx context.Context, permissionID string, resource Resource, code string) {
 	a := s.authzService
-	if a == nil || a.decisionAuditEmitter == nil {
+	if a == nil || a.DecisionAuditEmitter() == nil {
 		return
 	}
 	identity := GetIdentityFromContext(ctx)

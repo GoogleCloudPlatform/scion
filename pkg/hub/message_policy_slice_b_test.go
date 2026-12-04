@@ -107,12 +107,7 @@ func sliceBSendE3c(t testing.TB, f *mpgFixture, actor, target *store.Agent, msg 
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+target.ID+"/message", bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
-	delegated := &DelegatedAgentIdentity{
-		agentID:           actor.ID,
-		agentProjectID:    actor.ProjectID,
-		authorizingUserID: f.alice.ID,
-		grantID:           tid("sb-del-grant-" + actor.Slug),
-	}
+	delegated := newTestDelegatedAgentIdentity(actor.ID, actor.ProjectID, f.alice.ID, tid("sb-del-grant-"+actor.Slug))
 	req = req.WithContext(contextWithIdentity(req.Context(), delegated))
 	rr := httptest.NewRecorder()
 	f.srv.handleAgentMessage(rr, req, target.ID)
@@ -1402,12 +1397,7 @@ func TestD5_StoreProjectPrecedence_Boundaries(t *testing.T) {
 		require.NoError(t, mErr)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+f.peerAgent.ID+"/message", bytes.NewReader(raw))
 		req.Header.Set("Content-Type", "application/json")
-		delegated := &DelegatedAgentIdentity{
-			agentID:           f.sender.ID,
-			agentProjectID:    claimProjectID,
-			authorizingUserID: f.alice.ID,
-			grantID:           tid("d5-del-grant-" + claimProjectID),
-		}
+		delegated := newTestDelegatedAgentIdentity(f.sender.ID, claimProjectID, f.alice.ID, tid("d5-del-grant-"+claimProjectID))
 		req = req.WithContext(contextWithIdentity(req.Context(), delegated))
 		rr := httptest.NewRecorder()
 		f.srv.handleAgentMessage(rr, req, f.peerAgent.ID)
@@ -1517,13 +1507,8 @@ func TestD5_StoreProjectPrecedence_Boundaries(t *testing.T) {
 
 		// 4b. Delegated actor-ID mismatch (delegated actor is peerAgent, NOT sender — also never matches issuer).
 		_, rejDel := f.srv.evaluateOriginMessagePolicies(ctx, originPolicyEvalInput{
-			sender: f.sender,
-			senderIdent: &DelegatedAgentIdentity{
-				agentID:           f.peerAgent.ID,
-				agentProjectID:    f.project.ID,
-				authorizingUserID: f.sender.ID, // issuer ID must NOT satisfy actor check
-				grantID:           tid("d5-mismatch-grant"),
-			},
+			sender:                 f.sender,
+			senderIdent:            newTestDelegatedAgentIdentity(f.peerAgent.ID, f.project.ID, f.sender.ID, tid("d5-mismatch-grant")),
 			requireActorCrossCheck: true,
 			originSnap: h2FactSnapshot{
 				surface:       store.MessagePolicySurfaceAgentDM,

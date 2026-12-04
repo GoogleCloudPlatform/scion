@@ -639,15 +639,15 @@ func TestAgentDelegationDecide_ItemPermissionOnTheListRouteDenies(t *testing.T) 
 	require.NoError(t, err)
 	ac, err := w.store.GetAgentCredentialByID(ctx, row.ExchangeAgentCredentialID)
 	require.NoError(t, err)
-	st := &DelegatedRequestState{
-		identity: NewDelegatedAgentIdentity(row, grant), credential: row, grant: grant,
-		issuer: issuer, agent: agent, exchangeCred: ac, issuerPC: issuerPrincipal(issuer), memo: &ProjectAdmissionCache{},
-	}
+	st := NewDelegatedRequestState(
+		NewDelegatedAgentIdentity(row, grant), row, grant,
+		issuer, agent, ac, issuerPrincipal(issuer), &ProjectAdmissionCache{},
+	)
 	listEntry, ok := agentDelegationAdmissionFor(http.MethodGet, agentsCollectionRouteID)
 	require.True(t, ok)
 	readEntry, ok := agentDelegationAdmissionFor(http.MethodGet, DelegatedRouteID(AgentRouteRoot))
 	require.True(t, ok)
-	req := AuthzRequest{Principal: PrincipalContext{Identity: st.identity}, Resource: agentResource(w.agentB), Action: ActionRead, Permission: "agent.read"}
+	req := AuthzRequest{Principal: PrincipalContext{Identity: st.Identity()}, Resource: agentResource(w.agentB), Action: ActionRead, Permission: "agent.read"}
 
 	listCtx := withStandingMemo(ContextWithDelegatedAdmission(ContextWithDelegatedState(ctx, st), listEntry))
 	d := w.srv.authzService.Decide(listCtx, req)
@@ -757,13 +757,13 @@ func TestAgentDelegationPermissionChecks_ItemFilterOnlyOnItemPath(t *testing.T) 
 	spec, ok := catalogOperationByID(entry.Operation)
 	require.True(t, ok)
 
-	id := adtTestIdentity("agent-x", "project-x")
-	id.ceiling.PermissionIDs = []string{"agent.list", "agent.read"}
-	st := &DelegatedRequestState{identity: id, grant: &store.AgentDelegationGrant{CeilingPermissionIDs: []string{"agent.list", "agent.read"}}}
-	a := NewAuthzService(nil, nil)
-	a.agentDelegation.Policy = func() (opsettings.AgentDelegationPolicySettings, error) {
-		return opsettings.AgentDelegationPolicySettings{}, nil
-	}
+	id := adtTestIdentityWith("agent-x", "project-x", "delegation-test-credential", []string{"agent.list", "agent.read"})
+	st := NewDelegatedRequestState(id, nil, &store.AgentDelegationGrant{CeilingPermissionIDs: []string{"agent.list", "agent.read"}}, nil, nil, nil, PrincipalContext{}, nil)
+	a := newAuthzServiceWithSeams(nil, nil, hubSeams(), authzWiring{AgentDelegation: AgentDelegationHooks{
+		Policy: func() (opsettings.AgentDelegationPolicySettings, error) {
+			return opsettings.AgentDelegationPolicySettings{}, nil
+		},
+	}})
 
 	assert.Equal(t, agentDelegationCodeCredentialNotAdmitted, a.agentDelegationPermissionChecks(id, st, spec, entry, "agent.read", false),
 		"a direct request for the item permission on the list route is refused")

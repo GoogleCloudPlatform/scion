@@ -1523,6 +1523,16 @@ type projectAdmissionCacheKey struct {
 	class         ProjectTargetClass
 }
 
+func newProjectAdmissionCacheKey(principalKind PrincipalKind, principalID, projectID, permissionID string, class ProjectTargetClass) projectAdmissionCacheKey {
+	return projectAdmissionCacheKey{
+		principalKind: principalKind,
+		principalID:   principalID,
+		projectID:     projectID,
+		permissionID:  permissionID,
+		class:         class,
+	}
+}
+
 // ProjectAdmissionCache is an optional request-scoped memo shared across
 // multiple ProjectTargetAdmission calls in one request (e.g. B.2's
 // request-local authority cache). nil is safe (unmemoized), and so is its
@@ -1629,7 +1639,7 @@ func (a *AuthzService) ProjectAdmissionForClass(ctx context.Context, principal P
 		return ProjectAdmissionResult{}, err
 	}
 
-	key := projectAdmissionCacheKey{principalKind: principal.Kind, principalID: principal.ID, projectID: projectID, permissionID: permissionID, class: class}
+	key := newProjectAdmissionCacheKey(principal.Kind, principal.ID, projectID, permissionID, class)
 	if cached, ok := memo.get(key); ok {
 		return cached, nil
 	}

@@ -1642,12 +1642,7 @@ func TestIdleSuspend_DelegatedSenderDMWithActiveClaim(t *testing.T) {
 		require.NoError(t, err)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+target.ID+"/message", bytes.NewReader(bodyBytes))
 		req.Header.Set("Content-Type", "application/json")
-		delegated := &DelegatedAgentIdentity{
-			agentID:           sender.ID,
-			agentProjectID:    sender.ProjectID,
-			authorizingUserID: DevUserID,
-			grantID:           tid("delegated-claim-grant"),
-		}
+		delegated := newTestDelegatedAgentIdentity(sender.ID, sender.ProjectID, DevUserID, tid("delegated-claim-grant"))
 		req = req.WithContext(contextWithIdentity(req.Context(), delegated))
 		rec := httptest.NewRecorder()
 		srv.handleAgentMessage(rec, req, target.ID)
@@ -1681,12 +1676,7 @@ func TestIdleSuspend_DelegatedSenderDMWithActiveClaim(t *testing.T) {
 		require.NoError(t, err)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+target.ID+"/message", bytes.NewReader(bodyBytes))
 		req.Header.Set("Content-Type", "application/json")
-		delegated := &DelegatedAgentIdentity{
-			agentID:           sender.ID,
-			agentProjectID:    sender.ProjectID,
-			authorizingUserID: DevUserID,
-			grantID:           tid("delegated-race-claim-grant"),
-		}
+		delegated := newTestDelegatedAgentIdentity(sender.ID, sender.ProjectID, DevUserID, tid("delegated-race-claim-grant"))
 		req = req.WithContext(contextWithIdentity(req.Context(), delegated))
 		rec := httptest.NewRecorder()
 		srv.handleAgentMessage(rec, req, target.ID)

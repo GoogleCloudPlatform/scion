@@ -157,7 +157,7 @@ func TestDispatcherCreateMintDenialKeepsExistingCredential(t *testing.T) {
 // A lookup fault at the create mint: 503, no broker create, no agent row.
 func TestDispatcherCreateAbortsOnCeilingLookupError(t *testing.T) {
 	f := newMintFixture(t, "create-lookup")
-	f.srv.authzService.store = &edgeReadErrStore{Store: f.store}
+	f.srv.setTestAuthzStore(&edgeReadErrStore{Store: f.store})
 
 	rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/projects/"+f.projectID+"/agents",
 		CreateAgentRequest{Name: "lookup-child"})
@@ -214,7 +214,7 @@ func TestResetAuthAbortsOnMintError(t *testing.T) {
 		f := newMintFixture(t, "reset-lookup")
 		a := f.agent(t, "reset-lookup-agent", AgentRoleFull, state.PhaseRunning)
 		f.edge(t, store.DelegationPrincipalUser, f.userID, a.ID, ceilPrincip, provSession)
-		f.srv.authzService.store = &edgeReadErrStore{Store: f.store}
+		f.srv.setTestAuthzStore(&edgeReadErrStore{Store: f.store})
 
 		rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+a.ID+"/reset-auth", nil)
 		require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
@@ -288,7 +288,7 @@ func TestRefreshUsesStoredAncestry(t *testing.T) {
 func TestRefreshRespectsEdgeCeiling(t *testing.T) {
 	f := newMintFixture(t, "refresh-ceil")
 	ctx := context.Background()
-	f.srv.authzService.mintDevAuthOverride = false
+	f.srv.setTestMintDevAuthOverride(false)
 	a := f.agent(t, "refresh-ceil-agent", AgentRoleReadOnly, state.PhaseRunning)
 	ceiling := readonlyCoverageCeiling()
 	f.edge(t, store.DelegationPrincipalUser, f.userID, a.ID, ceiling, provSession)
@@ -321,7 +321,7 @@ func TestRefreshEdgeLookupError503(t *testing.T) {
 	f := newMintFixture(t, "refresh-lookup")
 	a := f.agent(t, "refresh-lookup-agent", AgentRoleFull, state.PhaseRunning)
 	f.edge(t, store.DelegationPrincipalUser, f.userID, a.ID, ceilPrincip, provSession)
-	f.srv.authzService.store = &edgeReadErrStore{Store: f.store}
+	f.srv.setTestAuthzStore(&edgeReadErrStore{Store: f.store})
 
 	rec := f.refresh(t, a, a.Ancestry)
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
@@ -332,7 +332,7 @@ func TestRefreshEdgeLookupError503(t *testing.T) {
 // The dev-auth full override is narrowed by a bounded ceiling.
 func TestDevAuthOverrideDoesNotExceedCeiling(t *testing.T) {
 	f := newMintFixture(t, "devauth-ceil")
-	require.True(t, f.srv.authzService.mintDevAuthOverride, "test server runs with dev auth")
+	require.True(t, f.srv.authzService.MintDevAuthOverride(), "test server runs with dev auth")
 	a := f.agent(t, "devauth-ceil-agent", AgentRoleReadOnly, state.PhaseRunning)
 	ceiling := readonlyCoverageCeiling()
 	f.edge(t, store.DelegationPrincipalUser, f.userID, a.ID, ceiling, provSession)
@@ -353,14 +353,14 @@ func TestRoleNoneMintIssuesRoleDerivedScopes(t *testing.T) {
 	ceiling := readonlyCoverageCeiling()
 	f.edge(t, store.DelegationPrincipalUser, f.userID, a.ID, ceiling, provSession)
 
-	f.srv.authzService.mintDevAuthOverride = false
+	f.srv.setTestMintDevAuthOverride(false)
 	token, err := f.srv.issueAgentTokenForTest(ctx, a)
 	require.NoError(t, err)
 	// No role scopes; the token service issues its default status scope for
 	// an empty set.
 	assert.Equal(t, []AgentTokenScope{ScopeAgentStatusUpdate}, f.tokenClaims(t, token).Scopes, "without dev auth")
 
-	f.srv.authzService.mintDevAuthOverride = true
+	f.srv.setTestMintDevAuthOverride(true)
 	token, err = f.srv.issueAgentTokenForTest(ctx, a)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, filterScopes(ScopesForRole(AgentRoleFull), ceiling, ScopeCeilings{}), f.tokenClaims(t, token).Scopes)
@@ -371,7 +371,7 @@ func TestRoleNoneMintIssuesRoleDerivedScopes(t *testing.T) {
 func TestMintUsesChainCeiling(t *testing.T) {
 	f := newMintFixture(t, "chain-mint")
 	ctx := context.Background()
-	f.srv.authzService.mintDevAuthOverride = false
+	f.srv.setTestMintDevAuthOverride(false)
 	saID := tid("chain-mint-sa")
 
 	parent := f.agent(t, "chain-mint-parent", AgentRoleFull, state.PhaseRunning)
@@ -413,7 +413,7 @@ func TestMintUsesChainCeiling(t *testing.T) {
 func TestMixedChainMintKeepsScopeWalkDeniesAtUse(t *testing.T) {
 	f := newMintFixture(t, "mixed-chain")
 	ctx := context.Background()
-	f.srv.authzService.mintDevAuthOverride = false
+	f.srv.setTestMintDevAuthOverride(false)
 	sa := scaCreateSA(t, f.store, f.projectID)
 
 	parent := f.agent(t, "mixed-chain-parent", AgentRoleFull, state.PhaseRunning)
@@ -551,7 +551,7 @@ func TestDevLocalEdgeDeniedWhenDevUserInactive(t *testing.T) {
 		f := newMintFixture(t, "devu-fault")
 		a := f.agent(t, "devu-fault-agent", AgentRoleFull, state.PhaseRunning)
 		f.edge(t, store.DelegationPrincipalUser, DevUserID, a.ID, ceilPrincip, provDevLocal)
-		f.srv.authzService.store = newGetUserErrStore(f.store, DevUserID)
+		f.srv.setTestAuthzStore(newGetUserErrStore(f.store, DevUserID))
 
 		rec := f.refresh(t, a, a.Ancestry)
 		require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())

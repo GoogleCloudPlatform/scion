@@ -196,9 +196,9 @@ func TestOnDemandSecret_P2_DeliveryCensusExcludesOnDemand(t *testing.T) {
 	}))
 
 	names := f.srv.authzService.ownerUnsharedRowNames(ctx, f.creator.ID)
-	require.NoError(t, names.err)
-	assert.Equal(t, []string{"DELIVERABLE_UNSHARED"}, names.secrets)
-	assert.Equal(t, []string{"DELIVERABLE_SHARED"}, names.sharedSecrets)
+	require.NoError(t, names.Err())
+	assert.Equal(t, []string{"DELIVERABLE_UNSHARED"}, names.Secrets())
+	assert.Equal(t, []string{"DELIVERABLE_SHARED"}, names.SharedSecrets())
 
 	facts := f.srv.authzService.launchDeliveryUATFacts(ctx, parent)
 	require.NotNil(t, facts)

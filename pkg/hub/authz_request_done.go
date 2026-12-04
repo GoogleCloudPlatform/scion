@@ -54,6 +54,36 @@ type authzStoppedNote struct {
 	emitted bool
 }
 
+// Count returns the number of stopped checks recorded on n.
+func (n *authzStoppedNote) Count() int {
+	if n == nil {
+		return 0
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.count
+}
+
+// FirstSite returns the first stopped-check site recorded on n.
+func (n *authzStoppedNote) FirstSite() string {
+	if n == nil {
+		return ""
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.firstSite
+}
+
+// Class returns the first stopped-check class recorded on n.
+func (n *authzStoppedNote) Class() string {
+	if n == nil {
+		return ""
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.class
+}
+
 type authzStoppedNoteKey struct{}
 
 // withAuthzStoppedNote installs a fresh note for the request context ctx

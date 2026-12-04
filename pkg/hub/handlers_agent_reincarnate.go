@@ -1269,9 +1269,9 @@ func (s *Server) reincarnateOwnerReclaims(ctx context.Context, identity Identity
 	}
 	v := s.authzService.ownerChainVerdict(ctx, agent)
 	switch {
-	case v.outcome == ownerChainWithhold && v.reason == ownerChainReasonLookupError:
+	case v.Outcome() == ownerChainWithhold && v.Reason() == ownerChainReasonLookupError:
 		return false, fmt.Errorf("owner material chain lookup for agent %s failed", agent.ID)
-	case v.outcome == ownerChainEndsAtUser && v.terminalUserID != agent.OwnerID:
+	case v.Outcome() == ownerChainEndsAtUser && v.TerminalUserID() != agent.OwnerID:
 		return true, nil
 	}
 	return false, nil
@@ -1300,12 +1300,12 @@ func (s *Server) ownerMaterialReRecordNotice(ctx context.Context, agent *store.A
 	var v ownerChainVerdict
 	switch delegatorType {
 	case store.DelegationPrincipalUser:
-		v = ownerChainVerdict{outcome: ownerChainEndsAtUser, terminalUserID: delegatorID}
+		v = newOwnerChainVerdict(ownerChainEndsAtUser, delegatorID, "")
 	case store.DelegationPrincipalAgent:
 		v = s.authzService.ownerChainVerdict(ctx, &store.Agent{ID: delegatorID, ProjectID: agent.ProjectID})
-		if v.outcome == ownerChainLegacy {
+		if v.Outcome() == ownerChainLegacy {
 			// The delegator's own hop is unrecorded: above the agent.
-			v = ownerChainVerdict{outcome: ownerChainWithhold, reason: ownerChainReasonUnrecordedAbove}
+			v = newOwnerChainVerdict(ownerChainWithhold, "", ownerChainReasonUnrecordedAbove)
 		}
 	default:
 		return ownerMaterialReRecordNoticeText
@@ -1340,10 +1340,10 @@ func (s *Server) runtimeReadReRecordNotice(ctx context.Context, agent *store.Age
 	}
 	v := s.authzService.ownerChainVerdict(ctx, &store.Agent{ID: delegatorID, ProjectID: agent.ProjectID})
 	switch {
-	case v.outcome == ownerChainLegacy:
+	case v.Outcome() == ownerChainLegacy:
 		// The delegator's own hop is unrecorded: above the agent.
 		return runtimeReadReRecordNoticeText
-	case v.outcome == ownerChainWithhold && v.reason == ownerChainReasonUnrecordedAbove:
+	case v.Outcome() == ownerChainWithhold && v.Reason() == ownerChainReasonUnrecordedAbove:
 		return runtimeReadReRecordNoticeText
 	}
 	return ""

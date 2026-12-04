@@ -648,7 +648,7 @@ func TestSAParentCeiling_HubScopeRuleGuardCatchesCopies(t *testing.T) {
 		anchor  = "\t// Preconditions: the shared service-account rules.\n"
 	)
 	base := hubScopeRuleSources(t)
-	require.Equal(t, 1, strings.Count(base[gate], rule), "the rule's text in %s", gate)
+	require.Equal(t, 1, strings.Count(base[ceiling], rule), "the rule's text in %s", ceiling)
 	require.Equal(t, 1, strings.Count(base[gate], anchor), "the preconditions call in evaluateSAAssignment")
 	require.Empty(t, hubScopeRuleViolations(t, base), "unedited sources")
 
@@ -663,7 +663,7 @@ func TestSAParentCeiling_HubScopeRuleGuardCatchesCopies(t *testing.T) {
 		}
 	}
 	removeRule := func(m map[string]string) {
-		m[gate] = strings.Replace(m[gate], rule, "if false {", 1)
+		m[ceiling] = strings.Replace(m[ceiling], rule, "if false {", 1)
 	}
 	cases := []struct {
 		name string

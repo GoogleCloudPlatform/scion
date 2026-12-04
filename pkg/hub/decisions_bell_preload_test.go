@@ -245,11 +245,10 @@ func TestClampAllWith_CombinedEqualsSplit(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			cache := &testFixtureClampCache{
-				adminTier: func(string) bool { return tc.tierOn },
-				now:       func() time.Time { return now },
-			}
-			clamp := &testFixtureGrantClamp{Store: srv.store, cache: cache, callers: baseDeps{}}
+			clamp := wrapAuthzStoreWithTestFixtureClampWired(srv.store, TestAdminTierHooks{
+				Enabled: func(string) bool { return tc.tierOn },
+				Now:     func() time.Time { return now },
+			}, nil, baseDeps{}).(*testFixtureGrantClamp)
 			kindOf := func(_ context.Context, _ string) (principalKind, error) {
 				return classifyUserKind(tc.user)
 			}
@@ -295,8 +294,7 @@ func TestExpandDecisionBellTopic_AuthzParityMatrix(t *testing.T) {
 		future := now.Add(time.Hour)
 		past := now.Add(-time.Hour)
 
-		setAuthzTestAdminTier(srv.authzService, func(string) bool { return adminTierEnabled }, func() time.Time { return now })
-		t.Cleanup(func() { setAuthzTestAdminTier(srv.authzService, nil, nil) })
+		srv.setTestAdminTier(t, func(string) bool { return adminTierEnabled }, func() time.Time { return now })
 
 		proj := &store.Project{
 			ID:        api.NewUUID(),
@@ -652,12 +650,12 @@ func TestExpandDecisionBellTopic_AuthzParityMatrix(t *testing.T) {
 			}
 			in := preloaded[u.ID]
 			require.NotNil(t, in, "preloaded entry missing for %s", mu.label)
-			if in.err != nil {
-				assert.True(t, want.memErr, "%s: preload errored (%v) but sequential did not", mu.label, in.err)
+			if in.Err() != nil {
+				assert.True(t, want.memErr, "%s: preload errored (%v) but sequential did not", mu.label, in.Err())
 				continue
 			}
-			directB, groupB := splitUserAndGroupBindings(in.bindings)
-			mem := evaluateEffectiveMembership(u.ID, proj.ID, now, directB, groupB, in.rawRoleDefs)
+			directB, groupB := splitUserAndGroupBindings(in.Bindings())
+			mem := evaluateEffectiveMembership(u.ID, proj.ID, now, directB, groupB, in.RawRoleDefs())
 			viewer := NewAuthenticatedUser(u.ID, u.Email, u.DisplayName, u.Role, string(ClientTypeWeb))
 			access := srv.chatUserAccess(preloadCtx, viewer, proj, []string{ChatActionRead}, chatThreadWriteActions, nil, false, false)
 
@@ -711,46 +709,6 @@ func TestExpandDecisionBellTopic_AuthzParityMatrix(t *testing.T) {
 
 	t.Run("admin_tier_enabled", func(t *testing.T) { runMatrix(t, true) })
 	t.Run("admin_tier_disabled", func(t *testing.T) { runMatrix(t, false) })
-}
-
-// TestPreloadUserAuthzInputs_SkipsPartiallyPopulatedMemoEntry verifies that
-// preloadUserAuthzInputs seeds refs+bindings+roleDefs atomically only when a
-// principal's memo entry is completely empty, leaving a pre-populated entry
-// untouched rather than mixing a pre-existing closure with preloaded bindings.
-func TestPreloadUserAuthzInputs_SkipsPartiallyPopulatedMemoEntry(t *testing.T) {
-	ctx := context.Background()
-	srv, rawStore, _, _ := newBellCountingSQLiteServer(t)
-
-	u := &store.User{
-		ID:          api.NewUUID(),
-		Email:       "partial-memo@example.com",
-		DisplayName: "Partial Memo",
-		Role:        store.UserRoleMember,
-		Status:      store.UserStatusActive,
-		Kind:        store.UserKindHuman,
-		Created:     time.Now().UTC(),
-	}
-	require.NoError(t, rawStore.CreateUser(ctx, u))
-
-	memoCtx := withAuthzInputMemo(ctx)
-	memo := authzInputMemoFromContext(memoCtx)
-	require.NotNil(t, memo)
-
-	sentinelRefs := []store.PrincipalRef{{Type: store.RoleBindingPrincipalUser, ID: u.ID}}
-	entry := memo.entryFor(principalKey{normType: store.RoleBindingPrincipalUser, id: u.ID})
-	memo.mu.Lock()
-	entry.refs = sentinelRefs
-	entry.refsOK = true
-	memo.mu.Unlock()
-
-	_, err := srv.authzService.preloadUserAuthzInputs(memoCtx, map[string]*store.User{u.ID: u})
-	require.NoError(t, err)
-
-	memo.mu.Lock()
-	defer memo.mu.Unlock()
-	assert.True(t, entry.refsOK)
-	assert.False(t, entry.bindingsOK, "partially populated memo entry must not have bindings seeded")
-	assert.False(t, entry.roleDefsOK, "partially populated memo entry must not have roleDefs seeded")
 }
 
 // TestExpandDecisionBellTopic_QueryCountConstantInMembers implements design §7

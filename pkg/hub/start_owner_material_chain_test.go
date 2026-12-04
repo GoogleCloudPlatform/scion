@@ -445,7 +445,7 @@ func TestOwnerMaterialChain_FailClosed(t *testing.T) {
 		agent, err := f.Store.GetAgent(context.Background(), id)
 		require.NoError(t, err)
 		v := f.Server.authzService.ownerChainVerdict(context.Background(), agent)
-		assert.Equal(t, ownerChainVerdict{outcome: ownerChainWithhold, reason: ownerChainReasonUnrecordedAbove}, v)
+		assert.Equal(t, newOwnerChainVerdict(ownerChainWithhold, "", ownerChainReasonUnrecordedAbove), v)
 		got := omcStartDelivery(t, f.disp, f.Store, id)
 		assert.False(t, got.privateSecret || got.privateEnv || got.privateSecretEnv)
 	})
@@ -466,16 +466,16 @@ func TestOwnerMaterialChain_FailClosed(t *testing.T) {
 		agent, err := f.Store.GetAgent(context.Background(), a)
 		require.NoError(t, err)
 		v := f.Server.authzService.ownerChainVerdict(context.Background(), agent)
-		assert.Equal(t, ownerChainVerdict{outcome: ownerChainWithhold, reason: ownerChainReasonInvalid}, v)
+		assert.Equal(t, newOwnerChainVerdict(ownerChainWithhold, "", ownerChainReasonInvalid), v)
 	})
 	t.Run("lookup fault", func(t *testing.T) {
 		f := newOMCFixture(t, "omc-fault")
 		id, _ := f.direct(t, "fault", true)
 		agent, err := f.Store.GetAgent(context.Background(), id)
 		require.NoError(t, err)
-		a := &AuthzService{store: omcEdgeFaultStore{Store: f.Store}}
+		a := NewAuthzService(omcEdgeFaultStore{Store: f.Store}, nil)
 		v := a.ownerChainVerdict(context.Background(), agent)
-		assert.Equal(t, ownerChainVerdict{outcome: ownerChainWithhold, reason: ownerChainReasonLookupError}, v)
+		assert.Equal(t, newOwnerChainVerdict(ownerChainWithhold, "", ownerChainReasonLookupError), v)
 	})
 }
 
@@ -546,10 +546,11 @@ func TestOwnerMaterialChain_AmbiguousEdgesLegacy(t *testing.T) {
 	id, _ := f.direct(t, "ambig", false)
 	agent, err := f.Store.GetAgent(context.Background(), id)
 	require.NoError(t, err)
-	f.Server.authzService.store = omcEdgesOverrideStore{Store: f.Server.authzService.store, agentID: id, edges: omcTwoEdges(f, f.UserID, id, "omc-dup")}
+	f.Server.setTestAuthzStore(omcEdgesOverrideStore{Store: f.Server.authzService.Store(), agentID: id, edges: omcTwoEdges(f, f.UserID, id, "omc-dup")})
+	f.disp.SetAuthzService(f.Server.authzService)
 
 	v := f.Server.authzService.ownerChainVerdict(context.Background(), agent)
-	assert.Equal(t, ownerChainVerdict{outcome: ownerChainLegacy, reason: ownerChainCohortAmbiguousEdges}, v)
+	assert.Equal(t, newOwnerChainVerdict(ownerChainLegacy, "", ownerChainCohortAmbiguousEdges), v)
 
 	privateSecret, privateEnv, log := omcCreateDelivery(t, f, id)
 	assert.False(t, privateSecret, "withheld")
@@ -574,12 +575,13 @@ func TestOwnerMaterialChain_AmbiguousEdgesAboveAgent(t *testing.T) {
 	parent := omcAgentWith(t, f, "ambig-above-parent", []string{f.UserID}, f.UserID)
 	id, _ := f.direct(t, "ambig-above", false)
 	f.recordEdge(t, store.DelegationPrincipalAgent, parent, id, store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, nil)
-	f.Server.authzService.store = omcEdgesOverrideStore{Store: f.Server.authzService.store, agentID: parent, edges: omcTwoEdges(f, f.UserID, parent, "omc-dup-above")}
+	f.Server.setTestAuthzStore(omcEdgesOverrideStore{Store: f.Server.authzService.Store(), agentID: parent, edges: omcTwoEdges(f, f.UserID, parent, "omc-dup-above")})
+	f.disp.SetAuthzService(f.Server.authzService)
 
 	agent, err := f.Store.GetAgent(context.Background(), id)
 	require.NoError(t, err)
 	v := f.Server.authzService.ownerChainVerdict(context.Background(), agent)
-	assert.Equal(t, ownerChainVerdict{outcome: ownerChainWithhold, reason: ownerChainReasonUnrecordedAbove}, v)
+	assert.Equal(t, newOwnerChainVerdict(ownerChainWithhold, "", ownerChainReasonUnrecordedAbove), v)
 
 	privateSecret, privateEnv, log := omcCreateDelivery(t, f, id)
 	assert.False(t, privateSecret)
@@ -601,7 +603,8 @@ func TestOwnerMaterialChain_AmbiguousEdgesAboveAgent(t *testing.T) {
 func TestOwnerMaterialChain_LookupFaultEndToEnd(t *testing.T) {
 	f := newOMCFixture(t, "omc-fault-e2e")
 	id, _ := f.direct(t, "fault-e2e", true)
-	f.Server.authzService.store = omcEdgeFaultStore{Store: f.Server.authzService.store}
+	f.Server.setTestAuthzStore(omcEdgeFaultStore{Store: f.Server.authzService.Store()})
+	f.disp.SetAuthzService(f.Server.authzService)
 
 	privateSecret, privateEnv, log := omcCreateDelivery(t, f, id)
 	assert.False(t, privateSecret)
@@ -622,7 +625,7 @@ func TestOwnerMaterialChain_VerdictOncePerDispatch(t *testing.T) {
 	agent, err := f.Store.GetAgent(context.Background(), id)
 	require.NoError(t, err)
 	counter := &omcEdgeCountingStore{Store: f.Store}
-	a := &AuthzService{store: counter}
+	a := NewAuthzService(counter, nil)
 
 	ctx := withOwnerChainMemo(context.Background())
 	assert.Equal(t, ctx, withOwnerChainMemo(ctx), "a nested dispatch keeps the memo")
@@ -804,9 +807,9 @@ func omcAssertCaptureSeesWarn(t *testing.T, ctx context.Context, capture *bytes.
 func TestOwnerRowDecision(t *testing.T) {
 	const u, b = "user-u", "user-b"
 	ends := func(id string) ownerChainVerdict {
-		return ownerChainVerdict{outcome: ownerChainEndsAtUser, terminalUserID: id}
+		return newOwnerChainVerdict(ownerChainEndsAtUser, id, "")
 	}
-	legacy := ownerChainVerdict{outcome: ownerChainLegacy, reason: legacyDeliveryCohortNoEdge}
+	legacy := newOwnerChainVerdict(ownerChainLegacy, "", legacyDeliveryCohortNoEdge)
 	for _, c := range []struct {
 		name         string
 		v            ownerChainVerdict
@@ -823,7 +826,7 @@ func TestOwnerRowDecision(t *testing.T) {
 		{"empty owner", ends(u), []string{u}, "", false, false, ownerChainReasonRootNotOwner},
 		{"legacy", legacy, []string{u}, u, true, true, legacyDeliveryCohortNoEdge},
 		{"legacy, root is another user", legacy, []string{b}, u, false, false, ownerChainReasonRootNotOwner},
-		{"withhold", ownerChainVerdict{outcome: ownerChainWithhold, reason: ownerChainReasonLookupError}, []string{u}, u, false, false, ownerChainReasonLookupError},
+		{"withhold", newOwnerChainVerdict(ownerChainWithhold, "", ownerChainReasonLookupError), []string{u}, u, false, false, ownerChainReasonLookupError},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			deliver, isLegacy, reason := ownerRowDecision(c.v, c.ancestry, c.owner)
@@ -1360,11 +1363,9 @@ func TestOwnerMaterialChain_EndedRequestDecidesOnMerits(t *testing.T) {
 
 		m, ok := ended.Value(ownerChainMemoKey{}).(*ownerChainMemo)
 		require.True(t, ok, "the dispatch memo is on the ended context")
-		m.mu.Lock()
-		v, filled := m.verdicts[agent.ID]
-		m.mu.Unlock()
+		v, filled := m.Verdict(agent.ID)
 		require.True(t, filled, "(%s) the selection filled the dispatch memo", purpose)
-		assert.NotEqual(t, ownerChainReasonLookupError, v.reason, "(%s) the memo holds the verdict computed in full, not a lookup fault", purpose)
+		assert.NotEqual(t, ownerChainReasonLookupError, v.Reason(), "(%s) the memo holds the verdict computed in full, not a lookup fault", purpose)
 	}
 }
 

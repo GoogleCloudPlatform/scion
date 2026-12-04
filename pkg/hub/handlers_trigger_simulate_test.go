@@ -1139,7 +1139,7 @@ func TestTriggerSimulate(t *testing.T) {
 		t.Cleanup(func() { f.srv.SetAuditLogger(origAudit) })
 
 		decSpy := &spySimulateDecisionAuditEmitter{}
-		origDec := f.srv.authzService.decisionAuditEmitter
+		origDec := f.srv.authzService.DecisionAuditEmitter()
 		f.srv.authzService.SetDecisionAuditEmitter(decSpy)
 		t.Cleanup(func() { f.srv.authzService.SetDecisionAuditEmitter(origDec) })
 
@@ -1590,7 +1590,7 @@ func TestTriggerSimulate(t *testing.T) {
 		// === DIFFERENTIAL TEST: Decide UNDER isDryRunPreview ===
 		t.Run("differential Decide under isDryRunPreview: identical decisions, only emitDecisionAudit suppressed", func(t *testing.T) {
 			diffSpy := &spySimulateDecisionAuditEmitter{}
-			prevEmitter := f.srv.authzService.decisionAuditEmitter
+			prevEmitter := f.srv.authzService.DecisionAuditEmitter()
 			prevRate := f.srv.authzService.DecisionAuditSampleRate
 			f.srv.authzService.SetDecisionAuditEmitter(diffSpy)
 			f.srv.authzService.DecisionAuditSampleRate = 1.0 // emit on BOTH allow and deny
