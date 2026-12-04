@@ -33,11 +33,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-
-	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/scm"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // hostGitTestEnv isolates git from the host's global and system config and

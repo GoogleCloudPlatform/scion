@@ -286,6 +286,8 @@ func AssertEnvSliceContains(t testing.TB, env []string, entry string, msgAndArgs
 	}
 	if hasEq && keyPresent {
 		t.Errorf("env slice has key %q with a different value (present keys: %v)%s", wantKey, EnvSliceKeys(env), formatExtraMsg(msgAndArgs))
+	} else if !hasEq && keyPresent {
+		t.Errorf("env slice missing exact bare entry %q (key is present with a value; present keys: %v)%s", wantKey, EnvSliceKeys(env), formatExtraMsg(msgAndArgs))
 	} else {
 		t.Errorf("env slice missing key %q (present keys: %v)%s", wantKey, EnvSliceKeys(env), formatExtraMsg(msgAndArgs))
 	}

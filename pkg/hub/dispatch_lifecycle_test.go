@@ -19,10 +19,10 @@ package hub
 import (
 	"context"
 	"encoding/json"
-	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"log/slog"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

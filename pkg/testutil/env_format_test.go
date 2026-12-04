@@ -216,6 +216,10 @@ func TestAssertEnvHelpersFailWithoutLeakingValues(t *testing.T) {
 	checkNoLeak("AssertEnvSliceContains(diff value)", spy.errors, `has key "TOKEN" with a different value`)
 
 	spy = &spyTB{TB: t}
+	AssertEnvSliceContains(spy, s, "TOKEN")
+	checkNoLeak("AssertEnvSliceContains(bare key vs KEY=VAL)", spy.errors, `missing exact bare entry "TOKEN"`)
+
+	spy = &spyTB{TB: t}
 	AssertEnvSliceContains(spy, s, "MISSING=val")
 	checkNoLeak("AssertEnvSliceContains(missing)", spy.errors, `missing key "MISSING"`)
 
@@ -230,4 +234,112 @@ func TestAssertEnvHelpersFailWithoutLeakingValues(t *testing.T) {
 	spy = &spyTB{TB: t}
 	AssertEnvSliceNil(spy, s)
 	checkNoLeak("AssertEnvSliceNil", spy.errors, "TOKEN=<redacted>")
+}
+
+func TestEnvSliceEdgeCasesRedactValues(t *testing.T) {
+	assertNoLeak := func(name, output string, secrets ...string) {
+		t.Helper()
+		for _, sec := range secrets {
+			if strings.Contains(output, sec) {
+				t.Fatalf("%s: leaked secret %q in output: %q", name, sec, output)
+			}
+		}
+	}
+
+	t.Run("malformed leading equals", func(t *testing.T) {
+		const sec1 = "MALFORMED_SECRET_111"
+		const sec2 = "MALFORMED_SECRET_222"
+
+		formatted := FormatEnvSlice([]string{"=" + sec1})
+		if formatted != "[=<redacted>]" {
+			t.Errorf("FormatEnvSlice = %q, want [=<redacted>]", formatted)
+		}
+		assertNoLeak("FormatEnvSlice", formatted, sec1)
+
+		keys := EnvSliceKeys([]string{"=" + sec1})
+		if !slices.Equal(keys, []string{""}) {
+			t.Errorf("EnvSliceKeys = %q, want [\"\"]", keys)
+		}
+
+		diff := DiffEnvSlices([]string{"=" + sec1}, []string{"=" + sec2})
+		if !strings.Contains(diff, "changed=[]") {
+			t.Errorf("DiffEnvSlices = %q, want changed=[]", diff)
+		}
+		assertNoLeak("DiffEnvSlices", diff, sec1, sec2)
+
+		spy := &spyTB{TB: t}
+		AssertEnvSliceContains(spy, []string{"=" + sec1}, "="+sec2)
+		if len(spy.errors) != 1 {
+			t.Fatalf("expected 1 failure, got %v", spy.errors)
+		}
+		assertNoLeak("AssertEnvSliceContains", spy.errors[0], sec1, sec2)
+	})
+
+	t.Run("value containing equals", func(t *testing.T) {
+		const valWant = "a=b=c_SECRET_WANT"
+		const valGot = "a=b=d_SECRET_GOT"
+
+		formatted := FormatEnvSlice([]string{"KEY=" + valWant})
+		if formatted != "[KEY=<redacted>]" {
+			t.Errorf("FormatEnvSlice = %q, want [KEY=<redacted>]", formatted)
+		}
+		assertNoLeak("FormatEnvSlice", formatted, valWant, "a=b", "c_SECRET_WANT")
+
+		keys := EnvSliceKeys([]string{"KEY=" + valWant})
+		if !slices.Equal(keys, []string{"KEY"}) {
+			t.Errorf("EnvSliceKeys = %v, want [KEY]", keys)
+		}
+
+		diff := DiffEnvSlices([]string{"KEY=" + valWant}, []string{"KEY=" + valGot})
+		if !strings.Contains(diff, "changed=[KEY]") {
+			t.Errorf("DiffEnvSlices = %q, want changed=[KEY]", diff)
+		}
+		assertNoLeak("DiffEnvSlices", diff, valWant, valGot, "a=b")
+	})
+
+	t.Run("empty value", func(t *testing.T) {
+		const sec = "NON_EMPTY_SECRET_999"
+
+		formatted := FormatEnvSlice([]string{"KEY="})
+		if formatted != "[KEY=<redacted>]" {
+			t.Errorf("FormatEnvSlice = %q, want [KEY=<redacted>]", formatted)
+		}
+
+		if diff := DiffEnvSlices([]string{"KEY="}, []string{"KEY="}); diff != "" {
+			t.Errorf("DiffEnvSlices(same empty value) = %q, want empty", diff)
+		}
+
+		diffBare := DiffEnvSlices([]string{"KEY="}, []string{"KEY"})
+		if !strings.Contains(diffBare, "changed=[KEY]") {
+			t.Errorf("DiffEnvSlices(KEY= vs KEY) = %q, want changed=[KEY]", diffBare)
+		}
+
+		diffSecret := DiffEnvSlices([]string{"KEY="}, []string{"KEY=" + sec})
+		if !strings.Contains(diffSecret, "changed=[KEY]") {
+			t.Errorf("DiffEnvSlices(KEY= vs KEY=sec) = %q, want changed=[KEY]", diffSecret)
+		}
+		assertNoLeak("DiffEnvSlices", diffSecret, sec)
+	})
+
+	t.Run("duplicate keys with differing earlier values", func(t *testing.T) {
+		const early1 = "EARLY_DUP_SECRET_1"
+		const early2 = "EARLY_DUP_SECRET_2"
+		const finalVal = "FINAL_DUP_SECRET"
+
+		want := []string{"A=" + early1, "A=" + finalVal}
+		got := []string{"A=" + early2, "A=" + finalVal}
+
+		diff := DiffEnvSlices(want, got)
+		if !strings.Contains(diff, "order/duplicates differ") {
+			t.Errorf("DiffEnvSlices = %q, want order/duplicates differ", diff)
+		}
+		assertNoLeak("DiffEnvSlices", diff, early1, early2, finalVal)
+
+		spy := &spyTB{TB: t}
+		AssertEnvSliceEqual(spy, want, got)
+		if len(spy.errors) != 1 {
+			t.Fatalf("expected 1 failure, got %v", spy.errors)
+		}
+		assertNoLeak("AssertEnvSliceEqual", spy.errors[0], early1, early2, finalVal)
+	})
 }
