@@ -61,8 +61,7 @@ func (d *userAdversarialDeps) PublicURL() string                                
 func (d *userAdversarialDeps) Now() time.Time                                                { return time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC) }
 func (d *userAdversarialDeps) ClientIP(*http.Request) string                                 { return "198.51.100.2" }
 func (d *userAdversarialDeps) IsAdminEmail(string) bool                                      { return false }
-func (d *userAdversarialDeps) IsReservedPlatformIdentity(string) bool                        { return false }
-func (d *userAdversarialDeps) IsProxyDriverPrincipal(string) bool                            { return false }
+func (d *userAdversarialDeps) IsTransportIdentity(string) bool                               { return false }
 func (d *userAdversarialDeps) ApplyAuditActor(context.Context, *store.MutationAuditRecord)   {}
 func (d *userAdversarialDeps) EmitSCIMAuditEvent(context.Context, auditevent.SCIMEventInput) {}
 func (d *userAdversarialDeps) UserHoldsSystemRoleBinding(ctx context.Context, st store.Store, u *store.User) (bool, error) {

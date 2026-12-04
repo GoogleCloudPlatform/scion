@@ -1394,8 +1394,9 @@ func (c *ProxyUserCache) Get(email string) (UserIdentity, bool) {
 		c.mu.Unlock()
 		return nil, false
 	}
-	defer c.mu.RUnlock()
-	return entry.identity, true
+	identity := entry.identity
+	c.mu.RUnlock()
+	return identity, true
 }
 
 // Set stores a user identity in the cache under its normalized email key.

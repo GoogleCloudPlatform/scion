@@ -85,8 +85,7 @@ type SCIMDeps interface {
 
 	// Reserved and privileged identity checks.
 	IsAdminEmail(email string) bool
-	IsReservedPlatformIdentity(email string) bool
-	IsProxyDriverPrincipal(email string) bool
+	IsTransportIdentity(email string) bool
 
 	// Audit helpers.
 	ApplyAuditActor(ctx context.Context, record *store.MutationAuditRecord)

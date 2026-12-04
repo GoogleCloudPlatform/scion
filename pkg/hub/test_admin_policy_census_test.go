@@ -360,6 +360,7 @@ var viewAsMemberDBRoleReadPolicy = map[string]viewAsMemberGate{
 	"handlers_auth.go:provisionUser":               vamNotARequestGate("sign-in user provisioning: syncs super-admin binding at login"),
 	"handlers_test_login.go:handleTestLogin":       vamNotARequestGate("dev/test sign-in: syncs super-admin binding and clears view-as-member"),
 	"handlers_users_core.go:updateUser":            vamNotARequestGate("target user role mutation: inspects requested *updates.Role, not caller role; gated by RouteHubAdmin"),
+	"scimserver/users.go:isPrivilegedUser":         vamNotARequestGate("SCIM target-user privilege guard (AuthTypeSCIM, no web session): refuses SCIM mutation or offboarding of admin users"),
 	"seed.go:backfillUserRoleBindings":             vamNotARequestGate("startup migration: backfills super-admin role bindings"),
 	"seed.go:reconcileSuperAdminBindings":          vamNotARequestGate("startup reconciliation: reconciles User.Role with super-admin bindings"),
 	"sign_in_policy.go:applyLiveSignInPolicy":      vamNotARequestGate("sign-in policy: syncs super-admin binding on login"),

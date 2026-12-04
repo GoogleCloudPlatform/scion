@@ -84,12 +84,8 @@ func (d scimDeps) IsAdminEmail(email string) bool {
 	return false
 }
 
-func (d scimDeps) IsReservedPlatformIdentity(email string) bool {
-	return isReservedPlatformIdentity(email, d.s.platformAuthSA)
-}
-
-func (d scimDeps) IsProxyDriverPrincipal(email string) bool {
-	return d.s.proxyDrivers.contains(email)
+func (d scimDeps) IsTransportIdentity(email string) bool {
+	return d.s.isTransportIdentity(email)
 }
 
 func (d scimDeps) ApplyAuditActor(ctx context.Context, record *store.MutationAuditRecord) {

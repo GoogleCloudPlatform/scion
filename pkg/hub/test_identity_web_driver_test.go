@@ -464,6 +464,7 @@ func TestTIWebIAP_TransportIdentityInvariant(t *testing.T) {
 		"createPendingUserTx": true, "provisionNewUser": true, "provisionUser": true, "handleTestLogin": true,
 		"seedDevUser": true, "proxyAuthMiddleware": true, "handleOAuthCallback": true,
 		"grantProjectVisitor": true, "linkPendingVisitor": true, "registerFederatedWorkload": true,
+		"HandleCreateUser": true,
 		// Test-only fixture seeders in the test support packages
 		// (internal/hubtestutil and internal/hubstorefakes, scanned through
 		// guardScanSubdirs), not request-path user creators; exempt above.
