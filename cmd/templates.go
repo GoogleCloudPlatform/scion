@@ -1455,6 +1455,9 @@ func warnInvalidLocalTemplateAgentConfig(root *os.Root, templateName string, fil
 		if len(findings) > 0 {
 			fmt.Fprintf(os.Stderr, "Warning: %s\n", config.FormatAgentConfigValidationError(templateName, cfgName, findings))
 		}
+		for _, w := range config.TemplateAgentConfigWarnings(cfgName, data) {
+			fmt.Fprintf(os.Stderr, "Warning: template %s: agent config %s: %s\n", templateName, cfgName, w)
+		}
 		return
 	}
 }

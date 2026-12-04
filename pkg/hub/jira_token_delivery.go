@@ -33,6 +33,7 @@ import (
 const (
 	jiraCredentialProvider = "jira"
 	scionJiraEnvPrefix     = "SCION_JIRA_"
+	jiraMCPServerName      = "scion-jira"
 
 	envScionJiraEnabled     = "SCION_JIRA_ENABLED"
 	envScionJiraSiteURL     = "SCION_JIRA_SITE_URL"
@@ -42,6 +43,7 @@ const (
 	envScionJiraAPIBase     = "SCION_JIRA_API_BASE"
 	envScionJiraAccessToken = "SCION_JIRA_ACCESS_TOKEN"
 	envScionJiraTokenExpiry = "SCION_JIRA_TOKEN_EXPIRY"
+	envScionJiraMCPToken    = "SCION_JIRA_MCP_TOKEN"
 )
 
 func init() {
@@ -55,6 +57,7 @@ type JiraCredentialProvider interface {
 	IsJiraIntegrationEnabled() bool
 	AuthoritativeJiraSiteConfig(ctx context.Context) JiraServerConfig
 	MintJiraTokenForASA(ctx context.Context, asaID, accessLevel string) (jiraapp.MintedToken, error)
+	loadJiraASAMCPKey(ctx context.Context, asaID, field string) (string, error)
 	AuditJiraDeliveryFailure(ctx context.Context, projectID, agentID, asaID, accessLevel, errorCode, operation string)
 }
 
@@ -164,6 +167,13 @@ func stripHubAuthoritativeJiraEnv(resolvedEnv map[string]string, envClassificati
 //     agent dispatch proceed without Jira.
 //   - On success: stages and commits all SCION_JIRA_* keys atomically with
 //     SCION_JIRA_ACCESS_TOKEN classified as api.EnvKindSecretInjected.
+//   - When cfg.MCPEnabled is true and the ASA has the matching MCP API key
+//     (mcp_read_api_key for read projects; mcp_api_key for read_write projects),
+//     also sets SCION_JIRA_MCP_TOKEN (classified api.EnvKindSecretInjected) and
+//     injects the reserved "scion-jira" MCP server into a deep-cloned
+//     req.InlineConfig (unless the agent's InlineConfig already defines
+//     "scion-jira"). Missing keys cleanly skip MCP injection; unexpected key
+//     lookup errors fail open for MCP while preserving the minted OAuth token.
 func (d *HTTPAgentDispatcher) deliverJira(
 	ctx context.Context,
 	req *CredentialInjectionRequest,
@@ -299,6 +309,62 @@ func (d *HTTPAgentDispatcher) deliverJira(
 		envScionJiraTokenExpiry: api.EnvKindPlain,
 	}
 
+	mcpInjected := false
+	if cfg.MCPEnabled {
+		var mcpKeyField string
+		switch link.AccessLevel {
+		case store.JiraAccessLevelRead:
+			mcpKeyField = JiraASASecretFieldMCPReadAPIKey
+		case store.JiraAccessLevelReadWrite:
+			mcpKeyField = JiraASASecretFieldMCPAPIKey
+		}
+		if mcpKeyField != "" {
+			mcpKey, mcpErr := d.jiraCredentials.loadJiraASAMCPKey(ctx, asa.ID, mcpKeyField)
+			switch {
+			case mcpErr != nil && errors.Is(mcpErr, store.ErrNotFound):
+				// Optional key absent: cleanly skip MCP injection while delivering OAuth env.
+			case mcpErr != nil:
+				errCode := "jira_mcp_key_lookup_failed"
+				if errors.Is(mcpErr, errJiraASASecretTypeMismatch) {
+					errCode = "jira_mcp_key_type_mismatch"
+				}
+				if d.log != nil {
+					d.log.Warn(req.Operation+": failed to load Jira MCP API key; continuing without MCP injection",
+						"project_id", projectID,
+						"agent_id", req.Agent.ID,
+						"asa_id", asa.ID,
+						"access_level", link.AccessLevel,
+						"error_code", errCode,
+					)
+				}
+				d.jiraCredentials.AuditJiraDeliveryFailure(ctx, projectID, req.Agent.ID, asa.ID, link.AccessLevel, errCode, req.Operation)
+			case strings.TrimSpace(mcpKey) != "":
+				stagedEnv[envScionJiraMCPToken] = mcpKey
+				stagedClasses[envScionJiraMCPToken] = api.EnvKindSecretInjected
+
+				inlineCfg := cloneInlineConfig(req.InlineConfig)
+				if inlineCfg == nil {
+					inlineCfg = &api.ScionConfig{}
+				}
+				if inlineCfg.MCPServers == nil {
+					inlineCfg.MCPServers = make(map[string]api.MCPServerConfig, 1)
+				}
+				if _, taken := inlineCfg.MCPServers[jiraMCPServerName]; !taken {
+					inlineCfg.MCPServers[jiraMCPServerName] = api.MCPServerConfig{
+						Transport: api.MCPTransportStreamableHTTP,
+						URL:       cfg.MCPURL,
+						Headers: map[string]string{
+							"Authorization": "Bearer ${" + envScionJiraMCPToken + "}",
+						},
+						Scope: api.MCPScopeGlobal,
+					}
+				}
+				req.InlineConfig = inlineCfg
+				mcpInjected = true
+			}
+		}
+	}
+
 	if req.ResolvedEnv != nil {
 		for k, v := range stagedEnv {
 			req.ResolvedEnv[k] = v
@@ -315,6 +381,7 @@ func (d *HTTPAgentDispatcher) deliverJira(
 			"asa_id", asa.ID,
 			"access_level", link.AccessLevel,
 			"expiry", stagedEnv[envScionJiraTokenExpiry],
+			"mcp_injected", mcpInjected,
 		)
 	}
 

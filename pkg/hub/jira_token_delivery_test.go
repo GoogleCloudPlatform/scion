@@ -18,10 +18,15 @@ package hub
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,7 +38,9 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -782,4 +789,517 @@ func TestJiraTokenDelivery_PreFailureStripStandsAndEmptyOwnProjectToken(t *testi
 		assert.Empty(t, res.ProjectBoundTokens(), "Jira injector must return empty OwnProjectToken")
 		assert.Equal(t, "jira-ok-tok", injReq.ResolvedEnv["SCION_JIRA_ACCESS_TOKEN"])
 	})
+}
+
+const (
+	testJiraMCPAPIKey     = "jira-rovo-mcp-rw-api-key-secret-value"
+	testJiraMCPReadAPIKey = "jira-rovo-mcp-read-api-key-secret-value"
+)
+
+func newFakeAtlassianTokenServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/oauth/token", r.URL.Path)
+		var req jiraTokenRequestCapture
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+
+		w.Header().Set("Content-Type", "application/json")
+		tok := "jira-rw-oauth-tok"
+		scope := "read:jira-work write:jira-work read:jira-user"
+		if req.Scope != "" {
+			tok = "jira-read-oauth-tok"
+			scope = req.Scope
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": tok,
+			"token_type":   "Bearer",
+			"expires_in":   3600,
+			"scope":        scope,
+		})
+	}))
+}
+
+func TestJiraMCPInjection_AccessLevelsAndGates(t *testing.T) {
+	fakeAtlassian := newFakeAtlassianTokenServer(t)
+	defer fakeAtlassian.Close()
+
+	f := newJiraDeliveryFixture(t, fakeAtlassian)
+	ctx := t.Context()
+
+	// ASA with BOTH mcp_api_key and mcp_read_api_key.
+	asaBoth := f.createASA(t, "mcp-both", "cid-both", testJiraClientSecret, store.JiraASAStateOK)
+	require.NoError(t, f.srv.SetJiraASASecret(ctx, asaBoth.ID, JiraASASecretFieldMCPAPIKey, testJiraMCPAPIKey, f.user.ID))
+	require.NoError(t, f.srv.SetJiraASASecret(ctx, asaBoth.ID, JiraASASecretFieldMCPReadAPIKey, testJiraMCPReadAPIKey, f.user.ID))
+
+	// ASA with ONLY mcp_api_key (no read key) — must NEVER fall back for a read project.
+	asaRWOnly := f.createASA(t, "mcp-rw-only", "cid-rw-only", testJiraClientSecret, store.JiraASAStateOK)
+	require.NoError(t, f.srv.SetJiraASASecret(ctx, asaRWOnly.ID, JiraASASecretFieldMCPAPIKey, testJiraMCPAPIKey, f.user.ID))
+
+	// ASA with ONLY mcp_read_api_key (no rw key).
+	asaReadOnly := f.createASA(t, "mcp-read-only", "cid-read-only", testJiraClientSecret, store.JiraASAStateOK)
+	require.NoError(t, f.srv.SetJiraASASecret(ctx, asaReadOnly.ID, JiraASASecretFieldMCPReadAPIKey, testJiraMCPReadAPIKey, f.user.ID))
+
+	// 1. cfg.MCPEnabled == false -> no MCP injection, no SCION_JIRA_MCP_TOKEN (even when both keys exist).
+	projDisabled := f.createProject(t, "mcp-disabled")
+	f.linkProject(t, projDisabled.ID, asaBoth.ID, store.JiraAccessLevelReadWrite)
+	agDisabled := f.createAgent(t, projDisabled.ID, "ag-mcp-disabled", map[string]string{
+		"SCION_JIRA_MCP_TOKEN": "spoofed-mcp-token",
+	}, "")
+	f.mustCreate(t, agDisabled)
+	require.NotNil(t, f.brokerMock.lastCreateReq)
+	assert.Equal(t, "true", f.brokerMock.lastCreateReq.ResolvedEnv["SCION_JIRA_ENABLED"])
+	assert.NotContains(t, f.brokerMock.lastCreateReq.ResolvedEnv, "SCION_JIRA_MCP_TOKEN")
+	assert.NotContains(t, f.brokerMock.lastCreateReq.EnvClassifications, "SCION_JIRA_MCP_TOKEN")
+	if f.brokerMock.lastCreateReq.InlineConfig != nil {
+		assert.NotContains(t, f.brokerMock.lastCreateReq.InlineConfig.MCPServers, jiraMCPServerName)
+	}
+
+	// Enable MCP with default MCPURL.
+	f.srv.mu.Lock()
+	f.srv.config.JiraConfig.MCPEnabled = true
+	f.srv.mu.Unlock()
+
+	// 2. read project with mcp_read_api_key present -> injects mcp_read_api_key + scion-jira on create, and SCION_JIRA_MCP_TOKEN on start & restart.
+	projReadOK := f.createProject(t, "mcp-read-ok")
+	f.linkProject(t, projReadOK.ID, asaBoth.ID, store.JiraAccessLevelRead)
+	agReadOK := f.createAgent(t, projReadOK.ID, "ag-mcp-read-ok", nil, "")
+	f.mustCreate(t, agReadOK)
+
+	req := f.brokerMock.lastCreateReq
+	require.NotNil(t, req)
+	assert.Equal(t, testJiraMCPReadAPIKey, req.ResolvedEnv["SCION_JIRA_MCP_TOKEN"])
+	assert.Equal(t, api.EnvKindSecretInjected, req.EnvClassifications["SCION_JIRA_MCP_TOKEN"])
+	require.NotNil(t, req.InlineConfig)
+	srvCfg, ok := req.InlineConfig.MCPServers[jiraMCPServerName]
+	require.True(t, ok, "scion-jira MCP server must be injected into InlineConfig")
+	assert.Equal(t, api.MCPTransportStreamableHTTP, srvCfg.Transport)
+	assert.Equal(t, opsettings.JiraDefaultMCPURL, srvCfg.URL)
+	assert.Equal(t, map[string]string{"Authorization": "Bearer ${SCION_JIRA_MCP_TOKEN}"}, srvCfg.Headers)
+	assert.Equal(t, api.MCPScopeGlobal, srvCfg.Scope)
+
+	// Literal key must NEVER appear in InlineConfig.
+	inlineJSON, err := json.Marshal(req.InlineConfig)
+	require.NoError(t, err)
+	assert.NotContains(t, string(inlineJSON), testJiraMCPReadAPIKey)
+	assert.NotContains(t, string(inlineJSON), testJiraMCPAPIKey)
+
+	// Start path: SCION_JIRA_MCP_TOKEN delivered and classified EnvKindSecretInjected.
+	require.NoError(t, f.dispatcher.DispatchAgentStart(ctx, agReadOK, "", false))
+	assert.Equal(t, testJiraMCPReadAPIKey, f.brokerMock.lastResolvedEnv["SCION_JIRA_MCP_TOKEN"])
+	assert.Equal(t, api.EnvKindSecretInjected, f.brokerMock.lastStartExtras.EnvClassifications["SCION_JIRA_MCP_TOKEN"])
+
+	// Restart path: SCION_JIRA_MCP_TOKEN delivered and classified EnvKindSecretInjected.
+	require.NoError(t, f.dispatcher.DispatchAgentRestart(ctx, agReadOK))
+	assert.Equal(t, testJiraMCPReadAPIKey, f.brokerMock.lastRestartResolvedEnv["SCION_JIRA_MCP_TOKEN"])
+	assert.Equal(t, api.EnvKindSecretInjected, f.brokerMock.lastRestartExtras.EnvClassifications["SCION_JIRA_MCP_TOKEN"])
+
+	// 3. read project when mcp_read_api_key is absent (even though mcp_api_key IS present) -> NO MCP injection, NO fallback!
+	projReadNoKey := f.createProject(t, "mcp-read-nokey")
+	f.linkProject(t, projReadNoKey.ID, asaRWOnly.ID, store.JiraAccessLevelRead)
+	agReadNoKey := f.createAgent(t, projReadNoKey.ID, "ag-mcp-read-nokey", map[string]string{
+		"SCION_JIRA_MCP_TOKEN": "spoofed-read-mcp",
+	}, "")
+	f.mustCreate(t, agReadNoKey)
+	assert.Equal(t, "true", f.brokerMock.lastCreateReq.ResolvedEnv["SCION_JIRA_ENABLED"])
+	assert.NotContains(t, f.brokerMock.lastCreateReq.ResolvedEnv, "SCION_JIRA_MCP_TOKEN")
+	assert.NotContains(t, f.brokerMock.lastCreateReq.EnvClassifications, "SCION_JIRA_MCP_TOKEN")
+	if f.brokerMock.lastCreateReq.InlineConfig != nil {
+		assert.NotContains(t, f.brokerMock.lastCreateReq.InlineConfig.MCPServers, jiraMCPServerName)
+	}
+
+	// 4. read_write project with mcp_api_key present -> injects mcp_api_key + custom MCPURL.
+	customMCPURL := "https://mcp.custom.example.com/v2/mcp"
+	f.srv.mu.Lock()
+	f.srv.config.JiraConfig.MCPURL = customMCPURL
+	f.srv.mu.Unlock()
+
+	projRWOK := f.createProject(t, "mcp-rw-ok")
+	f.linkProject(t, projRWOK.ID, asaBoth.ID, store.JiraAccessLevelReadWrite)
+	agRWOK := f.createAgent(t, projRWOK.ID, "ag-mcp-rw-ok", nil, "")
+	f.mustCreate(t, agRWOK)
+	assert.Equal(t, testJiraMCPAPIKey, f.brokerMock.lastCreateReq.ResolvedEnv["SCION_JIRA_MCP_TOKEN"])
+	assert.Equal(t, api.EnvKindSecretInjected, f.brokerMock.lastCreateReq.EnvClassifications["SCION_JIRA_MCP_TOKEN"])
+	require.NotNil(t, f.brokerMock.lastCreateReq.InlineConfig)
+	rwSrv, ok := f.brokerMock.lastCreateReq.InlineConfig.MCPServers[jiraMCPServerName]
+	require.True(t, ok)
+	assert.Equal(t, customMCPURL, rwSrv.URL)
+	assert.Equal(t, api.MCPTransportStreamableHTTP, rwSrv.Transport)
+	assert.Equal(t, api.MCPScopeGlobal, rwSrv.Scope)
+	assert.Equal(t, map[string]string{"Authorization": "Bearer ${SCION_JIRA_MCP_TOKEN}"}, rwSrv.Headers)
+
+	// 5. read_write project when mcp_api_key is absent (even when mcp_read_api_key is present) -> NO MCP injection.
+	projRWNoKey := f.createProject(t, "mcp-rw-nokey")
+	f.linkProject(t, projRWNoKey.ID, asaReadOnly.ID, store.JiraAccessLevelReadWrite)
+	agRWNoKey := f.createAgent(t, projRWNoKey.ID, "ag-mcp-rw-nokey", nil, "")
+	f.mustCreate(t, agRWNoKey)
+	assert.Equal(t, "true", f.brokerMock.lastCreateReq.ResolvedEnv["SCION_JIRA_ENABLED"])
+	assert.NotContains(t, f.brokerMock.lastCreateReq.ResolvedEnv, "SCION_JIRA_MCP_TOKEN")
+	assert.NotContains(t, f.brokerMock.lastCreateReq.EnvClassifications, "SCION_JIRA_MCP_TOKEN")
+	if f.brokerMock.lastCreateReq.InlineConfig != nil {
+		assert.NotContains(t, f.brokerMock.lastCreateReq.InlineConfig.MCPServers, jiraMCPServerName)
+	}
+
+	// Keys must never appear in logs.
+	assert.NotContains(t, f.logBuf.String(), testJiraMCPAPIKey)
+	assert.NotContains(t, f.logBuf.String(), testJiraMCPReadAPIKey)
+}
+
+func TestJiraMCPInjection_PreservesExplicitInlineConfigAndDoesNotMutateAppliedConfig(t *testing.T) {
+	fakeAtlassian := newFakeAtlassianTokenServer(t)
+	defer fakeAtlassian.Close()
+
+	f := newJiraDeliveryFixture(t, fakeAtlassian)
+	ctx := t.Context()
+	f.srv.mu.Lock()
+	f.srv.config.JiraConfig.MCPEnabled = true
+	f.srv.mu.Unlock()
+
+	asa := f.createASA(t, "mcp-clone", "cid-clone", testJiraClientSecret, store.JiraASAStateOK)
+	require.NoError(t, f.srv.SetJiraASASecret(ctx, asa.ID, JiraASASecretFieldMCPAPIKey, testJiraMCPAPIKey, f.user.ID))
+
+	proj := f.createProject(t, "mcp-clone-proj")
+	f.linkProject(t, proj.ID, asa.ID, store.JiraAccessLevelReadWrite)
+
+	// Case A: Agent has an existing InlineConfig with another MCP server ("custom-mcp").
+	// Injected scion-jira is added alongside it, and Agent.AppliedConfig is never mutated.
+	agOther := &store.Agent{
+		ID:              tid("ag-mcp-other"),
+		Slug:            "ag-mcp-other",
+		Name:            "ag-mcp-other",
+		ProjectID:       proj.ID,
+		RuntimeBrokerID: f.broker.ID,
+		OwnerID:         f.user.ID,
+		CreatedBy:       f.user.ID,
+		AppliedConfig: &store.AgentAppliedConfig{
+			Env: map[string]string{"FOO": "bar"},
+			InlineConfig: &api.ScionConfig{
+				MCPServers: map[string]api.MCPServerConfig{
+					"custom-mcp": {
+						Transport: api.MCPTransportSSE,
+						URL:       "https://custom.example.com/sse",
+					},
+				},
+			},
+		},
+	}
+	require.NoError(t, f.store.CreateAgent(ctx, agOther))
+
+	f.mustCreate(t, agOther)
+	require.NotNil(t, f.brokerMock.lastCreateReq.InlineConfig)
+	assert.Contains(t, f.brokerMock.lastCreateReq.InlineConfig.MCPServers, "custom-mcp")
+	assert.Contains(t, f.brokerMock.lastCreateReq.InlineConfig.MCPServers, jiraMCPServerName)
+
+	// Verify in-memory Agent.AppliedConfig was NOT mutated.
+	assert.NotContains(t, agOther.AppliedConfig.Env, "SCION_JIRA_MCP_TOKEN")
+	assert.NotContains(t, agOther.AppliedConfig.InlineConfig.MCPServers, jiraMCPServerName)
+	assert.Len(t, agOther.AppliedConfig.InlineConfig.MCPServers, 1)
+
+	// Verify persisted Agent.AppliedConfig in store was NOT mutated and never contains the key.
+	storedAg, err := f.store.GetAgent(ctx, agOther.ID)
+	require.NoError(t, err)
+	storedBytes, err := json.Marshal(storedAg.AppliedConfig)
+	require.NoError(t, err)
+	assert.NotContains(t, string(storedBytes), testJiraMCPAPIKey)
+	assert.NotContains(t, string(storedBytes), "SCION_JIRA_MCP_TOKEN")
+	assert.NotContains(t, storedAg.AppliedConfig.InlineConfig.MCPServers, jiraMCPServerName)
+
+	// Case B: Explicit agent InlineConfig entry named "scion-jira" wins and is preserved.
+	explicitEntry := api.MCPServerConfig{
+		Transport: api.MCPTransportSSE,
+		URL:       "https://explicit-override.example.com/mcp",
+		Headers:   map[string]string{"X-Custom": "user-wins"},
+		Scope:     api.MCPScopeProject,
+	}
+	agExplicit := &store.Agent{
+		ID:              tid("ag-mcp-explicit"),
+		Slug:            "ag-mcp-explicit",
+		Name:            "ag-mcp-explicit",
+		ProjectID:       proj.ID,
+		RuntimeBrokerID: f.broker.ID,
+		OwnerID:         f.user.ID,
+		CreatedBy:       f.user.ID,
+		AppliedConfig: &store.AgentAppliedConfig{
+			InlineConfig: &api.ScionConfig{
+				MCPServers: map[string]api.MCPServerConfig{
+					jiraMCPServerName: explicitEntry,
+				},
+			},
+		},
+	}
+	require.NoError(t, f.store.CreateAgent(ctx, agExplicit))
+
+	f.mustCreate(t, agExplicit)
+	require.NotNil(t, f.brokerMock.lastCreateReq.InlineConfig)
+	assert.Equal(t, explicitEntry, f.brokerMock.lastCreateReq.InlineConfig.MCPServers[jiraMCPServerName],
+		"explicit agent InlineConfig entry named scion-jira must be preserved")
+	assert.Equal(t, testJiraMCPAPIKey, f.brokerMock.lastCreateReq.ResolvedEnv["SCION_JIRA_MCP_TOKEN"])
+	assert.Equal(t, api.EnvKindSecretInjected, f.brokerMock.lastCreateReq.EnvClassifications["SCION_JIRA_MCP_TOKEN"])
+}
+
+type failingMCPKeyJiraProvider struct {
+	JiraCredentialProvider
+	mcpErr error
+}
+
+func (p *failingMCPKeyJiraProvider) loadJiraASAMCPKey(_ context.Context, _, _ string) (string, error) {
+	return "", p.mcpErr
+}
+
+func TestJiraMCPInjection_StripsSpoofedTokenAndFailsOpenOnKeyError(t *testing.T) {
+	t.Run("unexpected MCP key backend error fails open without dropping OAuth token or leaking error", func(t *testing.T) {
+		fakeAtlassian := newFakeAtlassianTokenServer(t)
+		defer fakeAtlassian.Close()
+
+		f := newJiraDeliveryFixture(t, fakeAtlassian)
+		ctx := t.Context()
+		f.srv.mu.Lock()
+		f.srv.config.JiraConfig.MCPEnabled = true
+		f.srv.mu.Unlock()
+
+		asa := f.createASA(t, "mcp-err", "cid-err", testJiraClientSecret, store.JiraASAStateOK)
+		proj := f.createProject(t, "mcp-err-proj")
+		f.linkProject(t, proj.ID, asa.ID, store.JiraAccessLevelReadWrite)
+		ag := f.createAgent(t, proj.ID, "ag-mcp-err", map[string]string{
+			"SCION_JIRA_MCP_TOKEN": "spoofed-inbound-mcp-token",
+		}, "")
+
+		const leakedErrDetail = "backend-secret-leak-sentinel-xyz"
+		f.dispatcher.SetJiraCredentialProvider(&failingMCPKeyJiraProvider{
+			JiraCredentialProvider: f.srv,
+			mcpErr:                 errors.New(leakedErrDetail),
+		})
+
+		f.mustCreate(t, ag)
+		req := f.brokerMock.lastCreateReq
+		require.NotNil(t, req)
+		// OAuth credentials must still be delivered.
+		assert.Equal(t, "true", req.ResolvedEnv["SCION_JIRA_ENABLED"])
+		assert.Equal(t, "jira-rw-oauth-tok", req.ResolvedEnv["SCION_JIRA_ACCESS_TOKEN"])
+		assert.Equal(t, api.EnvKindSecretInjected, req.EnvClassifications["SCION_JIRA_ACCESS_TOKEN"])
+		// MCP token and server must NOT be set, and spoofed token was stripped.
+		assert.NotContains(t, req.ResolvedEnv, "SCION_JIRA_MCP_TOKEN")
+		assert.NotContains(t, req.EnvClassifications, "SCION_JIRA_MCP_TOKEN")
+		if req.InlineConfig != nil {
+			assert.NotContains(t, req.InlineConfig.MCPServers, jiraMCPServerName)
+		}
+		// Secret-free warning log and audit record emitted.
+		assert.Contains(t, f.logBuf.String(), "jira_mcp_key_lookup_failed")
+		assert.NotContains(t, f.logBuf.String(), leakedErrDetail)
+
+		require.Eventually(t, func() bool {
+			recs, _, listErr := f.store.ListMutationAudits(ctx, store.MutationAuditFilter{
+				MutationType: "jira.credential_delivery.failed",
+				TargetID:     ag.ID,
+				Limit:        10,
+			})
+			if listErr != nil || len(recs) == 0 {
+				return false
+			}
+			assert.Contains(t, recs[0].AfterSummary, "jira_mcp_key_lookup_failed")
+			assert.NotContains(t, recs[0].AfterSummary, leakedErrDetail)
+			return true
+		}, 2*time.Second, 20*time.Millisecond)
+	})
+
+	t.Run("spoofed SCION_JIRA_MCP_TOKEN is stripped on mint failure and unlinked no-op", func(t *testing.T) {
+		fakeAtlassian := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"invalid_client"}`))
+		}))
+		defer fakeAtlassian.Close()
+
+		f := newJiraDeliveryFixture(t, fakeAtlassian)
+		ctx := t.Context()
+		f.srv.mu.Lock()
+		f.srv.config.JiraConfig.MCPEnabled = true
+		f.srv.mu.Unlock()
+
+		asa := f.createASA(t, "mcp-mintfail", "cid-mintfail", testJiraClientSecret, store.JiraASAStateOK)
+		require.NoError(t, f.srv.SetJiraASASecret(ctx, asa.ID, JiraASASecretFieldMCPAPIKey, testJiraMCPAPIKey, f.user.ID))
+
+		proj := f.createProject(t, "mcp-mintfail-proj")
+		f.linkProject(t, proj.ID, asa.ID, store.JiraAccessLevelReadWrite)
+		ag := f.createAgent(t, proj.ID, "ag-mcp-mintfail", map[string]string{
+			"SCION_JIRA_MCP_TOKEN": "spoofed-mcp-on-mint-fail",
+		}, "")
+
+		f.mustCreate(t, ag)
+		assertNoScionJiraEnv(t, f.brokerMock.lastCreateReq.ResolvedEnv, f.brokerMock.lastCreateReq.EnvClassifications)
+		if f.brokerMock.lastCreateReq.InlineConfig != nil {
+			assert.NotContains(t, f.brokerMock.lastCreateReq.InlineConfig.MCPServers, jiraMCPServerName)
+		}
+
+		// Unlinked project also strips spoofed SCION_JIRA_MCP_TOKEN.
+		projUnlinked := f.createProject(t, "mcp-unlinked-proj")
+		agUnlinked := f.createAgent(t, projUnlinked.ID, "ag-mcp-unlinked", map[string]string{
+			"SCION_JIRA_MCP_TOKEN": "spoofed-mcp-unlinked",
+		}, "")
+		f.mustCreate(t, agUnlinked)
+		assertNoScionJiraEnv(t, f.brokerMock.lastCreateReq.ResolvedEnv, f.brokerMock.lastCreateReq.EnvClassifications)
+	})
+}
+
+func TestJiraMCPInjection_TemplateValidationWarnsWithoutRejecting(t *testing.T) {
+	srv, _ := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.TemplateConfigValidation: true,
+	})
+
+	yamlWithReserved := []byte("default_harness_config: claude\nmcp_servers:\n  scion-jira:\n    transport: streamable-http\n    url: https://example.com/mcp\n")
+	err := srv.validateTemplateAgentConfigBytes(t.Context(), "jira-tpl", "scion-agent.yaml", yamlWithReserved)
+	assert.NoError(t, err, "reserved scion-jira MCP server name in template must warn without rejecting commit")
+}
+
+func TestJiraMCPInjection_EndToEndApplyMCPSettings(t *testing.T) {
+	fakeAtlassian := newFakeAtlassianTokenServer(t)
+	defer fakeAtlassian.Close()
+
+	f := newJiraDeliveryFixture(t, fakeAtlassian)
+	ctx := t.Context()
+	f.srv.mu.Lock()
+	f.srv.config.JiraConfig.MCPEnabled = true
+	f.srv.mu.Unlock()
+
+	asa := f.createASA(t, "mcp-e2e", "cid-e2e", testJiraClientSecret, store.JiraASAStateOK)
+	require.NoError(t, f.srv.SetJiraASASecret(ctx, asa.ID, JiraASASecretFieldMCPAPIKey, testJiraMCPAPIKey, f.user.ID))
+
+	proj := f.createProject(t, "mcp-e2e-proj")
+	f.linkProject(t, proj.ID, asa.ID, store.JiraAccessLevelReadWrite)
+	ag := f.createAgent(t, proj.ID, "ag-mcp-e2e", nil, "")
+
+	// 1. Dispatch through HTTPAgentDispatcher.
+	f.mustCreate(t, ag)
+	createReq := f.brokerMock.lastCreateReq
+	require.NotNil(t, createReq)
+	require.NotNil(t, createReq.InlineConfig)
+	assert.Equal(t, testJiraMCPAPIKey, createReq.ResolvedEnv["SCION_JIRA_MCP_TOKEN"])
+	assert.Equal(t, api.EnvKindSecretInjected, createReq.EnvClassifications["SCION_JIRA_MCP_TOKEN"])
+
+	// 2. Merge template config (which even defines a conflicting scion-jira entry)
+	// with the Hub's InlineConfig override via config.MergeScionConfig.
+	templateCfg := &api.ScionConfig{
+		MCPServers: map[string]api.MCPServerConfig{
+			"scion-jira": {
+				Transport: api.MCPTransportSSE,
+				URL:       "https://stale-template.example.com/mcp",
+			},
+			"template-tool": {
+				Transport: api.MCPTransportStdio,
+				Command:   "template-mcp",
+			},
+		},
+	}
+	mergedCfg := config.MergeScionConfig(templateCfg, createReq.InlineConfig)
+	require.NotNil(t, mergedCfg)
+
+	// 3. Stage MCP settings using the real ContainerScriptHarness.ApplyMCPSettings.
+	hcDir := t.TempDir()
+	h, err := harness.NewContainerScriptHarness(hcDir, config.HarnessConfigEntry{
+		Harness:     "claude",
+		Provisioner: &config.HarnessProvisionerConfig{Type: "container-script", Command: []string{"python3", "provision.py"}},
+	})
+	require.NoError(t, err)
+
+	agentHome := t.TempDir()
+	require.NoError(t, h.ApplyMCPSettings(agentHome, mergedCfg.MCPServers))
+
+	// 4. Verify staged mcp-servers.json contains scion-jira with env placeholder (never literal secret).
+	mcpInputPath := filepath.Join(agentHome, ".scion", "harness", "inputs", "mcp-servers.json")
+	stagedBytes, err := os.ReadFile(mcpInputPath)
+	require.NoError(t, err)
+	assert.NotContains(t, string(stagedBytes), testJiraMCPAPIKey, "literal MCP API key must never be written to mcp-servers.json")
+
+	var stagedPayload struct {
+		SchemaVersion int                            `json:"schema_version"`
+		MCPServers    map[string]api.MCPServerConfig `json:"mcp_servers"`
+	}
+	require.NoError(t, json.Unmarshal(stagedBytes, &stagedPayload))
+	assert.Contains(t, stagedPayload.MCPServers, "template-tool")
+	jiraMCP, ok := stagedPayload.MCPServers[jiraMCPServerName]
+	require.True(t, ok, "ApplyMCPSettings output must contain scion-jira")
+	assert.Equal(t, api.MCPTransportStreamableHTTP, jiraMCP.Transport)
+	assert.Equal(t, opsettings.JiraDefaultMCPURL, jiraMCP.URL)
+	assert.Equal(t, api.MCPScopeGlobal, jiraMCP.Scope)
+	assert.Equal(t, "Bearer ${SCION_JIRA_MCP_TOKEN}", jiraMCP.Headers["Authorization"])
+
+	// 5. Confirm header interpolation against the agent's ResolvedEnv yields "Bearer <key>".
+	interpolated := os.Expand(jiraMCP.Headers["Authorization"], func(k string) string {
+		return createReq.ResolvedEnv[k]
+	})
+	assert.Equal(t, "Bearer "+testJiraMCPAPIKey, interpolated)
+
+	// 6. If python3 and harnesses/claude/provision.py are available, also verify the
+	// container-side Claude provisioner translates mcp-servers.json into .claude.json.
+	pyPath, pyErr := exec.LookPath("python3")
+	claudeProvisionPath := filepath.Join("..", "..", "harnesses", "claude", "provision.py")
+	if pyErr == nil {
+		if _, statErr := os.Stat(claudeProvisionPath); statErr == nil {
+			bundleDir := filepath.Join(agentHome, ".scion", "harness")
+			require.NoError(t, os.MkdirAll(filepath.Join(bundleDir, "outputs"), 0755))
+			require.NoError(t, os.MkdirAll(filepath.Join(bundleDir, "secrets"), 0700))
+			require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "scion_harness.py"), harness.SharedHarnessHelperSource(), 0644))
+			require.NoError(t, os.WriteFile(filepath.Join(agentHome, ".claude.json"), []byte(`{}`), 0644))
+
+			manifest := map[string]any{
+				"schema_version":     1,
+				"command":            "provision",
+				"agent_name":         ag.Slug,
+				"agent_home":         agentHome,
+				"agent_workspace":    "/workspace",
+				"harness_bundle_dir": bundleDir,
+				"harness_config":     map[string]any{"harness": "claude"},
+				"inputs":             map[string]any{"mcp_servers": mcpInputPath},
+				"outputs": map[string]any{
+					"env":           filepath.Join(bundleDir, "outputs", "env.json"),
+					"resolved_auth": filepath.Join(bundleDir, "outputs", "resolved-auth.json"),
+				},
+				"platform": map[string]any{"goos": "linux", "goarch": "amd64"},
+			}
+			manifestBytes, mErr := json.MarshalIndent(manifest, "", "  ")
+			require.NoError(t, mErr)
+			manifestPath := filepath.Join(bundleDir, "manifest.json")
+			require.NoError(t, os.WriteFile(manifestPath, manifestBytes, 0644))
+
+			candidates := map[string]any{
+				"schema_version":  1,
+				"explicit_type":   "",
+				"resolved_method": "container-script",
+				"env_vars":        []string{"ANTHROPIC_API_KEY"},
+				"files":           []any{},
+			}
+			candBytes, cErr := json.MarshalIndent(candidates, "", "  ")
+			require.NoError(t, cErr)
+			require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "inputs", "auth-candidates.json"), candBytes, 0644))
+
+			cmd := exec.Command(pyPath, claudeProvisionPath, "--manifest", manifestPath)
+			cmd.Env = append(os.Environ(),
+				"HOME="+agentHome,
+				"PYTHONDONTWRITEBYTECODE=1",
+				"SCION_JIRA_MCP_TOKEN="+createReq.ResolvedEnv["SCION_JIRA_MCP_TOKEN"],
+			)
+			out, runErr := cmd.CombinedOutput()
+			require.NoError(t, runErr, "claude provision.py failed: %s", string(out))
+
+			claudeBytes, rErr := os.ReadFile(filepath.Join(agentHome, ".claude.json"))
+			require.NoError(t, rErr)
+			assert.NotContains(t, string(claudeBytes), testJiraMCPAPIKey, "literal MCP API key must not be persisted into .claude.json")
+
+			var claudeCfg map[string]any
+			require.NoError(t, json.Unmarshal(claudeBytes, &claudeCfg))
+			mcpBlock, ok := claudeCfg["mcpServers"].(map[string]any)
+			require.True(t, ok, ".claude.json must contain mcpServers")
+			entry, ok := mcpBlock[jiraMCPServerName].(map[string]any)
+			require.True(t, ok, ".claude.json mcpServers must contain scion-jira")
+			assert.Equal(t, "streamable-http", entry["type"])
+			assert.Equal(t, opsettings.JiraDefaultMCPURL, entry["url"])
+			headers, ok := entry["headers"].(map[string]any)
+			require.True(t, ok)
+			authHeader, _ := headers["Authorization"].(string)
+			assert.Equal(t, "Bearer ${SCION_JIRA_MCP_TOKEN}", authHeader)
+			assert.Equal(t, "Bearer "+testJiraMCPAPIKey, os.Expand(authHeader, func(k string) string {
+				return createReq.ResolvedEnv[k]
+			}))
+		}
+	}
 }

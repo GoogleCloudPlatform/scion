@@ -998,6 +998,50 @@ func TestValidateTemplateAgentConfig_InvalidAndNormalization(t *testing.T) {
 	})
 }
 
+func TestTemplateAgentConfigWarnings_ReservedMCPServers(t *testing.T) {
+	t.Run("YAML mcp_servers.scion-jira warns without schema error", func(t *testing.T) {
+		raw := []byte("mcp_servers:\n  scion-jira:\n    transport: streamable-http\n    url: https://example.com/mcp\n")
+		findings, err := ValidateTemplateAgentConfig("scion-agent.yaml", raw)
+		require.NoError(t, err)
+		assert.Empty(t, findings, "reserved MCP server name must be a non-blocking warning, not a hard schema error")
+
+		warnings := TemplateAgentConfigWarnings("scion-agent.yaml", raw)
+		require.Len(t, warnings, 1)
+		assert.Contains(t, warnings[0], "mcp_servers/scion-jira")
+		assert.Contains(t, warnings[0], "reserved")
+	})
+
+	t.Run("YAML hyphenated mcp-servers.scion-jira warns", func(t *testing.T) {
+		raw := []byte("mcp-servers:\n  scion-jira:\n    transport: streamable-http\n    url: https://example.com/mcp\n")
+		findings, err := ValidateTemplateAgentConfig("scion-agent.yml", raw)
+		require.NoError(t, err)
+		assert.Empty(t, findings)
+
+		warnings := TemplateAgentConfigWarnings("scion-agent.yml", raw)
+		require.Len(t, warnings, 1)
+		assert.Contains(t, warnings[0], "mcp_servers/scion-jira")
+	})
+
+	t.Run("JSON case-folded MCP_SERVERS.scion-jira warns", func(t *testing.T) {
+		raw := []byte(`{"MCP_SERVERS":{"scion-jira":{"transport":"streamable-http","url":"https://example.com/mcp"}}}`)
+		findings, err := ValidateTemplateAgentConfig("scion-agent.json", raw)
+		require.NoError(t, err)
+		assert.Empty(t, findings)
+
+		warnings := TemplateAgentConfigWarnings("scion-agent.json", raw)
+		require.Len(t, warnings, 1)
+		assert.Contains(t, warnings[0], "mcp_servers/scion-jira")
+	})
+
+	t.Run("non-reserved MCP servers and empty configs produce no warnings", func(t *testing.T) {
+		other := []byte("mcp_servers:\n  custom-mcp:\n    transport: streamable-http\n    url: https://example.com/mcp\n")
+		assert.Empty(t, TemplateAgentConfigWarnings("scion-agent.yaml", other))
+		assert.Empty(t, TemplateAgentConfigWarnings("scion-agent.yaml", []byte("")))
+		assert.Empty(t, TemplateAgentConfigWarnings("scion-agent.json", []byte(`{}`)))
+		assert.Empty(t, TemplateAgentConfigWarnings("scion-agent.yaml", []byte(": bad: [yaml")))
+	})
+}
+
 func TestFormatAgentConfigValidationError(t *testing.T) {
 	t.Run("document level finding uses (document)", func(t *testing.T) {
 		got := FormatAgentConfigValidationError("my-tpl", "scion-agent.yaml", []ValidationError{
