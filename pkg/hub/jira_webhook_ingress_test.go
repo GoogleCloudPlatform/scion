@@ -47,11 +47,11 @@ import (
 )
 
 const (
-	testJiraSiteURL       = "https://acme.atlassian.net"
-	testJiraCloudID       = "11111111-1111-4111-8111-111111111111"
-	testJiraOtherCloudID  = "22222222-2222-4222-8222-222222222222"
-	testJiraWebhookSecret = "jira-current-signing-secret-256-bits"
-	testJiraPrevSecret    = "jira-previous-signing-secret-256-bits"
+	testJiraWebhookSiteURL      = "https://acme.atlassian.net"
+	testJiraWebhookCloudID      = "11111111-1111-4111-8111-111111111111"
+	testJiraWebhookOtherCloudID = "22222222-2222-4222-8222-222222222222"
+	testJiraWebhookSecret       = "jira-current-signing-secret-256-bits"
+	testJiraPrevSecret          = "jira-previous-signing-secret-256-bits"
 )
 
 func signJiraPayload(secret string, body []byte) string {
@@ -137,7 +137,7 @@ func newJiraWebhookTestHarness(t *testing.T) *jiraTestHarness {
 	srv.jiraWebhookIngress.auditLogger = slog.New(slog.NewJSONHandler(h.auditBuf, nil))
 	srv.jiraNowFn = func() time.Time { return h.now }
 
-	h.setSiteConfig(testJiraSiteURL, testJiraCloudID, true)
+	h.setSiteConfig(testJiraWebhookSiteURL, testJiraWebhookCloudID, true)
 	h.setWebhookSecret(t, testJiraWebhookSecret)
 	return h
 }
@@ -265,7 +265,7 @@ func TestJiraWebhookIngress_RefusalOrder(t *testing.T) {
 			experiments.JiraIntegration: false,
 			experiments.JiraTriggers:    true,
 		})
-		body := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+		body := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraWebhookSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
 		rec := h.postWebhook(body, signJiraPayload(testJiraWebhookSecret, body), "deliv-404", "application/json", "203.0.113.10:1234")
 		assert.Equal(t, http.StatusNotFound, rec.Code)
 	})
@@ -287,10 +287,10 @@ func TestJiraWebhookIngress_RefusalOrder(t *testing.T) {
 			webhooksEnabled bool
 			deleteSecret    bool
 		}{
-			{"no site_url", "", testJiraCloudID, true, false},
-			{"no cloud_id", testJiraSiteURL, "", true, false},
-			{"webhooks_enabled=false", testJiraSiteURL, testJiraCloudID, false, false},
-			{"no secret", testJiraSiteURL, testJiraCloudID, true, true},
+			{"no site_url", "", testJiraWebhookCloudID, true, false},
+			{"no cloud_id", testJiraWebhookSiteURL, "", true, false},
+			{"webhooks_enabled=false", testJiraWebhookSiteURL, testJiraWebhookCloudID, false, false},
+			{"no secret", testJiraWebhookSiteURL, testJiraWebhookCloudID, true, true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				h := newJiraWebhookTestHarness(t)
@@ -298,7 +298,7 @@ func TestJiraWebhookIngress_RefusalOrder(t *testing.T) {
 				if tc.deleteSecret {
 					require.NoError(t, h.srv.deleteJiraHubSecret(context.Background(), JiraSecretWebhookSecret))
 				}
-				body := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+				body := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraWebhookSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
 				rec := h.postWebhook(body, signJiraPayload(testJiraWebhookSecret, body), "deliv-503", "application/json", "203.0.113.10:1234")
 				assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 				assert.NotContains(t, rec.Body.String(), testJiraWebhookSecret)
@@ -322,7 +322,7 @@ func TestJiraWebhookIngress_RefusalOrder(t *testing.T) {
 
 	t.Run("401 on missing/bad signature with per-IP rate-limited audit", func(t *testing.T) {
 		h := newJiraWebhookTestHarness(t)
-		body := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+		body := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraWebhookSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
 
 		rec1 := h.postWebhook(body, "", "deliv-401-1", "application/json", "203.0.113.20:1111")
 		assert.Equal(t, http.StatusUnauthorized, rec1.Code)
@@ -349,17 +349,17 @@ func TestJiraWebhookIngress_RefusalOrder(t *testing.T) {
 	t.Run("previous secret rotation: unexpired accepted, expired refused", func(t *testing.T) {
 		h := newJiraWebhookTestHarness(t)
 		asa := h.seedASA(t, "rot-asa", "712020:asa-rot", store.JiraASAStateOK)
-		h.seedProjectLinkAndBinding(t, "rot-proj", asa, true, testJiraCloudID, "10001", "ENG", asa.ID, "")
+		h.seedProjectLinkAndBinding(t, "rot-proj", asa, true, testJiraWebhookCloudID, "10001", "ENG", asa.ID, "")
 
 		// Unexpired previous secret -> 202 queued.
 		h.setPreviousWebhookSecret(t, testJiraPrevSecret, h.now.Add(time.Hour))
-		body1 := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+		body1 := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraWebhookSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
 		rec := h.postWebhook(body1, signJiraPayload(testJiraPrevSecret, body1), "deliv-prev-ok", "application/json", "203.0.113.10:1234")
 		assert.Equal(t, http.StatusAccepted, rec.Code)
 
 		// Expired previous secret -> 401.
 		h.setPreviousWebhookSecret(t, testJiraPrevSecret, h.now.Add(-time.Minute))
-		body2 := makeJiraIssuePayload(h.now, trigjira.EventIssueUpdated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+		body2 := makeJiraIssuePayload(h.now, trigjira.EventIssueUpdated, testJiraWebhookSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
 		rec = h.postWebhook(body2, signJiraPayload(testJiraPrevSecret, body2), "deliv-prev-exp", "application/json", "203.0.113.10:1234")
 		assert.Equal(t, http.StatusUnauthorized, rec.Code)
 	})
@@ -371,7 +371,7 @@ func TestJiraWebhookIngress_RefusalOrder(t *testing.T) {
 			experiments.JiraIntegration: true,
 			experiments.JiraTriggers:    false,
 		})
-		body := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+		body := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraWebhookSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
 		rec := h.postWebhook(body, signJiraPayload(testJiraWebhookSecret, body), "deliv-flag-off", "application/json", "203.0.113.10:1234")
 		assert.Equal(t, http.StatusOK, rec.Code)
 		assert.Contains(t, rec.Body.String(), `"status":"ignored"`)
@@ -379,7 +379,7 @@ func TestJiraWebhookIngress_RefusalOrder(t *testing.T) {
 
 	t.Run("400 when X-Atlassian-Webhook-Identifier missing", func(t *testing.T) {
 		h := newJiraWebhookTestHarness(t)
-		body := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+		body := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraWebhookSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
 		rec := h.postWebhook(body, signJiraPayload(testJiraWebhookSecret, body), "", "application/json", "203.0.113.10:1234")
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
 	})
@@ -389,11 +389,11 @@ func TestJiraWebhookIngress_RefusalOrder(t *testing.T) {
 		h.srv.jiraWebhookIngress.bucketBurst = 1
 		h.srv.jiraWebhookIngress.bucketRate = 0.01
 
-		body1 := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+		body1 := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraWebhookSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
 		rec1 := h.postWebhook(body1, signJiraPayload(testJiraWebhookSecret, body1), "deliv-rl-1", "application/json", "203.0.113.10:1234")
 		assert.Equal(t, http.StatusAccepted, rec1.Code)
 
-		body2 := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50002", "10001", "ENG", "ENG-2", "712020:human")
+		body2 := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraWebhookSiteURL+"/rest/api/3/issue/50002", "10001", "ENG", "ENG-2", "712020:human")
 		rec2 := h.postWebhook(body2, signJiraPayload(testJiraWebhookSecret, body2), "deliv-rl-2", "application/json", "203.0.113.10:1234")
 		assert.Equal(t, http.StatusServiceUnavailable, rec2.Code)
 		assert.Equal(t, "5", rec2.Header().Get("Retry-After"))
@@ -409,7 +409,7 @@ func TestJiraWebhookIngress_RefusalOrder(t *testing.T) {
 			{"too far in future (>5m)", h.now.Add(5*time.Minute + time.Second)},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				body := makeJiraIssuePayload(tc.ts, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+				body := makeJiraIssuePayload(tc.ts, trigjira.EventIssueCreated, testJiraWebhookSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
 				rec := h.postWebhook(body, signJiraPayload(testJiraWebhookSecret, body), "deliv-stale-"+tc.name, "application/json", "203.0.113.10:1234")
 				assert.Equal(t, http.StatusBadRequest, rec.Code)
 				assert.Contains(t, rec.Body.String(), `"invalid_request"`)
@@ -453,7 +453,7 @@ func TestJiraWebhookIngress_RefusalOrder(t *testing.T) {
 
 	t.Run("202 no_project on empty key when ProjectIDNeedsResolution and on unbound project", func(t *testing.T) {
 		h := newJiraWebhookTestHarness(t)
-		noKeyBody := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "", "", "", "712020:human")
+		noKeyBody := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraWebhookSiteURL+"/rest/api/3/issue/50001", "", "", "", "712020:human")
 		rec := h.postWebhook(noKeyBody, signJiraPayload(testJiraWebhookSecret, noKeyBody), "deliv-nokey", "application/json", "203.0.113.10:1234")
 		assert.Equal(t, http.StatusAccepted, rec.Code)
 		var resp source.AcceptedResponse
@@ -473,10 +473,10 @@ func TestJiraWebhookIngress_RefusalOrder(t *testing.T) {
 func TestJiraWebhookIngress_ReplayProtection(t *testing.T) {
 	h := newJiraWebhookTestHarness(t)
 	asa := h.seedASA(t, "rep-asa", "712020:asa-rep", store.JiraASAStateOK)
-	p1 := h.seedProjectLinkAndBinding(t, "rep-p1", asa, true, testJiraCloudID, "10001", "ENG", asa.ID, "")
-	p2 := h.seedProjectLinkAndBinding(t, "rep-p2", asa, true, testJiraCloudID, "10001", "ENG", asa.ID, "")
+	p1 := h.seedProjectLinkAndBinding(t, "rep-p1", asa, true, testJiraWebhookCloudID, "10001", "ENG", asa.ID, "")
+	p2 := h.seedProjectLinkAndBinding(t, "rep-p2", asa, true, testJiraWebhookCloudID, "10001", "ENG", asa.ID, "")
 
-	body := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+	body := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraWebhookSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
 	sig := signJiraPayload(testJiraWebhookSecret, body)
 
 	// 1. First delivery queues one event per project.
@@ -528,20 +528,20 @@ func TestJiraWebhookIngress_FanOutIsolationKeyFallbackAndSelfDrop(t *testing.T) 
 	asaFailed := h.seedASA(t, "fan-failed", "712020:asa-failed", store.JiraASAStateAuthFailed)
 
 	// Eligible projects (both share asaOK).
-	pOK1 := h.seedProjectLinkAndBinding(t, "fan-ok-1", asaOK, true, testJiraCloudID, "10001", "ENG", asaOK.ID, "")
-	pOK2 := h.seedProjectLinkAndBinding(t, "fan-ok-2", asaOK, true, testJiraCloudID, "10001", "ENG", asaOK.ID, "")
+	pOK1 := h.seedProjectLinkAndBinding(t, "fan-ok-1", asaOK, true, testJiraWebhookCloudID, "10001", "ENG", asaOK.ID, "")
+	pOK2 := h.seedProjectLinkAndBinding(t, "fan-ok-2", asaOK, true, testJiraWebhookCloudID, "10001", "ENG", asaOK.ID, "")
 
 	// Ineligible projects.
-	pUnbound := h.seedProjectLinkAndBinding(t, "fan-unbound", asaOK, true, testJiraCloudID, "", "", "", "")
-	pTrigOff := h.seedProjectLinkAndBinding(t, "fan-trig-off", asaOK, false, testJiraCloudID, "10001", "ENG", asaOK.ID, "")
-	pASAFail := h.seedProjectLinkAndBinding(t, "fan-asa-fail", asaFailed, true, testJiraCloudID, "10001", "ENG", asaFailed.ID, "")
-	pSiteMis := h.seedProjectLinkAndBinding(t, "fan-site-mis", asaOK, true, testJiraOtherCloudID, "10001", "ENG", asaOK.ID, "")
-	pReproof := h.seedProjectLinkAndBinding(t, "fan-reproof", asaOK, true, testJiraCloudID, "10001", "ENG", asaOther.ID, "")
-	pErrBind := h.seedProjectLinkAndBinding(t, "fan-err-bind", asaOK, true, testJiraCloudID, "10001", "ENG", asaOK.ID, "jira_project_not_visible")
-	pOtherJP := h.seedProjectLinkAndBinding(t, "fan-other-jp", asaOK, true, testJiraCloudID, "10002", "OPS", asaOK.ID, "")
+	pUnbound := h.seedProjectLinkAndBinding(t, "fan-unbound", asaOK, true, testJiraWebhookCloudID, "", "", "", "")
+	pTrigOff := h.seedProjectLinkAndBinding(t, "fan-trig-off", asaOK, false, testJiraWebhookCloudID, "10001", "ENG", asaOK.ID, "")
+	pASAFail := h.seedProjectLinkAndBinding(t, "fan-asa-fail", asaFailed, true, testJiraWebhookCloudID, "10001", "ENG", asaFailed.ID, "")
+	pSiteMis := h.seedProjectLinkAndBinding(t, "fan-site-mis", asaOK, true, testJiraWebhookOtherCloudID, "10001", "ENG", asaOK.ID, "")
+	pReproof := h.seedProjectLinkAndBinding(t, "fan-reproof", asaOK, true, testJiraWebhookCloudID, "10001", "ENG", asaOther.ID, "")
+	pErrBind := h.seedProjectLinkAndBinding(t, "fan-err-bind", asaOK, true, testJiraWebhookCloudID, "10001", "ENG", asaOK.ID, "jira_project_not_visible")
+	pOtherJP := h.seedProjectLinkAndBinding(t, "fan-other-jp", asaOK, true, testJiraWebhookCloudID, "10002", "OPS", asaOK.ID, "")
 
 	// 1. Indexed fan-out by numeric jira_project_id "10001".
-	body := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+	body := makeJiraIssuePayload(h.now, trigjira.EventIssueCreated, testJiraWebhookSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
 	rec := h.postWebhook(body, signJiraPayload(testJiraWebhookSecret, body), "deliv-fanout-1", "application/json", "203.0.113.10:1234")
 	require.Equal(t, http.StatusAccepted, rec.Code)
 	var resp source.AcceptedResponse
@@ -563,7 +563,7 @@ func TestJiraWebhookIngress_FanOutIsolationKeyFallbackAndSelfDrop(t *testing.T) 
 	}
 
 	// 2. Key-only payload (fields.project omitted, issue.key="ENG-42") resolves by key and backfills project_id.
-	keyOnlyBody := makeJiraIssuePayload(h.now, trigjira.EventIssueUpdated, testJiraSiteURL+"/rest/api/3/issue/50001", "", "", "ENG-42", "712020:human")
+	keyOnlyBody := makeJiraIssuePayload(h.now, trigjira.EventIssueUpdated, testJiraWebhookSiteURL+"/rest/api/3/issue/50001", "", "", "ENG-42", "712020:human")
 	recKey := h.postWebhook(keyOnlyBody, signJiraPayload(testJiraWebhookSecret, keyOnlyBody), "deliv-keyonly-1", "application/json", "203.0.113.10:1234")
 	require.Equal(t, http.StatusAccepted, recKey.Code)
 	var respKey source.AcceptedResponse
@@ -576,7 +576,7 @@ func TestJiraWebhookIngress_FanOutIsolationKeyFallbackAndSelfDrop(t *testing.T) 
 	assert.Equal(t, "10001", evRow.Attributes["project_id"], "Finalize must backfill resolved jira_project_id for key-only payloads")
 
 	// 3. Shared-ASA self-actor drop: comment_updated where updateAuthor is the shared ASA is dropped for BOTH projects.
-	selfBody := makeJiraCommentUpdatedPayload(h.now, testJiraSiteURL+"/rest/api/3/issue/50002", "10001", "ENG", "712020:human", asaOK.AccountID)
+	selfBody := makeJiraCommentUpdatedPayload(h.now, testJiraWebhookSiteURL+"/rest/api/3/issue/50002", "10001", "ENG", "712020:human", asaOK.AccountID)
 	recSelf := h.postWebhook(selfBody, signJiraPayload(testJiraWebhookSecret, selfBody), "deliv-self-1", "application/json", "203.0.113.10:1234")
 	require.Equal(t, http.StatusAccepted, recSelf.Code)
 	var respSelf source.AcceptedResponse
@@ -600,13 +600,13 @@ func TestJiraAuthorizer_ReadOnlyAndRevocation(t *testing.T) {
 	h := newJiraWebhookTestHarness(t)
 	ctx := context.Background()
 	asa := h.seedASA(t, "authz-asa", "712020:asa-authz", store.JiraASAStateOK)
-	proj := h.seedProjectLinkAndBinding(t, "authz-proj", asa, true, testJiraCloudID, "10001", "ENG", asa.ID, "")
+	proj := h.seedProjectLinkAndBinding(t, "authz-proj", asa, true, testJiraWebhookCloudID, "10001", "ENG", asa.ID, "")
 
 	ev := &store.TriggerEvent{
 		ID:         uuid.NewString(),
 		ProjectID:  proj.ID,
 		SourceKind: store.TriggerSourceKindJira,
-		SourceID:   testJiraCloudID,
+		SourceID:   testJiraWebhookCloudID,
 		Attributes: map[string]string{"project_id": "10001"},
 	}
 
@@ -616,11 +616,11 @@ func TestJiraAuthorizer_ReadOnlyAndRevocation(t *testing.T) {
 	assert.True(t, allowed)
 
 	// Site cloud_id changed -> derived site_mismatch -> refused (without modifying DB rows).
-	h.setSiteConfig(testJiraSiteURL, testJiraOtherCloudID, true)
+	h.setSiteConfig(testJiraWebhookSiteURL, testJiraWebhookOtherCloudID, true)
 	allowed, err = authorizeJiraEventSource(ctx, h.srv, ev)
 	require.NoError(t, err)
 	assert.False(t, allowed)
-	h.setSiteConfig(testJiraSiteURL, testJiraCloudID, true)
+	h.setSiteConfig(testJiraWebhookSiteURL, testJiraWebhookCloudID, true)
 
 	// triggers_enabled turned off -> refused.
 	_, err = h.store.MutateJiraProjectLink(ctx, proj.ID, store.JiraProjectLinkMutation{
@@ -684,7 +684,7 @@ func TestProjectJiraTriggerSettings_GetPutAuthzAndExperiment(t *testing.T) {
 	ctx := context.Background()
 	asa := h.seedASA(t, "set-asa", "712020:asa-set", store.JiraASAStateOK)
 	unlinkedProj := h.seedProjectLinkAndBinding(t, "set-unlinked", nil, false, "", "", "", "", "")
-	linkedProj := h.seedProjectLinkAndBinding(t, "set-linked", asa, false, testJiraCloudID, "10001", "ENG", asa.ID, "")
+	linkedProj := h.seedProjectLinkAndBinding(t, "set-linked", asa, false, testJiraWebhookCloudID, "10001", "ENG", asa.ID, "")
 
 	// 1. GET unlinked -> {triggers_enabled: false, linked: false}.
 	rec := doJiraAdminReq(t, h.srv, http.MethodGet, "/api/v1/projects/"+unlinkedProj.ID+"/trigger-sources/jira", nil)
@@ -755,7 +755,7 @@ func TestProjectJiraTriggerSettings_GetPutAuthzAndExperiment(t *testing.T) {
 func TestJiraTriggerAuthoring_CreateValidations(t *testing.T) {
 	h := newJiraWebhookTestHarness(t)
 	asa := h.seedASA(t, "auth-asa", "712020:asa-auth", store.JiraASAStateOK)
-	linkedProj := h.seedProjectLinkAndBinding(t, "auth-linked", asa, true, testJiraCloudID, "10001", "ENG", asa.ID, "")
+	linkedProj := h.seedProjectLinkAndBinding(t, "auth-linked", asa, true, testJiraWebhookCloudID, "10001", "ENG", asa.ID, "")
 	unlinkedProj := h.seedProjectLinkAndBinding(t, "auth-unlinked", nil, false, "", "", "", "", "")
 
 	agent := &store.Agent{ID: uuid.NewString(), Name: "target-agent", Slug: "target-agent", ProjectID: linkedProj.ID}
@@ -861,7 +861,7 @@ func TestJiraTransientSiteConfigErrors(t *testing.T) {
 			ExpectedServiceAccountID: asa.ID,
 			Binding: &store.JiraProjectBinding{
 				ProjectID:                proj.ID,
-				CloudID:                  testJiraCloudID,
+				CloudID:                  testJiraWebhookCloudID,
 				JiraProjectID:            "10001",
 				JiraProjectKey:           "ENG",
 				VerifiedAt:               time.Now().UTC(),
@@ -889,7 +889,7 @@ func TestJiraTransientSiteConfigErrors(t *testing.T) {
 			ID:         uuid.NewString(),
 			ProjectID:  proj.ID,
 			SourceKind: store.TriggerSourceKindJira,
-			SourceID:   testJiraCloudID,
+			SourceID:   testJiraWebhookCloudID,
 			Attributes: map[string]string{"project_id": "10001"},
 		}
 		allowed, err := authorizeJiraEventSource(ctx, srv, ev)
@@ -908,7 +908,7 @@ func TestJiraTransientSiteConfigErrors(t *testing.T) {
 		assert.Equal(t, http.StatusInternalServerError, rec.Code, "transient GetHubSetting error must return 500, got %d: %s", rec.Code, rec.Body.String())
 
 		// Webhook ingress must answer 500 (not 503 "not configured").
-		body := makeJiraIssuePayload(time.Now().UTC(), trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+		body := makeJiraIssuePayload(time.Now().UTC(), trigjira.EventIssueCreated, testJiraWebhookSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/jira", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set(trigjira.HeaderSignature, signJiraPayload(testJiraWebhookSecret, body))
@@ -931,7 +931,7 @@ func TestJiraTransientSiteConfigErrors(t *testing.T) {
 			ID:         uuid.NewString(),
 			ProjectID:  proj.ID,
 			SourceKind: store.TriggerSourceKindJira,
-			SourceID:   testJiraCloudID,
+			SourceID:   testJiraWebhookCloudID,
 			Attributes: map[string]string{"project_id": "10001"},
 		}
 		allowed, err := authorizeJiraEventSource(ctx, srv, ev)
@@ -1182,7 +1182,7 @@ func TestJiraKeyFallbackTargets_IneligibleFirstBindingDoesNotHideEligibleSecond(
 		{
 			ID:                       uuid.NewString(),
 			ProjectID:                proj.ID,
-			CloudID:                  testJiraCloudID,
+			CloudID:                  testJiraWebhookCloudID,
 			JiraProjectID:            "10099",
 			JiraProjectKey:           "ENG",
 			VerifiedServiceAccountID: asa.ID,
@@ -1191,7 +1191,7 @@ func TestJiraKeyFallbackTargets_IneligibleFirstBindingDoesNotHideEligibleSecond(
 		{
 			ID:                       uuid.NewString(),
 			ProjectID:                proj.ID,
-			CloudID:                  testJiraCloudID,
+			CloudID:                  testJiraWebhookCloudID,
 			JiraProjectID:            "10001",
 			JiraProjectKey:           "ENG",
 			VerifiedServiceAccountID: asa.ID,
@@ -1205,11 +1205,11 @@ func TestJiraKeyFallbackTargets_IneligibleFirstBindingDoesNotHideEligibleSecond(
 	}
 	res := &jiraInstallationResolver{
 		srv:      srv,
-		cfg:      JiraServerConfig{SiteURL: testJiraSiteURL, CloudID: testJiraCloudID, WebhooksEnabled: true},
+		cfg:      JiraServerConfig{SiteURL: testJiraWebhookSiteURL, CloudID: testJiraWebhookCloudID, WebhooksEnabled: true},
 		reqState: reqState,
 	}
 
-	targets, err := res.Targets(ctx, source.Installation{ID: testJiraCloudID, Active: true}, nil)
+	targets, err := res.Targets(ctx, source.Installation{ID: testJiraWebhookCloudID, Active: true}, nil)
 	require.NoError(t, err)
 	require.Len(t, targets, 1, "eligible second binding must not be hidden by ineligible first binding for the same project")
 	assert.Equal(t, proj.ID, targets[0].ProjectID)
@@ -1223,7 +1223,7 @@ func testBadAckAuthorizeCreate(_ http.ResponseWriter, _ *http.Request, _ *Server
 func TestJiraTriggerAuthoring_AckCommentRefused(t *testing.T) {
 	h := newJiraWebhookTestHarness(t)
 	asa := h.seedASA(t, "ack-asa", "712020:asa-ack", store.JiraASAStateOK)
-	proj := h.seedProjectLinkAndBinding(t, "ack-proj", asa, true, testJiraCloudID, "10001", "ENG", asa.ID, "")
+	proj := h.seedProjectLinkAndBinding(t, "ack-proj", asa, true, testJiraWebhookCloudID, "10001", "ENG", asa.ID, "")
 
 	// Creating a jira dispatch_agent trigger with ackComment must be refused.
 	createBody := map[string]any{
@@ -1303,8 +1303,8 @@ func TestJiraWebhookIngress_TransientASAPoolErrorReturns500(t *testing.T) {
 	srv.jiraWebhookIngress.nowFn = func() time.Time { return now }
 	srv.jiraNowFn = func() time.Time { return now }
 	srv.config.JiraConfig = JiraServerConfig{
-		SiteURL:         testJiraSiteURL,
-		CloudID:         testJiraCloudID,
+		SiteURL:         testJiraWebhookSiteURL,
+		CloudID:         testJiraWebhookCloudID,
 		WebhooksEnabled: true,
 	}
 	require.NoError(t, srv.setHubSecret(ctx, JiraSecretWebhookSecret, testJiraWebhookSecret, "Jira webhook signing secret", "admin"))
@@ -1332,7 +1332,7 @@ func TestJiraWebhookIngress_TransientASAPoolErrorReturns500(t *testing.T) {
 		ExpectedServiceAccountID: asa.ID,
 		Binding: &store.JiraProjectBinding{
 			ProjectID:                proj.ID,
-			CloudID:                  testJiraCloudID,
+			CloudID:                  testJiraWebhookCloudID,
 			JiraProjectID:            "10001",
 			JiraProjectKey:           "ENG",
 			VerifiedAt:               now,
@@ -1343,7 +1343,7 @@ func TestJiraWebhookIngress_TransientASAPoolErrorReturns500(t *testing.T) {
 	require.NoError(t, err)
 
 	postDelivery := func(deliveryID, actorID string) *httptest.ResponseRecorder {
-		body := makeJiraIssuePayload(now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", actorID)
+		body := makeJiraIssuePayload(now, trigjira.EventIssueCreated, testJiraWebhookSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", actorID)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/jira", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set(trigjira.HeaderSignature, signJiraPayload(testJiraWebhookSecret, body))
@@ -1402,7 +1402,7 @@ func TestJiraWebhookIngress_TransientSecretBackendErrorsReturn500(t *testing.T) 
 	backendErr := errors.New("secret backend unavailable")
 
 	postSigned := func(srv *Server, secretVal, deliveryID string) *httptest.ResponseRecorder {
-		body := makeJiraIssuePayload(now, trigjira.EventIssueCreated, testJiraSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
+		body := makeJiraIssuePayload(now, trigjira.EventIssueCreated, testJiraWebhookSiteURL+"/rest/api/3/issue/50001", "10001", "ENG", "ENG-1", "712020:human")
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/jira", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set(trigjira.HeaderSignature, signJiraPayload(secretVal, body))
@@ -1429,8 +1429,8 @@ func TestJiraWebhookIngress_TransientSecretBackendErrorsReturn500(t *testing.T) 
 			srv.jiraWebhookIngress.nowFn = func() time.Time { return now }
 			srv.jiraNowFn = func() time.Time { return now }
 			srv.config.JiraConfig = JiraServerConfig{
-				SiteURL:         testJiraSiteURL,
-				CloudID:         testJiraCloudID,
+				SiteURL:         testJiraWebhookSiteURL,
+				CloudID:         testJiraWebhookCloudID,
 				WebhooksEnabled: true,
 			}
 			localBackend := secret.NewLocalBackendWithCipher(s, srv.hubID, srv.cipher)
@@ -1460,8 +1460,8 @@ func TestJiraWebhookIngress_TransientSecretBackendErrorsReturn500(t *testing.T) 
 			srv.jiraWebhookIngress.nowFn = func() time.Time { return now }
 			srv.jiraNowFn = func() time.Time { return now }
 			srv.config.JiraConfig = JiraServerConfig{
-				SiteURL:         testJiraSiteURL,
-				CloudID:         testJiraCloudID,
+				SiteURL:         testJiraWebhookSiteURL,
+				CloudID:         testJiraWebhookCloudID,
 				WebhooksEnabled: true,
 			}
 			localBackend := secret.NewLocalBackendWithCipher(s, srv.hubID, srv.cipher)
@@ -1506,8 +1506,8 @@ func TestJiraWebhookIngress_TransientSecretBackendErrorsReturn500(t *testing.T) 
 			srv.jiraWebhookIngress.nowFn = func() time.Time { return now }
 			srv.jiraNowFn = func() time.Time { return now }
 			srv.config.JiraConfig = JiraServerConfig{
-				SiteURL:         testJiraSiteURL,
-				CloudID:         testJiraCloudID,
+				SiteURL:         testJiraWebhookSiteURL,
+				CloudID:         testJiraWebhookCloudID,
 				WebhooksEnabled: true,
 			}
 			require.NoError(t, srv.setHubSecret(ctx, JiraSecretWebhookSecret, testJiraWebhookSecret, "Jira webhook signing secret", "admin"))
@@ -1543,8 +1543,8 @@ func TestJiraWebhookIngress_TransientSecretBackendErrorsReturn500(t *testing.T) 
 			srv.jiraWebhookIngress.nowFn = func() time.Time { return now }
 			srv.jiraNowFn = func() time.Time { return now }
 			srv.config.JiraConfig = JiraServerConfig{
-				SiteURL:         testJiraSiteURL,
-				CloudID:         testJiraCloudID,
+				SiteURL:         testJiraWebhookSiteURL,
+				CloudID:         testJiraWebhookCloudID,
 				WebhooksEnabled: true,
 			}
 			require.NoError(t, srv.setHubSecret(ctx, JiraSecretWebhookSecret, testJiraWebhookSecret, "Jira webhook signing secret", "admin"))
