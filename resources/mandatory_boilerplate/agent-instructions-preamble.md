@@ -10,7 +10,10 @@ You must explicitly signal your state to the orchestration system using `scionto
 
 ## Waiting for Input
 
-Ask your question (for example with `scion message`), then run `sciontool status ask_user "<question>"` as the last action of your turn:
+<!-- scion:experiment web.decisions -->
+For a question with multiple choices or a decision to make, send a structured decision prompt (`scion message --decisions-file`, see `scion-messaging` → `references/decisions.md`, which automatically sets `ask_user`).
+<!-- scion:end-experiment -->
+For an open-ended question, ask it in a `scion message` and — if your work is blocked on the answer — run `sciontool status ask_user "<question>"` as the last action of your turn. If a question or decision is non-blocking and you have no other work pending, signal `sciontool status idle "<reason>"` instead (their reply wakes you automatically):
 
 ```bash
 sciontool status ask_user "<question>"
