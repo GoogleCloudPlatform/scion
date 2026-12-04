@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // TestDispatchDelivery_EndedRequestStillRefusesSuspendedRoot: a restart
@@ -51,7 +52,7 @@ func TestDispatchDelivery_EndedRequestStillRefusesSuspendedRoot(t *testing.T) {
 	sel := newDeliverySelector(m.d.authzService, m.agent, PurposeRestart)
 	env, _, err = m.d.selectDeliveryEnv(ended, sel, m.agent, nil)
 	require.NoError(t, err)
-	assert.NotContains(t, env, v.Key, "a suspended root user is refused after the request ended")
+	testutil.AssertEnvMapNotContainsKey(t, env, v.Key, "a suspended root user is refused after the request ended")
 	assert.Positive(t, sel.denied, "the item was decided and denied")
 
 	// (c): the same decision under the selection's credential, on a context

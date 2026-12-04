@@ -26,6 +26,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -503,7 +504,7 @@ func TestDispatchDelivery_DuplicateEdgesWithheldWithCause(t *testing.T) {
 
 	env, _, err := m.d.selectDeliveryEnv(context.Background(), newDeliverySelector(m.authz, m.agent, PurposeRestart), m.agent, nil)
 	require.NoError(t, err)
-	assert.NotContains(t, env, "LG_DUP_ENV")
+	testutil.AssertEnvMapNotContainsKey(t, env, "LG_DUP_ENV")
 	assert.Empty(t, warnRecords(t, buf.Bytes(), lgFallbackMsg))
 	recs := warnRecords(t, buf.Bytes(), "launch material withheld: not authorized for delivery")
 	require.Len(t, recs, 1, "log: %s", buf.String())
@@ -524,7 +525,7 @@ func TestDispatchDelivery_LegacyFallbackKeepsEarlierDenials(t *testing.T) {
 	sel := newDeliverySelector(m.authz, m.agent, PurposeRestart)
 	env, _, err := m.d.selectDeliveryEnv(context.Background(), sel, m.agent, nil)
 	require.NoError(t, err)
-	assert.NotContains(t, env, "LG_PROJECT_ENV", "an association refusal is not overridden")
+	testutil.AssertEnvMapNotContainsKey(t, env, "LG_PROJECT_ENV", "an association refusal is not overridden")
 	assert.Equal(t, "h", env["LG_HUB_ENV"])
 }
 

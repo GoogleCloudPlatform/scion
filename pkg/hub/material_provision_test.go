@@ -28,6 +28,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // provisionTestRefs are the merged skill references of the provision
@@ -568,8 +569,8 @@ func TestProvisionCredentials_NotInContainerEnv(t *testing.T) {
 
 	require.NoError(t, m.d.DispatchAgentRestart(context.Background(), m.agent))
 	require.True(t, m.client.restartCalled)
-	assert.Equal(t, map[string]string{"GH_ACME": "provision-only"}, m.client.lastRestartExtras.ProvisionCredentials)
-	assert.NotContains(t, m.client.lastRestartResolvedEnv, "GH_ACME")
+	testutil.AssertEnvMapEqual(t, map[string]string{"GH_ACME": "provision-only"}, m.client.lastRestartExtras.ProvisionCredentials)
+	testutil.AssertEnvMapNotContainsKey(t, m.client.lastRestartResolvedEnv, "GH_ACME")
 	for _, s := range m.client.lastRestartExtras.ResolvedSecrets {
 		assert.NotEqual(t, "GH_ACME", s.Name)
 		assert.NotEqual(t, "provision-only", s.Value)

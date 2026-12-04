@@ -37,6 +37,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -740,8 +741,8 @@ func TestDispatchDelivery_UnadmittedAgentGetsOnlyUserMaterial(t *testing.T) {
 	require.NoError(t, m.d.DispatchAgentRestart(context.Background(), m.agent))
 	env := m.client.lastRestartResolvedEnv
 	for _, scope := range []string{store.ScopeProject, store.ScopeHub, store.ScopeRuntimeBroker} {
-		assert.NotContains(t, env, "MD_ENV_"+strings.ToUpper(scope))
-		assert.NotContains(t, env, "MD_SECRET_"+strings.ToUpper(scope))
+		testutil.AssertEnvMapNotContainsKey(t, env, "MD_ENV_"+strings.ToUpper(scope))
+		testutil.AssertEnvMapNotContainsKey(t, env, "MD_SECRET_"+strings.ToUpper(scope))
 	}
 	assert.Equal(t, "env-user", env["MD_ENV_USER"])
 	assert.Equal(t, "secret-user", env["MD_SECRET_USER"])
@@ -894,18 +895,20 @@ func TestDispatchDelivery_PreservedFilters(t *testing.T) {
 	secrets, _, err := m.d.selectDeliverySecrets(ctx, newDeliverySelector(m.authz, m.agent, PurposeDispatch), m.agent)
 	require.NoError(t, err)
 	byName := map[string]ResolvedSecret{}
+	secretNames := make([]string, 0, len(secrets))
 	for _, s := range secrets {
 		byName[s.Name] = s
+		secretNames = append(secretNames, s.Name)
 	}
-	assert.NotContains(t, byName, "SCION_AGENT_ID", "reserved target dropped")
-	assert.NotContains(t, byName, "MD_AS_NEEDED", "as_needed environment secret left for the second pass")
-	require.Contains(t, byName, "md-file", "file secret placed whatever its mode")
+	assert.NotContains(t, secretNames, "SCION_AGENT_ID", "reserved target dropped")
+	assert.NotContains(t, secretNames, "MD_AS_NEEDED", "as_needed environment secret left for the second pass")
+	require.Contains(t, secretNames, "md-file", "file secret placed whatever its mode")
 	assert.Equal(t, "file-body", byName["md-file"].Value)
 	assert.Equal(t, store.ScopeProject, byName["md-file"].Source)
 
 	env, _, err := m.d.selectDeliveryEnv(ctx, newDeliverySelector(m.authz, m.agent, PurposeDispatch), m.agent, nil)
 	require.NoError(t, err)
-	assert.NotContains(t, env, "MD_ENV_AS_NEEDED")
+	testutil.AssertEnvMapNotContainsKey(t, env, "MD_ENV_AS_NEEDED")
 
 	t.Run("hub_id_unset", func(t *testing.T) {
 		m := newLDFixture(t, "filters-nohub", ldOptions{})
@@ -913,7 +916,7 @@ func TestDispatchDelivery_PreservedFilters(t *testing.T) {
 		m.d.SetHubID("")
 		env, _, err := m.d.selectDeliveryEnv(context.Background(), newDeliverySelector(m.authz, m.agent, PurposeRestart), m.agent, nil)
 		require.NoError(t, err)
-		assert.NotContains(t, env, "MD_HUB_ENV")
+		testutil.AssertEnvMapNotContainsKey(t, env, "MD_HUB_ENV")
 	})
 }
 
@@ -929,7 +932,7 @@ func TestDispatchDelivery_SelectionRereadsEveryStart(t *testing.T) {
 	holdAgentFor(t, m.store, m.agent.ID, m.agent.ProjectID, m.projectOwnerID)
 	env, _, err := m.d.selectDeliveryEnv(context.Background(), newDeliverySelector(m.authz, m.agent, PurposeRestart), m.agent, nil)
 	require.NoError(t, err)
-	assert.NotContains(t, env, "MD_REREAD", "a held agent receives no associated item")
+	testutil.AssertEnvMapNotContainsKey(t, env, "MD_REREAD", "a held agent receives no associated item")
 }
 
 // =============================================================================
@@ -1741,7 +1744,7 @@ func TestDispatchDelivery_UndecryptableSecretFailsStart(t *testing.T) {
 				require.ErrorAs(t, err, &sre)
 				assert.ErrorIs(t, err, secret.ErrResolveDecrypt)
 				assert.False(t, o.called(m), "nothing reaches the broker")
-				assert.NotContains(t, o.env(m), key, "neither value is delivered")
+				testutil.AssertEnvMapNotContainsKey(t, o.env(m), key, "neither value is delivered")
 			})
 		}
 	}
@@ -1785,7 +1788,7 @@ func TestDispatchDelivery_WithheldItemsLoggedAtWarn(t *testing.T) {
 	require.NoError(t, m.d.DispatchAgentRestart(context.Background(), m.agent))
 	env := m.client.lastRestartResolvedEnv
 	for _, k := range keys {
-		assert.NotContains(t, env, k, "withheld item %s was delivered", k)
+		testutil.AssertEnvMapNotContainsKey(t, env, k, "withheld item %s was delivered", k)
 	}
 
 	items := warnRecords(t, buf.Bytes(), "launch material withheld: not authorized for delivery")

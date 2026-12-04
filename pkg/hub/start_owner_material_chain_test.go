@@ -1158,12 +1158,12 @@ func TestOwnerMaterialChain_StartResumeRestartClassifications(t *testing.T) {
 			for _, sent := range omcStartResumeRestart(t, f, id) {
 				require.NotNil(t, sent.cls, "%s sends classifications", sent.name)
 				for k := range sent.cls {
-					assert.Contains(t, sent.env, k, "%s classifies %s only if it sends it", sent.name, k)
+					testutil.AssertEnvMapContainsKey(t, sent.env, k, "%s classifies %s only if it sends it", sent.name, k)
 				}
 				for _, k := range ownerKeys {
 					w, ok := c.wantByKey[k]
 					if !ok {
-						assert.NotContains(t, sent.env, k, "%s does not send %s", sent.name, k)
+						testutil.AssertEnvMapNotContainsKey(t, sent.env, k, "%s does not send %s", sent.name, k)
 						assert.NotContains(t, sent.cls, k, "%s does not classify %s", sent.name, k)
 						continue
 					}
