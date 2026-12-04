@@ -791,7 +791,13 @@ func (a *AuthzService) requireActiveUser(ctx context.Context, principal Principa
 	if NormalizePrincipalType(string(principal.Kind)) != store.RoleBindingPrincipalUser {
 		return nil
 	}
-	_, err := checkUserAccount(ctx, a.store, principal)
+	var users userRowReader = a.store
+	if mintEligibilityCacheFromContext(ctx) == nil {
+		if memo := authzInputMemoFromContext(ctx); memo != nil && !isNilUserRowReader(a.store) {
+			users = memoUserRowReader{memo: memo, users: a.store}
+		}
+	}
+	_, err := checkUserAccount(ctx, users, principal)
 	return err
 }
 

@@ -746,7 +746,14 @@ func (a *AuthzService) decideRequest(ctx context.Context, request AuthzRequest) 
 	// (step 9), so a request reads project access from the store once.
 	admissionMemo := bearer.memoOrNil()
 	if admissionMemo == nil {
-		admissionMemo = &ProjectAdmissionCache{}
+		if mintEligibilityCacheFromContext(ctx) == nil {
+			if memo := authzInputMemoFromContext(ctx); memo != nil {
+				admissionMemo = &memo.projectAdmission
+			}
+		}
+		if admissionMemo == nil {
+			admissionMemo = &ProjectAdmissionCache{}
+		}
 	}
 	derivedPrincipal := a.principalContext(request.Principal.Identity)
 	derivedCredential := a.credentialContext(request.Principal.Identity)

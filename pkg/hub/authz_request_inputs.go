@@ -241,6 +241,11 @@ type authzInputMemo struct {
 	// roleDefsByID memoizes raw RoleDefinition lookups (by ID) for
 	// activeDirectProjectRoles. Successful non-nil loads only.
 	roleDefsByID map[string]*store.RoleDefinition
+
+	// projectAdmission is a request-local ProjectAdmissionCache shared across
+	// Decide calls within the same read-only request phase (step 1 bearer gate
+	// and step 9 relationshipProjectAccessStage). Errors are never cached.
+	projectAdmission ProjectAdmissionCache
 }
 
 // directBindingsKey keys directUserBindings by user ID and whether the
@@ -374,10 +379,23 @@ func (m *authzInputMemo) entryFor(key principalKey) *memoEntry {
 	return e
 }
 
+// memoUserRowReader adapts a userRowReader through an authzInputMemo so
+// checkUserAccount preserves its exact nil-row, error, and predicate behavior
+// while sharing successful user lookups across a request phase.
+type memoUserRowReader struct {
+	memo  *authzInputMemo
+	users userRowReader
+}
+
+func (r memoUserRowReader) GetUser(ctx context.Context, id string) (*store.User, error) {
+	return r.memo.getUser(ctx, r.users, id)
+}
+
 // getUser loads the users row for id through users, sharing successful rows
 // and store.ErrNotFound across the memo's request phase. Store faults (and
-// other errors such as ErrInvalidInput) are returned and never stored.
-func (m *authzInputMemo) getUser(ctx context.Context, users store.UserStore, id string) (*store.User, error) {
+// other errors such as ErrInvalidInput, or a nil-row/nil-error inconsistency)
+// are returned and never stored.
+func (m *authzInputMemo) getUser(ctx context.Context, users userRowReader, id string) (*store.User, error) {
 	if m == nil || ctx.Err() != nil {
 		return users.GetUser(ctx, id)
 	}
@@ -392,7 +410,7 @@ func (m *authzInputMemo) getUser(ctx context.Context, users store.UserStore, id 
 	}
 	user, err := users.GetUser(ctx, id)
 	switch {
-	case err == nil:
+	case err == nil && user != nil:
 		m.mu.Lock()
 		if _, exists := m.users[id]; !exists {
 			m.users[id] = memoUser{user: user}
