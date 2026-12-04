@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://scion.dev/schemas/pricing-config-v1.schema.json",
   "title": "Scion Pricing Configuration v1",
-  "description": "Portable JSON v1 format for exporting and importing Scion Hub operator pricing overrides and model aliases. Note: JSON Schema cannot express duplicate-key or UTF-8 BOM rules; the Scion parser additionally rejects duplicate object keys at every level (including source) and UTF-8 BOMs.",
+  "description": "Portable JSON v1 format for exporting and importing Scion Hub operator pricing overrides and model aliases. Note: JSON Schema cannot express all parser rules; the Scion parser additionally rejects duplicate object keys at every level (including source), UTF-8 BOMs, and invalid UTF-8, measures field lengths in UTF-8 bytes, applies Unicode-aware lowercase checks, and trims notes before length checks.",
   "type": "object",
   "additionalProperties": false,
   "required": ["format", "version"],

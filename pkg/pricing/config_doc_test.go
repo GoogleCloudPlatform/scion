@@ -157,6 +157,12 @@ func TestParseConfigDocument_StrictRejections(t *testing.T) {
 			wantSub: "UTF-8 byte order mark",
 		},
 		{
+			name:    "invalid UTF-8 rejected",
+			body:    "{\"format\":\"scion.pricing-config\",\"version\":1,\"aliases\":[{\"alias\":\"z\xff\",\"model_key\":\"claude-sonnet-4-6\"}]}",
+			wantLoc: "",
+			wantSub: "valid UTF-8",
+		},
+		{
 			name:    "null notes rejected on override",
 			body:    `{"format":"scion.pricing-config","version":1,"overrides":[{"model_key":"claude-sonnet-4-6","provider":"anthropic","effective_from":"2026-12-01T00:00:00Z","input_per_1m":"1","output_per_1m":"2","notes":null}]}`,
 			wantLoc: "/overrides/0/notes",
@@ -643,6 +649,74 @@ func TestParseConfigDocument_AdversarialBoundedAlloc(t *testing.T) {
 			allocDelta := after.TotalAlloc - before.TotalAlloc
 			if allocDelta > maxAllowedAlloc {
 				t.Fatalf("%s allocated %d bytes (limit %d bytes)", tc.name, allocDelta, maxAllowedAlloc)
+			}
+		})
+	}
+}
+
+func TestParseAndValidateConfigDocument_ErrorBodyStaysUnder1MiB(t *testing.T) {
+	// 1. Pathological echoed timestamps: 500 overrides with 4,000-byte DEL (\x7f)
+	// effective_from and effective_to (would produce 2.84 MB without truncation).
+	delStr := strings.Repeat("\x7f", 4000)
+	delJSON, err := json.Marshal(delStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var delBuf bytes.Buffer
+	delBuf.WriteString(`{"format":"scion.pricing-config","version":1,"overrides":[`)
+	for i := 0; i < 200; i++ {
+		if i > 0 {
+			delBuf.WriteByte(',')
+		}
+		fmt.Fprintf(&delBuf, `{"model_key":"claude-sonnet-4-6","provider":"anthropic","effective_from":%s,"effective_to":%s,"input_per_1m":"1","output_per_1m":"2"}`, delJSON, delJSON)
+	}
+	delBuf.WriteString(`]}`)
+
+	// 2. Pathological unknown 4 KB keys made of '/' (escaped to '~1' in JSON Pointer).
+	slashKey := strings.Repeat("/", 4000)
+	var slashBuf bytes.Buffer
+	slashBuf.WriteString(`{"format":"scion.pricing-config","version":1,"overrides":[`)
+	for i := 0; i < 150; i++ {
+		if i > 0 {
+			slashBuf.WriteByte(',')
+		}
+		fmt.Fprintf(&slashBuf, `{"%s":1,"model_key":"claude-sonnet-4-6","provider":"anthropic","effective_from":"2026-12-01T00:00:00Z","input_per_1m":"1","output_per_1m":"2"}`, slashKey)
+	}
+	slashBuf.WriteString(`]}`)
+
+	for _, tc := range []struct {
+		name string
+		body []byte
+	}{
+		{"del_timestamps", delBuf.Bytes()},
+		{"slash_unknown_keys", slashBuf.Bytes()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if len(tc.body) > MaxConfigDocumentBytes {
+				t.Fatalf("test fixture %d > MaxConfigDocumentBytes", len(tc.body))
+			}
+			_, err := ParseAndValidateConfigDocument(tc.body)
+			var valErr *ConfigValidationError
+			if !errors.As(err, &valErr) || len(valErr.Problems) == 0 {
+				t.Fatalf("expected *ConfigValidationError, got %v", err)
+			}
+			// Serialize in the exact Hub apierr.ErrorResponse shape.
+			envelope := map[string]any{
+				"error": map[string]any{
+					"code":    "validation_error",
+					"message": valErr.Error(),
+					"details": map[string]any{
+						"problems": valErr.Problems,
+					},
+				},
+			}
+			wire, err := json.Marshal(envelope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const maxWireBytes = 512 << 10 // strictly under 512 KiB (well below 1 MiB hubclient cap)
+			if len(wire) >= maxWireBytes {
+				t.Fatalf("%s serialized error body too large: %d bytes (limit %d bytes)", tc.name, len(wire), maxWireBytes)
 			}
 		})
 	}

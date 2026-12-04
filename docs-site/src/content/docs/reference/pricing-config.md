@@ -21,7 +21,7 @@ Pricing configuration changes apply **prospectively** to usage recorded after th
 | `overrides` | array | No (default `[]`) | Full set of operator pricing override entries. Replaces all stored overrides on import. |
 | `aliases` | array | No (default `[]`) | Full set of operator model alias entries. Replaces all stored aliases on import. |
 
-Unknown fields at the top level, inside any override entry, or inside any alias entry are rejected with their RFC 6901 JSON Pointer location. Duplicate JSON object keys at any level (including inside `source`), UTF-8 byte order marks (BOM), and trailing tokens after the root JSON object are rejected. Entries carry no database IDs, timestamps (`created_at`/`updated_at`), or `created_by` metadata — `created_by` is set automatically to the importing Hub administrator.
+Unknown fields at the top level, inside any override entry, or inside any alias entry are rejected with their RFC 6901 JSON Pointer location. Duplicate JSON object keys at any level (including inside `source`), UTF-8 byte order marks (BOM), invalid UTF-8 byte sequences, and trailing tokens after the root JSON object are rejected. Field length limits are measured in UTF-8 bytes, lowercase checks are Unicode-aware, and `notes` are trimmed before length checks. Entries carry no database IDs, timestamps (`created_at`/`updated_at`), or `created_by` metadata — `created_by` is set automatically to the importing Hub administrator.
 
 ## Override Entries (`overrides[]`)
 
@@ -83,7 +83,7 @@ Within any `(model_key, service_tier, context_tier_threshold_tokens, priority)` 
 | Maximum JSON string / key length | `4,096` bytes |
 | Maximum override entries | `2,000` |
 | Maximum alias entries | `2,000` |
-| Maximum reported validation problems | `100` (plus one truncation notice when exceeded) |
+| Maximum reported validation problems | `100` (plus one truncation notice; locations capped at 256 bytes and messages at 512 bytes so error bodies stay well under 1 MiB) |
 | Maximum `model_key` / `alias` length | `256` bytes |
 | Maximum `provider` / `service_tier` length | `128` bytes |
 | Maximum decimal string length | `64` bytes |

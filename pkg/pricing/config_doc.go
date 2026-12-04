@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // plainNonNegativeDecimalPattern enforces the documented public decimal
@@ -63,9 +64,13 @@ const (
 	MaxConfigStringBytes = 4096
 
 	// MaxConfigProblems caps the number of validation problems reported for
-	// one document (plus at most one truncation summary entry) so error
-	// responses remain bounded well under the 1 MiB client error read cap.
-	MaxConfigProblems = 100
+	// one document (plus at most one truncation summary entry). Together with
+	// MaxConfigProblemLocationBytes and MaxConfigProblemMessageBytes, this
+	// guarantees serialized validation-error JSON bodies remain well under the
+	// 1 MiB hubclient error read cap even for adversarial inputs.
+	MaxConfigProblems             = 100
+	MaxConfigProblemLocationBytes = 256
+	MaxConfigProblemMessageBytes  = 512
 
 	// Field length bounds shared by portable config import and Hub CRUD handlers.
 	MaxConfigDecimalFieldLen = 64
@@ -236,16 +241,47 @@ func joinJSONPointer(base, token string) string {
 	return base + "/" + escaped
 }
 
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	const ellipsis = "..."
+	if maxBytes <= len(ellipsis) {
+		return ellipsis[:maxBytes]
+	}
+	cut := maxBytes - len(ellipsis)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + ellipsis
+}
+
 func capProblems(problems []ConfigProblem, maxProblems int) []ConfigProblem {
-	if maxProblems <= 0 || len(problems) <= maxProblems {
+	if len(problems) == 0 {
 		return problems
 	}
-	omitted := len(problems) - maxProblems
-	out := make([]ConfigProblem, maxProblems+1)
-	copy(out, problems[:maxProblems])
-	out[maxProblems] = ConfigProblem{
-		Location: "",
-		Message:  fmt.Sprintf("%d additional problem(s) omitted (limit of %d reached)", omitted, maxProblems),
+	limit := len(problems)
+	truncated := 0
+	if maxProblems > 0 && len(problems) > maxProblems {
+		limit = maxProblems
+		truncated = len(problems) - maxProblems
+	}
+	outLen := limit
+	if truncated > 0 {
+		outLen++
+	}
+	out := make([]ConfigProblem, outLen)
+	for i := 0; i < limit; i++ {
+		out[i] = ConfigProblem{
+			Location: truncateUTF8(problems[i].Location, MaxConfigProblemLocationBytes),
+			Message:  truncateUTF8(problems[i].Message, MaxConfigProblemMessageBytes),
+		}
+	}
+	if truncated > 0 {
+		out[limit] = ConfigProblem{
+			Location: "",
+			Message:  fmt.Sprintf("%d additional problem(s) omitted (limit of %d reached)", truncated, maxProblems),
+		}
 	}
 	return out
 }
@@ -537,6 +573,11 @@ func parseConfigDocumentWithLimits(data []byte, lim parseLimits) (*ConfigDocumen
 	if bytes.HasPrefix(data, []byte{0xEF, 0xBB, 0xBF}) {
 		return nil, &ConfigValidationError{
 			Problems: []ConfigProblem{{Location: "", Message: "UTF-8 byte order mark (BOM) is not allowed"}},
+		}
+	}
+	if !utf8.Valid(data) {
+		return nil, &ConfigValidationError{
+			Problems: []ConfigProblem{{Location: "", Message: "document must be valid UTF-8"}},
 		}
 	}
 	trimmed := bytes.TrimSpace(data)
@@ -1242,10 +1283,10 @@ func ParseWholeSecondRFC3339(field, raw string) (time.Time, error) {
 	}
 	parsed, err := time.Parse(time.RFC3339, raw)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("invalid %s %q: %w", field, raw, err)
+		return time.Time{}, fmt.Errorf("invalid %s %q (expected RFC3339)", field, truncateUTF8(raw, 64))
 	}
 	if parsed.Truncate(time.Second) != parsed {
-		return time.Time{}, fmt.Errorf("%s %q must be whole-second RFC3339 without fractional seconds", field, raw)
+		return time.Time{}, fmt.Errorf("%s %q must be whole-second RFC3339 without fractional seconds", field, truncateUTF8(raw, 64))
 	}
 	return parsed.UTC(), nil
 }

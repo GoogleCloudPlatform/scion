@@ -139,6 +139,13 @@ func TestConfigDocument_DocsExampleAndSchemaStayInSync(t *testing.T) {
 		t.Fatalf("exported ConfigDocument with source failed ParseAndValidateConfigDocument: %v", err)
 	}
 
+	// Invalid UTF-8 bytes must be rejected by the parser (JSON Schema validators
+	// operate on decoded Unicode text and cannot enforce raw UTF-8 validity).
+	invalidUTF8 := []byte("{\"format\":\"scion.pricing-config\",\"version\":1,\"aliases\":[{\"alias\":\"z\xff\",\"model_key\":\"claude-sonnet-4-6\"}]}")
+	if _, err := ParseAndValidateConfigDocument(invalidUTF8); err == nil {
+		t.Fatalf("ParseAndValidateConfigDocument unexpectedly accepted invalid UTF-8")
+	}
+
 	// 4. Schema-violating fixtures must be rejected by BOTH the JSON Schema
 	// AND ParseAndValidateConfigDocument.
 	badFixtures := []struct {
