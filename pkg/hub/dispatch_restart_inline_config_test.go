@@ -17,15 +17,18 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -176,4 +179,188 @@ func TestDispatchAgentRestart_HTTPWireAndOlderBrokerCompatibility(t *testing.T) 
 	assert.True(t, api.IntPtrEqual(wireIC.MaxTurns, api.IntPtr(19)))
 	assert.Equal(t, []string{"resources.limits.memory"}, wireIC.ClearedFields)
 	assert.Equal(t, []string{"system_prompt"}, wireIC.ChangedFields)
+}
+
+type restartInlineJiraStub struct {
+	cfg         JiraServerConfig
+	accessToken string
+	mcpKey      string
+}
+
+func (s *restartInlineJiraStub) IsJiraIntegrationEnabled() bool { return true }
+
+func (s *restartInlineJiraStub) AuthoritativeJiraSiteConfig(_ context.Context) JiraServerConfig {
+	return s.cfg
+}
+
+func (s *restartInlineJiraStub) MintJiraTokenForASA(_ context.Context, _, _ string) (jiraapp.MintedToken, error) {
+	return jiraapp.MintedToken{
+		AccessToken: s.accessToken,
+		ExpiresAt:   time.Now().UTC().Add(time.Hour),
+	}, nil
+}
+
+func (s *restartInlineJiraStub) loadJiraASAMCPKey(_ context.Context, _, _ string) (string, error) {
+	return s.mcpKey, nil
+}
+
+func (s *restartInlineJiraStub) AuditJiraDeliveryFailure(_ context.Context, _, _, _, _, _, _ string) {
+}
+
+// TestDispatchAgentRestart_CarriesAppliedInlineConfigAndCredentialInjectorMCP
+// verifies that buildStartEnv seeds InlineConfig from AppliedConfig (telemetry
+// stripped) before running credential injectors on both mintSiteStart and
+// mintSiteRestart: restart carries both applied inline config edits and the
+// credential-injector MCP override (scion-jira) identically to start, preserves
+// a user-defined scion-jira entry in AppliedConfig.InlineConfig, and never
+// leaks or persists the injected MCP token (ptone/scion#6780, #6549).
+func TestDispatchAgentRestart_CarriesAppliedInlineConfigAndCredentialInjectorMCP(t *testing.T) {
+	ctx := context.Background()
+	memStore := createTestStore(t)
+	projectID := tid("proj-restart-inline-mcp")
+	brokerID := tid("broker-restart-inline-mcp")
+	asaID := tid("asa-restart-inline-mcp")
+
+	require.NoError(t, memStore.CreateProject(ctx, &store.Project{
+		ID: projectID, Name: "Restart Inline MCP", Slug: "restart-inline-mcp",
+		GitRemote: "github.com/test/restart-inline-mcp",
+	}))
+	require.NoError(t, memStore.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID: brokerID, Name: "broker-inline-mcp", Slug: "broker-inline-mcp",
+		Endpoint: "http://localhost:9800", Status: store.BrokerStatusOnline,
+		Capabilities: &store.BrokerCapabilities{ChangedFields: true, UnlimitedCountLimits: true},
+	}))
+	require.NoError(t, memStore.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: projectID, BrokerID: brokerID, BrokerName: "broker-inline-mcp",
+		LocalPath: "/home/user/.scion/projects/restart-inline-mcp/.scion", Status: store.BrokerStatusOnline,
+	}))
+	require.NoError(t, memStore.CreateJiraServiceAccount(ctx, &store.JiraServiceAccount{
+		ID:        asaID,
+		Name:      "asa-restart-inline-mcp",
+		ClientID:  "cid-restart-inline-mcp",
+		AccountID: "acct-restart-inline-mcp",
+		Status:    store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+	}))
+	require.NoError(t, memStore.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+		ProjectID:        projectID,
+		ServiceAccountID: asaID,
+		AccessLevel:      store.JiraAccessLevelRead,
+	}))
+
+	const (
+		sentinelAccessToken = "jira-oauth-sentinel-token-do-not-leak"
+		sentinelMCPKey      = "jira-mcp-sentinel-key-do-not-leak"
+		injectedMCPURL      = "https://mcp.atlassian.example.com/v1/mcp"
+	)
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	client := &mockRuntimeBrokerClient{}
+	d := NewHTTPAgentDispatcherWithClient(memStore, client, false, logger)
+	d.SetJiraCredentialProvider(&restartInlineJiraStub{
+		cfg: JiraServerConfig{
+			SiteURL:    "https://example.atlassian.net",
+			CloudID:    "cloud-id-restart-mcp",
+			MCPEnabled: true,
+			MCPURL:     injectedMCPURL,
+		},
+		accessToken: sentinelAccessToken,
+		mcpKey:      sentinelMCPKey,
+	})
+
+	t.Run("applied_inline_config_and_injected_mcp_server", func(t *testing.T) {
+		logBuf.Reset()
+		storedTelemetry := &api.TelemetryConfig{Enabled: boolPtr(true)}
+		ag := &store.Agent{
+			ID: tid("agent-restart-mcp-1"), Name: "restart-mcp-1", Slug: "restart-mcp-1",
+			ProjectID: projectID, RuntimeBrokerID: brokerID, OwnerID: "dev@localhost",
+			Phase: string(state.PhaseRunning),
+			AppliedConfig: &store.AgentAppliedConfig{
+				HarnessConfig: "claude",
+				InlineConfig: &api.ScionConfig{
+					Model:         "edited-model",
+					MaxTurns:      api.IntPtr(12),
+					ClearedFields: []string{"resources.limits.memory"},
+					ChangedFields: []string{"system_prompt"},
+					Telemetry:     storedTelemetry,
+					MCPServers: map[string]api.MCPServerConfig{
+						"custom-mcp": {
+							Transport: api.MCPTransportStreamableHTTP,
+							URL:       "https://custom.example.com/mcp",
+						},
+					},
+				},
+				CreateInputs: &store.AgentCreateInputs{},
+			},
+		}
+
+		require.NoError(t, d.DispatchAgentStart(ctx, ag, "", false))
+		startIC := client.lastInlineConfig
+		require.NotNil(t, startIC)
+
+		require.NoError(t, d.DispatchAgentRestart(ctx, ag))
+		restartIC := client.lastRestartExtras.InlineConfig
+		require.NotNil(t, restartIC, "DispatchAgentRestart must forward merged InlineConfig")
+
+		// Start and restart must produce identical InlineConfig payloads.
+		assert.Equal(t, startIC, restartIC)
+
+		// Applied inline config edits preserved and inline telemetry stripped.
+		assert.Equal(t, "edited-model", restartIC.Model)
+		assert.True(t, api.IntPtrEqual(restartIC.MaxTurns, api.IntPtr(12)))
+		assert.Equal(t, []string{"resources.limits.memory"}, restartIC.ClearedFields)
+		assert.Equal(t, []string{"system_prompt"}, restartIC.ChangedFields)
+		assert.Nil(t, restartIC.Telemetry, "stored inline telemetry must be stripped on restart")
+		assert.Contains(t, restartIC.MCPServers, "custom-mcp")
+
+		// Credential-injector MCP server and secret-classified env token present.
+		assert.Equal(t, sentinelMCPKey, client.lastRestartResolvedEnv[envScionJiraMCPToken])
+		assert.Equal(t, api.EnvKindSecretInjected, client.lastRestartExtras.EnvClassifications[envScionJiraMCPToken])
+		jiraSrv, ok := restartIC.MCPServers[jiraMCPServerName]
+		require.True(t, ok, "restart InlineConfig must include injected scion-jira MCP server")
+		assert.Equal(t, api.MCPTransportStreamableHTTP, jiraSrv.Transport)
+		assert.Equal(t, injectedMCPURL, jiraSrv.URL)
+		assert.Equal(t, map[string]string{"Authorization": "Bearer ${" + envScionJiraMCPToken + "}"}, jiraSrv.Headers)
+		assert.Equal(t, api.MCPScopeGlobal, jiraSrv.Scope)
+
+		// Stored AppliedConfig.InlineConfig must not be mutated.
+		assert.NotNil(t, ag.AppliedConfig.InlineConfig.Telemetry)
+		assert.NotContains(t, ag.AppliedConfig.InlineConfig.MCPServers, jiraMCPServerName)
+
+		// Injected tokens must never appear in serialized InlineConfig or logs.
+		icJSON, err := json.Marshal(restartIC)
+		require.NoError(t, err)
+		assert.NotContains(t, string(icJSON), sentinelMCPKey)
+		assert.NotContains(t, string(icJSON), sentinelAccessToken)
+		assert.NotContains(t, logBuf.String(), sentinelMCPKey)
+		assert.NotContains(t, logBuf.String(), sentinelAccessToken)
+	})
+
+	t.Run("user_defined_scion_jira_takes_precedence_on_restart", func(t *testing.T) {
+		const userURL = "https://user-jira.example.com/mcp"
+		ag := &store.Agent{
+			ID: tid("agent-restart-mcp-2"), Name: "restart-mcp-2", Slug: "restart-mcp-2",
+			ProjectID: projectID, RuntimeBrokerID: brokerID, OwnerID: "dev@localhost",
+			Phase: string(state.PhaseRunning),
+			AppliedConfig: &store.AgentAppliedConfig{
+				HarnessConfig: "claude",
+				InlineConfig: &api.ScionConfig{
+					MCPServers: map[string]api.MCPServerConfig{
+						jiraMCPServerName: {
+							Transport: api.MCPTransportStreamableHTTP,
+							URL:       userURL,
+						},
+					},
+				},
+				CreateInputs: &store.AgentCreateInputs{},
+			},
+		}
+
+		require.NoError(t, d.DispatchAgentRestart(ctx, ag))
+		restartIC := client.lastRestartExtras.InlineConfig
+		require.NotNil(t, restartIC)
+		jiraSrv, ok := restartIC.MCPServers[jiraMCPServerName]
+		require.True(t, ok)
+		assert.Equal(t, userURL, jiraSrv.URL, "user-defined scion-jira MCP server must take precedence on restart")
+	})
 }
