@@ -24,6 +24,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // These tests pin that a restart of an agent with no saved profile starts it
@@ -170,7 +171,7 @@ func TestRestartAgent_NoSavedProfile_StartsOnFoundAuxRuntime(t *testing.T) {
 		t.Fatalf("kubernetes runtime runs = %d, want 1", runs)
 	}
 	if !slices.Contains(env, "SCION_HUB_ENDPOINT="+lifecycleHubEndpoint) {
-		t.Errorf("want SCION_HUB_ENDPOINT=%s (classified for kubernetes), got env %v", lifecycleHubEndpoint, env)
+		t.Errorf("want SCION_HUB_ENDPOINT=%s (classified for kubernetes), got env %s", lifecycleHubEndpoint, testutil.FormatEnvSlice(env))
 	}
 }
 
@@ -202,7 +203,7 @@ func TestRestartAgent_SavedProfile_NotPinnedToFoundRuntime(t *testing.T) {
 		t.Fatalf("kubernetes runtime runs = %d, want 1", runs)
 	}
 	if !slices.Contains(env, "SCION_HUB_ENDPOINT="+lifecycleHubEndpoint) {
-		t.Errorf("want SCION_HUB_ENDPOINT=%s (classified for kubernetes), got env %v", lifecycleHubEndpoint, env)
+		t.Errorf("want SCION_HUB_ENDPOINT=%s (classified for kubernetes), got env %s", lifecycleHubEndpoint, testutil.FormatEnvSlice(env))
 	}
 }
 

@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // TestBuildStartContext_KubernetesBlockUnconfiguredUsesNamespaceDefault
@@ -351,7 +352,7 @@ func TestBuildStartContext_KubernetesBlockRefusedAfterProjectDirResolution(t *te
 		Operation:   opCreate,
 	})
 	if err == nil {
-		t.Fatalf("expected the dispatch to be rejected, got nil (env: %v)", sc.Opts.Env)
+		t.Fatalf("expected the dispatch to be rejected, got nil (env: %s)", testutil.FormatEnvMap(sc.Opts.Env))
 	}
 	if !strings.Contains(err.Error(), "conflicts with GCP identity mode") {
 		t.Errorf("expected the explicit ServiceAccount conflict, got %q", err.Error())

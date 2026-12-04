@@ -36,6 +36,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // Example accounts for the hub.cloudrun_native_identity broker tests.
@@ -285,7 +286,7 @@ func TestBuildStartContext_CloudRunIdentityGateOffFullEnv(t *testing.T) {
 				t.Fatal("the docker dispatch has no GCP identity env; the comparison would be vacuous")
 			}
 			if !maps.Equal(crEnv, dockerEnv) {
-				t.Errorf("gate-off Cloud Run identity env differs from docker's:\n cloudrun: %v\n docker:   %v", crEnv, dockerEnv)
+				t.Errorf("gate-off Cloud Run identity env differs from docker's: %s", testutil.DiffEnvMaps(dockerEnv, crEnv))
 			}
 		})
 	}
@@ -308,7 +309,7 @@ func TestBuildStartContext_CloudRunIdentityGateOffFullEnv(t *testing.T) {
 				a := buildGateOffStartContext(t, pair.ctxA, srv, mode.gcp)
 				b := buildGateOffStartContext(t, pair.ctxB, srv, mode.gcp)
 				if !maps.Equal(a.Opts.Env, b.Opts.Env) {
-					t.Errorf("Opts.Env differs (%s):\n A: %v\n B: %v", pair.wantSame, a.Opts.Env, b.Opts.Env)
+					t.Errorf("Opts.Env differs (%s): %s", pair.wantSame, testutil.DiffEnvMaps(a.Opts.Env, b.Opts.Env))
 				}
 				if len(a.Opts.Env) == 0 {
 					t.Error("Opts.Env is empty; the comparison would be vacuous")
@@ -2164,7 +2165,7 @@ func TestBuildStartContext_CloudRunInitFirewallNativeIdentityOff(t *testing.T) {
 			rest := maps.Clone(with.Opts.Env)
 			delete(rest, cloudRunInitFirewallEnv)
 			if !maps.Equal(rest, without.Opts.Env) {
-				t.Errorf("the env with the init firewall differs beyond that key:\n with:    %v\n without: %v", rest, without.Opts.Env)
+				t.Errorf("the env with the init firewall differs beyond that key: %s", testutil.DiffEnvMaps(without.Opts.Env, rest))
 			}
 		})
 	}
