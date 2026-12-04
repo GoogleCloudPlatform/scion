@@ -291,6 +291,23 @@ apt_cleanup() { echo "APT-CLEANUP"; }
 		"APT-CLEANUP")
 }
 
+// TestToolchainAptCommonIncludesShellcheck verifies step_apt_common installs
+// shellcheck with --no-install-recommends on every base image chain (core-base
+// and thick-prep) so agents can lint shell scripts locally.
+func TestToolchainAptCommonIncludesShellcheck(t *testing.T) {
+	e := newToolchainEnv(t)
+	const stubs = `exec 3>&1
+apt-get() { echo "APT $*" >&3; return 0; }
+apt_cleanup() { echo "APT-CLEANUP"; }
+`
+	out, code := e.run(systemPath, stubs+`step_apt_common`)
+	expectOutput(t, "apt-common includes shellcheck", out, code, 0,
+		"APT install -s --no-install-recommends",
+		"APT install -y --no-install-recommends",
+		" shellcheck ",
+		"APT-CLEANUP")
+}
+
 // TestToolchainPlaywrightFfmpeg verifies step_playwright_ffmpeg populates an
 // immutable 0755 root:root seed tree (/usr/local/share/scion-playwright-ffmpeg,
 // overridable via SCION_PLAYWRIGHT_FFMPEG_SEED_DIR in tests) with symlinks to
