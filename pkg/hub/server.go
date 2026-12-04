@@ -367,6 +367,10 @@ type ServerConfig struct {
 	// readiness (hold_kind=ready) waits before expiring to failed.
 	// Default: 5 minutes (ptone/scion#10319).
 	MessageReadyHold time.Duration
+	// MessageSuspendedHold bounds how long a message queued for a suspended
+	// agent (hold_kind=suspended) waits before expiring to failed.
+	// Default: 24 hours, max: 48 hours (ptone/scion#8363).
+	MessageSuspendedHold time.Duration
 	// AutoSuspendStalled controls whether stalled agents are automatically
 	// suspended (container stopped, phase set to "suspended"). Default: false.
 	AutoSuspendStalled bool

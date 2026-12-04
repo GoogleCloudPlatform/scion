@@ -253,8 +253,12 @@ type AgentDMResult struct {
 
 	// Held is true when the message was persisted and placed in an
 	// awaiting_session hold (for example hold_kind=ready after a wake
-	// readiness timeout; ptone/scion#10319).
+	// readiness timeout; ptone/scion#10319, or hold_kind=suspended when
+	// queued for a suspended agent; ptone/scion#8363).
 	Held bool
+
+	// HoldKind records the hold kind when Held is true (e.g. "suspended", "ready").
+	HoldKind string
 
 	// MessageID is the persisted message's UUID. Empty when Outcome is
 	// AgentDMFailed (no persistence occurred).
@@ -569,6 +573,7 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 	autoWake := false
 	wakeQueued := false
 	wakeStillInitializing := false
+	holdSuspended := false
 	if isShellAgent(input.TargetAgent) {
 		return nil, shellAgentNotMessageableError(input.TargetAgent)
 	}
@@ -645,8 +650,16 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 			// SkipPhaseGate applies only to mention deliveries — a non-mention
 			// send always gets the phase gate, regardless of the flag, so a
 			// caller cannot use it to bypass phase checks for a primary send.
-			if phaseErr := s.validateAgentDeliverable(input.TargetAgent); phaseErr != nil {
+			if !input.Wake && s.canQueueForSuspendedAgent(ctx, input.TargetAgent) {
+				holdSuspended = true
+			} else if phaseErr := s.validateAgentDeliverable(input.TargetAgent); phaseErr != nil {
 				return nil, phaseErr
+			}
+		default:
+			// Fan-out mention to a non-auto-waking suspended agent: queue for
+			// resume rather than attempting live broker dispatch (ptone/scion#8363).
+			if !input.Wake && s.canQueueForSuspendedAgent(ctx, input.TargetAgent) {
+				holdSuspended = true
 			}
 		}
 	}
@@ -950,7 +963,9 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 	dctx = withShutdownDrainDispatch(dctx)
 	var dispatchErr error
 	var held bool
-	if wakeStillInitializing {
+	if holdSuspended {
+		held, dispatchErr = s.holdMessageAwaitingResume(dctx, input.TargetAgent, msgID, storeMsg)
+	} else if wakeStillInitializing {
 		held, dispatchErr = s.holdMessageAwaitingReady(dctx, input.TargetAgent, msgID, storeMsg)
 	}
 	if !held && dispatchErr == nil {
@@ -998,7 +1013,34 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 	}
 
 	// 12. Finalize dispatch state (#1689).
+	// Race recovery (ptone/scion#8363): if a live dispatch raced with a
+	// concurrent suspend (broker answered agent_not_running or delivery gate
+	// reported errAgentIdleSuspending) and the target is now suspended without
+	// auto-wake or explicit --wake, queue the persisted row for resume instead
+	// of marking it failed.
+	if dispatchErr != nil && !holdSuspended && !input.Wake && msgID != "" {
+		var raceIdleErr *errAgentIdleSuspending
+		if isBrokerAgentNotFound(dispatchErr) || errors.As(dispatchErr, &raceIdleErr) {
+			if fresh, gerr := s.store.GetAgent(dctx, input.TargetAgent.ID); gerr == nil && fresh != nil &&
+				!s.shouldQueueAutoWake(fresh) && s.canQueueForSuspendedAgent(dctx, fresh) {
+				heldRace, holdErr := s.holdMessageAwaitingResume(dctx, fresh, msgID, storeMsg)
+				if holdErr != nil {
+					dispatchErr = holdErr
+				} else if heldRace {
+					held = true
+					dispatchErr = nil
+				}
+			}
+		}
+	}
 	if dispatchErr != nil {
+		if errors.Is(dispatchErr, store.ErrMessageHoldCapReached) {
+			qErr := s.agentSuspendedQueueFullError(input.TargetAgent)
+			s.finishAttachmentAddressee(dctx, input.AttachmentAddressee, errors.New(qErr.Message))
+			_ = s.markFailed(ctx, msgID, qErr.Message)
+			LogDMDispatchOutcome(input.SenderAgent, input.TargetAgent, msgID, DispatchFailed, errors.New(qErr.Message))
+			return nil, qErr
+		}
 		var idleErr *errAgentIdleSuspending
 		if isFanoutMention && errors.As(dispatchErr, &idleErr) &&
 			s.shouldQueueAutoWake(input.TargetAgent) &&
@@ -1141,6 +1183,7 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 	return &AgentDMResult{
 		Outcome:            AgentDMAccepted,
 		Held:               held,
+		HoldKind:           storeMsg.HoldKind,
 		MessageID:          msgID,
 		Recipient:          storeMsg.Recipient,
 		RecipientID:        storeMsg.RecipientID,

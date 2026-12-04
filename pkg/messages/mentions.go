@@ -49,14 +49,15 @@ func DedupMentionNames(lists ...[]string) []string {
 
 // MentionResult represents the outcome of a single mention fan-out attempt.
 //
-// Status is one of: "delivered", "not_found", "error" (the original set), or
-// — for agent-authored mention fan-out — "suppressed" (blocked by the
-// per-pair loop-protection cap), "unauthorized" (the recipient denied the
-// sender a DM), "rate_limited" (the sender's aggregate send budget was
-// exhausted mid-fan-out), "ambiguous" (dispatch may or may not have
-// succeeded, mirroring AgentDMAmbiguous), or "timeout" (the aggregate
-// fan-out deadline elapsed). "deduplicated" is a *response* status for an
-// old CLI's redundant follow-up mention POST, not a MentionResult status.
+// Status is one of: "delivered", "held" (queued for a suspended agent until
+// resume), "deferred" (saved for a reincarnating agent's catch-up), "not_found",
+// "error" (the original set), or — for agent-authored mention fan-out —
+// "suppressed" (blocked by the per-pair loop-protection cap), "unauthorized"
+// (the recipient denied the sender a DM), "rate_limited" (the sender's
+// aggregate send budget was exhausted mid-fan-out), "ambiguous" (dispatch may
+// or may not have succeeded, mirroring AgentDMAmbiguous), or "timeout" (the
+// aggregate fan-out deadline elapsed). "deduplicated" is a *response* status
+// for an old CLI's redundant follow-up mention POST, not a MentionResult status.
 type MentionResult struct {
 	Slug   string `json:"slug"`
 	Status string `json:"status"`

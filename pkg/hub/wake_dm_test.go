@@ -377,18 +377,19 @@ func TestExecuteAgentDM_NoWake_Suspended_Rejected(t *testing.T) {
 		SenderAgent:    sender,
 		SenderIdentity: &wakeDMTestIdentity{id: sender.ID, projectID: sender.ProjectID, ancestry: sender.Ancestry},
 		TargetAgent:    target,
-		Msg:            "should not be delivered",
+		Msg:            "should be queued until resume",
 		Type:           "instruction",
 		ProjectID:      sender.ProjectID,
 		Wake:           false,
 	})
 
-	assert.Nil(t, result)
-	require.NotNil(t, dmErr)
-	assert.Equal(t, ErrCodeAgentNotRunning, dmErr.Code)
-	assert.Equal(t, http.StatusConflict, dmErr.HTTPStatus)
-	assert.Contains(t, dmErr.Message, "suspended")
-	assert.Contains(t, dmErr.Message, "--wake")
+	require.Nil(t, dmErr)
+	require.NotNil(t, result)
+	assert.Equal(t, AgentDMAccepted, result.Outcome)
+	assert.True(t, result.Held)
+	assert.Equal(t, store.MessageHoldKindSuspended, result.HoldKind)
+	assert.Empty(t, disp.getStartCalls())
+	assert.Empty(t, disp.getMessageCalls())
 }
 
 // TestExecuteAgentDM_Wake_DeniedDoesNotResume verifies that an

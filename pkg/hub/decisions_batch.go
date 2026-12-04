@@ -568,7 +568,7 @@ func (s *Server) decisionSetResponseStoreMessage(ctx context.Context, user UserI
 		m.DispatchFailureReason = &reason
 	} else {
 		m.Recipient = "agent:" + asker.Slug
-		if unreachable, why := s.isAgentUnreachable(asker); unreachable && (!willDeliver || !s.canAutoWakeDecisionAsker(ctx, asker)) {
+		if unreachable, why := s.isAgentUnreachable(asker); unreachable && (!willDeliver || (!s.canAutoWakeDecisionAsker(ctx, asker) && !s.canQueueForSuspendedAgent(ctx, asker))) {
 			reason := agentUnreachableReason(why)
 			m.DispatchState = store.MessageDispatchFailed
 			m.DispatchFailureReason = &reason

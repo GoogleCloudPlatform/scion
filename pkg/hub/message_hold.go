@@ -19,9 +19,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
@@ -260,6 +262,86 @@ func (s *Server) holdMessageAwaitingReady(
 	}
 	if s.messageLog != nil {
 		s.messageLog.Info("message held awaiting agent readiness",
+			"message_id", messageID,
+			"agent_id", agent.ID,
+			"project_id", agent.ProjectID,
+		)
+	}
+	s.maybeScheduleHeldMessageRedriveIfReady(ctx, agent.ID)
+	return true, nil
+}
+
+// canQueueForSuspendedAgent reports whether a message addressed to agent should
+// be durably queued with hold_kind=suspended until resume (ptone/scion#8363).
+// Deleted, deleting, reincarnating, shell, and governance-held (AgentHold)
+// agents never queue messages.
+func (s *Server) canQueueForSuspendedAgent(ctx context.Context, agent *store.Agent) bool {
+	if s == nil || agent == nil || !agent.DeletedAt.IsZero() ||
+		agent.DeletionHoldsRow(time.Now()) || reincarnationInFlight(agent) || isShellAgent(agent) {
+		return false
+	}
+	if state.Phase(agent.Phase) != state.PhaseSuspended && !s.isHubAutoSuspending(agent) {
+		return false
+	}
+	return !s.agentHeldOrUnknown(ctx, agent.ID)
+}
+
+// agentSuspendedQueueFullError builds the 409 Conflict error returned when a
+// suspended agent's held message queue is at capacity (ptone/scion#8363).
+func (s *Server) agentSuspendedQueueFullError(agent *store.Agent) *AgentDMError {
+	maxCap := s.heldMessagesCap()
+	return &AgentDMError{
+		Code:       ErrCodeAgentMessageQueueFull,
+		Message:    fmt.Sprintf("agent %q is suspended and its message queue is full (max %d messages)", agentTargetLabel(agent), maxCap),
+		HTTPStatus: http.StatusConflict,
+		Details: map[string]interface{}{
+			"maxQueuedMessages": maxCap,
+		},
+	}
+}
+
+// holdMessageAwaitingResume transitions a persisted message row directly into
+// awaiting_session with HoldKind="suspended" and TTL messageSuspendedHoldTTL
+// (default 24h, max 48h; ptone/scion#8363). Returns store.ErrMessageHoldCapReached
+// when the per-agent queue cap is reached. If the agent concurrently resumed and
+// became ready while the hold was committing, it nudges redrive immediately.
+func (s *Server) holdMessageAwaitingResume(
+	ctx context.Context,
+	agent *store.Agent,
+	messageID string,
+	storeMsg *store.Message,
+) (bool, error) {
+	if s == nil || s.store == nil || agent == nil || messageID == "" {
+		return false, nil
+	}
+	finCtx, finCancel := finalizationContext(ctx)
+	held, err := s.store.HoldMessageAwaitingSession(finCtx, store.HoldMessageParams{
+		MessageID: messageID,
+		AgentID:   agent.ID,
+		HoldTTL:   s.messageSuspendedHoldTTL(),
+		MaxHeld:   s.heldMessagesCap(),
+		HoldKind:  store.MessageHoldKindSuspended,
+	})
+	finCancel()
+	if err != nil {
+		if errors.Is(err, store.ErrMessageHoldCapReached) {
+			return false, store.ErrMessageHoldCapReached
+		}
+		slog.Error("message-hold: hold awaiting resume failed",
+			"agent_id", agent.ID, "message_id", messageID, "error", err)
+		return false, errHoldPrepareFailed
+	}
+	if !held {
+		return false, nil
+	}
+	if storeMsg != nil {
+		storeMsg.DispatchState = store.MessageDispatchAwaitingSession
+		storeMsg.HoldKind = store.MessageHoldKindSuspended
+		storeMsg.HoldLaunchID = agent.RunID
+		storeMsg.DispatchedAt = nil
+	}
+	if s.messageLog != nil {
+		s.messageLog.Info("message held awaiting agent resume",
 			"message_id", messageID,
 			"agent_id", agent.ID,
 			"project_id", agent.ProjectID,

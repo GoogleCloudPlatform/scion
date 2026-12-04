@@ -558,11 +558,9 @@ func TestStalledAutoSuspend_DM_AuthzAndExclusions(t *testing.T) {
 		require.NoError(t, err)
 
 		res, dmErr := srv.ExecuteAgentDM(context.Background(), awAgentDMInput(sender, mid, "no wake experiment off"))
-		assert.Nil(t, res)
-		require.NotNil(t, dmErr)
-		assert.Equal(t, ErrCodeAgentNotRunning, dmErr.Code)
-		assert.Equal(t, http.StatusConflict, dmErr.HTTPStatus)
-		assert.Contains(t, dmErr.Message, "suspending")
+		require.Nil(t, dmErr)
+		require.NotNil(t, res)
+		assert.True(t, res.Held)
 		assert.Empty(t, disp.getStartCalls())
 		assert.Equal(t, int32(0), disp.msgCalls.Load())
 	})
@@ -1138,14 +1136,18 @@ func TestStalledAutoSuspend_HandleAgentMessage_ExperimentOffNoWake_Refuses409(t 
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+target.ID+"/message", map[string]any{
 		"message": "hello without wake",
 	})
-	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), "suspending")
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var resp MessageDeliveryResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.True(t, resp.Held)
 	assert.Empty(t, disp.getStartCalls())
 	assert.Equal(t, int32(0), disp.msgCalls.Load())
-	// Pre-persistence refusal must not persist a failed message row.
+	// Queued for resume without waking.
 	msgs, err := s.ListMessages(context.Background(), store.MessageFilter{RecipientID: target.ID}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
-	assert.Empty(t, msgs.Items, "pre-persistence refusal must not persist a message row")
+	require.Len(t, msgs.Items, 1)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, msgs.Items[0].DispatchState)
+	assert.Equal(t, store.MessageHoldKindSuspended, msgs.Items[0].HoldKind)
 }
 
 // TestStalledAutoSuspend_ScheduledMessage_FreshReReadAnd404Preserved verifies

@@ -538,10 +538,11 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 	// the dispatch, while no launch is active.
 	rest := store.EffectiveRestingPhase(agent)
 	provisioned := rest == string(state.PhaseCreated) || rest == string(state.PhaseProvisioning)
-	resumedIdleFromRunID := ""
-	if opts.Resume && !opts.NewGeneration && opts.Kind != store.StartClaimRestart &&
-		((rest == string(state.PhaseSuspended) && agent.SuspendReason == string(state.SuspendReasonIdle)) || agent.IdleSuspendClaimActive) {
-		resumedIdleFromRunID = agent.RunID
+	resumedFromSuspended := opts.Resume && !opts.NewGeneration && opts.Kind != store.StartClaimRestart &&
+		(rest == string(state.PhaseSuspended) || agent.IdleSuspendClaimActive)
+	resumedFromRunID := ""
+	if resumedFromSuspended {
+		resumedFromRunID = agent.RunID
 	}
 	// Taken before the dispatch, which may record a new placement: a start
 	// replacing a previous run's ephemeral workspace warns about it
@@ -649,7 +650,9 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 			// no started status, and hand the claim to the launch, whose
 			// end settles it.
 			sd.settle()
-			s.rebindIdleSuspendedHeldMessages(ctx, agent, resumedIdleFromRunID)
+			if resumedFromSuspended {
+				s.rebindSuspendedHeldMessages(ctx, agent, resumedFromRunID)
+			}
 			accepted = true
 			if opts.OnLaunchAccepted != nil {
 				opts.OnLaunchAccepted(ctx, agent)
@@ -664,13 +667,17 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 			if err := opts.AfterStart(ctx, st); err != nil {
 				return false, err
 			}
-			s.rebindIdleSuspendedHeldMessages(ctx, agent, resumedIdleFromRunID)
+			if resumedFromSuspended {
+				s.rebindSuspendedHeldMessages(ctx, agent, resumedFromRunID)
+			}
 			return false, nil
 		}
 		if err := s.writeStartedStatus(ctx, agent, st.ClearRemnants); err != nil {
 			return false, err
 		}
-		s.rebindIdleSuspendedHeldMessages(ctx, agent, resumedIdleFromRunID)
+		if resumedFromSuspended {
+			s.rebindSuspendedHeldMessages(ctx, agent, resumedFromRunID)
+		}
 		return false, nil
 	})
 	if err != nil && !errors.Is(err, errStartedStatusWrite) {
@@ -683,8 +690,9 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 	if err == nil || errors.Is(err, errStartedStatusWrite) {
 		s.addEphemeralWorkspaceStartWarning(ctx, agent, hadEphemeral)
 		s.noteStartPendingOutcome(ctx, agent, stillPending)
-		if !accepted && resumedIdleFromRunID != "" {
+		if !accepted && resumedFromSuspended {
 			s.maybeScheduleHeldMessageRedriveIfConnected(agent.ID)
+			s.maybeScheduleHeldMessageRedriveIfReady(ctx, agent.ID)
 		}
 	}
 	if supersedesQueuedStop && (err == nil || errors.Is(err, errStartedStatusWrite)) {
@@ -721,8 +729,8 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 	return err
 }
 
-func (s *Server) rebindIdleSuspendedHeldMessages(ctx context.Context, agent *store.Agent, fromRunID string) {
-	if s == nil || s.store == nil || agent == nil || fromRunID == "" {
+func (s *Server) rebindSuspendedHeldMessages(ctx context.Context, agent *store.Agent, fromRunID string) {
+	if s == nil || s.store == nil || agent == nil {
 		return
 	}
 	finCtx, finCancel := finalizationContext(ctx)
@@ -737,11 +745,11 @@ func (s *Server) rebindIdleSuspendedHeldMessages(ctx context.Context, agent *sto
 			toRunID = fresh.RunID
 		}
 	}
-	if toRunID == "" || toRunID == fromRunID {
+	if toRunID == "" {
 		return
 	}
 	if _, err := s.store.RebindHeldMessagesLaunch(finCtx, agent.ID, fromRunID, toRunID); err != nil {
-		slog.Warn("message-hold: rebind held messages on idle resume failed",
+		slog.Warn("message-hold: rebind held messages on suspend resume failed",
 			"agent_id", agent.ID, "from_run_id", fromRunID, "to_run_id", toRunID, "error", err)
 	}
 }

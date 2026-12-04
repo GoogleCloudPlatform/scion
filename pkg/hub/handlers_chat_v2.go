@@ -1964,6 +1964,15 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		}
 	}
 
+	// Queue for suspended primary when not waking and not offering wake
+	// (ptone/scion#8363). When opts.OfferWake is set and the caller can wake,
+	// the branch above already returned 409 canWake=true.
+	primaryHoldSuspended := !primaryReincarnating && !wakePrimary && primaryUnreachable &&
+		s.canQueueForSuspendedAgent(ctx, primaryAgent)
+	if primaryHoldSuspended {
+		primaryUnreachable = false
+	}
+
 	// Persist the message (translating any @<email> matching a human member of
 	// the project into @<display-slug> for human-facing display while keeping
 	// agentContent untouched for agent dispatch — ptone/scion#8133).
@@ -2310,7 +2319,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 	// above already marked the row failed or deferred.
 	dispatcher := s.GetDispatcher()
 	primaryDispatchOK := !primaryReincarnating && !primaryUnreachable
-	willDispatchPrimary := primaryDispatchOK && dispatcher != nil
+	willDispatchPrimary := primaryDispatchOK && (dispatcher != nil || primaryHoldSuspended)
 
 	// When primary dispatch is about to run synchronously, publish a
 	// non-terminal "pending" copy immediately at persist time (and record
@@ -2382,10 +2391,12 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		primaryInterrupt := interrupt && state.Phase(primaryAgent.Phase) == state.PhaseRunning
 		var primaryHeld bool
 		var primaryDispatchErr error
-		if primaryWakeStillInitializing {
+		if primaryHoldSuspended {
+			primaryHeld, primaryDispatchErr = s.holdMessageAwaitingResume(retryCtx, primaryAgent, storeMsg.ID, storeMsg)
+		} else if primaryWakeStillInitializing {
 			primaryHeld, primaryDispatchErr = s.holdMessageAwaitingReady(retryCtx, primaryAgent, storeMsg.ID, storeMsg)
 		}
-		if !primaryHeld && primaryDispatchErr == nil {
+		if !primaryHeld && primaryDispatchErr == nil && dispatcher != nil {
 			_, primaryDispatchErr = s.holdOrDispatch(retryCtx, primaryAgent, storeMsg.ID, storeMsg, func() error {
 				return dispatchWithBrokerRetry(
 					retryCtx,
@@ -2470,6 +2481,16 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 			})
 		}
 		if err := primaryDispatchErr; err != nil {
+			if errors.Is(err, store.ErrMessageHoldCapReached) {
+				qErr := s.agentSuspendedQueueFullError(primaryAgent)
+				_ = s.markFailed(ctx, storeMsg.ID, qErr.Message)
+				errText := sanitizeFailureReason(qErr.Message)
+				storeMsg.DispatchState = store.MessageDispatchFailed
+				storeMsg.DispatchFailureReason = &errText
+				primarySettled = true
+				s.events.PublishUserMessage(ctx, storeMsg, attachmentRefs, recordedRefs)
+				return nil, newChatSendError(http.StatusConflict, ErrCodeAgentMessageQueueFull, qErr.Message, qErr.Details)
+			}
 			s.messageLog.Error("Failed to dispatch to agent", "agent", primaryAgent.Slug, "error", err)
 			_ = s.markFailed(ctx, storeMsg.ID, err.Error())
 			// Mirror the store update above in storeMsg so the response
@@ -2769,6 +2790,52 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 				dispatchedAgents = append(dispatchedAgents, mentionAgent)
 				continue
 			}
+			// ptone/scion#8363: durably queue for non-auto-waking suspended secondary.
+			if !s.shouldQueueAutoWake(mentionAgent) && s.canQueueForSuspendedAgent(ctx, mentionAgent) {
+				if !mentionPersisted {
+					errMsg := "failed to persist message; agent is suspended, retry"
+					s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, errors.New(errMsg))
+					for i, mr := range mentionResults {
+						if strings.EqualFold(mr.Slug, mentionAgent.Slug) {
+							mentionResults[i].Status = "error"
+							mentionResults[i].Error = errMsg
+							break
+						}
+					}
+					continue
+				}
+				held, holdErr := s.holdMessageAwaitingResume(ctx, mentionAgent, mentionStoreMsg.ID, mentionStoreMsg)
+				if holdErr != nil {
+					errMsg := holdErr.Error()
+					if errors.Is(holdErr, store.ErrMessageHoldCapReached) {
+						errMsg = s.agentSuspendedQueueFullError(mentionAgent).Message
+					}
+					_ = s.markFailed(ctx, mentionStoreMsg.ID, errMsg)
+					s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, errors.New(errMsg))
+					for i, mr := range mentionResults {
+						if strings.EqualFold(mr.Slug, mentionAgent.Slug) {
+							mentionResults[i].Status = "error"
+							mentionResults[i].Error = errMsg
+							break
+						}
+					}
+					continue
+				}
+				if held {
+					for i, mr := range mentionResults {
+						if strings.EqualFold(mr.Slug, mentionAgent.Slug) {
+							mentionResults[i].Status = "held"
+							break
+						}
+					}
+					if interrupt {
+						setMentionInterrupted(mentionResults, mentionAgent.Slug, false)
+					}
+					dispatchedAgents = append(dispatchedAgents, mentionAgent)
+					s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, nil)
+					continue
+				}
+			}
 			mentionInterrupted := false
 			if dispatcher != nil {
 				// withDispatchMessageID: same rationale as the primary dispatch
@@ -2799,6 +2866,46 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 						}
 						dispatchedAgents = append(dispatchedAgents, mentionAgent)
 						continue
+					}
+					// Race recovery (ptone/scion#8363): if the secondary suspended mid-dispatch,
+					// durably queue the persisted copy for resume instead of marking it failed.
+					if mentionPersisted && (isBrokerAgentNotFound(err) || errors.As(err, &idleErr)) {
+						if fresh, gerr := s.store.GetAgent(ctx, mentionAgent.ID); gerr == nil && fresh != nil &&
+							!s.shouldQueueAutoWake(fresh) && s.canQueueForSuspendedAgent(ctx, fresh) {
+							heldRace, holdErr := s.holdMessageAwaitingResume(ctx, fresh, mentionStoreMsg.ID, mentionStoreMsg)
+							if holdErr != nil {
+								cancel()
+								errMsg := holdErr.Error()
+								if errors.Is(holdErr, store.ErrMessageHoldCapReached) {
+									errMsg = s.agentSuspendedQueueFullError(fresh).Message
+								}
+								_ = s.markFailed(ctx, mentionStoreMsg.ID, errMsg)
+								s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, errors.New(errMsg))
+								for i, mr := range mentionResults {
+									if strings.EqualFold(mr.Slug, mentionAgent.Slug) {
+										mentionResults[i].Status = "error"
+										mentionResults[i].Error = errMsg
+										break
+									}
+								}
+								continue
+							}
+							if heldRace {
+								cancel()
+								for i, mr := range mentionResults {
+									if strings.EqualFold(mr.Slug, mentionAgent.Slug) {
+										mentionResults[i].Status = "held"
+										break
+									}
+								}
+								if interrupt {
+									setMentionInterrupted(mentionResults, mentionAgent.Slug, false)
+								}
+								dispatchedAgents = append(dispatchedAgents, mentionAgent)
+								s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, nil)
+								continue
+							}
+						}
 					}
 					s.messageLog.Error("Failed to dispatch mention", "slug", mentionAgent.Slug, "error", err)
 					s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, err)

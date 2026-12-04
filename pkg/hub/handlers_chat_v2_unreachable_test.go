@@ -34,8 +34,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Suspended default agent: the phase gate must persist the row failed,
-// report it in the response, and never dispatch.
+// Suspended default agent: durably queued until resume rather than failed or
+// live-dispatched (ptone/scion#8363).
 func TestUnreachableNC_SuspendedDefault(t *testing.T) {
 	d := &brokerMockDispatcher{}
 	srv, s, topic, _ := unreachableTestSetup(t, "suspended", false, d)
@@ -44,18 +44,14 @@ func TestUnreachableNC_SuspendedDefault(t *testing.T) {
 	if code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d (body=%v)", code, resp)
 	}
-	if m == nil || m.DispatchState != store.MessageDispatchFailed {
-		t.Fatalf("expected row failed, got %+v", m)
+	if m == nil || m.DispatchState != store.MessageDispatchAwaitingSession {
+		t.Fatalf("expected row awaiting_session, got %+v", m)
 	}
-	// The row is born failed, so its reason must survive CreateMessage.
-	if m.DispatchFailureReason == nil || *m.DispatchFailureReason != "Agent unreachable (suspended)" {
-		t.Fatalf("expected row reason %q, got %v", "Agent unreachable (suspended)", m.DispatchFailureReason)
+	if m.HoldKind != store.MessageHoldKindSuspended {
+		t.Fatalf("expected hold_kind=suspended, got %q", m.HoldKind)
 	}
-	if resp["dispatchState"] != "failed" {
-		t.Fatalf("expected response dispatchState=failed, got %v", resp["dispatchState"])
-	}
-	if resp["dispatchFailureCode"] != "agent_unreachable" {
-		t.Fatalf("expected dispatchFailureCode=agent_unreachable, got %v", resp["dispatchFailureCode"])
+	if resp["dispatchState"] != string(store.MessageDispatchAwaitingSession) {
+		t.Fatalf("expected response dispatchState=awaiting_session, got %v", resp["dispatchState"])
 	}
 	if len(d.getMessages()) != 0 {
 		t.Fatalf("expected zero dispatches, got %d", len(d.getMessages()))

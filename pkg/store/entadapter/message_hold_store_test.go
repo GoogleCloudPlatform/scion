@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
@@ -1553,4 +1554,111 @@ func TestMessageHold_RenewAgentRedriveLease_RefusesExpiredLease(t *testing.T) {
 			assert.Equal(t, m2.ID, unleased2[0].ID)
 		})
 	}
+}
+
+func TestMessageHold_SuspendedKind_LifecycleCapAndRebind(t *testing.T) {
+	ctx := context.Background()
+	f := newHoldStoreFixture(t)
+
+	// Move agent to user-suspended with an active run ID.
+	require.NoError(t, f.cs.UpdateAgentStatus(ctx, f.agentID, store.AgentStatusUpdate{
+		Phase:         string(state.PhaseSuspended),
+		SuspendReason: string(state.SuspendReasonUser),
+	}))
+
+	m1 := f.createDispatchedMsg(t, "susp-1", 0)
+	m2 := f.createDispatchedMsg(t, "susp-2", time.Millisecond)
+	m3 := f.createDispatchedMsg(t, "susp-3", 2*time.Millisecond)
+
+	// Hold m1 and m2 with HoldKind=suspended and MaxHeld=2.
+	held1, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID: m1.ID,
+		AgentID:   f.agentID,
+		HoldTTL:   24 * time.Hour,
+		MaxHeld:   2,
+		HoldKind:  store.MessageHoldKindSuspended,
+	})
+	require.NoError(t, err)
+	require.True(t, held1)
+
+	held2, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID: m2.ID,
+		AgentID:   f.agentID,
+		HoldTTL:   24 * time.Hour,
+		MaxHeld:   2,
+		HoldKind:  store.MessageHoldKindSuspended,
+	})
+	require.NoError(t, err)
+	require.True(t, held2)
+
+	// 3rd message hits MaxHeld=2 and returns store.ErrMessageHoldCapReached.
+	held3, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID: m3.ID,
+		AgentID:   f.agentID,
+		HoldTTL:   24 * time.Hour,
+		MaxHeld:   2,
+		HoldKind:  store.MessageHoldKindSuspended,
+	})
+	require.ErrorIs(t, err, store.ErrMessageHoldCapReached)
+	assert.False(t, held3)
+
+	// Verify stored fields on m1.
+	got1, err := f.cs.GetMessage(ctx, m1.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, got1.DispatchState)
+	assert.Equal(t, store.MessageHoldKindSuspended, got1.HoldKind)
+	assert.NotNil(t, got1.HoldUntil)
+
+	// ExpireHeldMessagesForAgent("agent stopped") preserves rows while user-suspended.
+	expired, err := f.cs.ExpireHeldMessagesForAgent(ctx, f.agentID, "agent stopped")
+	require.NoError(t, err)
+	assert.Empty(t, expired, "user-suspended agent must preserve held messages")
+
+	// Simulate a failed resume attempt that bumped RunID to "run-failed-2"
+	// while keeping the agent suspended, followed by a successful resume to
+	// "run-resumed-3". RebindHeldMessagesLaunch("run-failed-2" -> "run-resumed-3")
+	// must still rebind both earlier hold_kind=suspended rows stamped with got1.HoldLaunchID.
+	_, err = f.cs.SetAgentRunID(ctx, f.agentID, "run-failed-2", nil)
+	require.NoError(t, err)
+	_, err = f.cs.SetAgentRunID(ctx, f.agentID, "run-resumed-3", nil)
+	require.NoError(t, err)
+	require.NoError(t, f.cs.UpdateAgentStatus(ctx, f.agentID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityIdle),
+	}))
+	rebound, err := f.cs.RebindHeldMessagesLaunch(ctx, f.agentID, "run-failed-2", "run-resumed-3")
+	require.NoError(t, err)
+	assert.Equal(t, 2, rebound)
+
+	// Claim both in FIFO order under MessageHoldKindSuspended.
+	claimed, err := f.cs.ClaimHeldMessages(ctx, f.agentID, 10, store.MessageHoldKindReady, store.MessageHoldKindSuspended)
+	require.NoError(t, err)
+	require.Len(t, claimed, 2)
+	assert.Equal(t, m1.ID, claimed[0].ID)
+	assert.Equal(t, m2.ID, claimed[1].ID)
+	assert.Equal(t, "run-resumed-3", claimed[0].HoldLaunchID)
+
+	// Expiry past TTL stamps MessageHoldFailReasonSuspendedTimeout.
+	require.NoError(t, f.cs.UpdateAgentStatus(ctx, f.agentID, store.AgentStatusUpdate{
+		Phase:         string(state.PhaseSuspended),
+		SuspendReason: string(state.SuspendReasonUser),
+	}))
+	m4 := f.createDispatchedMsg(t, "susp-ttl", 3*time.Millisecond)
+	held4, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID: m4.ID,
+		AgentID:   f.agentID,
+		HoldTTL:   24 * time.Hour,
+		MaxHeld:   10,
+		HoldKind:  store.MessageHoldKindSuspended,
+	})
+	require.NoError(t, err)
+	require.True(t, held4)
+
+	f.advance(25 * time.Hour)
+	past, err := f.cs.ExpireHeldMessagesPastDeadline(ctx, "fallback reason", 10)
+	require.NoError(t, err)
+	require.Len(t, past, 1)
+	assert.Equal(t, m4.ID, past[0].ID)
+	require.NotNil(t, past[0].DispatchFailureReason)
+	assert.Equal(t, store.MessageHoldFailReasonSuspendedTimeout, *past[0].DispatchFailureReason)
 }

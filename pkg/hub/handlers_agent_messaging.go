@@ -2900,6 +2900,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 	autoWakeUser := s.autoWakeModeOf(agent) != autoWakeNone
 	userWake := req.Wake || autoWakeUser
 	wakeStillInitializing := false
+	holdSuspended := false
 	if autoWakeUser && !senderIsAgent && !delegatedSender && !deferDelivery {
 		if ctx.Err() != nil {
 			WriteAgentDMError(w, requestEndedRefusal().dmError())
@@ -2958,38 +2959,42 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		}
 	}
 
-	// Reject messages to non-running agents when --wake is not set.
+	// Reject messages to non-running agents when --wake is not set, except
+	// suspended agents which durably queue messages until resume (ptone/scion#8363).
 	// For agent-to-agent DMs, phase validation is handled by ExecuteAgentDM.
 	if !userWake && !senderIsAgent && !delegatedSender && !deferDelivery {
-		if s.isHubAutoSuspending(agent) {
+		if s.canQueueForSuspendedAgent(ctx, agent) {
+			holdSuspended = true
+		} else if s.isHubAutoSuspending(agent) {
 			writeError(w, http.StatusConflict, ErrCodeAgentNotRunning,
 				fmt.Sprintf("Agent %q is suspending. Use --wake to resume and deliver.", agent.Slug), nil)
 			return
-		}
-		rest := store.EffectiveRestingPhase(agent)
-		switch state.Phase(rest) {
-		case state.PhaseRunning:
-			// OK — proceed to deliver
-		case state.PhaseSuspended:
-			writeError(w, http.StatusConflict, ErrCodeAgentNotRunning,
-				fmt.Sprintf("Agent %q is suspended. Use --wake to resume and deliver.", agent.Slug), nil)
-			return
-		case state.PhaseStopped:
-			writeError(w, http.StatusConflict, ErrCodeAgentNotRunning,
-				fmt.Sprintf("Agent %q is stopped. Use 'scion resume' to restart it with its previous state.", agent.Slug), nil)
-			return
-		case state.PhaseHalted:
-			writeError(w, http.StatusConflict, ErrCodeAgentNotRunning,
-				fmt.Sprintf("Agent %q is halted. Use 'scion resume' to restart it.", agent.Slug), nil)
-			return
-		case state.PhaseError:
-			writeError(w, http.StatusConflict, ErrCodeAgentNotRunning,
-				fmt.Sprintf("Agent %q is in error state. Use 'scion resume --force' to best-effort resume its previous session, or 'scion start' for a fresh one.", agent.Slug), nil)
-			return
-		default:
-			writeError(w, http.StatusConflict, ErrCodeAgentNotRunning,
-				fmt.Sprintf("Agent %q is not yet running (phase: %s). Wait for it to reach running state.", agent.Slug, rest), nil)
-			return
+		} else {
+			rest := store.EffectiveRestingPhase(agent)
+			switch state.Phase(rest) {
+			case state.PhaseRunning:
+				// OK — proceed to deliver
+			case state.PhaseSuspended:
+				writeError(w, http.StatusConflict, ErrCodeAgentNotRunning,
+					fmt.Sprintf("Agent %q is suspended. Use --wake to resume and deliver.", agent.Slug), nil)
+				return
+			case state.PhaseStopped:
+				writeError(w, http.StatusConflict, ErrCodeAgentNotRunning,
+					fmt.Sprintf("Agent %q is stopped. Use 'scion resume' to restart it with its previous state.", agent.Slug), nil)
+				return
+			case state.PhaseHalted:
+				writeError(w, http.StatusConflict, ErrCodeAgentNotRunning,
+					fmt.Sprintf("Agent %q is halted. Use 'scion resume' to restart it.", agent.Slug), nil)
+				return
+			case state.PhaseError:
+				writeError(w, http.StatusConflict, ErrCodeAgentNotRunning,
+					fmt.Sprintf("Agent %q is in error state. Use 'scion resume --force' to best-effort resume its previous session, or 'scion start' for a fresh one.", agent.Slug), nil)
+				return
+			default:
+				writeError(w, http.StatusConflict, ErrCodeAgentNotRunning,
+					fmt.Sprintf("Agent %q is not yet running (phase: %s). Wait for it to reach running state.", agent.Slug, rest), nil)
+				return
+			}
 		}
 	}
 
@@ -3786,15 +3791,19 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 				deliveryStatus = "delivered_not_persisted"
 			}
 		} else {
-			// If a dispatcher is available, dispatch the message to the runtime broker
+			// If a dispatcher is available, dispatch the message to the runtime broker.
+			// When holdSuspended is true, the message is durably queued in the store
+			// for resume redrive without needing an active broker dispatcher.
 			dispatcher := s.GetDispatcher()
-			if dispatcher == nil {
-				ServiceNotReady(w, "Message dispatch is not available yet — the server may still be starting up")
-				return
-			}
-			if agent.RuntimeBrokerID == "" {
-				ServiceNotReady(w, "Agent has no runtime broker assigned — the server may still be starting up")
-				return
+			if !holdSuspended {
+				if dispatcher == nil {
+					ServiceNotReady(w, "Message dispatch is not available yet — the server may still be starting up")
+					return
+				}
+				if agent.RuntimeBrokerID == "" {
+					ServiceNotReady(w, "Agent has no runtime broker assigned — the server may still be starting up")
+					return
+				}
 			}
 
 			// Synchronous delivery with 30s retry deadline for transient broker failures.
@@ -3849,15 +3858,50 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			}
 
 			var dispatchErr error
-			if wakeStillInitializing && persistedMsgID != "" {
+			if holdSuspended && persistedMsgID != "" {
+				heldDelivery, dispatchErr = s.holdMessageAwaitingResume(retryCtx, agent, persistedMsgID, nil)
+			} else if wakeStillInitializing && persistedMsgID != "" {
 				heldDelivery, dispatchErr = s.holdMessageAwaitingReady(retryCtx, agent, persistedMsgID, nil)
 			}
 			if !heldDelivery && dispatchErr == nil {
+				if dispatcher == nil {
+					ServiceNotReady(w, "Message dispatch is not available yet — the server may still be starting up")
+					return
+				}
+				if agent.RuntimeBrokerID == "" {
+					ServiceNotReady(w, "Agent has no runtime broker assigned — the server may still be starting up")
+					return
+				}
 				heldDelivery, dispatchErr = s.holdOrDispatch(retryCtx, agent, persistedMsgID, nil, func() error {
 					return dispatchWithBrokerRetry(retryCtx, s.deliveryMarker(), nil, dispatcher, agent, dispatchMsg.Msg, req.Interrupt, dispatchMsg, retryOpts...)
 				})
 			}
+			if dispatchErr != nil && !holdSuspended && !userWake && persistedMsgID != "" {
+				var raceIdleErr *errAgentIdleSuspending
+				if isBrokerAgentNotFound(dispatchErr) || errors.As(dispatchErr, &raceIdleErr) {
+					if fresh, gerr := s.store.GetAgent(retryCtx, agent.ID); gerr == nil && fresh != nil &&
+						!s.shouldQueueAutoWake(fresh) && s.canQueueForSuspendedAgent(retryCtx, fresh) {
+						heldRace, holdErr := s.holdMessageAwaitingResume(retryCtx, fresh, persistedMsgID, nil)
+						if holdErr != nil {
+							dispatchErr = holdErr
+						} else if heldRace {
+							heldDelivery = true
+							dispatchErr = nil
+						}
+					}
+				}
+			}
 			if err := dispatchErr; err != nil {
+				if errors.Is(err, store.ErrMessageHoldCapReached) {
+					qErr := s.agentSuspendedQueueFullError(agent)
+					if persistedMsgID != "" {
+						if markErr := s.markFailed(ctx, persistedMsgID, qErr.Message); markErr != nil {
+							s.messageLog.Error("Failed to mark message as failed", "id", persistedMsgID, "error", markErr)
+						}
+					}
+					WriteAgentDMError(w, qErr)
+					return
+				}
 				var wakeRefused *errAutoWakeRefused
 				if errors.As(err, &wakeRefused) && wakeRefused.dmErr != nil {
 					if persistedMsgID != "" {
@@ -4240,18 +4284,24 @@ func (s *Server) handleGroupMessage(w http.ResponseWriter, r *http.Request, anch
 			// "dispatched" and marked failed afterwards. All reasons are
 			// hub-generated, so they are safe to return to the caller.
 			var gateReason *string
+			recipHoldSuspended := false
 			if !recipDeferred {
-				var reason string
-				if gateErr := s.groupMemberDeliverableError(agent); gateErr != nil {
-					reason = gateErr.Message
-				} else if dispatcher == nil {
-					reason = "dispatcher not available"
-				} else if agent.RuntimeBrokerID == "" {
-					reason = "agent has no runtime broker"
-				}
-				if reason != "" {
-					recipDispatchState = store.MessageDispatchFailed
-					gateReason = &reason
+				if s.canQueueForSuspendedAgent(ctx, agent) {
+					recipHoldSuspended = true
+					recipDispatchState = store.MessageDispatchPending
+				} else {
+					var reason string
+					if gateErr := s.groupMemberDeliverableError(agent); gateErr != nil {
+						reason = gateErr.Message
+					} else if dispatcher == nil {
+						reason = "dispatcher not available"
+					} else if agent.RuntimeBrokerID == "" {
+						reason = "agent has no runtime broker"
+					}
+					if reason != "" {
+						recipDispatchState = store.MessageDispatchFailed
+						gateReason = &reason
+					}
 				}
 			}
 
@@ -4382,6 +4432,42 @@ func (s *Server) handleGroupMessage(w http.ResponseWriter, r *http.Request, anch
 				continue
 			}
 
+			// ptone/scion#8363: durably queue for suspended group member until resume.
+			if recipHoldSuspended {
+				if !persisted {
+					results[i] = GroupMessageRecipientResult{Recipient: recipStr, Status: "failed",
+						Error: "failed to persist message; agent is suspended, retry"}
+					continue
+				}
+				held, holdErr := s.holdMessageAwaitingResume(ctx, agent, storeMsg.ID, storeMsg)
+				if holdErr != nil {
+					reason := holdErr.Error()
+					if errors.Is(holdErr, store.ErrMessageHoldCapReached) {
+						reason = s.agentSuspendedQueueFullError(agent).Message
+					}
+					if markErr := s.markFailed(ctx, storeMsg.ID, reason); markErr != nil {
+						s.messageLog.Error("Failed to mark set message as failed", "id", storeMsg.ID, "error", markErr)
+					}
+					results[i] = GroupMessageRecipientResult{Recipient: recipStr, Status: "failed", Error: reason}
+					continue
+				}
+				if held {
+					results[i] = GroupMessageRecipientResult{Recipient: recipStr, Status: "held"}
+					continue
+				}
+				if dispatcher == nil || agent.RuntimeBrokerID == "" {
+					reason := "dispatcher not available"
+					if dispatcher != nil {
+						reason = "agent has no runtime broker"
+					}
+					if markErr := s.markFailed(ctx, storeMsg.ID, reason); markErr != nil {
+						s.messageLog.Error("Failed to mark set message as failed", "id", storeMsg.ID, "error", markErr)
+					}
+					results[i] = GroupMessageRecipientResult{Recipient: recipStr, Status: "failed", Error: reason}
+					continue
+				}
+			}
+
 			// ptone/scion#1839: carry the per-member persisted message ID
 			// (RecipientID = agent.ID, Recipient = "agent:<slug>") so a
 			// post-acceptance broker failure is reported against this row.
@@ -4400,8 +4486,31 @@ func (s *Server) handleGroupMessage(w http.ResponseWriter, r *http.Request, anch
 				return dispatchWithBrokerRetry(retryCtx, s.deliveryMarker(), nil, dispatcher, agent, plainMessage, interrupt, &agentMsg)
 			}); err != nil {
 				retryCancel()
-				reason := err.Error()
 				var idleErr *errAgentIdleSuspending
+				// Race recovery (ptone/scion#8363): if the member suspended mid-dispatch,
+				// durably queue the persisted row for resume instead of marking it failed.
+				if persisted && (isBrokerAgentNotFound(err) || errors.As(err, &idleErr)) {
+					if fresh, gerr := s.store.GetAgent(ctx, agent.ID); gerr == nil && fresh != nil &&
+						s.canQueueForSuspendedAgent(ctx, fresh) {
+						heldRace, holdErr := s.holdMessageAwaitingResume(ctx, fresh, storeMsg.ID, storeMsg)
+						if holdErr != nil {
+							reason := holdErr.Error()
+							if errors.Is(holdErr, store.ErrMessageHoldCapReached) {
+								reason = s.agentSuspendedQueueFullError(fresh).Message
+							}
+							if markErr := s.markFailed(ctx, storeMsg.ID, reason); markErr != nil {
+								s.messageLog.Error("Failed to mark set message as failed", "id", storeMsg.ID, "error", markErr)
+							}
+							results[i] = GroupMessageRecipientResult{Recipient: recipStr, Status: "failed", Error: reason}
+							continue
+						}
+						if heldRace {
+							results[i] = GroupMessageRecipientResult{Recipient: recipStr, Status: "held"}
+							continue
+						}
+					}
+				}
+				reason := err.Error()
 				if errors.As(err, &idleErr) {
 					reason = "agent is not running"
 					if dmErr := s.groupMemberDeliverableError(idleErr.asSuspendedAgent()); dmErr != nil {
@@ -5397,6 +5506,51 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 
 		// Dispatch to the mentioned agent's runtime.
 		dispatcher := s.GetDispatcher()
+		if persisted && dispatcher != nil && mentionAgent.RuntimeBrokerID != "" &&
+			s.shouldQueueAutoWake(mentionAgent) && !s.agentHeldOrUnknown(ctx, mentionAgent.ID) &&
+			s.queueAutoWake(mentionAgent, s.chatSecondaryAutoWakeItemWithLog(storeMsg.ID, mentionAddressee, mentionMsg.Msg, mentionMsg, s.recordLog())) {
+			if groupConversationID != "" {
+				if joinOK, _ := s.groupAgentJoinAllowed(ctx, senderIdentity, mentionAgent); joinOK {
+					s.ensureGroupParticipants(ctx, groupConversationID, []*store.Agent{mentionAgent})
+				}
+			}
+			continue
+		}
+
+		// ptone/scion#8363: durably queue for non-auto-waking suspended mention target.
+		if !s.shouldQueueAutoWake(mentionAgent) && s.canQueueForSuspendedAgent(ctx, mentionAgent) {
+			if !persisted {
+				s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, errors.New("failed to persist message; agent is suspended, retry"))
+				results[i].Status = "error"
+				results[i].Error = "failed to persist message; agent is suspended, retry"
+				continue
+			}
+			held, holdErr := s.holdMessageAwaitingResume(ctx, mentionAgent, storeMsg.ID, storeMsg)
+			if holdErr != nil {
+				errMsg := holdErr.Error()
+				if errors.Is(holdErr, store.ErrMessageHoldCapReached) {
+					errMsg = s.agentSuspendedQueueFullError(mentionAgent).Message
+				}
+				if markErr := s.markFailed(ctx, storeMsg.ID, errMsg); markErr != nil {
+					s.messageLog.Error("Failed to mark mention message as failed", "id", storeMsg.ID, "error", markErr)
+				}
+				s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, errors.New(errMsg))
+				results[i].Status = "error"
+				results[i].Error = errMsg
+				continue
+			}
+			if held {
+				s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, nil)
+				results[i].Status = "held"
+				if groupConversationID != "" {
+					if joinOK, _ := s.groupAgentJoinAllowed(ctx, senderIdentity, mentionAgent); joinOK {
+						s.ensureGroupParticipants(ctx, groupConversationID, []*store.Agent{mentionAgent})
+					}
+				}
+				continue
+			}
+		}
+
 		if dispatcher == nil {
 			s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, errors.New("dispatch not available"))
 			results[i].Status = "error"
@@ -5407,16 +5561,6 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 			s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, errors.New("agent has no runtime broker"))
 			results[i].Status = "error"
 			results[i].Error = "agent has no runtime broker"
-			continue
-		}
-
-		if persisted && s.shouldQueueAutoWake(mentionAgent) && !s.agentHeldOrUnknown(ctx, mentionAgent.ID) &&
-			s.queueAutoWake(mentionAgent, s.chatSecondaryAutoWakeItemWithLog(storeMsg.ID, mentionAddressee, mentionMsg.Msg, mentionMsg, s.recordLog())) {
-			if groupConversationID != "" {
-				if joinOK, _ := s.groupAgentJoinAllowed(ctx, senderIdentity, mentionAgent); joinOK {
-					s.ensureGroupParticipants(ctx, groupConversationID, []*store.Agent{mentionAgent})
-				}
-			}
 			continue
 		}
 
@@ -5449,6 +5593,37 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 					}
 				}
 				continue
+			}
+			// Race recovery (ptone/scion#8363): if the target suspended mid-dispatch,
+			// durably queue the persisted copy for resume instead of marking it failed.
+			if persisted && (isBrokerAgentNotFound(dispatchErr) || errors.As(dispatchErr, &idleErr)) {
+				if fresh, gerr := s.store.GetAgent(ctx, mentionAgent.ID); gerr == nil && fresh != nil &&
+					!s.shouldQueueAutoWake(fresh) && s.canQueueForSuspendedAgent(ctx, fresh) {
+					heldRace, holdErr := s.holdMessageAwaitingResume(ctx, fresh, storeMsg.ID, storeMsg)
+					if holdErr != nil {
+						errMsg := holdErr.Error()
+						if errors.Is(holdErr, store.ErrMessageHoldCapReached) {
+							errMsg = s.agentSuspendedQueueFullError(fresh).Message
+						}
+						if markErr := s.markFailed(ctx, storeMsg.ID, errMsg); markErr != nil {
+							s.messageLog.Error("Failed to mark mention message as failed", "id", storeMsg.ID, "error", markErr)
+						}
+						s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, errors.New(errMsg))
+						results[i].Status = "error"
+						results[i].Error = errMsg
+						continue
+					}
+					if heldRace {
+						s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, nil)
+						results[i].Status = "held"
+						if groupConversationID != "" {
+							if joinOK, _ := s.groupAgentJoinAllowed(ctx, senderIdentity, mentionAgent); joinOK {
+								s.ensureGroupParticipants(ctx, groupConversationID, []*store.Agent{mentionAgent})
+							}
+						}
+						continue
+					}
+				}
 			}
 			s.finishAttachmentAddressee(context.WithoutCancel(ctx), mentionAddressee, dispatchErr)
 			if aggregateCtx.Err() != nil {

@@ -150,8 +150,9 @@ func TestMessageWake_AgentWithoutLifecycleCannotResumeSuspendedAgent(t *testing.
 	assert.Empty(t, disp.getMessageCalls(), "no message may be delivered")
 	assert.Zero(t, storedMessagesFor(t, s, target.ID), "no message may be stored")
 
-	// Without wake, the same caller gets the suspended-target conflict.
-	_, dmErr = srv.ExecuteAgentDM(context.Background(), &AgentDMInput{
+	// Without wake, the same caller durably queues the message until resume
+	// without waking the agent (ptone/scion#8363).
+	queuedRes, dmErr := srv.ExecuteAgentDM(context.Background(), &AgentDMInput{
 		SenderAgent:    sender,
 		SenderIdentity: ident,
 		TargetAgent:    target,
@@ -159,6 +160,10 @@ func TestMessageWake_AgentWithoutLifecycleCannotResumeSuspendedAgent(t *testing.
 		Type:           "instruction",
 		ProjectID:      sender.ProjectID,
 	})
-	require.NotNil(t, dmErr)
-	assert.Equal(t, http.StatusConflict, dmErr.HTTPStatus)
+	require.Nil(t, dmErr)
+	require.NotNil(t, queuedRes)
+	assert.True(t, queuedRes.Held)
+	assert.Equal(t, store.MessageHoldKindSuspended, queuedRes.HoldKind)
+	assert.Empty(t, disp.getStartCalls(), "no resume may be dispatched")
+	assert.Empty(t, disp.getMessageCalls(), "no live message may be dispatched while suspended")
 }

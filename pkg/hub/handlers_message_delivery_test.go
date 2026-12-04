@@ -33,7 +33,7 @@ import (
 
 // --- Stream H: Agent phase pre-check tests ---
 
-func TestHandleAgentMessage_SuspendedReturns409(t *testing.T) {
+func TestHandleAgentMessage_SuspendedQueuesForResume(t *testing.T) {
 	srv, s := testServer(t)
 	_, agentID := setupMessageTestAgent(t, s, string(state.PhaseSuspended))
 
@@ -46,19 +46,29 @@ func TestHandleAgentMessage_SuspendedReturns409(t *testing.T) {
 
 	rec := doRequest(t, srv, http.MethodPost, fmt.Sprintf("/api/v1/agents/%s/message", agentID), body)
 
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("expected 409 Conflict, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK (queued for resume), got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	var errResp ErrorResponse
-	if err := json.NewDecoder(rec.Body).Decode(&errResp); err != nil {
-		t.Fatalf("failed to decode error response: %v", err)
+	var resp MessageDeliveryResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
 	}
-	if errResp.Error.Code != ErrCodeAgentNotRunning {
-		t.Errorf("expected error code %q, got %q", ErrCodeAgentNotRunning, errResp.Error.Code)
+	if !resp.Held {
+		t.Errorf("expected held=true for suspended agent, got false")
 	}
-	if want := `Agent "msg-agent" is suspended. Use --wake to resume and deliver.`; errResp.Error.Message != want {
-		t.Errorf("expected message %q, got %q", want, errResp.Error.Message)
+	if resp.MessageID == "" {
+		t.Fatalf("expected non-empty message_id")
+	}
+	stored, err := s.GetMessage(context.Background(), resp.MessageID)
+	if err != nil {
+		t.Fatalf("GetMessage failed: %v", err)
+	}
+	if stored.DispatchState != store.MessageDispatchAwaitingSession {
+		t.Errorf("expected dispatch_state=%q, got %q", store.MessageDispatchAwaitingSession, stored.DispatchState)
+	}
+	if stored.HoldKind != store.MessageHoldKindSuspended {
+		t.Errorf("expected hold_kind=%q, got %q", store.MessageHoldKindSuspended, stored.HoldKind)
 	}
 }
 

@@ -228,7 +228,7 @@ func TestAgentMessageThread_RefusalMatchesUnknownAgentInEveryState(t *testing.T)
 		readerStatus        int
 	}{
 		{"stopped", "stopped", f.hubAgentB.RuntimeBrokerID, http.StatusConflict},
-		{"suspended", "suspended", f.hubAgentB.RuntimeBrokerID, http.StatusConflict},
+		{"suspended", "suspended", f.hubAgentB.RuntimeBrokerID, http.StatusOK},
 		{"halted", "halted", f.hubAgentB.RuntimeBrokerID, http.StatusConflict},
 		{"error", "error", f.hubAgentB.RuntimeBrokerID, http.StatusConflict},
 		{"starting", "starting", f.hubAgentB.RuntimeBrokerID, http.StatusConflict},
@@ -242,10 +242,14 @@ func TestAgentMessageThread_RefusalMatchesUnknownAgentInEveryState(t *testing.T)
 			reader := postThreadMessageAs(t, f.srv, userB, target, threadID)
 			require.Equal(t, row.readerStatus, reader.status, "a reader gets the state's own answer: %s", reader.body)
 
-			unknown := postThreadMessageAs(t, f.srv, userA, unknownAgentLike(target), threadID)
+			probeThreadID := threadID
+			if row.readerStatus == http.StatusOK {
+				probeThreadID = threadID + "-probe"
+			}
+			unknown := postThreadMessageAs(t, f.srv, userA, unknownAgentLike(target), probeThreadID)
 			require.Equal(t, http.StatusNotFound, unknown.status, unknown.body)
-			requireSameAnswer(t, unknown, postThreadMessageAs(t, f.srv, userA, target, threadID))
-			threadConversationAbsent(t, f.store, f.projectB, threadID)
+			requireSameAnswer(t, unknown, postThreadMessageAs(t, f.srv, userA, target, probeThreadID))
+			threadConversationAbsent(t, f.store, f.projectB, probeThreadID)
 		})
 	}
 }
