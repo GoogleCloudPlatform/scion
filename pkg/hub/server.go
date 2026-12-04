@@ -3795,14 +3795,16 @@ type Server struct {
 
 	// Workspace migration service (lazily initialized, shutdown-tracked) and
 	// test seams (nil/false/"" in production).
-	workspaceMigrateSvcMu         sync.Mutex
-	workspaceMigrateSvc           *workspacemigrate.Service
-	workspaceMigrateStartupCancel context.CancelFunc
-	workspaceMigrateStartupDone   chan struct{}
-	workspaceMigrateTestMover     workspacemigrate.Mover
-	workspaceMigrateTestProbe     workspacemigrate.GitProbe
-	workspaceMigrateSync          bool
-	workspaceMigrateTestHostOS    string
+	workspaceMigrateSvcMu                   sync.Mutex
+	workspaceMigrateSvc                     *workspacemigrate.Service
+	workspaceMigrateStartupCancel           context.CancelFunc
+	workspaceMigrateStartupDone             chan struct{}
+	workspaceMigrateTestMover               workspacemigrate.Mover
+	workspaceMigrateTestProbe               workspacemigrate.GitProbe
+	workspaceMigrateSupportedRuntimes       map[string]bool
+	workspaceMigrateReincarnatePollInterval time.Duration
+	workspaceMigrateSync                    bool
+	workspaceMigrateTestHostOS              string
 
 	// budgetBreachHandler handles P3.2 breach side effects (notifications,
 	// suspend_and_pause sweep, usage.budget analytics) asynchronously outside

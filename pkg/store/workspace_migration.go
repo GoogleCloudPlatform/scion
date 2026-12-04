@@ -63,12 +63,21 @@ func IsWorkspaceMigrationClaimState(state string) bool {
 	}
 }
 
+// WorkspaceMigrationReincarnation outcome values.
+const (
+	WorkspaceMigrationReincarnationOutcomePending   = "pending"
+	WorkspaceMigrationReincarnationOutcomeCompleted = "completed"
+	WorkspaceMigrationReincarnationOutcomeFailed    = "failed"
+	WorkspaceMigrationReincarnationOutcomeSkipped   = "skipped"
+)
+
 // WorkspaceMigrationReincarnation records the outcome of one agent's
 // post-commit reincarnation in a workspace migration.
 type WorkspaceMigrationReincarnation struct {
 	AgentID         string `json:"agentId"`
 	ReincarnationID string `json:"reincarnationId,omitempty"`
 	Outcome         string `json:"outcome"`
+	Detail          string `json:"detail,omitempty"`
 }
 
 // ProjectWorkspaceMigration tracks one in-place workspace mode migration for a
@@ -93,6 +102,12 @@ type ProjectWorkspaceMigration struct {
 	CreatedAt        time.Time                         `json:"createdAt"`
 	UpdatedAt        time.Time                         `json:"updatedAt"`
 	CompletedAt      *time.Time                        `json:"completedAt,omitempty"`
+
+	// Computed dynamically on read for committed migrations; not persisted in DB.
+	// StaleAgentCount is the number of running agents whose container started
+	// before CompletedAt ("still on the old workspace").
+	StaleAgentCount int      `json:"staleAgentCount"`
+	StaleAgentIDs   []string `json:"staleAgentIds,omitempty"`
 }
 
 // WorkspaceMigrationResumableStates returns the active states whose worker

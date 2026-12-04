@@ -1,0 +1,386 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build unix
+
+package workspacemigrate
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+type fakeReincarnator struct {
+	fn func(ctx context.Context, agent store.Agent, handoff string) ReincarnateResult
+}
+
+func (f *fakeReincarnator) ReincarnateAgent(ctx context.Context, agent store.Agent, handoff string) ReincarnateResult {
+	return f.fn(ctx, agent, handoff)
+}
+
+func TestHandoffNote(t *testing.T) {
+	got := HandoffNote("", "worker-1")
+	want := "This project moved to clone per agent. Your previous workspace is at /scion-volumes/orig-workspace; your new /workspace is a fresh clone on scion/worker-1."
+	if got != want {
+		t.Fatalf("HandoffNote default:\n got: %q\nwant: %q", got, want)
+	}
+	gotCustom := HandoffNote("orig-workspace-2", "alpha")
+	wantCustom := "This project moved to clone per agent. Your previous workspace is at /scion-volumes/orig-workspace-2; your new /workspace is a fresh clone on scion/alpha."
+	if gotCustom != wantCustom {
+		t.Fatalf("HandoffNote custom:\n got: %q\nwant: %q", gotCustom, wantCustom)
+	}
+}
+
+func TestValidateBatchReincarnateScope(t *testing.T) {
+	got, err := ValidateBatchReincarnateScope("")
+	if err != nil || got != ReincarnateScopeRunning {
+		t.Fatalf("empty scope = (%q, %v), want (%q, nil)", got, err, ReincarnateScopeRunning)
+	}
+	for _, s := range []string{"running", "all"} {
+		got, err := ValidateBatchReincarnateScope(s)
+		if err != nil || got != s {
+			t.Fatalf("scope %q = (%q, %v)", s, got, err)
+		}
+	}
+	for _, bad := range []string{"none", "bogus"} {
+		if _, err := ValidateBatchReincarnateScope(bad); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("scope %q err = %v, want ErrInvalidRequest", bad, err)
+		}
+	}
+}
+
+func TestService_BatchReincarnate_RunningScopeConcurrencyAndHandoff(t *testing.T) {
+	ctx := context.Background()
+	ms := newMemStore()
+	tmp := t.TempDir()
+	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+	svc.deps.SupportedRunningRuntimes = map[string]bool{"docker": true}
+
+	fixedNow := time.Date(2026, 12, 4, 6, 0, 0, 0, time.UTC)
+	svc.deps.Now = func() time.Time { return fixedNow }
+
+	// 8 running agents started before commit, 1 stopped agent, and 1 running
+	// agent whose StartedAt is after commit (should NOT be targeted by running).
+	for i := 1; i <= 8; i++ {
+		id := fmt.Sprintf("run-%d", i)
+		ms.agents[id] = &store.Agent{
+			ID:        id,
+			Slug:      id,
+			ProjectID: proj.ID,
+			Phase:     string(state.PhaseRunning),
+			Runtime:   "docker",
+			StartedAt: fixedNow.Add(-time.Hour),
+			Created:   fixedNow.Add(-2 * time.Hour),
+		}
+	}
+	ms.agents["stopped-1"] = &store.Agent{
+		ID:        "stopped-1",
+		Slug:      "stopped-1",
+		ProjectID: proj.ID,
+		Phase:     string(state.PhaseStopped),
+		Created:   fixedNow.Add(-2 * time.Hour),
+	}
+	ms.agents["fresh-run"] = &store.Agent{
+		ID:        "fresh-run",
+		Slug:      "fresh-run",
+		ProjectID: proj.ID,
+		Phase:     string(state.PhaseRunning),
+		Runtime:   "docker",
+		StartedAt: fixedNow.Add(time.Minute),
+		Created:   fixedNow.Add(-time.Hour),
+	}
+
+	var curConc, maxConc atomic.Int32
+	var mu sync.Mutex
+	handoffs := map[string]string{}
+	claimReleasedDuringReincarnate := true
+
+	svc.deps.Reincarnator = &fakeReincarnator{
+		fn: func(rctx context.Context, ag store.Agent, handoff string) ReincarnateResult {
+			c := curConc.Add(1)
+			for {
+				prev := maxConc.Load()
+				if c <= prev || maxConc.CompareAndSwap(prev, c) {
+					break
+				}
+			}
+			// Verify the migration claim is already released before reincarnate runs.
+			if _, err := ms.GetActiveProjectWorkspaceMigration(rctx, proj.ID); !errors.Is(err, store.ErrNotFound) {
+				mu.Lock()
+				claimReleasedDuringReincarnate = false
+				mu.Unlock()
+			}
+			time.Sleep(15 * time.Millisecond)
+			curConc.Add(-1)
+
+			mu.Lock()
+			handoffs[ag.ID] = handoff
+			mu.Unlock()
+
+			// Simulate the agent starting on a new container after commit.
+			ms.mu.Lock()
+			ms.agents[ag.ID].StartedAt = fixedNow.Add(5 * time.Second)
+			ms.mu.Unlock()
+
+			return ReincarnateResult{
+				ReincarnationID: "reinc-" + ag.ID,
+				Outcome:         store.WorkspaceMigrationReincarnationOutcomeCompleted,
+			}
+		},
+	}
+
+	res, err := svc.Start(ctx, proj, "user-1", Request{
+		TargetMode:  "clone-per-agent",
+		GitRemote:   "https://github.com/org/repo",
+		PreserveAs:  "legacy-ws",
+		Reincarnate: ReincarnateScopeRunning,
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if !claimReleasedDuringReincarnate {
+		t.Fatal("expected migration claim to be released before reincarnating step")
+	}
+	if maxConc.Load() > DefaultReincarnateConcurrency {
+		t.Fatalf("max concurrency = %d, exceeded cap %d", maxConc.Load(), DefaultReincarnateConcurrency)
+	}
+	if maxConc.Load() < 2 {
+		t.Fatalf("expected concurrent execution (>1), got max concurrency %d", maxConc.Load())
+	}
+	if res.Migration.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("state = %q, want completed (error=%s: %s)", res.Migration.State, res.Migration.ErrorCode, res.Migration.ErrorDetail)
+	}
+	if len(res.Migration.Reincarnations) != 8 {
+		t.Fatalf("reincarnations len = %d, want 8", len(res.Migration.Reincarnations))
+	}
+	if _, ok := handoffs["stopped-1"]; ok {
+		t.Fatal("stopped agent must not be reincarnated under scope=running")
+	}
+	if _, ok := handoffs["fresh-run"]; ok {
+		t.Fatal("running agent started after commit must not be reincarnated under scope=running")
+	}
+	wantHandoff := HandoffNote("legacy-ws", "run-1")
+	if handoffs["run-1"] != wantHandoff {
+		t.Fatalf("handoff = %q, want %q", handoffs["run-1"], wantHandoff)
+	}
+	if res.Migration.StaleAgentCount != 0 {
+		t.Fatalf("StaleAgentCount = %d, want 0", res.Migration.StaleAgentCount)
+	}
+}
+
+func TestService_BatchReincarnate_FailureYieldsWarningsAndNoRollback(t *testing.T) {
+	ctx := context.Background()
+	ms := newMemStore()
+	tmp := t.TempDir()
+	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+	svc.deps.SupportedRunningRuntimes = map[string]bool{"docker": true}
+
+	fixedNow := time.Date(2026, 12, 4, 6, 0, 0, 0, time.UTC)
+	svc.deps.Now = func() time.Time { return fixedNow }
+
+	ms.agents["a1"] = &store.Agent{ID: "a1", Slug: "alpha", ProjectID: proj.ID, Phase: string(state.PhaseRunning), Runtime: "docker", StartedAt: fixedNow.Add(-time.Hour)}
+	ms.agents["a2"] = &store.Agent{ID: "a2", Slug: "beta", ProjectID: proj.ID, Phase: string(state.PhaseRunning), Runtime: "docker", StartedAt: fixedNow.Add(-time.Hour)}
+
+	svc.deps.Reincarnator = &fakeReincarnator{
+		fn: func(_ context.Context, ag store.Agent, _ string) ReincarnateResult {
+			if ag.ID == "a2" {
+				return ReincarnateResult{
+					ReincarnationID: "reinc-a2",
+					Outcome:         store.WorkspaceMigrationReincarnationOutcomeFailed,
+					Detail:          "broker timeout",
+				}
+			}
+			return ReincarnateResult{
+				ReincarnationID: "reinc-a1",
+				Outcome:         store.WorkspaceMigrationReincarnationOutcomeCompleted,
+			}
+		},
+	}
+
+	res, err := svc.Start(ctx, proj, "user-1", Request{
+		TargetMode:  "clone-per-agent",
+		GitRemote:   "https://github.com/org/repo",
+		Reincarnate: ReincarnateScopeRunning,
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if res.Migration.State != store.WorkspaceMigrationStateCompletedWithWarnings {
+		t.Fatalf("state = %q, want completed_with_warnings", res.Migration.State)
+	}
+	if !strings.Contains(res.Migration.ErrorDetail, "beta") {
+		t.Fatalf("errorDetail = %q, want mention of failed agent beta", res.Migration.ErrorDetail)
+	}
+	// Project MUST remain migrated (no rollback).
+	pAfter, _ := ms.GetProject(ctx, proj.ID)
+	if pAfter.SharingMode() != store.SharingModeClonePerAgent {
+		t.Fatalf("project mode = %q, want clone-per-agent (must not roll back)", pAfter.SharingMode())
+	}
+}
+
+func TestService_BatchReincarnate_PermissionSkipIsSkippedNotFailed(t *testing.T) {
+	ctx := context.Background()
+	ms := newMemStore()
+	tmp := t.TempDir()
+	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+	svc.deps.SupportedRunningRuntimes = map[string]bool{"docker": true}
+
+	fixedNow := time.Date(2026, 12, 4, 6, 0, 0, 0, time.UTC)
+	svc.deps.Now = func() time.Time { return fixedNow }
+
+	ms.agents["a1"] = &store.Agent{ID: "a1", Slug: "alpha", ProjectID: proj.ID, Phase: string(state.PhaseRunning), Runtime: "docker", StartedAt: fixedNow.Add(-time.Hour)}
+	ms.agents["a2"] = &store.Agent{ID: "a2", Slug: "beta", ProjectID: proj.ID, Phase: string(state.PhaseRunning), Runtime: "docker", StartedAt: fixedNow.Add(-time.Hour)}
+
+	svc.deps.Reincarnator = &fakeReincarnator{
+		fn: func(_ context.Context, ag store.Agent, _ string) ReincarnateResult {
+			if ag.ID == "a2" {
+				return ReincarnateResult{
+					Outcome: store.WorkspaceMigrationReincarnationOutcomeSkipped,
+					Detail:  "forbidden: missing agent.lifecycle",
+				}
+			}
+			// Mark a1 as started on new container.
+			ms.mu.Lock()
+			ms.agents[ag.ID].StartedAt = fixedNow.Add(time.Second)
+			ms.mu.Unlock()
+			return ReincarnateResult{
+				ReincarnationID: "reinc-a1",
+				Outcome:         store.WorkspaceMigrationReincarnationOutcomeCompleted,
+			}
+		},
+	}
+
+	res, err := svc.Start(ctx, proj, "user-1", Request{
+		TargetMode:  "clone-per-agent",
+		GitRemote:   "https://github.com/org/repo",
+		Reincarnate: ReincarnateScopeRunning,
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if res.Migration.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("state = %q, want completed (skipped is not failed)", res.Migration.State)
+	}
+	byID := map[string]store.WorkspaceMigrationReincarnation{}
+	for _, r := range res.Migration.Reincarnations {
+		byID[r.AgentID] = r
+	}
+	if byID["a1"].Outcome != store.WorkspaceMigrationReincarnationOutcomeCompleted {
+		t.Fatalf("a1 outcome = %+v, want completed", byID["a1"])
+	}
+	if byID["a2"].Outcome != store.WorkspaceMigrationReincarnationOutcomeSkipped {
+		t.Fatalf("a2 outcome = %+v, want skipped", byID["a2"])
+	}
+	if res.Migration.StaleAgentCount != 1 || len(res.Migration.StaleAgentIDs) != 1 || res.Migration.StaleAgentIDs[0] != "a2" {
+		t.Fatalf("stale agents = (%d, %v), want (1, [a2])", res.Migration.StaleAgentCount, res.Migration.StaleAgentIDs)
+	}
+
+	// Retry via ReincarnateBatch as a caller with permission on a2.
+	svc.deps.Reincarnator = &fakeReincarnator{
+		fn: func(_ context.Context, ag store.Agent, _ string) ReincarnateResult {
+			ms.mu.Lock()
+			ms.agents[ag.ID].StartedAt = fixedNow.Add(2 * time.Second)
+			ms.mu.Unlock()
+			return ReincarnateResult{
+				ReincarnationID: "reinc-retry-" + ag.ID,
+				Outcome:         store.WorkspaceMigrationReincarnationOutcomeCompleted,
+			}
+		},
+	}
+	afterRetry, err := svc.ReincarnateBatch(ctx, proj, res.Migration.ID, ReincarnateRequest{Scope: ReincarnateScopeRunning})
+	if err != nil {
+		t.Fatalf("ReincarnateBatch: %v", err)
+	}
+	if afterRetry.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("afterRetry state = %q, want completed", afterRetry.State)
+	}
+	if afterRetry.StaleAgentCount != 0 {
+		t.Fatalf("afterRetry StaleAgentCount = %d, want 0", afterRetry.StaleAgentCount)
+	}
+	byID = map[string]store.WorkspaceMigrationReincarnation{}
+	for _, r := range afterRetry.Reincarnations {
+		byID[r.AgentID] = r
+	}
+	if byID["a2"].Outcome != store.WorkspaceMigrationReincarnationOutcomeCompleted || byID["a2"].ReincarnationID != "reinc-retry-a2" {
+		t.Fatalf("a2 after retry = %+v, want completed/reinc-retry-a2", byID["a2"])
+	}
+	// Prior completed entry for a1 is preserved.
+	if byID["a1"].ReincarnationID != "reinc-a1" {
+		t.Fatalf("a1 entry not preserved: %+v", byID["a1"])
+	}
+}
+
+func TestService_ReincarnateBatch_AllScopeAndStateGuards(t *testing.T) {
+	ctx := context.Background()
+	ms := newMemStore()
+	tmp := t.TempDir()
+	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+
+	fixedNow := time.Date(2026, 12, 4, 6, 0, 0, 0, time.UTC)
+	svc.deps.Now = func() time.Time { return fixedNow }
+
+	ms.agents["s1"] = &store.Agent{ID: "s1", Slug: "stopped-1", ProjectID: proj.ID, Phase: string(state.PhaseStopped), Created: fixedNow.Add(-time.Hour)}
+	ms.agents["s2"] = &store.Agent{ID: "s2", Slug: "stopped-2", ProjectID: proj.ID, Phase: string(state.PhaseStopped), Created: fixedNow.Add(-time.Hour)}
+
+	// First migrate with reincarnate=none.
+	res, err := svc.Start(ctx, proj, "user-1", Request{
+		TargetMode: "clone-per-agent",
+		GitRemote:  "https://github.com/org/repo",
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// ReincarnateBatch with scope=all targets both stopped agents.
+	var seen []string
+	var mu sync.Mutex
+	svc.deps.Reincarnator = &fakeReincarnator{
+		fn: func(_ context.Context, ag store.Agent, _ string) ReincarnateResult {
+			mu.Lock()
+			seen = append(seen, ag.ID)
+			mu.Unlock()
+			return ReincarnateResult{ReincarnationID: "r-" + ag.ID, Outcome: store.WorkspaceMigrationReincarnationOutcomeCompleted}
+		},
+	}
+	after, err := svc.ReincarnateBatch(ctx, proj, res.Migration.ID, ReincarnateRequest{Scope: ReincarnateScopeAll})
+	if err != nil {
+		t.Fatalf("ReincarnateBatch(all): %v", err)
+	}
+	if len(seen) != 2 || after.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("seen=%v state=%q", seen, after.State)
+	}
+
+	// State guards: reincarnating -> ErrReincarnationInProgress; failed -> ErrMigrationNotCommitted.
+	ms.migrations["m-reinc"] = &store.ProjectWorkspaceMigration{ID: "m-reinc", ProjectID: proj.ID, State: store.WorkspaceMigrationStateReincarnating}
+	if _, err := svc.ReincarnateBatch(ctx, proj, "m-reinc", ReincarnateRequest{}); !errors.Is(err, ErrReincarnationInProgress) {
+		t.Fatalf("reincarnating guard err = %v, want ErrReincarnationInProgress", err)
+	}
+	ms.migrations["m-fail"] = &store.ProjectWorkspaceMigration{ID: "m-fail", ProjectID: proj.ID, State: store.WorkspaceMigrationStateFailed}
+	if _, err := svc.ReincarnateBatch(ctx, proj, "m-fail", ReincarnateRequest{}); !errors.Is(err, ErrMigrationNotCommitted) {
+		t.Fatalf("failed guard err = %v, want ErrMigrationNotCommitted", err)
+	}
+	ms.migrations["m-other"] = &store.ProjectWorkspaceMigration{ID: "m-other", ProjectID: "other-proj", State: store.WorkspaceMigrationStateCompleted}
+	if _, err := svc.ReincarnateBatch(ctx, proj, "m-other", ReincarnateRequest{}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("wrong project guard err = %v, want ErrNotFound", err)
+	}
+}

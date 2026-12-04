@@ -58,11 +58,30 @@ func ValidateRequest(req *Request) error {
 	if req.Reincarnate == "" {
 		req.Reincarnate = DefaultReincarnate
 	}
-	// Slice 1 accepts reincarnate absent or "none"; slice 4 adds "running" and "all".
-	if req.Reincarnate != DefaultReincarnate {
-		return fmt.Errorf("%w: reincarnate must be %q (batch reincarnation is not yet supported)", ErrInvalidRequest, DefaultReincarnate)
+	switch req.Reincarnate {
+	case ReincarnateScopeNone, ReincarnateScopeRunning, ReincarnateScopeAll:
+	default:
+		return fmt.Errorf("%w: reincarnate must be one of %q, %q, or %q",
+			ErrInvalidRequest, ReincarnateScopeNone, ReincarnateScopeRunning, ReincarnateScopeAll)
 	}
 	return nil
+}
+
+// ValidateBatchReincarnateScope normalizes and validates the scope field for
+// POST /api/v1/projects/{id}/workspace-migrations/{mid}/reincarnate.
+// Empty defaults to "running".
+func ValidateBatchReincarnateScope(scope string) (string, error) {
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		return ReincarnateScopeRunning, nil
+	}
+	switch scope {
+	case ReincarnateScopeRunning, ReincarnateScopeAll:
+		return scope, nil
+	default:
+		return "", fmt.Errorf("%w: scope must be %q or %q",
+			ErrInvalidRequest, ReincarnateScopeRunning, ReincarnateScopeAll)
+	}
 }
 
 // IsTransitioningPhase reports whether an agent phase indicates an active

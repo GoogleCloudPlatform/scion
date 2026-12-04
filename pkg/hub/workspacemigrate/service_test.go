@@ -438,9 +438,15 @@ func TestValidateRequest(t *testing.T) {
 	if err := ValidateRequest(&r); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("bad targetMode err = %v", err)
 	}
-	r = Request{TargetMode: "clone-per-agent", Reincarnate: "running"}
+	r = Request{TargetMode: "clone-per-agent", Reincarnate: "invalid"}
 	if err := ValidateRequest(&r); !errors.Is(err, ErrInvalidRequest) {
-		t.Fatalf("reincarnate=running err = %v", err)
+		t.Fatalf("reincarnate=invalid err = %v", err)
+	}
+	for _, scope := range []string{"none", "running", "all"} {
+		r = Request{TargetMode: "clone-per-agent", Reincarnate: scope}
+		if err := ValidateRequest(&r); err != nil {
+			t.Fatalf("reincarnate=%s err = %v", scope, err)
+		}
 	}
 	r = Request{TargetMode: "clone-per-agent", PreserveAs: "BAD_NAME"}
 	if err := ValidateRequest(&r); !errors.Is(err, ErrInvalidRequest) {

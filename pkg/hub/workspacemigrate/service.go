@@ -271,6 +271,7 @@ func (s *Service) Start(ctx context.Context, project *store.Project, initiatorID
 		if fresh, getErr := s.deps.Migrations.GetProjectWorkspaceMigration(ctx, mig.ID); getErr == nil && fresh != nil {
 			mig = fresh
 		}
+		_ = s.PopulateStaleAgents(ctx, mig)
 	} else {
 		// Pass a deep copy to the background worker so the caller's
 		// StartResult.Migration snapshot is never concurrently mutated.
@@ -453,6 +454,11 @@ func (s *Service) commitAndPublish(ctx context.Context, project *store.Project, 
 		normRemote, labels, cloneCfg = s.deps.DeriveGitConfig(deriveInput, mig.DefaultBranch)
 	}
 
+	finalState := store.WorkspaceMigrationStateCompleted
+	if mig.ReincarnateScope != "" && mig.ReincarnateScope != ReincarnateScopeNone {
+		finalState = store.WorkspaceMigrationStateReincarnating
+	}
+
 	completedAt := s.now()
 	updatedProj, updatedMig, err := s.deps.Migrations.CommitProjectWorkspaceMigration(ctx, store.WorkspaceMigrationCommitInput{
 		MigrationID:     mig.ID,
@@ -461,7 +467,7 @@ func (s *Service) commitAndPublish(ctx context.Context, project *store.Project, 
 		Labels:          labels,
 		AppendSharedDir: api.SharedDir{Name: mig.PreserveAs, ReadOnly: false},
 		AgentGitClone:   cloneCfg,
-		FinalState:      store.WorkspaceMigrationStateCompleted,
+		FinalState:      finalState,
 		CompletedAt:     &completedAt,
 		LeaseOwner:      mig.LeaseOwner,
 	})
@@ -482,6 +488,9 @@ func (s *Service) commitAndPublish(ctx context.Context, project *store.Project, 
 						s.deps.PublishProjectUpdated(ctx, freshProj)
 					}
 				}
+				if mig.State == store.WorkspaceMigrationStateReincarnating {
+					s.runReincarnating(ctx, mig, mig.ReincarnateScope)
+				}
 				return
 			}
 			// If another replica took over the lease (or already finished and
@@ -499,6 +508,12 @@ func (s *Service) commitAndPublish(ctx context.Context, project *store.Project, 
 	// Step 4: publish project update.
 	if s.deps.PublishProjectUpdated != nil && updatedProj != nil {
 		s.deps.PublishProjectUpdated(ctx, updatedProj)
+	}
+
+	// Step 5 (optional): post-commit batch reincarnation. Runs after the claim
+	// is released and never rolls back the migration.
+	if mig.State == store.WorkspaceMigrationStateReincarnating {
+		s.runReincarnating(ctx, mig, mig.ReincarnateScope)
 	}
 }
 

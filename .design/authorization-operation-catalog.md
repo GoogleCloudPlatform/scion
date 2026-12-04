@@ -3661,6 +3661,7 @@
 |------|--------|---------|
 | http_route | POST | `/api/v1/projects/{id}/workspace-migrations` |
 | http_route | GET | `/api/v1/projects/{id}/workspace-migrations/latest` |
+| http_route | POST | `/api/v1/projects/{id}/workspace-migrations/{mid}/reincarnate` |
 
 **Principals:** `user`
 
