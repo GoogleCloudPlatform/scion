@@ -76,12 +76,16 @@ func (m *fakeCredentialMinter) IsGitHubAppConfigured() bool {
 }
 
 func TestCredentialInjectorRegistry_DefaultHasOnlyGitHub(t *testing.T) {
-	assert.Equal(t, []string{githubCredentialProvider}, RegisteredCredentialInjectors(),
-		"GitHub must be the only production CredentialInjector registration")
+	assert.Equal(t, []string{githubCredentialProvider, jiraCredentialProvider}, RegisteredCredentialInjectors(),
+		"GitHub and Jira must be the production CredentialInjector registrations")
 
 	inj, ok := LookupCredentialInjector(githubCredentialProvider)
 	require.True(t, ok)
 	assert.Equal(t, githubCredentialInjector{}, inj)
+
+	jiraInj, ok := LookupCredentialInjector(jiraCredentialProvider)
+	require.True(t, ok)
+	assert.Equal(t, jiraCredentialInjector{}, jiraInj)
 
 	_, missing := LookupCredentialInjector("unregistered-provider")
 	assert.False(t, missing)
@@ -256,10 +260,12 @@ func TestCredentialInjectorRegistry_FailureIsolationAndOrder(t *testing.T) {
 	assert.Contains(t, req.InlineConfig.MCPServers, "existing")
 	assert.NotContains(t, storedInline.MCPServers, "provider-mcp")
 
-	// Warning logged for failing injector without leaking its discarded token.
+	// Warning logged for failing injector with redacted error class and without
+	// leaking raw error text or its discarded token.
 	logText := logBuf.String()
 	assert.Contains(t, logText, "provider=failing")
-	assert.Contains(t, logText, "provider unavailable")
+	assert.Contains(t, logText, "error_code=unclassified_error")
+	assert.NotContains(t, logText, "provider unavailable")
 	assert.NotContains(t, logText, "secret-should-not-surface")
 }
 
