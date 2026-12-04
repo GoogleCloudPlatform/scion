@@ -632,7 +632,7 @@ func (a *workloadIssuerAuthenticator) authenticate(ctx context.Context, r *http.
 	cred.Type = string(CredentialKindWorkloadDelegation)
 	// offlineGatePassed is true only here, after offlineGrantorGate passed
 	// for this request.
-	state := NewWorkloadDelegationState(d, sub, iat, runLabel, offlineSeen != nil, offlineSeen)
+	state := NewWorkloadDelegationState(d, sub, iat, runLabel, offlineSeen)
 	return &workloadDelegationAuth{
 		identity:   identity,
 		credential: cred,

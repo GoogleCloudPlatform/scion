@@ -819,7 +819,7 @@ func TestWorkloadAdminDelegation_IssueOnly(t *testing.T) {
 		c := context.WithValue(context.Background(), userContextKey{}, ident)
 		c = contextWithIdentity(c, ident)
 		c = contextWithCredentialContext(c, cred)
-		c = ContextWithWorkloadDelegationState(c, NewWorkloadDelegationState(dl, sub, time.Time{}, "", false, nil))
+		c = ContextWithWorkloadDelegationState(c, NewWorkloadDelegationState(dl, sub, time.Time{}, "", nil))
 		r := httptest.NewRequest(http.MethodGet, "/api/v1/test-identities", nil).WithContext(c)
 		w := httptest.NewRecorder()
 		_, admitted := e.srv.testIdentityCaller(w, r)

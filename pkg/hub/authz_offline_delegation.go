@@ -114,6 +114,8 @@ type WorkloadDelegationState struct {
 }
 
 // NewWorkloadDelegationState constructs a per-request WorkloadDelegationState.
+// offlineGatePassed is derived from offline != nil so callers cannot construct
+// an inconsistent state where offlineGatePassed is true without OfflineGateFacts.
 // Pinned to (*workloadIssuerAuthenticator).authenticate in
 // authzInternalSetters.
 func NewWorkloadDelegationState(
@@ -121,7 +123,6 @@ func NewWorkloadDelegationState(
 	sub string,
 	tokenIAT time.Time,
 	runLabel string,
-	offlineGatePassed bool,
 	offline *OfflineGateFacts,
 ) *WorkloadDelegationState {
 	return &WorkloadDelegationState{
@@ -129,7 +130,7 @@ func NewWorkloadDelegationState(
 		sub:               sub,
 		tokenIAT:          tokenIAT,
 		runLabel:          runLabel,
-		offlineGatePassed: offlineGatePassed,
+		offlineGatePassed: offline != nil,
 		offline:           offline,
 	}
 }

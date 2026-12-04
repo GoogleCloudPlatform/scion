@@ -585,7 +585,7 @@ func dlOfflineCtx(t *testing.T, d *store.TestIdentityDelegation, passed bool) (c
 	if passed {
 		offline = NewOfflineGateFacts(x2HubID, time.Time{}, string(TestModeMember), false)
 	}
-	st := NewWorkloadDelegationState(d, d.WorkloadSub, time.Time{}, "", passed, offline)
+	st := NewWorkloadDelegationState(d, d.WorkloadSub, time.Time{}, "", offline)
 	ctx := context.WithValue(context.Background(), userContextKey{}, identity)
 	ctx = contextWithIdentity(ctx, identity)
 	ctx = contextWithCredentialContext(ctx, cred)
