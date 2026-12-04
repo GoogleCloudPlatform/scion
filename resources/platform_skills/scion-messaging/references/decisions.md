@@ -33,6 +33,12 @@ that does not need recorded sign-off.
 - Send it to a user or a conversation: `@<email>`, `user:<email>`, `conv:<id>` or
   `#<thread>`. Decision prompts cannot go to an agent or a `group[...]`.
 - Only an agent can send one (agent mode, inside an agent container).
+- **Send from an agent that will still be around to receive the answer.** The
+  Hub delivers `decision-response` only to the agent that sent the prompt; if a
+  short-lived worker completes and is deleted before the user answers, the
+  response fails delivery (`Agent unreachable`). Have the ongoing owner or
+  coordinator send the decision prompt instead (or keep the asking agent
+  suspended, not deleted, until answered).
 - The message body is optional: it becomes the intro shown above the decisions.
   Put context and your recommendation there.
 
@@ -153,7 +159,9 @@ or replace the decisions. With `--format json` you get the Hub's full send
 result.
 
 After a successful send the CLI marks you as waiting for input, the same as
-`sciontool status ask_user`, with the first question as the summary.
+`sciontool status ask_user`, with the first question as the summary. If the
+decision is non-blocking and you have no other pending work, override with
+`sciontool status idle "<reason>"` after sending.
 
 You can combine decisions with `--artifact` to attach published artifact references to the decision card; you cannot combine decisions with `--attach` or `--wake`. On `--update`, artifact references are explicit per prompt (only `--artifact` flags passed on that send appear on the new card); if the replaced prompt had artifact references that were omitted, the CLI prints a `Note:` naming them so you can re-attach if unintentional.
 
