@@ -687,11 +687,7 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
 
     if (mig.state === 'completed') {
       const preserveName = mig.preserveAs || DEFAULT_PRESERVE_AS;
-      showToast(
-        `Project migrated to clone per agent. Previous workspace preserved as ${preserveName}.`,
-        'success'
-      );
-      this.open = false;
+      const skipped = (mig.reincarnations ?? []).filter((r) => r.outcome === 'skipped');
       this.dispatchEvent(
         new CustomEvent(WORKSPACE_MIGRATION_COMPLETED_EVENT, {
           detail: { migration: mig },
@@ -699,6 +695,18 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
           composed: true,
         })
       );
+      if (skipped.length > 0) {
+        showToast(
+          `Project migrated to clone per agent (${skipped.length} agent${skipped.length === 1 ? '' : 's'} skipped).`,
+          'warning'
+        );
+        return;
+      }
+      showToast(
+        `Project migrated to clone per agent. Previous workspace preserved as ${preserveName}.`,
+        'success'
+      );
+      this.open = false;
       return;
     }
 
@@ -1140,6 +1148,7 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
     const failedOrSkipped = reincarnations.filter(
       (r) => r.outcome === 'failed' || r.outcome === 'skipped'
     );
+    const skippedOnly = reincarnations.filter((r) => r.outcome === 'skipped');
 
     return html`
       <div
@@ -1181,6 +1190,17 @@ export class ScionWorkspaceMigrationDialog extends LitElement {
                 <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
                 Migration encountered an error and is rolling back to the original workspace…
               </sl-alert>
+            `
+          : nothing}
+        ${mig.state === 'completed' && skippedOnly.length > 0
+          ? html`
+              <sl-alert variant="warning" open data-completed-with-skipped>
+                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                <strong>Project migrated to clone per agent.</strong>
+                ${skippedOnly.length} agent${skippedOnly.length === 1 ? ' was' : 's were'} skipped
+                during reincarnation (they will switch on next restart).
+              </sl-alert>
+              ${this.renderReincarnationRows(skippedOnly)}
             `
           : nothing}
         ${mig.state === 'completed_with_warnings'

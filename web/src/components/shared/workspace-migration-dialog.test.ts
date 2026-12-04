@@ -542,4 +542,49 @@ describe('scion-workspace-migration-dialog', () => {
     expect(el.shadowRoot?.querySelector('[data-remote-input]')).not.toBeNull();
     expect(el.shadowRoot?.querySelector('[data-migration-progress]')).toBeNull();
   });
+
+  it('keeps dialog open and reports skipped agents when completed migration has skipped reincarnations', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          jsonResponse({
+            migration: makeMigration({
+              state: 'completed',
+              step: 'completed',
+              reincarnateScope: 'running',
+              reincarnations: [
+                { agentId: 'ag-1', outcome: 'completed' },
+                {
+                  agentId: 'ag-2',
+                  outcome: 'skipped',
+                  detail: 'forbidden: missing agent.reincarnate',
+                },
+              ],
+            }),
+          })
+        )
+      )
+    );
+
+    const el = await mountDialog({});
+    const completedSpy = vi.fn();
+    el.addEventListener(WORKSPACE_MIGRATION_COMPLETED_EVENT, completedSpy);
+
+    el.show(makeMigration({ state: 'reincarnating', reincarnateScope: 'running' }));
+    await vi.waitFor(() => {
+      expect(completedSpy).toHaveBeenCalledTimes(1);
+    });
+    await el.updateComplete;
+
+    // Dialog stays open to report skipped agents
+    expect(el.shadowRoot?.querySelector('sl-dialog')?.hasAttribute('open')).toBe(true);
+    expect(el.shadowRoot?.querySelector('[data-completed-with-skipped]')).not.toBeNull();
+    const listText = el.shadowRoot?.querySelector('[data-reincarnation-list]')?.textContent ?? '';
+    expect(listText).toContain('ag-2');
+    expect(listText).toContain('forbidden: missing agent.reincarnate');
+    expect(listText).not.toContain('ag-1');
+    // No Retry button since skipping is a permissions outcome, not a failure
+    expect(el.shadowRoot?.querySelector('[data-retry-reincarnate]')).toBeNull();
+  });
 });
