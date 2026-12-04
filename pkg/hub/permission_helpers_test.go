@@ -193,6 +193,7 @@ var nonRouteCallSites = map[string][]permissionCallSite{
 	"agent.token_refresh": {
 		{"handlers_agents_core.go", "Server.handleAgentTokenRefresh"},
 		{"handlers_agent_messaging.go", "Server.handleAgentGitHubTokenRefresh"},
+		{"jira_token_delivery.go", "Server.handleAgentJiraTokenRefresh"},
 	},
 	"agent.port_forward": {
 		{"port_forward_handlers.go", "Server.authorizePortRegistration"},

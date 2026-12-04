@@ -1979,6 +1979,68 @@ func (c *Client) RefreshGitHubToken(ctx context.Context) (string, time.Time, err
 	return result.Token, expiresAt, nil
 }
 
+// JiraTokenResponse represents the response from POST /api/v1/agents/{id}/jira-token.
+type JiraTokenResponse struct {
+	Token     string `json:"token"`
+	ExpiresAt string `json:"expires_at"`
+	CloudID   string `json:"cloud_id"`
+	APIBase   string `json:"api_base"`
+}
+
+// RefreshJiraToken calls the Hub to mint a fresh Jira Cloud OAuth bearer token
+// for the calling agent's project. Returns the response payload, parsed expiry
+// time, and any error.
+func (c *Client) RefreshJiraToken(ctx context.Context) (*JiraTokenResponse, time.Time, error) {
+	if !c.IsConfigured() {
+		return nil, time.Time{}, fmt.Errorf("hub client not configured")
+	}
+
+	endpoint := fmt.Sprintf("%s/api/v1/agents/%s/jira-token",
+		strings.TrimSuffix(c.hubURL, "/"), c.agentID)
+
+	c.tokenMu.RLock()
+	currentToken := c.token
+	c.tokenMu.RUnlock()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
+	if err != nil {
+		return nil, time.Time{}, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	c.setAgentAuth(req.Header, currentToken)
+
+	resp, err := c.do(req)
+	if err != nil {
+		return nil, time.Time{}, fmt.Errorf("Jira token refresh request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, time.Time{}, fmt.Errorf("Jira token refresh failed with status %d: %s",
+			resp.StatusCode, strings.TrimSpace(string(respBody)))
+	}
+
+	var result JiraTokenResponse
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return nil, time.Time{}, fmt.Errorf("failed to parse Jira token refresh response: %w", err)
+	}
+	if strings.TrimSpace(result.Token) == "" {
+		return nil, time.Time{}, fmt.Errorf("Jira token refresh returned empty token")
+	}
+
+	expiresAt, err := time.Parse(time.RFC3339, result.ExpiresAt)
+	if err != nil {
+		expiresAt, err = time.Parse("2006-01-02T15:04:05Z", result.ExpiresAt)
+		if err != nil {
+			return nil, time.Time{}, fmt.Errorf("failed to parse Jira token expiry: %w", err)
+		}
+	}
+
+	return &result, expiresAt, nil
+}
+
 // GitHubTokenRefreshConfig configures the GitHub token refresh loop.
 type GitHubTokenRefreshConfig struct {
 	// RefreshAt is the time at which the first refresh should occur.

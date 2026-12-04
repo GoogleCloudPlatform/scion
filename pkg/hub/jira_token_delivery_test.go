@@ -44,6 +44,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 )
 
 const (
@@ -1354,4 +1355,317 @@ func TestJiraMCPInjection_EndToEndApplyMCPSettings(t *testing.T) {
 			}))
 		}
 	}
+}
+
+// TestJiraTokenDelivery_RejectsInvalidAccessLevel verifies the C1 LOW-1
+// carry-forward: deliverJira fails closed without calling Atlassian when
+// link.AccessLevel is empty or an unknown value.
+func TestJiraTokenDelivery_RejectsInvalidAccessLevel(t *testing.T) {
+	for _, badLevel := range []string{"", "admin", "read-write"} {
+		t.Run("level_"+badLevel, func(t *testing.T) {
+			ctx := t.Context()
+			var mintCalls atomic.Int32
+			fakeAtlassian := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mintCalls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token": "should-never-be-minted",
+					"token_type":   "Bearer",
+					"expires_in":   3600,
+				})
+			}))
+			defer fakeAtlassian.Close()
+
+			f := newJiraDeliveryFixture(t, fakeAtlassian)
+			asa := f.createASA(t, "low1-asa", "client-low1", testJiraClientSecret, store.JiraASAStateOK)
+			proj := f.createProject(t, "low1-proj")
+			f.createLink(t, proj.ID, asa.ID, store.JiraAccessLevelRead)
+			f.createBinding(t, proj.ID, testJiraCloudID, "10001", "ENG", asa.ID, "")
+			ag := f.createAgent(t, proj.ID, "low1-agent", "claude")
+
+			// Bypass Ent Go-level enum validation to simulate DB corruption or a
+			// non-Ent store returning an empty/unknown access level.
+			db := f.store.(*entadapter.CompositeStore).DB()
+			_, err := db.ExecContext(ctx, "UPDATE jira_project_links SET access_level = ? WHERE project_id = ?", badLevel, proj.ID)
+			require.NoError(t, err)
+
+			// Dispatch still succeeds (fail-open for agent launch) with zero SCION_JIRA_*
+			// keys and zero Atlassian mint calls.
+			require.NoError(t, f.dispatcher.DispatchAgentCreate(ctx, ag))
+			assert.Equal(t, int32(0), mintCalls.Load(), "must not mint when link.AccessLevel is %q", badLevel)
+
+			createReq := f.brokerMock.lastCreateReq
+			require.NotNil(t, createReq)
+			for k := range createReq.ResolvedEnv {
+				assert.False(t, strings.HasPrefix(k, "SCION_JIRA_"), "unexpected Jira env %s on invalid access_level %q", k, badLevel)
+			}
+		})
+	}
+}
+
+// TestHandleAgentJiraTokenRefresh_AuthzAndGating verifies experiment gating,
+// authentication, self-access enforcement, scope check, shell-agent refusal,
+// and agent standing enforcement on POST /api/v1/agents/{id}/jira-token.
+func TestHandleAgentJiraTokenRefresh_AuthzAndGating(t *testing.T) {
+	ctx := t.Context()
+	fakeAtlassian := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "jira-refreshed-tok-authz",
+			"token_type":   "Bearer",
+			"expires_in":   3600,
+		})
+	}))
+	defer fakeAtlassian.Close()
+
+	f := newJiraDeliveryFixture(t, fakeAtlassian)
+	asa := f.createASA(t, "authz-asa", "client-authz", testJiraClientSecret, store.JiraASAStateOK)
+	proj := f.createProject(t, "authz-proj")
+	f.createLink(t, proj.ID, asa.ID, store.JiraAccessLevelRead)
+	f.createBinding(t, proj.ID, testJiraCloudID, "10001", "ENG", asa.ID, "")
+
+	ag := f.createAgent(t, proj.ID, "authz-agent", "claude")
+	otherAg := f.createAgent(t, proj.ID, "other-agent", "claude")
+	shellAg := f.createAgent(t, proj.ID, "shell-agent", config.ShellHarnessConfigName)
+
+	refreshTok := f.srv.generateRecordedAgentToken(t, ag.ID, proj.ID, []AgentTokenScope{ScopeAgentTokenRefresh}, nil)
+	noScopeTok := f.srv.generateRecordedAgentToken(t, ag.ID, proj.ID, []AgentTokenScope{ScopeAgentStatusUpdate}, nil)
+	shellTok := f.srv.generateRecordedAgentToken(t, shellAg.ID, proj.ID, []AgentTokenScope{ScopeAgentTokenRefresh}, nil)
+
+	// 1. Unauthenticated / user-auth request -> 401.
+	t.Run("unauthenticated_401", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+ag.ID+"/jira-token", nil)
+		rec := httptest.NewRecorder()
+		f.srv.Handler().ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+	})
+
+	t.Run("user_auth_401", func(t *testing.T) {
+		rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/jira-token", nil)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+	})
+
+	// 2. Another agent's ID -> 403.
+	t.Run("other_agent_403", func(t *testing.T) {
+		rec := doRequestWithAgentToken(t, f.srv, http.MethodPost, "/api/v1/agents/"+otherAg.ID+"/jira-token", nil, refreshTok)
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	})
+
+	// 3. Missing ScopeAgentTokenRefresh -> 403.
+	t.Run("missing_scope_403", func(t *testing.T) {
+		rec := doRequestWithAgentToken(t, f.srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/jira-token", nil, noScopeTok)
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	})
+
+	// 4. Shell execution container -> 403.
+	t.Run("shell_agent_403", func(t *testing.T) {
+		rec := doRequestWithAgentToken(t, f.srv, http.MethodPost, "/api/v1/agents/"+shellAg.ID+"/jira-token", nil, shellTok)
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	})
+
+	// 5. Experiment off -> 404 even with valid agent token.
+	t.Run("experiment_off_404", func(t *testing.T) {
+		setExperimentOverrides(t, f.srv, map[string]bool{
+			experiments.JiraIntegration: false,
+		})
+		defer setExperimentOverrides(t, f.srv, map[string]bool{
+			experiments.JiraIntegration: true,
+		})
+		rec := doRequestWithAgentToken(t, f.srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/jira-token", nil, refreshTok)
+		assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+	})
+
+	// 6. Own agent with valid scope succeeds -> 200 with expected JSON payload.
+	t.Run("own_agent_200", func(t *testing.T) {
+		rec := doRequestWithAgentToken(t, f.srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/jira-token", nil, refreshTok)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var resp struct {
+			Token     string `json:"token"`
+			ExpiresAt string `json:"expires_at"`
+			CloudID   string `json:"cloud_id"`
+			APIBase   string `json:"api_base"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, "jira-refreshed-tok-authz", resp.Token)
+		assert.Equal(t, testJiraCloudID, resp.CloudID)
+		assert.Equal(t, "https://api.atlassian.com/ex/jira/"+testJiraCloudID, resp.APIBase)
+		parsedExp, err := time.Parse(time.RFC3339, resp.ExpiresAt)
+		require.NoError(t, err)
+		assert.Equal(t, f.now.Add(time.Hour), parsedExp)
+	})
+
+	// 7. Agent not in good standing (creator suspended) -> 403.
+	t.Run("agent_not_in_good_standing_403", func(t *testing.T) {
+		suspendedUser := &store.User{
+			ID:          tid("suspended-jira-user"),
+			Email:       "suspended-jira@example.com",
+			DisplayName: "Suspended User",
+			Role:        store.UserRoleMember,
+			Status:      "suspended",
+		}
+		require.NoError(t, f.store.CreateUser(ctx, suspendedUser))
+		orphanedAg := f.createAgent(t, proj.ID, "orphaned-jira-agent", "claude")
+		orphanedAg.CreatedBy = suspendedUser.ID
+		require.NoError(t, f.store.UpdateAgent(ctx, orphanedAg))
+		require.NoError(t, f.store.CreateDelegationEdge(ctx, &store.DelegationEdge{
+			ID:                tid("edge-orphaned-jira"),
+			ParentType:        store.PrincipalTypeUser,
+			ParentID:          suspendedUser.ID,
+			ChildAgentID:      orphanedAg.ID,
+			RootPrincipalType: store.PrincipalTypeUser,
+			RootPrincipalID:   suspendedUser.ID,
+		}))
+		orphanedTok := f.srv.generateRecordedAgentToken(t, orphanedAg.ID, proj.ID, []AgentTokenScope{ScopeAgentTokenRefresh}, nil)
+		rec := doRequestWithAgentToken(t, f.srv, http.MethodPost, "/api/v1/agents/"+orphanedAg.ID+"/jira-token", nil, orphanedTok)
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	})
+}
+
+// TestHandleAgentJiraTokenRefresh_LinkBindingsAndASAState verifies live
+// re-checks on every call: deleted link, non-OK bindings (site_mismatch,
+// reproof_required, proof_failed), zero bindings allowed, ASA auth_failed,
+// and C1 LOW-1 fail-closed access-level validation.
+func TestHandleAgentJiraTokenRefresh_LinkBindingsAndASAState(t *testing.T) {
+	ctx := t.Context()
+	var mintCalls atomic.Int32
+	fakeAtlassian := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mintCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "jira-tok-state",
+			"token_type":   "Bearer",
+			"expires_in":   3600,
+		})
+	}))
+	defer fakeAtlassian.Close()
+
+	f := newJiraDeliveryFixture(t, fakeAtlassian)
+	asa := f.createASA(t, "state-asa", "client-state", testJiraClientSecret, store.JiraASAStateOK)
+	otherASA := f.createASA(t, "other-state-asa", "client-other-state", testJiraClientSecret, store.JiraASAStateOK)
+	proj := f.createProject(t, "state-proj")
+	f.createLink(t, proj.ID, asa.ID, store.JiraAccessLevelRead)
+	ag := f.createAgent(t, proj.ID, "state-agent", "claude")
+	tok := f.srv.generateRecordedAgentToken(t, ag.ID, proj.ID, []AgentTokenScope{ScopeAgentTokenRefresh}, nil)
+
+	// Zero bindings on a linked project is allowed (consistent with deliverJira).
+	rec := doRequestWithAgentToken(t, f.srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/jira-token", nil, tok)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, int32(1), mintCalls.Load())
+
+	// Site-mismatched binding only -> 422.
+	f.createBinding(t, proj.ID, testJiraOtherCloudID, "10001", "OLD", asa.ID, "")
+	rec = doRequestWithAgentToken(t, f.srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/jira-token", nil, tok)
+	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+
+	// reproof_required binding (verified by another ASA) -> 422.
+	require.NoError(t, f.store.DeleteJiraProjectBinding(ctx, proj.ID, "10001"))
+	f.createBinding(t, proj.ID, testJiraCloudID, "10002", "REPROOF", otherASA.ID, "")
+	rec = doRequestWithAgentToken(t, f.srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/jira-token", nil, tok)
+	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+
+	// proof_failed binding -> 422.
+	require.NoError(t, f.store.DeleteJiraProjectBinding(ctx, proj.ID, "10002"))
+	f.createBinding(t, proj.ID, testJiraCloudID, "10003", "FAIL", asa.ID, jiraapp.ErrCodeProjectNotVisible)
+	rec = doRequestWithAgentToken(t, f.srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/jira-token", nil, tok)
+	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+
+	// Add an OK binding -> succeeds again.
+	f.createBinding(t, proj.ID, testJiraCloudID, "10004", "GOOD", asa.ID, "")
+	rec = doRequestWithAgentToken(t, f.srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/jira-token", nil, tok)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// ASA in auth_failed state -> 422.
+	asa.Status.State = store.JiraASAStateAuthFailed
+	require.NoError(t, f.store.UpdateJiraServiceAccount(ctx, asa))
+	rec = doRequestWithAgentToken(t, f.srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/jira-token", nil, tok)
+	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+
+	// Restore ASA to OK, then test C1 LOW-1 fail-closed access-level validation.
+	asa.Status.State = store.JiraASAStateOK
+	require.NoError(t, f.store.UpdateJiraServiceAccount(ctx, asa))
+	db := f.store.(*entadapter.CompositeStore).DB()
+	beforeCalls := mintCalls.Load()
+	for _, badLevel := range []string{"", "superadmin"} {
+		_, err := db.ExecContext(ctx, "UPDATE jira_project_links SET access_level = ? WHERE project_id = ?", badLevel, proj.ID)
+		require.NoError(t, err)
+		rec = doRequestWithAgentToken(t, f.srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/jira-token", nil, tok)
+		assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, "level=%q body=%s", badLevel, rec.Body.String())
+	}
+	assert.Equal(t, beforeCalls, mintCalls.Load(), "invalid access_level must never invoke token minter")
+
+	// Restore valid access_level, then delete the project Jira link -> 404.
+	_, err := db.ExecContext(ctx, "UPDATE jira_project_links SET access_level = ? WHERE project_id = ?", store.JiraAccessLevelRead, proj.ID)
+	require.NoError(t, err)
+	require.NoError(t, f.store.DeleteJiraProjectLink(ctx, proj.ID))
+	rec = doRequestWithAgentToken(t, f.srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/jira-token", nil, tok)
+	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+}
+
+// TestHandleAgentJiraTokenRefresh_DynamicReflection verifies that access-level
+// changes (read_write <-> read) and ASA reassignments take effect immediately
+// on the very next POST /api/v1/agents/{id}/jira-token call.
+func TestHandleAgentJiraTokenRefresh_DynamicReflection(t *testing.T) {
+	ctx := t.Context()
+	var mu sync.Mutex
+	var captures []jiraTokenRequestCapture
+	fakeAtlassian := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req jiraTokenRequestCapture
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		captures = append(captures, req)
+		n := len(captures)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "tok-" + req.ClientID + "-" + req.Scope + "-" + string(rune('0'+n)),
+			"token_type":   "Bearer",
+			"expires_in":   3600,
+		})
+	}))
+	defer fakeAtlassian.Close()
+
+	f := newJiraDeliveryFixture(t, fakeAtlassian)
+	asa1 := f.createASA(t, "dyn-asa-1", "client-asa-1", testJiraClientSecret, store.JiraASAStateOK)
+	asa2 := f.createASA(t, "dyn-asa-2", "client-asa-2", testJiraClientSecret, store.JiraASAStateOK)
+	proj := f.createProject(t, "dyn-proj")
+	f.createLink(t, proj.ID, asa1.ID, store.JiraAccessLevelReadWrite)
+	ag := f.createAgent(t, proj.ID, "dyn-agent", "claude")
+	tok := f.srv.generateRecordedAgentToken(t, ag.ID, proj.ID, []AgentTokenScope{ScopeAgentTokenRefresh}, nil)
+
+	// 1. Initial call: ASA 1, read_write (unscoped mint).
+	rec := doRequestWithAgentToken(t, f.srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/jira-token", nil, tok)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	mu.Lock()
+	require.Len(t, captures, 1)
+	assert.Equal(t, "client-asa-1", captures[0].ClientID)
+	assert.Equal(t, "", captures[0].Scope, "read_write should request unscoped token")
+	mu.Unlock()
+
+	// 2. Downgrade project link to read -> next call immediately requests read scope.
+	link, err := f.store.GetJiraProjectLink(ctx, proj.ID)
+	require.NoError(t, err)
+	link.AccessLevel = store.JiraAccessLevelRead
+	require.NoError(t, f.store.UpsertJiraProjectLink(ctx, link))
+
+	rec = doRequestWithAgentToken(t, f.srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/jira-token", nil, tok)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	mu.Lock()
+	require.Len(t, captures, 2)
+	assert.Equal(t, "client-asa-1", captures[1].ClientID)
+	assert.Equal(t, jiraapp.ReadScopes, captures[1].Scope, "read should request narrowed read scopes")
+	mu.Unlock()
+
+	// 3. Reassign project link to ASA 2 with read_write -> next call immediately uses ASA 2.
+	link.ServiceAccountID = asa2.ID
+	link.AccessLevel = store.JiraAccessLevelReadWrite
+	require.NoError(t, f.store.UpsertJiraProjectLink(ctx, link))
+
+	rec = doRequestWithAgentToken(t, f.srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/jira-token", nil, tok)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	mu.Lock()
+	require.Len(t, captures, 3)
+	assert.Equal(t, "client-asa-2", captures[2].ClientID)
+	assert.Equal(t, "", captures[2].Scope)
+	mu.Unlock()
 }

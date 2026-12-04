@@ -1642,6 +1642,7 @@
 |------|--------|---------|
 | http_route | POST | `/api/v1/agents/{id}/token/refresh` |
 | http_route | POST | `/api/v1/agents/{id}/refresh-token` |
+| http_route | POST | `/api/v1/agents/{id}/jira-token` |
 
 **Principals:** `agent`
 

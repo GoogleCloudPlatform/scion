@@ -3006,7 +3006,9 @@ func TestShouldInjectSkill(t *testing.T) {
 		{"git_workspace without git", "git_workspace", workspaceSkillsInjectionContext{IsGit: false}, false},
 		{"hub_enabled with hub", "hub_enabled", workspaceSkillsInjectionContext{HubEnabled: true}, true},
 		{"hub_enabled without hub", "hub_enabled", workspaceSkillsInjectionContext{HubEnabled: false}, false},
-		{"unknown condition skips", "unknown_condition", workspaceSkillsInjectionContext{IsGit: true, HubEnabled: true}, false},
+		{"jira_enabled with jira", "jira_enabled", workspaceSkillsInjectionContext{JiraEnabled: true}, true},
+		{"jira_enabled without jira", "jira_enabled", workspaceSkillsInjectionContext{JiraEnabled: false}, false},
+		{"unknown condition skips", "unknown_condition", workspaceSkillsInjectionContext{IsGit: true, HubEnabled: true, JiraEnabled: true}, false},
 	}
 
 	for _, tt := range tests {
@@ -3018,6 +3020,103 @@ func TestShouldInjectSkill(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInjectPlatformSkills_JiraConditionalStaging(t *testing.T) {
+	const skillsDir = ".agents/skills"
+	jiraExpOn := func(id string) bool { return id == "hub.jira_integration" }
+
+	t.Run("staged for Jira-linked agent when experiment is on", func(t *testing.T) {
+		home := t.TempDir()
+		ctx := workspaceSkillsInjectionContext{
+			HubEnabled:   true,
+			JiraEnabled:  true,
+			ExperimentOn: jiraExpOn,
+		}
+		if err := injectPlatformSkills(resources.PlatformSkillsFS(), home, skillsDir, ctx); err != nil {
+			t.Fatalf("injectPlatformSkills failed: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(home, skillsDir, "jira", "SKILL.md")); err != nil {
+			t.Errorf("expected jira platform skill to be staged for Jira-linked agent: %v", err)
+		}
+	})
+
+	t.Run("not staged for unlinked agent even when experiment is on", func(t *testing.T) {
+		home := t.TempDir()
+		ctx := workspaceSkillsInjectionContext{
+			HubEnabled:   true,
+			JiraEnabled:  false,
+			ExperimentOn: jiraExpOn,
+		}
+		if err := injectPlatformSkills(resources.PlatformSkillsFS(), home, skillsDir, ctx); err != nil {
+			t.Fatalf("injectPlatformSkills failed: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(home, skillsDir, "jira")); !os.IsNotExist(err) {
+			t.Errorf("expected jira platform skill NOT to be staged for unlinked agent, stat err=%v", err)
+		}
+	})
+
+	t.Run("not staged when experiment is off even if JiraEnabled is true", func(t *testing.T) {
+		home := t.TempDir()
+		ctx := workspaceSkillsInjectionContext{
+			HubEnabled:   true,
+			JiraEnabled:  true,
+			ExperimentOn: func(string) bool { return false },
+		}
+		if err := injectPlatformSkills(resources.PlatformSkillsFS(), home, skillsDir, ctx); err != nil {
+			t.Fatalf("injectPlatformSkills failed: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(home, skillsDir, "jira")); !os.IsNotExist(err) {
+			t.Errorf("expected jira platform skill NOT to be staged when experiment is off, stat err=%v", err)
+		}
+	})
+
+	t.Run("removed on ForceOverwrite reprovision when project is later unlinked", func(t *testing.T) {
+		home := t.TempDir()
+		linkedCtx := workspaceSkillsInjectionContext{
+			HubEnabled:   true,
+			JiraEnabled:  true,
+			ExperimentOn: jiraExpOn,
+		}
+		if err := injectPlatformSkills(resources.PlatformSkillsFS(), home, skillsDir, linkedCtx); err != nil {
+			t.Fatalf("initial injectPlatformSkills failed: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(home, skillsDir, "jira", "SKILL.md")); err != nil {
+			t.Fatalf("expected jira skill after initial provision: %v", err)
+		}
+
+		unlinkedReprovCtx := workspaceSkillsInjectionContext{
+			HubEnabled:     true,
+			JiraEnabled:    false,
+			ForceOverwrite: true,
+			ExperimentOn:   jiraExpOn,
+		}
+		if err := injectPlatformSkills(resources.PlatformSkillsFS(), home, skillsDir, unlinkedReprovCtx); err != nil {
+			t.Fatalf("reprovision injectPlatformSkills failed: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(home, skillsDir, "jira")); !os.IsNotExist(err) {
+			t.Errorf("expected stale jira skill to be removed on reprovision after unlinking, stat err=%v", err)
+		}
+	})
+
+	t.Run("buildProvisionContext propagates SCION_JIRA_ENABLED", func(t *testing.T) {
+		ctxLinked, _ := buildProvisionContext(context.Background(), api.StartOptions{
+			Env: map[string]string{"SCION_JIRA_ENABLED": "true"},
+		})
+		if !isJiraEnabledFromContext(ctxLinked) {
+			t.Errorf("expected isJiraEnabledFromContext=true when SCION_JIRA_ENABLED=true")
+		}
+		ctxUnlinked, _ := buildProvisionContext(context.Background(), api.StartOptions{
+			Env: map[string]string{"SCION_JIRA_ENABLED": "false"},
+		})
+		if isJiraEnabledFromContext(ctxUnlinked) {
+			t.Errorf("expected isJiraEnabledFromContext=false when SCION_JIRA_ENABLED=false")
+		}
+		ctxEmpty, _ := buildProvisionContext(context.Background(), api.StartOptions{})
+		if isJiraEnabledFromContext(ctxEmpty) {
+			t.Errorf("expected isJiraEnabledFromContext=false when SCION_JIRA_ENABLED is absent")
+		}
+	})
 }
 
 func TestInjectPlatformSkills(t *testing.T) {

@@ -31,6 +31,7 @@ const (
 	AgentActionEnv               = "env"
 	AgentActionTokenRefresh      = "token/refresh"
 	AgentActionRefreshToken      = "refresh-token"
+	AgentActionJiraToken         = "jira-token"
 	AgentActionOutboundMessage   = "outbound-message"
 	AgentActionMessageLogs       = "message-logs"
 	AgentActionMessageLogsStream = "message-logs/stream"

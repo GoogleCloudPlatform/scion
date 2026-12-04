@@ -235,6 +235,7 @@ var dispatchExperimentNames = []string{
 	experiments.AgentPolicyDurationBackstop,
 	experiments.Triggers,
 	experiments.GitHubTriggers,
+	experiments.JiraIntegration,
 	experiments.RuleProposals,
 	experiments.MessageDeliveryStatus,
 }

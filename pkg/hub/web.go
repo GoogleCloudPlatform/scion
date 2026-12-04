@@ -3657,6 +3657,7 @@ func isCompressBypassPath(path string) bool {
 		"/stream",
 		"/token/refresh",
 		"/refresh-token",
+		"/jira-token",
 		"/exchange",
 		"/rotate-secret",
 	} {
