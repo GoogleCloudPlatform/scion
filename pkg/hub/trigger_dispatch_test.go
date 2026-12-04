@@ -30,7 +30,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
@@ -1449,7 +1448,7 @@ func TestTriggerDispatchSecurity_ClientSuppliedEventNeverReachesDeliveryText(t *
 	})
 }
 
-func TestTriggerDispatchE2E_ConduitDeliverAwaitingSessionSkipsHoldAndFailsLoud(t *testing.T) {
+func TestTriggerDispatchE2E_ConduitDeliverAwaitingSessionPersistsAndHolds(t *testing.T) {
 	f := newHoldE2EFixture(t)
 	ctx := context.Background()
 
@@ -1587,36 +1586,38 @@ func TestTriggerDispatchE2E_ConduitDeliverAwaitingSessionSkipsHoldAndFailsLoud(t
 		return fires.Items[0]
 	}
 
-	// 2. Real broker + AgentManager on Cloud Run (Interrupt=true): skips store.Message
-	// persist and awaiting_session hold, fails loud because unpersisted messages have
-	// no hub row ID and Cloud Run has no exec, and records status=failed.
+	// 2. Real broker + AgentManager on Cloud Run (Interrupt=true): persists an
+	// internal Option A store.Message row (TriggerFireID set, Channel="trigger",
+	// ConversationID empty), holds behind awaiting_session without calling the
+	// broker, and finishes trigger_fires as fired with ResultRef=msg.ID
+	// (ptone/scion#10417).
 	fireInt := fireTriggerOnce(t, "interrupt", true)
-	assert.Equal(t, store.TriggerFireStatusFailed, fireInt.Status)
-	assert.NotEmpty(t, fireInt.Error)
-	assert.Equal(t, 1, f.disp.dispatchCount(f.launched.Slug), "trigger fire must bypass awaiting_session hold and attempt direct dispatch")
+	assert.Equal(t, store.TriggerFireStatusFired, fireInt.Status)
+	require.NotEmpty(t, fireInt.ResultRef)
+	assert.Equal(t, 0, f.disp.dispatchCount(f.launched.Slug), "trigger fire must queue behind awaiting_session hold without direct dispatch")
 
-	// 3. Non-interrupt trigger fire against an awaiting-session broker returning
-	// ErrAwaitingSession: also skips persist + hold (instead of holding a row with
-	// ScheduledEventID=fireID and Sender=trigger), fails loud, and records failed.
-	f.srv.SetDispatcher(&ctxBlockingWakeDispatcher{
-		onMessage: func(_ context.Context, _ *store.Agent, msg *messages.StructuredMessage) error {
-			require.NotNil(t, msg)
-			assert.Empty(t, msg.StoredMessageID, "trigger fire must stay on Phase-A no-row path")
-			return agent.ErrAwaitingSession
-		},
-	})
+	// 3. Non-interrupt trigger fire against an active awaiting_session hold:
+	// also persists and holds behind awaiting_session without calling the broker.
 	fireNonInt := fireTriggerOnce(t, "non-interrupt", false)
-	assert.Equal(t, store.TriggerFireStatusFailed, fireNonInt.Status)
-	assert.Equal(t, "message delivery failed", fireNonInt.Error)
+	assert.Equal(t, store.TriggerFireStatusFired, fireNonInt.Status)
+	require.NotEmpty(t, fireNonInt.ResultRef)
+	assert.Equal(t, 0, f.disp.dispatchCount(f.launched.Slug))
 
-	// Confirm zero store.Message rows were persisted for either trigger fire.
+	// Confirm both trigger fires persisted internal Option A rows with
+	// TriggerFireID (never ScheduledEventID) and awaiting_session state.
 	afterMsgs, err := f.store.ListMessages(ctx, store.MessageFilter{AgentID: f.launched.ID}, store.ListOptions{Limit: 20})
 	require.NoError(t, err)
-	assert.Len(t, afterMsgs.Items, len(beforeMsgs.Items), "trigger fires in Stage 1 must not persist or hold store.Message rows")
-	for _, m := range afterMsgs.Items {
-		assert.NotEqual(t, "trigger", m.Sender, "no store.Message row may be persisted with Sender=trigger")
-		assert.NotEqual(t, fireInt.ID, m.ScheduledEventID)
-		assert.NotEqual(t, fireNonInt.ID, m.ScheduledEventID)
+	assert.Len(t, afterMsgs.Items, len(beforeMsgs.Items)+2, "both trigger fires must persist and hold internal store.Message rows")
+	for _, fire := range []store.TriggerFire{fireInt, fireNonInt} {
+		m, gErr := f.store.GetMessage(ctx, fire.ResultRef)
+		require.NoError(t, gErr)
+		assert.Equal(t, "trigger", m.Sender)
+		assert.Equal(t, "TRIGGER", m.SenderID)
+		assert.Equal(t, reservedTriggerChannel, m.Channel)
+		assert.Empty(t, m.ConversationID)
+		assert.Equal(t, fire.ID, m.TriggerFireID)
+		assert.Empty(t, m.ScheduledEventID)
+		assert.Equal(t, store.MessageDispatchAwaitingSession, m.DispatchState)
 	}
 }
 

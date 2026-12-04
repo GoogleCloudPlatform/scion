@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -34,7 +35,9 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/registry"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/router"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -1038,6 +1041,22 @@ func (s *Server) processClaimedHeldRow(
 			sm.Metadata = make(map[string]string, 1)
 		}
 		sm.Metadata["system_category"] = messages.SystemCategoryArtifactReview
+	} else if row.TriggerFireID != "" {
+		trigFailReason, trigTransientErr := s.enrichHeldTriggerMessage(ctx, row, sm)
+		if trigTransientErr != nil || ctx.Err() != nil {
+			errToLog := trigTransientErr
+			if errToLog == nil {
+				errToLog = ctx.Err()
+			}
+			slog.Warn("message-hold: transient error enriching trigger message; re-holding row",
+				"agent_id", agentID, "message_id", row.ID, "error", errToLog)
+			s.reholdOrFailClaimedRow(ctx, agentID, row)
+			return claimedRowReheldTransient
+		}
+		if trigFailReason != "" {
+			s.failClaimedHeldMessage(ctx, target, row, trigFailReason)
+			return claimedRowFailed
+		}
 	} else if shouldTranslateHeldWebMentions(row) {
 		if mentionTransientErr := s.enrichHeldWebMentions(ctx, row, sm, webMentionCache); mentionTransientErr != nil || ctx.Err() != nil {
 			errToLog := mentionTransientErr
@@ -1691,6 +1710,19 @@ func (s *Server) revalidateHeldMessageSender(ctx context.Context, row *store.Mes
 		return s.revalidateArtifactNoticeHeldMessage(ctx, row, target)
 	}
 
+	// 1d. Trigger-defined message fire: selected ONLY from hub-recorded
+	// immutable provenance (row.TriggerFireID plus the trigger system sender
+	// tuple and reservedTriggerChannel), never from client-controllable
+	// fields (ptone/scion#10417).
+	if row.TriggerFireID != "" {
+		if row.Sender != "trigger" || row.SenderID != "TRIGGER" ||
+			row.Type != messages.TypeSystem || row.Channel != reservedTriggerChannel ||
+			row.DelegationGrantID != "" || row.AuthorizingUserID != "" {
+			return false, nil
+		}
+		return s.revalidateTriggerHeldMessage(ctx, row, target)
+	}
+
 	// 2. Delegated agent sender (AuthorizingUserID / DelegationGrantID set).
 	if row.DelegationGrantID != "" || row.AuthorizingUserID != "" {
 		return s.revalidateDelegatedHeldMessage(ctx, row, target)
@@ -1737,6 +1769,192 @@ func (s *Server) revalidateArtifactNoticeHeldMessage(ctx context.Context, row *s
 		return false, nil
 	}
 	return true, nil
+}
+
+// revalidateTriggerHeldMessage re-evaluates a held trigger-defined message
+// row's trigger liveness, revision, System One authority (with current
+// hub.rule_proposals flag state and HasSystemOne derived from the reloaded
+// trigger's rules), and live recorded-principal message authorization
+// (ptone/scion#10417, #10466 Q2). Never mutates the terminal trigger_fires row.
+func (s *Server) revalidateTriggerHeldMessage(ctx context.Context, row *store.Message, target *store.Agent) (bool, error) {
+	if row == nil || row.TriggerFireID == "" || target == nil {
+		return false, nil
+	}
+	fire, err := s.store.GetTriggerFire(ctx, row.TriggerFireID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+			return false, nil
+		}
+		return false, fmt.Errorf("trigger fire lookup: %w", err)
+	}
+	if fire == nil || fire.TriggerID == "" {
+		return false, nil
+	}
+	if fire.ActionType != "message" && fire.ActionType != "notify" {
+		return false, nil
+	}
+	if fire.TargetAgentID != "" && fire.TargetAgentID != target.ID {
+		return false, nil
+	}
+	if row.RecipientID != "" && row.RecipientID != target.ID {
+		return false, nil
+	}
+
+	tr, err := s.store.GetTrigger(ctx, fire.TriggerID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+			return false, nil
+		}
+		return false, fmt.Errorf("trigger lookup: %w", err)
+	}
+	if tr == nil || tr.ProjectID == "" {
+		return false, nil
+	}
+	if tr.Status != store.TriggerStatusActive || tr.AuthorizationRevision != fire.AuthorizationRevision {
+		return false, nil
+	}
+	if row.SenderProjectID == nil || *row.SenderProjectID != tr.ProjectID {
+		return false, nil
+	}
+	if fire.ActionIndex != store.TriggerFireActionIndexNotify {
+		actions, actErr := trigger.Actions(*tr)
+		if actErr != nil || fire.ActionIndex < 0 || fire.ActionIndex >= len(actions) || actions[fire.ActionIndex].Type != fire.ActionType {
+			return false, nil
+		}
+	}
+
+	// Derive HasSystemOne from the reloaded trigger's rules and set
+	// RuleProposalsSnapshot to the current flag state (release is action time;
+	// flag off now => fail closed).
+	matchRules, matchErr := trigger.MatchRules(*tr)
+	if matchErr != nil {
+		return false, nil
+	}
+	hasSystemOne := trigger.HasSystemOneMatchRule(matchRules)
+	ruleProposalsNow := s.ruleProposalsEnabled()
+
+	recAuth := hubfire.RecordedAuthority{
+		Attribution:    tr.InitiatorAttribution,
+		Ceiling:        tr.AuthorityCeiling,
+		DefinitionKind: hubfire.DefinitionKindTrigger,
+		DefinitionID:   tr.ID,
+		FireID:         fire.ID,
+	}
+	checkReq := hubfire.FireRequest{
+		ProjectID: tr.ProjectID,
+		Authority: recAuth,
+		Event: &hubfire.FireEvent{
+			Trigger: &hubfire.FireTriggerRef{
+				ID:                    tr.ID,
+				Name:                  tr.Name,
+				ActionIndex:           fire.ActionIndex,
+				SubjectMode:           tr.SubjectMode,
+				FireSubject:           fire.Subject,
+				HasSystemOne:          hasSystemOne,
+				RuleProposalsSnapshot: ruleProposalsNow,
+			},
+		},
+	}
+	if refused, rErr := s.recheckActionSystemOneAuthority(ctx, nil, checkReq); rErr != nil {
+		return false, fmt.Errorf("trigger system_one authority recheck: %w", rErr)
+	} else if refused {
+		return false, nil
+	}
+
+	return s.revalidateHeldScheduledMessageAuthority(ctx, tr.ProjectID, recAuth, tr.CreatedBy, target)
+}
+
+func (s *Server) enrichHeldTriggerMessage(ctx context.Context, row *store.Message, sm *messages.StructuredMessage) (string, error) {
+	if sm.Metadata == nil {
+		sm.Metadata = make(map[string]string, 1)
+	}
+	sm.Metadata["system_category"] = messages.SystemCategoryTrigger
+
+	fire, err := s.store.GetTriggerFire(ctx, row.TriggerFireID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+			return holdFailReasonSenderUnauthorized, nil
+		}
+		return "", fmt.Errorf("trigger fire lookup: %w", err)
+	}
+	if fire == nil || fire.TriggerID == "" {
+		return holdFailReasonSenderUnauthorized, nil
+	}
+	tr, err := s.store.GetTrigger(ctx, fire.TriggerID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+			return holdFailReasonSenderUnauthorized, nil
+		}
+		return "", fmt.Errorf("trigger lookup: %w", err)
+	}
+	if tr == nil {
+		return holdFailReasonSenderUnauthorized, nil
+	}
+	if fire.EventID == "" {
+		return "", nil
+	}
+	ev, err := s.store.GetTriggerEvent(ctx, fire.EventID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+			return holdFailReasonMessageUnrecoverable, nil
+		}
+		return "", fmt.Errorf("trigger event lookup: %w", err)
+	}
+	if ev == nil {
+		return holdFailReasonMessageUnrecoverable, nil
+	}
+
+	var rawPayload []byte
+	if ev.Payload != "" {
+		rawPayload = []byte(ev.Payload)
+	}
+	var overflowPreview []byte
+	if ev.PayloadRef != "" {
+		if stor := s.GetStorage(); stor != nil {
+			prev, pErr := trigger.ReadOverflowPayloadPreview(ctx, stor, ev.ProjectID, ev.PayloadRef, trigger.DefaultOverflowDownloadTimeout)
+			if pErr != nil {
+				slog.Warn("message-hold: failed to read overflow payload preview for held trigger message",
+					"eventID", ev.ID, "fireID", fire.ID, "payloadRef", ev.PayloadRef, "error", pErr)
+			} else {
+				overflowPreview = prev
+			}
+		}
+	}
+	rebuildReq := hubfire.FireRequest{
+		ProjectID: tr.ProjectID,
+		Authority: hubfire.RecordedAuthority{
+			DefinitionKind: hubfire.DefinitionKindTrigger,
+			DefinitionID:   tr.ID,
+			FireID:         fire.ID,
+		},
+		Event: &hubfire.FireEvent{
+			ID:             ev.ID,
+			ProjectID:      ev.ProjectID,
+			SourceKind:     ev.SourceKind,
+			SourceID:       ev.SourceID,
+			Type:           ev.Type,
+			Subject:        ev.Subject,
+			OccurredAt:     ev.OccurredAt,
+			ReceivedAt:     ev.ReceivedAt,
+			Attributes:     maps.Clone(ev.Attributes),
+			Lists:          copyTriggerStringListMap(ev.Lists),
+			Payload:        rawPayload,
+			PayloadPreview: overflowPreview,
+			PayloadBytes:   ev.PayloadBytes,
+			PayloadRef:     ev.PayloadRef,
+			Trigger: &hubfire.FireTriggerRef{
+				ID:          tr.ID,
+				Name:        tr.Name,
+				ActionIndex: fire.ActionIndex,
+				SubjectMode: tr.SubjectMode,
+				FireSubject: fire.Subject,
+			},
+		},
+	}
+	if err := ApplyDispatchedEventEnvelope(sm, rebuildReq); err != nil {
+		return holdFailReasonMessageUnrecoverable, nil
+	}
+	return "", nil
 }
 
 func (s *Server) revalidateCommandResponseHeldMessage(ctx context.Context, row *store.Message, target *store.Agent) (bool, error) {

@@ -29,6 +29,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/conduit/router"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -1101,61 +1103,441 @@ func TestReadyHold_ArtifactNotices_PersistHoldAndRedriveOnReady(t *testing.T) {
 	})
 }
 
-// TestRowlessWake_TriggerMessageFire_StillDispatchesWhenInitializing verifies
-// that trigger-defined message fires (DispatchedEventUsesPhaseANoRow == true,
-// no store.Message row) fall back to buffered broker dispatch instead of
-// failing with errScheduledWakeNotReady when the woken agent stays
-// running/initializing past wakeReadyTimeout.
-func TestRowlessWake_TriggerMessageFire_StillDispatchesWhenInitializing(t *testing.T) {
+// TestReadyHold_TriggerMessageFire_PersistsHoldsAndRedrivesOnReady verifies
+// that trigger-defined message fires persist internal Option A store.Message
+// rows (TriggerFireID set, Channel=="trigger", ConversationID==""), enter
+// durable hold_kind=ready when the woken agent stays running/initializing past
+// wakeReadyTimeout, finish trigger_fires as fired with ResultRef=msg.ID,
+// redrive exactly once with the Event carrier on A1 idle, enforce structural
+// uniqueness on trigger_fire_id (LeaseLost on duplicate), and fail closed on
+// redrive when the trigger is revised/paused or hub.rule_proposals flips off
+// (ptone/scion#10417).
+func TestReadyHold_TriggerMessageFire_PersistsHoldsAndRedrivesOnReady(t *testing.T) {
 	origTimeout := wakeReadyTimeout
 	wakeReadyTimeout = 1200 * time.Millisecond
 	t.Cleanup(func() { wakeReadyTimeout = origTimeout })
 
-	f := newSchedWake(t, state.PhaseSuspended)
-	setIdleSuspendExperiment(t, f.srv, true)
-	awSuspendFor(t, f.store, f.target, state.SuspendReasonIdle)
-	ctx := context.Background()
+	seedTriggerFireFixtures := func(t *testing.T, f *schedWake, triggerName string, matchRules []store.TriggerMatchRule, attr store.InitiatorAttribution) (*store.Trigger, *store.TriggerEvent, *store.TriggerFire, MessageEventPayload) {
+		t.Helper()
+		ctx := context.Background()
+		now := time.Now().UTC()
 
-	go func() {
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			a, err := f.store.GetAgent(ctx, f.target.ID)
-			if err == nil && a.Phase == string(state.PhaseStarting) {
-				_ = f.store.UpdateAgentStatus(ctx, f.target.ID, store.AgentStatusUpdate{
-					Phase:    string(state.PhaseRunning),
-					Activity: string(state.ActivityInitializing),
-				})
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
+		ep := &store.WebhookEndpoint{
+			ID:                  api.NewUUID(),
+			ProjectID:           f.target.ProjectID,
+			Name:                "ep-" + triggerName,
+			OwnerPrincipalKind:  store.DelegationPrincipalUser,
+			OwnerPrincipalID:    DevUserID,
+			OwnerCredentialKind: store.InitiatorCredentialKindSession,
+			Status:              store.WebhookEndpointStatusActive,
+			CreatedBy:           DevUserID,
+			CreatedAt:           now,
+			UpdatedAt:           now,
 		}
-	}()
+		require.NoError(t, f.store.CreateWebhookEndpoint(ctx, ep))
 
-	payloadBytes, err := json.Marshal(MessageEventPayload{
-		AgentID: f.target.ID,
-		Message: "trigger rowless poke",
-		Wake:    true,
-	})
-	require.NoError(t, err)
-	req := hubfire.FireRequest{
-		ProjectID: f.target.ProjectID,
-		Payload:   string(payloadBytes),
-		Authority: hubfire.RecordedAuthority{
-			DefinitionKind: hubfire.DefinitionKindTrigger,
-			DefinitionID:   "trig-1",
-			FireID:         "fire-trig-1",
-		},
+		msgPayload := MessageEventPayload{
+			AgentID: f.target.ID,
+			Message: "trigger durable hold poke",
+			Wake:    true,
+		}
+		payloadBytes, err := json.Marshal(msgPayload)
+		require.NoError(t, err)
+		actions := []store.TriggerAction{{
+			Type:    store.TriggerActionMessage,
+			Payload: string(payloadBytes),
+		}}
+
+		tr := &store.Trigger{
+			ID:                   api.NewUUID(),
+			ProjectID:            f.target.ProjectID,
+			Name:                 triggerName,
+			SourceKind:           store.TriggerSourceKindWebhook,
+			SourceID:             ep.ID,
+			MatchTypes:           []string{"webhook.received"},
+			MatchRules:           matchRules,
+			ActionType:           store.TriggerActionMessage,
+			ActionPayload:        string(payloadBytes),
+			Actions:              actions,
+			Status:               store.TriggerStatusActive,
+			InitiatorAttribution: attr,
+			AuthorityCeiling:     store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+			CreatedBy:            DevUserID,
+			CreatedAt:            now,
+			UpdatedAt:            now,
+		}
+		require.NoError(t, f.store.CreateTrigger(ctx, tr))
+
+		ev := &store.TriggerEvent{
+			ID:         api.NewUUID(),
+			ProjectID:  f.target.ProjectID,
+			SourceKind: store.TriggerSourceKindWebhook,
+			SourceID:   ep.ID,
+			Type:       "webhook.received",
+			Subject:    "deploy-42",
+			DedupKey:   "dedup-" + triggerName,
+			Attributes: map[string]string{"env": "prod"},
+			Payload:    `{"sha":"abc123"}`,
+			OccurredAt: now,
+			ReceivedAt: now,
+			CreatedAt:  now,
+		}
+		require.NoError(t, f.store.CreateTriggerEvent(ctx, ev))
+
+		fire := &store.TriggerFire{
+			ID:                   api.NewUUID(),
+			ProjectID:            f.target.ProjectID,
+			TriggerID:            tr.ID,
+			EventID:              ev.ID,
+			ActionIndex:          0,
+			ActionType:           store.TriggerActionMessage,
+			Status:               store.TriggerFireStatusFired,
+			ExecutorKind:         "trigger_dispatcher",
+			ExecutorID:           "trigger_fire:test",
+			LeaseUntil:           now.Add(time.Minute),
+			TargetAgentID:        f.target.ID,
+			InitiatorAttribution: attr,
+			StartedAt:            now,
+			FinishedAt:           &now,
+			CreatedAt:            now,
+		}
+		claimed, _, err := f.store.ClaimTriggerFire(ctx, fire)
+		require.NoError(t, err)
+		require.True(t, claimed)
+		return tr, ev, fire, msgPayload
 	}
-	require.True(t, DispatchedEventUsesPhaseANoRow(req))
-	out, err := f.srv.deliverMessageAction(ctx, req, &messageAuthorized{
-		agent:   f.target,
-		payload: MessageEventPayload{AgentID: f.target.ID, Message: "trigger rowless poke", Wake: true},
-		wake:    true,
+
+	markInitOnStart := func(s store.Store, agentID string) {
+		go func() {
+			deadline := time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				a, err := s.GetAgent(context.Background(), agentID)
+				if err == nil && a.Phase == string(state.PhaseStarting) {
+					_ = s.UpdateAgentStatus(context.Background(), agentID, store.AgentStatusUpdate{
+						Phase:    string(state.PhaseRunning),
+						Activity: string(state.ActivityInitializing),
+					})
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}()
+	}
+
+	t.Run("happy_path_ready_hold_and_redrive_once", func(t *testing.T) {
+		f := newSchedWake(t, state.PhaseSuspended)
+		ctx := context.Background()
+		_, err := f.store.SetAgentRunID(ctx, f.target.ID, "run-trig-ready-1", nil)
+		require.NoError(t, err)
+		disp := &wakeRecordingDispatcher{}
+		f.srv.SetDispatcher(disp)
+		setIdleSuspendExperiment(t, f.srv, true)
+		awSuspendFor(t, f.store, f.target, state.SuspendReasonIdle)
+
+		owner := f.user(t, "trig-owner", lifecyclePerms...)
+		attr := store.InitiatorAttribution{
+			AttributionVersion:      1,
+			AuthorizationRevision:   1,
+			InitiatorPrincipalKind:  store.DelegationPrincipalUser,
+			InitiatorPrincipalID:    owner.ID,
+			InitiatorCredentialKind: store.InitiatorCredentialKindSession,
+		}
+		tr, ev, fire, msgPayload := seedTriggerFireFixtures(t, f, "trig-ready-happy", nil, attr)
+		markInitOnStart(f.store, f.target.ID)
+
+		var bdCalls atomic.Int32
+		req := hubfire.FireRequest{
+			ProjectID: f.target.ProjectID,
+			Payload:   tr.ActionPayload,
+			Authority: hubfire.RecordedAuthority{
+				Attribution:    attr,
+				DefinitionKind: hubfire.DefinitionKindTrigger,
+				DefinitionID:   tr.ID,
+				FireID:         fire.ID,
+			},
+			Event: &hubfire.FireEvent{
+				ID:         ev.ID,
+				ProjectID:  ev.ProjectID,
+				SourceKind: ev.SourceKind,
+				SourceID:   ev.SourceID,
+				Type:       ev.Type,
+				Subject:    ev.Subject,
+				Attributes: ev.Attributes,
+				Payload:    []byte(ev.Payload),
+				OccurredAt: ev.OccurredAt,
+				ReceivedAt: ev.ReceivedAt,
+				Trigger: &hubfire.FireTriggerRef{
+					ID:   tr.ID,
+					Name: tr.Name,
+				},
+			},
+			BeforeDelivery: func(context.Context) error {
+				bdCalls.Add(1)
+				return nil
+			},
+		}
+		out, err := f.srv.deliverMessageAction(ctx, req, &messageAuthorized{
+			agent:   f.target,
+			payload: msgPayload,
+			wake:    true,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, hubfire.FireStatusFired, out.Status, "held trigger fire must finish fired with message row owning delivery")
+		require.NotEmpty(t, out.ResultRef, "ResultRef must carry persisted message ID")
+		assert.Equal(t, int32(1), bdCalls.Load(), "BeforeDelivery must run strictly before persist")
+		assert.Empty(t, disp.getCalls(), "must not dispatch into broker memory while initializing")
+
+		stored, err := f.store.GetMessage(ctx, out.ResultRef)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchAwaitingSession, stored.DispatchState)
+		assert.Equal(t, store.MessageHoldKindReady, stored.HoldKind)
+		assert.Equal(t, fire.ID, stored.TriggerFireID)
+		assert.Equal(t, reservedTriggerChannel, stored.Channel)
+		assert.Empty(t, stored.ConversationID, "Option A: trigger message must stay hidden from human conversations")
+		assert.Equal(t, "trigger", stored.Sender)
+		assert.Equal(t, "TRIGGER", stored.SenderID)
+
+		// A1 idle triggers redrive exactly once with the reconstructed Event carrier.
+		a1Rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+f.target.ID+"/status", map[string]any{
+			"activity": string(state.ActivityIdle),
+		})
+		require.Equal(t, http.StatusOK, a1Rec.Code, "body=%s", a1Rec.Body.String())
+
+		require.Eventually(t, func() bool {
+			return len(disp.getCalls()) == 1
+		}, 5*time.Second, 25*time.Millisecond, "ready-held trigger message must redrive once on A1 idle")
+
+		calls := disp.getCalls()
+		require.Len(t, calls, 1)
+		require.NotNil(t, calls[0].StructuredMessage)
+		assert.Equal(t, stored.ID, calls[0].StructuredMessage.StoredMessageID)
+		assert.Equal(t, "trigger", calls[0].StructuredMessage.Sender)
+		assert.Equal(t, "TRIGGER", calls[0].StructuredMessage.SenderID)
+		assert.Equal(t, messages.SystemCategoryTrigger, calls[0].StructuredMessage.Metadata["system_category"])
+		assert.NotEmpty(t, calls[0].StructuredMessage.Event, "redriven trigger message must carry reconstructed Event envelope")
+
+		after, err := f.store.GetMessage(ctx, stored.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchDispatched, after.DispatchState)
 	})
-	require.NoError(t, err, "trigger fire must fall back to buffered dispatch instead of failing")
-	assert.NotEqual(t, hubfire.FireStatusFailed, out.Status)
-	require.Len(t, f.disp.getMessageCalls(), 1, "trigger message must reach dispatcher exactly once")
-	assert.Equal(t, "trigger rowless poke", f.disp.getMessageCalls()[0].Message)
+
+	t.Run("duplicate_trigger_fire_id_returns_lease_lost_no_second_row", func(t *testing.T) {
+		f := newSchedWake(t, state.PhaseRunning)
+		ctx := context.Background()
+		enableExp := func(srv *Server, names ...string) {
+			var active []experiments.Experiment
+			want := make(map[string]bool, len(names))
+			for _, n := range names {
+				want[n] = true
+			}
+			for _, e := range experiments.Default().All() {
+				if want[e.Name] {
+					e.Default = true
+				}
+				active = append(active, e)
+			}
+			reg, rerr := experiments.NewRegistry(active, nil)
+			require.NoError(t, rerr)
+			srv.experiments = reg
+		}
+		enableExp(f.srv, conduitExperiment, experiments.ConduitDeliver)
+		f.srv.conduit.Store(&conduitRuntime{router: &router.Router{}})
+		t.Cleanup(func() { f.srv.conduit.Store(nil) })
+		require.True(t, f.srv.conduitDeliverEnabled(), "conduitDeliverEnabled must be true to exercise duplicate trigger_fire_id persistence")
+
+		attr := store.InitiatorAttribution{
+			AttributionVersion:      1,
+			AuthorizationRevision:   1,
+			InitiatorPrincipalKind:  store.DelegationPrincipalUser,
+			InitiatorPrincipalID:    DevUserID,
+			InitiatorCredentialKind: store.InitiatorCredentialKindSession,
+		}
+		tr, ev, fire, msgPayload := seedTriggerFireFixtures(t, f, "trig-dup-fire", nil, attr)
+
+		// Pre-seed a message row with the same TriggerFireID to simulate an ambiguous prior commit.
+		existing := &store.Message{
+			ID:            api.NewUUID(),
+			ProjectID:     f.target.ProjectID,
+			Sender:        "trigger",
+			SenderID:      "TRIGGER",
+			Recipient:     "agent:" + f.target.Slug,
+			RecipientID:   f.target.ID,
+			AgentID:       f.target.ID,
+			Msg:           "already persisted",
+			Type:          messages.TypeSystem,
+			Channel:       reservedTriggerChannel,
+			TriggerFireID: fire.ID,
+			DispatchState: store.MessageDispatchDispatched,
+			CreatedAt:     time.Now().UTC(),
+		}
+		require.NoError(t, f.store.CreateMessage(ctx, existing))
+
+		req := hubfire.FireRequest{
+			ProjectID: f.target.ProjectID,
+			Payload:   tr.ActionPayload,
+			Authority: hubfire.RecordedAuthority{
+				Attribution:    attr,
+				DefinitionKind: hubfire.DefinitionKindTrigger,
+				DefinitionID:   tr.ID,
+				FireID:         fire.ID,
+			},
+			Event: &hubfire.FireEvent{
+				ID:         ev.ID,
+				ProjectID:  ev.ProjectID,
+				SourceKind: ev.SourceKind,
+				SourceID:   ev.SourceID,
+				Type:       ev.Type,
+				Trigger:    &hubfire.FireTriggerRef{ID: tr.ID, Name: tr.Name},
+			},
+		}
+		out, err := f.srv.deliverMessageAction(ctx, req, &messageAuthorized{
+			agent:   f.target,
+			payload: msgPayload,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, hubfire.FireStatusLeaseLost, out.Status, "duplicate trigger_fire_id insert must return content-free FireStatusLeaseLost")
+		assert.Empty(t, out.Error)
+		assert.Empty(t, f.disp.getMessageCalls(), "duplicate insert must not dispatch")
+	})
+
+	t.Run("redrive_fails_closed_when_trigger_paused_without_mutating_fire", func(t *testing.T) {
+		f := newSchedWake(t, state.PhaseSuspended)
+		ctx := context.Background()
+		_, err := f.store.SetAgentRunID(ctx, f.target.ID, "run-trig-paused", nil)
+		require.NoError(t, err)
+		setIdleSuspendExperiment(t, f.srv, true)
+		awSuspendFor(t, f.store, f.target, state.SuspendReasonIdle)
+
+		attr := store.InitiatorAttribution{
+			AttributionVersion:      1,
+			AuthorizationRevision:   1,
+			InitiatorPrincipalKind:  store.DelegationPrincipalUser,
+			InitiatorPrincipalID:    DevUserID,
+			InitiatorCredentialKind: store.InitiatorCredentialKindSession,
+		}
+		tr, ev, fire, msgPayload := seedTriggerFireFixtures(t, f, "trig-paused-redrive", nil, attr)
+		markInitOnStart(f.store, f.target.ID)
+
+		req := hubfire.FireRequest{
+			ProjectID: f.target.ProjectID,
+			Payload:   tr.ActionPayload,
+			Authority: hubfire.RecordedAuthority{
+				Attribution:    attr,
+				DefinitionKind: hubfire.DefinitionKindTrigger,
+				DefinitionID:   tr.ID,
+				FireID:         fire.ID,
+			},
+			Event: &hubfire.FireEvent{
+				ID:         ev.ID,
+				ProjectID:  ev.ProjectID,
+				SourceKind: ev.SourceKind,
+				SourceID:   ev.SourceID,
+				Type:       ev.Type,
+				Trigger:    &hubfire.FireTriggerRef{ID: tr.ID, Name: tr.Name},
+			},
+		}
+		out, err := f.srv.deliverMessageAction(ctx, req, &messageAuthorized{
+			agent:   f.target,
+			payload: msgPayload,
+			wake:    true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, hubfire.FireStatusFired, out.Status)
+		require.NotEmpty(t, out.ResultRef)
+
+		// Pause the trigger while the message is held awaiting readiness.
+		tr.Status = store.TriggerStatusPaused
+		require.NoError(t, f.store.UpdateTrigger(ctx, tr, store.TriggerFieldMask{Status: true}, tr.AuthorizationRevision, true, nil))
+
+		a1Rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+f.target.ID+"/status", map[string]any{
+			"activity": string(state.ActivityIdle),
+		})
+		require.Equal(t, http.StatusOK, a1Rec.Code, "body=%s", a1Rec.Body.String())
+
+		require.Eventually(t, func() bool {
+			m, gerr := f.store.GetMessage(ctx, out.ResultRef)
+			return gerr == nil && m.DispatchState == store.MessageDispatchFailed
+		}, 5*time.Second, 25*time.Millisecond, "paused trigger must fail closed on message row")
+		assert.Empty(t, f.disp.getMessageCalls(), "paused trigger must never redrive")
+
+		// Terminal trigger_fires row must remain untouched.
+		gotFire, err := f.store.GetTriggerFire(ctx, fire.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.TriggerFireStatusFired, gotFire.Status)
+	})
+
+	t.Run("redrive_fails_closed_when_rule_proposals_flag_off_for_system_one_trigger", func(t *testing.T) {
+		f := newSchedWake(t, state.PhaseRunning)
+		ctx := context.Background()
+		_, err := f.store.SetAgentRunID(ctx, f.target.ID, "run-trig-s1-flag", nil)
+		require.NoError(t, err)
+		require.NoError(t, f.store.UpdateAgentStatus(ctx, f.target.ID, store.AgentStatusUpdate{
+			Phase:    string(state.PhaseRunning),
+			Activity: string(state.ActivityInitializing),
+		}))
+
+		author := &store.Agent{
+			ID:        api.NewUUID(),
+			Slug:      "trig-s1-author",
+			Name:      "Trigger S1 Author",
+			ProjectID: f.target.ProjectID,
+			OwnerID:   DevUserID,
+			Phase:     string(state.PhaseRunning),
+		}
+		require.NoError(t, f.store.CreateAgent(ctx, author))
+
+		attr := store.InitiatorAttribution{
+			AttributionVersion:      1,
+			AuthorizationRevision:   1,
+			InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+			InitiatorPrincipalID:    author.ID,
+			InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+		}
+		s1Rules := []store.TriggerMatchRule{{Dialect: "system_one", Expr: "when deploy fails"}}
+		tr, _, fire, _ := seedTriggerFireFixtures(t, f, "trig-s1-flag-off", s1Rules, attr)
+
+		senderProjID := tr.ProjectID
+		recipProjID := f.target.ProjectID
+		msg := &store.Message{
+			ID:                 api.NewUUID(),
+			ProjectID:          f.target.ProjectID,
+			Sender:             "trigger",
+			SenderID:           "TRIGGER",
+			SenderProjectID:    &senderProjID,
+			Recipient:          "agent:" + f.target.Slug,
+			RecipientID:        f.target.ID,
+			RecipientProjectID: &recipProjID,
+			AgentID:            f.target.ID,
+			Msg:                "s1 held message",
+			Type:               messages.TypeSystem,
+			Channel:            reservedTriggerChannel,
+			TriggerFireID:      fire.ID,
+			DispatchState:      store.MessageDispatchDispatched,
+			CreatedAt:          time.Now().UTC(),
+		}
+		require.NoError(t, f.store.CreateMessage(ctx, msg))
+		held, err := f.srv.holdMessageAwaitingReady(ctx, f.target, msg.ID, msg)
+		require.NoError(t, err)
+		require.True(t, held)
+
+		// hub.rule_proposals is OFF at release time: redrive must fail closed even
+		// though the trigger row is active and unchanged.
+		a1Rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+f.target.ID+"/status", map[string]any{
+			"activity": string(state.ActivityIdle),
+		})
+		require.Equal(t, http.StatusOK, a1Rec.Code, "body=%s", a1Rec.Body.String())
+
+		require.Eventually(t, func() bool {
+			m, gerr := f.store.GetMessage(ctx, msg.ID)
+			return gerr == nil && m.DispatchState == store.MessageDispatchFailed
+		}, 5*time.Second, 25*time.Millisecond, "system_one trigger with hub.rule_proposals off at release must fail closed")
+		assert.Empty(t, f.disp.getMessageCalls())
+	})
+
+	t.Run("reserved_trigger_channel_rejected_on_ingress", func(t *testing.T) {
+		assert.True(t, isReservedSchedulerChannel(reservedTriggerChannel))
+		assert.True(t, isReservedSchedulerChannel("TRIGGER"))
+	})
 }
 
 // TestReadyHold_ScheduledFire_SyncAutoWakeHook_ConduitOff_HoldsNotFailed

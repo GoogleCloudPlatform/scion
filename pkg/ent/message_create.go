@@ -496,6 +496,20 @@ func (_c *MessageCreate) SetNillableScheduledEventID(v *string) *MessageCreate {
 	return _c
 }
 
+// SetTriggerFireID sets the "trigger_fire_id" field.
+func (_c *MessageCreate) SetTriggerFireID(v string) *MessageCreate {
+	_c.mutation.SetTriggerFireID(v)
+	return _c
+}
+
+// SetNillableTriggerFireID sets the "trigger_fire_id" field if the given value is not nil.
+func (_c *MessageCreate) SetNillableTriggerFireID(v *string) *MessageCreate {
+	if v != nil {
+		_c.SetTriggerFireID(*v)
+	}
+	return _c
+}
+
 // SetCreated sets the "created" field.
 func (_c *MessageCreate) SetCreated(v time.Time) *MessageCreate {
 	_c.mutation.SetCreated(v)
@@ -682,6 +696,11 @@ func (_c *MessageCreate) check() error {
 			return &ValidationError{Name: "scheduled_event_id", err: fmt.Errorf(`ent: validator failed for field "Message.scheduled_event_id": %w`, err)}
 		}
 	}
+	if v, ok := _c.mutation.TriggerFireID(); ok {
+		if err := message.TriggerFireIDValidator(v); err != nil {
+			return &ValidationError{Name: "trigger_fire_id", err: fmt.Errorf(`ent: validator failed for field "Message.trigger_fire_id": %w`, err)}
+		}
+	}
 	if _, ok := _c.mutation.Created(); !ok {
 		return &ValidationError{Name: "created", err: errors.New(`ent: missing required field "Message.created"`)}
 	}
@@ -864,6 +883,10 @@ func (_c *MessageCreate) createSpec() (*Message, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.ScheduledEventID(); ok {
 		_spec.SetField(message.FieldScheduledEventID, field.TypeString, value)
 		_node.ScheduledEventID = &value
+	}
+	if value, ok := _c.mutation.TriggerFireID(); ok {
+		_spec.SetField(message.FieldTriggerFireID, field.TypeString, value)
+		_node.TriggerFireID = &value
 	}
 	if value, ok := _c.mutation.Created(); ok {
 		_spec.SetField(message.FieldCreated, field.TypeTime, value)
@@ -1450,6 +1473,9 @@ func (u *MessageUpsertOne) UpdateNewValues() *MessageUpsertOne {
 		}
 		if _, exists := u.create.mutation.ScheduledEventID(); exists {
 			s.SetIgnore(message.FieldScheduledEventID)
+		}
+		if _, exists := u.create.mutation.TriggerFireID(); exists {
+			s.SetIgnore(message.FieldTriggerFireID)
 		}
 		if _, exists := u.create.mutation.Created(); exists {
 			s.SetIgnore(message.FieldCreated)
@@ -2263,6 +2289,9 @@ func (u *MessageUpsertBulk) UpdateNewValues() *MessageUpsertBulk {
 			}
 			if _, exists := b.mutation.ScheduledEventID(); exists {
 				s.SetIgnore(message.FieldScheduledEventID)
+			}
+			if _, exists := b.mutation.TriggerFireID(); exists {
+				s.SetIgnore(message.FieldTriggerFireID)
 			}
 			if _, exists := b.mutation.Created(); exists {
 				s.SetIgnore(message.FieldCreated)

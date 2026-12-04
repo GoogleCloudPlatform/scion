@@ -235,6 +235,11 @@ func ScheduledEventID(v string) predicate.Message {
 	return predicate.Message(sql.FieldEQ(FieldScheduledEventID, v))
 }
 
+// TriggerFireID applies equality check predicate on the "trigger_fire_id" field. It's identical to TriggerFireIDEQ.
+func TriggerFireID(v string) predicate.Message {
+	return predicate.Message(sql.FieldEQ(FieldTriggerFireID, v))
+}
+
 // Created applies equality check predicate on the "created" field. It's identical to CreatedEQ.
 func Created(v time.Time) predicate.Message {
 	return predicate.Message(sql.FieldEQ(FieldCreated, v))
@@ -2278,6 +2283,81 @@ func ScheduledEventIDEqualFold(v string) predicate.Message {
 // ScheduledEventIDContainsFold applies the ContainsFold predicate on the "scheduled_event_id" field.
 func ScheduledEventIDContainsFold(v string) predicate.Message {
 	return predicate.Message(sql.FieldContainsFold(FieldScheduledEventID, v))
+}
+
+// TriggerFireIDEQ applies the EQ predicate on the "trigger_fire_id" field.
+func TriggerFireIDEQ(v string) predicate.Message {
+	return predicate.Message(sql.FieldEQ(FieldTriggerFireID, v))
+}
+
+// TriggerFireIDNEQ applies the NEQ predicate on the "trigger_fire_id" field.
+func TriggerFireIDNEQ(v string) predicate.Message {
+	return predicate.Message(sql.FieldNEQ(FieldTriggerFireID, v))
+}
+
+// TriggerFireIDIn applies the In predicate on the "trigger_fire_id" field.
+func TriggerFireIDIn(vs ...string) predicate.Message {
+	return predicate.Message(sql.FieldIn(FieldTriggerFireID, vs...))
+}
+
+// TriggerFireIDNotIn applies the NotIn predicate on the "trigger_fire_id" field.
+func TriggerFireIDNotIn(vs ...string) predicate.Message {
+	return predicate.Message(sql.FieldNotIn(FieldTriggerFireID, vs...))
+}
+
+// TriggerFireIDGT applies the GT predicate on the "trigger_fire_id" field.
+func TriggerFireIDGT(v string) predicate.Message {
+	return predicate.Message(sql.FieldGT(FieldTriggerFireID, v))
+}
+
+// TriggerFireIDGTE applies the GTE predicate on the "trigger_fire_id" field.
+func TriggerFireIDGTE(v string) predicate.Message {
+	return predicate.Message(sql.FieldGTE(FieldTriggerFireID, v))
+}
+
+// TriggerFireIDLT applies the LT predicate on the "trigger_fire_id" field.
+func TriggerFireIDLT(v string) predicate.Message {
+	return predicate.Message(sql.FieldLT(FieldTriggerFireID, v))
+}
+
+// TriggerFireIDLTE applies the LTE predicate on the "trigger_fire_id" field.
+func TriggerFireIDLTE(v string) predicate.Message {
+	return predicate.Message(sql.FieldLTE(FieldTriggerFireID, v))
+}
+
+// TriggerFireIDContains applies the Contains predicate on the "trigger_fire_id" field.
+func TriggerFireIDContains(v string) predicate.Message {
+	return predicate.Message(sql.FieldContains(FieldTriggerFireID, v))
+}
+
+// TriggerFireIDHasPrefix applies the HasPrefix predicate on the "trigger_fire_id" field.
+func TriggerFireIDHasPrefix(v string) predicate.Message {
+	return predicate.Message(sql.FieldHasPrefix(FieldTriggerFireID, v))
+}
+
+// TriggerFireIDHasSuffix applies the HasSuffix predicate on the "trigger_fire_id" field.
+func TriggerFireIDHasSuffix(v string) predicate.Message {
+	return predicate.Message(sql.FieldHasSuffix(FieldTriggerFireID, v))
+}
+
+// TriggerFireIDIsNil applies the IsNil predicate on the "trigger_fire_id" field.
+func TriggerFireIDIsNil() predicate.Message {
+	return predicate.Message(sql.FieldIsNull(FieldTriggerFireID))
+}
+
+// TriggerFireIDNotNil applies the NotNil predicate on the "trigger_fire_id" field.
+func TriggerFireIDNotNil() predicate.Message {
+	return predicate.Message(sql.FieldNotNull(FieldTriggerFireID))
+}
+
+// TriggerFireIDEqualFold applies the EqualFold predicate on the "trigger_fire_id" field.
+func TriggerFireIDEqualFold(v string) predicate.Message {
+	return predicate.Message(sql.FieldEqualFold(FieldTriggerFireID, v))
+}
+
+// TriggerFireIDContainsFold applies the ContainsFold predicate on the "trigger_fire_id" field.
+func TriggerFireIDContainsFold(v string) predicate.Message {
+	return predicate.Message(sql.FieldContainsFold(FieldTriggerFireID, v))
 }
 
 // CreatedEQ applies the EQ predicate on the "created" field.

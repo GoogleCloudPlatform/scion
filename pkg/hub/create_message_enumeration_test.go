@@ -103,6 +103,12 @@ func TestCreateMessageEnumeration(t *testing.T) {
 		// authority re-validation on re-drive.
 		"message_hold.go:persistScheduledMessageEvent": "Scheduled system messages are timer/cron-originated with no two-party conversation key",
 
+		// persistTriggerMessageEvent (ptone/scion#10417, visibility option A):
+		// trigger-defined message fires are event-originated system fires with
+		// no two-party human conversation; TriggerFireID records fire.ID for
+		// authority re-validation and Event envelope reconstruction on re-drive.
+		"message_hold.go:persistTriggerMessageEvent": "Trigger system messages are event-originated with no two-party conversation key",
+
 		// persistArtifactNoticeMessage (ptone/scion#10417, visibility option A):
 		// hub-authored artifact review, dismiss, and transfer notices are
 		// internal agent-delivery rows on reservedArtifactReviewChannel with no

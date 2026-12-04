@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/conduit/router"
 	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
@@ -2602,19 +2603,195 @@ func TestRuleAuthorDirect_Oracle_AuthorityBeforeDeliveryMarker(t *testing.T) {
 	})
 }
 
-// TestRuleAuthorDirect_Oracle_TriggerUsesPhaseANoRowStructuralPin pins sec I-1:
-// trigger-kind fires currently use Phase A no-row delivery (storeMsg == nil,
-// holdMsgID == ""), which is why the auto-wake hook's persist/hold-ordering
-// mutant (m3) and markFailed(storeMsg) mutant (m6) are strictly equivalent on
-// DefinitionKindTrigger today. If a future change enables store.Message row
-// persistence/holds for trigger fires, this pin fails loudly so dedicated
-// non-equivalent m3/m6 tests are added alongside that change.
-func TestRuleAuthorDirect_Oracle_TriggerUsesPhaseANoRowStructuralPin(t *testing.T) {
-	req := hubfire.FireRequest{
-		Authority: hubfire.RecordedAuthority{
-			DefinitionKind: hubfire.DefinitionKindTrigger,
-		},
+// TestRuleAuthorDirect_Oracle_TriggerPersistedRow_M3M6AndBeforeDelivery pins
+// sec I-1 / m3 / m6 now that DefinitionKindTrigger fires persist internal
+// Option A store.Message rows (ptone/scion#10417):
+//  1. BeforeDelivery runs strictly before CreateMessage on the held-row path
+//     (CAS failure => FireStatusLeaseLost, zero store.Message rows persisted).
+//  2. Inside withSyncAutoWakeHook, a post-auto-wake System One authority
+//     refusal runs BEFORE persisting/holding a new row when Conduit is off
+//     (m3: zero rows persisted on stillInit refusal) AND marks an already-
+//     persisted storeMsg failed when Conduit is on (m6).
+func TestRuleAuthorDirect_Oracle_TriggerPersistedRow_M3M6AndBeforeDelivery(t *testing.T) {
+	enableExtraExperiments := func(t *testing.T, srv *Server, names ...string) {
+		t.Helper()
+		want := make(map[string]bool, len(names))
+		for _, n := range names {
+			want[n] = true
+		}
+		var active []experiments.Experiment
+		for _, e := range srv.experiments.All() {
+			if want[e.Name] {
+				e.Default = true
+			}
+			active = append(active, e)
+		}
+		reg, err := experiments.NewRegistry(active, nil)
+		require.NoError(t, err)
+		srv.experiments = reg
 	}
-	assert.True(t, DispatchedEventUsesPhaseANoRow(req),
-		"DefinitionKindTrigger fires must use Phase A no-row; if flipping to persisted rows, add m3/m6 tests covering stillInit holds and markFailed(storeMsg)")
+
+	t.Run("before_delivery_failure_persists_zero_rows", func(t *testing.T) {
+		f := setupRuleAuthorDirectOracleFixture(t)
+		ctx := context.Background()
+		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+		enableExtraExperiments(t, f.srv, conduitExperiment, experiments.ConduitDeliver)
+		f.srv.conduit.Store(&conduitRuntime{router: &router.Router{}})
+		t.Cleanup(func() { f.srv.conduit.Store(nil) })
+		require.True(t, f.srv.conduitDeliverEnabled())
+
+		ag, agIdent, _ := f.newAuthoringAgent(t, "m3-bd", []string{"trigger.create", "rule.author_direct"})
+		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		require.NoError(t, err)
+
+		payloadBytes, err := json.Marshal(MessageEventPayload{
+			AgentID: f.targetAgent.ID,
+			Message: "should not persist on lease lost",
+		})
+		require.NoError(t, err)
+		fireID := uuid.NewString()
+		var bdCalls atomic.Int32
+		req := hubfire.FireRequest{
+			ProjectID: f.projectID,
+			Payload:   string(payloadBytes),
+			Authority: hubfire.RecordedAuthority{
+				Attribution: store.InitiatorAttribution{
+					AttributionVersion:      1,
+					AuthorizationRevision:   1,
+					InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+					InitiatorPrincipalID:    ag.ID,
+					InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+				},
+				Ceiling:        ceiling,
+				DefinitionKind: hubfire.DefinitionKindTrigger,
+				DefinitionID:   uuid.NewString(),
+				FireID:         fireID,
+			},
+			Event: &hubfire.FireEvent{
+				ID:         uuid.NewString(),
+				ProjectID:  f.projectID,
+				SourceKind: store.TriggerSourceKindWebhook,
+				SourceID:   f.endpoint.ID,
+				Type:       "webhook.received",
+				Trigger: &hubfire.FireTriggerRef{
+					ID:                    uuid.NewString(),
+					Name:                  "m3-bd-trig",
+					HasSystemOne:          true,
+					RuleProposalsSnapshot: true,
+				},
+			},
+			BeforeDelivery: func(context.Context) error {
+				bdCalls.Add(1)
+				return errors.New("lease lost")
+			},
+		}
+		out, err := f.srv.deliverMessageAction(ctx, req, &messageAuthorized{
+			agent:   f.targetAgent,
+			payload: MessageEventPayload{AgentID: f.targetAgent.ID, Message: "should not persist on lease lost"},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, hubfire.FireStatusLeaseLost, out.Status)
+		assert.Equal(t, int32(1), bdCalls.Load())
+
+		msgs, lErr := f.store.ListMessages(ctx, store.MessageFilter{
+			RecipientID: f.targetAgent.ID,
+			Channel:     reservedTriggerChannel,
+		}, store.ListOptions{Limit: 10})
+		require.NoError(t, lErr)
+		assert.Empty(t, msgs.Items, "BeforeDelivery failure must persist zero trigger message rows")
+	})
+
+	t.Run("m6_post_autowake_refusal_marks_persisted_trigger_row_failed", func(t *testing.T) {
+		f := setupRuleAuthorDirectOracleFixture(t)
+		ctx := context.Background()
+		setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, true)
+		enableExtraExperiments(t, f.srv, experiments.IdleSuspend, conduitExperiment, experiments.ConduitDeliver)
+		f.srv.conduit.Store(&conduitRuntime{router: &router.Router{}})
+		t.Cleanup(func() { f.srv.conduit.Store(nil) })
+		require.True(t, f.srv.conduitDeliverEnabled())
+
+		broker := &store.RuntimeBroker{
+			ID:     tid("rad-m6-aw-broker"),
+			Name:   "rad-m6-aw-broker",
+			Slug:   "rad-m6-aw-broker",
+			Status: store.BrokerStatusOnline,
+		}
+		require.NoError(t, f.store.CreateRuntimeBroker(ctx, broker))
+		f.targetAgent.RuntimeBrokerID = broker.ID
+		require.NoError(t, f.store.UpdateAgent(ctx, f.targetAgent))
+
+		ag, agIdent, _ := f.newAuthoringAgent(t, "m6-aw", []string{"trigger.create", "rule.author_direct"})
+		ceiling, _, err := f.srv.authzService.sourceEffectCeiling(ctx, agIdent)
+		require.NoError(t, err)
+
+		// First dispatch fails with container-not-running while agent is
+		// idle-suspended, entering withSyncAutoWakeHook; during DispatchAgentStart,
+		// revoke hub.rule_proposals so the post-auto-wake re-check refuses.
+		disp := &syncAutoWakeHookDispatcher{}
+		disp.failFirst.Store(true)
+		disp.onFirstFail = func() {
+			awSuspendFor(t, f.store, f.targetAgent, state.SuspendReasonIdle)
+		}
+		disp.onStart = func() {
+			setRuleAuthorDirectOracleExperiments(t, f.srv, true, true, false)
+			enableExtraExperiments(t, f.srv, experiments.IdleSuspend, conduitExperiment, experiments.ConduitDeliver)
+			_ = f.store.UpdateAgentStatus(ctx, f.targetAgent.ID, store.AgentStatusUpdate{
+				Phase:    string(state.PhaseRunning),
+				Activity: string(state.ActivityIdle),
+			})
+		}
+		f.srv.SetDispatcher(disp)
+
+		payloadBytes, err := json.Marshal(MessageEventPayload{
+			AgentID: f.targetAgent.ID,
+			Message: "m6 post-autowake refused trigger",
+		})
+		require.NoError(t, err)
+		fireID := uuid.NewString()
+		req := hubfire.FireRequest{
+			ProjectID: f.projectID,
+			Payload:   string(payloadBytes),
+			Authority: hubfire.RecordedAuthority{
+				Attribution: store.InitiatorAttribution{
+					AttributionVersion:      1,
+					AuthorizationRevision:   1,
+					InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+					InitiatorPrincipalID:    ag.ID,
+					InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+				},
+				Ceiling:        ceiling,
+				DefinitionKind: hubfire.DefinitionKindTrigger,
+				DefinitionID:   uuid.NewString(),
+				FireID:         fireID,
+			},
+			Event: &hubfire.FireEvent{
+				ID:         uuid.NewString(),
+				ProjectID:  f.projectID,
+				SourceKind: store.TriggerSourceKindWebhook,
+				SourceID:   f.endpoint.ID,
+				Type:       "webhook.received",
+				Trigger: &hubfire.FireTriggerRef{
+					ID:                    uuid.NewString(),
+					Name:                  "m6-aw-trig",
+					HasSystemOne:          true,
+					RuleProposalsSnapshot: true,
+				},
+			},
+		}
+		out, err := f.srv.deliverMessageAction(ctx, req, &messageAuthorized{
+			agent:   f.targetAgent,
+			payload: MessageEventPayload{AgentID: f.targetAgent.ID, Message: "m6 post-autowake refused trigger"},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, hubfire.FireStatusRefused, out.Status)
+		assert.Equal(t, trigger.ErrFireRecordedAuthorityRefused, out.Error)
+
+		msgs, lErr := f.store.ListMessages(ctx, store.MessageFilter{
+			RecipientID: f.targetAgent.ID,
+			Channel:     reservedTriggerChannel,
+		}, store.ListOptions{Limit: 10})
+		require.NoError(t, lErr)
+		require.Len(t, msgs.Items, 1)
+		assert.Equal(t, store.MessageDispatchFailed, msgs.Items[0].DispatchState, "m6: persisted trigger row must be marked failed on post-autowake authority refusal")
+	})
 }

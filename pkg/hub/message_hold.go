@@ -23,14 +23,20 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// reservedSchedulerChannel is the internal channel value stamped exclusively by
-// persistScheduledMessageEvent. External/client/agent/broker callers are never
-// allowed to set it (REQ-1 defense-in-depth alongside ScheduledEventID).
-const reservedSchedulerChannel = "scheduler"
+// reservedSchedulerChannel and reservedTriggerChannel are the internal channel
+// values stamped exclusively by persistScheduledMessageEvent and
+// persistTriggerMessageEvent. External/client/agent/broker callers are never
+// allowed to set them (REQ-1 defense-in-depth alongside ScheduledEventID /
+// TriggerFireID).
+const (
+	reservedSchedulerChannel = "scheduler"
+	reservedTriggerChannel   = "trigger"
+)
 
 // reservedArtifactReviewChannel, artifactNoticeSender, and artifactNoticeSenderID
 // are the immutable hub-only provenance tuple stamped exclusively by
@@ -49,13 +55,15 @@ const (
 const holdFailReasonPrepareFailed = "message hold check failed"
 
 var (
-	errHoldPrepareFailed = errors.New(holdFailReasonPrepareFailed)
-	errHeldAfterAutoWake = errors.New("message held awaiting session after auto-wake")
+	errHoldPrepareFailed           = errors.New(holdFailReasonPrepareFailed)
+	errHeldAfterAutoWake           = errors.New("message held awaiting session after auto-wake")
+	errDispatchedEventDuplicateRow = errors.New("dispatched event message already persisted for fire")
 )
 
 func isReservedSchedulerChannel(ch string) bool {
 	trimmed := strings.TrimSpace(ch)
 	return strings.EqualFold(trimmed, reservedSchedulerChannel) ||
+		strings.EqualFold(trimmed, reservedTriggerChannel) ||
 		strings.EqualFold(trimmed, reservedArtifactReviewChannel)
 }
 
@@ -343,6 +351,75 @@ func (s *Server) persistScheduledMessageEvent(
 	}
 	if err := s.store.CreateMessage(ctx, storeMsg); err != nil {
 		return nil, fmt.Errorf("failed to persist scheduled message: %w", err)
+	}
+	structuredMsg.StoredMessageID = storeMsg.ID
+	return storeMsg, nil
+}
+
+// persistDispatchedMessageEvent persists a store.Message row for either a
+// scheduled or trigger-defined "message" fire. Named source-neutrally so
+// action_message.go satisfies TestFireCoreContainment.
+func (s *Server) persistDispatchedMessageEvent(
+	ctx context.Context,
+	req hubfire.FireRequest,
+	agent *store.Agent,
+	payload MessageEventPayload,
+	structuredMsg *messages.StructuredMessage,
+) (*store.Message, error) {
+	if req.Authority.DefinitionKind == hubfire.DefinitionKindTrigger {
+		return s.persistTriggerMessageEvent(ctx, req.ProjectID, req.Authority.FireID, agent, payload, structuredMsg)
+	}
+	return s.persistScheduledMessageEvent(ctx, req.ProjectID, req.Authority.FireID, agent, payload, structuredMsg)
+}
+
+// persistTriggerMessageEvent persists an internal Option A store.Message row
+// for a trigger-defined "message" fire so it participates in Phase 2A's durable
+// hold_kind=ready hold and redrive (ptone/scion#10417). A unique-constraint
+// violation on messages.trigger_fire_id is wrapped with
+// errDispatchedEventDuplicateRow so action_message.go maps it to content-free
+// FireStatusLeaseLost without creating a second row.
+func (s *Server) persistTriggerMessageEvent(
+	ctx context.Context,
+	projectID string,
+	triggerFireID string,
+	agent *store.Agent,
+	payload MessageEventPayload,
+	structuredMsg *messages.StructuredMessage,
+) (*store.Message, error) {
+	createdAt := time.Now().UTC()
+	senderProjID := projectID
+	recipProjID := agent.ProjectID
+	sender := structuredMsg.Sender
+	senderID := structuredMsg.SenderID
+	if sender == "" || sender == "scheduler" {
+		sender = "trigger"
+		senderID = "TRIGGER"
+		structuredMsg.Sender = sender
+		structuredMsg.SenderID = senderID
+	}
+	storeMsg := &store.Message{
+		ID:                 api.NewUUID(),
+		ProjectID:          agent.ProjectID,
+		Sender:             sender,
+		SenderID:           senderID,
+		SenderProjectID:    &senderProjID,
+		Recipient:          structuredMsg.Recipient,
+		RecipientID:        agent.ID,
+		RecipientProjectID: &recipProjID,
+		Msg:                payload.Message,
+		Type:               structuredMsg.Type,
+		Urgent:             payload.Interrupt,
+		AgentID:            agent.ID,
+		Channel:            reservedTriggerChannel,
+		TriggerFireID:      triggerFireID,
+		DispatchState:      store.MessageDispatchDispatched,
+		CreatedAt:          createdAt,
+	}
+	if err := s.store.CreateMessage(ctx, storeMsg); err != nil {
+		if errors.Is(err, store.ErrAlreadyExists) {
+			return nil, fmt.Errorf("%w: %w", errDispatchedEventDuplicateRow, err)
+		}
+		return nil, fmt.Errorf("failed to persist trigger message: %w", err)
 	}
 	structuredMsg.StoredMessageID = storeMsg.ID
 	return storeMsg, nil

@@ -80161,6 +80161,7 @@ type MessageMutation struct {
 	authorizing_user_id     *string
 	delegation_grant_id     *string
 	scheduled_event_id      *string
+	trigger_fire_id         *string
 	created                 *time.Time
 	clearedFields           map[string]struct{}
 	done                    bool
@@ -81914,6 +81915,55 @@ func (m *MessageMutation) ResetScheduledEventID() {
 	delete(m.clearedFields, message.FieldScheduledEventID)
 }
 
+// SetTriggerFireID sets the "trigger_fire_id" field.
+func (m *MessageMutation) SetTriggerFireID(s string) {
+	m.trigger_fire_id = &s
+}
+
+// TriggerFireID returns the value of the "trigger_fire_id" field in the mutation.
+func (m *MessageMutation) TriggerFireID() (r string, exists bool) {
+	v := m.trigger_fire_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTriggerFireID returns the old "trigger_fire_id" field's value of the Message entity.
+// If the Message object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MessageMutation) OldTriggerFireID(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTriggerFireID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTriggerFireID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTriggerFireID: %w", err)
+	}
+	return oldValue.TriggerFireID, nil
+}
+
+// ClearTriggerFireID clears the value of the "trigger_fire_id" field.
+func (m *MessageMutation) ClearTriggerFireID() {
+	m.trigger_fire_id = nil
+	m.clearedFields[message.FieldTriggerFireID] = struct{}{}
+}
+
+// TriggerFireIDCleared returns if the "trigger_fire_id" field was cleared in this mutation.
+func (m *MessageMutation) TriggerFireIDCleared() bool {
+	_, ok := m.clearedFields[message.FieldTriggerFireID]
+	return ok
+}
+
+// ResetTriggerFireID resets all changes to the "trigger_fire_id" field.
+func (m *MessageMutation) ResetTriggerFireID() {
+	m.trigger_fire_id = nil
+	delete(m.clearedFields, message.FieldTriggerFireID)
+}
+
 // SetCreated sets the "created" field.
 func (m *MessageMutation) SetCreated(t time.Time) {
 	m.created = &t
@@ -81984,7 +82034,7 @@ func (m *MessageMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *MessageMutation) Fields() []string {
-	fields := make([]string, 0, 37)
+	fields := make([]string, 0, 38)
 	if m.project_id != nil {
 		fields = append(fields, message.FieldProjectID)
 	}
@@ -82093,6 +82143,9 @@ func (m *MessageMutation) Fields() []string {
 	if m.scheduled_event_id != nil {
 		fields = append(fields, message.FieldScheduledEventID)
 	}
+	if m.trigger_fire_id != nil {
+		fields = append(fields, message.FieldTriggerFireID)
+	}
 	if m.created != nil {
 		fields = append(fields, message.FieldCreated)
 	}
@@ -82176,6 +82229,8 @@ func (m *MessageMutation) Field(name string) (ent.Value, bool) {
 		return m.DelegationGrantID()
 	case message.FieldScheduledEventID:
 		return m.ScheduledEventID()
+	case message.FieldTriggerFireID:
+		return m.TriggerFireID()
 	case message.FieldCreated:
 		return m.Created()
 	}
@@ -82259,6 +82314,8 @@ func (m *MessageMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldDelegationGrantID(ctx)
 	case message.FieldScheduledEventID:
 		return m.OldScheduledEventID(ctx)
+	case message.FieldTriggerFireID:
+		return m.OldTriggerFireID(ctx)
 	case message.FieldCreated:
 		return m.OldCreated(ctx)
 	}
@@ -82522,6 +82579,13 @@ func (m *MessageMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetScheduledEventID(v)
 		return nil
+	case message.FieldTriggerFireID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTriggerFireID(v)
+		return nil
 	case message.FieldCreated:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -82649,6 +82713,9 @@ func (m *MessageMutation) ClearedFields() []string {
 	if m.FieldCleared(message.FieldScheduledEventID) {
 		fields = append(fields, message.FieldScheduledEventID)
 	}
+	if m.FieldCleared(message.FieldTriggerFireID) {
+		fields = append(fields, message.FieldTriggerFireID)
+	}
 	return fields
 }
 
@@ -82737,6 +82804,9 @@ func (m *MessageMutation) ClearField(name string) error {
 		return nil
 	case message.FieldScheduledEventID:
 		m.ClearScheduledEventID()
+		return nil
+	case message.FieldTriggerFireID:
+		m.ClearTriggerFireID()
 		return nil
 	}
 	return fmt.Errorf("unknown Message nullable field %s", name)
@@ -82853,6 +82923,9 @@ func (m *MessageMutation) ResetField(name string) error {
 		return nil
 	case message.FieldScheduledEventID:
 		m.ResetScheduledEventID()
+		return nil
+	case message.FieldTriggerFireID:
+		m.ResetTriggerFireID()
 		return nil
 	case message.FieldCreated:
 		m.ResetCreated()

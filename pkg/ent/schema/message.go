@@ -211,6 +211,16 @@ func (Message) Fields() []ent.Field {
 			Nillable().
 			Immutable().
 			MaxLen(64),
+		// trigger_fire_id records the server-derived TriggerFire ID for a
+		// message persisted by a trigger-defined message fire
+		// (ptone/scion#10417). Nullable: every non-trigger message leaves it
+		// NULL. Immutable and omitted from JSON so client-supplied fields can
+		// never select trigger-authority re-validation.
+		field.String("trigger_fire_id").
+			Optional().
+			Nillable().
+			Immutable().
+			MaxLen(64),
 		field.Time("created").
 			Default(time.Now).
 			Immutable(),
@@ -325,6 +335,13 @@ func (Message) Indexes() []ent.Index {
 		index.Fields("fanout_primary_id").
 			StorageKey("message_fanout_primary_id").
 			Annotations(entsql.IndexWhere("fanout_primary_id IS NOT NULL")),
+		// Enforce at-most-one message row per trigger fire (ptone/scion#10417).
+		// Partial on non-NULL so non-trigger rows and older binaries writing
+		// NULL never collide (additive-only, no DowngradeFloor bump).
+		index.Fields("trigger_fire_id").
+			StorageKey("message_trigger_fire_id_unique").
+			Unique().
+			Annotations(entsql.IndexWhere("trigger_fire_id IS NOT NULL")),
 	}
 }
 
