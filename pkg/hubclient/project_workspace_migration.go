@@ -146,8 +146,8 @@ func (s *projectService) StartWorkspaceMigration(ctx context.Context, projectID 
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusConflict {
-		defer resp.Body.Close()
 		body, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
 		if readErr != nil {
 			return nil, fmt.Errorf("failed to read conflict response: %w", readErr)
 		}
