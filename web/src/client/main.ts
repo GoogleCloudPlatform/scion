@@ -109,11 +109,14 @@ const TZ_LOAD_BUDGET_MS = 1500;
   }
 }
 
-// Import Shoelace base path config (needed for icons).
-// Icons are copied to public/shoelace/ by scripts/copy-shoelace-icons.mjs
-// so they are available under both the Vite dev server and the Go server.
+// Import Shoelace base path config (needed for icons) and install the Trusted
+// Types-safe `<sl-icon>` resolver. ES imports are hoisted above statements, so
+// both calls run after all module imports evaluate (and before the first Lit
+// render).
 import { setBasePath } from '@shoelace-style/shoelace/dist/utilities/base-path.js';
+import { installTrustedShoelaceIcons } from './shoelace-trusted-icons.js';
 setBasePath('/shoelace');
+installTrustedShoelaceIcons();
 
 // Explicitly import all Shoelace components used in the app. This is the
 // only place Shoelace components are registered: the SPA shell loads no CDN

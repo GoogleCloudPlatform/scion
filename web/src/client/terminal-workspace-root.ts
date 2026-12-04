@@ -55,6 +55,12 @@ import {
 } from './test-infra-status.js';
 import { noteShownEntry } from './navigation.js';
 
+function createSlIcon(name: string): HTMLElement {
+  const icon = document.createElement('sl-icon');
+  icon.setAttribute('name', name);
+  return icon;
+}
+
 interface RailEntry {
   session: TerminalSession;
   state: TerminalSessionState;
@@ -1868,14 +1874,14 @@ export class TerminalWorkspaceRoot {
 
     this.bulkReconnect.type = 'button';
     this.bulkReconnect.className = 'terminal-bulk-action terminal-bulk-reconnect';
-    this.bulkReconnect.innerHTML = '<sl-icon name="arrow-repeat"></sl-icon>';
+    this.bulkReconnect.replaceChildren(createSlIcon('arrow-repeat'));
     this.bulkReconnect.addEventListener('click', () => {
       if (!isBulkActionDisabled(this.bulkReconnect)) this.reconnectAll();
     });
 
     this.bulkRemove.type = 'button';
     this.bulkRemove.className = 'terminal-bulk-action terminal-bulk-remove';
-    this.bulkRemove.innerHTML = '<sl-icon name="trash"></sl-icon>';
+    this.bulkRemove.replaceChildren(createSlIcon('trash'));
     this.bulkRemove.addEventListener('click', () => {
       if (!isBulkActionDisabled(this.bulkRemove)) void this.removeAllInactive();
     });
@@ -2115,7 +2121,7 @@ export class TerminalWorkspaceRoot {
     reconnect.setAttribute('aria-label', `Reconnect ${agentName}`);
     reconnect.dataset.railFocusId = `${entry.state.key}:reconnect`;
     reconnect.title = 'Reconnect';
-    reconnect.innerHTML = '<sl-icon name="arrow-clockwise"></sl-icon>';
+    reconnect.replaceChildren(createSlIcon('arrow-clockwise'));
     reconnect.disabled = !canReconnectEntry(entry);
     reconnect.addEventListener('click', (event) => {
       event.stopPropagation();
@@ -2127,7 +2133,7 @@ export class TerminalWorkspaceRoot {
     close.setAttribute('aria-label', `Close ${agentName}`);
     close.dataset.railFocusId = `${entry.state.key}:close`;
     close.title = 'Close';
-    close.innerHTML = '<sl-icon name="x-circle"></sl-icon>';
+    close.replaceChildren(createSlIcon('x-circle'));
     close.addEventListener('click', (event) => {
       event.stopPropagation();
       this.removeEntry(entry);
@@ -2156,7 +2162,7 @@ export class TerminalWorkspaceRoot {
     placeBtn.setAttribute('aria-label', `Place ${agentName} in pane`);
     placeBtn.dataset.railFocusId = `${entry.state.key}:place`;
     placeBtn.title = 'Place in pane…';
-    placeBtn.innerHTML = '<sl-icon name="grid"></sl-icon>';
+    placeBtn.replaceChildren(createSlIcon('grid'));
     placeBtn.addEventListener('click', (event) => {
       event.stopPropagation();
       this.openPlaceMenu(entry.state.key, agentName, placeBtn);
