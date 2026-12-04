@@ -820,13 +820,20 @@ func TestJiraTransientSiteConfigErrors(t *testing.T) {
 				},
 			}
 		})
-		ops := NewOperationalSettings(hooks, emptyKoanf(), emptyKoanf())
-		srv.SetOperationalSettings(ops)
-		setExperimentOverrides(t, srv, map[string]bool{
-			experiments.Triggers:        true,
-			experiments.JiraIntegration: true,
-			experiments.JiraTriggers:    true,
+		expRaw, err := json.Marshal(map[string]map[string]bool{
+			"overrides": {
+				experiments.Triggers:        true,
+				experiments.JiraIntegration: true,
+				experiments.JiraTriggers:    true,
+			},
 		})
+		require.NoError(t, err)
+		_, err = rawStore.UpsertHubSetting(ctx, "experiments", json.RawMessage(expRaw), "test", -1, "managed")
+		require.NoError(t, err)
+		ops := NewOperationalSettings(hooks, emptyKoanf(), emptyKoanf())
+		_, err = ops.Refresh(ctx)
+		require.NoError(t, err)
+		srv.SetOperationalSettings(ops)
 		require.NoError(t, srv.setHubSecret(ctx, JiraSecretWebhookSecret, testJiraWebhookSecret, "Jira webhook signing secret", "admin"))
 
 		asa := &store.JiraServiceAccount{
@@ -847,7 +854,7 @@ func TestJiraTransientSiteConfigErrors(t *testing.T) {
 			AccessLevel:      store.JiraAccessLevelReadWrite,
 			TriggersEnabled:  true,
 		}))
-		_, err := rawStore.MutateJiraProjectLink(ctx, proj.ID, store.JiraProjectLinkMutation{
+		_, err = rawStore.MutateJiraProjectLink(ctx, proj.ID, store.JiraProjectLinkMutation{
 			Kind:                     store.JiraLinkMutationBind,
 			ExpectedServiceAccountID: asa.ID,
 			Binding: &store.JiraProjectBinding{
