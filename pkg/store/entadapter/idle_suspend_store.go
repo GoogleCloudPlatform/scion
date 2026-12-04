@@ -279,8 +279,20 @@ func checkIdleSuspendRecord(row *ent.Agent, claimUntil, now time.Time, expired b
 	if row.DeletedAt != nil || store.DeletionHoldsRow(row.DeletionState, row.DeletionLeaseAt, now) {
 		return false
 	}
-	if !claimEligible(row) || heldClaimError(row) != nil {
+	if !claimEligible(row) {
 		return false
+	}
+	if heldClaimError(row) != nil {
+		// Recovery (expired == true) has no superseded start claim ID to
+		// release, and idle claims never claim a row with a held start claim.
+		// A live stalled auto-suspend commit may still hold the superseded
+		// start claim that its worker captured before claiming and will
+		// release immediately after committing and revoking grants; any newer
+		// start claim preempts by clearing idle_suspend_claim_until and
+		// setting run_intent=running.
+		if expired || entAgentToStore(row).EffectiveAutoSuspendClaimReason() != state.SuspendReasonStalled {
+			return false
+		}
 	}
 	if row.IdleSuspendClaimUntil == nil || !claimTime(*row.IdleSuspendClaimUntil).Equal(claimTime(claimUntil)) {
 		return false
@@ -412,7 +424,7 @@ func checkStalledSuspendRow(row *ent.Agent, cond store.StalledSuspendCondition, 
 			Attrs:     []any{"reincarnation_state", row.ReincarnationState},
 		}
 	}
-	if heldClaimError(row) != nil {
+	if heldClaimError(row) != nil && (cond.AllowedStartClaimID == "" || row.StartClaimID == nil || *row.StartClaimID != cond.AllowedStartClaimID) {
 		return &store.IdleSuspendPreconditionError{
 			Predicate: "start_claim_held",
 			Attrs: []any{

@@ -7257,6 +7257,7 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 		stalledCond := store.StalledSuspendCondition{
 			RunID:                    agent.RunID,
 			ClaimTTL:                 idleSuspendClaimLease(),
+			AllowedStartClaimID:      supersedes,
 			RequireSuspendPolicyAuto: s.experimentEnabled(experiments.NeverSuspend),
 		}
 		priorIntent, intentAt, claimUntil, err = s.claimStalledSuspend(ctx, agent, stalledCond)

@@ -1620,4 +1620,76 @@ func TestAgentStore_ClaimStalledSuspend_AndDeliveryHandshake(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, newUntil.After(time.Now()))
 	})
+
+	t.Run("held start claim allowed only when AllowedStartClaimID matches and live commit succeeds", func(t *testing.T) {
+		a := makeStalled("stalled-held-start-claim")
+		claim, err := s.ClaimAgentStart(ctx, a.ID, "hub-run", store.StartClaimUser, "", time.Minute)
+		require.NoError(t, err)
+		require.NotEmpty(t, claim.ID)
+
+		// Without AllowedStartClaimID, a held start claim is rejected.
+		_, _, _, err = s.ClaimStalledSuspend(ctx, a.ID, store.StalledSuspendCondition{
+			RunID:    a.RunID,
+			ClaimTTL: 30 * time.Second,
+		})
+		require.ErrorIs(t, err, store.ErrIdleSuspendPrecondition)
+		var preErr *store.IdleSuspendPreconditionError
+		require.True(t, errors.As(err, &preErr))
+		assert.Equal(t, "start_claim_held", preErr.Predicate)
+
+		// With a mismatched AllowedStartClaimID, the held start claim is rejected.
+		_, _, _, err = s.ClaimStalledSuspend(ctx, a.ID, store.StalledSuspendCondition{
+			RunID:               a.RunID,
+			ClaimTTL:            30 * time.Second,
+			AllowedStartClaimID: "different-claim-id",
+		})
+		require.ErrorIs(t, err, store.ErrIdleSuspendPrecondition)
+		preErr = nil
+		require.True(t, errors.As(err, &preErr))
+		assert.Equal(t, "start_claim_held", preErr.Predicate)
+
+		// With matching AllowedStartClaimID, ClaimStalledSuspend succeeds.
+		_, intentAt, claimUntil, err := s.ClaimStalledSuspend(ctx, a.ID, store.StalledSuspendCondition{
+			RunID:               a.RunID,
+			ClaimTTL:            30 * time.Second,
+			AllowedStartClaimID: claim.ID,
+		})
+		require.NoError(t, err)
+
+		// Recovery (expired) still refuses a row holding a start claim, even
+		// when phase is already stopped.
+		expiredAt := time.Now().UTC().Add(-time.Second)
+		require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).
+			SetPhase(string(state.PhaseStopped)).
+			SetIdleSuspendClaimUntil(expiredAt).
+			Exec(ctx))
+		err = s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+			IfRunID:              a.RunID,
+			IfIdleSuspendRecover: &expiredAt,
+			Phase:                string(state.PhaseSuspended),
+			ContainerStatus:      "stopped",
+			SuspendReason:        string(state.SuspendReasonStalled),
+		})
+		require.ErrorIs(t, err, store.ErrIdleSuspendPrecondition)
+
+		// Restore live claim lease and running phase, and verify live stalled
+		// commit succeeds while the superseded start claim is held, and
+		// ReleaseSupersededStart subsequently releases it.
+		require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).
+			SetPhase(string(state.PhaseRunning)).
+			SetIdleSuspendClaimUntil(claimUntil).
+			Exec(ctx))
+		err = s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+			IfRunID:             a.RunID,
+			IfIdleSuspendCommit: &claimUntil,
+			Phase:               string(state.PhaseSuspended),
+			ContainerStatus:     "stopped",
+			SuspendReason:       string(state.SuspendReasonStalled),
+		})
+		require.NoError(t, err)
+
+		released, err := s.ReleaseSupersededStart(ctx, a.ID, claim.ID, intentAt)
+		require.NoError(t, err)
+		assert.True(t, released)
+	})
 }

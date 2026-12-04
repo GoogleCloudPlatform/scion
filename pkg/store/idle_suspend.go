@@ -80,6 +80,12 @@ type IdleSuspendCondition struct {
 type StalledSuspendCondition struct {
 	RunID    string
 	ClaimTTL time.Duration
+	// AllowedStartClaimID, when non-empty, permits ClaimStalledSuspend to
+	// proceed when the row holds that exact start claim ID (captured by the
+	// caller as the superseded claim to release via ReleaseSupersededStart
+	// after recording suspension and revoking delegation grants). Any other
+	// held start claim is still refused with start_claim_held.
+	AllowedStartClaimID string
 	// RequireSuspendPolicyAuto, when true (lifecycle.never_suspend is on),
 	// makes ClaimStalledSuspend exempt a row whose suspend_policy is "never".
 	RequireSuspendPolicyAuto bool
