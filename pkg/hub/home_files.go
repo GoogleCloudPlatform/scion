@@ -61,7 +61,10 @@ func agentHomeFilesPending(agent *store.Agent) bool {
 // mergeDispatchedAppliedConfig copies src.AppliedConfig onto dst without
 // allowing a stale in-memory src (with HomeFilesPending=true) to resurrect
 // CreateInputs.HomeFilesPending after the stored row (dst) has already cleared
-// it (for example via an early async launch report).
+// it (for example via an early async launch report), and without carrying
+// Workspace, GitClone, or Branch from the stale dispatch snapshot over the
+// freshly read row (a workspace migration may have committed while dispatch
+// was in flight).
 func mergeDispatchedAppliedConfig(dst, src *store.Agent) {
 	if src.AppliedConfig == nil {
 		return
@@ -72,6 +75,24 @@ func mergeDispatchedAppliedConfig(dst, src *store.Agent) {
 		ci := *copiedCfg.CreateInputs
 		ci.HomeFilesPending = false
 		copiedCfg.CreateInputs = &ci
+	}
+	if dst.AppliedConfig != nil {
+		copiedCfg.Workspace = dst.AppliedConfig.Workspace
+		copiedCfg.Branch = dst.AppliedConfig.Branch
+		if dst.AppliedConfig.GitClone != nil {
+			gc := *dst.AppliedConfig.GitClone
+			if dst.AppliedConfig.GitClone.Depth != nil {
+				d := *dst.AppliedConfig.GitClone.Depth
+				gc.Depth = &d
+			}
+			copiedCfg.GitClone = &gc
+		} else {
+			copiedCfg.GitClone = nil
+		}
+	} else {
+		copiedCfg.Workspace = ""
+		copiedCfg.Branch = ""
+		copiedCfg.GitClone = nil
 	}
 	dst.AppliedConfig = &copiedCfg
 }
