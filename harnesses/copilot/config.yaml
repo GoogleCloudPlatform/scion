@@ -108,7 +108,9 @@ capabilities:
 no_auth:
   behavior: drop-to-shell
   # No automatic sign-in: the agent starts a shell with the instructions
-  # below. no-auth-env.yaml sets the env for this mode.
+  # below. env.DBUS_SESSION_BUS_ADDRESS above already applies in this mode;
+  # no-auth-env.yaml is kept as a fallback that is used only if that entry
+  # is removed.
   message: |
     This agent started without credentials.
     Run: copilot login
