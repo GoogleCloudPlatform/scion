@@ -2011,14 +2011,14 @@ func (c *Client) RefreshJiraToken(ctx context.Context) (*JiraTokenResponse, time
 
 	resp, err := c.do(req)
 	if err != nil {
-		return nil, time.Time{}, fmt.Errorf("Jira token refresh request failed: %w", err)
+		return nil, time.Time{}, fmt.Errorf("jira token refresh request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, time.Time{}, fmt.Errorf("Jira token refresh failed with status %d: %s",
+		return nil, time.Time{}, fmt.Errorf("jira token refresh failed with status %d: %s",
 			resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
 
@@ -2027,7 +2027,7 @@ func (c *Client) RefreshJiraToken(ctx context.Context) (*JiraTokenResponse, time
 		return nil, time.Time{}, fmt.Errorf("failed to parse Jira token refresh response: %w", err)
 	}
 	if strings.TrimSpace(result.Token) == "" {
-		return nil, time.Time{}, fmt.Errorf("Jira token refresh returned empty token")
+		return nil, time.Time{}, fmt.Errorf("jira token refresh returned empty token")
 	}
 
 	expiresAt, err := time.Parse(time.RFC3339, result.ExpiresAt)
