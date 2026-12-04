@@ -45,6 +45,9 @@ var (
 	triggerDescription       string
 	triggerWebhookRef        string
 	triggerGitHubSource      bool
+	triggerChatSource        bool
+	triggerChatConversation  string
+	triggerIncludeAgentMsgs  bool
 	triggerMatchTypes        []string
 	triggerWhereRules        []string
 	triggerWhereFile         string
@@ -548,14 +551,27 @@ func buildCreateTriggerRequestWithAllFlags(allowExplicit, actionExplicit, commen
 		return nil, nil, newUsageError("--name is required")
 	}
 	webhookRef := strings.TrimSpace(triggerWebhookRef)
-	if triggerGitHubSource && webhookRef != "" {
-		return nil, nil, newUsageError("--github and --webhook are mutually exclusive")
+	sourceCount := 0
+	if webhookRef != "" {
+		sourceCount++
 	}
-	if !triggerGitHubSource && webhookRef == "" {
-		return nil, nil, newUsageError("either --webhook or --github is required")
+	if triggerGitHubSource {
+		sourceCount++
+	}
+	if triggerChatSource {
+		sourceCount++
+	}
+	if sourceCount > 1 {
+		return nil, nil, newUsageError("--webhook, --github, and --chat are mutually exclusive")
+	}
+	if sourceCount == 0 {
+		return nil, nil, newUsageError("one of --webhook, --github, or --chat is required")
 	}
 	if triggerGitHubSource && len(triggerMatchTypes) == 0 {
 		return nil, nil, newUsageError("--type is required when --github is set")
+	}
+	if strings.TrimSpace(triggerChatConversation) != "" && !triggerChatSource {
+		return nil, nil, newUsageError("--conversation requires --chat")
 	}
 
 	var (
@@ -692,6 +708,11 @@ func buildCreateTriggerRequestWithAllFlags(allowExplicit, actionExplicit, commen
 			Kind: "github",
 			ID:   "",
 		}
+	} else if triggerChatSource {
+		source = hubclient.TriggerSourceSpec{
+			Kind: "chat",
+			ID:   strings.TrimPrefix(strings.TrimSpace(triggerChatConversation), "conv:"),
+		}
 	}
 
 	req := &hubclient.CreateTriggerRequest{
@@ -744,6 +765,7 @@ func buildCreateTriggerRequestWithAllFlags(allowExplicit, actionExplicit, commen
 	}
 	req.MaxFiresPerMinute = triggerMaxFiresPerMinute
 	req.MaxConcurrentDispatches = triggerMaxConcurrent
+	req.IncludeAgentMessages = triggerIncludeAgentMsgs
 
 	notifyAgentRef := strings.TrimSpace(triggerNotifyAgent)
 	if notifyUserExplicit || notifyAgentRef != "" || len(triggerNotifyOn) > 0 {
@@ -1262,8 +1284,11 @@ func init() {
 
 	triggerCreateCmd.Flags().StringVar(&triggerName, "name", "", "Trigger name (required)")
 	triggerCreateCmd.Flags().StringVar(&triggerDescription, "description", "", "Optional trigger description")
-	triggerCreateCmd.Flags().StringVar(&triggerWebhookRef, "webhook", "", "Webhook endpoint ID or name (mutually exclusive with --github)")
-	triggerCreateCmd.Flags().BoolVar(&triggerGitHubSource, "github", false, "Attach to the project's GitHub App source (mutually exclusive with --webhook)")
+	triggerCreateCmd.Flags().StringVar(&triggerWebhookRef, "webhook", "", "Webhook endpoint ID or name (mutually exclusive with --github and --chat)")
+	triggerCreateCmd.Flags().BoolVar(&triggerGitHubSource, "github", false, "Attach to the project's GitHub App source (mutually exclusive with --webhook and --chat)")
+	triggerCreateCmd.Flags().BoolVar(&triggerChatSource, "chat", false, "Attach to the project's chat conversation trigger source (mutually exclusive with --webhook and --github)")
+	triggerCreateCmd.Flags().StringVar(&triggerChatConversation, "conversation", "", "Bound conversation UUID to match when --chat is set (omit to match any bound conversation in the project)")
+	triggerCreateCmd.Flags().BoolVar(&triggerIncludeAgentMsgs, "include-agent-messages", false, "Opt in to matching agent-sent messages for --chat triggers (default false)")
 	triggerCreateCmd.Flags().StringSliceVar(&triggerMatchTypes, "type", nil, "Event type pattern to match (repeatable; default webhook.received for --webhook; required for --github)")
 	triggerCreateCmd.Flags().StringArrayVar(&triggerWhereRules, "where", nil, "Ordered match rule [<dialect>:]<expr> (repeatable, 1-8 rules, <= 4096B each; put cheap CEL guards first; run matches() on event.attributes.<k> or one event.payload.<field>, not whole payload)")
 	triggerCreateCmd.Flags().StringVar(&triggerWhereFile, "where-file", "", "Path to JSON file containing an ordered array of {dialect, expr} match rules")
