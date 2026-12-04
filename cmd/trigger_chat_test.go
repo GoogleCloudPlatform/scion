@@ -65,3 +65,27 @@ func TestTriggerCreate_ChatSourceFlags(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "mutually exclusive")
 }
+
+func TestTriggerChatCommands_StructureAndArgs(t *testing.T) {
+	chatCmd, _, err := triggerCmd.Find([]string{"chat"})
+	require.NoError(t, err)
+	require.Equal(t, "chat", chatCmd.Name())
+
+	bindCmd, _, err := chatCmd.Find([]string{"bind"})
+	require.NoError(t, err)
+	require.Equal(t, "bind", bindCmd.Name())
+	assert.Error(t, bindCmd.Args(bindCmd, nil), "bind requires 1 conversation-id arg")
+	assert.NoError(t, bindCmd.Args(bindCmd, []string{"11111111-1111-1111-1111-111111111111"}))
+
+	bindingsCmd, _, err := chatCmd.Find([]string{"bindings"})
+	require.NoError(t, err)
+	require.Equal(t, "bindings", bindingsCmd.Name())
+	assert.NoError(t, bindingsCmd.Args(bindingsCmd, nil))
+	assert.Error(t, bindingsCmd.Args(bindingsCmd, []string{"extra"}), "bindings accepts no positional args")
+
+	unbindCmd, _, err := chatCmd.Find([]string{"unbind"})
+	require.NoError(t, err)
+	require.Equal(t, "unbind", unbindCmd.Name())
+	assert.Error(t, unbindCmd.Args(unbindCmd, nil), "unbind requires 1 conversation-or-binding-id arg")
+	assert.NoError(t, unbindCmd.Args(unbindCmd, []string{"bind-1"}))
+}

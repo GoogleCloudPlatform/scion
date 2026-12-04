@@ -92,7 +92,22 @@ func authorizeChatEventSource(ctx context.Context, srv *Server, ev *store.Trigge
 		}
 		return false, err
 	}
-	return b != nil && b.ProjectID == ev.ProjectID && b.ConversationID == ev.SourceID, nil
+	if b == nil || b.ProjectID != ev.ProjectID || b.ConversationID != ev.SourceID {
+		return false, nil
+	}
+	// triggers-arch H2 ruling: re-load the conversation and refuse when missing
+	// or soft-deleted so a delayed/failed post-commit cleanup never authorizes a fire.
+	conv, err := srv.store.GetConversation(ctx, ev.SourceID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+			return false, nil
+		}
+		return false, err
+	}
+	if conv == nil || conv.DeletedAt != nil {
+		return false, nil
+	}
+	return true, nil
 }
 
 func validateChatTriggerCreate(w http.ResponseWriter, _ *http.Request, _ *Server, reqSourceID string) bool {

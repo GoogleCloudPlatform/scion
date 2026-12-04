@@ -37,4 +37,12 @@ type ChatTriggerBindingStore interface {
 	GetChatTriggerBindingByConversation(ctx context.Context, conversationID string) (*ChatTriggerBinding, error)
 	ListChatTriggerBindings(ctx context.Context, projectID string) ([]ChatTriggerBinding, error)
 	DeleteChatTriggerBinding(ctx context.Context, projectID, idOrConversationID string) error
+	// DeleteChatTriggerDataForConversation idempotently deletes the conversation's
+	// chat_trigger_bindings, chat trigger_events (and facts snapshots), and their
+	// trigger_fires in its own transaction (R4-1 [D4] + triggers-arch H2 ruling).
+	DeleteChatTriggerDataForConversation(ctx context.Context, conversationID string) (bindings, events, fires int, err error)
+	// ListOrphanChatTriggerBindingConversationIDs returns distinct conversation IDs
+	// that still have a chat_trigger_bindings row whose conversation is missing or
+	// soft-deleted, for retention-sweep reconciliation (triggers-arch H2 ruling).
+	ListOrphanChatTriggerBindingConversationIDs(ctx context.Context) ([]string, error)
 }

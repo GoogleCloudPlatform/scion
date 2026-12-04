@@ -651,7 +651,7 @@ func NewEventActivation(ev hubfire.FireEvent) (Activation, error) {
 	}
 
 	if len(ev.FactsJSON) > 0 {
-		snapshotObjs, err := rulefacts.UnmarshalTriggerChatSnapshot(ev.FactsJSON)
+		snapshotObjs, err := rulefacts.UnmarshalTriggerChatSnapshot(ev.FactsJSON, ev.MaxFactsBytes)
 		if err != nil {
 			return Activation{}, fmt.Errorf("triggerrule: invalid chat facts snapshot: %w", err)
 		}

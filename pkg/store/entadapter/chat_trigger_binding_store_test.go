@@ -204,3 +204,113 @@ func TestChatTriggerBindingStore_CRUDAndDeleteCascades(t *testing.T) {
 	_, err = cs.GetTriggerEvent(ctx, ev2.ID)
 	assert.ErrorIs(t, err, store.ErrNotFound)
 }
+
+func TestDeleteChatTriggerDataForConversation_IdempotentAndOrphanList(t *testing.T) {
+	cs := newTestCompositeStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	owner := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "owner-h2@example.com",
+		DisplayName: "Owner H2",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+		Created:     now,
+	}
+	require.NoError(t, cs.CreateUser(ctx, owner))
+	proj := &store.Project{
+		ID:      uuid.NewString(),
+		Name:    "Proj H2",
+		Slug:    "proj-h2",
+		OwnerID: owner.ID,
+	}
+	require.NoError(t, cs.CreateProject(ctx, proj))
+
+	convLive := &store.Conversation{
+		ID:          uuid.NewString(),
+		Kind:        "group",
+		Surface:     "native",
+		ExternalRef: "thread:" + proj.ID + ":live",
+		ProjectID:   &proj.ID,
+		DriftState:  "active",
+	}
+	require.NoError(t, cs.CreateConversation(ctx, convLive))
+	require.NoError(t, cs.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
+		ProjectID:      proj.ID,
+		ConversationID: convLive.ID,
+		BoundBy:        owner.ID,
+	}))
+
+	// Binding for a conversation ID that does not exist (orphan).
+	missingConvID := uuid.NewString()
+	require.NoError(t, cs.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
+		ProjectID:      proj.ID,
+		ConversationID: missingConvID,
+		BoundBy:        owner.ID,
+	}))
+	tr := &store.Trigger{
+		ID:            uuid.NewString(),
+		ProjectID:     proj.ID,
+		Name:          "h2-rule",
+		SourceKind:    store.TriggerSourceKindChat,
+		SourceID:      missingConvID,
+		MatchTypes:    []string{"chat.message.text"},
+		ActionType:    store.TriggerActionMessage,
+		ActionPayload: `{"targetAgentId":"a1","message":"hi"}`,
+		Status:        store.TriggerStatusActive,
+	}
+	require.NoError(t, cs.CreateTrigger(ctx, tr))
+	ev := &store.TriggerEvent{
+		ID:         uuid.NewString(),
+		ProjectID:  proj.ID,
+		SourceKind: store.TriggerSourceKindChat,
+		SourceID:   missingConvID,
+		Type:       "chat.message.text",
+		Subject:    "chat:" + missingConvID,
+		DedupKey:   "msg-orphan",
+		Facts:      `{"message":{"kind":"text"}}`,
+		Origin:     "user",
+	}
+	require.NoError(t, cs.CreateTriggerEvent(ctx, ev))
+	fire := &store.TriggerFire{
+		ID:          uuid.NewString(),
+		TriggerID:   tr.ID,
+		EventID:     ev.ID,
+		ProjectID:   proj.ID,
+		ActionIndex: 0,
+		ActionType:  store.TriggerActionMessage,
+		Subject:     ev.Subject,
+		Status:      store.TriggerFireStatusFired,
+		LeaseUntil:  now.Add(time.Minute),
+	}
+	claimed, _, err := cs.ClaimTriggerFire(ctx, fire)
+	require.NoError(t, err)
+	require.True(t, claimed)
+
+	orphans, err := cs.ListOrphanChatTriggerBindingConversationIDs(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []string{missingConvID}, orphans, "only missing/soft-deleted conversation bindings must be reported as orphans")
+
+	// First call deletes 1 binding, 1 event, 1 fire.
+	bDel, eDel, fDel, err := cs.DeleteChatTriggerDataForConversation(ctx, missingConvID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, bDel)
+	assert.Equal(t, 1, eDel)
+	assert.Equal(t, 1, fDel)
+
+	// Second call is idempotent: deletes 0, 0, 0 with nil error.
+	bDel, eDel, fDel, err = cs.DeleteChatTriggerDataForConversation(ctx, missingConvID)
+	require.NoError(t, err)
+	assert.Equal(t, 0, bDel)
+	assert.Equal(t, 0, eDel)
+	assert.Equal(t, 0, fDel)
+
+	// Live conversation binding remains intact.
+	orphans, err = cs.ListOrphanChatTriggerBindingConversationIDs(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, orphans)
+	liveB, err := cs.GetChatTriggerBindingByConversation(ctx, convLive.ID)
+	require.NoError(t, err)
+	assert.Equal(t, convLive.ID, liveB.ConversationID)
+}

@@ -362,10 +362,16 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		return
 	}
 
-	// [D1]: persist serialized ProjectObjects(ScopeTriggerChat) ONLY, bounded <= 16 KiB.
-	factsBytes, err := rulefacts.MarshalTriggerChatSnapshot(facts)
+	// [D1] + triggers-arch O4 FINAL ruling: persist serialized ProjectObjects(ScopeTriggerChat)
+	// ONLY, bounded by store.MaxTriggerEventFactsBytes (64 KiB).
+	factsBytes, err := rulefacts.MarshalTriggerChatSnapshot(facts, store.MaxTriggerEventFactsBytes)
 	if err != nil {
-		s.auditChatFactsUnavailable(ctx, in.ProjectID, conv.ID, in.MessageID, "snapshot_marshal_error")
+		var tooLarge *rulefacts.SnapshotTooLargeError
+		if errors.As(err, &tooLarge) {
+			s.auditChatFactsUnavailableWithSize(ctx, in.ProjectID, conv.ID, in.MessageID, "snapshot_too_large", tooLarge.Size, tooLarge.MaxBytes)
+		} else {
+			s.auditChatFactsUnavailable(ctx, in.ProjectID, conv.ID, in.MessageID, "snapshot_marshal_error")
+		}
 		return
 	}
 
@@ -416,6 +422,10 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		// If trigger queue is not started (e.g. lightweight unit test), persist the
 		// trigger_events row directly so emission invariants remain observable.
 		if cErr := s.store.CreateTriggerEvent(ctx, &storeEv); cErr != nil && !errors.Is(cErr, store.ErrAlreadyExists) {
+			if errors.Is(cErr, store.ErrInvalidInput) && len(factsBytes) > store.MaxTriggerEventFactsBytes {
+				s.auditChatFactsUnavailableWithSize(ctx, in.ProjectID, conv.ID, in.MessageID, "snapshot_too_large", len(factsBytes), store.MaxTriggerEventFactsBytes)
+				return
+			}
 			slog.WarnContext(ctx, "trigger.chat.persist_failed",
 				"project_id", in.ProjectID, "conversation_id", conv.ID, "message_id", in.MessageID, "error", cErr)
 		}
@@ -442,6 +452,10 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		if errors.Is(txErr, store.ErrAlreadyExists) || errors.Is(txErr, errSourceProjectQueueFull) {
 			return
 		}
+		if errors.Is(txErr, store.ErrInvalidInput) && len(factsBytes) > store.MaxTriggerEventFactsBytes {
+			s.auditChatFactsUnavailableWithSize(ctx, in.ProjectID, conv.ID, in.MessageID, "snapshot_too_large", len(factsBytes), store.MaxTriggerEventFactsBytes)
+			return
+		}
 		slog.WarnContext(ctx, "trigger.chat.enqueue_failed",
 			"project_id", in.ProjectID, "conversation_id", conv.ID, "message_id", in.MessageID, "error", txErr)
 		return
@@ -456,5 +470,17 @@ func (s *Server) auditChatFactsUnavailable(ctx context.Context, projectID, convI
 		"conversation_id", convID,
 		"message_id", msgID,
 		"reason", reasonClass,
+	)
+}
+
+func (s *Server) auditChatFactsUnavailableWithSize(ctx context.Context, projectID, convID, msgID, reasonClass string, size, capBytes int) {
+	slog.WarnContext(ctx, "trigger.chat.facts_unavailable",
+		"event", "trigger.chat.facts_unavailable",
+		"project_id", projectID,
+		"conversation_id", convID,
+		"message_id", msgID,
+		"reason", reasonClass,
+		"snapshot_bytes", size,
+		"snapshot_cap", capBytes,
 	)
 }

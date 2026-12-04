@@ -17,6 +17,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -469,12 +470,35 @@ func (l *conversationLifecycle) deleteTopic(ctx context.Context, wcs WebChatStor
 	if err := wcs.DeleteTopicWithOptions(ctx, topic.ID, opts); err != nil {
 		return err
 	}
+	l.s.deleteChatTriggerDataOfConversation(ctx, topic.ConversationID)
 	l.s.events.PublishChatTopicEvent(ctx, topic.ProjectID, "deleted", *topic)
 	l.s.deleteScheduledMessagesOfConversation(ctx, topic.ID)
 	l.s.deleteMessageStarsOfConversation(ctx, topic.ID)
 	l.s.deleteMessageReactionsOfConversation(ctx, topic.ID)
 	l.s.removeDeletedTopicFromThreadGroups(ctx, topic)
 	return nil
+}
+
+// deleteChatTriggerDataOfConversation removes chat_trigger_bindings, chat
+// trigger_events (and facts snapshots), and trigger_fires for a deleted
+// conversation in a detached finalizationContext (R4-1 [D4] + triggers-arch H2
+// ruling). Failures are logged with counts and reconciled by the retention sweep.
+func (s *Server) deleteChatTriggerDataOfConversation(ctx context.Context, conversationID string) {
+	if s == nil || s.store == nil || conversationID == "" {
+		return
+	}
+	finCtx, finCancel := finalizationContext(ctx)
+	defer finCancel()
+	bindings, events, fires, err := s.store.DeleteChatTriggerDataForConversation(finCtx, conversationID)
+	if err != nil {
+		slog.WarnContext(finCtx, "trigger.chat.conversation_delete_cleanup_failed",
+			"conversation_id", conversationID,
+			"bindings_deleted", bindings,
+			"events_deleted", events,
+			"fires_deleted", fires,
+			"error", err,
+		)
+	}
 }
 
 // resolveVisibleConversation loads a live conversation by ID and confirms the

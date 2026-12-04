@@ -21,6 +21,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerbinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/conversation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/triggerevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/triggerfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -161,15 +162,78 @@ func (s *TriggerStore) DeleteChatTriggerBinding(ctx context.Context, projectID, 
 	return nil
 }
 
+// DeleteChatTriggerDataForConversation idempotently deletes the conversation's
+// chat_trigger_bindings, chat trigger_events (carrying facts snapshots), and
+// trigger_fires in its own ent transaction (R4-1 [D4] + triggers-arch H2 ruling).
+func (s *TriggerStore) DeleteChatTriggerDataForConversation(ctx context.Context, conversationID string) (bindings, events, fires int, err error) {
+	cid, parseErr := parseGetID(conversationID)
+	if parseErr != nil {
+		if parseErr == store.ErrNotFound {
+			return 0, 0, 0, nil
+		}
+		return 0, 0, 0, parseErr
+	}
+	err = runInEntTx(ctx, s.client, s.inTx, func(c *ent.Client) error {
+		var txErr error
+		bindings, events, fires, txErr = deleteChatTriggerDataForConversation(ctx, c, cid)
+		return txErr
+	})
+	if err != nil {
+		return 0, 0, 0, mapError(err)
+	}
+	return bindings, events, fires, nil
+}
+
+// ListOrphanChatTriggerBindingConversationIDs returns distinct conversation IDs
+// referenced by chat_trigger_bindings whose conversation is missing or soft-deleted.
+func (s *TriggerStore) ListOrphanChatTriggerBindingConversationIDs(ctx context.Context) ([]string, error) {
+	bindings, err := s.client.ChatTriggerBinding.Query().All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	if len(bindings) == 0 {
+		return nil, nil
+	}
+	seen := make(map[uuid.UUID]struct{}, len(bindings))
+	convIDs := make([]uuid.UUID, 0, len(bindings))
+	for _, b := range bindings {
+		if _, ok := seen[b.ConversationID]; !ok {
+			seen[b.ConversationID] = struct{}{}
+			convIDs = append(convIDs, b.ConversationID)
+		}
+	}
+	liveIDs, err := s.client.Conversation.Query().
+		Where(
+			conversation.IDIn(convIDs...),
+			conversation.DeletedAtIsNil(),
+		).
+		IDs(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	liveSet := make(map[uuid.UUID]struct{}, len(liveIDs))
+	for _, id := range liveIDs {
+		liveSet[id] = struct{}{}
+	}
+	var orphans []string
+	for _, id := range convIDs {
+		if _, ok := liveSet[id]; !ok {
+			orphans = append(orphans, id.String())
+		}
+	}
+	return orphans, nil
+}
+
 // deleteChatTriggerDataForConversation removes the conversation's chat trigger
 // binding, its chat trigger_events rows (carrying facts snapshots), and all
 // trigger_fires rows referencing those event_ids in the caller's transaction
 // (R4-1 [D4] + triggers-arch GO #4: no orphan fires).
-func deleteChatTriggerDataForConversation(ctx context.Context, c *ent.Client, convID uuid.UUID) error {
-	if _, err := c.ChatTriggerBinding.Delete().
+func deleteChatTriggerDataForConversation(ctx context.Context, c *ent.Client, convID uuid.UUID) (bindings, events, fires int, err error) {
+	bindings, err = c.ChatTriggerBinding.Delete().
 		Where(chattriggerbinding.ConversationIDEQ(convID)).
-		Exec(ctx); err != nil {
-		return err
+		Exec(ctx)
+	if err != nil {
+		return 0, 0, 0, err
 	}
 	eventIDs, err := c.TriggerEvent.Query().
 		Where(
@@ -178,21 +242,23 @@ func deleteChatTriggerDataForConversation(ctx context.Context, c *ent.Client, co
 		).
 		IDs(ctx)
 	if err != nil {
-		return err
+		return 0, 0, 0, err
 	}
 	if len(eventIDs) > 0 {
-		if _, err := c.TriggerFire.Delete().
+		fires, err = c.TriggerFire.Delete().
 			Where(triggerfire.EventIDIn(eventIDs...)).
-			Exec(ctx); err != nil {
-			return err
+			Exec(ctx)
+		if err != nil {
+			return 0, 0, 0, err
 		}
-		if _, err := c.TriggerEvent.Delete().
+		events, err = c.TriggerEvent.Delete().
 			Where(triggerevent.IDIn(eventIDs...)).
-			Exec(ctx); err != nil {
-			return err
+			Exec(ctx)
+		if err != nil {
+			return 0, 0, 0, err
 		}
 	}
-	return nil
+	return bindings, events, fires, nil
 }
 
 // deleteProjectChatTriggerData removes chat trigger bindings, chat trigger_events

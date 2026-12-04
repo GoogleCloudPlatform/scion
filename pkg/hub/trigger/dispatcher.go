@@ -2008,6 +2008,7 @@ type MaintenanceResult struct {
 	ClaimsReleased        int
 	ClaimsPurged          int
 	RotatedSecretsPurged  int
+	ChatBindingsPurged    int
 }
 
 // MaintenanceOptions configures optional overflow-object maintenance behaviour.
@@ -2124,6 +2125,25 @@ func RunMaintenanceWithStorage(ctx context.Context, ts store.TriggerStore, stor 
 	out.RotatedSecretsPurged = secretsPurged
 	if err != nil {
 		errs = append(errs, fmt.Errorf("purge expired rotated webhook secrets: %w", err))
+	}
+
+	// triggers-arch H2 ruling: backstop sweep for chat trigger bindings whose
+	// conversation is missing or soft-deleted.
+	if cbStore, ok := ts.(store.ChatTriggerBindingStore); ok {
+		orphanConvIDs, oErr := cbStore.ListOrphanChatTriggerBindingConversationIDs(ctx)
+		if oErr != nil {
+			errs = append(errs, fmt.Errorf("list orphan chat trigger bindings: %w", oErr))
+		} else {
+			for _, convID := range orphanConvIDs {
+				bDel, eDel, fDel, dErr := cbStore.DeleteChatTriggerDataForConversation(ctx, convID)
+				out.ChatBindingsPurged += bDel
+				out.EventsPurged += eDel
+				out.FiresPurged += fDel
+				if dErr != nil {
+					errs = append(errs, fmt.Errorf("delete orphan chat trigger data for conversation %s: %w", convID, dErr))
+				}
+			}
+		}
 	}
 
 	return out, errors.Join(errs...)

@@ -161,10 +161,20 @@ func TestMeasureContainerCost_NestedObject_I1(t *testing.T) {
 	prog, err := eng.Compile(`a == b`, celengine.Kind{Name: "filter", Result: celengine.Bool()})
 	require.NoError(t, err)
 
-	small := &oracleObjectVal{
+	smallA := &oracleObjectVal{
 		typeName: "i1_cost.Message",
 		fields: map[string]any{
 			"id": "m1",
+			"inner": &oracleObjectVal{
+				typeName: "i1_cost.Inner",
+				fields:   map[string]any{"body": "hi"},
+			},
+		},
+	}
+	smallB := &oracleObjectVal{
+		typeName: "i1_cost.Message",
+		fields: map[string]any{
+			"id": "m2",
 			"inner": &oracleObjectVal{
 				typeName: "i1_cost.Inner",
 				fields:   map[string]any{"body": "hi"},
@@ -175,7 +185,7 @@ func TestMeasureContainerCost_NestedObject_I1(t *testing.T) {
 	for i := range bigBody {
 		bigBody[i] = 'x'
 	}
-	large := &oracleObjectVal{
+	largeA := &oracleObjectVal{
 		typeName: "i1_cost.Message",
 		fields: map[string]any{
 			"id": "m1",
@@ -185,10 +195,24 @@ func TestMeasureContainerCost_NestedObject_I1(t *testing.T) {
 			},
 		},
 	}
+	largeB := &oracleObjectVal{
+		typeName: "i1_cost.Message",
+		fields: map[string]any{
+			"id": "m2",
+			"inner": &oracleObjectVal{
+				typeName: "i1_cost.Inner",
+				fields:   map[string]any{"body": string(bigBody)},
+			},
+		},
+	}
 
-	_, statsSmall, err := prog.Eval(context.Background(), map[string]any{"a": small, "b": small})
+	// Because id differs ("m1" != "m2"), celObjectVal.Equal short-circuits before
+	// comparing inner.body; the measured cost delta (>= 800 for 2x 4096-byte body)
+	// comes exclusively from measureContainerCost's *celObjectVal arm (kills mutant M2).
+	_, statsSmall, err := prog.Eval(context.Background(), map[string]any{"a": smallA, "b": smallB})
 	require.NoError(t, err)
-	_, statsLarge, err := prog.Eval(context.Background(), map[string]any{"a": large, "b": large})
+	_, statsLarge, err := prog.Eval(context.Background(), map[string]any{"a": largeA, "b": largeB})
 	require.NoError(t, err)
-	assert.Greater(t, statsLarge.Cost, statsSmall.Cost, "I1: larger nested Message object equality must incur higher measured cost")
+	require.Greater(t, statsLarge.Cost, statsSmall.Cost, "I1: larger nested Message object equality must incur higher measured cost")
+	assert.GreaterOrEqual(t, statsLarge.Cost-statsSmall.Cost, uint64(800), "I1: measureContainerCost *celObjectVal arm must charge byte-scan cost for nested 4096-byte body across both operands")
 }

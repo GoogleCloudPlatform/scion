@@ -21,18 +21,67 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 )
 
-// MaxTriggerChatSnapshotBytes is the maximum serialized byte size of a stored
-// trigger_events.facts snapshot (r4-typed-trigger-env-design.v1.md §3.4 [D1]).
-const MaxTriggerChatSnapshotBytes = 16 * 1024
+var (
+	triggerChatAllowedFieldsOnce sync.Once
+	triggerChatAllowedFields     map[string]map[string]struct{}
+)
+
+func allowedFieldsForTriggerChatType(shortName string) map[string]struct{} {
+	triggerChatAllowedFieldsOnce.Do(func() {
+		ts := TypeSet(ScopeTriggerChat)
+		m := make(map[string]map[string]struct{}, len(ts))
+		for _, decl := range ts {
+			fields := make(map[string]struct{}, len(decl.Fields))
+			for fname := range decl.Fields {
+				fields[fname] = struct{}{}
+			}
+			m[decl.Name] = fields
+		}
+		triggerChatAllowedFields = m
+	})
+	return triggerChatAllowedFields[ScopedTypeName(ScopeTriggerChat, shortName)]
+}
+
+func validateAllowedSnapshotFields(shortTypeName string, raw map[string]any) error {
+	allowed := allowedFieldsForTriggerChatType(shortTypeName)
+	for k := range raw {
+		if _, ok := allowed[k]; !ok {
+			return fmt.Errorf("rulefacts: unexpected field %q in %s", k, ScopedTypeName(ScopeTriggerChat, shortTypeName))
+		}
+	}
+	return nil
+}
+
+// ErrTriggerChatSnapshotTooLarge is returned (wrapped by *SnapshotTooLargeError)
+// when a serialized trigger_chat snapshot exceeds the caller-supplied maxBytes
+// budget (triggers-arch O4 FINAL ruling).
+var ErrTriggerChatSnapshotTooLarge = errors.New("rulefacts: trigger_chat snapshot exceeds maxBytes")
+
+// SnapshotTooLargeError reports the serialized byte size and cap when a
+// trigger_chat snapshot exceeds maxBytes. It never includes message body text.
+type SnapshotTooLargeError struct {
+	Size     int
+	MaxBytes int
+}
+
+func (e *SnapshotTooLargeError) Error() string {
+	return fmt.Sprintf("rulefacts: trigger_chat snapshot size %d exceeds maximum %d bytes", e.Size, e.MaxBytes)
+}
+
+func (e *SnapshotTooLargeError) Unwrap() error {
+	return ErrTriggerChatSnapshotTooLarge
+}
 
 // MarshalTriggerChatSnapshot serializes ProjectObjects(f, ScopeTriggerChat)
-// into a bounded JSON snapshot (<= MaxTriggerChatSnapshotBytes) suitable for
+// into a JSON snapshot bounded by maxBytes (when maxBytes > 0), suitable for
 // persistence in trigger_events.facts ([D1]: only trigger_chat-visible fields
-// are ever serialized; unprojected Facts are never persisted).
-func MarshalTriggerChatSnapshot(f Facts) ([]byte, error) {
+// are ever serialized; unprojected Facts are never persisted). Uses
+// SetEscapeHTML(false) to avoid 6x HTML-entity expansion of '<', '>', '&'.
+func MarshalTriggerChatSnapshot(f Facts, maxBytes int) ([]byte, error) {
 	projected := ProjectObjects(f, ScopeTriggerChat)
 	if len(projected) == 0 {
 		return nil, errors.New("rulefacts: empty trigger_chat projection")
@@ -43,27 +92,31 @@ func MarshalTriggerChatSnapshot(f Facts) ([]byte, error) {
 			wire[k] = obj.ObjectFields()
 		}
 	}
-	raw, err := json.Marshal(wire)
-	if err != nil {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(wire); err != nil {
 		return nil, fmt.Errorf("rulefacts: marshal trigger_chat snapshot: %w", err)
 	}
-	if len(raw) > MaxTriggerChatSnapshotBytes {
-		return nil, fmt.Errorf("rulefacts: trigger_chat snapshot size %d exceeds maximum %d bytes", len(raw), MaxTriggerChatSnapshotBytes)
+	raw := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	if maxBytes > 0 && len(raw) > maxBytes {
+		return nil, &SnapshotTooLargeError{Size: len(raw), MaxBytes: maxBytes}
 	}
 	return raw, nil
 }
 
 // UnmarshalTriggerChatSnapshot decodes a persisted trigger_events.facts JSON
 // snapshot into typed *Object values ("message", and optional "actor"/"target")
-// matching TypeSet(ScopeTriggerChat). Only declared fields are reconstructed;
-// unknown top-level keys or malformed JSON fail closed with an error.
-func UnmarshalTriggerChatSnapshot(data []byte) (map[string]*Object, error) {
+// matching TypeSet(ScopeTriggerChat). When maxBytes > 0, snapshots exceeding
+// maxBytes fail closed with *SnapshotTooLargeError. Only declared fields are
+// reconstructed; unknown keys at any nesting depth fail closed with an error.
+func UnmarshalTriggerChatSnapshot(data []byte, maxBytes int) (map[string]*Object, error) {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 {
 		return nil, errors.New("rulefacts: empty trigger_chat snapshot")
 	}
-	if len(trimmed) > MaxTriggerChatSnapshotBytes {
-		return nil, fmt.Errorf("rulefacts: trigger_chat snapshot size %d exceeds maximum %d bytes", len(trimmed), MaxTriggerChatSnapshotBytes)
+	if maxBytes > 0 && len(trimmed) > maxBytes {
+		return nil, &SnapshotTooLargeError{Size: len(trimmed), MaxBytes: maxBytes}
 	}
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.UseNumber()
@@ -109,6 +162,9 @@ func UnmarshalTriggerChatSnapshot(data []byte) (map[string]*Object, error) {
 }
 
 func hydrateTriggerChatEnd(raw map[string]any) (*Object, error) {
+	if err := validateAllowedSnapshotFields("End", raw); err != nil {
+		return nil, err
+	}
 	fields := make(map[string]any, len(raw))
 	for k, v := range raw {
 		switch k {
@@ -117,11 +173,17 @@ func hydrateTriggerChatEnd(raw map[string]any) (*Object, error) {
 			if !ok {
 				return nil, errors.New("rulefacts: end.created_by must be an object")
 			}
+			if err := validateAllowedSnapshotFields("PrincipalRef", m); err != nil {
+				return nil, err
+			}
 			fields[k] = NewObject(ScopedTypeName(ScopeTriggerChat, "PrincipalRef"), normalizeSnapshotScalarMap(m))
 		case "attributes":
 			m, ok := v.(map[string]any)
 			if !ok {
 				return nil, errors.New("rulefacts: end.attributes must be an object")
+			}
+			if err := validateAllowedSnapshotFields("EndAttributes", m); err != nil {
+				return nil, err
 			}
 			attrFields := make(map[string]any, len(m))
 			for ak, av := range m {
@@ -148,6 +210,9 @@ func hydrateTriggerChatEnd(raw map[string]any) (*Object, error) {
 }
 
 func hydrateTriggerChatMessage(raw map[string]any) (*Object, error) {
+	if err := validateAllowedSnapshotFields("Message", raw); err != nil {
+		return nil, err
+	}
 	fields := make(map[string]any, len(raw))
 	for k, v := range raw {
 		switch k {
@@ -182,17 +247,26 @@ func hydrateTriggerChatMessage(raw map[string]any) (*Object, error) {
 			if !ok {
 				return nil, errors.New("rulefacts: message.interaction must be an object")
 			}
+			if err := validateAllowedSnapshotFields("Interaction", m); err != nil {
+				return nil, err
+			}
 			fields[k] = NewObject(ScopedTypeName(ScopeTriggerChat, "Interaction"), normalizeSnapshotScalarMap(m))
 		case "system":
 			m, ok := v.(map[string]any)
 			if !ok {
 				return nil, errors.New("rulefacts: message.system must be an object")
 			}
+			if err := validateAllowedSnapshotFields("SystemInfo", m); err != nil {
+				return nil, err
+			}
 			fields[k] = NewObject(ScopedTypeName(ScopeTriggerChat, "SystemInfo"), normalizeSnapshotScalarMap(m))
 		case "reaction":
 			m, ok := v.(map[string]any)
 			if !ok {
 				return nil, errors.New("rulefacts: message.reaction must be an object")
+			}
+			if err := validateAllowedSnapshotFields("Reaction", m); err != nil {
+				return nil, err
 			}
 			fields[k] = NewObject(ScopedTypeName(ScopeTriggerChat, "Reaction"), normalizeSnapshotScalarMap(m))
 		default:
@@ -203,6 +277,9 @@ func hydrateTriggerChatMessage(raw map[string]any) (*Object, error) {
 }
 
 func hydrateTriggerChatMessageContext(raw map[string]any) (*Object, error) {
+	if err := validateAllowedSnapshotFields("MessageContext", raw); err != nil {
+		return nil, err
+	}
 	fields := make(map[string]any, len(raw))
 	for k, v := range raw {
 		m, ok := v.(map[string]any)
@@ -211,10 +288,19 @@ func hydrateTriggerChatMessageContext(raw map[string]any) (*Object, error) {
 		}
 		switch k {
 		case "conversation":
+			if err := validateAllowedSnapshotFields("Conversation", m); err != nil {
+				return nil, err
+			}
 			fields[k] = NewObject(ScopedTypeName(ScopeTriggerChat, "Conversation"), normalizeSnapshotScalarMap(m))
 		case "mentions":
+			if err := validateAllowedSnapshotFields("Mentions", m); err != nil {
+				return nil, err
+			}
 			fields[k] = NewObject(ScopedTypeName(ScopeTriggerChat, "Mentions"), normalizeSnapshotScalarMap(m))
 		case "delivery":
+			if err := validateAllowedSnapshotFields("Delivery", m); err != nil {
+				return nil, err
+			}
 			fields[k] = NewObject(ScopedTypeName(ScopeTriggerChat, "Delivery"), normalizeSnapshotScalarMap(m))
 		}
 	}
@@ -222,31 +308,54 @@ func hydrateTriggerChatMessageContext(raw map[string]any) (*Object, error) {
 }
 
 func hydrateTriggerChatEvent(raw map[string]any) (*Object, error) {
+	if err := validateAllowedSnapshotFields("Event", raw); err != nil {
+		return nil, err
+	}
 	fields := make(map[string]any, len(raw))
 	for k, v := range raw {
 		switch k {
 		case "source":
-			if m, ok := v.(map[string]any); ok {
-				fields[k] = NewObject(ScopedTypeName(ScopeTriggerChat, "EventSource"), normalizeSnapshotScalarMap(m))
+			m, ok := v.(map[string]any)
+			if !ok {
+				return nil, errors.New("rulefacts: message.event.source must be an object")
 			}
+			if err := validateAllowedSnapshotFields("EventSource", m); err != nil {
+				return nil, err
+			}
+			fields[k] = NewObject(ScopedTypeName(ScopeTriggerChat, "EventSource"), normalizeSnapshotScalarMap(m))
 		case "trigger":
-			if m, ok := v.(map[string]any); ok {
-				fields[k] = NewObject(ScopedTypeName(ScopeTriggerChat, "EventTrigger"), normalizeSnapshotScalarMap(m))
+			m, ok := v.(map[string]any)
+			if !ok {
+				return nil, errors.New("rulefacts: message.event.trigger must be an object")
 			}
+			if err := validateAllowedSnapshotFields("EventTrigger", m); err != nil {
+				return nil, err
+			}
+			fields[k] = NewObject(ScopedTypeName(ScopeTriggerChat, "EventTrigger"), normalizeSnapshotScalarMap(m))
 		case "schedule":
-			if m, ok := v.(map[string]any); ok {
-				sf := normalizeSnapshotScalarMap(m)
-				if rawFireAt, ok := m["fire_at"]; ok {
-					if ts, err := parseSnapshotTimestamp(rawFireAt); err == nil {
-						sf["fire_at"] = ts
-					}
+			m, ok := v.(map[string]any)
+			if !ok {
+				return nil, errors.New("rulefacts: message.event.schedule must be an object")
+			}
+			if err := validateAllowedSnapshotFields("EventSchedule", m); err != nil {
+				return nil, err
+			}
+			sf := normalizeSnapshotScalarMap(m)
+			if rawFireAt, ok := m["fire_at"]; ok {
+				if ts, err := parseSnapshotTimestamp(rawFireAt); err == nil {
+					sf["fire_at"] = ts
 				}
-				fields[k] = NewObject(ScopedTypeName(ScopeTriggerChat, "EventSchedule"), sf)
 			}
+			fields[k] = NewObject(ScopedTypeName(ScopeTriggerChat, "EventSchedule"), sf)
 		case "external":
-			if m, ok := v.(map[string]any); ok {
-				fields[k] = NewObject(ScopedTypeName(ScopeTriggerChat, "EventExternal"), normalizeSnapshotScalarMap(m))
+			m, ok := v.(map[string]any)
+			if !ok {
+				return nil, errors.New("rulefacts: message.event.external must be an object")
 			}
+			if err := validateAllowedSnapshotFields("EventExternal", m); err != nil {
+				return nil, err
+			}
+			fields[k] = NewObject(ScopedTypeName(ScopeTriggerChat, "EventExternal"), normalizeSnapshotScalarMap(m))
 		default:
 			fields[k] = normalizeSnapshotValue(v)
 		}

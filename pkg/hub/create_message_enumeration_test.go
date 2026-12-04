@@ -285,8 +285,9 @@ func TestCreateMessageEnumeration(t *testing.T) {
 		"notifications.go:createInboxMessage":                        "no-emit: agent->user inbox notification DM (direct, not bindable)",
 		"command_run_exec.go:deliverCommandRunOutcome":               "no-emit: system command-run outcome notification",
 		"command_requests_handlers.go:notifyCommandRequestDismissed": "no-emit: system command-request dismissed notification",
-		"handlers_agent_messaging.go:broadcastDirect":                "no-emit: ephemeral broadcast with no conversation binding",
 		"message_hold.go:persistScheduledMessageEvent":               "no-emit: scheduled system message (R4-2 filtered self-delivery scope)",
+		"message_hold.go:persistTriggerMessageEvent":                 "no-emit: trigger-fired system message hold row (no group conversation)",
+		"message_hold.go:persistArtifactNoticeMessage":               "no-emit: hub-authored artifact notice hold row (no group conversation)",
 		"internal/hubstorefakes/hook_store.go:CreateMessage":         "no-emit: test-only HookStore wrapper",
 	}
 	for key := range accounted {
