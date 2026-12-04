@@ -26,6 +26,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -73,19 +74,19 @@ func TestPatchAgent_EnvMergePreservesUnseenKeys(t *testing.T) {
 
 	got, err := s.GetAgent(ctx, agent.ID)
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{
+	testutil.AssertEnvMapEqual(t, map[string]string{
 		"KEEP":         "v1",
 		"OTHER":        "v2",
 		"GITHUB_TOKEN": "ghp_hidden_secret",
 		"ADDED":        "v3",
 	}, got.AppliedConfig.Env)
-	assert.Equal(t, map[string]string{
+	testutil.AssertEnvMapEqual(t, map[string]string{
 		"KEEP":  "v1",
 		"OTHER": "v2",
 		"ADDED": "v3",
 	}, got.AppliedConfig.InlineConfig.Env)
 	assert.Empty(t, got.AppliedConfig.InlineConfig.ClearedFields)
-	assert.Equal(t, map[string]string{
+	testutil.AssertEnvMapEqual(t, map[string]string{
 		"KEEP":  "v1",
 		"ADDED": "v3",
 	}, got.AppliedConfig.CreateInputs.InlineConfig.Env)
@@ -130,8 +131,8 @@ func TestPatchAgent_EnvMergePreservesUnseenKeys(t *testing.T) {
 
 		after, err := s.GetAgent(ctx, agent.ID)
 		require.NoError(t, err)
-		assert.Equal(t, got.AppliedConfig.Env, after.AppliedConfig.Env)
-		assert.Equal(t, got.AppliedConfig.InlineConfig.Env, after.AppliedConfig.InlineConfig.Env)
+		testutil.AssertEnvMapEqual(t, got.AppliedConfig.Env, after.AppliedConfig.Env)
+		testutil.AssertEnvMapEqual(t, got.AppliedConfig.InlineConfig.Env, after.AppliedConfig.InlineConfig.Env)
 	}
 }
 
@@ -184,17 +185,17 @@ func TestPatchAgent_EnvExplicitNullRemovesKey(t *testing.T) {
 
 	got, err := s.GetAgent(ctx, agent.ID)
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{
+	testutil.AssertEnvMapEqual(t, map[string]string{
 		"KEEP":         "v1",
 		"GITHUB_TOKEN": "ghp_hidden_secret",
 		"NEW_KEY":      "new",
 	}, got.AppliedConfig.Env)
-	assert.Equal(t, map[string]string{
+	testutil.AssertEnvMapEqual(t, map[string]string{
 		"KEEP":    "v1",
 		"NEW_KEY": "new",
 	}, got.AppliedConfig.InlineConfig.Env)
 	assert.Equal(t, []string{"env.REMOVE_ME"}, got.AppliedConfig.InlineConfig.ClearedFields)
-	assert.Equal(t, map[string]string{
+	testutil.AssertEnvMapEqual(t, map[string]string{
 		"KEEP":    "v1",
 		"NEW_KEY": "new",
 	}, got.AppliedConfig.CreateInputs.InlineConfig.Env)
@@ -214,7 +215,7 @@ func TestPatchAgent_EnvExplicitNullRemovesKey(t *testing.T) {
 
 	got, err = s.GetAgent(ctx, agent.ID)
 	require.NoError(t, err)
-	assert.NotContains(t, got.AppliedConfig.Env, "KEEP")
+	testutil.AssertEnvMapNotContainsKey(t, got.AppliedConfig.Env, "KEEP")
 	assert.Equal(t, "new", got.AppliedConfig.Env["NEW_KEY"])
 	assert.Equal(t, "ghp_hidden_secret", got.AppliedConfig.Env["GITHUB_TOKEN"])
 }
@@ -319,8 +320,8 @@ func TestPatchAgent_EnvEditRequiresAttach(t *testing.T) {
 				stored, err := s.GetAgent(ctx, agent.ID)
 				require.NoError(t, err)
 				assert.Equal(t, "original-name", stored.Name, "name must not mutate on refused env PATCH")
-				assert.Equal(t, map[string]string{"SECRET_ENV": "keep-me"}, stored.AppliedConfig.Env)
-				assert.Equal(t, map[string]string{"SECRET_ENV": "keep-me"}, stored.AppliedConfig.InlineConfig.Env)
+				testutil.AssertEnvMapEqual(t, map[string]string{"SECRET_ENV": "keep-me"}, stored.AppliedConfig.Env)
+				testutil.AssertEnvMapEqual(t, map[string]string{"SECRET_ENV": "keep-me"}, stored.AppliedConfig.InlineConfig.Env)
 			})
 		}
 	}
@@ -369,7 +370,7 @@ func TestPatchAgent_EnvEditRequiresAttach(t *testing.T) {
 
 	stored, err := s.GetAgent(ctx, agent.ID)
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{
+	testutil.AssertEnvMapEqual(t, map[string]string{
 		"SECRET_ENV":  "keep-me",
 		"OWNER_ADDED": "ok",
 	}, stored.AppliedConfig.Env)
@@ -471,7 +472,7 @@ func TestPatchAgent_HeldEnvPatchMergeAndFold(t *testing.T) {
 	after, err := s.GetAgent(ctx, agent.ID)
 	require.NoError(t, err)
 	assert.True(t, after.PendingConfig.IsEmpty(), "pending config must be drained after fold")
-	assert.Equal(t, map[string]string{"KEEP": "orig"}, after.AppliedConfig.Env)
-	assert.Equal(t, map[string]string{"KEEP": "orig"}, after.AppliedConfig.InlineConfig.Env)
+	testutil.AssertEnvMapEqual(t, map[string]string{"KEEP": "orig"}, after.AppliedConfig.Env)
+	testutil.AssertEnvMapEqual(t, map[string]string{"KEEP": "orig"}, after.AppliedConfig.InlineConfig.Env)
 	assert.Contains(t, after.AppliedConfig.InlineConfig.ClearedFields, "env.B")
 }

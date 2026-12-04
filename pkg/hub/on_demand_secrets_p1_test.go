@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -525,7 +526,7 @@ func TestOnDemandSecret_NoAuthCreateExcludesOnDemandGitHubToken(t *testing.T) {
 
 	reqNoUser, err := d.buildCreateRequestFor(ctx, &noAuthAgent, "test", failOnSecretResolutionError)
 	require.NoError(t, err)
-	assert.NotContains(t, reqNoUser.ResolvedEnv, noAuthGitTokenKey,
+	testutil.AssertEnvMapNotContainsKey(t, reqNoUser.ResolvedEnv, noAuthGitTokenKey,
 		"create must not inject project on_demand GITHUB_TOKEN when no user token exists")
 	assert.Empty(t, startGitToken(t),
 		"start must not deliver project on_demand GITHUB_TOKEN when no user token exists")

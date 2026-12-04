@@ -34,6 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1929,7 +1930,7 @@ func TestCreateAgent_ScionConfigInlineConfigPreserved(t *testing.T) {
 	// Verify extracted fields
 	assert.Equal(t, "custom:latest", resp.Agent.AppliedConfig.Image)
 	assert.Equal(t, "claude-opus-4-6", resp.Agent.AppliedConfig.Model)
-	assert.Equal(t, map[string]string{"FOO": "bar"}, resp.Agent.AppliedConfig.Env)
+	testutil.AssertEnvMapEqual(t, map[string]string{"FOO": "bar"}, resp.Agent.AppliedConfig.Env)
 	assert.Equal(t, "claude-default", resp.Agent.AppliedConfig.HarnessConfig)
 	assert.Equal(t, "api-key", resp.Agent.AppliedConfig.HarnessAuth)
 	assert.Equal(t, "review code", resp.Agent.AppliedConfig.Task)

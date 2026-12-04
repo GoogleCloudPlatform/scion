@@ -22,6 +22,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -135,7 +136,7 @@ func TestDispatchArgs_HomeFilesRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	gotFinalize, err := UnmarshalFinalizeEnvArgs(rawFinalize)
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"K": "V"}, gotFinalize.Env)
+	testutil.AssertEnvMapEqual(t, map[string]string{"K": "V"}, gotFinalize.Env)
 	assert.Equal(t, files, gotFinalize.HomeFiles)
 }
 

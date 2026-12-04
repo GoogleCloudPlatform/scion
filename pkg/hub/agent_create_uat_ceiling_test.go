@@ -26,6 +26,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -160,8 +161,8 @@ func TestUATExplicitRoleNoneAllowedNoAuth(t *testing.T) {
 	assert.True(t, req.NoAuth)
 	assert.Empty(t, req.ResolvedSecrets, "no LLM credential or secret file")
 	assert.Equal(t, "ghp_x", req.ResolvedEnv["GITHUB_TOKEN"])
-	assert.NotContains(t, req.ResolvedEnv, "API_KEY")
-	assert.NotContains(t, req.ResolvedEnv, "PROJECT_SECRET")
+	testutil.AssertEnvMapNotContainsKey(t, req.ResolvedEnv, "API_KEY")
+	testutil.AssertEnvMapNotContainsKey(t, req.ResolvedEnv, "PROJECT_SECRET")
 }
 
 // agent:create plus the seven read selectors, project default full, no

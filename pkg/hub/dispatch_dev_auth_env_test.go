@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -126,7 +127,7 @@ func TestDispatchedAgentEnvCarriesNoDevToken(t *testing.T) {
 				"dev auth adds no resolved env key")
 			assert.Equal(t, slices.Sorted(maps.Keys(offReq.EnvClassifications)), slices.Sorted(maps.Keys(devReq.EnvClassifications)),
 				"dev auth adds no env classification")
-			assert.NotContains(t, devReq.ResolvedEnv, "SCION_DEV_TOKEN")
+			testutil.AssertEnvMapNotContainsKey(t, devReq.ResolvedEnv, "SCION_DEV_TOKEN")
 			assert.NotContains(t, devReq.EnvClassifications, "SCION_DEV_TOKEN")
 			assert.Equal(t, "existing-value", devReq.ResolvedEnv["EXISTING_VAR"], "the agent's own env is still sent")
 			for k, v := range devReq.ResolvedEnv {

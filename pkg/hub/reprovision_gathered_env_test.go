@@ -32,6 +32,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // vertexGatherFunc answers a reprovision or move-provision gather like a broker
@@ -135,8 +136,8 @@ func TestReincarnateHomeResetStartCarriesReprovisionGatheredEnv(t *testing.T) {
 		assert.Equal(t, api.EnvKindSecretFetchable, kind, "%s is as_needed storage env", k)
 	}
 	// Nothing is persisted to the applied config.
-	assert.NotContains(t, m.agent.AppliedConfig.Env, "GOOGLE_CLOUD_PROJECT")
-	assert.NotContains(t, m.agent.AppliedConfig.Env, "GOOGLE_CLOUD_REGION")
+	testutil.AssertEnvMapNotContainsKey(t, m.agent.AppliedConfig.Env, "GOOGLE_CLOUD_PROJECT")
+	testutil.AssertEnvMapNotContainsKey(t, m.agent.AppliedConfig.Env, "GOOGLE_CLOUD_REGION")
 }
 
 // TestPlainReincarnateStartCarriesReprovisionGatheredEnv pins ptone/scion#8084:
@@ -159,8 +160,8 @@ func TestPlainReincarnateStartCarriesReprovisionGatheredEnv(t *testing.T) {
 		require.True(t, ok, "%s must carry a classification", k)
 		assert.Equal(t, api.EnvKindSecretFetchable, kind, "%s is as_needed storage env", k)
 	}
-	assert.NotContains(t, m.agent.AppliedConfig.Env, "GOOGLE_CLOUD_PROJECT")
-	assert.NotContains(t, m.agent.AppliedConfig.Env, "GOOGLE_CLOUD_REGION")
+	testutil.AssertEnvMapNotContainsKey(t, m.agent.AppliedConfig.Env, "GOOGLE_CLOUD_PROJECT")
+	testutil.AssertEnvMapNotContainsKey(t, m.agent.AppliedConfig.Env, "GOOGLE_CLOUD_REGION")
 }
 
 // TestReincarnateMoveStartCarriesProvisionGatheredEnv pins ptone/scion#8084
@@ -185,8 +186,8 @@ func TestReincarnateMoveStartCarriesProvisionGatheredEnv(t *testing.T) {
 			require.True(t, ok, "%s must carry a classification", k)
 			assert.Equal(t, api.EnvKindSecretFetchable, kind, "%s is as_needed storage env", k)
 		}
-		assert.NotContains(t, m.agent.AppliedConfig.Env, "GOOGLE_CLOUD_PROJECT")
-		assert.NotContains(t, m.agent.AppliedConfig.Env, "GOOGLE_CLOUD_REGION")
+		testutil.AssertEnvMapNotContainsKey(t, m.agent.AppliedConfig.Env, "GOOGLE_CLOUD_PROJECT")
+		testutil.AssertEnvMapNotContainsKey(t, m.agent.AppliedConfig.Env, "GOOGLE_CLOUD_REGION")
 	})
 
 	t.Run("plain provision without holder leaves start unchanged", func(t *testing.T) {
@@ -250,9 +251,9 @@ func TestPlainResumeCarriesCreateGatheredAsNeededEnv(t *testing.T) {
 		assert.Equal(t, api.EnvKindSecretFetchable, kind, "%s is as_needed storage env", k)
 	}
 	// Values are never persisted to AppliedConfig.Env.
-	assert.NotContains(t, reloaded.AppliedConfig.Env, "GOOGLE_CLOUD_PROJECT")
-	assert.NotContains(t, reloaded.AppliedConfig.Env, "GOOGLE_CLOUD_REGION")
-	assert.NotContains(t, reloaded.AppliedConfig.Env, "GOOGLE_CLOUD_LOCATION")
+	testutil.AssertEnvMapNotContainsKey(t, reloaded.AppliedConfig.Env, "GOOGLE_CLOUD_PROJECT")
+	testutil.AssertEnvMapNotContainsKey(t, reloaded.AppliedConfig.Env, "GOOGLE_CLOUD_REGION")
+	testutil.AssertEnvMapNotContainsKey(t, reloaded.AppliedConfig.Env, "GOOGLE_CLOUD_LOCATION")
 }
 
 // TestPlainResumeResolvesRotatedAndSkipsDeletedAsNeededEnv pins that because

@@ -26,6 +26,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -362,8 +363,8 @@ func TestAgentConfigPatch_EnvClearByCallerWithoutEnvView(t *testing.T) {
 
 	stored, err := s.GetAgent(context.Background(), agent.ID)
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"A": "1", "B": "2"}, stored.AppliedConfig.Env)
-	assert.Equal(t, map[string]string{"A": "1", "B": "2"}, stored.AppliedConfig.InlineConfig.Env)
+	testutil.AssertEnvMapEqual(t, map[string]string{"A": "1", "B": "2"}, stored.AppliedConfig.Env)
+	testutil.AssertEnvMapEqual(t, map[string]string{"A": "1", "B": "2"}, stored.AppliedConfig.InlineConfig.Env)
 	for _, p := range stored.AppliedConfig.InlineConfig.ClearedFields {
 		assert.False(t, strings.HasPrefix(p, api.ClearedEnvPathPrefix), "no env clear recorded for a caller without env view: %s", p)
 	}

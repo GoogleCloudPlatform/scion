@@ -19,6 +19,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"log/slog"
 	"testing"
 
@@ -276,7 +277,7 @@ func TestFinalizeEnvDispatchArgs_RoundTrip(t *testing.T) {
 
 	got, err := UnmarshalFinalizeEnvArgs(raw)
 	require.NoError(t, err)
-	assert.Equal(t, original.Env, got.Env)
+	testutil.AssertEnvMapEqual(t, original.Env, got.Env)
 }
 
 func TestCheckPromptDispatchArgs_RoundTrip(t *testing.T) {

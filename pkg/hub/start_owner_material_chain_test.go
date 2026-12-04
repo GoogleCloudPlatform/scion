@@ -39,6 +39,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 const (
@@ -1580,7 +1581,7 @@ func TestOwnerMaterialChain_WebCreateUserSecretAuthDetection(t *testing.T) {
 				assert.True(t, client.lastCreateReq.NoAuth)
 				assert.Empty(t, client.lastCreateReq.ResolvedSecrets)
 				assert.Empty(t, client.lastCreateReq.AvailableAsNeededKeys)
-				assert.NotContains(t, client.lastCreateReq.ResolvedEnv, authKey)
+				testutil.AssertEnvMapNotContainsKey(t, client.lastCreateReq.ResolvedEnv, authKey)
 				assert.NotContains(t, logBuf.String(), otherValue)
 			})
 		}
