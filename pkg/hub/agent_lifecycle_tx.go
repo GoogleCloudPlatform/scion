@@ -710,6 +710,11 @@ func (s *Server) reincarnateClaimTx(ctx context.Context, agent *store.Agent, rec
 		if err := tx.CreateAgentReincarnation(ctx, rec); err != nil {
 			return err
 		}
+		// §4 start double-check: after inserting the reincarnation row, verify
+		// no active workspace migration claim holds the project.
+		if err := checkWorkspaceMigrationClaimInStore(ctx, tx, row.ProjectID); err != nil {
+			return err
+		}
 		replaced := 0
 		priorDelegator := ""
 		edgeRestorable := false

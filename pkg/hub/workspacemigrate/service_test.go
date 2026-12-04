@@ -516,6 +516,12 @@ func TestService_PreflightBlocksAndIdempotentReplay(t *testing.T) {
 	if !errors.Is(err, ErrPreflightBlocked) || res.Preflight.BlockCode != CheckRunningUnsupportedRuntime {
 		t.Fatalf("unsupported runtime: err=%v code=%q", err, res.Preflight.BlockCode)
 	}
+	// Running agent with empty/unknown runtime also blocks (default-deny).
+	ms.agents["a1"] = &store.Agent{ID: "a1", Slug: "unknown-rt-ag", ProjectID: proj.ID, Phase: string(state.PhaseRunning), Runtime: ""}
+	res, err = svc.Start(ctx, proj, "u1", Request{TargetMode: "clone-per-agent", GitRemote: "https://github.com/org/repo"})
+	if !errors.Is(err, ErrPreflightBlocked) || res.Preflight.BlockCode != CheckRunningUnsupportedRuntime {
+		t.Fatalf("empty runtime default-deny: err=%v code=%q", err, res.Preflight.BlockCode)
+	}
 	delete(ms.agents, "a1")
 
 	// Pre-existing active migration with same params -> idempotent replay.

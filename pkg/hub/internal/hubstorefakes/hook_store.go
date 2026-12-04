@@ -60,6 +60,7 @@ type HookStore struct {
 	OnCreateNotification                               func(ctx context.Context, notif *store.Notification) error
 	OnCreateNotificationSubscription                   func(ctx context.Context, sub *store.NotificationSubscription) error
 	OnCreateProjectGitSSHKey                           func(ctx context.Context, key *store.ProjectGitSSHKey) (*store.ProjectGitSSHKey, error)
+	OnCommitProjectWorkspaceMigration                  func(ctx context.Context, in store.WorkspaceMigrationCommitInput) (*store.Project, *store.ProjectWorkspaceMigration, error)
 	OnCreateProjectPreStartHook                        func(ctx context.Context, hook *store.ProjectPreStartHook) (*store.ProjectPreStartHook, error)
 	OnCreateSkill                                      func(ctx context.Context, skill *store.Skill) error
 	OnCreateSkillVersion                               func(ctx context.Context, sv *store.SkillVersion) error
@@ -287,6 +288,13 @@ func (h *HookStore) CreateProjectGitSSHKey(ctx context.Context, key *store.Proje
 		return h.OnCreateProjectGitSSHKey(ctx, key)
 	}
 	return h.Store.CreateProjectGitSSHKey(ctx, key)
+}
+
+func (h *HookStore) CommitProjectWorkspaceMigration(ctx context.Context, in store.WorkspaceMigrationCommitInput) (*store.Project, *store.ProjectWorkspaceMigration, error) {
+	if h.OnCommitProjectWorkspaceMigration != nil && h.Fault.Active() {
+		return h.OnCommitProjectWorkspaceMigration(ctx, in)
+	}
+	return h.Store.CommitProjectWorkspaceMigration(ctx, in)
 }
 
 func (h *HookStore) CreateTemplate(ctx context.Context, tmpl *store.Template) error {

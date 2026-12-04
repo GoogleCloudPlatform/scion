@@ -1,0 +1,355 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build !no_sqlite && unix
+
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/workspacemigrate"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+type failMoveMover struct {
+	workspacemigrate.OSMover
+	moveErr error
+}
+
+func (m *failMoveMover) Move(ctx context.Context, paths workspacemigrate.Paths) error {
+	if m.moveErr != nil {
+		return m.moveErr
+	}
+	return m.OSMover.Move(ctx, paths)
+}
+
+func configureSharedStorageForMigrationTest(t *testing.T, srv *Server) string {
+	t.Helper()
+	shareRoot := t.TempDir()
+	srv.config.ProjectStorageConfig = &config.ProjectStorageConfig{
+		Backend: config.WorkspaceStorageBackendNFS,
+		NFS: &config.NFSWorkspaceConfig{
+			MountRoot:   shareRoot,
+			SubpathRoot: "projects",
+			UID:         os.Getuid(),
+			GID:         os.Getgid(),
+		},
+	}
+	srv.workspaceMigrateSync = true
+	return shareRoot
+}
+
+func TestProjectWorkspaceMigration_FullFlowAndGuards(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	shareRoot := configureSharedStorageForMigrationTest(t, srv)
+
+	proj := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "Hub Native Project",
+		Slug: "hub-native-proj",
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := s.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	// Provision source workspace files on shared backend.
+	wsDir := filepath.Join(shareRoot, "projects", proj.ID, "workspace")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatalf("mkdir ws: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "notes.md"), []byte("important workspace data"), 0o644); err != nil {
+		t.Fatalf("write notes.md: %v", err)
+	}
+
+	// Add a stopped agent and a running agent on docker.
+	agStopped := &store.Agent{
+		ID:        uuid.New().String(),
+		Slug:      "stopped-agent",
+		Name:      "stopped-agent",
+		ProjectID: proj.ID,
+		Phase:     string(state.PhaseStopped),
+		AppliedConfig: &store.AgentAppliedConfig{
+			Workspace: wsDir,
+			Image:     "scion-agent:test",
+		},
+	}
+	agRunning := &store.Agent{
+		ID:        uuid.New().String(),
+		Slug:      "running-agent",
+		Name:      "running-agent",
+		ProjectID: proj.ID,
+		Phase:     string(state.PhaseRunning),
+		Runtime:   "docker",
+		AppliedConfig: &store.AgentAppliedConfig{
+			Workspace: wsDir,
+			Image:     "scion-agent:test",
+		},
+	}
+	for _, a := range []*store.Agent{agStopped, agRunning} {
+		if err := s.CreateAgent(ctx, a); err != nil {
+			t.Fatalf("CreateAgent %s: %v", a.Slug, err)
+		}
+	}
+
+	// 1. With experiment OFF, both routes return 404.
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+		"dryRun":     true,
+	})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("POST while experiment off: status = %d, want 404 (body=%s)", rec.Code, rec.Body.String())
+	}
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/workspace-migrations/latest", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET latest while experiment off: status = %d, want 404", rec.Code)
+	}
+
+	// Enable hub.workspace_migration experiment.
+	setServerExperimentDefault(t, srv, experiments.WorkspaceMigration, true)
+
+	// 2. Reject unsupported reincarnate scope in slice 1 with 400.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode":  "clone-per-agent",
+		"gitRemote":   "https://github.com/org/repo",
+		"reincarnate": "running",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("reincarnate=running: status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	// 3. Dry-run returns 200 with preflight checks and creates no migration row.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+		"dryRun":     true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("dryRun: status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/workspace-migrations/latest", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET latest after dryRun: status = %d, want 404", rec.Code)
+	}
+
+	// 4. Full migration flow on shared backend.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode":    "clone-per-agent",
+		"gitRemote":     "https://github.com/org/repo",
+		"defaultBranch": "main",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST migrate: status = %d, want 202 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/workspace-migrations/latest", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET latest: status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var latestResp struct {
+		Migration store.ProjectWorkspaceMigration `json:"migration"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &latestResp); err != nil {
+		t.Fatalf("decode latest: %v", err)
+	}
+	if latestResp.Migration.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("migration state = %q (err=%s: %s), want completed",
+			latestResp.Migration.State, latestResp.Migration.ErrorCode, latestResp.Migration.ErrorDetail)
+	}
+
+	// Verify moved files, project fields, and rewritten agents.
+	destFile := filepath.Join(shareRoot, "projects", proj.ID, "shared-dirs", "orig-workspace", "notes.md")
+	gotBytes, err := os.ReadFile(destFile)
+	if err != nil || string(gotBytes) != "important workspace data" {
+		t.Fatalf("orig-workspace/notes.md = (%q, %v)", string(gotBytes), err)
+	}
+	migratedProj, err := s.GetProject(ctx, proj.ID)
+	if err != nil {
+		t.Fatalf("GetProject: %v", err)
+	}
+	if migratedProj.SharingMode() != store.SharingModeClonePerAgent {
+		t.Fatalf("SharingMode = %q, want clone-per-agent", migratedProj.SharingMode())
+	}
+	if len(migratedProj.SharedDirs) != 1 || migratedProj.SharedDirs[0].Name != "orig-workspace" {
+		t.Fatalf("SharedDirs = %+v", migratedProj.SharedDirs)
+	}
+	for _, id := range []string{agStopped.ID, agRunning.ID} {
+		ag, err := s.GetAgent(ctx, id)
+		if err != nil {
+			t.Fatalf("GetAgent %s: %v", id, err)
+		}
+		if ag.AppliedConfig.Workspace != "" || ag.AppliedConfig.GitClone == nil {
+			t.Fatalf("agent %s AppliedConfig not rewritten: %+v", ag.Slug, ag.AppliedConfig)
+		}
+	}
+
+	// 5. Writer guards and start double-check while claim is held on another project.
+	proj2 := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "Guarded Project",
+		Slug: "guarded-proj",
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := s.CreateProject(ctx, proj2); err != nil {
+		t.Fatalf("CreateProject proj2: %v", err)
+	}
+	claim := &store.ProjectWorkspaceMigration{
+		ProjectID:     proj2.ID,
+		FromMode:      string(store.SharingModeSharedPlain),
+		ToMode:        string(store.SharingModeClonePerAgent),
+		GitRemote:     "https://github.com/org/repo",
+		DefaultBranch: "main",
+		PreserveAs:    "orig-workspace",
+		State:         store.WorkspaceMigrationStateMoving,
+		Step:          store.WorkspaceMigrationStateMoving,
+	}
+	if err := s.CreateProjectWorkspaceMigration(ctx, claim); err != nil {
+		t.Fatalf("seed claim: %v", err)
+	}
+
+	// PATCH /projects/{id} -> 409 workspace_migration_in_progress.
+	rec = doRequest(t, srv, http.MethodPatch, "/api/v1/projects/"+proj2.ID, map[string]any{"name": "Renamed"})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("PATCH while claimed: status = %d, want 409 (body=%s)", rec.Code, rec.Body.String())
+	}
+	// POST /projects/{id}/shared-dirs -> 409.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj2.ID+"/shared-dirs", map[string]any{"name": "extra"})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("POST shared-dirs while claimed: status = %d, want 409 (body=%s)", rec.Code, rec.Body.String())
+	}
+	// DELETE /projects/{id} -> 409.
+	rec = doRequest(t, srv, http.MethodDelete, "/api/v1/projects/"+proj2.ID, nil)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("DELETE project while claimed: status = %d, want 409 (body=%s)", rec.Code, rec.Body.String())
+	}
+	// Start double-check via beginStartDispatch -> ErrWorkspaceMigrationInProgress.
+	ag2 := &store.Agent{
+		ID:        uuid.New().String(),
+		Slug:      "ag-2",
+		Name:      "ag-2",
+		ProjectID: proj2.ID,
+		Phase:     string(state.PhaseStopped),
+	}
+	if err := s.CreateAgent(ctx, ag2); err != nil {
+		t.Fatalf("CreateAgent ag2: %v", err)
+	}
+	if _, err := srv.beginStartDispatch(ctx, ag2); !errors.Is(err, store.ErrWorkspaceMigrationInProgress) {
+		t.Fatalf("beginStartDispatch while claimed: err = %v, want ErrWorkspaceMigrationInProgress", err)
+	}
+	// Phase must have been rolled back from starting to stopped.
+	gotAg2, err := s.GetAgent(ctx, ag2.ID)
+	if err != nil || gotAg2.Phase != string(state.PhaseStopped) {
+		t.Fatalf("ag2 phase after aborted start = (%q, %v), want stopped", gotAg2.Phase, err)
+	}
+}
+
+func TestProjectWorkspaceMigration_RollbackOnFaults(t *testing.T) {
+	ctx := context.Background()
+	srv, rawStore, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnCommitProjectWorkspaceMigration: func(_ context.Context, _ store.WorkspaceMigrationCommitInput) (*store.Project, *store.ProjectWorkspaceMigration, error) {
+				return nil, nil, errors.New("injected commit DB error")
+			},
+		}
+	})
+	shareRoot := configureSharedStorageForMigrationTest(t, srv)
+	setServerExperimentDefault(t, srv, experiments.WorkspaceMigration, true)
+
+	proj := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "Rollback Project",
+		Slug: "rollback-proj",
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := rawStore.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	wsDir := filepath.Join(shareRoot, "projects", proj.ID, "workspace")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatalf("mkdir ws: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "keep.txt"), []byte("stay intact"), 0o644); err != nil {
+		t.Fatalf("write keep.txt: %v", err)
+	}
+
+	// 1. Fault injected at Move -> rolls back cleanly to failed, workspace untouched.
+	srv.workspaceMigrateTestMover = &failMoveMover{moveErr: errors.New("injected move error")}
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST move-fault: status = %d, want 202 (body=%s)", rec.Code, rec.Body.String())
+	}
+	latest, err := rawStore.GetLatestProjectWorkspaceMigration(ctx, proj.ID)
+	if err != nil || latest.State != store.WorkspaceMigrationStateFailed || latest.ErrorCode != "move_failed" {
+		t.Fatalf("after move fault: latest=(%+v, %v), want failed/move_failed", latest, err)
+	}
+	if _, err := os.Stat(filepath.Join(wsDir, "keep.txt")); err != nil {
+		t.Fatalf("workspace lost after move fault: %v", err)
+	}
+
+	// 2. Fault injected at Commit -> move succeeds, commit fails, rollback restores workspace!
+	srv.workspaceMigrateTestMover = nil
+	fault.Enable()
+	defer fault.Disable()
+
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST commit-fault: status = %d, want 202 (body=%s)", rec.Code, rec.Body.String())
+	}
+	latest, err = rawStore.GetLatestProjectWorkspaceMigration(ctx, proj.ID)
+	if err != nil || latest.State != store.WorkspaceMigrationStateFailed || latest.ErrorCode != "commit_failed" {
+		t.Fatalf("after commit fault: latest=(%+v, %v), want failed/commit_failed", latest, err)
+	}
+	// Workspace must be restored to original path and orig-workspace must be gone.
+	got, err := os.ReadFile(filepath.Join(wsDir, "keep.txt"))
+	if err != nil || string(got) != "stay intact" {
+		t.Fatalf("workspace not restored after commit rollback: (%q, %v)", string(got), err)
+	}
+	destDir := filepath.Join(shareRoot, "projects", proj.ID, "shared-dirs", "orig-workspace")
+	if _, err := os.Stat(destDir); !os.IsNotExist(err) {
+		t.Fatalf("orig-workspace should be gone after rollback, err=%v", err)
+	}
+	// Claim must be released.
+	if _, err := rawStore.GetActiveProjectWorkspaceMigration(ctx, proj.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("claim not released after rollback: err=%v", err)
+	}
+}
