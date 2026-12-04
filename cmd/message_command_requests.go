@@ -66,8 +66,10 @@ func resetCommandRequestFlags() {
 
 // validateCommandRequestFlags checks the command-request flags against each
 // other and the recipient before reading files or sending (§4.5, D6).
-// Recipients may be a user (DM) or a conversation/thread (requiring --approver).
-func validateCommandRequestFlags(agentTarget, group, convTarget bool) error {
+// Recipients may be a user (DM), a conv:<id> (1:1 DM defaults approver
+// server-side; group conversation requires --approver server-side), or a
+// #thread (always requires --approver, refused client-side).
+func validateCommandRequestFlags(agentTarget, group, threadTarget bool) error {
 	if !commandRequestRequested() {
 		if msgCommandInline != "" || msgCommandFile != "" || msgCommandDescription != "" || msgCommandWorkdir != "" || msgCommandTimeout != "" || msgCommandShareOutput || msgCommandApprover != "" {
 			return newUsageError("--command, --command-file, --description, --workdir, --timeout, --share-output, and --approver are valid only with --command-request")
@@ -92,7 +94,7 @@ func validateCommandRequestFlags(agentTarget, group, convTarget bool) error {
 	if agentTarget || group {
 		return errors.New("command requests can be sent only to a user or a conversation, not to an agent or a message group")
 	}
-	if convTarget && strings.TrimSpace(msgCommandApprover) == "" {
+	if threadTarget && strings.TrimSpace(msgCommandApprover) == "" {
 		return newUsageError("command requests sent to a conversation or thread require --approver naming one human participant")
 	}
 	for _, f := range []struct {
