@@ -167,9 +167,9 @@ When a `dispatch_agent` trigger creates you:
 <!-- rule-proposals -->
 ## Rule proposals
 
-When `hub.rule_proposals` is enabled on the Hub, agent trigger mutations (`create`, `update`, `pause`, `resume`, `delete`) default to **proposals** unless either:
-- the trigger qualifies for the **self-message carve-out** (CEL-only match rules and every action delivers a `message` only to you — stays direct), or
-- your agent holds a custom role with **`rule.author_direct`** plus the verb's trigger permission (`trigger.create` for create, `trigger.update` for update/pause/resume—resume also needs `trigger.create` when re-attributing System One rules—or `trigger.delete` for delete). Without the verb permission, even a `rule.author_direct` holder submits a proposal.
+When `hub.rule_proposals` is enabled on the Hub, agent trigger mutations (`create`, `pause`, `resume`, `delete`, `preset apply`, and HTTP API `PATCH` updates — `scion trigger update` is user-only in the CLI) default to **proposals** unless either:
+- the trigger qualifies for the **self-message carve-out** (CEL-only match rules and every action delivers a `message` only to you — stays direct for `create`, `pause`, `resume`, and `delete`, **not** `update`), or
+- your agent holds a custom role with **`rule.author_direct`** plus the verb's trigger permission (and owns the trigger for existing-target verbs): `trigger.create` for create, `trigger.update` for pause/resume or HTTP API update (resume also needs `trigger.create` when re-attributing System One rules), or `trigger.delete` for delete. Without the verb permission, even a `rule.author_direct` holder submits a proposal.
 
 When your submission becomes a proposal, the CLI exits `0` and prints:
 

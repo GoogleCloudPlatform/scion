@@ -39,8 +39,11 @@ const errMsgRuleProposalsExperimentRequired = "rule proposals require the hub.ru
 var (
 	ruleProposalsHubContextFn = triggerHubContext
 
-	ruleProposalApproveIsTerminal = func() bool {
+	ruleProposalApproveStdinIsTerminal = func() bool {
 		return term.IsTerminal(int(os.Stdin.Fd()))
+	}
+	ruleProposalApproveStdoutIsTerminal = func() bool {
+		return term.IsTerminal(int(os.Stdout.Fd()))
 	}
 	ruleProposalApproveStdin io.Reader = os.Stdin
 )
@@ -214,7 +217,7 @@ func shortProposalDigest(digest string) string {
 	return digest
 }
 
-func formatProposalExpiry(expiresAt time.Time, status string) string {
+func formatProposalExpiry(expiresAt time.Time) string {
 	if expiresAt.IsZero() {
 		return "-"
 	}
@@ -343,7 +346,7 @@ func runRuleProposalsList(cmd *cobra.Command, _ []string) error {
 			triggerTerminalText(formatProposalTargetColumn(p), false),
 			triggerTerminalText(formatProposalProposer(p), false),
 			triggerTerminalText(p.Status, false),
-			triggerTerminalText(formatProposalExpiry(p.ExpiresAt, p.Status), false),
+			triggerTerminalText(formatProposalExpiry(p.ExpiresAt), false),
 			formatProposalBaseRevision(p.BaseRevision),
 			triggerTerminalText(shortProposalDigest(p.ContentDigest), false),
 		)
@@ -509,7 +512,7 @@ func resolveApproveDigestAndConfirm(
 		return req, true, nil
 	}
 
-	if wantJSON || !ruleProposalApproveIsTerminal() {
+	if wantJSON || !ruleProposalApproveStdinIsTerminal() || !ruleProposalApproveStdoutIsTerminal() {
 		return nil, false, newUsageError("--content-digest <sha256> is required when approving non-interactively or with --json (inspect first with: scion rule proposals show %s or scion rule proposals list --json)", proposalID)
 	}
 

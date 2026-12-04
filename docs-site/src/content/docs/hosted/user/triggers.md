@@ -481,17 +481,17 @@ scion trigger github primary set acme/backend --project backend-prod
 
 When the `hub.rule_proposals` [experiment](/scion/reference/experiments/) is enabled, agent trigger authoring defaults to **propose-and-approve**:
 
-- **Default (agents without `rule.author_direct`):** any agent `create`, `update`, `pause`, `resume`, or `delete` on a trigger is stored as a separate pending `rule_proposal` record (`202 Accepted`) rather than mutating active triggers directly. Pending proposals never evaluate events, never mutate active triggers, and appear only in `scion rule proposals` (never inside active trigger lists).
-- **Self-message carve-out (unchanged):** an agent's own **CEL-only** `message`-to-self trigger (every action delivers only to the authoring agent itself, with no System One elements) continues to author directly without a proposal or `rule.author_direct`.
-- **Direct authoring (`rule.author_direct`):** project or hub admins can grant the `rule.author_direct` permission via a **custom role** (no built-in agent role grants it). Direct authoring requires both `rule.author_direct` and the verb's trigger permission:
+- **Default (agents without `rule.author_direct`):** any agent `create`, `update` (HTTP API `PATCH`; `scion trigger update` is user-only in the CLI), `pause`, `resume`, or `delete` on a trigger is stored as a separate pending `rule_proposal` record (`202 Accepted`) rather than mutating active triggers directly. Pending proposals never evaluate events, never mutate active triggers, and appear only in `scion rule proposals` (never inside active trigger lists).
+- **Self-message carve-out (unchanged):** an agent's own **CEL-only** `message`-to-self trigger (every action delivers only to the authoring agent itself, with no System One elements) continues to author directly without a proposal or `rule.author_direct` for `create`, `pause`, `resume`, and `delete` — **not** `update` (agent `PATCH` has no carve-out).
+- **Direct authoring (`rule.author_direct`):** project or hub admins can grant the `rule.author_direct` permission via a **custom role** (no built-in agent role grants it). Direct authoring requires `rule.author_direct`, the verb's trigger permission, and (for existing-target verbs) ownership of the trigger row:
 
-| Agent permissions | Create | Update / Pause / Resume | Delete |
-| :--- | :--- | :--- | :--- |
-| Non-holder (no `rule.author_direct`) | Proposal | Proposal | Proposal |
-| `rule.author_direct` + `trigger.create` | **Direct** | Proposal | Proposal |
-| `rule.author_direct` + `trigger.update` | Proposal | **Direct** (resume re-admits System One elements and also requires `trigger.create` when re-attributing) | Proposal |
-| `rule.author_direct` + `trigger.delete` | Proposal | Proposal | **Direct** |
-| Self-message CEL-only trigger | **Direct** (carve-out) | **Direct** (carve-out) | **Direct** (carve-out) |
+| Agent permissions | Create | Update (HTTP API) | Pause / Resume | Delete |
+| :--- | :--- | :--- | :--- | :--- |
+| Non-holder (no `rule.author_direct`) | Proposal | Proposal (API only; no carve-out) | Proposal | Proposal |
+| `rule.author_direct` + `trigger.create` | **Direct** | Proposal (API only) | Proposal | Proposal |
+| `rule.author_direct` + `trigger.update` | Proposal | **Direct** (API only; own trigger) | **Direct** (own trigger; resume re-admits System One elements and also requires `trigger.create` when re-attributing) | Proposal |
+| `rule.author_direct` + `trigger.delete` | Proposal | Proposal (API only) | Proposal | **Direct** (own trigger) |
+| Self-message CEL-only trigger | **Direct** (carve-out) | Proposal (API only; no carve-out) | **Direct** (carve-out) | **Direct** (carve-out) |
 
 - **Approval, expiry, and staleness:**
   - **Who approves:** only human users can approve or reject proposals. Approval requires `trigger.create` on the project, plus `trigger.update` for update/pause/resume proposals or `trigger.delete` for delete proposals. On approval, full authoring validation runs as the approving user and the approving user becomes the recorded principal for authority-bearing revisions.

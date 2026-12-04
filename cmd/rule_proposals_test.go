@@ -228,6 +228,12 @@ func TestRuleProposalsCLI_Approve(t *testing.T) {
 					ContentDigest: digest,
 					Status:        "pending",
 					ProposerLabel: "worker-1",
+					Summary:       "Update trigger deploy-hook",
+					Diff: &hubclient.RuleProposalDiffView{
+						TargetName: "deploy-hook",
+						Before:     map[string]any{"status": "active"},
+						After:      map[string]any{"name": "deploy-hook-v2"},
+					},
 				},
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/rule-proposals/prop-1/approve":
@@ -263,11 +269,24 @@ func TestRuleProposalsCLI_Approve(t *testing.T) {
 		assert.Contains(t, out, "Trigger: trg-1 (deploy, status=active)")
 	})
 
-	t.Run("non-interactive without digest fails with zero POSTs", func(t *testing.T) {
+	withTTY := func(t *testing.T, stdinTTY, stdoutTTY bool, input string) {
+		t.Helper()
+		origIn := ruleProposalApproveStdinIsTerminal
+		origOut := ruleProposalApproveStdoutIsTerminal
+		origStdin := ruleProposalApproveStdin
+		ruleProposalApproveStdinIsTerminal = func() bool { return stdinTTY }
+		ruleProposalApproveStdoutIsTerminal = func() bool { return stdoutTTY }
+		ruleProposalApproveStdin = strings.NewReader(input)
+		t.Cleanup(func() {
+			ruleProposalApproveStdinIsTerminal = origIn
+			ruleProposalApproveStdoutIsTerminal = origOut
+			ruleProposalApproveStdin = origStdin
+		})
+	}
+
+	t.Run("stdin not TTY and stdout TTY fails with zero calls", func(t *testing.T) {
 		getCalls, approveCalls = 0, 0
-		origTerm := ruleProposalApproveIsTerminal
-		ruleProposalApproveIsTerminal = func() bool { return false }
-		t.Cleanup(func() { ruleProposalApproveIsTerminal = origTerm })
+		withTTY(t, false, true, "y\n")
 
 		cmd := newRuleProposalsApproveCmd()
 		err := runRuleProposalsApprove(cmd, []string{"prop-1"})
@@ -279,11 +298,21 @@ func TestRuleProposalsCLI_Approve(t *testing.T) {
 		assert.Equal(t, 0, approveCalls)
 	})
 
-	t.Run("json without digest fails even on TTY with zero POSTs", func(t *testing.T) {
+	t.Run("stdin TTY and stdout not TTY fails with zero calls", func(t *testing.T) {
 		getCalls, approveCalls = 0, 0
-		origTerm := ruleProposalApproveIsTerminal
-		ruleProposalApproveIsTerminal = func() bool { return true }
-		t.Cleanup(func() { ruleProposalApproveIsTerminal = origTerm })
+		withTTY(t, true, false, "y\n")
+
+		cmd := newRuleProposalsApproveCmd()
+		err := runRuleProposalsApprove(cmd, []string{"prop-1"})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "--content-digest")
+		assert.Equal(t, 0, getCalls)
+		assert.Equal(t, 0, approveCalls)
+	})
+
+	t.Run("json without digest fails even when both TTYs with zero calls", func(t *testing.T) {
+		getCalls, approveCalls = 0, 0
+		withTTY(t, true, true, "y\n")
 
 		cmd := newRuleProposalsApproveCmd()
 		require.NoError(t, cmd.Flags().Set("json", "true"))
@@ -294,16 +323,9 @@ func TestRuleProposalsCLI_Approve(t *testing.T) {
 		assert.Equal(t, 0, approveCalls)
 	})
 
-	t.Run("interactive confirm yes approves with fetched digest", func(t *testing.T) {
+	t.Run("interactive confirm yes displays summary diff digest before prompt and approves", func(t *testing.T) {
 		getCalls, approveCalls = 0, 0
-		origTerm := ruleProposalApproveIsTerminal
-		origStdin := ruleProposalApproveStdin
-		ruleProposalApproveIsTerminal = func() bool { return true }
-		ruleProposalApproveStdin = strings.NewReader("y\n")
-		t.Cleanup(func() {
-			ruleProposalApproveIsTerminal = origTerm
-			ruleProposalApproveStdin = origStdin
-		})
+		withTTY(t, true, true, "y\n")
 
 		cmd := newRuleProposalsApproveCmd()
 		out := captureStdout(t, func() {
@@ -312,19 +334,24 @@ func TestRuleProposalsCLI_Approve(t *testing.T) {
 		assert.Equal(t, 1, getCalls)
 		assert.Equal(t, 1, approveCalls)
 		assert.Equal(t, digest, gotApproveBody.ContentDigest)
+
+		promptIdx := strings.Index(out, "Approve this rule proposal?")
+		require.Greater(t, promptIdx, 0, "expected confirmation prompt in output")
+		summaryIdx := strings.Index(out, "Update trigger deploy-hook")
+		diffIdx := strings.Index(out, "deploy-hook-v2")
+		digestIdx := strings.Index(out, digest)
+		assert.Greater(t, summaryIdx, -1, "summary must be displayed")
+		assert.Greater(t, diffIdx, -1, "diff must be displayed")
+		assert.Greater(t, digestIdx, -1, "content digest must be displayed")
+		assert.Less(t, summaryIdx, promptIdx, "summary must appear before confirmation prompt")
+		assert.Less(t, diffIdx, promptIdx, "diff must appear before confirmation prompt")
+		assert.Less(t, digestIdx, promptIdx, "content digest must appear before confirmation prompt")
 		assert.Contains(t, out, "Rule proposal approved: prop-1")
 	})
 
 	t.Run("interactive confirm no cancels", func(t *testing.T) {
 		getCalls, approveCalls = 0, 0
-		origTerm := ruleProposalApproveIsTerminal
-		origStdin := ruleProposalApproveStdin
-		ruleProposalApproveIsTerminal = func() bool { return true }
-		ruleProposalApproveStdin = strings.NewReader("n\n")
-		t.Cleanup(func() {
-			ruleProposalApproveIsTerminal = origTerm
-			ruleProposalApproveStdin = origStdin
-		})
+		withTTY(t, true, true, "n\n")
 
 		cmd := newRuleProposalsApproveCmd()
 		out := captureStdout(t, func() {
@@ -425,6 +452,24 @@ func TestTriggerCLI_Proposal202Messaging(t *testing.T) {
 
 	installRuleProposalsTestHub(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/trigger-presets":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode([]hubclient.TriggerPreset{{
+				ID:          "github.command",
+				Version:     1,
+				Source:      "github",
+				ActionKinds: []string{"message"},
+				Fields:      []hubclient.TriggerPresetField{{Name: "command", Type: "string", Required: true}},
+			}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/trigger-presets/compile":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(hubclient.CompiledTriggerPreset{
+				Match: hubclient.CompiledTriggerMatch{
+					Types: []string{"github.issue_comment.created"},
+					Rules: []hubclient.CompiledTriggerRule{{Dialect: "cel", Expr: "event.attributes.command == 'review'"}},
+				},
+				Form: hubclient.CompiledTriggerForm{Preset: "github.command", Version: 1},
+			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/triggers":
 			write202(w, "create")
 		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/projects/proj-1/triggers/"+trigUUID:
@@ -510,6 +555,20 @@ func TestTriggerCLI_Proposal202Messaging(t *testing.T) {
 		triggerOutputJSON = false
 		out := captureStdout(t, func() {
 			require.NoError(t, runTriggerDelete(nil, []string{trigUUID}))
+		})
+		assertProposalOutput(t, out)
+	})
+
+	t.Run("trigger preset apply 202", func(t *testing.T) {
+		resetTriggerPresetFlags(t)
+		triggerPresetApplyName = "gh-cmd-review"
+		triggerPresetApplyFields = []string{"command=review"}
+		triggerPresetApplyAction = "message"
+		triggerPresetApplyAgent = "lead"
+		triggerPresetApplyMessage = "Review requested"
+
+		out := captureStdout(t, func() {
+			require.NoError(t, runTriggerPresetApply(triggerPresetApplyCmd, []string{"github.command"}))
 		})
 		assertProposalOutput(t, out)
 	})
