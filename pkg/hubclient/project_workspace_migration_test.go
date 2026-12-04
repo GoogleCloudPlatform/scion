@@ -134,9 +134,14 @@ func TestProjectService_WorkspaceMigration_GetLatestAndReincarnate(t *testing.T)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/proj-1/workspace-migrations/latest":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"migration": &WorkspaceMigration{
-					ID:        "mig-42",
-					ProjectID: "proj-1",
-					State:     WorkspaceMigrationStateCompleted,
+					ID:              "mig-42",
+					ProjectID:       "proj-1",
+					State:           WorkspaceMigrationStateCompleted,
+					StaleAgentCount: 2,
+					StaleAgentIDs:   []string{"agent-1", "agent-2"},
+					Reincarnations: []WorkspaceMigrationReincarnation{
+						{AgentID: "agent-0", Outcome: WorkspaceMigrationReincarnationOutcomeSkipped, Detail: "caller lacks agent lifecycle permission"},
+					},
 				},
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/workspace-migrations/mig-42/reincarnate":
@@ -165,6 +170,10 @@ func TestProjectService_WorkspaceMigration_GetLatestAndReincarnate(t *testing.T)
 	require.NoError(t, err)
 	assert.Equal(t, "mig-42", latest.ID)
 	assert.Equal(t, WorkspaceMigrationStateCompleted, latest.State)
+	assert.Equal(t, 2, latest.StaleAgentCount)
+	assert.Equal(t, []string{"agent-1", "agent-2"}, latest.StaleAgentIDs)
+	require.Len(t, latest.Reincarnations, 1)
+	assert.Equal(t, "caller lacks agent lifecycle permission", latest.Reincarnations[0].Detail)
 
 	reinc, err := c.Projects().ReincarnateWorkspaceMigration(context.Background(), "proj-1", "mig-42", &ReincarnateWorkspaceMigrationRequest{
 		Scope: "running",

@@ -134,12 +134,14 @@ func TestProjectMigrateWorkspace_YesConfirmationAndPollingToCompletion(t *testin
 			case 3:
 				mig.State = hubclient.WorkspaceMigrationStateReincarnating
 				mig.Reincarnations = []hubclient.WorkspaceMigrationReincarnation{
-					{AgentID: "a1", ReincarnationID: "r1", Outcome: "succeeded"},
+					{AgentID: "a1", ReincarnationID: "r1", Outcome: hubclient.WorkspaceMigrationReincarnationOutcomeCompleted},
+					{AgentID: "a2", Outcome: hubclient.WorkspaceMigrationReincarnationOutcomePending},
 				}
 			default:
 				mig.State = hubclient.WorkspaceMigrationStateCompleted
 				mig.Reincarnations = []hubclient.WorkspaceMigrationReincarnation{
-					{AgentID: "a1", ReincarnationID: "r1", Outcome: "succeeded"},
+					{AgentID: "a1", ReincarnationID: "r1", Outcome: hubclient.WorkspaceMigrationReincarnationOutcomeCompleted},
+					{AgentID: "a2", ReincarnationID: "r2", Outcome: hubclient.WorkspaceMigrationReincarnationOutcomeCompleted},
 				}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"migration": mig})
@@ -183,7 +185,7 @@ func TestProjectMigrateWorkspace_YesConfirmationAndPollingToCompletion(t *testin
 	assert.Contains(t, text, "Migration mig-100: claimed")
 	assert.Contains(t, text, "Migration mig-100: moving (moving workspace)")
 	assert.Contains(t, text, "Migration mig-100: committing")
-	assert.Contains(t, text, "Migration mig-100: reincarnating [1 agent(s) processed]")
+	assert.Contains(t, text, "Migration mig-100: reincarnating [1/2 agent(s) processed]")
 	assert.Contains(t, text, "Workspace migration mig-100 completed.")
 	assert.Contains(t, text, "/scion-volumes/old-ws")
 }
@@ -281,11 +283,12 @@ func TestProjectMigrateWorkspace_TerminalStateExitCodes(t *testing.T) {
 			name:  "completed_with_warnings exits 3",
 			state: hubclient.WorkspaceMigrationStateCompletedWithWarnings,
 			reinc: []hubclient.WorkspaceMigrationReincarnation{
-				{AgentID: "a1", ReincarnationID: "r1", Outcome: "succeeded"},
-				{AgentID: "a2", Outcome: "failed"},
+				{AgentID: "a1", ReincarnationID: "r1", Outcome: hubclient.WorkspaceMigrationReincarnationOutcomeCompleted},
+				{AgentID: "a2", Outcome: hubclient.WorkspaceMigrationReincarnationOutcomeFailed, Detail: "broker timeout"},
+				{AgentID: "a3", Outcome: hubclient.WorkspaceMigrationReincarnationOutcomeSkipped, Detail: "permission denied"},
 			},
 			wantExitCode: exitCodeMigrationCompletedWithWarnings,
-			wantOutput:   []string{"completed with warnings", "a2", "failed"},
+			wantOutput:   []string{"completed with warnings", "DETAIL", "a2", "failed", "broker timeout", "a3", "skipped", "permission denied"},
 		},
 		{
 			name:         "failed exits 4",
@@ -497,10 +500,12 @@ func TestProjectMigrateWorkspace_ReincarnateStale(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"migration": &hubclient.WorkspaceMigration{
-					ID:         "mig-55",
-					ProjectID:  "proj-1",
-					PreserveAs: "orig-workspace",
-					State:      state,
+					ID:              "mig-55",
+					ProjectID:       "proj-1",
+					PreserveAs:      "orig-workspace",
+					State:           state,
+					StaleAgentCount: 2,
+					StaleAgentIDs:   []string{"agent-1", "agent-2"},
 				},
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/workspace-migrations/mig-55/reincarnate":
@@ -562,9 +567,11 @@ func TestProjectMigrateWorkspace_ReincarnateStaleMigrationNotFound404(t *testing
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/proj-1/workspace-migrations/latest":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"migration": &hubclient.WorkspaceMigration{
-					ID:        "mig-gone",
-					ProjectID: "proj-1",
-					State:     hubclient.WorkspaceMigrationStateCompleted,
+					ID:              "mig-gone",
+					ProjectID:       "proj-1",
+					State:           hubclient.WorkspaceMigrationStateCompleted,
+					StaleAgentCount: 1,
+					StaleAgentIDs:   []string{"agent-1"},
 				},
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/workspace-migrations/mig-gone/reincarnate":
@@ -688,6 +695,193 @@ func TestProjectMigrateWorkspace_DryRunBlockedAndJSONOutput(t *testing.T) {
 	require.NoError(t, json.Unmarshal(out.Bytes(), &decoded))
 	require.Len(t, decoded.Preflight, 1)
 	assert.Equal(t, "preserve_dir_conflict", decoded.Preflight[0].Check)
+}
+
+func TestProjectMigrateWorkspace_ReincarnateStaleAlignment(t *testing.T) {
+	t.Run("already reincarnating follows progress without POSTing", func(t *testing.T) {
+		var posted atomic.Bool
+		var polls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method == http.MethodPost {
+				posted.Store(true)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			n := polls.Add(1)
+			mig := &hubclient.WorkspaceMigration{
+				ID:         "mig-inprog",
+				ProjectID:  "proj-1",
+				PreserveAs: "orig-workspace",
+				State:      hubclient.WorkspaceMigrationStateReincarnating,
+				Reincarnations: []hubclient.WorkspaceMigrationReincarnation{
+					{AgentID: "a1", Outcome: hubclient.WorkspaceMigrationReincarnationOutcomePending},
+					{AgentID: "a2", Outcome: hubclient.WorkspaceMigrationReincarnationOutcomePending},
+				},
+			}
+			if n == 2 {
+				mig.Reincarnations[0].Outcome = hubclient.WorkspaceMigrationReincarnationOutcomeCompleted
+			} else if n >= 3 {
+				mig.State = hubclient.WorkspaceMigrationStateCompleted
+				mig.Reincarnations[0].Outcome = hubclient.WorkspaceMigrationReincarnationOutcomeCompleted
+				mig.Reincarnations[1].Outcome = hubclient.WorkspaceMigrationReincarnationOutcomeCompleted
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"migration": mig})
+		}))
+		defer srv.Close()
+
+		c, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+
+		var out, errOut bytes.Buffer
+		err = runProjectMigrateWorkspace(context.Background(), c.Projects(), "proj-1", workspaceMigrationOptions{
+			reincarnateStale: true,
+			pollInterval:     1 * time.Millisecond,
+		}, workspaceMigrationIO{out: &out, errOut: &errOut})
+		require.NoError(t, err)
+		assert.False(t, posted.Load(), "must not POST into a 409 when already reincarnating")
+		text := out.String()
+		assert.Contains(t, text, "already in progress")
+		assert.Contains(t, text, "[0/2 agent(s) processed]")
+		assert.Contains(t, text, "[1/2 agent(s) processed]")
+		assert.Contains(t, text, "Workspace migration mig-inprog completed.")
+	})
+
+	t.Run("scope=running with staleAgentCount=0 exits 0 early without POST or prompt", func(t *testing.T) {
+		var posted atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method == http.MethodPost {
+				posted.Store(true)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"migration": &hubclient.WorkspaceMigration{
+					ID:              "mig-zero",
+					ProjectID:       "proj-1",
+					State:           hubclient.WorkspaceMigrationStateCompleted,
+					StaleAgentCount: 0,
+				},
+			})
+		}))
+		defer srv.Close()
+
+		c, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+
+		confirmCalled := false
+		var out, errOut bytes.Buffer
+		err = runProjectMigrateWorkspace(context.Background(), c.Projects(), "proj-1", workspaceMigrationOptions{
+			reincarnateStale: true,
+			interactive:      true,
+		}, workspaceMigrationIO{
+			out:    &out,
+			errOut: &errOut,
+			confirm: func(string) (bool, error) {
+				confirmCalled = true
+				return true, nil
+			},
+		})
+		require.NoError(t, err)
+		assert.False(t, posted.Load())
+		assert.False(t, confirmCalled)
+		assert.Contains(t, out.String(), "No running agents are still on the old workspace.")
+	})
+
+	t.Run("scope=running with staleAgentCount>0 shows count and IDs in confirmation prompt", func(t *testing.T) {
+		var gotPrompt string
+		var gotScope string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method == http.MethodGet {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"migration": &hubclient.WorkspaceMigration{
+						ID:              "mig-stale",
+						ProjectID:       "proj-1",
+						State:           hubclient.WorkspaceMigrationStateCompleted,
+						StaleAgentCount: 2,
+						StaleAgentIDs:   []string{"agent-alpha", "agent-beta"},
+					},
+				})
+				return
+			}
+			var req hubclient.ReincarnateWorkspaceMigrationRequest
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			gotScope = req.Scope
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"migration": &hubclient.WorkspaceMigration{
+					ID:    "mig-stale",
+					State: hubclient.WorkspaceMigrationStateCompleted,
+				},
+			})
+		}))
+		defer srv.Close()
+
+		c, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+
+		var out, errOut bytes.Buffer
+		err = runProjectMigrateWorkspace(context.Background(), c.Projects(), "proj-1", workspaceMigrationOptions{
+			reincarnateStale: true,
+			interactive:      true,
+		}, workspaceMigrationIO{
+			out:    &out,
+			errOut: &errOut,
+			confirm: func(prompt string) (bool, error) {
+				gotPrompt = prompt
+				return true, nil
+			},
+		})
+		require.NoError(t, err)
+		assert.Contains(t, gotPrompt, "2 stale running agent(s)")
+		assert.Contains(t, gotPrompt, "agent-alpha, agent-beta")
+		assert.Equal(t, "running", gotScope)
+	})
+
+	t.Run("scope=all does not exit early when staleAgentCount=0", func(t *testing.T) {
+		var gotScope string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method == http.MethodGet {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"migration": &hubclient.WorkspaceMigration{
+						ID:              "mig-all",
+						ProjectID:       "proj-1",
+						State:           hubclient.WorkspaceMigrationStateCompleted,
+						StaleAgentCount: 0,
+					},
+				})
+				return
+			}
+			var req hubclient.ReincarnateWorkspaceMigrationRequest
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			gotScope = req.Scope
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"migration": &hubclient.WorkspaceMigration{
+					ID:    "mig-all",
+					State: hubclient.WorkspaceMigrationStateCompleted,
+				},
+			})
+		}))
+		defer srv.Close()
+
+		c, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+
+		var out, errOut bytes.Buffer
+		err = runProjectMigrateWorkspace(context.Background(), c.Projects(), "proj-1", workspaceMigrationOptions{
+			reincarnateStale: true,
+			reincarnate:      "all",
+			reincarnateSet:   true,
+			yes:              true,
+		}, workspaceMigrationIO{out: &out, errOut: &errOut})
+		require.NoError(t, err)
+		assert.Equal(t, "all", gotScope)
+		assert.Contains(t, out.String(), "Workspace migration mig-all completed.")
+	})
 }
 
 func TestProjectMigrateWorkspace_AgentModeDeniedAndWindowsAllowed(t *testing.T) {

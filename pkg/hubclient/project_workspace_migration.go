@@ -48,6 +48,14 @@ const (
 	WorkspaceMigrationCheckBlock = "block"
 )
 
+// Workspace migration reincarnation outcome values.
+const (
+	WorkspaceMigrationReincarnationOutcomePending   = "pending"
+	WorkspaceMigrationReincarnationOutcomeCompleted = "completed"
+	WorkspaceMigrationReincarnationOutcomeFailed    = "failed"
+	WorkspaceMigrationReincarnationOutcomeSkipped   = "skipped"
+)
+
 // WorkspaceMigrationPreflightCheck is one evaluated preflight item returned by
 // the Hub on dry-run or 409 preflight block responses.
 type WorkspaceMigrationPreflightCheck struct {
@@ -63,6 +71,7 @@ type WorkspaceMigrationReincarnation struct {
 	AgentID         string `json:"agentId"`
 	ReincarnationID string `json:"reincarnationId,omitempty"`
 	Outcome         string `json:"outcome"`
+	Detail          string `json:"detail,omitempty"`
 }
 
 // WorkspaceMigration represents a project workspace migration record returned
@@ -87,6 +96,8 @@ type WorkspaceMigration struct {
 	CreatedAt        time.Time                         `json:"createdAt"`
 	UpdatedAt        time.Time                         `json:"updatedAt"`
 	CompletedAt      *time.Time                        `json:"completedAt,omitempty"`
+	StaleAgentCount  int                               `json:"staleAgentCount"`
+	StaleAgentIDs    []string                          `json:"staleAgentIds,omitempty"`
 }
 
 // StartWorkspaceMigrationRequest is the request body for

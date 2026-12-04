@@ -345,9 +345,22 @@ func runProjectMigrateWorkspaceReincarnateStale(ctx context.Context, projects hu
 	}
 
 	switch latest.State {
+	case hubclient.WorkspaceMigrationStateReincarnating:
+		if opts.noWait {
+			if opts.jsonOutput {
+				return writeJSONTo(mio.out, latest)
+			}
+			_, _ = fmt.Fprintf(mio.out, "Batch reincarnation is already in progress for migration %s (state: %s).\n",
+				singleLine(latest.ID), singleLine(latest.State))
+			return nil
+		}
+		if !opts.jsonOutput {
+			_, _ = fmt.Fprintf(mio.out, "Batch reincarnation is already in progress for migration %s; following progress.\n",
+				singleLine(latest.ID))
+		}
+		return pollWorkspaceMigration(ctx, projects, projectID, latest, opts, mio.out)
 	case hubclient.WorkspaceMigrationStateCompleted,
-		hubclient.WorkspaceMigrationStateCompletedWithWarnings,
-		hubclient.WorkspaceMigrationStateReincarnating:
+		hubclient.WorkspaceMigrationStateCompletedWithWarnings:
 	default:
 		return fmt.Errorf("latest workspace migration %s is in state %q and cannot run post-commit reincarnation", singleLine(latest.ID), singleLine(latest.State))
 	}
@@ -357,12 +370,19 @@ func runProjectMigrateWorkspaceReincarnateStale(ctx context.Context, projects hu
 		scope = opts.reincarnate
 	}
 
+	if scope == "running" && latest.StaleAgentCount == 0 {
+		if opts.jsonOutput {
+			return writeJSONTo(mio.out, latest)
+		}
+		_, _ = fmt.Fprintln(mio.out, "No running agents are still on the old workspace.")
+		return nil
+	}
+
 	if !opts.yes {
 		if opts.jsonOutput || !opts.interactive {
 			return errors.New("confirmation required: pass --yes to reincarnate agents non-interactively")
 		}
-		prompt := fmt.Sprintf("Reincarnate %s agents from migration %s onto clone-per-agent workspaces? [y/N]: ",
-			singleLine(scope), singleLine(latest.ID))
+		prompt := reincarnateStaleConfirmPrompt(scope, latest)
 		ok, confirmErr := mio.confirm(prompt)
 		if confirmErr != nil {
 			return confirmErr
@@ -393,6 +413,19 @@ func runProjectMigrateWorkspaceReincarnateStale(ctx context.Context, projects hu
 	}
 
 	return pollWorkspaceMigration(ctx, projects, projectID, mig, opts, mio.out)
+}
+
+func reincarnateStaleConfirmPrompt(scope string, latest *hubclient.WorkspaceMigration) string {
+	if scope == "running" && latest != nil && latest.StaleAgentCount > 0 {
+		if len(latest.StaleAgentIDs) > 0 {
+			return fmt.Sprintf("Reincarnate %d stale running agent(s) (%s) from migration %s onto clone-per-agent workspaces? [y/N]: ",
+				latest.StaleAgentCount, singleLine(strings.Join(latest.StaleAgentIDs, ", ")), singleLine(latest.ID))
+		}
+		return fmt.Sprintf("Reincarnate %d stale running agent(s) from migration %s onto clone-per-agent workspaces? [y/N]: ",
+			latest.StaleAgentCount, singleLine(latest.ID))
+	}
+	return fmt.Sprintf("Reincarnate %s agents from migration %s onto clone-per-agent workspaces? [y/N]: ",
+		singleLine(scope), singleLine(latest.ID))
 }
 
 func pollWorkspaceMigration(ctx context.Context, projects hubclient.ProjectService, projectID string, initial *hubclient.WorkspaceMigration, opts workspaceMigrationOptions, out io.Writer) error {
@@ -554,11 +587,22 @@ func printMigrationAccepted(out io.Writer, mig *hubclient.WorkspaceMigration) {
 	_, _ = fmt.Fprintf(out, "Workspace migration %s accepted (state: %s).\n", singleLine(mig.ID), singleLine(mig.State))
 }
 
+func countReincarnationProgress(reincarnations []hubclient.WorkspaceMigrationReincarnation) (done, total int) {
+	total = len(reincarnations)
+	for _, r := range reincarnations {
+		if r.Outcome != "" && r.Outcome != hubclient.WorkspaceMigrationReincarnationOutcomePending {
+			done++
+		}
+	}
+	return done, total
+}
+
 func printMigrationProgress(out io.Writer, mig *hubclient.WorkspaceMigration, lastKey string) string {
 	if mig == nil {
 		return lastKey
 	}
-	key := fmt.Sprintf("%s|%s|%d", mig.State, mig.Step, len(mig.Reincarnations))
+	done, total := countReincarnationProgress(mig.Reincarnations)
+	key := fmt.Sprintf("%s|%s|%d/%d", mig.State, mig.Step, done, total)
 	if key == lastKey {
 		return lastKey
 	}
@@ -566,8 +610,8 @@ func printMigrationProgress(out io.Writer, mig *hubclient.WorkspaceMigration, la
 	if mig.Step != "" && mig.Step != mig.State {
 		line += fmt.Sprintf(" (%s)", singleLine(mig.Step))
 	}
-	if mig.State == hubclient.WorkspaceMigrationStateReincarnating && len(mig.Reincarnations) > 0 {
-		line += fmt.Sprintf(" [%d agent(s) processed]", len(mig.Reincarnations))
+	if mig.State == hubclient.WorkspaceMigrationStateReincarnating && total > 0 {
+		line += fmt.Sprintf(" [%d/%d agent(s) processed]", done, total)
 	}
 	_, _ = fmt.Fprintln(out, line)
 	return key
@@ -602,9 +646,10 @@ func printMigrationSummary(out io.Writer, mig *hubclient.WorkspaceMigration) {
 			singleLine(mig.ID), singleLine(preserveAs))
 		if len(mig.Reincarnations) > 0 {
 			tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-			_, _ = fmt.Fprintln(tw, "AGENT\tOUTCOME\tREINCARNATION")
+			_, _ = fmt.Fprintln(tw, "AGENT\tOUTCOME\tREINCARNATION\tDETAIL")
 			for _, r := range mig.Reincarnations {
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\n", singleLine(r.AgentID), singleLine(r.Outcome), singleLine(r.ReincarnationID))
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n",
+					singleLine(r.AgentID), singleLine(r.Outcome), singleLine(r.ReincarnationID), singleLine(r.Detail))
 			}
 			_ = tw.Flush()
 		}
