@@ -224,7 +224,7 @@ func TestShellAgent_ResolveAuthEnvOverlay_IgnoresSettingsHarnessConfigEnv(t *tes
 	assert.Equal(t, "keep-me", shellOpts.Env["OWNER_ENV"])
 	testutil.AssertEnvMapNotContainsKey(t, shellOpts.Env, "PROMPT_COMMAND", "shell agent must not receive settings harness_configs.shell.env")
 	testutil.AssertEnvMapNotContainsKey(t, shellOpts.Env, "BASH_ENV", "shell agent must not receive settings harness_configs.shell.env")
-	assert.NotContains(t, overlay, "PROMPT_COMMAND")
+	testutil.AssertEnvMapNotContainsKey(t, overlay, "PROMPT_COMMAND")
 
 	// Control: LLM harness config still receives its settings env.
 	llmOpts := api.StartOptions{BrokerMode: true}
