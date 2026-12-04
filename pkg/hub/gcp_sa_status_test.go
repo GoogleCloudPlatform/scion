@@ -351,9 +351,13 @@ func TestGCPSANextStep(t *testing.T) {
 			defaults: []GCPServiceAccountDefault{{Kind: GCPSADefaultProfile, Profile: "a"}},
 			wantCode: GCPSANextStepNone},
 	}
+	notCheckedBinding := GCPServiceAccountBinding{
+		State:  GCPSABindingUnknown,
+		Reason: GCPSABindingReasonNotChecked,
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := gcpSANextStep(tc.verified, tc.mappings, tc.defaults)
+			got := gcpSANextStepForBinding(tc.verified, tc.mappings, tc.defaults, notCheckedBinding)
 			assert.Equal(t, tc.wantCode, got.Code)
 			assert.Equal(t, tc.wantProfile, got.Profile)
 			assert.NotEmpty(t, got.Message)
