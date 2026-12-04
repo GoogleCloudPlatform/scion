@@ -287,9 +287,17 @@ func authorizedList[T any](
 	// authorizedListMaxCandidates. Reaching the cap before the pool is
 	// exhausted marks the total approximate (a lower bound) rather than
 	// scanning further or failing — see authorizedListResult.
+	//
+	// When requestCursor == "", Pass 1 already walks from the exact starting
+	// position Pass 2 would use, so we collect the first pageLimit allowed
+	// items and compute NextCursor in Pass 1 and skip the duplicate Pass 2
+	// scan.
 	total := 0
 	candidateCount := 0
 	totalApproximate := false
+	collectInPass1 := requestCursor == ""
+	var pass1Result authorizedListResult[T]
+	pageFilled := false
 	for cursor := ""; ; {
 		if err := ctx.Err(); err != nil {
 			return authorizedListResult[T]{}, err
@@ -303,19 +311,43 @@ func authorizedList[T any](
 		if err != nil {
 			return authorizedListResult[T]{}, err
 		}
-		for _, ok := range allowed {
-			if ok {
-				total++
+		for i, ok := range allowed {
+			if !ok {
+				continue
+			}
+			total++
+			if collectInPass1 && !pageFilled {
+				if len(pass1Result.Items) == pageLimit {
+					if i > 0 {
+						pass1Result.NextCursor = cursorFor(&page.Items[i-1])
+					}
+					pageFilled = true
+				} else {
+					item := page.Items[i]
+					pass1Result.Items = append(pass1Result.Items, item)
+					pass1Result.NextCursor = cursorFor(&item)
+				}
 			}
 		}
 		if page.NextCursor == "" {
+			if collectInPass1 && !pageFilled {
+				pass1Result.NextCursor = ""
+			}
 			break
 		}
 		if candidateCount >= authorizedListMaxCandidates {
 			totalApproximate = true
+			if collectInPass1 && !pageFilled && len(page.Items) > 0 {
+				pass1Result.NextCursor = cursorFor(&page.Items[len(page.Items)-1])
+			}
 			break
 		}
 		cursor = page.NextCursor
+	}
+	if collectInPass1 {
+		pass1Result.TotalCount = total
+		pass1Result.TotalCountApproximate = totalApproximate
+		return pass1Result, nil
 	}
 
 	// Pass 2: fill the requested page, starting from the caller's cursor.
