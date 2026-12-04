@@ -165,7 +165,7 @@ func TestProcessMentions_CarriesMessageID(t *testing.T) {
 	}
 	ctx := contextWithIdentity(context.Background(),
 		NewAuthenticatedUser(tid("user-tester"), "tester@example.com", "Tester", "admin", "web"))
-	results := srv.processMentions(ctx, []string{"mention-target"}, primary, orig, "", "")
+	results := srv.processMentions(ctx, []string{"mention-target"}, primary, orig, "")
 	require.Len(t, results, 1)
 	require.Equal(t, "delivered", results[0].Status, "%+v", results[0])
 
