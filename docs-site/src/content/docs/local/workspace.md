@@ -619,7 +619,7 @@ When you opt into batch reincarnation (`running` or `all`), the Hub runs a post-
 | --- | --- |
 | `uncommitted_changes` | The git shared workspace has uncommitted files. All files are preserved in `orig-workspace`; nothing is pushed. |
 | `unpushed_commits` | The git shared workspace has commits not pushed to its upstream branch. Local git history is preserved in `orig-workspace`; nothing is pushed. |
-| `workspace_git_inspect_skipped` | Read-only git inspection of the workspace could not run, so dirty files and unpushed commits could not be verified. |
+| `workspace_git_inspect_skipped` | Read-only git inspection of the workspace was skipped or could not run, so uncommitted changes and unpushed commits could not be verified. On git projects, preflight skips this check while any agent is running or transitioning; non-git projects do not run it. |
 | `credentials_unverified` | Only a user-scoped git secret is configured (resolved at agent dispatch), so the Hub could not verify remote reachability ahead of time. |
 | `running_agents` | Lists running agents that will keep using the old workspace mount (now `orig-workspace`) until they restart or are reincarnated. |
 | `local_backend_single_broker` | On the `local` storage backend, `orig-workspace` exists only on the Hub host and its co-located Runtime Broker (see caveat below). |
