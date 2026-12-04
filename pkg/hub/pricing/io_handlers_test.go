@@ -600,3 +600,84 @@ func TestHandlers_Import_LogsCappedQuotedKeysWithActorAndRevision(t *testing.T) 
 	assert.Equal(t, []any{`"claude-sonnet-4-6|default|0|100|2026-12-01T00:00:00Z"`}, found["overrides_added_keys"])
 	assert.Equal(t, []any{`"audit-alias"`}, found["aliases_added_keys"])
 }
+
+func TestHandlers_Import_DryRunDiffDetailsAndZeroRateFlags(t *testing.T) {
+	h, _ := newTestPricingHandlers(t)
+
+	// Seed revision 1 with an override and an alias.
+	doc1 := []byte(`{
+		"format":"scion.pricing-config",
+		"version":1,
+		"overrides":[{
+			"model_key":"claude-sonnet-4-6",
+			"provider":"anthropic",
+			"effective_from":"2026-12-01T00:00:00Z",
+			"input_per_1m":"3",
+			"output_per_1m":"15",
+			"notes":"initial"
+		}],
+		"aliases":[{
+			"alias":"corp-default",
+			"model_key":"claude-sonnet-4-6"
+		}]
+	}`)
+	rec := doRawPricingReq(t, h.HandleImport, http.MethodPost, "/api/v1/admin/pricing/import", doc1, map[string]string{"If-Match": `"rev-0"`})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// Dry-run import that:
+	// - changes claude-sonnet-4-6 input_per_1m from 3 -> 0 (zero rate!) and notes
+	// - adds a new override with output_per_1m = 0 (zero rate!)
+	// - changes corp-default alias target
+	doc2 := []byte(`{
+		"format":"scion.pricing-config",
+		"version":1,
+		"overrides":[
+			{
+				"model_key":"claude-sonnet-4-6",
+				"provider":"anthropic",
+				"effective_from":"2026-12-01T00:00:00Z",
+				"input_per_1m":"0",
+				"output_per_1m":"15",
+				"notes":"promo zero"
+			},
+			{
+				"model_key":"claude-opus-4-6",
+				"provider":"anthropic",
+				"effective_from":"2026-12-01T00:00:00Z",
+				"input_per_1m":"15",
+				"output_per_1m":"0"
+			}
+		],
+		"aliases":[{
+			"alias":"corp-default",
+			"model_key":"claude-opus-4-6"
+		}]
+	}`)
+	rec = doRawPricingReq(t, h.HandleImport, http.MethodPost, "/api/v1/admin/pricing/import?dry_run=true", doc2, map[string]string{"If-Match": `"rev-1"`})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var resp ImportResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.True(t, resp.DryRun)
+	assert.Equal(t, 1, resp.Diff.Overrides.Added)
+	assert.Equal(t, 1, resp.Diff.Overrides.Changed)
+	assert.ElementsMatch(t, []string{
+		"claude-sonnet-4-6|default|0|100|2026-12-01T00:00:00Z",
+		"claude-opus-4-6|default|0|100|2026-12-01T00:00:00Z",
+	}, resp.Diff.Overrides.ZeroRateKeys)
+
+	require.Len(t, resp.Diff.Overrides.ChangedDetails, 1)
+	ovDetail := resp.Diff.Overrides.ChangedDetails[0]
+	assert.Equal(t, "claude-sonnet-4-6|default|0|100|2026-12-01T00:00:00Z", ovDetail.Key)
+	assert.Equal(t, []ImportFieldChange{
+		{Field: "input_per_1m", Old: "3", New: "0", ZeroRate: true},
+		{Field: "notes", Old: "initial", New: "promo zero"},
+	}, ovDetail.Changes)
+
+	require.Len(t, resp.Diff.Aliases.ChangedDetails, 1)
+	alDetail := resp.Diff.Aliases.ChangedDetails[0]
+	assert.Equal(t, "corp-default", alDetail.Key)
+	assert.Equal(t, []ImportFieldChange{
+		{Field: "model_key", Old: "claude-sonnet-4-6", New: "claude-opus-4-6"},
+	}, alDetail.Changes)
+}

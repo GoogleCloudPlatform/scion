@@ -45,16 +45,32 @@ const (
 	maxLoggedDiffKeys = 50
 )
 
+// ImportFieldChange describes a single field value change on a modified row.
+type ImportFieldChange struct {
+	Field    string `json:"field"`
+	Old      string `json:"old"`
+	New      string `json:"new"`
+	ZeroRate bool   `json:"zero_rate,omitempty"`
+}
+
+// ImportRowChange describes the field-level changes for one modified row.
+type ImportRowChange struct {
+	Key     string              `json:"key"`
+	Changes []ImportFieldChange `json:"changes"`
+}
+
 // ImportDiffSection summarizes added, changed, removed, and unchanged entries
 // for overrides or aliases in a pricing config import.
 type ImportDiffSection struct {
-	Added       int      `json:"added"`
-	Changed     int      `json:"changed"`
-	Removed     int      `json:"removed"`
-	Unchanged   int      `json:"unchanged"`
-	AddedKeys   []string `json:"added_keys,omitempty"`
-	ChangedKeys []string `json:"changed_keys,omitempty"`
-	RemovedKeys []string `json:"removed_keys,omitempty"`
+	Added          int               `json:"added"`
+	Changed        int               `json:"changed"`
+	Removed        int               `json:"removed"`
+	Unchanged      int               `json:"unchanged"`
+	AddedKeys      []string          `json:"added_keys,omitempty"`
+	ChangedKeys    []string          `json:"changed_keys,omitempty"`
+	RemovedKeys    []string          `json:"removed_keys,omitempty"`
+	ChangedDetails []ImportRowChange `json:"changed_details,omitempty"`
+	ZeroRateKeys   []string          `json:"zero_rate_keys,omitempty"`
 }
 
 // ImportDiff summarizes the full change set between the currently stored
@@ -499,6 +515,72 @@ func cloneStringPtr(p *string) *string {
 	return &v
 }
 
+func isZeroRate(v string) bool {
+	return v != "" && strings.Trim(v, "0.") == ""
+}
+
+func overrideHasZeroRate(ov *store.PricingOverride) bool {
+	if isZeroRate(ov.InputPer1M) || isZeroRate(ov.OutputPer1M) {
+		return true
+	}
+	for _, p := range []*string{ov.CacheReadPer1M, ov.CacheWrite5mPer1M, ov.CacheWrite1hPer1M} {
+		if p != nil && isZeroRate(*p) {
+			return true
+		}
+	}
+	return false
+}
+
+func fmtOptTime(t *time.Time) string {
+	if t == nil {
+		return "(none)"
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+func fmtOptStr(p *string) string {
+	if p == nil {
+		return "(none)"
+	}
+	return *p
+}
+
+func diffOverrideFields(prev, next *store.PricingOverride) []ImportFieldChange {
+	var changes []ImportFieldChange
+	add := func(field, oldVal, newVal string, zeroRate bool) {
+		if oldVal != newVal {
+			changes = append(changes, ImportFieldChange{
+				Field:    field,
+				Old:      oldVal,
+				New:      newVal,
+				ZeroRate: zeroRate,
+			})
+		}
+	}
+	add("provider", prev.Provider, next.Provider, false)
+	add("effective_to", fmtOptTime(prev.EffectiveTo), fmtOptTime(next.EffectiveTo), false)
+	add("input_per_1m", prev.InputPer1M, next.InputPer1M, isZeroRate(next.InputPer1M))
+	add("output_per_1m", prev.OutputPer1M, next.OutputPer1M, isZeroRate(next.OutputPer1M))
+	add("cache_read_per_1m", fmtOptStr(prev.CacheReadPer1M), fmtOptStr(next.CacheReadPer1M), next.CacheReadPer1M != nil && isZeroRate(*next.CacheReadPer1M))
+	add("cache_write_5m_per_1m", fmtOptStr(prev.CacheWrite5mPer1M), fmtOptStr(next.CacheWrite5mPer1M), next.CacheWrite5mPer1M != nil && isZeroRate(*next.CacheWrite5mPer1M))
+	add("cache_write_1h_per_1m", fmtOptStr(prev.CacheWrite1hPer1M), fmtOptStr(next.CacheWrite1hPer1M), next.CacheWrite1hPer1M != nil && isZeroRate(*next.CacheWrite1hPer1M))
+	add("speed_multiplier", fmtOptStr(prev.SpeedMultiplier), fmtOptStr(next.SpeedMultiplier), false)
+	add("pricing_source", prev.PricingSource, next.PricingSource, false)
+	add("notes", prev.Notes, next.Notes, false)
+	return changes
+}
+
+func diffAliasFields(prev, next *store.PricingAlias) []ImportFieldChange {
+	var changes []ImportFieldChange
+	if prev.ModelKey != next.ModelKey {
+		changes = append(changes, ImportFieldChange{Field: "model_key", Old: prev.ModelKey, New: next.ModelKey})
+	}
+	if prev.Notes != next.Notes {
+		changes = append(changes, ImportFieldChange{Field: "notes", Old: prev.Notes, New: next.Notes})
+	}
+	return changes
+}
+
 func computeConfigDiff(
 	currentOverrides []*store.PricingOverride,
 	currentAliases []*store.PricingAlias,
@@ -519,9 +601,23 @@ func computeConfigDiff(
 		if !exists {
 			diff.Overrides.Added++
 			diff.Overrides.AddedKeys = append(diff.Overrides.AddedKeys, k)
+			if overrideHasZeroRate(ov) {
+				diff.Overrides.ZeroRateKeys = append(diff.Overrides.ZeroRateKeys, k)
+			}
 		} else if !overridesContentEqual(prev, ov) {
 			diff.Overrides.Changed++
 			diff.Overrides.ChangedKeys = append(diff.Overrides.ChangedKeys, k)
+			changes := diffOverrideFields(prev, ov)
+			diff.Overrides.ChangedDetails = append(diff.Overrides.ChangedDetails, ImportRowChange{
+				Key:     k,
+				Changes: changes,
+			})
+			for _, ch := range changes {
+				if ch.ZeroRate {
+					diff.Overrides.ZeroRateKeys = append(diff.Overrides.ZeroRateKeys, k)
+					break
+				}
+			}
 		} else {
 			diff.Overrides.Unchanged++
 		}
@@ -535,6 +631,10 @@ func computeConfigDiff(
 	sort.Strings(diff.Overrides.AddedKeys)
 	sort.Strings(diff.Overrides.ChangedKeys)
 	sort.Strings(diff.Overrides.RemovedKeys)
+	sort.Strings(diff.Overrides.ZeroRateKeys)
+	sort.Slice(diff.Overrides.ChangedDetails, func(i, j int) bool {
+		return diff.Overrides.ChangedDetails[i].Key < diff.Overrides.ChangedDetails[j].Key
+	})
 
 	curAlMap := make(map[string]*store.PricingAlias, len(currentAliases))
 	for _, al := range currentAliases {
@@ -550,6 +650,10 @@ func computeConfigDiff(
 		} else if prev.ModelKey != al.ModelKey || prev.Notes != al.Notes {
 			diff.Aliases.Changed++
 			diff.Aliases.ChangedKeys = append(diff.Aliases.ChangedKeys, al.Alias)
+			diff.Aliases.ChangedDetails = append(diff.Aliases.ChangedDetails, ImportRowChange{
+				Key:     al.Alias,
+				Changes: diffAliasFields(prev, al),
+			})
 		} else {
 			diff.Aliases.Unchanged++
 		}
@@ -563,6 +667,9 @@ func computeConfigDiff(
 	sort.Strings(diff.Aliases.AddedKeys)
 	sort.Strings(diff.Aliases.ChangedKeys)
 	sort.Strings(diff.Aliases.RemovedKeys)
+	sort.Slice(diff.Aliases.ChangedDetails, func(i, j int) bool {
+		return diff.Aliases.ChangedDetails[i].Key < diff.Aliases.ChangedDetails[j].Key
+	})
 
 	return diff
 }

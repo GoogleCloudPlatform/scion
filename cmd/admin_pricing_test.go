@@ -377,3 +377,52 @@ func TestAdminPricing_CLIModeAndWindowsGate(t *testing.T) {
 	assert.True(t, windowsAllowed["admin.pricing.export"])
 	assert.True(t, windowsAllowed["admin.pricing.import"])
 }
+
+func TestAdminPricingImport_RendersChangedDetailsAndZeroRateWarningsQuoted(t *testing.T) {
+	cfgFile := filepath.Join(t.TempDir(), "pricing.json")
+	require.NoError(t, os.WriteFile(cfgFile, []byte(`{"format":"scion.pricing-config","version":1,"overrides":[],"aliases":[]}`), 0o600))
+	stub := &stubPricingService{
+		exportRes: &hubclient.PricingExportResult{ETag: `"rev-1"`, ConfigValid: true},
+		importRes: func(_ context.Context, opts hubclient.PricingImportOptions) (*hubclient.PricingImportResponse, error) {
+			return &hubclient.PricingImportResponse{
+				DryRun:           opts.DryRun,
+				PreviousRevision: 1,
+				PricingRevision:  1,
+				Diff: hubclient.PricingImportDiff{
+					Overrides: hubclient.PricingImportDiffSection{
+						Added:       1,
+						Changed:     1,
+						AddedKeys:   []string{"added-zero|default|0|100|2026-12-01T00:00:00Z"},
+						ChangedKeys: []string{"claude-sonnet-4-6|default|0|100|2026-12-01T00:00:00Z"},
+						ChangedDetails: []hubclient.PricingImportRowChange{
+							{
+								Key: "claude-sonnet-4-6|default|0|100|2026-12-01T00:00:00Z",
+								Changes: []hubclient.PricingImportFieldChange{
+									{Field: "input_per_1m", Old: "3", New: "0", ZeroRate: true},
+									{Field: "notes", Old: "old\x1b[31mnote", New: "new\nnote"},
+								},
+							},
+						},
+						ZeroRateKeys: []string{
+							"added-zero|default|0|100|2026-12-01T00:00:00Z",
+							"claude-sonnet-4-6|default|0|100|2026-12-01T00:00:00Z",
+						},
+					},
+				},
+			}, nil
+		},
+	}
+	withStubPricingClient(t, stub)
+	adminPricingImportDryRun = true
+	adminPricingImportYes = false
+	adminPricingImportUseCurrentRev = false
+
+	c, outBuf, _ := newTestAdminPricingCmd("")
+	require.NoError(t, runAdminPricingImport(c, []string{cfgFile}))
+
+	out := outBuf.String()
+	assert.Contains(t, out, `+ "added-zero|default|0|100|2026-12-01T00:00:00Z" [WARNING: rate set to 0]`)
+	assert.Contains(t, out, `input_per_1m: "3" -> "0" [WARNING: rate set to 0]`)
+	assert.Contains(t, out, `notes: "old\x1b[31mnote" -> "new\nnote"`)
+	assert.NotContains(t, out, "\x1b[31m", "raw ANSI escape must not appear in rendered diff values")
+}

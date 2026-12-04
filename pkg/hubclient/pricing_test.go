@@ -172,3 +172,47 @@ func TestPricingService_ExportExceeds2MiBImportCapSucceeds(t *testing.T) {
 	assert.Equal(t, `"rev-12"`, res.ETag)
 	assert.Greater(t, len(res.Raw), pricing.MaxConfigDocumentBytes)
 }
+
+func TestPricingService_ImportConfig_DecodesChangedDetailsAndZeroRateKeys(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("ETag", `"rev-2"`)
+		_, _ = w.Write([]byte(`{
+			"dry_run": true,
+			"previous_revision": 1,
+			"pricing_revision": 1,
+			"diff": {
+				"overrides": {
+					"added": 1,
+					"changed": 1,
+					"removed": 0,
+					"unchanged": 0,
+					"added_keys": ["new-zero|default|0|100|2026-12-01T00:00:00Z"],
+					"changed_keys": ["claude-sonnet-4-6|default|0|100|2026-12-01T00:00:00Z"],
+					"changed_details": [{
+						"key": "claude-sonnet-4-6|default|0|100|2026-12-01T00:00:00Z",
+						"changes": [{"field": "input_per_1m", "old": "3", "new": "0", "zero_rate": true}]
+					}],
+					"zero_rate_keys": ["claude-sonnet-4-6|default|0|100|2026-12-01T00:00:00Z", "new-zero|default|0|100|2026-12-01T00:00:00Z"]
+				},
+				"aliases": {"added": 0, "changed": 0, "removed": 0, "unchanged": 0}
+			}
+		}`))
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL)
+	require.NoError(t, err)
+
+	res, err := c.Pricing().ImportConfig(context.Background(), []byte(`{}`), PricingImportOptions{
+		IfMatch: `"rev-1"`,
+		DryRun:  true,
+	})
+	require.NoError(t, err)
+	require.Len(t, res.Diff.Overrides.ChangedDetails, 1)
+	assert.Equal(t, "input_per_1m", res.Diff.Overrides.ChangedDetails[0].Changes[0].Field)
+	assert.Equal(t, "3", res.Diff.Overrides.ChangedDetails[0].Changes[0].Old)
+	assert.Equal(t, "0", res.Diff.Overrides.ChangedDetails[0].Changes[0].New)
+	assert.True(t, res.Diff.Overrides.ChangedDetails[0].Changes[0].ZeroRate)
+	assert.Len(t, res.Diff.Overrides.ZeroRateKeys, 2)
+}

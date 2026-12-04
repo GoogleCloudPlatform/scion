@@ -337,11 +337,32 @@ func renderPricingImportDiff(out io.Writer, resp *hubclient.PricingImportRespons
 func renderPricingDiffSection(out io.Writer, label string, sec hubclient.PricingImportDiffSection) {
 	_, _ = fmt.Fprintf(out, "  %s: +%d added, ~%d changed, -%d removed, %d unchanged\n",
 		label, sec.Added, sec.Changed, sec.Removed, sec.Unchanged)
+
+	zeroRateSet := make(map[string]struct{}, len(sec.ZeroRateKeys))
+	for _, k := range sec.ZeroRateKeys {
+		zeroRateSet[k] = struct{}{}
+	}
+	detailsByKey := make(map[string][]hubclient.PricingImportFieldChange, len(sec.ChangedDetails))
+	for _, d := range sec.ChangedDetails {
+		detailsByKey[d.Key] = d.Changes
+	}
+
 	for _, k := range sec.AddedKeys {
-		_, _ = fmt.Fprintf(out, "    + %q\n", k)
+		if _, isZero := zeroRateSet[k]; isZero {
+			_, _ = fmt.Fprintf(out, "    + %q [WARNING: rate set to 0]\n", k)
+		} else {
+			_, _ = fmt.Fprintf(out, "    + %q\n", k)
+		}
 	}
 	for _, k := range sec.ChangedKeys {
 		_, _ = fmt.Fprintf(out, "    ~ %q\n", k)
+		for _, ch := range detailsByKey[k] {
+			if ch.ZeroRate {
+				_, _ = fmt.Fprintf(out, "      %s: %q -> %q [WARNING: rate set to 0]\n", ch.Field, ch.Old, ch.New)
+			} else {
+				_, _ = fmt.Fprintf(out, "      %s: %q -> %q\n", ch.Field, ch.Old, ch.New)
+			}
+		}
 	}
 	for _, k := range sec.RemovedKeys {
 		_, _ = fmt.Fprintf(out, "    - %q\n", k)

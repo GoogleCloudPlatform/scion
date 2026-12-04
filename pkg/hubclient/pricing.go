@@ -71,15 +71,31 @@ type PricingImportOptions struct {
 	DryRun bool
 }
 
+// PricingImportFieldChange describes a single field value change on a modified row.
+type PricingImportFieldChange struct {
+	Field    string `json:"field"`
+	Old      string `json:"old"`
+	New      string `json:"new"`
+	ZeroRate bool   `json:"zero_rate,omitempty"`
+}
+
+// PricingImportRowChange describes the field-level changes for one modified row.
+type PricingImportRowChange struct {
+	Key     string                     `json:"key"`
+	Changes []PricingImportFieldChange `json:"changes"`
+}
+
 // PricingImportDiffSection summarizes changes for overrides or aliases.
 type PricingImportDiffSection struct {
-	Added       int      `json:"added"`
-	Changed     int      `json:"changed"`
-	Removed     int      `json:"removed"`
-	Unchanged   int      `json:"unchanged"`
-	AddedKeys   []string `json:"added_keys,omitempty"`
-	ChangedKeys []string `json:"changed_keys,omitempty"`
-	RemovedKeys []string `json:"removed_keys,omitempty"`
+	Added          int                      `json:"added"`
+	Changed        int                      `json:"changed"`
+	Removed        int                      `json:"removed"`
+	Unchanged      int                      `json:"unchanged"`
+	AddedKeys      []string                 `json:"added_keys,omitempty"`
+	ChangedKeys    []string                 `json:"changed_keys,omitempty"`
+	RemovedKeys    []string                 `json:"removed_keys,omitempty"`
+	ChangedDetails []PricingImportRowChange `json:"changed_details,omitempty"`
+	ZeroRateKeys   []string                 `json:"zero_rate_keys,omitempty"`
 }
 
 // PricingImportDiff summarizes the full change set of a pricing config import.
@@ -197,7 +213,7 @@ func (s *pricingService) ImportConfig(ctx context.Context, rawJSON []byte, opts 
 	}
 
 	var out PricingImportResponse
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxPricingExportReadBytes)).Decode(&out); err != nil {
 		return nil, fmt.Errorf("decode pricing import response: %w", err)
 	}
 	out.ETag = resp.Header.Get("ETag")
