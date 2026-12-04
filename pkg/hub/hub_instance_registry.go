@@ -196,12 +196,18 @@ func (s *Server) hubInstanceSnapshot(ctx context.Context, label string) hubInsta
 
 // hubInstanceFeatures lists the cross-node capabilities this hub process
 // implements, written into its registry row (api.HubInstanceStats.Features)
-// for other nodes to check. async_start_v1: this process handles
-// asynchronous start launches (the kind-aware launch report, claim
-// settlement and self-report guard; ptone/scion#4669), so a node that
-// turns asynchronous start on can rely on it.
+// for other nodes to check.
+//   - async_start_v1: this process handles asynchronous start launches (the
+//     kind-aware launch report, claim settlement and self-report guard;
+//     ptone/scion#4669), so a node that turns asynchronous start on can rely on it.
+//   - maintenance_claim_owner_v1: this process records claimed_by_instance on
+//     maintenance claims and runs (ptone/scion#10827), so empty-owner rows are
+//     treated as live only while some other live instance lacks it.
 func hubInstanceFeatures() []string {
-	return []string{api.HubInstanceFeatureAsyncStartV1}
+	return []string{
+		api.HubInstanceFeatureAsyncStartV1,
+		api.HubInstanceFeatureMaintenanceClaimOwnerV1,
+	}
 }
 
 // hubInstanceDBStats returns this process's database connection pool

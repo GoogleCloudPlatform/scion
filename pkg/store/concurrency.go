@@ -414,6 +414,12 @@ const (
 	// concurrent Hub replicas do not race to run CREATE INDEX CONCURRENTLY.
 	LockChatSearchTrigramIndex AdvisoryLockKey = 0x5C100042
 
+	// LockMaintenanceClaimReaper guards the periodic maintenance claim liveness
+	// reaper ("maintenance-claim-reaper", ptone/scion#10827), ensuring at most
+	// one replica per tick aborts running maintenance operations and runs whose
+	// claiming hub instance is no longer live.
+	LockMaintenanceClaimReaper AdvisoryLockKey = 0x5C100043
+
 	// LockPendingSecretOwnerWrite is the CLASS ID for the per-owner pending
 	// secret write lock: a transaction-scoped
 	// pg_advisory_xact_lock(classid, objid) with objid

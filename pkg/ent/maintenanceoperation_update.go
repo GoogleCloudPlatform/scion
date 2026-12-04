@@ -158,6 +158,20 @@ func (_u *MaintenanceOperationUpdate) ClearStartedBy() *MaintenanceOperationUpda
 	return _u
 }
 
+// SetClaimedByInstance sets the "claimed_by_instance" field.
+func (_u *MaintenanceOperationUpdate) SetClaimedByInstance(v string) *MaintenanceOperationUpdate {
+	_u.mutation.SetClaimedByInstance(v)
+	return _u
+}
+
+// SetNillableClaimedByInstance sets the "claimed_by_instance" field if the given value is not nil.
+func (_u *MaintenanceOperationUpdate) SetNillableClaimedByInstance(v *string) *MaintenanceOperationUpdate {
+	if v != nil {
+		_u.SetClaimedByInstance(*v)
+	}
+	return _u
+}
+
 // SetResult sets the "result" field.
 func (_u *MaintenanceOperationUpdate) SetResult(v string) *MaintenanceOperationUpdate {
 	_u.mutation.SetResult(v)
@@ -288,6 +302,9 @@ func (_u *MaintenanceOperationUpdate) sqlSave(ctx context.Context) (_node int, e
 	}
 	if _u.mutation.StartedByCleared() {
 		_spec.ClearField(maintenanceoperation.FieldStartedBy, field.TypeString)
+	}
+	if value, ok := _u.mutation.ClaimedByInstance(); ok {
+		_spec.SetField(maintenanceoperation.FieldClaimedByInstance, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.Result(); ok {
 		_spec.SetField(maintenanceoperation.FieldResult, field.TypeString, value)
@@ -445,6 +462,20 @@ func (_u *MaintenanceOperationUpdateOne) SetNillableStartedBy(v *string) *Mainte
 // ClearStartedBy clears the value of the "started_by" field.
 func (_u *MaintenanceOperationUpdateOne) ClearStartedBy() *MaintenanceOperationUpdateOne {
 	_u.mutation.ClearStartedBy()
+	return _u
+}
+
+// SetClaimedByInstance sets the "claimed_by_instance" field.
+func (_u *MaintenanceOperationUpdateOne) SetClaimedByInstance(v string) *MaintenanceOperationUpdateOne {
+	_u.mutation.SetClaimedByInstance(v)
+	return _u
+}
+
+// SetNillableClaimedByInstance sets the "claimed_by_instance" field if the given value is not nil.
+func (_u *MaintenanceOperationUpdateOne) SetNillableClaimedByInstance(v *string) *MaintenanceOperationUpdateOne {
+	if v != nil {
+		_u.SetClaimedByInstance(*v)
+	}
 	return _u
 }
 
@@ -608,6 +639,9 @@ func (_u *MaintenanceOperationUpdateOne) sqlSave(ctx context.Context) (_node *Ma
 	}
 	if _u.mutation.StartedByCleared() {
 		_spec.ClearField(maintenanceoperation.FieldStartedBy, field.TypeString)
+	}
+	if value, ok := _u.mutation.ClaimedByInstance(); ok {
+		_spec.SetField(maintenanceoperation.FieldClaimedByInstance, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.Result(); ok {
 		_spec.SetField(maintenanceoperation.FieldResult, field.TypeString, value)

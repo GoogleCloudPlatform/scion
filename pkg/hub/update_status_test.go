@@ -264,7 +264,7 @@ func TestAbortRunningMaintenanceOps_SkipsRestartingWithPendingUpdate(t *testing.
 	putPendingUpdate(t, s, PendingUpdate{RunID: restarting.ID, To: "nightly-20261024"})
 	running := newRun(t, s)
 
-	if _, _, err := s.AbortRunningMaintenanceOps(ctx); err != nil {
+	if _, err := s.AbortRunningMaintenanceOps(ctx, "", hubInstanceStaleAfter); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := s.GetMaintenanceRun(ctx, restarting.ID); got.Status != store.MaintenanceStatusRestarting {
@@ -362,7 +362,7 @@ func TestUpdateRun_RestartingThenVerifiedAfterReboot(t *testing.T) {
 	if err := srv.reconcilePendingUpdate(ctx, "nightly-20261024"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.AbortRunningMaintenanceOps(ctx); err != nil {
+	if _, err := s.AbortRunningMaintenanceOps(ctx, "", hubInstanceStaleAfter); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = s.GetMaintenanceRun(ctx, run.ID)
@@ -788,7 +788,7 @@ type orderCheckingStore struct {
 	pendingAtWrite *bool
 }
 
-func (o *orderCheckingStore) UpdateMaintenanceRun(ctx context.Context, run *store.MaintenanceOperationRun) error {
+func (o *orderCheckingStore) MarkMaintenanceRunRestarting(ctx context.Context, run *store.MaintenanceOperationRun, ownerInstanceID string) error {
 	if run.Status == store.MaintenanceStatusRestarting {
 		_, err := o.Store.GetHubSetting(ctx, HubSettingSectionPendingUpdate)
 		present := err == nil
@@ -801,7 +801,7 @@ func (o *orderCheckingStore) UpdateMaintenanceRun(ctx context.Context, run *stor
 			return errors.New("database is locked")
 		}
 	}
-	return o.Store.UpdateMaintenanceRun(ctx, run)
+	return o.Store.MarkMaintenanceRunRestarting(ctx, run, ownerInstanceID)
 }
 
 func TestMarkRunRestarting_PendingUpdateWrittenFirst(t *testing.T) {

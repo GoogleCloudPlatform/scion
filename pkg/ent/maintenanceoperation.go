@@ -34,6 +34,8 @@ type MaintenanceOperation struct {
 	CompletedAt *time.Time `json:"completed_at,omitempty"`
 	// StartedBy holds the value of the "started_by" field.
 	StartedBy string `json:"started_by,omitempty"`
+	// ClaimedByInstance holds the value of the "claimed_by_instance" field.
+	ClaimedByInstance string `json:"claimed_by_instance,omitempty"`
 	// Result holds the value of the "result" field.
 	Result string `json:"result,omitempty"`
 	// Metadata holds the value of the "metadata" field.
@@ -48,7 +50,7 @@ func (*MaintenanceOperation) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case maintenanceoperation.FieldKey, maintenanceoperation.FieldTitle, maintenanceoperation.FieldDescription, maintenanceoperation.FieldCategory, maintenanceoperation.FieldStatus, maintenanceoperation.FieldStartedBy, maintenanceoperation.FieldResult, maintenanceoperation.FieldMetadata:
+		case maintenanceoperation.FieldKey, maintenanceoperation.FieldTitle, maintenanceoperation.FieldDescription, maintenanceoperation.FieldCategory, maintenanceoperation.FieldStatus, maintenanceoperation.FieldStartedBy, maintenanceoperation.FieldClaimedByInstance, maintenanceoperation.FieldResult, maintenanceoperation.FieldMetadata:
 			values[i] = new(sql.NullString)
 		case maintenanceoperation.FieldStartedAt, maintenanceoperation.FieldCompletedAt, maintenanceoperation.FieldCreated:
 			values[i] = new(sql.NullTime)
@@ -124,6 +126,12 @@ func (_m *MaintenanceOperation) assignValues(columns []string, values []any) err
 				return fmt.Errorf("unexpected type %T for field started_by", values[i])
 			} else if value.Valid {
 				_m.StartedBy = value.String
+			}
+		case maintenanceoperation.FieldClaimedByInstance:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field claimed_by_instance", values[i])
+			} else if value.Valid {
+				_m.ClaimedByInstance = value.String
 			}
 		case maintenanceoperation.FieldResult:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -206,6 +214,9 @@ func (_m *MaintenanceOperation) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("started_by=")
 	builder.WriteString(_m.StartedBy)
+	builder.WriteString(", ")
+	builder.WriteString("claimed_by_instance=")
+	builder.WriteString(_m.ClaimedByInstance)
 	builder.WriteString(", ")
 	builder.WriteString("result=")
 	builder.WriteString(_m.Result)

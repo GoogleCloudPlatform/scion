@@ -54,6 +54,8 @@ func (MaintenanceOperationRun) Fields() []ent.Field {
 			Nillable(),
 		field.String("started_by").
 			Optional(),
+		field.String("claimed_by_instance").
+			Default(""),
 		field.String("result").
 			Optional(),
 		field.String("log").

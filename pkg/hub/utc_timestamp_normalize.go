@@ -344,7 +344,8 @@ func (s *Server) autoNormalizeTimestamps(ctx context.Context, db *sql.DB, dbDial
 		return autoRunSkipped, time.Time{}
 	}
 	started := timestampNow()
-	if err := s.store.ClaimMaintenanceOperationRunning(ctx, key, timestampAutoRunStartedBy, started, true); err != nil {
+	ownerID := s.InstanceID()
+	if err := s.store.ClaimMaintenanceOperationRunning(ctx, key, timestampAutoRunStartedBy, ownerID, started, true); err != nil {
 		if errors.Is(err, store.ErrVersionConflict) {
 			slog.Info("timestamp normalize: a run of the operation is in progress; not started at hub start", "tables", tables)
 			return autoRunSkipped, time.Time{}
@@ -357,6 +358,7 @@ func (s *Server) autoNormalizeTimestamps(ctx context.Context, db *sql.DB, dbDial
 	op.StartedAt = &started
 	op.CompletedAt = nil
 	op.StartedBy = timestampAutoRunStartedBy
+	op.ClaimedByInstance = ownerID
 	op.Metadata = entadapter.WithAutoRunIncomplete(op.Metadata, true)
 	if err := s.store.UpdateMaintenanceOperation(ctx, op); err != nil {
 		slog.Warn("timestamp normalize: could not record the run; not started, the hub retries at the next start",
@@ -364,7 +366,13 @@ func (s *Server) autoNormalizeTimestamps(ctx context.Context, db *sql.DB, dbDial
 		finished := timestampNow()
 		op.Status = store.MaintenanceStatusFailed
 		op.CompletedAt = &finished
-		_ = s.store.UpdateMaintenanceOperation(context.WithoutCancel(ctx), op)
+		if ferr := s.store.FinishMaintenanceOperation(context.WithoutCancel(ctx), op, ownerID); ferr != nil {
+			if errors.Is(ferr, store.ErrVersionConflict) {
+				slog.Warn("timestamp normalize: claim was reclaimed; outcome not recorded", "status", op.Status)
+			} else {
+				slog.Warn("timestamp normalize: could not record failed startup claim", "status", op.Status, "error", ferr)
+			}
+		}
 		return autoRunSkipped, time.Time{}
 	}
 
@@ -382,8 +390,12 @@ func (s *Server) autoNormalizeTimestamps(ctx context.Context, db *sql.DB, dbDial
 		if status == store.MaintenanceStatusCompleted {
 			op.Metadata = entadapter.WithAutoRunIncomplete(op.Metadata, false)
 		}
-		if err := s.store.UpdateMaintenanceOperation(context.WithoutCancel(ctx), op); err != nil {
-			slog.Warn("timestamp normalize: could not record the outcome of the run", "status", status, "error", err)
+		if err := s.store.FinishMaintenanceOperation(context.WithoutCancel(ctx), op, ownerID); err != nil {
+			if errors.Is(err, store.ErrVersionConflict) {
+				slog.Warn("timestamp normalize: claim was reclaimed; outcome not recorded", "status", status)
+			} else {
+				slog.Warn("timestamp normalize: could not record the outcome of the run", "status", status, "error", err)
+			}
 		}
 	}
 	defer func() {

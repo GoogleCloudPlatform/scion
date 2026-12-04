@@ -4458,11 +4458,19 @@ type MaintenanceStore interface {
 	UpdateMaintenanceOperation(ctx context.Context, op *MaintenanceOperation) error
 
 	// ClaimMaintenanceOperationRunning atomically transitions a maintenance
-	// operation to "running", recording startedBy and startedAt, only if its
-	// current status is not "running" (and, when allowCompleted is false, not
-	// "completed"). Returns ErrVersionConflict if the operation exists in a
-	// status that precludes starting, or ErrNotFound if key does not exist.
-	ClaimMaintenanceOperationRunning(ctx context.Context, key, startedBy string, startedAt time.Time, allowCompleted bool) error
+	// operation to "running", recording startedBy, claimed_by_instance
+	// (instanceID) and startedAt, only if its current status is not "running"
+	// (and, when allowCompleted is false, not "completed"). Returns
+	// ErrVersionConflict if the operation exists in a status that precludes
+	// starting, or ErrNotFound if key does not exist.
+	ClaimMaintenanceOperationRunning(ctx context.Context, key, startedBy, instanceID string, startedAt time.Time, allowCompleted bool) error
+
+	// FinishMaintenanceOperation conditionally records the terminal outcome of
+	// a running maintenance operation only if it is still "running" and owned
+	// by ownerInstanceID, clearing claimed_by_instance. Returns
+	// ErrVersionConflict if the claim was reclaimed or already finished, or
+	// ErrNotFound if key does not exist.
+	FinishMaintenanceOperation(ctx context.Context, op *MaintenanceOperation, ownerInstanceID string) error
 
 	// CreateMaintenanceRun inserts a new run record.
 	CreateMaintenanceRun(ctx context.Context, run *MaintenanceOperationRun) error
@@ -4470,19 +4478,48 @@ type MaintenanceStore interface {
 	// UpdateMaintenanceRun updates a run's status, result, and log.
 	UpdateMaintenanceRun(ctx context.Context, run *MaintenanceOperationRun) error
 
+	// UpdateRunningMaintenanceRun conditionally updates an in-progress run's
+	// result and log only if it is still "running" and owned by
+	// ownerInstanceID, without modifying status, completed_at, or
+	// claimed_by_instance. Returns ErrVersionConflict if the claim was
+	// reclaimed or the run is no longer running, or ErrNotFound if the run
+	// does not exist.
+	UpdateRunningMaintenanceRun(ctx context.Context, run *MaintenanceOperationRun, ownerInstanceID string) error
+
+	// MarkMaintenanceRunRestarting conditionally transitions a maintenance run
+	// from "running" to "restarting" only if it is still "running" and owned by
+	// ownerInstanceID, updating result and log while keeping
+	// claimed_by_instance. Returns ErrVersionConflict if the claim was
+	// reclaimed or the run is no longer running, or ErrNotFound if the run
+	// does not exist.
+	MarkMaintenanceRunRestarting(ctx context.Context, run *MaintenanceOperationRun, ownerInstanceID string) error
+
+	// FinishMaintenanceRun conditionally records the terminal outcome of an
+	// in-flight ("running" or "restarting") maintenance run only if it is still
+	// owned by ownerInstanceID, clearing claimed_by_instance. Returns
+	// ErrVersionConflict if the claim was reclaimed or already finished, or
+	// ErrNotFound if the run does not exist.
+	FinishMaintenanceRun(ctx context.Context, run *MaintenanceOperationRun, ownerInstanceID string) error
+
 	// GetMaintenanceRun returns a single run by ID.
 	GetMaintenanceRun(ctx context.Context, id string) (*MaintenanceOperationRun, error)
 
 	// ListMaintenanceRuns returns runs for a given operation key, ordered by started_at DESC.
 	ListMaintenanceRuns(ctx context.Context, operationKey string, limit int) ([]MaintenanceOperationRun, error)
 
-	// AbortRunningMaintenanceOps transitions any "running" operation runs to
-	// "failed" and resets "running" migrations to "pending". Called at server
-	// startup to clean up operations that were interrupted by a restart. A
-	// run's JSON-object Result keeps its keys and gains "error" and
-	// "aborted": true; any other Result is replaced by the abort error. A
-	// Result written while the abort runs is not overwritten.
-	AbortRunningMaintenanceOps(ctx context.Context) (runs int64, migrations int64, err error)
+	// AbortRunningMaintenanceOps transitions stalled "running" operation runs
+	// to "failed" and resets stalled "running" migrations to "pending",
+	// skipping rows whose claiming hub instance is still live according to
+	// hub_instances (stopped_at IS NULL and now - last_seen <= staleAfter on
+	// the store clock, or owner == selfID). Rows with an empty owner (claimed
+	// by an older binary) are treated as live only while some live hub
+	// instance other than selfID lacks api.HubInstanceFeatureMaintenanceClaimOwnerV1
+	// (including rows with missing or unparseable stats). Each update is
+	// conditional on the claimed_by_instance value read and clears it. A run's
+	// JSON-object Result keeps its keys and gains "error" and "aborted": true;
+	// any other Result is replaced by the abort error. A Result written while
+	// the abort runs is not overwritten.
+	AbortRunningMaintenanceOps(ctx context.Context, selfID string, staleAfter time.Duration) (MaintenanceAbortResult, error)
 }
 
 // =============================================================================

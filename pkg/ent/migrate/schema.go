@@ -2555,6 +2555,7 @@ var (
 		{Name: "started_at", Type: field.TypeTime, Nullable: true},
 		{Name: "completed_at", Type: field.TypeTime, Nullable: true},
 		{Name: "started_by", Type: field.TypeString, Nullable: true},
+		{Name: "claimed_by_instance", Type: field.TypeString, Default: ""},
 		{Name: "result", Type: field.TypeString, Nullable: true},
 		{Name: "metadata", Type: field.TypeString, Default: "{}"},
 		{Name: "created", Type: field.TypeTime},
@@ -2573,6 +2574,7 @@ var (
 		{Name: "started_at", Type: field.TypeTime},
 		{Name: "completed_at", Type: field.TypeTime, Nullable: true},
 		{Name: "started_by", Type: field.TypeString, Nullable: true},
+		{Name: "claimed_by_instance", Type: field.TypeString, Default: ""},
 		{Name: "result", Type: field.TypeString, Nullable: true},
 		{Name: "log", Type: field.TypeString, Default: ""},
 	}

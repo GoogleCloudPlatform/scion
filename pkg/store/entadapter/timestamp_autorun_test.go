@@ -121,7 +121,7 @@ func TestUTCTimestampNormalizeIncomplete(t *testing.T) {
 	// A crash leaves the row running; the reset at the next start keeps the
 	// key, so the run still reads as incomplete.
 	setNormalizeRow(t, cs, store.MaintenanceStatusRunning, "system:hub-start", key)
-	_, _, err = cs.AbortRunningMaintenanceOps(ctx)
+	_, err = cs.AbortRunningMaintenanceOps(ctx, "", store.DefaultHubInstanceStaleAfter)
 	require.NoError(t, err)
 	op, err := cs.GetMaintenanceOperation(ctx, UTCTimestampNormalizeKey)
 	require.NoError(t, err)

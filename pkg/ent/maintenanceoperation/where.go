@@ -95,6 +95,11 @@ func StartedBy(v string) predicate.MaintenanceOperation {
 	return predicate.MaintenanceOperation(sql.FieldEQ(FieldStartedBy, v))
 }
 
+// ClaimedByInstance applies equality check predicate on the "claimed_by_instance" field. It's identical to ClaimedByInstanceEQ.
+func ClaimedByInstance(v string) predicate.MaintenanceOperation {
+	return predicate.MaintenanceOperation(sql.FieldEQ(FieldClaimedByInstance, v))
+}
+
 // Result applies equality check predicate on the "result" field. It's identical to ResultEQ.
 func Result(v string) predicate.MaintenanceOperation {
 	return predicate.MaintenanceOperation(sql.FieldEQ(FieldResult, v))
@@ -608,6 +613,71 @@ func StartedByEqualFold(v string) predicate.MaintenanceOperation {
 // StartedByContainsFold applies the ContainsFold predicate on the "started_by" field.
 func StartedByContainsFold(v string) predicate.MaintenanceOperation {
 	return predicate.MaintenanceOperation(sql.FieldContainsFold(FieldStartedBy, v))
+}
+
+// ClaimedByInstanceEQ applies the EQ predicate on the "claimed_by_instance" field.
+func ClaimedByInstanceEQ(v string) predicate.MaintenanceOperation {
+	return predicate.MaintenanceOperation(sql.FieldEQ(FieldClaimedByInstance, v))
+}
+
+// ClaimedByInstanceNEQ applies the NEQ predicate on the "claimed_by_instance" field.
+func ClaimedByInstanceNEQ(v string) predicate.MaintenanceOperation {
+	return predicate.MaintenanceOperation(sql.FieldNEQ(FieldClaimedByInstance, v))
+}
+
+// ClaimedByInstanceIn applies the In predicate on the "claimed_by_instance" field.
+func ClaimedByInstanceIn(vs ...string) predicate.MaintenanceOperation {
+	return predicate.MaintenanceOperation(sql.FieldIn(FieldClaimedByInstance, vs...))
+}
+
+// ClaimedByInstanceNotIn applies the NotIn predicate on the "claimed_by_instance" field.
+func ClaimedByInstanceNotIn(vs ...string) predicate.MaintenanceOperation {
+	return predicate.MaintenanceOperation(sql.FieldNotIn(FieldClaimedByInstance, vs...))
+}
+
+// ClaimedByInstanceGT applies the GT predicate on the "claimed_by_instance" field.
+func ClaimedByInstanceGT(v string) predicate.MaintenanceOperation {
+	return predicate.MaintenanceOperation(sql.FieldGT(FieldClaimedByInstance, v))
+}
+
+// ClaimedByInstanceGTE applies the GTE predicate on the "claimed_by_instance" field.
+func ClaimedByInstanceGTE(v string) predicate.MaintenanceOperation {
+	return predicate.MaintenanceOperation(sql.FieldGTE(FieldClaimedByInstance, v))
+}
+
+// ClaimedByInstanceLT applies the LT predicate on the "claimed_by_instance" field.
+func ClaimedByInstanceLT(v string) predicate.MaintenanceOperation {
+	return predicate.MaintenanceOperation(sql.FieldLT(FieldClaimedByInstance, v))
+}
+
+// ClaimedByInstanceLTE applies the LTE predicate on the "claimed_by_instance" field.
+func ClaimedByInstanceLTE(v string) predicate.MaintenanceOperation {
+	return predicate.MaintenanceOperation(sql.FieldLTE(FieldClaimedByInstance, v))
+}
+
+// ClaimedByInstanceContains applies the Contains predicate on the "claimed_by_instance" field.
+func ClaimedByInstanceContains(v string) predicate.MaintenanceOperation {
+	return predicate.MaintenanceOperation(sql.FieldContains(FieldClaimedByInstance, v))
+}
+
+// ClaimedByInstanceHasPrefix applies the HasPrefix predicate on the "claimed_by_instance" field.
+func ClaimedByInstanceHasPrefix(v string) predicate.MaintenanceOperation {
+	return predicate.MaintenanceOperation(sql.FieldHasPrefix(FieldClaimedByInstance, v))
+}
+
+// ClaimedByInstanceHasSuffix applies the HasSuffix predicate on the "claimed_by_instance" field.
+func ClaimedByInstanceHasSuffix(v string) predicate.MaintenanceOperation {
+	return predicate.MaintenanceOperation(sql.FieldHasSuffix(FieldClaimedByInstance, v))
+}
+
+// ClaimedByInstanceEqualFold applies the EqualFold predicate on the "claimed_by_instance" field.
+func ClaimedByInstanceEqualFold(v string) predicate.MaintenanceOperation {
+	return predicate.MaintenanceOperation(sql.FieldEqualFold(FieldClaimedByInstance, v))
+}
+
+// ClaimedByInstanceContainsFold applies the ContainsFold predicate on the "claimed_by_instance" field.
+func ClaimedByInstanceContainsFold(v string) predicate.MaintenanceOperation {
+	return predicate.MaintenanceOperation(sql.FieldContainsFold(FieldClaimedByInstance, v))
 }
 
 // ResultEQ applies the EQ predicate on the "result" field.

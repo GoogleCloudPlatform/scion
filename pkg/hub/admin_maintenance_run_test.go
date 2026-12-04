@@ -388,12 +388,12 @@ type cancelOnRestartingStore struct {
 	cancel context.CancelFunc
 }
 
-func (c *cancelOnRestartingStore) UpdateMaintenanceRun(ctx context.Context, run *store.MaintenanceOperationRun) error {
+func (c *cancelOnRestartingStore) MarkMaintenanceRunRestarting(ctx context.Context, run *store.MaintenanceOperationRun, ownerInstanceID string) error {
 	if c.fault.Active() && run.Status == store.MaintenanceStatusRestarting {
 		c.cancel()
 		return ctx.Err()
 	}
-	return c.Store.UpdateMaintenanceRun(ctx, run)
+	return c.Store.MarkMaintenanceRunRestarting(ctx, run, ownerInstanceID)
 }
 
 // Regression test at the call site Gemini flagged: when markRunRestarting's

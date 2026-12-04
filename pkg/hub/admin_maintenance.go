@@ -204,8 +204,9 @@ func (s *Server) executeMigration(w http.ResponseWriter, r *http.Request, key st
 	// Mark the migration as running atomically so concurrent requests cannot
 	// both pass the status checks above and launch duplicate migration runs.
 	now := time.Now()
+	ownerID := s.InstanceID()
 	allowRerunCompleted := rerunnableMigrations[key] && params["dryRun"] != "true"
-	if err := s.store.ClaimMaintenanceOperationRunning(ctx, key, user.Email(), now, allowRerunCompleted); err != nil {
+	if err := s.store.ClaimMaintenanceOperationRunning(ctx, key, user.Email(), ownerID, now, allowRerunCompleted); err != nil {
 		if errors.Is(err, store.ErrVersionConflict) {
 			msg := "Migration is already running"
 			if cur, gerr := s.store.GetMaintenanceOperation(ctx, key); gerr == nil && cur.Status == store.MaintenanceStatusCompleted {
@@ -229,6 +230,7 @@ func (s *Server) executeMigration(w http.ResponseWriter, r *http.Request, key st
 	op.Status = store.MaintenanceStatusRunning
 	op.StartedAt = &now
 	op.StartedBy = user.Email()
+	op.ClaimedByInstance = ownerID
 
 	log.Info("Migration started", maintenanceLogAttrs(key, "user", user.Email())...)
 
@@ -245,8 +247,12 @@ func (s *Server) executeMigration(w http.ResponseWriter, r *http.Request, key st
 				}
 				resultJSON, _ := json.Marshal(result)
 				op.Result = string(resultJSON)
-				if err := s.store.UpdateMaintenanceOperation(context.Background(), op); err != nil {
-					log.Error("Failed to update migration after panic", maintenanceLogAttrs(key, "error", err)...)
+				if err := s.store.FinishMaintenanceOperation(context.Background(), op, ownerID); err != nil {
+					if errors.Is(err, store.ErrVersionConflict) {
+						log.Warn("Migration claim was reclaimed; outcome not recorded", maintenanceLogAttrs(key, "status", op.Status)...)
+					} else {
+						log.Error("Failed to update migration after panic", maintenanceLogAttrs(key, "error", err)...)
+					}
 				}
 			}
 		}()
@@ -283,8 +289,12 @@ func (s *Server) executeMigration(w http.ResponseWriter, r *http.Request, key st
 			log.Info("Migration completed", maintenanceLogAttrs(key, "status", op.Status)...)
 		}
 
-		if err := s.store.UpdateMaintenanceOperation(context.Background(), op); err != nil {
-			log.Error("Failed to update migration record", maintenanceLogAttrs(key, "error", err)...)
+		if err := s.store.FinishMaintenanceOperation(context.Background(), op, ownerID); err != nil {
+			if errors.Is(err, store.ErrVersionConflict) {
+				log.Warn("Migration claim was reclaimed; outcome not recorded", maintenanceLogAttrs(key, "status", op.Status)...)
+			} else {
+				log.Error("Failed to update migration record", maintenanceLogAttrs(key, "error", err)...)
+			}
 		}
 	}()
 
@@ -525,9 +535,10 @@ func (s *Server) executeOperation(w http.ResponseWriter, r *http.Request, key st
 	// sufficient here, and is preferable to an in-process mutex:
 	//   - It survives a hub restart and works across multiple hub processes,
 	//     whereas a mutex would be lost on restart and scoped to one process.
-	//   - Stale "running" runs left behind by a crash are reset to "failed" by
-	//     AbortRunningMaintenanceOps() at startup, so the guard cannot wedge an
-	//     operation permanently.
+	//   - Stale "running" runs left behind when their owning hub instance is
+	//     gone are reset to "failed" by AbortRunningMaintenanceOps() (at hub
+	//     start and periodically by the maintenance-claim-reaper), so the guard
+	//     cannot wedge an operation permanently.
 	// Operations that install the hub binary (update-binary, rebuild-server)
 	// form one exclusive group: a run of either blocks both. This is a fast
 	// early check; createExclusiveMaintenanceRun repeats it atomically (for
@@ -676,11 +687,12 @@ func (s *Server) executeOperation(w http.ResponseWriter, r *http.Request, key st
 	runID := api.NewUUID()
 	now := time.Now()
 	run := &store.MaintenanceOperationRun{
-		ID:           runID,
-		OperationKey: key,
-		Status:       store.MaintenanceStatusRunning,
-		StartedAt:    now,
-		StartedBy:    user.Email(),
+		ID:                runID,
+		OperationKey:      key,
+		Status:            store.MaintenanceStatusRunning,
+		StartedAt:         now,
+		StartedBy:         user.Email(),
+		ClaimedByInstance: s.InstanceID(),
 	}
 	// CN5-c: record rerunOf at creation time so F1/F13 banners hold even
 	// before Write 1.
@@ -733,6 +745,8 @@ func (s *Server) executeOperation(w http.ResponseWriter, r *http.Request, key st
 //     forcedBy = override verbatim + {runId} onto the failed run.
 //   - Write 1b: set overrideApplied = true on the forced run and persist.
 func (s *Server) makeMaintenanceCheckpoint(run *store.MaintenanceOperationRun, buf *runLogBuffer, grant *rebuildpreflight.ForceGrant) func(map[string]any) error {
+	ownerID := run.ClaimedByInstance
+	log := s.maintenanceLog
 	return func(result map[string]any) error {
 		ctx, cancel := context.WithTimeout(context.Background(), maintenanceCleanupTimeout)
 		defer cancel()
@@ -749,7 +763,11 @@ func (s *Server) makeMaintenanceCheckpoint(run *store.MaintenanceOperationRun, b
 		}
 		run.Result = enc
 		run.Log = buf.String()
-		if err := s.store.UpdateMaintenanceRun(ctx, run); err != nil {
+		if err := s.store.UpdateRunningMaintenanceRun(ctx, run, ownerID); err != nil {
+			if errors.Is(err, store.ErrVersionConflict) {
+				log.Warn("Operation claim was reclaimed; checkpoint not recorded",
+					maintenanceLogAttrs(run.OperationKey, "run_id", run.ID)...)
+			}
 			return fmt.Errorf("checkpoint write 1: %w", err)
 		}
 
@@ -792,7 +810,11 @@ func (s *Server) makeMaintenanceCheckpoint(run *store.MaintenanceOperationRun, b
 			}
 			run.Result = enc1b
 			run.Log = buf.String()
-			if err := s.store.UpdateMaintenanceRun(ctx, run); err != nil {
+			if err := s.store.UpdateRunningMaintenanceRun(ctx, run, ownerID); err != nil {
+				if errors.Is(err, store.ErrVersionConflict) {
+					log.Warn("Operation claim was reclaimed; checkpoint 1b not recorded",
+						maintenanceLogAttrs(run.OperationKey, "run_id", run.ID)...)
+				}
 				return fmt.Errorf("checkpoint write 1b update: %w", err)
 			}
 		}
