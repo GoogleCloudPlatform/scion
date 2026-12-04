@@ -16,6 +16,8 @@ package resources
 
 import (
 	"io/fs"
+	"path"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -467,6 +469,60 @@ func TestPlatformSkillsFS_NoRetiredCoreSkillScopeURIs(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("walking PlatformSkillsFS: %v", err)
+	}
+}
+
+func TestPlatformSkillsFS_TeamCreationPortingReferences(t *testing.T) {
+	fsys := PlatformSkillsFS()
+
+	required := []string{
+		"team-creation/SKILL.md",
+		"team-creation/references/skill-uris.md",
+		"team-creation/references/porting.md",
+		"team-creation/references/host-primitive-map.md",
+		"team-creation/references/runtime-contract-skeleton.md",
+		"team-creation/scripts/triage.sh",
+	}
+	for _, rel := range required {
+		data, err := fs.ReadFile(fsys, rel)
+		if err != nil {
+			t.Errorf("reading embedded %q: %v", rel, err)
+			continue
+		}
+		if len(data) == 0 {
+			t.Errorf("embedded %q is empty", rel)
+		}
+	}
+
+	var skillMDs []string
+	refPathRe := regexp.MustCompile(`(?:references/[A-Za-z0-9._-]+\.md|scripts/[A-Za-z0-9._-]+\.sh)`)
+	err := fs.WalkDir(fsys, "team-creation", func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		if path.Base(p) == "SKILL.md" {
+			skillMDs = append(skillMDs, p)
+		}
+		if path.Ext(p) == ".md" {
+			data, readErr := fs.ReadFile(fsys, p)
+			if readErr != nil {
+				t.Errorf("reading %q: %v", p, readErr)
+				return nil
+			}
+			for _, ref := range refPathRe.FindAllString(string(data), -1) {
+				target := path.Join("team-creation", ref)
+				if _, statErr := fs.Stat(fsys, target); statErr != nil {
+					t.Errorf("%s references %q, but %q does not exist in PlatformSkillsFS: %v", p, ref, target, statErr)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walking team-creation in PlatformSkillsFS: %v", err)
+	}
+	if len(skillMDs) != 1 || skillMDs[0] != "team-creation/SKILL.md" {
+		t.Errorf("expected exactly one SKILL.md under team-creation/, got %v", skillMDs)
 	}
 }
 
