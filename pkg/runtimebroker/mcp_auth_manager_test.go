@@ -537,3 +537,75 @@ func TestMCPAuthManager_TerminalReceiptRetentionAndPruning(t *testing.T) {
 	require.ErrorAs(t, err, &be)
 	assert.Equal(t, mcpauth.ErrSessionLost, be.ErrorCode)
 }
+
+func TestDockerMCPAuthExecArgs_SuppressesHooks(t *testing.T) {
+	target := mcpAuthTarget{
+		RuntimeCmd:  "docker",
+		ContainerID: "cid-123",
+		ExecUser:    "scion",
+		WorkDir:     "/workspace",
+	}
+
+	t.Run("check command with nonce", func(t *testing.T) {
+		got := dockerMCPAuthExecArgs(target, "nonce-check-1", []string{"claude", "mcp", "get", "auth-probe"})
+		want := []string{
+			"exec",
+			"--user", "scion",
+			"-w", "/workspace",
+			"-e", "SCION_HOOK_SUPPRESS=1",
+			"-e", "SCION_MCP_AUTH_NONCE=nonce-check-1",
+			"cid-123",
+			"claude", "mcp", "get", "auth-probe",
+		}
+		assert.Equal(t, want, got)
+	})
+
+	t.Run("version check without nonce still suppresses hooks", func(t *testing.T) {
+		got := dockerMCPAuthExecArgs(target, "", []string{"claude", "--version"})
+		want := []string{
+			"exec",
+			"--user", "scion",
+			"-w", "/workspace",
+			"-e", "SCION_HOOK_SUPPRESS=1",
+			"cid-123",
+			"claude", "--version",
+		}
+		assert.Equal(t, want, got)
+	})
+}
+
+func TestDockerMCPAuthLoginPTYArgs_SuppressesHooks(t *testing.T) {
+	target := mcpAuthTarget{
+		RuntimeCmd:  "docker",
+		ContainerID: "cid-456",
+		ExecUser:    "scion",
+		WorkDir:     "/workspace",
+	}
+
+	t.Run("login command with nonce", func(t *testing.T) {
+		got := dockerMCPAuthLoginPTYArgs(target, "nonce-login-1", []string{"claude", "mcp", "login", "auth-probe", "--no-browser"})
+		want := []string{
+			"exec", "-it",
+			"--user", "scion",
+			"-w", "/workspace",
+			"-e", "SCION_HOOK_SUPPRESS=1",
+			"-e", "SCION_MCP_AUTH_NONCE=nonce-login-1",
+			"cid-456",
+			"claude", "mcp", "login", "auth-probe", "--no-browser",
+		}
+		assert.Equal(t, want, got)
+	})
+
+	t.Run("login command without nonce still suppresses hooks", func(t *testing.T) {
+		got := dockerMCPAuthLoginPTYArgs(target, "", []string{"claude", "mcp", "login", "auth-probe", "--no-browser"})
+		want := []string{
+			"exec", "-it",
+			"--user", "scion",
+			"-w", "/workspace",
+			"-e", "SCION_HOOK_SUPPRESS=1",
+			"cid-456",
+			"claude", "mcp", "login", "auth-probe", "--no-browser",
+		}
+		assert.Equal(t, want, got)
+	})
+}
