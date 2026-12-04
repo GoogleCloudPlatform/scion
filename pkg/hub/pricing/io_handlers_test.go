@@ -489,3 +489,50 @@ func TestHandlers_Import_ReturnsWrittenRevisionWhenConcurrentCommitPrecedesRefre
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), provRev)
 }
+
+type trackingOversizedReader struct {
+	remaining int
+	totalRead int
+}
+
+func (r *trackingOversizedReader) Read(p []byte) (int, error) {
+	if r.remaining <= 0 {
+		return 0, errors.New("unexpected read past end")
+	}
+	n := len(p)
+	if n > r.remaining {
+		n = r.remaining
+	}
+	for i := 0; i < n; i++ {
+		p[i] = ' '
+	}
+	r.remaining -= n
+	r.totalRead += n
+	return n, nil
+}
+
+func TestHandlers_Import_MaxBytesReaderStopsEarly(t *testing.T) {
+	h, _ := newTestPricingHandlers(t)
+	// Stream 4 MiB (> 2 MiB cap) and assert http.MaxBytesReader stops reading
+	// immediately past the 2 MiB boundary rather than buffering all 4 MiB.
+	const totalStream = pricingpkg.MaxConfigDocumentBytes + (2 << 20)
+	tr := &trackingOversizedReader{remaining: totalStream}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/pricing/import", tr)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("If-Match", `"rev-0"`)
+	rec := httptest.NewRecorder()
+	h.HandleImport(rec, req)
+
+	assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+	assert.LessOrEqual(t, tr.totalRead, pricingpkg.MaxConfigDocumentBytes+8192,
+		"MaxBytesReader must halt reading near 2 MiB instead of buffering entire stream")
+}
+
+func TestHandlers_Import_DryRunStaleIfMatchReturns412(t *testing.T) {
+	h, _ := newTestPricingHandlers(t)
+	validDoc := []byte(`{"format":"scion.pricing-config","version":1,"overrides":[],"aliases":[]}`)
+
+	rec := doRawPricingReq(t, h.HandleImport, http.MethodPost, "/api/v1/admin/pricing/import?dry_run=true", validDoc, map[string]string{"If-Match": `"rev-99"`})
+	assert.Equal(t, http.StatusPreconditionFailed, rec.Code)
+}
