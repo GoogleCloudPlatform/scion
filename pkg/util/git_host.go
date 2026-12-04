@@ -477,7 +477,7 @@ func (c *HostGitCmd) after(runErr error) error {
 // Discovery mode: when dir has no .git entry and env pins no GIT_DIR, there
 // is no repository at dir for the policy to read, and git would look for one
 // in dir's ancestors. This mode runs only the subcommands in
-// hostGitDiscoverySubcommands (currently rev-parse), in the resolved
+// hostGitDiscoverySubcommands (rev-parse, ls-remote), in the resolved
 // directory, which is checked again for a .git or HEAD entry just before the
 // command is built. With opts.Ceiling at its default (CeilingOn) git runs
 // with GIT_CEILING_DIRECTORIES set to dir's parent (symlinks resolved), so it
@@ -718,9 +718,12 @@ func hostGitResolveDir(dir string, audience Audience) (string, error) {
 // a subcommand, or a discovery-mode caller, needs security review of the
 // options it passes too: for example, rev-parse
 // --show-superproject-working-tree starts a child git in the parent
-// directory, which CeilingOff does not bound.
+// directory, which CeilingOff does not bound. ls-remote with an explicit URL
+// and Network:true talks only to that remote through HostGitRemoteEnv without
+// touching a local repository.
 var hostGitDiscoverySubcommands = map[string]bool{
 	"rev-parse": true,
+	"ls-remote": true,
 }
 
 // hostGitAfterResolve runs in discovery mode between resolving the command's

@@ -315,7 +315,7 @@ func TestValidateRequest(t *testing.T) {
 	if err := ValidateRequest(&r); err != nil {
 		t.Fatalf("valid request err = %v", err)
 	}
-	if r.DefaultBranch != "main" || r.PreserveAs != "orig-workspace" || r.Reincarnate != "none" {
+	if r.DefaultBranch != "" || r.PreserveAs != "orig-workspace" || r.Reincarnate != "none" {
 		t.Fatalf("defaults not applied: %+v", r)
 	}
 }

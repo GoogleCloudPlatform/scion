@@ -1,0 +1,189 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package hub
+
+import (
+	"context"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/workspacemigrate"
+	"github.com/GoogleCloudPlatform/scion/pkg/provision"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmauth"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
+)
+
+const workspaceMigrationProbeTimeout = 15 * time.Second
+
+// hubWorkspaceMigrationGitProbe implements workspacemigrate.GitProbe using the
+// hub's project git credentials (GitHub App installation, project token secret,
+// or project SSH key) through util.HostGitRemote (§2).
+type hubWorkspaceMigrationGitProbe struct {
+	srv *Server
+}
+
+func (p *hubWorkspaceMigrationGitProbe) InspectWorkspace(ctx context.Context, workspaceDir string) (workspacemigrate.WorkspaceGitStatus, error) {
+	return workspacemigrate.InspectWorkspaceGit(ctx, workspaceDir)
+}
+
+func (p *hubWorkspaceMigrationGitProbe) ProbeRemote(ctx context.Context, in workspacemigrate.RemoteProbeInput) (workspacemigrate.RemoteProbeResult, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, workspaceMigrationProbeTimeout)
+	defer cancel()
+
+	var probeProj store.Project
+	if in.Project != nil {
+		probeProj = *in.Project
+	}
+	probeProj.GitRemote = in.NormalizedRemote
+
+	extraConfig := append(provision.HostCloneGitConfig(), "protocol.http.allow=never")
+	extraEnv := append(util.HostGitEnv(os.Environ()), "GIT_ALLOW_PROTOCOL="+provision.HostCloneProtocols)
+
+	if isSSHCloneURL(in.RemoteURL) {
+		if err := p.srv.refuseSSHCloneURL(probeCtx, &probeProj, in.RemoteURL); err != nil {
+			return workspacemigrate.RemoteProbeResult{
+				Reachable: false,
+				Detail:    err.Error(),
+			}, nil
+		}
+		_, h, err := p.srv.resolveHostGitAccess(probeCtx, &probeProj, in.RemoteURL)
+		if err != nil {
+			return workspacemigrate.RemoteProbeResult{
+				Reachable: false,
+				Detail:    err.Error(),
+			}, nil
+		}
+		remote := util.NewHostGitRemoteSSH(in.RemoteURL, h.SSHIdentity)
+		return workspacemigrate.RunLsRemote(probeCtx, remote, in.RemoteURL, in.Branch, extraConfig, extraEnv)
+	}
+
+	provider, token, hasProjectCred := p.srv.resolveProjectOnlyGitCredential(probeCtx, &probeProj, in.RemoteURL)
+	remote := util.NewHostGitRemoteWithProvider(in.RemoteURL, token, provider)
+	res, err := workspacemigrate.RunLsRemote(probeCtx, remote, in.RemoteURL, in.Branch, extraConfig, extraEnv)
+	if err != nil {
+		return res, err
+	}
+
+	// When no project-level credential is configured and anonymous ls-remote
+	// fails, check whether only a user-scoped git secret exists (resolved at
+	// agent dispatch time). If so, return credentials_unverified warn rather
+	// than blocking (§2).
+	if !res.Reachable && !hasProjectCred && p.srv.hasUserScopeGitSecret(probeCtx, &probeProj, in.InitiatorID) {
+		fallbackBranch := strings.TrimSpace(in.Branch)
+		if fallbackBranch == "" && in.Project != nil {
+			fallbackBranch = strings.TrimSpace(in.Project.Labels[store.LabelDefaultBranch])
+		}
+		if fallbackBranch == "" {
+			fallbackBranch = workspacemigrate.DefaultBranch
+		}
+		return workspacemigrate.RemoteProbeResult{
+			CredentialsUnverified: true,
+			ResolvedBranch:        fallbackBranch,
+			Detail:                "remote reachability could not be verified because only a user-scoped git secret is configured (resolved at agent dispatch)",
+		}, nil
+	}
+
+	return res, nil
+}
+
+// resolveProjectOnlyGitCredential resolves only project-scoped HTTPS git
+// credentials (GitHub App installation token or project-scoped secret), never
+// falling back to user-scoped secrets.
+func (s *Server) resolveProjectOnlyGitCredential(ctx context.Context, project *store.Project, cloneURL string) (scm.Provider, string, bool) {
+	if project == nil || !provision.CloneTokenBound(project.GitRemote, cloneURL) {
+		return "", "", false
+	}
+
+	if !s.experimentEnabled(experiments.SCMMultiProvider) {
+		if project.GitHubInstallationID != nil {
+			token, _, err := s.MintGitHubAppTokenForProject(ctx, project)
+			if err == nil && token != "" {
+				return scm.GitHub, token, true
+			}
+		}
+		if val := s.credentialForImport(ctx, secret.ScopeProject, project.ID, "GITHUB_TOKEN"); val != "" {
+			return scm.GitHub, val, true
+		}
+		return "", "", false
+	}
+
+	ghHost := s.personalTokenGitHubHost()
+	repo, ok := parseProjectSCMRemote(project.GitRemote, ghHost)
+	if !ok {
+		return "", "", false
+	}
+	p := repo.Provider
+
+	if p == scm.GitHub && project.GitHubInstallationID != nil {
+		token, _, err := s.MintGitHubAppTokenForProject(ctx, project)
+		if err == nil && token != "" {
+			return p, token, true
+		}
+	}
+
+	if val, _ := s.scmConventionCredential(ctx, secret.ScopeProject, project.ID, repo); val != "" {
+		return p, val, true
+	}
+
+	defaultKey := scmauth.DefaultKey(p)
+	if defaultKey == "" {
+		return p, "", false
+	}
+	if val := s.credentialForImport(ctx, secret.ScopeProject, project.ID, defaultKey); val != "" {
+		return p, val, true
+	}
+
+	return p, "", false
+}
+
+// hasUserScopeGitSecret reports whether a user-scoped git token secret exists
+// (by metadata only — never reading the secret value) for the migration
+// initiator or project creator.
+func (s *Server) hasUserScopeGitSecret(ctx context.Context, project *store.Project, initiatorID string) bool {
+	if s.secretBackend == nil {
+		return false
+	}
+	var userIDs []string
+	if initiatorID != "" {
+		userIDs = append(userIDs, initiatorID)
+	}
+	if project != nil && project.CreatedBy != "" && project.CreatedBy != initiatorID {
+		userIDs = append(userIDs, project.CreatedBy)
+	}
+	if len(userIDs) == 0 {
+		return false
+	}
+
+	key := "GITHUB_TOKEN"
+	if s.experimentEnabled(experiments.SCMMultiProvider) && project != nil {
+		if repo, ok := parseProjectSCMRemote(project.GitRemote, s.personalTokenGitHubHost()); ok {
+			if dk := scmauth.DefaultKey(repo.Provider); dk != "" {
+				key = dk
+			}
+		}
+	}
+
+	for _, uid := range userIDs {
+		if meta, err := s.secretBackend.GetMeta(ctx, key, store.ScopeUser, uid); err == nil && meta != nil {
+			return true
+		}
+	}
+	return false
+}

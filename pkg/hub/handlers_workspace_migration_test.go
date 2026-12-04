@@ -18,11 +18,16 @@ package hub
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,8 +39,28 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/workspacemigrate"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
+
+type stubWorkspaceMigrateProbe struct{}
+
+func (stubWorkspaceMigrateProbe) ProbeRemote(_ context.Context, in workspacemigrate.RemoteProbeInput) (workspacemigrate.RemoteProbeResult, error) {
+	branch := in.Branch
+	if branch == "" {
+		branch = workspacemigrate.DefaultBranch
+	}
+	return workspacemigrate.RemoteProbeResult{
+		Reachable:      true,
+		BranchExists:   true,
+		ResolvedBranch: branch,
+	}, nil
+}
+
+func (stubWorkspaceMigrateProbe) InspectWorkspace(_ context.Context, _ string) (workspacemigrate.WorkspaceGitStatus, error) {
+	return workspacemigrate.WorkspaceGitStatus{}, nil
+}
 
 type failMoveMover struct {
 	workspacemigrate.OSMover
@@ -68,6 +93,7 @@ func configureSharedStorageForMigrationTest(t *testing.T, srv *Server) string {
 		},
 	}
 	srv.workspaceMigrateSync = true
+	srv.workspaceMigrateTestProbe = stubWorkspaceMigrateProbe{}
 	return shareRoot
 }
 
@@ -1137,6 +1163,7 @@ func TestProjectWorkspaceMigration_RunningDockerLinuxLocalAllowedAndDarwinNFSv4B
 		Backend: config.WorkspaceStorageBackendLocal,
 	}
 	srv.workspaceMigrateSync = true
+	srv.workspaceMigrateTestProbe = stubReachableGitProbe{}
 	setServerExperimentDefault(t, srv, experiments.WorkspaceMigration, true)
 
 	proj := &store.Project{
@@ -1308,5 +1335,287 @@ func TestProjectWorkspaceMigration_RunningDockerLinuxLocalAllowedAndDarwinNFSv4B
 	}
 	if data, err := os.ReadFile(filepath.Join(wsDir, ".scion", "agents", "ag-docker", "home", "token.txt")); err != nil || string(data) != "secret-tok" {
 		t.Fatalf("restored agent token = (%q, %v), want secret-tok", string(data), err)
+	}
+}
+
+func TestProjectWorkspaceMigration_GitSharedProjectFullFlow(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not installed")
+	}
+	ctx := context.Background()
+	srv, s := testServer(t)
+	shareRoot := configureSharedStorageForMigrationTest(t, srv)
+	// Use the REAL hub git probe (not the stub) against a local bare repo.
+	srv.workspaceMigrateTestProbe = nil
+	setServerExperimentDefault(t, srv, experiments.WorkspaceMigration, true)
+
+	backend := secret.NewLocalBackend(s, "wm-git-hub", "wm-git-secret")
+	srv.SetSecretBackend(backend)
+
+	runGit := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v in %s: %v\n%s", args, dir, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	// Build a local bare repo with one commit on main, served over local TLS.
+	httpRoot := t.TempDir()
+	bareDir := filepath.Join(httpRoot, "org", "repo.git")
+	if err := os.MkdirAll(bareDir, 0o755); err != nil {
+		t.Fatalf("mkdir bareDir: %v", err)
+	}
+	runGit(bareDir, "init", "--bare", "-b", "main")
+
+	seedDir := t.TempDir()
+	runGit(seedDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(seedDir, "app.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatalf("write app.txt: %v", err)
+	}
+	runGit(seedDir, "add", "app.txt")
+	runGit(seedDir, "commit", "-m", "initial commit")
+	runGit(seedDir, "remote", "add", "origin", "file://"+bareDir)
+	runGit(seedDir, "push", "-u", "origin", "main")
+	runGit(bareDir, "update-server-info")
+
+	const projToken = "wm-project-token-123"
+	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("oauth2:"+projToken))
+	requireToken := true
+	files := http.FileServer(http.Dir(httpRoot))
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requireToken && r.Header.Get("Authorization") != wantAuth {
+			w.Header().Set("WWW-Authenticate", `Basic realm="git"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		files.ServeHTTP(w, r)
+	}))
+	t.Cleanup(tlsSrv.Close)
+
+	caDir := t.TempDir()
+	caFile := filepath.Join(caDir, "ca.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tlsSrv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatalf("write ca.pem: %v", err)
+	}
+	t.Setenv("GIT_SSL_CAINFO", caFile)
+
+	remoteURL := tlsSrv.URL + "/org/repo.git"
+	normRemote := util.NormalizeGitRemote(remoteURL)
+
+	// Create a git shared-workspace project.
+	proj := &store.Project{
+		ID:        uuid.New().String(),
+		Name:      "Git Shared Project",
+		Slug:      "git-shared-proj",
+		GitRemote: normRemote,
+		OwnerID:   DevUserID,
+		CreatedBy: DevUserID,
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+			store.LabelWorkspaceMode: store.WorkspaceModeShared,
+			store.LabelCloneURL:      remoteURL,
+			store.LabelDefaultBranch: "main",
+		},
+	}
+	if err := s.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	// Provision the shared workspace as a git clone with dirty files and 2 unpushed commits.
+	wsDir := filepath.Join(shareRoot, "projects", proj.ID, "workspace")
+	if err := os.MkdirAll(filepath.Dir(wsDir), 0o755); err != nil {
+		t.Fatalf("mkdir ws parent: %v", err)
+	}
+	runGit(filepath.Dir(wsDir), "clone", "file://"+bareDir, wsDir)
+	for _, msg := range []string{"unpushed-1", "unpushed-2"} {
+		if err := os.WriteFile(filepath.Join(wsDir, "app.txt"), []byte(msg+"\n"), 0o644); err != nil {
+			t.Fatalf("write app.txt: %v", err)
+		}
+		runGit(wsDir, "add", "app.txt")
+		runGit(wsDir, "commit", "-m", msg)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "app.txt"), []byte("dirty-work-in-progress\n"), 0o644); err != nil {
+		t.Fatalf("write dirty app.txt: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "untracked.log"), []byte("keep me\n"), 0o644); err != nil {
+		t.Fatalf("write untracked.log: %v", err)
+	}
+
+	// 1. Auth required + no project secret + no user secret -> 409 remote_unreachable.
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("no credentials: status=%d, want 409 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var blockResp struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &blockResp); err != nil || blockResp.Code != workspacemigrate.CheckRemoteUnreachable {
+		t.Fatalf("no credentials block code = %q, want %q (body=%s)", blockResp.Code, workspacemigrate.CheckRemoteUnreachable, rec.Body.String())
+	}
+
+	// 2. Add a user-scope GITHUB_TOKEN (no project secret) -> dryRun warns credentials_unverified (not blocked!).
+	if _, _, err := backend.Set(ctx, &secret.SetSecretInput{
+		Name: "GITHUB_TOKEN", Value: "user-only-token", SecretType: store.SecretTypeEnvironment,
+		Target: "GITHUB_TOKEN", Scope: store.ScopeUser, ScopeID: DevUserID,
+		CreatedBy: DevUserID, UpdatedBy: DevUserID,
+	}); err != nil {
+		t.Fatalf("set user secret: %v", err)
+	}
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"dryRun":     true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("user-secret dryRun: status=%d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var dryResp struct {
+		Preflight []workspacemigrate.PreflightCheck `json:"preflight"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &dryResp); err != nil {
+		t.Fatalf("decode user-secret dryRun: %v", err)
+	}
+	foundUnverified := false
+	for _, c := range dryResp.Preflight {
+		if c.Status == workspacemigrate.CheckStatusBlock {
+			t.Fatalf("unexpected block with user-scope secret: %+v", c)
+		}
+		if c.Check == workspacemigrate.CheckCredentialsUnverified && c.Status == workspacemigrate.CheckStatusWarn {
+			foundUnverified = true
+		}
+	}
+	if !foundUnverified {
+		t.Fatalf("expected credentials_unverified warn, got %+v", dryResp.Preflight)
+	}
+
+	// 3. Add project-scope GITHUB_TOKEN so authenticated ls-remote succeeds.
+	if _, _, err := backend.Set(ctx, &secret.SetSecretInput{
+		Name: "GITHUB_TOKEN", Value: projToken, SecretType: store.SecretTypeEnvironment,
+		Target: "GITHUB_TOKEN", Scope: store.ScopeProject, ScopeID: proj.ID,
+		CreatedBy: DevUserID, UpdatedBy: DevUserID,
+	}); err != nil {
+		t.Fatalf("set project secret: %v", err)
+	}
+
+	// 4. Missing branch -> 409 branch_missing.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode":    "clone-per-agent",
+		"defaultBranch": "no-such-branch",
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("missing branch: status=%d, want 409 (body=%s)", rec.Code, rec.Body.String())
+	}
+	blockResp.Code = ""
+	if err := json.Unmarshal(rec.Body.Bytes(), &blockResp); err != nil || blockResp.Code != workspacemigrate.CheckBranchMissing {
+		t.Fatalf("missing branch code = %q, want %q", blockResp.Code, workspacemigrate.CheckBranchMissing)
+	}
+
+	// 5. Mismatched gitRemote -> 409 remote_invalid.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/other/repo",
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("mismatched remote: status=%d, want 409 (body=%s)", rec.Code, rec.Body.String())
+	}
+	blockResp.Code = ""
+	if err := json.Unmarshal(rec.Body.Bytes(), &blockResp); err != nil || blockResp.Code != workspacemigrate.CheckRemoteInvalid {
+		t.Fatalf("mismatched remote code = %q, want %q", blockResp.Code, workspacemigrate.CheckRemoteInvalid)
+	}
+
+	// 6. Dry-run with omitted gitRemote and omitted defaultBranch reports
+	//    uncommitted_changes and unpushed_commits warnings and no blocks.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"dryRun":     true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("git dryRun: status=%d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	dryResp.Preflight = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &dryResp); err != nil {
+		t.Fatalf("decode git dryRun: %v", err)
+	}
+	warns := map[string]string{}
+	for _, c := range dryResp.Preflight {
+		if c.Status == workspacemigrate.CheckStatusBlock {
+			t.Fatalf("unexpected block in git dryRun: %+v", c)
+		}
+		if c.Status == workspacemigrate.CheckStatusWarn {
+			warns[c.Check] = c.Detail
+		}
+	}
+	if !strings.Contains(warns[workspacemigrate.CheckUncommittedChanges], "2 uncommitted") {
+		t.Fatalf("uncommitted_changes warn = %q, want count 2", warns[workspacemigrate.CheckUncommittedChanges])
+	}
+	if !strings.Contains(warns[workspacemigrate.CheckUnpushedCommits], "2 unpushed") {
+		t.Fatalf("unpushed_commits warn = %q, want count 2", warns[workspacemigrate.CheckUnpushedCommits])
+	}
+
+	// 7. Execute migration -> 202 -> completed.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST git migrate: status=%d, want 202 (body=%s)", rec.Code, rec.Body.String())
+	}
+	latest, err := s.GetLatestProjectWorkspaceMigration(ctx, proj.ID)
+	if err != nil || latest.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("latest migration = (%+v, %v), want completed", latest, err)
+	}
+
+	// Verify orig-workspace holds byte-identical content including .git, dirty
+	// file, untracked file, and both unpushed commits, while remote was NOT pushed.
+	destDir := filepath.Join(shareRoot, "projects", proj.ID, "shared-dirs", "orig-workspace")
+	if b, err := os.ReadFile(filepath.Join(destDir, "app.txt")); err != nil || string(b) != "dirty-work-in-progress\n" {
+		t.Fatalf("orig-workspace/app.txt = (%q, %v)", string(b), err)
+	}
+	if b, err := os.ReadFile(filepath.Join(destDir, "untracked.log")); err != nil || string(b) != "keep me\n" {
+		t.Fatalf("orig-workspace/untracked.log = (%q, %v)", string(b), err)
+	}
+	if _, err := os.Stat(filepath.Join(destDir, ".git", "HEAD")); err != nil {
+		t.Fatalf("orig-workspace/.git missing: %v", err)
+	}
+	if gotCount := runGit(destDir, "rev-list", "--count", "HEAD"); gotCount != "3" {
+		t.Fatalf("orig-workspace commit count = %q, want 3 (1 pushed + 2 unpushed)", gotCount)
+	}
+	if remoteCount := runGit(bareDir, "rev-list", "--count", "refs/heads/main"); remoteCount != "1" {
+		t.Fatalf("remote bare repo commit count = %q, want 1 (nothing must be pushed)", remoteCount)
+	}
+
+	// Verify project transitioned to clone-per-agent and a newly created agent's
+	// applied config clones the remote.
+	migratedProj, err := s.GetProject(ctx, proj.ID)
+	if err != nil {
+		t.Fatalf("GetProject: %v", err)
+	}
+	if migratedProj.SharingMode() != store.SharingModeClonePerAgent {
+		t.Fatalf("SharingMode = %q, want clone-per-agent", migratedProj.SharingMode())
+	}
+	newAg := &store.Agent{
+		ID:            uuid.New().String(),
+		Slug:          "post-migrate-agent",
+		Name:          "post-migrate-agent",
+		ProjectID:     migratedProj.ID,
+		AppliedConfig: &store.AgentAppliedConfig{},
+	}
+	if err := srv.populateAgentConfig(ctx, newAg, migratedProj, nil); err != nil {
+		t.Fatalf("populateAgentConfig on migrated project: %v", err)
+	}
+	if newAg.AppliedConfig.Workspace != "" || newAg.AppliedConfig.GitClone == nil ||
+		newAg.AppliedConfig.GitClone.URL != remoteURL || newAg.AppliedConfig.GitClone.Branch != "main" {
+		t.Fatalf("new agent AppliedConfig = %+v (GitClone=%+v), want clone of %s@main",
+			newAg.AppliedConfig, newAg.AppliedConfig.GitClone, remoteURL)
 	}
 }

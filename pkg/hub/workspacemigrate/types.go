@@ -48,16 +48,20 @@ const (
 const (
 	CheckNotSharedWorkspace        = "not_shared_workspace"
 	CheckLinkedProject             = "linked_project"
-	CheckGitSharedUnsupported      = "git_shared_unsupported"
 	CheckAgentsTransitioning       = "agents_transitioning"
 	CheckRunningUnsupportedRuntime = "running_unsupported_runtime"
 	CheckRemoteInvalid             = "remote_invalid"
+	CheckRemoteUnreachable         = "remote_unreachable"
+	CheckBranchMissing             = "branch_missing"
 	CheckPreserveDirConflict       = "preserve_dir_conflict"
 	CheckCrossFilesystem           = "cross_filesystem"
 	CheckSourceMissing             = "source_missing"
 	CheckStorageMigrationRunning   = "storage_migration_running"
 	CheckMigrationActive           = "migration_active"
 
+	CheckUncommittedChanges       = "uncommitted_changes"
+	CheckUnpushedCommits          = "unpushed_commits"
+	CheckCredentialsUnverified    = "credentials_unverified"
 	CheckRunningAgents            = "running_agents"
 	CheckLocalBackendSingleBroker = "local_backend_single_broker"
 	CheckPermissionsIrregular     = "permissions_irregular"
@@ -89,9 +93,12 @@ type PreflightCheck struct {
 
 // PreflightResult summarizes all preflight checks for a migration request.
 type PreflightResult struct {
-	Checks    []PreflightCheck `json:"checks"`
-	Blocked   bool             `json:"-"`
-	BlockCode string           `json:"-"`
+	Checks                []PreflightCheck `json:"checks"`
+	Blocked               bool             `json:"-"`
+	BlockCode             string           `json:"-"`
+	ResolvedGitRemote     string           `json:"-"`
+	ResolvedRawRemote     string           `json:"-"`
+	ResolvedDefaultBranch string           `json:"-"`
 }
 
 // DryRunResult is returned by Service.DryRun.
@@ -141,6 +148,40 @@ type AgentLister interface {
 	ListAgents(ctx context.Context, filter store.AgentFilter, opts store.ListOptions) (*store.ListResult[store.Agent], error)
 }
 
+// RemoteProbeInput describes the remote reachability probe request.
+type RemoteProbeInput struct {
+	Project          *store.Project
+	InitiatorID      string
+	RemoteURL        string
+	NormalizedRemote string
+	// Branch is the explicitly requested branch, or "" when omitted
+	// (the probe resolves default branch from ls-remote HEAD, falling back to DefaultBranch).
+	Branch string
+}
+
+// RemoteProbeResult is the outcome of probing a git remote via ls-remote.
+type RemoteProbeResult struct {
+	Reachable             bool
+	BranchExists          bool
+	ResolvedBranch        string
+	CredentialsUnverified bool
+	Detail                string
+}
+
+// WorkspaceGitStatus holds read-only git status counts for a shared workspace.
+type WorkspaceGitStatus struct {
+	IsGitRepo          bool
+	UncommittedChanges int
+	UnpushedCommits    int
+}
+
+// GitProbe performs read-only remote reachability checks and local workspace
+// git inspection for workspace migration preflight (§2).
+type GitProbe interface {
+	ProbeRemote(ctx context.Context, in RemoteProbeInput) (RemoteProbeResult, error)
+	InspectWorkspace(ctx context.Context, workspaceDir string) (WorkspaceGitStatus, error)
+}
+
 // Deps are the injected dependencies of Service.
 type Deps struct {
 	Projects                  ProjectReader
@@ -153,6 +194,7 @@ type Deps struct {
 	IsStorageMigrationRunning func(ctx context.Context) (bool, error)
 	PublishProjectUpdated     func(ctx context.Context, p *store.Project)
 	Mover                     Mover
+	GitProbe                  GitProbe
 	// SupportedRunningRuntimes is the allowlist of agent runtimes verified to
 	// survive an in-place directory rename while running (§3). If nil,
 	// DefaultSupportedRunningRuntimes() is used.

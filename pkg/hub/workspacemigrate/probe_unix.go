@@ -1,0 +1,201 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build unix
+
+package workspacemigrate
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
+)
+
+// RunLsRemote executes `git ls-remote --symref -- <remoteURL> HEAD refs/heads/<branch>`
+// through util.RunHostGit and util.HostGitRemote in an empty temporary directory
+// so no local repository config or host credentials are ever consulted (§2).
+func RunLsRemote(ctx context.Context, remote *util.HostGitRemote, remoteURL, branch string, extraConfig, extraEnv []string) (RemoteProbeResult, error) {
+	if remote == nil {
+		return RemoteProbeResult{}, fmt.Errorf("ls-remote probe requires a HostGitRemote")
+	}
+	tmpDir, err := os.MkdirTemp("", "scion-wm-probe-*")
+	if err != nil {
+		return RemoteProbeResult{}, fmt.Errorf("create ls-remote temp dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	queryBranch := strings.TrimSpace(branch)
+	refArg := "refs/heads/" + queryBranch
+	if queryBranch == "" {
+		// Also query DefaultBranch so detached-HEAD or dumb-HTTP remotes that
+		// omit the HEAD symref can still verify the fallback branch in one call.
+		refArg = "refs/heads/" + DefaultBranch
+	}
+
+	opts := util.HostGitOptions{
+		Config:   extraConfig,
+		Env:      extraEnv,
+		Network:  true,
+		Remote:   remote,
+		Ceiling:  util.CeilingOn,
+		Audience: util.AudienceRemote,
+	}
+	res := util.RunHostGit(ctx, tmpDir, opts, "ls-remote", "--symref", "--", remoteURL, "HEAD", refArg)
+	if res.Err != nil || res.ExitCode != 0 {
+		return RemoteProbeResult{
+			Reachable: false,
+			Detail:    sanitizeLsRemoteError(res.Stderr, res.Err),
+		}, nil
+	}
+
+	return ParseLsRemoteOutput(string(res.Stdout), queryBranch), nil
+}
+
+// ParseLsRemoteOutput parses the stdout of `git ls-remote --symref <url> HEAD refs/heads/<branch>`
+// and resolves the target branch and whether it exists on the remote.
+func ParseLsRemoteOutput(stdout, requestedBranch string) RemoteProbeResult {
+	var headSymrefBranch string
+	headHasCommit := false
+	branches := make(map[string]bool)
+
+	for _, rawLine := range strings.Split(stdout, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "ref:") {
+			// Format: "ref: refs/heads/<branch>\tHEAD"
+			fields := strings.Fields(strings.TrimPrefix(line, "ref:"))
+			if len(fields) >= 2 && fields[1] == "HEAD" {
+				if target, ok := strings.CutPrefix(fields[0], "refs/heads/"); ok && target != "" {
+					headSymrefBranch = target
+				}
+			}
+			continue
+		}
+		// Format: "<oid>\t<refname>"
+		parts := strings.SplitN(line, "\t", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		oid := strings.TrimSpace(parts[0])
+		ref := strings.TrimSpace(parts[1])
+		if oid == "" {
+			continue
+		}
+		if ref == "HEAD" {
+			headHasCommit = true
+		} else if b, ok := strings.CutPrefix(ref, "refs/heads/"); ok && b != "" {
+			branches[b] = true
+		}
+	}
+
+	if requestedBranch != "" {
+		return RemoteProbeResult{
+			Reachable:      true,
+			ResolvedBranch: requestedBranch,
+			BranchExists:   branches[requestedBranch],
+		}
+	}
+
+	if headSymrefBranch != "" {
+		return RemoteProbeResult{
+			Reachable:      true,
+			ResolvedBranch: headSymrefBranch,
+			BranchExists:   headHasCommit || branches[headSymrefBranch],
+		}
+	}
+
+	return RemoteProbeResult{
+		Reachable:      true,
+		ResolvedBranch: DefaultBranch,
+		BranchExists:   branches[DefaultBranch],
+	}
+}
+
+// InspectWorkspaceGit runs read-only `git status --porcelain` and
+// `git rev-list --count @{u}..` (falling back to `HEAD --not --remotes` when no
+// upstream tracking branch is configured) on workspaceDir via util.RunHostGit.
+func InspectWorkspaceGit(ctx context.Context, workspaceDir string) (WorkspaceGitStatus, error) {
+	if _, err := os.Lstat(filepath.Join(workspaceDir, ".git")); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return WorkspaceGitStatus{IsGitRepo: false}, nil
+		}
+		return WorkspaceGitStatus{}, err
+	}
+
+	status := WorkspaceGitStatus{IsGitRepo: true}
+	env := append(util.HostGitEnv(os.Environ()), "GIT_OPTIONAL_LOCKS=0")
+	opts := util.HostGitOptions{
+		Env:           env,
+		SkipLFSSmudge: true,
+		Audience:      util.AudienceRemote,
+	}
+
+	// 1. Uncommitted / untracked files.
+	stRes := util.RunHostGit(ctx, workspaceDir, opts, "status", "--porcelain")
+	if stRes.Err == nil && stRes.ExitCode == 0 {
+		for _, line := range strings.Split(string(stRes.Stdout), "\n") {
+			if strings.TrimSpace(line) != "" {
+				status.UncommittedChanges++
+			}
+		}
+	}
+
+	// 2. Unpushed commits ahead of upstream tracking branch.
+	revRes := util.RunHostGit(ctx, workspaceDir, opts, "rev-list", "--count", "@{u}..")
+	if revRes.Err == nil && revRes.ExitCode == 0 {
+		if n, err := strconv.Atoi(strings.TrimSpace(string(revRes.Stdout))); err == nil && n > 0 {
+			status.UnpushedCommits = n
+		}
+		return status, nil
+	}
+
+	// Fallback when no upstream tracking branch is configured: count commits on
+	// HEAD not reachable from any remote-tracking ref.
+	if revRes.Err == nil && revRes.ExitCode != 0 {
+		fbRes := util.RunHostGit(ctx, workspaceDir, opts, "rev-list", "--count", "HEAD", "--not", "--remotes")
+		if fbRes.Err == nil && fbRes.ExitCode == 0 {
+			if n, err := strconv.Atoi(strings.TrimSpace(string(fbRes.Stdout))); err == nil && n > 0 {
+				status.UnpushedCommits = n
+			}
+		}
+	}
+
+	return status, nil
+}
+
+func sanitizeLsRemoteError(stderr []byte, runErr error) string {
+	for _, raw := range strings.Split(string(stderr), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		if len(line) > 240 {
+			line = line[:240] + "..."
+		}
+		return line
+	}
+	if runErr != nil {
+		return runErr.Error()
+	}
+	return "git ls-remote failed"
+}

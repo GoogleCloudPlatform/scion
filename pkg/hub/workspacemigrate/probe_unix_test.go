@@ -1,0 +1,365 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build unix
+
+package workspacemigrate
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
+)
+
+type stubGitProbe struct {
+	remoteRes RemoteProbeResult
+	remoteErr error
+	wsStatus  WorkspaceGitStatus
+	wsErr     error
+	lastInput RemoteProbeInput
+}
+
+func (p *stubGitProbe) ProbeRemote(_ context.Context, in RemoteProbeInput) (RemoteProbeResult, error) {
+	p.lastInput = in
+	return p.remoteRes, p.remoteErr
+}
+
+func (p *stubGitProbe) InspectWorkspace(_ context.Context, _ string) (WorkspaceGitStatus, error) {
+	return p.wsStatus, p.wsErr
+}
+
+func runTestGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=Test",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=Test",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, string(out))
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestParseLsRemoteOutput(t *testing.T) {
+	cases := []struct {
+		name         string
+		stdout       string
+		reqBranch    string
+		wantBranch   string
+		wantExists   bool
+	}{
+		{
+			name: "symref HEAD resolves custom default branch",
+			stdout: "ref: refs/heads/develop\tHEAD\n" +
+				"1111111111111111111111111111111111111111\tHEAD\n",
+			reqBranch:  "",
+			wantBranch: "develop",
+			wantExists: true,
+		},
+		{
+			name:       "unborn HEAD on empty remote has branch_missing",
+			stdout:     "ref: refs/heads/main\tHEAD\n",
+			reqBranch:  "",
+			wantBranch: "main",
+			wantExists: false,
+		},
+		{
+			name: "detached HEAD falls back to main when present",
+			stdout: "1111111111111111111111111111111111111111\tHEAD\n" +
+				"1111111111111111111111111111111111111111\trefs/heads/main\n",
+			reqBranch:  "",
+			wantBranch: "main",
+			wantExists: true,
+		},
+		{
+			name: "explicit branch found",
+			stdout: "ref: refs/heads/main\tHEAD\n" +
+				"1111111111111111111111111111111111111111\tHEAD\n" +
+				"2222222222222222222222222222222222222222\trefs/heads/release\n",
+			reqBranch:  "release",
+			wantBranch: "release",
+			wantExists: true,
+		},
+		{
+			name: "explicit branch missing",
+			stdout: "ref: refs/heads/main\tHEAD\n" +
+				"1111111111111111111111111111111111111111\tHEAD\n",
+			reqBranch:  "nonexistent",
+			wantBranch: "nonexistent",
+			wantExists: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ParseLsRemoteOutput(tc.stdout, tc.reqBranch)
+			if !got.Reachable {
+				t.Fatalf("Reachable = false, want true")
+			}
+			if got.ResolvedBranch != tc.wantBranch || got.BranchExists != tc.wantExists {
+				t.Fatalf("got (branch=%q, exists=%v), want (%q, %v)", got.ResolvedBranch, got.BranchExists, tc.wantBranch, tc.wantExists)
+			}
+		})
+	}
+}
+
+func TestRunLsRemote_LocalBareRepo(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not installed")
+	}
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	// Create a local bare repo whose HEAD points to refs/heads/develop.
+	bareDir := filepath.Join(tmp, "remote.git")
+	if err := os.MkdirAll(bareDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, bareDir, "init", "--bare", "-b", "develop")
+
+	seedDir := filepath.Join(tmp, "seed")
+	if err := os.MkdirAll(seedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, seedDir, "init", "-b", "develop")
+	if err := os.WriteFile(filepath.Join(seedDir, "README.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, seedDir, "add", "README.md")
+	runTestGit(t, seedDir, "commit", "-m", "initial commit")
+	runTestGit(t, seedDir, "remote", "add", "origin", "file://"+bareDir)
+	runTestGit(t, seedDir, "push", "-u", "origin", "develop")
+
+	bareURL := "file://" + bareDir
+	remote := util.NewHostGitRemoteWithProvider(bareURL, "", "")
+
+	// 1. Omitted branch resolves HEAD -> develop.
+	res, err := RunLsRemote(ctx, remote, bareURL, "", nil, nil)
+	if err != nil {
+		t.Fatalf("RunLsRemote omitted branch: %v", err)
+	}
+	if !res.Reachable || !res.BranchExists || res.ResolvedBranch != "develop" {
+		t.Fatalf("omitted branch result = %+v, want reachable/exists/develop", res)
+	}
+
+	// 2. Missing branch -> Reachable=true, BranchExists=false.
+	res, err = RunLsRemote(ctx, remote, bareURL, "no-such-branch", nil, nil)
+	if err != nil {
+		t.Fatalf("RunLsRemote missing branch: %v", err)
+	}
+	if !res.Reachable || res.BranchExists || res.ResolvedBranch != "no-such-branch" {
+		t.Fatalf("missing branch result = %+v, want reachable/!exists/no-such-branch", res)
+	}
+
+	// 3. Empty bare repo -> Reachable=true, BranchExists=false.
+	emptyBare := filepath.Join(tmp, "empty.git")
+	if err := os.MkdirAll(emptyBare, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, emptyBare, "init", "--bare", "-b", "main")
+	emptyURL := "file://" + emptyBare
+	res, err = RunLsRemote(ctx, util.NewHostGitRemoteWithProvider(emptyURL, "", ""), emptyURL, "", nil, nil)
+	if err != nil {
+		t.Fatalf("RunLsRemote empty repo: %v", err)
+	}
+	if !res.Reachable || res.BranchExists {
+		t.Fatalf("empty repo result = %+v, want reachable/!exists", res)
+	}
+
+	// 4. Unreachable remote -> Reachable=false.
+	missingURL := "file://" + filepath.Join(tmp, "does-not-exist.git")
+	res, err = RunLsRemote(ctx, util.NewHostGitRemoteWithProvider(missingURL, "", ""), missingURL, "main", nil, nil)
+	if err != nil {
+		t.Fatalf("RunLsRemote unreachable: %v", err)
+	}
+	if res.Reachable {
+		t.Fatalf("unreachable result = %+v, want !Reachable", res)
+	}
+}
+
+func TestInspectWorkspaceGit(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not installed")
+	}
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	// Non-git directory -> IsGitRepo=false.
+	nonGit := filepath.Join(tmp, "plain")
+	if err := os.MkdirAll(nonGit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	st, err := InspectWorkspaceGit(ctx, nonGit)
+	if err != nil || st.IsGitRepo {
+		t.Fatalf("non-git status = (%+v, %v), want !IsGitRepo", st, err)
+	}
+
+	// Bare remote + clone.
+	bareDir := filepath.Join(tmp, "remote.git")
+	if err := os.MkdirAll(bareDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, bareDir, "init", "--bare", "-b", "main")
+
+	wsDir := filepath.Join(tmp, "ws")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, wsDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(wsDir, "tracked.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, wsDir, "add", "tracked.txt")
+	runTestGit(t, wsDir, "commit", "-m", "c1")
+	runTestGit(t, wsDir, "remote", "add", "origin", "file://"+bareDir)
+	runTestGit(t, wsDir, "push", "-u", "origin", "main")
+
+	// Clean clone -> 0 dirty, 0 unpushed.
+	st, err = InspectWorkspaceGit(ctx, wsDir)
+	if err != nil || !st.IsGitRepo || st.UncommittedChanges != 0 || st.UnpushedCommits != 0 {
+		t.Fatalf("clean workspace status = (%+v, %v), want 0/0", st, err)
+	}
+
+	// Add 2 unpushed commits + 1 modified file + 1 untracked file.
+	for _, msg := range []string{"local-1", "local-2"} {
+		if err := os.WriteFile(filepath.Join(wsDir, "tracked.txt"), []byte(msg+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runTestGit(t, wsDir, "add", "tracked.txt")
+		runTestGit(t, wsDir, "commit", "-m", msg)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "tracked.txt"), []byte("dirty\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "untracked.txt"), []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err = InspectWorkspaceGit(ctx, wsDir)
+	if err != nil || !st.IsGitRepo || st.UncommittedChanges != 2 || st.UnpushedCommits != 2 {
+		t.Fatalf("dirty/unpushed status = (%+v, %v), want IsGitRepo=true dirty=2 unpushed=2", st, err)
+	}
+}
+
+func TestService_GitSharedProjectAndProbeOutcomes(t *testing.T) {
+	ctx := context.Background()
+	ms := newMemStore()
+	tmp := t.TempDir()
+	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+
+	// Configure project as a git shared-workspace project.
+	proj.GitRemote = "github.com/org/repo"
+	proj.Labels[store.LabelWorkspaceMode] = store.WorkspaceModeShared
+	proj.Labels[store.LabelCloneURL] = "https://github.com/org/repo.git"
+	wsDir := filepath.Join(tmp, "projects", proj.ID, "workspace")
+	if err := os.MkdirAll(filepath.Join(wsDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, ".git", "HEAD"), []byte("ref: refs/heads/develop\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ag := &store.Agent{
+		ID: uuid.New().String(), Slug: "git-ag", ProjectID: proj.ID,
+		Phase: string(state.PhaseStopped),
+		AppliedConfig: &store.AgentAppliedConfig{
+			Workspace: wsDir,
+			Branch:    "develop",
+		},
+	}
+	ms.agents[ag.ID] = ag
+
+	// 1. Mismatched gitRemote blocks with remote_invalid.
+	probe := &stubGitProbe{
+		remoteRes: RemoteProbeResult{Reachable: true, BranchExists: true, ResolvedBranch: "develop"},
+	}
+	svc.deps.GitProbe = probe
+	res, err := svc.Start(ctx, proj, "u1", Request{
+		TargetMode: "clone-per-agent",
+		GitRemote:  "https://github.com/other/repo",
+	})
+	if !errors.Is(err, ErrPreflightBlocked) || res.Preflight.BlockCode != CheckRemoteInvalid {
+		t.Fatalf("mismatched remote: err=%v code=%q, want remote_invalid", err, res.Preflight.BlockCode)
+	}
+
+	// 2. Unreachable remote blocks with remote_unreachable.
+	probe.remoteRes = RemoteProbeResult{Reachable: false, Detail: "connection refused"}
+	res, err = svc.Start(ctx, proj, "u1", Request{TargetMode: "clone-per-agent"})
+	if !errors.Is(err, ErrPreflightBlocked) || res.Preflight.BlockCode != CheckRemoteUnreachable {
+		t.Fatalf("unreachable remote: err=%v code=%q, want remote_unreachable", err, res.Preflight.BlockCode)
+	}
+
+	// 3. Branch missing blocks with branch_missing.
+	probe.remoteRes = RemoteProbeResult{Reachable: true, BranchExists: false, ResolvedBranch: "nope"}
+	res, err = svc.Start(ctx, proj, "u1", Request{TargetMode: "clone-per-agent", DefaultBranch: "nope"})
+	if !errors.Is(err, ErrPreflightBlocked) || res.Preflight.BlockCode != CheckBranchMissing {
+		t.Fatalf("branch missing: err=%v code=%q, want branch_missing", err, res.Preflight.BlockCode)
+	}
+
+	// 4. Credentials unverified warns instead of blocking.
+	probe.remoteRes = RemoteProbeResult{CredentialsUnverified: true, ResolvedBranch: "main"}
+	probe.wsStatus = WorkspaceGitStatus{IsGitRepo: true, UncommittedChanges: 3, UnpushedCommits: 1}
+	dry, err := svc.DryRun(ctx, proj, "u1", Request{TargetMode: "clone-per-agent", DryRun: true})
+	if err != nil {
+		t.Fatalf("DryRun credentials_unverified: %v", err)
+	}
+	seen := map[string]CheckStatus{}
+	for _, c := range dry.Preflight {
+		seen[c.Check] = c.Status
+		if c.Status == CheckStatusBlock {
+			t.Fatalf("unexpected block in credentials_unverified dryRun: %+v", c)
+		}
+	}
+	if seen[CheckCredentialsUnverified] != CheckStatusWarn ||
+		seen[CheckUncommittedChanges] != CheckStatusWarn ||
+		seen[CheckUnpushedCommits] != CheckStatusWarn {
+		t.Fatalf("expected warns (credentials_unverified, uncommitted_changes, unpushed_commits), got %+v", seen)
+	}
+
+	// 5. Reachable remote with omitted gitRemote and omitted defaultBranch resolves
+	//    HEAD -> develop, preserves .git and files in orig-workspace, and rewrites agent.
+	probe.remoteRes = RemoteProbeResult{Reachable: true, BranchExists: true, ResolvedBranch: "develop"}
+	res, err = svc.Start(ctx, proj, "u1", Request{TargetMode: "clone-per-agent"})
+	if err != nil {
+		t.Fatalf("Start git shared happy path: %v", err)
+	}
+	if res.Migration.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("state = %q, want completed (%s)", res.Migration.State, res.Migration.ErrorDetail)
+	}
+	if res.Migration.DefaultBranch != "develop" {
+		t.Fatalf("resolved DefaultBranch = %q, want develop", res.Migration.DefaultBranch)
+	}
+	destHead := filepath.Join(tmp, "projects", proj.ID, "shared-dirs", "orig-workspace", ".git", "HEAD")
+	if b, err := os.ReadFile(destHead); err != nil || strings.TrimSpace(string(b)) != "ref: refs/heads/develop" {
+		t.Fatalf("orig-workspace/.git/HEAD = (%q, %v)", string(b), err)
+	}
+	if ag.AppliedConfig.Workspace != "" || ag.AppliedConfig.Branch != "" ||
+		ag.AppliedConfig.GitClone == nil || ag.AppliedConfig.GitClone.Branch != "develop" {
+		t.Fatalf("agent AppliedConfig not rewritten to develop: %+v", ag.AppliedConfig)
+	}
+}
