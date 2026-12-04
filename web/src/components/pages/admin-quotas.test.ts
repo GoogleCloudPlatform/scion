@@ -30,6 +30,7 @@ import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import {
   resetServerFlagStateForTests,
   setFeatureFlag,
+  TOKENOMICS_PRICING_FLAG,
   TOKENOMICS_TOKEN_BUDGETS_FLAG,
   TOKENOMICS_USAGE_LEDGER_FLAG,
 } from '../../utils/feature-flags.js';
@@ -585,5 +586,249 @@ describe('scion-page-admin-quotas — llm_tokens limits & entitlement edit (pton
           ?.textContent?.trim()
       ).toBe('Notify only');
     });
+  });
+
+  const COST_LIMIT = {
+    id: 'limit-llm-cost-proj-day',
+    name: 'llm_cost_usd_per_project_day',
+    resourceType: 'llm_cost',
+    unit: 'usd_micros',
+    description: 'Daily estimated USD cost cap per project',
+    defaultValue: 50_000_000,
+    system: true,
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-03T12:00:00Z',
+  };
+
+  it('hides llm_cost limits when tokenomics.pricing flag is off and shows them in USD when on', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, false);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request): Promise<Response> => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+        if (path.endsWith('/api/v1/admin/limits')) {
+          return Promise.resolve(jsonResponse({ items: [TOKEN_LIMIT, COST_LIMIT] }));
+        }
+        if (path.endsWith('/api/v1/admin/usage')) {
+          return Promise.resolve(jsonResponse({ items: [] }));
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    element = document.createElement('scion-page-admin-quotas') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    document.body.appendChild(element);
+
+    await vi.waitFor(() => {
+      expect(element?.shadowRoot?.textContent).toContain('llm_tokens_per_project_day');
+    });
+    expect(element.shadowRoot?.textContent).not.toContain('llm_cost_usd_per_project_day');
+
+    // Enable pricing flag -> llm_cost row appears formatted in USD (Est.)
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+    await element.updateComplete;
+    expect(element.shadowRoot?.textContent).toContain('llm_cost_usd_per_project_day');
+    expect(element.shadowRoot?.textContent).toContain('$50.00 (Est.)');
+  });
+
+  it('locks unit to usd_micros for llm_cost, rejects >6 decimals, and submits exact integer micros', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+
+    const postBodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+        const method = (init?.method || 'GET').toUpperCase();
+        if (path.endsWith('/api/v1/admin/limits') && method === 'GET') {
+          return Promise.resolve(jsonResponse({ items: [COST_LIMIT] }));
+        }
+        if (path.endsWith('/api/v1/admin/limits') && method === 'POST') {
+          postBodies.push(JSON.parse(typeof init?.body === 'string' ? init.body : '{}'));
+          return Promise.resolve(jsonResponse(COST_LIMIT, 201));
+        }
+        if (path.endsWith('/api/v1/admin/usage')) {
+          return Promise.resolve(jsonResponse({ items: [] }));
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    element = document.createElement('scion-page-admin-quotas') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    document.body.appendChild(element);
+
+    await vi.waitFor(() => {
+      expect(element?.shadowRoot?.textContent).toContain('llm_cost_usd_per_project_day');
+    });
+
+    // Open Create Limit dialog
+    const createBtn = Array.from(element.shadowRoot?.querySelectorAll('sl-button') ?? []).find(
+      (b) => b.textContent?.includes('Create Limit')
+    ) as HTMLElement;
+    createBtn.click();
+    await element.updateComplete;
+
+    // Fill name & select llm_cost
+    const nameInput = element.shadowRoot?.querySelector(
+      '[data-testid="limit-name-input"]'
+    ) as HTMLInputElement;
+    nameInput.value = 'llm_cost_custom_cap';
+    nameInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+
+    const rtSelect = element.shadowRoot?.querySelector(
+      '[data-testid="limit-resource-type-select"]'
+    ) as HTMLSelectElement;
+    rtSelect.value = 'llm_cost';
+    rtSelect.dispatchEvent(new CustomEvent('sl-change', { bubbles: true }));
+    await element.updateComplete;
+
+    // Unit input must be fixed to usd_micros, readonly, disabled, and ignore edits
+    const unitInput = element.shadowRoot?.querySelector(
+      '[data-testid="limit-unit-input"]'
+    ) as HTMLInputElement;
+    expect(unitInput.getAttribute('value')).toBe('usd_micros');
+    expect(unitInput.hasAttribute('readonly')).toBe(true);
+    expect(unitInput.hasAttribute('disabled')).toBe(true);
+    unitInput.value = 'tokens';
+    unitInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+    await element.updateComplete;
+    expect(unitInput.getAttribute('value')).toBe('usd_micros');
+
+    // Enter >6 decimals -> rejected, no POST sent
+    const usdInput = element.shadowRoot?.querySelector(
+      '[data-testid="limit-default-value-usd-input"]'
+    ) as HTMLInputElement;
+    usdInput.value = '25.1234567';
+    usdInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+    await element.updateComplete;
+
+    const submitBtn = element.shadowRoot?.querySelector(
+      '[data-testid="limit-submit-btn"]'
+    ) as HTMLElement;
+    submitBtn.click();
+    await element.updateComplete;
+
+    expect(postBodies.length).toBe(0);
+    expect(
+      element.shadowRoot?.querySelector('[data-testid="limit-dialog-error"]')?.textContent
+    ).toMatch(/6 decimal/i);
+
+    // Enter valid 6-decimal USD string -> exact integer micros POSTed with unit = usd_micros
+    usdInput.value = '25.123456';
+    usdInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+    await element.updateComplete;
+    submitBtn.click();
+
+    await vi.waitFor(() => {
+      expect(postBodies.length).toBe(1);
+    });
+    expect(postBodies[0]).toEqual({
+      name: 'llm_cost_custom_cap',
+      resourceType: 'llm_cost',
+      unit: 'usd_micros',
+      description: '',
+      defaultValue: 25_123_456,
+    });
+  });
+
+  it('creates and edits llm_cost entitlement bindings in USD with tokenAction and If-Match CAS', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+
+    const COST_BINDING = {
+      id: 'bind-cost-1',
+      limitDefinitionId: COST_LIMIT.id,
+      subjectType: 'system_default',
+      subjectId: '',
+      scopeType: 'project',
+      scopeId: 'proj-alpha',
+      value: 75_500_000,
+      tokenAction: 'pause_new',
+      createdBy: 'admin@example.test',
+      createdAt: '2026-12-02T09:00:00Z',
+      updatedAt: '2026-12-02T09:00:00.123456Z',
+    };
+
+    const putCalls: Array<{ headers: Record<string, string>; body: Record<string, unknown> }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+        const method = (init?.method || 'GET').toUpperCase();
+        if (path.endsWith('/api/v1/admin/limits')) {
+          return Promise.resolve(jsonResponse({ items: [COST_LIMIT] }));
+        }
+        if (path.endsWith('/api/v1/admin/usage')) {
+          return Promise.resolve(jsonResponse({ items: [] }));
+        }
+        if (path.endsWith(`/api/v1/admin/limits/${COST_LIMIT.id}/entitlements`)) {
+          return Promise.resolve(jsonResponse({ items: [COST_BINDING] }));
+        }
+        if (path.endsWith(`/api/v1/admin/usage/${COST_LIMIT.id}`)) {
+          return Promise.resolve(
+            jsonResponse({ limitDefinition: COST_LIMIT, reservations: [], totalActive: 0 })
+          );
+        }
+        if (path.endsWith(`/api/v1/admin/entitlements/${COST_BINDING.id}`) && method === 'PUT') {
+          putCalls.push({
+            headers: (init?.headers as Record<string, string>) || {},
+            body: JSON.parse(typeof init?.body === 'string' ? init.body : '{}'),
+          });
+          return Promise.resolve(jsonResponse(COST_BINDING));
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    element = document.createElement('scion-page-admin-quotas') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    document.body.appendChild(element);
+
+    await vi.waitFor(() => {
+      expect(element?.shadowRoot?.querySelector('tr.clickable')).not.toBeNull();
+    });
+    (element.shadowRoot?.querySelector('tr.clickable') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(element?.shadowRoot?.querySelector('[data-testid="entitlement-row"]')).not.toBeNull();
+    });
+    expect(
+      element.shadowRoot?.querySelector('[data-testid="entitlement-row"]')?.textContent
+    ).toContain('$75.50 (Est.)');
+
+    // Open Edit dialog -> USD input populated with "75.5"
+    (
+      element.shadowRoot?.querySelector('[data-testid="edit-entitlement-btn"]') as HTMLElement
+    ).click();
+    await element.updateComplete;
+
+    const usdInput = element.shadowRoot?.querySelector(
+      '[data-testid="entitlement-value-usd"]'
+    ) as HTMLInputElement;
+    expect(usdInput.getAttribute('value')).toBe('75.5');
+
+    usdInput.value = '100.25';
+    usdInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+    await element.updateComplete;
+
+    (
+      element.shadowRoot?.querySelector('[data-testid="entitlement-submit-btn"]') as HTMLElement
+    ).click();
+    await vi.waitFor(() => {
+      expect(putCalls.length).toBe(1);
+    });
+    expect(putCalls[0].headers['If-Match']).toBe('"2026-12-02T09:00:00.123456Z"');
+    expect(putCalls[0].body.value).toBe(100_250_000);
+    expect(putCalls[0].body.tokenAction).toBe('pause_new');
   });
 });

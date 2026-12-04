@@ -21,6 +21,11 @@ import {
   type GroupBudgetItem,
   type UsageBudgetEntry,
 } from '../../shared/usage-budgets.js';
+import {
+  resetServerFlagStateForTests,
+  setFeatureFlag,
+  TOKENOMICS_PRICING_FLAG,
+} from '../../utils/feature-flags.js';
 
 function makeBudget(overrides: Partial<UsageBudgetEntry> = {}): UsageBudgetEntry {
   return {
@@ -60,6 +65,8 @@ describe('scion-token-budgets-panel', () => {
   afterEach(() => {
     el?.remove();
     el = null;
+    localStorage.clear();
+    resetServerFlagStateForTests();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -288,5 +295,160 @@ describe('scion-token-budgets-panel', () => {
     const chosenMs = Date.parse(untilInput?.getAttribute('value') ?? '');
     // Default +1h preset must be in the future relative to Date.now(), not stale as_of.
     expect(chosenMs).toBeGreaterThan(nowMs + 50 * 60_000);
+  });
+
+  it('renders usd_micros budgets in USD with Est. badge and hides them when pricing flag is off', async () => {
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+
+    el = document.createElement('scion-token-budgets-panel') as ScionTokenBudgetsPanel;
+    el.budgets = [
+      makeBudget({
+        id: 'b-usd-1',
+        limit_name: 'llm_cost_usd_per_project_day',
+        unit: 'usd_micros',
+        consumed: 18_450_000,
+        cap: 50_000_000,
+        coverage: 'measured',
+        state: 'ok',
+      }),
+    ];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const card = el.shadowRoot?.querySelector('[data-testid="budget-card"]');
+    expect(card?.getAttribute('data-budget-unit')).toBe('usd_micros');
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="budget-estimate-badge"]')?.textContent?.trim()
+    ).toBe('Est.');
+    const consumption = el.shadowRoot?.querySelector(
+      '[data-testid="budget-consumption"]'
+    )?.textContent;
+    expect(consumption).toContain('$18.45');
+    expect(consumption).toContain('$50.00 Est.');
+    expect(consumption).not.toContain('tokens');
+    expect(consumption).not.toContain('18.45M');
+
+    // Flag off hides USD budgets completely
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, false);
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelectorAll('[data-testid="budget-card"]').length).toBe(0);
+    expect(el.shadowRoot?.querySelector('[data-testid="token-budgets-empty"]')).not.toBeNull();
+  });
+
+  it('renders partial coverage, lower-bound marker, saturation +, notified thresholds, and unmeasured-deny', async () => {
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+
+    el = document.createElement('scion-token-budgets-panel') as ScionTokenBudgetsPanel;
+    el.unmeasuredPolicy = 'deny';
+    el.budgets = [
+      makeBudget({
+        id: 'b-usd-partial',
+        limit_name: 'llm_cost_usd_per_project_day',
+        unit: 'usd_micros',
+        consumed: 41_250_000,
+        cap: 50_000_000,
+        coverage: 'partial',
+        unpriced_events: 4,
+        unpriced_tokens: 185_200,
+        unmetered_events: 2,
+        saturated: true,
+        state: 'warn',
+        thresholds_notified: 3,
+      }),
+    ];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('[data-testid="budget-coverage-badge"]')).not.toBeNull();
+    const consumption = el.shadowRoot?.querySelector(
+      '[data-testid="budget-consumption"]'
+    )?.textContent;
+    expect(consumption).toContain('≥ $41.25+');
+    const notice = el.shadowRoot?.querySelector(
+      '[data-testid="budget-coverage-notice"]'
+    )?.textContent;
+    expect(notice).toContain('lower bound');
+    expect(notice).toContain('4 unpriced events');
+    expect(notice).toContain('185,200 tokens');
+    expect(notice).toContain('2 unmetered events');
+
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="budget-thresholds-notified"]')?.textContent
+    ).toContain('50%, 80% (Est. USD)');
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="budget-unmeasured-deny-badge"]')
+    ).not.toBeNull();
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="budget-unmeasured-deny-notice"]')
+    ).not.toBeNull();
+  });
+
+  it('renders mixed token and USD budgets on one scope and USD group member breakdown', async () => {
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+
+    const usdGroup: GroupBudgetItem = {
+      ...makeBudget({
+        id: 'b-grp-usd',
+        limit_name: 'llm_cost_usd_per_group_month',
+        unit: 'usd_micros',
+        scope_kind: 'group',
+        scope_id: 'grp-1',
+        consumed: 384_620_000,
+        cap: 500_000_000,
+        coverage: 'partial',
+        unpriced_events: 1,
+        unpriced_tokens: 18_400,
+      }),
+      non_additive: true,
+      members: [
+        {
+          user_id: 'u-1',
+          display_name: 'Ada',
+          email: 'ada@example.test',
+          tokens_summable: 48_200_000,
+          calls: 312,
+          events: 312,
+          cost_usd_micros: 241_850_000,
+          cost_unpriced_events: 0,
+        },
+        {
+          user_id: 'u-2',
+          display_name: 'Grace',
+          email: 'grace@example.test',
+          tokens_summable: 29_100_000,
+          calls: 194,
+          events: 194,
+          cost_usd_micros: 142_770_000,
+          cost_unpriced_events: 1,
+        },
+      ],
+    };
+
+    el = document.createElement('scion-token-budgets-panel') as ScionTokenBudgetsPanel;
+    el.budgets = [
+      makeBudget({
+        id: 'b-tok-1',
+        limit_name: 'llm_tokens_per_project_day',
+        unit: 'tokens',
+        consumed: 6_420_000,
+        cap: 10_000_000,
+      }),
+      usdGroup,
+    ];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const cards = Array.from(el.shadowRoot?.querySelectorAll('[data-testid="budget-card"]') ?? []);
+    expect(cards.length).toBe(2);
+    expect(cards[0].getAttribute('data-budget-unit')).toBe('tokens');
+    expect(cards[1].getAttribute('data-budget-unit')).toBe('usd_micros');
+
+    const memberCosts = Array.from(
+      el.shadowRoot?.querySelectorAll('[data-testid="budget-member-cost"]') ?? []
+    );
+    expect(memberCosts.length).toBe(2);
+    expect(memberCosts[0].textContent).toContain('$241.85');
+    expect(memberCosts[1].textContent).toContain('≥ $142.77');
+    expect(memberCosts[1].textContent).toContain('partial');
   });
 });

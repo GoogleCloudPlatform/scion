@@ -18,6 +18,7 @@ import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import {
   resetServerFlagStateForTests,
   setFeatureFlag,
+  TOKENOMICS_PRICING_FLAG,
   TOKENOMICS_TOKEN_BUDGETS_FLAG,
   TOKENOMICS_USAGE_LEDGER_FLAG,
 } from '../../utils/feature-flags.js';
@@ -157,5 +158,88 @@ describe('scion-page-project-detail — budget status badges', () => {
       );
       expect(link?.getAttribute('href')).toBe('/projects/proj-1/settings?configTab=limits');
     });
+  });
+
+  it('renders USD budget summary with Est. and partial badge when pricing flag is on, and hides it when off', async () => {
+    stubEventSource();
+    window.history.pushState({}, '', '/projects/proj-1');
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request): Promise<Response> => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+        if (path.endsWith('/api/v1/projects/proj-1')) {
+          return Promise.resolve(
+            jsonResponse({
+              id: 'proj-1',
+              name: 'Alpha',
+              slug: 'alpha',
+              agentCount: 1,
+              created: '2026-11-01T00:00:00Z',
+              updated: '2026-11-28T00:00:00Z',
+            })
+          );
+        }
+        if (path.endsWith('/api/v1/projects/proj-1/usage/budgets')) {
+          return Promise.resolve(
+            jsonResponse({
+              scope: { kind: 'project', id: 'proj-1' },
+              as_of: '2026-12-03T12:00:00Z',
+              budgets: [
+                {
+                  id: 'pb-usd-day',
+                  limit_definition_id: 'def-usd-day',
+                  limit_name: 'llm_cost_usd_per_project_day',
+                  unit: 'usd_micros',
+                  scope_kind: 'project',
+                  scope_id: 'proj-1',
+                  window_start_utc: '2026-12-03T00:00:00Z',
+                  window_end_utc: '2026-12-04T00:00:00Z',
+                  cap: 50_000_000,
+                  token_action: 'pause_new',
+                  consumed: 18_450_000,
+                  coverage: 'partial',
+                  unpriced_events: 2,
+                  unpriced_tokens: 12_000,
+                  state: 'ok',
+                  thresholds_notified: 0,
+                  override_until: null,
+                  state_version: 2,
+                  as_of: '2026-12-03T12:00:00Z',
+                },
+              ],
+            })
+          );
+        }
+        if (path.includes('/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [], totalCount: 0 }));
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    element = document.createElement('scion-page-project-detail') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    document.body.appendChild(element);
+
+    await vi.waitFor(() => {
+      const item = element?.shadowRoot?.querySelector('[data-testid="project-budget-badge-item"]');
+      expect(item).not.toBeNull();
+      expect(item?.getAttribute('data-budget-unit')).toBe('usd_micros');
+      expect(item?.textContent).toContain('Daily Cost Budget (Est.)');
+      expect(item?.textContent).toContain('≥ $18.45 / $50.00');
+      expect(
+        element?.shadowRoot?.querySelector('[data-testid="project-budget-partial-badge"]')
+      ).not.toBeNull();
+    });
+
+    // Turning off tokenomics.pricing hides the USD budget summary item
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, false);
+    await element.updateComplete;
+    expect(element.shadowRoot?.querySelector('[data-testid="project-budgets-summary"]')).toBeNull();
   });
 });
