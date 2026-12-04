@@ -315,6 +315,9 @@ func (s *ConversationStore) DeleteConversation(ctx context.Context, id string) e
 		if n == 0 {
 			return store.ErrNotFound
 		}
+		if err := deleteChatTriggerDataForConversation(ctx, c, uid); err != nil {
+			return err
+		}
 		return removeThreadGroupMembersForConversation(ctx, c, uid)
 	})
 }

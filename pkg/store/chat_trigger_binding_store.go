@@ -1,0 +1,40 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package store
+
+import (
+	"context"
+	"time"
+)
+
+// ChatTriggerBinding records an opt-in binding of a group/topic conversation
+// as a `chat` trigger source for its project (ptone/scion#10048, R4-1 §3.4).
+type ChatTriggerBinding struct {
+	ID             string    `json:"id"`
+	ProjectID      string    `json:"projectId"`
+	ConversationID string    `json:"conversationId"`
+	BoundBy        string    `json:"boundBy"`
+	CreatedAt      time.Time `json:"createdAt"`
+}
+
+// ChatTriggerBindingStore defines persistence operations for conversation
+// trigger bindings (ptone/scion#10048).
+type ChatTriggerBindingStore interface {
+	CreateChatTriggerBinding(ctx context.Context, b *ChatTriggerBinding) error
+	GetChatTriggerBinding(ctx context.Context, projectID, idOrConversationID string) (*ChatTriggerBinding, error)
+	GetChatTriggerBindingByConversation(ctx context.Context, conversationID string) (*ChatTriggerBinding, error)
+	ListChatTriggerBindings(ctx context.Context, projectID string) ([]ChatTriggerBinding, error)
+	DeleteChatTriggerBinding(ctx context.Context, projectID, idOrConversationID string) error
+}

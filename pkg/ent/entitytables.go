@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatlinkcode"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentioncursor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentionrun"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrequest"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/conduitprincipalepoch"
@@ -322,6 +323,12 @@ var EntityTables = []EntityTable{
 		Table:   chatretentionrun.Table,
 		PK:      chatretentionrun.FieldID,
 		Columns: chatretentionrun.Columns,
+	},
+	{
+		Client:  "ChatTriggerBinding",
+		Table:   chattriggerbinding.Table,
+		PK:      chattriggerbinding.FieldID,
+		Columns: chattriggerbinding.Columns,
 	},
 	{
 		Client:  "CommandRequest",

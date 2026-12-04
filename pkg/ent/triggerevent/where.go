@@ -130,6 +130,16 @@ func PayloadBytes(v int) predicate.TriggerEvent {
 	return predicate.TriggerEvent(sql.FieldEQ(FieldPayloadBytes, v))
 }
 
+// Facts applies equality check predicate on the "facts" field. It's identical to FactsEQ.
+func Facts(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldEQ(FieldFacts, v))
+}
+
+// Origin applies equality check predicate on the "origin" field. It's identical to OriginEQ.
+func Origin(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldEQ(FieldOrigin, v))
+}
+
 // Status applies equality check predicate on the "status" field. It's identical to StatusEQ.
 func Status(v string) predicate.TriggerEvent {
 	return predicate.TriggerEvent(sql.FieldEQ(FieldStatus, v))
@@ -1033,6 +1043,136 @@ func PayloadBytesLT(v int) predicate.TriggerEvent {
 // PayloadBytesLTE applies the LTE predicate on the "payload_bytes" field.
 func PayloadBytesLTE(v int) predicate.TriggerEvent {
 	return predicate.TriggerEvent(sql.FieldLTE(FieldPayloadBytes, v))
+}
+
+// FactsEQ applies the EQ predicate on the "facts" field.
+func FactsEQ(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldEQ(FieldFacts, v))
+}
+
+// FactsNEQ applies the NEQ predicate on the "facts" field.
+func FactsNEQ(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldNEQ(FieldFacts, v))
+}
+
+// FactsIn applies the In predicate on the "facts" field.
+func FactsIn(vs ...string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldIn(FieldFacts, vs...))
+}
+
+// FactsNotIn applies the NotIn predicate on the "facts" field.
+func FactsNotIn(vs ...string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldNotIn(FieldFacts, vs...))
+}
+
+// FactsGT applies the GT predicate on the "facts" field.
+func FactsGT(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldGT(FieldFacts, v))
+}
+
+// FactsGTE applies the GTE predicate on the "facts" field.
+func FactsGTE(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldGTE(FieldFacts, v))
+}
+
+// FactsLT applies the LT predicate on the "facts" field.
+func FactsLT(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldLT(FieldFacts, v))
+}
+
+// FactsLTE applies the LTE predicate on the "facts" field.
+func FactsLTE(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldLTE(FieldFacts, v))
+}
+
+// FactsContains applies the Contains predicate on the "facts" field.
+func FactsContains(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldContains(FieldFacts, v))
+}
+
+// FactsHasPrefix applies the HasPrefix predicate on the "facts" field.
+func FactsHasPrefix(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldHasPrefix(FieldFacts, v))
+}
+
+// FactsHasSuffix applies the HasSuffix predicate on the "facts" field.
+func FactsHasSuffix(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldHasSuffix(FieldFacts, v))
+}
+
+// FactsEqualFold applies the EqualFold predicate on the "facts" field.
+func FactsEqualFold(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldEqualFold(FieldFacts, v))
+}
+
+// FactsContainsFold applies the ContainsFold predicate on the "facts" field.
+func FactsContainsFold(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldContainsFold(FieldFacts, v))
+}
+
+// OriginEQ applies the EQ predicate on the "origin" field.
+func OriginEQ(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldEQ(FieldOrigin, v))
+}
+
+// OriginNEQ applies the NEQ predicate on the "origin" field.
+func OriginNEQ(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldNEQ(FieldOrigin, v))
+}
+
+// OriginIn applies the In predicate on the "origin" field.
+func OriginIn(vs ...string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldIn(FieldOrigin, vs...))
+}
+
+// OriginNotIn applies the NotIn predicate on the "origin" field.
+func OriginNotIn(vs ...string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldNotIn(FieldOrigin, vs...))
+}
+
+// OriginGT applies the GT predicate on the "origin" field.
+func OriginGT(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldGT(FieldOrigin, v))
+}
+
+// OriginGTE applies the GTE predicate on the "origin" field.
+func OriginGTE(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldGTE(FieldOrigin, v))
+}
+
+// OriginLT applies the LT predicate on the "origin" field.
+func OriginLT(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldLT(FieldOrigin, v))
+}
+
+// OriginLTE applies the LTE predicate on the "origin" field.
+func OriginLTE(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldLTE(FieldOrigin, v))
+}
+
+// OriginContains applies the Contains predicate on the "origin" field.
+func OriginContains(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldContains(FieldOrigin, v))
+}
+
+// OriginHasPrefix applies the HasPrefix predicate on the "origin" field.
+func OriginHasPrefix(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldHasPrefix(FieldOrigin, v))
+}
+
+// OriginHasSuffix applies the HasSuffix predicate on the "origin" field.
+func OriginHasSuffix(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldHasSuffix(FieldOrigin, v))
+}
+
+// OriginEqualFold applies the EqualFold predicate on the "origin" field.
+func OriginEqualFold(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldEqualFold(FieldOrigin, v))
+}
+
+// OriginContainsFold applies the ContainsFold predicate on the "origin" field.
+func OriginContainsFold(v string) predicate.TriggerEvent {
+	return predicate.TriggerEvent(sql.FieldContainsFold(FieldOrigin, v))
 }
 
 // StatusEQ applies the EQ predicate on the "status" field.

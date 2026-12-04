@@ -225,6 +225,11 @@ func MaxConcurrentDispatches(v int) predicate.Trigger {
 	return predicate.Trigger(sql.FieldEQ(FieldMaxConcurrentDispatches, v))
 }
 
+// IncludeAgentMessages applies equality check predicate on the "include_agent_messages" field. It's identical to IncludeAgentMessagesEQ.
+func IncludeAgentMessages(v bool) predicate.Trigger {
+	return predicate.Trigger(sql.FieldEQ(FieldIncludeAgentMessages, v))
+}
+
 // Notify applies equality check predicate on the "notify" field. It's identical to NotifyEQ.
 func Notify(v string) predicate.Trigger {
 	return predicate.Trigger(sql.FieldEQ(FieldNotify, v))
@@ -2368,6 +2373,16 @@ func MaxConcurrentDispatchesLT(v int) predicate.Trigger {
 // MaxConcurrentDispatchesLTE applies the LTE predicate on the "max_concurrent_dispatches" field.
 func MaxConcurrentDispatchesLTE(v int) predicate.Trigger {
 	return predicate.Trigger(sql.FieldLTE(FieldMaxConcurrentDispatches, v))
+}
+
+// IncludeAgentMessagesEQ applies the EQ predicate on the "include_agent_messages" field.
+func IncludeAgentMessagesEQ(v bool) predicate.Trigger {
+	return predicate.Trigger(sql.FieldEQ(FieldIncludeAgentMessages, v))
+}
+
+// IncludeAgentMessagesNEQ applies the NEQ predicate on the "include_agent_messages" field.
+func IncludeAgentMessagesNEQ(v bool) predicate.Trigger {
+	return predicate.Trigger(sql.FieldNEQ(FieldIncludeAgentMessages, v))
 }
 
 // NotifyEQ applies the EQ predicate on the "notify" field.
