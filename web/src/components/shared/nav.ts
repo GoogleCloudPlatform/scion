@@ -24,6 +24,7 @@ import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
 import type { User } from '../../shared/types.js';
+import { canAny } from '../../shared/types.js';
 import { loadAdminStatus } from '../../client/admin-status.js';
 import {
   fetchProjectGitHub,
@@ -33,6 +34,14 @@ import {
   type ProjectGitHubVisibilityDetail,
 } from '../../client/project-github.js';
 import {
+  ensureProjectNavContext,
+  ensureProjectNavDecisionsCount,
+  getProjectNavContext,
+  PROJECT_NAV_CONTEXT_EVENT,
+  subscribeProjectNavDecisions,
+  type ProjectNavContext,
+} from '../../client/project-nav-context.js';
+import {
   INBOX_SUMMARY_CHANGED_EVENT,
   ensureInboxSummaryStarted,
   formatInboxSummaryBadge,
@@ -40,12 +49,16 @@ import {
 import {
   ACCESS_CONSTRAINTS_FLAG,
   ARTIFACTS_FLAG,
+  DECISIONS_FLAG,
+  decisionsEnabled,
   FEATURE_FLAGS_CHANGED_EVENT,
   INBOX_DASHBOARD_FLAG,
   isFeatureEnabled,
   isInboxDashboardEnabled,
+  MESSAGE_POLICIES_FLAG,
   SYSTEM_ONE_FLAG,
   TOKENOMICS_PRICING_FLAG,
+  TRIGGERS_FLAG,
 } from '../../utils/feature-flags.js';
 import {
   type AdminStatus,
@@ -71,6 +84,8 @@ interface NavItem {
   superAdminOnly?: boolean;
   /** Optional badge text rendered on the right of the link; hidden when null. */
   badge?: () => string | null;
+  /** True when active matching should require an exact pathname match. */
+  exact?: boolean;
 }
 
 interface NavSection {
@@ -91,7 +106,7 @@ const NAV_SECTIONS: NavSection[] = [
   {
     title: 'Overview',
     items: [
-      { path: '/', label: 'Dashboard', icon: 'house' },
+      { path: '/', label: 'Home', icon: 'house', exact: true },
       {
         path: '/profile/inbox',
         label: 'Inbox',
@@ -259,9 +274,23 @@ export class ScionNav extends LitElement {
   /** Tracks the last project ID checked for GitHub nav visibility. */
   private githubCheckProjectId: string | null = null;
 
+  /** Cached metadata, capabilities, and decisions count for the active project route. */
+  @state()
+  private projectNavContext: ProjectNavContext | null = null;
+
+  /** Tracks the last project ID synchronized with `project-nav-context`. */
+  private projectNavCheckId: string | null = null;
+
+  /** Unsubscribe handle for SSE decision count updates on the active project. */
+  private unsubscribeProjectDecisions: (() => void) | null = null;
+
   private readonly onFeatureFlagsChanged = (): void => {
     if (isInboxDashboardEnabled()) {
       ensureInboxSummaryStarted(this.user?.id || undefined);
+    }
+    const activeProjectId = projectIdFromNavPath(this.currentPath);
+    if (activeProjectId && decisionsEnabled()) {
+      void ensureProjectNavDecisionsCount(activeProjectId, true);
     }
     this.requestUpdate();
   };
@@ -279,20 +308,35 @@ export class ScionNav extends LitElement {
     }
   };
 
+  private readonly onProjectNavContextChanged = (e: Event): void => {
+    const detail = (e as CustomEvent<ProjectNavContext>).detail;
+    if (!detail) return;
+    const activeProjectId = projectIdFromNavPath(this.currentPath);
+    if (activeProjectId && detail.projectId === activeProjectId) {
+      this.projectNavContext = detail;
+    }
+  };
+
   override connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFeatureFlagsChanged);
     window.addEventListener(INBOX_SUMMARY_CHANGED_EVENT, this.onInboxSummaryChanged);
     window.addEventListener(PROJECT_GITHUB_VISIBILITY_EVENT, this.onProjectGitHubVisibility);
+    window.addEventListener(PROJECT_NAV_CONTEXT_EVENT, this.onProjectNavContextChanged);
     if (isInboxDashboardEnabled()) {
       ensureInboxSummaryStarted(this.user?.id || undefined);
     }
+    this.syncProjectNavContext();
   }
 
   override disconnectedCallback(): void {
     window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFeatureFlagsChanged);
     window.removeEventListener(INBOX_SUMMARY_CHANGED_EVENT, this.onInboxSummaryChanged);
     window.removeEventListener(PROJECT_GITHUB_VISIBILITY_EVENT, this.onProjectGitHubVisibility);
+    window.removeEventListener(PROJECT_NAV_CONTEXT_EVENT, this.onProjectNavContextChanged);
+    this.unsubscribeProjectDecisions?.();
+    this.unsubscribeProjectDecisions = null;
+    this.projectNavCheckId = null;
     super.disconnectedCallback();
   }
 
@@ -302,6 +346,9 @@ export class ScionNav extends LitElement {
       if (projectId !== this.githubCheckProjectId) {
         this.githubNavProjectId =
           projectId && getProjectGitHubVisibility(projectId) ? projectId : null;
+      }
+      if (projectId !== this.projectNavCheckId) {
+        this.projectNavContext = projectId ? (getProjectNavContext(projectId) ?? null) : null;
       }
     }
   }
@@ -314,7 +361,36 @@ export class ScionNav extends LitElement {
       }
     }
     if (changedProperties.has('currentPath')) {
+      this.syncProjectNavContext();
       void this.checkProjectGitHubNav();
+    }
+  }
+
+  private syncProjectNavContext(): void {
+    const projectId = projectIdFromNavPath(this.currentPath);
+    if (projectId === this.projectNavCheckId) return;
+    this.projectNavCheckId = projectId;
+    this.unsubscribeProjectDecisions?.();
+    this.unsubscribeProjectDecisions = null;
+
+    if (!projectId) {
+      this.projectNavContext = null;
+      return;
+    }
+
+    const cached = getProjectNavContext(projectId);
+    if (cached) {
+      this.projectNavContext = cached;
+    }
+
+    this.unsubscribeProjectDecisions = subscribeProjectNavDecisions(projectId);
+    void ensureProjectNavContext(projectId).then((ctx) => {
+      if (this.projectNavCheckId === projectId) {
+        this.projectNavContext = ctx;
+      }
+    });
+    if (decisionsEnabled()) {
+      void ensureProjectNavDecisionsCount(projectId);
     }
   }
 
@@ -467,6 +543,57 @@ export class ScionNav extends LitElement {
       margin-top: auto;
       padding-top: 1rem;
       border-top: 1px solid var(--scion-border, #e2e8f0);
+    }
+
+    .nav-section.project-section {
+      padding-top: 0.75rem;
+      border-top: 1px solid var(--scion-border, #e2e8f0);
+    }
+
+    :host([collapsed]) .nav-section.project-section {
+      padding-top: 0.375rem;
+    }
+
+    .project-back-link {
+      padding: 0.375rem 0.75rem;
+      margin-bottom: 0.5rem;
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted, #64748b);
+    }
+
+    .project-back-link:hover {
+      color: var(--scion-text, #1e293b);
+    }
+
+    :host([collapsed]) .project-back-link {
+      margin-bottom: 0;
+    }
+
+    .project-section-title {
+      display: flex;
+      align-items: center;
+      gap: 0.375rem;
+      min-width: 0;
+    }
+
+    .project-section-prefix,
+    .project-section-sep {
+      flex-shrink: 0;
+    }
+
+    .project-section-sep {
+      opacity: 0.6;
+    }
+
+    .project-section-name {
+      text-transform: none;
+      letter-spacing: normal;
+      font-weight: 600;
+      color: var(--scion-text, #1e293b);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
     }
 
     .nav-section-title {
@@ -752,7 +879,104 @@ export class ScionNav extends LitElement {
     `;
   }
 
+  private renderProjectSection(projectId: string): TemplateResult {
+    const encodedId = encodeURIComponent(projectId);
+    const base = `/projects/${encodedId}`;
+    const caps = this.projectNavContext?.capabilities;
+    const projectName = this.projectNavContext?.name ?? '';
+    const waitingCount = this.projectNavContext?.waitingOnYouDecisionsCount ?? 0;
+
+    const projectItems: NavItem[] = [
+      { path: base, label: 'Overview', icon: 'grid', exact: true },
+      {
+        path: `${base}/decisions`,
+        label: 'Decisions',
+        icon: 'signpost-split',
+        flag: DECISIONS_FLAG,
+        badge: () => (waitingCount > 0 ? String(waitingCount) : null),
+      },
+      {
+        path: `${base}/triggers`,
+        label: 'Triggers',
+        icon: 'lightning-charge',
+        flag: TRIGGERS_FLAG,
+      },
+    ];
+
+    if (this.githubNavProjectId === projectId) {
+      projectItems.push({
+        path: `${base}/github`,
+        label: 'GitHub',
+        icon: 'github',
+      });
+    }
+
+    if (canAny(caps, 'read_message_policies', 'manage_message_policies')) {
+      projectItems.push({
+        path: `${base}/message-policies`,
+        label: 'Message Policies',
+        icon: 'shield-check',
+        flag: MESSAGE_POLICIES_FLAG,
+      });
+    }
+
+    projectItems.push({
+      path: `${base}/metrics`,
+      label: 'Metrics',
+      icon: 'graph-up',
+    });
+
+    if (canAny(caps, 'update', 'delete', 'manage')) {
+      projectItems.push({
+        path: `${base}/settings`,
+        label: 'Settings',
+        icon: 'gear',
+      });
+    }
+
+    const items = visibleItems(projectItems, this.adminStatus);
+
+    return html`
+      <div class="nav-section project-section" data-testid="nav-project-section">
+        <sl-tooltip
+          style="display: block;"
+          content="All Projects"
+          placement="right"
+          ?disabled=${!this.collapsed}
+          hoist
+        >
+          <a
+            href="/projects"
+            class="nav-link project-back-link"
+            data-testid="nav-all-projects"
+            aria-label=${this.collapsed ? 'All Projects' : nothing}
+            @click=${(e: Event) => this.handleNavClick(e, '/projects')}
+          >
+            <sl-icon name="arrow-left"></sl-icon>
+            <span class="nav-link-text">All Projects</span>
+          </a>
+        </sl-tooltip>
+        ${this.collapsed ? html`<div class="nav-group-rule" aria-hidden="true"></div>` : nothing}
+        <div class="nav-section-title project-section-title" title=${projectName || nothing}>
+          <span class="project-section-prefix">Project</span>${projectName
+            ? html`<span class="project-section-sep" aria-hidden="true">·</span
+                ><span class="project-section-name" data-testid="nav-project-name"
+                  >${projectName}</span
+                >`
+            : nothing}
+        </div>
+        <ul class="nav-list">
+          ${items.map((item) => this.renderNavItem(item))}
+        </ul>
+      </div>
+    `;
+  }
+
   override render() {
+    const activeProjectId = projectIdFromNavPath(this.currentPath);
+    const overviewSection = NAV_SECTIONS[0];
+    const managementSection = NAV_SECTIONS[1];
+
     return html`
       <div class="logo">
         ${renderSidebarBrand({
@@ -762,32 +986,26 @@ export class ScionNav extends LitElement {
       </div>
 
       <nav class="nav-container" aria-label="Main">
-        ${NAV_SECTIONS.map(
-          (section) => html`
-            <div class="nav-section">
-              <div class="nav-section-title">${section.title}</div>
-              <ul class="nav-list">
-                ${visibleItems(section.items, this.adminStatus).map((item) =>
-                  this.renderNavItem(item)
-                )}
-              </ul>
-            </div>
-          `
-        )}
-        ${this.githubNavProjectId
-          ? html`
-              <div class="nav-section project-section" data-testid="nav-project-section">
-                <div class="nav-section-title">Project</div>
+        <div class="nav-section">
+          <div class="nav-section-title">${overviewSection.title}</div>
+          <ul class="nav-list">
+            ${visibleItems(overviewSection.items, this.adminStatus).map((item) =>
+              this.renderNavItem(item)
+            )}
+          </ul>
+        </div>
+        ${activeProjectId
+          ? this.renderProjectSection(activeProjectId)
+          : html`
+              <div class="nav-section">
+                <div class="nav-section-title">${managementSection.title}</div>
                 <ul class="nav-list">
-                  ${this.renderNavItem({
-                    path: `/projects/${encodeURIComponent(this.githubNavProjectId)}/github`,
-                    label: 'GitHub',
-                    icon: 'github',
-                  })}
+                  ${visibleItems(managementSection.items, this.adminStatus).map((item) =>
+                    this.renderNavItem(item)
+                  )}
                 </ul>
               </div>
-            `
-          : nothing}
+            `}
         ${this.renderAdminSection()}
       </nav>
 
@@ -811,6 +1029,7 @@ export class ScionNav extends LitElement {
   private renderNavItem(item: NavItem): TemplateResult {
     const badge = item.badge?.() ?? null;
     const tooltipContent = badge ? `${item.label} (${badge})` : item.label;
+    const active = this.isActive(item);
     return html`
       <li class="nav-item">
         <sl-tooltip
@@ -822,7 +1041,8 @@ export class ScionNav extends LitElement {
         >
           <a
             href="${item.path}"
-            class="nav-link ${this.isActive(item.path) ? 'active' : ''}"
+            class="nav-link ${active ? 'active' : ''}"
+            aria-current=${active ? 'page' : nothing}
             aria-label=${badge ? `${item.label} (${badge} waiting)` : nothing}
             @click=${(e: Event) => this.handleNavClick(e, item.path)}
           >
@@ -838,13 +1058,15 @@ export class ScionNav extends LitElement {
   }
 
   /**
-   * Check if a path is currently active
+   * Check if a nav item is currently active
    */
-  private isActive(path: string): boolean {
-    if (path === '/') {
-      return this.currentPath === '/';
+  private isActive(item: NavItem): boolean {
+    const pathname = this.currentPath.split(/[?#]/, 1)[0].replace(/\/+$/, '') || '/';
+    const target = item.path.replace(/\/+$/, '') || '/';
+    if (item.exact || target === '/') {
+      return pathname === target;
     }
-    return this.currentPath.startsWith(path);
+    return pathname === target || pathname.startsWith(`${target}/`);
   }
 
   private handleCollapseToggle(): void {

@@ -15,12 +15,14 @@
  */
 
 /**
- * Project detail header Decisions button & live badge (ptone/scion#7800, Mock P3-1).
+ * Project sidebar Decisions nav entry & live badge (moved from project-detail header
+ * to contextual project sidebar in ptone/scion#10990).
  */
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { stateManager } from '../../client/state.js';
 import { resetHubProjectCapabilitiesCache } from '../../client/hub-capabilities.js';
+import { resetProjectNavContextForTests } from '../../client/project-nav-context.js';
 import {
   DECISIONS_FLAG,
   FEATURE_FLAGS_CHANGED_EVENT,
@@ -57,17 +59,19 @@ function jsonResponse(body: unknown, status = 200): Promise<Response> {
   );
 }
 
+await import('../shared/nav.js');
 await import('./project-detail.js');
+type ScionNav = import('../shared/nav.js').ScionNav;
 type ScionPageProjectDetail = import('./project-detail.js').ScionPageProjectDetail;
 
-async function settle(el: ScionPageProjectDetail, ms = 10): Promise<void> {
+async function settle(el: ScionNav | ScionPageProjectDetail, ms = 10): Promise<void> {
   await new Promise((r) => setTimeout(r, ms));
   await el.updateComplete;
   await new Promise((r) => setTimeout(r, 0));
   await el.updateComplete;
 }
 
-describe('<scion-page-project-detail> Decisions button & badge (Mock P3-1)', () => {
+describe('<scion-nav> project Decisions item & live badge', () => {
   let decisionsUrls: string[] = [];
   let waitingOnYouCount = 3;
 
@@ -79,6 +83,7 @@ describe('<scion-page-project-detail> Decisions button & badge (Mock P3-1)', () 
     decisionsUrls = [];
     waitingOnYouCount = 3;
     resetHubProjectCapabilitiesCache();
+    resetProjectNavContextForTests();
     delete window.__SCION_FEATURES__;
     resetServerFlagStateForTests();
 
@@ -130,38 +135,46 @@ describe('<scion-page-project-detail> Decisions button & badge (Mock P3-1)', () 
 
   afterEach(() => {
     document.body.innerHTML = '';
+    resetProjectNavContextForTests();
     delete window.__SCION_FEATURES__;
     resetServerFlagStateForTests();
     vi.unstubAllGlobals();
     vi.stubGlobal('EventSource', FakeEventSource);
   });
 
-  async function mount(): Promise<ScionPageProjectDetail> {
-    const el = document.createElement('scion-page-project-detail');
-    el.projectId = 'p-1';
+  async function mountNav(): Promise<ScionNav> {
+    const el = document.createElement('scion-nav');
+    el.currentPath = '/projects/p-1';
     document.body.appendChild(el);
     await settle(el, 20);
     return el;
   }
 
-  it('hides Decisions button and makes zero /decisions requests when web.decisions is disabled', async () => {
-    const el = await mount();
-    expect(el.shadowRoot?.querySelector('[data-decisions-button]')).toBeNull();
+  it('hides Decisions nav item and makes zero /decisions requests when web.decisions is disabled', async () => {
+    const nav = await mountNav();
+    expect(nav.shadowRoot?.querySelector('a.nav-link[href="/projects/p-1/decisions"]')).toBeNull();
     expect(decisionsUrls).toEqual([]);
+
+    // Project detail header also has no Decisions button.
+    const detail = document.createElement('scion-page-project-detail');
+    detail.projectId = 'p-1';
+    document.body.appendChild(detail);
+    await settle(detail, 20);
+    expect(detail.shadowRoot?.querySelector('[data-decisions-button]')).toBeNull();
   });
 
-  it('renders Decisions button, fetches limit=0 count, hides badge at 0, and updates live on decision-updated', async () => {
+  it('renders Decisions nav item, fetches limit=0 count, hides badge at 0, and updates live on decision-updated', async () => {
     setFeatureFlag(DECISIONS_FLAG, true);
     waitingOnYouCount = 3;
 
-    const el = await mount();
-    const link = el.shadowRoot?.querySelector<HTMLAnchorElement>('[data-decisions-link]');
-    const btn = el.shadowRoot?.querySelector('[data-decisions-button]');
-    expect(link?.getAttribute('href')).toBe('/projects/p-1/decisions');
-    expect(btn).not.toBeNull();
+    const nav = await mountNav();
+    const link = nav.shadowRoot?.querySelector<HTMLAnchorElement>(
+      'a.nav-link[href="/projects/p-1/decisions"]'
+    );
+    expect(link).not.toBeNull();
     expect(decisionsUrls).toEqual(['/api/v1/projects/p-1/decisions?tab=pending&limit=0']);
 
-    const badge = btn?.querySelector('sl-badge.decisions-badge');
+    const badge = link?.querySelector('[data-nav-badge]');
     expect(badge?.textContent?.trim()).toBe('3');
 
     // Decision updated in another project is ignored
@@ -170,7 +183,7 @@ describe('<scion-page-project-detail> Decisions button & badge (Mock P3-1)', () 
         detail: { data: { projectId: 'other-proj', messageId: 'm-other' } },
       })
     );
-    await settle(el, 150);
+    await settle(nav, 150);
     expect(decisionsUrls).toHaveLength(1);
 
     // Decision updated in this project decrements count to 1
@@ -180,9 +193,13 @@ describe('<scion-page-project-detail> Decisions button & badge (Mock P3-1)', () 
         detail: { data: { projectId: 'p-1', messageId: 'm-1' } },
       })
     );
-    await settle(el, 150);
+    await settle(nav, 150);
     expect(decisionsUrls).toHaveLength(2);
-    expect(btn?.querySelector('sl-badge.decisions-badge')?.textContent?.trim()).toBe('1');
+    expect(
+      nav.shadowRoot
+        ?.querySelector('a.nav-link[href="/projects/p-1/decisions"] [data-nav-badge]')
+        ?.textContent?.trim()
+    ).toBe('1');
 
     // DM decision-updated (no projectId) decrements count to 0 -> badge hidden
     waitingOnYouCount = 0;
@@ -191,20 +208,22 @@ describe('<scion-page-project-detail> Decisions button & badge (Mock P3-1)', () 
         detail: { data: { messageId: 'm-dm' } },
       })
     );
-    await settle(el, 150);
+    await settle(nav, 150);
     expect(decisionsUrls).toHaveLength(3);
-    expect(btn?.querySelector('sl-badge.decisions-badge')).toBeNull();
+    expect(
+      nav.shadowRoot?.querySelector('a.nav-link[href="/projects/p-1/decisions"] [data-nav-badge]')
+    ).toBeNull();
   });
 
   it('refreshes badge on chat-message-received for decision-prompt only, and ignores plain messages or other projects', async () => {
     setFeatureFlag(DECISIONS_FLAG, true);
     waitingOnYouCount = 1;
 
-    const el = await mount();
+    const nav = await mountNav();
     expect(decisionsUrls).toHaveLength(1);
     expect(
-      el.shadowRoot
-        ?.querySelector('[data-decisions-button] sl-badge.decisions-badge')
+      nav.shadowRoot
+        ?.querySelector('a.nav-link[href="/projects/p-1/decisions"] [data-nav-badge]')
         ?.textContent?.trim()
     ).toBe('1');
 
@@ -226,7 +245,7 @@ describe('<scion-page-project-detail> Decisions button & badge (Mock P3-1)', () 
         detail: { data: { projectId: 'p-1', type: 'message' } },
       })
     );
-    await settle(el, 150);
+    await settle(nav, 150);
     expect(decisionsUrls).toHaveLength(1);
 
     // New decision-prompt in this project triggers debounced count refresh
@@ -236,36 +255,36 @@ describe('<scion-page-project-detail> Decisions button & badge (Mock P3-1)', () 
         detail: { data: { projectId: 'p-1', type: 'decision-prompt' } },
       })
     );
-    await settle(el, 150);
+    await settle(nav, 150);
     expect(decisionsUrls).toHaveLength(2);
     expect(
-      el.shadowRoot
-        ?.querySelector('[data-decisions-button] sl-badge.decisions-badge')
+      nav.shadowRoot
+        ?.querySelector('a.nav-link[href="/projects/p-1/decisions"] [data-nav-badge]')
         ?.textContent?.trim()
     ).toBe('4');
   });
 
-  it('dynamically mounts and tears down Decisions button on FEATURE_FLAGS_CHANGED_EVENT', async () => {
+  it('dynamically mounts and tears down Decisions nav item on FEATURE_FLAGS_CHANGED_EVENT', async () => {
     waitingOnYouCount = 2;
-    const el = await mount();
-    expect(el.shadowRoot?.querySelector('[data-decisions-button]')).toBeNull();
+    const nav = await mountNav();
+    expect(nav.shadowRoot?.querySelector('a.nav-link[href="/projects/p-1/decisions"]')).toBeNull();
     expect(decisionsUrls).toEqual([]);
 
-    // Enable web.decisions dynamically and verify button + badge appear
+    // Enable web.decisions dynamically and verify item + badge appear
     window.__SCION_FEATURES__ = {
       [DECISIONS_FLAG]: true,
     };
     window.dispatchEvent(new Event(FEATURE_FLAGS_CHANGED_EVENT));
-    await settle(el, 30);
+    await settle(nav, 30);
 
-    const btn = el.shadowRoot?.querySelector('[data-decisions-button]');
-    expect(btn).not.toBeNull();
+    const link = nav.shadowRoot?.querySelector('a.nav-link[href="/projects/p-1/decisions"]');
+    expect(link).not.toBeNull();
     expect(decisionsUrls).toEqual(['/api/v1/projects/p-1/decisions?tab=pending&limit=0']);
-    expect(btn?.querySelector('sl-badge.decisions-badge')?.textContent?.trim()).toBe('2');
+    expect(link?.querySelector('[data-nav-badge]')?.textContent?.trim()).toBe('2');
 
-    // Disable web.decisions dynamically -> button and badge disappear
+    // Disable web.decisions dynamically -> item and badge disappear
     setFeatureFlag(DECISIONS_FLAG, false);
-    await settle(el, 20);
-    expect(el.shadowRoot?.querySelector('[data-decisions-button]')).toBeNull();
+    await settle(nav, 20);
+    expect(nav.shadowRoot?.querySelector('a.nav-link[href="/projects/p-1/decisions"]')).toBeNull();
   });
 });

@@ -1436,7 +1436,7 @@ describe('mode switcher: Console label and distinct icon', () => {
     expect(directText).toBe('Console');
   });
 
-  it('keeps the left-nav Dashboard item named Dashboard with the house icon', async () => {
+  it('keeps the left-nav Home item named Home with the house icon', async () => {
     await import('./nav.js');
     const nav = document.createElement('scion-nav');
     nav.user = TEST_USER;
@@ -1445,7 +1445,7 @@ describe('mode switcher: Console label and distinct icon', () => {
     await nav.updateComplete;
 
     const homeLink = nav.shadowRoot?.querySelector('a.nav-link[href="/"]');
-    expect(homeLink?.querySelector('.nav-link-text')?.textContent?.trim()).toBe('Dashboard');
+    expect(homeLink?.querySelector('.nav-link-text')?.textContent?.trim()).toBe('Home');
     expect(homeLink?.querySelector('sl-icon')?.getAttribute('name')).toBe('house');
   });
 });

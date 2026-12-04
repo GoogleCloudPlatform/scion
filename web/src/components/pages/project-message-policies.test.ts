@@ -627,19 +627,32 @@ describe('scion-page-project-message-policies', () => {
     });
     expect(detail.shadowRoot?.querySelector('[data-message-policies-button]')).toBeNull();
 
-    // Flag ON + read capability -> visible with correct href.
+    // Flag ON + read capability -> visible in project sidebar nav (not header).
     resetServerFlagStateForTests();
     delete window.__SCION_FEATURES__;
     setServerFlags({ 'hub.message_policies': true });
     await detail.updateComplete;
+    expect(detail.shadowRoot?.querySelector('[data-message-policies-button]')).toBeNull();
 
-    const link = detail.shadowRoot?.querySelector(
-      '[data-message-policies-link]'
+    await import('../shared/nav.js');
+    const nav = document.createElement('scion-nav');
+    nav.currentPath = '/projects/proj-1';
+    document.body.appendChild(nav);
+    await vi.waitFor(() => {
+      expect(
+        nav.shadowRoot?.querySelector('a.nav-link[href="/projects/proj-1/message-policies"]')
+      ).not.toBeNull();
+    });
+    const link = nav.shadowRoot?.querySelector(
+      'a.nav-link[href="/projects/proj-1/message-policies"]'
     ) as HTMLAnchorElement | null;
     expect(link?.getAttribute('href')).toBe('/projects/proj-1/message-policies');
+    nav.remove();
 
-    // Flag ON + NO read_message_policies capability -> hidden.
+    // Flag ON + NO read_message_policies capability -> hidden in both header and sidebar.
     detail.remove();
+    const { resetProjectNavContextForTests } = await import('../../client/project-nav-context.js');
+    resetProjectNavContextForTests();
     projectCaps = { actions: ['read'] };
     const detailNoPerm = document.createElement(
       'scion-page-project-detail'
@@ -649,6 +662,15 @@ describe('scion-page-project-message-policies', () => {
       expect(detailNoPerm.shadowRoot?.textContent).toContain('Alpha Project');
     });
     expect(detailNoPerm.shadowRoot?.querySelector('[data-message-policies-button]')).toBeNull();
+
+    const navNoPerm = document.createElement('scion-nav');
+    navNoPerm.currentPath = '/projects/proj-1';
+    document.body.appendChild(navNoPerm);
+    await navNoPerm.updateComplete;
+    expect(
+      navNoPerm.shadowRoot?.querySelector('a.nav-link[href="/projects/proj-1/message-policies"]')
+    ).toBeNull();
+    navNoPerm.remove();
   });
 
   it('resolves app-shell page title to Message Policies only when hub.message_policies is on', async () => {

@@ -162,7 +162,7 @@ describe('scion-page-project-detail — Clone / Create Template gating', () => {
       hubCaps: { actions: ['create'] },
     });
     expect(element.shadowRoot?.querySelector('.header-actions')).not.toBeNull();
-    expect(headerActionsText(element)).toContain('Metrics');
+    expect(element.shadowRoot?.querySelector('scion-detail-header')).not.toBeNull();
   });
 
   it('shows Clone with project update and hub create (owner/admin)', async () => {
@@ -187,8 +187,8 @@ describe('scion-page-project-detail — Clone / Create Template gating', () => {
       'viewer'
     );
     expect(hasClone(element)).toBe(false);
-    // Unrelated header actions still render.
-    expect(headerActionsText(element)).toContain('Metrics');
+    // Unrelated header overflow action (Settings) still renders.
+    expect(headerActionsText(element)).toContain('Settings');
   });
 
   it('hides Clone without project update even with hub create', async () => {
