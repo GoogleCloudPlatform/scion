@@ -175,7 +175,7 @@ func envSliceToLastMap(env []string) map[string]string {
 	return m
 }
 
-func formatExtraMsg(msgAndArgs ...any) string {
+func formatExtraMsg(msgAndArgs []any) string {
 	if len(msgAndArgs) == 0 {
 		return ""
 	}
@@ -193,7 +193,7 @@ func formatExtraMsg(msgAndArgs ...any) string {
 func AssertEnvMapEqual(t testing.TB, want, got map[string]string, msgAndArgs ...any) bool {
 	t.Helper()
 	if diff := DiffEnvMaps(want, got); diff != "" {
-		t.Errorf("env map mismatch (%s)%s", diff, formatExtraMsg(msgAndArgs...))
+		t.Errorf("env map mismatch (%s)%s", diff, formatExtraMsg(msgAndArgs))
 		return false
 	}
 	return true
@@ -203,7 +203,7 @@ func AssertEnvMapEqual(t testing.TB, want, got map[string]string, msgAndArgs ...
 func AssertEnvMapContainsKey(t testing.TB, m map[string]string, key string, msgAndArgs ...any) bool {
 	t.Helper()
 	if _, ok := m[key]; !ok {
-		t.Errorf("env map missing key %q (present keys: %v)%s", key, EnvMapKeys(m), formatExtraMsg(msgAndArgs...))
+		t.Errorf("env map missing key %q (present keys: %v)%s", key, EnvMapKeys(m), formatExtraMsg(msgAndArgs))
 		return false
 	}
 	return true
@@ -213,7 +213,7 @@ func AssertEnvMapContainsKey(t testing.TB, m map[string]string, key string, msgA
 func AssertEnvMapNotContainsKey(t testing.TB, m map[string]string, key string, msgAndArgs ...any) bool {
 	t.Helper()
 	if _, ok := m[key]; ok {
-		t.Errorf("env map unexpectedly contains key %q (present keys: %v)%s", key, EnvMapKeys(m), formatExtraMsg(msgAndArgs...))
+		t.Errorf("env map unexpectedly contains key %q (present keys: %v)%s", key, EnvMapKeys(m), formatExtraMsg(msgAndArgs))
 		return false
 	}
 	return true
@@ -223,7 +223,7 @@ func AssertEnvMapNotContainsKey(t testing.TB, m map[string]string, key string, m
 func RequireEnvMapNotContainsKey(t testing.TB, m map[string]string, key string, msgAndArgs ...any) {
 	t.Helper()
 	if _, ok := m[key]; ok {
-		t.Fatalf("env map unexpectedly contains key %q (present keys: %v)%s", key, EnvMapKeys(m), formatExtraMsg(msgAndArgs...))
+		t.Fatalf("env map unexpectedly contains key %q (present keys: %v)%s", key, EnvMapKeys(m), formatExtraMsg(msgAndArgs))
 	}
 }
 
@@ -231,7 +231,7 @@ func RequireEnvMapNotContainsKey(t testing.TB, m map[string]string, key string, 
 func AssertEnvMapEmpty(t testing.TB, m map[string]string, msgAndArgs ...any) bool {
 	t.Helper()
 	if len(m) != 0 {
-		t.Errorf("expected empty env map, got keys %v%s", EnvMapKeys(m), formatExtraMsg(msgAndArgs...))
+		t.Errorf("expected empty env map, got keys %v%s", EnvMapKeys(m), formatExtraMsg(msgAndArgs))
 		return false
 	}
 	return true
@@ -241,7 +241,7 @@ func AssertEnvMapEmpty(t testing.TB, m map[string]string, msgAndArgs ...any) boo
 func AssertEnvMapNil(t testing.TB, m map[string]string, msgAndArgs ...any) bool {
 	t.Helper()
 	if m != nil {
-		t.Errorf("expected nil env map, got %s%s", FormatEnvMap(m), formatExtraMsg(msgAndArgs...))
+		t.Errorf("expected nil env map, got %s%s", FormatEnvMap(m), formatExtraMsg(msgAndArgs))
 		return false
 	}
 	return true
@@ -251,7 +251,7 @@ func AssertEnvMapNil(t testing.TB, m map[string]string, msgAndArgs ...any) bool 
 func AssertEnvMapLen(t testing.TB, m map[string]string, wantLen int, msgAndArgs ...any) bool {
 	t.Helper()
 	if len(m) != wantLen {
-		t.Errorf("expected env map len %d, got %d (keys: %v)%s", wantLen, len(m), EnvMapKeys(m), formatExtraMsg(msgAndArgs...))
+		t.Errorf("expected env map len %d, got %d (keys: %v)%s", wantLen, len(m), EnvMapKeys(m), formatExtraMsg(msgAndArgs))
 		return false
 	}
 	return true
@@ -262,7 +262,7 @@ func AssertEnvMapLen(t testing.TB, m map[string]string, wantLen int, msgAndArgs 
 func AssertEnvSliceEqual(t testing.TB, want, got []string, msgAndArgs ...any) bool {
 	t.Helper()
 	if diff := DiffEnvSlices(want, got); diff != "" {
-		t.Errorf("env slice mismatch (%s)%s", diff, formatExtraMsg(msgAndArgs...))
+		t.Errorf("env slice mismatch (%s)%s", diff, formatExtraMsg(msgAndArgs))
 		return false
 	}
 	return true
@@ -285,9 +285,9 @@ func AssertEnvSliceContains(t testing.TB, env []string, entry string, msgAndArgs
 		}
 	}
 	if hasEq && keyPresent {
-		t.Errorf("env slice has key %q with a different value (present keys: %v)%s", wantKey, EnvSliceKeys(env), formatExtraMsg(msgAndArgs...))
+		t.Errorf("env slice has key %q with a different value (present keys: %v)%s", wantKey, EnvSliceKeys(env), formatExtraMsg(msgAndArgs))
 	} else {
-		t.Errorf("env slice missing key %q (present keys: %v)%s", wantKey, EnvSliceKeys(env), formatExtraMsg(msgAndArgs...))
+		t.Errorf("env slice missing key %q (present keys: %v)%s", wantKey, EnvSliceKeys(env), formatExtraMsg(msgAndArgs))
 	}
 	return false
 }
@@ -301,9 +301,9 @@ func AssertEnvSliceNotContains(t testing.TB, env []string, entry string, msgAndA
 	}
 	key, _, hasEq := strings.Cut(entry, "=")
 	if hasEq {
-		t.Errorf("env slice unexpectedly contains entry for key %q (present keys: %v)%s", key, EnvSliceKeys(env), formatExtraMsg(msgAndArgs...))
+		t.Errorf("env slice unexpectedly contains entry for key %q (present keys: %v)%s", key, EnvSliceKeys(env), formatExtraMsg(msgAndArgs))
 	} else {
-		t.Errorf("env slice unexpectedly contains key %q (present keys: %v)%s", key, EnvSliceKeys(env), formatExtraMsg(msgAndArgs...))
+		t.Errorf("env slice unexpectedly contains key %q (present keys: %v)%s", key, EnvSliceKeys(env), formatExtraMsg(msgAndArgs))
 	}
 	return false
 }
@@ -312,7 +312,7 @@ func AssertEnvSliceNotContains(t testing.TB, env []string, entry string, msgAndA
 func AssertEnvSliceEmpty(t testing.TB, env []string, msgAndArgs ...any) bool {
 	t.Helper()
 	if len(env) != 0 {
-		t.Errorf("expected empty env slice, got %s%s", FormatEnvSlice(env), formatExtraMsg(msgAndArgs...))
+		t.Errorf("expected empty env slice, got %s%s", FormatEnvSlice(env), formatExtraMsg(msgAndArgs))
 		return false
 	}
 	return true
@@ -322,7 +322,7 @@ func AssertEnvSliceEmpty(t testing.TB, env []string, msgAndArgs ...any) bool {
 func AssertEnvSliceNil(t testing.TB, env []string, msgAndArgs ...any) bool {
 	t.Helper()
 	if env != nil {
-		t.Errorf("expected nil env slice, got %s%s", FormatEnvSlice(env), formatExtraMsg(msgAndArgs...))
+		t.Errorf("expected nil env slice, got %s%s", FormatEnvSlice(env), formatExtraMsg(msgAndArgs))
 		return false
 	}
 	return true
