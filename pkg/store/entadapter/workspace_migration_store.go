@@ -107,6 +107,39 @@ func checkNoActiveWorkspaceMigration(ctx context.Context, client *ent.Client, pr
 	return nil
 }
 
+// checkProjectNotStaleAcrossWorkspaceMigration rejects a caller's project
+// snapshot whose Updated timestamp predates the latest committed workspace
+// migration on projectUID. Projects with no committed workspace migration
+// are unaffected.
+func checkProjectNotStaleAcrossWorkspaceMigration(ctx context.Context, client *ent.Client, projectUID uuid.UUID, snapshotUpdated time.Time) error {
+	latest, err := client.ProjectWorkspaceMigration.Query().
+		Where(
+			projectworkspacemigration.ProjectIDEQ(projectUID),
+			projectworkspacemigration.StateIn(
+				store.WorkspaceMigrationStateCompleted,
+				store.WorkspaceMigrationStateCompletedWithWarnings,
+				store.WorkspaceMigrationStateReincarnating,
+			),
+			projectworkspacemigration.CompletedAtNotNil(),
+		).
+		Order(ent.Desc(projectworkspacemigration.FieldCompletedAt), ent.Desc(projectworkspacemigration.FieldID)).
+		First(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil
+		}
+		return mapError(err)
+	}
+	if latest.CompletedAt == nil {
+		return nil
+	}
+	completedAt := latest.CompletedAt.UTC().Truncate(time.Microsecond)
+	if snapshotUpdated.IsZero() || completedAt.After(snapshotUpdated.UTC().Truncate(time.Microsecond)) {
+		return fmt.Errorf("project snapshot predates workspace migration %s: %w", latest.ID, store.ErrVersionConflict)
+	}
+	return nil
+}
+
 // lockProjectRow acquires a row lock on the project row on Postgres (SQLite
 // uses a single-writer pool). Returns store.ErrNotFound if the project does
 // not exist.
@@ -333,6 +366,21 @@ func (s *ProjectWorkspaceMigrationStore) CommitProjectWorkspaceMigration(ctx con
 	}
 
 	run := func(client *ent.Client) (*store.Project, *store.ProjectWorkspaceMigration, error) {
+		// Lock all non-deleted agent rows in ascending ID order BEFORE locking
+		// the project row, matching ProjectDeletionService.Delete's
+		// LockProjectAgents -> DeleteProject lock order to prevent Postgres
+		// deadlocks (40P01).
+		agentQ := client.Agent.Query().
+			Where(agent.ProjectIDEQ(projUID), agent.DeletedAtIsNil()).
+			Order(ent.Asc(agent.FieldID))
+		if client.Driver().Dialect() == dialect.Postgres {
+			agentQ = agentQ.ForUpdate()
+		}
+		agents, err := agentQ.All(ctx)
+		if err != nil {
+			return nil, nil, mapError(err)
+		}
+
 		projRow, err := lockProjectRow(ctx, client, projUID)
 		if err != nil {
 			return nil, nil, err
@@ -374,7 +422,21 @@ func (s *ProjectWorkspaceMigrationStore) CommitProjectWorkspaceMigration(ctx con
 			sharedDirs = append(sharedDirs, in.AppendSharedDir)
 		}
 
+		// Ensure commit timestamp is strictly after projRow.Updated (at
+		// microsecond precision) so any pre-migration snapshot is always
+		// detected as stale by checkProjectNotStaleAcrossWorkspaceMigration.
 		now := time.Now().UTC().Truncate(time.Microsecond)
+		if in.CompletedAt != nil {
+			t := in.CompletedAt.UTC().Truncate(time.Microsecond)
+			if t.After(now) {
+				now = t
+			}
+		}
+		priorUpdated := projRow.Updated.UTC().Truncate(time.Microsecond)
+		if !now.After(priorUpdated) {
+			now = priorUpdated.Add(time.Microsecond)
+		}
+
 		updatedProjRow, err := client.Project.UpdateOneID(projUID).
 			SetGitRemote(in.GitRemote).
 			SetLabels(labels).
@@ -385,13 +447,7 @@ func (s *ProjectWorkspaceMigrationStore) CommitProjectWorkspaceMigration(ctx con
 			return nil, nil, mapError(err)
 		}
 
-		// Rewrite applied_config for every non-deleted agent in this project.
-		agents, err := client.Agent.Query().
-			Where(agent.ProjectIDEQ(projUID), agent.DeletedAtIsNil()).
-			All(ctx)
-		if err != nil {
-			return nil, nil, mapError(err)
-		}
+		// Rewrite applied_config for every non-deleted agent locked above.
 		for _, a := range agents {
 			var cfg *store.AgentAppliedConfig
 			if a.AppliedConfig != "" {
@@ -430,10 +486,7 @@ func (s *ProjectWorkspaceMigrationStore) CommitProjectWorkspaceMigration(ctx con
 			SetState(finalState).
 			SetStep(finalState).
 			SetUpdatedAt(now)
-		if in.CompletedAt != nil {
-			t := in.CompletedAt.UTC().Truncate(time.Microsecond)
-			migUpd.SetCompletedAt(t)
-		} else if finalState == store.WorkspaceMigrationStateCompleted {
+		if in.CompletedAt != nil || finalState == store.WorkspaceMigrationStateCompleted || finalState == store.WorkspaceMigrationStateCompletedWithWarnings || finalState == store.WorkspaceMigrationStateReincarnating {
 			migUpd.SetCompletedAt(now)
 		}
 		updatedMigRow, err := migUpd.Save(ctx)

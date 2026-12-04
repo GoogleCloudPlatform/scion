@@ -177,6 +177,29 @@ func (s *Server) commitAgentCreate(ctx context.Context, w agentCreateWrite) erro
 			if err := stampAgent(ctx, tx, agent, creator); err != nil {
 				return err
 			}
+			// Lock the project row (FOR UPDATE on Postgres) so this create
+			// serializes against CommitProjectWorkspaceMigration, then verify
+			// the project's sharing mode still matches the mode AppliedConfig
+			// was resolved for.
+			if agent.ProjectID != "" {
+				lockedProj, projErr := tx.GetProjectForUpdate(ctx, agent.ProjectID)
+				if projErr != nil {
+					return projErr
+				}
+				if err := checkWorkspaceMigrationClaimInStore(ctx, tx, agent.ProjectID); err != nil {
+					return err
+				}
+				if agent.AppliedConfig != nil {
+					resolvedForShared := agent.AppliedConfig.Workspace != "" && agent.AppliedConfig.GitClone == nil
+					resolvedForClone := agent.AppliedConfig.GitClone != nil
+					if resolvedForShared && !mountsHubProjectWorkspace(lockedProj) {
+						return fmt.Errorf("project workspace mode changed during agent create: %w", store.ErrVersionConflict)
+					}
+					if resolvedForClone && mountsHubProjectWorkspace(lockedProj) {
+						return fmt.Errorf("project workspace mode changed during agent create: %w", store.ErrVersionConflict)
+					}
+				}
+			}
 			if err := tx.CreateAgent(ctx, agent); err != nil {
 				return err
 			}

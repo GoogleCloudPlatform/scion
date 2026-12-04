@@ -287,6 +287,20 @@ func (s *ProjectStore) LockProjectAgents(ctx context.Context, projectID string) 
 	return err
 }
 
+// GetProjectForUpdate reads a project row under a FOR UPDATE row lock (on
+// PostgreSQL; single-writer pool on SQLite).
+func (s *ProjectStore) GetProjectForUpdate(ctx context.Context, id string) (*store.Project, error) {
+	uid, err := parseUUID(id)
+	if err != nil {
+		return nil, err
+	}
+	row, err := lockProjectRow(ctx, s.client, uid)
+	if err != nil {
+		return nil, err
+	}
+	return entProjectToStore(row), nil
+}
+
 // lockProjectAgentIDs returns the IDs of the project's agents (soft-deleted
 // ones included) in ascending ID order. On PostgreSQL the rows are locked
 // FOR UPDATE, so the locks are taken in ID order: the order every agent
@@ -391,6 +405,12 @@ func (s *ProjectStore) UpdateProject(ctx context.Context, p *store.Project) erro
 			return nil, err
 		}
 		if err := checkNoActiveWorkspaceMigration(ctx, client, uid); err != nil {
+			return nil, err
+		}
+		// Reject a stale full-row project snapshot loaded before a workspace
+		// migration committed, so it cannot overwrite git_remote,
+		// workspace-mode labels, or shared_dirs.
+		if err := checkProjectNotStaleAcrossWorkspaceMigration(ctx, client, uid, p.Updated); err != nil {
 			return nil, err
 		}
 
