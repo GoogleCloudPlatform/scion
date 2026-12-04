@@ -87,9 +87,10 @@ type agentClassification struct {
 }
 
 // classifyAgents partitions agents into transitioning (including in-flight
-// reincarnations and active deletions), failed/held deletions, and agents that
-// may still hold a live container (PhaseRunning or ContainerStatusStopQueued)
-// along with any whose runtime is not in allowlist.
+// reincarnations, in-flight launches/start claims, and active deletions),
+// failed/held deletions, and agents that may still hold a live container
+// (PhaseRunning or ContainerStatusStopQueued) along with any whose runtime is
+// not in allowlist.
 func classifyAgents(agents []store.Agent, allowlist map[string]bool) agentClassification {
 	var cls agentClassification
 	for _, ag := range agents {
@@ -101,7 +102,7 @@ func classifyAgents(agents []store.Agent, allowlist map[string]bool) agentClassi
 			cls.blockedDeletions = append(cls.blockedDeletions, fmt.Sprintf("%s (%s)", label, ag.DeletionState))
 			continue
 		}
-		if IsTransitioningPhase(ag.Phase) || ag.DeletionState != "" || store.ReincarnationInFlight(ag.ReincarnationState) {
+		if IsTransitioningPhase(ag.Phase) || ag.DeletionState != "" || store.ReincarnationInFlight(ag.ReincarnationState) || ag.IsInFlight() || ag.StartClaimID != "" {
 			cls.transitioning = append(cls.transitioning, label)
 			continue
 		}

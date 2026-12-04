@@ -24,10 +24,12 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
@@ -622,5 +624,239 @@ func TestProjectWorkspaceMigration_RollbackOnFaults(t *testing.T) {
 	// Claim must be released.
 	if _, err := rawStore.GetActiveProjectWorkspaceMigration(ctx, proj.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("claim not released after rollback: err=%v", err)
+	}
+}
+
+// TestProjectWorkspaceMigration_DispatchMergePreservesMigratedConfig verifies
+// that post-dispatch writes (updateAgentAfterDispatch and persistAcceptedLaunch)
+// whose in-memory dispatch snapshot predates a committed workspace migration
+// never overwrite Workspace, GitClone, or Branch on the freshly read row.
+func TestProjectWorkspaceMigration_DispatchMergePreservesMigratedConfig(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	shareRoot := configureSharedStorageForMigrationTest(t, srv)
+
+	proj := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "Dispatch Merge Project",
+		Slug: "dispatch-merge-project",
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := s.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	wsDir := filepath.Join(shareRoot, "projects", proj.ID, "workspace")
+	ag := &store.Agent{
+		ID:        uuid.New().String(),
+		Slug:      "ag-dispatch",
+		Name:      "ag-dispatch",
+		ProjectID: proj.ID,
+		Phase:     string(state.PhaseRunning),
+		AppliedConfig: &store.AgentAppliedConfig{
+			Image:     "img:before",
+			Workspace: wsDir,
+			Branch:    "old-branch",
+		},
+	}
+	if err := s.CreateAgent(ctx, ag); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+
+	// Capture two pre-migration in-memory dispatch snapshots simulating
+	// dispatches that began before CommitProjectWorkspaceMigration ran.
+	snapForUpdate, err := s.GetAgent(ctx, ag.ID)
+	if err != nil {
+		t.Fatalf("GetAgent snap1: %v", err)
+	}
+	snapForUpdate.TaskSummary = "from-update-after-dispatch"
+	snapForUpdate.AppliedConfig.Image = "img:after-update"
+
+	snapForAccepted, err := s.GetAgent(ctx, ag.ID)
+	if err != nil {
+		t.Fatalf("GetAgent snap2: %v", err)
+	}
+	snapForAccepted.TaskSummary = "from-persist-accepted-launch"
+	snapForAccepted.AppliedConfig.Image = "img:after-accepted"
+
+	// Commit a workspace migration on the project (rewriting AppliedConfig to
+	// GitClone with Workspace == "" and Branch == "", and bumping StateVersion).
+	mig := &store.ProjectWorkspaceMigration{
+		ProjectID:     proj.ID,
+		FromMode:      string(store.SharingModeSharedPlain),
+		ToMode:        string(store.SharingModeClonePerAgent),
+		GitRemote:     "https://github.com/org/repo",
+		DefaultBranch: "main",
+		PreserveAs:    "orig-workspace",
+		State:         store.WorkspaceMigrationStateCommitting,
+		Step:          store.WorkspaceMigrationStateCommitting,
+	}
+	if err := s.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+		t.Fatalf("CreateProjectWorkspaceMigration: %v", err)
+	}
+	depth := 1
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if _, _, err := s.CommitProjectWorkspaceMigration(ctx, store.WorkspaceMigrationCommitInput{
+		MigrationID: mig.ID,
+		ProjectID:   proj.ID,
+		GitRemote:   "github.com/org/repo",
+		Labels: map[string]string{
+			store.LabelWorkspaceMode: store.WorkspaceModePerAgent,
+			store.LabelCloneURL:      "https://github.com/org/repo.git",
+			store.LabelSourceURL:     "github.com/org/repo",
+			store.LabelDefaultBranch: "main",
+		},
+		AppendSharedDir: api.SharedDir{Name: "orig-workspace", ReadOnly: false},
+		AgentGitClone: &api.GitCloneConfig{
+			URL:    "https://github.com/org/repo.git",
+			Branch: "main",
+			Depth:  &depth,
+		},
+		FinalState:  store.WorkspaceMigrationStateCompleted,
+		CompletedAt: &now,
+	}); err != nil {
+		t.Fatalf("CommitProjectWorkspaceMigration: %v", err)
+	}
+
+	assertMigratedConfigPreserved := func(label, wantImage, wantSummary string) {
+		t.Helper()
+		got, gErr := s.GetAgent(ctx, ag.ID)
+		if gErr != nil {
+			t.Fatalf("%s: GetAgent: %v", label, gErr)
+		}
+		if got.AppliedConfig == nil {
+			t.Fatalf("%s: AppliedConfig is nil", label)
+		}
+		if got.AppliedConfig.Workspace != "" {
+			t.Fatalf("%s: Workspace = %q, want empty", label, got.AppliedConfig.Workspace)
+		}
+		if got.AppliedConfig.Branch != "" {
+			t.Fatalf("%s: Branch = %q, want empty", label, got.AppliedConfig.Branch)
+		}
+		if got.AppliedConfig.GitClone == nil || got.AppliedConfig.GitClone.URL != "https://github.com/org/repo.git" || got.AppliedConfig.GitClone.Branch != "main" {
+			t.Fatalf("%s: GitClone = %+v, want https://github.com/org/repo.git@main", label, got.AppliedConfig.GitClone)
+		}
+		if got.AppliedConfig.Image != wantImage || got.TaskSummary != wantSummary {
+			t.Fatalf("%s: non-workspace fields not merged: Image=%q (want %q), TaskSummary=%q (want %q)",
+				label, got.AppliedConfig.Image, wantImage, got.TaskSummary, wantSummary)
+		}
+	}
+
+	// Caller 1: updateAgentAfterDispatch (hits ErrVersionConflict, re-reads, merges).
+	if err := srv.updateAgentAfterDispatch(ctx, snapForUpdate); err != nil {
+		t.Fatalf("updateAgentAfterDispatch: %v", err)
+	}
+	assertMigratedConfigPreserved("updateAgentAfterDispatch", "img:after-update", "from-update-after-dispatch")
+
+	// Caller 2: persistAcceptedLaunch (re-reads latest, merges via mergeDispatchedConfig).
+	if _, err := srv.persistAcceptedLaunch(ctx, snapForAccepted); err != nil {
+		t.Fatalf("persistAcceptedLaunch: %v", err)
+	}
+	assertMigratedConfigPreserved("persistAcceptedLaunch", "img:after-accepted", "from-persist-accepted-launch")
+
+	// Direct nil-dst edge case: mergeDispatchedAppliedConfig must never carry
+	// Workspace, Branch, or GitClone from src even when dst.AppliedConfig is nil.
+	nilDst := &store.Agent{}
+	mergeDispatchedAppliedConfig(nilDst, &store.Agent{
+		AppliedConfig: &store.AgentAppliedConfig{
+			Image:     "img:only",
+			Workspace: "/stale/ws",
+			Branch:    "stale-branch",
+			GitClone:  &api.GitCloneConfig{URL: "https://stale.example/repo.git", Branch: "stale"},
+		},
+	})
+	if nilDst.AppliedConfig == nil || nilDst.AppliedConfig.Image != "img:only" ||
+		nilDst.AppliedConfig.Workspace != "" || nilDst.AppliedConfig.Branch != "" || nilDst.AppliedConfig.GitClone != nil {
+		t.Fatalf("mergeDispatchedAppliedConfig with nil dst carried workspace fields: %+v", nilDst.AppliedConfig)
+	}
+}
+
+// TestProjectWorkspaceMigration_AgentPatchInTxClaimGuard injects an active
+// workspace migration claim AFTER applyAgentUpdate's fast-fail check (inside
+// the write transaction hook) so the in-transaction row-locked guard is
+// exercised directly and cannot be masked by the fast-fail path.
+func TestProjectWorkspaceMigration_AgentPatchInTxClaimGuard(t *testing.T) {
+	ctx := context.Background()
+	var projID string
+	var seeded bool
+	srv, rawStore, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnWithTx: func(txCtx context.Context, fn func(tx store.Store) error) error {
+				if !seeded && projID != "" {
+					seeded = true
+					if err := inner.CreateProjectWorkspaceMigration(txCtx, &store.ProjectWorkspaceMigration{
+						ProjectID:     projID,
+						FromMode:      string(store.SharingModeSharedPlain),
+						ToMode:        string(store.SharingModeClonePerAgent),
+						GitRemote:     "https://github.com/org/repo",
+						DefaultBranch: "main",
+						PreserveAs:    "orig-workspace",
+						State:         store.WorkspaceMigrationStateMoving,
+						Step:          store.WorkspaceMigrationStateMoving,
+					}); err != nil {
+						return err
+					}
+				}
+				return inner.WithTx(txCtx, fn)
+			},
+		}
+	})
+
+	proj := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "InTx Patch Guard Project",
+		Slug: "intx-patch-guard-project",
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := rawStore.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	projID = proj.ID
+
+	ag := &store.Agent{
+		ID:          uuid.New().String(),
+		Slug:        "ag-intx-patch",
+		Name:        "ag-intx-patch",
+		ProjectID:   proj.ID,
+		Phase:       string(state.PhaseStopped),
+		TaskSummary: "original-summary",
+	}
+	if err := rawStore.CreateAgent(ctx, ag); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+
+	// Arm the hook so no claim exists during the handler's fast-fail check,
+	// then OnWithTx inserts the active claim right before the write transaction.
+	fault.Arm()
+	rec := doRequest(t, srv, http.MethodPatch, "/api/v1/agents/"+ag.ID, map[string]any{
+		"taskSummary": "mutated-during-claim",
+	})
+	fault.Disarm()
+
+	if !seeded {
+		t.Fatalf("expected OnWithTx hook to fire after fast-fail check")
+	}
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("PATCH /agents/{id} with claim injected before tx: status=%d, want 409 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var apiErrResp struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &apiErrResp); err != nil || apiErrResp.Error.Code != "workspace_migration_in_progress" {
+		t.Fatalf("PATCH /agents/{id} error code = %q (err=%v, body=%s), want workspace_migration_in_progress", apiErrResp.Error.Code, err, rec.Body.String())
+	}
+	got, err := rawStore.GetAgent(ctx, ag.ID)
+	if err != nil {
+		t.Fatalf("GetAgent after rolled-back PATCH: %v", err)
+	}
+	if got.TaskSummary != "original-summary" {
+		t.Fatalf("agent TaskSummary = %q, want %q (write should have rolled back)", got.TaskSummary, "original-summary")
 	}
 }

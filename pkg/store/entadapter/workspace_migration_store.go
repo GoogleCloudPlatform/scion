@@ -459,7 +459,7 @@ func (s *ProjectWorkspaceMigrationStore) CommitProjectWorkspaceMigration(ctx con
 			if cfg == nil {
 				cfg = &store.AgentAppliedConfig{}
 			}
-			native := cfg.NativeCloudRun
+			native := rowNativeCloudRun(a.AppliedConfig)
 			cfg.Workspace = ""
 			cfg.Branch = ""
 			if in.AgentGitClone != nil {

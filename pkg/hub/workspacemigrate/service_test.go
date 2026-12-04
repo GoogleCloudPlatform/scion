@@ -763,3 +763,32 @@ func TestService_FailedDeletionDetailAndProjectSlugChangeRecheck(t *testing.T) {
 		t.Fatalf("workspace moved despite slug change: %v", statErr)
 	}
 }
+
+// TestClassifyAgents_InFlightStartClaimAndLaunchAreTransitioning verifies that
+// agents with an active start claim or in-flight async launch are classified as
+// transitioning even if their phase already reports running or stopped.
+func TestClassifyAgents_InFlightStartClaimAndLaunchAreTransitioning(t *testing.T) {
+	allow := map[string]bool{"docker": true}
+	cls := classifyAgents([]store.Agent{
+		{
+			ID:           "a-claim",
+			Slug:         "ag-claim",
+			Phase:        string(state.PhaseRunning),
+			Runtime:      "docker",
+			StartClaimID: "claim-123",
+		},
+		{
+			ID:          "a-launch",
+			Slug:        "ag-launch",
+			Phase:       string(state.PhaseCreated),
+			Runtime:     "docker",
+			LaunchState: "active",
+		},
+	}, allow)
+	if len(cls.transitioning) != 2 || cls.transitioning[0] != "ag-claim" || cls.transitioning[1] != "ag-launch" {
+		t.Fatalf("transitioning = %v, want [ag-claim ag-launch]", cls.transitioning)
+	}
+	if len(cls.running) != 0 {
+		t.Fatalf("running = %v, want empty", cls.running)
+	}
+}
