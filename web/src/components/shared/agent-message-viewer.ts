@@ -837,6 +837,11 @@ export class ScionAgentMessageViewer extends LitElement {
     const text = this.composeText.trim();
     if (!text || this.sending) return;
 
+    if (!this.agentId) {
+      this.sendError = 'Agent ID is required to send a message.';
+      return;
+    }
+
     this.sending = true;
     this.sendError = null;
 

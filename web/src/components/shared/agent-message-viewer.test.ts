@@ -604,4 +604,22 @@ describe('scion-agent-message-viewer compose send payload', () => {
     expect(body.structured_message).toEqual({ msg: 'ping agent' });
     expect('plain' in body.structured_message).toBe(false);
   });
+
+  it('refuses to send and surfaces an error when agentId is empty', async () => {
+    const el: AnyEl = document.createElement('scion-agent-message-viewer');
+    el.canSend = true;
+    document.body.appendChild(el);
+    await el.updateComplete;
+    apiFetchMock.mockClear();
+
+    el.composeText = 'ping without agent';
+    await el.handleSend();
+
+    const postCall = apiFetchMock.mock.calls.find(
+      ([, init]: [string, RequestInit?]) => init?.method === 'POST'
+    );
+    expect(postCall).toBeUndefined();
+    expect(el.sendError).toBe('Agent ID is required to send a message.');
+    expect(el.sending).toBe(false);
+  });
 });
