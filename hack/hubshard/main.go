@@ -167,6 +167,20 @@ func run(args []string, stdout io.Writer) error {
 	if *locate != (flags.NArg() > 0) {
 		return fmt.Errorf("test name arguments go with -locate, and -locate needs at least one")
 	}
+	if *locate {
+		nonEmpty := 0
+		for _, arg := range flags.Args() {
+			if strings.TrimSpace(arg) != "" {
+				nonEmpty++
+			}
+		}
+		if nonEmpty == 0 {
+			return fmt.Errorf("test name arguments go with -locate, and -locate needs at least one")
+		}
+		if nonEmpty < flags.NArg() {
+			return fmt.Errorf("-locate: empty test name argument")
+		}
+	}
 	if *n < 1 {
 		return fmt.Errorf("-n must be at least 1")
 	}

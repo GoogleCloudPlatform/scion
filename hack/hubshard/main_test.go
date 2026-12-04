@@ -545,6 +545,44 @@ func TestListSkipLocate(t *testing.T) {
 	}
 }
 
+func TestLocateArgValidation(t *testing.T) {
+	// Point -dir and -root at nonexistent paths to prove validation fails
+	// fast before walking the repository or parsing any test files.
+	base := []string{"-root", "/nonexistent", "-dir", "/nonexistent"}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"no args", []string{"-locate"}, "-locate needs at least one"},
+		{"flag before locate", []string{"-tags", "no_sqlite", "-locate"}, "-locate needs at least one"},
+		{"flag after locate", []string{"-locate", "-tags", "no_sqlite"}, "-locate needs at least one"},
+		{"double dash no args", []string{"-locate", "--"}, "-locate needs at least one"},
+		{"single empty string", []string{"-locate", ""}, "-locate needs at least one"},
+		{"multiple empty strings", []string{"-locate", "", ""}, "-locate needs at least one"},
+		{"whitespace only", []string{"-locate", "   \t "}, "-locate needs at least one"},
+		{"empty before valid", []string{"-locate", "", "TestA"}, "empty test name argument"},
+		{"empty after valid", []string{"-locate", "TestA", ""}, "empty test name argument"},
+		{"whitespace with valid", []string{"-locate", "TestA", "  "}, "empty test name argument"},
+		{"positional without locate", []string{"TestA"}, "test name arguments go with -locate"},
+		{"exclusive mode still wins", []string{"-locate", "-shards"}, "are exclusive"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			err := run(append(append([]string(nil), base...), tc.args...), &out)
+			if err == nil {
+				t.Fatalf("run(%v) succeeded, want error containing %q", tc.args, tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("run(%v) err = %q, want substring %q", tc.args, err.Error(), tc.want)
+			}
+			if out.Len() != 0 {
+				t.Errorf("run(%v) stdout = %q, want empty", tc.args, out.String())
+			}
+		})
+	}
+}
+
 func TestTopLevelRunRegex(t *testing.T) {
 	for in, want := range map[string]string{
 		"^TestA$/subtest":              "^TestA$",
