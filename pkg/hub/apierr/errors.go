@@ -91,19 +91,19 @@ const (
 	// ErrCodeBrokerOnline is returned (409) when a broker re-registration
 	// matches an existing broker that is currently online and force was not
 	// set. Details carry brokerId, brokerName, and status.
-	ErrCodeBrokerOnline          = "broker_online"
+	ErrCodeBrokerOnline                 = "broker_online"
 	ErrCodeVersionConflict              = "version_conflict"
 	ErrCodeWorkspaceMigrationInProgress = "workspace_migration_in_progress"
-	ErrCodeTemplateConflict      = "template_conflict"       // 409: a template commit lost its compare-and-swap (ptone/scion#4221)
-	ErrCodeHarnessConfigConflict = "harness_config_conflict" // 409: a harness-config commit lost its compare-and-swap (ptone/scion#4219)
-	ErrCodeProtectedAnnotation   = "protected_annotation"    // 409: PATCH attempted to add, change or remove a protected annotation prefix (ptone/scion#8090)
-	ErrCodeUnprocessable         = "unprocessable"
-	ErrCodeRateLimited           = "rate_limited"
-	ErrCodeInternalError         = "internal_error"
-	ErrCodeRuntimeError          = "runtime_error"
-	ErrCodeUnavailable           = "unavailable"
-	ErrCodeNoRuntimeBroker       = "no_runtime_broker"
-	ErrCodeRuntimeBrokerUnavail  = "runtime_broker_unavailable"
+	ErrCodeTemplateConflict             = "template_conflict"       // 409: a template commit lost its compare-and-swap (ptone/scion#4221)
+	ErrCodeHarnessConfigConflict        = "harness_config_conflict" // 409: a harness-config commit lost its compare-and-swap (ptone/scion#4219)
+	ErrCodeProtectedAnnotation          = "protected_annotation"    // 409: PATCH attempted to add, change or remove a protected annotation prefix (ptone/scion#8090)
+	ErrCodeUnprocessable                = "unprocessable"
+	ErrCodeRateLimited                  = "rate_limited"
+	ErrCodeInternalError                = "internal_error"
+	ErrCodeRuntimeError                 = "runtime_error"
+	ErrCodeUnavailable                  = "unavailable"
+	ErrCodeNoRuntimeBroker              = "no_runtime_broker"
+	ErrCodeRuntimeBrokerUnavail         = "runtime_broker_unavailable"
 	// ErrCodeRuntimeBrokerNotFound reports an explicitly requested runtime
 	// broker (by ID, name or slug) that does not exist at all, as opposed to
 	// one that exists but is offline/unreachable (runtime_broker_unavailable).
