@@ -606,6 +606,9 @@ func TestTIWebIAP_TransportIdentityInvariant(t *testing.T) {
 		"resolveNFSSharedDir layout",
 		"resolveOutboundRouting messaging",
 		"resolveSecrets d.secretBackend",
+		// The project storage layout authority (pkg/projectfs), not a user or
+		// transport resolver.
+		"resolveWorkspaceMigrationPaths sdLayout",
 		// The rule_proposals settings document's defaults/bounds check
 		// (opsettings.RuleProposalsSettings.Resolve), not a user or
 		// transport resolver.

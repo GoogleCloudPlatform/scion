@@ -40,9 +40,9 @@ type failMoveMover struct {
 	moveErr error
 }
 
-func (m *failMoveMover) Move(ctx context.Context, paths workspacemigrate.Paths) error {
+func (m *failMoveMover) Move(ctx context.Context, paths workspacemigrate.Paths) (bool, error) {
 	if m.moveErr != nil {
-		return m.moveErr
+		return false, m.moveErr
 	}
 	return m.OSMover.Move(ctx, paths)
 }
@@ -213,7 +213,8 @@ func TestProjectWorkspaceMigration_FullFlowAndGuards(t *testing.T) {
 			latestResp.Migration.State, latestResp.Migration.ErrorCode, latestResp.Migration.ErrorDetail)
 	}
 
-	// Verify moved files, project fields, and rewritten agents.
+	// Verify moved files, project fields (git_remote, labels, sharedDirs), and
+	// rewritten agents (including clone URL and branch).
 	destFile := filepath.Join(shareRoot, "projects", proj.ID, "shared-dirs", "orig-workspace", "notes.md")
 	gotBytes, err := os.ReadFile(destFile)
 	if err != nil || string(gotBytes) != "important workspace data" {
@@ -226,7 +227,16 @@ func TestProjectWorkspaceMigration_FullFlowAndGuards(t *testing.T) {
 	if migratedProj.SharingMode() != store.SharingModeClonePerAgent {
 		t.Fatalf("SharingMode = %q, want clone-per-agent", migratedProj.SharingMode())
 	}
-	if len(migratedProj.SharedDirs) != 1 || migratedProj.SharedDirs[0].Name != "orig-workspace" {
+	if migratedProj.GitRemote != "github.com/org/repo" {
+		t.Fatalf("GitRemote = %q, want github.com/org/repo", migratedProj.GitRemote)
+	}
+	if migratedProj.Labels[store.LabelWorkspaceMode] != store.WorkspaceModePerAgent ||
+		migratedProj.Labels[store.LabelCloneURL] != "https://github.com/org/repo.git" ||
+		migratedProj.Labels[store.LabelSourceURL] != "github.com/org/repo" ||
+		migratedProj.Labels[store.LabelDefaultBranch] != "main" {
+		t.Fatalf("migrated labels = %v", migratedProj.Labels)
+	}
+	if len(migratedProj.SharedDirs) != 1 || migratedProj.SharedDirs[0].Name != "orig-workspace" || migratedProj.SharedDirs[0].ReadOnly {
 		t.Fatalf("SharedDirs = %+v", migratedProj.SharedDirs)
 	}
 	for _, id := range []string{agStopped.ID, agRunning.ID} {
@@ -234,8 +244,142 @@ func TestProjectWorkspaceMigration_FullFlowAndGuards(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetAgent %s: %v", id, err)
 		}
-		if ag.AppliedConfig.Workspace != "" || ag.AppliedConfig.GitClone == nil {
+		if ag.AppliedConfig.Workspace != "" || ag.AppliedConfig.Branch != "" || ag.AppliedConfig.GitClone == nil ||
+			ag.AppliedConfig.GitClone.URL != "https://github.com/org/repo.git" || ag.AppliedConfig.GitClone.Branch != "main" {
 			t.Fatalf("agent %s AppliedConfig not rewritten: %+v", ag.Slug, ag.AppliedConfig)
+		}
+	}
+
+	// Stale-mode agent create straddling the commit (AppliedConfig resolved
+	// for the pre-migration shared-plain workspace) must be rejected with
+	// ErrVersionConflict and must not persist a shared-plain agent.
+	staleAgentID := uuid.New().String()
+	staleCreateErr := srv.commitAgentCreate(ctx, agentCreateWrite{
+		Agent: &store.Agent{
+			ID:        staleAgentID,
+			Slug:      "stale-shared-ag",
+			Name:      "stale-shared-ag",
+			ProjectID: proj.ID,
+			Phase:     string(state.PhaseCreated),
+			AppliedConfig: &store.AgentAppliedConfig{
+				Workspace: wsDir,
+				Image:     "scion-agent:test",
+			},
+		},
+		Slug: "stale-shared-ag",
+		Edge: &store.DelegationEdge{
+			ID:            uuid.New().String(),
+			DelegatorType: store.DelegationPrincipalUser,
+			DelegatorID:   "dev-user",
+			DelegateType:  store.DelegationPrincipalAgent,
+			ScopeType:     store.RoleScopeProject,
+			ScopeID:       proj.ID,
+			Role:          "agent-role-baseline",
+		},
+		Audit: &store.MutationAuditRecord{
+			ID:                 uuid.New().String(),
+			MutationType:       "agent.create",
+			TargetType:         "agent",
+			TargetID:           staleAgentID,
+			ActorPrincipalKind: "user",
+			ActorPrincipalID:   "dev-user",
+		},
+	})
+	if !errors.Is(staleCreateErr, store.ErrVersionConflict) {
+		t.Fatalf("stale-mode commitAgentCreate err = %v, want ErrVersionConflict", staleCreateErr)
+	}
+	if _, getErr := s.GetAgent(ctx, staleAgentID); !errors.Is(getErr, store.ErrNotFound) {
+		t.Fatalf("stale agent should not have been persisted, getErr=%v", getErr)
+	}
+
+	// Authorization table with hub.workspace_migration enabled (pinned by
+	// authzop catalog & bearer_disposition_matrix_test.go). Assert permitted
+	// cases FIRST so denials are proven to come from authz, not preflight.
+	ownerID := tid("wm-authz-owner")
+	viewerID := tid("wm-authz-viewer")
+	outsiderID := tid("wm-authz-outsider")
+	otherProjID := tid("wm-authz-other-proj")
+	createRS1Project(t, s, otherProjID, ownerID)
+	createTestUserWithRole(t, s, ownerID, ownerID+"@test.com", "Owner", store.UserRoleMember)
+	createTestUserWithRole(t, s, viewerID, viewerID+"@test.com", "Viewer", store.UserRoleMember)
+	createTestUserWithRole(t, s, outsiderID, outsiderID+"@test.com", "Outsider", store.UserRoleMember)
+	ensureHubMembership(ctx, s, ownerID)
+	ensureHubMembership(ctx, s, viewerID)
+	ensureHubMembership(ctx, s, outsiderID)
+	ownerRD, err := s.GetRoleDefinitionByName(ctx, "project-owner", store.RoleScopeProject)
+	if err != nil {
+		t.Fatalf("GetRoleDefinitionByName project-owner: %v", err)
+	}
+	viewerRD, err := s.GetRoleDefinitionByName(ctx, "project-viewer", store.RoleScopeProject)
+	if err != nil {
+		t.Fatalf("GetRoleDefinitionByName project-viewer: %v", err)
+	}
+	if _, err := s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: ownerRD.ID, PrincipalType: store.RoleBindingPrincipalUser,
+		PrincipalID: ownerID, ScopeType: store.RoleScopeProject, ScopeID: proj.ID, CreatedBy: ownerID,
+	}); err != nil {
+		t.Fatalf("bind owner: %v", err)
+	}
+	if _, err := s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: viewerRD.ID, PrincipalType: store.RoleBindingPrincipalUser,
+		PrincipalID: viewerID, ScopeType: store.RoleScopeProject, ScopeID: proj.ID, CreatedBy: ownerID,
+	}); err != nil {
+		t.Fatalf("bind viewer: %v", err)
+	}
+
+	mintUAT := func(uid string, b TokenBoundary, scopes ...string) string {
+		key, _, mErr := srv.uatService.CreateTokenWithParams(rs4MintContext(uid), CreateTokenParams{
+			UserID: uid, Name: "wm-uat-" + tid("k"), Boundary: b, Scopes: scopes,
+		})
+		if mErr != nil {
+			t.Fatalf("CreateTokenWithParams(%s): %v", uid, mErr)
+		}
+		return key
+	}
+	ownerProjUpdateTok := mintUAT(ownerID, projectBoundary(proj.ID), "project:update")
+	ownerHubUpdateTok := mintUAT(ownerID, hubBoundary(), "project:update")
+	ownerProjReadOnlyTok := mintUAT(ownerID, projectBoundary(proj.ID), "project:read")
+	ownerHubReadOnlyTok := mintUAT(ownerID, hubBoundary(), "project:read")
+	ownerWrongProjTok := mintUAT(ownerID, projectBoundary(otherProjID), "project:update")
+	viewerProjUpdateTok := mintUAT(viewerID, projectBoundary(proj.ID), "project:update")
+	outsiderHubUpdateTok := mintUAT(outsiderID, hubBoundary(), "project:update")
+	agentJWT, _, err := srv.agentTokenService.SignAgentToken(AgentTokenGrant{
+		AgentID: agStopped.ID, ProjectID: proj.ID, Scopes: ScopesForRole(AgentRoleFull),
+	}, "")
+	if err != nil {
+		t.Fatalf("SignAgentToken: %v", err)
+	}
+
+	dryBody := map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+		"dryRun":     true,
+	}
+	authzCases := []struct {
+		name       string
+		token      string
+		wantPost   int
+		wantLatest int
+	}{
+		// Permitted cases first (proves route is live and reachable).
+		{"owner project-boundary UAT with project:update", ownerProjUpdateTok, http.StatusOK, http.StatusOK},
+		{"owner hub-boundary UAT with project:update", ownerHubUpdateTok, http.StatusOK, http.StatusOK},
+		// Denied cases.
+		{"owner project-boundary UAT without project:update", ownerProjReadOnlyTok, http.StatusForbidden, http.StatusForbidden},
+		{"owner hub-boundary UAT without project:update", ownerHubReadOnlyTok, http.StatusForbidden, http.StatusForbidden},
+		{"owner project-boundary UAT for wrong project", ownerWrongProjTok, http.StatusForbidden, http.StatusForbidden},
+		{"project-viewer lacking project.update", viewerProjUpdateTok, http.StatusForbidden, http.StatusForbidden},
+		{"non-member user", outsiderHubUpdateTok, http.StatusForbidden, http.StatusForbidden},
+		{"agent JWT", agentJWT, http.StatusForbidden, http.StatusForbidden},
+	}
+	for _, tc := range authzCases {
+		rPost := doRequestWithToken(t, srv, tc.token, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", dryBody)
+		if rPost.Code != tc.wantPost {
+			t.Fatalf("authz POST %s: status=%d, want %d (body=%s)", tc.name, rPost.Code, tc.wantPost, rPost.Body.String())
+		}
+		rGet := doRequestWithToken(t, srv, tc.token, http.MethodGet, "/api/v1/projects/"+proj.ID+"/workspace-migrations/latest", nil)
+		if rGet.Code != tc.wantLatest {
+			t.Fatalf("authz GET latest %s: status=%d, want %d (body=%s)", tc.name, rGet.Code, tc.wantLatest, rGet.Body.String())
 		}
 	}
 
