@@ -1324,4 +1324,53 @@ describe('artifact page: graphical review editor experiment', () => {
     expect(dangerAlert).not.toBeNull();
     expect(dangerAlert!.textContent).toContain('plan.md (line 1)');
   });
+
+  it('recomputes revert offsets when graphical flush() returns unflushed marks before an out-of-mark edit (#7506)', async () => {
+    const base = 'Line one.\nLine two.\nLine three.\n';
+    mockFetch(base);
+    const el = await mount(true);
+    await startReview(el);
+    const editor = $<FakeReviewEditor>(el, 'scion-review-editor')!;
+
+    // Initial state has two out-of-mark edits on lines 2 and 3.
+    const broken = 'Line one.\nLine TWO.\nLine THREE.\n';
+    editor.dispatchEvent(
+      new CustomEvent('review-change', {
+        detail: { text: broken, blur: false },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await settle(el);
+    expect(editor.outOfMarkEdits).toHaveLength(2);
+    const staleFirstEdit = editor.outOfMarkEdits[0];
+
+    // User types a tracked insertion on line 1 (shifting line 2 and 3 offsets by +11),
+    // then immediately clicks single-span Revert before review-change fires.
+    editor.next = '{++note ++}Line one.\nLine TWO.\nLine THREE.\n';
+    editor.dispatchEvent(
+      new CustomEvent('review-revert-unmarked', {
+        detail: { edit: staleFirstEdit, index: 0 },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await settle(el);
+
+    expect((el as unknown as { reviewText: string }).reviewText).toBe(
+      '{++note ++}Line one.\nLine two.\nLine THREE.\n'
+    );
+    expect($(el, '.oom-counter')!.textContent).toBe('1 of 1');
+
+    // User types another tracked insertion before clicking "Revert all out-of-mark edits"
+    // prior to review-change firing.
+    editor.next = '{++note ++}Line one.{>>ok<<}\nLine two.\nLine THREE.\n';
+    $(el, '.oom-revert-all-btn')!.click();
+    await settle(el);
+
+    expect($(el, 'sl-alert.oom-alert')).toBeNull();
+    expect((el as unknown as { reviewText: string }).reviewText).toBe(
+      '{++note ++}Line one.{>>ok<<}\nLine two.\nLine three.\n'
+    );
+  });
 });

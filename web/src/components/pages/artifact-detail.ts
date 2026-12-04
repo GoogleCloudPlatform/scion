@@ -4865,9 +4865,37 @@ export class ScionPageArtifactDetail extends LitElement {
 
   /** Reverts a single out-of-mark edit while preserving all marks and comments. */
   private revertSingleOutOfMarkEdit(edit: OutOfMarkEdit): void {
+    const before = this.reviewText;
     if (this.reviewGraphical && this.reviewView === 'graphical' && !this.takeGraphicalText())
       return;
-    const next = revertOutOfMarkEdit(this.reviewText, edit);
+    let target: OutOfMarkEdit | undefined = edit;
+    if (this.reviewText !== before) {
+      const freshEdits = findOutOfMarkEdits(this.reviewText, this.reviewBaseline);
+      target =
+        freshEdits.find(
+          (e) =>
+            e.cleanFrom === edit.cleanFrom &&
+            e.cleanTo === edit.cleanTo &&
+            e.kind === edit.kind &&
+            e.expected === edit.expected &&
+            e.actual === edit.actual
+        ) ??
+        freshEdits.find(
+          (e) => e.kind === edit.kind && e.expected === edit.expected && e.actual === edit.actual
+        );
+      if (!target) {
+        this.reviewPreview = this.reviewText;
+        if (this.reviewGraphical) this.refreshReviewSize(this.reviewText);
+        this.draftController?.notifyChange();
+        if (freshEdits.length === 0) {
+          this.activeOutOfMarkIndex = 0;
+        } else if (this.activeOutOfMarkIndex >= freshEdits.length) {
+          this.activeOutOfMarkIndex = freshEdits.length - 1;
+        }
+        return;
+      }
+    }
+    const next = revertOutOfMarkEdit(this.reviewText, target);
     this.reviewText = next;
     this.reviewPreview = next;
     if (this.reviewGraphical) this.refreshReviewSize(next);
@@ -4883,9 +4911,15 @@ export class ScionPageArtifactDetail extends LitElement {
   /** Reverts all out-of-mark edits at once while preserving all marks and comments. */
   private revertAllOutOfMark(edits: readonly OutOfMarkEdit[]): void {
     if (edits.length === 0) return;
+    const before = this.reviewText;
     if (this.reviewGraphical && this.reviewView === 'graphical' && !this.takeGraphicalText())
       return;
-    const next = revertAllOutOfMarkEdits(this.reviewText, edits);
+    const freshEdits =
+      this.reviewText !== before ? findOutOfMarkEdits(this.reviewText, this.reviewBaseline) : edits;
+    const next =
+      freshEdits.length > 0
+        ? revertAllOutOfMarkEdits(this.reviewText, freshEdits)
+        : this.reviewText;
     this.reviewText = next;
     this.reviewPreview = next;
     if (this.reviewGraphical) this.refreshReviewSize(next);

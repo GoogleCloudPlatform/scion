@@ -67,6 +67,11 @@ interface CleanPiece {
   cleanEnd: number;
   srcStart: number;
   srcEnd: number;
+  /** Outer segment bounds in `review` (outside CriticMarkup delimiters for marks). */
+  segStart: number;
+  segEnd: number;
+  /** True when this piece comes from inside a CriticMarkup mark delimiter. */
+  isMark: boolean;
   /** Per-clean-char start offset in `review` (length = cleanLen + 1) when not 1:1. */
   charMap: number[] | null;
 }
@@ -95,15 +100,18 @@ function buildCleanMap(review: string): { clean: string; pieces: CleanPiece[] } 
   for (const seg of parseCritic(review)) {
     let srcStart: number;
     let srcEnd: number;
+    let isMark = false;
     if (seg.kind === 'text') {
       srcStart = seg.start;
       srcEnd = seg.end;
     } else if (seg.kind === 'highlight' || seg.kind === 'deletion') {
       srcStart = seg.start + 3;
       srcEnd = seg.end - 3;
+      isMark = true;
     } else if (seg.kind === 'substitution') {
       srcStart = seg.start + 3;
       srcEnd = srcStart + seg.text.length;
+      isMark = true;
     } else {
       continue;
     }
@@ -122,6 +130,9 @@ function buildCleanMap(review: string): { clean: string; pieces: CleanPiece[] } 
       cleanEnd: cleanPos + norm.length,
       srcStart,
       srcEnd,
+      segStart: seg.start,
+      segEnd: seg.end,
+      isMark,
       charMap,
     });
     clean += norm;
@@ -364,15 +375,22 @@ function buildRevertPatches(
   reviewLength: number
 ): { sourceFrom: number; sourceTo: number; patches: SourcePatch[] } {
   if (cleanFrom === cleanTo) {
-    // Pure deletion in the review: insert `expected` at the exact source position.
+    // Pure deletion in the review: insert `expected` at the exact source position,
+    // staying outside adjacent CriticMarkup mark delimiters at piece boundaries.
     let at = reviewLength;
     for (const p of pieces) {
       if (cleanFrom >= p.cleanStart && cleanFrom <= p.cleanEnd) {
-        at = pieceCleanToSrc(p, cleanFrom);
+        if (p.isMark && cleanFrom === p.cleanStart) {
+          at = p.segStart;
+        } else if (p.isMark && cleanFrom === p.cleanEnd) {
+          at = p.segEnd;
+        } else {
+          at = pieceCleanToSrc(p, cleanFrom);
+        }
         break;
       }
       if (cleanFrom < p.cleanStart) {
-        at = p.srcStart;
+        at = p.isMark ? p.segStart : p.srcStart;
         break;
       }
     }
@@ -428,6 +446,8 @@ export function findOutOfMarkEdits(review: string, baseline: string): OutOfMarkE
   if (clean === normBase) return [];
 
   const hunks = diffCleanStrings(normBase, clean);
+  let cursorOffset = 0;
+  let cursorLine = 1;
   return hunks.map((h, idx) => {
     const expected = normBase.slice(h.aFrom, h.aTo);
     const actual = clean.slice(h.bFrom, h.bTo);
@@ -440,6 +460,16 @@ export function findOutOfMarkEdits(review: string, baseline: string): OutOfMarkE
       expected,
       review.length
     );
+    const clampedFrom = Math.min(sourceFrom, review.length);
+    if (clampedFrom < cursorOffset) {
+      cursorLine = lineAtOffset(review, clampedFrom);
+      cursorOffset = clampedFrom;
+    } else {
+      for (let i = cursorOffset; i < clampedFrom; i++) {
+        if (review[i] === '\n') cursorLine++;
+      }
+      cursorOffset = clampedFrom;
+    }
     return {
       id: `oom-${idx}-${sourceFrom}-${sourceTo}`,
       kind,
@@ -447,7 +477,7 @@ export function findOutOfMarkEdits(review: string, baseline: string): OutOfMarkE
       sourceTo,
       cleanFrom: h.bFrom,
       cleanTo: h.bTo,
-      line: lineAtOffset(review, sourceFrom),
+      line: cursorLine,
       expected,
       actual,
       patches,

@@ -15,7 +15,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { countCritic, onlyMarksChanged } from './critic.js';
+import { countCritic, onlyMarksChanged, projectCritic } from './critic.js';
 import {
   findOutOfMarkEdits,
   revertAllOutOfMarkEdits,
@@ -118,5 +118,78 @@ describe('critic-unmarked (#7506)', () => {
     const reverted = revertAllOutOfMarkEdits(review, edits);
     expect(reverted).toBe('Start {--old--} end.\n');
     expect(onlyMarksChanged(reverted, base)).toBe(true);
+  });
+
+  it('keeps pure deletions immediately after deletion, substitution, and highlight marks outside delimiters', () => {
+    const base = 'foo bar';
+
+    // Immediately after {--...--}
+    const delReview = '{--foo--}bar';
+    const delEdits = findOutOfMarkEdits(delReview, base);
+    expect(delEdits).toHaveLength(1);
+    const delReverted = revertOutOfMarkEdit(delReview, delEdits[0]);
+    expect(delReverted).toBe('{--foo--} bar');
+    expect(onlyMarksChanged(delReverted, base)).toBe(true);
+    expect(projectCritic(delReverted, 'accept')).toBe(' bar');
+
+    // Immediately after {~~...~>...~~}
+    const subReview = '{~~foo~>FOO~~}bar';
+    const subEdits = findOutOfMarkEdits(subReview, base);
+    expect(subEdits).toHaveLength(1);
+    const subReverted = revertOutOfMarkEdit(subReview, subEdits[0]);
+    expect(subReverted).toBe('{~~foo~>FOO~~} bar');
+    expect(onlyMarksChanged(subReverted, base)).toBe(true);
+    expect(projectCritic(subReverted, 'accept')).toBe('FOO bar');
+
+    // Immediately after {==...==}
+    const hiReview = '{==foo==}bar';
+    const hiEdits = findOutOfMarkEdits(hiReview, base);
+    expect(hiEdits).toHaveLength(1);
+    const hiReverted = revertOutOfMarkEdit(hiReview, hiEdits[0]);
+    expect(hiReverted).toBe('{==foo==} bar');
+    expect(onlyMarksChanged(hiReverted, base)).toBe(true);
+    expect(projectCritic(hiReverted, 'accept')).toBe('foo bar');
+  });
+
+  it('keeps pure deletions immediately before deletion, substitution, and highlight marks outside delimiters', () => {
+    const base = 'foo bar';
+
+    // Immediately before {--...--}
+    const delReview = '{--bar--}';
+    const delEdits = findOutOfMarkEdits(delReview, base);
+    expect(delEdits).toHaveLength(1);
+    const delReverted = revertOutOfMarkEdit(delReview, delEdits[0]);
+    expect(delReverted).toBe('foo {--bar--}');
+    expect(onlyMarksChanged(delReverted, base)).toBe(true);
+    expect(projectCritic(delReverted, 'accept')).toBe('foo ');
+
+    // Immediately before {~~...~>...~~}
+    const subReview = '{~~bar~>BAR~~}';
+    const subEdits = findOutOfMarkEdits(subReview, base);
+    expect(subEdits).toHaveLength(1);
+    const subReverted = revertOutOfMarkEdit(subReview, subEdits[0]);
+    expect(subReverted).toBe('foo {~~bar~>BAR~~}');
+    expect(onlyMarksChanged(subReverted, base)).toBe(true);
+    expect(projectCritic(subReverted, 'accept')).toBe('foo BAR');
+
+    // Immediately before {==...==}
+    const hiReview = '{==bar==}';
+    const hiEdits = findOutOfMarkEdits(hiReview, base);
+    expect(hiEdits).toHaveLength(1);
+    const hiReverted = revertOutOfMarkEdit(hiReview, hiEdits[0]);
+    expect(hiReverted).toBe('foo {==bar==}');
+    expect(onlyMarksChanged(hiReverted, base)).toBe(true);
+    expect(projectCritic(hiReverted, 'accept')).toBe('foo bar');
+  });
+
+  it('keeps pure deletions between two adjacent marks outside both delimiters', () => {
+    const base = 'foo bar';
+    const review = '{--foo--}{~~bar~>BAR~~}';
+    const edits = findOutOfMarkEdits(review, base);
+    expect(edits).toHaveLength(1);
+    const reverted = revertOutOfMarkEdit(review, edits[0]);
+    expect(reverted).toBe('{--foo--} {~~bar~>BAR~~}');
+    expect(onlyMarksChanged(reverted, base)).toBe(true);
+    expect(projectCritic(reverted, 'accept')).toBe(' BAR');
   });
 });

@@ -187,7 +187,7 @@ export class ScionCodeEditor extends LitElement {
 
   @state() private loading = true;
   @state() private error: string | null = null;
-  @state() private flagTops: number[] = [];
+  @state() private flagTops: Array<number | null> = [];
   @state() private openOomIndex: number | null = null;
 
   private editorView: EditorView | null = null;
@@ -198,8 +198,20 @@ export class ScionCodeEditor extends LitElement {
   private highlightCompartment: Compartment | null = null;
   /** Cached CodeMirror view module for building decorations synchronously after load. */
   private cmViewMod: typeof CMView | null = null;
+  /** Cached CaretWidget subclass for deletion-point decorations. */
+  private caretWidgetCtor: (new (active: boolean) => CMView.WidgetType) | null = null;
+  /** Scroll container (.cm-scroller) currently observed for flag alignment. */
+  private scrollTarget: HTMLElement | null = null;
+  /** Pending animation frame for post-scroll flag re-measurement. */
+  private measureRaf: number | null = null;
   /** Bumped per language request; only the latest request may apply. */
   private languageRequest = 0;
+
+  private readonly handleEditorScroll = (): void => {
+    if (this.outOfMarkEdits.length > 0) {
+      this.measureFlagTops();
+    }
+  };
 
   static override styles = css`
     :host {
@@ -237,6 +249,10 @@ export class ScionCodeEditor extends LitElement {
       vertical-align: text-bottom;
       border-left: 2px solid var(--sl-color-danger-600, #dc2626);
       margin: 0 1px;
+    }
+
+    .editor-container .cm-oom-caret-active {
+      border-left-width: 3px;
     }
 
     .oom-margin {
@@ -425,10 +441,30 @@ export class ScionCodeEditor extends LitElement {
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     this.languageRequest++;
+    this.detachScrollListener();
     if (this.editorView) {
       this.editorView.destroy();
       this.editorView = null;
     }
+  }
+
+  private detachScrollListener(): void {
+    if (this.scrollTarget) {
+      this.scrollTarget.removeEventListener('scroll', this.handleEditorScroll);
+      this.scrollTarget = null;
+    }
+    if (this.measureRaf !== null) {
+      cancelAnimationFrame(this.measureRaf);
+      this.measureRaf = null;
+    }
+  }
+
+  private scheduleMeasureFlagTops(): void {
+    if (this.measureRaf !== null) return;
+    this.measureRaf = requestAnimationFrame(() => {
+      this.measureRaf = null;
+      this.measureFlagTops();
+    });
   }
 
   override updated(changed: Map<string, unknown>): void {
@@ -457,6 +493,17 @@ export class ScionCodeEditor extends LitElement {
         this.openOomIndex = null;
       }
       this.syncOutOfMarkDecorations();
+    }
+    if (this.openOomIndex !== null) {
+      const popup = this.shadowRoot?.querySelector('sl-popup.oom-popup') as
+        | (HTMLElement & { anchor?: Element | string })
+        | null;
+      const anchor = this.shadowRoot?.querySelector(
+        `.oom-flag[data-flag-index="${this.openOomIndex}"]`
+      );
+      if (popup && anchor && popup.anchor !== anchor) {
+        popup.anchor = anchor;
+      }
     }
   }
 
@@ -513,12 +560,35 @@ export class ScionCodeEditor extends LitElement {
       scrollIntoView: true,
     });
     view.focus();
+    this.measureFlagTops();
+    this.scheduleMeasureFlagTops();
+  }
+
+  private getCaretWidgetCtor(cmView: typeof CMView): new (active: boolean) => CMView.WidgetType {
+    if (!this.caretWidgetCtor) {
+      this.caretWidgetCtor = class CaretWidget extends cmView.WidgetType {
+        constructor(private readonly active: boolean) {
+          super();
+        }
+        override eq(other: CMView.WidgetType): boolean {
+          return other instanceof CaretWidget && other.active === this.active;
+        }
+        override toDOM(): HTMLElement {
+          const el = document.createElement('span');
+          el.className = this.active ? 'cm-oom-caret cm-oom-caret-active' : 'cm-oom-caret';
+          el.setAttribute('aria-hidden', 'true');
+          return el;
+        }
+      };
+    }
+    return this.caretWidgetCtor;
   }
 
   private buildOutOfMarkExtension(): Extension {
     const cmView = this.cmViewMod;
     const view = this.editorView;
     if (!cmView || !view || this.outOfMarkEdits.length === 0) return [];
+    const CaretWidget = this.getCaretWidgetCtor(cmView);
     const docLen = view.state.doc.length;
     const ranges: CMState.Range<CMView.Decoration>[] = [];
     this.outOfMarkEdits.forEach((edit, idx) => {
@@ -532,15 +602,9 @@ export class ScionCodeEditor extends LitElement {
           }).range(from, to)
         );
       } else {
-        class CaretWidget extends cmView.WidgetType {
-          override toDOM(): HTMLElement {
-            const el = document.createElement('span');
-            el.className = 'cm-oom-caret';
-            el.setAttribute('aria-hidden', 'true');
-            return el;
-          }
-        }
-        ranges.push(cmView.Decoration.widget({ widget: new CaretWidget(), side: 0 }).range(from));
+        ranges.push(
+          cmView.Decoration.widget({ widget: new CaretWidget(active), side: 0 }).range(from)
+        );
       }
     });
     const decoSet = cmView.Decoration.set(ranges, true);
@@ -563,27 +627,59 @@ export class ScionCodeEditor extends LitElement {
       return;
     }
     const view = this.editorView;
-    const tops: number[] = [];
+    const containerRect = this.shadowRoot
+      ?.querySelector('.editor-container')
+      ?.getBoundingClientRect();
+    const scroller = view?.scrollDOM ?? null;
+    const scrollerRect = scroller?.getBoundingClientRect();
+    const scrollerOffset =
+      containerRect && scrollerRect && scrollerRect.height > 0 && containerRect.height > 0
+        ? scrollerRect.top - containerRect.top
+        : 0;
+    const viewportHeight = scroller?.clientHeight || containerRect?.height || 0;
+    const scrollTop = scroller?.scrollTop ?? 0;
+
+    const tops: Array<number | null> = [];
     let prevBottom = -Infinity;
     for (let i = 0; i < count; i++) {
       const edit = this.outOfMarkEdits[i];
-      let y = i * 32 + 8;
+      let y: number | null = i * 32 + 8;
       if (view) {
         try {
           const pos = Math.max(0, Math.min(edit.sourceFrom, view.state.doc.length));
           const block = view.lineBlockAt(pos);
-          if (block.top > 0 || block.height > 0) {
-            y = Math.max(4, Math.round(block.top + 4));
+          if (block.top > 0 || block.height > 0 || scrollTop > 0) {
+            const rawY = Math.round(scrollerOffset + block.top - scrollTop + 4);
+            const aboveViewport = rawY + 28 < scrollerOffset;
+            const belowViewport = viewportHeight > 0 && rawY > scrollerOffset + viewportHeight;
+            if (aboveViewport || belowViewport) {
+              y = null;
+            } else {
+              const minY = Math.round(scrollerOffset + 4);
+              const maxY =
+                viewportHeight > 0
+                  ? Math.max(minY, Math.round(scrollerOffset + viewportHeight - 32))
+                  : Infinity;
+              y = Math.min(Math.max(minY, rawY), maxY);
+            }
           }
         } catch {
           // Keep fallback y in headless environments.
         }
       }
-      if (y < prevBottom + 4) y = prevBottom + 4;
+      if (y !== null) {
+        if (y < prevBottom + 4) y = prevBottom + 4;
+        if (viewportHeight > 0 && y > scrollerOffset + viewportHeight - 4) {
+          y = null;
+        } else {
+          prevBottom = y + 28;
+        }
+      }
       tops.push(y);
-      prevBottom = y + 28;
     }
-    this.flagTops = tops;
+    if (tops.length !== this.flagTops.length || tops.some((v, idx) => v !== this.flagTops[idx])) {
+      this.flagTops = tops;
+    }
   }
 
   private onFlagClick(index: number): void {
@@ -824,10 +920,15 @@ export class ScionCodeEditor extends LitElement {
         extensions.push(EditorView.editable.of(false));
       }
 
-      // Change listener: dispatch content-changed event
+      // Change listener: dispatch content-changed event and re-align flags on layout/viewport updates
       extensions.push(
         EditorView.updateListener.of(
-          (update: { docChanged: boolean; state: { doc: { toString(): string } } }) => {
+          (update: {
+            docChanged: boolean;
+            geometryChanged: boolean;
+            viewportChanged: boolean;
+            state: { doc: { toString(): string } };
+          }) => {
             if (update.docChanged) {
               this.dispatchEvent(
                 new CustomEvent('content-changed', {
@@ -837,11 +938,18 @@ export class ScionCodeEditor extends LitElement {
                 })
               );
             }
+            if (
+              this.outOfMarkEdits.length > 0 &&
+              (update.geometryChanged || update.viewportChanged)
+            ) {
+              this.measureFlagTops();
+            }
           }
         )
       );
 
       // Destroy previous editor if exists
+      this.detachScrollListener();
       if (this.editorView) {
         this.editorView.destroy();
       }
@@ -859,6 +967,8 @@ export class ScionCodeEditor extends LitElement {
         }),
         parent: container,
       });
+      this.scrollTarget = this.editorView.scrollDOM;
+      this.scrollTarget.addEventListener('scroll', this.handleEditorScroll, { passive: true });
       this.languageCompartment = languageCompartment;
       this.highlightCompartment = highlightCompartment;
       this.cmViewMod = cm.view;
@@ -884,8 +994,11 @@ export class ScionCodeEditor extends LitElement {
     const hasOom = this.outOfMarkEdits.length > 0;
     const openEdit =
       this.openOomIndex !== null ? (this.outOfMarkEdits[this.openOomIndex] ?? null) : null;
+    const openFlagVisible =
+      this.openOomIndex !== null &&
+      (this.openOomIndex >= this.flagTops.length || this.flagTops[this.openOomIndex] !== null);
     const openFlagAnchor =
-      this.openOomIndex !== null
+      this.openOomIndex !== null && openFlagVisible
         ? this.renderRoot.querySelector(`.oom-flag[data-flag-index="${this.openOomIndex}"]`)
         : null;
     const openSummary = openEdit ? this.oomSummary(openEdit) : null;
@@ -904,7 +1017,8 @@ export class ScionCodeEditor extends LitElement {
         ${hasOom
           ? html`<div class="oom-margin" role="region" aria-label="Out-of-mark edit flags">
               ${this.outOfMarkEdits.map((edit, idx) => {
-                const top = this.flagTops[idx] ?? idx * 32 + 8;
+                const top = idx < this.flagTops.length ? this.flagTops[idx] : idx * 32 + 8;
+                if (top === null) return nothing;
                 const active = idx === this.activeOutOfMarkIndex;
                 return html`<button
                   type="button"
@@ -921,7 +1035,7 @@ export class ScionCodeEditor extends LitElement {
             </div>`
           : nothing}
       </div>
-      ${openEdit && openSummary
+      ${openEdit && openSummary && openFlagVisible
         ? html`<sl-popup
             class="oom-popup"
             active
