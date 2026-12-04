@@ -1714,24 +1714,6 @@ func TestIdleSuspend_NonAutoWakePathsWithActiveClaimAndPreClaimMark(t *testing.T
 			},
 		},
 		{
-			name: "broadcast_direct",
-			run: func(t *testing.T, srv *Server, _ store.Store, u *store.User, _ *store.Agent, target *store.Agent) {
-				req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+target.ProjectID+"/broadcast", nil)
-				req = req.WithContext(contextWithIdentity(req.Context(), authUser(u)))
-				rec := httptest.NewRecorder()
-				sm := &messages.StructuredMessage{
-					Version:   messages.Version,
-					Timestamp: time.Now().UTC().Format(time.RFC3339),
-					Sender:    "user:" + u.ID,
-					SenderID:  u.ID,
-					Recipient: "broadcast",
-					Msg:       "broadcast msg",
-					Type:      messages.TypeInstruction,
-				}
-				srv.broadcastDirect(rec, req, target.ProjectID, sm, false, []store.Agent{*target})
-			},
-		},
-		{
 			name: "broker_inbound",
 			run: func(t *testing.T, srv *Server, _ store.Store, u *store.User, _ *store.Agent, target *store.Agent) {
 				bodyBytes, err := json.Marshal(inboundMessageRequest{

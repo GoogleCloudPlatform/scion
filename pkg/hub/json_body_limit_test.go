@@ -1144,50 +1144,6 @@ func TestJSONBodyLimits_UploadAndManifestFileCountCap(t *testing.T) {
 	})
 }
 
-func TestJSONBodyLimits_ProjectBroadcast(t *testing.T) {
-	srv, _, owner, outsider, project, _, _ := setupAgentBodyLimitFixture(t)
-	path := "/api/v1/projects/" + project.ID + "/broadcast"
-	prefix := `{"structured_message":{"version":1,"type":"instruction","msg":"`
-	suffix := `"}}`
-
-	t.Run("unauthenticated oversized gets 401 and reads 0 bytes", func(t *testing.T) {
-		body := newBodyLimitCountingReader(exactSizeJSON(t, prefix, suffix, int(apierr.DefaultMaxJSONBodyBytes)+1024))
-		rec := doRawRequestWithUser(t, srv, nil, http.MethodPost, path, body)
-		assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
-		assert.Zero(t, body.bytesRead.Load())
-	})
-
-	t.Run("unauthorized non-member oversized gets 403 and reads 0 bytes", func(t *testing.T) {
-		body := newBodyLimitCountingReader(exactSizeJSON(t, prefix, suffix, int(apierr.DefaultMaxJSONBodyBytes)+1024))
-		rec := doRawRequestWithUser(t, srv, outsider, http.MethodPost, path, body)
-		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-		assert.Zero(t, body.bytesRead.Load())
-	})
-
-	t.Run("exact 1 MiB limit passes decode", func(t *testing.T) {
-		payload := exactSizeJSON(t, prefix, suffix, int(apierr.DefaultMaxJSONBodyBytes))
-		rec := doRawRequestWithUser(t, srv, owner, http.MethodPost, path, bytes.NewReader(payload))
-		assertPassedBodyDecode(t, rec)
-		assert.NotContains(t, strings.ToLower(rec.Body.String()), "invalid request body", rec.Body.String())
-	})
-
-	t.Run("1 MiB + 1 byte returns 413 payload_too_large and stops reading", func(t *testing.T) {
-		payload := exactSizeJSON(t, prefix, suffix, int(apierr.DefaultMaxJSONBodyBytes)+1)
-		body := newBodyLimitCountingReader(payload)
-		rec := doRawRequestWithUser(t, srv, owner, http.MethodPost, path, body)
-		assertPayloadTooLarge(t, rec)
-		assert.LessOrEqual(t, body.bytesRead.Load(), apierr.DefaultMaxJSONBodyBytes+1)
-	})
-
-	t.Run("malformed JSON still returns 400 invalid_request", func(t *testing.T) {
-		rec := doRawRequestWithUser(t, srv, owner, http.MethodPost, path, strings.NewReader("{invalid"))
-		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-		var errResp ErrorResponse
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
-		assert.Equal(t, ErrCodeInvalidRequest, errResp.Error.Code)
-	})
-}
-
 // TestOptionalJSONBody_ChunkedHandlers verifies ptone/scion#5730 for the
 // optional-body workspace sync-from and broker rotate-secret handlers: chunked
 // bodies (ContentLength == -1) are decoded, empty chunked bodies are treated as

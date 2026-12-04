@@ -183,14 +183,10 @@ func TestMessageBrokerProxy_StopConcurrentSubscribeAndIdempotency(t *testing.T) 
 	}
 
 	// Concurrent subscribe / plugin-subscribe / cancel callers racing with Stop.
-	wg.Add(4)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		proxy.subscribeAgent(projectID, "agent-a")
-	}()
-	go func() {
-		defer wg.Done()
-		proxy.subscribeProjectBroadcast(projectID)
 	}()
 	go func() {
 		defer wg.Done()
@@ -207,7 +203,6 @@ func TestMessageBrokerProxy_StopConcurrentSubscribeAndIdempotency(t *testing.T) 
 	// Post-Stop calls must not leak subscriptions or panic.
 	proxy.Stop()
 	proxy.subscribeAgent(projectID, "agent-after-stop")
-	proxy.subscribeProjectBroadcast(projectID)
 	require.False(t, proxy.subscribeProjectUserMessages(projectID))
 	require.ErrorIs(t, proxy.RequestSubscription("scion.project.after.>"), eventbus.ErrEventBusClosed)
 

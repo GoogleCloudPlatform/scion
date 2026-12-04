@@ -36,17 +36,16 @@ import (
 //     dispatches a persisted store.Message row.
 func TestHoldOrDispatchCallSites(t *testing.T) {
 	nonRowDispatchExemptions := map[string]string{
-		"broker_routing.go:dispatchMarkedAgentMessage:DispatchAgentMessage":                     "marked delivery choke point around DispatchAgentMessage",
-		"broker_routing.go:dispatchWithBrokerRetry:dispatchMarkedAgentMessage":                  "primitive retry wrapper around dispatchMarkedAgentMessage",
-		"handlers_agent_messaging.go:publishBroadcastDeliveryFailed:dispatchMarkedAgentMessage": "ephemeral delivery-failure notice to sender; no store.Message row",
-		"messagebroker.go:publishDeliveryFailed:dispatchMarkedAgentMessage":                     "ephemeral delivery-failure notice to sender; no store.Message row",
-		"messagebroker.go:publishDeliveryDeferred:dispatchMarkedAgentMessage":                   "ephemeral delivery-deferred notice to sender; no store.Message row",
-		"messagebroker.go:publishDeliveryUnconfirmed:dispatchMarkedAgentMessage":                "ephemeral delivery-unconfirmed notice to sender; no store.Message row",
-		"notifications.go:dispatchToAgent:dispatchWithBrokerRetry":                              "status/inbox notification fan-out (has its own notification_sweep retry); no store.Message row",
-		"notification_sweep.go:retryDispatch:dispatchWithBrokerRetry":                           "notification fan-out retry; no store.Message row",
-		"reconcile.go:deliverMessage:dispatchMarkedAgentMessage":                                "dead code seam (ptone/scion#7949); never invoked in production",
-		"reconcile.go:execDispatchMessage:dispatchMarkedAgentMessage":                           "durable-intent replay of a cross-node message forward; the originating hub already ran holdOrDispatch (or intentionally bypassed it during hold re-drive, ptone/scion#9944)",
-		"token_budget_breach.go:sendSuspendNotices:dispatchWithBrokerRetry":                     "ephemeral hub-authored token budget exhaustion grace-period notice; no store.Message row",
+		"broker_routing.go:dispatchMarkedAgentMessage:DispatchAgentMessage":      "marked delivery choke point around DispatchAgentMessage",
+		"broker_routing.go:dispatchWithBrokerRetry:dispatchMarkedAgentMessage":   "primitive retry wrapper around dispatchMarkedAgentMessage",
+		"messagebroker.go:publishDeliveryFailed:dispatchMarkedAgentMessage":      "ephemeral delivery-failure notice to sender; no store.Message row",
+		"messagebroker.go:publishDeliveryDeferred:dispatchMarkedAgentMessage":    "ephemeral delivery-deferred notice to sender; no store.Message row",
+		"messagebroker.go:publishDeliveryUnconfirmed:dispatchMarkedAgentMessage": "ephemeral delivery-unconfirmed notice to sender; no store.Message row",
+		"notifications.go:dispatchToAgent:dispatchWithBrokerRetry":               "status/inbox notification fan-out (has its own notification_sweep retry); no store.Message row",
+		"notification_sweep.go:retryDispatch:dispatchWithBrokerRetry":            "notification fan-out retry; no store.Message row",
+		"reconcile.go:deliverMessage:dispatchMarkedAgentMessage":                 "dead code seam (ptone/scion#7949); never invoked in production",
+		"reconcile.go:execDispatchMessage:dispatchMarkedAgentMessage":            "durable-intent replay of a cross-node message forward; the originating hub already ran holdOrDispatch (or intentionally bypassed it during hold re-drive, ptone/scion#9944)",
+		"token_budget_breach.go:sendSuspendNotices:dispatchWithBrokerRetry":      "ephemeral hub-authored token budget exhaustion grace-period notice; no store.Message row",
 	}
 
 	hubDir := findHubDir(t)

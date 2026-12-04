@@ -92,11 +92,6 @@ func TestCreateMessageEnumeration(t *testing.T) {
 	// Exempt sites: intentionally do NOT set ConversationID, with reasons.
 	// -------------------------------------------------------------------
 	exempt := map[string]string{
-		// broadcastDirect: Broadcast messages are ephemeral fan-outs.
-		// Both broker paths also skip conversation resolution for broadcasts.
-		// No conversation ownership applies.
-		"handlers_agent_messaging.go:broadcastDirect": "Deferred pending group-conversation model; broadcast is one-to-many with no two-party key to derive",
-
 		// persistScheduledMessageEvent (ptone/scion#7881, Q5=a): scheduler
 		// system messages are timer/cron-originated system fires with no
 		// two-party chat conversation; ScheduledEventID records evt.ID for

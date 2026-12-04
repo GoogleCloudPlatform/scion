@@ -63,11 +63,6 @@ var effectCallSiteClassifications = []effectCallSiteEntry{
 	{file: "handlers_agent_messaging.go", function: "handleGroupMessage", symbol: "dispatchWithBrokerRetry",
 		class: "guarded", reason: "authorizeAgentMessage at handlers_agent_messaging.go:1286"},
 
-	// handlers_agent_messaging.go: broadcastDirect — guarded per-recipient
-	// at handlers_agent_messaging.go:1644.
-	{file: "handlers_agent_messaging.go", function: "broadcastDirect", symbol: "dispatchWithBrokerRetry",
-		class: "guarded", reason: "authorizeAgentMessage per-recipient at handlers_agent_messaging.go:1644"},
-
 	// message_action_dispatch.go: dispatchActionResponse — shared delivery
 	// helper for message-action responses (decisions single/set answer and
 	// dismiss, and future kinds). Every caller calls authorizeAgentMessage on
@@ -81,11 +76,6 @@ var effectCallSiteClassifications = []effectCallSiteEntry{
 	// caller's authorizeAgentMessage admitted delivery (ptone/scion#8517).
 	{file: "message_action_dispatch.go", function: "actionResponseAutoWakeItem", symbol: "dispatchWithBrokerRetry",
 		class: "guarded", reason: "built only inside dispatchActionResponse after authorizeAgentMessage admitted delivery (ptone/scion#8517)"},
-
-	// handlers_agent_messaging.go: publishBroadcastDeliveryFailed — derivative
-	// notice back to the original sender agent.
-	{file: "handlers_agent_messaging.go", function: "publishBroadcastDeliveryFailed", symbol: "dispatchMarkedAgentMessage",
-		class: "exempt", reason: "derivative: delivery-failure notice to original sender, not attacker-chosen target"},
 
 	// handlers_agent_messaging.go: processMentions — guarded at :1852.
 	{file: "handlers_agent_messaging.go", function: "processMentions", symbol: "dispatchWithBrokerRetry",

@@ -34,25 +34,15 @@
 #
 #   authenticatedSender in handlers_agent_messaging.go:
 #     REQUIRED: handleAgentMessage x1, handleGroupMessage x2,
-#               handleProjectBroadcast x1, func definition x1
+#               func definition x1
 #     INFORMATIONAL: doc comment x1
 #
 #   validateDefaultAgent in handlers_chat_v2.go:
 #     REQUIRED: handleCreateThread x1, handleTopicPatch x1, func definition x1
 #     INFORMATIONAL: doc comments x3
 #
-#   authorizeAgentMessage in handlers_agent_messaging.go:
-#     REQUIRED: handleProjectBroadcast x1 (per-recipient pre-filter)
-#
 #   authorizeAgentMessage in handlers_chat_v2.go:
 #     REQUIRED: sendAgentRouted x2 (primary path + mention fan-out)
-#
-#   SenderID in messagebroker.go:
-#     REQUIRED: fanOutToProject x3 (B5/R1 — broadcast self-skip by canonical ID)
-#     REQUIRED: fanOutGlobal x3 (B5/R1 — global broadcast self-skip by canonical ID)
-#
-#   Broadcasted in handlers_agent_messaging.go:
-#     REQUIRED: handleProjectBroadcast x1 (B5 — server-side broadcast forcing)
 #
 #   CheckDMParticipantKey in handlers_agent_messaging.go:
 #     REQUIRED: resolveOutboundRouting x1 (DEF-49/P5e — direct conversation ownership)
@@ -94,9 +84,6 @@
 #               (unconditional within the helper, after S1-S2 resolution)
 #     REQUIRED: ValidateAttributed x1 in resolveOutboundRouting
 #               (conditional: derive-conversation path only)
-#
-#   COMPOSITE: handleProjectBroadcast in handlers_agent_messaging.go must
-#   contain BOTH authenticatedSender AND authorizeAgentMessage.
 #
 # EXIT CODES
 #   0  all gates pass

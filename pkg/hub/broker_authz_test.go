@@ -29,12 +29,28 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
-	"github.com/go-jose/go-jose/v4/jwt"
 )
 
 // ---------------------------------------------------------------------------
-// GAP 1: handleProjectBroadcast authorization tests
+// Project broadcast route removal (ptone/scion#10714)
 // ---------------------------------------------------------------------------
+
+// TestProjectBroadcastRoute_RemovedReturns404 verifies that
+// POST /api/v1/projects/{id}/broadcast is no longer routed and returns 404.
+func TestProjectBroadcastRoute_RemovedReturns404(t *testing.T) {
+	srv, s := testServer(t)
+	project := setupBroadcastProject(t, srv, s)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+project.ID+"/broadcast", bytes.NewReader(broadcastBody(t)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+testDevToken)
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("POST /api/v1/projects/{id}/broadcast: got status %d, want %d (body: %s)", rr.Code, http.StatusNotFound, rr.Body.String())
+	}
+}
 
 // setupBroadcastProject creates a project with a running agent for broadcast tests.
 func setupBroadcastProject(t *testing.T, srv *Server, s store.Store) *store.Project {
@@ -79,155 +95,6 @@ func broadcastBody(t *testing.T) []byte {
 		t.Fatalf("marshal broadcast body: %v", err)
 	}
 	return b
-}
-
-// TestBroadcast_UnauthenticatedDenied verifies that requests without any
-// identity in the context receive 403 (the handler checks for identity
-// before the authz gate).
-func TestBroadcast_UnauthenticatedDenied(t *testing.T) {
-	srv, s := testServer(t)
-	project := setupBroadcastProject(t, srv, s)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+project.ID+"/broadcast",
-		bytes.NewReader(broadcastBody(t)))
-	req.Header.Set("Content-Type", "application/json")
-	// No identity in context
-
-	rr := httptest.NewRecorder()
-	srv.handleProjectBroadcast(rr, req, project.ID)
-
-	if rr.Code != http.StatusForbidden {
-		t.Errorf("unauthenticated: expected 403, got %d: %s", rr.Code, rr.Body.String())
-	}
-}
-
-// TestBroadcast_UserWithoutProjectMembership verifies that an authenticated
-// user who is NOT a member of the project gets 403.
-func TestBroadcast_UserWithoutProjectMembership(t *testing.T) {
-	srv, s := testServer(t)
-	seedRoleDefinitions(context.Background(), s)
-	project := setupBroadcastProject(t, srv, s)
-
-	outsider := NewAuthenticatedUser("outsider-1", "outsider@test.com", "Outsider", "member", "cli")
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+project.ID+"/broadcast",
-		bytes.NewReader(broadcastBody(t)))
-	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithIdentity(req.Context(), outsider))
-
-	rr := httptest.NewRecorder()
-	srv.handleProjectBroadcast(rr, req, project.ID)
-
-	if rr.Code != http.StatusForbidden {
-		t.Errorf("outsider user: expected 403, got %d: %s", rr.Code, rr.Body.String())
-	}
-}
-
-// TestBroadcast_UserWithProjectAttach verifies that an authenticated user
-// with project-level attach permission can broadcast successfully.
-func TestBroadcast_UserWithProjectAttach(t *testing.T) {
-	srv, s := testServer(t)
-	ctx := context.Background()
-	seedRoleDefinitions(ctx, s)
-	project := setupBroadcastProject(t, srv, s)
-
-	userID := api.NewUUID()
-	owner := NewAuthenticatedUser(userID, "owner@test.com", "Owner", "member", "cli")
-
-	// Create user in store and make them project owner (which grants attach).
-	if err := s.CreateUser(ctx, &store.User{
-		ID: userID, Email: "owner@test.com", DisplayName: "Owner",
-	}); err != nil {
-		t.Fatalf("CreateUser: %v", err)
-	}
-	ensureHubMembership(ctx, s, userID)
-	srv.seedProjectCreatorMembership(ctx, project)
-	if err := srv.createProjectOwnerRoleBinding(ctx, project.ID, userID); err != nil {
-		t.Fatalf("createProjectOwnerRoleBinding: %v", err)
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+project.ID+"/broadcast",
-		bytes.NewReader(broadcastBody(t)))
-	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithIdentity(req.Context(), owner))
-
-	rr := httptest.NewRecorder()
-	srv.handleProjectBroadcast(rr, req, project.ID)
-
-	if rr.Code != http.StatusAccepted {
-		t.Errorf("project owner: expected 202, got %d: %s", rr.Code, rr.Body.String())
-	}
-}
-
-// TestBroadcast_AgentSameProject verifies that an agent in the same project
-// with lifecycle scope can broadcast.
-func TestBroadcast_AgentSameProject(t *testing.T) {
-	srv, s := testServer(t)
-	project := setupBroadcastProject(t, srv, s)
-
-	agentIdent := &agentIdentityWrapper{&AgentTokenClaims{
-		Claims:    jwt.Claims{Subject: "agent-caller"},
-		ProjectID: project.ID,
-		Scopes:    []AgentTokenScope{ScopeAgentLifecycle},
-	}}
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+project.ID+"/broadcast",
-		bytes.NewReader(broadcastBody(t)))
-	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithIdentity(req.Context(), agentIdent))
-
-	rr := httptest.NewRecorder()
-	srv.handleProjectBroadcast(rr, req, project.ID)
-
-	if rr.Code != http.StatusAccepted {
-		t.Errorf("same-project agent: expected 202, got %d: %s", rr.Code, rr.Body.String())
-	}
-}
-
-// TestBroadcast_AgentDifferentProject verifies that an agent in a DIFFERENT
-// project gets 403 even with lifecycle scope.
-func TestBroadcast_AgentDifferentProject(t *testing.T) {
-	srv, s := testServer(t)
-	project := setupBroadcastProject(t, srv, s)
-
-	agentIdent := &agentIdentityWrapper{&AgentTokenClaims{
-		Claims:    jwt.Claims{Subject: "agent-other"},
-		ProjectID: "different-project-id",
-		Scopes:    []AgentTokenScope{ScopeAgentLifecycle},
-	}}
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+project.ID+"/broadcast",
-		bytes.NewReader(broadcastBody(t)))
-	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithIdentity(req.Context(), agentIdent))
-
-	rr := httptest.NewRecorder()
-	srv.handleProjectBroadcast(rr, req, project.ID)
-
-	if rr.Code != http.StatusForbidden {
-		t.Errorf("cross-project agent: expected 403, got %d: %s", rr.Code, rr.Body.String())
-	}
-}
-
-// TestBroadcast_NonexistentProject verifies that broadcasting to a project
-// that doesn't exist returns 404 for user callers.
-func TestBroadcast_NonexistentProject(t *testing.T) {
-	srv, s := testServer(t)
-	seedRoleDefinitions(context.Background(), s)
-
-	user := NewAuthenticatedUser("user-1", "user@test.com", "User", "member", "cli")
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/nonexistent-id/broadcast",
-		bytes.NewReader(broadcastBody(t)))
-	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithIdentity(req.Context(), user))
-
-	rr := httptest.NewRecorder()
-	srv.handleProjectBroadcast(rr, req, "nonexistent-id")
-
-	if rr.Code != http.StatusNotFound {
-		t.Errorf("nonexistent project: expected 404, got %d: %s", rr.Code, rr.Body.String())
-	}
 }
 
 // ---------------------------------------------------------------------------

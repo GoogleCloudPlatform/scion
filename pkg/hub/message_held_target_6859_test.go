@@ -28,7 +28,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -333,27 +332,6 @@ func TestHeldTargetSend_BrokerTopicMessage(t *testing.T) {
 	assert.Equal(t, 1, len(storedRowsFor(t, s, other.ID)))
 }
 
-// A project broadcast skips a held, running agent and still reaches its
-// running, unheld sibling.
-func TestHeldTargetSend_BrokerProjectBroadcast(t *testing.T) {
-	s := newBrokerTestStore(t)
-	projectID := setupBrokerTestProject(t, s)
-	held := setupBrokerTestAgent(t, s, projectID, "held-bcast-target", "running")
-	sibling := setupBrokerTestAgent(t, s, projectID, "unheld-bcast-sibling", "running")
-	holdAgentFor(t, s, held.ID, projectID, tid("held-bcast-root"))
-	proxy, dispatcher := heldBrokerProxy(t, s)
-
-	msg := messages.NewInstruction("user:alice", "project:all", "broadcast hello")
-	msg.SenderID = tid("held-bcast-user")
-	msg.Broadcasted = true
-	proxy.fanOutToProject(context.Background(), projectID, msg)
-
-	assert.False(t, dispatchedTo(dispatcher, held.Slug), "no broadcast dispatch to a held agent")
-	assert.Zero(t, len(storedRowsFor(t, s, held.ID)), "nothing stored for a held agent")
-	assert.True(t, dispatchedTo(dispatcher, sibling.Slug), "the unheld sibling still gets the broadcast")
-	assert.Equal(t, 1, len(storedRowsFor(t, s, sibling.ID)))
-}
-
 // A routed inbound message whose primary's hold cannot be read is refused
 // with the lookup-fault refusal (500), not a dispatch failure; nothing is
 // dispatched or stored.
@@ -472,40 +450,6 @@ func TestHeldTargetSend_GroupMemberLookupFault(t *testing.T) {
 	assert.Zero(t, len(storedRowsFor(t, s, target.ID)))
 	assert.Equal(t, "delivered", res["agent:"+peer.Slug].Status)
 	assert.True(t, dispatchedTo(dispatcher, peer.Slug))
-}
-
-// The broker-less project broadcast (broadcastDirect) does not deliver to a
-// held agent: nothing is stored or dispatched for it, the agent sender is
-// told, and the unheld sibling still gets the broadcast. A hold lookup
-// fault is refused the same way.
-func TestHeldTargetSend_BroadcastFallback(t *testing.T) {
-	srv, s, projectID, a, dispatcher, faulty, sw := fanoutHoldFaultFixture(t, "bcast-hold",
-		"bcast-hold-sender", "bcast-hold-held", "bcast-hold-fault", "bcast-hold-sibling")
-	sender, held, fault, sibling := a["bcast-hold-sender"], a["bcast-hold-held"], a["bcast-hold-fault"], a["bcast-hold-sibling"]
-	holdAgentFor(t, s, held.ID, projectID, tid("bcast-hold-root"))
-	faulty.agentID = fault.ID
-	sw.Arm()
-
-	msg := messages.NewInstruction("agent:"+sender.Slug, "project:all", "broadcast hello")
-	msg.SenderID = sender.ID
-	msg.Broadcasted = true
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+projectID+"/broadcast", nil)
-	ok := srv.broadcastDirect(httptest.NewRecorder(), req, projectID, msg, false, []store.Agent{*held, *fault, *sibling})
-	require.True(t, ok)
-
-	for _, refused := range []*store.Agent{held, fault} {
-		assert.False(t, dispatchedTo(dispatcher, refused.Slug), "no broadcast dispatch to %s", refused.Slug)
-		assert.Zero(t, len(storedRowsFor(t, s, refused.ID)), "nothing stored for %s", refused.Slug)
-	}
-	assert.True(t, dispatchedTo(dispatcher, sibling.Slug), "the unheld sibling still gets the broadcast")
-	assert.Equal(t, 1, len(storedRowsFor(t, s, sibling.ID)))
-	notices := 0
-	for _, d := range dispatcher.getMessages() {
-		if d.agentSlug == sender.Slug && d.structured != nil && d.structured.Status == "DELIVERY_FAILED" {
-			notices++
-		}
-	}
-	assert.Equal(t, 2, notices, "the agent sender is told once per refused agent")
 }
 
 // A user send that mentions a held agent delivers to the primary and to the

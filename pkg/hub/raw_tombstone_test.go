@@ -387,46 +387,6 @@ func TestMessageRoutes_BrokenReadWithRawFailsClosed(t *testing.T) {
 	}
 }
 
-// TestProjectBroadcast_RetiredRawRejectedWithoutSideEffects covers
-// structured_message.raw (and the top-level spelling) on broadcast for a
-// project member who may broadcast: nothing is stamped, fanned out,
-// persisted or published. A raw-free control from the same caller is
-// delivered, so the fixture is known to be live.
-func TestProjectBroadcast_RetiredRawRejectedWithoutSideEffects(t *testing.T) {
-	f := newBrokerInboundFixture(t)
-	token := userBearerToken(t, f.srv, f.user)
-	path := "/api/v1/projects/" + f.project.ID + "/broadcast"
-	base := `{"structured_message":{"msg":"` + rawTombstoneSecret + `","type":"instruction"}}`
-	usersBefore := countAllUsers(t, f.store)
-	convsBefore := countAllConversations(t, f.store)
-
-	spellings := []rawSpelling{
-		{"nested", "structured_message", "raw"},
-		{"nested upper", "structured_message", "RAW"},
-		{"top-level", "", "raw"},
-	}
-	for _, sp := range spellings {
-		for _, v := range rawValueShapes {
-			t.Run(sp.name+"/"+v.name, func(t *testing.T) {
-				body := injectRawMember(t, []byte(base), sp, v.value)
-				rec := postRawTombstoneBody(t, f.srv, path, token, body)
-				assertRawInputRemoved(t, rec, rawIngressBroadcast, rawInputRemovedReplacement)
-			})
-		}
-	}
-	t.Run("duplicate structured_message", func(t *testing.T) {
-		body := []byte(`{"structured_message":{"msg":"` + rawTombstoneSecret + `"},"structured_message":{"raw":false}}`)
-		rec := postRawTombstoneBody(t, f.srv, path, token, body)
-		assertRawInputRemoved(t, rec, rawIngressBroadcast, rawInputRemovedReplacement)
-	})
-	f.assertNoInboundSideEffects(t, usersBefore, convsBefore)
-
-	// Control: the identical raw-free broadcast is accepted and delivered.
-	rec := postRawTombstoneBody(t, f.srv, path, token, []byte(base))
-	require.Less(t, rec.Code, 300, "control: a raw-free broadcast must be accepted; body: %s", rec.Body.String())
-	assert.NotContains(t, rec.Body.String(), messages.RawInputRemovedCode)
-}
-
 // brokerInboundFixture is a project with a running agent and an active,
 // resolvable user, so a raw-free inbound message from that user would be
 // delivered. That makes the rejection meaningful: it is not just a request
@@ -651,11 +611,6 @@ func TestRetiredRawIngress_BodyCap(t *testing.T) {
 		name string
 		do   func(f *brokerInboundFixture) *httptest.ResponseRecorder
 	}{
-		{"broadcast", func(f *brokerInboundFixture) *httptest.ResponseRecorder {
-			token := userBearerToken(t, f.srv, f.user)
-			return postRawTombstoneBody(t, f.srv, "/api/v1/projects/"+f.project.ID+"/broadcast", token,
-				[]byte(`{"structured_message":{"msg":"`+oversizedMsg+`","type":"instruction"}}`))
-		}},
 		{"broker inbound", func(f *brokerInboundFixture) *httptest.ResponseRecorder {
 			return f.post(t, "/api/v1/broker/inbound",
 				[]byte(`{"topic":"scion.project.`+f.project.ID+`.agent.`+f.agent.Slug+`.messages","message":{"sender":"user:`+f.user.Email+`","msg":"`+oversizedMsg+`"}}`))

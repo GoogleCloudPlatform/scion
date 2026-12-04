@@ -283,28 +283,6 @@ func TestAgentSend_ExperimentOffRefusesIDs(t *testing.T) {
 	f.requireUnbound(t, id)
 }
 
-// TestAgentSend_BroadcastRefusesIDs: attachment_ids are refused on a
-// project broadcast and on a hub group send.
-func TestAgentSend_BroadcastRefusesIDs(t *testing.T) {
-	f := newSendFixture(t)
-	id := f.upload(t, f.sender, "x.txt", "x")
-	rec := f.agentRequest(t, f.sender, jsonRequest(t, "/api/v1/projects/"+f.projA.ID+"/broadcast", BroadcastMessageRequest{
-		StructuredMessage: &messages.StructuredMessage{Version: messages.Version, Timestamp: time.Now().UTC().Format(time.RFC3339),
-			Msg: "all", Type: messages.TypeInstruction},
-		AttachmentIDs: []string{id},
-	}))
-	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	require.Contains(t, rec.Body.String(), "attachment_ids")
-
-	body := f.messageBody(f.target, "group", []string{id})
-	body.StructuredMessage.Recipient = "group[" + f.target.Slug + "," + f.aa.Slug + "]"
-	body.StructuredMessage.RecipientID = ""
-	rec = f.agentRequest(t, f.sender, jsonRequest(t, "/api/v1/agents/"+f.target.ID+"/message", body))
-	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	require.Contains(t, rec.Body.String(), "attachment_ids")
-	f.requireUnbound(t, id)
-}
-
 // TestSend_DuplicateAttachmentNamesRefused (K15): two attachments with one
 // name are refused, on an agent send (artifact plus artifact) and on web
 // send (artifact plus artifact, artifact plus legacy).

@@ -73,13 +73,6 @@ var (
 		rejectChannel:  true,
 		rejectThreadID: true,
 	}
-	legacyPolicyBroadcast = legacyFieldPolicy{
-		rejectChannel:      true,
-		rejectThreadID:     true,
-		rejectObserverOnly: true,
-		rejectPlain:        true,
-		nested:             []string{"structured_message"},
-	}
 	legacyPolicyScheduledPayload = legacyFieldPolicy{
 		rejectChannel:      true,
 		rejectThreadID:     true,

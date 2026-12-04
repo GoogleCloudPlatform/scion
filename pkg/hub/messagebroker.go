@@ -97,7 +97,6 @@ type MessageBrokerProxy struct {
 	mu                  sync.Mutex
 	subscriptions       map[string][]eventbus.Subscription // projectID -> active subscriptions
 	pluginSubscriptions map[string]eventbus.Subscription   // pattern -> plugin-initiated subscription
-	globalSubscription  eventbus.Subscription              // global broadcast subscription; Stop removes it
 	subscribedTopics    map[string]bool                    // dedup guard for project-level subscriptions
 	runningSeen         map[string]bool                    // agent IDs whose running status already ensured subscriptions
 	stopped             bool                               // set by Stop; no subscription is registered afterwards
@@ -167,9 +166,6 @@ func (p *MessageBrokerProxy) Start() {
 		}
 	}()
 
-	// Subscribe to global broadcasts
-	p.subscribeGlobalBroadcast()
-
 	// Bootstrap subscriptions for projects that already have running agents.
 	// Without this, messages published before the next agent.created lifecycle
 	// event would be silently dropped by the broker.
@@ -229,10 +225,6 @@ func (p *MessageBrokerProxy) Stop() {
 		for pattern, sub := range p.pluginSubscriptions {
 			toUnsubscribe = append(toUnsubscribe, sub)
 			delete(p.pluginSubscriptions, pattern)
-		}
-		if p.globalSubscription != nil {
-			toUnsubscribe = append(toUnsubscribe, p.globalSubscription)
-			p.globalSubscription = nil
 		}
 		p.subscribedTopics = make(map[string]bool)
 		p.runningSeen = make(map[string]bool)
@@ -615,15 +607,6 @@ func (p *MessageBrokerProxy) PublishMessage(ctx context.Context, projectID strin
 	return p.bus.Publish(ctx, topic, p.enrichConversation(ctx, msg))
 }
 
-// PublishBroadcast publishes a broadcast message to the project or global broadcast topic.
-func (p *MessageBrokerProxy) PublishBroadcast(ctx context.Context, projectID string, msg *messages.StructuredMessage) error {
-	msg = p.enrichConversation(ctx, msg)
-	if projectID == "" {
-		return p.bus.Publish(ctx, eventbus.TopicGlobalBroadcast(), msg)
-	}
-	return p.bus.Publish(ctx, eventbus.TopicProjectBroadcast(projectID), msg)
-}
-
 // PublishUserMessage publishes a message to the user-targeted broker topic.
 // Local delivery (DB persistence + SSE) is handled by the InProcessBroker
 // subscription in subscribeProjectUserMessages — do not call deliverToUser()
@@ -672,8 +655,7 @@ func (p *MessageBrokerProxy) EnsureProjectSubscriptions(ctx context.Context, pro
 		p.subscribeAgent(projectID, agent.Slug)
 	}
 
-	// Also subscribe to project broadcast and user messages
-	p.subscribeProjectBroadcast(projectID)
+	// Also subscribe to user messages
 	p.subscribeProjectUserMessages(projectID)
 
 	return nil
@@ -692,7 +674,6 @@ func (p *MessageBrokerProxy) handleLifecycleEvent(evt Event) {
 			return
 		}
 		p.subscribeAgent(created.ProjectID, created.Slug)
-		p.subscribeProjectBroadcast(created.ProjectID)
 		p.subscribeProjectUserMessages(created.ProjectID)
 
 	case containsSuffix(evt.Subject, ".agent.status"):
@@ -791,9 +772,8 @@ func (p *MessageBrokerProxy) ensureSubscriptionsForRunningAgent(projectID, agent
 	}
 
 	agentOK := p.subscribeAgent(projectID, agent.Slug)
-	bcastOK := p.subscribeProjectBroadcast(projectID)
 	userOK := p.subscribeProjectUserMessages(projectID)
-	if !agentOK || !bcastOK || !userOK {
+	if !agentOK || !userOK {
 		return
 	}
 
@@ -887,27 +867,6 @@ func (p *MessageBrokerProxy) subscribeAgent(projectID, agentSlug string) bool {
 	}
 	if added {
 		p.log.Debug("Subscribed to agent messages", "topic", topic, "agentSlug", agentSlug)
-	}
-	return ok
-}
-
-// subscribeProjectBroadcast creates a broker subscription for project-wide broadcasts
-// that fans out to all running agents in the project.
-func (p *MessageBrokerProxy) subscribeProjectBroadcast(projectID string) bool {
-	topic := eventbus.TopicProjectBroadcast(projectID)
-
-	ok, added, err := p.subscribeTopic(projectID, topic, func(_ context.Context, t string, msg *messages.StructuredMessage) {
-		ctx, cancel := context.WithTimeout(context.Background(), brokerCallbackTimeout)
-		defer cancel()
-		p.fanOutToProject(ctx, projectID, msg)
-	})
-	if err != nil {
-		p.log.Error("Failed to subscribe for project broadcast",
-			"projectID", projectID, "error", err)
-		return false
-	}
-	if added {
-		p.log.Debug("Subscribed to project broadcast", "topic", topic)
 	}
 	return ok
 }
@@ -1397,33 +1356,6 @@ func (p *MessageBrokerProxy) resolveUserMessageConversation(ctx context.Context,
 	return true
 }
 
-// subscribeGlobalBroadcast creates a broker subscription for global broadcasts.
-func (p *MessageBrokerProxy) subscribeGlobalBroadcast() {
-	topic := eventbus.TopicGlobalBroadcast()
-
-	sub, err := p.bus.Subscribe(topic, func(_ context.Context, t string, msg *messages.StructuredMessage) {
-		ctx, cancel := context.WithTimeout(context.Background(), brokerCallbackTimeout)
-		defer cancel()
-		p.fanOutGlobal(ctx, msg)
-	})
-	if err != nil {
-		p.log.Error("Failed to subscribe for global broadcast", "error", err)
-		return
-	}
-	// Keep the subscription so Stop can remove it. Dropping it left the
-	// bus's dispatch goroutine, and the proxy it references, alive after
-	// Stop.
-	p.mu.Lock()
-	stopped := p.stopped
-	if !stopped {
-		p.globalSubscription = sub
-	}
-	p.mu.Unlock()
-	if stopped {
-		_ = sub.Unsubscribe()
-	}
-}
-
 // deliverToAgent dispatches a message to a specific agent via the existing
 // DispatchAgentMessage path. ObserverOnly messages are skipped — they were
 // already delivered directly and are only published for plugin observers.
@@ -1445,12 +1377,6 @@ func (p *MessageBrokerProxy) deliverToAgent(ctx context.Context, projectID, agen
 	msg = &copied
 	clearInboundClientEvent(msg)
 	msg.Metadata = messaging.StripReservedMetadata(msg.Metadata)
-	// Re-apply a hub-resolved sender time zone carried across the in-process
-	// broker boundary (ptone/scion#6917). HubStampedSenderTimezone is json:"-"
-	// so external/plugin traffic on the same bus cannot set it.
-	if msg.HubStampedSenderTimezone != "" && strings.HasPrefix(msg.Sender, "user:") {
-		msg.Metadata = applySenderTimezone(msg.Metadata, msg.HubStampedSenderTimezone, msg.HubStampedSenderTimezoneSource)
-	}
 
 	// A leading "!" in the message body acts as an inline interrupt signal:
 	// strip the prefix and promote to urgent so the harness is interrupted
@@ -1739,85 +1665,6 @@ func (p *MessageBrokerProxy) holdOrDispatchMessage(ctx context.Context, agent *s
 		return p.holdOrDispatch(ctx, agent, storeMsg.ID, storeMsg, dispatchFn)
 	}
 	return false, dispatchFn()
-}
-
-// fanOutToProject dispatches a broadcast message to all running agents in a project.
-func (p *MessageBrokerProxy) fanOutToProject(ctx context.Context, projectID string, msg *messages.StructuredMessage) {
-	result, err := p.store.ListAgents(ctx, store.AgentFilter{
-		ProjectID: projectID,
-		Phase:     "running",
-	}, store.ListOptions{})
-	if err != nil {
-		p.log.Error("Failed to list agents for project broadcast fan-out",
-			"projectID", projectID, "error", err)
-		return
-	}
-
-	p.log.Debug("Broadcasting to project agents", "project_id", projectID, "count", len(result.Items))
-
-	// R3b: warn when a broadcast carries an agent-prefixed Sender but no
-	// SenderID. Without SenderID the self-skip cannot fire and the sender
-	// will silently receive its own broadcast. Do not guess from the slug —
-	// that is the bug B5/R1 removed. Just make it loud so it is caught in
-	// logs rather than silently regressing.
-	// The Broadcasted flag is not checked: these functions are only reached
-	// from broadcast subscriptions, and omitting the flag is exactly the
-	// class of publisher error R3b guards against.
-	if strings.HasPrefix(msg.Sender, "agent:") && msg.SenderID == "" {
-		p.log.Warn("Broadcast has agent Sender but empty SenderID — self-skip not possible",
-			"sender", msg.Sender, "projectID", projectID)
-	}
-
-	for _, agent := range result.Items {
-		// B5/R1: skip the sender by ID, not by the display-label Sender field.
-		// Sender is a display label that may be in UUID form after the B5
-		// auth-derivation override; SenderID is the canonical identity.
-		if msg.SenderID != "" && msg.SenderID == agent.ID {
-			continue
-		}
-		// Broadcast fan-out silently skips shell execution containers (§3.4 S5).
-		if isShellAgent(&agent) {
-			continue
-		}
-		agentMsg := *msg // copy to set per-agent recipient
-		agentMsg.Recipient = "agent:" + agent.Slug
-		agentMsg.RecipientID = agent.ID
-		p.deliverToAgent(ctx, projectID, agent.Slug, &agentMsg)
-	}
-}
-
-// fanOutGlobal dispatches a global broadcast to all running agents across all projects.
-func (p *MessageBrokerProxy) fanOutGlobal(ctx context.Context, msg *messages.StructuredMessage) {
-	result, err := p.store.ListAgents(ctx, store.AgentFilter{
-		Phase: "running",
-	}, store.ListOptions{})
-	if err != nil {
-		p.log.Error("Failed to list agents for global broadcast fan-out", "error", err)
-		return
-	}
-
-	p.log.Debug("Global broadcast to all agents", "count", len(result.Items))
-
-	// R3b: same warning as fanOutToProject — see comment there.
-	if strings.HasPrefix(msg.Sender, "agent:") && msg.SenderID == "" {
-		p.log.Warn("Global broadcast has agent Sender but empty SenderID — self-skip not possible",
-			"sender", msg.Sender)
-	}
-
-	for _, agent := range result.Items {
-		// B5/R1: skip the sender by ID, not by the display-label Sender field.
-		if msg.SenderID != "" && msg.SenderID == agent.ID {
-			continue
-		}
-		// Global broadcast fan-out silently skips shell execution containers (§3.4 S5).
-		if isShellAgent(&agent) {
-			continue
-		}
-		agentMsg := *msg
-		agentMsg.Recipient = "agent:" + agent.Slug
-		agentMsg.RecipientID = agent.ID
-		p.deliverToAgent(ctx, agent.ProjectID, agent.Slug, &agentMsg)
-	}
 }
 
 // ListChannels returns the named bus channels when using a FanOutEventBus,

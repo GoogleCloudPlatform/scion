@@ -130,10 +130,9 @@ func waitBrokerSubSignal(t *testing.T, ch <-chan struct{}, d time.Duration, desc
 // TestMessageBrokerProxy_SubscriptionStateRecoveryAndSerialization verifies
 // regression coverage for ptone/scion#10603 (TLA+ finding D5):
 //
-//   - D5a: transient Subscribe errors in subscribeAgent and
-//     subscribeProjectBroadcast must not poison subscribedTopics; subsequent
-//     calls retry and deliver messages.
-//   - D5b: concurrent callers for the same agent or broadcast topic wait until
+//   - D5a: transient Subscribe errors in subscribeAgent must not poison
+//     subscribedTopics; subsequent calls retry and deliver messages.
+//   - D5b: concurrent callers for the same agent topic wait until
 //     bus.Subscribe completes rather than returning early and dropping
 //     messages, and must not double-subscribe.
 //   - D5c: ensureSubscriptionsForRunningAgent must not set runningSeen when
@@ -150,32 +149,27 @@ func TestMessageBrokerProxy_SubscriptionStateRecoveryAndSerialization(t *testing
 		t.Cleanup(func() { _ = inproc.Close() })
 
 		agentTopic := eventbus.TopicAgentMessages(projectID, "worker-1")
-		bcastTopic := eventbus.TopicProjectBroadcast(projectID)
-		bus := newFailOnceSubBus(inproc, agentTopic, bcastTopic)
+		bus := newFailOnceSubBus(inproc, agentTopic)
 
 		dispatcher := &brokerMockDispatcher{}
 		proxy := NewMessageBrokerProxy(bus, s, events, func() AgentDispatcher { return dispatcher }, slog.Default())
 		t.Cleanup(proxy.Stop)
 
-		// First call hits transient Subscribe error on agentTopic and bcastTopic.
+		// First call hits transient Subscribe error on agentTopic.
 		require.NoError(t, proxy.EnsureProjectSubscriptions(context.Background(), projectID))
 		require.Equal(t, 1, bus.attempts(agentTopic))
-		require.Equal(t, 1, bus.attempts(bcastTopic))
 
-		// Second call after transient error clears must retry both topics.
+		// Second call after transient error clears must retry agentTopic.
 		require.NoError(t, proxy.EnsureProjectSubscriptions(context.Background(), projectID))
 		require.Equal(t, 2, bus.attempts(agentTopic), "agentTopic should be retried after transient error")
-		require.Equal(t, 2, bus.attempts(bcastTopic), "bcastTopic should be retried after transient error")
 
-		// Publishing to the agent and project broadcast must now be delivered.
+		// Publishing to the agent must now be delivered.
 		require.NoError(t, proxy.PublishMessage(context.Background(), projectID,
 			messages.NewInstruction("user:alice", "agent:worker-1", "delivered-after-retry")))
-		require.NoError(t, proxy.PublishBroadcast(context.Background(), projectID,
-			messages.NewInstruction("user:alice", "project:"+projectID, "bcast-delivered-after-retry")))
 
 		require.Eventually(t, func() bool {
-			return len(dispatcher.getMessages()) >= 2
-		}, 2*time.Second, 20*time.Millisecond, "expected both direct and broadcast messages to be delivered after retry")
+			return len(dispatcher.getMessages()) >= 1
+		}, 2*time.Second, 20*time.Millisecond, "expected direct message to be delivered after retry")
 	})
 
 	t.Run("D5b_ConcurrentAgentSubscribeWaitsAndDoesNotDoubleSubscribe", func(t *testing.T) {
@@ -238,56 +232,6 @@ func TestMessageBrokerProxy_SubscriptionStateRecoveryAndSerialization(t *testing
 		}, 2*time.Second, 20*time.Millisecond, "message published after EnsureProjectSubscriptions must be delivered")
 	})
 
-	t.Run("D5b_ConcurrentBroadcastSubscribeWaitsAndDoesNotDoubleSubscribe", func(t *testing.T) {
-		s := newBrokerTestStore(t)
-		projectID := setupBrokerTestProject(t, s)
-		setupBrokerTestAgent(t, s, projectID, "worker-2b", "running")
-
-		events := NewChannelEventPublisher()
-		t.Cleanup(events.Close)
-		inproc := eventbus.NewInProcessEventBus(slog.Default())
-		t.Cleanup(func() { _ = inproc.Close() })
-
-		bcastTopic := eventbus.TopicProjectBroadcast(projectID)
-		bus := newGatedSubBus(inproc, bcastTopic)
-		t.Cleanup(bus.unlock)
-
-		dispatcher := &brokerMockDispatcher{}
-		proxy := NewMessageBrokerProxy(bus, s, events, func() AgentDispatcher { return dispatcher }, slog.Default())
-		t.Cleanup(proxy.Stop)
-
-		sub1Done := make(chan struct{})
-		go func() {
-			proxy.subscribeProjectBroadcast(projectID)
-			close(sub1Done)
-		}()
-		waitBrokerSubSignal(t, bus.entered, 5*time.Second, "subscribeProjectBroadcast to enter bus.Subscribe")
-
-		sub2Done := make(chan struct{})
-		go func() {
-			proxy.subscribeProjectBroadcast(projectID)
-			close(sub2Done)
-		}()
-
-		select {
-		case <-sub2Done:
-			t.Fatalf("second subscribeProjectBroadcast returned early before bus.Subscribe completed")
-		case <-time.After(50 * time.Millisecond):
-		}
-
-		bus.unlock()
-		waitBrokerSubSignal(t, sub1Done, 5*time.Second, "first subscribeProjectBroadcast to finish")
-		waitBrokerSubSignal(t, sub2Done, 5*time.Second, "second subscribeProjectBroadcast to finish")
-		require.Equal(t, 1, bus.attempts(bcastTopic), "concurrent broadcast callers must not double-subscribe")
-
-		require.NoError(t, proxy.PublishBroadcast(context.Background(), projectID,
-			messages.NewInstruction("user:alice", "project:"+projectID, "bcast-delivered-after-wait")))
-
-		require.Eventually(t, func() bool {
-			return len(dispatcher.getMessages()) == 1
-		}, 2*time.Second, 20*time.Millisecond, "broadcast published after subscribeProjectBroadcast must be delivered")
-	})
-
 	t.Run("D5c_RunningSeenNotPoisonedWhenSubscribeFails", func(t *testing.T) {
 		for _, tc := range []struct {
 			name        string
@@ -300,10 +244,6 @@ func TestMessageBrokerProxy_SubscriptionStateRecoveryAndSerialization(t *testing
 			{
 				name:        "agentTopicFailure",
 				failPattern: func(projectID, slug string) string { return eventbus.TopicAgentMessages(projectID, slug) },
-			},
-			{
-				name:        "broadcastTopicFailure",
-				failPattern: func(projectID, _ string) string { return eventbus.TopicProjectBroadcast(projectID) },
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -318,7 +258,6 @@ func TestMessageBrokerProxy_SubscriptionStateRecoveryAndSerialization(t *testing
 
 				allTopics := []string{
 					eventbus.TopicAgentMessages(projectID, agent.Slug),
-					eventbus.TopicProjectBroadcast(projectID),
 					eventbus.TopicAllUserMessages(projectID),
 				}
 				targetTopic := tc.failPattern(projectID, agent.Slug)

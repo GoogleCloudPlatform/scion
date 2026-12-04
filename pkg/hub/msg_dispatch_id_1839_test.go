@@ -118,32 +118,6 @@ func TestGroupMessage_CarriesMessageIDAndGatesNonRunningMember(t *testing.T) {
 	assert.Contains(t, stoppedResult.Error, "stopped")
 }
 
-func TestBroadcastDirect_CarriesPerAgentMessageID(t *testing.T) {
-	srv, s := testServer(t)
-	projectID, agents := setupGroupTest(t, s, "1839-bcast", map[string]string{
-		"bcast-a": string(state.PhaseRunning),
-		"bcast-b": string(state.PhaseRunning),
-	})
-	dispatcher := &brokerMockDispatcher{}
-	srv.SetDispatcher(dispatcher)
-
-	rec := doRequest(t, srv, http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/broadcast", projectID), map[string]interface{}{
-		"structured_message": &messages.StructuredMessage{
-			Sender: "user:test", Msg: "hello all", Type: messages.TypeInstruction,
-		},
-	})
-	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
-
-	for slug, a := range agents {
-		rows := rowsByAgent(t, s, a.ID)
-		require.Len(t, rows, 1, slug)
-		got := mockDispatchesTo(dispatcher, slug)
-		require.Len(t, got, 1, slug)
-		assert.Equal(t, rows[0].ID, got[0].messageID,
-			"broadcast dispatch to %s must carry its persisted message ID", slug)
-	}
-}
-
 func TestProcessMentions_CarriesMessageID(t *testing.T) {
 	srv, s := testServer(t)
 	_, agents := setupGroupTest(t, s, "1839-mention", map[string]string{

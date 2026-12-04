@@ -1939,17 +1939,6 @@ func TestHoldA2_Round1_REQ1_SchedulerChannelRejectedAndSpoofBlocked(t *testing.T
 		_ = outResp.Body.Close()
 		assert.Equal(t, http.StatusBadRequest, outResp.StatusCode)
 
-		// 3. Project broadcast API.
-		bcastBody := `{"structured_message":{"msg":"spoof-bcast","type":"instruction","channel":"scheduler"}}`
-		bcastReq, err := http.NewRequest(http.MethodPost, f.public.URL+"/api/v1/projects/"+f.launched.ProjectID+"/broadcast", bytes.NewReader([]byte(bcastBody)))
-		require.NoError(t, err)
-		bcastReq.Header.Set("Authorization", "Bearer "+f.userToken)
-		bcastReq.Header.Set("Content-Type", "application/json")
-		bcastResp, err := http.DefaultClient.Do(bcastReq)
-		require.NoError(t, err)
-		_ = bcastResp.Body.Close()
-		assert.Equal(t, http.StatusBadRequest, bcastResp.StatusCode)
-
 		// 4. ExecuteAgentDM.
 		_, dmErr := f.srv.ExecuteAgentDM(ctx, &AgentDMInput{
 			SenderAgent:    f.agent,

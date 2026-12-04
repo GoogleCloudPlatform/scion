@@ -339,15 +339,6 @@ func TestShellAgentMessageDeliveryRefusedAndSkipped(t *testing.T) {
 	require.NotNil(t, dmErr)
 	assert.Equal(t, ErrCodeAgentNotMessageable, dmErr.Code)
 
-	// 4. Broadcast silently skips shell agent and delivers to normal agent.
-	bcastMsg := messages.NewInstruction("user:"+owner.Email, "project:all", "hello everyone")
-	rec := doRequestAsUser(t, srv, owner, http.MethodPost, "/api/v1/projects/"+project.ID+"/broadcast", map[string]interface{}{
-		"structured_message": bcastMsg,
-	})
-	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
-	assert.Contains(t, recDisp.deliveredSlugs, normalAgent.Slug)
-	assert.NotContains(t, recDisp.deliveredSlugs, shellAgent.Slug)
-
 	// 5. Scheduled message and trigger message authoring targeting shell agent -> 422 agent_not_messageable.
 	ownerIdent := NewAuthenticatedUser(owner.ID, owner.Email, owner.DisplayName, owner.Role, "session")
 	rawPayload, _ := json.Marshal(MessageEventPayload{AgentID: shellAgent.ID, Message: "scheduled hi"})

@@ -147,7 +147,6 @@
 - [project.injectedskills.write](#projectinjectedskillswrite) — Add, replace or remove skills injected into a project's agents
 - [project.gcpsa.create](#projectgcpsacreate) — Register a project-scoped GCP service account. Project-route service account writes use project.manage
 - [project.messagelogs.read](#projectmessagelogsread) — Read and stream a project's message log. A stream opened by a token ends once the token stops validating or loses project.read
-- [project.broadcast](#projectbroadcast) — Broadcast a message to a project's agents. Each recipient is then filtered by agent.message
 - [project.metrics.read](#projectmetricsread) — Read a project's metrics summary, session metrics summary and metrics dashboard
 - [project.usage.read](#projectusageread) — Read a project's Track 1 token usage summary and aggregate meter health (behind tokenomics.usage_ledger)
 - [project.usage.budgets.read](#projectusagebudgetsread) — Read a project's raw-token budgets and current window state (behind tokenomics.usage_ledger and tokenomics.token_budgets)
@@ -6178,38 +6177,6 @@
 **Resource Resolver:** project-from-url
 
 **Effects:** `list-scoped`
-
-**Denial Codes:** `forbidden`
-
-### Tests
-
-- `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
-
----
-
-## project.broadcast
-
-**Domain:** project
-
-**Description:** Broadcast a message to a project's agents. Each recipient is then filtered by agent.message
-
-### Entry Points
-
-| Kind | Method | Pattern |
-|------|--------|---------|
-| http_route | POST | `/api/v1/projects/{id}/broadcast` |
-
-**Principals:** `user`, `agent`
-
-**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
-
-**Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`)
-
-**Base Permission:** `project.read`
-
-**Resource Resolver:** project-from-url
-
-**Effects:** `create-resource`
 
 **Denial Codes:** `forbidden`
 

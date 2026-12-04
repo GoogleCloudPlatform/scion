@@ -2973,12 +2973,6 @@ func (s *Server) handleProjectRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check for nested /broadcast path (message broker broadcast)
-	if subPath == "broadcast" {
-		s.handleProjectBroadcast(w, r, projectID)
-		return
-	}
-
 	// Check for nested /scheduled-events path
 	if strings.HasPrefix(subPath, "scheduled-events") {
 		eventPath := strings.TrimPrefix(subPath, "scheduled-events")

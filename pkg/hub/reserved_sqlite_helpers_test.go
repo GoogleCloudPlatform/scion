@@ -45,7 +45,6 @@ var strippedSites = map[stripSiteKey]bool{
 
 	// P2 (commit 2a): strip-only, no offload yet.
 	{"handlers_agent_messaging.go", "handleGroupMessage"}:            true,
-	{"handlers_agent_messaging.go", "broadcastDirect"}:               true,
 	{"handlers_agent_messaging.go", "processMentions"}:               true,
 	{"handlers_broker_inbound.go", "handleBrokerInbound"}:            true,
 	{"handlers_broker_inbound_routed.go", "dispatchRoutedRecipient"}: true,
