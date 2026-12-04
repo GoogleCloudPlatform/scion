@@ -52,6 +52,9 @@ type StartDispatchArgs struct {
 	// WakeForMessage is true when the start was triggered by an incoming
 	// message waking a suspended agent (StartDispatchOptions.WakeForMessage).
 	WakeForMessage bool `json:"wakeForMessage,omitempty"`
+	// WakeReadyHoldTTL carries StartDispatchOptions.WakeReadyHoldTTL across
+	// cross-node start forwarding (ptone/scion#10921).
+	WakeReadyHoldTTL time.Duration `json:"wakeReadyHoldTTL,omitempty"`
 }
 
 // RestartDispatchArgs carries parameters for a cross-node agent restart that

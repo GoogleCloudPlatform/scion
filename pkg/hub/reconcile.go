@@ -385,6 +385,10 @@ func (s *Server) execDispatchStart(ctx context.Context, d store.BrokerDispatch) 
 		opts.PriorPhase = args.PriorPhase
 		opts.PriorStatus = args.PriorStatus
 		opts.WakeForMessage = args.WakeForMessage
+		opts.WakeReadyHoldTTL = args.WakeReadyHoldTTL
+		if opts.WakeForMessage && opts.WakeReadyHoldTTL <= 0 {
+			opts.WakeReadyHoldTTL = s.messageReadyHoldTTL()
+		}
 	}
 	// The warning for secrets the start goes without is worded for the
 	// requester, recorded on the row as its initiator (skippedSecretAudienceIsOwner).

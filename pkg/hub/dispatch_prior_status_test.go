@@ -380,31 +380,45 @@ func TestExecDispatchStartAndRestart_PreservesPriorStatusAcrossDeferredHandoff(t
 }
 
 // TestApplyStartExtras_WakeForMessage (T10a) verifies that WakeForMessage is
-// serialized as wakeForMessage only when true.
+// serialized as wakeForMessage only when true, and WakeReadyHoldSeconds is
+// serialized as wakeReadyHoldSeconds only when WakeForMessage is true and
+// WakeReadyHoldSeconds > 0 (ptone/scion#10921).
 func TestApplyStartExtras_WakeForMessage(t *testing.T) {
 	payload := map[string]any{}
-	applyStartExtras(payload, StartExtras{})
+	applyStartExtras(payload, StartExtras{WakeReadyHoldSeconds: 300})
 	assert.NotContains(t, payload, "wakeForMessage", "false WakeForMessage sends nothing")
+	assert.NotContains(t, payload, "wakeReadyHoldSeconds", "false WakeForMessage must not send wakeReadyHoldSeconds")
 
+	payload = map[string]any{}
 	applyStartExtras(payload, StartExtras{WakeForMessage: true})
 	assert.Equal(t, true, payload["wakeForMessage"])
+	assert.NotContains(t, payload, "wakeReadyHoldSeconds", "zero WakeReadyHoldSeconds sends nothing")
+
+	payload = map[string]any{}
+	applyStartExtras(payload, StartExtras{WakeForMessage: true, WakeReadyHoldSeconds: 300})
+	assert.Equal(t, true, payload["wakeForMessage"])
+	assert.Equal(t, 300, payload["wakeReadyHoldSeconds"])
 }
 
 // TestExecDispatchStart_PreservesWakeForMessageAcrossDeferredHandoff (T10b)
-// verifies that StartDispatchArgs round-trips wakeForMessage and the owning
-// node's execDispatchStart forwards it into StartExtras.WakeForMessage.
+// verifies that StartDispatchArgs round-trips wakeForMessage and
+// wakeReadyHoldTTL and the owning node's execDispatchStart forwards them into
+// StartExtras (falling back to the owning hub's messageReadyHoldTTL when an
+// older requester omits wakeReadyHoldTTL).
 func TestExecDispatchStart_PreservesWakeForMessageAcrossDeferredHandoff(t *testing.T) {
 	ctx := context.Background()
 
 	raw, err := MarshalDispatchArgs(&StartDispatchArgs{
-		Resume:         true,
-		WakeForMessage: true,
+		Resume:           true,
+		WakeForMessage:   true,
+		WakeReadyHoldTTL: 7 * time.Minute,
 	})
 	require.NoError(t, err)
 	got, err := UnmarshalStartArgs(raw)
 	require.NoError(t, err)
 	assert.True(t, got.WakeForMessage)
 	assert.True(t, got.Resume)
+	assert.Equal(t, 7*time.Minute, got.WakeReadyHoldTTL)
 
 	d, client, ag := autoExposeDispatchFixture(t)
 	srv, _ := testServerOnMigratedStore(t, d.store)
@@ -430,4 +444,24 @@ func TestExecDispatchStart_PreservesWakeForMessageAcrossDeferredHandoff(t *testi
 	})
 	require.NoError(t, err)
 	assert.True(t, client.lastStartExtras.WakeForMessage, "owner execDispatchStart must forward WakeForMessage into StartExtras")
+	assert.Equal(t, 420, client.lastStartExtras.WakeReadyHoldSeconds, "owner execDispatchStart must forward WakeReadyHoldTTL as seconds")
+
+	// Legacy requester omitting WakeReadyHoldTTL falls back to owner's messageReadyHoldTTL().
+	legacyRaw, err := MarshalDispatchArgs(&StartDispatchArgs{
+		Resume:         true,
+		WakeForMessage: true,
+	})
+	require.NoError(t, err)
+	_, err = srv.execDispatchStart(ctx, store.BrokerDispatch{
+		ID:        "disp-start-wake-msg-legacy",
+		BrokerID:  ag.RuntimeBrokerID,
+		AgentID:   ag.ID,
+		ProjectID: ag.ProjectID,
+		Op:        "start",
+		Args:      legacyRaw,
+	})
+	require.NoError(t, err)
+	assert.True(t, client.lastStartExtras.WakeForMessage)
+	assert.Equal(t, int(defaultMessageReadyHoldTTL/time.Second), client.lastStartExtras.WakeReadyHoldSeconds,
+		"owner execDispatchStart must default WakeReadyHoldSeconds when requester omits WakeReadyHoldTTL")
 }

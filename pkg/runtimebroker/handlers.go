@@ -4213,6 +4213,7 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		LaunchKeepaliveSeconds int                 `json:"launchKeepaliveSeconds,omitempty"`
 		PriorStatus            *api.PriorStatus    `json:"priorStatus,omitempty"`
 		WakeForMessage         bool                `json:"wakeForMessage,omitempty"`
+		WakeReadyHoldSeconds   int                 `json:"wakeReadyHoldSeconds,omitempty"`
 		InitFirewall           *RemoteInitFirewall `json:"initFirewall,omitempty"`
 	}
 	if r.Body != nil && r.ContentLength != 0 {
@@ -4652,6 +4653,10 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 	s.pendingResume.drop(prKey)
 	if opts.WakeForMessage {
 		runID := opts.RunID
+		var readyHoldTTL time.Duration
+		if startReq.WakeReadyHoldSeconds > 0 {
+			readyHoldTTL = time.Duration(startReq.WakeReadyHoldSeconds) * time.Second
+		}
 		opts.OnDeferredResumePrepare = func(wake, standalone string, ready api.ReadySpec) {
 			s.pendingResume.putUnarmed(prKey, pendingResume{
 				agentID:    id,
@@ -4663,7 +4668,9 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 			})
 		}
 		opts.OnDeferredResume = func(_, _ string) {
-			s.pendingResume.arm(prKey, runID, s.effectivePendingResumeTTL, s.deliverStandaloneResume)
+			s.pendingResume.arm(prKey, runID, func(spec api.ReadySpec) time.Duration {
+				return s.effectivePendingResumeTTL(spec, readyHoldTTL)
+			}, s.deliverStandaloneResume)
 		}
 		opts.OnDeferredResumeCancel = func() {
 			s.pendingResume.dropIfRun(prKey, runID)
