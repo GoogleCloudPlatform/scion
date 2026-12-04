@@ -164,6 +164,11 @@ var windowsAllowed = map[string]bool{
 	"trigger.github.primary.list":  true,
 	"trigger.github.primary.set":   true,
 	"trigger.github.primary.unset": true,
+	// R4-1 chat trigger bindings (ptone/scion#10048, decision card r4_1_cli_modes).
+	"trigger.chat":          true,
+	"trigger.chat.bind":     true,
+	"trigger.chat.bindings": true,
+	"trigger.chat.unbind":   true,
 
 	// Project message policies (ptone/scion#8047): pure Hub API calls and
 	// read-only user input files (--file, --rule-file, --body-file); no local
