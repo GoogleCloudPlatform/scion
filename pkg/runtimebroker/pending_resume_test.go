@@ -543,6 +543,197 @@ func TestPendingResumeTTLForReadySpec(t *testing.T) {
 	}
 }
 
+func TestPendingResumeTTLForWake(t *testing.T) {
+	cases := []struct {
+		name         string
+		spec         api.ReadySpec
+		readyHoldTTL time.Duration
+		want         time.Duration
+	}{
+		{
+			name:         "unset readyHoldTTL falls back to ReadySpec (antigravity)",
+			spec:         api.ReadySpec{Strategy: state.ReadyStrategyDelay, Settle: 8 * time.Second},
+			readyHoldTTL: 0,
+			want:         90 * time.Second,
+		},
+		{
+			name:         "antigravity delay/8s with 5m ready-hold gets 5m30s",
+			spec:         api.ReadySpec{Strategy: state.ReadyStrategyDelay, Settle: 8 * time.Second},
+			readyHoldTTL: 5 * time.Minute,
+			want:         5*time.Minute + 30*time.Second,
+		},
+		{
+			name:         "gemini-cli hook/90s with 5m ready-hold gets 5m30s",
+			spec:         api.ReadySpec{Strategy: state.ReadyStrategyHook, Timeout: 90 * time.Second},
+			readyHoldTTL: 5 * time.Minute,
+			want:         5*time.Minute + 30*time.Second,
+		},
+		{
+			name:         "custom 8m ready-hold gets 8m30s",
+			spec:         api.ReadySpec{Strategy: state.ReadyStrategyDelay, Settle: 8 * time.Second},
+			readyHoldTTL: 8 * time.Minute,
+			want:         8*time.Minute + 30*time.Second,
+		},
+		{
+			name:         "long ReadySpec (11m) wins over shorter 5m ready-hold",
+			spec:         api.ReadySpec{Strategy: state.ReadyStrategyHook, Timeout: 10 * time.Minute},
+			readyHoldTTL: 5 * time.Minute,
+			want:         11 * time.Minute,
+		},
+		{
+			name:         "negative readyHoldTTL ignored",
+			spec:         api.ReadySpec{Strategy: state.ReadyStrategyDelay, Settle: 8 * time.Second},
+			readyHoldTTL: -10 * time.Second,
+			want:         90 * time.Second,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := pendingResumeTTLForWake(tc.spec, tc.readyHoldTTL); got != tc.want {
+				t.Errorf("pendingResumeTTLForWake(%+v, %v) = %v, want %v", tc.spec, tc.readyHoldTTL, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestPendingResume_WakeReadyHoldAlignsTTLWithHubHoldWindow (ptone/scion#10921)
+// verifies that when Hub supplies wakeReadyHoldSeconds on a WakeForMessage=true
+// start, Broker extends the pendingResume TTL to cover Hub's message_ready_hold
+// window plus margin so a slow-readiness redrive at t=120s-290s receives the
+// wake suffix in a single flush with zero premature standalone resume prompt,
+// while standalone fallback still fires after the aligned TTL if no DM arrives.
+func TestPendingResume_WakeReadyHoldAlignsTTLWithHubHoldWindow(t *testing.T) {
+	t.Run("antigravity delay/8s redrive at 290s gets single wake flush", func(t *testing.T) {
+		mgr := newWakeResumeFakeManager(t)
+		srv := newWakeResumeTestBroker(t, mgr)
+		clock := &fakePendingResumeClock{}
+		srv.pendingResume.afterFunc = clock.afterFunc
+
+		mgr.readySpec = api.ReadySpec{Strategy: state.ReadyStrategyDelay, Settle: 8 * time.Second}
+		w := doBrokerJSON(t, srv, http.MethodPost, "/api/v1/agents/agent-1/start?projectId=proj-1", map[string]any{
+			"resume":               true,
+			"wakeForMessage":       true,
+			"wakeReadyHoldSeconds": 300,
+		})
+		if w.Code != http.StatusOK && w.Code != http.StatusAccepted {
+			t.Fatalf("start status = %d, body = %s", w.Code, w.Body.String())
+		}
+		wantTTL := 300*time.Second + pendingResumeReadyHoldMargin
+		if durs := clock.scheduledDurations(); len(durs) != 1 || durs[0] != wantTTL {
+			t.Fatalf("scheduled TTLs = %v, want [%v]", durs, wantTTL)
+		}
+
+		// Advance past the old 90s floor (t=120s) and up to t=290s inside Hub's
+		// 5m hold_kind=ready window: no premature standalone resume prompt may fire.
+		clock.Advance(120 * time.Second)
+		select {
+		case unexpected := <-mgr.flushCh:
+			t.Fatalf("premature standalone flush at t=120s: %q", unexpected)
+		default:
+		}
+		clock.Advance(170 * time.Second) // t=290s
+		select {
+		case unexpected := <-mgr.flushCh:
+			t.Fatalf("premature standalone flush at t=290s: %q", unexpected)
+		default:
+		}
+
+		const heldDM = "waking DM redriven from hold_kind=ready at t=290s"
+		w = doBrokerJSON(t, srv, http.MethodPost, "/api/v1/agents/agent-1/message?projectId=proj-1", map[string]any{
+			"message": heldDM,
+		})
+		if w.Code != http.StatusOK {
+			t.Fatalf("message status = %d, body = %s", w.Code, w.Body.String())
+		}
+
+		select {
+		case flushed := <-mgr.flushCh:
+			if !strings.Contains(flushed, heldDM) {
+				t.Fatalf("flush missing waking DM: %q", flushed)
+			}
+			if !strings.Contains(flushed, mgr.deferWake) {
+				t.Fatalf("flush missing wake resume suffix: %q", flushed)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for coalesced wake DM flush")
+		}
+
+		// Advancing past the aligned TTL must not fire a second standalone flush.
+		clock.Advance(10 * time.Minute)
+		time.Sleep(60 * time.Millisecond)
+		mgr.mu.Lock()
+		flushCount := len(mgr.flushes)
+		mgr.mu.Unlock()
+		if flushCount != 1 {
+			t.Fatalf("expected exactly 1 combined flush, got %d", flushCount)
+		}
+	})
+
+	t.Run("standalone fallback fires after aligned TTL if no DM arrives", func(t *testing.T) {
+		mgr := newWakeResumeFakeManager(t)
+		srv := newWakeResumeTestBroker(t, mgr)
+		clock := &fakePendingResumeClock{}
+		srv.pendingResume.afterFunc = clock.afterFunc
+
+		mgr.readySpec = api.ReadySpec{Strategy: state.ReadyStrategyDelay, Settle: 8 * time.Second}
+		w := doBrokerJSON(t, srv, http.MethodPost, "/api/v1/agents/agent-1/start?projectId=proj-1", map[string]any{
+			"resume":               true,
+			"wakeForMessage":       true,
+			"wakeReadyHoldSeconds": 300,
+		})
+		if w.Code != http.StatusOK && w.Code != http.StatusAccepted {
+			t.Fatalf("start status = %d, body = %s", w.Code, w.Body.String())
+		}
+
+		clock.Advance(329 * time.Second)
+		select {
+		case unexpected := <-mgr.flushCh:
+			t.Fatalf("standalone fired early at 329s: %q", unexpected)
+		default:
+		}
+
+		clock.Advance(1 * time.Second) // t=330s
+		select {
+		case flushed := <-mgr.flushCh:
+			if flushed != mgr.deferSingle {
+				t.Fatalf("standalone flush = %q, want %q", flushed, mgr.deferSingle)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for standalone resume flush at 330s")
+		}
+	})
+
+	t.Run("unset wakeReadyHoldSeconds preserves ReadySpec fallback", func(t *testing.T) {
+		mgr := newWakeResumeFakeManager(t)
+		srv := newWakeResumeTestBroker(t, mgr)
+		clock := &fakePendingResumeClock{}
+		srv.pendingResume.afterFunc = clock.afterFunc
+
+		mgr.readySpec = api.ReadySpec{Strategy: state.ReadyStrategyDelay, Settle: 8 * time.Second}
+		w := doBrokerJSON(t, srv, http.MethodPost, "/api/v1/agents/agent-1/start?projectId=proj-1", map[string]any{
+			"resume":         true,
+			"wakeForMessage": true,
+		})
+		if w.Code != http.StatusOK && w.Code != http.StatusAccepted {
+			t.Fatalf("start status = %d, body = %s", w.Code, w.Body.String())
+		}
+		if durs := clock.scheduledDurations(); len(durs) != 1 || durs[0] != 90*time.Second {
+			t.Fatalf("scheduled TTLs = %v, want [90s]", durs)
+		}
+
+		clock.Advance(90 * time.Second)
+		select {
+		case flushed := <-mgr.flushCh:
+			if flushed != mgr.deferSingle {
+				t.Fatalf("standalone flush = %q, want %q", flushed, mgr.deferSingle)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for standalone resume flush at 90s")
+		}
+	})
+}
+
 // TestPendingResume_SlowRunThenLateMessageGetsWakeSuffix (ptone/scion#10320,
 // RC3 repro 5) verifies that a Runtime.Run taking >90s does not expire the
 // pending-resume entry because the TTL timer is armed only after Run succeeds

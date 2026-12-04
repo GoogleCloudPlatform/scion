@@ -4661,6 +4661,7 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 		NoAuth:                      launchesWithoutCredentials(agent),
 		PriorStatus:                 priorStatus,
 		WakeForMessage:              opts.WakeForMessage,
+		WakeReadyHoldSeconds:        wakeReadyHoldSeconds(opts.WakeForMessage, opts.WakeReadyHoldTTL),
 		GitHubTokenInstallationOnly: usesInstallationGitHubToken(agent),
 		GitSSH:                      startEnv.gitSSH,
 	}
@@ -4779,10 +4780,11 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 		// The owning node mints and records its own run ID.
 		d.revertRun(ctx, agent, runID, previousRunID)
 		args := &StartDispatchArgs{
-			Task:           task,
-			Resume:         resume,
-			PriorStatus:    priorStatus,
-			WakeForMessage: opts.WakeForMessage,
+			Task:             task,
+			Resume:           resume,
+			PriorStatus:      priorStatus,
+			WakeForMessage:   opts.WakeForMessage,
+			WakeReadyHoldTTL: opts.WakeReadyHoldTTL,
 		}
 		if opts.Async {
 			// The owner applies its own dispatcher rules; the requester

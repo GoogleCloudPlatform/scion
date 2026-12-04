@@ -748,8 +748,33 @@ func TestWakeAgentForDM_SetsWakeForMessage(t *testing.T) {
 	disp.optMu.Lock()
 	require.Len(t, disp.optCalls, 1, "wakeAgentForDM should call DispatchAgentStartWithOptions once")
 	assert.True(t, disp.optCalls[0].WakeForMessage, "wakeAgentForDM must set WakeForMessage=true")
+	assert.Equal(t, defaultMessageReadyHoldTTL, disp.optCalls[0].WakeReadyHoldTTL, "wakeAgentForDM must pass Hub's effective messageReadyHoldTTL")
 	assert.False(t, disp.optCalls[0].Async, "wakeAgentForDM must stay synchronous")
 	assert.Equal(t, 0, disp.plainCalls, "wakeAgentForDM should not fall back to plain DispatchAgentStart")
+	disp.optMu.Unlock()
+
+	// Custom server.hub.message_ready_hold propagates to StartDispatchOptions.
+	srv.config.MessageReadyHold = 7 * time.Minute
+	require.NoError(t, s.UpdateAgentStatus(context.Background(), target.ID, store.AgentStatusUpdate{
+		Phase: string(state.PhaseSuspended),
+	}))
+	target.Phase = string(state.PhaseSuspended)
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		_ = s.UpdateAgentStatus(context.Background(), target.ID, store.AgentStatusUpdate{
+			Phase:    string(state.PhaseRunning),
+			Activity: "idle",
+		})
+	}()
+	result, dmErr = srv.wakeAgentForDM(context.Background(), target)
+	require.Nil(t, dmErr)
+	require.NotNil(t, result)
+	assert.Equal(t, WakeResumed, result.Outcome)
+
+	disp.optMu.Lock()
+	require.Len(t, disp.optCalls, 2, "second wakeAgentForDM should call DispatchAgentStartWithOptions")
+	assert.True(t, disp.optCalls[1].WakeForMessage)
+	assert.Equal(t, 7*time.Minute, disp.optCalls[1].WakeReadyHoldTTL, "custom message_ready_hold must propagate")
 	disp.optMu.Unlock()
 
 	// Manual start (StartClaimUser) must not set WakeForMessage.
@@ -764,7 +789,7 @@ func TestWakeAgentForDM_SetsWakeForMessage(t *testing.T) {
 	require.NoError(t, err)
 
 	disp.optMu.Lock()
-	assert.Len(t, disp.optCalls, 1, "manual StartClaimUser must not pass WakeForMessage=true")
+	assert.Len(t, disp.optCalls, 2, "manual StartClaimUser must not pass WakeForMessage=true")
 	assert.Equal(t, 1, disp.plainCalls, "synchronous manual StartClaimUser uses plain DispatchAgentStart")
 	disp.optMu.Unlock()
 }

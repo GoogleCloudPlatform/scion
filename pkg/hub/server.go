@@ -1262,6 +1262,10 @@ type StartExtras struct {
 	// message waking a suspended agent (wire key wakeForMessage). False sends
 	// nothing.
 	WakeForMessage bool
+	// WakeReadyHoldSeconds is the Hub's effective message_ready_hold TTL in
+	// seconds when WakeForMessage is true (wire key wakeReadyHoldSeconds;
+	// ptone/scion#10921). Zero sends nothing.
+	WakeReadyHoldSeconds int
 	// InitFirewall carries the hub's operator-authoritative egress firewall
 	// policy (wire key initFirewall). Set unconditionally by the send
 	// wrappers (sendStart, sendRestart) from the hub's server.hub.init_firewall
@@ -1395,6 +1399,9 @@ func applyStartExtras(payload map[string]interface{}, extras StartExtras) {
 	}
 	if extras.WakeForMessage {
 		payload["wakeForMessage"] = true
+		if extras.WakeReadyHoldSeconds > 0 {
+			payload["wakeReadyHoldSeconds"] = extras.WakeReadyHoldSeconds
+		}
 	}
 	if extras.InitFirewall != nil {
 		payload["initFirewall"] = extras.InitFirewall

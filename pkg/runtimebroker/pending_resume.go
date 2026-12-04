@@ -33,6 +33,12 @@ const defaultPendingResumeTTL = 90 * time.Second
 // deriving the pending-resume TTL from a harness ReadySpec.
 const pendingResumeTTLMargin = 60 * time.Second
 
+// pendingResumeReadyHoldMargin is added to a Hub-supplied message_ready_hold
+// TTL so the broker's standalone resume fallback does not race the Hub's
+// final held-message redrive near the end of the ready-hold window
+// (ptone/scion#10921).
+const pendingResumeReadyHoldMargin = 30 * time.Second
+
 // standaloneResumeDeliverTimeout bounds the background fallback delivery when
 // a pending resume entry's TTL expires.
 const standaloneResumeDeliverTimeout = 30 * time.Second
@@ -61,6 +67,21 @@ func pendingResumeTTLForReadySpec(spec api.ReadySpec) time.Duration {
 	ttl := base + pendingResumeTTLMargin
 	if ttl < defaultPendingResumeTTL {
 		return defaultPendingResumeTTL
+	}
+	return ttl
+}
+
+// pendingResumeTTLForWake derives the post-Run pending-resume TTL from the
+// harness ReadySpec and an optional Hub-supplied message_ready_hold TTL:
+// max(pendingResumeTTLForReadySpec(spec), readyHoldTTL + pendingResumeReadyHoldMargin).
+// When readyHoldTTL <= 0 (unset or older Hub), it falls back to
+// pendingResumeTTLForReadySpec(spec).
+func pendingResumeTTLForWake(spec api.ReadySpec, readyHoldTTL time.Duration) time.Duration {
+	ttl := pendingResumeTTLForReadySpec(spec)
+	if readyHoldTTL > 0 {
+		if holdTTL := readyHoldTTL + pendingResumeReadyHoldMargin; holdTTL > ttl {
+			ttl = holdTTL
+		}
 	}
 	return ttl
 }
@@ -404,11 +425,11 @@ func (r *pendingResumeRegistry) isArmed(key string) bool {
 	return ok && cur.armed
 }
 
-func (s *Server) effectivePendingResumeTTL(spec api.ReadySpec) time.Duration {
+func (s *Server) effectivePendingResumeTTL(spec api.ReadySpec, readyHoldTTL time.Duration) time.Duration {
 	if s.pendingResumeTTL > 0 {
 		return s.pendingResumeTTL
 	}
-	return pendingResumeTTLForReadySpec(spec)
+	return pendingResumeTTLForWake(spec, readyHoldTTL)
 }
 
 // deliverStandaloneResume is the TTL fallback when a message-triggered wake

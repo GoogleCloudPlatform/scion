@@ -606,6 +606,10 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 			s.asyncStartAllowed()
 		var res *StartDispatchResult
 		wakeForMessage := opts.Kind == store.StartClaimWake
+		var wakeReadyHoldTTL time.Duration
+		if wakeForMessage {
+			wakeReadyHoldTTL = s.messageReadyHoldTTL()
+		}
 		dispatch := func(c context.Context) error {
 			if async {
 				kind := store.LaunchKindStart
@@ -614,14 +618,19 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 				}
 				var err error
 				res, err = od.DispatchAgentStartWithOptions(c, agent, opts.Task, opts.Resume, StartDispatchOptions{
-					Async: true, Kind: kind, PriorPhase: sd.restingPhase(), WakeForMessage: wakeForMessage,
+					Async:            true,
+					Kind:             kind,
+					PriorPhase:       sd.restingPhase(),
+					WakeForMessage:   wakeForMessage,
+					WakeReadyHoldTTL: wakeReadyHoldTTL,
 				})
 				return err
 			}
 			if wakeForMessage && hasOptions {
 				var err error
 				res, err = od.DispatchAgentStartWithOptions(c, agent, opts.Task, opts.Resume, StartDispatchOptions{
-					WakeForMessage: true,
+					WakeForMessage:   true,
+					WakeReadyHoldTTL: wakeReadyHoldTTL,
 				})
 				return err
 			}
