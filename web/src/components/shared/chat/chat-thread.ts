@@ -2041,6 +2041,51 @@ export class ScionChatThread extends LitElement {
         color: var(--scion-danger-600, #dc2626);
       }
 
+      .context-menu-reactions {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 0.25rem;
+        padding: 0.375rem;
+        margin-top: 0.25rem;
+        border-top: 1px solid var(--scion-border);
+      }
+
+      .context-menu-react-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 2rem;
+        height: 2rem;
+        padding: 0;
+        border: 1px solid transparent;
+        border-radius: var(--scion-radius-sm);
+        background: transparent;
+        font-size: 1.125rem;
+        line-height: 1;
+        cursor: pointer;
+      }
+
+      .context-menu-react-btn.mine {
+        border-color: var(--scion-primary);
+        background: var(--scion-primary-tint);
+      }
+
+      .context-menu-react-btn:hover,
+      .context-menu-react-btn:focus {
+        background: var(--scion-bg-subtle);
+        outline: none;
+      }
+
+      .context-menu-react-btn.mine:hover,
+      .context-menu-react-btn.mine:focus {
+        background: var(--scion-badge-primary-bg);
+      }
+
+      .context-menu-react-btn:focus-visible {
+        outline: 2px solid var(--scion-primary);
+        outline-offset: -2px;
+      }
+
       /* Clear a landscape phone's notch and rounded corners (the page uses
          viewport-fit=cover) on whichever sides this column meets the screen
          edge. Each inset is a transparent border, so the row's background still
@@ -6607,6 +6652,17 @@ export class ScionChatThread extends LitElement {
         label: menu.label,
         focus: this._menuFocus,
         close: () => this.closeContextMenu(),
+        ...(menu.quickReactions && this.contextMenuMessage
+          ? {
+              quickReactions: menu.quickReactions,
+              onReact: (emoji: string): void => {
+                const msg = this.contextMenuMessage;
+                if (msg) {
+                  this.toggleMessageReaction(msg, emoji);
+                }
+              },
+            }
+          : {}),
       })}
     `;
   }

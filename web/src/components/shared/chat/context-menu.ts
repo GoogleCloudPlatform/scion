@@ -29,7 +29,7 @@
 import { html, nothing } from 'lit';
 import type { TemplateResult } from 'lit';
 
-import type { ActionSheetItem } from './chat-action-sheet.js';
+import type { ActionSheetItem, ActionSheetReaction } from './chat-action-sheet.js';
 import { clampMenuToViewport, type Point } from './menu-position.js';
 import { deepActiveElement } from '../deep-active-element.js';
 
@@ -137,29 +137,70 @@ export interface MenuOptions {
   focus: MenuFocus;
   /** Close the menu (the host clears its open state). */
   close: () => void;
+  /** Optional 4x3 quick-reaction grid rendered below the menu items (desktop). */
+  quickReactions?: readonly ActionSheetReaction[];
+  /** Called when a quick-reaction emoji is chosen from the desktop menu. */
+  onReact?: (emoji: string) => void;
 }
+
+/** Number of columns in the desktop context menu quick-reaction grid. */
+const REACTION_GRID_COLS = 4;
 
 /**
  * Keys inside an open popup menu: Up/Down move between items (wrapping),
  * Home/End reach the ends, Enter/Space activate the focused item once
  * (never a disabled one), Escape closes and restores the opener, Tab
- * closes and leaves in the normal direction.
+ * closes and leaves in the normal direction. When the menu includes a
+ * 4x3 quick-reaction grid at the bottom, Left/Right move across grid
+ * cells and Up/Down step by row between the grid and the menu rows.
  */
 export function handleMenuKeydown(e: KeyboardEvent, opts: MenuOptions): void {
   const menu = e.currentTarget as HTMLElement;
   const items = menuItems(menu);
   const root = menu.getRootNode() as Document | ShadowRoot;
-  const index = items.indexOf(root.activeElement as HTMLElement);
+  const active = root.activeElement as HTMLElement | null;
+  const index = active ? items.indexOf(active) : -1;
+  const reactBtns = [...menu.querySelectorAll<HTMLElement>('.context-menu-react-btn')];
+  const reactIdx = active ? reactBtns.indexOf(active) : -1;
+  const firstReactItemIdx = reactBtns.length > 0 ? items.indexOf(reactBtns[0]) : -1;
   const focusAt = (i: number): void => {
     if (items.length === 0) return;
     items[(i + items.length) % items.length].focus({ preventScroll: true });
   };
   switch (e.key) {
     case 'ArrowDown':
-      focusAt(index < 0 ? 0 : index + 1);
+      if (reactIdx >= 0 && firstReactItemIdx >= 0) {
+        const nextRow = reactIdx + REACTION_GRID_COLS;
+        if (nextRow < reactBtns.length) {
+          reactBtns[nextRow].focus({ preventScroll: true });
+        } else {
+          focusAt(0);
+        }
+      } else {
+        focusAt(index < 0 ? 0 : index + 1);
+      }
       break;
     case 'ArrowUp':
-      focusAt(index < 0 ? items.length - 1 : index - 1);
+      if (reactIdx >= 0 && firstReactItemIdx >= 0) {
+        const prevRow = reactIdx - REACTION_GRID_COLS;
+        if (prevRow >= 0) {
+          reactBtns[prevRow].focus({ preventScroll: true });
+        } else {
+          focusAt(firstReactItemIdx - 1);
+        }
+      } else {
+        focusAt(index < 0 ? items.length - 1 : index - 1);
+      }
+      break;
+    case 'ArrowRight':
+      if (reactIdx < 0) return;
+      reactBtns[(reactIdx + 1) % reactBtns.length].focus({ preventScroll: true });
+      break;
+    case 'ArrowLeft':
+      if (reactIdx < 0) return;
+      reactBtns[(reactIdx - 1 + reactBtns.length) % reactBtns.length].focus({
+        preventScroll: true,
+      });
       break;
     case 'Home':
       focusAt(0);
@@ -224,11 +265,13 @@ export function renderMenuRows(actions: MenuAction[], afterRun?: () => void): Te
 /**
  * A complete desktop popup menu: the named `role="menu"` container (class
  * `context-menu`, which each host styles and positions) holding the rows,
- * with the menu keys. Clicks inside do not reach the host's outside-click
+ * optional 4x3 quick-reaction grid at the bottom, and menu keyboard
+ * navigation. Clicks inside do not reach the host's outside-click
  * dismissal. Renders nothing for an empty action list.
  */
 export function renderMenu(actions: MenuAction[], opts: MenuOptions): TemplateResult {
   if (actions.length === 0) return html``;
+  const reactions = opts.quickReactions?.length && opts.onReact ? opts.quickReactions : null;
   return html`
     <div
       class="context-menu"
@@ -238,6 +281,35 @@ export function renderMenu(actions: MenuAction[], opts: MenuOptions): TemplateRe
       @keydown=${(e: KeyboardEvent): void => handleMenuKeydown(e, opts)}
     >
       ${renderMenuRows(actions, () => opts.focus.restoreIfLost())}
+      ${reactions
+        ? html`
+            <div class="context-menu-reactions" role="group" aria-label="Quick reactions">
+              ${reactions.map(
+                (r): TemplateResult => html`
+                  <button
+                    type="button"
+                    class="context-menu-react-btn${r.mine ? ' mine' : ''}"
+                    role="menuitemcheckbox"
+                    aria-checked=${r.mine ? 'true' : 'false'}
+                    aria-label=${r.mine
+                      ? `Remove ${r.emoji} ${r.name} reaction`
+                      : `React with ${r.emoji} ${r.name}`}
+                    title=":${r.name}:"
+                    data-emoji=${r.emoji}
+                    tabindex="-1"
+                    @click=${(): void => {
+                      opts.onReact?.(r.emoji);
+                      opts.close();
+                      opts.focus.restoreIfLost();
+                    }}
+                  >
+                    ${r.emoji}
+                  </button>
+                `
+              )}
+            </div>
+          `
+        : nothing}
     </div>
   `;
 }
