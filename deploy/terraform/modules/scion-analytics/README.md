@@ -60,6 +60,7 @@ All grants use additive `*_iam_member` resources (never authoritative
 |---|---|---|
 | `roles/storage.objectViewer` | `var.bucket_name` | `objects.get` and prefix-scoped `objects.list` on `<hub_id>/trajectories/v1/raw/`, `<hub_id>/trajectories/v1/atif/`, `<hub_id>/analytics/v1/usage_records/`, and `<hub_id>/analytics/v1/run_inventories/`. |
 | `roles/storage.objectCreator` | `var.bucket_name` | `objects.create` ONLY on `<hub_id>/analytics/v1/usage_records/`, `<hub_id>/analytics/v1/run_inventories/`, and `<hub_id>/trajectories/v1/atif/`. Never `trajectories/v1/raw/`. |
+| `roles/storage.objectUser` | `var.bucket_name` | **HNS folders only** (`projects/_/buckets/<bucket>/folders/...`): prefix-scoped on `<hub_id>/analytics/v1/usage_records/`, `<hub_id>/analytics/v1/run_inventories/`, and `<hub_id>/trajectories/v1/atif/` plus exact-match `<hub_id>/analytics/` and `<hub_id>/analytics/v1/`. Never matches `/objects/`, `/managedFolders/`, or `trajectories/v1/raw/`. Inert no-op on flat-namespace buckets. |
 | `roles/run.invoker` | `google_cloud_run_v2_job.trajectory_converter` | Granted only to the dedicated Cloud Scheduler invoker SA when `scheduler_enabled = true`. |
 
 Cloud Run captures container stdout/stderr to Cloud Logging automatically, so no project-wide `roles/logging.logWriter` grant is assigned to the converter service account.
@@ -69,6 +70,22 @@ create-if-absent (`ifGenerationMatch=0`) writes and reads existing objects to
 verify SHA-256 hashes on collision, and lists completion/failed/attempt markers
 under `trajectories/v1/atif/`. `objectCreator` alone causes every invocation to
 abort on marker discovery or idempotent hash verification.
+
+Why `objectUser` is bound to `/folders/` resources: on buckets with
+Hierarchical Namespace (HNS) enabled, uploading an object under a non-existent
+path triggers implicit folder creation and requires `storage.folders.create` on
+`projects/_/buckets/<bucket>/folders/<prefix>/` (`roles/storage.objectCreator`
+does not include `storage.folders.create`). Because the CEL condition matches
+exclusively `/folders/` resources under the three output prefixes (and the two
+intermediate `<hub_id>/analytics/` and `<hub_id>/analytics/v1/` folders), object
+operations remain strictly governed by `roles/storage.objectCreator` (no object
+delete/overwrite) and `trajectories/v1/raw/` remains completely read-only.
+
+> **Note on `pricing_snapshots_dir`:** When referencing this module by an
+> absolute path or remote Git URL, Terraform copies the module into
+> `.terraform/modules/`, breaking the relative default
+> `${path.module}/../../../../pkg/pricing/snapshots`. Pass
+> `pricing_snapshots_dir` explicitly in those root configurations.
 
 The converter service account has **no** write access to `trajectories/v1/raw/`,
 **no** read access to Tier B prefixes outside `raw/` and `atif/`, **no** Hub

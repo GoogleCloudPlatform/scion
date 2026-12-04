@@ -430,7 +430,7 @@ variable "warehouse_curated_partition_expiration_ms" {
 # --- BigQuery pricing layer inputs (P8.3b) ---
 
 variable "pricing_snapshots_dir" {
-  description = "Optional path to the directory containing immutable pricing snapshot JSON files (<YYYY-MM-DD>.json). Defaults to pkg/pricing/snapshots in this repository."
+  description = "Optional path to the directory containing immutable pricing snapshot JSON files (<YYYY-MM-DD>.json). Defaults to pkg/pricing/snapshots relative to this module in the repository; set explicitly when sourcing this module via an absolute path or remote Git URL (which Terraform copies into .terraform/modules/)."
   type        = string
   default     = null
 }
