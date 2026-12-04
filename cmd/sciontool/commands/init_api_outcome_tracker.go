@@ -19,6 +19,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks/handlers"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/telemetry"
 )
 
@@ -36,9 +38,11 @@ type apiOutcomeTracker struct {
 }
 
 type modelOutcomes struct {
-	latest      telemetry.APIOutcome
-	successes   int
-	lastSuccess time.Time
+	latest          telemetry.APIOutcome
+	successes       int
+	lastSuccess     time.Time
+	consecutive429s int
+	first429At      time.Time
 }
 
 // Observe records o for its model when it is not older than that model's
@@ -66,6 +70,15 @@ func (t *apiOutcomeTracker) Observe(o telemetry.APIOutcome) {
 	}
 	if !o.At.Before(m.latest.At) {
 		m.latest = o
+		if !o.OK && handlers.ClassifyHarnessError(o.Status, o.Message) == state.ActivityQuotaExhausted {
+			if m.consecutive429s == 0 {
+				m.first429At = o.At
+			}
+			m.consecutive429s++
+		} else {
+			m.consecutive429s = 0
+			m.first429At = time.Time{}
+		}
 	}
 }
 
@@ -101,6 +114,14 @@ func (t *apiOutcomeTracker) evictOldestLocked() {
 //
 // An outcome with no model attribute counts as the primary model's.
 func (t *apiOutcomeTracker) Candidate(configured string, since time.Time) (telemetry.APIOutcome, bool) {
+	out, _, _, ok := t.CandidateWithQuotaStreak(configured, since)
+	return out, ok
+}
+
+// CandidateWithQuotaStreak returns the primary model's latest outcome along
+// with its consecutive quota/429 failure count and the timestamp of the first
+// failure in that streak.
+func (t *apiOutcomeTracker) CandidateWithQuotaStreak(configured string, since time.Time) (telemetry.APIOutcome, int, time.Time, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
@@ -146,6 +167,8 @@ func (t *apiOutcomeTracker) Candidate(configured string, since time.Time) (telem
 	}
 
 	var out telemetry.APIOutcome
+	var streak int
+	var first429 time.Time
 	found := false
 	for _, model := range primary {
 		m := t.models[model]
@@ -153,10 +176,10 @@ func (t *apiOutcomeTracker) Candidate(configured string, since time.Time) (telem
 			continue
 		}
 		if !found || m.latest.At.After(out.At) {
-			out, found = m.latest, true
+			out, streak, first429, found = m.latest, m.consecutive429s, m.first429At, true
 		}
 	}
-	return out, found
+	return out, streak, first429, found
 }
 
 // modelsMatch reports whether an observed model label and the configured

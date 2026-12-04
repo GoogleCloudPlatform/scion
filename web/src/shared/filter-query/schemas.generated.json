@@ -39,7 +39,8 @@
           "stalled",
           "offline",
           "crashed",
-          "harness_error"
+          "harness_error",
+          "quota_exhausted"
         ],
         "multiValued": false
       },
@@ -173,7 +174,8 @@
           "stalled",
           "offline",
           "crashed",
-          "harness_error"
+          "harness_error",
+          "quota_exhausted"
         ],
         "multiValued": false
       },
@@ -435,7 +437,8 @@
           "stalled",
           "offline",
           "crashed",
-          "harness_error"
+          "harness_error",
+          "quota_exhausted"
         ],
         "multiValued": false
       },

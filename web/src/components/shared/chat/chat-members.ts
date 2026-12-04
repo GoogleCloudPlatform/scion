@@ -79,6 +79,7 @@ const TERMINAL_STATUSES = new Set([
   'waiting_for_input',
   'limits_exceeded',
   'harness_error',
+  'quota_exhausted',
   'offline',
   'stopped',
   'suspended',

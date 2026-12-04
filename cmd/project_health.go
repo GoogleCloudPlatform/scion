@@ -47,7 +47,7 @@ for a Scion project.
 
 Queries the Hub to report:
   - Agent counts across all lifecycle phases (created, provisioning, cloning, starting, running, stopping, stopped, error, suspended)
-  - Agent counts across all activity states (working, thinking, executing, waiting_for_input, blocked, idle, completed, harness_error, stalled, limits_exceeded, offline, crashed)
+  - Agent counts across all activity states (working, thinking, executing, waiting_for_input, blocked, idle, completed, harness_error, quota_exhausted, stalled, limits_exceeded, offline, crashed)
   - Detailed agent matrix with template, harness, lifecycle phase, and activity state
   - Actionable troubleshooting hints for blocked, stalled, or errored agents
 
@@ -98,7 +98,8 @@ type ProjectHealthSummary struct {
 	Idle            int `json:"idle"`
 	Completed       int `json:"completed"`
 	LimitsExceeded  int `json:"limitsExceeded"`
-	HarnessError    int `json:"harnessError"` // running, but the harness's last turn failed on a model/API error
+	HarnessError    int `json:"harnessError"`   // running, but the harness's last turn failed on a model/API error
+	QuotaExhausted  int `json:"quotaExhausted"` // running, but model calls failed with 429 / quota exhaustion
 	Stalled         int `json:"stalled"`
 	Offline         int `json:"offline"`
 	Crashed         int `json:"crashed"`
@@ -364,6 +365,8 @@ func (s *ProjectHealthSummary) addActivity(activity string) {
 		s.LimitsExceeded++
 	case state.ActivityHarnessError:
 		s.HarnessError++
+	case state.ActivityQuotaExhausted:
+		s.QuotaExhausted++
 	case state.ActivityStalled:
 		s.Stalled++
 	case state.ActivityOffline:
@@ -391,6 +394,7 @@ func formatActivitySummary(s ProjectHealthSummary) string {
 		{"WaitingForInput", s.WaitingForInput},
 		{"Idle", s.Idle},
 		{"HarnessError", s.HarnessError},
+		{"QuotaExhausted", s.QuotaExhausted},
 		{"Stalled", s.Stalled},
 		{"LimitsExceeded", s.LimitsExceeded},
 		{"Offline", s.Offline},
@@ -454,7 +458,7 @@ func printProjectHealthReports(w io.Writer, reports []ProjectHealthReport) {
 		_ = tw.Flush()
 
 		// Troubleshooting hints for degraded states
-		if r.Summary.Blocked > 0 || r.Summary.Error > 0 || r.Summary.HarnessError > 0 || r.Summary.Stalled > 0 {
+		if r.Summary.Blocked > 0 || r.Summary.Error > 0 || r.Summary.HarnessError > 0 || r.Summary.QuotaExhausted > 0 || r.Summary.Stalled > 0 {
 			_, _ = fmt.Fprintln(w)
 			if r.Summary.Blocked > 0 {
 				_, _ = fmt.Fprintf(w, "  ! %d agent(s) are blocked — run 'scion look <agent>' to see the block reason.\n", r.Summary.Blocked)
@@ -464,6 +468,9 @@ func printProjectHealthReports(w io.Writer, reports []ProjectHealthReport) {
 			}
 			if r.Summary.HarnessError > 0 {
 				_, _ = fmt.Fprintf(w, "  x %d agent(s) have a harness error (harness alive; a new message retries). Run 'scion list' for the reason.\n", r.Summary.HarnessError)
+			}
+			if r.Summary.QuotaExhausted > 0 {
+				_, _ = fmt.Fprintf(w, "  ! %d agent(s) hit model quota/rate limits (harness alive). Run 'scion list' for retry-after or 'scion reincarnate <agent> --harness <other>'.\n", r.Summary.QuotaExhausted)
 			}
 			if r.Summary.Stalled > 0 {
 				_, _ = fmt.Fprintf(w, "  ! %d agent(s) are stalled. Run 'scion look <agent>' to check terminal state.\n", r.Summary.Stalled)

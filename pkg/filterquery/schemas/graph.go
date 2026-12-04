@@ -49,6 +49,7 @@ func graphActivityEnum() []string {
 		string(state.ActivityOffline),
 		string(state.ActivityCrashed),
 		string(state.ActivityHarnessError),
+		string(state.ActivityQuotaExhausted),
 	}
 }
 

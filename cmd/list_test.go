@@ -2732,6 +2732,16 @@ func TestFormatAgentLastActivity(t *testing.T) {
 			expected: "harness error, 2m ago",
 		},
 		{
+			name:     "quota_exhausted shows its reason and retry-after",
+			agent:    api.AgentInfo{Activity: "quota_exhausted", Detail: &api.AgentDetail{Message: "model API: 429 TPM (retry after 5m)"}},
+			expected: "quota exhausted: model API: 429 TPM (retry after 5m), 2m ago",
+		},
+		{
+			name:     "quota_exhausted without a reason",
+			agent:    api.AgentInfo{Activity: "quota_exhausted"},
+			expected: "quota exhausted, 2m ago",
+		},
+		{
 			name:     "stalled shows the activity it stalled from",
 			agent:    api.AgentInfo{Activity: "stalled", StalledFromActivity: "executing"},
 			expected: "stalled (was executing), 2m ago",

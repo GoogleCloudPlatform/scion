@@ -5,11 +5,17 @@ Copyright 2026 The Scion Authors.
 package handlers
 
 import (
+	"fmt"
+	"math"
+	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
@@ -46,6 +52,211 @@ func isTurnEndError(event *hooks.Event) bool {
 // event, in the form "<source>: <text>".
 func harnessErrorReason(event *hooks.Event) string {
 	return formatHarnessErrorReason(harnessErrorSourceModelAPI, event.Data.Error)
+}
+
+// isHarnessFailureActivity reports whether a is a live-harness failure
+// activity (harness_error or quota_exhausted). Both share sticky and
+// turn-progress clearing semantics.
+func isHarnessFailureActivity(a state.Activity) bool {
+	return a == state.ActivityHarnessError || a == state.ActivityQuotaExhausted
+}
+
+// turnEndError classifies a turn-end error event and formats its sanitized
+// detail.message reason (including a normalized retry-after hint when
+// quota_exhausted and one is present).
+func turnEndError(event *hooks.Event) (state.Activity, string) {
+	act := ClassifyHarnessError(0, event.Data.Error)
+	if act == state.ActivityQuotaExhausted {
+		return act, FormatQuotaExhaustedReason(harnessErrorSourceModelAPI, event.Data.Error, 0)
+	}
+	return state.ActivityHarnessError, harnessErrorReason(event)
+}
+
+// quotaStatus429Re matches HTTP 429 in an error/status context (for example
+// "code 429", "status 429", "Error 429", "HTTP 429", or "429 Too Many
+// Requests" / "429 rate limited") without matching unrelated numbers such as
+// "line 429".
+var (
+	quotaStatus429Re = regexp.MustCompile(`(?i)(?:^|[\s(:])(?:(?:http(?:/[\d.]+)?|status|code|error)\s*[:=]?\s*429\b|429\s*(?:too many|rate|quota|resource_exhausted))`)
+	quotaPhraseRe    = regexp.MustCompile(`(?i)\b(?:resource_exhausted|too many requests|rate_limit(?:_error|_exceeded|ed)?|rate[- ]limit(?:ed|s|\s+exceeded)?|(?:tpm|rpm|rpd)\s+quota|quota\s+(?:exceeded|exhausted)|(?:exceeded|exhausted)\s+(?:your\s+)?(?:current\s+)?quota)\b`)
+)
+
+// ClassifyHarnessError classifies a model API error into
+// ActivityQuotaExhausted (HTTP 429 / RESOURCE_EXHAUSTED / rate-limit / quota
+// exhaustion) or ActivityHarnessError.
+func ClassifyHarnessError(status int, text string) state.Activity {
+	if status == http.StatusTooManyRequests || isQuotaExhaustedText(text) {
+		return state.ActivityQuotaExhausted
+	}
+	return state.ActivityHarnessError
+}
+
+func isQuotaExhaustedText(text string) bool {
+	if text == "" {
+		return false
+	}
+	return quotaStatus429Re.MatchString(text) || quotaPhraseRe.MatchString(text)
+}
+
+const maxRetryAfterDuration = 24 * time.Hour
+
+var (
+	// retryAfterJSONRe matches JSON-encoded retryDelay ("retryDelay": "60s")
+	// or retry_after ("retry_after": 30 / "30s") inside provider error text.
+	retryAfterJSONRe = regexp.MustCompile(`(?i)"(?:retryDelay|retry_after|retryAfter)"\s*:\s*"?([0-9]+(?:\.[0-9]+)?\s*(?:ms|s|m|h)?)"?`)
+	// retryAfterHeaderRe matches "retry-after: 60", "retry_after=30s", etc.
+	retryAfterHeaderRe = regexp.MustCompile(`(?i)\bretry[-_\s]+after\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(ms|millis?(?:econds?)?|s|sec(?:onds?)?|m|min(?:utes?)?|h|hours?)?\b`)
+	// retryAfterPhraseRe matches "retry in 45s", "try again in 2 minutes",
+	// "wait 30 seconds", "resets in 5m".
+	retryAfterPhraseRe = regexp.MustCompile(`(?i)\b(?:retry|try again|wait|resets?)\s+(?:in\s+|after\s+)?(\d+(?:\.\d+)?)\s*(ms|millis?(?:econds?)?|s|sec(?:onds?)?|m|min(?:utes?)?|h|hours?)\b`)
+)
+
+// ParseRetryAfterValue parses a structured retry-after value (HTTP Retry-After
+// delta-seconds or HTTP-date, RFC3339 timestamp, or duration string such as
+// "60s", "5m", "1500ms") relative to now.
+func ParseRetryAfterValue(raw string, now time.Time) (time.Duration, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
+	}
+	// Pure number -> seconds (HTTP Retry-After delta-seconds).
+	if f, err := strconv.ParseFloat(s, 64); err == nil {
+		return boundRetryAfter(time.Duration(math.Round(f * float64(time.Second))))
+	}
+	// Go duration ("60s", "1m30s", "1500ms", "2m").
+	if d, err := time.ParseDuration(strings.ToLower(s)); err == nil {
+		return boundRetryAfter(d)
+	}
+	// Number + unit word ("45 seconds", "5 minutes").
+	if m := retryAfterPhraseRe.FindStringSubmatch("wait " + s); len(m) == 3 {
+		if d, ok := parseNumberUnit(m[1], m[2]); ok {
+			return boundRetryAfter(d)
+		}
+	}
+	// HTTP-date or RFC3339 timestamp.
+	if !now.IsZero() {
+		if t, err := http.ParseTime(s); err == nil {
+			return boundRetryAfter(t.Sub(now))
+		}
+		if t, err := time.Parse(time.RFC3339, s); err == nil {
+			return boundRetryAfter(t.Sub(now))
+		}
+	}
+	return 0, false
+}
+
+// ExtractRetryAfter extracts a provider retry-after duration from error text,
+// returning (0, false) when absent or unparseable.
+func ExtractRetryAfter(text string) (time.Duration, bool) {
+	if text == "" {
+		return 0, false
+	}
+	if m := retryAfterJSONRe.FindStringSubmatch(text); len(m) == 2 {
+		if d, ok := ParseRetryAfterValue(m[1], time.Time{}); ok {
+			return d, true
+		}
+	}
+	if m := retryAfterHeaderRe.FindStringSubmatch(text); len(m) == 3 {
+		unit := m[2]
+		if unit == "" {
+			unit = "s"
+		}
+		if d, ok := parseNumberUnit(m[1], unit); ok {
+			return boundRetryAfter(d)
+		}
+	}
+	if m := retryAfterPhraseRe.FindStringSubmatch(text); len(m) == 3 {
+		if d, ok := parseNumberUnit(m[1], m[2]); ok {
+			return boundRetryAfter(d)
+		}
+	}
+	return 0, false
+}
+
+func parseNumberUnit(numStr, unit string) (time.Duration, bool) {
+	f, err := strconv.ParseFloat(numStr, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 {
+		return 0, false
+	}
+	u := strings.ToLower(strings.TrimSpace(unit))
+	var mult time.Duration
+	switch {
+	case strings.HasPrefix(u, "ms") || strings.HasPrefix(u, "milli"):
+		mult = time.Millisecond
+	case u == "" || u == "s" || strings.HasPrefix(u, "sec"):
+		mult = time.Second
+	case u == "m" || strings.HasPrefix(u, "min"):
+		mult = time.Minute
+	case u == "h" || strings.HasPrefix(u, "hour"):
+		mult = time.Hour
+	default:
+		return 0, false
+	}
+	return time.Duration(math.Round(f * float64(mult))), true
+}
+
+func boundRetryAfter(d time.Duration) (time.Duration, bool) {
+	if d <= 0 || d > maxRetryAfterDuration {
+		return 0, false
+	}
+	return d, true
+}
+
+// formatRetryAfterDuration renders a positive retry-after duration concisely
+// (e.g. "45s", "5m", "1m30s", "2h"). Sub-second durations round up to "1s".
+func formatRetryAfterDuration(d time.Duration) string {
+	secs := int64(math.Ceil(d.Seconds()))
+	if secs < 1 {
+		secs = 1
+	}
+	if secs < 60 {
+		return fmt.Sprintf("%ds", secs)
+	}
+	hours := secs / 3600
+	rem := secs % 3600
+	mins := rem / 60
+	s := rem % 60
+	switch {
+	case hours > 0 && mins > 0:
+		return fmt.Sprintf("%dh%dm", hours, mins)
+	case hours > 0:
+		return fmt.Sprintf("%dh", hours)
+	case s > 0:
+		return fmt.Sprintf("%dm%ds", mins, s)
+	default:
+		return fmt.Sprintf("%dm", mins)
+	}
+}
+
+// FormatQuotaExhaustedReason renders a quota_exhausted reason as
+// "<source>: <text>" (sanitized and capped at harnessErrorReasonMaxRunes),
+// appending " (retry after <dur>)" when retryAfter > 0 or when a retry-after
+// duration is parsed from text. The hint suffix is preserved even if text
+// must be truncated to fit the rune cap.
+func FormatQuotaExhaustedReason(source, text string, retryAfter time.Duration) string {
+	if retryAfter <= 0 {
+		if d, ok := ExtractRetryAfter(text); ok {
+			retryAfter = d
+		}
+	}
+	suffix := ""
+	if d, ok := boundRetryAfter(retryAfter); ok {
+		suffix = " (retry after " + formatRetryAfterDuration(d) + ")"
+	}
+	sanitized := sanitizeHarnessText(text)
+	base := source
+	if sanitized != "" {
+		base = source + ": " + sanitized
+	}
+	if suffix == "" {
+		return truncateRunes(base, harnessErrorReasonMaxRunes)
+	}
+	suffixRunes := utf8.RuneCountInString(suffix)
+	budget := harnessErrorReasonMaxRunes - suffixRunes
+	if budget < 2 {
+		return truncateRunes(base+suffix, harnessErrorReasonMaxRunes)
+	}
+	return truncateRunes(base, budget) + suffix
 }
 
 // FormatHarnessTailReason renders "<source>: <text>" for text that is a

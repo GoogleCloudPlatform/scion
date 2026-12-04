@@ -212,9 +212,9 @@ func TestGrokFixture_StopFailureSetsHarnessError(t *testing.T) {
 	assert.Empty(t, steps[7].reports)
 }
 
-// TestPiFixture_AgentEndErrorSetsHarnessError covers the pi bridge's
-// agent_end with error (testdata/pi/bridge-payloads.jsonl).
-func TestPiFixture_AgentEndErrorSetsHarnessError(t *testing.T) {
+// TestPiFixture_AgentEndErrorSetsQuotaExhausted covers the pi bridge's
+// agent_end with a 429 rate-limit error (testdata/pi/bridge-payloads.jsonl).
+func TestPiFixture_AgentEndErrorSetsQuotaExhausted(t *testing.T) {
 	var records []map[string]interface{}
 	for _, rec := range loadErrorFixture(t, "pi", "bridge-payloads.jsonl") {
 		if rec["hook_event_name"] == "agent_end" && rec["error"] != nil {
@@ -225,7 +225,11 @@ func TestPiFixture_AgentEndErrorSetsHarnessError(t *testing.T) {
 
 	steps := replayErrorFixture(t, mappingDialect(t, "pi"), records)
 	require.Len(t, steps, 1)
-	assertHarnessErrorStep(t, steps[0], "model API: 429 rate limited: retry later")
+	reason := "model API: 429 rate limited: retry later"
+	assert.Equal(t, "quota_exhausted", steps[0].activity)
+	assert.Equal(t, reason, steps[0].message)
+	require.Len(t, steps[0].reports, 1)
+	assert.Equal(t, hubReport{Activity: "quota_exhausted", Status: "quota_exhausted", Message: reason}, steps[0].reports[0])
 }
 
 // TestCodexFixture_FailedTurnIsNotCompleted covers codex 0.169.0 in its

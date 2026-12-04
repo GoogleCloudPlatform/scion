@@ -687,6 +687,42 @@ func TestAgentStore_MarkStalledAgents_HarnessErrorExcluded(t *testing.T) {
 	assert.Equal(t, "offline", offline[0].Activity)
 }
 
+// TestAgentStore_MarkStalledAgents_QuotaExhaustedExcluded pins that a
+// quota_exhausted agent is never marked stalled (its reason and retry-after
+// hint must not be replaced), but is still swept to offline when its
+// heartbeats stop.
+func TestAgentStore_MarkStalledAgents_QuotaExhaustedExcluded(t *testing.T) {
+	ctx := context.Background()
+	s, projectID := newTestAgentStore(t)
+
+	now := time.Now()
+	limited := makeAgent(projectID, "quota-exhausted")
+	limited.Phase = "running"
+	limited.Activity = string(state.ActivityQuotaExhausted)
+	limited.Message = "model API: RESOURCE_EXHAUSTED (code 429): TPM quota exhausted (retry after 5m)"
+	limited.LastActivityEvent = now.Add(-30 * time.Minute)
+	limited.LastSeen = now
+	require.NoError(t, s.CreateAgent(ctx, limited))
+
+	cutoff := now.Add(-15 * time.Minute)
+	updated, err := s.MarkStalledAgents(ctx, store.StallCutoffs{Activity: cutoff, Thinking: cutoff}, now.Add(-2*time.Minute))
+	require.NoError(t, err)
+	assert.Empty(t, updated)
+	got, err := s.GetAgent(ctx, limited.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.ActivityQuotaExhausted), got.Activity)
+	assert.Equal(t, limited.Message, got.Message)
+
+	// Heartbeats stop: offline is the truth.
+	require.NoError(t, s.client.Agent.UpdateOneID(uuid.MustParse(got.ID)).
+		SetLastSeen(now.Add(-10*time.Minute)).
+		Exec(ctx))
+	offline, err := s.MarkStaleAgentsOffline(ctx, now.Add(-5*time.Minute))
+	require.NoError(t, err)
+	require.Len(t, offline, 1)
+	assert.Equal(t, "offline", offline[0].Activity)
+}
+
 func TestAgentStore_MarkStalledAgents_ThinkingCutoff(t *testing.T) {
 	ctx := context.Background()
 	s, projectID := newTestAgentStore(t)

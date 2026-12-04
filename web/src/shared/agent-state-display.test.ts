@@ -171,6 +171,25 @@ describe('harness_error status (ptone/scion#7858)', () => {
     expect(stateLabel('harness_error')).toBe('harness error');
   });
 
+  it('renders quota_exhausted as a warning badge labelled quota exhausted with reason tooltip', () => {
+    expect(ACTIVITY_DISPLAY.quota_exhausted.variant).toBe('warning');
+    expect(stateLabel('quota_exhausted')).toBe('quota exhausted');
+    const el = badge({
+      name: 'a',
+      phase: 'running',
+      activity: 'quota_exhausted',
+      detail: { message: 'model API: RESOURCE_EXHAUSTED (code 429) (retry after 5m)' },
+    });
+    expect(el.getAttribute('status')).toBe('quota_exhausted');
+    expect(el.getAttribute('label')).toBe('quota exhausted');
+    expect(el.getAttribute('tooltip')).toBe(
+      'model API: RESOURCE_EXHAUSTED (code 429) (retry after 5m)'
+    );
+    expect(suspendedStatusLabel({ phase: 'suspended', activity: 'quota_exhausted' })).toBe(
+      'suspended · quota exhausted'
+    );
+  });
+
   it('shows the reason as the badge tooltip', () => {
     const el = badge({
       name: 'a',

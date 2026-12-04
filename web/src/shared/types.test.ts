@@ -131,9 +131,11 @@ describe('isRetainedSuspendActivity, isTerminalActivity, and getAgentDisplayStat
     expect(isRetainedSuspendActivity('completed')).toBe(true);
     expect(isRetainedSuspendActivity('idle')).toBe(true);
     expect(isRetainedSuspendActivity('harness_error')).toBe(true);
+    expect(isRetainedSuspendActivity('quota_exhausted')).toBe(true);
     expect(isRetainedSuspendActivity('COMPLETED')).toBe(true);
     expect(isRetainedSuspendActivity('IDLE')).toBe(true);
     expect(isRetainedSuspendActivity('HARNESS_ERROR')).toBe(true);
+    expect(isRetainedSuspendActivity('QUOTA_EXHAUSTED')).toBe(true);
     expect(isRetainedSuspendActivity('working')).toBe(false);
     expect(isRetainedSuspendActivity('blocked')).toBe(false);
     expect(isRetainedSuspendActivity('waiting_for_input')).toBe(false);
