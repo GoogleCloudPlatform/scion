@@ -62,7 +62,7 @@ const (
 // store methods remain unambiguous.
 var hubAppliedConfigWriters = map[string]hubMigrationSafetyClass{
 	// Guarded in its own row-locked transaction:
-	"agent_create_tx.go:commitAgentCreate":   hubSafetyRowLockedTx,
+	"agent_create_tx.go:commitAgentCreate":     hubSafetyRowLockedTx,
 	"handlers_agents_core.go:applyAgentUpdate": hubSafetyRowLockedTx,
 
 	// Preserves migrated Workspace / GitClone / Branch fields via mergeDispatchedAppliedConfig:
@@ -76,21 +76,21 @@ var hubAppliedConfigWriters = map[string]hubMigrationSafetyClass{
 	"reincarnate_worker.go:writeReincarnationStep":            hubSafetyStartDoubleCheck,
 
 	// Protected by state_version CAS (single write or re-read preserving migrated fields):
-	"agent_pending_config.go:discardAgentPendingConfig":                hubSafetyStateVersionCAS,
-	"agent_scope_reissue.go:commitScopeReissue":                        hubSafetyStateVersionCAS,
-	"applied_config_auto_expose_normalize.go:normalizeWithRetry":       hubSafetyStateVersionCAS,
-	"applied_config_env_cleanup.go:stripKeysWithRetry":                 hubSafetyStateVersionCAS,
-	"applied_config_tz_cleanup.go:adoptWithRetry":                      hubSafetyStateVersionCAS,
-	"handlers_agent_labels.go:applyAgentLabelsMerge":                   hubSafetyStateVersionCAS,
-	"handlers_agent_message_mode.go:cascadeMessageMode":                hubSafetyStateVersionCAS,
-	"handlers_agent_message_mode.go:handleSetMessageMode":              hubSafetyStateVersionCAS,
-	"handlers_agents_core.go:createAgentInProject":                     hubSafetyStateVersionCAS,
-	"handlers_agents_core.go:updateManagedAgentAfterCreate":            hubSafetyStateVersionCAS,
-	"handlers_managed_agents.go:managedAgentMessage":                   hubSafetyStateVersionCAS,
-	"handlers_runtime_brokers.go:handleBrokerHeartbeat":                hubSafetyStateVersionCAS,
-	"home_files.go:clearAgentHomeFilesPending":                         hubSafetyStateVersionCAS,
-	"passthrough_translation_review.go:blockTranslatedAgent":           hubSafetyStateVersionCAS,
-	"workspace_handlers.go:handleWorkspaceSyncToFinalize":              hubSafetyStateVersionCAS,
+	"agent_pending_config.go:discardAgentPendingConfig":          hubSafetyStateVersionCAS,
+	"agent_scope_reissue.go:commitScopeReissue":                  hubSafetyStateVersionCAS,
+	"applied_config_auto_expose_normalize.go:normalizeWithRetry": hubSafetyStateVersionCAS,
+	"applied_config_env_cleanup.go:stripKeysWithRetry":           hubSafetyStateVersionCAS,
+	"applied_config_tz_cleanup.go:adoptWithRetry":                hubSafetyStateVersionCAS,
+	"handlers_agent_labels.go:applyAgentLabelsMerge":             hubSafetyStateVersionCAS,
+	"handlers_agent_message_mode.go:cascadeMessageMode":          hubSafetyStateVersionCAS,
+	"handlers_agent_message_mode.go:handleSetMessageMode":        hubSafetyStateVersionCAS,
+	"handlers_agents_core.go:createAgentInProject":               hubSafetyStateVersionCAS,
+	"handlers_agents_core.go:updateManagedAgentAfterCreate":      hubSafetyStateVersionCAS,
+	"handlers_managed_agents.go:managedAgentMessage":             hubSafetyStateVersionCAS,
+	"handlers_runtime_brokers.go:handleBrokerHeartbeat":          hubSafetyStateVersionCAS,
+	"home_files.go:clearAgentHomeFilesPending":                   hubSafetyStateVersionCAS,
+	"passthrough_translation_review.go:blockTranslatedAgent":     hubSafetyStateVersionCAS,
+	"workspace_handlers.go:handleWorkspaceSyncToFinalize":        hubSafetyStateVersionCAS,
 
 	// Not reachable for a live non-deleted agent write (soft-deleted only, or broker RPC dispatchers):
 	"reincarnate_worker.go:restoreFailedReincarnationOnSoftDeletedAgent": hubSafetyNotReachable,
@@ -153,19 +153,26 @@ func scanHubAppliedConfigWriters(files map[string]*ast.File) map[string]*ast.Fun
 // and that dispatch-merge callers route through mergeDispatchedAppliedConfig
 // which explicitly preserves Workspace, Branch, and GitClone from dst.
 func TestHubAppliedConfigWritersWorkspaceMigrationSafety(t *testing.T) {
-	names, err := filepath.Glob("*.go")
+	// pkgmove:scan-covers guardScanSubdirs
+	// Scans pkg/hub and every guardScanSubdirs area package so applied_config
+	// writers moved out of package hub remain classified for workspace migration safety.
+	names, err := globGuardScanDirs(".", "*.go")
 	require.NoError(t, err)
 	fset := token.NewFileSet()
 	files := map[string]*ast.File{}
 	for _, name := range names {
-		if strings.HasSuffix(name, "_test.go") {
+		slash := filepath.ToSlash(name)
+		if strings.HasSuffix(slash, "_test.go") ||
+			strings.HasPrefix(slash, "internal/hubstorefakes/") ||
+			strings.HasPrefix(slash, "internal/hubtest/") ||
+			strings.HasPrefix(slash, "internal/hubtestutil/") {
 			continue
 		}
 		src, err := os.ReadFile(name)
 		require.NoError(t, err)
 		f, err := parser.ParseFile(fset, name, src, 0)
 		require.NoError(t, err)
-		files[filepath.Base(name)] = f
+		files[slash] = f
 	}
 
 	found := scanHubAppliedConfigWriters(files)
