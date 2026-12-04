@@ -547,11 +547,13 @@ func TestHealthSweeper_SiteChangeDuringOrphanReconcileSetsAbortedAndInvalidScope
 				Now:                        func() time.Time { return now },
 				AllowNonAtlassianEndpoints: true,
 			}),
-			Credentials:    func(context.Context, string) (string, string, error) { return "cid-scope", "sec", nil },
-			SiteConfigFunc: func(context.Context) SiteConfig { return SiteConfig{SiteURL: "https://acme.atlassian.net", CloudID: "cloud-A"} },
-			EnabledFunc:    func() bool { return true },
-			Pacer:          NoopPacer{},
-			Now:            func() time.Time { return now },
+			Credentials: func(context.Context, string) (string, string, error) { return "cid-scope", "sec", nil },
+			SiteConfigFunc: func(context.Context) SiteConfig {
+				return SiteConfig{SiteURL: "https://acme.atlassian.net", CloudID: "cloud-A"}
+			},
+			EnabledFunc: func() bool { return true },
+			Pacer:       NoopPacer{},
+			Now:         func() time.Time { return now },
 		})
 
 		sum := sweeper.RunOnce(ctx)
