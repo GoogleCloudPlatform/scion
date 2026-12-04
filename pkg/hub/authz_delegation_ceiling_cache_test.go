@@ -58,13 +58,7 @@ func TestDelegationCeiling_EffectivePermissionsCacheNotAliased(t *testing.T) {
 	ctx := context.Background()
 	s, err := hubtestutil.OpenMigratedTestStore(t)
 	require.NoError(t, err)
-	seams := authzSeams{
-		Classifier: withStoreStubClassifier{},
-		Attestor:   withStoreStubAttestor{},
-		Callers:    withStoreStubCallers{},
-		Identities: withStoreStubIdentities{},
-	}
-	authz := newAuthzServiceWithSeams(s, slog.Default(), seams, authzWiring{})
+	authz := newAuthzServiceWithSeams(s, slog.Default(), authzSeams{}, authzWiring{})
 
 	userID := api.NewUUID()
 	projectID := api.NewUUID()
@@ -152,13 +146,7 @@ func TestDelegationCeiling_CachedAuthorityFaultMapsToResolutionError(t *testing.
 	ctx := context.Background()
 	s, err := hubtestutil.OpenMigratedTestStore(t)
 	require.NoError(t, err)
-	seams := authzSeams{
-		Classifier: withStoreStubClassifier{},
-		Attestor:   withStoreStubAttestor{},
-		Callers:    withStoreStubCallers{},
-		Identities: withStoreStubIdentities{},
-	}
-	authz := newAuthzServiceWithSeams(s, slog.Default(), seams, authzWiring{})
+	authz := newAuthzServiceWithSeams(s, slog.Default(), authzSeams{}, authzWiring{})
 
 	userID := api.NewUUID()
 	projectID := api.NewUUID()

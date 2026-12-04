@@ -41,13 +41,7 @@ func (s unitStubSourceResolver) ResolveExecutionSource(context.Context, *store.A
 func TestProvenanceRootSourceResolverInstalled(t *testing.T) {
 	s, err := hubtestutil.OpenMigratedTestStore(t)
 	require.NoError(t, err)
-	seams := authzSeams{
-		Classifier: withStoreStubClassifier{},
-		Attestor:   withStoreStubAttestor{},
-		Callers:    withStoreStubCallers{},
-		Identities: withStoreStubIdentities{},
-	}
-	a := newAuthzServiceWithSeams(s, slog.Default(), seams, authzWiring{})
+	a := newAuthzServiceWithSeams(s, slog.Default(), authzSeams{}, authzWiring{})
 	r, ok := a.executionSourceResolver().(provenanceRootSourceResolver)
 	require.True(t, ok, "resolver is %T", a.executionSourceResolver())
 	assert.Same(t, a, r.a)

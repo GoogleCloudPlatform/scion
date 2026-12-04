@@ -994,11 +994,12 @@ var unresolvedResourceTypeValues = []string{
 	// actions (currently github.comment with permissions.ResourceGitHubTrigger)
 	// and authorizeGitHubCommentFire, always a registry resource type.
 	"action_provider_fire.go: resourceType",
-	// flushListFilter (agent_delegation_list.go) and delegatedListScope
-	// (authz_delegated_list_state.go): resourceType is the item resource type
-	// of an admitted delegated list route, passed by its handler as a registry
-	// type ("agent" from listAgentsDelegated and listProjectAgentsDelegated,
-	// "skill" and "template" from the skill and template list handlers).
+	// delegatedListScope (agent_delegation_list.go) and emitListFilterAudit
+	// (authz_delegated_list_state.go, called by flushListFilter): resourceType
+	// is the item resource type of an admitted delegated list route, passed by
+	// its handler as a registry type ("agent" from listAgentsDelegated and
+	// listProjectAgentsDelegated, "skill" and "template" from the skill and
+	// template list handlers).
 	"agent_delegation_list.go: resourceType",
 	"audit_authz.go: req.Resource.Type",
 	"authorized_list.go: resourceType",
