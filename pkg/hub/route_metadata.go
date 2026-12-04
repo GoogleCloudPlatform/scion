@@ -1314,7 +1314,7 @@ var routeMetadataTable = map[string]RouteMetadata{
 	"/api/v1/admin/pricing/import": {
 		Pattern: "/api/v1/admin/pricing/import", RouteID: "admin.pricing.import",
 		Classification: RouteHubAdmin,
-		Permission:     "hub.config.read", Resource: "hub", Action: "read",
+		Permission:     "hub.config.update", Resource: "hub", Action: "update",
 	},
 
 	// -------------------------------------------------------------------------
