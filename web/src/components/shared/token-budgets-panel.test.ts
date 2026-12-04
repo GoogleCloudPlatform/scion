@@ -448,6 +448,36 @@ describe('scion-token-budgets-panel', () => {
     expect(cards[2].querySelector('[data-testid="budget-unmeasured-deny-notice"]')).not.toBeNull();
   });
 
+  it('keeps token budget rendering unchanged even when saturated and thresholds_notified are set', async () => {
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+
+    el = document.createElement('scion-token-budgets-panel') as ScionTokenBudgetsPanel;
+    el.budgets = [
+      makeBudget({
+        id: 'b-tok-sat',
+        limit_name: 'llm_tokens_per_project_day',
+        unit: 'tokens',
+        consumed: 850_000,
+        cap: 1_000_000,
+        saturated: true,
+        state: 'warn',
+        thresholds_notified: 3,
+      }),
+    ];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const consumption = el.shadowRoot?.querySelector(
+      '[data-testid="budget-consumption"]'
+    )?.textContent;
+    expect(consumption).toContain('850K');
+    expect(consumption).toContain('1M tokens');
+    expect(consumption).not.toContain('+');
+    expect(el.shadowRoot?.querySelector('[data-testid="budget-pct"]')?.textContent).toBe('85%');
+    expect(el.shadowRoot?.querySelector('[data-testid="budget-thresholds-notified"]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-testid="budget-estimate-badge"]')).toBeNull();
+  });
+
   it('renders mixed token and USD budgets on one scope and USD group member breakdown', async () => {
     setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
 

@@ -703,10 +703,10 @@ export class ScionTokenBudgetsPanel extends LitElement {
     const usd = isUsdBudget(budget);
     const effectiveUnit = usd ? BUDGET_UNIT_USD_MICROS : budget.unit || 'tokens';
     const isPartial = usd && budget.coverage === 'partial';
-    const isSaturated = Boolean(budget.saturated);
+    const isSaturated = usd && Boolean(budget.saturated);
     const coverageDetail = usd ? formatBudgetCoverageDetail(budget) : null;
     const unmeasuredDeny = isBudgetUnmeasuredDenyActive(budget, this.unmeasuredPolicy);
-    const notifiedThresholds = formatNotifiedThresholds(budget.thresholds_notified);
+    const notifiedThresholds = usd ? formatNotifiedThresholds(budget.thresholds_notified) : [];
 
     const consumedFormatted = formatBudgetAmount(budget.consumed, effectiveUnit, {
       saturated: isSaturated,

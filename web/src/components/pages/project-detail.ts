@@ -3808,7 +3808,7 @@ export class ScionPageProjectDetail extends LitElement {
                   const usd = isUsdBudget(b);
                   const effectiveUnit = usd ? BUDGET_UNIT_USD_MICROS : b.unit || 'tokens';
                   const isPartial = usd && b.coverage === 'partial';
-                  const isSaturated = Boolean(b.saturated);
+                  const isSaturated = usd && Boolean(b.saturated);
                   const windowLabel = b.limit_name.endsWith('_day')
                     ? usd
                       ? 'Daily Cost Budget (Est.)'
