@@ -203,10 +203,11 @@ func NewProductionHTTPClient(ssrfCfg ssrfclient.Config, timeout time.Duration) *
 
 // IsAtlassianHost reports whether host is an Atlassian Cloud domain
 // (atlassian.com, *.atlassian.com, atlassian.net, or *.atlassian.net).
+// Rejects leading/empty labels (e.g. ".atlassian.com", "a..atlassian.com").
 func IsAtlassianHost(host string) bool {
 	h := strings.ToLower(strings.TrimSpace(host))
 	h = strings.TrimSuffix(h, ".")
-	if h == "" {
+	if h == "" || strings.HasPrefix(h, ".") || strings.Contains(h, "..") {
 		return false
 	}
 	return h == "atlassian.com" ||
@@ -244,14 +245,15 @@ func (c *Client) now() time.Time {
 
 // checkEndpoint enforces that outbound Atlassian API requests (which carry
 // hub-internal ASA secrets or minted bearer tokens) only target HTTPS
-// Atlassian Cloud domains unless AllowNonAtlassianEndpoints is explicitly set
-// via operator-only server config or tests (A2 sec M1).
+// Atlassian Cloud domains with no URL userinfo unless
+// AllowNonAtlassianEndpoints is explicitly set via operator-only server config
+// or tests.
 func (c *Client) checkEndpoint(raw string) error {
 	if c.allowNonAtlassian {
 		return nil
 	}
 	u, err := url.Parse(raw)
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || !IsAtlassianHost(u.Hostname()) {
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil || !IsAtlassianHost(u.Hostname()) {
 		return &Error{
 			Code:    ErrCodeInvalidConfig,
 			Message: "Jira endpoint host must be an Atlassian domain",

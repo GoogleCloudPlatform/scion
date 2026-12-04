@@ -316,7 +316,7 @@ func (h *HealthSweeper) sweepASA(
 	clientID, clientSecret, credErr := h.credentials(ctx, asa.ID)
 	if credErr != nil {
 		if errors.Is(credErr, store.ErrNotFound) {
-			h.recordASAStatus(ctx, asa, asaProofStart, store.JiraASAStateAuthFailed, ErrCodeASAAuthFailed, nil, nil, summary)
+			h.recordASAStatus(ctx, asa.ID, asaProofStart, store.JiraASAStateAuthFailed, false, ErrCodeASAAuthFailed, nil, nil, summary)
 			return false
 		}
 		h.log.Warn("Jira health sweep: failed to load ASA credentials; skipping ASA",
@@ -332,11 +332,11 @@ func (h *HealthSweeper) sweepASA(
 	if err != nil {
 		switch {
 		case IsAuthFailure(err):
-			h.recordASAStatus(ctx, asa, asaProofStart, store.JiraASAStateAuthFailed, ErrorCodeOf(err), nil, nil, summary)
+			h.recordASAStatus(ctx, asa.ID, asaProofStart, store.JiraASAStateAuthFailed, false, ErrorCodeOf(err), nil, nil, summary)
 		case IsInvalidScope(err):
-			// Preserve existing ASA state while recording invalid_scope,
+			// Preserve the live row's State while recording invalid_scope,
 			// matching Minter's contract (§3.6.1).
-			h.recordASAStatus(ctx, asa, asaProofStart, asa.Status.State, ErrorCodeOf(err), nil, nil, summary)
+			h.recordASAStatus(ctx, asa.ID, asaProofStart, "", true, ErrorCodeOf(err), nil, nil, summary)
 		default:
 			h.log.Warn("Jira health sweep: transient error minting ASA token; skipping ASA",
 				"asa_id", asa.ID, "error_code", ErrorCodeOf(err))
@@ -351,7 +351,7 @@ func (h *HealthSweeper) sweepASA(
 	myself, err := h.client.GetMyself(ctx, capturedCloud, minted.AccessToken)
 	if err != nil {
 		if IsAuthFailure(err) {
-			h.recordASAStatus(ctx, asa, asaProofStart, store.JiraASAStateAuthFailed, ErrorCodeOf(err), nil, nil, summary)
+			h.recordASAStatus(ctx, asa.ID, asaProofStart, store.JiraASAStateAuthFailed, false, ErrorCodeOf(err), nil, nil, summary)
 		} else {
 			h.log.Warn("Jira health sweep: transient error calling /myself; skipping ASA",
 				"asa_id", asa.ID, "error_code", ErrorCodeOf(err))
@@ -366,13 +366,13 @@ func (h *HealthSweeper) sweepASA(
 	}
 
 	if myself.AccountID != asa.AccountID {
-		h.recordASAStatus(ctx, asa, asaProofStart, store.JiraASAStateAuthFailed, errCodeAccountIDMismatch, nil, nil, summary)
+		h.recordASAStatus(ctx, asa.ID, asaProofStart, store.JiraASAStateAuthFailed, false, errCodeAccountIDMismatch, nil, nil, summary)
 		return false
 	}
 
 	dn := myself.DisplayName
 	scopes := append([]string(nil), minted.GrantedScopes...)
-	h.recordASAStatus(ctx, asa, asaProofStart, store.JiraASAStateOK, "", &dn, &scopes, summary)
+	h.recordASAStatus(ctx, asa.ID, asaProofStart, store.JiraASAStateOK, false, "", &dn, &scopes, summary)
 
 	// Step 2: check current-cloud bindings for every link assigned to this ASA.
 	links, err := h.store.ListJiraProjectLinksByASA(ctx, asa.ID)
@@ -484,28 +484,33 @@ func (h *HealthSweeper) sweepASA(
 
 func (h *HealthSweeper) recordASAStatus(
 	ctx context.Context,
-	asa store.JiraServiceAccount,
+	asaID string,
 	checkedAt time.Time,
-	state, errorCode string,
+	state string,
+	preserveState bool,
+	errorCode string,
 	displayName *string,
 	grantedScopes *[]string,
 	summary *HealthSweepSummary,
 ) {
-	nextStatus := preserveMCPStatus(asa.Status)
-	nextStatus.State = state
-	nextStatus.LastErrorCode = errorCode
-	nextStatus.CheckedAt = &checkedAt
+	nextStatus := store.JiraServiceAccountStatus{
+		State:         state,
+		LastErrorCode: errorCode,
+		CheckedAt:     &checkedAt,
+	}
 
-	applied, err := h.store.UpdateJiraServiceAccountStatus(ctx, asa.ID, store.JiraServiceAccountStatusUpdate{
-		Status:        nextStatus,
-		CheckedAt:     checkedAt,
-		DisplayName:   displayName,
-		GrantedScopes: grantedScopes,
+	applied, err := h.store.UpdateJiraServiceAccountStatus(ctx, asaID, store.JiraServiceAccountStatusUpdate{
+		Status:            nextStatus,
+		CheckedAt:         checkedAt,
+		DisplayName:       displayName,
+		GrantedScopes:     grantedScopes,
+		PreserveMCPStatus: true,
+		PreserveState:     preserveState,
 	})
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
 			h.log.Warn("Jira health sweep: failed to update ASA status",
-				"asa_id", asa.ID, "error", err)
+				"asa_id", asaID, "error", err)
 		}
 		summary.ASAsTransientError++
 		return
@@ -519,19 +524,6 @@ func (h *HealthSweeper) recordASAStatus(
 	} else {
 		summary.ASAsAuthFailed++
 	}
-}
-
-func preserveMCPStatus(existing store.JiraServiceAccountStatus) store.JiraServiceAccountStatus {
-	out := existing
-	if existing.MCPOK != nil {
-		v := *existing.MCPOK
-		out.MCPOK = &v
-	}
-	if existing.MCPReadOK != nil {
-		v := *existing.MCPReadOK
-		out.MCPReadOK = &v
-	}
-	return out
 }
 
 func (h *HealthSweeper) reconcileOrphanSecrets(

@@ -27,7 +27,13 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-const jiraHealthCheckName = "jira-health-check"
+const (
+	jiraHealthCheckName = "jira-health-check"
+
+	// maxJiraSweepSiteChangeRestarts bounds consecutive in-lock restarts when
+	// the configured Jira site changes while a health sweep is in flight.
+	maxJiraSweepSiteChangeRestarts = 3
+)
 
 // parseJiraASASecretKey parses a canonical hub-internal ASA secret key of the
 // form "jira.asa.<uuid>.<field>" and returns (canonicalUUID, field, true).
@@ -201,27 +207,45 @@ func (s *Server) RunJiraHealthSweepOnce(ctx context.Context) jiraapp.HealthSweep
 
 func (s *Server) jiraHealthCheckHandler() func(ctx context.Context) {
 	return func(ctx context.Context) {
-		summary := s.RunJiraHealthSweepOnce(ctx)
-		if summary.Skipped {
-			slog.Debug("Jira health sweep skipped", "reason", summary.SkipReason)
-			return
+		for attempt := 0; attempt <= maxJiraSweepSiteChangeRestarts; attempt++ {
+			summary := s.RunJiraHealthSweepOnce(ctx)
+			if summary.Skipped {
+				slog.Debug("Jira health sweep skipped", "reason", summary.SkipReason)
+			} else {
+				slog.Info("Jira health sweep completed",
+					"asas_checked", summary.ASAsChecked,
+					"asas_ok", summary.ASAsOK,
+					"asas_auth_failed", summary.ASAsAuthFailed,
+					"asas_transient_error", summary.ASAsTransientError,
+					"asas_stale_skipped", summary.ASAsStaleSkipped,
+					"bindings_checked", summary.BindingsChecked,
+					"bindings_ok", summary.BindingsOK,
+					"bindings_failed", summary.BindingsFailed,
+					"bindings_skipped_old_cloud", summary.BindingsSkippedOldCloud,
+					"bindings_stale_skipped", summary.BindingsStaleSkipped,
+					"bindings_transient_error", summary.BindingsTransientError,
+					"orphan_secrets_deleted", summary.OrphanSecretsDeleted,
+					"orphan_secrets_skipped_recent", summary.OrphanSecretsSkippedRecent,
+					"aborted_site_changed", summary.AbortedSiteChanged,
+				)
+			}
+
+			s.jiraSweepMu.Lock()
+			rerun := s.jiraSweepRerun
+			s.jiraSweepRerun = false
+			s.jiraSweepMu.Unlock()
+
+			// If the configured Jira site changed while this sweep was in
+			// flight (or a prompt trigger arrived concurrently), immediately
+			// re-run against the new site config while still holding
+			// LockJiraHealthCheck. In multi-replica deployments, the replica
+			// holding the advisory lock observes the site change via
+			// authoritativeJiraConfig and runs this bounded restart even when
+			// the site update landed on another replica.
+			if (!summary.AbortedSiteChanged && !rerun) || ctx.Err() != nil {
+				return
+			}
 		}
-		slog.Info("Jira health sweep completed",
-			"asas_checked", summary.ASAsChecked,
-			"asas_ok", summary.ASAsOK,
-			"asas_auth_failed", summary.ASAsAuthFailed,
-			"asas_transient_error", summary.ASAsTransientError,
-			"asas_stale_skipped", summary.ASAsStaleSkipped,
-			"bindings_checked", summary.BindingsChecked,
-			"bindings_ok", summary.BindingsOK,
-			"bindings_failed", summary.BindingsFailed,
-			"bindings_skipped_old_cloud", summary.BindingsSkippedOldCloud,
-			"bindings_stale_skipped", summary.BindingsStaleSkipped,
-			"bindings_transient_error", summary.BindingsTransientError,
-			"orphan_secrets_deleted", summary.OrphanSecretsDeleted,
-			"orphan_secrets_skipped_recent", summary.OrphanSecretsSkippedRecent,
-			"aborted_site_changed", summary.AbortedSiteChanged,
-		)
 	}
 }
 
@@ -258,10 +282,15 @@ func (s *Server) syncJiraHealthCheckSchedule() {
 }
 
 // triggerJiraHealthSweepPrompt schedules an asynchronous, coalesced health
-// sweep run after a site change or reconnect (addressing A3 sec I1: site
-// A -> B -> A where old bindings return to derived ok before the next 6h tick).
-// Respects the cluster-wide store.LockJiraHealthCheck try-lock when available,
-// and is a no-op if the scheduler is not running or hub.jira_integration is off.
+// sweep run after a site change, initial cloud_id resolution, or reconnect
+// (so bindings returning to a prior site are re-verified promptly rather than
+// waiting up to 6 hours).
+//
+// If a sweep is already pending or running in this process, it latches
+// jiraSweepRerun so the active sweep runs one more pass against the new site
+// config before exiting. Across multiple replicas, if another replica holds
+// store.LockJiraHealthCheck, TryAdvisoryLock returns false here and the lock
+// holder's abort-and-restart loop in jiraHealthCheckHandler sweeps the new site.
 func (s *Server) triggerJiraHealthSweepPrompt() {
 	if !s.jiraIntegrationEnabled() {
 		return
@@ -278,7 +307,8 @@ func (s *Server) triggerJiraHealthSweepPrompt() {
 	}
 
 	s.jiraSweepMu.Lock()
-	if s.jiraSweepPending {
+	if s.jiraSweepPending || s.jiraSweepRunning {
+		s.jiraSweepRerun = true
 		s.jiraSweepMu.Unlock()
 		return
 	}
@@ -291,25 +321,40 @@ func (s *Server) triggerJiraHealthSweepPrompt() {
 			s.jiraSweepPending = false
 			s.jiraSweepMu.Unlock()
 		}()
-		if runCtx.Err() != nil {
-			return
-		}
-		if locker, ok := s.store.(store.AdvisoryLocker); ok {
-			acquired, release, err := locker.TryAdvisoryLock(runCtx, store.LockJiraHealthCheck)
-			if err != nil {
-				slog.Warn("Jira prompt health sweep: advisory lock failed; skipping", "error", err)
+		for extra := 0; extra <= maxJiraSweepSiteChangeRestarts; extra++ {
+			if runCtx.Err() != nil {
 				return
 			}
-			if !acquired {
-				slog.Debug("Jira prompt health sweep: lock held by another sweep; skipping")
-				return
-			}
-			defer func() {
-				if rerr := release(); rerr != nil {
-					slog.Warn("Jira prompt health sweep: advisory unlock failed", "error", rerr)
+			func() {
+				if locker, ok := s.store.(store.AdvisoryLocker); ok {
+					acquired, release, err := locker.TryAdvisoryLock(runCtx, store.LockJiraHealthCheck)
+					if err != nil {
+						slog.Warn("Jira prompt health sweep: advisory lock failed; skipping", "error", err)
+						return
+					}
+					if !acquired {
+						slog.Debug("Jira prompt health sweep: lock held by another replica; skipping (lock holder restarts on site change)")
+						return
+					}
+					defer func() {
+						if rerr := release(); rerr != nil {
+							slog.Warn("Jira prompt health sweep: advisory unlock failed", "error", rerr)
+						}
+					}()
 				}
+				s.jiraHealthCheckHandler()(runCtx)
 			}()
+
+			s.jiraSweepMu.Lock()
+			rerun := s.jiraSweepRerun
+			if !rerun || runCtx.Err() != nil || extra == maxJiraSweepSiteChangeRestarts {
+				s.jiraSweepPending = false
+				s.jiraSweepRerun = false
+				s.jiraSweepMu.Unlock()
+				return
+			}
+			s.jiraSweepRerun = false
+			s.jiraSweepMu.Unlock()
 		}
-		s.jiraHealthCheckHandler()(runCtx)
 	}()
 }

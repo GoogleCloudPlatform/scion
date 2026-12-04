@@ -152,6 +152,24 @@ func (f *fakeLinkStore) UpdateJiraServiceAccountStatus(_ context.Context, id str
 	}
 	nextStatus := upd.Status
 	nextStatus.CheckedAt = &checkedAt
+	if upd.PreserveMCPStatus {
+		if a.Status.MCPOK != nil {
+			v := *a.Status.MCPOK
+			nextStatus.MCPOK = &v
+		} else {
+			nextStatus.MCPOK = nil
+		}
+		if a.Status.MCPReadOK != nil {
+			v := *a.Status.MCPReadOK
+			nextStatus.MCPReadOK = &v
+		} else {
+			nextStatus.MCPReadOK = nil
+		}
+		nextStatus.MCPErrorCode = a.Status.MCPErrorCode
+	}
+	if upd.PreserveState {
+		nextStatus.State = a.Status.State
+	}
 	a.Status = nextStatus
 	if upd.DisplayName != nil {
 		a.DisplayName = *upd.DisplayName

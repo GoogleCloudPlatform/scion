@@ -24,6 +24,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -398,4 +401,189 @@ func TestJiraHardening_M1EndpointRestrictionAndL2VerifyAudit(t *testing.T) {
 	assert.Equal(t, "jira_project_binding", audits[0].TargetType)
 	assert.Contains(t, audits[0].AfterSummary, `"action":"verify"`)
 	assert.Contains(t, audits[0].AfterSummary, `"10001"`)
+}
+
+// TestJiraHealthSweep_InFlightSiteSwitchABARerunsOnSiteA verifies that when an
+// admin switches site A -> B and switches back B -> A while B's prompt sweep is
+// still in flight, the in-flight sweep aborts and immediately restarts against
+// site A so revoked bindings on site A are caught promptly.
+func TestJiraHealthSweep_InFlightSiteSwitchABARerunsOnSiteA(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+
+	sched := NewScheduler(s, slog.Default())
+	sched.Start(ctx)
+	t.Cleanup(func() { sched.Stop() })
+
+	srv.mu.Lock()
+	srv.scheduler = sched
+	srv.jiraSweepPacer = jiraapp.NoopPacer{}
+	srv.mu.Unlock()
+
+	cloudA := "11111111-2222-3333-4444-555555555555"
+	cloudB := "22222222-2222-3333-4444-555555555555"
+
+	inSiteBSweep := make(chan struct{})
+	releaseSiteBSweep := make(chan struct{})
+	var pauseSiteBOnce sync.Once
+	var siteAGetProjectHits atomic.Int32
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/oauth/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "tok-aba", "expires_in": 3600, "scope": "read:jira-work"})
+		case "/ex/jira/" + cloudB + "/rest/api/3/myself":
+			pauseSiteBOnce.Do(func() {
+				close(inSiteBSweep)
+				<-releaseSiteBSweep
+			})
+			_ = json.NewEncoder(w).Encode(map[string]any{"accountId": "acc-aba", "displayName": "ASA", "active": true})
+		case "/ex/jira/" + cloudA + "/rest/api/3/myself":
+			_ = json.NewEncoder(w).Encode(map[string]any{"accountId": "acc-aba", "displayName": "ASA", "active": true})
+		case "/ex/jira/" + cloudA + "/rest/api/3/project/10001":
+			siteAGetProjectHits.Add(1)
+			// Access to 10001 was revoked while on site B.
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+	srv.jiraHTTPClient = jiraSweepRedirectClient(ts)
+
+	// Start on site A with an ok binding 10001.
+	srv.mu.Lock()
+	srv.config.JiraConfig = JiraServerConfig{SiteURL: "https://site-a.atlassian.net", CloudID: cloudA}
+	srv.mu.Unlock()
+
+	t0 := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+	asa := &store.JiraServiceAccount{
+		ID: uuid.NewString(), Name: "aba-asa", ClientID: "cid-aba", AccountID: "acc-aba",
+		GrantedScopes: []string{"read:jira-work"},
+		Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK, CheckedAt: &t0},
+	}
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, asa))
+	require.NoError(t, srv.SetJiraASASecret(ctx, asa.ID, JiraASASecretFieldClientSecret, "sec-aba", "admin"))
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "ABAProj", Slug: "aba-proj"}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	require.NoError(t, s.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+		ProjectID: proj.ID, ServiceAccountID: asa.ID, AccessLevel: store.JiraAccessLevelRead,
+	}))
+	_, err := s.MutateJiraProjectLink(ctx, proj.ID, store.JiraProjectLinkMutation{
+		Kind:                     store.JiraLinkMutationBind,
+		ExpectedServiceAccountID: asa.ID,
+		Binding: &store.JiraProjectBinding{
+			ProjectID: proj.ID, CloudID: cloudA, JiraProjectID: "10001", JiraProjectKey: "ENG",
+			VerifiedServiceAccountID: asa.ID,
+		},
+		CheckedAt: t0,
+	})
+	require.NoError(t, err)
+
+	// Switch A -> B; wait until B's prompt sweep is paused mid-flight.
+	rec := doJiraSweepAdminReq(t, srv, http.MethodPut, "/api/v1/jira?force=true", map[string]any{
+		"site_url": "https://site-b.atlassian.net",
+		"cloud_id": cloudB,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	select {
+	case <-inSiteBSweep:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for site B prompt sweep to start")
+	}
+
+	// While B's prompt sweep is paused, switch back B -> A.
+	rec = doJiraSweepAdminReq(t, srv, http.MethodPut, "/api/v1/jira?force=true", map[string]any{
+		"site_url": "https://site-a.atlassian.net",
+		"cloud_id": cloudA,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// Release B's paused sweep; it must abort and immediately re-run on site A.
+	close(releaseSiteBSweep)
+
+	require.Eventually(t, func() bool {
+		if siteAGetProjectHits.Load() < 1 {
+			return false
+		}
+		b, bErr := s.GetJiraProjectBinding(ctx, proj.ID, "10001")
+		return bErr == nil && b.LastErrorCode == jiraapp.ErrCodeProjectNotVisible
+	}, 3*time.Second, 20*time.Millisecond, "site A must be swept after in-flight A->B->A switch and mark binding proof_failed")
+}
+
+// TestJiraHardening_YAMLPreservesAllowNonAtlassianAndCloudIDResolutionTriggersSweep
+// verifies that file-mode YAML persistence preserves operator-configured
+// allow_non_atlassian_endpoints across PUT/DELETE writes, and that resolving a
+// previously empty cloud_id on the same site_url triggers a prompt sweep.
+func TestJiraHardening_YAMLPreservesAllowNonAtlassianAndCloudIDResolutionTriggersSweep(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+
+	// 1. YAML persistence preserves allow_non_atlassian_endpoints.
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	globalDir := filepath.Join(tmpHome, ".scion")
+	require.NoError(t, os.MkdirAll(globalDir, 0o755))
+	settingsPath := filepath.Join(globalDir, "settings.yaml")
+	require.NoError(t, os.WriteFile(settingsPath, []byte("schema_version: \"1\"\nserver:\n  jira:\n    allow_non_atlassian_endpoints: true\n"), 0o600))
+
+	require.NoError(t, srv.persistJiraConfigToYAML(JiraServerConfig{
+		SiteURL: "https://acme.atlassian.net",
+		CloudID: "11111111-2222-3333-4444-555555555555",
+	}))
+	rawBytes, err := os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(rawBytes), "allow_non_atlassian_endpoints: true", "file-mode PUT must preserve allow_non_atlassian_endpoints")
+
+	// Also preserved when disconnecting (empty SiteURL/CloudID).
+	require.NoError(t, srv.persistJiraConfigToYAML(JiraServerConfig{}))
+	rawBytes, err = os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(rawBytes), "allow_non_atlassian_endpoints: true", "file-mode DELETE must preserve allow_non_atlassian_endpoints")
+
+	// 2. Transitioning cloud_id from empty -> resolved on the same site_url
+	// triggers a prompt sweep.
+	sched := NewScheduler(s, slog.Default())
+	sched.Start(ctx)
+	t.Cleanup(func() { sched.Stop() })
+	srv.mu.Lock()
+	srv.scheduler = sched
+	srv.jiraSweepPacer = jiraapp.NoopPacer{}
+	srv.config.JiraConfig = JiraServerConfig{
+		SiteURL: "https://same-site.atlassian.net",
+		CloudID: "", // unresolved initially
+	}
+	srv.mu.Unlock()
+
+	var sweepHits atomic.Int32
+	resolvedCloud := "33333333-2222-3333-4444-555555555555"
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/oauth/token":
+			sweepHits.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "tok", "expires_in": 3600, "scope": "read:jira-work"})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"accountId": "acc-cid", "displayName": "ASA", "active": true})
+		}
+	}))
+	defer ts.Close()
+	srv.jiraHTTPClient = jiraSweepRedirectClient(ts)
+
+	asa := &store.JiraServiceAccount{ID: uuid.NewString(), Name: "cid-asa", ClientID: "cid", AccountID: "acc-cid"}
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, asa))
+	require.NoError(t, srv.SetJiraASASecret(ctx, asa.ID, JiraASASecretFieldClientSecret, "sec", "admin"))
+
+	rec := doJiraSweepAdminReq(t, srv, http.MethodPut, "/api/v1/jira", map[string]any{
+		"site_url": "https://same-site.atlassian.net",
+		"cloud_id": resolvedCloud,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Eventually(t, func() bool { return sweepHits.Load() >= 1 }, 2*time.Second, 20*time.Millisecond,
+		"resolving empty cloud_id on the same site_url must trigger a prompt sweep")
 }

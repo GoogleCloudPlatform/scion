@@ -3366,6 +3366,7 @@ type Server struct {
 	jiraSweepMu           sync.Mutex
 	jiraSweepRunning      bool
 	jiraSweepPending      bool
+	jiraSweepRerun        bool
 	jiraSweepPacer        jiraapp.Pacer
 	jiraOrphanGraceWindow time.Duration
 	// scimNowFn overrides time.Now for SCIM token timestamps (test seam).

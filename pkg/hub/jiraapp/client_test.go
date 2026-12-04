@@ -510,5 +510,35 @@ func TestClient_RejectsNonAtlassianEndpointsByDefault(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, ErrCodeInvalidConfig, ErrorCodeOf(err))
 
+	// Reject malformed leading/empty labels in IsAtlassianHost.
+	for _, badHost := range []string{"", ".", ".atlassian.com", ".atlassian.net", "a..atlassian.com", "auth.atlassian.com.."} {
+		assert.False(t, IsAtlassianHost(badHost), "IsAtlassianHost(%q) must be false", badHost)
+	}
+
+	// Reject URLs containing userinfo even on an Atlassian host.
+	userinfoClient := NewClient(ClientConfig{
+		Endpoints: Endpoints{
+			AuthURL:    "https://user:pass@auth.atlassian.com",
+			APIBaseURL: "https://user:pass@api.atlassian.com",
+			MCPURL:     "https://user:pass@mcp.atlassian.com/v2/mcp",
+		},
+		HTTPClient: ts.Client(),
+	})
+	_, err = userinfoClient.MintToken(context.Background(), "cid", "sec", AccessLevelRead)
+	require.Error(t, err)
+	assert.Equal(t, ErrCodeInvalidConfig, ErrorCodeOf(err))
+
+	_, err = userinfoClient.GetMyself(context.Background(), "cloud-1", "tok")
+	require.Error(t, err)
+	assert.Equal(t, ErrCodeInvalidConfig, ErrorCodeOf(err))
+
+	_, err = userinfoClient.GetProject(context.Background(), "cloud-1", "tok", "ENG")
+	require.Error(t, err)
+	assert.Equal(t, ErrCodeInvalidConfig, ErrorCodeOf(err))
+
+	mcpRes = userinfoClient.ProbeMCP(context.Background(), "secret-mcp-key")
+	assert.False(t, mcpRes.OK)
+	assert.Equal(t, ErrCodeInvalidConfig, mcpRes.ErrorCode)
+
 	assert.Equal(t, int32(0), hits.Load(), "no HTTP request may be sent to a rejected endpoint")
 }

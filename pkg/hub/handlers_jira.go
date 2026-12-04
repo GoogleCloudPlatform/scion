@@ -505,7 +505,7 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	s.syncJiraHealthCheckSchedule()
-	if (siteOrCloudChanged || !prevSiteConfigured) && next.SiteURL != "" && next.CloudID != "" {
+	if (siteOrCloudChanged || !prevSiteConfigured || prevCloudID == "") && next.SiteURL != "" && next.CloudID != "" {
 		s.triggerJiraHealthSweepPrompt()
 	}
 
@@ -723,6 +723,20 @@ func (s *Server) persistJiraConfigToYAML(cfg JiraServerConfig) error {
 	serverRaw, _ := raw["server"].(map[string]interface{})
 	if serverRaw == nil {
 		serverRaw = make(map[string]interface{})
+	}
+	// Preserve operator-configured allow_non_atlassian_endpoints in file mode
+	// across PUT/DELETE /api/v1/jira writes while keeping it non-writable via
+	// the HTTP API and DB opsettings.
+	preserveAllowNonAtlassian := cfg.AllowNonAtlassianEndpoints
+	if !preserveAllowNonAtlassian {
+		if existingJira, ok := serverRaw["jira"].(map[string]interface{}); ok {
+			if allow, ok := existingJira["allow_non_atlassian_endpoints"].(bool); ok && allow {
+				preserveAllowNonAtlassian = true
+			}
+		}
+	}
+	if preserveAllowNonAtlassian {
+		jiraMap["allow_non_atlassian_endpoints"] = true
 	}
 	serverRaw["jira"] = jiraMap
 	raw["server"] = serverRaw
