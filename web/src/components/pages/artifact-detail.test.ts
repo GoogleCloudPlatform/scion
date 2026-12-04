@@ -1201,18 +1201,27 @@ describe('artifact page', () => {
     expect(el.shadowRoot!.querySelector('sl-badge.owner-deleted')).not.toBeNull();
     el.remove();
 
-    // 3. Missing/unknown agent ref: shows robot icon + fallback without a broken link
+    // 3. Missing/whitespace agent ref: returns Unknown early without querying names or emitting a link
     resetPrincipalNames();
-    const missingMeta = artifact('notes.md', 'text/markdown');
-    missingMeta.artifact.ownerKind = 'agent';
-    missingMeta.artifact.ownerRef = '';
-    mockFetch(missingMeta);
-    el = await mount(true);
-    const missingOwnerMeta = el.shadowRoot!.querySelector('.meta .owner-meta')!;
-    expect(missingOwnerMeta.querySelector('a')).toBeNull();
-    expect(missingOwnerMeta.querySelector('sl-icon[name="robot"]')).not.toBeNull();
-    expect(missingOwnerMeta.textContent).toContain('Owner: Unknown (agent)');
-    el.remove();
+    for (const emptyRef of ['', '   ']) {
+      const missingMeta = artifact('notes.md', 'text/markdown');
+      missingMeta.artifact.ownerKind = 'agent';
+      missingMeta.artifact.ownerRef = emptyRef;
+      mockFetch(missingMeta);
+      el = await mount(true);
+      const priv = el as unknown as { names: Map<string, string> };
+      const spyNames = new Map<string, string>([[`agent:${emptyRef}`, 'should-not-match']]);
+      const getSpy = vi.spyOn(spyNames, 'get');
+      priv.names = spyNames;
+      await el.updateComplete;
+      const missingOwnerMeta = el.shadowRoot!.querySelector('.meta .owner-meta')!;
+      expect(missingOwnerMeta.querySelector('a')).toBeNull();
+      expect(missingOwnerMeta.querySelector('sl-icon[name="robot"]')).not.toBeNull();
+      expect(missingOwnerMeta.textContent).toContain('Owner: Unknown (agent)');
+      expect(missingOwnerMeta.textContent).not.toContain('should-not-match');
+      expect(getSpy).not.toHaveBeenCalledWith(`agent:${emptyRef}`);
+      el.remove();
+    }
 
     // 4. Human user owner: renders as before (no robot icon, no agent link)
     resetPrincipalNames();

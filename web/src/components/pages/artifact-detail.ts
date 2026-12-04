@@ -2008,15 +2008,15 @@ export class ScionPageArtifactDetail extends LitElement {
     if (a.ownerDeleted) return this.goneOwner(a.ownerKind, a.ownerRef);
     if (a.ownerKind === 'agent') {
       const ref = (a.ownerRef ?? '').trim();
-      const name = this.names.get(`agent:${a.ownerRef}`) || shortId(ref) || 'Unknown';
       const icon = html`<sl-icon
         class="owner-agent-icon"
         name="robot"
         aria-hidden="true"
       ></sl-icon>`;
       if (!ref) {
-        return html`<span class="owner-agent-name">${icon}${name}</span> (agent)`;
+        return html`<span class="owner-agent-name">${icon}Unknown</span> (agent)`;
       }
+      const name = this.names.get(`agent:${a.ownerRef}`) || shortId(ref);
       return html`<a
           class="owner-agent-link"
           href=${`/agents/${encodeURIComponent(ref)}`}
