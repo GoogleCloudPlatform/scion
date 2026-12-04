@@ -24,6 +24,8 @@ package hub
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"sync/atomic"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
@@ -34,30 +36,13 @@ import (
 
 const scopeProjectSecretRead AgentTokenScope = "project:secret:read"
 
-// seedProgenyPairAgent stores agentID as a real agent row in projectID (so
-// Stage 2b's agent lookup and project match succeed), and sets a stub
-// ExecutionSourceResolver (a.sourceResolver = unitStubSourceResolver{user:
-// sourceUserID's live store.User}) so Stage 2b resolves a live, admitted
-// source without a real delegation edge. With no edge recorded, Decide Step
-// 10 (the delegation ceiling) runs on its own pre-backfill allowance and
-// is a no-op for this principal.
-//
-// A real edge (as seedExecutionAgent creates) carries a role, e.g.
-// AgentRoleFull, through Step 10, which checks the edge's role- or
-// relationship-derived authority for the exact permission. secret.use and
-// the other progeny-exact-pair permissions are granted only through the
-// progeny relationship (opt-in sharing), never through a role or through a
-// plain user's ownership relationship, so a real edge makes Step 10 deny
-// them regardless of the progeny grant these tests exercise.
-//
-// TestProgenyPair_DelegationCeilingFailsClosed uses this helper once, to
-// reach the ceiling exactly like every other test here, then injects its own
-// edge faults on top through a fresh AuthzService and the same stub.
-// TestProgenyPair_SecretUseWithRecordedEdgeDeniedAtCeiling does not use it
-// at all: it needs the real ExecutionSourceResolver and a real recorded
-// edge end to end, so it seeds the agent (via seedExecutionAgent) and the
-// edge directly, with no stub.
-func seedProgenyPairAgent(t *testing.T, f *pureGoldenFixture, a *AuthzService, agentID, projectID, sourceUserID string) {
+// seedProgenyPairAgent stores agentID as a real agent row in projectID with a
+// real recorded delegation edge from sourceUserID (so Stage 2b's
+// provenanceRootSourceResolver resolves sourceUserID without stubbing
+// AuthzService.sourceResolver) and grants sourceUserID a project-scoped test
+// role carrying the progeny-pair permissions so Decide Step 10 admits the
+// pairs exercised by these tests.
+func seedProgenyPairAgent(t *testing.T, f *goldenFixture, _ *AuthzService, agentID, projectID, sourceUserID string) {
 	t.Helper()
 	ctx := context.Background()
 	require.NoError(t, f.store.CreateAgent(ctx, &store.Agent{
@@ -65,11 +50,22 @@ func seedProgenyPairAgent(t *testing.T, f *pureGoldenFixture, a *AuthzService, a
 		ProjectID: projectID, Phase: "running",
 		OwnerID: sourceUserID, CreatedBy: sourceUserID, Ancestry: []string{sourceUserID},
 	}))
-	source, err := f.store.GetUser(ctx, sourceUserID)
+	seedTestDelegationEdge(t, f.store, tid("pp-edge-"+agentID), sourceUserID, agentID, projectID)
+	rd, err := f.store.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		Name:        "pp-use-ceiling-" + agentID[:8],
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"secret.use", "env_var.use", permissionProjectSecretRead},
+	})
 	require.NoError(t, err)
-	prevResolver := a.sourceResolver
-	a.sourceResolver = unitStubSourceResolver{user: source}
-	t.Cleanup(func() { a.sourceResolver = prevResolver })
+	_, err = f.store.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: rd.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      sourceUserID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projectID,
+		CreatedBy:        "test",
+	})
+	require.NoError(t, err)
 }
 
 // createAlwaysEnvVar stores an opted-in user-scope env var with the always
@@ -86,9 +82,9 @@ func createAlwaysEnvVar(t *testing.T, s store.Store, id, ownerID string) {
 // secret-read token scope, whose ancestry includes the active owner of an
 // opted-in user-scope secret.
 func TestProgenyPair_SecretUseAdmitted(t *testing.T) {
-	f := newPureGoldenFixture(t)
-	agentID := pureTID("pp-use-agent")
-	agent := pureAgentToken(agentID, f.projectAlpha.ID, []string{f.projectOwnerID}, []AgentTokenScope{scopeProjectSecretRead})
+	f := newGoldenFixture(t)
+	agentID := tid("pp-use-agent")
+	agent := progenyPairAgent(agentID, f.projectAlpha.ID, []string{f.projectOwnerID}, []AgentTokenScope{scopeProjectSecretRead})
 	// Stage 2b (execution-project admission) requires a real stored agent
 	// whose authoritative source user holds live admission to the agent's
 	// own project; projectAlpha is the project f.projectOwnerID actually
@@ -96,25 +92,25 @@ func TestProgenyPair_SecretUseAdmitted(t *testing.T) {
 	seedProgenyPairAgent(t, f, f.authz, agentID, f.projectAlpha.ID, f.projectOwnerID)
 	res := Resource{Type: "secret", ID: f.secretID}
 
-	d := pureDecidePerm(f.authz, agent, res, ActionUse, "secret.use", true)
+	d := decidePerm(f.authz, agent, res, ActionUse, "secret.use", true)
 	assert.True(t, d.Allowed, "reason %q", d.Reason)
 	assert.Equal(t, "relationship grant: progeny_secret_read", d.Reason)
-	r := pureRelationshipResult(t, d, RelationshipRuleProgeny)
+	r := relationshipResult(t, d, RelationshipRuleProgeny)
 	assert.True(t, r.Accepted)
 	assert.Equal(t, "secret.use", r.Permission)
 
-	d = pureDecidePerm(f.authz, agent, res, ActionUse, "secret.use", false)
+	d = decidePerm(f.authz, agent, res, ActionUse, "secret.use", false)
 	assert.True(t, d.Allowed, "reason %q", d.Reason)
 }
 
 // The compatibility pair project.secret_read with ActionRead keeps
 // admitting the same progeny read.
 func TestProgenyPair_CompatibilityReadAdmitted(t *testing.T) {
-	f := newPureGoldenFixture(t)
-	agentID := pureTID("pp-compat-agent")
-	agent := pureAgentToken(agentID, f.projectAlpha.ID, []string{f.projectOwnerID}, []AgentTokenScope{scopeProjectSecretRead})
+	f := newGoldenFixture(t)
+	agentID := tid("pp-compat-agent")
+	agent := progenyPairAgent(agentID, f.projectAlpha.ID, []string{f.projectOwnerID}, []AgentTokenScope{scopeProjectSecretRead})
 	seedProgenyPairAgent(t, f, f.authz, agentID, f.projectAlpha.ID, f.projectOwnerID)
-	d := pureDecidePerm(f.authz, agent, Resource{Type: "secret", ID: f.secretID}, ActionRead, permissionProjectSecretRead, false)
+	d := decidePerm(f.authz, agent, Resource{Type: "secret", ID: f.secretID}, ActionRead, permissionProjectSecretRead, false)
 	assert.True(t, d.Allowed, "reason %q", d.Reason)
 	assert.Equal(t, "relationship grant: progeny_secret_read", d.Reason)
 }
@@ -125,11 +121,11 @@ func TestProgenyPair_CompatibilityReadAdmitted(t *testing.T) {
 // relationship stage up to the request restrictions, and the agent token
 // restriction denies them: a deliver permission has no agent JWT scope.
 func TestProgenyPair_DeliverUnreachableForAgentToken(t *testing.T) {
-	f := newPureGoldenFixture(t)
-	agentID := pureTID("pp-deliver-agent")
-	agent := pureAgentToken(agentID, f.projectAlpha.ID, []string{f.projectOwnerID}, pureAllRegisteredAgentScopes())
+	f := newGoldenFixture(t)
+	agentID := tid("pp-deliver-agent")
+	agent := progenyPairAgent(agentID, f.projectAlpha.ID, []string{f.projectOwnerID}, allRegisteredAgentScopes())
 	seedProgenyPairAgent(t, f, f.authz, agentID, f.projectAlpha.ID, f.projectOwnerID)
-	envID := pureTID("pp-deliver-env")
+	envID := tid("pp-deliver-env")
 	createAlwaysEnvVar(t, f.store, envID, f.projectOwnerID)
 	cases := []struct {
 		res  Resource
@@ -140,7 +136,7 @@ func TestProgenyPair_DeliverUnreachableForAgentToken(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.perm, func(t *testing.T) {
-			d := pureDecidePerm(f.authz, agent, tc.res, ActionDeliver, tc.perm, true)
+			d := decidePerm(f.authz, agent, tc.res, ActionDeliver, tc.perm, true)
 			assert.False(t, d.Allowed, "reason %q", d.Reason)
 			assert.Equal(t, deliveryGateReason, d.Reason)
 			require.NotNil(t, d.Provenance)
@@ -148,7 +144,7 @@ func TestProgenyPair_DeliverUnreachableForAgentToken(t *testing.T) {
 
 			for _, kind := range []CredentialKind{"unrecognized", CredentialKindAgentJWT} {
 				d = f.authz.Decide(context.Background(), AuthzRequest{
-					Principal:  f.authz.principalContext(agent),
+					Principal:  principalContextForIdentity(agent),
 					Credential: CredentialContext{Kind: kind},
 					Resource:   tc.res,
 					Action:     ActionDeliver,
@@ -164,18 +160,18 @@ func TestProgenyPair_DeliverUnreachableForAgentToken(t *testing.T) {
 					assert.Equal(t, deliveryGateReason, d.Reason)
 					continue
 				}
-				pureAssertRequestNotAdmitted(t, d, "credential kind "+string(kind))
+				assertRequestNotAdmitted(t, d, "credential kind "+string(kind))
 			}
 		})
 	}
 
-	pureWithDeliveryCredentialKinds(t, CredentialKindAgentJWT)
+	withDeliveryCredentialKinds(t, CredentialKindAgentJWT)
 	for _, tc := range cases {
 		t.Run(tc.perm+"/restriction stage", func(t *testing.T) {
-			d := pureDecidePerm(f.authz, agent, tc.res, ActionDeliver, tc.perm, true)
+			d := decidePerm(f.authz, agent, tc.res, ActionDeliver, tc.perm, true)
 			assert.False(t, d.Allowed, "reason %q", d.Reason)
 			assert.Equal(t, "relationship grant restricted by credential_scope", d.Reason)
-			r := pureRelationshipResult(t, d, RelationshipRuleProgeny)
+			r := relationshipResult(t, d, RelationshipRuleProgeny)
 			assert.False(t, r.Accepted)
 			assert.Equal(t, "credential_scope", r.RejectedBy)
 			require.NotNil(t, r.Source, "the sharing source resolved before the restriction stage")
@@ -190,9 +186,9 @@ func TestProgenyPair_DeliverUnreachableForAgentToken(t *testing.T) {
 // kind placed in the delivery set, so the gate passes and the pair check
 // in progenyActionAdmitted is the stage that rejects them.
 func TestProgenyPair_UnreviewedPairDenied(t *testing.T) {
-	f := newPureGoldenFixture(t)
-	agentID := pureTID("pp-unreviewed-agent")
-	agent := pureAgentToken(agentID, f.projectAlpha.ID, []string{f.projectOwnerID}, pureAllRegisteredAgentScopes())
+	f := newGoldenFixture(t)
+	agentID := tid("pp-unreviewed-agent")
+	agent := progenyPairAgent(agentID, f.projectAlpha.ID, []string{f.projectOwnerID}, allRegisteredAgentScopes())
 	seedProgenyPairAgent(t, f, f.authz, agentID, f.projectAlpha.ID, f.projectOwnerID)
 	secret := Resource{Type: "secret", ID: f.secretID}
 	skill := Resource{Type: "skill_injection", ID: f.skillInjectionID}
@@ -226,7 +222,7 @@ func TestProgenyPair_UnreviewedPairDenied(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			d := pureDecidePerm(f.authz, agent, tc.res, tc.action, tc.perm, true)
+			d := decidePerm(f.authz, agent, tc.res, tc.action, tc.perm, true)
 			assertNoProgeny(t, d)
 			if tc.gated {
 				assert.Equal(t, deliveryGateReason, d.Reason, "the delivery gate rejects first")
@@ -236,13 +232,13 @@ func TestProgenyPair_UnreviewedPairDenied(t *testing.T) {
 		})
 	}
 
-	pureWithDeliveryCredentialKinds(t, CredentialKindAgentJWT)
+	withDeliveryCredentialKinds(t, CredentialKindAgentJWT)
 	for _, tc := range cases {
 		if !tc.gated {
 			continue
 		}
 		t.Run(tc.name+"/pair check", func(t *testing.T) {
-			d := pureDecidePerm(f.authz, agent, tc.res, tc.action, tc.perm, true)
+			d := decidePerm(f.authz, agent, tc.res, tc.action, tc.perm, true)
 			assert.NotEqual(t, deliveryGateReason, d.Reason, "the gate passes, so the pair check is tested")
 			assertNoProgeny(t, d)
 		})
@@ -255,8 +251,8 @@ func TestProgenyPair_UnreviewedPairDenied(t *testing.T) {
 	// restriction stage: this agent's JWT scopes do not map to
 	// secret.deliver (agentScopeRestriction), so RejectedBy names that
 	// restriction rather than an earlier relationship stage.
-	d := pureDecidePerm(f.authz, agent, secret, ActionDeliver, "secret.deliver", true)
-	result := pureRelationshipResult(t, d, RelationshipRuleProgeny)
+	d := decidePerm(f.authz, agent, secret, ActionDeliver, "secret.deliver", true)
+	result := relationshipResult(t, d, RelationshipRuleProgeny)
 	assert.Equal(t, "secret.deliver", result.Permission)
 	assert.Equal(t, "credential_scope", result.RejectedBy, "reason %q", result.Detail)
 }
@@ -265,14 +261,14 @@ func TestProgenyPair_UnreviewedPairDenied(t *testing.T) {
 // a source that is not opted in, an inactive owner, a missing token scope,
 // and ancestry that is not hub-attested.
 func TestProgenyPair_SecretUseRequiresProgeny(t *testing.T) {
-	f := newPureGoldenFixture(t)
+	f := newGoldenFixture(t)
 	ctx := context.Background()
 	res := Resource{Type: "secret", ID: f.secretID}
 	scopes := []AgentTokenScope{scopeProjectSecretRead}
 
 	t.Run("unrelated ancestry", func(t *testing.T) {
-		agentID := pureTID("pp-norel-agent")
-		agent := pureAgentToken(agentID, f.projectAlpha.ID, []string{f.memberNoneID}, scopes)
+		agentID := tid("pp-norel-agent")
+		agent := progenyPairAgent(agentID, f.projectAlpha.ID, []string{f.memberNoneID}, scopes)
 		// Stage 2b's execution source comes from the stub below
 		// (f.projectOwnerID, admitted to projectAlpha), independent of the
 		// JWT's Ancestry claim (f.memberNoneID) above: that Ancestry is
@@ -280,45 +276,45 @@ func TestProgenyPair_SecretUseRequiresProgeny(t *testing.T) {
 		// ancestry, and is deliberately unrelated so this case reaches
 		// (and is rejected by) the fact stage it is named for.
 		seedProgenyPairAgent(t, f, f.authz, agentID, f.projectAlpha.ID, f.projectOwnerID)
-		d := pureDecidePerm(f.authz, agent, res, ActionUse, "secret.use", true)
+		d := decidePerm(f.authz, agent, res, ActionUse, "secret.use", true)
 		assert.False(t, d.Allowed, "reason %q", d.Reason)
-		assert.Equal(t, RelationshipRejectFact, pureRelationshipResult(t, d, RelationshipRuleProgeny).RejectedBy)
+		assert.Equal(t, RelationshipRejectFact, relationshipResult(t, d, RelationshipRuleProgeny).RejectedBy)
 	})
 
 	t.Run("missing token scope", func(t *testing.T) {
-		agentID := pureTID("pp-noscope-agent")
-		agent := pureAgentToken(agentID, f.projectAlpha.ID, []string{f.projectOwnerID}, []AgentTokenScope{"project:read"})
+		agentID := tid("pp-noscope-agent")
+		agent := progenyPairAgent(agentID, f.projectAlpha.ID, []string{f.projectOwnerID}, []AgentTokenScope{"project:read"})
 		seedProgenyPairAgent(t, f, f.authz, agentID, f.projectAlpha.ID, f.projectOwnerID)
-		d := pureDecidePerm(f.authz, agent, res, ActionUse, "secret.use", true)
+		d := decidePerm(f.authz, agent, res, ActionUse, "secret.use", true)
 		assert.False(t, d.Allowed, "reason %q", d.Reason)
-		assert.Equal(t, "credential_scope", pureRelationshipResult(t, d, RelationshipRuleProgeny).RejectedBy)
+		assert.Equal(t, "credential_scope", relationshipResult(t, d, RelationshipRuleProgeny).RejectedBy)
 	})
 
 	t.Run("ancestry not hub-attested", func(t *testing.T) {
-		fed := pureFederatedAgent(pureTID("pp-fed-agent"), f.projectBeta.ID,
-			[]string{f.projectOwnerID}, scopes)
-		d := pureDecidePerm(f.authz, fed, res, ActionUse, "secret.use", false)
+		fed := NewFederatedAgentIdentity("https://peer.example", tid("pp-fed-agent"), f.projectBeta.ID,
+			"fed", f.projectOwnerID, []string{f.projectOwnerID}, scopes)
+		d := decidePerm(f.authz, fed, res, ActionUse, "secret.use", false)
 		assert.False(t, d.Allowed, "reason %q", d.Reason)
-		out := f.authz.evaluateRelationshipCandidates(ctx, f.authz.principalContext(fed), res, ActionUse, "secret.use", nil, false, nil)
+		out := f.authz.evaluateRelationshipCandidates(ctx, principalContextForIdentity(fed), res, ActionUse, "secret.use", nil, false, nil)
 		assert.Nil(t, out.Accepted())
 	})
 
 	t.Run("source not opted in", func(t *testing.T) {
-		notOpted := pureTID("pp-not-opted-secret")
+		notOpted := tid("pp-not-opted-secret")
 		require.NoError(t, f.store.CreateSecret(ctx, &store.Secret{
 			ID: notOpted, Key: "pp-not-opted", Scope: "user", ScopeID: f.projectOwnerID, CreatedBy: f.projectOwnerID,
 		}))
-		agentID := pureTID("pp-notopted-agent")
-		agent := pureAgentToken(agentID, f.projectAlpha.ID, []string{f.projectOwnerID}, scopes)
+		agentID := tid("pp-notopted-agent")
+		agent := progenyPairAgent(agentID, f.projectAlpha.ID, []string{f.projectOwnerID}, scopes)
 		seedProgenyPairAgent(t, f, f.authz, agentID, f.projectAlpha.ID, f.projectOwnerID)
-		d := pureDecidePerm(f.authz, agent, Resource{Type: "secret", ID: notOpted}, ActionUse, "secret.use", true)
+		d := decidePerm(f.authz, agent, Resource{Type: "secret", ID: notOpted}, ActionUse, "secret.use", true)
 		assert.False(t, d.Allowed, "reason %q", d.Reason)
-		assert.Equal(t, RelationshipRejectFact, pureRelationshipResult(t, d, RelationshipRuleProgeny).RejectedBy)
+		assert.Equal(t, RelationshipRejectFact, relationshipResult(t, d, RelationshipRuleProgeny).RejectedBy)
 	})
 
 	t.Run("inactive source owner", func(t *testing.T) {
-		agentID := pureTID("pp-inactive-agent")
-		agent := pureAgentToken(agentID, f.projectAlpha.ID, []string{f.projectOwnerID}, scopes)
+		agentID := tid("pp-inactive-agent")
+		agent := progenyPairAgent(agentID, f.projectAlpha.ID, []string{f.projectOwnerID}, scopes)
 		// The fact stage's SharingSource owner (f.projectOwnerID, the
 		// secret's creator) is the user being suspended below. Stage 2b's
 		// execution source must resolve to someone else admitted to
@@ -329,9 +325,9 @@ func TestProgenyPair_SecretUseRequiresProgeny(t *testing.T) {
 		seedProgenyPairAgent(t, f, f.authz, agentID, f.projectAlpha.ID, f.projectAdminID)
 		setUserStatus(t, f.store, f.projectOwnerID, "suspended")
 		t.Cleanup(func() { setUserStatus(t, f.store, f.projectOwnerID, store.UserStatusActive) })
-		d := pureDecidePerm(f.authz, agent, res, ActionUse, "secret.use", true)
+		d := decidePerm(f.authz, agent, res, ActionUse, "secret.use", true)
 		assert.False(t, d.Allowed, "reason %q", d.Reason)
-		assert.Equal(t, RelationshipRejectSourceInactive, pureRelationshipResult(t, d, RelationshipRuleProgeny).RejectedBy)
+		assert.Equal(t, RelationshipRejectSourceInactive, relationshipResult(t, d, RelationshipRuleProgeny).RejectedBy)
 	})
 }
 
@@ -342,14 +338,14 @@ func TestProgenyPair_SecretUseRequiresProgeny(t *testing.T) {
 // admission) denies before the fact stage that admits the pair in the
 // projectAlpha case is ever reached.
 func TestProgenyPair_SecretUseRequiresExecutionProjectAdmission(t *testing.T) {
-	f := newPureGoldenFixture(t)
-	agentID := pureTID("pp-noadmission-agent")
-	agent := pureAgentToken(agentID, f.projectBeta.ID, []string{f.projectOwnerID}, []AgentTokenScope{scopeProjectSecretRead})
+	f := newGoldenFixture(t)
+	agentID := tid("pp-noadmission-agent")
+	agent := progenyPairAgent(agentID, f.projectBeta.ID, []string{f.projectOwnerID}, []AgentTokenScope{scopeProjectSecretRead})
 	seedProgenyPairAgent(t, f, f.authz, agentID, f.projectBeta.ID, f.projectOwnerID)
 
-	d := pureDecidePerm(f.authz, agent, Resource{Type: "secret", ID: f.secretID}, ActionUse, "secret.use", true)
+	d := decidePerm(f.authz, agent, Resource{Type: "secret", ID: f.secretID}, ActionUse, "secret.use", true)
 	assert.False(t, d.Allowed, "reason %q", d.Reason)
-	assert.Equal(t, "execution_project", pureRelationshipResult(t, d, RelationshipRuleProgeny).RejectedBy)
+	assert.Equal(t, "execution_project", relationshipResult(t, d, RelationshipRuleProgeny).RejectedBy)
 }
 
 // ActionUse and ActionDeliver are not read-only operations, so the
@@ -371,51 +367,62 @@ func TestProgenyPair_UseAndDeliverNotReadOnly(t *testing.T) {
 // read-only classification buys secret.use's compatibility pair nothing
 // here.
 func TestProgenyPair_DelegationCeilingFailsClosed(t *testing.T) {
-	f := newPureGoldenFixture(t)
+	f := newGoldenFixture(t)
 	res := Resource{Type: "secret", ID: f.secretID}
-	agentID := pureTID("pp-ceiling-agent")
-	agent := pureAgentToken(agentID, f.projectAlpha.ID, []string{f.projectOwnerID}, []AgentTokenScope{scopeProjectSecretRead})
+	agentID := tid("pp-ceiling-agent")
+	agent := progenyPairAgent(agentID, f.projectAlpha.ID, []string{f.projectOwnerID}, []AgentTokenScope{scopeProjectSecretRead})
 
 	// Stage 2b (execution-project admission) and the delegation-ceiling walk
-	// below (Step 10) both resolve delegation edges through the same store
-	// call, GetDelegationEdgesForDelegate: the edge faults these subtests
-	// inject to exercise the ceiling would also fail Stage 2b for the same
-	// reason, before the ceiling ever runs. seedProgenyPairAgent's stub
-	// source resolver decouples them — it gives Stage 2b a fixed, real,
-	// admitted user without calling the store — so only the ceiling's own
-	// walk below exercises each injected fault. f.authz is exclusive to
-	// this test (a fresh newGoldenFixture), so mutating its sourceResolver
-	// here is safe.
-	seedProgenyPairAgent(t, f, f.authz, agentID, f.projectAlpha.ID, f.projectOwnerID)
-	owner, err := f.store.GetUser(context.Background(), f.projectOwnerID)
-	require.NoError(t, err)
+	// below (Step 10) both resolve delegation edges through
+	// GetDelegationEdgesForDelegate. Seed a real agent and recorded delegation
+	// edge, then intercept only the second edge read per Decide call so Stage
+	// 2b resolves the real edge and Step 10 receives each injected fault.
+	ctx := context.Background()
+	require.NoError(t, f.store.CreateAgent(ctx, &store.Agent{
+		ID: agentID, Slug: "pp-" + agentID[:8], Name: "pp-" + agentID[:8],
+		ProjectID: f.projectAlpha.ID, Phase: "running",
+		OwnerID: f.projectOwnerID, CreatedBy: f.projectOwnerID, Ancestry: []string{f.projectOwnerID},
+	}))
+	seedTestDelegationEdge(t, f.store, tid("pp-ceiling-edge"), f.projectOwnerID, agentID, f.projectAlpha.ID)
 
 	decideWith := func(a *AuthzService, action Action, perm string) Decision {
-		return pureDecidePerm(a, agent, res, action, perm, true)
+		return decidePerm(a, agent, res, action, perm, true)
 	}
 	assertReachedCeiling := func(t *testing.T, d Decision) {
 		t.Helper()
 		assert.False(t, d.Allowed, "reason %q", d.Reason)
-		r := pureRelationshipResult(t, d, RelationshipRuleProgeny)
+		r := relationshipResult(t, d, RelationshipRuleProgeny)
 		assert.True(t, r.Accepted, "the relationship admitted the pair before the ceiling")
+	}
+	authzWithCeilingEdgeHook := func(onCeiling func(context.Context, string, string) ([]*store.DelegationEdge, error)) *AuthzService {
+		var calls atomic.Int32
+		hs := &hubstorefakes.HookStore{
+			Store: f.store,
+			OnGetDelegationEdgesForDelegate: func(ctx context.Context, delegateType, delegateID string) ([]*store.DelegationEdge, error) {
+				if delegateID == agentID && calls.Add(1) > 1 {
+					return onCeiling(ctx, delegateType, delegateID)
+				}
+				return f.store.GetDelegationEdgesForDelegate(ctx, delegateType, delegateID)
+			},
+		}
+		return NewAuthzService(hs, slog.Default())
 	}
 
 	t.Run("edge lookup error", func(t *testing.T) {
-		fs := &hubstorefakes.HookStore{
-			Store: f.store,
-			OnGetDelegationEdgesForDelegate: func(context.Context, string, string) ([]*store.DelegationEdge, error) {
+		for _, tc := range []struct {
+			action Action
+			perm   string
+		}{
+			{ActionUse, "secret.use"},
+			{ActionRead, permissionProjectSecretRead},
+		} {
+			a := authzWithCeilingEdgeHook(func(context.Context, string, string) ([]*store.DelegationEdge, error) {
 				return nil, errors.New("edge store unavailable")
-			},
+			})
+			d := decideWith(a, tc.action, tc.perm)
+			assertReachedCeiling(t, d)
+			assert.Contains(t, d.Reason, "delegation ceiling check failed (fail-closed)")
 		}
-		a := newPureAuthz(fs)
-		a.sourceResolver = unitStubSourceResolver{user: owner}
-		d := decideWith(a, ActionUse, "secret.use")
-		assertReachedCeiling(t, d)
-		assert.Contains(t, d.Reason, "delegation ceiling check failed (fail-closed)")
-
-		d = decideWith(a, ActionRead, permissionProjectSecretRead)
-		assertReachedCeiling(t, d)
-		assert.Contains(t, d.Reason, "delegation ceiling check failed (fail-closed)")
 	})
 
 	t.Run("duplicate active edges", func(t *testing.T) {
@@ -426,33 +433,34 @@ func TestProgenyPair_DelegationCeilingFailsClosed(t *testing.T) {
 				ScopeType: store.RoleScopeProject, ScopeID: f.projectAlpha.ID, Role: string(AgentRoleFull), Active: true,
 			}
 		}
-		fs := &hubstorefakes.HookStore{
-			Store: f.store,
-			OnGetDelegationEdgesForDelegate: func(context.Context, string, string) ([]*store.DelegationEdge, error) {
-				return []*store.DelegationEdge{edge(pureTID("pp-e1")), edge(pureTID("pp-e2"))}, nil
-			},
-		}
-		a := newPureAuthz(fs)
-		a.sourceResolver = unitStubSourceResolver{user: owner}
+		a := authzWithCeilingEdgeHook(func(context.Context, string, string) ([]*store.DelegationEdge, error) {
+			return []*store.DelegationEdge{edge(tid("pp-e1")), edge(tid("pp-e2"))}, nil
+		})
 		d := decideWith(a, ActionUse, "secret.use")
 		assertReachedCeiling(t, d)
 		assert.Contains(t, d.Reason, "multiple active delegation edges")
 	})
 
 	t.Run("missing edge after backfill", func(t *testing.T) {
-		pureSetBackfillCompleted(t, f.store)
-		d := decideWith(f.authz, ActionUse, "secret.use")
-		assertReachedCeiling(t, d)
-		assert.Contains(t, d.Reason, "no delegation edge")
-
-		d = decideWith(f.authz, ActionRead, permissionProjectSecretRead)
-		assertReachedCeiling(t, d)
-		assert.Contains(t, d.Reason, "no delegation edge for agent:"+agentID, "secret is excluded from the read allowance (sensitiveReadResourceTypes)")
+		setBackfillCompleted(t, f.store)
+		for _, tc := range []struct {
+			action  Action
+			perm    string
+			wantSub string
+		}{
+			{ActionUse, "secret.use", "no delegation edge"},
+			{ActionRead, permissionProjectSecretRead, "no delegation edge for agent:" + agentID},
+		} {
+			a := authzWithCeilingEdgeHook(func(context.Context, string, string) ([]*store.DelegationEdge, error) {
+				return nil, nil
+			})
+			d := decideWith(a, tc.action, tc.perm)
+			assertReachedCeiling(t, d)
+			assert.Contains(t, d.Reason, tc.wantSub)
+		}
 	})
 
 	t.Run("delegator lacks the permission", func(t *testing.T) {
-		pureCreateDCEdge(t, f.store, store.DelegationPrincipalUser, f.projectOwnerID, store.DelegationPrincipalAgent, agentID,
-			store.RoleScopeProject, f.projectAlpha.ID, string(AgentRoleFull))
 		d := decideWith(f.authz, ActionUse, "secret.use")
 		assertReachedCeiling(t, d)
 		assert.Contains(t, d.Reason, "does not hold secret.use")
@@ -474,14 +482,14 @@ func TestProgenyPair_DelegationCeilingFailsClosed(t *testing.T) {
 // that would admit this case is out of scope here; it comes with the
 // recorded-provenance work in ptone/scion#2121 (B.3). Step 10 is unchanged.
 func TestProgenyPair_SecretUseWithRecordedEdgeDeniedAtCeiling(t *testing.T) {
-	f := newPureGoldenFixture(t)
-	agentID := pureTID("pp-recorded-edge-agent")
-	agent := pureAgentToken(agentID, f.projectAlpha.ID, []string{f.projectOwnerID}, []AgentTokenScope{scopeProjectSecretRead})
-	pureSeedExecutionAgent(t, f.store, agentID, f.projectAlpha.ID, []string{f.projectOwnerID}, f.projectOwnerID)
+	f := newGoldenFixture(t)
+	agentID := tid("pp-recorded-edge-agent")
+	agent := progenyPairAgent(agentID, f.projectAlpha.ID, []string{f.projectOwnerID}, []AgentTokenScope{scopeProjectSecretRead})
+	seedExecutionAgent(t, f.store, agentID, f.projectAlpha.ID, []string{f.projectOwnerID}, []string{f.projectOwnerID})
 
-	d := pureDecidePerm(f.authz, agent, Resource{Type: "secret", ID: f.secretID}, ActionUse, "secret.use", true)
+	d := decidePerm(f.authz, agent, Resource{Type: "secret", ID: f.secretID}, ActionUse, "secret.use", true)
 	assert.False(t, d.Allowed, "reason %q", d.Reason)
-	r := pureRelationshipResult(t, d, RelationshipRuleProgeny)
+	r := relationshipResult(t, d, RelationshipRuleProgeny)
 	assert.True(t, r.Accepted, "the progeny relationship admits the pair before the ceiling")
 	assert.Contains(t, d.Reason, "delegator "+f.projectOwnerID+" does not hold secret.use")
 }
@@ -490,10 +498,10 @@ func TestProgenyPair_SecretUseWithRecordedEdgeDeniedAtCeiling(t *testing.T) {
 // map to the env var relationship, Decide serves env_var.deliver, and list
 // filtering stays closed because deliver is not a read.
 func TestProgenyPair_EnvVarMapping(t *testing.T) {
-	f := newPureGoldenFixture(t)
+	f := newGoldenFixture(t)
 	ctx := context.Background()
-	agent := pureAgentToken(pureTID("pp-env-agent"), f.projectBeta.ID, []string{f.projectOwnerID}, pureAllRegisteredAgentScopes())
-	envID := pureTID("pp-map-env")
+	agent := progenyPairAgent(tid("pp-env-agent"), f.projectBeta.ID, []string{f.projectOwnerID}, allRegisteredAgentScopes())
+	envID := tid("pp-map-env")
 	createAlwaysEnvVar(t, f.store, envID, f.projectOwnerID)
 
 	for _, kind := range []string{"env_var", "envvar"} {
@@ -513,23 +521,8 @@ func TestProgenyPair_EnvVarMapping(t *testing.T) {
 	require.NotNil(t, src)
 	assert.Equal(t, f.projectOwnerID, src.OwnerID)
 
-	pred := f.authz.ProgenyListPredicate(ctx, f.authz.principalContext(agent), "env_var")
+	pred := f.authz.ProgenyListPredicate(ctx, principalContextForIdentity(agent), "env_var")
 	assert.False(t, pred.Matches(*src), "deliver does not make env vars listable")
-}
-
-// RegisterProgenyAdapter accepts a reviewed pair only on its own resource
-// type, and refuses use or deliver permissions that are not reviewed pairs.
-func TestRegisterProgenyAdapter_ExactPairs(t *testing.T) {
-	authz := newPureAuthz(nil)
-	assert.ErrorIs(t, authz.RegisterProgenyAdapter(pureFakeProgenyAdapter{kind: "x", perms: []string{"secret.use"}}), errProgenyAdapter,
-		"a reviewed pair on another kind is refused")
-	assert.ErrorIs(t, authz.RegisterProgenyAdapter(pureFakeProgenyAdapter{kind: "gcp_service_account", perms: []string{"gcp_service_account.use"}}), errProgenyAdapter,
-		"an unreviewed use permission is refused")
-	pureReleaseBuiltinProgenyAdapter(t, authz, "skill_injection")
-	assert.ErrorIs(t, authz.RegisterProgenyAdapter(pureFakeProgenyAdapter{kind: "skill_injection", perms: []string{"skill_injection.deliver"}}), errProgenyAdapter,
-		"skill_injection.deliver is not a progeny pair")
-	pureReleaseBuiltinProgenyAdapter(t, authz, "secret")
-	require.NoError(t, authz.RegisterProgenyAdapter(pureFakeProgenyAdapter{kind: "secret", perms: []string{permissionProjectSecretRead, "secret.use", "secret.deliver"}}))
 }
 
 // The action gate admits reads outside the exact list and exactly the

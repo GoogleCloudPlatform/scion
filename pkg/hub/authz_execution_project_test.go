@@ -178,3 +178,39 @@ func TestExecutionProject_CatalogSkillReadUnaffected(t *testing.T) {
 	assert.False(t, owned.Allowed, "personal-skill progeny read: reason %q", owned.Reason)
 	assert.Equal(t, RelationshipRejectExecutionProject, relationshipResult(t, owned, RelationshipRuleProgeny).RejectedBy)
 }
+
+// A sharing source owned by an agent requires that agent's delegation chain
+// to hold the read permission: a source agent whose user delegator has no
+// role in the project supplies nothing, on point reads and in the list.
+func TestRelationshipRules_AgentSourceRequiresDelegation(t *testing.T) {
+	f := newGoldenFixture(t)
+	ctx := context.Background()
+	sourceUser := tid("q9-source-user")
+	require.NoError(t, f.store.CreateUser(ctx, &store.User{ID: sourceUser, Email: "q9@golden.test", DisplayName: "q9", Role: "member", Status: "active"}))
+	sourceAgent := tid("q9-source-agent")
+	seedExecutionAgent(t, f.store, sourceAgent, f.projectAlpha.ID, []string{sourceUser}, []string{sourceUser})
+
+	readerID := tid("q9-reader")
+	anc := []string{f.projectOwnerID, sourceAgent}
+	seedExecutionAgent(t, f.store, readerID, f.projectAlpha.ID, anc, []string{f.projectOwnerID})
+	reader := execAgent(readerID, f.projectAlpha.ID, anc)
+
+	src := SharingSource{Kind: "template", ID: "q9-src", OwnerID: sourceAgent, Policy: SharingPolicyOptInRequired, OptedIn: true}
+	withTestProgenyPolicyRow(t, "template", "template.read")
+	require.NoError(t, f.authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "template", perms: []string{"template.read"}, sources: []SharingSource{src}}))
+
+	check := func(want bool) {
+		t.Helper()
+		d := decidePerm(f.authz, reader, Resource{Type: "template", ID: src.ID}, ActionRead, "template.read", true)
+		assert.Equal(t, want, d.Allowed, "reason %q", d.Reason)
+		if !want {
+			assert.Equal(t, RelationshipRejectSourceInactive, relationshipResult(t, d, RelationshipRuleProgeny).RejectedBy)
+		}
+		pred := f.authz.ProgenyListPredicate(ctx, principalContextForIdentity(reader), "template")
+		assert.Equal(t, want, pred.Matches(src), "list predicate agrees")
+	}
+	check(false)
+
+	createDCUser(t, f.store, sourceUser, "q9@golden.test", f.projectAlpha.ID, store.ProjectRoleOwner)
+	check(true)
+}

@@ -598,3 +598,312 @@ func TestAuthz_IsIndeterminate_CeilingUserHopRelationshipLookupFault(t *testing.
 	assert.Equal(t, DenyCauseResolutionError, cause)
 	assert.True(t, Decision{Allowed: false, DenyCause: cause}.IsIndeterminate())
 }
+
+// TestAuthz_IsIndeterminate_RelationshipSourceActiveLookupError proves that
+// store errors in relationshipSourceActive (user owner lookup, agent owner
+// lookup, or agent owner's root user lookup) tag the resulting deny as
+// DenyCauseResolutionError, while inactive/missing owners remain determinate
+// policy denies.
+func TestAuthz_IsIndeterminate_RelationshipSourceActiveLookupError(t *testing.T) {
+	f := newGoldenFixture(t)
+	ctx := context.Background()
+
+	activeRoot := f.projectOwnerID
+	suspendedRoot := tid("rsa-susp-root")
+	require.NoError(t, f.store.CreateUser(ctx, &store.User{
+		ID: suspendedRoot, Email: "rsa-susp@test.com", DisplayName: "Susp", Role: "member", Status: store.UserStatusSuspended,
+	}))
+	ownerAgentID := tid("rsa-owner-agent")
+	seedExecutionAgent(t, f.store, ownerAgentID, f.projectAlpha.ID, []string{activeRoot}, []string{activeRoot})
+
+	missingOwnerID := tid("rsa-missing-owner")
+	readerID := tid("rsa-reader-agent")
+	ancestry := []string{activeRoot, suspendedRoot, ownerAgentID, missingOwnerID}
+	seedExecutionAgent(t, f.store, readerID, f.projectAlpha.ID, ancestry, []string{activeRoot})
+	reader := &agentIdentityWrapper{&AgentTokenClaims{
+		Claims:    jwt.Claims{Subject: readerID},
+		ProjectID: f.projectAlpha.ID,
+		Ancestry:  ancestry,
+		Scopes:    allRegisteredAgentScopes(),
+	}}
+
+	optIn := func(id, owner string) SharingSource {
+		return SharingSource{Kind: "template", ID: id, OwnerID: owner, Policy: SharingPolicyOptInRequired, OptedIn: true}
+	}
+	sources := []SharingSource{
+		optIn("rsa-s-active-user", activeRoot),
+		optIn("rsa-s-susp-user", suspendedRoot),
+		optIn("rsa-s-missing", missingOwnerID),
+		optIn("rsa-s-agent", ownerAgentID),
+	}
+	newSvc := func(st store.Store) *AuthzService {
+		svc := NewAuthzService(st, slog.Default())
+		withTestProgenyPolicyRow(t, "template", "template.read")
+		require.NoError(t, svc.RegisterProgenyAdapter(fakeProgenyAdapter{
+			kind:    "secret",
+			perms:   []string{"template.read"},
+			sources: sources,
+		}))
+		return svc
+	}
+
+	healthy := newSvc(f.store)
+
+	// Control 1: active user owner is allowed.
+	d := decidePerm(healthy, reader, Resource{Type: "template", ID: "rsa-s-active-user"}, ActionRead, "template.read", false)
+	require.True(t, d.Allowed, "control: active user owner allowed: %s", d.Reason)
+	assert.False(t, d.IsIndeterminate())
+
+	// Control 2: suspended user owner is denied determinately.
+	d = decidePerm(healthy, reader, Resource{Type: "template", ID: "rsa-s-susp-user"}, ActionRead, "template.read", false)
+	require.False(t, d.Allowed)
+	assert.Equal(t, DenyCause(""), d.DenyCause)
+	assert.False(t, d.IsIndeterminate(), "suspended owner must not be indeterminate")
+
+	// Control 3: missing owner (ErrNotFound on both GetUser and GetAgent) is denied determinately.
+	d = decidePerm(healthy, reader, Resource{Type: "template", ID: "rsa-s-missing"}, ActionRead, "template.read", false)
+	require.False(t, d.Allowed)
+	assert.Equal(t, DenyCause(""), d.DenyCause)
+	assert.False(t, d.IsIndeterminate(), "missing owner must not be indeterminate")
+
+	t.Run("user_owner_GetUser_error", func(t *testing.T) {
+		// Fail GetUser for activeRoot strictly after execution-project's check.
+		// Using a dedicated user owner ID avoids interfering with execution-project's
+		// lookup of ancestry[0] (activeRoot).
+		errUserID := tid("rsa-err-user")
+		require.NoError(t, f.store.CreateUser(ctx, &store.User{
+			ID: errUserID, Email: "rsa-err@test.com", DisplayName: "ErrUser", Role: "member", Status: store.UserStatusActive,
+		}))
+		reader2ID := tid("rsa-reader-2")
+		seedExecutionAgent(t, f.store, reader2ID, f.projectAlpha.ID, []string{activeRoot, errUserID}, []string{activeRoot})
+		reader2 := &agentIdentityWrapper{&AgentTokenClaims{
+			Claims:    jwt.Claims{Subject: reader2ID},
+			ProjectID: f.projectAlpha.ID,
+			Ancestry:  []string{activeRoot, errUserID},
+			Scopes:    allRegisteredAgentScopes(),
+		}}
+		failing, _ := newAuthzLookupFaultStore(f.store, authzLookupFaultConfig{
+			getUserErr:   errors.New("injected source user GetUser failure"),
+			getUserErrID: errUserID,
+		})
+		svc := NewAuthzService(failing, slog.Default())
+		withTestProgenyPolicyRow(t, "template", "template.read")
+		require.NoError(t, svc.RegisterProgenyAdapter(fakeProgenyAdapter{
+			kind:    "secret",
+			perms:   []string{"template.read"},
+			sources: []SharingSource{optIn("rsa-s-err-user", errUserID)},
+		}))
+		d := decidePerm(svc, reader2, Resource{Type: "template", ID: "rsa-s-err-user"}, ActionRead, "template.read", false)
+		assert.False(t, d.Allowed)
+		assert.Equal(t, DenyCauseResolutionError, d.DenyCause)
+		assert.True(t, d.IsIndeterminate())
+	})
+
+	t.Run("agent_owner_GetAgent_error", func(t *testing.T) {
+		failing, _ := newAuthzLookupFaultStore(f.store, authzLookupFaultConfig{
+			getAgentErr:   errors.New("injected source agent GetAgent failure"),
+			getAgentErrID: ownerAgentID,
+		})
+		svc := newSvc(failing)
+		d := decidePerm(svc, reader, Resource{Type: "template", ID: "rsa-s-agent"}, ActionRead, "template.read", false)
+		assert.False(t, d.Allowed)
+		assert.Equal(t, DenyCauseResolutionError, d.DenyCause)
+		assert.True(t, d.IsIndeterminate())
+	})
+
+	t.Run("agent_owner_root_GetUser_error", func(t *testing.T) {
+		// Create an agent owner whose Ancestry[0] is a separate root user ID so
+		// failing GetUser for that root ID does not fail the reader's execution-project
+		// check (which checks reader's Ancestry[0] = activeRoot).
+		agentRootID := tid("rsa-agent-root")
+		require.NoError(t, f.store.CreateUser(ctx, &store.User{
+			ID: agentRootID, Email: "rsa-agent-root@test.com", DisplayName: "AgentRoot", Role: "member", Status: store.UserStatusActive,
+		}))
+		ownerAgent2ID := tid("rsa-owner-agent-2")
+		seedExecutionAgent(t, f.store, ownerAgent2ID, f.projectAlpha.ID, []string{agentRootID}, []string{agentRootID})
+		reader3ID := tid("rsa-reader-3")
+		seedExecutionAgent(t, f.store, reader3ID, f.projectAlpha.ID, []string{activeRoot, ownerAgent2ID}, []string{activeRoot})
+		reader3 := &agentIdentityWrapper{&AgentTokenClaims{
+			Claims:    jwt.Claims{Subject: reader3ID},
+			ProjectID: f.projectAlpha.ID,
+			Ancestry:  []string{activeRoot, ownerAgent2ID},
+			Scopes:    allRegisteredAgentScopes(),
+		}}
+		failing, _ := newAuthzLookupFaultStore(f.store, authzLookupFaultConfig{
+			getUserErr:   errors.New("injected agent root GetUser failure"),
+			getUserErrID: agentRootID,
+		})
+		svc := NewAuthzService(failing, slog.Default())
+		withTestProgenyPolicyRow(t, "template", "template.read")
+		require.NoError(t, svc.RegisterProgenyAdapter(fakeProgenyAdapter{
+			kind:    "secret",
+			perms:   []string{"template.read"},
+			sources: []SharingSource{optIn("rsa-s-agent-root-err", ownerAgent2ID)},
+		}))
+		d := decidePerm(svc, reader3, Resource{Type: "template", ID: "rsa-s-agent-root-err"}, ActionRead, "template.read", false)
+		assert.False(t, d.Allowed)
+		assert.Equal(t, DenyCauseResolutionError, d.DenyCause)
+		assert.True(t, d.IsIndeterminate())
+	})
+}
+
+// TestAuthz_IsIndeterminate_RelationshipSourceDelegationLookupError proves
+// that store errors inside relationshipSourceDelegationHolds (stage 4:
+// GetAgent or walkDelegationChainWithCause on an agent-owned sharing source)
+// produce DenyCauseResolutionError / IsIndeterminate()==true, while a genuine
+// missing-permission deny remains determinate.
+func TestAuthz_IsIndeterminate_RelationshipSourceDelegationLookupError(t *testing.T) {
+	f := newGoldenFixture(t)
+	ctx := context.Background()
+
+	activeRoot := f.projectOwnerID
+	// Agent owner delegated by activeRoot (holds project.secret_read in projectAlpha).
+	okAgentID := tid("rsd-owner-agent-ok")
+	seedExecutionAgent(t, f.store, okAgentID, f.projectAlpha.ID, []string{activeRoot}, []string{activeRoot})
+
+	// Agent owner whose delegator lacks project.secret_read (visitor/unprivileged user).
+	noPermUserID := tid("rsd-noperm-user")
+	require.NoError(t, f.store.CreateUser(ctx, &store.User{
+		ID: noPermUserID, Email: "rsd-noperm@test.com", DisplayName: "NoPerm", Role: "member", Status: store.UserStatusActive,
+	}))
+	noPermAgentID := tid("rsd-owner-agent-noperm")
+	seedExecutionAgent(t, f.store, noPermAgentID, f.projectAlpha.ID, []string{noPermUserID}, []string{noPermUserID})
+
+	readerID := tid("rsd-reader-agent")
+	ancestry := []string{activeRoot, okAgentID, noPermAgentID}
+	seedExecutionAgent(t, f.store, readerID, f.projectAlpha.ID, ancestry, []string{activeRoot})
+	reader := &agentIdentityWrapper{&AgentTokenClaims{
+		Claims:    jwt.Claims{Subject: readerID},
+		ProjectID: f.projectAlpha.ID,
+		Ancestry:  ancestry,
+		Scopes:    allRegisteredAgentScopes(),
+	}}
+
+	optIn := func(id, owner string) SharingSource {
+		return SharingSource{Kind: "template", ID: id, OwnerID: owner, Policy: SharingPolicyOptInRequired, OptedIn: true}
+	}
+	newSvc := func(st store.Store) *AuthzService {
+		svc := NewAuthzService(st, slog.Default())
+		withTestProgenyPolicyRow(t, "template", "template.read")
+		require.NoError(t, svc.RegisterProgenyAdapter(fakeProgenyAdapter{
+			kind:  "secret",
+			perms: []string{"template.read"},
+			sources: []SharingSource{
+				optIn("rsd-s-ok", okAgentID),
+				optIn("rsd-s-noperm", noPermAgentID),
+			},
+		}))
+		return svc
+	}
+
+	healthy := newSvc(f.store)
+
+	// Control 1: agent owner whose delegation holds permission is allowed.
+	d := decidePerm(healthy, reader, Resource{Type: "template", ID: "rsd-s-ok"}, ActionRead, "template.read", false)
+	require.True(t, d.Allowed, "control: agent owner with delegation allowed: %s", d.Reason)
+	assert.False(t, d.IsIndeterminate())
+
+	// Control 2: agent owner whose delegation lacks permission is denied determinately.
+	d = decidePerm(healthy, reader, Resource{Type: "template", ID: "rsd-s-noperm"}, ActionRead, "template.read", false)
+	require.False(t, d.Allowed)
+	assert.Equal(t, DenyCause(""), d.DenyCause)
+	assert.False(t, d.IsIndeterminate(), "delegator lacking permission must not be indeterminate")
+
+	t.Run("walkDelegationChain_store_error", func(t *testing.T) {
+		failing, _ := newAuthzLookupFaultStore(f.store, authzLookupFaultConfig{
+			getDelegationEdgesErr:        errors.New("injected GetDelegationEdgesForDelegate failure"),
+			getDelegationEdgesDelegateID: okAgentID,
+		})
+		svc := newSvc(failing)
+		d := decidePerm(svc, reader, Resource{Type: "template", ID: "rsd-s-ok"}, ActionRead, "template.read", true)
+		assert.False(t, d.Allowed)
+		assert.Equal(t, DenyCauseResolutionError, d.DenyCause)
+		assert.True(t, d.IsIndeterminate())
+		r := relationshipResult(t, d, RelationshipRuleProgeny)
+		assert.Equal(t, "sharing source owner agent delegation lookup failed", r.Detail)
+	})
+
+	t.Run("GetAgent_store_error", func(t *testing.T) {
+		// Call 1 is relationshipSourceActive's GetAgent(okAgentID) (succeeds);
+		// call 2 is relationshipSourceDelegationHolds's GetAgent(okAgentID) (fails).
+		failing, counts := newAuthzLookupFaultStore(f.store, authzLookupFaultConfig{
+			getAgentErr:   errors.New("injected delegation-holds GetAgent failure"),
+			getAgentErrID: okAgentID,
+			getAgentAfter: 1,
+		})
+		svc := newSvc(failing)
+		d := decidePerm(svc, reader, Resource{Type: "template", ID: "rsd-s-ok"}, ActionRead, "template.read", true)
+		assert.False(t, d.Allowed)
+		assert.Equal(t, DenyCauseResolutionError, d.DenyCause)
+		assert.True(t, d.IsIndeterminate())
+		assert.Equal(t, int32(2), counts.getAgentCalls.Load(), "must succeed in relationshipSourceActive (call 1) and fail in relationshipSourceDelegationHolds (call 2)")
+		r := relationshipResult(t, d, RelationshipRuleProgeny)
+		assert.Equal(t, "sharing source owner agent lookup failed", r.Detail)
+	})
+
+	t.Run("walkDelegationChain_cause_tagged_fault", func(t *testing.T) {
+		// Exercises the cause-tagged branch in relationshipSourceDelegationHolds
+		// where walkDelegationChainWithCause returns (false, reason, nil) with
+		// cause == DenyCauseResolutionError (a user delegator's owner-relationship
+		// stage-2c project-access lookup fault -> errCeilingProjectAccessFault).
+		withTestProgenyPolicyRow(t, "template", "template.read")
+
+		relOwnerUserID := tid("rsd-relowner-user")
+		require.NoError(t, f.store.CreateUser(ctx, &store.User{
+			ID: relOwnerUserID, Email: "rsd-relowner@test.com", DisplayName: "RelOwner", Role: "member", Status: store.UserStatusActive,
+		}))
+		relOwnerAgentID := tid("rsd-relowner-agent")
+		seedExecutionAgent(t, f.store, relOwnerAgentID, f.projectBeta.ID, []string{relOwnerUserID}, []string{relOwnerUserID})
+
+		tmplReaderID := tid("rsd-tmpl-reader")
+		tmplAncestry := []string{activeRoot, relOwnerAgentID}
+		seedExecutionAgent(t, f.store, tmplReaderID, f.projectAlpha.ID, tmplAncestry, []string{activeRoot})
+		tmplReader := &agentIdentityWrapper{&AgentTokenClaims{
+			Claims:    jwt.Claims{Subject: tmplReaderID},
+			ProjectID: f.projectAlpha.ID,
+			Ancestry:  tmplAncestry,
+			Scopes:    allRegisteredAgentScopes(),
+		}}
+
+		tmplRes := Resource{
+			Type:       "template",
+			ID:         "rsd-t-owner",
+			ParentType: "project",
+			ParentID:   f.projectBeta.ID,
+			ScopeKind:  "project",
+			OwnerID:    relOwnerUserID,
+		}
+		// Calls 1-3 for relOwnerUserID are IsSystemAdmin, project-scope
+		// getEffectivePermissions, and system-scope getEffectivePermissions in
+		// evaluateUserDelegatorAuthority (all succeed with 0 bindings so it
+		// falls through to userRelationshipAuthority); call 4 is stage 2c
+		// ProjectTargetAdmission for the owner candidate (fails ->
+		// errCeilingProjectAccessFault -> walk returns err=nil,
+		// cause=DenyCauseResolutionError).
+		failing, counts := newAuthzLookupFaultStore(f.store, authzLookupFaultConfig{
+			listRoleBindingsErr:         errors.New("injected delegator project-access binding failure"),
+			listRoleBindingsPrincipalID: relOwnerUserID,
+			listRoleBindingsAfter:       3,
+		})
+		svc := NewAuthzService(failing, slog.Default())
+		require.NoError(t, svc.RegisterProgenyAdapter(fakeProgenyAdapter{
+			kind:  "template",
+			perms: []string{"template.read"},
+			sources: []SharingSource{{
+				Kind:    "template",
+				ID:      tmplRes.ID,
+				OwnerID: relOwnerAgentID,
+				Policy:  SharingPolicyOptInRequired,
+				OptedIn: true,
+			}},
+		}))
+
+		d := decidePerm(svc, tmplReader, tmplRes, ActionRead, "template.read", true)
+		assert.False(t, d.Allowed)
+		assert.Equal(t, DenyCauseResolutionError, d.DenyCause)
+		assert.True(t, d.IsIndeterminate())
+		assert.GreaterOrEqual(t, counts.listRoleBindingsCalls.Load(), int32(4), "must reach stage-2c project-access binding read (4th call)")
+		r := relationshipResult(t, d, RelationshipRuleProgeny)
+		assert.Equal(t, "sharing source owner agent delegation lookup failed", r.Detail)
+	})
+}

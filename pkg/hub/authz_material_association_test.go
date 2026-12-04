@@ -25,43 +25,10 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
-	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-type matAssocStubAgentIdentity struct {
-	agent *store.Agent
-}
-
-func (s *matAssocStubAgentIdentity) ID() string                          { return s.agent.ID }
-func (s *matAssocStubAgentIdentity) Type() string                        { return "agent" }
-func (s *matAssocStubAgentIdentity) ProjectID() string                   { return s.agent.ProjectID }
-func (s *matAssocStubAgentIdentity) Scopes() []principal.AgentTokenScope { return nil }
-func (s *matAssocStubAgentIdentity) HasScope(principal.AgentTokenScope) bool {
-	return false
-}
-func (s *matAssocStubAgentIdentity) Ancestry() []string { return s.agent.Ancestry }
-func (s *matAssocStubAgentIdentity) OriginUserID() string {
-	if len(s.agent.Ancestry) > 0 {
-		return s.agent.Ancestry[0]
-	}
-	return s.agent.OwnerID
-}
-func (s *matAssocStubAgentIdentity) TokenID() string { return "" }
-
-type matAssocStubIdentities struct{}
-
-func (matAssocStubIdentities) StoredAgent(ag *store.Agent) principal.AgentIdentity {
-	if ag == nil {
-		return nil
-	}
-	return &matAssocStubAgentIdentity{agent: ag}
-}
-func (matAssocStubIdentities) AgentToken(string, string, []string, []principal.AgentTokenScope) principal.AgentIdentity {
-	return nil
-}
 
 // TestMaterialAssociation_FactDefensiveBranches: the association fact's
 // defensive branches, each reached by one fault against an admitted
@@ -86,15 +53,16 @@ func TestMaterialAssociation_FactDefensiveBranches(t *testing.T) {
 	}
 	require.NoError(t, st.CreateAgent(ctx, agent))
 
-	seams := authzSeams{
-		Classifier: withStoreStubClassifier{},
-		Attestor:   withStoreStubAttestor{},
-		Callers:    withStoreStubCallers{},
-		Identities: matAssocStubIdentities{},
+	authz := newAuthzServiceWithSeams(st, slog.Default(), authzSeams{}, authzWiring{})
+	h := &hubDeliveryIdentity{
+		agentID:              agentID,
+		deliveryProjectID:    projectID,
+		deliveryAncestry:     []string{ownerID},
+		deliveryOriginUserID: ownerID,
+		deliveryBoundAgentID: agentID,
+		evidence:             &hubDeliveryIdentity{agentID: agentID, deliveryProjectID: projectID},
+		evidenceAgent:        agent,
 	}
-	authz := newAuthzServiceWithSeams(st, slog.Default(), seams, authzWiring{})
-	h, err := authz.newLaunchDeliveryIdentity(ctx, agentID, false)
-	require.NoError(t, err)
 
 	secretID := api.NewUUID()
 	require.NoError(t, st.CreateSecret(ctx, &store.Secret{
@@ -141,7 +109,7 @@ func TestMaterialAssociation_FactDefensiveBranches(t *testing.T) {
 		bad := *h
 		other := *agent
 		other.ID = api.NewUUID()
-		bad.evidence = &matAssocStubAgentIdentity{agent: &other}
+		bad.evidence = &hubDeliveryIdentity{agentID: other.ID, deliveryProjectID: projectID}
 		holds, detail := authz.materialAssociationFact(ctx, &bad, rule, res)
 		assert.False(t, holds)
 		assert.Equal(t, "delivery credential is bound to a different agent", detail)
@@ -152,7 +120,7 @@ func TestMaterialAssociation_FactDefensiveBranches(t *testing.T) {
 		assert.Equal(t, "delivery item scope does not match the association", detail)
 	})
 	t.Run("store_unavailable", func(t *testing.T) {
-		holds, detail := newAuthzServiceWithSeams(nil, slog.Default(), seams, authzWiring{}).materialAssociationFact(ctx, h, rule, res)
+		holds, detail := newAuthzServiceWithSeams(nil, slog.Default(), authzSeams{}, authzWiring{}).materialAssociationFact(ctx, h, rule, res)
 		assert.False(t, holds)
 		assert.Contains(t, detail, "store not available")
 	})
