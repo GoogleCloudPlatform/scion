@@ -228,6 +228,9 @@ const KNOWN_CHECK_TITLES: Record<string, CheckPresentation> = {
   unpushed_commits: {
     title: 'Unpushed commits in the shared workspace',
   },
+  workspace_git_inspect_skipped: {
+    title: 'Workspace git status could not be verified',
+  },
   credentials_unverified: {
     title: 'Remote credentials could not be verified by the hub',
     fixKind: 'credentials',

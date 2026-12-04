@@ -112,6 +112,9 @@ describe('presentPreflightCheck & describeWorkspaceMigrationError', () => {
     expect(presentPreflightCheck('credentials_unverified').fixKind).toBe('credentials');
     expect(presentPreflightCheck('preserve_dir_conflict').fixKind).toBe('rename');
     expect(presentPreflightCheck('agents_transitioning').fixKind).toBe('retry');
+    expect(presentPreflightCheck('workspace_git_inspect_skipped').title).toBe(
+      'Workspace git status could not be verified'
+    );
   });
 
   it('humanizes unknown check codes generically', () => {
