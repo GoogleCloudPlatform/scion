@@ -1168,6 +1168,33 @@ func isRuleProposalAgentCaller(ctx context.Context) bool {
 	return identity.Type() == "agent" || isDelegatedAgentIdentity(identity)
 }
 
+// agentHoldsDirectRuleAuthoring reports whether ctx carries a non-delegated
+// agent identity in projectID that holds BOTH rule.author_direct and opPerm
+// in projectID while hub.rule_proposals is enabled (ptone/scion#10466).
+// Returns false with zero permission lookups when hub.rule_proposals is off
+// or for non-agent / delegated agent callers.
+func (s *Server) agentHoldsDirectRuleAuthoring(ctx context.Context, projectID, opPerm string) bool {
+	if s == nil || !s.ruleProposalsEnabled() {
+		return false
+	}
+	identity := GetIdentityFromContext(ctx)
+	if identity == nil || isNilIdentity(identity) || isDelegatedAgentIdentity(identity) {
+		return false
+	}
+	if identity.Type() != "agent" {
+		return false
+	}
+	agentIdent, ok := identity.(AgentIdentity)
+	if !ok || agentIdent.ID() == "" || agentIdent.ProjectID() != projectID {
+		return false
+	}
+	held, err := s.agentHasProjectPermissions(ctx, nil, agentIdent.ID(), projectID, permissionRuleAuthorDirect, opPerm)
+	if err != nil {
+		return false
+	}
+	return held
+}
+
 func (s *Server) agentAuthoringFlip(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -1219,7 +1246,8 @@ func (s *Server) agentAuthoringFlip(
 			}
 			notify = req.CreateReq.Notify
 		}
-		if s.classifyTriggerKeepDirect(ctx, projectID, identity, matchRules, subjectDialect, actionSpecs, notify) {
+		if s.agentHoldsDirectRuleAuthoring(ctx, projectID, "trigger.create") ||
+			s.classifyTriggerKeepDirect(ctx, projectID, identity, matchRules, subjectDialect, actionSpecs, notify) {
 			if req.DeferredDirectAuth {
 				if !checkAgentAuthoringFloor(w, r) {
 					return agentAuthoringFlipHandled
@@ -1250,6 +1278,17 @@ func (s *Server) agentAuthoringFlip(
 		return agentAuthoringFlipHandled
 
 	case store.RuleProposalVerbUpdate:
+		if req.Target != nil &&
+			s.agentHoldsScheduledRow(identity, req.Target.InitiatorAttribution) &&
+			s.agentHoldsDirectRuleAuthoring(ctx, projectID, "trigger.update") {
+			if !checkAgentAuthoringFloor(w, r) {
+				return agentAuthoringFlipHandled
+			}
+			if !authorizeDeferredAuthoringCredential(w, r) {
+				return agentAuthoringFlipHandled
+			}
+			return agentAuthoringFlipDirect
+		}
 		if req.RefuseIfNotDirect {
 			return refuse()
 		}
@@ -1264,7 +1303,8 @@ func (s *Server) agentAuthoringFlip(
 	case store.RuleProposalVerbEnable:
 		if req.Target != nil &&
 			s.agentHoldsScheduledRow(identity, req.Target.InitiatorAttribution) &&
-			s.classifyStoredTriggerKeepDirect(ctx, projectID, identity, req.Target) {
+			(s.agentHoldsDirectRuleAuthoring(ctx, projectID, "trigger.update") ||
+				s.classifyStoredTriggerKeepDirect(ctx, projectID, identity, req.Target)) {
 			if req.DeferredDirectAuth {
 				if !checkAgentAuthoringFloor(w, r) {
 					return agentAuthoringFlipHandled
@@ -1294,7 +1334,8 @@ func (s *Server) agentAuthoringFlip(
 	case store.RuleProposalVerbDelete:
 		if req.Target != nil &&
 			s.agentHoldsScheduledRow(identity, req.Target.InitiatorAttribution) &&
-			s.classifyStoredTriggerKeepDirect(ctx, projectID, identity, req.Target) {
+			(s.agentHoldsDirectRuleAuthoring(ctx, projectID, "trigger.delete") ||
+				s.classifyStoredTriggerKeepDirect(ctx, projectID, identity, req.Target)) {
 			return agentAuthoringFlipDirect
 		}
 		if req.RefuseIfNotDirect {

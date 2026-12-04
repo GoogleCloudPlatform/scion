@@ -262,7 +262,11 @@ func (s *Server) evaluateStoredAgentStanding(ctx context.Context, agentID string
 }
 
 func (s *Server) evaluateAgentRowStandingFor(ctx context.Context, agent *store.Agent, allowDeleted bool, adm standingAdmission) error {
-	if s == nil || s.store == nil || s.authzService == nil {
+	return s.evaluateAgentRowStandingForWithStore(ctx, s.store, agent, allowDeleted, adm)
+}
+
+func (s *Server) evaluateAgentRowStandingForWithStore(ctx context.Context, st store.Store, agent *store.Agent, allowDeleted bool, adm standingAdmission) error {
+	if s == nil || st == nil || s.authzService == nil {
 		return errors.New("agent standing: hub not fully configured")
 	}
 	if agent == nil || agent.ID == "" {
@@ -275,7 +279,15 @@ func (s *Server) evaluateAgentRowStandingFor(ctx context.Context, agent *store.A
 	if agent.ProjectID == "" {
 		return denyStanding(standingReasonNoProject, agent.ID, "")
 	}
-	held, err := s.agentHeld(ctx, agent.ID)
+	var (
+		held bool
+		err  error
+	)
+	if st == s.store {
+		held, err = s.agentHeld(ctx, agent.ID)
+	} else {
+		held, err = st.HasActiveAgentHold(ctx, agent.ID)
+	}
 	if err != nil {
 		return fmt.Errorf("agent standing: hold lookup: %w", err)
 	}
@@ -283,17 +295,21 @@ func (s *Server) evaluateAgentRowStandingFor(ctx context.Context, agent *store.A
 		return denyStanding(standingReasonAgentHeld, agent.ID, "")
 	}
 
-	root, err := s.resolveChainRoot(ctx, s.store, agent, true)
+	root, err := s.resolveChainRoot(ctx, st, agent, true)
 	if err != nil {
 		return err
 	}
-	return s.rootUserAdmitted(ctx, root, agent.ProjectID, agent.ID, adm)
+	return s.rootUserAdmittedWithStore(ctx, st, root, agent.ProjectID, agent.ID, adm)
 }
 
 // rootUserAdmitted checks that rootID names an active user admitted to
 // projectID. agentID is only used in the refusal.
 func (s *Server) rootUserAdmitted(ctx context.Context, rootID, projectID, agentID string, adm standingAdmission) error {
-	user, err := s.store.GetUser(ctx, rootID)
+	return s.rootUserAdmittedWithStore(ctx, s.store, rootID, projectID, agentID, adm)
+}
+
+func (s *Server) rootUserAdmittedWithStore(ctx context.Context, st store.Store, rootID, projectID, agentID string, adm standingAdmission) error {
+	user, err := st.GetUser(ctx, rootID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return denyStanding(standingReasonRootMissing, agentID, rootID)
@@ -306,7 +322,7 @@ func (s *Server) rootUserAdmitted(ctx context.Context, rootID, projectID, agentI
 	if !userAccountActive(user) {
 		return denyStanding(standingReasonRootInactive, agentID, rootID)
 	}
-	admitted, err := s.userAdmittedToProjectAs(ctx, s.store, user, projectID, adm, nil)
+	admitted, err := s.userAdmittedToProjectAs(ctx, st, user, projectID, adm, nil)
 	if err != nil {
 		return fmt.Errorf("agent standing: root user admission: %w", err)
 	}

@@ -657,6 +657,79 @@ func TestRuleProposals_WebhookDefaultTriggerAndEntryPointSweep(t *testing.T) {
 		"/api/v1/projects/"+f.projectID+"/triggers/"+trSelf.ID, nil)
 	require.Equal(t, http.StatusNoContent, delSelfRec.Code, "delete of held keep_direct stays direct: %s", delSelfRec.Body.String())
 	assert.Equal(t, 0, countTriggers())
+
+	// 8. Holder rows (ptone/scion#10466, arch item 5): an agent holding
+	// rule.author_direct + the operation's trigger permission creates/updates/
+	// pauses/resumes/deletes directly across every entry point (including
+	// POST /webhook-endpoints {defaultTrigger} targeting another agent), while
+	// non-holder agentB still proposes/is refused.
+	holderRD := createTestRoleDefinition(t, f.store, "sweep-holder-role", store.RoleScopeProject, []string{
+		"rule.author_direct", "trigger.create", "trigger.update", "trigger.delete",
+	})
+	_, err = f.store.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: holderRD.ID,
+		PrincipalType:    store.RoleBindingPrincipalAgent,
+		PrincipalID:      f.agentA.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          f.projectID,
+		CreatedBy:        f.owner.ID,
+		CreatedAt:        time.Now().UTC(),
+	})
+	require.NoError(t, err)
+
+	// 8a. Holder POST /webhook-endpoints {defaultTrigger} targeting agentB -> 201 direct (live trigger created).
+	holderEPDefRec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPost,
+		"/api/v1/projects/"+f.projectID+"/webhook-endpoints",
+		CreateWebhookEndpointRequest{
+			Name:           "holder-ep-default-other",
+			AuthMode:       store.WebhookAuthModeHubToken,
+			DefaultTrigger: &WebhookEndpointDefaultTriggerSpec{AgentID: f.agentB.ID, Message: "holder direct to B"},
+		})
+	require.Equal(t, http.StatusCreated, holderEPDefRec.Code, "holder defaultTrigger must create directly: %s", holderEPDefRec.Body.String())
+	assert.Equal(t, 1, countTriggers(), "holder defaultTrigger must write a live trigger")
+
+	// 8b. Non-holder agentB on the same entry point is still refused 400.
+	nonHolderEPDefRec := oracleProposalRequest(t, f.srv, f.agentBAuth, http.MethodPost,
+		"/api/v1/projects/"+f.projectID+"/webhook-endpoints",
+		CreateWebhookEndpointRequest{
+			Name:           "nonholder-ep-default-other",
+			AuthMode:       store.WebhookAuthModeHubToken,
+			DefaultTrigger: &WebhookEndpointDefaultTriggerSpec{AgentID: f.agentA.ID, Message: "nonholder to A"},
+		})
+	assert.Equal(t, http.StatusBadRequest, nonHolderEPDefRec.Code, "non-holder defaultTrigger must remain refused: %s", nonHolderEPDefRec.Body.String())
+
+	// 8c. Holder POST /triggers (non-self) -> 201 direct.
+	holderTrigRec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPost,
+		"/api/v1/projects/"+f.projectID+"/triggers",
+		CreateTriggerRequest{
+			Name:   "holder-direct-create",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: epOnlyResp.ID},
+			Match:  &TriggerMatchSpec{Types: []string{"webhook.received"}},
+			Action: TriggerActionSpec{Type: store.TriggerActionMessage, AgentID: f.agentB.ID, Message: "direct to B"},
+		})
+	require.Equal(t, http.StatusCreated, holderTrigRec.Code, "holder POST /triggers must create directly: %s", holderTrigRec.Body.String())
+	var holderTrig TriggerResponse
+	require.NoError(t, json.Unmarshal(holderTrigRec.Body.Bytes(), &holderTrig))
+	assert.Equal(t, 2, countTriggers())
+
+	// 8d. Holder PATCH, pause, resume, delete -> direct (200/200/200/204).
+	holderRename := "holder-direct-renamed"
+	holderPatchRec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPatch,
+		"/api/v1/projects/"+f.projectID+"/triggers/"+holderTrig.ID, UpdateTriggerRequest{Name: &holderRename})
+	require.Equal(t, http.StatusOK, holderPatchRec.Code, "holder PATCH must apply directly: %s", holderPatchRec.Body.String())
+
+	holderPauseRec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPost,
+		"/api/v1/projects/"+f.projectID+"/triggers/"+holderTrig.ID+"/pause", nil)
+	require.Equal(t, http.StatusOK, holderPauseRec.Code, "holder pause must apply directly: %s", holderPauseRec.Body.String())
+
+	holderResumeRec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodPost,
+		"/api/v1/projects/"+f.projectID+"/triggers/"+holderTrig.ID+"/resume", nil)
+	require.Equal(t, http.StatusOK, holderResumeRec.Code, "holder resume must apply directly: %s", holderResumeRec.Body.String())
+
+	holderDelRec := oracleProposalRequest(t, f.srv, f.agentAAuth, http.MethodDelete,
+		"/api/v1/projects/"+f.projectID+"/triggers/"+holderTrig.ID, nil)
+	require.Equal(t, http.StatusNoContent, holderDelRec.Code, "holder delete must apply directly: %s", holderDelRec.Body.String())
+	assert.Equal(t, 1, countTriggers())
 }
 
 // TestRuleProposals_UnreadableTargetRefused verifies R2: an agent without read

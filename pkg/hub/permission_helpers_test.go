@@ -131,7 +131,6 @@ var pendingNonRouteRows = map[string]string{
 	"secret.deliver":          "decision rules exist; no production path requests it yet (ptone/scion#4171)",
 	"env_var.deliver":         "decision rules exist; no production path requests it yet (ptone/scion#4171)",
 	"skill_injection.deliver": "decision rules exist; no production path requests it yet (ptone/scion#4171)",
-	"rule.author_direct":      "registered for custom-role grantability; inert until direct rule authoring enforcement lands (ptone/scion#10464)",
 }
 
 // parseNonTestGoFiles parses the non-test Go files in dir.
@@ -181,6 +180,10 @@ var nonRouteCallSites = map[string][]permissionCallSite{
 	"project.export":      {{"project_export_handlers.go", "Server.authorizeProjectExport"}},
 	"project.import":      {{"project_import_handlers.go", "Server.authorizeProjectBundleImport"}},
 	"agent.status_update": {{"handlers_agent_lifecycle.go", "Server.updateAgentStatus"}},
+	"rule.author_direct": {
+		{"rule_proposals.go", "Server.agentHoldsDirectRuleAuthoring"},
+		{"firecore_authority.go", "Server.checkRecordedTriggerCreateAuthorityWithStore"},
+	},
 	"project.secret_read": {
 		{"material_runtime.go", "Server.materialRuntimePrecheckAllowViewer"},
 		{"handlers_env_secrets.go", "checkAgentProjectSecretReadScope"},

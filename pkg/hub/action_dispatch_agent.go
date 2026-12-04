@@ -2158,11 +2158,16 @@ func (a *dispatchAgentAction) fireTriggerDispatchAgent(
 		nameConflict = DispatchAgentNameConflictSuffix
 	}
 
-	// Serialize concurrency and per-project live trigger-agent cap checks inside
-	// commitAgentCreate's transaction under LockTriggerQuota so concurrent
-	// drainers and replicas cannot overshoot either cap (Stage 2 §7.4, P4a O2).
+	// Serialize concurrency, per-project live trigger-agent cap checks, and
+	// the binding Q2 action-time M1/D2 re-check (ptone/scion#10466) inside
+	// commitAgentCreate's transaction so revocation rolls back with zero effect.
 	claimCommitTx := onCommitTx
 	onCommitTx = func(txCtx context.Context, tx store.Store, agentID string) error {
+		if refused, rErr := a.srv.recheckActionSystemOneAuthority(txCtx, tx, req); rErr != nil {
+			return rErr
+		} else if refused {
+			return errActionRecordedAuthorityRefused
+		}
 		if lErr := a.srv.checkTriggerDispatchAgentLimitsInTx(txCtx, tx, req); lErr != nil {
 			return lErr
 		}
@@ -2217,6 +2222,12 @@ func (a *dispatchAgentAction) fireTriggerDispatchAgent(
 				ResultRef:     agentID,
 				TargetAgentID: agentID,
 				AfterRecord:   afterRecord,
+			}, nil
+		}
+		if errors.Is(createErr, errActionRecordedAuthorityRefused) {
+			return hubfire.FireOutcome{
+				Status: hubfire.FireStatusRefused,
+				Error:  trigger.ErrFireRecordedAuthorityRefused,
 			}, nil
 		}
 		var limitSkip *triggerLimitSkipError

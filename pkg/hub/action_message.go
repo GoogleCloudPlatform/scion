@@ -25,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -494,6 +495,20 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		return hubfire.FireOutcome{}, fmt.Errorf("target agent is reincarnating")
 	}
 
+	// Q2 addendum (ptone/scion#10466, arch BINDING): a wake is an authority-bearing
+	// effect, so run the live, uncached M1/D2 re-check BEFORE wakeFireTarget.
+	// Refusal -> refused, zero wake, zero send. The same live check is repeated
+	// immediately before persistence/dispatch below.
+	if refused, rErr := s.recheckActionSystemOneAuthority(ctx, nil, req); rErr != nil {
+		return hubfire.FireOutcome{}, rErr
+	} else if refused {
+		return hubfire.FireOutcome{
+			Status:        hubfire.FireStatusRefused,
+			Error:         trigger.ErrFireRecordedAuthorityRefused,
+			TargetAgentID: agent.ID,
+		}, nil
+	}
+
 	var wakeStillInitializing bool
 	if ma.wake {
 		if ma.autoWake {
@@ -557,23 +572,10 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		return hubfire.FireOutcome{}, err
 	}
 
-	// Commit the pre-delivery marker strictly after template rendering, wake,
-	// and offline/FireStatusWaiting checks, and strictly before the first
-	// irreversible delivery effect (store.Message persistence or dispatch).
-	// A wake without delivery (since wake runs before the marker) is the
-	// accepted cost on a lost lease.
-	// On CAS failure/error, abort with content-free FireStatusLeaseLost.
-	if req.BeforeDelivery != nil {
-		if bdErr := req.BeforeDelivery(ctx); bdErr != nil {
-			return hubfire.FireOutcome{
-				Status: hubfire.FireStatusLeaseLost,
-			}, nil
-		}
-	}
-
 	// A wake fire may have spent the handler's deadline on the resume
-	// (wakeFireTarget runs on its own budget); its persist and dispatch get a
-	// fresh bound, keeping the handler's values.
+	// (wakeFireTarget runs on its own budget); its authority re-check,
+	// pre-delivery marker, persist, and dispatch get a fresh bound, keeping
+	// the handler's values.
 	var deferredEndTracking func()
 	defer func() {
 		if deferredEndTracking != nil {
@@ -593,6 +595,34 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 	}
 	retryCtx, retryCancel := context.WithTimeout(dispatchBase, scheduledMessageDispatchTimeout)
 	defer retryCancel()
+
+	// Q2 binding action-time M1/D2 re-check (ptone/scion#10466, #10607
+	// rebase-carry): immediately after wake and offline/FireStatusWaiting
+	// checks, and strictly BEFORE #10607's BeforeDelivery marker and
+	// persistence/dispatch, re-verify agent-recorded System One authority.
+	if refused, rErr := s.recheckActionSystemOneAuthority(retryCtx, nil, req); rErr != nil {
+		return hubfire.FireOutcome{}, rErr
+	} else if refused {
+		return hubfire.FireOutcome{
+			Status:        hubfire.FireStatusRefused,
+			Error:         trigger.ErrFireRecordedAuthorityRefused,
+			TargetAgentID: agent.ID,
+		}, nil
+	}
+
+	// Commit the pre-delivery marker strictly after template rendering, wake,
+	// offline/FireStatusWaiting checks, and authority re-check, and strictly
+	// before the first irreversible delivery effect (store.Message persistence
+	// or dispatch). A wake without delivery (since wake runs before the marker)
+	// is the accepted cost on a lost lease.
+	// On CAS failure/error, abort with content-free FireStatusLeaseLost.
+	if req.BeforeDelivery != nil {
+		if bdErr := req.BeforeDelivery(retryCtx); bdErr != nil {
+			return hubfire.FireOutcome{
+				Status: hubfire.FireStatusLeaseLost,
+			}, nil
+		}
+	}
 
 	// Persist a store.Message row before dispatch when hub.conduit_deliver is
 	// enabled or when a wake timed out while the agent was still initializing
@@ -683,6 +713,16 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 						cancelRetry()
 						cancelDetached()
 					}
+					// Q2 addendum (ptone/scion#10466, R-A): every wake must be followed by
+					// a live, uncached M1/D2 authority re-check before persisting, holding,
+					// or retrying the send.
+					if refused, rErr := s.recheckActionSystemOneAuthority(newCtx, nil, req); rErr != nil {
+						cleanup()
+						return nil, nil, rErr
+					} else if refused {
+						cleanup()
+						return nil, nil, errActionRecordedAuthorityRefused
+					}
 					if stillInit {
 						if holdMsgID == "" && !DispatchedEventUsesPhaseANoRow(req) {
 							var persistErr error
@@ -715,6 +755,16 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		})
 	}
 	if err := fireDispatchErr; err != nil {
+		if errors.Is(err, errActionRecordedAuthorityRefused) {
+			if storeMsg != nil {
+				_ = s.markFailed(retryCtx, storeMsg.ID, trigger.ErrFireRecordedAuthorityRefused)
+			}
+			return hubfire.FireOutcome{
+				Status:        hubfire.FireStatusRefused,
+				Error:         trigger.ErrFireRecordedAuthorityRefused,
+				TargetAgentID: agent.ID,
+			}, nil
+		}
 		var wakeRefused *errAutoWakeRefused
 		if errors.As(err, &wakeRefused) && wakeRefused.dmErr != nil {
 			if storeMsg != nil {

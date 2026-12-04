@@ -380,6 +380,20 @@ func (s *Server) fireActionWithRawError(ctx context.Context, req hubfire.FireReq
 			ownsGate = true
 		}
 		if !ownsGate {
+			// Q2 / #10607 rebase-carry (ptone/scion#10466): authority check
+			// runs strictly BEFORE the BeforeDelivery marker write so a refused
+			// fire never commits delivery_started_at.
+			if refused, rErr := s.recheckActionSystemOneAuthority(ctx, nil, req); rErr != nil {
+				return hubfire.FireOutcome{
+					Status: hubfire.FireStatusFailed,
+					Error:  rErr.Error(),
+				}, rErr
+			} else if refused {
+				return hubfire.FireOutcome{
+					Status: hubfire.FireStatusRefused,
+					Error:  trigger.ErrFireRecordedAuthorityRefused,
+				}, nil
+			}
 			if bdErr := req.BeforeDelivery(ctx); bdErr != nil {
 				return hubfire.FireOutcome{
 					Status: hubfire.FireStatusLeaseLost,

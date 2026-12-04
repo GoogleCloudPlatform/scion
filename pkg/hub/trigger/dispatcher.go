@@ -724,6 +724,7 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 		Store:                    d.store,
 		SubjectClaims:            d.claims,
 		SourcePolicy:             &sourcePolicy,
+		Experiment:               d.core.Experiment,
 		SourceAuthorizer:         sourceAuth,
 		SourceEnricher:           enricher,
 		RecordedAuthorityChecker: recAuth,
@@ -895,6 +896,8 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 
 			actionTrigRef := trigRef
 			actionTrigRef.ActionIndex = actionIdx
+			actionTrigRef.HasSystemOne = cand.HasSystemOne
+			actionTrigRef.RuleProposalsSnapshot = cand.RuleProposalsSnapshot
 
 			// Refuse guarded actions for stale events (attributes.stale == "true")
 			// from a replay-protected source. Passive actions (message) still
@@ -1195,105 +1198,118 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 
 			fireCtx, cancelFire := context.WithTimeout(ctx, d.perFireTimeout)
 			var out hubfire.FireOutcome
-			switch tr.SubjectMode {
-			case store.TriggerSubjectModeSkip:
-				// Stage 3 §6.5 & action-arrays §3.2: single liveness check across
-				// firing|coalescing rows and live subject claims per (trigger, actionIdx, subject);
-				// dispatch_agent's atomic Claim inside Fire remains the backstop
-				// for concurrent replicas.
-				if act.Type == store.TriggerActionDispatchAgent || promoted {
-					includeFiring := act.Type != store.TriggerActionDispatchAgent
-					live, _, lErr := d.subjectLive(fireCtx, tr.ID, actionIdx, fireSubject, fire.ID, includeFiring)
-					if lErr != nil {
-						d.logger.Warn("trigger: subjectLive check failed",
-							"triggerID", tr.ID, "actionIndex", actionIdx, "fireID", fire.ID, "error", lErr)
-						out = hubfire.FireOutcome{Status: hubfire.FireStatusFailed, Error: "fire failed"}
-					} else if live {
-						out = hubfire.FireOutcome{Status: hubfire.FireStatusSkipped, Error: ErrFireSubjectBusy}
+			if earlyRefusal, earlyErr := d.earlyRecheckAgentSystemOneBeforeFire(fireCtx, tr, cand.HasSystemOne, cand.RuleProposalsSnapshot, recAuth); earlyErr != nil {
+				cancelFire()
+				flushTrigCounters()
+				d.logger.Warn("trigger: action-time recorded authority check failed",
+					"triggerID", tr.ID, "actionIndex", actionIdx, "fireID", fire.ID, "error", earlyErr)
+				return durablequeue.Result{Err: errors.New("trigger: action-time authority check failed")}
+			} else if earlyRefusal != "" {
+				out = hubfire.FireOutcome{
+					Status: hubfire.FireStatusRefused,
+					Error:  earlyRefusal,
+				}
+			} else {
+				switch tr.SubjectMode {
+				case store.TriggerSubjectModeSkip:
+					// Stage 3 §6.5 & action-arrays §3.2: single liveness check across
+					// firing|coalescing rows and live subject claims per (trigger, actionIdx, subject);
+					// dispatch_agent's atomic Claim inside Fire remains the backstop
+					// for concurrent replicas.
+					if act.Type == store.TriggerActionDispatchAgent || promoted {
+						includeFiring := act.Type != store.TriggerActionDispatchAgent
+						live, _, lErr := d.subjectLive(fireCtx, tr.ID, actionIdx, fireSubject, fire.ID, includeFiring)
+						if lErr != nil {
+							d.logger.Warn("trigger: subjectLive check failed",
+								"triggerID", tr.ID, "actionIndex", actionIdx, "fireID", fire.ID, "error", lErr)
+							out = hubfire.FireOutcome{Status: hubfire.FireStatusFailed, Error: "fire failed"}
+						} else if live {
+							out = hubfire.FireOutcome{Status: hubfire.FireStatusSkipped, Error: ErrFireSubjectBusy}
+						} else {
+							out = d.core.Fire(fireCtx, req)
+						}
 					} else {
 						out = d.core.Fire(fireCtx, req)
 					}
-				} else {
-					out = d.core.Fire(fireCtx, req)
-				}
 
-			case store.TriggerSubjectModeReuse:
-				// Stage 3 §6.2 (rev 1.16), §6.5, action-arrays §3.2 & ptone/scion#9135:
-				// reuse (claim lookup, deferral, wake delivery) applies only to
-				// dispatch_agent at its own action_index; a reuse on a dispatch action
-				// never blocks a message or other sibling action.
-				if act.Type != store.TriggerActionDispatchAgent {
-					out = d.core.Fire(fireCtx, req)
-					break
-				}
-				_, claim, lErr := d.subjectLive(fireCtx, tr.ID, actionIdx, fireSubject, fire.ID, false)
-				var (
-					deferFire   bool
-					deferReason string
-					deferLog    string
-					deferAgent  string
-				)
-				switch {
-				case lErr != nil:
-					d.logger.Warn("trigger: subjectLive check failed for reuse",
-						"triggerID", tr.ID, "actionIndex", actionIdx, "fireID", fire.ID, "error", lErr)
-					out = hubfire.FireOutcome{Status: hubfire.FireStatusFailed, Error: "fire failed"}
-				case claim != nil && claim.AgentID != "":
-					if reuseTargetLaunchInFlight(claim.Agent, claimNow) {
-						deferFire = true
-						deferReason = ErrFireTargetAgentStillStarting
-						deferLog = "trigger: failed to defer reuse fire for launching agent"
-						deferAgent = claim.AgentID
+				case store.TriggerSubjectModeReuse:
+					// Stage 3 §6.2 (rev 1.16), §6.5, action-arrays §3.2 & ptone/scion#9135:
+					// reuse (claim lookup, deferral, wake delivery) applies only to
+					// dispatch_agent at its own action_index; a reuse on a dispatch action
+					// never blocks a message or other sibling action.
+					if act.Type != store.TriggerActionDispatchAgent {
+						out = d.core.Fire(fireCtx, req)
 						break
 					}
-					out = d.fireReuseMessage(fireCtx, req, claim.AgentID)
-					if out.TargetAgentID == "" {
-						out.TargetAgentID = claim.AgentID
-					}
-				case claim != nil && claim.AgentID == "":
-					// Case 1 (ptone/scion#9135): fresh unbound claim (another replica
-					// mid-create). Defer non-terminally with RetryAt using the rev 1.16
-					// mechanism instead of skipping "subject dispatch in progress".
-					deferFire = true
-					deferReason = ErrFireSubjectDispatchInProgress
-					deferLog = "trigger: failed to defer reuse fire for in-progress dispatch"
-				default:
-					out = d.core.Fire(fireCtx, req)
-					// Case 2 (ptone/scion#9135): lost the atomic Claim race inside
-					// dispatch_agent's Fire ("subject busy"). Defer non-terminally with
-					// RetryAt so the next pass delivers to the winner's bound agent (or
-					// dispatches anew if the winner's claim was released).
-					if out.Status == hubfire.FireStatusSkipped && out.Error == ErrFireSubjectBusy {
+					_, claim, lErr := d.subjectLive(fireCtx, tr.ID, actionIdx, fireSubject, fire.ID, false)
+					var (
+						deferFire   bool
+						deferReason string
+						deferLog    string
+						deferAgent  string
+					)
+					switch {
+					case lErr != nil:
+						d.logger.Warn("trigger: subjectLive check failed for reuse",
+							"triggerID", tr.ID, "actionIndex", actionIdx, "fireID", fire.ID, "error", lErr)
+						out = hubfire.FireOutcome{Status: hubfire.FireStatusFailed, Error: "fire failed"}
+					case claim != nil && claim.AgentID != "":
+						if reuseTargetLaunchInFlight(claim.Agent, claimNow) {
+							deferFire = true
+							deferReason = ErrFireTargetAgentStillStarting
+							deferLog = "trigger: failed to defer reuse fire for launching agent"
+							deferAgent = claim.AgentID
+							break
+						}
+						out = d.fireReuseMessage(fireCtx, req, claim.AgentID)
+						if out.TargetAgentID == "" {
+							out.TargetAgentID = claim.AgentID
+						}
+					case claim != nil && claim.AgentID == "":
+						// Case 1 (ptone/scion#9135): fresh unbound claim (another replica
+						// mid-create). Defer non-terminally with RetryAt using the rev 1.16
+						// mechanism instead of skipping "subject dispatch in progress".
 						deferFire = true
 						deferReason = ErrFireSubjectDispatchInProgress
-						deferLog = "trigger: failed to defer reuse fire after claim race"
-					}
-				}
-				if deferFire {
-					retryAt, timeoutOut, dErr := d.deferReuseFire(ctx, &fire, claimNow, deferReason)
-					if dErr != nil {
-						cancelFire()
-						flushTrigCounters()
-						d.logger.Warn(deferLog,
-							"triggerID", tr.ID, "actionIndex", actionIdx, "fireID", fire.ID, "agentID", deferAgent, "error", dErr)
-						return durablequeue.Result{Err: errors.New("trigger: defer fire failed")}
-					}
-					if timeoutOut != nil {
-						out = *timeoutOut
-						break
-					}
-					if !retryAt.IsZero() {
-						stillCoalescingFires[triggerActionKey{tr.ID, actionIdx}] = true
-						if earliestRetryAt.IsZero() || retryAt.Before(earliestRetryAt) {
-							earliestRetryAt = retryAt
+						deferLog = "trigger: failed to defer reuse fire for in-progress dispatch"
+					default:
+						out = d.core.Fire(fireCtx, req)
+						// Case 2 (ptone/scion#9135): lost the atomic Claim race inside
+						// dispatch_agent's Fire ("subject busy"). Defer non-terminally with
+						// RetryAt so the next pass delivers to the winner's bound agent (or
+						// dispatches anew if the winner's claim was released).
+						if out.Status == hubfire.FireStatusSkipped && out.Error == ErrFireSubjectBusy {
+							deferFire = true
+							deferReason = ErrFireSubjectDispatchInProgress
+							deferLog = "trigger: failed to defer reuse fire after claim race"
 						}
 					}
-					cancelFire()
-					continue
-				}
+					if deferFire {
+						retryAt, timeoutOut, dErr := d.deferReuseFire(ctx, &fire, claimNow, deferReason)
+						if dErr != nil {
+							cancelFire()
+							flushTrigCounters()
+							d.logger.Warn(deferLog,
+								"triggerID", tr.ID, "actionIndex", actionIdx, "fireID", fire.ID, "agentID", deferAgent, "error", dErr)
+							return durablequeue.Result{Err: errors.New("trigger: defer fire failed")}
+						}
+						if timeoutOut != nil {
+							out = *timeoutOut
+							break
+						}
+						if !retryAt.IsZero() {
+							stillCoalescingFires[triggerActionKey{tr.ID, actionIdx}] = true
+							if earliestRetryAt.IsZero() || retryAt.Before(earliestRetryAt) {
+								earliestRetryAt = retryAt
+							}
+						}
+						cancelFire()
+						continue
+					}
 
-			default:
-				out = d.core.Fire(fireCtx, req)
+				default:
+					out = d.core.Fire(fireCtx, req)
+				}
 			}
 			cancelFire()
 
@@ -1670,6 +1686,25 @@ func (d *Dispatcher) fireReuseMessage(ctx context.Context, req hubfire.FireReque
 	msgReq.ActionType = store.TriggerActionMessage
 	msgReq.Payload = string(rawMsg)
 	return d.core.Fire(ctx, msgReq)
+}
+
+func (d *Dispatcher) earlyRecheckAgentSystemOneBeforeFire(
+	ctx context.Context,
+	tr *store.Trigger,
+	hasSystemOne bool,
+	preEvalFlagOn bool,
+	recAuth RecordedAuthorityChecker,
+) (string, error) {
+	if !hasSystemOne || !IsAgentInitiatedTrigger(tr) {
+		return "", nil
+	}
+	if !preEvalFlagOn || d.core == nil || !d.core.Experiment(experiments.RuleProposals) {
+		return ErrFireRecordedAuthorityRefused, nil
+	}
+	if recAuth == nil {
+		return "", errors.New("trigger: recorded authority checker unavailable")
+	}
+	return recAuth.CheckRecordedAuthority(ctx, tr)
 }
 
 func (d *Dispatcher) loadActiveTriggers(ctx context.Context, projectID, sourceKind, sourceID string) ([]store.Trigger, error) {

@@ -509,12 +509,36 @@ func (a *execAction) dispatchExecAction(ctx context.Context, req hubfire.FireReq
 	} else {
 		run.EventID = fireID
 	}
-	if err := s.store.CreateScheduledExecRun(ctx, &run); err != nil {
+	// Q2 binding action-time M1/D2 re-check (ptone/scion#10466): for
+	// agent-recorded System One triggers, verify authority in the same tx as
+	// CreateScheduledExecRun so revocation rolls back with zero effect.
+	var createRunErr error
+	if isTrigger && (attr.InitiatorPrincipalKind == store.DelegationPrincipalAgent || attr.InitiatorCredentialKind == store.InitiatorCredentialKindAgent) {
+		createRunErr = s.store.WithTx(ctx, func(tx store.Store) error {
+			refused, rErr := s.recheckActionSystemOneAuthority(ctx, tx, req)
+			if rErr != nil {
+				return rErr
+			}
+			if refused {
+				return errActionRecordedAuthorityRefused
+			}
+			return tx.CreateScheduledExecRun(ctx, &run)
+		})
+	} else {
+		createRunErr = s.store.CreateScheduledExecRun(ctx, &run)
+	}
+	if createRunErr != nil {
 		releaseUnboundClaim()
-		if errors.Is(err, store.ErrScheduledExecOverlap) {
+		if errors.Is(createRunErr, errActionRecordedAuthorityRefused) {
+			return hubfire.FireOutcome{
+				Status: hubfire.FireStatusRefused,
+				Error:  trigger.ErrFireRecordedAuthorityRefused,
+			}, nil
+		}
+		if errors.Is(createRunErr, store.ErrScheduledExecOverlap) {
 			return hubfire.FireOutcome{}, a.skipExecFire(ctx, req, p, execReasonOverlap, "db_overlap_lease")
 		}
-		if errors.Is(err, store.ErrScheduledExecEventClosed) {
+		if errors.Is(createRunErr, store.ErrScheduledExecEventClosed) {
 			// Unadmitted-event recovery, shutdown, or stale-attempt N10 fence
 			// already closed this event/fire; send nothing, do not overwrite
 			// the recorded outcome, and report content-free LeaseLost rather
@@ -529,7 +553,7 @@ func (a *execAction) dispatchExecAction(ctx context.Context, req hubfire.FireReq
 		}
 		// Nothing was sent. An existing run means this event was admitted
 		// before: it is never started again.
-		log.Error("Scheduler: exec run record not written; nothing started", "error", err)
+		log.Error("Scheduler: exec run record not written; nothing started", "error", createRunErr)
 		return hubfire.FireOutcome{}, errors.New(execReasonDispatchFailed)
 	}
 	s.auditScheduledExec(ctx, newExecFireAudit(ctx, ScheduledExecAuditAdmit, req, p))
