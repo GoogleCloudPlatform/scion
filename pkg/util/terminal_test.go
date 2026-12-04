@@ -75,3 +75,20 @@ func TestStripANSIBanner(t *testing.T) {
 		t.Errorf("StripANSI left escape codes in the banner: %q", got)
 	}
 }
+
+func TestStripControlChars(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"plain text\nline 2", "plain text\nline 2"},
+		{"esc\x1b[31mred", "esc[31mred"},
+		{"c1\u0085del\x7fbidi\u202eok", "c1delbidiok"},
+		{"zwj\u200dzwnj\u200c", "zwj\u200dzwnj\u200c"},
+	}
+	for _, tc := range cases {
+		if got := StripControlChars(tc.in); got != tc.want {
+			t.Errorf("StripControlChars(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
