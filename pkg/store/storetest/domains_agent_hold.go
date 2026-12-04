@@ -370,10 +370,7 @@ func AgentHoldConformance(t *testing.T, factory Factory) {
 			a := f.agents[0]
 			_, err := s.CreateAgentHolds(ctx, []*store.AgentHold{newHold(f.projectID, a, uuid.NewString())})
 			require.NoError(t, err)
-			ag, err := s.GetAgent(ctx, a)
-			require.NoError(t, err)
-			ag.Phase = "stopped"
-			require.NoError(t, s.UpdateAgent(ctx, ag))
+			require.NoError(t, s.UpdateAgentStatus(ctx, a, store.AgentStatusUpdate{Phase: "stopped"}))
 			held, err := s.HasActiveAgentHold(ctx, a)
 			require.NoError(t, err)
 			assert.True(t, held)

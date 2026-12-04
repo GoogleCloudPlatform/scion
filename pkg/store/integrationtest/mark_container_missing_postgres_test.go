@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -46,8 +47,10 @@ func TestMarkAgentContainerMissing_Phases_Postgres(t *testing.T) {
 		if reason != "" {
 			// CreateAgent does not persist an exit reason; record it the
 			// way a broker report would, after the row exists.
-			a.ExitReason = reason
-			require.NoError(t, cs.UpdateAgent(ctx, a))
+			require.NoError(t, cs.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+				ExitReason:   reason,
+				ReportSource: store.StatusReportSourceRuntime,
+			}))
 		}
 		return a.ID
 	}

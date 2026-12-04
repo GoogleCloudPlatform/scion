@@ -436,8 +436,7 @@ func TestDispatcher_SubjectModeReuse_FreshUnboundClaimDefersAndDelivers(t *testi
 	assert.Equal(t, firstDeferAt, fires1Mid.Items[0].DeferredAt.UTC(), "DeferredAt must stay anchored at first deferral")
 
 	// Agent reaches running -> re-handle promotes SAME fire row and delivers reuse message.
-	agA.Phase = "running"
-	require.NoError(t, cs.UpdateAgent(ctx, agA))
+	require.NoError(t, cs.UpdateAgentStatus(ctx, agA.ID, store.AgentStatusUpdate{Phase: "running"}))
 	now = res1InFlight.RetryAt
 	res1Delivered := disp.HandleItem(ctx, makeEventItem(ev1, projID), nil)
 	assert.True(t, res1Delivered.Done)
@@ -848,8 +847,7 @@ func TestDispatcher_Reuse_DeferInFlightThenDeliver(t *testing.T) {
 	assert.Empty(t, core.firedRequests())
 
 	// 3. Agent reaches running -> re-handle at RetryAt promotes SAME fire and delivers reuse message.
-	ag.Phase = "running"
-	require.NoError(t, cs.UpdateAgent(ctx, ag))
+	require.NoError(t, cs.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: "running"}))
 	now = res1.RetryAt
 	res2 := disp.HandleItem(ctx, makeEventItem(evID, projID), nil)
 	assert.True(t, res2.Done)
@@ -929,8 +927,7 @@ func TestDispatcher_Reuse_DeferInFlightThenClaimReleasedDispatchesNew(t *testing
 
 	// 2. Launch fails -> agent enters terminal phase "error"; on re-handle,
 	// subjectLive lazily releases the claim and dispatches a new agent.
-	ag.Phase = "error"
-	require.NoError(t, cs.UpdateAgent(ctx, ag))
+	require.NoError(t, cs.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: "error"}))
 	now = res1.RetryAt
 
 	res2 := disp.HandleItem(ctx, makeEventItem(evID, projID), nil)
@@ -1101,8 +1098,7 @@ func TestDispatcher_Reuse_DeferCombinedWithCoalesce(t *testing.T) {
 	assert.Equal(t, trigger.ErrFireCoalesced, fires1.Items[0].Error)
 
 	// 4. Agent finishes launching; E2 promotes at window end and delivers latest reuse message.
-	ag.Phase = "running"
-	require.NoError(t, cs.UpdateAgent(ctx, ag))
+	require.NoError(t, cs.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: "running"}))
 	now = now.Add(30 * time.Second)
 	res2Due := disp.HandleItem(ctx, makeEventItem(ev2, projID), nil)
 	assert.True(t, res2Due.Done)
@@ -1261,9 +1257,7 @@ func TestDispatcher_Reuse_DeferAfterMaxCoalesceWindowAndBoundFromFirstDeferral(t
 	assert.Equal(t, now.Add(trigger.ReuseDeferBackoff), resStillDefer.RetryAt)
 
 	// Agent finishes launching -> delivers reuse message!
-	ag.Phase = "running"
-	ag.LaunchState = ""
-	require.NoError(t, cs.UpdateAgent(ctx, ag))
+	require.NoError(t, cs.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: "running"}))
 	now = resStillDefer.RetryAt
 	resDelivered := disp.HandleItem(ctx, makeEventItem(ev1, projID), nil)
 	assert.True(t, resDelivered.Done)
@@ -1272,9 +1266,9 @@ func TestDispatcher_Reuse_DeferAfterMaxCoalesceWindowAndBoundFromFirstDeferral(t
 
 	// Subcase B: bound is counted strictly from first deferral (10 min after DeferredAt,
 	// i.e. 20 min after StartedAt when coalesce_window=10m).
-	ag.Phase = "provisioning"
-	ag.LaunchState = store.LaunchStateActive
-	require.NoError(t, cs.UpdateAgent(ctx, ag))
+	require.NoError(t, cs.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: "provisioning"}))
+	require.NoError(t, entClient.Agent.UpdateOneID(uuid.MustParse(ag.ID)).
+		SetLaunchState(store.LaunchStateActive).Exec(ctx))
 
 	ev2 := uuid.NewString()
 	require.NoError(t, cs.CreateTriggerEvent(ctx, &store.TriggerEvent{
@@ -1385,9 +1379,7 @@ func TestDispatcher_Reuse_DeferReapAndRetryNeverDuplicated(t *testing.T) {
 	assert.Equal(t, trigger.ErrFireReapedDuringDefer, reapedFire.Error)
 
 	// 3. Agent is now running -> queue retry revives the SAME fire row in place and delivers.
-	ag.Phase = "running"
-	ag.LaunchState = ""
-	require.NoError(t, cs.UpdateAgent(ctx, ag))
+	require.NoError(t, cs.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{Phase: "running"}))
 	now = reapAt.Add(time.Second)
 
 	res2 := disp.HandleItem(ctx, makeEventItem(evID, projID), nil)
