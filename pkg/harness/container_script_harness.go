@@ -189,9 +189,14 @@ func (c *ContainerScriptHarness) AdvancedCapabilities() api.HarnessAdvancedCapab
 	return caps
 }
 
+// suspendResetNotice is included in resume instructions delivered after a
+// suspended agent's container is recreated (ptone/scion#10922).
+const suspendResetNotice = "The container root filesystem and /tmp were reset (home, workspace, and mounted volumes are preserved)."
+
 // DefaultResumePrompt is the fallback synthetic prompt injected for
-// task_flag harnesses when resuming without an explicit task or prior status.
-const DefaultResumePrompt = "Continue your previous task. Check for pending work or new messages."
+// task_flag harnesses when resuming from suspension without an explicit task
+// or prior status.
+const DefaultResumePrompt = "Resumed session from suspension. " + suspendResetNotice + " Continue your previous task. Check for pending work or new messages."
 
 // HasTaskFlag reports whether this harness declares a task_flag in its command
 // spec (e.g. antigravity, gemini-cli, copilot, opencode).
@@ -239,9 +244,9 @@ func ResumePromptForPriorStatus(prior *api.PriorStatus) string {
 		return DefaultResumePrompt
 	}
 	if completed {
-		return "Resumed session. " + clause + ". Check for new messages; do not repeat completed work."
+		return "Resumed session from suspension. " + suspendResetNotice + " " + clause + ". Check for new messages; do not repeat completed work."
 	}
-	return "Resumed session. " + clause + ". Check for pending work or new messages."
+	return "Resumed session from suspension. " + suspendResetNotice + " " + clause + ". Check for pending work or new messages."
 }
 
 // WakeResumeInstruction returns the resume instruction appended after the
@@ -249,12 +254,12 @@ func ResumePromptForPriorStatus(prior *api.PriorStatus) string {
 func WakeResumeInstruction(prior *api.PriorStatus) string {
 	clause, completed := formatPriorStatusClause(prior)
 	if clause == "" {
-		return "Resumed session after suspension to handle the message above. Respond to the message first, then check for other pending work."
+		return "Resumed session after suspension to handle the message above. " + suspendResetNotice + " Respond to the message first, then check for other pending work."
 	}
 	if completed {
-		return "Resumed session after suspension to handle the message above. " + clause + ". Respond to the message first; do not repeat completed work."
+		return "Resumed session after suspension to handle the message above. " + suspendResetNotice + " " + clause + ". Respond to the message first; do not repeat completed work."
 	}
-	return "Resumed session after suspension to handle the message above. " + clause + ". Respond to the message first, then check for other pending work."
+	return "Resumed session after suspension to handle the message above. " + suspendResetNotice + " " + clause + ". Respond to the message first, then check for other pending work."
 }
 
 // ErrHermesTaskStartUnsupported is returned when starting the Hermes harness

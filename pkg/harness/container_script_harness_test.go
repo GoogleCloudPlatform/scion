@@ -159,6 +159,7 @@ func TestContainerScriptHarness_GetCommand_ResumeDoesNotInjectSyntheticPrompt(t 
 
 func TestWakeResumeInstruction(t *testing.T) {
 	ts := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	const reset = "The container root filesystem and /tmp were reset (home, workspace, and mounted volumes are preserved)."
 	tests := []struct {
 		name  string
 		prior *api.PriorStatus
@@ -167,22 +168,22 @@ func TestWakeResumeInstruction(t *testing.T) {
 		{
 			name:  "nil prior status",
 			prior: nil,
-			want:  "Resumed session after suspension to handle the message above. Respond to the message first, then check for other pending work.",
+			want:  "Resumed session after suspension to handle the message above. " + reset + " Respond to the message first, then check for other pending work.",
 		},
 		{
 			name:  "empty activity",
 			prior: &api.PriorStatus{Summary: "ignored"},
-			want:  "Resumed session after suspension to handle the message above. Respond to the message first, then check for other pending work.",
+			want:  "Resumed session after suspension to handle the message above. " + reset + " Respond to the message first, then check for other pending work.",
 		},
 		{
 			name:  "completed with timestamp and summary",
 			prior: &api.PriorStatus{Activity: "completed", Summary: "PR #123 opened", At: ts},
-			want:  "Resumed session after suspension to handle the message above. Last reported status: task_completed at 2026-11-23T12:00:00Z (PR #123 opened). Respond to the message first; do not repeat completed work.",
+			want:  "Resumed session after suspension to handle the message above. " + reset + " Last reported status: task_completed at 2026-11-23T12:00:00Z (PR #123 opened). Respond to the message first; do not repeat completed work.",
 		},
 		{
 			name:  "idle with timestamp and summary",
 			prior: &api.PriorStatus{Activity: "idle", Summary: "waiting for review", At: ts},
-			want:  "Resumed session after suspension to handle the message above. Last reported status: idle at 2026-11-23T12:00:00Z (waiting for review). Respond to the message first, then check for other pending work.",
+			want:  "Resumed session after suspension to handle the message above. " + reset + " Last reported status: idle at 2026-11-23T12:00:00Z (waiting for review). Respond to the message first, then check for other pending work.",
 		},
 	}
 	for _, tc := range tests {
@@ -196,6 +197,7 @@ func TestWakeResumeInstruction(t *testing.T) {
 
 func TestResumePromptForPriorStatus(t *testing.T) {
 	ts := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	const reset = "The container root filesystem and /tmp were reset (home, workspace, and mounted volumes are preserved)."
 	tests := []struct {
 		name  string
 		prior *api.PriorStatus
@@ -214,27 +216,27 @@ func TestResumePromptForPriorStatus(t *testing.T) {
 		{
 			name:  "completed with timestamp and summary",
 			prior: &api.PriorStatus{Activity: "completed", Summary: "PR #123 opened", At: ts},
-			want:  "Resumed session. Last reported status: task_completed at 2026-11-23T12:00:00Z (PR #123 opened). Check for new messages; do not repeat completed work.",
+			want:  "Resumed session from suspension. " + reset + " Last reported status: task_completed at 2026-11-23T12:00:00Z (PR #123 opened). Check for new messages; do not repeat completed work.",
 		},
 		{
 			name:  "completed with timestamp only",
 			prior: &api.PriorStatus{Activity: "completed", At: ts},
-			want:  "Resumed session. Last reported status: task_completed at 2026-11-23T12:00:00Z. Check for new messages; do not repeat completed work.",
+			want:  "Resumed session from suspension. " + reset + " Last reported status: task_completed at 2026-11-23T12:00:00Z. Check for new messages; do not repeat completed work.",
 		},
 		{
 			name:  "completed with summary only",
 			prior: &api.PriorStatus{Activity: "COMPLETED", Summary: "done"},
-			want:  "Resumed session. Last reported status: task_completed (done). Check for new messages; do not repeat completed work.",
+			want:  "Resumed session from suspension. " + reset + " Last reported status: task_completed (done). Check for new messages; do not repeat completed work.",
 		},
 		{
 			name:  "completed with neither timestamp nor summary",
 			prior: &api.PriorStatus{Activity: "completed"},
-			want:  "Resumed session. Last reported status: task_completed. Check for new messages; do not repeat completed work.",
+			want:  "Resumed session from suspension. " + reset + " Last reported status: task_completed. Check for new messages; do not repeat completed work.",
 		},
 		{
 			name:  "idle with timestamp and summary",
 			prior: &api.PriorStatus{Activity: "idle", Summary: "waiting for review", At: ts},
-			want:  "Resumed session. Last reported status: idle at 2026-11-23T12:00:00Z (waiting for review). Check for pending work or new messages.",
+			want:  "Resumed session from suspension. " + reset + " Last reported status: idle at 2026-11-23T12:00:00Z (waiting for review). Check for pending work or new messages.",
 		},
 	}
 	for _, tc := range tests {
@@ -243,6 +245,14 @@ func TestResumePromptForPriorStatus(t *testing.T) {
 				t.Errorf("ResumePromptForPriorStatus() =\n  %q\nwant:\n  %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestDefaultResumePrompt_MentionsSuspensionAndTmpReset(t *testing.T) {
+	for _, sub := range []string{"suspension", "/tmp", "root filesystem", "home, workspace, and mounted volumes"} {
+		if !strings.Contains(DefaultResumePrompt, sub) {
+			t.Errorf("DefaultResumePrompt = %q, want substring %q", DefaultResumePrompt, sub)
+		}
 	}
 }
 
