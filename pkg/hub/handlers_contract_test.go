@@ -552,7 +552,6 @@ func TestContract_LegacyEmptyExtRef_BackfillBehavior(t *testing.T) {
 		CreatedAt:      time.Now().UTC().Add(-10 * time.Minute),
 	}
 	require.NoError(t, s.CreateMessage(ctx, msg1))
-	testSetLegacyMessageThreadID(t, s, msg1.ID, threadID)
 
 	msg2 := &store.Message{
 		ID:             tid("legacy-msg-2"),
@@ -567,7 +566,6 @@ func TestContract_LegacyEmptyExtRef_BackfillBehavior(t *testing.T) {
 		CreatedAt:      time.Now().UTC().Add(-5 * time.Minute),
 	}
 	require.NoError(t, s.CreateMessage(ctx, msg2))
-	testSetLegacyMessageThreadID(t, s, msg2.ID, threadID)
 
 	// Run production BackfillService.
 	backfillSvc := messaging.NewBackfillService(s, s, nil)

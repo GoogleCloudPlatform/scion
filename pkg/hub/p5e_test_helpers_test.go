@@ -16,24 +16,12 @@ package hub
 
 import (
 	"context"
-	"database/sql"
 	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/require"
 )
-
-// testSetLegacyMessageThreadID writes a pre-P5e legacy messages.thread_id value
-// directly via SQL so upgrade/backfill tests can seed pre-P5e rows after
-// store.Message.ThreadID was removed.
-func testSetLegacyMessageThreadID(t testing.TB, s store.Store, msgID, threadID string) {
-	t.Helper()
-	dbProvider, ok := s.(interface{ DB() *sql.DB })
-	require.True(t, ok, "store does not expose DB() *sql.DB")
-	_, err := dbProvider.DB().Exec(`UPDATE messages SET thread_id = ? WHERE id = ?`, threadID, msgID)
-	require.NoError(t, err)
-}
 
 // testConvIDForKey looks up the native ConversationID for a topic UUID or dm:
 // key. Returns "" if no matching conversation exists.

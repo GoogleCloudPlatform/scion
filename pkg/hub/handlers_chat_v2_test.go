@@ -3431,7 +3431,6 @@ func TestDEF96_PromoteDM_ProceedsOnErrNotFound(t *testing.T) {
 		if err := s.CreateMessage(ctx, msg); err != nil {
 			t.Fatalf("CreateMessage[%d]: %v", i, err)
 		}
-		testSetLegacyMessageThreadID(t, s, id, dmKey)
 	}
 
 	// Register DM.
