@@ -4,6 +4,7 @@ This day expanded the experimental MCP server with messaging tools, events and a
 
 ## ⚠️ BREAKING CHANGES
 * **The `hermes` harness can't take a starting prompt** (#5967, #5978): The `hermes` harness is pinned to `hermes-agent` 0.19.0, which has no interactive initial-prompt option, so starting it with a task or resuming it with a prompt is refused. Start it without a task and message it instead.
+* **Downgrade floor raised to `nightly-20261201`** (#6022): The Hub refuses update targets older than `nightly-20261201`.
 
 ## 🚀 Features
 * **MCP server grows up (experimental)** (#5903, #5948, #5990, #5949): Behind `hub.mcp_server`, the MCP server adds more messaging tools, resource templates, and events by poll or stream. It can run standalone against a remote Hub, and project visitors can use it. With MCP on, conversation watch also streams as Server-Sent Events.

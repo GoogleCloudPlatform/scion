@@ -4,6 +4,7 @@ This day built out the experimental Inbox, with a CLI command and categories for
 
 ## ⚠️ BREAKING CHANGES
 * **Claude agents skip critical-path delete confirmations** (#5519): The Claude harness now sets `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1` by default, alongside `--dangerously-skip-permissions`. This suppresses Claude Code's remaining `rm`/`rmdir` confirmation prompts, such as for globbed `/tmp` cleanups, which stalled unattended agents in waiting-for-input. Be aware of the larger blast radius on shared volumes and worktrees.
+* **Downgrade floor raised to `nightly-20261125`** (#5458): The Hub refuses update targets older than `nightly-20261125`.
 
 ## 🚀 Features
 * **Inbox (experimental)** (#5476, #5463, #5467, #5478, #5465, #5481, #5518, #5534): Behind `web.inbox_dashboard`, the Inbox gathers what is waiting on you across projects: decisions (answerable from the Inbox), agents waiting for input, approvals, artifact reviews and unread chats. The web UI has an Inbox sidebar item and a bell link. `scion inbox` prints a read-only summary.

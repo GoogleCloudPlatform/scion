@@ -5,6 +5,7 @@ This day turned Conduit on by default outside hosted HA, added a usage dashboard
 ## ⚠️ BREAKING CHANGES
 * **Conduit is on by default** (#5742): `hub.conduit` now defaults to on for workstation and single-node Hubs, so agents connect to the Hub over a Conduit session. Hosted HA deployments keep it off until their readiness checks pass, and log the unmet prerequisite. Turn the experiment off explicitly to keep the old behavior.
 * **Inactive harness configs are refused by name** (#5790): Creating or reincarnating an agent with a harness config whose first match is archived or pending now fails with 400 naming the config. It no longer falls through to a config in a lower scope or a broker-local fallback.
+* **Downgrade floor raised to `nightly-20261129`** (#5693, #5703): The Hub refuses update targets older than `nightly-20261129`.
 
 ## 🚀 Features
 * **Usage dashboard and `scion usage` (experimental)** (#5716, #5692, #5694, #5696, #5691, #5707): Under `tokenomics.usage_ledger`, the web UI has a usage dashboard with cache hit rates, and `scion usage` reports token and API call usage for a project, a user, an agent or the whole Hub, with a measurement status. Older session metrics are backfilled into the ledger, and `telemetry.retention` bounds how long usage data is kept.
