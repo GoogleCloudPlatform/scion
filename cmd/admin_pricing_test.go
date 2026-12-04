@@ -229,9 +229,41 @@ func TestAdminPricingImport_RendersValidationLocations(t *testing.T) {
 	c, _, errBuf := newTestAdminPricingCmd("")
 	err := runAdminPricingImport(c, []string{cfgFile})
 	require.Error(t, err)
-	assert.Contains(t, errBuf.String(), "(document): document must be a JSON object")
-	assert.Contains(t, errBuf.String(), "/overrides/0/input_per_1m: negative rate")
-	assert.Contains(t, errBuf.String(), "/aliases/1/model_key: unknown model")
+	assert.Contains(t, errBuf.String(), `(document): "document must be a JSON object"`)
+	assert.Contains(t, errBuf.String(), `"/overrides/0/input_per_1m": "negative rate"`)
+	assert.Contains(t, errBuf.String(), `"/aliases/1/model_key": "unknown model"`)
+}
+
+func TestAdminPricingImport_QuotesDiffKeysAgainstTerminalInjection(t *testing.T) {
+	cfgFile := filepath.Join(t.TempDir(), "config.json")
+	require.NoError(t, os.WriteFile(cfgFile, []byte(`{"format":"scion.pricing-config","version":1,"overrides":[],"aliases":[]}`), 0o600))
+
+	stub := &stubPricingService{
+		exportRes: &hubclient.PricingExportResult{ETag: `"rev-0"`, ConfigValid: true},
+		importRes: func(_ context.Context, opts hubclient.PricingImportOptions) (*hubclient.PricingImportResponse, error) {
+			return &hubclient.PricingImportResponse{
+				DryRun:           true,
+				PreviousRevision: 0,
+				PricingRevision:  0,
+				Diff: hubclient.PricingImportDiff{
+					Aliases: hubclient.PricingImportDiffSection{
+						Added:     1,
+						AddedKeys: []string{"evil\x1b[1A\x1b[2K\nfake"},
+					},
+				},
+			}, nil
+		},
+	}
+	withStubPricingClient(t, stub)
+	adminPricingImportDryRun = true
+	adminPricingImportYes = false
+	t.Cleanup(func() { adminPricingImportDryRun = false })
+
+	c, outBuf, _ := newTestAdminPricingCmd("")
+	require.NoError(t, runAdminPricingImport(c, []string{cfgFile}))
+	out := outBuf.String()
+	assert.NotContains(t, out, "\x1b", "CLI output must never emit raw ESC bytes")
+	assert.Contains(t, out, `"evil\x1b[1A\x1b[2K\nfake"`)
 }
 
 type delayedReader struct {

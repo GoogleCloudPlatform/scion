@@ -240,6 +240,30 @@ func TestConfigDocument_DocsExampleAndSchemaStayInSync(t *testing.T) {
 			name: "aliases null rejected",
 			raw:  `{"format":"scion.pricing-config","version":1,"aliases":null}`,
 		},
+		{
+			name: "ESC control char in model_key rejected",
+			raw:  `{"format":"scion.pricing-config","version":1,"overrides":[{"model_key":"m\u001b[2k","provider":"anthropic","effective_from":"2026-12-01T00:00:00Z","input_per_1m":"1","output_per_1m":"2"}]}`,
+		},
+		{
+			name: "newline in model_key rejected",
+			raw:  `{"format":"scion.pricing-config","version":1,"overrides":[{"model_key":"m\nfake","provider":"anthropic","effective_from":"2026-12-01T00:00:00Z","input_per_1m":"1","output_per_1m":"2"}]}`,
+		},
+		{
+			name: "NUL in model_key rejected",
+			raw:  `{"format":"scion.pricing-config","version":1,"overrides":[{"model_key":"m\u0000x","provider":"anthropic","effective_from":"2026-12-01T00:00:00Z","input_per_1m":"1","output_per_1m":"2"}]}`,
+		},
+		{
+			name: "bidi override U+202E in alias rejected",
+			raw:  `{"format":"scion.pricing-config","version":1,"aliases":[{"alias":"a\u202ex","model_key":"claude-sonnet-4-6"}]}`,
+		},
+		{
+			name: "zero-width U+200B in alias rejected",
+			raw:  `{"format":"scion.pricing-config","version":1,"aliases":[{"alias":"a\u200bx","model_key":"claude-sonnet-4-6"}]}`,
+		},
+		{
+			name: "ESC in provider rejected",
+			raw:  `{"format":"scion.pricing-config","version":1,"overrides":[{"model_key":"claude-sonnet-4-6","provider":"p\u001b[31m","effective_from":"2026-12-01T00:00:00Z","input_per_1m":"1","output_per_1m":"2"}]}`,
+		},
 	}
 
 	for _, tc := range badFixtures {

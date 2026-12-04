@@ -97,13 +97,14 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "pattern": "^[^\\sA-Z]([^A-Z]*[^\\sA-Z])?$",
+          "pattern": "^[^\\sA-Z\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]([^A-Z\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]*[^\\sA-Z\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff])?$",
           "description": "Canonical lowercase, trimmed model identifier. Must not target an unpriceable model."
         },
         "provider": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
+          "pattern": "^[^\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]+$",
           "description": "Provider identifier (e.g. anthropic, openai, gemini, vertex_ai, xai, meta, or custom)."
         },
         "service_tier": {
@@ -112,7 +113,7 @@
           "not": {
             "const": "standard"
           },
-          "pattern": "^(|[^\\sA-Z]([^A-Z]*[^\\sA-Z])?)$",
+          "pattern": "^(|[^\\sA-Z\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]([^A-Z\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]*[^\\sA-Z\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff])?)$",
           "description": "Canonical lowercase service tier (default, priority, flex). Defaults to \"default\" when omitted or empty. \"standard\" is rejected."
         },
         "context_tier_threshold_tokens": {
@@ -183,6 +184,7 @@
         "notes": {
           "type": "string",
           "maxLength": 2000,
+          "pattern": "^[^\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]*$",
           "description": "Optional human-readable notes (trimmed on import)."
         }
       }
@@ -196,19 +198,20 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "pattern": "^[^\\sA-Z]([^A-Z]*[^\\sA-Z])?$",
+          "pattern": "^[^\\sA-Z\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]([^A-Z\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]*[^\\sA-Z\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff])?$",
           "description": "Lowercase, trimmed alias name. Must be unique and must not shadow a real model_key, unpriceable model, snapshot alias, or normalized form thereof."
         },
         "model_key": {
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "pattern": "^[^\\sA-Z]([^A-Z]*[^\\sA-Z])?$",
+          "pattern": "^[^\\sA-Z\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]([^A-Z\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]*[^\\sA-Z\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff])?$",
           "description": "Target canonical model_key defined in embedded snapshots or overrides in the same document. Alias chains are forbidden."
         },
         "notes": {
           "type": "string",
           "maxLength": 2000,
+          "pattern": "^[^\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]*$",
           "description": "Optional human-readable notes (trimmed on import)."
         }
       }

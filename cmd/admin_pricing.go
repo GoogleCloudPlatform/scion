@@ -313,11 +313,11 @@ func renderPricingImportError(errOut io.Writer, err error, usedFileRevision bool
 	if errors.As(err, &valErr) && len(valErr.Problems) > 0 {
 		_, _ = fmt.Fprintf(errOut, "Pricing configuration validation failed (%d problem(s)):\n", len(valErr.Problems))
 		for _, p := range valErr.Problems {
-			loc := p.Location
-			if loc == "" {
-				loc = "(document)"
+			if p.Location == "" {
+				_, _ = fmt.Fprintf(errOut, "  (document): %q\n", p.Message)
+			} else {
+				_, _ = fmt.Fprintf(errOut, "  %q: %q\n", p.Location, p.Message)
 			}
-			_, _ = fmt.Fprintf(errOut, "  %s: %s\n", loc, p.Message)
 		}
 		return fmt.Errorf("pricing configuration validation failed (%d problem(s))", len(valErr.Problems))
 	}
@@ -338,12 +338,12 @@ func renderPricingDiffSection(out io.Writer, label string, sec hubclient.Pricing
 	_, _ = fmt.Fprintf(out, "  %s: +%d added, ~%d changed, -%d removed, %d unchanged\n",
 		label, sec.Added, sec.Changed, sec.Removed, sec.Unchanged)
 	for _, k := range sec.AddedKeys {
-		_, _ = fmt.Fprintf(out, "    + %s\n", k)
+		_, _ = fmt.Fprintf(out, "    + %q\n", k)
 	}
 	for _, k := range sec.ChangedKeys {
-		_, _ = fmt.Fprintf(out, "    ~ %s\n", k)
+		_, _ = fmt.Fprintf(out, "    ~ %q\n", k)
 	}
 	for _, k := range sec.RemovedKeys {
-		_, _ = fmt.Fprintf(out, "    - %s\n", k)
+		_, _ = fmt.Fprintf(out, "    - %q\n", k)
 	}
 }

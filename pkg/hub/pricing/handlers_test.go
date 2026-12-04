@@ -976,3 +976,47 @@ func TestHandlers_TextFieldLengthCaps(t *testing.T) {
 	}, map[string]string{"If-Match": alETag})
 	assert.Equal(t, http.StatusBadRequest, putAlBad.Code)
 }
+
+func TestHandlers_RejectsControlAndFormatRunesInCRUD(t *testing.T) {
+	h, _ := newTestPricingHandlers(t)
+	badTokens := []struct {
+		name string
+		val  string
+	}{
+		{"ESC", "m\x1b[2k"},
+		{"newline", "m\nfake"},
+		{"NUL", "m\x00x"},
+		{"bidi_U+202E", "m\u202ex"},
+		{"zero_width_U+200B", "m\u200bx"},
+	}
+
+	for _, tc := range badTokens {
+		t.Run("override_model_key_"+tc.name, func(t *testing.T) {
+			rec := doPricingReq(t, h.HandleOverrides, http.MethodPost, "/api/v1/admin/pricing/overrides", OverrideRequest{
+				ModelKey:      tc.val,
+				Provider:      "anthropic",
+				EffectiveFrom: "2026-12-01T00:00:00Z",
+				InputPer1M:    "1",
+				OutputPer1M:   "2",
+			}, nil)
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
+		})
+		t.Run("override_provider_"+tc.name, func(t *testing.T) {
+			rec := doPricingReq(t, h.HandleOverrides, http.MethodPost, "/api/v1/admin/pricing/overrides", OverrideRequest{
+				ModelKey:      "claude-sonnet-4-6",
+				Provider:      tc.val,
+				EffectiveFrom: "2026-12-01T00:00:00Z",
+				InputPer1M:    "1",
+				OutputPer1M:   "2",
+			}, nil)
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
+		})
+		t.Run("alias_"+tc.name, func(t *testing.T) {
+			rec := doPricingReq(t, h.HandleAliases, http.MethodPost, "/api/v1/admin/pricing/aliases", AliasRequest{
+				Alias:    tc.val,
+				ModelKey: "claude-sonnet-4-6",
+			}, nil)
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
+		})
+	}
+}

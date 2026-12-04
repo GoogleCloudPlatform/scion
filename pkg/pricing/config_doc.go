@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -235,7 +236,31 @@ type CanonicalConfig struct {
 	Aliases   []ConfigAlias
 }
 
-// joinJSONPointer appends a single reference token to a base RFC 6901 JSON Pointer.
+// HasDisallowedControlOrFormatRune reports whether s contains any Unicode
+// control character (Cc, including ESC, NUL, CR, LF, TAB, C1) or format
+// character (Cf, including bidi overrides like U+202E and zero-width
+// characters like U+200B). Shared by portable config import and Hub CRUD.
+func HasDisallowedControlOrFormatRune(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasDisallowedNoteRune reports whether a notes string contains any disallowed
+// control character (all Unicode control characters except '\n' and '\t') or
+// any Unicode format character (Cf, such as bidi overrides or zero-width
+// characters). Shared by portable config import and Hub CRUD.
+func HasDisallowedNoteRune(s string) bool {
+	for _, r := range s {
+		if (unicode.IsControl(r) && r != '\n' && r != '\t') || unicode.Is(unicode.Cf, r) {
+			return true
+		}
+	}
+	return false
+}
 func joinJSONPointer(base, token string) string {
 	escaped := strings.ReplaceAll(strings.ReplaceAll(token, "~", "~0"), "/", "~1")
 	return base + "/" + escaped
@@ -1019,6 +1044,8 @@ func ValidateConfigDocument(doc *ConfigDocument, snapshots []*Snapshot) (*Canoni
 			addProb("model_key", "model_key is required")
 		} else if len(ov.ModelKey) > MaxConfigModelKeyLen {
 			addProb("model_key", fmt.Sprintf("model_key exceeds maximum length of %d bytes", MaxConfigModelKeyLen))
+		} else if HasDisallowedControlOrFormatRune(ov.ModelKey) {
+			addProb("model_key", "model_key must not contain control or format characters")
 		} else if norm := normalizeModelKey(ov.ModelKey); ov.ModelKey != norm {
 			addProb("model_key", fmt.Sprintf("model_key %q must be lowercase and trimmed (%q)", ov.ModelKey, norm))
 		} else if _, isUnpriceable := allUnpriceable[norm]; isUnpriceable {
@@ -1030,6 +1057,8 @@ func ValidateConfigDocument(doc *ConfigDocument, snapshots []*Snapshot) (*Canoni
 			addProb("provider", "provider is required")
 		} else if len(ov.Provider) > MaxConfigProviderLen {
 			addProb("provider", fmt.Sprintf("provider exceeds maximum length of %d bytes", MaxConfigProviderLen))
+		} else if HasDisallowedControlOrFormatRune(ov.Provider) {
+			addProb("provider", "provider must not contain control or format characters")
 		}
 
 		// service_tier
@@ -1039,6 +1068,8 @@ func ValidateConfigDocument(doc *ConfigDocument, snapshots []*Snapshot) (*Canoni
 		}
 		if len(serviceTier) > MaxConfigProviderLen {
 			addProb("service_tier", fmt.Sprintf("service_tier exceeds maximum length of %d bytes", MaxConfigProviderLen))
+		} else if HasDisallowedControlOrFormatRune(serviceTier) {
+			addProb("service_tier", "service_tier must not contain control or format characters")
 		} else {
 			normTier := strings.ToLower(strings.TrimSpace(serviceTier))
 			if serviceTier != normTier || normTier == "standard" {
@@ -1084,6 +1115,8 @@ func ValidateConfigDocument(doc *ConfigDocument, snapshots []*Snapshot) (*Canoni
 		notes := strings.TrimSpace(ov.Notes)
 		if len(notes) > MaxConfigNotesLen {
 			addProb("notes", fmt.Sprintf("notes exceeds maximum length of %d bytes", MaxConfigNotesLen))
+		} else if HasDisallowedNoteRune(notes) {
+			addProb("notes", "notes must not contain control or format characters")
 		}
 
 		// decimal rates (shared canonicalizers)
@@ -1216,15 +1249,21 @@ func ValidateConfigDocument(doc *ConfigDocument, snapshots []*Snapshot) (*Canoni
 			addProb("alias", "alias is required")
 		} else if len(al.Alias) > MaxConfigModelKeyLen {
 			addProb("alias", fmt.Sprintf("alias exceeds maximum length of %d bytes", MaxConfigModelKeyLen))
+		} else if HasDisallowedControlOrFormatRune(al.Alias) {
+			addProb("alias", "alias must not contain control or format characters")
 		}
 		if strings.TrimSpace(al.ModelKey) == "" {
 			addProb("model_key", "model_key is required")
 		} else if len(al.ModelKey) > MaxConfigModelKeyLen {
 			addProb("model_key", fmt.Sprintf("model_key exceeds maximum length of %d bytes", MaxConfigModelKeyLen))
+		} else if HasDisallowedControlOrFormatRune(al.ModelKey) {
+			addProb("model_key", "model_key must not contain control or format characters")
 		}
 		notes := strings.TrimSpace(al.Notes)
 		if len(notes) > MaxConfigNotesLen {
 			addProb("notes", fmt.Sprintf("notes exceeds maximum length of %d bytes", MaxConfigNotesLen))
+		} else if HasDisallowedNoteRune(notes) {
+			addProb("notes", "notes must not contain control or format characters")
 		}
 
 		if entryProblems == 0 {

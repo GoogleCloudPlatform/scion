@@ -934,15 +934,27 @@ func overrideFromRequest(req *OverrideRequest, createdBy string) (*store.Pricing
 	if len(req.ModelKey) > pricingpkg.MaxConfigModelKeyLen {
 		return nil, fmt.Errorf("model_key exceeds maximum length of %d bytes", pricingpkg.MaxConfigModelKeyLen)
 	}
+	if pricingpkg.HasDisallowedControlOrFormatRune(req.ModelKey) {
+		return nil, errors.New("model_key must not contain control or format characters")
+	}
 	if len(req.Provider) > pricingpkg.MaxConfigProviderLen {
 		return nil, fmt.Errorf("provider exceeds maximum length of %d bytes", pricingpkg.MaxConfigProviderLen)
+	}
+	if pricingpkg.HasDisallowedControlOrFormatRune(req.Provider) {
+		return nil, errors.New("provider must not contain control or format characters")
 	}
 	if len(req.ServiceTier) > pricingpkg.MaxConfigProviderLen {
 		return nil, fmt.Errorf("service_tier exceeds maximum length of %d bytes", pricingpkg.MaxConfigProviderLen)
 	}
+	if pricingpkg.HasDisallowedControlOrFormatRune(req.ServiceTier) {
+		return nil, errors.New("service_tier must not contain control or format characters")
+	}
 	notes := strings.TrimSpace(req.Notes)
 	if len(notes) > pricingpkg.MaxConfigNotesLen {
 		return nil, fmt.Errorf("notes exceeds maximum length of %d bytes", pricingpkg.MaxConfigNotesLen)
+	}
+	if pricingpkg.HasDisallowedNoteRune(notes) {
+		return nil, errors.New("notes must not contain control or format characters")
 	}
 	effFrom, err := pricingpkg.ParseWholeSecondRFC3339("effective_from", req.EffectiveFrom)
 	if err != nil {
@@ -1017,12 +1029,21 @@ func aliasFromRequest(req *AliasRequest, createdBy string) (*store.PricingAlias,
 	if len(req.Alias) > pricingpkg.MaxConfigModelKeyLen {
 		return nil, fmt.Errorf("alias exceeds maximum length of %d bytes", pricingpkg.MaxConfigModelKeyLen)
 	}
+	if pricingpkg.HasDisallowedControlOrFormatRune(req.Alias) {
+		return nil, errors.New("alias must not contain control or format characters")
+	}
 	if len(req.ModelKey) > pricingpkg.MaxConfigModelKeyLen {
 		return nil, fmt.Errorf("model_key exceeds maximum length of %d bytes", pricingpkg.MaxConfigModelKeyLen)
+	}
+	if pricingpkg.HasDisallowedControlOrFormatRune(req.ModelKey) {
+		return nil, errors.New("model_key must not contain control or format characters")
 	}
 	notes := strings.TrimSpace(req.Notes)
 	if len(notes) > pricingpkg.MaxConfigNotesLen {
 		return nil, fmt.Errorf("notes exceeds maximum length of %d bytes", pricingpkg.MaxConfigNotesLen)
+	}
+	if pricingpkg.HasDisallowedNoteRune(notes) {
+		return nil, errors.New("notes must not contain control or format characters")
 	}
 	return &store.PricingAlias{
 		Alias:     req.Alias,
