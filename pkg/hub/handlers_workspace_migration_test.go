@@ -836,7 +836,6 @@ func TestProjectWorkspaceMigration_AgentPatchInTxClaimGuard(t *testing.T) {
 	rec := doRequest(t, srv, http.MethodPatch, "/api/v1/agents/"+ag.ID, map[string]any{
 		"taskSummary": "mutated-during-claim",
 	})
-	fault.Disarm()
 
 	if !seeded {
 		t.Fatalf("expected OnWithTx hook to fire after fast-fail check")

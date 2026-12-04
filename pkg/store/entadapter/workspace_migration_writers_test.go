@@ -53,6 +53,23 @@ const (
 	migrationSafetyNotReachable
 )
 
+func (c workspaceMigrationSafetyClass) String() string {
+	switch c {
+	case migrationSafetyRowLockedTx:
+		return "row_locked_tx"
+	case migrationSafetyStartDoubleCheck:
+		return "start_double_check"
+	case migrationSafetyStateVersionCAS:
+		return "state_version_cas"
+	case migrationSafetyPreservesMigratedFields:
+		return "preserves_migrated_fields"
+	case migrationSafetyNotReachable:
+		return "not_reachable"
+	default:
+		return "unknown"
+	}
+}
+
 // entAppliedConfigMigrationSafety lists every function in pkg/store/entadapter
 // that calls SetAppliedConfig or ClearAppliedConfig, together with its
 // workspace-migration safety class. Any new writer fails
@@ -119,8 +136,9 @@ func TestAppliedConfigWritersWorkspaceMigrationSafety(t *testing.T) {
 	sort.Strings(unlisted)
 	assert.Empty(t, unlisted, "new applied_config writer(s) in pkg/store/entadapter must be classified in entAppliedConfigMigrationSafety")
 
-	for name := range entAppliedConfigMigrationSafety {
+	for name, class := range entAppliedConfigMigrationSafety {
 		assert.Contains(t, found, name, "listed writer %s no longer writes applied_config; remove it from entAppliedConfigMigrationSafety", name)
+		assert.NotEqual(t, "unknown", class.String(), "writer %s has unknown migration-safety class", name)
 	}
 
 	// Verify key structural invariants on the store writers.
