@@ -6152,8 +6152,8 @@ func sortedTo(to []string) []string {
 func (p *readStateAtPublishSpy) PublishUserMessage(ctx context.Context, msg *store.Message, _ []AttachmentRef, _ []artifacts.MessageRef, opts ...ChatEventOption) {
 	p.called = true
 	p.messageID = msg.ID
-	chatKey := chatEventOptionsOf(opts).conversationKey
-	if chatKey == "" && p.resolveConv != nil && msg.ConversationID != "" {
+	var chatKey string
+	if p.resolveConv != nil && msg.ConversationID != "" {
 		_, chatKey = p.resolveConv(ctx, msg.ConversationID)
 	}
 	p.readStateAtPublish, _ = p.wcs.GetReadState(ctx, msg.SenderID, chatKey)
