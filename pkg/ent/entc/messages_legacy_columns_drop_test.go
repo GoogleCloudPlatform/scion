@@ -290,12 +290,12 @@ type messagesDropTx struct {
 
 func (tx *messagesDropTx) Query(_ context.Context, query string, _, v any) error {
 	rows := v.(*entsql.Rows)
-	switch {
-	case query == "SELECT to_regclass($1)::oid::text":
+	switch query {
+	case "SELECT to_regclass($1)::oid::text":
 		rows.ColumnScanner = &nullableStringScanner{val: tx.tableOID}
-	case query == "SELECT attname FROM pg_attribute WHERE attrelid = $1::oid AND attnum > 0 AND NOT attisdropped":
+	case "SELECT attname FROM pg_attribute WHERE attrelid = $1::oid AND attnum > 0 AND NOT attisdropped":
 		rows.ColumnScanner = &columnNameScanner{names: tx.columns, i: -1}
-	case query == "SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = $1::oid":
+	case "SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = $1::oid":
 		rows.ColumnScanner = &columnNameScanner{names: tx.indexes, i: -1}
 	default:
 		rows.ColumnScanner = &int64Scanner{val: tx.unresolved}
