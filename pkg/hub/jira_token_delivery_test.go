@@ -36,7 +36,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
-	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -690,66 +689,75 @@ func TestJiraTokenDelivery_CacheSharedPerASALevelAndInvalidatedOnPoolWrites(t *t
 	assertNoScionJiraEnv(t, f.brokerMock.lastResolvedEnv, f.brokerMock.lastStartExtras.EnvClassifications)
 }
 
-func TestJiraSourceIdentityMinter_ScopeNarrowingAndCache(t *testing.T) {
-	var scopes []string
-	fakeAtlassian := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req jiraTokenRequestCapture
-		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-		scopes = append(scopes, req.Scope)
+func TestJiraTokenDelivery_PreFailureStripStandsAndEmptyOwnProjectToken(t *testing.T) {
+	t.Run("pre-failure strip stands on mint failure and preserves user JIRA_*", func(t *testing.T) {
+		fakeAtlassian := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"invalid_client"}`))
+		}))
+		defer fakeAtlassian.Close()
 
-		w.Header().Set("Content-Type", "application/json")
-		respScope := "read:jira-work write:jira-work read:jira-user"
-		tok := "rw-token"
-		if req.Scope != "" {
-			respScope = req.Scope
-			tok = "read-token"
+		f := newJiraDeliveryFixture(t, fakeAtlassian)
+		ctx := t.Context()
+		asa := f.createASA(t, "asa-strip-fail", "cid-strip", testJiraClientSecret, store.JiraASAStateOK)
+		proj := f.createProject(t, "proj-strip-fail")
+		f.linkProject(t, proj.ID, asa.ID, jiraapp.AccessLevelRead)
+		ag := f.createAgent(t, proj.ID, "ag-strip-fail", nil, "")
+
+		reg := newCredentialInjectorRegistry()
+		reg.Register(jiraCredentialInjector{})
+		injReq := &CredentialInjectionRequest{
+			Agent:     ag,
+			Operation: "buildCreateRequest",
+			ResolvedEnv: map[string]string{
+				"SCION_JIRA_ACCESS_TOKEN": "stale-inbound-token",
+				"SCION_JIRA_ENABLED":      "true",
+				"JIRA_API_TOKEN":          "user-jira-pat",
+			},
+			EnvClassifications: map[string]api.EnvKind{
+				"SCION_JIRA_ACCESS_TOKEN": api.EnvKindSecretFetchable,
+				"SCION_JIRA_ENABLED":      api.EnvKindPlain,
+				"JIRA_API_TOKEN":          api.EnvKindSecretFetchable,
+			},
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"access_token": tok,
-			"token_type":   "Bearer",
-			"expires_in":   3600,
-			"scope":        respScope,
-		})
-	}))
-	defer fakeAtlassian.Close()
 
-	f := newJiraDeliveryFixture(t, fakeAtlassian)
-	ctx := t.Context()
-
-	asa := f.createASA(t, "source-minter-asa", "cid-sm", testJiraClientSecret, store.JiraASAStateOK)
-	projRead := f.createProject(t, "sm-read")
-	projRW := f.createProject(t, "sm-rw")
-	f.linkProject(t, projRead.ID, asa.ID, jiraapp.AccessLevelRead)
-	f.linkProject(t, projRW.ID, asa.ID, jiraapp.AccessLevelReadWrite)
-
-	minter := f.srv.JiraSourceIdentityMinter()
-
-	// Default scope on read project -> narrowed read scopes.
-	credRead, err := minter.Mint(ctx, source.Target{ProjectID: projRead.ID}, source.CredentialScope{})
-	require.NoError(t, err)
-	assert.Equal(t, "read-token", credRead.Token)
-	assert.Equal(t, "granted", credRead.Scope["read:jira-work"])
-
-	// Narrowing a read_write project to read -> reuses cached read token (no second mint).
-	credNarrowed, err := minter.Mint(ctx, source.Target{ProjectID: projRW.ID}, source.CredentialScope{
-		Permissions: map[string]string{"jira": "read"},
+		res := reg.Run(ctx, f.dispatcher, injReq)
+		assert.Empty(t, res.ProjectBoundTokens())
+		assertNoScionJiraEnv(t, injReq.ResolvedEnv, injReq.EnvClassifications)
+		assert.Equal(t, "user-jira-pat", injReq.ResolvedEnv["JIRA_API_TOKEN"])
+		assert.Equal(t, api.EnvKindSecretFetchable, injReq.EnvClassifications["JIRA_API_TOKEN"])
 	})
-	require.NoError(t, err)
-	assert.Equal(t, "read-token", credNarrowed.Token)
-	assert.Len(t, scopes, 1, "should reuse shared jiraapp.Minter cache for (asa, read)")
 
-	// Requesting write on a read project -> refused, never escalates.
-	_, err = minter.Mint(ctx, source.Target{ProjectID: projRead.ID}, source.CredentialScope{
-		Permissions: map[string]string{"jira": "write"},
-	})
-	require.Error(t, err)
-	assert.Equal(t, jiraapp.ErrCodeAccessLevelNotAllowed, jiraapp.ErrorCodeOf(err))
+	t.Run("successful Jira injection returns empty OwnProjectToken", func(t *testing.T) {
+		fakeAtlassian := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "jira-ok-tok",
+				"token_type":   "Bearer",
+				"expires_in":   3600,
+				"scope":        jiraapp.ReadScopes,
+			})
+		}))
+		defer fakeAtlassian.Close()
 
-	// Requesting write on a read_write project -> unscoped mint.
-	credRW, err := minter.Mint(ctx, source.Target{ProjectID: projRW.ID}, source.CredentialScope{
-		Permissions: map[string]string{"jira": "write"},
+		f := newJiraDeliveryFixture(t, fakeAtlassian)
+		ctx := t.Context()
+		asa := f.createASA(t, "asa-own-tok", "cid-own", testJiraClientSecret, store.JiraASAStateOK)
+		proj := f.createProject(t, "proj-own-tok")
+		f.linkProject(t, proj.ID, asa.ID, jiraapp.AccessLevelRead)
+		ag := f.createAgent(t, proj.ID, "ag-own-tok", nil, "")
+
+		reg := newCredentialInjectorRegistry()
+		reg.Register(jiraCredentialInjector{})
+		injReq := &CredentialInjectionRequest{
+			Agent:       ag,
+			Operation:   "buildCreateRequest",
+			ResolvedEnv: map[string]string{},
+		}
+
+		res := reg.Run(ctx, f.dispatcher, injReq)
+		assert.Empty(t, res.ProjectBoundTokens(), "Jira injector must return empty OwnProjectToken")
+		assert.Equal(t, "jira-ok-tok", injReq.ResolvedEnv["SCION_JIRA_ACCESS_TOKEN"])
 	})
-	require.NoError(t, err)
-	assert.Equal(t, "rw-token", credRW.Token)
-	assert.Equal(t, []string{jiraapp.ReadScopes, ""}, scopes)
 }

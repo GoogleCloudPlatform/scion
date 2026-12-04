@@ -57,6 +57,18 @@ func TestCredentialInjectorRegistry_DeepClonesInlineConfigNestedMaps(t *testing.
 				URL:       "https://mcp.example.test",
 				Headers:   map[string]string{"Authorization": "Bearer ${TOKEN}"},
 			}
+
+			// Mutate Services env/command, Telemetry.Resource, and Kubernetes maps in place.
+			req.InlineConfig.Services[0].Env["SVC_KEY"] = "mutated"
+			req.InlineConfig.Services[0].Env["SVC_NEW"] = "added"
+			req.InlineConfig.Services[0].Command[0] = "mutated-cmd"
+			req.InlineConfig.Telemetry.Resource["service.name"] = "mutated-svc"
+			req.InlineConfig.Telemetry.Resource["extra"] = "added"
+			req.InlineConfig.Kubernetes.NodeSelector["pool"] = "mutated-pool"
+			req.InlineConfig.Kubernetes.NodeSelector["added"] = "yes"
+			req.InlineConfig.Kubernetes.Resources.Requests["cpu"] = "99"
+			req.InlineConfig.Kubernetes.Resources.Limits["memory"] = "99Gi"
+
 			return source.CredentialInjectionResult{}, nil
 		},
 	})
@@ -72,6 +84,23 @@ func TestCredentialInjectorRegistry_DeepClonesInlineConfigNestedMaps(t *testing.
 				Args:      []string{"--original"},
 				Env:       map[string]string{"MCP_KEY": "original"},
 				Headers:   map[string]string{"Authorization": "Bearer original"},
+			},
+		},
+		Services: []api.ServiceSpec{
+			{
+				Name:    "sidecar",
+				Command: []string{"orig-cmd"},
+				Env:     map[string]string{"SVC_KEY": "original"},
+			},
+		},
+		Telemetry: &api.TelemetryConfig{
+			Resource: map[string]string{"service.name": "orig-svc"},
+		},
+		Kubernetes: &api.KubernetesConfig{
+			NodeSelector: map[string]string{"pool": "orig-pool"},
+			Resources: &api.K8sResources{
+				Requests: map[string]string{"cpu": "1"},
+				Limits:   map[string]string{"memory": "2Gi"},
 			},
 		},
 	}
@@ -100,6 +129,12 @@ func TestCredentialInjectorRegistry_DeepClonesInlineConfigNestedMaps(t *testing.
 	assert.Equal(t, "Bearer mutated", req.InlineConfig.MCPServers["existing"].Headers["Authorization"])
 	assert.Equal(t, "mutated", req.InlineConfig.MCPServers["existing"].Env["MCP_KEY"])
 	assert.Equal(t, "--mutated", req.InlineConfig.MCPServers["existing"].Args[0])
+	assert.Equal(t, "mutated", req.InlineConfig.Services[0].Env["SVC_KEY"])
+	assert.Equal(t, "mutated-cmd", req.InlineConfig.Services[0].Command[0])
+	assert.Equal(t, "mutated-svc", req.InlineConfig.Telemetry.Resource["service.name"])
+	assert.Equal(t, "mutated-pool", req.InlineConfig.Kubernetes.NodeSelector["pool"])
+	assert.Equal(t, "99", req.InlineConfig.Kubernetes.Resources.Requests["cpu"])
+	assert.Equal(t, "99Gi", req.InlineConfig.Kubernetes.Resources.Limits["memory"])
 
 	// The stored Agent.AppliedConfig.InlineConfig and every nested map/slice
 	// must be completely untouched.
@@ -108,6 +143,12 @@ func TestCredentialInjectorRegistry_DeepClonesInlineConfigNestedMaps(t *testing.
 	assert.Equal(t, map[string]string{"Authorization": "Bearer original"}, storedInline.MCPServers["existing"].Headers)
 	assert.Equal(t, map[string]string{"MCP_KEY": "original"}, storedInline.MCPServers["existing"].Env)
 	assert.Equal(t, []string{"--original"}, storedInline.MCPServers["existing"].Args)
+	assert.Equal(t, map[string]string{"SVC_KEY": "original"}, storedInline.Services[0].Env)
+	assert.Equal(t, []string{"orig-cmd"}, storedInline.Services[0].Command)
+	assert.Equal(t, map[string]string{"service.name": "orig-svc"}, storedInline.Telemetry.Resource)
+	assert.Equal(t, map[string]string{"pool": "orig-pool"}, storedInline.Kubernetes.NodeSelector)
+	assert.Equal(t, map[string]string{"cpu": "1"}, storedInline.Kubernetes.Resources.Requests)
+	assert.Equal(t, map[string]string{"memory": "2Gi"}, storedInline.Kubernetes.Resources.Limits)
 }
 
 // TestCredentialInjectorRegistry_FailingInjectorRollsBackAdditionsPreservesStripsAndRedactsLogs
