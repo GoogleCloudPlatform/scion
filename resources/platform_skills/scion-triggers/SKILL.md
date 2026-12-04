@@ -205,25 +205,38 @@ GitHub App source (`--github` with `--type github.<event>`, or via
   When answering a GitHub command (`command` attribute), address the requester as
   `@<sender>` and never echo the raw command line, `command_args`, or untrusted
   `body`/`title` text into your reply.
-- **Agent authoring limits:** on `github` sources, agents (`baseline` and above)
-  may author `message` triggers only targeting themselves. Agents cannot author
-  `github.comment` triggers or `dispatch-agent` triggers with `--ack-comment`
-  (`github_trigger.comment` has no agent scope and is refused). Authoring a
-  `dispatch-agent` trigger on a `github` source requires the `full` role within
-  your delegation ceiling (without `--ack-comment`); agents at `baseline` or
-  below are refused. Humans configure project GitHub automation on the **project
-  GitHub page** (`/projects/{id}/github`, **Automation** tab) rather than through
+- **Agent authoring limits and rule proposals:** for direct authoring on
+  `github` sources, agents (`baseline` and above) may author `message` triggers
+  only targeting themselves. Agents cannot directly author `github.comment`
+  triggers or `dispatch-agent` triggers with `--ack-comment`
+  (`github_trigger.comment` has no agent scope and is refused). Directly
+  authoring a `dispatch-agent` trigger on a `github` source requires the `full`
+  role within your delegation ceiling (without `--ack-comment`); agents at
+  `baseline` or below are refused. When `hub.rule_proposals` is enabled on the
+  Hub, agent mutations outside the self-message carve-out (or without
+  `rule.author_direct`) submit a pending proposal (`202 Accepted`) for human
+  approval via `scion trigger create|pause|resume|delete|preset apply` (and HTTP
+  API `PATCH`); inspect or withdraw proposals with
+  `scion rule proposals list|show|withdraw`, and a human approves or rejects
+  them with `scion rule proposals approve|reject` (see **Rule proposals**
+  above). Humans configure project GitHub automation on the **project GitHub
+  page** (`/projects/{id}/github`, **Automation** tab) rather than through
   agent-authored triggers.
-<!-- TODO(M6): Uncomment and verify against final release notes after ptone/scion#9837 merges:
-- **Default role for installation agents:** `dispatch-agent` triggers with
-  `githubToken: installation` default to the `baseline` agent role (or the
-  project's `scion.io/default-installation-agent-role` annotation / Hub
-  `agent_defaults.default_installation_agent_role` setting) unless the rule
-  author sets `agentRole` explicitly within their ceilings. Existing
-  installation rules are backfilled once at Hub startup (audited). Defaulted
-  roles are capped at fire time if project or Hub limits are lowered later;
-  explicit roles above a cap are refused.
--->
+- **Default role for installation agents:** `dispatch-agent` triggers whose
+  resolved `githubToken` is `installation` default to the `baseline` agent role
+  (resolved via project annotation `scion.io/default-installation-agent-role` →
+  Hub `agent_defaults.default_installation_agent_role` → `baseline`, capped by
+  `scion.io/max-agent-role`, Hub `default_max_agent_role`, and the author's
+  delegation ceiling) unless the rule author sets `agentRole` explicitly, and
+  store both `agentRole` and `agentRoleSource` (`explicit`,
+  `installation_default`, or `ladder`) on the rule. Pre-existing installation
+  rules with an empty `agentRole` are backfilled once at Hub startup (audited as
+  `trigger_installation_role_backfill`). Defaulted roles are capped at fire time
+  if project or Hub limits are lowered later; explicit roles above a cap are
+  refused (`403`). When reordering, adding, or removing `dispatch_agent` actions
+  on an existing trigger, set `agentRole` explicitly on every `dispatch_agent`
+  action because array positions identify actions until stable action IDs land
+  (otherwise the Hub refuses the update with `400` `agent_role_pairing`).
 <!-- /github-app-triggers -->
 <!-- scion:end-experiment -->
 
