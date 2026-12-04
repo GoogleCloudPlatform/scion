@@ -280,6 +280,16 @@ func TestProjectMigrateWorkspace_TerminalStateExitCodes(t *testing.T) {
 			wantOutput:   []string{"completed", "/scion-volumes/orig-workspace"},
 		},
 		{
+			name:  "completed with skipped agent exits 0 and prints table",
+			state: hubclient.WorkspaceMigrationStateCompleted,
+			reinc: []hubclient.WorkspaceMigrationReincarnation{
+				{AgentID: "a1", ReincarnationID: "r1", Outcome: hubclient.WorkspaceMigrationReincarnationOutcomeCompleted},
+				{AgentID: "a2", Outcome: hubclient.WorkspaceMigrationReincarnationOutcomeSkipped, Detail: "caller lacks agent lifecycle permission"},
+			},
+			wantExitCode: 0,
+			wantOutput:   []string{"completed", "AGENT", "OUTCOME", "DETAIL", "a2", "skipped", "caller lacks agent lifecycle permission"},
+		},
+		{
 			name:  "completed_with_warnings exits 3",
 			state: hubclient.WorkspaceMigrationStateCompletedWithWarnings,
 			reinc: []hubclient.WorkspaceMigrationReincarnation{

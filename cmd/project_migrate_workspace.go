@@ -640,18 +640,15 @@ func printMigrationSummary(out io.Writer, mig *hubclient.WorkspaceMigration) {
 		_, _ = fmt.Fprintf(out, "  Preserved Workspace: /scion-volumes/%s\n", singleLine(preserveAs))
 		if len(mig.Reincarnations) > 0 {
 			_, _ = fmt.Fprintf(out, "  Reincarnations:     %d agent(s)\n", len(mig.Reincarnations))
+			if hasNonCompletedReincarnation(mig.Reincarnations) {
+				printReincarnationTable(out, mig.Reincarnations)
+			}
 		}
 	case hubclient.WorkspaceMigrationStateCompletedWithWarnings:
 		_, _ = fmt.Fprintf(out, "Workspace migration %s completed with warnings (project is migrated; preserved workspace at /scion-volumes/%s).\n",
 			singleLine(mig.ID), singleLine(preserveAs))
 		if len(mig.Reincarnations) > 0 {
-			tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-			_, _ = fmt.Fprintln(tw, "AGENT\tOUTCOME\tREINCARNATION\tDETAIL")
-			for _, r := range mig.Reincarnations {
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n",
-					singleLine(r.AgentID), singleLine(r.Outcome), singleLine(r.ReincarnationID), singleLine(r.Detail))
-			}
-			_ = tw.Flush()
+			printReincarnationTable(out, mig.Reincarnations)
 		}
 	case hubclient.WorkspaceMigrationStateFailed:
 		_, _ = fmt.Fprintf(out, "Workspace migration %s failed.\n", singleLine(mig.ID))
@@ -670,6 +667,25 @@ func printMigrationSummary(out io.Writer, mig *hubclient.WorkspaceMigration) {
 			_, _ = fmt.Fprintf(out, "  Error Detail: %s\n", singleLine(mig.ErrorDetail))
 		}
 	}
+}
+
+func hasNonCompletedReincarnation(reincarnations []hubclient.WorkspaceMigrationReincarnation) bool {
+	for _, r := range reincarnations {
+		if r.Outcome != hubclient.WorkspaceMigrationReincarnationOutcomeCompleted {
+			return true
+		}
+	}
+	return false
+}
+
+func printReincarnationTable(out io.Writer, reincarnations []hubclient.WorkspaceMigrationReincarnation) {
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "AGENT\tOUTCOME\tREINCARNATION\tDETAIL")
+	for _, r := range reincarnations {
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n",
+			singleLine(r.AgentID), singleLine(r.Outcome), singleLine(r.ReincarnationID), singleLine(r.Detail))
+	}
+	_ = tw.Flush()
 }
 
 func promptWorkspaceMigrationConfirm(in io.Reader, errOut io.Writer, prompt string) (bool, error) {
