@@ -1579,10 +1579,10 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	var defaultUserRoleSent bool
 	var newDefaultUserRole string
 	if doc, ok := sectionDocs["access"]; ok {
-		fp := sectionBodyPresence("access", rawBody)
-		domainsSent := fp.has("authorized_domains") && !echoedRunning[authorizedDomainsKey] && !envIgnored[authorizedDomainsKey]
-		adminsSent := fp.has("admin_emails") && !envIgnored["server.hub.admin_emails"]
-		defaultRoleSent := fp.has("default_user_role") && !envIgnored["server.auth.default_user_role"]
+		fp := dropEnvOverriddenPresence(sectionBodyPresence("access", rawBody), "access", ops.EnvOverriddenKeys())
+		domainsSent := fp.has("authorized_domains") && !echoedRunning[authorizedDomainsKey]
+		adminsSent := fp.has("admin_emails")
+		defaultRoleSent := fp.has("default_user_role")
 		pinned := slices.Contains(ops.EnvOverriddenKeys(), authorizedDomainsKey)
 		if adminsSent || domainsSent || defaultRoleSent {
 			var merged opsettings.AccessSettings
