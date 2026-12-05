@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -126,8 +127,10 @@ func (OSMover) CountIrregularPermissions(src string, gid int) (int, error) {
 }
 
 // Move atomically renames paths.Source to paths.Dest, applies the shared-dir
-// leaf contract to the top-level directory on shared backends, and moves
-// .scion/ back to paths.Source on the local backend (§1 step 2).
+// leaf contract to the top-level directory on shared backends, and on the local
+// backend copies .scion back to paths.Source while leaving dest/.scion (and an
+// empty dest/.scion/agents) in place so running container mounts stay attached
+// (ptone/scion#11012 §2).
 //
 // moved is true only once os.Rename has moved paths.Source to paths.Dest (or
 // when the move was already complete). Pre-rename errors return moved=false so
@@ -146,8 +149,9 @@ func (OSMover) Move(_ context.Context, paths Paths) (bool, error) {
 		_ = unix.Chmod(paths.SharedDirsParent, 0o2755)
 	}
 
-	// Idempotency check: if source is absent and dest is present, the move
-	// already completed.
+	// Idempotency / crash-recovery check: if dest is present and source is
+	// absent (or, on the local backend, contains at most ".scion"), the rename
+	// already happened; re-run post-rename finalization idempotently.
 	srcExists, err := (OSMover{}).DirExists(paths.Source)
 	if err != nil {
 		return false, fmt.Errorf("stat source: %w", err)
@@ -156,8 +160,20 @@ func (OSMover) Move(_ context.Context, paths Paths) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("stat dest: %w", err)
 	}
-	if !srcExists && dstExists {
+	if dstExists && !srcExists {
+		if err := finalizeMovedDest(paths); err != nil {
+			return true, err
+		}
 		return true, nil
+	}
+	if dstExists && srcExists && paths.LocalBackend {
+		onlyScion, inspectErr := dirContainsAtMostScion(paths.Source)
+		if inspectErr == nil && onlyScion {
+			if err := finalizeMovedDest(paths); err != nil {
+				return true, err
+			}
+			return true, nil
+		}
 	}
 	if !srcExists {
 		return false, fmt.Errorf("source workspace missing: %s", paths.Source)
@@ -170,29 +186,273 @@ func (OSMover) Move(_ context.Context, paths Paths) (bool, error) {
 		return false, fmt.Errorf("rename workspace to %s: %w", paths.Dest, err)
 	}
 
-	if !paths.LocalBackend {
-		if err := applyTopLevelLeafContract(paths.Dest); err != nil {
-			return true, fmt.Errorf("apply shared-dir leaf contract: %w", err)
-		}
-	} else {
-		// On the local backend, move .scion back out of the preserved tree so
-		// orig-workspace contains only user files and ~/.scion/projects/<slug>/.scion
-		// remains intact for local project identity & shared-dir resolution.
-		movedScion := filepath.Join(paths.Dest, ".scion")
-		if _, statErr := os.Lstat(movedScion); statErr == nil {
-			if err := os.MkdirAll(paths.Source, 0o755); err != nil {
-				return true, fmt.Errorf("recreate local project dir for .scion: %w", err)
-			}
-			if err := os.Rename(movedScion, filepath.Join(paths.Source, ".scion")); err != nil {
-				return true, fmt.Errorf("restore .scion to local project dir: %w", err)
-			}
+	if err := finalizeMovedDest(paths); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+// dirContainsAtMostScion reports whether dir is a directory containing zero
+// entries other than ".scion".
+func dirContainsAtMostScion(dir string) (bool, error) {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return false, err
+	}
+	if !info.IsDir() {
+		return false, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		if entry.Name() != ".scion" {
+			return false, nil
 		}
 	}
 	return true, nil
 }
 
-// Rollback moves paths.Dest back to paths.Source (restoring .scion on local
-// backends) and removes paths.SharedDirsParent only if empty (§1 Rollback).
+// finalizeMovedDest applies the idempotent post-rename backend contract:
+// top-level leaf mode + default ACL on shared backends, or copy-and-leave
+// .scion (moving only agents/* children) on the local backend.
+func finalizeMovedDest(paths Paths) error {
+	if !paths.LocalBackend {
+		if err := applyTopLevelLeafContract(paths.Dest); err != nil {
+			return fmt.Errorf("apply shared-dir leaf contract: %w", err)
+		}
+		return nil
+	}
+
+	// On the local backend, leave dest/.scion (and dest/.scion/agents as an
+	// empty directory) in place so running Docker/Podman containers do not
+	// suffer Linux VFS detach_mounts() on /workspace/.scion or its tmpfs mask.
+	movedScion := filepath.Join(paths.Dest, ".scion")
+	info, statErr := os.Lstat(movedScion)
+	if statErr != nil {
+		if errors.Is(statErr, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("stat moved .scion: %w", statErr)
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to copy symlink %s", movedScion)
+	}
+
+	if err := os.MkdirAll(paths.Source, 0o755); err != nil {
+		return fmt.Errorf("recreate local project dir for .scion: %w", err)
+	}
+	targetScion := filepath.Join(paths.Source, ".scion")
+
+	switch {
+	case info.Mode().IsRegular():
+		if err := copyFileNoFollow(movedScion, targetScion, 0o644); err != nil {
+			return fmt.Errorf("copy .scion marker file: %w", err)
+		}
+	case info.IsDir():
+		if err := copyScionDirAndMoveAgents(movedScion, targetScion); err != nil {
+			return fmt.Errorf("copy .scion directory: %w", err)
+		}
+	default:
+		return fmt.Errorf("unsupported file type for %s: %s", movedScion, info.Mode())
+	}
+	return nil
+}
+
+// copyScionDirAndMoveAgents copies regular files and subdirectories (excluding
+// agents/) from srcDir to dstDir while failing closed on symlinks, and moves
+// only the children of srcDir/agents/ to dstDir/agents/ so srcDir/agents
+// remains in place as an empty directory.
+func copyScionDirAndMoveAgents(srcDir, dstDir string) error {
+	if err := ensureRealDir(dstDir, 0o755); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", srcDir, err)
+	}
+	var srcAgents, dstAgents string
+	for _, entry := range entries {
+		name := entry.Name()
+		srcPath := filepath.Join(srcDir, name)
+		dstPath := filepath.Join(dstDir, name)
+
+		info, err := os.Lstat(srcPath)
+		if err != nil {
+			return fmt.Errorf("lstat %s: %w", srcPath, err)
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to copy symlink %s", srcPath)
+		}
+
+		if name == "agents" {
+			if !info.IsDir() {
+				return fmt.Errorf("refusing non-directory %s (mode %s)", srcPath, info.Mode())
+			}
+			srcAgents = srcPath
+			dstAgents = dstPath
+			continue
+		}
+
+		switch {
+		case info.IsDir():
+			if err := copyDirRecursiveNoFollow(srcPath, dstPath, info.Mode().Perm()); err != nil {
+				return err
+			}
+		case info.Mode().IsRegular():
+			if err := copyFileNoFollow(srcPath, dstPath, copyFileMode(info.Mode().Perm())); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unsupported file type for %s: %s", srcPath, info.Mode())
+		}
+	}
+	// Move agents/* children only after all non-agents entries have been copied
+	// cleanly without hitting a symlink or error.
+	if srcAgents != "" {
+		if err := ensureRealDir(dstAgents, 0o755); err != nil {
+			return err
+		}
+		if err := moveDirChildren(srcAgents, dstAgents); err != nil {
+			return fmt.Errorf("move agents children: %w", err)
+		}
+	}
+	return nil
+}
+
+// copyDirRecursiveNoFollow recursively copies regular files and subdirectories
+// from srcDir to dstDir, failing closed on any symlink or special file.
+func copyDirRecursiveNoFollow(srcDir, dstDir string, perm os.FileMode) error {
+	if err := ensureRealDir(dstDir, copyDirMode(perm)); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", srcDir, err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		srcPath := filepath.Join(srcDir, name)
+		dstPath := filepath.Join(dstDir, name)
+
+		info, err := os.Lstat(srcPath)
+		if err != nil {
+			return fmt.Errorf("lstat %s: %w", srcPath, err)
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to copy symlink %s", srcPath)
+		}
+		switch {
+		case info.IsDir():
+			if err := copyDirRecursiveNoFollow(srcPath, dstPath, info.Mode().Perm()); err != nil {
+				return err
+			}
+		case info.Mode().IsRegular():
+			if err := copyFileNoFollow(srcPath, dstPath, copyFileMode(info.Mode().Perm())); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unsupported file type for %s: %s", srcPath, info.Mode())
+		}
+	}
+	return nil
+}
+
+// ensureRealDir creates dir if absent, or verifies that an existing path is a
+// real directory (never a symlink or file).
+func ensureRealDir(dir string, perm os.FileMode) error {
+	info, err := os.Lstat(dir)
+	if err == nil {
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("refusing symlink destination directory %s", dir)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("destination %s exists and is not a directory", dir)
+		}
+		return nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("lstat %s: %w", dir, err)
+	}
+	if err := os.Mkdir(dir, perm); err != nil {
+		return fmt.Errorf("mkdir %s: %w", dir, err)
+	}
+	return nil
+}
+
+func copyDirMode(perm os.FileMode) os.FileMode {
+	if perm == 0 {
+		return 0o755
+	}
+	// Ensure owner rwx so we can populate children during copy/re-run.
+	return perm | 0o700
+}
+
+func copyFileMode(perm os.FileMode) os.FileMode {
+	if perm == 0 {
+		return 0o644
+	}
+	return perm
+}
+
+// copyFileNoFollow copies a single regular file from src to dst using
+// O_NOFOLLOW on both ends so neither source nor destination can be a symlink.
+func copyFileNoFollow(src, dst string, mode os.FileMode) error {
+	srcFD, err := unix.Open(src, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("open source %s: %w", src, err)
+	}
+	srcFile := os.NewFile(uintptr(srcFD), src)
+	defer func() { _ = srcFile.Close() }()
+
+	var st unix.Stat_t
+	if err := unix.Fstat(srcFD, &st); err != nil {
+		return fmt.Errorf("fstat source %s: %w", src, err)
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return fmt.Errorf("source %s is not a regular file", src)
+	}
+
+	dstFD, err := unix.Open(dst, unix.O_WRONLY|unix.O_CREAT|unix.O_TRUNC|unix.O_NOFOLLOW|unix.O_CLOEXEC, uint32(mode.Perm()))
+	if err != nil {
+		return fmt.Errorf("open destination %s: %w", dst, err)
+	}
+	dstFile := os.NewFile(uintptr(dstFD), dst)
+
+	if _, err := io.Copy(dstFile, srcFile); err != nil {
+		_ = dstFile.Close()
+		return fmt.Errorf("copy %s to %s: %w", src, dst, err)
+	}
+	if err := unix.Fchmod(dstFD, uint32(mode.Perm())); err != nil {
+		_ = dstFile.Close()
+		return fmt.Errorf("fchmod %s: %w", dst, err)
+	}
+	if err := dstFile.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", dst, err)
+	}
+	return nil
+}
+
+// moveDirChildren renames each direct child of srcDir into dstDir, leaving
+// srcDir itself in place as an empty directory.
+func moveDirChildren(srcDir, dstDir string) error {
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", srcDir, err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if err := os.Rename(filepath.Join(srcDir, name), filepath.Join(dstDir, name)); err != nil {
+			return fmt.Errorf("rename %s into %s: %w", filepath.Join(srcDir, name), dstDir, err)
+		}
+	}
+	return nil
+}
+
+// Rollback moves paths.Dest back to paths.Source (restoring any moved
+// .scion/agents/* children and removing the .scion copy on local backends)
+// and removes paths.SharedDirsParent only if empty (§1 Rollback, #11012 §2).
 func (OSMover) Rollback(_ context.Context, paths Paths) error {
 	dstExists, err := (OSMover{}).DirExists(paths.Dest)
 	if err != nil {
@@ -204,15 +464,31 @@ func (OSMover) Rollback(_ context.Context, paths Paths) error {
 	}
 
 	if paths.LocalBackend {
-		restoredScion := filepath.Join(paths.Source, ".scion")
-		if _, statErr := os.Lstat(restoredScion); statErr == nil {
+		sourceScion := filepath.Join(paths.Source, ".scion")
+		if _, statErr := os.Lstat(sourceScion); statErr == nil {
 			destScion := filepath.Join(paths.Dest, ".scion")
-			if _, dstScionErr := os.Lstat(destScion); errors.Is(dstScionErr, fs.ErrNotExist) {
-				if err := os.Rename(restoredScion, destScion); err != nil {
-					return fmt.Errorf("move .scion back for rollback: %w", err)
+			if _, dstScionErr := os.Lstat(destScion); dstScionErr != nil {
+				return fmt.Errorf("stat dest .scion for rollback: %w", dstScionErr)
+			}
+			sourceAgents := filepath.Join(sourceScion, "agents")
+			if agInfo, agErr := os.Lstat(sourceAgents); agErr == nil && agInfo.IsDir() {
+				destAgents := filepath.Join(destScion, "agents")
+				if err := ensureRealDir(destAgents, 0o755); err != nil {
+					return fmt.Errorf("prepare dest .scion/agents for rollback: %w", err)
+				}
+				if err := moveDirChildren(sourceAgents, destAgents); err != nil {
+					return fmt.Errorf("move .scion/agents children back for rollback: %w", err)
 				}
 			}
-			// Remove the recreated empty source dir so Rename(dest, source) succeeds.
+			// Safe to remove: sourceScion is a copy and agents/* children have
+			// been moved back into dest/.scion/agents.
+			if err := os.RemoveAll(sourceScion); err != nil {
+				return fmt.Errorf("remove copied .scion for rollback: %w", err)
+			}
+		}
+		// Remove the recreated empty source dir (refuses if unexpected files
+		// exist) so Rename(dest, source) succeeds.
+		if srcExists, sErr := (OSMover{}).DirExists(paths.Source); sErr == nil && srcExists {
 			if err := os.Remove(paths.Source); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return fmt.Errorf("remove recreated local project dir for rollback: %w", err)
 			}

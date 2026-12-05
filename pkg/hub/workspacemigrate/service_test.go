@@ -446,17 +446,18 @@ func TestService_HappyPathLocalBackend_RestoresDotScion(t *testing.T) {
 		t.Fatalf("state = %q, want completed (%s)", res.Migration.State, res.Migration.ErrorDetail)
 	}
 
-	// User file is in orig-workspace; .scion is NOT in orig-workspace and IS back in projects/<slug>/.scion.
+	// User file is in orig-workspace; .scion is left in orig-workspace (always-copy,
+	// #11012) so running container mounts stay attached, and is copied to projects/<slug>/.scion.
 	destDir := filepath.Join(tmp, "project-configs", proj.Slug+"__"+proj.ID[:8], "shared-dirs", "orig-workspace")
 	if _, err := os.Stat(filepath.Join(destDir, "hello.txt")); err != nil {
 		t.Fatalf("hello.txt missing in orig-workspace: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(destDir, ".scion")); !os.IsNotExist(err) {
-		t.Fatalf(".scion should not remain inside orig-workspace, err=%v", err)
+	if _, err := os.Stat(filepath.Join(destDir, ".scion", "settings.yaml")); err != nil {
+		t.Fatalf(".scion/settings.yaml should remain in orig-workspace under always-copy, err=%v", err)
 	}
 	restoredSettings := filepath.Join(tmp, "projects", proj.Slug, ".scion", "settings.yaml")
 	if _, err := os.Stat(restoredSettings); err != nil {
-		t.Fatalf(".scion/settings.yaml not restored to local project dir: %v", err)
+		t.Fatalf(".scion/settings.yaml not copied to local project dir: %v", err)
 	}
 }
 
