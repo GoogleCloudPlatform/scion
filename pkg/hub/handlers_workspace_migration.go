@@ -75,8 +75,9 @@ func (s *Server) workspaceMigrationService() *workspacemigrate.Service {
 				s.events.PublishProjectUpdated(ctx, p)
 			}
 		},
-		Mover:         s.workspaceMigrateTestMover,
-		SyncExecution: s.workspaceMigrateSync,
+		SupportedRunningRuntimes: workspacemigrate.SupportedRunningRuntimesForStorage(s.config.ProjectStorageConfig),
+		Mover:                    s.workspaceMigrateTestMover,
+		SyncExecution:            s.workspaceMigrateSync,
 	})
 }
 
