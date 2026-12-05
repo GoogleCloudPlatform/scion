@@ -45,11 +45,16 @@ delivery:
 instructions_file: .copilot/copilot-instructions.md
 system_prompt_mode: prepend_to_instructions
 
+# Copilot CLI model IDs (dotted versions), passed to --model. Use IDs from
+# the "Supported models" table in GitHub's Copilot CLI command reference;
+# GitHub retires older models from Copilot (Sonnet 4.5 on 2026-09-01, Opus
+# 4.8 on 2026-11-16), and --model then names a model Copilot refuses. The
+# reference lists no Fable ID, so extra-large stays on Opus.
 model_aliases:
-  small: claude-haiku-4.5
-  medium: claude-sonnet-4.5
-  large: claude-opus-4.8
-  extra-large: claude-opus-4.8
+  small: claude-haiku-5.5
+  medium: claude-sonnet-5.5
+  large: claude-opus-5.5
+  extra-large: claude-opus-5.5
 
 command:
   # No --no-remote: Copilot CLI 1.0.103 removed it and exits 1 when given it.
