@@ -606,3 +606,59 @@ func TestProjectSettings_EntryPointsRefuseSymlinkHardlinkAndFIFO(t *testing.T) {
 		t.Fatalf("external target was modified: %q, %v", got, err)
 	}
 }
+
+func TestSettingsLock_RefusesSymlinkedNonGlobalDirWithoutSideEffects(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	t.Run("live symlinked project .scion dir", func(t *testing.T) {
+		outside := t.TempDir()
+		repo := t.TempDir()
+		symlinkDir := filepath.Join(repo, DotScion)
+		if err := os.Symlink(outside, symlinkDir); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := UpdateSetting(symlinkDir, "default_template", "val", false); !errors.Is(err, scionfs.ErrSymlink) {
+			t.Fatalf("UpdateSetting(symlink dir) = %v, want ErrSymlink", err)
+		}
+		if err := SaveVersionedSettings(symlinkDir, &VersionedSettings{SchemaVersion: "1", DefaultTemplate: "val"}); !errors.Is(err, scionfs.ErrSymlink) {
+			t.Fatalf("SaveVersionedSettings(symlink dir) = %v, want ErrSymlink", err)
+		}
+		if lock, ok := tryLockSettingsDir(symlinkDir); ok {
+			lock.Unlock()
+			t.Fatal("tryLockSettingsDir(symlink dir) succeeded, want false")
+		}
+
+		entries, err := os.ReadDir(outside)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			var names []string
+			for _, e := range entries {
+				names = append(names, e.Name())
+			}
+			t.Fatalf("external symlink target was modified with files: %v", names)
+		}
+	})
+
+	t.Run("dangling symlinked project .scion dir", func(t *testing.T) {
+		outside := t.TempDir()
+		repo := t.TempDir()
+		symlinkDir := filepath.Join(repo, DotScion)
+		if err := os.Symlink(filepath.Join(outside, "missing"), symlinkDir); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := UpdateSetting(symlinkDir, "default_template", "val", false); !errors.Is(err, scionfs.ErrSymlink) {
+			t.Fatalf("UpdateSetting(dangling symlink dir) = %v, want ErrSymlink", err)
+		}
+		if err := SaveVersionedSettings(symlinkDir, &VersionedSettings{SchemaVersion: "1", DefaultTemplate: "val"}); !errors.Is(err, scionfs.ErrSymlink) {
+			t.Fatalf("SaveVersionedSettings(dangling symlink dir) = %v, want ErrSymlink", err)
+		}
+		if _, err := os.Lstat(filepath.Join(outside, "missing")); !os.IsNotExist(err) {
+			t.Fatalf("dangling symlink target was unexpectedly created: %v", err)
+		}
+	})
+}
