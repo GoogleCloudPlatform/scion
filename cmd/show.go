@@ -29,8 +29,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var showOutputJSON bool
-
 var showCmd = &cobra.Command{
 	Use:   "show <agent>",
 	Short: "Show details for a single agent",
@@ -52,7 +50,6 @@ Examples:
 
 func init() {
 	rootCmd.AddCommand(showCmd)
-	showCmd.Flags().BoolVar(&showOutputJSON, "json", false, "Output in JSON format")
 }
 
 func runShow(cmd *cobra.Command, args []string) error {
@@ -73,7 +70,7 @@ func runShow(cmd *cobra.Command, args []string) error {
 	ctx, cancel := context.WithTimeout(parentCtx, 30*time.Second)
 	defer cancel()
 
-	jsonOut := showOutputJSON || isJSONOutput() || rootOptions(cmd).JSONOutput()
+	jsonOut := isJSONOutput() || rootOptions(cmd).JSONOutput()
 	return showAgentViaHub(ctx, cmd.OutOrStdout(), hubCtx, agentName, jsonOut)
 }
 

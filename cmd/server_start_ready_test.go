@@ -392,9 +392,9 @@ func healthBodyServer(t *testing.T, body string) int {
 // runServerStatusJSON runs 'server status --json' and returns its answer.
 func runServerStatusJSON(t *testing.T) serverStatusInfo {
 	t.Helper()
-	savedJSON := serverStatusJSON
-	t.Cleanup(func() { serverStatusJSON = savedJSON })
-	serverStatusJSON = true
+	savedJSON := outputJSONFlag
+	t.Cleanup(func() { outputJSONFlag = savedJSON })
+	outputJSONFlag = true
 	out := captureStdout(t, func() {
 		if err := runServerStatus(serverStatusCmd, nil); err != nil {
 			t.Fatal(err)

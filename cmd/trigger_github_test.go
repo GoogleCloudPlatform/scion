@@ -105,12 +105,12 @@ func withStubTriggerGitHubContexts(
 
 	origProjFn := triggerHubContextFn
 	origAdminFn := triggerGitHubAdminHubContextFn
-	origJSON := triggerOutputJSON
+	origJSON := outputJSONFlag
 	origFmt := outputFormat
 	t.Cleanup(func() {
 		triggerHubContextFn = origProjFn
 		triggerGitHubAdminHubContextFn = origAdminFn
-		triggerOutputJSON = origJSON
+		outputJSONFlag = origJSON
 		outputFormat = origFmt
 	})
 
@@ -188,7 +188,7 @@ func TestTriggerGitHubStatus_NonAdminAdminAndSanitisation(t *testing.T) {
 		defer srv.Close()
 
 		withStubTriggerGitHubContexts(t, srv.URL, projectID, hubsync.CredentialKindOAuth)
-		triggerOutputJSON = false
+		outputJSONFlag = false
 		outputFormat = ""
 
 		out := captureStdout(t, func() {
@@ -212,7 +212,7 @@ func TestTriggerGitHubStatus_NonAdminAdminAndSanitisation(t *testing.T) {
 		assert.NotContains(t, out, "\u2028")
 
 		// JSON output must also escape control/bidi characters while staying valid JSON.
-		triggerOutputJSON = true
+		outputJSONFlag = true
 		jsonOut := captureStdout(t, func() {
 			require.NoError(t, runTriggerGitHubStatus(triggerGitHubStatusCmd, nil))
 		})
@@ -270,7 +270,7 @@ func TestTriggerGitHubStatus_NonAdminAdminAndSanitisation(t *testing.T) {
 		defer srv.Close()
 
 		withStubTriggerGitHubContexts(t, srv.URL, projectID, hubsync.CredentialKindOAuth)
-		triggerOutputJSON = false
+		outputJSONFlag = false
 		outputFormat = ""
 
 		out := captureStdout(t, func() {
@@ -306,7 +306,7 @@ func TestTriggerGitHubStatus_NonAdminAdminAndSanitisation(t *testing.T) {
 		defer srv.Close()
 
 		withStubTriggerGitHubContexts(t, srv.URL, projectID, hubsync.CredentialKindOAuth)
-		triggerOutputJSON = false
+		outputJSONFlag = false
 		outputFormat = ""
 
 		out := captureStdout(t, func() {
@@ -327,7 +327,7 @@ func TestTriggerGitHubStatus_NonAdminAdminAndSanitisation(t *testing.T) {
 		defer srv.Close()
 
 		withStubTriggerGitHubContexts(t, srv.URL, projectID, hubsync.CredentialKindAgentToken)
-		triggerOutputJSON = false
+		outputJSONFlag = false
 		outputFormat = ""
 
 		err := runTriggerGitHubStatus(triggerGitHubStatusCmd, nil)
@@ -371,7 +371,7 @@ func TestTriggerGitHubSettings(t *testing.T) {
 		defer srv.Close()
 
 		withStubTriggerGitHubContexts(t, srv.URL, projectID, hubsync.CredentialKindOAuth)
-		triggerOutputJSON = false
+		outputJSONFlag = false
 		c := resetSettingsCmd(t)
 
 		out := captureStdout(t, func() {
@@ -407,7 +407,7 @@ func TestTriggerGitHubSettings(t *testing.T) {
 		defer srv.Close()
 
 		withStubTriggerGitHubContexts(t, srv.URL, projectID, hubsync.CredentialKindOAuth)
-		triggerOutputJSON = false
+		outputJSONFlag = false
 		c := resetSettingsCmd(t)
 		require.NoError(t, c.Flags().Set("unmatched-command-reply", "on"))
 
@@ -443,7 +443,7 @@ func TestTriggerGitHubSettings(t *testing.T) {
 		defer srv.Close()
 
 		withStubTriggerGitHubContexts(t, srv.URL, projectID, hubsync.CredentialKindOAuth)
-		triggerOutputJSON = true
+		outputJSONFlag = true
 		c := resetSettingsCmd(t)
 		require.NoError(t, c.Flags().Set("unmatched-command-reply", "off"))
 		require.NoError(t, c.Flags().Set("unmatched-command-text", ""))
@@ -506,7 +506,7 @@ func TestTriggerGitHubPrimary(t *testing.T) {
 		defer srv.Close()
 
 		withStubTriggerGitHubContexts(t, srv.URL, "", hubsync.CredentialKindOAuth)
-		triggerOutputJSON = false
+		outputJSONFlag = false
 
 		origInst := triggerGitHubPrimaryListInstallation
 		t.Cleanup(func() { triggerGitHubPrimaryListInstallation = origInst })
@@ -574,7 +574,7 @@ func TestTriggerGitHubPrimary(t *testing.T) {
 		defer srv.Close()
 
 		withStubTriggerGitHubContexts(t, srv.URL, "", hubsync.CredentialKindOAuth)
-		triggerOutputJSON = false
+		outputJSONFlag = false
 
 		origProj, origInst := triggerGitHubPrimarySetProject, triggerGitHubPrimarySetInstallation
 		t.Cleanup(func() {
@@ -619,7 +619,7 @@ func TestTriggerGitHubPrimary(t *testing.T) {
 		defer srv.Close()
 
 		withStubTriggerGitHubContexts(t, srv.URL, "", hubsync.CredentialKindOAuth)
-		triggerOutputJSON = true
+		outputJSONFlag = true
 
 		origInst := triggerGitHubPrimaryUnsetInstallation
 		t.Cleanup(func() { triggerGitHubPrimaryUnsetInstallation = origInst })

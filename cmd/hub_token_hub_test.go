@@ -35,7 +35,7 @@ import (
 type hubTokenTestState struct {
 	home                string
 	projectPath         string
-	tokenOutputJSON     bool
+	outputJSONFlag      bool
 	tokenCreateName     string
 	tokenCreateProject  string
 	tokenCreateBoundary string
@@ -52,7 +52,7 @@ func saveHubTokenTestState() hubTokenTestState {
 	return hubTokenTestState{
 		home:                os.Getenv("HOME"),
 		projectPath:         projectPath,
-		tokenOutputJSON:     tokenOutputJSON,
+		outputJSONFlag:      outputJSONFlag,
 		tokenCreateName:     tokenCreateName,
 		tokenCreateProject:  tokenCreateProject,
 		tokenCreateBoundary: tokenCreateBoundary,
@@ -69,7 +69,7 @@ func saveHubTokenTestState() hubTokenTestState {
 func (s hubTokenTestState) restore() {
 	_ = os.Setenv("HOME", s.home)
 	projectPath = s.projectPath
-	tokenOutputJSON = s.tokenOutputJSON
+	outputJSONFlag = s.outputJSONFlag
 	tokenCreateName = s.tokenCreateName
 	tokenCreateProject = s.tokenCreateProject
 	tokenCreateBoundary = s.tokenCreateBoundary
@@ -137,7 +137,7 @@ func TestRunTokenScopes_TextOutput_NoProject(t *testing.T) {
 	setupHubTokenProject(t, server.URL)
 
 	tokenScopesProject = ""
-	tokenOutputJSON = false
+	outputJSONFlag = false
 
 	out := captureStdout(t, func() {
 		require.NoError(t, runTokenScopes(nil, nil))
@@ -159,7 +159,7 @@ func TestRunTokenScopes_TextOutput_WithProject(t *testing.T) {
 	setupHubTokenProject(t, server.URL)
 
 	tokenScopesProject = projectID
-	tokenOutputJSON = false
+	outputJSONFlag = false
 
 	out := captureStdout(t, func() {
 		require.NoError(t, runTokenScopes(nil, nil))
@@ -182,7 +182,7 @@ func TestRunTokenScopes_JSONOutput(t *testing.T) {
 	setupHubTokenProject(t, server.URL)
 
 	tokenScopesProject = projectID
-	tokenOutputJSON = true
+	outputJSONFlag = true
 
 	out := captureStdout(t, func() {
 		require.NoError(t, runTokenScopes(nil, nil))
@@ -225,7 +225,7 @@ func TestRunTokenCreate_ScopeViolationHint(t *testing.T) {
 	tokenCreateProject = projectID
 	tokenCreateScopes = []string{"agent:delete"}
 	tokenCreateExpires = ""
-	tokenOutputJSON = false
+	outputJSONFlag = false
 
 	var runErr error
 	errOut := captureStderr(t, func() {
@@ -270,7 +270,7 @@ func TestRunTokenCreate_ScopeViolationWithoutDetails_NoEmptySelector(t *testing.
 	tokenCreateProject = projectID
 	tokenCreateScopes = []string{"agent:delete"}
 	tokenCreateExpires = ""
-	tokenOutputJSON = false
+	outputJSONFlag = false
 
 	var runErr error
 	errOut := captureStderr(t, func() {
@@ -286,13 +286,13 @@ func TestRunTokenCreate_ScopeViolationWithoutDetails_NoEmptySelector(t *testing.
 // to "checked in runTokenCreate but never registered" (the --json fix): a
 // flag lookup, not a network round trip, is what would have caught it.
 func TestHubTokenCreateCmd_JSONFlagRegistered(t *testing.T) {
-	assert.NotNil(t, hubTokenCreateCmd.Flags().Lookup("json"),
-		"hub token create must register --json, not merely check it in runTokenCreate")
+	assert.NotNil(t, hubTokenCreateCmd.InheritedFlags().Lookup("json"),
+		"hub token create must inherit --json from root")
 }
 
 func TestHubTokenScopesCmd_ProjectFlagRegistered(t *testing.T) {
 	assert.NotNil(t, hubTokenScopesCmd.Flags().Lookup("project"))
-	assert.NotNil(t, hubTokenScopesCmd.Flags().Lookup("json"))
+	assert.NotNil(t, hubTokenScopesCmd.InheritedFlags().Lookup("json"))
 }
 
 // TestPrintScopeTable_AliasIneligibleMembers verifies the text renderer
@@ -354,7 +354,7 @@ func TestRunTokenCreate_HubBoundary(t *testing.T) {
 	tokenCreateBoundary = "hub"
 	tokenCreateScopes = []string{"hub_health:read,broker:read"}
 	tokenCreateExpires = ""
-	tokenOutputJSON = false
+	outputJSONFlag = false
 
 	var runErr error
 	out := captureStdout(t, func() {
@@ -485,7 +485,7 @@ func TestRunTokenList_ShowsBoundaryColumn(t *testing.T) {
 	t.Cleanup(state.restore)
 
 	projectID := "55555555-5555-5555-5555-555555555555"
-	tokenListProject, tokenListBoundary, tokenListWide, tokenOutputJSON = "", "", false, false
+	tokenListProject, tokenListBoundary, tokenListWide, outputJSONFlag = "", "", false, false
 
 	out, err := runTokenListForTest(t, "", fixtureTokenList(projectID))
 	require.NoError(t, err)
@@ -513,7 +513,7 @@ func TestRunTokenList_BoundaryFilter(t *testing.T) {
 	t.Cleanup(state.restore)
 
 	projectID := "66666666-6666-6666-6666-666666666666"
-	tokenListProject, tokenListWide, tokenOutputJSON = "", false, false
+	tokenListProject, tokenListWide, outputJSONFlag = "", false, false
 
 	tests := []struct {
 		boundary string
@@ -564,7 +564,7 @@ func TestRunTokenList_ProjectFilterNeverMatchesHubTokens(t *testing.T) {
 		ID: "tok-hub-with-project", Name: "odd", ProjectID: projectID,
 		Boundary: &hubclient.TokenBoundary{Kind: "hub"},
 	})
-	tokenListProject, tokenListBoundary, tokenListWide, tokenOutputJSON = projectID, "", false, false
+	tokenListProject, tokenListBoundary, tokenListWide, outputJSONFlag = projectID, "", false, false
 
 	out, err := runTokenListForTest(t, projectID, list)
 	require.NoError(t, err)
@@ -579,7 +579,7 @@ func TestRunTokenList_JSONOmitsProjectIDForHubToken(t *testing.T) {
 	t.Cleanup(state.restore)
 
 	projectID := "88888888-8888-8888-8888-888888888888"
-	tokenListProject, tokenListBoundary, tokenListWide, tokenOutputJSON = "", "", false, true
+	tokenListProject, tokenListBoundary, tokenListWide, outputJSONFlag = "", "", false, true
 
 	// The hub's own JSON: projectId absent for the hub token.
 	body := map[string]interface{}{"items": []map[string]interface{}{
@@ -626,7 +626,7 @@ func TestRunTokenScopes_HubBoundarySendsBoundaryParam(t *testing.T) {
 	defer server.Close()
 	setupHubTokenProject(t, server.URL)
 
-	tokenScopesBoundary, tokenScopesProject, tokenOutputJSON = "hub", "", false
+	tokenScopesBoundary, tokenScopesProject, outputJSONFlag = "hub", "", false
 
 	out := captureStdout(t, func() {
 		require.NoError(t, runTokenScopes(nil, nil))
@@ -702,7 +702,7 @@ func TestRunTokenScopes_UnsupportedBoundaryFallsBackToCatalog(t *testing.T) {
 	defer server.Close()
 	setupHubTokenProject(t, server.URL)
 
-	tokenScopesBoundary, tokenScopesProject, tokenOutputJSON = "hub", "", false
+	tokenScopesBoundary, tokenScopesProject, outputJSONFlag = "hub", "", false
 
 	var runErr error
 	out, errOut := captureStdoutStderr(t, func() {
@@ -721,7 +721,7 @@ func TestRunTokenScopes_UnsupportedBoundaryFallsBackToCatalog(t *testing.T) {
 	assert.NotContains(t, out, "mixed:manage", "aliases that expand to such scopes are left out")
 
 	t.Run("json stays valid", func(t *testing.T) {
-		tokenOutputJSON = true
+		outputJSONFlag = true
 		var jsonErr error
 		jsonOut, _ := captureStdoutStderr(t, func() {
 			jsonErr = runTokenScopes(nil, nil)
@@ -762,7 +762,7 @@ func TestRunTokenCreate_HubDenialHintNamesHubScopesCommand(t *testing.T) {
 	tokenCreateBoundary = "hub"
 	tokenCreateScopes = []string{"broker:create"}
 	tokenCreateExpires = ""
-	tokenOutputJSON = false
+	outputJSONFlag = false
 
 	var runErr error
 	errOut := captureStderr(t, func() {
@@ -811,7 +811,7 @@ func TestRunTokenCreate_ProjectSendsExplicitBoundary(t *testing.T) {
 	tokenCreateBoundary = "project"
 	tokenCreateScopes = []string{"agent:read"}
 	tokenCreateExpires = ""
-	tokenOutputJSON = false
+	outputJSONFlag = false
 
 	var runErr error
 	out := captureStdout(t, func() {

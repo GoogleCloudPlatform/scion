@@ -126,11 +126,9 @@ Examples:
 
 // Flag values of the admin commands.
 var (
-	testIdentityAdminRole   string
-	testIdentityReason      string
-	testIdentityDryRun      bool
-	testIdentityResidueJSON bool
-	testIdentityRevokeJSON  bool
+	testIdentityAdminRole string
+	testIdentityReason    string
+	testIdentityDryRun    bool
 )
 
 func init() {
@@ -141,9 +139,7 @@ func init() {
 
 	hubTestIdentityRevokeAllCmd.Flags().StringVar(&testIdentityReason, "reason", "", "Why every test identity with an admin role is revoked (required; printed with the result only, not sent to or stored by the hub)")
 	hubTestIdentityRevokeAllCmd.Flags().BoolVar(&testIdentityDryRun, "dry-run", false, "Show what would be revoked and change nothing")
-	hubTestIdentityRevokeAllCmd.Flags().BoolVar(&testIdentityRevokeJSON, "json", false, "Output in JSON format")
 
-	hubTestIdentityResidueCmd.Flags().BoolVar(&testIdentityResidueJSON, "json", false, "Output in JSON format")
 }
 
 // testAdminIssueOptions are the inputs of issueTestAdminIdentity.
@@ -188,7 +184,7 @@ func runHubTestIdentityAdminIssue(cmd *cobra.Command) error {
 	defer cancel()
 	return issueTestAdminIdentity(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), client.TestIdentities(), testAdminIssueOptions{
 		AdminRole: testIdentityAdminRole, TTL: testIdentityTTL, Lifetime: testIdentityLifetime,
-		Purpose: testIdentityPurpose, Out: testIdentityOut, JSON: testIdentityJSON,
+		Purpose: testIdentityPurpose, Out: testIdentityOut, JSON: isJSONOutput(),
 	})
 }
 
@@ -306,7 +302,7 @@ func runHubTestIdentityRevokeAll(cmd *cobra.Command, _ []string) error {
 	ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
 	defer cancel()
 	return revokeAllTestAdminIdentities(ctx, cmd.OutOrStdout(), client, testAdminRevokeAllOptions{
-		Reason: testIdentityReason, DryRun: testIdentityDryRun, JSON: testIdentityRevokeJSON,
+		Reason: testIdentityReason, DryRun: testIdentityDryRun, JSON: isJSONOutput(),
 	})
 }
 
@@ -420,7 +416,7 @@ func runHubTestIdentityResidue(cmd *cobra.Command, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), time.Minute)
 	defer cancel()
-	return printTestAdminResidue(ctx, cmd.OutOrStdout(), client.TestIdentities(), args[0], testIdentityResidueJSON)
+	return printTestAdminResidue(ctx, cmd.OutOrStdout(), client.TestIdentities(), args[0], isJSONOutput())
 }
 
 // printTestAdminResidue reads and prints the residue report of one

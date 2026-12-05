@@ -25,8 +25,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var tunnelStatusJSON bool
-
 var tunnelStatusCmd = &cobra.Command{
 	Use:   "status",
 	Short: "Show the open tunnels of this user's tunnel processes",
@@ -45,7 +43,6 @@ that hub are shown. The command reads local state only and never prompts.`,
 }
 
 func init() {
-	tunnelStatusCmd.Flags().BoolVar(&tunnelStatusJSON, "json", false, "Output JSON")
 	tunnelStatusCmd.SetFlagErrorFunc(tunnelFlagError)
 	tunnelCmd.AddCommand(tunnelStatusCmd)
 }
@@ -55,7 +52,7 @@ func runTunnelStatus(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return tunnelclient.Errorf(tunnelclient.ExitError, "locating tunnel state: %v", err)
 	}
-	return writeTunnelStatus(cmd.OutOrStdout(), store, hubEndpoint, tunnelStatusJSON || outputFormat == "json")
+	return writeTunnelStatus(cmd.OutOrStdout(), store, hubEndpoint, isJSONOutput())
 }
 
 // writeTunnelStatus lists the live records in store, merged per endpoint

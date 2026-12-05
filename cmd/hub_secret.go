@@ -36,7 +36,6 @@ var (
 	secretBrokerScope  string
 	secretAgentScope   string
 	secretScope        string
-	secretOutputJSON   bool
 	secretType         string
 	secretTarget       string
 	secretAllowProgeny bool
@@ -218,9 +217,6 @@ func init() {
 
 		cmd.Flags().StringVar(&secretAgentScope, "agent", "", "Agent scope (--agent <name|id>)")
 	}
-
-	hubSecretGetCmd.Flags().BoolVar(&secretOutputJSON, "json", false, "Output in JSON format")
-	hubSecretListCmd.Flags().BoolVar(&secretOutputJSON, "json", false, "Output in JSON format")
 
 	// Type and target flags for set command
 	hubSecretSetCmd.Flags().StringVar(&secretType, "type", "", "Secret type: environment (default), file, on_demand")
@@ -499,7 +495,7 @@ func runSecretGet(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to get secret: %w", err)
 	}
 
-	if wantJSON(secretOutputJSON) {
+	if isJSONOutput() {
 		return outputJSON(secret)
 	}
 
@@ -619,7 +615,7 @@ func runUserSecretList(ctx context.Context, client hubclient.Client) (handled bo
 		}
 	}
 	out := newSecretListOutputWithPending(resp.Items)
-	if wantJSON(secretOutputJSON) {
+	if isJSONOutput() {
 		return true, outputJSON(out)
 	}
 	if len(out.Secrets) == 0 {
@@ -671,7 +667,7 @@ func runSecretList(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("failed to list secrets: %w", err)
 	}
 
-	if wantJSON(secretOutputJSON) {
+	if isJSONOutput() {
 		return outputJSON(newSecretListOutput(scope, resp.Secrets))
 	}
 

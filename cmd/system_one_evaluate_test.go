@@ -51,12 +51,12 @@ func runSystemOneEvaluateForTest(
 	stubNotOnGCE(t)
 
 	prevLoader := systemOneEvaluateClientLoader
-	prevOutputFormat := outputFormat
+	prevOutputFormat, prevJSON := outputFormat, outputJSONFlag
 	t.Cleanup(func() {
 		systemOneEvaluateClientLoader = prevLoader
-		outputFormat = prevOutputFormat
+		outputFormat, outputJSONFlag = prevOutputFormat, prevJSON
 	})
-	outputFormat = ""
+	outputFormat, outputJSONFlag = "", false
 
 	opts := append([]hubclient.Option{hubclient.WithTransportAuth(nil, 0)}, extraClientOpts...)
 	client, cErr := hubclient.New(serverURL, opts...)
@@ -67,6 +67,7 @@ func runSystemOneEvaluateForTest(
 	}
 
 	cmd := newSystemOneEvaluateCmd()
+	cmd.Flags().BoolVar(&outputJSONFlag, "json", false, "")
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
 	var outBuf, errBuf bytes.Buffer

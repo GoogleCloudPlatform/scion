@@ -50,7 +50,7 @@ func TestSAScopedList_AssignColumn(t *testing.T) {
 
 	seen := saCLIHub(t, saAssignBody)
 	globalMode = false
-	saOutputJSON = false
+	outputJSONFlag = false
 	saGlobalListAssignable = true
 	withSAAssignFlags(t, "gke", "broker-a")
 
@@ -85,7 +85,7 @@ func TestProjectSAList_AssignColumn(t *testing.T) {
 
 	seen := saCLIHub(t, saAssignBody)
 	globalMode = false
-	saOutputJSON = false
+	outputJSONFlag = false
 	withSAAssignFlags(t, "gke", "")
 
 	out := captureStdout(t, func() { require.NoError(t, runSAList(nil, nil)) })
@@ -105,7 +105,7 @@ func TestSALists_NoAssignFlagsUnchanged(t *testing.T) {
 
 	seen := saCLIHub(t, saAssignBody)
 	globalMode = false
-	saOutputJSON = false
+	outputJSONFlag = false
 	saGlobalListAssignable = true
 	out := captureStdout(t, func() { require.NoError(t, runSAScopedList(nil, nil)) })
 	for _, k := range []string{"assignStatus", "profile", "broker"} {

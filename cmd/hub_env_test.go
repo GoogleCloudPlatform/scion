@@ -35,7 +35,7 @@ type envTestState struct {
 	envProjectScope string
 	envBrokerScope  string
 	envScope        string
-	envOutputJSON   bool
+	outputJSONFlag  bool
 }
 
 func saveEnvTestState() envTestState {
@@ -45,7 +45,7 @@ func saveEnvTestState() envTestState {
 		envProjectScope: envProjectScope,
 		envBrokerScope:  envBrokerScope,
 		envScope:        envScope,
-		envOutputJSON:   envOutputJSON,
+		outputJSONFlag:  outputJSONFlag,
 	}
 }
 
@@ -55,7 +55,7 @@ func (s envTestState) restore() {
 	envProjectScope = s.envProjectScope
 	envBrokerScope = s.envBrokerScope
 	envScope = s.envScope
-	envOutputJSON = s.envOutputJSON
+	outputJSONFlag = s.outputJSONFlag
 }
 
 // setupEnvProject creates a project directory with settings pointing to the given hub endpoint.
@@ -123,7 +123,7 @@ func TestHubEnvListCmd_Flags(t *testing.T) {
 	// Verify required flags are present on the list command.
 	assert.NotNil(t, hubEnvListCmd.Flags().Lookup("project"), "list command should have --project flag")
 	assert.NotNil(t, hubEnvListCmd.Flags().Lookup("broker"), "list command should have --broker flag")
-	assert.NotNil(t, hubEnvListCmd.Flags().Lookup("json"), "list command should have --json flag")
+	assert.NotNil(t, hubEnvListCmd.InheritedFlags().Lookup("json"), "list command should inherit --json flag")
 }
 
 func TestHubEnvListCmd_NoArgs(t *testing.T) {
@@ -150,7 +150,7 @@ func TestRunEnvList_WithResults(t *testing.T) {
 	projectDir := setupEnvProject(t, tmpHome, server.URL)
 	projectPath = projectDir
 
-	envOutputJSON = false
+	outputJSONFlag = false
 	envProjectScope = ""
 	envBrokerScope = ""
 
@@ -172,7 +172,7 @@ func TestRunEnvList_Empty(t *testing.T) {
 	projectDir := setupEnvProject(t, tmpHome, server.URL)
 	projectPath = projectDir
 
-	envOutputJSON = false
+	outputJSONFlag = false
 	envProjectScope = ""
 	envBrokerScope = ""
 
@@ -198,7 +198,7 @@ func TestRunEnvList_JSON(t *testing.T) {
 	projectDir := setupEnvProject(t, tmpHome, server.URL)
 	projectPath = projectDir
 
-	envOutputJSON = true
+	outputJSONFlag = true
 	envProjectScope = ""
 	envBrokerScope = ""
 
@@ -312,7 +312,7 @@ func TestRunEnvList_BareProjectFlag(t *testing.T) {
 	projectPath = ""
 	t.Chdir(filepath.Dir(projectDir))
 
-	envOutputJSON = false
+	outputJSONFlag = false
 	envBrokerScope = ""
 	envProjectScope = scopeInferSentinel
 
@@ -352,7 +352,7 @@ func TestRunEnvList_ProjectByName(t *testing.T) {
 	projectDir := setupEnvProject(t, tmpHome, server.URL)
 	projectPath = projectDir
 
-	envOutputJSON = false
+	outputJSONFlag = false
 	envBrokerScope = ""
 	envProjectScope = "hub-local"
 

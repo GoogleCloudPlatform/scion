@@ -103,7 +103,6 @@ the calling agent.`,
 	cmd.Flags().Bool("mine", false, "List only proposals submitted by the calling agent (agent mode)")
 	cmd.Flags().Int("limit", 0, "Maximum number of proposals to return")
 	cmd.Flags().String("cursor", "", "Pagination cursor from a previous list call")
-	cmd.Flags().Bool("json", false, "Output in JSON format")
 	return cmd
 }
 
@@ -115,7 +114,6 @@ func newRuleProposalsShowCmd() *cobra.Command {
 		Args:    cobra.ExactArgs(1),
 		RunE:    runRuleProposalsShow,
 	}
-	cmd.Flags().Bool("json", false, "Output in JSON format")
 	return cmd
 }
 
@@ -134,7 +132,6 @@ required so approval binds the exact reviewed content.`,
 	}
 	cmd.Flags().String("content-digest", "", "Expected SHA-256 content digest of the proposal being approved")
 	cmd.Flags().Int64("base-revision", 0, "Expected target base revision (for existing-target proposals)")
-	cmd.Flags().Bool("json", false, "Output in JSON format")
 	return cmd
 }
 
@@ -146,7 +143,6 @@ func newRuleProposalsRejectCmd() *cobra.Command {
 		RunE:  runRuleProposalsReject,
 	}
 	cmd.Flags().String("reason", "", "Optional reason for rejecting the proposal")
-	cmd.Flags().Bool("json", false, "Output in JSON format")
 	return cmd
 }
 
@@ -158,7 +154,6 @@ func newRuleProposalsWithdrawCmd() *cobra.Command {
 		RunE:  runRuleProposalsWithdraw,
 	}
 	cmd.Flags().String("reason", "", "Optional reason for withdrawing the proposal")
-	cmd.Flags().Bool("json", false, "Output in JSON format")
 	return cmd
 }
 
@@ -290,12 +285,6 @@ func runRuleProposalsList(cmd *cobra.Command, _ []string) error {
 	if mineFlag && resolveMode() != ModeAgent {
 		return newUsageError("--mine is only available in agent mode (agent callers are automatically scoped to their own proposals)")
 	}
-
-	prevTriggerJSON := triggerOutputJSON
-	if wantJSON {
-		triggerOutputJSON = true
-	}
-	defer func() { triggerOutputJSON = prevTriggerJSON }()
 
 	hubCtx, projectID, ctx, cancel, err := ruleProposalsHubContextFn()
 	if err != nil {
@@ -460,12 +449,6 @@ func runRuleProposalsShow(cmd *cobra.Command, args []string) error {
 	}
 	wantJSON := ruleProposalsWantJSON(cmd)
 
-	prevTriggerJSON := triggerOutputJSON
-	if wantJSON {
-		triggerOutputJSON = true
-	}
-	defer func() { triggerOutputJSON = prevTriggerJSON }()
-
 	hubCtx, projectID, ctx, cancel, err := ruleProposalsHubContextFn()
 	if err != nil {
 		return err
@@ -554,12 +537,6 @@ func runRuleProposalsApprove(cmd *cobra.Command, args []string) error {
 	baseRevChanged := cmd.Flags().Changed("base-revision")
 	wantJSON := ruleProposalsWantJSON(cmd)
 
-	prevTriggerJSON := triggerOutputJSON
-	if wantJSON {
-		triggerOutputJSON = true
-	}
-	defer func() { triggerOutputJSON = prevTriggerJSON }()
-
 	hubCtx, projectID, ctx, cancel, err := ruleProposalsHubContextFn()
 	if err != nil {
 		return err
@@ -605,12 +582,6 @@ func runRuleProposalsReject(cmd *cobra.Command, args []string) error {
 	reason, _ := cmd.Flags().GetString("reason")
 	wantJSON := ruleProposalsWantJSON(cmd)
 
-	prevTriggerJSON := triggerOutputJSON
-	if wantJSON {
-		triggerOutputJSON = true
-	}
-	defer func() { triggerOutputJSON = prevTriggerJSON }()
-
 	hubCtx, projectID, ctx, cancel, err := ruleProposalsHubContextFn()
 	if err != nil {
 		return err
@@ -645,12 +616,6 @@ func runRuleProposalsWithdraw(cmd *cobra.Command, args []string) error {
 	}
 	reason, _ := cmd.Flags().GetString("reason")
 	wantJSON := ruleProposalsWantJSON(cmd)
-
-	prevTriggerJSON := triggerOutputJSON
-	if wantJSON {
-		triggerOutputJSON = true
-	}
-	defer func() { triggerOutputJSON = prevTriggerJSON }()
 
 	hubCtx, projectID, ctx, cancel, err := ruleProposalsHubContextFn()
 	if err != nil {

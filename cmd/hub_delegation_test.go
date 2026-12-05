@@ -43,7 +43,7 @@ func resetDelegationFlags(t *testing.T) {
 		delegationPermissions, delegationBoundary, delegationBoundaryPrj = nil, "project", ""
 		delegationExpires, delegationName, delegationPurpose = "", "", ""
 		delegationLabels, delegationMaxCredTTL, delegationCredential = nil, 0, ""
-		delegationMine, delegationJSON = false, false
+		delegationMine, outputJSONFlag = false, false
 		autoConfirm, nonInteractive = false, false
 	}
 	reset()

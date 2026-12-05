@@ -32,7 +32,6 @@ import (
 
 var (
 	convDeleteYes  bool
-	convDeleteJSON bool
 	convDeleteBulk conversationBulkFlags
 
 	// conversationDeleteIsTerminal reports whether stdin is an interactive TTY.
@@ -71,7 +70,6 @@ Examples:
 func init() {
 	conversationCmd.AddCommand(conversationDeleteCmd)
 	conversationDeleteCmd.Flags().BoolVarP(&convDeleteYes, "yes", "y", false, "Skip confirmation prompt")
-	conversationDeleteCmd.Flags().BoolVar(&convDeleteJSON, "json", false, "Output in JSON format")
 	registerBulkFlags(conversationDeleteCmd, &convDeleteBulk, true)
 }
 
@@ -87,9 +85,6 @@ type conversationDeleteJSONResult struct {
 }
 
 func runConversationDelete(cmd *cobra.Command, args []string) error {
-	if convDeleteJSON {
-		outputFormat = "json"
-	}
 
 	bulkMode := hasBulkModeFlag(cmd)
 	if bulkMode && len(args) > 0 {

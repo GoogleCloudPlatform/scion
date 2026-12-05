@@ -76,12 +76,10 @@ var (
 	triggerHistoryLimit   int
 	triggerHistoryCursor  string
 	triggerHistoryVerbose bool
-
-	triggerOutputJSON bool
 )
 
 func isTriggerJSONOutput() bool {
-	return isJSONOutput() || triggerOutputJSON
+	return isJSONOutput()
 }
 
 func outputTriggerJSON(v any) error {
@@ -1246,7 +1244,6 @@ func triggerStatusLabel(status, reason string) string {
 
 func init() {
 	rootCmd.AddCommand(triggerCmd)
-	triggerCmd.PersistentFlags().BoolVar(&triggerOutputJSON, "json", false, "Output in JSON format")
 
 	triggerCmd.AddCommand(triggerCreateCmd)
 	triggerCmd.AddCommand(triggerGetCmd)

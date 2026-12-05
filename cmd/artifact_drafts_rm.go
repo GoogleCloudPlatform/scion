@@ -27,8 +27,7 @@ import (
 )
 
 var (
-	artifactDraftsRmRev  int
-	artifactDraftsRmJSON bool
+	artifactDraftsRmRev int
 )
 
 var artifactDraftsRmCmd = &cobra.Command{
@@ -56,14 +55,13 @@ Examples:
 			Ref:    args[0],
 			Rev:    artifactDraftsRmRev,
 			RevSet: cmd.Flags().Changed("rev"),
-			JSON:   artifactDraftsRmJSON || isJSONOutput(),
+			JSON:   isJSONOutput(),
 		})
 	},
 }
 
 func init() {
 	artifactDraftsRmCmd.Flags().IntVar(&artifactDraftsRmRev, "rev", 0, "Delete only if the stored draft revision equals this positive integer")
-	artifactDraftsRmCmd.Flags().BoolVar(&artifactDraftsRmJSON, "json", false, "Print the result as JSON")
 	artifactDraftsCmd.AddCommand(artifactDraftsRmCmd)
 }
 

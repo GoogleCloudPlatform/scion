@@ -58,7 +58,7 @@ func TestMessagesAndConversationJSON_NoLegacyGroveKey(t *testing.T) {
 
 	t.Run("scion messages --json", func(t *testing.T) {
 		origProjectPath := projectPath
-		origJSON := messagesJSON
+		origJSON := outputJSONFlag
 		origIncludeRead := messagesIncludeRead
 		origLimit := messagesLimit
 		origAll := messagesAll
@@ -66,7 +66,7 @@ func TestMessagesAndConversationJSON_NoLegacyGroveKey(t *testing.T) {
 		origFormat := outputFormat
 		t.Cleanup(func() {
 			projectPath = origProjectPath
-			messagesJSON = origJSON
+			outputJSONFlag = origJSON
 			messagesIncludeRead = origIncludeRead
 			messagesLimit = origLimit
 			messagesAll = origAll
@@ -91,7 +91,7 @@ func TestMessagesAndConversationJSON_NoLegacyGroveKey(t *testing.T) {
 		t.Setenv("HOME", tmpHome)
 		projectDir := setupConversationCreateProject(t, tmpHome, server.URL, "")
 		projectPath = projectDir
-		messagesJSON = true
+		outputJSONFlag = true
 		messagesIncludeRead = true
 		messagesLimit = 50
 		messagesAll = false
@@ -108,11 +108,11 @@ func TestMessagesAndConversationJSON_NoLegacyGroveKey(t *testing.T) {
 
 	t.Run("scion conversation messages --json", func(t *testing.T) {
 		origProjectPath := projectPath
-		origJSON := convMsgJSON
+		origJSON := outputJSONFlag
 		origFormat := outputFormat
 		t.Cleanup(func() {
 			projectPath = origProjectPath
-			convMsgJSON = origJSON
+			outputJSONFlag = origJSON
 			outputFormat = origFormat
 		})
 
@@ -133,7 +133,7 @@ func TestMessagesAndConversationJSON_NoLegacyGroveKey(t *testing.T) {
 		t.Setenv("HOME", tmpHome)
 		projectDir := setupConversationCreateProject(t, tmpHome, server.URL, "")
 		projectPath = projectDir
-		convMsgJSON = true
+		outputJSONFlag = true
 
 		cmd := &cobra.Command{}
 		cmd.SetContext(context.Background())
@@ -147,11 +147,11 @@ func TestMessagesAndConversationJSON_NoLegacyGroveKey(t *testing.T) {
 
 	t.Run("scion conversation get-message --json", func(t *testing.T) {
 		origProjectPath := projectPath
-		origJSON := convGetMessageJSON
+		origJSON := outputJSONFlag
 		origFormat := outputFormat
 		t.Cleanup(func() {
 			projectPath = origProjectPath
-			convGetMessageJSON = origJSON
+			outputJSONFlag = origJSON
 			outputFormat = origFormat
 		})
 
@@ -170,7 +170,7 @@ func TestMessagesAndConversationJSON_NoLegacyGroveKey(t *testing.T) {
 		t.Setenv("HOME", tmpHome)
 		projectDir := setupConversationCreateProject(t, tmpHome, server.URL, "")
 		projectPath = projectDir
-		convGetMessageJSON = true
+		outputJSONFlag = true
 
 		cmd := &cobra.Command{}
 		cmd.SetContext(context.Background())
@@ -184,12 +184,12 @@ func TestMessagesAndConversationJSON_NoLegacyGroveKey(t *testing.T) {
 
 	t.Run("scion conversation catch-up --json", func(t *testing.T) {
 		origProjectPath := projectPath
-		origJSON := convCatchUpJSON
+		origJSON := outputJSONFlag
 		origSince := convCatchUpSince
 		origFormat := outputFormat
 		t.Cleanup(func() {
 			projectPath = origProjectPath
-			convCatchUpJSON = origJSON
+			outputJSONFlag = origJSON
 			convCatchUpSince = origSince
 			outputFormat = origFormat
 		})
@@ -211,7 +211,7 @@ func TestMessagesAndConversationJSON_NoLegacyGroveKey(t *testing.T) {
 		t.Setenv("HOME", tmpHome)
 		projectDir := setupConversationCreateProject(t, tmpHome, server.URL, "")
 		projectPath = projectDir
-		convCatchUpJSON = true
+		outputJSONFlag = true
 		convCatchUpSince = "1h"
 
 		cmd := &cobra.Command{}

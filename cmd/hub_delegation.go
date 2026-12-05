@@ -126,7 +126,6 @@ var (
 	delegationMaxCredTTL  time.Duration
 	delegationCredential  string
 	delegationMine        bool
-	delegationJSON        bool
 )
 
 func init() {
@@ -148,9 +147,6 @@ func init() {
 	hubDelegationRevokeAllCmd.Flags().BoolVar(&delegationMine, "mine", false, "Revoke every grant you issued")
 	hubDelegationRevokeAllCmd.Flags().BoolVarP(&autoConfirm, "yes", "y", false, "Answer Yes to the confirmation prompt (required to confirm when stdin is not a terminal)")
 	hubDelegationRevokeAllCmd.Flags().BoolVar(&nonInteractive, "non-interactive", false, "Non-interactive mode: implies --yes (answers Yes to every confirmation), errors on ambiguous prompts")
-	for _, c := range []*cobra.Command{hubDelegationCreateCmd, hubDelegationListCmd, hubDelegationGetCmd, hubDelegationRevokeAllCmd} {
-		c.Flags().BoolVar(&delegationJSON, "json", false, "Print the Hub's answer as JSON")
-	}
 }
 
 // hubDelegationClientFn returns the Hub client of the delegation commands.
@@ -275,7 +271,7 @@ func runHubDelegationCreate(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("failed to create the grant: %w", err)
 	}
-	if delegationJSON {
+	if isJSONOutput() {
 		return writeJSONTo(cmd.OutOrStdout(), g)
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Created grant %s for agent %s\n", g.ID, g.AgentID)
@@ -330,7 +326,7 @@ func runHubDelegationList(cmd *cobra.Command, args []string) error {
 		}
 	}
 	out := cmd.OutOrStdout()
-	if delegationJSON {
+	if isJSONOutput() {
 		return writeJSONTo(out, resp)
 	}
 	if len(resp.Delegations) == 0 {
@@ -364,7 +360,7 @@ func runHubDelegationGet(cmd *cobra.Command, args []string) error {
 		}
 		return fmt.Errorf("failed to read grant %s: %w", args[1], err)
 	}
-	if delegationJSON {
+	if isJSONOutput() {
 		return writeJSONTo(cmd.OutOrStdout(), g)
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Grant %s for agent %s\n", g.ID, g.AgentID)
@@ -430,7 +426,7 @@ func runHubDelegationRevokeAll(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to revoke grants: %w", err)
 	}
 	out := cmd.OutOrStdout()
-	if delegationJSON {
+	if isJSONOutput() {
 		return writeJSONTo(out, resp)
 	}
 	_, _ = fmt.Fprintf(out, "Revoked %d grant(s).\n", len(resp.Revoked))

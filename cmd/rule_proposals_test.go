@@ -52,7 +52,7 @@ func installRuleProposalsTestHub(t *testing.T, handler http.HandlerFunc, credKin
 	t.Cleanup(func() {
 		ruleProposalsHubContextFn = origProp
 		triggerHubContextFn = origTrig
-		triggerOutputJSON = false
+		outputJSONFlag = false
 		outputFormat = ""
 	})
 }
@@ -129,9 +129,12 @@ func TestRuleProposalsCLI_ListTableAndJSON(t *testing.T) {
 	})
 
 	t.Run("json output with status all", func(t *testing.T) {
+		origJSON := outputJSONFlag
+		outputJSONFlag = true
+		t.Cleanup(func() { outputJSONFlag = origJSON })
+
 		cmd := newRuleProposalsListCmd()
 		require.NoError(t, cmd.Flags().Set("status", "all"))
-		require.NoError(t, cmd.Flags().Set("json", "true"))
 
 		out := captureStdout(t, func() {
 			require.NoError(t, runRuleProposalsList(cmd, nil))
@@ -313,9 +316,11 @@ func TestRuleProposalsCLI_Approve(t *testing.T) {
 	t.Run("json without digest fails even when both TTYs with zero calls", func(t *testing.T) {
 		getCalls, approveCalls = 0, 0
 		withTTY(t, true, true, "y\n")
+		origJSON := outputJSONFlag
+		outputJSONFlag = true
+		t.Cleanup(func() { outputJSONFlag = origJSON })
 
 		cmd := newRuleProposalsApproveCmd()
-		require.NoError(t, cmd.Flags().Set("json", "true"))
 		err := runRuleProposalsApprove(cmd, []string{"prop-1"})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "--content-digest")
@@ -510,7 +515,7 @@ func TestTriggerCLI_Proposal202Messaging(t *testing.T) {
 		triggerWebhookRef = webhookUUID
 		triggerAgent = "lead"
 		triggerMessage = "hello"
-		triggerOutputJSON = true
+		outputJSONFlag = true
 
 		out := captureStdout(t, func() {
 			require.NoError(t, runTriggerCreate(nil, nil))
@@ -536,7 +541,7 @@ func TestTriggerCLI_Proposal202Messaging(t *testing.T) {
 	})
 
 	t.Run("trigger pause 202", func(t *testing.T) {
-		triggerOutputJSON = false
+		outputJSONFlag = false
 		out := captureStdout(t, func() {
 			require.NoError(t, runTriggerPause(nil, []string{trigUUID}))
 		})
@@ -544,7 +549,7 @@ func TestTriggerCLI_Proposal202Messaging(t *testing.T) {
 	})
 
 	t.Run("trigger resume 202", func(t *testing.T) {
-		triggerOutputJSON = false
+		outputJSONFlag = false
 		out := captureStdout(t, func() {
 			require.NoError(t, runTriggerResume(nil, []string{trigUUID}))
 		})
@@ -552,7 +557,7 @@ func TestTriggerCLI_Proposal202Messaging(t *testing.T) {
 	})
 
 	t.Run("trigger delete 202", func(t *testing.T) {
-		triggerOutputJSON = false
+		outputJSONFlag = false
 		out := captureStdout(t, func() {
 			require.NoError(t, runTriggerDelete(nil, []string{trigUUID}))
 		})

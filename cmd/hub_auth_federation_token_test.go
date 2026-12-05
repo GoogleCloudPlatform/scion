@@ -82,7 +82,7 @@ func TestHubAuthFederationTokenCommand_WiringAndMode(t *testing.T) {
 	flag := c.Flags().Lookup("audience")
 	require.NotNil(t, flag)
 	assert.Equal(t, []string{"true"}, flag.Annotations[cobra.BashCompOneRequiredFlag], "--audience is required")
-	require.NotNil(t, c.Flags().Lookup("json"))
+	require.NotNil(t, c.InheritedFlags().Lookup("json"))
 
 	assert.False(t, agentAllowed["hub.auth.federation-token"], "agentAllowed must NOT contain hub.auth.federation-token")
 	assert.False(t, agentAllowed["hub.auth"], "agentAllowed must NOT contain hub.auth")

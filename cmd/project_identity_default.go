@@ -47,7 +47,6 @@ const identityDefaultRolesHint = "Changing a project's default GCP identity need
 var (
 	identityDefaultProfile string
 	identityDefaultBroker  string
-	identityDefaultJSON    bool
 )
 
 // resolveProjectForIdentityDefault is a variable so tests can point the
@@ -138,9 +137,6 @@ func init() {
 	projectIdentityDefaultCmd.AddCommand(projectIdentityDefaultSetCmd)
 	projectIdentityDefaultCmd.AddCommand(projectIdentityDefaultUnsetCmd)
 
-	for _, c := range []*cobra.Command{projectIdentityDefaultShowCmd, projectIdentityDefaultSetCmd, projectIdentityDefaultUnsetCmd} {
-		c.Flags().BoolVar(&identityDefaultJSON, "json", false, "Output in JSON format")
-	}
 	projectIdentityDefaultSetCmd.Flags().StringVar(&identityDefaultBroker, "broker", "", "Flat Runtime Broker (name, slug, or ID) whose default account to set")
 	projectIdentityDefaultUnsetCmd.Flags().StringVar(&identityDefaultBroker, "broker", "", "Flat Runtime Broker (name, slug, or ID) whose default account to remove")
 	projectIdentityDefaultSetCmd.Flags().StringVar(&identityDefaultProfile, "profile", "", "Broker profile whose default account to set")
@@ -168,7 +164,7 @@ type identityDefaultLadder struct {
 }
 
 func identityDefaultsOutputJSON() bool {
-	return identityDefaultJSON || isJSONOutput()
+	return isJSONOutput()
 }
 
 func runIdentityDefaultShow(cmd *cobra.Command, args []string) error {

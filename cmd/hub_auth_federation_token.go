@@ -28,7 +28,6 @@ import (
 
 var (
 	hubAuthFederationTokenAudience string
-	hubAuthFederationTokenJSON     bool
 )
 
 // hubAuthFederationTokenCmd obtains a user access credential for a peer
@@ -63,14 +62,13 @@ Example:
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		return runHubAuthFederationToken(ctx, client.Auth(), hubAuthFederationTokenAudience, hubAuthFederationTokenJSON, cmd.OutOrStdout())
+		return runHubAuthFederationToken(ctx, client.Auth(), hubAuthFederationTokenAudience, isJSONOutput(), cmd.OutOrStdout())
 	},
 }
 
 func init() {
 	hubAuthCmd.AddCommand(hubAuthFederationTokenCmd)
 	hubAuthFederationTokenCmd.Flags().StringVar(&hubAuthFederationTokenAudience, "audience", "", "Issuer URL of the peer hub the credential is for (required)")
-	hubAuthFederationTokenCmd.Flags().BoolVar(&hubAuthFederationTokenJSON, "json", false, "Output the credential and its expiry as JSON")
 	_ = hubAuthFederationTokenCmd.MarkFlagRequired("audience")
 }
 

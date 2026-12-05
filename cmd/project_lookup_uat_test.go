@@ -271,9 +271,9 @@ func TestRunHubProjectsDelete_UATHint(t *testing.T) {
 // access token an empty list gives the scoped-token hint, the same whether
 // or not the project exists.
 func TestRunProjectHealth_UATHint(t *testing.T) {
-	origAll, origJSON, origFormat := projectHealthAll, projectHealthJSON, outputFormat
-	t.Cleanup(func() { projectHealthAll, projectHealthJSON, outputFormat = origAll, origJSON, origFormat })
-	projectHealthAll, projectHealthJSON = false, false
+	origAll, origJSON, origFormat := projectHealthAll, outputJSONFlag, outputFormat
+	t.Cleanup(func() { projectHealthAll, outputJSONFlag, outputFormat = origAll, origJSON, origFormat })
+	projectHealthAll, outputJSONFlag = false, false
 	for _, ref := range []string{uatLookupProjectSlug, uatLookupProjectName, uatLookupProjectID} {
 		t.Run(ref, func(t *testing.T) {
 			msgs := map[string]string{}

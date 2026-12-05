@@ -175,9 +175,9 @@ func TestSendMessage_WarnsOnTruncatedConvRefInBody(t *testing.T) {
 func TestConversationMessages_ChronologicalOrderAndFullFlag(t *testing.T) {
 	orig := saveConversationListTestState()
 	defer orig.restore()
-	origMsgJSON := convMsgJSON
+	origMsgJSON := outputJSONFlag
 	defer func() {
-		convMsgJSON = origMsgJSON
+		outputJSONFlag = origMsgJSON
 		if f := conversationMessagesCmd.Flags().Lookup("full"); f != nil {
 			_ = f.Value.Set("false")
 		}
@@ -222,7 +222,7 @@ func TestConversationMessages_ChronologicalOrderAndFullFlag(t *testing.T) {
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
 	projectPath = setupProjectWithoutHubEnabled(t, tmpHome)
-	convMsgJSON = false
+	outputJSONFlag = false
 	outputFormat = ""
 
 	fullFlag := conversationMessagesCmd.Flags().Lookup("full")
@@ -259,9 +259,9 @@ func TestConversationMessages_ChronologicalOrderAndFullFlag(t *testing.T) {
 func TestConversationCatchUp_ChronologicalOrderAndFullFlag(t *testing.T) {
 	orig := saveConversationListTestState()
 	defer orig.restore()
-	origCatchUpJSON, origCatchUpSince := convCatchUpJSON, convCatchUpSince
+	origCatchUpJSON, origCatchUpSince := outputJSONFlag, convCatchUpSince
 	defer func() {
-		convCatchUpJSON, convCatchUpSince = origCatchUpJSON, origCatchUpSince
+		outputJSONFlag, convCatchUpSince = origCatchUpJSON, origCatchUpSince
 		if f := conversationCatchUpCmd.Flags().Lookup("full"); f != nil {
 			_ = f.Value.Set("false")
 		}
@@ -293,7 +293,7 @@ func TestConversationCatchUp_ChronologicalOrderAndFullFlag(t *testing.T) {
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
 	projectPath = setupProjectWithoutHubEnabled(t, tmpHome)
-	convCatchUpJSON = false
+	outputJSONFlag = false
 	convCatchUpSince = "1h"
 	outputFormat = ""
 

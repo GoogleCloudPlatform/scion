@@ -848,6 +848,7 @@ func setupNoProjectPreRun(t *testing.T) {
 	origNonInteractive := nonInteractive
 	origAutoConfirm := autoConfirm
 	origOutputFormat := outputFormat
+	origOutputJSONFlag := outputJSONFlag
 	origProfile := profile
 	origAutoHelp := autoHelp
 	t.Cleanup(func() {
@@ -856,6 +857,7 @@ func setupNoProjectPreRun(t *testing.T) {
 		nonInteractive = origNonInteractive
 		autoConfirm = origAutoConfirm
 		outputFormat = origOutputFormat
+		outputJSONFlag = origOutputJSONFlag
 		profile = origProfile
 		autoHelp = origAutoHelp
 	})

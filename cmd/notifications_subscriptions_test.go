@@ -116,11 +116,11 @@ func isolateSubscriptionsCLIState(t *testing.T) string {
 
 	origHubEndpoint, origHubSource := hubEndpoint, hubSource
 	origProjectSource, origContextSlug := projectSource, contextProjectSlug
-	origSubsJSON := subscriptionsJSON
+	origSubsJSON := outputJSONFlag
 	t.Cleanup(func() {
 		hubEndpoint, hubSource = origHubEndpoint, origHubSource
 		projectSource, contextProjectSlug = origProjectSource, origContextSlug
-		subscriptionsJSON = origSubsJSON
+		outputJSONFlag = origSubsJSON
 		if f := notificationsSubscriptionsCmd.Flags().Lookup("all"); f != nil {
 			_ = f.Value.Set("false")
 			f.Changed = false
@@ -150,7 +150,7 @@ func isolateSubscriptionsCLIState(t *testing.T) string {
 	projectPath, projectSource, contextProjectSlug = "", "", ""
 	globalMode = false
 	outputFormat = ""
-	subscriptionsJSON = false
+	outputJSONFlag = false
 
 	cwd, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
@@ -175,7 +175,7 @@ func executeSubscriptionsCLI(t *testing.T, args ...string) (stdout, stderr strin
 	globalMode = false
 	hubEndpoint, hubSource = "", ""
 	outputFormat = ""
-	subscriptionsJSON = false
+	outputJSONFlag = false
 
 	var outBuf, errBuf bytes.Buffer
 	rootCmd.SetOut(&outBuf)

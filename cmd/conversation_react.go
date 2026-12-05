@@ -27,7 +27,6 @@ import (
 
 var (
 	convReactRemove bool
-	convReactJSON   bool
 )
 
 var conversationReactCmd = &cobra.Command{
@@ -52,14 +51,10 @@ Examples:
 
 func init() {
 	conversationReactCmd.Flags().BoolVar(&convReactRemove, "remove", false, "Remove your reaction instead of adding it")
-	conversationReactCmd.Flags().BoolVar(&convReactJSON, "json", false, "Output in JSON format")
 	conversationCmd.AddCommand(conversationReactCmd)
 }
 
 func runConversationReact(cmd *cobra.Command, args []string) error {
-	if convReactJSON {
-		outputFormat = "json"
-	}
 
 	settings, client, err := requireHubClient()
 	if err != nil {

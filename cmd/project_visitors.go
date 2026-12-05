@@ -40,7 +40,6 @@ var (
 	projectVisitorsEmail   string
 	projectVisitorsDomain  string
 	projectVisitorsExpires string
-	projectVisitorsJSON    bool
 )
 
 // projectVisitorsCmd is the parent command for project visitor grants.
@@ -406,7 +405,7 @@ func formatVisitorExpiry(t *time.Time) string {
 // projectVisitorsWantJSON reports whether the command prints JSON: --json
 // on the command, or the global --format json.
 func projectVisitorsWantJSON() bool {
-	return projectVisitorsJSON || isJSONOutput()
+	return isJSONOutput()
 }
 
 func writeProjectVisitorsJSON(v interface{}) error {
@@ -437,7 +436,4 @@ func init() {
 	projectVisitorsExtendCmd.Flags().StringVar(&projectVisitorsIssuer, "issuer", "", "Issuer URL, when the email is a visitor from more than one issuer")
 	projectVisitorsExtendCmd.Flags().StringVar(&projectVisitorsExpires, "expires", "", "New expiry: "+expiryAcceptedForms)
 
-	for _, c := range []*cobra.Command{projectVisitorsListCmd, projectVisitorsAddCmd, projectVisitorsExtendCmd} {
-		c.Flags().BoolVar(&projectVisitorsJSON, "json", false, "Output in JSON format")
-	}
 }

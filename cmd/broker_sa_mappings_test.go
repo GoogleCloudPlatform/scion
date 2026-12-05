@@ -203,8 +203,8 @@ func TestProjectServiceAccountCommands_WarningsOnStderr(t *testing.T) {
 	client, err := hubclient.New(srv.URL)
 	require.NoError(t, err)
 
-	prevResolve, prevFormat, prevListJSON := resolveProjectForSA, outputFormat, saOutputJSON
-	t.Cleanup(func() { resolveProjectForSA, outputFormat, saOutputJSON = prevResolve, prevFormat, prevListJSON })
+	prevResolve, prevFormat, prevListJSON := resolveProjectForSA, outputFormat, outputJSONFlag
+	t.Cleanup(func() { resolveProjectForSA, outputFormat, outputJSONFlag = prevResolve, prevFormat, prevListJSON })
 	resolveProjectForSA = func() (hubclient.Client, string, error) { return client, "proj-1", nil }
 
 	cases := []struct {
@@ -215,7 +215,7 @@ func TestProjectServiceAccountCommands_WarningsOnStderr(t *testing.T) {
 		{"add", func() error { return runSAAdd(nil, []string{"a@p.iam.gserviceaccount.com"}) }, func(b bool) { outputFormat = map[bool]string{true: "json", false: ""}[b] }},
 		{"mint", func() error { return runSAMint(nil, nil) }, func(b bool) { outputFormat = map[bool]string{true: "json", false: ""}[b] }},
 		{"verify", func() error { return runSAVerify(nil, []string{"sa-1"}) }, func(b bool) { outputFormat = map[bool]string{true: "json", false: ""}[b] }},
-		{"list", func() error { return runSAList(nil, nil) }, func(b bool) { saOutputJSON = b }},
+		{"list", func() error { return runSAList(nil, nil) }, func(b bool) { outputJSONFlag = b }},
 	}
 	for _, tc := range cases {
 		for _, asJSON := range []bool{false, true} {

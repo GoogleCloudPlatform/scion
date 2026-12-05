@@ -392,7 +392,6 @@ var (
 	hubProfileAddDelegations []string
 	hubProfileAddReplace     bool
 	hubProfileRemoveCache    bool
-	hubProfileJSON           bool
 )
 
 func init() {
@@ -420,8 +419,6 @@ func init() {
 	f.BoolVar(&hubProfileAddReplace, "replace", false, "Replace an existing profile of the same name")
 	_ = hubProfileAddCmd.MarkFlagRequired("endpoint")
 
-	hubProfileListCmd.Flags().BoolVar(&hubProfileJSON, "json", false, "Output in JSON format")
-	hubProfileShowCmd.Flags().BoolVar(&hubProfileJSON, "json", false, "Output in JSON format")
 	hubProfileRemoveCmd.Flags().BoolVar(&hubProfileRemoveCache, "remove-cache", false, "Also delete the profile's cached runs")
 }
 
@@ -484,7 +481,7 @@ func runHubProfileList(cmd *cobra.Command, _ []string) error {
 		}
 		profiles = append(profiles, p)
 	}
-	if hubProfileJSON {
+	if isJSONOutput() {
 		if profiles == nil {
 			profiles = []*hubprofile.Profile{}
 		}
@@ -522,7 +519,7 @@ func runHubProfileShow(cmd *cobra.Command, args []string) error {
 		runs = []string{}
 	}
 	out := cmd.OutOrStdout()
-	if hubProfileJSON {
+	if isJSONOutput() {
 		return writeJSONTo(out, map[string]any{"profile": p, "runs": runs})
 	}
 	_, _ = fmt.Fprintf(out, "Profile:            %s\n", p.Name)

@@ -34,7 +34,6 @@ import (
 var (
 	artifactDraftsPullOut   string
 	artifactDraftsPullForce bool
-	artifactDraftsPullJSON  bool
 )
 
 var artifactDraftsPullCmd = &cobra.Command{
@@ -64,7 +63,7 @@ Examples:
 			Ref:   args[0],
 			Out:   artifactDraftsPullOut,
 			Force: artifactDraftsPullForce,
-			JSON:  artifactDraftsPullJSON || isJSONOutput(),
+			JSON:  isJSONOutput(),
 		})
 	},
 }
@@ -72,7 +71,6 @@ Examples:
 func init() {
 	artifactDraftsPullCmd.Flags().StringVar(&artifactDraftsPullOut, "out", "", "Output file path or directory (default: safe file name from entry in current directory)")
 	artifactDraftsPullCmd.Flags().BoolVar(&artifactDraftsPullForce, "force", false, "Overwrite the destination file if it already exists")
-	artifactDraftsPullCmd.Flags().BoolVar(&artifactDraftsPullJSON, "json", false, "Print pull metadata as JSON")
 	artifactDraftsCmd.AddCommand(artifactDraftsPullCmd)
 }
 

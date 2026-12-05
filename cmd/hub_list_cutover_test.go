@@ -157,9 +157,9 @@ func TestHubStatus_RedactsEndpointCredentials(t *testing.T) {
 	} {
 		t.Run(tc.shown, func(t *testing.T) {
 			setupContextTest(t)
-			origFormat, origJSON := outputFormat, hubOutputJSON
-			t.Cleanup(func() { outputFormat, hubOutputJSON = origFormat, origJSON })
-			hubOutputJSON = false
+			origFormat, origJSON := outputFormat, outputJSONFlag
+			t.Cleanup(func() { outputFormat, outputJSONFlag = origFormat, origJSON })
+			outputJSONFlag = false
 			t.Setenv("SCION_HUB_ENDPOINT", "http://"+tc.userInfo+"@"+hostPort)
 			redacted := "http://" + tc.shown + "@" + hostPort
 			status := findCommand(t, "hub", "status")

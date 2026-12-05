@@ -58,6 +58,5 @@ Requires project owner/admin or Hub admin permissions (human mode only).`,
 		},
 	}
 
-	cmd.Flags().Bool("json", false, "Output in JSON format")
 	return cmd
 }

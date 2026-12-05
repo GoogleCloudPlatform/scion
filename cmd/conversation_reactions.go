@@ -29,8 +29,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-var convReactionsJSON bool
-
 var conversationReactionsCmd = &cobra.Command{
 	Use:   "reactions <ref> <msg-id>",
 	Short: "Show all reactions and reacting actors on a conversation message",
@@ -48,14 +46,10 @@ Examples:
 }
 
 func init() {
-	conversationReactionsCmd.Flags().BoolVar(&convReactionsJSON, "json", false, "Output in JSON format")
 	conversationCmd.AddCommand(conversationReactionsCmd)
 }
 
 func runConversationReactions(cmd *cobra.Command, args []string) error {
-	if convReactionsJSON {
-		outputFormat = "json"
-	}
 
 	settings, client, err := requireHubClient()
 	if err != nil {

@@ -36,7 +36,6 @@ var (
 	migrateKeepSource         bool
 	migrateBatchSize          int
 	migrateIgnoreSourceTables []string
-	migrateJSON               bool
 	migrateSourceRunningOK    bool
 )
 
@@ -100,7 +99,6 @@ func init() {
 	serverMigrateCmd.Flags().BoolVar(&migrateDropSource, "drop-source", false, "Delete the source SQLite file after a successful migration (explicit cutover)")
 	serverMigrateCmd.Flags().IntVar(&migrateBatchSize, "batch-size", 0, "Max rows per bulk insert statement (0 = default, clamped per table)")
 	serverMigrateCmd.Flags().StringArrayVar(&migrateIgnoreSourceTables, "ignore-source-table", nil, "Acknowledge and skip an unclassified table in the source SQLite database (repeatable)")
-	serverMigrateCmd.Flags().BoolVar(&migrateJSON, "json", false, "Emit the migration report as JSON on stdout")
 	serverMigrateCmd.Flags().BoolVar(&migrateSourceRunningOK, "source-running-ok", false, "Allow migrating even if hub_instances shows a live source Hub heartbeat")
 
 	_ = serverMigrateCmd.MarkFlagRequired("from")
@@ -113,7 +111,7 @@ func runServerMigrate(cmd *cobra.Command, _ []string) error {
 	ctx := cmd.Context()
 	out := cmd.OutOrStdout()
 	statusOut := out
-	if migrateJSON {
+	if isJSONOutput() {
 		statusOut = cmd.ErrOrStderr()
 	}
 
@@ -166,7 +164,7 @@ func runServerMigrate(cmd *cobra.Command, _ []string) error {
 	}
 
 	opts := buildServerMigrateOptions(statusOut)
-	if err := executeServerMigrate(ctx, out, statusOut, migrateJSON, opts, func(ctx context.Context, o servermigrate.Options) (*servermigrate.Report, error) {
+	if err := executeServerMigrate(ctx, out, statusOut, isJSONOutput(), opts, func(ctx context.Context, o servermigrate.Options) (*servermigrate.Report, error) {
 		return servermigrate.Run(ctx, src, dst, o)
 	}); err != nil {
 		return err

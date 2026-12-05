@@ -22,9 +22,9 @@ import (
 	"os"
 )
 
-// isJSONOutput returns true if the output format is set to JSON.
+// isJSONOutput returns true if the output format is set to JSON (via --format json or --json).
 func isJSONOutput() bool {
-	return outputFormat == "json"
+	return outputFormat == "json" || outputJSONFlag
 }
 
 // statusf prints an informational/progress message to stderr.
@@ -149,7 +149,6 @@ var interactiveOnlyCommands = map[string]string{
 	"scion broker withdraw":           "it requires interactive prompts",
 	"scion server start":              "it runs a long-running server process",
 	"scion server stop":               "it manages a server process",
-	"scion server status":             "it manages a server process",
 	"scion cdw":                       "it is a shell integration command",
 	"scion hub auth login":            "it requires interactive browser authentication",
 	"scion hub auth logout":           "it manages authentication state",

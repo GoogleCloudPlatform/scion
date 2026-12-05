@@ -61,7 +61,7 @@ func withMockTriggerPresetHub(t *testing.T, handler http.HandlerFunc, credKind h
 func resetTriggerPresetFlags(t *testing.T) {
 	t.Helper()
 	origFormat := outputFormat
-	origJSON := triggerOutputJSON
+	origJSON := outputJSONFlag
 	origListSource := triggerPresetListSource
 	origName := triggerPresetApplyName
 	origDesc := triggerPresetApplyDescription
@@ -80,7 +80,7 @@ func resetTriggerPresetFlags(t *testing.T) {
 	origStrict := triggerPresetApplyStrict
 	t.Cleanup(func() {
 		outputFormat = origFormat
-		triggerOutputJSON = origJSON
+		outputJSONFlag = origJSON
 		triggerPresetListSource = origListSource
 		triggerPresetApplyName = origName
 		triggerPresetApplyDescription = origDesc
@@ -99,7 +99,7 @@ func resetTriggerPresetFlags(t *testing.T) {
 		triggerPresetApplyStrict = origStrict
 	})
 	outputFormat = ""
-	triggerOutputJSON = false
+	outputJSONFlag = false
 	triggerPresetListSource = ""
 	triggerPresetApplyName = ""
 	triggerPresetApplyDescription = ""
@@ -158,7 +158,7 @@ func TestTriggerPresetCLI_ListShowAndSanitization(t *testing.T) {
 	assert.NotContains(t, listOut, "\x1b[31m", "ANSI escape sequences must be sanitized")
 
 	// 2. list --json
-	triggerOutputJSON = true
+	outputJSONFlag = true
 	listJSON := captureStdout(t, func() {
 		require.NoError(t, runTriggerPresetList(triggerPresetListCmd, nil))
 	})
@@ -169,7 +169,7 @@ func TestTriggerPresetCLI_ListShowAndSanitization(t *testing.T) {
 	require.Len(t, decodedList, 1)
 
 	// 3. show text
-	triggerOutputJSON = false
+	outputJSONFlag = false
 	showOut := captureStdout(t, func() {
 		require.NoError(t, runTriggerPresetShow(triggerPresetShowCmd, []string{"github.command"}))
 	})
