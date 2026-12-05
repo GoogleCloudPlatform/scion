@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=340   # 77 (upstream) + 53 (credential guard fixes: F2 name-axis, multi-line-leaf, anchor-class, map-KEY, URL-userinfo F3, readyz probe-path) - 13 (the assertHAUnlanded block and its ha-gates-derived refusal checks, removed with the acknowledgement) + 33 (HA routes under proxy, auth.proxy.iap.audience, auth.proxy.provider, auth.transport) + 1 (the httpGet path extractor's self-test row) + 1 (HA oidcAudience of only slashes) + 7 (secrets.backend: five refusals, one acceptance, one rendered-shape check) + 10 (agents.imageRegistry for the in-process broker: four refusals, six acceptances) + 4 (the Deployment selector-label contract) + 11 (hub.extraEnv over the koanf env layer: eight refusals, three acceptances) + 1 (SCION_SERVER_SECRETS_* refusal) + 3 (hub.adminEmails: two refusals, one rendered-shape check) + 18 (workspaceStorage.nfs: thirteen refusals, two acceptances, three rendered-shape checks) + 6 (runtime.gke: five refusals, one rendered-shape check) + 11 (conduit.internalTls: eight refusals, two acceptances, one rendered-shape check) + 3 (relay hop: cert-without-key refusals on non-loopback and loopback listeners, no relay-level trusted_proxies) + 3 (internal_listen loopback needs host:port and a valid 127.x: no-port IP, no-port localhost, out-of-range octet) + 5 (internal_listen: leading and trailing whitespace, port 65536, port 0, no port with TLS files) + 4 (TLS settings as written: server name with a slash, server name with trailing whitespace, blank cert path, padded key path) + 9 (minimum hub image for the relay wiring: older and minimum semver, newer semver, older and minimum nightly, no gate with the relay off, the unverified annotation, no annotation on a checked tag, the NOTES warning present and absent) + 8 (older tag with build metadata, minimum with build metadata, pre-release of the minimum, malformed version, config.extra listener on an older tag and on a digest, the digest annotation, padded CA path; the gate block now runs 16 rows) + 4 (overflowing version number, newer pre-release, newer tag with build metadata, config.extra loopback listener on an older tag; the gate block now runs 20 rows) + 1 (localhost:port without TLS is not loopback, as the hub reads it) + 1 (the default-tag refusal names image.tag and image.digest; the gate block now runs 21 rows) + 6 (the semver refusal names no placeholder floor, so the gate block now runs 22 rows; whitespace-only listen: spaces and tab, with TLS files and without; SCION_SERVER_HUB_CONDUIT_INTERNAL* refused in hub.extraEnv) + 2 (the malformed-version remedy by mode; the config.extra path names removing that listener; the gate block now runs 24 rows) + 1 (the NOTES warning on the config.extra path names removing that listener; the gate block now runs 25 rows) + 1 (the same NOTES check for an image.digest; the gate block now runs 26 rows) + 4 (conduit.internalTls auto: one refusal, three acceptances) + 8 (the relay version floor set to v0.3.0-preview.5: v0.3.0-preview.4, v0.2.99 and nightly-20261028 refused, v0.3.0-preview.5, v0.3.0, v0.3.1-preview.1 and nightly-20261029 accepted, the default-tag refusal offers the release floor; the empty-floor case moves to a chart copy; the pre-release-of-the-minimum row is dropped, the preview.4 row covering it; the gate block now runs 34 rows) + 3 (v0.3.0-preview.10 accepted, numeric pre-release precedence at the floor's core version; the empty-floor chart copy also refuses the default tag and a malformed version tag; the gate block now runs 37 rows) + 12 (scion-hub.fullname injectivity, preserved names, >63 digest, fullnameOverride upgrade path and NOTES disclosure) + 22 (HA PDB + external Conduit Relay role + peerAuth auto->hmac + oidc refusal) + 7 (hub.trustedProxies: default omission, list render, credential guard, existingSecret refusal, relay Secret isolation, catch-all refusal, hub.extraEnv conflict) + 11 (conduit.internalTls.allowUnverifiedImage: inert-while-disabled and existingSecret refusals; digest and unparseable-tag refusals without acknowledgement on wiring and config.extra paths; relay-off digest and latest acceptances; verified-tag with ack acceptance; older-tag still refused with ack; config.extra with enabled=false and ack; the gate block now runs 46 rows).
+EXPECTED_TOTAL=349   # 77 (upstream) + 53 (credential guard fixes: F2 name-axis, multi-line-leaf, anchor-class, map-KEY, URL-userinfo F3, readyz probe-path) - 13 (the assertHAUnlanded block and its ha-gates-derived refusal checks, removed with the acknowledgement) + 33 (HA routes under proxy, auth.proxy.iap.audience, auth.proxy.provider, auth.transport) + 1 (the httpGet path extractor's self-test row) + 1 (HA oidcAudience of only slashes) + 7 (secrets.backend: five refusals, one acceptance, one rendered-shape check) + 10 (agents.imageRegistry for the in-process broker: four refusals, six acceptances) + 4 (the Deployment selector-label contract) + 11 (hub.extraEnv over the koanf env layer: eight refusals, three acceptances) + 1 (SCION_SERVER_SECRETS_* refusal) + 3 (hub.adminEmails: two refusals, one rendered-shape check) + 18 (workspaceStorage.nfs: thirteen refusals, two acceptances, three rendered-shape checks) + 6 (runtime.gke: five refusals, one rendered-shape check) + 11 (conduit.internalTls: eight refusals, two acceptances, one rendered-shape check) + 3 (relay hop: cert-without-key refusals on non-loopback and loopback listeners, no relay-level trusted_proxies) + 3 (internal_listen loopback needs host:port and a valid 127.x: no-port IP, no-port localhost, out-of-range octet) + 5 (internal_listen: leading and trailing whitespace, port 65536, port 0, no port with TLS files) + 4 (TLS settings as written: server name with a slash, server name with trailing whitespace, blank cert path, padded key path) + 9 (minimum hub image for the relay wiring: older and minimum semver, newer semver, older and minimum nightly, no gate with the relay off, the unverified annotation, no annotation on a checked tag, the NOTES warning present and absent) + 8 (older tag with build metadata, minimum with build metadata, pre-release of the minimum, malformed version, config.extra listener on an older tag and on a digest, the digest annotation, padded CA path; the gate block now runs 16 rows) + 4 (overflowing version number, newer pre-release, newer tag with build metadata, config.extra loopback listener on an older tag; the gate block now runs 20 rows) + 1 (localhost:port without TLS is not loopback, as the hub reads it) + 1 (the default-tag refusal names image.tag and image.digest; the gate block now runs 21 rows) + 6 (the semver refusal names no placeholder floor, so the gate block now runs 22 rows; whitespace-only listen: spaces and tab, with TLS files and without; SCION_SERVER_HUB_CONDUIT_INTERNAL* refused in hub.extraEnv) + 2 (the malformed-version remedy by mode; the config.extra path names removing that listener; the gate block now runs 24 rows) + 1 (the NOTES warning on the config.extra path names removing that listener; the gate block now runs 25 rows) + 1 (the same NOTES check for an image.digest; the gate block now runs 26 rows) + 4 (conduit.internalTls auto: one refusal, three acceptances) + 8 (the relay version floor set to v0.3.0-preview.5: v0.3.0-preview.4, v0.2.99 and nightly-20261028 refused, v0.3.0-preview.5, v0.3.0, v0.3.1-preview.1 and nightly-20261029 accepted, the default-tag refusal offers the release floor; the empty-floor case moves to a chart copy; the pre-release-of-the-minimum row is dropped, the preview.4 row covering it; the gate block now runs 34 rows) + 3 (v0.3.0-preview.10 accepted, numeric pre-release precedence at the floor's core version; the empty-floor chart copy also refuses the default tag and a malformed version tag; the gate block now runs 37 rows) + 12 (scion-hub.fullname injectivity, preserved names, >63 digest, fullnameOverride upgrade path and NOTES disclosure) + 22 (HA PDB + external Conduit Relay role + peerAuth auto->hmac + oidc refusal) + 7 (hub.trustedProxies: default omission, list render, credential guard, existingSecret refusal, relay Secret isolation, catch-all refusal, hub.extraEnv conflict) + 11 (conduit.internalTls.allowUnverifiedImage: inert-while-disabled and existingSecret refusals; digest and unparseable-tag refusals without acknowledgement on wiring and config.extra paths; relay-off digest and latest acceptances; verified-tag with ack acceptance; older-tag still refused with ack; config.extra with enabled=false and ack; the gate block now runs 46 rows) + 9 (hub.publicIngress: default omission, url + disabledCategories render, single :8080 port invariant, same-host refusal, invalid scheme/path refusal, invalid category refusal, unknown deniedMode refusal, existingSecret url refusal, existingSecret disabledCategories refusal).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -2013,6 +2013,71 @@ else
   failed=$((failed + 1))
 fi
 unset _tp_def _tp_set _tp_rel
+
+echo "== hub.publicIngress =="
+executed=$((executed + 1))
+_pi_def="$(render --show-only templates/secret-settings.yaml)"
+if ! printf '%s\n' "$_pi_def" | grep -q 'public_ingress'; then
+  echo "ok    default renders no public_ingress in Hub settings Secret"
+else
+  echo "FAIL  default rendered public_ingress in Hub settings Secret"
+  failed=$((failed + 1))
+fi
+
+executed=$((executed + 1))
+_pi_set="$(render \
+  --set-string 'hub.publicIngress.url=https://public.example.com' \
+  --set 'hub.publicIngress.disabledCategories={oidc}' \
+  --show-only templates/secret-settings.yaml)"
+if printf '%s\n' "$_pi_set" | grep -qF '        public_ingress:' \
+  && printf '%s\n' "$_pi_set" | grep -qF '          url: https://public.example.com' \
+  && printf '%s\n' "$_pi_set" | grep -qF '          disabled_categories:' \
+  && printf '%s\n' "$_pi_set" | grep -qF '          - oidc'; then
+  echo "ok    hub.publicIngress renders server.hub.public_ingress.url and disabled_categories"
+else
+  echo "FAIL  hub.publicIngress did not render expected server.hub.public_ingress keys"
+  failed=$((failed + 1))
+fi
+
+executed=$((executed + 1))
+_pi_svc="$(render \
+  --set-string 'hub.publicIngress.url=https://public.example.com' \
+  --show-only templates/service.yaml)"
+_pi_dep="$(render \
+  --set-string 'hub.publicIngress.url=https://public.example.com' \
+  --show-only templates/deployment.yaml)"
+if [ "$(printf '%s\n' "$_pi_svc" | grep -c 'targetPort:')" -eq 1 ] \
+  && [ "$(printf '%s\n' "$_pi_dep" | grep -c 'containerPort:')" -eq 1 ] \
+  && printf '%s\n' "$_pi_dep" | grep -qF 'containerPort: 8080'; then
+  echo "ok    hub.publicIngress keeps single :8080 container and Service port"
+else
+  echo "FAIL  hub.publicIngress altered container or Service ports"
+  failed=$((failed + 1))
+fi
+
+reject "hub.publicIngress.url matching hub.baseUrl host" "must use a distinct host from hub.baseUrl" \
+  --set-string 'hub.publicIngress.url=https://ci-minimal.example.invalid'
+
+reject "hub.publicIngress.url with path rejected by schema" "Does not match pattern" \
+  --set-string 'hub.publicIngress.url=https://public.example.com/webhooks'
+
+reject "hub.publicIngress.disabledCategories unknown category rejected by schema" "must be one of the following" \
+  --set 'hub.publicIngress.disabledCategories={invalid}'
+
+reject "hub.publicIngress.deniedMode rejected by schema" "Additional property deniedMode is not allowed" \
+  --set-string 'hub.publicIngress.deniedMode=static'
+
+reject "hub.publicIngress.url with config.existingSecret" "inline settings values (hub.publicIngress.url)" \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= \
+  --set config.existingSecret=my-settings \
+  --set-string 'hub.publicIngress.url=https://public.example.com'
+
+reject "hub.publicIngress.disabledCategories with config.existingSecret" "inline settings values (hub.publicIngress.disabledCategories)" \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= \
+  --set config.existingSecret=my-settings \
+  --set 'hub.publicIngress.disabledCategories={oidc}'
+
+unset _pi_def _pi_set _pi_svc _pi_dep
 
 echo "---"
 echo "executed=${executed} expected=${EXPECTED_TOTAL} failed=${failed}"

@@ -147,12 +147,30 @@ hub:
   # When empty (the default), the key is omitted: the Hub honours no forwarded
   # client address, and its Runtime Broker transport check trusts only
   # loopback. List the addresses your load balancer or ingress connects from.
+  # For a GKE global external Application Load Balancer (modules/hub-lb), list
+  # Google's documented health-check and ALB proxy ranges:
+  #   - 130.211.0.0/22
+  #   - 35.191.0.0/16
   #
   #   trustedProxies:
-  #     - 10.0.0.0/8
+  #     - 130.211.0.0/22
   #     - 35.191.0.0/16
   #
   trustedProxies: []
+
+  # Optional. Non-IAP public ingress origin rendered as server.hub.public_ingress
+  # in settings.yaml (requires the hub.public_ingress experiment). Traffic arrives
+  # on the existing single hub.webPort listener (:8080) with Host pinned by the
+  # front door (for example, modules/hub-lb's host_rewrite); no second container
+  # or Service port is created.
+  #
+  #   publicIngress:
+  #     url: https://public.example.com
+  #     disabledCategories: []  # optional narrowing: health, oidc, webhooks
+  #
+  publicIngress:
+    url: ""
+    disabledCategories: []
 
   # REQUIRED, and deliberately without a default. The external URL the hub is
   # reached at, scheme and host, no trailing path. Absence is not an error in
