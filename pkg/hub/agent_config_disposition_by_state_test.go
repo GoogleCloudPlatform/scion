@@ -25,6 +25,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -283,9 +284,13 @@ type provisionControlDispatcher struct {
 	*inlineCaptureDispatcher
 	provisionErr error
 	startErr     error
+	onProvision  func(ctx context.Context, agent *store.Agent)
 }
 
-func (d *provisionControlDispatcher) DispatchAgentProvision(_ context.Context, _ *store.Agent) error {
+func (d *provisionControlDispatcher) DispatchAgentProvision(ctx context.Context, agent *store.Agent) error {
+	if d.onProvision != nil {
+		d.onProvision(ctx, agent)
+	}
 	return d.provisionErr
 }
 
@@ -335,10 +340,12 @@ func TestAgentConfigPatch_FailedProvisionOnlyCreateAppliesAtFirstStart(t *testin
 			assert.False(t, *createResp.Provisioned)
 			agentID := createResp.Agent.ID
 
-			// Editability must agree that config.system_prompt applies now.
+			// Editability must agree that config.system_prompt applies now,
+			// and config.resources does not flag SubfieldClearUnsupported while unprovisioned.
 			editability := getAgentEditability(t, srv, nil, agentID)
 			assert.Equal(t, EditNow, editability.Fields["config.system_prompt"].Disposition)
 			assert.False(t, editability.Fields["config.system_prompt"].ClearNeedsReincarnate)
+			assert.False(t, editability.Fields["config.resources"].SubfieldClearUnsupported)
 
 			// Editing system_prompt must apply directly with nothing held.
 			patchResp, code, body := patchAgentBody(t, srv, agentID, map[string]interface{}{
@@ -372,9 +379,12 @@ func TestAgentConfigPatch_FailedProvisionOnlyCreateAppliesAtFirstStart(t *testin
 			assert.True(t, afterStart.PendingConfig.IsEmpty())
 
 			// After stopping, subsequent system_prompt edits on this
-			// non-rerendering broker must be held for reincarnation again.
+			// non-rerendering broker must be held for reincarnation again, and
+			// config.resources must report SubfieldClearUnsupported again.
 			pendingLifecycleWarnings(t, srv, agentID, "stop")
-			assert.Equal(t, EditReincarnate, getAgentEditability(t, srv, nil, agentID).Fields["config.system_prompt"].Disposition)
+			afterStopEdit := getAgentEditability(t, srv, nil, agentID)
+			assert.Equal(t, EditReincarnate, afterStopEdit.Fields["config.system_prompt"].Disposition)
+			assert.True(t, afterStopEdit.Fields["config.resources"].SubfieldClearUnsupported)
 			patchAfterStop, code, body := patchAgentBody(t, srv, agentID, map[string]interface{}{
 				"config": map[string]interface{}{"system_prompt": "third prompt"},
 			})
@@ -421,7 +431,9 @@ func TestAgentConfigPatch_ProvisionOnlyFailureMarkerLifecycle(t *testing.T) {
 		require.NotNil(t, stored.AppliedConfig)
 		assert.False(t, stored.AppliedConfig.ProvisionFailed)
 
-		assert.Equal(t, EditReincarnate, getAgentEditability(t, srv, nil, agentID).Fields["config.system_prompt"].Disposition)
+		okEdit := getAgentEditability(t, srv, nil, agentID)
+		assert.Equal(t, EditReincarnate, okEdit.Fields["config.system_prompt"].Disposition)
+		assert.True(t, okEdit.Fields["config.resources"].SubfieldClearUnsupported)
 
 		patchResp, code, body := patchAgentBody(t, srv, agentID, map[string]interface{}{
 			"config": map[string]interface{}{"system_prompt": "new prompt"},
@@ -526,5 +538,99 @@ func TestAgentConfigPatch_ProvisionOnlyFailureMarkerLifecycle(t *testing.T) {
 
 		// Running agent with held edits holds system_prompt for reincarnation.
 		assert.Equal(t, EditReincarnate, getAgentEditability(t, srv, nil, agentID).Fields["config.system_prompt"].Disposition)
+	})
+
+	t.Run("concurrent PATCH during failed provision preserves patched key alongside ProvisionFailed", func(t *testing.T) {
+		disp := &provisionControlDispatcher{
+			inlineCaptureDispatcher: &inlineCaptureDispatcher{
+				reincarnateTestDispatcher: newReincarnateTestDispatcher(),
+			},
+			provisionErr: errors.New("broker unreachable"),
+		}
+		srv, s, project := setupCreateAgentServer(t, disp)
+		setHeldEditsExperiment(t, srv, true)
+
+		var patchedDuringProvision bool
+		disp.onProvision = func(_ context.Context, agent *store.Agent) {
+			// Simulate a concurrent PATCH of a T1 key arriving while
+			// DispatchAgentProvision is in flight.
+			_, code, body := patchAgentBody(t, srv, agent.ID, map[string]interface{}{
+				"config": map[string]interface{}{"model": "patched-model"},
+			})
+			require.Equal(t, http.StatusOK, code, body)
+			patchedDuringProvision = true
+		}
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "concurrent-patch-po-agent",
+			ProjectID:     project.ID,
+			ProvisionOnly: true,
+			Config: &api.ScionConfig{
+				Harness:      "claude",
+				Model:        "old-model",
+				SystemPrompt: "old prompt",
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		require.True(t, patchedDuringProvision)
+		var createResp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &createResp))
+		require.NotNil(t, createResp.Provisioned)
+		assert.False(t, *createResp.Provisioned)
+
+		stored := pendingReloadAgent(t, s, createResp.Agent.ID)
+		require.NotNil(t, stored.AppliedConfig)
+		assert.True(t, stored.AppliedConfig.ProvisionFailed, "ProvisionFailed must be recorded")
+		require.NotNil(t, stored.AppliedConfig.InlineConfig)
+		assert.Equal(t, "patched-model", stored.AppliedConfig.InlineConfig.Model, "concurrent T1 PATCH must not be reverted by recording ProvisionFailed")
+	})
+
+	t.Run("async launch report clears ProvisionFailed on succeeded", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+
+		project := &store.Project{ID: tid("lr-pf-proj"), Slug: "lr-pf-proj", Name: "LR PF Proj", Created: time.Now(), Updated: time.Now()}
+		require.NoError(t, s.CreateProject(ctx, project))
+		agent := &store.Agent{
+			ID:              tid("lr-pf-agent"),
+			Slug:            "lr-pf-agent",
+			Name:            "lr-pf-agent",
+			ProjectID:       project.ID,
+			Phase:           string(state.PhaseCreated),
+			RuntimeBrokerID: "broker-1",
+			StateVersion:    1,
+			AppliedConfig: &store.AgentAppliedConfig{
+				InlineConfig:    &api.ScionConfig{Harness: "claude", SystemPrompt: "prompt"},
+				ProvisionFailed: true,
+			},
+			Created: time.Now(),
+			Updated: time.Now(),
+		}
+		require.NoError(t, s.CreateAgent(ctx, agent))
+		require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStarting)}))
+		launchID, err := s.BeginStartLaunch(ctx, agent.ID, store.LaunchKindStart, 5*time.Minute, store.BeginLaunchOptions{PriorPhase: string(state.PhaseCreated)})
+		require.NoError(t, err)
+
+		// Progress report must not clear ProvisionFailed.
+		progRec := postLaunchReport(t, srv, "broker-1", agent.ID, "broker-1", AgentLaunchReport{
+			LaunchID:   launchID,
+			InstanceID: "inst-1",
+			State:      "progress",
+		})
+		require.Equal(t, http.StatusOK, progRec.Code, progRec.Body.String())
+		mid := pendingReloadAgent(t, s, agent.ID)
+		require.NotNil(t, mid.AppliedConfig)
+		assert.True(t, mid.AppliedConfig.ProvisionFailed, "progress launch report must not clear ProvisionFailed")
+
+		// Succeeded report must clear ProvisionFailed.
+		okRec := postLaunchReport(t, srv, "broker-1", agent.ID, "broker-1", AgentLaunchReport{
+			LaunchID:   launchID,
+			InstanceID: "inst-1",
+			State:      "succeeded",
+		})
+		require.Equal(t, http.StatusOK, okRec.Code, okRec.Body.String())
+		after := pendingReloadAgent(t, s, agent.ID)
+		require.NotNil(t, after.AppliedConfig)
+		assert.False(t, after.AppliedConfig.ProvisionFailed, "succeeded launch report must clear ProvisionFailed")
 	})
 }

@@ -269,4 +269,39 @@ func TestAgentAppliedConfigMarshalJSONHidesEnvByDefault(t *testing.T) {
 			t.Errorf("ResponseView mutated original GatheredAsNeededKeys: %+v", withGathered.GatheredAsNeededKeys)
 		}
 	})
+
+	t.Run("provisionFailed is cleared in ResponseView and omitted from API JSON responses", func(t *testing.T) {
+		withFailed := &AgentAppliedConfig{
+			Image:           "test:latest",
+			ProvisionFailed: true,
+		}
+		for _, tc := range []struct {
+			name      string
+			cfg       *AgentAppliedConfig
+			checkView bool
+		}{
+			{"raw", withFailed, false},
+			{"ResponseView(false)", withFailed.ResponseView(false), true},
+			{"ResponseView(true)", withFailed.ResponseView(true), true},
+		} {
+			if tc.checkView && tc.cfg.ProvisionFailed {
+				t.Errorf("%s must clear ProvisionFailed in memory", tc.name)
+			}
+			data, err := json.Marshal(tc.cfg)
+			if err != nil {
+				t.Fatalf("%s marshal: %v", tc.name, err)
+			}
+			var decoded map[string]interface{}
+			if err := json.Unmarshal(data, &decoded); err != nil {
+				t.Fatalf("%s unmarshal: %v", tc.name, err)
+			}
+			if _, ok := decoded["provisionFailed"]; ok {
+				t.Errorf("%s must omit provisionFailed from API responses, got: %s", tc.name, data)
+			}
+		}
+		// Original struct is not mutated by ResponseView.
+		if !withFailed.ProvisionFailed {
+			t.Errorf("ResponseView mutated original ProvisionFailed to false")
+		}
+	})
 }

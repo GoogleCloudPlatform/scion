@@ -438,7 +438,7 @@ func buildAgentEditability(agent *store.Agent, access agentEditAccess) *AgentEdi
 		if unlimitedCountFieldKeys[f.Key] && !access.Broker.UnlimitedCountLimits {
 			st.UnlimitedUnsupported = true
 		}
-		if f.Key == agentConfigKeyPrefix+"resources" && !access.Broker.resourceSubfieldClearAppliesAtStart() {
+		if !unprovisioned && f.Key == agentConfigKeyPrefix+"resources" && !access.Broker.resourceSubfieldClearAppliesAtStart() {
 			st.SubfieldClearUnsupported = true
 		}
 		// A resume continues the harness's conversation: whether a changed

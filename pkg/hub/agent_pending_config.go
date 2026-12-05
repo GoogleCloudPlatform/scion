@@ -718,6 +718,12 @@ func (p pendingFoldPlan) dropped() []string {
 func (s *Server) planPendingFold(ctx context.Context, stored *store.Agent, sup brokerStartSupport) (pendingFoldPlan, error) {
 	pc := stored.PendingConfig
 	keep0, waiting := sup.foldKeep(pc)
+	if agentProvisionFailed(stored) {
+		baseKeep := keep0
+		keep0 = func(f agentEditField) bool {
+			return baseKeep(f) || (f.Tier == EditTierProvision && strings.HasPrefix(f.Key, agentConfigKeyPrefix))
+		}
+	}
 	plan := pendingFoldPlan{keep: keep0, waiting: waiting, sup: sup}
 	if pc.IsEmpty() {
 		return plan, nil

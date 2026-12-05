@@ -767,6 +767,7 @@ func (ac *AgentAppliedConfig) ResponseView(canAttach bool) *AgentAppliedConfig {
 	view := *ac
 	view.envResponseVisible = canAttach
 	view.GatheredAsNeededKeys = nil
+	view.ProvisionFailed = false
 	view.InlineConfig = redactInlineConfigForResponse(ac.InlineConfig, canAttach)
 	view.CreateInputs = redactCreateInputsForResponse(ac.CreateInputs, canAttach)
 	if ac.GitHubTokenPreference == GitHubTokenPreferenceInstallation {
