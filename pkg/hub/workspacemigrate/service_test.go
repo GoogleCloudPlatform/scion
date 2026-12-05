@@ -889,6 +889,45 @@ func TestSupportedRunningRuntimesForStorage_KubernetesNFSv3Only(t *testing.T) {
 			wantAllow: true,
 		},
 		{
+			name:    "kubernetes on NFSv3 with spaces around '=' in mount_options",
+			runtime: "kubernetes",
+			storage: &config.V1ProjectStorageConfig{
+				Backend: "nfs",
+				NFS: &config.V1NFSConfig{
+					MountRoot:    "/mnt/nfs",
+					MountOptions: "vers = 3 , hard",
+					Shares:       []config.V1NFSShare{{ID: "s1", PVName: "scion-nfs-pv"}},
+				},
+			},
+			wantAllow: true,
+		},
+		{
+			name:    "kubernetes on NFSv4.1 with spaces around '=' stays denied",
+			runtime: "kubernetes",
+			storage: &config.V1ProjectStorageConfig{
+				Backend: "nfs",
+				NFS: &config.V1NFSConfig{
+					MountRoot:    "/mnt/nfs",
+					MountOptions: "vers = 4.1 , hard",
+					Shares:       []config.V1NFSShare{{ID: "s1", PVName: "scion-nfs-pv"}},
+				},
+			},
+			wantAllow: false,
+		},
+		{
+			name:    "kubernetes with whitespace-only mount_options fails closed",
+			runtime: "kubernetes",
+			storage: &config.V1ProjectStorageConfig{
+				Backend: "nfs",
+				NFS: &config.V1NFSConfig{
+					MountRoot:    "/mnt/nfs",
+					MountOptions: "   ",
+					Shares:       []config.V1NFSShare{{ID: "s1", PVName: "scion-nfs-pv"}},
+				},
+			},
+			wantAllow: false,
+		},
+		{
 			name:    "kubernetes on inline NFS share without PVName stays denied even with vers=3",
 			runtime: "kubernetes",
 			storage: &config.V1ProjectStorageConfig{

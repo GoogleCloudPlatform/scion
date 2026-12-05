@@ -224,17 +224,18 @@ func SupportedRunningRuntimesForStorage(ps *config.V1ProjectStorageConfig) map[s
 }
 
 // nfsMountOptionsAreV3 reports whether mount_options selects NFSv3.
-// Empty mount_options uses Scion's built-in default ("vers=3,hard,nconnect=4,_netdev").
+// Only an exactly empty string ("") uses Scion's built-in default
+// ("vers=3,hard,nconnect=4,_netdev"); whitespace-only strings fail closed.
 // Non-empty custom mount_options must explicitly contain vers=3 or nfsvers=3
-// and must not specify any other NFS version (since Linux mount.nfs defaults
-// to NFSv4.2 when vers/nfsvers is omitted).
+// (with whitespace trimmed around '=') and must not specify any other NFS
+// version (since Linux mount.nfs defaults to NFSv4.2 when vers/nfsvers is
+// omitted).
 func nfsMountOptionsAreV3(opts string) bool {
-	trimmed := strings.TrimSpace(opts)
-	if trimmed == "" {
+	if opts == "" {
 		return true
 	}
 	sawV3 := false
-	for _, part := range strings.Split(trimmed, ",") {
+	for _, part := range strings.Split(opts, ",") {
 		tok := strings.ToLower(strings.TrimSpace(part))
 		if tok == "" {
 			continue
@@ -243,6 +244,8 @@ func nfsMountOptionsAreV3(opts string) bool {
 		if !ok {
 			continue
 		}
+		key = strings.TrimSpace(key)
+		val = strings.TrimSpace(val)
 		if key == "vers" || key == "nfsvers" {
 			if val != "3" {
 				return false

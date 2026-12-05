@@ -5006,6 +5006,7 @@ func GetAgent(ctx context.Context, agentName string, templateName string, agentI
 	// An empty-per-agent agent's persisted mode (design #2703) is ORed into
 	// ctx, so a resume whose request lost the mode still recreates its
 	// private directory below instead of a worktree or nothing.
+	clonePerAgent := isClonePerAgentWorkspace(ctx) && workspace == "" && !sharedWorkspace
 	if config.ScionAgentConfigExists(agentDir) {
 		if persisted, cfgErr := (&config.Template{Path: agentDir}).LoadConfig(); cfgErr != nil {
 			util.Debugf("GetAgent: could not load persisted config to check workspace mode: %v", cfgErr)
@@ -5013,7 +5014,7 @@ func GetAgent(ctx context.Context, agentName string, templateName string, agentI
 			if persisted.EmptyPerAgentWorkspace {
 				ctx = api.ContextWithEmptyPerAgentWorkspace(ctx)
 			}
-			if agentWorkspace != "" && persisted.ExplicitWorkspace && !isClonePerAgentWorkspace(ctx) {
+			if agentWorkspace != "" && persisted.ExplicitWorkspace && !clonePerAgent {
 				util.Debugf("GetAgent: explicit-workspace agent %q — skipping managed-worktree recovery", agentName)
 				agentWorkspace = ""
 			}
@@ -5033,7 +5034,7 @@ func GetAgent(ctx context.Context, agentName string, templateName string, agentI
 	// leaf helpers, with the share's modes, never here.
 	if agentWorkspace != "" && sharedAgentWorkspace == "" && config.GetScionAgentConfigPath(agentDir) != "" {
 		if _, err := os.Stat(agentWorkspace); os.IsNotExist(err) {
-			if api.IsEmptyPerAgentWorkspaceFromContext(ctx) || isClonePerAgentWorkspace(ctx) {
+			if api.IsEmptyPerAgentWorkspaceFromContext(ctx) || clonePerAgent {
 				// Empty-per-agent (design #2703) or clone-per-agent (e.g., an
 				// agent migrated from shared-plain to clone-per-agent on the
 				// local backend): recreate the private directory empty. Never
