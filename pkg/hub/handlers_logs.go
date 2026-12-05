@@ -44,6 +44,18 @@ const brokerCodeRuntimeLogsUnsupported = "runtime_logs_unsupported"
 // verbatim under the hub's response.
 const runtimeLogsUnsupportedMessage = "agent logs are not available on this agent's runtime"
 
+// maxAgentLogTail mirrors pkg/runtimebroker/handlers.go's maxAgentLogTail
+// (GoogleCloudPlatform/scion#6603): the maximum number of lines accepted by
+// the tail query parameter on the agent logs endpoint. Kept as a literal
+// rather than an import because pkg/hub does not import pkg/runtimebroker.
+const maxAgentLogTail = 10000
+
+// brokerInvalidLogsRequestMessage is the hub's own fixed text when relaying a
+// broker 400 invalid_request response for agent logs — never the
+// broker-supplied message (for the same reason as
+// runtimeLogsUnsupportedMessage).
+const brokerInvalidLogsRequestMessage = "invalid agent logs request"
+
 // isClientCanceled reports whether err was caused by the request context
 // being canceled by the client, rather than a server-side or upstream
 // failure (ptone/scion#7137).
@@ -110,18 +122,16 @@ func (s *Server) handleAgentLogs(w http.ResponseWriter, r *http.Request, agentID
 		return
 	}
 
+	tail, ok := parseAgentLogsTail(w, r.URL.Query())
+	if !ok {
+		return
+	}
+
 	dispatcher := s.GetDispatcher()
 	if dispatcher == nil {
 		writeError(w, http.StatusNotImplemented, "not_implemented",
 			"No agent dispatcher configured", nil)
 		return
-	}
-
-	tail := 0
-	if v := r.URL.Query().Get("tail"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			tail = n
-		}
 	}
 
 	logs, err := dispatcher.DispatchAgentLogs(ctx, agent, tail)
@@ -145,9 +155,20 @@ func (s *Server) handleAgentLogs(w http.ResponseWriter, r *http.Request, agentID
 		// text, not the broker's: any broker can put arbitrary text in its
 		// response body, and this response must stay clean regardless.
 		var se *brokerStatusError
-		if errors.As(err, &se) && se.StatusCode == http.StatusNotImplemented && se.brokerErrorCode() == brokerCodeRuntimeLogsUnsupported {
-			writeError(w, http.StatusNotImplemented, brokerCodeRuntimeLogsUnsupported, runtimeLogsUnsupportedMessage, nil)
-			return
+		if errors.As(err, &se) && se != nil {
+			if se.StatusCode == http.StatusNotImplemented && se.brokerErrorCode() == brokerCodeRuntimeLogsUnsupported {
+				writeError(w, http.StatusNotImplemented, brokerCodeRuntimeLogsUnsupported, runtimeLogsUnsupportedMessage, nil)
+				return
+			}
+			// A broker 400 invalid_request (e.g. a broker with a stricter
+			// parameter check) is a client error rather than a gateway
+			// failure. Match both status and error code so generic proxy 400
+			// pages or other 400 codes stay on the 502 path, and use a fixed
+			// hub-owned message so untrusted broker text never leaks.
+			if se.StatusCode == http.StatusBadRequest && se.brokerErrorCode() == ErrCodeInvalidRequest {
+				writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, brokerInvalidLogsRequestMessage, nil)
+				return
+			}
 		}
 		if writeBrokerRuntimeUnavailable(w, err, agent.Runtime) {
 			return
@@ -226,6 +247,24 @@ func (s *Server) handleAgentCloudLogs(w http.ResponseWriter, r *http.Request, ag
 	}
 
 	writeJSON(w, http.StatusOK, result)
+}
+
+// parseAgentLogsTail parses and validates the optional tail query parameter for
+// handleAgentLogs. An absent, empty, or 0 value means no line limit (matching
+// the broker's parseLogsTail and hubclient conventions). Negative, non-numeric,
+// or out-of-range (> maxAgentLogTail) values write 400 validation_error with
+// field "tail" and return false.
+func parseAgentLogsTail(w http.ResponseWriter, query url.Values) (int, bool) {
+	v := query.Get("tail")
+	if v == "" {
+		return 0, true
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 || n > maxAgentLogTail {
+		ValidationError(w, fmt.Sprintf("invalid tail parameter: must be an integer between 0 and %d", maxAgentLogTail), map[string]interface{}{"field": "tail"})
+		return 0, false
+	}
+	return n, true
 }
 
 // logSeverityParam reads the optional severity query parameter of the cloud
