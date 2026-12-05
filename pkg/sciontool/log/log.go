@@ -53,7 +53,17 @@ var (
 	// already-verified fd. SetLogPath and the /tmp/agent.log fallback both
 	// close and nil this so the next line reopens against the new path.
 	logFile *os.File
+	// nowFunc returns the current time for log timestamps; tests may replace
+	// it to inject a non-UTC zone without mutating process-global time.Local.
+	nowFunc atomic.Pointer[func() time.Time]
 )
+
+func now() time.Time {
+	if fn := nowFunc.Load(); fn != nil {
+		return (*fn)()
+	}
+	return time.Now()
+}
 
 // Timestamp formats t the way sciontool stamps the log files it writes for
 // the system (agent.log and the service lifecycle logs): a UTC RFC 3339
@@ -274,7 +284,7 @@ func logf(level, tag, format string, args ...interface{}) {
 func write(level, tag, format string, args ...interface{}) {
 	ensureInit()
 
-	timestamp := Timestamp(time.Now())
+	timestamp := Timestamp(now())
 	message := fmt.Sprintf(format, args...)
 
 	tagStr := ""
@@ -351,7 +361,7 @@ func getLogFileLocked() (*os.File, error) {
 	}
 	logFile = f
 	// Write the fallback message to the new log file too
-	_, _ = logFile.WriteString(Timestamp(time.Now()) + " " + fallbackMsg)
+	_, _ = logFile.WriteString(Timestamp(now()) + " " + fallbackMsg)
 	return logFile, nil
 }
 
