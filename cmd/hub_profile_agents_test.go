@@ -55,13 +55,14 @@ const (
 // x3bAgents serves the project and agent routes of the fake target for
 // one project, x3bProjectName.
 type x3bMessage struct {
-	Agent     string
-	Sender    string
-	Recipient string
-	Msg       string
-	Interrupt bool
-	Wake      bool
-	Identity  string
+	Agent          string
+	Sender         string
+	Recipient      string
+	Msg            string
+	Interrupt      bool
+	Wake           bool
+	ClientTimezone string
+	Identity       string
 }
 
 type x3bAgents struct {
@@ -169,6 +170,14 @@ func (a *x3bAgents) handle(w http.ResponseWriter, r *http.Request, identityID st
 		x3bJSON(w, http.StatusCreated, map[string]any{"agent": ag})
 	default:
 		name, action, _ := strings.Cut(rest, "/")
+		// Record outbound-message attempts before any agent lookup so a
+		// leaked SCION_AGENT_NAME that does not exist on the target hub
+		// still increments outboundHit instead of returning 404 first.
+		if action == "outbound-message" && r.Method == http.MethodPost {
+			a.outboundHit++
+			x3bJSON(w, http.StatusForbidden, map[string]any{"error": map[string]any{"code": "forbidden", "message": "outbound-message must not be called under a profile"}})
+			return true
+		}
 		ag := a.agents[name]
 		for n, cand := range a.agents {
 			if ag == nil && cand.ID == name {
@@ -209,15 +218,17 @@ func (a *x3bAgents) handle(w http.ResponseWriter, r *http.Request, identityID st
 					Recipient string `json:"recipient"`
 					Msg       string `json:"msg"`
 				} `json:"structured_message"`
-				Interrupt bool `json:"interrupt"`
-				Wake      bool `json:"wake"`
+				Interrupt      bool   `json:"interrupt"`
+				Wake           bool   `json:"wake"`
+				ClientTimezone string `json:"client_timezone"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			rec := x3bMessage{
-				Agent:     name,
-				Interrupt: body.Interrupt,
-				Wake:      body.Wake,
-				Identity:  identityID,
+				Agent:          name,
+				Interrupt:      body.Interrupt,
+				Wake:           body.Wake,
+				ClientTimezone: body.ClientTimezone,
+				Identity:       identityID,
 			}
 			if body.StructuredMessage != nil {
 				rec.Sender = body.StructuredMessage.Sender
@@ -226,9 +237,6 @@ func (a *x3bAgents) handle(w http.ResponseWriter, r *http.Request, identityID st
 			}
 			a.messages = append(a.messages, rec)
 			x3bJSON(w, http.StatusOK, map[string]any{"status": "dispatched", "message_id": "msg-1", "conversation_id": "conv-1"})
-		case action == "outbound-message" && r.Method == http.MethodPost:
-			a.outboundHit++
-			x3bJSON(w, http.StatusForbidden, map[string]any{"error": map[string]any{"code": "forbidden", "message": "outbound-message must not be called under a profile"}})
 		case action == "exec" && r.Method == http.MethodPost:
 			a.execs = append(a.execs, name)
 			x3bJSON(w, http.StatusOK, map[string]any{"output": x3bTerminal + "\n", "exitCode": 0})
@@ -777,9 +785,10 @@ func TestHubProfileAgents_ResumeSuspendMessage(t *testing.T) {
 	assert.NotEqual(t, true, e.agents.resumes[0]["gatherEnv"])
 	assert.Zero(t, e.agents.outboundHit, "outbound-message must never be called under a profile")
 	require.Len(t, e.agents.messages, 5)
+	const wantOwnerSender = "user:test-identity-1@scion-fixture.invalid"
 	for _, m := range e.agents.messages {
 		assert.Equal(t, ownerID, m.Identity)
-		assert.True(t, strings.HasPrefix(m.Sender, "user:"), "sender must be the profile's user identity, got %q", m.Sender)
+		assert.Equal(t, wantOwnerSender, m.Sender, "sender must resolve via GET /api/v1/auth/me (not user:unknown or SCION_AGENT_NAME)")
 		assert.NotContains(t, m.Sender, "runner-own-agent", "runner's SCION_AGENT_NAME must not leak as sender")
 	}
 	assert.Equal(t, "a1", e.agents.messages[0].Agent)
@@ -789,7 +798,18 @@ func TestHubProfileAgents_ResumeSuspendMessage(t *testing.T) {
 	assert.True(t, e.agents.messages[1].Wake)
 	assert.Equal(t, "a2", e.agents.messages[2].Agent)
 	assert.Equal(t, "hello at-agent", e.agents.messages[2].Msg)
+	assert.ElementsMatch(t, []string{"a1", "a2"}, []string{e.agents.messages[3].Agent, e.agents.messages[4].Agent})
+	assert.Equal(t, "hello group", e.agents.messages[3].Msg)
+	assert.Equal(t, "hello group", e.agents.messages[4].Msg)
 	e.agents.mu.Unlock()
+
+	var sawAuthMe bool
+	for _, rq := range e.target.Recorded() {
+		if rq.Method == http.MethodGet && rq.Path == "/api/v1/auth/me" && rq.Identity == ownerID {
+			sawAuthMe = true
+		}
+	}
+	assert.True(t, sawAuthMe, "expected GET /api/v1/auth/me as the --as identity for sender resolution")
 
 	// Every project/agent request used the --as test identity, never the
 	// issuer delegation or any ambient credential.
@@ -831,6 +851,11 @@ func TestHubProfileAgents_ResumeSuspendMessage_EmptyHomeNoProject(t *testing.T) 
 
 	emptyHome := t.TempDir()
 	t.Setenv("HOME", emptyHome)
+	// Human mode (no SCION_AGENT_NAME) with a pinned host TZ so
+	// cliClientTimezone() would emit "America/Chicago" if the
+	// hubProfileSelected() guard were dropped.
+	t.Setenv("SCION_AGENT_NAME", "")
+	t.Setenv("TZ", "America/Chicago")
 	for k, v := range gcp.Env() {
 		t.Setenv(k, v)
 	}
@@ -866,7 +891,9 @@ func TestHubProfileAgents_ResumeSuspendMessage_EmptyHomeNoProject(t *testing.T) 
 	agents.mu.Lock()
 	assert.Equal(t, []string{"a1"}, agents.suspends)
 	assert.Len(t, agents.resumes, 1)
-	assert.Len(t, agents.messages, 1)
+	require.Len(t, agents.messages, 1)
+	assert.Empty(t, agents.messages[0].ClientTimezone, "host timezone must not be sent under a hub profile")
+	assert.Equal(t, "user:test-identity-1@scion-fixture.invalid", agents.messages[0].Sender)
 	agents.mu.Unlock()
 }
 
@@ -902,47 +929,81 @@ func TestHubProfileAgents_ResumeSuspendMessage_FailClosedAndErrors(t *testing.T)
 		{"suspend missing --project", []string{"--hub-profile", "t1", "suspend", "a1", "--as", "owner", "--run", "r1"}, "name the project on the target hub with --project"},
 		{"message missing --project", []string{"--hub-profile", "t1", "message", "a1", "hi", "--as", "owner", "--run", "r1"}, "name the project on the target hub with --project"},
 		{"resume --attach", pa("resume", "a1", "--attach"), "--attach is not available with a hub profile"},
+		{"resume -a", pa("resume", "a1", "-a"), "--attach is not available with a hub profile"},
 		{"resume --upload-template", pa("resume", "a1", "--upload-template"), "--upload-template is not available with a hub profile"},
 		{"message --attach", pa("message", "a1", "hi", "--attach", localFile), "--attach is not available with a hub profile"},
 		{"message --decisions", pa("message", "a1", "--decisions", `[{"id":"d1","question":"q?","choices":[{"label":"yes"}]}]`), "--decisions is not available with a hub profile"},
+		{"message --decisions-file", pa("message", "a1", "--decisions-file", localFile), "--decisions-file is not available with a hub profile"},
 		{"message --secret-request", pa("message", "a1", "--secret-request", "API_KEY"), "--secret-request is not available with a hub profile"},
-		{"message --command-request", pa("message", "a1", "--command-request", "run1", "--command", "echo hi", "--description", "test"), "--command-request is not available with a hub profile"},
+		{"message --secret-request-file", pa("message", "a1", "--secret-request-file", localFile), "--secret-request-file is not available with a hub profile"},
+		{"message --secret-description", pa("message", "a1", "hi", "--secret-description", "why"), "--secret-description is not available with a hub profile"},
+		{"message --command-request", pa("message", "a1", "--command-request", "run1"), "--command-request is not available with a hub profile"},
+		{"message --command", pa("message", "a1", "hi", "--command", "echo hi"), "--command is not available with a hub profile"},
+		{"message --command-file", pa("message", "a1", "hi", "--command-file", localFile), "--command-file is not available with a hub profile"},
+		{"message --description", pa("message", "a1", "hi", "--description", "test"), "--description is not available with a hub profile"},
+		{"message --workdir", pa("message", "a1", "hi", "--workdir", "/tmp"), "--workdir is not available with a hub profile"},
+		{"message --timeout", pa("message", "a1", "hi", "--timeout", "5m"), "--timeout is not available with a hub profile"},
+		{"message --share-output", pa("message", "a1", "hi", "--share-output"), "--share-output is not available with a hub profile"},
+		{"message --approver", pa("message", "a1", "hi", "--approver", "alice@example.com"), "--approver is not available with a hub profile"},
+		{"message --update", pa("message", "a1", "hi", "--update"), "--update is not available with a hub profile"},
 		{"suspend --force in agent mode", pa("suspend", "a1", "--force"), "--force is available only in human mode"},
 	} {
 		_, err := e.run(t, tc.args...)
 		require.Error(t, err, tc.name)
 		assert.Contains(t, err.Error(), tc.want, tc.name)
+		assert.Len(t, e.target.Recorded(), beforeReqs, "%s must not contact the target hub", tc.name)
 	}
-	assert.Len(t, e.target.Recorded(), beforeReqs, "flag/usage refusals must not contact the target hub")
 
 	// Outbound/conversation targets that require an agent identity are
-	// refused under a profile even when SCION_AGENT_NAME is set.
-	for _, tc := range []struct {
-		name   string
-		target string
-	}{
-		{"user:alice", "user:alice"},
-		{"@email", "@alice@example.com"},
-		{"conv:<uuid>", "conv:6b1d6c3e-2f4a-4c8e-9d5b-7a0e1f2c3d4e"},
-		{"#thread", "#general"},
-	} {
-		_, err := e.run(t, pa("message", tc.target, "hi")...)
-		require.Error(t, err, tc.name)
-		assert.Contains(t, err.Error(), "requires an agent identity on the target hub", tc.name)
-	}
-	e.agents.mu.Lock()
-	assert.Zero(t, e.agents.outboundHit)
-	e.agents.mu.Unlock()
+	// refused under a profile even when SCION_AGENT_NAME is set (whether to
+	// an agent that exists on the target hub or one that does not), with
+	// zero outbound/agent/message network calls.
+	for _, senderName := range []string{"runner-own-agent", "a1"} {
+		t.Setenv("SCION_AGENT_NAME", senderName)
+		beforeOutbound := len(e.target.Recorded())
+		for _, tc := range []struct {
+			name   string
+			target string
+		}{
+			{"user:alice", "user:alice"},
+			{"bare email", "alice@example.com"},
+			{"@email", "@alice@example.com"},
+			{"conv:<uuid>", "conv:6b1d6c3e-2f4a-4c8e-9d5b-7a0e1f2c3d4e"},
+			{"#thread", "#general"},
+		} {
+			_, err := e.run(t, pa("message", tc.target, "hi")...)
+			require.Error(t, err, "%s (SCION_AGENT_NAME=%s)", tc.name, senderName)
+			assert.Contains(t, err.Error(), "requires an agent identity on the target hub", "%s (SCION_AGENT_NAME=%s)", tc.name, senderName)
+		}
+		e.agents.mu.Lock()
+		assert.Zero(t, e.agents.outboundHit, "SCION_AGENT_NAME=%s", senderName)
+		e.agents.mu.Unlock()
+		for _, rq := range e.target.Recorded()[beforeOutbound:] {
+			assert.Equal(t, http.MethodGet, rq.Method, "outbound refusal must not issue mutating request: %s %s", rq.Method, rq.Path)
+			assert.Equal(t, "/api/v1/projects", rq.Path, "outbound refusal must only resolve --project, not call %s", rq.Path)
+		}
 
-	// Mixed group[agent:a1,user:alice]: agent recipient succeeds as the
-	// user test identity, user recipient fails cleanly without hitting
-	// outbound-message.
-	_, err = e.run(t, pa("message", "group[agent:a1,user:alice]", "hi mixed")...)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "group delivery partially failed")
-	e.agents.mu.Lock()
-	assert.Zero(t, e.agents.outboundHit)
-	e.agents.mu.Unlock()
+		// Mixed group[agent:a1,user:alice]: agent recipient succeeds as the
+		// user test identity, user recipient fails with the profile refusal
+		// without hitting outbound-message.
+		beforeMixed := len(e.target.Recorded())
+		r, err := e.run(t, pa("message", "group[agent:a1,user:alice]", "hi mixed")...)
+		require.Error(t, err, "SCION_AGENT_NAME=%s", senderName)
+		assert.Contains(t, err.Error(), "group delivery partially failed", "SCION_AGENT_NAME=%s", senderName)
+		assert.Contains(t, r.stdout+r.stderr, "sending to users requires an agent identity on the target hub", "SCION_AGENT_NAME=%s", senderName)
+		e.agents.mu.Lock()
+		assert.Zero(t, e.agents.outboundHit, "SCION_AGENT_NAME=%s", senderName)
+		e.agents.mu.Unlock()
+		var sawAgentMsg bool
+		for _, rq := range e.target.Recorded()[beforeMixed:] {
+			assert.False(t, strings.HasSuffix(rq.Path, "/outbound-message"), "mixed group must not call %s %s", rq.Method, rq.Path)
+			if rq.Method == http.MethodPost && rq.Path == "/api/v1/projects/"+x3bProjectID+"/agents/a1/message" {
+				sawAgentMsg = true
+			}
+		}
+		assert.True(t, sawAgentMsg, "expected POST .../agents/a1/message in mixed group (SCION_AGENT_NAME=%s)", senderName)
+	}
+	t.Setenv("SCION_AGENT_NAME", "runner-own-agent")
 
 	// Hub 403 refusal surfaces cleanly for all three commands.
 	for _, tc := range []struct {
