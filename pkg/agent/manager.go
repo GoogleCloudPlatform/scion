@@ -23,9 +23,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -1547,8 +1545,7 @@ func (m *AgentManager) deliver(ctx context.Context, d deliveryRequest) error {
 		if projectDir == "" {
 			projectDir = agent.ProjectPath
 		}
-		scionJSON := filepath.Join(config.ResolveAgentDir(projectDir, agent.Name), "scion-agent.json")
-		if data, err := os.ReadFile(scionJSON); err == nil {
+		if data, err := ReadAgentConfigFile(config.ResolveAgentDir(projectDir, agent.Name)); err == nil {
 			var cfg api.ScionConfig
 			if err := json.Unmarshal(data, &cfg); err == nil && cfg.Harness != "" {
 				harnessName = cfg.Harness

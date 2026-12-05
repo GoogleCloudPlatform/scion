@@ -18,11 +18,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -34,6 +36,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/firewallpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -2717,8 +2720,12 @@ func isGlobalDirProjectID(globalDir, projectID string) bool {
 	if id := globalSettingsProjectID(globalDir); id != "" {
 		return id == projectID
 	}
-	recordPath := filepath.Join(globalDir, globalProjectIDFile)
-	data, err := os.ReadFile(recordPath)
+	dir, err := scionfs.Open(globalDir, scionfs.Options{Policy: scionfs.PolicyPrivateState})
+	if err != nil {
+		return false
+	}
+	defer func() { _ = dir.Close() }()
+	data, err := dir.ReadFile(globalProjectIDFile)
 	if err != nil {
 		return false
 	}
@@ -2729,7 +2736,13 @@ func isGlobalDirProjectID(globalDir, projectID string) bool {
 // writeGlobalDirIDRecord records projectID, the global project's hub id, in
 // the broker-private global-project-id file at recordPath (inside ~/.scion).
 func writeGlobalDirIDRecord(recordPath, projectID string) error {
-	return os.WriteFile(recordPath, []byte(projectID+"\n"), 0644)
+	clean := filepath.Clean(recordPath)
+	dir, err := scionfs.Open(filepath.Dir(clean), scionfs.Options{Policy: scionfs.PolicyPrivateState})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	return dir.WriteFileAtomic(filepath.Base(clean), []byte(projectID+"\n"), 0o644)
 }
 
 // globalSettingsProjectID returns the hub project id recorded in the global
@@ -2753,8 +2766,38 @@ func isStaleExternalDir(extDir string) bool {
 	if extDir == "" {
 		return true
 	}
-	_, statErr := os.Stat(extDir)
-	return os.IsNotExist(statErr)
+	dir, err := scionfs.Open(extDir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if err != nil {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	_ = dir.Close()
+	return false
+}
+
+// mkdirUnderGlobalDir creates targetDir (which must live under ~/.scion) using
+// scionfs.OpenCreate so no symlink below ~/.scion is ever followed.
+func mkdirUnderGlobalDir(targetDir string) error {
+	globalDir, err := config.GetGlobalDir()
+	if err != nil || globalDir == "" {
+		return err
+	}
+	cleanGlobal := filepath.Clean(globalDir)
+	cleanTarget := filepath.Clean(targetDir)
+	prefix := cleanGlobal + string(filepath.Separator)
+	if !strings.HasPrefix(cleanTarget, prefix) {
+		return fmt.Errorf("path %q is outside global scion directory", targetDir)
+	}
+	rel := strings.TrimPrefix(cleanTarget, prefix)
+	dir, err := scionfs.OpenCreate(
+		filepath.Dir(cleanGlobal),
+		path.Join(filepath.Base(cleanGlobal), filepath.ToSlash(rel)),
+		0o755,
+		scionfs.Options{Policy: scionfs.PolicyPrivateState},
+	)
+	if err != nil {
+		return err
+	}
+	return dir.Close()
 }
 
 // withHubAgentDefaults attaches the hub's operational agent_defaults from a
@@ -2864,7 +2907,7 @@ func (s *Server) recordHubProjectFiles(ctx context.Context, in startContextInput
 	if isSharedHubProjectRoot(in.ProjectPath) {
 		scionDir := filepath.Join(in.ProjectPath, config.DotScion)
 		if root, err := config.AgentsRootForProject(scionDir, false, in.ProjectID); err == nil {
-			_ = os.MkdirAll(root, 0755)
+			_ = mkdirUnderGlobalDir(root)
 		}
 		return
 	}
@@ -2890,7 +2933,9 @@ func (s *Server) recordHubProjectFiles(ctx context.Context, in startContextInput
 
 	scionPath := filepath.Join(in.ProjectPath, config.DotScion)
 
-	if info, statErr := os.Stat(scionPath); statErr == nil && info.IsDir() {
+	scionDirHandle, scionOpenErr := scionfs.OpenBelow(in.ProjectPath, config.DotScion, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if scionOpenErr == nil {
+		_ = scionDirHandle.Close()
 		// .scion is a directory — use file-based project-id
 		if in.ProjectID != "" {
 			existingID, readErr := config.ReadProjectID(scionPath)
@@ -2914,10 +2959,10 @@ func (s *Server) recordHubProjectFiles(ctx context.Context, in startContextInput
 							"agent_id", in.AgentID, "old_id", oldID, "new_id", in.ProjectID, "path", scionPath)
 					}
 					if extAgents, err := config.GetGitProjectExternalAgentsDir(scionPath); err == nil && extAgents != "" {
-						_ = os.MkdirAll(extAgents, 0755)
+						_ = mkdirUnderGlobalDir(extAgents)
 					}
 					if extConfig, err := config.GetGitProjectExternalConfigDir(scionPath); err == nil && extConfig != "" {
-						_ = os.MkdirAll(extConfig, 0755)
+						_ = mkdirUnderGlobalDir(extConfig)
 					}
 					if s.config.Debug {
 						s.agentLifecycleLog.Debug("Initialized git project with split storage",
@@ -2926,7 +2971,7 @@ func (s *Server) recordHubProjectFiles(ctx context.Context, in startContextInput
 				}
 			}
 		}
-	} else if in.ProjectID != "" {
+	} else if in.ProjectID != "" && errors.Is(scionOpenErr, fs.ErrNotExist) {
 		// .scion directory does not exist. Never write a .scion regular-file
 		// marker into the workspace. For the global directory, record the hub
 		// project ID in ~/.scion/global-project-id. For a hub-managed project
@@ -2948,8 +2993,12 @@ func (s *Server) recordHubProjectFiles(ctx context.Context, in startContextInput
 			// or the dispatch is explicitly authorized for the global project
 			// (never overwrite with the sentinel "global").
 			recordPath := filepath.Join(in.ProjectPath, globalProjectIDFile)
-			_, statErr := os.Stat(recordPath)
-			shouldWrite := os.IsNotExist(statErr)
+			shouldWrite := false
+			if gDir, gErr := scionfs.Open(in.ProjectPath, scionfs.Options{Policy: scionfs.PolicyPrivateState}); gErr == nil {
+				exists, eErr := gDir.Exists(globalProjectIDFile)
+				_ = gDir.Close()
+				shouldWrite = eErr == nil && !exists
+			}
 			if !shouldWrite && !config.IsGlobalProjectSlug(in.ProjectID) {
 				if in.HubGlobalProject || globalSettingsProjectID(in.ProjectPath) == in.ProjectID {
 					shouldWrite = true
@@ -2997,8 +3046,7 @@ func ensureProjectExternalDirs(slug, projectID string) {
 	}
 	marker := config.ProjectMarker{ProjectID: projectID, ProjectSlug: slug}
 	if extPath, err := marker.ExternalProjectPath(); err == nil && extPath != "" {
-		_ = os.MkdirAll(extPath, 0755)
-		_ = os.MkdirAll(filepath.Join(extPath, "agents"), 0755)
+		_ = mkdirUnderGlobalDir(filepath.Join(extPath, "agents"))
 	}
 }
 
@@ -3011,10 +3059,11 @@ func isOwnProjectConfigDir(projectPath string) bool {
 	if filepath.Base(filepath.Clean(projectPath)) != config.DotScion {
 		return false
 	}
-	info, err := os.Stat(projectPath)
-	if err != nil || !info.IsDir() {
+	dir, err := scionfs.Open(projectPath, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if err != nil {
 		return false
 	}
+	_ = dir.Close()
 	return !config.IsGlobalProjectDir(projectPath)
 }
 
