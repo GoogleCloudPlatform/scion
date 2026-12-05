@@ -1311,14 +1311,58 @@ func TestStatusHandler_ClearsDetailMessageOnStartResumeAndActivityTransition(t *
 		h := &StatusHandler{StatusPath: statusPath}
 
 		require.NoError(t, h.UpdatePhase(state.PhaseRunning, state.ActivityExecuting, "Bash"))
-		require.NoError(t, h.SetMessage("AUTH_LOST: Hub token expired"))
+		require.NoError(t, h.SetMessage(oldRefusal))
 
 		// Same-activity toolName update keeps detail.message.
 		require.NoError(t, h.UpdateActivity(state.ActivityExecuting, "Read"))
-		assert.Equal(t, "AUTH_LOST: Hub token expired", detailMessage(readAgentInfoMap(t, statusPath)))
+		assert.Equal(t, oldRefusal, detailMessage(readAgentInfoMap(t, statusPath)))
 
 		// Explicit UpdatePhaseAndMessage with the same message keeps it even when activity changes.
-		require.NoError(t, h.UpdatePhaseAndMessage(state.PhaseError, "", "AUTH_LOST: Hub token expired"))
-		assert.Equal(t, "AUTH_LOST: Hub token expired", detailMessage(readAgentInfoMap(t, statusPath)))
+		require.NoError(t, h.UpdatePhaseAndMessage(state.PhaseError, "", oldRefusal))
+		assert.Equal(t, oldRefusal, detailMessage(readAgentInfoMap(t, statusPath)))
+	})
+
+	t.Run("auth_lost_survives_running_activity_transitions_until_cleared_or_restarted", func(t *testing.T) {
+		const authLost = "AUTH_LOST: Hub token expired and could not be refreshed"
+		statusPath := filepath.Join(t.TempDir(), "agent-info.json")
+		h := &StatusHandler{StatusPath: statusPath}
+
+		require.NoError(t, h.UpdatePhase(state.PhaseRunning, state.ActivityExecuting, "Bash"))
+		require.NoError(t, h.SetMessage(authLost))
+
+		// Activity transitions while running preserve AUTH_LOST: so the broker
+		// heartbeat can still relay it to the Hub.
+		require.NoError(t, h.UpdateActivity(state.ActivityThinking, ""))
+		info := readAgentInfoMap(t, statusPath)
+		assert.Equal(t, string(state.ActivityThinking), info["activity"])
+		assert.Equal(t, authLost, detailMessage(info))
+
+		require.NoError(t, h.Handle(&hooks.Event{Name: hooks.EventAgentEnd}))
+		info = readAgentInfoMap(t, statusPath)
+		assert.Equal(t, string(state.ActivityWorking), info["activity"])
+		assert.Equal(t, authLost, detailMessage(info))
+
+		require.NoError(t, h.UpdateActivity(state.ActivityIdle, ""))
+		info = readAgentInfoMap(t, statusPath)
+		assert.Equal(t, string(state.ActivityIdle), info["activity"])
+		assert.Equal(t, authLost, detailMessage(info))
+
+		require.NoError(t, h.UpdateActivity(state.ActivityExecuting, "Read"))
+		info = readAgentInfoMap(t, statusPath)
+		assert.Equal(t, string(state.ActivityExecuting), info["activity"])
+		assert.Equal(t, authLost, detailMessage(info))
+
+		// Explicit AUTH_RESET clearing via SetMessage("") removes AUTH_LOST:.
+		require.NoError(t, h.SetMessage(""))
+		assert.Empty(t, detailMessage(readAgentInfoMap(t, statusPath)))
+
+		// Start / resume phase writes still clear a stale AUTH_LOST: from an earlier run.
+		require.NoError(t, h.UpdatePhaseAndMessage(state.PhaseError, "", authLost))
+		require.NoError(t, h.UpdatePhase(state.PhaseStarting, "", ""))
+		assert.Empty(t, detailMessage(readAgentInfoMap(t, statusPath)))
+
+		require.NoError(t, h.UpdatePhaseAndMessage(state.PhaseRunning, state.ActivityIdle, authLost))
+		require.NoError(t, h.UpdatePhase(state.PhaseRunning, state.ActivityInitializing, ""))
+		assert.Empty(t, detailMessage(readAgentInfoMap(t, statusPath)))
 	})
 }

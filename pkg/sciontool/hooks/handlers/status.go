@@ -109,15 +109,20 @@ func detailMessage(info map[string]interface{}) string {
 // message transitions activity or moves into starting/running, so stale
 // refusal/error text never survives a start, resume, or activity change
 // (ptone/scion#11061). Same-activity writes (for example a second tool call
-// while executing) leave detail.message untouched.
+// while executing) leave detail.message untouched, and AUTH_LOST: notices are
+// preserved across same-run activity transitions so the broker heartbeat can
+// relay them to the Hub until AUTH_RESET or a new start/resume clears them.
 func dropStaleDetailMessage(info map[string]interface{}, prevPhase, prevActivity, prevMessage string) {
 	if prevMessage == "" || detailMessage(info) != prevMessage {
 		return
 	}
 	currPhase, _ := info["phase"].(string)
 	currActivity, _ := info["activity"].(string)
-	if currActivity != prevActivity ||
-		(currPhase != prevPhase && (currPhase == string(state.PhaseStarting) || currPhase == string(state.PhaseRunning))) {
+	if currPhase != prevPhase && (currPhase == string(state.PhaseStarting) || currPhase == string(state.PhaseRunning)) {
+		applyMessage(info, "")
+		return
+	}
+	if currActivity != prevActivity && !strings.HasPrefix(prevMessage, "AUTH_LOST:") {
 		applyMessage(info, "")
 	}
 }
