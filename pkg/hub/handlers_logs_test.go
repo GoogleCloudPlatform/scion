@@ -827,14 +827,13 @@ func TestHandleAgentLogs_Broker400Passthrough_BothTransports(t *testing.T) {
 	const hostileBrokerMsg = "leaked: /var/run/broker-secret internal-stack-trace"
 
 	type brokerCase struct {
-		name           string
-		status         int
-		body           string
-		unreachable    bool
-		wantStatus     int
-		wantCode       string
-		wantNoLeak     bool
-		wantTailHeader string
+		name        string
+		status      int
+		body        string
+		unreachable bool
+		wantStatus  int
+		wantCode    string
+		wantNoLeak  bool
 	}
 
 	cases := []brokerCase{

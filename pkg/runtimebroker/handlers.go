@@ -6803,22 +6803,18 @@ func (s *Server) resetAuth(w http.ResponseWriter, r *http.Request, id, projectID
 // maxAgentLogBytes bounds the amount of data read from an agent's agent.log file.
 const maxAgentLogBytes int64 = 10 << 20 // 10 MiB
 
-// maxAgentLogTail caps the maximum number of lines accepted by the tail query
-// parameter on the agent logs endpoint.
-const maxAgentLogTail = 10000
-
 // parseLogsTail parses and validates the optional tail query parameter for
 // getLogs. An absent, empty, or 0 value means no line limit (return all lines),
 // matching the hub relay and hubclient conventions. Negative, non-numeric, or
-// out-of-range values (> maxAgentLogTail) are rejected.
+// out-of-range values (> api.MaxAgentLogTail) are rejected.
 func parseLogsTail(q url.Values) (int, error) {
 	raw := q.Get("tail")
 	if raw == "" {
 		return 0, nil
 	}
 	n, err := strconv.Atoi(raw)
-	if err != nil || n < 0 || n > maxAgentLogTail {
-		return 0, fmt.Errorf("invalid tail parameter: must be an integer between 0 and %d", maxAgentLogTail)
+	if err != nil || n < 0 || n > api.MaxAgentLogTail {
+		return 0, fmt.Errorf("invalid tail parameter: must be an integer between 0 and %d", api.MaxAgentLogTail)
 	}
 	return n, nil
 }

@@ -123,9 +123,9 @@ func TestGetLogs_TailAgentLogFile(t *testing.T) {
 			want:    fiveLines,
 		},
 		{
-			name:    "tail at maxAgentLogTail is accepted",
+			name:    "tail at api.MaxAgentLogTail is accepted",
 			content: fiveLines,
-			query:   fmt.Sprintf("?tail=%d", maxAgentLogTail),
+			query:   fmt.Sprintf("?tail=%d", api.MaxAgentLogTail),
 			want:    fiveLines,
 		},
 		{
@@ -246,7 +246,7 @@ func TestGetLogs_TailValidation(t *testing.T) {
 		{name: "trailing text", query: "?tail=10lines"},
 		{name: "whitespace", query: "?tail=%2010%20"},
 		{name: "integer overflow", query: "?tail=999999999999999999999"},
-		{name: "exceeds max tail", query: fmt.Sprintf("?tail=%d", maxAgentLogTail+1)},
+		{name: "exceeds max tail", query: fmt.Sprintf("?tail=%d", api.MaxAgentLogTail+1)},
 	}
 
 	for _, tc := range cases {

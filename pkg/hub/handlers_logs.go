@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
@@ -43,12 +44,6 @@ const brokerCodeRuntimeLogsUnsupported = "runtime_logs_unsupported"
 // response body; matching the code is not a reason to repeat that text
 // verbatim under the hub's response.
 const runtimeLogsUnsupportedMessage = "agent logs are not available on this agent's runtime"
-
-// maxAgentLogTail mirrors pkg/runtimebroker/handlers.go's maxAgentLogTail
-// (GoogleCloudPlatform/scion#6603): the maximum number of lines accepted by
-// the tail query parameter on the agent logs endpoint. Kept as a literal
-// rather than an import because pkg/hub does not import pkg/runtimebroker.
-const maxAgentLogTail = 10000
 
 // brokerInvalidLogsRequestMessage is the hub's own fixed text when relaying a
 // broker 400 invalid_request response for agent logs — never the
@@ -252,7 +247,7 @@ func (s *Server) handleAgentCloudLogs(w http.ResponseWriter, r *http.Request, ag
 // parseAgentLogsTail parses and validates the optional tail query parameter for
 // handleAgentLogs. An absent, empty, or 0 value means no line limit (matching
 // the broker's parseLogsTail and hubclient conventions). Negative, non-numeric,
-// or out-of-range (> maxAgentLogTail) values write 400 validation_error with
+// or out-of-range (> api.MaxAgentLogTail) values write 400 validation_error with
 // field "tail" and return false.
 func parseAgentLogsTail(w http.ResponseWriter, query url.Values) (int, bool) {
 	v := query.Get("tail")
@@ -260,8 +255,8 @@ func parseAgentLogsTail(w http.ResponseWriter, query url.Values) (int, bool) {
 		return 0, true
 	}
 	n, err := strconv.Atoi(v)
-	if err != nil || n < 0 || n > maxAgentLogTail {
-		ValidationError(w, fmt.Sprintf("invalid tail parameter: must be an integer between 0 and %d", maxAgentLogTail), map[string]interface{}{"field": "tail"})
+	if err != nil || n < 0 || n > api.MaxAgentLogTail {
+		ValidationError(w, fmt.Sprintf("invalid tail parameter: must be an integer between 0 and %d", api.MaxAgentLogTail), map[string]interface{}{"field": "tail"})
 		return 0, false
 	}
 	return n, true
