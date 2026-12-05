@@ -435,8 +435,12 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 			return nil, fmt.Errorf("%w: cannot resume agent '%s': broker-side state directory is missing; re-create the agent", config.ErrAgentStateDirUnavailable, opts.Name)
 		}
 		preSettings, _, _ := config.LoadEffectiveSettingsFor(ctx, projectDir)
-		nfsWorkspace := hasNFSWorkspaceBackend(preSettings, m.Runtime.Name(), opts, isEmptyPerAgentStart(opts))
+		emptyStart := isEmptyPerAgentStart(opts)
+		nfsWorkspace := hasMountableNFSWorkspaceBackend(preSettings, m.Runtime.Name(), opts, emptyStart)
 		resolvedMode := store.ResolveWorkspaceSharingMode(opts.Env["SCION_WORKSPACE_MODE"])
+		if emptyStart {
+			resolvedMode = store.SharingModeEmptyPerAgent
+		}
 		isSharedMode := preShared || resolvedMode == store.SharingModeSharedPlain
 		isWorktreeMode := resolvedMode == store.SharingModeWorktreePerAgent
 		if (isSharedMode || isWorktreeMode) && !nfsWorkspace {
@@ -2980,7 +2984,6 @@ authDone:
 		Runtime:            m.Runtime.Name(),
 		HomeStorageBackend: homeStorageBackend,
 		WorkspacePlacement: workspacePlacement,
-		NFSAgentDirEmpty:   nfsAgentDirEmpty,
 		HasGitClone:        opts.GitClone != nil,
 		Reprovisioned:      reprovisioned,
 		LocalHomeExisted:   localHomeExisted,
@@ -3675,7 +3678,6 @@ type resumePersistenceInput struct {
 	Runtime            string
 	HomeStorageBackend string
 	WorkspacePlacement string
-	NFSAgentDirEmpty   bool
 	HasGitClone        bool
 	Reprovisioned      bool
 	LocalHomeExisted   bool
@@ -3695,7 +3697,7 @@ func resumePersistenceFor(in resumePersistenceInput) harness.ResumePersistence {
 	}
 	if isKubernetesRuntime(in.Runtime) {
 		homePreserved := in.HomeStorageBackend == runtime.HomeStorageNFS
-		workspacePreserved := in.WorkspacePlacement == api.WorkspacePlacementExport && !in.NFSAgentDirEmpty
+		workspacePreserved := in.WorkspacePlacement == api.WorkspacePlacementExport
 		return harness.ResumePersistence{
 			HomePreserved:      homePreserved,
 			WorkspacePreserved: workspacePreserved,
@@ -3711,21 +3713,27 @@ func resumePersistenceFor(in resumePersistenceInput) harness.ResumePersistence {
 	}
 }
 
-// hasNFSWorkspaceBackend reports whether the effective settings select the NFS
-// workspace backend for this start. Used before GetAgent to gate whether a
-// missing broker-side agentDir in shared or worktree-per-agent mode can safely
-// re-provision on Kubernetes (ptone/scion#5456).
-func hasNFSWorkspaceBackend(settings *config.VersionedSettings, runtimeName string, opts api.StartOptions, emptyPerAgent bool) bool {
-	if settings == nil || settings.Server == nil || settings.Server.EffectiveWorkspaceStorage() == nil {
+// hasMountableNFSWorkspaceBackend reports whether the effective settings select
+// the NFS workspace backend (via startUsesNFSWorkspaceBackend) and, on
+// Kubernetes, configure a mountable share (pv_name or inline server+export).
+// Used before GetAgent to gate whether a missing broker-side agentDir in shared
+// or worktree-per-agent mode can safely re-provision on Kubernetes without
+// falling back to an ephemeral EmptyDir (ptone/scion#5456).
+func hasMountableNFSWorkspaceBackend(settings *config.VersionedSettings, runtimeName string, opts api.StartOptions, emptyPerAgent bool) bool {
+	if !startUsesNFSWorkspaceBackend(settings, opts, emptyPerAgent) {
 		return false
 	}
-	sharingMode := startWorkspaceSharingMode(opts, emptyPerAgent)
-	if isKubernetesRuntime(runtimeName) && !emptyPerAgent {
-		if wtName, _ := nfsWorktreeSelection(opts.Env, opts.GitClone, opts.Name); wtName != "" {
-			sharingMode = store.SharingModeWorktreePerAgent
+	if isKubernetesRuntime(runtimeName) {
+		ws := settings.Server.EffectiveWorkspaceStorage()
+		if ws == nil || ws.NFS == nil || len(ws.NFS.Shares) == 0 {
+			return false
+		}
+		s := ws.NFS.Shares[0]
+		if !(runtime.NFSPodShare{ClaimName: s.PVName, Server: s.Server, Export: s.Export}).Mountable() {
+			return false
 		}
 	}
-	return runtime.SelectWorkspaceBackend(settings.Server.EffectiveWorkspaceStorage(), sharingMode).Name() == "nfs"
+	return true
 }
 
 // resumeStateLossWarning returns a user-visible warning when a non-ephemeral
@@ -3734,6 +3742,9 @@ func hasNFSWorkspaceBackend(settings *config.VersionedSettings, runtimeName stri
 func resumeStateLossWarning(reprovisioned bool, p harness.ResumePersistence) string {
 	if !p.WorkspacePreserved && p.FreshClone {
 		if reprovisioned {
+			if p.HomePreserved {
+				return "Resumed agent after broker state was lost: re-provisioned broker metadata from template with a fresh git clone (unpushed local work was not preserved; home on shared storage was preserved)."
+			}
 			return "Resumed agent after local state was lost: re-provisioned from template with a fresh git clone (unpushed local work and prior harness session history were not preserved)."
 		}
 		return "Resumed agent with a fresh git clone: unpushed local work in the previous workspace was not preserved."
@@ -3746,6 +3757,9 @@ func resumeStateLossWarning(reprovisioned bool, p harness.ResumePersistence) str
 			return "Resumed agent after broker state was lost: re-provisioned from template (prior harness session history was not preserved; workspace on shared storage was preserved)."
 		}
 		return "Resumed agent after broker state was lost: re-provisioned broker metadata from template (home and workspace on shared storage were preserved)."
+	}
+	if p.HomePreserved {
+		return "Resumed agent after broker state was lost: re-provisioned broker metadata from template with a fresh empty workspace (unpersisted workspace files were not preserved; home on shared storage was preserved)."
 	}
 	return "Resumed agent after local state was lost: re-provisioned from template with a fresh empty workspace (unpersisted workspace files and prior harness session history were not preserved)."
 }

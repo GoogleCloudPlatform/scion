@@ -598,3 +598,433 @@ func TestStart_DockerResume_PartialState_MissingHome_DisablesHarnessResume(t *te
 		t.Errorf("RunConfig.Task = %q, want home-reset + workspace-preserved notice", got.Task)
 	}
 }
+
+func TestStart_K8sResume_EmptyPerAgent_WithNFS_PreservesWorkspace(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		createAgentDir bool
+	}{
+		{name: "missing_state", createAgentDir: false},
+		{name: "intact_state", createAgentDir: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nfsMount := t.TempDir()
+			agentName := "k8s-empty-nfs-" + strings.ReplaceAll(tc.name, "_", "-")
+			projectScionDir, hcDir := setupResumeStateFixture(t, agentName, tc.createAgentDir, tc.createAgentDir, nfsWorkspaceSettingsYAML(t, nfsMount, false))
+			var got runtime.RunConfig
+			mgr := newNamedMockManager("kubernetes", &got)
+
+			info, err := mgr.Start(context.Background(), api.StartOptions{
+				Name:                   agentName,
+				ProjectPath:            projectScionDir,
+				Template:               "dev-tpl",
+				Image:                  "scion-test:latest",
+				HarnessConfig:          "gemini-cli",
+				HarnessConfigPath:      hcDir,
+				BrokerMode:             true,
+				HubProjectID:           "proj-nfs-empty",
+				NoAuth:                 true,
+				Resume:                 true,
+				EmptyPerAgentWorkspace: true,
+				Env: map[string]string{
+					"SCION_PROJECT_ID":     "proj-nfs-empty",
+					"SCION_WORKSPACE_MODE": string(store.SharingModeEmptyPerAgent),
+				},
+			})
+			if err != nil {
+				t.Fatalf("expected K8s+NFS empty-per-agent resume to succeed, got: %v", err)
+			}
+			if got.Resume {
+				t.Error("RunConfig.Resume = true, want false when NFS home is not configured")
+			}
+			if !strings.Contains(got.Task, "/workspace and mounted volumes were preserved") {
+				t.Errorf("wake notice = %q, want workspace preserved notice", got.Task)
+			}
+			if strings.Contains(got.Task, "unpersisted workspace files were not preserved") {
+				t.Errorf("wake notice must not falsely claim /workspace was reset on K8s+NFS: %q", got.Task)
+			}
+			if strings.Contains(info.StartNotice, "fresh empty workspace") {
+				t.Errorf("StartNotice must not falsely claim fresh empty workspace on K8s+NFS: %q", info.StartNotice)
+			}
+			if !tc.createAgentDir && !strings.Contains(info.StartNotice, "workspace on shared storage was preserved") {
+				t.Errorf("StartNotice = %q, want mention that workspace on shared storage was preserved", info.StartNotice)
+			}
+		})
+	}
+}
+
+func TestStart_K8sResume_MissingState_UnmountableNFSShare_FailsClosed(t *testing.T) {
+	unmountableConfigs := []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "no_shares",
+			yaml: `schema_version: "1"
+server:
+  workspace_storage:
+    backend: nfs
+    nfs:
+      mount_root: /mnt/nfs
+      subpath_root: projects
+      shares: []
+`,
+		},
+		{
+			name: "missing_pv_and_server_export",
+			yaml: `schema_version: "1"
+server:
+  workspace_storage:
+    backend: nfs
+    nfs:
+      mount_root: /mnt/nfs
+      subpath_root: projects
+      shares:
+        - id: share1
+`,
+		},
+		{
+			name: "server_without_export",
+			yaml: `schema_version: "1"
+server:
+  workspace_storage:
+    backend: nfs
+    nfs:
+      mount_root: /mnt/nfs
+      subpath_root: projects
+      shares:
+        - id: share1
+          server: 10.0.0.1
+`,
+		},
+	}
+
+	for _, cfg := range unmountableConfigs {
+		t.Run("shared/"+cfg.name, func(t *testing.T) {
+			projectScionDir, hcDir := setupResumeStateFixture(t, "k8s-shared-unmount", false, false, cfg.yaml)
+			mgr := newNamedMockManager("kubernetes", nil)
+
+			_, err := mgr.Start(context.Background(), api.StartOptions{
+				Name:              "k8s-shared-unmount",
+				ProjectPath:       projectScionDir,
+				Template:          "dev-tpl",
+				Image:             "scion-test:latest",
+				HarnessConfig:     "gemini-cli",
+				HarnessConfigPath: hcDir,
+				BrokerMode:        true,
+				SharedWorkspace:   true,
+				HubProjectID:      "proj-nfs-unmount",
+				NoAuth:            true,
+				Resume:            true,
+				Env: map[string]string{
+					"SCION_PROJECT_ID":     "proj-nfs-unmount",
+					"SCION_WORKSPACE_MODE": string(store.SharingModeSharedPlain),
+				},
+			})
+			if err == nil {
+				t.Fatal("expected K8s shared resume with unmountable NFS share to fail closed, got nil")
+			}
+			if !errors.Is(err, config.ErrAgentStateDirUnavailable) {
+				t.Errorf("err = %v, want errors.Is(err, config.ErrAgentStateDirUnavailable)", err)
+			}
+		})
+
+		t.Run("worktree/"+cfg.name, func(t *testing.T) {
+			projectScionDir, hcDir := setupResumeStateFixture(t, "k8s-wt-unmount", false, false, cfg.yaml)
+			mgr := newNamedMockManager("kubernetes", nil)
+
+			_, err := mgr.Start(context.Background(), api.StartOptions{
+				Name:              "k8s-wt-unmount",
+				ProjectPath:       projectScionDir,
+				Template:          "dev-tpl",
+				Image:             "scion-test:latest",
+				HarnessConfig:     "gemini-cli",
+				HarnessConfigPath: hcDir,
+				BrokerMode:        true,
+				HubProjectID:      "proj-nfs-unmount",
+				NoAuth:            true,
+				Resume:            true,
+				GitClone:          &api.GitCloneConfig{URL: "https://github.com/example/repo.git", Branch: "main"},
+				Env: map[string]string{
+					"SCION_PROJECT_ID":     "proj-nfs-unmount",
+					"SCION_WORKSPACE_MODE": string(store.SharingModeWorktreePerAgent),
+				},
+			})
+			if err == nil {
+				t.Fatal("expected K8s worktree-per-agent resume with unmountable NFS share to fail closed, got nil")
+			}
+			if !errors.Is(err, config.ErrAgentStateDirUnavailable) {
+				t.Errorf("err = %v, want errors.Is(err, config.ErrAgentStateDirUnavailable)", err)
+			}
+		})
+	}
+}
+
+func TestStart_K8sResume_MissingState_EmptyPerAgent_NilEnv_Reprovisions(t *testing.T) {
+	projectScionDir, hcDir := setupResumeStateFixture(t, "k8s-empty-nilenv", false, false, "schema_version: \"1\"\n")
+	var got runtime.RunConfig
+	mgr := newNamedMockManager("kubernetes", &got)
+
+	info, err := mgr.Start(context.Background(), api.StartOptions{
+		Name:                   "k8s-empty-nilenv",
+		ProjectPath:            projectScionDir,
+		Template:               "dev-tpl",
+		Image:                  "scion-test:latest",
+		HarnessConfig:          "gemini-cli",
+		HarnessConfigPath:      hcDir,
+		BrokerMode:             true,
+		NoAuth:                 true,
+		Resume:                 true,
+		EmptyPerAgentWorkspace: true,
+		Env:                    nil,
+	})
+	if err != nil {
+		t.Fatalf("expected K8s empty-per-agent with EmptyPerAgentWorkspace=true and Env=nil to re-provision, got: %v", err)
+	}
+	if got.Resume {
+		t.Error("RunConfig.Resume = true, want false when K8s home did not persist")
+	}
+	if !strings.Contains(got.Task, "unpersisted workspace files were not preserved") {
+		t.Errorf("wake notice = %q, want unpersisted workspace files notice", got.Task)
+	}
+	if info.StartNotice == "" {
+		t.Error("expected non-empty StartNotice when re-provisioned")
+	}
+}
+
+func TestStart_K8sResume_LocalCLI_MissingState_FailsWithCLIError(t *testing.T) {
+	projectScionDir, hcDir := setupResumeStateFixture(t, "k8s-cli-missing", false, false, "schema_version: \"1\"\n")
+	mgr := newNamedMockManager("kubernetes", nil)
+
+	_, err := mgr.Start(context.Background(), api.StartOptions{
+		Name:              "k8s-cli-missing",
+		ProjectPath:       projectScionDir,
+		Template:          "dev-tpl",
+		Image:             "scion-test:latest",
+		HarnessConfig:     "gemini-cli",
+		HarnessConfigPath: hcDir,
+		BrokerMode:        false,
+		NoAuth:            true,
+		Resume:            true,
+	})
+	if err == nil {
+		t.Fatal("expected local CLI resume on Kubernetes with missing agentDir to fail, got nil")
+	}
+	if !strings.Contains(err.Error(), "agent does not exist. Use 'scion start' to create a new agent") {
+		t.Errorf("err = %q, want local CLI agent-does-not-exist error", err.Error())
+	}
+	if errors.Is(err, config.ErrAgentStateDirUnavailable) {
+		t.Errorf("err = %v, must not wrap ErrAgentStateDirUnavailable for local CLI refusal", err)
+	}
+}
+
+func TestStart_K8sResume_IntactState_EmptyPerAgent_WithoutNFS_TruthfulNotice(t *testing.T) {
+	projectScionDir, hcDir := setupResumeStateFixture(t, "k8s-empty-intact", true, true, "schema_version: \"1\"\n")
+	var got runtime.RunConfig
+	mgr := newNamedMockManager("kubernetes", &got)
+
+	_, err := mgr.Start(context.Background(), api.StartOptions{
+		Name:                   "k8s-empty-intact",
+		ProjectPath:            projectScionDir,
+		Image:                  "scion-test:latest",
+		HarnessConfig:          "gemini-cli",
+		HarnessConfigPath:      hcDir,
+		BrokerMode:             true,
+		NoAuth:                 true,
+		Resume:                 true,
+		EmptyPerAgentWorkspace: true,
+		Env: map[string]string{
+			"SCION_WORKSPACE_MODE": string(store.SharingModeEmptyPerAgent),
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if got.Resume {
+		t.Error("RunConfig.Resume = true, want false on K8s without NFS home")
+	}
+	if !strings.Contains(got.Task, "unpersisted workspace files were not preserved") {
+		t.Errorf("wake notice = %q, want unpersisted workspace files warning", got.Task)
+	}
+}
+
+func TestStart_K8sResume_MissingState_ClonePerAgent_WithNFS_PreservesWorkspace(t *testing.T) {
+	nfsMount := t.TempDir()
+	projectScionDir, hcDir := setupResumeStateFixture(t, "k8s-clone-nfs", false, false, nfsWorkspaceSettingsYAML(t, nfsMount, false))
+	var got runtime.RunConfig
+	mgr := newNamedMockManager("kubernetes", &got)
+
+	info, err := mgr.Start(context.Background(), api.StartOptions{
+		Name:              "k8s-clone-nfs",
+		ProjectPath:       projectScionDir,
+		Template:          "dev-tpl",
+		Image:             "scion-test:latest",
+		HarnessConfig:     "gemini-cli",
+		HarnessConfigPath: hcDir,
+		BrokerMode:        true,
+		HubProjectID:      "proj-nfs-clone",
+		NoAuth:            true,
+		Resume:            true,
+		GitClone:          &api.GitCloneConfig{URL: "https://github.com/example/repo.git", Branch: "main"},
+		Env: map[string]string{
+			"SCION_PROJECT_ID":     "proj-nfs-clone",
+			"SCION_WORKSPACE_MODE": string(store.SharingModeClonePerAgent),
+		},
+	})
+	if err != nil {
+		t.Fatalf("expected K8s+NFS clone-per-agent resume to succeed, got: %v", err)
+	}
+	if got.Resume {
+		t.Error("RunConfig.Resume = true, want false when NFS home is not configured")
+	}
+	if !strings.Contains(got.Task, "/workspace and mounted volumes were preserved") {
+		t.Errorf("wake notice = %q, want workspace preserved notice", got.Task)
+	}
+	if strings.Contains(got.Task, "freshly cloned") {
+		t.Errorf("wake notice must not claim freshly cloned when NFS workspace preserved: %q", got.Task)
+	}
+	if !strings.Contains(info.StartNotice, "workspace on shared storage was preserved") {
+		t.Errorf("StartNotice = %q, want workspace on shared storage was preserved", info.StartNotice)
+	}
+}
+
+func TestStart_PodmanResume_StateMatrix(t *testing.T) {
+	t.Run("intact", func(t *testing.T) {
+		projectScionDir, hcDir := setupResumeStateFixture(t, "podman-intact", true, true, "schema_version: \"1\"\n")
+		var got runtime.RunConfig
+		mgr := newNamedMockManager("podman", &got)
+
+		info, err := mgr.Start(context.Background(), api.StartOptions{
+			Name:              "podman-intact",
+			ProjectPath:       projectScionDir,
+			Image:             "scion-test:latest",
+			HarnessConfig:     "gemini-cli",
+			HarnessConfigPath: hcDir,
+			BrokerMode:        true,
+			NoAuth:            true,
+			Resume:            true,
+		})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if !got.Resume {
+			t.Error("RunConfig.Resume = false, want true on Podman with intact home")
+		}
+		if got.Task != harness.DefaultResumePrompt {
+			t.Errorf("RunConfig.Task = %q, want DefaultResumePrompt", got.Task)
+		}
+		if info.StartNotice != "" {
+			t.Errorf("StartNotice = %q, want empty", info.StartNotice)
+		}
+	})
+
+	t.Run("missing_home", func(t *testing.T) {
+		projectScionDir, hcDir := setupResumeStateFixture(t, "podman-nohome", true, false, "schema_version: \"1\"\n")
+		var got runtime.RunConfig
+		mgr := newNamedMockManager("podman", &got)
+
+		_, err := mgr.Start(context.Background(), api.StartOptions{
+			Name:              "podman-nohome",
+			ProjectPath:       projectScionDir,
+			Image:             "scion-test:latest",
+			HarnessConfig:     "gemini-cli",
+			HarnessConfigPath: hcDir,
+			BrokerMode:        true,
+			NoAuth:            true,
+			Resume:            true,
+		})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if got.Resume {
+			t.Error("RunConfig.Resume = true, want false when Podman home/ is missing")
+		}
+		if !strings.Contains(got.Task, "$HOME") || !strings.Contains(got.Task, "/workspace and mounted volumes were preserved") {
+			t.Errorf("RunConfig.Task = %q, want home-reset + workspace-preserved notice", got.Task)
+		}
+	})
+
+	t.Run("missing_state", func(t *testing.T) {
+		projectScionDir, hcDir := setupResumeStateFixture(t, "podman-gone", false, false, "schema_version: \"1\"\n")
+		mgr := newNamedMockManager("podman", nil)
+
+		_, err := mgr.Start(context.Background(), api.StartOptions{
+			Name:              "podman-gone",
+			ProjectPath:       projectScionDir,
+			Template:          "dev-tpl",
+			Image:             "scion-test:latest",
+			HarnessConfig:     "gemini-cli",
+			HarnessConfigPath: hcDir,
+			BrokerMode:        true,
+			NoAuth:            true,
+			Resume:            true,
+		})
+		if err == nil {
+			t.Fatal("expected Podman broker resume with missing agentDir to fail closed, got nil")
+		}
+		if !errors.Is(err, config.ErrAgentStateDirUnavailable) {
+			t.Errorf("err = %v, want errors.Is(err, config.ErrAgentStateDirUnavailable)", err)
+		}
+	})
+}
+
+func TestResumeStateLossWarning_HomePreservedWithoutWorkspace(t *testing.T) {
+	cloneWarn := resumeStateLossWarning(true, harness.ResumePersistence{
+		HomePreserved:      true,
+		WorkspacePreserved: false,
+		FreshClone:         true,
+	})
+	if strings.Contains(cloneWarn, "prior harness session history were not preserved") {
+		t.Errorf("clone warning must not claim home/session lost when HomePreserved=true: %q", cloneWarn)
+	}
+	if !strings.Contains(cloneWarn, "home on shared storage was preserved") || !strings.Contains(cloneWarn, "fresh git clone") {
+		t.Errorf("clone warning = %q, want home preserved + fresh git clone", cloneWarn)
+	}
+
+	emptyWarn := resumeStateLossWarning(true, harness.ResumePersistence{
+		HomePreserved:      true,
+		WorkspacePreserved: false,
+		FreshClone:         false,
+	})
+	if strings.Contains(emptyWarn, "prior harness session history were not preserved") {
+		t.Errorf("empty warning must not claim home/session lost when HomePreserved=true: %q", emptyWarn)
+	}
+	if !strings.Contains(emptyWarn, "home on shared storage was preserved") || !strings.Contains(emptyWarn, "fresh empty workspace") {
+		t.Errorf("empty warning = %q, want home preserved + fresh empty workspace", emptyWarn)
+	}
+}
+
+func TestStart_K8sResume_SymlinkAgentDir_FailsClosed(t *testing.T) {
+	projectScionDir, hcDir := setupResumeStateFixture(t, "k8s-symlink", false, false, "schema_version: \"1\"\n")
+	target := t.TempDir()
+	agentsDir := filepath.Join(projectScionDir, "agents")
+	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(agentsDir, "k8s-symlink")); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+	mgr := newNamedMockManager("kubernetes", nil)
+
+	_, err := mgr.Start(context.Background(), api.StartOptions{
+		Name:              "k8s-symlink",
+		ProjectPath:       projectScionDir,
+		Template:          "dev-tpl",
+		Image:             "scion-test:latest",
+		HarnessConfig:     "gemini-cli",
+		HarnessConfigPath: hcDir,
+		BrokerMode:        true,
+		NoAuth:            true,
+		Resume:            true,
+		GitClone:          &api.GitCloneConfig{URL: "https://github.com/example/repo.git", Branch: "main"},
+		Env: map[string]string{
+			"SCION_WORKSPACE_MODE": string(store.SharingModeClonePerAgent),
+		},
+	})
+	if err == nil {
+		t.Fatal("expected symlinked agentDir on resume to fail closed via scionfs, got nil")
+	}
+	if !strings.Contains(err.Error(), "cannot resume agent 'k8s-symlink'") {
+		t.Errorf("err = %q, want scionfs refusal wrapped with cannot resume agent", err.Error())
+	}
+}
