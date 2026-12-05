@@ -711,7 +711,8 @@ func TestEventNormalizerAdapter(t *testing.T) {
 	assert.Equal(t, "1", ev.Attributes["retry"])
 	assert.Equal(t, "cloud-123", ev.SourceID)
 
-	// Site mismatch surfaces ErrSiteMismatch wrapping source.ErrSkip{Reason: "site_mismatch"}.
+	// Site mismatch surfaces ErrSiteMismatch wrapping source.ErrSkip{Reason: "site_mismatch"}
+	// with empty Event.SourceID so RouteDeps short-circuits without touching the DB.
 	mismatchBody := []byte(fmt.Sprintf(`{
 		"webhookEvent": "jira:issue_created",
 		"timestamp": %d,
@@ -720,20 +721,53 @@ func TestEventNormalizerAdapter(t *testing.T) {
 	ev, err = n.Normalize(context.Background(), d, mismatchBody, source.Target{})
 	require.Error(t, err)
 	assert.False(t, ev.Handled)
+	assert.Empty(t, ev.SourceID, "unhandled site_mismatch event must leave SourceID empty")
 	assert.True(t, errors.Is(err, ErrSiteMismatch))
 	var skipErr source.ErrSkip
 	require.True(t, errors.As(err, &skipErr))
 	assert.Equal(t, IgnoreReasonSiteMismatch, skipErr.Reason)
 
-	// Unsupported event surfaces ErrUnsupportedEvent wrapping source.ErrSkip{Reason: "unsupported_event"}.
+	// Missing issue.self also surfaces ErrSiteMismatch with empty Event.SourceID.
+	missingSelfBody := []byte(fmt.Sprintf(`{
+		"webhookEvent": "jira:issue_created",
+		"timestamp": %d,
+		"issue": {"id": "1"}
+	}`, ts))
+	ev, err = n.Normalize(context.Background(), d, missingSelfBody, source.Target{})
+	require.Error(t, err)
+	assert.False(t, ev.Handled)
+	assert.Empty(t, ev.SourceID, "unhandled missing-self site_mismatch event must leave SourceID empty")
+	assert.True(t, errors.Is(err, ErrSiteMismatch))
+
+	// Non-https issue.self also surfaces ErrSiteMismatch with empty Event.SourceID.
+	httpSelfBody := []byte(fmt.Sprintf(`{
+		"webhookEvent": "jira:issue_created",
+		"timestamp": %d,
+		"issue": {"id": "1", "self": "http://acme.atlassian.net/rest/api/2/issue/1"}
+	}`, ts))
+	ev, err = n.Normalize(context.Background(), d, httpSelfBody, source.Target{})
+	require.Error(t, err)
+	assert.False(t, ev.Handled)
+	assert.Empty(t, ev.SourceID, "unhandled non-https site_mismatch event must leave SourceID empty")
+	assert.True(t, errors.Is(err, ErrSiteMismatch))
+
+	// Unsupported event surfaces ErrUnsupportedEvent wrapping source.ErrSkip{Reason: "unsupported_event"}
+	// with empty Event.SourceID.
 	unsupportedBody := []byte(fmt.Sprintf(`{"webhookEvent": "worklog_created", "timestamp": %d}`, ts))
 	ev, err = n.Normalize(context.Background(), d, unsupportedBody, source.Target{})
 	require.Error(t, err)
 	assert.False(t, ev.Handled)
+	assert.Empty(t, ev.SourceID, "unhandled unsupported_event must leave SourceID empty")
 	assert.True(t, errors.Is(err, ErrUnsupportedEvent))
 	require.True(t, errors.As(err, &skipErr))
 	assert.Equal(t, IgnoreReasonUnsupportedEvent, skipErr.Reason)
 
 	_, err = n.Normalize(context.Background(), d, "wrong-type", source.Target{})
 	assert.True(t, errors.Is(err, ErrUnsupportedPayload))
+}
+
+func TestStaleTimestampErrorTypeForLogClassification(t *testing.T) {
+	assert.True(t, errors.Is(ErrTimestampTooOld, ErrStaleTimestamp))
+	assert.True(t, errors.Is(ErrTimestampTooFarInFuture, ErrStaleTimestamp))
+	assert.Equal(t, "jira.staleTimestampError", fmt.Sprintf("%T", ErrStaleTimestamp))
 }

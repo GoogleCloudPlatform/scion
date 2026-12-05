@@ -490,6 +490,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.SystemOneBatching:                    testAdminPolicyDeny,
 	experiments.GitHubTriggers:                       testAdminPolicyDeny,
 	experiments.JiraIntegration:                      testAdminPolicyDeny,
+	experiments.JiraTriggers:                         testAdminPolicyDeny,
 	experiments.SCIMProvisioning:                     testAdminPolicyDeny,
 	experiments.Triggers:                             testAdminPolicyDeny,
 	experiments.RuleProposals:                        testAdminPolicyDeny,

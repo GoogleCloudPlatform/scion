@@ -183,6 +183,8 @@
 - [project.members.assignableroles](#projectmembersassignableroles) — List the roles the caller may assign in a project
 - [project.triggersources.github.read](#projecttriggersourcesgithubread) — Read a project's GitHub trigger source settings, readiness, and repository routing status
 - [project.triggersources.github.update](#projecttriggersourcesgithubupdate) — Update a project's GitHub trigger source unmatched-command reply settings
+- [project.triggersources.jira.read](#projecttriggersourcesjiraread) — Read a project's Jira trigger source settings (triggers_enabled and link presence); requires hub.jira_triggers, hub.jira_integration, and hub.triggers; refuses agent identities
+- [project.triggersources.jira.update](#projecttriggersourcesjiraupdate) — Toggle triggers_enabled on a project's Jira link; requires hub.jira_triggers, hub.jira_integration, and hub.triggers; refuses agent identities
 - [agent.message.send](#agentmessagesend) — Send a message to an agent
 - [inbox.summary.read](#inboxsummaryread) — Read the caller's aggregated inbox summary across categories (pending_secrets, waiting agents, artifact reviews, chat, decisions). Interactive web sessions and dev credentials receive the full view; user access tokens with inbox:read receive the token view (pending_secrets marked unavailable, excluded from total). Agents, visitors, federated users, and UATs without inbox:read get 403; unsupported methods get 405; 404 while web.inbox_dashboard is off
 - [inbox.messages.stream](#inboxmessagesstream) — Stream best-effort inbox messages for the authenticated user across conversations over SSE (user.<id>.chat.message, user.<id>.chat.dm, user.<id>.message), carrying each message's per-conversation eventfeed cursor. Admits interactive sessions, dev credentials, user access tokens with inbox:read (each delivered message is additionally checked against the token's REST conversation read rules — agent:read for agent DMs, project:read for project topics, hub boundary for user-to-user DMs and projectless groups, project-boundary containment — every token strips session-only metadata, and streams terminate on token revocation or lost project membership), and project visitors while both federation.project_visitors and hub.mcp_server are enabled (delivering only messages in the visitor's own DMs with agents in projects where the visitor holds an active grant, and terminating on grant revocation or user suspension). Refuses agents, non-visitor federated users, and UATs without inbox:read with 403; unsupported methods get 405; 404 while hub.mcp_server is off
@@ -7462,6 +7464,78 @@
 ### Tests
 
 - `pkg/hub:TestProjectGitHubTriggerSettings_ScopedTokens`
+
+---
+
+## project.triggersources.jira.read
+
+**Domain:** project
+
+**Description:** Read a project's Jira trigger source settings (triggers_enabled and link presence); requires hub.jira_triggers, hub.jira_integration, and hub.triggers; refuses agent identities
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/projects/{id}/trigger-sources/jira` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`)
+
+**Base Permission:** `project.read`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestProjectJiraTriggerSettings_ScopedTokensAndRBAC`
+
+---
+
+## project.triggersources.jira.update
+
+**Domain:** project
+
+**Description:** Toggle triggers_enabled on a project's Jira link; requires hub.jira_triggers, hub.jira_integration, and hub.triggers; refuses agent identities
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | PUT | `/api/v1/projects/{id}/trigger-sources/jira` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`)
+
+**Base Permission:** `project.update`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `update-resource`
+
+### Audit
+
+- **Event Type:** `project.jira_trigger_settings.update`
+- **Context Fields:** actor_id, project_id
+- **Before Fields:** triggers_enabled
+- **After Fields:** triggers_enabled
+- **Atomic:** Yes
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestProjectJiraTriggerSettings_ScopedTokensAndRBAC`
 
 ---
 

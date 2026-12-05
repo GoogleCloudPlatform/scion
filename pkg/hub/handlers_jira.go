@@ -55,7 +55,8 @@ const (
 )
 
 // JiraReadiness reports site readiness metadata on GET/PUT /api/v1/jira.
-// LastDeliveryAt and LastDeliveryResult stay nil/empty until Epic B webhook ingress lands.
+// LastDeliveryAt and LastDeliveryResult are populated from in-memory webhook
+// ingress state (jira_webhook_ingress.go) after verified deliveries.
 type JiraReadiness struct {
 	CloudIDResolved    bool       `json:"cloud_id_resolved"`
 	LastDeliveryAt     *time.Time `json:"last_delivery_at,omitempty"`
@@ -258,6 +259,7 @@ func (s *Server) buildJiraConfigResponse(ctx context.Context, cfg JiraServerConf
 	cfg = withJiraDefaults(cfg)
 	secretSet := s.hasStoredJiraSecret(ctx, JiraSecretWebhookSecret)
 	prevExpiresAt := s.jiraPreviousSecretExpiresAt(ctx)
+	lastDeliveryAt, lastDeliveryResult := s.jiraWebhookIngress.lastDelivery()
 
 	return JiraConfigResponse{
 		SiteURL:                 cfg.SiteURL,
@@ -272,7 +274,9 @@ func (s *Server) buildJiraConfigResponse(ctx context.Context, cfg JiraServerConf
 		PreviousSecretExpiresAt: prevExpiresAt,
 		WebhookURL:              s.jiraWebhookURL(),
 		Readiness: JiraReadiness{
-			CloudIDResolved: cfg.CloudID != "",
+			CloudIDResolved:    cfg.CloudID != "",
+			LastDeliveryAt:     lastDeliveryAt,
+			LastDeliveryResult: lastDeliveryResult,
 		},
 		CloudIDError: cloudIDError,
 	}
@@ -585,15 +589,36 @@ func parseJiraPreviousSecretExpiresAt(description string) (time.Time, bool) {
 }
 
 func (s *Server) hasStoredJiraSecret(ctx context.Context, name string) bool {
+	ok, err := s.hasStoredJiraSecretChecked(ctx, name)
+	return err == nil && ok
+}
+
+// hasStoredJiraSecretChecked reports whether a hub-scoped SecretTypeInternal
+// secret exists under name, returning transient backend/store errors so
+// security-critical ingress paths can answer 500 (retryable) instead of
+// treating a transient outage as "not configured".
+func (s *Server) hasStoredJiraSecretChecked(ctx context.Context, name string) (bool, error) {
 	if s.secretBackend != nil {
 		meta, err := s.secretBackend.GetMeta(ctx, name, store.ScopeHub, s.hubID)
-		return err == nil && meta != nil && meta.SecretType == store.SecretTypeInternal
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return false, nil
+			}
+			return false, err
+		}
+		return meta != nil && meta.SecretType == store.SecretTypeInternal, nil
 	}
 	if s.store != nil {
 		sec, err := s.store.GetSecret(ctx, name, store.ScopeHub, s.hubID)
-		return err == nil && sec != nil && sec.SecretType == store.SecretTypeInternal
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return false, nil
+			}
+			return false, err
+		}
+		return sec != nil && sec.SecretType == store.SecretTypeInternal, nil
 	}
-	return false
+	return false, nil
 }
 
 func (s *Server) jiraPreviousSecretExpiresAt(ctx context.Context) *time.Time {

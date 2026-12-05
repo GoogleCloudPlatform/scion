@@ -457,6 +457,57 @@ func (s *JiraProjectLinkStore) ListAllJiraProjectBindings(ctx context.Context) (
 	return out, nil
 }
 
+// ListJiraProjectBindingsForJiraProject returns all bindings matching
+// (cloudID, jiraProjectID) using the (cloud_id, jira_project_id) index,
+// ordered by project_id ascending.
+func (s *JiraProjectLinkStore) ListJiraProjectBindingsForJiraProject(ctx context.Context, cloudID, jiraProjectID string) ([]store.JiraProjectBinding, error) {
+	cloudID = strings.TrimSpace(cloudID)
+	jiraProjectID = strings.TrimSpace(jiraProjectID)
+	if cloudID == "" || jiraProjectID == "" {
+		return []store.JiraProjectBinding{}, nil
+	}
+	rows, err := s.client.JiraProjectBinding.Query().
+		Where(
+			jiraprojectbinding.CloudIDEQ(cloudID),
+			jiraprojectbinding.JiraProjectIDEQ(jiraProjectID),
+		).
+		Order(ent.Asc(jiraprojectbinding.FieldProjectID)).
+		All(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list jira project bindings for jira project: %w", err)
+	}
+	out := make([]store.JiraProjectBinding, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, *entJiraBindingToStore(r))
+	}
+	return out, nil
+}
+
+// ListJiraProjectBindingsByCloud returns all bindings for cloudID, ordered by
+// project_id, jira_project_key, jira_project_id ascending.
+func (s *JiraProjectLinkStore) ListJiraProjectBindingsByCloud(ctx context.Context, cloudID string) ([]store.JiraProjectBinding, error) {
+	cloudID = strings.TrimSpace(cloudID)
+	if cloudID == "" {
+		return []store.JiraProjectBinding{}, nil
+	}
+	rows, err := s.client.JiraProjectBinding.Query().
+		Where(jiraprojectbinding.CloudIDEQ(cloudID)).
+		Order(
+			ent.Asc(jiraprojectbinding.FieldProjectID),
+			ent.Asc(jiraprojectbinding.FieldJiraProjectKey),
+			ent.Asc(jiraprojectbinding.FieldJiraProjectID),
+		).
+		All(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list jira project bindings by cloud: %w", err)
+	}
+	out := make([]store.JiraProjectBinding, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, *entJiraBindingToStore(r))
+	}
+	return out, nil
+}
+
 func bindingSetMatches(rows []*ent.JiraProjectBinding, expected []string) bool {
 	expSet := make(map[string]struct{}, len(expected))
 	for _, id := range expected {
@@ -646,6 +697,8 @@ func (s *JiraProjectLinkStore) MutateJiraProjectLink(
 			return nil, lErr
 		}
 		assignLevel = lvl
+	case store.JiraLinkMutationSetTriggersEnabled:
+		// No extra input validation beyond projectID and lock.
 	default:
 		return nil, fmt.Errorf("%w: unsupported jira link mutation kind %q", store.ErrInvalidInput, op.Kind)
 	}
@@ -914,6 +967,21 @@ func (s *JiraProjectLinkStore) MutateJiraProjectLink(
 			}
 			return &store.JiraProjectLinkMutationResult{
 				Link: entJiraLinkToStore(updatedLink),
+			}, nil
+
+		case store.JiraLinkMutationSetTriggersEnabled:
+			prevTriggersEnabled := linkRow.TriggersEnabled
+			nextUpd := nextUpdatedStrict(linkRow.Updated, now)
+			updatedLink, err := client.JiraProjectLink.UpdateOneID(linkRow.ID).
+				SetTriggersEnabled(op.TriggersEnabled).
+				SetUpdated(nextUpd).
+				Save(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("update jira project link triggers_enabled: %w", err)
+			}
+			return &store.JiraProjectLinkMutationResult{
+				Link:                    entJiraLinkToStore(updatedLink),
+				PreviousTriggersEnabled: prevTriggersEnabled,
 			}, nil
 		}
 

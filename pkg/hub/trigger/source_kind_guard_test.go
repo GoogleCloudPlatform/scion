@@ -155,40 +155,171 @@ func checkTriggerSourceKindGitHubTree(repoRoot string, roots []string) (violatio
 	return violations, stale, nil
 }
 
-// triggerNeutralGitHubLiteralFiles lists the explicit set of neutral trigger
-// files under pkg/hub checked for any string literal "github" or any
-// *types.Const whose string value is "github" (O2). All non-test .go files
-// directly in pkg/hub/trigger/ are also scanned.
-//
-// handlers_github_trigger_settings.go is excluded because its neutral router
-// (handleProjectTriggerSourcesRoutes) was moved to trigger_source_registry.go;
-// the remaining code in handlers_github_trigger_settings.go is GitHub-specific.
-var triggerNeutralGitHubLiteralFiles = map[string]bool{
-	"pkg/hub/action_dispatch_agent.go":     true,
-	"pkg/hub/credential_injector.go":       true,
-	"pkg/hub/firecore_schedule_adapter.go": true,
-	"pkg/hub/handlers_trigger_presets.go":  true,
-	"pkg/hub/handlers_trigger_simulate.go": true,
-	"pkg/hub/handlers_triggers.go":         true,
-	"pkg/hub/trigger_authz.go":             true,
-	"pkg/hub/trigger_dispatch.go":          true,
-	"pkg/hub/trigger_metrics.go":           true,
-	"pkg/hub/trigger_source_registry.go":   true,
-	"pkg/hub/trigger_source_sink.go":       true,
+// allowedGitHubLiteralOrConstFiles lists every non-test Go file directly in
+// pkg/hub or pkg/hub/trigger permitted to reference the string literal "github"
+// or a *types.Const with value "github" (deny-by-default across all other files).
+// Every entry must actively reference "github" (stale entries fail the test).
+var allowedGitHubLiteralOrConstFiles = map[string]string{
+	// GitHub trigger source files (same as allowedTriggerSourceKindGitHubFiles).
+	"pkg/hub/github_source_registration.go": "GitHub source-kind policy and hub-hook registration",
+	"pkg/hub/action_github_comment.go":      "GitHub-only comment action and post-fire hooks",
+	"pkg/hub/github_app_lifecycle.go":       "GitHub App installation lifecycle handler",
+	"pkg/hub/github_app_repo_routing.go":    "GitHub App repo routing helper",
+	"pkg/hub/github_webhook_ingress.go":     "GitHub App webhook ingress route wiring",
+	// Non-trigger GitHub OAuth / SCM / skills / templates / token delivery files.
+	"pkg/hub/github_credential.go":               "GitHub SCM credential resolution",
+	"pkg/hub/github_token_delivery.go":           "GitHub credential injector provider name",
+	"pkg/hub/handlers_auth.go":                   "GitHub OAuth login provider identifier",
+	"pkg/hub/handlers_github_app.go":             "GitHub App admin configuration handler",
+	"pkg/hub/handlers_project_github_options.go": "GitHub-only project preset options endpoint",
+	"pkg/hub/handlers_projects_core.go":          "Project /github subroute dispatch",
+	"pkg/hub/handlers_skills_discover.go":        "GitHub skill discovery provider",
+	"pkg/hub/import_source_guard.go":             "GitHub import source policy check",
+	"pkg/hub/material_provision.go":              "GitHub material provisioning source",
+	"pkg/hub/oauth.go":                           "GitHub OAuth provider implementation",
+	"pkg/hub/project_subroutes.go":               "Project /github subroute allowlist",
+	"pkg/hub/scm_git_credential.go":              "GitHub SCM git credential helper",
+	"pkg/hub/skill_handlers.go":                  "GitHub skill handler provider",
+	"pkg/hub/skill_resolve_errors.go":            "GitHub skill resolution source name",
+	"pkg/hub/template_batch_memo.go":             "GitHub template remote memoization",
+	"pkg/hub/template_drift.go":                  "GitHub template drift detection",
+	"pkg/hub/web.go":                             "GitHub OAuth provider config in web handler",
 }
 
-func isTriggerNeutralGitHubLiteralTarget(relSlash string) bool {
-	if triggerNeutralGitHubLiteralFiles[relSlash] {
+// allowedTriggerSourceKindJiraFiles lists every non-test Go file under pkg/hub
+// permitted to reference TriggerSourceKindJira.
+var allowedTriggerSourceKindJiraFiles = map[string]string{
+	"pkg/hub/jira_source_registration.go": "Jira source-kind policy and hub-hook registration",
+	"pkg/hub/jira_webhook_ingress.go":     "Jira Cloud webhook ingress route wiring",
+}
+
+// allowedTriggerSourceKindJiraPrefixes lists provider-owned directory prefixes
+// under pkg/hub/trigger permitted to reference TriggerSourceKindJira.
+var allowedTriggerSourceKindJiraPrefixes = []string{
+	"pkg/hub/trigger/jira/",
+}
+
+// allowedJiraLiteralOrConstFiles lists every non-test Go file directly in
+// pkg/hub or pkg/hub/trigger permitted to reference the string literal "jira"
+// or a *types.Const with value "jira" (deny-by-default across all other files).
+// Every entry must actively reference "jira" (stale entries fail the test).
+var allowedJiraLiteralOrConstFiles = map[string]string{
+	// Jira trigger source files.
+	"pkg/hub/jira_source_registration.go": "Jira source-kind policy and hub-hook registration",
+	"pkg/hub/jira_webhook_ingress.go":     "Jira Cloud webhook ingress route wiring",
+	// Non-trigger Jira opsettings / admin / project subroute files.
+	"pkg/hub/admin_settings.go":          "Jira opsettings section name",
+	"pkg/hub/admin_settings_db.go":       "Jira opsettings DB section name",
+	"pkg/hub/admin_settings_db_merge.go": "Jira opsettings DB merge section name",
+	"pkg/hub/handlers_jira.go":           "Jira site configuration handler",
+	"pkg/hub/handlers_jira_links.go":     "Jira project links subroute prefix",
+	"pkg/hub/handlers_projects_core.go":  "Project /jira subroute dispatch",
+	"pkg/hub/jira_token_delivery.go":     "Jira credential injector provider name",
+	"pkg/hub/operational_settings.go":    "Jira opsettings section registration",
+	"pkg/hub/project_subroutes.go":       "Project /jira subroute allowlist",
+	"pkg/hub/test_admin_policy.go":       "Test-admin policy Jira opsettings section",
+}
+
+const triggerJiraPkgPath = triggerPkgPath + "/jira"
+
+func isAllowedTriggerSourceKindJiraPath(relSlash string) bool {
+	if _, ok := allowedTriggerSourceKindJiraFiles[relSlash]; ok {
 		return true
 	}
-	return strings.HasPrefix(relSlash, "pkg/hub/trigger/") &&
-		!strings.Contains(strings.TrimPrefix(relSlash, "pkg/hub/trigger/"), "/")
+	for _, prefix := range allowedTriggerSourceKindJiraPrefixes {
+		if strings.HasPrefix(relSlash, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func findTriggerSourceKindIdentRefs(filename string, src []byte, identName string) ([]int, error) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, filename, src, 0)
+	if err != nil {
+		return nil, err
+	}
+	var lines []int
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.ImportSpec:
+			return false
+		case *ast.Ident:
+			if node.Name == identName {
+				lines = append(lines, fset.Position(node.Pos()).Line)
+			}
+		}
+		return true
+	})
+	return lines, nil
+}
+
+func checkTriggerSourceKindIdentTree(
+	repoRoot string,
+	roots []string,
+	identName string,
+	allowedFiles map[string]string,
+	isAllowed func(string) bool,
+) (violations map[string][]int, stale []string, err error) {
+	violations = map[string][]int{}
+	seenAllowed := map[string]bool{}
+
+	for _, scanRoot := range roots {
+		absRoot := filepath.Join(repoRoot, filepath.FromSlash(scanRoot))
+		walkErr := filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, wErr error) error {
+			if wErr != nil || d.IsDir() {
+				return wErr
+			}
+			name := d.Name()
+			if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				return nil
+			}
+			rel, rErr := filepath.Rel(repoRoot, path)
+			if rErr != nil {
+				return rErr
+			}
+			relSlash := filepath.ToSlash(rel)
+			src, readErr := os.ReadFile(path)
+			if readErr != nil {
+				return readErr
+			}
+			lines, pErr := findTriggerSourceKindIdentRefs(relSlash, src, identName)
+			if pErr != nil {
+				return pErr
+			}
+			if len(lines) == 0 {
+				return nil
+			}
+			if isAllowed(relSlash) {
+				seenAllowed[relSlash] = true
+				return nil
+			}
+			violations[relSlash] = lines
+			return nil
+		})
+		if walkErr != nil {
+			return nil, nil, walkErr
+		}
+	}
+
+	for allowed := range allowedFiles {
+		if !seenAllowed[allowed] {
+			stale = append(stale, allowed)
+		}
+	}
+	sort.Strings(stale)
+	return violations, stale, nil
 }
 
 var (
 	cachedHubTriggerPkgsOnce sync.Once
 	cachedHubTriggerPkgs     []*packages.Package
 	cachedHubTriggerPkgsErr  error
+
+	cachedNegControlPkgsOnce sync.Once
+	cachedNegControlPkgs     []*packages.Package
+	cachedNegControlPkgsErr  error
 )
 
 func loadHubAndTriggerPackages(t *testing.T, repoRoot string, overlay map[string][]byte) []*packages.Package {
@@ -218,16 +349,181 @@ func loadHubAndTriggerPackages(t *testing.T, repoRoot string, overlay map[string
 	return pkgs
 }
 
-// scanGitHubConstOrLiteralRefs type-checks pkg/hub and pkg/hub/trigger and
-// returns violations in trigger-neutral files (triggerNeutralGitHubLiteralFiles
-// plus all non-test pkg/hub/trigger/*.go files) referencing either:
-//   - any string literal equal to "github" (outside import specs and struct tags), or
-//   - any *types.Const whose constant string value equals "github" (catching
-//     store.TriggerSourceKindGitHub, triggithub.SourceKind, and any alias const).
-func scanGitHubConstOrLiteralRefs(t *testing.T, repoRoot string, overlay map[string][]byte) map[string][]int {
+// loadCombinedNegativeControlPackages loads ./pkg/hub and ./pkg/hub/trigger once
+// with a single overlay combining all disjoint compiling negative-control mutants
+// (neutral literal/alias consts, duplicate registrations, AckComment bypasses,
+// and credential-injector bypasses) so every guard proves it fires without
+// repeating expensive full-package loads.
+func loadCombinedNegativeControlPackages(t *testing.T, repoRoot string) []*packages.Package {
+	t.Helper()
+	cachedNegControlPkgsOnce.Do(func() {
+		appendTo := func(relParts []string, appendix string) (string, []byte, error) {
+			p := filepath.Join(append([]string{repoRoot}, relParts...)...)
+			src, err := os.ReadFile(p)
+			if err != nil {
+				return "", nil, err
+			}
+			return p, append(append([]byte(nil), src...), []byte(appendix)...), nil
+		}
+
+		type mutant struct {
+			rel      []string
+			appendix string
+		}
+		mutants := []mutant{
+			{
+				rel: []string{"pkg", "hub", "handlers_triggers.go"},
+				appendix: "\nfunc zzGHLiteralCheck(k string) bool { return k == \"github\" }\n" +
+					"func zzJiraLiteralCheck(k string) bool { return k == \"jira\" }\n",
+			},
+			{
+				rel:      []string{"pkg", "hub", "github_webhook_ingress.go"},
+				appendix: "\nconst zzGitHubAlias = store.TriggerSourceKindGitHub\n",
+			},
+			{
+				rel:      []string{"pkg", "hub", "jira_webhook_ingress.go"},
+				appendix: "\nconst zzJiraAlias = store.TriggerSourceKindJira\n",
+			},
+			{
+				rel: []string{"pkg", "hub", "trigger_metrics.go"},
+				appendix: "\nfunc zzGHAliasUse(k string) bool { return k == zzGitHubAlias }\n" +
+					"func zzJiraAliasUse(k string) bool { return k == zzJiraAlias }\n",
+			},
+			{
+				rel: []string{"pkg", "hub", "github_source_registration.go"},
+				appendix: "\nconst zzDupGHKind = \"github\"\n" +
+					"func zzDupGHReg() { trigger.RegisterSourceKind(zzDupGHKind, trigger.SourceKindPolicy{}) }\n",
+			},
+			{
+				rel: []string{"pkg", "hub", "jira_source_registration.go"},
+				appendix: "\nconst zzDupJiraKind = \"jira\"\n" +
+					"func zzDupJiraReg() { RegisterTriggerSourceHub(zzDupJiraKind, TriggerSourceHubRegistration{}) }\n",
+			},
+			{
+				rel: []string{"pkg", "hub", "trigger_source_registry.go"},
+				appendix: `
+func rogueAliasedAckCall(srv *Server, req hubfire.FireRequest, da *dispatchAgentAuthorized) func(context.Context) {
+	reg, _ := LookupTriggerSourceHub("github")
+	if h := reg.AckComment; h != nil && h.AfterRecord != nil {
+		return h.AfterRecord(srv, req, da, nil)
+	}
+	return nil
+}
+
+func rogueMethodValueAckCall(srv *Server, req hubfire.FireRequest, da *dispatchAgentAuthorized) func(context.Context) {
+	reg, _ := LookupTriggerSourceHub("github")
+	fn := reg.AckComment.AfterRecord
+	return fn(srv, req, da, nil)
+}
+
+func rogueDirectFuncAckCall(srv *Server, req hubfire.FireRequest, da *dispatchAgentAuthorized) func(context.Context) {
+	return githubDispatchAgentAckAfterRecord(srv, req, da, nil)
+}
+
+func rogueDirectMethodAckCall(ctx context.Context, srv *Server, req hubfire.FireRequest, da *dispatchAgentAuthorized) {
+	srv.postDispatchAgentAckComment(ctx, req, da, nil)
+}
+`,
+			},
+			{
+				rel: []string{"pkg", "hub", "httpdispatcher.go"},
+				appendix: `
+func rogueM1ConstAlias() string {
+	return githubCredentialProvider
+}
+
+func rogueM1StringLiteral() string {
+	return "github"
+}
+
+func rogueJiraConstAlias() string {
+	return jiraCredentialProvider
+}
+
+func rogueJiraStringLiteral() string {
+	return "jira"
+}
+
+func (d *HTTPAgentDispatcher) rogueM4MethodValueDeliver(ctx context.Context, agent *store.Agent) {
+	deliver := d.deliverGitHubToken
+	_, _, _ = deliver(ctx, agent, nil, nil, nil, nil, "buildStartEnv")
+}
+
+func (d *HTTPAgentDispatcher) rogueMethodValueDeliverJira(ctx context.Context, req *CredentialInjectionRequest) {
+	deliver := d.deliverJira
+	_, _ = deliver(ctx, req)
+}
+
+func rogueM5DirectRegistryRegister() {
+	defaultCredentialInjectorRegistry.Register(githubCredentialInjector{})
+}
+
+func rogueExtraRegisterCredentialInjector() {
+	RegisterCredentialInjector(githubCredentialInjector{})
+}
+
+func (d *HTTPAgentDispatcher) rogueO2DirectGitHubInjectorType(ctx context.Context, req *CredentialInjectionRequest) {
+	_, _ = githubCredentialInjector{}.Inject(ctx, d, req)
+}
+
+func (d *HTTPAgentDispatcher) rogueO2DirectJiraInjectorType(ctx context.Context, req *CredentialInjectionRequest) {
+	_, _ = jiraCredentialInjector{}.Inject(ctx, d, req)
+}
+`,
+			},
+		}
+
+		overlay := make(map[string][]byte, len(mutants))
+		for _, m := range mutants {
+			p, content, err := appendTo(m.rel, m.appendix)
+			if err != nil {
+				cachedNegControlPkgsErr = err
+				return
+			}
+			overlay[p] = content
+		}
+
+		cfg := &packages.Config{
+			Mode:    packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
+			Dir:     repoRoot,
+			Tests:   false,
+			Overlay: overlay,
+		}
+		cachedNegControlPkgs, cachedNegControlPkgsErr = packages.Load(cfg, "./pkg/hub", "./pkg/hub/trigger")
+	})
+	require.NoError(t, cachedNegControlPkgsErr, "packages.Load with combined negative-control overlay")
+	require.Equal(t, 0, packages.PrintErrors(cachedNegControlPkgs), "package load errors with combined negative-control overlay")
+	return cachedNegControlPkgs
+}
+
+// scanSourceKindConstOrLiteralRefs type-checks pkg/hub and pkg/hub/trigger and
+// enforces a deny-by-default guard across ALL non-test Go files in both
+// packages: any file outside allowedFiles referencing either a string literal
+// equal to kindValue (outside import specs and struct tags) or a *types.Const
+// whose constant string value equals kindValue is reported as a violation.
+// Stale entries in allowedFiles are also reported.
+func scanSourceKindConstOrLiteralRefs(
+	t *testing.T,
+	repoRoot string,
+	overlay map[string][]byte,
+	kindValue string,
+	allowedFiles map[string]string,
+) (violations map[string][]int, stale []string) {
 	t.Helper()
 	pkgs := loadHubAndTriggerPackages(t, repoRoot, overlay)
-	violations := map[string][]int{}
+	return scanSourceKindConstOrLiteralRefsInPackages(t, repoRoot, pkgs, kindValue, allowedFiles)
+}
+
+func scanSourceKindConstOrLiteralRefsInPackages(
+	t *testing.T,
+	repoRoot string,
+	pkgs []*packages.Package,
+	kindValue string,
+	allowedFiles map[string]string,
+) (violations map[string][]int, stale []string) {
+	t.Helper()
+	violations = map[string][]int{}
+	seenAllowed := map[string]bool{}
 
 	for _, pkg := range pkgs {
 		if pkg.TypesInfo == nil {
@@ -241,9 +537,6 @@ func scanGitHubConstOrLiteralRefs(t *testing.T, repoRoot string, overlay map[str
 			rel, err := filepath.Rel(repoRoot, posFile.Name())
 			require.NoError(t, err)
 			relSlash := filepath.ToSlash(rel)
-			if !isTriggerNeutralGitHubLiteralTarget(relSlash) {
-				continue
-			}
 
 			var lines []int
 			ast.Inspect(f, func(n ast.Node) bool {
@@ -251,42 +544,48 @@ func scanGitHubConstOrLiteralRefs(t *testing.T, repoRoot string, overlay map[str
 				case *ast.ImportSpec:
 					return false
 				case *ast.Field:
-					for _, name := range node.Names {
-						ast.Inspect(name, func(sub ast.Node) bool { return true })
-					}
-					if node.Type != nil {
-						ast.Inspect(node.Type, func(sub ast.Node) bool { return true })
-					}
+					// Skip struct fields so struct tags (e.g. `json:"jira"`) are excluded.
 					return false
 				case *ast.BasicLit:
 					if node.Kind == token.STRING {
-						if unq, uerr := strconv.Unquote(node.Value); uerr == nil && unq == "github" {
+						if unq, uerr := strconv.Unquote(node.Value); uerr == nil && unq == kindValue {
 							lines = append(lines, pkg.Fset.Position(node.Pos()).Line)
 						}
 					}
 				case *ast.Ident:
 					if used := pkg.TypesInfo.Uses[node]; used != nil {
-						if c, ok := used.(*types.Const); ok && c.Val() != nil && c.Val().Kind() == constant.String && constant.StringVal(c.Val()) == "github" {
+						if c, ok := used.(*types.Const); ok && c.Val() != nil && c.Val().Kind() == constant.String && constant.StringVal(c.Val()) == kindValue {
 							lines = append(lines, pkg.Fset.Position(node.Pos()).Line)
 						}
 					}
 				}
 				return true
 			})
-			if len(lines) > 0 {
-				violations[relSlash] = lines
+			if len(lines) == 0 {
+				continue
 			}
+			if _, ok := allowedFiles[relSlash]; ok {
+				seenAllowed[relSlash] = true
+				continue
+			}
+			violations[relSlash] = lines
 		}
 	}
 
-	return violations
+	for allowed := range allowedFiles {
+		if !seenAllowed[allowed] {
+			stale = append(stale, allowed)
+		}
+	}
+	sort.Strings(stale)
+	return violations, stale
 }
 
-// TestNoTriggerSourceKindGitHubInNeutralCode enforces the B1 seam discipline
-// ruling (extended per review round 2 O2): no neutral non-test Go file under
-// pkg/hub or pkg/hub/trigger outside the explicit allowlist may reference
-// TriggerSourceKindGitHub, any string literal "github", or any *types.Const
-// whose value is "github" (including aliases declared in allowlisted files).
+// TestNoTriggerSourceKindGitHubInNeutralCode enforces the seam discipline
+// ruling (deny-by-default over all non-test Go files in pkg/hub and
+// pkg/hub/trigger): no neutral file outside the explicit allowlist may
+// reference TriggerSourceKindGitHub, any string literal "github", or any
+// *types.Const whose value is "github".
 func TestNoTriggerSourceKindGitHubInNeutralCode(t *testing.T) {
 	root := findModuleRoot(t)
 	violations, stale, err := checkTriggerSourceKindGitHubTree(root, []string{"pkg/hub"})
@@ -306,7 +605,7 @@ func TestNoTriggerSourceKindGitHubInNeutralCode(t *testing.T) {
 		t.Errorf("stale allowlist entry %q no longer references TriggerSourceKindGitHub; remove it from allowedTriggerSourceKindGitHubFiles", s)
 	}
 
-	typedViolations := scanGitHubConstOrLiteralRefs(t, root, nil)
+	typedViolations, typedStale := scanSourceKindConstOrLiteralRefs(t, root, nil, "github", allowedGitHubLiteralOrConstFiles)
 	if len(typedViolations) > 0 {
 		paths := make([]string, 0, len(typedViolations))
 		for p := range typedViolations {
@@ -314,8 +613,56 @@ func TestNoTriggerSourceKindGitHubInNeutralCode(t *testing.T) {
 		}
 		sort.Strings(paths)
 		for _, p := range paths {
-			t.Errorf("trigger-neutral file %s references string literal or const \"github\" at lines %v; dispatch via SourceKindPolicy or TriggerSourceHubRegistration instead", p, typedViolations[p])
+			t.Errorf("neutral file %s references string literal or const \"github\" at lines %v; dispatch via SourceKindPolicy or TriggerSourceHubRegistration instead", p, typedViolations[p])
 		}
+	}
+	for _, s := range typedStale {
+		t.Errorf("stale allowlist entry %q no longer references \"github\"; remove it from allowedGitHubLiteralOrConstFiles", s)
+	}
+}
+
+// TestNoTriggerSourceKindJiraInNeutralCode is the Jira sibling guard: no
+// neutral non-test Go file under pkg/hub or pkg/hub/trigger outside the
+// explicit allowlist may reference TriggerSourceKindJira, any string literal
+// "jira", or any *types.Const whose value is "jira".
+func TestNoTriggerSourceKindJiraInNeutralCode(t *testing.T) {
+	root := findModuleRoot(t)
+	violations, stale, err := checkTriggerSourceKindIdentTree(
+		root,
+		[]string{"pkg/hub"},
+		"TriggerSourceKindJira",
+		allowedTriggerSourceKindJiraFiles,
+		isAllowedTriggerSourceKindJiraPath,
+	)
+	require.NoError(t, err)
+
+	if len(violations) > 0 {
+		paths := make([]string, 0, len(violations))
+		for p := range violations {
+			paths = append(paths, p)
+		}
+		sort.Strings(paths)
+		for _, p := range paths {
+			t.Errorf("neutral file %s references TriggerSourceKindJira at lines %v; dispatch via SourceKindPolicy or TriggerSourceHubRegistration instead", p, violations[p])
+		}
+	}
+	for _, s := range stale {
+		t.Errorf("stale allowlist entry %q no longer references TriggerSourceKindJira; remove it from allowedTriggerSourceKindJiraFiles", s)
+	}
+
+	typedViolations, typedStale := scanSourceKindConstOrLiteralRefs(t, root, nil, "jira", allowedJiraLiteralOrConstFiles)
+	if len(typedViolations) > 0 {
+		paths := make([]string, 0, len(typedViolations))
+		for p := range typedViolations {
+			paths = append(paths, p)
+		}
+		sort.Strings(paths)
+		for _, p := range paths {
+			t.Errorf("neutral file %s references string literal or const \"jira\" at lines %v; dispatch via SourceKindPolicy or TriggerSourceHubRegistration instead", p, typedViolations[p])
+		}
+	}
+	for _, s := range typedStale {
+		t.Errorf("stale allowlist entry %q no longer references \"jira\"; remove it from allowedJiraLiteralOrConstFiles", s)
 	}
 }
 
@@ -336,30 +683,16 @@ func TestNoTriggerSourceKindGitHubInNeutralCode_NegativeControl(t *testing.T) {
 		assert.Equal(t, map[string][]int{"pkg/hub/neutral_handler.go": {3}}, violations)
 	})
 
-	t.Run("catches M2 literal github and M3 alias const in neutral files", func(t *testing.T) {
+	t.Run("catches literal and alias const in neutral files for github and jira", func(t *testing.T) {
 		root := findModuleRoot(t)
-		handlersPath := filepath.Join(root, "pkg", "hub", "handlers_triggers.go")
-		ingressPath := filepath.Join(root, "pkg", "hub", "github_webhook_ingress.go")
-		metricsPath := filepath.Join(root, "pkg", "hub", "trigger_metrics.go")
+		pkgs := loadCombinedNegativeControlPackages(t, root)
+		ghViolations, _ := scanSourceKindConstOrLiteralRefsInPackages(t, root, pkgs, "github", allowedGitHubLiteralOrConstFiles)
+		assert.Contains(t, ghViolations, "pkg/hub/handlers_triggers.go", "literal \"github\" in neutral file must be caught")
+		assert.Contains(t, ghViolations, "pkg/hub/trigger_metrics.go", "GitHub alias const from allowlisted file must be caught")
 
-		handlersSrc, err := os.ReadFile(handlersPath)
-		require.NoError(t, err)
-		ingressSrc, err := os.ReadFile(ingressPath)
-		require.NoError(t, err)
-		metricsSrc, err := os.ReadFile(metricsPath)
-		require.NoError(t, err)
-
-		overlay := map[string][]byte{
-			// M2: bare "github" literal in neutral handlers_triggers.go.
-			handlersPath: append(append([]byte(nil), handlersSrc...), []byte("\nfunc zzM2LiteralCheck(k string) bool { return k == \"github\" }\n")...),
-			// M3: alias const declared in allowlisted github_webhook_ingress.go and used in neutral trigger_metrics.go.
-			ingressPath: append(append([]byte(nil), ingressSrc...), []byte("\nconst zzM3GitHubAlias = store.TriggerSourceKindGitHub\n")...),
-			metricsPath: append(append([]byte(nil), metricsSrc...), []byte("\nfunc zzM3AliasUse(k string) bool { return k == zzM3GitHubAlias }\n")...),
-		}
-
-		violations := scanGitHubConstOrLiteralRefs(t, root, overlay)
-		assert.Contains(t, violations, "pkg/hub/handlers_triggers.go", "M2 literal \"github\" in neutral file must be caught")
-		assert.Contains(t, violations, "pkg/hub/trigger_metrics.go", "M3 alias const from allowlisted file must be caught")
+		jiraViolations, _ := scanSourceKindConstOrLiteralRefsInPackages(t, root, pkgs, "jira", allowedJiraLiteralOrConstFiles)
+		assert.Contains(t, jiraViolations, "pkg/hub/handlers_triggers.go", "literal \"jira\" in neutral file must be caught")
+		assert.Contains(t, jiraViolations, "pkg/hub/trigger_metrics.go", "Jira alias const from allowlisted file must be caught")
 	})
 
 	t.Run("ignores comment-only mentions", func(t *testing.T) {
@@ -375,98 +708,103 @@ func TestNoTriggerSourceKindGitHubInNeutralCode_NegativeControl(t *testing.T) {
 	})
 }
 
-// findGitHubRegistrationCalls parses src and counts production calls to
-// RegisterSourceKind and RegisterTriggerSourceHub whose first argument
-// references TriggerSourceKindGitHub (or literal "github").
-func findGitHubRegistrationCalls(filename string, src []byte) (sourceKindLines, hubRegLines []int, err error) {
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, filename, src, 0)
-	if err != nil {
-		return nil, nil, err
-	}
-	ast.Inspect(file, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok || len(call.Args) == 0 {
-			return true
-		}
-		var fnName string
-		switch fun := call.Fun.(type) {
-		case *ast.Ident:
-			fnName = fun.Name
-		case *ast.SelectorExpr:
-			fnName = fun.Sel.Name
-		default:
-			return true
-		}
-		if fnName != "RegisterSourceKind" && fnName != "RegisterTriggerSourceHub" {
-			return true
-		}
-		isGitHubArg := false
-		switch arg := call.Args[0].(type) {
-		case *ast.Ident:
-			isGitHubArg = arg.Name == "TriggerSourceKindGitHub"
-		case *ast.SelectorExpr:
-			isGitHubArg = arg.Sel.Name == "TriggerSourceKindGitHub"
-		case *ast.BasicLit:
-			isGitHubArg = arg.Kind == token.STRING && arg.Value == `"github"`
-		}
-		if !isGitHubArg {
-			return true
-		}
-		line := fset.Position(call.Pos()).Line
-		if fnName == "RegisterSourceKind" {
-			sourceKindLines = append(sourceKindLines, line)
-		} else {
-			hubRegLines = append(hubRegLines, line)
-		}
-		return true
-	})
-	return sourceKindLines, hubRegLines, nil
+// scanProductionSourceRegistrations type-checks pkg/hub and pkg/hub/trigger
+// and returns every production call site to trigger.RegisterSourceKind and
+// hub.RegisterTriggerSourceHub whose first argument evaluates to constant
+// string kindValue (catching alias functions, alias constants, and literals).
+func scanProductionSourceRegistrations(
+	t *testing.T,
+	repoRoot string,
+	overlay map[string][]byte,
+	kindValue string,
+) (sourceKindSites, hubRegSites []string) {
+	t.Helper()
+	pkgs := loadHubAndTriggerPackages(t, repoRoot, overlay)
+	return scanProductionSourceRegistrationsInPackages(t, repoRoot, pkgs, kindValue)
 }
 
-func checkProductionGitHubRegistrationSites(repoRoot string) (sourceKindSites, hubRegSites []string, err error) {
-	absRoot := filepath.Join(repoRoot, "pkg", "hub")
-	walkErr := filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, wErr error) error {
-		if wErr != nil || d.IsDir() {
-			return wErr
+func scanProductionSourceRegistrationsInPackages(
+	t *testing.T,
+	repoRoot string,
+	pkgs []*packages.Package,
+	kindValue string,
+) (sourceKindSites, hubRegSites []string) {
+	t.Helper()
+
+	var registerSourceKindObj, registerTriggerSourceHubObj types.Object
+	for _, p := range pkgs {
+		if p.Types == nil {
+			continue
 		}
-		name := d.Name()
-		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+		switch p.PkgPath {
+		case triggerPkgPath:
+			registerSourceKindObj = p.Types.Scope().Lookup("RegisterSourceKind")
+		case hubPkgPath:
+			registerTriggerSourceHubObj = p.Types.Scope().Lookup("RegisterTriggerSourceHub")
+		}
+	}
+	require.NotNil(t, registerSourceKindObj, "trigger.RegisterSourceKind not found")
+	require.NotNil(t, registerTriggerSourceHubObj, "hub.RegisterTriggerSourceHub not found")
+
+	resolveCalleeObj := func(info *types.Info, fun ast.Expr) types.Object {
+		switch fn := fun.(type) {
+		case *ast.Ident:
+			return info.Uses[fn]
+		case *ast.SelectorExpr:
+			return info.Uses[fn.Sel]
+		default:
 			return nil
 		}
-		rel, rErr := filepath.Rel(repoRoot, path)
-		if rErr != nil {
-			return rErr
+	}
+
+	for _, pkg := range pkgs {
+		if pkg.TypesInfo == nil {
+			continue
 		}
-		relSlash := filepath.ToSlash(rel)
-		src, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return readErr
+		for _, f := range pkg.Syntax {
+			posFile := pkg.Fset.File(f.Pos())
+			if posFile == nil {
+				continue
+			}
+			rel, err := filepath.Rel(repoRoot, posFile.Name())
+			require.NoError(t, err)
+			relSlash := filepath.ToSlash(rel)
+
+			ast.Inspect(f, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok || len(call.Args) == 0 {
+					return true
+				}
+				callee := resolveCalleeObj(pkg.TypesInfo, call.Fun)
+				if callee != registerSourceKindObj && callee != registerTriggerSourceHubObj {
+					return true
+				}
+				tv, ok := pkg.TypesInfo.Types[call.Args[0]]
+				if !ok || tv.Value == nil || tv.Value.Kind() != constant.String || constant.StringVal(tv.Value) != kindValue {
+					return true
+				}
+				site := relSlash + ":" + strconv.Itoa(pkg.Fset.Position(call.Pos()).Line)
+				if callee == registerSourceKindObj {
+					sourceKindSites = append(sourceKindSites, site)
+				} else {
+					hubRegSites = append(hubRegSites, site)
+				}
+				return true
+			})
 		}
-		skLines, hrLines, pErr := findGitHubRegistrationCalls(relSlash, src)
-		if pErr != nil {
-			return pErr
-		}
-		for _, ln := range skLines {
-			sourceKindSites = append(sourceKindSites, relSlash+":"+strconv.Itoa(ln))
-		}
-		for _, ln := range hrLines {
-			hubRegSites = append(hubRegSites, relSlash+":"+strconv.Itoa(ln))
-		}
-		return nil
-	})
+	}
+
 	sort.Strings(sourceKindSites)
 	sort.Strings(hubRegSites)
-	return sourceKindSites, hubRegSites, walkErr
+	return sourceKindSites, hubRegSites
 }
 
-// TestSingleProductionGitHubSourceRegistration enforces triggers-arch ruling
-// (b.4): GitHub's trigger source kind has exactly one production registration
-// site (pkg/hub/github_source_registration.go).
+// TestSingleProductionGitHubSourceRegistration enforces that GitHub's trigger
+// source kind has exactly one production registration site
+// (pkg/hub/github_source_registration.go) using type-checked analysis.
 func TestSingleProductionGitHubSourceRegistration(t *testing.T) {
 	root := findModuleRoot(t)
-	skSites, hrSites, err := checkProductionGitHubRegistrationSites(root)
-	require.NoError(t, err)
+	skSites, hrSites := scanProductionSourceRegistrations(t, root, nil, "github")
 	assert.Len(t, skSites, 1, "expected exactly 1 production RegisterSourceKind(GitHub) call site, got %v", skSites)
 	assert.Len(t, hrSites, 1, "expected exactly 1 production RegisterTriggerSourceHub(GitHub) call site, got %v", hrSites)
 	if len(skSites) == 1 {
@@ -478,17 +816,28 @@ func TestSingleProductionGitHubSourceRegistration(t *testing.T) {
 }
 
 func TestSingleProductionGitHubSourceRegistration_NegativeControl(t *testing.T) {
-	tmp := t.TempDir()
-	hubDir := filepath.Join(tmp, "pkg", "hub")
-	require.NoError(t, os.MkdirAll(hubDir, 0o755))
-	srcA := []byte("package hub\nfunc a() { trigger.RegisterSourceKind(store.TriggerSourceKindGitHub, p) }\n")
-	srcB := []byte("package hub\nfunc b() { trigger.RegisterSourceKind(store.TriggerSourceKindGitHub, p) }\n")
-	require.NoError(t, os.WriteFile(filepath.Join(hubDir, "a.go"), srcA, 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(hubDir, "b.go"), srcB, 0o644))
+	root := findModuleRoot(t)
+	pkgs := loadCombinedNegativeControlPackages(t, root)
+	ghSkSites, _ := scanProductionSourceRegistrationsInPackages(t, root, pkgs, "github")
+	assert.Len(t, ghSkSites, 2, "typed single-registration guard must catch duplicate GitHub registration via alias const")
+	_, jiraHrSites := scanProductionSourceRegistrationsInPackages(t, root, pkgs, "jira")
+	assert.Len(t, jiraHrSites, 2, "typed single-registration guard must catch duplicate Jira registration via alias const")
+}
 
-	skSites, _, err := checkProductionGitHubRegistrationSites(tmp)
-	require.NoError(t, err)
-	assert.Len(t, skSites, 2)
+// TestSingleProductionJiraSourceRegistration enforces that Jira's trigger
+// source kind has exactly one production registration site
+// (pkg/hub/jira_source_registration.go) using type-checked analysis.
+func TestSingleProductionJiraSourceRegistration(t *testing.T) {
+	root := findModuleRoot(t)
+	skSites, hrSites := scanProductionSourceRegistrations(t, root, nil, "jira")
+	assert.Len(t, skSites, 1, "expected exactly 1 production RegisterSourceKind(Jira) call site, got %v", skSites)
+	assert.Len(t, hrSites, 1, "expected exactly 1 production RegisterTriggerSourceHub(Jira) call site, got %v", hrSites)
+	if len(skSites) == 1 {
+		assert.True(t, strings.HasPrefix(skSites[0], "pkg/hub/jira_source_registration.go:"), "unexpected site %s", skSites[0])
+	}
+	if len(hrSites) == 1 {
+		assert.True(t, strings.HasPrefix(hrSites[0], "pkg/hub/jira_source_registration.go:"), "unexpected site %s", hrSites[0])
+	}
 }
 
 // allowedAckCommentAfterRecordSites enumerates every permitted production
@@ -504,6 +853,8 @@ var allowedAckCommentAfterRecordSites = map[string]string{
 	"pkg/hub/github_source_registration.go:githubDispatchAgentAckAfterRecord": "GitHub AfterRecord closure invoking postDispatchAgentAckComment",
 	// Function-pointer equality comparison in conflict detector (never invokes AfterRecord).
 	"pkg/hub/trigger_source_registry.go:ackCommentHookEqual": "pointer-equality comparison in registration conflict detector",
+	// Registration completeness nil-check (never invokes AfterRecord).
+	"pkg/hub/trigger_source_registry.go:RegisterTriggerSourceHub": "completeness nil-check at registration (never invokes AfterRecord)",
 }
 
 func ackGuardFuncName(fd *ast.FuncDecl) string {
@@ -538,8 +889,12 @@ func ackGuardRecvExpr(expr ast.Expr) string {
 // calls to githubDispatchAgentAckAfterRecord or postDispatchAgentAckComment.
 func scanAckCommentAfterRecordReferences(t *testing.T, repoRoot string, overlay map[string][]byte) map[string][]string {
 	t.Helper()
+	return scanAckCommentAfterRecordReferencesInPackages(t, loadHubAndTriggerPackages(t, repoRoot, overlay))
+}
 
-	pkgs := loadHubAndTriggerPackages(t, repoRoot, overlay)
+func scanAckCommentAfterRecordReferencesInPackages(t *testing.T, pkgs []*packages.Package) map[string][]string {
+	t.Helper()
+
 	var pkg *packages.Package
 	for _, p := range pkgs {
 		if p.PkgPath == hubPkgPath {
@@ -648,39 +1003,8 @@ func TestAckCommentAfterRecordHookCallSiteGuard(t *testing.T) {
 // shapes are all caught by the type-aware guard.
 func TestAckCommentAfterRecordHookCallSiteGuard_NegativeControls(t *testing.T) {
 	root := findModuleRoot(t)
-	// Attach a virtual rogue file into pkg/hub via packages.Config.Overlay on
-	// an existing file path (append to trigger_source_registry.go in memory).
-	regPath := filepath.Join(root, "pkg", "hub", "trigger_source_registry.go")
-	baseSrc, err := os.ReadFile(regPath)
-	require.NoError(t, err)
-
-	rogueAppendix := `
-func rogueAliasedAckCall(srv *Server, req hubfire.FireRequest, da *dispatchAgentAuthorized) func(context.Context) {
-	reg, _ := LookupTriggerSourceHub("github")
-	if h := reg.AckComment; h != nil && h.AfterRecord != nil {
-		return h.AfterRecord(srv, req, da, nil)
-	}
-	return nil
-}
-
-func rogueMethodValueAckCall(srv *Server, req hubfire.FireRequest, da *dispatchAgentAuthorized) func(context.Context) {
-	reg, _ := LookupTriggerSourceHub("github")
-	fn := reg.AckComment.AfterRecord
-	return fn(srv, req, da, nil)
-}
-
-func rogueDirectFuncAckCall(srv *Server, req hubfire.FireRequest, da *dispatchAgentAuthorized) func(context.Context) {
-	return githubDispatchAgentAckAfterRecord(srv, req, da, nil)
-}
-
-func rogueDirectMethodAckCall(ctx context.Context, srv *Server, req hubfire.FireRequest, da *dispatchAgentAuthorized) {
-	srv.postDispatchAgentAckComment(ctx, req, da, nil)
-}
-`
-	overlay := map[string][]byte{
-		regPath: append(append([]byte(nil), baseSrc...), []byte(rogueAppendix)...),
-	}
-	sites := scanAckCommentAfterRecordReferences(t, root, overlay)
+	pkgs := loadCombinedNegativeControlPackages(t, root)
+	sites := scanAckCommentAfterRecordReferencesInPackages(t, pkgs)
 	bad := disallowedAckCommentSites(sites)
 	assert.Contains(t, bad, "pkg/hub/trigger_source_registry.go:rogueAliasedAckCall")
 	assert.Contains(t, bad, "pkg/hub/trigger_source_registry.go:rogueMethodValueAckCall")
@@ -700,7 +1024,13 @@ var allowedTriggerGitHubImportFiles = map[string]string{
 	"pkg/hub/handlers_project_github_options.go": "GitHub-only project preset options endpoint",
 }
 
-func checkTriggerGitHubImports(repoRoot string) (violations []string, stale []string, err error) {
+// allowedTriggerJiraImportFiles lists every non-test Go file under pkg/hub
+// (outside pkg/hub/trigger/jira/) permitted to import pkg/hub/trigger/jira.
+var allowedTriggerJiraImportFiles = map[string]string{
+	"pkg/hub/jira_webhook_ingress.go": "Jira Cloud webhook ingress route wiring",
+}
+
+func checkTriggerProviderImports(repoRoot, pkgPath, skipPrefix string, allowedFiles map[string]string) (violations []string, stale []string, err error) {
 	seen := map[string]bool{}
 	absHub := filepath.Join(repoRoot, "pkg", "hub")
 	walkErr := filepath.WalkDir(absHub, func(path string, d fs.DirEntry, wErr error) error {
@@ -716,7 +1046,7 @@ func checkTriggerGitHubImports(repoRoot string) (violations []string, stale []st
 			return rErr
 		}
 		relSlash := filepath.ToSlash(rel)
-		if strings.HasPrefix(relSlash, "pkg/hub/trigger/github/") {
+		if strings.HasPrefix(relSlash, skipPrefix) {
 			return nil
 		}
 		fset := token.NewFileSet()
@@ -729,8 +1059,8 @@ func checkTriggerGitHubImports(repoRoot string) (violations []string, stale []st
 			if uErr != nil {
 				return uErr
 			}
-			if imp == triggerGitHubPkgPath || strings.HasPrefix(imp, triggerGitHubPkgPath+"/") {
-				if _, ok := allowedTriggerGitHubImportFiles[relSlash]; ok {
+			if imp == pkgPath || strings.HasPrefix(imp, pkgPath+"/") {
+				if _, ok := allowedFiles[relSlash]; ok {
 					seen[relSlash] = true
 				} else {
 					violations = append(violations, relSlash+":"+strconv.Itoa(fset.Position(impSpec.Pos()).Line))
@@ -739,7 +1069,7 @@ func checkTriggerGitHubImports(repoRoot string) (violations []string, stale []st
 		}
 		return nil
 	})
-	for allowed := range allowedTriggerGitHubImportFiles {
+	for allowed := range allowedFiles {
 		if !seen[allowed] {
 			stale = append(stale, allowed)
 		}
@@ -749,11 +1079,11 @@ func checkTriggerGitHubImports(repoRoot string) (violations []string, stale []st
 	return violations, stale, walkErr
 }
 
-// TestNoTriggerGitHubImportInNeutralHubFiles enforces O5: non-allowlisted
+// TestNoTriggerGitHubImportInNeutralHubFiles enforces that non-allowlisted
 // neutral files under pkg/hub must not import pkg/hub/trigger/github.
 func TestNoTriggerGitHubImportInNeutralHubFiles(t *testing.T) {
 	root := findModuleRoot(t)
-	violations, stale, err := checkTriggerGitHubImports(root)
+	violations, stale, err := checkTriggerProviderImports(root, triggerGitHubPkgPath, "pkg/hub/trigger/github/", allowedTriggerGitHubImportFiles)
 	require.NoError(t, err)
 	for _, v := range violations {
 		t.Errorf("neutral file %s imports %s; dispatch via SourceKindPolicy or TriggerSourceHubRegistration instead", v, triggerGitHubPkgPath)
@@ -763,7 +1093,28 @@ func TestNoTriggerGitHubImportInNeutralHubFiles(t *testing.T) {
 	}
 }
 
-func findRegisterTestCalls(relSlash string, src []byte) ([]string, error) {
+// TestNoTriggerJiraImportInNeutralHubFiles is the Jira sibling guard:
+// non-allowlisted neutral files under pkg/hub must not import pkg/hub/trigger/jira.
+func TestNoTriggerJiraImportInNeutralHubFiles(t *testing.T) {
+	root := findModuleRoot(t)
+	violations, stale, err := checkTriggerProviderImports(root, triggerJiraPkgPath, "pkg/hub/trigger/jira/", allowedTriggerJiraImportFiles)
+	require.NoError(t, err)
+	for _, v := range violations {
+		t.Errorf("neutral file %s imports %s; dispatch via SourceKindPolicy or TriggerSourceHubRegistration instead", v, triggerJiraPkgPath)
+	}
+	for _, s := range stale {
+		t.Errorf("stale allowlist entry %q no longer imports %s", s, triggerJiraPkgPath)
+	}
+}
+
+var registerTestHelperDefs = map[string]string{
+	"RegisterTestSourceKind":         "pkg/hub/trigger/source_policy.go",
+	"RegisterTestActionPolicy":       "pkg/hub/trigger/source_policy.go",
+	"RegisterTestTriggerSourceHub":   "pkg/hub/trigger_source_registry.go",
+	"RegisterTestCredentialInjector": "pkg/hub/credential_injector.go",
+}
+
+func findRegisterTestRefs(relSlash string, src []byte) ([]string, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, relSlash, src, 0)
 	if err != nil {
@@ -771,72 +1122,82 @@ func findRegisterTestCalls(relSlash string, src []byte) ([]string, error) {
 	}
 	var hits []string
 	ast.Inspect(file, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		var fnName string
-		switch fun := call.Fun.(type) {
+		switch node := n.(type) {
+		case *ast.ImportSpec:
+			return false
+		case *ast.FuncDecl:
+			// Allow the helper's own declaration in its defining file.
+			if node.Recv == nil && registerTestHelperDefs[node.Name.Name] == relSlash {
+				if node.Body != nil {
+					ast.Inspect(node.Body, func(sub ast.Node) bool {
+						if id, ok := sub.(*ast.Ident); ok {
+							if _, isHelper := registerTestHelperDefs[id.Name]; isHelper {
+								hits = append(hits, relSlash+":"+strconv.Itoa(fset.Position(id.Pos()).Line)+":"+id.Name)
+							}
+						}
+						return true
+					})
+				}
+				return false
+			}
 		case *ast.Ident:
-			fnName = fun.Name
-		case *ast.SelectorExpr:
-			fnName = fun.Sel.Name
-		default:
-			return true
-		}
-		switch fnName {
-		case "RegisterTestSourceKind", "RegisterTestActionPolicy", "RegisterTestTriggerSourceHub", "RegisterTestCredentialInjector":
-			hits = append(hits, relSlash+":"+strconv.Itoa(fset.Position(call.Pos()).Line)+":"+fnName)
+			if _, isHelper := registerTestHelperDefs[node.Name]; isHelper {
+				hits = append(hits, relSlash+":"+strconv.Itoa(fset.Position(node.Pos()).Line)+":"+node.Name)
+			}
 		}
 		return true
 	})
 	return hits, nil
 }
 
-// TestNoRegisterTestCallsInProductionCode enforces O5: test-only registration
+// TestNoRegisterTestCallsInProductionCode enforces that test-only registration
 // helpers (RegisterTestSourceKind, RegisterTestActionPolicy,
-// RegisterTestTriggerSourceHub) must never be called from non-_test.go files.
+// RegisterTestTriggerSourceHub, RegisterTestCredentialInjector) are never
+// referenced (called or taken as function values) from any non-_test.go file
+// under pkg/ or cmd/.
 func TestNoRegisterTestCallsInProductionCode(t *testing.T) {
 	root := findModuleRoot(t)
-	absHub := filepath.Join(root, "pkg", "hub")
 	var hits []string
-	err := filepath.WalkDir(absHub, func(path string, d fs.DirEntry, wErr error) error {
-		if wErr != nil || d.IsDir() {
-			return wErr
-		}
-		name := d.Name()
-		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+	for _, dir := range []string{"pkg", "cmd"} {
+		absDir := filepath.Join(root, dir)
+		err := filepath.WalkDir(absDir, func(path string, d fs.DirEntry, wErr error) error {
+			if wErr != nil || d.IsDir() {
+				return wErr
+			}
+			name := d.Name()
+			if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				return nil
+			}
+			rel, rErr := filepath.Rel(root, path)
+			if rErr != nil {
+				return rErr
+			}
+			src, readErr := os.ReadFile(path)
+			if readErr != nil {
+				return readErr
+			}
+			fileHits, pErr := findRegisterTestRefs(filepath.ToSlash(rel), src)
+			if pErr != nil {
+				return pErr
+			}
+			hits = append(hits, fileHits...)
 			return nil
-		}
-		rel, rErr := filepath.Rel(root, path)
-		if rErr != nil {
-			return rErr
-		}
-		src, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return readErr
-		}
-		fileHits, pErr := findRegisterTestCalls(filepath.ToSlash(rel), src)
-		if pErr != nil {
-			return pErr
-		}
-		hits = append(hits, fileHits...)
-		return nil
-	})
-	require.NoError(t, err)
-	assert.Empty(t, hits, "production code must not call RegisterTest* helpers")
+		})
+		require.NoError(t, err)
+	}
+	assert.Empty(t, hits, "production code must not reference RegisterTest* helpers")
 }
 
 func TestNoRegisterTestCallsInProductionCode_NegativeControl(t *testing.T) {
-	hits, err := findRegisterTestCalls(
-		"pkg/hub/rogue.go",
-		[]byte("package hub\nfunc bad() { trigger.RegisterTestSourceKind(nil, \"x\", p); RegisterTestTriggerSourceHub(nil, \"x\", r); RegisterTestCredentialInjector(nil, c) }\n"),
+	hits, err := findRegisterTestRefs(
+		"cmd/scion/rogue.go",
+		[]byte("package main\nfunc bad() { _ = trigger.RegisterTestSourceKind; RegisterTestTriggerSourceHub(nil, \"x\", r); RegisterTestCredentialInjector(nil, c) }\n"),
 	)
 	require.NoError(t, err)
 	assert.Equal(t, []string{
-		"pkg/hub/rogue.go:2:RegisterTestSourceKind",
-		"pkg/hub/rogue.go:2:RegisterTestTriggerSourceHub",
-		"pkg/hub/rogue.go:2:RegisterTestCredentialInjector",
+		"cmd/scion/rogue.go:2:RegisterTestSourceKind",
+		"cmd/scion/rogue.go:2:RegisterTestTriggerSourceHub",
+		"cmd/scion/rogue.go:2:RegisterTestCredentialInjector",
 	}, hits)
 }
 
@@ -904,19 +1265,20 @@ var (
 //     provider-owned delivery files (rev-3 O2).
 func scanCredentialInjectorGuard(t *testing.T, repoRoot string, overlay map[string][]byte) credentialInjectorGuardScan {
 	t.Helper()
+	return scanCredentialInjectorGuardInPackages(t, loadHubAndTriggerPackages(t, repoRoot, overlay))
+}
 
-	cfg := &packages.Config{
-		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
-		Dir:     repoRoot,
-		Tests:   false,
-		Overlay: overlay,
+func scanCredentialInjectorGuardInPackages(t *testing.T, pkgs []*packages.Package) credentialInjectorGuardScan {
+	t.Helper()
+
+	var pkg *packages.Package
+	for _, p := range pkgs {
+		if p.PkgPath == hubPkgPath {
+			pkg = p
+			break
+		}
 	}
-	pkgs, err := packages.Load(cfg, "./pkg/hub")
-	require.NoError(t, err, "packages.Load ./pkg/hub")
-	require.Equal(t, 0, packages.PrintErrors(pkgs), "package load errors for ./pkg/hub")
-	require.Len(t, pkgs, 1)
-
-	pkg := pkgs[0]
+	require.NotNil(t, pkg, "pkg/hub not found in loaded packages")
 	require.NotNil(t, pkg.Types)
 	require.NotNil(t, pkg.TypesInfo)
 
@@ -1136,78 +1498,26 @@ func TestCredentialInjectorNeutralDispatchGuard(t *testing.T) {
 // defeated.
 func TestCredentialInjectorNeutralDispatchGuard_NegativeControls(t *testing.T) {
 	root := findModuleRoot(t)
-	dispPath := filepath.Join(root, "pkg", "hub", "httpdispatcher.go")
-	baseSrc, err := os.ReadFile(dispPath)
-	require.NoError(t, err)
 
 	t.Run("M1_OwnProjectToken_fails_compile", func(t *testing.T) {
-		m1Appendix := `
-func rogueM1OwnProjectToken(injRes CredentialInjectionRunResult) []string {
-	return []string{injRes.OwnProjectToken(githubCredentialProvider)}
-}
-`
-		cfg := &packages.Config{
-			Mode:  packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
-			Dir:   root,
-			Tests: false,
-			Overlay: map[string][]byte{
-				dispPath: append(append([]byte(nil), baseSrc...), []byte(m1Appendix)...),
-			},
+		pkgs := loadHubAndTriggerPackages(t, root, nil)
+		var hubPkg *packages.Package
+		for _, p := range pkgs {
+			if p.PkgPath == hubPkgPath {
+				hubPkg = p
+				break
+			}
 		}
-		pkgs, loadErr := packages.Load(cfg, "./pkg/hub")
-		require.NoError(t, loadErr)
-		require.Len(t, pkgs, 1)
-		assert.NotEmpty(t, pkgs[0].Errors, "M1 mutant calling OwnProjectToken must fail to type-check")
+		require.NotNil(t, hubPkg, "pkg/hub not found in loaded packages")
+		expr, parseErr := parser.ParseExpr("CredentialInjectionRunResult{}.OwnProjectToken(githubCredentialProvider)")
+		require.NoError(t, parseErr)
+		err := types.CheckExpr(hubPkg.Fset, hubPkg.Types, token.NoPos, expr, &types.Info{})
+		assert.Error(t, err, "M1 mutant calling OwnProjectToken must fail to type-check")
 	})
 
 	t.Run("M1_const_alias_M4_method_value_M5_direct_registry_register_O2_direct_injector_type", func(t *testing.T) {
-		rogueAppendix := `
-func rogueM1ConstAlias() string {
-	return githubCredentialProvider
-}
-
-func rogueM1StringLiteral() string {
-	return "github"
-}
-
-func rogueJiraConstAlias() string {
-	return jiraCredentialProvider
-}
-
-func rogueJiraStringLiteral() string {
-	return "jira"
-}
-
-func (d *HTTPAgentDispatcher) rogueM4MethodValueDeliver(ctx context.Context, agent *store.Agent) {
-	deliver := d.deliverGitHubToken
-	_, _, _ = deliver(ctx, agent, nil, nil, nil, nil, "buildStartEnv")
-}
-
-func (d *HTTPAgentDispatcher) rogueMethodValueDeliverJira(ctx context.Context, req *CredentialInjectionRequest) {
-	deliver := d.deliverJira
-	_, _ = deliver(ctx, req)
-}
-
-func rogueM5DirectRegistryRegister() {
-	defaultCredentialInjectorRegistry.Register(githubCredentialInjector{})
-}
-
-func rogueExtraRegisterCredentialInjector() {
-	RegisterCredentialInjector(githubCredentialInjector{})
-}
-
-func (d *HTTPAgentDispatcher) rogueO2DirectGitHubInjectorType(ctx context.Context, req *CredentialInjectionRequest) {
-	_, _ = githubCredentialInjector{}.Inject(ctx, d, req)
-}
-
-func (d *HTTPAgentDispatcher) rogueO2DirectJiraInjectorType(ctx context.Context, req *CredentialInjectionRequest) {
-	_, _ = jiraCredentialInjector{}.Inject(ctx, d, req)
-}
-`
-		overlay := map[string][]byte{
-			dispPath: append(append([]byte(nil), baseSrc...), []byte(rogueAppendix)...),
-		}
-		scan := scanCredentialInjectorGuard(t, root, overlay)
+		pkgs := loadCombinedNegativeControlPackages(t, root)
+		scan := scanCredentialInjectorGuardInPackages(t, pkgs)
 
 		badConsts := disallowedGuardSites(scan.neutralProviderConsts, nil)
 		assert.Contains(t, badConsts, "pkg/hub/httpdispatcher.go:rogueM1ConstAlias")

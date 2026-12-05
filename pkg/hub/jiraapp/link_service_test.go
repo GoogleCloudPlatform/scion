@@ -312,6 +312,36 @@ func (f *fakeLinkStore) ListAllJiraProjectBindings(_ context.Context) ([]store.J
 	return out, nil
 }
 
+func (f *fakeLinkStore) ListJiraProjectBindingsForJiraProject(_ context.Context, cloudID, jiraProjectID string) ([]store.JiraProjectBinding, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]store.JiraProjectBinding, 0)
+	for _, m := range f.bindings {
+		for _, b := range m {
+			if b.CloudID == cloudID && b.JiraProjectID == jiraProjectID {
+				out = append(out, b)
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ProjectID < out[j].ProjectID })
+	return out, nil
+}
+
+func (f *fakeLinkStore) ListJiraProjectBindingsByCloud(_ context.Context, cloudID string) ([]store.JiraProjectBinding, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]store.JiraProjectBinding, 0)
+	for _, m := range f.bindings {
+		for _, b := range m {
+			if b.CloudID == cloudID {
+				out = append(out, b)
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ProjectID < out[j].ProjectID })
+	return out, nil
+}
+
 func (f *fakeLinkStore) MutateJiraProjectLink(_ context.Context, projectID string, op store.JiraProjectLinkMutation) (*store.JiraProjectLinkMutationResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

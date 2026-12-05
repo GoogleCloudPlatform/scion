@@ -715,6 +715,12 @@ const GitHubExtraRepos = "hub.github_extra_repos"
 // routes answer 404, dispatch injects nothing, and the web surfaces are hidden.
 const JiraIntegration = "hub.jira_integration"
 
+// JiraTriggers gates routing Jira Cloud webhook deliveries into the trigger
+// system, Jira trigger authoring, presets, per-project Jira trigger settings,
+// and the Triggers Jira source card (ptone/scion#10055). Requires hub.triggers
+// and hub.jira_integration to be enabled as well.
+const JiraTriggers = "hub.jira_triggers"
+
 // SCIMProvisioning gates SCIM 2.0 user and group provisioning: Hub SCIM
 // operational settings (/api/v1/admin/scim/config), SCIM bearer token
 // management (/api/v1/admin/scim/tokens), SCIM protocol endpoints, and the
@@ -1678,6 +1684,17 @@ var compiled = []Experiment{
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#10054",
+		Owner:       "integrations",
+		ReviewBy:    "2027-05-31",
+	},
+	{
+		Name:        JiraTriggers,
+		Title:       "Jira Cloud events as triggers",
+		Description: "Routes Jira Cloud webhook deliveries into the trigger system and enables Jira trigger authoring, presets, and per-project Jira trigger settings. Requires hub.triggers and hub.jira_integration to be enabled as well: the hub checks all three flags server-side, while the web flag affects presentation only. While off, the webhook route verifies deliveries then returns ignored, jira triggers cannot be created, per-project Jira trigger settings answer 404, the web source card is hidden, and existing jira triggers and queued events wait.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#10055",
 		Owner:       "integrations",
 		ReviewBy:    "2027-05-31",
 	},

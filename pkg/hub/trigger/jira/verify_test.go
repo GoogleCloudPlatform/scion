@@ -269,3 +269,97 @@ func TestVerifyRequestAndWireVerifier(t *testing.T) {
 		assert.Equal(t, len("jira:sha256:")+64, len(key))
 	})
 }
+
+func TestWireVerifier_PrechecksSignatureHeaderBeforeSecretLoad(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	body := []byte(`{"webhookEvent":"jira:issue_created","timestamp":1780315200000}`)
+	secretVal := "test-jira-secret"
+	validSig := signBody(body, secretVal)
+
+	cases := []struct {
+		name      string
+		headers   []string
+		wantErr   error
+		wantCalls int
+	}{
+		{
+			name:      "missing header",
+			headers:   nil,
+			wantErr:   ErrMissingSignature,
+			wantCalls: 0,
+		},
+		{
+			name:      "empty header",
+			headers:   []string{""},
+			wantErr:   ErrMissingSignature,
+			wantCalls: 0,
+		},
+		{
+			name:      "duplicate header",
+			headers:   []string{validSig, validSig},
+			wantErr:   ErrMalformedSignature,
+			wantCalls: 0,
+		},
+		{
+			name:      "wrong prefix",
+			headers:   []string{"sha1=" + strings.Repeat("a", 40)},
+			wantErr:   ErrMalformedSignature,
+			wantCalls: 0,
+		},
+		{
+			name:      "uppercase hex",
+			headers:   []string{"sha256=" + strings.Repeat("A", 64)},
+			wantErr:   ErrMalformedSignature,
+			wantCalls: 0,
+		},
+		{
+			name:      "short hex",
+			headers:   []string{"sha256=" + strings.Repeat("a", 63)},
+			wantErr:   ErrMalformedSignature,
+			wantCalls: 0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run("SecretsFn/"+tc.name, func(t *testing.T) {
+			calls := 0
+			v := &WireVerifier{
+				SecretsFn: func(context.Context) (SecretSet, error) {
+					calls++
+					return SecretSet{Current: secretVal}, nil
+				},
+				Now: func() time.Time { return now },
+			}
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/jira", nil)
+			r.Header.Set(HeaderWebhookIdentifier, "deliv-precheck")
+			for _, h := range tc.headers {
+				r.Header.Add(HeaderSignature, h)
+			}
+			_, err := v.Verify(r, body, nil)
+			require.Error(t, err)
+			assert.True(t, errors.Is(err, tc.wantErr), "got %v, want %v", err, tc.wantErr)
+			assert.True(t, errors.Is(err, source.ErrInvalidSignature))
+			assert.Equal(t, source.SignatureFailureReasonPrecheck, source.SignatureFailureReason(err))
+			assert.Equal(t, tc.wantCalls, calls, "SecretsFn must not be called when signature header fails precheck")
+		})
+
+		t.Run("SecretSource/"+tc.name, func(t *testing.T) {
+			calls := 0
+			v := &WireVerifier{Now: func() time.Time { return now }}
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/jira", nil)
+			r.Header.Set(HeaderWebhookIdentifier, "deliv-precheck")
+			for _, h := range tc.headers {
+				r.Header.Add(HeaderSignature, h)
+			}
+			_, err := v.Verify(r, body, source.SecretFunc(func(context.Context) (string, error) {
+				calls++
+				return secretVal, nil
+			}))
+			require.Error(t, err)
+			assert.True(t, errors.Is(err, tc.wantErr), "got %v, want %v", err, tc.wantErr)
+			assert.True(t, errors.Is(err, source.ErrInvalidSignature))
+			assert.Equal(t, source.SignatureFailureReasonPrecheck, source.SignatureFailureReason(err))
+			assert.Equal(t, tc.wantCalls, calls, "SecretSource must not be called when signature header fails precheck")
+		})
+	}
+}

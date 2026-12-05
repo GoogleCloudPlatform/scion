@@ -109,9 +109,9 @@ func TestGitHubTriggerSourceRegistration_PreservesBehaviour(t *testing.T) {
 		policy.ExperimentDisabledMessage(store.TriggerSourceKindGitHub),
 	)
 
-	// Authoring order stays ["webhook", "github"].
+	// Authoring order includes webhook, github, and jira.
 	assert.Equal(t,
-		[]string{store.TriggerSourceKindWebhook, store.TriggerSourceKindGitHub},
+		[]string{store.TriggerSourceKindWebhook, store.TriggerSourceKindGitHub, store.TriggerSourceKindJira},
 		trigger.SupportedAuthoringSourceKinds(),
 	)
 
