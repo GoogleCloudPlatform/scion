@@ -279,9 +279,6 @@ func TestCommitProjectWorkspaceMigration_CorruptAppliedConfigFailsClosed(t *test
 	if err := cs.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
 		t.Fatalf("CreateProjectWorkspaceMigration: %v", err)
 	}
-	if err := cs.AcquireProjectWorkspaceMigrationClaim(ctx, proj.ID, mig.ID, time.Now().UTC().Add(5*time.Minute)); err != nil {
-		t.Fatalf("AcquireProjectWorkspaceMigrationClaim: %v", err)
-	}
 
 	depth := 1
 	now := time.Now().UTC()
