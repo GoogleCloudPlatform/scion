@@ -752,7 +752,7 @@ func runConversationGetMessage(cmd *cobra.Command, args []string) error {
 	msg, err := client.Conversations().GetMessage(ctx, conversationID, args[1])
 	if err != nil {
 		var apiErr *apiclient.APIError
-		if errors.As(err, &apiErr) && apiErr.IsNotFound() && looksLikeTruncatedUUID(args[1]) && !strings.Contains(strings.ToLower(apiErr.Message), "conversation") {
+		if errors.As(err, &apiErr) && apiErr.IsNotFound() && looksLikeTruncatedUUID(args[1]) {
 			return fmt.Errorf("failed to get message: message %q not found (a full 36-character message ID is required; use 'scion conversation messages %s --full' to list full message IDs): %w", args[1], conversationID, err)
 		}
 		return formatConversationAccessError(conversationID, "get message", err)

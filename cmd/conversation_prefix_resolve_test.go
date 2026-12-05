@@ -630,53 +630,26 @@ func TestConversationGetMessage_TruncatedMessageIDHint(t *testing.T) {
 	defer orig.restore()
 
 	const convID = "55555555-5555-5555-5555-555555555555"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error": map[string]any{"code": "not_found", "message": "Resource not found"},
+		})
+	}))
+	defer srv.Close()
 
-	t.Run("missing_message_shows_truncated_id_hint", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"error": map[string]any{"code": "not_found", "message": "Message not found"},
-			})
-		}))
-		defer srv.Close()
+	isolateHubEnvForTest(t, srv.URL, "proj-9590")
+	t.Setenv("SCION_AUTH_TOKEN", "test-agent-token")
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	projectPath = setupProjectWithoutHubEnabled(t, tmpHome)
 
-		isolateHubEnvForTest(t, srv.URL, "proj-9590")
-		t.Setenv("SCION_AUTH_TOKEN", "test-agent-token")
-		tmpHome := t.TempDir()
-		t.Setenv("HOME", tmpHome)
-		projectPath = setupProjectWithoutHubEnabled(t, tmpHome)
-
-		cmd := &cobra.Command{}
-		cmd.SetContext(context.Background())
-		err := runConversationGetMessage(cmd, []string{convID, "a1b2c3d4"})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "full 36-character message ID is required")
-	})
-
-	t.Run("missing_conversation_omits_truncated_message_id_hint", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"error": map[string]any{"code": "not_found", "message": "Conversation not found"},
-			})
-		}))
-		defer srv.Close()
-
-		isolateHubEnvForTest(t, srv.URL, "proj-9590")
-		t.Setenv("SCION_AUTH_TOKEN", "test-agent-token")
-		tmpHome := t.TempDir()
-		t.Setenv("HOME", tmpHome)
-		projectPath = setupProjectWithoutHubEnabled(t, tmpHome)
-
-		cmd := &cobra.Command{}
-		cmd.SetContext(context.Background())
-		err := runConversationGetMessage(cmd, []string{convID, "a1b2c3d4"})
-		require.Error(t, err)
-		assert.NotContains(t, err.Error(), "full 36-character message ID is required")
-		assert.Contains(t, err.Error(), "Conversation not found")
-	})
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	err := runConversationGetMessage(cmd, []string{convID, "a1b2c3d4"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "full 36-character message ID is required")
 }
 
 func TestConversationRead_ForbiddenExplainsNotParticipantAndUserEmail(t *testing.T) {
