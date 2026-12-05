@@ -75,6 +75,7 @@ export class ScionJiraPresetForm extends LitElement {
   private compileSeq = 0;
   private compileTimer: ReturnType<typeof setTimeout> | null = null;
   private initializedFromProps = false;
+  private lastEmittedForm: unknown = null;
 
   static override styles = css`
     :host {
@@ -132,14 +133,37 @@ export class ScionJiraPresetForm extends LitElement {
   }
 
   override updated(changed: Map<string, unknown>): void {
-    if (
-      changed.has('presetId') &&
-      this.presetId &&
-      this.presets.some((p) => p.id === this.presetId) &&
-      this.presetId !== this.selectedPresetId
-    ) {
-      this.selectPreset(this.presetId, true);
+    if (this.presets.length === 0) return;
+
+    if (changed.has('initialForm') && this.initialForm !== this.lastEmittedForm) {
+      this.initializedFromProps = true;
+      const initial = isInitialPresetForm(this.initialForm) ? this.initialForm : null;
+      if (initial && this.presets.some((p) => p.id === initial.preset)) {
+        this.selectPreset(initial.preset, true, initial.fields);
+        return;
+      }
+      const targetId =
+        (this.presetId && this.presets.some((p) => p.id === this.presetId) ? this.presetId : '') ||
+        this.presets[0].id;
+      this.selectPreset(targetId, true);
+      return;
     }
+
+    if (changed.has('presetId') && !isInitialPresetForm(this.initialForm)) {
+      if (this.presetId && this.presets.some((p) => p.id === this.presetId)) {
+        this.selectPreset(this.presetId, true);
+        return;
+      }
+    }
+
+    if (changed.has('projectId') && this.selectedPreset) {
+      void this.compilePreset();
+    }
+  }
+
+  private emitFormChange(output: FormAuthoringOutput): void {
+    this.lastEmittedForm = output.form;
+    this.onFormChange?.(output);
   }
 
   private get selectedPreset(): JiraTriggerPresetSchema | undefined {
@@ -158,19 +182,44 @@ export class ScionJiraPresetForm extends LitElement {
       if (res.status === 404) {
         this.presets = [];
         this.loading = false;
+        this.emitFormChange({
+          types: [],
+          rules: [],
+          form: null,
+          valid: false,
+          errors: ['No Jira presets available'],
+        });
         return;
       }
       if (!res.ok) {
         this.loadError = await extractApiError(res, 'Failed to load Jira presets');
         this.loading = false;
+        this.emitFormChange({
+          types: [],
+          rules: [],
+          form: null,
+          valid: false,
+          errors: [this.loadError],
+        });
         return;
       }
-      const data = (await res.json()) as { presets?: JiraTriggerPresetSchema[] };
+      const data = (await res.json()) as unknown;
       if (seq !== this.loadSeq || !this.isConnected) return;
-      this.presets = Array.isArray(data.presets) ? data.presets : [];
+      this.presets = Array.isArray(data) ? (data as JiraTriggerPresetSchema[]) : [];
       this.loading = false;
 
-      if (this.presets.length > 0 && !this.initializedFromProps) {
+      if (this.presets.length === 0) {
+        this.emitFormChange({
+          types: [],
+          rules: [],
+          form: null,
+          valid: false,
+          errors: ['No Jira presets available'],
+        });
+        return;
+      }
+
+      if (!this.initializedFromProps) {
         this.initializedFromProps = true;
         const initial = isInitialPresetForm(this.initialForm) ? this.initialForm : null;
         const targetId =
@@ -185,6 +234,13 @@ export class ScionJiraPresetForm extends LitElement {
       if (seq !== this.loadSeq || !this.isConnected) return;
       this.loadError = 'Failed to load Jira presets';
       this.loading = false;
+      this.emitFormChange({
+        types: [],
+        rules: [],
+        form: null,
+        valid: false,
+        errors: [this.loadError],
+      });
     }
   }
 
@@ -292,7 +348,7 @@ export class ScionJiraPresetForm extends LitElement {
     if (missing.length > 0) {
       this.compiling = false;
       this.compileErrors = missing;
-      this.onFormChange?.({
+      this.emitFormChange({
         types: [],
         rules: [],
         form: { preset: schema.id, version: schema.version, fields },
@@ -336,7 +392,7 @@ export class ScionJiraPresetForm extends LitElement {
         this.fieldErrors = fieldErrors;
         this.compileErrors = fallback;
         this.compiling = false;
-        this.onFormChange?.({
+        this.emitFormChange({
           types: [],
           rules: [],
           form: { preset: schema.id, version: schema.version, fields },
@@ -379,13 +435,13 @@ export class ScionJiraPresetForm extends LitElement {
         ...(suggestedActions ? { suggestedActions } : {}),
         ...(subject ? { subject } : {}),
       };
-      this.onFormChange?.(output);
+      this.emitFormChange(output);
     } catch {
       if (seq !== this.compileSeq || !this.isConnected) return;
       this.compiling = false;
       const errMsg = ['Failed to compile Jira preset'];
       this.compileErrors = errMsg;
-      this.onFormChange?.({
+      this.emitFormChange({
         types: [],
         rules: [],
         form: { preset: schema.id, version: schema.version, fields },

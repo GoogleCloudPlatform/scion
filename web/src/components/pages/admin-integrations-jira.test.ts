@@ -646,12 +646,13 @@ describe('scion-admin-jira-webhook', () => {
 
   it('renders populated last_delivery_at and semantic last_delivery_result badges (and safe fallback for unknown)', async () => {
     const cases: Array<{ result: string; expectedTag: string; expectedVariant?: string }> = [
-      { result: 'enqueued', expectedTag: 'SL-BADGE', expectedVariant: 'success' },
       { result: 'queued', expectedTag: 'SL-BADGE', expectedVariant: 'success' },
       { result: 'duplicate', expectedTag: 'SL-BADGE', expectedVariant: 'neutral' },
-      { result: 'ignored_self', expectedTag: 'SL-BADGE', expectedVariant: 'neutral' },
+      { result: 'skipped', expectedTag: 'SL-BADGE', expectedVariant: 'neutral' },
+      { result: 'ignored', expectedTag: 'SL-BADGE', expectedVariant: 'neutral' },
+      { result: 'unknown_installation', expectedTag: 'SL-BADGE', expectedVariant: 'warning' },
       { result: 'no_project', expectedTag: 'SL-BADGE', expectedVariant: 'warning' },
-      { result: 'rejected', expectedTag: 'SL-BADGE', expectedVariant: 'danger' },
+      { result: 'error', expectedTag: 'SL-BADGE', expectedVariant: 'danger' },
       { result: 'unexpected_custom_code', expectedTag: 'SPAN' },
     ];
 

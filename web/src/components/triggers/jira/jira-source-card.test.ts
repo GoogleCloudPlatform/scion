@@ -33,6 +33,23 @@ function jsonResponse(body: unknown, status = 200): Promise<Response> {
   );
 }
 
+function makeReadyJiraInfo(overrides: Record<string, unknown> = {}) {
+  return {
+    site_configured: true,
+    cloud_id_resolved: true,
+    site_url: 'https://acme.atlassian.net',
+    linked: true,
+    effective_ready: true,
+    triggers_enabled: false,
+    bindings: [],
+    shared_with: [],
+    shared_with_hidden_count: 0,
+    can_bind: true,
+    can_assign: true,
+    ...overrides,
+  };
+}
+
 describe('ScionJiraSourceCard', () => {
   let el: ScionJiraSourceCard | null = null;
 
@@ -48,7 +65,7 @@ describe('ScionJiraSourceCard', () => {
     vi.restoreAllMocks();
   });
 
-  function enableAllFlags() {
+  function enableAllFlags(): void {
     setServerFlags({
       [TRIGGERS_FLAG]: true,
       [JIRA_INTEGRATION_FLAG]: true,
@@ -89,48 +106,42 @@ describe('ScionJiraSourceCard', () => {
     expect(el.shadowRoot?.querySelector('[data-testid="jira-source-card"]')).toBeNull();
   });
 
-  it('renders readiness line, warnings, presets, and toggles Jira triggers via PUT', async () => {
+  it('renders readiness line, warnings, top-level array presets, exact ?source=jira&limit=1 query, and toggles Jira triggers via PUT', async () => {
     enableAllFlags();
     const putBodies: unknown[] = [];
+    const requestedPaths: string[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation((url, init) => {
       const p =
         typeof url === 'string' ? url : url instanceof URL ? url.pathname + url.search : url.url;
+      requestedPaths.push(p);
       if (p === '/api/v1/projects/proj-1/jira') {
-        return jsonResponse({
-          site_configured: true,
-          cloud_id_resolved: true,
-          site_url: 'https://acme.atlassian.net',
-          linked: true,
-          effective_ready: true,
-          triggers_enabled: false,
-          service_account: {
-            id: 'asa-1',
-            name: 'eng-bot',
-            display_name: 'Eng Bot',
-            account_id: 'acc-1',
-            status: { state: 'ok' },
-          },
-          bindings: [
-            {
-              id: 'b1',
-              cloud_id: 'c1',
-              jira_project_id: '10001',
-              jira_project_key: 'ENG',
-              state: 'ok',
+        return jsonResponse(
+          makeReadyJiraInfo({
+            service_account: {
+              id: 'asa-1',
+              name: 'eng-bot',
+              display_name: 'Eng Bot',
+              account_id: 'acc-1',
+              status: { state: 'ok' },
             },
-            {
-              id: 'b2',
-              cloud_id: 'c1',
-              jira_project_id: '10002',
-              jira_project_key: 'OPS',
-              state: 'proof_failed',
-            },
-          ],
-          shared_with: [],
-          shared_with_hidden_count: 0,
-          can_bind: true,
-          can_assign: true,
-        });
+            bindings: [
+              {
+                id: 'b1',
+                cloud_id: 'c1',
+                jira_project_id: '10001',
+                jira_project_key: 'ENG',
+                state: 'ok',
+              },
+              {
+                id: 'b2',
+                cloud_id: 'c1',
+                jira_project_id: '10002',
+                jira_project_key: 'OPS',
+                state: 'proof_failed',
+              },
+            ],
+          })
+        );
       }
       if (
         p === '/api/v1/projects/proj-1/trigger-sources/jira' &&
@@ -146,26 +157,24 @@ describe('ScionJiraSourceCard', () => {
         putBodies.push(JSON.parse(typeof init.body === 'string' ? init.body : '{}'));
         return jsonResponse({ triggers_enabled: true, linked: true, warnings: [] });
       }
-      if (p.startsWith('/api/v1/projects/proj-1/trigger-events')) {
+      if (p === '/api/v1/projects/proj-1/trigger-events?source=jira&limit=1') {
         return jsonResponse({
           events: [{ id: 'ev-1', receivedAt: '2026-12-05T16:00:00Z' }],
           totalCount: 1,
         });
       }
       if (p === '/api/v1/trigger-presets?source=jira') {
-        return jsonResponse({
-          presets: [
-            {
-              id: 'jira.asa_mentioned',
-              source: 'jira',
-              version: 1,
-              title: 'ASA Mentioned',
-              description: 'Fire when the service account is mentioned in a comment',
-              fields: [],
-              action_kinds: ['dispatch_agent', 'message'],
-            },
-          ],
-        });
+        return jsonResponse([
+          {
+            id: 'jira.asa_mentioned',
+            source: 'jira',
+            version: 1,
+            title: 'ASA Mentioned',
+            description: 'Fire when the service account is mentioned in a comment',
+            fields: [],
+            action_kinds: ['dispatch_agent', 'message'],
+          },
+        ]);
       }
       return jsonResponse({}, 404);
     });
@@ -182,6 +191,9 @@ describe('ScionJiraSourceCard', () => {
         el!.shadowRoot?.querySelector('[data-testid="jira-source-card-presets"]')
       ).not.toBeNull();
     });
+
+    expect(requestedPaths).toContain('/api/v1/projects/proj-1/trigger-events?source=jira&limit=1');
+    expect(requestedPaths.some((p) => p.includes('source_kind='))).toBe(false);
 
     expect(el.shadowRoot?.querySelector('[data-testid="jira-source-card-site"]')?.textContent).toBe(
       'https://acme.atlassian.net'
@@ -215,31 +227,102 @@ describe('ScionJiraSourceCard', () => {
     });
   });
 
-  it('handles 403 on toggle gracefully by disabling the switch and displaying an error', async () => {
+  it('reverts toggle.checked to false on both 403 and 500 PUT failures', async () => {
+    for (const status of [403, 500]) {
+      el?.remove();
+      vi.restoreAllMocks();
+      enableAllFlags();
+      vi.spyOn(globalThis, 'fetch').mockImplementation((url, init) => {
+        const p =
+          typeof url === 'string' ? url : url instanceof URL ? url.pathname + url.search : url.url;
+        if (p === '/api/v1/projects/proj-1/jira') {
+          return jsonResponse(makeReadyJiraInfo());
+        }
+        if (p === '/api/v1/projects/proj-1/trigger-sources/jira' && init?.method === 'PUT') {
+          return jsonResponse({ error: { message: `status ${status}` } }, status);
+        }
+        if (p === '/api/v1/projects/proj-1/trigger-sources/jira') {
+          return jsonResponse({ triggers_enabled: false, linked: true });
+        }
+        return jsonResponse({}, 404);
+      });
+
+      el = document.createElement('scion-jira-source-card') as ScionJiraSourceCard;
+      el.projectId = 'proj-1';
+      document.body.appendChild(el);
+
+      await vi.waitFor(() => {
+        expect(
+          el!.shadowRoot?.querySelector('[data-testid="jira-triggers-toggle"]')
+        ).not.toBeNull();
+      });
+
+      const toggle = el.shadowRoot?.querySelector(
+        '[data-testid="jira-triggers-toggle"]'
+      ) as HTMLInputElement;
+      toggle.checked = true;
+      toggle.dispatchEvent(new CustomEvent('sl-change', { bubbles: true }));
+
+      await vi.waitFor(() => {
+        expect(
+          el!.shadowRoot?.querySelector('[data-testid="jira-source-card-error"]')
+        ).not.toBeNull();
+      });
+
+      expect(toggle.checked).toBe(false);
+      if (status === 403) {
+        expect(toggle.hasAttribute('disabled')).toBe(true);
+      } else {
+        expect(toggle.hasAttribute('disabled')).toBe(false);
+      }
+    }
+  });
+
+  it('clears toggleReadOnly, warnings, and lastSeenAt when switching projectId and ignores stale in-flight PUT', async () => {
     enableAllFlags();
+    let resolveSlowPut: ((res: Response) => void) | null = null;
+
     vi.spyOn(globalThis, 'fetch').mockImplementation((url, init) => {
       const p =
         typeof url === 'string' ? url : url instanceof URL ? url.pathname + url.search : url.url;
+
       if (p === '/api/v1/projects/proj-1/jira') {
+        return jsonResponse(makeReadyJiraInfo());
+      }
+      if (
+        p === '/api/v1/projects/proj-1/trigger-sources/jira' &&
+        (!init?.method || init.method === 'GET')
+      ) {
         return jsonResponse({
-          site_configured: true,
-          cloud_id_resolved: true,
-          site_url: 'https://acme.atlassian.net',
-          linked: true,
-          effective_ready: true,
           triggers_enabled: false,
-          bindings: [],
-          shared_with: [],
-          shared_with_hidden_count: 0,
-          can_bind: false,
-          can_assign: false,
+          linked: true,
+          warnings: ['Stale warning from proj-1'],
         });
       }
       if (p === '/api/v1/projects/proj-1/trigger-sources/jira' && init?.method === 'PUT') {
-        return jsonResponse({ error: { message: 'forbidden' } }, 403);
+        return new Promise<Response>((resolve) => {
+          resolveSlowPut = resolve;
+        });
       }
-      if (p === '/api/v1/projects/proj-1/trigger-sources/jira') {
-        return jsonResponse({ triggers_enabled: false, linked: true });
+      if (p === '/api/v1/projects/proj-1/trigger-events?source=jira&limit=1') {
+        return jsonResponse({
+          events: [{ id: 'ev-p1', receivedAt: '2026-12-05T16:00:00Z' }],
+          totalCount: 1,
+        });
+      }
+
+      // Project 2: no warnings, no events, enabled=false, editable
+      if (p === '/api/v1/projects/proj-2/jira') {
+        return jsonResponse(makeReadyJiraInfo({ site_url: 'https://proj2.atlassian.net' }));
+      }
+      if (p === '/api/v1/projects/proj-2/trigger-sources/jira') {
+        return jsonResponse({ error: { message: 'not found' } }, 404);
+      }
+      if (p === '/api/v1/projects/proj-2/trigger-events?source=jira&limit=1') {
+        return jsonResponse({ error: { message: 'not found' } }, 404);
+      }
+      if (p === '/api/v1/trigger-presets?source=jira') {
+        return jsonResponse([]);
       }
       return jsonResponse({}, 404);
     });
@@ -249,20 +332,46 @@ describe('ScionJiraSourceCard', () => {
     document.body.appendChild(el);
 
     await vi.waitFor(() => {
-      expect(el!.shadowRoot?.querySelector('[data-testid="jira-triggers-toggle"]')).not.toBeNull();
+      expect(
+        el!.shadowRoot?.querySelector('[data-testid="jira-source-card-warnings"]')?.textContent
+      ).toContain('Stale warning from proj-1');
     });
 
-    const toggle = el.shadowRoot?.querySelector(
+    // Start slow PUT on proj-1, then switch to proj-2 before it resolves.
+    const toggle1 = el.shadowRoot?.querySelector(
       '[data-testid="jira-triggers-toggle"]'
     ) as HTMLInputElement;
-    toggle.checked = true;
-    toggle.dispatchEvent(new CustomEvent('sl-change', { bubbles: true }));
+    toggle1.checked = true;
+    toggle1.dispatchEvent(new CustomEvent('sl-change', { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(resolveSlowPut).not.toBeNull();
+    });
 
+    el.projectId = 'proj-2';
     await vi.waitFor(() => {
       expect(
-        el!.shadowRoot?.querySelector('[data-testid="jira-source-card-error"]')
-      ).not.toBeNull();
-      expect(toggle.hasAttribute('disabled')).toBe(true);
+        el!.shadowRoot?.querySelector('[data-testid="jira-source-card-site"]')?.textContent
+      ).toBe('https://proj2.atlassian.net');
     });
+
+    // Stale PUT from proj-1 settles with 403/enabled=true — must NOT mutate proj-2!
+    resolveSlowPut!(
+      new Response(JSON.stringify({ triggers_enabled: true, linked: true, warnings: ['stale'] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('[data-testid="jira-source-card-warnings"]')).toBeNull();
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="jira-source-card-last-seen"]')?.textContent
+    ).toContain('No events yet');
+    const toggle2 = el.shadowRoot?.querySelector(
+      '[data-testid="jira-triggers-toggle"]'
+    ) as HTMLInputElement;
+    expect(toggle2.hasAttribute('disabled')).toBe(false);
+    expect(toggle2.hasAttribute('checked')).toBe(false);
   });
 });

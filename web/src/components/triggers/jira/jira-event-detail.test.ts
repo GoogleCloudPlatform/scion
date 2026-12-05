@@ -182,4 +182,63 @@ describe('ScionJiraEventDetail', () => {
     });
     expect(el.shadowRoot?.querySelector('a')).toBeNull();
   });
+
+  it('does not negative-cache transient 500 errors and clears siteUrl before fetching an uncached project', async () => {
+    let proj2Calls = 0;
+    let resolveProj3: ((res: Response) => void) | null = null;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((url) => {
+      const p = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      if (p === '/api/v1/projects/proj-2/jira') {
+        proj2Calls += 1;
+        if (proj2Calls === 1) {
+          return jsonResponse({ error: { message: 'transient' } }, 500);
+        }
+        return jsonResponse({ site_configured: true, site_url: 'https://acme.atlassian.net' });
+      }
+      if (p === '/api/v1/projects/proj-3/jira') {
+        return new Promise<Response>((resolve) => {
+          resolveProj3 = resolve;
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    // First attempt on proj-2 gets 500 -> renders plain text, not cached
+    el = document.createElement('scion-jira-event-detail') as ScionJiraEventDetail;
+    el.event = makeEvent({ projectId: 'proj-2' });
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(proj2Calls).toBe(1);
+    });
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('a')).toBeNull();
+
+    // Second mount for proj-2 retries and succeeds
+    el.remove();
+    el = document.createElement('scion-jira-event-detail') as ScionJiraEventDetail;
+    el.event = makeEvent({ projectId: 'proj-2' });
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(proj2Calls).toBe(2);
+      expect(el!.shadowRoot?.querySelector('[data-testid="jira-issue-link"]')).not.toBeNull();
+    });
+
+    // Switching to uncached proj-3 clears siteUrl immediately while loading
+    el.event = makeEvent({ projectId: 'proj-3' });
+    await vi.waitFor(() => {
+      expect(resolveProj3).not.toBeNull();
+    });
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('a')).toBeNull();
+
+    resolveProj3!(
+      new Response(
+        JSON.stringify({ site_configured: true, site_url: 'https://acme.atlassian.net' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    await vi.waitFor(() => {
+      expect(el!.shadowRoot?.querySelector('[data-testid="jira-issue-link"]')).not.toBeNull();
+    });
+  });
 });

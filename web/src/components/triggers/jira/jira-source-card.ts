@@ -322,6 +322,13 @@ export class ScionJiraSourceCard extends LitElement {
     const seq = ++this.loadSeq;
     const pid = this.projectId;
     this.lastLoadedProjectId = pid;
+    this.jiraInfo = null;
+    this.triggersEnabled = false;
+    this.warnings = [];
+    this.lastSeenAt = null;
+    this.presets = [];
+    this.toggling = false;
+    this.toggleReadOnly = false;
     this.toggleError = null;
 
     try {
@@ -351,7 +358,7 @@ export class ScionJiraSourceCard extends LitElement {
         apiFetch(`/api/v1/projects/${encodedPid}/trigger-sources/jira`, {
           suppressAccessDeniedToast: true,
         }).catch(() => null),
-        apiFetch(`/api/v1/projects/${encodedPid}/trigger-events?source_kind=jira&limit=1`, {
+        apiFetch(`/api/v1/projects/${encodedPid}/trigger-events?source=jira&limit=1`, {
           suppressAccessDeniedToast: true,
         }).catch(() => null),
         apiFetch('/api/v1/trigger-presets?source=jira', {
@@ -368,8 +375,10 @@ export class ScionJiraSourceCard extends LitElement {
             ? settings.warnings.filter((w): w is string => typeof w === 'string' && w.trim() !== '')
             : [];
         } catch {
-          // ignore malformed response
+          this.warnings = [];
         }
+      } else {
+        this.warnings = [];
       }
 
       if (eventsRes?.ok) {
@@ -381,12 +390,14 @@ export class ScionJiraSourceCard extends LitElement {
         } catch {
           this.lastSeenAt = null;
         }
+      } else {
+        this.lastSeenAt = null;
       }
 
       if (presetsRes?.ok) {
         try {
-          const pData = (await presetsRes.json()) as { presets?: JiraTriggerPresetSchema[] };
-          this.presets = Array.isArray(pData.presets) ? pData.presets : [];
+          const pData = (await presetsRes.json()) as unknown;
+          this.presets = Array.isArray(pData) ? (pData as JiraTriggerPresetSchema[]) : [];
         } catch {
           this.presets = [];
         }
@@ -399,15 +410,26 @@ export class ScionJiraSourceCard extends LitElement {
     }
   }
 
-  private async handleToggleTriggers(nextEnabled: boolean): Promise<void> {
-    if (!this.jiraInfo || this.toggling || this.toggleReadOnly) return;
-    if (!this.jiraInfo.linked || !this.jiraInfo.effective_ready) return;
+  private async handleToggleTriggers(
+    nextEnabled: boolean,
+    switchEl?: HTMLInputElement | null
+  ): Promise<void> {
+    if (!this.jiraInfo || this.toggling || this.toggleReadOnly) {
+      if (switchEl) switchEl.checked = this.triggersEnabled;
+      return;
+    }
+    if (!this.jiraInfo.linked || !this.jiraInfo.effective_ready) {
+      if (switchEl) switchEl.checked = this.triggersEnabled;
+      return;
+    }
 
+    const seq = this.loadSeq;
+    const pid = this.projectId;
     this.toggling = true;
     this.toggleError = null;
     try {
       const res = await apiFetch(
-        `/api/v1/projects/${encodeURIComponent(this.projectId)}/trigger-sources/jira`,
+        `/api/v1/projects/${encodeURIComponent(pid)}/trigger-sources/jira`,
         {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
@@ -415,6 +437,8 @@ export class ScionJiraSourceCard extends LitElement {
           suppressAccessDeniedToast: true,
         }
       );
+      if (seq !== this.loadSeq || pid !== this.projectId || !this.isConnected) return;
+
       if (!res.ok) {
         if (res.status === 403) {
           this.toggleReadOnly = true;
@@ -425,19 +449,27 @@ export class ScionJiraSourceCard extends LitElement {
         } else {
           this.toggleError = await extractApiError(res, 'Failed to update Jira triggers setting');
         }
+        if (switchEl) switchEl.checked = this.triggersEnabled;
         return;
       }
       const data = (await res.json()) as JiraTriggerSourceSettings;
+      if (seq !== this.loadSeq || pid !== this.projectId || !this.isConnected) return;
+
       this.triggersEnabled = Boolean(data.triggers_enabled);
+      if (switchEl) switchEl.checked = this.triggersEnabled;
       if (Array.isArray(data.warnings)) {
         this.warnings = data.warnings.filter(
           (w): w is string => typeof w === 'string' && w.trim() !== ''
         );
       }
     } catch {
+      if (seq !== this.loadSeq || pid !== this.projectId || !this.isConnected) return;
       this.toggleError = 'Failed to update Jira triggers setting';
+      if (switchEl) switchEl.checked = this.triggersEnabled;
     } finally {
-      this.toggling = false;
+      if (seq === this.loadSeq && pid === this.projectId) {
+        this.toggling = false;
+      }
     }
   }
 
@@ -493,8 +525,8 @@ export class ScionJiraSourceCard extends LitElement {
               ?checked=${this.triggersEnabled}
               ?disabled=${!canToggle || this.toggling}
               @sl-change=${(e: Event) => {
-                const checked = (e.target as HTMLInputElement).checked;
-                void this.handleToggleTriggers(checked);
+                const switchEl = e.target as HTMLInputElement;
+                void this.handleToggleTriggers(switchEl.checked, switchEl);
               }}
             >
               Jira triggers

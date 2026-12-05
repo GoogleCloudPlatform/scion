@@ -316,23 +316,20 @@ export class ScionAdminJiraWebhook extends LitElement {
     let label: string | null = null;
     switch (normalized) {
       case 'queued':
-      case 'enqueued':
         variant = 'success';
         label = normalized;
         break;
       case 'duplicate':
-      case 'ignored':
-      case 'ignored_self':
       case 'skipped':
+      case 'ignored':
         variant = 'neutral';
         label = normalized;
         break;
-      case 'no_project':
       case 'unknown_installation':
+      case 'no_project':
         variant = 'warning';
         label = normalized;
         break;
-      case 'rejected':
       case 'error':
         variant = 'danger';
         label = normalized;

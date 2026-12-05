@@ -48,7 +48,9 @@ async function fetchProjectJiraSiteUrl(projectId: string): Promise<string | null
         suppressAccessDeniedToast: true,
       });
       if (!res.ok) {
-        siteUrlCache.set(projectId, null);
+        if (res.status === 403 || res.status === 404) {
+          siteUrlCache.set(projectId, null);
+        }
         return null;
       }
       const data = (await res.json()) as ProjectJiraReadModel;
@@ -181,6 +183,7 @@ export class ScionJiraEventDetail extends LitElement {
     }
     const seq = ++this.loadSeq;
     this.loadedProjectId = projectId;
+    this.siteUrl = null;
     const url = await fetchProjectJiraSiteUrl(projectId);
     if (seq !== this.loadSeq || !this.isConnected) return;
     this.siteUrl = url;
