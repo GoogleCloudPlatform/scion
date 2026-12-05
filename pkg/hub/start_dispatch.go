@@ -208,7 +208,59 @@ func (s *Server) beginStartDispatch(ctx context.Context, agent *store.Agent) (*s
 		d.rollback(ctx)
 		return nil, fmt.Errorf("%w: %w", errStartingWrite, err)
 	}
+	if err := s.refreshAgentWorkspaceForDispatch(ctx, agent); err != nil {
+		d.rollback(ctx)
+		return nil, fmt.Errorf("%w: %w", errStartingWrite, err)
+	}
 	return d, nil
+}
+
+// refreshAgentWorkspaceForDispatch re-reads the stored agent row after the
+// start/create claim or PhaseStarting write has fenced out new workspace
+// migrations and checkWorkspaceMigrationClaim has passed. If the stored
+// state_version advanced since the caller loaded agent (for example because
+// CommitProjectWorkspaceMigration committed and released its claim in between),
+// it refreshes agent.AppliedConfig.{Workspace, Branch, GitClone} from the
+// stored row so broker dispatch never combines a post-migration project mode
+// with pre-migration workspace fields.
+func (s *Server) refreshAgentWorkspaceForDispatch(ctx context.Context, agent *store.Agent) error {
+	if s == nil || s.store == nil || agent == nil || agent.ID == "" {
+		return nil
+	}
+	fresh, err := s.store.GetAgent(ctx, agent.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	if fresh.StateVersion == agent.StateVersion {
+		return nil
+	}
+	if fresh.AppliedConfig == nil {
+		if agent.AppliedConfig != nil {
+			agent.AppliedConfig.Workspace = ""
+			agent.AppliedConfig.Branch = ""
+			agent.AppliedConfig.GitClone = nil
+		}
+		return nil
+	}
+	if agent.AppliedConfig == nil {
+		agent.AppliedConfig = &store.AgentAppliedConfig{}
+	}
+	agent.AppliedConfig.Workspace = fresh.AppliedConfig.Workspace
+	agent.AppliedConfig.Branch = fresh.AppliedConfig.Branch
+	if fresh.AppliedConfig.GitClone != nil {
+		gc := *fresh.AppliedConfig.GitClone
+		if fresh.AppliedConfig.GitClone.Depth != nil {
+			d := *fresh.AppliedConfig.GitClone.Depth
+			gc.Depth = &d
+		}
+		agent.AppliedConfig.GitClone = &gc
+	} else {
+		agent.AppliedConfig.GitClone = nil
+	}
+	return nil
 }
 
 // beginStartDispatchHTTP is beginStartDispatch for HTTP handlers. On false

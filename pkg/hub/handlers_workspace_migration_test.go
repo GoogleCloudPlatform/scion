@@ -967,3 +967,153 @@ func TestProjectWorkspaceMigration_RunningKubernetesNFSv3Allowed(t *testing.T) {
 		t.Fatalf("latest after k8s NFSv3 migration = (%+v, %v), want completed", latest, err)
 	}
 }
+
+type workspaceCaptureDispatcher struct {
+	*reincarnateTestDispatcher
+	captured []*store.AgentAppliedConfig
+}
+
+func (d *workspaceCaptureDispatcher) DispatchAgentStart(ctx context.Context, agent *store.Agent, task string, resume bool) error {
+	if agent != nil && agent.AppliedConfig != nil {
+		cp := *agent.AppliedConfig
+		if agent.AppliedConfig.GitClone != nil {
+			gc := *agent.AppliedConfig.GitClone
+			cp.GitClone = &gc
+		}
+		d.captured = append(d.captured, &cp)
+	} else {
+		d.captured = append(d.captured, nil)
+	}
+	return d.reincarnateTestDispatcher.DispatchAgentStart(ctx, agent, task, resume)
+}
+
+// TestProjectWorkspaceMigration_StaleStartSnapshotRefreshesAcrossCommit
+// verifies that when a start, restart, or create-claim dispatch holds a stale
+// pre-migration agent snapshot across a committed (and released) workspace
+// migration, the shared freshness helper refreshes AppliedConfig.{Workspace,
+// Branch, GitClone} from the stored row before broker dispatch.
+func TestProjectWorkspaceMigration_StaleStartSnapshotRefreshesAcrossCommit(t *testing.T) {
+	ctx := context.Background()
+	baseDisp := newReincarnateTestDispatcher()
+	capDisp := &workspaceCaptureDispatcher{reincarnateTestDispatcher: baseDisp}
+	rSrv, rStore, rProj, rBroker := setupReincarnateTestServer(t, baseDisp)
+	rSrv.SetDispatcher(capDisp)
+
+	rAgent := newReincarnateTestAgent(t, rStore, rProj, rBroker, func(a *store.Agent) {
+		a.Phase = string(state.PhaseStopped)
+		a.AppliedConfig = &store.AgentAppliedConfig{
+			Image:     "scion-agent:test",
+			Workspace: "/old/shared/workspace",
+			Branch:    "old-branch",
+		}
+	})
+
+	// Capture three stale pre-migration snapshots BEFORE migration commits.
+	snapStart, err := rStore.GetAgent(ctx, rAgent.ID)
+	if err != nil {
+		t.Fatalf("GetAgent snapStart: %v", err)
+	}
+	snapRestart, err := rStore.GetAgent(ctx, rAgent.ID)
+	if err != nil {
+		t.Fatalf("GetAgent snapRestart: %v", err)
+	}
+	snapCreateClaim, err := rStore.GetAgent(ctx, rAgent.ID)
+	if err != nil {
+		t.Fatalf("GetAgent snapCreateClaim: %v", err)
+	}
+
+	// Commit a workspace migration (rewriting AppliedConfig to GitClone with
+	// Workspace == "" and Branch == "", bumping state_version, and releasing the claim).
+	mig := &store.ProjectWorkspaceMigration{
+		ProjectID:     rProj.ID,
+		FromMode:      string(store.SharingModeSharedPlain),
+		ToMode:        string(store.SharingModeClonePerAgent),
+		GitRemote:     "https://github.com/org/repo",
+		DefaultBranch: "main",
+		PreserveAs:    "orig-workspace",
+		State:         store.WorkspaceMigrationStateCommitting,
+		Step:          store.WorkspaceMigrationStateCommitting,
+	}
+	if err := rStore.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+		t.Fatalf("CreateProjectWorkspaceMigration: %v", err)
+	}
+	depth := 1
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if _, _, err := rStore.CommitProjectWorkspaceMigration(ctx, store.WorkspaceMigrationCommitInput{
+		MigrationID: mig.ID,
+		ProjectID:   rProj.ID,
+		GitRemote:   "github.com/org/repo",
+		Labels: map[string]string{
+			store.LabelWorkspaceMode: store.WorkspaceModePerAgent,
+			store.LabelCloneURL:      "https://github.com/org/repo.git",
+			store.LabelSourceURL:     "github.com/org/repo",
+			store.LabelDefaultBranch: "main",
+		},
+		AppendSharedDir: api.SharedDir{Name: "orig-workspace", ReadOnly: false},
+		AgentGitClone: &api.GitCloneConfig{
+			URL:    "https://github.com/org/repo.git",
+			Branch: "main",
+			Depth:  &depth,
+		},
+		FinalState:  store.WorkspaceMigrationStateCompleted,
+		CompletedAt: &now,
+	}); err != nil {
+		t.Fatalf("CommitProjectWorkspaceMigration: %v", err)
+	}
+
+	assertMigrated := func(label string, cfg *store.AgentAppliedConfig) {
+		t.Helper()
+		if cfg == nil {
+			t.Fatalf("%s: dispatched AppliedConfig is nil", label)
+		}
+		if cfg.Workspace != "" {
+			t.Fatalf("%s: dispatched Workspace = %q, want empty", label, cfg.Workspace)
+		}
+		if cfg.Branch != "" {
+			t.Fatalf("%s: dispatched Branch = %q, want empty", label, cfg.Branch)
+		}
+		if cfg.GitClone == nil || cfg.GitClone.URL != "https://github.com/org/repo.git" || cfg.GitClone.Branch != "main" {
+			t.Fatalf("%s: dispatched GitClone = %+v, want https://github.com/org/repo.git@main", label, cfg.GitClone)
+		}
+	}
+
+	// Funnel 1: startAgentCore -> beginStartDispatch (covers HTTP start, resume,
+	// DM wake, command-run wake, and create-existing-agent start/resume/recovery).
+	if err := rSrv.startAgentCore(ctx, snapStart, StartOpts{Kind: store.StartClaimUser}); err != nil {
+		t.Fatalf("startAgentCore with stale snapshot: %v", err)
+	}
+	if len(capDisp.captured) != 1 {
+		t.Fatalf("expected 1 captured DispatchAgentStart, got %d", len(capDisp.captured))
+	}
+	assertMigrated("startAgentCore(beginStartDispatch)", capDisp.captured[0])
+
+	// Funnel 2: startAgentCore with a pre-reserved capacity hold (restart start leg).
+	if err := rStore.UpdateAgentStatus(ctx, rAgent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}); err != nil {
+		t.Fatalf("reset phase to stopped: %v", err)
+	}
+	sd := &startDispatch{s: rSrv, agent: snapRestart}
+	if err := rSrv.startAgentCore(ctx, snapRestart, StartOpts{Kind: store.StartClaimRestart, Dispatch: sd}); err != nil {
+		t.Fatalf("startAgentCore(restart) with stale snapshot: %v", err)
+	}
+	if len(capDisp.captured) != 2 {
+		t.Fatalf("expected 2 captured DispatchAgentStart calls, got %d", len(capDisp.captured))
+	}
+	assertMigrated("startAgentCore(restart Dispatch!=nil)", capDisp.captured[1])
+
+	// Funnel 3: createUnderClaim (covers env-submit finalize, workspace sync-to-finalize, and create).
+	var seenInCreateClaim *store.AgentAppliedConfig
+	if _, err := rSrv.createUnderClaim(ctx, snapCreateClaim, func(_ context.Context) (*CreateDispatchResult, error) {
+		if snapCreateClaim.AppliedConfig != nil {
+			cp := *snapCreateClaim.AppliedConfig
+			if snapCreateClaim.AppliedConfig.GitClone != nil {
+				gc := *snapCreateClaim.AppliedConfig.GitClone
+				cp.GitClone = &gc
+			}
+			seenInCreateClaim = &cp
+		}
+		return &CreateDispatchResult{}, nil
+	}); err != nil {
+		t.Fatalf("createUnderClaim with stale snapshot: %v", err)
+	}
+	assertMigrated("createUnderClaim", seenInCreateClaim)
+}
