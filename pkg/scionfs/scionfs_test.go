@@ -91,8 +91,10 @@ func TestBasicCRUDAndNavigation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenDir: %v", err)
 	}
-	defer func() { _ = sub.Close() }()
 	got2, err := sub.ReadFile("nested/exclusive.txt")
+	if cErr := sub.Close(); cErr != nil {
+		t.Fatalf("sub.Close: %v", cErr)
+	}
 	if err != nil || string(got2) != "updated" {
 		t.Fatalf("sub.ReadFile = (%q, %v), want (%q, nil)", got2, err, "updated")
 	}

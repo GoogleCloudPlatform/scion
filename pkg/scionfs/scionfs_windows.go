@@ -69,6 +69,27 @@ func mapWinErr(err error) error {
 	return err
 }
 
+func classifyWinDirOpenErr(tree *privatefs.Tree, slashRel, target string, err error) error {
+	mapped := mapWinErr(err)
+	if errors.Is(mapped, ErrSymlink) || errors.Is(mapped, ErrNotDirectory) {
+		return mapped
+	}
+	// On Windows, opening a regular file with FILE_DIRECTORY_FILE may return
+	// ERROR_PATH_NOT_FOUND rather than ERROR_DIRECTORY. Probe via OpenNoFollow
+	// so an existing non-directory reports ErrNotDirectory while genuinely
+	// missing paths preserve fs.ErrNotExist and reparse points report ErrSymlink.
+	if probe, pErr := tree.OpenNoFollow(slashRel); pErr == nil {
+		info, iErr := fileInfoByHandle(probe)
+		_ = probe.Close()
+		if iErr == nil && info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+			return fmt.Errorf("%w: %s", ErrNotDirectory, target)
+		}
+	} else if errors.Is(pErr, privatefs.ErrReparsePoint) {
+		return fmt.Errorf("%w: %v", ErrSymlink, pErr)
+	}
+	return mapped
+}
+
 func fileInfoByHandle(f *os.File) (windows.ByHandleFileInformation, error) {
 	var info windows.ByHandleFileInformation
 	err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info)
@@ -213,10 +234,12 @@ func Open(rootPath string, opts Options) (*Dir, error) {
 			return nil, mapWinErr(err)
 		}
 		anchorDir, err := parentTree.OpenDir(base)
-		_ = parentTree.Close()
 		if err != nil {
-			return nil, mapWinErr(err)
+			classified := classifyWinDirOpenErr(parentTree, base, clean, err)
+			_ = parentTree.Close()
+			return nil, classified
 		}
+		_ = parentTree.Close()
 		// Keep anchorDir open across openAnchorPairVerified so NTFS cannot
 		// reuse its file index and sameHandleIdentity confirms no swap.
 		defer func() { _ = anchorDir.Close() }()
@@ -265,7 +288,7 @@ func OpenBelow(trustedBase, rel string, opts Options) (*Dir, error) {
 	callBeforeStepHook("open_below", slashRel)
 	subFile, err := baseTree.OpenDir(slashRel)
 	if err != nil {
-		return nil, mapWinErr(err)
+		return nil, classifyWinDirOpenErr(baseTree, slashRel, joinDisplayPath(cleanBase, parts...), err)
 	}
 	// Keep subFile open across openAnchorPairVerified to verify handle identity.
 	defer func() { _ = subFile.Close() }()
@@ -391,13 +414,14 @@ func verifyParentDirs(tree *privatefs.Tree, base string, parts []string, policy 
 	}
 	for i := 0; i < len(parts)-1; i++ {
 		stepRel := path.Join(parts[:i+1]...)
+		stepTarget := joinDisplayPath(base, parts[:i+1]...)
 		f, err := tree.OpenDir(stepRel)
 		if err != nil {
-			return mapWinErr(err)
+			return classifyWinDirOpenErr(tree, stepRel, stepTarget, err)
 		}
 		info, iErr := fileInfoByHandle(f)
 		if iErr == nil {
-			iErr = checkWinPolicy(f, info, policy, true, joinDisplayPath(base, parts[:i+1]...))
+			iErr = checkWinPolicy(f, info, policy, true, stepTarget)
 		}
 		_ = f.Close()
 		if iErr != nil {
@@ -440,7 +464,7 @@ func (d *Dir) OpenDir(rel string) (*Dir, error) {
 	callBeforeStepHook("open_dir", slashRel)
 	f, err := tree.OpenDir(slashRel)
 	if err != nil {
-		return nil, mapWinErr(err)
+		return nil, classifyWinDirOpenErr(tree, slashRel, joinDisplayPath(d.path, parts...), err)
 	}
 	defer func() { _ = f.Close() }()
 	target := joinDisplayPath(d.path, parts...)
