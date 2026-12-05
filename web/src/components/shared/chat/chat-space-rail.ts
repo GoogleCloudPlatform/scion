@@ -4225,6 +4225,7 @@ export class ScionChatSpaceRail extends LitElement {
       this.spaces = this.spaces.map((s) =>
         s.projectId === projectId ? { ...s, unreadCount: 0, hasUnreadMention: false } : s
       );
+      chatUnread.scheduleRefresh();
     } catch {
       // Non-critical
     }
@@ -5670,6 +5671,11 @@ export class ScionChatSpaceRail extends LitElement {
     return Boolean(space.hasUnreadMention);
   }
 
+  /** Whether a space currently has any unread count or unread mention. */
+  private spaceHasUnread(space: ChatSpace): boolean {
+    return space.unreadCount > 0 || this.spaceHasUnreadMention(space);
+  }
+
   /** Get filtered spaces based on current filter. */
   private getFilteredSpaces(): ChatSpace[] {
     const sorted = this.getSortedSpaces();
@@ -6304,6 +6310,7 @@ export class ScionChatSpaceRail extends LitElement {
   private renderSpace(space: ChatSpace) {
     const isCollapsed = this.collapsedSpaces.has(space.projectId);
     const threads = this.getSortedThreads(space.projectId);
+    const hasUnread = this.spaceHasUnread(space);
 
     return html`
       <div class="space-section">
@@ -6345,6 +6352,10 @@ export class ScionChatSpaceRail extends LitElement {
                     this.startCreateThread(space.projectId);
                   } else if (value === 'new-group') {
                     this.startGroupNameInput(space.projectId, {});
+                  } else if (value === 'mark-space-read') {
+                    if (this.spaceHasUnread(space)) {
+                      void this.handleMarkSpaceRead(space.projectId);
+                    }
                   } else if (value === 'set-emoji') {
                     this.openEmojiPicker(space.projectId);
                   } else if (value === 'move-up') {
@@ -6363,6 +6374,14 @@ export class ScionChatSpaceRail extends LitElement {
                 <sl-menu-item value="new-group">
                   <sl-icon slot="prefix" name="folder-plus"></sl-icon>
                   New thread group
+                </sl-menu-item>
+                <sl-menu-item
+                  class="mark-space-read"
+                  value="mark-space-read"
+                  ?disabled=${!hasUnread}
+                >
+                  <sl-icon slot="prefix" name="check-lg" aria-hidden="true"></sl-icon>
+                  Mark all as read
                 </sl-menu-item>
                 <sl-menu-item value="set-emoji">
                   <sl-icon slot="prefix" name="emoji-smile"></sl-icon>
