@@ -46,7 +46,10 @@ interface GoldenFixture {
 }
 
 const golden = JSON.parse(
-  readFileSync(resolve(__dirname, '__fixtures__/branding-palette-golden.json'), 'utf8')
+  readFileSync(
+    resolve(__dirname, '../../../../pkg/config/testdata/branding-palette-golden.json'),
+    'utf8'
+  )
 ) as GoldenFixture;
 
 describe('admin-branding-contrast', () => {

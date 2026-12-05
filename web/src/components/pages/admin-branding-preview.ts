@@ -136,10 +136,38 @@ export class ScionBrandingPreview extends LitElement {
       color: var(--scion-text-muted, #64748b);
     }
 
-    .summary-badge-content {
+    /* Non-live contrast summary pill (avoid sl-badge role="status" live-region chatter) */
+    .contrast-pill {
       display: inline-flex;
       align-items: center;
       gap: 0.375rem;
+      padding: 0.1875rem 0.625rem;
+      border-radius: 9999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      line-height: 1.3;
+      white-space: nowrap;
+      border: 1px solid var(--scion-border, #e2e8f0);
+      background: var(--scion-bg-subtle, #f1f5f9);
+      color: var(--scion-text-secondary, #475569);
+    }
+
+    .contrast-pill--success {
+      background: var(--scion-success-bg, #dcfce7);
+      color: var(--scion-success-text, #166534);
+      border-color: var(--scion-success-border, #86efac);
+    }
+
+    .contrast-pill--warning {
+      background: var(--scion-warning-bg, #fffbeb);
+      color: var(--scion-warning-text, #92400e);
+      border-color: var(--scion-warning-border, #fcd34d);
+    }
+
+    .contrast-pill--danger {
+      background: var(--scion-error-bg, #fef2f2);
+      color: var(--scion-error-text, #991b1b);
+      border-color: var(--scion-error-border, #fca5a5);
     }
 
     .preview-grid {
@@ -385,42 +413,34 @@ export class ScionBrandingPreview extends LitElement {
   private renderSummaryBadge(): TemplateResult {
     if (!this.resolved.hasCustomPalette) {
       return html`
-        <sl-badge variant="neutral" pill data-preview-contrast-summary="stock">
-          <span class="summary-badge-content">
-            <sl-icon name="info-circle" aria-hidden="true"></sl-icon>
-            Stock palette defaults
-          </span>
-        </sl-badge>
+        <span class="contrast-pill contrast-pill--neutral" data-preview-contrast-summary="stock">
+          <sl-icon name="info-circle" aria-hidden="true"></sl-icon>
+          Stock palette defaults
+        </span>
       `;
     }
     if (this.resolved.syntaxErrors.length > 0) {
       return html`
-        <sl-badge variant="warning" pill data-preview-contrast-summary="invalid">
-          <span class="summary-badge-content">
-            <sl-icon name="exclamation-triangle" aria-hidden="true"></sl-icon>
-            Invalid color format
-          </span>
-        </sl-badge>
+        <span class="contrast-pill contrast-pill--warning" data-preview-contrast-summary="invalid">
+          <sl-icon name="exclamation-triangle" aria-hidden="true"></sl-icon>
+          Invalid color format
+        </span>
       `;
     }
     if (this.resolved.summary.allPass) {
       return html`
-        <sl-badge variant="success" pill data-preview-contrast-summary="pass">
-          <span class="summary-badge-content">
-            <sl-icon name="check-circle" aria-hidden="true"></sl-icon>
-            WCAG AA Pass (${this.resolved.summary.passed}/${this.resolved.summary.total})
-          </span>
-        </sl-badge>
+        <span class="contrast-pill contrast-pill--success" data-preview-contrast-summary="pass">
+          <sl-icon name="check-circle" aria-hidden="true"></sl-icon>
+          WCAG AA Pass (${this.resolved.summary.passed}/${this.resolved.summary.total})
+        </span>
       `;
     }
     const n = this.resolved.summary.failed;
     return html`
-      <sl-badge variant="danger" pill data-preview-contrast-summary="fail">
-        <span class="summary-badge-content">
-          <sl-icon name="exclamation-triangle" aria-hidden="true"></sl-icon>
-          WCAG AA Fail (${n} ${n === 1 ? 'issue' : 'issues'})
-        </span>
-      </sl-badge>
+      <span class="contrast-pill contrast-pill--danger" data-preview-contrast-summary="fail">
+        <sl-icon name="exclamation-triangle" aria-hidden="true"></sl-icon>
+        WCAG AA Fail (${n} ${n === 1 ? 'issue' : 'issues'})
+      </span>
     `;
   }
 

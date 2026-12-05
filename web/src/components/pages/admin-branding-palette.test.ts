@@ -131,6 +131,42 @@ describe('admin-branding-palette', () => {
       ).toBe(0);
     });
 
+    it('renders override count, error count, and contrast pills without any live regions (R1)', async () => {
+      const palette = paletteFromConfig({
+        light: { primary: '#eab308' },
+        primary: { '600': '#eab308' },
+      });
+      const resolved = resolveBrandingPalette({ palette: paletteFormToRawConfig(palette) });
+      element = await mountEditor({
+        palette,
+        resolved,
+        open: true,
+        errorScales: new Set(['primary']),
+        serverFieldErrors: {
+          'palette.primary.600': ['contrast ratio below 4.50:1'],
+        },
+      });
+
+      // Confirm override count pills, error pills, and contrast pills are all actually rendered
+      expect(query(element, '[data-palette-override-count]')?.textContent).toContain('2 overrides');
+      expect(query(element, '[data-palette-error-count]')?.textContent).toContain('1 error');
+      expect(query(element, '[data-scale-override-count="primary"]')?.textContent).toContain(
+        '1 override'
+      );
+      expect(
+        element.shadowRoot!.querySelectorAll('[data-scale-details="primary"] .count-pill--danger')
+          .length
+      ).toBe(1);
+      expect(element.shadowRoot!.querySelectorAll('[data-token-contrast]').length).toBeGreaterThan(
+        0
+      );
+
+      // Even with all count, error, and contrast pills rendered, zero live regions exist
+      expect(
+        element.shadowRoot!.querySelectorAll('sl-badge, [role="status"], [aria-live]').length
+      ).toBe(0);
+    });
+
     it('emits semantic change and per-key reset events', async () => {
       const palette = paletteFromConfig({ light: { primary: '#0f766e' } });
       const resolved = resolveBrandingPalette({ palette: paletteFormToRawConfig(palette) });

@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -26,6 +27,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -1373,5 +1375,96 @@ func TestBrandingFontSans_CrossBoundaryParity(t *testing.T) {
 	}
 	if !reflect.DeepEqual(tsPresets, curatedFontSansFamilies) {
 		t.Errorf("branding-runtime.ts CURATED_FONT_SANS_FAMILIES = %v, want %v", tsPresets, curatedFontSansFamilies)
+	}
+}
+
+func TestBrandingPalette_GoldenFixtureParity(t *testing.T) {
+	type goldenInput struct {
+		AccentColor string                 `json:"accentColor"`
+		Palette     *BrandingPaletteConfig `json:"palette"`
+	}
+	type goldenScenario struct {
+		Name             string                `json:"name"`
+		Input            goldenInput           `json:"input"`
+		HasCustomPalette bool                  `json:"hasCustomPalette"`
+		Light            *BrandingSemanticMode `json:"light"`
+		Dark             *BrandingSemanticMode `json:"dark"`
+		Errors           []string              `json:"errors"`
+	}
+	type goldenFixture struct {
+		Ramps     map[string]BrandingScale `json:"ramps"`
+		Scenarios []goldenScenario         `json:"scenarios"`
+	}
+
+	raw, err := os.ReadFile(filepath.Join("testdata", "branding-palette-golden.json"))
+	if err != nil {
+		t.Fatalf("read testdata/branding-palette-golden.json: %v", err)
+	}
+	var fixture goldenFixture
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatalf("unmarshal testdata/branding-palette-golden.json: %v", err)
+	}
+	if len(fixture.Ramps) == 0 {
+		t.Fatal("golden fixture has no ramps")
+	}
+	if len(fixture.Scenarios) == 0 {
+		t.Fatal("golden fixture has no scenarios")
+	}
+
+	accents := make([]string, 0, len(fixture.Ramps))
+	for accent := range fixture.Ramps {
+		accents = append(accents, accent)
+	}
+	sort.Strings(accents)
+	for _, accent := range accents {
+		wantScale := fixture.Ramps[accent]
+		t.Run("ramp/"+accent, func(t *testing.T) {
+			gotScale, err := GenerateOKLCHScale(accent)
+			if err != nil {
+				t.Fatalf("GenerateOKLCHScale(%q) error: %v", accent, err)
+			}
+			if !reflect.DeepEqual(gotScale, wantScale) {
+				t.Errorf("GenerateOKLCHScale(%q) = %v, want %v", accent, gotScale, wantScale)
+			}
+		})
+	}
+
+	for _, sc := range fixture.Scenarios {
+		t.Run("scenario/"+sc.Name, func(t *testing.T) {
+			cfg := &BrandingConfig{
+				AccentColor: sc.Input.AccentColor,
+				Palette:     sc.Input.Palette,
+			}
+			resolved, errs := ResolveBranding(cfg)
+
+			gotErrors := make([]string, 0, len(errs))
+			for _, e := range errs {
+				gotErrors = append(gotErrors, fmt.Sprintf("%s|%s", e.Path, e.Message))
+			}
+			sort.Strings(gotErrors)
+			wantErrors := append([]string(nil), sc.Errors...)
+			sort.Strings(wantErrors)
+			if len(gotErrors) == 0 && len(wantErrors) == 0 {
+				// Both empty.
+			} else if !reflect.DeepEqual(gotErrors, wantErrors) {
+				t.Errorf("errors mismatch:\n  got:  %q\n  want: %q", gotErrors, wantErrors)
+			}
+
+			if resolved.HasCustomPalette != sc.HasCustomPalette {
+				t.Errorf("HasCustomPalette = %v, want %v", resolved.HasCustomPalette, sc.HasCustomPalette)
+			}
+
+			if len(sc.Errors) == 0 {
+				if sc.Light == nil || sc.Dark == nil {
+					t.Fatalf("passing scenario %q must specify both light and dark tokens", sc.Name)
+				}
+				if resolved.Light != *sc.Light {
+					t.Errorf("Light mismatch:\n  got:  %+v\n  want: %+v", resolved.Light, *sc.Light)
+				}
+				if resolved.Dark != *sc.Dark {
+					t.Errorf("Dark mismatch:\n  got:  %+v\n  want: %+v", resolved.Dark, *sc.Dark)
+				}
+			}
+		})
 	}
 }

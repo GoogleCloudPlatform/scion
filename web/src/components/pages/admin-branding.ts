@@ -730,10 +730,32 @@ export class ScionPageAdminBranding extends LitElement {
       flex-shrink: 0;
     }
 
-    .contrast-badge-text {
+    /* Non-live contrast pills (avoid sl-badge role="status" live-region chatter on color drags) */
+    .contrast-pill {
       display: inline-flex;
       align-items: center;
       gap: 0.25rem;
+      padding: 0.125rem 0.5rem;
+      border-radius: 9999px;
+      font-size: 0.6875rem;
+      font-weight: 600;
+      line-height: 1.3;
+      white-space: nowrap;
+      border: 1px solid var(--scion-border, #e2e8f0);
+      background: var(--scion-bg-subtle, #f1f5f9);
+      color: var(--scion-text-secondary, #475569);
+    }
+
+    .contrast-pill--success {
+      background: var(--scion-success-bg, #dcfce7);
+      color: var(--scion-success-text, #166534);
+      border-color: var(--scion-success-border, #86efac);
+    }
+
+    .contrast-pill--danger {
+      background: var(--scion-error-bg, #fef2f2);
+      color: var(--scion-error-text, #991b1b);
+      border-color: var(--scion-error-border, #fca5a5);
     }
 
     .contrast-advisory {
@@ -1492,12 +1514,13 @@ export class ScionPageAdminBranding extends LitElement {
           >
           <span>${pair.label}</span>
         </span>
-        <sl-badge variant=${badgeVariant} pill data-contrast-status=${statusText.toLowerCase()}>
-          <span class="contrast-badge-text">
-            <sl-icon name=${iconName} aria-hidden="true"></sl-icon>
-            ${statusText} · ${formatContrastRatio(pair.ratio)}
-          </span>
-        </sl-badge>
+        <span
+          class="contrast-pill contrast-pill--${badgeVariant}"
+          data-contrast-status=${statusText.toLowerCase()}
+        >
+          <sl-icon name=${iconName} aria-hidden="true"></sl-icon>
+          ${statusText} · ${formatContrastRatio(pair.ratio)}
+        </span>
       </div>
     `;
   }
