@@ -236,16 +236,17 @@ func (s *Server) listHarnessConfigs(w http.ResponseWriter, r *http.Request) {
 	}
 	cursor := query.Get("cursor")
 	cursorBinding := scopedCursorBinding("harness-configs", filter, identity)
-	wideAccess := s.hasCatalogWideListAccess(ctx, identity, "harness_config", "harness_config.list")
-	authorizeEach := identity != nil && !wideAccess
-	result, err := listAuthorizedOrAll(
-		ctx, identity, cursor, limit, cursorBinding, s.listCursorSealer, authorizeEach,
+	accessScope, err := s.resolveCatalogListScope(ctx, identity, "harness_config", "harness_config.list", "harness_config.read")
+	if err != nil {
+		writeErrorFromErr(w, err, "")
+		return
+	}
+	filter.AccessScope = accessScope
+	result, err := listScopedDirect(
+		ctx, cursor, limit, cursorBinding, s.listCursorSealer,
 		func(ctx context.Context, opts store.ListOptions) (*store.ListResult[store.HarnessConfig], error) {
 			return s.store.ListHarnessConfigs(ctx, filter, opts)
 		},
-		harnessConfigResource,
-		func(h *store.HarnessConfig) string { return authorizedListCursor(h.Created, h.ID, cursorBinding) },
-		s.catalogListReadBatch(identity),
 	)
 	if err != nil {
 		writeErrorFromErr(w, err, "")

@@ -23,6 +23,8 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	entharnessconfig "github.com/GoogleCloudPlatform/scion/pkg/ent/harnessconfig"
+	enttemplate "github.com/GoogleCloudPlatform/scion/pkg/ent/template"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 	"github.com/google/uuid"
@@ -950,4 +952,188 @@ func TestUpdateTemplateContent_LeavesMetadataColumns(t *testing.T) {
 	assert.Equal(t, "new desc", got.Description)
 	assert.Equal(t, "base-2", got.BaseTemplate)
 	assert.Equal(t, ownerID, got.OwnerID)
+}
+
+func TestListTemplates_AccessScope(t *testing.T) {
+	ts := newTestTemplateStore(t)
+	ctx := context.Background()
+
+	mk := func(name, scope, scopeID, projectID, ownerID string) string {
+		t.Helper()
+		id := uuid.New().String()
+		require.NoError(t, ts.CreateTemplate(ctx, &store.Template{
+			ID: id, Name: name, Slug: name, Harness: "claude",
+			Scope: scope, ScopeID: scopeID, ProjectID: projectID, OwnerID: ownerID,
+			Status: store.TemplateStatusActive,
+		}))
+		return id
+	}
+
+	gID := mk("as-global", store.TemplateScopeGlobal, "", "", "")
+	p1ID := mk("as-proj1", store.TemplateScopeProject, "proj-1", "proj-1", "alice")
+	p2ID := mk("as-proj2", store.TemplateScopeProject, "proj-2", "proj-2", "bob")
+	legacyPID := mk("as-proj1-legacy", store.TemplateScopeProject, "", "proj-1", "alice")
+	nullScopePID := mk("as-proj-null-scopeid", store.TemplateScopeProject, "", "proj-1", "alice")
+	_, err := ts.client.Template.UpdateOneID(uuid.MustParse(nullScopePID)).ClearScopeID().Save(ctx)
+	require.NoError(t, err)
+	hasNullScope, err := ts.client.Template.Query().Where(enttemplate.IDEQ(uuid.MustParse(nullScopePID)), enttemplate.ScopeIDIsNil()).Exist(ctx)
+	require.NoError(t, err)
+	require.True(t, hasNullScope, "legacy row must have SQL NULL scope_id")
+	uAliceID := mk("as-user-alice", store.TemplateScopeUser, "alice", "", "alice")
+	uAliceMismatchID := mk("as-user-alice-mismatch", store.TemplateScopeUser, "bob", "", "alice")
+	uAliceNoOwnerID := mk("as-user-alice-noowner", store.TemplateScopeUser, "alice", "", "")
+	uBobID := mk("as-user-bob", store.TemplateScopeUser, "bob", "", "bob")
+
+	idsOf := func(res *store.ListResult[store.Template]) []string {
+		out := make([]string, len(res.Items))
+		for i, item := range res.Items {
+			out[i] = item.ID
+		}
+		return out
+	}
+
+	// nil scope: unrestricted
+	res, err := ts.ListTemplates(ctx, store.TemplateFilter{}, store.ListOptions{Limit: 50})
+	require.NoError(t, err)
+	assert.Equal(t, 9, res.TotalCount)
+
+	// empty non-nil scope: fail-closed (0 rows)
+	res, err = ts.ListTemplates(ctx, store.TemplateFilter{AccessScope: &store.CatalogAccessScope{}}, store.ListOptions{Limit: 50})
+	require.NoError(t, err)
+	assert.Equal(t, 0, res.TotalCount)
+	assert.Empty(t, res.Items)
+
+	// global + alice user scope (Predicate B: scope=user AND owner_id=alice) + proj-1
+	scope := &store.CatalogAccessScope{
+		IncludeHubScope: true,
+		CallerID:        "alice",
+		ProjectIDs:      []string{"proj-1"},
+	}
+	res, err = ts.ListTemplates(ctx, store.TemplateFilter{AccessScope: scope}, store.ListOptions{Limit: 50})
+	require.NoError(t, err)
+	assert.Equal(t, 4, res.TotalCount)
+	assert.ElementsMatch(t, []string{gID, p1ID, uAliceID, uAliceMismatchID}, idsOf(res))
+	assert.NotContains(t, idsOf(res), p2ID)
+	assert.NotContains(t, idsOf(res), legacyPID)
+	assert.NotContains(t, idsOf(res), nullScopePID)
+	assert.NotContains(t, idsOf(res), uAliceNoOwnerID)
+	assert.NotContains(t, idsOf(res), uBobID)
+
+	// AllExceptProjects excludes only proj-2; legacy row with scope=project and
+	// SQL NULL scope_id is preserved (matches templateResource, which treats
+	// empty ScopeID as parentless and therefore not matched by a project-scoped
+	// AccessConstraint).
+	allExcept := &store.CatalogAccessScope{
+		AllExceptProjects:  true,
+		ExcludedProjectIDs: []string{"proj-2"},
+	}
+	res, err = ts.ListTemplates(ctx, store.TemplateFilter{AccessScope: allExcept}, store.ListOptions{Limit: 50})
+	require.NoError(t, err)
+	assert.Equal(t, 8, res.TotalCount)
+	assert.NotContains(t, idsOf(res), p2ID)
+	assert.Contains(t, idsOf(res), nullScopePID)
+
+	// Cursor paging under AccessScope returns exact total and all 4 items across pages of 2
+	p1, err := ts.ListTemplates(ctx, store.TemplateFilter{AccessScope: scope}, store.ListOptions{Limit: 2})
+	require.NoError(t, err)
+	assert.Equal(t, 4, p1.TotalCount)
+	require.Len(t, p1.Items, 2)
+	require.NotEmpty(t, p1.NextCursor)
+
+	p2, err := ts.ListTemplates(ctx, store.TemplateFilter{AccessScope: scope}, store.ListOptions{Limit: 2, Cursor: p1.NextCursor})
+	require.NoError(t, err)
+	assert.Equal(t, 4, p2.TotalCount)
+	require.Len(t, p2.Items, 2)
+	assert.Empty(t, p2.NextCursor)
+	assert.ElementsMatch(t, []string{gID, p1ID, uAliceID, uAliceMismatchID}, append(idsOf(p1), idsOf(p2)...))
+}
+
+func TestListHarnessConfigs_AccessScope(t *testing.T) {
+	ts := newTestTemplateStore(t)
+	ctx := context.Background()
+
+	mk := func(name, scope, scopeID, ownerID string) string {
+		t.Helper()
+		id := uuid.New().String()
+		require.NoError(t, ts.CreateHarnessConfig(ctx, &store.HarnessConfig{
+			ID: id, Name: name, Slug: name, Harness: "claude",
+			Scope: scope, ScopeID: scopeID, OwnerID: ownerID,
+			Status: store.HarnessConfigStatusActive,
+		}))
+		return id
+	}
+
+	gID := mk("hc-as-global", store.HarnessConfigScopeGlobal, "", "")
+	p1ID := mk("hc-as-proj1", store.HarnessConfigScopeProject, "proj-1", "alice")
+	p2ID := mk("hc-as-proj2", store.HarnessConfigScopeProject, "proj-2", "bob")
+	nullScopePID := mk("hc-as-proj-null-scopeid", store.HarnessConfigScopeProject, "", "alice")
+	_, err := ts.client.HarnessConfig.UpdateOneID(uuid.MustParse(nullScopePID)).ClearScopeID().Save(ctx)
+	require.NoError(t, err)
+	hasNullScope, err := ts.client.HarnessConfig.Query().Where(entharnessconfig.IDEQ(uuid.MustParse(nullScopePID)), entharnessconfig.ScopeIDIsNil()).Exist(ctx)
+	require.NoError(t, err)
+	require.True(t, hasNullScope, "legacy row must have SQL NULL scope_id")
+	uAliceID := mk("hc-as-user-alice", store.HarnessConfigScopeUser, "alice", "alice")
+	uAliceMismatchID := mk("hc-as-user-alice-mismatch", store.HarnessConfigScopeUser, "bob", "alice")
+	uAliceNoOwnerID := mk("hc-as-user-alice-noowner", store.HarnessConfigScopeUser, "alice", "")
+	uBobID := mk("hc-as-user-bob", store.HarnessConfigScopeUser, "bob", "bob")
+
+	idsOf := func(res *store.ListResult[store.HarnessConfig]) []string {
+		out := make([]string, len(res.Items))
+		for i, item := range res.Items {
+			out[i] = item.ID
+		}
+		return out
+	}
+
+	// nil scope: unrestricted
+	res, err := ts.ListHarnessConfigs(ctx, store.HarnessConfigFilter{}, store.ListOptions{Limit: 50})
+	require.NoError(t, err)
+	assert.Equal(t, 8, res.TotalCount)
+
+	// empty non-nil scope: fail-closed
+	res, err = ts.ListHarnessConfigs(ctx, store.HarnessConfigFilter{AccessScope: &store.CatalogAccessScope{}}, store.ListOptions{Limit: 50})
+	require.NoError(t, err)
+	assert.Equal(t, 0, res.TotalCount)
+	assert.Empty(t, res.Items)
+
+	// global + alice user scope + proj-1
+	scope := &store.CatalogAccessScope{
+		IncludeHubScope: true,
+		CallerID:        "alice",
+		ProjectIDs:      []string{"proj-1"},
+	}
+	res, err = ts.ListHarnessConfigs(ctx, store.HarnessConfigFilter{AccessScope: scope}, store.ListOptions{Limit: 50})
+	require.NoError(t, err)
+	assert.Equal(t, 4, res.TotalCount)
+	assert.ElementsMatch(t, []string{gID, p1ID, uAliceID, uAliceMismatchID}, idsOf(res))
+	assert.NotContains(t, idsOf(res), p2ID)
+	assert.NotContains(t, idsOf(res), nullScopePID)
+	assert.NotContains(t, idsOf(res), uAliceNoOwnerID)
+	assert.NotContains(t, idsOf(res), uBobID)
+
+	// AllExceptProjects excludes only proj-2; legacy row with scope=project and
+	// SQL NULL scope_id is preserved (matches harnessConfigResource).
+	allExcept := &store.CatalogAccessScope{
+		AllExceptProjects:  true,
+		ExcludedProjectIDs: []string{"proj-2"},
+	}
+	res, err = ts.ListHarnessConfigs(ctx, store.HarnessConfigFilter{AccessScope: allExcept}, store.ListOptions{Limit: 50})
+	require.NoError(t, err)
+	assert.Equal(t, 7, res.TotalCount)
+	assert.NotContains(t, idsOf(res), p2ID)
+	assert.Contains(t, idsOf(res), nullScopePID)
+
+	// Cursor paging under AccessScope
+	p1, err := ts.ListHarnessConfigs(ctx, store.HarnessConfigFilter{AccessScope: scope}, store.ListOptions{Limit: 2})
+	require.NoError(t, err)
+	assert.Equal(t, 4, p1.TotalCount)
+	require.Len(t, p1.Items, 2)
+	require.NotEmpty(t, p1.NextCursor)
+
+	p2, err := ts.ListHarnessConfigs(ctx, store.HarnessConfigFilter{AccessScope: scope}, store.ListOptions{Limit: 2, Cursor: p1.NextCursor})
+	require.NoError(t, err)
+	assert.Equal(t, 4, p2.TotalCount)
+	require.Len(t, p2.Items, 2)
+	assert.Empty(t, p2.NextCursor)
+	assert.ElementsMatch(t, []string{gID, p1ID, uAliceID, uAliceMismatchID}, append(idsOf(p1), idsOf(p2)...))
 }
