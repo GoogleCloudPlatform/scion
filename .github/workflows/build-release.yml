@@ -472,7 +472,11 @@ jobs:
         with:
           tag_name: ${{ steps.channel.outputs.tag }}
           files: release/*
-          draft: false
+          # Created as a draft with every asset, then published by
+          # publish-release after the docs snapshot is attached: with release
+          # immutability enabled, a published release cannot gain assets
+          # (docs/release-process.md, "Immutable releases").
+          draft: true
           prerelease: ${{ steps.channel.outputs.prerelease == 'true' }}
           name: ${{ steps.channel.outputs.tag }}
           # Both empty (unset) for nightly releases, whose notes step is
@@ -482,12 +486,58 @@ jobs:
           previous_tag: ${{ steps.notes.outputs.previous_tag }}
           generate_release_notes: true
 
+  # Publish the draft once its assets and docs snapshot are attached. It runs
+  # even when the docs snapshot failed, so a docs problem never leaves the
+  # release unpublished; with release immutability that release then has no
+  # docs tarball (docs/release-process.md, "Immutable releases").
+  publish-release:
+    name: Publish GitHub Release
+    needs: [release, publish-docs-snapshot]
+    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && github.repository == 'GoogleCloudPlatform/scion' && needs.release.result == 'success' }}
+    permissions:
+      contents: write    # Needs to publish the release and push the channel branch
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: Warn on docs snapshot failure
+        if: needs.publish-docs-snapshot.result != 'success'
+        env:
+          RESULT: ${{ needs.publish-docs-snapshot.result }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          echo "::warning::Docs snapshot for ${TAG} did not succeed (${RESULT}); publishing without it."
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          CHANNEL: ${{ needs.release.outputs.channel }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          IS_DRAFT=$(gh release view "$TAG" --json isDraft --jq '.isDraft')
+          if [[ "$IS_DRAFT" != "true" ]]; then
+            echo "Release ${TAG} is already published."
+            exit 0
+          fi
+          # Stable releases become "latest"; prereleases never do.
+          if [[ "$CHANNEL" == "stable" ]]; then
+            gh release edit "$TAG" --draft=false --latest
+          else
+            gh release edit "$TAG" --draft=false --latest=false
+          fi
+          echo "Published release ${TAG}" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Update channel branch
         continue-on-error: true
         id: branch-update
         env:
-          CHANNEL: ${{ steps.channel.outputs.channel }}
-          TAG: ${{ steps.channel.outputs.tag }}
+          CHANNEL: ${{ needs.release.outputs.channel }}
+          TAG: ${{ needs.release.outputs.tag }}
         run: |
           if [[ "$CHANNEL" == "stable" ]]; then
             BRANCH="stable"
@@ -502,8 +552,8 @@ jobs:
       - name: Warn on branch update failure
         if: steps.branch-update.outcome == 'failure'
         env:
-          CHANNEL: ${{ steps.channel.outputs.channel }}
-          TAG: ${{ steps.channel.outputs.tag }}
+          CHANNEL: ${{ needs.release.outputs.channel }}
+          TAG: ${{ needs.release.outputs.tag }}
         run: |
           if [[ "$CHANNEL" == "stable" ]]; then
             BRANCH="stable"
@@ -516,7 +566,7 @@ jobs:
 
   update-manifest:
     name: Update LATEST.json
-    needs: release
+    needs: [release, publish-release]
     runs-on: ubuntu-latest
     if: github.repository == 'GoogleCloudPlatform/scion'
     permissions:
@@ -636,6 +686,9 @@ jobs:
     uses: ./.github/workflows/docs-snapshot.yml
     with:
       tag: ${{ needs.release.outputs.tag }}
+      # The release is still a draft here; publish-release publishes it
+      # after this upload.
+      draft: true
 
   # Preview releases only: build the homebrew-scion images and update the
   # tap formula. The called jobs read HOMEBREW_SCION_TOKEN from the
@@ -650,7 +703,7 @@ jobs:
   # called workflow.
   publish-homebrew:
     name: Publish to Homebrew
-    needs: release
+    needs: [release, publish-release]
     if: github.repository == 'GoogleCloudPlatform/scion' && needs.release.outputs.channel == 'preview'
     permissions:
       contents: read     # The called jobs only check out code

@@ -30,6 +30,11 @@ on:
         description: 'Release tag to snapshot, e.g. v0.3.0 or v0.4.0-preview.2'
         required: true
         type: string
+      draft:
+        description: 'The release is still a draft (build-release.yml publishes it after this upload)'
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       tags:
@@ -80,6 +85,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           CALL_TAG: ${{ inputs.tag }}
+          EXPECT_DRAFT: ${{ inputs.draft && 'true' || 'false' }}
           DISPATCH_TAGS: ${{ inputs.tags }}
           SERVER_URL: ${{ github.server_url }}
         run: |
@@ -106,10 +112,14 @@ jobs:
               git fetch --no-tags "${SERVER_URL}/${GH_REPO}.git" "refs/tags/${tag}:refs/tags/${tag}"
             fi
 
-            # Require an existing non-draft GitHub Release for this tag before building/uploading.
+            # build-release.yml calls this with draft: true and publishes the
+            # release afterwards. A manual run needs a published release;
+            # with release immutability enabled, a published release cannot
+            # gain assets, so a manual backfill only works for releases
+            # published before immutability was enabled.
             IS_DRAFT=$(gh release view "$tag" --repo "$GH_REPO" --json isDraft --jq '.isDraft')
-            if [[ "$IS_DRAFT" != "false" ]]; then
-              printf '::error::GitHub Release for %s is a draft; refusing to upload snapshot assets.\n' "$tag"
+            if [[ "$IS_DRAFT" != "$EXPECT_DRAFT" ]]; then
+              printf '::error::GitHub Release for %s has isDraft=%s; expected %s.\n' "$tag" "$IS_DRAFT" "$EXPECT_DRAFT"
               exit 1
             fi
 
