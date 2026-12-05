@@ -4222,12 +4222,12 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		// LaunchKeepaliveSeconds request an async start, under the same
 		// wire keys and meaning as a create's (CreateAgentRequest; design
 		// wave 3 §2 D-f, ptone/scion#4669).
-		AsyncLaunch            bool                `json:"asyncLaunch,omitempty"`
-		LaunchID               string              `json:"launchId,omitempty"`
-		LaunchTimeoutSeconds   int                 `json:"launchTimeoutSeconds,omitempty"`
-		LaunchKeepaliveSeconds int                 `json:"launchKeepaliveSeconds,omitempty"`
-		PriorStatus            *api.PriorStatus    `json:"priorStatus,omitempty"`
-		WakeForMessage         bool                `json:"wakeForMessage,omitempty"`
+		AsyncLaunch            bool                  `json:"asyncLaunch,omitempty"`
+		LaunchID               string                `json:"launchId,omitempty"`
+		LaunchTimeoutSeconds   int                   `json:"launchTimeoutSeconds,omitempty"`
+		LaunchKeepaliveSeconds int                   `json:"launchKeepaliveSeconds,omitempty"`
+		PriorStatus            *api.PriorStatus      `json:"priorStatus,omitempty"`
+		WakeForMessage         bool                  `json:"wakeForMessage,omitempty"`
 		WakeReadyHoldSeconds   int                   `json:"wakeReadyHoldSeconds,omitempty"`
 		InitFirewall           *RemoteInitFirewall   `json:"initFirewall,omitempty"`
 		AppSnapshot            *api.AppSnapshotMount `json:"appSnapshot,omitempty"`
