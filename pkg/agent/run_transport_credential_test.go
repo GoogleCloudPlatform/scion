@@ -72,6 +72,9 @@ func TestStart_TransportCredentialReachesRunEachTime(t *testing.T) {
 				assert.NotContains(t, e, transportauth.EnvTransportToken+"=", "Run %d must carry exactly one credential entry", i)
 			}
 		}
-		assert.Equal(t, tc.resume, runResume[i])
+		// On Kubernetes without NFS home storage, $HOME does not persist across
+		// pods, so RunConfig.Resume is false even on a lifecycle resume
+		// (ptone/scion#5456).
+		assert.False(t, runResume[i])
 	}
 }

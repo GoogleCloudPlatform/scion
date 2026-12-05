@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -177,10 +178,10 @@ func TestStart_K8sResume_MissingState_ClonePerAgent_ReprovisionsWithWarning(t *t
 		Image:             "scion-test:latest",
 		HarnessConfig:     "gemini-cli",
 		HarnessConfigPath: hcDir,
-		BrokerMode:    true,
-		NoAuth:        true,
-		Resume:        true,
-		GitClone:      &api.GitCloneConfig{URL: "https://github.com/example/repo.git", Branch: "main"},
+		BrokerMode:        true,
+		NoAuth:            true,
+		Resume:            true,
+		GitClone:          &api.GitCloneConfig{URL: "https://github.com/example/repo.git", Branch: "main"},
 		Env: map[string]string{
 			"SCION_WORKSPACE_MODE": string(store.SharingModeClonePerAgent),
 			"SCION_GIT_CLONE_URL":  "https://github.com/example/repo.git",
@@ -257,11 +258,11 @@ func TestStart_K8sResume_MissingState_SharedWithoutNFS_FailsClosed(t *testing.T)
 		Image:             "scion-test:latest",
 		HarnessConfig:     "gemini-cli",
 		HarnessConfigPath: hcDir,
-		BrokerMode:      true,
-		SharedWorkspace: true,
-		HubProjectID:    "proj-123",
-		NoAuth:          true,
-		Resume:          true,
+		BrokerMode:        true,
+		SharedWorkspace:   true,
+		HubProjectID:      "proj-123",
+		NoAuth:            true,
+		Resume:            true,
 		Env: map[string]string{
 			"SCION_PROJECT_ID":     "proj-nfs-shared",
 			"SCION_WORKSPACE_MODE": string(store.SharingModeSharedPlain),
@@ -286,10 +287,10 @@ func TestStart_K8sResume_MissingState_WorktreeWithoutNFS_FailsClosed(t *testing.
 		Image:             "scion-test:latest",
 		HarnessConfig:     "gemini-cli",
 		HarnessConfigPath: hcDir,
-		BrokerMode:    true,
-		NoAuth:        true,
-		Resume:        true,
-		GitClone:      &api.GitCloneConfig{URL: "https://github.com/example/repo.git", Branch: "main"},
+		BrokerMode:        true,
+		NoAuth:            true,
+		Resume:            true,
+		GitClone:          &api.GitCloneConfig{URL: "https://github.com/example/repo.git", Branch: "main"},
 		Env: map[string]string{
 			"SCION_PROJECT_ID":     "proj-nfs-wt",
 			"SCION_WORKSPACE_MODE": string(store.SharingModeWorktreePerAgent),
@@ -316,11 +317,11 @@ func TestStart_K8sResume_MissingState_WorktreeWithNFS_ReprovisionsAndPreservesWo
 		Image:             "scion-test:latest",
 		HarnessConfig:     "gemini-cli",
 		HarnessConfigPath: hcDir,
-		BrokerMode:    true,
-		HubProjectID:  "proj-nfs-wt",
-		NoAuth:        true,
-		Resume:        true,
-		GitClone:      &api.GitCloneConfig{URL: "https://github.com/example/repo.git", Branch: "main"},
+		BrokerMode:        true,
+		HubProjectID:      "proj-nfs-wt",
+		NoAuth:            true,
+		Resume:            true,
+		GitClone:          &api.GitCloneConfig{URL: "https://github.com/example/repo.git", Branch: "main"},
 		Env: map[string]string{
 			"SCION_PROJECT_ID":     "proj-nfs-wt",
 			"SCION_WORKSPACE_MODE": string(store.SharingModeWorktreePerAgent),
@@ -362,11 +363,11 @@ func TestStart_K8sResume_MissingState_SharedWithNFS_ReprovisionsAndPreservesWork
 		Image:             "scion-test:latest",
 		HarnessConfig:     "gemini-cli",
 		HarnessConfigPath: hcDir,
-		BrokerMode:      true,
-		SharedWorkspace: true,
-		HubProjectID:    "proj-nfs-shared",
-		NoAuth:          true,
-		Resume:          true,
+		BrokerMode:        true,
+		SharedWorkspace:   true,
+		HubProjectID:      "proj-nfs-shared",
+		NoAuth:            true,
+		Resume:            true,
 		Env: map[string]string{
 			"SCION_PROJECT_ID":     "proj-nfs-shared",
 			"SCION_WORKSPACE_MODE": string(store.SharingModeSharedPlain),
@@ -399,12 +400,12 @@ func TestStart_K8sResume_MissingState_WakeForMessage_KeepsDeferredWake(t *testin
 		Image:             "scion-test:latest",
 		HarnessConfig:     "gemini-cli",
 		HarnessConfigPath: hcDir,
-		BrokerMode:     true,
-		NoAuth:         true,
-		Resume:         true,
-		WakeForMessage: true,
-		PriorStatus:    prior,
-		GitClone:       &api.GitCloneConfig{URL: "https://github.com/example/repo.git", Branch: "main"},
+		BrokerMode:        true,
+		NoAuth:            true,
+		Resume:            true,
+		WakeForMessage:    true,
+		PriorStatus:       prior,
+		GitClone:          &api.GitCloneConfig{URL: "https://github.com/example/repo.git", Branch: "main"},
 		Env: map[string]string{
 			"SCION_WORKSPACE_MODE": string(store.SharingModeClonePerAgent),
 		},
@@ -448,10 +449,10 @@ func TestStart_K8sResume_IntactState_WithoutNFS_StillTruthfulAndNoHarnessResume(
 		Image:             "scion-test:latest",
 		HarnessConfig:     "gemini-cli",
 		HarnessConfigPath: hcDir,
-		BrokerMode:    true,
-		NoAuth:        true,
-		Resume:        true,
-		GitClone:      &api.GitCloneConfig{URL: "https://github.com/example/repo.git", Branch: "main"},
+		BrokerMode:        true,
+		NoAuth:            true,
+		Resume:            true,
+		GitClone:          &api.GitCloneConfig{URL: "https://github.com/example/repo.git", Branch: "main"},
 		Env: map[string]string{
 			"SCION_WORKSPACE_MODE": string(store.SharingModeClonePerAgent),
 		},
@@ -486,7 +487,8 @@ func TestStart_K8sResume_IntactState_WithNFSHomeAndWorkspace_PreservesBoth(t *te
 	var got runtime.RunConfig
 	mgr := newNamedMockManager("kubernetes", &got)
 
-	_, err := mgr.Start(withNFSHomeExperiment(context.Background()), api.StartOptions{
+	nfsHomeCtx := api.ContextWithHubAgentDefaults(context.Background(), &api.HubAgentDefaults{Experiments: []string{experiments.K8sNFSHome}})
+	_, err := mgr.Start(nfsHomeCtx, api.StartOptions{
 		Name:              "k8s-nfs-both",
 		ProjectPath:       projectScionDir,
 		Profile:           "gke",
@@ -526,10 +528,10 @@ func TestStart_DockerResume_MissingState_FailsClosed(t *testing.T) {
 		Image:             "scion-test:latest",
 		HarnessConfig:     "gemini-cli",
 		HarnessConfigPath: hcDir,
-		BrokerMode:    true,
-		NoAuth:        true,
-		Resume:        true,
-		GitClone:      &api.GitCloneConfig{URL: "https://github.com/example/repo.git", Branch: "main"},
+		BrokerMode:        true,
+		NoAuth:            true,
+		Resume:            true,
+		GitClone:          &api.GitCloneConfig{URL: "https://github.com/example/repo.git", Branch: "main"},
 		Env: map[string]string{
 			"SCION_WORKSPACE_MODE": string(store.SharingModeClonePerAgent),
 		},
@@ -553,9 +555,9 @@ func TestStart_DockerResume_IntactState_Unchanged(t *testing.T) {
 		Image:             "scion-test:latest",
 		HarnessConfig:     "gemini-cli",
 		HarnessConfigPath: hcDir,
-		BrokerMode:    true,
-		NoAuth:        true,
-		Resume:        true,
+		BrokerMode:        true,
+		NoAuth:            true,
+		Resume:            true,
 	})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
@@ -582,9 +584,9 @@ func TestStart_DockerResume_PartialState_MissingHome_DisablesHarnessResume(t *te
 		Image:             "scion-test:latest",
 		HarnessConfig:     "gemini-cli",
 		HarnessConfigPath: hcDir,
-		BrokerMode:    true,
-		NoAuth:        true,
-		Resume:        true,
+		BrokerMode:        true,
+		NoAuth:            true,
+		Resume:            true,
 	})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
