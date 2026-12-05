@@ -50,16 +50,16 @@ func TestAuthzSeamsWiring_C3(t *testing.T) {
 	// Positive control: the same identities classify under the wired service,
 	// so the denials below come from the missing classifier and not from the
 	// identities themselves.
-	require.Equal(t, PrincipalKindDev, svc.principalContext(devUser).Kind)
-	require.Equal(t, PrincipalKindAgent, svc.principalContext(agentJWT).Kind)
+	require.Equal(t, PrincipalKindDev, svc.PrincipalContext(devUser).Kind)
+	require.Equal(t, PrincipalKindAgent, svc.PrincipalContext(agentJWT).Kind)
 
 	// A bare service classifies nothing: no hub classifier is defaulted in.
 	// The assertions are on the deny decision and its reason (require, so a
 	// regression fails here instead of reaching a later, panicking call).
-	require.Empty(t, bare.principalContext(devUser).Kind, "bare service must not classify *DevUser")
-	require.Empty(t, bare.principalContext(agentJWT).Kind, "bare service must not classify *agentIdentityWrapper")
-	require.Empty(t, bare.credentialContext(devUser).Kind)
-	require.Empty(t, bare.credentialContext(agentJWT).Kind)
+	require.Empty(t, bare.PrincipalContext(devUser).Kind, "bare service must not classify *DevUser")
+	require.Empty(t, bare.PrincipalContext(agentJWT).Kind, "bare service must not classify *agentIdentityWrapper")
+	require.Empty(t, bare.CredentialContext(devUser).Kind)
+	require.Empty(t, bare.CredentialContext(agentJWT).Kind)
 
 	// Bare &AuthzService{} must deny *DevUser via both CheckAccess and Decide.
 	devCheck := bare.CheckAccess(ctx, devUser, res, ActionRead)
@@ -96,11 +96,11 @@ func TestAuthzSeamsWiring_C3(t *testing.T) {
 	require.Equal(t, "unrecognized principal kind", delegate.Reason)
 
 	// Nil seams fail closed on every helper.
-	assert.False(t, bare.attested(devUser))
-	assert.False(t, bare.attested(agentJWT))
-	assert.Nil(t, bare.callerIdentity(contextWithIdentity(ctx, devUser)))
-	assert.Nil(t, bare.storedAgent(&store.Agent{ID: tid("c3-stored"), ProjectID: tid("c3-project")}))
-	assert.Nil(t, bare.agentTokenIdentity(tid("c3-agent"), tid("c3-project"), []string{tid("c3-user")}, nil))
+	assert.False(t, bare.Attested(devUser))
+	assert.False(t, bare.Attested(agentJWT))
+	assert.Nil(t, bare.CallerIdentity(contextWithIdentity(ctx, devUser)))
+	assert.Nil(t, bare.StoredAgent(&store.Agent{ID: tid("c3-stored"), ProjectID: tid("c3-project")}))
+	assert.Nil(t, bare.AgentTokenIdentity(tid("c3-agent"), tid("c3-project"), []string{tid("c3-user")}, nil))
 }
 
 // TestAuthzSeams_PartialSeamsRejected: the seam-taking constructor needs all
@@ -136,6 +136,6 @@ func TestAuthzSeams_TestFixtureClampRequiresCallers(t *testing.T) {
 	assert.Nil(t, wrapAuthzStoreWithTestFixtureClampWired(nil, TestAdminTierHooks{}, nil, nil), "a nil store is returned unchanged")
 
 	bindings := []*store.RoleBinding{{ScopeType: store.RoleScopeSystem}}
-	got := (&testFixtureGrantClamp{}).clampViewAsMember(context.Background(), nil, bindings)
+	got := (&testFixtureGrantClamp{}).ClampViewAsMember(context.Background(), nil, bindings)
 	assert.Empty(t, got, "a nil Callers seam must never skip the view-as-member clamp")
 }

@@ -255,7 +255,7 @@ func (s *Server) checkApproverPermissionsInTx(ctx context.Context, tx store.Stor
 	if s.authzService == nil {
 		return false
 	}
-	txAuthz := s.authzService.withStore(tx)
+	txAuthz := s.authzService.WithStore(tx)
 	checkPerm := func(action Action) bool {
 		dec := txAuthz.Decide(ctx, AuthzRequest{
 			Principal:  principalContextForIdentity(userIdent),

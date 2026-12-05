@@ -45,6 +45,7 @@ leaf        unitdrift               # imported by maintenance
 
 area        analyticsexport
 area        authz/accessconstraint
+area        internal/authz authz/accessconstraint
 area        maintenance
 area        oidckeys
 area        pricing

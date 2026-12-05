@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -174,7 +175,7 @@ func (s *Server) materialRuntimePrecheckAllowViewer(ctx context.Context, ident A
 		admitted = ok
 	}
 	if !admitted && allowViewerRoot && m.IsMember && m.ViewerOnly {
-		caged, err := s.authzService.principalIsCagedTestAdmin(ctx, root.ID)
+		caged, err := s.authzService.PrincipalIsCagedTestAdmin(ctx, root.ID)
 		if err != nil {
 			return nil, ReasonBackendError, http.StatusInternalServerError
 		}
@@ -201,7 +202,7 @@ func (s *Server) materialRuntimePrecheckAllowViewer(ctx context.Context, ident A
 			permissionID: "secret.use",
 			class:        ProjectTargetClass{ResourceType: permissions.ResourceSecret, ScopeKind: store.ScopeProject},
 		})
-		if err != nil && !errors.Is(err, errAgentNotInStanding) {
+		if err != nil && !errors.Is(err, authz.ErrAgentNotInStanding) {
 			return nil, ReasonBackendError, http.StatusInternalServerError
 		}
 		if err != nil && !standingRefusalLeftToItems(err) {
@@ -383,7 +384,7 @@ func (s *Server) authorizeRuntimeUserItem(ctx context.Context, ident AgentIdenti
 		return ItemResult{Candidate: cand, Reason: ReasonBackendError}
 	}
 	resource := userSecretResource(meta.ID, meta.ScopeID)
-	chain := s.authzService.userSecretChainVerdict(ctx, ident, nil)
+	chain := s.authzService.UserSecretChainVerdict(ctx, ident, nil)
 	switch {
 	case chain.Decision().DenyCause == DenyCauseCeilingError:
 		return ItemResult{Candidate: cand, Reason: ReasonBackendError}
@@ -403,7 +404,7 @@ func (s *Server) authorizeRuntimeUserItem(ctx context.Context, ident AgentIdenti
 			// unavailable; name the secret and the cause at Warn so a
 			// missing credential can be traced on the hub. Never the value.
 			// Rate limited per (agent, secret, cause).
-			if record, suppressed := s.userSecretWithheldWarnLimiter().admit(ident.ID()+"/"+meta.ID, string(decision.DenyCause)+"/"+decision.Reason); record {
+			if record, suppressed := s.userSecretWithheldWarnLimiter().Admit(ident.ID()+"/"+meta.ID, string(decision.DenyCause)+"/"+decision.Reason); record {
 				slog.WarnContext(ctx, "runtime user secret read withheld by authorization",
 					"agent_id", ident.ID(), "secret", key, "secret_id", meta.ID,
 					"user_id", meta.ScopeID, "deny_cause", string(decision.DenyCause), "reason", decision.Reason,
@@ -473,7 +474,7 @@ const userSecretWithheldWarnInterval = 10 * time.Minute
 // need re-delegation. It names the agent, the path and the chain's deny
 // cause and reason, never a key or a value.
 func (s *Server) warnUnrecordedChainRefusal(ctx context.Context, path, agentID string, chain userSecretChain) {
-	record, suppressed := s.userSecretWithheldWarnLimiter().admit(agentID+"/"+ReasonChainUnrecorded, ReasonChainUnrecorded)
+	record, suppressed := s.userSecretWithheldWarnLimiter().Admit(agentID+"/"+ReasonChainUnrecorded, ReasonChainUnrecorded)
 	if !record {
 		return
 	}

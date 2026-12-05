@@ -497,7 +497,7 @@ func TestDecisionLog_P1_6_OutcomesUnchangedWithWriterBlockedAndFull(t *testing.T
 		req.Permission = res.Type + ".read" // in-domain mapping path for the project case
 		req.Actor = &DecisionActor{Kind: PrincipalKindUser, ID: member.ID}
 		req.Purpose = "parity-check"
-		dec := srv.authzService.decideRequest(c, req)
+		dec := srv.authzService.DecideRequest(c, req)
 		dec.ExplainTrace = []DecisionStep{{Step: "s", Detail: "d"}}
 		dec.Actor = &DecisionActor{Kind: PrincipalKindUser, ID: member.ID}
 		snapshot := func() string {
@@ -515,7 +515,7 @@ func TestDecisionLog_P1_6_OutcomesUnchangedWithWriterBlockedAndFull(t *testing.T
 			return string(b)
 		}
 		pre := snapshot()
-		srv.authzService.emitDecisionAudit(c, req, dec)
+		srv.authzService.EmitDecisionAudit(c, req, dec)
 		assert.Equal(t, pre, snapshot(), "emission mutated the decision or request (%s)", res.Type)
 	}
 }

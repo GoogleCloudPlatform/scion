@@ -129,7 +129,7 @@ func TestProjectVisitor_NotMember_DirectRoleChecks(t *testing.T) {
 	assert.Empty(t, roles, "a project-visitor binding yields no membership role")
 	assert.False(t, f.srv.isActiveMember(ctx, f.visitor.ID, f.projectID))
 	assert.False(t, f.srv.isProjectOwner(ctx, f.visitor.ID, f.projectID))
-	assert.False(t, f.srv.authzService.isProjectOwnerOrAdmin(ctx, f.visitor.ID, f.projectID))
+	assert.False(t, f.srv.authzService.IsProjectOwnerOrAdmin(ctx, f.visitor.ID, f.projectID))
 
 	assert.True(t, f.srv.isActiveMember(ctx, f.member.ID, f.projectID))
 	assert.True(t, f.srv.isProjectOwner(ctx, f.owner.ID, f.projectID))
@@ -227,11 +227,11 @@ func TestProjectVisitor_NotMember_RelevantProjectAdmission(t *testing.T) {
 	f := newVisitorMembershipFixture(t)
 	ctx := context.Background()
 
-	ok, err := f.srv.authzService.hasRelevantProjectAdmission(ctx, userPrincipal(f.visitor.ID), "agent.list")
+	ok, err := f.srv.authzService.HasRelevantProjectAdmission(ctx, userPrincipal(f.visitor.ID), "agent.list")
 	require.NoError(t, err)
 	assert.False(t, ok)
 
-	ok, err = f.srv.authzService.hasRelevantProjectAdmission(ctx, userPrincipal(f.member.ID), "agent.list")
+	ok, err = f.srv.authzService.HasRelevantProjectAdmission(ctx, userPrincipal(f.member.ID), "agent.list")
 	require.NoError(t, err)
 	assert.True(t, ok)
 }

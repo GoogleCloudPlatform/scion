@@ -593,7 +593,7 @@ func (s *Server) evaluateSAAssignment(ctx context.Context, r *http.Request, sa *
 		}
 		return &saAssignDenial{kind: saAssignDenyForbiddenStructured,
 			msg: msg, resourceType: resource.Type,
-			cause: decision.adoptionDetailsCause()}
+			cause: decision.AdoptionDetailsCause()}
 	}
 
 	// Layer 2: GCP actAs.

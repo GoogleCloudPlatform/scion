@@ -54,7 +54,7 @@ var identityInventoryExpectation = map[string]bool{
 	"FederatedUserIdentity":    false,
 	"FederatedAgentIdentity":   false,
 	"FederatedServiceIdentity": false,
-	"hubDeliveryIdentity":      false,
+	"HubDeliveryIdentity":      false,
 	"DelegatedAgentIdentity":   false,
 	"VisitorIdentity":          false,
 }

@@ -404,7 +404,7 @@ func TestFederatedVisitor_RuleAddedLaterAppliesOnNextRequest(t *testing.T) {
 	bindings := f.ruleBindings(t, otherProject, rule.ID)
 	require.Len(t, bindings, 1)
 	assert.Equal(t, v.ID(), bindings[0].PrincipalID)
-	perms, err := f.srv.authzService.getEffectivePermissions(ctx, v.Type(), v.ID(), store.RoleScopeProject, otherProject)
+	perms, err := f.srv.authzService.GetEffectivePermissions(ctx, v.Type(), v.ID(), store.RoleScopeProject, otherProject)
 	require.NoError(t, err)
 	assert.Contains(t, perms, "agent.message")
 }

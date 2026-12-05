@@ -871,7 +871,7 @@ func TestSAParentCeiling_MismatchedAssignmentWithholdsUntilReassigned(t *testing
 	})
 	assertParentCeilingDenied(t, f.eval(t), DenyCauseCeilingProvenanceStale)
 	agent := mustGetAgent(t, f.s, f.agent.ID)
-	scopes, err := f.srv.authzService.ceilingFilteredAgentScopes(context.Background(), agent, f.srv.authzService.mintCandidateScopes(agent))
+	scopes, err := f.srv.authzService.CeilingFilteredAgentScopes(context.Background(), agent, f.srv.authzService.MintCandidateScopes(agent))
 	require.NoError(t, err)
 	assert.NotContains(t, scopes, GCPTokenScopeForSA(f.sa.ID))
 

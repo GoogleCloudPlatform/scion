@@ -37,6 +37,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
@@ -444,7 +445,7 @@ func TestOwnerMaterialChain_FailClosed(t *testing.T) {
 		f.recordEdge(t, store.DelegationPrincipalAgent, parent, id, store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, nil)
 		agent, err := f.Store.GetAgent(context.Background(), id)
 		require.NoError(t, err)
-		v := f.Server.authzService.ownerChainVerdict(context.Background(), agent)
+		v := f.Server.authzService.OwnerChainVerdict(context.Background(), agent)
 		assert.Equal(t, newOwnerChainVerdict(ownerChainWithhold, "", ownerChainReasonUnrecordedAbove), v)
 		got := omcStartDelivery(t, f.disp, f.Store, id)
 		assert.False(t, got.privateSecret || got.privateEnv || got.privateSecretEnv)
@@ -465,7 +466,7 @@ func TestOwnerMaterialChain_FailClosed(t *testing.T) {
 		f.recordEdge(t, store.DelegationPrincipalAgent, a, b, store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, nil)
 		agent, err := f.Store.GetAgent(context.Background(), a)
 		require.NoError(t, err)
-		v := f.Server.authzService.ownerChainVerdict(context.Background(), agent)
+		v := f.Server.authzService.OwnerChainVerdict(context.Background(), agent)
 		assert.Equal(t, newOwnerChainVerdict(ownerChainWithhold, "", ownerChainReasonInvalid), v)
 	})
 	t.Run("lookup fault", func(t *testing.T) {
@@ -474,7 +475,7 @@ func TestOwnerMaterialChain_FailClosed(t *testing.T) {
 		agent, err := f.Store.GetAgent(context.Background(), id)
 		require.NoError(t, err)
 		a := NewAuthzService(omcEdgeFaultStore{Store: f.Store}, nil)
-		v := a.ownerChainVerdict(context.Background(), agent)
+		v := a.OwnerChainVerdict(context.Background(), agent)
 		assert.Equal(t, newOwnerChainVerdict(ownerChainWithhold, "", ownerChainReasonLookupError), v)
 	})
 }
@@ -549,7 +550,7 @@ func TestOwnerMaterialChain_AmbiguousEdgesLegacy(t *testing.T) {
 	f.Server.setTestAuthzStore(omcEdgesOverrideStore{Store: f.Server.authzService.Store(), agentID: id, edges: omcTwoEdges(f, f.UserID, id, "omc-dup")})
 	f.disp.SetAuthzService(f.Server.authzService)
 
-	v := f.Server.authzService.ownerChainVerdict(context.Background(), agent)
+	v := f.Server.authzService.OwnerChainVerdict(context.Background(), agent)
 	assert.Equal(t, newOwnerChainVerdict(ownerChainLegacy, "", ownerChainCohortAmbiguousEdges), v)
 
 	privateSecret, privateEnv, log := omcCreateDelivery(t, f, id)
@@ -580,7 +581,7 @@ func TestOwnerMaterialChain_AmbiguousEdgesAboveAgent(t *testing.T) {
 
 	agent, err := f.Store.GetAgent(context.Background(), id)
 	require.NoError(t, err)
-	v := f.Server.authzService.ownerChainVerdict(context.Background(), agent)
+	v := f.Server.authzService.OwnerChainVerdict(context.Background(), agent)
 	assert.Equal(t, newOwnerChainVerdict(ownerChainWithhold, "", ownerChainReasonUnrecordedAbove), v)
 
 	privateSecret, privateEnv, log := omcCreateDelivery(t, f, id)
@@ -629,15 +630,15 @@ func TestOwnerMaterialChain_VerdictOncePerDispatch(t *testing.T) {
 
 	ctx := withOwnerChainMemo(context.Background())
 	assert.Equal(t, ctx, withOwnerChainMemo(ctx), "a nested dispatch keeps the memo")
-	first := a.ownerChainVerdictFor(ctx, agent)
+	first := a.OwnerChainVerdictFor(ctx, agent)
 	n := counter.calls
 	require.Positive(t, n)
 	for i := 0; i < 3; i++ {
-		assert.Equal(t, first, a.ownerChainVerdictFor(ctx, agent))
+		assert.Equal(t, first, a.OwnerChainVerdictFor(ctx, agent))
 	}
 	assert.Equal(t, n, counter.calls, "the verdict is reused within the dispatch")
 
-	a.ownerChainVerdictFor(context.Background(), agent)
+	a.OwnerChainVerdictFor(context.Background(), agent)
 	assert.Greater(t, counter.calls, n, "without a memo the chain is followed again")
 }
 
@@ -1274,8 +1275,8 @@ func TestOwnerMaterialChain_VerdictOncePerEntryPoint(t *testing.T) {
 			mu.Unlock()
 		}
 	}
-	ownerChainVerdictObserver.Store(&observe)
-	t.Cleanup(func() { ownerChainVerdictObserver.Store(nil) })
+	authz.OwnerChainVerdictObserver.Store(&observe)
+	t.Cleanup(func() { authz.OwnerChainVerdictObserver.Store(nil) })
 	take := func() int {
 		mu.Lock()
 		defer mu.Unlock()

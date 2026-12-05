@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -378,7 +379,7 @@ func TestCapabilities_ProjectOwnerBypass_ProjectAllActions(t *testing.T) {
 	user := NewAuthenticatedUser(bob.ID, bob.Email, bob.DisplayName, "member", "api")
 	caps := srv.authzService.ComputeCapabilities(ctx, user, projectResource(project))
 	// Capabilities are the decision for each action.
-	for _, action := range ResourceActions["project"] {
+	for _, action := range authz.ResourceActions["project"] {
 		want := srv.authzService.CheckAccess(ctx, user, projectResource(project), action).Allowed
 		assert.Equal(t, want, capabilityAllows(caps, action),
 			"non-creator project owner capability %q must equal the decision", action)
@@ -401,7 +402,7 @@ func TestCapabilities_ProjectOwnerBypass_AgentAllActions(t *testing.T) {
 
 	user := NewAuthenticatedUser(bob.ID, bob.Email, bob.DisplayName, "member", "api")
 	caps := srv.authzService.ComputeCapabilities(ctx, user, agentResource(a))
-	for _, action := range ResourceActions["agent"] {
+	for _, action := range authz.ResourceActions["agent"] {
 		// miller79/scion#88: attach/port_access to another member's agent
 		// would expose that member's user-scoped secrets.
 		if relationshipOnlyAgentActions[action] {
@@ -441,7 +442,7 @@ func TestCapabilities_ProjectOwnerBypass_BatchAllActions(t *testing.T) {
 	capsList := srv.authzService.ComputeCapabilitiesBatch(ctx, user, resources, "agent")
 	require.Len(t, capsList, 2)
 	for i, caps := range capsList {
-		for _, action := range ResourceActions["agent"] {
+		for _, action := range authz.ResourceActions["agent"] {
 			// miller79/scion#88: attach/port_access only on bob's own agent
 			// (index 1), never on alice's (index 0).
 			if relationshipOnlyAgentActions[action] && i == 0 {
@@ -464,7 +465,7 @@ func TestCapabilities_ProjectOwnerBypass_ScopeAllActions(t *testing.T) {
 
 	user := NewAuthenticatedUser(bob.ID, bob.Email, bob.DisplayName, "member", "api")
 	caps := srv.authzService.ComputeScopeCapabilities(ctx, user, "project", project.ID, "agent")
-	for _, action := range ScopeActions["agent"] {
+	for _, action := range authz.ScopeActions["agent"] {
 		assert.Contains(t, caps.Actions, string(action),
 			"project owner should have scope action %q for agent in their project", action)
 	}
@@ -649,7 +650,7 @@ func TestCapabilities_GCPServiceAccount_HubScoped_NoProjectOwnerBypass(t *testin
 
 	// The project-scoped control: each capability equals the decision.
 	projectCaps := srv.authzService.ComputeCapabilities(ctx, user, gcpServiceAccountResource(saProject))
-	for _, action := range ResourceActions["gcp_service_account"] {
+	for _, action := range authz.ResourceActions["gcp_service_account"] {
 		want := srv.authzService.CheckAccess(ctx, user, gcpServiceAccountResource(saProject), action).Allowed
 		assert.Equal(t, want, capabilityAllows(projectCaps, action),
 			"project-scoped SA capability %q must equal the decision", action)

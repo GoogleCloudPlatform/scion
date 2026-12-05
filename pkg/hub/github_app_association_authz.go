@@ -658,7 +658,7 @@ func (s *Server) AuthorizeGitHubTokenSourceProject(ctx context.Context, agent *s
 	if s.authzService == nil {
 		return fmt.Errorf("%w: no authorization service", errGitHubTokenSourceDenied)
 	}
-	source, err := s.authzService.executionSourceResolver().ResolveExecutionSource(ctx, agent)
+	source, err := s.authzService.ExecutionSourceResolver().ResolveExecutionSource(ctx, agent)
 	if err != nil || source == nil {
 		return fmt.Errorf("%w: agent has no authoritative source user: %v", errGitHubTokenSourceDenied, err)
 	}

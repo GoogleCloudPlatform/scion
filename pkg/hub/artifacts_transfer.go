@@ -23,6 +23,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -110,7 +111,7 @@ func (h *artifactHost) eligibleTransferTarget(ctx context.Context, userID, homeS
 		return "", false, artifacts.TargetReasonStanding, nil
 	}
 	if stErr := h.server.agentStanding(ctx, agent.ID); stErr != nil {
-		if errors.Is(stErr, errAgentNotInStanding) {
+		if errors.Is(stErr, authz.ErrAgentNotInStanding) {
 			return "", false, artifacts.TargetReasonStanding, nil
 		}
 		return "", false, "", stErr

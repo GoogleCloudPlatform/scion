@@ -271,7 +271,7 @@ func TestCanDelegate_ParityForOtherIdentityTypes(t *testing.T) {
 	t.Run("Completeness", func(t *testing.T) {
 		var want []string
 		for name := range identityInventoryExpectation {
-			if name != "hubDeliveryIdentity" {
+			if name != "HubDeliveryIdentity" {
 				want = append(want, name)
 			}
 		}

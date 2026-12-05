@@ -57,7 +57,7 @@ const (
 // censusVerifiers maps the verified classes to the identifiers the
 // function must reference.
 var censusVerifiers = map[string][]string{
-	censusClamped:                {"clampBindingsForUser", "hubClampBindingsForUser", "clampTestIdentityBindings", "hubClampTestIdentityBindings", "ClampTestIdentityBindings"},
+	censusClamped:                {"clampBindingsForUser", "ClampBindingsForUser", "hubClampBindingsForUser", "clampTestIdentityBindings", "hubClampTestIdentityBindings", "ClampTestIdentityBindings"},
 	censusExcludesTestIdentities: {"IsHumanKind", "reconcileSkipsUser"},
 }
 
@@ -129,12 +129,12 @@ func isRoleBindingRead(method string) bool {
 // class needs no clamp.
 var testAdminAuthorityReadCensus = map[string]string{
 	// The clamps and the perf-trace decorator themselves.
-	"authz_test_fixture_clamp.go:ListRoleBindingsForPrincipal:ListRoleBindingsForPrincipal":   "wrapper: the clamp's own read",
-	"authz_test_fixture_clamp.go:ListRoleBindingsForPrincipals:ListRoleBindingsForPrincipals": "wrapper: the clamp's own read",
-	"perftrace_store.go:GetEffectiveGroups:GetEffectiveGroups":                                "wrapper: perf-trace decorator inside the clamp",
-	"perftrace_store.go:GetEffectiveGroupsForUsers:GetEffectiveGroupsForUsers":                "wrapper: perf-trace decorator inside the clamp",
-	"perftrace_store.go:ListRoleBindingsForPrincipal:ListRoleBindingsForPrincipal":            "wrapper: perf-trace decorator inside the clamp",
-	"perftrace_store.go:ListRoleBindingsForPrincipals:ListRoleBindingsForPrincipals":          "wrapper: perf-trace decorator inside the clamp",
+	"internal/authz/authz_test_fixture_clamp.go:ListRoleBindingsForPrincipal:ListRoleBindingsForPrincipal":   "wrapper: the clamp's own read",
+	"internal/authz/authz_test_fixture_clamp.go:ListRoleBindingsForPrincipals:ListRoleBindingsForPrincipals": "wrapper: the clamp's own read",
+	"perftrace_store.go:GetEffectiveGroups:GetEffectiveGroups":                                               "wrapper: perf-trace decorator inside the clamp",
+	"perftrace_store.go:GetEffectiveGroupsForUsers:GetEffectiveGroupsForUsers":                               "wrapper: perf-trace decorator inside the clamp",
+	"perftrace_store.go:ListRoleBindingsForPrincipal:ListRoleBindingsForPrincipal":                           "wrapper: perf-trace decorator inside the clamp",
+	"perftrace_store.go:ListRoleBindingsForPrincipals:ListRoleBindingsForPrincipals":                         "wrapper: perf-trace decorator inside the clamp",
 
 	// Test-only store wrapper (internal/hubstorefakes.HookStore, scanned
 	// through guardScanSubdirs; testsupport only, never imported by production).
@@ -170,30 +170,30 @@ var testAdminAuthorityReadCensus = map[string]string{
 	"project_membership_service.go:projectEffectiveRoleFromStore:ListRoleBindingsForPrincipal":               censusClamped,
 	"project_membership_service.go:projectEffectiveRoleFromStore:ListRoleBindingsForPrincipals":              censusClamped,
 
-	"authz.go:activeDirectProjectRoles:ListRoleBindingsForPrincipal": censusClamped,
+	"internal/authz/authz.go:ActiveDirectProjectRoles:ListRoleBindingsForPrincipal": censusClamped,
 
 	// Inside the authorization service: group closures that feed the
 	// clamped binding read with the user principal in the same list (the
 	// clamps' invariant). Group membership itself carries no authority and
 	// no expiry in A1 (group membership expiry is A3).
-	"authz.go:authorizationPrincipals:GetEffectiveGroups":                   "authz: group closure fed to the clamped binding read with the user principal",
-	"authz_preload.go:preloadUserAuthzInputs:GetEffectiveGroupsForUsers":    "authz: batch group closure fed to per-user clampAllWith with the user principal",
-	"authz_preload.go:preloadUserAuthzInputs:ListRoleBindingsForPrincipals": "authz: batch raw binding read partitioned per user and clamped one user at a time via clampAllWith (never multi-user clamped); callers enforce activation via evaluateEffectiveMembership and decide",
-	"authz.go:authorizationPrincipals:GetEffectiveGroupsForAgent":           "authz: agent group closure fed to the clamped binding read",
-	"authz.go:getEffectivePermissions:GetEffectiveGroups":                   "authz: group closure fed to the clamped binding read with the user principal",
-	"authz.go:getEffectivePermissions:GetEffectiveGroupsForAgent":           "authz: agent group closure fed to the clamped binding read",
-	"authz.go:hasActiveSystemRole:GetEffectiveGroups":                       "authz: group closure fed to the clamped binding read with the user principal",
-	"authz.go:isProjectOwnerOrAdmin:GetEffectiveGroups":                     "authz: group closure fed to the clamped binding read with the user principal",
-	"authz_boundary.go:loadPrincipalClosure:GetEffectiveGroups":             "authz: group closure fed to the clamped binding read with the user principal",
-	"authz_boundary.go:loadPrincipalClosure:GetEffectiveGroupsForAgent":     "authz: agent group closure fed to the clamped binding read",
-	"authz_boundary.go:projectScopedGrants:GetEffectiveGroups":              "authz: group closure fed to the clamped binding read with the user principal",
-	"authz_boundary.go:projectScopedGrants:GetEffectiveGroupsForAgent":      "authz: agent group closure fed to the clamped binding read",
-	"authz_candelegate.go:canDelegateGroupMembership:GetParentGroups":       "delegation: the target group's closure, whose bindings the actor must already hold",
-	"authz_candelegate.go:testAdminDeniedGroupPermissions:GetParentGroups":  "delegation: the group closure whose role permissions a test admin's grant would confer (test-admin policy check; counts every binding, inactive ones included; admits only testAdminGroupGrantableAtProjectScope permissions through project-scope bindings)",
-	"authz.go:buildMembershipPathChains:GetGroupMembership":                 "display: decision explain membership paths",
-	"authz.go:buildMembershipPathChains:GetParentGroups":                    "display: decision explain membership paths",
-	"authz.go:buildMembershipPathChains:GetUserGroups":                      "display: decision explain membership paths",
-	"authz.go:isCurrentHubMember:GetGroupMembership":                        "decision: hub-members membership (relationship grant); admin kinds count only while live and enabled (testAdminPrincipalLive)",
+	"internal/authz/authz.go:AuthorizationPrincipals:GetEffectiveGroups":                   "authz: group closure fed to the clamped binding read with the user principal",
+	"internal/authz/authz_preload.go:PreloadUserAuthzInputs:GetEffectiveGroupsForUsers":    "authz: batch group closure fed to per-user clampAllWith with the user principal",
+	"internal/authz/authz_preload.go:PreloadUserAuthzInputs:ListRoleBindingsForPrincipals": "authz: batch raw binding read partitioned per user and clamped one user at a time via clampAllWith (never multi-user clamped); callers enforce activation via evaluateEffectiveMembership and decide",
+	"internal/authz/authz.go:AuthorizationPrincipals:GetEffectiveGroupsForAgent":           "authz: agent group closure fed to the clamped binding read",
+	"internal/authz/authz.go:GetEffectivePermissions:GetEffectiveGroups":                   "authz: group closure fed to the clamped binding read with the user principal",
+	"internal/authz/authz.go:GetEffectivePermissions:GetEffectiveGroupsForAgent":           "authz: agent group closure fed to the clamped binding read",
+	"internal/authz/authz.go:hasActiveSystemRole:GetEffectiveGroups":                       "authz: group closure fed to the clamped binding read with the user principal",
+	"internal/authz/authz.go:IsProjectOwnerOrAdmin:GetEffectiveGroups":                     "authz: group closure fed to the clamped binding read with the user principal",
+	"internal/authz/authz_boundary.go:loadPrincipalClosure:GetEffectiveGroups":             "authz: group closure fed to the clamped binding read with the user principal",
+	"internal/authz/authz_boundary.go:loadPrincipalClosure:GetEffectiveGroupsForAgent":     "authz: agent group closure fed to the clamped binding read",
+	"internal/authz/authz_boundary.go:projectScopedGrants:GetEffectiveGroups":              "authz: group closure fed to the clamped binding read with the user principal",
+	"internal/authz/authz_boundary.go:projectScopedGrants:GetEffectiveGroupsForAgent":      "authz: agent group closure fed to the clamped binding read",
+	"internal/authz/authz_candelegate.go:canDelegateGroupMembership:GetParentGroups":       "delegation: the target group's closure, whose bindings the actor must already hold",
+	"internal/authz/authz_candelegate.go:testAdminDeniedGroupPermissions:GetParentGroups":  "delegation: the group closure whose role permissions a test admin's grant would confer (test-admin policy check; counts every binding, inactive ones included; admits only testAdminGroupGrantableAtProjectScope permissions through project-scope bindings)",
+	"internal/authz/authz.go:buildMembershipPathChains:GetGroupMembership":                 "display: decision explain membership paths",
+	"internal/authz/authz.go:buildMembershipPathChains:GetParentGroups":                    "display: decision explain membership paths",
+	"internal/authz/authz.go:buildMembershipPathChains:GetUserGroups":                      "display: decision explain membership paths",
+	"internal/authz/authz.go:IsCurrentHubMember:GetGroupMembership":                        "decision: hub-members membership (relationship grant); admin kinds count only while live and enabled (testAdminPrincipalLive)",
 
 	// Holder-counting guards: test identities never count.
 	"authz/accessconstraint/access_constraint_preview.go:ResolveConstraintAdmins:GetEffectiveGroups":                    censusExcludesTestIdentities,
@@ -402,13 +402,13 @@ type censusFuncSite struct {
 
 // clampCalls is the number of test identity clamp calls in the function.
 func (c *censusFuncSite) clampCalls() int {
-	return c.calls["clampBindingsForUser"] + c.calls["hubClampBindingsForUser"] + c.calls["clampTestIdentityBindings"] + c.calls["hubClampTestIdentityBindings"] + c.calls["ClampTestIdentityBindings"]
+	return c.calls["clampBindingsForUser"] + c.calls["ClampBindingsForUser"] + c.calls["hubClampBindingsForUser"] + c.calls["clampTestIdentityBindings"] + c.calls["hubClampTestIdentityBindings"] + c.calls["ClampTestIdentityBindings"]
 }
 
 // activationFiltered reports whether the function applies the activation
 // filter.
 func (c *censusFuncSite) activationFiltered() bool {
-	return c.refs["isBindingActive"] || c.refs["bindingActivationOK"] || c.refs["evaluateActivation"] ||
+	return c.refs["isBindingActive"] || c.refs["IsBindingActive"] || c.refs["bindingActivationOK"] || c.refs["evaluateActivation"] ||
 		c.refs["BindingActivationOK"] || c.refs["EvaluateActivation"]
 }
 
@@ -654,7 +654,7 @@ func TestTestAdminDecidePathsApplyActivation(t *testing.T) {
 				seen[name] = true
 				return true
 			}
-			assert.True(t, refs["isBindingActive"] || refs["bindingActivationOK"] || refs["evaluateActivation"],
+			assert.True(t, refs["isBindingActive"] || refs["IsBindingActive"] || refs["bindingActivationOK"] || refs["BindingActivationOK"] || refs["evaluateActivation"] || refs["EvaluateActivation"],
 				"%s: %s reads role bindings without an activation filter", fset.Position(sel.Pos()), name)
 			return true
 		})

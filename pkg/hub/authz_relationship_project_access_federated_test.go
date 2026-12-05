@@ -34,6 +34,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	authz2 "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -176,7 +177,7 @@ func TestRelationshipProjectAccess_Federated(t *testing.T) {
 				require.Error(t, err, "scope %q", c.ScopeType)
 				assert.True(t, isProjectAccessLookupFault(err))
 				assert.False(t, adm.Admitted)
-				_, cached := memo.get(newProjectAdmissionCacheKey(PrincipalKindFederatedUser, fed.ID(), f.projectID, "agent.attach", ProjectTargetClass{ResourceType: "agent"}))
+				_, cached := memo.Get(newProjectAdmissionCacheKey(PrincipalKindFederatedUser, fed.ID(), f.projectID, "agent.attach", ProjectTargetClass{ResourceType: "agent"}))
 				assert.False(t, cached, "a fault is never memoized")
 			}
 		})
@@ -224,7 +225,7 @@ func TestRelationshipProjectAccess_Federated(t *testing.T) {
 		// stageKind drives the owner relationship's project-access stage
 		// for the federated owner of a project agent, with a fresh memo.
 		stageKind := func(f *fedFixture, fed Identity, agent *store.Agent) string {
-			kind, _ := f.srv.authzService.relationshipProjectAccessStage(ctx, pc(fed), agentResource(agent), "agent.attach", RelationshipRuleOwner, &ProjectAdmissionCache{})
+			kind, _ := f.srv.authzService.RelationshipProjectAccessStage(ctx, pc(fed), agentResource(agent), "agent.attach", RelationshipRuleOwner, &ProjectAdmissionCache{})
 			return kind
 		}
 
@@ -442,7 +443,7 @@ func TestRelationshipProjectAccess_Federated(t *testing.T) {
 		assert.Equal(t, RelationshipRejectProjectAccess, after.stageKind)
 		assert.False(t, after.admission.Admitted)
 		require.Error(t, after.admErr)
-		assert.ErrorIs(t, after.admErr, ErrProjectAccessDenied)
+		assert.ErrorIs(t, after.admErr, authz2.ErrProjectAccessDenied)
 
 		// The system-authority arm is gated the same way.
 		f.grantFedSuperAdmin(t, fed.ID())
@@ -475,12 +476,12 @@ func TestRelationshipProjectAccess_Federated(t *testing.T) {
 		} {
 			p := principalContextForIdentity(ident)
 			_, err := authz.ProjectTargetAdmission(ctx, p, f.projectID, "agent.read", res, nil)
-			assert.ErrorIs(t, err, ErrUnsupportedPrincipalKind, "%s", p.Kind)
+			assert.ErrorIs(t, err, authz2.ErrUnsupportedPrincipalKind, "%s", p.Kind)
 			_, _, err = authz.ProjectMembershipEvidence(ctx, p, f.projectID)
-			assert.ErrorIs(t, err, ErrUnsupportedPrincipalKind, "%s", p.Kind)
+			assert.ErrorIs(t, err, authz2.ErrUnsupportedPrincipalKind, "%s", p.Kind)
 			_, err = authz.SystemAuthorityProof(ctx, p, f.projectID, "agent.read", ProjectTargetClass{ResourceType: "agent"})
-			assert.ErrorIs(t, err, ErrUnsupportedPrincipalKind, "%s", p.Kind)
-			kind, _ := authz.relationshipProjectAccessStage(ctx, p, res, "agent.read", RelationshipRuleOwner, nil)
+			assert.ErrorIs(t, err, authz2.ErrUnsupportedPrincipalKind, "%s", p.Kind)
+			kind, _ := authz.RelationshipProjectAccessStage(ctx, p, res, "agent.read", RelationshipRuleOwner, nil)
 			assert.Empty(t, kind, "the stage does not apply to %s", p.Kind)
 		}
 
@@ -490,11 +491,11 @@ func TestRelationshipProjectAccess_Federated(t *testing.T) {
 		f.grantFedSuperAdmin(t, fed.ID())
 		p := principalContextForIdentity(fed)
 		_, err := authz.MintTimeSystemGrant(ctx, p, "agent.read")
-		assert.ErrorIs(t, err, ErrUnsupportedPrincipalKind)
+		assert.ErrorIs(t, err, authz2.ErrUnsupportedPrincipalKind)
 		_, err = authz.CanMintSelector(ctx, p, TokenBoundary{Kind: BoundaryKindProject, ProjectID: f.projectID}, []string{"agent:read"})
-		assert.ErrorIs(t, err, ErrUnsupportedPrincipalKind)
+		assert.ErrorIs(t, err, authz2.ErrUnsupportedPrincipalKind)
 		_, err = authz.CanMintSelector(ctx, p, TokenBoundary{Kind: BoundaryKindHub}, []string{"agent:read"})
-		assert.ErrorIs(t, err, ErrUnsupportedPrincipalKind)
+		assert.ErrorIs(t, err, authz2.ErrUnsupportedPrincipalKind)
 	})
 
 	t.Run("R12_MessageOwnerProjectMode", func(t *testing.T) {
@@ -516,7 +517,7 @@ func TestRelationshipProjectAccess_Federated(t *testing.T) {
 
 		// The ancestry admission reports not admitted for a
 		// federated sender.
-		admitted, fault := f.srv.authzService.messageAncestorProjectAccess(ctx, fed, f.projectID, agentResource(agent))
+		admitted, fault := f.srv.authzService.MessageAncestorProjectAccess(ctx, fed, f.projectID, agentResource(agent))
 		assert.False(t, admitted)
 		assert.False(t, fault)
 	})
@@ -534,7 +535,7 @@ func TestRelationshipProjectAccess_Federated(t *testing.T) {
 			perm string
 		}{{group, "group.update"}, {userTemplate, "template.update"}, {globalTemplate, "template.update"}} {
 			require.Empty(t, resourceProjectScope(tc.res), "%s must not be project-scoped", tc.res.ID)
-			kind, _ := f.srv.authzService.relationshipProjectAccessStage(ctx, p, tc.res, tc.perm, RelationshipRuleOwner, nil)
+			kind, _ := f.srv.authzService.RelationshipProjectAccessStage(ctx, p, tc.res, tc.perm, RelationshipRuleOwner, nil)
 			assert.Empty(t, kind, "the stage does not apply to %s", tc.res.ID)
 		}
 		d := decidePerm(f.srv.authzService, fed, group, ActionUpdate, "group.update", true)

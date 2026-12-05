@@ -76,9 +76,9 @@ func withoutScope(scopes []AgentTokenScope, drop AgentTokenScope) []AgentTokenSc
 func assertGCPScope(t *testing.T, a *AuthzService, ag *store.Agent, want bool) {
 	t.Helper()
 	gcp := GCPTokenScopeForSA(mintSAID)
-	candidates := a.mintCandidateScopes(ag)
+	candidates := a.MintCandidateScopes(ag)
 	require.Contains(t, candidates, gcp, "precondition: the agent is in assign mode")
-	minted, err := a.ceilingFilteredAgentScopes(context.Background(), ag, candidates)
+	minted, err := a.CeilingFilteredAgentScopes(context.Background(), ag, candidates)
 	require.NoError(t, err)
 	if want {
 		assert.Contains(t, minted, gcp)
@@ -94,7 +94,7 @@ func assertGCPScope(t *testing.T, a *AuthzService, ag *store.Agent, want bool) {
 
 func mustChain(t *testing.T, a *AuthzService, ag *store.Agent) ChainCeiling {
 	t.Helper()
-	c, err := a.chainEffectCeiling(context.Background(), ag)
+	c, err := a.ChainEffectCeiling(context.Background(), ag)
 	require.NoError(t, err)
 	return c
 }
@@ -283,7 +283,7 @@ func TestSAParentCeiling_DevLocalAssignmentWithheldAtMintWhenDevUserInactive(t *
 		ag := assignModeChild(t, f, "deverr", ceilPrincip)
 		mintRow(t, f.store, ag.ID, f.userID, devLocalMintRow)
 		a := f.authz(&devUserLookupStore{Store: f.store, fail: true}, true, false)
-		_, err := a.ceilingFilteredAgentScopes(context.Background(), ag, a.mintCandidateScopes(ag))
+		_, err := a.CeilingFilteredAgentScopes(context.Background(), ag, a.MintCandidateScopes(ag))
 		require.Error(t, err)
 		assert.ErrorIs(t, err, errSPCInjected)
 		_, structural := ceilingDenyCauseForError(err)
@@ -295,7 +295,7 @@ func TestSAParentCeiling_AssignmentLookupErrorFailsMint(t *testing.T) {
 	f := newProvenanceFixture(t, "assignerr", false)
 	ag := assignModeChild(t, f, "assignerr", ceilPrincip)
 	a := f.authz(newMintAssignErrStore(f.store), false, false)
-	_, err := a.ceilingFilteredAgentScopes(context.Background(), ag, a.mintCandidateScopes(ag))
+	_, err := a.CeilingFilteredAgentScopes(context.Background(), ag, a.MintCandidateScopes(ag))
 	require.ErrorIs(t, err, errSPCInjected, "a lookup error is never read as no assignment")
 	_, _, err = a.EffectiveAgentAuthority(context.Background(), ag, AgentAuthorityOptions{})
 	assert.ErrorIs(t, err, errSPCInjected)

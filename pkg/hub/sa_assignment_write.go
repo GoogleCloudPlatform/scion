@@ -38,7 +38,7 @@ func (s *Server) saAssignmentSourceCeiling(w http.ResponseWriter, r *http.Reques
 		InternalError(w)
 		return store.EffectCeiling{}, store.AuthorityProvenance{}, false
 	}
-	ceiling, prov, err := s.authzService.sourceEffectCeiling(ctx, identity)
+	ceiling, prov, err := s.authzService.SourceEffectCeiling(ctx, identity)
 	if err != nil {
 		cause, structural := ceilingDenyCauseForError(err)
 		if !structural {

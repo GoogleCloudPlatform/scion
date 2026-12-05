@@ -33,6 +33,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -363,7 +364,7 @@ func TestOwnerMaterialChain_AmbiguousOwnEdges(t *testing.T) {
 
 	// The standing gate's chain check refuses the start.
 	_, err = f.Server.resolveChainRoot(ctx, override, agent, true)
-	require.ErrorIs(t, err, errAgentNotInStanding)
+	require.ErrorIs(t, err, authz.ErrAgentNotInStanding)
 	assert.Equal(t, standingReasonChainBroken, standingReason(err))
 	refusal := standingStartRefusal(agent.ID, err)
 	require.NotNil(t, refusal)

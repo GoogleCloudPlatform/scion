@@ -1965,7 +1965,7 @@ func reconcileSkipsUser(u *store.User) bool {
 		slog.Warn("super-admin reconciliation: unrecognized user kind; leaving the user untouched", "user_id", u.ID, "error", err)
 		return true
 	}
-	return !k.isHuman()
+	return !k.IsHuman()
 }
 
 // ReconcileSuperAdminBindings ensures bidirectional consistency between

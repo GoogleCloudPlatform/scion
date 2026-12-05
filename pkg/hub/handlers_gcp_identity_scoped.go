@@ -618,7 +618,7 @@ func (s *Server) createHubScopedGCPServiceAccount(w http.ResponseWriter, r *http
 		Permission: "gcp_service_account.create",
 	}).Allowed
 	if !isAdmin {
-		if ok, err := s.authzService.isCurrentHubMember(r.Context(), user.ID()); err != nil || !ok {
+		if ok, err := s.authzService.IsCurrentHubMember(r.Context(), user.ID()); err != nil || !ok {
 			writeError(w, http.StatusForbidden, ErrCodeForbidden,
 				"You must be a hub member to register a hub-scoped service account", nil)
 			return

@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -111,13 +112,13 @@ func TestNoUsableRoleMessage(t *testing.T) {
 func TestReadonlyRoleRequiredPermissionsHaveUATSelectors(t *testing.T) {
 	checked := 0
 	for _, scope := range ScopesForRole(AgentRoleReadOnly) {
-		if ceilingOptionalRoleScopes[scope] {
+		if authz.CeilingOptionalRoleScopes[scope] {
 			continue
 		}
 		coverage := agentScopeCoverage([]AgentTokenScope{scope})
 		require.NotEmpty(t, coverage, "readonly scope %s covers no registry permission", scope)
 		for _, permID := range coverage {
-			if selfOperationSet[permID] {
+			if authz.SelfOperationSet[permID] {
 				continue
 			}
 			p, ok := registryPermission(permID)
@@ -308,7 +309,7 @@ func TestUATChildPatchedSAOmitsGCPScope(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, agent.AppliedConfig.GCPIdentity)
 	gcpScope := GCPTokenScopeForSA(sa.ID)
-	require.Contains(t, f.srv.authzService.mintCandidateScopes(agent), gcpScope, "the SA is a mint candidate")
+	require.Contains(t, f.srv.authzService.MintCandidateScopes(agent), gcpScope, "the SA is a mint candidate")
 
 	tok, err := f.srv.issueAgentTokenForTest(context.Background(), agent)
 	require.NoError(t, err)
@@ -345,7 +346,7 @@ func TestUATChildHostPassthroughSAOmitsGCPScope(t *testing.T) {
 	assert.Equal(t, store.GCPMetadataModeAssign, gcpID.MetadataMode)
 	assert.Equal(t, hostSAEmail, gcpID.ServiceAccountEmail)
 	gcpScope := GCPTokenScopeForSA(gcpID.ServiceAccountID)
-	require.Contains(t, srv.authzService.mintCandidateScopes(agent), gcpScope)
+	require.Contains(t, srv.authzService.MintCandidateScopes(agent), gcpScope)
 
 	tok, err := srv.issueAgentTokenForTest(context.Background(), agent)
 	require.NoError(t, err)
@@ -374,7 +375,7 @@ func TestSessionChildGetsPrincipalCeiling(t *testing.T) {
 	assert.ElementsMatch(t, ScopesForRole(AgentRoleFull), claims.Scopes, "the role's scopes, unfiltered")
 
 	var cause DenyCause
-	allowed, reason, err := f.srv.authzService.walkDelegationChainWithCause(context.Background(),
+	allowed, reason, err := f.srv.authzService.WalkDelegationChainWithCause(context.Background(),
 		Resource{Type: "agent", ParentType: "project", ParentID: f.proj.ID}, ActionCreate, "agent.create",
 		agent.ID, true, store.RoleScopeProject, f.proj.ID, nil, &cause)
 	require.NoError(t, err)
@@ -390,7 +391,7 @@ func TestUATUnknownCeilingVersionDeniesCreate(t *testing.T) {
 	f := newUATCreateFixture(t, "uat-v99")
 	uat := NewScopedUserIdentityWithCeiling(authUser(f.creator), f.proj.ID, minimalSelectors(t), "uat-v99",
 		permissions.FrozenPermissionCeiling{Version: 99, PermissionIDs: uatCeilingFromSelectors(t, minimalSelectors(t)...).PermissionIDs})
-	_, _, err := f.srv.authzService.sourceEffectCeiling(context.Background(), uat)
+	_, _, err := f.srv.authzService.SourceEffectCeiling(context.Background(), uat)
 	cause, structural := ceilingDenyCauseForError(err)
 	require.True(t, structural)
 	assert.Equal(t, DenyCauseCeilingUnrecorded, cause)
@@ -435,8 +436,8 @@ func TestDevTypeNotRecognizedDeniesCreate(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.Equal(t, "dev", id.Type())
-			_, _, err := f.srv.authzService.sourceEffectCeiling(context.Background(), id)
-			assert.ErrorIs(t, err, errSourceNotAllowed)
+			_, _, err := f.srv.authzService.SourceEffectCeiling(context.Background(), id)
+			assert.ErrorIs(t, err, authz.ErrSourceNotAllowed)
 			cause, structural := ceilingDenyCauseForError(err)
 			assert.True(t, structural)
 			assert.Equal(t, DenyCauseCeilingSourceNotAllowed, cause)
@@ -473,8 +474,8 @@ func TestUnknownIdentityKindDeniesCreate(t *testing.T) {
 	}
 	for name, id := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, _, err := f.srv.authzService.sourceEffectCeiling(context.Background(), id)
-			require.ErrorIs(t, err, errSourceNotAllowed)
+			_, _, err := f.srv.authzService.SourceEffectCeiling(context.Background(), id)
+			require.ErrorIs(t, err, authz.ErrSourceNotAllowed)
 			cause, structural := ceilingDenyCauseForError(err)
 			assert.True(t, structural)
 			assert.Equal(t, DenyCauseCeilingSourceNotAllowed, cause)

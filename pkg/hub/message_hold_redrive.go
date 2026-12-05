@@ -36,6 +36,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/router"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
@@ -2124,7 +2125,7 @@ func (s *Server) revalidateDelegatedHeldMessage(ctx context.Context, row *store.
 		return false, nil
 	}
 	if err := s.agentStanding(ctx, actor.ID); err != nil {
-		if errors.Is(err, errAgentNotInStanding) {
+		if errors.Is(err, authz.ErrAgentNotInStanding) {
 			return false, nil
 		}
 		return false, fmt.Errorf("delegation actor standing: %w", err)
@@ -2134,7 +2135,7 @@ func (s *Server) revalidateDelegatedHeldMessage(ctx context.Context, row *store.
 	issuerPC := principalContextForIdentity(issuerIdent)
 	adm, err := s.authzService.ProjectTargetAdmission(ctx, issuerPC, actor.ProjectID, agentDelegationCreatePermission, agentResource(actor), nil)
 	if err != nil {
-		if errors.Is(err, ErrProjectAccessDenied) && !isProjectAccessLookupFault(err) {
+		if errors.Is(err, authz.ErrProjectAccessDenied) && !isProjectAccessLookupFault(err) {
 			return false, nil
 		}
 		return false, fmt.Errorf("delegation issuer project admission: %w", err)
@@ -2173,7 +2174,7 @@ func (s *Server) revalidateIdentityToAgent(ctx context.Context, identity Identit
 
 	if agentIdent, ok := identity.(AgentIdentity); ok {
 		if agentIdent.ID() == target.ID {
-			if err := s.agentStanding(ctx, agentIdent.ID()); err != nil && !errors.Is(err, errAgentNotInStanding) {
+			if err := s.agentStanding(ctx, agentIdent.ID()); err != nil && !errors.Is(err, authz.ErrAgentNotInStanding) {
 				return false, fmt.Errorf("self-message standing lookup: %w", err)
 			}
 			return false, nil
@@ -2211,7 +2212,7 @@ func (s *Server) revalidateIdentityToAgent(ctx context.Context, identity Identit
 				}
 			}
 		}
-		if err := s.agentStanding(ctx, senderAgent.ID); err != nil && !errors.Is(err, errAgentNotInStanding) {
+		if err := s.agentStanding(ctx, senderAgent.ID); err != nil && !errors.Is(err, authz.ErrAgentNotInStanding) {
 			return false, fmt.Errorf("sender agent standing lookup: %w", err)
 		}
 		return false, nil
@@ -2233,7 +2234,7 @@ func (s *Server) revalidateIdentityToAgent(ctx context.Context, identity Identit
 			uatDeniesMessage = true
 		}
 		if !uatDeniesMessage && AncestryIsHubAttested(identity) && canAccessAsAncestor(userIdent.ID(), targetRes) {
-			if _, fault := s.authzService.messageAncestorProjectAccess(ctx, identity, target.ProjectID, targetRes); fault {
+			if _, fault := s.authzService.MessageAncestorProjectAccess(ctx, identity, target.ProjectID, targetRes); fault {
 				return false, errors.New("ancestor project access lookup failed")
 			}
 		}

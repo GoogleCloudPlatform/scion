@@ -466,7 +466,7 @@ func (s *Server) authorizeUserToAgent(
 	// target's project. The project and hub branch below applies the same
 	// gate again through CheckAccess.
 	if scoped, ok := userIdent.(*ScopedUserIdentity); ok {
-		if denied := s.authzService.uatMessageGate(ctx, scoped, targetResource); denied != nil {
+		if denied := s.authzService.UatMessageGate(ctx, scoped, targetResource); denied != nil {
 			return false, "agent.message permission denied: " + denied.Reason
 		}
 	}
@@ -493,7 +493,7 @@ func (s *Server) authorizeUserToAgent(
 	// denies.
 	if !uatDeniesMessage && AncestryIsHubAttested(senderIdentity) {
 		if canAccessAsAncestor(userIdent.ID(), targetResource) {
-			admitted, fault := s.authzService.messageAncestorProjectAccess(ctx, senderIdentity, targetAgent.ProjectID, targetResource)
+			admitted, fault := s.authzService.MessageAncestorProjectAccess(ctx, senderIdentity, targetAgent.ProjectID, targetResource)
 			if fault {
 				return false, messageAncestorFaultReason(targetAgent.MessageMode)
 			}

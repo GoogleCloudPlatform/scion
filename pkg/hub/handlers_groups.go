@@ -24,6 +24,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -215,7 +216,7 @@ func (s *Server) listGroups(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			return authorizedCandidatePage[store.Group]{Items: page.Items, NextCursor: page.NextCursor}, nil
-		}, groupResource, func(g *store.Group) string { return authorizedListCursor(g.Created, g.ID, cursorBinding) }, groupReadBatch)
+		}, authz.GroupResource, func(g *store.Group) string { return authorizedListCursor(g.Created, g.ID, cursorBinding) }, groupReadBatch)
 		if err != nil {
 			writeErrorFromErr(w, err, "")
 			return

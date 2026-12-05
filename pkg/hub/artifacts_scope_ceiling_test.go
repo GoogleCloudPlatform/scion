@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/agentrole"
+	authz2 "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -107,18 +108,18 @@ func TestCeilingOptionalScopesDoNotDecideDelegation(t *testing.T) {
 	authz, _ := authzTestSetup(t)
 	required := []AgentTokenScope{}
 	for _, sc := range ScopesForRole(AgentRoleBaseline) {
-		if !ceilingOptionalRoleScopes[sc] {
+		if !authz2.CeilingOptionalRoleScopes[sc] {
 			required = append(required, sc)
 		}
 	}
 	actor := artifactTestAgent(tid("optional-delegator"), tid("optional-project"), required...)
 
-	byRole := authz.canAgentDelegateToAgent(actor, GrantDescriptor{
+	byRole := authz.CanAgentDelegateToAgent(actor, GrantDescriptor{
 		Type: GrantTypeAgentDelegation, AgentRole: string(AgentRoleBaseline), ProjectID: tid("optional-project"),
 	})
 	assert.True(t, byRole.Allowed, "delegating baseline must not require the optional scopes: %q", byRole.Reason)
 
-	explicit := authz.canAgentDelegateToAgent(actor, GrantDescriptor{
+	explicit := authz.CanAgentDelegateToAgent(actor, GrantDescriptor{
 		Type: GrantTypeAgentDelegation, AgentRole: string(AgentRoleBaseline), ProjectID: tid("optional-project"),
 		AgentScopes: []AgentTokenScope{ScopeProjectArtifactRead},
 	})
@@ -171,7 +172,7 @@ func TestCeilingOptionalRoleScopesAreReviewed(t *testing.T) {
 		ScopeProjectSkillWrite:            true,
 		ScopeSystemOneEvaluate:            true,
 	}
-	require.NoError(t, checkCeilingOptionalRoleScopesReviewed(ceilingOptionalRoleScopes, reviewed, agentrole.ScopesForRole))
+	require.NoError(t, checkCeilingOptionalRoleScopesReviewed(authz2.CeilingOptionalRoleScopes, reviewed, agentrole.ScopesForRole))
 
 	t.Run("unreviewed addition prompts review checklist", func(t *testing.T) {
 		candidate := map[AgentTokenScope]bool{
@@ -233,8 +234,8 @@ func TestLegacyUATChildHasNoArtifactAccess(t *testing.T) {
 
 	ctx := context.Background()
 	authz := f.srv.authzService
-	candidates := append(authz.mintCandidateScopes(child), ScopeProjectArtifactWrite)
-	issued, err := authz.ceilingFilteredAgentScopes(ctx, child, candidates)
+	candidates := append(authz.MintCandidateScopes(child), ScopeProjectArtifactWrite)
+	issued, err := authz.CeilingFilteredAgentScopes(ctx, child, candidates)
 	require.NoError(t, err)
 	assert.Contains(t, issued, ScopeProjectRead, "the child keeps project reads")
 	assertNoArtifactAccess(t, newArtifactHost(f.srv), child.ID, child.ProjectID, issued)
@@ -260,7 +261,7 @@ func TestPreArtifactCeilingChildHasNoArtifactAccess(t *testing.T) {
 func TestReadonlyAgentNeverHoldsArtifactWrite(t *testing.T) {
 	assert.NotContains(t, ScopesForRole(AgentRoleReadOnly), ScopeProjectArtifactWrite)
 	a := &store.Agent{AppliedConfig: &store.AgentAppliedConfig{AgentRole: string(AgentRoleReadOnly)}}
-	candidates := (&AuthzService{}).mintCandidateScopes(a)
+	candidates := (&AuthzService{}).MintCandidateScopes(a)
 	assert.NotContains(t, candidates, ScopeProjectArtifactWrite)
 	principal := store.EffectCeiling{Kind: store.EffectCeilingPrincipal}
 	assert.NotContains(t, filterScopes(candidates, principal, ScopeCeilings{}), ScopeProjectArtifactWrite,
@@ -276,7 +277,7 @@ func TestPreArtifactAgentParentChildHasNoArtifactAccess(t *testing.T) {
 	f := newChainFixture(t, "artifact-agent-parent")
 	var required []AgentTokenScope
 	for _, sc := range ScopesForRole(AgentRoleFull) {
-		if !ceilingOptionalRoleScopes[sc] {
+		if !authz2.CeilingOptionalRoleScopes[sc] {
 			required = append(required, sc)
 		}
 	}
@@ -296,7 +297,7 @@ func TestPreArtifactAgentParentChildHasNoArtifactAccess(t *testing.T) {
 	parentRec := f.create(t, uat, CreateAgentRequest{Name: "artifact-parent", AgentRole: string(AgentRoleFull)})
 	parent, parentEdge := f.createdAgent(t, parentRec, "artifact-parent")
 	require.Equal(t, store.EffectCeilingBounded, parentEdge.Kind)
-	parentScopes, err := f.srv.authzService.ceilingFilteredAgentScopes(context.Background(), parent, f.srv.authzService.mintCandidateScopes(parent))
+	parentScopes, err := f.srv.authzService.CeilingFilteredAgentScopes(context.Background(), parent, f.srv.authzService.MintCandidateScopes(parent))
 	require.NoError(t, err)
 	require.Contains(t, parentScopes, ScopeAgentCreate)
 	require.NotContains(t, parentScopes, ScopeProjectArtifactRead, "the parent's own token lacks the read scope")
@@ -313,7 +314,7 @@ func TestPreArtifactAgentParentChildHasNoArtifactAccess(t *testing.T) {
 	assert.NotContains(t, childEdge.PermissionIDs, "artifact.update")
 
 	authz := f.srv.authzService
-	issued, err := authz.ceilingFilteredAgentScopes(context.Background(), child, append(authz.mintCandidateScopes(child), ScopeProjectArtifactWrite))
+	issued, err := authz.CeilingFilteredAgentScopes(context.Background(), child, append(authz.MintCandidateScopes(child), ScopeProjectArtifactWrite))
 	require.NoError(t, err)
 	assertNoArtifactAccess(t, newArtifactHost(f.srv), child.ID, child.ProjectID, issued)
 }
@@ -606,8 +607,8 @@ func TestAdditiveCeilingOptionalRoleScope_NoDelegation403OrWidening(t *testing.T
 	require.Equal(t, http.StatusForbidden, recDeniedLead.Code)
 
 	// Enforced rule: addedScope is classed ceiling-optional.
-	ceilingOptionalRoleScopes[addedScope] = true
-	t.Cleanup(func() { delete(ceilingOptionalRoleScopes, addedScope) })
+	authz2.CeilingOptionalRoleScopes[addedScope] = true
+	t.Cleanup(func() { delete(authz2.CeilingOptionalRoleScopes, addedScope) })
 
 	// 1. Principal-rooted parent with stale pre-deploy JWT creates full child (201, no 403).
 	c1Rec := f.createAsParent(t, coordTokOld, CreateAgentRequest{Name: "coord-child"})
@@ -643,7 +644,7 @@ func TestAdditiveCeilingOptionalRoleScope_NoDelegation403OrWidening(t *testing.T
 	require.NoError(t, err)
 	assert.NotContains(t, l1Grant.Scopes, addedScope)
 	assert.Equal(t, []AgentTokenScope{addedScope}, l1Grant.DroppedScopes)
-	l1Ceiling, err := f.srv.authzService.agentRowEffectCeiling(ctx, l1)
+	l1Ceiling, err := f.srv.authzService.AgentRowEffectCeiling(ctx, l1)
 	require.NoError(t, err)
 	assert.False(t, EffectCeilingAllows(l1Ceiling, "template.create", false))
 	assert.False(t, EffectCeilingAllows(l1Ceiling, "template.update", false))

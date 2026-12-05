@@ -39,6 +39,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -1502,7 +1503,7 @@ func TestProjectUAT_EnforceUATConstraintsFailsClosedOnUnsupportedPrincipal(t *te
 	scoped := NewScopedUserIdentity(NewAuthenticatedUser(ownerID, ownerID+"@test.com", "Owner", "member", "api"), projectID, []string{"agent:read"})
 	principal := PrincipalContext{Kind: PrincipalKindAgent, ID: ownerID}
 
-	decision := srv.authzService.enforceUATConstraints(ctx, principal, scoped, agentResource(agent), ActionRead, "agent.read")
+	decision := srv.authzService.EnforceUATConstraints(ctx, principal, scoped, agentResource(agent), ActionRead, "agent.read")
 	require.NotNil(t, decision, "an unsupported principal kind must deny, not pass through as nil")
 	assert.False(t, decision.Allowed)
 	assert.Equal(t, "token holder lacks active access to the target project", decision.Reason)
@@ -1559,7 +1560,7 @@ func TestProjectUAT_EnforceUATConstraintsFailsClosedOnConstraintLoadError(t *tes
 	// that specific branch: it denies, and because the error is a store
 	// fault the deny is tagged as a resolution error (IsIndeterminate).
 	scoped := NewScopedUserIdentity(NewAuthenticatedUser(superAdminID, superAdminID+"@test.com", "Admin", "admin", "api"), projectID, []string{"agent:attach"})
-	decision := srv.authzService.enforceUATConstraints(context.Background(), principalContextForIdentity(scoped), scoped, agentResource(agent), ActionAttach, "agent.attach")
+	decision := srv.authzService.EnforceUATConstraints(context.Background(), principalContextForIdentity(scoped), scoped, agentResource(agent), ActionAttach, "agent.attach")
 	require.NotNil(t, decision, "step-1 gate must deny on a ProjectTargetAdmission error")
 	assert.False(t, decision.Allowed)
 	assert.Equal(t, "token holder lacks active access to the target project", decision.Reason)
@@ -1582,14 +1583,14 @@ func TestProjectUAT_EnforceUATConstraintsBindingLookupErrorIsIndeterminate(t *te
 	principal := principalContextForIdentity(scoped)
 
 	// Sanity: without an injected failure the gate admits.
-	require.Nil(t, srv.authzService.enforceUATConstraints(context.Background(), principal, scoped, agentResource(agent), ActionAttach, "agent.attach"),
+	require.Nil(t, srv.authzService.EnforceUATConstraints(context.Background(), principal, scoped, agentResource(agent), ActionAttach, "agent.attach"),
 		"sanity: a project owner's attach-scoped UAT should pass the gate")
 
 	failing := &r2FailingStore{failListBindings: fmt.Errorf("injected: binding lookup failure")}
 	restore := installFailStore(srv, failing)
 	defer restore()
 
-	decision := srv.authzService.enforceUATConstraints(context.Background(), principal, scoped, agentResource(agent), ActionAttach, "agent.attach")
+	decision := srv.authzService.EnforceUATConstraints(context.Background(), principal, scoped, agentResource(agent), ActionAttach, "agent.attach")
 	require.NotNil(t, decision, "a binding lookup failure must deny")
 	assert.False(t, decision.Allowed)
 	assert.Equal(t, DenyCauseResolutionError, decision.DenyCause)
@@ -1616,10 +1617,10 @@ func TestProjectUAT_EnforceUATConstraintsMissingUserIsPolicyDeny(t *testing.T) {
 	principal := principalContextForIdentity(scoped)
 
 	_, _, evidenceErr := srv.authzService.ProjectMembershipEvidence(context.Background(), principal, projectID)
-	require.ErrorIs(t, evidenceErr, ErrProjectAccessDenied)
+	require.ErrorIs(t, evidenceErr, authz.ErrProjectAccessDenied)
 	assert.False(t, isProjectAccessLookupFault(evidenceErr), "a missing user must not be classified as a lookup fault")
 
-	decision := srv.authzService.enforceUATConstraints(context.Background(), principal, scoped, agentResource(agent), ActionAttach, "agent.attach")
+	decision := srv.authzService.EnforceUATConstraints(context.Background(), principal, scoped, agentResource(agent), ActionAttach, "agent.attach")
 	require.NotNil(t, decision, "a missing holder must deny")
 	assert.False(t, decision.Allowed)
 	assert.Equal(t, "token holder lacks active access to the target project", decision.Reason)

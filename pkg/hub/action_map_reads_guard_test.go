@@ -110,7 +110,7 @@ func scanActionMapRefs(fset *token.FileSet, files map[string]*ast.File) []action
 	for _, name := range names {
 		f := files[name]
 		defs := map[*ast.Ident]bool{}
-		if path.Dir(name) == "." {
+		if path.Dir(name) == "." || name == "internal/authz/authz_capabilities.go" {
 			for _, decl := range f.Decls {
 				gd, ok := decl.(*ast.GenDecl)
 				if !ok || gd.Tok != token.VAR {
@@ -128,6 +128,11 @@ func scanActionMapRefs(fset *token.FileSet, files map[string]*ast.File) []action
 		isMap := func(e ast.Expr) *ast.Ident {
 			if id, ok := e.(*ast.Ident); ok && actionMapNames[id.Name] {
 				return id
+			}
+			if sel, ok := e.(*ast.SelectorExpr); ok {
+				if x, ok := sel.X.(*ast.Ident); ok && x.Name == "authz" && actionMapNames[sel.Sel.Name] {
+					return sel.Sel
+				}
 			}
 			return nil
 		}
@@ -168,7 +173,9 @@ func scanActionMapRefs(fset *token.FileSet, files map[string]*ast.File) []action
 			}
 			if len(stack) >= 2 {
 				if sel, ok := stack[len(stack)-2].(*ast.SelectorExpr); ok && sel.Sel == id {
-					return true
+					if x, ok := sel.X.(*ast.Ident); !ok || x.Name != "authz" {
+						return true
+					}
 				}
 			}
 			place := "package level"

@@ -27,6 +27,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -63,9 +64,9 @@ func TestDeliveryGate_KindSetMatchesTable(t *testing.T) {
 			want[tc.kind] = struct{}{}
 		}
 	}
-	deliveryCredentialKindsMu.RLock()
-	got := deliveryCredentialKinds
-	deliveryCredentialKindsMu.RUnlock()
+	authz.DeliveryCredentialKindsMu.RLock()
+	got := authz.DeliveryCredentialKinds
+	authz.DeliveryCredentialKindsMu.RUnlock()
 	assert.Equal(t, want, got)
 	for k := range got {
 		found := false
@@ -104,7 +105,7 @@ func TestDeliveryGate_ConcurrentReadAndSwap(t *testing.T) {
 // The gated permission set is every registry row with the deliver action.
 func TestDeliveryGate_PermissionSetFromRegistry(t *testing.T) {
 	var got []string
-	for id := range deliverPermissionIDs {
+	for id := range authz.DeliverPermissionIDs {
 		got = append(got, id)
 	}
 	sort.Strings(got)
@@ -427,7 +428,7 @@ func TestDeliveryGate_Part2ValidInternalDeliveryAdmitted(t *testing.T) {
 	// is a deny row below.
 	agentC := tid("dg-valid-delivery-agent")
 	newHubDeliveryTestAgent(t, f.store, agentC, f.projectAlpha.ID, f.projectOwnerID)
-	h, err := f.authz.newHubDeliveryIdentity(context.Background(), agentC)
+	h, err := f.authz.NewHubDeliveryIdentity(context.Background(), agentC)
 	require.NoError(t, err)
 	assert.False(t, AncestryIsHubAttested(h), "the credential itself attests nothing")
 
@@ -626,7 +627,7 @@ func TestDeliveryGate_Part2DeliverEffectCeilingRequired(t *testing.T) {
 			},
 			EffectCeiling: ceiling,
 		}))
-		h, err := f.authz.newHubDeliveryIdentity(ctx, agentC)
+		h, err := f.authz.NewHubDeliveryIdentity(ctx, agentC)
 		require.NoError(t, err)
 		return f, h
 	}
@@ -674,7 +675,7 @@ func TestDeliveryGate_Part2DeliverEffectCeilingRequired(t *testing.T) {
 
 		// The step-10 arm denies the same fact on its own.
 		var cause DenyCause
-		allowed, reason, err := f.authz.checkDelegationCeiling(context.Background(), AuthzRequest{
+		allowed, reason, err := f.authz.CheckDelegationCeiling(context.Background(), AuthzRequest{
 			Principal: PrincipalContext{Identity: h}, Resource: Resource{Type: "secret", ID: f.secretID},
 			Action: ActionDeliver, Permission: "secret.deliver",
 		}, "secret.deliver", h.ID(), nil, &cause)
@@ -693,7 +694,7 @@ func TestHubDelivery_RoleAndProgenyNonExplainAllowedByRelationship(t *testing.T)
 	agentC := tid("dg-role-and-progeny")
 	newHubDeliveryTestAgent(t, f.store, agentC, f.projectAlpha.ID, f.projectOwnerID)
 	bindDeliverRoleToAgent(t, f.store, agentC)
-	h, err := f.authz.newHubDeliveryIdentity(context.Background(), agentC)
+	h, err := f.authz.NewHubDeliveryIdentity(context.Background(), agentC)
 	require.NoError(t, err)
 
 	d := decidePerm(f.authz, h, Resource{Type: "secret", ID: f.secretID}, ActionDeliver, "secret.deliver", false)

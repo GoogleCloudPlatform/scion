@@ -750,7 +750,7 @@ func TestAuthzScopePrefilter_RegressionGuard(t *testing.T) {
 				require.True(t, capabilityAllows(caps[i], ActionRead))
 			}
 
-			h := srv.authzService.inputsFor(memoCtx, bobIdent)
+			h := srv.authzService.InputsFor(memoCtx, bobIdent)
 			_, err = h.Principals()
 			require.NoError(t, err)
 			filtered, err := h.BindingsForProject(targetProjID)
@@ -922,7 +922,7 @@ func TestBindingScopeIndex_RandomKernelParity(t *testing.T) {
 		}
 
 		pid := projectIDForResource(res)
-		filtered := buildBindingScopeIndex(bs).buildForProject(pid)
+		filtered := buildBindingScopeIndex(bs).BuildForProject(pid)
 		require.Equal(t, len(filtered), cap(filtered), "iter %d: filtered slice must be clipped", iter)
 
 		perm := perms[rng.Intn(len(perms))]

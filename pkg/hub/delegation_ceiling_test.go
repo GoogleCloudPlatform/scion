@@ -920,11 +920,11 @@ func TestBackfillCompleted_PreBackfillReturnsFalse(t *testing.T) {
 	require.Error(t, err, "marker should be absent for pre-backfill test")
 
 	// backfillCompleted should return false (pre-backfill, ErrNotFound)
-	assert.False(t, authz.backfillCompleted(ctx),
+	assert.False(t, authz.BackfillCompleted(ctx),
 		"should be false when marker not found (ErrNotFound)")
 
 	// R3-2: false is NOT cached — re-query returns false again
-	assert.False(t, authz.backfillCompleted(ctx),
+	assert.False(t, authz.BackfillCompleted(ctx),
 		"false result should NOT be cached — re-query should also return false")
 }
 
@@ -935,7 +935,7 @@ func TestBackfillCompleted_MonotonicLatch(t *testing.T) {
 	ctx := context.Background()
 
 	// First call: marker absent, returns false
-	assert.False(t, authz.backfillCompleted(ctx),
+	assert.False(t, authz.BackfillCompleted(ctx),
 		"should be false before marker exists")
 
 	// Simulate backfill completing: insert marker
@@ -944,11 +944,11 @@ func TestBackfillCompleted_MonotonicLatch(t *testing.T) {
 	require.NoError(t, err)
 
 	// Second call: marker now exists, should latch to true
-	assert.True(t, authz.backfillCompleted(ctx),
+	assert.True(t, authz.BackfillCompleted(ctx),
 		"should latch to true once marker appears (R3-2 monotonic latch)")
 
 	// Third call: still true (fast path)
-	assert.True(t, authz.backfillCompleted(ctx),
+	assert.True(t, authz.BackfillCompleted(ctx),
 		"once latched, should remain true permanently")
 }
 
@@ -962,7 +962,7 @@ func TestBackfillCompleted_PostBackfillReturnsTrue(t *testing.T) {
 	require.NoError(t, err)
 
 	// backfillCompleted should return true (post-backfill)
-	assert.True(t, authz.backfillCompleted(ctx),
+	assert.True(t, authz.BackfillCompleted(ctx),
 		"should be true when marker exists")
 }
 

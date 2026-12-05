@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -66,7 +67,7 @@ func TestResolveResourcePermission_Contract(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := resolveResourcePermission(tt.resource, tt.action)
 			if tt.wantID == "" {
-				require.ErrorIs(t, err, errUnresolvablePermission)
+				require.ErrorIs(t, err, authz.ErrUnresolvablePermission)
 				assert.Empty(t, got)
 				return
 			}
@@ -88,7 +89,7 @@ func TestResolveResourcePermission_AllRegistryPermissions(t *testing.T) {
 		t.Run(p.ID, func(t *testing.T) {
 			got, err := resolveResourcePermission(p.Resource, Action(p.Action))
 			if count[p.Resource+"\x00"+p.Action] > 1 {
-				require.ErrorIs(t, err, errUnresolvablePermission)
+				require.ErrorIs(t, err, authz.ErrUnresolvablePermission)
 				return
 			}
 			require.NoError(t, err)

@@ -650,7 +650,7 @@ func (s *Server) handleExplainEffectivePermissions(
 	principalType := normalizePrincipalType(explainIdentity.Type())
 
 	// Get effective permissions for the principal.
-	effectivePerms, err := s.authzService.getEffectivePermissions(
+	effectivePerms, err := s.authzService.GetEffectivePermissions(
 		ctx,
 		principalType,
 		explainIdentity.ID(),
@@ -731,7 +731,7 @@ func (s *Server) handleExplainEffectivePermissions(
 			return
 		}
 
-		comparePerms, err := s.authzService.getEffectivePermissions(
+		comparePerms, err := s.authzService.GetEffectivePermissions(
 			ctx,
 			normalizePrincipalType(compareIdentity.Type()),
 			compareIdentity.ID(),

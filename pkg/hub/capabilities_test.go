@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -83,8 +84,8 @@ func (s *authorizedListHandlerFailingStore) ListGroups(ctx context.Context, filt
 }
 
 func expectedAgentResourceActions() []string {
-	actions := make([]string, len(ResourceActions["agent"]))
-	for i, action := range ResourceActions["agent"] {
+	actions := make([]string, len(authz.ResourceActions["agent"]))
+	for i, action := range authz.ResourceActions["agent"] {
 		actions[i] = string(action)
 	}
 	return actions
@@ -769,16 +770,16 @@ func TestWithCapabilities_OmitsWhenNil(t *testing.T) {
 // the ResourceActions entry are the insertion point for that gate, and a policy
 // author can write against it today.
 func TestResourceActions_GCPServiceAccountDeclaresAssign(t *testing.T) {
-	assert.Contains(t, ResourceActions["gcp_service_account"], ActionAssign)
-	assert.NotContains(t, ScopeActions["gcp_service_account"], ActionAssign,
+	assert.Contains(t, authz.ResourceActions["gcp_service_account"], ActionAssign)
+	assert.NotContains(t, authz.ScopeActions["gcp_service_account"], ActionAssign,
 		"assign is an item-level action; it must not appear in ScopeActions")
 }
 
 func TestResourceActions_AgentLifecycleUsesAttachPermission(t *testing.T) {
-	assert.Contains(t, ResourceActions["agent"], ActionAttach)
-	assert.Contains(t, ResourceActions["agent"], ActionPortAccess)
+	assert.Contains(t, authz.ResourceActions["agent"], ActionAttach)
+	assert.Contains(t, authz.ResourceActions["agent"], ActionPortAccess)
 	for _, action := range []Action{ActionStart, ActionStop, ActionMessage} {
-		assert.False(t, slices.Contains(ResourceActions["agent"], action),
+		assert.False(t, slices.Contains(authz.ResourceActions["agent"], action),
 			"%s is enforced through ActionAttach today and must not be exposed as an independent capability", action)
 	}
 }
@@ -969,9 +970,9 @@ func TestProjectCapabilities_MessagePolicyAndSystemOneActions(t *testing.T) {
 	)
 
 	// Pin the exact action names on ResourceActions["project"].
-	assert.Contains(t, ResourceActions["project"], Action(actionManagePolicies))
-	assert.Contains(t, ResourceActions["project"], Action(actionReadPolicies))
-	assert.Contains(t, ResourceActions["project"], Action(actionManageS1))
+	assert.Contains(t, authz.ResourceActions["project"], Action(actionManagePolicies))
+	assert.Contains(t, authz.ResourceActions["project"], Action(actionReadPolicies))
+	assert.Contains(t, authz.ResourceActions["project"], Action(actionManageS1))
 
 	srv, s := testServer(t)
 	ctx := context.Background()

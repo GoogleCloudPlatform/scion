@@ -28,6 +28,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/agentsort"
 	"github.com/stretchr/testify/assert"
@@ -483,7 +484,7 @@ func TestListProjectAgentsSorted_DecisionCounts_Paged(t *testing.T) {
 // deciding every action in one pass would, for every combination of
 // allowed actions.
 func TestMergeCapabilities_EquivalentToSingleBatchPass(t *testing.T) {
-	order := ResourceActions["agent"]
+	order := authz.ResourceActions["agent"]
 	require.NotEmpty(t, order)
 
 	// Enumerate every subset of "which actions are allowed" up to a bound,

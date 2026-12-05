@@ -24,6 +24,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -41,13 +42,13 @@ func msUser(t *testing.T, f *msFixture, id string) *store.User {
 func TestCeilingUserHop_RelationshipNeedsProjectAccess(t *testing.T) {
 	f := newMSFixture(t, "hop-owner")
 	ctx := context.Background()
-	ok, _, err := f.srv.authzService.userRelationshipAuthority(ctx, msUser(t, f, f.userID), agentResource(f.agentA), ActionAttach, "agent.attach")
+	ok, _, err := f.srv.authzService.UserRelationshipAuthority(ctx, msUser(t, f, f.userID), agentResource(f.agentA), ActionAttach, "agent.attach")
 	require.NoError(t, err)
 	require.True(t, ok, "member: the owner relationship is honoured")
 
 	f.dropBindings(f.userID)
 	require.False(t, f.held(f.agentA.ID))
-	ok, reason, err := f.srv.authzService.userRelationshipAuthority(ctx, msUser(t, f, f.userID), agentResource(f.agentA), ActionAttach, "agent.attach")
+	ok, reason, err := f.srv.authzService.UserRelationshipAuthority(ctx, msUser(t, f, f.userID), agentResource(f.agentA), ActionAttach, "agent.attach")
 	require.NoError(t, err)
 	assert.False(t, ok)
 	assert.Contains(t, reason, RelationshipRejectProjectAccess)
@@ -57,11 +58,11 @@ func TestCeilingUserHop_RelationshipNeedsProjectAccess(t *testing.T) {
 func TestCeilingUserHop_AncestorNeedsProjectAccess(t *testing.T) {
 	f := newMSFixture(t, "hop-ancestor")
 	ctx := context.Background()
-	ok, _, err := f.srv.authzService.userRelationshipAuthority(ctx, msUser(t, f, f.userID), agentResource(f.childC), ActionAttach, "agent.attach")
+	ok, _, err := f.srv.authzService.UserRelationshipAuthority(ctx, msUser(t, f, f.userID), agentResource(f.childC), ActionAttach, "agent.attach")
 	require.NoError(t, err)
 	require.True(t, ok, "member: the ancestor relationship is honoured")
 	f.dropBindings(f.userID)
-	ok, _, err = f.srv.authzService.userRelationshipAuthority(ctx, msUser(t, f, f.userID), agentResource(f.childC), ActionAttach, "agent.attach")
+	ok, _, err = f.srv.authzService.UserRelationshipAuthority(ctx, msUser(t, f, f.userID), agentResource(f.childC), ActionAttach, "agent.attach")
 	require.NoError(t, err)
 	assert.False(t, ok)
 }
@@ -72,7 +73,7 @@ func TestCeilingUserHop_NonProjectTargetUnchanged(t *testing.T) {
 	ctx := context.Background()
 	f.dropBindings(f.userID)
 	res := Resource{Type: "agent", ID: f.agentA.ID, OwnerID: f.userID}
-	ok, _, err := f.srv.authzService.userRelationshipAuthority(ctx, msUser(t, f, f.userID), res, ActionAttach, "agent.attach")
+	ok, _, err := f.srv.authzService.UserRelationshipAuthority(ctx, msUser(t, f, f.userID), res, ActionAttach, "agent.attach")
 	require.NoError(t, err)
 	assert.True(t, ok, "a target with no project is not gated by project access")
 }
@@ -89,7 +90,7 @@ func TestCeilingUserHop_SystemAuthorityAdmitted(t *testing.T) {
 		ScopeType: store.RoleScopeSystem, CreatedBy: store.SystemReconcileCreatedBy,
 	})
 	require.NoError(t, err)
-	ok, _, err := f.srv.authzService.userRelationshipAuthority(ctx, msUser(t, f, f.userID), agentResource(f.agentA), ActionAttach, "agent.attach")
+	ok, _, err := f.srv.authzService.UserRelationshipAuthority(ctx, msUser(t, f, f.userID), agentResource(f.agentA), ActionAttach, "agent.attach")
 	require.NoError(t, err)
 	assert.True(t, ok)
 	require.NoError(t, f.srv.agentStanding(ctx, f.agentA.ID), "standing admits system authority too")
@@ -121,7 +122,7 @@ func TestCeilingUserHop_FederatedUserNoProjectBinding_Denied(t *testing.T) {
 	require.NoError(t, err)
 	res := agentResource(f.agentA)
 	res.OwnerID = fedID
-	ok, reason, err := f.srv.authzService.userRelationshipAuthority(ctx, u, res, ActionAttach, "agent.attach")
+	ok, reason, err := f.srv.authzService.UserRelationshipAuthority(ctx, u, res, ActionAttach, "agent.attach")
 	require.NoError(t, err)
 	assert.False(t, ok)
 	// The stage runs only for user principals (Kind=User): its rejection
@@ -136,7 +137,7 @@ func TestCeilingUserHop_NoUsersRow_DeniedBeforeStage2c(t *testing.T) {
 	ctx := context.Background()
 	res := agentResource(f.agentA)
 	res.OwnerID = fedID
-	ok, _, err := f.srv.authzService.evaluateUserDelegatorAuthority(ctx, fedID, res, ActionAttach, "agent.attach", store.RoleScopeProject, f.projectID)
+	ok, _, err := f.srv.authzService.EvaluateUserDelegatorAuthority(ctx, fedID, res, ActionAttach, "agent.attach", store.RoleScopeProject, f.projectID)
 	require.ErrorIs(t, err, store.ErrNotFound)
 	assert.False(t, ok)
 }
@@ -152,7 +153,7 @@ func TestCeilingUserHop_ProjectAccessFault_Indeterminate(t *testing.T) {
 	require.NoError(t, err)
 	res := agentResource(f.agentA)
 	res.OwnerID = fedID
-	ok, _, err := f.srv.authzService.userRelationshipAuthority(ctx, u, res, ActionAttach, "agent.attach")
-	require.ErrorIs(t, err, errCeilingProjectAccessFault)
+	ok, _, err := f.srv.authzService.UserRelationshipAuthority(ctx, u, res, ActionAttach, "agent.attach")
+	require.ErrorIs(t, err, authz.ErrCeilingProjectAccessFault)
 	assert.False(t, ok)
 }

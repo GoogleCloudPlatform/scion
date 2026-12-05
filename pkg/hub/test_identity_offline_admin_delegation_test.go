@@ -1009,9 +1009,9 @@ func TestReservedOfflineGrantorID_NeverACaller(t *testing.T) {
 	k, err := e.srv.kindForPrincipal(ctx, reserved)
 	require.NoError(t, err)
 	assert.False(t, k.Found)
-	assert.False(t, k.isHuman())
-	assert.False(t, k.isTestIdentity())
-	assert.False(t, k.isTestAdmin())
+	assert.False(t, k.IsHuman())
+	assert.False(t, k.IsTestIdentity())
+	assert.False(t, k.IsTestAdmin())
 
 	token, _, err := e.srv.userTokenService.GenerateAccessTokenWithTTL(reserved, "", "reserved", store.UserRoleAdmin, ClientTypeAPI, 10*time.Minute)
 	require.NoError(t, err)

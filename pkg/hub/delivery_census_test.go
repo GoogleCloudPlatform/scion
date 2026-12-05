@@ -152,13 +152,13 @@ func TestLaunchDeliveryCensus_Cohorts(t *testing.T) {
 		// The census verdicts are the admission's own outcomes: strict, and
 		// with the fallback a launch selection credential carries.
 		h := hdIdentity(t, f.authz, id)
-		lh, err := f.authz.newLaunchDeliveryIdentity(ctx, id, true)
+		lh, err := f.authz.NewLaunchDeliveryIdentity(ctx, id, true)
 		require.NoError(t, err)
 		for _, p := range LaunchDeliveryCensusPermissionIDs() {
-			o := f.authz.hubDeliveryChainAdmission(ctx, h, p, id, nil)
+			o := f.authz.HubDeliveryChainAdmission(ctx, h, p, id, nil)
 			assert.Equal(t, o.OK(), r.Verdicts[p].StrictAllowed, "agent %s %s", id, p)
 			assert.Equal(t, o.Cause(), r.Verdicts[p].StrictCause, "agent %s %s", id, p)
-			lo := f.authz.hubDeliveryAdmissionOutcomeFor(ctx, lh, p, id, nil)
+			lo := f.authz.HubDeliveryAdmissionOutcomeFor(ctx, lh, p, id, nil)
 			assert.Equal(t, lo.OK(), r.Verdicts[p].Allowed, "agent %s %s", id, p)
 			assert.Equal(t, lo.Cause(), r.Verdicts[p].Cause, "agent %s %s", id, p)
 			assert.Equal(t, lo.LegacyCohort(), r.Verdicts[p].LegacyCohort, "agent %s %s", id, p)

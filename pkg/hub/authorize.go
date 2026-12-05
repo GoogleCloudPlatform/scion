@@ -189,7 +189,7 @@ func (s *Server) authorizeWithMessage(w http.ResponseWriter, r *http.Request, re
 	decision := s.authzService.CheckAccess(ctx, identity, resource, action)
 	if !decision.Allowed {
 		logAuthzDenial(r, identity, resource, action, decision.Reason)
-		writeForbiddenStructuredDenialCause(w, msg, resource.Type, action, decision.DeniedBy, decision.adoptionDetailsCause())
+		writeForbiddenStructuredDenialCause(w, msg, resource.Type, action, decision.DeniedBy, decision.AdoptionDetailsCause())
 		return false
 	}
 	return true
@@ -432,7 +432,7 @@ func (s *Server) authorizeAgentCreateDecision(ctx context.Context, identity Iden
 			message:  agentCreateDenyMessage,
 			reason:   decision.Reason,
 			deniedBy: decision.DeniedBy,
-			cause:    decision.adoptionDetailsCause(),
+			cause:    decision.AdoptionDetailsCause(),
 		}
 	}
 	// A creating agent must also be in good standing (ptone/scion#3433):
@@ -643,7 +643,7 @@ func (s *Server) authorizeAgentTargetAction(ctx context.Context, identity Identi
 			message:       agentTargetDenyMessage,
 			reason:        decision.Reason,
 			deniedBy:      decision.DeniedBy,
-			cause:         decision.adoptionDetailsCause(),
+			cause:         decision.AdoptionDetailsCause(),
 			indeterminate: decision.IsIndeterminate(),
 		}
 	}

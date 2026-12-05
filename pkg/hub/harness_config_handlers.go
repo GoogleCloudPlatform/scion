@@ -32,6 +32,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/imagecheck"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -243,7 +244,7 @@ func (s *Server) listHarnessConfigs(w http.ResponseWriter, r *http.Request) {
 		func(ctx context.Context, opts store.ListOptions) (*store.ListResult[store.HarnessConfig], error) {
 			return s.store.ListHarnessConfigs(ctx, filter, opts)
 		},
-		harnessConfigResource,
+		authz.HarnessConfigResource,
 		func(h *store.HarnessConfig) string { return authorizedListCursor(h.Created, h.ID, cursorBinding) },
 		s.catalogListReadBatch(identity),
 	)

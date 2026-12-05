@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -585,7 +586,7 @@ func TestTestAdmin_Revocation(t *testing.T) {
 		assert.Equal(t, http.StatusUnauthorized, tiAuthMe(t, srv, resp.AccessToken).Code)
 		assert.Equal(t, http.StatusForbidden, withoutRowBlock("/api/v1/admin/roles"), "decide grants nothing when the row block does not run")
 		assert.False(t, srv.authzService.IsHubAdmin(context.Background(), resp.Identity.ID))
-		perms, err := srv.authzService.getEffectivePermissions(context.Background(), store.RoleBindingPrincipalUser, resp.Identity.ID, "", "")
+		perms, err := srv.authzService.GetEffectivePermissions(context.Background(), store.RoleBindingPrincipalUser, resp.Identity.ID, "", "")
 		require.NoError(t, err)
 		assert.Empty(t, perms)
 	})
@@ -718,10 +719,10 @@ func TestTestAdmin_KindDiscipline(t *testing.T) {
 	_, err := kindForPrincipalVia(ctx, newKindErrStore(s), nil, adminID)
 	require.Error(t, err)
 	_, err = classifyUserKind(&store.User{ID: "x", Kind: "bogus"})
-	require.ErrorIs(t, err, errUnknownPrincipalKind)
+	require.ErrorIs(t, err, authz.ErrUnknownPrincipalKind)
 	k, err := kindForPrincipalVia(ctx, s, nil, generateID())
 	require.NoError(t, err)
-	assert.False(t, k.isHuman(), "a missing user is never human")
+	assert.False(t, k.IsHuman(), "a missing user is never human")
 	_, reason, err := testAdminRowRejection(ctx, func(context.Context, string) (principalKind, error) {
 		return principalKind{}, errors.New("synthetic kind read failure")
 	}, func(string) bool { return true }, &store.User{ID: adminID}, store.UserRoleMember, time.Now())
@@ -894,7 +895,7 @@ func TestTestAdmin_MemberClampTable(t *testing.T) {
 	srv.testAdminGate = testAdminGate{hubAdmin: true, superAdmin: true, hubID: taHubID, hubClass: config.HubClassTest}
 	ctx := context.Background()
 	perms := func(id string) []string {
-		p, err := srv.authzService.getEffectivePermissions(ctx, store.RoleBindingPrincipalUser, id, "", "")
+		p, err := srv.authzService.GetEffectivePermissions(ctx, store.RoleBindingPrincipalUser, id, "", "")
 		require.NoError(t, err)
 		sort.Strings(p)
 		return p
@@ -959,19 +960,19 @@ func TestTestAdmin_SiblingClamp(t *testing.T) {
 	all := []*store.RoleBinding{issuance, noExpiry, outlives, short, groupSys, project}
 
 	c := srv.authzService.Store().(*testFixtureGrantClamp)
-	got, err := c.clampTestAdmin(ctx, []store.PrincipalRef{user, group}, all)
+	got, err := c.ClampTestAdmin(ctx, []store.PrincipalRef{user, group}, all)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []*store.RoleBinding{issuance, short, groupSys, project}, got,
 		"direct system bindings must expire no later than the identity")
 
 	// Tier off, or the identity expired: no authority at all.
 	srv.testAdminGate = testAdminGate{}
-	got, err = c.clampTestAdmin(ctx, []store.PrincipalRef{user, group}, all)
+	got, err = c.ClampTestAdmin(ctx, []store.PrincipalRef{user, group}, all)
 	require.NoError(t, err)
 	assert.Empty(t, got)
 	taEnableGate(srv)
 	srv.testIdentities.now = func() time.Time { return exp.Add(time.Second) }
-	got, err = c.clampTestAdmin(ctx, []store.PrincipalRef{user}, all)
+	got, err = c.ClampTestAdmin(ctx, []store.PrincipalRef{user}, all)
 	require.NoError(t, err)
 	assert.Empty(t, got)
 	srv.testIdentities.now = time.Now
@@ -980,13 +981,13 @@ func TestTestAdmin_SiblingClamp(t *testing.T) {
 	human := taUser(t, s, "ta-sc-human", store.SystemRoleHubMember)
 	hp := store.PrincipalRef{Type: store.RoleBindingPrincipalUser, ID: human.ID}
 	hb := []*store.RoleBinding{sys(hp, nil), sys(group, nil)}
-	got, err = c.clampTestAdmin(ctx, []store.PrincipalRef{hp, group}, hb)
+	got, err = c.ClampTestAdmin(ctx, []store.PrincipalRef{hp, group}, hb)
 	require.NoError(t, err)
 	assert.Equal(t, hb, got)
 
 	// An unreadable kind fails closed.
 	errClamp := wrapAuthzStoreWithTestFixtureClampWired(newKindErrStore(s), TestAdminTierHooks{}, nil, baseDeps{}).(*testFixtureGrantClamp)
-	_, err = errClamp.clampTestAdmin(ctx, []store.PrincipalRef{hp}, hb)
+	_, err = errClamp.ClampTestAdmin(ctx, []store.PrincipalRef{hp}, hb)
 	require.Error(t, err)
 
 	// Outside the authorization service: unwired means off.
@@ -1313,10 +1314,10 @@ func TestTestAdmin_DecideHelpersHonourTierAndActivation(t *testing.T) {
 
 	check := func(want bool, why string) {
 		t.Helper()
-		assert.Equal(t, want, srv.authzService.isProjectOwnerOrAdmin(ctx, adminID, projectID), "isProjectOwnerOrAdmin: %s", why)
+		assert.Equal(t, want, srv.authzService.IsProjectOwnerOrAdmin(ctx, adminID, projectID), "isProjectOwnerOrAdmin: %s", why)
 		assert.Equal(t, want, srv.isActiveMember(ctx, adminID, projectID), "isActiveMember: %s", why)
 		assert.Equal(t, want, srv.isProjectOwner(ctx, adminID, projectID), "isProjectOwner: %s", why)
-		gotHubMember, err := srv.authzService.isCurrentHubMember(ctx, adminID)
+		gotHubMember, err := srv.authzService.IsCurrentHubMember(ctx, adminID)
 		require.NoError(t, err, "isCurrentHubMember: %s", why)
 		assert.Equal(t, want, gotHubMember, "isCurrentHubMember: %s", why)
 	}
@@ -1336,7 +1337,7 @@ func TestTestAdmin_DecideHelpersHonourTierAndActivation(t *testing.T) {
 	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{RoleDefinitionID: ownerRD.ID, PrincipalType: store.RoleBindingPrincipalUser,
 		PrincipalID: human.ID, ScopeType: store.RoleScopeProject, ScopeID: projectID, ExpiresAt: &past, CreatedBy: "test"})
 	require.NoError(t, err)
-	assert.False(t, srv.authzService.isProjectOwnerOrAdmin(ctx, human.ID, projectID))
+	assert.False(t, srv.authzService.IsProjectOwnerOrAdmin(ctx, human.ID, projectID))
 	assert.False(t, srv.isActiveMember(ctx, human.ID, projectID))
 	assert.False(t, srv.isProjectOwner(ctx, human.ID, projectID))
 }
@@ -1438,7 +1439,7 @@ func TestTestAdmin_UnknownKindFailsClosed(t *testing.T) {
 
 	// kindForPrincipal refuses it, so its token is not admitted.
 	_, err = srv.kindForPrincipal(ctx, unknown)
-	assert.ErrorIs(t, err, errUnknownPrincipalKind)
+	assert.ErrorIs(t, err, authz.ErrUnknownPrincipalKind)
 	tok, _, err := srv.userTokenService.GenerateAccessTokenWithTTL(unknown, row.Email, row.DisplayName, row.Role, ClientTypeAPI, 5*time.Minute)
 	require.NoError(t, err)
 	assert.NotEqual(t, http.StatusOK, tiAuthMe(t, srv, tok).Code)

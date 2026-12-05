@@ -893,7 +893,7 @@ func (s *Server) authorizeProjectCreate(w http.ResponseWriter, r *http.Request) 
 	decision := s.projectCreateDecision(ctx, identity)
 	if !decision.Allowed {
 		logAuthzDenial(r, identity, resource, ActionCreate, decision.Reason)
-		writeForbiddenStructuredDenialCause(w, "", resource.Type, ActionCreate, decision.DeniedBy, decision.adoptionDetailsCause())
+		writeForbiddenStructuredDenialCause(w, "", resource.Type, ActionCreate, decision.DeniedBy, decision.AdoptionDetailsCause())
 		return false
 	}
 	return true
@@ -919,7 +919,7 @@ func (s *Server) projectOwnerGrantDenial(ctx context.Context) (string, error) {
 		return "cannot create binding: authorization is not available", nil
 	}
 	kept := make(map[string]bool, len(rd.Permissions))
-	for _, p := range s.authzService.intersectCredentialCaveats(scoped, rd.Permissions) {
+	for _, p := range s.authzService.IntersectCredentialCaveats(scoped, rd.Permissions) {
 		kept[p] = true
 	}
 	for _, p := range rd.Permissions {

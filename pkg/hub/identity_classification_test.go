@@ -390,7 +390,7 @@ func TestIdentityClassification_EveryTypeHasExplicitOutcome(t *testing.T) {
 				wantAttested:       true,
 			},
 			{
-				name: "hubDeliveryIdentity",
+				name: "HubDeliveryIdentity",
 				identity: newTestHubDeliveryIdentity(t, &store.Agent{
 					ID: tid("classify-hd-agent"), ProjectID: tid("classify-project"),
 					Ancestry: []string{tid("classify-user")},
@@ -1206,7 +1206,7 @@ func TestIdentityClassification_TypedNilTreatedAsMissing(t *testing.T) {
 				identity = (*peerAgentIdentity)(nil)
 			case "explainAgentIdentity":
 				identity = (*explainAgentIdentity)(nil)
-			case "hubDeliveryIdentity":
+			case "HubDeliveryIdentity":
 				identity = (*hubDeliveryIdentity)(nil)
 			case "DelegatedAgentIdentity":
 				identity = (*DelegatedAgentIdentity)(nil)

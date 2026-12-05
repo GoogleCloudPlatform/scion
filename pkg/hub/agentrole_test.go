@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/agentrole"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -122,7 +123,7 @@ func TestAgentAuthoringFloorScope_MatchesBaselineFloor(t *testing.T) {
 	assert.NotContains(t, ScopesForRole(AgentRoleReadOnly), agentAuthoringFloorScope)
 	assert.Contains(t, ScopesForRole(AgentRoleBaseline), agentAuthoringFloorScope)
 	assert.Contains(t, ScopesForRole(AgentRoleFull), agentAuthoringFloorScope)
-	assert.False(t, ceilingOptionalRoleScopes[agentAuthoringFloorScope],
+	assert.False(t, authz.CeilingOptionalRoleScopes[agentAuthoringFloorScope],
 		"agentAuthoringFloorScope must remain a non-optional baseline scope")
 }
 
@@ -203,7 +204,7 @@ func TestScopesForRole_RoleReadOnlyHasOnlyReadAndSelfStatus(t *testing.T) {
 // just what project:read covers still fits it (ptone/scion#7926).
 func TestReadonlyRole_StatusScopeIsSelfOperationOnly(t *testing.T) {
 	for _, perm := range agentScopeCoverage([]AgentTokenScope{ScopeAgentStatusUpdate}) {
-		assert.True(t, selfOperationSet[perm], "%s must be a self operation", perm)
+		assert.True(t, authz.SelfOperationSet[perm], "%s must be a self operation", perm)
 	}
 	c := store.EffectCeiling{Kind: store.EffectCeilingBounded, Version: permissions.CeilingVersionV1, PermissionIDs: agentScopeCoverage([]AgentTokenScope{ScopeProjectRead})}
 	assert.True(t, roleFitsCeiling(c, AgentRoleReadOnly))
@@ -270,7 +271,7 @@ func checkRoleNonOptionalScopes(bundles func(AgentRole) []AgentTokenScope, optio
 // fails immediately with a pointer to the additive-scope rule
 // (ptone/scion#8324).
 func TestScopesForRole_NonOptionalScopesAreFrozen(t *testing.T) {
-	require.NoError(t, checkRoleNonOptionalScopes(agentrole.ScopesForRole, ceilingOptionalRoleScopes))
+	require.NoError(t, checkRoleNonOptionalScopes(agentrole.ScopesForRole, authz.CeilingOptionalRoleScopes))
 
 	const syntheticScope AgentTokenScope = "project:test:new_capability"
 	withAdded := func(role AgentRole) []AgentTokenScope {
@@ -282,7 +283,7 @@ func TestScopesForRole_NonOptionalScopesAreFrozen(t *testing.T) {
 	}
 
 	t.Run("non-optional addition fails with pointer to rule", func(t *testing.T) {
-		err := checkRoleNonOptionalScopes(withAdded, ceilingOptionalRoleScopes)
+		err := checkRoleNonOptionalScopes(withAdded, authz.CeilingOptionalRoleScopes)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), string(syntheticScope))
 		assert.Contains(t, err.Error(), "ceilingOptionalRoleScopes")
@@ -291,7 +292,7 @@ func TestScopesForRole_NonOptionalScopesAreFrozen(t *testing.T) {
 
 	t.Run("ceiling-optional addition passes non-optional freeze", func(t *testing.T) {
 		opt := map[AgentTokenScope]bool{syntheticScope: true}
-		for k, v := range ceilingOptionalRoleScopes {
+		for k, v := range authz.CeilingOptionalRoleScopes {
 			opt[k] = v
 		}
 		require.NoError(t, checkRoleNonOptionalScopes(withAdded, opt))

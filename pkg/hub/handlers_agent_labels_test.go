@@ -1473,7 +1473,7 @@ func TestPatchAgentLabels_CreatorAgentMatrix(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				allowed, reason, err := f.srv.authzService.checkAgentHoldsPermissionFor(
+				allowed, reason, err := f.srv.authzService.CheckAgentHoldsPermissionFor(
 					ctx, tc.delegatorID, tc.permissionID, tc.scopeType, tc.scopeID, tc.creatorLabelEdit,
 				)
 				require.NoError(t, err)
@@ -1639,12 +1639,12 @@ func TestCreatorLabelEditHolds_Unit(t *testing.T) {
 	// creatorLabelCandidate refuses federated and delegated principals even when ID matches CreatedBy.
 	svc := NewAuthzService(nil, nil)
 	fed := NewFederatedAgentIdentity("https://peer.example", parentID, projID, "fed", ownerID, []string{ownerID}, nil)
-	_, ok := svc.creatorLabelCandidate(PrincipalContext{Kind: PrincipalKindFederatedAgent, ID: parentID, Identity: fed}, agentLabelsUpdateResource(child), ActionUpdate, permissionAgentUpdate)
+	_, ok := svc.CreatorLabelCandidate(PrincipalContext{Kind: PrincipalKindFederatedAgent, ID: parentID, Identity: fed}, agentLabelsUpdateResource(child), ActionUpdate, permissionAgentUpdate)
 	assert.False(t, ok, "federated agent must be refused")
-	_, ok = svc.creatorLabelCandidate(PrincipalContext{Kind: PrincipalKindFederatedAgent, ID: parentID, Identity: parent}, agentLabelsUpdateResource(child), ActionUpdate, permissionAgentUpdate)
+	_, ok = svc.CreatorLabelCandidate(PrincipalContext{Kind: PrincipalKindFederatedAgent, ID: parentID, Identity: parent}, agentLabelsUpdateResource(child), ActionUpdate, permissionAgentUpdate)
 	assert.False(t, ok, "non-local principal kind must be refused even with AgentIdentity")
-	_, ok = svc.creatorLabelCandidate(PrincipalContext{Kind: PrincipalKindAgentDelegated, ID: parentID, Identity: newTestDelegatedAgentIdentity(parentID, "", "", "")}, agentLabelsUpdateResource(child), ActionUpdate, permissionAgentUpdate)
+	_, ok = svc.CreatorLabelCandidate(PrincipalContext{Kind: PrincipalKindAgentDelegated, ID: parentID, Identity: newTestDelegatedAgentIdentity(parentID, "", "", "")}, agentLabelsUpdateResource(child), ActionUpdate, permissionAgentUpdate)
 	assert.False(t, ok, "delegated agent must be refused")
-	_, ok = svc.creatorLabelCandidate(PrincipalContext{Kind: PrincipalKindAgent, ID: parentID, Identity: parent}, agentLabelsUpdateResource(child), ActionUpdate, permissionAgentUpdate)
+	_, ok = svc.CreatorLabelCandidate(PrincipalContext{Kind: PrincipalKindAgent, ID: parentID, Identity: parent}, agentLabelsUpdateResource(child), ActionUpdate, permissionAgentUpdate)
 	assert.True(t, ok, "local agent creator must produce creator_label candidate")
 }

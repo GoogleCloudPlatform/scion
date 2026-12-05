@@ -36,15 +36,15 @@ func newAccessConstraintPermissionSource(authz *AuthzService) PermissionSource {
 }
 
 func (d authzPermissionSource) GetEffectivePermissions(ctx context.Context, principalType, principalID, scopeType, scopeID string) ([]string, error) {
-	return d.authz.getEffectivePermissions(ctx, principalType, principalID, scopeType, scopeID)
+	return d.authz.GetEffectivePermissions(ctx, principalType, principalID, scopeType, scopeID)
 }
 
 func (d authzPermissionSource) IntersectCredentialCaveats(actor Identity, perms []string) []string {
-	return d.authz.intersectCredentialCaveats(actor, perms)
+	return d.authz.IntersectCredentialCaveats(actor, perms)
 }
 
 func (d authzPermissionSource) LoadAllAccessConstraints(ctx context.Context) ([]*store.AccessConstraint, error) {
-	return d.authz.loadAllAccessConstraints(ctx)
+	return d.authz.LoadAllAccessConstraints(ctx)
 }
 
 func (d authzPermissionSource) ClampTestIdentityBindings(ctx context.Context, st store.Store, principals []store.PrincipalRef, bindings []*store.RoleBinding) ([]*store.RoleBinding, error) {

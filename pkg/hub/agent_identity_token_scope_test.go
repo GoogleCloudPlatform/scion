@@ -87,19 +87,19 @@ func TestMintCandidateScopes_IdentityTokenOptIn(t *testing.T) {
 	a := f.agent(t, "idtok-cand", AgentRoleBaseline)
 
 	off := f.authz(f.store, false, false)
-	assert.NotContains(t, off.mintCandidateScopes(a), ScopeIdentityToken, "opt-in off")
-	assert.NotContains(t, (&AuthzService{}).mintCandidateScopes(a), ScopeIdentityToken, "bare AuthzService")
+	assert.NotContains(t, off.MintCandidateScopes(a), ScopeIdentityToken, "opt-in off")
+	assert.NotContains(t, (&AuthzService{}).MintCandidateScopes(a), ScopeIdentityToken, "bare AuthzService")
 
 	on := newAuthzServiceWith(f.store, slog.Default(), authzWiring{MintIdentityTokenScope: true})
-	got := on.mintCandidateScopes(a)
+	got := on.MintCandidateScopes(a)
 	assert.Equal(t, append(ScopesForRole(AgentRoleBaseline), ScopeIdentityToken), got, "role scopes, then the identity token scope")
 
 	none := f.agent(t, "idtok-cand-none", AgentRoleNone)
-	assert.Empty(t, on.mintCandidateScopes(none), "role none gets no token, so no identity token scope")
+	assert.Empty(t, on.MintCandidateScopes(none), "role none gets no token, so no identity token scope")
 
 	// The GCP scope and the identity token scope are both config-derived.
 	a.AppliedConfig.GCPIdentity = &store.GCPIdentityConfig{MetadataMode: store.GCPMetadataModeAssign, ServiceAccountID: "sa-1"}
-	got = on.mintCandidateScopes(a)
+	got = on.MintCandidateScopes(a)
 	assert.Equal(t, append(ScopesForRole(AgentRoleBaseline), GCPTokenScopeForSA("sa-1"), ScopeIdentityToken), got)
 }
 
@@ -140,33 +140,33 @@ func TestIdentityTokenScope_DelegationCeiling(t *testing.T) {
 	off := f.authz(f.store, false, false)
 
 	t.Run("session-created parent is issued the scope", func(t *testing.T) {
-		scopes, err := on.ceilingFilteredAgentScopes(ctx, parent, on.mintCandidateScopes(parent))
+		scopes, err := on.CeilingFilteredAgentScopes(ctx, parent, on.MintCandidateScopes(parent))
 		require.NoError(t, err)
 		assert.Contains(t, scopes, ScopeIdentityToken)
 	})
 
 	t.Run("parent with the scope passes it to its child", func(t *testing.T) {
-		edgeCeiling, err := on.agentRowEffectCeiling(ctx, parent)
+		edgeCeiling, err := on.AgentRowEffectCeiling(ctx, parent)
 		require.NoError(t, err)
 		assert.Contains(t, edgeCeiling.PermissionIDs, permissionAgentIdentityToken)
-		assert.Contains(t, filterScopes(on.mintCandidateScopes(child), edgeCeiling, ScopeCeilings{}), ScopeIdentityToken)
+		assert.Contains(t, filterScopes(on.MintCandidateScopes(child), edgeCeiling, ScopeCeilings{}), ScopeIdentityToken)
 	})
 
 	t.Run("parent without the scope cannot pass it on", func(t *testing.T) {
 		// The parent's edge was frozen while the opt-in was off: the
 		// child's ceiling lacks agent.identity_token even after the hub
 		// turns the opt-in on.
-		frozen, err := off.agentRowEffectCeiling(ctx, parent)
+		frozen, err := off.AgentRowEffectCeiling(ctx, parent)
 		require.NoError(t, err)
 		assert.NotContains(t, frozen.PermissionIDs, permissionAgentIdentityToken)
-		assert.NotContains(t, filterScopes(on.mintCandidateScopes(child), frozen, ScopeCeilings{}), ScopeIdentityToken)
+		assert.NotContains(t, filterScopes(on.MintCandidateScopes(child), frozen, ScopeCeilings{}), ScopeIdentityToken)
 	})
 
 	t.Run("bounded user-token hop without the permission", func(t *testing.T) {
 		uatChild := f.agent(t, "idtok-deleg-uat", AgentRoleBaseline)
 		coverage := agentScopeCoverage(ScopesForRole(AgentRoleBaseline))
 		f.edge(t, store.DelegationPrincipalUser, f.userID, uatChild.ID, boundedCeiling(coverage...), provSession)
-		scopes, err := on.ceilingFilteredAgentScopes(ctx, uatChild, on.mintCandidateScopes(uatChild))
+		scopes, err := on.CeilingFilteredAgentScopes(ctx, uatChild, on.MintCandidateScopes(uatChild))
 		require.NoError(t, err)
 		assert.NotContains(t, scopes, ScopeIdentityToken)
 	})

@@ -46,6 +46,7 @@ import (
 	"testing"
 	"time"
 
+	authz2 "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -230,7 +231,7 @@ func runBatchLegIfApplicable(t *testing.T, s store.Store, identity Identity, tup
 		return
 	}
 	resourceType := tuples[0].resource.Type
-	actions, ok := ResourceActions[resourceType]
+	actions, ok := authz2.ResourceActions[resourceType]
 	if !ok {
 		return
 	}
@@ -456,7 +457,7 @@ func TestParity_StoreCallCounts_ComputeCapabilitiesBatch(t *testing.T) {
 			plainStore := newMemoTestStore(s)
 			plainAuthz, _ := newRecordingAuthz(plainStore)
 			plainAuthz.ComputeCapabilitiesBatch(maskAllAuthzMemo(ctx), f.user, resources, "agent")
-			k := len(ResourceActions["agent"])
+			k := len(authz2.ResourceActions["agent"])
 			require.Equal(t, 8, k, "test assumes 8 agent resource actions; ResourceActions[\"agent\"] changed")
 			// Without the memo, each action the kernel denies also reaches the
 			// owner/ancestor candidates, whose project-access check
@@ -514,7 +515,7 @@ func TestParity_P4_ProjectAdmin(t *testing.T) {
 	}
 	assert.True(t, sawAllow, "H2: at least one action must be allowed for a project admin")
 	assert.True(t, sawDeny, "H2: at least one action must still be gated by something beyond the role binding")
-	assert.Equal(t, len(ResourceActions["agent"]), refStore.countOf("GetEffectiveGroups"), "sanity: every tuple reached step 2 (no zero-load short-circuit)")
+	assert.Equal(t, len(authz2.ResourceActions["agent"]), refStore.countOf("GetEffectiveGroups"), "sanity: every tuple reached step 2 (no zero-load short-circuit)")
 }
 
 // TestParity_U1_ScopedUATAgentReadOnly is row U1: a UAT scoped to
@@ -538,7 +539,7 @@ func TestParity_U1_ScopedUATAgentReadOnly(t *testing.T) {
 	// branches, not just one.
 	var sawAllow, sawCeilingDeny bool
 	for i, d := range refDecisions {
-		if ResourceActions["agent"][i] == ActionRead {
+		if authz2.ResourceActions["agent"][i] == ActionRead {
 			assert.True(t, d.Allowed, "agent:read must be allowed under its own ceiling selector: reason=%q", d.Reason)
 			sawAllow = true
 		} else if !d.Allowed {
@@ -1050,8 +1051,8 @@ func TestParity_E6_CancellationBothVariants(t *testing.T) {
 // the parent project.
 func agentScopeTuples(projectID string) []rawTuple {
 	scopeRes := Resource{Type: "agent", ParentType: "project", ParentID: projectID}
-	out := make([]rawTuple, 0, len(ScopeActions["agent"]))
-	for _, a := range ScopeActions["agent"] {
+	out := make([]rawTuple, 0, len(authz2.ScopeActions["agent"]))
+	for _, a := range authz2.ScopeActions["agent"] {
 		out = append(out, rawTuple{scopeRes, a})
 	}
 	return out
@@ -1916,7 +1917,7 @@ func TestParity_E6b_DoneCtxEdgesBypass_RequiredGate(t *testing.T) {
 
 				var primeCause DenyCause
 				liveCtx := maskAuthzInputs(contextWithDelegationCeilingCache(mctx))
-				_, _, primeErr := authz1.checkDelegationCeiling(liveCtx, req, permissionID, f.agentID, nil, &primeCause)
+				_, _, primeErr := authz1.CheckDelegationCeiling(liveCtx, req, permissionID, f.agentID, nil, &primeCause)
 				require.NoError(t, primeErr, "priming call on a live ctx must succeed")
 				require.Equal(t, 1, run1Store.countOf("GetDelegationEdgesForDelegate"), "priming call must populate the edges memo")
 
@@ -1924,7 +1925,7 @@ func TestParity_E6b_DoneCtxEdgesBypass_RequiredGate(t *testing.T) {
 				cancel()
 				var cause1 DenyCause
 				doneCtx := maskAuthzInputs(contextWithDelegationCeilingCache(cctx))
-				allowed1, reason1, err1 := authz1.checkDelegationCeiling(doneCtx, req, permissionID, f.agentID, nil, &cause1)
+				allowed1, reason1, err1 := authz1.CheckDelegationCeiling(doneCtx, req, permissionID, f.agentID, nil, &cause1)
 
 				// Non-vacuity, load-bearing: the second call must still
 				// reach the store on the done ctx.
@@ -1938,7 +1939,7 @@ func TestParity_E6b_DoneCtxEdgesBypass_RequiredGate(t *testing.T) {
 				cctx2, cancel2 := context.WithCancel(context.Background())
 				cancel2()
 				var cause2 DenyCause
-				allowed2, reason2, err2 := authz2.checkDelegationCeiling(maskAuthzInputs(contextWithDelegationCeilingCache(cctx2)), req, permissionID, f.agentID, nil, &cause2)
+				allowed2, reason2, err2 := authz2.CheckDelegationCeiling(maskAuthzInputs(contextWithDelegationCeilingCache(cctx2)), req, permissionID, f.agentID, nil, &cause2)
 
 				assert.Equal(t, allowed1, allowed2, "Allowed must match")
 				assert.Equal(t, reason1, reason2, "Reason must match")
@@ -2271,7 +2272,7 @@ func TestParity_X1_TwoPrincipalsInterleaved(t *testing.T) {
 	authz, _ := newRecordingAuthz(newMemoTestStore(s))
 	// Interleave: p1 action, p2 action, p1 action, p2 action...
 	var p1Decisions, p2Decisions []Decision
-	for _, a := range ResourceActions["agent"] {
+	for _, a := range authz2.ResourceActions["agent"] {
 		p1Decisions = append(p1Decisions, authz.CheckAccess(ctx, p1.user, p1.agentRes, a))
 		p2Decisions = append(p2Decisions, authz.CheckAccess(ctx, p2.user, p2.agentRes, a))
 	}
@@ -2279,13 +2280,13 @@ func TestParity_X1_TwoPrincipalsInterleaved(t *testing.T) {
 	// No leakage: re-run each principal alone on a fresh memo and compare.
 	freshCtx1 := withAuthzInputMemo(context.Background())
 	authzFresh1, _ := newRecordingAuthz(newMemoTestStore(s))
-	for i, a := range ResourceActions["agent"] {
+	for i, a := range authz2.ResourceActions["agent"] {
 		d := authzFresh1.CheckAccess(freshCtx1, p1.user, p1.agentRes, a)
 		assertDecisionsEqual(t, d, p1Decisions[i], "p1 tuple %d must be unaffected by interleaving with p2", i)
 	}
 	freshCtx2 := withAuthzInputMemo(context.Background())
 	authzFresh2, _ := newRecordingAuthz(newMemoTestStore(s))
-	for i, a := range ResourceActions["agent"] {
+	for i, a := range authz2.ResourceActions["agent"] {
 		d := authzFresh2.CheckAccess(freshCtx2, p2.user, p2.agentRes, a)
 		assertDecisionsEqual(t, d, p2Decisions[i], "p2 tuple %d must be unaffected by interleaving with p1", i)
 	}
@@ -2427,7 +2428,7 @@ func TestParity_X3_Immutability(t *testing.T) {
 
 	// Decision 1 (agent resource): a miss handle. Capture ITS OWN RoleDefs()
 	// return value too (the miss path was previously unchecked).
-	in0 := authz.inputsFor(ctx, f.agent)
+	in0 := authz.InputsFor(ctx, f.agent)
 	_, err = in0.Principals()
 	require.NoError(t, err)
 	_, err = in0.Bindings()
@@ -2438,7 +2439,7 @@ func TestParity_X3_Immutability(t *testing.T) {
 	memo := authzInputMemoFromContext(ctx)
 	require.NotNil(t, memo)
 	key := newPrincipalKey("agent", f.agentID)
-	entry := memo.entryFor(key)
+	entry := memo.EntryFor(key)
 	storedRoleDefs, roleDefsOK := entry.RoleDefs()
 	require.True(t, roleDefsOK)
 	require.NotEmpty(t, storedRoleDefs, "the fixture must produce a non-empty stored roleDefs map (via x3-real-role above), or the mutation checks below are vacuous on an empty map")
@@ -2460,7 +2461,7 @@ func TestParity_X3_Immutability(t *testing.T) {
 	assert.Equal(t, before0, len(storedRoleDefs), "the MISS path's RoleDefs() must also return a clone; mutating it must not affect the stored map")
 
 	// Decision 2 (conceptually): a hit handle reads the same entry.
-	in1 := authz.inputsFor(ctx, f.agent)
+	in1 := authz.InputsFor(ctx, f.agent)
 	_, err = in1.Principals()
 	require.NoError(t, err)
 	_, err = in1.Bindings()
@@ -2681,8 +2682,8 @@ func TestParity_X3_Immutability(t *testing.T) {
 
 // resourceTypeTuples builds one tuple per ResourceActions[res.Type].
 func resourceTypeTuples(res Resource) []rawTuple {
-	out := make([]rawTuple, 0, len(ResourceActions[res.Type]))
-	for _, a := range ResourceActions[res.Type] {
+	out := make([]rawTuple, 0, len(authz2.ResourceActions[res.Type]))
+	for _, a := range authz2.ResourceActions[res.Type] {
 		out = append(out, rawTuple{res, a})
 	}
 	return out
@@ -2922,7 +2923,7 @@ func TestParity_X2_ConcurrentRequestsIsolated(t *testing.T) {
 		defer wg.Done()
 		ctx := withAuthzInputMemo(context.Background())
 		for i := 0; i < 20; i++ {
-			for _, a := range ResourceActions["agent"] {
+			for _, a := range authz2.ResourceActions["agent"] {
 				authz.CheckAccess(ctx, f.user, f.agentRes, a)
 			}
 		}
@@ -2951,7 +2952,7 @@ func TestParity_X2b_ConcurrentGoroutinesOneMemo(t *testing.T) {
 	want := make(map[string]Decision)
 	keyFor := func(fi int, action Action) string { return fmt.Sprintf("%d/%s", fi, action) }
 	for fi, f := range principals {
-		for _, a := range ResourceActions["agent"] {
+		for _, a := range authz2.ResourceActions["agent"] {
 			want[keyFor(fi, a)] = refAuthz.CheckAccess(refCtx, f.user, f.agentRes, a)
 		}
 	}
@@ -2963,7 +2964,7 @@ func TestParity_X2b_ConcurrentGoroutinesOneMemo(t *testing.T) {
 	var wg sync.WaitGroup
 	for fi, f := range principals {
 		fi, f := fi, f
-		for _, a := range ResourceActions["agent"] {
+		for _, a := range authz2.ResourceActions["agent"] {
 			a := a
 			wg.Add(1)
 			go func() {
@@ -3042,8 +3043,8 @@ func TestParity_X2c_DeterministicLostRace(t *testing.T) {
 			authz := NewAuthzService(bs, slog.Default())
 			mctx := withAuthzInputMemo(context.Background())
 
-			hA := authz.inputsFor(mctx, f.user)
-			hB := authz.inputsFor(mctx, f.user)
+			hA := authz.InputsFor(mctx, f.user)
+			hB := authz.InputsFor(mctx, f.user)
 
 			var hBDone = make(chan struct{})
 			go func() {
@@ -3077,7 +3078,7 @@ func TestParity_X2c_DeterministicLostRace(t *testing.T) {
 
 			memo := authzInputMemoFromContext(mctx)
 			key := newPrincipalKey("user", f.userID)
-			entry := memo.entryFor(key)
+			entry := memo.EntryFor(key)
 			entryRefs, refsOK := entry.Refs()
 			require.True(t, refsOK)
 			// The entry must hold A's refs (the real group), not B's.
@@ -3304,7 +3305,7 @@ func TestParity_U2_ScopedAndUnscopedSameUserNoLeakage(t *testing.T) {
 	candStore := newMemoTestStore(s)
 	candAuthz, _ := newRecordingAuthz(candStore)
 	mctx := withAuthzInputMemo(context.Background())
-	actions := ResourceActions["agent"]
+	actions := authz2.ResourceActions["agent"]
 	var candUnscoped, candScoped []Decision
 	for _, a := range actions {
 		candUnscoped = append(candUnscoped, candAuthz.CheckAccess(mctx, f.user, f.agentRes, a))
@@ -3528,7 +3529,7 @@ func TestParity_R3_RelationshipGrantRestrictedByUATScope(t *testing.T) {
 func runBatchParity(t *testing.T, s store.Store, identity Identity, resourceType string, res Resource) (refActions []string, refAllowed []bool) {
 	t.Helper()
 	ctx := context.Background()
-	wantDecisions := len(ResourceActions[resourceType]) + 1 // the batch, plus AuthorizeReadBatch's one read decision
+	wantDecisions := len(authz2.ResourceActions[resourceType]) + 1 // the batch, plus AuthorizeReadBatch's one read decision
 
 	refStore := newMemoTestStore(s)
 	refAuthz, refEmit := newRecordingAuthz(refStore)
@@ -3706,7 +3707,7 @@ func TestParity_BrokerOnBehalfOf_SharesMemoEntryWithPlainUser(t *testing.T) {
 		}
 	}
 
-	actions := ResourceActions["agent"]
+	actions := authz2.ResourceActions["agent"]
 
 	refStore := newMemoTestStore(s)
 	refAuthz, _ := newRecordingAuthz(refStore)

@@ -409,7 +409,7 @@ func (s *Server) authorizeChatConversation(ctx context.Context, user UserIdentit
 		if decision.DeniedBy == DeniedByDelegationCeiling {
 			logAttrs = append(logAttrs, "denied_by", string(DeniedByDelegationCeiling))
 		}
-		if cause := decision.adoptionDetailsCause(); cause != "" {
+		if cause := decision.AdoptionDetailsCause(); cause != "" {
 			logAttrs = append(logAttrs, "ceiling_cause", cause)
 		}
 		slog.InfoContext(ctx, "chat send refused as not found", logAttrs...)

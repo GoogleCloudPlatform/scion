@@ -847,7 +847,7 @@ func TestEnforceUATConstraints_NewResourceTypes(t *testing.T) {
 			scoped := makeScopedIdentity(testUserID, projectID, []string{tc.scope})
 			permissionID, err := resolveResourcePermission(tc.resource.Type, tc.action)
 			require.NoError(t, err)
-			result := authz.enforceUATConstraints(ctx, principal, scoped, tc.resource, tc.action, permissionID)
+			result := authz.EnforceUATConstraints(ctx, principal, scoped, tc.resource, tc.action, permissionID)
 			if !projectBoundaryEligible(permissionID) {
 				// The permission is not eligible for this token boundary.
 				require.NotNil(t, result, "a project token must not use %s", permissionID)
@@ -862,7 +862,7 @@ func TestEnforceUATConstraints_NewResourceTypes(t *testing.T) {
 			scoped := makeScopedIdentity(testUserID, projectID, []string{"unrelated:scope"})
 			permissionID, err := resolveResourcePermission(tc.resource.Type, tc.action)
 			require.NoError(t, err)
-			result := authz.enforceUATConstraints(ctx, principal, scoped, tc.resource, tc.action, permissionID)
+			result := authz.EnforceUATConstraints(ctx, principal, scoped, tc.resource, tc.action, permissionID)
 			require.NotNil(t, result, "enforceUATConstraints should deny when scope %s is absent", tc.scope)
 			assert.False(t, result.Allowed)
 			assert.Contains(t, result.Reason, "token does not have scope")
@@ -883,7 +883,7 @@ func TestEnforceUATConstraints_BrokerHubLevel(t *testing.T) {
 
 	scoped := makeScopedIdentity("test-constraint-user", "some-project", []string{"broker:read"})
 	resource := brokerResource(&store.RuntimeBroker{ID: "broker-hub-1"})
-	result := authz.enforceUATConstraints(ctx, principal, scoped, resource, ActionRead, "broker.read")
+	result := authz.EnforceUATConstraints(ctx, principal, scoped, resource, ActionRead, "broker.read")
 
 	// Broker resources are hub-level (no parent project), so UATs should deny them.
 	require.NotNil(t, result, "broker resources are hub-level; UATs should deny them")
@@ -921,7 +921,7 @@ func TestDecide_TypedNilScopedUserIdentityDenied(t *testing.T) {
 
 	var direct *Decision
 	require.NotPanics(t, func() {
-		direct = authz.enforceUATConstraints(ctx, req.Principal, scoped, req.Resource, req.Action, "agent.read")
+		direct = authz.EnforceUATConstraints(ctx, req.Principal, scoped, req.Resource, req.Action, "agent.read")
 	}, "enforceUATConstraints must deny a typed-nil *ScopedUserIdentity, not panic")
 	require.NotNil(t, direct, "a typed-nil identity must be denied by the step-1 UAT gate")
 	assert.False(t, direct.Allowed)
@@ -941,7 +941,7 @@ func TestEnforceUATConstraints_UserHubLevel(t *testing.T) {
 
 	scoped := makeScopedIdentity("test-constraint-user", "some-project", []string{"user:read"})
 	resource := userResource(&store.User{ID: "user-hub-1"})
-	result := authz.enforceUATConstraints(ctx, principal, scoped, resource, ActionRead, "user.read")
+	result := authz.EnforceUATConstraints(ctx, principal, scoped, resource, ActionRead, "user.read")
 
 	require.NotNil(t, result, "user resources are hub-level; UATs should deny them")
 	assert.False(t, result.Allowed)
@@ -979,7 +979,7 @@ func TestEnforceUATConstraints_GCPServiceAccountHubLevel(t *testing.T) {
 	} {
 		t.Run(action.name, func(t *testing.T) {
 			scoped := makeScopedIdentity("test-constraint-user", "some-project", []string{action.scope})
-			result := authz.enforceUATConstraints(ctx, principal, scoped, hubSA, action.action, action.permissionID)
+			result := authz.EnforceUATConstraints(ctx, principal, scoped, hubSA, action.action, action.permissionID)
 
 			require.NotNil(t, result, "hub-scoped gcp_service_account must be denied for UATs (action=%s)", action.name)
 			assert.False(t, result.Allowed)

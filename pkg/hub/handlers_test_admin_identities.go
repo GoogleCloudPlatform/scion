@@ -225,7 +225,7 @@ func (s *Server) kindForPrincipal(ctx context.Context, userID string) (principal
 	if s.store == nil {
 		return principalKind{}, errors.New("kind lookup: no store")
 	}
-	return kindForPrincipalVia(ctx, s.store, s.authzService.kindCache(), userID)
+	return kindForPrincipalVia(ctx, s.store, s.authzService.KindCache(), userID)
 }
 
 // testAdminRowRejection is the admin-kind half of the JWT row block, run
@@ -250,7 +250,7 @@ func testAdminRowRejection(ctx context.Context, kindFn func(context.Context, str
 	if err != nil {
 		return principalKind{}, "", err
 	}
-	if !k.isTestAdmin() {
+	if !k.IsTestAdmin() {
 		return k, "", nil
 	}
 	switch {
@@ -563,7 +563,7 @@ func (s *Server) testAdminIssuer(w http.ResponseWriter, r *http.Request, spec te
 		if err != nil || k.Found {
 			return deny(user, "offline delegation grantor id names a user", testAdminReasonCallerNotHuman)
 		}
-	case err != nil || !k.isHuman():
+	case err != nil || !k.IsHuman():
 		return deny(user, "caller is not a human user", testAdminReasonCallerNotHuman)
 	}
 	decision := s.authzService.Decide(ctx, AuthzRequest{
@@ -630,7 +630,7 @@ func (s *Server) canIssueTestAdmin(ctx context.Context, userID, permission strin
 		return fmt.Errorf("%w: %v", errTestAdminIssuerNotLive, err)
 	}
 	k, err := classifyUserKind(u)
-	if err != nil || !k.isHuman() {
+	if err != nil || !k.IsHuman() {
 		return fmt.Errorf("%w: not a human user", errTestAdminIssuerNotLive)
 	}
 	if !userAccountActive(u) || u.Role != store.UserRoleAdmin {
@@ -639,7 +639,7 @@ func (s *Server) canIssueTestAdmin(ctx context.Context, userID, permission strin
 	if !s.authzService.IsSystemAdmin(ctx, userID) {
 		return fmt.Errorf("%w: no active super-admin binding", errTestAdminIssuerNotLive)
 	}
-	perms, err := s.authzService.getEffectivePermissions(ctx, store.RoleBindingPrincipalUser, userID, "", "")
+	perms, err := s.authzService.GetEffectivePermissions(ctx, store.RoleBindingPrincipalUser, userID, "", "")
 	if err != nil {
 		return fmt.Errorf("%w: %v", errTestAdminIssuerNotLive, err)
 	}
@@ -677,11 +677,11 @@ func (s *Server) recheckTestAdminDelegationGrantor(ctx context.Context, tx store
 	}
 	// Reads through tx only (no request memo from the outer store).
 	ctx = maskAuthzInputs(ctx)
-	k, err := az.kindForPrincipal(ctx, grantorID)
+	k, err := az.KindForPrincipal(ctx, grantorID)
 	if err != nil {
 		return fmt.Errorf("%w: %v", errTestAdminIssuerNotLive, err)
 	}
-	if !k.isHuman() {
+	if !k.IsHuman() {
 		return fmt.Errorf("%w: not a human user", errTestAdminIssuerNotLive)
 	}
 	u, err := tx.GetUser(ctx, grantorID)
@@ -697,7 +697,7 @@ func (s *Server) recheckTestAdminDelegationGrantor(ctx context.Context, tx store
 	if !az.IsSystemAdmin(ctx, grantorID) {
 		return fmt.Errorf("%w: no active super-admin binding", errTestAdminIssuerNotLive)
 	}
-	perms, err := az.getEffectivePermissions(ctx, store.RoleBindingPrincipalUser, grantorID, "", "")
+	perms, err := az.GetEffectivePermissions(ctx, store.RoleBindingPrincipalUser, grantorID, "", "")
 	if err != nil {
 		return fmt.Errorf("%w: %v", errTestAdminIssuerNotLive, err)
 	}
@@ -1077,7 +1077,7 @@ func (s *Server) handleRevokeAllTestAdminIdentities(w http.ResponseWriter, r *ht
 		return
 	}
 	k, err := s.kindForPrincipal(ctx, actor.ID())
-	if err != nil || !k.isHuman() {
+	if err != nil || !k.IsHuman() {
 		logAuthzDenial(r, actor, Resource{Type: permissions.ResourceTestIdentity}, Action("revoke"), "caller is not a human user")
 		writeError(w, http.StatusForbidden, ErrCodeForbidden, "revoke-all requires a human super-admin session",
 			map[string]interface{}{"reason": testAdminReasonCallerNotHuman})

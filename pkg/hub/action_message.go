@@ -25,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -333,7 +334,7 @@ func (s *Server) revalidateHeldScheduledMessageAuthority(
 					return false, fmt.Errorf("scheduled author lookup: %w", gerr)
 				}
 				if creator != nil {
-					if serr := s.agentStanding(ctx, creator.ID); serr != nil && !errors.Is(serr, errAgentNotInStanding) {
+					if serr := s.agentStanding(ctx, creator.ID); serr != nil && !errors.Is(serr, authz.ErrAgentNotInStanding) {
 						return false, fmt.Errorf("scheduled author standing lookup: %w", serr)
 					}
 				}

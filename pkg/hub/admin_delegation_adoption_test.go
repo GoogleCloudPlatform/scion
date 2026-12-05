@@ -525,7 +525,7 @@ func TestDelegationAdoptionRequiresInteractiveOrDevCredential(t *testing.T) {
 	admin := adoptionAdmin(t, f.store, "adopt-cred-admin")
 	ensureDevUserRecord(t, f.store)
 	devAgent := f.seedLegacyAgent(t, "adopt-cred-dev", nil, AgentRoleFull)
-	require.True(t, f.srv.authzService.devLocalAuthorityEnabled())
+	require.True(t, f.srv.authzService.DevLocalAuthorityEnabled())
 
 	adminUser := authUser(admin)
 	devUser := NewDevUser(DevUserConfig{Username: "dev", DisplayName: "Dev", Email: "dev@adopt.test"})

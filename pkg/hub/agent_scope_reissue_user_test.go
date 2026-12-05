@@ -196,7 +196,7 @@ func TestScopeReissue_UserDelegatorFailClosed(t *testing.T) {
 // while local development authority is enabled.
 func TestScopeReissue_DevLocalRooted(t *testing.T) {
 	f := newUserReissueFixture(t, "rsu-dev")
-	require.True(t, f.srv.authzService.devLocalAuthorityEnabled(), "test server enables dev auth")
+	require.True(t, f.srv.authzService.DevLocalAuthorityEnabled(), "test server enables dev auth")
 	a := f.agent(t, "rsu-dev-agent", AgentRoleFull, state.PhaseRunning)
 	f.edge(t, store.DelegationPrincipalUser, DevUserID, a.ID, store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, store.AuthorityProvenance{
 		ProvenanceVersion: 1, SourcePrincipalKind: store.DelegationPrincipalUser,

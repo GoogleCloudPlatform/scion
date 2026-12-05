@@ -39,6 +39,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/filterquery/schemas"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/hostedguard"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/labels"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
@@ -784,7 +785,7 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 	scopeResult, err := s.authzService.ResolveListScopes(ctx, identity, "agent.list")
 	scopeDone()
 	if err != nil {
-		if errors.Is(err, errUnresolvablePrincipalScope) {
+		if errors.Is(err, authz.ErrUnresolvablePrincipalScope) {
 			// ptone/scion#3441: a principal whose ID cannot be resolved in the
 			// local store (e.g. a federated user/agent with an "issuer:subject"
 			// ID) holds no local grants and cannot read any row. Fail closed
@@ -2065,7 +2066,7 @@ func (s *Server) applyCreateEffectCeiling(
 	identity := GetIdentityFromContext(ctx)
 	resource := Resource{Type: "agent", ParentType: "project", ParentID: projectID}
 
-	ceiling, prov, err := s.authzService.sourceEffectCeiling(ctx, identity)
+	ceiling, prov, err := s.authzService.SourceEffectCeiling(ctx, identity)
 	if err != nil {
 		cause, structural := ceilingDenyCauseForError(err)
 		if !structural {
@@ -4561,7 +4562,7 @@ func (s *Server) envGatherStoredScope(ctx context.Context, envFilters []store.En
 			if skipAsNeeded && v.InjectionMode == store.InjectionModeAsNeeded {
 				continue
 			}
-			if filter.Scope == store.ScopeUser && !ownerRows.allowsRow(ctx, v.AllowProgeny, envRowOwner(filter, v)) {
+			if filter.Scope == store.ScopeUser && !ownerRows.AllowsRow(ctx, v.AllowProgeny, envRowOwner(filter, v)) {
 				continue
 			}
 			return envScopeSourceLabel(filter.Scope), true
@@ -4583,7 +4584,7 @@ func (s *Server) envGatherUserSecretStored(ctx context.Context, agent *store.Age
 		return false
 	}
 	for _, m := range metas {
-		if ownerRows.allowsSecretRow(ctx, m.AllowProgeny, ownerRowScope(m.ScopeID, agent.OwnerID)) {
+		if ownerRows.AllowsSecretRow(ctx, m.AllowProgeny, ownerRowScope(m.ScopeID, agent.OwnerID)) {
 			return true
 		}
 	}
@@ -5551,7 +5552,7 @@ func (s *Server) agentEditAccessFor(ctx context.Context, identity Identity, agen
 	// credential scopes must cover the role. A lookup error counts as not
 	// allowed. The role actually requested is checked again, with the
 	// rest of the authority rules, when the reincarnation is asked for.
-	ceiling, prov, err := s.authzService.sourceEffectCeiling(ctx, identity)
+	ceiling, prov, err := s.authzService.SourceEffectCeiling(ctx, identity)
 	if err != nil {
 		return access
 	}

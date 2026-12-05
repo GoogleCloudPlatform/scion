@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -215,7 +216,7 @@ func (s *Server) recordAgentDelegationDeny(ctx context.Context, permissionID str
 		AlwaysAudit:     true,
 		AgentDelegation: &AgentDelegationAttribution{AgentDelegationCode: code},
 	}, request, principal, credential, auditPermissionID(request))
-	a.emitDecisionAudit(ctx, request, d)
+	a.EmitDecisionAudit(ctx, request, d)
 }
 
 // handleCreateAgentDelegation issues an agent delegation grant
@@ -282,7 +283,7 @@ func (s *Server) handleCreateAgentDelegation(w http.ResponseWriter, r *http.Requ
 	}
 	agentRes = agentResource(agent)
 	if err := s.agentStanding(ctx, agent.ID); err != nil {
-		if !errors.Is(err, errAgentNotInStanding) {
+		if !errors.Is(err, authz.ErrAgentNotInStanding) {
 			InternalError(w)
 			return
 		}
@@ -596,7 +597,7 @@ func (s *Server) handleExchangeAgentDelegation(w http.ResponseWriter, r *http.Re
 	}
 	agentRes = agentResource(agent)
 	if err := s.agentStanding(ctx, agent.ID); err != nil {
-		if !errors.Is(err, errAgentNotInStanding) {
+		if !errors.Is(err, authz.ErrAgentNotInStanding) {
 			InternalError(w)
 			return
 		}

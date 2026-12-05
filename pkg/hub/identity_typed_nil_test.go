@@ -88,7 +88,7 @@ func TestGetIdentityFromContext_TypedNilTreatedAsMissing(t *testing.T) {
 				stored = (*peerAgentIdentity)(nil)
 			case "explainAgentIdentity":
 				stored = (*explainAgentIdentity)(nil)
-			case "hubDeliveryIdentity":
+			case "HubDeliveryIdentity":
 				stored = (*hubDeliveryIdentity)(nil)
 			case "DelegatedAgentIdentity":
 				stored = (*DelegatedAgentIdentity)(nil)

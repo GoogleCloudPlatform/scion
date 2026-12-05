@@ -195,12 +195,12 @@ func TestOnDemandSecret_P2_DeliveryCensusExcludesOnDemand(t *testing.T) {
 		AllowProgeny: true, CreatedBy: f.creator.ID,
 	}))
 
-	names := f.srv.authzService.ownerUnsharedRowNames(ctx, f.creator.ID)
+	names := f.srv.authzService.OwnerUnsharedRowNames(ctx, f.creator.ID)
 	require.NoError(t, names.Err())
 	assert.Equal(t, []string{"DELIVERABLE_UNSHARED"}, names.Secrets())
 	assert.Equal(t, []string{"DELIVERABLE_SHARED"}, names.SharedSecrets())
 
-	facts := f.srv.authzService.launchDeliveryUATFacts(ctx, parent)
+	facts := f.srv.authzService.LaunchDeliveryUATFacts(ctx, parent)
 	require.NotNil(t, facts)
 	assert.Equal(t, 1, facts.OwnerSharedRows, "launchDeliveryUATFacts must count only deliverable shared rows")
 }

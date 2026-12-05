@@ -1395,7 +1395,7 @@ func TestTestAdminPolicy_ProjectRolesStayGrantable(t *testing.T) {
 			{"project-admin role named with a system scope", GrantDescriptor{Type: GrantTypeRoleBinding, RoleDefinitionID: adminRD, ScopeType: store.RoleScopeSystem}, false},
 			{"system role holding the four named with a project scope", GrantDescriptor{Type: GrantTypeRoleBinding, RoleDefinitionID: sysRole.ID, ScopeType: store.RoleScopeProject, ScopeID: projectID}, false},
 		} {
-			refusal := srv.authzService.refuseTestAdminDeniedGrant(ctx, id, tc.grant)
+			refusal := srv.authzService.RefuseTestAdminDeniedGrant(ctx, id, tc.grant)
 			if tc.allow {
 				assert.Nil(t, refusal, "%s %s", who, tc.name)
 				continue
@@ -1551,7 +1551,7 @@ func TestTestAdminPolicy_GroupWithProjectRoleRefused(t *testing.T) {
 		u := taUser(t, s, "tsa-gpr-user-"+who, store.SystemRoleHubMember)
 		rec := doRequestWithToken(t, srv, k.AccessToken, http.MethodPost, path, map[string]any{"memberType": "user", "memberId": u.ID, "role": "member"})
 		assert.Equal(t, http.StatusForbidden, rec.Code, "%s adds a member to a group holding project-admin: %s", who, rec.Body.String())
-		d := srv.authzService.refuseTestAdminDeniedGrant(ctx, tsaIdentity(t, s, k.Identity.ID), GrantDescriptor{Type: GrantTypeGroupMembership,
+		d := srv.authzService.RefuseTestAdminDeniedGrant(ctx, tsaIdentity(t, s, k.Identity.ID), GrantDescriptor{Type: GrantTypeGroupMembership,
 			GroupID: group.ID, GranteeType: "user", GranteeID: u.ID})
 		if assert.NotNil(t, d, who) {
 			assert.Equal(t, DeniedByTestAdminPolicy, d.DeniedBy, "%s: %s", who, d.Reason)
@@ -1602,7 +1602,7 @@ func TestTestAdminPolicy_VisitorBindingRefused(t *testing.T) {
 		assert.GreaterOrEqual(t, rec.Code, 400, "%s binds project-visitor: %s", who, rec.Body.String())
 		assert.False(t, hasVisitor(u.ID), "%s created no visitor binding", who)
 		// The test-admin policy admits the visitor role's permissions.
-		refusal := srv.authzService.refuseTestAdminDeniedGrant(ctx, tsaIdentity(t, s, k.Identity.ID), GrantDescriptor{Type: GrantTypeRoleBinding,
+		refusal := srv.authzService.RefuseTestAdminDeniedGrant(ctx, tsaIdentity(t, s, k.Identity.ID), GrantDescriptor{Type: GrantTypeRoleBinding,
 			RoleDefinitionID: visitorRD.ID, ScopeType: store.RoleScopeProject, ScopeID: projectID})
 		assert.Nil(t, refusal, "%s: the visitor role holds no deny-classified permission", who)
 	}
@@ -1938,7 +1938,7 @@ func TestTestAdminPolicy_GitHubCommentScopeAwareMatrix(t *testing.T) {
 	for who, k := range kinds {
 		id := tsaIdentity(t, s, k.Identity.ID)
 		for _, tc := range matrix {
-			refusal := srv.authzService.refuseTestAdminDeniedGrant(ctx, id, tc.grant)
+			refusal := srv.authzService.RefuseTestAdminDeniedGrant(ctx, id, tc.grant)
 			if tc.allow {
 				assert.Nil(t, refusal, "%s %s: expected allowed, got %+v", who, tc.name, refusal)
 			} else if assert.NotNil(t, refusal, "%s %s: expected denied", who, tc.name) {
@@ -1971,7 +1971,7 @@ func TestTestAdminPolicy_GitHubCommentScopeAwareMatrix(t *testing.T) {
 			synAuthz := newAuthzServiceWith(&failingGroupDelegationStore{Store: s, overrideBindings: bindings}, srv.authzService.Logger(), authzWiring{
 				TestAdminTier: TestAdminTierHooks{Enabled: func(string) bool { return true }, Now: time.Now},
 			})
-			refusal := synAuthz.refuseTestAdminDeniedGrant(ctx, id, GrantDescriptor{
+			refusal := synAuthz.RefuseTestAdminDeniedGrant(ctx, id, GrantDescriptor{
 				Type:    GrantTypeGroupMembership,
 				GroupID: gProjComment.ID,
 			})
@@ -1990,7 +1990,7 @@ func TestTestAdminPolicy_GitHubCommentScopeAwareMatrix(t *testing.T) {
 			faultAuthz := newAuthzServiceWith(fs, srv.authzService.Logger(), authzWiring{
 				TestAdminTier: TestAdminTierHooks{Enabled: func(string) bool { return true }, Now: time.Now},
 			})
-			refusal := faultAuthz.refuseTestAdminDeniedGrant(ctx, id, GrantDescriptor{
+			refusal := faultAuthz.RefuseTestAdminDeniedGrant(ctx, id, GrantDescriptor{
 				Type:    GrantTypeGroupMembership,
 				GroupID: gProjComment.ID,
 			})
@@ -2004,7 +2004,7 @@ func TestTestAdminPolicy_GitHubCommentScopeAwareMatrix(t *testing.T) {
 	// Human super-admin control: never refused by refuseTestAdminDeniedGrant.
 	humanID := tsaIdentity(t, s, issuer.ID)
 	for _, tc := range matrix {
-		assert.Nil(t, srv.authzService.refuseTestAdminDeniedGrant(ctx, humanID, tc.grant), "human control %s", tc.name)
+		assert.Nil(t, srv.authzService.RefuseTestAdminDeniedGrant(ctx, humanID, tc.grant), "human control %s", tc.name)
 	}
 }
 

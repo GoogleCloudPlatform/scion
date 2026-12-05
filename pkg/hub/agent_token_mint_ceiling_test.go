@@ -28,6 +28,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -63,7 +64,7 @@ func TestAllMintSitesUseCeiledHelper(t *testing.T) {
 	a := f.agent(t, "allsites-agent", AgentRoleFull, state.PhaseRunning)
 	ceiling := readonlyCoverageCeiling()
 	f.edge(t, store.DelegationPrincipalUser, f.userID, a.ID, ceiling, provSession)
-	want := filterScopes(f.srv.authzService.mintCandidateScopes(a), ceiling, ScopeCeilings{})
+	want := filterScopes(f.srv.authzService.MintCandidateScopes(a), ceiling, ScopeCeilings{})
 	require.NotEmpty(t, want)
 	require.Less(t, len(want), len(ScopesForRole(AgentRoleFull)), "the ceiling narrows the full scope set")
 
@@ -148,7 +149,7 @@ func TestDispatcherCreateMintDenialKeepsExistingCredential(t *testing.T) {
 	require.Nil(t, before.RevokedAt)
 
 	_, err := f.disp.DispatchAgentCreate(context.Background(), a)
-	require.ErrorIs(t, err, ErrProvenanceMissing)
+	require.ErrorIs(t, err, authz.ErrProvenanceMissing)
 	assert.False(t, f.client.createCalled, "no broker create")
 	assertIssueDeniedAudit(t, f.store, a.ID, mintSiteCreate, string(DenyCauseCeilingOrphaned))
 	assertCredentialUnrevoked(t, f.store, jti, before)
@@ -183,7 +184,7 @@ func TestDispatcherRestartAbortsOnMintError(t *testing.T) {
 	a := f.agent(t, "restart-orphan-agent", AgentRoleFull, state.PhaseRunning)
 
 	err := f.disp.DispatchAgentRestart(context.Background(), a)
-	require.ErrorIs(t, err, ErrProvenanceMissing)
+	require.ErrorIs(t, err, authz.ErrProvenanceMissing)
 	assert.False(t, f.client.restartCalled, "no broker request")
 	rec := httptest.NewRecorder()
 	require.True(t, writeAgentTokenIssueError(rec, err))
@@ -262,10 +263,10 @@ func TestBuildStartEnvMintSiteFromCaller(t *testing.T) {
 			assert.False(t, f.client.restartCalled, "no broker restart")
 			switch tc.site {
 			case mintSiteStart, mintSiteRestart:
-				require.ErrorIs(t, err, ErrProvenanceMissing)
+				require.ErrorIs(t, err, authz.ErrProvenanceMissing)
 				assertIssueDeniedAudit(t, f.store, a.ID, tc.site, string(DenyCauseCeilingOrphaned))
 			default:
-				assert.NotErrorIs(t, err, ErrProvenanceMissing)
+				assert.NotErrorIs(t, err, authz.ErrProvenanceMissing)
 				assert.Contains(t, err.Error(), "unsupported mint site")
 				assert.Empty(t, issueDeniedAudits(t, f.store, a.ID), "no mint attempted")
 			}
@@ -423,9 +424,9 @@ func TestMixedChainMintKeepsScopeWalkDeniesAtUse(t *testing.T) {
 	f.edge(t, store.DelegationPrincipalUser, f.userID, parent.ID, store.EffectCeiling{}, store.AuthorityProvenance{})
 	childCeiling := boundedCeiling("project.read", "gcp_service_account.assign", "agent.create")
 	f.edge(t, store.DelegationPrincipalAgent, parent.ID, child.ID, childCeiling, provAgent)
-	require.True(t, recordedProvenanceRequired["gcp_service_account.assign"])
+	require.True(t, authz.RecordedProvenanceRequired["gcp_service_account.assign"])
 
-	chain, err := f.srv.authzService.chainEffectCeiling(ctx, child)
+	chain, err := f.srv.authzService.ChainEffectCeiling(ctx, child)
 	require.NoError(t, err)
 	require.Equal(t, store.EffectCeilingBounded, chain.Ceiling.Kind)
 	require.Equal(t, 1, chain.UnrecordedHops)
@@ -449,7 +450,7 @@ func TestMixedChainMintKeepsScopeWalkDeniesAtUse(t *testing.T) {
 	identity := &agentIdentityWrapper{AgentTokenClaims: claims}
 	actx := contextWithIdentity(ctx, identity)
 	assertUnrecordedDeny(t, f.srv.authzService.CheckAccess(actx, identity, gcpServiceAccountResource(sa), ActionAssign))
-	require.False(t, recordedProvenanceRequired["agent.create"])
+	require.False(t, authz.RecordedProvenanceRequired["agent.create"])
 	create := f.srv.authzService.CheckAccess(actx, identity,
 		Resource{Type: "agent", ParentType: "project", ParentID: f.projectID}, ActionCreate)
 	assert.True(t, create.Allowed, "agent.create inside the bounded set: reason %q", create.Reason)
@@ -484,7 +485,7 @@ func TestDevLocalEdgeDeniedWhenDevAuthDisabled(t *testing.T) {
 	rec := httptest.NewRecorder()
 	require.True(t, writeAgentTokenIssueError(rec, err), "err %v", err)
 	assertCeilingDenied(t, rec)
-	assert.ErrorIs(t, err, errSourceNotAllowed)
+	assert.ErrorIs(t, err, authz.ErrSourceNotAllowed)
 	assert.False(t, f.client.startCalled)
 	assertIssueDeniedAudit(t, f.store, child.ID, mintSiteStart, string(DenyCauseCeilingSourceNotAllowed))
 
@@ -496,7 +497,7 @@ func TestDevLocalEdgeDeniedWhenDevAuthDisabled(t *testing.T) {
 	// The delegation walk for the child denies with the same cause.
 	var cause DenyCause
 	var allowed bool
-	allowed, _, err = f.srv.authzService.walkDelegationChainWithCause(context.Background(),
+	allowed, _, err = f.srv.authzService.WalkDelegationChainWithCause(context.Background(),
 		Resource{Type: "agent", ParentType: "project", ParentID: f.projectID}, ActionCreate, "agent.create",
 		child.ID, true, store.RoleScopeProject, f.projectID, nil, &cause)
 	require.NoError(t, err)
@@ -516,7 +517,7 @@ func TestDevLocalEdgeDeniedWhenDevUserInactive(t *testing.T) {
 		f.edge(t, store.DelegationPrincipalUser, f.userID, a.ID, ceilPrincip, provDevLocal)
 
 		err := f.disp.DispatchAgentStart(ctx, a, "", false)
-		require.ErrorIs(t, err, errSourceNotAllowed)
+		require.ErrorIs(t, err, authz.ErrSourceNotAllowed)
 		assert.False(t, f.client.startCalled)
 		assertIssueDeniedAudit(t, f.store, a.ID, mintSiteStart, string(DenyCauseCeilingSourceNotAllowed))
 		assertCeilingDenied(t, f.refresh(t, a, a.Ancestry))

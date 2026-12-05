@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
@@ -569,10 +570,10 @@ func TestLegacyDeliveryFallback_Scope(t *testing.T) {
 		DenyCauseCeilingProvenanceAmbiguous, DenyCauseCeilingSourceNotAllowed,
 		DenyCauseCeilingDelegatorLacksPermission, DenyCauseCeilingError, "",
 	} {
-		assert.False(t, legacyFallbackCauses[c], "cause %q must never take the fallback", c)
+		assert.False(t, authz.LegacyFallbackCauses[c], "cause %q must never take the fallback", c)
 	}
 	for _, p := range LaunchDeliveryCensusPermissionIDs() {
-		assert.True(t, uatIntrinsicPermissionSet[p], "%s is intrinsic to a token-recorded hop", p)
+		assert.True(t, authz.UatIntrinsicPermissionSet[p], "%s is intrinsic to a token-recorded hop", p)
 	}
 }
 
@@ -641,15 +642,15 @@ func TestDeliveryLogDedup_BoundedLRU(t *testing.T) {
 	d := newDeliveryLogDedup(3, time.Hour)
 	now := time.Date(2026, 10, 28, 4, 0, 0, 0, time.UTC)
 	for _, k := range []string{"a", "b", "c"} {
-		assert.True(t, d.first(k, now), k)
+		assert.True(t, d.First(k, now), k)
 	}
-	assert.False(t, d.first("b", now.Add(time.Minute)))
-	assert.True(t, d.first("d", now.Add(2*time.Minute)), "a fourth key is logged")
-	assert.True(t, d.first("a", now.Add(3*time.Minute)), "only the least recently logged key was evicted")
+	assert.False(t, d.First("b", now.Add(time.Minute)))
+	assert.True(t, d.First("d", now.Add(2*time.Minute)), "a fourth key is logged")
+	assert.True(t, d.First("a", now.Add(3*time.Minute)), "only the least recently logged key was evicted")
 	for _, k := range []string{"c", "d"} {
-		assert.False(t, d.first(k, now.Add(4*time.Minute)), "%s is still remembered", k)
+		assert.False(t, d.First(k, now.Add(4*time.Minute)), "%s is still remembered", k)
 	}
-	assert.True(t, d.first("d", now.Add(2*time.Minute+time.Hour)), "past the window a key logs again")
+	assert.True(t, d.First("d", now.Add(2*time.Minute+time.Hour)), "past the window a key logs again")
 	assert.LessOrEqual(t, d.OrderLen(), 3)
 	assert.Equal(t, d.OrderLen(), d.KeyCount())
 }
@@ -698,21 +699,21 @@ func TestLegacyDeliveryFallback_OnlyDeliverPermissions(t *testing.T) {
 	ctx := context.Background()
 	id := tid("lg-perm-bound")
 	hdAgent(t, f.store, id, f.projectAlpha.ID, []string{f.projectOwnerID})
-	h, err := f.authz.newLaunchDeliveryIdentity(ctx, id, true)
+	h, err := f.authz.NewLaunchDeliveryIdentity(ctx, id, true)
 	require.NoError(t, err)
-	ok := f.authz.hubDeliveryAdmissionOutcomeFor(ctx, h, "secret.deliver", id, nil)
+	ok := f.authz.HubDeliveryAdmissionOutcomeFor(ctx, h, "secret.deliver", id, nil)
 	assert.True(t, ok.OK(), "control: a deliver permission is served: %s", ok.Reason())
 	for _, p := range []string{"secret.use", "project.secret_read", "agent.create"} {
-		o := f.authz.hubDeliveryAdmissionOutcomeFor(ctx, h, p, id, nil)
+		o := f.authz.HubDeliveryAdmissionOutcomeFor(ctx, h, p, id, nil)
 		assert.False(t, o.OK(), "%s: %s", p, o.Reason())
 		assert.Empty(t, o.LegacyCohort(), p)
 	}
 
 	// The walk itself: with a legacy note, a non-deliver permission gets
 	// the strict result and no cohort is noted.
-	strictOK, strictReason, strictCause := f.authz.hubDeliveryChainWalk(ctx, id, f.projectAlpha.ID, "secret.use", nil)
+	strictOK, strictReason, strictCause := f.authz.HubDeliveryChainWalk(ctx, id, f.projectAlpha.ID, "secret.use", nil)
 	var note hubDeliveryLegacyNote
-	walkOK, walkReason, walkCause := f.authz.hubDeliveryWalk(ctx, id, f.projectAlpha.ID, "secret.use", nil, &note)
+	walkOK, walkReason, walkCause := f.authz.HubDeliveryWalk(ctx, id, f.projectAlpha.ID, "secret.use", nil, &note)
 	assert.False(t, walkOK)
 	assert.Equal(t, strictOK, walkOK)
 	assert.Equal(t, strictReason, walkReason)
@@ -720,7 +721,7 @@ func TestLegacyDeliveryFallback_OnlyDeliverPermissions(t *testing.T) {
 	assert.Equal(t, DenyCauseCeilingProvenanceMissing, walkCause)
 	assert.Empty(t, note.Cohort(), "no legacy hop is noted for a non-deliver permission")
 	var deliverNote hubDeliveryLegacyNote
-	deliverOK, _, _ := f.authz.hubDeliveryWalk(ctx, id, f.projectAlpha.ID, "secret.deliver", nil, &deliverNote)
+	deliverOK, _, _ := f.authz.HubDeliveryWalk(ctx, id, f.projectAlpha.ID, "secret.deliver", nil, &deliverNote)
 	assert.True(t, deliverOK, "control: the tolerant walk serves a deliver permission")
 	assert.Equal(t, legacyDeliveryCohortNoEdge, deliverNote.Cohort())
 }

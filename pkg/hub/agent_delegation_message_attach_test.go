@@ -669,7 +669,7 @@ func TestAgentDelegatedMessage_OnlyTheRouteTarget(t *testing.T) {
 		{"project target type", DelegatedRouteTarget{Type: "project", ID: b.ID}, b, false},
 		{"nil agent", DelegatedRouteTarget{Type: "agent", ID: b.ID}, nil, false},
 	} {
-		assert.Equal(t, tc.want, tc.target.namesAgent(tc.agent), tc.name)
+		assert.Equal(t, tc.want, tc.target.NamesAgent(tc.agent), tc.name)
 	}
 }
 

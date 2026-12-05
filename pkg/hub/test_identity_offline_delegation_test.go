@@ -1037,10 +1037,10 @@ func TestPrincipalStatusGate_OfflineExemptionSingleSite(t *testing.T) {
 			scan(decl, name+":<package level>")
 		}
 	}
-	assert.Equal(t, []string{"authz_principal_status.go:principalStatusGate"}, exemptRefs,
+	assert.Equal(t, []string{"internal/authz/authz_principal_status.go:principalStatusGate"}, exemptRefs,
 		"offlineGrantorStatusExempt has exactly one caller")
 	assert.ElementsMatch(t, []string{
-		"authz_offline_delegation.go:NewWorkloadDelegationState (keyed literal)",
-		"authz_offline_delegation.go:NewOfflineGateFacts (keyed literal)",
+		"internal/authz/authz_offline_delegation.go:NewWorkloadDelegationState (keyed literal)",
+		"internal/authz/authz_offline_delegation.go:NewOfflineGateFacts (keyed literal)",
 	}, gateAssigns, "offlineGatePassed and adminScope must be assigned only in their pinned constructors")
 }

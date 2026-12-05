@@ -23,6 +23,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/registry"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/relay"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	conduitv1 "github.com/GoogleCloudPlatform/scion/proto/conduit/v1"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -142,7 +143,7 @@ func (s *Server) conduitAgentRefreshCheck(ctx context.Context, p relay.Principal
 
 	if _, err := s.conduitAgentAdmissionCheck(ctx, &agentIdentityWrapper{claims}); err != nil {
 		if conduitAgentCheckRefused(err) {
-			if errors.Is(err, errAgentNotInStanding) {
+			if errors.Is(err, authz.ErrAgentNotInStanding) {
 				return refuse("standing")
 			}
 			return refuse("agent")

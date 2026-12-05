@@ -207,7 +207,7 @@ func TestLegacyAdoptedSecretUseFallback_Predicate(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			edge, depth := tc.build()
-			fb, err := authz.legacyAdoptedSecretUseFallback(ctx, agent, edge, depth)
+			fb, err := authz.LegacyAdoptedSecretUseFallback(ctx, agent, edge, depth)
 			require.NoError(t, err)
 			if tc.want {
 				require.NotNil(t, fb)
@@ -224,7 +224,7 @@ func TestLegacyAdoptedSecretUseFallback_Predicate(t *testing.T) {
 	t.Run("lookup error", func(t *testing.T) {
 		e := cohortEdge(AgentRoleBaseline)
 		failing := NewAuthzService(&lafAdoptionErrStore{Store: mf.Store}, nil)
-		fb, err := failing.legacyAdoptedSecretUseFallback(ctx, agent, e, 0)
+		fb, err := failing.LegacyAdoptedSecretUseFallback(ctx, agent, e, 0)
 		require.Error(t, err)
 		assert.Nil(t, fb)
 	})

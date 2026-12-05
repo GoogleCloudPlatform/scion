@@ -52,7 +52,7 @@ func (s *Server) agentListUserSecrets(
 	if s.authzService == nil {
 		return secrets, items, false
 	}
-	chain := s.authzService.userSecretChainVerdict(ctx, ident, nil)
+	chain := s.authzService.UserSecretChainVerdict(ctx, ident, nil)
 	switch {
 	case chain.Decision().DenyCause == DenyCauseCeilingError:
 		return secrets, items, false
@@ -72,7 +72,7 @@ func (s *Server) agentListUserSecrets(
 	}
 
 	// The agent's principal closure, keyed as Decide keys it for step 7c.
-	principals, err := s.authzService.authorizationPrincipals(ctx, ident)
+	principals, err := s.authzService.AuthorizationPrincipals(ctx, ident)
 	if err != nil {
 		return secrets, items, false
 	}
@@ -80,7 +80,7 @@ func (s *Server) agentListUserSecrets(
 	for _, p := range principals {
 		closure[p.Type+":"+p.ID] = struct{}{}
 	}
-	in, err := s.authzService.loadUserSecretSourceInputs(ctx, chain)
+	in, err := s.authzService.LoadUserSecretSourceInputs(ctx, chain)
 	if err != nil {
 		return secrets, items, false
 	}

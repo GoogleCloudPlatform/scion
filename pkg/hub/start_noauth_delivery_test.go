@@ -676,7 +676,7 @@ func TestNoAuthAgentTokenScopes_CreateEqualsStart(t *testing.T) {
 	for _, role := range []AgentRole{AgentRoleNone, AgentRoleFull} {
 		withCreds := &store.Agent{ID: tid("na-token-" + string(role)), AppliedConfig: &store.AgentAppliedConfig{AgentRole: string(role)}}
 		noCreds := &store.Agent{ID: withCreds.ID, AppliedConfig: &store.AgentAppliedConfig{AgentRole: string(role), NoAuth: true, HarnessAuth: "none"}}
-		assert.Equal(t, a.mintCandidateScopes(withCreds), a.mintCandidateScopes(noCreds), "role %s", role)
+		assert.Equal(t, a.MintCandidateScopes(withCreds), a.MintCandidateScopes(noCreds), "role %s", role)
 	}
 }
 

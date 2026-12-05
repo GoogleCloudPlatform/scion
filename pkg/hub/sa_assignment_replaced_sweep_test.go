@@ -149,7 +149,7 @@ func (f *replacedAssignmentFixture) evalFor(saID string) ParentCeilingDecision {
 func (f *replacedAssignmentFixture) agentScopes(t *testing.T) []AgentTokenScope {
 	t.Helper()
 	agent := mustGetAgent(t, f.s, f.agent.ID)
-	scopes, err := f.srv.authzService.ceilingFilteredAgentScopes(context.Background(), agent, f.srv.authzService.mintCandidateScopes(agent))
+	scopes, err := f.srv.authzService.CeilingFilteredAgentScopes(context.Background(), agent, f.srv.authzService.MintCandidateScopes(agent))
 	require.NoError(t, err)
 	return scopes
 }

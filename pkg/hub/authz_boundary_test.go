@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	authz2 "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/require"
@@ -601,12 +602,12 @@ func TestProjectMembershipEvidence_UnsupportedPrincipalKind(t *testing.T) {
 }
 
 func isUnsupportedPrincipalKindErr(err error) bool {
-	return err != nil && (err == ErrUnsupportedPrincipalKind || errorsIsUnsupportedKind(err))
+	return err != nil && (err == authz2.ErrUnsupportedPrincipalKind || errorsIsUnsupportedKind(err))
 }
 
 func errorsIsUnsupportedKind(err error) bool {
 	for e := err; e != nil; e = unwrapOnce(e) {
-		if e == ErrUnsupportedPrincipalKind {
+		if e == authz2.ErrUnsupportedPrincipalKind {
 			return true
 		}
 	}
@@ -990,12 +991,12 @@ func TestProjectAdmissionCache_KeyIncludesClass(t *testing.T) {
 	other := newProjectAdmissionCacheKey(PrincipalKindUser, "u1", "p1", "skill.read",
 		ProjectTargetClass{ResourceType: permissions.ResourceSkill, ScopeKind: store.SkillScopeGlobal})
 
-	memo.put(base, ProjectAdmissionResult{Admitted: true, Source: ProjectAccessSourceMembership})
+	memo.Put(base, ProjectAdmissionResult{Admitted: true, Source: ProjectAccessSourceMembership})
 
-	if _, ok := memo.get(other); ok {
+	if _, ok := memo.Get(other); ok {
 		t.Error("a cache entry seeded for one class must not be visible under a different class")
 	}
-	if cached, ok := memo.get(base); !ok || !cached.Admitted {
+	if cached, ok := memo.Get(base); !ok || !cached.Admitted {
 		t.Errorf("the exact key must still hit: got %+v, ok=%v", cached, ok)
 	}
 }
@@ -1009,13 +1010,13 @@ func TestProjectAdmissionCache_ZeroValueUsable(t *testing.T) {
 	var memo ProjectAdmissionCache
 	key := newProjectAdmissionCacheKey(PrincipalKindUser, "u1", "p1", "agent.read", ProjectTargetClass{})
 
-	if _, ok := memo.get(key); ok {
+	if _, ok := memo.Get(key); ok {
 		t.Error("get on a zero-value cache before any put must miss, not hit")
 	}
 
-	memo.put(key, ProjectAdmissionResult{Admitted: true, Source: ProjectAccessSourceMembership})
+	memo.Put(key, ProjectAdmissionResult{Admitted: true, Source: ProjectAccessSourceMembership})
 
-	got, ok := memo.get(key)
+	got, ok := memo.Get(key)
 	if !ok || !got.Admitted {
 		t.Errorf("get after put on a zero-value cache = %+v, ok=%v, want the stored value", got, ok)
 	}
@@ -1030,9 +1031,9 @@ func TestProjectAdmissionCache_LiteralWithoutMapUsable(t *testing.T) {
 	memo := &ProjectAdmissionCache{}
 	key := newProjectAdmissionCacheKey(PrincipalKindUser, "u2", "p2", "agent.create", ProjectTargetClass{})
 
-	memo.put(key, ProjectAdmissionResult{Admitted: false})
+	memo.Put(key, ProjectAdmissionResult{Admitted: false})
 
-	got, ok := memo.get(key)
+	got, ok := memo.Get(key)
 	if !ok || got.Admitted {
 		t.Errorf("get after put on a literal cache without a map = %+v, ok=%v, want the stored (non-admitted) value", got, ok)
 	}
@@ -1051,8 +1052,8 @@ func TestProjectAdmissionCache_ZeroValueConcurrentSafe(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			key := newProjectAdmissionCacheKey(PrincipalKindUser, "u", "p", string(rune('a'+i%26)), ProjectTargetClass{})
-			memo.put(key, ProjectAdmissionResult{Admitted: true})
-			memo.get(key)
+			memo.Put(key, ProjectAdmissionResult{Admitted: true})
+			memo.Get(key)
 		}()
 	}
 	wg.Wait()
@@ -1060,7 +1061,7 @@ func TestProjectAdmissionCache_ZeroValueConcurrentSafe(t *testing.T) {
 	for i := 0; i < 26; i++ {
 		permID := string(rune('a' + i))
 		key := newProjectAdmissionCacheKey(PrincipalKindUser, "u", "p", permID, ProjectTargetClass{})
-		got, ok := memo.get(key)
+		got, ok := memo.Get(key)
 		if !ok || !got.Admitted {
 			t.Errorf("get(%q) after concurrent puts = %+v, ok=%v, want the stored value", permID, got, ok)
 		}
@@ -1202,7 +1203,7 @@ func TestProjectAdmissionForClass_ConstraintLoadErrorNotMemoized(t *testing.T) {
 	if err1 == nil {
 		t.Fatal("expected the first call to fail via the injected constraint-table load error")
 	}
-	require.ErrorIs(t, err1, ErrProjectAccessDenied)
+	require.ErrorIs(t, err1, authz2.ErrProjectAccessDenied)
 
 	result2, err2 := authz.ProjectAdmissionForClass(ctx, activeUserPrincipal(userID), projectID, "skill.read", class, memo)
 	require.NoError(t, err2)
@@ -1216,7 +1217,7 @@ func TestProjectAdmissionForClass_ConstraintLoadErrorNotMemoized(t *testing.T) {
 func TestCanMintSelector_EmptySelectors_RejectedExplicitly(t *testing.T) {
 	authz, _ := authzTestSetup(t)
 	_, err := authz.CanMintSelector(context.Background(), activeUserPrincipal(tid("cms-0")), TokenBoundary{Kind: BoundaryKindHub}, nil)
-	if !errors.Is(err, ErrEmptySelectorList) {
+	if !errors.Is(err, authz2.ErrEmptySelectorList) {
 		t.Errorf("empty selector list must be rejected with ErrEmptySelectorList, got %v", err)
 	}
 }
@@ -1226,7 +1227,7 @@ func TestCanMintSelector_InvalidBoundary_RejectedBeforeEmptyCheck(t *testing.T) 
 	// An invalid boundary must be rejected on its own terms, not masked by
 	// (or confused with) the empty-selector-list validation.
 	_, err := authz.CanMintSelector(context.Background(), activeUserPrincipal(tid("cms-0b")), TokenBoundary{Kind: BoundaryKindProject, ProjectID: ""}, nil)
-	if err == nil || errors.Is(err, ErrEmptySelectorList) {
+	if err == nil || errors.Is(err, authz2.ErrEmptySelectorList) {
 		t.Errorf("invalid boundary must be rejected as invalid, not as an empty selector list: %v", err)
 	}
 }
@@ -1235,7 +1236,7 @@ func TestCanMintSelector_UnsupportedPrincipalKind_RejectedFirst(t *testing.T) {
 	authz, _ := authzTestSetup(t)
 	agentPrincipal := PrincipalContext{Kind: PrincipalKindAgent, ID: tid("cms-0c")}
 	_, err := authz.CanMintSelector(context.Background(), agentPrincipal, TokenBoundary{Kind: BoundaryKindHub}, nil)
-	if !errorsIsUnsupportedKind(err) && err != ErrUnsupportedPrincipalKind {
+	if !errorsIsUnsupportedKind(err) && err != authz2.ErrUnsupportedPrincipalKind {
 		t.Errorf("unsupported principal kind must be rejected before the empty-selector check: %v", err)
 	}
 }
@@ -1481,7 +1482,7 @@ func TestHasAnyProjectBinding_SoleProjectConstrained_Denied(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	ok, err := authz.hasAnyProjectBinding(ctx, activeUserPrincipal(userID), "agent.read")
+	ok, err := authz.HasAnyProjectBinding(ctx, activeUserPrincipal(userID), "agent.read")
 	require.NoError(t, err)
 	if ok {
 		t.Error("the sole project's access constraint excludes agent.read; hasAnyProjectBinding must deny")
@@ -1514,9 +1515,9 @@ func TestHasAnyProjectBinding_ConstraintLoadErrorReturnsError(t *testing.T) {
 	failing := &r2FailingStore{Store: s, failListConstraints: errors.New("injected: constraint load failure")}
 	authz := NewAuthzService(failing.asStore(), slog.Default())
 
-	ok, err := authz.hasAnyProjectBinding(ctx, activeUserPrincipal(userID), "agent.read")
+	ok, err := authz.HasAnyProjectBinding(ctx, activeUserPrincipal(userID), "agent.read")
 	require.Error(t, err)
-	require.ErrorIs(t, err, ErrProjectAccessDenied)
+	require.ErrorIs(t, err, authz2.ErrProjectAccessDenied)
 	if ok {
 		t.Error("a constraint-table load failure must deny, not admit")
 	}
@@ -1539,9 +1540,9 @@ func TestHasRelevantProjectAdmission_ConstraintLoadErrorReturnsError(t *testing.
 	failing := &r2FailingStore{Store: s, failListConstraints: errors.New("injected: constraint load failure")}
 	authz := NewAuthzService(failing.asStore(), slog.Default())
 
-	ok, err := authz.hasRelevantProjectAdmission(ctx, activeUserPrincipal(userID), "agent.attach")
+	ok, err := authz.HasRelevantProjectAdmission(ctx, activeUserPrincipal(userID), "agent.attach")
 	require.Error(t, err)
-	require.ErrorIs(t, err, ErrProjectAccessDenied)
+	require.ErrorIs(t, err, authz2.ErrProjectAccessDenied)
 	if ok {
 		t.Error("a constraint-table load failure must deny, not admit")
 	}
@@ -1577,7 +1578,7 @@ func TestHasAnyProjectBinding_SecondUnconstrainedProject_Allowed(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	ok, err := authz.hasAnyProjectBinding(ctx, activeUserPrincipal(userID), "agent.read")
+	ok, err := authz.HasAnyProjectBinding(ctx, activeUserPrincipal(userID), "agent.read")
 	require.NoError(t, err)
 	if !ok {
 		t.Error("the second, unconstrained project's grant should still succeed even though the first project is constrained")
@@ -1694,9 +1695,9 @@ func TestMintEligibilityCache_PrincipalMismatchSkipsCache(t *testing.T) {
 	cache := &mintEligibilityCache{}
 	cachedCtx := withMintEligibilityCache(ctx, cache)
 
-	refsA, _, _, err := authz.principalClosure(cachedCtx, activeUserPrincipal(userA))
+	refsA, _, _, err := authz.PrincipalClosure(cachedCtx, activeUserPrincipal(userA))
 	require.NoError(t, err)
-	refsB, _, _, err := authz.principalClosure(cachedCtx, activeUserPrincipal(userB))
+	refsB, _, _, err := authz.PrincipalClosure(cachedCtx, activeUserPrincipal(userB))
 	require.NoError(t, err)
 
 	if len(refsA) != 1 || refsA[0].ID != userA {
@@ -1717,9 +1718,9 @@ func TestMintEligibilityCache_PrincipalMismatchSkipsCache(t *testing.T) {
 	sysCache := &mintEligibilityCache{}
 	sysCachedCtx := withMintEligibilityCache(ctx, sysCache)
 
-	candidatesA, roleDefsA, _, err := authz.activeSystemScopeCandidates(sysCachedCtx, activeUserPrincipal(sysUserA))
+	candidatesA, roleDefsA, _, err := authz.ActiveSystemScopeCandidates(sysCachedCtx, activeUserPrincipal(sysUserA))
 	require.NoError(t, err)
-	candidatesB, roleDefsB, _, err := authz.activeSystemScopeCandidates(sysCachedCtx, activeUserPrincipal(sysUserB))
+	candidatesB, roleDefsB, _, err := authz.ActiveSystemScopeCandidates(sysCachedCtx, activeUserPrincipal(sysUserB))
 	require.NoError(t, err)
 
 	if !candidateSetHasPermission(candidatesA, roleDefsA, "quota.read") {
@@ -1813,7 +1814,7 @@ func TestCanMintSelector_ConstraintLoadErrorReturnsError(t *testing.T) {
 		// which loads the constraint table via the error-returning form.
 		results, err := authz.CanMintSelector(ctx, activeUserPrincipal(userID), TokenBoundary{Kind: BoundaryKindHub}, []string{"skill:read"})
 		require.Error(t, err)
-		require.ErrorIs(t, err, ErrProjectAccessDenied)
+		require.ErrorIs(t, err, authz2.ErrProjectAccessDenied)
 		require.Nil(t, results)
 	})
 
@@ -1833,7 +1834,7 @@ func TestCanMintSelector_ConstraintLoadErrorReturnsError(t *testing.T) {
 		// permissionSurvivesProjectConstraints directly via selectorMintEligible.
 		results, err := authz.CanMintSelector(ctx, activeUserPrincipal(userID), TokenBoundary{Kind: BoundaryKindProject, ProjectID: projectID}, []string{"agent:attach"})
 		require.Error(t, err)
-		require.ErrorIs(t, err, ErrProjectAccessDenied)
+		require.ErrorIs(t, err, authz2.ErrProjectAccessDenied)
 		require.Nil(t, results)
 	})
 
@@ -1856,7 +1857,7 @@ func TestCanMintSelector_ConstraintLoadErrorReturnsError(t *testing.T) {
 		// hasProjectRoleFlatPermission -> projectScopedPermissionsStrict.
 		results, err := authz.CanMintSelector(ctx, activeUserPrincipal(userID), TokenBoundary{Kind: BoundaryKindProject, ProjectID: projectID}, []string{"agent:delete"})
 		require.Error(t, err)
-		require.ErrorIs(t, err, ErrProjectAccessDenied)
+		require.ErrorIs(t, err, authz2.ErrProjectAccessDenied)
 		require.Nil(t, results)
 	})
 }
@@ -1878,9 +1879,9 @@ func TestHasProjectRoleFlatPermission_BindingListErrorWrapsSentinel(t *testing.T
 	failing := &r2FailingStore{Store: s, failListBindings: errors.New("injected: binding list failure")}
 	authz := NewAuthzService(failing.asStore(), slog.Default())
 
-	ok, err := authz.hasProjectRoleFlatPermission(ctx, activeUserPrincipal(userID), projectID, "agent.delete")
+	ok, err := authz.HasProjectRoleFlatPermission(ctx, activeUserPrincipal(userID), projectID, "agent.delete")
 	require.Error(t, err)
-	require.ErrorIs(t, err, ErrProjectAccessDenied)
+	require.ErrorIs(t, err, authz2.ErrProjectAccessDenied)
 	if ok {
 		t.Error("a binding-list failure must deny, not admit")
 	}
@@ -1903,9 +1904,9 @@ func TestGetProjectScopedPermissions_GroupResolutionFailureLogsAndErrors(t *test
 	logger, buf := federationAuthCaptureBuffer()
 	authz := NewAuthzService(failing.asStore(), logger)
 
-	_, err := authz.getProjectScopedPermissions(ctx, store.RoleBindingPrincipalUser, userID, projectID)
+	_, err := authz.GetProjectScopedPermissions(ctx, store.RoleBindingPrincipalUser, userID, projectID)
 	require.Error(t, err)
-	if errors.Is(err, ErrProjectAccessDenied) {
+	if errors.Is(err, authz2.ErrProjectAccessDenied) {
 		t.Error("getProjectScopedPermissions must keep its unwrapped group-resolution error, not ErrProjectAccessDenied")
 	}
 	if got := countWarnLines(t, buf, "failed to get effective groups for project-scoped permission resolution (fail-closed)"); got != 1 {
@@ -1939,15 +1940,15 @@ func TestGetProjectScopedPermissions_ConstraintLoadFailureDeniesAllWithoutError(
 	failing := &r2FailingStore{Store: s, failListConstraints: errors.New("injected: constraint load failure")}
 	authz := NewAuthzService(failing.asStore(), slog.Default())
 
-	perms, err := authz.getProjectScopedPermissions(ctx, store.RoleBindingPrincipalUser, userID, projectID)
+	perms, err := authz.GetProjectScopedPermissions(ctx, store.RoleBindingPrincipalUser, userID, projectID)
 	require.NoError(t, err)
 	require.Empty(t, perms)
 
 	// The other side of the same fixture: projectScopedPermissionsStrict
 	// denies the identical failure with an error instead.
-	_, strictErr := authz.projectScopedPermissionsStrict(ctx, store.RoleBindingPrincipalUser, userID, projectID)
+	_, strictErr := authz.ProjectScopedPermissionsStrict(ctx, store.RoleBindingPrincipalUser, userID, projectID)
 	require.Error(t, strictErr)
-	require.ErrorIs(t, strictErr, ErrProjectAccessDenied)
+	require.ErrorIs(t, strictErr, authz2.ErrProjectAccessDenied)
 }
 
 // --- Full contradiction matrix ----------------------------------------------
@@ -2057,7 +2058,7 @@ func TestSelectorMintEligible_ExplicitFlatRoleSource_ProvesProjectRole(t *testin
 	// permission set, so an explicit FlatRole descriptor must still deny:
 	// an explicit FlatRole source is proven via hasProjectRoleFlatPermission,
 	// never assumed.
-	ok, reason, err := authz.selectorMintEligible(ctx, activeUserPrincipal(userID), TokenBoundary{Kind: BoundaryKindProject, ProjectID: projectID}, []string{testFlatRoleOnlyPermissionID})
+	ok, reason, err := authz.SelectorMintEligible(ctx, activeUserPrincipal(userID), TokenBoundary{Kind: BoundaryKindProject, ProjectID: projectID}, []string{testFlatRoleOnlyPermissionID})
 	require.NoError(t, err)
 	if ok {
 		t.Error("an explicit FlatRole descriptor must still require the project role to actually carry the permission")
@@ -2084,7 +2085,7 @@ func TestSelectorMintEligible_FlatRoleAndRelationship_ORBehavior(t *testing.T) {
 		{Kind: permissions.MintEligibilityRelationship, RelationshipTypes: []string{"owner", "ancestor"}},
 	})
 
-	ok, _, err := authz.selectorMintEligible(ctx, activeUserPrincipal(userID), TokenBoundary{Kind: BoundaryKindProject, ProjectID: projectID}, []string{testFlatAndRelationshipPermRoleID})
+	ok, _, err := authz.SelectorMintEligible(ctx, activeUserPrincipal(userID), TokenBoundary{Kind: BoundaryKindProject, ProjectID: projectID}, []string{testFlatAndRelationshipPermRoleID})
 	require.NoError(t, err)
 	if !ok {
 		t.Error("FlatRole failing must not prevent the Relationship alternative from succeeding (OR semantics)")
@@ -2116,7 +2117,7 @@ func TestSelectorMintEligible_FlatRoleAndRelationship_BothFail_DenialReason(t *t
 		{Kind: permissions.MintEligibilityRelationship, RelationshipTypes: []string{"owner", "ancestor"}},
 	})
 
-	ok, reason, err := authz.selectorMintEligible(ctx, activeUserPrincipal(userID), TokenBoundary{Kind: BoundaryKindProject, ProjectID: projectID}, []string{testFlatAndRelationshipPermRoleID})
+	ok, reason, err := authz.SelectorMintEligible(ctx, activeUserPrincipal(userID), TokenBoundary{Kind: BoundaryKindProject, ProjectID: projectID}, []string{testFlatAndRelationshipPermRoleID})
 	require.NoError(t, err)
 	if ok {
 		t.Fatal("both FlatRole and Relationship failing must deny")
@@ -2208,7 +2209,7 @@ func TestValidateRealProjectClass_MaterialTypeAcceptsRegisteredValues(t *testing
 
 func TestValidRealProjectScopeKinds_MaterialTypesRegistered(t *testing.T) {
 	for _, rt := range []string{"secret", "env_var", "skill_injection"} {
-		allowed, ok := validRealProjectScopeKinds[rt]
+		allowed, ok := authz2.ValidRealProjectScopeKinds[rt]
 		if !ok || len(allowed) == 0 {
 			t.Errorf("resource type %q must have explicit registered ScopeKind values for F.2", rt)
 		}
@@ -2226,7 +2227,7 @@ func TestValidRealProjectScopeKinds_MatchesReviewedScopeKindResourceTypes(t *tes
 		if !isReviewedScopeKindResourceType(rt) {
 			t.Fatalf("test assumption broken: %q is expected to be a reviewed-scope-kind resource type", rt)
 		}
-		if _, ok := validRealProjectScopeKinds[rt]; !ok {
+		if _, ok := authz2.ValidRealProjectScopeKinds[rt]; !ok {
 			t.Errorf("resource type %q is reviewed-scope-kind but has no validRealProjectScopeKinds entry", rt)
 		}
 	}

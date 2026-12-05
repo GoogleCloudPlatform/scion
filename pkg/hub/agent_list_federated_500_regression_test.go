@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -323,7 +324,7 @@ func TestListAgents_GenuineStoreErrorStillReturns500(t *testing.T) {
 	)
 	res, err := srv.authzService.ResolveListScopes(ctx, fedUser, "agent.list")
 	require.Error(t, err)
-	assert.True(t, errors.Is(err, errUnresolvablePrincipalScope),
+	assert.True(t, errors.Is(err, authz.ErrUnresolvablePrincipalScope),
 		"federated non-UUID ID must return errUnresolvablePrincipalScope, got: %v", err)
 	assert.True(t, res.Scopes.IsNone(), "must return ScopeSetNone")
 
@@ -339,7 +340,7 @@ func TestListAgents_GenuineStoreErrorStillReturns500(t *testing.T) {
 	failingAuthz := NewAuthzService(failingStore, nil)
 	res2, err2 := failingAuthz.ResolveListScopes(ctx, NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, user.Role, "web"), "agent.list")
 	require.Error(t, err2)
-	assert.False(t, errors.Is(err2, errUnresolvablePrincipalScope),
+	assert.False(t, errors.Is(err2, authz.ErrUnresolvablePrincipalScope),
 		"genuine DB error must NOT match errUnresolvablePrincipalScope, got: %v", err2)
 	assert.True(t, errors.Is(err2, dbErr))
 	assert.True(t, res2.Scopes.IsNone())

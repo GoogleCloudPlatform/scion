@@ -161,8 +161,8 @@ func parseNonTestGoFiles(dir string) ([]*ast.File, error) {
 // nonRouteCallSites maps a registry row ID to the functions that check it.
 var nonRouteCallSites = map[string][]permissionCallSite{
 	"agent.message": {
-		{"authz_message_gates.go", "AuthzService.uatMessageGate"},
-		{"authz_message_gates.go", "AuthzService.messageAncestorProjectAccess"},
+		{"internal/authz/authz_message_gates.go", "AuthzService.UatMessageGate"},
+		{"internal/authz/authz_message_gates.go", "AuthzService.MessageAncestorProjectAccess"},
 		{"authorize_message.go", "Server.authorizeUserToAgent"},
 	},
 	"hub.auth_reset.execute": {{"agent_scope_reissue.go", "Server.authorizeScopeReissue"}},
@@ -206,7 +206,7 @@ var nonRouteCallSites = map[string][]permissionCallSite{
 	// the GCS link proxy decides it for the stored sending agent.
 	"gcp_service_account.use": {
 		{"handlers_gcp_identity_mint_authority.go", "Server.authorizeAgentGCPMint"},
-		{"authz_resource_parent_ceiling.go", "AuthzService.decideStoredAgentServiceAccountUse"},
+		{"internal/authz/authz_resource_parent_ceiling.go", "AuthzService.DecideStoredAgentServiceAccountUse"},
 	},
 	"github_trigger.comment": {
 		{"action_github_comment.go", "Server.authorizeGitHubCommentAuthoringPermission"},

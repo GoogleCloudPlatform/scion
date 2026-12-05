@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	authz2 "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -62,7 +63,7 @@ func TestCapabilities_ProjectServiceAccountMatchesDecide(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			u := makeProjectMemberUser(t, s, project, tid("sacap-"+tc.name), tc.name, tc.role)
 			user := NewAuthenticatedUser(u.ID, u.Email, u.DisplayName, "member", "api")
-			actions := ResourceActions["gcp_service_account"]
+			actions := authz2.ResourceActions["gcp_service_account"]
 			for _, required := range []Action{ActionRead, ActionDelete, ActionVerify, ActionAssign} {
 				require.Contains(t, actions, required)
 			}
@@ -75,7 +76,7 @@ func TestCapabilities_ProjectServiceAccountMatchesDecide(t *testing.T) {
 			scope := Resource{Type: "gcp_service_account", ParentType: "project", ParentID: project.ID}
 			assertCapabilitiesMatchDecide(t, authz, user, scope,
 				authz.ComputeScopeCapabilities(ctx, user, "project", project.ID, "gcp_service_account"),
-				ScopeActions["gcp_service_account"])
+				authz2.ScopeActions["gcp_service_account"])
 		})
 	}
 }
@@ -102,7 +103,7 @@ func TestCapabilities_AgentMatchesDecide(t *testing.T) {
 			require.NoError(t, s.CreateAgent(ctx, others))
 			require.NoError(t, s.CreateAgent(ctx, own))
 			resources := []Resource{agentResource(others), agentResource(own)}
-			actions := ResourceActions["agent"]
+			actions := authz2.ResourceActions["agent"]
 
 			batch := authz.ComputeCapabilitiesBatch(ctx, user, resources, "agent")
 			require.Len(t, batch, len(resources))
@@ -120,7 +121,7 @@ func TestCapabilities_AgentMatchesDecide(t *testing.T) {
 
 			scope := Resource{Type: "agent", ParentType: "project", ParentID: project.ID}
 			assertCapabilitiesMatchDecide(t, authz, user, scope,
-				authz.ComputeScopeCapabilities(ctx, user, "project", project.ID, "agent"), ScopeActions["agent"])
+				authz.ComputeScopeCapabilities(ctx, user, "project", project.ID, "agent"), authz2.ScopeActions["agent"])
 		})
 	}
 }

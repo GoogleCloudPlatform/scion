@@ -43,6 +43,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/systemone/egress"
@@ -252,7 +253,7 @@ func TestSystemOneInstances_AuthzAndGating(t *testing.T) {
 			"system_one_instance.delete",
 			"system_one_instance.execute",
 		} {
-			assert.Equal(t, testAdminPolicyDeny, testAdminPermissionPolicy[perm], "permission %s must be denied to test admin identities", perm)
+			assert.Equal(t, testAdminPolicyDeny, authz.TestAdminPermissionPolicy[perm], "permission %s must be denied to test admin identities", perm)
 		}
 
 		// hub-admin and super-admin sessions succeed on create/list/get/delete.

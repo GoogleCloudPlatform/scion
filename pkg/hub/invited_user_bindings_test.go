@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
@@ -127,7 +128,7 @@ func TestInvitedUser_PreRecordedBindings_InertUntilSignIn(t *testing.T) {
 	member, _, err := f.srv.authzService.ProjectMembershipEvidence(ctx,
 		principalContextForIdentity(NewAuthenticatedUser(f.carol.ID, f.carol.Email, "", f.carol.Role, string(ClientTypeWeb))), f.project.ID)
 	assert.False(t, member)
-	assert.ErrorIs(t, err, ErrProjectAccessDenied)
+	assert.ErrorIs(t, err, authz.ErrProjectAccessDenied)
 
 	// First sign-in activates the same row.
 	signedIn, err := f.srv.provisionUser(ctx, &ExternalUserInfo{Email: f.carol.Email, DisplayName: "Carol"})

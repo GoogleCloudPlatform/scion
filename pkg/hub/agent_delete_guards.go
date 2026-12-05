@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -231,12 +232,12 @@ func (s *Server) startGate(ctx context.Context, a *store.Agent, entry startEntry
 	if entry != startEntryRestore {
 		allowDeleted := entry == startEntryReincarnate || entry == startEntryCreateExisting
 		if err := s.evaluateStoredAgentStanding(ctx, a.ID, allowDeleted); err != nil {
-			if !errors.Is(err, errAgentNotInStanding) && requestEnded(ctx, err) {
+			if !errors.Is(err, authz.ErrAgentNotInStanding) && requestEnded(ctx, err) {
 				s.agentLifecycleLog.Info("start gate: the request ended before the standing check",
 					"agent_id", a.ID, "entry", string(entry), "error", err)
 				return requestEndedRefusal()
 			}
-			if !errors.Is(err, errAgentNotInStanding) {
+			if !errors.Is(err, authz.ErrAgentNotInStanding) {
 				s.agentLifecycleLog.Error("start gate: standing check failed",
 					"agent_id", a.ID, "entry", string(entry), "error", err)
 			} else {

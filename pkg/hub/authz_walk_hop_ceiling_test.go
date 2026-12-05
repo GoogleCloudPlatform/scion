@@ -20,6 +20,7 @@ import (
 	"context"
 	"testing"
 
+	authz2 "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -182,10 +183,10 @@ func TestWalkUnrecordedEdgeSensitivePermissionDenied(t *testing.T) {
 	f.edge(t, store.DelegationPrincipalUser, f.userID, v2.ID, ceilPrincip, prov)
 	authz := f.authz(f.store, false, false)
 
-	require.Contains(t, recordedProvenanceRequiredIDs, "secret.deliver")
-	require.Contains(t, recordedProvenanceRequiredIDs, "env_var.deliver")
-	require.Contains(t, recordedProvenanceRequiredIDs, "skill_injection.deliver")
-	for _, permID := range recordedProvenanceRequiredIDs {
+	require.Contains(t, authz2.RecordedProvenanceRequiredIDs, "secret.deliver")
+	require.Contains(t, authz2.RecordedProvenanceRequiredIDs, "env_var.deliver")
+	require.Contains(t, authz2.RecordedProvenanceRequiredIDs, "skill_injection.deliver")
+	for _, permID := range authz2.RecordedProvenanceRequiredIDs {
 		p, ok := registryPermission(permID)
 		require.True(t, ok, permID)
 		res := Resource{Type: p.Resource, ParentType: "project", ParentID: f.projectID}
@@ -212,13 +213,13 @@ func TestWalkUnrecordedEdgeLegacyCharacterization(t *testing.T) {
 
 	withheld := 0
 	for _, p := range permissions.Registry {
-		if recordedProvenanceRequired[p.ID] {
+		if authz2.RecordedProvenanceRequired[p.ID] {
 			continue
 		}
 		res := Resource{Type: p.Resource, ParentType: "project", ParentID: f.projectID}
 		wantAllowed, wantCause := f.walkHop(t, authz, princ.ID, p.ID, res, Action(p.Action))
 		gotAllowed, gotCause := f.walkHop(t, authz, unrec.ID, p.ID, res, Action(p.Action))
-		if legacyChainExcludedPermissions[p.ID] && wantAllowed {
+		if authz2.LegacyChainExcludedPermissions[p.ID] && wantAllowed {
 			// Permissions unrecorded chains never held (the artifact
 			// permissions) are withheld from them even where the delegator
 			// holds them. Where the delegator lacks one, the delegator
@@ -244,11 +245,11 @@ func TestWalkHubDeliveryUsesDeliverPermission(t *testing.T) {
 	f := newAdminDelegatorFixture(t, "wdeliver")
 	with := f.agent(t, "wdeliver-with", AgentRoleFull)
 	without := f.agent(t, "wdeliver-without", AgentRoleFull)
-	f.edge(t, store.DelegationPrincipalUser, f.userID, with.ID, boundedCeiling(hubDeliveryPermissionList...), provSession)
+	f.edge(t, store.DelegationPrincipalUser, f.userID, with.ID, boundedCeiling(authz2.HubDeliveryPermissionList...), provSession)
 	f.edge(t, store.DelegationPrincipalUser, f.userID, without.ID, boundedCeiling("project.read"), provSession)
 	authz := f.authz(f.store, false, false)
 
-	for _, permID := range hubDeliveryPermissionList {
+	for _, permID := range authz2.HubDeliveryPermissionList {
 		p, ok := registryPermission(permID)
 		require.True(t, ok, permID)
 		res := Resource{Type: p.Resource, ParentType: "project", ParentID: f.projectID}
@@ -303,7 +304,7 @@ func TestHopEffectCeilingDenyOrder(t *testing.T) {
 	// the kind switch alone denies the permissions that need recorded
 	// provenance.
 	v1unrec := &store.DelegationEdge{AuthorityProvenance: provSession, EffectCeiling: store.EffectCeiling{}}
-	for _, p := range recordedProvenanceRequiredIDs {
+	for _, p := range authz2.RecordedProvenanceRequiredIDs {
 		c, _ = hopEffectCeilingDeny(v1unrec, p, other, "a1", false)
 		assert.Equal(t, DenyCauseCeilingUnrecorded, c, p)
 	}

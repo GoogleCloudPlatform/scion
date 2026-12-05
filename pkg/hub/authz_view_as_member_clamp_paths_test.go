@@ -73,7 +73,7 @@ func TestViewAsMemberClamp_AppliesOnEveryClampPath(t *testing.T) {
 
 	preload := func(t *testing.T, c context.Context) []*store.RoleBinding {
 		t.Helper()
-		out, err := srv.authzService.preloadUserAuthzInputs(c, map[string]*store.User{admin.ID: admin})
+		out, err := srv.authzService.PreloadUserAuthzInputs(c, map[string]*store.User{admin.ID: admin})
 		require.NoError(t, err)
 		require.NotNil(t, out[admin.ID])
 		require.NoError(t, out[admin.ID].Err())
@@ -172,7 +172,11 @@ func clampLiteralsMissingCallers(rel string, src []byte) (missing []string, lite
 	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		cl, ok := n.(*ast.CompositeLit)
-		if !ok || a3TypeName(cl.Type) != "testFixtureGrantClamp" {
+		if !ok {
+			return true
+		}
+		name := a3TypeName(cl.Type)
+		if name != "testFixtureGrantClamp" && name != "TestFixtureGrantClamp" {
 			return true
 		}
 		literals++
