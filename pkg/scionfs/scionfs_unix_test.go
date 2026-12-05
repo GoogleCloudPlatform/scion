@@ -165,3 +165,95 @@ func TestUnixRemoveAllReadOnlySubdir(t *testing.T) {
 		t.Fatalf("rodir still exists: (%v, %v)", ok, err)
 	}
 }
+
+func TestUnixIntermediateDirAndDeletePolicyEnforcement(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a group-writable intermediate directory with a private leaf file inside.
+	interDir := filepath.Join(root, "inter")
+	nestedDir := filepath.Join(interDir, "nested")
+	if err := os.MkdirAll(nestedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	leafPath := filepath.Join(nestedDir, "data.txt")
+	if err := os.WriteFile(leafPath, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(interDir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+
+	priv, err := Open(root, Options{Policy: PolicyPrivateState, Protection: privatefs.Private})
+	if err != nil {
+		t.Fatalf("Open(private): %v", err)
+	}
+	defer func() { _ = priv.Close() }()
+
+	if _, err := priv.ReadFile("inter/nested/data.txt"); !errors.Is(err, ErrOwnership) {
+		t.Fatalf("ReadFile through group-writable intermediate dir = %v, want ErrOwnership", err)
+	}
+	if err := priv.WriteFileAtomic("inter/nested/data.txt", []byte("x"), 0o600); !errors.Is(err, ErrOwnership) {
+		t.Fatalf("WriteFileAtomic through group-writable intermediate dir = %v, want ErrOwnership", err)
+	}
+	if _, err := priv.OpenDir("inter/nested"); !errors.Is(err, ErrOwnership) {
+		t.Fatalf("OpenDir through group-writable intermediate dir = %v, want ErrOwnership", err)
+	}
+	if err := priv.MkdirAll("inter/nested/newdir", 0o700); !errors.Is(err, ErrOwnership) {
+		t.Fatalf("MkdirAll through group-writable intermediate dir = %v, want ErrOwnership", err)
+	}
+	if _, err := OpenBelow(root, "inter/nested", Options{Policy: PolicyPrivateState}); !errors.Is(err, ErrOwnership) {
+		t.Fatalf("OpenBelow through group-writable intermediate dir = %v, want ErrOwnership", err)
+	}
+
+	// FromRoot and OpenBelow(".") enforce PolicyPrivateState on the root itself.
+	gwRoot := filepath.Join(t.TempDir(), "gw-root")
+	if err := os.MkdirAll(gwRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(gwRoot, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenBelow(gwRoot, ".", Options{Policy: PolicyPrivateState}); !errors.Is(err, ErrOwnership) {
+		t.Fatalf("OpenBelow(gwRoot, '.') under PolicyPrivateState = %v, want ErrOwnership", err)
+	}
+	osRoot, err := os.OpenRoot(gwRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = osRoot.Close() }()
+	if _, err := FromRoot(osRoot, gwRoot, Options{Policy: PolicyPrivateState}); !errors.Is(err, ErrOwnership) {
+		t.Fatalf("FromRoot(gwRoot) under PolicyPrivateState = %v, want ErrOwnership", err)
+	}
+
+	// Remove and RemoveAll enforce TrustPolicy on target entries.
+	gwFile := filepath.Join(root, "gw-del.txt")
+	if err := os.WriteFile(gwFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(gwFile, 0o660); err != nil {
+		t.Fatal(err)
+	}
+	if err := priv.Remove("gw-del.txt"); !errors.Is(err, ErrOwnership) {
+		t.Fatalf("Remove(group-writable) under PolicyPrivateState = %v, want ErrOwnership", err)
+	}
+	if err := priv.RemoveAll("gw-del.txt"); !errors.Is(err, ErrOwnership) {
+		t.Fatalf("RemoveAll(group-writable) under PolicyPrivateState = %v, want ErrOwnership", err)
+	}
+	if _, err := os.Stat(gwFile); err != nil {
+		t.Fatalf("gw-del.txt should still exist after refused delete: %v", err)
+	}
+
+	// Foreign-owned entry check under PolicyBrokerDelete.
+	foreignUID := uint32(os.Geteuid()) + 54321
+	foreignFileSt := &unix.Stat_t{Mode: unix.S_IFREG | 0o600, Nlink: 1, Uid: foreignUID}
+	if err := checkEntryDeletePolicy(foreignFileSt, PolicyBrokerDelete, "foreign.txt"); !errors.Is(err, ErrOwnership) {
+		t.Fatalf("checkEntryDeletePolicy(foreign file) under PolicyBrokerDelete = %v, want ErrOwnership", err)
+	}
+	foreignDirSt := &unix.Stat_t{Mode: unix.S_IFDIR | 0o700, Nlink: 2, Uid: foreignUID}
+	if err := checkEntryDeletePolicy(foreignDirSt, PolicyBrokerDelete, "foreign-dir"); !errors.Is(err, ErrOwnership) {
+		t.Fatalf("checkEntryDeletePolicy(foreign dir) under PolicyBrokerDelete = %v, want ErrOwnership", err)
+	}
+}

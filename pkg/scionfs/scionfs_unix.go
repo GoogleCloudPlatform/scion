@@ -48,6 +48,10 @@ type Dir struct {
 
 const unixDirFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_CLOEXEC
 
+func isSymlinkOrReparse(mode fs.FileMode) bool {
+	return mode&fs.ModeSymlink != 0
+}
+
 func openatNoIntr(dirfd int, name string, flags int, mode uint32) (int, error) {
 	for {
 		fd, err := unix.Openat(dirfd, name, flags, mode)
@@ -185,6 +189,35 @@ func checkDirPolicy(st *unix.Stat_t, policy TrustPolicy, target string) error {
 	return nil
 }
 
+func verifyDirFDPolicy(fd int, policy TrustPolicy, target string) error {
+	if !policy.RequireOwnedByCurrentUser && !policy.RejectGroupWorldWritable {
+		return nil
+	}
+	var st unix.Stat_t
+	if err := fstatNoIntr(fd, &st); err != nil {
+		return &fs.PathError{Op: "fstat", Path: target, Err: err}
+	}
+	return checkDirPolicy(&st, policy, target)
+}
+
+func checkEntryDeletePolicy(st *unix.Stat_t, policy TrustPolicy, target string) error {
+	if !policy.RequireOwnedByCurrentUser && !policy.RejectGroupWorldWritable {
+		return nil
+	}
+	if st.Mode&unix.S_IFMT == unix.S_IFDIR {
+		return checkDirPolicy(st, policy, target)
+	}
+	if !checkUIDAllowed(st.Uid, policy) {
+		return fmt.Errorf("%w: %s owned by uid %d", ErrOwnership, target, st.Uid)
+	}
+	// Symlinks have fixed 0777 mode bits on Unix, so only check write bits on
+	// non-symlink entries.
+	if st.Mode&unix.S_IFMT != unix.S_IFLNK && policy.RejectGroupWorldWritable && st.Mode&0o022 != 0 {
+		return fmt.Errorf("%w: %s is group or world writable (mode %04o)", ErrOwnership, target, st.Mode&0o7777)
+	}
+	return nil
+}
+
 func checkRegularFilePolicy(st *unix.Stat_t, policy TrustPolicy, target string) error {
 	if st.Mode&unix.S_IFMT != unix.S_IFREG {
 		return fmt.Errorf("%w: %s", ErrNotRegular, target)
@@ -280,10 +313,15 @@ func OpenBelow(trustedBase, rel string, opts Options) (*Dir, error) {
 	curFD := baseFD
 	for i, comp := range parts {
 		stepRel := path.Join(parts[:i+1]...)
+		displayStep := joinDisplayPath(cleanBase, parts[:i+1]...)
 		callBeforeStepHook("open_below", stepRel)
-		nextFD, err := openDirAt(curFD, comp, joinDisplayPath(cleanBase, parts[:i+1]...))
+		nextFD, err := openDirAt(curFD, comp, displayStep)
 		_ = unix.Close(curFD)
 		if err != nil {
+			return nil, err
+		}
+		if err := verifyDirFDPolicy(nextFD, opts.Policy, displayStep); err != nil {
+			_ = unix.Close(nextFD)
 			return nil, err
 		}
 		curFD = nextFD
@@ -336,6 +374,10 @@ func OpenCreate(trustedBase, rel string, perm fs.FileMode, opts Options) (*Dir, 
 		}
 		_ = unix.Close(curFD)
 		if err != nil {
+			return nil, err
+		}
+		if err := verifyDirFDPolicy(nextFD, opts.Policy, displayStep); err != nil {
+			_ = unix.Close(nextFD)
 			return nil, err
 		}
 		curFD = nextFD
@@ -431,8 +473,9 @@ func (d *Dir) walkParent(rootFD int, parts []string, op string) (parentFD int, o
 	curFD := rootFD
 	for i, comp := range parts[:len(parts)-1] {
 		stepRel := path.Join(parts[:i+1]...)
+		displayStep := joinDisplayPath(d.path, parts[:i+1]...)
 		callBeforeStepHook(op, stepRel)
-		nextFD, err := openDirAt(curFD, comp, joinDisplayPath(d.path, parts[:i+1]...))
+		nextFD, err := openDirAt(curFD, comp, displayStep)
 		if err != nil {
 			if owned {
 				_ = unix.Close(curFD)
@@ -441,6 +484,10 @@ func (d *Dir) walkParent(rootFD int, parts []string, op string) (parentFD int, o
 		}
 		if owned {
 			_ = unix.Close(curFD)
+		}
+		if err := verifyDirFDPolicy(nextFD, d.opts.Policy, displayStep); err != nil {
+			_ = unix.Close(nextFD)
+			return -1, false, err
 		}
 		curFD = nextFD
 		owned = true
@@ -472,8 +519,9 @@ func (d *Dir) OpenDir(rel string) (*Dir, error) {
 	owned := false
 	for i, comp := range parts {
 		stepRel := path.Join(parts[:i+1]...)
+		displayStep := joinDisplayPath(d.path, parts[:i+1]...)
 		callBeforeStepHook("open_dir", stepRel)
-		nextFD, err := openDirAt(curFD, comp, joinDisplayPath(d.path, parts[:i+1]...))
+		nextFD, err := openDirAt(curFD, comp, displayStep)
 		if err != nil {
 			if owned {
 				_ = unix.Close(curFD)
@@ -482,6 +530,10 @@ func (d *Dir) OpenDir(rel string) (*Dir, error) {
 		}
 		if owned {
 			_ = unix.Close(curFD)
+		}
+		if err := verifyDirFDPolicy(nextFD, d.opts.Policy, displayStep); err != nil {
+			_ = unix.Close(nextFD)
+			return nil, err
 		}
 		curFD = nextFD
 		owned = true
@@ -689,6 +741,10 @@ func (d *Dir) MkdirAll(rel string, perm fs.FileMode) error {
 		if owned {
 			_ = unix.Close(curFD)
 		}
+		if err := verifyDirFDPolicy(nextFD, d.opts.Policy, displayStep); err != nil {
+			_ = unix.Close(nextFD)
+			return err
+		}
 		curFD = nextFD
 		owned = true
 	}
@@ -883,6 +939,9 @@ func (d *Dir) Remove(rel string) error {
 	if err := fstatatNoIntr(parentFD, leaf, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		return &fs.PathError{Op: "remove", Path: target, Err: err}
 	}
+	if err := checkEntryDeletePolicy(&st, d.opts.Policy, target); err != nil {
+		return err
+	}
 	flags := 0
 	if st.Mode&unix.S_IFMT == unix.S_IFDIR {
 		flags = unix.AT_REMOVEDIR
@@ -921,10 +980,10 @@ func (d *Dir) RemoveAll(rel string) error {
 	leaf := parts[len(parts)-1]
 	target := joinDisplayPath(d.path, parts...)
 	callBeforeStepHook("remove_all", rel)
-	return removeAllAt(parentFD, leaf, target, 0)
+	return removeAllAt(parentFD, leaf, target, d.opts.Policy, 0)
 }
 
-func removeAllAt(parentFD int, name, displayPath string, depth int) error {
+func removeAllAt(parentFD int, name, displayPath string, policy TrustPolicy, depth int) error {
 	if depth > defaultMaxRemoveDepth {
 		return fmt.Errorf("%w: remove depth exceeds %d at %s", ErrEscape, defaultMaxRemoveDepth, displayPath)
 	}
@@ -934,6 +993,9 @@ func removeAllAt(parentFD int, name, displayPath string, depth int) error {
 			return nil
 		}
 		return &fs.PathError{Op: "fstatat", Path: displayPath, Err: err}
+	}
+	if err := checkEntryDeletePolicy(&st, policy, displayPath); err != nil {
+		return err
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
 		if err := unlinkatNoIntr(parentFD, name, 0); err != nil && !errors.Is(err, unix.ENOENT) {
@@ -958,10 +1020,18 @@ func removeAllAt(parentFD int, name, displayPath string, depth int) error {
 		return mapDirOpenErr("openat", displayPath, err)
 	}
 
-	// Ensure owned read-only directories can have their entries listed and removed.
 	var dirSt unix.Stat_t
-	if fstatNoIntr(dirFD, &dirSt) == nil && dirSt.Uid == uint32(os.Geteuid()) && dirSt.Mode&0o700 != 0o700 {
-		_ = unix.Fchmod(dirFD, (dirSt.Mode&0o7777)|0o700)
+	if err := fstatNoIntr(dirFD, &dirSt); err != nil {
+		_ = unix.Close(dirFD)
+		return &fs.PathError{Op: "fstat", Path: displayPath, Err: err}
+	}
+	if err := checkDirPolicy(&dirSt, policy, displayPath); err != nil {
+		_ = unix.Close(dirFD)
+		return err
+	}
+	// Ensure owned read-only directories can have their entries listed and removed.
+	if dirSt.Uid == uint32(os.Geteuid()) && dirSt.Mode&0o700 != 0o700 {
+		_ = unix.Fchmod(dirFD, uint32(dirSt.Mode&0o7777)|0o700)
 	}
 
 	dupFD, dupErr := unix.FcntlInt(uintptr(dirFD), unix.F_DUPFD_CLOEXEC, 0)
@@ -981,7 +1051,7 @@ func removeAllAt(parentFD int, name, displayPath string, depth int) error {
 		if child == "." || child == ".." {
 			continue
 		}
-		if err := removeAllAt(dirFD, child, filepath.Join(displayPath, child), depth+1); err != nil {
+		if err := removeAllAt(dirFD, child, filepath.Join(displayPath, child), policy, depth+1); err != nil {
 			_ = unix.Close(dirFD)
 			return err
 		}

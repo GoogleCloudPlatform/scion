@@ -441,4 +441,29 @@ func TestDeterministicPathSwapTOCTOU(t *testing.T) {
 	if err != nil || string(gotOutside) != "top-secret" {
 		t.Fatalf("outside file deleted/modified during remove_all swap: (%q, %v)", gotOutside, err)
 	}
+
+	// 4. Swap intermediate directory for symlink immediately before open_read.
+	interDir := filepath.Join(root, "inter")
+	if err := os.MkdirAll(interDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(interDir, "secret.txt"), []byte("inside"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	swapped = false
+	restore = SetBeforeStepHookForTest(func(op, rel string) {
+		if op == "open_read" && (rel == "inter" || rel == "inter/secret.txt") && !swapped {
+			swapped = true
+			_ = os.RemoveAll(interDir)
+			wintest.MustSymlink(t, outsideDir, interDir)
+		}
+	})
+	_, err = d.ReadFile("inter/secret.txt")
+	restore()
+	if !swapped {
+		t.Fatal("before-step hook did not fire for intermediate directory swap")
+	}
+	if !errors.Is(err, ErrSymlink) {
+		t.Fatalf("ReadFile after intermediate dir swap = %v, want ErrSymlink", err)
+	}
 }

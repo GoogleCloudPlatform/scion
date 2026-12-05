@@ -46,6 +46,10 @@ type Dir struct {
 	closed bool
 }
 
+func isSymlinkOrReparse(mode fs.FileMode) bool {
+	return mode&(fs.ModeSymlink|fs.ModeIrregular) != 0
+}
+
 func mapWinErr(err error) error {
 	if err == nil {
 		return nil
@@ -117,7 +121,39 @@ func checkWinPolicy(f *os.File, info windows.ByHandleFileInformation, policy Tru
 	return nil
 }
 
-func openAnchorPair(clean string, opts Options) (*Dir, error) {
+func checkWinDeletePolicy(f *os.File, policy TrustPolicy, target string) error {
+	if !policy.RequireOwnedByCurrentUser && !policy.RejectGroupWorldWritable {
+		return nil
+	}
+	if policy.RequireOwnedByCurrentUser && policy.RejectGroupWorldWritable {
+		if err := privatefs.CheckNoForeignWriters(f); err != nil {
+			return fmt.Errorf("%w: %s: %v", ErrOwnership, target, err)
+		}
+		return nil
+	}
+	if policy.RequireOwnedByCurrentUser {
+		owned, err := privatefs.OwnedByCurrentUser(f)
+		if err != nil {
+			return fmt.Errorf("%w: %s: %v", ErrOwnership, target, err)
+		}
+		if !owned {
+			return fmt.Errorf("%w: %s is not owned by the current user", ErrOwnership, target)
+		}
+	}
+	if policy.RejectGroupWorldWritable {
+		if err := privatefs.CheckNoForeignWriters(f); err != nil {
+			return fmt.Errorf("%w: %s: %v", ErrOwnership, target, err)
+		}
+	}
+	return nil
+}
+
+// openAnchorPairVerified opens a privatefs.Tree and os.Root on clean, enforces
+// opts.Policy on the opened root directory handle, and (when expected is
+// non-nil) verifies that the opened directory has the exact same volume serial
+// and file index as expected so no path swap can occur between verification
+// and anchor creation.
+func openAnchorPairVerified(clean string, opts Options, expected *windows.ByHandleFileInformation) (*Dir, error) {
 	tree, err := privatefs.OpenTree(clean, privatefs.TreeOptions{})
 	if err != nil {
 		return nil, mapWinErr(err)
@@ -126,6 +162,27 @@ func openAnchorPair(clean string, opts Options) (*Dir, error) {
 	if err != nil {
 		_ = tree.Close()
 		return nil, err
+	}
+	rootDir, err := root.Open(".")
+	if err != nil {
+		_ = root.Close()
+		_ = tree.Close()
+		return nil, err
+	}
+	rootInfo, iErr := fileInfoByHandle(rootDir)
+	if iErr == nil {
+		iErr = checkWinPolicy(rootDir, rootInfo, opts.Policy, true, clean)
+	}
+	_ = rootDir.Close()
+	if iErr != nil {
+		_ = root.Close()
+		_ = tree.Close()
+		return nil, iErr
+	}
+	if expected != nil && !sameHandleIdentity(*expected, rootInfo) {
+		_ = root.Close()
+		_ = tree.Close()
+		return nil, fmt.Errorf("%w: %s changed while opening", ErrSymlink, clean)
 	}
 	return &Dir{
 		tree: tree,
@@ -160,20 +217,24 @@ func Open(rootPath string, opts Options) (*Dir, error) {
 		if err != nil {
 			return nil, mapWinErr(err)
 		}
+		// Keep anchorDir open across openAnchorPairVerified so NTFS cannot
+		// reuse its file index and sameHandleIdentity confirms no swap.
+		defer func() { _ = anchorDir.Close() }()
 		info, iErr := fileInfoByHandle(anchorDir)
 		if iErr == nil {
 			iErr = checkWinPolicy(anchorDir, info, opts.Policy, true, clean)
 		}
-		_ = anchorDir.Close()
 		if iErr != nil {
 			return nil, iErr
 		}
+		return openAnchorPairVerified(clean, opts, &info)
 	}
-	return openAnchorPair(clean, opts)
+	return openAnchorPairVerified(clean, opts, nil)
 }
 
 // OpenBelow opens rel below trustedBase on Windows, refusing any reparse point
-// (symlink or junction) at every component of rel and verifying containment via
+// (symlink or junction) at every component of rel, enforcing opts.Policy on
+// intermediate and target directories, and verifying containment via
 // pathcanon.Within.
 func OpenBelow(trustedBase, rel string, opts Options) (*Dir, error) {
 	if trustedBase == "" || strings.ContainsRune(trustedBase, 0) {
@@ -193,7 +254,11 @@ func OpenBelow(trustedBase, rel string, opts Options) (*Dir, error) {
 	defer func() { _ = baseTree.Close() }()
 
 	if len(parts) == 0 {
-		return openAnchorPair(cleanBase, opts)
+		return openAnchorPairVerified(cleanBase, opts, nil)
+	}
+
+	if err := verifyParentDirs(baseTree, cleanBase, parts, opts.Policy); err != nil {
+		return nil, err
 	}
 
 	slashRel := path.Join(parts...)
@@ -202,12 +267,13 @@ func OpenBelow(trustedBase, rel string, opts Options) (*Dir, error) {
 	if err != nil {
 		return nil, mapWinErr(err)
 	}
+	// Keep subFile open across openAnchorPairVerified to verify handle identity.
+	defer func() { _ = subFile.Close() }()
 	target := joinDisplayPath(cleanBase, parts...)
 	info, iErr := fileInfoByHandle(subFile)
 	if iErr == nil {
 		iErr = checkWinPolicy(subFile, info, opts.Policy, true, target)
 	}
-	_ = subFile.Close()
 	if iErr != nil {
 		return nil, iErr
 	}
@@ -219,7 +285,7 @@ func OpenBelow(trustedBase, rel string, opts Options) (*Dir, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: %s is outside %s", ErrEscape, target, cleanBase)
 	}
-	return openAnchorPair(target, opts)
+	return openAnchorPairVerified(target, opts, &info)
 }
 
 // OpenCreate opens rel below trustedBase on Windows, creating missing
@@ -252,17 +318,28 @@ func OpenCreate(trustedBase, rel string, _ fs.FileMode, opts Options) (*Dir, err
 	return OpenBelow(cleanBase, rel, opts)
 }
 
-// FromRoot wraps an existing *os.Root in a Dir on Windows.
+// FromRoot wraps an existing *os.Root in a Dir on Windows, enforcing
+// opts.Policy and verifying the reopened anchor matches root's directory
+// identity.
 func FromRoot(root *os.Root, displayPath string, opts Options) (*Dir, error) {
 	if root == nil {
 		return nil, fmt.Errorf("%w: nil root", ErrNotDirectory)
 	}
 	opts = normalizeOptions(opts)
+	rootDir, err := root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rootDir.Close() }()
+	expectedInfo, err := fileInfoByHandle(rootDir)
+	if err != nil {
+		return nil, err
+	}
 	name := root.Name()
 	if displayPath == "" {
 		displayPath = name
 	}
-	d, err := openAnchorPair(name, opts)
+	d, err := openAnchorPairVerified(name, opts, &expectedInfo)
 	if err != nil {
 		return nil, err
 	}
@@ -308,16 +385,25 @@ func (d *Dir) acquire() (*privatefs.Tree, *os.Root, func(), error) {
 	return d.tree, d.root, d.mu.RUnlock, nil
 }
 
-func verifyParentDirs(tree *privatefs.Tree, parts []string) error {
+func verifyParentDirs(tree *privatefs.Tree, base string, parts []string, policy TrustPolicy) error {
 	if len(parts) <= 1 {
 		return nil
 	}
-	parentRel := path.Join(parts[:len(parts)-1]...)
-	f, err := tree.OpenDir(parentRel)
-	if err != nil {
-		return mapWinErr(err)
+	for i := 0; i < len(parts)-1; i++ {
+		stepRel := path.Join(parts[:i+1]...)
+		f, err := tree.OpenDir(stepRel)
+		if err != nil {
+			return mapWinErr(err)
+		}
+		info, iErr := fileInfoByHandle(f)
+		if iErr == nil {
+			iErr = checkWinPolicy(f, info, policy, true, joinDisplayPath(base, parts[:i+1]...))
+		}
+		_ = f.Close()
+		if iErr != nil {
+			return iErr
+		}
 	}
-	_ = f.Close()
 	return nil
 }
 
@@ -327,14 +413,27 @@ func (d *Dir) OpenDir(rel string) (*Dir, error) {
 	if err != nil {
 		return nil, err
 	}
-	tree, _, release, err := d.acquire()
+	tree, root, release, err := d.acquire()
 	if err != nil {
 		return nil, err
 	}
 	defer release()
 
 	if len(parts) == 0 {
-		return openAnchorPair(d.path, d.opts)
+		rootDir, err := root.Open(".")
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = rootDir.Close() }()
+		expected, err := fileInfoByHandle(rootDir)
+		if err != nil {
+			return nil, err
+		}
+		return openAnchorPairVerified(d.path, d.opts, &expected)
+	}
+
+	if err := verifyParentDirs(tree, d.path, parts, d.opts.Policy); err != nil {
+		return nil, err
 	}
 
 	slashRel := path.Join(parts...)
@@ -343,12 +442,12 @@ func (d *Dir) OpenDir(rel string) (*Dir, error) {
 	if err != nil {
 		return nil, mapWinErr(err)
 	}
+	defer func() { _ = f.Close() }()
 	target := joinDisplayPath(d.path, parts...)
 	info, iErr := fileInfoByHandle(f)
 	if iErr == nil {
 		iErr = checkWinPolicy(f, info, d.opts.Policy, true, target)
 	}
-	_ = f.Close()
 	if iErr != nil {
 		return nil, iErr
 	}
@@ -359,7 +458,7 @@ func (d *Dir) OpenDir(rel string) (*Dir, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: %s is outside %s", ErrEscape, target, d.path)
 	}
-	return openAnchorPair(target, d.opts)
+	return openAnchorPairVerified(target, d.opts, &info)
 }
 
 // Lstat inspects rel below d without following reparse points.
@@ -377,7 +476,7 @@ func (d *Dir) Lstat(rel string) (fs.FileInfo, error) {
 	if len(parts) == 0 {
 		return root.Lstat(".")
 	}
-	if err := verifyParentDirs(tree, parts); err != nil {
+	if err := verifyParentDirs(tree, d.path, parts, d.opts.Policy); err != nil {
 		return nil, err
 	}
 	callBeforeStepHook("lstat", rel)
@@ -433,6 +532,9 @@ func (d *Dir) OpenRead(rel string) (*os.File, fs.FileInfo, error) {
 
 	slashRel := path.Join(parts...)
 	target := joinDisplayPath(d.path, parts...)
+	if err := verifyParentDirs(tree, d.path, parts, d.opts.Policy); err != nil {
+		return nil, nil, err
+	}
 	callBeforeStepHook("open_read", slashRel)
 
 	// Walk handle-relative with FILE_OPEN_REPARSE_POINT to refuse any symlink
@@ -517,7 +619,27 @@ func (d *Dir) MkdirAll(rel string, _ fs.FileMode) error {
 
 	slashRel := path.Join(parts...)
 	callBeforeStepHook("mkdir_all", slashRel)
-	return mapWinErr(tree.MkdirAll(slashRel, d.opts.Protection))
+	if err := mapWinErr(tree.MkdirAll(slashRel, d.opts.Protection)); err != nil {
+		return err
+	}
+	if d.opts.Policy.RequireOwnedByCurrentUser || d.opts.Policy.RejectGroupWorldWritable {
+		if err := verifyParentDirs(tree, d.path, parts, d.opts.Policy); err != nil {
+			return err
+		}
+		f, err := tree.OpenDir(slashRel)
+		if err != nil {
+			return mapWinErr(err)
+		}
+		info, iErr := fileInfoByHandle(f)
+		if iErr == nil {
+			iErr = checkWinPolicy(f, info, d.opts.Policy, true, joinDisplayPath(d.path, parts...))
+		}
+		_ = f.Close()
+		if iErr != nil {
+			return iErr
+		}
+	}
+	return nil
 }
 
 func checkExistingWinWriteTarget(tree *privatefs.Tree, slashRel, target string, policy TrustPolicy) error {
@@ -550,7 +672,7 @@ func (d *Dir) WriteFileAtomic(rel string, data []byte, _ fs.FileMode) error {
 	}
 	defer release()
 
-	if err := verifyParentDirs(tree, parts); err != nil {
+	if err := verifyParentDirs(tree, d.path, parts, d.opts.Policy); err != nil {
 		return err
 	}
 	slashRel := path.Join(parts...)
@@ -623,6 +745,9 @@ func (d *Dir) CreateExclusive(rel string, data []byte, _ fs.FileMode) error {
 	}
 	defer release()
 
+	if err := verifyParentDirs(tree, d.path, parts, d.opts.Policy); err != nil {
+		return err
+	}
 	slashRel := path.Join(parts...)
 	callBeforeStepHook("create_exclusive", slashRel)
 	f, err := tree.Create(slashRel, true, d.opts.Protection)
@@ -655,11 +780,24 @@ func (d *Dir) Remove(rel string) error {
 	}
 	defer release()
 
-	if err := verifyParentDirs(tree, parts); err != nil {
+	if err := verifyParentDirs(tree, d.path, parts, d.opts.Policy); err != nil {
 		return err
 	}
 	slashRel := path.Join(parts...)
 	callBeforeStepHook("remove", slashRel)
+	if d.opts.Policy.RequireOwnedByCurrentUser || d.opts.Policy.RejectGroupWorldWritable {
+		target := joinDisplayPath(d.path, parts...)
+		metaF, mErr := tree.OpenNoFollow(slashRel)
+		if mErr == nil {
+			iErr := checkWinDeletePolicy(metaF, d.opts.Policy, target)
+			_ = metaF.Close()
+			if iErr != nil {
+				return iErr
+			}
+		} else if !errors.Is(mErr, privatefs.ErrReparsePoint) {
+			return mapWinErr(mErr)
+		}
+	}
 	return root.Remove(slashRel)
 }
 
@@ -674,7 +812,7 @@ func (d *Dir) RemoveAll(rel string) error {
 	if err != nil {
 		return err
 	}
-	if err := verifyParentDirs(tree, parts); err != nil {
+	if err := verifyParentDirs(tree, d.path, parts, d.opts.Policy); err != nil {
 		release()
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil

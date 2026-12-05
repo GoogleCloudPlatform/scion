@@ -28,6 +28,10 @@ type Dir struct {
 	path string
 }
 
+func isSymlinkOrReparse(mode fs.FileMode) bool {
+	return mode&fs.ModeSymlink != 0
+}
+
 func unsupported(op string) error {
 	return fmt.Errorf("scionfs: %s: %w on this platform", op, errors.ErrUnsupported)
 }

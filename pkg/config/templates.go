@@ -276,10 +276,12 @@ func FindTemplateWithContext(ctx context.Context, name string) (*Template, error
 	// 3. Check global templates
 	globalTemplatesDir, err := GetGlobalTemplatesDir()
 	if err == nil {
-		d, oErr := scionfs.OpenBelow(globalTemplatesDir, name, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+		globalRoot := filepath.Dir(globalTemplatesDir)
+		globalRel := path.Join(filepath.Base(globalTemplatesDir), name)
+		d, oErr := scionfs.OpenBelow(globalRoot, globalRel, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
 		if oErr == nil {
 			_ = d.Close()
-			return templateBelow(name, globalTemplatesDir, name, ""), nil
+			return templateBelow(name, globalRoot, filepath.Join(filepath.Base(globalTemplatesDir), name), ""), nil
 		}
 		if errors.Is(oErr, scionfs.ErrSymlink) {
 			return nil, fmt.Errorf("template %s refused: %w", name, oErr)
@@ -319,19 +321,11 @@ func FindTemplateInScope(name, scope string) *Template {
 		return nil
 	}
 
-	if scope == "project" {
-		root := filepath.Dir(dir)
-		rel := path.Join(filepath.Base(dir), name)
-		if d, oErr := scionfs.OpenBelow(root, rel, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly}); oErr == nil {
-			_ = d.Close()
-			return templateBelow(name, root, filepath.Join(filepath.Base(dir), name), scope)
-		}
-		return nil
-	}
-
-	if d, oErr := scionfs.OpenBelow(dir, name, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly}); oErr == nil {
+	root := filepath.Dir(dir)
+	rel := path.Join(filepath.Base(dir), name)
+	if d, oErr := scionfs.OpenBelow(root, rel, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly}); oErr == nil {
 		_ = d.Close()
-		return templateBelow(name, dir, name, scope)
+		return templateBelow(name, root, filepath.Join(filepath.Base(dir), name), scope)
 	}
 
 	return nil
@@ -536,10 +530,12 @@ func FindTemplateInProjectPath(ctx context.Context, name, projectPath string) (*
 	// Fall back to global templates
 	globalTemplatesDir, err := GetGlobalTemplatesDir()
 	if err == nil {
-		d, oErr := scionfs.OpenBelow(globalTemplatesDir, name, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+		globalRoot := filepath.Dir(globalTemplatesDir)
+		globalRel := path.Join(filepath.Base(globalTemplatesDir), name)
+		d, oErr := scionfs.OpenBelow(globalRoot, globalRel, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
 		if oErr == nil {
 			_ = d.Close()
-			return templateBelow(name, globalTemplatesDir, name, "global"), nil
+			return templateBelow(name, globalRoot, filepath.Join(filepath.Base(globalTemplatesDir), name), "global"), nil
 		}
 		if errors.Is(oErr, scionfs.ErrSymlink) {
 			return nil, fmt.Errorf("template %s refused: %w", name, oErr)
@@ -984,7 +980,7 @@ func DeleteTemplate(name string, global bool) error {
 		}
 		return err
 	}
-	if info.Mode()&fs.ModeSymlink != 0 {
+	if scionfs.IsSymlinkOrReparse(info.Mode()) {
 		return fmt.Errorf("refusing to delete symlinked template %s: %w", name, scionfs.ErrSymlink)
 	}
 	if !info.IsDir() {
@@ -1019,7 +1015,7 @@ func ListTemplatesGroupedForProject(projectDir string) (global []*Template, proj
 		}
 		var templates []*Template
 		for _, e := range entries {
-			if e.Type()&fs.ModeSymlink != 0 || !e.IsDir() {
+			if scionfs.IsSymlinkOrReparse(e.Type()) || !e.IsDir() {
 				continue
 			}
 			entryRel := e.Name()
@@ -1033,7 +1029,7 @@ func ListTemplatesGroupedForProject(projectDir string) (global []*Template, proj
 
 	// Scan global templates
 	if globalDir, err := GetGlobalTemplatesDir(); err == nil {
-		global = scan(globalDir, ".", "global")
+		global = scan(filepath.Dir(globalDir), filepath.Base(globalDir), "global")
 	}
 
 	// Scan project templates only when a local project directory is provided
@@ -1068,7 +1064,7 @@ func ListTemplates() ([]*Template, error) {
 			return
 		}
 		for _, e := range entries {
-			if e.Type()&fs.ModeSymlink != 0 || !e.IsDir() {
+			if scionfs.IsSymlinkOrReparse(e.Type()) || !e.IsDir() {
 				continue
 			}
 			entryRel := e.Name()
@@ -1081,7 +1077,7 @@ func ListTemplates() ([]*Template, error) {
 
 	// 1. Scan global templates (lower precedence in map)
 	if globalDir, err := GetGlobalTemplatesDir(); err == nil {
-		scan(globalDir, ".", "global")
+		scan(filepath.Dir(globalDir), filepath.Base(globalDir), "global")
 	}
 
 	// 2. Scan project templates (higher precedence)

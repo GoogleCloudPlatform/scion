@@ -150,6 +150,13 @@ func readBounded(r io.Reader, maxBytes int64, rel string) ([]byte, error) {
 	return data, nil
 }
 
+// IsSymlinkOrReparse reports whether mode indicates a symbolic link (on Unix
+// and Windows) or a Windows reparse point / directory junction (which Go
+// reports with fs.ModeIrregular on Windows).
+func IsSymlinkOrReparse(mode fs.FileMode) bool {
+	return isSymlinkOrReparse(mode)
+}
+
 // Exists reports whether rel exists below d without following symlinks.
 // It returns (false, nil) only when the target does not exist (fs.ErrNotExist);
 // any traversal refusal or I/O error fails closed by returning (false, err).
@@ -181,7 +188,7 @@ func (d *Dir) WalkDir(rel string, opts WalkOptions, fn WalkFunc) error {
 		}
 		return nil
 	}
-	if startInfo.Mode()&fs.ModeSymlink != 0 {
+	if isSymlinkOrReparse(startInfo.Mode()) {
 		if opts.RefuseSymlinks {
 			return fmt.Errorf("%w: %s", ErrSymlink, rel)
 		}
@@ -230,7 +237,7 @@ func walkDirRecursive(cur *Dir, prefix string, depth, maxDepth int, opts WalkOpt
 		}
 
 		// Never follow symlinks or irregular reparse points.
-		if entry.Type()&fs.ModeSymlink != 0 {
+		if isSymlinkOrReparse(entry.Type()) {
 			if opts.RefuseSymlinks {
 				return fmt.Errorf("%w: %s", ErrSymlink, childRel)
 			}
