@@ -172,16 +172,18 @@ func unrecordedHubManagedFilesProof(projectID, agentName, projectPath string) ag
 	}
 	// Also check the canonical external project-config dir for this (slug, projectID).
 	slug := filepath.Base(filepath.Clean(projectPath))
-	if extRoot, ok := config.ConfinedProjectConfigRoot(slug, projectID); ok {
-		extScion := filepath.Join(extRoot, config.DotScion)
-		if dispatchUsesNFSWorkspace(extScion) {
-			return agent.FilesUnknown
-		}
-		if _, err := os.Lstat(filepath.Join(extScion, "agents", agentName)); err == nil {
-			return agent.FilesPresent
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return agent.FilesUnknown
-		}
+	extRoot, ok := config.ConfinedProjectConfigRoot(slug, projectID)
+	if !ok {
+		return agent.FilesUnknown
+	}
+	extScion := filepath.Join(extRoot, config.DotScion)
+	if dispatchUsesNFSWorkspace(extScion) {
+		return agent.FilesUnknown
+	}
+	if _, err := os.Lstat(filepath.Join(extScion, "agents", agentName)); err == nil {
+		return agent.FilesPresent
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return agent.FilesUnknown
 	}
 	return agent.FilesAbsent
 }

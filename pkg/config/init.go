@@ -392,8 +392,7 @@ func initInRepoProject(projectDir string, opt InitProjectOpts) error {
 }
 
 // ensureProjectSettingsFile creates settings.yaml in configDir if it doesn't exist.
-// Unlike ensureProjectConfigFiles, it does not create templates/ (used for git projects
-// where templates live in-repo).
+// It does not create templates/ (used where templates live in the workspace .scion/ dir).
 func ensureProjectSettingsFile(configDir string, opt InitProjectOpts) error {
 	if err := os.MkdirAll(configDir, 0755); err != nil {
 		return fmt.Errorf("failed to create project config directory: %w", err)
@@ -414,51 +413,6 @@ func ensureProjectSettingsFile(configDir string, opt InitProjectOpts) error {
 		if err := seedSettingsFile(configDir, defaultSettings); err != nil {
 			return fmt.Errorf("failed to seed settings.yaml: %w", err)
 		}
-	}
-
-	return nil
-}
-
-// ensureProjectConfigFiles creates settings.yaml and templates/ in configDir.
-// It does not create the agents/ directory — that is handled separately.
-func ensureProjectConfigFiles(configDir string, opt InitProjectOpts) error {
-	if err := os.MkdirAll(configDir, 0755); err != nil {
-		return fmt.Errorf("failed to create project config directory: %w", err)
-	}
-
-	settingsPath := GetSettingsPath(configDir)
-	if settingsPath == "" {
-		if !opt.SkipRuntimeCheck {
-			if _, err := DetectLocalRuntime(); err != nil {
-				return err
-			}
-		}
-
-		defaultSettings, err := GetProjectDefaultSettingsYAML()
-		if err != nil {
-			return fmt.Errorf("failed to read default project settings: %w", err)
-		}
-		if err := seedSettingsFile(configDir, defaultSettings); err != nil {
-			return fmt.Errorf("failed to seed settings.yaml: %w", err)
-		}
-	}
-
-	if err := os.MkdirAll(filepath.Join(configDir, "templates"), 0755); err != nil {
-		return fmt.Errorf("failed to create templates directory: %w", err)
-	}
-
-	return nil
-}
-
-// ensureProjectDirs creates the standard project subdirectories and seeds settings.
-// Used for non-git projects and global project where config and agents share the same dir.
-func ensureProjectDirs(projectDir string, opt InitProjectOpts) error {
-	if err := ensureProjectConfigFiles(projectDir, opt); err != nil {
-		return err
-	}
-
-	if err := os.MkdirAll(filepath.Join(projectDir, "agents"), 0755); err != nil {
-		return fmt.Errorf("failed to create agents directory: %w", err)
 	}
 
 	return nil
