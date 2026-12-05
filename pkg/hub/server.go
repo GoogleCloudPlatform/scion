@@ -3797,6 +3797,7 @@ type Server struct {
 	messagePolicyTrim            messagePolicyDecisionTrimRuntime
 	messagePolicyMetrics         atomic.Pointer[OTelMessagePolicyMetrics]
 	messagePolicyShadowDrops     atomic.Int64
+	chatTriggerLimiter           chatTriggerRateLimiter
 	messagePolicyAdmissionErrors atomic.Int64
 	messagePolicyUncovered       atomic.Int64
 	messagePolicySelfExemptions  atomic.Int64

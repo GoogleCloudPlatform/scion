@@ -183,6 +183,9 @@
 - [project.members.assignableroles](#projectmembersassignableroles) — List the roles the caller may assign in a project
 - [project.triggersources.github.read](#projecttriggersourcesgithubread) — Read a project's GitHub trigger source settings, readiness, and repository routing status
 - [project.triggersources.github.update](#projecttriggersourcesgithubupdate) — Update a project's GitHub trigger source unmatched-command reply settings
+- [trigger.chat.bindings.read](#triggerchatbindingsread) — List conversation bindings for the chat trigger source in a project (gated by hub.triggers and hub.chat_triggers)
+- [trigger.chat.bindings.create](#triggerchatbindingscreate) — Bind a group/topic conversation as a chat trigger source in its project (gated by hub.triggers and hub.chat_triggers; user participants holding trigger.create only; direct conversations refused 409)
+- [trigger.chat.bindings.delete](#triggerchatbindingsdelete) — Unbind a group/topic conversation from the chat trigger source in a project (gated by hub.triggers and hub.chat_triggers; user participant with trigger.create OR project trigger.delete)
 - [agent.message.send](#agentmessagesend) — Send a message to an agent
 - [inbox.summary.read](#inboxsummaryread) — Read the caller's aggregated inbox summary across categories (pending_secrets, waiting agents, artifact reviews, chat, decisions). Interactive web sessions and dev credentials receive the full view; user access tokens with inbox:read receive the token view (pending_secrets marked unavailable, excluded from total). Agents, visitors, federated users, and UATs without inbox:read get 403; unsupported methods get 405; 404 while web.inbox_dashboard is off
 - [inbox.messages.stream](#inboxmessagesstream) — Stream best-effort inbox messages for the authenticated user across conversations over SSE (user.<id>.chat.message, user.<id>.chat.dm, user.<id>.message), carrying each message's per-conversation eventfeed cursor. Admits interactive sessions, dev credentials, user access tokens with inbox:read (each delivered message is additionally checked against the token's REST conversation read rules — agent:read for agent DMs, project:read for project topics, hub boundary for user-to-user DMs and projectless groups, project-boundary containment — every token strips session-only metadata, and streams terminate on token revocation or lost project membership), and project visitors while both federation.project_visitors and hub.mcp_server are enabled (delivering only messages in the visitor's own DMs with agents in projects where the visitor holds an active grant, and terminating on grant revocation or user suspension). Refuses agents, non-visitor federated users, and UATs without inbox:read with 403; unsupported methods get 405; 404 while hub.mcp_server is off
@@ -7462,6 +7465,118 @@
 ### Tests
 
 - `pkg/hub:TestProjectGitHubTriggerSettings_ScopedTokens`
+
+---
+
+## trigger.chat.bindings.read
+
+**Domain:** trigger
+
+**Description:** List conversation bindings for the chat trigger source in a project (gated by hub.triggers and hub.chat_triggers)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/projects/{id}/trigger-sources/chat/bindings` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
+
+**Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`)
+
+**Base Permission:** `trigger.read`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `list-scoped`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestChatTriggerBinding_AuthzMatrix`
+
+---
+
+## trigger.chat.bindings.create
+
+**Domain:** trigger
+
+**Description:** Bind a group/topic conversation as a chat trigger source in its project (gated by hub.triggers and hub.chat_triggers; user participants holding trigger.create only; direct conversations refused 409)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/projects/{id}/trigger-sources/chat/bindings` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`)
+
+**Base Permission:** `trigger.create`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `create-resource`
+
+### Audit
+
+- **Event Type:** `trigger.chat.binding.created`
+- **Context Fields:** project_id, conversation_id, binding_id, bound_by
+- **After Fields:** binding_id, conversation_id, bound_by
+- **Atomic:** No
+- **Non-Atomic Justification:** Structured slog audit emitted immediately after binding row commit; binding row itself durably records bound_by and created_at.
+
+**Denial Codes:** `forbidden`, `conflict`
+
+### Tests
+
+- `pkg/hub:TestChatTriggerBinding_AuthzMatrix`
+
+---
+
+## trigger.chat.bindings.delete
+
+**Domain:** trigger
+
+**Description:** Unbind a group/topic conversation from the chat trigger source in a project (gated by hub.triggers and hub.chat_triggers; user participant with trigger.create OR project trigger.delete)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | DELETE | `/api/v1/projects/{id}/trigger-sources/chat/bindings/{bindingId}` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`)
+
+**Base Permission:** `trigger.delete`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `delete-resource`
+
+### Audit
+
+- **Event Type:** `trigger.chat.binding.deleted`
+- **Context Fields:** project_id, conversation_id, binding_id, bound_by
+- **Before Fields:** binding_id, conversation_id
+- **Atomic:** No
+- **Non-Atomic Justification:** Structured slog audit emitted immediately after binding row deletion succeeds.
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestChatTriggerBinding_AuthzMatrix`
 
 ---
 

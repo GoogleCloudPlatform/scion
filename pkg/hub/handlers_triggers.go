@@ -392,6 +392,7 @@ type CreateTriggerRequest struct {
 	Subject                 *TriggerSubjectSpec  `json:"subject,omitempty"`
 	MaxFiresPerMinute       int                  `json:"maxFiresPerMinute,omitempty"`
 	MaxConcurrentDispatches int                  `json:"maxConcurrentDispatches,omitempty"`
+	IncludeAgentMessages    bool                 `json:"includeAgentMessages,omitempty"`
 	Notify                  *TriggerNotifySpec   `json:"notify,omitempty"`
 }
 
@@ -495,6 +496,7 @@ type UpdateTriggerRequest struct {
 	Subject                 *TriggerSubjectPatchSpec `json:"subject,omitempty"`
 	MaxFiresPerMinute       *int                     `json:"maxFiresPerMinute,omitempty"`
 	MaxConcurrentDispatches *int                     `json:"maxConcurrentDispatches,omitempty"`
+	IncludeAgentMessages    *bool                    `json:"includeAgentMessages,omitempty"`
 	Notify                  *TriggerNotifyPatchSpec  `json:"notify,omitempty"`
 	ExpectedRevision        *int                     `json:"expectedRevision,omitempty"`
 }
@@ -1110,6 +1112,7 @@ func (s *Server) createTriggerCore(
 		CoalesceWindowSeconds:   coalesceSeconds,
 		MaxFiresPerMinute:       req.MaxFiresPerMinute,
 		MaxConcurrentDispatches: req.MaxConcurrentDispatches,
+		IncludeAgentMessages:    req.IncludeAgentMessages,
 		Notify:                  notifyPolicy,
 		Status:                  store.TriggerStatusActive,
 		CreatedBy:               identity.ID(),
@@ -1654,6 +1657,10 @@ func (s *Server) updateTriggerCore(
 	if req.MaxConcurrentDispatches != nil {
 		tr.MaxConcurrentDispatches = *req.MaxConcurrentDispatches
 		fields.MaxConcurrentDispatches = true
+	}
+	if req.IncludeAgentMessages != nil {
+		tr.IncludeAgentMessages = *req.IncludeAgentMessages
+		fields.IncludeAgentMessages = true
 	}
 	if fields.MaxFiresPerMinute || fields.MaxConcurrentDispatches || updatingActions {
 		hasDispatch := false

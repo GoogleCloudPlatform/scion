@@ -20,6 +20,7 @@ package triggerrule
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,14 +37,20 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
+	"github.com/GoogleCloudPlatform/scion/pkg/rulefacts"
 )
 
 // Trigger rule consumer and environment identifiers.
 const (
 	ConsumerName       = "trigger"
 	EnvironmentName    = "trigger"
-	EnvironmentVersion = 2
+	EnvironmentVersion = 3
 )
+
+// EventObjectTypeName is the declared CEL object type name for the top-level
+// `event` root in trigger env v3 (R4 Amendment A2: "trigger.Event", keeping
+// "trigger_chat.Event" intact for nested event.message.event).
+var EventObjectTypeName = rulefacts.EnvTypeName(EnvironmentName, "Event")
 
 // Stage 1 trigger rule limits (§7.2, §4.2, §4.4, §8.1; mixed-rule-arrays §2.1, §6).
 const (
@@ -132,6 +139,7 @@ const (
 
 var allowedMatchReasons = map[string]bool{
 	celengine.ReasonMissingInput:           true,
+	celengine.ReasonInvalidActivation:      true,
 	celengine.ReasonCostLimit:              true,
 	celengine.ReasonTimeout:                true,
 	celengine.ReasonCanceled:               true,
@@ -415,14 +423,37 @@ func (r Rule) normalizedDialect() string {
 	return d
 }
 
-// Env returns the load-bearing trigger CEL Environment (Version 2, Stage 1 §7.1;
-// Stage 3 §4.3 adds event.lists).
+// Env returns the load-bearing trigger CEL Environment (Version 3, R4-1 + A1 + A2):
+// `event` is declared as the typed object `trigger.Event` reusing
+// rulefacts.TypeSet(ScopeTriggerChat) verbatim, while `trigger` remains map(string, dyn).
 func Env() celengine.Environment {
+	types := append([]celengine.ObjectTypeDecl(nil), rulefacts.TypeSet(rulefacts.ScopeTriggerChat)...)
+	types = append(types, celengine.ObjectTypeDecl{
+		Name: EventObjectTypeName,
+		Fields: map[string]celengine.Type{
+			"id":          celengine.String(),
+			"type":        celengine.String(),
+			"subject":     celengine.String(),
+			"occurred_at": celengine.Timestamp(),
+			"received_at": celengine.Timestamp(),
+			"source":      celengine.Object(rulefacts.ScopedTypeName(rulefacts.ScopeTriggerChat, "EventSource")),
+			"attributes":  celengine.Map(celengine.String(), celengine.String()),
+			"lists":       celengine.Map(celengine.String(), celengine.List(celengine.String())),
+			"payload":     celengine.Map(celengine.String(), celengine.Dyn()),
+			"message":     celengine.Object(rulefacts.ScopedTypeName(rulefacts.ScopeTriggerChat, "Message")),
+			"actor":       celengine.Object(rulefacts.ScopedTypeName(rulefacts.ScopeTriggerChat, "End")),
+			"target":      celengine.Object(rulefacts.ScopedTypeName(rulefacts.ScopeTriggerChat, "End")),
+		},
+	})
+	slices.SortFunc(types, func(a, b celengine.ObjectTypeDecl) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
 	return celengine.Environment{
 		Name:    EnvironmentName,
 		Version: EnvironmentVersion,
+		Types:   types,
 		Variables: []celengine.Variable{
-			{Name: "event", Type: celengine.Map(celengine.String(), celengine.Dyn())},
+			{Name: "event", Type: celengine.Object(EventObjectTypeName)},
 			{Name: "trigger", Type: celengine.Map(celengine.String(), celengine.Dyn())},
 		},
 		Extensions: []celengine.Extension{celengine.ExtensionStrings},
@@ -560,19 +591,22 @@ func (r *Rules) IsRegisteredDialect(dialect string) bool {
 	return slices.Contains(r.engine.Dialects(), strings.TrimSpace(dialect))
 }
 
-// Activation holds the pre-parsed event map so multiple candidate trigger rules
-// share one JSON parse per event (§6.3, F5).
+// Activation holds the pre-parsed typed event object so multiple candidate
+// trigger rules share one JSON parse per event (§6.3, F5; R4-1 env v3).
 type Activation struct {
 	eventID   string
 	projectID string
-	eventMap  map[string]any
+	eventObj  *rulefacts.Object
 	trigMap   map[string]any
 }
 
 // NewEventActivation parses ev.Payload once (when non-empty valid JSON) and
-// constructs a base Activation that can be rebound per candidate trigger via
-// WithTrigger. Per §7.1, if ev.Payload is empty or is not valid JSON,
-// event.payload is omitted from the activation so has(event.payload) is false.
+// constructs a base Activation carrying a typed trigger.Event object that can
+// be rebound per candidate trigger via WithTrigger. Per §7.1, if ev.Payload is
+// empty or is not valid JSON, event.payload is omitted from the activation so
+// has(event.payload) is false. When ev.FactsJSON is populated (for chat
+// events), the stored ProjectObjects(trigger_chat) snapshot is hydrated into
+// typed trigger_chat.{Message,End} objects on event.{message,actor,target}.
 func NewEventActivation(ev hubfire.FireEvent) (Activation, error) {
 	if len(ev.Payload) > MaxPayloadBytes {
 		return Activation{}, fmt.Errorf("triggerrule: payload length %d exceeds maximum %d bytes", len(ev.Payload), MaxPayloadBytes)
@@ -588,13 +622,19 @@ func NewEventActivation(ev hubfire.FireEvent) (Activation, error) {
 		lists[k] = cp
 	}
 
-	eventMap := map[string]any{
-		"id":   ev.ID,
-		"type": ev.Type,
-		"source": map[string]any{
-			"kind": ev.SourceKind,
-			"id":   ev.SourceID,
-		},
+	sourceFields := map[string]any{
+		"kind": ev.SourceKind,
+		"id":   ev.SourceID,
+	}
+	if name := strings.TrimSpace(attrs["endpoint_name"]); name != "" {
+		sourceFields["name"] = name
+	}
+	sourceObj := rulefacts.NewObject(rulefacts.ScopedTypeName(rulefacts.ScopeTriggerChat, "EventSource"), sourceFields)
+
+	eventFields := map[string]any{
+		"id":          ev.ID,
+		"type":        ev.Type,
+		"source":      sourceObj,
 		"subject":     ev.Subject,
 		"occurred_at": ev.OccurredAt.UTC(),
 		"received_at": ev.ReceivedAt.UTC(),
@@ -604,7 +644,19 @@ func NewEventActivation(ev hubfire.FireEvent) (Activation, error) {
 
 	if trimmed := bytes.TrimSpace(ev.Payload); len(trimmed) > 0 {
 		if parsedPayload, err := parseJSONPayload(trimmed); err == nil {
-			eventMap["payload"] = parsedPayload
+			if m, ok := parsedPayload.(map[string]any); ok {
+				eventFields["payload"] = m
+			}
+		}
+	}
+
+	if len(ev.FactsJSON) > 0 {
+		snapshotObjs, err := rulefacts.UnmarshalTriggerChatSnapshot(ev.FactsJSON, ev.MaxFactsBytes)
+		if err != nil {
+			return Activation{}, fmt.Errorf("triggerrule: invalid chat facts snapshot: %w", err)
+		}
+		for k, obj := range snapshotObjs {
+			eventFields[k] = obj
 		}
 	}
 
@@ -615,7 +667,7 @@ func NewEventActivation(ev hubfire.FireEvent) (Activation, error) {
 	return Activation{
 		eventID:   ev.ID,
 		projectID: ev.ProjectID,
-		eventMap:  eventMap,
+		eventObj:  rulefacts.NewObject(EventObjectTypeName, eventFields),
 	}.WithTrigger(tr), nil
 }
 
@@ -630,13 +682,13 @@ func NewActivation(ev hubfire.FireEvent, tr hubfire.FireTriggerRef) (Activation,
 	return base.WithTrigger(tr), nil
 }
 
-// WithTrigger returns a shallow copy of a sharing the already-parsed event map
-// while binding trigger.{id, name, project_id} to tr.
+// WithTrigger returns a shallow copy of a sharing the already-parsed event
+// object while binding trigger.{id, name, project_id} to tr.
 func (a Activation) WithTrigger(tr hubfire.FireTriggerRef) Activation {
 	return Activation{
 		eventID:   a.eventID,
 		projectID: a.projectID,
-		eventMap:  a.eventMap,
+		eventObj:  a.eventObj,
 		trigMap: map[string]any{
 			"id":         tr.ID,
 			"name":       tr.Name,
@@ -647,7 +699,7 @@ func (a Activation) WithTrigger(tr hubfire.FireTriggerRef) Activation {
 
 func (a Activation) toMap() map[string]any {
 	return map[string]any{
-		"event":   a.eventMap,
+		"event":   a.eventObj,
 		"trigger": a.trigMap,
 	}
 }

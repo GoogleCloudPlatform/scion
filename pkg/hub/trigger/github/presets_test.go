@@ -26,8 +26,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggertemplate"
@@ -77,26 +79,29 @@ func evalCELRaw(t *testing.T, re *ruleengine.Engine, expr string, attrs map[stri
 	if lists == nil {
 		lists = map[string][]string{}
 	}
-	envRef := ruleengine.EnvironmentRef{
-		Consumer:     triggerrule.ConsumerName,
-		Name:         triggerrule.EnvironmentName,
-		MaxRuleBytes: triggerrule.MaxMatchRuleBytes,
-	}
-	compiled, err := re.Compile(context.Background(), ruleengine.DialectCEL, expr, ruleengine.KindFilter, envRef)
-	require.NoError(t, err, "compile CEL %q", expr)
-	return re.Evaluate(context.Background(), compiled, ruleengine.Input{
-		Activation: map[string]any{
-			"event": map[string]any{
-				"attributes": attrs,
-				"lists":      lists,
-			},
-			"trigger": map[string]any{
-				"id":         "trig-1",
-				"name":       "preset-test",
-				"project_id": "proj-1",
-			},
-		},
-	}, ruleengine.Budget{})
+	rules, err := triggerrule.New(re)
+	require.NoError(t, err)
+	act, err := triggerrule.NewActivation(hubfire.FireEvent{
+		ID:         "ev-preset-1",
+		ProjectID:  "proj-1",
+		SourceKind: "github",
+		SourceID:   "424242",
+		Type:       "github.test",
+		Subject:    "github:org/repo#1",
+		OccurredAt: time.Now().UTC(),
+		ReceivedAt: time.Now().UTC(),
+		Attributes: attrs,
+		Lists:      lists,
+	}, hubfire.FireTriggerRef{
+		ID:   "trig-1",
+		Name: "preset-test",
+	})
+	require.NoError(t, err)
+	matched, evalErr := rules.Match(context.Background(), celengine.CacheScope{ID: "trig-1", Revision: 1}, triggerrule.Rule{
+		Dialect: ruleengine.DialectCEL,
+		Expr:    expr,
+	}, act)
+	return ruleengine.Decision{Kind: ruleengine.KindFilter, Bool: matched}, evalErr
 }
 
 func evalCEL(t *testing.T, re *ruleengine.Engine, expr string, attrs map[string]string, lists map[string][]string) bool {

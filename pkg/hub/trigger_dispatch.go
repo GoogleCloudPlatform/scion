@@ -979,8 +979,12 @@ func (s *Server) runTriggerMaintenance(ctx context.Context) {
 	if err != nil {
 		slog.Error("Scheduler: trigger maintenance failed", "error", err)
 	}
+	if res.ChatSweepSkipped {
+		slog.Warn("Scheduler: orphan chat trigger binding sweep skipped",
+			"reason", res.ChatSweepSkipReason)
+	}
 	sweptBound := s.sweepOrphanedBoundWebhookEndpoints(ctx)
-	if res.FiresReaped > 0 || res.EventsReconciled > 0 || res.EventsPurged > 0 || res.FiresPurged > 0 || res.ClaimsReleased > 0 || res.ClaimsPurged > 0 || res.RotatedSecretsPurged > 0 || res.OverflowObjectsPurged > 0 || res.OverflowOrphansSwept > 0 || res.OverflowDeleteErrors > 0 || sweptBound > 0 {
+	if res.FiresReaped > 0 || res.EventsReconciled > 0 || res.EventsPurged > 0 || res.FiresPurged > 0 || res.ClaimsReleased > 0 || res.ClaimsPurged > 0 || res.RotatedSecretsPurged > 0 || res.OverflowObjectsPurged > 0 || res.OverflowOrphansSwept > 0 || res.OverflowDeleteErrors > 0 || res.ChatBindingsPurged > 0 || sweptBound > 0 {
 		slog.Info("Scheduler: completed trigger maintenance",
 			"fires_reaped", res.FiresReaped,
 			"events_reconciled", res.EventsReconciled,
@@ -992,6 +996,7 @@ func (s *Server) runTriggerMaintenance(ctx context.Context) {
 			"overflow_objects_purged", res.OverflowObjectsPurged,
 			"overflow_orphans_swept", res.OverflowOrphansSwept,
 			"overflow_delete_errors", res.OverflowDeleteErrors,
+			"chat_bindings_purged", res.ChatBindingsPurged,
 			"orphaned_bound_endpoints_swept", sweptBound)
 	}
 }

@@ -1777,6 +1777,40 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 
 	s.recordAdmittedH2PolicyDecisions(ctx, &h2PolicyRes, persistedMessageID)
 
+	if isGroupPost && primaryPersisted && storeMsg.ConversationID != "" && agent.ProjectID != "" {
+		var mentionAgentIDs []string
+		if resolvedMentions != nil && len(resolvedMentions.AuthorizedOrdered) > 0 {
+			mentionAgentIDs = make([]string, 0, len(resolvedMentions.AuthorizedOrdered))
+			for _, ct := range resolvedMentions.AuthorizedOrdered {
+				if ct.Agent != nil && ct.Agent.ID != "" {
+					mentionAgentIDs = append(mentionAgentIDs, ct.Agent.ID)
+				}
+			}
+		}
+		s.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
+			ProjectID:       agent.ProjectID,
+			ConversationID:  storeMsg.ConversationID,
+			MessageID:       storeMsg.ID,
+			CreatedAt:       storeMsg.CreatedAt,
+			MessageType:     storeMsg.Type,
+			Body:            storeMsg.Msg, // [D2]: persisted Msg
+			HasChoices:      decisionSend != nil,
+			Urgent:          req.Urgent,
+			AttachmentCount: len(req.Attachments),
+			ArtifactCount:   len(boundAttachments),
+			SenderKind:      "agent",
+			SenderID:        agent.ID,
+			SenderSlug:      agent.Slug,
+			SenderName:      agent.Name,
+			SenderProjectID: agent.ProjectID,
+			SenderAgent:     agent,
+			MentionUserIDs:  mentionedHumans,
+			MentionAgentIDs: mentionAgentIDs,
+			DeliverySurface: "agent_to_conversation",
+			DeliveryVia:     "explicit",
+		})
+	}
+
 	// Agent-authored @mention fan-out: the primary already succeeded (both
 	// delivery-path branches above return early on failure), so fan-out
 	// now. Primary is nil — a user/group-conversation

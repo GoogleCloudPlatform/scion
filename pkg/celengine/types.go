@@ -521,12 +521,13 @@ func (e *CompileError) Error() string {
 
 // EvalError reasons returned when program evaluation fails.
 const (
-	ReasonMissingInput = "missing_input"
-	ReasonCostLimit    = "cost_limit"
-	ReasonTimeout      = "timeout"
-	ReasonCanceled     = "canceled"
-	ReasonRuntime      = "runtime"
-	ReasonType         = "type"
+	ReasonMissingInput      = "missing_input"
+	ReasonInvalidActivation = "invalid_activation"
+	ReasonCostLimit         = "cost_limit"
+	ReasonTimeout           = "timeout"
+	ReasonCanceled          = "canceled"
+	ReasonRuntime           = "runtime"
+	ReasonType              = "type"
 )
 
 // EvalError is a content-free evaluation failure classification. It never

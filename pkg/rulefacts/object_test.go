@@ -1596,21 +1596,10 @@ func TestCrossScopeActivation_FailsClosed(t *testing.T) {
 
 	for _, expr := range []string{
 		`dyn(message.event).subject == "deploy:prod"`,
-		`has(dyn(message.event).subject)`, // message.event itself fails closed on undeclared policy_a2a.Message
+		`has(dyn(message.event).subject)`,
 		`dyn(delivery).cross_project`,
 		`dyn(conversation).thread_id == "thread-1"`,
 		`sender.id == "agent-1"`,
-	} {
-		prog, err := eng.Compile(expr, boolKind)
-		require.NoError(t, err, expr)
-		res, _, err := prog.Eval(context.Background(), act)
-		require.Error(t, err, "cross-scope object must fail closed for %s (got %v)", expr, res)
-		var evalErr *celengine.EvalError
-		require.ErrorAs(t, err, &evalErr, expr)
-		assert.Equal(t, celengine.ReasonMissingInput, evalErr.Reason, expr)
-	}
-
-	for _, expr := range []string{
 		`has(dyn(message).event)`,
 		`has(dyn(delivery).cross_project)`,
 		`has(dyn(conversation).thread_id)`,
@@ -1619,10 +1608,10 @@ func TestCrossScopeActivation_FailsClosed(t *testing.T) {
 		prog, err := eng.Compile(expr, boolKind)
 		require.NoError(t, err, expr)
 		res, _, err := prog.Eval(context.Background(), act)
-		require.NoError(t, err, expr)
-		b, err := res.Bool()
-		require.NoError(t, err)
-		assert.False(t, b, "cross-scope object must report has()==false for %s", expr)
+		require.Error(t, err, "cross-scope object must fail closed for %s (got %v)", expr, res)
+		var evalErr *celengine.EvalError
+		require.ErrorAs(t, err, &evalErr, expr)
+		assert.Equal(t, celengine.ReasonInvalidActivation, evalErr.Reason, expr)
 	}
 }
 

@@ -27,9 +27,9 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 )
 
-func TestEnvVersion2_EventListsInCEL(t *testing.T) {
-	assert.Equal(t, 2, triggerrule.EnvironmentVersion)
-	assert.Equal(t, 2, triggerrule.Env().Version)
+func TestEnvVersion3_EventListsInCEL(t *testing.T) {
+	assert.Equal(t, 3, triggerrule.EnvironmentVersion)
+	assert.Equal(t, 3, triggerrule.Env().Version)
 
 	rules, err := triggerrule.NewDefault()
 	require.NoError(t, err)

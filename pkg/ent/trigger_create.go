@@ -468,6 +468,20 @@ func (_c *TriggerCreate) SetNillableMaxConcurrentDispatches(v *int) *TriggerCrea
 	return _c
 }
 
+// SetIncludeAgentMessages sets the "include_agent_messages" field.
+func (_c *TriggerCreate) SetIncludeAgentMessages(v bool) *TriggerCreate {
+	_c.mutation.SetIncludeAgentMessages(v)
+	return _c
+}
+
+// SetNillableIncludeAgentMessages sets the "include_agent_messages" field if the given value is not nil.
+func (_c *TriggerCreate) SetNillableIncludeAgentMessages(v *bool) *TriggerCreate {
+	if v != nil {
+		_c.SetIncludeAgentMessages(*v)
+	}
+	return _c
+}
+
 // SetNotify sets the "notify" field.
 func (_c *TriggerCreate) SetNotify(v string) *TriggerCreate {
 	_c.mutation.SetNotify(v)
@@ -739,6 +753,10 @@ func (_c *TriggerCreate) defaults() {
 		v := trigger.DefaultMaxConcurrentDispatches
 		_c.mutation.SetMaxConcurrentDispatches(v)
 	}
+	if _, ok := _c.mutation.IncludeAgentMessages(); !ok {
+		v := trigger.DefaultIncludeAgentMessages
+		_c.mutation.SetIncludeAgentMessages(v)
+	}
 	if _, ok := _c.mutation.Status(); !ok {
 		v := trigger.DefaultStatus
 		_c.mutation.SetStatus(v)
@@ -844,6 +862,9 @@ func (_c *TriggerCreate) check() error {
 	}
 	if _, ok := _c.mutation.MaxConcurrentDispatches(); !ok {
 		return &ValidationError{Name: "max_concurrent_dispatches", err: errors.New(`ent: missing required field "Trigger.max_concurrent_dispatches"`)}
+	}
+	if _, ok := _c.mutation.IncludeAgentMessages(); !ok {
+		return &ValidationError{Name: "include_agent_messages", err: errors.New(`ent: missing required field "Trigger.include_agent_messages"`)}
 	}
 	if _, ok := _c.mutation.Status(); !ok {
 		return &ValidationError{Name: "status", err: errors.New(`ent: missing required field "Trigger.status"`)}
@@ -1031,6 +1052,10 @@ func (_c *TriggerCreate) createSpec() (*Trigger, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.MaxConcurrentDispatches(); ok {
 		_spec.SetField(trigger.FieldMaxConcurrentDispatches, field.TypeInt, value)
 		_node.MaxConcurrentDispatches = value
+	}
+	if value, ok := _c.mutation.IncludeAgentMessages(); ok {
+		_spec.SetField(trigger.FieldIncludeAgentMessages, field.TypeBool, value)
+		_node.IncludeAgentMessages = value
 	}
 	if value, ok := _c.mutation.Notify(); ok {
 		_spec.SetField(trigger.FieldNotify, field.TypeString, value)
@@ -1611,6 +1636,18 @@ func (u *TriggerUpsert) UpdateMaxConcurrentDispatches() *TriggerUpsert {
 // AddMaxConcurrentDispatches adds v to the "max_concurrent_dispatches" field.
 func (u *TriggerUpsert) AddMaxConcurrentDispatches(v int) *TriggerUpsert {
 	u.Add(trigger.FieldMaxConcurrentDispatches, v)
+	return u
+}
+
+// SetIncludeAgentMessages sets the "include_agent_messages" field.
+func (u *TriggerUpsert) SetIncludeAgentMessages(v bool) *TriggerUpsert {
+	u.Set(trigger.FieldIncludeAgentMessages, v)
+	return u
+}
+
+// UpdateIncludeAgentMessages sets the "include_agent_messages" field to the value that was provided on create.
+func (u *TriggerUpsert) UpdateIncludeAgentMessages() *TriggerUpsert {
+	u.SetExcluded(trigger.FieldIncludeAgentMessages)
 	return u
 }
 
@@ -2403,6 +2440,20 @@ func (u *TriggerUpsertOne) AddMaxConcurrentDispatches(v int) *TriggerUpsertOne {
 func (u *TriggerUpsertOne) UpdateMaxConcurrentDispatches() *TriggerUpsertOne {
 	return u.Update(func(s *TriggerUpsert) {
 		s.UpdateMaxConcurrentDispatches()
+	})
+}
+
+// SetIncludeAgentMessages sets the "include_agent_messages" field.
+func (u *TriggerUpsertOne) SetIncludeAgentMessages(v bool) *TriggerUpsertOne {
+	return u.Update(func(s *TriggerUpsert) {
+		s.SetIncludeAgentMessages(v)
+	})
+}
+
+// UpdateIncludeAgentMessages sets the "include_agent_messages" field to the value that was provided on create.
+func (u *TriggerUpsertOne) UpdateIncludeAgentMessages() *TriggerUpsertOne {
+	return u.Update(func(s *TriggerUpsert) {
+		s.UpdateIncludeAgentMessages()
 	})
 }
 
@@ -3390,6 +3441,20 @@ func (u *TriggerUpsertBulk) AddMaxConcurrentDispatches(v int) *TriggerUpsertBulk
 func (u *TriggerUpsertBulk) UpdateMaxConcurrentDispatches() *TriggerUpsertBulk {
 	return u.Update(func(s *TriggerUpsert) {
 		s.UpdateMaxConcurrentDispatches()
+	})
+}
+
+// SetIncludeAgentMessages sets the "include_agent_messages" field.
+func (u *TriggerUpsertBulk) SetIncludeAgentMessages(v bool) *TriggerUpsertBulk {
+	return u.Update(func(s *TriggerUpsert) {
+		s.SetIncludeAgentMessages(v)
+	})
+}
+
+// UpdateIncludeAgentMessages sets the "include_agent_messages" field to the value that was provided on create.
+func (u *TriggerUpsertBulk) UpdateIncludeAgentMessages() *TriggerUpsertBulk {
+	return u.Update(func(s *TriggerUpsert) {
+		s.UpdateIncludeAgentMessages()
 	})
 }
 
