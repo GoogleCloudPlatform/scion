@@ -67,6 +67,7 @@ func projectResource(g *store.Project) Resource {
 	return Resource{
 		Type:    "project",
 		ID:      g.ID,
+		Slug:    g.Slug,
 		OwnerID: g.OwnerID,
 		Labels:  g.Labels,
 	}
@@ -488,7 +489,12 @@ func delegatedCapabilities(ctx context.Context, resource Resource) *Capabilities
 		return none
 	}
 	target, ok := delegatedTargetFromContext(ctx)
-	if !ok || resource.Type != target.Type || resource.ID == "" || resource.ID != target.ID {
+	if !ok || resource.Type != target.Type || resource.ID == "" {
+		return none
+	}
+	matchesTarget := resource.ID == target.ID ||
+		(resource.Type == "project" && target.ProjectID == "" && resource.Slug != "" && target.ID == resource.Slug)
+	if !matchesTarget {
 		return none
 	}
 	return &Capabilities{Actions: []string{string(action)}}
