@@ -328,7 +328,7 @@ func UpdateSetting(projectPath string, key string, value string, global bool) er
 
 	// Check if the existing file is in v1 versioned format
 	if existingPath != "" {
-		data, err := os.ReadFile(existingPath)
+		data, err := readSettingsFileSafe(dir, existingPath)
 		if err == nil {
 			if version, _ := DetectSettingsFormat(data); version != "" {
 				// Delegate to versioned handler to preserve v1 format
@@ -376,7 +376,7 @@ func UpdateSettingInDir(dir string, key string, value string) error {
 	}
 	defer lock.Unlock()
 	if existingPath := GetSettingsPath(dir); existingPath != "" {
-		data, err := os.ReadFile(existingPath)
+		data, err := readSettingsFileSafe(dir, existingPath)
 		if err != nil {
 			return err
 		}

@@ -62,3 +62,30 @@ func openCreateScionDir(dirPath string, perm fs.FileMode, opts scionfs.Options) 
 	}
 	return scionfs.OpenCreate(cur, path.Join(missing...), perm, opts)
 }
+
+// readSettingsFileSafe reads a settings file at settingsPath inside dir.
+// For project-tier directories (everything other than the global ~/.scion
+// directory), it reads through an anchored scionfs.Dir so symlinks, hard
+// links, FIFOs, and oversized files are refused. For the global ~/.scion
+// directory, intentional dotfile-manager symlinks remain supported while
+// non-symlinked files still go through scionfs.
+func readSettingsFileSafe(dir, settingsPath string) ([]byte, error) {
+	if !IsGlobalProjectDir(dir) {
+		d, err := scionfs.Open(dir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = d.Close() }()
+		return d.ReadFile(filepath.Base(settingsPath))
+	}
+
+	// Global ~/.scion: support dotfile-manager symlinks at ~/.scion or settings.yaml,
+	// while using scionfs when neither is a symlink.
+	if info, err := os.Lstat(settingsPath); err == nil && !scionfs.IsSymlinkOrReparse(info.Mode()) {
+		if d, openErr := scionfs.Open(dir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly}); openErr == nil {
+			defer func() { _ = d.Close() }()
+			return d.ReadFile(filepath.Base(settingsPath))
+		}
+	}
+	return os.ReadFile(settingsPath)
+}

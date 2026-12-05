@@ -62,13 +62,16 @@ func TestFetchRemoteTemplate_CacheCleanupFailureFailsTheFetch(t *testing.T) {
 		if err := os.WriteFile(stale, []byte("old\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chmod(locked, 0o555); err != nil {
+		if err := os.Chmod(locked, 0o000); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
 		_, err = FetchRemoteTemplate(context.Background(), uri)
 		if err == nil || !strings.Contains(err.Error(), "failed to remove the old cache directory") {
 			t.Fatalf("err = %v, want the cache cleanup failure", err)
+		}
+		if err := os.Chmod(locked, 0o755); err != nil {
+			t.Fatal(err)
 		}
 		if got, err := os.ReadFile(stale); err != nil || string(got) != "old\n" {
 			t.Errorf("stale content changed (%q, %v)", got, err)

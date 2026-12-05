@@ -21,6 +21,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
@@ -46,10 +47,10 @@ func FindProjectRoot() (string, bool) {
 	dir := wd
 	for {
 		p := filepath.Join(dir, DotScion)
-		info, err := os.Stat(p)
-		if err == nil && info.IsDir() {
-			if abs, err := filepath.EvalSymlinks(p); err == nil {
-				p = abs
+		info, err := os.Lstat(p)
+		if err == nil && !scionfs.IsSymlinkOrReparse(info.Mode()) && info.IsDir() {
+			if resolvedParent, rErr := filepath.EvalSymlinks(dir); rErr == nil {
+				p = filepath.Join(resolvedParent, DotScion)
 			}
 			return p, true
 		}
@@ -265,30 +266,64 @@ func ResolveProjectPath(path string) (string, bool, error) {
 	// or is a local-backend hub-managed workspace with a broker-workspaces record.
 	// This allows users to pass a project root (e.g. /path/to/project) and have it
 	// resolve to /path/to/project/.scion, matching how FindProjectRoot discovers projects.
-	if filepath.Base(abs) != DotScion {
-		candidate := filepath.Join(abs, DotScion)
-		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
-			if evaluated, err := filepath.EvalSymlinks(candidate); err == nil {
-				abs = evaluated
-			} else {
-				abs = candidate
-			}
-		} else if extDir, ok := ResolveBrokerWorkspaceConfigDir(abs); ok {
-			abs = extDir
-		}
-	} else {
-		if info, err := os.Stat(abs); err == nil && info.IsDir() {
-			if evaluated, err := filepath.EvalSymlinks(abs); err == nil {
-				abs = evaluated
-			}
-		} else if extDir, ok := ResolveBrokerWorkspaceConfigDir(abs); ok {
-			abs = extDir
-		}
+	abs, err = resolveProjectDirCandidate(abs)
+	if err != nil {
+		return "", false, err
 	}
 
 	isGlobal := abs == globalDir
 
 	return abs, isGlobal, nil
+}
+
+// resolveProjectDirCandidate resolves a candidate project root or .scion path
+// without following symbolic links at a repo's .scion directory. A symlinked
+// global ~/.scion directory remains supported.
+func resolveProjectDirCandidate(abs string) (string, error) {
+	if filepath.Base(abs) != DotScion {
+		candidate := filepath.Join(abs, DotScion)
+		if info, err := os.Lstat(candidate); err == nil {
+			if scionfs.IsSymlinkOrReparse(info.Mode()) {
+				if IsGlobalProjectDir(candidate) {
+					if evaluated, evalErr := filepath.EvalSymlinks(candidate); evalErr == nil {
+						return evaluated, nil
+					}
+					return candidate, nil
+				}
+				return "", fmt.Errorf("refusing symbolic link at %s: %w", candidate, scionfs.ErrSymlink)
+			}
+			if info.IsDir() {
+				if resolvedParent, evalErr := filepath.EvalSymlinks(abs); evalErr == nil {
+					return filepath.Join(resolvedParent, DotScion), nil
+				}
+				return candidate, nil
+			}
+		} else if extDir, ok := ResolveBrokerWorkspaceConfigDir(abs); ok {
+			return extDir, nil
+		}
+		return abs, nil
+	}
+
+	if info, err := os.Lstat(abs); err == nil {
+		if scionfs.IsSymlinkOrReparse(info.Mode()) {
+			if IsGlobalProjectDir(abs) {
+				if evaluated, evalErr := filepath.EvalSymlinks(abs); evalErr == nil {
+					return evaluated, nil
+				}
+				return abs, nil
+			}
+			return "", fmt.Errorf("refusing symbolic link at %s: %w", abs, scionfs.ErrSymlink)
+		}
+		if info.IsDir() {
+			if resolvedParent, evalErr := filepath.EvalSymlinks(filepath.Dir(abs)); evalErr == nil {
+				return filepath.Join(resolvedParent, DotScion), nil
+			}
+			return abs, nil
+		}
+	} else if extDir, ok := ResolveBrokerWorkspaceConfigDir(abs); ok {
+		return extDir, nil
+	}
+	return abs, nil
 }
 
 // RequireProjectPath resolves a project path, erroring if no project is found and global is not specified.
@@ -311,25 +346,9 @@ func RequireProjectPath(path string) (string, bool, error) {
 		}
 		// If the path doesn't end with .scion, check if it contains a .scion directory
 		// or is a local-backend hub-managed workspace with a broker-workspaces record.
-		if filepath.Base(abs) != DotScion {
-			candidate := filepath.Join(abs, DotScion)
-			if info, err := os.Stat(candidate); err == nil && info.IsDir() {
-				if evaluated, err := filepath.EvalSymlinks(candidate); err == nil {
-					abs = evaluated
-				} else {
-					abs = candidate
-				}
-			} else if extDir, ok := ResolveBrokerWorkspaceConfigDir(abs); ok {
-				abs = extDir
-			}
-		} else {
-			if info, err := os.Stat(abs); err == nil && info.IsDir() {
-				if evaluated, err := filepath.EvalSymlinks(abs); err == nil {
-					abs = evaluated
-				}
-			} else if extDir, ok := ResolveBrokerWorkspaceConfigDir(abs); ok {
-				abs = extDir
-			}
+		abs, err = resolveProjectDirCandidate(abs)
+		if err != nil {
+			return "", false, err
 		}
 		isGlobal := abs == globalDir
 		return abs, isGlobal, nil
