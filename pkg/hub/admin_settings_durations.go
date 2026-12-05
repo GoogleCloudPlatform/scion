@@ -35,12 +35,13 @@ func (e *durationFieldError) Error() string { return e.msg }
 
 // validateDurationSettings checks every duration-valued key the registry
 // lists (opsettings.Section.Durations and NestedDurations) in the given
-// section documents. A key that is absent, null or "" is skipped ("" and
-// null clear the key); a string that does not parse as a duration fails.
-// A non-string value is left to the section schema. Every failure is
-// returned; sections are checked in registry order and map entries in key
-// order, so the order is stable.
-func validateDurationSettings(sectionDocs map[string]json.RawMessage) []*durationFieldError {
+// section documents, skipping any koanf path in ignored (e.g. env-overridden
+// keys that the PUT drops on this node). A key that is absent, null or "" is
+// skipped ("" and null clear the key); a string that does not parse as a
+// duration fails. A non-string value is left to the section schema. Every
+// failure is returned; sections are checked in registry order and map entries
+// in key order, so the order is stable.
+func validateDurationSettings(sectionDocs map[string]json.RawMessage, ignored map[string]bool) []*durationFieldError {
 	var out []*durationFieldError
 	for _, sec := range opsettings.Registry {
 		doc, ok := sectionDocs[sec.Name]
@@ -56,13 +57,16 @@ func validateDurationSettings(sectionDocs map[string]json.RawMessage) []*duratio
 			continue // the section schema reports a malformed document
 		}
 		for _, k := range keys {
+			if ignored[k.KoanfPath] {
+				continue
+			}
 			if fe := checkDurationValue(fields[k.SectionKey], k.KoanfPath, k.SectionKey); fe != nil {
 				out = append(out, fe)
 			}
 		}
 		for _, pattern := range sec.NestedDurations {
 			segs := strings.Split(strings.TrimPrefix(pattern, sec.Name+"."), ".")
-			out = append(out, walkNestedDuration(fields, segs, sec.Name)...)
+			out = append(out, walkNestedDuration(fields, segs, sec.Name, ignored)...)
 		}
 	}
 	return out
@@ -72,7 +76,7 @@ func validateDurationSettings(sectionDocs map[string]json.RawMessage) []*duratio
 // section name) through the object fields, whose koanf path is prefix. A
 // "*" segment visits every key of the map at that level. A missing key or
 // a value that is not an object ends the walk without an error.
-func walkNestedDuration(fields map[string]json.RawMessage, segs []string, prefix string) []*durationFieldError {
+func walkNestedDuration(fields map[string]json.RawMessage, segs []string, prefix string, ignored map[string]bool) []*durationFieldError {
 	names := []string{segs[0]}
 	if segs[0] == "*" {
 		names = make([]string, 0, len(fields))
@@ -85,6 +89,9 @@ func walkNestedDuration(fields map[string]json.RawMessage, segs []string, prefix
 	for _, name := range names {
 		path := prefix + "." + name
 		if len(segs) == 1 {
+			if ignored[path] {
+				continue
+			}
 			if fe := checkDurationValue(fields[name], path, path); fe != nil {
 				out = append(out, fe)
 			}
@@ -94,7 +101,7 @@ func walkNestedDuration(fields map[string]json.RawMessage, segs []string, prefix
 		if err := json.Unmarshal(fields[name], &next); err != nil || next == nil {
 			continue
 		}
-		out = append(out, walkNestedDuration(next, segs[1:], path)...)
+		out = append(out, walkNestedDuration(next, segs[1:], path, ignored)...)
 	}
 	return out
 }

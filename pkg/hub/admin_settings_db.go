@@ -250,8 +250,11 @@ func (s *Server) buildServerConfigDBResponse(ctx context.Context, ops *Operation
 	resp.SettingsTier = "db"
 	resp.Layer0Editable = s.layer0Editable()
 
-	// Overlay Layer-1 fields from the operational settings snapshot.
-	snap := ops.Snapshot()
+	// Overlay Layer-1 fields from the stored DB / bootstrap view (without
+	// node-local SCION_SERVER_* overlay) so the GET body carries saved DB
+	// values while env_values carries the in-effect node-local overrides
+	// (ptone/scion#2068).
+	snap := ops.snapshotWithoutEnv()
 	applySnapshotToResponse(&resp.ServerConfigResponse, snap)
 	if al := ops.AgentLimits(); !al.IsEmpty() {
 		resp.AgentLimits = &al
@@ -952,7 +955,7 @@ func dropKoanfKeys(keys []string, drop map[string]bool) []string {
 // not returned: GET serves this value and clients echo it to any replica).
 // GET server-config returns this value.
 func effectiveHubName(ops *OperationalSettings) string {
-	return ops.Snapshot().HubName
+	return ops.snapshotWithoutEnv().HubName
 }
 
 // bootstrapHubName returns the bootstrap server.hub.hub_name, the value
@@ -1352,7 +1355,16 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	for _, kp := range ops.EnvOverriddenKeys() {
 		envIgnored[kp] = true
 	}
+	var envDroppedKeys []string
 	if len(envIgnored) > 0 {
+		seenDropped := make(map[string]bool)
+		for _, kp := range koanfKeys {
+			if envIgnored[kp] && opsettings.IsLayer1Key(kp) && !seenDropped[kp] {
+				seenDropped[kp] = true
+				envDroppedKeys = append(envDroppedKeys, kp)
+			}
+		}
+		sort.Strings(envDroppedKeys)
 		koanfKeys = dropKoanfKeys(koanfKeys, envIgnored)
 	}
 
@@ -1495,8 +1507,9 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	// Duration-valued keys (opsettings Section.Durations and
 	// NestedDurations) must parse as a Go duration; "" or null clears.
 	// Checked on the documents built from the body, before any merge, so
-	// only the values sent are checked.
-	if bad := validateDurationSettings(sectionDocs); len(bad) > 0 {
+	// only the values sent are checked. Env-overridden keys dropped by this
+	// node are skipped so a malformed value for an ignored key is not rejected.
+	if bad := validateDurationSettings(sectionDocs, envIgnored); len(bad) > 0 {
 		entries := make([]settingsFieldError, 0, len(bad))
 		for _, fe := range bad {
 			entries = append(entries, settingsFieldError{Field: fe.field, Message: fe.msg})
@@ -2524,6 +2537,13 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	keyReport := reportSavedKeys(beforeDocs, inEffectDocs).withSkipped(s.layer1ApplySkips())
 	if len(notInEffectDocs) > 0 {
 		keyReport = keyReport.withNotYetApplied(reportSavedKeys(beforeDocs, notInEffectDocs))
+	}
+	if len(envDroppedKeys) > 0 {
+		keyReport = keyReport.withEnvDropped(envDroppedKeys)
+		slog.Warn("PUT server-config: ignoring env-overridden Layer-1 keys on this node",
+			"user", updatedBy,
+			"keys", envDroppedKeys,
+		)
 	}
 
 	if len(conflicted) > 0 {

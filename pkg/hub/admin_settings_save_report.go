@@ -105,6 +105,11 @@ func (r savedKeysReport) withSkipped(skips layer1ApplySkips) savedKeysReport {
 // writes (ptone/scion#5691).
 const notYetAppliedReason = "Saved; this Hub applies it on its next settings refresh."
 
+// envOverriddenNotSavedReason is the skipped reason of a Layer-1 key sent in
+// a PUT request that was ignored because a node-local SCION_SERVER_*
+// environment variable overrides it on this node (ptone/scion#2068).
+const envOverriddenNotSavedReason = "Overridden by SCION_SERVER_* on this node; not saved."
+
 // withNotYetApplied merges the report of the sections that were saved but
 // not included in the self-apply: their changed keys are listed in
 // Skipped with notYetAppliedReason rather than in Applied, and their
@@ -117,6 +122,29 @@ func (r savedKeysReport) withNotYetApplied(pending savedKeysReport) savedKeysRep
 	r.Skipped = skipped
 	r.PendingRestart = append(append([]string{}, r.PendingRestart...), pending.PendingRestart...)
 	sort.Strings(r.PendingRestart)
+	return r
+}
+
+// withEnvDropped appends Layer-1 keys that were sent in the PUT request but
+// dropped because a node-local SCION_SERVER_* environment variable overrides
+// them on this node (ptone/scion#2068).
+func (r savedKeysReport) withEnvDropped(keys []string) savedKeysReport {
+	if len(keys) == 0 {
+		return r
+	}
+	skipped := append([]skippedKey{}, r.Skipped...)
+	seen := make(map[string]bool, len(skipped))
+	for _, sk := range skipped {
+		seen[sk.Key] = true
+	}
+	for _, k := range keys {
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		skipped = append(skipped, skippedKey{Key: k, Reason: envOverriddenNotSavedReason})
+	}
+	r.Skipped = skipped
 	return r
 }
 

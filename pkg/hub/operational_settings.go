@@ -726,6 +726,19 @@ func experimentsOverridesFor(section string, raw json.RawMessage, malformed bool
 // rows in memory so they take effect on this node without ever being seeded
 // or saved into shared hub_settings rows (ptone/scion#2068).
 func (o *OperationalSettings) Snapshot() Layer1Snapshot {
+	return o.snapshot(true)
+}
+
+// snapshotWithoutEnv builds a Layer1Snapshot from DB rows and bootstrap
+// without overlaying node-local SCION_SERVER_* env values. Used by
+// GET /api/v1/admin/server-config so body fields carry the saved DB values
+// while env_values carries the in-effect node-local env overrides
+// (ptone/scion#2068).
+func (o *OperationalSettings) snapshotWithoutEnv() Layer1Snapshot {
+	return o.snapshot(false)
+}
+
+func (o *OperationalSettings) snapshot(withEnvOverlay bool) Layer1Snapshot {
 	o.mu.RLock()
 	revision := o.revision
 	seq := o.cacheSeq
@@ -783,7 +796,7 @@ func (o *OperationalSettings) Snapshot() Layer1Snapshot {
 	// Layer: node-local SCION_SERVER_* env overrides (highest precedence on
 	// this node — overlays DB rows at runtime without mutating shared
 	// hub_settings rows, ptone/scion#2068).
-	if o.envKoanf != nil {
+	if withEnvOverlay && o.envKoanf != nil {
 		envOverlaid := false
 		for _, key := range opsettings.DetectEnvOverrides(o.envKoanf) {
 			if o.envKoanf.Exists(key) {

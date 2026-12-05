@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authz/accessconstraint"
@@ -788,19 +789,23 @@ func (s *Server) reconcileHubMembersIfRoleMatchesDefault(ctx context.Context, sc
 // whether hub.custom_default_user_role is enabled during New(), before
 // OperationalSettings is attached by cmd/server_foreground.go.
 //
-// Precedence matches OperationalSettings.Snapshot():
-//   - When the DB "access" section row exists, it is authoritative (even when
-//     default_user_role is empty, which resolves to "member"), and wins over
-//     bootstrap/env config.
-//   - Only when the DB "access" row is absent does startup fall back to
-//     cfgDefaultRole.
+// Precedence matches OperationalSettings.Snapshot() (Option 1, ptone/scion#2068):
+//   - A node-local SCION_SERVER_AUTH_DEFAULTUSERROLE env override wins over
+//     DB rows and bootstrap config on this node.
+//   - Otherwise, when the DB "access" section row exists, it is authoritative
+//     (even when default_user_role is empty, which resolves to "member"), and
+//     wins over bootstrap config.
+//   - Only when neither env nor DB "access" row is present does startup fall
+//     back to cfgDefaultRole.
 //   - For the experiment flag, if OperationalSettings is already attached,
 //     srv.experimentEnabled is used; otherwise the DB "experiments" row is
 //     parsed via opsettings.ParseExperimentsDoc and resolved through
 //     srv.experimentEnabledIn.
 func startupDefaultUserRoleConfig(ctx context.Context, st store.Store, srv *Server, cfgDefaultRole string) (string, bool) {
 	defaultRole := cfgDefaultRole
-	if st != nil {
+	if envK := config.LoadEnvKoanf(); envK != nil && envK.Exists("server.auth.default_user_role") {
+		defaultRole = envK.String("server.auth.default_user_role")
+	} else if st != nil {
 		if row, err := st.GetHubSetting(ctx, "access"); err == nil && row != nil {
 			var access opsettings.AccessSettings
 			if len(bytes.TrimSpace(row.Value)) == 0 {

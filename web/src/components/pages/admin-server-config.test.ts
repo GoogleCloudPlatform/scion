@@ -7288,7 +7288,32 @@ describe('env values in effect (env_values)', () => {
     expect(field.querySelector('.env-value-saved')?.textContent).toContain(
       'not in effect on this node'
     );
+    expect(field.querySelector('.env-value-saved')?.textContent).toContain('saved.example');
+    expect(field.querySelector('.env-value-saved')?.textContent).not.toContain('env-a.example');
     expect(field.querySelector('.superseded-badge')).toBeNull();
+  });
+
+  it('shows saved DB value in saved_differs hint for env-overridden admin_emails', async () => {
+    element = await createAccessComponent(
+      createFetchHandler(
+        dbConfig({
+          env_overrides: ['server.hub.admin_emails'],
+          env_values: {
+            'server.hub.admin_emails': {
+              value: ['env@example.com'],
+              in_effect: true,
+              saved_differs: true,
+            },
+          },
+        })
+      )
+    );
+    const field = fieldByLabel(element, 'Admin Emails');
+    expect(field.querySelector('sl-input')).toBeNull();
+    expect(field.querySelector('.read-only-badge')?.textContent).toContain('environment variable');
+    expect(field.querySelector('.env-value-primary')?.textContent).toContain('env@example.com');
+    expect(field.querySelector('.env-value-saved')?.textContent).toContain('db@example.com');
+    expect(field.querySelector('.env-value-saved')?.textContent).not.toContain('env@example.com');
   });
 
   it('says when the saved value wins over the environment value', async () => {

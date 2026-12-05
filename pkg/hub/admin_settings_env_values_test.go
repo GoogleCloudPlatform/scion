@@ -232,9 +232,14 @@ func TestGetServerConfigDB_EnvValues(t *testing.T) {
 			t.Errorf("env-overridden key %s reported superseded: %v", k, supersededAccess)
 		}
 	}
-	// The GET body reflects the effective node-local env overlay.
-	if resp.Server == nil || resp.Server.Auth == nil || !reflect.DeepEqual(resp.Server.Auth.AuthorizedDomains, []string{"env-a.example", "env-b.example"}) {
-		t.Errorf("server.auth.authorized_domains in body = %+v, want [env-a.example env-b.example]", resp.Server)
+	// The GET body preserves the saved DB values so the Admin UI renders the
+	// real saved value in "Saved value, not in effect on this node" while
+	// env_values carries the in-effect node-local env overrides (ptone/scion#2068).
+	if resp.Server == nil || resp.Server.Auth == nil || !reflect.DeepEqual(resp.Server.Auth.AuthorizedDomains, []string{"saved.example"}) {
+		t.Errorf("server.auth.authorized_domains in body = %+v, want [saved.example]", resp.Server)
+	}
+	if resp.Server == nil || resp.Server.Hub == nil || !reflect.DeepEqual(resp.Server.Hub.AdminEmails, []string{"db@example.com"}) {
+		t.Errorf("server.hub.admin_emails in body = %+v, want [db@example.com]", resp.Server)
 	}
 }
 

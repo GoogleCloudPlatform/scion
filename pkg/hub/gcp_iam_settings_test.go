@@ -34,6 +34,7 @@ import (
 	_ "time/tzdata"
 
 	"cloud.google.com/go/policytroubleshooter/iam/apiv3/iampb"
+	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1086,4 +1087,64 @@ func TestGCPIAMReload_AppliedPairChangedDuringDecisionIsKept(t *testing.T) {
 	g.ops.refreshAndApply(context.Background(), g.srv)
 	g.st.onAudit = nil
 	assert.Equal(t, iamEnforceOpen, g.applied(t), "the apply step does not overwrite a pair it did not decide from")
+}
+
+// TestGCPIAM_BuildDocAndPutIgnoreEnvOverriddenKey verifies that when a gcp_iam
+// key is overridden by SCION_SERVER_* on this node and a PUT sends both gcp_iam
+// keys, buildGCPIAMDoc and handlePutServerConfigDB ignore the env-overridden
+// key while saving the sibling (ptone/scion#2068).
+func TestGCPIAM_BuildDocAndPutIgnoreEnvOverriddenKey(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("managed row preserves stored check_mode and updates sibling deny_unknown_policy", func(t *testing.T) {
+		f := newIAMFixture(t, iamEnforceOpen)
+		f.hs.seedWithOrigin(gcpIAMSection, json.RawMessage(`{"gcp_iam_check_mode":"enforce","gcp_iam_deny_unknown_policy":"fail-open"}`), "managed")
+		envK := newEnvKoanf(t, map[string]any{
+			gcpIAMCheckModeKey: "enforce",
+		})
+		f.ops = NewOperationalSettings(f.hs, emptyKoanf(), envK)
+		f.ops.server = f.srv
+		f.srv.SetOperationalSettings(f.ops)
+		_, err := f.ops.Refresh(ctx)
+		require.NoError(t, err)
+
+		body := `{"server":{"hub":{"gcp_iam_check_mode":"off","gcp_iam_deny_unknown_policy":"fail-closed"}}}`
+		var req ServerConfigUpdateRequest
+		require.NoError(t, json.Unmarshal([]byte(body), &req))
+		doc, _, err := buildGCPIAMDoc(ctx, f.ops, &req, []byte(body))
+		require.NoError(t, err)
+		assert.Equal(t, "enforce", doc.CheckMode, "buildGCPIAMDoc must not overwrite env-overridden gcp_iam_check_mode")
+		assert.Equal(t, "fail-closed", doc.DenyUnknownPolicy, "buildGCPIAMDoc must apply non-env-overridden sibling")
+
+		rr := f.put(t, body)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+		var stored opsettings.GCPIAMSettings
+		require.NoError(t, json.Unmarshal(iamStoredRow(t, f), &stored))
+		assert.Equal(t, "enforce", stored.CheckMode, "stored managed row must keep enforce")
+		assert.Equal(t, "fail-closed", stored.DenyUnknownPolicy, "stored managed row must update deny_unknown_policy")
+		assert.Contains(t, rr.Body.String(), gcpIAMCheckModeKey, "PUT response must report dropped env-overridden key")
+	})
+
+	t.Run("seeded row omits env-overridden check_mode and saves sibling deny_unknown_policy", func(t *testing.T) {
+		f := newIAMFixture(t, iamEnforceOpen)
+		f.hs.seedWithOrigin(gcpIAMSection, json.RawMessage(`{"gcp_iam_check_mode":"enforce","gcp_iam_deny_unknown_policy":"fail-open"}`), "seeded")
+		envK := newEnvKoanf(t, map[string]any{
+			gcpIAMCheckModeKey: "enforce",
+		})
+		f.ops = NewOperationalSettings(f.hs, emptyKoanf(), envK)
+		f.ops.server = f.srv
+		f.srv.SetOperationalSettings(f.ops)
+		_, err := f.ops.Refresh(ctx)
+		require.NoError(t, err)
+
+		body := `{"server":{"hub":{"gcp_iam_check_mode":"off","gcp_iam_deny_unknown_policy":"fail-closed"}}}`
+		rr := f.put(t, body)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+		var stored opsettings.GCPIAMSettings
+		require.NoError(t, json.Unmarshal(iamStoredRow(t, f), &stored))
+		assert.Empty(t, stored.CheckMode, "seeded row must not persist env-overridden check_mode")
+		assert.Equal(t, "fail-closed", stored.DenyUnknownPolicy, "stored row must update deny_unknown_policy")
+	})
 }

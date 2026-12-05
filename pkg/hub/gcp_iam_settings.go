@@ -301,6 +301,10 @@ func validateGCPIAMRequest(w http.ResponseWriter, rawBody []byte) bool {
 func buildGCPIAMDoc(ctx context.Context, ops *OperationalSettings, req *ServerConfigUpdateRequest, rawBody []byte) (opsettings.GCPIAMSettings, int64, error) {
 	var doc opsettings.GCPIAMSettings
 	var rev int64
+	envSet := make(map[string]bool)
+	for _, k := range ops.EnvOverriddenKeys() {
+		envSet[k] = true
+	}
 	row, err := ops.store.GetHubSetting(ctx, gcpIAMSection)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -314,22 +318,20 @@ func buildGCPIAMDoc(ctx context.Context, ops *OperationalSettings, req *ServerCo
 			_ = json.Unmarshal(row.Value, &doc)
 		}
 		if row.Origin != "managed" {
-			for _, k := range ops.EnvOverriddenKeys() {
-				switch k {
-				case gcpIAMCheckModeKey:
-					doc.CheckMode = ""
-				case gcpIAMDenyUnknownKey:
-					doc.DenyUnknownPolicy = ""
-				}
+			if envSet[gcpIAMCheckModeKey] {
+				doc.CheckMode = ""
+			}
+			if envSet[gcpIAMDenyUnknownKey] {
+				doc.DenyUnknownPolicy = ""
 			}
 		}
 	}
 	sent := gcpIAMRequestValues(rawBody)
 	if req.Server != nil && req.Server.Hub != nil {
-		if _, ok := sent[gcpIAMCheckModeKey]; ok {
+		if _, ok := sent[gcpIAMCheckModeKey]; ok && !envSet[gcpIAMCheckModeKey] {
 			doc.CheckMode = req.Server.Hub.GCPIAMCheckMode
 		}
-		if _, ok := sent[gcpIAMDenyUnknownKey]; ok {
+		if _, ok := sent[gcpIAMDenyUnknownKey]; ok && !envSet[gcpIAMDenyUnknownKey] {
 			doc.DenyUnknownPolicy = req.Server.Hub.GCPIAMDenyUnknownPolicy
 		}
 	}

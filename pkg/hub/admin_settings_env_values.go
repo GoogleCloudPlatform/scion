@@ -423,15 +423,16 @@ func fileTierEnvValues(envK *koanf.Koanf, keys []string, startup *config.V1Serve
 }
 
 // dbTierEnvValues returns env_values for the DB-tier GET. view is the GET
-// body before secrets are masked: for Layer-1 keys it holds the value the
-// hub runs with (the snapshot, a saved database value winning over the
-// bootstrap merge). A key start-up overrides compares with the start-up
-// value (startupEnvInEffect). A Layer-1 environment value is in effect when
-// it equals the value in view; a pinned public URL is in effect, and so is
-// a key a SCION_SERVER_* variable pins (authorized_domains,
-// ptone/scion#6000). Other Layer-0 keys
-// are read at startup from the bootstrap merge, where SCION_SERVER_* is the
-// top layer, so they are in effect.
+// body before secrets are masked: for Layer-1 keys it holds the saved DB
+// value (or bootstrap fallback when no DB row exists), so the Admin UI can
+// display the saved value alongside the in-effect node-local env override
+// when saved_differs is true (ptone/scion#2068). A key start-up overrides
+// compares with the start-up value (startupEnvInEffect). Under Option 1
+// (node-local SCION_SERVER_* env > DB > bootstrap), every SCION_SERVER_*
+// Layer-1 key in env_overrides overlays DB rows at runtime on this node and
+// is therefore in effect (server.hub.public_url also checks HubEndpoints().Pin).
+// Other Layer-0 keys are read at startup from the bootstrap merge, where
+// SCION_SERVER_* is the top layer, so they are in effect.
 //
 // keys must be the response's env_overrides (already without the
 // never-API-writable keys), so the two lists never differ. stored is
@@ -469,16 +470,12 @@ func (s *Server) dbTierEnvInEffect(envK *koanf.Koanf, key string, running map[st
 	if !opsettings.IsLayer1Key(key) {
 		return true
 	}
-	if key == config.PublicURLKey && s.HubEndpoints().Pin != "" {
-		return true
+	if key == config.PublicURLKey {
+		return s.HubEndpoints().Pin != "" || envValueEqualsShown(envK, key, running)
 	}
-	if key != config.PublicURLKey && opsettings.IsEnvPinnedLayer1Key(key) {
-		// The variable pins the key on this node: the hub started with
-		// its value and keeps it whatever is saved
-		// (authorizedDomainsForSnapshot).
-		return true
-	}
-	return envValueEqualsShown(envK, key, running)
+	// Under Option 1 (ptone/scion#2068), every SCION_SERVER_* Layer-1 key
+	// overlays DB rows at runtime on this node, so its env value is in effect.
+	return true
 }
 
 // Settings keys of the hub default GCP identity pair.

@@ -133,10 +133,12 @@ func TestHubObservabilityGet_SwitchesAndExportStatus(t *testing.T) {
 	assert.Equal(t, hubexport.BasisLegacy, resp.ObservabilityExport.Tracing.Basis)
 }
 
-// A managed DB row wins over the settings file and the environment (the
-// bootstrap merge) for the switches, and with no row the bootstrap value
-// applies. The env override is listed for the admin view's env badge.
-func TestHubObservabilitySnapshot_DBRowWinsOverBootstrap(t *testing.T) {
+// Node-local SCION_SERVER_* env overrides win over a managed DB row on the
+// node that sets them, while a sibling node without the env var sees the
+// managed DB row win over bootstrap (Option 1, ptone/scion#2068). With no DB
+// row, the bootstrap value applies. The env override is listed for the admin
+// view's env badge.
+func TestHubObservabilitySnapshot_EnvWinsOverDBAndDBWinsOverBootstrap(t *testing.T) {
 	ctx := context.Background()
 	boot := koanf.New(".")
 	require.NoError(t, boot.Load(confmap.Provider(map[string]interface{}{
@@ -158,7 +160,15 @@ func TestHubObservabilitySnapshot_DBRowWinsOverBootstrap(t *testing.T) {
 	require.NoError(t, err)
 	snap = ops.Snapshot()
 	require.NotNil(t, snap.HubMetricsEnabled)
-	assert.False(t, *snap.HubMetricsEnabled, "the managed row wins over the env value")
+	assert.True(t, *snap.HubMetricsEnabled, "the node-local env value wins over the managed DB row on this node")
+
+	// A sibling node without the env override sees the managed DB row win over bootstrap.
+	opsNoEnv := NewOperationalSettings(fakeStore, boot, emptyKoanf())
+	_, err = opsNoEnv.Refresh(ctx)
+	require.NoError(t, err)
+	snapNoEnv := opsNoEnv.Snapshot()
+	require.NotNil(t, snapNoEnv.HubMetricsEnabled)
+	assert.False(t, *snapNoEnv.HubMetricsEnabled, "on a node without env override, the managed DB row wins over bootstrap")
 }
 
 // The switches are read from the settings file when the hub has no
