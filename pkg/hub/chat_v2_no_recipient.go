@@ -19,27 +19,47 @@ import (
 	"strings"
 )
 
-// mentionMatchesMember reports whether an @mention name refers to a
-// project human member: their display name, its hyphenated slug (the form
-// the web autocomplete inserts, e.g. "John Smith" -> "john-smith"), their
-// email, or the email's local part, case-insensitively.
+// humanMentionHandles returns the lower-cased @mention handles (without the
+// leading @) that resolve to human member m: their display name, its
+// hyphenated slug (the form the web autocomplete inserts, e.g. "John Smith"
+// -> "john-smith"), their full email, and their email local part
+// (username-style, e.g. "alice" for "alice@example.com").
 //
-// It is a pure function. Human mention resolution (mentionedHumanIDs)
-// mirrors these rules in its own copy; the two should be unified later.
-func mentionMatchesMember(name string, m chatMemberEntry) bool {
-	n := strings.ToLower(name)
+// This is the single source of truth shared by human mention delivery
+// (mentionedHumanIDs), no-recipient detection (mentionMatchesMember), and
+// agent mention fan-out human suppression (humanMentionNameSet /
+// dropHumanMentionResults).
+func humanMentionHandles(m chatMemberEntry) []string {
+	if m.Kind != "" && m.Kind != "user" {
+		return nil
+	}
+	var handles []string
 	if m.DisplayName != "" {
 		display := strings.ToLower(m.DisplayName)
-		if n == display || n == strings.ReplaceAll(display, " ", "-") {
-			return true
+		handles = append(handles, display)
+		if slug := strings.ReplaceAll(display, " ", "-"); slug != display {
+			handles = append(handles, slug)
 		}
 	}
 	if m.Email != "" {
 		email := strings.ToLower(m.Email)
-		if n == email {
-			return true
+		handles = append(handles, email)
+		if at := strings.IndexByte(email, '@'); at > 0 {
+			handles = append(handles, email[:at])
 		}
-		if at := strings.IndexByte(email, '@'); at > 0 && n == email[:at] {
+	}
+	return handles
+}
+
+// mentionMatchesMember reports whether an @mention name refers to a
+// project human member using humanMentionHandles, case-insensitively.
+func mentionMatchesMember(name string, m chatMemberEntry) bool {
+	if name == "" {
+		return false
+	}
+	n := strings.ToLower(name)
+	for _, h := range humanMentionHandles(m) {
+		if n == h {
 			return true
 		}
 	}

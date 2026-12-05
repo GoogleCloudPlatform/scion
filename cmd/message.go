@@ -1646,18 +1646,25 @@ func sendGroupMessageViaHubCtx(hubCtx *HubContext, recipients []messages.GroupRe
 		// Build a mention source that reflects the group
 		mentionSource := "group[" + strings.Join(recipientStrs, ",") + "]"
 
-		// Collect group recipient slugs to exclude from mentions
+		// Collect group recipient slugs and user handles to exclude from mentions.
 		groupSlugs := make(map[string]bool)
 		for _, r := range recipients {
-			if r.Kind == messages.RecipientAgent {
+			switch r.Kind {
+			case messages.RecipientAgent:
 				groupSlugs[api.Slugify(r.Name)] = true
+			case messages.RecipientUser:
+				lower := strings.ToLower(r.Name)
+				groupSlugs[lower] = true
+				if at := strings.IndexByte(lower, '@'); at > 0 {
+					groupSlugs[lower[:at]] = true
+				}
 			}
 		}
 
 		// Filter out names already in the group
 		var filtered []string
 		for _, name := range mentionNames {
-			if !groupSlugs[api.Slugify(name)] {
+			if !groupSlugs[api.Slugify(name)] && !groupSlugs[strings.ToLower(name)] {
 				filtered = append(filtered, name)
 			}
 		}
@@ -2103,6 +2110,11 @@ func sendMentionMessages(hubCtx *HubContext, sender, primaryRecipient, messageTe
 
 		slug, ok := knownAgents[lower]
 		if !ok {
+			// A raw-email @mention addresses a human rather than an agent
+			// (mirroring hub dropHumanMentionResults), so omit the note.
+			if strings.Contains(name, "@") {
+				continue
+			}
 			fmt.Fprintf(os.Stderr, "Note: @%s is not an agent in this project; no agent was notified.\n", name)
 			continue
 		}

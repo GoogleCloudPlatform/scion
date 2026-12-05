@@ -3326,3 +3326,38 @@ func TestSendMessage_DeferredMentionPrintsBeforeConfirmation(t *testing.T) {
 		})
 	}
 }
+
+func TestSendGroupMessageViaHub_HumanMentionsSuppressed(t *testing.T) {
+	orig := saveMessageTestState()
+	defer orig.restore()
+	t.Setenv("SCION_AGENT_NAME", "sender-agent")
+
+	projectID := "project-msg-3343-group"
+	agents := []hubclient.Agent{
+		{Name: "agent-a", Slug: "agent-a", Status: "running"},
+		{Name: "agent-b", Slug: "agent-b", Status: "running"},
+	}
+	server, _ := newMessageMockHubServer(t, projectID, agents)
+	defer server.Close()
+
+	client, err := hubclient.New(server.URL)
+	require.NoError(t, err)
+	hubCtx := &HubContext{Client: client, Endpoint: server.URL, ProjectID: projectID}
+
+	recipients := []messages.GroupRecipient{
+		{Kind: messages.RecipientAgent, Name: "agent-a"},
+		{Kind: messages.RecipientUser, Name: "alice@example.com"},
+	}
+
+	var sendErr error
+	out := captureCombinedOutput(t, func() {
+		sendErr = sendGroupMessageViaHub(hubCtx, recipients, "cc @alice @alice@example.com @bob@example.com @totally-unknown", false)
+	})
+	require.NoError(t, sendErr)
+
+	assert.NotContains(t, out, "Note: @alice is not an agent")
+	assert.NotContains(t, out, "Note: @alice@example.com is not an agent")
+	assert.NotContains(t, out, "Note: @bob@example.com is not an agent")
+	assert.Contains(t, out, "Note: @totally-unknown is not an agent in this project; no agent was notified.")
+	assert.Equal(t, "Group send complete: 2/2 accepted.", lastLine(out))
+}

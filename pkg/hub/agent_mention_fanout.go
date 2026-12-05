@@ -226,12 +226,17 @@ func (s *Server) resolveMentionCopyTargets(ctx context.Context, in agentMentionF
 		primarySlug = in.Primary.Slug
 	}
 
+	verifiedConvID := ""
+	if in.ParentConv != nil && in.ParentConvVerified {
+		verifiedConvID = in.ParentConv.ConversationID
+	}
+
 	projectAgents, err := listAllProjectAgents(ctx, s.store, in.Sender.ProjectID)
 	if err != nil {
 		s.messageLog.Error("mention fan-out: failed to list project agents",
 			"sender_id", in.Sender.ID, "project_id", in.Sender.ProjectID, "error", err)
 		failed := messages.ResolveMentions(names, nil, primarySlug)
-		failed = s.dropHumanMentionResults(ctx, in.Sender.ProjectID, failed, in.HumanMembers)
+		failed = s.dropHumanMentionResults(ctx, in.Sender.ProjectID, verifiedConvID, failed, in.HumanMembers)
 		if len(failed) == 0 {
 			return plan
 		}
@@ -256,7 +261,7 @@ func (s *Server) resolveMentionCopyTargets(ctx context.Context, in agentMentionF
 		return plan
 	}
 
-	results = s.dropHumanMentionResults(ctx, in.Sender.ProjectID, results, in.HumanMembers)
+	results = s.dropHumanMentionResults(ctx, in.Sender.ProjectID, verifiedConvID, results, in.HumanMembers)
 	if len(results) == 0 {
 		return plan
 	}
@@ -704,28 +709,32 @@ func dropSelfMentionName(names []string, selfSlug string) []string {
 }
 
 // dropHumanMentionResults removes any "not_found" result that actually
-// addresses a human project member — their canonical @firstname-lastname
-// display-name slug (the same derivation translateMentionsInbound/Outbound
-// use), or a raw email address — rather than an unknown agent. Those results
-// are dropped silently (no entry at all), the same treatment a self-mention
-// gets, because a human mention is not an error, just a different kind of
-// recipient this function does not handle.
+// addresses a human — a project human member or an active human participant of
+// a verified conversation — using the same handle rules as human mention
+// resolution (humanMentionHandles: display name, hyphenated display-name slug,
+// full email, and email local part / @username), or any raw email address.
+// Those results are dropped silently (no entry at all), the same treatment a
+// self-mention gets, because a human mention is not an error, just a different
+// kind of recipient this function does not handle.
 //
 // Agent names are resolved first. A raw-email "not_found" token is dropped
 // unconditionally — recognizable as a human address without needing the
 // project's human-member list at all, regardless of whether the project has
-// any human members. The member list is only fetched, for the display-name
-// slug case, when a non-email "not_found" name remains; a body whose every
-// mention matches an agent or a raw email costs nothing extra. Checking
-// only "not_found" results (never a name that already resolved to an agent)
-// means a human display-name slug that happens to collide with a real agent
-// slug still reaches that agent.
+// any human members. Member and conversation-participant lookups only run when
+// a non-email "not_found" name remains; a body whose every mention matches an
+// agent or a raw email costs nothing extra. Checking only "not_found" results
+// (never a name that already resolved to an agent) means a human handle that
+// happens to collide with a real agent slug still reaches that agent.
 //
-// preResolvedHumans, when non-nil, is used instead of fetching the member
-// list here — a caller that already resolved it for its own purposes (e.g.
-// translateMentionsInbound on the same request) hands it in rather than
+// conversationID must be empty unless the caller has already verified that the
+// sender is authorized to access that conversation (e.g. ParentConvVerified),
+// so this helper never exposes participants of an unverified conversation.
+//
+// preResolvedHumans, when non-nil, is used instead of fetching the project
+// member list here — a caller that already resolved it for its own purposes
+// (e.g. translateMentionsInbound on the same request) hands it in rather than
 // paying for the same member-list query and per-member GetUser calls twice.
-func (s *Server) dropHumanMentionResults(ctx context.Context, projectID string, results []messages.MentionResult, preResolvedHumans []chatMemberEntry) []messages.MentionResult {
+func (s *Server) dropHumanMentionResults(ctx context.Context, projectID, conversationID string, results []messages.MentionResult, preResolvedHumans []chatMemberEntry) []messages.MentionResult {
 	// A raw-email "not_found" token is recognizable as a human address on
 	// its own — it needs no project-member lookup to identify. Drop those
 	// first so the recognition does not depend on whether the project
@@ -750,6 +759,14 @@ func (s *Server) dropHumanMentionResults(ctx context.Context, projectID string, 
 	if humans == nil {
 		humans = s.resolveProjectHumanMembers(ctx, projectID)
 	}
+	if conversationID != "" {
+		if convHumans := s.resolveConversationHumanParticipants(ctx, conversationID); len(convHumans) > 0 {
+			combined := make([]chatMemberEntry, 0, len(humans)+len(convHumans))
+			combined = append(combined, humans...)
+			combined = append(combined, convHumans...)
+			humans = combined
+		}
+	}
 	humanNames := humanMentionNameSet(humans)
 	if len(humanNames) == 0 {
 		return pending
@@ -764,22 +781,60 @@ func (s *Server) dropHumanMentionResults(ctx context.Context, projectID string, 
 	return out
 }
 
-// humanMentionNameSet builds the set of mention names that address a human
-// project member: their canonical @firstname-lastname display-name slug and
-// their raw email, both lower-cased for case-insensitive lookup.
+// resolveConversationHumanParticipants returns active human participants
+// (PrincipalKind == "user" and LeftAt == nil) of conversationID as
+// chatMemberEntry values. Best-effort: store lookup failures return nil.
+func (s *Server) resolveConversationHumanParticipants(ctx context.Context, conversationID string) []chatMemberEntry {
+	if conversationID == "" {
+		return nil
+	}
+	parts, err := s.store.ListParticipants(ctx, conversationID)
+	if err != nil || len(parts) == 0 {
+		return nil
+	}
+	userIDs := make([]string, 0, len(parts))
+	seen := make(map[string]bool, len(parts))
+	for _, p := range parts {
+		if p.PrincipalKind != "user" || p.PrincipalID == "" || p.LeftAt != nil || seen[p.PrincipalID] {
+			continue
+		}
+		seen[p.PrincipalID] = true
+		userIDs = append(userIDs, p.PrincipalID)
+	}
+	if len(userIDs) == 0 {
+		return nil
+	}
+	users, err := s.store.GetUsersByIDs(ctx, userIDs)
+	if err != nil {
+		return nil
+	}
+	humans := make([]chatMemberEntry, 0, len(userIDs))
+	for _, id := range userIDs {
+		u := users[id]
+		if u == nil {
+			continue
+		}
+		humans = append(humans, chatMemberEntry{
+			ID:          u.ID,
+			Kind:        "user",
+			DisplayName: u.DisplayName,
+			Email:       u.Email,
+		})
+	}
+	return humans
+}
+
+// humanMentionNameSet builds the set of lower-cased mention handles that
+// address a human in humans, reusing humanMentionHandles so suppression stays
+// in lockstep with human mention resolution.
 func humanMentionNameSet(humans []chatMemberEntry) map[string]bool {
-	names := make(map[string]bool, len(humans)*2)
+	names := make(map[string]bool, len(humans)*4)
 	for _, m := range humans {
 		if m.Kind != "user" {
 			continue
 		}
-		if m.Email != "" {
-			names[strings.ToLower(m.Email)] = true
-		}
-		if m.DisplayName != "" {
-			if slug := strings.ToLower(strings.ReplaceAll(m.DisplayName, " ", "-")); slug != "" {
-				names[slug] = true
-			}
+		for _, h := range humanMentionHandles(m) {
+			names[h] = true
 		}
 	}
 	return names

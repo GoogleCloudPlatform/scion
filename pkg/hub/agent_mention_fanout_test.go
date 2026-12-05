@@ -1412,3 +1412,281 @@ func (d *slowThenRecordDispatcher) DispatchAgentMessage(ctx context.Context, age
 	time.Sleep(d.delay)
 	return d.recordingDispatcher.DispatchAgentMessage(ctx, agent, message, interrupt, structuredMsg)
 }
+
+// TestMentionFanout_HumanMentionHandles verifies that dropHumanMentionResults
+// suppresses "not_found" results for every handle form the human mention
+// resolver accepts (display-name slug, full email, email local part /
+// @username, single-word display name, case-insensitive, unicode, trailing
+// punctuation, ambiguous handles, and active non-project-member conversation
+// participants) across both direct and group sends, while preserving
+// "not_found" for unknown handles, left participants, and unverified
+// conversation participants, and preserving agent delivery on slug collision.
+func TestMentionFanout_HumanMentionHandles(t *testing.T) {
+	srv, s, project, sender, target, bystander, _, dispatcher := mentionFanoutSetup(t)
+	ctx := context.Background()
+
+	rd, err := s.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+	require.NoError(t, err)
+	addMember := func(id, email, displayName string) *store.User {
+		u := &store.User{
+			ID: tid(id), Email: email, DisplayName: displayName,
+			Role: store.UserRoleMember, Status: "active", Created: time.Now(),
+		}
+		require.NoError(t, s.CreateUser(ctx, u))
+		_, err := s.CreateRoleBinding(ctx, &store.RoleBinding{
+			RoleDefinitionID: rd.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      u.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          project.ID,
+			CreatedBy:        "test",
+		})
+		require.NoError(t, err)
+		return u
+	}
+
+	// Project human members:
+	// - Jane Doe with username-style email local part "jdoe" (distinct from slug "jane-doe")
+	addMember("amf-hm-jane", "jdoe@test.example", "Jane Doe")
+	// - Unicode display name
+	addMember("amf-hm-renee", "renee@test.example", "Renée Dupont")
+	// - Ambiguous handles: two members sharing display name and email local part
+	addMember("amf-hm-sam1", "sam@one.example", "Sam Lee")
+	addMember("amf-hm-sam2", "sam@two.example", "Sam Lee")
+
+	// Non-project-member conversation participants:
+	// - Active participant in the group conversation
+	guestActive := &store.User{
+		ID: tid("amf-hm-guest-active"), Email: "guestuser@ext.example", DisplayName: "Guest Active",
+		Role: store.UserRoleMember, Status: "active", Created: time.Now(),
+	}
+	require.NoError(t, s.CreateUser(ctx, guestActive))
+	// - Participant who left the group conversation
+	guestLeft := &store.User{
+		ID: tid("amf-hm-guest-left"), Email: "departed@ext.example", DisplayName: "Departed Guest",
+		Role: store.UserRoleMember, Status: "active", Created: time.Now(),
+	}
+	require.NoError(t, s.CreateUser(ctx, guestLeft))
+
+	group := &store.Conversation{
+		ID:          api.NewUUID(),
+		Kind:        "group",
+		Surface:     "native",
+		ProjectID:   &project.ID,
+		DisplayName: "amf-hm-group",
+		DriftState:  "active",
+	}
+	require.NoError(t, s.CreateConversation(ctx, group))
+	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ConversationID: group.ID,
+		PrincipalKind:  "user",
+		PrincipalID:    guestActive.ID,
+		JoinedAt:       time.Now(),
+	}))
+	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ConversationID: group.ID,
+		PrincipalKind:  "user",
+		PrincipalID:    guestLeft.ID,
+		JoinedAt:       time.Now(),
+	}))
+	require.NoError(t, s.RemoveParticipant(ctx, group.ID, "user", guestLeft.ID))
+
+	// Colliding agent slug with a project human's email local part ("jdoe").
+	collidingAgent := &store.Agent{
+		ID: tid("amf-hm-colliding"), Name: "collide", Slug: "collide",
+		ProjectID: project.ID, Phase: "running", RuntimeBrokerID: target.RuntimeBrokerID,
+		MessageMode: store.MessageModeProject,
+	}
+	require.NoError(t, s.CreateAgent(ctx, collidingAgent))
+	addMember("amf-hm-collide-human", "collide@test.example", "Collide Person")
+
+	groupConvRes := &messaging.ConversationResult{
+		ConversationID: group.ID,
+		ExternalRef:    group.ExternalRef,
+		Kind:           "group",
+	}
+
+	type testCase struct {
+		name               string
+		msg                string
+		parentConv         *messaging.ConversationResult
+		parentConvVerified bool
+		wantSlugs          map[string]string // slug -> status; nil/empty means no results
+	}
+
+	cases := []testCase{
+		{
+			name: "direct_display_name_slug",
+			msg:  "cc @jane-doe",
+		},
+		{
+			name: "direct_email",
+			msg:  "cc @jdoe@test.example",
+		},
+		{
+			name: "direct_username_email_local_part",
+			msg:  "cc @jdoe",
+		},
+		{
+			name: "direct_case_insensitive",
+			msg:  "cc @JDOE and @JANE-DOE",
+		},
+		{
+			name: "direct_unicode_slug",
+			msg:  "cc @renée-dupont and @RENÉE-DUPONT",
+		},
+		{
+			name: "direct_trailing_punctuation",
+			msg:  "cc @jdoe, @jane-doe: @jdoe's",
+		},
+		{
+			name: "direct_ambiguous_human_handle",
+			msg:  "cc @sam-lee and @sam",
+		},
+		{
+			name: "direct_code_block_and_inline_code_ignored",
+			msg:  "```\n@totally-unknown\n```\ninline `@also-unknown`\n> @quoted-unknown",
+		},
+		{
+			name:      "direct_unknown_handle_still_not_found",
+			msg:       "cc @totally-unknown",
+			wantSlugs: map[string]string{"totally-unknown": "not_found"},
+		},
+		{
+			name:      "direct_agent_collision_with_human_username_still_delivers",
+			msg:       "cc @collide and @totally-unknown",
+			wantSlugs: map[string]string{"collide": "delivered", "totally-unknown": "not_found"},
+		},
+		{
+			name:               "group_verified_project_member_username",
+			msg:                "cc @jdoe",
+			parentConv:         groupConvRes,
+			parentConvVerified: true,
+		},
+		{
+			name:               "group_verified_non_member_participant_slug",
+			msg:                "cc @guest-active",
+			parentConv:         groupConvRes,
+			parentConvVerified: true,
+		},
+		{
+			name:               "group_verified_non_member_participant_username",
+			msg:                "cc @guestuser",
+			parentConv:         groupConvRes,
+			parentConvVerified: true,
+		},
+		{
+			name:               "group_verified_non_member_participant_email",
+			msg:                "cc @guestuser@ext.example",
+			parentConv:         groupConvRes,
+			parentConvVerified: true,
+		},
+		{
+			name:               "group_verified_non_member_mixed_with_agent",
+			msg:                "cc @guestuser and @" + bystander.Slug,
+			parentConv:         groupConvRes,
+			parentConvVerified: true,
+			wantSlugs:          map[string]string{bystander.Slug: "delivered"},
+		},
+		{
+			name:               "group_verified_left_participant_still_not_found",
+			msg:                "cc @departed and @departed-guest",
+			parentConv:         groupConvRes,
+			parentConvVerified: true,
+			wantSlugs:          map[string]string{"departed": "not_found", "departed-guest": "not_found"},
+		},
+		{
+			name:               "group_unverified_does_not_leak_non_member_participant",
+			msg:                "cc @guestuser and @guest-active",
+			parentConv:         groupConvRes,
+			parentConvVerified: false,
+			wantSlugs:          map[string]string{"guestuser": "not_found", "guest-active": "not_found"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := mentionFanoutBaseInput(sender, target, tc.msg)
+			if tc.parentConv != nil {
+				in.Primary = nil
+				in.ParentConv = tc.parentConv
+				in.ParentConvVerified = tc.parentConvVerified
+			}
+			results := srv.fanOutAgentMentions(ctx, in)
+			got := make(map[string]string, len(results))
+			for _, r := range results {
+				got[r.Slug] = r.Status
+			}
+			if len(tc.wantSlugs) == 0 {
+				require.Empty(t, got, "expected no mention results for %q", tc.msg)
+			} else {
+				require.Equal(t, tc.wantSlugs, got)
+			}
+		})
+	}
+	require.NotEmpty(t, dispatchesTo(dispatcher, collidingAgent.ID))
+}
+
+// TestProcessMentions_DropsHumanHandles verifies that the human/broker direct
+// send path (processMentions) suppresses "not_found" results for project human
+// members (display-name slug, email, @username) and active verified group
+// conversation human participants, while still reporting unknown handles and
+// delivering agent mentions.
+func TestProcessMentions_DropsHumanHandles(t *testing.T) {
+	srv, s, project, _, target, bystander, _, _ := mentionFanoutSetup(t)
+	ctx := context.Background()
+
+	rd, err := s.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+	require.NoError(t, err)
+	member := &store.User{
+		ID: tid("pm-hm-member"), Email: "jdoe@test.example", DisplayName: "Jane Doe",
+		Role: store.UserRoleMember, Status: "active", Created: time.Now(),
+	}
+	require.NoError(t, s.CreateUser(ctx, member))
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: rd.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      member.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          project.ID,
+		CreatedBy:        "test",
+	})
+	require.NoError(t, err)
+
+	guest := &store.User{
+		ID: tid("pm-hm-guest"), Email: "guestuser@ext.example", DisplayName: "Guest User",
+		Role: store.UserRoleMember, Status: "active", Created: time.Now(),
+	}
+	require.NoError(t, s.CreateUser(ctx, guest))
+
+	group := &store.Conversation{
+		ID:          api.NewUUID(),
+		Kind:        "group",
+		Surface:     "native",
+		ProjectID:   &project.ID,
+		DisplayName: "pm-hm-group",
+		DriftState:  "active",
+	}
+	require.NoError(t, s.CreateConversation(ctx, group))
+	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ConversationID: group.ID,
+		PrincipalKind:  "user",
+		PrincipalID:    guest.ID,
+		JoinedAt:       time.Now(),
+	}))
+
+	admin := NewAuthenticatedUser(member.ID, member.Email, member.DisplayName, "admin", "dev")
+	authCtx := contextWithIdentity(ctx, admin)
+	orig := messages.NewInstruction("user:"+member.Email, "agent:"+target.Slug, "hello")
+	orig.SenderID = member.ID
+
+	res := srv.processMentions(authCtx, []string{"jane-doe", "jdoe", "jdoe@test.example", "guestuser", "guest-user", "unknown-handle", bystander.Slug}, target, orig, group.ID)
+	got := make(map[string]string, len(res))
+	for _, r := range res {
+		got[r.Slug] = r.Status
+	}
+	require.Equal(t, map[string]string{
+		"unknown-handle": "not_found",
+		bystander.Slug:   "delivered",
+	}, got)
+}
