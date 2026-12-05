@@ -333,12 +333,17 @@ type FieldEditState struct {
 	// (ptone/scion#5605). The Edit page disables its Unlimited control.
 	UnlimitedUnsupported bool `json:"unlimitedUnsupported,omitempty"`
 	// SubfieldClearUnsupported is set on resources when the agent's broker
-	// does not advertise clearedResourceSubfields (or the agent has none):
-	// no start would apply a resources edit that leaves out a sub-field the
-	// agent stores (requests or limits cpu or memory, or disk), so such a
-	// clear takes effect only at the next reincarnation and the PATCH
-	// reports it in heldForReincarnate (ptone/scion#5676). The Edit page
-	// says so before a save.
+	// does not apply resources sub-field clears at start (needs both
+	// clearedFields and clearedResourceSubfields; false when unprovisioned):
+	// no start would apply a partial resources edit that leaves out a
+	// sub-field the agent stores (requests or limits cpu or memory, or disk)
+	// while keeping another sub-field set, so such a partial clear takes
+	// effect only at the next reincarnation and the PATCH reports it in
+	// heldForReincarnate (ptone/scion#5676). A whole-key clear (resources:
+	// null or {}) is governed by ClearNeedsReincarnate instead, which
+	// clearedFields alone satisfies (ptone/scion#6939). The Edit page checks
+	// ClearNeedsReincarnate for a whole-key clear and
+	// SubfieldClearUnsupported for a partial sub-field clear.
 	SubfieldClearUnsupported bool `json:"subfieldClearUnsupported,omitempty"`
 	// Reason explains a locked field.
 	Reason string `json:"reason,omitempty"`

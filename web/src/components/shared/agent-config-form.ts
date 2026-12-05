@@ -2075,19 +2075,26 @@ export class ScionAgentConfigForm extends LitElement {
 
   /**
    * Edit mode: the user emptied a resource value the agent stores, and the
-   * hub reports (subfieldClearUnsupported on config.resources) that the
-   * agent's broker keeps a value the request leaves out at a start, so the
-   * removal reaches the agent only at its next reincarnation. Without the
-   * flag the broker applies the removal at the next start.
+   * hub reports that the agent's broker cannot apply that clear at the next
+   * start, so the removal reaches the agent only at its next reincarnation.
+   * Emptying every sub-field sends a whole-key clear (resources: null), which
+   * needs reincarnation only when clearNeedsReincarnate is true (broker lacks
+   * clearedFields); a partial removal (other sub-fields remain set) needs
+   * reincarnation when subfieldClearUnsupported is true (broker lacks
+   * clearedResourceSubfields).
    */
   private resourcesRemoveStored(): boolean {
     if (this.mode !== 'edit') return false;
-    if (this.editability?.fields['config.resources']?.subfieldClearUnsupported !== true)
-      return false;
-    return RESOURCE_FIELDS.some((r) => {
+    const st = this.editability?.fields['config.resources'];
+    if (!st) return false;
+    const removedAny = RESOURCE_FIELDS.some((r) => {
       const draft = this.resourceDrafts[r.sub];
       return draft !== undefined && draft.trim() === '' && !!r.get(this.values?.resources);
     });
+    if (!removedAny) return false;
+    return this.emitResources() === null
+      ? st.clearNeedsReincarnate === true
+      : st.subfieldClearUnsupported === true;
   }
 
   private renderAutoExpose(f: AgentConfigFieldDef, off: boolean, id: string) {
