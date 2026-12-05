@@ -2847,17 +2847,6 @@ func runHubLink(cmd *cobra.Command, args []string) error {
 	if err := config.UpdateSetting(resolvedPath, "hub.linked", "true", isGlobal); err != nil {
 		return fmt.Errorf("failed to save linked state: %w", err)
 	}
-	if !isGlobal {
-		// A git project records its repo root, so that project discovery
-		// can tell its config from an orphaned one.
-		if err := config.RecordGitWorkspace(resolvedPath); err != nil {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to record the workspace path: %v\n", err)
-		}
-	}
-	// A project the removed 'scion hub disable' (or hub.local_only) turned
-	// off gets the one-time notice, and the stale switch is cleared, as on
-	// the first command after upgrading.
-	hubsync.ClearStaleModeSettings(os.Stderr, resolvedPath, isGlobal)
 
 	// Record the link in the hub list: the project resolves to this hub
 	// from now on, whatever hub is current. No hub endpoint is written to
@@ -2878,31 +2867,6 @@ func runHubLink(cmd *cobra.Command, args []string) error {
 
 	fmt.Println()
 	fmt.Printf("Project '%s' is now linked to the Hub.\n", projectName)
-
-	// Offer to import agents left in .scion/agents from local-only mode,
-	// only when there are any the Hub does not know. Only registrations are
-	// offered; hub agents missing locally are not removed.
-	hubCtx := &hubsync.HubContext{
-		Client:      client,
-		Endpoint:    endpoint,
-		Settings:    settings,
-		ProjectID:   effectiveHubProjectID,
-		ProjectPath: resolvedPath,
-		IsGlobal:    isGlobal,
-	}
-	if local, err := hubsync.GetLocalAgents(resolvedPath); err == nil && len(local) > 0 {
-		syncResult, err := hubsync.CompareAgents(ctx, hubCtx)
-		if err != nil {
-			fmt.Printf("Warning: failed to compare agents: %v\n", err)
-		} else if len(syncResult.ToRegister) > 0 {
-			plan := &hubsync.SyncResult{ToRegister: syncResult.ToRegister, ServerTime: syncResult.ServerTime}
-			if hubsync.ShowSyncAfterLinkPrompt(autoConfirm) && hubsync.ShowSyncPlan(plan, autoConfirm) {
-				if err := hubsync.ExecuteSync(ctx, hubCtx, plan, autoConfirm); err != nil {
-					fmt.Printf("Warning: failed to sync agents: %v\n", err)
-				}
-			}
-		}
-	}
 
 	// Offer to sync project templates to Hub
 	offerTemplateSyncOnLinkFn(resolvedPath, endpoint, effectiveHubProjectID, isGlobal)

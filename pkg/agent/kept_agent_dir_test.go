@@ -16,12 +16,15 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
 
 // keptTestClock sets keptAgentDirNow to a settable clock for the rest of
@@ -407,10 +410,10 @@ func TestResolveKeptAgentDirRetention(t *testing.T) {
 	}
 }
 
-// When a dir with a populated home and an agent record is adopted (a config
-// file is written from the record), a marker from an earlier keep is
-// removed, so a later loss of the config cannot reuse its keptAt.
-func TestHandleAgentDirWithoutConfig_AdoptionRemovesMarker(t *testing.T) {
+// A dir with a populated home (even with agent-info.json) and no
+// scion-agent.json is refused with ErrAgentStateConflict and kept; no
+// scion-agent.json is synthesized from container-writable home/agent-info.json.
+func TestHandleAgentDirWithoutConfig_PopulatedHomeWithAgentInfoRefused(t *testing.T) {
 	keptTestRetention(t, time.Hour)
 	now := keptTestClock(t)
 	base := t.TempDir()
@@ -427,13 +430,13 @@ func TestHandleAgentDirWithoutConfig_AdoptionRemovesMarker(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := handleAgentDirWithoutConfigGuarded(testAgentDirGuard("a", agentDir), "a", agentDir, agentHome, filepath.Join(agentDir, "workspace")); err != nil {
-		t.Fatalf("handleAgentDirWithoutConfig: %v", err)
+	err := handleAgentDirWithoutConfigGuarded(testAgentDirGuard("a", agentDir), "a", agentDir, agentHome, filepath.Join(agentDir, "workspace"))
+	if !errors.Is(err, config.ErrAgentStateConflict) {
+		t.Fatalf("error = %v, want it to wrap config.ErrAgentStateConflict", err)
 	}
-	if _, err := os.Stat(filepath.Join(agentDir, "scion-agent.json")); err != nil {
-		t.Fatalf("expected the adopted dir to have a config file: %v", err)
+	if _, statErr := os.Stat(filepath.Join(agentDir, "scion-agent.json")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected no scion-agent.json to be synthesized from agent-info.json, stat err = %v", statErr)
 	}
-	requireRemoved(t, filepath.Join(agentDir, keptAgentDirMarker))
 }
 
 // A marker that is already there (written by another process) makes a keep

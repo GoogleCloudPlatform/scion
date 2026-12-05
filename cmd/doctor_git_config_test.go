@@ -236,13 +236,6 @@ func TestCheckDoctorAgentGitConfigPreflight_CleanNonGitAndKubernetesSkipped(t *t
 	appendFile(t, filepath.Join(k8sWS, ".git", "config"), "\n[mytool]\n\tsetting = k8s-val\n")
 	writeDoctorImageProvenance(t, k8sDir, "k8s")
 
-	// Legacy Kubernetes agent (no image provenance; agent-info.json in agent home) -> skipped.
-	k8sLegacyDir := filepath.Join(projectDir, "agents", "k8s-legacy")
-	k8sLegacyWS := filepath.Join(k8sLegacyDir, "workspace")
-	initDoctorGitRepo(t, k8sLegacyWS)
-	appendFile(t, filepath.Join(k8sLegacyWS, ".git", "config"), "\n[mytool]\n\tsetting = k8s-legacy-val\n")
-	writeJSONFile(t, filepath.Join(config.GetAgentHomePath(projectDir, "k8s-legacy"), "agent-info.json"), api.AgentInfo{Name: "k8s-legacy", Runtime: "kubernetes"})
-
 	// Explicit-workspace agent with a refused key -> skipped (explicit workspaces are plain-mounted).
 	expDir := filepath.Join(projectDir, "agents", "explicit-ws")
 	expWS := filepath.Join(expDir, "workspace")
@@ -256,7 +249,6 @@ func TestCheckDoctorAgentGitConfigPreflight_CleanNonGitAndKubernetesSkipped(t *t
 	assert.NotContains(t, res.Message, "clean-git")
 	assert.NotContains(t, res.Message, "non-git")
 	assert.NotContains(t, res.Message, "k8s-agent")
-	assert.NotContains(t, res.Message, "k8s-legacy")
 	assert.NotContains(t, res.Message, "explicit-ws")
 }
 
@@ -264,7 +256,7 @@ func TestCheckDoctorAgentGitConfigPreflight_AppleRuntimeRefusesNeverCarry(t *tes
 	projectDir := filepath.Join(t.TempDir(), "proj", ".scion")
 	writeDoctorProjectSettings(t, projectDir, "docker-local")
 
-	// Agent 1: broker-side image provenance records Apple profile; even a
+	// Broker-side image provenance records Apple profile; even a
 	// tampered home/agent-info.json claiming kubernetes must not override it.
 	appleProvDir := filepath.Join(projectDir, "agents", "apple-prov")
 	appleProvWS := filepath.Join(appleProvDir, "workspace")
@@ -274,23 +266,13 @@ func TestCheckDoctorAgentGitConfigPreflight_AppleRuntimeRefusesNeverCarry(t *tes
 	writeDoctorImageProvenance(t, appleProvDir, "apple-local")
 	writeJSONFile(t, filepath.Join(config.GetAgentHomePath(projectDir, "apple-prov"), "agent-info.json"), api.AgentInfo{Name: "apple-prov", Runtime: "kubernetes"})
 
-	// Agent 2: legacy agent without image provenance; agent-info.json in agent home records container.
-	appleLegacyDir := filepath.Join(projectDir, "agents", "apple-legacy")
-	appleLegacyWS := filepath.Join(appleLegacyDir, "workspace")
-	initDoctorGitRepo(t, appleLegacyWS)
-	const secretEditorLegacy = "apple-legacy-secret-888"
-	appendFile(t, filepath.Join(appleLegacyWS, ".git", "config"), "\n[core]\n\teditor = "+secretEditorLegacy+"\n")
-	writeJSONFile(t, filepath.Join(config.GetAgentHomePath(projectDir, "apple-legacy"), "agent-info.json"), api.AgentInfo{Name: "apple-legacy", Runtime: "container"})
-
 	res := checkDoctorAgentGitConfigPreflight(context.Background(), []string{projectDir}, "docker")
 	assert.Equal(t, "warn", res.Status)
-	assert.Contains(t, res.Message, "2 of 2 scanned agent checkout(s)")
+	assert.Contains(t, res.Message, "1 of 1 scanned agent checkout(s)")
 	assert.Contains(t, res.Message, "apple-prov:")
-	assert.Contains(t, res.Message, "apple-legacy:")
 	assert.Contains(t, res.Message, "core.editor")
 	assert.Contains(t, res.Message, "remove it from the repository's .git/config")
 	assert.NotContains(t, res.Message, secretEditorProv)
-	assert.NotContains(t, res.Message, secretEditorLegacy)
 }
 
 func TestCheckDoctorAgentGitConfigPreflight_PerProjectDefaultRuntime(t *testing.T) {

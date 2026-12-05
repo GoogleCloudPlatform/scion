@@ -101,12 +101,6 @@ var settingsWriterGoldens = []settingsWriterGolden{
 		}, "settings.yaml", false},
 	{"migrate_legacy_settings", "settings.yaml", goldenLegacyFixture,
 		func(t *testing.T, dir string) error { _, err := MigrateSettingsFile(dir, false); return err }, "settings.yaml", false},
-	{"migrate_legacy_state_yaml", "settings.yaml", goldenLegacyFixture,
-		func(t *testing.T, dir string) error { _, err := MigrateSettingsFile(dir, false); return err }, "state.yaml", false},
-	{"save_project_state", "", "",
-		func(t *testing.T, dir string) error {
-			return SaveProjectState(dir, &ProjectState{LastSyncedAt: "2026-01-02T03:04:05Z"})
-		}, "state.yaml", false},
 	{"init_write_project_settings", "", "",
 		func(t *testing.T, dir string) error {
 			return writeProjectSettings(dir, "/work/space", "11111111-2222-3333-4444-555555555555", InitProjectOpts{SkipRuntimeCheck: true})

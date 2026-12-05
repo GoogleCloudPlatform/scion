@@ -53,9 +53,6 @@ func FindProjectRoot() (string, bool) {
 				if abs, err := filepath.EvalSymlinks(p); err == nil {
 					p = abs
 				}
-				// Backfill the workspace record of a git project
-				// initialized before init wrote it.
-				healGitWorkspaceOnce(p)
 				return p, true
 			}
 			// .scion is a file (project marker) — resolve to external path

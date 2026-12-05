@@ -345,7 +345,7 @@ func TestApplyModeRestrictions_Agent(t *testing.T) {
 		"init", "messages", "restore", "server", "sync",
 		// "project" itself remains (see expected list above), and of
 		// project service-accounts only show is agent-allowed.
-		"project.init", "project.list", "project.prune", "project.reconnect",
+		"project.init", "project.list", "project.reconnect",
 		"project.service-accounts.add", "project.service-accounts.list", "project.service-accounts.mint",
 		"project.service-accounts.verify", "project.service-accounts.remove",
 	}

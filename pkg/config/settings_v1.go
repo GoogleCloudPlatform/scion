@@ -7039,7 +7039,6 @@ type MigrationResult struct {
 	BackupPath       string   `json:"backup_path"`        // path of backup file created
 	Format           string   `json:"format"`             // "legacy" or "versioned" (already up-to-date)
 	Warnings         []string `json:"warnings"`           // deprecation warnings from AdaptLegacySettings
-	StateMigrated    bool     `json:"state_migrated"`     // true if hub.lastSyncedAt was moved to state.yaml
 	ServerMigrated   bool     `json:"server_migrated"`    // true if server.yaml was merged into settings
 	ServerBackupPath string   `json:"server_backup_path"` // path of server.yaml backup created
 	WasJSON          bool     `json:"was_json"`           // true if source was .json format
@@ -8179,13 +8178,6 @@ func migrateSettingsFileLocked(lock *SettingsLock, dir string, dryRun bool) (*Mi
 		}
 	}
 
-	// 5. Handle hub.lastSyncedAt: migrate to state.yaml (written in step 7b,
-	// once the output has passed every check, so a failed migration leaves
-	// nothing changed).
-	if legacy.Hub != nil && legacy.Hub.LastSyncedAt != "" {
-		result.StateMigrated = true
-	}
-
 	// 6. Validate the output
 	outputData, err := yamlv3.Marshal(vs)
 	if err != nil {
@@ -8244,18 +8236,6 @@ func migrateSettingsFileLocked(lock *SettingsLock, dir string, dryRun bool) (*Mi
 	// 7. If dryRun, return result without writing
 	if dryRun {
 		return result, nil
-	}
-
-	// 7b. Write hub.lastSyncedAt to state.yaml (see step 5).
-	if result.StateMigrated {
-		state, err := LoadProjectState(dir)
-		if err != nil {
-			return nil, fmt.Errorf("failed to load project state: %w", err)
-		}
-		state.LastSyncedAt = legacy.Hub.LastSyncedAt
-		if err := saveProjectStateLocked(lock, dir, state); err != nil {
-			return nil, fmt.Errorf("failed to save project state: %w", err)
-		}
 	}
 
 	// 8. Back up the original settings file, leaving it in place.
