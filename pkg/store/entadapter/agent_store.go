@@ -2548,6 +2548,21 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		upd.ClearAutoSuspendClaimReason()
 	}
 
+	// A routine broker heartbeat that neither changes phase nor activity
+	// (nor backfills an exit reason/code) on the locked row must not
+	// overwrite agents.message with a stale detail.message the Hub already
+	// cleared or replaced (ptone/scion#11061). AUTH_LOST notices are exempt
+	// because the container cannot reach the Hub directly to report them.
+	if statusOwned && isBrokerHeartbeat(su) && !su.Restore && su.Message != "" &&
+		!strings.HasPrefix(su.Message, "AUTH_LOST:") {
+		phaseChanged := su.Phase != "" && su.Phase != current.Phase
+		activityChanged := su.Activity != "" && su.Activity != current.Activity
+		exitBackfill := su.ExitReason != "" || su.ExitCode != nil
+		if !phaseChanged && !activityChanged && !exitBackfill {
+			su.Message = ""
+		}
+	}
+
 	if su.Message != "" {
 		upd.SetMessage(su.Message)
 	} else if su.ClearMessageIf != "" && current.Message == su.ClearMessageIf {

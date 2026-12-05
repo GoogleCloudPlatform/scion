@@ -2174,6 +2174,19 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 			if s.heartbeatPhaseGuarded(agent, statusUpdate.Phase) {
 				statusUpdate.Phase = ""
 			}
+			// A routine heartbeat that neither changes phase nor activity
+			// (nor backfills an exit reason/code) must not re-inject a stale
+			// detail.message that the Hub already cleared or replaced
+			// (ptone/scion#11061). AUTH_LOST notices are exempt because the
+			// container cannot reach the Hub directly to report them.
+			if statusUpdate.Message != "" && !strings.HasPrefix(statusUpdate.Message, "AUTH_LOST:") {
+				phaseChanged := statusUpdate.Phase != "" && statusUpdate.Phase != agent.Phase
+				activityChanged := statusUpdate.Activity != "" && statusUpdate.Activity != agent.Activity
+				exitBackfill := statusUpdate.ExitReason != "" || statusUpdate.ExitCode != nil
+				if !phaseChanged && !activityChanged && !exitBackfill {
+					statusUpdate.Message = ""
+				}
+			}
 			// Restart window: before a restart has recorded its new run, a
 			// report of the current run (or of none) comes from the run
 			// being replaced. The store drops its status fields on the

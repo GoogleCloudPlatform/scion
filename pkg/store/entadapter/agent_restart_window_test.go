@@ -84,7 +84,9 @@ func TestAgentRestartWindow_NewRunApplied(t *testing.T) {
 	ctx := context.Background()
 	s, id := restartWindowAgent(t, ctx, "rw-new")
 
-	apply(t, ctx, s, id, restartWindowHeartbeat("run-2", "running (new)", "new run"))
+	hb := restartWindowHeartbeat("run-2", "running (new)", "new run")
+	hb.Activity = "thinking"
+	apply(t, ctx, s, id, hb)
 	got, err := s.GetAgent(ctx, id)
 	require.NoError(t, err)
 	assert.Equal(t, "running (new)", got.ContainerStatus)
@@ -110,7 +112,9 @@ func TestAgentRestartWindow_CharacterizesRunlessReportAccepted(t *testing.T) {
 	ctx := context.Background()
 	s, id := restartWindowAgent(t, ctx, "rw-runless")
 
-	apply(t, ctx, s, id, restartWindowHeartbeat("", "exited (1)", "run-less report"))
+	hb := restartWindowHeartbeat("", "exited (1)", "run-less report")
+	hb.Activity = "thinking"
+	apply(t, ctx, s, id, hb)
 	got, err := s.GetAgent(ctx, id)
 	require.NoError(t, err)
 	assert.Equal(t, "run-2", got.RunID)
@@ -210,7 +214,9 @@ func TestAgentRestartWindow_NonRestartClaimDoesNotDrop(t *testing.T) {
 			s, projectID := newTestAgentStore(t)
 			id := newHaltAgent(t, ctx, s, projectID, "rw-claim-"+string(kind), defaultHaltRow())
 			setStartClaim(t, ctx, s, id, kind, time.Now())
-			apply(t, ctx, s, id, restartWindowHeartbeat("run-1", "exited (1)", "applies"))
+			hb := restartWindowHeartbeat("run-1", "exited (1)", "applies")
+			hb.Activity = "thinking"
+			apply(t, ctx, s, id, hb)
 			got, err := s.GetAgent(ctx, id)
 			require.NoError(t, err)
 			assert.Equal(t, "applies", got.Message)

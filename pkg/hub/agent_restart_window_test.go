@@ -91,7 +91,7 @@ func TestRestartWindow_SelfReportOldRunIgnoredAfterRestart(t *testing.T) {
 func TestRestartWindow_HeartbeatNewRunApplied(t *testing.T) {
 	f := newHaltFixture(t)
 	f.restartMinted(t)
-	f.heartbeat(t, brokerAgentHeartbeat{Phase: "running", ContainerStatus: "running (new)", Message: "new run", RunID: "run-2"})
+	f.heartbeat(t, brokerAgentHeartbeat{Phase: "running", Activity: "thinking", ContainerStatus: "running (new)", Message: "new run", RunID: "run-2"})
 	got := f.get(t)
 	assert.Equal(t, "running (new)", got.ContainerStatus)
 	assert.Equal(t, "new run", got.Message)
@@ -116,7 +116,7 @@ func TestRestartWindow_SelfReportNewRunApplied(t *testing.T) {
 func TestRestartWindow_CharacterizesRunlessHeartbeatAccepted(t *testing.T) {
 	f := newHaltFixture(t)
 	f.restartMinted(t)
-	f.heartbeat(t, brokerAgentHeartbeat{Phase: "running", ContainerStatus: "exited (1)", Message: "run-less report"})
+	f.heartbeat(t, brokerAgentHeartbeat{Phase: "running", Activity: "thinking", ContainerStatus: "exited (1)", Message: "run-less report"})
 	got := f.get(t)
 	assert.Equal(t, "run-2", got.RunID)
 	assert.Equal(t, "exited (1)", got.ContainerStatus, "current behaviour: a run-less heartbeat applies")
@@ -145,7 +145,7 @@ func TestRestartWindow_RunlessSelfReportIgnoredAfterRestart(t *testing.T) {
 // (TestRestartWindow_OldPodStoppedDuringRestartIgnored).
 func TestRestartWindow_OldRunReportAppliesWithoutRestartClaim(t *testing.T) {
 	f := newHaltFixture(t)
-	f.heartbeat(t, brokerAgentHeartbeat{Phase: "running", ContainerStatus: "exited (143)", Message: "old pod", RunID: "run-1"})
+	f.heartbeat(t, brokerAgentHeartbeat{Phase: "running", Activity: "thinking", ContainerStatus: "exited (143)", Message: "old pod", RunID: "run-1"})
 	got := f.get(t)
 	assert.Equal(t, "run-1", got.RunID)
 	assert.Equal(t, "exited (143)", got.ContainerStatus, "no restart in flight: the run's report applies")
@@ -174,7 +174,7 @@ func TestRestartWindow_OldPodStoppedDuringRestartIgnored(t *testing.T) {
 	assert.Equal(t, "exited (0)", got.ContainerStatus, "the container status still applies")
 
 	f.restartMinted(t)
-	f.heartbeat(t, brokerAgentHeartbeat{Phase: "running", ContainerStatus: "running (new)", Message: "new run", RunID: "run-2"})
+	f.heartbeat(t, brokerAgentHeartbeat{Phase: "running", Activity: "thinking", ContainerStatus: "running (new)", Message: "new run", RunID: "run-2"})
 	got = f.get(t)
 	assert.Equal(t, "new run", got.Message, "the new run's report applies while the claim is held")
 	assert.Equal(t, "running (new)", got.ContainerStatus)

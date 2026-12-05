@@ -29,13 +29,16 @@ import (
 func TestStatusHandlerOwnerListAndStatusWritersLoseNothing(t *testing.T) {
 	t.Setenv("SCION_TEST_AGENTINFO_LOCK_WAIT", "10s")
 	path := filepath.Join(t.TempDir(), "agent-info.json")
-	require.NoError(t, os.WriteFile(path, []byte(`{"template":"tpl","phase":"running"}`), 0o644))
+	// Start already in waiting_for_input with a sentinel owner ("sa-keep") so
+	// concurrent add/release calls mutate notificationWaitAgents without
+	// transitioning activity (which intentionally clears detail.message).
+	require.NoError(t, os.WriteFile(path, []byte(`{"template":"tpl","phase":"running","activity":"waiting_for_input","activitySource":"notification","notificationWaitAgents":["sa-keep"]}`), 0o644))
 	owners := &StatusHandler{StatusPath: path}
 	status := &StatusHandler{StatusPath: path}
 
 	const nOwners = 60 // under maxNotificationWaitAgents
 	const nMsgs = 200
-	require.Less(t, nOwners, maxNotificationWaitAgents)
+	require.Less(t, nOwners+1, maxNotificationWaitAgents)
 
 	var added, released, msgs atomic.Int64
 	msgs.Store(-1)
@@ -52,9 +55,9 @@ func TestStatusHandlerOwnerListAndStatusWritersLoseNothing(t *testing.T) {
 		gotMsg := readCounter(detail["message"], "m")
 		// Each bound only uses counters loaded before the read, and a
 		// later write only moves the count further the same way.
-		ownersOK := n <= nOwners-wantReleased
+		ownersOK := n <= 1+nOwners-wantReleased
 		if addPhase {
-			ownersOK = n >= wantAdded
+			ownersOK = n >= 1+wantAdded
 		}
 		if (!ownersOK || gotMsg < wantMsg || info["template"] != "tpl") && lost.CompareAndSwap(false, true) {
 			t.Errorf("%s saw a lost update: %d owners (added %d, released %d), message m-%d (finished m-%d), template %v",
@@ -99,11 +102,17 @@ func TestStatusHandlerOwnerListAndStatusWritersLoseNothing(t *testing.T) {
 	check("final")
 
 	info := readInfo(t, path)
+	assert.Equal(t, []string{"sa-keep"}, notificationWaitOwners(info), "every test owner was released")
+	detail, _ := info["detail"].(map[string]any)
+	assert.Equal(t, fmt.Sprintf("m-%d", nMsgs-1), detail["message"])
+
+	// Releasing the sentinel owner transitions waiting_for_input -> working
+	// and clears the stale detail.message.
+	require.NoError(t, owners.releaseNotificationWaitOwner("sa-keep"))
+	info = readInfo(t, path)
 	assert.Empty(t, notificationWaitOwners(info), "every owner was released")
-	// The last owner's release clears the wait to working.
 	assert.Equal(t, "working", info["activity"])
 	assert.Equal(t, activitySourceSubagentEnd, info[activitySourceKey])
 	assert.NotContains(t, info, notificationWaitAgentsKey)
-	detail, _ := info["detail"].(map[string]any)
-	assert.Equal(t, fmt.Sprintf("m-%d", nMsgs-1), detail["message"])
+	assert.NotContains(t, info, "detail")
 }

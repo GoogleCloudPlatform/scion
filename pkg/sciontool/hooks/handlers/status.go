@@ -61,6 +61,14 @@ type StatusHandler struct {
 // method of h (that deadlocks) or start another update of the same file
 // (that waits out the lock wait and then writes unlocked).
 func (h *StatusHandler) update(mutate func(info map[string]interface{}) bool) error {
+	return h.updateWithOptions(false, mutate)
+}
+
+func (h *StatusHandler) updateWithMessage(mutate func(info map[string]interface{}) bool) error {
+	return h.updateWithOptions(true, mutate)
+}
+
+func (h *StatusHandler) updateWithOptions(explicitMessage bool, mutate func(info map[string]interface{}) bool) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	opts := h.lockOpts
@@ -75,12 +83,15 @@ func (h *StatusHandler) update(mutate func(info map[string]interface{}) bool) er
 	}
 	return agentinfolock.Update(h.StatusPath, opts, func() error {
 		info := h.readAgentInfoMap()
+		prevPhase, _ := info["phase"].(string)
 		prevActivity, _ := info["activity"].(string)
 		prevMessage := detailMessage(info)
 		if !mutate(info) {
 			return nil
 		}
-		dropStaleHarnessErrorReason(info, prevActivity, prevMessage)
+		if !explicitMessage {
+			dropStaleDetailMessage(info, prevPhase, prevActivity, prevMessage)
+		}
 		stampActivitySince(info, prevActivity, time.Now())
 		stampInitRunID(info, h.InitRunID)
 		return h.writeAgentInfoLocked(info)
@@ -94,19 +105,19 @@ func detailMessage(info map[string]interface{}) string {
 	return message
 }
 
-// dropStaleHarnessErrorReason removes the harness_error reason from
-// detail.message when a write replaced the harness_error activity and left
-// the reason in place, so no later reader (the broker heartbeat relays
-// detail.message) shows the cleared error. A write that set its own
-// message keeps it.
-func dropStaleHarnessErrorReason(info map[string]interface{}, prevActivity, prevMessage string) {
-	if !isHarnessFailureActivity(state.Activity(prevActivity)) || prevMessage == "" {
+// dropStaleDetailMessage removes detail.message when a write carrying no new
+// message transitions activity or moves into starting/running, so stale
+// refusal/error text never survives a start, resume, or activity change
+// (ptone/scion#11061). Same-activity writes (for example a second tool call
+// while executing) leave detail.message untouched.
+func dropStaleDetailMessage(info map[string]interface{}, prevPhase, prevActivity, prevMessage string) {
+	if prevMessage == "" || detailMessage(info) != prevMessage {
 		return
 	}
-	if current, _ := info["activity"].(string); isHarnessFailureActivity(state.Activity(current)) {
-		return
-	}
-	if detailMessage(info) == prevMessage {
+	currPhase, _ := info["phase"].(string)
+	currActivity, _ := info["activity"].(string)
+	if currActivity != prevActivity ||
+		(currPhase != prevPhase && (currPhase == string(state.PhaseStarting) || currPhase == string(state.PhaseRunning))) {
 		applyMessage(info, "")
 	}
 }
@@ -484,7 +495,7 @@ func (h *StatusHandler) setHarnessFailure(activity state.Activity, reason, sessi
 	if !isHarnessFailureActivity(activity) {
 		activity = state.ActivityHarnessError
 	}
-	return h.update(func(info map[string]interface{}) bool {
+	return h.updateWithMessage(func(info map[string]interface{}) bool {
 		if phase := stringField(info, "phase"); phase != "" && phase != string(state.PhaseRunning) {
 			return false
 		}
@@ -1034,6 +1045,9 @@ func (h *StatusHandler) UpdatePhase(phase state.Phase, activity state.Activity, 
 		if phase != state.PhaseRunning {
 			delete(info, primarySessionIDKey)
 		}
+		if phase == state.PhaseStarting || phase == state.PhaseRunning {
+			applyMessage(info, "")
+		}
 		applyActivity(info, activity, toolName)
 		return true
 	})
@@ -1043,7 +1057,7 @@ func (h *StatusHandler) UpdatePhase(phase state.Phase, activity state.Activity, 
 // locked read-modify-write, so no other writer can land between the phase
 // and its message (#4681). An empty message removes detail.message.
 func (h *StatusHandler) UpdatePhaseAndMessage(phase state.Phase, activity state.Activity, message string) error {
-	return h.update(func(info map[string]interface{}) bool {
+	return h.updateWithMessage(func(info map[string]interface{}) bool {
 		info["phase"] = string(phase)
 		if phase != state.PhaseRunning {
 			delete(info, primarySessionIDKey)
@@ -1112,7 +1126,7 @@ func (h *StatusHandler) CurrentActivitySince() (state.Activity, time.Time) {
 // This is used to persist error messages so the broker heartbeat can
 // relay them to the hub even after the container exits.
 func (h *StatusHandler) SetMessage(message string) error {
-	return h.update(func(info map[string]interface{}) bool {
+	return h.updateWithMessage(func(info map[string]interface{}) bool {
 		applyMessage(info, message)
 		return true
 	})

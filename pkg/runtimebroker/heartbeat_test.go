@@ -1155,3 +1155,82 @@ func TestHeartbeatService_ManagerReturnsEmptyList(t *testing.T) {
 		t.Errorf("Expected 0 projects when manager returns empty list, got %d", len(heartbeat.Projects))
 	}
 }
+
+func TestHeartbeatService_DetailMessageFiltering(t *testing.T) {
+	const staleRefusal = "agent start refused: workspace policy check failed"
+	const authLost = "AUTH_LOST: Hub token expired and could not be refreshed"
+
+	cases := []struct {
+		name        string
+		agent       api.AgentInfo
+		wantMessage string
+	}{
+		{
+			name: "running idle suppresses stale detail.message",
+			agent: api.AgentInfo{
+				Name: "a1", Project: "p1", Phase: "running", Activity: "idle",
+				Detail: &api.AgentDetail{Message: staleRefusal},
+			},
+			wantMessage: "",
+		},
+		{
+			name: "running working suppresses stale detail.message",
+			agent: api.AgentInfo{
+				Name: "a2", Project: "p1", Phase: "running", Activity: "working",
+				Detail: &api.AgentDetail{Message: staleRefusal},
+			},
+			wantMessage: "",
+		},
+		{
+			name: "running harness_error preserves detail.message",
+			agent: api.AgentInfo{
+				Name: "a3", Project: "p1", Phase: "running", Activity: "harness_error",
+				Detail: &api.AgentDetail{Message: "model API error 500"},
+			},
+			wantMessage: "model API error 500",
+		},
+		{
+			name: "running AUTH_LOST preserves detail.message",
+			agent: api.AgentInfo{
+				Name: "a4", Project: "p1", Phase: "running", Activity: "idle",
+				Detail: &api.AgentDetail{Message: authLost},
+			},
+			wantMessage: authLost,
+		},
+		{
+			name: "error phase preserves detail.message",
+			agent: api.AgentInfo{
+				Name: "a5", Project: "p1", Phase: "error",
+				Detail: &api.AgentDetail{Message: staleRefusal},
+			},
+			wantMessage: staleRefusal,
+		},
+		{
+			name: "stopped phase preserves detail.message",
+			agent: api.AgentInfo{
+				Name: "a6", Project: "p1", Phase: "stopped", Activity: "limits_exceeded",
+				Detail: &api.AgentDetail{Message: "limits exceeded"},
+			},
+			wantMessage: "limits exceeded",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &mockRuntimeBrokerService{}
+			mgr := &heartbeatMockManager{agents: []api.AgentInfo{tc.agent}}
+			svc := NewHeartbeatService(client, "broker-1", time.Hour, mgr, nil, slog.Default())
+			if err := svc.ForceHeartbeat(context.Background()); err != nil {
+				t.Fatalf("ForceHeartbeat failed: %v", err)
+			}
+			calls := client.getHeartbeatCalls()
+			if len(calls) != 1 || len(calls[0].Heartbeat.Projects) != 1 || len(calls[0].Heartbeat.Projects[0].Agents) != 1 {
+				t.Fatalf("unexpected heartbeat shape: %+v", calls)
+			}
+			got := calls[0].Heartbeat.Projects[0].Agents[0].Message
+			if got != tc.wantMessage {
+				t.Errorf("heartbeat Message = %q, want %q", got, tc.wantMessage)
+			}
+		})
+	}
+}

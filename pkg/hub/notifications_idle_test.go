@@ -63,7 +63,7 @@ func TestNotificationDispatcher_IdleNotifiesSubscribedParent(t *testing.T) {
 		return len(env.dispatcher.getCalls()) == 1
 	}, 2*time.Second, 50*time.Millisecond)
 	assert.Equal(t, env.subscriber.ID, env.dispatcher.getCalls()[0].Agent.ID)
-	assert.Contains(t, env.dispatcher.getCalls()[0].Message, "watched-agent is IDLE: Between assignments")
+	assert.Equal(t, "watched-agent is IDLE", env.dispatcher.getCalls()[0].Message)
 
 	notifs, err := env.store.GetNotifications(ctx, store.SubscriberTypeAgent, env.subscriber.Slug, false)
 	require.NoError(t, err)
@@ -1073,7 +1073,8 @@ func TestNotificationDispatcher_StaleLaunchErrorNotQuotedAfterSuccessfulStart(t 
 	assert.Equal(t, env.watched.Slug+" is IDLE", env.dispatcher.getCalls()[1].Message)
 	assert.NotContains(t, env.dispatcher.getCalls()[1].Message, "agent start refused")
 
-	// 4. Agent works and goes IDLE with a current status message -> quoted.
+	// 4. Agent works and goes IDLE with a message -> IDLE notice omits agent.Message
+	//    to avoid repeating stale or unrelated status text (ptone/scion#11061).
 	time.Sleep(15 * time.Millisecond)
 	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
 		Phase:    string(state.PhaseRunning),
@@ -1088,7 +1089,8 @@ func TestNotificationDispatcher_StaleLaunchErrorNotQuotedAfterSuccessfulStart(t 
 	require.Eventually(t, func() bool {
 		return len(env.dispatcher.getCalls()) == 3
 	}, 2*time.Second, 20*time.Millisecond)
-	assert.Equal(t, env.watched.Slug+" is IDLE: Between assignments", env.dispatcher.getCalls()[2].Message)
+	assert.Equal(t, env.watched.Slug+" is IDLE", env.dispatcher.getCalls()[2].Message)
+	assert.NotContains(t, env.dispatcher.getCalls()[2].Message, "Between assignments")
 }
 
 // Regression test for ptone/scion#10336: an attached shell execution container
@@ -1188,4 +1190,104 @@ func TestNotificationDispatcher_AttachedShellHeartbeatAndUptimeTicksDedupeIdle(t
 	require.Eventually(t, func() bool {
 		return len(env.dispatcher.getCalls()) == 2
 	}, 2*time.Second, 20*time.Millisecond)
+}
+
+// Regression test for ptone/scion#11061: a resumed agent whose broker heartbeat
+// carries an old detail.message from a prior start refusal must neither have
+// its stored Message overwritten by routine heartbeats nor emit any IDLE
+// notification containing the stale refusal text.
+func TestNotificationDispatcher_ResumedAgentWithOldDetailMessageProducesNoStaleIdleNotice(t *testing.T) {
+	const oldRefusal = "agent start refused: stale refusal from two weeks ago"
+
+	srv, s, brokerID, projectID, agentSlug := setupHeartbeatExitCodeTest(t)
+	ctx := context.Background()
+
+	// Wire a NotificationDispatcher backed by the same server's store & events.
+	watched := getAgentState(t, s, agentSlug, projectID)
+	subscriber := &store.Agent{
+		ID:              api.NewUUID(),
+		Slug:            "parent-sub",
+		Name:            "parent-sub",
+		ProjectID:       projectID,
+		RuntimeBrokerID: brokerID,
+		Phase:           string(state.PhaseRunning),
+		Activity:        string(state.ActivityWorking),
+	}
+	require.NoError(t, s.CreateAgent(ctx, subscriber))
+
+	sub := &store.NotificationSubscription{
+		ID:                api.NewUUID(),
+		Scope:             store.SubscriptionScopeAgent,
+		AgentID:           watched.ID,
+		ProjectID:         projectID,
+		SubscriberType:    store.SubscriberTypeAgent,
+		SubscriberID:      subscriber.Slug,
+		TriggerActivities: []string{"IDLE"},
+		CreatedAt:         time.Now().Add(-time.Minute),
+		CreatedBy:         subscriber.Slug,
+	}
+	require.NoError(t, s.CreateNotificationSubscription(ctx, sub))
+
+	pub := NewChannelEventPublisher()
+	t.Cleanup(pub.Close)
+	srv.SetEventPublisher(pub)
+	dispatcher := &recordingDispatcher{}
+	srv.SetDispatcher(dispatcher)
+	srv.StartNotificationDispatcher()
+
+	// 1. Agent resumed cleanly and reached running/idle with "Harness ready".
+	require.NoError(t, s.UpdateAgentStatus(ctx, watched.ID, store.AgentStatusUpdate{
+		Phase:                 string(state.PhaseRunning),
+		Activity:              string(state.ActivityIdle),
+		Message:               "Harness ready",
+		ClearTerminalRemnants: true,
+	}))
+	srv.events.PublishAgentStatus(ctx, getAgentState(t, s, agentSlug, projectID))
+
+	require.Eventually(t, func() bool {
+		return len(dispatcher.getCalls()) == 1
+	}, 2*time.Second, 20*time.Millisecond)
+	assert.Equal(t, agentSlug+" is IDLE", dispatcher.getCalls()[0].Message)
+	assert.NotContains(t, dispatcher.getCalls()[0].Message, oldRefusal)
+
+	// 2. A routine broker heartbeat arrives carrying the stale detail.message
+	//    from an older agent-info.json on disk.
+	code := sendHeartbeat(t, srv, brokerID, projectID, brokerAgentHeartbeat{
+		Slug:            agentSlug,
+		Phase:           string(state.PhaseRunning),
+		Activity:        string(state.ActivityIdle),
+		ContainerStatus: "Up 30 seconds",
+		Message:         oldRefusal,
+	})
+	require.Equal(t, http.StatusOK, code)
+
+	// Stored message must NOT be overwritten with the stale refusal.
+	afterHB := getAgentState(t, s, agentSlug, projectID)
+	assert.Equal(t, "Harness ready", afterHB.Message)
+	assert.NotContains(t, afterHB.Message, oldRefusal)
+
+	// No second IDLE notification should be emitted by the heartbeat.
+	time.Sleep(150 * time.Millisecond)
+	assert.Len(t, dispatcher.getCalls(), 1)
+
+	// 3. Even if another IDLE period later occurs while some message is stored,
+	//    the IDLE notice never quotes the old refusal or unrelated message.
+	time.Sleep(15 * time.Millisecond)
+	require.NoError(t, s.UpdateAgentStatus(ctx, watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityWorking),
+	}))
+	require.NoError(t, s.UpdateAgentStatus(ctx, watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityIdle),
+	}))
+	srv.events.PublishAgentStatus(ctx, getAgentState(t, s, agentSlug, projectID))
+
+	require.Eventually(t, func() bool {
+		return len(dispatcher.getCalls()) == 2
+	}, 2*time.Second, 20*time.Millisecond)
+	for i, call := range dispatcher.getCalls() {
+		assert.Equal(t, agentSlug+" is IDLE", call.Message, "notification %d", i)
+		assert.NotContains(t, call.Message, oldRefusal, "notification %d", i)
+	}
 }

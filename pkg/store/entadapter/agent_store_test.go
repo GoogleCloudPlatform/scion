@@ -2726,3 +2726,70 @@ func TestAgentStore_FailSoftDeletedAgentReincarnation_MoveRestore(t *testing.T) 
 	require.NotNil(t, got.AppliedConfig)
 	assert.Equal(t, "source-image:v1", got.AppliedConfig.Image)
 }
+
+func TestAgentStore_RoutineHeartbeatDoesNotOverwriteMessage(t *testing.T) {
+	ctx := context.Background()
+	s, projectID := newTestAgentStore(t)
+	a := makeAgent(projectID, "hb-stale-msg")
+	a.Phase = string(state.PhaseRunning)
+	a.Activity = string(state.ActivityIdle)
+	a.Message = "Harness ready"
+	require.NoError(t, s.CreateAgent(ctx, a))
+
+	// Routine running/idle heartbeat carrying a stale detail.message must not
+	// overwrite the Hub's current message.
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		Phase:        string(state.PhaseRunning),
+		Heartbeat:    true,
+		ReportSource: store.StatusReportSourceRuntime,
+		Message:      "agent start refused: two weeks ago",
+	}))
+	got, err := s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Harness ready", got.Message)
+
+	// Even when the Hub cleared Message to "", a routine heartbeat must not
+	// re-inject the old refusal text.
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		Phase:                 string(state.PhaseRunning),
+		ClearTerminalRemnants: true,
+	}))
+	got, err = s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	require.Empty(t, got.Message)
+
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		Phase:        string(state.PhaseRunning),
+		Activity:     string(state.ActivityIdle),
+		Heartbeat:    true,
+		ReportSource: store.StatusReportSourceRuntime,
+		Message:      "agent start refused: two weeks ago",
+	}))
+	got, err = s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Empty(t, got.Message)
+
+	// AUTH_LOST notices from a routine heartbeat are still accepted.
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		Phase:        string(state.PhaseRunning),
+		Heartbeat:    true,
+		ReportSource: store.StatusReportSourceRuntime,
+		Message:      "AUTH_LOST: Hub token expired",
+	}))
+	got, err = s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "AUTH_LOST: Hub token expired", got.Message)
+
+	// A heartbeat that transitions activity (e.g. to harness_error) still
+	// persists its message.
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		Phase:        string(state.PhaseRunning),
+		Activity:     string(state.ActivityHarnessError),
+		Heartbeat:    true,
+		ReportSource: store.StatusReportSourceRuntime,
+		Message:      "model API error 500",
+	}))
+	got, err = s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "model API error 500", got.Message)
+}
