@@ -23,6 +23,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 const (
@@ -31,17 +32,20 @@ const (
 )
 
 type compileTriggerPresetRequest struct {
-	Preset string         `json:"preset"`
-	Fields map[string]any `json:"fields,omitempty"`
+	Preset    string         `json:"preset"`
+	Fields    map[string]any `json:"fields,omitempty"`
+	ProjectID string         `json:"project_id,omitempty"`
 }
 
 // handleListTriggerPresets handles GET /api/v1/trigger-presets?source=<kind> (§9.2).
 //
 // Both trigger-presets routes are classified RouteAuthenticated behind
-// requireGitHubTriggers (404 while hub.github_triggers is off): listing static
-// preset field schemas and compiling form inputs into CEL + suggested actions
-// read no tenant records and mutate no server state, so any authenticated user
-// or agent identity may call them.
+// requireAnyTriggerPresets (404 while no registered preset provider's
+// source-kind policy is enabled): listing static preset field schemas and
+// stateless compilation read no tenant records and mutate no server state, so
+// any authenticated user or agent identity may call them. When compile receives
+// an optional project_id, it authorizes ActionRead on that project before any
+// provider hook or project lookup.
 func (s *Server) handleListTriggerPresets(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		MethodNotAllowed(w, http.MethodGet)
@@ -124,6 +128,37 @@ func (s *Server) handleCompileTriggerPreset(w http.ResponseWriter, r *http.Reque
 	}
 
 	ctx := r.Context()
+	projectID := strings.TrimSpace(req.ProjectID)
+	if projectID != "" {
+		// Authorize project read BEFORE any provider call or store lookup.
+		// Cross-project agent identities are refused before GetProject so they
+		// cannot probe project existence across projects.
+		if agentIdent := GetAgentIdentityFromContext(ctx); agentIdent != nil && agentIdent.ProjectID() != projectID {
+			Forbidden(w)
+			return
+		}
+		if isVisitorIdentity(GetIdentityFromContext(ctx)) {
+			writeVisitorRefusal(w)
+			return
+		}
+		if s.store == nil {
+			InternalError(w)
+			return
+		}
+		project, err := s.store.GetProject(ctx, projectID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+				NotFound(w, "Project")
+				return
+			}
+			writeErrorFromErr(w, err, "")
+			return
+		}
+		if !s.authorize(w, r, projectResource(project), ActionRead) {
+			return
+		}
+	}
+
 	kind, _, hasDot := strings.Cut(presetID, ".")
 	var compiled any
 	var cErr *TriggerPresetCompileError
@@ -142,7 +177,13 @@ func (s *Server) handleCompileTriggerPreset(w http.ResponseWriter, r *http.Reque
 		if !hasPolicy || !s.sourceKindPolicyEnabled(ctx, policy) {
 			cErr = unknownPresetErr()
 		} else if reg, ok := LookupTriggerSourceHub(kind); ok && reg.Presets != nil && reg.Presets.Compile != nil {
-			compiled, cErr = reg.Presets.Compile(presetID, req.Fields)
+			fields := req.Fields
+			if projectID != "" && reg.Presets.ResolveFields != nil {
+				fields, cErr = reg.Presets.ResolveFields(ctx, s, projectID, presetID, req.Fields)
+			}
+			if cErr == nil {
+				compiled, cErr = reg.Presets.Compile(presetID, fields)
+			}
 		} else {
 			cErr = unknownPresetErr()
 		}

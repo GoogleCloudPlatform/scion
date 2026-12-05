@@ -1,0 +1,431 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build !no_sqlite
+
+package hub
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func setJiraTriggersExperimentsForPresets(t *testing.T, srv *Server, githubOn, jiraOn bool) {
+	t.Helper()
+	overrides := map[string]bool{
+		experiments.Triggers:        githubOn || jiraOn,
+		experiments.GitHubTriggers:  githubOn,
+		experiments.JiraIntegration: jiraOn,
+		experiments.JiraTriggers:    jiraOn,
+	}
+	raw, err := json.Marshal(map[string]any{"overrides": overrides})
+	require.NoError(t, err)
+	fakeStore := newFakeHubSettingStore()
+	fakeStore.seed("experiments", json.RawMessage(raw))
+	ops := NewOperationalSettings(fakeStore, emptyKoanf(), emptyKoanf())
+	_, err = ops.Refresh(context.Background())
+	require.NoError(t, err)
+	srv.SetOperationalSettings(ops)
+}
+
+func TestTriggerPresets_NeutralRouteGate_JiraOnly(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+
+	memberID := tid("jira-presets-member")
+	require.NoError(t, s.CreateUser(ctx, &store.User{
+		ID: memberID, Email: "jira-presets-member@example.com", DisplayName: "Member",
+		Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now().UTC(),
+	}))
+	member := NewAuthenticatedUser(memberID, "jira-presets-member@example.com", "Member", store.UserRoleMember, "api")
+
+	doAsMember := func(method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		var rdr *bytes.Reader
+		if body != nil {
+			b, err := json.Marshal(body)
+			require.NoError(t, err)
+			rdr = bytes.NewReader(b)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, rdr)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req = req.WithContext(contextWithCredentialContext(
+			contextWithIdentity(ctx, member),
+			CredentialContext{Kind: CredentialKindInteractive},
+		))
+		rr := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// Both GitHub and Jira triggers off -> 404 route not found.
+	setJiraTriggersExperimentsForPresets(t, srv, false, false)
+	rr := doAsMember(http.MethodGet, "/api/v1/trigger-presets", nil)
+	assert.Equal(t, http.StatusNotFound, rr.Code)
+	rr = doAsMember(http.MethodPost, "/api/v1/trigger-presets/compile", map[string]any{
+		"preset": "jira.status_changed",
+		"fields": map[string]any{"status": "Done"},
+	})
+	assert.Equal(t, http.StatusNotFound, rr.Code)
+
+	// Enable ONLY Jira triggers (GitHub triggers stays off).
+	setJiraTriggersExperimentsForPresets(t, srv, false, true)
+
+	// GET /api/v1/trigger-presets returns only the 4 Jira presets.
+	rr = doAsMember(http.MethodGet, "/api/v1/trigger-presets", nil)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var presets []hubclient.TriggerPreset
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &presets))
+	require.Len(t, presets, 4)
+	for _, p := range presets {
+		assert.Equal(t, store.TriggerSourceKindJira, p.Source)
+	}
+
+	// Filtered by source=jira returns 4; source=github returns [] because github_triggers is off.
+	rr = doAsMember(http.MethodGet, "/api/v1/trigger-presets?source=jira", nil)
+	require.Equal(t, http.StatusOK, rr.Code)
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &presets))
+	require.Len(t, presets, 4)
+
+	rr = doAsMember(http.MethodGet, "/api/v1/trigger-presets?source=github", nil)
+	require.Equal(t, http.StatusOK, rr.Code)
+	assert.JSONEq(t, "[]", rr.Body.String())
+
+	// Compiling a GitHub preset fails with unknown_preset while github_triggers is off.
+	rr = doAsMember(http.MethodPost, "/api/v1/trigger-presets/compile", map[string]any{
+		"preset": "github.command",
+		"fields": map[string]any{"command": "review"},
+	})
+	require.Equal(t, http.StatusBadRequest, rr.Code)
+	assert.Contains(t, rr.Body.String(), "unknown_preset")
+
+	// Compiling a Jira preset succeeds statelessly (project_id omitted).
+	rr = doAsMember(http.MethodPost, "/api/v1/trigger-presets/compile", map[string]any{
+		"preset": "jira.status_changed",
+		"fields": map[string]any{"status": "In Progress"},
+	})
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var compiled hubclient.CompiledTriggerPreset
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &compiled))
+	assert.Equal(t, []string{"jira.issue.updated"}, compiled.Match.Types)
+	require.Len(t, compiled.Match.Rules, 1)
+	assert.Contains(t, compiled.Match.Rules[0].Expr, `event.attributes.status_to == 'In Progress'`)
+	assert.NotContains(t, rr.Body.String(), "githubToken")
+}
+
+func TestTriggerPresets_CompileProjectID_AuthzAndResolveFields(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	setJiraTriggersExperimentsForPresets(t, srv, true, true)
+
+	// Create owner (has ActionRead on projLinked and projUnlinked) and outsider (no access).
+	ownerID := tid("jira-preset-owner")
+	require.NoError(t, s.CreateUser(ctx, &store.User{
+		ID: ownerID, Email: "jira-preset-owner@example.com", DisplayName: "Owner",
+		Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now().UTC(),
+	}))
+	ownerAuth := NewAuthenticatedUser(ownerID, "jira-preset-owner@example.com", "Owner", store.UserRoleMember, "api")
+
+	outsiderID := tid("jira-preset-outsider")
+	require.NoError(t, s.CreateUser(ctx, &store.User{
+		ID: outsiderID, Email: "jira-preset-outsider@example.com", DisplayName: "Outsider",
+		Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now().UTC(),
+	}))
+	outsiderAuth := NewAuthenticatedUser(outsiderID, "jira-preset-outsider@example.com", "Outsider", store.UserRoleMember, "api")
+
+	projLinkedID := tid("jira-preset-linked")
+	require.NoError(t, s.CreateProject(ctx, &store.Project{
+		ID: projLinkedID, Name: "jira-preset-linked", Slug: "jira-preset-linked",
+		Visibility: store.VisibilityPrivate, CreatedBy: ownerID,
+	}))
+	projAdminRole, err := s.GetRoleDefinitionByName(ctx, store.ProjectRoleAdmin, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               tid("jira-preset-owner-rb"),
+		RoleDefinitionID: projAdminRole.ID,
+		PrincipalType:    "user",
+		PrincipalID:      ownerID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projLinkedID,
+	})
+	require.NoError(t, err)
+
+	projUnlinkedID := tid("jira-preset-unlinked")
+	require.NoError(t, s.CreateProject(ctx, &store.Project{
+		ID: projUnlinkedID, Name: "jira-preset-unlinked", Slug: "jira-preset-unlinked",
+		Visibility: store.VisibilityPrivate, CreatedBy: ownerID,
+	}))
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               tid("jira-preset-owner-unlinked-rb"),
+		RoleDefinitionID: projAdminRole.ID,
+		PrincipalType:    "user",
+		PrincipalID:      ownerID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projUnlinkedID,
+	})
+	require.NoError(t, err)
+
+	// Register ASA and link projLinked.
+	asaID := tid("jira-preset-asa")
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, &store.JiraServiceAccount{
+		ID:          asaID,
+		Name:        "eng-asa",
+		ClientID:    "client-1",
+		AccountID:   "712020:asa-resolved-1",
+		DisplayName: "Eng ASA",
+		Status:      store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+		Created:     time.Now().UTC(),
+		Updated:     time.Now().UTC(),
+	}))
+	_, err = s.UpsertJiraProjectLink(ctx, &store.JiraProjectLink{
+		ProjectID:        projLinkedID,
+		ServiceAccountID: asaID,
+		AccessLevel:      store.JiraAccessLevelReadWrite,
+		TriggersEnabled:  true,
+		Created:          time.Now().UTC(),
+		Updated:          time.Now().UTC(),
+	})
+	require.NoError(t, err)
+
+	doCompileAsUser := func(u UserIdentity, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, err := json.Marshal(body)
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/trigger-presets/compile", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(contextWithCredentialContext(
+			contextWithIdentity(ctx, u),
+			CredentialContext{Kind: CredentialKindInteractive},
+		))
+		rr := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// 1. project_id-empty parity: GitHub compile produces byte-identical output with omitted vs empty project_id.
+	rrOmitted := doCompileAsUser(outsiderAuth, map[string]any{
+		"preset": "github.command",
+		"fields": map[string]any{"command": "review"},
+	})
+	require.Equal(t, http.StatusOK, rrOmitted.Code)
+	rrEmpty := doCompileAsUser(outsiderAuth, map[string]any{
+		"preset":     "github.command",
+		"project_id": "",
+		"fields":     map[string]any{"command": "review"},
+	})
+	require.Equal(t, http.StatusOK, rrEmpty.Code)
+	assert.Equal(t, rrOmitted.Body.String(), rrEmpty.Body.String(), "empty project_id must preserve stateless parity byte-for-byte")
+
+	// 2. Authorized user compiles jira.asa_mentioned with project_id -> resolves ASA account_id.
+	rr := doCompileAsUser(ownerAuth, map[string]any{
+		"preset":     "jira.asa_mentioned",
+		"project_id": projLinkedID,
+		"fields":     map[string]any{"project_key": "ENG"},
+	})
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var compiled hubclient.CompiledTriggerPreset
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &compiled))
+	require.Len(t, compiled.Match.Rules, 1)
+	assert.Contains(t, compiled.Match.Rules[0].Expr, `'712020:asa-resolved-1' in event.lists.mentions`)
+	assert.Equal(t, "712020:asa-resolved-1", compiled.Form.Fields["account_id"])
+
+	// 3. Unauthorized user with project_id -> 403 Forbidden (before any provider hook).
+	rr = doCompileAsUser(outsiderAuth, map[string]any{
+		"preset":     "jira.asa_mentioned",
+		"project_id": projLinkedID,
+	})
+	assert.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+	assert.NotContains(t, rr.Body.String(), "712020:asa-resolved-1")
+
+	// 4. Unlinked project with project_id and no account_id -> 400 content-free validation error on account_id.
+	rr = doCompileAsUser(ownerAuth, map[string]any{
+		"preset":     "jira.asa_mentioned",
+		"project_id": projUnlinkedID,
+	})
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	assert.Contains(t, rr.Body.String(), "jira_not_linked")
+	assert.Contains(t, rr.Body.String(), "account_id")
+
+	// 5. Missing both project_id and account_id -> 400 required on account_id.
+	rr = doCompileAsUser(ownerAuth, map[string]any{
+		"preset": "jira.asa_mentioned",
+	})
+	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	assert.Contains(t, rr.Body.String(), "required")
+	assert.Contains(t, rr.Body.String(), "account_id")
+
+	// 6. Agent token: same-project succeeds, cross-project (including nonexistent project ID) returns 403 before GetProject.
+	agentID := tid("jira-preset-agent")
+	require.NoError(t, s.CreateAgent(ctx, &store.Agent{
+		ID: agentID, Slug: "worker", Name: "worker", ProjectID: projLinkedID, Phase: "running", OwnerID: ownerID,
+	}))
+	agentTok, err := srv.GenerateAgentToken(agentID, projLinkedID, nil, AgentRoleBaseline, nil)
+	require.NoError(t, err)
+
+	doCompileAsAgent := func(body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, mErr := json.Marshal(body)
+		require.NoError(t, mErr)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/trigger-presets/compile", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Scion-Agent-Token", agentTok)
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, req)
+		return rr
+	}
+
+	rr = doCompileAsAgent(map[string]any{
+		"preset":     "jira.asa_mentioned",
+		"project_id": projLinkedID,
+	})
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+	rr = doCompileAsAgent(map[string]any{
+		"preset":     "jira.asa_mentioned",
+		"project_id": projUnlinkedID,
+	})
+	assert.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+
+	// Nonexistent project ID from cross-project agent MUST return 403 (not 404), preventing existence probing.
+	rr = doCompileAsAgent(map[string]any{
+		"preset":     "jira.asa_mentioned",
+		"project_id": "nonexistent-project-id-probe",
+	})
+	assert.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+}
+
+func TestProjectJiraTriggerSettings_StaleMentionWarningReadOnly(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	setJiraTriggersExperimentsForPresets(t, srv, false, true)
+
+	ownerID := tid("jira-stale-owner")
+	require.NoError(t, s.CreateUser(ctx, &store.User{
+		ID: ownerID, Email: "jira-stale-owner@example.com", DisplayName: "Owner",
+		Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now().UTC(),
+	}))
+	ownerAuth := NewAuthenticatedUser(ownerID, "jira-stale-owner@example.com", "Owner", store.UserRoleMember, "api")
+
+	projID := tid("jira-stale-proj")
+	require.NoError(t, s.CreateProject(ctx, &store.Project{
+		ID: projID, Name: "jira-stale-proj", Slug: "jira-stale-proj",
+		Visibility: store.VisibilityPrivate, CreatedBy: ownerID,
+	}))
+	projAdminRole, err := s.GetRoleDefinitionByName(ctx, store.ProjectRoleAdmin, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               tid("jira-stale-owner-rb"),
+		RoleDefinitionID: projAdminRole.ID,
+		PrincipalType:    "user",
+		PrincipalID:      ownerID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projID,
+	})
+	require.NoError(t, err)
+
+	asa1ID := tid("jira-stale-asa-1")
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, &store.JiraServiceAccount{
+		ID: asa1ID, Name: "asa-old", ClientID: "c1", AccountID: "712020:old-asa",
+		DisplayName: "Old ASA", Status: store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+		Created: time.Now().UTC(), Updated: time.Now().UTC(),
+	}))
+	asa2ID := tid("jira-stale-asa-2")
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, &store.JiraServiceAccount{
+		ID: asa2ID, Name: "asa-new", ClientID: "c2", AccountID: "712020:new-asa",
+		DisplayName: "New ASA", Status: store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+		Created: time.Now().UTC(), Updated: time.Now().UTC(),
+	}))
+
+	_, err = s.UpsertJiraProjectLink(ctx, &store.JiraProjectLink{
+		ProjectID: projID, ServiceAccountID: asa1ID, AccessLevel: store.JiraAccessLevelReadWrite,
+		TriggersEnabled: true, Created: time.Now().UTC(), Updated: time.Now().UTC(),
+	})
+	require.NoError(t, err)
+
+	// Seed a jira.asa_mentioned trigger targeting asa-old.
+	origForm := `{"preset":"jira.asa_mentioned","version":1,"fields":{"account_id":"712020:old-asa","action_kind":"dispatch_agent","subject_mode":"new"}}`
+	trID := tid("jira-stale-tr")
+	require.NoError(t, s.CreateTrigger(ctx, &store.Trigger{
+		ID:         trID,
+		ProjectID:  projID,
+		Name:       "mention-agent",
+		SourceKind: store.TriggerSourceKindJira,
+		SourceID:   "",
+		MatchTypes: []string{"jira.comment.created"},
+		MatchRules: []store.TriggerMatchRule{{
+			Dialect: "cel",
+			Expr:    `has(event.lists.mentions) && '712020:old-asa' in event.lists.mentions`,
+		}},
+		MatchForm:     origForm,
+		ActionType:    store.TriggerActionMessage,
+		ActionPayload: `{"message":"hi"}`,
+		SubjectMode:   store.TriggerSubjectModeNew,
+		Status:        store.TriggerStatusActive,
+		CreatedBy:     ownerID,
+	}))
+
+	getSettings := func() ProjectJiraTriggerSettingsResponse {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+projID+"/trigger-sources/jira", nil)
+		req = req.WithContext(contextWithCredentialContext(
+			contextWithIdentity(ctx, ownerAuth),
+			CredentialContext{Kind: CredentialKindInteractive},
+		))
+		rr := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rr, req)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		var resp ProjectJiraTriggerSettingsResponse
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+		return resp
+	}
+
+	// While linked to asa1 -> no warnings.
+	resp := getSettings()
+	assert.True(t, resp.Linked)
+	assert.True(t, resp.TriggersEnabled)
+	assert.Empty(t, resp.Warnings)
+
+	// Reassign link to asa2 -> GET returns stale-mention warning with "recompile preset" and trigger name,
+	// and does NOT rewrite the trigger.
+	_, err = s.UpsertJiraProjectLink(ctx, &store.JiraProjectLink{
+		ProjectID: projID, ServiceAccountID: asa2ID, AccessLevel: store.JiraAccessLevelReadWrite,
+		TriggersEnabled: true, Created: time.Now().UTC(), Updated: time.Now().UTC(),
+	})
+	require.NoError(t, err)
+
+	resp = getSettings()
+	require.Len(t, resp.Warnings, 1)
+	assert.Contains(t, resp.Warnings[0], "mention-agent")
+	assert.Contains(t, resp.Warnings[0], "recompile preset")
+
+	// Trigger must remain untouched in the store.
+	storedTr, err := s.GetTrigger(ctx, trID)
+	require.NoError(t, err)
+	assert.Equal(t, origForm, storedTr.MatchForm)
+}

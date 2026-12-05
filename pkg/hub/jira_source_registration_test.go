@@ -91,7 +91,10 @@ func TestJiraTriggerSourceRegistration(t *testing.T) {
 	assert.NotNil(t, reg.Authoring.SourceLimitMessage)
 	assert.Nil(t, reg.AckComment)
 	assert.Nil(t, reg.Dispatch)
-	assert.Nil(t, reg.Presets)
+	require.NotNil(t, reg.Presets)
+	assert.NotNil(t, reg.Presets.Catalog)
+	assert.NotNil(t, reg.Presets.Compile)
+	assert.NotNil(t, reg.Presets.ResolveFields)
 	assert.NotNil(t, reg.SettingsHandler)
 }
 
@@ -158,8 +161,9 @@ func TestMissingSourceKindPolicy_FailsClosedInSettingsAndPresets(t *testing.T) {
 
 	srv := &Server{}
 
-	// Settings: orphan kind without a SourceKindPolicy must not count as enabled.
+	// Settings & Presets: orphan kind without a SourceKindPolicy must not count as enabled.
 	assert.False(t, srv.anyTriggerSourceSettingsEnabled(context.Background()))
+	assert.False(t, srv.anyTriggerSourcePresetsEnabled(context.Background()))
 	rec := httptest.NewRecorder()
 	srv.handleProjectTriggerSourcesRoutes(rec, httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/trigger-sources/"+orphanKind, nil), "p1", "trigger-sources/"+orphanKind)
 	assert.Equal(t, http.StatusNotFound, rec.Code)

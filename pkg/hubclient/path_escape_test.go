@@ -332,6 +332,13 @@ func TestPathEscape_Projects(t *testing.T) {
 			func(ctx context.Context, c Client, id string) {
 				_, _ = p(c).UpdateGitHubTriggerSettings(ctx, id, &UpdateProjectGitHubTriggerSettingsRequest{})
 			}},
+		{"GetJiraTriggerSettings", "/api/v1/projects/{id}/trigger-sources/jira",
+			func(ctx context.Context, c Client, id string) { _, _ = p(c).GetJiraTriggerSettings(ctx, id) }},
+		{"UpdateJiraTriggerSettings", "/api/v1/projects/{id}/trigger-sources/jira",
+			func(ctx context.Context, c Client, id string) {
+				enabled := true
+				_, _ = p(c).UpdateJiraTriggerSettings(ctx, id, &UpdateProjectJiraTriggerSettingsRequest{TriggersEnabled: &enabled})
+			}},
 	})
 }
 

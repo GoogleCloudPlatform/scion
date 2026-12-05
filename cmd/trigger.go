@@ -1278,6 +1278,7 @@ func init() {
 	triggerCmd.AddCommand(triggerWebhookCmd)
 	triggerCmd.AddCommand(triggerPresetCmd)
 	triggerCmd.AddCommand(triggerGitHubCmd)
+	triggerCmd.AddCommand(triggerJiraCmd)
 
 	triggerCreateCmd.Flags().StringVar(&triggerName, "name", "", "Trigger name (required)")
 	triggerCreateCmd.Flags().StringVar(&triggerDescription, "description", "", "Optional trigger description")

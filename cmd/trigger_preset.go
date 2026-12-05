@@ -550,8 +550,9 @@ func runTriggerPresetApply(cmd *cobra.Command, args []string) error {
 	}
 
 	compiled, err := hubCtx.Client.TriggerPresets().Compile(ctx, &hubclient.CompileTriggerPresetRequest{
-		Preset: presetID,
-		Fields: fields,
+		Preset:    presetID,
+		Fields:    fields,
+		ProjectID: projectID,
 	})
 	if err != nil {
 		return wrapHubError(fmt.Errorf("failed to compile trigger preset: %w", formatTriggerPresetCompileError(err)))
