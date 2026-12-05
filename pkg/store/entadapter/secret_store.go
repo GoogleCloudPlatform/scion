@@ -257,6 +257,18 @@ func updateSecretRow(ctx context.Context, c *ent.Client, secret *store.Secret) e
 // store.ErrEncryptionPolicyMismatch instead of leaving a row with neither a
 // value nor a ref (newRef "" on a reference-only row).
 func (s *SecretStore) UpdateSecretRefIfMatches(ctx context.Context, key, scope, scopeID string, expectedRef string, expectedVersion int, newRef string) (bool, error) {
+	return s.updateSecretRefIfMatches(ctx, key, scope, scopeID, expectedRef, expectedVersion, newRef, false)
+}
+
+// UpdateSecretRefAndClearValueIfMatches conditionally sets secret_ref to
+// newRef, clears encrypted_value to "", and increments version only if the
+// row's current secret_ref equals expectedRef AND its current version equals
+// expectedVersion. See store.SecretStore for the full contract.
+func (s *SecretStore) UpdateSecretRefAndClearValueIfMatches(ctx context.Context, key, scope, scopeID string, expectedRef string, expectedVersion int, newRef string) (bool, error) {
+	return s.updateSecretRefIfMatches(ctx, key, scope, scopeID, expectedRef, expectedVersion, newRef, true)
+}
+
+func (s *SecretStore) updateSecretRefIfMatches(ctx context.Context, key, scope, scopeID string, expectedRef string, expectedVersion int, newRef string, clearValue bool) (bool, error) {
 	// secret_ref is an optional (nullable) column: a record that never had a
 	// ref set stores SQL NULL, not "". entsecret.SecretRefEQ("") compiles to
 	// "secret_ref = ''", which SQL NULL never matches — so matching an
@@ -301,10 +313,14 @@ func (s *SecretStore) UpdateSecretRefIfMatches(ctx context.Context, key, scope, 
 		if existing.SecretRef != expectedRef || existing.Version != expectedVersion {
 			return nil // the compare fails: not applied
 		}
-		if !policy.AllowsRowPayload(existing.EncryptedValue, newRef) {
+		resultingValue := existing.EncryptedValue
+		if clearValue {
+			resultingValue = ""
+		}
+		if !policy.AllowsRowPayload(resultingValue, newRef) {
 			return store.ErrEncryptionPolicyMismatch
 		}
-		n, err := c.Secret.Update().
+		upd := c.Secret.Update().
 			Where(
 				entsecret.KeyEQ(key),
 				entsecret.ScopeEQ(scope),
@@ -314,8 +330,11 @@ func (s *SecretStore) UpdateSecretRefIfMatches(ctx context.Context, key, scope, 
 			).
 			SetSecretRef(newRef).
 			AddVersion(1).
-			SetUpdated(time.Now()).
-			Save(ctx)
+			SetUpdated(time.Now())
+		if clearValue {
+			upd.SetEncryptedValue("")
+		}
+		n, err := upd.Save(ctx)
 		if err != nil {
 			return mapError(err)
 		}

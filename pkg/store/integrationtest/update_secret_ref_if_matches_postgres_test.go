@@ -174,4 +174,47 @@ func TestUpdateSecretRefIfMatches_Postgres(t *testing.T) {
 		assert.Empty(t, proj.SecretRef)
 		assert.Equal(t, 1, proj.Version)
 	})
+
+	t.Run("ClearValueAppliesAndClearsPayload", func(t *testing.T) {
+		scopeID := uuid.New().String()
+		sec := &store.Secret{
+			ID: uuid.New().String(), Key: "CAS_CLEAR", EncryptedValue: "v-local", Scope: store.ScopeUser, ScopeID: scopeID,
+			Description: "keep me",
+		}
+		require.NoError(t, ss.CreateSecret(ctx, sec))
+
+		applied, err := ss.UpdateSecretRefAndClearValueIfMatches(ctx, "CAS_CLEAR", store.ScopeUser, scopeID, "", 1, "gcpsm:projects/p/secrets/new")
+		require.NoError(t, err)
+		assert.True(t, applied)
+
+		got, err := ss.GetSecret(ctx, "CAS_CLEAR", store.ScopeUser, scopeID)
+		require.NoError(t, err)
+		assert.Equal(t, "gcpsm:projects/p/secrets/new", got.SecretRef)
+		assert.Empty(t, got.EncryptedValue)
+		assert.Equal(t, 2, got.Version)
+		assert.Equal(t, "keep me", got.Description)
+	})
+
+	t.Run("ClearValueMismatchLeavesPayloadIntact", func(t *testing.T) {
+		scopeID := uuid.New().String()
+		sec := &store.Secret{
+			ID: uuid.New().String(), Key: "CAS_CLEAR_MISS", EncryptedValue: "v-keep", Scope: store.ScopeUser, ScopeID: scopeID,
+			SecretRef: "gcpsm:projects/p/secrets/legacy",
+		}
+		require.NoError(t, ss.CreateSecret(ctx, sec))
+
+		applied, err := ss.UpdateSecretRefAndClearValueIfMatches(ctx, "CAS_CLEAR_MISS", store.ScopeUser, scopeID, "", 1, "gcpsm:projects/p/secrets/new")
+		require.NoError(t, err)
+		assert.False(t, applied)
+
+		applied, err = ss.UpdateSecretRefAndClearValueIfMatches(ctx, "CAS_CLEAR_MISS", store.ScopeUser, scopeID, "gcpsm:projects/p/secrets/legacy", 2, "gcpsm:projects/p/secrets/new")
+		require.NoError(t, err)
+		assert.False(t, applied)
+
+		got, err := ss.GetSecret(ctx, "CAS_CLEAR_MISS", store.ScopeUser, scopeID)
+		require.NoError(t, err)
+		assert.Equal(t, "gcpsm:projects/p/secrets/legacy", got.SecretRef)
+		assert.Equal(t, "v-keep", got.EncryptedValue)
+		assert.Equal(t, 1, got.Version)
+	})
 }

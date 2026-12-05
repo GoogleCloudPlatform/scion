@@ -701,6 +701,23 @@ func refOnlyConformance(t *testing.T, s store.Store) {
 		assert.Equal(t, "", after.SecretRef)
 		assert.True(t, after.EncryptedValue == before.EncryptedValue)
 	})
+	t.Run("ref+clear CAS setting empty ref is refused under policy", func(t *testing.T) {
+		before := get(t, "REF_VALUE")
+		applied, err := s.UpdateSecretRefAndClearValueIfMatches(ctx, before.Key, scope, scopeID, before.SecretRef, before.Version, "")
+		require.ErrorIs(t, err, store.ErrEncryptionPolicyMismatch)
+		assert.False(t, applied)
+		unchanged(t, before)
+	})
+	t.Run("ref+clear CAS setting non-empty ref clears value under policy", func(t *testing.T) {
+		before := get(t, "REF_VALUE")
+		applied, err := s.UpdateSecretRefAndClearValueIfMatches(ctx, before.Key, scope, scopeID, before.SecretRef, before.Version, ref2)
+		require.NoError(t, err)
+		assert.True(t, applied)
+		after := get(t, before.Key)
+		assert.Equal(t, ref2, after.SecretRef)
+		assert.Equal(t, "", after.EncryptedValue)
+		assert.Equal(t, before.Version+1, after.Version)
+	})
 	t.Run("UpdateSecret clearing the ref of an empty row is refused", func(t *testing.T) {
 		before := get(t, "REF_ONLY")
 		upd := *before

@@ -310,6 +310,64 @@ func TestUpdateSecretRefIfMatches_ScopeIsolation(t *testing.T) {
 	assert.Equal(t, 1, proj.Version)
 }
 
+func TestUpdateSecretRefAndClearValueIfMatches_AppliesAndClearsValue(t *testing.T) {
+	ss := newTestSecretStore(t)
+	ctx := context.Background()
+
+	scopeID := uuid.New().String()
+	sec := &store.Secret{
+		ID: uuid.New().String(), Key: "CAS_CLEAR", EncryptedValue: "enc-payload", Scope: store.ScopeUser, ScopeID: scopeID,
+		Description: "keep me", InjectionMode: store.InjectionModeAlways, AllowProgeny: true,
+	}
+	require.NoError(t, ss.CreateSecret(ctx, sec))
+
+	applied, err := ss.UpdateSecretRefAndClearValueIfMatches(ctx, "CAS_CLEAR", store.ScopeUser, scopeID, "", 1, "gcpsm:projects/p/secrets/new")
+	require.NoError(t, err)
+	assert.True(t, applied)
+
+	got, err := ss.GetSecret(ctx, "CAS_CLEAR", store.ScopeUser, scopeID)
+	require.NoError(t, err)
+	assert.Equal(t, "gcpsm:projects/p/secrets/new", got.SecretRef)
+	assert.Empty(t, got.EncryptedValue, "EncryptedValue must be cleared atomically")
+	assert.Equal(t, 2, got.Version)
+	assert.Equal(t, "keep me", got.Description, "unrelated columns must be preserved")
+	assert.Equal(t, store.InjectionModeAlways, got.InjectionMode, "unrelated columns must be preserved")
+	assert.True(t, got.AllowProgeny, "unrelated columns must be preserved")
+}
+
+func TestUpdateSecretRefAndClearValueIfMatches_MismatchLeavesValueIntact(t *testing.T) {
+	ss := newTestSecretStore(t)
+	ctx := context.Background()
+
+	scopeID := uuid.New().String()
+	sec := &store.Secret{
+		ID: uuid.New().String(), Key: "CAS_CLEAR_MISS", EncryptedValue: "keep-local-val",
+		Scope: store.ScopeUser, ScopeID: scopeID, SecretRef: "gcpsm:projects/p/secrets/legacy",
+	}
+	require.NoError(t, ss.CreateSecret(ctx, sec))
+
+	// Ref mismatch (same version): must not apply and must keep EncryptedValue.
+	applied, err := ss.UpdateSecretRefAndClearValueIfMatches(ctx, "CAS_CLEAR_MISS", store.ScopeUser, scopeID, "", 1, "gcpsm:projects/p/secrets/new")
+	require.NoError(t, err)
+	assert.False(t, applied)
+
+	// Version mismatch (same ref): must not apply and must keep EncryptedValue.
+	applied, err = ss.UpdateSecretRefAndClearValueIfMatches(ctx, "CAS_CLEAR_MISS", store.ScopeUser, scopeID, "gcpsm:projects/p/secrets/legacy", 2, "gcpsm:projects/p/secrets/new")
+	require.NoError(t, err)
+	assert.False(t, applied)
+
+	// Missing row: returns applied=false, no error.
+	applied, err = ss.UpdateSecretRefAndClearValueIfMatches(ctx, "ghost", store.ScopeUser, scopeID, "", 1, "gcpsm:projects/p/secrets/new")
+	require.NoError(t, err)
+	assert.False(t, applied)
+
+	got, err := ss.GetSecret(ctx, "CAS_CLEAR_MISS", store.ScopeUser, scopeID)
+	require.NoError(t, err)
+	assert.Equal(t, "gcpsm:projects/p/secrets/legacy", got.SecretRef)
+	assert.Equal(t, "keep-local-val", got.EncryptedValue)
+	assert.Equal(t, 1, got.Version)
+}
+
 func TestDeleteSecret(t *testing.T) {
 	ss := newTestSecretStore(t)
 	ctx := context.Background()

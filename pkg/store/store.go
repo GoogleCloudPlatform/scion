@@ -3330,6 +3330,18 @@ type SecretStore interface {
 	// row with an empty value returns ErrEncryptionPolicyMismatch.
 	UpdateSecretRefIfMatches(ctx context.Context, key, scope, scopeID, expectedRef string, expectedVersion int, newRef string) (applied bool, err error)
 
+	// UpdateSecretRefAndClearValueIfMatches is UpdateSecretRefIfMatches that
+	// also clears EncryptedValue to "" in the same atomic compare-and-set
+	// transaction. Used by secret-backend migration when switching a
+	// non-internal secret from local storage to an external reference so that
+	// the local copy is dropped only if the row still matches expectedRef and
+	// expectedVersion, leaving all other columns untouched. Internal secrets
+	// keep their local backup and use UpdateSecretRefIfMatches instead.
+	// Fenced under SecretEncryptionStore: under a policy, an empty newRef
+	// returns ErrEncryptionPolicyMismatch because the row would hold neither
+	// a value nor a ref.
+	UpdateSecretRefAndClearValueIfMatches(ctx context.Context, key, scope, scopeID, expectedRef string, expectedVersion int, newRef string) (applied bool, err error)
+
 	// UpdateSecretValueIfVersion conditionally replaces only the
 	// EncryptedValue column, applying the change and incrementing Version
 	// only if the row's current Version equals expectedVersion. Returns

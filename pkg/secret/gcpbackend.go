@@ -360,31 +360,74 @@ var ErrSecretVerify = errors.New("secret manager read-back did not confirm the w
 // was, so the local payload stays readable under the local key and a later
 // run can retry. No error it returns carries a value.
 func (b *GCPBackend) SetVerified(ctx context.Context, input *SetSecretInput) (bool, *SecretMeta, error) {
-	smName := b.gcpSecretName(input.Name, input.Scope, input.ScopeID)
-	fullName := fmt.Sprintf("projects/%s/secrets/%s", b.projectID, smName)
-
-	target := input.Target
-	if target == "" {
-		target = input.Name
-	}
-
-	verName, err := b.ensureSecretAndAddVersion(ctx, smName, []byte(input.Value), buildLabels(input, target, b.resolveHubName()))
+	fullName, verName, err := b.writeAndVerifySM(ctx, input)
 	if err != nil {
 		return false, nil, err
-	}
-	got, err := b.accessLatestVersion(ctx, smName)
-	if err != nil {
-		return false, nil, fmt.Errorf("secret %q (scope %s): reading back from Secret Manager failed (%s): %w",
-			input.Name, input.Scope, status.Code(err), ErrSecretVerify)
-	}
-	if subtle.ConstantTimeCompare([]byte(got), []byte(input.Value)) != 1 {
-		return false, nil, fmt.Errorf("secret %q (scope %s): %w", input.Name, input.Scope, ErrSecretVerify)
 	}
 	created, meta, err := b.storeRefMetadata(ctx, input, fullName)
 	if meta != nil {
 		meta.BackendVersion = verName
 	}
 	return created, meta, err
+}
+
+// SetVerifiedIfMatches is SetVerified with a conditional Hub-row switch: after
+// writing input.Value to Secret Manager and confirming it by reading it back
+// in constant time, it switches the Hub metadata row only if the row's current
+// SecretRef equals expectedRef AND its current Version equals expectedVersion.
+//
+// For SecretTypeInternal rows the local backup ciphertext is kept
+// (UpdateSecretRefIfMatches); for all other secret types the local payload is
+// cleared atomically with the reference switch
+// (UpdateSecretRefAndClearValueIfMatches). Every other column on the row is
+// left untouched.
+//
+// Returns (false, ErrSecretVerify) on a read-back failure or mismatch, leaving
+// the Hub row untouched. Returns (false, nil) when the conditional switch does
+// not apply because the row changed or was deleted. No error it returns carries
+// a value.
+func (b *GCPBackend) SetVerifiedIfMatches(ctx context.Context, input *SetSecretInput, expectedRef string, expectedVersion int) (bool, error) {
+	fullName, _, err := b.writeAndVerifySM(ctx, input)
+	if err != nil {
+		return false, err
+	}
+	newRef := "gcpsm:" + fullName
+	var applied bool
+	if input.SecretType == store.SecretTypeInternal {
+		applied, err = b.store.UpdateSecretRefIfMatches(ctx, input.Name, input.Scope, input.ScopeID, expectedRef, expectedVersion, newRef)
+	} else {
+		applied, err = b.store.UpdateSecretRefAndClearValueIfMatches(ctx, input.Name, input.Scope, input.ScopeID, expectedRef, expectedVersion, newRef)
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to store secret metadata: %w", err)
+	}
+	return applied, nil
+}
+
+// writeAndVerifySM adds a Secret Manager version for input, reads the latest
+// version back, and compares it with input.Value in constant time.
+func (b *GCPBackend) writeAndVerifySM(ctx context.Context, input *SetSecretInput) (fullName, verName string, err error) {
+	smName := b.gcpSecretName(input.Name, input.Scope, input.ScopeID)
+	fullName = fmt.Sprintf("projects/%s/secrets/%s", b.projectID, smName)
+
+	target := input.Target
+	if target == "" {
+		target = input.Name
+	}
+
+	verName, err = b.ensureSecretAndAddVersion(ctx, smName, []byte(input.Value), buildLabels(input, target, b.resolveHubName()))
+	if err != nil {
+		return "", "", err
+	}
+	got, err := b.accessLatestVersion(ctx, smName)
+	if err != nil {
+		return "", "", fmt.Errorf("secret %q (scope %s): reading back from Secret Manager failed (%s): %w",
+			input.Name, input.Scope, status.Code(err), ErrSecretVerify)
+	}
+	if subtle.ConstantTimeCompare([]byte(got), []byte(input.Value)) != 1 {
+		return "", "", fmt.Errorf("secret %q (scope %s): %w", input.Name, input.Scope, ErrSecretVerify)
+	}
+	return fullName, verName, nil
 }
 
 // storeRefMetadata writes the Hub metadata row for a value just stored in
