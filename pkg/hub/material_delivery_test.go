@@ -1274,14 +1274,14 @@ func TestDispatchDelivery_TestAdminWithheldScopeNotFetched(t *testing.T) {
 	unrecorded := agentOwnedBy(root)
 	got, _, err = d.selectDeliverySecrets(ctx, newDeliverySelector(srv.authzService, unrecorded, PurposeRestart), unrecorded)
 	require.NoError(t, err)
-	assert.Empty(t, got, "no recorded chain: the root's own user scope is withheld")
+	assertLDResolvedSecretsEmpty(t, got, "no recorded chain: the root's own user scope is withheld")
 	assert.Empty(t, rec.fetched, "no recorded chain: the root's own secret value is not fetched")
 
 	rec.fetched = nil
 	withheldAgent := agentOwnedBy(issuer.ID)
 	got, _, err = d.selectDeliverySecrets(ctx, newDeliverySelector(srv.authzService, withheldAgent, PurposeRestart), withheldAgent)
 	require.NoError(t, err)
-	assert.Empty(t, got, "a withheld scope delivers nothing")
+	assertLDResolvedSecretsEmpty(t, got, "a withheld scope delivers nothing")
 	for _, meta := range rec.fetched {
 		assert.NotEqual(t, other.ID, meta.ID, "a withheld secret's value was fetched")
 	}
@@ -1290,6 +1290,22 @@ func TestDispatchDelivery_TestAdminWithheldScopeNotFetched(t *testing.T) {
 // =============================================================================
 // Defensive branches of launch selection
 // =============================================================================
+
+func assertLDResolvedSecretsEmpty(t *testing.T, secrets []ResolvedSecret, msg ...string) {
+	t.Helper()
+	if len(secrets) == 0 {
+		return
+	}
+	names := make([]string, len(secrets))
+	for i, s := range secrets {
+		names[i] = s.Name
+	}
+	if len(msg) > 0 {
+		t.Errorf("expected empty resolved secrets, got names %v: %s", names, strings.Join(msg, " "))
+		return
+	}
+	t.Errorf("expected empty resolved secrets, got names %v", names)
+}
 
 // ldListFaultStore injects single store faults for launch selection's
 // list reads and the probe's stored-agent lookup.
@@ -1408,11 +1424,11 @@ func TestDeliverySelection_DefensiveBranches(t *testing.T) {
 		m := newLDFixture(t, "df-nilagent", ldOptions{})
 		env, plain, err := m.d.selectDeliveryEnv(ctx, restartSel(m, nil), nil, nil)
 		require.NoError(t, err)
-		assert.Empty(t, env)
+		testutil.AssertEnvMapEmpty(t, env)
 		assert.Empty(t, plain)
 		secrets, _, err := m.d.selectDeliverySecrets(ctx, restartSel(m, nil), nil)
 		require.NoError(t, err)
-		assert.Empty(t, secrets)
+		assertLDResolvedSecretsEmpty(t, secrets)
 	})
 	t.Run("no_secret_backend_selects_nothing", func(t *testing.T) {
 		m := newLDFixture(t, "df-nobackend", ldOptions{})
@@ -1420,7 +1436,7 @@ func TestDeliverySelection_DefensiveBranches(t *testing.T) {
 		m.d.secretBackend = nil
 		secrets, _, err := m.d.selectDeliverySecrets(ctx, restartSel(m, m.agent), m.agent)
 		require.NoError(t, err)
-		assert.Empty(t, secrets)
+		assertLDResolvedSecretsEmpty(t, secrets)
 	})
 	t.Run("secret_list_error", func(t *testing.T) {
 		m := newLDFixture(t, "df-secretlist", ldOptions{})
