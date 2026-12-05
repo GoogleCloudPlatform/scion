@@ -90,7 +90,8 @@ func TestApplyInlineConfigUpdate_ClearedFieldsRevertToInherited(t *testing.T) {
 	srv.applyInlineConfigUpdate(context.Background(), agentName, projectDir, setInline(), false)
 	got, _ := readAgentConfig(t, cfgPath)
 	if !api.IntPtrEqual(got.MaxTurns, api.IntPtr(9)) || got.ThinkingLevel == nil || got.Resources == nil || got.SystemPrompt == "" || got.Env["FOO"] != "set" {
-		t.Fatalf("fixture: set fields not applied: %+v", got)
+		t.Fatalf("fixture: set fields not applied: max_turns=%s thinking_level=%v resources=%v system_prompt_set=%v env=%s",
+			api.FormatCountLimit(got.MaxTurns), got.ThinkingLevel, got.Resources != nil, got.SystemPrompt != "", testutil.FormatEnvMap(got.Env))
 	}
 
 	for i := 0; i < 2; i++ { // the start after the clear, then a second start
@@ -112,7 +113,8 @@ func TestApplyInlineConfigUpdate_ClearedFieldsRevertToInherited(t *testing.T) {
 			t.Errorf("start #%d: env FOO still set: %s", i+1, testutil.FormatEnvMap(got.Env))
 		}
 		if got.Env["BAR"] != "kept" || !api.IntPtrEqual(got.MaxModelCalls, api.IntPtr(40)) || got.Harness != "claude" {
-			t.Errorf("start #%d: a field that was not cleared changed: %+v", i+1, got)
+			t.Errorf("start #%d: a field that was not cleared changed: env=%s max_model_calls=%s harness=%q",
+				i+1, testutil.FormatEnvMap(got.Env), api.FormatCountLimit(got.MaxModelCalls), got.Harness)
 		}
 		if strings.Contains(raw, "cleared_fields") {
 			t.Errorf("start #%d: cleared_fields written to scion-agent.json: %s", i+1, raw)
@@ -135,7 +137,10 @@ func TestApplyInlineConfigUpdate_NoClearedFieldsKeepsPreviousValues(t *testing.T
 	srv.applyInlineConfigUpdate(context.Background(), agentName, projectDir, clearedInline(false), false)
 	got, _ := readAgentConfig(t, cfgPath)
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("without ClearedFields the start changed the config\n got: %+v\nwant: %+v", got, want)
+		g, w := got, want
+		g.Env, w.Env = nil, nil
+		t.Errorf("without ClearedFields the start changed the config (env diff: %q)\n got (env redacted): %+v\nwant (env redacted): %+v",
+			testutil.DiffEnvMaps(want.Env, got.Env), g, w)
 	}
 }
 
@@ -162,7 +167,10 @@ func TestApplyInlineConfigUpdate_IgnoresUnclearablePaths(t *testing.T) {
 	}, false)
 	got, _ := readAgentConfig(t, cfgPath)
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("unclearable paths changed the config\n got: %+v\nwant: %+v", got, want)
+		g, w := got, want
+		g.Env, w.Env = nil, nil
+		t.Errorf("unclearable paths changed the config (env diff: %q)\n got (env redacted): %+v\nwant (env redacted): %+v",
+			testutil.DiffEnvMaps(want.Env, got.Env), g, w)
 	}
 }
 

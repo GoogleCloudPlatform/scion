@@ -34,6 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 func TestBuildStartContext_LocalContainerNFSRefusesWorktreePerAgent_NoSideEffects(t *testing.T) {
@@ -72,7 +73,7 @@ func TestBuildStartContext_LocalContainerNFSRefusesWorktreePerAgent_NoSideEffect
 
 				sc, err := srv.buildStartContext(context.Background(), in)
 				if sc != nil {
-					t.Fatalf("expected nil startContext, got %+v", sc)
+					t.Fatalf("expected nil startContext, got non-nil (agent=%q env=%s)", sc.Opts.Name, testutil.FormatEnvMap(sc.Opts.Env))
 				}
 				sce := requireStartContextError(t, err)
 				if sce.Status != http.StatusPreconditionFailed {

@@ -129,7 +129,7 @@ func TestResolveAuthEnvOverlay_BrokerModeSkipsHarnessConfigEntryTZ(t *testing.T)
 		t.Errorf("broker mode: harness-config entry TZ merged into opts.Env: %s", testutil.FormatEnvMap(opts.Env))
 	}
 	if _, ok := overlay["TZ"]; ok {
-		t.Errorf("broker mode: harness-config entry TZ in the auth overlay: %v", overlay)
+		t.Errorf("broker mode: harness-config entry TZ in the auth overlay: %s", testutil.FormatEnvMap(overlay))
 	}
 	if opts.Env["OTHER"] != "kept" {
 		t.Errorf("broker mode: other entry keys must still merge; opts.Env=%s", testutil.FormatEnvMap(opts.Env))

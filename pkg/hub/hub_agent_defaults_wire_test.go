@@ -129,7 +129,8 @@ func TestDispatch_HubAgentDefaults_OnWire(t *testing.T) {
 		}
 		if req.InlineConfig.MaxTurns != nil || req.InlineConfig.MaxModelCalls != nil ||
 			req.InlineConfig.MaxDuration != "" || req.InlineConfig.Resources != nil {
-			t.Errorf("hub defaults leaked into InlineConfig (alternative A5): %+v", req.InlineConfig)
+			t.Errorf("hub defaults leaked into InlineConfig (alternative A5): max_turns=%v max_model_calls=%v max_duration=%q resources=%v",
+				req.InlineConfig.MaxTurns, req.InlineConfig.MaxModelCalls, req.InlineConfig.MaxDuration, req.InlineConfig.Resources != nil)
 		}
 	})
 

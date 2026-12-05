@@ -1228,7 +1228,7 @@ func TestPatchAgent_AliasThinkingLevelMatrix(t *testing.T) {
 						assert.Equal(t, *tc.wantExplicitTL, *after.AppliedConfig.CreateInputs.ThinkingLevel)
 					}
 					if tc.wantDispatched == "" {
-						assert.NotContains(t, mockClient.lastResolvedEnv, "SCION_THINKING_LEVEL")
+						testutil.AssertEnvMapNotContainsKey(t, mockClient.lastResolvedEnv, "SCION_THINKING_LEVEL")
 					} else {
 						assert.Equal(t, tc.wantDispatched, mockClient.lastResolvedEnv["SCION_THINKING_LEVEL"])
 					}

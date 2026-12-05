@@ -130,7 +130,7 @@ func TestBuildStartContext_KubernetesAssignConflictingNamespaceRejected(t *testi
 		t.Fatalf("expected an error for a conflicting explicit namespace, got nil (env: %s)", testutil.FormatEnvMap(sc.Opts.Env))
 	}
 	if sc != nil {
-		t.Errorf("expected nil startContext alongside the error, got %+v", sc)
+		t.Errorf("expected nil startContext alongside the error, got non-nil (agent=%q env=%s)", sc.Opts.Name, testutil.FormatEnvMap(sc.Opts.Env))
 	}
 	if !strings.Contains(err.Error(), "some-other-namespace") || !strings.Contains(err.Error(), "scion-agents") {
 		t.Errorf("expected the error to name both the explicit and operator-configured namespaces, got %q", err.Error())
@@ -299,7 +299,7 @@ func TestBuildStartContext_KubernetesAssignWithoutMapping(t *testing.T) {
 		t.Fatalf("expected an error for an unmapped GSA, got nil (env: %s)", testutil.FormatEnvMap(sc.Opts.Env))
 	}
 	if sc != nil {
-		t.Errorf("expected nil startContext alongside the error, got %+v", sc)
+		t.Errorf("expected nil startContext alongside the error, got non-nil (agent=%q env=%s)", sc.Opts.Name, testutil.FormatEnvMap(sc.Opts.Env))
 	}
 	const wantSubstr = `has no Kubernetes ServiceAccount mapped for "unmapped@my-project.iam.gserviceaccount.com"`
 	if !strings.Contains(err.Error(), wantSubstr) {
@@ -405,7 +405,7 @@ func TestBuildStartContext_KubernetesAssignConflictingInlineServiceAccountName(t
 		t.Fatalf("expected an error for a conflicting explicit ServiceAccountName, got nil (env: %s)", testutil.FormatEnvMap(sc.Opts.Env))
 	}
 	if sc != nil {
-		t.Errorf("expected nil startContext alongside the error, got %+v", sc)
+		t.Errorf("expected nil startContext alongside the error, got non-nil (agent=%q env=%s)", sc.Opts.Name, testutil.FormatEnvMap(sc.Opts.Env))
 	}
 	if !strings.Contains(err.Error(), "some-other-ksa") || !strings.Contains(err.Error(), "agent-worker-ksa") {
 		t.Errorf("expected the error to name both the explicit and mapped ServiceAccount names, got %q", err.Error())
@@ -442,7 +442,7 @@ func TestBuildStartContext_KubernetesAssignConflictingConfigServiceAccountName(t
 		t.Fatalf("expected an error for a conflicting Config.Kubernetes ServiceAccountName, got nil (env: %s)", testutil.FormatEnvMap(sc.Opts.Env))
 	}
 	if sc != nil {
-		t.Errorf("expected nil startContext alongside the error, got %+v", sc)
+		t.Errorf("expected nil startContext alongside the error, got non-nil (agent=%q env=%s)", sc.Opts.Name, testutil.FormatEnvMap(sc.Opts.Env))
 	}
 	if !strings.Contains(err.Error(), "config-level-other-ksa") || !strings.Contains(err.Error(), "agent-worker-ksa") {
 		t.Errorf("expected the error to name both the explicit and mapped ServiceAccount names, got %q", err.Error())

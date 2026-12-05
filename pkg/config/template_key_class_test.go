@@ -69,7 +69,8 @@ func TestStripTemplateEnvironmentKeys_AllEnvironmentKeys(t *testing.T) {
 		t.Errorf("ignored = %v, want %v", ignored, wantIgnored)
 	}
 	if got.Telemetry != nil || got.Hub != nil || got.Image != "" || got.Resources != nil || got.Kubernetes != nil || got.Volumes != nil {
-		t.Errorf("environment keys survived: %+v", got)
+		t.Errorf("environment keys survived: telemetry=%v hub=%v image=%q resources=%v kubernetes=%v volumes=%d",
+			got.Telemetry != nil, got.Hub != nil, got.Image, got.Resources != nil, got.Kubernetes != nil, len(got.Volumes))
 	}
 	wantEnv := map[string]string{
 		"OTEL_EXPORTER_OTLP_ENDPOINT": "http://otel",
@@ -81,11 +82,12 @@ func TestStripTemplateEnvironmentKeys_AllEnvironmentKeys(t *testing.T) {
 		t.Errorf("Env mismatch (%s), want every non-SCION_ key kept", testutil.DiffEnvMaps(wantEnv, got.Env))
 	}
 	if got.HarnessConfig != "claude" || got.Model != "opus" || len(got.Skills) != 1 {
-		t.Errorf("job keys changed: %+v", got)
+		t.Errorf("job keys changed: harnessConfig=%q model=%q skills=%d", got.HarnessConfig, got.Model, len(got.Skills))
 	}
 	// The input is not modified.
 	if !reflect.DeepEqual(cfg.Env, origEnv) || cfg.Image != orig.Image || cfg.Telemetry != orig.Telemetry || len(cfg.Volumes) != 1 {
-		t.Errorf("input cfg was modified: %+v", cfg)
+		t.Errorf("input cfg was modified: envDiff=%q image=%q telemetryEqual=%v volumes=%d",
+			testutil.DiffEnvMaps(origEnv, cfg.Env), cfg.Image, cfg.Telemetry == orig.Telemetry, len(cfg.Volumes))
 	}
 }
 
@@ -97,7 +99,7 @@ func TestStripTemplateEnvironmentKeys_NoEnvironmentKeys(t *testing.T) {
 		t.Errorf("got (%p, %v), want the input back and no ignored keys", got, ignored)
 	}
 	if got, ignored := StripTemplateEnvironmentKeys(nil); got != nil || ignored != nil {
-		t.Errorf("nil cfg: got (%v, %v)", got, ignored)
+		t.Errorf("nil cfg: got (%p, %v)", got, ignored)
 	}
 }
 
@@ -201,7 +203,7 @@ func TestStripTemplateEnvironmentKeys_NilEnvStaysNil(t *testing.T) {
 
 func TestFilterHarnessConfigEnv(t *testing.T) {
 	if got := FilterHarnessConfigEnv(nil); got != nil {
-		t.Errorf("FilterHarnessConfigEnv(nil) = %v, want nil", got)
+		t.Errorf("FilterHarnessConfigEnv(nil) = %s, want nil", testutil.FormatEnvMap(got))
 	}
 	in := map[string]string{
 		"SCION_HOOKS_DIR":            "/custom/hooks",
@@ -224,7 +226,7 @@ func TestFilterHarnessConfigEnv(t *testing.T) {
 		"CUSTOM_KEY":              "value",
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("FilterHarnessConfigEnv = %v, want %v", got, want)
+		t.Errorf("FilterHarnessConfigEnv mismatch (%s)", testutil.DiffEnvMaps(want, got))
 	}
 	if _, ok := in["SCION_HOOKS_DIR"]; !ok {
 		t.Error("input map was mutated")

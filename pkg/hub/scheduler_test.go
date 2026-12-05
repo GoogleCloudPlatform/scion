@@ -1723,8 +1723,10 @@ func TestDispatchAgentEventHandler_ResolvableTemplateDoesNotPanic(t *testing.T) 
 	}
 	// The template's declared default_harness_config is the template-tier
 	// harness config, and no project annotation overrides it here.
-	if created.AppliedConfig == nil || created.AppliedConfig.HarnessConfig != "claude-declared" {
-		t.Errorf("expected harness config %q, got %+v", "claude-declared", created.AppliedConfig)
+	if created.AppliedConfig == nil {
+		t.Errorf("expected harness config %q, got nil AppliedConfig", "claude-declared")
+	} else if created.AppliedConfig.HarnessConfig != "claude-declared" {
+		t.Errorf("expected harness config %q, got %q", "claude-declared", created.AppliedConfig.HarnessConfig)
 	}
 }
 
@@ -2580,7 +2582,10 @@ func TestDispatchAgentEventHandler_AgentCreatorSetsCreatorName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("scheduled agent not created: %v", err)
 	}
-	if got.AppliedConfig == nil || got.AppliedConfig.CreatorName != "lead-agent" {
-		t.Fatalf("expected CreatorName %q, got %+v", "lead-agent", got.AppliedConfig)
+	if got.AppliedConfig == nil {
+		t.Fatalf("expected CreatorName %q, got nil AppliedConfig", "lead-agent")
+	}
+	if got.AppliedConfig.CreatorName != "lead-agent" {
+		t.Fatalf("expected CreatorName %q, got %q", "lead-agent", got.AppliedConfig.CreatorName)
 	}
 }

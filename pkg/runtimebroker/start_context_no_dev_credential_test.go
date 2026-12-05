@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 // TestBuildStartContext_AgentTokenIsHubIssuedOnly pins that the start
@@ -234,7 +235,7 @@ func TestBuildStartContext_AgentTokenIsHubIssuedOnly(t *testing.T) {
 				t.Error("SCION_HUB_ENDPOINT unset: the case must exercise a hub endpoint")
 			}
 			if tt.wantEnv != nil && !maps.Equal(got, tt.wantEnv) {
-				t.Errorf("hub/token env = %v, want %v", got, tt.wantEnv)
+				t.Errorf("hub/token env mismatch (%s)", testutil.DiffEnvMaps(tt.wantEnv, got))
 			}
 			if _, ok := sc.EnvClassifications["SCION_AUTH_TOKEN"]; ok {
 				t.Error("SCION_AUTH_TOKEN classified although env holds no token")

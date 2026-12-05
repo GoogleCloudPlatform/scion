@@ -345,7 +345,7 @@ func TestBuildStartContext_GCPMetadataUnknownModeRejected(t *testing.T) {
 			// The start must fail rather than proceed with a partial or absent
 			// redirect, so there is no context to inspect at all.
 			if sc != nil {
-				t.Errorf("expected nil startContext alongside the error, got %+v", sc)
+				t.Errorf("expected nil startContext alongside the error, got non-nil (agent=%q env=%s)", sc.Opts.Name, testutil.FormatEnvMap(sc.Opts.Env))
 			}
 			if !strings.Contains(err.Error(), "Invalid GCP metadata mode") {
 				t.Errorf("expected an invalid-mode error, got %q", err.Error())
