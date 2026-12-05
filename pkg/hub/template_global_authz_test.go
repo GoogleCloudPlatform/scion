@@ -77,7 +77,7 @@ func buildGlobalTemplateArchive(t *testing.T, slug, readme string) []byte {
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
 	entries := map[string]string{
-		"repo-main/templates/" + slug + "/scion-agent.yaml": "schema_version: \"1\"\nharness: claude\n",
+		"repo-main/templates/" + slug + "/scion-agent.yaml": "schema_version: \"1\"\ndefault_harness_config: claude\n",
 		"repo-main/templates/" + slug + "/README.md":        readme,
 	}
 	for path, content := range entries {

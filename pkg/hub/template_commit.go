@@ -298,9 +298,23 @@ func (s *Server) checkTemplateAgentConfig(ctx context.Context, templateName stri
 }
 
 // validateTemplateAgentConfigBytes validates raw agent config bytes for
-// templateName/fileName, enforcing refusal when hub.template_config_validation
-// is enabled and logging a warning per finding when it is off.
+// templateName/fileName. Broker start preflight violations (such as a removed
+// top-level 'harness' field, reserved 'shell' harness config, or invalid
+// volumes/services/mcp_servers/clone_depth/message_mode) are always refused
+// with *invalidAgentConfigError so a template that would break every broker
+// start cannot be saved. Additional JSON schema violations and parse errors are
+// refused when hub.template_config_validation is enabled and logged as warnings
+// when it is off.
 func (s *Server) validateTemplateAgentConfigBytes(ctx context.Context, templateName, fileName string, data []byte) error {
+	preflightFindings, preflightErr := config.ValidateTemplatePreflightBytes(fileName, data)
+	if preflightErr == nil && len(preflightFindings) > 0 {
+		return &invalidAgentConfigError{
+			templateName: templateName,
+			fileName:     fileName,
+			findings:     preflightFindings,
+		}
+	}
+
 	findings, err := config.ValidateTemplateAgentConfig(fileName, data)
 	if err == nil {
 		for _, w := range config.TemplateAgentConfigWarnings(fileName, data) {

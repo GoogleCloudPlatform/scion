@@ -45,7 +45,7 @@ func mockTemplateTarball(t *testing.T) func() {
 			gzw := gzip.NewWriter(&buf)
 			tw := tar.NewWriter(gzw)
 			files := map[string]string{
-				"repo-main/templates/my-template/scion-agent.yaml": "schema_version: \"1\"\nharness: claude\n",
+				"repo-main/templates/my-template/scion-agent.yaml": "schema_version: \"1\"\ndefault_harness_config: claude\n",
 				"repo-main/templates/my-template/README.md":        "hello",
 			}
 			for name, body := range files {

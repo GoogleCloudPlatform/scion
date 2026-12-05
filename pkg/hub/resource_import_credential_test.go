@@ -428,7 +428,7 @@ func TestFetchRemoteForImport_RepoKeyOnTheWire(t *testing.T) {
 
 	var capturedAuth string
 	defer mockSkillTarballWithHook(t, map[string]string{
-		"repo-main/templates/my-template/scion-agent.yaml": "harness: claude\n",
+		"repo-main/templates/my-template/scion-agent.yaml": "default_harness_config: claude\n",
 	}, func(req *http.Request) {
 		capturedAuth = req.Header.Get("Authorization")
 	})()

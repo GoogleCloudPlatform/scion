@@ -2298,6 +2298,11 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 				writeHostedConfigRefusalDetails(w, re, nil)
 				return
 			}
+			if tpe, ok := templatePreflightErrorFrom(err); ok {
+				markAttemptFailed(http.StatusUnprocessableEntity, tpe.PublicMessage())
+				writeTemplatePreflightError(w, "provision agent", tpe, nil)
+				return
+			}
 			markAttemptFailed(http.StatusInternalServerError, "failed to provision agent")
 			s.writeRuntimeOpError(w, ctx, "provision agent", err, "agent_id", req.ID)
 			return
@@ -2381,6 +2386,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		storageErr, isStorageRefusal := storageMigrationRequiredFrom(err)
 		resourceErr, isResourceRefusal := resourceLimitsErrorFrom(err)
 		genericCmdMsg, isGenericCmdErr := genericCommandErrorFrom(err)
+		templatePreflightErr, isTemplatePreflightErr := templatePreflightErrorFrom(err)
 		switch {
 		case isPolicyErr:
 			markAttemptFailed(policyDecision.HTTPStatus, policyDecision.detail())
@@ -2400,6 +2406,8 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			markAttemptFailed(resourceLimitsStatus, resourceErr.PublicMessage())
 		case isGenericCmdErr:
 			markAttemptFailed(emptyGenericCommandStatus, genericCmdMsg)
+		case isTemplatePreflightErr:
+			markAttemptFailed(http.StatusUnprocessableEntity, templatePreflightErr.PublicMessage())
 		case notFoundErr:
 			markAttemptFailed(http.StatusNotFound, "failed to create agent")
 		case isSkillErr:
@@ -2506,6 +2514,8 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			writeResourceLimitsRefused(w, resourceErr, opCreateAgent, nil)
 		case isGenericCmdErr:
 			writeGenericCommandRefused(w, opCreateAgent, genericCmdMsg, nil)
+		case isTemplatePreflightErr:
+			writeTemplatePreflightError(w, opCreateAgent, templatePreflightErr, nil)
 		case errors.Is(err, agent.ErrContainerNameInUse):
 			// Fixed text, as restart and the async launch give: a wrapped
 			// error can carry runtime detail. The full error is logged above.
@@ -4743,6 +4753,7 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		storageErr, isStorageRefusal := storageMigrationRequiredFrom(err)
 		resourceErr, isResourceRefusal := resourceLimitsErrorFrom(err)
 		genericCmdMsg, isGenericCmdErr := genericCommandErrorFrom(err)
+		templatePreflightErr, isTemplatePreflightErr := templatePreflightErrorFrom(err)
 		switch {
 		case unusable:
 			s.writeUnusableProvisioner(w, ue, "start agent", id, details)
@@ -4761,6 +4772,8 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 			writeResourceLimitsRefused(w, resourceErr, "start agent", details)
 		case isGenericCmdErr:
 			writeGenericCommandRefused(w, "start agent", genericCmdMsg, details)
+		case isTemplatePreflightErr:
+			writeTemplatePreflightError(w, "start agent", templatePreflightErr, details)
 		case errors.Is(err, agent.ErrContainerNameInUse):
 			// Fixed text, as restart and the async launch give: a wrapped
 			// error can carry runtime detail. The full error is logged above.
@@ -5873,6 +5886,10 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		}
 		if genericCmdMsg, ok := genericCommandErrorFrom(err); ok {
 			writeGenericCommandRefused(w, "restart agent", genericCmdMsg, details)
+			return
+		}
+		if tpe, ok := templatePreflightErrorFrom(err); ok {
+			writeTemplatePreflightError(w, "restart agent", tpe, details)
 			return
 		}
 		// Start can re-provision the agent: a required skill reference that

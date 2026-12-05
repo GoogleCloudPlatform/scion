@@ -51,7 +51,7 @@ import (
 // its canonical digest, and the raw .scion-project.tgz bytes.
 func buildTestBundleFiles(t *testing.T, name, tmplSlug string) (map[string][]byte, string, []byte) {
 	t.Helper()
-	agentYAML := []byte("harness: claude\n")
+	agentYAML := []byte("default_harness_config: claude\n")
 	sysPrompt := []byte("You are a helpful coding assistant.\n")
 	files := []projectbundle.FileContent{
 		{Path: "templates/" + tmplSlug + "/scion-agent.yaml", Mode: 0o644, Data: agentYAML},

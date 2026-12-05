@@ -300,7 +300,7 @@ func TestPreResolveAgentSkills_NotFoundReported(t *testing.T) {
 func createDispatchSkillTemplate(t *testing.T, s store.Store, stor *contentMockStorage, slug, skillURI string) *store.Template {
 	t.Helper()
 	ctx := context.Background()
-	yaml := []byte("harness: claude\nskills:\n  - uri: " + skillURI + "\n")
+	yaml := []byte("default_harness_config: claude\nskills:\n  - uri: " + skillURI + "\n")
 	tmpl := &store.Template{
 		ID:          tid(slug),
 		Name:        slug,

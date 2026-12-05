@@ -652,7 +652,7 @@ func TestImportFromWorkspace_SymlinksAreNotFollowed(t *testing.T) {
 	outside := t.TempDir()
 	outTmpl := filepath.Join(outside, "templates", "leaked")
 	require.NoError(t, os.MkdirAll(outTmpl, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(outTmpl, "scion-agent.yaml"), []byte("harness: claude\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(outTmpl, "scion-agent.yaml"), []byte("default_harness_config: claude\n"), 0o644))
 
 	require.NoError(t, os.MkdirAll(filepath.Join(wsRoot, ".scion"), 0o755))
 	require.NoError(t, os.Symlink(filepath.Join(outside, "templates"), filepath.Join(wsRoot, ".scion", "templates")))

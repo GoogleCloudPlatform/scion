@@ -122,7 +122,7 @@ func assertNotStored(t *testing.T, stor storage.Storage, site collectedReadSite,
 func TestCollectedReadSites_UploadUnchanged(t *testing.T) {
 	for _, site := range collectedReadSites {
 		t.Run(site.name, func(t *testing.T) {
-			_, root, files := collectForRead(t, map[string]string{"scion-agent.yaml": "harness: claude\n", "home/.bashrc": "export A=1\n"})
+			_, root, files := collectForRead(t, map[string]string{"scion-agent.yaml": "default_harness_config: claude\n", "home/.bashrc": "export A=1\n"})
 			stor := newCollectedReadStorage(t)
 			if err := site.upload(context.Background(), stor, root, files); err != nil {
 				t.Fatalf("upload: %v", err)
@@ -147,14 +147,14 @@ func TestCollectedReadSites_UploadUnchanged(t *testing.T) {
 
 func TestCollectedReadSites_ChangedAfterCollectFails(t *testing.T) {
 	changes := map[string]string{
-		"size":      "harness: claude\nextra: true\n",
-		"same size": "harness: gemini\n",
+		"size":      "default_harness_config: claude\nextra: true\n",
+		"same size": "default_harness_config: gemini\n",
 		"truncated": "",
 	}
 	for _, site := range collectedReadSites {
 		for change, content := range changes {
 			t.Run(site.name+"/"+change, func(t *testing.T) {
-				dir, root, files := collectForRead(t, map[string]string{"scion-agent.yaml": "harness: claude\n"})
+				dir, root, files := collectForRead(t, map[string]string{"scion-agent.yaml": "default_harness_config: claude\n"})
 				if err := os.WriteFile(filepath.Join(dir, "scion-agent.yaml"), []byte(content), 0o644); err != nil {
 					t.Fatal(err)
 				}
@@ -173,7 +173,7 @@ func TestCollectedReadSites_ChangedAfterCollectFails(t *testing.T) {
 func TestCollectedReadSites_RemovedAfterCollectFails(t *testing.T) {
 	for _, site := range collectedReadSites {
 		t.Run(site.name, func(t *testing.T) {
-			dir, root, files := collectForRead(t, map[string]string{"scion-agent.yaml": "harness: claude\n"})
+			dir, root, files := collectForRead(t, map[string]string{"scion-agent.yaml": "default_harness_config: claude\n"})
 			if err := os.Remove(filepath.Join(dir, "scion-agent.yaml")); err != nil {
 				t.Fatal(err)
 			}

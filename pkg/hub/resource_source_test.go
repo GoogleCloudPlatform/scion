@@ -29,7 +29,7 @@ import (
 
 func TestFSResourceSource_Files(t *testing.T) {
 	br := testBundledResource(storage.ResourceKindTemplate, "default", map[string]string{
-		"scion-agent.yaml": "harness: claude\n",
+		"scion-agent.yaml": "default_harness_config: claude\n",
 		"home/.bashrc":     "# bashrc",
 	})
 	src := NewFSResourceSource(br)
@@ -108,7 +108,7 @@ func TestBootstrapSource_CreateTemplate(t *testing.T) {
 	ctx := context.Background()
 
 	br := testBundledResource(storage.ResourceKindTemplate, "my-template", map[string]string{
-		"scion-agent.yaml": "harness: claude\nimage: test:latest\n",
+		"scion-agent.yaml": "default_harness_config: claude\nimage: test:latest\n",
 		"home/.bashrc":     "# bashrc content",
 	})
 	src := NewFSResourceSource(br)

@@ -491,7 +491,33 @@ func ValidateTemplateAgentConfig(name string, data []byte) ([]ValidationError, e
 	if err != nil {
 		return nil, fmt.Errorf("failed to read embedded schema: %w", err)
 	}
-	return validateDocAgainstSchemaJSON(doc, schemaPath, schemaData)
+	schemaFindings, err := validateDocAgainstSchemaJSON(doc, schemaPath, schemaData)
+	if err != nil {
+		return nil, err
+	}
+	preflightFindings, preflightErr := ValidateTemplatePreflightBytes(name, data)
+	if preflightErr != nil {
+		if len(schemaFindings) > 0 {
+			return schemaFindings, nil
+		}
+		return nil, preflightErr
+	}
+	if len(preflightFindings) == 0 {
+		return schemaFindings, nil
+	}
+	seen := make(map[string]bool, len(schemaFindings))
+	for _, f := range schemaFindings {
+		seen[f.Path] = true
+		if i := strings.IndexByte(f.Path, '/'); i > 0 {
+			seen[f.Path[:i]] = true
+		}
+	}
+	for _, pf := range preflightFindings {
+		if !seen[pf.Path] {
+			schemaFindings = append(schemaFindings, pf)
+		}
+	}
+	return schemaFindings, nil
 }
 
 // TemplateAgentConfigWarnings returns non-fatal warnings for a template's

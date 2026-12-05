@@ -271,13 +271,13 @@ func TestBitbucketImport_PrivateRepoScopesAndPrecedence(t *testing.T) {
 	privRepo.AcceptedTokens = []string{tokRepo, tokWS, tokDefault, tokGlobal, tokUser}
 	privRepo.DefaultBranch = "main"
 	privRepo.AddCommit(shaMain, map[string][]byte{
-		"templates/dev/scion-agent.yaml": []byte("harness: claude\n"),
+		"templates/dev/scion-agent.yaml": []byte("default_harness_config: claude\n"),
 	})
 	privRepo.AddCommit(shaSlashed, map[string][]byte{
-		"templates/dev/scion-agent.yaml": []byte("harness: gemini\n"),
+		"templates/dev/scion-agent.yaml": []byte("default_harness_config: gemini\n"),
 	})
 	privRepo.AddCommit(shaTag, map[string][]byte{
-		"templates/dev/scion-agent.yaml": []byte("harness: codex\n"),
+		"templates/dev/scion-agent.yaml": []byte("default_harness_config: codex\n"),
 	})
 	privRepo.Branches["main"] = shaMain
 	privRepo.Branches["release/v2"] = shaSlashed
@@ -288,7 +288,7 @@ func TestBitbucketImport_PrivateRepoScopesAndPrecedence(t *testing.T) {
 	pubRepo.Private = false
 	pubRepo.DefaultBranch = "main"
 	pubRepo.AddCommit(shaMain, map[string][]byte{
-		"templates/pub/scion-agent.yaml": []byte("harness: claude\n"),
+		"templates/pub/scion-agent.yaml": []byte("default_harness_config: claude\n"),
 	})
 	pubRepo.Branches["main"] = shaMain
 	fake.AddRepo(pubRepo)
@@ -409,7 +409,7 @@ func TestBitbucketImport_CrossProviderWireIsolation(t *testing.T) {
 	defer fake.Close()
 	repo := bitbucketfake.NewRepo("myws", "priv")
 	repo.Private = true
-	repo.AddCommit(sha, map[string][]byte{"tmpl/scion-agent.yaml": []byte("harness: claude\n")})
+	repo.AddCommit(sha, map[string][]byte{"tmpl/scion-agent.yaml": []byte("default_harness_config: claude\n")})
 	repo.Branches["main"] = sha
 	fake.AddRepo(repo)
 	srv.templateBitbucketClient = newFakeBitbucketClient(fake)
@@ -451,11 +451,11 @@ func TestBitbucketImport_RedirectNeverCarriesAuth(t *testing.T) {
 	repo := bitbucketfake.NewRepo("myws", "redir")
 	repo.Private = true
 	repo.AcceptedTokens = []string{tok}
-	repo.AddCommit(sha, map[string][]byte{"tmpl/scion-agent.yaml": []byte("harness: claude\n")})
+	repo.AddCommit(sha, map[string][]byte{"tmpl/scion-agent.yaml": []byte("default_harness_config: claude\n")})
 	repo.Branches["main"] = sha
 	fake.AddRepo(repo)
 
-	tmplBody := []byte("harness: claude\n")
+	tmplBody := []byte("default_harness_config: claude\n")
 	fake.AddHost("cdn.bitbucket.example", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
@@ -516,7 +516,7 @@ func TestBitbucketImport_ArchiveURLKeepsGenericPathNoToken(t *testing.T) {
 	var buf bytes.Buffer
 	gzw := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gzw)
-	body := []byte("harness: claude\n")
+	body := []byte("default_harness_config: claude\n")
 	require.NoError(t, tw.WriteHeader(&tar.Header{
 		Name:     "myws-myrepo-111111111111/scion-agent.yaml",
 		Typeflag: tar.TypeReg,
@@ -658,7 +658,7 @@ func TestBitbucketImport_ErrorKindsAndExperimentOff(t *testing.T) {
 		fake := bitbucketfake.New()
 		defer fake.Close()
 		repo := bitbucketfake.NewRepo("myws", "badtop")
-		c := repo.AddCommit(sha, map[string][]byte{"tmpl/scion-agent.yaml": []byte("harness: claude\n")})
+		c := repo.AddCommit(sha, map[string][]byte{"tmpl/scion-agent.yaml": []byte("default_harness_config: claude\n")})
 		c.OverrideTopDir = "myws-badtop-000000000000"
 		repo.Branches["main"] = sha
 		fake.AddRepo(repo)

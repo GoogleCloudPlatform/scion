@@ -17,10 +17,12 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -1191,4 +1193,141 @@ func TestTemplateCommit_AgentConfigValidation(t *testing.T) {
 			})
 		}
 	})
+}
+
+// TestTemplateCommit_BrokerPreflightRefusedUnconditionally verifies that
+// template agent configs rejected by the Runtime Broker's start preflight (such
+// as a removed top-level 'harness:' field or reserved 'default_harness_config:
+// shell') are refused at save time across finalize, JSON file write, raw file
+// write, and multipart upload — even when hub.template_config_validation is off
+// (ptone/scion#11060).
+func TestTemplateCommit_BrokerPreflightRefusedUnconditionally(t *testing.T) {
+	ctx := context.Background()
+
+	assert422Preflight := func(t *testing.T, w *httptest.ResponseRecorder, wantField string) {
+		t.Helper()
+		mustStatus(t, w, http.StatusUnprocessableEntity)
+		var resp struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+				Details struct {
+					Findings []struct {
+						Path    string `json:"path"`
+						Message string `json:"message"`
+					} `json:"findings"`
+				} `json:"details"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode 422 body: %v: %s", err, w.Body.String())
+		}
+		if resp.Error.Code != ErrCodeInvalidAgentConfig {
+			t.Errorf("error.code = %q, want %q", resp.Error.Code, ErrCodeInvalidAgentConfig)
+		}
+		if !strings.Contains(resp.Error.Message, wantField) {
+			t.Errorf("error.message %q does not name %q", resp.Error.Message, wantField)
+		}
+		if len(resp.Error.Details.Findings) == 0 || resp.Error.Details.Findings[0].Path != wantField {
+			t.Errorf("details.findings = %+v, want path %q", resp.Error.Details.Findings, wantField)
+		}
+	}
+
+	cases := []struct {
+		name      string
+		file      string
+		content   string
+		wantField string
+	}{
+		{"top-level harness yaml", "scion-agent.yaml", "harness: claude\n", "harness"},
+		{"top-level harness json", "scion-agent.json", `{"harness":"claude"}`, "harness"},
+		{"reserved shell default_harness_config", "scion-agent.yaml", "default_harness_config: shell\n", "default_harness_config"},
+	}
+
+	for _, flagOn := range []bool{false, true} {
+		flagLabel := "flag_off"
+		if flagOn {
+			flagLabel = "flag_on"
+		}
+		for _, tc := range cases {
+			seedContent := commitCfgOld
+			if tc.file == "scion-agent.json" {
+				seedContent = `{"default_harness_config":"claude"}`
+			}
+			t.Run(tc.name+"/"+flagLabel+"/finalize", func(t *testing.T) {
+				srv, s := newCommitTestServer(t, newCommitTestStorage(t))
+				setTemplateValidationExperiment(t, srv, flagOn)
+				tmpl := seedCommittedTemplate(t, srv, "tpl-pf-fin", store.TemplateScopeGlobal, "", map[string]string{"scion-agent.yaml": commitCfgOld})
+				next := map[string]string{tc.file: tc.content}
+				stageObjects(t, srv, tmpl, next)
+				w := finalizeTemplate(t, srv, tmpl.ID, commitManifest(next))
+				assert422Preflight(t, w, tc.wantField)
+				got, err := s.GetTemplate(ctx, tmpl.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.ContentHash != tmpl.ContentHash {
+					t.Errorf("template row changed after refused finalize: %q -> %q", tmpl.ContentHash, got.ContentHash)
+				}
+			})
+
+			t.Run(tc.name+"/"+flagLabel+"/file_write_json", func(t *testing.T) {
+				srv, s := newCommitTestServer(t, newCommitTestStorage(t))
+				setTemplateValidationExperiment(t, srv, flagOn)
+				tmpl := seedCommittedTemplate(t, srv, "tpl-pf-json", store.TemplateScopeGlobal, "", map[string]string{tc.file: seedContent})
+				body, _ := json.Marshal(TemplateFileWriteRequest{Content: tc.content})
+				w := doTemplateRequest(t, srv, http.MethodPut, "/api/v1/templates/"+tmpl.ID+"/files/"+tc.file, "application/json", body)
+				assert422Preflight(t, w, tc.wantField)
+				got, err := s.GetTemplate(ctx, tmpl.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.ContentHash != tmpl.ContentHash {
+					t.Errorf("template row changed after refused JSON write: %q -> %q", tmpl.ContentHash, got.ContentHash)
+				}
+			})
+
+			t.Run(tc.name+"/"+flagLabel+"/file_write_raw", func(t *testing.T) {
+				srv, s := newCommitTestServer(t, newCommitTestStorage(t))
+				setTemplateValidationExperiment(t, srv, flagOn)
+				tmpl := seedCommittedTemplate(t, srv, "tpl-pf-raw", store.TemplateScopeGlobal, "", map[string]string{tc.file: seedContent})
+				w := doTemplateRequest(t, srv, http.MethodPut, "/api/v1/templates/"+tmpl.ID+"/files/"+tc.file, "application/octet-stream", []byte(tc.content))
+				assert422Preflight(t, w, tc.wantField)
+				got, err := s.GetTemplate(ctx, tmpl.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.ContentHash != tmpl.ContentHash {
+					t.Errorf("template row changed after refused raw write: %q -> %q", tmpl.ContentHash, got.ContentHash)
+				}
+			})
+
+			t.Run(tc.name+"/"+flagLabel+"/multipart_upload", func(t *testing.T) {
+				srv, s := newCommitTestServer(t, newCommitTestStorage(t))
+				setTemplateValidationExperiment(t, srv, flagOn)
+				tmpl := seedCommittedTemplate(t, srv, "tpl-pf-mp", store.TemplateScopeGlobal, "", map[string]string{tc.file: seedContent})
+				var buf bytes.Buffer
+				mw := multipart.NewWriter(&buf)
+				part, err := mw.CreateFormFile(tc.file, tc.file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := part.Write([]byte(tc.content)); err != nil {
+					t.Fatal(err)
+				}
+				if err := mw.Close(); err != nil {
+					t.Fatal(err)
+				}
+				w := doTemplateRequest(t, srv, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/files", mw.FormDataContentType(), buf.Bytes())
+				assert422Preflight(t, w, tc.wantField)
+				got, err := s.GetTemplate(ctx, tmpl.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.ContentHash != tmpl.ContentHash {
+					t.Errorf("template row changed after refused multipart upload: %q -> %q", tmpl.ContentHash, got.ContentHash)
+				}
+			})
+		}
+	}
 }

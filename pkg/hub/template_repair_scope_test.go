@@ -115,7 +115,7 @@ func (f *templateRepairFixture) repaired(t *testing.T, tmpl *store.Template) boo
 
 // templateRepairContent is the scion-agent.yaml every fixture record has in
 // storage.
-const templateRepairContent = "harness: claude\n"
+const templateRepairContent = "default_harness_config: claude\n"
 
 func TestTemplateRepair_NameOnlyOtherProjectRepairsGlobal(t *testing.T) {
 	f := newTemplateRepairFixture(t)

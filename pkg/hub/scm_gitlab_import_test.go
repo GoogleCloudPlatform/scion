@@ -280,7 +280,7 @@ func TestGitLabImport_PrivateRepoScopesAndPrecedence(t *testing.T) {
 	}
 	privRepo.Branches["main"] = shaMain
 	privRepo.AddCommit(shaMain, map[string][]byte{
-		"templates/demo/scion-agent.yaml": []byte("harness: claude\n"),
+		"templates/demo/scion-agent.yaml": []byte("default_harness_config: claude\n"),
 	})
 	fake.AddRepo(privRepo)
 
@@ -288,7 +288,7 @@ func TestGitLabImport_PrivateRepoScopesAndPrecedence(t *testing.T) {
 	pubRepo.Private = false
 	pubRepo.Branches["main"] = shaPub
 	pubRepo.AddCommit(shaPub, map[string][]byte{
-		"templates/public-demo/scion-agent.yaml": []byte("harness: claude\n"),
+		"templates/public-demo/scion-agent.yaml": []byte("default_harness_config: claude\n"),
 	})
 	fake.AddRepo(pubRepo)
 
@@ -440,16 +440,16 @@ func TestGitLabImport_RefsNestedGroupTagSHASlashedBranch(t *testing.T) {
 	repo.Branches["feature/my-branch"] = shaSlashed
 	repo.Tags["v1.2.3"] = shaTag
 	repo.AddCommit(shaDefault, map[string][]byte{
-		"default-tmpl/scion-agent.yaml": []byte("harness: claude\n"),
+		"default-tmpl/scion-agent.yaml": []byte("default_harness_config: claude\n"),
 	})
 	repo.AddCommit(shaTag, map[string][]byte{
-		"tmpl/scion-agent.yaml": []byte("harness: claude\n"),
+		"tmpl/scion-agent.yaml": []byte("default_harness_config: claude\n"),
 	})
 	repo.AddCommit(shaCommit, map[string][]byte{
-		"tmpl/scion-agent.yaml": []byte("harness: claude\n"),
+		"tmpl/scion-agent.yaml": []byte("default_harness_config: claude\n"),
 	})
 	repo.AddCommit(shaSlashed, map[string][]byte{
-		"tmpl/scion-agent.yaml": []byte("harness: claude\n"),
+		"tmpl/scion-agent.yaml": []byte("default_harness_config: claude\n"),
 	})
 	fake.AddRepo(repo)
 
@@ -524,7 +524,7 @@ func TestGitLabImport_CrossProviderTokenIsolationOnWire(t *testing.T) {
 		refs:         map[string]string{"refs/heads/main": shaGH},
 		requireToken: ghTokRepo,
 		filesByPath: map[string]map[string]string{
-			"gh-tmpl": {"scion-agent.yaml": "harness: claude\n"},
+			"gh-tmpl": {"scion-agent.yaml": "default_harness_config: claude\n"},
 		},
 	}
 	srv.templateGitHubClient = ghFake.client(t)
@@ -536,7 +536,7 @@ func TestGitLabImport_CrossProviderTokenIsolationOnWire(t *testing.T) {
 	glRepo.AcceptedTokens = []string{glTokRepo}
 	glRepo.Branches["main"] = shaGL
 	glRepo.AddCommit(shaGL, map[string][]byte{
-		"gl-tmpl/scion-agent.yaml": []byte("harness: claude\n"),
+		"gl-tmpl/scion-agent.yaml": []byte("default_harness_config: claude\n"),
 	})
 	glFake.AddRepo(glRepo)
 	srv.templateGitLabClient = newFakeGitLabClient(glFake)
@@ -597,7 +597,7 @@ func TestGitLabImport_RedirectNeverCarriesAuth(t *testing.T) {
 	repo.AcceptedTokens = []string{tok}
 	repo.Branches["main"] = sha
 	repo.AddCommit(sha, map[string][]byte{
-		"tmpl/scion-agent.yaml": []byte("harness: claude\n"),
+		"tmpl/scion-agent.yaml": []byte("default_harness_config: claude\n"),
 	})
 	fake.AddRepo(repo)
 
@@ -610,7 +610,7 @@ func TestGitLabImport_RedirectNeverCarriesAuth(t *testing.T) {
 			Typeflag:   tar.TypeXGlobalHeader,
 			PAXRecords: map[string]string{"comment": sha},
 		}))
-		body := []byte("harness: claude\n")
+		body := []byte("default_harness_config: claude\n")
 		require.NoError(t, tw.WriteHeader(&tar.Header{
 			Name:     "redir-" + sha + "/tmpl/scion-agent.yaml",
 			Typeflag: tar.TypeReg,

@@ -181,12 +181,12 @@ func wpTeamEntries() []wpEntry {
 		{name: ".antigravitycli/config.json", body: "{}"},
 		{name: "README.md", body: "agent team"},
 		{name: "templates/README.md", body: "templates index"},
-		{name: "templates/coordinator/scion-agent.yaml", body: "harness: claude\n" +
+		{name: "templates/coordinator/scion-agent.yaml", body: "default_harness_config: claude\n" +
 			"skills:\n" +
 			"  - uri: gh://addyosmani/agent-skills/planning@v1\n" +
 			"  - uri: gh://microsoft/playwright-cli/playwright-cli\n"},
 		{name: "templates/coordinator/agents.md", body: "Coordinate the team.\n"},
-		{name: "templates/developer/scion-agent.yaml", body: "harness: claude\n" +
+		{name: "templates/developer/scion-agent.yaml", body: "default_harness_config: claude\n" +
 			"skills:\n" +
 			"  - uri: gh://scion-frontiers/agent-team/tdd@" + wpTeamSkillAt + "\n"},
 		{name: "templates/developer/skills/local/SKILL.md", body: "local skill\n"},
@@ -457,7 +457,7 @@ func TestWelcome_InstallPinsShasVendorsSkillsAndTakesTemplatesOnly(t *testing.T)
 			assert.NotContains(t, rel, ".antigravitycli", name)
 		}
 		assert.NotContains(t, files["scion-agent.yaml"], "skills:", name)
-		assert.Contains(t, files["scion-agent.yaml"], "harness: claude", name)
+		assert.Contains(t, files["scion-agent.yaml"], "default_harness_config: claude", name)
 	}
 
 	// Stored templates are project-scoped and carry the same files.
@@ -557,7 +557,7 @@ func TestWelcome_TemplateChangeAfterInstallIsDrift(t *testing.T) {
 func TestWelcome_SkillRepoOutsideAllowListFailsClosed(t *testing.T) {
 	f := newWelcomeFixture(t)
 	entries := wpTeamEntries()
-	entries[5] = wpEntry{name: "templates/developer/scion-agent.yaml", body: "harness: claude\nskills:\n  - uri: gh://evil-org/agent-skills/planning@v1\n"}
+	entries[5] = wpEntry{name: "templates/developer/scion-agent.yaml", body: "default_harness_config: claude\nskills:\n  - uri: gh://evil-org/agent-skills/planning@v1\n"}
 	f.setTeam(entries)
 
 	rec := f.post(welcomePreviewPath, nil)
@@ -582,7 +582,7 @@ func TestWelcome_SkillRepoIdentityIsCanonical(t *testing.T) {
 	f := newWelcomeFixture(t)
 	entries := wpTeamEntries()
 	// Case variants and a .git suffix name the same allowed repository.
-	entries[5] = wpEntry{name: "templates/developer/scion-agent.yaml", body: "harness: claude\nskills:\n" +
+	entries[5] = wpEntry{name: "templates/developer/scion-agent.yaml", body: "default_harness_config: claude\nskills:\n" +
 		"  - uri: gh://AddyOsmani/Agent-Skills.git/planning@v1\n"}
 	f.setTeam(entries)
 	f.refs["addyosmani/agent-skills@v1"] = wpSkillsSHA
@@ -609,7 +609,7 @@ func TestWelcome_SkillURIOnAnotherHostOrWithCredentialIsRefused(t *testing.T) {
 		t.Run(uri, func(t *testing.T) {
 			f := newWelcomeFixture(t)
 			entries := wpTeamEntries()
-			entries[5] = wpEntry{name: "templates/developer/scion-agent.yaml", body: "harness: claude\nskills:\n  - uri: " + uri + "\n"}
+			entries[5] = wpEntry{name: "templates/developer/scion-agent.yaml", body: "default_harness_config: claude\nskills:\n  - uri: " + uri + "\n"}
 			f.setTeam(entries)
 			rec := f.post(welcomePreviewPath, nil)
 			require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
@@ -623,7 +623,7 @@ func TestWelcome_SkillURIOnAnotherHostOrWithCredentialIsRefused(t *testing.T) {
 func TestWelcome_UnresolvableSkillRefFails(t *testing.T) {
 	f := newWelcomeFixture(t)
 	entries := wpTeamEntries()
-	entries[5] = wpEntry{name: "templates/developer/scion-agent.yaml", body: "harness: claude\nskills:\n  - uri: gh://addyosmani/agent-skills/planning@missing\n"}
+	entries[5] = wpEntry{name: "templates/developer/scion-agent.yaml", body: "default_harness_config: claude\nskills:\n  - uri: gh://addyosmani/agent-skills/planning@missing\n"}
 	f.setTeam(entries)
 
 	rec := f.post(welcomePreviewPath, nil)
@@ -851,7 +851,7 @@ func TestWelcome_TemplateWithDisallowedAuthTypeFailsByName(t *testing.T) {
 	assert.ElementsMatch(t, enum, slices.Collect(maps.Keys(welcomeAllowedAuthTypes)), "welcomeAllowedAuthTypes matches the schema enum")
 
 	yamlAuth := func(line string) wpEntry {
-		return wpEntry{name: "templates/developer/scion-agent.yaml", body: "harness: claude\n" +
+		return wpEntry{name: "templates/developer/scion-agent.yaml", body: "default_harness_config: claude\n" +
 			line + "\n" +
 			"skills:\n" +
 			"  - uri: gh://scion-frontiers/agent-team/tdd@" + wpTeamSkillAt + "\n"}
@@ -901,7 +901,7 @@ func TestWelcome_TemplateWithDisallowedAuthTypeFailsByName(t *testing.T) {
 func TestWelcome_FullSchemaValidationBehindExperiment(t *testing.T) {
 	invalidEntry := wpEntry{
 		name: "templates/developer/scion-agent.yaml",
-		body: "harness: claude\nmax_duration: \"2 hours\"\nskills:\n  - uri: gh://scion-frontiers/agent-team/tdd@" + wpTeamSkillAt + "\n",
+		body: "default_harness_config: claude\nmax_duration: \"2 hours\"\nskills:\n  - uri: gh://scion-frontiers/agent-team/tdd@" + wpTeamSkillAt + "\n",
 	}
 
 	t.Run("flag_on_refuses_at_preview_naming_field", func(t *testing.T) {
@@ -1900,7 +1900,7 @@ func TestWelcome_NoAuthFallbackIsRefusedAndNoAgentSurvives(t *testing.T) {
 		},
 	}))
 	entries := wpTeamEntries()
-	entries[3] = wpEntry{name: "templates/coordinator/scion-agent.yaml", body: "harness: claude\ndefault_harness_config: wp-dts\n"}
+	entries[3] = wpEntry{name: "templates/coordinator/scion-agent.yaml", body: "default_harness_config: claude\ndefault_harness_config: wp-dts\n"}
 	f.setTeam(entries)
 
 	pv := f.preview()
@@ -1920,7 +1920,7 @@ func TestWelcome_NoAuthFallbackIsRefusedAndNoAgentSurvives(t *testing.T) {
 func TestWelcome_DuplicateSkillNameInATemplateFails(t *testing.T) {
 	f := newWelcomeFixture(t)
 	entries := wpTeamEntries()
-	entries[5] = wpEntry{name: "templates/developer/scion-agent.yaml", body: "harness: claude\nskills:\n" +
+	entries[5] = wpEntry{name: "templates/developer/scion-agent.yaml", body: "default_harness_config: claude\nskills:\n" +
 		"  - uri: gh://addyosmani/agent-skills/planning@v1\n" +
 		"  - uri: gh://microsoft/playwright-cli/playwright-cli\n    as: planning\n"}
 	f.setTeam(entries)

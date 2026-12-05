@@ -154,9 +154,9 @@ func twoTemplateArchive(t *testing.T, readme string) []byte {
 	return buildTarGz(t, []tarEntry{
 		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: defaultFakeReimportSHA},
 		{name: "repo-main/", typeflag: tar.TypeDir},
-		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 		{name: "repo-main/templates/my-template/README.md", body: readme},
-		{name: "repo-main/templates/other-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-main/templates/other-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 	})
 }
 
@@ -339,7 +339,7 @@ func TestTemplateReimport_OversizeExtractRefused(t *testing.T) {
 
 	big := strings.Repeat("x", int(githubfetch.ImportHostedLimits().MaxFileBytes)+1)
 	srv.templateGitHubClient = newFakeReimportGitHubClient(t, &fakeReimportGitHub{body: buildTarGz(t, []tarEntry{
-		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "harness: claude\n"},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "default_harness_config: claude\n"},
 		{name: "repo-main/templates/my-template/big.bin", body: big},
 	})})
 	rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", nil)
@@ -665,8 +665,8 @@ func TestTemplateReimport_SeveralMatchingFolders(t *testing.T) {
 		store.TemplateScopeGlobal, "", reimportTestSource)
 
 	srv.templateGitHubClient = newFakeReimportGitHubClient(t, &fakeReimportGitHub{body: buildTarGz(t, []tarEntry{
-		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "harness: claude\n"},
-		{name: "repo-main/templates/My Template/scion-agent.yaml", body: "harness: claude\n"},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "default_harness_config: claude\n"},
+		{name: "repo-main/templates/My Template/scion-agent.yaml", body: "default_harness_config: claude\n"},
 	})})
 	rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+target.ID+"/reimport", nil)
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
@@ -723,7 +723,7 @@ func TestTemplateReimport_LeavesHarnessConfigsUnchanged(t *testing.T) {
 			before := countHC()
 
 			srv.templateGitHubClient = newFakeReimportGitHubClient(t, &fakeReimportGitHub{body: buildTarGz(t, []tarEntry{
-				{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+				{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 				{name: "repo-main/templates/my-template/harness-configs/probe-hc/config.yaml", body: "harness: claude\nimage: example/probe:latest\n"},
 				{name: "repo-main/templates/my-template/harness-configs/new-hc/config.yaml", body: "harness: claude\nimage: example/new:latest\n"},
 			})})
@@ -786,7 +786,7 @@ func TestTemplateReimport_OverrideNotStoredOnFailure(t *testing.T) {
 	for name, fetcher := range map[string]*fakeReimportGitHub{
 		"download fails": {err: &remotefetch.Error{Reason: remotefetch.ReasonStatus, Status: http.StatusNotFound, Detail: "status 404"}},
 		"no matching folder": {body: buildTarGz(t, []tarEntry{
-			{name: "repo-main/templates/unrelated/scion-agent.yaml", body: "harness: claude\n"},
+			{name: "repo-main/templates/unrelated/scion-agent.yaml", body: "default_harness_config: claude\n"},
 		})},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -826,7 +826,7 @@ func TestTemplateReimport_UnchangedSourceKeepsHash(t *testing.T) {
 	tmpl := createReimportTemplate(t, s, "tmpl-modes", "my-template", store.TemplateScopeGlobal, "", reimportTestSource)
 
 	fetcher := &fakeReimportGitHub{body: buildTarGz(t, []tarEntry{
-		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 		{name: "repo-main/templates/my-template/hooks/start.sh", body: "#!/bin/sh\necho hi\n", mode: 0o755},
 	})}
 	srv.templateGitHubClient = newFakeReimportGitHubClient(t, fetcher)
@@ -867,7 +867,7 @@ func TestTemplateReimport_RecordsAndAdvancesSourceCommit(t *testing.T) {
 	fetcher := &fakeReimportGitHub{}
 	fetcher.setCommitBody(commit1, buildTarGz(t, []tarEntry{
 		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commit1},
-		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 		{name: "repo-main/templates/my-template/README.md", body: "v1"},
 	}))
 	srv.templateGitHubClient = newFakeReimportGitHubClient(t, fetcher)
@@ -886,7 +886,7 @@ func TestTemplateReimport_RecordsAndAdvancesSourceCommit(t *testing.T) {
 	// download and storage write are skipped, hash stays, commit advances.
 	fetcher.setCommitBody(commit2, buildTarGz(t, []tarEntry{
 		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commit2},
-		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 		{name: "repo-main/templates/my-template/README.md", body: "v1"},
 	}))
 	rec = doRequestAsUser(t, srv, admin, http.MethodPost, reimportPath, nil)
@@ -911,7 +911,7 @@ func TestTemplateReimport_ChangedTreeAtNewCommitReimports(t *testing.T) {
 	fetcher := &fakeReimportGitHub{}
 	fetcher.setCommitBody(commit1, buildTarGz(t, []tarEntry{
 		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commit1},
-		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 		{name: "repo-main/templates/my-template/README.md", body: "v1"},
 	}))
 	srv.templateGitHubClient = newFakeReimportGitHubClient(t, fetcher)
@@ -929,7 +929,7 @@ func TestTemplateReimport_ChangedTreeAtNewCommitReimports(t *testing.T) {
 	// new commit files MUST be downloaded, ContentHash must change, and SourceCommit must advance.
 	fetcher.setCommitBody(commit2, buildTarGz(t, []tarEntry{
 		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commit2},
-		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 		{name: "repo-main/templates/my-template/README.md", body: "v2-updated-content"},
 	}))
 	rec = doRequestAsUser(t, srv, admin, http.MethodPost, reimportPath, nil)
@@ -980,7 +980,7 @@ func TestTemplateReimport_TagsSHAsAndSlashedBranches(t *testing.T) {
 				tags:      tc.tags,
 				body: buildTarGz(t, []tarEntry{
 					{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: sha},
-					{name: "repo-sha/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+					{name: "repo-sha/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 				}),
 			}
 			srv.templateGitHubClient = newFakeReimportGitHubClient(t, fetcher)
@@ -1009,7 +1009,7 @@ func TestTemplateReimport_BarePathSourceURL(t *testing.T) {
 		commitSHA: sha,
 		body: buildTarGz(t, []tarEntry{
 			{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: sha},
-			{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+			{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 			{name: "repo-main/templates/my-template/README.md", body: "bare-path-ok"},
 		}),
 	}
@@ -1040,9 +1040,9 @@ func TestTemplateReimport_OverrideFolderAtSameCommitDownloads(t *testing.T) {
 	fetcher := &fakeReimportGitHub{}
 	fetcher.setCommitBody(commitC, buildTarGz(t, []tarEntry{
 		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitC},
-		{name: "repo-main/templates-a/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-main/templates-a/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 		{name: "repo-main/templates-a/my-template/README.md", body: "folder-a-content"},
-		{name: "repo-main/templates-b/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-main/templates-b/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 		{name: "repo-main/templates-b/my-template/README.md", body: "folder-b-content"},
 	}))
 	srv.templateGitHubClient = newFakeReimportGitHubClient(t, fetcher)
@@ -1133,7 +1133,7 @@ func TestTemplateReimport_RateLimitedKeepsPriorCommit(t *testing.T) {
 	fetcher := &fakeReimportGitHub{}
 	fetcher.setCommitBody(commit1, buildTarGz(t, []tarEntry{
 		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commit1},
-		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 		{name: "repo-main/templates/my-template/README.md", body: "v1"},
 	}))
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
@@ -1209,7 +1209,7 @@ func TestTemplateReimport_RateLimitedNDJSONKeepsPriorCommit(t *testing.T) {
 	fetcher := &fakeReimportGitHub{}
 	fetcher.setCommitBody(commit1, buildTarGz(t, []tarEntry{
 		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commit1},
-		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 	}))
 	srv.templateGitHubClient = newFakeReimportGitHubClient(t, fetcher)
 	reimportPath := "/api/v1/templates/" + tmpl.ID + "/reimport"
@@ -1299,7 +1299,7 @@ func TestTemplateReimport_RateLimitedGuardRails(t *testing.T) {
 	fetcher := &fakeReimportGitHub{}
 	fetcher.setCommitBody(commit1, buildTarGz(t, []tarEntry{
 		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commit1},
-		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 	}))
 	srv.templateGitHubClient = newFakeReimportGitHubClient(t, fetcher)
 	rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+populated.ID+"/reimport", nil)
@@ -1500,7 +1500,7 @@ func TestTemplateReimport_ETag304SkipsListTreeAndExtendsTTL(t *testing.T) {
 	inner := &fakeReimportGitHub{}
 	inner.setCommitBody(commitA, buildTarGz(t, []tarEntry{
 		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitA},
-		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 		{name: "repo-main/templates/my-template/README.md", body: "v1"},
 	}))
 	doer := &etagReimportDoer{inner: inner, etag: `"abc"`}
@@ -1568,7 +1568,7 @@ func TestTemplateReimport_ETag200AdvancesRefAndRefreshes(t *testing.T) {
 	inner := &fakeReimportGitHub{}
 	inner.setCommitBody(commitA, buildTarGz(t, []tarEntry{
 		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitA},
-		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 		{name: "repo-main/templates/my-template/README.md", body: "v1"},
 	}))
 	doer := &etagReimportDoer{inner: inner, etag: `"abc"`}
@@ -1584,7 +1584,7 @@ func TestTemplateReimport_ETag200AdvancesRefAndRefreshes(t *testing.T) {
 	// Ref advances to commitB with new ETag "def" and modified content.
 	inner.setCommitBody(commitB, buildTarGz(t, []tarEntry{
 		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitB},
-		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 		{name: "repo-main/templates/my-template/README.md", body: "v2"},
 	}))
 	doer.setETag(`"def"`)
@@ -1624,7 +1624,7 @@ func TestTemplateReimport_SlashedBranchETag304PreservesDisambiguation(t *testing
 	inner := &fakeReimportGitHub{branches: []string{"release/v1"}}
 	inner.setCommitBody(commitV1, buildTarGz(t, []tarEntry{
 		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitV1},
-		{name: "repo-release/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-release/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 		{name: "repo-release/templates/my-template/README.md", body: "v1"},
 	}))
 	doer := &etagReimportDoer{inner: inner, etag: `"rel-v1"`}
@@ -1650,7 +1650,7 @@ func TestTemplateReimport_SlashedBranchETag304PreservesDisambiguation(t *testing
 	inner.mu.Unlock()
 	inner.setCommitBody(commitV2, buildTarGz(t, []tarEntry{
 		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitV2},
-		{name: "repo-release/templates/other-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-release/templates/other-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 		{name: "repo-release/templates/other-template/README.md", body: "v2"},
 	}))
 	doer.setETag(`"rel-v2"`)
@@ -1700,7 +1700,7 @@ func TestTemplateReimport_SlashedBranchETag304WhenCachedCommitAdvanced(t *testin
 			inner := &fakeReimportGitHub{branches: []string{tc.branch}}
 			inner.setCommitBody(commitA, buildTarGz(t, []tarEntry{
 				{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitA},
-				{name: "repo-head/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+				{name: "repo-head/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 				{name: "repo-head/templates/my-template/README.md", body: "v1"},
 			}))
 			initDoer := &etagReimportDoer{inner: inner, etag: `"etag-a"`}
@@ -1728,7 +1728,7 @@ func TestTemplateReimport_SlashedBranchETag304WhenCachedCommitAdvanced(t *testin
 			// Upstream now holds commitB and answers 304 to If-None-Match: "etag-b".
 			inner.setCommitBody(commitB, buildTarGz(t, []tarEntry{
 				{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitB},
-				{name: "repo-head/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+				{name: "repo-head/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 				{name: "repo-head/templates/my-template/README.md", body: "v2-from-b"},
 			}))
 			doerB := &etagReimportDoer{inner: inner, etag: `"etag-b"`}
@@ -1783,7 +1783,7 @@ func TestTemplateReimport_StaleOrCorruptedCacheFallback(t *testing.T) {
 		inner := &fakeReimportGitHub{}
 		inner.setCommitBody(commitA, buildTarGz(t, []tarEntry{
 			{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitA},
-			{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+			{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 		}))
 		doer := &etagReimportDoer{inner: inner, etag: `"fresh"`}
 		srv.templateGitHubClient = newETagReimportClient(doer)
@@ -1825,7 +1825,7 @@ func TestTemplateReimport_StaleOrCorruptedCacheFallback(t *testing.T) {
 		inner := &fakeReimportGitHub{}
 		inner.setCommitBody(commitA, buildTarGz(t, []tarEntry{
 			{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitA},
-			{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+			{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 		}))
 		doer := &etagReimportDoer{inner: inner, etag: `"recovered"`}
 		doer.setForceStatus(http.StatusPreconditionFailed, true)
@@ -1868,7 +1868,7 @@ func TestTemplateReimport_StaleOrCorruptedCacheFallback(t *testing.T) {
 		inner := &fakeReimportGitHub{}
 		inner.setCommitBody(commitA, buildTarGz(t, []tarEntry{
 			{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitA},
-			{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+			{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 		}))
 		// If the non-prefix cached entry were accepted, sending "stale" would hit 304.
 		doer := &etagReimportDoer{inner: inner, etag: `"stale"`}
@@ -1907,7 +1907,7 @@ func TestTemplateReimport_StaleOrCorruptedCacheFallback(t *testing.T) {
 		inner := &fakeReimportGitHub{}
 		inner.setCommitBody(commitA, buildTarGz(t, []tarEntry{
 			{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitA},
-			{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+			{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 		}))
 		doer := &etagReimportDoer{inner: inner, etag: `"stale"`}
 		srv.templateGitHubClient = newETagReimportClient(doer)
@@ -1949,7 +1949,7 @@ func TestTemplateReimport_PrincipalIsolationAndDenialPurge(t *testing.T) {
 	inner := &fakeReimportGitHub{}
 	inner.setCommitBody(commitA, buildTarGz(t, []tarEntry{
 		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitA},
-		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 	}))
 	doer := &etagReimportDoer{inner: inner, etag: `"etag-a"`}
 	srv.templateGitHubClient = newETagReimportClient(doer)
@@ -2035,7 +2035,7 @@ func TestTemplateReimport_ETagCacheRateLimitedReturnsNotRefreshedAndPreservesCac
 	inner := &fakeReimportGitHub{}
 	inner.setCommitBody(commitA, buildTarGz(t, []tarEntry{
 		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitA},
-		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\ndefault_harness_config: claude\n"},
 		{name: "repo-main/templates/my-template/README.md", body: "v1"},
 	}))
 	doer := &etagReimportDoer{inner: inner, etag: `"etag-rl"`}

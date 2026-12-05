@@ -1156,7 +1156,7 @@ func TestAgentStanding_CredentialRoutesCoverage(t *testing.T) {
 		tplID := tid(name + "-tpl")
 		tplSlug := "standing-tpl-" + name
 		tplStoragePath := "templates/project/" + f.projectID + "/" + tplSlug
-		tplContent := []byte("harness: claude\n")
+		tplContent := []byte("default_harness_config: claude\n")
 		_, err = stor.Upload(ctx, tplStoragePath+"/scion-agent.yaml", bytes.NewReader(tplContent), storage.UploadOptions{})
 		require.NoError(t, err)
 		require.NoError(t, f.s.CreateTemplate(ctx, &store.Template{
