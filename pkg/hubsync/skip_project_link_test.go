@@ -24,6 +24,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
 
 // TestEnsureHubReady_SkipProjectLinkGlobal: with SkipProjectLink, an
@@ -168,17 +170,24 @@ func TestEnsureHubReady_ExplicitMissingProjectDir(t *testing.T) {
 		t.Errorf("hub got %d write requests (%v), want none", n, *paths)
 	}
 
-	// A split-storage marker whose external directory (under
-	// ~/.scion/project-configs) is missing resolves to that missing
-	// directory and is refused the same way.
-	projectRoot := t.TempDir()
-	marker := "project-id: 11111111-2222-3333-4444-555555555555\nproject-name: gone\nproject-slug: gone\n"
-	if err := os.WriteFile(filepath.Join(projectRoot, ".scion"), []byte(marker), 0o644); err != nil {
+	// A broker-workspace project (~/.scion/projects/<slug> with a
+	// broker-workspaces/<slug> record) whose external directory (under
+	// ~/.scion/project-configs) is missing resolves to that missing directory
+	// and is refused the same way.
+	projectRoot := filepath.Join(home, ".scion", "projects", "gone")
+	if err := os.MkdirAll(projectRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	recordPath, err := config.BrokerWorkspaceRecordPath("gone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteWorkspaceRecord(recordPath, "11111111-2222-3333-4444-555555555555"); err != nil {
 		t.Fatal(err)
 	}
 	_, err = EnsureHubReady(projectRoot, EnsureHubReadyOptions{EndpointOverride: srv.URL, ExplicitProject: true, AutoConfirm: true})
 	if err == nil || !strings.Contains(err.Error(), "does not exist") {
-		t.Errorf("marker with missing external dir: error = %v, want the missing-directory error", err)
+		t.Errorf("broker workspace with missing external dir: error = %v, want the missing-directory error", err)
 	}
 	if n := writes.Load(); n != 0 {
 		t.Errorf("hub got %d write requests (%v), want none", n, *paths)

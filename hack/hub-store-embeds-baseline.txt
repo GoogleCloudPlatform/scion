@@ -107,7 +107,6 @@ pkg/hub/chat_scheduled_send_dm_test.go | 1
 pkg/hub/chat_scheduled_send_test.go | 2
 pkg/hub/chat_scheduled_send_wake_test.go | 3
 pkg/hub/chat_search_bound_sqlite_test.go | 1
-pkg/hub/cloned_project_identity_test.go | 3
 pkg/hub/cloudrun_native_identity_test.go | 2
 pkg/hub/command_requests_inbox_test.go | 1
 pkg/hub/command_run_exec_test.go | 1

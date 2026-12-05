@@ -152,8 +152,7 @@ func TestInitHubManagedProject_Idempotent(t *testing.T) {
 	extDir := config.GetProjectConfigDir(workspacePath)
 	require.NotEqual(t, workspacePath, extDir)
 
-	recordBefore, ok, err := config.BrokerWorkspaceProjectID(workspacePath)
-	require.NoError(t, err)
+	recordBefore, ok := config.BrokerWorkspaceProjectID(workspacePath)
 	require.True(t, ok)
 
 	// Add a custom template file and custom setting to verify preservation.
@@ -167,8 +166,7 @@ func TestInitHubManagedProject_Idempotent(t *testing.T) {
 	_, statErr := os.Lstat(filepath.Join(workspacePath, config.DotScion))
 	assert.True(t, os.IsNotExist(statErr), "hub-native workspace must not gain a .scion entry")
 
-	recordAfter, ok, err := config.BrokerWorkspaceProjectID(workspacePath)
-	require.NoError(t, err)
+	recordAfter, ok := config.BrokerWorkspaceProjectID(workspacePath)
 	require.True(t, ok)
 	assert.Equal(t, recordBefore, recordAfter, "broker-workspaces record must remain unchanged")
 	assert.Equal(t, extDir, config.GetProjectConfigDir(workspacePath), "external config path must remain unchanged")
@@ -253,8 +251,7 @@ func TestInitHubManagedProject_ConvergesAllThreePaths(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			if tc.useBrokerRecord {
-				gotID, ok, err := config.BrokerWorkspaceProjectID(tc.workspace)
-				require.NoError(t, err)
+				gotID, ok := config.BrokerWorkspaceProjectID(tc.workspace)
 				require.True(t, ok)
 				assert.Equal(t, tc.projectID, gotID)
 			} else {
