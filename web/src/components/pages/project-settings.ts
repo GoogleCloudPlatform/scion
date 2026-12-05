@@ -4493,7 +4493,7 @@ export class ScionPageProjectSettings extends LitElement {
     }
   }
 
-  private renderDefaultBranchField() {
+  private renderDefaultBranchField(): TemplateResult | typeof nothing {
     if (!this.project?.gitRemote) return nothing;
     const canUpdate = can(this.project._capabilities, 'update');
     const stored = (this.project.labels?.[LABEL_DEFAULT_BRANCH] ?? '').trim();
@@ -4507,18 +4507,30 @@ export class ScionPageProjectSettings extends LitElement {
           <sl-input
             label="Default Branch"
             placeholder="main"
-            value=${this.defaultBranchInput}
+            .value=${this.defaultBranchInput}
             ?disabled=${!canUpdate || this.defaultBranchSaving}
             clearable
-            @sl-input=${(e: Event) => {
+            @sl-input=${(e: Event): void => {
               this.defaultBranchInput = (e.target as HTMLInputElement).value;
               this.defaultBranchError = null;
               this.defaultBranchSuccess = null;
             }}
-            @sl-clear=${() => {
+            @sl-clear=${(): void => {
               this.defaultBranchInput = '';
               this.defaultBranchError = null;
               this.defaultBranchSuccess = null;
+            }}
+            @keydown=${(e: KeyboardEvent): void => {
+              if (
+                e.key === 'Enter' &&
+                canUpdate &&
+                !this.defaultBranchSaving &&
+                !unchanged &&
+                clientError === null
+              ) {
+                e.preventDefault();
+                void this.handleSaveDefaultBranch();
+              }
             }}
           ></sl-input>
           ${canUpdate
@@ -4528,7 +4540,9 @@ export class ScionPageProjectSettings extends LitElement {
                   size="small"
                   ?loading=${this.defaultBranchSaving}
                   ?disabled=${this.defaultBranchSaving || unchanged || clientError !== null}
-                  @click=${() => this.handleSaveDefaultBranch()}
+                  @click=${(): void => {
+                    void this.handleSaveDefaultBranch();
+                  }}
                 >
                   Save
                 </sl-button>

@@ -265,4 +265,27 @@ describe('project settings Default Branch control', () => {
       );
     });
   });
+
+  it('syncs the live .value property and saves on Enter when enabled', async () => {
+    const el = await mount();
+    const field = el.shadowRoot?.querySelector('[data-testid="default-branch-field"]');
+    const input = field?.querySelector('sl-input') as HTMLElement & { value: string };
+
+    expect(input.value).toBe('main');
+
+    input.value = 'release/v3';
+    input.dispatchEvent(new Event('sl-input', { bubbles: true, composed: true }));
+    await el.updateComplete;
+
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true })
+    );
+
+    await vi.waitFor(() => {
+      expect(patchCalls.length).toBe(1);
+    });
+    expect(patchCalls[0].body).toEqual({
+      labels: { 'scion.dev/default-branch': 'release/v3' },
+    });
+  });
 });
