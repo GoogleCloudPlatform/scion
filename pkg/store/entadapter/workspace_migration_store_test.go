@@ -226,3 +226,93 @@ func TestProjectWorkspaceMigrationStore_ClaimCommitAndGuards(t *testing.T) {
 		t.Fatalf("UpdateProject after commit: %v", err)
 	}
 }
+
+func TestCommitProjectWorkspaceMigration_CorruptAppliedConfigFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+
+	proj := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "Corrupt Agent Project",
+		Slug: "corrupt-agent-project",
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := cs.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	ag := &store.Agent{
+		ID:        uuid.New().String(),
+		Slug:      "ag-corrupt",
+		Name:      "ag-corrupt",
+		ProjectID: proj.ID,
+		Phase:     "stopped",
+		AppliedConfig: &store.AgentAppliedConfig{
+			Image:     "scion-agent:test",
+			Workspace: "/mnt/shared/workspace",
+		},
+	}
+	if err := cs.CreateAgent(ctx, ag); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+
+	// Corrupt the stored applied_config JSON directly in the database.
+	if err := client.Agent.UpdateOneID(uuid.MustParse(ag.ID)).
+		SetAppliedConfig("{corrupt-json").
+		Exec(ctx); err != nil {
+		t.Fatalf("corrupt applied_config: %v", err)
+	}
+
+	mig := &store.ProjectWorkspaceMigration{
+		ProjectID:     proj.ID,
+		FromMode:      string(store.SharingModeSharedPlain),
+		ToMode:        string(store.SharingModeClonePerAgent),
+		GitRemote:     "https://github.com/org/repo",
+		DefaultBranch: "main",
+		PreserveAs:    "orig-workspace",
+		State:         store.WorkspaceMigrationStateCommitting,
+		Step:          store.WorkspaceMigrationStateCommitting,
+	}
+	if err := cs.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+		t.Fatalf("CreateProjectWorkspaceMigration: %v", err)
+	}
+	if err := cs.AcquireProjectWorkspaceMigrationClaim(ctx, proj.ID, mig.ID, time.Now().UTC().Add(5*time.Minute)); err != nil {
+		t.Fatalf("AcquireProjectWorkspaceMigrationClaim: %v", err)
+	}
+
+	depth := 1
+	now := time.Now().UTC()
+	_, _, err := cs.CommitProjectWorkspaceMigration(ctx, store.WorkspaceMigrationCommitInput{
+		MigrationID: mig.ID,
+		ProjectID:   proj.ID,
+		GitRemote:   "https://github.com/org/repo",
+		Labels: map[string]string{
+			store.LabelWorkspaceMode: store.WorkspaceModePerAgent,
+			store.LabelCloneURL:      "https://github.com/org/repo.git",
+			store.LabelDefaultBranch: "main",
+		},
+		AppendSharedDir: api.SharedDir{Name: "orig-workspace"},
+		AgentGitClone:   &api.GitCloneConfig{URL: "https://github.com/org/repo.git", Branch: "main", Depth: &depth},
+		FinalState:      store.WorkspaceMigrationStateCompleted,
+		CompletedAt:     &now,
+	})
+	if err == nil {
+		t.Fatal("CommitProjectWorkspaceMigration succeeded with corrupt applied_config, want error")
+	}
+
+	// Transaction must have rolled back: project is still non-git shared-plain
+	// and the migration claim is still held for the rollback path.
+	afterProj, err := cs.GetProject(ctx, proj.ID)
+	if err != nil {
+		t.Fatalf("GetProject after failed commit: %v", err)
+	}
+	if afterProj.GitRemote != "" || afterProj.SharingMode() != store.SharingModeSharedPlain {
+		t.Fatalf("project was modified despite failed commit: git_remote=%q mode=%q", afterProj.GitRemote, afterProj.SharingMode())
+	}
+	if _, err := cs.GetActiveProjectWorkspaceMigration(ctx, proj.ID); err != nil {
+		t.Fatalf("migration claim should remain active for rollback after failed commit, got err=%v", err)
+	}
+}

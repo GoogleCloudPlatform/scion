@@ -452,9 +452,10 @@ func (s *ProjectWorkspaceMigrationStore) CommitProjectWorkspaceMigration(ctx con
 			var cfg *store.AgentAppliedConfig
 			if a.AppliedConfig != "" {
 				parsed, parseErr := parseAppliedConfig(a.AppliedConfig)
-				if parseErr == nil && parsed != nil {
-					cfg = parsed
+				if parseErr != nil {
+					return nil, nil, fmt.Errorf("agent %s has corrupt applied_config: %w", a.ID, parseErr)
 				}
+				cfg = parsed
 			}
 			if cfg == nil {
 				cfg = &store.AgentAppliedConfig{}
