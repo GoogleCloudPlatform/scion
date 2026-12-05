@@ -317,13 +317,6 @@ func stripPreferencesForViewer(ctx context.Context, u *store.User, cap *Capabili
 // session-only reason.
 // ---------------------------------------------------------------------------
 
-// allowedMutationCredentials is the closed set of credential kinds permitted
-// for user mutation endpoints.
-var allowedMutationCredentials = map[CredentialKind]bool{
-	CredentialKindInteractive: true,
-	CredentialKindDev:         true,
-}
-
 // updateUserSessionOnlyReason is the session-only reason of PATCH
 // /api/v1/users/{id}: INTERACTIVE_STATE when the path names the caller's
 // own record, GOV_PENDING for any other record. It depends only on the

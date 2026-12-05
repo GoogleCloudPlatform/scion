@@ -122,7 +122,7 @@ func (s *Server) authorizeAgentKeys(r *http.Request, target *store.Agent) KeysAu
 		return s.denyAgentKeysCrossProject(r, resource, "agent project mismatch")
 	}
 	if denial := s.authorizeAgentTargetAction(r.Context(), identity, target, ActionAttach); denial != nil {
-		return s.denyAgentKeys(r, resource, "attach denied: "+denial.reason)
+		return s.denyAgentKeys(r, resource, "attach denied: "+denial.Reason())
 	}
 	return KeysAuthzDecision{Allowed: true, Reason: "attach granted"}
 }

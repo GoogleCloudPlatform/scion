@@ -110,10 +110,10 @@ func (s *Server) authorizeConduitAction(ctx context.Context, identity Identity, 
 	if authzAction == ActionAttach {
 		// The same decision every attach-gated route makes (PTY, keys).
 		if denial := s.authorizeAgentTargetAction(ctx, identity, agent, ActionAttach); denial != nil {
-			if denial.indeterminate {
-				return fmt.Errorf("%w: %w: %s", errConduitForbidden, errConduitAuthzUnavailable, denial.reason)
+			if denial.Indeterminate() {
+				return fmt.Errorf("%w: %w: %s", errConduitForbidden, errConduitAuthzUnavailable, denial.Reason())
 			}
-			return fmt.Errorf("%w: %s", errConduitForbidden, denial.reason)
+			return fmt.Errorf("%w: %s", errConduitForbidden, denial.Reason())
 		}
 		return nil
 	}

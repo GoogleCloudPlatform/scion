@@ -6707,7 +6707,7 @@ func (s *Server) performAgentDelete(w http.ResponseWriter, r *http.Request, agen
 	// overwriting the caller's deleteFiles=false choice.
 	if isShellAgent(agent) && !params.deleteFiles {
 		if denial := s.authorizeAgentTargetAction(ctx, identity, agent, ActionAttach); denial != nil {
-			if denial.indeterminate {
+			if denial.Indeterminate() {
 				writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable,
 					"Could not verify execution container attach authorization; retry", nil)
 				return

@@ -275,7 +275,7 @@ func (s *Server) authorizeExecFire(
 		return target, fmt.Errorf("%w: revision ceiling does not allow %s", errScheduledAuthorityDenied, scheduledExecPermission)
 	}
 	if denial := s.authorizeAgentTargetAction(ctx, identity, target, ActionAttach); denial != nil {
-		return target, fmt.Errorf("%w: %s", errScheduledAuthorityDenied, denial.reason)
+		return target, fmt.Errorf("%w: %s", errScheduledAuthorityDenied, denial.Reason())
 	}
 	if err := s.fireStanding(ctx, auth, target); err != nil {
 		return target, fmt.Errorf("%w: standing: %v", errScheduledAuthorityDenied, err)

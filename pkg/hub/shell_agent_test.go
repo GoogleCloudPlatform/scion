@@ -233,20 +233,20 @@ func TestShellAgentAuthzChokePointAndExecSchedules(t *testing.T) {
 	// 2. Project admin without attach -> ActionAttach denied (403), ActionLifecycle allowed.
 	denial := srv.authorizeAgentTargetAction(ctx, adminIdent, shellAgent, ActionAttach)
 	require.NotNil(t, denial)
-	assert.Equal(t, http.StatusForbidden, denial.status)
+	assert.Equal(t, http.StatusForbidden, denial.Status())
 	assert.Nil(t, srv.authorizeAgentTargetAction(ctx, adminIdent, shellAgent, ActionLifecycle))
 
 	// 3. Ancestor agent with ScopeAgentLifecycle -> ActionAttach (and ActionStop) denied with 403 "execution container: human principals only".
 	denial = srv.authorizeAgentTargetAction(ctx, ancestorIdent, shellAgent, ActionAttach)
 	require.NotNil(t, denial)
-	assert.Equal(t, http.StatusForbidden, denial.status)
-	assert.Equal(t, "execution container: human principals only", denial.reason)
+	assert.Equal(t, http.StatusForbidden, denial.Status())
+	assert.Equal(t, "execution container: human principals only", denial.Reason())
 
 	// 4. Same-project agent with ScopeAgentLifecycle -> ActionAttach denied with 403 "execution container: human principals only".
 	denial = srv.authorizeAgentTargetAction(ctx, siblingIdent, shellAgent, ActionAttach)
 	require.NotNil(t, denial)
-	assert.Equal(t, http.StatusForbidden, denial.status)
-	assert.Equal(t, "execution container: human principals only", denial.reason)
+	assert.Equal(t, http.StatusForbidden, denial.Status())
+	assert.Equal(t, "execution container: human principals only", denial.Reason())
 
 	// 5. Exec schedule authoring (S3): agent principal -> 403; owner human -> allowed.
 	payload := &scheduledExecPayload{AgentID: shellAgent.ID, Command: []string{"echo", "hi"}}

@@ -57,6 +57,14 @@ const (
 	MessageDenialPolicyRejected MessageDenialCode = "message_policy_rejected"
 )
 
+// Same-project messaging mode denial reason codes used by
+// evaluateSameProjectModes (and mapped by mapReasonToCode in messageability.go).
+const (
+	ReasonModeDirectNoEdge = "mode_direct_no_edge"
+	ReasonModeTreeOutside  = "mode_tree_outside"
+	ReasonModeIncompatible = "mode_incompatible"
+)
+
 // MessageDecision captures the outcome of an agent message authorization
 // evaluation. It replaces the (bool, string) return of authorizeAgentMessage
 // with a typed, machine-readable result per design Section 5.
@@ -203,6 +211,42 @@ func checkEffectiveMembership(ctx context.Context, st store.Store, authz *AuthzS
 	}
 
 	return evaluateEffectiveMembership(userID, projectID, now, directBindings, groupBindings, rdCache)
+}
+
+// higherProjectRole returns the higher-authority project role of the two.
+func higherProjectRole(a, b string) string {
+	if projectRoleLevel(a) >= projectRoleLevel(b) {
+		return a
+	}
+	return b
+}
+
+// builtInRoleName returns rd's name when rd is a built-in membership role
+// (store.IsBuiltInProjectMembershipRoleDef), else "". Every governance and
+// role-tier decision takes its role name through it, so a custom role that
+// holds a built-in name never passes as built-in (ptone/scion#5519).
+func builtInRoleName(rd *store.RoleDefinition) string {
+	if store.IsBuiltInProjectMembershipRoleDef(rd) {
+		return rd.Name
+	}
+	return ""
+}
+
+// projectRoleLevel returns the authority level of a project role.
+// Higher values mean more authority.
+func projectRoleLevel(role string) int {
+	switch role {
+	case store.ProjectRoleOwner:
+		return 4
+	case store.ProjectRoleAdmin:
+		return 3
+	case store.ProjectRoleMember:
+		return 2
+	case store.ProjectRoleViewer:
+		return 1
+	default:
+		return 0
+	}
 }
 
 // evaluateEffectiveMembership computes effective project membership from
@@ -862,41 +906,6 @@ func (s *Server) validateCrossProjectOrigin(ctx context.Context, agentIdent Agen
 	}
 
 	return originUserID, nil
-}
-
-// ---------------------------------------------------------------------------
-// storedAgentIdentity adapts a persisted store.Agent record to the
-// AgentIdentity interface. Used by the Message Broker retry path (D5) where
-// the original JWT is not available. The identity is reconstructed from
-// trusted stored data — the persisted ancestry built by the Hub.
-// ---------------------------------------------------------------------------
-
-// Compile-time interface assertion.
-var _ AgentIdentity = (*storedAgentIdentity)(nil)
-
-type storedAgentIdentity struct {
-	agent *store.Agent
-}
-
-func (s *storedAgentIdentity) ID() string                      { return s.agent.ID }
-func (s *storedAgentIdentity) Type() string                    { return "agent" }
-func (s *storedAgentIdentity) ProjectID() string               { return s.agent.ProjectID }
-func (s *storedAgentIdentity) Scopes() []AgentTokenScope       { return nil }
-func (s *storedAgentIdentity) HasScope(_ AgentTokenScope) bool { return false }
-func (s *storedAgentIdentity) Ancestry() []string              { return s.agent.Ancestry }
-func (s *storedAgentIdentity) TokenID() string                 { return "" }
-
-// localAncestryProvenance reports that this ancestry chain was read back
-// from a hub-persisted store.Agent record, not from the request's JWT.
-func (s *storedAgentIdentity) localAncestryProvenance() ancestryProvenance {
-	return ancestryProvenanceStoreAgent
-}
-
-func (s *storedAgentIdentity) OriginUserID() string {
-	if len(s.agent.Ancestry) > 0 {
-		return s.agent.Ancestry[0]
-	}
-	return ""
 }
 
 // authorizeCrossProjectAgentMessage implements the cross-project path of the

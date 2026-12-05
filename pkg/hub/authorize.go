@@ -365,6 +365,46 @@ type agentCreateDenial struct {
 	cause DenyCause
 }
 
+// Status returns the HTTP status code (401 or 403) for the denial.
+func (d *agentCreateDenial) Status() int {
+	if d == nil {
+		return 0
+	}
+	return d.status
+}
+
+// Message returns the client-facing denial message (empty selects default 403 text).
+func (d *agentCreateDenial) Message() string {
+	if d == nil {
+		return ""
+	}
+	return d.message
+}
+
+// Reason returns the internal denial reason (for logs only).
+func (d *agentCreateDenial) Reason() string {
+	if d == nil {
+		return ""
+	}
+	return d.reason
+}
+
+// DeniedBy returns the decision stage that denied, when attributed.
+func (d *agentCreateDenial) DeniedBy() DeniedBy {
+	if d == nil {
+		return ""
+	}
+	return d.deniedBy
+}
+
+// Cause returns the decision's adoptionDetailsCause, when applicable.
+func (d *agentCreateDenial) Cause() DenyCause {
+	if d == nil {
+		return ""
+	}
+	return d.cause
+}
+
 // authorizeAgentCreateDecision decides whether identity may create an agent in
 // projectID. It is the single non-HTTP rule shared by interactive agent create
 // (authorizeAgentCreate) and trigger dispatch_agent authoring
@@ -541,6 +581,31 @@ type agentTargetDenial struct {
 	// indeterminate is set when the decision could not be evaluated (see
 	// Decision.IsIndeterminate) rather than denied by policy.
 	indeterminate bool
+}
+
+// Status returns the HTTP status code (401 or 403) for the denial.
+func (d *agentTargetDenial) Status() int {
+	if d == nil {
+		return 0
+	}
+	return d.status
+}
+
+// Reason returns the internal denial reason (for logs only).
+func (d *agentTargetDenial) Reason() string {
+	if d == nil {
+		return ""
+	}
+	return d.reason
+}
+
+// Indeterminate reports whether the decision could not be evaluated rather
+// than denied by policy.
+func (d *agentTargetDenial) Indeterminate() bool {
+	if d == nil {
+		return false
+	}
+	return d.indeterminate
 }
 
 // authorizeAgentTargetAction decides whether identity may perform action on
