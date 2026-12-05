@@ -3449,6 +3449,12 @@ type GroupStore interface {
 	// Returns ErrNotFound if the group doesn't exist.
 	UpdateGroup(ctx context.Context, group *Group) error
 
+	// LockGroupRow acquires an exclusive row lock (SELECT ... FOR UPDATE on
+	// Postgres) on the group row until the surrounding transaction ends. On
+	// SQLite all writes are database-serialized, so it performs an existence
+	// check. Returns ErrNotFound if no group with id exists.
+	LockGroupRow(ctx context.Context, id string) error
+
 	// DeleteGroup removes a group by ID.
 	// Also removes all group memberships (both as parent and as member).
 	// Returns ErrNotFound if the group doesn't exist.

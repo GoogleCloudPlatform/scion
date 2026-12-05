@@ -419,6 +419,15 @@
 - [hub.scim.tokens.create](#hubscimtokenscreate) — Mint a new SCIM 2.0 bearer token returning the plaintext token once (super-admin, interactive session only; 404 when hub.scim_provisioning is off)
 - [hub.scim.tokens.revoke](#hubscimtokensrevoke) — Revoke a SCIM 2.0 bearer token (super-admin, interactive session only; 404 when hub.scim_provisioning is off)
 - [hub.scim.tokens.delete](#hubscimtokensdelete) — Permanently delete a SCIM 2.0 bearer token (super-admin, interactive session only; 404 when hub.scim_provisioning is off)
+- [hub.scim.discovery.read](#hubscimdiscoveryread) — Read SCIM 2.0 ServiceProviderConfig, ResourceTypes, and Schemas discovery metadata (SCIM bearer token only; 404 when disabled)
+- [hub.scim.users.read](#hubscimusersread) — List, filter, or read human users via SCIM 2.0 (excludes test identities, federated accounts, and DevUserID; SCIM bearer token only)
+- [hub.scim.users.create](#hubscimuserscreate) — Provision a new non-privileged human user via SCIM 2.0 (refuses admin_emails, PlatformAuthSA, ProxyDriverPrincipals, and reserved test/federated emails)
+- [hub.scim.users.update](#hubscimusersupdate) — Update, rename, reactivate (non-privileged only), or harden-deactivate a human user via SCIM 2.0 PUT/PATCH (enforces last-super-admin and constraint-admin lockout guards, increments session generation, revokes PATs, and invalidates ProxyUserCache across replicas)
+- [hub.scim.users.delete](#hubscimusersdelete) — Deactivate or safe-delete a human user via SCIM 2.0 DELETE (refuses privileged/system-binding users in safe_delete mode; fail-safe suspends and revokes sessions/PATs when blocked by active agents or sole project ownership)
+- [hub.scim.groups.read](#hubscimgroupsread) — List, filter, or read SCIM-eligible explicit groups (excludes project_agents, project:*:members, and hub-members; honors excludedAttributes=members)
+- [hub.scim.groups.create](#hubscimgroupscreate) — Create a SCIM-managed explicit group with optional validated human members (owner_id NULL, quota-checked)
+- [hub.scim.groups.update](#hubscimgroupsupdate) — Replace or patch an eligible group and its human user memberships via SCIM 2.0 (enforces ancestor-aware non-amplification closure and access-constraint TOCTOU guard, preserves agent/child-group rows and retained member roles, protects last owner)
+- [hub.scim.groups.delete](#hubscimgroupsdelete) — Delete a SCIM-eligible explicit group (enforces ancestor-aware non-amplification closure and access-constraint TOCTOU guard, fires group-change loss and cache invalidations)
 - [quota.read](#quotaread) — Read limit definitions, entitlements, and usage. The route guard checks quota.read on the hub-scoped quota target
 - [quota.create](#quotacreate) — Create limit definitions and entitlement bindings. The route guard checks quota.read, so a token needs quota:read and quota:create
 - [quota.update](#quotaupdate) — Update limit definitions and entitlement bindings. The route guard checks quota.read, so a token needs quota:read and quota:update
@@ -15979,6 +15988,372 @@
 ### Tests
 
 - `pkg/hub:TestSCIMAdminAPI_TokenLifecycleAndIsolation`
+
+---
+
+## hub.scim.discovery.read
+
+**Domain:** hub
+
+**Description:** Read SCIM 2.0 ServiceProviderConfig, ResourceTypes, and Schemas discovery metadata (SCIM bearer token only; 404 when disabled)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/scim/v2/ServiceProviderConfig` |
+| http_route | GET | `/scim/v2/ResourceTypes` |
+| http_route | GET | `/scim/v2/ResourceTypes/{id}` |
+| http_route | GET | `/scim/v2/Schemas` |
+| http_route | GET | `/scim/v2/Schemas/{id}` |
+
+**Principals:** `system`
+
+**Credentials:** `scim_token`
+
+**Bearer:** `non_user`
+
+**Resource Resolver:** scim-discovery
+
+**Effects:** `read-one`
+
+**Denial Codes:** `credential_insufficient`, `not_found`, `rate_limited`
+
+### Tests
+
+- `pkg/hub:TestSCIMEndpoints_DiscoveryAndAuth`
+
+### Exemptions
+
+- **route_guarded:** SCIM 2.0 endpoints are authenticated exclusively by UnifiedAuthMiddleware Step 0 scion_scim_* bearer tokens and RouteSCIM; no user RBAC permission applies (scope: /scim/v2/* discovery) — waives: `base_permission`
+
+---
+
+## hub.scim.users.read
+
+**Domain:** hub
+
+**Description:** List, filter, or read human users via SCIM 2.0 (excludes test identities, federated accounts, and DevUserID; SCIM bearer token only)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/scim/v2/Users` |
+| http_route | GET | `/scim/v2/Users/{id}` |
+
+**Principals:** `system`
+
+**Credentials:** `scim_token`
+
+**Bearer:** `non_user`
+
+**Resource Resolver:** scim-human-user
+
+**Effects:** `list-scoped`, `read-one`
+
+**Denial Codes:** `credential_insufficient`, `not_found`, `rate_limited`
+
+### Tests
+
+- `pkg/hub:TestSCIMEndpoints_UsersLifecycleAndOffboarding`
+
+### Exemptions
+
+- **route_guarded:** SCIM 2.0 endpoints are authenticated exclusively by UnifiedAuthMiddleware Step 0 scion_scim_* bearer tokens and RouteSCIM; human-only visibility is enforced in scimserver (scope: /scim/v2/Users read) — waives: `base_permission`
+
+---
+
+## hub.scim.users.create
+
+**Domain:** hub
+
+**Description:** Provision a new non-privileged human user via SCIM 2.0 (refuses admin_emails, PlatformAuthSA, ProxyDriverPrincipals, and reserved test/federated emails)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/scim/v2/Users` |
+
+**Principals:** `system`
+
+**Credentials:** `scim_token`
+
+**Bearer:** `non_user`
+
+**Resource Resolver:** scim-human-user
+
+**Effects:** `create-resource`
+
+### Audit
+
+- **Event Type:** `scim_user_provision`
+- **Context Fields:** actor_id
+- **After Fields:** role, status, scim_managed
+- **Atomic:** Yes
+
+**Denial Codes:** `credential_insufficient`, `forbidden`, `conflict`, `rate_limited`
+
+### Tests
+
+- `pkg/hub:TestSCIMEndpoints_UsersLifecycleAndOffboarding`
+
+### Exemptions
+
+- **route_guarded:** SCIM 2.0 provisioning uses scion_scim_* bearer auth and enforces non-amplification (member/viewer only, reserved email blocks) in scimserver (scope: /scim/v2/Users create) — waives: `base_permission`
+
+---
+
+## hub.scim.users.update
+
+**Domain:** hub
+
+**Description:** Update, rename, reactivate (non-privileged only), or harden-deactivate a human user via SCIM 2.0 PUT/PATCH (enforces last-super-admin and constraint-admin lockout guards, increments session generation, revokes PATs, and invalidates ProxyUserCache across replicas)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | PUT | `/scim/v2/Users/{id}` |
+| http_route | PATCH | `/scim/v2/Users/{id}` |
+
+**Principals:** `system`
+
+**Credentials:** `scim_token`
+
+**Bearer:** `non_user`
+
+**Resource Resolver:** scim-human-user
+
+**Effects:** `update-resource`, `change-principal-status`
+
+**Authority Evaluation:** `proposed_post_state`
+
+### Audit
+
+- **Event Type:** `scim_user_update`
+- **Context Fields:** actor_id
+- **Before Fields:** status
+- **After Fields:** status
+- **Atomic:** Yes
+
+**Denial Codes:** `credential_insufficient`, `forbidden`, `not_found`, `conflict`, `rate_limited`
+
+### Tests
+
+- `pkg/hub:TestSCIMEndpoints_UsersLifecycleAndOffboarding`
+
+### Exemptions
+
+- **route_guarded:** SCIM 2.0 updates use scion_scim_* bearer auth and enforce break-glass deactivation, no admin email/reactivation mutation, and last-admin lockout guards in scimserver (scope: /scim/v2/Users update/deactivate) — waives: `base_permission`
+
+---
+
+## hub.scim.users.delete
+
+**Domain:** hub
+
+**Description:** Deactivate or safe-delete a human user via SCIM 2.0 DELETE (refuses privileged/system-binding users in safe_delete mode; fail-safe suspends and revokes sessions/PATs when blocked by active agents or sole project ownership)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | DELETE | `/scim/v2/Users/{id}` |
+
+**Principals:** `system`
+
+**Credentials:** `scim_token`
+
+**Bearer:** `non_user`
+
+**Resource Resolver:** scim-human-user
+
+**Effects:** `delete-resource`, `change-principal-status`
+
+**Authority Evaluation:** `proposed_post_state`
+
+### Audit
+
+- **Event Type:** `scim_user_delete`
+- **Context Fields:** actor_id
+- **Before Fields:** role, status
+- **After Fields:** status, deleted
+- **Atomic:** Yes
+
+**Denial Codes:** `credential_insufficient`, `forbidden`, `not_found`, `conflict`, `rate_limited`
+
+### Tests
+
+- `pkg/hub:TestSCIMEndpoints_UsersLifecycleAndOffboarding`
+
+### Exemptions
+
+- **route_guarded:** SCIM 2.0 delete uses scion_scim_* bearer auth and reuses deleteUserRowCascadeModeTx with tokenDeleteBindingsCheck plus fail-safe offboarding (scope: /scim/v2/Users delete) — waives: `base_permission`
+
+---
+
+## hub.scim.groups.read
+
+**Domain:** hub
+
+**Description:** List, filter, or read SCIM-eligible explicit groups (excludes project_agents, project:*:members, and hub-members; honors excludedAttributes=members)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/scim/v2/Groups` |
+| http_route | GET | `/scim/v2/Groups/{id}` |
+
+**Principals:** `system`
+
+**Credentials:** `scim_token`
+
+**Bearer:** `non_user`
+
+**Resource Resolver:** scim-explicit-group
+
+**Effects:** `list-scoped`, `read-one`
+
+**Denial Codes:** `credential_insufficient`, `not_found`, `rate_limited`
+
+### Tests
+
+- `pkg/hub:TestSCIMEndpoints_GroupsGovernanceAndSync`
+
+### Exemptions
+
+- **route_guarded:** SCIM 2.0 group reads use scion_scim_* bearer auth and expose only SCIM-eligible explicit groups (scope: /scim/v2/Groups read) — waives: `base_permission`
+
+---
+
+## hub.scim.groups.create
+
+**Domain:** hub
+
+**Description:** Create a SCIM-managed explicit group with optional validated human members (owner_id NULL, quota-checked)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/scim/v2/Groups` |
+
+**Principals:** `system`
+
+**Credentials:** `scim_token`
+
+**Bearer:** `non_user`
+
+**Resource Resolver:** scim-explicit-group
+
+**Effects:** `create-resource`
+
+### Audit
+
+- **Event Type:** `scim_group_create`
+- **Context Fields:** actor_id
+- **After Fields:** slug, member_count, scim_managed
+- **Atomic:** Yes
+
+**Denial Codes:** `credential_insufficient`, `conflict`, `rate_limited`
+
+### Tests
+
+- `pkg/hub:TestSCIMEndpoints_GroupsGovernanceAndSync`
+
+### Exemptions
+
+- **route_guarded:** SCIM 2.0 group creation uses scion_scim_* bearer auth and enforces flat human members and group member quotas (scope: /scim/v2/Groups create) — waives: `base_permission`
+
+---
+
+## hub.scim.groups.update
+
+**Domain:** hub
+
+**Description:** Replace or patch an eligible group and its human user memberships via SCIM 2.0 (enforces ancestor-aware non-amplification closure and access-constraint TOCTOU guard, preserves agent/child-group rows and retained member roles, protects last owner)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | PUT | `/scim/v2/Groups/{id}` |
+| http_route | PATCH | `/scim/v2/Groups/{id}` |
+
+**Principals:** `system`
+
+**Credentials:** `scim_token`
+
+**Bearer:** `non_user`
+
+**Resource Resolver:** scim-explicit-group
+
+**Effects:** `update-resource`
+
+**Authority Evaluation:** `proposed_post_state`
+
+### Audit
+
+- **Event Type:** `scim_group_update`
+- **Context Fields:** actor_id
+- **After Fields:** added_count, removed_count
+- **Atomic:** Yes
+
+**Denial Codes:** `credential_insufficient`, `forbidden`, `not_found`, `conflict`, `rate_limited`
+
+### Tests
+
+- `pkg/hub:TestSCIMEndpoints_GroupsGovernanceAndSync`
+
+### Exemptions
+
+- **route_guarded:** SCIM 2.0 group sync uses scion_scim_* bearer auth and enforces ancestor-aware system-binding/access-constraint refusal and TOCTOU recheckGroupClosureTx (scope: /scim/v2/Groups update/patch) — waives: `base_permission`
+
+---
+
+## hub.scim.groups.delete
+
+**Domain:** hub
+
+**Description:** Delete a SCIM-eligible explicit group (enforces ancestor-aware non-amplification closure and access-constraint TOCTOU guard, fires group-change loss and cache invalidations)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | DELETE | `/scim/v2/Groups/{id}` |
+
+**Principals:** `system`
+
+**Credentials:** `scim_token`
+
+**Bearer:** `non_user`
+
+**Resource Resolver:** scim-explicit-group
+
+**Effects:** `delete-resource`
+
+**Authority Evaluation:** `proposed_post_state`
+
+### Audit
+
+- **Event Type:** `scim_group_delete`
+- **Context Fields:** actor_id
+- **Before Fields:** slug, member_count
+- **Atomic:** Yes
+
+**Denial Codes:** `credential_insufficient`, `forbidden`, `not_found`, `conflict`, `rate_limited`
+
+### Tests
+
+- `pkg/hub:TestSCIMEndpoints_GroupsGovernanceAndSync`
+
+### Exemptions
+
+- **route_guarded:** SCIM 2.0 group delete uses scion_scim_* bearer auth and enforces ancestor-aware system-binding/access-constraint refusal and TOCTOU recheckGroupClosureTx (scope: /scim/v2/Groups delete) — waives: `base_permission`
 
 ---
 

@@ -493,3 +493,83 @@ func TestUserUpdated_AdvancesOnEveryWrite(t *testing.T) {
 	require.NotNil(t, got.Updated)
 	assert.True(t, got.Updated.After(prev), "updated %v must be after %v", *got.Updated, prev)
 }
+
+func TestLockGroupRow_FoundAndNotFound(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+
+	grp := &store.Group{
+		ID:        uuid.NewString(),
+		Name:      "Lock Target",
+		Slug:      "lock-target",
+		GroupType: store.GroupTypeExplicit,
+	}
+	require.NoError(t, cs.CreateGroup(ctx, grp))
+
+	err := cs.WithTx(ctx, func(tx store.Store) error {
+		return tx.LockGroupRow(ctx, grp.ID)
+	})
+	require.NoError(t, err)
+
+	err = cs.WithTx(ctx, func(tx store.Store) error {
+		return tx.LockGroupRow(ctx, uuid.NewString())
+	})
+	assert.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestListUsers_DeterministicIDTieBreakerAndSkipTotalCount(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+
+	// Create 3 users with identical Created timestamps and known lexicographic UUID order.
+	ts := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	ids := []string{
+		"00000000-0000-4000-8000-000000000003",
+		"00000000-0000-4000-8000-000000000001",
+		"00000000-0000-4000-8000-000000000002",
+	}
+	for i, id := range ids {
+		require.NoError(t, cs.CreateUser(ctx, &store.User{
+			ID:          id,
+			Email:       "tie-" + id[len(id)-1:] + "@example.com",
+			DisplayName: "Same Name",
+			Role:        store.UserRoleMember,
+			Status:      store.UserStatusActive,
+			Created:     ts,
+		}), "create user %d", i)
+	}
+
+	// SkipTotalCount=true omits total count (0) while preserving deterministic ByID order across pages.
+	page1, err := cs.ListUsers(ctx, store.UserFilter{}, store.ListOptions{
+		Limit:          2,
+		SkipTotalCount: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 0, page1.TotalCount)
+	require.Len(t, page1.Items, 2)
+	require.NotEmpty(t, page1.NextCursor)
+
+	page2, err := cs.ListUsers(ctx, store.UserFilter{}, store.ListOptions{
+		Limit:          2,
+		Cursor:         page1.NextCursor,
+		SkipTotalCount: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 0, page2.TotalCount)
+	require.Len(t, page2.Items, 1)
+	assert.Empty(t, page2.NextCursor)
+
+	gotOrder := []string{page1.Items[0].ID, page1.Items[1].ID, page2.Items[0].ID}
+	assert.Equal(t, []string{
+		"00000000-0000-4000-8000-000000000001",
+		"00000000-0000-4000-8000-000000000002",
+		"00000000-0000-4000-8000-000000000003",
+	}, gotOrder, "identical timestamps must break ties deterministically by ascending ID")
+
+	// SkipTotalCount=false still populates TotalCount.
+	withTotal, err := cs.ListUsers(ctx, store.UserFilter{}, store.ListOptions{Limit: 1})
+	require.NoError(t, err)
+	assert.Equal(t, 3, withTotal.TotalCount)
+}

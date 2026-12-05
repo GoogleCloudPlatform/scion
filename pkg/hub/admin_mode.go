@@ -19,12 +19,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/scim"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -109,6 +111,18 @@ func adminModeMiddleware(state *MaintenanceState) func(http.Handler) http.Handle
 				return
 			}
 
+			// SCIM 2.0 endpoints must return RFC 7644 application/scim+json
+			// 503 with Retry-After during maintenance mode so IdP provisioning
+			// engines back off and retry.
+			if isSCIMPath(r.URL.Path) {
+				w.Header().Set("Retry-After", strconv.Itoa(shutdownRetryAfterSeconds))
+				scim.WriteError(w, &scim.ProtocolError{
+					Status: http.StatusServiceUnavailable,
+					Detail: state.Message(),
+				})
+				return
+			}
+
 			// Allow unauthenticated public settings GET so /login JS boot, Vite
 			// dev, and CLI auth login can read branding during maintenance mode.
 			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/settings/public" {
@@ -156,9 +170,9 @@ func isMaintenanceBypassRoute(path string) bool {
 	if !ok {
 		return false
 	}
-	// Allow Hub API routes through — they have their own admin mode
-	// middleware via the Hub's applyMiddleware chain.
-	if strings.HasPrefix(raw, "/api/v1/") {
+	// Allow Hub API and SCIM 2.0 routes through — they have their own admin
+	// mode middleware via the Hub's applyMiddleware chain.
+	if strings.HasPrefix(raw, "/api/v1/") || raw == "/scim/v2" || strings.HasPrefix(raw, "/scim/v2/") {
 		return true
 	}
 	if strings.Contains(decoded, "\\") || cleanStaticPath(decoded) != decoded {

@@ -52,6 +52,7 @@ const (
 	AuthTypeFederation                = principal.AuthTypeFederation
 	AuthTypeJWT                       = principal.AuthTypeJWT
 	AuthTypeProxy                     = principal.AuthTypeProxy
+	AuthTypeSCIM                      = principal.AuthTypeSCIM
 	AuthTypeSignedURL                 = principal.AuthTypeSignedURL
 	AuthTypeUAT                       = principal.AuthTypeUAT
 	BoundaryKindHub                   = principal.BoundaryKindHub

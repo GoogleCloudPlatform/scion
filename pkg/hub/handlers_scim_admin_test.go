@@ -130,29 +130,26 @@ func TestSCIMAdminAPI_ConfigAndRBAC(t *testing.T) {
 	var cfgResp SCIMConfigResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &cfgResp))
 	assert.False(t, cfgResp.Enabled)
-	assert.Equal(t, "member", cfgResp.DefaultRole)
 	assert.Equal(t, 10, cfgResp.MaxTokens)
 	assert.Equal(t, 365, cfgResp.TokenMaxExpiryDays)
 	assert.Equal(t, 120, cfgResp.RateLimitPerMinute)
-	assert.Equal(t, "safe_delete", cfgResp.DeleteMode)
+	assert.Equal(t, "deactivate", cfgResp.DeleteMode)
 
 	// 2. PUT valid update + verify atomic MutationAuditRecord + auditevent.
 	rec = doSCIMAdminReq(t, srv, http.MethodPut, "/api/v1/admin/scim/config", map[string]any{
 		"enabled":               true,
-		"default_role":          "viewer",
 		"max_tokens":            5,
 		"token_max_expiry_days": 180,
 		"rate_limit_per_minute": 300,
-		"delete_mode":           "deactivate",
+		"delete_mode":           "safe_delete",
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &cfgResp))
 	assert.True(t, cfgResp.Enabled)
-	assert.Equal(t, "viewer", cfgResp.DefaultRole)
 	assert.Equal(t, 5, cfgResp.MaxTokens)
 	assert.Equal(t, 180, cfgResp.TokenMaxExpiryDays)
 	assert.Equal(t, 300, cfgResp.RateLimitPerMinute)
-	assert.Equal(t, "deactivate", cfgResp.DeleteMode)
+	assert.Equal(t, "safe_delete", cfgResp.DeleteMode)
 
 	audits, _, err := s.ListMutationAudits(context.Background(), store.MutationAuditFilter{
 		MutationType: scimAuditTypeConfigUpdate,
@@ -175,8 +172,7 @@ func TestSCIMAdminAPI_ConfigAndRBAC(t *testing.T) {
 	// server-config routes refuse the scim section outright:
 	// TestSCIMServerConfig_GenericPathRefused).
 	invalid := []map[string]any{
-		{"default_role": "admin"},
-		{"default_role": "Member"},
+		{"default_role": "viewer"},
 		{"max_tokens": 0},
 		{"max_tokens": 51},
 		{"token_max_expiry_days": 0},
@@ -185,7 +181,6 @@ func TestSCIMAdminAPI_ConfigAndRBAC(t *testing.T) {
 		{"rate_limit_per_minute": 10001},
 		{"delete_mode": "hard_delete"},
 		// Empty strings are explicitly rejected.
-		{"default_role": ""},
 		{"delete_mode": ""},
 	}
 	for _, bad := range invalid {
@@ -200,14 +195,13 @@ func TestSCIMAdminAPI_ConfigAndRBAC(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &cfgResp))
 	assert.Equal(t, 7, cfgResp.MaxTokens)
-	assert.Equal(t, "viewer", cfgResp.DefaultRole, "unsent default_role must be preserved")
 	assert.True(t, cfgResp.Enabled, "unsent enabled must be preserved")
 	assert.Equal(t, 180, cfgResp.TokenMaxExpiryDays, "unsent token_max_expiry_days must be preserved")
 	assert.Equal(t, 300, cfgResp.RateLimitPerMinute, "unsent rate_limit_per_minute must be preserved")
-	assert.Equal(t, "deactivate", cfgResp.DeleteMode, "unsent delete_mode must be preserved")
+	assert.Equal(t, "safe_delete", cfgResp.DeleteMode, "unsent delete_mode must be preserved")
 	stored, err := s.GetHubSetting(context.Background(), "scim")
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"enabled":true,"default_role":"viewer","max_tokens":7,"token_max_expiry_days":180,"rate_limit_per_minute":300,"delete_mode":"deactivate"}`, string(stored.Value))
+	assert.JSONEq(t, `{"enabled":true,"max_tokens":7,"token_max_expiry_days":180,"rate_limit_per_minute":300,"delete_mode":"safe_delete"}`, string(stored.Value))
 
 	// 5. Hub-admin (NOT super-admin) is denied 403 on ALL 6 routes.
 	hubAdmin := hubConfigTokenUser(t, s, "scim-rbac-hubadmin", store.SystemRoleHubAdmin)
@@ -462,7 +456,7 @@ func TestSCIMServerConfig_GenericPathRefused(t *testing.T) {
 	ctx := context.Background()
 
 	rec := doSCIMAdminReq(t, srv, http.MethodPut, "/api/v1/admin/scim/config", map[string]any{
-		"enabled": true, "default_role": "viewer", "max_tokens": 7,
+		"enabled": true, "max_tokens": 7,
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	stored, err := s.GetHubSetting(ctx, opsettings.SCIMSectionName)
@@ -477,7 +471,7 @@ func TestSCIMServerConfig_GenericPathRefused(t *testing.T) {
 		assert.Contains(t, rec.Body.String(), "PUT /api/v1/admin/scim/config", what)
 	}
 	for _, body := range []string{
-		`{"server":{"scim":{"max_tokens":50,"default_role":"member"}}}`,
+		`{"server":{"scim":{"max_tokens":50,"delete_mode":"safe_delete"}}}`,
 		`{"server":{"scim":null}}`,
 		`{"Server":{"SCIM":{"enabled":false}}}`,
 		`{"server.scim.enabled":false}`,
@@ -664,7 +658,6 @@ func TestSCIMAdminAPI_EffectiveConfigFailSafe(t *testing.T) {
 	bootK := koanf.New(".")
 	require.NoError(t, bootK.Load(confmap.Provider(map[string]any{
 		"server.scim.enabled":               true,
-		"server.scim.default_role":          "admin",
 		"server.scim.max_tokens":            500,
 		"server.scim.token_max_expiry_days": -1,
 		"server.scim.rate_limit_per_minute": 99999,
@@ -681,20 +674,20 @@ func TestSCIMAdminAPI_EffectiveConfigFailSafe(t *testing.T) {
 	var got SCIMConfigResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 	assert.Equal(t, SCIMConfigResponse{
-		Enabled: true, DefaultRole: "member", MaxTokens: 50, TokenMaxExpiryDays: 1, RateLimitPerMinute: 10000, DeleteMode: "safe_delete",
+		Enabled: true, MaxTokens: 50, TokenMaxExpiryDays: 1, RateLimitPerMinute: 10000, DeleteMode: "deactivate",
 	}, got)
 
 	rec = doSCIMAdminReq(t, srv, http.MethodPut, "/api/v1/admin/scim/config", map[string]any{"enabled": false})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	stored, err := s.GetHubSetting(ctx, opsettings.SCIMSectionName)
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"enabled":false,"default_role":"member","max_tokens":50,"token_max_expiry_days":1,"rate_limit_per_minute":10000,"delete_mode":"safe_delete"}`,
-		string(stored.Value), "the save builds on the fail-safe values: admin is never stored")
+	assert.JSONEq(t, `{"enabled":false,"max_tokens":50,"token_max_expiry_days":1,"rate_limit_per_minute":10000,"delete_mode":"deactivate"}`,
+		string(stored.Value), "the save builds on the fail-safe values: purge is never stored")
 	recs, _, err := s.ListMutationAudits(ctx, store.MutationAuditFilter{MutationType: scimAuditTypeConfigUpdate, Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, recs, 1)
-	assert.Contains(t, recs[0].BeforeSummary, `"default_role":"member"`)
-	assert.NotContains(t, recs[0].BeforeSummary, "admin")
+	assert.Contains(t, recs[0].BeforeSummary, `"delete_mode":"deactivate"`)
+	assert.NotContains(t, recs[0].BeforeSummary, "purge")
 
 	t.Run("explicit_zero_bootstrap_consistent_between_get_and_put", func(t *testing.T) {
 		zSrv, zStore := testServer(t)
@@ -715,11 +708,10 @@ func TestSCIMAdminAPI_EffectiveConfigFailSafe(t *testing.T) {
 
 		wantBefore := SCIMConfigResponse{
 			Enabled:            false,
-			DefaultRole:        "member",
 			MaxTokens:          1,
 			TokenMaxExpiryDays: 1,
 			RateLimitPerMinute: 1,
-			DeleteMode:         "safe_delete",
+			DeleteMode:         "deactivate",
 		}
 		getRec := doSCIMAdminReq(t, zSrv, http.MethodGet, "/api/v1/admin/scim/config", nil)
 		require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
@@ -737,13 +729,13 @@ func TestSCIMAdminAPI_EffectiveConfigFailSafe(t *testing.T) {
 
 		zStored, err := zStore.GetHubSetting(ctx, opsettings.SCIMSectionName)
 		require.NoError(t, err)
-		assert.JSONEq(t, `{"enabled":true,"default_role":"member","max_tokens":1,"token_max_expiry_days":1,"rate_limit_per_minute":1,"delete_mode":"safe_delete"}`,
+		assert.JSONEq(t, `{"enabled":true,"max_tokens":1,"token_max_expiry_days":1,"rate_limit_per_minute":1,"delete_mode":"deactivate"}`,
 			string(zStored.Value))
 
 		zAudits, _, err := zStore.ListMutationAudits(ctx, store.MutationAuditFilter{MutationType: scimAuditTypeConfigUpdate, Limit: 10})
 		require.NoError(t, err)
 		require.Len(t, zAudits, 1)
-		assert.JSONEq(t, `{"enabled":false,"default_role":"member","max_tokens":1,"token_max_expiry_days":1,"rate_limit_per_minute":1,"delete_mode":"safe_delete"}`,
+		assert.JSONEq(t, `{"enabled":false,"max_tokens":1,"token_max_expiry_days":1,"rate_limit_per_minute":1,"delete_mode":"deactivate"}`,
 			zAudits[0].BeforeSummary)
 	})
 }

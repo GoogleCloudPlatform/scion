@@ -69,6 +69,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/maintenance"
 	hubpricing "github.com/GoogleCloudPlatform/scion/pkg/hub/pricing"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/scimserver"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trajectoryrepair"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
@@ -881,7 +882,6 @@ type JiraServerConfig struct {
 // scim_tokens table.
 type SCIMServerConfig struct {
 	Enabled            bool
-	DefaultRole        string
 	MaxTokens          int
 	TokenMaxExpiryDays int
 	RateLimitPerMinute int
@@ -3397,6 +3397,16 @@ type Server struct {
 	jiraOrphanGraceWindow       time.Duration
 	// scimNowFn overrides time.Now for SCIM token timestamps (test seam).
 	scimNowFn func() time.Time
+	// scimHandlers serves the /scim/v2/* provisioning endpoints (pkg/hub/scimserver).
+	scimHandlers *scimserver.SCIMHandlers
+	// scimRateLimiter enforces per-IP auth-failure and per-token RPM budgets
+	// on /scim/v2/* routes.
+	scimRateLimiter *scimRateLimiter
+	// proxyUserCache caches verified proxy-auth email -> UserIdentity lookups
+	// and is invalidated across replicas over s.events on suspend/delete/rename.
+	proxyUserCache   *ProxyUserCache
+	proxyCacheBindMu sync.Mutex
+	proxyCacheUnbind func()
 	// githubAppIdentity caches GET /app metadata, subscribed events, and
 	// permissions for GitHub App trigger readiness and mention detection
 	// (github_app_identity.go).
@@ -4758,7 +4768,9 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	// (.design/agent-delegation.md §16.1).
 	srv.registerAgentDelegationLifecycleHooks()
 
-	// Wire the proxy user provisioner (wraps provisionUser with 60s cache)
+	// Wire the proxy user provisioner (wraps provisionUser with server-owned
+	// ProxyUserCache invalidated across replicas over s.events).
+	srv.proxyUserCache = NewProxyUserCache()
 	if cfg.ProxyAuth != nil {
 		srv.authConfig.ProxyUserProvisioner = MakeProxyUserProvisioner(srv)
 	}
@@ -4872,6 +4884,9 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	srv.authConfig.ExternalBearerLimiter = srv.externalBearerRateLimiter
 	srv.githubAppSetupRateLimiter = newGitHubAppSetupRateLimiter(cfg.TrustedProxies)
 	srv.sshKeyScanRateLimiter = newSSHKeyScanRateLimiter()
+	srv.scimRateLimiter = newSCIMRateLimiter(cfg.TrustedProxies, srv.scimNow)
+	srv.authConfig.SCIMAuth = newServerSCIMAuthConfig(srv, srv.scimRateLimiter)
+	srv.scimHandlers = scimserver.NewSCIMHandlers(scimDeps{srv})
 
 	srv.cspReportLimiter = newCSPReportLimiter(cfg.TrustedProxies)
 
@@ -6529,6 +6544,7 @@ func (s *Server) SetEventPublisher(ep EventPublisher) {
 	s.bindConduitAuthzEvents()
 	s.bindConduitBrokerRevokeEvents()
 	s.bindConduitGrantKeyEvents()
+	s.bindProxyUserCacheInvalidationEvents()
 }
 
 // SetCommandBus sets the inter-node dispatch signal bus. Nil is safe (treated
@@ -8617,6 +8633,10 @@ func (s *Server) StartBackgroundServices(ctx context.Context) {
 	if s.sshKeyScanRateLimiter != nil {
 		s.sshKeyScanRateLimiter.StartCleanup(ctx)
 	}
+	if s.scimRateLimiter != nil {
+		s.scimRateLimiter.StartCleanup(ctx)
+	}
+	s.bindProxyUserCacheInvalidationEvents()
 	if s.cspReportLimiter != nil {
 		s.cspReportLimiter.StartCleanup(ctx)
 	}
@@ -8972,6 +8992,7 @@ func (s *Server) CleanupBackgroundResources(ctx context.Context) error {
 		// interrupted and its temporary file removed before the process exits.
 		s.stopStoredTimestampCheck()
 		s.stopGitHubAppIdentityInit()
+		s.unbindProxyUserCacheInvalidationEvents()
 
 		// Likewise for an auto-suspend in flight; the cancelled ctx above
 		// already stops new ones from starting.
@@ -9649,6 +9670,28 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/admin/scim/tokens", s.guarded("POST /api/v1/admin/scim/tokens", s.requireExperiment(experiments.SCIMProvisioning, s.handleCreateSCIMToken)))
 	s.mux.HandleFunc("POST /api/v1/admin/scim/tokens/{id}/revoke", s.guarded("POST /api/v1/admin/scim/tokens/{id}/revoke", s.requireExperiment(experiments.SCIMProvisioning, s.handleRevokeSCIMToken)))
 	s.mux.HandleFunc("DELETE /api/v1/admin/scim/tokens/{id}", s.guarded("DELETE /api/v1/admin/scim/tokens/{id}", s.requireExperiment(experiments.SCIMProvisioning, s.handleDeleteSCIMToken)))
+
+	// SCIM 2.0 provisioning protocol surface (/scim/v2/*; GoogleCloudPlatform/scion#6159).
+	// Authenticated exclusively by UnifiedAuthMiddleware Step 0 (scion_scim_*
+	// bearer tokens) + RouteSCIM defense-in-depth guard; 404 when disabled.
+	scimH := s.scimArea()
+	s.mux.HandleFunc("GET /scim/v2/ServiceProviderConfig", s.guarded("GET /scim/v2/ServiceProviderConfig", scimH.HandleServiceProviderConfig))
+	s.mux.HandleFunc("GET /scim/v2/ResourceTypes", s.guarded("GET /scim/v2/ResourceTypes", scimH.HandleListResourceTypes))
+	s.mux.HandleFunc("GET /scim/v2/ResourceTypes/{id}", s.guarded("GET /scim/v2/ResourceTypes/{id}", scimH.HandleGetResourceType))
+	s.mux.HandleFunc("GET /scim/v2/Schemas", s.guarded("GET /scim/v2/Schemas", scimH.HandleListSchemas))
+	s.mux.HandleFunc("GET /scim/v2/Schemas/{id}", s.guarded("GET /scim/v2/Schemas/{id}", scimH.HandleGetSchema))
+	s.mux.HandleFunc("GET /scim/v2/Users", s.guarded("GET /scim/v2/Users", scimH.HandleListUsers))
+	s.mux.HandleFunc("POST /scim/v2/Users", s.guarded("POST /scim/v2/Users", scimH.HandleCreateUser))
+	s.mux.HandleFunc("GET /scim/v2/Users/{id}", s.guarded("GET /scim/v2/Users/{id}", scimH.HandleGetUser))
+	s.mux.HandleFunc("PUT /scim/v2/Users/{id}", s.guarded("PUT /scim/v2/Users/{id}", scimH.HandleReplaceUser))
+	s.mux.HandleFunc("PATCH /scim/v2/Users/{id}", s.guarded("PATCH /scim/v2/Users/{id}", scimH.HandlePatchUser))
+	s.mux.HandleFunc("DELETE /scim/v2/Users/{id}", s.guarded("DELETE /scim/v2/Users/{id}", scimH.HandleDeleteUser))
+	s.mux.HandleFunc("GET /scim/v2/Groups", s.guarded("GET /scim/v2/Groups", scimH.HandleListGroups))
+	s.mux.HandleFunc("POST /scim/v2/Groups", s.guarded("POST /scim/v2/Groups", scimH.HandleCreateGroup))
+	s.mux.HandleFunc("GET /scim/v2/Groups/{id}", s.guarded("GET /scim/v2/Groups/{id}", scimH.HandleGetGroup))
+	s.mux.HandleFunc("PUT /scim/v2/Groups/{id}", s.guarded("PUT /scim/v2/Groups/{id}", scimH.HandleReplaceGroup))
+	s.mux.HandleFunc("PATCH /scim/v2/Groups/{id}", s.guarded("PATCH /scim/v2/Groups/{id}", scimH.HandlePatchGroup))
+	s.mux.HandleFunc("DELETE /scim/v2/Groups/{id}", s.guarded("DELETE /scim/v2/Groups/{id}", scimH.HandleDeleteGroup))
 
 	// Hub test identities (ptone/scion#4240). Always registered; each
 	// handler returns 404 unless --test-mode is member or above.

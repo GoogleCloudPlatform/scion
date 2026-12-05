@@ -247,7 +247,6 @@ var layer1RoundTripExempt = map[string]string{
 	// scim: server-config refuses the section (rejectSCIMSettingsWrite).
 	"server.scim":                       scimRoundTripExemption,
 	"server.scim.enabled":               scimRoundTripExemption,
-	"server.scim.default_role":          scimRoundTripExemption,
 	"server.scim.max_tokens":            scimRoundTripExemption,
 	"server.scim.token_max_expiry_days": scimRoundTripExemption,
 	"server.scim.rate_limit_per_minute": scimRoundTripExemption,

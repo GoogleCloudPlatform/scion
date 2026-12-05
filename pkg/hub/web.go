@@ -1321,6 +1321,12 @@ func (ws *WebServer) MountHubAPI(hubHandler http.Handler, hubShutdown func(conte
 	// (hub + web on the same port). Without this, the SPA catch-all "/"
 	// intercepts /.well-known/ requests and returns HTML instead of JSON.
 	ws.mux.Handle("/.well-known/", hubHandler)
+	// Forward SCIM 2.0 provisioning endpoints (both bare /scim/v2 and
+	// /scim/v2/*) directly to the Hub handler without sessionToBearerMiddleware
+	// or gzip compression so RFC 7644 application/scim+json traffic stays
+	// strictly isolated from web sessions.
+	ws.mux.Handle("/scim/v2", hubHandler)
+	ws.mux.Handle("/scim/v2/", hubHandler)
 	// Forward /readyz to the hub handler so readiness checks work via the
 	// public URL. The hub mux already has handleReadyz registered, and
 	// /readyz is in isHealthEndpoint() so auth middleware allows it through.
@@ -3524,9 +3530,10 @@ func isPublicRoute(path string) bool {
 	if !ok {
 		return false
 	}
-	if strings.HasPrefix(raw, "/api/v1/") {
-		// Hub API routes have their own auth (UnifiedAuth middleware).
-		// Let them pass through the Web session auth layer untouched.
+	if strings.HasPrefix(raw, "/api/v1/") || raw == "/scim/v2" || strings.HasPrefix(raw, "/scim/v2/") {
+		// Hub API and SCIM 2.0 routes have their own auth (UnifiedAuth
+		// middleware). Let them pass through the Web session auth layer
+		// untouched.
 		return true
 	}
 	if strings.Contains(decoded, "\\") || cleanStaticPath(decoded) != decoded {
@@ -3809,6 +3816,12 @@ func (ws *WebServer) devAuthMiddleware(next http.Handler) http.Handler {
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Never inspect or mutate web/dev/test-identity session cookies on
+		// SCIM 2.0 paths; they are authenticated solely by serveSCIMAuth.
+		if isSCIMPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		session, err := ws.sessionStore.Get(r, webSessionName)
 		if err != nil {
 			// Session decode error — create fresh session

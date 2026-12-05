@@ -1851,7 +1851,6 @@ type JiraConfig struct {
 // SCIMConfig holds non-secret configuration for the Hub's SCIM 2.0 provisioning surface.
 type SCIMConfig struct {
 	Enabled            bool   `json:"enabled,omitempty" yaml:"enabled,omitempty" koanf:"enabled"`
-	DefaultRole        string `json:"defaultRole,omitempty" yaml:"defaultRole,omitempty" koanf:"defaultRole"`
 	MaxTokens          int    `json:"maxTokens,omitempty" yaml:"maxTokens,omitempty" koanf:"maxTokens"`
 	TokenMaxExpiryDays int    `json:"tokenMaxExpiryDays,omitempty" yaml:"tokenMaxExpiryDays,omitempty" koanf:"tokenMaxExpiryDays"`
 	RateLimitPerMinute int    `json:"rateLimitPerMinute,omitempty" yaml:"rateLimitPerMinute,omitempty" koanf:"rateLimitPerMinute"`

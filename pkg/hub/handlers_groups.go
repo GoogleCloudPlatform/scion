@@ -704,6 +704,18 @@ func (s *Server) updateGroup(w http.ResponseWriter, r *http.Request, id string) 
 		return
 	}
 
+	if s.isSCIMProvisioningEnabled() && group.SCIMManaged {
+		nameChanged := req.Name != "" && req.Name != group.Name
+		descChanged := req.Description != "" && req.Description != group.Description
+		ownerChanged := req.OwnerID != "" && req.OwnerID != group.OwnerID
+		if nameChanged || descChanged || ownerChanged {
+			writeError(w, http.StatusConflict, ErrCodeConflict,
+				"group is managed by SCIM and cannot be modified locally; update it in your identity provider",
+				map[string]interface{}{"reason": "scim_managed"})
+			return
+		}
+	}
+
 	// A project members group carries no owner (ptone/scion#2599): the
 	// owner relationship would grant group.* outside the project's role
 	// bindings. Reject setting one, even by a hub admin. Both the stored
@@ -831,6 +843,12 @@ func (s *Server) deleteGroup(w http.ResponseWriter, r *http.Request, id string) 
 
 	if group.GroupType == store.GroupTypeProjectAgents {
 		BadRequest(w, "project_agents groups are system-managed and cannot be deleted via API")
+		return
+	}
+	if s.isSCIMProvisioningEnabled() && group.SCIMManaged {
+		writeError(w, http.StatusConflict, ErrCodeConflict,
+			"group is managed by SCIM and cannot be deleted locally; delete it in your identity provider",
+			map[string]interface{}{"reason": "scim_managed"})
 		return
 	}
 
@@ -995,6 +1013,13 @@ func (s *Server) addGroupMember(w http.ResponseWriter, r *http.Request, group *s
 	// (ActionAddMember was already checked before reading the body).
 	grant, ok := s.authorizeGroupMemberGrant(w, r, group, req.Role, req.MemberType, req.MemberID, true)
 	if !ok {
+		return
+	}
+
+	if s.isSCIMProvisioningEnabled() && group.SCIMManaged && req.MemberType == store.GroupMemberTypeUser {
+		writeError(w, http.StatusConflict, ErrCodeConflict,
+			"human user memberships on a SCIM-managed group are controlled by your identity provider",
+			map[string]interface{}{"reason": "scim_managed"})
 		return
 	}
 
@@ -1462,6 +1487,13 @@ func (s *Server) removeGroupMember(w http.ResponseWriter, r *http.Request, group
 	// AccessConstraint, removing a member silently relaxes that constraint.
 	// Session only, and requires access_constraint.admin permission.
 	if !s.requireConstraintAdminForGroup(w, r, group.ID) {
+		return
+	}
+
+	if s.isSCIMProvisioningEnabled() && group.SCIMManaged && memberType == store.GroupMemberTypeUser {
+		writeError(w, http.StatusConflict, ErrCodeConflict,
+			"human user memberships on a SCIM-managed group are controlled by your identity provider",
+			map[string]interface{}{"reason": "scim_managed"})
 		return
 	}
 

@@ -131,7 +131,7 @@ func TestBuildSCIMEvent_ValidAndInvalidContracts(t *testing.T) {
 		Action:        SCIMActionConfigUpdate,
 		Principal:     &IdentityRef{Kind: IdentityUser, ID: "admin-1"},
 		ResourceID:    "scim",
-		ChangedFields: []string{"enabled", "default_role"},
+		ChangedFields: []string{"enabled", "delete_mode"},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, PhaseCommit, cu.Phase)

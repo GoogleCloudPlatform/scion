@@ -248,7 +248,6 @@ type Layer1Snapshot struct {
 
 	// SCIM 2.0 provisioning (non-secret fields only)
 	SCIMEnabled            bool
-	SCIMDefaultRole        string
 	SCIMMaxTokens          int
 	SCIMTokenMaxExpiryDays int
 	SCIMRateLimitPerMinute int
@@ -1633,7 +1632,6 @@ func buildSnapshotFromKoanf(k *koanf.Koanf) Layer1Snapshot {
 		v := k.Bool("server.scim.enabled")
 		scimSettings.Enabled = &v
 	}
-	scimSettings.DefaultRole = k.String("server.scim.default_role")
 	if k.Exists("server.scim.max_tokens") {
 		v := k.Int("server.scim.max_tokens")
 		scimSettings.MaxTokens = &v
@@ -1649,7 +1647,6 @@ func buildSnapshotFromKoanf(k *koanf.Koanf) Layer1Snapshot {
 	scimSettings.DeleteMode = k.String("server.scim.delete_mode")
 	scimEff := scimSettings.Effective()
 	snap.SCIMEnabled = scimEff.Enabled
-	snap.SCIMDefaultRole = scimEff.DefaultRole
 	snap.SCIMMaxTokens = scimEff.MaxTokens
 	snap.SCIMTokenMaxExpiryDays = scimEff.TokenMaxExpiryDays
 	snap.SCIMRateLimitPerMinute = scimEff.RateLimitPerMinute
@@ -1789,7 +1786,6 @@ func BuildLayer1SnapshotFromFile(gc *config.GlobalConfig) Layer1Snapshot {
 
 	// SCIM 2.0 provisioning (non-secret)
 	snap.SCIMEnabled = gc.SCIM.Enabled
-	snap.SCIMDefaultRole = gc.SCIM.DefaultRole
 	snap.SCIMMaxTokens = gc.SCIM.MaxTokens
 	snap.SCIMTokenMaxExpiryDays = gc.SCIM.TokenMaxExpiryDays
 	snap.SCIMRateLimitPerMinute = gc.SCIM.RateLimitPerMinute
@@ -2309,7 +2305,6 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 	// SCIM 2.0 provisioning config: live-reloaded without restart.
 	scimNext := SCIMServerConfig{
 		Enabled:            snap.SCIMEnabled,
-		DefaultRole:        snap.SCIMDefaultRole,
 		MaxTokens:          snap.SCIMMaxTokens,
 		TokenMaxExpiryDays: snap.SCIMTokenMaxExpiryDays,
 		RateLimitPerMinute: snap.SCIMRateLimitPerMinute,

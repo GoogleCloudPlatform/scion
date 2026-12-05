@@ -209,7 +209,6 @@ var koanfPathToJSONField = map[string]map[string]string{
 	},
 	SCIMSectionName: {
 		"server.scim.enabled":               "enabled",
-		"server.scim.default_role":          "default_role",
 		"server.scim.max_tokens":            "max_tokens",
 		"server.scim.token_max_expiry_days": "token_max_expiry_days",
 		"server.scim.rate_limit_per_minute": "rate_limit_per_minute",
@@ -312,7 +311,6 @@ var jsonFieldToKoanfPaths = map[string]map[string]string{
 	},
 	SCIMSectionName: {
 		"enabled":               "server.scim.enabled",
-		"default_role":          "server.scim.default_role",
 		"max_tokens":            "server.scim.max_tokens",
 		"token_max_expiry_days": "server.scim.token_max_expiry_days",
 		"rate_limit_per_minute": "server.scim.rate_limit_per_minute",

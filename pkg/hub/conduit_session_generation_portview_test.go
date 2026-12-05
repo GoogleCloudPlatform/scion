@@ -286,6 +286,7 @@ var authTypeValues = map[string]string{
 	"AuthTypeAgent": AuthTypeAgent, "AuthTypeBroker": AuthTypeBroker, "AuthTypeProxy": AuthTypeProxy,
 	"AuthTypeFederation": AuthTypeFederation, "AuthTypeSignedURL": AuthTypeSignedURL,
 	"AuthTypeExternalBearer": AuthTypeExternalBearer, "AuthTypeAgentDelegation": AuthTypeAgentDelegation,
+	"AuthTypeSCIM": AuthTypeSCIM,
 }
 
 // Fails if the capture moves out of proxyToAgentPort into one caller, or if
