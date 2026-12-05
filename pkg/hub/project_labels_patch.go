@@ -115,18 +115,6 @@ func validateDefaultBranchLabel(projectLabels map[string]string) *projectLabelVa
 	return nil
 }
 
-func checkPrintableASCIIAndLen(s string, maxLen int) error {
-	if len(s) > maxLen {
-		return fmt.Errorf("exceeds maximum length of %d characters", maxLen)
-	}
-	for i, c := range s {
-		if c < 0x20 || c > 0x7E {
-			return fmt.Errorf("contains non-printable ASCII character at position %d", i)
-		}
-	}
-	return nil
-}
-
 // mergeProjectPatchLabels applies RFC 7396 merge semantics to project labels:
 //   - nil patch: stored labels are returned unchanged (cloned if non-nil).
 //   - omitted key: kept from stored.
@@ -207,9 +195,9 @@ func mergeProjectPatchLabels(stored map[string]string, patch map[string]*string)
 
 		case store.LabelSourceURL:
 			if !storedHas || val != storedVal {
-				if err := checkPrintableASCIIAndLen(val, maxProjectURLLabelLen); err != nil {
+				if len(val) > maxProjectURLLabelLen {
 					return nil, &projectLabelValidationError{
-						message: fmt.Sprintf("Invalid %s label: %v", store.LabelSourceURL, err),
+						message: fmt.Sprintf("Invalid %s label: exceeds maximum length of %d characters", store.LabelSourceURL, maxProjectURLLabelLen),
 						details: map[string]interface{}{"field": "labels." + store.LabelSourceURL},
 					}
 				}

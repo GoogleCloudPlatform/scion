@@ -386,13 +386,17 @@ func TestUpdateProject_LabelsValidation(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	})
 
-	t.Run("non-printable ASCII in source-url rejected", func(t *testing.T) {
+	t.Run("non-printable ASCII in source-url stripped by sanitizer", func(t *testing.T) {
 		srv, s := testServer(t)
 		p := newLabelPatchTestProject(t, s, nil)
 		rec := doRequest(t, srv, http.MethodPatch, "/api/v1/projects/"+p.ID, map[string]any{
 			"labels": map[string]any{store.LabelSourceURL: "https://github.com/org/repo\x00evil"},
 		})
-		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		got, err := s.GetProject(context.Background(), p.ID)
+		require.NoError(t, err)
+		_, exists := got.Labels[store.LabelSourceURL]
+		assert.False(t, exists, "non-printable source-url must be stripped by sanitizer")
 	})
 }
 
