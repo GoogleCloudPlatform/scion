@@ -195,4 +195,24 @@ func TestStart_MigratedLocalProjectClonePerAgentPermitsOwnWorkspace(t *testing.T
 		assert.DirExists(t, wantWS)
 		assert.Empty(t, extractWorkspaceFromVolumes(cfg.Volumes), "stale /workspace volume must not be mounted")
 	})
+
+	t.Run("explicit workspace override with clone-per-agent keeps explicit workspace", func(t *testing.T) {
+		// When an explicit workspace is passed alongside clone-per-agent,
+		// GetAgent must honor persisted.ExplicitWorkspace and must not
+		// recreate <agentDir>/workspace.
+		explicitDir := filepath.Join(oldSharedWS, "explicit-sub")
+		mustMkdirAll(t, explicitDir)
+		agentDir := filepath.Join(projCfgDir, "agents", "wm-local-explicit")
+		mustMkdirAll(t, filepath.Join(agentDir, "home"))
+		require.NoError(t, os.WriteFile(filepath.Join(agentDir, "scion-agent.json"), []byte(`{"explicit_workspace":true}`+"\n"), 0o644))
+
+		ctx := contextWithClonePerAgentWorkspace(context.Background(), api.StartOptions{
+			GitClone: &api.GitCloneConfig{URL: "https://example.com/repo.git", Branch: "main"},
+			Env:      map[string]string{"SCION_WORKSPACE_MODE": "clone-per-agent"},
+		})
+		_, _, gotWS, _, err := GetAgent(ctx, "wm-local-explicit", "", "", "shell", projCfgDir, "", "", "", explicitDir)
+		require.NoError(t, err)
+		assert.Empty(t, gotWS, "GetAgent must skip per-agent workspace recovery when an explicit workspace is passed")
+		assert.NoDirExists(t, filepath.Join(agentDir, "workspace"), "GetAgent must not create <agentDir>/workspace when an explicit workspace is passed")
+	})
 }
