@@ -192,6 +192,10 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 			s.markFailed(ctx, mig, CheckNotSharedWorkspace, fmt.Sprintf("project workspace mode changed to %q before move", freshProj.SharingMode()))
 			return
 		}
+		if freshProj.GitRemote != "" {
+			s.markFailed(ctx, mig, CheckGitSharedUnsupported, "project git_remote was set before move; migrating git shared-workspace projects is not yet supported")
+			return
+		}
 		for _, sd := range freshProj.SharedDirs {
 			if sd.Name == mig.PreserveAs {
 				s.markFailed(ctx, mig, CheckPreserveDirConflict, fmt.Sprintf("shared directory %q is already declared on this project", mig.PreserveAs))
