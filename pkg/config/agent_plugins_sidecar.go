@@ -19,12 +19,12 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"os"
 	"path"
 	"path/filepath"
 	"sync"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"gopkg.in/yaml.v3"
 )
 
@@ -149,7 +149,18 @@ func invalidAgentPluginsSidecar(err error, where string) api.CapabilityField {
 // degrades to support "no" (see applyAgentPluginsSidecar).
 func ApplyAgentPluginsSidecarDir(entry *HarnessConfigEntry, dir string) {
 	p := filepath.Join(dir, AgentPluginsSidecarFile)
-	data, err := os.ReadFile(p)
+	d, err := scionfs.Open(dir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		c := invalidAgentPluginsSidecar(fmt.Errorf("invalid %s: %w", AgentPluginsSidecarFile, err), p)
+		entry.AgentPluginsSidecar = &c
+		return
+	}
+	defer func() { _ = d.Close() }()
+
+	data, err := d.ReadFile(AgentPluginsSidecarFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}
