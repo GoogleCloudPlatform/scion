@@ -112,6 +112,9 @@ func openLaunchMarkersDir(dir string, create bool) (*scionfs.Dir, error) {
 	}
 	parent := filepath.Dir(cleanDir)
 	base := filepath.Base(cleanDir)
+	if create && filepath.Base(parent) == config.DotScion {
+		return scionfs.OpenCreate(filepath.Dir(parent), path.Join(config.DotScion, base), 0o755, opts)
+	}
 	pDir, err := scionfs.Open(parent, opts)
 	if err != nil {
 		return nil, err
