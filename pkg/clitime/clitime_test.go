@@ -2,6 +2,7 @@ package clitime
 
 import (
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -201,4 +202,89 @@ func TestAgo(t *testing.T) {
 	if got := Relative(base.Add(5 * time.Second)); got != "in <1m" {
 		t.Errorf("Relative(now+5s) = %q, want in <1m (only Ago clamps)", got)
 	}
+}
+
+func TestSetLocalZone(t *testing.T) {
+	tokyo := mustLoad(t, "Asia/Tokyo")
+	ny := mustLoad(t, "America/New_York")
+
+	SetZone(nil)
+	t.Cleanup(func() { SetZone(nil) })
+	restoreTokyo := SetLocalZone(tokyo)
+	t.Cleanup(restoreTokyo)
+
+	if loc, err := ResolveZone("", false); err != nil || loc != tokyo {
+		t.Fatalf("ResolveZone(\"\", false) = %v, %v; want Asia/Tokyo", loc, err)
+	}
+	if got := Zone(); got != tokyo {
+		t.Fatalf("Zone() = %v, want Asia/Tokyo", got)
+	}
+	if got, want := Format(instant, Minute), "2026-10-03 14:04 JST"; got != want {
+		t.Fatalf("Format() = %q, want %q", got, want)
+	}
+
+	// Explicit --tz/--utc and SetZone still take precedence over SetLocalZone.
+	if loc, err := ResolveZone("", true); err != nil || loc != time.UTC {
+		t.Fatalf("ResolveZone(\"\", true) = %v, %v; want UTC", loc, err)
+	}
+	if loc, err := ResolveZone("America/New_York", false); err != nil || loc.String() != ny.String() {
+		t.Fatalf("ResolveZone(America/New_York, false) = %v, %v; want America/New_York", loc, err)
+	}
+	SetZone(ny)
+	if got := Zone(); got != ny {
+		t.Fatalf("Zone() with explicit SetZone = %v, want America/New_York", got)
+	}
+	SetZone(nil)
+
+	// Nested SetLocalZone restores the outer override, then time.Local.
+	restoreNY := SetLocalZone(ny)
+	t.Cleanup(restoreNY)
+	if got := Zone(); got != ny {
+		t.Fatalf("Zone() in nested SetLocalZone = %v, want America/New_York", got)
+	}
+	restoreNY()
+	if got := Zone(); got != tokyo {
+		t.Fatalf("Zone() after inner restore = %v, want Asia/Tokyo", got)
+	}
+	restoreTokyo()
+	if got := Zone(); got != time.Local {
+		t.Fatalf("Zone() after outer restore = %v, want time.Local", got)
+	}
+	if loc, err := ResolveZone("", false); err != nil || loc != time.Local {
+		t.Fatalf("ResolveZone(\"\", false) after restore = %v, %v; want time.Local", loc, err)
+	}
+}
+
+func TestSetLocalZoneConcurrent(t *testing.T) {
+	tokyo := mustLoad(t, "Asia/Tokyo")
+	ny := mustLoad(t, "America/New_York")
+	t.Cleanup(func() {
+		SetLocalZone(nil)
+		SetZone(nil)
+	})
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(2)
+		go func(i int) {
+			defer wg.Done()
+			loc := tokyo
+			if i%2 == 1 {
+				loc = ny
+			}
+			for j := 0; j < 200; j++ {
+				restore := SetLocalZone(loc)
+				restore()
+			}
+		}(i)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				_, _ = ResolveZone("", false)
+				_ = Zone()
+				_ = Format(instant, Full)
+			}
+		}()
+	}
+	wg.Wait()
 }
