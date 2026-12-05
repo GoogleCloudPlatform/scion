@@ -717,7 +717,6 @@ func TestWorkspaceMigration_EntryPoint_ReconcileDispatches(t *testing.T) {
 			Step:          store.WorkspaceMigrationStateMoving,
 		}
 		require.NoError(t, rawStore.CreateProjectWorkspaceMigration(context.Background(), mig))
-		require.NoError(t, rawStore.AcquireProjectWorkspaceMigrationClaim(context.Background(), proj.ID, mig.ID, time.Now().UTC().Add(5*time.Minute)))
 
 		_, err := srv.execDispatchRestart(context.Background(), store.BrokerDispatch{
 			ID:      tid("disp-restart-claimed"),
@@ -763,7 +762,6 @@ func TestWorkspaceMigration_EntryPoint_ReconcileDispatches(t *testing.T) {
 			Step:          store.WorkspaceMigrationStateMoving,
 		}
 		require.NoError(t, rawStore.CreateProjectWorkspaceMigration(context.Background(), mig))
-		require.NoError(t, rawStore.AcquireProjectWorkspaceMigrationClaim(context.Background(), proj.ID, mig.ID, time.Now().UTC().Add(5*time.Minute)))
 
 		_, err := srv.execDispatchCreate(context.Background(), store.BrokerDispatch{
 			ID:      tid("disp-create-claimed"),
