@@ -4225,6 +4225,7 @@ export class ScionChatSpaceRail extends LitElement {
       this.spaces = this.spaces.map((s) =>
         s.projectId === projectId ? { ...s, unreadCount: 0, hasUnreadMention: false } : s
       );
+      chatUnread.scheduleRefresh();
     } catch {
       // Non-critical
     }
