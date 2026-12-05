@@ -30,9 +30,8 @@ import (
 // ErrMigrationIncomplete reports a secret-backend migration run that left
 // at least one secret not verified in Secret Manager: a row whose stored
 // value could not be decoded, read, written, read back, or switched because
-// the row changed concurrently (or disabling an uncommitted Secret Manager
-// version failed). Such a row keeps its current database state so a later
-// run can retry (or an operator can re-set it if version rollback failed).
+// the row changed or was deleted concurrently. Such a row keeps its current
+// database state so a later run can retry or an operator can re-set it.
 var ErrMigrationIncomplete = errors.New("secret migration incomplete")
 
 // MigrationReport counts the outcome of MigrateLocalToGCP. It holds counts
@@ -63,8 +62,8 @@ type MigrationReport struct {
 	// that looks like a local at-rest envelope but does not open under the
 	// local key.
 	Unverified int `json:"unverified"`
-	// Failed counts rows whose stored value could not be read or whose
-	// Secret Manager write failed.
+	// Failed counts rows whose stored value could not be read, whose Secret
+	// Manager write failed, or whose metadata switch failed.
 	Failed int  `json:"failed"`
 	DryRun bool `json:"dryRun"`
 }
@@ -73,15 +72,24 @@ type MigrationReport struct {
 func (r MigrationReport) incomplete() int { return r.DecodeFailed + r.Unverified + r.Failed }
 
 // MigrateLocalToGCP moves secrets whose value is stored in the Hub database
-// into Secret Manager. Each row's version and reference are recorded when
-// listed. Each row without a Secret Manager reference is read in its stored
-// at-rest form, decoded through the local backend's decode path
+// into Secret Manager. Each row's ID, version, reference, and secret type are
+// recorded when listed. Each row without a Secret Manager reference is read in
+// its stored at-rest form, decoded through the local backend's decode path
 // (DecodeStoredValue) with cipher c, and written with
 // GCPBackend.SetVerifiedIfMatches, which replaces the row's local payload
 // with the reference (keeping the local backup for internal secrets) only
 // after reading the value back from Secret Manager, matching it, and
-// verifying via compare-and-set that the row's version and reference have
-// not changed since it was listed.
+// verifying via compare-and-set that the row's ID, version, reference, and
+// secret type have not changed since it was listed.
+//
+// Run MigrateLocalToGCP while the Hub is quiet: because GCP Secret Manager has
+// no conditional add-version and /versions/latest always resolves to the most
+// recently created version, a live rotation between the read and the external
+// write can leave a stale value as the latest Secret Manager version even
+// though the database row is never overwritten. When the conditional switch
+// misses, the row is counted as unverified, the run returns
+// ErrMigrationIncomplete, and the log instructs the operator to re-set the
+// secret.
 //
 // A row that already references Secret Manager is checked, so a run made
 // before this check existed cannot leave a broken value behind: its Secret
@@ -260,7 +268,7 @@ func checkRefRow(ctx context.Context, st store.SecretStore, c *ValueCipher, gcp 
 		report.Repaired++
 		return
 	}
-	if writeVerified(ctx, gcp, s, decoded, "the row is left as it was and the previous Secret Manager version is kept one version back", logger, report) {
+	if writeVerified(ctx, gcp, s, decoded, "the database row is left as it was", logger, report) {
 		logf(logger, "  REPAIRED  %s (scope: %s/%s, type: %s) - the decoded value replaced a local at-rest envelope; verified\n", s.Key, s.Scope, s.ScopeID, s.SecretType)
 		report.Repaired++
 	}
@@ -274,13 +282,11 @@ func parsesAsEnvelope(stored string) bool {
 }
 
 // writeVerified writes value for row s with GCPBackend.SetVerifiedIfMatches,
-// switching the row only if its SecretRef and Version still match the values
-// captured when the row was listed. On failure or a missed CAS it logs the row
-// (never the value or the error text), counts it as unverified or failed, and
-// returns false; the row is left as it was. A failed read-back comes after a
-// Secret Manager version was added, so its line ends with unverifiedKept, a
-// fixed text saying what was kept; a failed write added no version, so its
-// line says only that the row is left as it was.
+// switching the row only if its ID, SecretRef, Version, and SecretType still
+// match the values captured when the row was listed. On failure or a missed
+// CAS it logs the row (never the value, reference, version name, or raw error
+// text), counts it as unverified or failed, and returns false; the database
+// row is left as it was.
 func writeVerified(ctx context.Context, gcp *GCPBackend, s store.Secret, value, unverifiedKept string, logger io.Writer, report *MigrationReport) bool {
 	input := &SetSecretInput{
 		Name:          s.Key,
@@ -295,16 +301,16 @@ func writeVerified(ctx context.Context, gcp *GCPBackend, s store.Secret, value, 
 		CreatedBy:     s.CreatedBy,
 		UpdatedBy:     s.UpdatedBy,
 	}
-	applied, err := gcp.SetVerifiedIfMatches(ctx, input, s.SecretRef, s.Version)
+	applied, err := gcp.SetVerifiedIfMatches(ctx, input, store.SecretRefCondition{
+		ID:         s.ID,
+		Ref:        s.SecretRef,
+		Version:    s.Version,
+		SecretType: s.SecretType,
+	})
 	if err != nil {
 		if errors.Is(err, ErrSecretVerify) {
 			logf(logger, "  UNVERIFIED  %s (scope: %s/%s) - the Secret Manager read-back did not confirm the value; %s\n", s.Key, s.Scope, s.ScopeID, unverifiedKept)
 			report.Unverified++
-			return false
-		}
-		if errors.Is(err, errSecretVersionDisable) {
-			logf(logger, "  ERROR  %s (scope: %s/%s) - the row changed before the switch and disabling the Secret Manager version just added failed (%s); re-set this secret so latest holds the newer value\n", s.Key, s.Scope, s.ScopeID, grpcStatusCode(err))
-			report.Failed++
 			return false
 		}
 		if errors.Is(err, errSecretMetadataStore) {
@@ -317,7 +323,7 @@ func writeVerified(ctx context.Context, gcp *GCPBackend, s store.Secret, value, 
 		return false
 	}
 	if !applied {
-		logf(logger, "  UNVERIFIED  %s (scope: %s/%s) - the row changed before the switch; the newer row is kept and the Secret Manager version just added was disabled\n", s.Key, s.Scope, s.ScopeID)
+		logf(logger, "  UNVERIFIED  %s (scope: %s/%s) - the row changed or was deleted before the switch; the database row was not overwritten, but a live rotation between the read and the external write can leave a stale value as the latest Secret Manager version; re-set this secret\n", s.Key, s.Scope, s.ScopeID)
 		report.Unverified++
 		return false
 	}

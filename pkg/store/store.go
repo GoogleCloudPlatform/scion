@@ -3314,33 +3314,31 @@ type SecretStore interface {
 
 	// UpdateSecretRefIfMatches conditionally updates only the SecretRef column,
 	// applying the change and incrementing Version only if the row's current
-	// SecretRef equals expectedRef AND its current Version equals
-	// expectedVersion. Returns applied=false (no error) if the row doesn't
-	// exist or either check fails — e.g. a concurrent Set() raced ahead and
-	// updated the value and the ref, or an old binary rewrote the value
-	// through a ref string that happens to read back unchanged (Version
-	// still increments on every write, so the version check catches that
-	// same-ref case the ref check alone would miss — ptone/scion#2152
-	// round-4 review finding 1). Every other column is left untouched, so
-	// callers that only need to repoint the ref (such as GCP SM
-	// name-migration tooling) never clobber a concurrent metadata edit the
-	// way a GetSecret-then-UpdateSecret read-modify-write would
-	// (ptone/scion#2152 round-2 review finding 11). The write is fenced
-	// (see SecretEncryptionStore): under a policy, clearing the ref of a
-	// row with an empty value returns ErrEncryptionPolicyMismatch.
-	UpdateSecretRefIfMatches(ctx context.Context, key, scope, scopeID, expectedRef string, expectedVersion int, newRef string) (applied bool, err error)
+	// ID, SecretRef, Version, and SecretType all match expected. Returns
+	// applied=false (no error) if the row doesn't exist or any field fails to
+	// match — e.g. a concurrent Set() raced ahead and updated the value/ref,
+	// an old binary rewrote the value through the same ref string (Version
+	// bumped), or a delete-and-recreate replaced the row with a new ID at the
+	// same (SecretRef, Version). Returns ErrInvalidInput if expected.ID is not
+	// a valid UUID. Every other column is left untouched, so callers that only
+	// need to repoint the ref never clobber a concurrent metadata edit the way
+	// a GetSecret-then-UpdateSecret read-modify-write would (ptone/scion#2152
+	// round-2 review finding 11). The write is fenced (see
+	// SecretEncryptionStore): under a policy, clearing the ref of a row with
+	// an empty value returns ErrEncryptionPolicyMismatch.
+	UpdateSecretRefIfMatches(ctx context.Context, key, scope, scopeID string, expected SecretRefCondition, newRef string) (applied bool, err error)
 
 	// UpdateSecretRefAndClearValueIfMatches is UpdateSecretRefIfMatches that
 	// also clears EncryptedValue to "" in the same atomic compare-and-set
 	// transaction. Used by secret-backend migration when switching a
 	// non-internal secret from local storage to an external reference so that
-	// the local copy is dropped only if the row still matches expectedRef and
-	// expectedVersion, leaving all other columns untouched. Internal secrets
-	// keep their local backup and use UpdateSecretRefIfMatches instead.
-	// Fenced under SecretEncryptionStore: under a policy, an empty newRef
-	// returns ErrEncryptionPolicyMismatch because the row would hold neither
-	// a value nor a ref.
-	UpdateSecretRefAndClearValueIfMatches(ctx context.Context, key, scope, scopeID, expectedRef string, expectedVersion int, newRef string) (applied bool, err error)
+	// the local copy is dropped only if the row still matches expected (ID,
+	// SecretRef, Version, and SecretType), leaving all other columns untouched.
+	// Internal secrets keep their local backup and use UpdateSecretRefIfMatches
+	// instead. Fenced under SecretEncryptionStore: under a policy, an empty
+	// newRef returns ErrEncryptionPolicyMismatch because the row would hold
+	// neither a value nor a ref.
+	UpdateSecretRefAndClearValueIfMatches(ctx context.Context, key, scope, scopeID string, expected SecretRefCondition, newRef string) (applied bool, err error)
 
 	// UpdateSecretValueIfVersion conditionally replaces only the
 	// EncryptedValue column, applying the change and incrementing Version
@@ -3461,6 +3459,18 @@ type SecretEncryptionStore interface {
 	// expectedState; applied=false otherwise. A verified record never
 	// keeps plaintext admission.
 	UpdateEncryptionMigration(ctx context.Context, m *EncryptionMigration, expectedState EncryptionMigrationState) (applied bool, err error)
+}
+
+// SecretRefCondition specifies the expected row identity and state for a
+// conditional SecretRef compare-and-set. All four fields must match the
+// current row: ID (a valid UUID, closing delete-and-recreate ABA where a new
+// row happens to reuse the same SecretRef and Version), Ref, Version, and
+// SecretType.
+type SecretRefCondition struct {
+	ID         string
+	Ref        string
+	Version    int
+	SecretType string
 }
 
 // SecretFilter defines criteria for filtering secrets.

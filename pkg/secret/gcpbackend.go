@@ -355,14 +355,10 @@ var ErrSecretVerify = errors.New("secret manager read-back did not confirm the w
 // metadata-update failure distinctly from a Secret Manager write failure.
 var errSecretMetadataStore = errors.New("failed to store secret metadata")
 
-// errSecretVersionDisable marks a failure to disable the Secret Manager
-// version added by SetVerifiedIfMatches after a missed conditional switch.
-var errSecretVersionDisable = errors.New("failed to disable added secret manager version")
-
 // SetVerifiedIfMatches writes input.Value to Secret Manager, confirms it by
 // reading /versions/latest back in constant time, and then switches the Hub
-// metadata row only if the row's current SecretRef equals expectedRef AND its
-// current Version equals expectedVersion.
+// metadata row only if the row's current ID, SecretRef, Version, and
+// SecretType all match expected.
 //
 // For SecretTypeInternal rows the local backup ciphertext is kept
 // (UpdateSecretRefIfMatches); for all other secret types the local payload is
@@ -370,98 +366,59 @@ var errSecretVersionDisable = errors.New("failed to disable added secret manager
 // (UpdateSecretRefAndClearValueIfMatches). Every other column on the row is
 // left untouched.
 //
-// When the conditional switch does not apply (!applied, because a concurrent
-// write or delete moved the row), SetVerifiedIfMatches disables the Secret
-// Manager version it just added so /versions/latest resolves back to the
-// newest enabled version (for example a concurrent GCPBackend.Set rotation, or
-// no enabled version after a concurrent Delete). If disabling that version
-// fails or the client cannot disable versions, it returns an error wrapping
-// errSecretVersionDisable so the caller surfaces the failure instead of
-// treating the rollback as clean.
+// Because real GCP Secret Manager has no conditional add-version and
+// /versions/latest always resolves to the most recently created version
+// regardless of state (disabling or destroying a version breaks reads with
+// FAILED_PRECONDITION rather than falling back), SetVerifiedIfMatches does not
+// attempt to disable the version it added when the DB CAS misses. Instead, it
+// returns (false, nil) so the caller leaves the database row intact, marks the
+// run incomplete, and instructs the operator to re-set the secret.
 //
-// Returns (false, ErrSecretVerify) on a read-back failure or mismatch (after
-// best-effort disabling the added version), leaving the Hub row untouched.
-// Returns (false, err) wrapping errSecretMetadataStore on a store error during
-// the switch (after best-effort disabling the added version). Returns
-// (false, nil) when the conditional switch did not apply and the added version
-// was disabled (or already gone/disabled). No error it returns carries a value.
-func (b *GCPBackend) SetVerifiedIfMatches(ctx context.Context, input *SetSecretInput, expectedRef string, expectedVersion int) (bool, error) {
-	fullName, verName, err := b.writeAndVerifySM(ctx, input)
+// Returns (false, ErrSecretVerify) on a read-back failure or mismatch, leaving
+// the Hub row untouched. Returns (false, err) wrapping errSecretMetadataStore
+// on a store error during the switch. No error it returns carries a value,
+// reference, or version name.
+func (b *GCPBackend) SetVerifiedIfMatches(ctx context.Context, input *SetSecretInput, expected store.SecretRefCondition) (bool, error) {
+	fullName, err := b.writeAndVerifySM(ctx, input)
 	if err != nil {
-		if verName != "" {
-			_ = b.disableAddedVersion(ctx, verName)
-		}
 		return false, err
 	}
 	newRef := "gcpsm:" + fullName
 	var applied bool
 	if input.SecretType == store.SecretTypeInternal {
-		applied, err = b.store.UpdateSecretRefIfMatches(ctx, input.Name, input.Scope, input.ScopeID, expectedRef, expectedVersion, newRef)
+		applied, err = b.store.UpdateSecretRefIfMatches(ctx, input.Name, input.Scope, input.ScopeID, expected, newRef)
 	} else {
-		applied, err = b.store.UpdateSecretRefAndClearValueIfMatches(ctx, input.Name, input.Scope, input.ScopeID, expectedRef, expectedVersion, newRef)
+		applied, err = b.store.UpdateSecretRefAndClearValueIfMatches(ctx, input.Name, input.Scope, input.ScopeID, expected, newRef)
 	}
 	if err != nil {
-		if verName != "" {
-			_ = b.disableAddedVersion(ctx, verName)
-		}
 		return false, fmt.Errorf("%w: %w", errSecretMetadataStore, err)
 	}
-	if !applied {
-		if dErr := b.disableAddedVersion(ctx, verName); dErr != nil {
-			return false, dErr
-		}
-		return false, nil
-	}
-	return true, nil
-}
-
-// disableAddedVersion disables verName in Secret Manager so an uncommitted
-// version added by SetVerifiedIfMatches does not remain /versions/latest.
-// NotFound and FailedPrecondition (already disabled, destroyed, or secret
-// deleted) are treated as clean rollback.
-func (b *GCPBackend) disableAddedVersion(ctx context.Context, verName string) error {
-	if verName == "" {
-		return fmt.Errorf("%w: added version name is empty", errSecretVersionDisable)
-	}
-	vm, ok := b.smClient.(smVersionManager)
-	if !ok {
-		return fmt.Errorf("%w: secret manager client does not support disabling versions", errSecretVersionDisable)
-	}
-	if _, err := vm.DisableSecretVersion(ctx, &smpb.DisableSecretVersionRequest{Name: verName}); err != nil {
-		if status.Code(err) == codes.NotFound || status.Code(err) == codes.FailedPrecondition {
-			return nil
-		}
-		return fmt.Errorf("%w: %w", errSecretVersionDisable, err)
-	}
-	return nil
+	return applied, nil
 }
 
 // writeAndVerifySM adds a Secret Manager version for input, reads the latest
-// version back, and compares it with input.Value in constant time. When
-// verification fails after AddSecretVersion succeeded, verName is still
-// returned so the caller can disable the unverified version.
-func (b *GCPBackend) writeAndVerifySM(ctx context.Context, input *SetSecretInput) (fullName, verName string, err error) {
+// version back, and compares it with input.Value in constant time.
+func (b *GCPBackend) writeAndVerifySM(ctx context.Context, input *SetSecretInput) (string, error) {
 	smName := b.gcpSecretName(input.Name, input.Scope, input.ScopeID)
-	fullName = fmt.Sprintf("projects/%s/secrets/%s", b.projectID, smName)
+	fullName := fmt.Sprintf("projects/%s/secrets/%s", b.projectID, smName)
 
 	target := input.Target
 	if target == "" {
 		target = input.Name
 	}
 
-	verName, err = b.ensureSecretAndAddVersion(ctx, smName, []byte(input.Value), buildLabels(input, target, b.resolveHubName()))
-	if err != nil {
-		return "", "", err
+	if _, err := b.ensureSecretAndAddVersion(ctx, smName, []byte(input.Value), buildLabels(input, target, b.resolveHubName())); err != nil {
+		return "", err
 	}
 	got, err := b.accessLatestVersion(ctx, smName)
 	if err != nil {
-		return "", verName, fmt.Errorf("secret %q (scope %s): reading back from Secret Manager failed (%s): %w",
+		return "", fmt.Errorf("secret %q (scope %s): reading back from Secret Manager failed (%s): %w",
 			input.Name, input.Scope, status.Code(err), ErrSecretVerify)
 	}
 	if subtle.ConstantTimeCompare([]byte(got), []byte(input.Value)) != 1 {
-		return "", verName, fmt.Errorf("secret %q (scope %s): %w", input.Name, input.Scope, ErrSecretVerify)
+		return "", fmt.Errorf("secret %q (scope %s): %w", input.Name, input.Scope, ErrSecretVerify)
 	}
-	return fullName, verName, nil
+	return fullName, nil
 }
 
 // storeRefMetadata writes the Hub metadata row for a value just stored in
@@ -1785,7 +1742,12 @@ func (b *GCPBackend) planOrRepairRefAttempt(ctx context.Context, name, scope, sc
 	// and this attempt is retried rather than repointing the ref past a
 	// change it never accounted for (ptone/scion#2152 round-4 review finding
 	// 1(b)).
-	applied, err := b.store.UpdateSecretRefIfMatches(ctx, name, scope, scopeID, rec.SecretRef, rec.Version, prefixedRef)
+	applied, err := b.store.UpdateSecretRefIfMatches(ctx, name, scope, scopeID, store.SecretRefCondition{
+		ID:         rec.ID,
+		Ref:        rec.SecretRef,
+		Version:    rec.Version,
+		SecretType: rec.SecretType,
+	}, prefixedRef)
 	if err != nil {
 		return "", false, fmt.Errorf("failed to update DB ref: %w", err)
 	}

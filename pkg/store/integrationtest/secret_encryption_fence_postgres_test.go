@@ -251,7 +251,9 @@ func TestSecretEncryptionFence_Postgres(t *testing.T) {
 
 		done := make(chan error, 1)
 		go func() {
-			applied, err := cs.UpdateSecretRefIfMatches(ctx, key, scope, scopeID, ref1, before.Version, "")
+			applied, err := cs.UpdateSecretRefIfMatches(ctx, key, scope, scopeID, store.SecretRefCondition{
+				ID: before.ID, Ref: ref1, Version: before.Version, SecretType: before.SecretType,
+			}, "")
 			if err == nil && applied {
 				err = assert.AnError
 			}
@@ -279,7 +281,9 @@ func TestSecretEncryptionFence_Postgres(t *testing.T) {
 		assert.Equal(t, before.Version, got.Version)
 
 		// Rotating to another non-empty ref still applies.
-		applied, err := cs.UpdateSecretRefIfMatches(ctx, key, scope, scopeID, ref1, before.Version, ref2)
+		applied, err := cs.UpdateSecretRefIfMatches(ctx, key, scope, scopeID, store.SecretRefCondition{
+			ID: before.ID, Ref: ref1, Version: before.Version, SecretType: before.SecretType,
+		}, ref2)
 		require.NoError(t, err)
 		assert.True(t, applied)
 		got, err = cs.GetSecret(ctx, key, scope, scopeID)
