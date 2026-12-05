@@ -203,15 +203,14 @@ func TestTriggerPresets_CompileProjectID_AuthzAndResolveFields(t *testing.T) {
 		Created:     time.Now().UTC(),
 		Updated:     time.Now().UTC(),
 	}))
-	_, err = s.UpsertJiraProjectLink(ctx, &store.JiraProjectLink{
+	require.NoError(t, s.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
 		ProjectID:        projLinkedID,
 		ServiceAccountID: asaID,
 		AccessLevel:      store.JiraAccessLevelReadWrite,
 		TriggersEnabled:  true,
 		Created:          time.Now().UTC(),
 		Updated:          time.Now().UTC(),
-	})
-	require.NoError(t, err)
+	}))
 
 	doCompileAsUser := func(u UserIdentity, body map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
@@ -362,11 +361,10 @@ func TestProjectJiraTriggerSettings_StaleMentionWarningReadOnly(t *testing.T) {
 		Created: time.Now().UTC(), Updated: time.Now().UTC(),
 	}))
 
-	_, err = s.UpsertJiraProjectLink(ctx, &store.JiraProjectLink{
+	require.NoError(t, s.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
 		ProjectID: projID, ServiceAccountID: asa1ID, AccessLevel: store.JiraAccessLevelReadWrite,
 		TriggersEnabled: true, Created: time.Now().UTC(), Updated: time.Now().UTC(),
-	})
-	require.NoError(t, err)
+	}))
 
 	// Seed a jira.asa_mentioned trigger targeting asa-old.
 	origForm := `{"preset":"jira.asa_mentioned","version":1,"fields":{"account_id":"712020:old-asa","action_kind":"dispatch_agent","subject_mode":"new"}}`
@@ -413,9 +411,10 @@ func TestProjectJiraTriggerSettings_StaleMentionWarningReadOnly(t *testing.T) {
 
 	// Reassign link to asa2 -> GET returns stale-mention warning with "recompile preset" and trigger name,
 	// and does NOT rewrite the trigger.
-	_, err = s.UpsertJiraProjectLink(ctx, &store.JiraProjectLink{
-		ProjectID: projID, ServiceAccountID: asa2ID, AccessLevel: store.JiraAccessLevelReadWrite,
-		TriggersEnabled: true, Created: time.Now().UTC(), Updated: time.Now().UTC(),
+	_, err = s.MutateJiraProjectLink(ctx, projID, store.JiraProjectLinkMutation{
+		Kind:             store.JiraLinkMutationAssign,
+		ServiceAccountID: asa2ID,
+		AccessLevel:      store.JiraAccessLevelReadWrite,
 	})
 	require.NoError(t, err)
 
