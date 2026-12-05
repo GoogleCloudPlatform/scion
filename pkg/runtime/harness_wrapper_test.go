@@ -432,3 +432,96 @@ func TestGenericHarness_ExplicitShellOptInAndExecForm(t *testing.T) {
 		}
 	})
 }
+
+// TestHarnessCmdLine_MissingBinaryOrWrapperFailsClearly verifies that a missing
+// harness binary or wrapper script fails with exit 1 and a clear error naming
+// what is missing, rather than a raw shell exit-127 crash, a bogus resume
+// fallback retry, or a silent drop into a bare shell (ptone/scion#7256).
+func TestHarnessCmdLine_MissingBinaryOrWrapperFailsClearly(t *testing.T) {
+	t.Run("missing wrapper path names missing file and exits 1", func(t *testing.T) {
+		missingPath := filepath.Join(t.TempDir(), ".scion", "harness", "agy-wrapper.sh")
+		h := &resumeStubHarness{base: []string{missingPath, "--model", "gemini-4-neon"}}
+		cmdLine, ok := harnessCmdLine(RunConfig{Harness: h}, harnessCmdLineOptions{})
+		if !ok {
+			t.Fatal("harnessCmdLine returned ok=false")
+		}
+		r := runWrapper(t, cmdLine, "")
+		if r.rc != "1" {
+			t.Errorf("exit code = %q, want 1 (not 127); output=%q", r.rc, r.output)
+		}
+		if !strings.Contains(r.output, missingPath) || !strings.Contains(r.output, "harness command not found") {
+			t.Errorf("output = %q, want clear error naming %q", r.output, missingPath)
+		}
+	})
+
+	t.Run("non-executable wrapper path names file and exits 1", func(t *testing.T) {
+		nonExecPath := filepath.Join(t.TempDir(), "agy-wrapper.sh")
+		if err := os.WriteFile(nonExecPath, []byte("#!/bin/sh\necho hi\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		h := &resumeStubHarness{base: []string{nonExecPath}}
+		cmdLine, ok := harnessCmdLine(RunConfig{Harness: h}, harnessCmdLineOptions{})
+		if !ok {
+			t.Fatal("harnessCmdLine returned ok=false")
+		}
+		r := runWrapper(t, cmdLine, "")
+		if r.rc != "1" {
+			t.Errorf("exit code = %q, want 1; output=%q", r.rc, r.output)
+		}
+		if !strings.Contains(r.output, nonExecPath) || !strings.Contains(r.output, "not executable") {
+			t.Errorf("output = %q, want not-executable error naming %q", r.output, nonExecPath)
+		}
+	})
+
+	t.Run("missing bare binary on PATH names binary and exits 1", func(t *testing.T) {
+		h := &resumeStubHarness{base: []string{"nonexistent-agy-binary-7256"}}
+		cmdLine, ok := harnessCmdLine(RunConfig{Harness: h}, harnessCmdLineOptions{})
+		if !ok {
+			t.Fatal("harnessCmdLine returned ok=false")
+		}
+		r := runWrapper(t, cmdLine, "")
+		if r.rc != "1" {
+			t.Errorf("exit code = %q, want 1 (not 127); output=%q", r.rc, r.output)
+		}
+		if !strings.Contains(r.output, "nonexistent-agy-binary-7256") || !strings.Contains(r.output, "not found on PATH") {
+			t.Errorf("output = %q, want clear error naming missing binary", r.output)
+		}
+	})
+
+	t.Run("missing binary with resume fallback does not emit bogus fresh-start notice", func(t *testing.T) {
+		missingPath := filepath.Join(t.TempDir(), "agy-wrapper.sh")
+		h := &resumeStubHarness{base: []string{missingPath}, resumeTokens: []string{"-continue"}}
+		cmdLine, ok := harnessCmdLine(RunConfig{Harness: h, Resume: true}, harnessCmdLineOptions{FreshStartOnFailedResume: true})
+		if !ok {
+			t.Fatal("harnessCmdLine returned ok=false")
+		}
+		r := runWrapper(t, cmdLine, "")
+		if r.rc != "1" {
+			t.Errorf("exit code = %q, want 1; output=%q", r.rc, r.output)
+		}
+		if !strings.Contains(r.output, missingPath) {
+			t.Errorf("output = %q, want missing path %q", r.output, missingPath)
+		}
+		if strings.Contains(r.output, resumeFallbackNotice) {
+			t.Errorf("output = %q, must not emit resume-fallback notice for missing binary", r.output)
+		}
+	})
+
+	t.Run("missing NoAuthCommand fails clearly instead of dropping into bare shell", func(t *testing.T) {
+		cmdLine, ok := harnessCmdLine(RunConfig{
+			NoAuth:        true,
+			NoAuthMessage: "Please log in",
+			NoAuthCommand: "nonexistent-agy-7256",
+		}, harnessCmdLineOptions{})
+		if !ok {
+			t.Fatal("harnessCmdLine returned ok=false")
+		}
+		r := runWrapper(t, cmdLine, "")
+		if r.rc != "1" {
+			t.Errorf("exit code = %q, want 1 (must not silently drop to bare shell); output=%q", r.rc, r.output)
+		}
+		if !strings.Contains(r.output, "nonexistent-agy-7256") || !strings.Contains(r.output, "not found on PATH") {
+			t.Errorf("output = %q, want clear error naming missing NoAuthCommand", r.output)
+		}
+	})
+}
