@@ -4980,6 +4980,8 @@ type GitHubTokenPermissions struct {
 	Metadata     string `json:"metadata,omitempty"`
 	Checks       string `json:"checks,omitempty"`
 	Actions      string `json:"actions,omitempty"`
+	// Workflows is "write" or empty: GitHub has no "read" level for it.
+	Workflows string `json:"workflows,omitempty"`
 }
 
 // GitIdentityConfig configures how agent commits are attributed.

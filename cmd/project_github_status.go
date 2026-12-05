@@ -51,6 +51,7 @@ var projectGitHubPermRows = []struct {
 	{"issues", "Issues"},
 	{"checks", "Checks"},
 	{"actions", "Actions"},
+	{"workflows", "Workflows"},
 	{"metadata", "Metadata"},
 }
 

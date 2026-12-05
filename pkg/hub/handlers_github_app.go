@@ -929,16 +929,16 @@ func (s *Server) handleProjectGitHubPermissions(w http.ResponseWriter, r *http.R
 		writeJSON(w, http.StatusOK, perms)
 
 	case http.MethodPut:
-		// Only the known fields, each "", "read" or "write", with at least one
-		// non-empty permission. Use DELETE to reset to default permissions.
+		// Only the known fields, each "", "read" or "write" (workflows only ""
+		// or "write"), with at least one non-empty permission. Use DELETE to
+		// reset to default permissions.
 		var perms store.GitHubTokenPermissions
 		if err := readJSONStrict(w, r, &perms); err != nil {
-			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "invalid request body: only contents, pull_requests, issues, metadata, checks and actions are accepted", nil)
+			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "invalid request body: only contents, pull_requests, issues, metadata, checks, actions and workflows are accepted", nil)
 			return
 		}
-		if field, ok := validateGitHubTokenPermissions(perms); !ok {
-			writeError(w, http.StatusBadRequest, ErrCodeValidationError,
-				fmt.Sprintf("%s must be \"read\", \"write\" or empty", field), nil)
+		if msg, ok := validateGitHubTokenPermissions(perms); !ok {
+			writeError(w, http.StatusBadRequest, ErrCodeValidationError, msg, nil)
 			return
 		}
 		if perms == (store.GitHubTokenPermissions{}) {
@@ -1155,6 +1155,7 @@ func comparePermissions(projectPerms *store.GitHubTokenPermissions, appPerms map
 		{"metadata", projectPerms.Metadata},
 		{"checks", projectPerms.Checks},
 		{"actions", projectPerms.Actions},
+		{"workflows", projectPerms.Workflows},
 	}
 
 	for _, check := range checks {

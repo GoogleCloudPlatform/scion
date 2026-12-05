@@ -105,7 +105,7 @@ The **Agent access** tab controls what GitHub permissions agents receive for the
 
 ### Token permissions
 
-The **Token Permissions** table shows six GitHub App repository permissions—**Contents**, **Pull requests**, **Issues**, **Checks**, **Actions**, and **Metadata**—across five columns:
+The **Token Permissions** table shows seven GitHub App repository permissions—**Contents**, **Pull requests**, **Issues**, **Checks**, **Actions**, **Workflows**, and **Metadata**—across five columns:
 
 | Column | Meaning |
 | :--- | :--- |
@@ -120,8 +120,14 @@ Two modes are available to project admins:
 - **Use defaults (capped to App grant)** (`Default`): the Hub requests `contents: write`, `pull_requests: write`, `issues: write`, and `metadata: read`, and automatically caps each permission to what the App grants (dropping permissions the App lacks and lowering `write` to `read` where the App grants only `read`).
 - **Custom**: lets you choose `none`, `read`, or `write` per permission (at least one permission must be `read` or `write`) and click **Save permissions**. Click **Reset to defaults** to return to default mode.
 
+**Workflows** is never part of the defaults, and GitHub defines it only at the `write` level, so its selector offers `none` and `write`. Agents need `workflows: write` to push a commit that creates or changes a file under `.github/workflows/`; without it, GitHub refuses the push (*"refusing to allow a GitHub App to create or update workflow … without `workflows` permission"*). The **Actions** permission covers workflow runs and artifacts and does not allow editing workflow files. Because the association's read-only proof lowers `write` to `read` and Workflows has no `read` level, a read-only association drops Workflows from the token.
+
 :::caution[Custom permissions are not capped at the App grant]
 In **Custom** mode, requesting a level higher than the **App grant** shows the warning *"The App does not grant this; tokens will fail until the App is updated."* Saving such a request causes GitHub to reject token minting and leaves the project `degraded` (`permission_denied`) until either the App's permissions are updated on GitHub or you lower the project's custom permissions.
+:::
+
+:::caution[Workflows: write lets agents change CI]
+With `workflows: write`, an agent can create or change GitHub Actions workflows, and those workflows run with the repository's secrets and the permissions of its `GITHUB_TOKEN`. Turn it on only in projects where letting agents change CI is acceptable, and keep branch protection and required reviews on the branches those workflows can reach. The Hub's GitHub App must also be granted the **Workflows** permission (see [GitHub App Setup](/scion/hosted/single-node/github-app/#step-1-register-the-github-app-on-github)).
 :::
 
 Two cap reasons can appear in the **Note** column:
@@ -139,6 +145,9 @@ scion project github permissions
 
 # Replace with a custom set (unspecified permissions become none)
 scion project github permissions set contents=write pull_requests=write issues=read metadata=read
+
+# Also let agents push changes to .github/workflows/ (workflows accepts only none or write)
+scion project github permissions set contents=write pull_requests=write issues=write metadata=read workflows=write
 
 # Return to default mode (capped to the App grant)
 scion project github permissions reset
@@ -332,7 +341,7 @@ All project GitHub operations have CLI equivalents under `scion project github` 
 | `scion project github bind [--installation <id>]` | Hub admin (human only) | Bind an active GitHub App installation to the project (auto-selects when one matches the remote owner). |
 | `scion project github unbind` | Project admin (human only) | Remove the installation association and any Hub-admin binding. |
 | `scion project github permissions` | Human or agent | Show requested, App-granted, and effective token permissions. |
-| `scion project github permissions set <key>=<level>...` | Project admin (human only) | Replace with custom token permissions (`contents`, `pull_requests`, `issues`, `metadata`, `checks`, `actions`; levels `none`, `read`, `write`). |
+| `scion project github permissions set <key>=<level>...` | Project admin (human only) | Replace with custom token permissions (`contents`, `pull_requests`, `issues`, `metadata`, `checks`, `actions`, `workflows`; levels `none`, `read`, `write`, and only `none` or `write` for `workflows`). |
 | `scion project github permissions reset` | Project admin (human only) | Reset token permissions to defaults (capped to the App grant). |
 | `scion project github repos list` | Human or agent | List configured extra read-only repositories, policy, and per-repo status. |
 | `scion project github repos add <owner/repo>...` | Per hub policy (human only) | Add one or more extra read-only repositories. |

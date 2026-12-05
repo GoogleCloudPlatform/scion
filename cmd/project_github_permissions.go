@@ -53,9 +53,14 @@ var projectGitHubPermissionsSetCmd = &cobra.Command{
 	Long: `Replace the project's GitHub App token permissions with a custom set.
 
 Each argument must have the form <key>=<level> where key is one of:
-  contents, pull_requests, issues, metadata, checks, actions
+  contents, pull_requests, issues, metadata, checks, actions, workflows
 and level is one of:
   none, read, write
+
+workflows accepts only none or write: GitHub has no read level for it. With
+workflows=write, agents can create or change GitHub Actions workflows, which
+run with the repository's secrets; the GitHub App must also be granted the
+Workflows permission.
 
 At least one permission must be set to "read" or "write". Unspecified
 permissions are omitted (none). Use 'scion project github permissions reset'
@@ -63,7 +68,8 @@ to return to defaults.
 
 Examples:
   scion project github permissions set contents=write pull_requests=write metadata=read
-  scion project github permissions set contents=read metadata=read issues=none`,
+  scion project github permissions set contents=read metadata=read issues=none
+  scion project github permissions set contents=write pull_requests=write metadata=read workflows=write`,
 	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		perms, err := parseGitHubTokenPermissionsArgs(args)
@@ -126,6 +132,9 @@ func parseGitHubTokenPermissionsArgs(args []string) (hubclient.GitHubTokenPermis
 		if normalized == "none" {
 			normalized = ""
 		}
+		if key == "workflows" && normalized != "" && normalized != "write" {
+			return hubclient.GitHubTokenPermissions{}, fmt.Errorf("invalid level %q for workflows: must be \"none\" or \"write\" (GitHub has no read level for workflows)", val)
+		}
 		if normalized != "" && normalized != "read" && normalized != "write" {
 			return hubclient.GitHubTokenPermissions{}, fmt.Errorf("invalid level %q for %s: must be \"none\", \"read\", or \"write\"", val, key)
 		}
@@ -143,8 +152,10 @@ func parseGitHubTokenPermissionsArgs(args []string) (hubclient.GitHubTokenPermis
 			perms.Checks = normalized
 		case "actions":
 			perms.Actions = normalized
+		case "workflows":
+			perms.Workflows = normalized
 		default:
-			return hubclient.GitHubTokenPermissions{}, fmt.Errorf("unknown permission %q: valid keys are contents, pull_requests, issues, metadata, checks, actions", key)
+			return hubclient.GitHubTokenPermissions{}, fmt.Errorf("unknown permission %q: valid keys are contents, pull_requests, issues, metadata, checks, actions, workflows", key)
 		}
 	}
 
