@@ -228,6 +228,10 @@ func (s *Server) handleProjectImportResources(
 				strings.Join(reasons, "; "), nil)
 			return
 		}
+		if allFailuresHaveCode(failures, ErrCodeAppManaged) {
+			writeError(w, http.StatusConflict, ErrCodeAppManaged, strings.Join(reasons, "; "), nil)
+			return
+		}
 		writeError(w, http.StatusBadRequest, "import_failed",
 			options.validationFailurePrefix+strings.Join(reasons, "; "), nil)
 		return
@@ -434,6 +438,10 @@ func (s *Server) handleResourcesImport(w http.ResponseWriter, r *http.Request) {
 		if allFailuresHaveCode(failures, ErrCodeInvalidAgentConfig) {
 			writeError(w, http.StatusUnprocessableEntity, ErrCodeInvalidAgentConfig,
 				strings.Join(reasons, "; "), nil)
+			return
+		}
+		if allFailuresHaveCode(failures, ErrCodeAppManaged) {
+			writeError(w, http.StatusConflict, ErrCodeAppManaged, strings.Join(reasons, "; "), nil)
 			return
 		}
 		writeError(w, http.StatusBadRequest, "import_failed",

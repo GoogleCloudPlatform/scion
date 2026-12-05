@@ -68,23 +68,29 @@ func NewService(st Store, stor storage.Storage, hubID string) *Service {
 	}
 }
 
-// BuildSnapshot builds and stores an immutable snapshot from a verified source
-// bundle and records its metadata row in app_snapshots.
-func (s *Service) BuildSnapshot(
+// PlanSnapshot computes the snapshot manifest, digest and summary for a
+// verified source bundle without writing to storage or the database. Call
+// PersistSnapshot on the result once the import is authorized to apply.
+func (s *Service) PlanSnapshot(bundle *projectbundle.Bundle, idx projectbundle.Index) (*appsnapshot.BuildResult, error) {
+	return appsnapshot.Build(bundle, idx)
+}
+
+// PersistSnapshot uploads the blobs and manifest of a planned snapshot and
+// records its metadata row in app_snapshots.
+func (s *Service) PersistSnapshot(
 	ctx context.Context,
 	bundle *projectbundle.Bundle,
-	idx projectbundle.Index,
+	res *appsnapshot.BuildResult,
 	sanitizedSourceURL string,
 	sourceCommit string,
-) (*appsnapshot.BuildResult, error) {
+) error {
 	if s.storage == nil {
-		return nil, fmt.Errorf("blob storage is not configured")
+		return fmt.Errorf("blob storage is not configured")
 	}
-	res, err := appsnapshot.BuildAndStore(ctx, s.storage, s.hubID, bundle, idx)
-	if err != nil {
-		return nil, err
+	if err := res.Store(ctx, s.storage, s.hubID, bundle); err != nil {
+		return err
 	}
-	_, err = s.store.EnsureAppSnapshot(ctx, &store.AppSnapshot{
+	_, err := s.store.EnsureAppSnapshot(ctx, &store.AppSnapshot{
 		Digest:       res.Digest,
 		Name:         res.Manifest.Name,
 		Version:      res.Manifest.Version,
@@ -96,9 +102,9 @@ func (s *Service) BuildSnapshot(
 		SourceCommit: sourceCommit,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("record app snapshot metadata: %w", err)
+		return fmt.Errorf("record app snapshot metadata: %w", err)
 	}
-	return res, nil
+	return nil
 }
 
 // HasMountNameCollision reports whether mountName collides with any declared

@@ -225,6 +225,8 @@ type BuildResult struct {
 	FileCount   int
 	HasBinaries bool
 	BinaryPaths []string
+
+	manifestJSON []byte
 }
 
 // BuildAndStore builds an immutable snapshot manifest from a verified source
@@ -234,6 +236,20 @@ func BuildAndStore(ctx context.Context, stor storage.Storage, hubID string, bund
 	if stor == nil {
 		return nil, fmt.Errorf("storage is nil")
 	}
+	res, err := Build(bundle, idx)
+	if err != nil {
+		return nil, err
+	}
+	if err := res.Store(ctx, stor, hubID, bundle); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// Build computes the snapshot manifest, digest and summary for a verified
+// source bundle without writing anything to storage. Call Store on the result
+// to persist the manifest and blobs.
+func Build(bundle *projectbundle.Bundle, idx projectbundle.Index) (*BuildResult, error) {
 	if bundle == nil || bundle.Manifest == nil {
 		return nil, fmt.Errorf("bundle is nil")
 	}
@@ -310,7 +326,6 @@ func BuildAndStore(ctx context.Context, stor storage.Storage, hubID string, bund
 	var (
 		totalBytes  int64
 		binaryPaths []string
-		uploaded    = make(map[string]bool, len(entries))
 	)
 
 	for _, entry := range entries {
@@ -324,57 +339,73 @@ func BuildAndStore(ctx context.Context, stor storage.Storage, hubID string, bund
 		// Sniff first 4 bytes for ELF/Mach-O detection.
 		var hdr [4]byte
 		hdrN, hdrErr := io.ReadFull(f, hdr[:])
+		_ = f.Close()
 		if hdrErr != nil && !errors.Is(hdrErr, io.EOF) && !errors.Is(hdrErr, io.ErrUnexpectedEOF) {
-			_ = f.Close()
 			return nil, fmt.Errorf("sniff header of snapshot entry %q: %w", entry.Path, hdrErr)
 		}
 		if IsBinaryHeader(hdr[:hdrN]) {
 			binaryPaths = append(binaryPaths, entry.Path)
 		}
-
-		if !uploaded[entry.SHA256] {
-			blobPath := BlobStoragePath(hubID, entry.SHA256)
-			exists, err := stor.Exists(ctx, blobPath)
-			if err != nil {
-				_ = f.Close()
-				return nil, fmt.Errorf("check blob %s: %w", entry.SHA256, err)
-			}
-			if !exists {
-				// Rewind by chaining the sniffed header bytes with the remaining file stream.
-				reader := io.MultiReader(bytes.NewReader(hdr[:hdrN]), f)
-				if _, err := stor.Upload(ctx, blobPath, reader, storage.UploadOptions{
-					ContentType: "application/octet-stream",
-				}); err != nil {
-					_ = f.Close()
-					return nil, fmt.Errorf("upload blob %s: %w", entry.SHA256, err)
-				}
-			}
-			uploaded[entry.SHA256] = true
-		}
-		_ = f.Close()
-	}
-
-	manifestPath := ManifestStoragePath(hubID, digest)
-	exists, err := stor.Exists(ctx, manifestPath)
-	if err != nil {
-		return nil, fmt.Errorf("check snapshot manifest %s: %w", digest, err)
-	}
-	if !exists {
-		if _, err := stor.Upload(ctx, manifestPath, bytes.NewReader(manifestJSON), storage.UploadOptions{
-			ContentType: "application/json",
-		}); err != nil {
-			return nil, fmt.Errorf("upload snapshot manifest %s: %w", digest, err)
-		}
 	}
 
 	return &BuildResult{
-		Manifest:    manifest,
-		Digest:      digest,
-		TotalBytes:  totalBytes,
-		FileCount:   len(entries),
-		HasBinaries: len(binaryPaths) > 0,
-		BinaryPaths: binaryPaths,
+		Manifest:     manifest,
+		Digest:       digest,
+		TotalBytes:   totalBytes,
+		FileCount:    len(entries),
+		HasBinaries:  len(binaryPaths) > 0,
+		BinaryPaths:  binaryPaths,
+		manifestJSON: manifestJSON,
 	}, nil
+}
+
+// Store uploads any missing content-addressed blobs and the manifest JSON for a
+// result produced by Build. bundle must be the bundle Build was called with.
+func (r *BuildResult) Store(ctx context.Context, stor storage.Storage, hubID string, bundle *projectbundle.Bundle) error {
+	if stor == nil {
+		return fmt.Errorf("storage is nil")
+	}
+	uploaded := make(map[string]bool, len(r.Manifest.Entries))
+	for _, entry := range r.Manifest.Entries {
+		if uploaded[entry.SHA256] {
+			continue
+		}
+		uploaded[entry.SHA256] = true
+
+		blobPath := BlobStoragePath(hubID, entry.SHA256)
+		exists, err := stor.Exists(ctx, blobPath)
+		if err != nil {
+			return fmt.Errorf("check blob %s: %w", entry.SHA256, err)
+		}
+		if exists {
+			continue
+		}
+		f, _, err := bundle.OpenFile(entry.Path)
+		if err != nil {
+			return fmt.Errorf("open snapshot entry %q: %w", entry.Path, err)
+		}
+		_, err = stor.Upload(ctx, blobPath, f, storage.UploadOptions{
+			ContentType: "application/octet-stream",
+		})
+		_ = f.Close()
+		if err != nil {
+			return fmt.Errorf("upload blob %s: %w", entry.SHA256, err)
+		}
+	}
+
+	manifestPath := ManifestStoragePath(hubID, r.Digest)
+	exists, err := stor.Exists(ctx, manifestPath)
+	if err != nil {
+		return fmt.Errorf("check snapshot manifest %s: %w", r.Digest, err)
+	}
+	if !exists {
+		if _, err := stor.Upload(ctx, manifestPath, bytes.NewReader(r.manifestJSON), storage.UploadOptions{
+			ContentType: "application/json",
+		}); err != nil {
+			return fmt.Errorf("upload snapshot manifest %s: %w", r.Digest, err)
+		}
+	}
+	return nil
 }
 
 // LoadManifest reads and verifies a snapshot manifest from stor, checking that

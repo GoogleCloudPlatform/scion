@@ -20,17 +20,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
-	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/projecttransfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
@@ -52,6 +51,25 @@ func enableAppsExperiments(t *testing.T, srv *Server) {
 		t.Fatalf("NewRegistry: %v", err)
 	}
 	srv.experiments = reg
+}
+
+// mintRecordedAgentToken signs an agent token for an unrelated project and
+// records its credential row, as the Hub does at agent start, so the token
+// authenticates.
+func mintRecordedAgentToken(t *testing.T, srv *Server, st store.Store, scopes []AgentTokenScope) string {
+	t.Helper()
+	tok, cred, err := srv.agentTokenService.SignAgentToken(AgentTokenGrant{
+		AgentID:   api.NewUUID(),
+		ProjectID: api.NewUUID(),
+		Scopes:    scopes,
+	}, "")
+	if err != nil {
+		t.Fatalf("SignAgentToken: %v", err)
+	}
+	if err := st.CreateAgentCredential(context.Background(), cred); err != nil {
+		t.Fatalf("CreateAgentCredential: %v", err)
+	}
+	return tok
 }
 
 func TestProjectApp_InstallAndGuards_P81(t *testing.T) {
@@ -107,9 +125,12 @@ templates:
 	}
 	defer func() { _ = bundle.Close() }()
 
-	snapRes, err := srv.appBindingService().BuildSnapshot(ctx, bundle, idx, "https://github.com/org/hello-app", "deadbeef")
+	snapRes, err := srv.appBindingService().PlanSnapshot(bundle, idx)
 	if err != nil {
-		t.Fatalf("BuildSnapshot: %v", err)
+		t.Fatalf("PlanSnapshot: %v", err)
+	}
+	if err := srv.appBindingService().PersistSnapshot(ctx, bundle, snapRes, "https://github.com/org/hello-app", "deadbeef"); err != nil {
+		t.Fatalf("PersistSnapshot: %v", err)
 	}
 
 	binding, err := srv.appBindingService().BindProject(ctx, &store.ProjectAppBinding{
@@ -379,14 +400,7 @@ func TestProjectApp_AuthzBeforeAppManaged(t *testing.T) {
 	}
 
 	// Create an agent token for a different project (no permission on proj).
-	agentToken, _, err := srv.agentTokenService.SignAgentToken(AgentTokenGrant{
-		AgentID:   api.NewUUID(),
-		ProjectID: api.NewUUID(),
-		Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate},
-	}, "")
-	if err != nil {
-		t.Fatalf("SignAgentToken: %v", err)
-	}
+	agentToken := mintRecordedAgentToken(t, srv, st, []AgentTokenScope{ScopeAgentStatusUpdate})
 
 	cases := []struct {
 		name   string
@@ -498,9 +512,12 @@ templates:
 		t.Fatalf("unexpected planned template: %+v", plan.Templates)
 	}
 
-	snapRes, err := srv.appBindingService().BuildSnapshot(ctx, bundle, idx, "https://github.com/org/rename-app", "cafebabe")
+	snapRes, err := srv.appBindingService().PlanSnapshot(bundle, idx)
 	if err != nil {
-		t.Fatalf("BuildSnapshot: %v", err)
+		t.Fatalf("PlanSnapshot: %v", err)
+	}
+	if err := srv.appBindingService().PersistSnapshot(ctx, bundle, snapRes, "https://github.com/org/rename-app", "cafebabe"); err != nil {
+		t.Fatalf("PersistSnapshot: %v", err)
 	}
 
 	rec := httptest.NewRecorder()
@@ -532,17 +549,37 @@ func TestProjectApp_ImportEndpointE2E(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	srv, st := testServer(t)
 	ctx := context.Background()
-	stor, err := storage.NewLocal(storage.Config{LocalPath: t.TempDir()})
+	storDir := t.TempDir()
+	stor, err := storage.NewLocal(storage.Config{LocalPath: storDir})
 	if err != nil {
 		t.Fatalf("NewLocal: %v", err)
 	}
 	srv.SetStorage(stor)
 
+	// countStored reports how many objects exist in Hub storage.
+	countStored := func() int {
+		t.Helper()
+		n := 0
+		if err := filepath.WalkDir(storDir, func(_ string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !d.IsDir() {
+				n++
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("walk storage: %v", err)
+		}
+		return n
+	}
+
 	const commitSHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const appSourceURL = "https://github.com/acme/apps/tree/v0.1.0/hello-app"
+	const templatesSourceURL = appSourceURL + "/templates"
 
 	appFiles := map[string][]byte{
-		"hello-app/scion-project.yaml": []byte(`apiVersion: scion.dev/v1alpha2
+		"scion-project.yaml": []byte(`apiVersion: scion.dev/v1alpha2
 kind: ProjectTemplateBundle
 metadata:
   name: hello-app
@@ -553,11 +590,11 @@ templates:
   - slug: app-worker
     path: templates/app-worker
 `),
-		"hello-app/templates/app-worker/scion-agent.yaml": []byte("harness: claude\n"),
-		"hello-app/bin/hello":                             []byte("#!/bin/sh\necho hello\n"),
+		"templates/app-worker/scion-agent.yaml": []byte("harness: claude\n"),
+		"bin/hello":                             []byte("#!/bin/sh\necho hello\n"),
 	}
 	collidingFiles := map[string][]byte{
-		"collide-app/scion-project.yaml": []byte(`apiVersion: scion.dev/v1alpha2
+		"scion-project.yaml": []byte(`apiVersion: scion.dev/v1alpha2
 kind: ProjectTemplateBundle
 metadata:
   name: collide-app
@@ -570,60 +607,16 @@ project:
 `),
 	}
 
-	// Serve a minimal GitHub API fake (git/ref, git/trees, and raw contents).
-	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := r.URL.Path
-		switch {
-		case strings.Contains(p, "/git/ref/"):
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"object": map[string]any{"sha": commitSHA, "type": "commit"},
-			})
-		case strings.Contains(p, "/git/trees/"):
-			all := make([]map[string]any, 0, len(appFiles)+len(collidingFiles))
-			for _, m := range []map[string][]byte{appFiles, collidingFiles} {
-				for k, v := range m {
-					mode := "100644"
-					if strings.Contains(k, "/bin/") {
-						mode = "100755"
-					}
-					all = append(all, map[string]any{
-						"path": k,
-						"mode": mode,
-						"type": "blob",
-						"size": len(v),
-						"sha":  "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-					})
-				}
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"sha":       "cccccccccccccccccccccccccccccccccccccccc",
-				"truncated": false,
-				"tree":      all,
-			})
-		default:
-			for _, m := range []map[string][]byte{appFiles, collidingFiles} {
-				for k, v := range m {
-					if strings.HasSuffix(p, "/"+k) {
-						w.WriteHeader(http.StatusOK)
-						_, _ = w.Write(v)
-						return
-					}
-				}
-			}
-			http.NotFound(w, r)
-		}
-	}))
-	defer ghSrv.Close()
-
-	ep := githubfetch.Endpoint{APIBase: ghSrv.URL, RawBase: ghSrv.URL, WebHost: ghSrv.URL, Codeload: ghSrv.URL}
-	srv.templateGitHubClient = githubfetch.New(githubfetch.Options{
-		Endpoint:   ep,
-		Doer:       &appTestGHDoer{client: ghSrv.Client()},
-		Cooldown:   githubfetch.NewCooldown(nil),
-		MaxRetries: 0,
-	})
+	fakeGH := &fakeRemoteBundleGitHub{
+		refs: map[string]string{"refs/tags/v0.1.0": commitSHA},
+		filesByPath: map[string]map[string][]byte{
+			"hello-app":   appFiles,
+			"collide-app": collidingFiles,
+			// The app's template folder, importable as plain templates.
+			"hello-app/templates": {"app-worker/scion-agent.yaml": []byte("harness: claude\n")},
+		},
+	}
+	srv.templateGitHubClient = fakeGH.client(t)
 
 	// 1. project.template_bundles on, project.applications off -> 404.
 	setExperimentOverrides(t, srv, map[string]bool{
@@ -639,18 +632,14 @@ project:
 		t.Fatalf("experiment off POST /projects/import = %d (%s), want 404", rec.Code, rec.Body.String())
 	}
 
-	// Enable both experiments.
-	enableAppsExperiments(t, srv)
+	// Enable both experiments (overrides set above take precedence over defaults).
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.ProjectTemplateBundles: true,
+		experiments.ProjectApplications:    true,
+	})
 
 	// 2. Agent identity -> 403.
-	agentToken, _, err := srv.agentTokenService.SignAgentToken(AgentTokenGrant{
-		AgentID:   api.NewUUID(),
-		ProjectID: api.NewUUID(),
-		Scopes:    []AgentTokenScope{ScopeAgentCreate},
-	}, "")
-	if err != nil {
-		t.Fatalf("SignAgentToken: %v", err)
-	}
+	agentToken := mintRecordedAgentToken(t, srv, st, []AgentTokenScope{ScopeAgentCreate})
 	agentBody, _ := json.Marshal(projecttransfer.ImportRequest{
 		DryRun:      true,
 		SourceURL:   appSourceURL,
@@ -720,6 +709,13 @@ project:
 	if plan.SnapshotDigest == "" || plan.SourceCommit != commitSHA {
 		t.Fatalf("unexpected plan digest/commit: snapshotDigest=%q sourceCommit=%q", plan.SnapshotDigest, plan.SourceCommit)
 	}
+	// A preview must not write blobs, manifests or app_snapshots rows.
+	if n := countStored(); n != 0 {
+		t.Fatalf("dry-run bind stored %d objects, want 0", n)
+	}
+	if _, err := st.GetAppSnapshot(ctx, plan.SnapshotDigest); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("dry-run bind app_snapshots lookup err = %v, want ErrNotFound", err)
+	}
 	hasExecAck := false
 	for _, ack := range plan.Acknowledgements {
 		if ack.ItemID == "application:executables" {
@@ -740,6 +736,23 @@ project:
 	})
 	if rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("missing ack POST /projects/import = %d (%s), want 422", rec.Code, rec.Body.String())
+	}
+	if n := countStored(); n != 0 {
+		t.Fatalf("refused bind stored %d objects, want 0", n)
+	}
+	if _, err := st.GetAppSnapshot(ctx, plan.SnapshotDigest); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("refused bind app_snapshots lookup err = %v, want ErrNotFound", err)
+	}
+
+	// Control: the same source imports into a plain (non-app-managed) project.
+	plainProj := &store.Project{ID: api.NewUUID(), Name: "plain-proj", Slug: "plain-proj", OwnerID: DevUserID}
+	if err := st.CreateProject(ctx, plainProj); err != nil {
+		t.Fatalf("CreateProject plain: %v", err)
+	}
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+plainProj.ID+"/import-templates",
+		ImportTemplatesRequest{SourceURL: templatesSourceURL})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("control import-templates = %d (%s), want 200", rec.Code, rec.Body.String())
 	}
 
 	// Confirm with acknowledgeExecutableContent -> 201 with appBinding and app-managed template.
@@ -768,28 +781,34 @@ project:
 	if tmpl.ManagedBy != store.ManagedByApp {
 		t.Fatalf("imported template ManagedBy = %q, want %q", tmpl.ManagedBy, store.ManagedByApp)
 	}
-}
+	if _, err := st.GetAppSnapshot(ctx, plan.SnapshotDigest); err != nil {
+		t.Fatalf("confirmed bind app_snapshots lookup: %v", err)
+	}
 
-type appTestGHDoer struct {
-	client *http.Client
-}
-
-func (d *appTestGHDoer) Open(ctx context.Context, r githubfetch.Request) (*githubfetch.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.URL, nil)
-	if err != nil {
-		return nil, err
+	// Resource import and sync must not overwrite an app-managed template.
+	appProjectID := importResp.Project.ID
+	for _, tc := range []struct {
+		name string
+		path string
+		body any
+	}{
+		{"import-templates", "/api/v1/projects/" + appProjectID + "/import-templates", ImportTemplatesRequest{SourceURL: templatesSourceURL}},
+		{"resources import", "/api/v1/resources/import", ImportResourcesRequest{
+			Kind: "template", Scope: "project", ScopeID: appProjectID, SourceURL: templatesSourceURL,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doRequest(t, srv, http.MethodPost, tc.path, tc.body)
+			if rec.Code != http.StatusConflict || !bytes.Contains(rec.Body.Bytes(), []byte(ErrCodeAppManaged)) {
+				t.Fatalf("POST %s = %d (%s), want 409 %s", tc.path, rec.Code, rec.Body.String(), ErrCodeAppManaged)
+			}
+			after, err := st.GetTemplateBySlug(ctx, "app-worker", store.TemplateScopeProject, appProjectID)
+			if err != nil {
+				t.Fatalf("GetTemplateBySlug: %v", err)
+			}
+			if after.ContentHash != tmpl.ContentHash {
+				t.Fatalf("ContentHash changed: %q -> %q", tmpl.ContentHash, after.ContentHash)
+			}
+		})
 	}
-	if r.Authorization != "" {
-		req.Header.Set("Authorization", r.Authorization)
-	}
-	for k, vals := range r.Header {
-		for _, v := range vals {
-			req.Header.Add(k, v)
-		}
-	}
-	resp, err := d.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	return &githubfetch.Response{Status: resp.StatusCode, Header: resp.Header, Body: resp.Body}, nil
 }

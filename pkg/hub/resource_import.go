@@ -571,6 +571,10 @@ func (s *Server) importResourceDirs(ctx context.Context, dirs []resourceDir, ski
 					ev.Code = ErrCodeInvalidAgentConfig
 					ev.Reason = invalidCfg.PublicMessage()
 				}
+				var appManaged *appManagedResourceError
+				if errors.As(err, &appManaged) {
+					ev.Code = ErrCodeAppManaged
+				}
 				emit(progress, ev)
 				return nil
 			}

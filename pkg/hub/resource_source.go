@@ -365,6 +365,11 @@ func (rs *ResourceStore) bootstrapSourceUpdate(
 	kind := p.Kind()
 	stor := srv.GetStorage()
 
+	if err := refuseIfAppManaged(existing); err != nil {
+		result.Failed++
+		return *result, err
+	}
+
 	if !opts.Force {
 		newHash := rs.srv.computeContentHash(toResourceFiles(cd.files))
 		if newHash == existing.ContentHash {

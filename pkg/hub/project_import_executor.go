@@ -197,6 +197,20 @@ func (s *Server) executeProjectImport(
 		return
 	}
 
+	// Persist the planned application snapshot (blobs, manifest and
+	// app_snapshots row) only now that every validation and authorization
+	// check has passed. Content-addressed objects are shared between
+	// imports, so they are not removed on rollback.
+	if appInstall != nil && appInstall.Snapshot != nil {
+		if err := s.appBindingService().PersistSnapshot(ctx, bundle, appInstall.Snapshot,
+			appInstall.SourceURL, appInstall.SourceCommit); err != nil {
+			slog.Error("project import: failed to store application snapshot", "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Failed to store application snapshot", nil)
+			return
+		}
+	}
+
 	// Quota enforcement: check and reserve max_projects_per_user before
 	// writing anything; released automatically on any rollback.
 	releaseQuota, ok := s.reserveProjectCreateQuota(ctx, w, callerID, project.ID)

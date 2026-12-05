@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/url"
@@ -374,10 +375,13 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 				map[string]interface{}{"mountName": mountName})
 			return
 		}
-		snapRes, snapErr := s.appBindingService().BuildSnapshot(ctx, bundle, sourceIdx, sanitizedURL, sourceCommit)
+		// Planning only: blobs and the app_snapshots row are written by the
+		// executor after every validation and authorization check has passed.
+		snapRes, snapErr := s.appBindingService().PlanSnapshot(bundle, sourceIdx)
 		if snapErr != nil {
+			slog.Error("project import: failed to plan application snapshot", "error", snapErr)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
-				"Failed to build application snapshot: "+snapErr.Error(), nil)
+				"Failed to build application snapshot", nil)
 			return
 		}
 		plan.SnapshotDigest = snapRes.Digest
