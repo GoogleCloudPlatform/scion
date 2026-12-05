@@ -1,0 +1,109 @@
+{
+  "eventTypes": [
+    "jira.issue.created",
+    "jira.issue.updated",
+    "jira.issue.deleted",
+    "jira.comment.created",
+    "jira.comment.updated"
+  ],
+  "attributes": [
+    {
+      "path": "event.attributes.site",
+      "description": "Jira Cloud site hostname (e.g. acme.atlassian.net)"
+    },
+    {
+      "path": "event.attributes.cloud_id",
+      "description": "Atlassian Cloud site UUID"
+    },
+    {
+      "path": "event.attributes.project_id",
+      "description": "Numeric Jira project ID"
+    },
+    {
+      "path": "event.attributes.project_key",
+      "description": "Jira project key (e.g. ENG)"
+    },
+    {
+      "path": "event.attributes.issue_id",
+      "description": "Numeric Jira issue ID"
+    },
+    {
+      "path": "event.attributes.issue_key",
+      "description": "Jira issue key (e.g. ENG-42)"
+    },
+    {
+      "path": "event.attributes.issue_type",
+      "description": "Issue type name (e.g. Bug, Task, Story)"
+    },
+    {
+      "path": "event.attributes.status",
+      "description": "Current issue status name"
+    },
+    {
+      "path": "event.attributes.status_from",
+      "description": "Previous issue status on status transition"
+    },
+    {
+      "path": "event.attributes.status_to",
+      "description": "New issue status on status transition"
+    },
+    {
+      "path": "event.attributes.priority",
+      "description": "Issue priority name"
+    },
+    {
+      "path": "event.attributes.assignee_account_id",
+      "description": "Atlassian accountId of the issue assignee"
+    },
+    {
+      "path": "event.attributes.reporter_account_id",
+      "description": "Atlassian accountId of the issue reporter"
+    },
+    {
+      "path": "event.attributes.actor_account_id",
+      "description": "Atlassian accountId of the user who triggered the event"
+    },
+    {
+      "path": "event.attributes.actor_account_type",
+      "description": "Atlassian account type of the actor"
+    },
+    {
+      "path": "event.attributes.comment_id",
+      "description": "Numeric Jira comment ID (comment events only)"
+    },
+    {
+      "path": "event.attributes.summary",
+      "description": "Issue summary text (bounded to 256 runes)"
+    },
+    {
+      "path": "event.attributes.delivery",
+      "description": "Lowercased X-Atlassian-Webhook-Identifier delivery ID"
+    },
+    {
+      "path": "event.attributes.retry",
+      "description": "Webhook retry count from X-Atlassian-Webhook-Retry"
+    }
+  ],
+  "lists": [
+    {
+      "path": "event.lists.labels",
+      "description": "Current labels on the issue"
+    },
+    {
+      "path": "event.lists.labels_added",
+      "description": "Labels added in this update"
+    },
+    {
+      "path": "event.lists.labels_removed",
+      "description": "Labels removed in this update"
+    },
+    {
+      "path": "event.lists.changed_fields",
+      "description": "Canonical field names changed in the changelog"
+    },
+    {
+      "path": "event.lists.mentions",
+      "description": "Atlassian accountIds mentioned in the comment or description"
+    }
+  ]
+}

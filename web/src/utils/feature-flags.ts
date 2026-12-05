@@ -532,6 +532,20 @@ export function jiraIntegrationEnabled(): boolean {
 }
 
 /**
+ * Jira Cloud events as triggers (hub.jira_triggers, ptone/scion#10057):
+ * gates Jira trigger authoring, source card, event columns/detail, and field
+ * palette UI surfaces. Requires `hub.triggers` and `hub.jira_integration` as
+ * well: the hub enforces all three flags server-side, while the web flag
+ * affects presentation only. Default OFF.
+ */
+export const JIRA_TRIGGERS_FLAG = 'hub.jira_triggers';
+
+/** Whether Jira Cloud trigger UI surfaces are enabled in this session. */
+export function jiraTriggersEnabled(): boolean {
+  return triggersEnabled() && jiraIntegrationEnabled() && isFeatureEnabled(JIRA_TRIGGERS_FLAG);
+}
+
+/**
  * Workload Identity setup for minted service accounts
  * (hub.k8s_workload_identity_setup, ptone/scion#3329 phase 5): shows the
  * per-target Workload Identity binding lines in the service account mint

@@ -32,6 +32,8 @@ export class ScionAdminJiraWebhook extends LitElement {
   @property({ type: Number }) configVersion = 0;
 
   @state() private loaded = false;
+  @state() private refreshing = false;
+  @state() private webhooksEnabled = false;
   @state() private webhookUrl = '';
   @state() private webhookSecretSet = false;
   @state() private previousSecretExpiresAt: string | null = null;
@@ -142,6 +144,13 @@ export class ScionAdminJiraWebhook extends LitElement {
     .meta-value {
       font-size: 0.875rem;
       color: var(--scion-text, #1e293b);
+    }
+
+    .delivery-row {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.5rem;
     }
 
     .status-message {
@@ -291,6 +300,7 @@ export class ScionAdminJiraWebhook extends LitElement {
   }
 
   private applyConfig(data: JiraConfigData): void {
+    this.webhooksEnabled = Boolean(data.webhooks_enabled);
     this.webhookUrl = data.webhook_url || '';
     this.webhookSecretSet = Boolean(data.webhook_secret_set);
     this.previousSecretExpiresAt = data.previous_secret_expires_at || null;
@@ -299,7 +309,42 @@ export class ScionAdminJiraWebhook extends LitElement {
     this.loaded = true;
   }
 
+  private renderDeliveryResultBadge(result: string) {
+    const normalized = result.trim();
+    if (!normalized) return nothing;
+    let variant: 'success' | 'warning' | 'danger' | 'neutral' | null = null;
+    let label: string | null = null;
+    switch (normalized) {
+      case 'queued':
+        variant = 'success';
+        label = normalized;
+        break;
+      case 'duplicate':
+      case 'skipped':
+      case 'ignored':
+        variant = 'neutral';
+        label = normalized;
+        break;
+      case 'unknown_installation':
+      case 'no_project':
+        variant = 'warning';
+        label = normalized;
+        break;
+      case 'error':
+        variant = 'danger';
+        label = normalized;
+        break;
+      default:
+        break;
+    }
+    if (variant && label) {
+      return html`<sl-badge variant=${variant} data-jira-last-delivery-result>${label}</sl-badge>`;
+    }
+    return html`<span class="hint" data-jira-last-delivery-result>${normalized}</span>`;
+  }
+
   async loadConfig(): Promise<void> {
+    this.refreshing = true;
     try {
       const res = await apiFetch('/api/v1/jira', { suppressAccessDeniedToast: true });
       if (res.ok) {
@@ -313,6 +358,8 @@ export class ScionAdminJiraWebhook extends LitElement {
     } catch {
       this.loaded = false;
       this.error = 'Failed to load Jira webhook configuration';
+    } finally {
+      this.refreshing = false;
     }
   }
 
@@ -435,15 +482,34 @@ export class ScionAdminJiraWebhook extends LitElement {
           <div class="section-header-left">
             <h3 class="section-title">Webhook</h3>
             ${this.loaded
-              ? this.webhookSecretSet
-                ? html`<sl-badge variant="success" data-jira-secret-status
-                    >Secret configured</sl-badge
-                  >`
-                : html`<sl-badge variant="neutral" data-jira-secret-status
-                    >No secret configured</sl-badge
-                  >`
+              ? html`
+                  ${this.webhooksEnabled
+                    ? html`<sl-badge variant="success" data-jira-webhooks-enabled-status
+                        >Webhooks enabled</sl-badge
+                      >`
+                    : html`<sl-badge variant="neutral" data-jira-webhooks-enabled-status
+                        >Webhooks disabled</sl-badge
+                      >`}
+                  ${this.webhookSecretSet
+                    ? html`<sl-badge variant="success" data-jira-secret-status
+                        >Secret configured</sl-badge
+                      >`
+                    : html`<sl-badge variant="neutral" data-jira-secret-status
+                        >No secret configured</sl-badge
+                      >`}
+                `
               : nothing}
           </div>
+          <sl-button
+            size="small"
+            variant="default"
+            ?loading=${this.refreshing}
+            data-action="refresh-webhook-status"
+            @click=${() => void this.loadConfig()}
+          >
+            <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
+            Refresh
+          </sl-button>
         </div>
 
         ${this.isReadOnly
@@ -546,9 +612,14 @@ export class ScionAdminJiraWebhook extends LitElement {
 
             <div class="meta-item">
               <span class="field-label">Last delivery</span>
-              <span class="meta-value" data-jira-last-delivery>
+              <span class="meta-value delivery-row" data-jira-last-delivery>
                 ${formattedLastDelivery
-                  ? `${formattedLastDelivery}${this.lastDeliveryResult ? ` (${this.lastDeliveryResult})` : ''}`
+                  ? html`
+                      <span>${formattedLastDelivery}</span>
+                      ${this.lastDeliveryResult
+                        ? this.renderDeliveryResultBadge(this.lastDeliveryResult)
+                        : nothing}
+                    `
                   : 'No deliveries yet'}
               </span>
             </div>

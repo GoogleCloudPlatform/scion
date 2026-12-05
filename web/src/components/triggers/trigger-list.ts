@@ -60,6 +60,7 @@ import {
   renderFormAuthoring,
   type FormAuthoringOutput,
   type ManagedRuleDetachConfig,
+  type SourceFieldPalette,
   type SourceIdMode,
 } from './source-extensions.js';
 import { createDefaultMessageAction } from './action-editor.js';
@@ -306,6 +307,58 @@ export class ScionTriggerList extends LitElement {
         color: var(--scion-text-muted);
         border-top: 1px solid var(--scion-border);
         padding-top: 0.75rem;
+      }
+
+      .field-palette {
+        border: 1px solid var(--scion-border);
+        border-radius: var(--scion-radius);
+        background: var(--scion-bg-subtle);
+      }
+
+      .field-palette::part(header) {
+        padding: 0.5rem 0.75rem;
+        font-size: 0.8125rem;
+        font-weight: 600;
+        color: var(--scion-text-muted);
+      }
+
+      .field-palette::part(content) {
+        padding: 0.5rem 0.75rem 0.75rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.625rem;
+      }
+
+      .palette-group-label {
+        font-size: 0.6875rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--scion-text-muted);
+        margin-bottom: 0.25rem;
+      }
+
+      .palette-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.375rem;
+      }
+
+      .palette-chip {
+        font-family: var(--scion-font-mono);
+        font-size: 0.75rem;
+        line-height: 1.25;
+        padding: 0.1875rem 0.5rem;
+        border-radius: var(--scion-radius-sm);
+        border: 1px solid var(--scion-border);
+        background: var(--scion-surface);
+        color: var(--scion-text);
+        cursor: pointer;
+      }
+
+      .palette-chip:hover {
+        border-color: var(--scion-primary);
+        color: var(--scion-primary);
       }
 
       .preview-slot {
@@ -607,6 +660,130 @@ export class ScionTriggerList extends LitElement {
 
   private removeTypeChip(typeVal: string): void {
     this.formTypes = this.formTypes.filter((t) => t !== typeVal);
+  }
+
+  private addPaletteEventType(eventType: string): void {
+    const val = eventType.trim();
+    if (!val || this.formTypes.includes(val)) return;
+    this.formTypes = [...this.formTypes, val];
+  }
+
+  private insertPaletteFieldPath(path: string): void {
+    const token = path.trim();
+    if (!token) return;
+    const next = this.formRules.map((r) => ({ ...r }));
+    let targetIdx = -1;
+    for (let i = next.length - 1; i >= 0; i--) {
+      const dialect = next[i].dialect;
+      if (!dialect || dialect === 'cel') {
+        targetIdx = i;
+        break;
+      }
+    }
+    if (targetIdx >= 0) {
+      const existing = next[targetIdx].expr;
+      const sep = existing.length === 0 || /\s$/.test(existing) ? '' : ' ';
+      next[targetIdx] = {
+        dialect: next[targetIdx].dialect || 'cel',
+        expr: `${existing}${sep}${token}`,
+      };
+    } else {
+      next.push({ dialect: 'cel', expr: token });
+    }
+    this.handleWhereRulesChanged(next);
+  }
+
+  /**
+   * Renders the interim provider-neutral field palette in Advanced (CEL) mode
+   * when the selected source kind declares `fieldPalette`. Chips insert text
+   * only (no validation, completion, or dialect logic).
+   */
+  private renderFieldPalette(palette: SourceFieldPalette | undefined) {
+    if (!palette) return nothing;
+    const eventTypes = palette.eventTypes ?? [];
+    const attributes = palette.attributes ?? [];
+    const lists = palette.lists ?? [];
+    if (eventTypes.length === 0 && attributes.length === 0 && lists.length === 0) {
+      return nothing;
+    }
+
+    return html`
+      <sl-details
+        class="field-palette"
+        summary="Available fields"
+        data-field-palette
+        @sl-show=${(e: Event) => e.stopPropagation()}
+        @sl-after-show=${(e: Event) => e.stopPropagation()}
+        @sl-hide=${(e: Event) => e.stopPropagation()}
+        @sl-after-hide=${(e: Event) => e.stopPropagation()}
+      >
+        ${eventTypes.length > 0
+          ? html`
+              <div data-field-palette-group="event-types">
+                <div class="palette-group-label">Event Types</div>
+                <div class="palette-chips">
+                  ${eventTypes.map(
+                    (et) => html`
+                      <button
+                        type="button"
+                        class="palette-chip"
+                        data-palette-event-type=${et}
+                        @click=${() => this.addPaletteEventType(et)}
+                      >
+                        ${et}
+                      </button>
+                    `
+                  )}
+                </div>
+              </div>
+            `
+          : nothing}
+        ${attributes.length > 0
+          ? html`
+              <div data-field-palette-group="attributes">
+                <div class="palette-group-label">Attributes</div>
+                <div class="palette-chips">
+                  ${attributes.map(
+                    (field) => html`
+                      <button
+                        type="button"
+                        class="palette-chip"
+                        title=${field.description ?? ''}
+                        data-palette-field-path=${field.path}
+                        @click=${() => this.insertPaletteFieldPath(field.path)}
+                      >
+                        ${field.path}
+                      </button>
+                    `
+                  )}
+                </div>
+              </div>
+            `
+          : nothing}
+        ${lists.length > 0
+          ? html`
+              <div data-field-palette-group="lists">
+                <div class="palette-group-label">Lists</div>
+                <div class="palette-chips">
+                  ${lists.map(
+                    (field) => html`
+                      <button
+                        type="button"
+                        class="palette-chip"
+                        title=${field.description ?? ''}
+                        data-palette-field-path=${field.path}
+                        @click=${() => this.insertPaletteFieldPath(field.path)}
+                      >
+                        ${field.path}
+                      </button>
+                    `
+                  )}
+                </div>
+              </div>
+            `
+          : nothing}
+      </sl-details>
+    `;
   }
 
   private isReadOnlyActionType(type: string | undefined): boolean {
@@ -1604,6 +1781,8 @@ export class ScionTriggerList extends LitElement {
                           this.handleWhereRulesChanged(e.detail.rules);
                         }}
                       ></scion-trigger-where-editor>
+
+                      ${this.renderFieldPalette(getSourceKind(this.formSourceKind)?.fieldPalette)}
                     `}
 
                 <div class="section-divider">${this.multiActionEnabled ? 'Actions' : 'Action'}</div>
