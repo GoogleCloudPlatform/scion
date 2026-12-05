@@ -639,13 +639,13 @@ func TestEvaluateResourceParentCeiling_UnmappedOrMismatchedDenies(t *testing.T) 
 	m, ok := ResourceParentCeilingFor("gcp_service_account.use")
 	require.True(t, ok)
 
-	d := authz.evaluateResourceParentCeiling(context.Background(), m, tid("agent"), Resource{Type: "secret", ID: tid("sa")})
+	d := authz.EvaluateResourceParentCeiling(context.Background(), m, tid("agent"), Resource{Type: "secret", ID: tid("sa")})
 	assert.False(t, d.Allowed)
 	assert.Equal(t, DenyCauseCeilingError, d.DenyCause)
 	assert.Equal(t, ParentProofKindParentPermission, d.Proof.Kind, "the deny proof names its kind, as EvaluateServiceAccountParentCeiling's do")
 
 	unknown := ResourceParentCeiling{DecisionPermission: "made.up", ParentPermission: "made.parent", ResourceType: "secret"}
-	d = authz.evaluateResourceParentCeiling(context.Background(), unknown, tid("agent"), Resource{Type: "secret", ID: tid("x")})
+	d = authz.EvaluateResourceParentCeiling(context.Background(), unknown, tid("agent"), Resource{Type: "secret", ID: tid("x")})
 	assert.False(t, d.Allowed)
 	assert.Equal(t, DenyCauseCeilingError, d.DenyCause)
 	assert.Equal(t, ParentProofKindParentPermission, d.Proof.Kind)
@@ -664,7 +664,7 @@ func TestApplyResourceParentCeiling_NonAgentIdentityDenies(t *testing.T) {
 	var typedNil *agentIdentityWrapper
 	for name, agent := range map[string]AgentIdentity{"nil": nil, "typed nil": typedNil} {
 		t.Run(name, func(t *testing.T) {
-			d := authz.applyResourceParentCeiling(context.Background(), m, agent, resource, Decision{Allowed: true})
+			d := authz.ApplyResourceParentCeiling(context.Background(), m, agent, resource, Decision{Allowed: true})
 			assert.False(t, d.Allowed)
 			assert.Equal(t, DeniedByDelegationCeiling, d.DeniedBy)
 			assert.Equal(t, DenyCauseCeilingError, d.DenyCause)

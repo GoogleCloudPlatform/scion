@@ -28,6 +28,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -295,7 +296,7 @@ func TestProgenyPair_SecretUseRequiresProgeny(t *testing.T) {
 			"fed", f.projectOwnerID, []string{f.projectOwnerID}, scopes)
 		d := decidePerm(f.authz, fed, res, ActionUse, "secret.use", false)
 		assert.False(t, d.Allowed, "reason %q", d.Reason)
-		out := f.authz.evaluateRelationshipCandidates(ctx, principalContextForIdentity(fed), res, ActionUse, "secret.use", nil, false, nil)
+		out := f.authz.EvaluateRelationshipCandidates(ctx, principalContextForIdentity(fed), res, ActionUse, "secret.use", nil, false, nil)
 		assert.Nil(t, out.Accepted())
 	})
 
@@ -359,8 +360,8 @@ func TestProgenyPair_SecretUseRequiresExecutionProjectAdmission(t *testing.T) {
 func TestProgenyPair_UseAndDeliverNotReadOnly(t *testing.T) {
 	assert.False(t, isReadOnlyOperation(ActionUse))
 	assert.False(t, isReadOnlyOperation(ActionDeliver))
-	assert.False(t, relationshipReadClassActions[string(ActionUse)])
-	assert.False(t, relationshipReadClassActions[string(ActionDeliver)])
+	assert.False(t, authz.RelationshipReadClassActions[string(ActionUse)])
+	assert.False(t, authz.RelationshipReadClassActions[string(ActionDeliver)])
 }
 
 // A valid progeny secret.use reaches the delegation ceiling, which denies a
@@ -514,14 +515,14 @@ func TestProgenyPair_EnvVarMapping(t *testing.T) {
 		assert.Equal(t, RelProgenyEnvVarRead, relationshipTypeForResource(kind), kind)
 	}
 
-	adapter, perms := f.authz.progenyAdapter("env_var")
+	adapter, perms := f.authz.ProgenyAdapter("env_var")
 	_, isStore := adapter.(storeProgenyAdapter)
 	assert.True(t, isStore)
 	assert.Equal(t, []string{"env_var.deliver"}, perms)
-	_, envvarPerms := f.authz.progenyAdapter("envvar")
+	_, envvarPerms := f.authz.ProgenyAdapter("envvar")
 	assert.Empty(t, envvarPerms, "the original env string carries no Decide permission")
 
-	src, ok, detail, err := f.authz.progenySourceFor(ctx, agent, "env_var", envID, "env_var.deliver")
+	src, ok, detail, err := f.authz.ProgenySourceFor(ctx, agent, "env_var", envID, "env_var.deliver")
 	require.NoError(t, err)
 	assert.True(t, ok, detail)
 	require.NotNil(t, src)

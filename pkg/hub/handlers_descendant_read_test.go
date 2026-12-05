@@ -210,7 +210,7 @@ func TestDescendantRead_DelegatorChecksStillApply(t *testing.T) {
 	}
 
 	var explain []DecisionStep
-	allowed, reason, err := d.srv.authzService.checkDelegationCeiling(ctx, req, permissionAgentRead, m.ID, &explain, nil)
+	allowed, reason, err := d.srv.authzService.CheckDelegationCeiling(ctx, req, permissionAgentRead, m.ID, &explain, nil)
 	require.NoError(t, err)
 	require.True(t, allowed, "control: the descendant read passes while the root is active: %q", reason)
 	assert.True(t, hasDecisionStep(explain, "delegation_ceiling_descendant_read"), "explain: %+v", explain)
@@ -222,7 +222,7 @@ func TestDescendantRead_DelegatorChecksStillApply(t *testing.T) {
 
 	var cause DenyCause
 	explain = nil
-	allowed, reason, err = d.srv.authzService.checkDelegationCeiling(ctx, req, permissionAgentRead, m.ID, &explain, &cause)
+	allowed, reason, err = d.srv.authzService.CheckDelegationCeiling(ctx, req, permissionAgentRead, m.ID, &explain, &cause)
 	require.NoError(t, err)
 	assert.False(t, allowed, "a suspended root user supplies no authority: %q", reason)
 	assert.Equal(t, DenyCauseCeilingDelegatorLacksPermission, cause, "denied at the delegator check: %q", reason)
@@ -267,7 +267,7 @@ func TestDescendantRead_CeilingFlagIsPerTarget(t *testing.T) {
 		}
 		var explain []DecisionStep
 		var cause DenyCause
-		allowed, reason, err := d.srv.authzService.checkDelegationCeiling(ctx, req, permissionAgentRead, d.m.ID, &explain, &cause)
+		allowed, reason, err := d.srv.authzService.CheckDelegationCeiling(ctx, req, permissionAgentRead, d.m.ID, &explain, &cause)
 		require.NoError(t, err, name)
 		assert.False(t, allowed, "%s: %q", name, reason)
 		assert.Equal(t, DenyCauseCeilingEffectExceeded, cause, name)
@@ -297,7 +297,7 @@ func TestDescendantRead_AgentDelegatorChecksStillApply(t *testing.T) {
 
 	var explain []DecisionStep
 	var cause DenyCause
-	allowed, reason, err := d.srv.authzService.checkDelegationCeiling(ctx, req, permissionAgentRead, d.m.ID, &explain, &cause)
+	allowed, reason, err := d.srv.authzService.CheckDelegationCeiling(ctx, req, permissionAgentRead, d.m.ID, &explain, &cause)
 	require.NoError(t, err)
 	assert.False(t, allowed, "a deleted delegator agent supplies no authority: %q", reason)
 	assert.Equal(t, DenyCauseCeilingOrphaned, cause, "denied at the delegator check: %q", reason)

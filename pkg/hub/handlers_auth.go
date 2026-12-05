@@ -939,7 +939,7 @@ func (s *Server) handleAuthAdminStatus(w http.ResponseWriter, r *http.Request) {
 		// Resolve effective permissions from all system-scoped role bindings
 		// for this user. This handles both the built-in hub-admin role and
 		// any custom roles with partial permissions.
-		effective, err := s.authzService.getEffectivePermissions(
+		effective, err := s.authzService.GetEffectivePermissions(
 			r.Context(),
 			store.RoleBindingPrincipalUser, user.ID(),
 			store.RoleScopeSystem, "",

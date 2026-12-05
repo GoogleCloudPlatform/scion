@@ -836,7 +836,7 @@ func TestTestAdminA3_RuntimeSecretReadClamped(t *testing.T) {
 		a := &store.Agent{ID: agentID, Slug: "a3-rs-" + agentID[:6], Name: "a3 rs", ProjectID: own, Phase: string(state.PhaseRunning),
 			StateVersion: 1, Ancestry: []string{rootID}, Fixture: stamp, Created: time.Now(), Updated: time.Now()}
 		require.NoError(t, s.CreateAgent(ctx, a))
-		scopes, err := srv.authzService.clampTestAdminRootedScopes(ctx, a, ScopesForRole(AgentRoleFull))
+		scopes, err := srv.authzService.ClampTestAdminRootedScopes(ctx, a, ScopesForRole(AgentRoleFull))
 		require.NoError(t, err)
 		tok := srv.generateRecordedAgentToken(t, agentID, own, scopes, []string{rootID})
 		return doRequestWithAgentToken(t, srv, http.MethodPost, "/api/v1/agent/secrets", secretFetchRequest{Keys: []string{"A3_SECRET"}}, tok)
@@ -1088,9 +1088,9 @@ func TestTestAdminA3_KindReadFailClosedDiagnostic(t *testing.T) {
 	// cache hit; the status gate's users-row read is the only store read.
 	laterWarm := &a3LaterReadFaultStore{Store: s}
 	warm := NewAuthzService(laterWarm, srv.authzService.Logger())
-	k, err := kindForPrincipalVia(ctx, s, warm.kindCache(), human.ID)
+	k, err := kindForPrincipalVia(ctx, s, warm.KindCache(), human.ID)
 	require.NoError(t, err)
-	require.True(t, k.isHuman())
+	require.True(t, k.IsHuman())
 	laterWarm.budget(1)
 	d = warm.Decide(ctx, req)
 	t.Logf("(iv) warmed cache, tier off: allowed=%v denied_by=%q reason=%q", d.Allowed, d.DeniedBy, d.Reason)
@@ -1200,7 +1200,7 @@ func TestTestAdminA3_KindReadFailClosedRealWiring(t *testing.T) {
 		Resource: Resource{Type: "test_identity"}, Action: ActionIssue, Permission: permissionTestIdentityIssue,
 		TargetEvidence: hubCollectionEvidence(permissionTestIdentityIssue)}
 	require.True(t, srv.testAdminTierOn(), "the admin tier is on")
-	require.NotNil(t, srv.authzService.kindCache(), "the server's authorization service has the shared kind cache")
+	require.NotNil(t, srv.authzService.KindCache(), "the server's authorization service has the shared kind cache")
 
 	f.arm(human.ID)
 	f.budget(0)

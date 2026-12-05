@@ -527,7 +527,7 @@ func (s *Server) testIdentityCallerAdmitting(w http.ResponseWriter, r *http.Requ
 	// A test identity of any kind never issues test identities, whatever
 	// grant it may have been given. The kind is read through
 	// kindForPrincipal; a read error or an unrecognized kind fails closed.
-	if k, err := s.kindForPrincipal(ctx, user.ID()); err == nil && k.isTestIdentity() {
+	if k, err := s.kindForPrincipal(ctx, user.ID()); err == nil && k.IsTestIdentity() {
 		logAuthzDenial(r, user, Resource{Type: permissions.ResourceTestIdentity}, ActionIssue, "test identity cannot issue test identities")
 		writeError(w, http.StatusForbidden, ErrCodeForbidden, "a test identity cannot issue test identities",
 			map[string]interface{}{"reason": testIdentityReasonFixtureCall})

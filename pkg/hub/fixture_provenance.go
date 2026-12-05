@@ -108,7 +108,7 @@ func resolveFixtureRoot(ctx context.Context, st store.Store, p fixturePrincipal)
 		}
 		// Every test identity kind is a root: test_fixture and the admin
 		// kinds (test_hub_admin, test_super_admin).
-		if !k.isTestIdentity() {
+		if !k.IsTestIdentity() {
 			return store.FixtureProvenance{}, nil
 		}
 		if u.IssuedBy == nil || *u.IssuedBy == "" {

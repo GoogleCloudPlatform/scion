@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -566,16 +567,16 @@ func TestAuthz_IsIndeterminate_CeilingUserHopRelationshipLookupFault(t *testing.
 	saRes := Resource{Type: "gcp_service_account", ID: tid("cuh-hub-sa")}
 
 	// Control 1: healthy store allows hub member's relationship authority.
-	ok, _, err := f.authz.userRelationshipAuthority(ctx, memberUser, saRes, ActionAssign, "gcp_service_account.assign")
+	ok, _, err := f.authz.UserRelationshipAuthority(ctx, memberUser, saRes, ActionAssign, "gcp_service_account.assign")
 	require.NoError(t, err)
 	assert.True(t, ok, "control: hub member holds hub-scoped SA assign")
 
 	// Control 2: non-member fails determinately (not a lookup fault).
-	ok, _, err = f.authz.userRelationshipAuthority(ctx, nonMemberUser, saRes, ActionAssign, "gcp_service_account.assign")
+	ok, _, err = f.authz.UserRelationshipAuthority(ctx, nonMemberUser, saRes, ActionAssign, "gcp_service_account.assign")
 	require.NoError(t, err)
 	assert.False(t, ok)
 	var detCause DenyCause
-	allowed, _, err := f.authz.walkDelegationChainWithCause(ctx, saRes, ActionAssign, "gcp_service_account.assign", nonMemberAgentID, true, store.RoleScopeProject, f.projectAlpha.ID, nil, &detCause)
+	allowed, _, err := f.authz.WalkDelegationChainWithCause(ctx, saRes, ActionAssign, "gcp_service_account.assign", nonMemberAgentID, true, store.RoleScopeProject, f.projectAlpha.ID, nil, &detCause)
 	require.NoError(t, err)
 	assert.False(t, allowed)
 	assert.Equal(t, DenyCauseCeilingDelegatorLacksPermission, detCause)
@@ -587,12 +588,12 @@ func TestAuthz_IsIndeterminate_CeilingUserHopRelationshipLookupFault(t *testing.
 	})
 	svc := NewAuthzService(failing, slog.Default())
 
-	ok, _, err = svc.userRelationshipAuthority(ctx, memberUser, saRes, ActionAssign, "gcp_service_account.assign")
-	require.ErrorIs(t, err, errCeilingRelationshipLookupFault)
+	ok, _, err = svc.UserRelationshipAuthority(ctx, memberUser, saRes, ActionAssign, "gcp_service_account.assign")
+	require.ErrorIs(t, err, authz.ErrCeilingRelationshipLookupFault)
 	assert.False(t, ok)
 
 	var cause DenyCause
-	allowed, _, err = svc.walkDelegationChainWithCause(ctx, saRes, ActionAssign, "gcp_service_account.assign", agentID, true, store.RoleScopeProject, f.projectAlpha.ID, nil, &cause)
+	allowed, _, err = svc.WalkDelegationChainWithCause(ctx, saRes, ActionAssign, "gcp_service_account.assign", agentID, true, store.RoleScopeProject, f.projectAlpha.ID, nil, &cause)
 	require.NoError(t, err)
 	assert.False(t, allowed)
 	assert.Equal(t, DenyCauseResolutionError, cause)

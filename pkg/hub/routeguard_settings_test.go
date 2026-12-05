@@ -416,7 +416,7 @@ func TestM1_UATDeniedForHubLevelResources(t *testing.T) {
 		// UAT with a hub scope attempting to access a hub-level resource.
 		scoped := NewScopedUserIdentity(baseUser, tokenProject, []string{"hub:read"})
 		resource := Resource{Type: "hub", ID: "hub-1"}
-		result := authz.enforceUATConstraints(ctx, principal, scoped, resource, "read", "hub.read")
+		result := authz.EnforceUATConstraints(ctx, principal, scoped, resource, "read", "hub.read")
 		if result == nil {
 			t.Fatal("expected denial for hub-level resource, got nil")
 		}
@@ -432,7 +432,7 @@ func TestM1_UATDeniedForHubLevelResources(t *testing.T) {
 		// UAT with user:invite scope attempting to access a user resource with no project parent.
 		scoped := NewScopedUserIdentity(baseUser, tokenProject, []string{"user:invite"})
 		resource := Resource{Type: "user", ID: "user-1"}
-		result := authz.enforceUATConstraints(ctx, principal, scoped, resource, "invite", "user.invite")
+		result := authz.EnforceUATConstraints(ctx, principal, scoped, resource, "invite", "user.invite")
 		if result == nil {
 			t.Fatal("expected denial for user resource without project parent, got nil")
 		}
@@ -448,7 +448,7 @@ func TestM1_UATDeniedForHubLevelResources(t *testing.T) {
 		// UAT with agent:create scope for a resource that has a matching project parent.
 		scoped := NewScopedUserIdentity(baseUser, tokenProject, []string{"agent:create"})
 		resource := Resource{Type: "agent", ID: "agent-1", ParentType: "project", ParentID: tokenProject}
-		result := authz.enforceUATConstraints(ctx, principal, scoped, resource, "create", "agent.create")
+		result := authz.EnforceUATConstraints(ctx, principal, scoped, resource, "create", "agent.create")
 		if result != nil {
 			t.Fatalf("expected nil (allowed) for project-child resource, got denial: %s", result.Reason)
 		}
@@ -458,7 +458,7 @@ func TestM1_UATDeniedForHubLevelResources(t *testing.T) {
 		// UAT accessing the project it is scoped to.
 		scoped := NewScopedUserIdentity(baseUser, tokenProject, []string{"project:read"})
 		resource := Resource{Type: "project", ID: tokenProject}
-		result := authz.enforceUATConstraints(ctx, principal, scoped, resource, "read", "project.read")
+		result := authz.EnforceUATConstraints(ctx, principal, scoped, resource, "read", "project.read")
 		if result != nil {
 			t.Fatalf("expected nil (allowed) for matching project, got denial: %s", result.Reason)
 		}
@@ -468,7 +468,7 @@ func TestM1_UATDeniedForHubLevelResources(t *testing.T) {
 		// UAT accessing a different project.
 		scoped := NewScopedUserIdentity(baseUser, tokenProject, []string{"project:read"})
 		resource := Resource{Type: "project", ID: "proj-2"}
-		result := authz.enforceUATConstraints(ctx, principal, scoped, resource, "read", "project.read")
+		result := authz.EnforceUATConstraints(ctx, principal, scoped, resource, "read", "project.read")
 		if result == nil {
 			t.Fatal("expected denial for mismatched project, got nil")
 		}

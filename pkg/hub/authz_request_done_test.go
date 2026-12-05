@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	authz2 "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/assert"
@@ -477,7 +478,7 @@ func TestAuthzRequestDone_CapabilityBatchesStopAndDeny(t *testing.T) {
 	for i := range resources {
 		resources[i] = f.agentRes
 	}
-	actions := ResourceActions["agent"]
+	actions := authz2.ResourceActions["agent"]
 	run := map[string]func(context.Context, Identity) []*Capabilities{
 		"batch": func(ctx context.Context, id Identity) []*Capabilities {
 			return authz.ComputeCapabilitiesBatch(ctx, id, resources, "agent")
@@ -566,7 +567,7 @@ func TestAuthzRequestDone_StandingRememberedAndDenies(t *testing.T) {
 		err := f.srv.agentStanding(ctx, f.agentA.ID)
 		require.Error(t, err, "check %d refuses", i)
 		assert.True(t, errors.Is(err, context.Canceled), "check %d: %v", i, err)
-		assert.False(t, errors.Is(err, errAgentNotInStanding), "a cut-short check is not a policy refusal")
+		assert.False(t, errors.Is(err, authz2.ErrAgentNotInStanding), "a cut-short check is not a policy refusal")
 	}
 	assert.Equal(t, 1, rs.countOf("GetAgent"), "only the first check reads; the rest are remembered")
 	assert.Zero(t, logs.count(slog.LevelWarn, requestDoneWarnMsgs...), "no WARN for a check cut short by the request ending")
@@ -784,7 +785,7 @@ func TestAuthzRequestDone_DetachedAndAfterEmit(t *testing.T) {
 	assert.Equal(t, "deadline", requestDoneNoteField(note2, "class"))
 
 	// After the summary: a stopped check is a WARN, and the count is unchanged.
-	note2.emit(httptest.NewRequest(http.MethodGet, "/x", nil))
+	note2.Emit(httptest.NewRequest(http.MethodGet, "/x", nil))
 	require.Len(t, logs.find(requestDoneSummaryMsg), 1)
 	require.Error(t, f.srv.agentStanding(ctx2, f.childC.ID))
 	assert.Equal(t, 2, logs.count(slog.LevelWarn, warn), "a stopped check after the summary is a WARN")

@@ -31,6 +31,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -584,7 +585,7 @@ func TestMemoInstall_DelegationChainWalkMasksInputsIntrinsically(t *testing.T) {
 	mstore.mu.Unlock()
 	before := mstore.snapshotCounts()
 	for i := 0; i < 2; i++ {
-		allowed, reason, err := authz.walkDelegationChain(mctx, projectRes, ActionRead, "project.read", f.agentID, true, store.RoleScopeProject, f.projectID, nil)
+		allowed, reason, err := authz.WalkDelegationChain(mctx, projectRes, ActionRead, "project.read", f.agentID, true, store.RoleScopeProject, f.projectID, nil)
 		require.NoError(t, err)
 		require.True(t, allowed, "walk %d must allow: %q", i, reason)
 	}
@@ -624,7 +625,7 @@ func TestMemoInstall_ExecutionProjectAdmissionMasksInputsIntrinsically(t *testin
 	mstore.recordCalls = true
 	mstore.mu.Unlock()
 	before := mstore.countOf("ListAccessConstraints")
-	ok, reason := authz.executionProjectAdmission(mctx, principalContextForIdentity(f.agent), "skill.read")
+	ok, reason := authz.ExecutionProjectAdmission(mctx, principalContextForIdentity(f.agent), "skill.read")
 	require.True(t, ok, "admission must pass on system authority: %q", reason)
 
 	recs := mstore.recordedCalls()
@@ -671,13 +672,13 @@ func TestMemoInstall_ExecutionSourceResolverIsNotCached(t *testing.T) {
 	admissionEdgeLoads := func(ctx context.Context) int {
 		mstore := newMemoTestStore(s)
 		authz, _ := newRecordingAuthz(mstore)
-		_, err := authz.getCachedDelegationEdges(ctx, store.DelegationPrincipalAgent, sa.agentID)
+		_, err := authz.GetCachedDelegationEdges(ctx, store.DelegationPrincipalAgent, sa.agentID)
 		require.NoError(t, err)
 		mstore.mu.Lock()
 		mstore.recordCalls = true
 		mstore.mu.Unlock()
 		for i := 0; i < decisions; i++ {
-			ok, reason := authz.executionProjectAdmission(ctx, principalContextForIdentity(sa.agent), "skill.read")
+			ok, reason := authz.ExecutionProjectAdmission(ctx, principalContextForIdentity(sa.agent), "skill.read")
 			require.True(t, ok, "admission must pass on system authority: %q", reason)
 		}
 		n := 0
@@ -840,7 +841,7 @@ func capsParityPrincipals(t *testing.T, s store.Store) []capsParityPrincipal {
 func TestMemoInstall_CapabilitiesForActionsMatchesBaseline(t *testing.T) {
 	_, s := authzTestSetup(t)
 	bg := context.Background()
-	all := ResourceActions["agent"]
+	all := authz.ResourceActions["agent"]
 	require.Equal(t, ActionRead, all[0], "the agent action order starts with read")
 	sets := map[string][]Action{"read": all[:1], "rest": all[1:], "all": all}
 
@@ -918,7 +919,7 @@ func TestMemoInstall_BrokerOnBehalfOfMatchesBaseline(t *testing.T) {
 	_, ok := BrokerOnBehalfOfFromContext(oboCtx)
 	require.True(t, ok, "the ctx carries the on-behalf-of marker")
 
-	actions := ResourceActions["agent"]
+	actions := authz.ResourceActions["agent"]
 	resources := []Resource{f.agentRes, f.agentRes}
 	// run returns the GetEffectiveGroups count after each of the two calls,
 	// so a missing install at either call is visible on its own.
@@ -1369,7 +1370,7 @@ func TestMemoInstall_CapabilityFunctionsLoadInputsOncePerCall(t *testing.T) {
 			return a.ComputeCapabilitiesBatch(ctx, f.user, []Resource{f.agentRes, other}, "agent")
 		},
 		"actions": func(a *AuthzService, ctx context.Context) []*Capabilities {
-			return a.ComputeCapabilitiesForActions(ctx, f.user, []Resource{f.agentRes, other}, ResourceActions["agent"])
+			return a.ComputeCapabilitiesForActions(ctx, f.user, []Resource{f.agentRes, other}, authz.ResourceActions["agent"])
 		},
 	}
 	for _, name := range []string{"single", "scope", "batch", "actions"} {

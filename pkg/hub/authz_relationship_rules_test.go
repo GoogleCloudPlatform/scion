@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	authz2 "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -152,7 +153,7 @@ func TestRelationshipRules_UntrustedAncestryRejected(t *testing.T) {
 	})
 	assert.False(t, decidePerm(authz, fed, desc, Action("notify"), "agent.notify", false).Allowed)
 
-	out := authz.evaluateRelationshipCandidates(ctx, principalContextForIdentity(fed), desc, Action("notify"), "agent.notify", nil, false, nil)
+	out := authz.EvaluateRelationshipCandidates(ctx, principalContextForIdentity(fed), desc, Action("notify"), "agent.notify", nil, false, nil)
 	assert.Nil(t, out.Accepted())
 	require.Len(t, out.Results(), 1)
 	assert.Equal(t, RelationshipRuleAncestor, out.Results()[0].Rule)
@@ -164,7 +165,7 @@ func TestRelationshipRules_UntrustedAncestryRejected(t *testing.T) {
 		ID: tid("relrule-fed-user-desc"), ProjectID: tid("relrule-fed-proj"),
 		Ancestry: []string{fedUser.ID()},
 	})
-	out = authz.evaluateRelationshipCandidates(ctx, principalContextForIdentity(fedUser), userDesc, ActionRead, "agent.read", nil, false, nil)
+	out = authz.EvaluateRelationshipCandidates(ctx, principalContextForIdentity(fedUser), userDesc, ActionRead, "agent.read", nil, false, nil)
 	assert.Nil(t, out.Accepted())
 	require.NotEmpty(t, out.Results())
 	assert.Equal(t, RelationshipRuleAncestor, out.Results()[0].Rule)
@@ -173,7 +174,7 @@ func TestRelationshipRules_UntrustedAncestryRejected(t *testing.T) {
 	// The same shape with a hub-attested agent is accepted by the stage.
 	local := &agentIdentityWrapper{&AgentTokenClaims{Claims: jwt.Claims{Subject: tid("relrule-local")}, Scopes: allRegisteredAgentScopes()}}
 	localDesc := agentResource(&store.Agent{ID: tid("relrule-local-desc"), Ancestry: []string{tid("relrule-fed-root"), local.ID()}})
-	out = authz.evaluateRelationshipCandidates(ctx, principalContextForIdentity(local), localDesc, Action("notify"), "agent.notify", nil, false, nil)
+	out = authz.EvaluateRelationshipCandidates(ctx, principalContextForIdentity(local), localDesc, Action("notify"), "agent.notify", nil, false, nil)
 	require.NotNil(t, out.Accepted())
 	assert.Equal(t, "relationship grant: ancestor access", out.Accepted().Reason)
 }
@@ -252,7 +253,7 @@ func TestRelationshipRules_FederatedAgentMatchesNoAgentRow(t *testing.T) {
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			out := f.authz.evaluateRelationshipCandidates(ctx, principal, tc.resource, tc.action, tc.perm, nil, false, nil)
+			out := f.authz.EvaluateRelationshipCandidates(ctx, principal, tc.resource, tc.action, tc.perm, nil, false, nil)
 			assert.Nil(t, out.Accepted())
 			found := false
 			for _, r := range out.Results() {
@@ -395,14 +396,14 @@ func TestRelationshipPolicyPrincipalKind(t *testing.T) {
 
 func TestRegisterProgenyAdapter_Validation(t *testing.T) {
 	authz, _ := authzTestSetup(t)
-	assert.ErrorIs(t, authz.RegisterProgenyAdapter(nil), errProgenyAdapter)
-	assert.ErrorIs(t, authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "x"}), errProgenyAdapter)
-	assert.ErrorIs(t, authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "x", perms: []string{"agent.delete"}}), errProgenyAdapter,
+	assert.ErrorIs(t, authz.RegisterProgenyAdapter(nil), authz2.ErrProgenyAdapter)
+	assert.ErrorIs(t, authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "x"}), authz2.ErrProgenyAdapter)
+	assert.ErrorIs(t, authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "x", perms: []string{"agent.delete"}}), authz2.ErrProgenyAdapter,
 		"write-class permissions are refused")
-	assert.ErrorIs(t, authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "x", perms: []string{"x.read"}}), errProgenyAdapter,
+	assert.ErrorIs(t, authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "x", perms: []string{"x.read"}}), authz2.ErrProgenyAdapter,
 		"unregistered permissions are refused")
 	require.NoError(t, authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "x", perms: []string{"skill.read"}}))
-	assert.ErrorIs(t, authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "x", perms: []string{"skill.read"}}), errProgenyAdapter,
+	assert.ErrorIs(t, authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "x", perms: []string{"skill.read"}}), authz2.ErrProgenyAdapter,
 		"a kind registers once")
 }
 
@@ -508,7 +509,7 @@ func TestRelationshipSourceActive_OwnerShapes(t *testing.T) {
 		{"no owner", "", "sharing source has no owner", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			active, detail, err := authz.relationshipSourceActive(ctx, tc.ownerID)
+			active, detail, err := authz.RelationshipSourceActive(ctx, tc.ownerID)
 			assert.Equal(t, tc.active, active)
 			assert.Equal(t, tc.detail, detail)
 			if tc.wantErr {
@@ -693,7 +694,7 @@ func TestProgeny_ListAndPointReadConsistent(t *testing.T) {
 		Scopes:    allRegisteredAgentScopes(),
 	}}
 	// Secrets are shared only through an opt-in, whatever policy the adapter declares.
-	assert.False(t, (ProgenyPredicate{Kind: "secret", AttestedAncestry: agent.Ancestry()}).shared(
+	assert.False(t, (ProgenyPredicate{Kind: "secret", AttestedAncestry: agent.Ancestry()}).Shared(
 		SharingSource{Kind: "secret", ID: "s-origin", OwnerID: f.projectOwnerID, Policy: SharingPolicyOriginDescendants, OptedIn: true},
 	))
 
@@ -750,8 +751,8 @@ func TestProgeny_ListAndPointReadConsistent(t *testing.T) {
 		}}
 		p2 := principalContextForIdentity(a2)
 		shape := ProgenyPredicate{Kind: "template", AttestedAncestry: a2.Ancestry()}
-		assert.True(t, shape.shared(origin[0]))
-		assert.False(t, shape.shared(origin[1]))
+		assert.True(t, shape.Shared(origin[0]))
+		assert.False(t, shape.Shared(origin[1]))
 		require.NoError(t, f2.authz.RegisterProgenyAdapter(fakeProgenyAdapter{kind: "template", perms: []string{"template.read"}, sources: origin}))
 		tplPred := f2.authz.ProgenyListPredicate(ctx, p2, "template")
 		for _, src := range origin {

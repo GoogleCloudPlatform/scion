@@ -36,6 +36,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -371,7 +372,7 @@ func TestAgentSecretRead_UnrecordedChainRefused(t *testing.T) {
 			tc.setup(t, f)
 			log := usaCaptureDefaultLog(t)
 
-			chain := f.Server.authzService.userSecretChainVerdict(context.Background(),
+			chain := f.Server.authzService.UserSecretChainVerdict(context.Background(),
 				newFullAgentIdentity(f.AgentID, f.ProjectID, []string{f.UserID}, []AgentTokenScope{ScopeProjectSecretRead}), nil)
 			require.False(t, chain.Decision().Allowed)
 			require.True(t, chain.Unrecorded(), "the chain has no recorded provenance: %q", chain.Decision().Reason)
@@ -403,7 +404,7 @@ func TestAgentSecretRead_UnrecordedChainRefused(t *testing.T) {
 	t.Run("recorded hop below an unrecorded hop", func(t *testing.T) {
 		f := newUserScopeChainFixture(t, "uscl-mixed")
 		child, token := f.mixedChain(t, "mixed", store.EffectCeiling{Kind: store.EffectCeilingPrincipal})
-		chain := f.Server.authzService.userSecretChainVerdict(context.Background(),
+		chain := f.Server.authzService.UserSecretChainVerdict(context.Background(),
 			newFullAgentIdentity(child, f.ProjectID, []string{f.UserID, f.mixedParent}, []AgentTokenScope{ScopeProjectSecretRead}), nil)
 		require.False(t, chain.Decision().Allowed)
 		assert.True(t, chain.Unrecorded(), "the deny is the unrecorded upper hop: %q", chain.Decision().Reason)
@@ -509,7 +510,7 @@ func TestAgentSecretRead_MixedChainEnforcesRecordedHops(t *testing.T) {
 			child, token := f.mixedChain(t, name, tc.ceiling)
 			tc.after(t, f)
 
-			chain := f.Server.authzService.userSecretChainVerdict(context.Background(),
+			chain := f.Server.authzService.UserSecretChainVerdict(context.Background(),
 				newFullAgentIdentity(child, f.ProjectID, []string{f.UserID, f.mixedParent}, []AgentTokenScope{ScopeProjectSecretRead}), nil)
 			require.False(t, chain.Decision().Allowed)
 			assert.False(t, chain.Unrecorded(), "the deny is the recorded lower hop: %q", chain.Decision().Reason)
@@ -585,7 +586,7 @@ func TestAgentSecretRead_UserScopeMultiHopBounded(t *testing.T) {
 
 	// The deny is the recorded ceiling of A2's own hop.
 	ident := newFullAgentIdentity(a2, f.ProjectID, []string{f.UserID, a1}, []AgentTokenScope{ScopeProjectSecretRead})
-	chain := f.Server.authzService.userSecretChainVerdict(context.Background(), ident, nil)
+	chain := f.Server.authzService.UserSecretChainVerdict(context.Background(), ident, nil)
 	require.False(t, chain.Decision().Allowed)
 	assert.False(t, chain.Unrecorded())
 	assert.Equal(t, DenyCauseCeilingEffectExceeded, chain.Decision().DenyCause, "reason %q", chain.Decision().Reason)
@@ -783,8 +784,8 @@ func TestAgentSecretRead_ChainVerdictComputedOnce(t *testing.T) {
 		counts[agentID]++
 		mu.Unlock()
 	}
-	userSecretChainVerdictObserver.Store(&observe)
-	t.Cleanup(func() { userSecretChainVerdictObserver.Store(nil) })
+	authz.UserSecretChainVerdictObserver.Store(&observe)
+	t.Cleanup(func() { authz.UserSecretChainVerdictObserver.Store(nil) })
 	count := func(id string) int {
 		mu.Lock()
 		defer mu.Unlock()
@@ -819,7 +820,7 @@ func TestAgentSecretRead_ChainVerdictComputedOnce(t *testing.T) {
 				Permission: secretUsePermission,
 			}
 			fresh := f.Server.authzService.Decide(ctx, req)
-			chain := f.Server.authzService.userSecretChainVerdict(ctx, ident, nil)
+			chain := f.Server.authzService.UserSecretChainVerdict(ctx, ident, nil)
 			reused := req.WithUserSecretChain(NewPrecomputedUserSecretChain(ident, chain))
 			before = count(f.AgentID)
 			got := f.Server.authzService.Decide(ctx, reused)
@@ -843,17 +844,17 @@ func TestAgentSecretRead_ChainVerdictComputedOnce(t *testing.T) {
 			got = f.Server.authzService.Decide(ctx, projectMismatch)
 			assert.Equal(t, 1, count(f.AgentID)-before, "a verdict for another project is recomputed")
 			assert.Equal(t, fresh.Allowed, got.Allowed)
-			_, ok := NewPrecomputedUserSecretChain(otherProject, chain).verdictFor(ident, nil)
+			_, ok := NewPrecomputedUserSecretChain(otherProject, chain).VerdictFor(ident, nil)
 			assert.False(t, ok)
 
 			// An explain trace computes its own verdict, with its steps.
 			var explain []DecisionStep
 			before = count(f.AgentID)
-			d, _ := f.Server.authzService.evaluateUserSecretParentCeilingWithChain(ctx, ident, req.Resource, &explain, NewPrecomputedUserSecretChain(ident, chain))
+			d, _ := f.Server.authzService.EvaluateUserSecretParentCeilingWithChain(ctx, ident, req.Resource, &explain, NewPrecomputedUserSecretChain(ident, chain))
 			assert.Equal(t, 1, count(f.AgentID)-before, "an explain trace recomputes the verdict")
 			assert.Equal(t, tc.allowed, d.Allowed, "the explain path reaches the same outcome")
 			assert.NotEmpty(t, explain, "the trace carries the verdict's own steps")
-			_, ok = NewPrecomputedUserSecretChain(ident, chain).verdictFor(ident, &explain)
+			_, ok = NewPrecomputedUserSecretChain(ident, chain).VerdictFor(ident, &explain)
 			assert.False(t, ok)
 		})
 	}
@@ -874,8 +875,8 @@ func TestAgentSecretRead_ReusedVerdictRecordsUATIntrinsicOnce(t *testing.T) {
 		counts[agentID]++
 		mu.Unlock()
 	}
-	userSecretChainVerdictObserver.Store(&observe)
-	t.Cleanup(func() { userSecretChainVerdictObserver.Store(nil) })
+	authz.UserSecretChainVerdictObserver.Store(&observe)
+	t.Cleanup(func() { authz.UserSecretChainVerdictObserver.Store(nil) })
 	count := func(id string) int {
 		mu.Lock()
 		defer mu.Unlock()
@@ -894,7 +895,7 @@ func TestAgentSecretRead_ReusedVerdictRecordsUATIntrinsicOnce(t *testing.T) {
 	a := f.Server.authzService
 
 	uses0, verdicts0 := a.UATIntrinsicUses(), count(id)
-	chain := a.userSecretChainVerdict(ctx, ident, nil)
+	chain := a.UserSecretChainVerdict(ctx, ident, nil)
 	require.True(t, chain.Decision().Allowed, "fixture: the chain admits the secret: %s", chain.Decision().Reason)
 	require.True(t, chain.UATIntrinsic(), "fixture: S3c passes only through the intrinsic rule")
 	assert.Equal(t, 1, count(id)-verdicts0, "one verdict computed")
@@ -908,7 +909,7 @@ func TestAgentSecretRead_ReusedVerdictRecordsUATIntrinsicOnce(t *testing.T) {
 		Permission: secretUsePermission,
 	}.WithUserSecretChain(NewPrecomputedUserSecretChain(ident, chain))
 	uses1, verdicts1 := a.UATIntrinsicUses(), count(id)
-	ok, reason, err := a.checkUserSecretParentCeiling(ctx, req, id, nil, nil)
+	ok, reason, err := a.CheckUserSecretParentCeiling(ctx, req, id, nil, nil)
 	require.NoError(t, err)
 	require.True(t, ok, "step 10 with the reused verdict allows: %s", reason)
 	assert.Equal(t, int64(1), a.UATIntrinsicUses()-uses1, "the reused verdict records uat_intrinsic once")
@@ -917,7 +918,7 @@ func TestAgentSecretRead_ReusedVerdictRecordsUATIntrinsicOnce(t *testing.T) {
 	// Control: step 10 computing its own verdict also counts exactly once.
 	fresh := req.WithUserSecretChain(nil)
 	uses2, verdicts2 := a.UATIntrinsicUses(), count(id)
-	ok, reason, err = a.checkUserSecretParentCeiling(ctx, fresh, id, nil, nil)
+	ok, reason, err = a.CheckUserSecretParentCeiling(ctx, fresh, id, nil, nil)
 	require.NoError(t, err)
 	require.True(t, ok, "step 10 with a fresh verdict allows: %s", reason)
 	assert.Equal(t, int64(1), a.UATIntrinsicUses()-uses2, "a fresh verdict also records once")

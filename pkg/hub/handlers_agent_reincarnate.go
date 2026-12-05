@@ -1157,7 +1157,7 @@ func (s *Server) reincarnateAuthorityFor(w http.ResponseWriter, r *http.Request,
 		return nil, false
 	}
 
-	ceiling, prov, err := s.authzService.sourceEffectCeiling(ctx, identity)
+	ceiling, prov, err := s.authzService.SourceEffectCeiling(ctx, identity)
 	if err != nil {
 		cause, structural := ceilingDenyCauseForError(err)
 		if !structural {
@@ -1267,7 +1267,7 @@ func (s *Server) reincarnateOwnerReclaims(ctx context.Context, identity Identity
 	if identity == nil || agent.OwnerID == "" || identity.ID() != agent.OwnerID {
 		return false, nil
 	}
-	v := s.authzService.ownerChainVerdict(ctx, agent)
+	v := s.authzService.OwnerChainVerdict(ctx, agent)
 	switch {
 	case v.Outcome() == ownerChainWithhold && v.Reason() == ownerChainReasonLookupError:
 		return false, fmt.Errorf("owner material chain lookup for agent %s failed", agent.ID)
@@ -1302,7 +1302,7 @@ func (s *Server) ownerMaterialReRecordNotice(ctx context.Context, agent *store.A
 	case store.DelegationPrincipalUser:
 		v = newOwnerChainVerdict(ownerChainEndsAtUser, delegatorID, "")
 	case store.DelegationPrincipalAgent:
-		v = s.authzService.ownerChainVerdict(ctx, &store.Agent{ID: delegatorID, ProjectID: agent.ProjectID})
+		v = s.authzService.OwnerChainVerdict(ctx, &store.Agent{ID: delegatorID, ProjectID: agent.ProjectID})
 		if v.Outcome() == ownerChainLegacy {
 			// The delegator's own hop is unrecorded: above the agent.
 			v = newOwnerChainVerdict(ownerChainWithhold, "", ownerChainReasonUnrecordedAbove)
@@ -1338,7 +1338,7 @@ func (s *Server) runtimeReadReRecordNotice(ctx context.Context, agent *store.Age
 	if agent == nil || len(agent.Ancestry) == 0 || s.authzService == nil || delegatorType != store.DelegationPrincipalAgent {
 		return ""
 	}
-	v := s.authzService.ownerChainVerdict(ctx, &store.Agent{ID: delegatorID, ProjectID: agent.ProjectID})
+	v := s.authzService.OwnerChainVerdict(ctx, &store.Agent{ID: delegatorID, ProjectID: agent.ProjectID})
 	switch {
 	case v.Outcome() == ownerChainLegacy:
 		// The delegator's own hop is unrecorded: above the agent.
@@ -1372,7 +1372,7 @@ func (s *Server) runtimeReadReRecordNotice(ctx context.Context, agent *store.Age
 // first and already refuses (409) such an agent, and one whose chain has a
 // missing ancestor edge or a loop. Only a lookup fault is an error.
 func (s *Server) reincarnateChainUnrecorded(ctx context.Context, agent *store.Agent) (bool, error) {
-	own, err := s.authzService.activeProjectEdges(ctx, agent.ID, agent.ProjectID)
+	own, err := s.authzService.ActiveProjectEdges(ctx, agent.ID, agent.ProjectID)
 	if err != nil {
 		return false, err
 	}
@@ -1385,7 +1385,7 @@ func (s *Server) reincarnateChainUnrecorded(ctx context.Context, agent *store.Ag
 	case hopUnrecorded(own[0]):
 		return true, nil
 	}
-	chain, unrecordedBelow, err := s.authzService.chainEffectCeilingWalk(ctx, agent)
+	chain, unrecordedBelow, err := s.authzService.ChainEffectCeilingWalk(ctx, agent)
 	if err != nil {
 		if isStructuralProvenanceError(err) {
 			return unrecordedBelow > 0, nil
@@ -1424,7 +1424,7 @@ func (s *Server) requesterDescendsFrom(ctx context.Context, requesterID string, 
 			return false, nil
 		}
 		visited[delegateID] = true
-		active, err := s.authzService.activeProjectEdges(ctx, delegateID, agent.ProjectID)
+		active, err := s.authzService.ActiveProjectEdges(ctx, delegateID, agent.ProjectID)
 		if err != nil {
 			return false, err
 		}

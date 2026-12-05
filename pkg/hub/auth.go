@@ -302,7 +302,7 @@ func normalizeConstraintAuditAuthFailures(w http.ResponseWriter, r *http.Request
 func serveAfterAuth(w http.ResponseWriter, next http.Handler, r *http.Request) {
 	if ctx, note := withAuthzStoppedNote(r.Context()); note != nil {
 		r = r.WithContext(ctx)
-		defer note.emit(r)
+		defer note.Emit(r)
 	}
 	if normalizer, ok := w.(*constraintAuditAuthFailureWriter); ok {
 		next.ServeHTTP(normalizer.ResponseWriter, r)
@@ -912,7 +912,7 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 								"invalid access token: no active user record for this token", nil)
 							return
 						}
-						if kind.isTestAdmin() {
+						if kind.IsTestAdmin() {
 							ctx = contextWithTestAdminActor(ctx, u, testAdminCredentialFor(claims.ClientType))
 						}
 					}

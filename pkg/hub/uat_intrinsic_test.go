@@ -47,6 +47,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -90,7 +91,7 @@ func TestUATIntrinsic_HopCeiling(t *testing.T) {
 		stored := store.EffectCeiling{Kind: store.EffectCeilingBounded, Version: v, PermissionIDs: []string{"project.read", "agent.create"}}
 		require.True(t, uatRecordedHop(store.DelegationPrincipalUser, owner, prov, stored))
 		hop := uatHopEffectCeiling(store.DelegationPrincipalUser, owner, prov, stored)
-		for _, p := range uatIntrinsicPermissionIDs {
+		for _, p := range authz.UatIntrinsicPermissionIDs {
 			assert.False(t, EffectCeilingAllows(stored, p, false), "version %d: the stored list lacks %s", v, p)
 			assert.True(t, EffectCeilingAllows(hop, p, false), "version %d: %s is intrinsic", v, p)
 			assert.True(t, uatIntrinsicDecides(store.DelegationPrincipalUser, owner, prov, stored, p), "version %d: %s", v, p)
@@ -104,7 +105,7 @@ func TestUATIntrinsic_HopCeiling(t *testing.T) {
 	}
 
 	unknown := store.EffectCeiling{Kind: store.EffectCeilingBounded, Version: permissions.CeilingVersion(99), PermissionIDs: []string{"project.read"}}
-	for _, p := range append([]string{"project.read"}, uatIntrinsicPermissionIDs...) {
+	for _, p := range append([]string{"project.read"}, authz.UatIntrinsicPermissionIDs...) {
 		assert.False(t, EffectCeilingAllows(uatHopEffectCeiling(store.DelegationPrincipalUser, owner, prov, unknown), p, false), "an uninterpreted version still denies %s", p)
 	}
 
@@ -120,12 +121,12 @@ func TestUATIntrinsic_HopCeiling(t *testing.T) {
 		assert.Equal(t, consistent, uatHopEffectCeiling(d[0], d[1], prov, consistent), name)
 	}
 
-	assert.ElementsMatch(t, []string{"secret.deliver", "env_var.deliver", "skill_injection.deliver", "secret.use"}, uatIntrinsicPermissionIDs)
+	assert.ElementsMatch(t, []string{"secret.deliver", "env_var.deliver", "skill_injection.deliver", "secret.use"}, authz.UatIntrinsicPermissionIDs)
 	for _, p := range []string{"project.secret_read", "agent.identity_token", "gcp_service_account.use", "gcp_service_account.assign"} {
-		assert.False(t, uatIntrinsicPermissionSet[p], "%s is not intrinsic", p)
+		assert.False(t, authz.UatIntrinsicPermissionSet[p], "%s is not intrinsic", p)
 	}
-	for _, p := range uatIntrinsicPermissionIDs {
-		assert.False(t, selfOperationSet[p], "%s stays out of the self-operation set", p)
+	for _, p := range authz.UatIntrinsicPermissionIDs {
+		assert.False(t, authz.SelfOperationSet[p], "%s stays out of the self-operation set", p)
 		_, ok := registryPermission(p)
 		assert.True(t, ok, "%s is a registry permission", p)
 	}
@@ -148,7 +149,7 @@ func TestUATIntrinsic_NotOtherHops(t *testing.T) {
 		prov := schedulerProv(store.DelegationPrincipalUser, user, store.InitiatorCredentialKindUAT)
 		require.True(t, uatRecordedHop(store.DelegationPrincipalUser, user, prov, bounded))
 		hop := uatHopEffectCeiling(store.DelegationPrincipalUser, user, prov, bounded)
-		for _, p := range uatIntrinsicPermissionIDs {
+		for _, p := range authz.UatIntrinsicPermissionIDs {
 			assert.True(t, EffectCeilingAllows(hop, p, false), p)
 			assert.True(t, uatIntrinsicDecides(store.DelegationPrincipalUser, user, prov, bounded, p), p)
 			edge := &store.DelegationEdge{
@@ -232,7 +233,7 @@ func TestUATIntrinsic_NotOtherHops(t *testing.T) {
 			assert.False(t, uatRecordedHop(tc.prov.SourcePrincipalKind, tc.prov.SourcePrincipalID, tc.prov, tc.c))
 			assert.Equal(t, tc.c, uatHopEffectCeiling(tc.prov.SourcePrincipalKind, tc.prov.SourcePrincipalID, tc.prov, tc.c), "the ceiling is returned unchanged")
 			if tc.c.Kind == store.EffectCeilingBounded {
-				for _, p := range uatIntrinsicPermissionIDs {
+				for _, p := range authz.UatIntrinsicPermissionIDs {
 					assert.False(t, EffectCeilingAllows(uatHopEffectCeiling(tc.prov.SourcePrincipalKind, tc.prov.SourcePrincipalID, tc.prov, tc.c), p, false), p)
 					edge := &store.DelegationEdge{DelegatorType: store.DelegationPrincipalUser, DelegatorID: tc.prov.SourcePrincipalID,
 						AuthorityProvenance: tc.prov, EffectCeiling: tc.c}
@@ -260,7 +261,7 @@ func TestUATIntrinsic_RegistryTableNotWidened(t *testing.T) {
 	}()}, 0)
 	checked := 0
 	for _, perm := range permissions.Registry {
-		inSet := uatIntrinsicPermissionSet[perm.ID]
+		inSet := authz.UatIntrinsicPermissionSet[perm.ID]
 		inList := slices.Contains(uiTokenList, perm.ID)
 		hop := uatHopEffectCeiling(store.DelegationPrincipalUser, user, prov, stored)
 		cause, _ := hopEffectCeilingDeny(edge, perm.ID, Resource{Type: "project"}, "", true)
@@ -458,7 +459,7 @@ func TestUATIntrinsic_DeliversOwnerSharedSecrets(t *testing.T) {
 	meta, err := f.Server.secretBackend.GetMeta(ctx, sdAlwaysKey, store.ScopeUser, f.UserID)
 	require.NoError(t, err)
 	var steps []DecisionStep
-	ed, _ := f.Server.authzService.evaluateUserSecretParentCeilingDetail(ctx,
+	ed, _ := f.Server.authzService.EvaluateUserSecretParentCeilingDetail(ctx,
 		newFullAgentIdentity(id, f.ProjectID, agent.Ancestry, []AgentTokenScope{ScopeProjectSecretRead}),
 		userSecretResource(meta.ID, meta.ScopeID), &steps)
 	require.True(t, ed.Allowed)
@@ -637,12 +638,12 @@ func TestUATIntrinsic_LaunchMaterialStrictWalk(t *testing.T) {
 
 	h := hdIdentity(t, m.authz, m.agent.ID)
 	for _, p := range LaunchDeliveryCensusPermissionIDs() {
-		o := m.authz.hubDeliveryChainAdmission(ctx, h, p, m.agent.ID, nil)
+		o := m.authz.HubDeliveryChainAdmission(ctx, h, p, m.agent.ID, nil)
 		assert.True(t, o.OK(), "%s passes the strict admission: %s", p, o.Reason())
 		assert.True(t, o.UATIntrinsic(), p)
 		assert.Empty(t, o.LegacyCohort(), p)
 		var steps []DecisionStep
-		m.authz.hubDeliveryChainAdmission(ctx, h, p, m.agent.ID, &steps)
+		m.authz.HubDeliveryChainAdmission(ctx, h, p, m.agent.ID, &steps)
 		assert.True(t, slices.ContainsFunc(steps, func(s DecisionStep) bool { return s.Step == "delegation_ceiling_delivery_uat_intrinsic" }),
 			"%s: the explain output names the intrinsic rule: %+v", p, steps)
 	}
@@ -692,7 +693,7 @@ func TestUATIntrinsic_RootNotAdmittedWithheld(t *testing.T) {
 			ctx := context.Background()
 
 			h := hdIdentity(t, m.authz, m.agent.ID)
-			o := m.authz.hubDeliveryChainAdmission(ctx, h, "env_var.deliver", m.agent.ID, nil)
+			o := m.authz.HubDeliveryChainAdmission(ctx, h, "env_var.deliver", m.agent.ID, nil)
 			require.False(t, o.OK())
 			assert.Equal(t, DenyCauseCeilingDelegatorLacksPermission, o.Cause())
 			assert.True(t, strings.HasPrefix(o.Reason(), deliveryRootNotAdmittedReason), "reason %q", o.Reason())
@@ -732,16 +733,16 @@ func TestUATIntrinsic_PreExistingDescendantWithheld(t *testing.T) {
 	m.env(t, "UI_PRE_ENV", "ui-pre-value", store.ScopeProject, m.agent.ProjectID, false)
 	ctx := context.Background()
 
-	parent := m.authz.hubDeliveryChainAdmission(ctx, hdIdentity(t, m.authz, p), "env_var.deliver", p, nil)
+	parent := m.authz.HubDeliveryChainAdmission(ctx, hdIdentity(t, m.authz, p), "env_var.deliver", p, nil)
 	require.True(t, parent.OK(), "control: the token-created parent is delivered; reason %q", parent.Reason())
 
 	for _, perm := range LaunchDeliveryCensusPermissionIDs() {
-		strict := m.authz.hubDeliveryChainAdmission(ctx, hdIdentity(t, m.authz, m.agent.ID), perm, m.agent.ID, nil)
+		strict := m.authz.HubDeliveryChainAdmission(ctx, hdIdentity(t, m.authz, m.agent.ID), perm, m.agent.ID, nil)
 		require.False(t, strict.OK(), "%s", perm)
 		assert.Equal(t, DenyCauseCeilingEffectExceeded, strict.Cause(), "%s: reason %q", perm, strict.Reason())
-		lh, err := m.authz.newLaunchDeliveryIdentity(ctx, m.agent.ID, true)
+		lh, err := m.authz.NewLaunchDeliveryIdentity(ctx, m.agent.ID, true)
 		require.NoError(t, err)
-		o := m.authz.hubDeliveryAdmissionOutcomeFor(ctx, lh, perm, m.agent.ID, nil)
+		o := m.authz.HubDeliveryAdmissionOutcomeFor(ctx, lh, perm, m.agent.ID, nil)
 		assert.False(t, o.OK(), "%s: the fallback does not serve it; reason %q", perm, o.Reason())
 		assert.Empty(t, o.LegacyCohort(), perm)
 		assert.Equal(t, strict.Cause(), o.Cause(), "%s: the fallback returns the strict deny", perm)
@@ -762,7 +763,7 @@ func TestUATIntrinsic_PreExistingDescendantWithheld(t *testing.T) {
 	hdEdge(t, m.store, store.DelegationPrincipalAgent, p, fresh, m.agent.ProjectID,
 		withBoundedCeiling("agent.read", "secret.deliver", "env_var.deliver", "skill_injection.deliver"))
 	for _, perm := range LaunchDeliveryCensusPermissionIDs() {
-		o := m.authz.hubDeliveryChainAdmission(ctx, hdIdentity(t, m.authz, fresh), perm, fresh, nil)
+		o := m.authz.HubDeliveryChainAdmission(ctx, hdIdentity(t, m.authz, fresh), perm, fresh, nil)
 		assert.True(t, o.OK(), "%s: an edge that carries deliver is delivered; reason %q", perm, o.Reason())
 	}
 }
@@ -790,15 +791,15 @@ func TestUATIntrinsic_InconsistentEdgeGetsNoIntrinsic(t *testing.T) {
 	// The fold: no deliver permission, so a child's edge carries none.
 	agent, err := f.Store.GetAgent(ctx, id)
 	require.NoError(t, err)
-	deliver, err := f.Server.authzService.parentDeliverEligibility(ctx, agent)
+	deliver, err := f.Server.authzService.ParentDeliverEligibility(ctx, agent)
 	require.NoError(t, err)
 	assert.Empty(t, deliver)
 
 	// The hub delivery walk: the strict walk refuses, and no fallback cohort
 	// serves it.
-	h, err := f.Server.authzService.newLaunchDeliveryIdentity(ctx, id, true)
+	h, err := f.Server.authzService.NewLaunchDeliveryIdentity(ctx, id, true)
 	require.NoError(t, err)
-	o := f.Server.authzService.hubDeliveryAdmissionOutcomeFor(ctx, h, "env_var.deliver", id, nil)
+	o := f.Server.authzService.HubDeliveryAdmissionOutcomeFor(ctx, h, "env_var.deliver", id, nil)
 	assert.False(t, o.OK(), "reason %q", o.Reason())
 	assert.Equal(t, DenyCauseCeilingEffectExceeded, o.Cause())
 	assert.Empty(t, o.LegacyCohort())
@@ -847,7 +848,7 @@ func TestUATIntrinsic_NotUnlocked(t *testing.T) {
 	agent.AppliedConfig.AgentRole = string(AgentRoleFull)
 	require.NoError(t, f.store.UpdateAgent(ctx, agent))
 	f.srv.setTestMintDevAuthOverride(false)
-	scopes, err := f.srv.authzService.ceilingFilteredAgentScopes(ctx, agent, f.srv.authzService.mintCandidateScopes(agent))
+	scopes, err := f.srv.authzService.CeilingFilteredAgentScopes(ctx, agent, f.srv.authzService.MintCandidateScopes(agent))
 	require.NoError(t, err)
 	assert.NotContains(t, scopes, ScopeProjectSecretRead, "check 4 still refuses the runtime read and list")
 	assert.Contains(t, scopes, ScopeProjectRead, "control: the filter issues the token's scopes")
@@ -862,7 +863,7 @@ func TestUATIntrinsic_RuntimeReadRefused(t *testing.T) {
 	ctx := context.Background()
 	agent, err := f.Store.GetAgent(ctx, id)
 	require.NoError(t, err)
-	scopes, err := f.Server.authzService.ceilingFilteredAgentScopes(ctx, agent, f.Server.authzService.mintCandidateScopes(agent))
+	scopes, err := f.Server.authzService.CeilingFilteredAgentScopes(ctx, agent, f.Server.authzService.MintCandidateScopes(agent))
 	require.NoError(t, err)
 	require.NotContains(t, scopes, ScopeProjectSecretRead)
 	token := mintRecordedMaterialToken(t, f.Server, f.Store, id, f.ProjectID, scopes, agent.Ancestry)
@@ -885,7 +886,7 @@ func TestUATIntrinsic_ProgenyPathStillRefused(t *testing.T) {
 	ctx := context.Background()
 	parent, err := f.Store.GetAgent(ctx, p)
 	require.NoError(t, err)
-	ceiling, err := f.Server.authzService.agentRowEffectCeiling(ctx, parent)
+	ceiling, err := f.Server.authzService.AgentRowEffectCeiling(ctx, parent)
 	require.NoError(t, err)
 	f.recordEdge(t, store.DelegationPrincipalAgent, p, c, ceiling, func(e *store.DelegationEdge) { e.Role = string(AgentRoleBaseline) })
 	assert.Equal(t, sdDelivery{}, sdStartDelivery(t, f.disp, f.Store, c), "the progeny path stays refused")
@@ -966,14 +967,14 @@ func TestUATIntrinsic_LegacyData(t *testing.T) {
 		require.Len(t, edges, 1)
 		require.Equal(t, user.ID, edges[0].DelegatorID)
 		require.True(t, uatRecordedHop(edges[0].DelegatorType, edges[0].DelegatorID, edges[0].AuthorityProvenance, edges[0].EffectCeiling), "the re-recorded edge is a token hop")
-		for _, p := range uatIntrinsicPermissionIDs {
+		for _, p := range authz.UatIntrinsicPermissionIDs {
 			assert.False(t, EffectCeilingAllows(edges[0].EffectCeiling, p, false), "the stored edge stays the token's list (%s)", p)
 		}
 		reincarnated, err := s.GetAgent(context.Background(), agent.ID)
 		require.NoError(t, err)
-		deliver, err := srv.authzService.parentDeliverEligibility(context.Background(), reincarnated)
+		deliver, err := srv.authzService.ParentDeliverEligibility(context.Background(), reincarnated)
 		require.NoError(t, err)
-		assert.ElementsMatch(t, hubDeliveryPermissionList, deliver, "the set applies to the re-recorded hop")
+		assert.ElementsMatch(t, authz.HubDeliveryPermissionList, deliver, "the set applies to the re-recorded hop")
 	})
 	t.Run("agent created by a token before 2355: adopted edge, not uat", func(t *testing.T) {
 		f := newSDFixture(t, "ui-legacy-adopted")
@@ -997,12 +998,12 @@ func TestUATIntrinsic_NewChildEdgesCarryDeliver(t *testing.T) {
 	ctx := context.Background()
 	parent, err := f.Store.GetAgent(ctx, p)
 	require.NoError(t, err)
-	deliver, err := f.Server.authzService.parentDeliverEligibility(ctx, parent)
+	deliver, err := f.Server.authzService.ParentDeliverEligibility(ctx, parent)
 	require.NoError(t, err)
-	assert.ElementsMatch(t, hubDeliveryPermissionList, deliver)
-	ceiling, err := f.Server.authzService.agentRowEffectCeiling(ctx, parent)
+	assert.ElementsMatch(t, authz.HubDeliveryPermissionList, deliver)
+	ceiling, err := f.Server.authzService.AgentRowEffectCeiling(ctx, parent)
 	require.NoError(t, err)
-	for _, d := range hubDeliveryPermissionList {
+	for _, d := range authz.HubDeliveryPermissionList {
 		assert.Contains(t, ceiling.PermissionIDs, d)
 	}
 	assert.NotContains(t, ceiling.PermissionIDs, "secret.use", "secret.use reaches a child only through the parent's coverage")

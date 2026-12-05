@@ -24,6 +24,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -38,7 +39,7 @@ func rowFiveIDs(t *testing.T, srv *Server, parent *store.Agent) []string {
 	t.Helper()
 	ctx := context.Background()
 	a := srv.authzService
-	scopes, err := a.ceilingFilteredAgentScopes(ctx, parent, a.mintCandidateScopes(parent))
+	scopes, err := a.CeilingFilteredAgentScopes(ctx, parent, a.MintCandidateScopes(parent))
 	require.NoError(t, err)
 	coverage := agentScopeCoverage(scopes)
 	edges := activeEdgesFor(t, srv.store, parent.ID)
@@ -60,7 +61,7 @@ func rowFiveIDs(t *testing.T, srv *Server, parent *store.Agent) []string {
 func withoutDeliver(ids []string) []string {
 	var out []string
 	for _, id := range ids {
-		if !hubDeliveryPermissionSet[id] {
+		if !authz.HubDeliveryPermissionSet[id] {
 			out = append(out, id)
 		}
 	}
@@ -116,7 +117,7 @@ func TestAgentCreateDeliverIDs_PrincipalParent(t *testing.T) {
 	assert.Equal(t, store.SourceCredentialAgent, cEdge.SourceCredentialKind)
 	assert.Equal(t, string(permissions.BoundaryKindProject), cEdge.BoundaryKind)
 	assert.Equal(t, f.proj.ID, cEdge.BoundaryProjectID)
-	assert.Equal(t, sortedUniqueIDs(hubDeliveryPermissionList), deliverOf(cEdge.PermissionIDs), "every delivery permission")
+	assert.Equal(t, sortedUniqueIDs(authz.HubDeliveryPermissionList), deliverOf(cEdge.PermissionIDs), "every delivery permission")
 	assert.Equal(t, rowFiveIDs(t, f.srv, parent), withoutDeliver(cEdge.PermissionIDs))
 }
 
@@ -137,7 +138,7 @@ func TestAgentCreateDeliverIDs_NonDeliverControl(t *testing.T) {
 		inRow5[id] = true
 	}
 	for _, p := range permissions.Registry {
-		assert.Equal(t, inRow5[p.ID] || hubDeliveryPermissionSet[p.ID], inC[p.ID], p.ID)
+		assert.Equal(t, inRow5[p.ID] || authz.HubDeliveryPermissionSet[p.ID], inC[p.ID], p.ID)
 	}
 
 	t.Run("lookup fault at delivery eligibility", func(t *testing.T) {
@@ -242,7 +243,7 @@ func TestDeliverIDsDoNotChangeMintScopes(t *testing.T) {
 	require.NotEmpty(t, deliverOf(cEdge.PermissionIDs))
 
 	projected := boundedCeiling(withoutDeliver(cEdge.PermissionIDs)...)
-	want := filterScopes(f.srv.authzService.mintCandidateScopes(child), projected, ScopeCeilings{})
+	want := filterScopes(f.srv.authzService.MintCandidateScopes(child), projected, ScopeCeilings{})
 	mf := f.mint()
 
 	assert.ElementsMatch(t, want, mf.tokenClaims(t, f.client.lastCreateReq.AgentToken).Scopes, "create mint")
@@ -296,7 +297,7 @@ func TestAgentCreateDeliverIDs_MissingParentEdge(t *testing.T) {
 		rec := f.createAsParent(t, token, CreateAgentRequest{Name: "chain-missing-bf-c"})
 		assertCeilingDenial(t, rec)
 		var cause DenyCause
-		allowed, _, err := f.srv.authzService.walkDelegationChainWithCause(context.Background(),
+		allowed, _, err := f.srv.authzService.WalkDelegationChainWithCause(context.Background(),
 			Resource{Type: "agent", ParentType: "project", ParentID: f.proj.ID}, ActionCreate, "agent.create",
 			parent.ID, true, store.RoleScopeProject, f.proj.ID, nil, &cause)
 		require.NoError(t, err)
@@ -305,8 +306,8 @@ func TestAgentCreateDeliverIDs_MissingParentEdge(t *testing.T) {
 
 		claims, err := f.srv.agentTokenService.ValidateAgentToken(token)
 		require.NoError(t, err)
-		_, _, err = f.srv.authzService.sourceEffectCeiling(context.Background(), &agentIdentityWrapper{AgentTokenClaims: claims})
-		require.ErrorIs(t, err, ErrProvenanceMissing)
+		_, _, err = f.srv.authzService.SourceEffectCeiling(context.Background(), &agentIdentityWrapper{AgentTokenClaims: claims})
+		require.ErrorIs(t, err, authz.ErrProvenanceMissing)
 		srcCause, structural := ceilingDenyCauseForError(err)
 		assert.True(t, structural)
 		assert.Equal(t, DenyCauseCeilingOrphaned, srcCause, "the source ceiling")
@@ -353,11 +354,11 @@ func TestAgentCreateDeliverIDs_MultiHop(t *testing.T) {
 	c, cEdge := f.childOf(t, p, "chain-multi-c")
 	d, dEdge := f.childOf(t, c, "chain-multi-d")
 
-	all := sortedUniqueIDs(hubDeliveryPermissionList)
+	all := sortedUniqueIDs(authz.HubDeliveryPermissionList)
 	assert.Equal(t, all, deliverOf(cEdge.PermissionIDs), "C")
 	assert.Equal(t, all, deliverOf(dEdge.PermissionIDs), "D")
 	for _, edge := range []*store.DelegationEdge{pEdge, cEdge, dEdge} {
-		for _, permID := range hubDeliveryPermissionList {
+		for _, permID := range authz.HubDeliveryPermissionList {
 			p, ok := registryPermission(permID)
 			require.True(t, ok)
 			res := Resource{Type: p.Resource, ParentType: "project", ParentID: f.proj.ID}
@@ -381,7 +382,7 @@ func TestAgentCreateDeliverIDs_MultiHop(t *testing.T) {
 		assertAgentCreateWroteNothing(t, mf.store, mf.projectID, "chain-multi-dev-c", parent.ID, 0, writesBefore)
 
 		var cause DenyCause
-		allowed, _, err := mf.srv.authzService.walkDelegationChainWithCause(context.Background(),
+		allowed, _, err := mf.srv.authzService.WalkDelegationChainWithCause(context.Background(),
 			Resource{Type: "agent", ParentType: "project", ParentID: mf.projectID}, ActionCreate, "agent.create",
 			parent.ID, true, store.RoleScopeProject, mf.projectID, nil, &cause)
 		require.NoError(t, err)
@@ -399,12 +400,12 @@ func TestParentDeliverEligibility_SourceNotAllowedGivesNone(t *testing.T) {
 	parent := devCreatedChild(t, mf, "chain-dev-deliver-p")
 	ctx := context.Background()
 
-	ids, err := mf.srv.authzService.parentDeliverEligibility(ctx, parent)
+	ids, err := mf.srv.authzService.ParentDeliverEligibility(ctx, parent)
 	require.NoError(t, err)
-	assert.Equal(t, sortedUniqueIDs(hubDeliveryPermissionList), sortedUniqueIDs(ids), "dev-local authority on")
+	assert.Equal(t, sortedUniqueIDs(authz.HubDeliveryPermissionList), sortedUniqueIDs(ids), "dev-local authority on")
 
 	mf.srv.setDevLocalAuthorityEnabled(false)
-	ids, err = mf.srv.authzService.parentDeliverEligibility(ctx, parent)
+	ids, err = mf.srv.authzService.ParentDeliverEligibility(ctx, parent)
 	assert.NoError(t, err)
 	assert.Nil(t, ids)
 }
@@ -418,7 +419,7 @@ func TestGrandchildCeilingSubsetOfChild(t *testing.T) {
 	c, cEdge := f.childOf(t, p, "chain-subset-c")
 	_, dEdge := f.childOf(t, c, "chain-subset-d")
 
-	scopes, err := f.srv.authzService.ceilingFilteredAgentScopes(context.Background(), c, f.srv.authzService.mintCandidateScopes(c))
+	scopes, err := f.srv.authzService.CeilingFilteredAgentScopes(context.Background(), c, f.srv.authzService.MintCandidateScopes(c))
 	require.NoError(t, err)
 	inChild := map[string]bool{}
 	for _, id := range cEdge.PermissionIDs {
@@ -484,7 +485,7 @@ func TestRelationshipAuthorityNotFrozen(t *testing.T) {
 	theirs := createFixtureAgent(t, f.bypassAgentsFixture, "chain-rel-y", []string{f.creator.ID}, AgentRoleFull)
 	walk := func(target *store.Agent) (bool, DenyCause) {
 		var cause DenyCause
-		allowed, _, err := f.srv.authzService.walkDelegationChainWithCause(ctx, agentResource(target),
+		allowed, _, err := f.srv.authzService.WalkDelegationChainWithCause(ctx, agentResource(target),
 			Action(attachP.Action), attachP.ID, child.ID, true, store.RoleScopeProject, f.proj.ID, nil, &cause)
 		require.NoError(t, err)
 		return allowed, cause

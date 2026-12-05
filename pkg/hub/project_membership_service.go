@@ -283,7 +283,7 @@ func (svc *ProjectMembershipService) projectEffectiveRole(ctx context.Context, u
 // isActorDirectOwner checks whether the actor has an active direct project-owner
 // binding. This is the stricter check used for owner-level operations per CT1 D2.
 func (svc *ProjectMembershipService) isActorDirectOwner(ctx context.Context, userID, projectID string) bool {
-	return svc.authz.isProjectOwner(ctx, userID, projectID)
+	return svc.authz.IsProjectOwner(ctx, userID, projectID)
 }
 
 // ---------------------------------------------------------------------------
@@ -464,7 +464,7 @@ func (svc *ProjectMembershipService) actorHasHubRoleBindingAuthority(ctx context
 		return false
 	}
 
-	perms, err := svc.authz.getEffectivePermissions(ctx, "user", actorID, store.RoleScopeSystem, "")
+	perms, err := svc.authz.GetEffectivePermissions(ctx, "user", actorID, store.RoleScopeSystem, "")
 	if err != nil {
 		svc.logger.Warn("hub authority check failed (fail-closed)",
 			"actor_id", actorID, "op", op, "error", err)
@@ -2586,14 +2586,14 @@ func (svc *ProjectMembershipService) refuseTestAdminNewOwner(ctx context.Context
 	var k principalKind
 	var err error
 	if svc.authz != nil {
-		k, err = svc.authz.kindForPrincipal(ctx, newOwner.ID)
+		k, err = svc.authz.KindForPrincipal(ctx, newOwner.ID)
 	} else {
 		k, err = classifyUserKind(newOwner)
 	}
-	if err != nil || k.isTestAdmin() {
+	if err != nil || k.IsTestAdmin() {
 		return &MembershipDecision{Allowed: false, DenialCode: "forbidden", Reason: testAdminGranteeReasonRefused, HTTPStatus: 403}
 	}
-	if k.isFederated() {
+	if k.IsFederated() {
 		return &MembershipDecision{Allowed: false, DenialCode: "forbidden", Reason: federatedGranteeReasonRefused, HTTPStatus: 403}
 	}
 	return nil

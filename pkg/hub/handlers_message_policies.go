@@ -521,7 +521,7 @@ func (s *Server) messagePolicyOwnerOrAdminRule(ctx context.Context, identity Ide
 	if !IsScopedUserIdentity(userIdent) && s.authzService.IsHubAdmin(ctx, userIdent.ID()) {
 		return true
 	}
-	return s.authzService.isProjectOwnerOrAdmin(ctx, userIdent.ID(), projectID)
+	return s.authzService.IsProjectOwnerOrAdmin(ctx, userIdent.ID(), projectID)
 }
 
 // authorizeMessagePolicyRead enforces read admission on GET list/get per the
@@ -549,7 +549,7 @@ func (s *Server) authorizeMessagePolicyRead(w http.ResponseWriter, r *http.Reque
 			return true
 		}
 		logAuthzDenial(r, identity, res, ActionReadMessagePolicies, decision.Reason)
-		writeForbiddenStructuredDenialCause(w, "", res.Type, ActionReadMessagePolicies, decision.DeniedBy, decision.adoptionDetailsCause())
+		writeForbiddenStructuredDenialCause(w, "", res.Type, ActionReadMessagePolicies, decision.DeniedBy, decision.AdoptionDetailsCause())
 		return false
 	}
 	decision := s.authzService.CheckAccess(ctx, identity, res, ActionReadMessagePolicies)
@@ -566,7 +566,7 @@ func (s *Server) authorizeMessagePolicyRead(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	logAuthzDenial(r, identity, res, ActionReadMessagePolicies, decision.Reason)
-	writeForbiddenStructuredDenialCause(w, "", res.Type, ActionReadMessagePolicies, decision.DeniedBy, decision.adoptionDetailsCause())
+	writeForbiddenStructuredDenialCause(w, "", res.Type, ActionReadMessagePolicies, decision.DeniedBy, decision.AdoptionDetailsCause())
 	return false
 }
 
@@ -679,7 +679,7 @@ func (s *Server) authorizeMessagePolicyTestSystemOne(
 	})
 	if !readDec.Allowed {
 		logAuthzDenial(r, identity, res, ActionRead, readDec.Reason)
-		writeForbiddenStructuredDenialCause(w, "", res.Type, ActionRead, readDec.DeniedBy, readDec.adoptionDetailsCause())
+		writeForbiddenStructuredDenialCause(w, "", res.Type, ActionRead, readDec.DeniedBy, readDec.AdoptionDetailsCause())
 		return false
 	}
 	secDec := s.authzService.Decide(ctx, AuthzRequest{
@@ -691,7 +691,7 @@ func (s *Server) authorizeMessagePolicyTestSystemOne(
 	})
 	if !secDec.Allowed {
 		logAuthzDenial(r, identity, res, actionProjectSecretRead, secDec.Reason)
-		writeForbiddenStructuredDenialCause(w, "", res.Type, actionProjectSecretRead, secDec.DeniedBy, secDec.adoptionDetailsCause())
+		writeForbiddenStructuredDenialCause(w, "", res.Type, actionProjectSecretRead, secDec.DeniedBy, secDec.AdoptionDetailsCause())
 		return false
 	}
 	return true

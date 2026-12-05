@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/registry"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/relay"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	conduitv1 "github.com/GoogleCloudPlatform/scion/proto/conduit/v1"
 )
@@ -160,7 +161,7 @@ func (s *Server) recheckRelayAdmission(ctx context.Context, c conduitAdmissionCl
 			}
 		}
 		if err := s.agentStanding(ctx, c.ID); err != nil {
-			if errors.Is(err, errAgentNotInStanding) {
+			if errors.Is(err, authz.ErrAgentNotInStanding) {
 				return deny(conduit.CloseUnauthenticated, "agent not in good standing")
 			}
 			return unavailable("agent standing lookup failed")

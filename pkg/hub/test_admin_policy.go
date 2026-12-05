@@ -49,6 +49,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -607,18 +608,18 @@ func testAdminPolicyProblems(in testAdminPolicyInputs) []string {
 			}
 		}
 	}
-	check("permission", in.Permissions, testAdminPermissionPolicy)
+	check("permission", in.Permissions, authz.TestAdminPermissionPolicy)
 	check("legacy admin route", in.LegacyRoutes, testAdminLegacyRoutePolicy)
 	check("settings section", in.SettingsSections, testAdminSettingsSectionPolicy)
 	check("settings key", in.SettingsKeys, testAdminSettingsKeyPolicy)
 	check("file-live key", in.FileLiveKeys, testAdminFileLiveKeyPolicy)
 	check("experiment", in.Experiments, testAdminExperimentPolicy)
 	for _, id := range testAdminMustDenyPermissions {
-		if testAdminPermissionPolicy[id] != testAdminPolicyDeny {
+		if authz.TestAdminPermissionPolicy[id] != testAdminPolicyDeny {
 			problems = append(problems, fmt.Sprintf("permission %q is in the initial deny set but is not classified deny", id))
 		}
 	}
-	for id, p := range testAdminPermissionPolicy {
+	for id, p := range authz.TestAdminPermissionPolicy {
 		for _, prefix := range testAdminMustDenyPermissionPrefixes {
 			if strings.HasPrefix(id, prefix) && p != testAdminPolicyDeny {
 				problems = append(problems, fmt.Sprintf("permission %q (%s*) must be classified deny", id, prefix))
@@ -667,7 +668,7 @@ func (s *Server) testAdminCallerIsAdminKind(ctx context.Context) (string, bool) 
 	if err != nil {
 		return user.ID(), true
 	}
-	return user.ID(), k.isTestAdmin()
+	return user.ID(), k.IsTestAdmin()
 }
 
 // testAdminPolicyRefuses reports whether the role-claim admin gate key
@@ -689,7 +690,7 @@ func (s *Server) testAdminPolicyRefusesUser(ctx context.Context, userID, key str
 		return false
 	}
 	k, err := s.kindForPrincipal(ctx, userID)
-	if err == nil && !k.isTestAdmin() {
+	if err == nil && !k.IsTestAdmin() {
 		return false
 	}
 	return s.testAdminRoleGateRefused(ctx, userID, key)
@@ -852,7 +853,7 @@ func (d *HTTPAgentDispatcher) testAdminRootScopes(ctx context.Context, agent *st
 	if root == "" {
 		return false, nil, ""
 	}
-	caged, err := d.authzService.principalIsCagedTestAdmin(ctx, root)
+	caged, err := d.authzService.PrincipalIsCagedTestAdmin(ctx, root)
 	if err == nil && !caged {
 		return false, nil, root
 	}
@@ -899,7 +900,7 @@ func (d *HTTPAgentDispatcher) applyTestAdminSecretScopes(ctx context.Context, ag
 		}
 	}
 	if len(withheld) > 0 {
-		d.authzService.reportTestAdminPolicyDenial(ctx, root, "secrets", "agent:"+agent.ID+" project:"+agent.ProjectID+" withheld scopes:"+strings.Join(withheld, ","))
+		d.authzService.ReportTestAdminPolicyDenial(ctx, root, "secrets", "agent:"+agent.ID+" project:"+agent.ProjectID+" withheld scopes:"+strings.Join(withheld, ","))
 	}
 	return out
 }
@@ -935,7 +936,7 @@ func (d *HTTPAgentDispatcher) envScopesForDispatch(ctx context.Context, agent *s
 		withheld = append(withheld, f.Scope)
 	}
 	if len(withheld) > 0 {
-		d.authzService.reportTestAdminPolicyDenial(ctx, root, "env", "agent:"+agent.ID+" project:"+agent.ProjectID+" withheld scopes:"+strings.Join(withheld, ","))
+		d.authzService.ReportTestAdminPolicyDenial(ctx, root, "env", "agent:"+agent.ID+" project:"+agent.ProjectID+" withheld scopes:"+strings.Join(withheld, ","))
 	}
 	return out
 }

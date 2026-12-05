@@ -437,7 +437,7 @@ func (svc *ProjectDeletionService) checkDeletionGovernance(ctx context.Context, 
 	}
 
 	// Direct project owner check.
-	if svc.authz != nil && svc.authz.isProjectOwner(ctx, actorID, req.ProjectID) {
+	if svc.authz != nil && svc.authz.IsProjectOwner(ctx, actorID, req.ProjectID) {
 		return ProjectDeleteDecision{Allowed: true}
 	}
 

@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -272,7 +273,7 @@ func TestAdminResetAuthAll_NotInStanding(t *testing.T) {
 		"code":  resetAuthCodeNotInStanding,
 		"error": "this agent is not in good standing (for example it is held, or its owner no longer has access); resolve its standing, then reset auth again",
 	}, body.Failed[0])
-	assert.NotContains(t, raw, errAgentNotInStanding.Error()+":", "no raw standing text in the response")
+	assert.NotContains(t, raw, authz.ErrAgentNotInStanding.Error()+":", "no raw standing text in the response")
 	assert.NotContains(t, raw, standingReasonAgentHeld, "no standing reason code in the response")
 	assert.Equal(t, map[string]int{resetAuthCodeNotInStanding: 1}, body.FailedByCode)
 	assert.False(t, f.client.resetAuthCalled, "no token handed to the broker")
@@ -297,7 +298,7 @@ func TestAdminResetAuthAll_SuccessShape(t *testing.T) {
 func TestResetAuthDelegationFailure_NotStructural(t *testing.T) {
 	cases := map[string]error{
 		"lookup":   &agentTokenIssueError{Site: mintSiteResetAuth, Lookup: true, Err: errMintLookup},
-		"standing": &agentTokenIssueError{Site: mintSiteResetAuth, Standing: true, Err: errAgentNotInStanding},
+		"standing": &agentTokenIssueError{Site: mintSiteResetAuth, Standing: true, Err: authz.ErrAgentNotInStanding},
 		"record":   fmt.Errorf("x: %w", errAgentTokenRecord),
 		"broker":   errors.New("broker unreachable"),
 		"nil":      nil,

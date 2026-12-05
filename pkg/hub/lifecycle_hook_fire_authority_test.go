@@ -523,11 +523,11 @@ func TestHookRefusalLimiter_PrunesStaleEntries(t *testing.T) {
 	clock := &fakeClock{now: time.Now()}
 	l := newHookRefusalLimiter(time.Minute, clock.Now)
 	for i := 0; i < hookRefusalLimiterMaxEntries; i++ {
-		rec, _ := l.admit(uuid.New().String(), "c")
+		rec, _ := l.Admit(uuid.New().String(), "c")
 		require.True(t, rec)
 	}
 	clock.advance(time.Minute)
-	rec, _ := l.admit("new", "c")
+	rec, _ := l.Admit("new", "c")
 	require.True(t, rec)
 	assert.Equal(t, 1, l.Len(), "stale entries are pruned once the limit is reached")
 }
@@ -540,21 +540,21 @@ func TestHookRefusalLimiter_PruneScanAtMostOncePerInterval(t *testing.T) {
 	clock := &fakeClock{now: time.Now()}
 	l := newHookRefusalLimiter(time.Minute, clock.Now)
 	for i := 0; i < hookRefusalLimiterMaxEntries; i++ {
-		rec, _ := l.admit(uuid.New().String(), "c")
+		rec, _ := l.Admit(uuid.New().String(), "c")
 		require.True(t, rec)
 	}
 	clock.advance(59 * time.Second)
-	rec, _ := l.admit("first", "c")
+	rec, _ := l.Admit("first", "c")
 	require.True(t, rec)
 	require.Equal(t, hookRefusalLimiterMaxEntries+1, l.Len(), "a scan with nothing stale removes nothing")
 
 	clock.advance(time.Second) // the original entries are now stale
-	rec, _ = l.admit("second", "c")
+	rec, _ = l.Admit("second", "c")
 	require.True(t, rec)
 	assert.Equal(t, hookRefusalLimiterMaxEntries+2, l.Len(), "no second scan within the interval of the last one")
 
 	clock.advance(59 * time.Second)
-	rec, _ = l.admit("third", "c")
+	rec, _ = l.Admit("third", "c")
 	require.True(t, rec)
 	// Left: "second" (59 s old) and "third"; the originals and "first" (60 s
 	// old) are stale.

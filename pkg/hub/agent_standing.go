@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"sync"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -62,10 +63,10 @@ type standingDenial struct {
 }
 
 func (d *standingDenial) Error() string {
-	return fmt.Sprintf("%s: %s (agent %s)", errAgentNotInStanding.Error(), d.Reason, d.AgentID)
+	return fmt.Sprintf("%s: %s (agent %s)", authz.ErrAgentNotInStanding.Error(), d.Reason, d.AgentID)
 }
 
-func (d *standingDenial) Unwrap() error { return errAgentNotInStanding }
+func (d *standingDenial) Unwrap() error { return authz.ErrAgentNotInStanding }
 
 func denyStanding(reason, agentID, rootID string) error {
 	return &standingDenial{Reason: reason, AgentID: agentID, RootID: rootID}
@@ -162,14 +163,14 @@ func (s *Server) agentStanding(ctx context.Context, agentID string) error {
 	// Policy results are remembered for the request, and so is a refusal
 	// caused by the request context ending (ptone/scion#6012); any other
 	// fault is recomputed.
-	if memo != nil && (err == nil || errors.Is(err, errAgentNotInStanding) || stopped) {
+	if memo != nil && (err == nil || errors.Is(err, authz.ErrAgentNotInStanding) || stopped) {
 		memo.mu.Lock()
 		memo.results[agentID] = err
 		memo.mu.Unlock()
 	}
 	if err != nil {
 		switch {
-		case errors.Is(err, errAgentNotInStanding):
+		case errors.Is(err, authz.ErrAgentNotInStanding):
 			slog.Debug("agent standing refused", "agent_id", agentID, "reason", standingReason(err))
 		default:
 			logAuthzCheckFault(ctx, nil, "agent_standing", "agent standing lookup failed", err, "agent_id", agentID)
@@ -592,7 +593,7 @@ func standingStartRefusal(agentID string, err error) *startRefusal {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, errAgentNotInStanding) {
+	if errors.Is(err, authz.ErrAgentNotInStanding) {
 		return agentSuspendedRefusal(agentID)
 	}
 	return &startRefusal{
@@ -658,7 +659,7 @@ func (s *Server) agentStandingForbidden(ctx context.Context, w http.ResponseWrit
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, errAgentNotInStanding) {
+	if errors.Is(err, authz.ErrAgentNotInStanding) {
 		Forbidden(w)
 	} else {
 		InternalError(w)

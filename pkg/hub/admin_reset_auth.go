@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -100,7 +101,7 @@ func (s *Server) handleAdminResetAuthAll(w http.ResponseWriter, r *http.Request)
 				if errors.Is(err, errAgentTokenRecord) {
 					res.Error = agentTokenRecordFailedMessage
 					res.Code = ErrCodeInternalError
-				} else if errors.Is(err, errAgentNotInStanding) {
+				} else if errors.Is(err, authz.ErrAgentNotInStanding) {
 					res.Error = resetAuthNotInStandingReason
 					res.Code = resetAuthCodeNotInStanding
 				} else if f, ok := resetAuthDelegationFailure(err); ok {

@@ -536,7 +536,7 @@ func (s *Server) resolvePendingUserSaver(ctx context.Context, id string, legacy 
 
 // resolvePendingDevSaver rebuilds the workstation dev user saver.
 func (s *Server) resolvePendingDevSaver(ctx context.Context) (pendingSaverIdentity, error) {
-	if !s.authzService.devLocalAuthorityEnabled() {
+	if !s.authzService.DevLocalAuthorityEnabled() {
 		return pendingSaverIdentity{out: saverUnresolvable, reason: "dev authority is off"}, nil
 	}
 	u, uErr := checkUserAccount(ctx, s.store, devUserPrincipal())

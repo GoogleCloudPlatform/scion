@@ -151,7 +151,7 @@ func (s *Server) authorizeHookFire(ctx context.Context, hook *store.LifecycleHoo
 	if testFixtureRejection(user, s.testIdentities.enabled, s.testIdentities.clock()) != "" {
 		return hookFireDeny(HookFireWriterInactive, "hook writer can no longer authenticate")
 	}
-	if user.ID == DevUserID && !s.authzService.devLocalAuthorityEnabled() {
+	if user.ID == DevUserID && !s.authzService.DevLocalAuthorityEnabled() {
 		return hookFireDeny(HookFireWriterInactive, reasonDevLocalDisabled)
 	}
 
@@ -230,7 +230,7 @@ func (r *rateLimitedActAsAuditSink) RecordSAAssignment(ctx context.Context, even
 	if event == nil || event.Decision == nil || *event.Decision == store.ActAsAllowed {
 		return r.inner.RecordSAAssignment(ctx, event)
 	}
-	record, suppressed := r.limiter.admit(r.hookID, "actas:"+event.Decision.String())
+	record, suppressed := r.limiter.Admit(r.hookID, "actas:"+event.Decision.String())
 	if !record {
 		return nil
 	}

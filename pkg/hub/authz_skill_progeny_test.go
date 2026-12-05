@@ -166,7 +166,7 @@ func TestSkillProgenyRead_Conditions(t *testing.T) {
 			// allowed for any agent through the unrelated synthetic
 			// agent-skill-catalog kernel binding (ptone/scion#1968), which
 			// would otherwise mask what this grant does or does not admit.
-			out := authz.evaluateRelationshipCandidates(ctx,
+			out := authz.EvaluateRelationshipCandidates(ctx,
 				principalContextForIdentity(tc.identity), tc.resource, tc.action, tc.perm, nil, false, nil)
 			got := out.Accepted() != nil && out.Accepted().Allowed
 			assert.Equal(t, tc.want, got, "candidates: %+v", out.Results())

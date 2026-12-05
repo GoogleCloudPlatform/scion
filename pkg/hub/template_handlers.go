@@ -27,6 +27,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -330,7 +331,7 @@ func (s *Server) listTemplatesV2(w http.ResponseWriter, r *http.Request) {
 		func(ctx context.Context, opts store.ListOptions) (*store.ListResult[store.Template], error) {
 			return s.store.ListTemplates(ctx, filter, opts)
 		},
-		templateResource,
+		authz.TemplateResource,
 		func(t *store.Template) string { return authorizedListCursor(t.Created, t.ID, cursorBinding) },
 		s.catalogListReadBatch(identity),
 	)

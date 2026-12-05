@@ -22,6 +22,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -70,9 +71,9 @@ func (s *Server) delegatedListScope(ctx context.Context, d *DelegatedAgentIdenti
 	}
 	c := listFilterCollectorFromContext(ctx)
 	deny := func(code string) {
-		a.emitAgentDelegationDecision(ctx, request, a.agentDelegationDeny(request, d, code))
+		a.EmitAgentDelegationDecision(ctx, request, a.AgentDelegationDeny(request, d, code))
 		if c != nil {
-			_ = c.setDelegatedListAdmission(resourceType, none)
+			_ = c.SetDelegatedListAdmission(resourceType, none)
 		}
 	}
 	if c == nil {
@@ -80,18 +81,18 @@ func (s *Server) delegatedListScope(ctx context.Context, d *DelegatedAgentIdenti
 		deny(agentDelegationCodeCredentialNotAdmitted)
 		return none, errors.New("delegated list: no item filter for this request")
 	}
-	c.start()
+	c.Start()
 
-	st, spec, entry, code := a.agentDelegationRouteChecks(ctx, d)
+	st, spec, entry, code := a.AgentDelegationRouteChecks(ctx, d)
 	if code == "" {
-		code = a.agentDelegationPermissionChecks(d, st, spec, entry, permissionID, false)
+		code = a.AgentDelegationPermissionChecks(d, st, spec, entry, permissionID, false)
 	}
 	if code != "" {
 		deny(code)
 		return none, nil
 	}
 
-	issuerScope, err := a.resolveListScopesForPrincipal(ctx, st.IssuerPC(), permissionID)
+	issuerScope, err := a.ResolveListScopesForPrincipal(ctx, st.IssuerPC(), permissionID)
 	if err != nil {
 		deny(agentDelegationCodeLookupError)
 		return none, nil
@@ -141,11 +142,11 @@ func (s *Server) delegatedListScope(ctx context.Context, d *DelegatedAgentIdenti
 		scope.ProjectIDs = canonicalizeStringSlice(scope.ProjectIDs)
 	}
 
-	if err := c.setDelegatedListAdmission(resourceType, scope); err != nil {
-		a.emitAgentDelegationDecision(ctx, request, a.agentDelegationDeny(request, d, agentDelegationCodeEvaluationError))
+	if err := c.SetDelegatedListAdmission(resourceType, scope); err != nil {
+		a.EmitAgentDelegationDecision(ctx, request, a.AgentDelegationDeny(request, d, agentDelegationCodeEvaluationError))
 		return none, err
 	}
-	a.emitAgentDelegationDecision(ctx, request, a.agentDelegationAllow(request, d, st, nil))
+	a.EmitAgentDelegationDecision(ctx, request, a.AgentDelegationAllow(request, d, st, nil))
 	return scope, nil
 }
 
@@ -164,7 +165,7 @@ func (s *Server) delegatedListItemRead(ctx context.Context, identity Identity, r
 	if d == nil || c == nil {
 		return make([]bool, len(resources)), nil
 	}
-	return c.filterItems(ctx, s.authzService, d, resources)
+	return c.FilterItems(ctx, s.authzService, d, resources)
 }
 
 // flushListFilter writes the request's aggregated item-filter record, once,
@@ -175,12 +176,12 @@ func (s *Server) delegatedListItemRead(ctx context.Context, identity Identity, r
 // response does not change that. It is emitted on a context that is not
 // cancelled. A request that never reached the list arm writes no record.
 func (s *Server) flushListFilter(ctx context.Context, c *ListFilterCollector) {
-	summary, resourceType, due := c.summary()
+	summary, resourceType, due := c.Summary()
 	if !due {
 		return
 	}
 	d, _ := GetIdentityFromContext(ctx).(*DelegatedAgentIdentity)
-	s.authzService.emitListFilterAudit(ctx, d, resourceType, summary)
+	s.authzService.EmitListFilterAudit(ctx, d, resourceType, summary)
 }
 
 // listDelegated pages a delegated list through listAuthorizedOrAll's
@@ -231,7 +232,7 @@ func (s *Server) listAgentsDelegated(w http.ResponseWriter, r *http.Request, d *
 	c := listFilterCollectorFromContext(ctx)
 	writeEmpty := func() {
 		if c != nil {
-			c.markComplete()
+			c.MarkComplete()
 		}
 		s.writeAgentList(ctx, w, view, agentListIncludes{}, ListAgentsResponse{
 			Agents:       []AgentWithCapabilities{},
@@ -259,7 +260,7 @@ func (s *Server) listAgentsDelegated(w http.ResponseWriter, r *http.Request, d *
 		return
 	}
 
-	filter, queryScope, ok := s.agentListQueryFilter(ctx, w, query, d, scope.admitsProject)
+	filter, queryScope, ok := s.agentListQueryFilter(ctx, w, query, d, scope.AdmitsProject)
 	if !ok {
 		return
 	}
@@ -280,7 +281,7 @@ func (s *Server) listAgentsDelegated(w http.ResponseWriter, r *http.Request, d *
 			defer perfPhaseStart(ctx, perfPhaseListDBRead)()
 			return s.store.ListAgents(ctx, filter, opts)
 		},
-		agentResource,
+		authz.AgentResource,
 		func(a *store.Agent) string { return authorizedListCursor(a.Created, a.ID, binding) })
 	if err != nil {
 		writeErrorFromErr(w, err, "")
@@ -289,7 +290,7 @@ func (s *Server) listAgentsDelegated(w http.ResponseWriter, r *http.Request, d *
 
 	agents, scopeCap := s.buildGlobalAgentPage(ctx, d, result.Items)
 	if c != nil {
-		c.markComplete()
+		c.MarkComplete()
 	}
 	s.writeAgentList(ctx, w, view, agentListIncludes{capabilities: agentListIncludesCapabilities(query)}, ListAgentsResponse{
 		Agents:                agents,

@@ -33,6 +33,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 	"github.com/google/uuid"
@@ -247,7 +248,7 @@ func (s *Server) projectGCPServiceAccountCapabilities(ctx context.Context, items
 		if sa.Scope != store.ScopeProject || items[i].Cap == nil {
 			continue
 		}
-		items[i].Cap = overrideCapabilities(ResourceActions["gcp_service_account"], items[i].Cap, func(action Action) (bool, bool) {
+		items[i].Cap = overrideCapabilities(authz.ResourceActions["gcp_service_account"], items[i].Cap, func(action Action) (bool, bool) {
 			if action != ActionDelete && action != ActionVerify {
 				return false, false
 			}
@@ -267,7 +268,7 @@ func (s *Server) projectGCPServiceAccountCapabilities(ctx context.Context, items
 		}
 	}
 	mintConfigured := s.gcpIAMAdmin != nil && s.config.GCPProjectID != ""
-	*scopeCap = *overrideCapabilities(ScopeActions["gcp_service_account"], scopeCap, func(action Action) (bool, bool) {
+	*scopeCap = *overrideCapabilities(authz.ScopeActions["gcp_service_account"], scopeCap, func(action Action) (bool, bool) {
 		switch action {
 		case ActionCreate:
 			return manage, true

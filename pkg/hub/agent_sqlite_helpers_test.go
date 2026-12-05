@@ -40,6 +40,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
@@ -349,7 +350,7 @@ func newChainFixture(t *testing.T, name string) *chainFixture {
 func deliverOf(ids []string) []string {
 	var out []string
 	for _, id := range ids {
-		if hubDeliveryPermissionSet[id] {
+		if authz.HubDeliveryPermissionSet[id] {
 			out = append(out, id)
 		}
 	}
@@ -1496,7 +1497,7 @@ func assertEdgeKept(t *testing.T, s store.Store, agentID string, old, got *store
 // derives for the requester: kind, version and permission IDs.
 func assertCeilingFromSource(t *testing.T, srv *Server, requester Identity, got store.EffectCeiling) {
 	t.Helper()
-	want, _, err := srv.authzService.sourceEffectCeiling(context.Background(), requester)
+	want, _, err := srv.authzService.SourceEffectCeiling(context.Background(), requester)
 	require.NoError(t, err)
 	assert.Equal(t, want.Kind, got.Kind, "ceiling kind")
 	assert.Equal(t, want.Version, got.Version, "ceiling version")
@@ -1916,7 +1917,7 @@ type reissueFixture struct {
 func legacyBoundedCeiling() store.EffectCeiling {
 	var scopes []AgentTokenScope
 	for _, s := range ScopesForRole(AgentRoleFull) {
-		if !ceilingOptionalRoleScopes[s] {
+		if !authz.CeilingOptionalRoleScopes[s] {
 			scopes = append(scopes, s)
 		}
 	}
@@ -2528,7 +2529,7 @@ func rawBodyWithoutServerTime(rec *httptest.ResponseRecorder) []byte {
 func requireStandingReason(t *testing.T, err error, reason string) {
 	t.Helper()
 	require.Error(t, err)
-	require.ErrorIs(t, err, errAgentNotInStanding)
+	require.ErrorIs(t, err, authz.ErrAgentNotInStanding)
 	assert.Equal(t, reason, standingReason(err))
 }
 
@@ -3337,7 +3338,7 @@ func (f *reissueFixture) allEdges(t *testing.T, a *store.Agent) []*store.Delegat
 
 func (f *reissueFixture) activeEdge(t *testing.T, a *store.Agent) *store.DelegationEdge {
 	t.Helper()
-	active, err := f.srv.authzService.activeProjectEdges(context.Background(), a.ID, f.projectID)
+	active, err := f.srv.authzService.ActiveProjectEdges(context.Background(), a.ID, f.projectID)
 	require.NoError(t, err)
 	require.Len(t, active, 1)
 	return active[0]
@@ -3348,7 +3349,7 @@ func (f *reissueFixture) walkAllows(t *testing.T, a *store.Agent, perm string) b
 	t.Helper()
 	resource, action, ok := reissuePermissionTarget(a, perm)
 	require.True(t, ok)
-	allowed, _, err := f.srv.authzService.walkDelegationChain(context.Background(), resource, action, perm, a.ID, true,
+	allowed, _, err := f.srv.authzService.WalkDelegationChain(context.Background(), resource, action, perm, a.ID, true,
 		store.RoleScopeProject, f.projectID, nil)
 	require.NoError(t, err)
 	return allowed
@@ -3375,7 +3376,7 @@ func (f *reissueFixture) legacyUAT(t *testing.T, id string) (*store.UserAccessTo
 	identity := NewScopedUserIdentityWithBoundary(
 		NewAuthenticatedUser(u.ID, u.Email, u.DisplayName, u.Role, string(ClientTypeAPI)),
 		TokenBoundary{Kind: BoundaryKindProject, ProjectID: f.projectID}, tok.Scopes, tok.ID, tok.NormalizedCeiling())
-	c, _, err := f.srv.authzService.sourceEffectCeiling(ctx, identity)
+	c, _, err := f.srv.authzService.SourceEffectCeiling(ctx, identity)
 	require.NoError(t, err)
 	return tok, c
 }

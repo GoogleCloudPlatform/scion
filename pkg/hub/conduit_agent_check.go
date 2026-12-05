@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -85,5 +86,5 @@ func conduitAgentCheckRefused(err error) bool {
 	return errors.Is(err, errConduitAgentMissingScope) ||
 		errors.Is(err, errConduitAgentGone) ||
 		errors.Is(err, errConduitAgentMismatch) ||
-		errors.Is(err, errAgentNotInStanding)
+		errors.Is(err, authz.ErrAgentNotInStanding)
 }

@@ -26,6 +26,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -113,7 +114,7 @@ func TestTestAdminPolicy_FakeUnclassifiedEntryFails(t *testing.T) {
 // and deny are used.
 func TestTestAdminPolicy_InitialDenySet(t *testing.T) {
 	for _, id := range testAdminMustDenyPermissions {
-		assert.Equal(t, testAdminPolicyDeny, testAdminPermissionPolicy[id], id)
+		assert.Equal(t, testAdminPolicyDeny, authz.TestAdminPermissionPolicy[id], id)
 		assert.True(t, testAdminPermissionDenied(id), id)
 	}
 	families := 0
@@ -121,7 +122,7 @@ func TestTestAdminPolicy_InitialDenySet(t *testing.T) {
 		for _, prefix := range testAdminMustDenyPermissionPrefixes {
 			if strings.HasPrefix(p.ID, prefix) {
 				families++
-				assert.Equal(t, testAdminPolicyDeny, testAdminPermissionPolicy[p.ID], p.ID)
+				assert.Equal(t, testAdminPolicyDeny, authz.TestAdminPermissionPolicy[p.ID], p.ID)
 			}
 		}
 	}
@@ -137,7 +138,7 @@ func TestTestAdminPolicy_InitialDenySet(t *testing.T) {
 			assert.Equal(t, testAdminPolicyDeny, p, "%s %s: test identities get no settings or experiment writes", name, k)
 		}
 	}
-	for k, p := range testAdminPermissionPolicy {
+	for k, p := range authz.TestAdminPermissionPolicy {
 		assert.Contains(t, []testAdminPolicy{testAdminPolicyAllow, testAdminPolicyDeny}, p, k)
 	}
 	// The settings key matcher denies every classified key, nested keys,
@@ -167,18 +168,18 @@ func TestTestAdminPolicy_GrantableAtProjectScopeCensus(t *testing.T) {
 	for _, id := range append(projectOwnerPermissionIDs(), projectAdminPermissionIDs()...) {
 		projectRole[id] = true
 	}
-	require.NotEmpty(t, testAdminGrantableAtProjectScope)
-	for id, ok := range testAdminGrantableAtProjectScope {
+	require.NotEmpty(t, authz.TestAdminGrantableAtProjectScope)
+	for id, ok := range authz.TestAdminGrantableAtProjectScope {
 		assert.True(t, ok, id)
-		assert.Equal(t, testAdminPolicyDeny, testAdminPermissionPolicy[id], "%s must be deny-classified", id)
+		assert.Equal(t, testAdminPolicyDeny, authz.TestAdminPermissionPolicy[id], "%s must be deny-classified", id)
 		assert.True(t, projectRole[id], "%s must be held by a built-in project role", id)
 		assert.False(t, testAdminGrantRefuses(id, store.RoleScopeProject), "%s grantable at project scope", id)
 		assert.True(t, testAdminGrantRefuses(id, store.RoleScopeSystem), "%s refused at system scope", id)
 		assert.True(t, testAdminGrantRefuses(id, "hub"), "%s refused at hub scope", id)
 		assert.True(t, testAdminGrantRefuses(id, ""), "%s refused without a grant scope", id)
 	}
-	for id := range testAdminPermissionPolicy {
-		if testAdminPermissionDenied(id) && !testAdminGrantableAtProjectScope[id] {
+	for id := range authz.TestAdminPermissionPolicy {
+		if testAdminPermissionDenied(id) && !authz.TestAdminGrantableAtProjectScope[id] {
 			assert.True(t, testAdminGrantRefuses(id, store.RoleScopeProject), "%s stays refused at project scope", id)
 		}
 	}
@@ -194,19 +195,19 @@ func TestTestAdminPolicy_GrantableAtProjectScopeCensus(t *testing.T) {
 	for _, id := range projectMemberCuratedPermissionIDs() {
 		memberRole[id] = true
 	}
-	require.NotEmpty(t, testAdminGroupGrantableAtProjectScope)
-	for id, ok := range testAdminGroupGrantableAtProjectScope {
+	require.NotEmpty(t, authz.TestAdminGroupGrantableAtProjectScope)
+	for id, ok := range authz.TestAdminGroupGrantableAtProjectScope {
 		assert.True(t, ok, id)
-		assert.True(t, testAdminGrantableAtProjectScope[id], "%s must be in testAdminGrantableAtProjectScope", id)
-		assert.Equal(t, testAdminPolicyDeny, testAdminPermissionPolicy[id], "%s must be deny-classified", id)
+		assert.True(t, authz.TestAdminGrantableAtProjectScope[id], "%s must be in testAdminGrantableAtProjectScope", id)
+		assert.Equal(t, testAdminPolicyDeny, authz.TestAdminPermissionPolicy[id], "%s must be deny-classified", id)
 		assert.True(t, memberRole[id], "%s must be held by built-in project-member", id)
 		assert.False(t, testAdminGroupGrantRefuses(id, store.RoleScopeProject), "%s group-grantable at project scope", id)
 		assert.True(t, testAdminGroupGrantRefuses(id, store.RoleScopeSystem), "%s group-refused at system scope", id)
 		assert.True(t, testAdminGroupGrantRefuses(id, "hub"), "%s group-refused at hub scope", id)
 		assert.True(t, testAdminGroupGrantRefuses(id, ""), "%s group-refused without a binding scope", id)
 	}
-	for id := range testAdminPermissionPolicy {
-		if testAdminPermissionDenied(id) && !testAdminGroupGrantableAtProjectScope[id] {
+	for id := range authz.TestAdminPermissionPolicy {
+		if testAdminPermissionDenied(id) && !authz.TestAdminGroupGrantableAtProjectScope[id] {
 			assert.True(t, testAdminGroupGrantRefuses(id, store.RoleScopeProject), "%s stays group-refused at project scope", id)
 		}
 	}

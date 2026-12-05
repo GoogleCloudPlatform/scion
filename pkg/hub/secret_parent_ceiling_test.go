@@ -339,7 +339,7 @@ func (f *uspFixture) eval(t *testing.T) (ParentCeilingDecision, []DecisionStep) 
 func (f *uspFixture) evalFor(t *testing.T, p AgentIdentity, r Resource) (ParentCeilingDecision, []DecisionStep) {
 	t.Helper()
 	var explain []DecisionStep
-	d, _ := f.a.evaluateUserSecretParentCeilingDetail(context.Background(), p, r, &explain)
+	d, _ := f.a.EvaluateUserSecretParentCeilingDetail(context.Background(), p, r, &explain)
 	// The exported form must agree with the explained one.
 	exp := f.a.EvaluateUserSecretParentCeiling(context.Background(), p, r)
 	require.Equal(t, d.Allowed, exp.Allowed)
@@ -702,7 +702,7 @@ func TestUserSecretParentCeiling_UnrecordedHopNote(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newUSPFixture(t, "note-"+strings.ReplaceAll(tc.name, " ", "-"))
 			f.replaceAgentEdge(t, f.agentID, tc.mutate)
-			d, note := f.a.evaluateUserSecretParentCeilingDetail(context.Background(), f.principal(), f.resource(), nil)
+			d, note := f.a.EvaluateUserSecretParentCeilingDetail(context.Background(), f.principal(), f.resource(), nil)
 			require.False(t, d.Allowed)
 			assert.Equal(t, tc.cause, d.DenyCause, "reason %q", d.Reason)
 			assert.Equal(t, tc.adoptable, note.Adoptable())
@@ -718,7 +718,7 @@ func TestUserSecretParentCeiling_DuplicateEdgesAmbiguous(t *testing.T) {
 	dup.ID = "usp-dup-edge"
 	a := NewAuthzService(newExtraEdgeStore(f.st.asStore(), f.agentID, &dup), slog.Default())
 	var explain []DecisionStep
-	d, _ := a.evaluateUserSecretParentCeilingDetail(context.Background(), f.principal(), f.resource(), &explain)
+	d, _ := a.EvaluateUserSecretParentCeilingDetail(context.Background(), f.principal(), f.resource(), &explain)
 	assertUSPDeny(t, d, explain, DenyCauseCeilingProvenanceAmbiguous, "duplicate_edges")
 }
 
@@ -753,7 +753,7 @@ func TestUserSecretParentCeiling_TerminalUserMissingOrphaned(t *testing.T) {
 	f := newUSPFixture(t, "nouser")
 	a := NewAuthzService(&userNotFoundStore{Store: f.st.asStore(), id: f.userID}, slog.Default())
 	var explain []DecisionStep
-	d, _ := a.evaluateUserSecretParentCeilingDetail(context.Background(), f.principal(), f.resource(), &explain)
+	d, _ := a.EvaluateUserSecretParentCeilingDetail(context.Background(), f.principal(), f.resource(), &explain)
 	assertUSPDeny(t, d, explain, DenyCauseCeilingOrphaned, "source_not_live")
 }
 
@@ -846,7 +846,7 @@ func TestUserSecretParentCeiling_InvalidPrincipalAndMasking(t *testing.T) {
 			assert.False(t, d.Allowed)
 			assert.Equal(t, DenyCauseCeilingError, d.DenyCause)
 			assert.Equal(t, before, f.st.totalCalls(), "no store call for an invalid principal")
-			chain := f.a.userSecretChainVerdict(context.Background(), tc.p, nil)
+			chain := f.a.UserSecretChainVerdict(context.Background(), tc.p, nil)
 			assert.Equal(t, DenyCauseCeilingError, chain.Decision().DenyCause)
 			assert.Equal(t, before, f.st.totalCalls())
 		})
@@ -863,7 +863,7 @@ func TestUserSecretParentCeiling_InvalidPrincipalAndMasking(t *testing.T) {
 		assert.GreaterOrEqual(t, f.st.callCount("GetEffectiveGroups")-g0, 2, "each evaluation loads the source closure itself")
 		a0 := f.st.callCount("GetAgent")
 		for i := 0; i < 2; i++ {
-			chain := f.a.userSecretChainVerdict(ctx, f.principal(), nil)
+			chain := f.a.UserSecretChainVerdict(ctx, f.principal(), nil)
 			require.True(t, chain.Decision().Allowed)
 		}
 		assert.GreaterOrEqual(t, f.st.callCount("GetAgent")-a0, 2, "the chain verdict loads the agent itself")
@@ -916,16 +916,16 @@ func TestUserSecretParentCeiling_ChainVerdictMatchesProvenanceAndFold(t *testing
 			f := newUSPFixture(t, "fold-"+strings.ReplaceAll(sh.name, " ", "-"))
 			ctx := context.Background()
 			agentID, ancestry := sh.build(t, f)
-			chain := f.a.userSecretChainVerdict(ctx, f.identity(agentID, ancestry), nil)
+			chain := f.a.UserSecretChainVerdict(ctx, f.identity(agentID, ancestry), nil)
 
 			ag, err := f.base.GetAgent(ctx, agentID)
 			require.NoError(t, err)
-			fold, foldErr := f.a.chainEffectCeiling(ctx, ag)
+			fold, foldErr := f.a.ChainEffectCeiling(ctx, ag)
 			foldAllows := foldErr == nil && fold.UnrecordedHops == 0 && fold.Ceiling.Kind != store.EffectCeilingUnrecorded &&
 				EffectCeilingAllows(fold.Ceiling, "secret.use", false)
 			assert.Equal(t, foldAllows, chain.Decision().Allowed, "T19: chain verdict %q, fold err %v", chain.Decision().Reason, foldErr)
 
-			root, rootErr := f.a.resolveProvenanceChain(ctx, ag, false)
+			root, rootErr := f.a.ResolveProvenanceChain(ctx, ag, false)
 			if chain.Decision().Allowed {
 				require.NoError(t, rootErr)
 				require.NotNil(t, root.RootUser)
@@ -951,7 +951,7 @@ func (f *uspFixture) dispatch(t *testing.T, ident Identity, permissionID string,
 		Action:     action,
 		Permission: permissionID,
 	}
-	ok, reason, err := f.srv.authzService.checkDelegationCeiling(context.Background(), req, permissionID, agentIDArg, &explain, &cause)
+	ok, reason, err := f.srv.authzService.CheckDelegationCeiling(context.Background(), req, permissionID, agentIDArg, &explain, &cause)
 	return ok, reason, cause, explain, err
 }
 
@@ -1253,13 +1253,13 @@ func TestUserSecretParentCeiling_DecidePreBackfillNoEdgeDeniesBeforeStep10(t *te
 	ctx := context.Background()
 	require.NoError(t, f.base.DeleteHubSetting(ctx, "migration_delegation_edge_backfill_v1"))
 	f.deactivateEdges(t, f.agentID)
-	require.False(t, f.srv.authzService.backfillCompleted(ctx), "the server is pre-backfill")
+	require.False(t, f.srv.authzService.BackfillCompleted(ctx), "the server is pre-backfill")
 
 	d := f.decide(t, f.principal(), f.resource())
 	require.False(t, d.Allowed, "reason %q", d.Reason)
 	assert.NotEqual(t, DeniedByDelegationCeiling, d.DeniedBy, "denied before step 10; reason %q", d.Reason)
 
-	chain := f.a.userSecretChainVerdict(ctx, f.principal(), nil)
+	chain := f.a.UserSecretChainVerdict(ctx, f.principal(), nil)
 	require.False(t, chain.Decision().Allowed)
 	assert.Equal(t, DenyCauseCeilingProvenanceMissing, chain.Decision().DenyCause, "reason %q", chain.Decision().Reason)
 	assert.True(t, chain.Unrecorded())

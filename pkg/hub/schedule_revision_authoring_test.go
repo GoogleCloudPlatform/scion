@@ -62,7 +62,7 @@ func TestScheduleAuthoringRecordsAgentCeiling(t *testing.T) {
 
 	id := createOwnerSchedule(t, srv, author, projectID, "agent-ceiling", "dispatch_agent")
 	rev := loadScheduleRevision(t, s, id)
-	want, _, err := srv.authzService.sourceEffectCeiling(context.Background(), author)
+	want, _, err := srv.authzService.SourceEffectCeiling(context.Background(), author)
 	require.NoError(t, err)
 	assert.Equal(t, store.EffectCeilingBounded, rev.Ceiling.Kind)
 	assert.Equal(t, want.PermissionIDs, rev.Ceiling.PermissionIDs)

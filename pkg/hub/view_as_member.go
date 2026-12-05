@@ -166,7 +166,7 @@ func (s *Server) AuthorizeViewAsMemberChange(ctx context.Context, userID string,
 		return errViewAsMemberForbidden
 	}
 	kind, err := classifyUserKind(u)
-	if err != nil || !kind.isHuman() {
+	if err != nil || !kind.IsHuman() {
 		return errViewAsMemberForbidden
 	}
 	if s.testAdminPolicyRefusesUser(ctx, u.ID, "view_as_member.go:AuthorizeViewAsMemberChange") {

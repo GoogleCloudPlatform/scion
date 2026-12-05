@@ -94,7 +94,7 @@ func TestExecutionAdmissionUnchangedAfterSwap(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := newProvenanceFixture(t, "swap-"+string(rune('a'+i)), false)
 			agentID, tokenProject := c.setup(t, f)
-			ok, reason := f.a.executionProjectAdmission(context.Background(), PrincipalContext{
+			ok, reason := f.a.ExecutionProjectAdmission(context.Background(), PrincipalContext{
 				Kind:     PrincipalKindAgent,
 				ID:       agentID,
 				Identity: dcAgentIdentity(agentID, tokenProject, AgentRoleFull),

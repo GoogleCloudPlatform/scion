@@ -17,6 +17,7 @@ package hub
 import (
 	"context"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/agentsort"
 )
@@ -65,7 +66,7 @@ func (s *Server) listReadableAgents(
 			}
 			return authorizedCandidatePage[store.Agent]{Items: page.Items, NextCursor: page.NextCursor}, nil
 		},
-		agentResource, cursorFor, s.authorizeListReadTimed)
+		authz.AgentResource, cursorFor, s.authorizeListReadTimed)
 }
 
 // listAgentsLegacyPage returns one legacy-order (created DESC, id DESC)

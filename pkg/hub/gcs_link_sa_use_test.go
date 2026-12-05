@@ -68,7 +68,7 @@ func (sc gcsUseScenario) useDecision(t *testing.T, f *gcsFixture) Decision {
 	t.Helper()
 	agent, err := f.store.GetAgent(context.Background(), sc.agent.ID)
 	require.NoError(t, err)
-	return f.srv.authzService.decideStoredAgentServiceAccountUse(context.Background(), agent, sc.sa)
+	return f.srv.authzService.DecideStoredAgentServiceAccountUse(context.Background(), agent, sc.sa)
 }
 
 // gcsEnforceActAs turns on the enforce check mode with checker, keeping the
@@ -312,7 +312,7 @@ func TestGCSLink_SAUse_AccessConstraintRestrictionsHaveCheck(t *testing.T) {
 	require.NoError(t, err)
 
 	r := gcpServiceAccountResource(sc.sa)
-	restrictions, err := f.srv.authzService.accessConstraintRestrictions(context.Background(),
+	restrictions, err := f.srv.authzService.AccessConstraintRestrictions(context.Background(),
 		map[string]struct{}{"agent:" + sc.agent.ID: {}},
 		ResourceContext{ResourceType: r.Type, ResourceID: r.ID, OwnerID: r.OwnerID, ProjectID: projectIDForResource(r), Ancestry: r.Ancestry})
 	require.NoError(t, err)

@@ -745,7 +745,7 @@ func TestGetEffectivePermissions_GroupRoleBinding(t *testing.T) {
 	require.NoError(t, err)
 
 	// The user should get the group's permissions via expansion
-	perms, err := authz.getEffectivePermissions(ctx, store.RoleBindingPrincipalUser, tid("grp-perm-user"), store.RoleScopeSystem, "")
+	perms, err := authz.GetEffectivePermissions(ctx, store.RoleBindingPrincipalUser, tid("grp-perm-user"), store.RoleScopeSystem, "")
 	require.NoError(t, err)
 	assert.Contains(t, perms, "agent.read", "user should inherit permissions from group role binding")
 }
@@ -791,7 +791,7 @@ func TestIsProjectOwnerOrAdmin_ViaGroup(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	result := authz.isProjectOwnerOrAdmin(ctx, tid("grp-proj-user"), tid("grp-proj"))
+	result := authz.IsProjectOwnerOrAdmin(ctx, tid("grp-proj-user"), tid("grp-proj"))
 	assert.True(t, result, "user should be project admin via group membership")
 }
 
@@ -824,7 +824,7 @@ func TestIsProjectOwnerOrAdmin_DirectStillWorks(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	result := authz.isProjectOwnerOrAdmin(ctx, userID, projectID)
+	result := authz.IsProjectOwnerOrAdmin(ctx, userID, projectID)
 	assert.True(t, result, "direct user binding should still work (regression test)")
 }
 
@@ -950,7 +950,7 @@ func TestGetEffectivePermissions_NestedGroup(t *testing.T) {
 	require.NoError(t, err)
 
 	// The user in the child group should get permissions from the parent's binding (transitive)
-	perms, err := authz.getEffectivePermissions(ctx, store.RoleBindingPrincipalUser, tid("nested-grp-user"), store.RoleScopeSystem, "")
+	perms, err := authz.GetEffectivePermissions(ctx, store.RoleBindingPrincipalUser, tid("nested-grp-user"), store.RoleScopeSystem, "")
 	require.NoError(t, err)
 	assert.Contains(t, perms, "project.read", "user in nested group should inherit parent group's role binding permissions")
 }
@@ -998,7 +998,7 @@ func TestGetEffectivePermissions_DirectAndGroupMerge(t *testing.T) {
 	require.NoError(t, err)
 
 	// User should get both direct AND group-granted permissions
-	perms, err := authz.getEffectivePermissions(ctx, store.RoleBindingPrincipalUser, tid("merge-user"), store.RoleScopeSystem, "")
+	perms, err := authz.GetEffectivePermissions(ctx, store.RoleBindingPrincipalUser, tid("merge-user"), store.RoleScopeSystem, "")
 	require.NoError(t, err)
 	assert.Contains(t, perms, "agent.read", "user should have direct permission")
 	assert.Contains(t, perms, "project.read", "user should have group-granted permission")
@@ -1038,7 +1038,7 @@ func TestRealTimeGroupExpansion(t *testing.T) {
 	require.NoError(t, err)
 
 	// Verify user is NOT project admin yet (no group membership)
-	result := authz.isProjectOwnerOrAdmin(ctx, tid("realtime-user"), tid("realtime-proj"))
+	result := authz.IsProjectOwnerOrAdmin(ctx, tid("realtime-user"), tid("realtime-proj"))
 	assert.False(t, result, "user should NOT be project admin before joining the group")
 
 	// NOW add the user to the group
@@ -1050,7 +1050,7 @@ func TestRealTimeGroupExpansion(t *testing.T) {
 	}))
 
 	// Verify user IS project admin now (real-time — no restart needed)
-	result = authz.isProjectOwnerOrAdmin(ctx, tid("realtime-user"), tid("realtime-proj"))
+	result = authz.IsProjectOwnerOrAdmin(ctx, tid("realtime-user"), tid("realtime-proj"))
 	assert.True(t, result, "user should IMMEDIATELY be project admin after joining group (real-time expansion)")
 }
 
@@ -1165,7 +1165,7 @@ func TestGetEffectivePermissions_ExcludesExpiredBindings(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	perms, err := authz.getEffectivePermissions(ctx, store.RoleBindingPrincipalUser, userID, store.RoleScopeSystem, "")
+	perms, err := authz.GetEffectivePermissions(ctx, store.RoleBindingPrincipalUser, userID, store.RoleScopeSystem, "")
 	require.NoError(t, err)
 
 	assert.Contains(t, perms, "agent.read", "active binding's permission must be present")
@@ -1209,7 +1209,7 @@ func TestGetEffectivePermissions_AppliesConstraintIntersection(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	perms, err := authz.getEffectivePermissions(ctx, store.RoleBindingPrincipalUser, userID, store.RoleScopeSystem, "")
+	perms, err := authz.GetEffectivePermissions(ctx, store.RoleBindingPrincipalUser, userID, store.RoleScopeSystem, "")
 	require.NoError(t, err)
 
 	assert.Contains(t, perms, "agent.read", "permission in constraint's maximum set must be present")
@@ -1268,7 +1268,7 @@ func TestGetEffectivePermissions_PrincipalConstraintTargetingGroup(t *testing.T)
 	})
 	require.NoError(t, err)
 
-	perms, err := authz.getEffectivePermissions(ctx, store.RoleBindingPrincipalUser, userID, store.RoleScopeSystem, "")
+	perms, err := authz.GetEffectivePermissions(ctx, store.RoleBindingPrincipalUser, userID, store.RoleScopeSystem, "")
 	require.NoError(t, err)
 
 	assert.Contains(t, perms, "agent.read", "agent.read should survive the constraint")
@@ -1317,7 +1317,7 @@ func TestGetEffectivePermissions_ProjectScopeConstraint(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	perms, err := authz.getEffectivePermissions(ctx, store.RoleBindingPrincipalUser, userID, store.RoleScopeProject, projID)
+	perms, err := authz.GetEffectivePermissions(ctx, store.RoleBindingPrincipalUser, userID, store.RoleScopeProject, projID)
 	require.NoError(t, err)
 
 	assert.Contains(t, perms, "agent.read")
@@ -1363,7 +1363,7 @@ func TestGetEffectivePermissions_GroupResolutionFailure_FailsClosed(t *testing.T
 	})
 	authzWithErr := NewAuthzService(errStore, slog.Default())
 
-	perms, err := authzWithErr.getEffectivePermissions(ctx,
+	perms, err := authzWithErr.GetEffectivePermissions(ctx,
 		store.RoleBindingPrincipalUser, userID, store.RoleScopeSystem, "")
 
 	// Must fail closed: return error, not partial results.

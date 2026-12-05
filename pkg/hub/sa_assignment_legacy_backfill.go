@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -221,7 +222,7 @@ func legacySAAssignmentFromEdge(ctx context.Context, s store.Store, agent *store
 		return nil, saBackfillSkipUnrecordedEdge, nil
 	}
 	if err := checkAssignmentSourcePrincipal(*row); err != nil {
-		if errors.Is(err, errSourceNotAllowed) {
+		if errors.Is(err, authz.ErrSourceNotAllowed) {
 			return nil, saBackfillSkipSourceNotAccepted, nil
 		}
 		return nil, saBackfillSkipSourceInconsistent, nil

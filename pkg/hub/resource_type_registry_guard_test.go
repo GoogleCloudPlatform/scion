@@ -27,6 +27,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -793,7 +794,7 @@ func knownResourceTypes() map[string]bool {
 	for _, p := range permissions.Registry {
 		known[p.Resource] = true
 	}
-	for k := range unregisteredResourcePermissions {
+	for k := range authz.UnregisteredResourcePermissions {
 		known[k.ResourceType] = true
 	}
 	return known
@@ -975,7 +976,7 @@ func TestResourceTypeLiterals_AllInRegistry(t *testing.T) {
 			"Resource type the guard can resolve. Build the Resource with a "+
 			"literal Type in that constructor or in a package-level "+
 			"constructor it calls")
-	assert.Empty(t, missingActionMapEntries(helperValues, ResourceActions, ScopeActions),
+	assert.Empty(t, missingActionMapEntries(helperValues, authz.ResourceActions, authz.ScopeActions),
 		"a capability helper reads a resource type that has no entry in "+
 			"the action map it uses (ResourceActions for ComputeCapabilities "+
 			"and ComputeCapabilitiesBatch, ScopeActions for the resource "+
@@ -1394,7 +1395,7 @@ func rangeAssigned(names []string) {
 // pairs. Adding one widens what the guard above accepts, so it needs a
 // deliberate change here.
 func TestUnregisteredResourcePermissions_ExactSet(t *testing.T) {
-	assert.Equal(t, map[resourceActionKey]string{}, unregisteredResourcePermissions,
+	assert.Equal(t, map[resourceActionKey]string{}, authz.UnregisteredResourcePermissions,
 		"unregistered pairs changed; confirm the new pair is needed "+
 			"(see ptone/scion#2140) and update this pin")
 }

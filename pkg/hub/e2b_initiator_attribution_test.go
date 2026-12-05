@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -1362,7 +1363,7 @@ func TestDispatchAgentFire_SuccessAuditCarriesExecutorAndPairedCredential(t *tes
 		require.NoError(t, err)
 		assert.Equal(t, store.ScheduledEventFailed, got.Status)
 		assert.Contains(t, got.Error, errScheduledAuthorityDenied.Error())
-		assert.Contains(t, got.Error, errSourceNotAllowed.Error())
+		assert.Contains(t, got.Error, authz.ErrSourceNotAllowed.Error())
 		assert.Contains(t, got.Error, reasonPrincipalInactive)
 	})
 
@@ -1723,11 +1724,11 @@ func TestIsTrustedLocalDevUser(t *testing.T) {
 func TestAuthzService_DevLocalAuthorityEnabled(t *testing.T) {
 	t.Run("dev-auth on: flag true, and a real dev-token request is trusted", func(t *testing.T) {
 		srv, _ := testServer(t) // testServer enables dev auth (testDevToken).
-		require.True(t, srv.authzService.devLocalAuthorityEnabled())
+		require.True(t, srv.authzService.DevLocalAuthorityEnabled())
 		// Pin the mirror to the value UnifiedAuthMiddleware actually uses
 		// (srv.authConfig.DevAuthEnabled), not to a re-derivation of
 		// cfg.DevAuthToken != "" (ptone/scion#2342 review round 1, finding 3).
-		assert.Equal(t, srv.authConfig.DevAuthEnabled, srv.authzService.devLocalAuthorityEnabled())
+		assert.Equal(t, srv.authConfig.DevAuthEnabled, srv.authzService.DevLocalAuthorityEnabled())
 
 		var gotIdentity Identity
 		handler := UnifiedAuthMiddleware(srv.authConfig)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1765,10 +1766,10 @@ func TestAuthzService_DevLocalAuthorityEnabled(t *testing.T) {
 			_ = s.Close()
 		})
 
-		assert.False(t, srv.authzService.devLocalAuthorityEnabled())
+		assert.False(t, srv.authzService.DevLocalAuthorityEnabled())
 		// Same mirror pin as the "on" subtest — the invariant is checked
 		// against the value the middleware actually uses on both sides.
-		assert.Equal(t, srv.authConfig.DevAuthEnabled, srv.authzService.devLocalAuthorityEnabled())
+		assert.Equal(t, srv.authConfig.DevAuthEnabled, srv.authzService.DevLocalAuthorityEnabled())
 
 		// The other half of binding addition (c)'s invariant
 		// (isTrustedLocalDevUser(id) ⇒ devLocalAuthorityEnabled()) is that

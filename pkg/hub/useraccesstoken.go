@@ -321,7 +321,7 @@ func (s *UserAccessTokenService) CreateTokenWithParams(ctx context.Context, para
 			if err != nil {
 				return "", nil, fmt.Errorf("load token owner: %w", err)
 			}
-			if k.isTestIdentity() {
+			if k.IsTestIdentity() {
 				return "", nil, ErrUATTestIdentityDenied
 			}
 			if actingUserID == params.UserID {

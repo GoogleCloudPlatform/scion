@@ -107,7 +107,7 @@ func (s *Server) authorizeDelegationAdoption(w http.ResponseWriter, r *http.Requ
 	switch kind {
 	case store.InitiatorCredentialKindSession:
 	case store.InitiatorCredentialKindDevLocal:
-		if s.authzService == nil || !s.authzService.devLocalAuthorityEnabled() {
+		if s.authzService == nil || !s.authzService.DevLocalAuthorityEnabled() {
 			return deny("local development authority not enabled")
 		}
 	default:

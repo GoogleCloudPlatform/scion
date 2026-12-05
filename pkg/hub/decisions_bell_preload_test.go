@@ -253,9 +253,9 @@ func TestClampAllWith_CombinedEqualsSplit(t *testing.T) {
 				return classifyUserKind(tc.user)
 			}
 
-			gotCombined, errComb := clamp.clampAllWith(ctx, combinedRefs, combined, kindOf)
-			gotDirect, errDir := clamp.clampAllWith(ctx, userOnlyRefs, direct, kindOf)
-			gotGroup, errGrp := clamp.clampAllWith(ctx, combinedRefs, group, kindOf)
+			gotCombined, errComb := clamp.ClampAllWith(ctx, combinedRefs, combined, kindOf)
+			gotDirect, errDir := clamp.ClampAllWith(ctx, userOnlyRefs, direct, kindOf)
+			gotGroup, errGrp := clamp.ClampAllWith(ctx, combinedRefs, group, kindOf)
 
 			if tc.wantError {
 				require.Error(t, errComb)
@@ -639,7 +639,7 @@ func TestExpandDecisionBellTopic_AuthzParityMatrix(t *testing.T) {
 
 		spy.Reset(true)
 		preloadCtx := withAuthzInputMemo(ctx)
-		preloaded, err := srv.authzService.preloadUserAuthzInputs(preloadCtx, activeMap)
+		preloaded, err := srv.authzService.PreloadUserAuthzInputs(preloadCtx, activeMap)
 		require.NoError(t, err)
 
 		for _, mu := range allUsers {

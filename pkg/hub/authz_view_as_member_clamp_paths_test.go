@@ -73,7 +73,7 @@ func TestViewAsMemberClamp_AppliesOnEveryClampPath(t *testing.T) {
 
 	preload := func(t *testing.T, c context.Context) []*store.RoleBinding {
 		t.Helper()
-		out, err := srv.authzService.preloadUserAuthzInputs(c, map[string]*store.User{admin.ID: admin})
+		out, err := srv.authzService.PreloadUserAuthzInputs(c, map[string]*store.User{admin.ID: admin})
 		require.NoError(t, err)
 		require.NotNil(t, out[admin.ID])
 		require.NoError(t, out[admin.ID].Err())

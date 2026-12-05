@@ -34,6 +34,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -749,7 +750,7 @@ func TestSAParentCeiling_CheckAccessErrorDenies(t *testing.T) {
 // ---- contract shape --------------------------------------------------------
 
 func TestResourceParentCeilingFor_Table(t *testing.T) {
-	require.Len(t, resourceParentCeilings, 1, "the reviewed table has exactly one entry")
+	require.Len(t, authz.ResourceParentCeilings, 1, "the reviewed table has exactly one entry")
 	m, ok := ResourceParentCeilingFor("gcp_service_account.use")
 	require.True(t, ok)
 	assert.Equal(t, ResourceParentCeiling{

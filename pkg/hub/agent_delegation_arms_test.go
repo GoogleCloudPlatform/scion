@@ -31,6 +31,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -92,7 +93,7 @@ func TestAgentDelegation_ClassificationIsByConcreteType(t *testing.T) {
 	assert.Empty(t, principalContextForIdentity(fake).Kind)
 	assert.Empty(t, credentialContextForIdentity(fake).Kind)
 	a := NewAuthzService(nil, nil)
-	d := a.decideRequest(context.Background(), AuthzRequest{Principal: PrincipalContext{Identity: fake}, Resource: Resource{Type: "agent", ID: "a"}, Action: ActionRead})
+	d := a.DecideRequest(context.Background(), AuthzRequest{Principal: PrincipalContext{Identity: fake}, Resource: Resource{Type: "agent", ID: "a"}, Action: ActionRead})
 	assert.False(t, d.Allowed)
 }
 
@@ -139,12 +140,12 @@ func TestAgentDelegation_DecideWithoutRequestStateDenies(t *testing.T) {
 func TestAgentDelegation_SupplyingTheDelegatedKindToAnotherIdentityDenies(t *testing.T) {
 	a := NewAuthzService(nil, nil)
 	user := NewAuthenticatedUser("u1", "u1@example.com", "U1", "member", "web")
-	d := a.decideRequest(context.Background(), AuthzRequest{
+	d := a.DecideRequest(context.Background(), AuthzRequest{
 		Principal: PrincipalContext{Identity: user}, Credential: CredentialContext{Kind: CredentialKindDelegatedAgent},
 		Resource: Resource{Type: "agent", ID: "a"}, Action: ActionRead,
 	})
 	assert.False(t, d.Allowed)
-	d = a.decideRequest(context.Background(), AuthzRequest{
+	d = a.DecideRequest(context.Background(), AuthzRequest{
 		Principal: PrincipalContext{Identity: adtTestIdentity("a", "p")}, Credential: CredentialContext{Kind: CredentialKindInteractive},
 		Resource: Resource{Type: "agent", ID: "a"}, Action: ActionRead,
 	})
@@ -161,7 +162,7 @@ func TestAgentDelegation_PermissiveHelpersRefuse(t *testing.T) {
 	d := a.CanDelegate(context.Background(), id, GrantDescriptor{Type: GrantTypeAgentDelegation, AgentRole: string(AgentRoleNone), ProjectID: "project-x"})
 	assert.False(t, d.Allowed)
 	assert.Equal(t, "delegated credential cannot delegate", d.Reason)
-	assert.Empty(t, a.intersectCredentialCaveats(id, []string{"agent.read", "project.read"}))
+	assert.Empty(t, a.IntersectCredentialCaveats(id, []string{"agent.read", "project.read"}))
 
 	s := &Server{authzService: a}
 	allowed, err := s.catalogListReadBatch(id)(context.Background(), id, []Resource{{Type: "template", ID: "t1", ScopeKind: store.TemplateScopeGlobal}, {Type: "template", ID: "t2"}})
@@ -418,34 +419,34 @@ func TestAgentDelegation_ChainCodesForRowShapesHandlersNeverWrite(t *testing.T) 
 	for _, version := range []int{0, 2} {
 		a, st := adtChainState(ok)
 		st.Grant().CeilingVersion = version
-		assert.Equal(t, agentDelegationCodeGrantInactive, a.delegatedChainCode(ctx, st), "ceiling version %d", version)
+		assert.Equal(t, agentDelegationCodeGrantInactive, a.DelegatedChainCode(ctx, st), "ceiling version %d", version)
 	}
 
 	a, st := adtChainState(func(context.Context, string) error { return errors.New("store unavailable") })
-	assert.Equal(t, agentDelegationCodeLookupError, a.delegatedChainCode(ctx, st))
+	assert.Equal(t, agentDelegationCodeLookupError, a.DelegatedChainCode(ctx, st))
 
-	a, st = adtChainState(func(context.Context, string) error { return fmt.Errorf("held: %w", errAgentNotInStanding) })
-	assert.Equal(t, agentDelegationCodeGrantAgentChanged, a.delegatedChainCode(ctx, st))
+	a, st = adtChainState(func(context.Context, string) error { return fmt.Errorf("held: %w", authz.ErrAgentNotInStanding) })
+	assert.Equal(t, agentDelegationCodeGrantAgentChanged, a.DelegatedChainCode(ctx, st))
 
 	a, st = adtChainState(ok)
 	st.Issuer().Email = "reserved@example.com"
-	assert.Equal(t, agentDelegationCodeReservedIdentity, a.delegatedChainCode(ctx, st))
+	assert.Equal(t, agentDelegationCodeReservedIdentity, a.DelegatedChainCode(ctx, st))
 
 	a, st = adtChainState(ok)
 	st.Grant().ParentGrantID = "parent"
-	assert.Equal(t, agentDelegationCodeSubdelegation, a.delegatedChainCode(ctx, st))
+	assert.Equal(t, agentDelegationCodeSubdelegation, a.DelegatedChainCode(ctx, st))
 
 	a, st = adtChainState(ok)
 	st.Credential().Audience = "scion-hub:elsewhere"
-	assert.Equal(t, agentDelegationCodeInvalidAudience, a.delegatedChainCode(ctx, st))
+	assert.Equal(t, agentDelegationCodeInvalidAudience, a.DelegatedChainCode(ctx, st))
 
 	a, st = adtChainState(ok)
 	st = NewDelegatedRequestState(st.Identity(), st.Credential(), st.Grant(), st.Issuer(), nil, nil, PrincipalContext{}, &ProjectAdmissionCache{})
-	assert.Equal(t, agentDelegationCodeGrantAgentChanged, a.delegatedChainCode(ctx, st))
+	assert.Equal(t, agentDelegationCodeGrantAgentChanged, a.DelegatedChainCode(ctx, st))
 
 	a, st = adtChainState(ok)
 	st = NewDelegatedRequestState(st.Identity(), st.Credential(), st.Grant(), nil, st.Agent(), nil, PrincipalContext{}, &ProjectAdmissionCache{})
-	assert.Equal(t, agentDelegationCodeIssuerInvalid, a.delegatedChainCode(ctx, st))
+	assert.Equal(t, agentDelegationCodeIssuerInvalid, a.DelegatedChainCode(ctx, st))
 }
 
 // TestAgentEnvVisibility_DecidedOnlyByTheHelpers: every response site that

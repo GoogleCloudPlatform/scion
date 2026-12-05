@@ -690,7 +690,7 @@ func (f *rpaFixture) evaluate(t *testing.T, kind rpaPrincipal, userID string, re
 	out.decision = serverDecidePerm(authz, ident, res, action, perm, true)
 
 	before := f.counting.calls(userID)
-	out.stageKind, _ = authz.relationshipProjectAccessStage(ctx, principal, res, perm, rule, &ProjectAdmissionCache{})
+	out.stageKind, _ = authz.RelationshipProjectAccessStage(ctx, principal, res, perm, rule, &ProjectAdmissionCache{})
 	stageReads := f.counting.calls(userID) - before
 
 	if kind == rpaUAT {
@@ -698,7 +698,7 @@ func (f *rpaFixture) evaluate(t *testing.T, kind rpaPrincipal, userID string, re
 		require.True(t, gated, "UAT request must reach the bearer gate")
 		before = f.counting.calls(userID)
 		var trace bearerGateTrace
-		out.gateDecision = authz.evaluateBearerGate(ctx, principal, in, res, TargetScopeEvidence{}, action, perm, &ProjectAdmissionCache{}, &trace)
+		out.gateDecision = authz.EvaluateBearerGate(ctx, principal, in, res, TargetScopeEvidence{}, action, perm, &ProjectAdmissionCache{}, &trace)
 		gateReads := f.counting.calls(userID) - before
 		out.gateAdmitted = out.gateDecision == nil
 
@@ -873,7 +873,7 @@ func (f *fedFixture) evaluate(t *testing.T, ident Identity, res Resource, perm s
 
 	var out fedOutcome
 	out.decision = serverDecidePerm(authz, ident, res, action, perm, true)
-	out.stageKind, _ = authz.relationshipProjectAccessStage(ctx, principal, res, perm, rule, &ProjectAdmissionCache{})
+	out.stageKind, _ = authz.RelationshipProjectAccessStage(ctx, principal, res, perm, rule, &ProjectAdmissionCache{})
 	out.admission, out.admErr = authz.ProjectTargetAdmission(ctx, principal, resourceProjectScope(res), perm, res, &ProjectAdmissionCache{})
 	return out
 }

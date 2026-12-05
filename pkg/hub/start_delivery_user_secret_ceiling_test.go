@@ -852,7 +852,7 @@ func TestStartDelivery_UATHopBoundedByCeiling(t *testing.T) {
 		meta, err := backend.GetMeta(ctx, sdAlwaysKey, store.ScopeUser, base.UserID)
 		require.NoError(t, err)
 		var steps []DecisionStep
-		d, _ := f.Server.authzService.evaluateUserSecretParentCeilingDetail(ctx,
+		d, _ := f.Server.authzService.EvaluateUserSecretParentCeilingDetail(ctx,
 			newFullAgentIdentity(id, f.ProjectID, agent.Ancestry, []AgentTokenScope{ScopeProjectSecretRead}),
 			userSecretResource(meta.ID, meta.ScopeID), &steps)
 		require.False(t, d.Allowed)
@@ -907,10 +907,10 @@ func TestStartDelivery_UATHopBoundedByCeiling(t *testing.T) {
 		ctx := context.Background()
 		child, err := f.Store.GetAgent(ctx, c)
 		require.NoError(t, err)
-		deliver, err := f.Server.authzService.parentDeliverEligibility(ctx, child)
+		deliver, err := f.Server.authzService.ParentDeliverEligibility(ctx, child)
 		require.NoError(t, err)
 		assert.ElementsMatch(t, []string{"secret.deliver", "skill_injection.deliver"}, deliver, "env_var.deliver stays out")
-		ceiling, err := f.Server.authzService.agentRowEffectCeiling(ctx, child)
+		ceiling, err := f.Server.authzService.AgentRowEffectCeiling(ctx, child)
 		require.NoError(t, err)
 		assert.NotContains(t, ceiling.PermissionIDs, "env_var.deliver", "a new child's edge does not carry it")
 		assert.Contains(t, ceiling.PermissionIDs, "secret.deliver", "control: the hop's own deliver permissions pass")

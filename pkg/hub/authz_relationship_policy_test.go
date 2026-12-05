@@ -26,6 +26,7 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -206,7 +207,7 @@ func TestRelationshipPolicy_Consistency(t *testing.T) {
 		registered[p.ID] = p
 	}
 	resolverUnregistered := map[string]bool{}
-	for _, id := range unregisteredResourcePermissions {
+	for _, id := range authz.UnregisteredResourcePermissions {
 		resolverUnregistered[id] = true
 	}
 
@@ -348,7 +349,7 @@ func TestProgenyExactPairs_TableMatchesRowsAndGate(t *testing.T) {
 			assert.True(t, used, "stale reviewed progeny pair %v %s", key, id)
 		}
 	}
-	assert.Equal(t, flat, progenyExactPairs, "reviewed table and runtime gate differ")
+	assert.Equal(t, flat, authz.ProgenyExactPairs, "reviewed table and runtime gate differ")
 }
 
 // A non-read-only progeny row naming a permission outside the reviewed
@@ -463,7 +464,7 @@ func TestRelationshipPolicy_AssociationRowsRequireRegistryIDs(t *testing.T) {
 // unregistered pair is really absent from the registry, so the registry
 // answer is never shadowed.
 func TestUnregisteredResourcePermissions_NotRegistered(t *testing.T) {
-	for k, id := range unregisteredResourcePermissions {
+	for k, id := range authz.UnregisteredResourcePermissions {
 		for _, p := range permissions.Registry {
 			assert.False(t, p.Resource == k.ResourceType && p.Action == string(k.Action),
 				"(%s, %s) is registered as %s", k.ResourceType, k.Action, p.ID)

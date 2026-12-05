@@ -29,6 +29,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -561,17 +562,17 @@ func artifactPermissionUses(t *testing.T, constants map[string]string, skipHubFu
 }
 
 func TestCapabilityActionMapsAreRegistryDerived(t *testing.T) {
-	assertActionMapEqual(t, "resource actions", ResourceActions, permissions.ResourceActions())
-	assertActionMapEqual(t, "scope actions", ScopeActions, permissions.ScopeActions())
+	assertActionMapEqual(t, "resource actions", authz.ResourceActions, permissions.ResourceActions())
+	assertActionMapEqual(t, "scope actions", authz.ScopeActions, permissions.ScopeActions())
 
-	if !slices.Contains(ResourceActions["project"], ActionUpdate) {
+	if !slices.Contains(authz.ResourceActions["project"], ActionUpdate) {
 		t.Fatal("project:update must appear in resource capabilities")
 	}
-	if !slices.Contains(ResourceActions["agent"], ActionPortAccess) {
+	if !slices.Contains(authz.ResourceActions["agent"], ActionPortAccess) {
 		t.Fatal("agent:port_access must appear in resource capabilities")
 	}
 	for _, stale := range []Action{ActionStart, ActionStop, ActionMessage} {
-		if slices.Contains(ResourceActions["agent"], stale) {
+		if slices.Contains(authz.ResourceActions["agent"], stale) {
 			t.Fatalf("agent:%s is not independently enforced and must not appear in capabilities", stale)
 		}
 	}

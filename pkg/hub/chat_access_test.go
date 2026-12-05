@@ -820,7 +820,7 @@ func TestProjectViewer_OwnAgentGrantsKept(t *testing.T) {
 	})
 	t.Run("messaging ancestry: project access admitted", func(t *testing.T) {
 		sender := NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, user.Role, "web")
-		admitted, fault := f.a.messageAncestorProjectAccess(ctx, sender, f.projectID, agentResource(ag))
+		admitted, fault := f.a.MessageAncestorProjectAccess(ctx, sender, f.projectID, agentResource(ag))
 		assert.False(t, fault)
 		assert.True(t, admitted)
 	})

@@ -38,7 +38,7 @@ func TestUATMessageGate_NilScopedIdentityDenies(t *testing.T) {
 	authz := &AuthzService{}
 	var decision *Decision
 	require.NotPanics(t, func() {
-		decision = authz.uatMessageGate(context.Background(), (*ScopedUserIdentity)(nil), Resource{Type: "agent", ID: "agent-1", ParentType: "project", ParentID: "project-1"})
+		decision = authz.UatMessageGate(context.Background(), (*ScopedUserIdentity)(nil), Resource{Type: "agent", ID: "agent-1", ParentType: "project", ParentID: "project-1"})
 	})
 	require.NotNil(t, decision)
 	assert.False(t, decision.Allowed)

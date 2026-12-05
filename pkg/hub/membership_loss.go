@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 )
@@ -1000,7 +1001,7 @@ func (s *Server) membershipFullSweep(ctx context.Context) (membershipSweepResult
 		}
 		root, err := s.resolveChainRoot(ctx, s.store, a, false)
 		if err != nil {
-			if errors.Is(err, errAgentNotInStanding) {
+			if errors.Is(err, authz.ErrAgentNotInStanding) {
 				if a.DeletedAt.IsZero() {
 					res.Unresolved++
 				}
@@ -1183,7 +1184,7 @@ func (s *Server) membershipRestoreHook(ctx context.Context, tx store.Store, agen
 	}
 	root, err := s.resolveChainRoot(ctx, tx, agent, false)
 	if err != nil {
-		if errors.Is(err, errAgentNotInStanding) {
+		if errors.Is(err, authz.ErrAgentNotInStanding) {
 			return nil
 		}
 		return fmt.Errorf("restore standing check: root lookup: %w", err)

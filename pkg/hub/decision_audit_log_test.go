@@ -350,23 +350,23 @@ func TestDecisionLog_SamplingPolicyUnchanged(t *testing.T) {
 	)
 	before := allow
 
-	service.emitDecisionAudit(ctx, request, allow)
+	service.EmitDecisionAudit(ctx, request, allow)
 	require.Empty(t, sink.Records(), "unsampled allow stays skipped")
 	require.Zero(t, counts.get(decisionAuditEnqueued, true))
 
 	deny := allow
 	deny.Allowed, deny.Reason = false, "deny"
-	service.emitDecisionAudit(ctx, request, deny)
+	service.EmitDecisionAudit(ctx, request, deny)
 	require.Len(t, sink.Records(), 1, "deny is always logged")
 
 	marked := request
 	marked.AlwaysAudit = true
-	service.emitDecisionAudit(ctx, marked, allow)
+	service.EmitDecisionAudit(ctx, marked, allow)
 	require.Len(t, sink.Records(), 2, "request AlwaysAudit is honored")
 
 	decisionMarked := allow
 	decisionMarked.AlwaysAudit = true
-	service.emitDecisionAudit(ctx, request, decisionMarked)
+	service.EmitDecisionAudit(ctx, request, decisionMarked)
 	require.Len(t, sink.Records(), 3, "decision AlwaysAudit is honored")
 
 	require.Equal(t, before, allow, "decision unchanged")
@@ -397,7 +397,7 @@ func TestDecisionAuditLogger_PanickingRecorderContained(t *testing.T) {
 		CredentialContext{},
 		"project.read",
 	)
-	require.NotPanics(t, func() { service.emitDecisionAudit(decisionCtx(), request, decision) })
+	require.NotPanics(t, func() { service.EmitDecisionAudit(decisionCtx(), request, decision) })
 	require.Len(t, sink.Records(), 1)
 	require.Equal(t, uint64(1), counts.get(decisionAuditEnqueued, true))
 

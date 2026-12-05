@@ -26,6 +26,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -111,8 +112,8 @@ func TestDispatchFailureCompensates(t *testing.T) {
 	refresh := httptest.NewRecorder()
 	f.srv.handleAgentTokenRefresh(refresh, buildAgentRefreshRequest(childID, claims, ""), childID)
 	assert.NotEqual(t, http.StatusOK, refresh.Code, refresh.Body.String())
-	_, _, err = f.srv.authzService.sourceEffectCeiling(context.Background(), &agentIdentityWrapper{AgentTokenClaims: claims})
-	assert.ErrorIs(t, err, ErrProvenanceChain)
+	_, _, err = f.srv.authzService.SourceEffectCeiling(context.Background(), &agentIdentityWrapper{AgentTokenClaims: claims})
+	assert.ErrorIs(t, err, authz.ErrProvenanceChain)
 }
 
 // A session create whose dispatch fails is compensated the same way, and

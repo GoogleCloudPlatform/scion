@@ -3630,7 +3630,7 @@ func (s *Server) hasAnyKey(ctx context.Context, agent *store.Agent, keys []strin
 				if err != nil {
 					return false, err
 				}
-				if oc.allowsRow(ctx, ev.AllowProgeny, ownerRowScope(ev.ScopeID, agent.OwnerID)) {
+				if oc.AllowsRow(ctx, ev.AllowProgeny, ownerRowScope(ev.ScopeID, agent.OwnerID)) {
 					return true, nil
 				}
 			}
@@ -3643,7 +3643,7 @@ func (s *Server) hasAnyKey(ctx context.Context, agent *store.Agent, keys []strin
 				if err != nil {
 					return false, err
 				}
-				if oc.allowsSecretRow(ctx, sec.AllowProgeny, ownerRowScope(sec.ScopeID, agent.OwnerID)) {
+				if oc.AllowsSecretRow(ctx, sec.AllowProgeny, ownerRowScope(sec.ScopeID, agent.OwnerID)) {
 					return true, nil
 				}
 			}
@@ -3708,7 +3708,7 @@ func (s *Server) hasAnyKey(ctx context.Context, agent *store.Agent, keys []strin
 		if err != nil {
 			return false, err
 		}
-		if !oc.sharedChainWithheld(ctx) {
+		if !oc.SharedChainWithheld(ctx) {
 			progenySecrets, err := s.store.ListProgenySecrets(ctx, agent.Ancestry)
 			if err != nil {
 				return false, err

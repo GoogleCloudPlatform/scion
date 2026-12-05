@@ -31,6 +31,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/auditevent"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -604,10 +605,10 @@ func TestListFilterFlush_CancelledRequest(t *testing.T) {
 		a.SetDecisionAuditEmitter(capture)
 		s := &Server{authzService: a}
 		c := NewListFilterCollector("agent.read")
-		require.NoError(t, c.setDelegatedListAdmission("agent", delegatedListScope{Mode: delegatedListExplicit, ProjectIDs: []string{"p1"}}))
-		c.start()
+		require.NoError(t, c.SetDelegatedListAdmission("agent", delegatedListScope{Mode: delegatedListExplicit, ProjectIDs: []string{"p1"}}))
+		c.Start()
 		if complete {
-			c.markComplete()
+			c.MarkComplete()
 		}
 		ctx, cancel := context.WithCancel(ContextWithListFilterCollector(contextWithIdentity(context.Background(), adtTestIdentity("agent-x", "project-x")), c))
 		cancel()
@@ -672,8 +673,8 @@ func TestListFilterFlush_PanicRecordsIncompleteOnce(t *testing.T) {
 	s := &Server{authzService: a}
 	id := adtTestIdentity("agent-x", "project-x")
 	c := NewListFilterCollector("agent.read")
-	require.NoError(t, c.setDelegatedListAdmission("agent", delegatedListScope{Mode: delegatedListExplicit, ProjectIDs: []string{"p1"}}))
-	c.start()
+	require.NoError(t, c.SetDelegatedListAdmission("agent", delegatedListScope{Mode: delegatedListExplicit, ProjectIDs: []string{"p1"}}))
+	c.Start()
 	ctx := ContextWithListFilterCollector(contextWithIdentity(context.Background(), id), c)
 
 	assert.Panics(t, func() {
@@ -707,17 +708,17 @@ func TestListFilterCollector_AdmissionRules(t *testing.T) {
 	assert.Equal(t, []bool{false}, allowed)
 	assert.Equal(t, 1, c.Dropped(), "no list admission: the item drops")
 
-	require.NoError(t, c.setDelegatedListAdmission("agent", delegatedListScope{Mode: delegatedListExplicit, ProjectIDs: []string{"p1"}}))
-	assert.ErrorIs(t, c.setDelegatedListAdmission("agent", delegatedListScope{Mode: delegatedListAllProjects}), errDelegatedListAdmissionSet)
+	require.NoError(t, c.SetDelegatedListAdmission("agent", delegatedListScope{Mode: delegatedListExplicit, ProjectIDs: []string{"p1"}}))
+	assert.ErrorIs(t, c.SetDelegatedListAdmission("agent", delegatedListScope{Mode: delegatedListAllProjects}), authz.ErrDelegatedListAdmissionSet)
 
 	sc := delegatedListScope{Mode: delegatedListExplicit, ProjectIDs: []string{"p1"}}
-	assert.True(t, sc.admitsProject("p1"))
-	assert.False(t, sc.admitsProject("p2"))
-	assert.False(t, sc.admitsProject(""))
+	assert.True(t, sc.AdmitsProject("p1"))
+	assert.False(t, sc.AdmitsProject("p2"))
+	assert.False(t, sc.AdmitsProject(""))
 	all := delegatedListScope{Mode: delegatedListAllProjects, Excluded: []string{"p2"}}
-	assert.True(t, all.admitsProject("p1"))
-	assert.False(t, all.admitsProject("p2"))
-	assert.False(t, delegatedListScope{}.admitsProject("p1"))
+	assert.True(t, all.AdmitsProject("p1"))
+	assert.False(t, all.AdmitsProject("p2"))
+	assert.False(t, delegatedListScope{}.AdmitsProject("p1"))
 
 	_, ok := projectOfListItem(Resource{Type: "agent", ID: "a2"})
 	assert.False(t, ok, "an item without a project parent is never listed")
@@ -740,7 +741,7 @@ func TestListDelegated_AlwaysUsesThePerItemScan(t *testing.T) {
 			assert.True(t, opts.SkipTotalCount, "a delegated list fetch is a per-item scan batch")
 			return &store.ListResult[store.Agent]{Items: []store.Agent{{ID: "a1", ProjectID: "p1"}}}, nil
 		},
-		agentResource,
+		authz.AgentResource,
 		func(a *store.Agent) string { return authorizedListCursor(a.Created, a.ID, "binding") })
 	require.NoError(t, err)
 	assert.Positive(t, fetches)
@@ -765,15 +766,15 @@ func TestAgentDelegationPermissionChecks_ItemFilterOnlyOnItemPath(t *testing.T) 
 		},
 	}})
 
-	assert.Equal(t, agentDelegationCodeCredentialNotAdmitted, a.agentDelegationPermissionChecks(id, st, spec, entry, "agent.read", false),
+	assert.Equal(t, agentDelegationCodeCredentialNotAdmitted, a.AgentDelegationPermissionChecks(id, st, spec, entry, "agent.read", false),
 		"a direct request for the item permission on the list route is refused")
-	assert.Empty(t, a.agentDelegationPermissionChecks(id, st, spec, entry, "agent.read", true), "the item filter accepts it")
-	assert.Empty(t, a.agentDelegationPermissionChecks(id, st, spec, entry, "agent.list", false), "the list arm accepts the primary permission")
-	assert.Equal(t, agentDelegationCodeCredentialNotAdmitted, a.agentDelegationPermissionChecks(id, st, spec, entry, "agent.list", true),
+	assert.Empty(t, a.AgentDelegationPermissionChecks(id, st, spec, entry, "agent.read", true), "the item filter accepts it")
+	assert.Empty(t, a.AgentDelegationPermissionChecks(id, st, spec, entry, "agent.list", false), "the list arm accepts the primary permission")
+	assert.Equal(t, agentDelegationCodeCredentialNotAdmitted, a.AgentDelegationPermissionChecks(id, st, spec, entry, "agent.list", true),
 		"the item filter accepts only its own permission")
 	read, ok := agentDelegationAdmissionFor(http.MethodGet, DelegatedRouteID(AgentRouteRoot))
 	require.True(t, ok)
-	assert.Equal(t, agentDelegationCodeCredentialNotAdmitted, a.agentDelegationPermissionChecks(id, st, spec, read, "agent.read", true),
+	assert.Equal(t, agentDelegationCodeCredentialNotAdmitted, a.AgentDelegationPermissionChecks(id, st, spec, read, "agent.read", true),
 		"a route without an item filter has no item path")
 }
 
@@ -804,7 +805,7 @@ func TestResolveListScopesForPrincipal_UserOnly(t *testing.T) {
 		{},
 		principalContextForIdentity(adtTestIdentity("agent-x", "project-x")),
 	} {
-		res, err := a.resolveListScopesForPrincipal(context.Background(), pc, "agent.list")
+		res, err := a.ResolveListScopesForPrincipal(context.Background(), pc, "agent.list")
 		assert.Error(t, err)
 		assert.True(t, res.Scopes.IsNone())
 	}

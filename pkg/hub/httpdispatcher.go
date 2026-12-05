@@ -6166,7 +6166,7 @@ func (d *HTTPAgentDispatcher) startSecretResolveOpts(ctx context.Context, agent 
 	withheld := func(path string, s secret.SecretMeta, dec Decision) {
 		record, suppressed := true, 0
 		if d.withheldWarn != nil {
-			record, suppressed = d.withheldWarn.admit(agentID+"/"+s.ID, string(dec.DenyCause)+"/"+dec.Reason)
+			record, suppressed = d.withheldWarn.Admit(agentID+"/"+s.ID, string(dec.DenyCause)+"/"+dec.Reason)
 		}
 		if !record {
 			return
@@ -6233,7 +6233,7 @@ func (d *HTTPAgentDispatcher) startSecretResolveOpts(ctx context.Context, agent 
 			}
 			ident := identity()
 			if !chainDone {
-				chain = d.authzService.userSecretChainVerdictFor(ctx, ident)
+				chain = d.authzService.UserSecretChainVerdictFor(ctx, ident)
 				// The views and the census decide shared rows on the
 				// same test (ownerChainCheck.allowsSharedSecret).
 				chainErr, chainUnrecorded = sharedChainWithholds(chain)
@@ -6251,12 +6251,12 @@ func (d *HTTPAgentDispatcher) startSecretResolveOpts(ctx context.Context, agent 
 			}
 			// The row's ceiling reuses the dispatch's chain verdict rather
 			// than walking the chain again.
-			ceiling, _ := d.authzService.evaluateUserSecretParentCeilingWithChain(ctx, ident, userSecretResource(s.ID, s.ScopeID), nil, NewPrecomputedUserSecretChain(ident, chain))
+			ceiling, _ := d.authzService.EvaluateUserSecretParentCeilingWithChain(ctx, ident, userSecretResource(s.ID, s.ScopeID), nil, NewPrecomputedUserSecretChain(ident, chain))
 			if ceiling.Allowed && ceiling.LegacyFallback() != nil {
-				d.authzService.recordLegacyAdoptedFallback(ctx, legacyFallbackPathStart, ceiling.LegacyFallback(), agentID, s.ScopeID, s.ID, s.Name)
+				d.authzService.RecordLegacyAdoptedFallback(ctx, legacyFallbackPathStart, ceiling.LegacyFallback(), agentID, s.ScopeID, s.ID, s.Name)
 			}
 			if ceiling.Allowed && ceiling.UATIntrinsic() {
-				d.authzService.recordUATIntrinsic(ctx, secretUsePermission, uatIntrinsicPathOwnerSecret)
+				d.authzService.RecordUATIntrinsic(ctx, secretUsePermission, uatIntrinsicPathOwnerSecret)
 			}
 			if !ceiling.Allowed {
 				withheld("owner", s, Decision{DenyCause: ceiling.DenyCause, Reason: ceiling.Reason})

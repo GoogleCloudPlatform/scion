@@ -417,7 +417,7 @@ func TestArtifactHostNoEdgeAgentDeniedArtifacts(t *testing.T) {
 		assert.True(t, projectRead(), "%s: project reads are kept", phase)
 
 		var cause DenyCause
-		allowed, _, err := srv.authzService.walkDelegationChainWithCause(context.Background(),
+		allowed, _, err := srv.authzService.WalkDelegationChainWithCause(context.Background(),
 			Resource{Type: "artifact", ParentType: "project", ParentID: agent.ProjectID}, ActionRead, artifacts.PermissionRead,
 			agent.ID, true, store.RoleScopeProject, agent.ProjectID, nil, &cause)
 		assert.NoError(t, err)

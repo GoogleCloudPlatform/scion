@@ -43,6 +43,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
@@ -210,14 +211,14 @@ func withDeliveryCredentialKinds(t *testing.T, kinds ...CredentialKind) {
 	for _, k := range kinds {
 		set[k] = struct{}{}
 	}
-	deliveryCredentialKindsMu.Lock()
-	saved := deliveryCredentialKinds
-	deliveryCredentialKinds = set
-	deliveryCredentialKindsMu.Unlock()
+	authz.DeliveryCredentialKindsMu.Lock()
+	saved := authz.DeliveryCredentialKinds
+	authz.DeliveryCredentialKinds = set
+	authz.DeliveryCredentialKindsMu.Unlock()
 	t.Cleanup(func() {
-		deliveryCredentialKindsMu.Lock()
-		deliveryCredentialKinds = saved
-		deliveryCredentialKindsMu.Unlock()
+		authz.DeliveryCredentialKindsMu.Lock()
+		authz.DeliveryCredentialKinds = saved
+		authz.DeliveryCredentialKindsMu.Unlock()
 	})
 }
 
@@ -269,7 +270,7 @@ func readonlyRoleUATSelectors(t *testing.T) []string {
 	t.Helper()
 	readSelectors := []string{}
 	for _, scope := range ScopesForRole(AgentRoleReadOnly) {
-		if ceilingOptionalRoleScopes[scope] {
+		if authz.CeilingOptionalRoleScopes[scope] {
 			continue
 		}
 		for _, permID := range agentScopeCoverage([]AgentTokenScope{scope}) {
@@ -654,7 +655,7 @@ func newParentCeilingFixture(t *testing.T, name string) parentCeilingFixture {
 // project (a project target, so no named relationship applies).
 func userRoleHolds(t *testing.T, a *AuthzService, userID, perm, projectID string) bool {
 	t.Helper()
-	ok, _, err := a.evaluateUserDelegatorAuthority(context.Background(), userID,
+	ok, _, err := a.EvaluateUserDelegatorAuthority(context.Background(), userID,
 		Resource{Type: "project", ID: projectID}, ActionRead, perm, store.RoleScopeProject, projectID)
 	require.NoError(t, err)
 	return ok
@@ -1241,8 +1242,8 @@ func newProjectPrincipalFixture(t *testing.T, s store.Store, name, roleName stri
 // agentResourceTuples builds one tuple per ResourceActions["agent"] against
 // res, in registry order.
 func agentResourceTuples(res Resource) []rawTuple {
-	out := make([]rawTuple, 0, len(ResourceActions["agent"]))
-	for _, a := range ResourceActions["agent"] {
+	out := make([]rawTuple, 0, len(authz.ResourceActions["agent"]))
+	for _, a := range authz.ResourceActions["agent"] {
 		out = append(out, rawTuple{res, a})
 	}
 	return out
@@ -1459,7 +1460,7 @@ func (f ceilingFixture) edge(t *testing.T, delegatorType, delegatorID, delegateI
 func (f ceilingFixture) walkHop(t *testing.T, authz *AuthzService, agentID, permissionID string, resource Resource, action Action) (bool, DenyCause) {
 	t.Helper()
 	var cause DenyCause
-	allowed, _, err := authz.walkDelegationChainWithCause(context.Background(), resource, action, permissionID, agentID,
+	allowed, _, err := authz.WalkDelegationChainWithCause(context.Background(), resource, action, permissionID, agentID,
 		true, store.RoleScopeProject, f.projectID, nil, &cause)
 	require.NoError(t, err)
 	return allowed, cause

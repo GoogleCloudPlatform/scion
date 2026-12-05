@@ -364,7 +364,7 @@ func admitDelegatedAgentHandler(w http.ResponseWriter, r *http.Request, op authz
 func delegatedRequestAdmittedFor(ctx context.Context, op authzop.OperationID, agent *store.Agent) bool {
 	entry, admitted := delegatedAdmissionFromContext(ctx)
 	target, hasTarget := delegatedTargetFromContext(ctx)
-	return admitted && entry.Operation == op && hasTarget && target.namesAgent(agent)
+	return admitted && entry.Operation == op && hasTarget && target.NamesAgent(agent)
 }
 
 // admitDelegatedProjectHandler is admitDelegatedHandler for a handler whose
@@ -381,7 +381,7 @@ func admitDelegatedProjectHandler(w http.ResponseWriter, r *http.Request, op aut
 	}
 	entry, admitted := delegatedAdmissionFromContext(ctx)
 	target, hasTarget := delegatedTargetFromContext(ctx)
-	if !admitted || entry.Operation != op || !hasTarget || !target.namesProject(project) {
+	if !admitted || entry.Operation != op || !hasTarget || !target.NamesProject(project) {
 		writeDelegatedNotAdmitted(w)
 		return false
 	}

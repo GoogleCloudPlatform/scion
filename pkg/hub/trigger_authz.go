@@ -134,7 +134,7 @@ func (s *Server) triggerRevisionAuthorityCeiling(w http.ResponseWriter, r *http.
 		InternalError(w)
 		return store.EffectCeiling{}, store.AuthorityProvenance{}, false
 	}
-	ceiling, prov, err := s.authzService.sourceEffectCeiling(ctx, identity)
+	ceiling, prov, err := s.authzService.SourceEffectCeiling(ctx, identity)
 	if err != nil {
 		cause, structural := ceilingDenyCauseForError(err)
 		if !structural {
@@ -173,7 +173,7 @@ func (s *Server) resolveDispatchAgentAuthoringCeiling(
 	if s.authzService == nil {
 		return store.EffectCeiling{}, store.AuthorityProvenance{}, errors.New("dispatch_agent authoring: no authorization service")
 	}
-	c, p, err := s.authzService.sourceEffectCeiling(ctx, caller)
+	c, p, err := s.authzService.SourceEffectCeiling(ctx, caller)
 	if err != nil {
 		cause, structural := ceilingDenyCauseForError(err)
 		if !structural {

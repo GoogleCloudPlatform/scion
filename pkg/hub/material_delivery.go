@@ -102,7 +102,7 @@ func (s *deliverySelector) mint(ctx context.Context) error {
 	if s.agent == nil || s.agent.ID == "" {
 		return errors.New("material delivery: no target agent")
 	}
-	h, err := s.authz.newLaunchDeliveryIdentity(ctx, s.agent.ID, legacyDeliveryFallbackPurpose(s.purpose))
+	h, err := s.authz.NewLaunchDeliveryIdentity(ctx, s.agent.ID, legacyDeliveryFallbackPurpose(s.purpose))
 	if err != nil {
 		return fmt.Errorf("material delivery: %w", err)
 	}

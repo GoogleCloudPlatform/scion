@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -197,8 +198,8 @@ func TestStartDelivery_SharedVerdictOncePerEntryPoint(t *testing.T) {
 			mu.Unlock()
 		}
 	}
-	userSecretChainVerdictObserver.Store(&observe)
-	t.Cleanup(func() { userSecretChainVerdictObserver.Store(nil) })
+	authz.UserSecretChainVerdictObserver.Store(&observe)
+	t.Cleanup(func() { authz.UserSecretChainVerdictObserver.Store(nil) })
 	take := func() int {
 		mu.Lock()
 		defer mu.Unlock()

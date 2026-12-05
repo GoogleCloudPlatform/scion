@@ -37,6 +37,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -142,9 +143,9 @@ func TestTestAdminGate_NewAdmitsSuperAdminWithCompletePolicy(t *testing.T) {
 	assert.Contains(t, buf.String(), `"test_super_admin"`)
 
 	// An incomplete classification refuses the super-admin kind.
-	prev := testAdminPermissionPolicy["hub.config.update"]
-	delete(testAdminPermissionPolicy, "hub.config.update")
-	t.Cleanup(func() { testAdminPermissionPolicy["hub.config.update"] = prev })
+	prev := authz.TestAdminPermissionPolicy["hub.config.update"]
+	delete(authz.TestAdminPermissionPolicy, "hub.config.update")
+	t.Cleanup(func() { authz.TestAdminPermissionPolicy["hub.config.update"] = prev })
 	srv, _, err = tiaNewServer(t, cfg)
 	require.Error(t, err)
 	assert.Nil(t, srv)

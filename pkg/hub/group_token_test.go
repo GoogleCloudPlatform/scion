@@ -1027,7 +1027,7 @@ func TestCanDelegate_GroupMembershipToken_UnresolvedClosureRoleDenied(t *testing
 
 	orig := authz.Store()
 	for _, asNil := range []bool{false, true} {
-		a := authz.withStore(&unresolvedRoleStore{Store: orig, roleID: closureRole.ID, asNil: asNil})
+		a := authz.WithStore(&unresolvedRoleStore{Store: orig, roleID: closureRole.ID, asNil: asNil})
 		decision = a.CanDelegate(ctx, token, grant)
 		assert.False(t, decision.Allowed, "nil definition %v", asNil)
 		assert.Equal(t, "cannot resolve role definition for group binding", decision.Reason)

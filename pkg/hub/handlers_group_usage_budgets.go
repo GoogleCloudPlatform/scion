@@ -399,7 +399,7 @@ func (s *Server) authorizeGroupUsageBudgets(
 
 	// R3: Apply the admin-kind test-identity decide-time clamp before trusting
 	// direct or effective group membership.
-	live, err := s.authzService.testAdminPrincipalLive(ctx, user.ID())
+	live, err := s.authzService.TestAdminPrincipalLive(ctx, user.ID())
 	if err != nil {
 		return false, false, err
 	}

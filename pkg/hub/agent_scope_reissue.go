@@ -28,6 +28,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -234,7 +235,7 @@ func (s *Server) authorizeScopeReissue(w http.ResponseWriter, r *http.Request, a
 	switch kind {
 	case store.InitiatorCredentialKindSession:
 	case store.InitiatorCredentialKindDevLocal:
-		if s.authzService == nil || !s.authzService.devLocalAuthorityEnabled() {
+		if s.authzService == nil || !s.authzService.DevLocalAuthorityEnabled() {
 			return deny("local development authority not enabled")
 		}
 	default:
@@ -278,7 +279,7 @@ func reissueErrorFromChain(err error) error {
 		out.Site = mintSiteReissue
 		return &out
 	}
-	if errors.Is(err, errAgentNotInStanding) {
+	if errors.Is(err, authz.ErrAgentNotInStanding) {
 		return &agentTokenIssueError{Site: mintSiteReissue, Standing: true, Err: err}
 	}
 	if cause, structural := ceilingDenyCauseForError(err); structural {
@@ -299,7 +300,7 @@ func (s *Server) computeScopeReissue(ctx context.Context, agent *store.Agent) (*
 		return nil, reissueLookupFault(errors.New("authorization service not initialized"))
 	}
 	if agent == nil || !agent.DeletedAt.IsZero() {
-		return nil, reissueRefusal(DenyCauseCeilingOrphaned, fmt.Errorf("%w: agent deleted", ErrProvenanceChain))
+		return nil, reissueRefusal(DenyCauseCeilingOrphaned, fmt.Errorf("%w: agent deleted", authz.ErrProvenanceChain))
 	}
 	// Fresh per computation: no edge or principal memo from the caller's
 	// request carries over, so in a bulk run a child always sees its
@@ -307,15 +308,15 @@ func (s *Server) computeScopeReissue(ctx context.Context, agent *store.Agent) (*
 	ctx = contextWithDelegationCeilingCache(maskAllAuthzMemo(ctx))
 
 	// The single active project edge E.
-	active, err := a.activeProjectEdges(ctx, agent.ID, agent.ProjectID)
+	active, err := a.ActiveProjectEdges(ctx, agent.ID, agent.ProjectID)
 	if err != nil {
 		return nil, reissueLookupFault(err)
 	}
 	switch {
 	case len(active) == 0:
-		return nil, reissueRefusal(DenyCauseCeilingOrphaned, fmt.Errorf("%w: agent %s", ErrProvenanceMissing, agent.ID))
+		return nil, reissueRefusal(DenyCauseCeilingOrphaned, fmt.Errorf("%w: agent %s", authz.ErrProvenanceMissing, agent.ID))
 	case len(active) > 1:
-		return nil, reissueRefusal(DenyCauseCeilingOrphaned, fmt.Errorf("%w: agent %s", ErrProvenanceAmbiguous, agent.ID))
+		return nil, reissueRefusal(DenyCauseCeilingOrphaned, fmt.Errorf("%w: agent %s", authz.ErrProvenanceAmbiguous, agent.ID))
 	}
 	edge := active[0]
 	// An edge with no recorded provenance (the backfill sentinel, an
@@ -323,18 +324,18 @@ func (s *Server) computeScopeReissue(ctx context.Context, agent *store.Agent) (*
 	// understand) is refused: there is no verified source to re-record
 	// from. The agent must be recreated.
 	if isMigrationSentinel(edge) || edge.Kind == store.EffectCeilingUnrecorded || !knownProvenanceVersion(edge.ProvenanceVersion) {
-		return nil, reissueRefusal(DenyCauseCeilingUnrecorded, fmt.Errorf("%w: edge %s has no recorded provenance", errSourceCeilingUnrecorded, edge.ID))
+		return nil, reissueRefusal(DenyCauseCeilingUnrecorded, fmt.Errorf("%w: edge %s has no recorded provenance", authz.ErrSourceCeilingUnrecorded, edge.ID))
 	}
 
 	storedRole, _ := agentRoleAndScopes(agent)
 	if !ValidAgentRole(storedRole) {
-		return nil, reissueRefusal(DenyCauseCeilingOrphaned, fmt.Errorf("%w: agent %s has invalid stored role %q", ErrProvenanceChain, agent.ID, storedRole))
+		return nil, reissueRefusal(DenyCauseCeilingOrphaned, fmt.Errorf("%w: agent %s has invalid stored role %q", authz.ErrProvenanceChain, agent.ID, storedRole))
 	}
 
 	project, err := s.store.GetProject(ctx, agent.ProjectID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return nil, reissueRefusal(DenyCauseCeilingOrphaned, fmt.Errorf("%w: project %s not found", ErrProvenanceChain, agent.ProjectID))
+			return nil, reissueRefusal(DenyCauseCeilingOrphaned, fmt.Errorf("%w: project %s not found", authz.ErrProvenanceChain, agent.ProjectID))
 		}
 		return nil, reissueLookupFault(fmt.Errorf("project lookup: %w", err))
 	}
@@ -356,7 +357,7 @@ func (s *Server) computeScopeReissue(ctx context.Context, agent *store.Agent) (*
 			return nil, err
 		}
 	default:
-		return nil, reissueRefusal(DenyCauseCeilingOrphaned, fmt.Errorf("%w: edge %s has delegator type %q", ErrProvenanceChain, edge.ID, edge.DelegatorType))
+		return nil, reissueRefusal(DenyCauseCeilingOrphaned, fmt.Errorf("%w: edge %s has delegator type %q", authz.ErrProvenanceChain, edge.ID, edge.DelegatorType))
 	}
 
 	// The refresh-equivalent "before": what a mint issues under E now.
@@ -386,20 +387,20 @@ func (s *Server) planAgentDelegatorReissue(ctx context.Context, plan *scopeReiss
 	parent, err := s.store.GetAgent(ctx, edge.DelegatorID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return reissueRefusal(DenyCauseCeilingOrphaned, fmt.Errorf("%w: delegator agent %s not found", ErrProvenanceChain, edge.DelegatorID))
+			return reissueRefusal(DenyCauseCeilingOrphaned, fmt.Errorf("%w: delegator agent %s not found", authz.ErrProvenanceChain, edge.DelegatorID))
 		}
 		return reissueLookupFault(fmt.Errorf("delegator agent lookup: %w", err))
 	}
 	if parent == nil || !parent.DeletedAt.IsZero() {
-		return reissueRefusal(DenyCauseCeilingOrphaned, fmt.Errorf("%w: delegator agent %s deleted", ErrProvenanceChain, edge.DelegatorID))
+		return reissueRefusal(DenyCauseCeilingOrphaned, fmt.Errorf("%w: delegator agent %s deleted", authz.ErrProvenanceChain, edge.DelegatorID))
 	}
-	parent = reissueOverlayFrom(ctx).agent(parent)
+	parent = reissueOverlayFrom(ctx).Agent(parent)
 	if parent.ProjectID != agent.ProjectID {
-		return reissueRefusal(DenyCauseCeilingOrphaned, fmt.Errorf("%w: delegator agent %s is in another project", ErrProvenanceChain, parent.ID))
+		return reissueRefusal(DenyCauseCeilingOrphaned, fmt.Errorf("%w: delegator agent %s is in another project", authz.ErrProvenanceChain, parent.ID))
 	}
 	parentRole, _ := agentRoleAndScopes(parent)
 	if !ValidAgentRole(parentRole) {
-		return reissueRefusal(DenyCauseCeilingOrphaned, fmt.Errorf("%w: delegator agent %s has invalid stored role %q", ErrProvenanceChain, parent.ID, parentRole))
+		return reissueRefusal(DenyCauseCeilingOrphaned, fmt.Errorf("%w: delegator agent %s has invalid stored role %q", authz.ErrProvenanceChain, parent.ID, parentRole))
 	}
 	role := minRole(storedRole, parentRole, projectMax)
 
@@ -418,7 +419,7 @@ func (s *Server) planAgentDelegatorReissue(ctx context.Context, plan *scopeReiss
 
 	// The ceiling P's authority-producing writes carry now: P's current
 	// coverage, bounded by P's own edge, plus delivery eligibility.
-	ceiling, err := a.agentRowEffectCeiling(ctx, parent)
+	ceiling, err := a.AgentRowEffectCeiling(ctx, parent)
 	if err != nil {
 		return reissueErrorFromChain(err)
 	}
@@ -466,7 +467,7 @@ func (s *Server) planAgentDelegatorReissue(ctx context.Context, plan *scopeReiss
 	ceiling.PermissionIDs = append([]string(nil), ceiling.PermissionIDs...)
 	for _, scope := range candidates {
 		for _, perm := range scopeCeilingPermissions(scope) {
-			if selfOperationSet[perm] || !slices.Contains(ceiling.PermissionIDs, perm) {
+			if authz.SelfOperationSet[perm] || !slices.Contains(ceiling.PermissionIDs, perm) {
 				continue
 			}
 			switch liveCheck(perm) {
@@ -477,7 +478,7 @@ func (s *Server) planAgentDelegatorReissue(ctx context.Context, plan *scopeReiss
 	}
 
 	// The scopes a mint issues once E' commits: E' folded with P's chain.
-	after, err := a.reissueFilteredScopes(ctx, candidates, edge, ceiling, parent)
+	after, err := a.ReissueFilteredScopes(ctx, candidates, edge, ceiling, parent)
 	if err != nil {
 		return reissueErrorFromChain(err)
 	}
@@ -518,7 +519,7 @@ func (s *Server) planUserDelegatorReissue(ctx context.Context, plan *scopeReissu
 	user, err := s.store.GetUser(ctx, edge.DelegatorID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return reissueRefusal(DenyCauseCeilingOrphaned, fmt.Errorf("%w: delegator user %s not found", ErrProvenanceChain, edge.DelegatorID))
+			return reissueRefusal(DenyCauseCeilingOrphaned, fmt.Errorf("%w: delegator user %s not found", authz.ErrProvenanceChain, edge.DelegatorID))
 		}
 		return reissueLookupFault(fmt.Errorf("delegator user lookup: %w", err))
 	}
@@ -538,12 +539,12 @@ func (s *Server) planUserDelegatorReissue(ctx context.Context, plan *scopeReissu
 		actor = scoped
 	case store.SourceCredentialDevLocal:
 		var devUserActive bool
-		if err := a.devLocalHopUsable(ctx, edge, &devUserActive); err != nil {
+		if err := a.DevLocalHopUsable(ctx, edge, &devUserActive); err != nil {
 			return reissueErrorFromChain(err)
 		}
 		actor = NewDevUser(DevUserConfig{})
 	default:
-		return reissueRefusal(DenyCauseCeilingSourceNotAllowed, fmt.Errorf("%w: edge %s source credential %q", errSourceNotAllowed, edge.ID, edge.SourceCredentialKind))
+		return reissueRefusal(DenyCauseCeilingSourceNotAllowed, fmt.Errorf("%w: edge %s source credential %q", authz.ErrSourceNotAllowed, edge.ID, edge.SourceCredentialKind))
 	}
 
 	role := minRole(storedRole, projectMax)
@@ -560,7 +561,7 @@ func (s *Server) planUserDelegatorReissue(ctx context.Context, plan *scopeReissu
 	if !decision.Allowed {
 		return reissueRefusal(DenyCauseCeilingDelegatorLacksPermission, fmt.Errorf("delegator user %s cannot delegate role %q: %s", user.ID, role, decision.Reason))
 	}
-	ceiling, prov, err := a.sourceEffectCeiling(ctx, actor)
+	ceiling, prov, err := a.SourceEffectCeiling(ctx, actor)
 	if err != nil {
 		return reissueErrorFromChain(err)
 	}
@@ -579,7 +580,7 @@ func (s *Server) planUserDelegatorReissue(ctx context.Context, plan *scopeReissu
 	faulted := map[string]bool{}
 	for _, scope := range candidates {
 		for _, perm := range scopeCeilingPermissions(scope) {
-			if selfOperationSet[perm] || faulted[perm] {
+			if authz.SelfOperationSet[perm] || faulted[perm] {
 				continue
 			}
 			if ceiling.Kind == store.EffectCeilingBounded && !slices.Contains(ceiling.PermissionIDs, perm) {
@@ -594,7 +595,7 @@ func (s *Server) planUserDelegatorReissue(ctx context.Context, plan *scopeReissu
 		ceiling = ceilingWithout(ceiling, faulted)
 	}
 
-	after, err := a.reissueFilteredScopes(ctx, candidates, edge, ceiling, nil)
+	after, err := a.ReissueFilteredScopes(ctx, candidates, edge, ceiling, nil)
 	if err != nil {
 		return reissueErrorFromChain(err)
 	}
@@ -634,7 +635,7 @@ func (s *Server) planUserDelegatorReissue(ctx context.Context, plan *scopeReissu
 // agent must be re-created from a current credential.
 func (s *Server) reissueUATIdentity(ctx context.Context, edge *store.DelegationEdge, user *store.User) (*ScopedUserIdentity, error) {
 	refuse := func(why string) error {
-		return reissueRefusal(DenyCauseCeilingSourceNotAllowed, fmt.Errorf("%w: source access token %s", errSourceNotAllowed, why))
+		return reissueRefusal(DenyCauseCeilingSourceNotAllowed, fmt.Errorf("%w: source access token %s", authz.ErrSourceNotAllowed, why))
 	}
 	if edge.SourceCredentialID == "" {
 		return nil, refuse("not recorded")
@@ -678,7 +679,7 @@ func (s *Server) reissueUserDelegatorFault(ctx context.Context, agent *store.Age
 	if !ok {
 		return true
 	}
-	_, _, err := s.authzService.resolveUserDelegatorAuthority(maskAuthzInputs(ctx), userID, resource, action, perm,
+	_, _, err := s.authzService.ResolveUserDelegatorAuthority(maskAuthzInputs(ctx), userID, resource, action, perm,
 		store.RoleScopeProject, agent.ProjectID)
 	return err != nil
 }
@@ -720,7 +721,7 @@ func (s *Server) reissueAgentDelegatorLive(ctx context.Context, agent, parent *s
 			return reissueWithheldLookup
 		}
 	}
-	held, _, err := a.checkAgentHoldsPermission(ctx, parent.ID, perm, store.RoleScopeProject, agent.ProjectID)
+	held, _, err := a.CheckAgentHoldsPermission(ctx, parent.ID, perm, store.RoleScopeProject, agent.ProjectID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return reissueWithheldDelegator
@@ -735,7 +736,7 @@ func (s *Server) reissueAgentDelegatorLive(ctx context.Context, agent, parent *s
 		return reissueWithheldUnevaluated
 	}
 	var cause DenyCause
-	allowed, _, err := a.walkDelegationChainWithCause(ctx, resource, action, perm, parent.ID, true,
+	allowed, _, err := a.WalkDelegationChainWithCause(ctx, resource, action, perm, parent.ID, true,
 		store.RoleScopeProject, agent.ProjectID, nil, &cause)
 	if err != nil {
 		return reissueWithheldLookup
@@ -791,7 +792,7 @@ func reissueCandidateScopes(a *AuthzService, agent *store.Agent, role AgentRole)
 	}
 	cfg.AgentRole = string(role)
 	row.AppliedConfig = &cfg
-	return a.mintCandidateScopes(&row)
+	return a.MintCandidateScopes(&row)
 }
 
 // scopeCeilingPermissions returns the registry permissions ceilingAllowsScope
@@ -1077,7 +1078,7 @@ func (s *Server) runScopeReissue(ctx context.Context, agent *store.Agent, operat
 		// processed after this one (reissueOverlay); nil otherwise.
 		if !plan.noop {
 			if o := reissueOverlayFrom(ctx); o != nil {
-				o.record(agent.ID, plan.replacementEdge(operator), plan.roleAfter)
+				o.Record(agent.ID, plan.replacementEdge(operator), plan.roleAfter)
 			}
 		}
 		resp.Message = "Dry run: nothing was changed"

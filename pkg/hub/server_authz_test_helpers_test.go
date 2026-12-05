@@ -52,7 +52,7 @@ func (s *Server) setTestAuthzService(a *AuthzService) {
 // setTestAuthzStore replaces s.authzService with a copy bound to st (via
 // withStore) and re-wires sub-services.
 func (s *Server) setTestAuthzStore(st store.Store) {
-	s.setTestAuthzService(s.authzService.withStore(st))
+	s.setTestAuthzService(s.authzService.WithStore(st))
 }
 
 // setTestMintDevAuthOverride rebuilds s.authzService with
@@ -136,7 +136,7 @@ func newTestHubDeliveryIdentity(t *testing.T, agent *store.Agent) *hubDeliveryId
 			return &cp, nil
 		},
 	}
-	h, err := NewAuthzService(st, nil).newLaunchDeliveryIdentity(context.Background(), cp.ID, false)
+	h, err := NewAuthzService(st, nil).NewLaunchDeliveryIdentity(context.Background(), cp.ID, false)
 	require.NoError(t, err)
 	return h
 }

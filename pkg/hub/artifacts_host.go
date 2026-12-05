@@ -27,6 +27,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -179,7 +180,7 @@ func (h *artifactHost) agentChainAllowsErr(ctx context.Context, agent *agentIden
 		return false, nil
 	}
 	resource := Resource{Type: permissions.ResourceArtifact, ParentType: permissions.ResourceProject, ParentID: project}
-	allowed, _, err := h.server.authzService.walkDelegationChainWithCause(ctx, resource, Action(perm.Action), perm.ID,
+	allowed, _, err := h.server.authzService.WalkDelegationChainWithCause(ctx, resource, Action(perm.Action), perm.ID,
 		agent.ID(), AncestryIsHubAttested(agent), store.RoleScopeProject, project, nil, nil)
 	if err != nil {
 		return false, err
@@ -346,7 +347,7 @@ func (h *artifactHost) recordedDelegator(ctx context.Context, userID, sponsorRef
 	if !userAccountActive(user) {
 		return false
 	}
-	if user.ID == DevUserID && !authz.devLocalAuthorityEnabled() {
+	if user.ID == DevUserID && !authz.DevLocalAuthorityEnabled() {
 		return false
 	}
 	res, err := authz.ProjectAdmissionForClass(maskAuthzInputs(ctx), PrincipalContext{
@@ -438,7 +439,7 @@ func (h *artifactHost) sponsorReadsHomeThroughRole(ctx context.Context, userID, 
 	if testFixtureRejection(user, h.server.testIdentities.enabled, h.server.testIdentities.clock()) != "" {
 		return false, nil
 	}
-	if user.ID == DevUserID && !authz.devLocalAuthorityEnabled() {
+	if user.ID == DevUserID && !authz.DevLocalAuthorityEnabled() {
 		return false, nil
 	}
 	identity := NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, user.Role, "")
@@ -493,8 +494,8 @@ func (h *artifactHost) DelegatingUser(ctx context.Context, agentID string) (stri
 // find out: every provenance sentinel except ErrProvenanceRequest.
 func isProvenanceDenial(err error) bool {
 	for _, target := range []error{
-		ErrProvenanceInactive, ErrProvenanceMissing, ErrProvenanceAmbiguous, ErrProvenanceChain,
-		ErrProvenanceUnrecorded, ErrProvenanceMismatch, ErrProvenanceNotAdmitted, ErrProvenanceSourceNotAllowed,
+		authz.ErrProvenanceInactive, authz.ErrProvenanceMissing, authz.ErrProvenanceAmbiguous, authz.ErrProvenanceChain,
+		authz.ErrProvenanceUnrecorded, authz.ErrProvenanceMismatch, authz.ErrProvenanceNotAdmitted, authz.ErrProvenanceSourceNotAllowed,
 	} {
 		if errors.Is(err, target) {
 			return true
@@ -529,7 +530,7 @@ func (h *artifactHost) MemberScopes(ctx context.Context) ([]string, error) {
 	if h.server == nil || h.server.authzService == nil {
 		return nil, nil
 	}
-	in := h.server.authzService.inputsFor(ctx, identity)
+	in := h.server.authzService.InputsFor(ctx, identity)
 	if _, err := in.Principals(); err != nil {
 		return nil, err
 	}

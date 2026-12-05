@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -53,7 +54,7 @@ func TestMissingOwnEdgePreBackfillAdmitsGCPServiceAccountUse(t *testing.T) {
 	saX := tid("noedge-pre-sa")
 	agentID, projectID := tid("noedge-pre-agent"), tid("noedge-pre-project")
 	seedUseParentProofState(t, s, agentID, projectID, saX)
-	require.False(t, authz.backfillCompleted(context.Background()), "precondition: the backfill has not completed")
+	require.False(t, authz.BackfillCompleted(context.Background()), "precondition: the backfill has not completed")
 
 	d := gcpUseDecision(authz, agentID, projectID, saX)
 	require.True(t, d.Allowed, "cause=%q reason=%q", d.DenyCause, d.Reason)
@@ -97,7 +98,7 @@ func TestMissingAncestorEdgeDeniesGCPServiceAccountUse(t *testing.T) {
 				seedRecordedDelegationEdge(t, s, store.DelegationPrincipalUser, useAssignerID(agentID), store.DelegationPrincipalAgent, parentID,
 					store.RoleScopeProject, projectID, string(AgentRoleFull))
 			}
-			require.False(t, authz.backfillCompleted(context.Background()), "precondition: the backfill has not completed")
+			require.False(t, authz.BackfillCompleted(context.Background()), "precondition: the backfill has not completed")
 
 			d := gcpUseDecision(authz, agentID, projectID, saX)
 			if tc.parentEdge {
@@ -118,7 +119,7 @@ func TestMissingOwnEdgeNotHubAttestedDeniesGCPServiceAccountUse(t *testing.T) {
 	saX := tid("noedge-unatt-sa")
 	agentID, projectID := tid("noedge-unatt-agent"), tid("noedge-unatt-project")
 	seedUseParentProofState(t, s, agentID, projectID, saX)
-	require.False(t, authz.backfillCompleted(context.Background()), "precondition: the backfill has not completed")
+	require.False(t, authz.BackfillCompleted(context.Background()), "precondition: the backfill has not completed")
 	m, ok := ResourceParentCeilingFor(gcpServiceAccountUsePermission)
 	require.True(t, ok)
 
@@ -128,10 +129,10 @@ func TestMissingOwnEdgeNotHubAttestedDeniesGCPServiceAccountUse(t *testing.T) {
 	require.False(t, AncestryIsHubAttested(unattested), "precondition: the wrapper is not hub-attested")
 
 	allowed := Decision{Allowed: true, Reason: "granted"}
-	control := authz.applyResourceParentCeiling(context.Background(), m, attested, gcpUseResource(saX), allowed)
+	control := authz.ApplyResourceParentCeiling(context.Background(), m, attested, gcpUseResource(saX), allowed)
 	require.True(t, control.Allowed, "cause=%q reason=%q", control.DenyCause, control.Reason)
 
-	d := authz.applyResourceParentCeiling(context.Background(), m, unattested, gcpUseResource(saX), allowed)
+	d := authz.ApplyResourceParentCeiling(context.Background(), m, unattested, gcpUseResource(saX), allowed)
 	requireUseDeniedWithCause(t, d, "")
 	require.Equal(t, missingEdgeReason(agentID), d.Reason)
 	require.NotNil(t, d.ParentProof())
@@ -237,8 +238,8 @@ func TestDevLocalEdgeProvenanceGCPServiceAccountUse(t *testing.T) {
 // allowance for registered non-sensitive reads, which holds only while no
 // permission with a resource parent ceiling is such a read.
 func TestResourceParentCeilingPermissionsAreNotRegisteredReads(t *testing.T) {
-	require.NotEmpty(t, resourceParentCeilings)
-	for _, m := range resourceParentCeilings {
+	require.NotEmpty(t, authz.ResourceParentCeilings)
+	for _, m := range authz.ResourceParentCeilings {
 		for _, action := range []Action{ActionRead, ActionList, ActionUse} {
 			assert.False(t, ceilingReadAllowance(Resource{Type: m.ResourceType, ID: "x"}, action, m.DecisionPermission),
 				"%s under %s", m.DecisionPermission, action)
