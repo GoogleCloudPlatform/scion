@@ -29,8 +29,35 @@ A lightweight Go reverse proxy designed to run on Google Cloud Run to front inte
 
 | Environment Variable | Description | Default | Required |
 |----------------------|-------------|---------|----------|
+| `PROXY_MODE` | Proxy mode: `iap` (default) or `public` (non-IAP public ingress) | `iap` | No |
 | `TARGET_URL` | Destination backend URL (e.g., `http://10.128.0.2:8080`) | — | **Yes** |
 | `PORT` | Listening port for the proxy server | `8080` | No |
+| `PUBLIC_HOST` | Hostname pinned onto outbound `Host` header in `PROXY_MODE=public` (e.g., `public.example.com`) | — | **Yes** (when `PROXY_MODE=public`) |
+| `CONTENT_HOST` | Optional secondary content hostname in `PROXY_MODE=public` (e.g., `content.example-usercontent.com`); must differ from `PUBLIC_HOST` | — | No |
+| `TRUST_GFE_XFF` | In `PROXY_MODE=public`, preserve Google Front End's rightmost `X-Forwarded-For` client IP so Hub per-IP webhook rate limiting keys on distinct callers | `true` | No |
+
+## Public Ingress Mode (`PROXY_MODE=public`)
+
+When a Scion Hub runs behind IAP (`server.auth.mode: proxy`), deploy a second Cloud Run service from this same image with `PROXY_MODE=public` (IAP disabled, `--allow-unauthenticated`) to front unauthenticated machine/protocol endpoints (webhooks, OIDC discovery/JWKS, health probes) and optionally `server.hub.content_url`:
+
+- **Host pinning:** Unconditionally rewrites outbound `Host` and `X-Forwarded-Host` to `PUBLIC_HOST` (or `CONTENT_HOST` when configured and matched by `in.Host`), preventing external callers from smuggling the authenticated Hub hostname.
+- **Identity & credential header stripping:** Strips `X-Goog-IAP-JWT-Assertion`, `X-Goog-Authenticated-User-Email`, `X-Goog-Authenticated-User-Id`, `X-Auth-Proxy-JWT`, `Cf-Access-Jwt-Assertion`, `Cf-Access-Authenticated-User-Email`, `Cookie`, `Authorization`, `X-Forwarded-User-*`, and `X-Scion-*` except webhook verification headers (`X-Scion-Signature`, `X-Scion-Delivery`, `X-Scion-Event`, `X-Scion-Subject`).
+- **Client-IP propagation:** With `TRUST_GFE_XFF=true` (default), forwards Google Front End's rightmost `X-Forwarded-For` client IP so Hub per-IP webhook rate limiting works when the Direct VPC Egress subnet CIDR is listed in `server.trusted_proxies`.
+- **Tighter timeouts:** Uses `ReadHeaderTimeout=10s`, `ReadTimeout=30s`, `WriteTimeout=60s`.
+- **No route table in the proxy:** The Hub's host-role guard on `:8080` remains the single authoritative route allowlist enforcer.
+
+### Using `deploy-public.sh`
+
+```bash
+export TARGET_URL="http://<INTERNAL_IP>:8080"
+export PUBLIC_HOST="public.example.com"
+export PROJECT_ID="my-gcp-project"
+export REGION="us-central1"
+# Optional: share the proxy with server.hub.content_url
+# export CONTENT_HOST="content.example-usercontent.com"
+
+./deploy-public.sh
+```
 
 ## Deployment
 

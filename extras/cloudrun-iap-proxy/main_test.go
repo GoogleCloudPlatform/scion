@@ -15,14 +15,18 @@
 package main
 
 import (
+	"bytes"
 	"crypto/tls"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseTargetURL(t *testing.T) {
@@ -255,5 +259,523 @@ func TestProxyReplacesClientForwardingHeaders(t *testing.T) {
 				t.Errorf("backend X-Forwarded-Host = %q, want exactly the served host [hub.example.com]", gotHost)
 			}
 		})
+	}
+}
+
+func mapGetenv(m map[string]string) func(string) string {
+	return func(k string) string {
+		return m[k]
+	}
+}
+
+func TestParseProxyConfig(t *testing.T) {
+	tests := []struct {
+		name            string
+		env             map[string]string
+		wantErr         bool
+		wantMode        string
+		wantPublicHost  string
+		wantContentHost string
+		wantTrustGFE    bool
+	}{
+		{
+			name:     "default mode is iap",
+			env:      map[string]string{"TARGET_URL": "http://10.128.0.10:8080"},
+			wantMode: proxyModeIAP,
+		},
+		{
+			name:     "explicit iap mode",
+			env:      map[string]string{"PROXY_MODE": "iap", "TARGET_URL": "http://10.128.0.10:8080"},
+			wantMode: proxyModeIAP,
+		},
+		{
+			name:    "unknown mode fails closed",
+			env:     map[string]string{"PROXY_MODE": "hybrid", "TARGET_URL": "http://10.128.0.10:8080"},
+			wantErr: true,
+		},
+		{
+			name:    "public mode requires PUBLIC_HOST",
+			env:     map[string]string{"PROXY_MODE": "public", "TARGET_URL": "http://10.128.0.10:8080"},
+			wantErr: true,
+		},
+		{
+			name: "public mode valid minimal",
+			env: map[string]string{
+				"PROXY_MODE":  "public",
+				"TARGET_URL":  "http://10.128.0.10:8080",
+				"PUBLIC_HOST": "public.example.com",
+			},
+			wantMode:       proxyModePublic,
+			wantPublicHost: "public.example.com",
+			wantTrustGFE:   true,
+		},
+		{
+			name: "public mode with port and content host",
+			env: map[string]string{
+				"PROXY_MODE":    "public",
+				"TARGET_URL":    "http://10.128.0.10:8080",
+				"PUBLIC_HOST":   "public.example.com:8443",
+				"CONTENT_HOST":  "content.example-usercontent.com:8443",
+				"TRUST_GFE_XFF": "false",
+			},
+			wantMode:        proxyModePublic,
+			wantPublicHost:  "public.example.com:8443",
+			wantContentHost: "content.example-usercontent.com:8443",
+			wantTrustGFE:    false,
+		},
+		{
+			name: "public mode rejects scheme in PUBLIC_HOST",
+			env: map[string]string{
+				"PROXY_MODE":  "public",
+				"TARGET_URL":  "http://10.128.0.10:8080",
+				"PUBLIC_HOST": "https://public.example.com",
+			},
+			wantErr: true,
+		},
+		{
+			name: "public mode rejects path in PUBLIC_HOST",
+			env: map[string]string{
+				"PROXY_MODE":  "public",
+				"TARGET_URL":  "http://10.128.0.10:8080",
+				"PUBLIC_HOST": "public.example.com/hooks",
+			},
+			wantErr: true,
+		},
+		{
+			name: "public mode rejects whitespace in PUBLIC_HOST",
+			env: map[string]string{
+				"PROXY_MODE":  "public",
+				"TARGET_URL":  "http://10.128.0.10:8080",
+				"PUBLIC_HOST": "public.example.com ",
+			},
+			wantErr: true,
+		},
+		{
+			name: "public mode rejects empty port in PUBLIC_HOST",
+			env: map[string]string{
+				"PROXY_MODE":  "public",
+				"TARGET_URL":  "http://10.128.0.10:8080",
+				"PUBLIC_HOST": "public.example.com:",
+			},
+			wantErr: true,
+		},
+		{
+			name: "public mode rejects out of range port in PUBLIC_HOST",
+			env: map[string]string{
+				"PROXY_MODE":  "public",
+				"TARGET_URL":  "http://10.128.0.10:8080",
+				"PUBLIC_HOST": "public.example.com:70000",
+			},
+			wantErr: true,
+		},
+		{
+			name: "public mode rejects invalid CONTENT_HOST",
+			env: map[string]string{
+				"PROXY_MODE":   "public",
+				"TARGET_URL":   "http://10.128.0.10:8080",
+				"PUBLIC_HOST":  "public.example.com",
+				"CONTENT_HOST": "https://content.example-usercontent.com",
+			},
+			wantErr: true,
+		},
+		{
+			name: "public mode rejects CONTENT_HOST equal to PUBLIC_HOST",
+			env: map[string]string{
+				"PROXY_MODE":   "public",
+				"TARGET_URL":   "http://10.128.0.10:8080",
+				"PUBLIC_HOST":  "public.example.com",
+				"CONTENT_HOST": "PUBLIC.EXAMPLE.COM",
+			},
+			wantErr: true,
+		},
+		{
+			name: "public mode rejects invalid TRUST_GFE_XFF",
+			env: map[string]string{
+				"PROXY_MODE":    "public",
+				"TARGET_URL":    "http://10.128.0.10:8080",
+				"PUBLIC_HOST":   "public.example.com",
+				"TRUST_GFE_XFF": "yes-please",
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := parseProxyConfig(mapGetenv(tc.env))
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got nil (cfg=%+v)", cfg)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if cfg.Mode != tc.wantMode {
+				t.Errorf("Mode = %q, want %q", cfg.Mode, tc.wantMode)
+			}
+			if cfg.PublicHost != tc.wantPublicHost {
+				t.Errorf("PublicHost = %q, want %q", cfg.PublicHost, tc.wantPublicHost)
+			}
+			if cfg.ContentHost != tc.wantContentHost {
+				t.Errorf("ContentHost = %q, want %q", cfg.ContentHost, tc.wantContentHost)
+			}
+			if cfg.TrustGFEXFF != tc.wantTrustGFE {
+				t.Errorf("TrustGFEXFF = %v, want %v", cfg.TrustGFEXFF, tc.wantTrustGFE)
+			}
+		})
+	}
+}
+
+func TestPublicProxy_HostPinning(t *testing.T) {
+	tests := []struct {
+		name        string
+		publicHost  string
+		contentHost string
+		inHost      string
+		wantHost    string
+	}{
+		{
+			name:       "arbitrary hub host pinned to PUBLIC_HOST",
+			publicHost: "public.example.com",
+			inHost:     "hub.example.com",
+			wantHost:   "public.example.com",
+		},
+		{
+			name:       "content host pinned to PUBLIC_HOST when CONTENT_HOST unset",
+			publicHost: "public.example.com",
+			inHost:     "content.example-usercontent.com",
+			wantHost:   "public.example.com",
+		},
+		{
+			name:        "matching CONTENT_HOST pinned to CONTENT_HOST",
+			publicHost:  "public.example.com",
+			contentHost: "content.example-usercontent.com",
+			inHost:      "content.example-usercontent.com",
+			wantHost:    "content.example-usercontent.com",
+		},
+		{
+			name:        "matching CONTENT_HOST case-insensitive",
+			publicHost:  "public.example.com",
+			contentHost: "content.example-usercontent.com",
+			inHost:      "CONTENT.EXAMPLE-USERCONTENT.COM",
+			wantHost:    "content.example-usercontent.com",
+		},
+		{
+			name:        "CONTENT_HOST with port requires exact port match",
+			publicHost:  "public.example.com",
+			contentHost: "content.example-usercontent.com:8443",
+			inHost:      "content.example-usercontent.com",
+			wantHost:    "public.example.com",
+		},
+		{
+			name:        "CONTENT_HOST with matching port",
+			publicHost:  "public.example.com",
+			contentHost: "content.example-usercontent.com:8443",
+			inHost:      "CONTENT.EXAMPLE-USERCONTENT.COM:8443",
+			wantHost:    "content.example-usercontent.com:8443",
+		},
+		{
+			name:        "spoofed hub host still pinned to PUBLIC_HOST when CONTENT_HOST set",
+			publicHost:  "public.example.com",
+			contentHost: "content.example-usercontent.com",
+			inHost:      "hub.example.com",
+			wantHost:    "public.example.com",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotHost, gotXFH string
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotHost = r.Host
+				gotXFH = r.Header.Get("X-Forwarded-Host")
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer backend.Close()
+
+			backendURL, err := url.Parse(backend.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			cfg := &proxyConfig{
+				Mode:        proxyModePublic,
+				TargetURL:   backendURL,
+				PublicHost:  tc.publicHost,
+				ContentHost: tc.contentHost,
+				TrustGFEXFF: true,
+			}
+			handler := newMuxWithConfig(cfg)
+
+			req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+			req.Host = tc.inHost
+			req.Header.Set("X-Forwarded-Host", "evil.example.com")
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", rr.Code)
+			}
+			if gotHost != tc.wantHost {
+				t.Errorf("backend r.Host = %q, want %q", gotHost, tc.wantHost)
+			}
+			if gotXFH != tc.wantHost {
+				t.Errorf("backend X-Forwarded-Host = %q, want %q", gotXFH, tc.wantHost)
+			}
+		})
+	}
+}
+
+func TestPublicProxy_HeaderStripping(t *testing.T) {
+	var received http.Header
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received = r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer backend.Close()
+
+	backendURL, err := url.Parse(backend.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &proxyConfig{
+		Mode:        proxyModePublic,
+		TargetURL:   backendURL,
+		PublicHost:  "public.example.com",
+		TrustGFEXFF: true,
+	}
+	handler := newMuxWithConfig(cfg)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/hooks/00000000-0000-0000-0000-000000000001", strings.NewReader(`{"ok":true}`))
+	req.Host = "hub.example.com"
+	req.RemoteAddr = "10.128.0.5:4321"
+
+	// Canonical identity & credential headers that MUST be stripped
+	stripped := map[string]string{
+		"X-Goog-IAP-JWT-Assertion":           "forged-iap-jwt",
+		"X-Goog-Authenticated-User-Email":    "accounts.google.com:attacker@example.com",
+		"X-Goog-Authenticated-User-Id":       "accounts.google.com:99999",
+		"X-Auth-Proxy-JWT":                   "forged-proxy-jwt",
+		"Cf-Access-Jwt-Assertion":            "forged-cf-jwt",
+		"Cf-Access-Authenticated-User-Email": "attacker@example.com",
+		"Cookie":                             "scion_session=forged",
+		"Authorization":                      "Bearer scion_pat_forged",
+		"X-Forwarded-User-Email":             "attacker@example.com",
+		"X-Forwarded-User-Id":                "99999",
+		"X-Scion-Agent-Token":                "forged-agent-token",
+		"X-Scion-Broker-ID":                  "broker-1",
+		"X-Scion-Broker-Signature":           "forged-sig",
+		"X-Scion-Federation-Token":           "forged-fed-token",
+	}
+	for k, v := range stripped {
+		req.Header.Set(k, v)
+	}
+
+	// Non-canonical header map keys that MUST also be stripped
+	req.Header["x-goog-iap-jwt-assertion"] = []string{"non-canonical-jwt"}
+	req.Header["x-scion-custom-auth"] = []string{"non-canonical-scion"}
+	req.Header["x-forwarded-user-groups"] = []string{"admins"}
+	req.Header["authorization"] = []string{"Bearer lower-case"}
+
+	// Connection header naming both forbidden and forwarding headers
+	req.Header.Set("Connection", "X-Goog-IAP-JWT-Assertion, Authorization, X-Forwarded-For, X-Forwarded-Host")
+
+	// Allowed webhook headers that MUST be preserved
+	preserved := map[string]string{
+		"X-Scion-Signature":   "t=1700000000,v1=abcdef",
+		"X-Scion-Delivery":    "delivery-123",
+		"X-Scion-Event":       "push",
+		"X-Scion-Subject":     "repo/foo",
+		"X-Hub-Signature-256": "sha256=deadbeef",
+		"Content-Type":        "application/json",
+	}
+	for k, v := range preserved {
+		req.Header.Set(k, v)
+	}
+
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rr.Code)
+	}
+
+	for k := range stripped {
+		if vals := received.Values(k); len(vals) != 0 {
+			t.Errorf("header %q was not stripped: got %q", k, vals)
+		}
+	}
+	for k := range received {
+		if shouldStripPublicHeader(k) {
+			t.Errorf("forbidden header %q leaked to backend: %q", k, received[k])
+		}
+	}
+	for k, want := range preserved {
+		if got := received.Get(k); got != want {
+			t.Errorf("preserved header %q = %q, want %q", k, got, want)
+		}
+	}
+	if got := received.Get("X-Forwarded-Host"); got != "public.example.com" {
+		t.Errorf("X-Forwarded-Host = %q, want %q", got, "public.example.com")
+	}
+}
+
+func TestPublicProxy_ClientIPAndForwarding(t *testing.T) {
+	t.Run("TRUST_GFE_XFF=true preserves rightmost GFE IP and distinguishes callers", func(t *testing.T) {
+		var gotXFF, gotProto, gotForwarded []string
+		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotXFF = r.Header.Values("X-Forwarded-For")
+			gotProto = r.Header.Values("X-Forwarded-Proto")
+			gotForwarded = r.Header.Values("Forwarded")
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer backend.Close()
+		backendURL, _ := url.Parse(backend.URL)
+
+		handler := newMuxWithConfig(&proxyConfig{
+			Mode:        proxyModePublic,
+			TargetURL:   backendURL,
+			PublicHost:  "public.example.com",
+			TrustGFEXFF: true,
+		})
+
+		// Caller 1 with spoofed leftmost IP; GFE appended real client IP 198.51.100.42
+		req1 := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/github", nil)
+		req1.RemoteAddr = "10.128.0.9:50000"
+		req1.Header.Set("X-Forwarded-For", "1.2.3.4, 198.51.100.42")
+		req1.Header.Set("X-Forwarded-Proto", "https")
+		req1.Header.Set("Forwarded", "for=1.2.3.4;proto=http")
+		rr1 := httptest.NewRecorder()
+		handler.ServeHTTP(rr1, req1)
+		if rr1.Code != http.StatusOK {
+			t.Fatalf("req1 status = %d", rr1.Code)
+		}
+		if len(gotXFF) != 1 || gotXFF[0] != "198.51.100.42" {
+			t.Errorf("req1 X-Forwarded-For = %q, want [198.51.100.42]", gotXFF)
+		}
+		if len(gotProto) != 1 || gotProto[0] != "https" {
+			t.Errorf("req1 X-Forwarded-Proto = %q, want [https]", gotProto)
+		}
+		if len(gotForwarded) != 0 {
+			t.Errorf("req1 Forwarded = %q, want empty", gotForwarded)
+		}
+
+		// Caller 2 produces a distinct X-Forwarded-For entry
+		req2 := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/github", nil)
+		req2.RemoteAddr = "10.128.0.9:50001"
+		req2.Header.Set("X-Forwarded-For", "203.0.113.10")
+		req2.Header.Set("X-Forwarded-Proto", "ftp") // invalid proto falls back to observed scheme
+		rr2 := httptest.NewRecorder()
+		handler.ServeHTTP(rr2, req2)
+		if rr2.Code != http.StatusOK {
+			t.Fatalf("req2 status = %d", rr2.Code)
+		}
+		if len(gotXFF) != 1 || gotXFF[0] != "203.0.113.10" {
+			t.Errorf("req2 X-Forwarded-For = %q, want [203.0.113.10]", gotXFF)
+		}
+		if len(gotProto) != 1 || gotProto[0] != "http" {
+			t.Errorf("req2 X-Forwarded-Proto = %q, want [http]", gotProto)
+		}
+	})
+
+	t.Run("TRUST_GFE_XFF=false ignores spoofed XFF and uses RemoteAddr", func(t *testing.T) {
+		var gotXFF, gotProto, gotForwarded []string
+		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotXFF = r.Header.Values("X-Forwarded-For")
+			gotProto = r.Header.Values("X-Forwarded-Proto")
+			gotForwarded = r.Header.Values("Forwarded")
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer backend.Close()
+		backendURL, _ := url.Parse(backend.URL)
+
+		handler := newMuxWithConfig(&proxyConfig{
+			Mode:        proxyModePublic,
+			TargetURL:   backendURL,
+			PublicHost:  "public.example.com",
+			TrustGFEXFF: false,
+		})
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/github", nil)
+		req.RemoteAddr = "203.0.113.9:4321"
+		req.Header.Set("X-Forwarded-For", "198.51.100.42")
+		req.Header.Set("X-Forwarded-Proto", "https")
+		req.Header.Set("Forwarded", "for=198.51.100.42;proto=https")
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d", rr.Code)
+		}
+		if len(gotXFF) != 1 || gotXFF[0] != "203.0.113.9" {
+			t.Errorf("X-Forwarded-For = %q, want [203.0.113.9]", gotXFF)
+		}
+		if len(gotProto) != 1 || gotProto[0] != "http" {
+			t.Errorf("X-Forwarded-Proto = %q, want [http]", gotProto)
+		}
+		if len(gotForwarded) != 0 {
+			t.Errorf("Forwarded = %q, want empty", gotForwarded)
+		}
+	})
+}
+
+func TestNewHTTPServer_Timeouts(t *testing.T) {
+	pubSrv := newHTTPServer(":8080", http.NewServeMux(), &proxyConfig{Mode: proxyModePublic})
+	if pubSrv.ReadHeaderTimeout != 10*time.Second {
+		t.Errorf("public ReadHeaderTimeout = %v, want 10s", pubSrv.ReadHeaderTimeout)
+	}
+	if pubSrv.ReadTimeout != 30*time.Second {
+		t.Errorf("public ReadTimeout = %v, want 30s", pubSrv.ReadTimeout)
+	}
+	if pubSrv.WriteTimeout != 60*time.Second {
+		t.Errorf("public WriteTimeout = %v, want 60s", pubSrv.WriteTimeout)
+	}
+
+	iapSrv := newHTTPServer(":8080", http.NewServeMux(), &proxyConfig{Mode: proxyModeIAP})
+	if iapSrv.ReadHeaderTimeout != 10*time.Second {
+		t.Errorf("iap ReadHeaderTimeout = %v, want 10s", iapSrv.ReadHeaderTimeout)
+	}
+	if iapSrv.ReadTimeout != 30*time.Minute {
+		t.Errorf("iap ReadTimeout = %v, want 30m", iapSrv.ReadTimeout)
+	}
+	if iapSrv.WriteTimeout != 30*time.Minute {
+		t.Errorf("iap WriteTimeout = %v, want 30m", iapSrv.WriteTimeout)
+	}
+}
+
+func TestPublicProxy_DoesNotLogQueryOrSecrets(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer backend.Close()
+	backendURL, _ := url.Parse(backend.URL)
+
+	var logBuf bytes.Buffer
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	handler := newMuxWithConfig(&proxyConfig{
+		Mode:        proxyModePublic,
+		TargetURL:   backendURL,
+		PublicHost:  "public.example.com",
+		TrustGFEXFF: true,
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/.well-known/jwks.json?token=super-secret-query-val", nil)
+	req.Header.Set("Authorization", "Bearer super-secret-bearer-val")
+	req.Header.Set("X-Goog-IAP-JWT-Assertion", "super-secret-iap-jwt")
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rr.Code)
+	}
+	logged := logBuf.String()
+	for _, secret := range []string{"super-secret-query-val", "super-secret-bearer-val", "super-secret-iap-jwt"} {
+		if strings.Contains(logged, secret) {
+			t.Errorf("log output leaked sensitive value %q: %s", secret, logged)
+		}
 	}
 }
