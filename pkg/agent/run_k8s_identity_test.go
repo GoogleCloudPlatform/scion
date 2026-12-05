@@ -62,6 +62,24 @@ func TestResolvedK8sMetadataMode(t *testing.T) {
 			want: "",
 		},
 		{
+			name: "duplicate env uses last-entry-wins (block overrides passthrough)",
+			opts: api.StartOptions{},
+			env:  []string{"SCION_METADATA_MODE=passthrough", "SCION_METADATA_MODE=block"},
+			want: "block",
+		},
+		{
+			name: "duplicate env uses last-entry-wins (passthrough overrides block)",
+			opts: api.StartOptions{},
+			env:  []string{"SCION_METADATA_MODE=block", "SCION_METADATA_MODE=passthrough"},
+			want: "passthrough",
+		},
+		{
+			name: "duplicate env with invalid trailing value resolves to empty",
+			opts: api.StartOptions{},
+			env:  []string{"SCION_METADATA_MODE=block", "SCION_METADATA_MODE=bogus"},
+			want: "",
+		},
+		{
 			name: "empty env",
 			opts: api.StartOptions{},
 			want: "",

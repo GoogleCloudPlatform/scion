@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
@@ -174,20 +175,119 @@ func TestAgentGet_KubernetesIdentityVisibility(t *testing.T) {
 	}
 
 	// Non-user principals: AgentIdentity (self) and BrokerIdentity MUST NOT see kubernetesIdentity.
+	// Use a read-scoped AgentIdentity (ScopeProjectRead) so GET /api/v1/agents/{id}
+	// succeeds with 200 OK and actually executes writeAgentResponse and
+	// callerCanViewAgentClusterIdentity (rather than failing at checkAgentReadScope).
 	t.Run("agent-principal-self", func(t *testing.T) {
-		rec := doRequestAsIdentity(t, srv, newAgentIdentityFromStore(agent), http.MethodGet, "/api/v1/agents/"+agent.ID, nil)
+		agentIdent := GetIdentityFromContext(agentContextWithScopes(agent.ID, agent.ProjectID, []AgentTokenScope{ScopeProjectRead}))
+		rec := doRequestAsIdentity(t, srv, agentIdent, http.MethodGet, "/api/v1/agents/"+agent.ID, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		rawBody := rec.Body.String()
+		var got AgentWithCapabilities
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+		require.NotNil(t, got.EffectiveConfig, "effective limits remain visible on self-read")
+		assert.Equal(t, 40, got.EffectiveConfig.MaxTurns)
+		assert.Nil(t, got.EffectiveConfig.KubernetesIdentity, "agent principal must not see kubernetesIdentity")
 		assert.NotContains(t, rawBody, "kubernetesIdentity")
 		assert.NotContains(t, rawBody, "scion-prod-ns")
 		assert.NotContains(t, rawBody, "agent-worker-ksa")
+		assert.NotContains(t, rawBody, "worker@prod-proj.iam.gserviceaccount.com")
 	})
 
 	t.Run("broker-principal", func(t *testing.T) {
-		rec := doRequestAsIdentity(t, srv, NewBrokerIdentity(broker.ID), http.MethodGet, "/api/v1/agents/"+agent.ID, nil)
+		brokerIdent := NewBrokerIdentity(broker.ID)
+		rec := doRequestAsIdentity(t, srv, brokerIdent, http.MethodGet, "/api/v1/agents/"+agent.ID, nil)
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 		rawBody := rec.Body.String()
 		assert.NotContains(t, rawBody, "kubernetesIdentity")
 		assert.NotContains(t, rawBody, "scion-prod-ns")
 		assert.NotContains(t, rawBody, "agent-worker-ksa")
+		assert.NotContains(t, rawBody, "worker@prod-proj.iam.gserviceaccount.com")
+		assert.False(t, srv.callerCanViewAgentClusterIdentity(ctx, brokerIdent, stored), "broker identity must fail closed in callerCanViewAgentClusterIdentity")
+	})
+
+	// Project-scoped single-agent GET uses the same writeAgentGetResponse gate.
+	t.Run("project-scoped-get/privileged/project-owner", func(t *testing.T) {
+		rec := doRequestAsUser(t, srv, alice, http.MethodGet, "/api/v1/projects/"+project.ID+"/agents/"+agent.ID, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var got AgentWithCapabilities
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+		require.NotNil(t, got.EffectiveConfig)
+		assert.Equal(t, 40, got.EffectiveConfig.MaxTurns)
+		require.NotNil(t, got.EffectiveConfig.KubernetesIdentity)
+		assert.Equal(t, "scion-prod-ns", got.EffectiveConfig.KubernetesIdentity.Namespace)
+		assert.Equal(t, "agent-worker-ksa", got.EffectiveConfig.KubernetesIdentity.ServiceAccountName)
+		assert.Equal(t, "worker@prod-proj.iam.gserviceaccount.com", got.EffectiveConfig.KubernetesIdentity.GCPServiceAccount)
+		assert.Equal(t, store.GCPMetadataModeAssign, got.EffectiveConfig.KubernetesIdentity.MetadataMode)
+	})
+
+	t.Run("project-scoped-get/non-privileged/project-member", func(t *testing.T) {
+		rec := doRequestAsUser(t, srv, bob, http.MethodGet, "/api/v1/projects/"+project.ID+"/agents/"+agent.ID, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		rawBody := rec.Body.String()
+		var got AgentWithCapabilities
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+		require.NotNil(t, got.EffectiveConfig)
+		assert.Equal(t, 40, got.EffectiveConfig.MaxTurns)
+		assert.Nil(t, got.EffectiveConfig.KubernetesIdentity)
+		assert.NotContains(t, rawBody, "kubernetesIdentity")
+		assert.NotContains(t, rawBody, "scion-prod-ns")
+		assert.NotContains(t, rawBody, "agent-worker-ksa")
+		assert.NotContains(t, rawBody, "worker@prod-proj.iam.gserviceaccount.com")
+	})
+
+	// Read-only UAT (ScopedUserIdentity without project:update) held by project-owner
+	// must succeed with 200 OK and redact kubernetesIdentity.
+	t.Run("read-only-uat/project-owner", func(t *testing.T) {
+		readOnlyUAT := NewScopedUserIdentity(authUser(alice), project.ID, []string{"agent:read"})
+		rec := doRequestAsIdentity(t, srv, readOnlyUAT, http.MethodGet, "/api/v1/agents/"+agent.ID, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		rawBody := rec.Body.String()
+		var got AgentWithCapabilities
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+		require.NotNil(t, got.EffectiveConfig)
+		assert.Equal(t, 40, got.EffectiveConfig.MaxTurns)
+		assert.Nil(t, got.EffectiveConfig.KubernetesIdentity, "read-only UAT without project:update must not see kubernetesIdentity")
+		assert.NotContains(t, rawBody, "kubernetesIdentity")
+		assert.NotContains(t, rawBody, "scion-prod-ns")
+		assert.NotContains(t, rawBody, "agent-worker-ksa")
+		assert.NotContains(t, rawBody, "worker@prod-proj.iam.gserviceaccount.com")
+	})
+
+	// View-As-Member clamps hub-admin so it retains its project-viewer read access
+	// (200 OK) while losing hub-admin project.update and kubernetesIdentity visibility.
+	t.Run("view-as-member/hub-admin", func(t *testing.T) {
+		vamUser := NewAuthenticatedUser(hubAdmin.ID, hubAdmin.Email, hubAdmin.DisplayName, hubAdmin.Role, string(ClientTypeWeb)).WithViewAsMember()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/agents/"+agent.ID, nil)
+		reqCtx := contextWithIdentity(req.Context(), vamUser)
+		reqCtx = contextWithViewAsMember(reqCtx, hubAdmin.ID)
+		req = req.WithContext(reqCtx)
+		rec := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		rawBody := rec.Body.String()
+		var got AgentWithCapabilities
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+		require.NotNil(t, got.EffectiveConfig)
+		assert.Equal(t, 40, got.EffectiveConfig.MaxTurns)
+		assert.Nil(t, got.EffectiveConfig.KubernetesIdentity, "View-As-Member hub-admin must not see kubernetesIdentity")
+		assert.NotContains(t, rawBody, "kubernetesIdentity")
+		assert.NotContains(t, rawBody, "scion-prod-ns")
+		assert.NotContains(t, rawBody, "agent-worker-ksa")
+		assert.NotContains(t, rawBody, "worker@prod-proj.iam.gserviceaccount.com")
+	})
+
+	// Unauthenticated caller must receive 401 and no cluster identity leak.
+	t.Run("unauthenticated", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/agents/"+agent.ID, nil)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+		rawBody := rec.Body.String()
+		assert.NotContains(t, rawBody, "kubernetesIdentity")
+		assert.NotContains(t, rawBody, "scion-prod-ns")
+		assert.NotContains(t, rawBody, "agent-worker-ksa")
+		assert.NotContains(t, rawBody, "worker@prod-proj.iam.gserviceaccount.com")
 	})
 
 	// List endpoints MUST NOT leak kubernetesIdentity even to super-admin (scope: Agent Detail ONLY).
@@ -199,6 +299,7 @@ func TestAgentGet_KubernetesIdentityVisibility(t *testing.T) {
 			rec := doRequestAsUser(t, srv, superAdmin, http.MethodGet, path, nil)
 			require.Equal(t, http.StatusOK, rec.Code, "GET %s: %s", path, rec.Body.String())
 			body := rec.Body.String()
+			assert.Contains(t, body, agent.ID, "GET %s must include the agent", path)
 			assert.NotContains(t, body, "kubernetesIdentity", "GET %s must not expose kubernetesIdentity", path)
 			assert.NotContains(t, body, "scion-prod-ns", "GET %s must not expose namespace", path)
 			assert.NotContains(t, body, "agent-worker-ksa", "GET %s must not expose KSA", path)
@@ -216,9 +317,9 @@ func TestAgentGet_KubernetesIdentityVisibility(t *testing.T) {
 		rawBody := rec.Body.String()
 		var got AgentWithCapabilities
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
-		if got.EffectiveConfig != nil {
-			assert.Nil(t, got.EffectiveConfig.KubernetesIdentity, "stale run must omit kubernetesIdentity")
-		}
+		require.NotNil(t, got.EffectiveConfig, "effective limits remain visible")
+		assert.Equal(t, 40, got.EffectiveConfig.MaxTurns)
+		assert.Nil(t, got.EffectiveConfig.KubernetesIdentity, "stale run must omit kubernetesIdentity")
 		assert.NotContains(t, rawBody, "kubernetesIdentity")
 		assert.NotContains(t, rawBody, "scion-prod-ns")
 		assert.NotContains(t, rawBody, "agent-worker-ksa")

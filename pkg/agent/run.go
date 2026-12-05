@@ -3572,6 +3572,8 @@ func harnessResume(opts api.StartOptions) bool {
 // "assign" mode rewrites SCION_METADATA_MODE to "passthrough" in pod env so
 // GKE Workload Identity handles credentials natively; opts.KubernetesBlockIdentity
 // and opts.ResolvedKubernetesServiceAccountName preserve the authoritative mode.
+// For env entries, the last SCION_METADATA_MODE entry wins (matching
+// k8sMetadataModeLabelValue and Kubernetes container env precedence).
 func resolvedK8sMetadataMode(opts api.StartOptions, env []string) string {
 	if opts.KubernetesBlockIdentity != nil {
 		return "block"
@@ -3579,15 +3581,18 @@ func resolvedK8sMetadataMode(opts api.StartOptions, env []string) string {
 	if opts.ResolvedKubernetesServiceAccountName != "" {
 		return "assign"
 	}
+	var mode string
 	for _, entry := range env {
 		if k, v, ok := strings.Cut(entry, "="); ok && k == "SCION_METADATA_MODE" {
-			switch v {
-			case "assign", "passthrough", "block":
-				return v
-			}
+			mode = v
 		}
 	}
-	return ""
+	switch mode {
+	case "assign", "passthrough", "block":
+		return mode
+	default:
+		return ""
+	}
 }
 
 // workspacePlacementInput is what a start resolved about its workspace.

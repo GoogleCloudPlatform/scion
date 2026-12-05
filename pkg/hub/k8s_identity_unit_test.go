@@ -192,6 +192,51 @@ func TestAgentEffectiveConfigView_KubernetesIdentity(t *testing.T) {
 		assert.Nil(t, view)
 	})
 
+	t.Run("empty agent.RunID fails closed and omits kubernetesIdentity", func(t *testing.T) {
+		agent := &store.Agent{
+			Runtime: "kubernetes",
+			RunID:   "",
+			EffectiveConfig: &store.AgentEffectiveConfig{
+				RunID:              "run-1",
+				Runtime:            "kubernetes",
+				MaxTurns:           20,
+				KubernetesIdentity: k8sID,
+			},
+		}
+		view := agentEffectiveConfigView(agent, true)
+		require.NotNil(t, view)
+		assert.Equal(t, 20, view.MaxTurns)
+		assert.Nil(t, view.KubernetesIdentity)
+	})
+
+	t.Run("empty eff.RunID fails closed and omits kubernetesIdentity", func(t *testing.T) {
+		agent := &store.Agent{
+			Runtime: "kubernetes",
+			RunID:   "run-1",
+			EffectiveConfig: &store.AgentEffectiveConfig{
+				RunID:              "",
+				Runtime:            "kubernetes",
+				KubernetesIdentity: k8sID,
+			},
+		}
+		view := agentEffectiveConfigView(agent, true)
+		assert.Nil(t, view)
+	})
+
+	t.Run("both RunIDs empty fails closed and omits kubernetesIdentity", func(t *testing.T) {
+		agent := &store.Agent{
+			Runtime: "kubernetes",
+			RunID:   "",
+			EffectiveConfig: &store.AgentEffectiveConfig{
+				RunID:              "",
+				Runtime:            "kubernetes",
+				KubernetesIdentity: k8sID,
+			},
+		}
+		view := agentEffectiveConfigView(agent, true)
+		assert.Nil(t, view)
+	})
+
 	t.Run("non-kubernetes runtime omits kubernetesIdentity", func(t *testing.T) {
 		agent := &store.Agent{
 			Runtime: "docker",

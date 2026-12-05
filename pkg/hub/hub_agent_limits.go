@@ -52,7 +52,7 @@ func agentEffectiveConfigView(agent *store.Agent, includeK8sIdentity bool) *Agen
 	if includeK8sIdentity && eff.KubernetesIdentity != nil &&
 		(agent.Runtime == "" || agent.Runtime == "kubernetes") &&
 		(eff.Runtime == "" || eff.Runtime == "kubernetes") &&
-		(agent.RunID == "" || eff.RunID == "" || eff.RunID == agent.RunID) {
+		eff.RunID != "" && agent.RunID == eff.RunID {
 		k8sID = &AgentKubernetesIdentityView{
 			Namespace:          eff.KubernetesIdentity.Namespace,
 			ServiceAccountName: eff.KubernetesIdentity.ServiceAccountName,
