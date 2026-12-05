@@ -102,7 +102,7 @@ func TestAgentAppliedConfigResponseViewRedactsCreateInputs(t *testing.T) {
 			t.Errorf("expected the telemetry endpoint to be kept, got: %q", ci.InlineConfig.Telemetry.Cloud.Endpoint)
 		}
 		if ci.InlineConfig.Telemetry.Cloud.Headers != nil {
-			t.Errorf("expected the telemetry header map to be absent, got: %+v", ci.InlineConfig.Telemetry.Cloud.Headers)
+			t.Errorf("expected the telemetry header map to be absent, got: %s", testutil.FormatEnvMap(ci.InlineConfig.Telemetry.Cloud.Headers))
 		}
 		if ci.HarnessConfig != "claude" {
 			t.Errorf("expected non-env create inputs to be kept, got harnessConfig %q", ci.HarnessConfig)
@@ -117,9 +117,10 @@ func TestAgentAppliedConfigResponseViewRedactsCreateInputs(t *testing.T) {
 		if _, ok := ci.InlineConfig.Env["GITHUB_TOKEN"]; ok {
 			t.Errorf("GITHUB_TOKEN must never be marshaled in createInputs.inlineConfig.env, got: %s", testutil.FormatEnvMap(ci.InlineConfig.Env))
 		}
-		if ci.InlineConfig.Telemetry == nil || ci.InlineConfig.Telemetry.Cloud == nil ||
-			ci.InlineConfig.Telemetry.Cloud.Headers["Authorization"] != "Bearer create-input-value" {
-			t.Errorf("expected the telemetry header map to be present when canAttach is true, got: %+v", ci.InlineConfig.Telemetry)
+		if ci.InlineConfig.Telemetry == nil || ci.InlineConfig.Telemetry.Cloud == nil {
+			t.Errorf("expected the telemetry cloud config to be present when canAttach is true")
+		} else if ci.InlineConfig.Telemetry.Cloud.Headers["Authorization"] != "Bearer create-input-value" {
+			t.Errorf("expected telemetry header Authorization to match when canAttach is true, got headers: %s", testutil.FormatEnvMap(ci.InlineConfig.Telemetry.Cloud.Headers))
 		}
 	})
 
@@ -143,7 +144,7 @@ func TestAgentAppliedConfigResponseViewRedactsCreateInputs(t *testing.T) {
 				t.Errorf("the original CreateInputs.InlineConfig.Env must be untouched, got: %s", testutil.FormatEnvMap(inline.Env))
 			}
 			if inline.Telemetry.Cloud.Headers["Authorization"] != "Bearer create-input-value" {
-				t.Errorf("the original telemetry header map must be untouched, got: %+v", inline.Telemetry.Cloud.Headers)
+				t.Errorf("the original telemetry header map must be untouched, got: %s", testutil.FormatEnvMap(inline.Telemetry.Cloud.Headers))
 			}
 		})
 	}

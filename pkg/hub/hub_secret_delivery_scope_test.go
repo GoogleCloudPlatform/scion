@@ -22,6 +22,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -118,8 +119,8 @@ func TestHubSecretDeliveryScope_CreateStartRestart(t *testing.T) {
 		require.True(t, m.client.restartCalled)
 		env := m.client.lastRestartResolvedEnv
 		assert.Equal(t, "v-hub-HSD_HUB_ENV_ALWAYS", env["HSD_HUB_ENV_ALWAYS"])
-		assert.NotContains(t, env, "HSD_HUB_ENV_AS_NEEDED")
-		assert.NotContains(t, env, "HSD_HUB_INTERNAL")
+		testutil.AssertEnvMapNotContainsKey(t, env, "HSD_HUB_ENV_AS_NEEDED")
+		testutil.AssertEnvMapNotContainsKey(t, env, "HSD_HUB_INTERNAL")
 		assertHubScopeDeliveryMix(t, m.client.lastRestartExtras.ResolvedSecrets)
 	})
 }

@@ -45,6 +45,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 )
 
 const (
@@ -853,14 +854,14 @@ func TestJiraMCPInjection_AccessLevelsAndGates(t *testing.T) {
 	f.mustCreate(t, agDisabled)
 	require.NotNil(t, f.brokerMock.lastCreateReq)
 	assert.Equal(t, "true", f.brokerMock.lastCreateReq.ResolvedEnv["SCION_JIRA_ENABLED"])
-	assert.NotContains(t, f.brokerMock.lastCreateReq.ResolvedEnv, "SCION_JIRA_MCP_TOKEN")
+	testutil.AssertEnvMapNotContainsKey(t, f.brokerMock.lastCreateReq.ResolvedEnv, "SCION_JIRA_MCP_TOKEN")
 	assert.NotContains(t, f.brokerMock.lastCreateReq.EnvClassifications, "SCION_JIRA_MCP_TOKEN")
 	if f.brokerMock.lastCreateReq.InlineConfig != nil {
 		assert.NotContains(t, f.brokerMock.lastCreateReq.InlineConfig.MCPServers, jiraMCPServerName)
 	}
 	// Start path when MCPEnabled == false must also not inject scion-jira.
 	require.NoError(t, f.dispatcher.DispatchAgentStart(ctx, agDisabled, "", false))
-	assert.NotContains(t, f.brokerMock.lastResolvedEnv, "SCION_JIRA_MCP_TOKEN")
+	testutil.AssertEnvMapNotContainsKey(t, f.brokerMock.lastResolvedEnv, "SCION_JIRA_MCP_TOKEN")
 	if f.brokerMock.lastInlineConfig != nil {
 		assert.NotContains(t, f.brokerMock.lastInlineConfig.MCPServers, jiraMCPServerName)
 	}
@@ -924,14 +925,14 @@ func TestJiraMCPInjection_AccessLevelsAndGates(t *testing.T) {
 	}, "")
 	f.mustCreate(t, agReadNoKey)
 	assert.Equal(t, "true", f.brokerMock.lastCreateReq.ResolvedEnv["SCION_JIRA_ENABLED"])
-	assert.NotContains(t, f.brokerMock.lastCreateReq.ResolvedEnv, "SCION_JIRA_MCP_TOKEN")
+	testutil.AssertEnvMapNotContainsKey(t, f.brokerMock.lastCreateReq.ResolvedEnv, "SCION_JIRA_MCP_TOKEN")
 	assert.NotContains(t, f.brokerMock.lastCreateReq.EnvClassifications, "SCION_JIRA_MCP_TOKEN")
 	if f.brokerMock.lastCreateReq.InlineConfig != nil {
 		assert.NotContains(t, f.brokerMock.lastCreateReq.InlineConfig.MCPServers, jiraMCPServerName)
 	}
 	// Start path with missing read key must also not inject scion-jira.
 	require.NoError(t, f.dispatcher.DispatchAgentStart(ctx, agReadNoKey, "", false))
-	assert.NotContains(t, f.brokerMock.lastResolvedEnv, "SCION_JIRA_MCP_TOKEN")
+	testutil.AssertEnvMapNotContainsKey(t, f.brokerMock.lastResolvedEnv, "SCION_JIRA_MCP_TOKEN")
 	if f.brokerMock.lastInlineConfig != nil {
 		assert.NotContains(t, f.brokerMock.lastInlineConfig.MCPServers, jiraMCPServerName)
 	}
@@ -962,7 +963,7 @@ func TestJiraMCPInjection_AccessLevelsAndGates(t *testing.T) {
 	agRWNoKey := f.createAgent(t, projRWNoKey.ID, "ag-mcp-rw-nokey", nil, "")
 	f.mustCreate(t, agRWNoKey)
 	assert.Equal(t, "true", f.brokerMock.lastCreateReq.ResolvedEnv["SCION_JIRA_ENABLED"])
-	assert.NotContains(t, f.brokerMock.lastCreateReq.ResolvedEnv, "SCION_JIRA_MCP_TOKEN")
+	testutil.AssertEnvMapNotContainsKey(t, f.brokerMock.lastCreateReq.ResolvedEnv, "SCION_JIRA_MCP_TOKEN")
 	assert.NotContains(t, f.brokerMock.lastCreateReq.EnvClassifications, "SCION_JIRA_MCP_TOKEN")
 	if f.brokerMock.lastCreateReq.InlineConfig != nil {
 		assert.NotContains(t, f.brokerMock.lastCreateReq.InlineConfig.MCPServers, jiraMCPServerName)
@@ -1019,7 +1020,7 @@ func TestJiraMCPInjection_PreservesExplicitInlineConfigAndDoesNotMutateAppliedCo
 	assert.Contains(t, f.brokerMock.lastCreateReq.InlineConfig.MCPServers, jiraMCPServerName)
 
 	// Verify in-memory Agent.AppliedConfig was NOT mutated.
-	assert.NotContains(t, agOther.AppliedConfig.Env, "SCION_JIRA_MCP_TOKEN")
+	testutil.AssertEnvMapNotContainsKey(t, agOther.AppliedConfig.Env, "SCION_JIRA_MCP_TOKEN")
 	assert.NotContains(t, agOther.AppliedConfig.InlineConfig.MCPServers, jiraMCPServerName)
 	assert.Len(t, agOther.AppliedConfig.InlineConfig.MCPServers, 1)
 
@@ -1124,7 +1125,7 @@ func TestJiraMCPInjection_StripsSpoofedTokenAndFailsOpenOnKeyError(t *testing.T)
 		assert.Equal(t, "jira-rw-oauth-tok", req.ResolvedEnv["SCION_JIRA_ACCESS_TOKEN"])
 		assert.Equal(t, api.EnvKindSecretInjected, req.EnvClassifications["SCION_JIRA_ACCESS_TOKEN"])
 		// MCP token and server must NOT be set, and spoofed token was stripped.
-		assert.NotContains(t, req.ResolvedEnv, "SCION_JIRA_MCP_TOKEN")
+		testutil.AssertEnvMapNotContainsKey(t, req.ResolvedEnv, "SCION_JIRA_MCP_TOKEN")
 		assert.NotContains(t, req.EnvClassifications, "SCION_JIRA_MCP_TOKEN")
 		if req.InlineConfig != nil {
 			assert.NotContains(t, req.InlineConfig.MCPServers, jiraMCPServerName)

@@ -1158,12 +1158,12 @@ func TestOwnerMaterialChain_StartResumeRestartClassifications(t *testing.T) {
 			for _, sent := range omcStartResumeRestart(t, f, id) {
 				require.NotNil(t, sent.cls, "%s sends classifications", sent.name)
 				for k := range sent.cls {
-					assert.Contains(t, sent.env, k, "%s classifies %s only if it sends it", sent.name, k)
+					testutil.AssertEnvMapContainsKey(t, sent.env, k, "%s classifies %s only if it sends it", sent.name, k)
 				}
 				for _, k := range ownerKeys {
 					w, ok := c.wantByKey[k]
 					if !ok {
-						assert.NotContains(t, sent.env, k, "%s does not send %s", sent.name, k)
+						testutil.AssertEnvMapNotContainsKey(t, sent.env, k, "%s does not send %s", sent.name, k)
 						assert.NotContains(t, sent.cls, k, "%s does not classify %s", sent.name, k)
 						continue
 					}
@@ -1580,7 +1580,13 @@ func TestOwnerMaterialChain_WebCreateUserSecretAuthDetection(t *testing.T) {
 
 				require.NotNil(t, client.lastCreateReq)
 				assert.True(t, client.lastCreateReq.NoAuth)
-				assert.Empty(t, client.lastCreateReq.ResolvedSecrets)
+				if len(client.lastCreateReq.ResolvedSecrets) != 0 {
+					names := make([]string, len(client.lastCreateReq.ResolvedSecrets))
+					for i, s := range client.lastCreateReq.ResolvedSecrets {
+						names[i] = s.Name
+					}
+					t.Errorf("expected empty ResolvedSecrets, got names %v", names)
+				}
 				assert.Empty(t, client.lastCreateReq.AvailableAsNeededKeys)
 				testutil.AssertEnvMapNotContainsKey(t, client.lastCreateReq.ResolvedEnv, authKey)
 				assert.NotContains(t, logBuf.String(), otherValue)
