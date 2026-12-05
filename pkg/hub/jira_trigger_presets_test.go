@@ -417,7 +417,7 @@ func TestProjectJiraTriggerSettings_StaleMentionWarningReadOnly(t *testing.T) {
 		Kind:             store.JiraLinkMutationAssign,
 		ServiceAccountID: asa2ID,
 		AccessLevel:      store.JiraAccessLevelReadWrite,
-		ExpectedUpdated:  &curLink.Updated,
+		ExpectedUpdated:  curLink.Updated,
 	})
 	require.NoError(t, err)
 
