@@ -47,7 +47,7 @@ import (
 // sender is an agent, not a person). The Hub uses this only when the user's
 // profile has no pinned time zone (ptone/scion#10366).
 func cliClientTimezone() string {
-	if os.Getenv("SCION_AGENT_NAME") != "" {
+	if os.Getenv("SCION_AGENT_NAME") != "" || hubProfileSelected() {
 		return ""
 	}
 	return clitime.DetectLocalIANA()
@@ -349,6 +349,12 @@ Examples:
 		if err := checkRemovedMessageFlags(cmd); err != nil {
 			return err
 		}
+		// A target-hub profile refuses local-file attachments and
+		// agent-only prompt flags before reading any files or sending
+		// requests (ptone/scion#7223).
+		if err := checkProfileAgentFlags(cmd); err != nil {
+			return err
+		}
 
 		var agentName string
 		var userRecipient string
@@ -515,7 +521,7 @@ Examples:
 		var crossProjectTarget string
 		senderProjectPath := projectPath
 		hasAgentTarget := agentName != "" || (convRef != nil && convRef.Kind == messaging.RefAgent)
-		if hasAgentTarget {
+		if !hubProfileSelected() && hasAgentTarget {
 			crossProjectTarget = detectCrossProjectTarget(cmd)
 			if crossProjectTarget != "" {
 				senderProjectPath = "" // let hub context resolve from agent's own config
@@ -528,8 +534,10 @@ Examples:
 		// wrong. This intentionally does NOT reuse detectCrossProjectTarget:
 		// that helper treats an explicitly empty --project ("") as
 		// same-project, but this check must still reject it, matching
-		// pre-existing behavior.
-		if convRef != nil && convRef.Kind == messaging.RefConversation &&
+		// pre-existing behavior. Under a target-hub profile, --project
+		// always names the target project and SCION_AGENT_NAME /
+		// SCION_PROJECT belong to the runner's own hub, not the target.
+		if !hubProfileSelected() && convRef != nil && convRef.Kind == messaging.RefConversation &&
 			os.Getenv("SCION_AGENT_NAME") != "" && cmd.Flags().Changed("project") {
 			ownProjectSlug := os.Getenv("SCION_PROJECT")
 			ownProjectID := projectkeys.ProjectIDFromEnv(os.Getenv)
@@ -610,9 +618,12 @@ Examples:
 // In agent context (SCION_AGENT_NAME set), returns "agent:<name>".
 // In user context, queries Hub for the current user and returns "user:<displayName>".
 func resolveSenderIdentity(hubCtx *HubContext) string {
-	// Agent context
-	if agentName := os.Getenv("SCION_AGENT_NAME"); agentName != "" {
-		return "agent:" + agentName
+	// Agent context (never under a target-hub profile, where the caller is
+	// the profile's --as test user identity on the target hub).
+	if !hubCtx.profileLocalOnly() {
+		if agentName := os.Getenv("SCION_AGENT_NAME"); agentName != "" {
+			return "agent:" + agentName
+		}
 	}
 
 	// User context — try to resolve from Hub
@@ -937,7 +948,10 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 	// CPM cutover (#1693): conv: references now route through the outbound
 	// endpoint like @email and #thread, eliminating the duplicate conversation
 	// send API path. Wake and attachments are fully supported.
-	senderAgent := os.Getenv("SCION_AGENT_NAME")
+	senderAgent := ""
+	if !hubCtx.profileLocalOnly() {
+		senderAgent = os.Getenv("SCION_AGENT_NAME")
+	}
 	if senderAgent != "" {
 		// DEF-164: agent-to-agent messages use the structured message
 		// endpoint, not the outbound (user-only) endpoint. The outbound
@@ -1074,9 +1088,15 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 	// @email, conv:<uuid>, and #<thread> require SCION_AGENT_NAME because the
 	// server needs a sender principal to resolve the conversation.
 	if ref.Kind == messaging.RefEmail {
+		if hubCtx.profileLocalOnly() {
+			return fmt.Errorf("@<email> addressing requires an agent identity on the target hub; with a hub profile (%q) the CLI acts as a test user identity", hubCtx.TargetProfile)
+		}
 		return fmt.Errorf("@<email> addressing requires an agent identity; it works inside an agent container where SCION_AGENT_NAME is set")
 	}
 	if ref.Kind != messaging.RefAgent {
+		if hubCtx.profileLocalOnly() {
+			return fmt.Errorf("%s addressing requires an agent identity on the target hub; with a hub profile (%q) the CLI acts as a test user identity", ref.Raw, hubCtx.TargetProfile)
+		}
 		return fmt.Errorf("%s addressing requires an agent identity; it works inside an agent container where SCION_AGENT_NAME is set", ref.Raw)
 	}
 
@@ -1116,6 +1136,9 @@ func sendOutboundMessageViaHub(hubCtx *HubContext, userRecipient string, message
 
 	// Determine the sending agent's name. User-targeted messages require an
 	// agent identity so the server can attribute and route the message.
+	if hubCtx.profileLocalOnly() {
+		return fmt.Errorf("user messaging requires an agent identity on the target hub; with a hub profile (%q) the CLI acts as a test user identity", hubCtx.TargetProfile)
+	}
 	senderAgent := os.Getenv("SCION_AGENT_NAME")
 	if senderAgent == "" {
 		return fmt.Errorf("user messaging requires an agent identity; it works inside an agent container where SCION_AGENT_NAME is set")
@@ -1521,6 +1544,11 @@ func sendGroupMessageViaHubCtx(hubCtx *HubContext, recipients []messages.GroupRe
 			record(idx, groupRecipientResult{Recipient: recipStr, Status: groupStatusDelivered, MessageID: messageResponseID(sendResp), ConversationID: messageResponseConversationID(sendResp), AttachmentWarnings: warnings})
 
 		case messages.RecipientUser:
+			if hubCtx.profileLocalOnly() {
+				record(idx, groupRecipientResult{Recipient: recipStr, Status: groupStatusFailed,
+					Error: fmt.Sprintf("sending to users requires an agent identity on the target hub; with a hub profile (%q) the CLI acts as a test user identity", hubCtx.TargetProfile)})
+				return
+			}
 			senderAgent := os.Getenv("SCION_AGENT_NAME")
 			if senderAgent == "" {
 				record(idx, groupRecipientResult{Recipient: recipStr, Status: groupStatusFailed,

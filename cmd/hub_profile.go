@@ -95,17 +95,22 @@ var hubProfileAllowed = map[string]bool{
 	// hub.test-identity.delegate is deliberately absent: the delegation
 	// routes take a human session, which a profile never uses.
 
-	// Agent commands (X3b): they act on a project on the target hub named
-	// with --project, through the profile client only
-	// (hub_profile_agents.go). message is deliberately absent: it names
-	// the sender from this agent's own identity on its own hub.
-	"create": true,
-	"start":  true,
-	"list":   true,
-	"stop":   true,
-	"delete": true,
-	"look":   true,
-	"logs":   true,
+	// Agent commands (X3b, ptone/scion#7223): they act on a project on the
+	// target hub named with --project, through the profile client only
+	// (hub_profile_agents.go). Under a profile, message acts as the --as
+	// user test identity (never SCION_AGENT_NAME) and refuses local
+	// attachments and agent-only prompt flags; message subcommands
+	// (channels, get, status) stay out.
+	"create":  true,
+	"start":   true,
+	"resume":  true,
+	"list":    true,
+	"stop":    true,
+	"suspend": true,
+	"delete":  true,
+	"look":    true,
+	"logs":    true,
+	"message": true,
 
 	// Project service accounts (ptone/scion#8301): act on a project on the
 	// target hub named with --project, through the profile client only
@@ -205,7 +210,7 @@ func checkHubProfileGate(cmd *cobra.Command, mode CLIMode) error {
 		return err
 	}
 	if !hubProfileAllowed[path] {
-		return fmt.Errorf("'%s' is not available with a hub profile (%q): with a profile selected, only the target-hub commands run (hub status, hub profile, hub test-identity except delegate, hub projects, artifact publish/get/versions/delete, project service-accounts, and create, start, list, stop, delete, look and logs with --project); unset %s or drop --hub-profile to use it", cmd.CommandPath(), hubProfileName(), hubprofile.EnvHubProfile)
+		return fmt.Errorf("'%s' is not available with a hub profile (%q): with a profile selected, only the target-hub commands run (hub status, hub profile, hub test-identity except delegate, hub projects, artifact publish/get/versions/delete, project service-accounts, and create, start, resume, list, stop, suspend, delete, look, logs and message with --project); unset %s or drop --hub-profile to use it", cmd.CommandPath(), hubProfileName(), hubprofile.EnvHubProfile)
 	}
 	if hubEndpoint != "" {
 		return errors.New("--hub cannot be used with a hub profile: the profile names the hub")

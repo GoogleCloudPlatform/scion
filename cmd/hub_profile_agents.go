@@ -27,35 +27,40 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
 
-// Agent commands under a target-hub profile (ptone/scion#4240, X3b).
+// Agent commands under a target-hub profile (ptone/scion#4240, X3b;
+// ptone/scion#7223).
 //
-// create, start, list, stop, delete, look and logs run with a profile
-// selected. They
-// act on agents of one project on the target hub, named with --project
-// <name or id>, as the test identity named with --as (and --run). They work
-// only through the target hub's API:
+// create, start, resume, list, stop, suspend, delete, look, logs and
+// message run with a profile selected. They act on agents of one project
+// on the target hub, named with --project <name or id>, as the test
+// identity named with --as (and --run). They work only through the target
+// hub's API:
 //
 //   - no local project is resolved and no local settings are read;
 //   - no hub sync runs, and no sync state, agent name cache, agent
 //     directory or worktree is written or removed;
 //   - no local template is uploaded (--type must name a template on the
 //     target hub), and no environment value is gathered from the local
-//     environment (env-gather is off). --config and --task-file are
-//     explicit input and are sent as given;
+//     environment (env-gather is off). --config, --task-file and
+//     --body-file are explicit input and are sent as given;
 //   - flags whose behaviour needs local state or another credential
 //     (--attach, --workspace, --upload-template, delete --cleanup-only,
-//     the relationship filters of list) are refused.
+//     the relationship filters of list, and message's --attach and
+//     agent-only prompt flags) are refused.
 //
 // look and logs read the terminal output and the log through the hub's
-// relay to the broker, like any hub-mode call. message is not available
-// with a profile: it names the sender from this agent's own identity on its
-// own hub (SCION_AGENT_NAME) and uses agent-only send paths.
+// relay to the broker, like any hub-mode call. message acts as the
+// profile's --as user test identity (resolved via GET /api/v1/auth/me,
+// never SCION_AGENT_NAME), so it sends to agent targets (<agent>,
+// agent:<name>, @<agent>, and agent-only group[...]) and refuses
+// outbound/conversation targets that require an agent identity on the
+// target hub.
 //
 // Without a profile these commands are unchanged, in agent mode too.
 
 // hubProfileAgentCmds are the agent commands that run with a profile.
 // Each has local --as and --run flags (sharing the hub tree's variables).
-var hubProfileAgentCmds = []*cobra.Command{createCmd, startCmd, listCmd, stopCmd, deleteCmd, lookCmd, logsCmd}
+var hubProfileAgentCmds = []*cobra.Command{createCmd, startCmd, resumeCmd, listCmd, stopCmd, suspendCmd, deleteCmd, lookCmd, logsCmd, messageCmd}
 
 // hubProfileAgentFlags are the --as and --run flags of hubProfileAgentCmds.
 var hubProfileAgentFlags = map[*pflag.Flag]bool{}
@@ -124,6 +129,35 @@ func checkProfileAgentFlags(cmd *cobra.Command) error {
 	if !hubProfileSelected() {
 		return nil
 	}
+	path := commandPath(cmd)
+	if path == "message" {
+		const agentOnlyPrompt = "it requires an agent identity on the target hub, and a profile acts as a test user identity"
+		msgRefused := []struct{ name, why string }{
+			{"attach", "attachments read local files or stage to a local scratchpad, and a profile uses neither"},
+			{"decisions", agentOnlyPrompt},
+			{"decisions-file", agentOnlyPrompt},
+			{"secret-request", agentOnlyPrompt},
+			{"secret-request-file", agentOnlyPrompt},
+			{"secret-description", agentOnlyPrompt},
+			{"command-request", agentOnlyPrompt},
+			{"command", agentOnlyPrompt},
+			{"command-file", agentOnlyPrompt},
+			{"description", agentOnlyPrompt},
+			{"workdir", agentOnlyPrompt},
+			{"timeout", agentOnlyPrompt},
+			{"share-output", agentOnlyPrompt},
+			{"approver", agentOnlyPrompt},
+			{"update", agentOnlyPrompt},
+		}
+		for _, r := range msgRefused {
+			f := cmd.Flags().Lookup(r.name)
+			if f == nil || !f.Changed {
+				continue
+			}
+			return fmt.Errorf("--%s is not available with a hub profile (%q): %s", r.name, hubProfileName(), r.why)
+		}
+		return nil
+	}
 	const inferred = "the reference is inferred from this agent, which is not an agent on the target hub"
 	refused := []struct{ name, why string }{
 		{"attach", "attaching uses a terminal session credential that is not the profile's"},
@@ -134,11 +168,12 @@ func checkProfileAgentFlags(cmd *cobra.Command) error {
 		{"ancestors", inferred},
 		{"lineage", inferred},
 	}
-	// list --all lists across projects; stop --all and delete --stopped
-	// act on the named project and are allowed. The command is matched by
-	// path, not by listCmd: listCmd's RunE calls this function, so a
-	// reference to the variable would be an initialization cycle.
-	if commandPath(cmd) == "list" {
+	// list --all lists across projects; stop --all, suspend --all and
+	// delete --stopped act on the named project and are allowed. The
+	// command is matched by path, not by listCmd: listCmd's RunE calls
+	// this function, so a reference to the variable would be an
+	// initialization cycle.
+	if path == "list" {
 		refused = append(refused, struct{ name, why string }{"all", "name the project with --project"})
 	}
 	for _, r := range refused {

@@ -180,8 +180,8 @@ and `--uat-sa`.
 Select the profile for a command with `--hub-profile t1`, or for a whole session with
 `SCION_HUB_PROFILE=t1`. Name the run with `--run <label>` or `SCION_HUB_RUN`. `--as` and
 `--run` are flags of the `hub`, `artifact`, and `project service-accounts` commands and of the
-agent commands that run with a profile (`create`, `start`, `list`, `stop`, `delete`, `look`,
-`logs`), and apply only with a profile.
+agent commands that run with a profile (`create`, `start`, `resume`, `list`, `stop`, `suspend`,
+`delete`, `look`, `logs`, `message`), and apply only with a profile.
 
 :::caution
 A profile must name another hub. The CLI refuses a profile whose endpoint names the agent's own
@@ -248,11 +248,12 @@ Only these commands run with a profile:
   on the target
 - `project service-accounts` (`add`, `list`, `show`, `remove`, `verify` and `mint`), with
   `--project <name or id>` on the target
-- the agent commands `create`, `start`, `list`, `stop`, `delete`, `look` and `logs`, with
-  `--project <name or id>` on the target (see [Agents on the target](#6-agents-on-the-target))
+- the agent commands `create`, `start`, `resume`, `list`, `stop`, `suspend`, `delete`, `look`,
+  `logs` and `message`, with `--project <name or id>` on the target (see
+  [Agents on the target](#6-agents-on-the-target))
 
-They read no local project settings. Every other command, such as `message`, `whoami`,
-`resume` and anything that touches local state, is refused while a profile is selected.
+They read no local project settings. Every other command, such as `whoami`, `reincarnate`,
+`keys` and anything that touches local state, is refused while a profile is selected.
 
 A member token used with `--as` is re-issued automatically through the delegation within 5
 minutes of its expiry. `scion hub test-identity token --as owner` re-issues it at once. Once
@@ -291,8 +292,11 @@ as the `--as` identity:
 scion create a1 "provision only" --project uat-throwaway --as owner
 scion start a2 "do the task" --project uat-throwaway --as owner --no-wait
 scion list --project uat-throwaway --as owner
+scion message a2 "status update?" --project uat-throwaway --as owner
 scion look a2 --project uat-throwaway --as owner
 scion logs a2 --project uat-throwaway --as owner
+scion suspend a2 --project uat-throwaway --as owner
+scion resume a2 "continue" --project uat-throwaway --as owner --no-wait
 scion stop a2 --project uat-throwaway --as owner
 scion delete a1 a2 --project uat-throwaway --as owner
 ```
@@ -307,17 +311,22 @@ directory's project is never used. These commands work only through the target h
 - no environment value is gathered from the local environment. A start does not ask for
   missing environment values, and if the target asks anyway the start fails: set the values as
   secrets or environment on the target hub instead. This covers implicit gathering only.
-- `--config` and `--task-file` are explicit input: their content is sent to the target as
-  given. An inline config can carry environment values and, through `file://` references, the
-  contents of local files, so pass only what the target should receive.
+- `--config`, `--task-file` and `--body-file` are explicit input: their content is sent to the
+  target as given. An inline config can carry environment values and, through `file://`
+  references, the contents of local files, so pass only what the target should receive.
 
 They fail closed, before any agent request, where they would need local state or another
 credential: `--attach`, `--workspace`, `--upload-template`, `delete --cleanup-only`,
-`list --all` and the relationship filters of `list` (`--descendants`, `--ancestors`,
-`--lineage`) are refused with a profile. `stop --all` and `delete --stopped` act on the named
-project. `look` and `logs` read the terminal output and the agent log through the target's
-relay to its broker. `message` is not available with a profile: it names the sender from the
-agent's own identity on its own hub.
+`list --all`, the relationship filters of `list` (`--descendants`, `--ancestors`,
+`--lineage`), and `message`'s `--attach` and agent-only prompt flags (`--decisions`,
+`--decisions-file`, `--secret-request`, `--secret-request-file`, `--command-request` and their
+companion flags) are refused with a profile. `stop --all`, `suspend --all` and
+`delete --stopped` act on the named project. `look` and `logs` read the terminal output and the
+agent log through the target's relay to its broker. `message` acts as the `--as` user test
+identity (resolved through the target's `GET /api/v1/auth/me`, never `SCION_AGENT_NAME`): it
+sends to agent targets (`<agent>`, `agent:<name>`, `@<agent>`, and agent-only `group[...]`) and
+refuses outbound/conversation targets (`user:<name>`, `@<email>`, `conv:<uuid>`, `#<thread>`)
+that require an agent identity on the target hub.
 
 ## 7. Check the gate with `hub status`
 
@@ -365,8 +374,8 @@ Inside an agent (`SCION_CLI_MODE=agent`), these commands are available:
 - `hub test-identity` `issue`, `issue-admin`, `token`, `list`, `delete`, `teardown` and `web-code`
 - `artifact publish`, `get` and `versions` (agent commands with or without a profile)
 - `project service-accounts show` (agent command with or without a profile)
-- `create`, `start`, `list`, `stop`, `delete`, `look` and `logs` (agent commands with or without
-  a profile)
+- `create`, `start`, `resume`, `list`, `stop`, `suspend`, `delete`, `look`, `logs` and `message`
+  (agent commands with or without a profile)
 
 `hub status` and the `hub test-identity` commands run only with a target-hub profile whose
 endpoint is not the agent's own hub. Without a profile, or with a profile for the agent's own
