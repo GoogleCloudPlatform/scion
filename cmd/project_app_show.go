@@ -58,30 +58,30 @@ func runProjectAppShow(ctx context.Context, projects hubclient.ProjectService, p
 	}
 	b := resp.Binding
 	if b == nil {
-		fmt.Fprintln(out, "No application bound to this project.")
+		_, _ = fmt.Fprintln(out, "No application bound to this project.")
 		return nil
 	}
-	fmt.Fprintf(out, "Application:  %s\n", b.Name)
+	_, _ = fmt.Fprintf(out, "Application:  %s\n", b.Name)
 	if b.Version != "" {
-		fmt.Fprintf(out, "Version:      %s\n", b.Version)
+		_, _ = fmt.Fprintf(out, "Version:      %s\n", b.Version)
 	}
-	fmt.Fprintf(out, "Source Kind:  %s\n", b.SourceKind)
+	_, _ = fmt.Fprintf(out, "Source Kind:  %s\n", b.SourceKind)
 	if b.SourceURL != "" {
-		fmt.Fprintf(out, "Source URL:   %s\n", b.SourceURL)
+		_, _ = fmt.Fprintf(out, "Source URL:   %s\n", b.SourceURL)
 	}
 	if b.Ref != "" {
-		fmt.Fprintf(out, "Ref:          %s\n", b.Ref)
+		_, _ = fmt.Fprintf(out, "Ref:          %s\n", b.Ref)
 	}
 	if b.Commit != "" {
-		fmt.Fprintf(out, "Commit:       %s\n", b.Commit)
+		_, _ = fmt.Fprintf(out, "Commit:       %s\n", b.Commit)
 	}
-	fmt.Fprintf(out, "Digest:       %s\n", b.Digest)
-	fmt.Fprintf(out, "Mount Path:   /scion-volumes/%s (read-only)\n", b.MountName)
-	fmt.Fprintf(out, "PATH Append:  %t\n", b.PathOnPATH)
-	fmt.Fprintf(out, "Apply State:  %s\n", b.ApplyState)
-	fmt.Fprintf(out, "Revision:     %d\n", b.Revision)
+	_, _ = fmt.Fprintf(out, "Digest:       %s\n", b.Digest)
+	_, _ = fmt.Fprintf(out, "Mount Path:   /scion-volumes/%s (read-only)\n", b.MountName)
+	_, _ = fmt.Fprintf(out, "PATH Append:  %t\n", b.PathOnPATH)
+	_, _ = fmt.Fprintf(out, "Apply State:  %s\n", b.ApplyState)
+	_, _ = fmt.Fprintf(out, "Revision:     %d\n", b.Revision)
 	if resp.Snapshot != nil {
-		fmt.Fprintf(out, "Files:        %d (%d bytes, binaries=%t)\n",
+		_, _ = fmt.Fprintf(out, "Files:        %d (%d bytes, binaries=%t)\n",
 			resp.Snapshot.FileCount, resp.Snapshot.TotalBytes, resp.Snapshot.HasBinaries)
 	}
 	return nil
