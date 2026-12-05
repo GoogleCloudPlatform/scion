@@ -921,6 +921,17 @@ func TestBrokerAgentDeliver_VerifiedOutcomesAndNotReadyHold(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 		assert.Empty(t, disp.getCalls(), "async not_ready failure report must not trigger redrive")
 
+		// 2b. Direct redrive nudges (e.g. queued pending pass, defer reschedule,
+		// or Conduit session admission) during active not_ready backoff must not
+		// bypass backoff and claim hold_kind=ready rows (ptone/scion#11062, R1).
+		f.srv.scheduleHeldMessageRedrive(f.launched.ID)
+		f.srv.onAgentConduitSessionAdmitted(f.launched.ID, []string{agentcontrol.RouteDeliverMessage})
+		time.Sleep(150 * time.Millisecond)
+		assert.Empty(t, disp.getCalls(), "redrive nudges during not_ready backoff must not claim hold_kind=ready rows")
+		stillHeld, err := f.store.GetMessage(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchAwaitingSession, stillHeld.DispatchState)
+
 		// 3. Stale not_ready report must never fail a row that has already moved
 		// on to delivering.
 		deliveringID := f.msg(t, store.MessageDispatchDelivering)
@@ -953,5 +964,58 @@ func TestBrokerAgentDeliver_VerifiedOutcomesAndNotReadyHold(t *testing.T) {
 		afterMsg, err := f.store.GetMessage(ctx, id)
 		require.NoError(t, err)
 		assert.Equal(t, store.MessageDispatchDispatched, afterMsg.DispatchState)
+	})
+
+	t.Run("not_ready backoff suppresses sweep until expiry then redrives", func(t *testing.T) {
+		origBackoff := messageNotReadyRedriveBackoff
+		messageNotReadyRedriveBackoff = 120 * time.Millisecond
+		t.Cleanup(func() { messageNotReadyRedriveBackoff = origBackoff })
+
+		f := newDeliverFixture(t)
+		require.NoError(t, f.store.UpdateAgentStatus(ctx, f.launched.ID, store.AgentStatusUpdate{
+			Phase:    string(state.PhaseRunning),
+			Activity: string(state.ActivityHarnessError),
+		}))
+		sender := &store.User{
+			ID:          uuid.NewString(),
+			Email:       "he-sweep-sender@example.com",
+			DisplayName: "HE Sweep Sender",
+			Role:        store.UserRoleAdmin,
+			Status:      "active",
+		}
+		require.NoError(t, f.store.CreateUser(ctx, sender))
+		disp := &recordingDispatcher{}
+		f.srv.SetDispatcher(disp)
+
+		f.startDeliverAgent(t, http.StatusUnprocessableEntity, `{"outcome":"not_ready","stage":"ready"}`)
+		id := uuid.NewString()
+		require.NoError(t, f.store.CreateMessage(ctx, &store.Message{
+			ID:            id,
+			ProjectID:     f.launched.ProjectID,
+			Sender:        "user:" + sender.Email,
+			SenderID:      sender.ID,
+			Recipient:     "agent:" + f.launched.Slug,
+			RecipientID:   f.launched.ID,
+			Msg:           "hello sweep backoff",
+			Type:          "instruction",
+			AgentID:       f.launched.ID,
+			DispatchState: store.MessageDispatchDispatched,
+		}))
+
+		code, resp := f.postDeliver(t, f.broker, f.launched.ID, deliverReq("d-he-sweep", id))
+		require.Equal(t, http.StatusUnprocessableEntity, code)
+		assert.True(t, resp.Held)
+
+		// Sweep during active backoff must skip redrive.
+		f.srv.sweepHeldMessages(ctx)
+		time.Sleep(40 * time.Millisecond)
+		assert.Empty(t, disp.getCalls(), "sweepHeldMessages must skip redrive while not_ready backoff is active")
+
+		// Once backoff expires, sweepHeldMessages redrives the held row once.
+		time.Sleep(110 * time.Millisecond)
+		f.srv.sweepHeldMessages(ctx)
+		require.Eventually(t, func() bool {
+			return len(disp.getCalls()) == 1
+		}, 5*time.Second, 25*time.Millisecond, "sweepHeldMessages must redrive held row once not_ready backoff expires")
 	})
 }

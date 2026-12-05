@@ -823,7 +823,7 @@ func (s *Server) redriveAgentHeldMessagesOnce(parentCtx context.Context, agentID
 		return
 	}
 
-	canRedriveReady := agentAcceptsInput(agent)
+	canRedriveReady := agentAcceptsInput(agent) && !s.notReadyBackoffActive(agentID)
 	canRedriveSession := false
 	if s.conduitDeliverEnabled() {
 		sessState, serr := s.agentConduitDeliverSessionState(ctx, agent)
@@ -883,9 +883,11 @@ func (s *Server) redriveAgentHeldMessagesOnce(parentCtx context.Context, agentID
 			slog.Error("message-hold: release redrive lease failed", "agent_id", agentID, "error", rerr)
 			return
 		}
-		// Reschedule only when this pass actually claimed progress (RV3-R1), so an
-		// unswept past-deadline marker can never self-schedule into a tight loop.
-		if claimedAny && !reheldOnTransient && ctx.Err() == nil {
+		// Reschedule only when this pass actually claimed progress (RV3-R1) and
+		// not_ready backoff is not active (ptone/scion#11062), so an unswept
+		// past-deadline marker or a batch that just hit not_ready can never
+		// self-schedule into a tight loop.
+		if claimedAny && !reheldOnTransient && !s.notReadyBackoffActive(agentID) && ctx.Err() == nil {
 			chkCtx, chkCancel := finalizationContext(ctx)
 			stillHeld, herr := s.store.HasAgentDeliveryHold(chkCtx, agentID)
 			chkCancel()
