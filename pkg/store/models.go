@@ -659,6 +659,16 @@ type AgentAppliedConfig struct {
 	// emitted in API responses (MarshalJSON clears it unconditionally).
 	GatheredAsNeededKeys map[string]string `json:"gatheredAsNeededKeys,omitempty"`
 
+	// ProvisionFailed records that a provision-only create's broker provision
+	// dispatch failed, leaving the agent in phase created with nothing
+	// provisioned on the broker (ptone/scion#7546). While set on a created
+	// agent, the edit classifier treats config edits as applying directly at
+	// the first start (which provisions from scratch) instead of holding
+	// provision-rendered keys for reincarnation. Cleared when a later
+	// provision or start succeeds. Never emitted in API responses (MarshalJSON
+	// clears it unconditionally).
+	ProvisionFailed bool `json:"provisionFailed,omitempty"`
+
 	// envResponseVisible gates whether MarshalJSON includes Env. It defaults
 	// to false (unexported, zero value), which is the "never emit Env by
 	// default" choke point: any code path that serializes an
@@ -757,6 +767,7 @@ func (ac *AgentAppliedConfig) ResponseView(canAttach bool) *AgentAppliedConfig {
 	view := *ac
 	view.envResponseVisible = canAttach
 	view.GatheredAsNeededKeys = nil
+	view.ProvisionFailed = false
 	view.InlineConfig = redactInlineConfigForResponse(ac.InlineConfig, canAttach)
 	view.CreateInputs = redactCreateInputsForResponse(ac.CreateInputs, canAttach)
 	if ac.GitHubTokenPreference == GitHubTokenPreferenceInstallation {
@@ -930,6 +941,7 @@ func (ac AgentAppliedConfig) MarshalJSON() ([]byte, error) {
 	type Alias AgentAppliedConfig
 	out := Alias(ac)
 	out.GatheredAsNeededKeys = nil
+	out.ProvisionFailed = false
 	if !ac.envResponseVisible {
 		out.Env = nil
 	} else if len(out.Env) > 0 {
