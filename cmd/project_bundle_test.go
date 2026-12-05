@@ -43,12 +43,15 @@ type fakeBundleProjectsService struct {
 	lastExport   *hubclient.ExportProjectBundleRequest
 	exportCalls  int
 
-	plan        *hubclient.ImportProjectBundlePlan
-	dryRunFn    func(req hubclient.ImportProjectBundleRequest) (*hubclient.ImportProjectBundlePlan, error)
-	dryRunReqs  []hubclient.ImportProjectBundleRequest
-	importResp  *hubclient.ImportProjectBundleResponse
-	lastImport  hubclient.ImportProjectBundleRequest
-	importCalls int
+	plan          *hubclient.ImportProjectBundlePlan
+	dryRunFn      func(req hubclient.ImportProjectBundleRequest) (*hubclient.ImportProjectBundlePlan, error)
+	dryRunReqs    []hubclient.ImportProjectBundleRequest
+	dryRunReaders []bool // true if non-nil bundle reader was passed
+	importResp    *hubclient.ImportProjectBundleResponse
+	importErr     error
+	lastImport    hubclient.ImportProjectBundleRequest
+	importReader  bool // true if non-nil bundle reader was passed
+	importCalls   int
 }
 
 func (f *fakeBundleProjectsService) ExportInventory(_ context.Context, _ string, sel *hubclient.ProjectBundleSelection) (*hubclient.ExportProjectBundleInventory, error) {
@@ -69,7 +72,7 @@ func (f *fakeBundleProjectsService) Export(_ context.Context, _ string, req *hub
 	return f.exportResult, nil
 }
 
-func (f *fakeBundleProjectsService) ImportDryRun(_ context.Context, req hubclient.ImportProjectBundleRequest, _ io.Reader) (*hubclient.ImportProjectBundlePlan, error) {
+func (f *fakeBundleProjectsService) ImportDryRun(_ context.Context, req hubclient.ImportProjectBundleRequest, r io.Reader) (*hubclient.ImportProjectBundlePlan, error) {
 	// Snapshot resolutions map so later mutations by caller do not alter recorded history.
 	if req.Resolutions != nil {
 		cp := make(map[string]string, len(req.Resolutions))
@@ -79,15 +82,20 @@ func (f *fakeBundleProjectsService) ImportDryRun(_ context.Context, req hubclien
 		req.Resolutions = cp
 	}
 	f.dryRunReqs = append(f.dryRunReqs, req)
+	f.dryRunReaders = append(f.dryRunReaders, r != nil)
 	if f.dryRunFn != nil {
 		return f.dryRunFn(req)
 	}
 	return f.plan, nil
 }
 
-func (f *fakeBundleProjectsService) Import(_ context.Context, req hubclient.ImportProjectBundleRequest, _ io.Reader) (*hubclient.ImportProjectBundleResponse, error) {
+func (f *fakeBundleProjectsService) Import(_ context.Context, req hubclient.ImportProjectBundleRequest, r io.Reader) (*hubclient.ImportProjectBundleResponse, error) {
 	f.lastImport = req
+	f.importReader = r != nil
 	f.importCalls++
+	if f.importErr != nil {
+		return nil, f.importErr
+	}
 	return f.importResp, nil
 }
 
@@ -1090,4 +1098,208 @@ func TestRunProjectBundleValidate_EscapesTerminalControlChars(t *testing.T) {
 			t.Fatalf("expected Unwrap to preserve *projectbundle.Error with %s, got %v", projectbundle.ErrCodeIntegrityMismatch, err)
 		}
 	}
+}
+
+func TestProjectImport_RemoteURL_PinsDigestAndSourceCommit(t *testing.T) {
+	const (
+		remoteURL  = "https://github.com/acme/bundles/tree/main/web-team"
+		wantDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		wantCommit = "1111111111111111111111111111111111111111"
+	)
+
+	fake := &fakeBundleProjectsService{
+		plan: &hubclient.ImportProjectBundlePlan{
+			Digest:       wantDigest,
+			SourceCommit: wantCommit,
+			Name:         "Web Team",
+			Slug:         "web-team",
+			Manifest:     hubclient.ImportProjectBundleManifestSummary{Name: "web-team", Version: "1.0.0"},
+			Items:        []hubclient.ImportProjectBundleItem{{ID: "template/coder", Kind: "template", Slug: "coder", FileCount: 2}},
+		},
+		importResp: &hubclient.ImportProjectBundleResponse{
+			Project:      &hubclient.Project{ID: "proj-remote", Name: "Web Team", Slug: "web-team"},
+			Digest:       wantDigest,
+			SourceCommit: wantCommit,
+		},
+	}
+
+	var out bytes.Buffer
+	err := runProjectImport(context.Background(), fake, remoteURL, projectImportOptions{
+		Yes: true,
+		Out: &out,
+	})
+	if err != nil {
+		t.Fatalf("runProjectImport(remoteURL): %v", err)
+	}
+
+	if len(fake.dryRunReqs) != 1 {
+		t.Fatalf("expected 1 dry-run request, got %d", len(fake.dryRunReqs))
+	}
+	if fake.dryRunReqs[0].SourceURL != remoteURL {
+		t.Errorf("dry-run SourceURL = %q, want %q", fake.dryRunReqs[0].SourceURL, remoteURL)
+	}
+	if fake.dryRunReaders[0] {
+		t.Error("expected nil bundle reader for remote URL dry-run")
+	}
+
+	if fake.importCalls != 1 {
+		t.Fatalf("expected 1 import call, got %d", fake.importCalls)
+	}
+	if fake.importReader {
+		t.Error("expected nil bundle reader for remote URL apply")
+	}
+	if fake.lastImport.SourceURL != remoteURL {
+		t.Errorf("apply SourceURL = %q, want %q", fake.lastImport.SourceURL, remoteURL)
+	}
+	if fake.lastImport.ExpectedDigest != wantDigest {
+		t.Errorf("apply ExpectedDigest = %q, want %q", fake.lastImport.ExpectedDigest, wantDigest)
+	}
+	if fake.lastImport.ExpectedSourceCommit != wantCommit {
+		t.Errorf("apply ExpectedSourceCommit = %q, want %q", fake.lastImport.ExpectedSourceCommit, wantCommit)
+	}
+	if !strings.Contains(out.String(), "Source commit: "+wantCommit) {
+		t.Errorf("expected Source commit in output, got:\n%s", out.String())
+	}
+}
+
+func TestProjectImport_RemoteURL_DryRunConflictAndErrors(t *testing.T) {
+	const (
+		remoteURL  = "https://gitlab.com/acme/bundles/-/tree/main/web-team"
+		wantDigest = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+		wantCommit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	)
+
+	t.Run("dry-run only with --json", func(t *testing.T) {
+		fake := &fakeBundleProjectsService{
+			plan: &hubclient.ImportProjectBundlePlan{
+				Digest:       wantDigest,
+				SourceCommit: wantCommit,
+				Name:         "Web Team",
+				Slug:         "web-team",
+			},
+		}
+		var out bytes.Buffer
+		err := runProjectImport(context.Background(), fake, remoteURL, projectImportOptions{
+			DryRun:  true,
+			JSONOut: true,
+			Out:     &out,
+		})
+		if err != nil {
+			t.Fatalf("runProjectImport(dry-run): %v", err)
+		}
+		if fake.importCalls != 0 {
+			t.Fatalf("expected 0 import calls on --dry-run, got %d", fake.importCalls)
+		}
+		var got hubclient.ImportProjectBundlePlan
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+			t.Fatalf("unmarshal dry-run JSON: %v", err)
+		}
+		if got.SourceCommit != wantCommit || got.Digest != wantDigest {
+			t.Fatalf("unexpected JSON plan: %+v", got)
+		}
+	})
+
+	t.Run("conflict rename retries remote dry-run and pins commit on apply", func(t *testing.T) {
+		fake := &fakeBundleProjectsService{
+			dryRunFn: func(req hubclient.ImportProjectBundleRequest) (*hubclient.ImportProjectBundlePlan, error) {
+				p := &hubclient.ImportProjectBundlePlan{
+					Digest:       wantDigest,
+					SourceCommit: wantCommit,
+					Name:         "Web Team",
+					Slug:         "web-team",
+				}
+				if req.Resolutions["template/default"] == "" {
+					p.Conflicts = []hubclient.ImportProjectBundleConflict{
+						{ItemID: "template/default", Kind: "template", Slug: "default", Reason: "shadows global"},
+					}
+				}
+				return p, nil
+			},
+			importResp: &hubclient.ImportProjectBundleResponse{
+				Project:      &hubclient.Project{ID: "proj-gl", Name: "Web Team", Slug: "web-team"},
+				Digest:       wantDigest,
+				SourceCommit: wantCommit,
+			},
+		}
+		var out bytes.Buffer
+		err := runProjectImport(context.Background(), fake, remoteURL, projectImportOptions{
+			OnConflict: "rename",
+			Yes:        true,
+			Out:        &out,
+		})
+		if err != nil {
+			t.Fatalf("runProjectImport(rename): %v", err)
+		}
+		if len(fake.dryRunReqs) != 2 {
+			t.Fatalf("expected 2 dry-run calls, got %d", len(fake.dryRunReqs))
+		}
+		for i, hasReader := range fake.dryRunReaders {
+			if hasReader {
+				t.Errorf("dry-run[%d] unexpectedly passed non-nil reader for remote URL", i)
+			}
+		}
+		if fake.lastImport.ExpectedSourceCommit != wantCommit {
+			t.Errorf("ExpectedSourceCommit = %q, want %q", fake.lastImport.ExpectedSourceCommit, wantCommit)
+		}
+		if fake.lastImport.Resolutions["template/default"] != "rename:default-2" {
+			t.Errorf("unexpected resolutions: %+v", fake.lastImport.Resolutions)
+		}
+	})
+
+	t.Run("dry-run error surfaces cleanly", func(t *testing.T) {
+		fake := &fakeBundleProjectsService{
+			dryRunFn: func(req hubclient.ImportProjectBundleRequest) (*hubclient.ImportProjectBundlePlan, error) {
+				return nil, errors.New("import source host is not allowed")
+			},
+		}
+		var out bytes.Buffer
+		err := runProjectImport(context.Background(), fake, "https://evil.example.com/bundle.tgz", projectImportOptions{
+			Yes: true,
+			Out: &out,
+		})
+		if err == nil || !strings.Contains(err.Error(), "import source host is not allowed") {
+			t.Fatalf("expected dry-run error, got: %v", err)
+		}
+		if fake.importCalls != 0 {
+			t.Fatalf("expected 0 import calls after dry-run failure, got %d", fake.importCalls)
+		}
+	})
+
+	t.Run("apply error surfaces cleanly", func(t *testing.T) {
+		fake := &fakeBundleProjectsService{
+			plan: &hubclient.ImportProjectBundlePlan{
+				Digest:       wantDigest,
+				SourceCommit: wantCommit,
+				Name:         "Web Team",
+				Slug:         "web-team",
+			},
+			importErr: errors.New("Remote source commit does not match expectedSourceCommit"),
+		}
+		var out bytes.Buffer
+		err := runProjectImport(context.Background(), fake, remoteURL, projectImportOptions{
+			Yes: true,
+			Out: &out,
+		})
+		if err == nil || !strings.Contains(err.Error(), "expectedSourceCommit") {
+			t.Fatalf("expected apply error, got: %v", err)
+		}
+	})
+
+	t.Run("terminal control chars in SourceCommit are escaped", func(t *testing.T) {
+		var out bytes.Buffer
+		printImportPlan(&out, &hubclient.ImportProjectBundlePlan{
+			Digest:       wantDigest,
+			SourceCommit: "abc\x1b[31m123\r\u009b2K",
+			Name:         "Safe",
+			Slug:         "safe",
+			Manifest:     hubclient.ImportProjectBundleManifestSummary{Name: "safe"},
+		})
+		printed := out.String()
+		if strings.Contains(printed, "\x1b") || strings.Contains(printed, "\r") || strings.Contains(printed, "\u009b") {
+			t.Fatalf("raw control characters leaked in printImportPlan: %q", printed)
+		}
+		if !strings.Contains(printed, `abc\x1b[31m123\r\x9b2K`) {
+			t.Fatalf("expected escaped SourceCommit, got:\n%s", printed)
+		}
+	})
 }

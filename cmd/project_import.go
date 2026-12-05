@@ -48,15 +48,21 @@ var (
 )
 
 var projectImportCmd = &cobra.Command{
-	Use:   "import <file>",
-	Short: "Import a project template bundle (.scion-project.tgz) into a new project",
-	Long: `Import a portable project template bundle (.scion-project.tgz) as a new
-project (or Hub project template with --as-template) on the Hub.
+	Use:   "import <file|url>",
+	Short: "Import a project template bundle (.scion-project.tgz or remote URL) into a new project",
+	Long: `Import a portable project template bundle from a local .scion-project.tgz
+file or a remote URL (for example a GitHub or GitLab bundle directory or an
+allowlisted archive URL) as a new project (or Hub project template with
+--as-template) on the Hub.
 
 Always performs a dry run first to display the import plan (resolved name,
-slug, items, conflicts, executable/instruction content, setup checklist, and
-warnings). Pass --dry-run to inspect without creating a project, or --yes to
-confirm non-interactively.
+slug, source commit for remote SCM URLs, items, conflicts, executable/
+instruction content, setup checklist, and warnings). Pass --dry-run to inspect
+without creating a project, or --yes to confirm non-interactively.
+
+For remote SCM URLs, both the content digest (expectedDigest) and resolved
+commit SHA (expectedSourceCommit) from the dry run are pinned on the real
+import request so the source cannot change between preview and apply.
 
 When bundled templates or harness configs shadow global ones on a hosted Hub,
 use --on-conflict=skip or --on-conflict=rename (appends -2, -3, ...) to resolve
@@ -66,7 +72,7 @@ Requires Hub connectivity and project.create permission (and hub project.clone
 permission when using --as-template).`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		bundlePath := args[0]
+		source := args[0]
 
 		resolvedPath, _, err := config.ResolveProjectPath(projectPath)
 		if err != nil {
@@ -87,7 +93,7 @@ permission when using --as-template).`,
 		defer cancel()
 
 		isTTY := term.IsTerminal(int(os.Stdin.Fd()))
-		return runProjectImport(ctx, client.Projects(), bundlePath, projectImportOptions{
+		return runProjectImport(ctx, client.Projects(), source, projectImportOptions{
 			Name:          importProjectName,
 			Slug:          importProjectSlug,
 			AsTemplate:    importProjectAsTemplate,
@@ -153,7 +159,7 @@ func renameConflictSlug(base string, seq int) string {
 	return base + suffix
 }
 
-func runProjectImport(ctx context.Context, projects hubclient.ProjectService, bundlePath string, opts projectImportOptions) error {
+func runProjectImport(ctx context.Context, projects hubclient.ProjectService, source string, opts projectImportOptions) error {
 	out := opts.Out
 	if out == nil {
 		out = os.Stdout
@@ -164,9 +170,13 @@ func runProjectImport(ctx context.Context, projects hubclient.ProjectService, bu
 		return err
 	}
 
-	data, err := os.ReadFile(bundlePath)
-	if err != nil {
-		return fmt.Errorf("read bundle file %s: %w", bundlePath, err)
+	isRemote := config.IsRemoteURI(source)
+	var data []byte
+	if !isRemote {
+		data, err = os.ReadFile(source)
+		if err != nil {
+			return fmt.Errorf("read bundle file %s: %w", safeLine(source), err)
+		}
 	}
 
 	req := hubclient.ImportProjectBundleRequest{
@@ -177,8 +187,18 @@ func runProjectImport(ctx context.Context, projects hubclient.ProjectService, bu
 		WorkspaceMode: opts.WorkspaceMode,
 		Selection:     buildBundleSelection(opts.Include, opts.Exclude),
 	}
+	if isRemote {
+		req.SourceURL = source
+	}
 
-	plan, err := projects.ImportDryRun(ctx, req, bytes.NewReader(data))
+	bundleReader := func() io.Reader {
+		if isRemote {
+			return nil
+		}
+		return bytes.NewReader(data)
+	}
+
+	plan, err := projects.ImportDryRun(ctx, req, bundleReader())
 	if err != nil {
 		return fmt.Errorf("import dry-run failed: %w", err)
 	}
@@ -231,7 +251,7 @@ func runProjectImport(ctx context.Context, projects hubclient.ProjectService, bu
 				break
 			}
 			req.Resolutions = resolutions
-			plan, err = projects.ImportDryRun(ctx, req, bytes.NewReader(data))
+			plan, err = projects.ImportDryRun(ctx, req, bundleReader())
 			if err != nil {
 				return fmt.Errorf("import dry-run with conflict resolution failed: %w", err)
 			}
@@ -288,10 +308,13 @@ func runProjectImport(ctx context.Context, projects hubclient.ProjectService, bu
 	}
 
 	req.ExpectedDigest = plan.Digest
+	if plan.SourceCommit != "" {
+		req.ExpectedSourceCommit = plan.SourceCommit
+	}
 	if len(plan.Acknowledgements) > 0 {
 		req.AcknowledgeExecutableContent = true
 	}
-	resp, err := projects.Import(ctx, req, bytes.NewReader(data))
+	resp, err := projects.Import(ctx, req, bundleReader())
 	if err != nil {
 		return fmt.Errorf("failed to import project: %w", err)
 	}
@@ -304,6 +327,9 @@ func runProjectImport(ctx context.Context, projects hubclient.ProjectService, bu
 	safeProjSlug, _ := sanitizeTerminalText(resp.Project.Slug, false)
 	_, _ = fmt.Fprintf(out, "Imported project %q (slug: %s, id: %s, digest: %s)\n",
 		safeProjName, safeProjSlug, resp.Project.ID, projectbundle.ShortDigest(resp.Digest))
+	if resp.SourceCommit != "" {
+		_, _ = fmt.Fprintf(out, "Source commit: %s\n", safeLine(resp.SourceCommit))
+	}
 	printImportChecklist(out, resp.Checklist)
 	for _, w := range resp.Warnings {
 		safeW, _ := sanitizeTerminalText(w, false)
@@ -356,6 +382,9 @@ func printImportPlan(out io.Writer, plan *hubclient.ImportProjectBundlePlan) {
 		bundleLabel += " v" + safeLine(plan.Manifest.Version)
 	}
 	_, _ = fmt.Fprintf(out, "Bundle: %s (%s)\n", bundleLabel, projectbundle.ShortDigest(plan.Digest))
+	if plan.SourceCommit != "" {
+		_, _ = fmt.Fprintf(out, "Source commit: %s\n", safeLine(plan.SourceCommit))
+	}
 	if plan.Manifest.Description != "" {
 		_, _ = fmt.Fprintf(out, "Description: %s\n", safeLine(plan.Manifest.Description))
 	}
