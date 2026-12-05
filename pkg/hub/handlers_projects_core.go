@@ -3925,7 +3925,7 @@ func (s *Server) getProject(w http.ResponseWriter, r *http.Request, id string) {
 	}
 
 	ctx := r.Context()
-	project, err := s.store.GetProject(ctx, id)
+	project, err := s.resolveProjectByIDOrSlug(ctx, id)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return

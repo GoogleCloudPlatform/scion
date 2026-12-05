@@ -111,6 +111,7 @@ type HookStore struct {
 	OnGetNotificationSubscriptions                     func(ctx context.Context, agentID string) ([]store.NotificationSubscription, error)
 	OnGetNotificationSubscriptionsByProjectScope       func(ctx context.Context, projectID string) ([]store.NotificationSubscription, error)
 	OnGetProject                                       func(ctx context.Context, id string) (*store.Project, error)
+	OnGetProjectBySlug                                 func(ctx context.Context, slug string) (*store.Project, error)
 	OnGetProjectGitSSHKey                              func(ctx context.Context, projectID string) (*store.ProjectGitSSHKey, error)
 	OnGetRoleDefinition                                func(ctx context.Context, id string) (*store.RoleDefinition, error)
 	OnGetRoleDefinitionByName                          func(ctx context.Context, name, scopeType string) (*store.RoleDefinition, error)
@@ -581,6 +582,13 @@ func (h *HookStore) GetProject(ctx context.Context, id string) (*store.Project, 
 		return h.OnGetProject(ctx, id)
 	}
 	return h.Store.GetProject(ctx, id)
+}
+
+func (h *HookStore) GetProjectBySlug(ctx context.Context, slug string) (*store.Project, error) {
+	if h.OnGetProjectBySlug != nil && h.Fault.Active() {
+		return h.OnGetProjectBySlug(ctx, slug)
+	}
+	return h.Store.GetProjectBySlug(ctx, slug)
 }
 
 func (h *HookStore) GetProjectGitSSHKey(ctx context.Context, projectID string) (*store.ProjectGitSSHKey, error) {
