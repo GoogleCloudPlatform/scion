@@ -221,6 +221,14 @@ func TestPublicIngress_AllowlistPositivePaths(t *testing.T) {
 		assert.Equal(t, "no-referrer", rec.Header().Get("Referrer-Policy"))
 		assert.NotEqual(t, "no-store", rec.Header().Get("Cache-Control"))
 		assert.NotEqual(t, "*", rec.Header().Get("Access-Control-Allow-Origin"))
+		if path == "/.well-known/openid-configuration" {
+			var doc struct {
+				Issuer  string `json:"issuer"`
+				JWKSURI string `json:"jwks_uri"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &doc))
+			assert.Equal(t, piTestPublicOrigin+"/.well-known/jwks.json", doc.JWKSURI)
+		}
 	}
 
 	// 3. POST /api/v1/hooks/{id} with valid scion_v1 HMAC signature succeeds.

@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
@@ -47,10 +48,14 @@ func (h *OIDCHandlers) HandleOIDCDiscovery(w http.ResponseWriter, r *http.Reques
 	}
 
 	issuer := h.d.IssuerURL()
+	jwksBase := strings.TrimRight(h.d.JWKSBaseURL(), "/")
+	if jwksBase == "" {
+		jwksBase = issuer
+	}
 
 	doc := OIDCDiscoveryDocument{
 		Issuer:                           issuer,
-		JWKSURI:                          issuer + "/.well-known/jwks.json",
+		JWKSURI:                          jwksBase + "/.well-known/jwks.json",
 		ResponseTypesSupported:           []string{"id_token"},
 		SubjectTypesSupported:            []string{"public"},
 		IDTokenSigningAlgValuesSupported: []string{"RS256"},

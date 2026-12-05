@@ -21,6 +21,9 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 )
 
 func resolveForTest(t *testing.T, base HubEndpoints, dbValue string) (HubEndpoints, string) {
@@ -284,4 +287,228 @@ func TestAgentWebURL(t *testing.T) {
 	if got := emptyBaseSrv.AgentWebURL("agent-abc"); got != "" {
 		t.Errorf("AgentWebURL empty base = %q, want empty", got)
 	}
+}
+
+func setPublicIngressExperimentForEndpointsTest(t *testing.T, srv *Server, enabled bool) {
+	t.Helper()
+	var active []experiments.Experiment
+	for _, e := range srv.experimentRegistry().All() {
+		if e.Name == experiments.HubPublicIngress {
+			e.Default = enabled
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, nil)
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	srv.experiments = reg
+}
+
+// TestHubEndpoints_PublicIngressFor verifies that HubEndpoints.For routes only
+// HubEndpointForWebhooks to PublicIngress when set, while keeping all other
+// uses on Public, and preserves existing Public/Operator fallback when unset.
+func TestHubEndpoints_PublicIngressFor(t *testing.T) {
+	e := HubEndpoints{
+		Operator:      "https://operator.example.com",
+		Public:        "https://hub.example.com",
+		PublicIngress: "https://public.example.com",
+	}
+	if got := e.For(HubEndpointForWebhooks); got != e.PublicIngress {
+		t.Errorf("For(HubEndpointForWebhooks) = %q, want %q", got, e.PublicIngress)
+	}
+	for _, use := range []HubEndpointUse{
+		HubEndpointForAgents,
+		HubEndpointForInviteLinks,
+		HubEndpointForChatBridge,
+		HubEndpointForPluginBrokers,
+		HubEndpointForProjectSettings,
+		HubEndpointForJoinResponse,
+		HubEndpointForOIDCIssuer,
+		HubEndpointForTransportAudience,
+		HubEndpointForConduitCheck,
+		HubEndpointForAgentLinks,
+	} {
+		if got := e.For(use); got != e.Public {
+			t.Errorf("For(%q) with PublicIngress set = %q, want Public %q", use, got, e.Public)
+		}
+	}
+
+	// Unset PublicIngress falls back to Public, then Operator.
+	unset := HubEndpoints{Operator: "https://operator.example.com", Public: "https://hub.example.com"}
+	if got := unset.For(HubEndpointForWebhooks); got != unset.Public {
+		t.Errorf("For(HubEndpointForWebhooks) without PublicIngress = %q, want Public %q", got, unset.Public)
+	}
+	opOnly := HubEndpoints{Operator: "https://operator.example.com"}
+	if got := opOnly.For(HubEndpointForWebhooks); got != opOnly.Operator {
+		t.Errorf("For(HubEndpointForWebhooks) with Operator only = %q, want Operator %q", got, opOnly.Operator)
+	}
+}
+
+// TestServerHubEndpoints_PublicIngress verifies that Server.HubEndpoints
+// populates PublicIngress only when hub.public_ingress is active and the
+// configured URL is valid and non-conflicting.
+func TestServerHubEndpoints_PublicIngress(t *testing.T) {
+	tests := []struct {
+		name               string
+		experimentOn       bool
+		publicURL          string
+		agentEndpoint      string
+		publicIngressURL   string
+		disabledCategories []string
+		wantPublicIngress  string
+		wantWebhookBase    string
+	}{
+		{
+			name:              "active and normalized",
+			experimentOn:      true,
+			publicURL:         "https://hub.example.com",
+			publicIngressURL:  "HTTPS://Public.Example.com/",
+			wantPublicIngress: "https://public.example.com",
+			wantWebhookBase:   "https://public.example.com",
+		},
+		{
+			name:              "experiment disabled suppresses public ingress",
+			experimentOn:      false,
+			publicURL:         "https://hub.example.com",
+			publicIngressURL:  "https://public.example.com",
+			wantPublicIngress: "",
+			wantWebhookBase:   "https://hub.example.com",
+		},
+		{
+			name:              "unset public ingress URL",
+			experimentOn:      true,
+			publicURL:         "https://hub.example.com",
+			publicIngressURL:  "",
+			wantPublicIngress: "",
+			wantWebhookBase:   "https://hub.example.com",
+		},
+		{
+			name:              "invalid public ingress URL ignored",
+			experimentOn:      true,
+			publicURL:         "https://hub.example.com",
+			publicIngressURL:  "https://public.example.com/with-path",
+			wantPublicIngress: "",
+			wantWebhookBase:   "https://hub.example.com",
+		},
+		{
+			name:              "conflict with public_url host ignored",
+			experimentOn:      true,
+			publicURL:         "https://hub.example.com",
+			publicIngressURL:  "https://hub.example.com:8443",
+			wantPublicIngress: "",
+			wantWebhookBase:   "https://hub.example.com",
+		},
+		{
+			name:              "conflict with agent_endpoint host ignored",
+			experimentOn:      true,
+			publicURL:         "https://hub.example.com",
+			agentEndpoint:     "https://agents.example.com",
+			publicIngressURL:  "https://agents.example.com",
+			wantPublicIngress: "",
+			wantWebhookBase:   "https://hub.example.com",
+		},
+		{
+			name:               "webhooks category disabled falls back to public for webhooks",
+			experimentOn:       true,
+			publicURL:          "https://hub.example.com",
+			publicIngressURL:   "https://public.example.com",
+			disabledCategories: []string{config.PublicIngressCategoryWebhooks},
+			wantPublicIngress:  "https://public.example.com",
+			wantWebhookBase:    "https://hub.example.com",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := &Server{config: ServerConfig{
+				HubEndpoint:   tc.publicURL,
+				HubEndpoints:  &HubEndpoints{Operator: tc.publicURL, Public: tc.publicURL},
+				AgentEndpoint: tc.agentEndpoint,
+				PublicIngress: config.PublicIngressConfig{
+					URL:                tc.publicIngressURL,
+					DisabledCategories: tc.disabledCategories,
+				},
+			}}
+			setPublicIngressExperimentForEndpointsTest(t, srv, tc.experimentOn)
+
+			eps := srv.HubEndpoints()
+			if eps.PublicIngress != tc.wantPublicIngress {
+				t.Errorf("HubEndpoints().PublicIngress = %q, want %q", eps.PublicIngress, tc.wantPublicIngress)
+			}
+			if got := srv.HubEndpointFor(HubEndpointForWebhooks); got != tc.wantWebhookBase {
+				t.Errorf("HubEndpointFor(HubEndpointForWebhooks) = %q, want %q", got, tc.wantWebhookBase)
+			}
+			if got := srv.HubEndpointFor(HubEndpointForOIDCIssuer); got != tc.publicURL {
+				t.Errorf("HubEndpointFor(HubEndpointForOIDCIssuer) = %q, want Public %q", got, tc.publicURL)
+			}
+		})
+	}
+}
+
+// TestPublicIngress_AdvertisedWebhookURLs verifies that trigger webhook URLs,
+// GitHub App webhook URL, and Jira webhook URL switch to PublicIngress when
+// active, while GitHub App Setup URL always stays on Public.
+func TestPublicIngress_AdvertisedWebhookURLs(t *testing.T) {
+	const (
+		hubOrigin    = "https://hub.example.com"
+		publicOrigin = "https://public.example.com"
+		endpointID   = "11111111-2222-3333-4444-555555555555"
+	)
+
+	t.Run("public ingress active", func(t *testing.T) {
+		srv := &Server{config: ServerConfig{
+			HubEndpoint:   hubOrigin,
+			HubEndpoints:  &HubEndpoints{Operator: hubOrigin, Public: hubOrigin},
+			PublicIngress: config.PublicIngressConfig{URL: publicOrigin},
+		}}
+		setPublicIngressExperimentForEndpointsTest(t, srv, true)
+
+		if got, want := srv.webhookEndpointIngressURL(endpointID), publicOrigin+"/api/v1/hooks/"+endpointID; got != want {
+			t.Errorf("webhookEndpointIngressURL = %q, want %q", got, want)
+		}
+		if got, want := srv.jiraWebhookURL(), publicOrigin+"/api/v1/webhooks/jira"; got != want {
+			t.Errorf("jiraWebhookURL = %q, want %q", got, want)
+		}
+		if got, want := githubAppWebhookURL(srv.HubEndpointFor(HubEndpointForWebhooks)), publicOrigin+"/api/v1/webhooks/github"; got != want {
+			t.Errorf("githubAppWebhookURL = %q, want %q", got, want)
+		}
+		if got, want := githubAppSetupURL(srv.HubEndpoints().Public), hubOrigin+"/github-app/setup"; got != want {
+			t.Errorf("githubAppSetupURL = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("public ingress unset", func(t *testing.T) {
+		srv := &Server{config: ServerConfig{
+			HubEndpoint:  hubOrigin,
+			HubEndpoints: &HubEndpoints{Operator: hubOrigin, Public: hubOrigin},
+		}}
+		setPublicIngressExperimentForEndpointsTest(t, srv, false)
+
+		if got, want := srv.webhookEndpointIngressURL(endpointID), hubOrigin+"/api/v1/hooks/"+endpointID; got != want {
+			t.Errorf("webhookEndpointIngressURL = %q, want %q", got, want)
+		}
+		if got, want := srv.jiraWebhookURL(), hubOrigin+"/api/v1/webhooks/jira"; got != want {
+			t.Errorf("jiraWebhookURL = %q, want %q", got, want)
+		}
+		if got, want := githubAppWebhookURL(srv.HubEndpointFor(HubEndpointForWebhooks)), hubOrigin+"/api/v1/webhooks/github"; got != want {
+			t.Errorf("githubAppWebhookURL = %q, want %q", got, want)
+		}
+		if got, want := githubAppSetupURL(srv.HubEndpoints().Public), hubOrigin+"/github-app/setup"; got != want {
+			t.Errorf("githubAppSetupURL = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("empty base falls back to relative paths", func(t *testing.T) {
+		srv := &Server{}
+		if got, want := srv.jiraWebhookURL(), "/api/v1/webhooks/jira"; got != want {
+			t.Errorf("jiraWebhookURL empty = %q, want %q", got, want)
+		}
+		if got, want := githubAppWebhookURL(""), "/api/v1/webhooks/github"; got != want {
+			t.Errorf("githubAppWebhookURL empty = %q, want %q", got, want)
+		}
+		if got, want := githubAppSetupURL(""), "/github-app/setup"; got != want {
+			t.Errorf("githubAppSetupURL empty = %q, want %q", got, want)
+		}
+	})
 }

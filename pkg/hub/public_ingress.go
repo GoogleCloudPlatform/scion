@@ -48,22 +48,34 @@ func withPublicIngressContext(ctx context.Context) context.Context {
 	return context.WithValue(ctx, publicIngressKey{}, true)
 }
 
+// publicIngressURLInEffect returns the validated, normalized
+// server.hub.public_ingress.url when the hub.public_ingress experiment is
+// active and the origin does not conflict with the Hub's public or agent
+// endpoint host; otherwise it returns "".
+func publicIngressURLInEffect(cfg ServerConfig, public string, experimentOn bool) string {
+	rawURL := cfg.PublicIngress.URL
+	if rawURL == "" || !experimentOn {
+		return ""
+	}
+	normalized, err := config.ValidatePublicIngressURL(rawURL)
+	if err != nil {
+		return ""
+	}
+	if config.ContentURLSameHost(normalized, public) || config.ContentURLSameHost(normalized, cfg.AgentEndpoint) {
+		return ""
+	}
+	if _, ok := hostguard.ParseOrigin(normalized); !ok {
+		return ""
+	}
+	return normalized
+}
+
 // publicIngressRole returns the hostguard.Role for server.hub.public_ingress
 // when the hub.public_ingress experiment is enabled and a valid, non-conflicting
 // public_ingress.url is configured.
 func (s *Server) publicIngressRole(public string) (hostguard.Role, bool) {
-	rawURL := s.config.PublicIngress.URL
-	if rawURL == "" {
-		return hostguard.Role{}, false
-	}
-	if !s.experimentEnabled(experiments.HubPublicIngress) {
-		return hostguard.Role{}, false
-	}
-	normalized, err := config.ValidatePublicIngressURL(rawURL)
-	if err != nil {
-		return hostguard.Role{}, false
-	}
-	if config.ContentURLSameHost(normalized, public) || config.ContentURLSameHost(normalized, s.config.AgentEndpoint) {
+	normalized := publicIngressURLInEffect(s.config, public, s.experimentEnabled(experiments.HubPublicIngress))
+	if normalized == "" {
 		return hostguard.Role{}, false
 	}
 	host, ok := hostguard.ParseOrigin(normalized)

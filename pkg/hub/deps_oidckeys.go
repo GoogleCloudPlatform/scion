@@ -17,7 +17,10 @@ package hub
 import (
 	"context"
 	"net/http"
+	"slices"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
 
 // oidcDeps implements OIDCDeps as a live view over *Server: every getter
@@ -32,6 +35,13 @@ var _ OIDCDeps = oidcDeps{}
 func (d oidcDeps) KeyManager() *OIDCKeyManager { return d.s.oidcKeyManager }
 
 func (d oidcDeps) IssuerURL() string { return d.s.oidcIssuerURL }
+
+func (d oidcDeps) JWKSBaseURL() string {
+	if slices.Contains(d.s.config.PublicIngress.DisabledCategories, config.PublicIngressCategoryOIDC) {
+		return ""
+	}
+	return d.s.HubEndpoints().PublicIngress
+}
 
 func (d oidcDeps) TokenLifetime() time.Duration { return d.s.oidcTokenLifetime }
 

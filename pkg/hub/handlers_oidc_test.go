@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -142,6 +143,102 @@ func TestHandleOIDCDiscovery(t *testing.T) {
 				}
 				assert.Equal(t, expectedClaims, doc.ClaimsSupported)
 			}
+		})
+	}
+}
+
+func TestHandleOIDCDiscovery_PublicIngress(t *testing.T) {
+	const (
+		hubOrigin    = "https://hub.example.com"
+		publicOrigin = "https://public.example.com"
+	)
+
+	setExperiment := func(t *testing.T, srv *Server, enabled bool) {
+		t.Helper()
+		var active []experiments.Experiment
+		for _, e := range srv.experimentRegistry().All() {
+			if e.Name == experiments.HubPublicIngress {
+				e.Default = enabled
+			}
+			active = append(active, e)
+		}
+		reg, err := experiments.NewRegistry(active, nil)
+		require.NoError(t, err)
+		srv.experiments = reg
+	}
+
+	tests := []struct {
+		name               string
+		experimentOn       bool
+		issuerURL          string
+		publicIngressURL   string
+		disabledCategories []string
+		wantIssuer         string
+		wantJWKSURI        string
+	}{
+		{
+			name:             "public ingress unset keeps jwks_uri on issuer",
+			experimentOn:     false,
+			issuerURL:        hubOrigin,
+			publicIngressURL: "",
+			wantIssuer:       hubOrigin,
+			wantJWKSURI:      hubOrigin + "/.well-known/jwks.json",
+		},
+		{
+			name:             "experiment off keeps jwks_uri on issuer",
+			experimentOn:     false,
+			issuerURL:        hubOrigin,
+			publicIngressURL: publicOrigin,
+			wantIssuer:       hubOrigin,
+			wantJWKSURI:      hubOrigin + "/.well-known/jwks.json",
+		},
+		{
+			name:             "active public ingress advertises public jwks_uri and keeps issuer",
+			experimentOn:     true,
+			issuerURL:        hubOrigin,
+			publicIngressURL: publicOrigin,
+			wantIssuer:       hubOrigin,
+			wantJWKSURI:      publicOrigin + "/.well-known/jwks.json",
+		},
+		{
+			name:             "strict RP setup with explicit issuer_url matching public ingress",
+			experimentOn:     true,
+			issuerURL:        publicOrigin,
+			publicIngressURL: publicOrigin,
+			wantIssuer:       publicOrigin,
+			wantJWKSURI:      publicOrigin + "/.well-known/jwks.json",
+		},
+		{
+			name:               "oidc category disabled falls back to issuer jwks_uri",
+			experimentOn:       true,
+			issuerURL:          hubOrigin,
+			publicIngressURL:   publicOrigin,
+			disabledCategories: []string{config.PublicIngressCategoryOIDC},
+			wantIssuer:         hubOrigin,
+			wantJWKSURI:        hubOrigin + "/.well-known/jwks.json",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := testOIDCServer(t)
+			srv.oidcIssuerURL = tc.issuerURL
+			srv.config.HubEndpoints = &HubEndpoints{Operator: hubOrigin, Public: hubOrigin}
+			srv.config.PublicIngress = config.PublicIngressConfig{
+				URL:                tc.publicIngressURL,
+				DisabledCategories: tc.disabledCategories,
+			}
+			setExperiment(t, srv, tc.experimentOn)
+
+			req := httptest.NewRequest(http.MethodGet, "/.well-known/openid-configuration", nil)
+			w := httptest.NewRecorder()
+			srv.oidcArea().HandleOIDCDiscovery(w, req)
+
+			require.Equal(t, http.StatusOK, w.Code)
+			var doc oidcDiscoveryDocument
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &doc))
+			assert.Equal(t, tc.wantIssuer, doc.Issuer)
+			assert.Equal(t, tc.wantJWKSURI, doc.JWKSURI)
 		})
 	}
 }
