@@ -436,31 +436,247 @@ func TestResolveConversationRef_PaginationAcrossPages(t *testing.T) {
 	})
 }
 
+func TestResolveConversationRef_TruncatedScanFailsClosed(t *testing.T) {
+	const (
+		match1 = "d337ef35-0000-4000-8000-000000000001"
+		match2 = "d337ef35-0000-4000-8000-000000000002"
+	)
+
+	makeNonMatching := func(n int) []mockPrefixConversation {
+		out := make([]mockPrefixConversation, 0, n)
+		for i := 0; i < n; i++ {
+			id := "11111111-0000-4000-8000-" + strings.Repeat("0", 12-len(strconv.Itoa(i+1))) + strconv.Itoa(i+1)
+			out = append(out, mockPrefixConversation{
+				visible: true,
+				detail:  hubclient.ConversationDetail{Conversation: store.Conversation{ID: id, Kind: "group"}},
+			})
+		}
+		return out
+	}
+
+	t.Run("page_cap_zero_matches_stops_and_fails_closed", func(t *testing.T) {
+		items := makeNonMatching(conversationPrefixScanMaxPages + 3)
+		srv, reqCount, _ := newPrefixMockHub(t, items, 1, true)
+		client, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+
+		_, err = resolveConversationRef(context.Background(), client, "", "conv:deadbeef")
+		require.Error(t, err)
+		assert.Equal(t, conversationPrefixScanMaxPages, *reqCount, "must stop at conversationPrefixScanMaxPages")
+		assert.Contains(t, err.Error(), "not all conversations were scanned")
+		assert.Contains(t, err.Error(), "full 36-character UUID")
+		assert.NotContains(t, err.Error(), "no conversation matching prefix")
+	})
+
+	t.Run("page_cap_zero_matches_preserves_disclosure_rule", func(t *testing.T) {
+		visibleOnly := makeNonMatching(conversationPrefixScanMaxPages + 2)
+		withHidden := append([]mockPrefixConversation{
+			{visible: false, detail: hubclient.ConversationDetail{Conversation: store.Conversation{ID: "deadbeef-0000-4000-8000-000000000001", Kind: "direct", DisplayName: "Secret DM"}}},
+		}, visibleOnly...)
+
+		srv1, _, _ := newPrefixMockHub(t, visibleOnly, 1, true)
+		c1, err := hubclient.New(srv1.URL)
+		require.NoError(t, err)
+		_, err1 := resolveConversationRef(context.Background(), c1, "", "conv:deadbeef")
+		require.Error(t, err1)
+
+		srv2, _, _ := newPrefixMockHub(t, withHidden, 1, true)
+		c2, err := hubclient.New(srv2.URL)
+		require.NoError(t, err)
+		_, err2 := resolveConversationRef(context.Background(), c2, "", "conv:deadbeef")
+		require.Error(t, err2)
+
+		assert.Equal(t, err1.Error(), err2.Error(), "truncated 0-match error must be byte-for-byte identical with invisible conversations present")
+		assert.NotContains(t, err2.Error(), "Secret DM")
+	})
+
+	t.Run("page_cap_single_match_fails_closed", func(t *testing.T) {
+		items := append([]mockPrefixConversation{
+			{visible: true, detail: hubclient.ConversationDetail{Conversation: store.Conversation{ID: match1, Kind: "group", DisplayName: "First Match"}}},
+		}, makeNonMatching(conversationPrefixScanMaxPages+2)...)
+		srv, reqCount, _ := newPrefixMockHub(t, items, 1, true)
+		client, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+
+		got, err := resolveConversationRef(context.Background(), client, "", "conv:d337ef35")
+		require.Error(t, err)
+		assert.Empty(t, got)
+		assert.Equal(t, conversationPrefixScanMaxPages, *reqCount)
+		assert.Contains(t, err.Error(), "not all conversations were scanned")
+		assert.Contains(t, err.Error(), "full 36-character UUID")
+		assert.Contains(t, err.Error(), "conv:"+match1)
+	})
+
+	t.Run("repeated_cursor_single_match_fails_closed", func(t *testing.T) {
+		var reqCount int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reqCount++
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(hubclient.ConversationListResult{
+				Conversations: []hubclient.ConversationDetail{
+					{Conversation: store.Conversation{ID: match1, Kind: "group", DisplayName: "Looping Match"}},
+				},
+				Total:     10,
+				Truncated: true,
+				Cursor:    "stuck-cursor",
+			})
+		}))
+		t.Cleanup(srv.Close)
+
+		client, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+
+		got, err := resolveConversationRef(context.Background(), client, "", "conv:d337ef35")
+		require.Error(t, err)
+		assert.Empty(t, got)
+		assert.Equal(t, 2, reqCount, "must stop on first repeated cursor")
+		assert.Contains(t, err.Error(), "not all conversations were scanned")
+		assert.Contains(t, err.Error(), "full 36-character UUID")
+	})
+
+	t.Run("server_limit_cap_truncation_single_match_fails_closed", func(t *testing.T) {
+		var reqCount int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reqCount++
+			w.Header().Set("Content-Type", "application/json")
+			// Server caps returned items to 2 even when limit=10 is requested.
+			_ = json.NewEncoder(w).Encode(hubclient.ConversationListResult{
+				Conversations: []hubclient.ConversationDetail{
+					{Conversation: store.Conversation{ID: match1, Kind: "group", DisplayName: "Capped Match"}},
+					{Conversation: store.Conversation{ID: "11111111-0000-4000-8000-000000000001", Kind: "group"}},
+				},
+				Total:     10,
+				Truncated: true,
+			})
+		}))
+		t.Cleanup(srv.Close)
+
+		client, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+
+		got, err := resolveConversationRef(context.Background(), client, "", "conv:d337ef35")
+		require.Error(t, err)
+		assert.Empty(t, got)
+		assert.Equal(t, 2, reqCount, "retries once with limit=total then stops as truncated")
+		assert.Contains(t, err.Error(), "not all conversations were scanned")
+		assert.Contains(t, err.Error(), "full 36-character UUID")
+	})
+
+	t.Run("truncated_scan_with_multiple_matches_reports_at_least_N", func(t *testing.T) {
+		items := append([]mockPrefixConversation{
+			{visible: true, detail: hubclient.ConversationDetail{Conversation: store.Conversation{ID: match1, Kind: "group", DisplayName: "One"}}},
+			{visible: true, detail: hubclient.ConversationDetail{Conversation: store.Conversation{ID: match2, Kind: "group", DisplayName: "Two"}}},
+		}, makeNonMatching(conversationPrefixScanMaxPages+2)...)
+		srv, reqCount, _ := newPrefixMockHub(t, items, 1, true)
+		client, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+
+		_, err = resolveConversationRef(context.Background(), client, "", "conv:d337ef35")
+		require.Error(t, err)
+		assert.Equal(t, conversationPrefixScanMaxPages, *reqCount)
+		assert.Contains(t, err.Error(), "ambiguous: at least 2 matches")
+		assert.Contains(t, err.Error(), "not all conversations were scanned")
+		assert.Contains(t, err.Error(), match1)
+		assert.Contains(t, err.Error(), match2)
+	})
+
+	t.Run("mutating_delete_never_acts_on_truncated_single_match", func(t *testing.T) {
+		orig := saveConversationListTestState()
+		defer orig.restore()
+		origDeleteYes := convDeleteYes
+		origDeleteJSON := convDeleteJSON
+		defer func() {
+			convDeleteYes = origDeleteYes
+			convDeleteJSON = origDeleteJSON
+		}()
+		convDeleteYes = true
+		convDeleteJSON = false
+
+		deleteCalled := false
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method == http.MethodDelete {
+				deleteCalled = true
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(hubclient.ConversationListResult{
+				Conversations: []hubclient.ConversationDetail{
+					{Conversation: store.Conversation{ID: match1, Kind: "group", DisplayName: "Do Not Delete"}},
+				},
+				Total:     10,
+				Truncated: true,
+			})
+		}))
+		defer srv.Close()
+
+		isolateHubEnvForTest(t, srv.URL, "proj-9590")
+		t.Setenv("SCION_AUTH_TOKEN", "test-agent-token")
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		projectPath = setupProjectWithoutHubEnabled(t, tmpHome)
+
+		cmd := &cobra.Command{}
+		cmd.SetContext(context.Background())
+		err := runConversationDelete(cmd, []string{"conv:d337ef35"})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "not all conversations were scanned")
+		assert.False(t, deleteCalled, "delete must never act on a match from a truncated prefix scan")
+	})
+}
+
 func TestConversationGetMessage_TruncatedMessageIDHint(t *testing.T) {
 	orig := saveConversationListTestState()
 	defer orig.restore()
 
 	const convID = "55555555-5555-5555-5555-555555555555"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotFound)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"error": map[string]any{"code": "not_found", "message": "message not found"},
-		})
-	}))
-	defer srv.Close()
 
-	isolateHubEnvForTest(t, srv.URL, "proj-9590")
-	t.Setenv("SCION_AUTH_TOKEN", "test-agent-token")
-	tmpHome := t.TempDir()
-	t.Setenv("HOME", tmpHome)
-	projectPath = setupProjectWithoutHubEnabled(t, tmpHome)
+	t.Run("missing_message_shows_truncated_id_hint", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{"code": "not_found", "message": "Message not found"},
+			})
+		}))
+		defer srv.Close()
 
-	cmd := &cobra.Command{}
-	cmd.SetContext(context.Background())
-	err := runConversationGetMessage(cmd, []string{convID, "a1b2c3d4"})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "full 36-character message ID is required")
+		isolateHubEnvForTest(t, srv.URL, "proj-9590")
+		t.Setenv("SCION_AUTH_TOKEN", "test-agent-token")
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		projectPath = setupProjectWithoutHubEnabled(t, tmpHome)
+
+		cmd := &cobra.Command{}
+		cmd.SetContext(context.Background())
+		err := runConversationGetMessage(cmd, []string{convID, "a1b2c3d4"})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "full 36-character message ID is required")
+	})
+
+	t.Run("missing_conversation_omits_truncated_message_id_hint", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{"code": "not_found", "message": "Conversation not found"},
+			})
+		}))
+		defer srv.Close()
+
+		isolateHubEnvForTest(t, srv.URL, "proj-9590")
+		t.Setenv("SCION_AUTH_TOKEN", "test-agent-token")
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		projectPath = setupProjectWithoutHubEnabled(t, tmpHome)
+
+		cmd := &cobra.Command{}
+		cmd.SetContext(context.Background())
+		err := runConversationGetMessage(cmd, []string{convID, "a1b2c3d4"})
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "full 36-character message ID is required")
+		assert.Contains(t, err.Error(), "Conversation not found")
+	})
 }
 
 func TestConversationRead_ForbiddenExplainsNotParticipantAndUserEmail(t *testing.T) {

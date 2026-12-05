@@ -94,8 +94,8 @@ Commands:
   scion conversation group ...                  Manage project thread groups
 
 Conversation references:
-  conv:<uuid>     Direct conversation ID (full 36-character UUID)
-  <uuid>          Bare 36-character conversation ID
+  conv:<uuid>     Direct conversation ID (full 36-character UUID or unique prefix of at least 8 hex characters)
+  <uuid>          Bare conversation ID (full 36-character UUID or unique prefix of at least 8 hex characters)
   @<agent-name>   Agent DM conversation
   #<thread-name>  Named thread conversation`,
 	Args: cobra.NoArgs,
@@ -127,8 +127,8 @@ var conversationMessagesCmd = &cobra.Command{
 Pass --full to print complete untruncated message bodies and message IDs.
 
 Conversation references:
-  conv:<uuid>     Direct conversation ID (full 36-character UUID)
-  <uuid>          Bare 36-character conversation ID
+  conv:<uuid>     Direct conversation ID (full 36-character UUID or unique prefix of at least 8 hex characters)
+  <uuid>          Bare conversation ID (full 36-character UUID or unique prefix of at least 8 hex characters)
   @<agent-name>   Agent DM conversation
   #<thread-name>  Named thread conversation
 
@@ -752,7 +752,7 @@ func runConversationGetMessage(cmd *cobra.Command, args []string) error {
 	msg, err := client.Conversations().GetMessage(ctx, conversationID, args[1])
 	if err != nil {
 		var apiErr *apiclient.APIError
-		if errors.As(err, &apiErr) && apiErr.IsNotFound() && looksLikeTruncatedUUID(args[1]) {
+		if errors.As(err, &apiErr) && apiErr.IsNotFound() && looksLikeTruncatedUUID(args[1]) && !strings.Contains(strings.ToLower(apiErr.Message), "conversation") {
 			return fmt.Errorf("failed to get message: message %q not found (a full 36-character message ID is required; use 'scion conversation messages %s --full' to list full message IDs): %w", args[1], conversationID, err)
 		}
 		return formatConversationAccessError(conversationID, "get message", err)
@@ -1297,9 +1297,15 @@ func optionalProjectID(settings *config.Settings) string {
 	return projectID
 }
 
-// minConversationIDPrefixHex is the minimum number of hex characters required
-// to resolve a shortened conversation ID prefix against visible conversations.
-const minConversationIDPrefixHex = 8
+const (
+	// minConversationIDPrefixHex is the minimum number of hex characters required
+	// to resolve a shortened conversation ID prefix against visible conversations.
+	minConversationIDPrefixHex = 8
+
+	// conversationPrefixScanMaxPages bounds how many pages prefix resolution will
+	// scan before failing closed as truncated.
+	conversationPrefixScanMaxPages = 20
+)
 
 // conversationResolveStderr overrides os.Stderr for informational resolution
 // notes (such as explaining when a resolved conversation is archived) in tests.
@@ -1435,21 +1441,29 @@ func parseConversationIDPrefix(refStr string) (string, bool, error) {
 	return strings.ToLower(raw), true, nil
 }
 
-// listVisibleConversationsForPrefix retrieves all conversations visible to the
+// listVisibleConversationsForPrefix retrieves conversations visible to the
 // caller (including archived ones and readable project groups when projectID is
-// set), following cursor pagination and limit-truncation fallbacks so a match
-// beyond the first page is never missed. Visibility is enforced exclusively by
-// the Hub's GET /api/v1/conversations endpoint.
-func listVisibleConversationsForPrefix(ctx context.Context, client hubclient.Client, projectID string) ([]hubclient.ConversationDetail, error) {
+// set), following cursor pagination and limit-truncation fallbacks up to
+// conversationPrefixScanMaxPages pages. Visibility is enforced exclusively by
+// the Hub's GET /api/v1/conversations endpoint. It returns truncated=true when
+// the scan did not complete (page cap reached, repeated cursor, or server
+// truncation that did not clear) so callers fail closed rather than acting on a
+// partial scan.
+func listVisibleConversationsForPrefix(ctx context.Context, client hubclient.Client, projectID string) ([]hubclient.ConversationDetail, bool, error) {
 	var (
 		all         []hubclient.ConversationDetail
 		seenIDs     = make(map[string]struct{})
 		seenCursors = make(map[string]struct{})
 		cursor      string
 		limit       int
+		truncated   bool
 	)
 
-	for {
+	for pagesScanned := 0; ; pagesScanned++ {
+		if pagesScanned >= conversationPrefixScanMaxPages {
+			truncated = true
+			break
+		}
 		res, err := client.Conversations().List(ctx, &hubclient.ListConversationsOptions{
 			Archived:             "include",
 			IncludeProjectGroups: projectID,
@@ -1457,7 +1471,7 @@ func listVisibleConversationsForPrefix(ctx context.Context, client hubclient.Cli
 			Limit:                limit,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("failed to list conversations for prefix resolution: %w", err)
+			return nil, false, fmt.Errorf("failed to list conversations for prefix resolution: %w", err)
 		}
 		for _, conv := range res.Conversations {
 			if _, exists := seenIDs[conv.ID]; exists {
@@ -1469,20 +1483,25 @@ func listVisibleConversationsForPrefix(ctx context.Context, client hubclient.Cli
 
 		if res.Cursor != "" {
 			if _, seen := seenCursors[res.Cursor]; seen {
+				truncated = true
 				break
 			}
 			seenCursors[res.Cursor] = struct{}{}
 			cursor = res.Cursor
 			continue
 		}
-		if res.Truncated && res.Total > len(all) && limit < res.Total {
-			limit = res.Total
-			continue
+		if res.Truncated {
+			if res.Total > len(all) && limit < res.Total {
+				limit = res.Total
+				continue
+			}
+			truncated = true
+			break
 		}
 		break
 	}
 
-	return all, nil
+	return all, truncated, nil
 }
 
 // conversationCandidateTitle returns the caller-visible title for a listed
@@ -1520,7 +1539,7 @@ func resolveConversationIDPrefix(ctx context.Context, client hubclient.Client, p
 		return "", fmt.Errorf("cannot resolve conversation prefix %q without a hub client", refStr)
 	}
 
-	convs, err := listVisibleConversationsForPrefix(ctx, client, projectID)
+	convs, truncated, err := listVisibleConversationsForPrefix(ctx, client, projectID)
 	if err != nil {
 		return "", err
 	}
@@ -1534,9 +1553,15 @@ func resolveConversationIDPrefix(ctx context.Context, client hubclient.Client, p
 
 	switch len(matches) {
 	case 0:
+		if truncated {
+			return "", fmt.Errorf("conversation prefix %q not found in the first %d visible conversations (not all conversations were scanned); pass a full 36-character UUID", refStr, len(convs))
+		}
 		return "", fmt.Errorf("no conversation matching prefix %q (conversation may not exist, or you may not have access to it; use 'scion conversation list --include-archived' or pass a full 36-character UUID)", refStr)
 	case 1:
 		match := matches[0]
+		if truncated {
+			return "", fmt.Errorf("conversation prefix %q matched conv:%s within the first %d visible conversations, but not all conversations were scanned; pass a full 36-character UUID", refStr, match.ID, len(convs))
+		}
 		if match.ArchivedAt != nil {
 			_, _ = fmt.Fprintf(resolveStderr(), "Note: conversation %s is archived (hidden from default 'scion conversation list'; use --include-archived to list it).\n", match.ID)
 		}
@@ -1548,6 +1573,9 @@ func resolveConversationIDPrefix(ctx context.Context, client hubclient.Client, p
 		candidates := make([]string, 0, len(matches))
 		for _, m := range matches {
 			candidates = append(candidates, formatConversationCandidate(m))
+		}
+		if truncated {
+			return "", fmt.Errorf("ambiguous: at least %d matches for %q (not all conversations were scanned): %s (specify a longer prefix or full 36-character UUID)", len(matches), refStr, strings.Join(candidates, ", "))
 		}
 		return "", fmt.Errorf("ambiguous: %d matches for %q: %s (specify a longer prefix or full 36-character UUID)", len(matches), refStr, strings.Join(candidates, ", "))
 	}
