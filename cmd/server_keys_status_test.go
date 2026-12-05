@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret/secretenvelope"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/stretchr/testify/assert"
@@ -80,9 +81,12 @@ func TestServerKeysStatus_JSONMatchesBuilder(t *testing.T) {
 	t.Cleanup(func() { keysStatusNow = old })
 	outputFormat = "json"
 
-	out, code, err := runKeys(t, "status", "--keyring-file", path, "--db", dbPath)
-	require.NoError(t, err, out)
+	out, stderr, code, err := runKeysSplit(t, "status", "--keyring-file", path, "--db", dbPath)
+	require.NoError(t, err, out+stderr)
 	require.Equal(t, 0, code)
+	assert.Contains(t, stderr, "Warning:")
+	assert.Contains(t, stderr, entadapter.SecretHubIDMigrationKey)
+	assertNoCmdKRSecret(t, stderr)
 
 	var got hub.KeyStatusReport
 	require.NoError(t, json.Unmarshal([]byte(out), &got))
@@ -200,4 +204,233 @@ func TestServerKeysStatus_LegacyModeAuditNote(t *testing.T) {
 	assert.Contains(t, out, "the audit uses the session secret from "+sessionSecretEnv)
 	assert.Contains(t, out, "Audit (fresh")
 	assert.NotContains(t, out, "test-only-cmd-other-legacy-secret")
+}
+
+// openKeysTestDB creates a migrated SQLite hub database at dbPath and returns
+// its composite store.
+func openKeysTestDB(t *testing.T, dbPath string) *entadapter.CompositeStore {
+	t.Helper()
+	ctx := context.Background()
+	client, err := entc.OpenSQLite("file:"+dbPath+"?cache=shared", entc.PoolConfig{})
+	require.NoError(t, err)
+	cs := entadapter.NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+	require.NoError(t, migrateHubStore(ctx, cs, false))
+	require.NoError(t, cs.SeedMaintenanceOperations(ctx))
+	return cs
+}
+
+func setSecretMigrationStatus(t *testing.T, cs *entadapter.CompositeStore, status string) {
+	t.Helper()
+	ctx := context.Background()
+	op, err := cs.GetMaintenanceOperation(ctx, entadapter.SecretHubIDMigrationKey)
+	require.NoError(t, err)
+	op.Status = status
+	require.NoError(t, cs.UpdateMaintenanceOperation(ctx, op))
+}
+
+func TestServerKeysCheck_MigrationReaderKeyGuard(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("refuses when v1 reader key is missing and migration is incomplete", func(t *testing.T) {
+		home := keysTestEnv(t)
+		path := writeCmdKeyring(t, nil)
+		dbPath := filepath.Join(home, ".scion", "guard-v1.db")
+		cs := openKeysTestDB(t, dbPath)
+
+		foreign, err := secret.NewLegacyValueCipher("test-only-dropped-v1-secret").Encrypt("guard-secret-payload")
+		require.NoError(t, err)
+		_, err = cs.UpsertSecret(ctx, &store.Secret{
+			ID:             "7c1e3d2a-6b5c-4d4e-9f30-00000000c001",
+			Key:            "GUARD_DROPPED_V1",
+			Scope:          store.ScopeUser,
+			ScopeID:        "guard-user",
+			SecretType:     store.SecretTypeEnvironment,
+			EncryptedValue: foreign,
+		})
+		require.NoError(t, err)
+
+		out, code, err := runKeys(t, "check", "--keyring-file", path, "--db", dbPath)
+		require.Error(t, err)
+		assert.Equal(t, keysExitInvalid, code)
+		assert.Contains(t, err.Error(), entadapter.SecretHubIDMigrationKey)
+		assert.Contains(t, err.Error(), "decrypt_failed=1")
+		assert.Contains(t, err.Error(), "keep every reader key")
+		assertNoCmdKRSecret(t, out+err.Error())
+		for _, forbidden := range []string{"test-only-dropped-v1-secret", "guard-secret-payload", "GUARD_DROPPED_V1", "7c1e3d2a-6b5c-4d4e-9f30-00000000c001"} {
+			assert.NotContains(t, out+err.Error(), forbidden)
+		}
+
+		// --no-store bypasses the database check.
+		out, code, err = runKeys(t, "check", "--keyring-file", path, "--db", dbPath, "--no-store")
+		require.NoError(t, err, out)
+		assert.Equal(t, 0, code)
+		assert.Contains(t, out, "Keyring file is valid")
+
+		// Once migration is marked completed, check passes cleanly.
+		setSecretMigrationStatus(t, cs, store.MaintenanceStatusCompleted)
+		out, code, err = runKeys(t, "check", "--keyring-file", path, "--db", dbPath)
+		require.NoError(t, err, out)
+		assert.Equal(t, 0, code)
+		assert.Contains(t, out, "Keyring file is valid")
+	})
+
+	t.Run("refuses when v2 reader key ID is missing and migration is incomplete", func(t *testing.T) {
+		home := keysTestEnv(t)
+		path := writeCmdKeyring(t, nil)
+		dbPath := filepath.Join(home, ".scion", "guard-v2.db")
+		cs := openKeysTestDB(t, dbPath)
+
+		v2Missing := secretenvelope.FormatV2Value("dropped-kid", []byte("0123456789abcdef0123456789abcdef"))
+		_, err := cs.UpsertSecret(ctx, &store.Secret{
+			ID:             "7c1e3d2a-6b5c-4d4e-9f30-00000000c002",
+			Key:            "GUARD_DROPPED_V2",
+			Scope:          store.ScopeUser,
+			ScopeID:        "guard-user",
+			SecretType:     store.SecretTypeEnvironment,
+			EncryptedValue: v2Missing,
+		})
+		require.NoError(t, err)
+
+		out, code, err := runKeys(t, "check", "--keyring-file", path, "--db", dbPath)
+		require.Error(t, err)
+		assert.Equal(t, keysExitInvalid, code)
+		assert.Contains(t, err.Error(), "unknown_key_id=1")
+		assert.Contains(t, err.Error(), entadapter.SecretHubIDMigrationKey)
+		assertNoCmdKRSecret(t, out+err.Error())
+		assert.NotContains(t, out+err.Error(), "GUARD_DROPPED_V2")
+	})
+
+	t.Run("passes cleanly when all stored values are readable even if migration is pending", func(t *testing.T) {
+		home := keysTestEnv(t)
+		path := writeCmdKeyring(t, nil)
+		dbPath := filepath.Join(home, ".scion", "guard-clean.db")
+		cs := openKeysTestDB(t, dbPath)
+
+		k, err := keyring.LoadFile(path)
+		require.NoError(t, err)
+		c, err := secret.NewValueCipher(k)
+		require.NoError(t, err)
+		enc, err := c.Encrypt("readable-payload")
+		require.NoError(t, err)
+		_, err = cs.UpsertSecret(ctx, &store.Secret{
+			ID:             "7c1e3d2a-6b5c-4d4e-9f30-00000000c003",
+			Key:            "GUARD_READABLE",
+			Scope:          store.ScopeUser,
+			ScopeID:        "guard-user",
+			SecretType:     store.SecretTypeEnvironment,
+			EncryptedValue: enc,
+		})
+		require.NoError(t, err)
+
+		out, code, err := runKeys(t, "check", "--keyring-file", path, "--db", dbPath)
+		require.NoError(t, err, out)
+		assert.Equal(t, 0, code)
+		assert.Contains(t, out, "Keyring file is valid")
+		assert.NotContains(t, out, "Warning:")
+	})
+
+	t.Run("auto-checks default hub.db when present on disk", func(t *testing.T) {
+		home := keysTestEnv(t)
+		path := writeCmdKeyring(t, nil)
+		defaultDB := filepath.Join(home, ".scion", "hub.db")
+		cs := openKeysTestDB(t, defaultDB)
+
+		foreign, err := secret.NewLegacyValueCipher("test-only-dropped-default-db").Encrypt("payload")
+		require.NoError(t, err)
+		_, err = cs.UpsertSecret(ctx, &store.Secret{
+			ID:             "7c1e3d2a-6b5c-4d4e-9f30-00000000c004",
+			Key:            "GUARD_DEFAULT_DB",
+			Scope:          store.ScopeUser,
+			ScopeID:        "guard-user",
+			SecretType:     store.SecretTypeEnvironment,
+			EncryptedValue: foreign,
+		})
+		require.NoError(t, err)
+
+		_, code, err := runKeys(t, "check", "--keyring-file", path)
+		require.Error(t, err)
+		assert.Equal(t, keysExitInvalid, code)
+		assert.Contains(t, err.Error(), entadapter.SecretHubIDMigrationKey)
+	})
+
+	t.Run("explicit --db pointing to missing file fails with exit 1 without creating it", func(t *testing.T) {
+		home := keysTestEnv(t)
+		absentDB := filepath.Join(home, ".scion", "absent-check.db")
+		_, code, err := runKeys(t, "check", "--keyring-file", writeCmdKeyring(t, nil), "--db", absentDB)
+		require.Error(t, err)
+		assert.Equal(t, keysExitFailure, code)
+		_, statErr := os.Stat(absentDB)
+		assert.True(t, os.IsNotExist(statErr))
+	})
+}
+
+func TestServerKeysStatus_MigrationReaderKeyGuard(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("warns clearly in text mode when reader key is missing and migration is incomplete", func(t *testing.T) {
+		home := keysTestEnv(t)
+		path := writeCmdKeyring(t, nil)
+		dbPath := filepath.Join(home, ".scion", "status-guard-warn.db")
+		cs := openKeysTestDB(t, dbPath)
+
+		foreign, err := secret.NewLegacyValueCipher("test-only-status-dropped-key").Encrypt("status-secret-payload")
+		require.NoError(t, err)
+		_, err = cs.UpsertSecret(ctx, &store.Secret{
+			ID:             "7c1e3d2a-6b5c-4d4e-9f30-00000000d001",
+			Key:            "STATUS_DROPPED",
+			Scope:          store.ScopeUser,
+			ScopeID:        "status-user",
+			SecretType:     store.SecretTypeEnvironment,
+			EncryptedValue: foreign,
+		})
+		require.NoError(t, err)
+
+		out, code, err := runKeys(t, "status", "--keyring-file", path, "--db", dbPath)
+		require.NoError(t, err, out)
+		assert.Equal(t, 0, code)
+		assert.Contains(t, out, "Warning:")
+		assert.Contains(t, out, entadapter.SecretHubIDMigrationKey)
+		assert.Contains(t, out, "decrypt_failed=1")
+		assert.Contains(t, out, "keep every reader key")
+		assertNoCmdKRSecret(t, out)
+		for _, forbidden := range []string{"test-only-status-dropped-key", "status-secret-payload", "STATUS_DROPPED", "7c1e3d2a-6b5c-4d4e-9f30-00000000d001"} {
+			assert.NotContains(t, out, forbidden)
+		}
+
+		// No warning once migration is marked completed.
+		setSecretMigrationStatus(t, cs, store.MaintenanceStatusCompleted)
+		out, code, err = runKeys(t, "status", "--keyring-file", path, "--db", dbPath)
+		require.NoError(t, err, out)
+		assert.Equal(t, 0, code)
+		assert.NotContains(t, out, "Warning:")
+	})
+
+	t.Run("no false warning when all stored values are readable", func(t *testing.T) {
+		home := keysTestEnv(t)
+		path := writeCmdKeyring(t, nil)
+		dbPath := filepath.Join(home, ".scion", "status-guard-clean.db")
+		cs := openKeysTestDB(t, dbPath)
+
+		k, err := keyring.LoadFile(path)
+		require.NoError(t, err)
+		c, err := secret.NewValueCipher(k)
+		require.NoError(t, err)
+		enc, err := c.Encrypt("readable-payload")
+		require.NoError(t, err)
+		_, err = cs.UpsertSecret(ctx, &store.Secret{
+			ID:             "7c1e3d2a-6b5c-4d4e-9f30-00000000d002",
+			Key:            "STATUS_READABLE",
+			Scope:          store.ScopeUser,
+			ScopeID:        "status-user",
+			SecretType:     store.SecretTypeEnvironment,
+			EncryptedValue: enc,
+		})
+		require.NoError(t, err)
+
+		out, code, err := runKeys(t, "status", "--keyring-file", path, "--db", dbPath)
+		require.NoError(t, err, out)
+		assert.Equal(t, 0, code)
+		assert.NotContains(t, out, "Warning:")
+	})
 }

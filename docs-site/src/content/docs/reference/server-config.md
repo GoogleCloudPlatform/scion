@@ -1455,6 +1455,10 @@ Without `server.keyring_file` (legacy mode), the Hub holds one key, which is the
 
 File permissions: mount the keyring file with mode 0400 (0440 when a group must read it), for example Kubernetes `defaultMode: 0400`. A world-readable keyring file (such as the Kubernetes Secret volume default 0644, or 0444) refuses startup unless the operator sets `server.keyring_file_allow_world_readable` (`--keyring-file-allow-world-readable`, `SCION_SERVER_KEYRING_FILE_ALLOW_WORLD_READABLE`; default false), which loads it with a warning. A file writable or executable by others is always refused, and a group-readable file loads with a warning. The override is operator-only: the admin API never returns or accepts it.
 
+:::caution[Keep reader keys until secret-backend migration completes]
+Keep every encryption reader key in the keyring until the Hub's stored-value backend migration (`secret-hub-id-migration`) is complete and verified. Dropping a reader key before every locally stored secret has been decoded, written, and verified in the external secret backend leaves remaining stored values undecryptable and prevents the migration from repairing or completing them. `scion server keys status` warns and `scion server keys check` refuses (exit `2`) when a candidate keyring would drop a needed reader key while `secret-hub-id-migration` is not marked complete.
+:::
+
 **Examples:**
 - `server.hub.port` -> `SCION_SERVER_HUB_PORT`
 - `server.hub.gcp_project_id` -> `SCION_SERVER_HUB_GCPPROJECTID`

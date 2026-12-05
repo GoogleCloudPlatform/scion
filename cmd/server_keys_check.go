@@ -15,28 +15,54 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+)
+
+var (
+	keysCheckDB      string
+	keysCheckNoStore bool
 )
 
 var serverKeysCheckCmd = &cobra.Command{
 	Use:   "check",
 	Short: "Validate the server keyring configuration without starting services",
 	Long: `Validate the server keyring configuration as a starting Hub would,
-without starting services or opening the database: the keyring file path,
-its permissions and schema, and this release's keyring limits.
+without starting services: the keyring file path, its permissions and
+schema, and this release's keyring limits.
 
-Without a keyring file (legacy single-secret mode) there is nothing to
-validate and the command succeeds.
+When a Hub database is configured and present (or passed with --db), it is
+opened read only to verify that the encryption keyring still includes every
+reader key needed by stored secret values (and any database encryption
+policy) while the stored-value backend migration (secret-hub-id-migration)
+is not marked complete. Pass --no-store to validate the keyring file only.
 
-Exit codes: 0 valid; 2 invalid.`,
+Without a keyring file (legacy single-secret mode) there is no keyring file
+to validate; if a database is checked, the stored-value migration reader-key
+guard still applies.
+
+Exit codes: 0 valid; 1 the operation failed (database open or read); 2 invalid
+configuration or an unmet precondition.`,
 	Args: cobra.NoArgs,
 	RunE: runServerKeysCheck,
 }
 
 func init() {
 	serverKeysCmd.AddCommand(serverKeysCheckCmd)
+	addKeysCheckFlags(serverKeysCheckCmd.Flags())
+}
+
+// addKeysCheckFlags registers the check flags.
+func addKeysCheckFlags(fs *pflag.FlagSet) {
+	fs.StringVar(&keysCheckDB, "db", "", "Database DSN (overrides config/env)")
+	fs.BoolVar(&keysCheckNoStore, "no-store", false, "Validate the keyring only; do not open the database")
 }
 
 func runServerKeysCheck(cmd *cobra.Command, _ []string) error {
@@ -48,8 +74,25 @@ func runServerKeysCheck(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := keysValueCipher(k); err != nil {
+	c, err := keysValueCipher(k)
+	if err != nil {
 		return err
+	}
+	if !keysCheckNoStore {
+		cs, err := openKeysCheckStore(s)
+		if err != nil {
+			return err
+		}
+		if cs != nil {
+			defer func() { _ = cs.Close() }()
+			guard, err := hub.CheckStoredValueMigrationReaderKeys(cmd.Context(), cs, c)
+			if err != nil {
+				return keysFailed(err)
+			}
+			if guard.Blocked {
+				return keysInvalid(errors.New(guard.Message()))
+			}
+		}
 	}
 	out := cmd.OutOrStdout()
 	if k == nil {
@@ -59,4 +102,33 @@ func runServerKeysCheck(cmd *cobra.Command, _ []string) error {
 	_, _ = fmt.Fprintf(out, "Keyring file is valid: revision %q, signing active %q, encryption active %q.\n",
 		k.Revision(), k.Signing().ActiveID(), k.Encryption().ActiveID())
 	return nil
+}
+
+// openKeysCheckStore opens the Hub database read only for `scion server keys
+// check` when a database is available: always when --db is passed or the
+// driver is postgres, and for sqlite when the configured database file exists
+// on disk (so offline / pre-bootstrap checks succeed without --no-store).
+func openKeysCheckStore(s keysSettings) (*entadapter.CompositeStore, error) {
+	driver, dsn := resolvePreflightDSN(false, "", keysCheckDB, s.cfg)
+	if dsn == "" {
+		return nil, nil
+	}
+	if keysCheckDB == "" && (strings.EqualFold(driver, "sqlite") || driver == "") {
+		if _, err := os.Stat(sqliteDSNPath(dsn)); errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+	}
+	client, err := openPreflightClient(driver, dsn)
+	if err != nil {
+		return nil, keysFailed(fmt.Errorf("opening the database read only: %w", err))
+	}
+	return entadapter.NewCompositeStore(client), nil
+}
+
+func sqliteDSNPath(dsn string) string {
+	p := strings.TrimPrefix(dsn, "file:")
+	if i := strings.IndexByte(p, '?'); i >= 0 {
+		p = p[:i]
+	}
+	return p
 }

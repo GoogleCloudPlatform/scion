@@ -51,10 +51,12 @@ func keysTestEnv(t *testing.T) string {
 	t.Setenv("HOME", home)
 	require.NoError(t, os.MkdirAll(filepath.Join(home, ".scion"), 0o755))
 	oldCfg, oldFile, oldWR := keysConfigPath, keysKeyringFile, keysAllowWorldReadable
+	oldCheckDB, oldCheckNoStore := keysCheckDB, keysCheckNoStore
 	oldDB, oldNoStore, oldFormat := keysStatusDB, keysStatusNoStore, outputFormat
 	oldVerifyDB, oldReport := keysVerifyDB, keysVerifyReportFile
 	t.Cleanup(func() {
 		keysConfigPath, keysKeyringFile, keysAllowWorldReadable = oldCfg, oldFile, oldWR
+		keysCheckDB, keysCheckNoStore = oldCheckDB, oldCheckNoStore
 		keysStatusDB, keysStatusNoStore, outputFormat = oldDB, oldNoStore, oldFormat
 		keysVerifyDB, keysVerifyReportFile = oldVerifyDB, oldReport
 	})
@@ -69,6 +71,7 @@ func keysTestTree() *cobra.Command {
 	keys := &cobra.Command{Use: "keys"}
 	addKeysPersistentFlags(keys.PersistentFlags())
 	check := &cobra.Command{Use: "check", Args: cobra.NoArgs, RunE: runServerKeysCheck}
+	addKeysCheckFlags(check.Flags())
 	status := &cobra.Command{Use: "status", Args: cobra.NoArgs, RunE: runServerKeysStatus}
 	addKeysStatusFlags(status.Flags())
 	verify := &cobra.Command{Use: "verify", Args: cobra.NoArgs, RunE: runServerKeysVerify}
@@ -79,8 +82,8 @@ func keysTestTree() *cobra.Command {
 	return root
 }
 
-// runKeys runs `scion server keys <args>` and returns stdout, the exit
-// status Execute would use and the error.
+// runKeys runs `scion server keys <args>` and returns combined stdout/stderr,
+// the exit status Execute would use and the error.
 func runKeys(t *testing.T, args ...string) (string, int, error) {
 	t.Helper()
 	root := keysTestTree()
@@ -90,6 +93,19 @@ func runKeys(t *testing.T, args ...string) (string, int, error) {
 	root.SetArgs(append([]string{"server", "keys"}, args...))
 	err := root.Execute()
 	return out.String(), exitStatusOf(err), err
+}
+
+// runKeysSplit runs `scion server keys <args>` and returns stdout and stderr
+// separately, along with the exit status and error.
+func runKeysSplit(t *testing.T, args ...string) (string, string, int, error) {
+	t.Helper()
+	root := keysTestTree()
+	var stdout, stderr bytes.Buffer
+	root.SetOut(&stdout)
+	root.SetErr(&stderr)
+	root.SetArgs(append([]string{"server", "keys"}, args...))
+	err := root.Execute()
+	return stdout.String(), stderr.String(), exitStatusOf(err), err
 }
 
 func exitStatusOf(err error) int {
