@@ -104,9 +104,16 @@ func New(baseDir string, maxBytes int64) (*Cache, error) {
 // BaseDir returns the root directory of the cache.
 func (c *Cache) BaseDir() string { return c.baseDir }
 
+// digestDirName converts a canonical "sha256:<hex>" digest into a colon-free
+// directory name ("sha256-<hex>") so bind-mount specs (-v src:dst:ro) and
+// POSIX PATH separators never misparse the colon.
+func digestDirName(digest string) string {
+	return strings.ReplaceAll(digest, ":", "-")
+}
+
 // SnapshotDir returns the materialized directory path for digest.
 func (c *Cache) SnapshotDir(digest string) string {
-	return filepath.Join(c.baseDir, "snapshots", digest)
+	return filepath.Join(c.baseDir, "snapshots", digestDirName(digest))
 }
 
 func (c *Cache) blobPath(sha256Hex string) string {
@@ -114,11 +121,11 @@ func (c *Cache) blobPath(sha256Hex string) string {
 }
 
 func (c *Cache) leaseDir(digest string) string {
-	return filepath.Join(c.baseDir, "leases", digest)
+	return filepath.Join(c.baseDir, "leases", digestDirName(digest))
 }
 
 func (c *Cache) leaseFile(digest, agentID string) string {
-	return filepath.Join(c.baseDir, "leases", digest, sanitizeLeaseID(agentID))
+	return filepath.Join(c.baseDir, "leases", digestDirName(digest), sanitizeLeaseID(agentID))
 }
 
 func sanitizeLeaseID(agentID string) string {

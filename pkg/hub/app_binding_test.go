@@ -216,3 +216,92 @@ templates:
 		t.Fatalf("GET /apps/snapshots/{digest} = %d (%s), want 200", snapRec.Code, snapRec.Body.String())
 	}
 }
+
+func TestProjectApp_DispatchCapabilityAndReResolve(t *testing.T) {
+	srv, st := testServer(t)
+	ctx := context.Background()
+
+	proj := &store.Project{
+		ID:      api.NewUUID(),
+		Name:    "dispatch-app-proj",
+		Slug:    "dispatch-app-proj",
+		OwnerID: devUserID,
+	}
+	if err := st.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	digest1 := "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	if _, err := st.CreateProjectAppBinding(ctx, &store.ProjectAppBinding{
+		ProjectID:  proj.ID,
+		SourceKind: store.AppSourceKindSCM,
+		SourceURL:  "https://github.com/org/demo",
+		Commit:     "aaaa1111",
+		Digest:     digest1,
+		Name:       "demo-app",
+		Version:    "1.0.0",
+		MountName:  "demo-app",
+		PathOnPATH: true,
+		ApplyState: store.AppApplyStateOK,
+	}); err != nil {
+		t.Fatalf("CreateProjectAppBinding: %v", err)
+	}
+
+	ag := &store.Agent{
+		ID:        api.NewUUID(),
+		Slug:      "a1",
+		Name:      "a1",
+		ProjectID: proj.ID,
+		OwnerID:   devUserID,
+		Status:    "created",
+	}
+	if err := st.CreateAgent(ctx, ag); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+
+	d := NewHTTPAgentDispatcher(st, false, nil)
+
+	// AC-12: Experiment off -> no app snapshot dispatched and no capability error.
+	d.SetApplicationsEnabledProvider(func() bool { return false })
+	oldBroker := &store.RuntimeBroker{ID: "b-old", Name: "old-broker", Capabilities: &store.BrokerCapabilities{AppSnapshots: false}}
+	if err := d.checkAppBrokerCapability(ctx, proj.ID, oldBroker); err != nil {
+		t.Fatalf("experiment off should not gate broker: %v", err)
+	}
+	if snap, err := d.resolveAppSnapshotForDispatch(ctx, ag); err != nil || snap != nil {
+		t.Fatalf("experiment off should return nil snapshot, got (%+v, %v)", snap, err)
+	}
+
+	// Experiment on -> old broker lacking AppSnapshots gets 412 app_broker_unsupported.
+	d.SetApplicationsEnabledProvider(func() bool { return true })
+	capErr := d.checkAppBrokerCapability(ctx, proj.ID, oldBroker)
+	if capErr == nil {
+		t.Fatal("expected error for broker lacking AppSnapshots capability")
+	}
+	rec := httptest.NewRecorder()
+	if !writeAppDispatchError(rec, capErr) {
+		t.Fatalf("writeAppDispatchError did not handle %v", capErr)
+	}
+	if rec.Code != http.StatusPreconditionFailed || !bytes.Contains(rec.Body.Bytes(), []byte(ErrCodeAppBrokerUnsupported)) {
+		t.Fatalf("got %d %s, want 412 %s", rec.Code, rec.Body.String(), ErrCodeAppBrokerUnsupported)
+	}
+
+	// Capable broker succeeds and records AppliedConfig.AppDigest on the agent.
+	newBroker := &store.RuntimeBroker{ID: "b-new", Name: "new-broker", Capabilities: &store.BrokerCapabilities{AppSnapshots: true}}
+	if err := d.checkAppBrokerCapability(ctx, proj.ID, newBroker); err != nil {
+		t.Fatalf("capable broker unexpectedly refused: %v", err)
+	}
+	snap, err := d.resolveAppSnapshotForDispatch(ctx, ag)
+	if err != nil || snap == nil {
+		t.Fatalf("resolveAppSnapshotForDispatch = (%+v, %v)", snap, err)
+	}
+	if snap.Digest != digest1 || snap.MountName != "demo-app" || !snap.PathOnPATH {
+		t.Fatalf("unexpected AppSnapshotMount: %+v", snap)
+	}
+	gotAgent, err := st.GetAgent(ctx, ag.ID)
+	if err != nil {
+		t.Fatalf("GetAgent: %v", err)
+	}
+	if gotAgent.AppliedConfig == nil || gotAgent.AppliedConfig.AppDigest != digest1 {
+		t.Fatalf("AppliedConfig.AppDigest = %+v, want %s", gotAgent.AppliedConfig, digest1)
+	}
+	_ = srv
+}
