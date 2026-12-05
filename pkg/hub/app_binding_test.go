@@ -612,6 +612,15 @@ project:
 		filesByPath: map[string]map[string][]byte{
 			"hello-app":   appFiles,
 			"collide-app": collidingFiles,
+			// No manifest sharedDirs: the Hub default scratchpad dir applies.
+			"scratchpad-app": {"scion-project.yaml": []byte(`apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: scratchpad
+  version: 0.1.0
+application:
+  mountName: scratchpad
+`)},
 			// The app's template folder, importable as plain templates.
 			"hello-app/templates": {"app-worker/scion-agent.yaml": []byte("harness: claude\n")},
 		},
@@ -691,6 +700,37 @@ project:
 	})
 	if rec.Code != http.StatusConflict || !bytes.Contains(rec.Body.Bytes(), []byte(ErrCodeAppMountNameConflict)) {
 		t.Fatalf("colliding sharedDir dry-run = %d (%s), want 409 %s", rec.Code, rec.Body.String(), ErrCodeAppMountNameConflict)
+	}
+
+	// 4b. A mountName colliding with the Hub default shared dir (the manifest
+	// declares none) is refused for preview and apply, leaving nothing behind.
+	projectsBefore, err := st.ListProjects(ctx, store.ProjectFilter{}, store.ListOptions{Limit: 1000})
+	if err != nil {
+		t.Fatalf("ListProjects: %v", err)
+	}
+	for _, dry := range []bool{true, false} {
+		rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/import", projecttransfer.ImportRequest{
+			DryRun:                       dry,
+			SourceURL:                    "https://github.com/acme/apps/tree/v0.1.0/scratchpad-app",
+			Slug:                         "scratchpad-installed",
+			ExpectedDigest:               "sha256:unused",
+			ExpectedSourceCommit:         commitSHA,
+			AcknowledgeExecutableContent: true,
+			Application:                  &projecttransfer.ApplicationImportOptions{Bind: true},
+		})
+		if rec.Code != http.StatusConflict || !bytes.Contains(rec.Body.Bytes(), []byte(ErrCodeAppMountNameConflict)) {
+			t.Fatalf("default scratchpad collision (dryRun=%v) = %d (%s), want 409 %s", dry, rec.Code, rec.Body.String(), ErrCodeAppMountNameConflict)
+		}
+	}
+	projectsAfter, err := st.ListProjects(ctx, store.ProjectFilter{}, store.ListOptions{Limit: 1000})
+	if err != nil {
+		t.Fatalf("ListProjects: %v", err)
+	}
+	if len(projectsAfter.Items) != len(projectsBefore.Items) {
+		t.Fatalf("refused import left projects behind: %d -> %d", len(projectsBefore.Items), len(projectsAfter.Items))
+	}
+	if n := countStored(); n != 0 {
+		t.Fatalf("refused import stored %d objects, want 0", n)
 	}
 
 	// 5. Dry-run returns snapshotDigest, sourceCommit, and application:executables ack.

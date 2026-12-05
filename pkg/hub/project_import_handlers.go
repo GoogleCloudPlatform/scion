@@ -28,6 +28,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/appbinding"
@@ -369,7 +370,16 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 	var appInstall *appInstallOptions
 	if req.Application != nil && req.Application.Bind && bundle.Manifest.Application != nil && hasSourceIdx {
 		mountName := bundle.Manifest.Application.EffectiveMountName(bundle.Manifest.Metadata.Name)
-		if plan.Project != nil && appbinding.HasMountNameCollision(mountName, plan.Project.SharedDirs) {
+		// Effective shared dirs follow applyNewProjectDefaults: the Hub default
+		// applies only when the manifest declares none.
+		var effectiveSharedDirs []api.SharedDir
+		if plan.Project != nil {
+			effectiveSharedDirs = plan.Project.SharedDirs
+		}
+		if len(effectiveSharedDirs) == 0 {
+			effectiveSharedDirs = s.defaultProjectSharedDirs()
+		}
+		if appbinding.HasMountNameCollision(mountName, effectiveSharedDirs) {
 			writeError(w, http.StatusConflict, ErrCodeAppMountNameConflict,
 				"Application mountName \""+mountName+"\" collides with a project shared directory of the same name",
 				map[string]interface{}{"mountName": mountName})
