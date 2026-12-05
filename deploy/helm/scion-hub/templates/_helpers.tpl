@@ -3388,7 +3388,7 @@ disabledCategories are empty so default renders stay byte-identical.
 {{- if not (regexMatch "^https://[^\\s/?#@]+$" $piUrl) }}
 {{- fail (printf "hub.publicIngress.url is %s; it must be an https:// origin with no path, query, fragment, or userinfo (for example https://public.example.com)." (include "scion-hub.diagValue" $piUrl)) }}
 {{- end }}
-{{- $baseUrlHost := lower (regexReplaceAll "/.*$" (trimPrefix "https://" (include "scion-hub.baseUrl" .)) "") }}
+{{- $baseUrlHost := lower (regexReplaceAll "/.*$" (regexReplaceAll "(?i)^https?://" (include "scion-hub.baseUrl" .) "") "") }}
 {{- $piHost := lower (trimPrefix "https://" $piUrl) }}
 {{- if eq $piHost $baseUrlHost }}
 {{- fail (printf "hub.publicIngress.url (%s) must use a distinct host from hub.baseUrl (%s)." (include "scion-hub.diagValue" $piUrl) (include "scion-hub.diagValue" (include "scion-hub.baseUrl" .))) }}
