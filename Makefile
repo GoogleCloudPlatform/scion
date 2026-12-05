@@ -887,7 +887,8 @@ WEBCHAT_PKG_POSTGRES_TESTS := TestListTopicsByProjects_Postgres \
 	TestUpdateTopic_ConcurrentLockOrder_Postgres \
 	TestTopicReads_MalformedConversationID_Postgres \
 	TestPromoteDM_DoesNotWriteThreadID_Postgres \
-	TestTopicActiveCount_UppercaseArchivedSibling_Postgres
+	TestTopicActiveCount_UppercaseArchivedSibling_Postgres \
+	TestTopicConversationLookupInProject_OtherProjectNotFound
 
 test-webchat-pkg-postgres:
 	@if [ -z "$$SCION_TEST_POSTGRES_DSN" ]; then \
