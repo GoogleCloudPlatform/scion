@@ -1163,46 +1163,50 @@ func TestBuildPod_SharedDirs_NFSBackend_UsesNFSSubPaths(t *testing.T) {
 		t.Fatalf("buildPod failed: %v", err)
 	}
 
-	// NFS backend: shared dir volumes should use the SAME PVC as workspace
-	sd0Vol := findVolume(pod, "shared-dir-0")
-	sd1Vol := findVolume(pod, "shared-dir-1")
+	assertNoDuplicatePodClaims(t, pod)
 
-	if sd0Vol == nil || sd1Vol == nil {
-		t.Fatal("NFS backend: expected shared-dir-0 and shared-dir-1 volumes")
+	// NFS backend: shared dirs on the workspace PVC reuse the single "workspace" volume.
+	wsVol := findVolume(pod, "workspace")
+	if wsVol == nil || wsVol.PersistentVolumeClaim == nil {
+		t.Fatal("NFS backend: expected workspace PVC volume")
+	}
+	if wsVol.PersistentVolumeClaim.ClaimName != "scion-workspaces" {
+		t.Errorf("workspace claimName = %q, want %q", wsVol.PersistentVolumeClaim.ClaimName, "scion-workspaces")
+	}
+	if wsVol.PersistentVolumeClaim.ReadOnly {
+		t.Error("shared workspace PVC volume source should not be read-only")
+	}
+	if findVolume(pod, "shared-dir-0") != nil || findVolume(pod, "shared-dir-1") != nil {
+		t.Fatal("NFS backend: shared dirs on workspace claim must reuse workspace volume, not add duplicate PVC volumes")
 	}
 
-	// Both should reference the workspace NFS PVC
-	if sd0Vol.PersistentVolumeClaim.ClaimName != "scion-workspaces" {
-		t.Errorf("shared-dir-0 claimName = %q, want %q", sd0Vol.PersistentVolumeClaim.ClaimName, "scion-workspaces")
-	}
-	if sd1Vol.PersistentVolumeClaim.ClaimName != "scion-workspaces" {
-		t.Errorf("shared-dir-1 claimName = %q, want %q", sd1Vol.PersistentVolumeClaim.ClaimName, "scion-workspaces")
-	}
-
-	// Mounts should have NFS subPaths
-	sd0Mount := findVolumeMount(&pod.Spec.Containers[0], "shared-dir-0")
-	sd1Mount := findVolumeMount(&pod.Spec.Containers[0], "shared-dir-1")
+	// Mounts should reference "workspace" with NFS subPaths
+	sd0Mount := findVolumeMountByPath(&pod.Spec.Containers[0], "/scion-volumes/build-cache")
+	sd1Mount := findVolumeMountByPath(&pod.Spec.Containers[0], "/scion-volumes/logs")
 
 	if sd0Mount == nil || sd1Mount == nil {
 		t.Fatal("shared-dir mounts not found")
 	}
+	if sd0Mount.Name != "workspace" || sd1Mount.Name != "workspace" {
+		t.Errorf("shared-dir mount names = (%q, %q), want (workspace, workspace)", sd0Mount.Name, sd1Mount.Name)
+	}
 
 	wantSubPath0 := "projects/proj-123/shared-dirs/build-cache"
 	if sd0Mount.SubPath != wantSubPath0 {
-		t.Errorf("shared-dir-0 subPath = %q, want %q", sd0Mount.SubPath, wantSubPath0)
+		t.Errorf("build-cache subPath = %q, want %q", sd0Mount.SubPath, wantSubPath0)
 	}
 
 	wantSubPath1 := "projects/proj-123/shared-dirs/logs"
 	if sd1Mount.SubPath != wantSubPath1 {
-		t.Errorf("shared-dir-1 subPath = %q, want %q", sd1Mount.SubPath, wantSubPath1)
+		t.Errorf("logs subPath = %q, want %q", sd1Mount.SubPath, wantSubPath1)
 	}
 
-	// Verify readOnly flag propagates
+	// Verify readOnly flag propagates on the VolumeMount
 	if sd1Mount.ReadOnly != true {
-		t.Error("shared-dir-1 should be read-only")
+		t.Error("logs mount should be read-only")
 	}
 	if sd0Mount.ReadOnly != false {
-		t.Error("shared-dir-0 should not be read-only")
+		t.Error("build-cache mount should not be read-only")
 	}
 }
 
@@ -1236,24 +1240,28 @@ func TestBuildPod_NFSBackend_InitContainer_MountsSharedDirs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildPod failed: %v", err)
 	}
+	assertNoDuplicatePodClaims(t, pod)
 	if len(pod.Spec.InitContainers) != 1 {
 		t.Fatalf("expected 1 init container, got %d", len(pod.Spec.InitContainers))
 	}
 	ic := pod.Spec.InitContainers[0]
 
-	sd0 := findVolumeMount(&corev1.Container{VolumeMounts: ic.VolumeMounts}, "shared-dir-0")
-	sd1 := findVolumeMount(&corev1.Container{VolumeMounts: ic.VolumeMounts}, "shared-dir-1")
+	sd0 := findVolumeMountByPath(&corev1.Container{VolumeMounts: ic.VolumeMounts}, "/scion-volumes/scratchpad")
+	sd1 := findVolumeMountByPath(&corev1.Container{VolumeMounts: ic.VolumeMounts}, "/scion-volumes/logs")
 	if sd0 == nil || sd1 == nil {
 		t.Fatalf("init container missing shared-dir volume mounts, got %+v", ic.VolumeMounts)
 	}
+	if sd0.Name != "workspace" || sd1.Name != "workspace" {
+		t.Errorf("init shared-dir mount names = (%q, %q), want (workspace, workspace)", sd0.Name, sd1.Name)
+	}
 	if sd0.MountPath != "/scion-volumes/scratchpad" {
-		t.Errorf("shared-dir-0 init mountPath = %q, want /scion-volumes/scratchpad", sd0.MountPath)
+		t.Errorf("scratchpad init mountPath = %q, want /scion-volumes/scratchpad", sd0.MountPath)
 	}
 	if sd0.SubPath != "projects/proj-123/shared-dirs/scratchpad" {
-		t.Errorf("shared-dir-0 init subPath = %q, want projects/proj-123/shared-dirs/scratchpad", sd0.SubPath)
+		t.Errorf("scratchpad init subPath = %q, want projects/proj-123/shared-dirs/scratchpad", sd0.SubPath)
 	}
 	if sd1.MountPath != "/scion-volumes/logs" {
-		t.Errorf("shared-dir-1 init mountPath = %q, want /scion-volumes/logs", sd1.MountPath)
+		t.Errorf("logs init mountPath = %q, want /scion-volumes/logs", sd1.MountPath)
 	}
 
 	var sharedPaths string
@@ -1267,12 +1275,10 @@ func TestBuildPod_NFSBackend_InitContainer_MountsSharedDirs(t *testing.T) {
 	assert.Equal(t, "scratchpad=/scion-volumes/scratchpad,logs=/scion-volumes/logs", sharedPaths,
 		"SCION_SHARED_DIR_PATHS must list both shared-dir name=mountPath pairs")
 
-	// The volume names the init container's mounts reference must actually
-	// exist in pod.Spec.Volumes (created by the later, unrelated main-loop
-	// pass over config.SharedDirs) — a mount referencing a nonexistent
-	// volume is a broken pod spec the API server would reject.
-	if findVolume(pod, "shared-dir-0") == nil || findVolume(pod, "shared-dir-1") == nil {
-		t.Fatal("init container mounts reference volumes that don't exist in pod.Spec.Volumes")
+	// The volume name the init container's mounts reference must actually
+	// exist in pod.Spec.Volumes.
+	if findVolume(pod, "workspace") == nil {
+		t.Fatal("init container mounts reference workspace volume that does not exist in pod.Spec.Volumes")
 	}
 }
 
@@ -1309,26 +1315,33 @@ func TestBuildPod_NFSBackend_InitAndMainSharedDirMounts_MatchExactly(t *testing.
 	if err != nil {
 		t.Fatalf("buildPod failed: %v", err)
 	}
+	assertNoDuplicatePodClaims(t, pod)
 	if len(pod.Spec.InitContainers) != 1 {
 		t.Fatalf("expected 1 init container, got %d", len(pod.Spec.InitContainers))
 	}
 	ic := pod.Spec.InitContainers[0]
 
-	for i := range config.SharedDirs {
-		volName := fmt.Sprintf("shared-dir-%d", i)
-		initMount := findVolumeMount(&corev1.Container{VolumeMounts: ic.VolumeMounts}, volName)
-		mainMount := findVolumeMount(&pod.Spec.Containers[0], volName)
+	for _, sd := range config.SharedDirs {
+		target := fmt.Sprintf("/scion-volumes/%s", sd.Name)
+		if sd.InWorkspace {
+			target = fmt.Sprintf("/workspace/.scion-volumes/%s", sd.Name)
+		}
+		initMount := findVolumeMountByPath(&corev1.Container{VolumeMounts: ic.VolumeMounts}, target)
+		mainMount := findVolumeMountByPath(&pod.Spec.Containers[0], target)
 		if initMount == nil {
-			t.Fatalf("%s: no init-container mount found", volName)
+			t.Fatalf("%s: no init-container mount found at %s", sd.Name, target)
 		}
 		if mainMount == nil {
-			t.Fatalf("%s: no main-container mount found", volName)
+			t.Fatalf("%s: no main-container mount found at %s", sd.Name, target)
+		}
+		if initMount.Name != mainMount.Name {
+			t.Errorf("%s: init VolumeName = %q, main VolumeName = %q (drift)", sd.Name, initMount.Name, mainMount.Name)
 		}
 		if initMount.MountPath != mainMount.MountPath {
-			t.Errorf("%s: init MountPath = %q, main MountPath = %q (drift)", volName, initMount.MountPath, mainMount.MountPath)
+			t.Errorf("%s: init MountPath = %q, main MountPath = %q (drift)", sd.Name, initMount.MountPath, mainMount.MountPath)
 		}
 		if initMount.SubPath != mainMount.SubPath {
-			t.Errorf("%s: init SubPath = %q, main SubPath = %q (drift)", volName, initMount.SubPath, mainMount.SubPath)
+			t.Errorf("%s: init SubPath = %q, main SubPath = %q (drift)", sd.Name, initMount.SubPath, mainMount.SubPath)
 		}
 	}
 }

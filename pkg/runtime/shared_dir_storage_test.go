@@ -303,37 +303,37 @@ func TestBuildPod_SharedDirStorageNFS_PerDirDetails(t *testing.T) {
 
 	pod, err := rt.buildPod("default", cfg)
 	require.NoError(t, err)
+	assertNoDuplicatePodClaims(t, pod)
+
+	// Both shared dirs share the single PVC volume for scion-shared, with
+	// PersistentVolumeClaim.ReadOnly == false so ReadOnly is enforced per mount.
+	vol := findVolume(pod, "shared-dir-0")
+	require.NotNil(t, vol, "volume shared-dir-0 not found")
+	require.NotNil(t, vol.PersistentVolumeClaim)
+	assert.Equal(t, "scion-shared", vol.PersistentVolumeClaim.ClaimName)
+	assert.False(t, vol.PersistentVolumeClaim.ReadOnly, "shared claim PVC source must remain writable")
+	assert.Nil(t, findVolume(pod, "shared-dir-1"), "second shared dir on same claim must reuse shared-dir-0")
 
 	tests := []struct {
-		dirIndex     int
-		wantVolName  string
+		name         string
 		wantSubPath  string
 		wantMount    string
 		wantReadOnly bool
 	}{
-		{0, "shared-dir-0", "projects/pid-1/shared-dirs/scratchpad", "/scion-volumes/scratchpad", true},
-		{1, "shared-dir-1", "projects/pid-1/shared-dirs/b", "/workspace/.scion-volumes/b", false},
+		{"scratchpad", "projects/pid-1/shared-dirs/scratchpad", "/scion-volumes/scratchpad", true},
+		{"b", "projects/pid-1/shared-dirs/b", "/workspace/.scion-volumes/b", false},
 	}
 
 	for _, tc := range tests {
-		t.Run(tc.wantVolName, func(t *testing.T) {
-			vol := findVolume(pod, tc.wantVolName)
-			require.NotNil(t, vol, "volume %s not found", tc.wantVolName)
-			require.NotNil(t, vol.PersistentVolumeClaim)
-			assert.Equal(t, "scion-shared", vol.PersistentVolumeClaim.ClaimName)
-			assert.Equal(t, tc.wantReadOnly, vol.PersistentVolumeClaim.ReadOnly, "PVC source ReadOnly")
-
-			mount := findVolumeMount(&pod.Spec.Containers[0], tc.wantVolName)
-			require.NotNil(t, mount, "mount %s not found", tc.wantVolName)
+		t.Run(tc.name, func(t *testing.T) {
+			mount := findVolumeMountByPath(&pod.Spec.Containers[0], tc.wantMount)
+			require.NotNil(t, mount, "mount %s not found", tc.wantMount)
+			assert.Equal(t, "shared-dir-0", mount.Name)
 			assert.Equal(t, tc.wantSubPath, mount.SubPath)
 			assert.Equal(t, tc.wantMount, mount.MountPath)
 			assert.Equal(t, tc.wantReadOnly, mount.ReadOnly, "VolumeMount ReadOnly")
 		})
 	}
-
-	// Distinct volume names — a regression to a shared name would produce a
-	// pod the API server rejects for duplicate volume names.
-	assert.NotEqual(t, findVolume(pod, "shared-dir-0").Name, findVolume(pod, "shared-dir-1").Name)
 }
 
 // TestBuildCommonRunArgs_SharedDirStorageNFS_DoesNotAffectHostUID is part of

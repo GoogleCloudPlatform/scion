@@ -132,6 +132,7 @@ func checkNFSClaimPodGolden(t *testing.T, checkPod func(*testing.T, *corev1.Pod)
 				if err != nil {
 					t.Fatalf("buildPod: %v", err)
 				}
+				assertNoDuplicatePodClaims(t, pod)
 				if checkPod != nil {
 					checkPod(t, pod)
 				}

@@ -282,3 +282,49 @@ func sharedDirPodVolume(r *SharedDirRealization, i int, name string, readOnly bo
 	}
 	return corev1.Volume{Name: fmt.Sprintf("shared-dir-%d", i), VolumeSource: src}, realized.SubPath, nil
 }
+
+// ensurePodClaimVolume returns the name of the pod volume backed by claimName,
+// reusing an existing PVC volume in *volumes if one already references
+// claimName. Kubelet keys in-tree NFS volumes by <podUID>-<PV name>, so two
+// pod.Spec.Volumes entries for the same PVC hang pod startup; multiple mounts
+// of the same claim must share one Volume entry and specify SubPath and
+// ReadOnly on each VolumeMount. Because the claim volume can serve both
+// read-write and read-only mounts, PersistentVolumeClaim.ReadOnly is always
+// false on the shared volume source.
+func ensurePodClaimVolume(volumes *[]corev1.Volume, claimName, preferredName string) string {
+	for i := range *volumes {
+		pvc := (*volumes)[i].PersistentVolumeClaim
+		if pvc != nil && pvc.ClaimName == claimName {
+			pvc.ReadOnly = false
+			return (*volumes)[i].Name
+		}
+	}
+	*volumes = append(*volumes, corev1.Volume{
+		Name: preferredName,
+		VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+				ClaimName: claimName,
+				ReadOnly:  false,
+			},
+		},
+	})
+	return preferredName
+}
+
+// ensurePodInlineNFSVolume adds vol (an inline NFS volume) to *volumes unless
+// an existing inline NFS volume already mounts the same (Server, Path). When
+// reused, if either mount is read-write, NFSVolumeSource.ReadOnly is cleared
+// so read-only enforcement stays on each VolumeMount.
+func ensurePodInlineNFSVolume(volumes *[]corev1.Volume, vol corev1.Volume) string {
+	for i := range *volumes {
+		nfs := (*volumes)[i].NFS
+		if nfs != nil && nfs.Server == vol.NFS.Server && nfs.Path == vol.NFS.Path {
+			if !vol.NFS.ReadOnly {
+				nfs.ReadOnly = false
+			}
+			return (*volumes)[i].Name
+		}
+	}
+	*volumes = append(*volumes, vol)
+	return vol.Name
+}
