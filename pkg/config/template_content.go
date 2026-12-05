@@ -20,10 +20,8 @@ import (
 	"io/fs"
 	"path/filepath"
 	"strings"
-	"syscall"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/agenthome"
-	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 )
 
 // ErrTemplateContentRefused is wrapped by the errors of template content
@@ -50,26 +48,32 @@ func templateBelow(name, root, rel, scope string) *Template {
 	}
 }
 
-// OpenDir opens the template directory for reading or copying from, with
-// openDir's rules: every component from the trusted directory the template
-// was found from down is opened without following a symbolic link.
-func (t *Template) OpenDir() (*agenthome.Home, error) { return t.openDir() }
+// OpenScionDir opens the template directory as a confined *scionfs.Dir with
+// PolicyProjectReadOnly. Every component from the trusted directory the
+// template was found from down is opened without following a symbolic link.
+func (t *Template) OpenScionDir() (*scionfs.Dir, error) {
+	return t.openScionDir(MaxTemplateContentBytes)
+}
 
-// openDir opens the template directory for content reads. When the
-// Template records the trusted directory it was found from (templateBelow),
-// every component from there down is opened without following a link;
-// otherwise the template directory itself is opened without following a
-// link, below its parent. A missing directory satisfies
+// openScionDir opens the template directory via pkg/scionfs for content and
+// config reads. When the Template records the trusted directory it was found
+// from (templateBelow), every component from there down is opened without
+// following a link; otherwise the template directory itself is opened without
+// following a link, below its parent. A missing directory satisfies
 // errors.Is(err, fs.ErrNotExist).
-func (t *Template) openDir() (*agenthome.Home, error) {
+func (t *Template) openScionDir(maxBytes int64) (*scionfs.Dir, error) {
 	clean := filepath.Clean(t.Path)
 	if t.Path == "" || clean == "." || clean == string(filepath.Separator) {
 		return nil, fs.ErrNotExist
 	}
-	if t.root != "" && filepath.Join(t.root, t.rel) == clean {
-		return agenthome.OpenBelow(t.root, t.rel)
+	opts := scionfs.Options{
+		Policy:       scionfs.PolicyProjectReadOnly,
+		MaxReadBytes: maxBytes,
 	}
-	return agenthome.OpenBelow(filepath.Dir(clean), filepath.Base(clean))
+	if t.root != "" && filepath.Join(t.root, t.rel) == clean {
+		return scionfs.OpenBelow(t.root, filepath.ToSlash(t.rel), opts)
+	}
+	return scionfs.OpenBelow(filepath.Dir(clean), filepath.Base(clean), opts)
 }
 
 // isTemplateContentFileName reports whether value names a file inside the
@@ -87,17 +91,18 @@ func refusedContent(reason string) error {
 // classifyContentReadError maps an error (other than fs.ErrNotExist) from
 // opening the template directory or reading the content file to the
 // reported error.
-func classifyContentReadError(err error) error {
+func classifyContentReadError(err error, fromDir bool) error {
 	switch {
-	case errors.Is(err, agenthome.ErrLinkComponent):
-		return refusedContent("a directory on the path to the content file is a symbolic link; replace the link with the directory itself")
-	case errors.Is(err, agenthome.ErrNotDirectory):
-		return refusedContent("a component of the content file path is not a directory")
-	case errors.Is(err, syscall.ELOOP):
+	case errors.Is(err, scionfs.ErrSymlink):
+		if fromDir {
+			return refusedContent("a directory on the path to the content file is a symbolic link; replace the link with the directory itself")
+		}
 		return refusedContent("the content file is a symbolic link; replace it with the file itself")
-	case errors.Is(err, dirfd.ErrTooLarge):
+	case errors.Is(err, scionfs.ErrNotDirectory):
+		return refusedContent("a component of the content file path is not a directory")
+	case errors.Is(err, scionfs.ErrTooLarge):
 		return refusedContent("the content file is larger than 4 MiB")
-	case errors.Is(err, dirfd.ErrNotSingleLinkRegular):
+	case errors.Is(err, scionfs.ErrHardLinked), errors.Is(err, scionfs.ErrNotRegular):
 		return refusedContent("the content file is not a plain regular file (a symbolic link, hard link, directory or device); replace it with a regular file")
 	case errors.Is(err, fs.ErrPermission):
 		return refusedContent("the content file or its directory cannot be read (permission denied)")
@@ -110,20 +115,20 @@ func classifyContentReadError(err error) error {
 // exist (only fs.ErrNotExist counts as absent). value must already have
 // passed isTemplateContentFileName.
 func readTemplateContent(t *Template, value string) (data []byte, found bool, err error) {
-	home, err := t.openDir()
+	dir, err := t.openScionDir(MaxTemplateContentBytes)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, false, nil
 		}
-		return nil, false, classifyContentReadError(err)
+		return nil, false, classifyContentReadError(err, true)
 	}
-	defer func() { _ = home.Close() }()
-	data, err = home.ReadFile(filepath.ToSlash(value), MaxTemplateContentBytes)
+	defer func() { _ = dir.Close() }()
+	data, err = dir.ReadFile(filepath.ToSlash(value))
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, false, nil
 		}
-		return nil, false, classifyContentReadError(err)
+		return nil, false, classifyContentReadError(err, false)
 	}
 	return data, true, nil
 }
@@ -209,22 +214,22 @@ const maxAgentConfigBytes = 4 << 20
 // they are preferred (GetScionAgentConfigPath's order).
 var agentConfigFileNames = []string{"scion-agent.yaml", "scion-agent.yml", "scion-agent.json"}
 
-// readAgentConfigFile reads t's scion-agent config file through t.openDir,
+// readAgentConfigFile reads t's scion-agent config file through t.openScionDir,
 // without following a link. It returns the file's path (for messages) and
 // content, or "" and nil data when the directory or every config file is
 // missing. A file that exists but is refused is an error wrapping
 // ErrAgentConfigRefused; the next name is not tried.
 func (t *Template) readAgentConfigFile() (string, []byte, error) {
-	home, err := t.openDir()
+	dir, err := t.openScionDir(maxAgentConfigBytes)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return "", nil, nil
 		}
 		return "", nil, refusedAgentConfig(err)
 	}
-	defer func() { _ = home.Close() }()
+	defer func() { _ = dir.Close() }()
 	for _, name := range agentConfigFileNames {
-		data, err := home.ReadFile(name, maxAgentConfigBytes)
+		data, err := dir.ReadFile(name)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -242,15 +247,13 @@ func (t *Template) readAgentConfigFile() (string, []byte, error) {
 func refusedAgentConfig(err error) error {
 	reason := "the scion-agent config file cannot be read as a plain regular file inside its directory"
 	switch {
-	case errors.Is(err, agenthome.ErrLinkComponent):
-		reason = "a directory on the path to the scion-agent config file is a symbolic link"
-	case errors.Is(err, agenthome.ErrNotDirectory):
+	case errors.Is(err, scionfs.ErrSymlink):
+		reason = "the scion-agent config file or a directory on its path is a symbolic link; replace it with a real directory or regular file"
+	case errors.Is(err, scionfs.ErrNotDirectory):
 		reason = "a component of the scion-agent config file path is not a directory"
-	case errors.Is(err, syscall.ELOOP):
-		reason = "the scion-agent config file is a symbolic link; replace it with the file itself"
-	case errors.Is(err, dirfd.ErrTooLarge):
+	case errors.Is(err, scionfs.ErrTooLarge):
 		reason = "the scion-agent config file is larger than 4 MiB"
-	case errors.Is(err, dirfd.ErrNotSingleLinkRegular):
+	case errors.Is(err, scionfs.ErrHardLinked), errors.Is(err, scionfs.ErrNotRegular):
 		reason = "the scion-agent config file is not a plain regular file (a symbolic link, hard link, directory or device)"
 	case errors.Is(err, fs.ErrPermission):
 		reason = "the scion-agent config file or its directory cannot be read (permission denied)"

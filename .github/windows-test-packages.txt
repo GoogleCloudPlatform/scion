@@ -95,6 +95,7 @@
 ./pkg/plugin/grpcbroker
 ./pkg/plugin/refbroker
 ./pkg/runtime/substrate
+./pkg/scionfs
 ./pkg/sciontool/backoff
 ./pkg/sciontool/control
 ./pkg/sciontool/portforward

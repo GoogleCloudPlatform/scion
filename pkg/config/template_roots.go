@@ -20,7 +20,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/agenthome"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 )
 
 // ErrTemplateRefNotAllowed is wrapped by the error for a template reference
@@ -89,7 +89,7 @@ func templateRefNotAllowed(reason string) error {
 
 // hydratedTemplateDir returns the Template for dir, an absolute directory,
 // when it lies below a registered hydration root and is reached from that
-// root without following a symbolic link (agenthome.OpenBelow). Otherwise it
+// root without following a symbolic link (scionfs.OpenBelow). Otherwise it
 // returns an error wrapping ErrTemplateRefNotAllowed, or one satisfying
 // fs.ErrNotExist when dir is under a root but missing.
 func hydratedTemplateDir(dir string) (*Template, error) {
@@ -99,9 +99,9 @@ func hydratedTemplateDir(dir string) (*Template, error) {
 		if err != nil || rel == "." || !filepath.IsLocal(rel) {
 			continue
 		}
-		h, err := agenthome.OpenBelow(root, rel)
+		h, err := scionfs.OpenBelow(root, filepath.ToSlash(rel), scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
 		if err != nil {
-			if errors.Is(err, agenthome.ErrLinkComponent) || errors.Is(err, agenthome.ErrNotDirectory) {
+			if errors.Is(err, scionfs.ErrSymlink) || errors.Is(err, scionfs.ErrNotDirectory) || errors.Is(err, scionfs.ErrEscape) {
 				return nil, templateRefNotAllowed("a directory on the path to the hydrated template is a symbolic link or not a directory")
 			}
 			// Typed not-found with a display-safe Name (FriendlyTemplateName:
