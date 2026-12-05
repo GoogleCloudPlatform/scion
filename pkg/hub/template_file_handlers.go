@@ -129,11 +129,11 @@ func (s *Server) handleTemplateFiles(w http.ResponseWriter, r *http.Request, tem
 		if !s.authorizeTemplateReadRoute(w, r, template, filePath != "") {
 			return
 		}
-	} else if refuseAppManaged(w, template.ManagedBy) {
-		return
 	} else if !requireTemplateProfileWriter(w, r, template) {
 		return
 	} else if !s.authorize(w, r, templateResource(template), catalogWriteAction(permissions.ResourceTemplate, template.Scope, ActionUpdate)) {
+		return
+	} else if refuseAppManaged(w, template.ManagedBy) {
 		return
 	}
 

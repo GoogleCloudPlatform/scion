@@ -26,6 +26,10 @@ func TestVolumeAllowedReadOnly_AppSnapshotCache(t *testing.T) {
 	if err := os.MkdirAll(snapDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	snapDirHyphen := filepath.Join(globalDir, "cache", "apps", "snapshots", "sha256-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	if err := os.MkdirAll(snapDirHyphen, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	blobsDir := filepath.Join(globalDir, "cache", "apps", "blobs")
 	if err := os.MkdirAll(blobsDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -34,8 +38,14 @@ func TestVolumeAllowedReadOnly_AppSnapshotCache(t *testing.T) {
 	if VolumeAllowed(snapDir, globalDir) {
 		t.Fatal("VolumeAllowed (RW) must refuse cache/apps/snapshots/<digest>")
 	}
+	if VolumeAllowed(snapDirHyphen, globalDir) {
+		t.Fatal("VolumeAllowed (RW) must refuse cache/apps/snapshots/sha256-<hex>")
+	}
 	if !VolumeAllowedReadOnly(snapDir, globalDir) {
 		t.Fatal("VolumeAllowedReadOnly (RO) must admit cache/apps/snapshots/<digest>")
+	}
+	if !VolumeAllowedReadOnly(snapDirHyphen, globalDir) {
+		t.Fatal("VolumeAllowedReadOnly (RO) must admit cache/apps/snapshots/sha256-<hex>")
 	}
 	if VolumeAllowedReadOnly(blobsDir, globalDir) {
 		t.Fatal("VolumeAllowedReadOnly must refuse cache/apps/blobs")

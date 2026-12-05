@@ -737,15 +737,15 @@ func (s *Server) updateTemplateV2(w http.ResponseWriter, r *http.Request, id str
 		writeErrorFromErr(w, err, "")
 		return
 	}
-	if refuseAppManaged(w, existing.ManagedBy) {
-		return
-	}
 
 	if !requireTemplateProfileWriter(w, r, existing) {
 		return
 	}
 	// SECURITY-GATE: authorize update access to this specific template.
 	if !s.authorize(w, r, templateResource(existing), catalogWriteAction(permissions.ResourceTemplate, existing.Scope, ActionUpdate)) {
+		return
+	}
+	if refuseAppManaged(w, existing.ManagedBy) {
 		return
 	}
 
@@ -795,15 +795,15 @@ func (s *Server) patchTemplateV2(w http.ResponseWriter, r *http.Request, id stri
 		writeErrorFromErr(w, err, "")
 		return
 	}
-	if refuseAppManaged(w, existing.ManagedBy) {
-		return
-	}
 
 	if !requireTemplateProfileWriter(w, r, existing) {
 		return
 	}
 	// SECURITY-GATE: authorize update access to this specific template.
 	if !s.authorize(w, r, templateResource(existing), catalogWriteAction(permissions.ResourceTemplate, existing.Scope, ActionUpdate)) {
+		return
+	}
+	if refuseAppManaged(w, existing.ManagedBy) {
 		return
 	}
 
@@ -839,9 +839,6 @@ func (s *Server) deleteTemplateV2(w http.ResponseWriter, r *http.Request, id str
 	existing, err := s.store.GetTemplate(ctx, id)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
-		return
-	}
-	if refuseAppManaged(w, existing.ManagedBy) {
 		return
 	}
 
@@ -904,6 +901,9 @@ func (s *Server) deleteTemplateV2(w http.ResponseWriter, r *http.Request, id str
 			return
 		}
 	}
+	if refuseAppManaged(w, existing.ManagedBy) {
+		return
+	}
 
 	// If deleteFiles is true and we have storage, delete the files
 	if deleteFiles && existing.StoragePath != "" {
@@ -937,9 +937,6 @@ func (s *Server) handleTemplateUpload(w http.ResponseWriter, r *http.Request, id
 		writeStoreErr(w, err, "Template")
 		return
 	}
-	if refuseAppManaged(w, template.ManagedBy) {
-		return
-	}
 
 	if !requireTemplateProfileWriter(w, r, template) {
 		return
@@ -947,6 +944,9 @@ func (s *Server) handleTemplateUpload(w http.ResponseWriter, r *http.Request, id
 
 	// SECURITY-GATE: authorize update access to this template (upload mutates content).
 	if !s.authorize(w, r, templateResource(template), catalogWriteAction(permissions.ResourceTemplate, template.Scope, ActionUpdate)) {
+		return
+	}
+	if refuseAppManaged(w, template.ManagedBy) {
 		return
 	}
 	if agentIdent := GetAgentIdentityFromContext(ctx); agentIdent != nil {
@@ -1017,9 +1017,6 @@ func (s *Server) handleTemplateFinalize(w http.ResponseWriter, r *http.Request, 
 		writeStoreErr(w, err, "Template")
 		return
 	}
-	if refuseAppManaged(w, template.ManagedBy) {
-		return
-	}
 
 	if !requireTemplateProfileWriter(w, r, template) {
 		return
@@ -1027,6 +1024,9 @@ func (s *Server) handleTemplateFinalize(w http.ResponseWriter, r *http.Request, 
 
 	// SECURITY-GATE: authorize update access to this template (finalize mutates state).
 	if !s.authorize(w, r, templateResource(template), catalogWriteAction(permissions.ResourceTemplate, template.Scope, ActionUpdate)) {
+		return
+	}
+	if refuseAppManaged(w, template.ManagedBy) {
 		return
 	}
 

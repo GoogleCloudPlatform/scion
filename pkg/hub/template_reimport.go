@@ -162,9 +162,6 @@ func (s *Server) handleTemplateReimport(w http.ResponseWriter, r *http.Request, 
 		writeStoreErr(w, err, "Template")
 		return
 	}
-	if refuseAppManaged(w, tmpl.ManagedBy) {
-		return
-	}
 	if !s.authorizeRead(w, r, templateResource(tmpl), "Template") {
 		return
 	}
@@ -210,6 +207,9 @@ func (s *Server) handleTemplateReimport(w http.ResponseWriter, r *http.Request, 
 		}
 	default:
 		writeError(w, http.StatusForbidden, ErrCodeForbidden, "Reimport is not supported for this resource scope", nil)
+		return
+	}
+	if refuseAppManaged(w, tmpl.ManagedBy) {
 		return
 	}
 

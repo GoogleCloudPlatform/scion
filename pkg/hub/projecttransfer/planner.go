@@ -139,7 +139,11 @@ type PlanItem struct {
 // PlannedTemplate is one template to be created by the import executor.
 type PlannedTemplate struct {
 	Entry projectbundle.TemplateEntry `json:"entry"`
-	Files []projectbundle.FileEntry   `json:"files"`
+	// OriginalSlug records the manifest's original template slug when a
+	// rename resolution changed Entry.Slug so app upgrades can still match
+	// the renamed row by its application slug.
+	OriginalSlug string                    `json:"originalSlug,omitempty"`
+	Files        []projectbundle.FileEntry `json:"files"`
 	// FileOverrides holds rewritten file bytes keyed by bundle-relative path
 	// (e.g. scion-agent.yaml rewritten after a bundled harness config rename).
 	FileOverrides map[string][]byte `json:"-"`
@@ -403,6 +407,9 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 		pt := PlannedTemplate{
 			Entry: resolvedEntry,
 			Files: tFiles,
+		}
+		if resolvedEntry.Slug != tmpl.Slug {
+			pt.OriginalSlug = tmpl.Slug
 		}
 		plan.Templates = append(plan.Templates, pt)
 

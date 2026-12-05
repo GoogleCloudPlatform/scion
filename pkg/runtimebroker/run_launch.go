@@ -607,6 +607,17 @@ func (s *Server) failLaunch(ctx context.Context, sender *launchSender, rec *laun
 	if postCompleted && !startAttempted {
 		return
 	}
+	if !postCompleted {
+		if lc.req.ID != "" {
+			s.releaseAppSnapshotLease(lc.req.ID)
+		}
+		if lc.key.Slug != "" && lc.key.Slug != lc.req.ID {
+			s.releaseAppSnapshotLease(lc.key.Slug)
+		}
+		if lc.opts.Name != "" && lc.opts.Name != lc.key.Slug && lc.opts.Name != lc.req.ID {
+			s.releaseAppSnapshotLease(lc.opts.Name)
+		}
+	}
 
 	// The terminal's own context: retries continue past ctx' (which may
 	// already be expired, e.g. the launch-timeout case) until deadline +

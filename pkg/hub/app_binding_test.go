@@ -20,14 +20,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/projecttransfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -310,4 +314,482 @@ func TestProjectApp_DispatchCapabilityAndReResolve(t *testing.T) {
 		t.Fatalf("AppliedConfig.AppDigest = %+v, want %s", gotAgent.AppliedConfig, digest1)
 	}
 	_ = srv
+}
+
+func TestProjectApp_AuthzBeforeAppManaged(t *testing.T) {
+	srv, st := testServer(t)
+	ctx := context.Background()
+	enableAppsExperiments(t, srv)
+
+	proj := &store.Project{
+		ID:      api.NewUUID(),
+		Name:    "authz-app-proj",
+		Slug:    "authz-app-proj",
+		OwnerID: DevUserID,
+	}
+	if err := st.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	if _, err := st.CreateProjectAppBinding(ctx, &store.ProjectAppBinding{
+		ProjectID:  proj.ID,
+		SourceKind: store.AppSourceKindSCM,
+		SourceURL:  "https://github.com/org/demo",
+		Commit:     "deadbeef",
+		Digest:     "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+		Name:       "demo-app",
+		MountName:  "demo-app",
+		PathOnPATH: true,
+		ApplyState: store.AppApplyStateOK,
+	}); err != nil {
+		t.Fatalf("CreateProjectAppBinding: %v", err)
+	}
+
+	appTmpl := &store.Template{
+		ID:          api.NewUUID(),
+		Name:        "app-worker",
+		Slug:        "app-worker",
+		Harness:     "claude",
+		Scope:       store.TemplateScopeProject,
+		ScopeID:     proj.ID,
+		ProjectID:   proj.ID,
+		Status:      store.TemplateStatusActive,
+		Layout:      store.TemplateLayoutBlobs,
+		StoragePath: "templates/groves/" + proj.ID + "/app-worker",
+		ManagedBy:   store.ManagedByApp,
+		CreatedBy:   DevUserID,
+	}
+	if err := st.CreateTemplate(ctx, appTmpl); err != nil {
+		t.Fatalf("CreateTemplate: %v", err)
+	}
+
+	// Create a non-member user with no project roles.
+	outsider := &store.User{
+		ID:          api.NewUUID(),
+		Email:       "outsider@example.com",
+		DisplayName: "Outsider",
+		Role:        "member",
+		Status:      "active",
+	}
+	if err := st.CreateUser(ctx, outsider); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	outsiderToken, _, _, err := srv.userTokenService.GenerateTokenPair(outsider.ID, outsider.Email, outsider.DisplayName, outsider.Role, ClientTypeAPI)
+	if err != nil {
+		t.Fatalf("GenerateTokenPair: %v", err)
+	}
+
+	// Create an agent token for a different project (no permission on proj).
+	agentToken, _, err := srv.agentTokenService.SignAgentToken(AgentTokenGrant{
+		AgentID:   api.NewUUID(),
+		ProjectID: api.NewUUID(),
+		Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate},
+	}, "")
+	if err != nil {
+		t.Fatalf("SignAgentToken: %v", err)
+	}
+
+	cases := []struct {
+		name   string
+		method string
+		path   string
+		body   any
+	}{
+		{"PUT template", http.MethodPut, "/api/v1/templates/" + appTmpl.ID, map[string]any{"name": "app-worker"}},
+		{"PATCH template", http.MethodPatch, "/api/v1/templates/" + appTmpl.ID, map[string]any{"description": "edited"}},
+		{"DELETE template", http.MethodDelete, "/api/v1/templates/" + appTmpl.ID, nil},
+		{"POST upload", http.MethodPost, "/api/v1/templates/" + appTmpl.ID + "/upload", map[string]any{"files": []any{}}},
+		{"POST finalize", http.MethodPost, "/api/v1/templates/" + appTmpl.ID + "/finalize", map[string]any{}},
+		{"POST reimport", http.MethodPost, "/api/v1/templates/" + appTmpl.ID + "/reimport", nil},
+		{"PUT file", http.MethodPut, "/api/v1/templates/" + appTmpl.ID + "/files/scion-agent.yaml", map[string]any{"content": "harness: claude\n"}},
+		{"DELETE file", http.MethodDelete, "/api/v1/templates/" + appTmpl.ID + "/files/scion-agent.yaml", nil},
+		{"POST set-template", http.MethodPost, "/api/v1/projects/" + proj.ID + "/set-template", map[string]any{"isTemplate": true}},
+	}
+
+	sendAs := func(token, method, path string, body any) *httptest.ResponseRecorder {
+		var rdr *bytes.Reader
+		if body != nil {
+			raw, _ := json.Marshal(body)
+			rdr = bytes.NewReader(raw)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, rdr)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	for _, tc := range cases {
+		t.Run("outsider/"+tc.name, func(t *testing.T) {
+			rec := sendAs(outsiderToken, tc.method, tc.path, tc.body)
+			if rec.Code != http.StatusForbidden && rec.Code != http.StatusNotFound {
+				t.Fatalf("outsider %s %s = %d (%s), want 403 or 404 (must not leak 409 app_managed)", tc.method, tc.path, rec.Code, rec.Body.String())
+			}
+		})
+		t.Run("agent/"+tc.name, func(t *testing.T) {
+			rec := sendAs(agentToken, tc.method, tc.path, tc.body)
+			if rec.Code != http.StatusForbidden && rec.Code != http.StatusNotFound {
+				t.Fatalf("agent %s %s = %d (%s), want 403 or 404 (must not leak 409 app_managed)", tc.method, tc.path, rec.Code, rec.Body.String())
+			}
+		})
+		t.Run("owner/"+tc.name, func(t *testing.T) {
+			rec := doRequest(t, srv, tc.method, tc.path, tc.body)
+			if rec.Code != http.StatusConflict || !bytes.Contains(rec.Body.Bytes(), []byte(ErrCodeAppManaged)) {
+				t.Fatalf("owner %s %s = %d (%s), want 409 %s", tc.method, tc.path, rec.Code, rec.Body.String(), ErrCodeAppManaged)
+			}
+		})
+	}
+}
+
+func TestProjectApp_RenamedTemplateRecordsAppSlug(t *testing.T) {
+	srv, st := testServer(t)
+	ctx := context.Background()
+	stor, err := storage.NewLocal(storage.Config{LocalPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	srv.SetStorage(stor)
+	enableAppsExperiments(t, srv)
+
+	srcDir := t.TempDir()
+	mustWrite := func(rel, content string, mode os.FileMode) {
+		t.Helper()
+		full := filepath.Join(srcDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite("scion-project.yaml", `apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: rename-app
+  version: 0.1.0
+application:
+  mountName: rename-app
+templates:
+  - slug: worker
+    path: templates/worker
+`, 0o644)
+	mustWrite("templates/worker/scion-agent.yaml", "harness: claude\n", 0o644)
+
+	bundle, idx, err := projectbundle.ReadSourceDir(srcDir, projectbundle.DefaultSourceLimits())
+	if err != nil {
+		t.Fatalf("ReadSourceDir: %v", err)
+	}
+	defer func() { _ = bundle.Close() }()
+
+	req := projecttransfer.ImportRequest{
+		Slug:        "rename-app-proj",
+		Application: &projecttransfer.ApplicationImportOptions{Bind: true},
+		Resolutions: map[string]string{"template/worker": "rename:custom-worker"},
+	}
+	plan, err := projecttransfer.Plan(bundle, req, srv.buildImportTargetFacts(ctx))
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if len(plan.Templates) != 1 || plan.Templates[0].Entry.Slug != "custom-worker" || plan.Templates[0].OriginalSlug != "worker" {
+		t.Fatalf("unexpected planned template: %+v", plan.Templates)
+	}
+
+	snapRes, err := srv.appBindingService().BuildSnapshot(ctx, bundle, idx, "https://github.com/org/rename-app", "cafebabe")
+	if err != nil {
+		t.Fatalf("BuildSnapshot: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.executeProjectImport(ctx, rec, DevUserID, bundle, plan, req, nil, "https://github.com/org/rename-app@cafebabe", "cafebabe", &appInstallOptions{
+		ManagedBy:    store.ManagedByApp,
+		Snapshot:     snapRes,
+		SourceURL:    "https://github.com/org/rename-app",
+		SourceCommit: "cafebabe",
+		MountName:    "rename-app",
+		PathOnPATH:   true,
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("executeProjectImport = %d (%s), want 201", rec.Code, rec.Body.String())
+	}
+	var resp ProjectImportResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	tmpl, err := st.GetTemplateBySlug(ctx, "custom-worker", store.TemplateScopeProject, resp.Project.ID)
+	if err != nil {
+		t.Fatalf("GetTemplateBySlug: %v", err)
+	}
+	if tmpl.Slug != "custom-worker" || tmpl.AppSlug != "worker" || tmpl.ManagedBy != store.ManagedByApp {
+		t.Fatalf("template Slug=%q AppSlug=%q ManagedBy=%q, want custom-worker/worker/app", tmpl.Slug, tmpl.AppSlug, tmpl.ManagedBy)
+	}
+}
+
+func TestProjectApp_ImportEndpointE2E(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	srv, st := testServer(t)
+	ctx := context.Background()
+	stor, err := storage.NewLocal(storage.Config{LocalPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	srv.SetStorage(stor)
+
+	const commitSHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const appSourceURL = "https://github.com/acme/apps/tree/v0.1.0/hello-app"
+
+	appFiles := map[string][]byte{
+		"hello-app/scion-project.yaml": []byte(`apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: hello-app
+  version: 0.1.0
+application:
+  mountName: hello-app
+templates:
+  - slug: app-worker
+    path: templates/app-worker
+`),
+		"hello-app/templates/app-worker/scion-agent.yaml": []byte("harness: claude\n"),
+		"hello-app/bin/hello":                             []byte("#!/bin/sh\necho hello\n"),
+	}
+	collidingFiles := map[string][]byte{
+		"collide-app/scion-project.yaml": []byte(`apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: collide-app
+  version: 0.1.0
+application:
+  mountName: shared-data
+project:
+  sharedDirs:
+    - name: shared-data
+`),
+	}
+
+	// Serve a minimal GitHub API fake (git/ref, git/trees, and raw contents).
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		switch {
+		case strings.Contains(p, "/git/ref/"):
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"object": map[string]any{"sha": commitSHA, "type": "commit"},
+			})
+		case strings.Contains(p, "/git/trees/"):
+			all := make([]map[string]any, 0, len(appFiles)+len(collidingFiles))
+			for _, m := range []map[string][]byte{appFiles, collidingFiles} {
+				for k, v := range m {
+					mode := "100644"
+					if strings.Contains(k, "/bin/") {
+						mode = "100755"
+					}
+					all = append(all, map[string]any{
+						"path": k,
+						"mode": mode,
+						"type": "blob",
+						"size": len(v),
+						"sha":  "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+					})
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sha":       "cccccccccccccccccccccccccccccccccccccccc",
+				"truncated": false,
+				"tree":      all,
+			})
+		default:
+			for _, m := range []map[string][]byte{appFiles, collidingFiles} {
+				for k, v := range m {
+					if strings.HasSuffix(p, "/"+k) {
+						w.WriteHeader(http.StatusOK)
+						_, _ = w.Write(v)
+						return
+					}
+				}
+			}
+			http.NotFound(w, r)
+		}
+	}))
+	defer ghSrv.Close()
+
+	ep := githubfetch.Endpoint{APIBase: ghSrv.URL, RawBase: ghSrv.URL, WebHost: ghSrv.URL, Codeload: ghSrv.URL}
+	srv.templateGitHubClient = githubfetch.New(githubfetch.Options{
+		Endpoint:   ep,
+		Doer:       &appTestGHDoer{client: ghSrv.Client()},
+		Cooldown:   githubfetch.NewCooldown(nil),
+		MaxRetries: 0,
+	})
+
+	// 1. project.template_bundles on, project.applications off -> 404.
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.ProjectTemplateBundles: true,
+		experiments.ProjectApplications:    false,
+	})
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/import", projecttransfer.ImportRequest{
+		DryRun:      true,
+		SourceURL:   appSourceURL,
+		Application: &projecttransfer.ApplicationImportOptions{Bind: true},
+	})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("experiment off POST /projects/import = %d (%s), want 404", rec.Code, rec.Body.String())
+	}
+
+	// Enable both experiments.
+	enableAppsExperiments(t, srv)
+
+	// 2. Agent identity -> 403.
+	agentToken, _, err := srv.agentTokenService.SignAgentToken(AgentTokenGrant{
+		AgentID:   api.NewUUID(),
+		ProjectID: api.NewUUID(),
+		Scopes:    []AgentTokenScope{ScopeAgentCreate},
+	}, "")
+	if err != nil {
+		t.Fatalf("SignAgentToken: %v", err)
+	}
+	agentBody, _ := json.Marshal(projecttransfer.ImportRequest{
+		DryRun:      true,
+		SourceURL:   appSourceURL,
+		Application: &projecttransfer.ApplicationImportOptions{Bind: true},
+	})
+	agentReq := httptest.NewRequest(http.MethodPost, "/api/v1/projects/import", bytes.NewReader(agentBody))
+	agentReq.Header.Set("Content-Type", "application/json")
+	agentReq.Header.Set("Authorization", "Bearer "+agentToken)
+	agentRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(agentRec, agentReq)
+	if agentRec.Code != http.StatusForbidden {
+		t.Fatalf("agent POST /projects/import = %d (%s), want 403", agentRec.Code, agentRec.Body.String())
+	}
+
+	// 3. Multipart .tgz with application.bind -> 422 app_source_unpinnable.
+	var tgzBuf bytes.Buffer
+	_, err = projectbundle.Write(&tgzBuf, &projectbundle.Manifest{
+		APIVersion: projectbundle.APIVersionV1Alpha1,
+		Kind:       projectbundle.KindProjectTemplateBundle,
+		Metadata:   projectbundle.Metadata{Name: "up-app", Version: "0.1.0"},
+	}, nil, projectbundle.WorkstationLimits())
+	if err != nil {
+		t.Fatalf("projectbundle.Write: %v", err)
+	}
+	var mpBody bytes.Buffer
+	mw := multipart.NewWriter(&mpBody)
+	reqPart, _ := mw.CreateFormField("request")
+	_ = json.NewEncoder(reqPart).Encode(projecttransfer.ImportRequest{
+		DryRun:      true,
+		Application: &projecttransfer.ApplicationImportOptions{Bind: true},
+	})
+	bundlePart, _ := mw.CreateFormFile("bundle", "app.scion-project.tgz")
+	_, _ = bundlePart.Write(tgzBuf.Bytes())
+	_ = mw.Close()
+	mpReq := httptest.NewRequest(http.MethodPost, "/api/v1/projects/import", &mpBody)
+	mpReq.Header.Set("Content-Type", mw.FormDataContentType())
+	mpReq.Header.Set("Authorization", "Bearer "+testDevToken)
+	mpRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(mpRec, mpReq)
+	if mpRec.Code != http.StatusUnprocessableEntity || !bytes.Contains(mpRec.Body.Bytes(), []byte(ErrCodeAppSourceUnpinnable)) {
+		t.Fatalf("multipart bind = %d (%s), want 422 %s", mpRec.Code, mpRec.Body.String(), ErrCodeAppSourceUnpinnable)
+	}
+
+	// 4. Colliding sharedDirs / mountName -> 409 app_mount_name_conflict.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/import", projecttransfer.ImportRequest{
+		DryRun:      true,
+		SourceURL:   "https://github.com/acme/apps/tree/v0.1.0/collide-app",
+		Application: &projecttransfer.ApplicationImportOptions{Bind: true},
+	})
+	if rec.Code != http.StatusConflict || !bytes.Contains(rec.Body.Bytes(), []byte(ErrCodeAppMountNameConflict)) {
+		t.Fatalf("colliding sharedDir dry-run = %d (%s), want 409 %s", rec.Code, rec.Body.String(), ErrCodeAppMountNameConflict)
+	}
+
+	// 5. Dry-run returns snapshotDigest, sourceCommit, and application:executables ack.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/import", projecttransfer.ImportRequest{
+		DryRun:      true,
+		SourceURL:   appSourceURL,
+		Application: &projecttransfer.ApplicationImportOptions{Bind: true},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("dry-run POST /projects/import = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	var plan projecttransfer.ImportPlan
+	if err := json.Unmarshal(rec.Body.Bytes(), &plan); err != nil {
+		t.Fatalf("decode plan: %v", err)
+	}
+	if plan.SnapshotDigest == "" || plan.SourceCommit != commitSHA {
+		t.Fatalf("unexpected plan digest/commit: snapshotDigest=%q sourceCommit=%q", plan.SnapshotDigest, plan.SourceCommit)
+	}
+	hasExecAck := false
+	for _, ack := range plan.Acknowledgements {
+		if ack.ItemID == "application:executables" {
+			hasExecAck = true
+		}
+	}
+	if !hasExecAck {
+		t.Fatalf("expected application:executables acknowledgement in plan: %+v", plan.Acknowledgements)
+	}
+
+	// Confirm without acknowledgeExecutableContent -> 422.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/import", projecttransfer.ImportRequest{
+		SourceURL:            appSourceURL,
+		Slug:                 "installed-hello-app",
+		ExpectedDigest:       plan.SnapshotDigest,
+		ExpectedSourceCommit: commitSHA,
+		Application:          &projecttransfer.ApplicationImportOptions{Bind: true},
+	})
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("missing ack POST /projects/import = %d (%s), want 422", rec.Code, rec.Body.String())
+	}
+
+	// Confirm with acknowledgeExecutableContent -> 201 with appBinding and app-managed template.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/import", projecttransfer.ImportRequest{
+		SourceURL:                    appSourceURL,
+		Slug:                         "installed-hello-app",
+		ExpectedDigest:               plan.SnapshotDigest,
+		ExpectedSourceCommit:         commitSHA,
+		AcknowledgeExecutableContent: true,
+		Application:                  &projecttransfer.ApplicationImportOptions{Bind: true},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("confirmed POST /projects/import = %d (%s), want 201", rec.Code, rec.Body.String())
+	}
+	var importResp ProjectImportResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &importResp); err != nil {
+		t.Fatalf("decode import response: %v", err)
+	}
+	if importResp.AppBinding == nil || importResp.AppBinding.Digest != plan.SnapshotDigest || importResp.AppBinding.Commit != commitSHA {
+		t.Fatalf("unexpected AppBinding: %+v", importResp.AppBinding)
+	}
+	tmpl, err := st.GetTemplateBySlug(ctx, "app-worker", store.TemplateScopeProject, importResp.Project.ID)
+	if err != nil {
+		t.Fatalf("GetTemplateBySlug: %v", err)
+	}
+	if tmpl.ManagedBy != store.ManagedByApp {
+		t.Fatalf("imported template ManagedBy = %q, want %q", tmpl.ManagedBy, store.ManagedByApp)
+	}
+}
+
+type appTestGHDoer struct {
+	client *http.Client
+}
+
+func (d *appTestGHDoer) Open(ctx context.Context, r githubfetch.Request) (*githubfetch.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.URL, nil)
+	if err != nil {
+		return nil, err
+	}
+	if r.Authorization != "" {
+		req.Header.Set("Authorization", r.Authorization)
+	}
+	for k, vals := range r.Header {
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
+	}
+	resp, err := d.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	return &githubfetch.Response{Status: resp.StatusCode, Header: resp.Header, Body: resp.Body}, nil
 }

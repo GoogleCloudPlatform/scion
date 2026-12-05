@@ -299,7 +299,13 @@ type prehydratedBundle struct {
 //
 // The caller may further customize the returned startContext before calling
 // mgr.Start or mgr.Provision.
-func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (*startContext, error) {
+func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (_ *startContext, retErr error) {
+	var appLeaseOwner string
+	defer func() {
+		if retErr != nil && appLeaseOwner != "" {
+			s.releaseAppSnapshotLease(appLeaseOwner)
+		}
+	}()
 	// The caller must name its operation explicitly: resolveEffectiveHubEndpoint's
 	// ranking depends on it, and there is no safe default to infer from
 	// request shape. Checked first, before any directory or file side effect.
@@ -1223,6 +1229,7 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 		}
 		opts.AppSnapshot = in.AppSnapshot
 		opts.AppSnapshotHostDir = snapHostDir
+		appLeaseOwner = leaseOwner
 	}
 
 	if len(extraHosts) > 0 {

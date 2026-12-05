@@ -374,6 +374,13 @@ func (c *Cache) ReleaseLease(digest, agentID string) error {
 
 // ReleaseAgent drops all snapshot leases held by agentID (called on stop/delete).
 func (c *Cache) ReleaseAgent(agentID string) error {
+	return c.ReleaseOtherLeases(agentID, "")
+}
+
+// ReleaseOtherLeases drops all snapshot leases held by agentID except for
+// keepDigest (when non-empty). Used on restart/re-hydrate so an agent switching
+// to a new snapshot digest releases its prior snapshot lease.
+func (c *Cache) ReleaseOtherLeases(agentID, keepDigest string) error {
 	if strings.TrimSpace(agentID) == "" {
 		return nil
 	}
@@ -388,9 +395,13 @@ func (c *Cache) ReleaseAgent(agentID string) error {
 		}
 		return err
 	}
+	keepDir := ""
+	if keepDigest != "" {
+		keepDir = digestDirName(keepDigest)
+	}
 	leaf := sanitizeLeaseID(agentID)
 	for _, e := range entries {
-		if !e.IsDir() {
+		if !e.IsDir() || (keepDir != "" && e.Name() == keepDir) {
 			continue
 		}
 		_ = os.Remove(filepath.Join(leasesRoot, e.Name(), leaf))

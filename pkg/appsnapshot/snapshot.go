@@ -23,6 +23,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -322,7 +323,11 @@ func BuildAndStore(ctx context.Context, stor storage.Storage, hubID string, bund
 
 		// Sniff first 4 bytes for ELF/Mach-O detection.
 		var hdr [4]byte
-		hdrN, _ := io.ReadFull(f, hdr[:])
+		hdrN, hdrErr := io.ReadFull(f, hdr[:])
+		if hdrErr != nil && !errors.Is(hdrErr, io.EOF) && !errors.Is(hdrErr, io.ErrUnexpectedEOF) {
+			_ = f.Close()
+			return nil, fmt.Errorf("sniff header of snapshot entry %q: %w", entry.Path, hdrErr)
+		}
 		if IsBinaryHeader(hdr[:hdrN]) {
 			binaryPaths = append(binaryPaths, entry.Path)
 		}

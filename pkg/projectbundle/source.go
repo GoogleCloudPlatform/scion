@@ -378,6 +378,10 @@ func decodeSourceManifest(data []byte, l Limits, root *os.Root) (*Manifest, erro
 	for i := range m.Skills {
 		sk := &m.Skills[i]
 		if len(sk.Versions) == 0 {
+			if !isValidSlug(sk.Slug) {
+				return nil, newError(ErrCodeInvalidBundle, ManifestFilename,
+					fmt.Sprintf("skill slug %q is invalid", sk.Slug), nil)
+			}
 			ver, err := resolveSourceSkillVersion(root, sk.Slug, m.Metadata.Version, l.MaxSkillFileBytes)
 			if err != nil {
 				return nil, err

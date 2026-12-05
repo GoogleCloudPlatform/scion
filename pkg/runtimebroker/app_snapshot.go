@@ -71,6 +71,9 @@ func (s *Server) hydrateAppSnapshot(ctx context.Context, appSnap *api.AppSnapsho
 	if err != nil {
 		return "", fmt.Errorf("hydrate app snapshot %s: %w", appSnap.Digest, err)
 	}
+	if relErr := cache.ReleaseOtherLeases(agentID, appSnap.Digest); relErr != nil {
+		slog.Warn("failed to release prior app snapshot leases", "agent_id", agentID, "digest", appSnap.Digest, "error", relErr)
+	}
 	return snapDir, nil
 }
 

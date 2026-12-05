@@ -630,6 +630,9 @@ func (s *Server) importProjectTemplates(
 			Layout:      store.TemplateLayoutBlobs,
 			ManagedBy:   managedBy,
 		}
+		if managedBy == store.ManagedByApp && pt.OriginalSlug != "" {
+			newTmpl.AppSlug = pt.OriginalSlug
+		}
 		storagePath := s.templateBlobStoragePath(newTmpl)
 		newTmpl.StoragePath = storagePath
 		newTmpl.StorageBucket = stor.Bucket()

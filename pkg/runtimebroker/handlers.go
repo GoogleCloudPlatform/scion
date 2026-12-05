@@ -484,7 +484,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 			GitHubTokenInstallationOnly: true,
 			// Broker-side GH_* credential lookup for PAT-resolved Hub gh:// skills (ptone/scion#9549).
 			HubGHCredentialRef: true,
-			AppSnapshots:       true,
+			AppSnapshots:       appSnapshotsSupported(rt),
 			// Project SSH key delivery over dispatch without host SSH fallback (ptone/scion#1421).
 			GitSSHKey: true,
 			// Broker-direct multi-provider SCM skill resolution (ptone/scion#1421).

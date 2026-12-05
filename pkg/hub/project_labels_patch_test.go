@@ -847,7 +847,7 @@ func TestExecuteProjectImport_RejectsInvalidDefaultBranch(t *testing.T) {
 			}
 			srv.executeProjectImport(ctx, rec, "user-import-test", nil, plan, projecttransfer.ImportRequest{
 				Slug: "import-bad-branch-" + api.NewShortID(),
-			}, nil, "", "")
+			}, nil, "", "", nil)
 
 			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 			if badBranch != "HEAD" {
