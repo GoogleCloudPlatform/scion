@@ -198,38 +198,6 @@ func IsProjectMarkerFile(path string) bool {
 	return !info.IsDir()
 }
 
-// IsOldStyleNonGitProject returns true if the path is a .scion directory
-// in a non-git project (not the global ~/.scion/). This indicates an
-// old-format project that needs to be re-initialized.
-func IsOldStyleNonGitProject(scionPath string) bool {
-	info, err := os.Stat(scionPath)
-	if err != nil || !info.IsDir() {
-		return false
-	}
-
-	// Don't flag the global project
-	home, err := os.UserHomeDir()
-	if err == nil {
-		globalDir := filepath.Join(home, GlobalDir)
-		if abs, err := filepath.Abs(scionPath); err == nil {
-			evalAbs, _ := filepath.EvalSymlinks(abs)
-			evalGlobal, _ := filepath.EvalSymlinks(globalDir)
-			if evalAbs == evalGlobal {
-				return false
-			}
-		}
-	}
-
-	// Check if the parent directory is a git repo
-	parent := filepath.Dir(scionPath)
-	gitDir := filepath.Join(parent, ".git")
-	if _, err := os.Stat(gitDir); err == nil {
-		return false // Git project — not old-style (handled by Phase 3)
-	}
-
-	return true
-}
-
 // IsHubContext returns true if hub context environment variables are available,
 // indicating the CLI is running inside a hub-connected agent container where
 // project data should be accessed via the Hub API rather than the local filesystem.
@@ -239,22 +207,6 @@ func IsHubContext() bool {
 	return os.Getenv("SCION_HUB_ENDPOINT") != "" ||
 		os.Getenv("SCION_HUB_URL") != "" ||
 		os.Getenv(projectkeys.EnvProjectID) != ""
-}
-
-// WriteWorkspaceMarker writes a minimal .scion marker file into a workspace
-// directory so that in-container CLI can discover the project context.
-// This is called during agent provisioning for git projects (where the worktree
-// doesn't contain .scion because it's gitignored) and for hub-managed projects.
-func WriteWorkspaceMarker(workspacePath string, projectID, projectName, projectSlug string) error {
-	if projectID == "" || projectSlug == "" {
-		return fmt.Errorf("project-id and project-slug are required for workspace marker")
-	}
-	marker := &ProjectMarker{
-		ProjectID:   projectID,
-		ProjectName: projectName,
-		ProjectSlug: projectSlug,
-	}
-	return WriteProjectMarker(filepath.Join(workspacePath, DotScion), marker)
 }
 
 // ExtractSlugFromExternalDir extracts the project slug from an external

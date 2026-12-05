@@ -242,45 +242,6 @@ func TestIsProjectMarkerFile(t *testing.T) {
 	}
 }
 
-func TestIsOldStyleNonGitProject(t *testing.T) {
-	tmpHome := t.TempDir()
-	origHome := os.Getenv("HOME")
-	_ = os.Setenv("HOME", tmpHome)
-	defer func() { _ = os.Setenv("HOME", origHome) }()
-
-	// Create global .scion — should NOT be flagged
-	globalDir := filepath.Join(tmpHome, ".scion")
-	_ = os.MkdirAll(globalDir, 0755)
-	if IsOldStyleNonGitProject(globalDir) {
-		t.Error("global ~/.scion should NOT be flagged as old-style")
-	}
-
-	// Create a non-git project .scion dir — SHOULD be flagged
-	nonGitDir := t.TempDir()
-	scionDir := filepath.Join(nonGitDir, ".scion")
-	_ = os.MkdirAll(scionDir, 0755)
-	if !IsOldStyleNonGitProject(scionDir) {
-		t.Error("non-git .scion directory should be flagged as old-style")
-	}
-
-	// Create a git project .scion dir — should NOT be flagged
-	gitDir := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(gitDir, ".git"), 0755)
-	gitScionDir := filepath.Join(gitDir, ".scion")
-	_ = os.MkdirAll(gitScionDir, 0755)
-	if IsOldStyleNonGitProject(gitScionDir) {
-		t.Error("git .scion directory should NOT be flagged as old-style")
-	}
-
-	// .scion as a file — should NOT be flagged
-	fileDir := t.TempDir()
-	markerFile := filepath.Join(fileDir, ".scion")
-	_ = os.WriteFile(markerFile, []byte("grove-id: test"), 0644)
-	if IsOldStyleNonGitProject(markerFile) {
-		t.Error(".scion file should NOT be flagged as old-style")
-	}
-}
-
 func TestExtractSlugFromExternalDir(t *testing.T) {
 	tests := []struct {
 		dirName string
@@ -652,50 +613,6 @@ func TestIsHubContext(t *testing.T) {
 	t.Setenv("SCION_GROVE_ID", "grove-uuid-123")
 	if IsHubContext() {
 		t.Error("expected IsHubContext() = false when only SCION_GROVE_ID is set")
-	}
-}
-
-func TestWriteWorkspaceMarker(t *testing.T) {
-	tmpDir := t.TempDir()
-	workspaceDir := filepath.Join(tmpDir, "workspace")
-	_ = os.MkdirAll(workspaceDir, 0755)
-
-	err := WriteWorkspaceMarker(workspaceDir, "project-id-123", "my-project", "my-project")
-	if err != nil {
-		t.Fatalf("WriteWorkspaceMarker failed: %v", err)
-	}
-
-	// Read back the marker
-	markerPath := filepath.Join(workspaceDir, ".scion")
-	marker, err := ReadProjectMarker(markerPath)
-	if err != nil {
-		t.Fatalf("ReadProjectMarker failed: %v", err)
-	}
-
-	if marker.ProjectID != "project-id-123" {
-		t.Errorf("ProjectID = %q, want %q", marker.ProjectID, "project-id-123")
-	}
-	if marker.ProjectName != "my-project" {
-		t.Errorf("ProjectName = %q, want %q", marker.ProjectName, "my-project")
-	}
-	if marker.ProjectSlug != "my-project" {
-		t.Errorf("ProjectSlug = %q, want %q", marker.ProjectSlug, "my-project")
-	}
-}
-
-func TestWriteWorkspaceMarker_MissingRequiredFields(t *testing.T) {
-	tmpDir := t.TempDir()
-
-	// Missing project-id
-	err := WriteWorkspaceMarker(tmpDir, "", "name", "slug")
-	if err == nil {
-		t.Error("expected error when project-id is empty")
-	}
-
-	// Missing project-slug
-	err = WriteWorkspaceMarker(tmpDir, "id", "name", "")
-	if err == nil {
-		t.Error("expected error when project-slug is empty")
 	}
 }
 

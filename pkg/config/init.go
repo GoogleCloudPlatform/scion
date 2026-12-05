@@ -348,17 +348,6 @@ func initExternalProject(projectDir string, opt InitProjectOpts) error {
 	projectRoot := filepath.Dir(absProjectDir)
 	markerPath := filepath.Join(projectRoot, DotScion)
 
-	// TODO(project-migration): Remove this check after a few releases.
-	// Detect old-style non-git project (directory instead of marker file).
-	if info, err := os.Stat(markerPath); err == nil && info.IsDir() {
-		return fmt.Errorf("this project at %s uses an outdated directory format.\n"+
-			"Non-git projects now use externalized storage. Please:\n"+
-			"  1. Back up any custom templates from %s/templates/\n"+
-			"  2. Remove the .scion directory: rm -rf %s\n"+
-			"  3. Re-initialize: scion init",
-			projectRoot, markerPath, markerPath)
-	}
-
 	// If a marker file already exists, read it and use the existing external path
 	if IsProjectMarkerFile(markerPath) && opt.keepsMarker(markerPath, projectRoot) {
 		resolved, err := ResolveProjectMarker(markerPath)

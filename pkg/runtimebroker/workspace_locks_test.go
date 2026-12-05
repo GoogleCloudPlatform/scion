@@ -569,7 +569,7 @@ func TestWorkspaceLocks_WorkspaceDownloadWaitsForProjectLock(t *testing.T) {
 func TestWorkspaceLocks_WorkspaceApplyWaitsForTheWorkspace(t *testing.T) {
 	tmpDir := t.TempDir()
 	projectPath := filepath.Join(tmpDir, "myproject")
-	worktreePath := filepath.Join(tmpDir, ".scion_worktrees", filepath.Base(tmpDir), "test-agent")
+	worktreePath := filepath.Join(tmpDir, "worktree-test-agent")
 	require.NoError(t, os.MkdirAll(worktreePath, 0o755))
 	locks := NewWorkspaceLocks()
 	cfg := DefaultServerConfig()
@@ -577,7 +577,7 @@ func TestWorkspaceLocks_WorkspaceApplyWaitsForTheWorkspace(t *testing.T) {
 	cfg.WorkspaceLocks = locks
 	mgr := &mockAgentManager{agents: []api.AgentInfo{{Name: "test-agent", ContainerID: "test-agent", ProjectPath: projectPath}}}
 	rt := &runtime.MockRuntime{NameFunc: func() string { return "docker" },
-		GetWorkspacePathFunc: func(context.Context, string) (string, error) { return "", nil }}
+		GetWorkspacePathFunc: func(context.Context, string) (string, error) { return worktreePath, nil }}
 	srv := New(cfg, mgr, rt, config.RuntimeBuildRecord{})
 	var downloads atomic.Int32
 	srv.SetWorkspaceDownloader(func(context.Context, string, string, string) error { downloads.Add(1); return nil })

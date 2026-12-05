@@ -801,15 +801,6 @@ func (r *AppleContainerRuntime) GetWorkspacePath(ctx context.Context, id string)
 			if workspacePath, ok := agent.Labels["scion.workspace_path"]; ok && workspacePath != "" {
 				return workspacePath, nil
 			}
-			// Fall back to project path worktree pattern
-			if agent.ProjectPath != "" && agent.Name != "" {
-				// Worktrees are typically at: {parent}/.scion_worktrees/{project}/{agent}
-				projectName := agent.Project
-				if projectName == "" {
-					projectName = "default"
-				}
-				return fmt.Sprintf("%s/../.scion_worktrees/%s/%s", agent.ProjectPath, projectName, agent.Name), nil
-			}
 			break
 		}
 	}

@@ -1813,7 +1813,11 @@ func TestSharedDirFiles_GitProjectWithEmbeddedBroker(t *testing.T) {
 	require.NoError(t, err)
 	scionDir := filepath.Join(workspacePath, config.DotScion)
 	require.NoError(t, os.MkdirAll(workspacePath, 0o755))
-	require.NoError(t, config.WriteWorkspaceMarker(workspacePath, project.ID, project.Slug, project.Slug))
+	require.NoError(t, config.WriteProjectMarker(scionDir, &config.ProjectMarker{
+		ProjectID:   project.ID,
+		ProjectName: project.Slug,
+		ProjectSlug: project.Slug,
+	}))
 
 	t.Cleanup(func() {
 		// Clean up the external project-config directory via marker resolution
@@ -1876,7 +1880,11 @@ func TestSharedDirFiles_GitProjectMultipleProviders(t *testing.T) {
 	require.NoError(t, err)
 	scionDir := filepath.Join(workspacePath, config.DotScion)
 	require.NoError(t, os.MkdirAll(workspacePath, 0o755))
-	require.NoError(t, config.WriteWorkspaceMarker(workspacePath, project.ID, project.Slug, project.Slug))
+	require.NoError(t, config.WriteProjectMarker(scionDir, &config.ProjectMarker{
+		ProjectID:   project.ID,
+		ProjectName: project.Slug,
+		ProjectSlug: project.Slug,
+	}))
 
 	t.Cleanup(func() {
 		if resolved, rErr := config.ResolveProjectMarker(scionDir); rErr == nil {

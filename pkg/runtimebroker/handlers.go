@@ -2842,7 +2842,7 @@ func (s *Server) downloadWorkspaceFromGCS(ctx context.Context, req CreateAgentRe
 
 // finishWorkspaceBootstrap records a host-local workspace bootstrap that
 // completed: the broker workspace record for a project directory created by
-// it, and the workspace marker. It returns opts with the workspace set.
+// it. It returns opts with the workspace set.
 func (s *Server) finishWorkspaceBootstrap(req CreateAgentRequest, opts api.StartOptions, workspaceDir string) api.StartOptions {
 	if req.ProjectSlug != "" {
 		if recErr := recordBrokerWorkspaceCopy(req.ProjectSlug, req.ProjectID, !req.workspaceAbsentAtAdmission); recErr != nil {
@@ -2855,14 +2855,6 @@ func (s *Server) finishWorkspaceBootstrap(req CreateAgentRequest, opts api.Start
 	// Keep opts.ProjectPath so that ProvisionAgent resolves the correct
 	// agent directory. The explicit workspace takes precedence over the
 	// worktree logic in ProvisionAgent, so no worktree will be created.
-
-	// Write a workspace marker so in-container CLI
-	// can discover the project context and use the Hub API.
-	if req.ProjectID != "" && req.ProjectSlug != "" {
-		if writeErr := config.WriteWorkspaceMarker(workspaceDir, req.ProjectID, req.ProjectSlug, req.ProjectSlug); writeErr != nil {
-			s.agentLifecycleLog.Warn("Failed to write workspace marker", "agent_id", req.ID, "project_id", req.ProjectID, "error", writeErr)
-		}
-	}
 	return opts
 }
 
