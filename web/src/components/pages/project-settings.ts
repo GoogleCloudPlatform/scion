@@ -4594,8 +4594,9 @@ export class ScionPageProjectSettings extends LitElement {
         throw new Error(await extractApiError(response, 'Failed to update default branch'));
       }
       const updated = (await response.json()) as Project;
-      // Preserve _capabilities from the current project since PATCH responses may omit them
-      const caps = this.project?._capabilities || updated._capabilities;
+      // Prefer _capabilities from the PATCH response when present; fall back to current
+      // project capabilities when the response omits them.
+      const caps = updated._capabilities ?? this.project?._capabilities;
       this.project = caps ? { ...updated, _capabilities: caps } : updated;
       this.defaultBranchInput = this.project.labels?.[LABEL_DEFAULT_BRANCH] ?? '';
       this.defaultBranchSuccess = trimmed

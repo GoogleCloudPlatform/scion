@@ -33,6 +33,7 @@ interface MockProject {
 let currentProject: MockProject;
 let patchStatus = 200;
 let patchResponseBody: unknown = null;
+let patchResponseCapabilities: { actions: string[] } | undefined;
 let patchCalls: Array<{ url: string; method: string; body: unknown }> = [];
 
 function json(body: unknown, status = 200): Promise<Response> {
@@ -74,9 +75,13 @@ function handler(url: string | URL | Request, init?: RequestInit): Promise<Respo
         }
       }
       currentProject = { ...currentProject, labels: nextLabels };
-      // Simulate Hub PATCH omitting _capabilities to test capability preservation
+      // Simulate Hub PATCH omitting _capabilities by default to test capability preservation,
+      // or returning updated _capabilities when configured.
       const { _capabilities: _omit, ...wireProject } = currentProject;
-      return json(wireProject, patchStatus);
+      const responseProject = patchResponseCapabilities
+        ? { ...wireProject, _capabilities: patchResponseCapabilities }
+        : wireProject;
+      return json(responseProject, patchStatus);
     }
     return json(currentProject);
   }
@@ -136,6 +141,7 @@ describe('project settings Default Branch control', () => {
   beforeEach(() => {
     patchStatus = 200;
     patchResponseBody = null;
+    patchResponseCapabilities = undefined;
     patchCalls = [];
     currentProject = {
       id: 'proj-git',
@@ -203,6 +209,26 @@ describe('project settings Default Branch control', () => {
     });
     // Capabilities must be preserved so Save button remains rendered
     expect(field?.querySelector('sl-button')).not.toBeNull();
+  });
+
+  it('prefers _capabilities returned in the PATCH response over stale local ones', async () => {
+    patchResponseCapabilities = { actions: ['read'] };
+    const el = await mount();
+    const field = el.shadowRoot?.querySelector('[data-testid="default-branch-field"]');
+    const input = field?.querySelector('sl-input') as HTMLElement & { value: string };
+    const button = field?.querySelector('sl-button') as HTMLElement;
+
+    input.value = 'develop';
+    input.dispatchEvent(new Event('sl-input', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    button.click();
+
+    await vi.waitFor(() => {
+      expect(field?.textContent).toContain('Default branch saved (develop).');
+    });
+    // Updated capabilities dropped 'update', so Save button is removed and input becomes disabled
+    expect(field?.querySelector('sl-button')).toBeNull();
+    expect(input.hasAttribute('disabled')).toBe(true);
   });
 
   it('clears default branch with JSON null when input is emptied', async () => {
