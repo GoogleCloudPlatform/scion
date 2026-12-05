@@ -353,32 +353,81 @@ func TestStartAgent_K8sListAllNamespacesFalse_Unchanged(t *testing.T) {
 	}
 }
 
-// When stopping the old-namespace pod fails, start is refused with 409 naming
-// the agent and previous namespace (never leaking raw runtime errors) and does
-// not start a second pod.
+// When stopping the old-namespace pod fails (generic API error or RBAC
+// Forbidden), start is refused with 409 naming the agent and previous
+// namespace (never leaking raw runtime errors) and does not start a second pod.
 func TestStartAgent_K8sListAllNamespaces_StopFailsRefused(t *testing.T) {
+	cases := []struct {
+		name      string
+		deleteErr error
+		secret    string
+	}{
+		{
+			name:      "generic_api_error",
+			deleteErr: errors.New("apiserver refused: secret-cluster-host:6443"),
+			secret:    "secret-cluster-host",
+		},
+		{
+			name:      "forbidden",
+			deleteErr: k8serrors.NewForbidden(corev1.Resource("pods"), k8sListAllAgent, errors.New("user system:serviceaccount:secret-sa cannot delete resource pods")),
+			secret:    "secret-sa",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newK8sListAllFixture(t, true)
+			f.createPod(t, k8sListAllOldNS, k8sListAllAgent, k8sListAllProject, "")
+			f.cs.PrependReactor("delete", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+				return true, nil, tc.deleteErr
+			})
+
+			w := f.startAgent(t)
+			if w.Code != http.StatusConflict {
+				t.Fatalf("start status = %d, body %s; want 409", w.Code, w.Body.String())
+			}
+			body := w.Body.String()
+			if !strings.Contains(body, k8sListAllAgent) || !strings.Contains(body, k8sListAllOldNS) {
+				t.Errorf("409 body %s does not name agent and previous namespace", body)
+			}
+			if strings.Contains(body, tc.secret) {
+				t.Errorf("409 body %s leaks raw runtime error", body)
+			}
+			f.mgr.mu.Lock()
+			startCalls := f.mgr.startCalls
+			f.mgr.mu.Unlock()
+			if startCalls != 0 {
+				t.Fatalf("Start calls = %d, want 0 when old-namespace stop fails", startCalls)
+			}
+		})
+	}
+}
+
+// When deleting the old-namespace pod returns NotFound (the pod or namespace
+// vanished between List and Delete), start proceeds normally.
+func TestStartAgent_K8sListAllNamespaces_StopNotFoundProceeds(t *testing.T) {
 	f := newK8sListAllFixture(t, true)
-	f.createPod(t, k8sListAllOldNS, k8sListAllAgent, k8sListAllProject, "")
+	f.createPod(t, k8sListAllOldNS, k8sListAllAgent, k8sListAllProject, "run-old-1")
 	f.cs.PrependReactor("delete", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
-		return true, nil, errors.New("apiserver refused: secret-cluster-host:6443")
+		return true, nil, k8serrors.NewNotFound(corev1.Resource("pods"), k8sListAllAgent)
 	})
 
 	w := f.startAgent(t)
-	if w.Code != http.StatusConflict {
-		t.Fatalf("start status = %d, body %s; want 409", w.Code, w.Body.String())
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("start status = %d, body %s; want 202", w.Code, w.Body.String())
 	}
-	body := w.Body.String()
-	if !strings.Contains(body, k8sListAllAgent) || !strings.Contains(body, k8sListAllOldNS) {
-		t.Errorf("409 body %s does not name agent and previous namespace", body)
-	}
-	if strings.Contains(body, "secret-cluster-host") {
-		t.Errorf("409 body %s leaks raw runtime error", body)
+	if !f.podExists(t, k8sListAllNewNS, k8sListAllAgent) {
+		t.Fatalf("new pod %s/%s was not created", k8sListAllNewNS, k8sListAllAgent)
 	}
 	f.mgr.mu.Lock()
 	startCalls := f.mgr.startCalls
+	stopTargets := append([]runtime.RunRef(nil), f.mgr.stopTargets...)
 	f.mgr.mu.Unlock()
-	if startCalls != 0 {
-		t.Fatalf("Start calls = %d, want 0 when old-namespace stop fails", startCalls)
+	if startCalls != 1 {
+		t.Fatalf("Start calls = %d, want 1", startCalls)
+	}
+	if len(stopTargets) != 1 || stopTargets[0].ID != k8sListAllOldNS+"/"+k8sListAllAgent || stopTargets[0].RunID != "run-old-1" {
+		t.Fatalf("StopTarget calls = %+v, want [{ID:%q RunID:%q}]", stopTargets, k8sListAllOldNS+"/"+k8sListAllAgent, "run-old-1")
 	}
 }
 

@@ -85,8 +85,8 @@ func (s *Server) previousRuntimeMatch(ctx context.Context, own *agentOwnRuntime,
 
 // previousRuntimeRefusal is stopInPreviousRuntime's reason to refuse a
 // start: msg is the response text, which names the agent and, for a failed
-// stop, the runtime; it never carries the runtime's raw error, which is
-// logged.
+// stop, the runtime or previous namespace; it never carries the runtime's raw
+// error, which is logged.
 type previousRuntimeRefusal struct {
 	msg string
 }
