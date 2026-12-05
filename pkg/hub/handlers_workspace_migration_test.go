@@ -859,3 +859,99 @@ func TestProjectWorkspaceMigration_AgentPatchInTxClaimGuard(t *testing.T) {
 		t.Fatalf("agent TaskSummary = %q, want %q (write should have rolled back)", got.TaskSummary, "original-summary")
 	}
 }
+
+// TestProjectWorkspaceMigration_RunningKubernetesNFSv3Allowed verifies that the
+// hub wires SupportedRunningRuntimesForStorage into workspaceMigrationService:
+// a running Kubernetes agent on an NFSv3-configured hub gets a running_agents
+// warning (not a block) and completes migration, while NFSv4.1 blocks it.
+func TestProjectWorkspaceMigration_RunningKubernetesNFSv3Allowed(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	shareRoot := configureSharedStorageForMigrationTest(t, srv)
+	setServerExperimentDefault(t, srv, experiments.WorkspaceMigration, true)
+
+	proj := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "K8s NFSv3 Running Project",
+		Slug: "k8s-nfsv3-running-project",
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := s.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	wsDir := filepath.Join(shareRoot, "projects", proj.ID, "workspace")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatalf("mkdir wsDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "note.txt"), []byte("k8s-live"), 0o644); err != nil {
+		t.Fatalf("write note.txt: %v", err)
+	}
+	agK8s := &store.Agent{
+		ID:        uuid.New().String(),
+		Slug:      "ag-k8s",
+		Name:      "ag-k8s",
+		ProjectID: proj.ID,
+		Phase:     string(state.PhaseRunning),
+		Runtime:   "kubernetes",
+		AppliedConfig: &store.AgentAppliedConfig{
+			Workspace: wsDir,
+			Image:     "scion-agent:test",
+		},
+	}
+	if err := s.CreateAgent(ctx, agK8s); err != nil {
+		t.Fatalf("CreateAgent agK8s: %v", err)
+	}
+
+	// NFSv4.1 mount_options must block even for kubernetes.
+	srv.config.ProjectStorageConfig.NFS.MountOptions = "vers=4.1,hard"
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("POST with k8s on NFSv4.1: status=%d, want 409 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	// Default NFSv3 mount_options allows running kubernetes (warn only) and completes.
+	srv.config.ProjectStorageConfig.NFS.MountOptions = ""
+	dryRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+		"dryRun":     true,
+	})
+	if dryRec.Code != http.StatusOK {
+		t.Fatalf("dryRun with k8s on NFSv3: status=%d, want 200 (body=%s)", dryRec.Code, dryRec.Body.String())
+	}
+	var dryResp struct {
+		Preflight []workspacemigrate.PreflightCheck `json:"preflight"`
+	}
+	if err := json.Unmarshal(dryRec.Body.Bytes(), &dryResp); err != nil {
+		t.Fatalf("decode dryRun: %v", err)
+	}
+	sawRunningWarn := false
+	for _, c := range dryResp.Preflight {
+		if c.Check == workspacemigrate.CheckRunningUnsupportedRuntime && c.Status == workspacemigrate.CheckStatusBlock {
+			t.Fatalf("unexpected running_unsupported_runtime block for k8s on NFSv3: %+v", c)
+		}
+		if c.Check == workspacemigrate.CheckRunningAgents && c.Status == workspacemigrate.CheckStatusWarn {
+			sawRunningWarn = true
+		}
+	}
+	if !sawRunningWarn {
+		t.Fatalf("expected running_agents warn in dryRun preflight, got %+v", dryResp.Preflight)
+	}
+
+	startRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+	})
+	if startRec.Code != http.StatusAccepted {
+		t.Fatalf("POST migrate with k8s on NFSv3: status=%d, want 202 (body=%s)", startRec.Code, startRec.Body.String())
+	}
+	latest, err := s.GetLatestProjectWorkspaceMigration(ctx, proj.ID)
+	if err != nil || latest.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("latest after k8s NFSv3 migration = (%+v, %v), want completed", latest, err)
+	}
+}

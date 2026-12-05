@@ -31,6 +31,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -827,5 +828,221 @@ func TestService_PreserveDirConflictBetweenPreflightAndClaim(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(tmp, "projects", proj.ID, "shared-dirs", "orig-workspace")); !os.IsNotExist(statErr) {
 		t.Fatalf("preserve destination should not exist, statErr=%v", statErr)
+	}
+}
+
+// TestSupportedRunningRuntimesForStorage_KubernetesNFSv3Only verifies that
+// running Kubernetes agents are allowed (producing a running_agents warning,
+// not a block) only when project storage is positively identified as shared
+// NFSv3 subPath, while Docker, Podman, Cloud Run, Filestore CSI, NFSv4.x, and
+// unidentified Kubernetes configurations fail closed with
+// running_unsupported_runtime.
+func TestSupportedRunningRuntimesForStorage_KubernetesNFSv3Only(t *testing.T) {
+	ctx := context.Background()
+
+	nfsV3Inline := &config.V1ProjectStorageConfig{
+		Backend: "nfs",
+		NFS: &config.V1NFSConfig{
+			MountRoot: "/mnt/nfs",
+			Shares:    []config.V1NFSShare{{ID: "s1", Server: "10.0.0.2", Export: "/export"}},
+		},
+	}
+	nfsV3Explicit := &config.V1ProjectStorageConfig{
+		Backend: "nfs",
+		NFS: &config.V1NFSConfig{
+			MountRoot:    "/mnt/nfs",
+			MountOptions: "vers=3,hard,nconnect=4",
+			Shares:       []config.V1NFSShare{{ID: "s1", PVName: "scion-nfs-pv"}},
+		},
+	}
+	nfsV3Nfsvers := &config.V1ProjectStorageConfig{
+		Backend: "nfs",
+		NFS: &config.V1NFSConfig{
+			MountRoot:    "/mnt/nfs",
+			MountOptions: "nfsvers=3,hard",
+			Shares:       []config.V1NFSShare{{ID: "s1", Server: "10.0.0.2", Export: "/export"}},
+		},
+	}
+
+	cases := []struct {
+		name      string
+		runtime   string
+		storage   *config.V1ProjectStorageConfig
+		wantAllow bool
+	}{
+		{
+			name:      "kubernetes on NFSv3 default mount options with inline server+export",
+			runtime:   "kubernetes",
+			storage:   nfsV3Inline,
+			wantAllow: true,
+		},
+		{
+			name:      "kubernetes on NFSv3 explicit vers=3 with static PV",
+			runtime:   "kubernetes",
+			storage:   nfsV3Explicit,
+			wantAllow: true,
+		},
+		{
+			name:      "kubernetes on NFSv3 explicit nfsvers=3",
+			runtime:   "kubernetes",
+			storage:   nfsV3Nfsvers,
+			wantAllow: true,
+		},
+		{
+			name:      "docker on NFSv3 stays denied",
+			runtime:   "docker",
+			storage:   nfsV3Inline,
+			wantAllow: false,
+		},
+		{
+			name:      "podman on NFSv3 stays denied",
+			runtime:   "podman",
+			storage:   nfsV3Inline,
+			wantAllow: false,
+		},
+		{
+			name:      "cloudrun on NFSv3 stays denied",
+			runtime:   "cloudrun",
+			storage:   nfsV3Inline,
+			wantAllow: false,
+		},
+		{
+			name:      "kubernetes with nil storage config fails closed",
+			runtime:   "kubernetes",
+			storage:   nil,
+			wantAllow: false,
+		},
+		{
+			name:      "kubernetes on local backend stays denied",
+			runtime:   "kubernetes",
+			storage:   &config.V1ProjectStorageConfig{Backend: "local"},
+			wantAllow: false,
+		},
+		{
+			name:    "kubernetes on gke-shared-volume (Filestore CSI) stays denied",
+			runtime: "kubernetes",
+			storage: &config.V1ProjectStorageConfig{
+				Backend:         "gke-shared-volume",
+				GKESharedVolume: &config.V1GKESharedVolumeConfig{VolumeName: "v", PVClaimName: "pvc"},
+			},
+			wantAllow: false,
+		},
+		{
+			name:    "kubernetes on cloudrun-volume stays denied",
+			runtime: "kubernetes",
+			storage: &config.V1ProjectStorageConfig{
+				Backend:        "cloudrun-volume",
+				CloudRunVolume: &config.V1CloudRunVolumeConfig{VolumeName: "v"},
+			},
+			wantAllow: false,
+		},
+		{
+			name:    "kubernetes on NFSv4.1 stays denied",
+			runtime: "kubernetes",
+			storage: &config.V1ProjectStorageConfig{
+				Backend: "nfs",
+				NFS: &config.V1NFSConfig{
+					MountRoot:    "/mnt/nfs",
+					MountOptions: "vers=4.1,hard",
+					Shares:       []config.V1NFSShare{{ID: "s1", Server: "10.0.0.2", Export: "/export"}},
+				},
+			},
+			wantAllow: false,
+		},
+		{
+			name:    "kubernetes on nfsvers=4 stays denied",
+			runtime: "kubernetes",
+			storage: &config.V1ProjectStorageConfig{
+				Backend: "nfs",
+				NFS: &config.V1NFSConfig{
+					MountRoot:    "/mnt/nfs",
+					MountOptions: "nfsvers=4,hard",
+					Shares:       []config.V1NFSShare{{ID: "s1", Server: "10.0.0.2", Export: "/export"}},
+				},
+			},
+			wantAllow: false,
+		},
+		{
+			name:    "kubernetes on custom mount_options omitting vers=3 fails closed",
+			runtime: "kubernetes",
+			storage: &config.V1ProjectStorageConfig{
+				Backend: "nfs",
+				NFS: &config.V1NFSConfig{
+					MountRoot:    "/mnt/nfs",
+					MountOptions: "hard,noatime",
+					Shares:       []config.V1NFSShare{{ID: "s1", Server: "10.0.0.2", Export: "/export"}},
+				},
+			},
+			wantAllow: false,
+		},
+		{
+			name:    "kubernetes on NFS with no shares fails closed",
+			runtime: "kubernetes",
+			storage: &config.V1ProjectStorageConfig{
+				Backend: "nfs",
+				NFS:     &config.V1NFSConfig{MountRoot: "/mnt/nfs"},
+			},
+			wantAllow: false,
+		},
+		{
+			name:    "kubernetes on NFS with incomplete share fails closed",
+			runtime: "kubernetes",
+			storage: &config.V1ProjectStorageConfig{
+				Backend: "nfs",
+				NFS: &config.V1NFSConfig{
+					MountRoot: "/mnt/nfs",
+					Shares:    []config.V1NFSShare{{ID: "s1"}},
+				},
+			},
+			wantAllow: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ms := newMemStore()
+			tmp := t.TempDir()
+			svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+			svc.deps.SupportedRunningRuntimes = SupportedRunningRuntimesForStorage(tc.storage)
+			ms.agents["a-run"] = &store.Agent{
+				ID:        "a-run",
+				Slug:      "ag-run",
+				ProjectID: proj.ID,
+				Phase:     string(state.PhaseRunning),
+				Runtime:   tc.runtime,
+			}
+
+			pf, _, err := svc.Preflight(ctx, proj, Request{
+				TargetMode:    "clone-per-agent",
+				GitRemote:     "https://github.com/org/repo",
+				DefaultBranch: "main",
+				PreserveAs:    "orig-workspace",
+			})
+			if err != nil {
+				t.Fatalf("Preflight: %v", err)
+			}
+
+			if tc.wantAllow {
+				if pf.Blocked {
+					t.Fatalf("expected allowed (warn only), got blocked with code %q (checks=%+v)", pf.BlockCode, pf.Checks)
+				}
+				foundWarn := false
+				for _, c := range pf.Checks {
+					if c.Check == CheckRunningUnsupportedRuntime && c.Status == CheckStatusBlock {
+						t.Fatalf("unexpected running_unsupported_runtime block: %+v", c)
+					}
+					if c.Check == CheckRunningAgents && c.Status == CheckStatusWarn {
+						foundWarn = true
+					}
+				}
+				if !foundWarn {
+					t.Fatalf("expected running_agents warn check, got %+v", pf.Checks)
+				}
+			} else {
+				if !pf.Blocked || pf.BlockCode != CheckRunningUnsupportedRuntime {
+					t.Fatalf("expected block %q, got blocked=%v code=%q (checks=%+v)", CheckRunningUnsupportedRuntime, pf.Blocked, pf.BlockCode, pf.Checks)
+				}
+			}
+		})
 	}
 }

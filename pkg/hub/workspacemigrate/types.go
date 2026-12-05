@@ -20,9 +20,11 @@ package workspacemigrate
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -162,13 +164,79 @@ type Deps struct {
 }
 
 // DefaultSupportedRunningRuntimes returns the allowlist of agent runtimes
-// verified to survive an in-place workspace rename while running (§3).
+// verified to survive an in-place workspace rename while running (§3) when no
+// storage configuration is positively identified.
 //
-// Default-deny: the default set is empty until each runtime (docker, podman,
-// apple, kubernetes, cloudrun, etc.) passes a live running-container mount
-// verification test confirming reads and writes across rename(2) succeed
-// without ESTALE and land in orig-workspace (ptone/scion#10857). Add a runtime
-// key here only after recording its verification evidence.
+// Default-deny: this set stays empty unless the hub positively identifies a
+// verified runtime + storage configuration via SupportedRunningRuntimesForStorage.
+// Docker, Podman, Cloud Run, Apple, Filestore CSI (gke-shared-volume), and
+// NFSv4.x remain denied until verified.
 func DefaultSupportedRunningRuntimes() map[string]bool {
 	return map[string]bool{}
+}
+
+// SupportedRunningRuntimesForStorage returns the allowlist of agent runtimes
+// permitted to remain running across an in-place workspace rename for the
+// given hub project storage configuration.
+//
+// Only Kubernetes on a positively identified shared NFSv3 subPath backend is
+// allowed for v1 (verified on Linux NFSv3 subPath; no ESTALE and clean
+// continuation into orig-workspace). Every other runtime (docker, podman,
+// cloudrun, apple, container, unknown) and every other storage configuration
+// (nil, local, cloudrun-volume, gke-shared-volume / Filestore CSI, NFSv4.x,
+// custom mount_options omitting vers=3/nfsvers=3, or incomplete NFS share
+// declarations) fails closed to an empty set.
+func SupportedRunningRuntimesForStorage(ps *config.V1ProjectStorageConfig) map[string]bool {
+	if ps == nil {
+		return map[string]bool{}
+	}
+	if strings.ToLower(strings.TrimSpace(ps.Backend)) != "nfs" {
+		return map[string]bool{}
+	}
+	if ps.NFS == nil || len(ps.NFS.Shares) == 0 {
+		return map[string]bool{}
+	}
+	for _, sh := range ps.NFS.Shares {
+		hasInline := strings.TrimSpace(sh.Server) != "" && strings.TrimSpace(sh.Export) != ""
+		hasPV := strings.TrimSpace(sh.PVName) != ""
+		if !hasInline && !hasPV {
+			return map[string]bool{}
+		}
+	}
+	if !nfsMountOptionsAreV3(ps.NFS.MountOptions) {
+		return map[string]bool{}
+	}
+	return map[string]bool{
+		"kubernetes": true,
+	}
+}
+
+// nfsMountOptionsAreV3 reports whether mount_options selects NFSv3.
+// Empty mount_options uses Scion's built-in default ("vers=3,hard,nconnect=4,_netdev").
+// Non-empty custom mount_options must explicitly contain vers=3 or nfsvers=3
+// and must not specify any other NFS version (since Linux mount.nfs defaults
+// to NFSv4.2 when vers/nfsvers is omitted).
+func nfsMountOptionsAreV3(opts string) bool {
+	trimmed := strings.TrimSpace(opts)
+	if trimmed == "" {
+		return true
+	}
+	sawV3 := false
+	for _, part := range strings.Split(trimmed, ",") {
+		tok := strings.ToLower(strings.TrimSpace(part))
+		if tok == "" {
+			continue
+		}
+		key, val, ok := strings.Cut(tok, "=")
+		if !ok {
+			continue
+		}
+		if key == "vers" || key == "nfsvers" {
+			if val != "3" {
+				return false
+			}
+			sawV3 = true
+		}
+	}
+	return sawV3
 }
