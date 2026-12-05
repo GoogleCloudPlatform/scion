@@ -32,11 +32,12 @@ import (
 // entryPointMigrationHooks configures one-shot workspace migration commits on
 // a *hubstorefakes.HookStore (avoiding a new store.Store embed).
 type entryPointMigrationHooks struct {
-	hook             *hubstorefakes.HookStore
-	mu               sync.Mutex
-	onBeforeGetAgent func(ctx context.Context, id string)
-	onGetAgent       func(ctx context.Context, id string)
-	onGetAgentBySlug func(ctx context.Context, projectID, slug string)
+	hook                *hubstorefakes.HookStore
+	mu                  sync.Mutex
+	onBeforeGetAgent    func(ctx context.Context, id string)
+	onGetAgent          func(ctx context.Context, id string)
+	onGetAgentBySlug    func(ctx context.Context, projectID, slug string)
+	onUpdateAgentStatus func(ctx context.Context, id string, status store.AgentStatusUpdate)
 }
 
 func newEntryPointMigrationHooks(raw store.Store, fault *storeFaultSwitch) *entryPointMigrationHooks {
@@ -75,6 +76,18 @@ func newEntryPointMigrationHooks(raw store.Store, fault *storeFaultSwitch) *entr
 			}
 		}
 		return a, err
+	}
+	h.hook.OnUpdateAgentStatus = func(ctx context.Context, id string, status store.AgentStatusUpdate) error {
+		err := raw.UpdateAgentStatus(ctx, id, status)
+		if err == nil {
+			h.mu.Lock()
+			fn := h.onUpdateAgentStatus
+			h.mu.Unlock()
+			if fn != nil {
+				fn(ctx, id, status)
+			}
+		}
+		return err
 	}
 	return h
 }
@@ -276,8 +289,13 @@ func TestWorkspaceMigration_EntryPoint_HTTPStartAndResume(t *testing.T) {
 			srv, wrap, rawStore, proj, broker, capDisp := newEntryPointMigrationHarness(t)
 			agent := newPreMigrationAgent(t, rawStore, proj, broker, tc.phase, nil)
 
-			wrap.onGetAgent = func(_ context.Context, id string) {
-				if id == agent.ID {
+			// Commit the migration inside beginStartDispatch right after it
+			// writes PhaseStarting (after the handler has loaded its stale
+			// pre-migration snapshot) and before refreshAgentWorkspaceForDispatch.
+			var committed bool
+			wrap.onUpdateAgentStatus = func(_ context.Context, id string, status store.AgentStatusUpdate) {
+				if !committed && id == agent.ID && status.Phase == string(state.PhaseStarting) {
+					committed = true
 					commitTestWorkspaceMigration(t, rawStore, proj.ID)
 				}
 			}
@@ -288,6 +306,7 @@ func TestWorkspaceMigration_EntryPoint_HTTPStartAndResume(t *testing.T) {
 			}
 			rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/start", body)
 			require.Equalf(t, http.StatusOK, rec.Code, "body=%s", rec.Body.String())
+			require.True(t, committed, "migration must have committed during beginStartDispatch")
 			require.Len(t, capDisp.starts, 1)
 			assertDispatchedMigratedWorkspace(t, "http-"+tc.name, capDisp.starts[0])
 		})
@@ -304,14 +323,20 @@ func TestWorkspaceMigration_EntryPoint_HTTPRestartBothLegs(t *testing.T) {
 		srv, wrap, rawStore, proj, broker, capDisp := newEntryPointMigrationHarness(t)
 		agent := newPreMigrationAgent(t, rawStore, proj, broker, state.PhaseRunning, nil)
 
-		wrap.onGetAgent = func(_ context.Context, id string) {
-			if id == agent.ID {
+		// Commit the migration inside beginStartDispatch right after it writes
+		// PhaseStarting (after the handler loaded its stale pre-migration row)
+		// and before refreshAgentWorkspaceForDispatch.
+		var committed bool
+		wrap.onUpdateAgentStatus = func(_ context.Context, id string, status store.AgentStatusUpdate) {
+			if !committed && id == agent.ID && status.Phase == string(state.PhaseStarting) {
+				committed = true
 				commitTestWorkspaceMigration(t, rawStore, proj.ID)
 			}
 		}
 
 		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/restart", nil)
 		require.Equalf(t, http.StatusOK, rec.Code, "body=%s", rec.Body.String())
+		require.True(t, committed, "migration must have committed during beginStartDispatch")
 		require.Len(t, capDisp.starts, 1)
 		assertDispatchedMigratedWorkspace(t, "restart-pre-stop", capDisp.starts[0])
 	})
@@ -548,16 +573,35 @@ func TestWorkspaceMigration_EntryPoint_EnvSubmitFinalize(t *testing.T) {
 		a.RunIntent = store.RunIntentStopped
 	})
 
-	wrap.onGetAgent = func(_ context.Context, id string) {
-		if id == agent.ID {
-			commitTestWorkspaceMigration(t, rawStore, proj.ID)
+	// Commit the migration only after submitAgentEnv's own GetAgent has loaded
+	// the stale pre-migration row and createUnderClaim's withStartClaim has
+	// flipped RunIntent to running, immediately before
+	// refreshAgentWorkspaceForDispatch reads the agent.
+	var committed bool
+	var armBeforeGet func()
+	armBeforeGet = func() {
+		wrap.mu.Lock()
+		wrap.onBeforeGetAgent = func(ctx context.Context, id string) {
+			if !committed && id == agent.ID {
+				if cur, err := rawStore.GetAgent(ctx, id); err == nil && cur.RunIntent == store.RunIntentRunning {
+					committed = true
+					commitTestWorkspaceMigration(t, rawStore, proj.ID)
+					return
+				}
+			}
+			if !committed {
+				armBeforeGet()
+			}
 		}
+		wrap.mu.Unlock()
 	}
+	armBeforeGet()
 
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/agents/"+agent.ID+"/env", map[string]any{
 		"env": map[string]string{"FOO": "bar"},
 	})
 	require.Equalf(t, http.StatusOK, rec.Code, "body=%s", rec.Body.String())
+	require.True(t, committed, "migration must have committed after createUnderClaim acquired start claim")
 	require.Len(t, capDisp.finalizes, 1)
 	assertDispatchedMigratedWorkspace(t, "env-submit-finalize", capDisp.finalizes[0])
 }
