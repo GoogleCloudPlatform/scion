@@ -12,11 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package authz
 
 import (
 	"testing"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 )
 
 func TestScopeSetAll(t *testing.T) {
@@ -264,17 +266,17 @@ func TestString(t *testing.T) {
 
 func TestResolveAuthorizedScopes_SystemBinding(t *testing.T) {
 	closure := map[string]struct{}{"user:user1": {}}
-	bindings := []CandidateBinding{
+	bindings := []authzkernel.CandidateBinding{
 		{
 			BindingID:        "b1",
 			RoleDefinitionID: "r1",
 			PrincipalType:    "user",
 			PrincipalID:      "user1",
-			ScopeType:        ScopeTypeSystem,
+			ScopeType:        authzkernel.ScopeTypeSystem,
 		},
 	}
-	roles := map[string]*RolePermissions{
-		"r1": NewRolePermissions("r1", "admin", ScopeTypeSystem, []string{"agent.list"}),
+	roles := map[string]*authzkernel.RolePermissions{
+		"r1": authzkernel.NewRolePermissions("r1", "admin", authzkernel.ScopeTypeSystem, []string{"agent.list"}),
 	}
 
 	result := ResolveAuthorizedScopes(closure, "agent.list", bindings, roles, testNow)
@@ -285,13 +287,13 @@ func TestResolveAuthorizedScopes_SystemBinding(t *testing.T) {
 
 func TestResolveAuthorizedScopes_ProjectBindings(t *testing.T) {
 	closure := map[string]struct{}{"user:user1": {}}
-	bindings := []CandidateBinding{
+	bindings := []authzkernel.CandidateBinding{
 		{
 			BindingID:        "b1",
 			RoleDefinitionID: "r1",
 			PrincipalType:    "user",
 			PrincipalID:      "user1",
-			ScopeType:        ScopeTypeProject,
+			ScopeType:        authzkernel.ScopeTypeProject,
 			ScopeID:          "proj-a",
 		},
 		{
@@ -299,12 +301,12 @@ func TestResolveAuthorizedScopes_ProjectBindings(t *testing.T) {
 			RoleDefinitionID: "r1",
 			PrincipalType:    "user",
 			PrincipalID:      "user1",
-			ScopeType:        ScopeTypeProject,
+			ScopeType:        authzkernel.ScopeTypeProject,
 			ScopeID:          "proj-b",
 		},
 	}
-	roles := map[string]*RolePermissions{
-		"r1": NewRolePermissions("r1", "member", ScopeTypeProject, []string{"agent.list", "agent.read"}),
+	roles := map[string]*authzkernel.RolePermissions{
+		"r1": authzkernel.NewRolePermissions("r1", "member", authzkernel.ScopeTypeProject, []string{"agent.list", "agent.read"}),
 	}
 
 	result := ResolveAuthorizedScopes(closure, "agent.list", bindings, roles, testNow)
@@ -316,13 +318,13 @@ func TestResolveAuthorizedScopes_ProjectBindings(t *testing.T) {
 
 func TestResolveAuthorizedScopes_MixedBindings(t *testing.T) {
 	closure := map[string]struct{}{"user:user1": {}, "group:group1": {}}
-	bindings := []CandidateBinding{
+	bindings := []authzkernel.CandidateBinding{
 		{
 			BindingID:        "b1",
 			RoleDefinitionID: "r1",
 			PrincipalType:    "user",
 			PrincipalID:      "user1",
-			ScopeType:        ScopeTypeProject,
+			ScopeType:        authzkernel.ScopeTypeProject,
 			ScopeID:          "proj-a",
 		},
 		{
@@ -330,12 +332,12 @@ func TestResolveAuthorizedScopes_MixedBindings(t *testing.T) {
 			RoleDefinitionID: "r2",
 			PrincipalType:    "group",
 			PrincipalID:      "group1",
-			ScopeType:        ScopeTypeSystem,
+			ScopeType:        authzkernel.ScopeTypeSystem,
 		},
 	}
-	roles := map[string]*RolePermissions{
-		"r1": NewRolePermissions("r1", "member", ScopeTypeProject, []string{"agent.list"}),
-		"r2": NewRolePermissions("r2", "viewer", ScopeTypeSystem, []string{"agent.list"}),
+	roles := map[string]*authzkernel.RolePermissions{
+		"r1": authzkernel.NewRolePermissions("r1", "member", authzkernel.ScopeTypeProject, []string{"agent.list"}),
+		"r2": authzkernel.NewRolePermissions("r2", "viewer", authzkernel.ScopeTypeSystem, []string{"agent.list"}),
 	}
 
 	result := ResolveAuthorizedScopes(closure, "agent.list", bindings, roles, testNow)
@@ -346,18 +348,18 @@ func TestResolveAuthorizedScopes_MixedBindings(t *testing.T) {
 
 func TestResolveAuthorizedScopes_NoMatchingPermission(t *testing.T) {
 	closure := map[string]struct{}{"user:user1": {}}
-	bindings := []CandidateBinding{
+	bindings := []authzkernel.CandidateBinding{
 		{
 			BindingID:        "b1",
 			RoleDefinitionID: "r1",
 			PrincipalType:    "user",
 			PrincipalID:      "user1",
-			ScopeType:        ScopeTypeProject,
+			ScopeType:        authzkernel.ScopeTypeProject,
 			ScopeID:          "proj-a",
 		},
 	}
-	roles := map[string]*RolePermissions{
-		"r1": NewRolePermissions("r1", "member", ScopeTypeProject, []string{"agent.read"}),
+	roles := map[string]*authzkernel.RolePermissions{
+		"r1": authzkernel.NewRolePermissions("r1", "member", authzkernel.ScopeTypeProject, []string{"agent.read"}),
 	}
 
 	result := ResolveAuthorizedScopes(closure, "agent.list", bindings, roles, testNow)
@@ -368,17 +370,17 @@ func TestResolveAuthorizedScopes_NoMatchingPermission(t *testing.T) {
 
 func TestResolveAuthorizedScopes_PrincipalNotInClosure(t *testing.T) {
 	closure := map[string]struct{}{"user:user1": {}}
-	bindings := []CandidateBinding{
+	bindings := []authzkernel.CandidateBinding{
 		{
 			BindingID:        "b1",
 			RoleDefinitionID: "r1",
 			PrincipalType:    "user",
 			PrincipalID:      "user2", // not in closure
-			ScopeType:        ScopeTypeSystem,
+			ScopeType:        authzkernel.ScopeTypeSystem,
 		},
 	}
-	roles := map[string]*RolePermissions{
-		"r1": NewRolePermissions("r1", "admin", ScopeTypeSystem, []string{"agent.list"}),
+	roles := map[string]*authzkernel.RolePermissions{
+		"r1": authzkernel.NewRolePermissions("r1", "admin", authzkernel.ScopeTypeSystem, []string{"agent.list"}),
 	}
 
 	result := ResolveAuthorizedScopes(closure, "agent.list", bindings, roles, testNow)
@@ -399,19 +401,19 @@ func TestResolveAuthorizedScopes_ScopeTypeMismatch_Rejected(t *testing.T) {
 	// A binding with ScopeType "system" pointing at a project-scoped role
 	// should not contribute to the scope set. Vice versa as well.
 	closure := map[string]struct{}{"user:user1": {}}
-	roles := map[string]*RolePermissions{
-		"r-project": NewRolePermissions("r-project", "project-role", ScopeTypeProject, []string{"agent.list"}),
-		"r-system":  NewRolePermissions("r-system", "system-role", ScopeTypeSystem, []string{"agent.list"}),
+	roles := map[string]*authzkernel.RolePermissions{
+		"r-project": authzkernel.NewRolePermissions("r-project", "project-role", authzkernel.ScopeTypeProject, []string{"agent.list"}),
+		"r-system":  authzkernel.NewRolePermissions("r-system", "system-role", authzkernel.ScopeTypeSystem, []string{"agent.list"}),
 	}
 
-	bindings := []CandidateBinding{
+	bindings := []authzkernel.CandidateBinding{
 		// System binding pointing at a project-scoped role — mismatch.
 		{
 			BindingID:        "b1",
 			RoleDefinitionID: "r-project",
 			PrincipalType:    "user",
 			PrincipalID:      "user1",
-			ScopeType:        ScopeTypeSystem,
+			ScopeType:        authzkernel.ScopeTypeSystem,
 		},
 		// Project binding pointing at a system-scoped role — mismatch.
 		{
@@ -419,7 +421,7 @@ func TestResolveAuthorizedScopes_ScopeTypeMismatch_Rejected(t *testing.T) {
 			RoleDefinitionID: "r-system",
 			PrincipalType:    "user",
 			PrincipalID:      "user1",
-			ScopeType:        ScopeTypeProject,
+			ScopeType:        authzkernel.ScopeTypeProject,
 			ScopeID:          "proj-a",
 		},
 	}
@@ -434,20 +436,20 @@ func TestResolveAuthorizedScopes_ExpiredAndNotYetActive(t *testing.T) {
 	// R2 regression: expired and not-yet-active bindings must not contribute
 	// to the scope set.
 	closure := map[string]struct{}{"user:user1": {}}
-	roles := map[string]*RolePermissions{
-		"r1": NewRolePermissions("r1", "member", ScopeTypeProject, []string{"agent.list"}),
+	roles := map[string]*authzkernel.RolePermissions{
+		"r1": authzkernel.NewRolePermissions("r1", "member", authzkernel.ScopeTypeProject, []string{"agent.list"}),
 	}
 
 	now := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
 
-	bindings := []CandidateBinding{
+	bindings := []authzkernel.CandidateBinding{
 		// Expired binding — should NOT contribute.
 		{
 			BindingID:        "b-expired",
 			RoleDefinitionID: "r1",
 			PrincipalType:    "user",
 			PrincipalID:      "user1",
-			ScopeType:        ScopeTypeProject,
+			ScopeType:        authzkernel.ScopeTypeProject,
 			ScopeID:          "proj-expired",
 			ExpiresAt:        now.Add(-1 * time.Hour),
 		},
@@ -457,7 +459,7 @@ func TestResolveAuthorizedScopes_ExpiredAndNotYetActive(t *testing.T) {
 			RoleDefinitionID: "r1",
 			PrincipalType:    "user",
 			PrincipalID:      "user1",
-			ScopeType:        ScopeTypeProject,
+			ScopeType:        authzkernel.ScopeTypeProject,
 			ScopeID:          "proj-future",
 			NotBefore:        now.Add(1 * time.Hour),
 		},
@@ -467,7 +469,7 @@ func TestResolveAuthorizedScopes_ExpiredAndNotYetActive(t *testing.T) {
 			RoleDefinitionID: "r1",
 			PrincipalType:    "user",
 			PrincipalID:      "user1",
-			ScopeType:        ScopeTypeProject,
+			ScopeType:        authzkernel.ScopeTypeProject,
 			ScopeID:          "proj-active",
 			NotBefore:        now.Add(-2 * time.Hour),
 			ExpiresAt:        now.Add(24 * time.Hour),
