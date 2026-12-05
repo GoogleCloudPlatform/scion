@@ -37,6 +37,9 @@ const (
 	// APIVersionV1Alpha1 is the initial bundle manifest schema version.
 	APIVersionV1Alpha1 = "scion.dev/v1alpha1"
 
+	// APIVersionV1Alpha2 adds the optional application section for Scion Applications.
+	APIVersionV1Alpha2 = "scion.dev/v1alpha2"
+
 	// KindProjectTemplateBundle is the required manifest kind.
 	KindProjectTemplateBundle = "ProjectTemplateBundle"
 
@@ -54,7 +57,7 @@ const (
 )
 
 // SupportedVersions lists every apiVersion this binary can read.
-var SupportedVersions = []string{APIVersionV1Alpha1}
+var SupportedVersions = []string{APIVersionV1Alpha1, APIVersionV1Alpha2}
 
 // IsSupportedVersion reports whether apiVersion is supported by this binary.
 func IsSupportedVersion(apiVersion string) bool {
@@ -66,6 +69,7 @@ type Manifest struct {
 	APIVersion      string                `yaml:"apiVersion" json:"apiVersion"`
 	Kind            string                `yaml:"kind" json:"kind"`
 	Metadata        Metadata              `yaml:"metadata" json:"metadata"`
+	Application     *Application          `yaml:"application,omitempty" json:"application,omitempty"`
 	Generator       *Generator            `yaml:"generator,omitempty" json:"generator,omitempty"`
 	Requirements    *Requirements         `yaml:"requirements,omitempty" json:"requirements,omitempty"`
 	Project         *ProjectSpec          `yaml:"project,omitempty" json:"project,omitempty"`
@@ -91,6 +95,32 @@ type Metadata struct {
 	Homepage    string     `yaml:"homepage,omitempty" json:"homepage,omitempty"`
 	Tags        []string   `yaml:"tags,omitempty" json:"tags,omitempty"`
 	ExportedAt  *time.Time `yaml:"exportedAt,omitempty" json:"exportedAt,omitempty"`
+}
+
+// Application declares Scion Application metadata on a v1alpha2 manifest.
+type Application struct {
+	// MountName is the slug mounted at /scion-volumes/<mountName>. Defaults to metadata.name.
+	MountName string `yaml:"mountName,omitempty" json:"mountName,omitempty"`
+	// Path controls whether <app>/bin is appended to PATH. Defaults to true.
+	Path *bool `yaml:"path,omitempty" json:"path,omitempty"`
+	// Platforms is an advisory list of target platforms (e.g. "linux/amd64").
+	Platforms []string `yaml:"platforms,omitempty" json:"platforms,omitempty"`
+}
+
+// EffectiveMountName returns MountName if set, otherwise metadataName.
+func (a *Application) EffectiveMountName(metadataName string) string {
+	if a != nil && a.MountName != "" {
+		return a.MountName
+	}
+	return metadataName
+}
+
+// PathEnabled reports whether bin/ should be appended to PATH (default true).
+func (a *Application) PathEnabled() bool {
+	if a == nil || a.Path == nil {
+		return true
+	}
+	return *a.Path
 }
 
 // Author is free-text author attribution; never resolved to Hub users.

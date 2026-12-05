@@ -530,6 +530,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.SCMMultiProvider:       testAdminPolicyDeny,
 	experiments.ProjectSSHKey:          testAdminPolicyDeny,
 	experiments.ProjectTemplateBundles: testAdminPolicyDeny,
+	experiments.ProjectApplications:    testAdminPolicyDeny,
 	experiments.ChatReactions:          testAdminPolicyDeny,
 }
 
