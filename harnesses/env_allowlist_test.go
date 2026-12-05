@@ -32,7 +32,18 @@ var workspaceOrientationEnvVars = []string{
 	"SCION_GIT_DEPTH",
 }
 
-func TestHarnessEnvAllowlists_IncludeWorkspaceVars(t *testing.T) {
+// usageTelemetryEnvVars are the environment variables that sciontool hooks
+// inspect to coordinate session usage reporting with native OTLP derivation
+// (telemetry.HoldsSessionReports / telemetry.HookUsageFeedsSessionMetrics).
+// Any harness that restricts which environment variables child processes or
+// hooks inherit must allow all of them so SessionEnd does not report 0-token
+// summaries before native OTLP usage arrives.
+var usageTelemetryEnvVars = []string{
+	"SCION_USAGE_SOURCE",
+}
+
+func assertHarnessEnvAllowlistsInclude(t *testing.T, requiredVars []string) {
+	t.Helper()
 	checked := map[string]bool{}
 
 	err := fs.WalkDir(FS, ".", func(path string, d fs.DirEntry, err error) error {
@@ -69,7 +80,7 @@ func TestHarnessEnvAllowlists_IncludeWorkspaceVars(t *testing.T) {
 				return
 			}
 			checked[path] = true
-			for _, envVar := range workspaceOrientationEnvVars {
+			for _, envVar := range requiredVars {
 				if !slices.Contains(allowlist, envVar) {
 					t.Errorf("%s %s is missing %q", path, field, envVar)
 				}
@@ -88,4 +99,12 @@ func TestHarnessEnvAllowlists_IncludeWorkspaceVars(t *testing.T) {
 	if !checked[geminiSettings] {
 		t.Fatalf("expected %s to define an environment variable allowlist, but none was checked (checked=%v)", geminiSettings, checked)
 	}
+}
+
+func TestHarnessEnvAllowlists_IncludeWorkspaceVars(t *testing.T) {
+	assertHarnessEnvAllowlistsInclude(t, workspaceOrientationEnvVars)
+}
+
+func TestHarnessEnvAllowlists_IncludeUsageSourceVar(t *testing.T) {
+	assertHarnessEnvAllowlistsInclude(t, usageTelemetryEnvVars)
 }
