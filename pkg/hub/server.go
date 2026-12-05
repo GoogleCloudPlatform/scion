@@ -546,6 +546,11 @@ type ServerConfig struct {
 	// hub's registrable domain. Applied live like ContentURL; read it
 	// through contentURLAllowSameSiteLiveValue.
 	ContentURLAllowSameSite bool
+	// PublicIngress is server.hub.public_ingress (ptone/scion#11037):
+	// operator-only startup configuration for the public_ingress role of the
+	// shared host-role guard on :8080. Active only when the hub.public_ingress
+	// experiment is enabled and URL is set.
+	PublicIngress config.PublicIngressConfig
 	// DisableLegacyStorageFallback disables the legacy un-namespaced storage
 	// path fallback. When true, only hub-scoped paths are checked.
 	DisableLegacyStorageFallback bool
@@ -3231,6 +3236,9 @@ type Server struct {
 	// contentURLAgentWarned is the content URL value last logged as
 	// ignored for being on the agent endpoint's host name.
 	contentURLAgentWarned atomic.Value
+	// contentURLPublicIngressWarned is the content URL value last logged as
+	// ignored for being on the public_ingress.url host name.
+	contentURLPublicIngressWarned atomic.Value
 
 	// missingAgents and lifecycleOps back the heartbeat missing-container
 	// reconcile (broker_heartbeat_reconcile.go). Zero values are ready to use.

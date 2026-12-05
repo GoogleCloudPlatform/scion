@@ -3886,6 +3886,13 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Layer 4 hard-stop (ptone/scion#11037): never execute proxy
+		// authentication or session lookup on public-ingress requests.
+		if IsPublicIngressRequest(r.Context()) {
+			next.ServeHTTP(w, r)
+			return
+		}
+
 		// Skip public routes (login page, assets, API, etc.)
 		if isPublicRequest(r) {
 			next.ServeHTTP(w, r)

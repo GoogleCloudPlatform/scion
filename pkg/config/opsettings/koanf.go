@@ -71,6 +71,10 @@ var layer0Prefixes = []string{
 	// Plugin hub_url (ptone/scion#555): read once at startup and handed to
 	// broker plugins; the server-config API refuses it in every mode.
 	"server.hub.internal_url",
+	// Public unauthenticated ingress origin (ptone/scion#11037): read once
+	// at startup from file or environment; the server-config API refuses
+	// writes in every mode and blanks it on GET.
+	"server.hub.public_ingress",
 	// Hosted Hub import source allowlist (ptone/scion#8651): read once at
 	// startup from the settings file only (no env); the server-config API
 	// refuses it in every mode.

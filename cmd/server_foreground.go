@@ -1968,6 +1968,25 @@ func validateServerPreflight(cfg *config.GlobalConfig) error {
 		return err
 	}
 	cfg.Hub.InternalURL = internalURL
+	publicIngressURL, err := config.ValidatePublicIngressURL(cfg.Hub.PublicIngress.URL)
+	if err != nil {
+		return err
+	}
+	cfg.Hub.PublicIngress.URL = publicIngressURL
+	if err := config.ValidatePublicIngressDisabledCategories(cfg.Hub.PublicIngress.DisabledCategories); err != nil {
+		return err
+	}
+	if cfg.Hub.PublicIngress.URL != "" {
+		if config.ContentURLSameHost(cfg.Hub.PublicIngress.URL, cfg.Hub.Endpoint) {
+			return fmt.Errorf("%s: must not share a host name with %s", config.HubPublicIngressURLKey, config.PublicURLKey)
+		}
+		if config.ContentURLSameHost(cfg.Hub.PublicIngress.URL, cfg.Hub.ContentURL) {
+			return fmt.Errorf("%s: must not share a host name with %s", config.HubPublicIngressURLKey, config.ContentURLKey)
+		}
+		if config.ContentURLSameHost(cfg.Hub.PublicIngress.URL, cfg.Hub.AgentEndpoint) {
+			return fmt.Errorf("%s: must not share a host name with server.hub.agent_endpoint", config.HubPublicIngressURLKey)
+		}
+	}
 	allowedImportSources, err := config.NormalizeAllowedImportSources(cfg.Hub.AllowedImportSources)
 	if err != nil {
 		return err
@@ -3371,6 +3390,7 @@ func buildHubServerConfig(cfg *config.GlobalConfig, hubEndpoint, devAuthToken st
 		HubEndpoint:                   hubEndpoint,
 		AgentEndpoint:                 cfg.Hub.AgentEndpoint,
 		InternalURL:                   cfg.Hub.InternalURL,
+		PublicIngress:                 cfg.Hub.PublicIngress,
 		AllowedImportSources:          cfg.Hub.AllowedImportSources,
 		SlowRequestThreshold:          cfg.SlowRequestThreshold,
 		StalledThreshold:              cfg.Hub.StalledThreshold,
@@ -4367,6 +4387,8 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 	hubSrv.WarnAuthorizedDomainsDrift(snap)
 	// A stored content URL that is not in effect (ptone/scion#7107).
 	hubSrv.WarnContentURLNotInEffect()
+	// A configured public_ingress.url while hub.public_ingress is off (ptone/scion#11037).
+	hubSrv.WarnPublicIngressNotInEffect()
 	// A stored broker_policy.admin_managed_only=true while its experiment is
 	// off (ptone/scion#7829).
 	hubSrv.WarnBrokerPolicyExperimentMismatch()

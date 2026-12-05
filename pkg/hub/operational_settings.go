@@ -2359,14 +2359,22 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 	// The parsed content host and the classification are derived here, once
 	// per apply (newContentURLLiveState), so no request parses either URL.
 	prevContent := s.contentURLLiveState()
-	nextContent := newContentURLLiveState(snap.ContentURL, snap.ContentURLAllowSameSite, hubEndpointsFromConfig(s.config).Public, s.config.AgentEndpoint)
-	if prevContent.URL != nextContent.URL {
-		applied = append(applied, "content_url")
+	publicEndpoint := hubEndpointsFromConfig(s.config).Public
+	nextContent := newContentURLLiveState(snap.ContentURL, snap.ContentURLAllowSameSite, publicEndpoint, s.config.AgentEndpoint, s.config.PublicIngress.URL)
+	if nextContent.class.state == ContentURLStatePublicIngressHost {
+		// Reject a live content_url apply whose host collides with
+		// server.hub.public_ingress.url so the previous host-role table stays
+		// intact.
+		_ = s.contentURLChecked(nextContent, publicEndpoint)
+	} else {
+		if prevContent.URL != nextContent.URL {
+			applied = append(applied, "content_url")
+		}
+		if prevContent.AllowSameSite != nextContent.AllowSameSite {
+			applied = append(applied, "content_url_allow_same_site")
+		}
+		s.contentURLLive.Store(nextContent)
 	}
-	if prevContent.AllowSameSite != nextContent.AllowSameSite {
-		applied = append(applied, "content_url_allow_same_site")
-	}
-	s.contentURLLive.Store(nextContent)
 
 	// image_registry is not applied here: every hub read resolves it from
 	// the operational settings when it needs it (hubScopeImageRegistry,

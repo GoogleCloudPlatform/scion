@@ -74,9 +74,9 @@ type contentURLLiveState struct {
 	URL           string
 	AllowSameSite bool
 
-	// public and agentEndpoint are the endpoints the derived fields were
-	// computed for (contentURLView re-derives when they differ).
-	public, agentEndpoint string
+	// public, agentEndpoint, and publicIngressURL are the endpoints the
+	// derived fields were computed for (contentURLView re-derives when they differ).
+	public, agentEndpoint, publicIngressURL string
 	// class is classifyContentURL of URL and AllowSameSite.
 	class contentURLClass
 	// host is the parsed content host when class is in effect, else zero.
@@ -87,10 +87,15 @@ type contentURLLiveState struct {
 }
 
 // newContentURLLiveState returns the state for a content URL and its
-// override, with the derived fields computed for public and agentEndpoint.
-func newContentURLLiveState(contentURL string, allowSameSite bool, public, agentEndpoint string) *contentURLLiveState {
-	st := &contentURLLiveState{URL: contentURL, AllowSameSite: allowSameSite, public: public, agentEndpoint: agentEndpoint}
-	st.class = classifyContentURL(*st, public, agentEndpoint)
+// override, with the derived fields computed for public, agentEndpoint, and
+// optional publicIngressURL.
+func newContentURLLiveState(contentURL string, allowSameSite bool, public, agentEndpoint string, publicIngressURL ...string) *contentURLLiveState {
+	var piURL string
+	if len(publicIngressURL) > 0 {
+		piURL = publicIngressURL[0]
+	}
+	st := &contentURLLiveState{URL: contentURL, AllowSameSite: allowSameSite, public: public, agentEndpoint: agentEndpoint, publicIngressURL: piURL}
+	st.class = classifyContentURL(*st, public, agentEndpoint, piURL)
 	if st.class.state == ContentURLStateInEffect {
 		st.host, _ = artifacts.ParseContentHost(st.class.normalized)
 	}
@@ -107,15 +112,16 @@ func newContentURLLiveState(contentURL string, allowSameSite bool, public, agent
 // CompareAndSwap, so it too is computed once.
 func (s *Server) contentURLView(public string) *contentURLLiveState {
 	agentEndpoint := s.config.AgentEndpoint
+	piURL := s.config.PublicIngress.URL
 	cur := s.contentURLLive.Load()
-	if cur != nil && cur.public == public && cur.agentEndpoint == agentEndpoint {
+	if cur != nil && cur.public == public && cur.agentEndpoint == agentEndpoint && cur.publicIngressURL == piURL {
 		return cur
 	}
 	contentURL, allowSameSite := s.config.ContentURL, s.config.ContentURLAllowSameSite
 	if cur != nil {
 		contentURL, allowSameSite = cur.URL, cur.AllowSameSite
 	}
-	next := newContentURLLiveState(contentURL, allowSameSite, public, agentEndpoint)
+	next := newContentURLLiveState(contentURL, allowSameSite, public, agentEndpoint, piURL)
 	if cur != nil {
 		s.contentURLLive.CompareAndSwap(cur, next)
 	}
@@ -204,6 +210,10 @@ func (s *Server) contentURLChecked(live *contentURLLiveState, public string) str
 		slog.Warn(config.ContentURLKey+" is ignored because it is on the host name of server.hub.agent_endpoint; shared artifacts stay on the hub origin",
 			"content_url", c.normalized)
 	}
+	if c.state == ContentURLStatePublicIngressHost && s.contentURLPublicIngressWarned.Swap(raw) != raw {
+		slog.Warn(config.ContentURLKey+" is ignored because it is on the host name of "+config.HubPublicIngressURLKey+"; shared artifacts stay on the hub origin",
+			"content_url", c.normalized)
+	}
 	if c.state != ContentURLStateInEffect {
 		return ""
 	}
@@ -229,6 +239,9 @@ const (
 	// ContentURLStateAgentEndpointHost: the value is on the host name of
 	// server.hub.agent_endpoint and is ignored.
 	ContentURLStateAgentEndpointHost = "ignored_agent_endpoint_host"
+	// ContentURLStatePublicIngressHost: the value is on the host name of
+	// server.hub.public_ingress.url and is ignored.
+	ContentURLStatePublicIngressHost = "ignored_public_ingress_host"
 )
 
 // contentURLClass is the outcome of classifyContentURL.
@@ -245,9 +258,10 @@ type contentURLClass struct {
 }
 
 // classifyContentURL decides whether the content URL in live may be used,
-// for a hub on public with agent endpoint agentEndpoint. It has no side
-// effects; contentURLInEffect logs the outcome, ContentURLStatus reports it.
-func classifyContentURL(live contentURLLiveState, public, agentEndpoint string) contentURLClass {
+// for a hub on public with agent endpoint agentEndpoint and optional
+// publicIngressURL. It has no side effects; contentURLInEffect logs the
+// outcome, ContentURLStatus reports it.
+func classifyContentURL(live contentURLLiveState, public, agentEndpoint string, publicIngressURL ...string) contentURLClass {
 	if live.URL == "" {
 		return contentURLClass{state: ContentURLStateUnset}
 	}
@@ -255,11 +269,17 @@ func classifyContentURL(live contentURLLiveState, public, agentEndpoint string) 
 	if err != nil {
 		return contentURLClass{state: ContentURLStateInvalid, err: err}
 	}
+	var piURL string
+	if len(publicIngressURL) > 0 {
+		piURL = publicIngressURL[0]
+	}
 	sameHost, sameSite := config.ContentURLHubConflict(normalized, public)
 	c := contentURLClass{normalized: normalized, sameSite: sameSite}
 	switch {
 	case sameHost:
 		c.state = ContentURLStateSameHost
+	case config.ContentURLSameHost(normalized, piURL):
+		c.state = ContentURLStatePublicIngressHost
 	case sameSite && !live.AllowSameSite:
 		c.state = ContentURLStateSameSite
 	case config.ContentURLSameHost(normalized, agentEndpoint):
@@ -331,19 +351,23 @@ func (s *Server) contentHostIn(live *contentURLLiveState, public string) artifac
 }
 
 // hostRoleTableFor builds the hostguard.Table for r from a single snapshot
-// load. In Commit 1 it registers the "content" role; subsequent commits add
-// the "public_ingress" role to the same table.
+// load, registering the "content" role (when content_url is in effect) and
+// the "public_ingress" role (when hub.public_ingress is enabled and
+// public_ingress.url is configured).
 func (s *Server) hostRoleTableFor(_ *http.Request) *hostguard.Table {
 	public := hubEndpointsFromConfig(s.config).Public
 	live := s.contentURLView(public)
-	roles := make([]hostguard.Role, 0, 1)
+	roles := make([]hostguard.Role, 0, 2)
 	if host := s.contentHostIn(live, public); host.IsSet() {
 		roles = append(roles, s.contentHostRole(host))
+	}
+	if role, ok := s.publicIngressRole(public); ok {
+		roles = append(roles, role)
 	}
 	tbl, err := hostguard.NewTable(live.hubHost, hostNameOf(s.config.AgentEndpoint), roles...)
 	if err != nil {
 		// Defensive fallback: individual role validation already excludes
-		// hub/agent host conflicts, so NewTable should not fail here.
+		// hub/agent/duplicate host conflicts, so NewTable should not fail here.
 		slog.Error("Host-role guard table construction failed", "error", err)
 		return nil
 	}

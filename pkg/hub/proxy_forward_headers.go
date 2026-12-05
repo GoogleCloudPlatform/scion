@@ -11,10 +11,12 @@ import (
 // header names are added (see stripFrontProxyIdentityHeaders), so a non-default
 // jwt header name is handled too.
 var frontProxyIdentityHeaders = []string{
-	DefaultJWTHeader,                  // X-Auth-Proxy-JWT (generic jwt provider default)
-	IAPAssertionHeader,                // X-Goog-IAP-JWT-Assertion (Google IAP)
-	"X-Goog-Authenticated-User-Email", // IAP unsigned convenience header
-	"X-Goog-Authenticated-User-Id",    // IAP unsigned convenience header
+	DefaultJWTHeader,                     // X-Auth-Proxy-JWT (generic jwt provider default)
+	IAPAssertionHeader,                   // X-Goog-IAP-JWT-Assertion (Google IAP)
+	"X-Goog-Authenticated-User-Email",    // IAP unsigned convenience header
+	"X-Goog-Authenticated-User-Id",       // IAP unsigned convenience header
+	"Cf-Access-Jwt-Assertion",            // Cloudflare Access signed JWT assertion
+	"Cf-Access-Authenticated-User-Email", // Cloudflare Access unsigned convenience header
 }
 
 // stripFrontProxyIdentityHeaders removes the front proxy's identity headers

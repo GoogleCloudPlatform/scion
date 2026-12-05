@@ -349,6 +349,22 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 				return
 			}
 
+			// Layer 4 hard-stop (ptone/scion#11037): a request admitted through
+			// the public_ingress role must never execute any proxy authenticator,
+			// session lookup, Bearer/PAT/UAT/dev-token, agent token, federation
+			// token, or workload delegation auth. Only handler-verified webhook
+			// pass-throughs (POST /api/v1/hooks/{id}) may proceed with zero
+			// identity.
+			if IsPublicIngressRequest(ctx) {
+				if isWebhookIngressRequest(r) {
+					ctx = contextWithAuthType(ctx, AuthTypeSignedURL)
+					serveAfterAuth(w, next, r.WithContext(ctx))
+					return
+				}
+				writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "authentication not permitted on public ingress", nil)
+				return
+			}
+
 			// Step 0: Workload-bound issuer delegation (test identities,
 			// ptone/scion#4240). A request that names a delegation, or whose
 			// bearer carries the hub's issuer audience, is handled only by
