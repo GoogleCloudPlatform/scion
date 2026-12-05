@@ -109,14 +109,7 @@ func TestTopicConversationLookupInProject_OtherProjectNotFound(t *testing.T) {
 		assertTopicLookupInProject(t, wcs)
 	})
 	t.Run("postgres", func(t *testing.T) {
-		dsn := hubtestutil.RequirePostgresDSN(t)
-		db, err := sql.Open("pgx", dsn)
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = db.Close() })
-		pgDropWebchatTables(t, db)
-		t.Cleanup(func() { pgDropWebchatTables(t, db) })
-		wcs := NewWebChatStore(db, "postgres")
-		require.NoError(t, wcs.Init())
+		_, wcs := setupPostgresWithConversations(t)
 		assertTopicLookupInProject(t, wcs)
 	})
 }
