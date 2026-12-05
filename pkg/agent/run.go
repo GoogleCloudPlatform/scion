@@ -2477,6 +2477,19 @@ authDone:
 		opts.Env["SCION_VOLUMES"] = "/scion-volumes"
 	}
 
+	var appSnapshotVolume *api.VolumeMount
+	if opts.AppSnapshot != nil {
+		appVol, appEnv, appErr := ResolveAppSnapshotMount(opts.AppSnapshot, opts.AppSnapshotHostDir, effectiveSharedDirs, containerWorkspace)
+		if appErr != nil {
+			return nil, appErr
+		}
+		appSnapshotVolume = &appVol
+		for k, v := range appEnv {
+			opts.Env[k] = v
+			agentEnv.Set(k, v, envOriginBrokerSystem)
+		}
+	}
+
 	workspaceBackendName := ""
 	nfsUID := 0
 	nfsGID := 0
@@ -3165,6 +3178,9 @@ authDone:
 			}
 			// Append shared directory volumes
 			volumes = append(volumes, sharedDirVolumes...)
+			if appSnapshotVolume != nil {
+				volumes = append(volumes, *appSnapshotVolume)
+			}
 			return volumes
 		}(),
 		Resources: func() *api.ResourceSpec {

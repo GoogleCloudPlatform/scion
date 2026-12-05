@@ -1232,7 +1232,13 @@ type StartExtras struct {
 	HarnessConfig     string
 	HarnessConfigID   string
 	HarnessConfigHash string
-	SharedDirs        []api.SharedDir
+	// SharedDirs are set on a restart only (see the type comment).
+	SharedDirs []api.SharedDir
+	// AppSnapshot carries the bound Scion Application snapshot to mount
+	// read-only on start/restart, re-resolved from the project binding
+	// (ptone/scion#11027). Nil when the project has no bound app or the
+	// project.applications experiment is off.
+	AppSnapshot *api.AppSnapshotMount
 	// ResolvedSecrets are the type-aware secrets buildStartEnv resolved for
 	// this restart, the same set DispatchAgentStart sends as its
 	// resolvedSecrets parameter. Values are never logged.
@@ -1388,6 +1394,9 @@ func applyStartExtras(payload map[string]interface{}, extras StartExtras) {
 	}
 	if len(extras.SharedDirs) > 0 {
 		payload["sharedDirs"] = extras.SharedDirs
+	}
+	if extras.AppSnapshot != nil {
+		payload["appSnapshot"] = extras.AppSnapshot
 	}
 	if len(extras.ResolvedSecrets) > 0 {
 		payload["resolvedSecrets"] = extras.ResolvedSecrets
@@ -2093,6 +2102,10 @@ type RemoteCreateAgentRequest struct {
 	// Resolved by the Hub from the project record and passed to the broker
 	// so it can provision host-side directories and inject volume mounts.
 	SharedDirs []api.SharedDir `json:"sharedDirs,omitempty"`
+
+	// AppSnapshot carries the bound Scion Application snapshot to mount
+	// read-only into the agent container (ptone/scion#11027).
+	AppSnapshot *api.AppSnapshotMount `json:"appSnapshot,omitempty"`
 
 	// WorkspaceMode is the resolved workspace sharing mode for the project
 	// (e.g. "shared", "per-agent", "worktree-per-agent"). Threaded from the
@@ -5537,6 +5550,7 @@ func (s *Server) SetDispatcher(d AgentDispatcher) {
 		hd.SetLifecycleCounters(s.lifecycleCounters)
 		hd.SetAttachmentIssuer(s.attachmentDelivery())
 		hd.SetProjectSSHKeyEnabledProvider(func() bool { return s.experimentEnabled(experiments.ProjectSSHKey) })
+		hd.SetApplicationsEnabledProvider(func() bool { return s.applicationsEnabled() })
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -6860,6 +6874,7 @@ func (s *Server) CreateAuthenticatedDispatcher() *HTTPAgentDispatcher {
 	dispatcher.SetDispatchExperimentsProvider(s.dispatchExperiments)
 	dispatcher.SetAgentSecretsEnabledProvider(func() bool { return s.experimentEnabled(experiments.AgentSecrets) })
 	dispatcher.SetProjectSSHKeyEnabledProvider(func() bool { return s.experimentEnabled(experiments.ProjectSSHKey) })
+	dispatcher.SetApplicationsEnabledProvider(func() bool { return s.applicationsEnabled() })
 	dispatcher.SetSCMMultiProviderEnabledProvider(func() bool { return s.experimentEnabled(experiments.SCMMultiProvider) })
 	dispatcher.SetConduitPolicyProvider(s.conduitAgentPolicy)
 

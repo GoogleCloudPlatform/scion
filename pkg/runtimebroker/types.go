@@ -179,6 +179,9 @@ type BrokerCapabilities struct {
 	// on Hub-resolved gh:// skills so it resolves GH_* project PATs locally
 	// when the Hub omits DownloadToken (ptone/scion#9549).
 	HubGHCredentialRef bool `json:"hubGhCredentialRef,omitempty"`
+	// AppSnapshots indicates this broker can realize immutable Scion Application
+	// snapshot mounts and SCION_APP_* environment variables (ptone/scion#11027).
+	AppSnapshots bool `json:"appSnapshots,omitempty"`
 	// GitSSHKey indicates this broker accepts ProvisionGitSSH over dispatch
 	// and clones SSH project remotes using the project key without host SSH
 	// fallback (ptone/scion#1421).
@@ -507,6 +510,10 @@ type CreateAgentRequest struct {
 	// Resolved by the Hub from the project record and passed to the broker
 	// so it can provision host-side directories and inject volume mounts.
 	SharedDirs []api.SharedDir `json:"sharedDirs,omitempty"`
+
+	// AppSnapshot carries the bound Scion Application snapshot to mount
+	// read-only into the agent container (ptone/scion#11027).
+	AppSnapshot *api.AppSnapshotMount `json:"appSnapshot,omitempty"`
 
 	// WorkspaceMode is the resolved workspace sharing mode for the project
 	// (e.g. "shared", "per-agent", "worktree-per-agent"). Threaded from the

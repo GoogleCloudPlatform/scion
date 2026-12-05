@@ -160,6 +160,10 @@ type startContextInputs struct {
 	// Config from CreateAgentConfig (nil for startAgent/restartAgent)
 	Config *CreateAgentConfig
 
+	// AppSnapshot carries the bound Scion Application snapshot to mount
+	// read-only into the agent container (ptone/scion#11027).
+	AppSnapshot *api.AppSnapshotMount
+
 	// Persistence is the hub's stamped persistence for this dispatch
 	// (StartOptions.Persistence); see ephemeralPersistenceRefusal.
 	Persistence api.Persistence
@@ -1200,6 +1204,25 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 
 	if len(in.SharedDirs) > 0 {
 		opts.SharedDirs = in.SharedDirs
+	}
+	if in.AppSnapshot != nil {
+		leaseOwner := in.AgentID
+		if leaseOwner == "" {
+			leaseOwner = in.Slug
+		}
+		if leaseOwner == "" {
+			leaseOwner = in.Name
+		}
+		snapHostDir, err := s.hydrateAppSnapshot(ctx, in.AppSnapshot, leaseOwner, hubConn)
+		if err != nil {
+			return nil, &startContextError{
+				Status:  http.StatusInternalServerError,
+				Code:    ErrCodeRuntimeError,
+				Message: err.Error(),
+			}
+		}
+		opts.AppSnapshot = in.AppSnapshot
+		opts.AppSnapshotHostDir = snapHostDir
 	}
 
 	if len(extraHosts) > 0 {

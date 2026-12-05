@@ -532,6 +532,9 @@ type BrokerCapabilities struct {
 	// (ptone/scion#9549; store.BrokerCapabilities.HubGHCredentialRef is its
 	// counterpart).
 	HubGHCredentialRef bool `json:"hubGhCredentialRef,omitempty"`
+	// AppSnapshots indicates the broker can realize immutable Scion Application
+	// snapshot mounts and SCION_APP_* environment variables (ptone/scion#11027).
+	AppSnapshots bool `json:"appSnapshots,omitempty"`
 	// SCMSkillProviders lists the non-GitHub SCM providers whose skill refs
 	// the broker resolves directly (ptone/scion#1421;
 	// store.BrokerCapabilities.SCMSkillProviders is its counterpart).

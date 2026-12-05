@@ -183,6 +183,7 @@ var staticExactDenied = map[string]struct{}{
 	"GIT_ALTERNATE_OBJECT_DIRECTORIES": {},
 	"GIT_CEILING_DIRECTORIES":          {},
 	"SCION_EXTRA_PATH":                 {},
+	"SCION_APPEND_PATH":                {},
 }
 
 // staticPrefixDenied is the closed, code-owned list of environment variable

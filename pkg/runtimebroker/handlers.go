@@ -484,6 +484,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 			GitHubTokenInstallationOnly: true,
 			// Broker-side GH_* credential lookup for PAT-resolved Hub gh:// skills (ptone/scion#9549).
 			HubGHCredentialRef: true,
+			AppSnapshots:       true,
 			// Project SSH key delivery over dispatch without host SSH fallback (ptone/scion#1421).
 			GitSSHKey: true,
 			// Broker-direct multi-provider SCM skill resolution (ptone/scion#1421).
@@ -1913,6 +1914,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		Config:                      req.Config,
 		InlineConfig:                req.InlineConfig,
 		SharedDirs:                  req.SharedDirs,
+		AppSnapshot:                 req.AppSnapshot,
 		HubEndpoint:                 req.HubEndpoint,
 		AgentToken:                  req.AgentToken,
 		CreatorName:                 req.CreatorName,
@@ -3325,6 +3327,12 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 
 	query := r.URL.Query()
 	s.pendingResume.drop(pendingResumeKey(id, projectID))
+	defer func() {
+		s.releaseAppSnapshotLease(id)
+		if agentUUID := query.Get(api.AgentIDQueryParam); agentUUID != "" {
+			s.releaseAppSnapshotLease(agentUUID)
+		}
+	}()
 
 	deleteFiles := query.Get("deleteFiles") == "true"
 	removeBranch := query.Get("removeBranch") == "true"
@@ -4220,8 +4228,9 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		LaunchKeepaliveSeconds int                 `json:"launchKeepaliveSeconds,omitempty"`
 		PriorStatus            *api.PriorStatus    `json:"priorStatus,omitempty"`
 		WakeForMessage         bool                `json:"wakeForMessage,omitempty"`
-		WakeReadyHoldSeconds   int                 `json:"wakeReadyHoldSeconds,omitempty"`
-		InitFirewall           *RemoteInitFirewall `json:"initFirewall,omitempty"`
+		WakeReadyHoldSeconds   int                   `json:"wakeReadyHoldSeconds,omitempty"`
+		InitFirewall           *RemoteInitFirewall   `json:"initFirewall,omitempty"`
+		AppSnapshot            *api.AppSnapshotMount `json:"appSnapshot,omitempty"`
 	}
 	if r.Body != nil && r.ContentLength != 0 {
 		if err := readJSONWithLimit(w, r, defaultMaxJSONBodyBytes, &startReq); err != nil {
@@ -4429,6 +4438,7 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		ResolvedSecrets:             startReq.ResolvedSecrets,
 		NoAuth:                      startReq.NoAuth,
 		SharedDirs:                  startReq.SharedDirs,
+		AppSnapshot:                 startReq.AppSnapshot,
 		WorkspaceMode:               startReq.WorkspaceMode,
 		RunID:                       startReq.RunID,
 		TemplateName:                startReq.TemplateName,
@@ -5164,6 +5174,10 @@ func (s *Server) stopAgent(w http.ResponseWriter, r *http.Request, id, projectID
 	}
 	stopRef := resolvedStopRef(res.target, res.match, res.runID)
 	s.finishResolvedStop(ctx, w, span, id, projectID, res, stopRef, stopOp)
+	s.releaseAppSnapshotLease(id)
+	if agentUUID := r.URL.Query().Get(api.AgentIDQueryParam); agentUUID != "" {
+		s.releaseAppSnapshotLease(agentUUID)
+	}
 }
 
 // writeStopAccepted forces a heartbeat and answers a stop with 202
@@ -5446,7 +5460,8 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		// PriorStatus mirrors the start path's field (ptone/scion#8900).
 		PriorStatus *api.PriorStatus `json:"priorStatus,omitempty"`
 		// InitFirewall carries the hub's operator-authoritative egress firewall policy.
-		InitFirewall *RemoteInitFirewall `json:"initFirewall,omitempty"`
+		InitFirewall *RemoteInitFirewall   `json:"initFirewall,omitempty"`
+		AppSnapshot  *api.AppSnapshotMount `json:"appSnapshot,omitempty"`
 	}
 	if r.Body != nil && r.ContentLength != 0 {
 		if err := readJSONWithLimit(w, r, defaultMaxJSONBodyBytes, &restartReq); err != nil {
@@ -5582,6 +5597,7 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		Config:                      restartCfg,
 		InlineConfig:                restartReq.InlineConfig,
 		SharedDirs:                  restartReq.SharedDirs,
+		AppSnapshot:                 restartReq.AppSnapshot,
 		WorkspaceMode:               restartReq.WorkspaceMode,
 		HubEndpoint:                 restartReq.HubEndpoint,
 		ResolvedEnv:                 restartReq.ResolvedEnv,

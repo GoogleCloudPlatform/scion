@@ -92,6 +92,7 @@ func StaticCapabilities(rt scionrt.Runtime, nodeImageRegistry string) *hubclient
 		// PAT-resolved skills download with the broker's GH_* chain
 		// (ptone/scion#9549).
 		HubGHCredentialRef: true,
+		AppSnapshots:       true,
 		// This broker accepts ProvisionGitSSH over dispatch for SSH project
 		// remotes without host SSH fallback (ptone/scion#1421).
 		GitSSHKey: true,
@@ -196,6 +197,7 @@ func StaticCapabilityNames(rt scionrt.Runtime) []string {
 	add(c.HomeFiles, "homeFiles")
 	add(c.GitHubTokenInstallationOnly, "githubTokenInstallationOnly")
 	add(c.HubGHCredentialRef, "hubGhCredentialRef")
+	add(c.AppSnapshots, "appSnapshots")
 	add(c.GitSSHKey, "gitSshKey")
 	for _, p := range c.SCMSkillProviders {
 		names = append(names, SCMSkillProviderCapabilityPrefix+p)

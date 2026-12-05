@@ -213,6 +213,9 @@ func checkEmptyPerAgentBrokerCapability(project *store.Project, broker *store.Ru
 // without emptyPerAgentWorkspace, or worktree-per-agent on Cloud Run) and
 // reports whether it did.
 func writeWorkspaceModeCapabilityError(w http.ResponseWriter, err error) bool {
+	if writeAppDispatchError(w, err) {
+		return true
+	}
 	if !isUnsupportedWorkspaceModeError(err) {
 		return false
 	}

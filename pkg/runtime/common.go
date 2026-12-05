@@ -576,7 +576,7 @@ func buildCommonRunArgs(config RunConfig) ([]string, error) {
 			// directories under ~/.scion/project-configs hold state the host
 			// relies on; no configured volume may mount them either
 			// (checkVolumeSource).
-			if err := checkConfiguredVolumeSource(src); err != nil {
+			if err := checkConfiguredVolumeSource(src, v.ReadOnly); err != nil {
 				if volumeErr == nil {
 					volumeErr = err
 				}

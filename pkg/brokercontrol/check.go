@@ -236,3 +236,26 @@ func VolumeAllowed(resolved, globalDir string) bool {
 	}
 	return false
 }
+
+// VolumeAllowedReadOnly admits every subtree allowed by VolumeAllowed plus
+// immutable broker-local Scion Application snapshot directories under
+// ~/.scion/cache/apps/snapshots/<digest> (ptone/scion#11027, design §4.5).
+// Must ONLY be passed to Check when the configured volume mount is ReadOnly.
+func VolumeAllowedReadOnly(resolved, globalDir string) bool {
+	if VolumeAllowed(resolved, globalDir) {
+		return true
+	}
+	in, err := pathcanon.Within(globalDir, resolved)
+	if err != nil || !in {
+		return false
+	}
+	rel, err := filepath.Rel(globalDir, resolved) //winsec:not-containment containment is decided by pathcanon.Within above; Rel only splits the components
+	if err != nil || rel == "." {
+		return false
+	}
+	parts := strings.Split(rel, sep)
+	if len(parts) == 4 && parts[0] == "cache" && parts[1] == "apps" && parts[2] == "snapshots" && parts[3] != "" && parts[3] != "." && parts[3] != ".." {
+		return true
+	}
+	return false
+}

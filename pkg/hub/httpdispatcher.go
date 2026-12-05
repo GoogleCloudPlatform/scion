@@ -394,6 +394,9 @@ type HTTPAgentDispatcher struct {
 	// scmMultiProviderEnabledProvider reports whether the scm.multi_provider
 	// experiment is enabled, read at each dispatch. Nil means disabled.
 	scmMultiProviderEnabledProvider func() bool
+	// applicationsEnabledProvider reports whether project.applications and
+	// project.template_bundles are both enabled, read at each dispatch.
+	applicationsEnabledProvider func() bool
 }
 
 // NewHTTPAgentDispatcher creates a new HTTP-based agent dispatcher.
@@ -678,6 +681,19 @@ func (d *HTTPAgentDispatcher) scmMultiProviderEnabled() bool {
 		return false
 	}
 	return d.scmMultiProviderEnabledProvider()
+}
+
+// SetApplicationsEnabledProvider registers the accessor reporting whether
+// Scion Applications are enabled on this Hub.
+func (d *HTTPAgentDispatcher) SetApplicationsEnabledProvider(fn func() bool) {
+	d.applicationsEnabledProvider = fn
+}
+
+func (d *HTTPAgentDispatcher) applicationsEnabled() bool {
+	if d.applicationsEnabledProvider == nil {
+		return false
+	}
+	return d.applicationsEnabledProvider()
 }
 
 // SetConduitPolicyProvider sets the source of the agent conduit policy.
@@ -971,6 +987,9 @@ func (d *HTTPAgentDispatcher) getProvisioningBrokerEndpointFor(ctx context.Conte
 				return "", err
 			}
 		}
+		if err := d.checkAppBrokerCapability(ctx, agent.ProjectID, broker); err != nil {
+			return "", err
+		}
 	}
 	return broker.Endpoint, nil
 }
@@ -1054,6 +1073,11 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 	// Propagate attach mode from applied config
 	if agent.AppliedConfig != nil {
 		req.Attach = agent.AppliedConfig.Attach
+	}
+	if appSnap, appErr := d.resolveAppSnapshotForDispatch(ctx, agent); appErr != nil {
+		return nil, appErr
+	} else {
+		req.AppSnapshot = appSnap
 	}
 
 	// Propagate creator name for SCION_CREATOR env var
@@ -4720,6 +4744,12 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 	if d.creatorSkillPreResolver != nil {
 		extras.PreResolvedSkills = d.creatorSkillPreResolver(ctx, agent)
 	}
+	if appSnap, appErr := d.resolveAppSnapshotForDispatch(ctx, agent); appErr != nil {
+		span.SetStatus(codes.Error, appErr.Error())
+		return nil, fmt.Errorf("%w: %w", errStartRunNotBegun, appErr)
+	} else {
+		extras.AppSnapshot = appSnap
+	}
 
 	runID, previousRunID, token, recorded, err := d.beginRun(ctx, agent, startEnv.tokenGrant)
 	if err != nil {
@@ -5073,6 +5103,11 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 	extras.Persistence = dispatchPersistence(agent)
 	if d.creatorSkillPreResolver != nil {
 		extras.PreResolvedSkills = d.creatorSkillPreResolver(ctx, agent)
+	}
+	if appSnap, appErr := d.resolveAppSnapshotForDispatch(ctx, agent); appErr != nil {
+		return appErr
+	} else {
+		extras.AppSnapshot = appSnap
 	}
 
 	// A restart replaces the runtime entry, so the new one gets a new run.

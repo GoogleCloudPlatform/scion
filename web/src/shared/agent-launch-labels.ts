@@ -107,6 +107,9 @@ export const LAUNCH_CODE_LABELS: Readonly<Record<string, string>> = {
     'invalid max_duration: must be a non-negative duration such as 30m or 2h (check the agent, template, project or hub default)',
   skill_scheme_unsupported_by_broker:
     'the runtime broker does not support the skill provider; upgrade the broker',
+  app_mount_name_conflict: 'the bound application mount name collides with a shared directory',
+  app_mount_unsupported: 'this runtime and storage backend cannot mount an application snapshot',
+  app_cache_full: 'the runtime broker application snapshot cache is full',
 };
 
 function fallbackLabel(key: string): string {
