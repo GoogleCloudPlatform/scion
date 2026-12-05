@@ -154,7 +154,11 @@ func TestGitEvidence_RepoRepointedThroughMarkerFileIsOrphaned(t *testing.T) {
 	f := newGitEvidenceFixture(t, "", 0)
 	require.NoError(t, os.WriteFile(filepath.Join(f.configDir, "settings.yaml"), []byte(recordedSettings(f.repo)), 0o644))
 	require.NoError(t, os.RemoveAll(f.inRepo))
-	require.NoError(t, WriteWorkspaceMarker(f.repo, "99998888-7777-6666-5555-444433332222", "myrepo", "myrepo"))
+	require.NoError(t, WriteProjectMarker(filepath.Join(f.repo, DotScion), &ProjectMarker{
+		ProjectID:   "99998888-7777-6666-5555-444433332222",
+		ProjectName: "myrepo",
+		ProjectSlug: "myrepo",
+	}))
 
 	assert.Equal(t, ProjectStatusOrphaned, f.discover(t).Status)
 }

@@ -396,7 +396,6 @@ var windowsAllowed = map[string]bool{
 	"hub.allow-list.remove":         true,
 	"hub.allow-list.list":           true,
 	"hub.allow-list.import":         true,
-	"hub.shadow":                    true,
 	"hub.add":                       true,
 	"hub.list":                      true,
 	"hub.rename":                    true,

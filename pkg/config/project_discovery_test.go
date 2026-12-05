@@ -1227,8 +1227,12 @@ func TestDiscoverProjects_GitProjectWithExternalConfigUsesWorkspaceMarkerProject
 	if err := os.MkdirAll(workspaceDir, 0755); err != nil {
 		t.Fatalf("mkdir workspace dir: %v", err)
 	}
-	if err := WriteWorkspaceMarker(workspaceDir, "3c619ec9-517e-4321-8c6a-4757f6a95607", "newrepo", "newrepo"); err != nil {
-		t.Fatalf("WriteWorkspaceMarker failed: %v", err)
+	if err := WriteProjectMarker(filepath.Join(workspaceDir, DotScion), &ProjectMarker{
+		ProjectID:   "3c619ec9-517e-4321-8c6a-4757f6a95607",
+		ProjectName: "newrepo",
+		ProjectSlug: "newrepo",
+	}); err != nil {
+		t.Fatalf("WriteProjectMarker failed: %v", err)
 	}
 
 	projects, err := DiscoverProjects()

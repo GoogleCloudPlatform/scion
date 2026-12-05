@@ -2592,17 +2592,6 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 				if regErr := registerSharer(root, worktreeBranch, agentWorkspace, agentName); regErr != nil {
 					return fmt.Errorf("register sharer (create): %w", regErr)
 				}
-
-				// Write a .scion project marker into the worktree so in-container CLI
-				// can discover the project context. Worktrees don't contain .scion
-				// (it's gitignored), so without this marker the CLI would report
-				// "not in a scion project" inside the container.
-				if projectID, err := config.ReadProjectID(projectDir); err == nil && projectID != "" {
-					projectSlug := api.Slugify(projectName)
-					if writeErr := config.WriteWorkspaceMarker(agentWorkspace, projectID, projectName, projectSlug); writeErr != nil {
-						util.Debugf("provision: failed to write workspace marker: %v", writeErr)
-					}
-				}
 			}
 			return nil
 		}

@@ -18,7 +18,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
@@ -399,33 +398,7 @@ func resolveAgentID(ctx context.Context, client hubclient.Client, projectID, age
 }
 
 // resolveLocalWorkspacePath resolves the local workspace path for an agent.
-func resolveLocalWorkspacePath(agentName string) (string, error) {
-	// Resolve project path
-	var projectDir string
-	if projectPath != "" {
-		projectDir = projectPath
-	} else {
-		// Use current directory
-		cwd, err := filepath.Abs(".")
-		if err != nil {
-			return ".", nil
-		}
-		projectDir = cwd
-	}
-
-	// Get project name from the directory
-	projectName := filepath.Base(projectDir)
-
-	// Check for standard worktree location: {parent}/.scion_worktrees/{project}/{agent}
-	projectParent := filepath.Dir(projectDir)
-	worktreePath := filepath.Join(projectParent, ".scion_worktrees", projectName, agentName)
-
-	// If the worktree exists, use it
-	if info, err := os.Stat(worktreePath); err == nil && info.IsDir() {
-		return worktreePath, nil
-	}
-
-	// Fall back to current directory
+func resolveLocalWorkspacePath(_ string) (string, error) {
 	return ".", nil
 }
 

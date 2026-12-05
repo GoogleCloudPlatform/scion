@@ -315,7 +315,6 @@ func (s *Server) getAgentWorkspacePath(ctx context.Context, agentID string) (str
 	}
 
 	var containerID string
-	var projectPath string
 	var agentName string
 
 	matches := 0
@@ -326,7 +325,6 @@ func (s *Server) getAgentWorkspacePath(ctx context.Context, agentID string) (str
 				continue
 			}
 			containerID = agent.ContainerID
-			projectPath = agent.ProjectPath
 			agentName = agent.Name
 			if !s.isFlat() {
 				break
@@ -362,25 +360,6 @@ func (s *Server) getAgentWorkspacePath(ctx context.Context, agentID string) (str
 				}
 				return resolved, nil
 			}
-		}
-	}
-
-	// Fall back to worktree location pattern
-	// Worktrees are typically at: {parent}/.scion_worktrees/{project}/{agent}
-	if projectPath != "" && agentName != "" {
-		// Get project's parent directory
-		projectParent := filepath.Dir(projectPath)
-		projectName := filepath.Base(projectParent)
-
-		worktreePath := filepath.Join(projectParent, ".scion_worktrees", projectName, agentName)
-		if _, statErr := os.Stat(worktreePath); statErr == nil {
-			// worktreePath is constructed directly under projectParent, so
-			// that's the natural root for the containment check.
-			resolved, verr := runtime.ValidateWorkspaceSource(worktreePath, projectParent)
-			if verr != nil {
-				return "", verr
-			}
-			return resolved, nil
 		}
 	}
 
