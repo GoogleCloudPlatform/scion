@@ -92,7 +92,7 @@ This document classifies every `pkg/hub/authz*_test.go` file for the upcoming me
 | `authz_gcp_service_account_use_chain_test.go` | W | Uses hub fixtures/identities/seams; stays in `pkg/hub` |
 | `authz_gcp_service_account_use_test.go` | W | Uses hub fixtures/identities/seams; stays in `pkg/hub` |
 | `authz_golden_test.go` | W | Uses hub fixtures/identities/seams; stays in `pkg/hub` |
-| `authz_helpers_test.go` | E | Exported-pure (no hub-owned types, `*Server`, or `testServer`); moves after A3-p4 in waves `t1..tN` |
+| `authz_helpers_test.go` | E (moved in A3-t1) | Exported-pure helper file; copied to `pkg/hub/internal/authz/authz_helpers_test.go` in `A3-t1`, retaining shared `testNow`/`closureOf` in `pkg/hub/authz_helpers_test.go` for staying hub tests (`authz_list_test.go`, `authz_test.go`) |
 | `authz_hub_target_test.go` | W | Uses `Server` / `testServer` / HTTP middleware; stays in `pkg/hub` |
 | `authz_integration_test.go` | W | Uses `Server` / `testServer` / HTTP middleware; stays in `pkg/hub` |
 | `authz_internal_setters_guard_test.go` | W (guard) | AST / source-scanning guard over `pkg/hub`; stays in `pkg/hub` |
@@ -105,7 +105,7 @@ This document classifies every `pkg/hub/authz*_test.go` file for the upcoming me
 | `authz_progeny_adapter_unit_test.go` | I | Internal-pure `authz` unit test (`TestRegisterProgenyAdapter_BuiltinKindsRefused`, `TestRegisterProgenyAdapter_ExactPairs`; no hub types or fake seams); moves at A3-p4 |
 | `authz_project_owner_test.go` | W | Uses `Server` / `testServer` / HTTP middleware; stays in `pkg/hub` |
 | `authz_provenance_root_test.go` | W (guard) | AST / source-scanning guard over `pkg/hub`; stays in `pkg/hub` |
-| `authz_provenance_test.go` | E | Exported-pure (no hub-owned types, `*Server`, or `testServer`); moves after A3-p4 in waves `t1..tN` |
+| `authz_provenance_test.go` | E -> split (moved in A3-t1) | 18 pure provenance tests moved to `pkg/hub/internal/authz/authz_provenance_test.go` in `A3-t1`; 2 redaction tests (`TestRedactCrossPrincipalProvenance`, `TestRedactPathElement`) stay in `pkg/hub/authz_provenance_test.go` because they test unexported `audit_authz.go` helpers |
 | `authz_relationship_characterization_test.go` | W | Uses hub fixtures/identities/seams; stays in `pkg/hub` |
 | `authz_relationship_policy_test.go` | W | Uses hub fixtures/identities/seams; stays in `pkg/hub` |
 | `authz_relationship_progeny_pairs_test.go` | W->split | Split `TestRegisterProgenyAdapter_ExactPairs` -> `authz_progeny_adapter_unit_test.go` (Class I); remainder uses `newGoldenFixture` / real `hubSeams()` and stays in `pkg/hub` |
@@ -121,7 +121,7 @@ This document classifies every `pkg/hub/authz*_test.go` file for the upcoming me
 | `authz_resolution_error_test.go` | W | Uses hub fixtures/identities/seams; stays in `pkg/hub` |
 | `authz_scope_prefilter_test.go` | W->split | Split `TestBindingsForProject_SliceIsolationAndRace` -> `authz_scope_prefilter_unit_test.go` (Class I); remainder stays in `pkg/hub` |
 | `authz_scope_prefilter_unit_test.go` | I | Internal-pure `authz` unit test (no hub types or fake seams); moves at A3-p4 |
-| `authz_scope_test.go` | E | Exported-pure (no hub-owned types, `*Server`, or `testServer`); moves after A3-p4 in waves `t1..tN` |
+| `authz_scope_test.go` | E (moved in A3-t1) | Exported-pure (no hub-owned types, `*Server`, or `testServer`); moved to `pkg/hub/internal/authz/authz_scope_test.go` in `A3-t1` |
 | `authz_seams_guard_test.go` | W (guard) | AST / source-scanning guard over `pkg/hub`; stays in `pkg/hub` |
 | `authz_seams_wiring_sqlite_test.go` | W | Uses `Server` / `testServer` / `hubSeams()`; stays in `pkg/hub` |
 | `authz_seams_wiring_test.go` | W | Uses `hubSeams()` / hub-owned identity types; stays in `pkg/hub` |
