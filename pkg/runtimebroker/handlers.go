@@ -6834,7 +6834,7 @@ func parseLogsTail(q url.Values) (int, error) {
 // tailLines returns the last n lines of data, preserving original line endings
 // and trailing newline presence. When n <= 0 or data has at most n lines, data
 // is returned unchanged.
-func tailLines(data []byte, n int) []byte {
+func tailLines[T ~string | ~[]byte](data T, n int) T {
 	if n <= 0 || len(data) == 0 {
 		return data
 	}
@@ -6944,7 +6944,7 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request, id, projectID s
 
 	w.Header().Set("Content-Type", "text/plain")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(tailLines([]byte(logs), tail))
+	_, _ = io.WriteString(w, tailLines(logs, tail))
 }
 
 // getStats answers the agent stats action. No runtime reports resource
