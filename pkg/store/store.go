@@ -2883,6 +2883,11 @@ type TemplateFilter struct {
 	// nil applies no restriction. Only the agent delegated credential's
 	// list sets it (.design/agent-delegation.md §11.8).
 	ProjectIDs []string
+	// AccessScope, when non-nil, pushes the caller's read boundary into the
+	// store query before COUNT and LIMIT (ptone/scion#1965). Excluded from
+	// JSON serialization so cursor bindings depend only on query parameters
+	// and caller identity.
+	AccessScope *CatalogAccessScope `json:"-"`
 }
 
 // HarnessConfigStore defines harness config persistence operations.
@@ -2958,6 +2963,33 @@ type HarnessConfigFilter struct {
 	// path starts with this value (used to find legacy rows nested under a
 	// legacy path, such as pre-blob clones at <slug path>/<clone id>).
 	StoragePathPrefix string
+	// AccessScope, when non-nil, pushes the caller's read boundary into the
+	// store query before COUNT and LIMIT (ptone/scion#1965). Excluded from
+	// JSON serialization so cursor bindings depend only on query parameters
+	// and caller identity.
+	AccessScope *CatalogAccessScope `json:"-"`
+}
+
+// CatalogAccessScope narrows a template or harness-config list query to the
+// rows a specific caller may read, applied in the store query before COUNT
+// and LIMIT/cursor pagination (ptone/scion#1965). A nil AccessScope applies
+// no restriction (unfiltered/admin view); a non-nil zero-value scope matches
+// no rows (fail-closed).
+type CatalogAccessScope struct {
+	// IncludeHubScope matches hub-scoped ("global") catalog items.
+	IncludeHubScope bool
+	// CallerID, when non-empty, matches user-scoped items owned by CallerID
+	// (scope = "user" AND owner_id = CallerID), preserving exact parity with
+	// RelationshipRuleOwner.
+	CallerID string
+	// ProjectIDs matches project-scoped items whose scope_id is in the set
+	// (scope = "project" AND scope_id IN (ProjectIDs...)).
+	ProjectIDs []string
+	// AllExceptProjects, when true, grants unrestricted access across all
+	// scopes except project-scoped rows whose scope_id is in ExcludedProjectIDs.
+	// Used when an admin principal has project-scoped AccessConstraints.
+	AllExceptProjects  bool
+	ExcludedProjectIDs []string
 }
 
 // UserStore defines user persistence operations.

@@ -502,6 +502,9 @@ func (s *TemplateStore) ListTemplates(ctx context.Context, filter store.Template
 	if filter.StoragePathPrefix != "" {
 		query.Where(enttemplate.StoragePathHasPrefix(filter.StoragePathPrefix))
 	}
+	if pred := templateAccessScopePredicate(filter.AccessScope); pred != nil {
+		query.Where(pred)
+	}
 
 	totalCount := 0
 	if !opts.SkipTotalCount {
@@ -894,6 +897,9 @@ func (s *TemplateStore) ListHarnessConfigs(ctx context.Context, filter store.Har
 	if filter.StoragePathPrefix != "" {
 		query.Where(entharnessconfig.StoragePathHasPrefix(filter.StoragePathPrefix))
 	}
+	if pred := harnessConfigAccessScopePredicate(filter.AccessScope); pred != nil {
+		query.Where(pred)
+	}
 
 	totalCount := 0
 	if !opts.SkipTotalCount {
@@ -946,6 +952,90 @@ func templateBeforeCursor(cursorCreated time.Time, cursorID uuid.UUID) predicate
 
 func harnessConfigBeforeCursor(cursorCreated time.Time, cursorID uuid.UUID) predicate.HarnessConfig {
 	return keysetBeforeCursor(entharnessconfig.FieldCreated, entharnessconfig.FieldID, cursorCreated, cursorID)
+}
+
+// templateAccessScopePredicate translates a store.CatalogAccessScope into an
+// Ent predicate matching only the templates visible to the caller, applied
+// before COUNT and LIMIT (ptone/scion#1965). A nil scope returns nil
+// (unrestricted). A non-nil empty scope returns an impossible predicate
+// (fail-closed).
+func templateAccessScopePredicate(scope *store.CatalogAccessScope) predicate.Template {
+	if scope == nil {
+		return nil
+	}
+	if scope.AllExceptProjects {
+		if len(scope.ExcludedProjectIDs) == 0 {
+			return nil
+		}
+		return enttemplate.Or(
+			enttemplate.ScopeNEQ(store.TemplateScopeProject),
+			enttemplate.ScopeIDIsNil(),
+			enttemplate.ScopeIDNotIn(scope.ExcludedProjectIDs...),
+		)
+	}
+
+	var terms []predicate.Template
+	if scope.IncludeHubScope {
+		terms = append(terms, enttemplate.ScopeEQ(store.TemplateScopeGlobal))
+	}
+	if scope.CallerID != "" {
+		terms = append(terms, enttemplate.And(
+			enttemplate.ScopeEQ(store.TemplateScopeUser),
+			enttemplate.OwnerIDEQ(scope.CallerID),
+		))
+	}
+	if len(scope.ProjectIDs) > 0 {
+		terms = append(terms, enttemplate.And(
+			enttemplate.ScopeEQ(store.TemplateScopeProject),
+			enttemplate.ScopeIDIn(scope.ProjectIDs...),
+		))
+	}
+
+	if len(terms) == 0 {
+		return enttemplate.IDEQ(uuid.Nil)
+	}
+	return enttemplate.Or(terms...)
+}
+
+// harnessConfigAccessScopePredicate translates a store.CatalogAccessScope into
+// an Ent predicate matching only the harness configs visible to the caller,
+// applied before COUNT and LIMIT (ptone/scion#1965).
+func harnessConfigAccessScopePredicate(scope *store.CatalogAccessScope) predicate.HarnessConfig {
+	if scope == nil {
+		return nil
+	}
+	if scope.AllExceptProjects {
+		if len(scope.ExcludedProjectIDs) == 0 {
+			return nil
+		}
+		return entharnessconfig.Or(
+			entharnessconfig.ScopeNEQ(store.HarnessConfigScopeProject),
+			entharnessconfig.ScopeIDIsNil(),
+			entharnessconfig.ScopeIDNotIn(scope.ExcludedProjectIDs...),
+		)
+	}
+
+	var terms []predicate.HarnessConfig
+	if scope.IncludeHubScope {
+		terms = append(terms, entharnessconfig.ScopeEQ(store.HarnessConfigScopeGlobal))
+	}
+	if scope.CallerID != "" {
+		terms = append(terms, entharnessconfig.And(
+			entharnessconfig.ScopeEQ(store.HarnessConfigScopeUser),
+			entharnessconfig.OwnerIDEQ(scope.CallerID),
+		))
+	}
+	if len(scope.ProjectIDs) > 0 {
+		terms = append(terms, entharnessconfig.And(
+			entharnessconfig.ScopeEQ(store.HarnessConfigScopeProject),
+			entharnessconfig.ScopeIDIn(scope.ProjectIDs...),
+		))
+	}
+
+	if len(terms) == 0 {
+		return entharnessconfig.IDEQ(uuid.Nil)
+	}
+	return entharnessconfig.Or(terms...)
 }
 
 func keysetBeforeCursor(createdField, idField string, cursorCreated time.Time, cursorID uuid.UUID) func(*entsql.Selector) {

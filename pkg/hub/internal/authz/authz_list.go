@@ -127,9 +127,31 @@ func (a *AuthzService) ResolveListScopesForPrincipal(ctx context.Context, princi
 	return a.resolveListScopesForIdentity(ctx, principal.Identity, permissionID, permissionID)
 }
 
+// ResolveCatalogReadListScopes resolves the project scope set for a catalog
+// resource ("template" or "harness_config") list request using readPermissionID
+// (ptone/scion#1965). Unlike ResolveListScopes, it strips non-admin
+// system-scope bindings via ApplyHubWideScopeFilters before calling
+// ResolveAuthorizedScopes so hub-member/hub-viewer system grants do not widen
+// project-scoped catalog visibility to ScopeSetAll, while still honoring
+// custom project roles and UAT ceilings for readPermissionID.
+func (a *AuthzService) ResolveCatalogReadListScopes(ctx context.Context, identity principal2.Identity, resourceType, readPermissionID string) (ListScopeResult, error) {
+	none := ListScopeResult{Scopes: ScopeSetNone()}
+	if principal2.IsNilIdentity(identity) {
+		return none, nil
+	}
+	if IsDelegatedAgentIdentity(identity) {
+		return none, errDelegatedListScope
+	}
+	return a.resolveListScopesForIdentityFiltered(ctx, identity, readPermissionID, readPermissionID, resourceType)
+}
+
 // resolveListScopesForIdentity is the body of ResolveListScopesWithCeiling
 // for a non-nil identity that is not an agent delegated credential.
 func (a *AuthzService) resolveListScopesForIdentity(ctx context.Context, identity principal2.Identity, scopePermissionID, ceilingPermissionID string) (ListScopeResult, error) {
+	return a.resolveListScopesForIdentityFiltered(ctx, identity, scopePermissionID, ceilingPermissionID, "")
+}
+
+func (a *AuthzService) resolveListScopesForIdentityFiltered(ctx context.Context, identity principal2.Identity, scopePermissionID, ceilingPermissionID, filterResourceType string) (ListScopeResult, error) {
 	none := ListScopeResult{Scopes: ScopeSetNone()}
 	permissionID := scopePermissionID
 
@@ -184,6 +206,9 @@ func (a *AuthzService) resolveListScopesForIdentity(ctx context.Context, identit
 
 	// Step 4: Convert store bindings to kernel CandidateBindings.
 	candidates := ToCandidateBindings(bindings)
+	if filterResourceType != "" {
+		candidates = ApplyHubWideScopeFilters(candidates, roleDefinitions, ProjectTargetClass{ResourceType: filterResourceType})
+	}
 
 	// Step 5: Call the pure kernel function.
 	scopes := ResolveAuthorizedScopes(principalClosure, permissionID, candidates, roleDefinitions, time.Now())
