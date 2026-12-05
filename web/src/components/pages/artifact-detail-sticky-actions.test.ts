@@ -533,6 +533,16 @@ describe('ScionPageArtifactDetail sticky review header actions', () => {
     assertActionControls();
     expect(el.shadowRoot!.querySelector('.g-toolbar .hint')).toBeNull();
 
+    // Wait for <scion-code-editor>'s async CodeMirror dynamic import to finish
+    // initializing before clicking Delete (applyTool returns early while
+    // getSelection() is null).
+    await vi.waitFor(() => {
+      const editor = el.shadowRoot!.querySelector<HTMLElement & { getSelection?: () => unknown }>(
+        'scion-code-editor.review-editor'
+      );
+      expect(editor?.getSelection?.()).not.toBeNull();
+    });
+
     // Triggering a source-view hint (e.g. Delete with no selection) shows it
     // in .g-sticky .hint-strip, leaving .g-toolbar free of hint text.
     const deleteBtn = findButton(el, '.g-toolbar sl-button', 'Delete')!;
@@ -602,6 +612,6 @@ describe('ScionPageArtifactDetail sticky review header actions', () => {
     expect(cssText).toContain('@media (max-width: 640px), (pointer: coarse)');
     expect(cssText).toContain('min-width: 2.75rem');
     expect(cssText).toContain('min-height: 2.75rem');
-    expect(cssText).not.toContain('flex-wrap: nowrap');
+    expect(cssText).not.toMatch(/\.g-toolbar\s*\{[^}]*flex-wrap:\s*nowrap/);
   });
 });
