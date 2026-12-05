@@ -421,22 +421,14 @@ func (s *Server) gcpSADefaultsFor(project *store.Project, saID string) []GCPServ
 	return out
 }
 
-// gcpSANextStep derives the first missing link. Verification comes first.
-// Then mapping: a profile whose project default is this account but which
-// does not map it, or else, when Kubernetes profiles reported and none maps
-// it, the first of them. A profile that did not report, or whose state is
+// gcpSANextStepForBinding derives the first missing link. Verification comes
+// first. Then mapping: a profile whose project default is this account but
+// which does not map it, or else, when Kubernetes profiles reported and none
+// maps it, the first of them. A profile that did not report, or whose state is
 // unknown, is not a known missing link, except an ambiguous mapping on a
 // current, complete report (the broker refuses it, and an operator can fix
-// it).
-// The Workload Identity binding is not checked when gcpSANextStep is called
-// directly (experiment-off behavior), so it never produces a step there.
-func gcpSANextStep(verified bool, mappings []GCPServiceAccountProfileMapping, defaults []GCPServiceAccountDefault) GCPServiceAccountNextStep {
-	return gcpSANextStepForBinding(verified, mappings, defaults, GCPServiceAccountBinding{
-		State:  GCPSABindingUnknown,
-		Reason: GCPSABindingReasonNotChecked,
-	})
-}
-
+// it). Finally, when the Workload Identity binding is not_bound, it returns
+// GCPSANextStepNotBound.
 func gcpSANextStepForBinding(verified bool, mappings []GCPServiceAccountProfileMapping, defaults []GCPServiceAccountDefault, binding GCPServiceAccountBinding) GCPServiceAccountNextStep {
 	if !verified {
 		return GCPServiceAccountNextStep{
