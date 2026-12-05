@@ -65,7 +65,7 @@ func TestProjectApp_InstallAndGuards_P81(t *testing.T) {
 		ID:      api.NewUUID(),
 		Name:    "app-demo",
 		Slug:    "app-demo",
-		OwnerID: devUserID,
+		OwnerID: DevUserID,
 	}
 	if err := st.CreateProject(ctx, proj); err != nil {
 		t.Fatalf("CreateProject: %v", err)
@@ -120,7 +120,7 @@ templates:
 		MountName:  "hello-app",
 		PathOnPATH: true,
 		ApplyState: store.AppApplyStateOK,
-		UpdatedBy:  devUserID,
+		UpdatedBy:  DevUserID,
 	})
 	if err != nil {
 		t.Fatalf("BindProject: %v", err)
@@ -138,7 +138,7 @@ templates:
 		Layout:      store.TemplateLayoutBlobs,
 		StoragePath: "templates/groves/" + proj.ID + "/app-worker",
 		ManagedBy:   store.ManagedByApp,
-		CreatedBy:   devUserID,
+		CreatedBy:   DevUserID,
 	}
 	if err := st.CreateTemplate(ctx, appTmpl); err != nil {
 		t.Fatalf("CreateTemplate: %v", err)
@@ -225,7 +225,7 @@ func TestProjectApp_DispatchCapabilityAndReResolve(t *testing.T) {
 		ID:      api.NewUUID(),
 		Name:    "dispatch-app-proj",
 		Slug:    "dispatch-app-proj",
-		OwnerID: devUserID,
+		OwnerID: DevUserID,
 	}
 	if err := st.CreateProject(ctx, proj); err != nil {
 		t.Fatalf("CreateProject: %v", err)
@@ -251,8 +251,8 @@ func TestProjectApp_DispatchCapabilityAndReResolve(t *testing.T) {
 		Slug:      "a1",
 		Name:      "a1",
 		ProjectID: proj.ID,
-		OwnerID:   devUserID,
-		Status:    "created",
+		OwnerID:   DevUserID,
+		Phase:     "created",
 	}
 	if err := st.CreateAgent(ctx, ag); err != nil {
 		t.Fatalf("CreateAgent: %v", err)
