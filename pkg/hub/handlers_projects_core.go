@@ -396,6 +396,10 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	}
 	normalizeADOCloneURLLabel(req.Labels)
 	sanitizeSourceURLLabel(req.Labels)
+	if vErr := validateDefaultBranchLabel(req.Labels); vErr != nil {
+		ValidationError(w, vErr.message, vErr.details)
+		return
+	}
 
 	normalizedRemote, msg := normalizeRequestGitRemote(req.GitRemote)
 	if msg != "" {
@@ -2058,6 +2062,10 @@ func (s *Server) handleProjectRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	normalizeADOCloneURLLabel(req.Labels)
 	sanitizeSourceURLLabel(req.Labels)
+	if vErr := validateDefaultBranchLabel(req.Labels); vErr != nil {
+		ValidationError(w, vErr.message, vErr.details)
+		return
+	}
 
 	normalizedRemote, msg := normalizeRequestGitRemote(req.GitRemote)
 	if msg != "" {
@@ -3992,11 +4000,11 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, id string
 	}
 
 	var updates struct {
-		Name                   string            `json:"name,omitempty"`
-		Slug                   string            `json:"slug,omitempty"`
-		Labels                 map[string]string `json:"labels,omitempty"`
-		Annotations            json.RawMessage   `json:"annotations,omitempty"`
-		DefaultRuntimeBrokerID string            `json:"defaultRuntimeBrokerId,omitempty"`
+		Name                   string             `json:"name,omitempty"`
+		Slug                   string             `json:"slug,omitempty"`
+		Labels                 map[string]*string `json:"labels,omitempty"`
+		Annotations            json.RawMessage    `json:"annotations,omitempty"`
+		DefaultRuntimeBrokerID string             `json:"defaultRuntimeBrokerId,omitempty"`
 	}
 
 	if err := readJSON(r, &updates); err != nil {
@@ -4041,70 +4049,78 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, id string
 		}
 	}
 
-	oldSlug := project.Slug
-
-	if updates.Name != "" {
-		project.Name = updates.Name
-	}
-	if updates.Slug != "" {
-		newSlug := updates.Slug
-		if newSlug != oldSlug {
-			if isReservedProjectSlug(newSlug) {
-				ValidationError(w, reservedProjectSlugMessage, map[string]interface{}{"field": "slug"})
-				return
-			}
-			if !requireProjectSlugFormat(w, newSlug) {
-				return
-			}
-			existing, err := s.store.GetProjectBySlug(ctx, newSlug)
-			if err != nil && err != store.ErrNotFound {
-				writeErrorFromErr(w, err, "")
-				return
-			}
-			if err == nil && existing.ID != project.ID {
-				writeError(w, http.StatusConflict, ErrCodeConflict,
-					fmt.Sprintf("A project with slug %q already exists", newSlug), nil)
-				return
-			}
-			project.Slug = newSlug
-		}
-	}
-	if updates.Labels != nil {
-		// Validate the clone-url only when this request adds or changes it:
-		// the full map is resent on every PATCH, and an unchanged legacy
-		// value must not block unrelated label edits (NormalizeCloneURL
-		// strips it on read).
-		if v, ok := updates.Labels[store.LabelCloneURL]; ok && v != project.Labels[store.LabelCloneURL] {
-			if msg := validateCloneURLLabelValue(updates.Labels); msg != "" {
-				ValidationError(w, msg, cloneURLLabelErrorDetails())
-				return
-			}
-		}
-		normalizeADOCloneURLLabel(updates.Labels)
-		sanitizeSourceURLLabel(updates.Labels)
-		// PATCH replaces the labels map wholesale; keep the server-owned
-		// workspace-mode label and refuse attempts to change it (design
-		// #2703 §2.4 / D6).
-		merged, err := mergePatchWorkspaceModeLabel(project.Labels, updates.Labels)
-		if err != nil {
-			ValidationError(w, err.Error(), nil)
+	if updates.Slug != "" && updates.Slug != project.Slug {
+		if isReservedProjectSlug(updates.Slug) {
+			ValidationError(w, reservedProjectSlugMessage, map[string]interface{}{"field": "slug"})
 			return
 		}
-		merged, err = mergePatchProjectOriginLabel(project.Labels, merged)
-		if err != nil {
-			ValidationError(w, err.Error(), nil)
+		if !requireProjectSlugFormat(w, updates.Slug) {
 			return
 		}
-		project.Labels = merged
-	}
-	if updates.DefaultRuntimeBrokerID != "" {
-		project.DefaultRuntimeBrokerID = updates.DefaultRuntimeBrokerID
 	}
 
-	if err := s.store.UpdateProject(ctx, project); err != nil {
-		writeErrorFromErr(w, err, "")
+	var (
+		updatedProject *store.Project
+		oldSlug        string
+		slugConflict   string
+		labelValErr    *projectLabelValidationError
+	)
+
+	txErr := s.store.WithTx(ctx, func(tx store.Store) error {
+		latest, err := tx.GetProject(ctx, project.ID)
+		if err != nil {
+			return err
+		}
+		oldSlug = latest.Slug
+
+		if updates.Name != "" {
+			latest.Name = updates.Name
+		}
+		if updates.Slug != "" && updates.Slug != oldSlug {
+			existing, err := tx.GetProjectBySlug(ctx, updates.Slug)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			if err == nil && existing.ID != latest.ID {
+				slugConflict = updates.Slug
+				return errProjectPatchAborted
+			}
+			latest.Slug = updates.Slug
+		}
+		if updates.Labels != nil {
+			merged, vErr := mergeProjectPatchLabels(latest.Labels, updates.Labels)
+			if vErr != nil {
+				labelValErr = vErr
+				return errProjectPatchAborted
+			}
+			latest.Labels = merged
+		}
+		if updates.DefaultRuntimeBrokerID != "" {
+			latest.DefaultRuntimeBrokerID = updates.DefaultRuntimeBrokerID
+		}
+
+		if err := tx.UpdateProject(ctx, latest); err != nil {
+			return err
+		}
+		updatedProject = latest
+		return nil
+	})
+	if errors.Is(txErr, errProjectPatchAborted) {
+		if slugConflict != "" {
+			writeError(w, http.StatusConflict, ErrCodeConflict,
+				fmt.Sprintf("A project with slug %q already exists", slugConflict), nil)
+			return
+		}
+		if labelValErr != nil {
+			ValidationError(w, labelValErr.message, labelValErr.details)
+			return
+		}
+	}
+	if txErr != nil {
+		writeErrorFromErr(w, txErr, "")
 		return
 	}
+	project = updatedProject
 	s.invalidateGitHubAssociation(project.ID)
 
 	// If the slug changed, update associated group slugs and filesystem paths.

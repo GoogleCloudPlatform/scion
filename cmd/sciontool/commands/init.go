@@ -4193,7 +4193,8 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 		if depth > 0 {
 			fetchArgs = append(fetchArgs, "--depth", depthStr)
 		}
-		fetchArgs = append(fetchArgs, "origin", branchToFetch)
+		// "--" terminates fetch options so a branch name cannot be parsed as a flag.
+		fetchArgs = append(fetchArgs, "--", "origin", branchToFetch)
 		fetchCmd, rerr := newInitGitCommand(fetchArgs...)
 		if rerr != nil {
 			return fmt.Sprintf("failed to resolve a trusted git binary: %v", rerr), false

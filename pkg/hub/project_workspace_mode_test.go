@@ -266,9 +266,10 @@ func TestProjectClone_WorkspaceModeRederived(t *testing.T) {
 }
 
 func TestMergePatchWorkspaceModeLabel_DoesNotMutateInput(t *testing.T) {
-	updates := map[string]string{"team": "b"}
-	out, err := mergePatchWorkspaceModeLabel(map[string]string{store.LabelWorkspaceMode: "per-agent"}, updates)
-	require.NoError(t, err)
+	val := "b"
+	updates := map[string]*string{"team": &val}
+	out, vErr := mergeProjectPatchLabels(map[string]string{store.LabelWorkspaceMode: "per-agent"}, updates)
+	require.Nil(t, vErr)
 	assert.Equal(t, "per-agent", out[store.LabelWorkspaceMode])
 	_, has := updates[store.LabelWorkspaceMode]
 	assert.False(t, has, "caller's map must not be mutated")
@@ -277,8 +278,8 @@ func TestMergePatchWorkspaceModeLabel_DoesNotMutateInput(t *testing.T) {
 // TestMergePatchWorkspaceModeLabel_NilUpdates pins that a nil updates map
 // keeps the stored label rather than panicking on a nil-map write.
 func TestMergePatchWorkspaceModeLabel_NilUpdates(t *testing.T) {
-	out, err := mergePatchWorkspaceModeLabel(map[string]string{store.LabelWorkspaceMode: "per-agent"}, nil)
-	require.NoError(t, err)
+	out, vErr := mergeProjectPatchLabels(map[string]string{store.LabelWorkspaceMode: "per-agent"}, nil)
+	require.Nil(t, vErr)
 	assert.Equal(t, map[string]string{store.LabelWorkspaceMode: "per-agent"}, out)
 }
 
