@@ -1147,7 +1147,7 @@ func TestService_Step1Recheck_RejectsGitRemoteAddedBeforeMove(t *testing.T) {
 	ctx := context.Background()
 	ms := newMemStore()
 	tmp := t.TempDir()
-	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+	svc, proj, paths := makeTestService(t, ms, tmp, false, nil)
 
 	// Simulate a project that passed preflight without a GitRemote, then had
 	// GitRemote set before execute's Step 1 post-claim recheck runs.
@@ -1170,8 +1170,7 @@ func TestService_Step1Recheck_RejectsGitRemoteAddedBeforeMove(t *testing.T) {
 		t.Fatalf("error code = %q, want %q", res.Migration.ErrorCode, CheckGitSharedUnsupported)
 	}
 	// Workspace must NOT have been moved.
-	wsDir := filepath.Join(tmp, proj.ID, "workspace")
-	if _, statErr := os.Stat(wsDir); statErr != nil {
+	if _, statErr := os.Stat(paths.Workspace); statErr != nil {
 		t.Fatalf("workspace directory should remain untouched after Step 1 rejection: %v", statErr)
 	}
 }
