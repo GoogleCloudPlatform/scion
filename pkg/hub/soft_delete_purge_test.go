@@ -108,6 +108,13 @@ func (p *purgeCountingStore) ListOrphanedBoundWebhookEndpoints(_ context.Context
 	return nil, nil
 }
 
+// ChatTriggerBindingStore implements store.ChatTriggerBindingStoreProvider so
+// trigger maintenance observes that this partial test double has no backing
+// chat-binding store instead of calling through the nil embedded store.Store.
+func (p *purgeCountingStore) ChatTriggerBindingStore() store.ChatTriggerBindingStore {
+	return nil
+}
+
 func (p *purgeCountingStore) counts() (agents, events int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
