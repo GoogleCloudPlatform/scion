@@ -621,7 +621,7 @@ func TestConversationBulk_RootCmdWithScionUseContextAndProjectResolution(t *test
 	origOutputFormat := outputFormat
 	origArchiveBulk := convArchiveBulk
 	origArchiveYes := convArchiveYes
-	origArchiveJSON := convArchiveJSON
+	origArchiveJSON := outputJSONFlag
 	resetFlags := func() {
 		projectPath = ""
 		projectSource = ""
@@ -630,7 +630,7 @@ func TestConversationBulk_RootCmdWithScionUseContextAndProjectResolution(t *test
 		outputFormat = ""
 		convArchiveBulk = conversationBulkFlags{kind: "direct", peerKind: "agent", limit: 100}
 		convArchiveYes = false
-		convArchiveJSON = false
+		outputJSONFlag = false
 		for _, name := range []string{"project", "hub", "format"} {
 			if f := rootCmd.PersistentFlags().Lookup(name); f != nil {
 				_ = f.Value.Set(f.DefValue)
@@ -653,7 +653,7 @@ func TestConversationBulk_RootCmdWithScionUseContextAndProjectResolution(t *test
 		outputFormat = origOutputFormat
 		convArchiveBulk = origArchiveBulk
 		convArchiveYes = origArchiveYes
-		convArchiveJSON = origArchiveJSON
+		outputJSONFlag = origArchiveJSON
 		rootCmd.SetArgs(nil)
 		rootCmd.SetOut(nil)
 		rootCmd.SetErr(nil)

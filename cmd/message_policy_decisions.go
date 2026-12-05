@@ -146,7 +146,6 @@ Requires project owner/admin or Hub admin permissions (human mode only).`,
 	cmd.Flags().StringVar(&action, "action", "", "Filter by action: admitted, rejected, or shadow")
 	cmd.Flags().IntVar(&limit, "limit", 0, "Maximum number of decisions to return (1..200)")
 	cmd.Flags().StringVar(&cursor, "cursor", "", "Pagination cursor from a previous decisions response")
-	cmd.Flags().Bool("json", false, "Output in JSON format")
 
 	return cmd
 }

@@ -47,7 +47,6 @@ Examples:
 	}
 	cmd.Flags().String("from", "", "Message ID of the user reply being interpreted (required)")
 	cmd.Flags().StringArray("other", nil, "Record a free-form Other answer as <key>=<text> (repeatable)")
-	cmd.Flags().Bool("json", false, "Output in JSON format")
 	return cmd
 }
 

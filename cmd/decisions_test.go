@@ -130,17 +130,18 @@ func withMockDecisionsServer(t *testing.T, handler http.Handler) {
 
 func runDecisionsTestCmd(t *testing.T, args ...string) (string, error) {
 	t.Helper()
-	prevFormat := outputFormat
-	outputFormat = ""
+	prevFormat, prevJSON := outputFormat, outputJSONFlag
+	outputFormat, outputJSONFlag = "", false
 	prevProject := projectPath
 	projectPath = ""
 	t.Cleanup(func() {
-		outputFormat = prevFormat
+		outputFormat, outputJSONFlag = prevFormat, prevJSON
 		projectPath = prevProject
 	})
 
 	root := &cobra.Command{Use: "scion", SilenceUsage: true, SilenceErrors: true}
 	root.PersistentFlags().StringVarP(&projectPath, "project", "g", "", "")
+	root.PersistentFlags().BoolVar(&outputJSONFlag, "json", false, "")
 	root.AddCommand(newDecisionsCmd())
 	var out bytes.Buffer
 	root.SetOut(&out)

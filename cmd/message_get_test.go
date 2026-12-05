@@ -44,11 +44,11 @@ func TestMessageGet_WithAndWithoutAttachments(t *testing.T) {
 	restoreAllSilenceUsage(t)
 	origProjectPath := projectPath
 	origOutputFormat := outputFormat
-	origMessageGetJSON := messageGetJSON
+	origMessageGetJSON := outputJSONFlag
 	defer func() {
 		projectPath = origProjectPath
 		outputFormat = origOutputFormat
-		messageGetJSON = origMessageGetJSON
+		outputJSONFlag = origMessageGetJSON
 	}()
 	clearHubContextEnv(t)
 
@@ -130,10 +130,10 @@ func TestMessageGet_WithAndWithoutAttachments(t *testing.T) {
 		t.Helper()
 		t.Cleanup(func() {
 			resetCommandFlags(t, messageGetCmd)
-			messageGetJSON = false
+			outputJSONFlag = false
 			outputFormat = ""
 		})
-		messageGetJSON = false
+		outputJSONFlag = false
 		outputFormat = ""
 		var buf bytes.Buffer
 		rootCmd.SetArgs(append([]string{"message", "get"}, args...))

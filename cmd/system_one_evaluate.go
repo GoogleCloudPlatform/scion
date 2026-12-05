@@ -58,7 +58,6 @@ type systemOneEvaluateFlags struct {
 	instance  string
 	kind      string
 	timeout   time.Duration
-	jsonOut   bool
 }
 
 // systemOneEvaluateClientLoader resolves the Hub SystemOneService and target
@@ -139,7 +138,6 @@ Examples:
 	f.StringVar(&opts.instance, "instance", "", "Optional System One instance name (defaults to spec binding or project evaluation default)")
 	f.StringVar(&opts.kind, "kind", "", "Optional consumer projection kind (filter, route, judgment_bool, judgment_choice, judgments)")
 	f.DurationVar(&opts.timeout, "timeout", 0, "Optional evaluation timeout (e.g. 3s; sent as timeout_ms, clamped by the Hub)")
-	f.BoolVar(&opts.jsonOut, "json", false, "Print the exact v1 JSON response (or refusal error envelope) to stdout")
 
 	return cmd
 }
@@ -148,11 +146,8 @@ func init() {
 	systemOneCmd.AddCommand(systemOneEvaluateCmd)
 }
 
-func systemOneEvaluateWantJSON(cmd *cobra.Command, opts *systemOneEvaluateFlags) bool {
+func systemOneEvaluateWantJSON(cmd *cobra.Command, _ *systemOneEvaluateFlags) bool {
 	if isJSONOutput() {
-		return true
-	}
-	if opts != nil && opts.jsonOut {
 		return true
 	}
 	if cmd != nil {

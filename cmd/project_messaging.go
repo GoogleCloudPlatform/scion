@@ -71,7 +71,7 @@ when the hub switch is off, the effective policy is always "none".`,
 			return fmt.Errorf("failed to get project messaging policy: %w", err)
 		}
 
-		if hubOutputJSON {
+		if isJSONOutput() {
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")
 			return enc.Encode(policy)
@@ -150,7 +150,7 @@ Examples:
 			return fmt.Errorf("failed to update project messaging policy: %w", err)
 		}
 
-		if hubOutputJSON {
+		if isJSONOutput() {
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")
 			return enc.Encode(result)

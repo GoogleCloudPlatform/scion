@@ -104,12 +104,12 @@ func setupProjectCreateTest(t *testing.T) *projectCreateMockHub {
 	origHome := os.Getenv("HOME")
 	origProjectPath := projectPath
 	origSlug, origName, origBranch, origMode := hubProjectCreateSlug, hubProjectCreateName, hubProjectCreateBranch, hubProjectCreateMode
-	origJSON, origFormat, origYes, origNonInteractive := hubOutputJSON, outputFormat, autoConfirm, nonInteractive
+	origJSON, origFormat, origYes, origNonInteractive := outputJSONFlag, outputFormat, autoConfirm, nonInteractive
 	t.Cleanup(func() {
 		_ = os.Setenv("HOME", origHome)
 		projectPath = origProjectPath
 		hubProjectCreateSlug, hubProjectCreateName, hubProjectCreateBranch, hubProjectCreateMode = origSlug, origName, origBranch, origMode
-		hubOutputJSON, outputFormat, autoConfirm, nonInteractive = origJSON, origFormat, origYes, origNonInteractive
+		outputJSONFlag, outputFormat, autoConfirm, nonInteractive = origJSON, origFormat, origYes, origNonInteractive
 	})
 
 	mock := &projectCreateMockHub{}
@@ -122,7 +122,7 @@ func setupProjectCreateTest(t *testing.T) *projectCreateMockHub {
 	projectPath = setupEnvProject(t, tmpHome, server.URL)
 
 	hubProjectCreateSlug, hubProjectCreateName, hubProjectCreateBranch, hubProjectCreateMode = "", "", "", ""
-	hubOutputJSON, autoConfirm, nonInteractive = false, true, true
+	outputJSONFlag, autoConfirm, nonInteractive = false, true, true
 	return mock
 }
 

@@ -54,7 +54,6 @@ const (
 )
 
 var (
-	messageStatusJSON bool
 	messageStatusWait string
 
 	// Injectable clock and sleep for deterministic unit tests.
@@ -128,7 +127,6 @@ Exit codes (with --wait):
 }
 
 func init() {
-	messageStatusCmd.Flags().BoolVar(&messageStatusJSON, "json", false, "Output delivery status as JSON")
 	messageStatusCmd.Flags().StringVar(&messageStatusWait, "wait", "", "Wait for delivery to settle (optional duration with '=', e.g. --wait or --wait=2m; default 120s, max 10m)")
 	messageStatusCmd.Flags().Lookup("wait").NoOptDefVal = messageWaitDefaultSentinel
 	messageCmd.AddCommand(messageStatusCmd)
@@ -209,9 +207,6 @@ func parseMessageWaitDuration(cmd *cobra.Command, raw string) (time.Duration, bo
 }
 
 func runMessageStatus(cmd *cobra.Command, args []string) error {
-	if messageStatusJSON {
-		outputFormat = "json"
-	}
 
 	waitDur, waitEnabled, err := parseMessageWaitDuration(cmd, messageStatusWait)
 	if err != nil {

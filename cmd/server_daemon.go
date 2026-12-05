@@ -976,7 +976,7 @@ func runServerStatus(cmd *cobra.Command, args []string) error {
 	status.HubHealthReason = probed.HubHealthReason
 	status.WebHealthReason = probed.WebHealthReason
 
-	if serverStatusJSON {
+	if isJSONOutput() {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(status)

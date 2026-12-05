@@ -61,7 +61,7 @@ Shows:
 			return fmt.Errorf("failed to get hub messaging settings: %w", err)
 		}
 
-		if hubOutputJSON {
+		if isJSONOutput() {
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")
 			return enc.Encode(settings)
@@ -123,7 +123,7 @@ Examples:
 			return fmt.Errorf("failed to update hub messaging settings: %w", err)
 		}
 
-		if hubOutputJSON {
+		if isJSONOutput() {
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")
 			return enc.Encode(result)

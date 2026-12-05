@@ -245,9 +245,9 @@ func TestHubTestIdentityWebCode_RootCommandNeverPrintsCode(t *testing.T) {
 	setupGoldenTimeProject(t, srv.URL)
 	t.Setenv("SCION_HUB_TOKEN", "synthetic-issuer-placeholder")
 	restoreAllSilenceUsage(t)
-	origOut, origJSON, origProject := testIdentityOut, testIdentityJSON, projectPath
+	origOut, origJSON, origProject := testIdentityOut, outputJSONFlag, projectPath
 	t.Cleanup(func() {
-		testIdentityOut, testIdentityJSON, projectPath = origOut, origJSON, origProject
+		testIdentityOut, outputJSONFlag, projectPath = origOut, origJSON, origProject
 		rootCmd.SetArgs(nil)
 		rootCmd.SetOut(nil)
 		rootCmd.SetErr(nil)

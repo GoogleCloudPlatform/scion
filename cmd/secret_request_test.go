@@ -70,11 +70,12 @@ func withMockSecretRequestsServer(t *testing.T, handler http.Handler) {
 
 func runSecretRequestTestCmd(t *testing.T, args ...string) (string, error) {
 	t.Helper()
-	prevFormat := outputFormat
-	outputFormat = ""
-	t.Cleanup(func() { outputFormat = prevFormat })
+	prevFormat, prevJSON := outputFormat, outputJSONFlag
+	outputFormat, outputJSONFlag = "", false
+	t.Cleanup(func() { outputFormat, outputJSONFlag = prevFormat, prevJSON })
 
 	root := &cobra.Command{Use: "scion", SilenceUsage: true, SilenceErrors: true}
+	root.PersistentFlags().BoolVar(&outputJSONFlag, "json", false, "")
 	sec := &cobra.Command{Use: "secret"}
 	sec.AddCommand(newSecretRequestCmd())
 	root.AddCommand(sec)

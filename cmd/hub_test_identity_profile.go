@@ -165,7 +165,6 @@ var (
 	delegateAdminCap             int
 	delegateScope                string
 	delegateLabel                string
-	delegateJSON                 bool
 )
 
 func init() {
@@ -175,10 +174,8 @@ func init() {
 	af.StringVar(&testIdentityPurpose, "purpose", "", "Purpose recorded on the identity and in the audit log (required by the hub)")
 	af.DurationVar(&testIdentityTTL, "ttl", 0, "Token lifetime, e.g. 10m (default: the kind's; at most 30m hub-admin, 15m super-admin)")
 	af.DurationVar(&testIdentityLifetime, "lifetime", 0, "Identity lifetime, e.g. 30m (default: the kind's; at most 60m hub-admin, 30m super-admin)")
-	af.BoolVar(&testIdentityJSON, "json", false, "Print the identity as JSON (never the token)")
 	_ = hubTestIdentityIssueAdminCmd.MarkFlagRequired("admin-role")
 	hubTestIdentityTeardownCmd.Flags().BoolVar(&testIdentityTeardownPurge, "purge", false, "Purge each identity (with what it created) instead of deleting it")
-	hubTestIdentityTeardownCmd.Flags().BoolVar(&testIdentityJSON, "json", false, "Output in JSON format")
 
 	hubTestIdentityDelegateCmd.AddCommand(hubTestIdentityDelegateCreateCmd, hubTestIdentityDelegateListCmd, hubTestIdentityDelegateRevokeCmd)
 	f := hubTestIdentityDelegateCreateCmd.Flags()
@@ -188,9 +185,7 @@ func init() {
 	f.IntVar(&delegateMemberCap, "member-cap", 0, "Live test identities a member delegation may hold at once, 1-5 (default: 5)")
 	f.IntVar(&delegateAdminCap, "admin-cap", 0, "Live admin identities an admin delegation may hold at once: hub-admin 1-2, super-admin 1 (default: the maximum)")
 	f.StringVar(&delegateLabel, "label", "", "Short label for the test window")
-	f.BoolVar(&delegateJSON, "json", false, "Output in JSON format")
 	_ = hubTestIdentityDelegateCreateCmd.MarkFlagRequired("workload-sub")
-	hubTestIdentityDelegateListCmd.Flags().BoolVar(&delegateJSON, "json", false, "Output in JSON format")
 }
 
 // profileIssueOutput is the --json output of an issue with a profile. It
@@ -274,7 +269,7 @@ func runProfileTestIdentityIssue(cmd *cobra.Command) error {
 		return err
 	}
 	home, _ := hubprofile.HomeDir()
-	return printProfileEntry(cmd.OutOrStdout(), "Issued", e, cacheFileOf(home, e), testIdentityJSON)
+	return printProfileEntry(cmd.OutOrStdout(), "Issued", e, cacheFileOf(home, e), isJSONOutput())
 }
 
 // runHubTestIdentityIssueAdmin issues an admin-kind identity through the
@@ -316,7 +311,7 @@ func runHubTestIdentityIssueAdmin(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	home, _ := hubprofile.HomeDir()
-	return printProfileEntry(cmd.OutOrStdout(), "Issued", e, cacheFileOf(home, e), testIdentityJSON)
+	return printProfileEntry(cmd.OutOrStdout(), "Issued", e, cacheFileOf(home, e), isJSONOutput())
 }
 
 // runProfileTestIdentityReissue re-issues the token of the --as identity.
@@ -342,7 +337,7 @@ func runProfileTestIdentityReissue(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	home, _ := hubprofile.HomeDir()
-	return printProfileEntry(cmd.OutOrStdout(), "New token for", e, cacheFileOf(home, e), testIdentityJSON)
+	return printProfileEntry(cmd.OutOrStdout(), "New token for", e, cacheFileOf(home, e), isJSONOutput())
 }
 
 // runProfileTestIdentityDeleteAlias deletes the --as identity through the
@@ -424,7 +419,7 @@ func runHubTestIdentityTeardown(cmd *cobra.Command, _ []string) error {
 	}
 	out := cmd.OutOrStdout()
 	failMsg := fmt.Sprintf("teardown of run %s did not complete; run it again", rep.Run)
-	if testIdentityJSON {
+	if isJSONOutput() {
 		if err := writeJSONTo(out, rep); err != nil {
 			return err
 		}
@@ -521,7 +516,7 @@ func runHubTestIdentityDelegateCreate(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("failed to create the delegation: %w", err)
 	}
 	out := cmd.OutOrStdout()
-	if delegateJSON {
+	if isJSONOutput() {
 		return writeJSONTo(out, d)
 	}
 	_, _ = fmt.Fprintf(out, "Created delegation %s\n", d.ID)
@@ -552,7 +547,7 @@ func runHubTestIdentityDelegateList(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("failed to list delegations: %w", err)
 	}
 	out := cmd.OutOrStdout()
-	if delegateJSON {
+	if isJSONOutput() {
 		return writeJSONTo(out, resp)
 	}
 	if len(resp.Items) == 0 {

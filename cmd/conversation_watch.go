@@ -54,7 +54,6 @@ var (
 	convWatchFilter       string
 	convWatchLimit        int
 	convWatchTimeout      time.Duration
-	convWatchJSON         bool
 )
 
 // watchExitError carries a specific non-zero exit code for conversation watch
@@ -122,7 +121,6 @@ func init() {
 	conversationWatchCmd.Flags().StringVar(&convWatchFilter, "filter", "others", "Message filter: others, all, or addressed")
 	conversationWatchCmd.Flags().IntVar(&convWatchLimit, "limit", 50, "Maximum number of messages to return (1-200)")
 	conversationWatchCmd.Flags().DurationVar(&convWatchTimeout, "timeout", 0, "Total time budget (0 means wait indefinitely)")
-	conversationWatchCmd.Flags().BoolVar(&convWatchJSON, "json", false, "Output as compact JSON (single object in --once mode, NDJSON in stream mode)")
 }
 
 type watchParams struct {
@@ -157,7 +155,7 @@ func runConversationWatch(cmd *cobra.Command, args []string) error {
 		return newUsageError("invalid --timeout %s: must be non-negative", convWatchTimeout)
 	}
 
-	jsonOut := convWatchJSON || isJSONOutput()
+	jsonOut := isJSONOutput()
 	if jsonOut {
 		outputFormat = "json"
 	}

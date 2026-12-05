@@ -418,12 +418,12 @@ func TestRequireHubClient_AgentHubContext_HubNotEnabledInSettings(t *testing.T) 
 // shared gate for both (cmd/notifications.go, cmd/conversation.go).
 func TestRunNotificationsList_AgentHubContext_HubNotEnabledInSettings(t *testing.T) {
 	origProjectPath := projectPath
-	origJSON := notificationsJSON
+	origJSON := outputJSONFlag
 	origShowAll := notificationsShowAll
 	origOutputFormat := outputFormat
 	defer func() {
 		projectPath = origProjectPath
-		notificationsJSON = origJSON
+		outputJSONFlag = origJSON
 		notificationsShowAll = origShowAll
 		outputFormat = origOutputFormat
 	}()
@@ -453,7 +453,7 @@ func TestRunNotificationsList_AgentHubContext_HubNotEnabledInSettings(t *testing
 		t.Fatalf("failed to create project dir: %v", err)
 	}
 	projectPath = projectDir
-	notificationsJSON = true
+	outputJSONFlag = true
 	notificationsShowAll = false
 
 	cmd := &cobra.Command{}
@@ -513,12 +513,12 @@ func TestNotificationsArgsValidators(t *testing.T) {
 func TestNotificationsBareAndUnknownSubcommand(t *testing.T) {
 	restoreAllSilenceUsage(t)
 	origProjectPath := projectPath
-	origJSON := notificationsJSON
+	origJSON := outputJSONFlag
 	origShowAll := notificationsShowAll
 	origOutputFormat := outputFormat
 	defer func() {
 		projectPath = origProjectPath
-		notificationsJSON = origJSON
+		outputJSONFlag = origJSON
 		notificationsShowAll = origShowAll
 		outputFormat = origOutputFormat
 	}()
@@ -546,7 +546,7 @@ func TestNotificationsBareAndUnknownSubcommand(t *testing.T) {
 	projectDir := filepath.Join(tmpHome, "agent-project", ".scion")
 	require.NoError(t, os.MkdirAll(projectDir, 0755))
 	projectPath = projectDir
-	notificationsJSON = false
+	outputJSONFlag = false
 	notificationsShowAll = false
 	outputFormat = ""
 

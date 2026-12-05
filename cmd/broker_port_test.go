@@ -183,9 +183,9 @@ func TestBrokerStatus_NonDefaultPort(t *testing.T) {
 	_, globalDir := brokerTestHome(t)
 	port := newFakeBrokerHealthServer(t, "healthy")
 
-	savedOutputFormat, savedJSON := outputFormat, brokerStatusJSON
-	t.Cleanup(func() { outputFormat, brokerStatusJSON = savedOutputFormat, savedJSON })
-	brokerStatusJSON = true
+	savedOutputFormat, savedJSON := outputFormat, outputJSONFlag
+	t.Cleanup(func() { outputFormat, outputJSONFlag = savedOutputFormat, savedJSON })
+	outputJSONFlag = true
 
 	runStatus := func() brokerStatusInfo {
 		t.Helper()
@@ -291,9 +291,9 @@ func TestBrokerPort_FromSettings(t *testing.T) {
 
 	// With nothing saved (for example a broker run by 'scion server start'),
 	// status falls back to the settings port.
-	savedOutputFormat, savedJSON := outputFormat, brokerStatusJSON
-	t.Cleanup(func() { outputFormat, brokerStatusJSON = savedOutputFormat, savedJSON })
-	brokerStatusJSON = true
+	savedOutputFormat, savedJSON := outputFormat, outputJSONFlag
+	t.Cleanup(func() { outputFormat, outputJSONFlag = savedOutputFormat, savedJSON })
+	outputJSONFlag = true
 	out := captureStdout(t, func() {
 		require.NoError(t, runBrokerStatus(brokerStatusCmd, nil))
 	})
@@ -355,9 +355,9 @@ func TestBrokerHubs_NonDefaultPort(t *testing.T) {
 	})
 	require.NoError(t, daemon.SaveArgs(brokerDaemonComponent, globalDir, buildBrokerDaemonArgs(port, false, false)))
 
-	savedOutputFormat, savedJSON := outputFormat, brokerHubsJSON
-	t.Cleanup(func() { outputFormat, brokerHubsJSON = savedOutputFormat, savedJSON })
-	outputFormat, brokerHubsJSON = "", false
+	savedOutputFormat, savedJSON := outputFormat, outputJSONFlag
+	t.Cleanup(func() { outputFormat, outputJSONFlag = savedOutputFormat, savedJSON })
+	outputFormat, outputJSONFlag = "", false
 
 	out := captureStdout(t, func() {
 		require.NoError(t, runBrokerHubs(brokerHubsCmd, nil))

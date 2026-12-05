@@ -22,8 +22,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var pendingSecretListJSON bool
-
 var hubSecretPendingListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List secrets waiting for your approval",
@@ -41,7 +39,6 @@ Examples:
 
 func init() {
 	hubSecretPendingCmd.AddCommand(hubSecretPendingListCmd)
-	hubSecretPendingListCmd.Flags().BoolVar(&pendingSecretListJSON, "json", false, "Output in JSON format")
 }
 
 // pendingSecretListOutput is the JSON shape of "scion hub secret pending list".
@@ -61,7 +58,7 @@ func runSecretPendingList(_ *cobra.Command, _ []string) error {
 		return fmt.Errorf("failed to list pending secrets: %w", err)
 	}
 
-	if wantJSON(pendingSecretListJSON) {
+	if isJSONOutput() {
 		out := pendingSecretListOutput{PendingSecrets: resp.PendingSecrets}
 		if out.PendingSecrets == nil {
 			out.PendingSecrets = []hubclient.PendingSecret{}

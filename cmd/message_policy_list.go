@@ -111,7 +111,6 @@ Available in both human mode and agent mode (read-only).`,
 	cmd.Flags().StringVar(&enabled, "enabled", "", "Filter by enabled state: true or false")
 	cmd.Flags().IntVar(&limit, "limit", 0, "Maximum number of policies to return (1..200)")
 	cmd.Flags().StringVar(&cursor, "cursor", "", "Pagination cursor from a previous list response")
-	cmd.Flags().Bool("json", false, "Output in JSON format")
 
 	return cmd
 }

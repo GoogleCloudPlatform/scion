@@ -429,9 +429,9 @@ func TestLoadHubClient_ProjectFlagPrecedence(t *testing.T) {
 			}
 			setProjectFlagForTest(t, flag)
 
-			origJSON, origProject := hubOutputJSON, projectMessagingProject
-			t.Cleanup(func() { hubOutputJSON, projectMessagingProject = origJSON, origProject })
-			hubOutputJSON, projectMessagingProject = true, ""
+			origJSON, origProject := outputJSONFlag, projectMessagingProject
+			t.Cleanup(func() { outputJSONFlag, projectMessagingProject = origJSON, origProject })
+			outputJSONFlag, projectMessagingProject = true, ""
 
 			// RunE is called directly, so give the command the context
 			// cobra's Execute would set.

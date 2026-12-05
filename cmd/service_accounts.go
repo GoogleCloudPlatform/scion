@@ -121,7 +121,6 @@ func init() {
 	serviceAccountsCmd.AddCommand(saGlobalRemoveCmd)
 	serviceAccountsCmd.AddCommand(saGlobalAddCmd)
 
-	saGlobalListCmd.Flags().BoolVar(&saOutputJSON, "json", false, "Output in JSON format")
 	saGlobalListCmd.Flags().BoolVar(&saGlobalListAssignable, "assignable", false,
 		"List the accounts assignable to an agent in this project: its own plus every hub-scoped account")
 	addSAAssignStatusFlags(saGlobalListCmd)
@@ -349,7 +348,7 @@ func runSAScopedList(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to list service accounts: %w", err)
 	}
 
-	if saOutputJSON || isJSONOutput() {
+	if isJSONOutput() {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(sas)
@@ -411,7 +410,7 @@ func runSAScopedShow(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to read service account: %w", err)
 	}
 
-	if saOutputJSON || isJSONOutput() {
+	if isJSONOutput() {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(sa)
@@ -458,7 +457,7 @@ func runSAScopedVerify(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("verification failed: %w", err)
 	}
 
-	if saOutputJSON || isJSONOutput() {
+	if isJSONOutput() {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(sa)
@@ -513,7 +512,7 @@ func runSAScopedAdd(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to register service account: %w", err)
 	}
 
-	if saOutputJSON || isJSONOutput() {
+	if isJSONOutput() {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(sa)

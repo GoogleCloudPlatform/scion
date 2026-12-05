@@ -24,8 +24,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var bundleValidateJSON bool
-
 var projectBundleValidateCmd = &cobra.Command{
 	Use:   "validate <file|dir>",
 	Short: "Validate a project template bundle archive or directory offline",
@@ -43,12 +41,11 @@ Runs structural checks against the bundle:
 Prints a manifest summary and canonical content digest on success.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return runProjectBundleValidate(args[0], bundleValidateJSON || isJSONOutput(), cmd.OutOrStdout())
+		return runProjectBundleValidate(args[0], isJSONOutput(), cmd.OutOrStdout())
 	},
 }
 
 func init() {
-	projectBundleValidateCmd.Flags().BoolVar(&bundleValidateJSON, "json", false, "Output in JSON format")
 }
 
 type bundleValidateSummary struct {

@@ -26,10 +26,8 @@ import (
 )
 
 var (
-	convArchiveJSON   bool
-	convArchiveYes    bool
-	convArchiveBulk   conversationBulkFlags
-	convUnarchiveJSON bool
+	convArchiveYes  bool
+	convArchiveBulk conversationBulkFlags
 )
 
 var conversationArchiveCmd = &cobra.Command{
@@ -77,11 +75,9 @@ Examples:
 func init() {
 	conversationCmd.AddCommand(conversationArchiveCmd)
 	conversationArchiveCmd.Flags().BoolVarP(&convArchiveYes, "yes", "y", false, "Skip confirmation prompt (bulk mode)")
-	conversationArchiveCmd.Flags().BoolVar(&convArchiveJSON, "json", false, "Output in JSON format")
 	registerBulkFlags(conversationArchiveCmd, &convArchiveBulk, false)
 
 	conversationCmd.AddCommand(conversationUnarchiveCmd)
-	conversationUnarchiveCmd.Flags().BoolVar(&convUnarchiveJSON, "json", false, "Output in JSON format")
 }
 
 type conversationArchiveJSONResult struct {
@@ -93,9 +89,6 @@ type conversationUnarchiveJSONResult struct {
 }
 
 func runConversationArchive(cmd *cobra.Command, args []string) error {
-	if convArchiveJSON {
-		outputFormat = "json"
-	}
 
 	bulkMode := hasBulkModeFlag(cmd)
 	if bulkMode && len(args) > 0 {
@@ -135,9 +128,6 @@ func runConversationArchive(cmd *cobra.Command, args []string) error {
 }
 
 func runConversationUnarchive(cmd *cobra.Command, args []string) error {
-	if convUnarchiveJSON {
-		outputFormat = "json"
-	}
 
 	hubCtx, client, err := requireHubClient()
 	if err != nil {

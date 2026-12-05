@@ -257,12 +257,12 @@ func isolateProjectSACLIState(t *testing.T) string {
 
 	origHubEndpoint, origHubSource := hubEndpoint, hubSource
 	origProjectSource, origContextSlug := projectSource, contextProjectSlug
-	origSAJSON, origSAMintID, origSAName, origSAProj := saOutputJSON, saMintID, saDisplayName, saProjectID
+	origSAJSON, origSAMintID, origSAName, origSAProj := outputJSONFlag, saMintID, saDisplayName, saProjectID
 	origHubProfile, origHubAs, origHubRun := hubProfileFlag, hubProfileAs, hubProfileRun
 	t.Cleanup(func() {
 		hubEndpoint, hubSource = origHubEndpoint, origHubSource
 		projectSource, contextProjectSlug = origProjectSource, origContextSlug
-		saOutputJSON, saMintID, saDisplayName, saProjectID = origSAJSON, origSAMintID, origSAName, origSAProj
+		outputJSONFlag, saMintID, saDisplayName, saProjectID = origSAJSON, origSAMintID, origSAName, origSAProj
 		hubProfileFlag, hubProfileAs, hubProfileRun = origHubProfile, origHubAs, origHubRun
 		resetProjectSAFlags()
 		rootCmd.SetArgs(nil)
@@ -305,7 +305,7 @@ func resetProjectSAFlags() {
 	hubEndpoint, hubSource = "", ""
 	hubProfileFlag, hubProfileAs, hubProfileRun = "", "", ""
 	outputFormat = ""
-	saOutputJSON = false
+	outputJSONFlag = false
 	saMintID, saDisplayName, saProjectID = "", "", ""
 }
 
@@ -333,7 +333,7 @@ func TestProjectServiceAccounts_NoLocalProjectFlagOnAnySubcommand(t *testing.T) 
 func TestSAMintCmd_JSONFlag(t *testing.T) {
 	_ = isolateProjectSACLIState(t)
 
-	require.NotNil(t, saMintCmd.Flags().Lookup("json"), "mint command must register --json")
+	require.NotNil(t, saMintCmd.InheritedFlags().Lookup("json"), "mint command must inherit --json")
 
 	mock, srv := newSAResolverMockServer(t)
 	t.Setenv("SCION_HUB_TOKEN", "user-token")

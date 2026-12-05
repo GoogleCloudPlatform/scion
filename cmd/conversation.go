@@ -40,7 +40,6 @@ var (
 	convKind            string
 	convSurface         string
 	convProject         string
-	convJSON            bool
 	convLimit           int
 	convAll             bool
 	convArchivedOnly    bool
@@ -50,25 +49,17 @@ var (
 	convMsgAll    bool
 	convMsgBefore string
 	convMsgAfter  string
-	convMsgJSON   bool
 	convMsgFull   bool
 
-	convCreateJSON bool
-
-	convGetJSON                    bool
-	convGetMessageJSON             bool
 	convGetMessageBody             bool
 	convGetMessageSaveAttachments  string
 	convGetMessageAttachments      []string
 	convGetMessageForce            bool
 	convGetMessageIncludePublished bool
 
-	convParticipantsJSON bool
-
 	convCatchUpSince string
 	convCatchUpLimit int
 	convCatchUpAll   bool
-	convCatchUpJSON  bool
 	convCatchUpFull  bool
 )
 
@@ -301,7 +292,6 @@ func init() {
 		cmd.Flags().StringVar(&convKind, "kind", "", "Filter by kind (direct, group)")
 		cmd.Flags().StringVar(&convSurface, "surface", "", "Filter by surface (native, discord, slack, etc.)")
 		cmd.Flags().StringVar(&convProject, "project", "", "Filter by project ID")
-		cmd.Flags().BoolVar(&convJSON, "json", false, "Output in JSON format")
 		cmd.Flags().IntVar(&convLimit, "limit", 50, "Maximum number of conversations to show")
 		cmd.Flags().BoolVar(&convAll, "all", false, "Return all conversations without a limit")
 		cmd.Flags().BoolVar(&convArchivedOnly, "archived", false, "Show only archived conversations (ignored on hubs without hub.conversation_lifecycle, where active conversations are listed)")
@@ -313,16 +303,12 @@ func init() {
 	conversationMessagesCmd.Flags().BoolVar(&convMsgAll, "all", false, "Return all messages without a limit")
 	conversationMessagesCmd.Flags().StringVar(&convMsgBefore, "before", "", "Show messages before this time (RFC3339)")
 	conversationMessagesCmd.Flags().StringVar(&convMsgAfter, "after", "", "Show messages after this time (RFC3339)")
-	conversationMessagesCmd.Flags().BoolVar(&convMsgJSON, "json", false, "Output in JSON format")
 	conversationMessagesCmd.Flags().BoolVar(&convMsgFull, "full", false, "Show full untruncated message text and message IDs")
 
 	// Create flags
 	conversationCreateCmd.Flags().StringVar(&convProject, "project", "", "Project ID (defaults to current project)")
-	conversationCreateCmd.Flags().BoolVar(&convCreateJSON, "json", false, "Output in JSON format")
 
 	// Get flags
-	conversationGetCmd.Flags().BoolVar(&convGetJSON, "json", false, "Output in JSON format")
-	conversationGetMessageCmd.Flags().BoolVar(&convGetMessageJSON, "json", false, "Output in JSON format")
 	conversationGetMessageCmd.Flags().BoolVar(&convGetMessageBody, "body", false, "Print only the message body to stdout (no added bytes)")
 	conversationGetMessageCmd.Flags().StringVar(&convGetMessageSaveAttachments, "save-attachments", "", "Save message attachments into this directory")
 	conversationGetMessageCmd.Flags().StringArrayVar(&convGetMessageAttachments, "attachment", nil, "Save only the named attachment (exact ID or name; repeatable)")
@@ -330,13 +316,11 @@ func init() {
 	conversationGetMessageCmd.Flags().BoolVar(&convGetMessageIncludePublished, "include-published", false, "Download attachments even when already published as an artifact")
 
 	// Participants flags
-	conversationParticipantsCmd.Flags().BoolVar(&convParticipantsJSON, "json", false, "Output in JSON format")
 
 	// Catch-up flags
 	conversationCatchUpCmd.Flags().StringVar(&convCatchUpSince, "since", "1h", "Show messages from this duration ago (e.g. 30m, 2h)")
 	conversationCatchUpCmd.Flags().IntVar(&convCatchUpLimit, "limit", 50, "Maximum number of messages to show")
 	conversationCatchUpCmd.Flags().BoolVar(&convCatchUpAll, "all", false, "Return all messages without a limit")
-	conversationCatchUpCmd.Flags().BoolVar(&convCatchUpJSON, "json", false, "Output in JSON format")
 	conversationCatchUpCmd.Flags().BoolVar(&convCatchUpFull, "full", false, "Show full untruncated message text and message IDs")
 }
 
@@ -346,10 +330,6 @@ func runConversationList(cmd *cobra.Command, args []string) error {
 	}
 	if convArchivedOnly && convIncludeArchived {
 		return fmt.Errorf("--archived and --include-archived are mutually exclusive")
-	}
-
-	if convJSON {
-		outputFormat = "json"
 	}
 
 	settings, client, err := requireHubClient()
@@ -439,10 +419,6 @@ func runConversationMessages(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	if convMsgJSON {
-		outputFormat = "json"
-	}
-
 	settings, client, err := requireHubClient()
 	if err != nil {
 		return err
@@ -504,9 +480,6 @@ func runConversationMessages(cmd *cobra.Command, args []string) error {
 }
 
 func runConversationCreate(cmd *cobra.Command, args []string) error {
-	if convCreateJSON {
-		outputFormat = "json"
-	}
 
 	settings, client, err := requireHubClient()
 	if err != nil {
@@ -609,9 +582,6 @@ func isThreadGroupsDisabledCreateError(err error) bool {
 }
 
 func runConversationGet(cmd *cobra.Command, args []string) error {
-	if convGetJSON {
-		outputFormat = "json"
-	}
 
 	settings, client, err := requireHubClient()
 	if err != nil {
@@ -726,10 +696,6 @@ func runConversationGetMessage(cmd *cobra.Command, args []string) error {
 	}
 	if convGetMessageIncludePublished && convGetMessageSaveAttachments == "" {
 		return errors.New("--include-published requires --save-attachments")
-	}
-
-	if convGetMessageJSON {
-		outputFormat = "json"
 	}
 
 	settings, client, err := requireHubClient()
@@ -895,9 +861,6 @@ func runConversationSetDefault(cmd *cobra.Command, args []string) error {
 }
 
 func runConversationParticipants(cmd *cobra.Command, args []string) error {
-	if convParticipantsJSON {
-		outputFormat = "json"
-	}
 
 	settings, client, err := requireHubClient()
 	if err != nil {
@@ -986,10 +949,6 @@ func runConversationLeave(cmd *cobra.Command, args []string) error {
 func runConversationCatchUp(cmd *cobra.Command, args []string) error {
 	if err := validateListLimitFlags(cmd, convCatchUpLimit, convCatchUpAll, "limit", "all"); err != nil {
 		return err
-	}
-
-	if convCatchUpJSON {
-		outputFormat = "json"
 	}
 
 	settings, client, err := requireHubClient()

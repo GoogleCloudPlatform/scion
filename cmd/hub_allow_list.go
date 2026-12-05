@@ -31,7 +31,6 @@ import (
 )
 
 var (
-	allowListOutputJSON bool
 	allowListAddNote    string
 	allowListImportNote string
 )
@@ -112,7 +111,6 @@ func init() {
 	hubAllowListAddCmd.Flags().StringVar(&allowListAddNote, "note", "", "Optional note for this entry")
 	hubAllowListImportCmd.Flags().StringVar(&allowListImportNote, "note", "", "Note to apply to all imported entries")
 
-	hubAllowListCmd.PersistentFlags().BoolVar(&allowListOutputJSON, "json", false, "Output in JSON format")
 }
 
 func runAllowListList(cmd *cobra.Command, args []string) error {
@@ -129,7 +127,7 @@ func runAllowListList(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to list allow list: %w", err)
 	}
 
-	if allowListOutputJSON {
+	if isJSONOutput() {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(resp)
@@ -169,7 +167,7 @@ func runAllowListAdd(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to add to allow list: %w", err)
 	}
 
-	if allowListOutputJSON {
+	if isJSONOutput() {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(entry)
@@ -239,7 +237,7 @@ func runAllowListImport(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to import: %w", err)
 	}
 
-	if allowListOutputJSON {
+	if isJSONOutput() {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(resp)

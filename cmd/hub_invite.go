@@ -27,10 +27,9 @@ import (
 )
 
 var (
-	inviteOutputJSON bool
-	inviteExpires    string
-	inviteMaxUses    int
-	inviteNote       string
+	inviteExpires string
+	inviteMaxUses int
+	inviteNote    string
 )
 
 var hubInviteCmd = &cobra.Command{
@@ -108,9 +107,6 @@ func init() {
 	hubInviteCreateCmd.Flags().StringVar(&inviteNote, "note", "", "Optional note")
 	_ = hubInviteCreateCmd.MarkFlagRequired("expires")
 
-	hubInviteCmd.Flags().BoolVar(&inviteOutputJSON, "json", false, "Output in JSON format")
-	hubInviteListCmd.Flags().BoolVar(&inviteOutputJSON, "json", false, "Output in JSON format")
-	hubInviteCreateCmd.Flags().BoolVar(&inviteOutputJSON, "json", false, "Output in JSON format")
 }
 
 func getInviteClient() (hubclient.Client, error) {
@@ -145,7 +141,7 @@ func runInviteCreate(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to create invite: %w", err)
 	}
 
-	if inviteOutputJSON {
+	if isJSONOutput() {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(resp)
@@ -189,7 +185,7 @@ func runInviteList(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to list invites: %w", err)
 	}
 
-	if inviteOutputJSON {
+	if isJSONOutput() {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(resp)

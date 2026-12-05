@@ -203,19 +203,17 @@ func (h *fakeThreadGroupHub) mutations() []tgCall {
 // threadGroupTestState snapshots the package-level state the thread group
 // commands read.
 type threadGroupTestState struct {
-	home                                                 string
-	projectPath, convProject, convGroupProject           string
-	convCreateGroup, outputFormat                        string
-	convGroupListJSON, convGroupGetJSON, convGroupCreate bool
-	convCreateJSON, autoConfirm                          bool
+	home                                       string
+	projectPath, convProject, convGroupProject string
+	convCreateGroup, outputFormat              string
+	outputJSONFlag, autoConfirm                bool
 }
 
 func saveThreadGroupTestState() threadGroupTestState {
 	return threadGroupTestState{
 		home: os.Getenv("HOME"), projectPath: projectPath, convProject: convProject,
 		convGroupProject: convGroupProject, convCreateGroup: convCreateGroup, outputFormat: outputFormat,
-		convGroupListJSON: convGroupListJSON, convGroupGetJSON: convGroupGetJSON,
-		convGroupCreate: convGroupCreateJSON, convCreateJSON: convCreateJSON, autoConfirm: autoConfirm,
+		outputJSONFlag: outputJSONFlag, autoConfirm: autoConfirm,
 	}
 }
 
@@ -223,8 +221,7 @@ func (s threadGroupTestState) restore() {
 	_ = os.Setenv("HOME", s.home)
 	projectPath, convProject, convGroupProject = s.projectPath, s.convProject, s.convGroupProject
 	convCreateGroup, outputFormat = s.convCreateGroup, s.outputFormat
-	convGroupListJSON, convGroupGetJSON, convGroupCreateJSON = s.convGroupListJSON, s.convGroupGetJSON, s.convGroupCreate
-	convCreateJSON, autoConfirm = s.convCreateJSON, s.autoConfirm
+	outputJSONFlag, autoConfirm = s.outputJSONFlag, s.autoConfirm
 }
 
 // setupThreadGroupTest starts a fake hub and points the CLI at it, with
@@ -243,7 +240,7 @@ func setupThreadGroupTest(t *testing.T, hubProjectID string) *fakeThreadGroupHub
 	_ = os.Setenv("HOME", tmpHome)
 	projectPath = setupConversationCreateProject(t, tmpHome, srv.URL, hubProjectID)
 	convProject, convGroupProject, convCreateGroup, outputFormat = "", "", "", ""
-	convGroupListJSON, convGroupGetJSON, convGroupCreateJSON, convCreateJSON, autoConfirm = false, false, false, false, false
+	outputJSONFlag, autoConfirm = false, false
 	return hub
 }
 
@@ -329,7 +326,7 @@ func TestConversationGroupList_Empty(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "No thread groups found.\n", out)
 
-	convGroupListJSON = true
+	outputJSONFlag = true
 	out, err = runTG(t, runConversationGroupList)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"threadGroups":[]}`, out, "an empty list is [], never null")
@@ -350,7 +347,7 @@ func TestConversationGroup_JSONShapes(t *testing.T) {
 	}
 
 	setupThreadGroupTest(t, tgProject)
-	convGroupListJSON = true
+	outputJSONFlag = true
 	out, err := runTG(t, runConversationGroupList)
 	require.NoError(t, err)
 	var list map[string][]map[string]any
@@ -369,7 +366,7 @@ func TestConversationGroup_JSONShapes(t *testing.T) {
 	assert.Equal(t, "topic-a", thread["threadId"])
 
 	outputFormat = ""
-	convGroupGetJSON = true
+	outputJSONFlag = true
 	out, err = runTG(t, runConversationGroupGet, "release")
 	require.NoError(t, err)
 	var got map[string]any
@@ -378,7 +375,7 @@ func TestConversationGroup_JSONShapes(t *testing.T) {
 	assert.Equal(t, tgRelease, got["id"])
 
 	outputFormat = ""
-	convGroupCreateJSON = true
+	outputJSONFlag = true
 	out, err = runTG(t, runConversationGroupCreate, "Ops")
 	require.NoError(t, err)
 	got = nil

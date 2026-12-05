@@ -44,7 +44,6 @@ var (
 	importProjectOnConflict    string
 	importProjectDryRun        bool
 	importProjectYes           bool
-	importProjectJSON          bool
 )
 
 var projectImportCmd = &cobra.Command{
@@ -98,7 +97,7 @@ permission when using --as-template).`,
 			OnConflict:    importProjectOnConflict,
 			DryRun:        importProjectDryRun,
 			Yes:           importProjectYes,
-			JSONOut:       importProjectJSON || isJSONOutput(),
+			JSONOut:       isJSONOutput(),
 			IsTTY:         isTTY,
 			In:            cmd.InOrStdin(),
 			Out:           cmd.OutOrStdout(),
@@ -448,6 +447,5 @@ func init() {
 	projectImportCmd.Flags().StringVar(&importProjectOnConflict, "on-conflict", "fail", "How to handle global-name conflicts: fail, skip, or rename")
 	projectImportCmd.Flags().BoolVar(&importProjectDryRun, "dry-run", false, "Preview the import plan without creating a project")
 	projectImportCmd.Flags().BoolVarP(&importProjectYes, "yes", "y", false, "Confirm import without interactive prompt")
-	projectImportCmd.Flags().BoolVar(&importProjectJSON, "json", false, "Output in JSON format")
 	projectCmd.AddCommand(projectImportCmd)
 }

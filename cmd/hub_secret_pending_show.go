@@ -23,8 +23,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var pendingSecretShowJSON bool
-
 var hubSecretPendingShowCmd = &cobra.Command{
 	Use:   "show ID",
 	Short: "Show a secret waiting for your approval",
@@ -44,7 +42,6 @@ Examples:
 
 func init() {
 	hubSecretPendingCmd.AddCommand(hubSecretPendingShowCmd)
-	hubSecretPendingShowCmd.Flags().BoolVar(&pendingSecretShowJSON, "json", false, "Output in JSON format")
 }
 
 func runSecretPendingShow(_ *cobra.Command, args []string) error {
@@ -76,7 +73,7 @@ func runSecretPendingShow(_ *cobra.Command, args []string) error {
 		item.OverridesProjectSecrets = []hubclient.ProjectSecretOverride{}
 	}
 
-	if wantJSON(pendingSecretShowJSON) {
+	if isJSONOutput() {
 		return outputJSON(item)
 	}
 
