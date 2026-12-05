@@ -1119,9 +1119,11 @@ export interface AgentFieldEditState {
    */
   unlimitedUnsupported?: boolean;
   /**
-   * On config.resources: the agent's broker does not apply a removed
-   * resources sub-field at a start (clearedResourceSubfields capability), so
-   * the removal takes effect only at the next reincarnation.
+   * On config.resources: the agent's broker does not apply a partial
+   * resources sub-field removal at a start (needs both clearedFields and
+   * clearedResourceSubfields), so leaving out a stored sub-field while
+   * keeping others takes effect only at the next reincarnation. A whole-key
+   * clear (resources: null) is governed by clearNeedsReincarnate instead.
    */
   subfieldClearUnsupported?: boolean;
   /** Why a locked field is locked. */
