@@ -760,7 +760,7 @@ func TestTriggerPresetApplyDryRun_SendsLinkedProjectID(t *testing.T) {
 			_ = json.NewEncoder(w).Encode([]hubclient.TriggerPreset{})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/trigger-presets/compile":
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&seen))
-			_ = json.NewEncoder(w).Encode(hubclient.CompiledTriggerPreset{Preset: "jira.asa_mentioned", Version: 1})
+			_ = json.NewEncoder(w).Encode(hubclient.CompiledTriggerPreset{})
 		default:
 			http.NotFound(w, r)
 		}
