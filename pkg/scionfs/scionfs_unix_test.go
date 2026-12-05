@@ -204,6 +204,20 @@ func TestUnixIntermediateDirAndDeletePolicyEnforcement(t *testing.T) {
 	if err := priv.MkdirAll("inter/nested/newdir", 0o700); !errors.Is(err, ErrOwnership) {
 		t.Fatalf("MkdirAll through group-writable intermediate dir = %v, want ErrOwnership", err)
 	}
+	// Depth >= 2 where the first component is private (0700) and the second
+	// component is group-writable (0770) exercises closing an owned parent fd
+	// before failing the policy check on the next component.
+	goodDir := filepath.Join(root, "good")
+	badChild := filepath.Join(goodDir, "bad")
+	if err := os.MkdirAll(badChild, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(badChild, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := priv.MkdirAll("good/bad/leaf", 0o700); !errors.Is(err, ErrOwnership) {
+		t.Fatalf("MkdirAll(good/bad/leaf) = %v, want ErrOwnership", err)
+	}
 	if _, err := OpenBelow(root, "inter/nested", Options{Policy: PolicyPrivateState}); !errors.Is(err, ErrOwnership) {
 		t.Fatalf("OpenBelow through group-writable intermediate dir = %v, want ErrOwnership", err)
 	}

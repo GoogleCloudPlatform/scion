@@ -266,9 +266,9 @@ func walkDirRecursive(cur *Dir, prefix string, depth, maxDepth int, opts WalkOpt
 
 		childDir, err := cur.OpenDir(name)
 		if err != nil {
-			if errors.Is(err, ErrSymlink) && !opts.RefuseSymlinks {
+			if errors.Is(err, ErrSymlink) {
 				// Entry was swapped for a symlink between ReadDir and OpenDir:
-				// fail closed rather than silently ignoring the swap.
+				// fail closed rather than invoking fn or descending.
 				return err
 			}
 			if fnErr := fn(childRel, entry, err); fnErr != nil {

@@ -816,9 +816,9 @@ func CopyTemplateDir(srcPath, destTemplatesDir, destName string) error {
 	}
 	destDir, err := destTemplates.OpenDir(destName)
 	if err != nil {
+		_ = destTemplates.RemoveAll(destName)
 		return err
 	}
-	defer func() { _ = destDir.Close() }()
 
 	copyErr := srcDir.WalkDir(".", scionfs.WalkOptions{RefuseSymlinks: true}, func(rel string, entry fs.DirEntry, wErr error) error {
 		if wErr != nil {
@@ -843,11 +843,12 @@ func CopyTemplateDir(srcPath, destTemplatesDir, destName string) error {
 		}
 		return destDir.WriteFileAtomic(rel, data, perm)
 	})
+	closeErr := destDir.Close()
 	if copyErr != nil {
 		_ = destTemplates.RemoveAll(destName)
 		return copyErr
 	}
-	return nil
+	return closeErr
 }
 
 func CreateTemplate(name string, global bool) error {

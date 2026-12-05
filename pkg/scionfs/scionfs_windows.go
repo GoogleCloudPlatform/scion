@@ -543,11 +543,11 @@ func (d *Dir) OpenRead(rel string) (*os.File, fs.FileInfo, error) {
 	if err != nil {
 		return nil, nil, mapWinErr(err)
 	}
+	defer func() { _ = metaF.Close() }()
 	metaInfo, err := fileInfoByHandle(metaF)
 	if err == nil {
 		err = checkWinPolicy(metaF, metaInfo, d.opts.Policy, false, target)
 	}
-	_ = metaF.Close()
 	if err != nil {
 		return nil, nil, err
 	}

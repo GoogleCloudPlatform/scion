@@ -740,6 +740,7 @@ func (d *Dir) MkdirAll(rel string, perm fs.FileMode) error {
 		}
 		if owned {
 			_ = unix.Close(curFD)
+			owned = false
 		}
 		if err := verifyDirFDPolicy(nextFD, d.opts.Policy, displayStep); err != nil {
 			_ = unix.Close(nextFD)
