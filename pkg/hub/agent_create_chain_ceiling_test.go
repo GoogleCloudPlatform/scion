@@ -210,6 +210,7 @@ var expectedReadsBeforeDeliverEligibility = []string{
 // edge read.
 func edgeReadCaller() string {
 	markers := []string{
+		"ParentDeliverEligibility",
 		"parentDeliverEligibility",
 		"chainFilteredAgentScopes",
 		"ceilingFilteredAgentScopes",
@@ -224,6 +225,9 @@ func edgeReadCaller() string {
 		fr, more := frames.Next()
 		for _, m := range markers {
 			if strings.HasSuffix(fr.Function, "."+m) {
+				if m == "ParentDeliverEligibility" {
+					return "parentDeliverEligibility"
+				}
 				return m
 			}
 		}

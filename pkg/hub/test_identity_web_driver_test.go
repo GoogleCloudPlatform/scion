@@ -553,6 +553,8 @@ func TestTIWebIAP_TransportIdentityInvariant(t *testing.T) {
 	// GoogleIdentityResolver calls resolve users), and it refuses a
 	// transport identity before its first lookup.
 	assert.Equal(t, []string{
+		// AgentAuthorityResolver.Resolve (internal/authz), not a user or transport resolver.
+		"AgentAuthorityState NewAgentAuthorityResolver()",
 		"Exchange s.resolver",
 		// slog.Value.Resolve in the test log capture helper
 		// (internal/hubtestutil, scanned through guardScanSubdirs), not a
@@ -572,6 +574,8 @@ func TestTIWebIAP_TransportIdentityInvariant(t *testing.T) {
 		// transport resolver.
 		"analyticsExportConfig ae",
 		"authenticateExternalBearer cfg.GoogleResolver",
+		// AgentAuthorityResolver.Resolve (internal/authz), not a user or transport resolver.
+		"authority r.res",
 		"brokerPTYPath rtr",
 		// The experiments registry (Registry.Resolve), not a user or
 		// transport resolver.

@@ -27,6 +27,7 @@ import (
 	"context"
 	"errors"
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"log/slog"
 	"strings"
@@ -1074,35 +1075,56 @@ func TestUserSecretParentProofApplies_Clauses(t *testing.T) {
 // dispatch call in checkDelegationCeiling and this file are the only
 // references in the package sources.
 func TestUserSecretParentProofApplies_OnlyDispatchCallsIt(t *testing.T) {
-	fset, files := parseHubProduction(t)
-	_ = fset
-	calls := 0
-	defs := 0
-	for _, file := range files {
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok {
-				continue
-			}
-			if fn.Name.Name == "userSecretParentProofApplies" && fn.Recv == nil {
-				defs++
-				continue
-			}
-			ast.Inspect(fn, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "userSecretParentProofApplies" {
-					calls++
-					assert.Equal(t, "checkDelegationCeiling", fn.Name.Name, "only the step-10 dispatch decides applicability")
-				}
-				return true
-			})
+	_, files := parseHubProduction(t)
+	scan := func(fs []*ast.File) (defs, calls int, bad []string) {
+		isTarget := func(name string) bool {
+			return name == "UserSecretParentProofApplies" || name == "userSecretParentProofApplies"
 		}
+		for _, file := range fs {
+			for _, decl := range file.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok {
+					continue
+				}
+				if isTarget(fn.Name.Name) && fn.Recv == nil {
+					defs++
+					continue
+				}
+				ast.Inspect(fn, func(n ast.Node) bool {
+					call, ok := n.(*ast.CallExpr)
+					if !ok {
+						return true
+					}
+					called := ""
+					switch fun := call.Fun.(type) {
+					case *ast.Ident:
+						called = fun.Name
+					case *ast.SelectorExpr:
+						called = fun.Sel.Name
+					}
+					if isTarget(called) {
+						calls++
+						if fn.Name.Name != "CheckDelegationCeiling" {
+							bad = append(bad, fn.Name.Name)
+						}
+					}
+					return true
+				})
+			}
+		}
+		return defs, calls, bad
 	}
+	defs, calls, bad := scan(files)
 	assert.Equal(t, 1, defs)
 	assert.Equal(t, 1, calls)
+	assert.Empty(t, bad, "only the step-10 dispatch (CheckDelegationCeiling) decides applicability")
+
+	// Planted self-test: both package-qualified selector and hub-alias calls outside CheckDelegationCeiling are caught.
+	planted, err := parser.ParseFile(token.NewFileSet(), "zz_planted.go",
+		"package hub\nfunc rogueSel(r AuthzRequest) bool { return authz.UserSecretParentProofApplies(r, \"secret.use\") }\nfunc rogueAlias(r AuthzRequest) bool { return userSecretParentProofApplies(r, \"secret.use\") }\n", 0)
+	require.NoError(t, err)
+	_, _, plantedBad := scan([]*ast.File{planted})
+	assert.ElementsMatch(t, []string{"rogueSel", "rogueAlias"}, plantedBad)
 }
 
 // ---- Decide level (T6, T18, T28) ---------------------------------------------

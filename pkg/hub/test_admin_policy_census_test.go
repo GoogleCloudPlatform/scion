@@ -283,7 +283,7 @@ func TestTestAdminPolicy_RoleGateCensus(t *testing.T) {
 			case "IsSystemAdmin", "IsHubAdmin":
 				// Binding-based system-admin checks outside decide; the
 				// definitions in authz.go are not gates.
-				if file != "authz.go" {
+				if file != "internal/authz/authz.go" {
 					found[file+":"+fn.Name.Name] = true
 				}
 			case "testAdminPolicyRefuses", "testAdminPolicyRefusesUser":
@@ -388,42 +388,42 @@ var viewAsMemberIdentityRebuildPolicy = map[string]viewAsMemberGate{
 	// RealByDesign: intentionally checks real stored role.
 	"view_as_member.go:AuthorizeViewAsMemberChange": vamRealByDesign("evaluates real (unclamped) admin eligibility to enter view-as-member"),
 	// Non-caller, background, audit, or non-web-session credential builders.
-	"agent_delegation.go:issuerPrincipal":                               vamNotARequestGate("builds PrincipalContext for an agent delegation issuer, not a web session caller"),
-	"agent_pending_config_authz.go:resolvePendingUserSaver":             vamNotARequestGate("background held-edit fold rebuilds the saver from DB; maintenance deferral is RealByDesign (D4)"),
-	"agent_standing.go:userAdmissionAs":                                 vamNotARequestGate("evaluates an agent's standing root/delegator user, not a web session caller"),
-	"artifacts_host.go:recordedDelegator":                               vamNotARequestGate("evaluates an artifact's recorded delegator, not a web session caller"),
-	"artifacts_host.go:sponsorReadsHomeThroughRole":                     vamNotARequestGate("evaluates an artifact sponsor's role via clamped AuthzService"),
-	"artifacts_recipient.go:recipientIdentity":                          vamNotARequestGate("evaluates a target share recipient user, not a caller admin gate"),
-	"artifacts_subject_user.go:namedUserSubject":                        vamNotARequestGate("resolves a named target subject user for an artifact access grant"),
-	"auth.go:MakeProxyUserProvisioner":                                  vamNotARequestGate("proxy direct API auth (no scion_sess cookie; §4.4 unaffected)"),
-	"auth_external_bearer.go:authenticateExternalBearer":                vamNotARequestGate("external Google bearer auth (no scion_sess cookie; §4.4 unaffected)"),
-	"authz_delegation_ceiling.go:userRelationshipAuthority":             vamNotARequestGate("evaluates a delegator's relationship authority via clamped AuthzService"),
-	"authz_execution_project.go:sourceUserExecutionAdmission":           vamNotARequestGate("evaluates a trigger/agent source user's project admission, not a web session caller"),
-	"authz_provenance_root.go:ResolveProvenanceRoot":                    vamNotARequestGate("evaluates an agent's provenance root user, not a web session caller"),
-	"authz_resource_parent_ceiling.go:loadUserSecretSourceInputs":       vamNotARequestGate("evaluates a secret source user's bindings via clamped AuthzService"),
-	"authz_resource_parent_ceiling.go:parentCeilingSourceIdentity":      vamNotARequestGate("evaluates a parent-ceiling source user, not a web session caller"),
-	"broker_inbound_sender.go:resolveBrokerInboundSender":               vamNotARequestGate("broker-authenticated inbound message sender (no web session)"),
-	"brokerauth.go:resolveOnBehalfOf":                                   vamNotARequestGate("broker-authenticated on-behalf-of user (no web session)"),
-	"chat_member_fanout.go:fanOutThreadMessageToMembers":                vamNotARequestGate("chat member fanout checks each member via clamped AuthzService.CheckAccess"),
-	"chat_scheduled_send.go:checkScheduledFire":                         vamNotARequestGate("background worker; durable state must use real authority"),
-	"command_run_exec.go:executeCommandRun":                             vamNotARequestGate("background command-run executor re-checking approver lifecycle permission via clamped AuthzService (no web session)"),
-	"conduit_authz.go:conduitRenewalIdentity":                           vamNotARequestGate("background conduit renewal identity (no web session)"),
-	"conduit_relay_ops.go:relayUserIdentity":                            vamNotARequestGate("conduit relay credential identity (no web session)"),
-	"decisions_bell.go:expandDecisionBellTopic":                         vamNotARequestGate("background worker; durable state must use real authority"),
-	"decisions_profile.go:waitingOnYouTotal":                            vamNotARequestGate("background worker; durable state must use real authority"),
-	"exec_container.go:ResolveExecContainer":                            vamNotARequestGate("resolves exec container owner via clamped AuthzService, not a caller admin gate"),
-	"firecore_authority.go:resolveFireUser":                             vamNotARequestGate("background trigger/schedule fire authority (no web session)"),
-	"firecore_notify.go:sendUserFireNotification":                       vamNotARequestGate("background notify: evaluates the notification recipient user's live trigger.read, not a web session caller"),
-	"github_app_association_authz.go:AuthorizeGitHubTokenSourceProject": vamNotARequestGate("evaluates GitHub token source user via clamped AuthzService"),
-	"github_app_association_authz.go:githubBindingUserIsAdmin":          vamNotARequestGate("evaluates GitHub binding user via clamped AuthzService.Decide"),
-	"lifecycle_hook_fire_authority.go:authorizeHookFire":                vamNotARequestGate("background lifecycle hook fire authority (no web session)"),
-	"message_hold_redrive.go:revalidateDelegatedHeldMessage":            vamNotARequestGate("background/redrive revalidation of held delegated message issuer"),
-	"message_hold_redrive.go:revalidateUserHeldMessage":                 vamNotARequestGate("background/redrive revalidation of held message sender"),
-	"passthrough_translation_review.go:reviewTranslatedAgent":           vamNotARequestGate("evaluates an agent's launching user for passthrough translation review"),
-	"skill_dispatch_resolve.go:creatorIdentityForAgent":                 vamNotARequestGate("evaluates an agent's creator for skill dispatch, not a web session caller"),
-	"test_identity_workload_issuer.go:authenticate":                     vamNotARequestGate("workload delegation grantor identity (workload auth, no web session)"),
-	"thread_group_migration.go:tgmAllowedGroups":                        vamNotARequestGate("background thread-group migration (no web session)"),
-	"useraccesstoken.go:ValidateToken":                                  vamNotARequestGate("UAT (scion_pat_*) authentication (no scion_sess cookie; §4.4 unaffected)"),
+	"agent_delegation.go:issuerPrincipal":                                         vamNotARequestGate("builds PrincipalContext for an agent delegation issuer, not a web session caller"),
+	"agent_pending_config_authz.go:resolvePendingUserSaver":                       vamNotARequestGate("background held-edit fold rebuilds the saver from DB; maintenance deferral is RealByDesign (D4)"),
+	"agent_standing.go:userAdmissionAs":                                           vamNotARequestGate("evaluates an agent's standing root/delegator user, not a web session caller"),
+	"artifacts_host.go:recordedDelegator":                                         vamNotARequestGate("evaluates an artifact's recorded delegator, not a web session caller"),
+	"artifacts_host.go:sponsorReadsHomeThroughRole":                               vamNotARequestGate("evaluates an artifact sponsor's role via clamped AuthzService"),
+	"artifacts_recipient.go:recipientIdentity":                                    vamNotARequestGate("evaluates a target share recipient user, not a caller admin gate"),
+	"artifacts_subject_user.go:namedUserSubject":                                  vamNotARequestGate("resolves a named target subject user for an artifact access grant"),
+	"auth.go:MakeProxyUserProvisioner":                                            vamNotARequestGate("proxy direct API auth (no scion_sess cookie; §4.4 unaffected)"),
+	"auth_external_bearer.go:authenticateExternalBearer":                          vamNotARequestGate("external Google bearer auth (no scion_sess cookie; §4.4 unaffected)"),
+	"internal/authz/authz_delegation_ceiling.go:UserRelationshipAuthority":        vamNotARequestGate("evaluates a delegator's relationship authority via clamped AuthzService"),
+	"internal/authz/authz_execution_project.go:SourceUserExecutionAdmission":      vamNotARequestGate("evaluates a trigger/agent source user's project admission, not a web session caller"),
+	"internal/authz/authz_provenance_root.go:ResolveProvenanceRoot":               vamNotARequestGate("evaluates an agent's provenance root user, not a web session caller"),
+	"internal/authz/authz_resource_parent_ceiling.go:LoadUserSecretSourceInputs":  vamNotARequestGate("evaluates a secret source user's bindings via clamped AuthzService"),
+	"internal/authz/authz_resource_parent_ceiling.go:parentCeilingSourceIdentity": vamNotARequestGate("evaluates a parent-ceiling source user, not a web session caller"),
+	"broker_inbound_sender.go:resolveBrokerInboundSender":                         vamNotARequestGate("broker-authenticated inbound message sender (no web session)"),
+	"brokerauth.go:resolveOnBehalfOf":                                             vamNotARequestGate("broker-authenticated on-behalf-of user (no web session)"),
+	"chat_member_fanout.go:fanOutThreadMessageToMembers":                          vamNotARequestGate("chat member fanout checks each member via clamped AuthzService.CheckAccess"),
+	"chat_scheduled_send.go:checkScheduledFire":                                   vamNotARequestGate("background worker; durable state must use real authority"),
+	"command_run_exec.go:executeCommandRun":                                       vamNotARequestGate("background command-run executor re-checking approver lifecycle permission via clamped AuthzService (no web session)"),
+	"conduit_authz.go:conduitRenewalIdentity":                                     vamNotARequestGate("background conduit renewal identity (no web session)"),
+	"conduit_relay_ops.go:relayUserIdentity":                                      vamNotARequestGate("conduit relay credential identity (no web session)"),
+	"decisions_bell.go:expandDecisionBellTopic":                                   vamNotARequestGate("background worker; durable state must use real authority"),
+	"decisions_profile.go:waitingOnYouTotal":                                      vamNotARequestGate("background worker; durable state must use real authority"),
+	"exec_container.go:ResolveExecContainer":                                      vamNotARequestGate("resolves exec container owner via clamped AuthzService, not a caller admin gate"),
+	"firecore_authority.go:resolveFireUser":                                       vamNotARequestGate("background trigger/schedule fire authority (no web session)"),
+	"firecore_notify.go:sendUserFireNotification":                                 vamNotARequestGate("background notify: evaluates the notification recipient user's live trigger.read, not a web session caller"),
+	"github_app_association_authz.go:AuthorizeGitHubTokenSourceProject":           vamNotARequestGate("evaluates GitHub token source user via clamped AuthzService"),
+	"github_app_association_authz.go:githubBindingUserIsAdmin":                    vamNotARequestGate("evaluates GitHub binding user via clamped AuthzService.Decide"),
+	"lifecycle_hook_fire_authority.go:authorizeHookFire":                          vamNotARequestGate("background lifecycle hook fire authority (no web session)"),
+	"message_hold_redrive.go:revalidateDelegatedHeldMessage":                      vamNotARequestGate("background/redrive revalidation of held delegated message issuer"),
+	"message_hold_redrive.go:revalidateUserHeldMessage":                           vamNotARequestGate("background/redrive revalidation of held message sender"),
+	"passthrough_translation_review.go:reviewTranslatedAgent":                     vamNotARequestGate("evaluates an agent's launching user for passthrough translation review"),
+	"skill_dispatch_resolve.go:creatorIdentityForAgent":                           vamNotARequestGate("evaluates an agent's creator for skill dispatch, not a web session caller"),
+	"test_identity_workload_issuer.go:authenticate":                               vamNotARequestGate("workload delegation grantor identity (workload auth, no web session)"),
+	"thread_group_migration.go:tgmAllowedGroups":                                  vamNotARequestGate("background thread-group migration (no web session)"),
+	"useraccesstoken.go:ValidateToken":                                            vamNotARequestGate("UAT (scion_pat_*) authentication (no scion_sess cookie; §4.4 unaffected)"),
 }
 
 // validateViewAsMemberGate returns a diagnostic string if g is missing or
@@ -700,7 +700,7 @@ func TestTestAdminPolicy_CanDelegateChecksPolicyFirst(t *testing.T) {
 	var typeChecks []token.Pos
 	found := false
 	walkPkgHubFuncs(t, func(file string, fn *ast.FuncDecl, _ *token.FileSet) {
-		if file != "authz_candelegate.go" || fn.Name.Name != "CanDelegate" || fn.Recv == nil {
+		if file != "internal/authz/authz_candelegate.go" || fn.Name.Name != "CanDelegate" || fn.Recv == nil {
 			return
 		}
 		found = true
@@ -717,7 +717,7 @@ func TestTestAdminPolicy_CanDelegateChecksPolicyFirst(t *testing.T) {
 				name = f.Sel.Name
 			}
 			switch {
-			case name == "refuseTestAdminDeniedGrant" && refusePos == 0:
+			case (name == "refuseTestAdminDeniedGrant" || name == "RefuseTestAdminDeniedGrant") && refusePos == 0:
 				refusePos = call.Pos()
 			case name == "IsUnscopedLocalPlatformAdmin" && shortcutPos == 0:
 				shortcutPos = call.Pos()

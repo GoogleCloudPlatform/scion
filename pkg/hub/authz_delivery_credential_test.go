@@ -693,10 +693,10 @@ func referencesIdent(node ast.Node, names ...string) bool {
 // builds the type as a composite literal or with new.
 func TestHubDelivery_ConstructorCallSites(t *testing.T) {
 	allowedCallers := map[string]bool{
-		"authz_delivery_credential.go":      true,
-		"authz_delivery_credential_test.go": true,
-		"authz_delivery_admission_test.go":  true,
-		"authz_delivery_gate_test.go":       true,
+		"internal/authz/authz_delivery_credential.go": true,
+		"authz_delivery_credential_test.go":           true,
+		"authz_delivery_admission_test.go":            true,
+		"authz_delivery_gate_test.go":                 true,
 	}
 	productionCalls := map[string]int{}
 	calls := 0
@@ -706,27 +706,27 @@ func TestHubDelivery_ConstructorCallSites(t *testing.T) {
 			switch n := n.(type) {
 			case *ast.CallExpr:
 				_, fn := calledName(n)
-				if fn == "newHubDeliveryIdentity" {
+				if fn == "NewHubDeliveryIdentity" || fn == "newHubDeliveryIdentity" {
 					calls++
-					assert.True(t, allowedCallers[name], "newHubDeliveryIdentity is called from %s", name)
+					assert.True(t, allowedCallers[name], "%s is called from %s", fn, name)
 					if !isTest {
 						productionCalls[name]++
 					}
 				}
-				if fn == "new" && len(n.Args) == 1 && !isTest && name != "authz_delivery_credential.go" {
-					assert.False(t, referencesIdent(n.Args[0], "hubDeliveryIdentity"), "new(hubDeliveryIdentity) in %s", name)
+				if fn == "new" && len(n.Args) == 1 && !isTest && name != "internal/authz/authz_delivery_credential.go" {
+					assert.False(t, referencesIdent(n.Args[0], "HubDeliveryIdentity", "hubDeliveryIdentity"), "new(HubDeliveryIdentity) in %s", name)
 				}
 			case *ast.CompositeLit:
-				if !isTest && name != "authz_delivery_credential.go" && n.Type != nil {
-					assert.False(t, referencesIdent(n.Type, "hubDeliveryIdentity"), "hubDeliveryIdentity literal in %s", name)
+				if !isTest && name != "internal/authz/authz_delivery_credential.go" && n.Type != nil {
+					assert.False(t, referencesIdent(n.Type, "HubDeliveryIdentity", "hubDeliveryIdentity"), "HubDeliveryIdentity literal in %s", name)
 				}
 			}
 			return true
 		})
 	}
 	assert.Positive(t, calls, "the scan must find the test call sites, or it is not scanning this package")
-	// Exactly one production call site: newLaunchDeliveryIdentity.
-	assert.Equal(t, map[string]int{"authz_delivery_credential.go": 1}, productionCalls)
+	// Exactly one production call site: NewLaunchDeliveryIdentity.
+	assert.Equal(t, map[string]int{"internal/authz/authz_delivery_credential.go": 1}, productionCalls)
 }
 
 // TestHubDelivery_NotInRequestContext pins, by AST scan of the production
@@ -748,13 +748,13 @@ func TestHubDelivery_NotInRequestContext(t *testing.T) {
 		}
 		return strings.HasPrefix(fn, "contextWith") && len(call.Args) > 1
 	}
-	typeNames := []string{"hubDeliveryIdentity", "newHubDeliveryIdentity"}
+	typeNames := []string{"HubDeliveryIdentity", "hubDeliveryIdentity", "NewHubDeliveryIdentity", "newHubDeliveryIdentity"}
 	mentioning := 0
 	for name, file := range hubPackageSyntax(t) {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		if name == "authz_delivery_credential.go" {
+		if name == "internal/authz/authz_delivery_credential.go" {
 			ast.Inspect(file, func(n ast.Node) bool {
 				if call, ok := n.(*ast.CallExpr); ok {
 					assert.False(t, isContextSetter(call), "%s stores a value in a context", name)

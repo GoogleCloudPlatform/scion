@@ -82,21 +82,22 @@ var decorationGuardAllowed = map[string]bool{
 	"internal/principal/identity.go:newScopedUserIdentity":                          true,
 	"internal/principal/identity.go:(*ScopedUserIdentity).Decoration":               true,
 	"useraccesstoken.go:(*UserAccessTokenService).ValidateToken":                    true,
-	"authz.go:ClassifyCredential":                                                   true,
+	"internal/authz/authz.go:ClassifyCredential":                                    true,
 	"internal/principal/identity_credential.go:(CredentialDecoration).IsZero":       true,
 	"internal/principal/identity_credential.go:(CredentialDecoration).LogValue":     true,
 	"internal/principal/identity_credential.go:(CredentialDecoration).Clone":        true,
-	"authz_decision_audit.go:CredentialDecorationFromContext":                       true,
+	"internal/authz/authz_decision_audit.go:CredentialDecorationFromContext":        true,
+	"zz_alias_authz.go:var CredentialDecorationFromContext":                         true,
 
 	// E.2a (ptone/scion#2127, plan §3.1-§3.3): these are rendering/audit
 	// builders, not authorization decisions — they read decoration to log or
 	// snapshot it, never to decide anything. See plan §2.1's rule: decoration
 	// carriage/rendering is allowed; branching on it in authorization code is
 	// not. None of these are methods, so they need no receiver qualification.
-	"auth_identity_context.go:requestAuthAttrs":            true,
-	"audit_actor.go:auditActorFromContext":                 true,
-	"authz_decision_audit.go:buildDecisionAuditRecordWith": true,
-	"audit.go:credentialLogAttr":                           true,
+	"auth_identity_context.go:requestAuthAttrs":                           true,
+	"audit_actor.go:auditActorFromContext":                                true,
+	"internal/authz/authz_decision_audit.go:BuildDecisionAuditRecordWith": true,
+	"audit.go:credentialLogAttr":                                          true,
 	// Builds validated descriptive metadata for the typed audit envelope only;
 	// it neither receives nor returns an authorization decision.
 	"deps_accessconstraint.go:accessConstraintAuditCredential": true,

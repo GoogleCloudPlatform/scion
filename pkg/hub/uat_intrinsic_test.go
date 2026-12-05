@@ -289,9 +289,9 @@ func TestUATIntrinsic_RegistryTableNotWidened(t *testing.T) {
 func TestUATIntrinsic_CeilingReadersUseHopCeiling(t *testing.T) {
 	allowed := map[string]map[string]bool{
 		"EffectCeilingAllows": {
-			"uatIntrinsicDecides":                          true, // compares the stored and the hop ceiling
-			"deliverIDsAllowedByChain":                     true, // a chain fold
-			"filterScopes":                                 true, // a chain fold (sc.Chain.Ceiling, its projection, or foldWithChain), as in ceilingAllowsScope
+			"UatIntrinsicDecides":                          true, // compares the stored and the hop ceiling
+			"DeliverIDsAllowedByChain":                     true, // a chain fold
+			"FilterScopes":                                 true, // a chain fold (sc.Chain.Ceiling, its projection, or foldWithChain), as in ceilingAllowsScope
 			"authorizeMessageFire":                         true, // scheduler/deferred ceiling: not a token hop
 			"authorizeScheduledWake":                       true, // scheduler ceiling: not a token hop
 			"authorizeExecFire":                            true, // scheduler/deferred ceiling: not a token hop
@@ -303,71 +303,118 @@ func TestUATIntrinsic_CeilingReadersUseHopCeiling(t *testing.T) {
 			"BackfillInstallationTriggerAgentRoles": true, // deferred trigger ceiling (tr.AuthorityCeiling): not a token hop; only lowers: min(stored/requested, recorded ceiling, live caps), never raises (proved by the §4.2/O2 cap tests)
 			"effectiveDispatchAgentRole":            true, // deferred trigger ceiling (tr.AuthorityCeiling): not a token hop; only lowers: min(stored/requested, recorded ceiling, live caps), never raises (proved by the §4.2/O2 cap tests)
 		},
+		"ChildRoleWithinCeiling": {
+			"planAgentDelegatorReissue":             true,
+			"BackfillInstallationTriggerAgentRoles": true,
+			"effectiveDispatchAgentRole":            true,
+		},
 		// No exceptions: every caller passes uatHopEffectCeiling inline, so
 		// missingRoleSelectors (below) always reads a hop ceiling.
 		"noUsableRoleMessage": {},
+		"NoUsableRoleMessage": {"noUsableRoleMessage": true},
 	}
 	// Functions whose .Frozen() receiver is a parameter (its callers pass a
 	// hop ceiling or a fold), a fold, or a scheduler or agent-row ceiling.
 	frozenAllowed := map[string]bool{
-		"EffectCeilingAllows":     true, // c: the callers pass uatHopEffectCeiling or a fold
-		"ceilingAllowsScope":      true, // c: a chain fold
-		"childEffectCeiling":      true, // source: agentRowEffectCeiling passes uatHopEffectCeiling
-		"foldWithChain":           true, // chain.Ceiling is a fold; the edge is wrapped
+		"EffectCeilingAllows":     true, // c: the callers pass UatHopEffectCeiling or a fold
+		"CeilingAllowsScope":      true, // c: a chain fold
+		"ChildEffectCeiling":      true, // source: AgentRowEffectCeiling passes UatHopEffectCeiling
+		"FoldWithChain":           true, // chain.Ceiling is a fold; the edge is wrapped
 		"intersectEffectCeilings": true, // scheduler revision and agent-row ceilings: not token hops
-		"missingRoleSelectors":    true, // c: noUsableRoleMessage passes it through; its callers pass uatHopEffectCeiling inline (checked above)
+		"MissingRoleSelectors":    true, // c: NoUsableRoleMessage passes it through; its callers pass UatHopEffectCeiling inline (checked above)
 	}
-	_, files := parseHubProduction(t)
-	seen := map[string]int{}
-	var bad []string
-	for _, file := range files {
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok {
-				continue
-			}
-			ast.Inspect(fn, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
+	callName := func(fun ast.Expr) string {
+		switch f := fun.(type) {
+		case *ast.Ident:
+			return f.Name
+		case *ast.SelectorExpr:
+			return f.Sel.Name
+		}
+		return ""
+	}
+	isHopWrapper := func(e ast.Expr) bool {
+		inner, ok := e.(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		name := callName(inner.Fun)
+		return name == "uatHopEffectCeiling" || name == "UatHopEffectCeiling"
+	}
+	scan := func(fs []*ast.File) ([]string, map[string]int) {
+		seen := map[string]int{}
+		var bad []string
+		for _, file := range fs {
+			for _, decl := range file.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
 				if !ok {
-					return true
+					continue
 				}
-				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Frozen" && len(call.Args) == 0 {
-					seen["Frozen"]++
-					if inner, ok := sel.X.(*ast.CallExpr); ok {
-						if innerID, ok := inner.Fun.(*ast.Ident); ok && innerID.Name == "uatHopEffectCeiling" {
-							return true
-						}
-					}
-					if !frozenAllowed[fn.Name.Name] {
-						bad = append(bad, "Frozen in "+fn.Name.Name)
-					}
-					return true
-				}
-				if len(call.Args) == 0 {
-					return true
-				}
-				id, ok := call.Fun.(*ast.Ident)
-				if !ok || allowed[id.Name] == nil {
-					return true
-				}
-				seen[id.Name]++
-				if inner, ok := call.Args[0].(*ast.CallExpr); ok {
-					if innerID, ok := inner.Fun.(*ast.Ident); ok && innerID.Name == "uatHopEffectCeiling" {
+				ast.Inspect(fn, func(n ast.Node) bool {
+					call, ok := n.(*ast.CallExpr)
+					if !ok {
 						return true
 					}
-				}
-				if !allowed[id.Name][fn.Name.Name] {
-					bad = append(bad, id.Name+" in "+fn.Name.Name)
-				}
-				return true
-			})
+					if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Frozen" && len(call.Args) == 0 {
+						seen["Frozen"]++
+						if isHopWrapper(sel.X) {
+							return true
+						}
+						if !frozenAllowed[fn.Name.Name] {
+							bad = append(bad, "Frozen in "+fn.Name.Name)
+						}
+						return true
+					}
+					if len(call.Args) == 0 {
+						return true
+					}
+					name := callName(call.Fun)
+					if name == "" || allowed[name] == nil {
+						return true
+					}
+					seen[name]++
+					if isHopWrapper(call.Args[0]) {
+						return true
+					}
+					if !allowed[name][fn.Name.Name] {
+						bad = append(bad, name+" in "+fn.Name.Name)
+					}
+					return true
+				})
+			}
 		}
+		sort.Strings(bad)
+		return bad, seen
 	}
-	sort.Strings(bad)
+	_, files := parseHubProduction(t)
+	bad, seen := scan(files)
 	assert.Empty(t, bad, "these calls read a hop ceiling without uatHopEffectCeiling; wrap them or list the exception with its reason")
 	assert.GreaterOrEqual(t, seen["EffectCeilingAllows"], 8, "control: the scan finds the call sites")
-	assert.GreaterOrEqual(t, seen["childRoleWithinCeiling"], 5, "control: the scan finds the call sites")
+	assert.GreaterOrEqual(t, seen["childRoleWithinCeiling"]+seen["ChildRoleWithinCeiling"], 5, "control: the scan finds the call sites")
+	assert.GreaterOrEqual(t, seen["noUsableRoleMessage"], 1, "control: the scan finds hub noUsableRoleMessage call sites")
 	assert.GreaterOrEqual(t, seen["Frozen"], 8, "control: the scan finds the .Frozen() folds")
+
+	// Planted self-test: hub alias and authz.* selector calls without UatHopEffectCeiling are caught.
+	planted, err := parser.ParseFile(token.NewFileSet(), "zz_planted.go",
+		`package hub
+`+
+			`func rogueAlias(c store.EffectCeiling) { _ = noUsableRoleMessage(c) }
+`+
+			`func rogueSelMsg(c store.EffectCeiling) { _ = authz.NoUsableRoleMessage(c) }
+`+
+			`func rogueSelAllow(c store.EffectCeiling) { _ = authz.EffectCeilingAllows(c, "agent:read", false) }
+`+
+			`func rogueSelRole(c store.EffectCeiling) { _, _, _ = authz.ChildRoleWithinCeiling(c, AgentRoleReadOnly, false) }
+`+
+			`func okWrapped(c store.EffectCeiling) { _ = authz.EffectCeilingAllows(authz.UatHopEffectCeiling("", "", store.AuthorityProvenance{}, c), "agent:read", false) }
+`, 0)
+	require.NoError(t, err)
+	plantedBad, _ := scan([]*ast.File{planted})
+	assert.ElementsMatch(t, []string{
+		"noUsableRoleMessage in rogueAlias",
+		"NoUsableRoleMessage in rogueSelMsg",
+		"EffectCeilingAllows in rogueSelAllow",
+		"ChildRoleWithinCeiling in rogueSelRole",
+	}, plantedBad)
 }
 
 // identRefsIn returns, per enclosing function (receiver-qualified, as
@@ -406,15 +453,15 @@ func identRefsIn(files []*ast.File, name string) map[string]int {
 // the package sources. A planted second caller must be caught.
 func TestMissingRoleSelectorsSingleCaller(t *testing.T) {
 	_, files := parseHubProduction(t)
-	assert.Equal(t, map[string]int{"noUsableRoleMessage": 1}, identRefsIn(files, "missingRoleSelectors"),
-		"missingRoleSelectors must be referenced only by noUsableRoleMessage")
+	assert.Equal(t, map[string]int{"NoUsableRoleMessage": 1}, identRefsIn(files, "MissingRoleSelectors"),
+		"MissingRoleSelectors must be referenced only by NoUsableRoleMessage")
 
 	// Control: a planted caller and a planted function-value use are found.
 	planted, err := parser.ParseFile(token.NewFileSet(), "zz_planted.go",
-		"package hub\nfunc plantedCaller() { _ = missingRoleSelectors(store.EffectCeiling{}, AgentRoleReadOnly) }\nvar plantedValue = missingRoleSelectors\n", 0)
+		"package hub\nfunc plantedCaller() { _ = MissingRoleSelectors(store.EffectCeiling{}, AgentRoleReadOnly) }\nvar plantedValue = MissingRoleSelectors\n", 0)
 	require.NoError(t, err)
-	assert.Equal(t, map[string]int{"noUsableRoleMessage": 1, "plantedCaller": 1, "<package scope>": 1},
-		identRefsIn(append(append([]*ast.File{}, files...), planted), "missingRoleSelectors"))
+	assert.Equal(t, map[string]int{"NoUsableRoleMessage": 1, "plantedCaller": 1, "<package scope>": 1},
+		identRefsIn(append(append([]*ast.File{}, files...), planted), "MissingRoleSelectors"))
 }
 
 // ---- owner shared secrets (ported from miller79/scion#199) --------------------

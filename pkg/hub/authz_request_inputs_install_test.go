@@ -227,7 +227,7 @@ func normalizedAudits(records []*store.DecisionAuditRecord) []store.DecisionAudi
 // to a nested evaluation for a delegator inside the delegation ceiling).
 func isRelationshipCandidateCall(stack []string) bool {
 	for i := 0; i+1 < len(stack); i++ {
-		if frameMatches(stack[i], "evaluateRelationshipCandidates") && frameMatches(stack[i+1], "decideRequest") {
+		if frameMatches(stack[i], "EvaluateRelationshipCandidates") && frameMatches(stack[i+1], "DecideRequest") {
 			return true
 		}
 	}
@@ -238,7 +238,7 @@ func isRelationshipCandidateCall(stack []string) bool {
 // constraint load for the requester.
 func isDecideConstraintLoad(stack []string) bool {
 	for i := 0; i+1 < len(stack); i++ {
-		if frameMatches(stack[i], "accessConstraintRestrictions") && frameMatches(stack[i+1], "decideRequest") {
+		if frameMatches(stack[i], "AccessConstraintRestrictions") && frameMatches(stack[i+1], "DecideRequest") {
 			return true
 		}
 	}
@@ -357,14 +357,14 @@ func TestMemoInstall_RelationshipCandidatesNeverObserveMemo(t *testing.T) {
 	var projectAccessStageMemo int
 	for _, rec := range mstore.recordedCalls() {
 		candidate := isRelationshipCandidateCall(rec.stack)
-		ceiling := stackHas(rec.stack, "checkDelegationCeiling")
+		ceiling := stackHas(rec.stack, "CheckDelegationCeiling")
 		// The project-access stage is the one relationship stage that reads
 		// the requester's memo: it evaluates the requester's own access.
 		// The delegation ceiling's user hop (userRelationshipAuthority)
 		// also runs the stage, for the delegator rather than the requester
 		// (ptone/scion#3433): it reads no memo, like every other stage.
-		ceilingHopStage := stackHas(rec.stack, "userRelationshipAuthority")
-		projectAccessStage := candidate && stackHas(rec.stack, "relationshipProjectAccessStage") && !ceilingHopStage
+		ceilingHopStage := stackHas(rec.stack, "UserRelationshipAuthority")
+		projectAccessStage := candidate && stackHas(rec.stack, "RelationshipProjectAccessStage") && !ceilingHopStage
 		if projectAccessStage {
 			// The request context carries both keys; the stage must never
 			// reach the edges memo's only consumer, the delegation-edge
@@ -381,7 +381,7 @@ func TestMemoInstall_RelationshipCandidatesNeverObserveMemo(t *testing.T) {
 			switch {
 			case rec.method == "ListAccessConstraints" && stackHas(rec.stack, "SystemAuthorityProof"):
 				candidateViaSystemAuthority++
-			case rec.method == "ListAccessConstraints" && stackHas(rec.stack, "getEffectivePermissions"):
+			case rec.method == "ListAccessConstraints" && stackHas(rec.stack, "GetEffectivePermissions"):
 				candidateViaDelegatorPermissions++
 			case rec.method == "GetDelegationEdgesForDelegate":
 				candidateEdges++
@@ -399,7 +399,7 @@ func TestMemoInstall_RelationshipCandidatesNeverObserveMemo(t *testing.T) {
 		if rec.hasInputMemo && memoLoaders[rec.method] {
 			inputMemoSeen++
 			known := isPrincipalInputsLoad(rec.stack) || isDecideConstraintLoad(rec.stack) ||
-				stackHas(rec.stack, "applyListScopeConstraints") || stackHas(rec.stack, "relationshipProjectAccessStage")
+				stackHas(rec.stack, "applyListScopeConstraints") || stackHas(rec.stack, "RelationshipProjectAccessStage")
 			assert.True(t, known, "%s #%d observed the input memo outside its known consumers; stack: %v", rec.method, rec.n, rec.stack)
 		}
 	}
@@ -508,7 +508,7 @@ func TestMemoInstall_SourceAgentConstraintFaultStillDenies(t *testing.T) {
 	run := func(ctx context.Context) ([]Decision, []*store.DecisionAuditRecord, int) {
 		reached := 0
 		st := newMemoTestStore(s)
-		st.fault = countingFault("ListAccessConstraints", "relationshipSourceDelegationHolds", 0, &reached)
+		st.fault = countingFault("ListAccessConstraints", "RelationshipSourceDelegationHolds", 0, &reached)
 		authz, emit := newRecordingAuthz(st)
 		var out []Decision
 		for i := 0; i < n; i++ {
@@ -543,7 +543,7 @@ func TestMemoInstall_SourceAgentEdgeFaultNotServedFromMemo(t *testing.T) {
 	run := func(ctx context.Context) ([]Decision, []*store.DecisionAuditRecord, int) {
 		reached := 0
 		st := newMemoTestStore(s)
-		st.fault = onlyAtCall("GetDelegationEdgesForDelegate", "relationshipSourceDelegationHolds", 2, &reached)
+		st.fault = onlyAtCall("GetDelegationEdgesForDelegate", "RelationshipSourceDelegationHolds", 2, &reached)
 		authz, emit := newRecordingAuthz(st)
 		out := []Decision{f.decide(authz, ctx), f.decide(authz, ctx)}
 		return out, emit.snapshot(), reached

@@ -956,13 +956,13 @@ func TestAllowUnrecordedLegacyCallersPinned(t *testing.T) {
 	// walkProvenanceChain is called by resolveProvenanceChain (which
 	// forwards its flag) and by the descriptive authority-state resolver,
 	// whose result is never an authority input.
-	walkAllowedTrue := map[string]bool{"agentAuthorityResolver.resolve": true}
+	walkAllowedTrue := map[string]bool{"AgentAuthorityResolver.Resolve": true}
 	walkCallers := callsIn(files, "walkProvenanceChain")
 	require.NotEmpty(t, walkCallers, "walkProvenanceChain has production callers")
 	for fn, calls := range walkCallers {
 		for _, call := range calls {
 			require.Len(t, call.Args, 5, fn)
-			if fn == "AuthzService.resolveProvenanceChain" {
+			if fn == "AuthzService.ResolveProvenanceChain" {
 				continue
 			}
 			id, ok := call.Args[2].(*ast.Ident)
@@ -1028,11 +1028,11 @@ func TestAllowUnrecordedLegacySetterMatcher(t *testing.T) {
 // each obtains its inputs from loadScopeCeilings.
 func TestScopeFilterSingleSource(t *testing.T) {
 	_, files := parseHubProduction(t)
-	callers := callsIn(files, "filterScopes")
+	callers := callsIn(files, "FilterScopes")
 	want := map[string]bool{
 		"AuthzService.chainFilteredAgentScopes": true,
 		"AuthzService.EffectiveAgentAuthority":  true,
-		"AuthzService.reissueFilteredScopes":    true,
+		"AuthzService.ReissueFilteredScopes":    true,
 	}
 	for fn := range callers {
 		assert.True(t, want[fn], "unexpected filterScopes caller %s", fn)
@@ -1044,8 +1044,8 @@ func TestScopeFilterSingleSource(t *testing.T) {
 	}
 	// ceilingAllowsScope, the per-scope rule, is applied only inside
 	// filterScopes and the role-fit check that selects a child role.
-	for fn := range callsIn(files, "ceilingAllowsScope") {
-		assert.Contains(t, []string{"filterScopes", "roleFitsCeiling", "childRoleWithinCeiling"}, fn, "unexpected ceilingAllowsScope caller %s", fn)
+	for fn := range callsIn(files, "CeilingAllowsScope") {
+		assert.Contains(t, []string{"FilterScopes", "RoleFitsCeiling", "ChildRoleWithinCeiling"}, fn, "unexpected CeilingAllowsScope caller %s", fn)
 	}
 }
 

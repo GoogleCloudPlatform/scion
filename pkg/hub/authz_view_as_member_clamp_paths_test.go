@@ -172,7 +172,11 @@ func clampLiteralsMissingCallers(rel string, src []byte) (missing []string, lite
 	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		cl, ok := n.(*ast.CompositeLit)
-		if !ok || a3TypeName(cl.Type) != "testFixtureGrantClamp" {
+		if !ok {
+			return true
+		}
+		name := a3TypeName(cl.Type)
+		if name != "testFixtureGrantClamp" && name != "TestFixtureGrantClamp" {
 			return true
 		}
 		literals++

@@ -41,10 +41,12 @@ type seamCallerSite struct {
 // (sec-review-3 C1).
 var authzSeamsConstructorAllowed = []seamCallerSite{
 	{file: "pkg/hub/deps_base.go", fn: "newAuthzServiceWith"},
-	// withStore derives a tx-bound service from an existing one, handing the
+	// pkgmove-generated alias wrapper in pkg/hub.
+	{file: "pkg/hub/zz_alias_authz.go", fn: "newAuthzServiceWithSeams"},
+	// WithStore derives a tx-bound service from an existing one, handing the
 	// receiver's own (already complete) seams back to the constructor; it never
 	// supplies hub's.
-	{file: "pkg/hub/authz.go", fn: "(*AuthzService).withStore"},
+	{file: "pkg/hub/internal/authz/authz.go", fn: "(*AuthzService).WithStore"},
 }
 
 // authzAgentIdentitiesCallSites pins every non-test call/reference to
@@ -53,20 +55,24 @@ var authzSeamsConstructorAllowed = []seamCallerSite{
 // entire module (design §3.3.3–§3.3.4).
 var authzAgentIdentitiesCallSites = map[string][]seamCallerSite{
 	"StoredAgent": {
-		{file: "pkg/hub/authz.go", fn: "(*AuthzService).storedAgent"},
+		{file: "pkg/hub/internal/authz/authz.go", fn: "(*AuthzService).StoredAgent"},
+		{file: "pkg/hub/internal/authz/authz_delivery_credential.go", fn: "(*AuthzService).NewHubDeliveryIdentity"},
+		{file: "pkg/hub/internal/authz/authz_resource_parent_ceiling.go", fn: "(*AuthzService).DecideStoredAgentServiceAccountUse"},
+		{file: "pkg/hub/internal/authz/authz_delivery_census.go", fn: "(*AuthzService).runtimeReadCensusRow"},
+		{file: "pkg/hub/internal/authz/authz_owner_material_chain.go", fn: "(*OwnerChainCheck).SharedChainWithheld"},
 	},
 	"AgentToken": {
-		{file: "pkg/hub/authz.go", fn: "(*AuthzService).agentTokenIdentity"},
+		{file: "pkg/hub/internal/authz/authz.go", fn: "(*AuthzService).AgentTokenIdentity"},
 	},
-	"storedAgent": {
-		{file: "pkg/hub/authz_delivery_credential.go", fn: "(*AuthzService).newHubDeliveryIdentity"},
-		{file: "pkg/hub/authz_resource_parent_ceiling.go", fn: "(*AuthzService).decideStoredAgentServiceAccountUse"},
-		{file: "pkg/hub/authz_delivery_census.go", fn: "(*AuthzService).runtimeReadCensusRow"},
-		{file: "pkg/hub/authz_owner_material_chain.go", fn: "(*ownerChainCheck).sharedChainWithheld"},
+	"AgentTokenIdentity": {
+		{file: "pkg/hub/internal/authz/authz_resource_parent_ceiling.go", fn: "(*AuthzService).parentCeilingSourceIdentity"},
+		{file: "pkg/hub/internal/authz/authz_delivery_census.go", fn: "(*AuthzService).LaunchDeliveryUATFacts"},
 	},
-	"agentTokenIdentity": {
-		{file: "pkg/hub/authz_resource_parent_ceiling.go", fn: "(*AuthzService).parentCeilingSourceIdentity"},
-		{file: "pkg/hub/authz_delivery_census.go", fn: "(*AuthzService).launchDeliveryUATFacts"},
+	"WithStore": {
+		{file: "pkg/hub/handlers_rule_proposals.go", fn: "(*Server).checkApproverPermissionsInTx"},
+		{file: "pkg/hub/firecore_authority.go", fn: "(*Server).resolveFireAgentWithStore"},
+		{file: "pkg/hub/firecore_authority.go", fn: "(*Server).agentHasProjectPermissions"},
+		{file: "pkg/hub/firecore_authority.go", fn: "(*Server).checkRecordedTriggerCreateAuthorityWithStore"},
 	},
 }
 
@@ -137,13 +143,25 @@ func TestAuthzSeamsGuard_C1(t *testing.T) {
 
 	t.Run("self_test", func(t *testing.T) {
 		validBase := map[string]string{
-			"pkg/hub/authz.go": `package hub
-func newAuthzServiceWithSeams() {
+			"pkg/hub/internal/authz/authz.go": `package authz
+func NewAuthzServiceWithSeams() {
 	svc := &AuthzService{cls: x, att: x, callers: x, ids: x}
 	svc.cls = x
 }
-func (a *AuthzService) storedAgent() { _ = a.ids.StoredAgent(nil) }
-func (a *AuthzService) agentTokenIdentity() { _ = a.ids.AgentToken("", "", nil, nil) }
+func (a *AuthzService) WithStore() { NewAuthzServiceWithSeams() }
+func (a *AuthzService) StoredAgent() { _ = a.ids.StoredAgent(nil) }
+func (a *AuthzService) AgentTokenIdentity() { _ = a.ids.AgentToken("", "", nil, nil) }
+`,
+			"pkg/hub/zz_alias_authz.go": `package hub
+func newAuthzServiceWithSeams() { authz.NewAuthzServiceWithSeams() }
+`,
+			"pkg/hub/handlers_rule_proposals.go": `package hub
+func (s *Server) checkApproverPermissionsInTx() { _ = s.authzService.WithStore(nil) }
+`,
+			"pkg/hub/firecore_authority.go": `package hub
+func (s *Server) resolveFireAgentWithStore() { _ = s.authzService.WithStore(nil) }
+func (s *Server) agentHasProjectPermissions() { _ = s.authzService.WithStore(nil) }
+func (s *Server) checkRecordedTriggerCreateAuthorityWithStore() { _ = s.authzService.WithStore(nil) }
 `,
 			"pkg/hub/deps_base.go": `package hub
 type baseDeps struct{}
@@ -162,19 +180,19 @@ func hubSeams() authzSeams {
 type FakeAttestor struct{}
 func (*FakeAttestor) AncestryIsHubAttested(id any) bool { return false }
 `,
-			"pkg/hub/authz_delivery_credential.go": `package hub
-func (a *AuthzService) newHubDeliveryIdentity() { _ = a.storedAgent() }
+			"pkg/hub/internal/authz/authz_delivery_credential.go": `package authz
+func (a *AuthzService) NewHubDeliveryIdentity() { _ = a.StoredAgent() }
 `,
-			"pkg/hub/authz_resource_parent_ceiling.go": `package hub
-func (a *AuthzService) decideStoredAgentServiceAccountUse() { _ = a.storedAgent() }
-func (a *AuthzService) parentCeilingSourceIdentity() { _ = a.agentTokenIdentity() }
+			"pkg/hub/internal/authz/authz_resource_parent_ceiling.go": `package authz
+func (a *AuthzService) DecideStoredAgentServiceAccountUse() { _ = a.StoredAgent() }
+func (a *AuthzService) parentCeilingSourceIdentity() { _ = a.AgentTokenIdentity() }
 `,
-			"pkg/hub/authz_delivery_census.go": `package hub
-func (a *AuthzService) runtimeReadCensusRow() { _ = a.storedAgent() }
-func (a *AuthzService) launchDeliveryUATFacts() { _ = a.agentTokenIdentity() }
+			"pkg/hub/internal/authz/authz_delivery_census.go": `package authz
+func (a *AuthzService) runtimeReadCensusRow() { _ = a.StoredAgent() }
+func (a *AuthzService) LaunchDeliveryUATFacts() { _ = a.AgentTokenIdentity() }
 `,
-			"pkg/hub/authz_owner_material_chain.go": `package hub
-func (c *ownerChainCheck) sharedChainWithheld() { _ = c.a.storedAgent() }
+			"pkg/hub/internal/authz/authz_owner_material_chain.go": `package authz
+func (c *OwnerChainCheck) SharedChainWithheld() { _ = c.a.StoredAgent() }
 `,
 			"hack/delivery-census/main.go": `package main
 import _ "github.com/GoogleCloudPlatform/scion/pkg/hub"
@@ -265,8 +283,8 @@ func (rogueAtt) AncestryIsHubAttested(id any) bool { return true }
 			{
 				name: "c_unauthorized_stored_agent_call_in_authz",
 				files: withOverlay(map[string]string{
-					"pkg/hub/authz_other.go": `package hub
-func (a *AuthzService) sneaky() { _ = a.storedAgent() }
+					"pkg/hub/internal/authz/authz_other.go": `package authz
+func (a *AuthzService) sneaky() { _ = a.StoredAgent() }
 `,
 				}),
 				wantErr: true,
@@ -302,7 +320,25 @@ var leaked = hubdeps.AgentIdentities.AgentToken
 			{
 				name: "c_method_value_leak_of_stored_agent",
 				files: withOverlay(map[string]string{
-					"pkg/hub/authz_delivery_credential.go": validBase["pkg/hub/authz_delivery_credential.go"] + "\nvar leaked = (*AuthzService).storedAgent\n",
+					"pkg/hub/internal/authz/authz_delivery_credential.go": validBase["pkg/hub/internal/authz/authz_delivery_credential.go"] + "\nvar leaked = (*AuthzService).StoredAgent\n",
+				}),
+				wantErr: true,
+			},
+			{
+				name: "c_method_value_leak_on_local_var_of_stored_agent",
+				files: withOverlay(map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func rogue(svc *AuthzService) { f := svc.StoredAgent; _ = f }
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "a_unauthorized_with_store_caller",
+				files: withOverlay(map[string]string{
+					"pkg/hub/other_handler.go": `package hub
+func rogue(svc *AuthzService) { _ = svc.WithStore(nil) }
+`,
 				}),
 				wantErr: true,
 			},
@@ -682,10 +718,17 @@ func scanTreeForAuthzSeamsC1(root string) ([]string, map[string]int, int, error)
 							inv.methods[recvName][d.Name.Name] = true
 						}
 					}
-					if d.Name.Name == "newAuthzServiceWithSeams" && displayPath != "pkg/hub/authz.go" {
+					if d.Name.Name == "NewAuthzServiceWithSeams" && displayPath != "pkg/hub/internal/authz/authz.go" {
 						pos := fset.Position(d.Name.Pos())
 						violations = append(violations, fmt.Sprintf(
-							"%s:%d: C1(a) newAuthzServiceWithSeams declared outside pkg/hub/authz.go",
+							"%s:%d: C1(a) NewAuthzServiceWithSeams declared outside pkg/hub/internal/authz/authz.go",
+							displayPath, pos.Line,
+						))
+					}
+					if d.Name.Name == "newAuthzServiceWithSeams" && displayPath != "pkg/hub/zz_alias_authz.go" {
+						pos := fset.Position(d.Name.Pos())
+						violations = append(violations, fmt.Sprintf(
+							"%s:%d: C1(a) newAuthzServiceWithSeams declared outside pkg/hub/zz_alias_authz.go",
 							displayPath, pos.Line,
 						))
 					}
@@ -876,7 +919,7 @@ func checkC1Ref(
 	observed map[string]int,
 ) {
 	// (a) newAuthzServiceWithSeams sole caller.
-	if ident.Name == "newAuthzServiceWithSeams" {
+	if ident.Name == "newAuthzServiceWithSeams" || ident.Name == "NewAuthzServiceWithSeams" {
 		for _, site := range authzSeamsConstructorAllowed {
 			if displayPath == site.file && enclosing == site.fn {
 				observed["newAuthzServiceWithSeams@"+site.file+":"+site.fn]++
@@ -889,7 +932,7 @@ func checkC1Ref(
 			where = "package-level declaration"
 		}
 		*violations = append(*violations, fmt.Sprintf(
-			"%s:%d: C1(a) newAuthzServiceWithSeams referenced in %s (only pkg/hub/deps_base.go:newAuthzServiceWith and pkg/hub/authz.go:(*AuthzService).withStore are permitted)",
+			"%s:%d: C1(a) newAuthzServiceWithSeams referenced in %s (only pkg/hub/deps_base.go:newAuthzServiceWith, pkg/hub/zz_alias_authz.go:newAuthzServiceWithSeams, and pkg/hub/internal/authz/authz.go:(*AuthzService).WithStore are permitted)",
 			displayPath, pos.Line, where,
 		))
 		return
@@ -905,12 +948,17 @@ func checkC1Ref(
 	if displayPath == "pkg/hub/internal/hubdeps/hubdeps.go" || displayPath == "pkg/hub/deps_base.go" {
 		return
 	}
-	// For the exported hubdeps.AgentIdentities method names (StoredAgent,
-	// AgentToken), unrelated structs in other packages (e.g., runtimebroker)
+	// pkg/hub/internal/hubtest is testsupport (non-prod-importable via dag.txt)
+	// and declares its own unrelated hubtest.WithStore Option.
+	if ident.Name == "WithStore" && strings.HasPrefix(displayPath, "pkg/hub/internal/hubtest/") {
+		return
+	}
+	// For AgentToken, unrelated structs in other packages (e.g., runtimebroker)
 	// declare plain string fields named AgentToken. Only flag calls
 	// (*.AgentToken(...)) and seam method expressions/values
 	// (AgentIdentities.AgentToken, baseDeps.AgentToken, *.ids.AgentToken).
-	if ident.Name == "StoredAgent" || ident.Name == "AgentToken" {
+	// StoredAgent has no such field collisions and is checked unconditionally.
+	if ident.Name == "AgentToken" {
 		if !isCall && !isAgentIdentitiesSeamSelector(sel, idsAliases) {
 			return
 		}
@@ -936,9 +984,21 @@ func isAgentIdentitiesSeamSelector(sel *ast.SelectorExpr, idsAliases map[string]
 	if sel == nil {
 		return false
 	}
-	switch x := sel.X.(type) {
+	expr := sel.X
+	for {
+		if p, ok := expr.(*ast.ParenExpr); ok {
+			expr = p.X
+			continue
+		}
+		if s, ok := expr.(*ast.StarExpr); ok {
+			expr = s.X
+			continue
+		}
+		break
+	}
+	switch x := expr.(type) {
 	case *ast.Ident:
-		return x.Name == "AgentIdentities" || x.Name == "baseDeps" || x.Name == "ids" || idsAliases[x.Name]
+		return x.Name == "AgentIdentities" || x.Name == "baseDeps" || x.Name == "AuthzService" || x.Name == "ids" || idsAliases[x.Name]
 	case *ast.SelectorExpr:
 		if x.Sel == nil {
 			return false
@@ -1025,7 +1085,7 @@ func c1FindRepoRoot(t *testing.T) string {
 // c1SeamFieldWriteAllowed is the only (file, function) allowed to set the
 // AuthzService seam fields (sec-review-3 C1; design §3.6: seams are immutable
 // after construction).
-var c1SeamFieldWriteAllowed = seamCallerSite{file: "pkg/hub/authz.go", fn: "newAuthzServiceWithSeams"}
+var c1SeamFieldWriteAllowed = seamCallerSite{file: "pkg/hub/internal/authz/authz.go", fn: "NewAuthzServiceWithSeams"}
 
 func c1CheckSeamWrite(fset *token.FileSet, displayPath, enclosing string, pos token.Pos, what string, violations *[]string, observed map[string]int) {
 	if displayPath == c1SeamFieldWriteAllowed.file && enclosing == c1SeamFieldWriteAllowed.fn {
@@ -1037,7 +1097,7 @@ func c1CheckSeamWrite(fset *token.FileSet, displayPath, enclosing string, pos to
 		where = "package-level declaration"
 	}
 	*violations = append(*violations, fmt.Sprintf(
-		"%s:%d: C1(a) %s in %s (seam fields are set only by pkg/hub/authz.go:newAuthzServiceWithSeams)",
+		"%s:%d: C1(a) %s in %s (seam fields are set only by pkg/hub/internal/authz/authz.go:NewAuthzServiceWithSeams)",
 		displayPath, fset.Position(pos).Line, what, where,
 	))
 }
@@ -1103,7 +1163,7 @@ func c1IsAuthzServiceSource(e ast.Expr, authzVars map[string]bool) bool {
 			}
 		}
 		switch name {
-		case "NewAuthzService", "newAuthzServiceWith", "newAuthzServiceWithSeams", "authzFor":
+		case "NewAuthzService", "newAuthzServiceWith", "newAuthzServiceWithSeams", "NewAuthzServiceWithSeams", "authzFor":
 			return true
 		}
 	}
