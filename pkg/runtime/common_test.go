@@ -874,8 +874,8 @@ func TestBuildCommonRunArgs(t *testing.T) {
 			wantIn: []string{
 				"--cap-add SYS_ADMIN",
 				"--device /dev/fuse",
-				"-e SCION_START_CMD=",
-				`exec sh -c "$SCION_START_CMD"`,
+				"-e SCION_START_CMD=/home/scion/.scion/start-cmd",
+				`exec sh "$SCION_START_CMD"`,
 				"gcsfuse",
 			},
 		},
@@ -3153,7 +3153,7 @@ func TestBuildCommonRunArgs_GCSFuseQuoting(t *testing.T) {
 			shCmd := args[len(args)-1]
 
 			wantPrefix := fmt.Sprintf(
-				"mkdir -p %s && gcsfuse --only-dir %s -o %s --implicit-dirs %s %s && exec sh -c \"$SCION_START_CMD\"",
+				"mkdir -p %s && gcsfuse --only-dir %s -o %s --implicit-dirs %s %s && exec sh \"$SCION_START_CMD\"",
 				shellQuote(tt.target),
 				shellQuote(tt.prefix),
 				shellQuote(tt.mode),
@@ -3189,10 +3189,15 @@ func TestBuildCommonRunArgs_GCSFuseQuoting(t *testing.T) {
 			writeStub("mkdir", mkdirDir)
 			writeStub("gcsfuse", gcsfuseDir)
 
+			startCmdFile := filepath.Join(binDir, "start-cmd")
+			if err := os.WriteFile(startCmdFile, []byte("true\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
 			cmd := exec.Command("/bin/sh", "-c", shCmd)
 			cmd.Env = []string{
 				"PATH=" + binDir + ":/usr/bin:/bin",
-				"SCION_START_CMD=true",
+				"SCION_START_CMD=" + startCmdFile,
 				"TEST_SENTINEL=SHOULD_NOT_EXPAND",
 			}
 			if out, err := cmd.CombinedOutput(); err != nil {
