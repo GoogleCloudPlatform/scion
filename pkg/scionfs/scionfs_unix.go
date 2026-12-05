@@ -841,6 +841,10 @@ func (d *Dir) WriteFileAtomic(rel string, data []byte, perm fs.FileMode) error {
 		}
 	}()
 
+	if err := unix.Fchmod(tmpFD, filePerm); err != nil {
+		_ = unix.Close(tmpFD)
+		return &fs.PathError{Op: "fchmod", Path: target, Err: err}
+	}
 	if err := writeAllFD(tmpFD, data); err != nil {
 		_ = unix.Close(tmpFD)
 		return &fs.PathError{Op: "write", Path: target, Err: err}

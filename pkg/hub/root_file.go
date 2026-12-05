@@ -12,19 +12,26 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !unix
-
 package hub
 
 import (
-	"errors"
-	"fmt"
 	"os"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 )
 
-// writeRootFile always fails with errors.ErrUnsupported on this platform:
-// it needs O_NOFOLLOW to refuse a link at the leaf (see root_file_unix.go),
-// and the hub server never runs here.
+// writeRootFile replaces name in root with content (mode 0644), atomically,
+// through scionfs.FromRoot(...).WriteFileAtomic(...). Symlinks, hard links,
+// FIFOs, directories, and invalid paths are refused without following links
+// or leaving temporary files behind.
 func writeRootFile(root *os.Root, name, content string) error {
-	return fmt.Errorf("write %s: %w on this platform", name, errors.ErrUnsupported)
+	dir, err := scionfs.FromRoot(root, "", scionfs.Options{
+		Policy: scionfs.PolicyProjectReadOnly,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+
+	return dir.WriteFileAtomic(name, []byte(content), 0o644)
 }
