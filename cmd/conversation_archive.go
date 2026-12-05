@@ -41,8 +41,8 @@ Archived conversations are excluded from default lists and unread counts, and
 automatically unarchive when they receive a new message.
 
 Conversation references:
-  conv:<uuid>     Direct conversation ID (full 36-character UUID)
-  <uuid>          Bare 36-character conversation ID
+  conv:<uuid>     Direct conversation ID (full 36-character UUID or unique prefix of at least 8 hex characters)
+  <uuid>          Bare conversation ID (full 36-character UUID or unique prefix of at least 8 hex characters)
 
 Bulk mode (mutually exclusive with positional references):
   Pass --inactive-days N to preview and bulk-archive inactive conversations.
@@ -64,8 +64,8 @@ var conversationUnarchiveCmd = &cobra.Command{
 	Long: `Unarchive one or more archived native conversations so they return to default lists.
 
 Conversation references:
-  conv:<uuid>     Direct conversation ID (full 36-character UUID)
-  <uuid>          Bare 36-character conversation ID
+  conv:<uuid>     Direct conversation ID (full 36-character UUID or unique prefix of at least 8 hex characters)
+  <uuid>          Bare conversation ID (full 36-character UUID or unique prefix of at least 8 hex characters)
 
 Examples:
   scion conversation unarchive conv:a1b2c3d4-...
