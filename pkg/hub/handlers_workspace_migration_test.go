@@ -904,7 +904,19 @@ func TestProjectWorkspaceMigration_RunningKubernetesNFSv3Allowed(t *testing.T) {
 		t.Fatalf("CreateAgent agK8s: %v", err)
 	}
 
-	// NFSv4.1 mount_options must block even for kubernetes.
+	// Inline NFS share without PVName must block even for kubernetes.
+	inlineRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+	})
+	if inlineRec.Code != http.StatusConflict {
+		t.Fatalf("POST with k8s on inline NFS (no PVName): status=%d, want 409 (body=%s)", inlineRec.Code, inlineRec.Body.String())
+	}
+
+	// Configure claim-backed PVName for PVC subPath mounts.
+	srv.config.ProjectStorageConfig.NFS.Shares[0].PVName = "scion-nfs-pv"
+
+	// NFSv4.1 mount_options must block even for kubernetes with PVName.
 	srv.config.ProjectStorageConfig.NFS.MountOptions = "vers=4.1,hard"
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
 		"targetMode": "clone-per-agent",
@@ -914,7 +926,7 @@ func TestProjectWorkspaceMigration_RunningKubernetesNFSv3Allowed(t *testing.T) {
 		t.Fatalf("POST with k8s on NFSv4.1: status=%d, want 409 (body=%s)", rec.Code, rec.Body.String())
 	}
 
-	// Default NFSv3 mount_options allows running kubernetes (warn only) and completes.
+	// Default NFSv3 mount_options with PVName allows running kubernetes (warn only) and completes.
 	srv.config.ProjectStorageConfig.NFS.MountOptions = ""
 	dryRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
 		"targetMode": "clone-per-agent",
