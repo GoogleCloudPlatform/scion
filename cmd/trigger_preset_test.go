@@ -747,4 +747,5 @@ func TestTriggerPreset_JiraListShowAndApply(t *testing.T) {
 	assert.Equal(t, "jira", gotCreateReq.Source.Kind)
 	assert.Equal(t, "dispatch_agent", gotCreateReq.Action.Type)
 	assert.Empty(t, gotCreateReq.Action.GithubToken)
+	assert.Contains(t, stdout, "Trigger created: tr-jira-1")
 }
