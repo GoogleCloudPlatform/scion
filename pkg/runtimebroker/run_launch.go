@@ -529,6 +529,7 @@ func (s *Server) runLaunch(ctx context.Context, rec *launchRecord, lc launchCtx)
 			MaxDuration:           sr.info.EffectiveMaxDuration,
 			RunDeadline:           sr.info.EffectiveRunDeadline,
 			LimitsClampedBy:       append([]string(nil), sr.info.LimitsClampedBy...),
+			KubernetesIdentity:    effectiveKubernetesIdentity(*sr.info),
 		}
 	}
 	// Journalled before it is sent (design wave 3 §1 C-a write 3): a

@@ -232,6 +232,25 @@ type AgentK8sMetadata struct {
 	UID string `json:"uid,omitempty"`
 }
 
+// AgentKubernetesIdentity holds the broker-resolved Kubernetes pod identity
+// reported at launch for an agent running on a Kubernetes runtime.
+// Display-only; treated as untrusted broker input and never used for authorization.
+type AgentKubernetesIdentity struct {
+	Namespace          string `json:"namespace,omitempty"`
+	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+	GCPServiceAccount  string `json:"gcpServiceAccount,omitempty"`
+	MetadataMode       string `json:"metadataMode,omitempty"`
+}
+
+// Clone returns a shallow copy of id, or nil when id is nil.
+func (id *AgentKubernetesIdentity) Clone() *AgentKubernetesIdentity {
+	if id == nil {
+		return nil
+	}
+	cp := *id
+	return &cp
+}
+
 // SharedDir defines a project-level shared directory available to all agents.
 type SharedDir struct {
 	Name        string `json:"name" yaml:"name" koanf:"name"`
@@ -857,11 +876,12 @@ type AgentInfo struct {
 	// Effective run limits resolved by Start for this run (after filling
 	// defaults and clamping to any Hub LimitCeilings). Not persisted to
 	// scion-agent.json.
-	EffectiveMaxTurns      int      `json:"effectiveMaxTurns,omitempty"`
-	EffectiveMaxModelCalls int      `json:"effectiveMaxModelCalls,omitempty"`
-	EffectiveMaxDuration   string   `json:"effectiveMaxDuration,omitempty"`
-	EffectiveRunDeadline   string   `json:"effectiveRunDeadline,omitempty"`
-	LimitsClampedBy        []string `json:"limitsClampedBy,omitempty"`
+	EffectiveMaxTurns      int                      `json:"effectiveMaxTurns,omitempty"`
+	EffectiveMaxModelCalls int                      `json:"effectiveMaxModelCalls,omitempty"`
+	EffectiveMaxDuration   string                   `json:"effectiveMaxDuration,omitempty"`
+	EffectiveRunDeadline   string                   `json:"effectiveRunDeadline,omitempty"`
+	LimitsClampedBy        []string                 `json:"limitsClampedBy,omitempty"`
+	KubernetesIdentity     *AgentKubernetesIdentity `json:"kubernetesIdentity,omitempty"`
 	// StartNotice is a fact about this start for the agent's status
 	// message, for example the repository git config keys left out of the
 	// agent's private copy. The broker reports it with a successful launch.

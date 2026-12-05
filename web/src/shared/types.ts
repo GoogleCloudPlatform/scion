@@ -904,14 +904,27 @@ export interface TelemetryConfig {
 }
 
 /**
- * Broker-reported effective run limits projected onto single-agent GET
- * responses from store.AgentEffectiveConfig.
+ * Broker-reported Kubernetes pod identity for the current run, populated
+ * server-side on single-agent GET for privileged viewers only (ptone/scion#3935).
+ */
+export interface AgentKubernetesIdentity {
+  namespace?: string;
+  serviceAccountName?: string;
+  gcpServiceAccount?: string;
+  metadataMode?: 'assign' | 'passthrough' | 'block';
+}
+
+/**
+ * Broker-reported effective run limits (and, for privileged viewers on a
+ * current Kubernetes run, the resolved Kubernetes pod identity) projected
+ * onto single-agent GET responses from store.AgentEffectiveConfig.
  */
 export interface AgentEffectiveConfig {
   maxTurns?: number;
   maxModelCalls?: number;
   maxDuration?: string;
   limitsClampedBy?: string[];
+  kubernetesIdentity?: AgentKubernetesIdentity;
 }
 
 /**

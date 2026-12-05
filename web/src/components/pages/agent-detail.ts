@@ -31,6 +31,7 @@ import type {
   AgentAppliedConfig,
   AgentLaunch,
   AgentInlineConfig,
+  AgentKubernetesIdentity,
   TelemetryConfig,
   GCPIdentityConfig,
   GCPServiceAccount,
@@ -3477,7 +3478,8 @@ export class ScionPageAgentDetail extends LitElement {
       ${this.renderGCPIdentityCard(
         cfg?.gcpIdentity,
         this.gcpServiceAccount,
-        this.gcpServiceAccountLoading
+        this.gcpServiceAccountLoading,
+        agent.effectiveConfig?.kubernetesIdentity
       )}
       ${this.renderConfigLimitsCard(inline, agent.effectiveConfig)}
       ${this.renderTelemetryCard(inline?.telemetry)} ${this.renderInitialTaskCard(cfg)}
@@ -4058,15 +4060,23 @@ export class ScionPageAgentDetail extends LitElement {
   private renderGCPIdentityCard(
     gcpIdentity: GCPIdentityConfig | undefined,
     account: GCPServiceAccount | null = null,
-    accountLoading = false
+    accountLoading = false,
+    k8sIdentity?: AgentKubernetesIdentity
   ) {
-    if (!gcpIdentity) return nothing;
+    const hasK8sIdentity = Boolean(
+      k8sIdentity &&
+      (k8sIdentity.namespace ||
+        k8sIdentity.serviceAccountName ||
+        k8sIdentity.gcpServiceAccount ||
+        k8sIdentity.metadataMode)
+    );
+    if (!gcpIdentity && !hasK8sIdentity) return nothing;
 
-    const mode = gcpIdentity.metadataMode;
-    const record = matchingAccount(gcpIdentity, account);
-    const email = gcpIdentity.serviceAccountEmail || record?.email || '';
+    const mode = gcpIdentity?.metadataMode || k8sIdentity?.metadataMode;
+    const record = gcpIdentity ? matchingAccount(gcpIdentity, account) : null;
+    const email = gcpIdentity?.serviceAccountEmail || record?.email || '';
     const displayName = record?.displayName?.trim() || '';
-    const hasAccount = mode === 'assign' && Boolean(gcpIdentity.serviceAccountId || email);
+    const hasAccount = mode === 'assign' && Boolean(gcpIdentity?.serviceAccountId || email);
     const verification = gcpVerificationDisplay(record, accountLoading);
     const verificationBadge = html`<sl-badge
       class="gcp-verification"
@@ -4079,14 +4089,18 @@ export class ScionPageAgentDetail extends LitElement {
       <div class="card">
         <h3 class="card-title">GCP Identity</h3>
         <div class="info-grid">
-          <div class="info-item">
-            <span class="info-label">Metadata Mode</span>
-            <span class="info-value">
-              <sl-badge class="gcp-mode" variant=${gcpModeVariant(mode)}
-                >${gcpModeLabel(mode)}</sl-badge
-              >
-            </span>
-          </div>
+          ${mode
+            ? html`
+                <div class="info-item">
+                  <span class="info-label">Metadata Mode</span>
+                  <span class="info-value">
+                    <sl-badge class="gcp-mode" variant=${gcpModeVariant(mode)}
+                      >${gcpModeLabel(mode)}</sl-badge
+                    >
+                  </span>
+                </div>
+              `
+            : nothing}
           ${email || displayName
             ? html`
                 <div class="info-item">
@@ -4116,7 +4130,7 @@ export class ScionPageAgentDetail extends LitElement {
                 </div>
               `
             : nothing}
-          ${gcpIdentity.projectId
+          ${gcpIdentity?.projectId
             ? html`
                 <div class="info-item">
                   <span class="info-label">GCP Project</span>
@@ -4124,6 +4138,37 @@ export class ScionPageAgentDetail extends LitElement {
                 </div>
               `
             : nothing}
+          ${k8sIdentity?.namespace
+            ? html`
+                <div class="info-item">
+                  <span class="info-label">Kubernetes Namespace</span>
+                  <span class="info-value mono gcp-k8s-namespace">${k8sIdentity.namespace}</span>
+                </div>
+              `
+            : nothing}
+          ${k8sIdentity?.serviceAccountName
+            ? html`
+                <div class="info-item">
+                  <span class="info-label">Kubernetes ServiceAccount</span>
+                  <span class="info-value mono gcp-k8s-ksa">${k8sIdentity.serviceAccountName}</span>
+                </div>
+              `
+            : nothing}
+          ${k8sIdentity?.gcpServiceAccount
+            ? html`
+                <div class="info-item">
+                  <span class="info-label">Workload Identity GSA</span>
+                  <span class="info-value mono gcp-k8s-gsa">${k8sIdentity.gcpServiceAccount}</span>
+                </div>
+              `
+            : k8sIdentity?.namespace || k8sIdentity?.serviceAccountName
+              ? html`
+                  <div class="info-item">
+                    <span class="info-label">Workload Identity GSA</span>
+                    <span class="info-value gcp-k8s-gsa-none">Not annotated</span>
+                  </div>
+                `
+              : nothing}
         </div>
       </div>
     `;

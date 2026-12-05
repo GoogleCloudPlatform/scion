@@ -5416,20 +5416,24 @@ func (s *Server) writeAgentResponse(w http.ResponseWriter, r *http.Request, agen
 	}
 
 	// Compute capabilities for this agent
+	identity := GetIdentityFromContext(ctx)
+	canViewClusterIdentity := agent.EffectiveConfig != nil &&
+		agent.EffectiveConfig.KubernetesIdentity != nil &&
+		s.callerCanViewAgentClusterIdentity(ctx, identity, agent)
 	resp := AgentWithCapabilities{
 		Agent:               *agent,
 		ResolvedHarness:     resolvedHarness,
 		HarnessCapabilities: &harnessCaps,
 		HarnessVendor:       harness.Vendor(resolvedHarness),
 		ModelSize:           agentModelSize(agent),
-		EffectiveConfig:     agentEffectiveConfigView(agent.EffectiveConfig),
+		EffectiveConfig:     agentEffectiveConfigView(agent, canViewClusterIdentity),
 		CloudLogging:        s.logQueryService != nil,
 		SSHHostKey:          s.agentSSHHostKey(agent),
 		ActivitySince:       activitySince,
 		IdleSuspendAt:       idleSuspendAt,
 		LastReincarnatedAt:  lastReincarnatedAt,
 	}
-	if identity := GetIdentityFromContext(ctx); identity != nil {
+	if identity != nil {
 		resp.Cap = s.authzService.ComputeCapabilities(ctx, identity, agentResource(agent))
 
 		// Compute detailed messageability with reachable counts for the detail endpoint.

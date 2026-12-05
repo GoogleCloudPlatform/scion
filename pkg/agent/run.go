@@ -3402,6 +3402,13 @@ authDone:
 		}
 		return nil, err
 	}
+	var resolvedK8sIdentity *api.AgentKubernetesIdentity
+	if resolver, ok := m.Runtime.(runtime.KubernetesIdentityResolver); ok {
+		resolvedK8sIdentity = resolver.ResolveKubernetesIdentity(ctx, runCfg)
+		if resolvedK8sIdentity != nil {
+			resolvedK8sIdentity.MetadataMode = resolvedK8sMetadataMode(opts, runCfg.Env)
+		}
+	}
 	slog.Info("agent start: runtime.Run complete", "agent", opts.Name,
 		"total_elapsed_ms", time.Since(startEntry).Milliseconds())
 	if hasDeferredResume && !memoryRestored {
@@ -3505,6 +3512,7 @@ authDone:
 			if len(clampedLimits) > 0 {
 				a.LimitsClampedBy = append([]string(nil), clampedLimits...)
 			}
+			a.KubernetesIdentity = resolvedK8sIdentity.Clone()
 			a.HarnessAuth = opts.HarnessAuth
 			a.Profile = profileName
 			a.WorkspacePlacement = workspacePlacement
@@ -3544,6 +3552,7 @@ authDone:
 		EffectiveMaxDuration:   effMaxDuration,
 		EffectiveRunDeadline:   runDeadlineStr,
 		LimitsClampedBy:        append([]string(nil), clampedLimits...),
+		KubernetesIdentity:     resolvedK8sIdentity.Clone(),
 		HarnessAuth:            opts.HarnessAuth,
 		Profile:                profileName,
 		WorkspacePlacement:     workspacePlacement,
@@ -3556,6 +3565,34 @@ authDone:
 // kept and so always starts fresh (ptone/scion#7780).
 func harnessResume(opts api.StartOptions) bool {
 	return opts.Resume && !opts.Persistence.IsEphemeral()
+}
+
+// resolvedK8sMetadataMode returns the effective GCP metadata mode ("assign",
+// "passthrough", or "block") for a Kubernetes pod launch. On Kubernetes,
+// "assign" mode rewrites SCION_METADATA_MODE to "passthrough" in pod env so
+// GKE Workload Identity handles credentials natively; opts.KubernetesBlockIdentity
+// and opts.ResolvedKubernetesServiceAccountName preserve the authoritative mode.
+// For env entries, the last SCION_METADATA_MODE entry wins (matching
+// k8sMetadataModeLabelValue and Kubernetes container env precedence).
+func resolvedK8sMetadataMode(opts api.StartOptions, env []string) string {
+	if opts.KubernetesBlockIdentity != nil {
+		return "block"
+	}
+	if opts.ResolvedKubernetesServiceAccountName != "" {
+		return "assign"
+	}
+	var mode string
+	for _, entry := range env {
+		if k, v, ok := strings.Cut(entry, "="); ok && k == "SCION_METADATA_MODE" {
+			mode = v
+		}
+	}
+	switch mode {
+	case "assign", "passthrough", "block":
+		return mode
+	default:
+		return ""
+	}
 }
 
 // workspacePlacementInput is what a start resolved about its workspace.
