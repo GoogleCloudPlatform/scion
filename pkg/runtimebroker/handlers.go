@@ -4897,7 +4897,11 @@ func (s *Server) applyInlineConfigUpdate(ctx context.Context, agentName, project
 		case "resolve":
 			s.agentLifecycleLog.Warn("applyInlineConfigUpdate: failed to resolve project dir", "agent", agentName, "error", err)
 		case "read":
-			s.agentLifecycleLog.Warn("applyInlineConfigUpdate: failed to read scion-agent.json", "agent", agentName, "path", loaded.path, "error", err)
+			if errors.Is(err, os.ErrNotExist) {
+				s.agentLifecycleLog.Debug("applyInlineConfigUpdate: scion-agent.json not present; inline config will be applied during provisioning", "agent", agentName, "path", loaded.path)
+			} else {
+				s.agentLifecycleLog.Warn("applyInlineConfigUpdate: failed to read scion-agent.json", "agent", agentName, "path", loaded.path, "error", err)
+			}
 		default:
 			s.agentLifecycleLog.Warn("applyInlineConfigUpdate: failed to parse scion-agent.json", "agent", agentName, "error", err)
 		}

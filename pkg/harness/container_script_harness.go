@@ -190,12 +190,45 @@ func (c *ContainerScriptHarness) AdvancedCapabilities() api.HarnessAdvancedCapab
 }
 
 // suspendResetNotice is included in resume instructions delivered after a
-// suspended agent's container is recreated (ptone/scion#10922).
+// suspended agent's container is recreated when both home and workspace
+// persisted (ptone/scion#10922).
 const suspendResetNotice = "The container root filesystem and /tmp were reset (home, workspace, and mounted volumes are preserved)."
+
+// ResumePersistence describes which parts of an agent's state survived
+// suspension and container recreation (ptone/scion#5456, ptone/scion#10922).
+type ResumePersistence struct {
+	HomePreserved      bool
+	WorkspacePreserved bool
+	// FreshClone is true when /workspace was freshly cloned from a git remote
+	// on resume (so unpushed local commits and files were not preserved).
+	FreshClone bool
+}
+
+// SuspendResetNotice returns a factually accurate reset notice describing
+// which parts of the agent's container, home, and workspace were reset vs
+// preserved on resume.
+func SuspendResetNotice(p ResumePersistence) string {
+	switch {
+	case p.HomePreserved && p.WorkspacePreserved:
+		return suspendResetNotice
+	case !p.HomePreserved && p.WorkspacePreserved:
+		return "The container root filesystem, /tmp, and $HOME (including prior harness session history) were reset; /workspace and mounted volumes were preserved."
+	case p.HomePreserved && !p.WorkspacePreserved:
+		if p.FreshClone {
+			return "The container root filesystem, /tmp, and /workspace were reset (/workspace was freshly cloned from remote; unpushed local work was not preserved); $HOME and mounted volumes were preserved."
+		}
+		return "The container root filesystem, /tmp, and /workspace were reset (unpersisted workspace files were not preserved); $HOME and mounted volumes were preserved."
+	default:
+		if p.FreshClone {
+			return "The container root filesystem, /tmp, $HOME (including prior harness session history), and /workspace were reset (/workspace was freshly cloned from remote; unpushed local work was not preserved); mounted shared volumes were preserved."
+		}
+		return "The container root filesystem, /tmp, $HOME (including prior harness session history), and /workspace were reset (unpersisted workspace files were not preserved); mounted shared volumes were preserved."
+	}
+}
 
 // DefaultResumePrompt is the fallback synthetic prompt injected for
 // task_flag harnesses when resuming from suspension without an explicit task
-// or prior status.
+// or prior status (when both home and workspace persisted).
 const DefaultResumePrompt = "Resumed session from suspension. " + suspendResetNotice + " Continue your previous task. Check for pending work or new messages."
 
 // HasTaskFlag reports whether this harness declares a task_flag in its command
@@ -236,30 +269,57 @@ func formatPriorStatusClause(prior *api.PriorStatus) (string, bool) {
 }
 
 // ResumePromptForPriorStatus returns a status-aware standalone resume prompt
-// for a task_flag harness when resuming with no explicit task (ptone/scion#8900).
+// for a task_flag harness when resuming with no explicit task (ptone/scion#8900)
+// and both home and workspace persisted.
 // When prior is nil or has no activity, it returns DefaultResumePrompt.
 func ResumePromptForPriorStatus(prior *api.PriorStatus) string {
+	return ResumePromptFor(prior, ResumePersistence{HomePreserved: true, WorkspacePreserved: true})
+}
+
+// ResumePromptFor returns a status-aware standalone resume prompt for a
+// task_flag harness parameterized by which parts of the agent's state
+// persisted across suspension (ptone/scion#5456, ptone/scion#10922).
+func ResumePromptFor(prior *api.PriorStatus, p ResumePersistence) string {
+	notice := SuspendResetNotice(p)
+	prefix := "Resumed session from suspension. "
+	if !p.HomePreserved {
+		prefix = "Resumed from suspension (fresh harness session). "
+	}
 	clause, completed := formatPriorStatusClause(prior)
 	if clause == "" {
-		return DefaultResumePrompt
+		return prefix + notice + " Continue your previous task. Check for pending work or new messages."
 	}
 	if completed {
-		return "Resumed session from suspension. " + suspendResetNotice + " " + clause + ". Check for new messages; do not repeat completed work."
+		return prefix + notice + " " + clause + ". Check for new messages; do not repeat completed work."
 	}
-	return "Resumed session from suspension. " + suspendResetNotice + " " + clause + ". Check for pending work or new messages."
+	return prefix + notice + " " + clause + ". Check for pending work or new messages."
 }
 
 // WakeResumeInstruction returns the resume instruction appended after the
-// waking message(s) when a suspended agent is woken by an incoming message.
+// waking message(s) when a suspended agent is woken by an incoming message
+// and both home and workspace persisted.
 func WakeResumeInstruction(prior *api.PriorStatus) string {
+	return WakeResumeInstructionFor(prior, ResumePersistence{HomePreserved: true, WorkspacePreserved: true})
+}
+
+// WakeResumeInstructionFor returns the resume instruction appended after the
+// waking message(s) when a suspended agent is woken by an incoming message,
+// parameterized by which parts of the agent's state persisted across
+// suspension (ptone/scion#5456, ptone/scion#10922).
+func WakeResumeInstructionFor(prior *api.PriorStatus, p ResumePersistence) string {
+	notice := SuspendResetNotice(p)
+	prefix := "Resumed session after suspension to handle the message above. "
+	if !p.HomePreserved {
+		prefix = "Resumed after suspension (fresh harness session) to handle the message above. "
+	}
 	clause, completed := formatPriorStatusClause(prior)
 	if clause == "" {
-		return "Resumed session after suspension to handle the message above. " + suspendResetNotice + " Respond to the message first, then check for other pending work."
+		return prefix + notice + " Respond to the message first, then check for other pending work."
 	}
 	if completed {
-		return "Resumed session after suspension to handle the message above. " + suspendResetNotice + " " + clause + ". Respond to the message first; do not repeat completed work."
+		return prefix + notice + " " + clause + ". Respond to the message first; do not repeat completed work."
 	}
-	return "Resumed session after suspension to handle the message above. " + suspendResetNotice + " " + clause + ". Respond to the message first, then check for other pending work."
+	return prefix + notice + " " + clause + ". Respond to the message first, then check for other pending work."
 }
 
 // ErrHermesTaskStartUnsupported is returned when starting the Hermes harness

@@ -4912,6 +4912,17 @@ func wipeShellHomeOnFreshProvisionGuarded(g *agentFilesGuard, agentName, agentDi
 	return nil
 }
 
+type allowSharedReprovisionContextKey struct{}
+
+func contextWithAllowSharedReprovision(ctx context.Context) context.Context {
+	return context.WithValue(ctx, allowSharedReprovisionContextKey{}, true)
+}
+
+func allowSharedReprovisionFromContext(ctx context.Context) bool {
+	v, _ := ctx.Value(allowSharedReprovisionContextKey{}).(bool)
+	return v
+}
+
 func GetAgent(ctx context.Context, agentName string, templateName string, agentImage string, harnessConfig string, projectPath string, profileName string, optionalStatus string, branch string, workspace string, inlineConfig ...*api.ScionConfig) (string, string, string, *api.ScionConfig, error) {
 	projectDir, err := config.GetResolvedProjectDir(projectPath)
 	if err != nil {
@@ -4926,9 +4937,11 @@ func GetAgent(ctx context.Context, agentName string, templateName string, agentI
 		return "", "", "", nil, err
 	}
 	// A broker start or restart of a shared-workspace agent requires its
-	// broker-side agent dir; only a create provisions a new one. A missing
-	// dir fails closed rather than provisioning anywhere else.
-	if sharedWorkspace && api.IsBrokerModeFromContext(ctx) && !api.IsFreshProvisionFromContext(ctx) {
+	// broker-side agent dir; only a create (or an explicit K8s+NFS resume
+	// re-provision where the shared workspace survived on NFS) provisions a
+	// new one. A missing dir otherwise fails closed rather than provisioning
+	// anywhere else.
+	if sharedWorkspace && api.IsBrokerModeFromContext(ctx) && !api.IsFreshProvisionFromContext(ctx) && !allowSharedReprovisionFromContext(ctx) {
 		if _, statErr := os.Stat(agentDir); os.IsNotExist(statErr) {
 			return "", "", "", nil, fmt.Errorf("%w: agent %q has no broker-side state directory; re-create the agent", config.ErrAgentStateDirUnavailable, agentName)
 		}
