@@ -151,11 +151,11 @@ func TestAppliedConfigWritersWorkspaceMigrationSafety(t *testing.T) {
 		assert.True(t, calls["AddStateVersion"], "CommitProjectWorkspaceMigration must bump state_version via AddStateVersion")
 		assert.True(t, calls["ForUpdate"], "CommitProjectWorkspaceMigration must lock rows with ForUpdate")
 	}
-	for _, casName := range []string{"UpdateAgentConfig", "UpdateAgentAppliedConfigMaintenance", "FailSoftDeletedAgentReincarnation"} {
-		if fn, ok := found[casName]; ok {
-			calls := funcCalls(fn)
-			assert.True(t, calls["StateVersionEQ"], "%s must enforce state_version CAS (StateVersionEQ)", casName)
-		}
+	for _, casName := range []string{"buildAgentUpdate", "UpdateAgentConfig", "UpdateAgentAppliedConfigMaintenance", "FailSoftDeletedAgentReincarnation"} {
+		fn, ok := found[casName]
+		require.True(t, ok, "expected CAS writer %s to be present in entadapter", casName)
+		calls := funcCalls(fn)
+		assert.True(t, calls["StateVersionEQ"], "%s must enforce state_version CAS (StateVersionEQ)", casName)
 	}
 
 	// Planted negative check: an unlisted writer must be caught by the scanner.
