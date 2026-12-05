@@ -104,67 +104,152 @@ func (s *Server) hasCatalogWideListAccess(ctx context.Context, identity Identity
 	}).Allowed
 }
 
-// catalogListReadBatch returns the per-resource read-batch function a
-// template/harness-config list handler should pass to listAuthorizedOrAll.
-//
-// The authorization kernel has no notion of a "broker" principal — brokers
-// authenticate over HMAC, not through the role-binding pipeline — so
-// s.authzService.AuthorizeReadBatch denies every resource for one. That is
-// merely the safe default, not the correct answer: a broker must see the
-// hub-wide catalog and its own served projects' entries in list results
-// exactly as its per-ID reads already allow (authorizeTemplateReadRoute /
-// authorizeHarnessConfigRoute, both via brokerMayReadCatalogResource), or
-// list and detail disagree. When identity is a broker, this returns a
-// closure that answers each candidate with brokerMayReadCatalogResource
-// instead of going through the kernel.
-//
-// An agent identity is a narrower case: its synthetic binding (Decide step
-// 5b) is project-scoped, so the kernel correctly grants its own project's
-// entries but — by design, not omission — never a parentless (global)
-// entry; a shared-kernel carve-out would leak into every other parentless
-// resource type the kernel evaluates for agents (broker, group, user,
-// github_app — see TestAuthz_AgentProjectReadBaseline_NoProjectDenied). So
-// the hub-wide-catalog exception for agents is applied here instead, one
-// resource type at a time, the same way authorizeTemplateReadRoute /
-// authorizeHarnessConfigRoute apply it to the per-ID GET: a global-scope
-// candidate is allowed outright, and everything else still goes through the
-// kernel so an agent's own-project visibility is unaffected.
-//
-// Every other identity kind uses the ordinary AuthorizeReadBatch path
-// unchanged.
-func (s *Server) catalogListReadBatch(identity Identity) func(context.Context, Identity, []Resource) ([]bool, error) {
-	// An agent delegated credential's admitted lists (agents, skills,
-	// templates) run their own item filter (delegatedListItemRead) and never
-	// call this batch. Any other catalog list (harness configs, which are not
-	// admitted) denies every row (.design/agent-delegation.md §11.8).
+// resolveCatalogListScope builds the store-level CatalogAccessScope for
+// GET /api/v1/templates and GET /api/v1/harness-configs (ptone/scion#1965),
+// pushing per-principal scope filtering into the store query before COUNT and
+// LIMIT. A nil return means unrestricted access (no-auth/dev mode or
+// unconstrained hub-wide catalog access); a non-nil empty struct fails closed
+// and matches zero rows.
+func (s *Server) resolveCatalogListScope(ctx context.Context, identity Identity, resourceType, listPerm, readPerm string) (*store.CatalogAccessScope, error) {
+	if isNilIdentity(identity) {
+		return nil, nil
+	}
+	// Delegated agent credentials use listTemplatesDelegated on templates and
+	// are denied every row on harness configs (.design/agent-delegation.md §11.8).
 	if isDelegatedAgentIdentity(identity) {
-		return func(_ context.Context, _ Identity, resources []Resource) ([]bool, error) {
-			return make([]bool, len(resources)), nil
-		}
+		return &store.CatalogAccessScope{}, nil
 	}
+	// Brokers authenticate over HMAC rather than RBAC role bindings: allow
+	// hub-wide (global) entries plus projects where this broker is a
+	// registered provider, never user-scoped entries (ptone/scion#5770 /
+	// GoogleCloudPlatform/scion#6573).
 	if broker, ok := identity.(BrokerIdentity); ok {
-		return func(ctx context.Context, _ Identity, resources []Resource) ([]bool, error) {
-			allowed := make([]bool, len(resources))
-			for i, res := range resources {
-				allowed[i] = s.brokerMayReadCatalogResource(ctx, broker, res.ScopeKind, res.ParentID)
+		if s.store == nil || broker.BrokerID() == "" {
+			return &store.CatalogAccessScope{}, nil
+		}
+		providers, err := s.store.GetBrokerProjects(ctx, broker.BrokerID())
+		if err != nil {
+			return nil, fmt.Errorf("resolve broker catalog scope: %w", err)
+		}
+		projectIDs := make([]string, 0, len(providers))
+		for _, p := range providers {
+			if p.ProjectID != "" {
+				projectIDs = append(projectIDs, p.ProjectID)
 			}
-			return allowed, nil
+		}
+		return &store.CatalogAccessScope{
+			IncludeHubScope: true,
+			ProjectIDs:      projectIDs,
+		}, nil
+	}
+	// Agents see hub-wide (global) entries plus their own project when
+	// authorized, never user-scoped templates or harness configs.
+	if agent, ok := identity.(AgentIdentity); ok {
+		scope := &store.CatalogAccessScope{IncludeHubScope: true}
+		if projectID := agent.ProjectID(); projectID != "" {
+			if s.authzService.CheckAccess(ctx, agent, catalogScopeResource(resourceType, store.TemplateScopeProject, projectID), ActionRead).Allowed {
+				scope.ProjectIDs = []string{projectID}
+			}
+		}
+		return scope, nil
+	}
+	// Hub-wide list access (admin/super-admin session or hub-boundary UAT
+	// carrying listPerm with hub-wide authority). Check project-scoped access
+	// constraints via resolveCatalogReadListScopes so project exclusions are
+	// still enforced in SQL.
+	if s.hasCatalogWideListAccess(ctx, identity, resourceType, listPerm) {
+		scopeResult, err := s.authzService.resolveCatalogReadListScopes(ctx, identity, resourceType, listPerm)
+		if err == nil && scopeResult.Scopes.IsAll() && len(scopeResult.ExcludedProjectIDs) > 0 {
+			return &store.CatalogAccessScope{
+				AllExceptProjects:  true,
+				ExcludedProjectIDs: scopeResult.ExcludedProjectIDs,
+			}, nil
+		}
+		return nil, nil
+	}
+
+	scopeResult, err := s.authzService.resolveCatalogReadListScopes(ctx, identity, resourceType, readPerm)
+	if err != nil {
+		if errors.Is(err, errUnresolvablePrincipalScope) {
+			logAuthzCheckFault(ctx, nil, "list_catalog_scope",
+				"resolveCatalogListScope: unresolvable principal; failing closed", err,
+				"principal_type", identity.Type(), "resource_type", resourceType)
+			return &store.CatalogAccessScope{}, nil
+		}
+		return nil, err
+	}
+	if scopeResult.Scopes.IsAll() {
+		if len(scopeResult.ExcludedProjectIDs) > 0 {
+			return &store.CatalogAccessScope{
+				AllExceptProjects:  true,
+				ExcludedProjectIDs: scopeResult.ExcludedProjectIDs,
+			}, nil
+		}
+		return nil, nil
+	}
+
+	scope := &store.CatalogAccessScope{
+		IncludeHubScope: s.authzService.CheckAccess(ctx, identity, catalogScopeResource(resourceType, store.TemplateScopeGlobal, ""), ActionRead).Allowed,
+		ProjectIDs:      scopeResult.Scopes.ProjectIDs(),
+	}
+	if user, ok := identity.(UserIdentity); ok && user != nil && user.ID() != "" {
+		if s.authzService.CheckAccess(ctx, identity, catalogUserScopeResource(resourceType, user), ActionRead).Allowed {
+			scope.CallerID = user.ID()
 		}
 	}
-	if _, ok := identity.(AgentIdentity); ok {
-		return func(ctx context.Context, agentIdentity Identity, resources []Resource) ([]bool, error) {
-			kernelAllowed, err := s.authzService.AuthorizeReadBatch(ctx, agentIdentity, resources)
-			if err != nil {
-				return nil, err
-			}
-			allowed := make([]bool, len(resources))
-			for i, res := range resources {
-				allowed[i] = kernelAllowed[i] || res.ScopeKind == store.TemplateScopeGlobal
-			}
-			return allowed, nil
-		}
+	return scope, nil
+}
+
+func catalogScopeResource(resourceType, scope, scopeID string) Resource {
+	if resourceType == "harness_config" {
+		return harnessConfigScopeResource(scope, scopeID)
 	}
-	return s.authzService.AuthorizeReadBatch
+	return templateScopeResource(scope, scopeID)
+}
+
+func catalogUserScopeResource(resourceType string, user UserIdentity) Resource {
+	if resourceType == "harness_config" {
+		return harnessConfigUserScopeResource(user)
+	}
+	return templateUserScopeResource(user)
+}
+
+// listScopedDirect executes a store list query whose authorization scope has
+// already been pushed into the store filter, while preserving opaque sealed
+// cursors (listCursorSealer) bound to the endpoint, query filter, and caller.
+func listScopedDirect[T any](
+	ctx context.Context,
+	requestCursor string,
+	pageLimit int,
+	cursorBinding string,
+	sealer *listCursorSealer,
+	list func(context.Context, store.ListOptions) (*store.ListResult[T], error),
+) (authorizedListResult[T], error) {
+	cursor, err := openAndValidateListCursor(sealer, requestCursor, cursorBinding)
+	if err != nil {
+		return authorizedListResult[T]{}, err
+	}
+	result, err := list(ctx, store.ListOptions{
+		Limit:         pageLimit,
+		Cursor:        cursor,
+		CursorBinding: cursorBinding,
+	})
+	if err != nil {
+		return authorizedListResult[T]{}, err
+	}
+	nextCursor := result.NextCursor
+	if nextCursor != "" {
+		sealed, err := sealer.Seal(nextCursor, cursorBinding)
+		if err != nil {
+			return authorizedListResult[T]{}, err
+		}
+		nextCursor = sealed
+	}
+	return authorizedListResult[T]{
+		Items:      result.Items,
+		NextCursor: nextCursor,
+		TotalCount: result.TotalCount,
+	}, nil
 }
 
 // listAuthorizedOrAll runs either the bounded per-resource authorization scan

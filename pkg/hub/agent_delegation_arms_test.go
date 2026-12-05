@@ -164,9 +164,14 @@ func TestAgentDelegation_PermissiveHelpersRefuse(t *testing.T) {
 	assert.Empty(t, a.intersectCredentialCaveats(id, []string{"agent.read", "project.read"}))
 
 	s := &Server{authzService: a}
-	allowed, err := s.catalogListReadBatch(id)(context.Background(), id, []Resource{{Type: "template", ID: "t1", ScopeKind: store.TemplateScopeGlobal}, {Type: "template", ID: "t2"}})
+	tmplScope, err := s.resolveCatalogListScope(context.Background(), id, "template", "template.list", "template.read")
 	require.NoError(t, err)
-	assert.Equal(t, []bool{false, false}, allowed)
+	require.NotNil(t, tmplScope)
+	assert.Equal(t, store.CatalogAccessScope{}, *tmplScope)
+	hcScope, err := s.resolveCatalogListScope(context.Background(), id, "harness_config", "harness_config.list", "harness_config.read")
+	require.NoError(t, err)
+	require.NotNil(t, hcScope)
+	assert.Equal(t, store.CatalogAccessScope{}, *hcScope)
 
 	_, err = a.ResolveListScopes(context.Background(), id, "agent.list")
 	assert.Error(t, err)
