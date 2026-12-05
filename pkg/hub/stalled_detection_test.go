@@ -767,8 +767,9 @@ func TestAgentStalledDetectionHandler_NoHookSinceStartHintAndHeartbeatRetention(
 		t.Errorf("after heartbeat message = %q, want %q", afterHB.Message, state.StalledNoHookActivityHint)
 	}
 
-	// A stalled agent that does NOT carry the startup hint still accepts
-	// broker heartbeat message updates (preserving base behavior).
+	// A routine heartbeat repeating the stale pre-stall activity with no phase,
+	// activity, or exit transition must not overwrite agents.message on a
+	// stalled agent either (ptone/scion#11061).
 	if code := sendHeartbeat(t, srv, broker.ID, project.ID, brokerAgentHeartbeat{
 		Slug:     activeThenStalled.Slug,
 		Phase:    string(state.PhaseRunning),
@@ -784,8 +785,29 @@ func TestAgentStalledDetectionHandler_NoHookSinceStartHintAndHeartbeatRetention(
 	if afterActiveHB.Activity != string(state.ActivityStalled) {
 		t.Errorf("activeThenStalled after heartbeat activity = %q, want stalled", afterActiveHB.Activity)
 	}
-	if afterActiveHB.Message != "Container detail updated" {
-		t.Errorf("activeThenStalled after heartbeat message = %q, want %q", afterActiveHB.Message, "Container detail updated")
+	if afterActiveHB.Message != "Ready" {
+		t.Errorf("activeThenStalled after routine heartbeat message = %q, want %q", afterActiveHB.Message, "Ready")
+	}
+
+	// A stalled agent that does NOT carry the startup hint still accepts
+	// exempt AUTH_LOST heartbeat notices while remaining stalled.
+	if code := sendHeartbeat(t, srv, broker.ID, project.ID, brokerAgentHeartbeat{
+		Slug:     activeThenStalled.Slug,
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityWorking),
+		Message:  "AUTH_LOST: token expired",
+	}); code != 200 {
+		t.Fatalf("sendHeartbeat (activeThenStalled AUTH_LOST) code = %d, want 200", code)
+	}
+	afterAuthLostHB, err := s.GetAgent(ctx, activeThenStalled.ID)
+	if err != nil {
+		t.Fatalf("failed to get activeThenStalled after AUTH_LOST heartbeat: %v", err)
+	}
+	if afterAuthLostHB.Activity != string(state.ActivityStalled) {
+		t.Errorf("activeThenStalled after AUTH_LOST activity = %q, want stalled", afterAuthLostHB.Activity)
+	}
+	if afterAuthLostHB.Message != "AUTH_LOST: token expired" {
+		t.Errorf("activeThenStalled after AUTH_LOST message = %q, want %q", afterAuthLostHB.Message, "AUTH_LOST: token expired")
 	}
 }
 
