@@ -961,7 +961,7 @@ func (s *Server) buildTrajectoryATIFDownloadURL(
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	downloadURL := s.requestBaseURL(r) +
+	downloadURL := s.proxyBaseURL(r) +
 		telemetrycontract.TrajectorySessionATIFContentAgentPath(agentID, runID, sessionID) +
 		"?" + sigQuery + "&" + trajectoryDownloadObjParam + "=" + url.QueryEscape(basename)
 	return downloadURL, expiresAt, nil

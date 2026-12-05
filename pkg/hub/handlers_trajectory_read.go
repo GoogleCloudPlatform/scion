@@ -578,7 +578,7 @@ func (s *Server) buildTrajectoryDownloadLink(
 	if err != nil {
 		return nil, err
 	}
-	downloadURL := s.requestBaseURL(r) + telemetrycontract.TrajectorySegmentContentAgentPath(seg.AgentID, seg.ID) + "?" + sigQuery
+	downloadURL := s.proxyBaseURL(r) + telemetrycontract.TrajectorySegmentContentAgentPath(seg.AgentID, seg.ID) + "?" + sigQuery
 	return &telemetrycontract.TrajectorySegmentDownloadLink{
 		ObjectPath:  objectPath,
 		URL:         downloadURL,
