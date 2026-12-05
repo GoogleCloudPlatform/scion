@@ -22,7 +22,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/privatefs"
@@ -82,17 +81,9 @@ func (d *hostStateDir) close() { _ = d.dir.Close() }
 // symlinks, non-regular files (including FIFOs without blocking), hard links,
 // and foreign-owned or group/world-writable files.
 func (d *hostStateDir) openFile() (*os.File, error) {
-	target := filepath.Join(d.path, HostStateFile)
-	for attempt := 0; attempt < 8; attempt++ {
-		f, _, err := d.dir.OpenRead(HostStateFile)
-		if err == nil {
-			return f, nil
-		}
-		// A concurrent atomic rename between openat and fstat leaves the
-		// opened inode with link count 0; retry on the newly renamed entry.
-		if errors.Is(err, scionfs.ErrHardLinked) && strings.Contains(err.Error(), "link count 0") {
-			continue
-		}
+	f, _, err := d.dir.OpenRead(HostStateFile)
+	if err != nil {
+		target := filepath.Join(d.path, HostStateFile)
 		switch {
 		case errors.Is(err, scionfs.ErrSymlink):
 			return nil, fmt.Errorf("%w: %s", errHostStateSymlink, target)
@@ -104,10 +95,6 @@ func (d *hostStateDir) openFile() (*os.File, error) {
 			return nil, err
 		}
 	}
-	f, _, err := d.dir.OpenRead(HostStateFile)
-	if err != nil {
-		return nil, err
-	}
 	return f, nil
 }
 
@@ -115,17 +102,5 @@ func (d *hostStateDir) openFile() (*os.File, error) {
 // the pinned agentDir handle: an O_CREAT|O_EXCL|O_NOFOLLOW temp file with mode
 // 0600 (privatefs.Private), fsync, renameat over the leaf, and parent fsync.
 func (d *hostStateDir) writeFile(data []byte) error {
-	for attempt := 0; attempt < 8; attempt++ {
-		err := d.dir.WriteFileAtomic(HostStateFile, data, 0o600)
-		if err == nil {
-			return nil
-		}
-		// A concurrent unlocked atomic rename can transiently leave the
-		// replaced entry with link count 0 during fstatat; retry cleanly.
-		if errors.Is(err, scionfs.ErrHardLinked) && strings.Contains(err.Error(), "link count 0") {
-			continue
-		}
-		return err
-	}
 	return d.dir.WriteFileAtomic(HostStateFile, data, 0o600)
 }
