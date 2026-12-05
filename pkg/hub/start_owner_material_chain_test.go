@@ -1580,7 +1580,13 @@ func TestOwnerMaterialChain_WebCreateUserSecretAuthDetection(t *testing.T) {
 
 				require.NotNil(t, client.lastCreateReq)
 				assert.True(t, client.lastCreateReq.NoAuth)
-				assert.Empty(t, client.lastCreateReq.ResolvedSecrets)
+				if len(client.lastCreateReq.ResolvedSecrets) != 0 {
+					names := make([]string, len(client.lastCreateReq.ResolvedSecrets))
+					for i, s := range client.lastCreateReq.ResolvedSecrets {
+						names[i] = s.Name
+					}
+					t.Errorf("expected empty ResolvedSecrets, got names %v", names)
+				}
 				assert.Empty(t, client.lastCreateReq.AvailableAsNeededKeys)
 				testutil.AssertEnvMapNotContainsKey(t, client.lastCreateReq.ResolvedEnv, authKey)
 				assert.NotContains(t, logBuf.String(), otherValue)
