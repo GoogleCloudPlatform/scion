@@ -16,7 +16,6 @@ package hub
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -27,7 +26,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
-	trigjira "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/jira"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -88,11 +86,7 @@ func registerJiraTriggerSource() {
 			AuthorizeResume:            authorizeJiraTriggerResume,
 			SourceLimitMessage:         jiraTriggerSourceLimitMessage,
 		},
-		Presets: &TriggerSourcePresetProvider{
-			Catalog:       &trigjira.PresetCatalog{},
-			Compile:       compileJiraTriggerPreset,
-			ResolveFields: resolveJiraTriggerPresetFields,
-		},
+		Presets:         newJiraPresetProvider(),
 		SettingsHandler: handleJiraTriggerSourceSettings,
 	})
 }
@@ -379,96 +373,6 @@ func (s *Server) authorizeJiraTriggerSource(w http.ResponseWriter, r *http.Reque
 	return true
 }
 
-func compileJiraTriggerPreset(presetID string, fields map[string]any) (any, *TriggerPresetCompileError) {
-	compiled, err := trigjira.CompilePreset(trigjira.CompilePresetRequest{
-		Preset: presetID,
-		Fields: fields,
-	})
-	if err != nil {
-		var cErr *trigjira.PresetCompileError
-		if errors.As(err, &cErr) {
-			fieldErrs := make([]TriggerPresetFieldError, len(cErr.Fields))
-			for i, f := range cErr.Fields {
-				fieldErrs[i] = TriggerPresetFieldError{
-					Field:   f.Field,
-					Code:    f.Code,
-					Message: f.Message,
-				}
-			}
-			return nil, &TriggerPresetCompileError{
-				Message: cErr.Message,
-				Fields:  fieldErrs,
-			}
-		}
-		return nil, &TriggerPresetCompileError{
-			Message: "preset compilation failed",
-		}
-	}
-	return compiled, nil
-}
-
-// resolveJiraTriggerPresetFields resolves project-scoped defaults for Jira
-// presets before pure compilation. For jira.asa_mentioned, when account_id is
-// omitted and projectID is provided, it resolves the project's linked
-// Atlassian service account ID without mutating the caller's fields map.
-func resolveJiraTriggerPresetFields(
-	ctx context.Context,
-	srv *Server,
-	projectID, presetID string,
-	fields map[string]any,
-) (map[string]any, *TriggerPresetCompileError) {
-	if presetID != trigjira.PresetASAMentioned || projectID == "" {
-		return fields, nil
-	}
-	if fields != nil {
-		if raw, exists := fields["account_id"]; exists && raw != nil {
-			if s, isStr := raw.(string); !isStr || strings.TrimSpace(s) != "" {
-				return fields, nil
-			}
-		}
-	}
-	if srv == nil || srv.store == nil {
-		return nil, &TriggerPresetCompileError{
-			Message: "preset field validation failed",
-			Fields: []TriggerPresetFieldError{{
-				Field:   "account_id",
-				Code:    "jira_not_linked",
-				Message: "project does not have a linked Atlassian service account",
-			}},
-		}
-	}
-
-	link, err := srv.store.GetJiraProjectLink(ctx, projectID)
-	if err != nil || link == nil {
-		return nil, &TriggerPresetCompileError{
-			Message: "preset field validation failed",
-			Fields: []TriggerPresetFieldError{{
-				Field:   "account_id",
-				Code:    "jira_not_linked",
-				Message: "project does not have a linked Atlassian service account",
-			}},
-		}
-	}
-	asa, err := srv.store.GetJiraServiceAccount(ctx, link.ServiceAccountID)
-	if err != nil || asa == nil || strings.TrimSpace(asa.AccountID) == "" {
-		return nil, &TriggerPresetCompileError{
-			Message: "preset field validation failed",
-			Fields: []TriggerPresetFieldError{{
-				Field:   "account_id",
-				Code:    "jira_asa_unavailable",
-				Message: "project's assigned Atlassian service account is unavailable",
-			}},
-		}
-	}
-
-	resolved := make(map[string]any, len(fields)+1)
-	for k, v := range fields {
-		resolved[k] = v
-	}
-	resolved["account_id"] = strings.TrimSpace(asa.AccountID)
-	return resolved, nil
-}
-
 func handleJiraTriggerSourceSettings(srv *Server, w http.ResponseWriter, r *http.Request, projectID string) {
 	srv.handleProjectJiraTriggerSettings(w, r, projectID)
 }
@@ -539,71 +443,6 @@ func (s *Server) handleGetProjectJiraTriggerSettings(w http.ResponseWriter, r *h
 		Linked:          true,
 		Warnings:        warnings,
 	})
-}
-
-// collectJiraStaleMentionWarnings performs a strictly read-only scan of the
-// project's Jira triggers to surface warnings when any jira.asa_mentioned
-// trigger still targets an account_id different from the project's currently
-// assigned Atlassian service account. Triggers are never rewritten.
-func (s *Server) collectJiraStaleMentionWarnings(ctx context.Context, projectID string, link *store.JiraProjectLink) []string {
-	if s == nil || s.store == nil || link == nil {
-		return nil
-	}
-	asa, err := s.store.GetJiraServiceAccount(ctx, link.ServiceAccountID)
-	if err != nil || asa == nil {
-		return nil
-	}
-	currentAccountID := strings.TrimSpace(asa.AccountID)
-	if currentAccountID == "" {
-		return nil
-	}
-
-	var warnings []string
-	cursor := ""
-	for page := 0; page < 10; page++ {
-		res, lErr := s.store.ListTriggers(ctx, store.TriggerFilter{
-			ProjectID:  projectID,
-			SourceKind: store.TriggerSourceKindJira,
-		}, store.ListOptions{
-			Limit:  200,
-			Cursor: cursor,
-		})
-		if lErr != nil || res == nil {
-			break
-		}
-		for _, tr := range res.Items {
-			if strings.TrimSpace(tr.MatchForm) == "" {
-				continue
-			}
-			var form struct {
-				Preset string         `json:"preset"`
-				Fields map[string]any `json:"fields"`
-			}
-			if err := json.Unmarshal([]byte(tr.MatchForm), &form); err != nil {
-				continue
-			}
-			if form.Preset != trigjira.PresetASAMentioned {
-				continue
-			}
-			recorded, _ := form.Fields["account_id"].(string)
-			recorded = strings.TrimSpace(recorded)
-			if recorded != "" && recorded != currentAccountID {
-				label := strings.TrimSpace(tr.Name)
-				if label == "" {
-					label = tr.ID
-				}
-				warnings = append(warnings, fmt.Sprintf(
-					"trigger %q uses preset %s with a previous Atlassian service account; recompile preset to match the current assigned Atlassian service account",
-					label, trigjira.PresetASAMentioned,
-				))
-			}
-		}
-		if res.NextCursor == "" {
-			break
-		}
-		cursor = res.NextCursor
-	}
-	return warnings
 }
 
 func (s *Server) handlePutProjectJiraTriggerSettings(w http.ResponseWriter, r *http.Request, project *store.Project) {
