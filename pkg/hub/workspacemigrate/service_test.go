@@ -1166,8 +1166,8 @@ func TestService_Step1Recheck_RejectsGitRemoteAddedBeforeMove(t *testing.T) {
 	if res.Migration.State != store.WorkspaceMigrationStateFailed {
 		t.Fatalf("migration state = %q, want %q", res.Migration.State, store.WorkspaceMigrationStateFailed)
 	}
-	if res.Migration.FailureCode != CheckGitSharedUnsupported {
-		t.Fatalf("failure code = %q, want %q", res.Migration.FailureCode, CheckGitSharedUnsupported)
+	if res.Migration.ErrorCode != CheckGitSharedUnsupported {
+		t.Fatalf("error code = %q, want %q", res.Migration.ErrorCode, CheckGitSharedUnsupported)
 	}
 	// Workspace must NOT have been moved.
 	wsDir := filepath.Join(tmp, proj.ID, "workspace")
