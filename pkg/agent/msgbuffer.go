@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -415,7 +416,6 @@ func (mb *MessageBuffer) sendWithOutcome(agentID, projectID string, message, mes
 		}
 		return
 	}
-	defer mb.mu.Unlock()
 
 	key := bufferKey(agentID, projectID)
 	buf, exists := mb.buffers[key]
@@ -423,6 +423,26 @@ func (mb *MessageBuffer) sendWithOutcome(agentID, projectID string, message, mes
 		buf = &agentBuffer{projectID: projectID}
 		mb.buffers[key] = buf
 	}
+
+	// De-duplicate pending hub message IDs in the buffer so a duplicate
+	// dispatch or redrive during the debounce window never pastes the same
+	// message twice or sends duplicate IDs to /deliver (ptone/scion#11062).
+	if messageID != "" && slices.Contains(buf.messageIDs, messageID) {
+		if suffix != "" && buf.suffix == "" {
+			buf.suffix = suffix
+		}
+		mb.mu.Unlock()
+		slog.Warn("msgbuffer: dropping duplicate pending message_id",
+			"agent_id", agentID,
+			"project_id", projectID,
+			"message_id", messageID,
+		)
+		if pre != nil {
+			pre.Discard()
+		}
+		return
+	}
+	defer mb.mu.Unlock()
 
 	// Append the message to the pending list.
 	buf.messages = append(buf.messages, message)
@@ -567,11 +587,16 @@ func (mb *MessageBuffer) flush(agentID, key string, waitForReady bool) {
 		}
 		f.parts = append(f.parts, deliveryPart{text: text, id: id, onSuccess: onSucc, onOutcome: onOut})
 	}
+	seenIDs := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
 		if id == "" {
 			f.partialIDs = true
 			continue
 		}
+		if _, dup := seenIDs[id]; dup {
+			continue
+		}
+		seenIDs[id] = struct{}{}
 		f.messageIDs = append(f.messageIDs, id)
 	}
 

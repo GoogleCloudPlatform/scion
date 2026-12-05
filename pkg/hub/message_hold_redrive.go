@@ -95,21 +95,27 @@ var (
 	// messageHoldBatchSettleCap bounds inter-batch waiting when draining >64
 	// held rows so batches arrive in order without hanging indefinitely.
 	messageHoldBatchSettleCap = 30 * time.Second
+
+	// messageNotReadyRedriveBackoff suppresses immediate re-drives after a
+	// not_ready hold until an activity/readiness change occurs or this window
+	// elapses (ptone/scion#11062).
+	messageNotReadyRedriveBackoff = 15 * time.Second
 )
 
 // messageHoldRuntime coordinates coalesced per-agent re-drive workers and the
 // 30s backstop sweep on a Server replica.
 type messageHoldRuntime struct {
-	mu               sync.Mutex
-	stopped          bool
-	stopLoop         context.CancelFunc
-	abortCtx         context.Context
-	abort            context.CancelFunc
-	inFlight         map[string]bool
-	pending          map[string]bool
-	running          sync.WaitGroup
-	maxHeldOverride  int           // >0 overrides maxHeldMessagesPerAgent in tests
-	leaseTTLOverride time.Duration // >0 overrides messageHoldRedriveLeaseTTL in tests
+	mu                   sync.Mutex
+	stopped              bool
+	stopLoop             context.CancelFunc
+	abortCtx             context.Context
+	abort                context.CancelFunc
+	inFlight             map[string]bool
+	pending              map[string]bool
+	notReadyBackoffUntil map[string]time.Time
+	running              sync.WaitGroup
+	maxHeldOverride      int           // >0 overrides maxHeldMessagesPerAgent in tests
+	leaseTTLOverride     time.Duration // >0 overrides messageHoldRedriveLeaseTTL in tests
 }
 
 func (s *Server) holdRuntime() *messageHoldRuntime {
@@ -118,10 +124,11 @@ func (s *Server) holdRuntime() *messageHoldRuntime {
 	if s.messageHold == nil {
 		abortCtx, abort := context.WithCancel(context.Background())
 		s.messageHold = &messageHoldRuntime{
-			abortCtx: abortCtx,
-			abort:    abort,
-			inFlight: make(map[string]bool),
-			pending:  make(map[string]bool),
+			abortCtx:             abortCtx,
+			abort:                abort,
+			inFlight:             make(map[string]bool),
+			pending:              make(map[string]bool),
+			notReadyBackoffUntil: make(map[string]time.Time),
 		}
 	}
 	return s.messageHold
@@ -174,6 +181,56 @@ func agentAcceptsInput(a *store.Agent) bool {
 		return false
 	}
 	return (state.AgentState{Phase: state.Phase(a.Phase), Activity: state.Activity(a.Activity)}).AcceptsInput()
+}
+
+// agentShouldRedriveOnStatusChange reports whether a status transition from
+// before to after should immediately trigger held-message redrive: either the
+// agent just became input-ready (e.g. initializing -> idle), or its activity
+// changed while input-ready (e.g. harness_error -> idle after a not_ready hold;
+// ptone/scion#11062).
+func agentShouldRedriveOnStatusChange(before, after *store.Agent) bool {
+	if before == nil || !agentAcceptsInput(after) {
+		return false
+	}
+	return !agentAcceptsInput(before) || before.Activity != after.Activity
+}
+
+func (s *Server) recordNotReadyBackoff(agentID string) {
+	if s == nil || agentID == "" || messageNotReadyRedriveBackoff <= 0 {
+		return
+	}
+	rt := s.holdRuntime()
+	rt.mu.Lock()
+	rt.notReadyBackoffUntil[agentID] = time.Now().Add(messageNotReadyRedriveBackoff)
+	rt.mu.Unlock()
+}
+
+func (s *Server) clearNotReadyBackoff(agentID string) {
+	if s == nil || agentID == "" {
+		return
+	}
+	rt := s.holdRuntime()
+	rt.mu.Lock()
+	delete(rt.notReadyBackoffUntil, agentID)
+	rt.mu.Unlock()
+}
+
+func (s *Server) notReadyBackoffActive(agentID string) bool {
+	if s == nil || agentID == "" {
+		return false
+	}
+	rt := s.holdRuntime()
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	until, ok := rt.notReadyBackoffUntil[agentID]
+	if !ok {
+		return false
+	}
+	if time.Now().Before(until) {
+		return true
+	}
+	delete(rt.notReadyBackoffUntil, agentID)
+	return false
 }
 
 type agentDeliverSessionState int
@@ -341,6 +398,9 @@ func (s *Server) maybeScheduleHeldMessageRedriveIfConnected(agentID string) {
 // wait for the 30s backstop sweep (ptone/scion#10319).
 func (s *Server) maybeScheduleHeldMessageRedriveIfReady(ctx context.Context, agentID string) {
 	if s == nil || s.store == nil || agentID == "" {
+		return
+	}
+	if s.notReadyBackoffActive(agentID) {
 		return
 	}
 	finCtx, finCancel := finalizationContext(ctx)
@@ -546,6 +606,9 @@ func (s *Server) sweepHeldMessages(parentCtx context.Context) {
 			continue
 		}
 		if agent.IdleSuspendClaimActive || !heldMessageTargetPhaseEligible(agent.Phase) {
+			continue
+		}
+		if s.notReadyBackoffActive(agentID) {
 			continue
 		}
 		ready := agentAcceptsInput(agent)
@@ -761,7 +824,7 @@ func (s *Server) redriveAgentHeldMessagesOnce(parentCtx context.Context, agentID
 		return
 	}
 
-	canRedriveReady := agentAcceptsInput(agent)
+	canRedriveReady := agentAcceptsInput(agent) && !s.notReadyBackoffActive(agentID)
 	canRedriveSession := false
 	if s.conduitDeliverEnabled() {
 		sessState, serr := s.agentConduitDeliverSessionState(ctx, agent)
@@ -821,9 +884,11 @@ func (s *Server) redriveAgentHeldMessagesOnce(parentCtx context.Context, agentID
 			slog.Error("message-hold: release redrive lease failed", "agent_id", agentID, "error", rerr)
 			return
 		}
-		// Reschedule only when this pass actually claimed progress (RV3-R1), so an
-		// unswept past-deadline marker can never self-schedule into a tight loop.
-		if claimedAny && !reheldOnTransient && ctx.Err() == nil {
+		// Reschedule only when this pass actually claimed progress (RV3-R1) and
+		// not_ready backoff is not active (ptone/scion#11062), so an unswept
+		// past-deadline marker or a batch that just hit not_ready can never
+		// self-schedule into a tight loop.
+		if claimedAny && !reheldOnTransient && !s.notReadyBackoffActive(agentID) && ctx.Err() == nil {
 			chkCtx, chkCancel := finalizationContext(ctx)
 			stillHeld, herr := s.store.HasAgentDeliveryHold(chkCtx, agentID)
 			chkCancel()

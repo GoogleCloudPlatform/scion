@@ -1582,9 +1582,10 @@ func (m *AgentManager) deliver(ctx context.Context, d deliveryRequest) error {
 		}
 	}
 	err = m.deliverResolved(ctx, agent, h, ds, d)
-	if errors.Is(err, errDeliveryInFlight) {
-		// The hub refused a duplicate of a delivery another call owns;
-		// that owner reports the outcome (review FV1-N1).
+	if errors.Is(err, errDeliveryInFlight) || errors.Is(err, errDeliveryHeldByHub) {
+		// The hub either refused a duplicate of a delivery another call owns
+		// (409 in_flight, review FV1-N1) or already placed every row into the
+		// ready hold (422 not_ready with held=true, ptone/scion#11062).
 		return nil
 	}
 	return err
