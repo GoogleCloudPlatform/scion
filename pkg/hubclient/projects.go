@@ -62,6 +62,10 @@ type ProjectService interface {
 	// (GET /api/v1/projects/{id}/members/assignable-roles).
 	AssignableRoles(ctx context.Context, projectID string) ([]AssignableProjectRole, error)
 
+	// GetApp returns the bound Scion Application and snapshot metadata for
+	// projectID (GET /api/v1/projects/{id}/app).
+	GetApp(ctx context.Context, projectID string) (*ProjectAppResponse, error)
+
 	// ListAgents returns agents in a project.
 	ListAgents(ctx context.Context, projectID string, opts *ListAgentsOptions) (*ListAgentsResponse, error)
 
@@ -721,6 +725,55 @@ func (s *projectService) AssignableRoles(ctx context.Context, projectID string) 
 		return nil, err
 	}
 	return out.Items, nil
+}
+
+// ProjectAppBinding represents a project's bound Scion Application.
+type ProjectAppBinding struct {
+	ID         string    `json:"id"`
+	ProjectID  string    `json:"projectId"`
+	SourceKind string    `json:"sourceKind"`
+	SourceURL  string    `json:"sourceUrl,omitempty"`
+	Ref        string    `json:"ref,omitempty"`
+	Commit     string    `json:"commit,omitempty"`
+	Digest     string    `json:"digest"`
+	Name       string    `json:"name"`
+	Version    string    `json:"version,omitempty"`
+	MountName  string    `json:"mountName"`
+	PathOnPATH bool      `json:"pathOnPath"`
+	ApplyState string    `json:"applyState"`
+	Revision   int64     `json:"revision"`
+	CreatedAt  time.Time `json:"createdAt"`
+	UpdatedAt  time.Time `json:"updatedAt"`
+	UpdatedBy  string    `json:"updatedBy,omitempty"`
+}
+
+// AppSnapshotSummary represents metadata for a stored application snapshot.
+type AppSnapshotSummary struct {
+	Digest       string    `json:"digest"`
+	Name         string    `json:"name"`
+	Version      string    `json:"version,omitempty"`
+	MountName    string    `json:"mountName"`
+	TotalBytes   int64     `json:"totalBytes"`
+	FileCount    int       `json:"fileCount"`
+	HasBinaries  bool      `json:"hasBinaries"`
+	SourceURL    string    `json:"sourceUrl,omitempty"`
+	SourceCommit string    `json:"sourceCommit,omitempty"`
+	CreatedAt    time.Time `json:"createdAt"`
+}
+
+// ProjectAppResponse is returned by GET /api/v1/projects/{id}/app.
+type ProjectAppResponse struct {
+	Binding  *ProjectAppBinding  `json:"binding"`
+	Snapshot *AppSnapshotSummary `json:"snapshot,omitempty"`
+}
+
+// GetApp returns the bound Scion Application for projectID.
+func (s *projectService) GetApp(ctx context.Context, projectID string) (*ProjectAppResponse, error) {
+	resp, err := s.c.get(ctx, "/api/v1/projects/"+url.PathEscape(projectID)+"/app", nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ProjectAppResponse](resp)
 }
 
 // GitHubTriggersProjectReadiness is the project-scoped GitHub App readiness

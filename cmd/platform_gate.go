@@ -234,6 +234,10 @@ var windowsAllowed = map[string]bool{
 	"project.import":          true,
 	"project.bundle":          true,
 	"project.bundle.validate": true,
+	// Scion Applications inspection (ptone/scion#11027): pure Hub API read,
+	// no local writes. Not available in agent mode (cmd/cli_mode.go).
+	"project.app":      true,
+	"project.app.show": true,
 	// Project GitHub App integration (ptone/scion#9327): pure Hub API calls,
 	// no local writes. The parent 'project' stays gated, as for project.use.
 	"project.github":                   true,
