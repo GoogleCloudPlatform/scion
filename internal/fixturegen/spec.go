@@ -67,6 +67,7 @@ const (
 	triggerEventID        = "e0300000-0000-0000-0000-000000000001"
 	triggerFireID         = "e0400000-0000-0000-0000-000000000001"
 	triggerSubjectClaimID = "e0500000-0000-0000-0000-000000000001"
+	chatTriggerBindingID  = "e0600000-0000-0000-0000-000000000001"
 )
 
 // baseTime is a fixed timestamp so the generated fixture is byte-reproducible
@@ -1495,7 +1496,8 @@ func Spec() []TableFixture {
 				"match_rules": `[{"dialect":"cel","expr":"true"}]`,
 				"action_type": "message", "action_payload": `{"agentId":"` + agentID + `","agentName":"fixture-agent","message":"hi","wake":true}`,
 				"subject_dialect": "cel", "subject_rule": "", "subject_mode": "new",
-				"status": "active", "status_reason": "",
+				"include_agent_messages": false,
+				"status":                 "active", "status_reason": "",
 				"last_fire_at": baseTime, "last_fire_status": "fired", "last_fire_error": "",
 				"fire_count": 1, "error_count": 0,
 				"initiator_principal_kind": "user", "initiator_principal_id": userID,
@@ -1520,6 +1522,7 @@ func Spec() []TableFixture {
 				"lists":      `{"labels":["bug"]}`,
 				"headers":    `{"content-type":"application/json"}`,
 				"payload":    unicodeJSON, "payload_bytes": len(unicodeJSON),
+				"facts": "", "origin": "",
 				"status": "processed", "match_count": 1, "fire_count": 1,
 				"error": "", "processed_at": baseTime.Add(time.Second), "created": baseTime,
 			},
@@ -1546,6 +1549,13 @@ func Spec() []TableFixture {
 				"subject": "webhook:" + webhookEndpointID, "state": "active",
 				"agent_id": agentID, "event_id": triggerEventID, "fire_id": triggerFireID,
 				"claimed_at": baseTime, "bound_at": baseTime.Add(time.Second), "released_at": nil,
+			},
+		}},
+		{Table: "chat_trigger_bindings", Rows: []row{
+			{
+				"id": chatTriggerBindingID, "project_id": projectID,
+				"conversation_id": groupConversationID,
+				"bound_by":        userID, "created_at": baseTime,
 			},
 		}},
 
