@@ -480,6 +480,32 @@ var brokerOperations = []OperationSpec{
 		Bearer: NonUser(),
 	},
 	{
+		ID:          "broker.app.snapshot.manifest",
+		Domain:      "broker",
+		Description: "Fetch an immutable Scion Application snapshot manifest and paginated blob download URLs for broker hydration (404 while project.applications or project.template_bundles is off)",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/apps/snapshots/{digest}", Method: "GET"},
+		},
+		Principals:       []PrincipalKind{PrincipalBroker},
+		Credentials:      []CredentialKind{CredentialBrokerToken},
+		ResourceResolver: "broker-self",
+		Effects:          []SecurityEffect{EffectReadOne},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialResourceNotFound},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub/authzop", Function: "TestCatalogValidation"},
+			{Package: "pkg/hub", Function: "TestProjectApp_InstallAndGuards_P81"},
+		},
+		Exemptions: []Exemption{{
+			Kind:   ExemptionInternalOnly,
+			Reason: "The runtime broker authenticates with its own HMAC credential to hydrate an immutable content-addressed application snapshot assigned by the hub; no user permission applies",
+			Scope:  "broker snapshot hydration",
+			Waives: []WaivedObligation{WaiveBasePermission},
+		}},
+		Bearer: NonUser(),
+	},
+	{
 		ID:          "broker.controlchannel.call",
 		Domain:      "broker",
 		Description: "Carry a call between the hub and a connected broker over the control channel; each call runs under the operation that initiated it",

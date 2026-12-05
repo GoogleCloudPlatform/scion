@@ -954,6 +954,28 @@ var projectOperations = []OperationSpec{
 		Bearer: BearerDisposition{Kind: BearerAdmit, Target: BearerTargetProjectPath,
 			Boundaries: []BearerBoundary{BearerBoundaryProject, BearerBoundaryHub}, Pin: "TestProjectBundle_ImportChecklist_ACF9"},
 	},
+	{
+		ID:          "project.app.get",
+		Domain:      "project",
+		Description: "Read the Scion Application binding and snapshot metadata for a project (human-only; 404 while project.applications or project.template_bundles is off)",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/app", Method: "GET"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT},
+		ResourceResolver: "project-from-url",
+		BasePermission:   "project.read",
+		Effects:          []SecurityEffect{EffectReadOne},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub/authzop", Function: "TestCatalogValidation"},
+			{Package: "pkg/hub", Function: "TestProjectApp_InstallAndGuards_P81"},
+		},
+		Bearer: BearerDisposition{Kind: BearerAdmit, Target: BearerTargetProjectPath,
+			Boundaries: []BearerBoundary{BearerBoundaryProject, BearerBoundaryHub}, Pin: "TestProjectApp_InstallAndGuards_P81"},
+	},
 
 	// =====================================================================
 	// Domain: schedule — scheduled events and recurring schedules. Every

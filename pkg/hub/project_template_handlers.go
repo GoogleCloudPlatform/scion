@@ -54,6 +54,13 @@ func (s *Server) handleSetTemplate(w http.ResponseWriter, r *http.Request, proje
 		writeErrorFromErr(w, err, "")
 		return
 	}
+	if s.applicationsEnabled() {
+		if _, bindErr := s.store.GetProjectAppBinding(r.Context(), project.ID); bindErr == nil {
+			if refuseAppManaged(w, store.ManagedByApp) {
+				return
+			}
+		}
+	}
 
 	target := projectResource(project)
 	if !s.authorize(w, r, target, ActionUpdate) {

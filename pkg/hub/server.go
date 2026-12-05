@@ -9586,6 +9586,9 @@ func (s *Server) registerRoutes() {
 	// Attachment delivery capability redemption by brokers (ptone/scion#4596).
 	s.mux.HandleFunc("/api/v1/attachment-deliveries/", s.guarded("/api/v1/attachment-deliveries/", s.handleAttachmentDelivery))
 
+	// Scion Application snapshot manifest & blob URLs for Runtime Brokers (ptone/scion#11027).
+	s.mux.HandleFunc("/api/v1/apps/snapshots/", s.guarded("/api/v1/apps/snapshots/", s.handleAppSnapshots))
+
 	// WebSocket control channel endpoint for Runtime Brokers
 	s.mux.HandleFunc("/api/v1/runtime-brokers/connect", s.guarded("/api/v1/runtime-brokers/connect", s.handleRuntimeBrokerConnect))
 

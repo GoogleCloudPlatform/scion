@@ -70,20 +70,39 @@ type TargetFacts struct {
 	ScionVersion string
 }
 
+// ApplicationImportOptions configures binding a Scion Application during
+// POST /api/v1/projects/import (ptone/scion#11027).
+type ApplicationImportOptions struct {
+	Bind bool `json:"bind,omitempty"`
+}
+
+// PlannedApplication summarizes the bound Scion Application in an ImportPlan.
+type PlannedApplication struct {
+	MountName   string   `json:"mountName"`
+	PathOnPATH  bool     `json:"pathOnPath"`
+	BinFiles    []string `json:"binFiles,omitempty"`
+	ScriptFiles []string `json:"scriptFiles,omitempty"`
+	BinaryPaths []string `json:"binaryPaths,omitempty"`
+	HasBinaries bool     `json:"hasBinaries,omitempty"`
+	FileCount   int      `json:"fileCount,omitempty"`
+	TotalBytes  int64    `json:"totalBytes,omitempty"`
+}
+
 // ImportRequest captures the caller's import options.
 type ImportRequest struct {
-	DryRun                       bool              `json:"dryRun,omitempty"`
-	SourceURL                    string            `json:"sourceUrl,omitempty"`
-	Name                         string            `json:"name,omitempty"`
-	Slug                         string            `json:"slug,omitempty"`
-	AsTemplate                   bool              `json:"asTemplate,omitempty"`
-	GitRemote                    string            `json:"gitRemote,omitempty"`
-	WorkspaceMode                string            `json:"workspaceMode,omitempty"`
-	Selection                    *Selection        `json:"selection,omitempty"`
-	Resolutions                  map[string]string `json:"resolutions,omitempty"`
-	AcknowledgeExecutableContent bool              `json:"acknowledgeExecutableContent,omitempty"`
-	ExpectedDigest               string            `json:"expectedDigest,omitempty"`
-	ExpectedSourceCommit         string            `json:"expectedSourceCommit,omitempty"`
+	DryRun                       bool                      `json:"dryRun,omitempty"`
+	SourceURL                    string                    `json:"sourceUrl,omitempty"`
+	Name                         string                    `json:"name,omitempty"`
+	Slug                         string                    `json:"slug,omitempty"`
+	AsTemplate                   bool                      `json:"asTemplate,omitempty"`
+	GitRemote                    string                    `json:"gitRemote,omitempty"`
+	WorkspaceMode                string                    `json:"workspaceMode,omitempty"`
+	Selection                    *Selection                `json:"selection,omitempty"`
+	Resolutions                  map[string]string         `json:"resolutions,omitempty"`
+	AcknowledgeExecutableContent bool                      `json:"acknowledgeExecutableContent,omitempty"`
+	ExpectedDigest               string                    `json:"expectedDigest,omitempty"`
+	ExpectedSourceCommit         string                    `json:"expectedSourceCommit,omitempty"`
+	Application                  *ApplicationImportOptions `json:"application,omitempty"`
 }
 
 // ManifestSummary is the lightweight manifest metadata echoed in ImportPlan.
@@ -197,10 +216,12 @@ type PlanViolation struct {
 // ImportPlan is the pure output of Plan(bundle, req, facts).
 type ImportPlan struct {
 	Digest           string                              `json:"digest"`
+	SnapshotDigest   string                              `json:"snapshotDigest,omitempty"`
 	SourceCommit     string                              `json:"sourceCommit,omitempty"`
 	Name             string                              `json:"name"`
 	Slug             string                              `json:"slug"`
 	Manifest         ManifestSummary                     `json:"manifest"`
+	Application      *PlannedApplication                 `json:"application,omitempty"`
 	Readme           string                              `json:"readme,omitempty"`
 	Project          *projectbundle.ProjectSpec          `json:"project,omitempty"`
 	Settings         map[string]any                      `json:"settings,omitempty"`
@@ -898,6 +919,45 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 		}
 		plan.Checklist = append(plan.Checklist, reqItems...)
 		plan.Warnings = append(plan.Warnings, reqWarnings...)
+	}
+
+	// ── 11. Scion Application bind planning (ptone/scion#11027) ──────────
+	if req.Application != nil && req.Application.Bind {
+		if m.Application == nil {
+			plan.Violations = append(plan.Violations, PlanViolation{
+				Code:    "application_section_missing",
+				Message: "application.bind requires a v1alpha2 manifest with an application section",
+			})
+		} else {
+			mountName := m.Application.EffectiveMountName(m.Metadata.Name)
+			var binFiles, scriptFiles []string
+			for _, fe := range m.Files {
+				switch {
+				case strings.HasPrefix(fe.Path, "bin/"):
+					binFiles = append(binFiles, fe.Path)
+				case strings.HasPrefix(fe.Path, "scripts/"):
+					scriptFiles = append(scriptFiles, fe.Path)
+				}
+			}
+			plan.Application = &PlannedApplication{
+				MountName:   mountName,
+				PathOnPATH:  m.Application.PathEnabled(),
+				BinFiles:    binFiles,
+				ScriptFiles: scriptFiles,
+			}
+			execFiles := make([]string, 0, len(binFiles)+len(scriptFiles))
+			execFiles = append(execFiles, binFiles...)
+			execFiles = append(execFiles, scriptFiles...)
+			if len(execFiles) > 0 {
+				plan.Acknowledgements = append(plan.Acknowledgements, PlanAcknowledgement{
+					ItemID:      "application:executables",
+					Kind:        "app_executables",
+					Title:       fmt.Sprintf("Application %q ships %d executable file(s) under bin/ or scripts/", m.Metadata.Name, len(execFiles)),
+					Description: "These files will be mounted read-only at /scion-volumes/" + mountName + " and bin/ will be appended to agent PATH when enabled.",
+					Files:       execFiles,
+				})
+			}
+		}
 	}
 
 	return plan, nil

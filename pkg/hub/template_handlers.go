@@ -604,6 +604,15 @@ func (s *Server) createTemplateV2(w http.ResponseWriter, r *http.Request) {
 		template.StorageURI = storage.StorageURIForPath(stor.Bucket(), storagePath)
 	}
 
+	// Refuse overwriting an app-managed template slug in the same project.
+	if template.Scope == store.TemplateScopeProject && template.ScopeID != "" {
+		if existing, err := s.store.GetTemplateBySlug(ctx, template.Slug, template.Scope, template.ScopeID); err == nil && existing != nil {
+			if refuseAppManaged(w, existing.ManagedBy) {
+				return
+			}
+		}
+	}
+
 	// Create the template record
 	if err := s.store.CreateTemplate(ctx, template); err != nil {
 		writeErrorFromErr(w, err, "")
@@ -728,6 +737,9 @@ func (s *Server) updateTemplateV2(w http.ResponseWriter, r *http.Request, id str
 		writeErrorFromErr(w, err, "")
 		return
 	}
+	if refuseAppManaged(w, existing.ManagedBy) {
+		return
+	}
 
 	if !requireTemplateProfileWriter(w, r, existing) {
 		return
@@ -783,6 +795,9 @@ func (s *Server) patchTemplateV2(w http.ResponseWriter, r *http.Request, id stri
 		writeErrorFromErr(w, err, "")
 		return
 	}
+	if refuseAppManaged(w, existing.ManagedBy) {
+		return
+	}
 
 	if !requireTemplateProfileWriter(w, r, existing) {
 		return
@@ -824,6 +839,9 @@ func (s *Server) deleteTemplateV2(w http.ResponseWriter, r *http.Request, id str
 	existing, err := s.store.GetTemplate(ctx, id)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
+		return
+	}
+	if refuseAppManaged(w, existing.ManagedBy) {
 		return
 	}
 
@@ -919,6 +937,9 @@ func (s *Server) handleTemplateUpload(w http.ResponseWriter, r *http.Request, id
 		writeStoreErr(w, err, "Template")
 		return
 	}
+	if refuseAppManaged(w, template.ManagedBy) {
+		return
+	}
 
 	if !requireTemplateProfileWriter(w, r, template) {
 		return
@@ -994,6 +1015,9 @@ func (s *Server) handleTemplateFinalize(w http.ResponseWriter, r *http.Request, 
 	template, err := s.store.GetTemplate(ctx, id)
 	if err != nil {
 		writeStoreErr(w, err, "Template")
+		return
+	}
+	if refuseAppManaged(w, template.ManagedBy) {
 		return
 	}
 
@@ -1281,6 +1305,15 @@ func (s *Server) handleTemplateClone(w http.ResponseWriter, r *http.Request, id 
 	default:
 		writeError(w, http.StatusForbidden, ErrCodeForbidden, "Cloning into this resource scope is not supported", nil)
 		return
+	}
+
+	// Refuse cloning over an app-managed template slug in the target project.
+	if destScope == store.TemplateScopeProject && scopeID != "" {
+		if existing, err := s.store.GetTemplateBySlug(ctx, api.Slugify(req.Name), destScope, scopeID); err == nil && existing != nil {
+			if refuseAppManaged(w, existing.ManagedBy) {
+				return
+			}
+		}
 	}
 
 	// Create new template based on source

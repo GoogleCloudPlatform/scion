@@ -162,6 +162,9 @@ func (s *Server) handleTemplateReimport(w http.ResponseWriter, r *http.Request, 
 		writeStoreErr(w, err, "Template")
 		return
 	}
+	if refuseAppManaged(w, tmpl.ManagedBy) {
+		return
+	}
 	if !s.authorizeRead(w, r, templateResource(tmpl), "Template") {
 		return
 	}

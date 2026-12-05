@@ -962,6 +962,7 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 			e.Name == experiments.AccessConstraints ||
 			e.Name == experiments.JiraIntegration ||
 			e.Name == experiments.ProjectTemplateBundles ||
+			e.Name == experiments.ProjectApplications ||
 			e.Name == experiments.SCIMProvisioning {
 			e.Default = true
 		}

@@ -50,6 +50,7 @@ const (
 	projectSubRouteSystemOne         projectSubRouteKind = "system-one"
 	projectSubRouteUsage             projectSubRouteKind = "usage"
 	projectSubRouteGit               projectSubRouteKind = "git"
+	projectSubRouteApp               projectSubRouteKind = "app"
 )
 
 // projectSubRouteTable lists every first path segment after
@@ -106,6 +107,7 @@ var projectSubRouteTable = map[string]projectSubRouteKind{
 	"system-one":               projectSubRouteSystemOne,
 	"usage":                    projectSubRouteUsage,
 	"git":                      projectSubRouteGit,
+	"app":                      projectSubRouteApp,
 }
 
 // projectSubRouteListed reports whether subPath (the path after
