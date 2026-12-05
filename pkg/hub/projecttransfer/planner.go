@@ -73,6 +73,7 @@ type TargetFacts struct {
 // ImportRequest captures the caller's import options.
 type ImportRequest struct {
 	DryRun                       bool              `json:"dryRun,omitempty"`
+	SourceURL                    string            `json:"sourceUrl,omitempty"`
 	Name                         string            `json:"name,omitempty"`
 	Slug                         string            `json:"slug,omitempty"`
 	AsTemplate                   bool              `json:"asTemplate,omitempty"`
@@ -82,6 +83,7 @@ type ImportRequest struct {
 	Resolutions                  map[string]string `json:"resolutions,omitempty"`
 	AcknowledgeExecutableContent bool              `json:"acknowledgeExecutableContent,omitempty"`
 	ExpectedDigest               string            `json:"expectedDigest,omitempty"`
+	ExpectedSourceCommit         string            `json:"expectedSourceCommit,omitempty"`
 }
 
 // ManifestSummary is the lightweight manifest metadata echoed in ImportPlan.
@@ -195,6 +197,7 @@ type PlanViolation struct {
 // ImportPlan is the pure output of Plan(bundle, req, facts).
 type ImportPlan struct {
 	Digest           string                              `json:"digest"`
+	SourceCommit     string                              `json:"sourceCommit,omitempty"`
 	Name             string                              `json:"name"`
 	Slug             string                              `json:"slug"`
 	Manifest         ManifestSummary                     `json:"manifest"`

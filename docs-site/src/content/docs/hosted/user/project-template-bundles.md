@@ -102,19 +102,25 @@ Offline validation checks:
 
 Importing creates a **new** project (or a Hub project template with `--as-template`) owned by the importing user. It requires hub `project.create` permission (plus `project.clone` when using `--as-template`, and the `project.import` ceiling on scoped access tokens). `scion project import` is human-only and unavailable in agent mode.
 
+You can import from a local `.scion-project.tgz` file or a **remote URL** (a GitHub bundle directory, a GitLab/Bitbucket/Azure DevOps bundle directory when `scm.multi_provider` is enabled, or an allowlisted archive URL). On hosted Hubs, remote URLs are checked against the Hub's import source policy (`allowed_import_sources` and SSRF protections).
+
 ```bash
 # Preview the import plan without creating anything
 scion project import ./web-dev-team-1.2.0.scion-project.tgz --dry-run
 
-# Interactive import (displays plan, executable content, and checklist, then prompts)
+# Interactive import from a local archive
 scion project import ./web-dev-team-1.2.0.scion-project.tgz \
   --name "Web Dev Team" \
   --git-remote https://github.com/example/my-app.git
+
+# Import directly from a remote GitHub bundle folder
+scion project import https://github.com/example/bundles/tree/main/web-dev-team \
+  --name "Web Dev Team"
 ```
 
 ### Dry Run, Digest Pinning, and Executable Content
 
-`scion project import` always performs a dry run first and pins the dry run's canonical content digest (`expectedDigest`) on the real import request so the imported bytes cannot change between preview and execution.
+`scion project import` always performs a dry run first and pins the dry run's canonical content digest (`expectedDigest`) on the real import request so the imported bytes cannot change between preview and execution. For remote SCM URLs, the dry run also returns `sourceCommit` and the real import pins `expectedSourceCommit` alongside `expectedDigest` to prevent branch updates between preview and apply.
 
 If the bundle contains executable or instruction content (a pre-start hook script, template MCP servers, services, container image overrides, system prompts, or skills):
 - The CLI displays the full pre-start hook script and its SHA-256 hash before prompting.

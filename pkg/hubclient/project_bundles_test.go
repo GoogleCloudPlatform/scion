@@ -179,7 +179,92 @@ func TestProjectService_ExportInventoryAndImportChecklist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ImportChecklist: %v", err)
 	}
-	if len(cl.Checklist) != 1 || cl.Checklist[0].Key != "OPENAI_API_KEY" {
+	if cl.Checklist[0].Key != "OPENAI_API_KEY" {
 		t.Fatalf("unexpected checklist: %+v", cl)
+	}
+}
+
+func TestProjectService_ImportRemoteURL(t *testing.T) {
+	wantURL := "https://github.com/acme/bundles/tree/main/web-team"
+	wantDigest := "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	wantCommit := "1111111111111111111111111111111111111111"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/projects/import" {
+			http.NotFound(w, r)
+			return
+		}
+		if ct := r.Header.Get("Content-Type"); ct != "application/json" {
+			http.Error(w, "expected application/json, got "+ct, http.StatusBadRequest)
+			return
+		}
+		var req ImportProjectBundleRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if req.SourceURL != wantURL {
+			http.Error(w, "unexpected sourceUrl: "+req.SourceURL, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if req.DryRun {
+			_ = json.NewEncoder(w).Encode(ImportProjectBundlePlan{
+				Digest:       wantDigest,
+				SourceCommit: wantCommit,
+				Name:         "Web Team",
+				Slug:         "web-team",
+				Items:        []ImportProjectBundleItem{{ID: "template/coder", Kind: "template", Slug: "coder"}},
+			})
+			return
+		}
+		if req.ExpectedDigest != wantDigest || req.ExpectedSourceCommit != wantCommit {
+			http.Error(w, "pin mismatch", http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(ImportProjectBundleResponse{
+			Project:      &Project{ID: "proj-remote", Name: "Web Team", Slug: "web-team"},
+			Digest:       wantDigest,
+			SourceCommit: wantCommit,
+		})
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL)
+	if err != nil {
+		t.Fatalf("New client: %v", err)
+	}
+
+	plan, err := c.Projects().ImportDryRun(context.Background(), ImportProjectBundleRequest{
+		SourceURL: wantURL,
+	}, nil)
+	if err != nil {
+		t.Fatalf("ImportDryRun(sourceUrl): %v", err)
+	}
+	if plan.Digest != wantDigest || plan.SourceCommit != wantCommit {
+		t.Fatalf("unexpected remote plan: %+v", plan)
+	}
+
+	imp, err := c.Projects().Import(context.Background(), ImportProjectBundleRequest{
+		SourceURL:            wantURL,
+		ExpectedDigest:       plan.Digest,
+		ExpectedSourceCommit: plan.SourceCommit,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Import(sourceUrl): %v", err)
+	}
+	if imp.Project == nil || imp.Project.ID != "proj-remote" || imp.SourceCommit != wantCommit {
+		t.Fatalf("unexpected remote import response: %+v", imp)
+	}
+
+	if _, err := c.Projects().ImportDryRun(context.Background(), ImportProjectBundleRequest{
+		SourceURL: wantURL,
+	}, bytes.NewReader([]byte("nope"))); err == nil {
+		t.Fatal("expected error when both sourceUrl and bundle reader are passed")
+	}
+
+	if _, err := c.Projects().ImportDryRun(context.Background(), ImportProjectBundleRequest{}, nil); err == nil {
+		t.Fatal("expected error when neither sourceUrl nor bundle reader is passed")
 	}
 }

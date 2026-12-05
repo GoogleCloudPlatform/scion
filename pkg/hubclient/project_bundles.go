@@ -118,9 +118,11 @@ type ExportProjectBundleResult struct {
 	ContentType string
 }
 
-// ImportProjectBundleRequest is the JSON request part for POST /api/v1/projects/import.
+// ImportProjectBundleRequest is the JSON request body (for sourceUrl) or
+// multipart request part (for file upload) for POST /api/v1/projects/import.
 type ImportProjectBundleRequest struct {
 	DryRun                       bool                    `json:"dryRun,omitempty"`
+	SourceURL                    string                  `json:"sourceUrl,omitempty"`
 	Name                         string                  `json:"name,omitempty"`
 	Slug                         string                  `json:"slug,omitempty"`
 	AsTemplate                   bool                    `json:"asTemplate,omitempty"`
@@ -130,6 +132,7 @@ type ImportProjectBundleRequest struct {
 	Resolutions                  map[string]string       `json:"resolutions,omitempty"`
 	AcknowledgeExecutableContent bool                    `json:"acknowledgeExecutableContent,omitempty"`
 	ExpectedDigest               string                  `json:"expectedDigest,omitempty"`
+	ExpectedSourceCommit         string                  `json:"expectedSourceCommit,omitempty"`
 }
 
 // ImportProjectBundleManifestSummary is the manifest summary in an import plan.
@@ -218,6 +221,7 @@ type ImportProjectBundleViolation struct {
 // ImportProjectBundlePlan is returned by POST /api/v1/projects/import when dryRun=true.
 type ImportProjectBundlePlan struct {
 	Digest           string                               `json:"digest"`
+	SourceCommit     string                               `json:"sourceCommit,omitempty"`
 	Name             string                               `json:"name"`
 	Slug             string                               `json:"slug"`
 	Manifest         ImportProjectBundleManifestSummary   `json:"manifest"`
@@ -235,10 +239,11 @@ type ImportProjectBundlePlan struct {
 
 // ImportProjectBundleResponse is returned on 201 Created for a real import.
 type ImportProjectBundleResponse struct {
-	Project   *Project                           `json:"project"`
-	Digest    string                             `json:"digest"`
-	Checklist []ImportProjectBundleChecklistItem `json:"checklist,omitempty"`
-	Warnings  []string                           `json:"warnings,omitempty"`
+	Project      *Project                           `json:"project"`
+	Digest       string                             `json:"digest"`
+	SourceCommit string                             `json:"sourceCommit,omitempty"`
+	Checklist    []ImportProjectBundleChecklistItem `json:"checklist,omitempty"`
+	Warnings     []string                           `json:"warnings,omitempty"`
 }
 
 // ImportProjectBundleChecklistResponse is returned by GET /api/v1/projects/{id}/import-checklist.
@@ -322,24 +327,53 @@ func (s *projectService) Export(ctx context.Context, projectID string, req *Expo
 	}, nil
 }
 
-// ImportDryRun sends a multipart bundle upload with dryRun=true to preview the import.
+// ImportDryRun sends a bundle upload (multipart/form-data) or remote sourceUrl
+// (application/json) with dryRun=true to preview the import.
 func (s *projectService) ImportDryRun(ctx context.Context, req ImportProjectBundleRequest, bundle io.Reader) (*ImportProjectBundlePlan, error) {
 	req.DryRun = true
-	resp, err := s.doImportMultipart(ctx, req, bundle)
+	resp, err := s.doImport(ctx, req, bundle)
 	if err != nil {
 		return nil, err
 	}
 	return apiclient.DecodeRequired[ImportProjectBundlePlan](resp)
 }
 
-// Import sends a multipart bundle upload with dryRun=false to create the project.
+// Import sends a bundle upload (multipart/form-data) or remote sourceUrl
+// (application/json) with dryRun=false to create the project.
 func (s *projectService) Import(ctx context.Context, req ImportProjectBundleRequest, bundle io.Reader) (*ImportProjectBundleResponse, error) {
 	req.DryRun = false
-	resp, err := s.doImportMultipart(ctx, req, bundle)
+	resp, err := s.doImport(ctx, req, bundle)
 	if err != nil {
 		return nil, err
 	}
 	return apiclient.DecodeRequired[ImportProjectBundleResponse](resp)
+}
+
+func (s *projectService) doImport(ctx context.Context, req ImportProjectBundleRequest, bundle io.Reader) (*http.Response, error) {
+	if req.SourceURL != "" {
+		if bundle != nil {
+			return nil, fmt.Errorf("cannot specify both sourceUrl and bundle upload")
+		}
+		return s.doImportJSON(ctx, req)
+	}
+	if bundle == nil {
+		return nil, fmt.Errorf("bundle reader or sourceUrl is required")
+	}
+	return s.doImportMultipart(ctx, req, bundle)
+}
+
+func (s *projectService) doImportJSON(ctx context.Context, req ImportProjectBundleRequest) (*http.Response, error) {
+	rawReq, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("marshal import request: %w", err)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		s.c.transport.BaseURL+"/api/v1/projects/import", bytes.NewReader(rawReq))
+	if err != nil {
+		return nil, fmt.Errorf("create import request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	return s.c.transport.Do(ctx, httpReq)
 }
 
 // ImportChecklist retrieves the statelessly re-derived post-import setup
