@@ -46,3 +46,12 @@ type ChatTriggerBindingStore interface {
 	// soft-deleted, for retention-sweep reconciliation (triggers-arch H2 ruling).
 	ListOrphanChatTriggerBindingConversationIDs(ctx context.Context) ([]string, error)
 }
+
+// ChatTriggerBindingStoreProvider is an optional capability accessor for store
+// wrappers (for example partial test doubles that embed a nil store.Store) to
+// explicitly declare whether a backing ChatTriggerBindingStore is available.
+// Trigger maintenance prefers this accessor over a direct type assertion so a
+// missing capability is observed as an explicit skip rather than a nil panic.
+type ChatTriggerBindingStoreProvider interface {
+	ChatTriggerBindingStore() ChatTriggerBindingStore
+}

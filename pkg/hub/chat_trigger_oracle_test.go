@@ -932,6 +932,8 @@ func TestChatTriggerDeleteTopic_PurgesBindingsEventsFiresAndRefusesAuth(t *testi
 	// Retention sweep must clean up the orphan binding, event, and fire.
 	maintRes, err := trigger.RunMaintenance(ctx, s, time.Now().UTC())
 	require.NoError(t, err)
+	assert.False(t, maintRes.ChatSweepSkipped, "production store must not skip orphan chat-binding sweep")
+	assert.Empty(t, maintRes.ChatSweepSkipReason)
 	assert.Equal(t, 1, maintRes.ChatBindingsPurged)
 	_, bindErr = s.GetChatTriggerBinding(ctx, projA.ID, conv3.ID)
 	assert.ErrorIs(t, bindErr, store.ErrNotFound)
