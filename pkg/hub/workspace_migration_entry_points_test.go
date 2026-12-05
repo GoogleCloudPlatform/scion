@@ -24,85 +24,59 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/require"
 )
 
-// migrationInjectingStore wraps a real SQLite store.Store and can fire a
-// one-shot callback immediately after a targeted read/write completes, so a
-// handler holding a pre-migration agent snapshot crosses a committed
-// workspace migration before reaching its dispatch funnel.
-type migrationInjectingStore struct {
-	store.Store
-	mu                         sync.Mutex
-	onBeforeGetAgent           func(ctx context.Context, id string)
-	onGetAgent                 func(ctx context.Context, id string)
-	onGetAgentBySlug           func(ctx context.Context, projectID, slug string)
-	onUpdateAgent              func(ctx context.Context, agent *store.Agent)
-	onTransitionCmdRunToWaking func(ctx context.Context, runID string)
+// entryPointMigrationHooks configures one-shot workspace migration commits on
+// a *hubstorefakes.HookStore (avoiding a new store.Store embed).
+type entryPointMigrationHooks struct {
+	hook             *hubstorefakes.HookStore
+	mu               sync.Mutex
+	onBeforeGetAgent func(ctx context.Context, id string)
+	onGetAgent       func(ctx context.Context, id string)
+	onGetAgentBySlug func(ctx context.Context, projectID, slug string)
 }
 
-func (m *migrationInjectingStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
-	m.mu.Lock()
-	before := m.onBeforeGetAgent
-	m.onBeforeGetAgent = nil
-	m.mu.Unlock()
-	if before != nil {
-		before(ctx, id)
+func newEntryPointMigrationHooks(raw store.Store) *entryPointMigrationHooks {
+	h := &entryPointMigrationHooks{
+		hook: &hubstorefakes.HookStore{Store: raw},
 	}
-	a, err := m.Store.GetAgent(ctx, id)
-	if err == nil {
-		m.mu.Lock()
-		fn := m.onGetAgent
-		m.onGetAgent = nil
-		m.mu.Unlock()
-		if fn != nil {
-			fn(ctx, id)
+	h.hook.OnGetAgent = func(ctx context.Context, id string) (*store.Agent, error) {
+		h.mu.Lock()
+		before := h.onBeforeGetAgent
+		h.onBeforeGetAgent = nil
+		h.mu.Unlock()
+		if before != nil {
+			before(ctx, id)
 		}
-	}
-	return a, err
-}
-
-func (m *migrationInjectingStore) GetAgentBySlug(ctx context.Context, projectID, slug string) (*store.Agent, error) {
-	a, err := m.Store.GetAgentBySlug(ctx, projectID, slug)
-	if err == nil {
-		m.mu.Lock()
-		fn := m.onGetAgentBySlug
-		m.onGetAgentBySlug = nil
-		m.mu.Unlock()
-		if fn != nil {
-			fn(ctx, projectID, slug)
+		a, err := raw.GetAgent(ctx, id)
+		if err == nil {
+			h.mu.Lock()
+			fn := h.onGetAgent
+			h.onGetAgent = nil
+			h.mu.Unlock()
+			if fn != nil {
+				fn(ctx, id)
+			}
 		}
+		return a, err
 	}
-	return a, err
-}
-
-func (m *migrationInjectingStore) UpdateAgent(ctx context.Context, agent *store.Agent) error {
-	err := m.Store.UpdateAgent(ctx, agent)
-	if err == nil {
-		m.mu.Lock()
-		fn := m.onUpdateAgent
-		m.onUpdateAgent = nil
-		m.mu.Unlock()
-		if fn != nil {
-			fn(ctx, agent)
+	h.hook.OnGetAgentBySlug = func(ctx context.Context, projectID, slug string) (*store.Agent, error) {
+		a, err := raw.GetAgentBySlug(ctx, projectID, slug)
+		if err == nil {
+			h.mu.Lock()
+			fn := h.onGetAgentBySlug
+			h.onGetAgentBySlug = nil
+			h.mu.Unlock()
+			if fn != nil {
+				fn(ctx, projectID, slug)
+			}
 		}
+		return a, err
 	}
-	return err
-}
-
-func (m *migrationInjectingStore) TransitionCommandRunToWaking(ctx context.Context, id, wake string) (bool, error) {
-	won, err := m.Store.TransitionCommandRunToWaking(ctx, id, wake)
-	if err == nil && won {
-		m.mu.Lock()
-		fn := m.onTransitionCmdRunToWaking
-		m.onTransitionCmdRunToWaking = nil
-		m.mu.Unlock()
-		if fn != nil {
-			fn(ctx, id)
-		}
-	}
-	return won, err
+	return h
 }
 
 type entryPointCaptureDispatcher struct {
@@ -236,16 +210,16 @@ func assertDispatchedMigratedWorkspace(t *testing.T, label string, cfg *store.Ag
 	require.Equal(t, "main", cfg.GitClone.Branch, "%s: GitClone.Branch", label)
 }
 
-func newEntryPointMigrationHarness(t *testing.T) (*Server, *migrationInjectingStore, store.Store, *store.Project, *store.RuntimeBroker, *entryPointCaptureDispatcher) {
+func newEntryPointMigrationHarness(t *testing.T) (*Server, *entryPointMigrationHooks, store.Store, *store.Project, *store.RuntimeBroker, *entryPointCaptureDispatcher) {
 	t.Helper()
 	baseDisp := newReincarnateTestDispatcher()
 	capDisp := &entryPointCaptureDispatcher{reincarnateTestDispatcher: baseDisp}
-	var wrap *migrationInjectingStore
+	var wrap *entryPointMigrationHooks
 	var rawStore store.Store
 	srv, s, proj, broker := setupReincarnateTestServerWith(t, capDisp, func(srv *Server) {
 		rawStore = srv.store
-		wrap = &migrationInjectingStore{Store: srv.store}
-		srv.store = wrap
+		wrap = newEntryPointMigrationHooks(srv.store)
+		srv.store = wrap.hook
 	})
 	require.NotNil(t, wrap)
 	srv.SetEmbeddedBrokerID(broker.ID)
@@ -401,8 +375,8 @@ func TestWorkspaceMigration_EntryPoint_CommandRunWake(t *testing.T) {
 	}
 	fx = newCmdRunP2Fixture(t, disp, nil)
 	rawStore := fx.srv.store
-	wrap := &migrationInjectingStore{Store: rawStore}
-	fx.srv.store = wrap
+	wrap := newEntryPointMigrationHooks(rawStore)
+	fx.srv.store = wrap.hook
 
 	// Give the suspended exec agent a pre-migration AppliedConfig.
 	ag, err := rawStore.GetAgent(context.Background(), fx.agent.ID)
@@ -415,8 +389,10 @@ func TestWorkspaceMigration_EntryPoint_CommandRunWake(t *testing.T) {
 	require.NoError(t, rawStore.UpdateAgent(context.Background(), ag))
 
 	reqRow := fx.createPendingRequest(t, "wake-mig", "echo ok")
-	wrap.onTransitionCmdRunToWaking = func(_ context.Context, _ string) {
-		commitTestWorkspaceMigration(t, rawStore, ag.ProjectID)
+	wrap.onGetAgent = func(_ context.Context, id string) {
+		if id == ag.ID {
+			commitTestWorkspaceMigration(t, rawStore, ag.ProjectID)
+		}
 	}
 
 	rec := fx.postApprove(t, fx.owner, reqRow, "wake-mig-idem")
@@ -577,9 +553,18 @@ func TestWorkspaceMigration_EntryPoint_WorkspaceSyncToFinalize(t *testing.T) {
 		a.RunIntent = store.RunIntentStopped
 	})
 
-	wrap.onUpdateAgent = func(_ context.Context, a *store.Agent) {
-		if a.ID == agent.ID {
-			commitTestWorkspaceMigration(t, rawStore, proj.ID)
+	// Commit the migration after the handler's initial GetAgent + UpdateAgent
+	// completes, immediately before createUnderClaim's refreshAgentWorkspaceForDispatch
+	// reads the agent again.
+	wrap.onGetAgent = func(_ context.Context, id string) {
+		if id == agent.ID {
+			wrap.mu.Lock()
+			wrap.onBeforeGetAgent = func(_ context.Context, nextID string) {
+				if nextID == agent.ID {
+					commitTestWorkspaceMigration(t, rawStore, proj.ID)
+				}
+			}
+			wrap.mu.Unlock()
 		}
 	}
 
