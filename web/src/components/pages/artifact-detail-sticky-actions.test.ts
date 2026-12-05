@@ -20,7 +20,7 @@
  * parity of handlers, confirmations, and disabled/busy/loading states with
  * the bottom .edit-footer buttons across graphical and source views.
  *
- * Mobile single-row geometry and overflow assertions live in
+ * Mobile touch-target geometry and overflow assertions live in
  * web/e2e/artifacts-review/mobile.pw.ts against real Chromium layout.
  */
 
@@ -533,6 +533,16 @@ describe('ScionPageArtifactDetail sticky review header actions', () => {
     assertActionControls();
     expect(el.shadowRoot!.querySelector('.g-toolbar .hint')).toBeNull();
 
+    // Wait for <scion-code-editor>'s async CodeMirror dynamic import to finish
+    // initializing before clicking Delete (applyTool returns early while
+    // getSelection() is null).
+    await vi.waitFor(() => {
+      const editor = el.shadowRoot!.querySelector<HTMLElement & { getSelection?: () => unknown }>(
+        'scion-code-editor.review-editor'
+      );
+      expect(editor?.getSelection?.()).not.toBeNull();
+    });
+
     // Triggering a source-view hint (e.g. Delete with no selection) shows it
     // in .g-sticky .hint-strip, leaving .g-toolbar free of hint text.
     const deleteBtn = findButton(el, '.g-toolbar sl-button', 'Delete')!;
@@ -591,4 +601,17 @@ describe('ScionPageArtifactDetail sticky review header actions', () => {
       assertDownloadButton();
     });
   }
+
+  it('defines >=44px mobile/touch target sizing and wrapping rules for the review toolbar', async () => {
+    const { ScionPageArtifactDetail } = await import('./artifact-detail.js');
+    const styles = Array.isArray(ScionPageArtifactDetail.styles)
+      ? ScionPageArtifactDetail.styles
+      : [ScionPageArtifactDetail.styles];
+    const cssText = styles.map((s) => (s as { cssText?: string }).cssText ?? '').join('\n');
+
+    expect(cssText).toContain('@media (max-width: 640px), (pointer: coarse)');
+    expect(cssText).toContain('min-width: 2.75rem');
+    expect(cssText).toContain('min-height: 2.75rem');
+    expect(cssText).not.toMatch(/\.g-toolbar\s*\{[^}]*flex-wrap:\s*nowrap/);
+  });
 });

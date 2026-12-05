@@ -64,6 +64,7 @@ import {
 } from '../../utils/feature-flags.js';
 import { formatInstant, formatRelative } from '../../utils/time.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
+import { touchMenuItemStyles } from '../shared/touch-styles.js';
 import { ReviewHeartbeat } from '../../client/review-heartbeat.js';
 import {
   ReviewDraftController,
@@ -751,6 +752,7 @@ export class ScionPageArtifactDetail extends LitElement {
 
   static override styles = [
     keyboardSafeDialogStyles,
+    touchMenuItemStyles,
     untrustedViewFrameStyles,
     ownerDeletedStyles,
     css`
@@ -1377,9 +1379,9 @@ export class ScionPageArtifactDetail extends LitElement {
           top: -1rem;
         }
         .g-toolbar {
-          flex-wrap: nowrap;
-          gap: 0.125rem;
-          padding: 0.3rem 0.2rem;
+          flex-wrap: wrap;
+          gap: 0.375rem;
+          padding: 0.375rem 0.5rem;
         }
         .g-toolbar .sep,
         .g-toolbar .spacer,
@@ -1398,7 +1400,10 @@ export class ScionPageArtifactDetail extends LitElement {
         .g-toolbar .draft-status-icon {
           display: inline-flex;
           align-items: center;
-          font-size: 0.875rem;
+          justify-content: center;
+          min-width: 2.75rem;
+          min-height: 2.75rem;
+          font-size: 1rem;
         }
         /* Visually hidden, still announced by screen readers via aria-live. */
         .g-toolbar .draft-status {
@@ -1410,7 +1415,8 @@ export class ScionPageArtifactDetail extends LitElement {
           white-space: nowrap;
         }
         .g-toolbar sl-button::part(base) {
-          padding-inline: 0.2rem;
+          padding-inline: 0.5rem;
+          justify-content: center;
         }
         .g-toolbar sl-button::part(prefix) {
           padding-inline-end: 0;
@@ -1419,7 +1425,8 @@ export class ScionPageArtifactDetail extends LitElement {
           padding: 0;
         }
         .g-toolbar sl-radio-button::part(button) {
-          padding-inline: 0.25rem;
+          padding-inline: 0.5rem;
+          justify-content: center;
         }
         .g-toolbar sl-radio-button::part(prefix) {
           padding-inline-end: 0;
@@ -1428,16 +1435,11 @@ export class ScionPageArtifactDetail extends LitElement {
           padding: 0;
         }
         .g-review-actions {
-          gap: 0.125rem;
+          gap: 0.375rem;
           margin-left: auto;
         }
         .g-review-actions sl-icon-button::part(base) {
-          padding: 0.125rem 0.25rem;
-          min-width: 1.5rem;
-          min-height: var(--sl-input-height-small, 1.875rem);
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
+          padding: 0;
         }
         /* Visually hidden, still the buttons' accessible names. */
         .g-toolbar .lbl {
@@ -1449,11 +1451,21 @@ export class ScionPageArtifactDetail extends LitElement {
           white-space: nowrap;
         }
       }
-      /* Comment is the only way to comment by touch: a tap target of at
-         least 44px on phones and touch screens. */
+      /* Review toolbar controls share a consistent 44x44px minimum touch
+         target on narrow viewports and touch screens (ptone/scion#11079). */
       @media (max-width: 640px), (pointer: coarse) {
-        .g-toolbar sl-button.comment {
+        .g-toolbar sl-button,
+        .g-toolbar sl-radio-button {
           --sl-input-height-small: 2.75rem;
+        }
+        .g-toolbar sl-button::part(base),
+        .g-toolbar sl-radio-button::part(button),
+        .g-toolbar sl-icon-button::part(base) {
+          min-width: 2.75rem;
+          min-height: 2.75rem;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
         }
       }
       .download-state,
