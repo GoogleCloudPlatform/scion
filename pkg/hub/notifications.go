@@ -988,11 +988,9 @@ func formatNotificationMessage(agent *store.Agent, status string) string {
 		}
 		return msg
 	case "IDLE":
-		msg := fmt.Sprintf("%s is IDLE", agent.Slug)
-		if agent.Message != "" {
-			msg += ": " + agent.Message
-		}
-		return msg
+		// Pre-idle or unrelated status messages (startup/refusal/error text)
+		// are stale and would mislead, matching STALLED (ptone/scion#11061).
+		return fmt.Sprintf("%s is IDLE", agent.Slug)
 	case "LIMITS_EXCEEDED":
 		msg := fmt.Sprintf("%s has reached a state of LIMITS_EXCEEDED", agent.Slug)
 		if agent.Message != "" {
