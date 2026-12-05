@@ -22,6 +22,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentsuspendscreen"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/allowlistentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/apikey"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/appsnapshot"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerdispatch"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerjointoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerreportedrun"
@@ -88,6 +89,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingconfigrevision"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingoverride"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectappbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectcontributor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectgitsshkey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectprestarthook"
@@ -269,6 +271,12 @@ var EntityTables = []EntityTable{
 		Table:   apikey.Table,
 		PK:      apikey.FieldID,
 		Columns: apikey.Columns,
+	},
+	{
+		Client:  "AppSnapshot",
+		Table:   appsnapshot.Table,
+		PK:      appsnapshot.FieldID,
+		Columns: appsnapshot.Columns,
 	},
 	{
 		Client:  "BrokerDispatch",
@@ -665,6 +673,12 @@ var EntityTables = []EntityTable{
 		Table:   project.Table,
 		PK:      project.FieldID,
 		Columns: project.Columns,
+	},
+	{
+		Client:  "ProjectAppBinding",
+		Table:   projectappbinding.Table,
+		PK:      projectappbinding.FieldID,
+		Columns: projectappbinding.Columns,
 	},
 	{
 		Client:  "ProjectContributor",

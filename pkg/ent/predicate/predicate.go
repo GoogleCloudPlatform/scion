@@ -63,6 +63,9 @@ type AllowListEntry func(*sql.Selector)
 // ApiKey is the predicate function for apikey builders.
 type ApiKey func(*sql.Selector)
 
+// AppSnapshot is the predicate function for appsnapshot builders.
+type AppSnapshot func(*sql.Selector)
+
 // BrokerDispatch is the predicate function for brokerdispatch builders.
 type BrokerDispatch func(*sql.Selector)
 
@@ -260,6 +263,9 @@ type PricingOverride func(*sql.Selector)
 
 // Project is the predicate function for project builders.
 type Project func(*sql.Selector)
+
+// ProjectAppBinding is the predicate function for projectappbinding builders.
+type ProjectAppBinding func(*sql.Selector)
 
 // ProjectContributor is the predicate function for projectcontributor builders.
 type ProjectContributor func(*sql.Selector)

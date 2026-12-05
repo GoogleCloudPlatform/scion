@@ -112,6 +112,12 @@ func entTemplateRowToStore(e *ent.Template) *store.Template {
 		Created:              e.Created,
 		Updated:              e.Updated,
 	}
+	if e.ManagedBy != nil {
+		t.ManagedBy = *e.ManagedBy
+	}
+	if e.AppSlug != nil {
+		t.AppSlug = *e.AppSlug
+	}
 	unmarshalJSONString(e.AgentConfig, &t.AgentConfig)
 	unmarshalJSONString(e.Files, &t.Files)
 	return t
@@ -178,6 +184,12 @@ func (s *TemplateStore) CreateTemplate(ctx context.Context, template *store.Temp
 		SetUpdatedBy(template.UpdatedBy).
 		SetCreated(template.Created).
 		SetUpdated(template.Updated)
+	if template.ManagedBy != "" {
+		create.SetManagedBy(template.ManagedBy)
+	}
+	if template.AppSlug != "" {
+		create.SetAppSlug(template.AppSlug)
+	}
 
 	if _, err := create.Save(ctx); err != nil {
 		return mapError(err)

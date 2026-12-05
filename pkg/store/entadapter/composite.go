@@ -142,6 +142,8 @@ type CompositeStore struct {
 	*TrajectoryHarvestStore
 	*UploadSessionStore
 	*ProjectGitSSHKeyStore
+	*AppSnapshotStore
+	*ProjectAppBindingStore
 	*JiraServiceAccountStore
 	*SCIMTokenStore
 	*JiraProjectLinkStore
@@ -405,6 +407,8 @@ func NewCompositeStore(client *ent.Client) *CompositeStore {
 		TrajectoryHarvestStore:      NewTrajectoryHarvestStore(client),
 		UploadSessionStore:          NewUploadSessionStore(client),
 		ProjectGitSSHKeyStore:       NewProjectGitSSHKeyStore(client),
+		AppSnapshotStore:            NewAppSnapshotStore(client),
+		ProjectAppBindingStore:      NewProjectAppBindingStore(client),
 		JiraServiceAccountStore:     NewJiraServiceAccountStore(client),
 		SCIMTokenStore:              NewSCIMTokenStore(client),
 		JiraProjectLinkStore:        NewJiraProjectLinkStore(client),

@@ -50,6 +50,8 @@ type Tx struct {
 	AllowListEntry *AllowListEntryClient
 	// ApiKey is the client for interacting with the ApiKey builders.
 	ApiKey *ApiKeyClient
+	// AppSnapshot is the client for interacting with the AppSnapshot builders.
+	AppSnapshot *AppSnapshotClient
 	// BrokerDispatch is the client for interacting with the BrokerDispatch builders.
 	BrokerDispatch *BrokerDispatchClient
 	// BrokerJoinToken is the client for interacting with the BrokerJoinToken builders.
@@ -182,6 +184,8 @@ type Tx struct {
 	PricingOverride *PricingOverrideClient
 	// Project is the client for interacting with the Project builders.
 	Project *ProjectClient
+	// ProjectAppBinding is the client for interacting with the ProjectAppBinding builders.
+	ProjectAppBinding *ProjectAppBindingClient
 	// ProjectContributor is the client for interacting with the ProjectContributor builders.
 	ProjectContributor *ProjectContributorClient
 	// ProjectGitSSHKey is the client for interacting with the ProjectGitSSHKey builders.
@@ -440,6 +444,7 @@ func (tx *Tx) init() {
 	tx.AgentSuspendScreen = NewAgentSuspendScreenClient(tx.config)
 	tx.AllowListEntry = NewAllowListEntryClient(tx.config)
 	tx.ApiKey = NewApiKeyClient(tx.config)
+	tx.AppSnapshot = NewAppSnapshotClient(tx.config)
 	tx.BrokerDispatch = NewBrokerDispatchClient(tx.config)
 	tx.BrokerJoinToken = NewBrokerJoinTokenClient(tx.config)
 	tx.BrokerReportedRun = NewBrokerReportedRunClient(tx.config)
@@ -506,6 +511,7 @@ func (tx *Tx) init() {
 	tx.PricingConfigRevision = NewPricingConfigRevisionClient(tx.config)
 	tx.PricingOverride = NewPricingOverrideClient(tx.config)
 	tx.Project = NewProjectClient(tx.config)
+	tx.ProjectAppBinding = NewProjectAppBindingClient(tx.config)
 	tx.ProjectContributor = NewProjectContributorClient(tx.config)
 	tx.ProjectGitSSHKey = NewProjectGitSSHKeyClient(tx.config)
 	tx.ProjectPreStartHook = NewProjectPreStartHookClient(tx.config)

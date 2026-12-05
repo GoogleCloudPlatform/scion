@@ -15,6 +15,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectlink"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectappbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectgitsshkey"
 	"github.com/google/uuid"
 )
@@ -343,6 +344,25 @@ func (_c *ProjectCreate) SetGitSSHKey(v *ProjectGitSSHKey) *ProjectCreate {
 	return _c.SetGitSSHKeyID(v.ID)
 }
 
+// SetAppBindingID sets the "app_binding" edge to the ProjectAppBinding entity by ID.
+func (_c *ProjectCreate) SetAppBindingID(id uuid.UUID) *ProjectCreate {
+	_c.mutation.SetAppBindingID(id)
+	return _c
+}
+
+// SetNillableAppBindingID sets the "app_binding" edge to the ProjectAppBinding entity by ID if the given value is not nil.
+func (_c *ProjectCreate) SetNillableAppBindingID(id *uuid.UUID) *ProjectCreate {
+	if id != nil {
+		_c = _c.SetAppBindingID(*id)
+	}
+	return _c
+}
+
+// SetAppBinding sets the "app_binding" edge to the ProjectAppBinding entity.
+func (_c *ProjectCreate) SetAppBinding(v *ProjectAppBinding) *ProjectCreate {
+	return _c.SetAppBindingID(v.ID)
+}
+
 // SetJiraLinkID sets the "jira_link" edge to the JiraProjectLink entity by ID.
 func (_c *ProjectCreate) SetJiraLinkID(id uuid.UUID) *ProjectCreate {
 	_c.mutation.SetJiraLinkID(id)
@@ -610,6 +630,22 @@ func (_c *ProjectCreate) createSpec() (*Project, *sqlgraph.CreateSpec) {
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(projectgitsshkey.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges = append(_spec.Edges, edge)
+	}
+	if nodes := _c.mutation.AppBindingIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2O,
+			Inverse: false,
+			Table:   project.AppBindingTable,
+			Columns: []string{project.AppBindingColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(projectappbinding.FieldID, field.TypeUUID),
 			},
 		}
 		for _, k := range nodes {

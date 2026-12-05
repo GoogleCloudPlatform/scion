@@ -25,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentsuspendscreen"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/allowlistentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/apikey"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/appsnapshot"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerdispatch"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerjointoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerreportedrun"
@@ -90,6 +91,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingconfigrevision"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingoverride"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectappbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectcontributor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectgitsshkey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectprestarthook"
@@ -989,6 +991,48 @@ func init() {
 	apikeyDescID := apikeyFields[0].Descriptor()
 	// apikey.DefaultID holds the default value on creation for the id field.
 	apikey.DefaultID = apikeyDescID.Default.(func() uuid.UUID)
+	appsnapshotFields := schema.AppSnapshot{}.Fields()
+	_ = appsnapshotFields
+	// appsnapshotDescName is the schema descriptor for name field.
+	appsnapshotDescName := appsnapshotFields[1].Descriptor()
+	// appsnapshot.NameValidator is a validator for the "name" field. It is called by the builders before save.
+	appsnapshot.NameValidator = appsnapshotDescName.Validators[0].(func(string) error)
+	// appsnapshotDescVersion is the schema descriptor for version field.
+	appsnapshotDescVersion := appsnapshotFields[2].Descriptor()
+	// appsnapshot.DefaultVersion holds the default value on creation for the version field.
+	appsnapshot.DefaultVersion = appsnapshotDescVersion.Default.(string)
+	// appsnapshotDescMountName is the schema descriptor for mount_name field.
+	appsnapshotDescMountName := appsnapshotFields[3].Descriptor()
+	// appsnapshot.MountNameValidator is a validator for the "mount_name" field. It is called by the builders before save.
+	appsnapshot.MountNameValidator = appsnapshotDescMountName.Validators[0].(func(string) error)
+	// appsnapshotDescTotalBytes is the schema descriptor for total_bytes field.
+	appsnapshotDescTotalBytes := appsnapshotFields[4].Descriptor()
+	// appsnapshot.DefaultTotalBytes holds the default value on creation for the total_bytes field.
+	appsnapshot.DefaultTotalBytes = appsnapshotDescTotalBytes.Default.(int64)
+	// appsnapshotDescFileCount is the schema descriptor for file_count field.
+	appsnapshotDescFileCount := appsnapshotFields[5].Descriptor()
+	// appsnapshot.DefaultFileCount holds the default value on creation for the file_count field.
+	appsnapshot.DefaultFileCount = appsnapshotDescFileCount.Default.(int)
+	// appsnapshotDescHasBinaries is the schema descriptor for has_binaries field.
+	appsnapshotDescHasBinaries := appsnapshotFields[6].Descriptor()
+	// appsnapshot.DefaultHasBinaries holds the default value on creation for the has_binaries field.
+	appsnapshot.DefaultHasBinaries = appsnapshotDescHasBinaries.Default.(bool)
+	// appsnapshotDescSourceURL is the schema descriptor for source_url field.
+	appsnapshotDescSourceURL := appsnapshotFields[7].Descriptor()
+	// appsnapshot.DefaultSourceURL holds the default value on creation for the source_url field.
+	appsnapshot.DefaultSourceURL = appsnapshotDescSourceURL.Default.(string)
+	// appsnapshotDescSourceCommit is the schema descriptor for source_commit field.
+	appsnapshotDescSourceCommit := appsnapshotFields[8].Descriptor()
+	// appsnapshot.DefaultSourceCommit holds the default value on creation for the source_commit field.
+	appsnapshot.DefaultSourceCommit = appsnapshotDescSourceCommit.Default.(string)
+	// appsnapshotDescCreatedAt is the schema descriptor for created_at field.
+	appsnapshotDescCreatedAt := appsnapshotFields[9].Descriptor()
+	// appsnapshot.DefaultCreatedAt holds the default value on creation for the created_at field.
+	appsnapshot.DefaultCreatedAt = appsnapshotDescCreatedAt.Default.(func() time.Time)
+	// appsnapshotDescID is the schema descriptor for id field.
+	appsnapshotDescID := appsnapshotFields[0].Descriptor()
+	// appsnapshot.IDValidator is a validator for the "id" field. It is called by the builders before save.
+	appsnapshot.IDValidator = appsnapshotDescID.Validators[0].(func(string) error)
 	brokerdispatchFields := schema.BrokerDispatch{}.Fields()
 	_ = brokerdispatchFields
 	// brokerdispatchDescOp is the schema descriptor for op field.
@@ -3304,6 +3348,70 @@ func init() {
 	projectDescID := projectFields[0].Descriptor()
 	// project.DefaultID holds the default value on creation for the id field.
 	project.DefaultID = projectDescID.Default.(func() uuid.UUID)
+	projectappbindingFields := schema.ProjectAppBinding{}.Fields()
+	_ = projectappbindingFields
+	// projectappbindingDescSourceURL is the schema descriptor for source_url field.
+	projectappbindingDescSourceURL := projectappbindingFields[3].Descriptor()
+	// projectappbinding.DefaultSourceURL holds the default value on creation for the source_url field.
+	projectappbinding.DefaultSourceURL = projectappbindingDescSourceURL.Default.(string)
+	// projectappbindingDescRef is the schema descriptor for ref field.
+	projectappbindingDescRef := projectappbindingFields[4].Descriptor()
+	// projectappbinding.DefaultRef holds the default value on creation for the ref field.
+	projectappbinding.DefaultRef = projectappbindingDescRef.Default.(string)
+	// projectappbindingDescCommit is the schema descriptor for commit field.
+	projectappbindingDescCommit := projectappbindingFields[5].Descriptor()
+	// projectappbinding.DefaultCommit holds the default value on creation for the commit field.
+	projectappbinding.DefaultCommit = projectappbindingDescCommit.Default.(string)
+	// projectappbindingDescDigest is the schema descriptor for digest field.
+	projectappbindingDescDigest := projectappbindingFields[6].Descriptor()
+	// projectappbinding.DigestValidator is a validator for the "digest" field. It is called by the builders before save.
+	projectappbinding.DigestValidator = projectappbindingDescDigest.Validators[0].(func(string) error)
+	// projectappbindingDescName is the schema descriptor for name field.
+	projectappbindingDescName := projectappbindingFields[7].Descriptor()
+	// projectappbinding.NameValidator is a validator for the "name" field. It is called by the builders before save.
+	projectappbinding.NameValidator = projectappbindingDescName.Validators[0].(func(string) error)
+	// projectappbindingDescVersion is the schema descriptor for version field.
+	projectappbindingDescVersion := projectappbindingFields[8].Descriptor()
+	// projectappbinding.DefaultVersion holds the default value on creation for the version field.
+	projectappbinding.DefaultVersion = projectappbindingDescVersion.Default.(string)
+	// projectappbindingDescMountName is the schema descriptor for mount_name field.
+	projectappbindingDescMountName := projectappbindingFields[9].Descriptor()
+	// projectappbinding.MountNameValidator is a validator for the "mount_name" field. It is called by the builders before save.
+	projectappbinding.MountNameValidator = projectappbindingDescMountName.Validators[0].(func(string) error)
+	// projectappbindingDescPathOnPath is the schema descriptor for path_on_path field.
+	projectappbindingDescPathOnPath := projectappbindingFields[10].Descriptor()
+	// projectappbinding.DefaultPathOnPath holds the default value on creation for the path_on_path field.
+	projectappbinding.DefaultPathOnPath = projectappbindingDescPathOnPath.Default.(bool)
+	// projectappbindingDescDefaultsDigest is the schema descriptor for defaults_digest field.
+	projectappbindingDescDefaultsDigest := projectappbindingFields[11].Descriptor()
+	// projectappbinding.DefaultDefaultsDigest holds the default value on creation for the defaults_digest field.
+	projectappbinding.DefaultDefaultsDigest = projectappbindingDescDefaultsDigest.Default.(string)
+	// projectappbindingDescHistory is the schema descriptor for history field.
+	projectappbindingDescHistory := projectappbindingFields[13].Descriptor()
+	// projectappbinding.DefaultHistory holds the default value on creation for the history field.
+	projectappbinding.DefaultHistory = projectappbindingDescHistory.Default.(string)
+	// projectappbindingDescRevision is the schema descriptor for revision field.
+	projectappbindingDescRevision := projectappbindingFields[14].Descriptor()
+	// projectappbinding.DefaultRevision holds the default value on creation for the revision field.
+	projectappbinding.DefaultRevision = projectappbindingDescRevision.Default.(int64)
+	// projectappbindingDescCreatedAt is the schema descriptor for created_at field.
+	projectappbindingDescCreatedAt := projectappbindingFields[15].Descriptor()
+	// projectappbinding.DefaultCreatedAt holds the default value on creation for the created_at field.
+	projectappbinding.DefaultCreatedAt = projectappbindingDescCreatedAt.Default.(func() time.Time)
+	// projectappbindingDescUpdatedAt is the schema descriptor for updated_at field.
+	projectappbindingDescUpdatedAt := projectappbindingFields[16].Descriptor()
+	// projectappbinding.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	projectappbinding.DefaultUpdatedAt = projectappbindingDescUpdatedAt.Default.(func() time.Time)
+	// projectappbinding.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	projectappbinding.UpdateDefaultUpdatedAt = projectappbindingDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// projectappbindingDescUpdatedBy is the schema descriptor for updated_by field.
+	projectappbindingDescUpdatedBy := projectappbindingFields[17].Descriptor()
+	// projectappbinding.DefaultUpdatedBy holds the default value on creation for the updated_by field.
+	projectappbinding.DefaultUpdatedBy = projectappbindingDescUpdatedBy.Default.(string)
+	// projectappbindingDescID is the schema descriptor for id field.
+	projectappbindingDescID := projectappbindingFields[0].Descriptor()
+	// projectappbinding.DefaultID holds the default value on creation for the id field.
+	projectappbinding.DefaultID = projectappbindingDescID.Default.(func() uuid.UUID)
 	projectcontributorFields := schema.ProjectContributor{}.Fields()
 	_ = projectcontributorFields
 	// projectcontributorDescBrokerName is the schema descriptor for broker_name field.
@@ -4389,11 +4497,11 @@ func init() {
 	// template.DefaultLayout holds the default value on creation for the layout field.
 	template.DefaultLayout = templateDescLayout.Default.(string)
 	// templateDescCreated is the schema descriptor for created field.
-	templateDescCreated := templateFields[24].Descriptor()
+	templateDescCreated := templateFields[26].Descriptor()
 	// template.DefaultCreated holds the default value on creation for the created field.
 	template.DefaultCreated = templateDescCreated.Default.(func() time.Time)
 	// templateDescUpdated is the schema descriptor for updated field.
-	templateDescUpdated := templateFields[25].Descriptor()
+	templateDescUpdated := templateFields[27].Descriptor()
 	// template.DefaultUpdated holds the default value on creation for the updated field.
 	template.DefaultUpdated = templateDescUpdated.Default.(func() time.Time)
 	// template.UpdateDefaultUpdated holds the default value on update for the updated field.

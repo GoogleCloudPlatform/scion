@@ -12,6 +12,7 @@ import (
 	"entgo.io/ent/dialect/sql"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectlink"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectappbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectgitsshkey"
 	"github.com/google/uuid"
 )
@@ -77,11 +78,13 @@ type ProjectEdges struct {
 	Agents []*Agent `json:"agents,omitempty"`
 	// GitSSHKey holds the value of the git_ssh_key edge.
 	GitSSHKey *ProjectGitSSHKey `json:"git_ssh_key,omitempty"`
+	// AppBinding holds the value of the app_binding edge.
+	AppBinding *ProjectAppBinding `json:"app_binding,omitempty"`
 	// JiraLink holds the value of the jira_link edge.
 	JiraLink *JiraProjectLink `json:"jira_link,omitempty"`
 	// loadedTypes holds the information for reporting if a
 	// type was loaded (or requested) in eager-loading or not.
-	loadedTypes [3]bool
+	loadedTypes [4]bool
 }
 
 // AgentsOrErr returns the Agents value or an error if the edge
@@ -104,12 +107,23 @@ func (e ProjectEdges) GitSSHKeyOrErr() (*ProjectGitSSHKey, error) {
 	return nil, &NotLoadedError{edge: "git_ssh_key"}
 }
 
+// AppBindingOrErr returns the AppBinding value or an error if the edge
+// was not loaded in eager-loading, or loaded but was not found.
+func (e ProjectEdges) AppBindingOrErr() (*ProjectAppBinding, error) {
+	if e.AppBinding != nil {
+		return e.AppBinding, nil
+	} else if e.loadedTypes[2] {
+		return nil, &NotFoundError{label: projectappbinding.Label}
+	}
+	return nil, &NotLoadedError{edge: "app_binding"}
+}
+
 // JiraLinkOrErr returns the JiraLink value or an error if the edge
 // was not loaded in eager-loading, or loaded but was not found.
 func (e ProjectEdges) JiraLinkOrErr() (*JiraProjectLink, error) {
 	if e.JiraLink != nil {
 		return e.JiraLink, nil
-	} else if e.loadedTypes[2] {
+	} else if e.loadedTypes[3] {
 		return nil, &NotFoundError{label: jiraprojectlink.Label}
 	}
 	return nil, &NotLoadedError{edge: "jira_link"}
@@ -317,6 +331,11 @@ func (_m *Project) QueryAgents() *AgentQuery {
 // QueryGitSSHKey queries the "git_ssh_key" edge of the Project entity.
 func (_m *Project) QueryGitSSHKey() *ProjectGitSSHKeyQuery {
 	return NewProjectClient(_m.config).QueryGitSSHKey(_m)
+}
+
+// QueryAppBinding queries the "app_binding" edge of the Project entity.
+func (_m *Project) QueryAppBinding() *ProjectAppBindingQuery {
+	return NewProjectClient(_m.config).QueryAppBinding(_m)
 }
 
 // QueryJiraLink queries the "jira_link" edge of the Project entity.
