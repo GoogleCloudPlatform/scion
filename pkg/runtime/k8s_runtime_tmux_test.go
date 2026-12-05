@@ -122,20 +122,26 @@ func TestKubernetesRuntime_Run_Tmux(t *testing.T) {
 	if !strings.Contains(gateScript, "sciontool init") {
 		t.Errorf("Gate script should exec sciontool init, got: %s", gateScript)
 	}
-	if !strings.Contains(gateScript, "SCION_START_CMD") {
-		t.Errorf("Gate script should reference SCION_START_CMD env var, got: %s", gateScript)
+	if !strings.Contains(gateScript, `exec sciontool init -- sh "$SCION_START_CMD"`) {
+		t.Errorf("Gate script should exec sciontool init with SCION_START_CMD file path, got: %s", gateScript)
 	}
 
-	// Check that the real tmux command is in the SCION_START_CMD env var
-	var startCmd string
+	// Check that SCION_START_CMD carries only the start command file path
+	var startCmdPath string
 	for _, env := range pod.Spec.Containers[0].Env {
 		if env.Name == "SCION_START_CMD" {
-			startCmd = env.Value
+			startCmdPath = env.Value
 			break
 		}
 	}
-	if startCmd == "" {
-		t.Fatal("SCION_START_CMD env var not set")
+	if startCmdPath != "/home/scion/.scion/start-cmd" {
+		t.Fatalf("SCION_START_CMD = %q, want %q", startCmdPath, "/home/scion/.scion/start-cmd")
+	}
+
+	// Check that k8sStartCommand produces the expected tmux command
+	startCmd, err := k8sStartCommand(config)
+	if err != nil {
+		t.Fatalf("k8sStartCommand: %v", err)
 	}
 	if !strings.Contains(startCmd, "tmux new-session -d -s scion -n agent") {
 		t.Errorf("Expected tmux new-session with agent window, got: %s", startCmd)

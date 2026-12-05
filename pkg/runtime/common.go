@@ -371,6 +371,19 @@ func buildTmuxStartCmd(agentWindowCmd string, end tmuxSessionEnd) string {
 	}
 }
 
+// startCmdContainerPath returns the POSIX container path of the agent-private
+// start command file for the given unixUsername. An empty username defaults to
+// "scion" so the path never collapses to "/home/.scion/start-cmd".
+func startCmdContainerPath(unixUsername string) string {
+	if unixUsername == "" {
+		unixUsername = "scion"
+	}
+	if unixUsername == "root" {
+		return path.Join("/root", state.StartCmdFileRelPath)
+	}
+	return path.Join("/home", unixUsername, state.StartCmdFileRelPath)
+}
+
 // errWorktreeAdminUnresolved is returned when the broker-recorded worktree admin
 // directory for a workspace cannot be resolved from the common git dir's trusted
 // back-links: the start is refused rather than binding git metadata or the
@@ -1185,12 +1198,23 @@ func buildCommonRunArgs(config RunConfig) ([]string, error) {
 	tmuxCmd := buildTmuxStartCmd(agentWindowCmd, tmuxAttachSession)
 
 	if len(fuseMounts) > 0 {
-		// Pass tmuxCmd via env var to avoid double-shell quoting issues.
-		// The env var value is set by Docker/Podman without shell
-		// interpretation, then safely expanded by sh via "$SCION_START_CMD".
-		// Must be added before the image name — Docker/Podman require all
-		// flags before the image argument.
-		addTrackedArgEnv(fmt.Sprintf("SCION_START_CMD=%s", tmuxCmd), false)
+		// Write tmuxCmd to an agent-private file under the agent's home dir and
+		// pass only its container path in SCION_START_CMD so the command text
+		// never enters the container environment. Must be added before the
+		// image name — Docker/Podman require all flags before the image argument.
+		startCmdPath := startCmdContainerPath(config.UnixUsername)
+		if config.HomeDir != "" {
+			if agentHome == nil {
+				return nil, fmt.Errorf("open agent home %s for start command file: unavailable", config.HomeDir)
+			}
+			if err := agentHome.MkdirAll(".scion", 0o755); err != nil {
+				return nil, fmt.Errorf("create .scion directory for start command file: %w", err)
+			}
+			if err := agentHome.WriteFile(state.StartCmdFileRelPath, []byte(tmuxCmd+"\n"), 0o600); err != nil {
+				return nil, fmt.Errorf("write start command file: %w", err)
+			}
+		}
+		addTrackedArgEnv(fmt.Sprintf("%s=%s", state.StartCmdEnvVar, startCmdPath), false)
 	}
 
 	// The template env fallback (ptone/scion#4524) is the LAST user/template

@@ -80,13 +80,29 @@ func isExecDialTransientError(err error) bool {
 // names the last dial error. Only cmd[0] and phase are logged, never the
 // command's arguments.
 func (r *KubernetesRuntime) execInPodDialRetry(ctx context.Context, namespace, podName string, cmd []string, agentName, phase string) (string, error) {
-	clock := r.execReadyClock
-	if clock.now == nil || clock.sleep == nil {
-		clock = realExecReadyClock()
-	}
 	cmdName := ""
 	if len(cmd) > 0 {
 		cmdName = cmd[0]
+	}
+	return r.execDialRetry(ctx, namespace, podName, cmdName, agentName, phase, func() (string, error) {
+		return r.execInPod(ctx, namespace, podName, cmd)
+	})
+}
+
+func (r *KubernetesRuntime) execInPodWithStdinDialRetry(ctx context.Context, namespace, podName string, cmd []string, stdin []byte, agentName, phase string) (string, error) {
+	cmdName := ""
+	if len(cmd) > 0 {
+		cmdName = cmd[0]
+	}
+	return r.execDialRetry(ctx, namespace, podName, cmdName, agentName, phase, func() (string, error) {
+		return r.execInPodWithStdin(ctx, namespace, podName, cmd, stdin)
+	})
+}
+
+func (r *KubernetesRuntime) execDialRetry(ctx context.Context, namespace, podName, cmdName, agentName, phase string, run func() (string, error)) (string, error) {
+	clock := r.execReadyClock
+	if clock.now == nil || clock.sleep == nil {
+		clock = realExecReadyClock()
 	}
 	logFields := func(extra ...any) []any {
 		base := []any{"phase", phase, "agent", agentName, "namespace", namespace, "pod", podName, "cmd", cmdName}
@@ -94,7 +110,7 @@ func (r *KubernetesRuntime) execInPodDialRetry(ctx context.Context, namespace, p
 	}
 	start := clock.now()
 	for attempt := 1; ; attempt++ {
-		out, err := r.execInPod(ctx, namespace, podName, cmd)
+		out, err := run()
 		if err == nil || !isExecDialTransientError(err) {
 			return out, err
 		}

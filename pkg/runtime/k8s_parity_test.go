@@ -357,8 +357,9 @@ func TestBuildPod_StartCmdWinsOverSecret(t *testing.T) {
 			t.Errorf("SCION_START_CMD has a secret-backed entry: %+v", ev)
 		}
 	}
-	if ev, ok := effectiveEnvEntry(entries, "SCION_START_CMD"); !ok || !strings.Contains(ev.Value, "tmux") {
-		t.Errorf("SCION_START_CMD = %q (present %v), want the runtime's tmux start command", ev.Value, ok)
+	wantPath := startCmdContainerPath(cfg.UnixUsername)
+	if ev, ok := effectiveEnvEntry(entries, "SCION_START_CMD"); !ok || ev.Value != wantPath {
+		t.Errorf("SCION_START_CMD = %q (present %v), want the runtime's start command path %q", ev.Value, ok, wantPath)
 	}
 }
 
@@ -378,8 +379,8 @@ func TestBuildPod_StartCmdWinsOverConfigEnv(t *testing.T) {
 		t.Fatalf("buildPod (no config env): %v", err)
 	}
 	want, ok := effectiveEnvEntry(agentEnvEntries(t, basePod), "SCION_START_CMD")
-	requirePremise(t, ok && strings.Contains(want.Value, "tmux"),
-		"buildPod without config env emits the runtime's tmux start command")
+	requirePremise(t, ok && want.Value == startCmdContainerPath(base.UnixUsername),
+		"buildPod without config env emits the runtime's start command file path")
 
 	for _, tc := range []struct {
 		name  string

@@ -31,27 +31,37 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 )
 
+// legacyFUSEStartCmdExecSuffix is the pre-hardening FUSE suffix where
+// SCION_START_CMD carried inline shell code rather than a script path.
+const legacyFUSEStartCmdExecSuffix = `exec sh -c "$SCION_START_CMD"`
+
 // resolveShellStartCmdArgs resolves a FUSE start wrapper's "$SCION_START_CMD"
 // reference (state.FUSEStartCmdExecSuffix) from PID 1's own environment before
 // sup.Run launches the child with WorkloadIsolation enabled (where all SCION_*
 // variables, including SCION_START_CMD, are stripped from the child
 // environment).
 //
-// Passing the value as positional argv ($1) via `exec sh -c "$1" sh <cmd>`
-// avoids shell-quoting issues, keeps supervisor.stripScionControlEnv's
-// empty-allowlist invariant intact across all env builders, works identically
-// with old and new runtime wrappers (no version skew), and leaves non-FUSE,
-// Kubernetes, and Cloud Run argv untouched.
+// Passing the value as positional argv ($1) via `exec sh "$1"` (or
+// `exec sh -c "$1"` for legacy wrappers) avoids shell-quoting issues, keeps
+// supervisor.stripScionControlEnv's empty-allowlist invariant intact across all
+// env builders, works identically with old and new runtime wrappers (no version
+// skew), and leaves non-FUSE, Kubernetes, and Cloud Run argv untouched.
 func resolveShellStartCmdArgs(childArgs []string, getenv func(string) string) []string {
 	if getenv == nil || len(childArgs) != 3 || childArgs[0] != "sh" || childArgs[1] != "-c" {
 		return childArgs
 	}
-	if !strings.HasSuffix(childArgs[2], state.FUSEStartCmdExecSuffix) {
+	switch {
+	case strings.HasSuffix(childArgs[2], state.FUSEStartCmdExecSuffix):
+		startCmdPath := getenv(state.StartCmdEnvVar)
+		rewritten := strings.TrimSuffix(childArgs[2], state.FUSEStartCmdExecSuffix) + `exec sh "$1"`
+		return []string{"sh", "-c", rewritten, "sh", startCmdPath}
+	case strings.HasSuffix(childArgs[2], legacyFUSEStartCmdExecSuffix):
+		startCmd := getenv(state.StartCmdEnvVar)
+		rewritten := strings.TrimSuffix(childArgs[2], legacyFUSEStartCmdExecSuffix) + `exec sh -c "$1"`
+		return []string{"sh", "-c", rewritten, "sh", startCmd}
+	default:
 		return childArgs
 	}
-	startCmd := getenv("SCION_START_CMD")
-	rewritten := strings.TrimSuffix(childArgs[2], state.FUSEStartCmdExecSuffix) + `exec sh -c "$1"`
-	return []string{"sh", "-c", rewritten, "sh", startCmd}
 }
 
 // hasUnresolvedScionEnvRef reports whether any element of args still contains

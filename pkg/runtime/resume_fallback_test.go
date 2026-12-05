@@ -303,11 +303,12 @@ func TestResumeFallback_RuntimeSelection(t *testing.T) {
 		if err != nil {
 			t.Fatalf("buildPod(nfs=%v): %v", nfs, err)
 		}
-		// The pod's command is a start gate; the harness line is in the
-		// SCION_START_CMD env var it runs.
-		start := podEnv(pod)["SCION_START_CMD"]
-		if start == "" {
+		if got := podEnv(pod)["SCION_START_CMD"]; got == "" {
 			t.Fatalf("buildPod(nfs=%v): no SCION_START_CMD", nfs)
+		}
+		start, err := k8sStartCommand(cfg)
+		if err != nil {
+			t.Fatalf("k8sStartCommand(nfs=%v): %v", nfs, err)
 		}
 		return start
 	}
