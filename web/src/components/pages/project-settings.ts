@@ -259,6 +259,50 @@ export function parseCountLimitInput(text: string): { value: number | null; erro
   return { value: null, error: 'Must be a whole number greater than 0, or Unlimited.' };
 }
 
+const LABEL_DEFAULT_BRANCH = 'scion.dev/default-branch';
+
+/**
+ * Client-side validation for scion.dev/default-branch mirroring pkg/gitref.ValidBranch.
+ * Empty/whitespace-only input is valid and clears the label back to the implicit "main" fallback.
+ */
+export function validateDefaultBranchInput(raw: string): string | null {
+  const name = raw.trim();
+  if (name === '') return null;
+  if (name.length > 200) {
+    return 'Branch name must be 200 characters or fewer.';
+  }
+  if (name.includes('..')) {
+    return "Branch name cannot contain '..'.";
+  }
+  if (name.includes('@{')) {
+    return "Branch name cannot contain '@{'.";
+  }
+  if (name.includes('//')) {
+    return "Branch name cannot contain '//'.";
+  }
+  if (!/^[A-Za-z0-9]/.test(name)) {
+    return 'Branch name must start with a letter or digit.';
+  }
+  if (/[^A-Za-z0-9._/-]/.test(name)) {
+    return "Branch name may only contain letters, digits, '.', '_', '/', and '-'.";
+  }
+  if (name.endsWith('/') || name.endsWith('.') || name.endsWith('.lock')) {
+    return "Branch name cannot end with '/', '.', or '.lock'.";
+  }
+  for (const part of name.split('/')) {
+    if (part.startsWith('.') || part.endsWith('.lock')) {
+      return "Path components cannot start with '.' or end with '.lock'.";
+    }
+  }
+  if (name === 'HEAD') {
+    return "'HEAD' is reserved and cannot be used as a branch name.";
+  }
+  if (/^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$/.test(name)) {
+    return 'A 40- or 64-character hex string is ambiguous with a commit hash.';
+  }
+  return null;
+}
+
 @customElement('scion-page-project-settings')
 export class ScionPageProjectSettings extends LitElement {
   /** Re-renders absolute times when the display timezone changes. */
@@ -310,6 +354,18 @@ export class ScionPageProjectSettings extends LitElement {
 
   @state()
   private settingsSuccess: string | null = null;
+
+  @state()
+  private defaultBranchInput = '';
+
+  @state()
+  private defaultBranchSaving = false;
+
+  @state()
+  private defaultBranchError: string | null = null;
+
+  @state()
+  private defaultBranchSuccess: string | null = null;
 
   @state()
   private settingsRevision: number | null = null;
@@ -911,6 +967,20 @@ export class ScionPageProjectSettings extends LitElement {
         color: var(--sl-color-danger-600, #dc2626);
       }
 
+      .default-branch-row {
+        display: flex;
+        align-items: flex-end;
+        gap: 0.5rem;
+      }
+
+      .default-branch-row sl-input {
+        flex: 1;
+      }
+
+      .config-field .field-help-success {
+        color: var(--scion-success-text);
+      }
+
       .config-actions {
         display: flex;
         align-items: center;
@@ -1259,6 +1329,9 @@ export class ScionPageProjectSettings extends LitElement {
       }
 
       this.project = (await response.json()) as Project;
+      this.defaultBranchInput = this.project.labels?.[LABEL_DEFAULT_BRANCH] ?? '';
+      this.defaultBranchError = null;
+      this.defaultBranchSuccess = null;
       dispatchPageTitle(this, 'Settings', this.project.name || this.projectId);
       // The template/harness-config import forms prefill their URL from the
       // project's git remote (passed as the gitRemote property).
@@ -3385,6 +3458,7 @@ export class ScionPageProjectSettings extends LitElement {
 
           <sl-tab-panel name="general">
             <div class="config-form">
+              ${this.renderDefaultBranchField()}
               <div
                 class="config-field ${this.isHubDefault('scion.io/default-template')
                   ? 'hub-inherited'
@@ -4416,6 +4490,123 @@ export class ScionPageProjectSettings extends LitElement {
       this.brokersError = err instanceof Error ? err.message : 'Failed to load brokers';
     } finally {
       this.brokersLoading = false;
+    }
+  }
+
+  private renderDefaultBranchField(): TemplateResult | typeof nothing {
+    if (!this.project?.gitRemote) return nothing;
+    const canUpdate = can(this.project._capabilities, 'update');
+    const stored = (this.project.labels?.[LABEL_DEFAULT_BRANCH] ?? '').trim();
+    const trimmed = this.defaultBranchInput.trim();
+    const clientError = validateDefaultBranchInput(this.defaultBranchInput);
+    const unchanged = trimmed === stored;
+
+    return html`
+      <div class="config-field default-branch-field" data-testid="default-branch-field">
+        <div class="default-branch-row">
+          <sl-input
+            label="Default Branch"
+            placeholder="main"
+            .value=${this.defaultBranchInput}
+            ?disabled=${!canUpdate || this.defaultBranchSaving}
+            clearable
+            @sl-input=${(e: Event): void => {
+              this.defaultBranchInput = (e.target as HTMLInputElement).value;
+              this.defaultBranchError = null;
+              this.defaultBranchSuccess = null;
+            }}
+            @sl-clear=${(): void => {
+              this.defaultBranchInput = '';
+              this.defaultBranchError = null;
+              this.defaultBranchSuccess = null;
+            }}
+            @keydown=${(e: KeyboardEvent): void => {
+              if (
+                e.key === 'Enter' &&
+                canUpdate &&
+                !this.defaultBranchSaving &&
+                !unchanged &&
+                clientError === null
+              ) {
+                e.preventDefault();
+                void this.handleSaveDefaultBranch();
+              }
+            }}
+          ></sl-input>
+          ${canUpdate
+            ? html`
+                <sl-button
+                  variant="primary"
+                  size="small"
+                  ?loading=${this.defaultBranchSaving}
+                  ?disabled=${this.defaultBranchSaving || unchanged || clientError !== null}
+                  @click=${(): void => {
+                    void this.handleSaveDefaultBranch();
+                  }}
+                >
+                  Save
+                </sl-button>
+              `
+            : nothing}
+        </div>
+        ${clientError
+          ? html`<span class="field-help field-help-error" role="alert">${clientError}</span>`
+          : this.defaultBranchError
+            ? html`<span class="field-help field-help-error" role="alert"
+                >${this.defaultBranchError}</span
+              >`
+            : this.defaultBranchSuccess
+              ? html`<span class="field-help field-help-success" role="status"
+                  >${this.defaultBranchSuccess}</span
+                >`
+              : html`<span class="field-help"
+                  >Branch cloned for new agents (defaults to <code>main</code> when empty). Existing
+                  agents and an already-cloned shared workspace keep their current branch.</span
+                >`}
+      </div>
+    `;
+  }
+
+  private async handleSaveDefaultBranch(): Promise<void> {
+    if (!this.project?.gitRemote) return;
+    const clientError = validateDefaultBranchInput(this.defaultBranchInput);
+    if (clientError) {
+      this.defaultBranchError = clientError;
+      return;
+    }
+
+    const trimmed = this.defaultBranchInput.trim();
+    this.defaultBranchSaving = true;
+    this.defaultBranchError = null;
+    this.defaultBranchSuccess = null;
+
+    try {
+      const response = await apiFetch(`/api/v1/projects/${this.projectId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          labels: {
+            [LABEL_DEFAULT_BRANCH]: trimmed || null,
+          },
+        }),
+      });
+      if (!response.ok) {
+        throw new Error(await extractApiError(response, 'Failed to update default branch'));
+      }
+      const updated = (await response.json()) as Project;
+      // Prefer _capabilities from the PATCH response when present; fall back to current
+      // project capabilities when the response omits them.
+      const caps = updated._capabilities ?? this.project?._capabilities;
+      this.project = caps ? { ...updated, _capabilities: caps } : updated;
+      this.defaultBranchInput = this.project.labels?.[LABEL_DEFAULT_BRANCH] ?? '';
+      this.defaultBranchSuccess = trimmed
+        ? `Default branch saved (${trimmed}).`
+        : 'Default branch cleared (defaults to main).';
+    } catch (err) {
+      this.defaultBranchError =
+        err instanceof Error ? err.message : 'Failed to update default branch';
+    } finally {
+      this.defaultBranchSaving = false;
     }
   }
 

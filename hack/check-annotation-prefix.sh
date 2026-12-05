@@ -116,6 +116,11 @@ allowed_paths=(
   # Project clone: skips scion.io/* system labels during project cloning.
   "^pkg/hub/project_clone.go$"
 
+  # Project PATCH labels (ptone/scion#1531): protects server-owned scion.io/*
+  # system labels from being added, modified, or deleted via project PATCH.
+  # Introduces no new scion.io/ keys.
+  "^pkg/hub/project_labels_patch.go$"
+
   # Harness config handlers: checks scion.io/plugin label on brokers.
   "^pkg/hub/harness_config_handlers.go$"
 

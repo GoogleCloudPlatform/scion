@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/gitref"
 	"github.com/Masterminds/semver/v3"
 	"gopkg.in/yaml.v3"
 )
@@ -444,6 +445,12 @@ func validateManifest(m *Manifest, l Limits) error {
 			default:
 				return newError(ErrCodeInvalidBundle, ManifestFilename,
 					fmt.Sprintf("project.workspace.mode %q is invalid", m.Project.Workspace.Mode), nil)
+			}
+			if branch := strings.TrimSpace(m.Project.Workspace.DefaultBranch); branch != "" {
+				if err := gitref.ValidBranch(branch); err != nil {
+					return newError(ErrCodeInvalidBundle, ManifestFilename,
+						"project.workspace.defaultBranch is invalid: "+err.Error(), nil)
+				}
 			}
 		}
 		if len(m.Project.SharedDirs) > 0 {

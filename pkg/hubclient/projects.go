@@ -263,12 +263,17 @@ type CreateProjectRequest struct {
 }
 
 // UpdateProjectRequest is the request for updating a project.
+//
+// Labels uses RFC 7396 merge semantics: omitted keys keep their stored values,
+// non-nil string pointers set or replace the key, and nil values (JSON null)
+// delete the key. An empty or whitespace-only string also clears
+// scion.dev/default-branch back to the implicit "main" fallback.
 type UpdateProjectRequest struct {
-	Name                   string            `json:"name,omitempty"`
-	Slug                   string            `json:"slug,omitempty"`
-	Labels                 map[string]string `json:"labels,omitempty"`
-	Annotations            map[string]string `json:"annotations,omitempty"`
-	DefaultRuntimeBrokerID string            `json:"defaultRuntimeBrokerId,omitempty"`
+	Name                   string             `json:"name,omitempty"`
+	Slug                   string             `json:"slug,omitempty"`
+	Labels                 map[string]*string `json:"labels,omitempty"`
+	Annotations            map[string]string  `json:"annotations,omitempty"`
+	DefaultRuntimeBrokerID string             `json:"defaultRuntimeBrokerId,omitempty"`
 }
 
 // ListProvidersResponse is the response from listing project providers.

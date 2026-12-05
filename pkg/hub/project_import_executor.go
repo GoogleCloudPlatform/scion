@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/gitref"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/projecttransfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
@@ -118,6 +119,10 @@ func (s *Server) executeProjectImport(
 				defaultBranch := strings.TrimSpace(ws.DefaultBranch)
 				if defaultBranch == "" {
 					defaultBranch = "main"
+				} else if err := gitref.ValidBranch(defaultBranch); err != nil {
+					vErr := defaultBranchValidationError(err)
+					ValidationError(w, vErr.message, vErr.details)
+					return
 				}
 				labels[store.LabelDefaultBranch] = defaultBranch
 			}
