@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/projecttransfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/labels"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
@@ -651,65 +652,41 @@ func TestUpdateProject_ConcurrentLabelPatches_Postgres(t *testing.T) {
 	runConcurrentLabelPatchTest(t, srv, s)
 }
 
-// projectPatchLockRecorderStore records the order of project row operations
-// inside updateProject's WithTx callback so tests can verify deterministically
-// that LockProjectForMembership precedes GetProject and UpdateProject.
-type projectPatchLockRecorderStore struct {
-	store.Store
-	fault *storeFaultSwitch
-	mu    *sync.Mutex
-	inTx  bool
-	ops   *[]string
-}
-
-func (r *projectPatchLockRecorderStore) record(op string) {
-	if !r.inTx || !r.fault.Active() {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	*r.ops = append(*r.ops, op)
-}
-
-func (r *projectPatchLockRecorderStore) WithTx(ctx context.Context, fn func(tx store.Store) error) error {
-	return r.Store.WithTx(ctx, func(tx store.Store) error {
-		return fn(&projectPatchLockRecorderStore{
-			Store: tx,
-			fault: r.fault,
-			mu:    r.mu,
-			inTx:  true,
-			ops:   r.ops,
-		})
-	})
-}
-
-func (r *projectPatchLockRecorderStore) LockProjectForMembership(ctx context.Context, projectID string) error {
-	r.record("LockProjectForMembership:" + projectID)
-	return r.Store.LockProjectForMembership(ctx, projectID)
-}
-
-func (r *projectPatchLockRecorderStore) GetProject(ctx context.Context, id string) (*store.Project, error) {
-	r.record("GetProject:" + id)
-	return r.Store.GetProject(ctx, id)
-}
-
-func (r *projectPatchLockRecorderStore) UpdateProject(ctx context.Context, p *store.Project) error {
-	r.record("UpdateProject:" + p.ID)
-	return r.Store.UpdateProject(ctx, p)
-}
-
 func TestUpdateProject_AcquiresRowLockBeforeRead(t *testing.T) {
 	srv, s := testServer(t)
 	var (
 		mu  sync.Mutex
 		ops []string
 	)
-	_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *projectPatchLockRecorderStore {
-		return &projectPatchLockRecorderStore{
+	record := func(op string) {
+		mu.Lock()
+		defer mu.Unlock()
+		ops = append(ops, op)
+	}
+	_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
 			Store: inner,
-			fault: f,
-			mu:    &mu,
-			ops:   &ops,
+			Fault: f,
+			OnWithTx: func(ctx context.Context, fn func(tx store.Store) error) error {
+				return inner.WithTx(ctx, func(tx store.Store) error {
+					return fn(&hubstorefakes.HookStore{
+						Store: tx,
+						Fault: f,
+						OnLockProjectForMembership: func(ctx context.Context, projectID string) error {
+							record("LockProjectForMembership:" + projectID)
+							return tx.LockProjectForMembership(ctx, projectID)
+						},
+						OnGetProject: func(ctx context.Context, id string) (*store.Project, error) {
+							record("GetProject:" + id)
+							return tx.GetProject(ctx, id)
+						},
+						OnUpdateProject: func(ctx context.Context, p *store.Project) error {
+							record("UpdateProject:" + p.ID)
+							return tx.UpdateProject(ctx, p)
+						},
+					})
+				})
+			},
 		}
 	})
 

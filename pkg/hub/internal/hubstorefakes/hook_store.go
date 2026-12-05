@@ -154,6 +154,7 @@ type HookStore struct {
 	OnListUsers                                        func(ctx context.Context, filter store.UserFilter, opts store.ListOptions) (*store.ListResult[store.User], error)
 	OnListWaitingFiresForTarget                        func(ctx context.Context, targetID string, limit int) ([]string, error)
 	OnLockAgentDelegationGrant                         func(ctx context.Context, id string) (*store.AgentDelegationGrant, error)
+	OnLockProjectForMembership                         func(ctx context.Context, projectID string) error
 	OnLockUserRow                                      func(ctx context.Context, id string, exclusive bool) error
 	OnMigrate                                          func(ctx context.Context) error
 	OnPing                                             func(ctx context.Context) error
@@ -175,6 +176,7 @@ type HookStore struct {
 	OnFinishMaintenanceOperation                       func(ctx context.Context, op *store.MaintenanceOperation, ownerInstanceID string) error
 	OnUpdateNotificationState                          func(ctx context.Context, id, message, resourceID string, acknowledged bool) error
 	OnUpdateNotificationStateIfAcknowledged            func(ctx context.Context, id, message, resourceID string, observedAcknowledged bool) error
+	OnUpdateProject                                    func(ctx context.Context, project *store.Project) error
 	OnUpdateRuntimeBroker                              func(ctx context.Context, broker *store.RuntimeBroker) error
 	OnUpdateTrigger                                    func(ctx context.Context, trigger *store.Trigger, fields store.TriggerFieldMask, prevRevision int, prevRevisionKnown bool, attribution *store.InitiatorAttribution) error
 	OnUpdateUser                                       func(ctx context.Context, user *store.User) error
@@ -842,6 +844,13 @@ func (h *HookStore) LockAgentDelegationGrant(ctx context.Context, id string) (*s
 	return h.Store.LockAgentDelegationGrant(ctx, id)
 }
 
+func (h *HookStore) LockProjectForMembership(ctx context.Context, projectID string) error {
+	if h.OnLockProjectForMembership != nil && h.Fault.Active() {
+		return h.OnLockProjectForMembership(ctx, projectID)
+	}
+	return h.Store.LockProjectForMembership(ctx, projectID)
+}
+
 func (h *HookStore) LockUserRow(ctx context.Context, id string, exclusive bool) error {
 	if h.OnLockUserRow != nil && h.Fault.Active() {
 		return h.OnLockUserRow(ctx, id, exclusive)
@@ -945,6 +954,13 @@ func (h *HookStore) UpdateNotificationStateIfAcknowledged(ctx context.Context, i
 		return h.OnUpdateNotificationStateIfAcknowledged(ctx, id, message, resourceID, observedAcknowledged)
 	}
 	return h.Store.UpdateNotificationStateIfAcknowledged(ctx, id, message, resourceID, observedAcknowledged)
+}
+
+func (h *HookStore) UpdateProject(ctx context.Context, project *store.Project) error {
+	if h.OnUpdateProject != nil && h.Fault.Active() {
+		return h.OnUpdateProject(ctx, project)
+	}
+	return h.Store.UpdateProject(ctx, project)
 }
 
 func (h *HookStore) UpdateRuntimeBroker(ctx context.Context, broker *store.RuntimeBroker) error {
