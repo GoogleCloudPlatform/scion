@@ -377,17 +377,8 @@ func TestWorkspaceMigration_EntryPoint_CommandRunWake(t *testing.T) {
 			return nil
 		},
 	}
-	var wrap *entryPointMigrationHooks
-	var rawStore store.Store
-	var fault *storeFaultSwitch
-	fx = newCmdRunP2Fixture(t, disp, func(s *Server) {
-		_, fault = installStoreFault(t, s, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
-			rawStore = inner
-			wrap = newEntryPointMigrationHooks(inner, f)
-			return wrap.hook
-		})
-	})
-	require.NotNil(t, wrap)
+	fx = newCmdRunP2Fixture(t, disp, nil)
+	rawStore := fx.store
 
 	// Give the suspended exec agent a pre-migration AppliedConfig.
 	ag, err := rawStore.GetAgent(context.Background(), fx.agent.ID)
@@ -400,12 +391,16 @@ func TestWorkspaceMigration_EntryPoint_CommandRunWake(t *testing.T) {
 	require.NoError(t, rawStore.UpdateAgent(context.Background(), ag))
 
 	reqRow := fx.createPendingRequest(t, "wake-mig", "echo ok")
-	wrap.onGetAgent = func(_ context.Context, id string) {
-		if id == ag.ID {
-			commitTestWorkspaceMigration(t, rawStore, ag.ProjectID)
+	origHook := commandRunExecHook
+	t.Cleanup(func() { commandRunExecHook = origHook })
+	var migOnce sync.Once
+	commandRunExecHook = func(stage, _ string) {
+		if stage == commandRunStageWaking {
+			migOnce.Do(func() {
+				commitTestWorkspaceMigration(t, rawStore, ag.ProjectID)
+			})
 		}
 	}
-	fault.Arm()
 
 	rec := fx.postApprove(t, fx.owner, reqRow, "wake-mig-idem")
 	require.Equalf(t, http.StatusAccepted, rec.Code, "body=%s", rec.Body.String())
