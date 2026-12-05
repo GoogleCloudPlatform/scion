@@ -18,10 +18,8 @@ import (
 	"bytes"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging/loglevel"
 )
@@ -74,8 +72,7 @@ func TestDebugf_SilentByDefault(t *testing.T) {
 	debugOff(t)
 	warnings := captureWarnings(t)
 
-	// An empty project path only produces a debug line.
-	out := captureStderr(t, func() { UpdateLastSyncedAt("", time.Now()) })
+	out := captureStderr(t, func() { debugf("sample debug message") })
 
 	if out != "" {
 		t.Errorf("expected no stderr output with debug off, got %q", out)
@@ -88,7 +85,7 @@ func TestDebugf_SilentByDefault(t *testing.T) {
 func TestDebugf_ShownWithDebugOn(t *testing.T) {
 	setLogLevel(t, "info,hubsync=debug")
 
-	out := captureStderr(t, func() { UpdateLastSyncedAt("", time.Now()) })
+	out := captureStderr(t, func() { debugf("sample debug message") })
 
 	if !strings.HasPrefix(out, "[hubsync] ") {
 		t.Errorf("expected a [hubsync] debug line with debug on, got %q", out)
@@ -99,18 +96,11 @@ func TestBestEffortFailure_PrintsWarningWithDebugOff(t *testing.T) {
 	debugOff(t)
 	warnings := captureWarnings(t)
 
-	// A regular file where the project directory should be makes the
-	// state.yaml save fail.
-	projectPath := filepath.Join(t.TempDir(), "not-a-dir")
-	if err := os.WriteFile(projectPath, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	stderr := captureStderr(t, func() { UpdateLastSyncedAt(projectPath, time.Now()) })
+	stderr := captureStderr(t, func() { warnf("best-effort failure: %s", "boom") })
 
 	got := warnings.String()
-	if !strings.Contains(got, "Warning: failed to save lastSyncedAt to state.yaml: ") {
-		t.Errorf("expected a save-failure warning, got %q", got)
+	if !strings.Contains(got, "Warning: best-effort failure: boom") {
+		t.Errorf("expected a warning, got %q", got)
 	}
 	if strings.Contains(stderr, "[hubsync]") {
 		t.Errorf("expected no [hubsync] debug lines with debug off, got %q", stderr)

@@ -118,21 +118,6 @@ func runSettingsHelper(mode string) int {
 			}
 		}
 		return 0
-	case "state":
-		// Adds n synced agents to state.yaml through UpdateProjectState.
-		prefix := os.Getenv("SCION_TEST_SETTINGS_KEY")
-		n, _ := strconv.Atoi(os.Getenv("SCION_TEST_SETTINGS_N"))
-		for i := 1; i <= n; i++ {
-			err := UpdateProjectState(dir, func(st *ProjectState, _ error) error {
-				st.SyncedAgents = append(st.SyncedAgents, fmt.Sprintf("%s-%d", prefix, i))
-				return nil
-			})
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "UpdateProjectState: %v\n", err)
-				return 2
-			}
-		}
-		return 0
 	case "hubid":
 		// Persists the hub id in SCION_TEST_SETTINGS_KEY to <dir>/hub_id
 		// and prints the id persistHubIDOnce returns. With
@@ -776,59 +761,6 @@ func TestSettingsLock_MultiProcessLoadModifySaveKeepsAll(t *testing.T) {
 				t.Errorf("shared dir %s lost", name)
 			}
 		}
-	}
-}
-
-// Concurrent state.yaml updates in separate processes (hub sync) keep every
-// process's change.
-func TestUpdateProjectState_MultiProcessKeepsAll(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "proj")
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	prefixes := []string{"a", "b", "c"}
-	const n = 15
-	runHelpers(t, "state", dir, prefixes, n)
-	st, err := LoadProjectState(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(st.SyncedAgents) != len(prefixes)*n {
-		t.Errorf("synced agents = %d, want %d: %v", len(st.SyncedAgents), len(prefixes)*n, st.SyncedAgents)
-	}
-}
-
-// UpdateProjectState: ErrSkipSave writes nothing; an unreadable state.yaml
-// reaches modify as loadErr with an empty state.
-func TestUpdateProjectState_SkipAndLoadError(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "proj")
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	statePath := filepath.Join(dir, "state.yaml")
-	if err := UpdateProjectState(dir, func(*ProjectState, error) error { return ErrSkipSave }); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
-		t.Errorf("state.yaml written despite ErrSkipSave: %v", err)
-	}
-	if err := os.WriteFile(statePath, []byte("synced_agents: [unclosed\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	var sawErr error
-	err := UpdateProjectState(dir, func(st *ProjectState, loadErr error) error {
-		sawErr = loadErr
-		if len(st.SyncedAgents) != 0 {
-			t.Errorf("state not empty on a load error: %+v", st)
-		}
-		st.LastSyncedAt = "now"
-		return nil
-	})
-	if err != nil || sawErr == nil {
-		t.Fatalf("err = %v, loadErr = %v", err, sawErr)
-	}
-	if st, err := LoadProjectState(dir); err != nil || st.LastSyncedAt != "now" {
-		t.Errorf("state after replace = %+v, %v", st, err)
 	}
 }
 

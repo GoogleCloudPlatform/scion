@@ -3039,13 +3039,10 @@ func TestDiscoverProjects_FindsProjectMigratedFromGroves(t *testing.T) {
 
 	MigrateLegacyGlobalLayout(filepath.Join(home, ".scion"), NewSlogReporter())
 
-	got, workspacePath, err := readWorkspaceMarkerForSlug(slug)
-	if err != nil {
-		t.Fatalf("readWorkspaceMarkerForSlug(%q) after migration: %v", slug, err)
-	}
 	wantWorkspace := filepath.Join(home, ".scion", "projects", slug)
-	if workspacePath != wantWorkspace {
-		t.Errorf("workspacePath = %q, want %q", workspacePath, wantWorkspace)
+	got, err := ReadProjectMarker(filepath.Join(wantWorkspace, DotScion))
+	if err != nil {
+		t.Fatalf("ReadProjectMarker(%q) after migration: %v", filepath.Join(wantWorkspace, DotScion), err)
 	}
 	if got.ProjectID != marker.ProjectID {
 		t.Errorf("ProjectID = %q, want %q", got.ProjectID, marker.ProjectID)
@@ -3194,16 +3191,6 @@ func TestLoadModifySaveVersionedSettings_MigratesUnderHeldLock(t *testing.T) {
 		require.NoError(t, err)
 		assertMigratedOnce(t, dir)
 	})
-}
-
-// setProjectTypeGit holds the settings lock for its edit, so the key
-// migration it runs writes under that lock.
-func TestSetProjectTypeGit_MigratesUnderHeldLock(t *testing.T) {
-	dir := writeLegacyHubKeySettings(t)
-	err := runWithin(t, 5*time.Second, func() error { return setProjectTypeGit(dir) })
-	require.NoError(t, err)
-	got := assertMigratedOnce(t, dir)
-	assert.Contains(t, got, "project_type: git")
 }
 
 // --- config unset (ptone/scion#3919) and the key migration. ---

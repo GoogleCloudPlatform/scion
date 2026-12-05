@@ -89,7 +89,7 @@ var projectHubLinkSettings = func(projectDir string) projectHubLink {
 			if err != nil || vs == nil {
 				continue
 			}
-			if vs.ProjectType == string(ProjectTypeShadow) {
+			if vs.ProjectType == "shadow" {
 				shadow = true
 			}
 			if vs.Hub == nil {

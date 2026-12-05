@@ -26,7 +26,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
-	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -150,7 +149,6 @@ func setupMultiDelete(t *testing.T, limit int, release func(h *multiDeleteHub, n
 	dirs := map[string]string{}
 	for _, n := range names {
 		dirs[n] = createAgentDir(t, projectDir, n)
-		hubsync.AddSyncedAgent(projectDir, n)
 	}
 	hub := &multiDeleteHub{projectID: "project-multi", dirs: dirs, release: release, polls: map[string]int{}, deletes: map[string]int{}, released: map[string]bool{}}
 	srv := httptest.NewServer(http.HandlerFunc(hub.serve))

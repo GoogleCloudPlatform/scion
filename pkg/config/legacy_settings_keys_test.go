@@ -150,20 +150,10 @@ var legacyKeyChecks = map[string]legacyKeyCheck{
 	"hub.brokerId":       convertedTo("broker-123", "server", "broker", "broker_id"),
 	"hub.brokerNickname": convertedTo("broker-nick", "server", "broker", "broker_nickname"),
 	"hub.brokerToken":    convertedTo("broker-token", "server", "broker", "broker_token"),
-	"hub.lastSyncedAt": func(t *testing.T, _, m map[string]interface{}, dir string) {
-		t.Helper()
-		absent("hub", "lastSyncedAt")(t, nil, m, "")
-		state, err := LoadProjectState(dir)
-		if err != nil {
-			t.Fatalf("LoadProjectState: %v", err)
-		}
-		if state.LastSyncedAt != "2026-01-01T00:00:00Z" {
-			t.Errorf("state.yaml last_synced_at = %q, want it moved from hub.lastSyncedAt", state.LastSyncedAt)
-		}
-	},
-	"hub.transport": keptUnchanged("hub", "transport"),
-	"cli.autohelp":  convertedTo(true, "cli", "autohelp"),
-	"cli.mode":      keptUnchanged("cli", "mode"),
+	"hub.lastSyncedAt":   absent("hub", "lastSyncedAt"),
+	"hub.transport":      keptUnchanged("hub", "transport"),
+	"cli.autohelp":       convertedTo(true, "cli", "autohelp"),
+	"cli.mode":           keptUnchanged("cli", "mode"),
 }
 
 // yamlTagNames returns the yaml tag names of the fields of struct type typ.

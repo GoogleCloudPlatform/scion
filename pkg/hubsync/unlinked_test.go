@@ -365,7 +365,7 @@ func TestFinishAutoLink_RecordsLink(t *testing.T) {
 	if linked := ProjectLinkedSetting(projectDir, false); linked != nil {
 		t.Fatalf("registerProject wrote hub.linked = %v; finishAutoLink records it", *linked)
 	}
-	finishAutoLink(hubCtx, true)
+	finishAutoLink(hubCtx)
 	linked := ProjectLinkedSetting(projectDir, false)
 	if linked == nil || !*linked {
 		t.Fatalf("hub.linked = %v, want true", linked)
@@ -383,7 +383,7 @@ func TestFinishAutoLink_LinkWriteFailureWarns(t *testing.T) {
 	if err := os.MkdirAll(projectDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_, warn := captureImportOutput(t)
+	warn := captureWarnings(t)
 	hubCtx := registerTestHubCtx(t, projectDir, "register-fail-id")
 	// A read-only project directory makes the settings write fail.
 	if err := os.Chmod(projectDir, 0o555); err != nil {
@@ -391,7 +391,7 @@ func TestFinishAutoLink_LinkWriteFailureWarns(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(projectDir, 0o755) })
 
-	finishAutoLink(hubCtx, true)
+	finishAutoLink(hubCtx)
 	if !strings.Contains(warn.String(), "failed to record the hub link") {
 		t.Errorf("missing warning; output:\n%s", warn.String())
 	}

@@ -198,23 +198,3 @@ func TestWritesOnReadDisabled_LayoutOnceNotUsedUp(t *testing.T) {
 	MigrateLegacyGlobalLayoutOnce(home, r)
 	assert.NotEmpty(t, r.migrated, "the Once was used up while the switch was on")
 }
-
-func TestWritesOnReadDisabled_NoGitWorkspaceHeal(t *testing.T) {
-	writesonread.IsolateForTest(t)
-	f := newGitEvidenceFixture(t, "schema_version: \"1\"\n", 0)
-	healedGitWorkspaces.Delete(f.inRepo)
-	t.Cleanup(func() { healedGitWorkspaces.Delete(f.inRepo) })
-	t.Chdir(f.repo)
-	home := os.Getenv("HOME")
-	before := treeSnapshot(t, home)
-	writesonread.Set()
-
-	root, ok := FindProjectRoot()
-	require.True(t, ok)
-	assert.Equal(t, f.inRepo, root)
-
-	assert.Equal(t, before, treeSnapshot(t, home),
-		"with the no-write switch on, the project config must not be healed")
-	_, healed := healedGitWorkspaces.Load(f.inRepo)
-	assert.False(t, healed, "the heal is skipped, not recorded as done")
-}
