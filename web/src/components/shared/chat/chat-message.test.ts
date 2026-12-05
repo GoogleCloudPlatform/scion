@@ -2674,10 +2674,14 @@ describe('scion-chat-message reactions (ptone/scion#10495)', () => {
       otherMsg.messageId = 'msg-other';
       otherMsg.fromAgent = true;
       otherMsg.canReact = true;
+      otherMsg.reactions = sampleReactions;
       hostShadow.appendChild(otherMsg);
       await otherMsg.updateComplete;
 
-      otherMsg.shadowRoot!.querySelector<HTMLButtonElement>('.msg-react-btn')!.click();
+      // Agent/left-aligned bubbles omit the inline toolbar button (ptone/scion#10932)
+      // and open the chip picker via the trailing add-chip with top-start placement.
+      expect(otherMsg.shadowRoot!.querySelector('.msg-react-btn')).toBeNull();
+      otherMsg.shadowRoot!.querySelector<HTMLButtonElement>('.reaction-add-chip')!.click();
       await otherMsg.updateComplete;
       const otherPopup = otherMsg.shadowRoot!.querySelector('sl-popup') as HTMLElement & {
         flipBoundary?: Element;
@@ -2887,5 +2891,59 @@ describe('scion-chat-message reactions (ptone/scion#10495)', () => {
     expect(el.shadowRoot!.querySelector('.reactions')).toBeNull();
     const toolbarBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.msg-react-btn')!;
     expect(el.shadowRoot!.activeElement).toBe(toolbarBtn);
+  });
+
+  it('omits inline react button on agent bubbles, centers avatar on name, and floats actions to reclaim right padding (ptone/scion#10932)', async () => {
+    window.__SCION_FEATURES__ = { 'web.chat_reactions': true };
+    const el = await mount('Agent reply with enough text to wrap around the three-dot menu.');
+    el.messageId = 'msg-agent-1';
+    el.fromAgent = true;
+    el.showHeader = true;
+    el.senderName = 'cl-dev';
+    el.canReact = true;
+    el.actionsEnabled = true;
+    el.reactions = sampleReactions;
+    await el.updateComplete;
+
+    // Part 1: no inline emoji button on agent bubble, but reaction chips + trailing add chip still render.
+    expect(el.shadowRoot!.querySelector('.msg-react-btn')).toBeNull();
+    expect(el.shadowRoot!.querySelector('.reactions')).not.toBeNull();
+    expect(el.shadowRoot!.querySelector('.reaction-add-chip')).not.toBeNull();
+
+    // Part 1: actions button is rendered before body inside .bubble-content so float: right wraps text.
+    const bubbleContent = el.shadowRoot!.querySelector<HTMLElement>('.bubble-content')!;
+    expect(bubbleContent.classList.contains('has-actions')).toBe(true);
+    expect(bubbleContent.classList.contains('has-react')).toBe(false);
+    expect(bubbleContent.firstElementChild?.classList.contains('msg-actions')).toBe(true);
+
+    // Part 2 (Option A): avatar and bubble-header sit inside .agent-header-row above .bubble.
+    const wrapper = el.shadowRoot!.querySelector<HTMLElement>('.message-wrapper')!;
+    const headerRow = wrapper.querySelector<HTMLElement>('.agent-header-row');
+    expect(headerRow).not.toBeNull();
+    expect(headerRow!.querySelector('.avatar')).not.toBeNull();
+    expect(headerRow!.querySelector('.bubble-header .sender-name')?.textContent).toBe('cl-dev');
+    expect(headerRow!.nextElementSibling?.classList.contains('bubble')).toBe(true);
+
+    // Grouped agent message: no header row and no .avatar-spacer gutter.
+    el.showHeader = false;
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('.agent-header-row')).toBeNull();
+    expect(el.shadowRoot!.querySelector('.avatar')).toBeNull();
+    expect(el.shadowRoot!.querySelector('.avatar-spacer')).toBeNull();
+
+    // CSS contracts for Option A + right-edge text wrap.
+    const ctor = customElements.get('scion-chat-message') as typeof ScionChatMessage;
+    const styles = ctor.styles;
+    const css = Array.isArray(styles)
+      ? styles.map((s) => s.cssText).join('\n')
+      : (styles?.cssText ?? '');
+    expect(css).toMatch(/\.message-wrapper\.from-agent\s*\{[^}]*flex-direction:\s*column/);
+    expect(css).toMatch(/\.agent-header-row\s*\{[^}]*align-items:\s*center/);
+    expect(css).toMatch(
+      /\.from-agent\s+\.bubble-content\.has-actions:not\(\.no-wrap-actions\)\s*\{[^}]*padding-right:\s*0\.75rem/
+    );
+    expect(css).toMatch(
+      /\.from-agent\s+\.bubble-content\.has-actions:not\(\.no-wrap-actions\)\s*>\s*\.msg-actions\s*\{[^}]*float:\s*right/
+    );
   });
 });

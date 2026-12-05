@@ -177,4 +177,66 @@ describe('shared popup menu', () => {
     render(renderMenu([], { label: 'x', focus: new MenuFocus(), close: () => {} }), host);
     expect(host.querySelector('[role="menu"]')).toBeNull();
   });
+
+  it('navigates the 4x3 quick-reaction grid at the bottom with arrows and activates via Enter', () => {
+    const host = document.createElement('div');
+    const opener = document.createElement('button');
+    document.body.append(opener, host);
+    opener.focus();
+
+    const focus = new MenuFocus();
+    const reacted: string[] = [];
+    let closed = false;
+    const reactions = ['👍', '👎', '❤️', '🎉', '😄', '😕', '👀', '✅', '❌', '🚀', '🙏', '🛑'].map(
+      (emoji, i) => ({ emoji, name: `e${i}`, mine: i === 0 })
+    );
+    const actions: MenuAction[] = [
+      { id: 'copy', label: 'Copy', run: () => {} },
+      { id: 'reply', label: 'Reply', run: () => {} },
+    ];
+
+    focus.opened();
+    render(
+      renderMenu(actions, {
+        label: 'Message actions',
+        focus,
+        close: () => {
+          closed = true;
+        },
+        quickReactions: reactions,
+        onReact: (emoji) => reacted.push(emoji),
+      }),
+      host
+    );
+    const menu = host.querySelector<HTMLElement>('[role="menu"]')!;
+    focus.afterRender(menu);
+
+    const reactBtns = [...menu.querySelectorAll<HTMLElement>('.context-menu-react-btn')];
+    expect(reactBtns).toHaveLength(12);
+
+    // ArrowDown past Reply enters the first cell of the 4x3 grid.
+    key(menu, 'ArrowDown'); // Reply
+    key(menu, 'ArrowDown'); // 👍 (index 0)
+    expect(document.activeElement).toBe(reactBtns[0]);
+
+    // ArrowRight moves horizontally across row 1; ArrowDown drops one row (+4).
+    key(menu, 'ArrowRight'); // 👎 (index 1)
+    expect(document.activeElement).toBe(reactBtns[1]);
+    key(menu, 'ArrowDown'); // 😕 (index 5)
+    expect(document.activeElement).toBe(reactBtns[5]);
+    key(menu, 'ArrowLeft'); // 😄 (index 4)
+    expect(document.activeElement).toBe(reactBtns[4]);
+
+    // ArrowUp from row 2 returns to row 1 (index 0); ArrowUp again returns to Reply.
+    key(menu, 'ArrowUp');
+    expect(document.activeElement).toBe(reactBtns[0]);
+    key(menu, 'ArrowUp');
+    expect(document.activeElement?.textContent?.trim()).toBe('Reply');
+
+    // Enter on a reaction button triggers onReact and closes the menu.
+    key(menu, 'ArrowDown'); // 👍 (index 0)
+    key(menu, 'Enter');
+    expect(reacted).toEqual(['👍']);
+    expect(closed).toBe(true);
+  });
 });

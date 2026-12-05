@@ -1747,6 +1747,29 @@ export class ScionChatMessage extends LitElement {
       flex-direction: row-reverse;
     }
 
+    .message-wrapper.from-agent {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0.25rem;
+    }
+
+    .agent-header-row {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .agent-header-row .avatar {
+      margin-top: 0;
+    }
+
+    .agent-header-row .bubble-header {
+      margin-bottom: 0;
+      flex-wrap: wrap;
+    }
+
     .message-wrapper.grouped {
       padding-top: 0;
     }
@@ -1765,11 +1788,6 @@ export class ScionChatMessage extends LitElement {
       flex-shrink: 0;
       text-transform: uppercase;
       margin-top: 0.125rem;
-    }
-
-    .avatar-spacer {
-      width: 2rem;
-      flex-shrink: 0;
     }
 
     /* Bubble */
@@ -2862,6 +2880,27 @@ export class ScionChatMessage extends LitElement {
       padding-right: 2rem;
     }
 
+    /* Agent bubbles float the three-dot menu into the top-right corner so text
+       wraps around it on the first 1-2 lines and then runs to the right edge. */
+    .from-agent .bubble-content.has-actions:not(.no-wrap-actions) {
+      padding-right: 0.75rem;
+    }
+
+    .from-agent .bubble-content.has-actions:not(.no-wrap-actions) > .msg-actions {
+      position: relative;
+      top: auto;
+      right: auto;
+      float: right;
+      margin: -0.25rem -0.5rem 0.125rem 0.25rem;
+      z-index: 1;
+    }
+
+    .from-agent .bubble-content.has-actions:not(.no-wrap-actions)::after {
+      content: '';
+      display: block;
+      clear: both;
+    }
+
     .msg-actions {
       position: absolute;
       top: 0.25rem;
@@ -3281,6 +3320,10 @@ export class ScionChatMessage extends LitElement {
     @media (max-width: 768px) {
       .bubble {
         max-width: none;
+      }
+
+      .message-wrapper.from-agent .bubble {
+        max-width: 100%;
       }
 
       .message-wrapper {
@@ -4586,11 +4629,14 @@ export class ScionChatMessage extends LitElement {
       !hasActionCard &&
       !(this.body ?? '').trim() &&
       ((this.attachmentRefs?.length ?? 0) > 0 || (this.attachments?.length ?? 0) > 0);
-    // The More actions dots sit inside the text bubble, in a reserved corner.
-    const showReactButton = this.reactionsFeatureEnabled && this.canReact;
+    // The More actions dots sit inside the text bubble.
+    // Agent bubbles move reactions into the desktop context menu (and mobile
+    // action sheet), so they omit the inline react button to reclaim space.
+    const showReactButton = this.reactionsFeatureEnabled && this.canReact && !this.fromAgent;
+    const wrapActions = this.fromAgent && (!hasActionCard || !!this.displayBody.trim());
     const contentActions = `${this.actionsEnabled ? ' has-actions' : ''}${
-      showReactButton ? ' has-react' : ''
-    }`;
+      this.actionsEnabled && this.fromAgent && !wrapActions ? ' no-wrap-actions' : ''
+    }${showReactButton ? ' has-react' : ''}`;
 
     return html`
       <div
@@ -4599,23 +4645,11 @@ export class ScionChatMessage extends LitElement {
           : ''}"
       >
         ${this.showHeader && this.fromAgent
-          ? html`<div class="avatar" style="background: ${this.getAvatarColor()}">
-              ${this.getInitials()}
-            </div>`
-          : this.fromAgent
-            ? html`<div class="avatar-spacer"></div>`
-            : nothing}
-        <div
-          class="bubble${attachmentOnly && !isDeleted && this.actionsEnabled
-            ? ' actions-corner'
-            : ''}${attachmentOnly && !isDeleted && showReactButton
-            ? this.actionsEnabled
-              ? ' has-react'
-              : ' react-corner'
-            : ''}${hasActionCard && !isDeleted ? ' decision' : ''}"
-        >
-          ${this.showHeader && this.fromAgent
-            ? html`
+          ? html`
+              <div class="agent-header-row">
+                <div class="avatar" style="background: ${this.getAvatarColor()}">
+                  ${this.getInitials()}
+                </div>
                 <div class="bubble-header">
                   <span class="sender-name">${this.senderName || this.sender}</span>
                   ${this.senderProjectSlug
@@ -4628,8 +4662,18 @@ export class ScionChatMessage extends LitElement {
                   ${this.editedAt ? html`<span class="edited-label">(edited)</span>` : nothing}
                   ${this.renderStarIndicator()}
                 </div>
-              `
-            : nothing}
+              </div>
+            `
+          : nothing}
+        <div
+          class="bubble${attachmentOnly && !isDeleted && this.actionsEnabled
+            ? ' actions-corner'
+            : ''}${attachmentOnly && !isDeleted && showReactButton
+            ? this.actionsEnabled
+              ? ' has-react'
+              : ' react-corner'
+            : ''}${hasActionCard && !isDeleted ? ' decision' : ''}"
+        >
           ${this.showHeader && !this.fromAgent && this.routedTo
             ? html`
                 <div class="bubble-header">
@@ -4647,13 +4691,15 @@ export class ScionChatMessage extends LitElement {
           ${this.renderAuthorizedBy()} ${this.replyPreview ? this.renderReplyPreview() : nothing}
           ${isDeleted
             ? html`<div class="bubble-content${contentActions}">
-                <span class="deleted-message">This message was deleted</span>
-                ${this.renderActionsButton()}
+                ${wrapActions ? this.renderActionsButton() : nothing}<span class="deleted-message"
+                  >This message was deleted</span
+                >${wrapActions ? nothing : this.renderActionsButton()}
               </div>`
             : attachmentOnly
               ? nothing
               : html`<div class="bubble-content${contentActions}">
-                  ${hasActionCard && !this.displayBody.trim()
+                  ${wrapActions ? this.renderActionsButton() : nothing}${hasActionCard &&
+                  !this.displayBody.trim()
                     ? nothing
                     : this.renderBody()}${decisionCard
                     ? this.renderDecisionCard()
@@ -4661,7 +4707,9 @@ export class ScionChatMessage extends LitElement {
                       ? this.renderSecretRequestCard()
                       : commandRequestCard
                         ? this.renderCommandRequestCard()
-                        : nothing}${this.renderReactToolbarButton()}${this.renderActionsButton()}
+                        : nothing}${this.renderReactToolbarButton()}${wrapActions
+                    ? nothing
+                    : this.renderActionsButton()}
                 </div>`}
           ${isDeleted ? nothing : this.renderAttachments()}
           ${isDeleted || decisionCard ? nothing : this.renderArtifactChips()}
@@ -4763,9 +4811,9 @@ export class ScionChatMessage extends LitElement {
     return chatReactionsEnabled() && !this.deletedAt;
   }
 
-  /** Toolbar "Add reaction" button (`emoji-smile`), shown beside `.msg-actions`. */
+  /** Toolbar "Add reaction" button (`emoji-smile`), shown beside `.msg-actions` on user bubbles. */
   private renderReactToolbarButton(): TemplateResult | typeof nothing {
-    if (!this.reactionsFeatureEnabled || !this.canReact) return nothing;
+    if (!this.reactionsFeatureEnabled || !this.canReact || this.fromAgent) return nothing;
     const expanded = this.reactionPickerOpen && this._reactionPickerTrigger === 'toolbar';
     return html`<button
       type="button"

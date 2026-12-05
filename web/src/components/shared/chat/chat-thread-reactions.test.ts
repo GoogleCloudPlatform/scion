@@ -578,4 +578,79 @@ describe('scion-chat-thread reactions (ptone/scion#10495)', () => {
     expect(sheet.items.map((i) => i.id)).toEqual(['copy-link']);
     expect(sheet.quickReactions).toHaveLength(0);
   });
+
+  it('renders a 4x3 quick-reaction grid at the bottom of the desktop context menu and toggles via PUT (ptone/scion#10932)', async () => {
+    history = {
+      _capabilities: { actions: ['read', 'post', 'react'] },
+      messages: [
+        {
+          id: 'm-desktop-ctx',
+          conversationId: 'conv-uuid-1',
+          projectId: 'proj-1',
+          sender: 'agent:cl-dev',
+          senderId: 'a1',
+          recipient: '',
+          recipientId: '',
+          msg: 'Agent message ready for context menu reaction',
+          type: 'chat',
+          agentId: 'a1',
+          createdAt: '2026-12-01T18:00:00Z',
+          reactions: {
+            rev: 1,
+            items: [
+              {
+                emoji: '👍',
+                name: '+1',
+                count: 1,
+                mine: true,
+                actors: [
+                  { kind: 'user', id: 'u1', name: 'Alice', reactedAt: '2026-12-01T18:00:05Z' },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    const thread = await open('topic-desktop-ctx-reactions');
+    const internals = thread as unknown as {
+      contextMenuAsSheet: boolean;
+      contextMenuMessage: unknown;
+      messages: unknown[];
+    };
+
+    // Open desktop popup context menu.
+    internals.contextMenuAsSheet = false;
+    internals.contextMenuMessage = internals.messages[0];
+    thread.requestUpdate();
+    await thread.updateComplete;
+
+    const menu = thread.shadowRoot!.querySelector<HTMLElement>('.context-menu');
+    expect(menu).not.toBeNull();
+    // Quick-reaction grid sits at the bottom of the context menu (last child, after menu items).
+    const grid = menu!.lastElementChild as HTMLElement | null;
+    expect(grid?.classList.contains('context-menu-reactions')).toBe(true);
+
+    const btns = Array.from(grid!.querySelectorAll<HTMLButtonElement>('.context-menu-react-btn'));
+    expect(btns).toHaveLength(12);
+    expect(btns[0].dataset.emoji).toBe('👍');
+    expect(btns[0].classList.contains('mine')).toBe(true);
+    expect(btns[0].getAttribute('aria-checked')).toBe('true');
+    expect(btns[9].dataset.emoji).toBe('🚀');
+    expect(btns[9].getAttribute('aria-checked')).toBe('false');
+
+    // Clicking 🚀 closes the menu and dispatches PUT .../reactions/🚀.
+    btns[9].click();
+    await settle();
+    await thread.updateComplete;
+    expect(thread.shadowRoot!.querySelector('.context-menu')).toBeNull();
+    expect(
+      apiFetch.mock.calls.some(
+        ([path, init]) =>
+          path.includes('/messages/m-desktop-ctx/reactions/%F0%9F%9A%80') &&
+          (init as { method?: string } | undefined)?.method === 'PUT'
+      )
+    ).toBe(true);
+  });
 });

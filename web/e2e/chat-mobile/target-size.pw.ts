@@ -488,9 +488,10 @@ test('@static a long message bubble uses at least 85% of the message column', as
         const bubbleWidth = bubble.getBoundingClientRect().width;
         if (bubbleWidth <= widestBubbleWidth) continue;
         const wrapperStyle = getComputedStyle(wrapper);
-        const avatar = root.querySelector('.avatar') ?? root.querySelector('.avatar-spacer');
+        const stacked = wrapperStyle.flexDirection === 'column';
+        const avatar = stacked ? null : root.querySelector('.avatar');
         const avatarWidth = avatar?.getBoundingClientRect().width ?? 0;
-        const gap = Number.parseFloat(wrapperStyle.gap || '0');
+        const gap = stacked ? 0 : Number.parseFloat(wrapperStyle.gap || '0');
         const paddingLeft = Number.parseFloat(wrapperStyle.paddingLeft || '0');
         const paddingRight = Number.parseFloat(wrapperStyle.paddingRight || '0');
         const rowWidth = wrapper.getBoundingClientRect().width;
