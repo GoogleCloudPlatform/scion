@@ -690,40 +690,49 @@ func (s *Server) applyAgentConfigPatch(ctx context.Context, agent *store.Agent, 
 	// was set at creation (only on AppliedConfig.Task) so clearing it is
 	// detected as a change and reported in disposition.
 	storedInline := appliedInlineWithTask(&old)
-	provision, cleared := reincarnateOnlyConfigEdits(p.raw, effectiveCfg, storedInline)
-	removed := removedConfigEntries(old.InlineConfig, effectiveCfg, p.present, canAttachEnv)
-	// The broker's start-time merge keeps a previous value the inline
-	// config leaves empty; the cleared paths it sends with each start
-	// let the broker remove them (ptone/scion#3906).
-	merged.ClearedFields = nextClearedFields(old.InlineConfig, effectiveCfg, p.raw, cleared, canAttachEnv)
-	// The provision-rendered keys changed since creation, which a
-	// broker with changedFields re-renders at start; for such a broker
-	// they take effect at the next start, not at the next
-	// reincarnation (ptone/scion#3982).
-	merged.ChangedFields = nextChangedFields(old.InlineConfig, provision)
-	// A resources edit that drops a stored sub-field is recorded above
-	// as a resources.<sub-field> clear (ptone/scion#5676); it counts as a
-	// clear of config.resources, which a broker with
-	// clearedResourceSubfields applies at the next start.
-	resDropped := droppedResourceSubPaths(old.InlineConfig, effectiveCfg, p.present)
-	cleared = withDroppedResourcesSubField(cleared, old.InlineConfig, effectiveCfg, p.present)
-	// A broker with clearedFields applies the clears recorded above at
-	// the next start (ptone/scion#4890), so only the rest are held.
-	// What is reported applied follows what was recorded above. With
-	// none of these, the disposition does not depend on the broker.
-	var sup brokerStartSupport
-	if len(provision) > 0 || len(cleared) > 0 || len(removed) > 0 {
-		var err error
-		if sup, err = supFor(); err != nil {
-			return res, err
+	if agentProvisionFailed(agent) {
+		// Nothing was provisioned on the broker yet: the first start
+		// provisions from scratch using the updated inline config, so
+		// every changed key applies directly without waiting for a
+		// reincarnation or needing start-time re-render/clear hints
+		// (ptone/scion#7546).
+		res.applied, res.heldForReincarnate = configEditDisposition(p.raw, effectiveCfg, storedInline, nil, nil, nil)
+	} else {
+		provision, cleared := reincarnateOnlyConfigEdits(p.raw, effectiveCfg, storedInline)
+		removed := removedConfigEntries(old.InlineConfig, effectiveCfg, p.present, canAttachEnv)
+		// The broker's start-time merge keeps a previous value the inline
+		// config leaves empty; the cleared paths it sends with each start
+		// let the broker remove them (ptone/scion#3906).
+		merged.ClearedFields = nextClearedFields(old.InlineConfig, effectiveCfg, p.raw, cleared, canAttachEnv)
+		// The provision-rendered keys changed since creation, which a
+		// broker with changedFields re-renders at start; for such a broker
+		// they take effect at the next start, not at the next
+		// reincarnation (ptone/scion#3982).
+		merged.ChangedFields = nextChangedFields(old.InlineConfig, provision)
+		// A resources edit that drops a stored sub-field is recorded above
+		// as a resources.<sub-field> clear (ptone/scion#5676); it counts as a
+		// clear of config.resources, which a broker with
+		// clearedResourceSubfields applies at the next start.
+		resDropped := droppedResourceSubPaths(old.InlineConfig, effectiveCfg, p.present)
+		cleared = withDroppedResourcesSubField(cleared, old.InlineConfig, effectiveCfg, p.present)
+		// A broker with clearedFields applies the clears recorded above at
+		// the next start (ptone/scion#4890), so only the rest are held.
+		// What is reported applied follows what was recorded above. With
+		// none of these, the disposition does not depend on the broker.
+		var sup brokerStartSupport
+		if len(provision) > 0 || len(cleared) > 0 || len(removed) > 0 {
+			var err error
+			if sup, err = supFor(); err != nil {
+				return res, err
+			}
 		}
+		provision = sup.heldProvisionEdits(provision, old.InlineConfig, effectiveCfg, merged.ClearedFields)
+		cleared = sup.heldClearEdits(cleared, merged.ClearedFields, droppedEnvKeys(old.InlineConfig, effectiveCfg, p.present), resDropped)
+		removed = sup.heldRemovals(removed, merged.ClearedFields)
+		res.warnings = append(res.warnings, sup.reincarnateOnlyEditWarnings(provision, cleared)...)
+		res.warnings = append(res.warnings, removedEntriesWarnings(removed)...)
+		res.applied, res.heldForReincarnate = configEditDisposition(p.raw, effectiveCfg, storedInline, provision, cleared, removed)
 	}
-	provision = sup.heldProvisionEdits(provision, old.InlineConfig, effectiveCfg, merged.ClearedFields)
-	cleared = sup.heldClearEdits(cleared, merged.ClearedFields, droppedEnvKeys(old.InlineConfig, effectiveCfg, p.present), resDropped)
-	removed = sup.heldRemovals(removed, merged.ClearedFields)
-	res.warnings = append(res.warnings, sup.reincarnateOnlyEditWarnings(provision, cleared)...)
-	res.warnings = append(res.warnings, removedEntriesWarnings(removed)...)
-	res.applied, res.heldForReincarnate = configEditDisposition(p.raw, effectiveCfg, storedInline, provision, cleared, removed)
 	// A model PATCH between aliases that share a base model ID (e.g.
 	// antigravity xl -> large) changes ModelSize / ModelThinkingLevel even
 	// though resolved Model is unchanged; report config.model as applied.

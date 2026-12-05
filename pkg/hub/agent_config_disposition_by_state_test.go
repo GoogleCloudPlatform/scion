@@ -18,7 +18,9 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"runtime"
 	"strings"
@@ -273,4 +275,256 @@ func nonNilStrings(v []string) []string {
 		return []string{}
 	}
 	return v
+}
+
+// provisionControlDispatcher wraps inlineCaptureDispatcher with configurable
+// DispatchAgentProvision and DispatchAgentStart errors.
+type provisionControlDispatcher struct {
+	*inlineCaptureDispatcher
+	provisionErr error
+	startErr     error
+}
+
+func (d *provisionControlDispatcher) DispatchAgentProvision(_ context.Context, _ *store.Agent) error {
+	return d.provisionErr
+}
+
+func (d *provisionControlDispatcher) DispatchAgentStart(ctx context.Context, agent *store.Agent, task string, resume bool) error {
+	if d.startErr != nil {
+		return d.startErr
+	}
+	return d.inlineCaptureDispatcher.DispatchAgentStart(ctx, agent, task, resume)
+}
+
+// TestAgentConfigPatch_FailedProvisionOnlyCreateAppliesAtFirstStart reproduces
+// ptone/scion#7546: when a provision-only create's broker provision fails, the
+// agent stays in phase created with nothing provisioned on the broker. Editing
+// a provision-rendered key like system_prompt must apply directly (not be held
+// for reincarnation) so the first start renders the new value.
+func TestAgentConfigPatch_FailedProvisionOnlyCreateAppliesAtFirstStart(t *testing.T) {
+	for _, heldEdits := range []bool{true, false} {
+		name := "held edits off"
+		if heldEdits {
+			name = "held edits on"
+		}
+		t.Run(name, func(t *testing.T) {
+			disp := &provisionControlDispatcher{
+				inlineCaptureDispatcher: &inlineCaptureDispatcher{
+					reincarnateTestDispatcher: newReincarnateTestDispatcher(),
+				},
+				provisionErr: errors.New("broker unreachable"),
+			}
+			srv, s, project := setupCreateAgentServer(t, disp)
+			setHeldEditsExperiment(t, srv, heldEdits)
+
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+				Name:          "failed-po-agent",
+				ProjectID:     project.ID,
+				ProvisionOnly: true,
+				Config: &api.ScionConfig{
+					Harness:      "claude",
+					Model:        "old-model",
+					SystemPrompt: "old prompt",
+				},
+			})
+			require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+			var createResp CreateAgentResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &createResp))
+			require.NotNil(t, createResp.Agent)
+			require.NotNil(t, createResp.Provisioned)
+			assert.False(t, *createResp.Provisioned)
+			agentID := createResp.Agent.ID
+
+			// Editability must agree that config.system_prompt applies now.
+			editability := getAgentEditability(t, srv, nil, agentID)
+			assert.Equal(t, EditNow, editability.Fields["config.system_prompt"].Disposition)
+			assert.False(t, editability.Fields["config.system_prompt"].ClearNeedsReincarnate)
+
+			// Editing system_prompt must apply directly with nothing held.
+			patchResp, code, body := patchAgentBody(t, srv, agentID, map[string]interface{}{
+				"config": map[string]interface{}{"system_prompt": "new prompt"},
+			})
+			require.Equal(t, http.StatusOK, code, body)
+			assert.Equal(t, []string{"config.system_prompt"}, patchResp.Disposition.Applied)
+			assert.Empty(t, patchResp.Disposition.Held)
+			assert.Empty(t, patchResp.Disposition.HeldForReincarnate)
+			assert.Empty(t, patchResp.Warnings)
+
+			afterPatch := pendingReloadAgent(t, s, agentID)
+			assert.True(t, afterPatch.PendingConfig.IsEmpty(), "nothing should be held")
+			require.NotNil(t, afterPatch.AppliedConfig)
+			require.NotNil(t, afterPatch.AppliedConfig.InlineConfig)
+			assert.Equal(t, "new prompt", afterPatch.AppliedConfig.InlineConfig.SystemPrompt)
+			assert.Empty(t, afterPatch.AppliedConfig.InlineConfig.ChangedFields)
+
+			// First start must render the new value with no held edit.
+			startRec := gateAStart(t, srv, agentID)
+			require.Equal(t, http.StatusOK, startRec.Code, startRec.Body.String())
+			starts := disp.snapshot()
+			require.Len(t, starts, 1)
+			assert.Equal(t, "new prompt", starts[0].inline.SystemPrompt)
+
+			// Marker must be persisted during failure, hidden from API JSON,
+			// and cleared once the first start succeeds.
+			afterStart := pendingReloadAgent(t, s, agentID)
+			require.NotNil(t, afterStart.AppliedConfig)
+			assert.False(t, afterStart.AppliedConfig.ProvisionFailed, "marker must be cleared after successful start")
+			assert.True(t, afterStart.PendingConfig.IsEmpty())
+
+			// After stopping, subsequent system_prompt edits on this
+			// non-rerendering broker must be held for reincarnation again.
+			pendingLifecycleWarnings(t, srv, agentID, "stop")
+			assert.Equal(t, EditReincarnate, getAgentEditability(t, srv, nil, agentID).Fields["config.system_prompt"].Disposition)
+			patchAfterStop, code, body := patchAgentBody(t, srv, agentID, map[string]interface{}{
+				"config": map[string]interface{}{"system_prompt": "third prompt"},
+			})
+			require.Equal(t, http.StatusOK, code, body)
+			assert.Equal(t, []string{"config.system_prompt"}, patchAfterStop.Disposition.HeldForReincarnate)
+		})
+	}
+}
+
+// TestAgentConfigPatch_ProvisionOnlyFailureMarkerLifecycle verifies the
+// remaining cases of ptone/scion#7546:
+//   - successful provision-only create keeps holding system_prompt;
+//   - failed start preserves ProvisionFailed until a later start succeeds;
+//   - normal (non-provision-only) create leaves ProvisionFailed false;
+//   - ProvisionFailed is never emitted in API JSON responses.
+func TestAgentConfigPatch_ProvisionOnlyFailureMarkerLifecycle(t *testing.T) {
+	t.Run("successful provision-only create keeps holding", func(t *testing.T) {
+		disp := &provisionControlDispatcher{
+			inlineCaptureDispatcher: &inlineCaptureDispatcher{
+				reincarnateTestDispatcher: newReincarnateTestDispatcher(),
+			},
+		}
+		srv, s, project := setupCreateAgentServer(t, disp)
+		setHeldEditsExperiment(t, srv, true)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "ok-po-agent",
+			ProjectID:     project.ID,
+			ProvisionOnly: true,
+			Config: &api.ScionConfig{
+				Harness:      "claude",
+				Model:        "old-model",
+				SystemPrompt: "old prompt",
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var createResp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &createResp))
+		require.NotNil(t, createResp.Provisioned)
+		assert.True(t, *createResp.Provisioned)
+		agentID := createResp.Agent.ID
+
+		stored := pendingReloadAgent(t, s, agentID)
+		require.NotNil(t, stored.AppliedConfig)
+		assert.False(t, stored.AppliedConfig.ProvisionFailed)
+
+		assert.Equal(t, EditReincarnate, getAgentEditability(t, srv, nil, agentID).Fields["config.system_prompt"].Disposition)
+
+		patchResp, code, body := patchAgentBody(t, srv, agentID, map[string]interface{}{
+			"config": map[string]interface{}{"system_prompt": "new prompt"},
+		})
+		require.Equal(t, http.StatusOK, code, body)
+		assert.Empty(t, patchResp.Disposition.Applied)
+		assert.Equal(t, []string{"config.system_prompt"}, patchResp.Disposition.HeldForReincarnate)
+
+		afterPatch := pendingReloadAgent(t, s, agentID)
+		require.NotNil(t, afterPatch.PendingConfig)
+		assert.Equal(t, []string{"config.system_prompt"}, pendingConfigKeys(afterPatch.PendingConfig))
+		assert.Equal(t, "old prompt", afterPatch.AppliedConfig.InlineConfig.SystemPrompt)
+	})
+
+	t.Run("marker hidden from JSON, kept on failed start, cleared on later successful start", func(t *testing.T) {
+		disp := &provisionControlDispatcher{
+			inlineCaptureDispatcher: &inlineCaptureDispatcher{
+				reincarnateTestDispatcher: newReincarnateTestDispatcher(),
+			},
+			provisionErr: errors.New("broker unreachable"),
+			startErr:     fmt.Errorf("broker unreachable: %w", errStartRequestNotSent),
+		}
+		srv, s, project := setupCreateAgentServer(t, disp)
+		setHeldEditsExperiment(t, srv, true)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "retry-start-agent",
+			ProjectID:     project.ID,
+			ProvisionOnly: true,
+			Config: &api.ScionConfig{
+				Harness:      "claude",
+				Model:        "old-model",
+				SystemPrompt: "old prompt",
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), "provisionFailed", "marker must not leak into API JSON")
+		var createResp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &createResp))
+		agentID := createResp.Agent.ID
+
+		stored := pendingReloadAgent(t, s, agentID)
+		require.NotNil(t, stored.AppliedConfig)
+		assert.True(t, stored.AppliedConfig.ProvisionFailed)
+
+		// First start fails: marker must stay set.
+		failStartRec := gateAStart(t, srv, agentID)
+		require.NotEqual(t, http.StatusOK, failStartRec.Code)
+		afterFailStart := pendingReloadAgent(t, s, agentID)
+		require.NotNil(t, afterFailStart.AppliedConfig)
+		assert.True(t, afterFailStart.AppliedConfig.ProvisionFailed, "failed start must not clear marker")
+
+		// Edit still applies directly while marker is set.
+		patchResp, code, body := patchAgentBody(t, srv, agentID, map[string]interface{}{
+			"config": map[string]interface{}{"system_prompt": "retry prompt"},
+		})
+		require.Equal(t, http.StatusOK, code, body)
+		assert.Equal(t, []string{"config.system_prompt"}, patchResp.Disposition.Applied)
+		assert.Empty(t, patchResp.Disposition.HeldForReincarnate)
+
+		// Second start succeeds: renders retry prompt and clears marker.
+		disp.startErr = nil
+		okStartRec := gateAStart(t, srv, agentID)
+		require.Equal(t, http.StatusOK, okStartRec.Code, okStartRec.Body.String())
+		starts := disp.snapshot()
+		require.Len(t, starts, 1)
+		assert.Equal(t, "retry prompt", starts[0].inline.SystemPrompt)
+
+		afterOKStart := pendingReloadAgent(t, s, agentID)
+		require.NotNil(t, afterOKStart.AppliedConfig)
+		assert.False(t, afterOKStart.AppliedConfig.ProvisionFailed, "successful start must clear marker")
+	})
+
+	t.Run("normal non-provision-only create unchanged", func(t *testing.T) {
+		disp := &provisionControlDispatcher{
+			inlineCaptureDispatcher: &inlineCaptureDispatcher{
+				reincarnateTestDispatcher: newReincarnateTestDispatcher(),
+			},
+		}
+		srv, s, project := setupCreateAgentServer(t, disp)
+		setHeldEditsExperiment(t, srv, true)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "normal-create-agent",
+			ProjectID:     project.ID,
+			ProvisionOnly: false,
+			Config: &api.ScionConfig{
+				Harness:      "claude",
+				Model:        "old-model",
+				SystemPrompt: "old prompt",
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var createResp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &createResp))
+		assert.Nil(t, createResp.Provisioned)
+		agentID := createResp.Agent.ID
+
+		stored := pendingReloadAgent(t, s, agentID)
+		require.NotNil(t, stored.AppliedConfig)
+		assert.False(t, stored.AppliedConfig.ProvisionFailed)
+
+		// Running agent with held edits holds system_prompt for reincarnation.
+		assert.Equal(t, EditReincarnate, getAgentEditability(t, srv, nil, agentID).Fields["config.system_prompt"].Disposition)
+	})
 }

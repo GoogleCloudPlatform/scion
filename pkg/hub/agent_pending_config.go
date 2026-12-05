@@ -227,9 +227,13 @@ func (s *Server) applyAgentConfigUpdateHeld(ctx context.Context, w http.Response
 		return out, false
 	}
 
+	unprovisioned := agentProvisionFailed(agent)
 	isHeld := func(f agentEditField) bool {
 		if live {
 			return isContainerConfigField(f) || f.Tier == EditTierProvision
+		}
+		if unprovisioned {
+			return false
 		}
 		return f.Tier == EditTierProvision && !sup.appliesAtStart(f.Key)
 	}
@@ -748,7 +752,12 @@ func (s *Server) planPendingFold(ctx context.Context, stored *store.Agent, sup b
 		cmp.Model = s.resolveModelAliasForAgent(ctx, stored, cmp.Model)
 	}
 	applied := appliedInlineWithTask(stored.AppliedConfig)
-	c := classifyHeldEdits(applied, &cmp, p.raw, p.present, plan.envCanView, sup, candidates)
+	var c heldEditClass
+	if agentProvisionFailed(stored) {
+		c = heldEditClass{held: candidates}
+	} else {
+		c = classifyHeldEdits(applied, &cmp, p.raw, p.present, plan.envCanView, sup, candidates)
+	}
 	plan.reincarnate = c.heldForReincarnate
 	skip := make(map[string]bool, len(candidates))
 	for _, k := range c.heldForReincarnate {

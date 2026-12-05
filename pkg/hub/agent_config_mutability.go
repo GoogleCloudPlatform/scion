@@ -289,6 +289,18 @@ func phaseHasLiveOrTransitionalContainer(phase string) bool {
 	return false
 }
 
+// agentProvisionFailed reports whether agent is still in phase created after a
+// provision-only create whose broker provision failed (ptone/scion#7546). Such
+// an agent has nothing provisioned on the broker yet, so its first start
+// provisions from scratch and config edits apply directly rather than being
+// held for reincarnation.
+func agentProvisionFailed(agent *store.Agent) bool {
+	return agent != nil &&
+		state.Phase(agent.Phase) == state.PhaseCreated &&
+		agent.AppliedConfig != nil &&
+		agent.AppliedConfig.ProvisionFailed
+}
+
 // AgentEditability is the per-agent, per-caller result of the mutability
 // table, returned as "editability" on GET /api/v1/agents/{id}.
 type AgentEditability struct {
@@ -368,8 +380,16 @@ func buildAgentEditability(agent *store.Agent, access agentEditAccess) *AgentEdi
 		Fields: make(map[string]FieldEditState, len(agentEditFields)),
 	}
 	live := phaseHasLiveOrTransitionalContainer(agent.Phase)
+	unprovisioned := agentProvisionFailed(agent)
 	for _, f := range agentEditFields {
 		d, reason := editDisposition(f, agent.Phase, deleted)
+		// A provision-rendered key on an agent whose provision-only create
+		// failed has never been rendered on the broker: its first start
+		// provisions from scratch, so the edit takes effect at the next start
+		// (ptone/scion#7546).
+		if d == EditReincarnate && unprovisioned && f.Tier == EditTierProvision {
+			d = EditNow
+		}
 		// A provision-rendered key the agent's broker re-renders at start
 		// takes effect at the next start when no container is live.
 		rerendered := d == EditReincarnate && !live && access.Broker.appliesAtStart(f.Key)
@@ -405,7 +425,7 @@ func buildAgentEditability(agent *store.Agent, access agentEditAccess) *AgentEdi
 		// merge keeps, and for a re-rendered key whose clear the start
 		// merge keeps too (agent_instructions, skills, services; the
 		// system prompt's clear is applied through cleared_fields).
-		clearHeld := (f.Tier == EditTierContainer && strings.HasPrefix(f.Key, agentConfigKeyPrefix)) || rerendered || rerenderedHeld
+		clearHeld := !unprovisioned && ((f.Tier == EditTierContainer && strings.HasPrefix(f.Key, agentConfigKeyPrefix)) || rerendered || rerenderedHeld)
 		st := FieldEditState{
 			Tier:                  f.Tier,
 			Disposition:           d,

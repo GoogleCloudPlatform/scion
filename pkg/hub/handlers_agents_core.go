@@ -4068,9 +4068,19 @@ func (s *Server) createAgentInProject(
 				warnings = append(warnings, api.ProvisionFailedWarningPrefix+dispatchFailureTextWithDefaultTier(err, defaultIdentityTier, defaultIdentityMode))
 				v := false
 				provisioned = &v
+				if agent.AppliedConfig == nil {
+					agent.AppliedConfig = &store.AgentAppliedConfig{}
+				}
+				agent.AppliedConfig.ProvisionFailed = true
+				if _, updateErr := s.persistDispatchedConfig(ctx, agent); updateErr != nil {
+					warnings = append(warnings, "Failed to record provision failure: "+updateErr.Error())
+				}
 			} else {
 				v := true
 				provisioned = &v
+				if agent.AppliedConfig != nil {
+					agent.AppliedConfig.ProvisionFailed = false
+				}
 				agent.Phase = string(state.PhaseCreated)
 				if err := s.updateAgentAfterDispatch(ctx, agent); err != nil {
 					warnings = append(warnings, "Failed to update agent phase: "+err.Error())
