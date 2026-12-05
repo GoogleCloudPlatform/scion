@@ -727,6 +727,133 @@ describe('Project GitHub App card (M1.1)', () => {
     });
   });
 
+  it('shows a Workflows row whose selector offers only none/write and saves workflows: write', async () => {
+    const putPayloads: Array<Record<string, string>> = [];
+    const info = makeProjectGitHub({
+      association: {
+        installation_id: 4412,
+        account_login: 'acme',
+        basis: 'admin_binding',
+        write_allowed: true,
+        authorized: true,
+        verified: true,
+        error_code: '',
+        reason: '',
+      },
+      permissions: {
+        mode: 'default',
+        app_grant_known: true,
+        requested: { contents: 'write', pull_requests: 'write', issues: 'write', metadata: 'read' },
+        app_granted: {
+          contents: 'write',
+          pull_requests: 'write',
+          issues: 'write',
+          metadata: 'read',
+          workflows: 'write',
+        },
+        effective: { contents: 'write', pull_requests: 'write', issues: 'write', metadata: 'read' },
+        capped: [],
+        cap_reasons: {},
+      },
+    });
+
+    const el = await mountCard((url, init) => {
+      const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      if (
+        init?.method === 'PUT' &&
+        path.endsWith('/api/v1/projects/proj-gh-1/github-permissions')
+      ) {
+        const body = JSON.parse(init.body as string) as Record<string, string>;
+        putPayloads.push(body);
+        return Promise.resolve(
+          new Response(JSON.stringify(body), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      if (path.endsWith('/api/v1/projects/proj-gh-1/github')) {
+        return Promise.resolve(
+          new Response(JSON.stringify(info), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    });
+    el.section = 'permissions';
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+
+    // Default mode: the Workflows row is listed, not requested, and shows the App grant.
+    const workflowsRow = root.querySelector('tr[data-permission="workflows"]');
+    expect(workflowsRow).not.toBeNull();
+    const cells = Array.from(workflowsRow!.querySelectorAll('td')).map((td) =>
+      td.textContent?.trim()
+    );
+    expect(cells.slice(0, 4)).toEqual(['Workflows', '—', 'write', '—']);
+    const rowKeys = Array.from(root.querySelectorAll('tr[data-permission]')).map((tr) =>
+      tr.getAttribute('data-permission')
+    );
+    expect(rowKeys).toEqual([
+      'contents',
+      'pull_requests',
+      'issues',
+      'checks',
+      'actions',
+      'workflows',
+      'metadata',
+    ]);
+
+    const modeGroup = root.querySelector(
+      '[data-testid="github-perm-mode-toggle"]'
+    ) as HTMLElement & { value: string };
+    modeGroup.value = 'custom';
+    modeGroup.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await el.updateComplete;
+
+    const optionValues = (key: string): Array<string | null> =>
+      Array.from(root.querySelectorAll(`[data-testid="github-perm-select-${key}"] sl-option`)).map(
+        (o) => o.getAttribute('value')
+      );
+    expect(optionValues('workflows')).toEqual(['', 'write']);
+    expect(optionValues('contents')).toEqual(['', 'read', 'write']);
+
+    const workflowsSelect = root.querySelector('[data-testid="github-perm-select-workflows"]') as
+      | (HTMLElement & { value: string })
+      | null;
+    expect(workflowsSelect).not.toBeNull();
+    // Seeded from the defaults, which never include workflows.
+    expect(workflowsSelect!.getAttribute('value')).toBe('');
+
+    // A read value (not offered, but settable programmatically) is normalized away.
+    workflowsSelect!.value = 'read';
+    workflowsSelect!.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(workflowsSelect!.getAttribute('value')).toBe('');
+
+    workflowsSelect!.value = 'write';
+    workflowsSelect!.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(workflowsSelect!.getAttribute('value')).toBe('write');
+    // The App grants workflows, so no beyond-grant warning.
+    expect(root.querySelector('[data-testid="github-perm-beyond-grant-workflows"]')).toBeNull();
+
+    const saveBtn = root.querySelector('[data-testid="github-perm-save-button"]') as HTMLElement;
+    saveBtn.click();
+    await vi.waitFor(() => {
+      expect(putPayloads).toHaveLength(1);
+    });
+    expect(putPayloads[0]).toEqual({
+      contents: 'write',
+      pull_requests: 'write',
+      issues: 'write',
+      metadata: 'read',
+      workflows: 'write',
+    });
+  });
+
   it('renders triggers missing_permissions hint only when present', async () => {
     expect(formatMissingTriggerPermissions(['issues:write', 'contents:read'])).toBe(
       'Issues: write, Contents: read'

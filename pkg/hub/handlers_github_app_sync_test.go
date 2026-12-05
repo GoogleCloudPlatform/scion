@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -96,6 +97,31 @@ func TestComparePermissions(t *testing.T) {
 				// checks: missing entirely
 			},
 			expectedCount: 3,
+		},
+		{
+			name: "workflows requested, app lacks workflows",
+			projectPerms: &store.GitHubTokenPermissions{
+				Contents:  "write",
+				Workflows: "write",
+			},
+			appPerms: map[string]string{
+				"contents": "write",
+				"actions":  "write",
+			},
+			expectedCount: 1,
+			expectedFirst: "workflows:write",
+		},
+		{
+			name: "workflows requested and granted",
+			projectPerms: &store.GitHubTokenPermissions{
+				Contents:  "write",
+				Workflows: "write",
+			},
+			appPerms: map[string]string{
+				"contents":  "write",
+				"workflows": "write",
+			},
+			expectedCount: 0,
 		},
 		{
 			name:         "empty project permissions — no missing",
@@ -355,6 +381,52 @@ func TestSyncAppPermissions_NoStoredPermissionsMarkedDegraded(t *testing.T) {
 		}
 		if !strings.Contains(proj.GitHubAppStatus.ErrorMessage, "issues:write") {
 			t.Errorf("expected ErrorMessage to mention issues:write, got %q", proj.GitHubAppStatus.ErrorMessage)
+		}
+	})
+
+	t.Run("stored workflows on app without workflows marks degraded", func(t *testing.T) {
+		proj, affected := runSyncCase(t, map[string]string{
+			"contents":      "write",
+			"pull_requests": "write",
+			"metadata":      "read",
+			"actions":       "write",
+		}, &store.GitHubTokenPermissions{
+			Contents:  "write",
+			Metadata:  "read",
+			Workflows: "write",
+		})
+		if len(affected) != 1 {
+			t.Fatalf("expected 1 affected project, got %d: %v", len(affected), affected)
+		}
+		if missing, _ := affected[0]["missing_permissions"].([]string); !slices.Equal(missing, []string{"workflows:write"}) {
+			t.Errorf("expected missing_permissions [workflows:write], got %v", affected[0]["missing_permissions"])
+		}
+		if proj.GitHubAppStatus == nil || proj.GitHubAppStatus.State != store.GitHubAppStateDegraded {
+			t.Fatalf("expected degraded state, got %+v", proj.GitHubAppStatus)
+		}
+		if proj.GitHubAppStatus.ErrorCode != githubapp.ErrCodePermissionDenied {
+			t.Errorf("expected error_code %q, got %q", githubapp.ErrCodePermissionDenied, proj.GitHubAppStatus.ErrorCode)
+		}
+		if !strings.Contains(proj.GitHubAppStatus.ErrorMessage, "workflows:write") {
+			t.Errorf("expected ErrorMessage to mention workflows:write, got %q", proj.GitHubAppStatus.ErrorMessage)
+		}
+	})
+
+	t.Run("stored workflows on app with workflows stays ok", func(t *testing.T) {
+		proj, affected := runSyncCase(t, map[string]string{
+			"contents":  "write",
+			"metadata":  "read",
+			"workflows": "write",
+		}, &store.GitHubTokenPermissions{
+			Contents:  "write",
+			Metadata:  "read",
+			Workflows: "write",
+		})
+		if len(affected) != 0 {
+			t.Fatalf("expected 0 affected projects, got %d: %v", len(affected), affected)
+		}
+		if proj.GitHubAppStatus == nil || proj.GitHubAppStatus.State != store.GitHubAppStateOK {
+			t.Fatalf("expected ok state, got %+v", proj.GitHubAppStatus)
 		}
 	})
 }

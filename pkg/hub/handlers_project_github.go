@@ -93,7 +93,7 @@ type ProjectGitHubCapabilities struct {
 	Discover        bool `json:"discover"`
 }
 
-// projectGitHubPermissionKeys defines the canonical order of the six known
+// projectGitHubPermissionKeys defines the canonical order of the seven known
 // GitHub App installation token permissions.
 var projectGitHubPermissionKeys = []string{
 	"contents",
@@ -102,6 +102,7 @@ var projectGitHubPermissionKeys = []string{
 	"metadata",
 	"checks",
 	"actions",
+	"workflows",
 }
 
 // handleProjectGitHub handles GET /api/v1/projects/{id}/github.

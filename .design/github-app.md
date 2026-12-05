@@ -275,6 +275,7 @@ type GitHubTokenPermissions struct {
     Metadata     string `json:"metadata,omitempty"`      // "read"
     Checks       string `json:"checks,omitempty"`        // "read" or "write"
     Actions      string `json:"actions,omitempty"`        // "read"
+    Workflows    string `json:"workflows,omitempty"`      // "write" only (opt-in; never a default)
 }
 ```
 
