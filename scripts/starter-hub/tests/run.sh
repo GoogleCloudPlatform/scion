@@ -326,6 +326,13 @@ test_full_rejects_invalid_trusted_proxies() {
     assert_eq 1 "$RC" "invalid HUB_TRUSTED_PROXIES fails"
     assert_contains "$OUT" "HUB_TRUSTED_PROXIES" "names HUB_TRUSTED_PROXIES"
     assert_not_contains "$CALLS" "compute scp" "stops before uploading"
+
+    fresh_state
+    EXTRA_ENV=("CURL_STUB_BODY=${HEALTHY}" $'HUB_TRUSTED_PROXIES=10.128.0.0/20\n130.211.0.0/22')
+    run_script gce-start-hub.sh --full
+    assert_eq 1 "$RC" "multiline HUB_TRUSTED_PROXIES fails"
+    assert_contains "$OUT" "HUB_TRUSTED_PROXIES" "names multiline HUB_TRUSTED_PROXIES"
+    assert_not_contains "$CALLS" "compute scp" "stops before uploading (multiline proxies)"
 }
 
 test_full_rejects_invalid_public_ingress_disabled_categories() {
@@ -335,6 +342,13 @@ test_full_rejects_invalid_public_ingress_disabled_categories() {
     assert_eq 1 "$RC" "invalid HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES fails"
     assert_contains "$OUT" "HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES" "names HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES"
     assert_not_contains "$CALLS" "compute scp" "stops before uploading"
+
+    fresh_state
+    EXTRA_ENV=("CURL_STUB_BODY=${HEALTHY}" $'HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES=oidc\nhealth')
+    run_script gce-start-hub.sh --full
+    assert_eq 1 "$RC" "multiline HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES fails"
+    assert_contains "$OUT" "HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES" "names multiline HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES"
+    assert_not_contains "$CALLS" "compute scp" "stops before uploading (multiline categories)"
 }
 
 # --- image_registry with ENABLE_GKE=true (ptone/scion#7183) ---

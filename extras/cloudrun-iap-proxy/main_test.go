@@ -642,12 +642,13 @@ func TestPublicProxy_ClientIPAndForwarding(t *testing.T) {
 			TrustGFEXFF: true,
 		})
 
-		// Caller 1 with spoofed leftmost IP; GFE appended real client IP 198.51.100.42
+		// Caller 1 with spoofed leftmost IP; GFE appended real client IP 198.51.100.42.
+		// X-Forwarded-Proto always reflects this proxy's own connection (http when TLS is nil).
 		req1 := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/github", nil)
 		req1.RemoteAddr = "10.128.0.9:50000"
 		req1.Header.Set("X-Forwarded-For", "1.2.3.4, 198.51.100.42")
 		req1.Header.Set("X-Forwarded-Proto", "https")
-		req1.Header.Set("Forwarded", "for=1.2.3.4;proto=http")
+		req1.Header.Set("Forwarded", "for=1.2.3.4;proto=https")
 		rr1 := httptest.NewRecorder()
 		handler.ServeHTTP(rr1, req1)
 		if rr1.Code != http.StatusOK {
@@ -656,18 +657,19 @@ func TestPublicProxy_ClientIPAndForwarding(t *testing.T) {
 		if len(gotXFF) != 1 || gotXFF[0] != "198.51.100.42" {
 			t.Errorf("req1 X-Forwarded-For = %q, want [198.51.100.42]", gotXFF)
 		}
-		if len(gotProto) != 1 || gotProto[0] != "https" {
-			t.Errorf("req1 X-Forwarded-Proto = %q, want [https]", gotProto)
+		if len(gotProto) != 1 || gotProto[0] != "http" {
+			t.Errorf("req1 X-Forwarded-Proto = %q, want [http]", gotProto)
 		}
 		if len(gotForwarded) != 0 {
 			t.Errorf("req1 Forwarded = %q, want empty", gotForwarded)
 		}
 
-		// Caller 2 produces a distinct X-Forwarded-For entry
+		// Caller 2 with TLS terminated by proxy produces distinct XFF and https proto.
 		req2 := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/github", nil)
+		req2.TLS = &tls.ConnectionState{}
 		req2.RemoteAddr = "10.128.0.9:50001"
 		req2.Header.Set("X-Forwarded-For", "203.0.113.10")
-		req2.Header.Set("X-Forwarded-Proto", "ftp") // invalid proto falls back to observed scheme
+		req2.Header.Set("X-Forwarded-Proto", "http")
 		rr2 := httptest.NewRecorder()
 		handler.ServeHTTP(rr2, req2)
 		if rr2.Code != http.StatusOK {
@@ -676,8 +678,34 @@ func TestPublicProxy_ClientIPAndForwarding(t *testing.T) {
 		if len(gotXFF) != 1 || gotXFF[0] != "203.0.113.10" {
 			t.Errorf("req2 X-Forwarded-For = %q, want [203.0.113.10]", gotXFF)
 		}
-		if len(gotProto) != 1 || gotProto[0] != "http" {
-			t.Errorf("req2 X-Forwarded-Proto = %q, want [http]", gotProto)
+		if len(gotProto) != 1 || gotProto[0] != "https" {
+			t.Errorf("req2 X-Forwarded-Proto = %q, want [https]", gotProto)
+		}
+
+		// Malformed rightmost XFF entry falls back to RemoteAddr.
+		req3 := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/github", nil)
+		req3.RemoteAddr = "10.128.0.9:50002"
+		req3.Header.Set("X-Forwarded-For", "1.2.3.4, not-an-ip")
+		rr3 := httptest.NewRecorder()
+		handler.ServeHTTP(rr3, req3)
+		if rr3.Code != http.StatusOK {
+			t.Fatalf("req3 status = %d", rr3.Code)
+		}
+		if len(gotXFF) != 1 || gotXFF[0] != "10.128.0.9" {
+			t.Errorf("req3 X-Forwarded-For = %q, want fallback [10.128.0.9]", gotXFF)
+		}
+
+		// IPv6 literal with zone ID is rejected and falls back to RemoteAddr.
+		req4 := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/github", nil)
+		req4.RemoteAddr = "10.128.0.9:50003"
+		req4.Header.Set("X-Forwarded-For", "fe80::1%eth0")
+		rr4 := httptest.NewRecorder()
+		handler.ServeHTTP(rr4, req4)
+		if rr4.Code != http.StatusOK {
+			t.Fatalf("req4 status = %d", rr4.Code)
+		}
+		if len(gotXFF) != 1 || gotXFF[0] != "10.128.0.9" {
+			t.Errorf("req4 X-Forwarded-For = %q, want fallback [10.128.0.9]", gotXFF)
 		}
 	})
 

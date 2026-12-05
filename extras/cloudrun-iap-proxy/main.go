@@ -189,9 +189,9 @@ func stripPublicHeaders(h http.Header) {
 	}
 }
 
-// gfeClientIP extracts the rightmost valid IP literal from X-Forwarded-For,
-// which Google Front End (GFE) appends for the connecting client. Returns ""
-// if no valid IP is present.
+// gfeClientIP extracts the rightmost valid IP literal (without an IPv6 zone
+// ID) from X-Forwarded-For, which Google Front End (GFE) appends for the
+// connecting client. Returns "" if no valid IP is present.
 func gfeClientIP(in *http.Request) string {
 	vals := in.Header.Values("X-Forwarded-For")
 	for i := len(vals) - 1; i >= 0; i-- {
@@ -201,39 +201,13 @@ func gfeClientIP(in *http.Request) string {
 			if candidate == "" {
 				continue
 			}
-			if addr, err := netip.ParseAddr(candidate); err == nil {
+			if addr, err := netip.ParseAddr(candidate); err == nil && addr.Zone() == "" {
 				return addr.String()
 			}
 			return ""
 		}
 	}
 	return ""
-}
-
-// publicForwardedProtoFor returns the X-Forwarded-Proto value for a public
-// proxy request. When trustGFEXFF is true, it honors a valid "http" or "https"
-// value from GFE (or "https" if this proxy terminated TLS); otherwise it
-// reports only what this proxy observed on its own connection.
-func publicForwardedProtoFor(in *http.Request, trustGFEXFF bool) string {
-	if in.TLS != nil {
-		return "https"
-	}
-	if trustGFEXFF {
-		vals := in.Header.Values("X-Forwarded-Proto")
-		for i := len(vals) - 1; i >= 0; i-- {
-			parts := strings.Split(vals[i], ",")
-			for j := len(parts) - 1; j >= 0; j-- {
-				p := strings.ToLower(strings.TrimSpace(parts[j]))
-				if p == "https" || p == "http" {
-					return p
-				}
-				if p != "" {
-					return forwardedProtoFor(in)
-				}
-			}
-		}
-	}
-	return forwardedProtoFor(in)
 }
 
 // pinnedHostFor returns CONTENT_HOST when configured and matched by in.Host
@@ -247,7 +221,8 @@ func pinnedHostFor(inHost string, cfg *proxyConfig) string {
 
 // setPublicForwardingHeaders sets forwarding headers for PROXY_MODE=public.
 // It unconditionally strips Forwarded and existing X-Forwarded-* headers, pins
-// X-Forwarded-Host to pinnedHost, sets X-Forwarded-Proto, and propagates GFE's
+// X-Forwarded-Host to pinnedHost, sets X-Forwarded-Proto to what this proxy
+// observed on its own connection (forwardedProtoFor), and propagates GFE's
 // client IP in X-Forwarded-For when cfg.TrustGFEXFF is true (or immediate peer
 // IP when false).
 func setPublicForwardingHeaders(out, in *http.Request, pinnedHost string, cfg *proxyConfig) {
@@ -257,7 +232,7 @@ func setPublicForwardingHeaders(out, in *http.Request, pinnedHost string, cfg *p
 			delete(out.Header, k)
 		}
 	}
-	out.Header.Set("X-Forwarded-Proto", publicForwardedProtoFor(in, cfg.TrustGFEXFF))
+	out.Header.Set("X-Forwarded-Proto", forwardedProtoFor(in))
 	out.Header.Set("X-Forwarded-Host", pinnedHost)
 
 	var clientIP string

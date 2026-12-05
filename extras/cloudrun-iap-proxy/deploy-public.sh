@@ -139,12 +139,16 @@ echo "=== Deployment Successful ==="
 echo "Cloud Run URL: ${URL}"
 echo ""
 echo "Next steps:"
-echo "  1. Map ${PUBLIC_HOST} to ${SERVICE_NAME} (Cloud Run domain mapping or external LB)."
+step=1
+echo "  ${step}. Enable hub.public_ingress on the Hub and set server.hub.public_ingress.url=https://${PUBLIC_HOST}."
+step=$((step + 1))
+echo "  ${step}. Add your Direct VPC Egress subnet CIDR to server.trusted_proxies on the Hub."
+step=$((step + 1))
+echo "  ${step}. Map ${PUBLIC_HOST} to ${SERVICE_NAME} (Cloud Run domain mapping or external LB)."
 if [[ -n "${CONTENT_HOST}" ]]; then
-    echo "  2. Map ${CONTENT_HOST} to ${SERVICE_NAME} as well for content-host routing."
+    step=$((step + 1))
+    echo "  ${step}. Map ${CONTENT_HOST} to ${SERVICE_NAME} as well for content-host routing."
 fi
-echo "  3. Add your Direct VPC Egress subnet CIDR to server.trusted_proxies on the Hub."
-echo "  4. Enable hub.public_ingress and set server.hub.public_ingress.url=https://${PUBLIC_HOST}."
 echo ""
 echo "Testing Cloud Run proxy connection..."
 curl -s "${URL}/proxy-healthz" || true

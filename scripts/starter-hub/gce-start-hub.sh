@@ -172,6 +172,10 @@ if $FULL_DEPLOY; then
     fi
 
     if [[ -n "${HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES}" ]]; then
+        if [[ "${HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES}" == *$'\n'* || "${HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES}" == *$'\r'* ]]; then
+            echo "Error: HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES must be a single comma-separated line (newlines are not allowed)." >&2
+            exit 1
+        fi
         IFS=',' read -r -a _raw_cats <<< "${HUB_PUBLIC_INGRESS_DISABLED_CATEGORIES}"
         for _cat in "${_raw_cats[@]}"; do
             _cat="${_cat#"${_cat%%[![:space:]]*}"}"
@@ -186,6 +190,10 @@ if $FULL_DEPLOY; then
     fi
 
     if [[ -n "${HUB_TRUSTED_PROXIES}" ]]; then
+        if [[ "${HUB_TRUSTED_PROXIES}" == *$'\n'* || "${HUB_TRUSTED_PROXIES}" == *$'\r'* ]]; then
+            echo "Error: HUB_TRUSTED_PROXIES must be a single comma-separated line (newlines are not allowed)." >&2
+            exit 1
+        fi
         IFS=',' read -r -a _raw_proxies <<< "${HUB_TRUSTED_PROXIES}"
         for _proxy in "${_raw_proxies[@]}"; do
             _proxy="${_proxy#"${_proxy%%[![:space:]]*}"}"
