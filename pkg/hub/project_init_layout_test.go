@@ -118,8 +118,11 @@ func TestInitHubManagedProject_MatchesCLIInitProjectLayout(t *testing.T) {
 	require.NotEqual(t, hubWorkspace, hubExtDir)
 	require.NotEqual(t, cliScionEntry, cliExtDir)
 
-	assert.Equal(t, collectTreeLayout(t, cliExtDir), collectTreeLayout(t, hubExtDir),
-		"hub-native external project-config layout must match CLI InitProject layout")
+	assert.Equal(t, []layoutEntry{
+		{rel: "agents", isDir: true},
+		{rel: "settings.yaml", isDir: false},
+	}, collectTreeLayout(t, cliExtDir),
+		"CLI non-git external project-config layout must contain agents/ and settings.yaml")
 	assert.Equal(t, []layoutEntry{
 		{rel: "agents", isDir: true},
 		{rel: "settings.yaml", isDir: false},
@@ -130,7 +133,6 @@ func TestInitHubManagedProject_MatchesCLIInitProjectLayout(t *testing.T) {
 	vs, err := config.LoadVersionedSettings(hubExtDir)
 	require.NoError(t, err)
 	assert.Equal(t, "1", vs.SchemaVersion)
-	assert.Equal(t, hubWorkspace, vs.WorkspacePath)
 	require.NotNil(t, vs.Hub)
 	require.NotNil(t, vs.Hub.Enabled)
 	assert.True(t, *vs.Hub.Enabled)
@@ -140,32 +142,36 @@ func TestInitHubManagedProject_MatchesCLIInitProjectLayout(t *testing.T) {
 
 // TestInitHubManagedProject_Idempotent verifies that calling
 // initHubManagedProject more than once on the local backend preserves the
-// marker file, external config path, custom files, and hub settings.
+// broker-private workspace record, external config path, custom files, and hub settings.
 func TestInitHubManagedProject_Idempotent(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	srv, _ := testServer(t)
 
 	project, workspacePath := createTestHubManagedProject(t, srv, "Idempotent Native")
-	scionEntry := filepath.Join(workspacePath, config.DotScion)
-	extDir := config.GetProjectConfigDir(scionEntry)
-	require.NotEqual(t, scionEntry, extDir)
+	extDir := config.GetProjectConfigDir(workspacePath)
+	require.NotEqual(t, workspacePath, extDir)
 
-	markerBefore, err := os.ReadFile(scionEntry)
+	recordBefore, ok, err := config.BrokerWorkspaceProjectID(workspacePath)
 	require.NoError(t, err)
+	require.True(t, ok)
 
 	// Add a custom template file and custom setting to verify preservation.
 	customTemplate := filepath.Join(extDir, "templates", "custom.yaml")
 	require.NoError(t, os.WriteFile(customTemplate, []byte("name: custom\n"), 0o644))
-	require.NoError(t, config.UpdateSetting(scionEntry, "default_template", "custom", false))
+	require.NoError(t, config.UpdateSetting(extDir, "default_template", "custom", false))
 
 	// Re-run initHubManagedProject.
 	require.NoError(t, srv.initHubManagedProject(context.Background(), project))
 
-	markerAfter, err := os.ReadFile(scionEntry)
+	_, statErr := os.Lstat(filepath.Join(workspacePath, config.DotScion))
+	assert.True(t, os.IsNotExist(statErr), "hub-native workspace must not gain a .scion entry")
+
+	recordAfter, ok, err := config.BrokerWorkspaceProjectID(workspacePath)
 	require.NoError(t, err)
-	assert.Equal(t, string(markerBefore), string(markerAfter), ".scion marker must remain unchanged")
-	assert.Equal(t, extDir, config.GetProjectConfigDir(scionEntry), "external config path must remain unchanged")
+	require.True(t, ok)
+	assert.Equal(t, recordBefore, recordAfter, "broker-workspaces record must remain unchanged")
+	assert.Equal(t, extDir, config.GetProjectConfigDir(workspacePath), "external config path must remain unchanged")
 
 	customData, err := os.ReadFile(customTemplate)
 	require.NoError(t, err)
@@ -174,7 +180,6 @@ func TestInitHubManagedProject_Idempotent(t *testing.T) {
 	vs, err := config.LoadVersionedSettings(extDir)
 	require.NoError(t, err)
 	assert.Equal(t, "custom", vs.DefaultTemplate, "custom settings must be preserved")
-	assert.Equal(t, workspacePath, vs.WorkspacePath)
 	require.NotNil(t, vs.Hub)
 	require.NotNil(t, vs.Hub.Enabled)
 	assert.True(t, *vs.Hub.Enabled)
@@ -232,25 +237,32 @@ func TestInitHubManagedProject_ConvergesAllThreePaths(t *testing.T) {
 	assert.Equal(t, collectTreeLayout(t, cliGitExtDir), collectTreeLayout(t, sharedExtDir))
 
 	// Path 3: hub-native project creation (non-git) produces the hub identity
-	// and hub connection settings in its resolved external config dir, just
-	// like Path 2 does.
+	// in broker-workspaces and hub connection settings in its resolved external
+	// config dir, without placing a .scion file in the workspace.
 	nativeProj, nativeWorkspace := createTestHubManagedProject(t, srv, "Native Converged")
-	nativeScion := filepath.Join(nativeWorkspace, config.DotScion)
-	nativeExtDir := config.GetProjectConfigDir(nativeScion)
+	nativeExtDir := config.GetProjectConfigDir(nativeWorkspace)
 
 	for name, tc := range map[string]struct {
-		workspace string
-		extDir    string
-		projectID string
+		workspace       string
+		extDir          string
+		projectID       string
+		useBrokerRecord bool
 	}{
 		"shared-workspace-clone": {workspace: sharedWorkspace, extDir: sharedExtDir, projectID: sharedProj.ID},
-		"hub-native":             {workspace: nativeWorkspace, extDir: nativeExtDir, projectID: nativeProj.ID},
+		"hub-native":             {workspace: nativeWorkspace, extDir: nativeExtDir, projectID: nativeProj.ID, useBrokerRecord: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ident, err := config.ReadWorkspaceIdentity(tc.workspace)
-			require.NoError(t, err)
-			require.NotNil(t, ident)
-			assert.Equal(t, tc.projectID, ident.ID)
+			if tc.useBrokerRecord {
+				gotID, ok, err := config.BrokerWorkspaceProjectID(tc.workspace)
+				require.NoError(t, err)
+				require.True(t, ok)
+				assert.Equal(t, tc.projectID, gotID)
+			} else {
+				ident, err := config.ReadWorkspaceIdentity(tc.workspace)
+				require.NoError(t, err)
+				require.NotNil(t, ident)
+				assert.Equal(t, tc.projectID, ident.ID)
+			}
 
 			vs, err := config.LoadVersionedSettings(tc.extDir)
 			require.NoError(t, err)

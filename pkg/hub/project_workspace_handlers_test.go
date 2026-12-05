@@ -93,9 +93,8 @@ func TestProjectWorkspaceList_IncludesScionDir(t *testing.T) {
 	srv, _ := testServer(t)
 	project, workspacePath := createTestHubManagedProject(t, srv, "WS List Scion")
 
-	// Replace the non-git .scion marker with a .scion/ directory to verify
-	// files inside a .scion/ directory are included in workspace listings.
-	require.NoError(t, os.Remove(filepath.Join(workspacePath, ".scion")))
+	// Create a .scion/ directory to verify files inside a .scion/ directory
+	// are included in workspace listings.
 	require.NoError(t, os.MkdirAll(filepath.Join(workspacePath, ".scion"), 0755))
 	require.NoError(t, os.WriteFile(filepath.Join(workspacePath, "visible.txt"), []byte("yes"), 0644))
 	require.NoError(t, os.WriteFile(filepath.Join(workspacePath, ".scion", "extra.txt"), []byte("also visible"), 0644))

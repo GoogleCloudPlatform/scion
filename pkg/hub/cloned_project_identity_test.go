@@ -881,7 +881,7 @@ func TestBrokerRecordedOtherProjectIdentity_HubAlignmentChangesNothing(t *testin
 	require.NoError(t, st.CreateProject(ctx, project))
 	workspacePath, err := localProjectPath(project.Slug)
 	require.NoError(t, err)
-	require.NoError(t, os.MkdirAll(workspacePath, 0755))
+	require.NoError(t, os.MkdirAll(filepath.Join(workspacePath, config.DotScion), 0755))
 
 	cfg := runtimebroker.DefaultServerConfig()
 	cfg.BrokerAuthEnabled = false // no hub keys here: serve the broker API without auth

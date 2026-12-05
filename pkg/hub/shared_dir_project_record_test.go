@@ -208,9 +208,9 @@ func TestSharedDirFiles_WorkspaceIdentityMatchingProjectRecord(t *testing.T) {
 			},
 		},
 		{
-			name: "marker file names the project",
+			name: "no .scion directory in hub-managed workspace",
 			identify: func(t *testing.T, workspacePath string, project *store.Project) {
-				setWorkspaceMarker(t, workspacePath, project.ID, project.Slug)
+				// Hub-managed workspaces have no .scion entry; identity is resolved from the project record.
 			},
 		},
 	}
