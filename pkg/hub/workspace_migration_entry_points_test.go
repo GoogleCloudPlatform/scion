@@ -39,9 +39,9 @@ type entryPointMigrationHooks struct {
 	onGetAgentBySlug func(ctx context.Context, projectID, slug string)
 }
 
-func newEntryPointMigrationHooks(raw store.Store) *entryPointMigrationHooks {
+func newEntryPointMigrationHooks(raw store.Store, fault *storeFaultSwitch) *entryPointMigrationHooks {
 	h := &entryPointMigrationHooks{
-		hook: &hubstorefakes.HookStore{Store: raw},
+		hook: &hubstorefakes.HookStore{Store: raw, Fault: fault},
 	}
 	h.hook.OnGetAgent = func(ctx context.Context, id string) (*store.Agent, error) {
 		h.mu.Lock()
@@ -216,12 +216,16 @@ func newEntryPointMigrationHarness(t *testing.T) (*Server, *entryPointMigrationH
 	capDisp := &entryPointCaptureDispatcher{reincarnateTestDispatcher: baseDisp}
 	var wrap *entryPointMigrationHooks
 	var rawStore store.Store
+	var fault *storeFaultSwitch
 	srv, s, proj, broker := setupReincarnateTestServerWith(t, capDisp, func(srv *Server) {
-		rawStore = srv.store
-		wrap = newEntryPointMigrationHooks(srv.store)
-		srv.store = wrap.hook
+		_, fault = installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			rawStore = inner
+			wrap = newEntryPointMigrationHooks(inner, f)
+			return wrap.hook
+		})
 	})
 	require.NotNil(t, wrap)
+	fault.Arm()
 	srv.SetEmbeddedBrokerID(broker.ID)
 	_ = s
 	return srv, wrap, rawStore, proj, broker, capDisp
@@ -373,10 +377,17 @@ func TestWorkspaceMigration_EntryPoint_CommandRunWake(t *testing.T) {
 			return nil
 		},
 	}
-	fx = newCmdRunP2Fixture(t, disp, nil)
-	rawStore := fx.srv.store
-	wrap := newEntryPointMigrationHooks(rawStore)
-	fx.srv.store = wrap.hook
+	var wrap *entryPointMigrationHooks
+	var rawStore store.Store
+	var fault *storeFaultSwitch
+	fx = newCmdRunP2Fixture(t, disp, func(s *Server) {
+		_, fault = installStoreFault(t, s, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			rawStore = inner
+			wrap = newEntryPointMigrationHooks(inner, f)
+			return wrap.hook
+		})
+	})
+	require.NotNil(t, wrap)
 
 	// Give the suspended exec agent a pre-migration AppliedConfig.
 	ag, err := rawStore.GetAgent(context.Background(), fx.agent.ID)
@@ -394,6 +405,7 @@ func TestWorkspaceMigration_EntryPoint_CommandRunWake(t *testing.T) {
 			commitTestWorkspaceMigration(t, rawStore, ag.ProjectID)
 		}
 	}
+	fault.Arm()
 
 	rec := fx.postApprove(t, fx.owner, reqRow, "wake-mig-idem")
 	require.Equalf(t, http.StatusAccepted, rec.Code, "body=%s", rec.Body.String())
