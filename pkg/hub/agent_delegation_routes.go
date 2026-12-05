@@ -367,6 +367,27 @@ func delegatedRequestAdmittedFor(ctx context.Context, op authzop.OperationID, ag
 	return admitted && entry.Operation == op && hasTarget && target.namesAgent(agent)
 }
 
+// admitDelegatedProjectHandler is admitDelegatedHandler for a handler whose
+// target is a project loaded by the path's project segment, which may be the
+// project's UUID or slug. For a delegated caller it returns true only when
+// routeGuard admitted this request for exactly op and the route target names
+// project (DelegatedRouteTarget.namesProject); otherwise it answers 403
+// credential_not_admitted. The handler-branch drift test counts its calls with
+// admitDelegatedHandler's.
+func admitDelegatedProjectHandler(w http.ResponseWriter, r *http.Request, op authzop.OperationID, project *store.Project) bool {
+	ctx := r.Context()
+	if !isDelegatedAgentIdentity(GetIdentityFromContext(ctx)) {
+		return true
+	}
+	entry, admitted := delegatedAdmissionFromContext(ctx)
+	target, hasTarget := delegatedTargetFromContext(ctx)
+	if !admitted || entry.Operation != op || !hasTarget || !target.namesProject(project) {
+		writeDelegatedNotAdmitted(w)
+		return false
+	}
+	return true
+}
+
 func writeDelegatedNotAdmitted(w http.ResponseWriter) {
 	writeError(w, http.StatusForbidden, agentDelegationCodeCredentialNotAdmitted,
 		"this route does not accept a delegated credential", nil)

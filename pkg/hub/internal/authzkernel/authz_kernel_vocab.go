@@ -128,6 +128,7 @@ const (
 type Resource struct {
 	Type       string            // e.g. "agent", "project", "policy", "group"
 	ID         string            // Resource ID
+	Slug       string            // Optional resource slug (e.g. project slug)
 	OwnerID    string            // Owner user ID
 	ParentType string            // e.g. "project" for an agent
 	ParentID   string            // Parent resource ID

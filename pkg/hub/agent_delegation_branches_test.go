@@ -36,7 +36,8 @@ import (
 
 // TestAgentDelegationHandlerBranches_MatchCatalog pins the handlers'
 // explicit delegated branches (admitDelegatedHandler,
-// admitDelegatedAgentHandler and admitDelegatedListHandler calls) against the
+// admitDelegatedAgentHandler, admitDelegatedProjectHandler and
+// admitDelegatedListHandler calls) against the
 // catalog and the admission table: the set of operations named in those
 // calls equals the set of catalog operations that admit the delegated
 // principal and credential, which equals the set of admission table
@@ -80,7 +81,7 @@ func TestAgentDelegationHandlerBranches_MatchCatalog(t *testing.T) {
 					}
 				}
 			case *ast.CallExpr:
-				if fn, ok := node.Fun.(*ast.Ident); ok && (fn.Name == "admitDelegatedHandler" || fn.Name == "admitDelegatedAgentHandler" || fn.Name == "admitDelegatedListHandler") {
+				if fn, ok := node.Fun.(*ast.Ident); ok && (fn.Name == "admitDelegatedHandler" || fn.Name == "admitDelegatedAgentHandler" || fn.Name == "admitDelegatedProjectHandler" || fn.Name == "admitDelegatedListHandler") {
 					require.Len(t, node.Args, 4, "%s: %s takes four arguments", fset.Position(node.Pos()), fn.Name)
 					branches = append(branches, branch{where: fset.Position(node.Pos()).String(), arg: node.Args[2]})
 				}
@@ -410,6 +411,66 @@ func TestAdmitDelegatedAgentHandler_DeniesUnlessTheRouteNamesTheAgent(t *testing
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/a-1/message", nil).WithContext(ctx)
 			rec := httptest.NewRecorder()
 			got := admitDelegatedAgentHandler(rec, req, tc.op, tc.agent)
+			assert.Equal(t, tc.allowed, got)
+			if tc.allowed {
+				assert.Equal(t, http.StatusOK, rec.Code, "nothing written on the allow path")
+				assert.Empty(t, rec.Body.String())
+				return
+			}
+			require.Equal(t, http.StatusForbidden, rec.Code)
+			var body struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), rec.Body.String())
+			assert.Equal(t, agentDelegationCodeCredentialNotAdmitted, body.Error.Code)
+		})
+	}
+}
+
+func TestAdmitDelegatedProjectHandler(t *testing.T) {
+	projectRead, ok := agentDelegationAdmissionFor(http.MethodGet, projectResourceRouteID)
+	require.True(t, ok)
+	agentRead, ok := agentDelegationAdmissionFor(http.MethodGet, DelegatedRouteID(AgentRouteRoot))
+	require.True(t, ok)
+	project := &store.Project{ID: "p-1", Slug: "p-slug"}
+	projectWithoutSlug := &store.Project{ID: "p-1"}
+	delegated := adtTestIdentity("agent-x", "project-x")
+
+	cases := []struct {
+		name     string
+		identity Identity
+		entry    *AgentDelegationAdmission
+		target   *DelegatedRouteTarget
+		op       authzop.OperationID
+		project  *store.Project
+		allowed  bool
+	}{
+		{"by ID", delegated, &projectRead, &DelegatedRouteTarget{Type: "project", ID: "p-1"}, opProjectRead, project, true},
+		{"by slug", delegated, &projectRead, &DelegatedRouteTarget{Type: "project", ID: "p-slug"}, opProjectRead, project, true},
+		{"slug target on project without slug", delegated, &projectRead, &DelegatedRouteTarget{Type: "project", ID: "p-slug"}, opProjectRead, projectWithoutSlug, false},
+		{"another project", delegated, &projectRead, &DelegatedRouteTarget{Type: "project", ID: "p-2"}, opProjectRead, project, false},
+		{"non-empty ProjectID on target", delegated, &projectRead, &DelegatedRouteTarget{Type: "project", ID: "p-1", ProjectID: "p-1"}, opProjectRead, project, false},
+		{"admitted for another operation", delegated, &agentRead, &DelegatedRouteTarget{Type: "project", ID: "p-1"}, opProjectRead, project, false},
+		{"no admission entry", delegated, nil, &DelegatedRouteTarget{Type: "project", ID: "p-1"}, opProjectRead, project, false},
+		{"no route target", delegated, &projectRead, nil, opProjectRead, project, false},
+		{"agent target", delegated, &projectRead, &DelegatedRouteTarget{Type: "agent", ID: "p-1"}, opProjectRead, project, false},
+		{"nil project", delegated, &projectRead, &DelegatedRouteTarget{Type: "project", ID: "p-1"}, opProjectRead, nil, false},
+		{"non-delegated caller without any admission", NewAuthenticatedUser("u-1", "u@example.com", "U", "member", "web"), nil, nil, opProjectRead, project, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := contextWithIdentity(context.Background(), tc.identity)
+			if tc.entry != nil {
+				ctx = ContextWithDelegatedAdmission(ctx, *tc.entry)
+			}
+			if tc.target != nil {
+				ctx = ContextWithDelegatedTarget(ctx, *tc.target)
+			}
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p-1", nil).WithContext(ctx)
+			rec := httptest.NewRecorder()
+			got := admitDelegatedProjectHandler(rec, req, tc.op, tc.project)
 			assert.Equal(t, tc.allowed, got)
 			if tc.allowed {
 				assert.Equal(t, http.StatusOK, rec.Code, "nothing written on the allow path")

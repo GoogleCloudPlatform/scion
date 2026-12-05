@@ -242,3 +242,96 @@ func TestGetProject_BySlug_StoreErrorPropagates(t *testing.T) {
 		assert.Equal(t, 1, slugLookupCount)
 	})
 }
+
+// TestGetProject_ByUUIDAndSlug_DelegatedCredential verifies that agent
+// delegated credentials calling GET /api/v1/projects/<id-or-slug> succeed on
+// authorized UUID, slug, and composite lookups with matching _capabilities,
+// and return 404 (never a 403 existence oracle) on unauthorized or nonexistent
+// UUID and slug lookups.
+func TestGetProject_ByUUIDAndSlug_DelegatedCredential(t *testing.T) {
+	f := newADTFixture(t, "slug-adt")
+	ctx := context.Background()
+
+	// Create a third project Alice is not a member of.
+	projC := &store.Project{
+		ID:      uuid.NewString(),
+		Name:    "Slug ADT Unrelated",
+		Slug:    "slug-adt-unrelated-" + uuid.NewString()[:8],
+		OwnerID: f.bob.ID,
+	}
+	require.NoError(t, f.store.CreateProject(ctx, projC))
+
+	issueDelegated := func(t *testing.T, name string, boundary map[string]string, perms ...string) string {
+		t.Helper()
+		rec := f.issue(t, f.session(t, f.alice), f.agentA.ID, map[string]interface{}{
+			"boundary":    boundary,
+			"permissions": perms,
+			"name":        name,
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var grant AgentDelegationGrantResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &grant))
+		return f.delegated(t, grant.ID).Token
+	}
+
+	getProject := func(t *testing.T, token, ref string) *httptest.ResponseRecorder {
+		t.Helper()
+		return f.do(t, http.MethodGet, "/api/v1/projects/"+ref, nil, adtBearer(token))
+	}
+
+	projReadToken := issueDelegated(t, "proj-read", map[string]string{"kind": "project", "projectId": f.proj.ID}, "project:read")
+	hubReadToken := issueDelegated(t, "hub-read", map[string]string{"kind": "hub"}, "project:read")
+	noProjReadToken := issueDelegated(t, "no-proj-read", map[string]string{"kind": "project", "projectId": f.proj.ID}, "agent:read")
+
+	t.Run("authorized delegated credential reads project by UUID, slug, and composite ID with matching capabilities", func(t *testing.T) {
+		refs := []struct {
+			name string
+			ref  string
+		}{
+			{name: "uuid", ref: f.proj.ID},
+			{name: "slug", ref: f.proj.Slug},
+			{name: "composite", ref: f.proj.ID + "__" + f.proj.Slug},
+		}
+		for _, tc := range refs {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := getProject(t, projReadToken, tc.ref)
+				require.Equal(t, http.StatusOK, rec.Code, "ref=%s body=%s", tc.ref, rec.Body.String())
+
+				var resp ProjectWithCapabilities
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+				assert.Equal(t, f.proj.ID, resp.ID)
+				assert.Equal(t, f.proj.Slug, resp.Slug)
+				require.NotNil(t, resp.Cap)
+				assert.Equal(t, []string{string(ActionRead)}, resp.Cap.Actions)
+			})
+		}
+	})
+
+	t.Run("unauthorized project outside grant boundary returns 404 for UUID and slug", func(t *testing.T) {
+		for _, ref := range []string{f.other.ID, f.other.Slug} {
+			rec := getProject(t, projReadToken, ref)
+			assert.Equal(t, http.StatusNotFound, rec.Code, "ref=%s body=%s", ref, rec.Body.String())
+		}
+	})
+
+	t.Run("unauthorized project without membership returns 404 for UUID and slug", func(t *testing.T) {
+		for _, ref := range []string{projC.ID, projC.Slug} {
+			rec := getProject(t, hubReadToken, ref)
+			assert.Equal(t, http.StatusNotFound, rec.Code, "ref=%s body=%s", ref, rec.Body.String())
+		}
+	})
+
+	t.Run("delegated credential without project:read returns 404 for UUID and slug", func(t *testing.T) {
+		for _, ref := range []string{f.proj.ID, f.proj.Slug} {
+			rec := getProject(t, noProjReadToken, ref)
+			assert.Equal(t, http.StatusNotFound, rec.Code, "ref=%s body=%s", ref, rec.Body.String())
+		}
+	})
+
+	t.Run("nonexistent UUID and slug return 404", func(t *testing.T) {
+		for _, ref := range []string{uuid.NewString(), "no-such-project-slug"} {
+			rec := getProject(t, projReadToken, ref)
+			assert.Equal(t, http.StatusNotFound, rec.Code, "ref=%s body=%s", ref, rec.Body.String())
+		}
+	})
+}
