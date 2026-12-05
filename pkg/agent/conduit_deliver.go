@@ -266,7 +266,12 @@ func classifyConduitAnswer(status int, resp agentcontrol.DeliverResponse, err er
 	case status == http.StatusUnprocessableEntity && resp.Outcome == agentcontrol.OutcomeNotReady:
 		// The harness did not become ready within the readiness window; the
 		// hub unbound and placed the rows in the P2A ready hold. Do not retry
-		// or fall back to exec (which would risk a blind paste).
+		// or fall back to exec (which would risk a blind paste). When the hub
+		// already held all rows (resp.Held), avoid reporting a duplicate async
+		// failure that could re-hold a subsequent redrive (ptone/scion#11062).
+		if resp.Held {
+			return conduitDone, errDeliveryHeldByHub
+		}
 		return conduitDone, &finalDeliveryError{Err: fmt.Errorf("harness not ready (%w): %w", ErrHarnessNotReady, ErrAwaitingSession)}
 	case status == http.StatusUnprocessableEntity && resp.Outcome == agentcontrol.OutcomeOutOfBounds:
 		// The agent image's own readiness spec is outside the route
@@ -281,6 +286,8 @@ func classifyConduitAnswer(status int, resp agentcontrol.DeliverResponse, err er
 		return conduitDone, &finalDeliveryError{Err: errors.New("delivery refused by the hub: messages bound to another delivery")}
 	case status == http.StatusRequestTimeout:
 		return conduitDone, &finalDeliveryError{Err: errors.New("expired before paste")}
+	case status == http.StatusBadRequest && resp.Reason == agentcontrol.ReasonHubRejected:
+		return conduitDone, &finalDeliveryError{Err: fmt.Errorf("delivery refused by the hub: invalid %s", resp.Field)}
 	case status == http.StatusBadRequest:
 		return conduitDone, &finalDeliveryError{Err: fmt.Errorf("delivery refused by the agent: invalid %s", resp.Field)}
 	case status == http.StatusNotFound, status == http.StatusRequestEntityTooLarge:
@@ -297,6 +304,24 @@ func classifyConduitAnswer(status int, resp agentcontrol.DeliverResponse, err er
 	}
 }
 
+// dedupeMessageIDs returns ids with duplicate entries removed while preserving
+// first-seen order.
+func dedupeMessageIDs(ids []string) []string {
+	if len(ids) <= 1 {
+		return ids
+	}
+	seen := make(map[string]struct{}, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
 // conduitDeliverRequest builds the route request for one flush from the
 // shared steps' request. ready, when not nil, asks sciontool to wait for
 // readiness (op=paste only).
@@ -304,7 +329,7 @@ func conduitDeliverRequest(deliveryID string, messageIDs []string, req tmuxdeliv
 	out := &agentcontrol.DeliverRequest{
 		V:             agentcontrol.DeliverVersion,
 		DeliveryID:    deliveryID,
-		MessageIDs:    messageIDs,
+		MessageIDs:    dedupeMessageIDs(messageIDs),
 		Op:            string(req.Op),
 		InterruptKeys: req.InterruptKeys,
 		DeadlineMS:    agentcontrol.MaxDeliverDeadline.Milliseconds(),
@@ -422,6 +447,12 @@ func (m *AgentManager) execAvailable() bool {
 // stops at it.
 var errDeliveryInFlight = errors.New("delivery in flight under another call")
 
+// errDeliveryHeldByHub: the hub already placed every row of the flush into the
+// P2A ready hold on 422 not_ready (ptone/scion#11062). deliver turns it into
+// success so the broker does not emit a duplicate async failure report; a split
+// flush stops at it and reports only unsent tail sub-flushes.
+var errDeliveryHeldByHub = errors.New("delivery held by hub awaiting readiness")
+
 // splitIDPlaceholder stands in for a delivery id when sizing a request: as
 // long as the longest id, so a request that fits with it fits with any.
 var splitIDPlaceholder = strings.Repeat("x", 64)
@@ -518,6 +549,8 @@ func (m *AgentManager) deliverSplit(ctx context.Context, agent *api.AgentInfo, h
 			continue
 		case errors.Is(err, errDeliveryInFlight):
 			return &splitDeliveryError{failedFrom: g[1], err: fmt.Errorf("split delivery stopped: sub-flush %d of %d in flight under another call", i+1, len(groups))}
+		case errors.Is(err, errDeliveryHeldByHub):
+			return &splitDeliveryError{failedFrom: g[1], err: fmt.Errorf("split delivery stopped: sub-flush %d of %d held by hub awaiting readiness", i+1, len(groups))}
 		case i == 0 && len(groups) == 1:
 			return err // single sub-flush: the flush's own error
 		case i == 0 && errors.Is(err, ErrAwaitingSession):

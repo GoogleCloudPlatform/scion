@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
@@ -836,5 +837,121 @@ func TestBrokerAgentDeliver_VerifiedOutcomesAndNotReadyHold(t *testing.T) {
 		require.NotNil(t, msg.DeliveryOutcome)
 		assert.Equal(t, "not_ready", msg.DeliveryOutcome.Outcome)
 		assert.Equal(t, "ready", msg.DeliveryOutcome.Stage)
+		assert.True(t, resp.Held, "hub must report held=true when every row entered P2A ready hold")
+	})
+
+	t.Run("hub 400 validation sets reason hub_rejected and strips spoofed agent fields", func(t *testing.T) {
+		f := newDeliverFixture(t)
+		id := f.msg(t, store.MessageDispatchDispatched)
+
+		// Duplicate message_ids rejected by Hub before calling agent.
+		code, resp := f.postDeliver(t, f.broker, f.launched.ID, deliverReq("d-dup-1", id, id))
+		require.Equal(t, http.StatusBadRequest, code)
+		assert.Equal(t, agentcontrol.OutcomeInvalid, resp.Outcome)
+		assert.Equal(t, agentcontrol.ReasonHubRejected, resp.Reason)
+		assert.Equal(t, agentcontrol.FieldMessageIDs, resp.Field)
+
+		// Agent 400 cannot spoof Reason=hub_rejected or Held=true.
+		f.startDeliverAgent(t, http.StatusBadRequest, `{"outcome":"invalid","reason":"hub_rejected","held":true,"field":"text"}`)
+		code, resp = f.postDeliver(t, f.broker, f.launched.ID, deliverReq("d-agent-400", id))
+		require.Equal(t, http.StatusBadRequest, code)
+		assert.Equal(t, agentcontrol.OutcomeInvalid, resp.Outcome)
+		assert.Empty(t, resp.Reason, "hub must strip agent-sent reason")
+		assert.False(t, resp.Held, "hub must strip agent-sent held")
+		assert.Equal(t, agentcontrol.FieldText, resp.Field)
+	})
+
+	t.Run("not_ready during HARNESS_ERROR does not double redrive and delivers when readiness returns", func(t *testing.T) {
+		f := newDeliverFixture(t)
+		require.NoError(t, f.store.UpdateAgentStatus(ctx, f.launched.ID, store.AgentStatusUpdate{
+			Phase:    string(state.PhaseRunning),
+			Activity: string(state.ActivityHarnessError),
+		}))
+		sender := &store.User{
+			ID:          uuid.NewString(),
+			Email:       "he-sender@example.com",
+			DisplayName: "HE Sender",
+			Role:        store.UserRoleAdmin,
+			Status:      "active",
+		}
+		require.NoError(t, f.store.CreateUser(ctx, sender))
+		disp := &recordingDispatcher{}
+		f.srv.SetDispatcher(disp)
+
+		f.startDeliverAgent(t, http.StatusUnprocessableEntity, `{"outcome":"not_ready","stage":"ready"}`)
+		id := uuid.NewString()
+		require.NoError(t, f.store.CreateMessage(ctx, &store.Message{
+			ID:            id,
+			ProjectID:     f.launched.ProjectID,
+			Sender:        "user:" + sender.Email,
+			SenderID:      sender.ID,
+			Recipient:     "agent:" + f.launched.Slug,
+			RecipientID:   f.launched.ID,
+			Msg:           "hello during harness error",
+			Type:          "instruction",
+			AgentID:       f.launched.ID,
+			DispatchState: store.MessageDispatchDispatched,
+		}))
+
+		// 1. /deliver gets 422 not_ready -> holds row with hold_kind=ready, sets
+		// held=true, and does NOT immediately redrive despite agentAcceptsInput==true.
+		code, resp := f.postDeliver(t, f.broker, f.launched.ID, deliverReq("d-he-1", id))
+		require.Equal(t, http.StatusUnprocessableEntity, code)
+		assert.Equal(t, agentcontrol.OutcomeNotReady, resp.Outcome)
+		assert.True(t, resp.Held)
+
+		msg, err := f.store.GetMessage(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchAwaitingSession, msg.DispatchState)
+		assert.Equal(t, store.MessageHoldKindReady, msg.HoldKind)
+
+		time.Sleep(150 * time.Millisecond)
+		assert.Empty(t, disp.getCalls(), "must not immediately redrive during HARNESS_ERROR after not_ready")
+
+		// 2. Late async broker failure report for the original attempt is ignored
+		// (row is already held) and must not re-hold or trigger a second redrive.
+		outcome := f.srv.applyBrokerMessageFailureOutcome(ctx, f.broker, messageDeliveryFailure{
+			MessageID: id,
+			AgentID:   f.launched.ID,
+			ProjectID: f.launched.ProjectID,
+			Code:      messageFailureCodeAwaitingSession,
+			Reason:    messageFailureReasonNotReady,
+		})
+		assert.Equal(t, brokerFailureIgnored, outcome)
+		time.Sleep(100 * time.Millisecond)
+		assert.Empty(t, disp.getCalls(), "async not_ready failure report must not trigger redrive")
+
+		// 3. Stale not_ready report must never fail a row that has already moved
+		// on to delivering.
+		deliveringID := f.msg(t, store.MessageDispatchDelivering)
+		outcome = f.srv.applyBrokerMessageFailureOutcome(ctx, f.broker, messageDeliveryFailure{
+			MessageID: deliveringID,
+			AgentID:   f.launched.ID,
+			ProjectID: f.launched.ProjectID,
+			Code:      messageFailureCodeAwaitingSession,
+			Reason:    messageFailureReasonNotReady,
+		})
+		assert.Equal(t, brokerFailureIgnored, outcome)
+		stillDelivering, err := f.store.GetMessage(ctx, deliveringID)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchDelivering, stillDelivering.DispatchState)
+
+		// 4. Readiness returns (HARNESS_ERROR -> IDLE via status report): clears
+		// backoff and redrives the held message exactly once.
+		statusRec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+f.launched.ID+"/status", map[string]any{
+			"phase":    string(state.PhaseRunning),
+			"activity": string(state.ActivityIdle),
+		})
+		require.Equal(t, http.StatusOK, statusRec.Code, "status body: %s", statusRec.Body.String())
+
+		require.Eventually(t, func() bool {
+			return len(disp.getCalls()) == 1
+		}, 5*time.Second, 25*time.Millisecond, "held message must be redriven once HARNESS_ERROR transitions to IDLE")
+		time.Sleep(150 * time.Millisecond)
+		assert.Len(t, disp.getCalls(), 1, "held message must not be redriven more than once")
+
+		afterMsg, err := f.store.GetMessage(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchDispatched, afterMsg.DispatchState)
 	})
 }

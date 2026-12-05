@@ -433,6 +433,12 @@ func (s *Server) applyBrokerMessageFailureOutcome(ctx context.Context, brokerID 
 	// Conduit runtimes.
 	isNotReady := f.Code == messageFailureCodeAwaitingSession &&
 		strings.EqualFold(strings.TrimSpace(f.Reason), messageFailureReasonNotReady)
+	if isNotReady && msg.DispatchState == store.MessageDispatchDelivering {
+		// Another delivery attempt is already actively bound in /deliver; a
+		// stale async not_ready report from an earlier attempt must never fail
+		// or re-hold it (ptone/scion#11062).
+		return brokerFailureIgnored
+	}
 	if isNotReady &&
 		(msg.DispatchState == store.MessageDispatchDispatched || msg.DispatchState == store.MessageDispatchPending) {
 		finCtx, finCancel := finalizationContext(ctx)
@@ -457,7 +463,9 @@ func (s *Server) applyBrokerMessageFailureOutcome(ctx context.Context, brokerID 
 					"broker_id", brokerID,
 				)
 			}
-			s.maybeScheduleHeldMessageRedriveIfReady(ctx, agent.ID)
+			// Wait for a readiness/activity change or backoff rather than
+			// immediately re-driving into an unready terminal (ptone/scion#11062).
+			s.recordNotReadyBackoff(agent.ID)
 			return brokerFailureHeld
 		}
 	}

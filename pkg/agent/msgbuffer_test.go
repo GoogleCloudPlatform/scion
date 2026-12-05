@@ -802,3 +802,66 @@ func TestManagerMessage_BufferedWithResumeSuffix_SinglePaste(t *testing.T) {
 		t.Errorf("paste =\n  %q\nwant:\n  %q", got, want)
 	}
 }
+
+type discardRecordingPreDelivery struct {
+	discarded atomic.Int32
+}
+
+func (d *discardRecordingPreDelivery) BeforeText(_ context.Context, _ runtime.Runtime, _ string) string {
+	return ""
+}
+
+func (d *discardRecordingPreDelivery) Discard() {
+	d.discarded.Add(1)
+}
+
+func TestMessageBuffer_DeduplicatesPendingMessageID(t *testing.T) {
+	var flushed []bufferedFlush
+	done := make(chan struct{}, 1)
+
+	mb := NewMessageBuffer(40*time.Millisecond, nil)
+	mb.deliverFlush = func(f bufferedFlush) error {
+		flushed = append(flushed, f)
+		select {
+		case done <- struct{}{}:
+		default:
+		}
+		return nil
+	}
+	t.Cleanup(func() { mb.Close() })
+
+	pre1 := &discardRecordingPreDelivery{}
+	preDup := &discardRecordingPreDelivery{}
+
+	mb.sendWithOutcome("agent-1", "proj-1", "first copy", "msg-1", "", nil, nil, nil, pre1)
+	mb.sendWithOutcome("agent-1", "proj-1", "duplicate copy", "msg-1", "", nil, nil, nil, preDup)
+	mb.sendWithOutcome("agent-1", "proj-1", "second distinct", "msg-2", "", nil, nil, nil, nil)
+	// Messages without hub IDs must still coalesce without being deduplicated.
+	mb.sendWithOutcome("agent-1", "proj-1", "anon-1", "", "", nil, nil, nil, nil)
+	mb.sendWithOutcome("agent-1", "proj-1", "anon-2", "", "", nil, nil, nil, nil)
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for buffer flush")
+	}
+
+	if len(flushed) != 1 {
+		t.Fatalf("expected 1 flush, got %d", len(flushed))
+	}
+	f := flushed[0]
+	wantIDs := []string{"msg-1", "msg-2"}
+	if len(f.messageIDs) != len(wantIDs) || f.messageIDs[0] != wantIDs[0] || f.messageIDs[1] != wantIDs[1] {
+		t.Fatalf("messageIDs = %v, want %v", f.messageIDs, wantIDs)
+	}
+	wantText := "first copy\n\nsecond distinct\n\nanon-1\n\nanon-2"
+	if f.text != wantText {
+		t.Fatalf("text = %q, want %q", f.text, wantText)
+	}
+	if pre1.discarded.Load() != 0 {
+		t.Fatalf("original preDelivery was discarded %d times, want 0", pre1.discarded.Load())
+	}
+	if preDup.discarded.Load() != 1 {
+		t.Fatalf("duplicate preDelivery was discarded %d times, want 1", preDup.discarded.Load())
+	}
+}
