@@ -100,6 +100,13 @@ var publicIngressRoutes = []publicIngressRoute{
 		Methods:  []string{http.MethodPost},
 		Match:    exactCanonicalPath("/api/v1/webhooks/github"),
 	},
+	{
+		Name:     "webhooks.jira",
+		Category: config.PublicIngressCategoryWebhooks,
+		RouteID:  "webhooks.jira",
+		Methods:  []string{http.MethodPost},
+		Match:    exactCanonicalPath("/api/v1/webhooks/jira"),
+	},
 }
 
 // matchPublicIngressRoute evaluates r against publicIngressRoutes, excluding

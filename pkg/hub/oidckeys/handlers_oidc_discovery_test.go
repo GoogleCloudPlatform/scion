@@ -74,6 +74,13 @@ func TestHandleOIDCDiscovery_JWKSBaseURL(t *testing.T) {
 			wantJWKSURI: "https://public.example.com/.well-known/jwks.json",
 		},
 		{
+			name:        "whitespace-only jwksBaseURL falls back to issuer",
+			issuerURL:   "https://hub.example.com",
+			jwksBaseURL: "   \t ",
+			wantIssuer:  "https://hub.example.com",
+			wantJWKSURI: "https://hub.example.com/.well-known/jwks.json",
+		},
+		{
 			name:        "strict RP setup with issuer_url set to public ingress",
 			issuerURL:   "https://public.example.com",
 			jwksBaseURL: "https://public.example.com",

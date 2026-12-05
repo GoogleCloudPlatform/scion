@@ -99,6 +99,25 @@ func TestHandleGetGitHubApp_PublicIngressURLs(t *testing.T) {
 		if got, want := resp.SetupURL, hubOrigin+"/github-app/setup"; got != want {
 			t.Errorf("setup_url = %q, want %q", got, want)
 		}
+
+		// PUT /api/v1/github-app also advertises webhook_url and setup_url.
+		webhooksEnabled := true
+		putRec := doRequest(t, srv, http.MethodPut, "/api/v1/github-app", GitHubAppConfigUpdateRequest{
+			WebhooksEnabled: &webhooksEnabled,
+		})
+		if putRec.Code != http.StatusOK {
+			t.Fatalf("PUT expected 200, got %d: %s", putRec.Code, putRec.Body.String())
+		}
+		var putResp GitHubAppConfigResponse
+		if err := json.NewDecoder(putRec.Body).Decode(&putResp); err != nil {
+			t.Fatalf("PUT decode: %v", err)
+		}
+		if got, want := putResp.WebhookURL, publicOrigin+"/api/v1/webhooks/github"; got != want {
+			t.Errorf("PUT webhook_url = %q, want %q", got, want)
+		}
+		if got, want := putResp.SetupURL, hubOrigin+"/github-app/setup"; got != want {
+			t.Errorf("PUT setup_url = %q, want %q", got, want)
+		}
 	})
 
 	t.Run("public ingress unset", func(t *testing.T) {
@@ -119,6 +138,24 @@ func TestHandleGetGitHubApp_PublicIngressURLs(t *testing.T) {
 		}
 		if got, want := resp.SetupURL, hubOrigin+"/github-app/setup"; got != want {
 			t.Errorf("setup_url = %q, want %q", got, want)
+		}
+
+		webhooksEnabled := true
+		putRec := doRequest(t, srv, http.MethodPut, "/api/v1/github-app", GitHubAppConfigUpdateRequest{
+			WebhooksEnabled: &webhooksEnabled,
+		})
+		if putRec.Code != http.StatusOK {
+			t.Fatalf("PUT expected 200, got %d: %s", putRec.Code, putRec.Body.String())
+		}
+		var putResp GitHubAppConfigResponse
+		if err := json.NewDecoder(putRec.Body).Decode(&putResp); err != nil {
+			t.Fatalf("PUT decode: %v", err)
+		}
+		if got, want := putResp.WebhookURL, hubOrigin+"/api/v1/webhooks/github"; got != want {
+			t.Errorf("PUT webhook_url = %q, want %q", got, want)
+		}
+		if got, want := putResp.SetupURL, hubOrigin+"/github-app/setup"; got != want {
+			t.Errorf("PUT setup_url = %q, want %q", got, want)
 		}
 	})
 }

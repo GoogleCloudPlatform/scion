@@ -24,6 +24,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 func resolveForTest(t *testing.T, base HubEndpoints, dbValue string) (HubEndpoints, string) {
@@ -446,26 +447,43 @@ func TestServerHubEndpoints_PublicIngress(t *testing.T) {
 	}
 }
 
-// TestPublicIngress_AdvertisedWebhookURLs verifies that trigger webhook URLs,
-// GitHub App webhook URL, and Jira webhook URL switch to PublicIngress when
-// active, while GitHub App Setup URL always stays on Public.
+// TestPublicIngress_AdvertisedWebhookURLs verifies that HMAC trigger webhook
+// URLs, GitHub App webhook URL, and Jira webhook URL switch to PublicIngress
+// when active, while hub_token trigger webhook URLs and GitHub App Setup URL
+// always stay on Public (falling back to Operator).
 func TestPublicIngress_AdvertisedWebhookURLs(t *testing.T) {
 	const (
-		hubOrigin    = "https://hub.example.com"
-		publicOrigin = "https://public.example.com"
-		endpointID   = "11111111-2222-3333-4444-555555555555"
+		operatorOrigin = "https://operator.example.com"
+		hubOrigin      = "https://hub.example.com"
+		publicOrigin   = "https://public.example.com"
+		endpointID     = "11111111-2222-3333-4444-555555555555"
 	)
 
 	t.Run("public ingress active", func(t *testing.T) {
 		srv := &Server{config: ServerConfig{
-			HubEndpoint:   hubOrigin,
-			HubEndpoints:  &HubEndpoints{Operator: hubOrigin, Public: hubOrigin},
+			HubEndpoint:   operatorOrigin,
+			HubEndpoints:  &HubEndpoints{Operator: operatorOrigin, Public: hubOrigin},
 			PublicIngress: config.PublicIngressConfig{URL: publicOrigin},
 		}}
 		setPublicIngressExperimentForEndpointsTest(t, srv, true)
 
-		if got, want := srv.webhookEndpointIngressURL(endpointID), publicOrigin+"/api/v1/hooks/"+endpointID; got != want {
-			t.Errorf("webhookEndpointIngressURL = %q, want %q", got, want)
+		if got, want := srv.webhookEndpointIngressURL(endpointID, store.WebhookAuthModeHMAC), publicOrigin+"/api/v1/hooks/"+endpointID; got != want {
+			t.Errorf("webhookEndpointIngressURL(hmac) = %q, want %q", got, want)
+		}
+		if got, want := srv.webhookEndpointIngressURL(endpointID, store.WebhookAuthModeHubToken), hubOrigin+"/api/v1/hooks/"+endpointID; got != want {
+			t.Errorf("webhookEndpointIngressURL(hub_token) = %q, want %q", got, want)
+		}
+		hmacResp := srv.buildWebhookEndpointResponseWithCache(context.Background(), store.WebhookEndpoint{ID: endpointID, AuthMode: store.WebhookAuthModeHMAC}, nil)
+		if got, want := hmacResp.URL, publicOrigin+"/api/v1/hooks/"+endpointID; got != want {
+			t.Errorf("buildWebhookEndpointResponseWithCache(hmac).URL = %q, want %q", got, want)
+		}
+		defaultResp := srv.buildWebhookEndpointResponseWithCache(context.Background(), store.WebhookEndpoint{ID: endpointID}, nil)
+		if got, want := defaultResp.URL, publicOrigin+"/api/v1/hooks/"+endpointID; got != want {
+			t.Errorf("buildWebhookEndpointResponseWithCache(default).URL = %q, want %q", got, want)
+		}
+		hubTokenResp := srv.buildWebhookEndpointResponseWithCache(context.Background(), store.WebhookEndpoint{ID: endpointID, AuthMode: store.WebhookAuthModeHubToken}, nil)
+		if got, want := hubTokenResp.URL, hubOrigin+"/api/v1/hooks/"+endpointID; got != want {
+			t.Errorf("buildWebhookEndpointResponseWithCache(hub_token).URL = %q, want %q", got, want)
 		}
 		if got, want := srv.jiraWebhookURL(), publicOrigin+"/api/v1/webhooks/jira"; got != want {
 			t.Errorf("jiraWebhookURL = %q, want %q", got, want)
@@ -473,20 +491,23 @@ func TestPublicIngress_AdvertisedWebhookURLs(t *testing.T) {
 		if got, want := githubAppWebhookURL(srv.HubEndpointFor(HubEndpointForWebhooks)), publicOrigin+"/api/v1/webhooks/github"; got != want {
 			t.Errorf("githubAppWebhookURL = %q, want %q", got, want)
 		}
-		if got, want := githubAppSetupURL(srv.HubEndpoints().Public), hubOrigin+"/github-app/setup"; got != want {
+		if got, want := githubAppSetupURL(srv.HubEndpoints()), hubOrigin+"/github-app/setup"; got != want {
 			t.Errorf("githubAppSetupURL = %q, want %q", got, want)
 		}
 	})
 
 	t.Run("public ingress unset", func(t *testing.T) {
 		srv := &Server{config: ServerConfig{
-			HubEndpoint:  hubOrigin,
-			HubEndpoints: &HubEndpoints{Operator: hubOrigin, Public: hubOrigin},
+			HubEndpoint:  operatorOrigin,
+			HubEndpoints: &HubEndpoints{Operator: operatorOrigin, Public: hubOrigin},
 		}}
 		setPublicIngressExperimentForEndpointsTest(t, srv, false)
 
-		if got, want := srv.webhookEndpointIngressURL(endpointID), hubOrigin+"/api/v1/hooks/"+endpointID; got != want {
-			t.Errorf("webhookEndpointIngressURL = %q, want %q", got, want)
+		if got, want := srv.webhookEndpointIngressURL(endpointID, store.WebhookAuthModeHMAC), hubOrigin+"/api/v1/hooks/"+endpointID; got != want {
+			t.Errorf("webhookEndpointIngressURL(hmac) = %q, want %q", got, want)
+		}
+		if got, want := srv.webhookEndpointIngressURL(endpointID, store.WebhookAuthModeHubToken), hubOrigin+"/api/v1/hooks/"+endpointID; got != want {
+			t.Errorf("webhookEndpointIngressURL(hub_token) = %q, want %q", got, want)
 		}
 		if got, want := srv.jiraWebhookURL(), hubOrigin+"/api/v1/webhooks/jira"; got != want {
 			t.Errorf("jiraWebhookURL = %q, want %q", got, want)
@@ -494,8 +515,24 @@ func TestPublicIngress_AdvertisedWebhookURLs(t *testing.T) {
 		if got, want := githubAppWebhookURL(srv.HubEndpointFor(HubEndpointForWebhooks)), hubOrigin+"/api/v1/webhooks/github"; got != want {
 			t.Errorf("githubAppWebhookURL = %q, want %q", got, want)
 		}
-		if got, want := githubAppSetupURL(srv.HubEndpoints().Public), hubOrigin+"/github-app/setup"; got != want {
+		if got, want := githubAppSetupURL(srv.HubEndpoints()), hubOrigin+"/github-app/setup"; got != want {
 			t.Errorf("githubAppSetupURL = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("operator fallback when Public is empty", func(t *testing.T) {
+		srv := &Server{config: ServerConfig{
+			HubEndpoint:   operatorOrigin,
+			HubEndpoints:  &HubEndpoints{Operator: operatorOrigin},
+			PublicIngress: config.PublicIngressConfig{URL: publicOrigin},
+		}}
+		setPublicIngressExperimentForEndpointsTest(t, srv, true)
+
+		if got, want := srv.webhookEndpointIngressURL(endpointID, store.WebhookAuthModeHubToken), operatorOrigin+"/api/v1/hooks/"+endpointID; got != want {
+			t.Errorf("webhookEndpointIngressURL(hub_token) operator fallback = %q, want %q", got, want)
+		}
+		if got, want := githubAppSetupURL(srv.HubEndpoints()), operatorOrigin+"/github-app/setup"; got != want {
+			t.Errorf("githubAppSetupURL operator fallback = %q, want %q", got, want)
 		}
 	})
 
@@ -507,7 +544,7 @@ func TestPublicIngress_AdvertisedWebhookURLs(t *testing.T) {
 		if got, want := githubAppWebhookURL(""), "/api/v1/webhooks/github"; got != want {
 			t.Errorf("githubAppWebhookURL empty = %q, want %q", got, want)
 		}
-		if got, want := githubAppSetupURL(""), "/github-app/setup"; got != want {
+		if got, want := githubAppSetupURL(HubEndpoints{}), "/github-app/setup"; got != want {
 			t.Errorf("githubAppSetupURL empty = %q, want %q", got, want)
 		}
 	})

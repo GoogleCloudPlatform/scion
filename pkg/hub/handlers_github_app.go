@@ -139,7 +139,7 @@ func (s *Server) handleGetGitHubApp(w http.ResponseWriter, r *http.Request) {
 		HasWebhookSecret:          hasWebhookSecret,
 		InstallationURL:           cfg.InstallationURL,
 		WebhookURL:                githubAppWebhookURL(s.HubEndpointFor(HubEndpointForWebhooks)),
-		SetupURL:                  githubAppSetupURL(s.HubEndpoints().Public),
+		SetupURL:                  githubAppSetupURL(s.HubEndpoints()),
 		ExtraReposPolicy:          config.NormalizeGitHubExtraReposPolicy(cfg.ExtraReposPolicy),
 		RateLimit:                 rateLimit,
 		Triggers:                  triggers,
@@ -272,7 +272,7 @@ func (s *Server) handleUpdateGitHubApp(w http.ResponseWriter, r *http.Request) {
 		HasWebhookSecret:          hasWebhookSecret,
 		InstallationURL:           cfg.InstallationURL,
 		WebhookURL:                githubAppWebhookURL(s.HubEndpointFor(HubEndpointForWebhooks)),
-		SetupURL:                  githubAppSetupURL(s.HubEndpoints().Public),
+		SetupURL:                  githubAppSetupURL(s.HubEndpoints()),
 		ExtraReposPolicy:          config.NormalizeGitHubExtraReposPolicy(cfg.ExtraReposPolicy),
 	})
 }
@@ -290,13 +290,18 @@ func githubAppWebhookURL(base string) string {
 
 // githubAppSetupURL returns the GitHub App post-installation Setup URL
 // (/github-app/setup). Setup is an interactive browser redirect and always
-// stays on the authenticated Hub origin (Public), never PublicIngress.
-func githubAppSetupURL(publicBase string) string {
-	publicBase = strings.TrimRight(strings.TrimSpace(publicBase), "/")
-	if publicBase == "" {
+// stays on the authenticated Hub origin (Public, falling back to Operator),
+// never PublicIngress.
+func githubAppSetupURL(eps HubEndpoints) string {
+	base := eps.Public
+	if base == "" {
+		base = eps.Operator
+	}
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	if base == "" {
 		return "/github-app/setup"
 	}
-	return publicBase + "/github-app/setup"
+	return base + "/github-app/setup"
 }
 
 // setGitHubAppSecret stores a GitHub App secret via the secrets backend,

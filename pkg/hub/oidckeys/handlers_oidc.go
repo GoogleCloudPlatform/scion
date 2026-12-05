@@ -48,7 +48,7 @@ func (h *OIDCHandlers) HandleOIDCDiscovery(w http.ResponseWriter, r *http.Reques
 	}
 
 	issuer := h.d.IssuerURL()
-	jwksBase := strings.TrimRight(h.d.JWKSBaseURL(), "/")
+	jwksBase := strings.TrimRight(strings.TrimSpace(h.d.JWKSBaseURL()), "/")
 	if jwksBase == "" {
 		jwksBase = issuer
 	}
