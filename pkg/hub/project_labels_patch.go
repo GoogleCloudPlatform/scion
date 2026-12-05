@@ -136,9 +136,11 @@ func checkPrintableASCIIAndLen(s string, maxLen int) error {
 //     implicit "main" fallback).
 //
 // Protected server-owned keys may be echoed unchanged, never added, changed, or
-// deleted. Git-source labels (clone-url, source-url, default-branch) are
-// validated when added or changed so unchanged legacy values do not block
-// unrelated edits. All remaining user labels are validated with labels.Validate.
+// deleted. Git-source labels (clone-url, source-url, default-branch) and user
+// labels are validated when added or changed so unchanged legacy values stored
+// prior to validation do not block unrelated edits. The user-label count cap
+// (labels.MaxLabels) is enforced whenever a PATCH would exceed the cap by
+// adding user labels.
 func mergeProjectPatchLabels(stored map[string]string, patch map[string]*string) (map[string]string, *projectLabelValidationError) {
 	if patch == nil {
 		return maps.Clone(stored), nil
@@ -151,6 +153,7 @@ func mergeProjectPatchLabels(stored map[string]string, patch map[string]*string)
 
 	cloneURLChanged := false
 	sourceURLChanged := false
+	touchedUserLabels := make(map[string]string)
 
 	for k, vPtr := range patch {
 		storedVal, storedHas := stored[k]
@@ -215,6 +218,9 @@ func mergeProjectPatchLabels(stored map[string]string, patch map[string]*string)
 			merged[k] = val
 
 		default:
+			if !storedHas || val != storedVal {
+				touchedUserLabels[k] = val
+			}
 			merged[k] = val
 		}
 	}
@@ -226,16 +232,30 @@ func mergeProjectPatchLabels(stored map[string]string, patch map[string]*string)
 		sanitizeSourceURLLabel(merged)
 	}
 
-	userLabels := make(map[string]string, len(merged))
-	for k, v := range merged {
-		if isProtectedProjectLabel(k) || isProjectSpecialValueLabel(k) {
-			continue
+	if len(touchedUserLabels) > 0 {
+		if err := labels.Validate(touchedUserLabels); err != nil {
+			return nil, &projectLabelValidationError{
+				message: "Invalid labels: " + err.Error(),
+				details: map[string]interface{}{"field": "labels"},
+			}
 		}
-		userLabels[k] = v
 	}
-	if err := labels.Validate(userLabels); err != nil {
+
+	storedUserCount := 0
+	for k := range stored {
+		if !isProtectedProjectLabel(k) && !isProjectSpecialValueLabel(k) {
+			storedUserCount++
+		}
+	}
+	mergedUserCount := 0
+	for k := range merged {
+		if !isProtectedProjectLabel(k) && !isProjectSpecialValueLabel(k) {
+			mergedUserCount++
+		}
+	}
+	if mergedUserCount > labels.MaxLabels && mergedUserCount > storedUserCount {
 		return nil, &projectLabelValidationError{
-			message: "Invalid labels: " + err.Error(),
+			message: fmt.Sprintf("Invalid labels: too many labels (%d): maximum is %d", mergedUserCount, labels.MaxLabels),
 			details: map[string]interface{}{"field": "labels"},
 		}
 	}

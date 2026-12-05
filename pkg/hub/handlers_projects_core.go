@@ -4067,6 +4067,9 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, id string
 	)
 
 	txErr := s.store.WithTx(ctx, func(tx store.Store) error {
+		if err := tx.LockProjectForMembership(ctx, project.ID); err != nil {
+			return err
+		}
 		latest, err := tx.GetProject(ctx, project.ID)
 		if err != nil {
 			return err
