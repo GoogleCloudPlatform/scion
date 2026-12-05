@@ -23,14 +23,17 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -183,7 +186,7 @@ func TestCatalogListScopePushdown_PerPrincipalMatrix_AboveCap(t *testing.T) {
 		ProjectID: projA.ID, Phase: string(state.PhaseRunning),
 	}
 	require.NoError(t, s.CreateAgent(ctx, agentRec))
-	agentToken, err := srv.GenerateAgentToken(agentRec.ID, projA.ID, []AgentTokenScope{ScopeProjectRead}, AgentRoleFull, nil)
+	agentToken, err := srv.GenerateAgentToken(agentRec.ID, projA.ID, nil, AgentRoleFull, []AgentTokenScope{ScopeProjectRead})
 	require.NoError(t, err)
 
 	// Broker providing for projA only (not projB).
@@ -436,5 +439,161 @@ func TestCatalogListScopePushdown_PerPrincipalMatrix_AboveCap(t *testing.T) {
 		assert.Empty(t, resp.HarnessConfigs)
 		assert.Zero(t, resp.TotalCount)
 		assert.False(t, resp.TotalCountApproximate)
+	})
+
+	// 7. Super-admin with a project-scoped AccessConstraint excluding projB:
+	// exercises AllExceptProjects through the HTTP handlers and verifies
+	// per-item parity for a legacy scope=project row with empty/NULL scope_id.
+	constrainedAdmin := createScopeSuperAdmin(t, s, "mat-admin-constrained")
+	pType := "user"
+	_, err = s.CreateAccessConstraint(ctx, &store.AccessConstraint{
+		Name:                 "mat-admin-block-projB",
+		SubjectKind:          store.ConstraintSubjectPrincipal,
+		SubjectPrincipalType: &pType,
+		SubjectPrincipalID:   strPtr(constrainedAdmin.ID),
+		ScopeType:            "project",
+		ScopeID:              projB.ID,
+		MaximumPermissions:   []string{"agent.read"},
+		Purpose:              "test AllExceptProjects constraint exclusion",
+		CreatedBy:            constrainedAdmin.ID,
+	})
+	require.NoError(t, err)
+
+	t.Run("templates/admin_project_access_constraint_excludes_projB", func(t *testing.T) {
+		ids, total := walkTemplates(t, userReq(t, constrainedAdmin), "/api/v1/templates", 2)
+		assert.Equal(t, 6, total)
+		assert.ElementsMatch(t, []string{tGlobal.ID, tProjA.ID, tAlice.ID, tAliceMismatch.ID, tAliceNoOwner.ID, tCarol.ID}, ids)
+
+		// Prove per-item AuthorizeReadBatch parity for a legacy row with
+		// scope=project and empty/NULL scope_id: templateResource leaves it
+		// parentless so the project-scoped AccessConstraint does not exclude it,
+		// matching the NULL-safe AllExceptProjects predicate.
+		ident := NewAuthenticatedUser(constrainedAdmin.ID, constrainedAdmin.Email, constrainedAdmin.DisplayName, constrainedAdmin.Role, "session")
+		legacyNullScope := &store.Template{ID: tid("mat-legacy-null-scope"), Scope: store.TemplateScopeProject, ScopeID: ""}
+		allowed, batchErr := srv.authzService.AuthorizeReadBatch(ctx, ident, []Resource{templateResource(legacyNullScope)})
+		require.NoError(t, batchErr)
+		require.Len(t, allowed, 1)
+		assert.True(t, allowed[0], "per-item AuthorizeReadBatch includes legacy scope=project row with empty/NULL scope_id")
+	})
+	t.Run("harness_configs/admin_project_access_constraint_excludes_projB", func(t *testing.T) {
+		ids, total := walkHarnessConfigs(t, userReq(t, constrainedAdmin), 2)
+		assert.Equal(t, 6, total)
+		assert.ElementsMatch(t, []string{hcGlobal.ID, hcProjA.ID, hcAlice.ID, hcAliceMismatch.ID, hcAliceNoOwner.ID, hcCarol.ID}, ids)
+
+		ident := NewAuthenticatedUser(constrainedAdmin.ID, constrainedAdmin.Email, constrainedAdmin.DisplayName, constrainedAdmin.Role, "session")
+		legacyNullScope := &store.HarnessConfig{ID: tid("mat-hc-legacy-null-scope"), Scope: store.HarnessConfigScopeProject, ScopeID: ""}
+		allowed, batchErr := srv.authzService.AuthorizeReadBatch(ctx, ident, []Resource{harnessConfigResource(legacyNullScope)})
+		require.NoError(t, batchErr)
+		require.Len(t, allowed, 1)
+		assert.True(t, allowed[0], "per-item AuthorizeReadBatch includes legacy scope=project harness config with empty/NULL scope_id")
+	})
+}
+
+// TestResolveCatalogListScope_WideAccessFailsClosedOnErrorAndScopeSetNone pins
+// the fail-closed contract of resolveCatalogListScope's hasCatalogWideListAccess
+// branch: if resolveCatalogReadListScopes returns a store error (for example
+// from loadAllAccessConstraints) or ScopeSetNone, the caller must NEVER fall
+// through to unrestricted (nil) access.
+func TestResolveCatalogListScope_WideAccessFailsClosedOnErrorAndScopeSetNone(t *testing.T) {
+	srv, s := bypassAgentsServer(t)
+	var listConstraintsCalls atomic.Int32
+	var mode atomic.Int32 // 0 = passthrough, 1 = fail on call >= 2, 2 = system constraint on call >= 2
+	var targetAdminID atomic.Value
+	injectedErr := errors.New("injected ListAccessConstraints failure")
+
+	hook := &hubstorefakes.HookStore{
+		Store: s,
+		OnListAccessConstraints: func(ctx context.Context, limit, offset int) ([]*store.AccessConstraint, error) {
+			m := mode.Load()
+			if m == 0 {
+				return s.ListAccessConstraints(ctx, limit, offset)
+			}
+			call := listConstraintsCalls.Add(1)
+			if call >= 2 {
+				if m == 1 {
+					return nil, injectedErr
+				}
+				if m == 2 {
+					adminID, _ := targetAdminID.Load().(string)
+					pType := "user"
+					return []*store.AccessConstraint{{
+						ID:                   tid("sys-constraint-block"),
+						Name:                 "sys-constraint-block",
+						SubjectKind:          store.ConstraintSubjectPrincipal,
+						SubjectPrincipalType: &pType,
+						SubjectPrincipalID:   strPtr(adminID),
+						ScopeType:            "system",
+						ScopeID:              "",
+						MaximumPermissions:   []string{"agent.read"},
+						Purpose:              "force ScopeSetNone on second call",
+						CreatedBy:            adminID,
+					}}, nil
+				}
+			}
+			return s.ListAccessConstraints(ctx, limit, offset)
+		},
+	}
+	srv.setTestAuthzStore(hook)
+	ctx := context.Background()
+	admin := createScopeSuperAdmin(t, s, "wide-fc-admin")
+	targetAdminID.Store(admin.ID)
+	adminIdent := NewAuthenticatedUser(admin.ID, admin.Email, admin.DisplayName, admin.Role, "session")
+
+	createAuthzTestTemplate(t, s, "wide-fc-tmpl", store.TemplateScopeGlobal, "", "")
+	createAuthzTestHarnessConfig(t, s, "wide-fc-hc", store.HarnessConfigScopeGlobal, "", "")
+
+	t.Run("store_error_in_loadAllAccessConstraints_fails_closed", func(t *testing.T) {
+		defer mode.Store(0)
+		for _, tc := range []struct {
+			resourceType, listPerm, readPerm, path string
+		}{
+			{"template", "template.list", "template.read", "/api/v1/templates"},
+			{"harness_config", "harness_config.list", "harness_config.read", "/api/v1/harness-configs"},
+		} {
+			listConstraintsCalls.Store(0)
+			mode.Store(1)
+			scope, err := srv.resolveCatalogListScope(ctx, adminIdent, tc.resourceType, tc.listPerm, tc.readPerm)
+			require.Error(t, err, "%s: store error in wide-access branch must propagate", tc.resourceType)
+			assert.ErrorIs(t, err, injectedErr)
+			assert.Nil(t, scope)
+
+			listConstraintsCalls.Store(0)
+			rec := doRequestAsUser(t, srv, admin, http.MethodGet, tc.path, nil)
+			assert.Equal(t, http.StatusInternalServerError, rec.Code, "%s: HTTP handler must fail closed on store error", tc.path)
+			assert.NotContains(t, rec.Body.String(), "wide-fc-tmpl")
+			assert.NotContains(t, rec.Body.String(), "wide-fc-hc")
+		}
+	})
+
+	t.Run("scope_set_none_in_wide_access_branch_returns_empty_scope", func(t *testing.T) {
+		defer mode.Store(0)
+		for _, tc := range []struct {
+			resourceType, listPerm, readPerm, path string
+		}{
+			{"template", "template.list", "template.read", "/api/v1/templates"},
+			{"harness_config", "harness_config.list", "harness_config.read", "/api/v1/harness-configs"},
+		} {
+			listConstraintsCalls.Store(0)
+			mode.Store(2)
+			scope, err := srv.resolveCatalogListScope(ctx, adminIdent, tc.resourceType, tc.listPerm, tc.readPerm)
+			require.NoError(t, err)
+			require.NotNil(t, scope, "%s: ScopeSetNone must return non-nil empty scope, never unrestricted nil", tc.resourceType)
+			assert.Equal(t, &store.CatalogAccessScope{}, scope)
+
+			listConstraintsCalls.Store(0)
+			rec := doRequestAsUser(t, srv, admin, http.MethodGet, tc.path, nil)
+			require.Equal(t, http.StatusOK, rec.Code, "body=%s", rec.Body.String())
+			if tc.resourceType == "template" {
+				var resp ListTemplatesResponse
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+				assert.Empty(t, resp.Templates)
+				assert.Zero(t, resp.TotalCount)
+			} else {
+				var resp ListHarnessConfigsResponse
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+				assert.Empty(t, resp.HarnessConfigs)
+				assert.Zero(t, resp.TotalCount)
+			}
+		}
 	})
 }

@@ -967,10 +967,11 @@ func templateAccessScopePredicate(scope *store.CatalogAccessScope) predicate.Tem
 		if len(scope.ExcludedProjectIDs) == 0 {
 			return nil
 		}
-		return enttemplate.Not(enttemplate.And(
-			enttemplate.ScopeEQ(store.TemplateScopeProject),
-			enttemplate.ScopeIDIn(scope.ExcludedProjectIDs...),
-		))
+		return enttemplate.Or(
+			enttemplate.ScopeNEQ(store.TemplateScopeProject),
+			enttemplate.ScopeIDIsNil(),
+			enttemplate.ScopeIDNotIn(scope.ExcludedProjectIDs...),
+		)
 	}
 
 	var terms []predicate.Template
@@ -1007,10 +1008,11 @@ func harnessConfigAccessScopePredicate(scope *store.CatalogAccessScope) predicat
 		if len(scope.ExcludedProjectIDs) == 0 {
 			return nil
 		}
-		return entharnessconfig.Not(entharnessconfig.And(
-			entharnessconfig.ScopeEQ(store.HarnessConfigScopeProject),
-			entharnessconfig.ScopeIDIn(scope.ExcludedProjectIDs...),
-		))
+		return entharnessconfig.Or(
+			entharnessconfig.ScopeNEQ(store.HarnessConfigScopeProject),
+			entharnessconfig.ScopeIDIsNil(),
+			entharnessconfig.ScopeIDNotIn(scope.ExcludedProjectIDs...),
+		)
 	}
 
 	var terms []predicate.HarnessConfig
