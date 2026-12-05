@@ -125,7 +125,11 @@ func refreshProvisionerScript(targetPath string, data []byte) (provisionerScript
 			return 0, err
 		}
 		defer func() { _ = d.Close() }()
-		if err := d.WriteFileAtomic(leaf, data, 0o644); err != nil {
+		mode := fs.FileMode(0o644)
+		if info, statErr := d.Lstat(leaf); statErr == nil && info.Mode().IsRegular() {
+			mode = info.Mode().Perm()
+		}
+		if err := d.WriteFileAtomic(leaf, data, mode); err != nil {
 			return 0, err
 		}
 	}

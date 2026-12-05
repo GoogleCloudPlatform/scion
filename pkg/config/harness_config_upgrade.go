@@ -527,7 +527,11 @@ func refreshUpgradeProvisionerScript(plan *HarnessConfigUpgradePlan, targetPath,
 			return err
 		}
 		defer func() { _ = d.Close() }()
-		return d.WriteFileAtomic(leaf, data, 0o644)
+		mode := fs.FileMode(0o644)
+		if info, statErr := d.Lstat(leaf); statErr == nil && info.Mode().IsRegular() {
+			mode = info.Mode().Perm()
+		}
+		return d.WriteFileAtomic(leaf, data, mode)
 	}
 
 	// provisionerScriptReplaced
@@ -555,7 +559,11 @@ func refreshUpgradeProvisionerScript(plan *HarnessConfigUpgradePlan, targetPath,
 		return err
 	}
 	defer func() { _ = d.Close() }()
-	return d.WriteFileAtomic(leaf, data, 0o644)
+	mode := fs.FileMode(0o644)
+	if info, statErr := d.Lstat(leaf); statErr == nil && info.Mode().IsRegular() {
+		mode = info.Mode().Perm()
+	}
+	return d.WriteFileAtomic(leaf, data, mode)
 }
 
 func backupFile(targetPath string, now time.Time) (string, error) {
