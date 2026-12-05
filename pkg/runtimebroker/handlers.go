@@ -9055,6 +9055,7 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request, slug stri
 			s.agentLifecycleLog.Info("Removed hub-managed project config directory left by an earlier delete", "slug", slug, "path", dir)
 			s.auditBrokerDeletion(r.Context(), requestedID, projectfs.TreeProjectConfig, dir)
 		}
+		removeMatchingBrokerWorkspaceRecord(slug, requestedID)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -9113,6 +9114,7 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request, slug stri
 		s.writeDeleteOpError(w, r.Context(), opRemoveProjectDir, err, "", "project_slug", slug, "path", projectPath)
 		return
 	}
+	removeMatchingBrokerWorkspaceRecord(slug, r.URL.Query().Get("project_id"))
 
 	s.agentLifecycleLog.Info("Removed hub-managed project directory", "slug", slug, "path", projectPath)
 	s.auditBrokerDeletion(r.Context(), r.URL.Query().Get("project_id"), projectfs.TreeProjectDir, projectPath)
@@ -9128,6 +9130,23 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request, slug stri
 		s.auditBrokerDeletion(r.Context(), r.URL.Query().Get("project_id"), projectfs.TreeProjectConfig, configDir)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// removeMatchingBrokerWorkspaceRecord removes ~/.scion/broker-workspaces/<slug>
+// when requestedID is non-empty and the record's trimmed content matches
+// requestedID, so another project's workspace record is never deleted.
+func removeMatchingBrokerWorkspaceRecord(slug, requestedID string) {
+	if requestedID == "" {
+		return
+	}
+	recordPath, err := config.BrokerWorkspaceRecordPath(slug)
+	if err != nil {
+		return
+	}
+	recorded, readErr := config.ReadWorkspaceRecord(recordPath)
+	if readErr == nil && strings.TrimSpace(recorded) == requestedID {
+		_ = os.Remove(recordPath)
+	}
 }
 
 // brokerProjectDirOwner returns the project ID recorded for the hub-managed

@@ -25,7 +25,10 @@ import (
 
 // errNoLaunchMarkerProject is returned by launchMarkersDir for an empty project
 // path.
-var errNoLaunchMarkerProject = errors.New("launch marker: no project path")
+var (
+	errNoLaunchMarkerProject      = errors.New("launch marker: no project path")
+	errInvalidLaunchMarkerProject = errors.New("launch marker: invalid project config root")
+)
 
 // launchMarkersDir returns "<project .scion dir>/launch-markers" (design
 // t1-async-create-v11.md §3.8.2 step 5.2, F5): a sibling of the agents root
@@ -67,12 +70,12 @@ func launchMarkersDirForProject(projectPath, projectID string, sharedWorkspace b
 	if projectID != "" && isHubManagedProjectPath(projectPath) {
 		scionPath := filepath.Join(projectPath, config.DotScion)
 		if info, err := os.Lstat(scionPath); err != nil || !info.IsDir() {
-			if ext, extErr := (config.ProjectMarker{
-				ProjectID:   projectID,
-				ProjectSlug: filepath.Base(filepath.Clean(projectPath)),
-			}).ExternalProjectPath(); extErr == nil && ext != "" {
-				return filepath.Join(ext, "launch-markers"), nil
+			slug := filepath.Base(filepath.Clean(projectPath))
+			extRoot, ok := config.ConfinedProjectConfigRoot(slug, projectID)
+			if !ok {
+				return "", errInvalidLaunchMarkerProject
 			}
+			return filepath.Join(extRoot, config.DotScion, "launch-markers"), nil
 		}
 	}
 	projectDir, err := config.GetResolvedProjectDir(projectPath)
