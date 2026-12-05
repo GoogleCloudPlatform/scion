@@ -2000,6 +2000,10 @@ type V1ServerHubConfig struct {
 	// public_url stays the public URL of record. File/env only: the
 	// server-config API refuses it in every mode (HubInternalURLKey).
 	InternalURL string `json:"internal_url,omitempty" yaml:"internal_url,omitempty" koanf:"internal_url"`
+	// PublicIngress configures server.hub.public_ingress (ptone/scion#11037).
+	// Operator-only (file/env): the server-config API refuses writes in every
+	// mode and blanks it on GET (HubPublicIngressKey).
+	PublicIngress *V1ServerHubPublicIngressConfig `json:"public_ingress,omitempty" yaml:"public_ingress,omitempty" koanf:"public_ingress"`
 	// MonitoringDashboardURL is an optional absolute http(s) URL of an
 	// external monitoring dashboard; the Health page links to it when set.
 	// See ValidateMonitoringDashboardURL.
@@ -3201,6 +3205,12 @@ type V1SecretsConfig struct {
 	GCPProjectID            string   `json:"gcp_project_id,omitempty" yaml:"gcp_project_id,omitempty" koanf:"gcp_project_id"`
 	GCPCredentials          string   `json:"gcp_credentials,omitempty" yaml:"gcp_credentials,omitempty" koanf:"gcp_credentials"`
 	GCPReplicationLocations []string `json:"gcp_replication_locations,omitempty" yaml:"gcp_replication_locations,omitempty" koanf:"gcp_replication_locations"`
+}
+
+// V1ServerHubPublicIngressConfig represents server.hub.public_ingress in v1 settings.
+type V1ServerHubPublicIngressConfig struct {
+	URL                string   `json:"url,omitempty" yaml:"url,omitempty" koanf:"url"`
+	DisabledCategories []string `json:"disabled_categories,omitempty" yaml:"disabled_categories,omitempty" koanf:"disabled_categories"`
 }
 
 // V1ServerHubChatConfig holds web chat server limits (server.hub.chat).
@@ -5178,6 +5188,12 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 		if v1.Hub.InternalURL != "" {
 			gc.Hub.InternalURL = v1.Hub.InternalURL
 		}
+		if v1.Hub.PublicIngress != nil {
+			gc.Hub.PublicIngress.URL = v1.Hub.PublicIngress.URL
+			if len(v1.Hub.PublicIngress.DisabledCategories) > 0 {
+				gc.Hub.PublicIngress.DisabledCategories = append([]string(nil), v1.Hub.PublicIngress.DisabledCategories...)
+			}
+		}
 		if v1.Hub.MonitoringDashboardURL != "" {
 			gc.Hub.MonitoringDashboardURL = v1.Hub.MonitoringDashboardURL
 		}
@@ -5915,6 +5931,12 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 			AllowedHeaders: gc.Hub.CORSAllowedHeaders,
 			MaxAge:         gc.Hub.CORSMaxAge,
 		},
+	}
+	if gc.Hub.PublicIngress.URL != "" || len(gc.Hub.PublicIngress.DisabledCategories) > 0 {
+		v1Hub.PublicIngress = &V1ServerHubPublicIngressConfig{
+			URL:                gc.Hub.PublicIngress.URL,
+			DisabledCategories: append([]string(nil), gc.Hub.PublicIngress.DisabledCategories...),
+		}
 	}
 	if gc.Hub.TestIdentities != nil {
 		ti := &V1TestIdentitiesConfig{

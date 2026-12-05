@@ -546,6 +546,11 @@ type ServerConfig struct {
 	// hub's registrable domain. Applied live like ContentURL; read it
 	// through contentURLAllowSameSiteLiveValue.
 	ContentURLAllowSameSite bool
+	// PublicIngress is server.hub.public_ingress (ptone/scion#11037):
+	// operator-only startup configuration for the public_ingress role of the
+	// shared host-role guard on :8080. Active only when the hub.public_ingress
+	// experiment is enabled and URL is set.
+	PublicIngress config.PublicIngressConfig
 	// DisableLegacyStorageFallback disables the legacy un-namespaced storage
 	// path fallback. When true, only hub-scoped paths are checked.
 	DisableLegacyStorageFallback bool
@@ -3231,6 +3236,14 @@ type Server struct {
 	// contentURLAgentWarned is the content URL value last logged as
 	// ignored for being on the agent endpoint's host name.
 	contentURLAgentWarned atomic.Value
+	// contentURLPublicIngressWarned is the content URL value last logged as
+	// ignored for being on the public_ingress.url host name.
+	contentURLPublicIngressWarned atomic.Value
+	// hostRoleTableCache holds the compiled hostguard.Table derived from the
+	// current contentURLLive snapshot and public_ingress configuration so
+	// steady-state requests perform an atomic load with no URL parsing or
+	// table allocation.
+	hostRoleTableCache atomic.Pointer[cachedHostRoleTable]
 
 	// missingAgents and lifecycleOps back the heartbeat missing-container
 	// reconcile (broker_heartbeat_reconcile.go). Zero values are ready to use.
@@ -9843,12 +9856,12 @@ func (s *Server) applyMiddleware(h http.Handler) http.Handler {
 	// never reaches a span attribute.
 	h = otelhttp.NewHandler(h, "hub", otelhttp.WithFilter(traceableRequest))
 
-	// Outermost of all: the content host's guard (ptone/scion#7107 phase
-	// A). On a request whose Host is server.hub.content_url it serves only
-	// the content route families and removes every credential header,
-	// before any other middleware, authentication included, sees the
-	// request. It must stay the last wrap here.
-	h = s.ContentHostGuard(h)
+	// Outermost of all: the shared host-role guard (ptone/scion#7107 phase A,
+	// ptone/scion#11037). On a request whose Host matches a configured non-IAP
+	// role (content host, public ingress), it serves only that role's closed
+	// route table and removes credential headers before any other middleware,
+	// authentication included, sees the request. It must stay the last wrap here.
+	h = s.HostRoleGuard(h)
 
 	return h
 }

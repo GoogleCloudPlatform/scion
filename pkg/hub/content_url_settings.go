@@ -56,7 +56,7 @@ const contentURLSameSiteWarning = config.ContentURLKey + " shares the hub's regi
 // and the one the request sends ("" when none), since the guard would
 // confine the host agents reach the hub on, now or after the restart that
 // applies the sent one (S2). It reports whether the request may continue.
-func validateContentURLRequest(w http.ResponseWriter, req *ServerConfigUpdateRequest, public string, allowSameSite bool, agents ...string) bool {
+func validateContentURLRequest(w http.ResponseWriter, req *ServerConfigUpdateRequest, public string, allowSameSite bool, publicIngressURL string, agents ...string) bool {
 	if req == nil || req.Server == nil || req.Server.Hub == nil || req.Server.Hub.ContentURL == "" {
 		return true
 	}
@@ -69,6 +69,11 @@ func validateContentURLRequest(w http.ResponseWriter, req *ServerConfigUpdateReq
 	if sameHost {
 		writeSettingsFieldError(w, config.ContentURLKey,
 			config.ContentURLKey+": must not be on the hub's own host name ("+config.PublicURLKey+"), at any scheme or port; use a separate host name, ideally on a separate registrable domain")
+		return false
+	}
+	if config.ContentURLSameHost(normalized, publicIngressURL) {
+		writeSettingsFieldError(w, config.ContentURLKey,
+			config.ContentURLKey+": must not be on the host name of "+config.HubPublicIngressURLKey+", at any scheme or port; each non-IAP role requires a distinct host name")
 		return false
 	}
 	for _, agent := range agents {

@@ -701,6 +701,12 @@ const SystemOneBatching = "hub.system_one_batching"
 // routes answer 404, and the web section is hidden.
 const GitHubTriggers = "hub.github_triggers"
 
+// HubPublicIngress gates the public_ingress role of the Hub's host-role guard
+// on the shared :8080 listener (ptone/scion#11037). While off,
+// server.hub.public_ingress.url is ignored (with a startup warning if set) and
+// the public_ingress role is not activated.
+const HubPublicIngress = "hub.public_ingress"
+
 // GitHubExtraRepos gates project-configured extra read-only repositories for
 // GitHub App tokens (ptone/scion#9334): PUT/DELETE
 // /api/v1/projects/{id}/github-extra-repos (404 while off), extra_read token
@@ -1675,6 +1681,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#836",
 		Owner:       "triggers",
 		ReviewBy:    "2027-05-31",
+	},
+	{
+		Name:        HubPublicIngress,
+		Title:       "Public unauthenticated ingress behind IAP",
+		Description: "Activates the public_ingress role of the Hub's shared host-role guard on :8080 when server.hub.public_ingress.url is configured, confining that hostname to an explicit allowlist of session-less endpoints (health, OIDC discovery/JWKS, and signed inbound webhooks) with credential stripping and auth-middleware hard-stops. While off, server.hub.public_ingress.url is not activated.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#11037",
+		Owner:       "auth",
+		ReviewBy:    "2027-06-30",
 	},
 	{
 		Name:        JiraIntegration,

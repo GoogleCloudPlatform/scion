@@ -73,6 +73,15 @@ func ParseContentHost(raw string) (ContentHost, bool) {
 // IsSet reports whether o is a content host (not the zero value).
 func (o ContentHost) IsSet() bool { return o.host != "" }
 
+// Host returns the lower-cased host name (no trailing dot).
+func (o ContentHost) Host() string { return o.host }
+
+// Port returns the explicit or scheme-default port.
+func (o ContentHost) Port() string { return o.port }
+
+// DefaultPort returns the scheme's default port.
+func (o ContentHost) DefaultPort() string { return o.def }
+
 // matchesHost reports whether a request Host names this origin: the host
 // compared case-insensitively (a single trailing dot ignored, since it
 // names the same host), the port exactly, with the scheme's default port
@@ -100,6 +109,25 @@ func ContentHostRequest(r *http.Request, contentURL string) bool {
 // contentHostKey marks a request context as a content-host request; its
 // value is the origin's CSP host-source.
 type contentHostKey struct{}
+
+// WithContentHostContext marks ctx as a content-host request carrying o's
+// CSP host-source so artifact views build their CSP against the content host.
+func WithContentHostContext(ctx context.Context, o ContentHost) context.Context {
+	return context.WithValue(ctx, contentHostKey{}, o.cspHost)
+}
+
+// WrapContentHostWriter wraps w with the content host's fixed response headers
+// (Referrer-Policy: no-referrer, Cache-Control: no-store,
+// Access-Control-Allow-Origin: *, without Access-Control-Allow-Credentials).
+func WrapContentHostWriter(w http.ResponseWriter) http.ResponseWriter {
+	return &contentHostWriter{ResponseWriter: w}
+}
+
+// WriteContentHostNotFound writes the standard 404 JSON response used when a
+// request on the content host is refused.
+func WriteContentHostNotFound(w http.ResponseWriter) {
+	writeNotFound(w)
+}
 
 // contentHostCSPHost returns the CSP host-source of the content host when
 // ContentHostGuard marked ctx as a content-host request.

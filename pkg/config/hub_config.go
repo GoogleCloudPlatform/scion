@@ -160,6 +160,11 @@ type HubServerConfig struct {
 	// the hub endpoint's registrable domain, which is refused without it.
 	ContentURLAllowSameSite bool `json:"contentUrlAllowSameSite,omitempty" yaml:"contentUrlAllowSameSite,omitempty" koanf:"contentUrlAllowSameSite"`
 
+	// PublicIngress is server.hub.public_ingress (HubPublicIngressKey):
+	// operator-only configuration for the public unauthenticated ingress
+	// origin on the shared :8080 listener (ptone/scion#11037).
+	PublicIngress PublicIngressConfig `json:"publicIngress,omitempty" yaml:"publicIngress,omitempty" koanf:"publicIngress"`
+
 	// MonitoringDashboardURL is an optional absolute http(s) URL of an
 	// external monitoring dashboard for this hub. The Health page links to
 	// it when set. See ValidateMonitoringDashboardURL.
