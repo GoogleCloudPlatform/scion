@@ -179,15 +179,29 @@ func DefaultSupportedRunningRuntimes() map[string]bool {
 // permitted to remain running across an in-place workspace rename for the
 // given hub project storage configuration.
 //
-// Only Kubernetes on a positively identified shared NFSv3 subPath backend is
-// allowed for v1 (verified on Linux NFSv3 subPath; no ESTALE and clean
-// continuation into orig-workspace). Every other runtime (docker, podman,
-// cloudrun, apple, container, unknown) and every other storage configuration
-// (nil, local, cloudrun-volume, gke-shared-volume / Filestore CSI, NFSv4.x,
-// custom mount_options omitting vers=3/nfsvers=3, or incomplete NFS share
-// declarations) fails closed to an empty set.
+// Only Kubernetes on a positively identified claim-backed shared NFSv3 subPath
+// backend is allowed for v1 (verified on Linux NFSv3 subPath; no ESTALE and
+// clean continuation into orig-workspace). Every share in ps.NFS.Shares must
+// carry a non-empty PVName (claim-backed PVC subPath mount; inline NFS shares
+// do not mount via PVC subPath and kubelet mounts them with kernel defaults),
+// and transitional legacy split flags (LegacySharedDirsNFS, LegacySharedDirsLocal)
+// must be absent.
+//
+// Config-trust boundary: the hub has no Kubernetes API client to inspect the
+// cluster PV's spec.mountOptions directly, so this gate trusts
+// server.project_storage.nfs.mount_options (empty built-in default "vers=3,..."
+// or explicit vers=3/nfsvers=3) to match the PV backing pv_name.
+//
+// Every other runtime (docker, podman, cloudrun, apple, container, unknown)
+// and every other storage configuration (nil, local, cloudrun-volume,
+// gke-shared-volume / Filestore CSI, inline NFS without PVName, legacy split
+// flags, NFSv4.x, custom mount_options omitting vers=3/nfsvers=3, or empty
+// NFS share declarations) fails closed to an empty set.
 func SupportedRunningRuntimesForStorage(ps *config.V1ProjectStorageConfig) map[string]bool {
 	if ps == nil {
+		return map[string]bool{}
+	}
+	if ps.LegacySharedDirsNFS != nil || ps.LegacySharedDirsLocal {
 		return map[string]bool{}
 	}
 	if strings.ToLower(strings.TrimSpace(ps.Backend)) != "nfs" {
@@ -197,9 +211,7 @@ func SupportedRunningRuntimesForStorage(ps *config.V1ProjectStorageConfig) map[s
 		return map[string]bool{}
 	}
 	for _, sh := range ps.NFS.Shares {
-		hasInline := strings.TrimSpace(sh.Server) != "" && strings.TrimSpace(sh.Export) != ""
-		hasPV := strings.TrimSpace(sh.PVName) != ""
-		if !hasInline && !hasPV {
+		if strings.TrimSpace(sh.PVName) == "" {
 			return map[string]bool{}
 		}
 	}

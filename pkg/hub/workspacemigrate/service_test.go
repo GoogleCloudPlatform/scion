@@ -840,11 +840,11 @@ func TestService_PreserveDirConflictBetweenPreflightAndClaim(t *testing.T) {
 func TestSupportedRunningRuntimesForStorage_KubernetesNFSv3Only(t *testing.T) {
 	ctx := context.Background()
 
-	nfsV3Inline := &config.V1ProjectStorageConfig{
+	nfsV3PVDefault := &config.V1ProjectStorageConfig{
 		Backend: "nfs",
 		NFS: &config.V1NFSConfig{
 			MountRoot: "/mnt/nfs",
-			Shares:    []config.V1NFSShare{{ID: "s1", Server: "10.0.0.2", Export: "/export"}},
+			Shares:    []config.V1NFSShare{{ID: "s1", PVName: "scion-nfs-pv"}},
 		},
 	}
 	nfsV3Explicit := &config.V1ProjectStorageConfig{
@@ -860,7 +860,7 @@ func TestSupportedRunningRuntimesForStorage_KubernetesNFSv3Only(t *testing.T) {
 		NFS: &config.V1NFSConfig{
 			MountRoot:    "/mnt/nfs",
 			MountOptions: "nfsvers=3,hard",
-			Shares:       []config.V1NFSShare{{ID: "s1", Server: "10.0.0.2", Export: "/export"}},
+			Shares:       []config.V1NFSShare{{ID: "s1", PVName: "scion-nfs-pv"}},
 		},
 	}
 
@@ -871,9 +871,9 @@ func TestSupportedRunningRuntimesForStorage_KubernetesNFSv3Only(t *testing.T) {
 		wantAllow bool
 	}{
 		{
-			name:      "kubernetes on NFSv3 default mount options with inline server+export",
+			name:      "kubernetes on NFSv3 default mount options with claim-backed PV",
 			runtime:   "kubernetes",
-			storage:   nfsV3Inline,
+			storage:   nfsV3PVDefault,
 			wantAllow: true,
 		},
 		{
@@ -883,27 +883,84 @@ func TestSupportedRunningRuntimesForStorage_KubernetesNFSv3Only(t *testing.T) {
 			wantAllow: true,
 		},
 		{
-			name:      "kubernetes on NFSv3 explicit nfsvers=3",
+			name:      "kubernetes on NFSv3 explicit nfsvers=3 with static PV",
 			runtime:   "kubernetes",
 			storage:   nfsV3Nfsvers,
 			wantAllow: true,
 		},
 		{
+			name:    "kubernetes on inline NFS share without PVName stays denied even with vers=3",
+			runtime: "kubernetes",
+			storage: &config.V1ProjectStorageConfig{
+				Backend: "nfs",
+				NFS: &config.V1NFSConfig{
+					MountRoot:    "/mnt/nfs",
+					MountOptions: "vers=3,hard",
+					Shares:       []config.V1NFSShare{{ID: "s1", Server: "10.0.0.2", Export: "/export"}},
+				},
+			},
+			wantAllow: false,
+		},
+		{
+			name:    "kubernetes with mixed PV and inline share fails closed",
+			runtime: "kubernetes",
+			storage: &config.V1ProjectStorageConfig{
+				Backend: "nfs",
+				NFS: &config.V1NFSConfig{
+					MountRoot:    "/mnt/nfs",
+					MountOptions: "vers=3,hard",
+					Shares: []config.V1NFSShare{
+						{ID: "s1", PVName: "scion-nfs-pv"},
+						{ID: "s2", Server: "10.0.0.3", Export: "/export2"},
+					},
+				},
+			},
+			wantAllow: false,
+		},
+		{
+			name:    "kubernetes with LegacySharedDirsNFS set fails closed",
+			runtime: "kubernetes",
+			storage: &config.V1ProjectStorageConfig{
+				Backend: "nfs",
+				NFS: &config.V1NFSConfig{
+					MountRoot:    "/mnt/nfs",
+					MountOptions: "vers=3,hard",
+					Shares:       []config.V1NFSShare{{ID: "s1", PVName: "scion-nfs-pv"}},
+				},
+				LegacySharedDirsNFS: &config.V1NFSConfig{MountRoot: "/mnt/legacy"},
+			},
+			wantAllow: false,
+		},
+		{
+			name:    "kubernetes with LegacySharedDirsLocal set fails closed",
+			runtime: "kubernetes",
+			storage: &config.V1ProjectStorageConfig{
+				Backend: "nfs",
+				NFS: &config.V1NFSConfig{
+					MountRoot:    "/mnt/nfs",
+					MountOptions: "vers=3,hard",
+					Shares:       []config.V1NFSShare{{ID: "s1", PVName: "scion-nfs-pv"}},
+				},
+				LegacySharedDirsLocal: true,
+			},
+			wantAllow: false,
+		},
+		{
 			name:      "docker on NFSv3 stays denied",
 			runtime:   "docker",
-			storage:   nfsV3Inline,
+			storage:   nfsV3PVDefault,
 			wantAllow: false,
 		},
 		{
 			name:      "podman on NFSv3 stays denied",
 			runtime:   "podman",
-			storage:   nfsV3Inline,
+			storage:   nfsV3PVDefault,
 			wantAllow: false,
 		},
 		{
 			name:      "cloudrun on NFSv3 stays denied",
 			runtime:   "cloudrun",
-			storage:   nfsV3Inline,
+			storage:   nfsV3PVDefault,
 			wantAllow: false,
 		},
 		{
