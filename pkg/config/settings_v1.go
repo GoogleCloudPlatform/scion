@@ -40,6 +40,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/fsutil"
 	"github.com/knadh/koanf/parsers/yaml"
 	"github.com/knadh/koanf/providers/confmap"
@@ -7080,6 +7081,9 @@ func LoadSingleFileVersioned(dir string) (*VersionedSettings, error) {
 // lock for dir when the caller holds it (the legacy-key migration then
 // writes under it), else nil.
 func loadSingleFileVersioned(held *SettingsLock, dir string) (*VersionedSettings, error) {
+	if err := checkProjectSettingsNoSymlink(dir); err != nil {
+		return nil, err
+	}
 	settingsPath := GetSettingsPath(dir)
 	if settingsPath == "" {
 		// No file exists yet — return empty versioned settings
@@ -7092,7 +7096,7 @@ func loadSingleFileVersioned(held *SettingsLock, dir string) (*VersionedSettings
 	// filesystem, not owner): the value to use in memory for this call.
 	_, override := migrateProjectSettingsFileHeld(settingsPath, held)
 
-	data, err := os.ReadFile(settingsPath)
+	data, err := readSettingsFileSafe(dir, settingsPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read %s: %w", settingsPath, err)
 	}
@@ -7246,11 +7250,20 @@ func versionedSettingEditFor(key, value string) (versionedSettingEdit, error) {
 // updateVersionedSettingYAML applies edit to the YAML settings file at
 // settingsPath (or creates dir/settings.yaml when settingsPath is empty).
 func updateVersionedSettingYAML(lock *SettingsLock, dir, settingsPath string, edit versionedSettingEdit) error {
+	if err := checkProjectSettingsNoSymlink(dir); err != nil {
+		return err
+	}
 	targetPath := settingsPath
 	var orig []byte
 	var override string
 	if targetPath == "" {
-		if err := os.MkdirAll(dir, 0755); err != nil {
+		if !isGlobalDirEntry(dir) {
+			d, err := openCreateScionDir(dir, 0o755, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+			if err != nil {
+				return fmt.Errorf("failed to create directory %s: %w", dir, err)
+			}
+			_ = d.Close()
+		} else if err := os.MkdirAll(dir, 0755); err != nil {
 			return fmt.Errorf("failed to create directory %s: %w", dir, err)
 		}
 		targetPath = newSettingsFilePath(dir)
@@ -7259,7 +7272,7 @@ func updateVersionedSettingYAML(lock *SettingsLock, dir, settingsPath string, ed
 		// under the lock this write holds.
 		_, override = migrateProjectSettingsFileHeld(targetPath, lock)
 		var err error
-		if orig, err = os.ReadFile(targetPath); err != nil {
+		if orig, err = readSettingsFileSafe(dir, targetPath); err != nil {
 			return fmt.Errorf("failed to read %s: %w", targetPath, err)
 		}
 	}
@@ -7411,6 +7424,44 @@ func writeSettingsFileAtomic(lock *SettingsLock, path string, data []byte) error
 	if err := lock.checkFor(path); err != nil {
 		return err
 	}
+	dir := filepath.Dir(path)
+	if !isGlobalDirEntry(dir) {
+		d, err := openCreateScionDir(dir, 0o755, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+		if err != nil {
+			return err
+		}
+		defer func() { _ = d.Close() }()
+
+		leaf := filepath.Base(path)
+		mode := fs.FileMode(0o644)
+		if info, statErr := d.Lstat(leaf); statErr == nil {
+			if scionfs.IsSymlinkOrReparse(info.Mode()) {
+				return fmt.Errorf("%w: %s", scionfs.ErrSymlink, path)
+			}
+			if info.Mode().IsRegular() {
+				mode = info.Mode().Perm()
+			}
+		}
+		if beforeAtomicRename != nil {
+			if err := beforeAtomicRename(path, path); err != nil {
+				return fmt.Errorf("replace %s: %w", path, err)
+			}
+		}
+		err = d.WriteFileAtomic(leaf, data, mode)
+		if err != nil && (errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS)) {
+			// Preserve in-place write fallback for a writable regular single-link
+			// settings file inside a read-only directory (never following links).
+			if f, _, openErr := d.OpenRead(leaf); openErr == nil {
+				_ = f.Close()
+				if werr := os.WriteFile(path, data, mode); werr != nil {
+					return fmt.Errorf("%w; in-place write also failed: %w", err, werr)
+				}
+				return nil
+			}
+		}
+		return err
+	}
+
 	target, err := resolveSettingsWriteTarget(path)
 	if err != nil {
 		return err
@@ -8053,7 +8104,16 @@ func saveVersionedSettingsInPlace(lock *SettingsLock, dir string, vs *VersionedS
 
 // writeVersionedSettingsFile marshals vs to targetPath in dir.
 func writeVersionedSettingsFile(lock *SettingsLock, dir, targetPath string, vs *VersionedSettings) error {
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := checkProjectSettingsNoSymlink(dir); err != nil {
+		return err
+	}
+	if !isGlobalDirEntry(dir) {
+		d, err := openCreateScionDir(dir, 0o755, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+		if err != nil {
+			return fmt.Errorf("failed to create directory %s: %w", dir, err)
+		}
+		_ = d.Close()
+	} else if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("failed to create directory %s: %w", dir, err)
 	}
 
@@ -8062,8 +8122,12 @@ func writeVersionedSettingsFile(lock *SettingsLock, dir, targetPath string, vs *
 		return fmt.Errorf("failed to marshal versioned settings: %w", err)
 	}
 
-	if existing, err := os.ReadFile(targetPath); err == nil && bytes.Equal(existing, data) {
+	existing, err := readSettingsFileSafe(dir, targetPath)
+	if err == nil && bytes.Equal(existing, data) {
 		return nil
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 	return writeSettingsFileAtomic(lock, targetPath, data)
 }
@@ -8109,6 +8173,9 @@ var migrateStepHook func(step string)
 // atomically replaces the original or is written beside it, and only then
 // is an original under another name removed.
 func migrateSettingsFileLocked(lock *SettingsLock, dir string, dryRun bool) (*MigrationResult, error) {
+	if err := checkProjectSettingsNoSymlink(dir); err != nil {
+		return nil, err
+	}
 	result := &MigrationResult{}
 
 	// 1. Find settings file
@@ -8121,7 +8188,7 @@ func migrateSettingsFileLocked(lock *SettingsLock, dir string, dryRun bool) (*Mi
 	result.Path = settingsPath
 
 	// 2. Read and detect format
-	data, err := os.ReadFile(settingsPath)
+	data, err := readSettingsFileSafe(dir, settingsPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read %s: %w", settingsPath, err)
 	}

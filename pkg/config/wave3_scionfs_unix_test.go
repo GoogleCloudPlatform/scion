@@ -407,3 +407,202 @@ func TestLoadEffectiveSettings_RefusesSymlinkAndFIFOWithoutBlocking(t *testing.T
 		t.Fatal("LoadEffectiveSettings(fifo) blocked on FIFO")
 	}
 }
+
+func TestPaths_RefusesRepoDotScionSymlinkPointingToGlobalDir(t *testing.T) {
+	t.Run("real global dir target", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		globalDir := filepath.Join(home, GlobalDir)
+		if err := os.MkdirAll(globalDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		repo := t.TempDir()
+		repoDotScion := filepath.Join(repo, DotScion)
+		if err := os.Symlink(globalDir, repoDotScion); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, _, err := ResolveProjectPath(repo); !errors.Is(err, scionfs.ErrSymlink) {
+			t.Fatalf("ResolveProjectPath(repo -> ~/.scion) = %v, want ErrSymlink", err)
+		}
+		if _, _, err := ResolveProjectPath(repoDotScion); !errors.Is(err, scionfs.ErrSymlink) {
+			t.Fatalf("ResolveProjectPath(repo/.scion -> ~/.scion) = %v, want ErrSymlink", err)
+		}
+		if _, _, err := RequireProjectPath(repo); !errors.Is(err, scionfs.ErrSymlink) {
+			t.Fatalf("RequireProjectPath(repo -> ~/.scion) = %v, want ErrSymlink", err)
+		}
+		if _, _, err := RequireProjectPath(repoDotScion); !errors.Is(err, scionfs.ErrSymlink) {
+			t.Fatalf("RequireProjectPath(repo/.scion -> ~/.scion) = %v, want ErrSymlink", err)
+		}
+	})
+
+	t.Run("dotfile-symlinked global dir target", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		dotfilesScion := filepath.Join(t.TempDir(), "dotfiles-scion")
+		if err := os.MkdirAll(dotfilesScion, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		globalDir := filepath.Join(home, GlobalDir)
+		if err := os.Symlink(dotfilesScion, globalDir); err != nil {
+			t.Fatal(err)
+		}
+
+		// Control: global ~/.scion itself continues to resolve.
+		if _, _, err := ResolveProjectPath(globalDir); err != nil {
+			t.Fatalf("ResolveProjectPath(dotfile-managed ~/.scion) failed: %v", err)
+		}
+
+		// A repo .scion symlink pointing to ~/.scion (or its dotfiles target) must fail closed.
+		repo := t.TempDir()
+		repoDotScion := filepath.Join(repo, DotScion)
+		if err := os.Symlink(globalDir, repoDotScion); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := ResolveProjectPath(repo); !errors.Is(err, scionfs.ErrSymlink) {
+			t.Fatalf("ResolveProjectPath(repo -> dotfile ~/.scion) = %v, want ErrSymlink", err)
+		}
+		if _, _, err := RequireProjectPath(repoDotScion); !errors.Is(err, scionfs.ErrSymlink) {
+			t.Fatalf("RequireProjectPath(repo/.scion -> dotfile ~/.scion) = %v, want ErrSymlink", err)
+		}
+	})
+}
+
+func TestProjectSettings_RefusesDanglingSymlinksOnWrite(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	for _, fileName := range []string{"settings.yaml", "settings.yml"} {
+		t.Run(fileName, func(t *testing.T) {
+			outside := t.TempDir()
+			target := filepath.Join(outside, "created.yaml")
+
+			projectDir := filepath.Join(t.TempDir(), DotScion)
+			if err := os.MkdirAll(projectDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(projectDir, fileName)); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := UpdateSetting(projectDir, "default_template", "val", false); !errors.Is(err, scionfs.ErrSymlink) {
+				t.Fatalf("UpdateSetting(dangling %s) = %v, want ErrSymlink", fileName, err)
+			}
+			if err := UpdateSettingInDir(projectDir, "default_template", "val"); !errors.Is(err, scionfs.ErrSymlink) {
+				t.Fatalf("UpdateSettingInDir(dangling %s) = %v, want ErrSymlink", fileName, err)
+			}
+			if err := SaveVersionedSettings(projectDir, &VersionedSettings{SchemaVersion: "1", DefaultTemplate: "val"}); !errors.Is(err, scionfs.ErrSymlink) {
+				t.Fatalf("SaveVersionedSettings(dangling %s) = %v, want ErrSymlink", fileName, err)
+			}
+			if _, err := os.Lstat(target); !os.IsNotExist(err) {
+				t.Fatalf("dangling symlink target %s was unexpectedly created: %v", target, err)
+			}
+		})
+	}
+}
+
+func TestProjectSettings_EntryPointsRefuseSymlinkHardlinkAndFIFO(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	const validYAML = "schema_version: \"1\"\ndefault_template: keep\n"
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "settings.yaml")
+	if err := os.WriteFile(outsideFile, []byte(validYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, dir string)
+		want  error
+	}{
+		{
+			name: "live symlink",
+			setup: func(t *testing.T, dir string) {
+				if err := os.Symlink(outsideFile, filepath.Join(dir, "settings.yaml")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: scionfs.ErrSymlink,
+		},
+		{
+			name: "dangling symlink",
+			setup: func(t *testing.T, dir string) {
+				if err := os.Symlink(filepath.Join(outside, "missing.yaml"), filepath.Join(dir, "settings.yaml")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: scionfs.ErrSymlink,
+		},
+		{
+			name: "hard link",
+			setup: func(t *testing.T, dir string) {
+				if err := os.Link(outsideFile, filepath.Join(dir, "settings.yaml")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: scionfs.ErrHardLinked,
+		},
+		{
+			name: "fifo",
+			setup: func(t *testing.T, dir string) {
+				if err := syscall.Mkfifo(filepath.Join(dir, "settings.yaml"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: scionfs.ErrNotRegular,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			projectDir := filepath.Join(t.TempDir(), DotScion)
+			if err := os.MkdirAll(projectDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(t, projectDir)
+
+			runWithTimeout := func(label string, fn func() error) {
+				t.Helper()
+				done := make(chan error, 1)
+				go func() { done <- fn() }()
+				select {
+				case err := <-done:
+					if !errors.Is(err, tc.want) {
+						t.Fatalf("%s(%s) = %v, want %v", label, tc.name, err, tc.want)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatalf("%s(%s) blocked", label, tc.name)
+				}
+			}
+
+			runWithTimeout("LoadSingleFileVersioned", func() error {
+				_, err := LoadSingleFileVersioned(projectDir)
+				return err
+			})
+			runWithTimeout("MigrateSettingsFile", func() error {
+				_, err := MigrateSettingsFile(projectDir, false)
+				return err
+			})
+			runWithTimeout("UpdateVersionedSetting", func() error {
+				return UpdateVersionedSetting(projectDir, "default_template", "new")
+			})
+			runWithTimeout("SaveVersionedSettings", func() error {
+				return SaveVersionedSettings(projectDir, &VersionedSettings{SchemaVersion: "1", DefaultTemplate: "new"})
+			})
+			runWithTimeout("LoadModifySaveVersionedSettings", func() error {
+				return LoadModifySaveVersionedSettings(projectDir, func(vs *VersionedSettings) error {
+					vs.DefaultTemplate = "new"
+					return nil
+				})
+			})
+		})
+	}
+
+	got, err := os.ReadFile(outsideFile)
+	if err != nil || string(got) != validYAML {
+		t.Fatalf("external target was modified: %q, %v", got, err)
+	}
+}

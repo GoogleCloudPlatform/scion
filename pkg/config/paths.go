@@ -171,6 +171,28 @@ func IsGlobalProjectDir(projectDir string) bool {
 	return resolvePathForComparison(projectDir) == resolvePathForComparison(globalDir)
 }
 
+// isGlobalDirEntry reports whether candidate names the global ~/.scion
+// directory entry itself without following a symbolic link at the final
+// component. Unlike IsGlobalProjectDir, a symlink in an unrelated repository
+// pointing to ~/.scion returns false.
+func isGlobalDirEntry(candidate string) bool {
+	globalDir, err := GetGlobalDir()
+	if err != nil || candidate == "" {
+		return false
+	}
+	absCand, errA := filepath.Abs(candidate)
+	absGlobal, errB := filepath.Abs(globalDir)
+	if errA != nil || errB != nil {
+		return false
+	}
+	absCand = filepath.Clean(absCand)
+	absGlobal = filepath.Clean(absGlobal)
+	if filepath.Base(absCand) != filepath.Base(absGlobal) {
+		return false
+	}
+	return resolvePathForComparison(filepath.Dir(absCand)) == resolvePathForComparison(filepath.Dir(absGlobal))
+}
+
 // resolvePathForComparison returns path's absolute, symlink-resolved form,
 // for a byte-for-byte comparison against another path resolved the same
 // way. Resolution failure (most commonly, path does not exist yet) falls
@@ -289,7 +311,7 @@ func resolveProjectDirCandidate(abs string) (string, error) {
 
 	if info, err := os.Lstat(candidate); err == nil {
 		if scionfs.IsSymlinkOrReparse(info.Mode()) {
-			if IsGlobalProjectDir(candidate) {
+			if isGlobalDirEntry(candidate) {
 				if evaluated, evalErr := filepath.EvalSymlinks(candidate); evalErr == nil {
 					return evaluated, nil
 				}

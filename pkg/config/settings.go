@@ -323,6 +323,10 @@ func UpdateSetting(projectPath string, key string, value string, global bool) er
 	}
 	defer lock.Unlock()
 
+	if err := checkProjectSettingsNoSymlink(dir); err != nil {
+		return err
+	}
+
 	// Find existing settings file (YAML or JSON)
 	existingPath := GetSettingsPath(dir)
 
@@ -376,6 +380,9 @@ func UpdateSettingInDir(dir string, key string, value string) error {
 		return err
 	}
 	defer lock.Unlock()
+	if err := checkProjectSettingsNoSymlink(dir); err != nil {
+		return err
+	}
 	if existingPath := GetSettingsPath(dir); existingPath != "" {
 		data, err := readSettingsFileSafe(dir, existingPath)
 		if err != nil {

@@ -269,7 +269,7 @@ func RewriteSettingsFile(dir string, rewrite func(path string, data []byte) ([]b
 	if path == "" {
 		return nil
 	}
-	data, err := os.ReadFile(path)
+	data, err := readSettingsFileSafe(filepath.Dir(path), path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -309,8 +309,11 @@ func CreateSettingsFileIfMissing(path string, data []byte) error {
 		return err
 	}
 	defer lock.Unlock()
+	if err := checkProjectSettingsNoSymlink(dir); err != nil {
+		return err
+	}
 	// os.Stat, as the hub's own pre-check does: a dangling symlink counts as
-	// missing, and the write then creates its target (keeping the link).
+	// missing on the global tier (non-global symlinks are refused above).
 	if _, err := os.Stat(path); err == nil {
 		return nil
 	} else if !os.IsNotExist(err) {

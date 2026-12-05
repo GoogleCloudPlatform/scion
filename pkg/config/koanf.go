@@ -322,6 +322,35 @@ func loadSettingsFileConverting(k *koanf.Koanf, dir string, legacy *legacyLayerS
 	}
 
 	// Try YAML first (.yaml then .yml)
+	if projectTier {
+		d, openErr := scionfs.Open(dir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+		if openErr != nil {
+			if errors.Is(openErr, os.ErrNotExist) {
+				return false, nil
+			}
+			return false, mapSettingsFileRefusal(openErr)
+		}
+		defer func() { _ = d.Close() }()
+
+		for _, candidate := range []struct {
+			name   string
+			path   string
+			parser koanf.Parser
+			isYAML bool
+		}{
+			{"settings.yaml", yamlPath, yaml.Parser(), true},
+			{"settings.yml", ymlPath, yaml.Parser(), true},
+			{"settings.json", jsonPath, json.Parser(), false},
+		} {
+			if _, statErr := d.Lstat(candidate.name); statErr == nil {
+				return load(candidate.path, candidate.parser, candidate.isYAML)
+			} else if !errors.Is(statErr, os.ErrNotExist) {
+				return false, mapSettingsFileRefusal(statErr)
+			}
+		}
+		return false, nil
+	}
+
 	if _, err := os.Stat(yamlPath); err == nil {
 		return load(yamlPath, yaml.Parser(), true)
 	}

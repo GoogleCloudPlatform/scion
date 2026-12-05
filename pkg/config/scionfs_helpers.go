@@ -65,12 +65,12 @@ func openCreateScionDir(dirPath string, perm fs.FileMode, opts scionfs.Options) 
 
 // readSettingsFileSafe reads a settings file at settingsPath inside dir.
 // For project-tier directories (everything other than the global ~/.scion
-// directory), it reads through an anchored scionfs.Dir so symlinks, hard
+// directory entry), it reads through an anchored scionfs.Dir so symlinks, hard
 // links, FIFOs, and oversized files are refused. For the global ~/.scion
 // directory, intentional dotfile-manager symlinks remain supported while
 // non-symlinked files still go through scionfs.
 func readSettingsFileSafe(dir, settingsPath string) ([]byte, error) {
-	if !IsGlobalProjectDir(dir) {
+	if !isGlobalDirEntry(dir) {
 		d, err := scionfs.Open(dir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
 		if err != nil {
 			return nil, err
@@ -88,4 +88,38 @@ func readSettingsFileSafe(dir, settingsPath string) ([]byte, error) {
 		}
 	}
 	return os.ReadFile(settingsPath)
+}
+
+// checkProjectSettingsNoSymlink verifies that for a non-global directory, dir
+// itself and any settings.{yaml,yml,json} entry inside it are not symbolic
+// links (including dangling symlinks that os.Stat would treat as absent).
+func checkProjectSettingsNoSymlink(dir string) error {
+	if dir == "" || isGlobalDirEntry(dir) {
+		return nil
+	}
+	d, err := scionfs.Open(dir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = d.Close() }()
+
+	for _, name := range []string{"settings.yaml", "settings.yml", "settings.json"} {
+		info, statErr := d.Lstat(name)
+		if statErr != nil {
+			if errors.Is(statErr, fs.ErrNotExist) {
+				continue
+			}
+			return statErr
+		}
+		if scionfs.IsSymlinkOrReparse(info.Mode()) {
+			return fmt.Errorf("%w: %s", scionfs.ErrSymlink, filepath.Join(dir, name))
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%w: %s", scionfs.ErrNotRegular, filepath.Join(dir, name))
+		}
+	}
+	return nil
 }
