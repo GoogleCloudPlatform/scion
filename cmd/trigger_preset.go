@@ -61,7 +61,7 @@ var triggerPresetCmd = &cobra.Command{
 var triggerPresetListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List available trigger rule presets",
-	Long:  `List trigger rule presets registered on the Hub, optionally filtered by event source (for example --source github).`,
+	Long:  `List trigger rule presets registered on the Hub, optionally filtered by event source (for example --source github or --source jira).`,
 	RunE:  runTriggerPresetList,
 }
 
@@ -522,6 +522,11 @@ func runTriggerPresetApply(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
+		// Best-effort: a linked project lets project-scoped presets resolve
+		// server-side fields. Outside a linked project compile statelessly.
+		if id, idErr := GetProjectID(hubCtx); idErr == nil {
+			projectID = id
+		}
 	} else {
 		hubCtx, projectID, ctx, cancel, err = triggerHubContextFn()
 		if err != nil {
@@ -772,7 +777,7 @@ func init() {
 	triggerPresetCmd.AddCommand(triggerPresetShowCmd)
 	triggerPresetCmd.AddCommand(triggerPresetApplyCmd)
 
-	triggerPresetListCmd.Flags().StringVar(&triggerPresetListSource, "source", "", "Filter presets by source kind (for example github)")
+	triggerPresetListCmd.Flags().StringVar(&triggerPresetListSource, "source", "", "Filter presets by source kind (for example github, jira)")
 
 	triggerPresetApplyCmd.Flags().StringVar(&triggerPresetApplyName, "name", "", "Trigger name (required unless --dry-run)")
 	triggerPresetApplyCmd.Flags().StringVar(&triggerPresetApplyDescription, "description", "", "Optional trigger description")

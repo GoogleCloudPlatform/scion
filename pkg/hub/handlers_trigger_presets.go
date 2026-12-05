@@ -154,7 +154,16 @@ func (s *Server) handleCompileTriggerPreset(w http.ResponseWriter, r *http.Reque
 			writeErrorFromErr(w, err, "")
 			return
 		}
-		if !s.authorize(w, r, projectResource(project), ActionRead) {
+		// An unreadable project answers exactly like a nonexistent one (404,
+		// same body) so project existence cannot be probed.
+		identity := GetIdentityFromContext(ctx)
+		if identity == nil {
+			NotFound(w, "Project")
+			return
+		}
+		// SECURITY-GATE: CheckAccess — verify read access to the project
+		if decision := s.authzService.CheckAccess(ctx, identity, projectResource(project), ActionRead); !decision.Allowed {
+			NotFound(w, "Project")
 			return
 		}
 	}

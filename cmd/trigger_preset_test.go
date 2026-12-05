@@ -749,3 +749,35 @@ func TestTriggerPreset_JiraListShowAndApply(t *testing.T) {
 	assert.Empty(t, gotCreateReq.Action.GithubToken)
 	assert.Contains(t, stdout, "Trigger created: tr-jira-1")
 }
+
+func TestTriggerPresetApplyDryRun_SendsLinkedProjectID(t *testing.T) {
+	resetTriggerPresetFlags(t)
+	var seen hubclient.CompileTriggerPresetRequest
+	withMockTriggerPresetHub(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/trigger-presets":
+			_ = json.NewEncoder(w).Encode([]hubclient.TriggerPreset{})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/trigger-presets/compile":
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&seen))
+			_ = json.NewEncoder(w).Encode(hubclient.CompiledTriggerPreset{Preset: "jira.asa_mentioned", Version: 1})
+		default:
+			http.NotFound(w, r)
+		}
+	}, hubsync.CredentialKindOAuth)
+
+	// Linked project: the resolved project ID is sent on --dry-run.
+	base := triggerPresetHubContextFn
+	triggerPresetHubContextFn = func() (*HubContext, context.Context, context.CancelFunc, error) {
+		hubCtx, ctx, cancel, err := base()
+		if err == nil {
+			hubCtx.ProjectID = "proj-1"
+		}
+		return hubCtx, ctx, cancel, err
+	}
+	triggerPresetApplyDryRun = true
+	captureStdout(t, func() {
+		require.NoError(t, runTriggerPresetApply(triggerPresetApplyCmd, []string{"jira.asa_mentioned"}))
+	})
+	assert.Equal(t, "proj-1", seen.ProjectID)
+}

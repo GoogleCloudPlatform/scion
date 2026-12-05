@@ -498,5 +498,6 @@ func (s *Server) handlePutProjectJiraTriggerSettings(w http.ResponseWriter, r *h
 	writeJSON(w, http.StatusOK, ProjectJiraTriggerSettingsResponse{
 		TriggersEnabled: res.Link.TriggersEnabled,
 		Linked:          true,
+		Warnings:        s.collectJiraStaleMentionWarnings(ctx, project.ID, res.Link),
 	})
 }

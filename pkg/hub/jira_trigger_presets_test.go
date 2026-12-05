@@ -144,6 +144,25 @@ func TestTriggerPresets_CompileProjectID_AuthzAndResolveFields(t *testing.T) {
 	ctx := context.Background()
 	setJiraTriggersExperimentsForPresets(t, srv, true, true)
 
+	// Wrap the jira provider with call counters so denied paths can prove no
+	// provider hook ran (authz-before-provider ordering).
+	jiraReg, ok := LookupTriggerSourceHub("jira")
+	require.True(t, ok)
+	require.NotNil(t, jiraReg.Presets)
+	var resolveCalls, compileCalls int
+	wrapped := *jiraReg.Presets
+	origResolve, origCompile := wrapped.ResolveFields, wrapped.Compile
+	wrapped.ResolveFields = func(c context.Context, sv *Server, pid, preset string, f map[string]any) (map[string]any, *TriggerPresetCompileError) {
+		resolveCalls++
+		return origResolve(c, sv, pid, preset, f)
+	}
+	wrapped.Compile = func(preset string, f map[string]any) (any, *TriggerPresetCompileError) {
+		compileCalls++
+		return origCompile(preset, f)
+	}
+	jiraReg.Presets = &wrapped
+	RegisterTestTriggerSourceHub(t, "jira", jiraReg)
+
 	// Create owner (has ActionRead on projLinked and projUnlinked) and outsider (no access).
 	ownerID := tid("jira-preset-owner")
 	require.NoError(t, s.CreateUser(ctx, &store.User{
@@ -254,13 +273,23 @@ func TestTriggerPresets_CompileProjectID_AuthzAndResolveFields(t *testing.T) {
 	assert.Contains(t, compiled.Match.Rules[0].Expr, `'712020:asa-resolved-1' in event.lists.mentions`)
 	assert.Equal(t, "712020:asa-resolved-1", compiled.Form.Fields["account_id"])
 
-	// 3. Unauthorized user with project_id -> 403 Forbidden (before any provider hook).
+	// 3. Unreadable project -> 404, identical to a nonexistent project, and no
+	// provider hook runs on either path.
+	resolveCalls, compileCalls = 0, 0
 	rr = doCompileAsUser(outsiderAuth, map[string]any{
 		"preset":     "jira.asa_mentioned",
 		"project_id": projLinkedID,
 	})
-	assert.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+	assert.Equal(t, http.StatusNotFound, rr.Code, rr.Body.String())
 	assert.NotContains(t, rr.Body.String(), "712020:asa-resolved-1")
+	rrMissing := doCompileAsUser(outsiderAuth, map[string]any{
+		"preset":     "jira.asa_mentioned",
+		"project_id": "nonexistent-project-id-probe",
+	})
+	assert.Equal(t, rr.Code, rrMissing.Code)
+	assert.Equal(t, rr.Body.String(), rrMissing.Body.String(), "unreadable and nonexistent projects must be indistinguishable")
+	assert.Zero(t, resolveCalls, "ResolveFields must not run on 404 paths")
+	assert.Zero(t, compileCalls, "Compile must not run on 404 paths")
 
 	// 4. Unlinked project with project_id and no account_id -> 400 content-free validation error on account_id.
 	rr = doCompileAsUser(ownerAuth, map[string]any{
@@ -305,11 +334,14 @@ func TestTriggerPresets_CompileProjectID_AuthzAndResolveFields(t *testing.T) {
 	})
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 
+	resolveCalls, compileCalls = 0, 0
 	rr = doCompileAsAgent(map[string]any{
 		"preset":     "jira.asa_mentioned",
 		"project_id": projUnlinkedID,
 	})
 	assert.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+	assert.Zero(t, resolveCalls, "ResolveFields must not run on the agent 403 path")
+	assert.Zero(t, compileCalls, "Compile must not run on the agent 403 path")
 
 	// Nonexistent project ID from cross-project agent MUST return 403 (not 404), preventing existence probing.
 	rr = doCompileAsAgent(map[string]any{
@@ -430,4 +462,20 @@ func TestProjectJiraTriggerSettings_StaleMentionWarningReadOnly(t *testing.T) {
 	storedTr, err := s.GetTrigger(ctx, trID)
 	require.NoError(t, err)
 	assert.Equal(t, origForm, storedTr.MatchForm)
+
+	// PUT returns the same warnings as GET.
+	raw, err := json.Marshal(map[string]any{"triggers_enabled": true})
+	require.NoError(t, err)
+	putReq := httptest.NewRequest(http.MethodPut, "/api/v1/projects/"+projID+"/trigger-sources/jira", bytes.NewReader(raw))
+	putReq.Header.Set("Content-Type", "application/json")
+	putReq = putReq.WithContext(contextWithCredentialContext(
+		contextWithIdentity(ctx, ownerAuth),
+		CredentialContext{Kind: CredentialKindInteractive},
+	))
+	putRR := httptest.NewRecorder()
+	srv.mux.ServeHTTP(putRR, putReq)
+	require.Equal(t, http.StatusOK, putRR.Code, putRR.Body.String())
+	var putResp ProjectJiraTriggerSettingsResponse
+	require.NoError(t, json.Unmarshal(putRR.Body.Bytes(), &putResp))
+	assert.Equal(t, resp.Warnings, putResp.Warnings)
 }
