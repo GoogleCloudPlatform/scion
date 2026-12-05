@@ -55,6 +55,13 @@ variable "hostname" {
   type        = string
 }
 
+variable "public_ingress_hostname" {
+  description = "Optional non-IAP public ingress hostname for webhooks, OIDC discovery/JWKS, and health probes (e.g. public.example.com). Empty (the default) creates no public ingress backend or URL map rule and leaves chart_values unchanged."
+  type        = string
+  default     = ""
+  nullable    = false
+}
+
 variable "hub_image_digest" {
   description = "Digest of the hub-gke image (image-build/cloudbuild-hub-gke.yaml) in the shared Artifact Registry repo, as <repo>/scion-hub-gke@<digest>. Required, with no default: a digest exists only in the registry it was pushed to, so each operator sets the digest of their own build. Pinned by digest only: no tag, never latest. Change this to roll a new hub build."
   type        = string

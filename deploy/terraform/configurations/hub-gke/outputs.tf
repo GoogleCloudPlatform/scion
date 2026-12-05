@@ -17,6 +17,16 @@ output "dns_record" {
   value       = module.hub_lb.dns_record
 }
 
+output "public_ingress_url" {
+  description = "The non-IAP public ingress URL (https://<public_ingress_hostname>), or null when public_ingress_hostname is empty."
+  value       = module.hub_lb.public_ingress_url
+}
+
+output "public_ingress_dns_record" {
+  description = "Create this record in your external DNS when public_ingress_hostname is set, or null when unset."
+  value       = module.hub_lb.public_ingress_dns_record
+}
+
 output "hub_installed" {
   description = "false means iap_oauth_client_id is unset and the hub itself (helm_release) was skipped. See the README's \"First install\"."
   value       = module.hub_gke.hub_installed

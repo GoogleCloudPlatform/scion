@@ -989,3 +989,21 @@ run "shared_health_check_non_tcp_protocol_fails_plan" {
 
   expect_failures = [data.http.shared_health_check[0]]
 }
+
+run "public_ingress_hostname_passes_through" {
+  command = plan
+
+  variables {
+    public_ingress_hostname = "public.example.com"
+  }
+
+  assert {
+    condition = (
+      output.public_ingress_url == "https://public.example.com" &&
+      output.public_ingress_dns_record.name == "public.example.com" &&
+      output.public_ingress_dns_record.type == "A" &&
+      output.chart_values.hub.publicIngress.url == "https://public.example.com"
+    )
+    error_message = "public_ingress_hostname must wire through hub_lb and hub_gke to outputs and chart_values.hub.publicIngress.url."
+  }
+}
