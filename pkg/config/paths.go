@@ -280,47 +280,32 @@ func ResolveProjectPath(path string) (string, bool, error) {
 // without following symbolic links at a repo's .scion directory. A symlinked
 // global ~/.scion directory remains supported.
 func resolveProjectDirCandidate(abs string) (string, error) {
+	candidate := abs
+	parentForEval := filepath.Dir(abs)
 	if filepath.Base(abs) != DotScion {
-		candidate := filepath.Join(abs, DotScion)
-		if info, err := os.Lstat(candidate); err == nil {
-			if scionfs.IsSymlinkOrReparse(info.Mode()) {
-				if IsGlobalProjectDir(candidate) {
-					if evaluated, evalErr := filepath.EvalSymlinks(candidate); evalErr == nil {
-						return evaluated, nil
-					}
-					return candidate, nil
-				}
-				return "", fmt.Errorf("refusing symbolic link at %s: %w", candidate, scionfs.ErrSymlink)
-			}
-			if info.IsDir() {
-				if resolvedParent, evalErr := filepath.EvalSymlinks(abs); evalErr == nil {
-					return filepath.Join(resolvedParent, DotScion), nil
+		candidate = filepath.Join(abs, DotScion)
+		parentForEval = abs
+	}
+
+	if info, err := os.Lstat(candidate); err == nil {
+		if scionfs.IsSymlinkOrReparse(info.Mode()) {
+			if IsGlobalProjectDir(candidate) {
+				if evaluated, evalErr := filepath.EvalSymlinks(candidate); evalErr == nil {
+					return evaluated, nil
 				}
 				return candidate, nil
 			}
-		} else if extDir, ok := ResolveBrokerWorkspaceConfigDir(abs); ok {
-			return extDir, nil
-		}
-		return abs, nil
-	}
-
-	if info, err := os.Lstat(abs); err == nil {
-		if scionfs.IsSymlinkOrReparse(info.Mode()) {
-			if IsGlobalProjectDir(abs) {
-				if evaluated, evalErr := filepath.EvalSymlinks(abs); evalErr == nil {
-					return evaluated, nil
-				}
-				return abs, nil
-			}
-			return "", fmt.Errorf("refusing symbolic link at %s: %w", abs, scionfs.ErrSymlink)
+			return "", fmt.Errorf("refusing symbolic link at %s: %w", candidate, scionfs.ErrSymlink)
 		}
 		if info.IsDir() {
-			if resolvedParent, evalErr := filepath.EvalSymlinks(filepath.Dir(abs)); evalErr == nil {
+			if resolvedParent, evalErr := filepath.EvalSymlinks(parentForEval); evalErr == nil {
 				return filepath.Join(resolvedParent, DotScion), nil
 			}
-			return abs, nil
+			return candidate, nil
 		}
-	} else if extDir, ok := ResolveBrokerWorkspaceConfigDir(abs); ok {
+	}
+
+	if extDir, ok := ResolveBrokerWorkspaceConfigDir(abs); ok {
 		return extDir, nil
 	}
 	return abs, nil

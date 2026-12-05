@@ -194,3 +194,141 @@ func TestKoanf_ProjectTierRefusesHardlinkedSettings(t *testing.T) {
 		t.Fatalf("LoadSettings(hardlinked project settings.yaml) = %v, want ErrSettingsFileRefused", err)
 	}
 }
+
+func TestPaths_LeftoverRegularDotScionFileFallsThroughToBrokerWorkspaceConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	const (
+		slug      = "demo-proj"
+		projectID = "12345678-1234-4123-8123-1234567890ab"
+	)
+
+	wsDir := filepath.Join(home, GlobalDir, ProjectsDir, slug)
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Plant a leftover regular .scion file inside the hub-managed workspace.
+	if err := os.WriteFile(filepath.Join(wsDir, DotScion), []byte("project_id: "+projectID+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Record broker-private workspace mapping and create the external config dir.
+	recordPath, err := BrokerWorkspaceRecordPath(slug)
+	if err != nil {
+		t.Fatalf("BrokerWorkspaceRecordPath: %v", err)
+	}
+	if err := WriteWorkspaceRecord(recordPath, projectID); err != nil {
+		t.Fatalf("WriteWorkspaceRecord: %v", err)
+	}
+	wantExtDir, err := (ProjectMarker{ProjectID: projectID, ProjectSlug: slug}).ExternalProjectPath()
+	if err != nil {
+		t.Fatalf("ExternalProjectPath: %v", err)
+	}
+	if err := os.MkdirAll(wantExtDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	got, isGlobal, err := ResolveProjectPath(wsDir)
+	if err != nil {
+		t.Fatalf("ResolveProjectPath(wsDir) error: %v", err)
+	}
+	if isGlobal || got != wantExtDir {
+		t.Fatalf("ResolveProjectPath(wsDir) = (%q, %v), want (%q, false)", got, isGlobal, wantExtDir)
+	}
+
+	got, isGlobal, err = RequireProjectPath(wsDir)
+	if err != nil {
+		t.Fatalf("RequireProjectPath(wsDir) error: %v", err)
+	}
+	if isGlobal || got != wantExtDir {
+		t.Fatalf("RequireProjectPath(wsDir) = (%q, %v), want (%q, false)", got, isGlobal, wantExtDir)
+	}
+}
+
+func TestProjectOwnSettingsRaw_RefusesSymlinkAndHardlink(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	content := []byte("schema_version: \"1\"\nruntimes:\n  cr:\n    type: cloudrun\n    cloudrun:\n      assignable_service_accounts:\n        - sa@example.iam.gserviceaccount.com\n")
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "settings.yaml")
+	if err := os.WriteFile(outsideFile, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Control: regular project settings file is read.
+	regularProject := filepath.Join(t.TempDir(), DotScion)
+	if err := os.MkdirAll(regularProject, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(regularProject, "settings.yaml"), content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !ProjectSettingsHasCloudRunAssignableServiceAccounts(regularProject, "cr") {
+		t.Fatal("control: expected regular project settings.yaml to report assignable_service_accounts")
+	}
+
+	// Symlinked project settings file must be refused (returns false).
+	symlinkProject := filepath.Join(t.TempDir(), DotScion)
+	if err := os.MkdirAll(symlinkProject, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(symlinkProject, "settings.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if ProjectSettingsHasCloudRunAssignableServiceAccounts(symlinkProject, "cr") {
+		t.Fatal("expected symlinked project settings.yaml to be refused")
+	}
+
+	// Hard-linked project settings file must be refused (returns false).
+	hardlinkProject := filepath.Join(t.TempDir(), DotScion)
+	if err := os.MkdirAll(hardlinkProject, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(outsideFile, filepath.Join(hardlinkProject, "settings.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if ProjectSettingsHasCloudRunAssignableServiceAccounts(hardlinkProject, "cr") {
+		t.Fatal("expected hard-linked project settings.yaml to be refused")
+	}
+}
+
+func TestUnsetSetting_ProjectTierAliasFallbackAndSymlinkRefusal(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	aliasYAML := []byte("schema_version: \"1\"\ndefault_template: &tpl claude\nhub:\n  endpoint: https://hub.example.com\n  project_id: *tpl\n")
+
+	// Control: regular project settings file with YAML alias unsets cleanly.
+	regularProject := filepath.Join(t.TempDir(), DotScion)
+	if err := os.MkdirAll(regularProject, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(regularProject, "settings.yaml"), aliasYAML, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := UnsetSetting(regularProject, "hub.project_id", false)
+	if err != nil {
+		t.Fatalf("UnsetSetting(regular with alias) error: %v", err)
+	}
+	if !res.Removed {
+		t.Fatal("expected hub.project_id to be removed")
+	}
+
+	// Symlinked project settings file must be refused.
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "settings.yaml")
+	if err := os.WriteFile(outsideFile, aliasYAML, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	symlinkProject := filepath.Join(t.TempDir(), DotScion)
+	if err := os.MkdirAll(symlinkProject, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(symlinkProject, "settings.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UnsetSetting(symlinkProject, "hub.project_id", false); !errors.Is(err, scionfs.ErrSymlink) {
+		t.Fatalf("UnsetSetting(symlink project settings) = %v, want ErrSymlink", err)
+	}
+}

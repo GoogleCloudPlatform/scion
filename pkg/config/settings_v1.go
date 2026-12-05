@@ -782,7 +782,7 @@ func readProjectOwnSettings(projectPath string) ([]byte, bool) {
 	if settingsPath == "" {
 		return nil, false
 	}
-	raw, err := os.ReadFile(settingsPath)
+	raw, err := readSettingsFileSafe(effectiveProjectPath, settingsPath)
 	if err != nil {
 		return nil, false
 	}
