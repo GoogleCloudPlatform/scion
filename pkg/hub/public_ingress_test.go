@@ -177,22 +177,24 @@ func TestPublicIngress_HeaderStripping(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "https://public.example.com/api/v1/hooks/11111111-1111-4111-8111-111111111111", nil)
 		req.Host = "public.example.com"
 		// Insert non-canonical keys directly into the header map.
-		req.Header["cookie"] = []string{"scion_session=forged"}
-		req.Header["authorization"] = []string{"Bearer scion_pat_forged"}
-		req.Header["x-scion-agent-token"] = []string{"forged-agent"}
-		req.Header["X-SCION-BROKER-ID"] = []string{"broker-1"}
-		req.Header["x-forwarded-user-email"] = []string{"admin@example.com"}
-		req.Header["x-goog-iap-jwt-assertion"] = []string{"forged-iap"}
-		req.Header["cf-access-jwt-assertion"] = []string{"forged-cf"}
-		req.Header["cf-access-authenticated-user-email"] = []string{"admin@example.com"}
-		req.Header["x-test-proxy-jwt"] = []string{"forged-custom-proxy"}
-		req.Header["x-scion-signature"] = []string{"t=123,v1=abc"}
-		req.Header["x-scion-delivery"] = []string{"deliv-1"}
+		rawReq := map[string][]string(req.Header)
+		rawReq["cookie"] = []string{"scion_session=forged"}
+		rawReq["authorization"] = []string{"Bearer scion_pat_forged"}
+		rawReq["x-scion-agent-token"] = []string{"forged-agent"}
+		rawReq["X-SCION-BROKER-ID"] = []string{"broker-1"}
+		rawReq["x-forwarded-user-email"] = []string{"admin@example.com"}
+		rawReq["x-goog-iap-jwt-assertion"] = []string{"forged-iap"}
+		rawReq["cf-access-jwt-assertion"] = []string{"forged-cf"}
+		rawReq["cf-access-authenticated-user-email"] = []string{"admin@example.com"}
+		rawReq["x-test-proxy-jwt"] = []string{"forged-custom-proxy"}
+		rawReq["x-scion-signature"] = []string{"t=123,v1=abc"}
+		rawReq["x-scion-delivery"] = []string{"deliv-1"}
 
 		rec := httptest.NewRecorder()
 		guarded.ServeHTTP(rec, req)
 		require.Equal(t, http.StatusOK, rec.Code)
 
+		rawGot := map[string][]string(gotHeaders)
 		for _, k := range []string{
 			"cookie",
 			"authorization",
@@ -204,25 +206,26 @@ func TestPublicIngress_HeaderStripping(t *testing.T) {
 			"cf-access-authenticated-user-email",
 			"x-test-proxy-jwt",
 		} {
-			assert.Empty(t, gotHeaders[k], "non-canonical header %q must be stripped", k)
+			assert.Empty(t, rawGot[k], "non-canonical header %q must be stripped", k)
 		}
-		assert.Equal(t, []string{"t=123,v1=abc"}, gotHeaders["x-scion-signature"])
-		assert.Equal(t, []string{"deliv-1"}, gotHeaders["x-scion-delivery"])
+		assert.Equal(t, []string{"t=123,v1=abc"}, rawGot["x-scion-signature"])
+		assert.Equal(t, []string{"deliv-1"}, rawGot["x-scion-delivery"])
 
 		// Also verify stripContentHostCredentials deletes non-canonical keys.
-		ch := http.Header{
-			"x-scion-agent-token":      []string{"forged"},
-			"x-forwarded-user-email":   []string{"admin@example.com"},
-			"x-goog-iap-jwt-assertion": []string{"forged-iap"},
-			"cf-access-jwt-assertion":  []string{"forged-cf"},
-			"x-benign":                 []string{"keep"},
-		}
+		ch := http.Header(map[string][]string{
+			"x-scion-agent-token":      {"forged"},
+			"x-forwarded-user-email":   {"admin@example.com"},
+			"x-goog-iap-jwt-assertion": {"forged-iap"},
+			"cf-access-jwt-assertion":  {"forged-cf"},
+			"x-benign":                 {"keep"},
+		})
 		srvWithAuth.stripContentHostCredentials(ch)
-		assert.Empty(t, ch["x-scion-agent-token"])
-		assert.Empty(t, ch["x-forwarded-user-email"])
-		assert.Empty(t, ch["x-goog-iap-jwt-assertion"])
-		assert.Empty(t, ch["cf-access-jwt-assertion"])
-		assert.Equal(t, []string{"keep"}, ch["x-benign"])
+		rawCH := map[string][]string(ch)
+		assert.Empty(t, rawCH["x-scion-agent-token"])
+		assert.Empty(t, rawCH["x-forwarded-user-email"])
+		assert.Empty(t, rawCH["x-goog-iap-jwt-assertion"])
+		assert.Empty(t, rawCH["cf-access-jwt-assertion"])
+		assert.Equal(t, []string{"keep"}, rawCH["x-benign"])
 	})
 }
 

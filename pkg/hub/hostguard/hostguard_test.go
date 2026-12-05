@@ -185,21 +185,23 @@ func TestGuard_StripsNonCanonicalCookieAndAuthorizationKeys(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "https://public.example.com/healthz", nil)
 	req.Host = "public.example.com"
-	req.Header["cookie"] = []string{"sid=noncanon"}
-	req.Header["COOKIE"] = []string{"sid=upper"}
-	req.Header["authorization"] = []string{"Bearer noncanon"}
-	req.Header["AUTHORIZATION"] = []string{"Bearer upper"}
-	req.Header["x-benign"] = []string{"keep"}
+	rawReq := map[string][]string(req.Header)
+	rawReq["cookie"] = []string{"sid=noncanon"}
+	rawReq["COOKIE"] = []string{"sid=upper"}
+	rawReq["authorization"] = []string{"Bearer noncanon"}
+	rawReq["AUTHORIZATION"] = []string{"Bearer upper"}
+	rawReq["x-benign"] = []string{"keep"}
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
 
-	assert.Empty(t, gotHeaders["cookie"])
-	assert.Empty(t, gotHeaders["COOKIE"])
-	assert.Empty(t, gotHeaders["authorization"])
-	assert.Empty(t, gotHeaders["AUTHORIZATION"])
+	rawGot := map[string][]string(gotHeaders)
+	assert.Empty(t, rawGot["cookie"])
+	assert.Empty(t, rawGot["COOKIE"])
+	assert.Empty(t, rawGot["authorization"])
+	assert.Empty(t, rawGot["AUTHORIZATION"])
 	assert.Empty(t, gotHeaders.Get("Cookie"))
 	assert.Empty(t, gotHeaders.Get("Authorization"))
-	assert.Equal(t, []string{"keep"}, gotHeaders["x-benign"])
+	assert.Equal(t, []string{"keep"}, rawGot["x-benign"])
 }
