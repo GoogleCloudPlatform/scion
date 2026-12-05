@@ -19,6 +19,15 @@ import (
 	"time"
 )
 
+// TestPinProcessUTC exercises PinProcessUTC directly against the
+// process-global time.Local. It intentionally mutates time.Local because
+// PinProcessUTC's entire contract is assigning time.Local = time.UTC so that
+// bare time.Now() calls, ent defaults, and slog timestamps use UTC.
+//
+// Do NOT call t.Parallel() here or in any sibling test that calls time.Now():
+// time.Now() reads time.Local without synchronization, so any concurrent
+// reader would race under -race. No other test in pkg/util runs in parallel or
+// leaves background goroutines calling time.Now().
 func TestPinProcessUTC(t *testing.T) {
 	orig := time.Local
 	defer func() { time.Local = orig }()

@@ -17,15 +17,20 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"os"
+	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
@@ -370,10 +375,29 @@ func TestEmitMutationAudit_CapturesCallTimeLoggerAndLogsTargetID(t *testing.T) {
 // shared builder/writer path, and that emitMutationAuditSync detaches from
 // request cancellation while completing synchronously before returning
 // (ptone/scion#3834).
+//
+// It re-execs itself in a child process with TZ=America/Phoenix (UTC-7, no
+// DST) rather than mutating process-global time.Local, which races with
+// background goroutines in the shared pkg/hub test binary under -race.
 func TestEmitMutationAudit_SyncAndAsyncShareRecordBuildAndWrite(t *testing.T) {
-	origZone := time.Local
-	time.Local = time.FixedZone("UTC-7", -7*60*60)
-	t.Cleanup(func() { time.Local = origZone })
+	if os.Getenv("SCION_TZ_CHILD") == "" {
+		pattern := "^" + regexp.QuoteMeta(t.Name()) + "$"
+		cmd := exec.Command(os.Args[0], "-test.run="+pattern, "-test.v", "-test.count=1")
+		cmd.Env = append(os.Environ(), "SCION_TZ_CHILD=1", "TZ=America/Phoenix")
+		out, err := cmd.CombinedOutput()
+		switch {
+		case err != nil:
+			t.Fatalf("child process (TZ=America/Phoenix) failed: %v\n%s", err, out)
+		case bytes.Contains(out, []byte("--- SKIP: "+t.Name())):
+			t.Skip("child process skipped:\n" + string(out))
+		case !bytes.Contains(out, []byte("--- PASS: "+t.Name())):
+			t.Fatalf("child process did not report running %s (pattern %q):\n%s", t.Name(), pattern, out)
+		}
+		return
+	}
+	if _, off := time.Now().Zone(); off != -7*60*60 {
+		t.Fatalf("expected TZ=America/Phoenix (-07:00) in child process, got time.Local=%q offset=%ds", time.Local, off)
+	}
 
 	srv, s := testServer(t)
 
