@@ -128,7 +128,7 @@ func runProfilesCheck(ctx context.Context, env Env) ([]Finding, error) {
 		out = append(out, Finding{Code: code("timezone_scan_failed"), Severity: SeverityWarn,
 			Message: "the settings file could not be scanned for removed profile timezone keys; profile names are not affected"})
 	}
-	bootstrap := config.LoadServerBootstrapKoanf(env.ServerConfigPath, scan.ProfileTimezones)
+	bootstrap := config.LoadServerSeedBootstrapKoanf(env.ServerConfigPath, scan.ProfileTimezones)
 
 	// before: the rows as they stand (the running hub's); after: the rows
 	// the restarted hub's boot-time re-sync leaves.

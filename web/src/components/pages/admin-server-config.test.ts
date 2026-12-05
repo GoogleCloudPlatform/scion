@@ -1049,7 +1049,7 @@ describe('scion-page-admin-server-config', () => {
       expect(hub).not.toHaveProperty('gcp_iam_check_mode');
     });
 
-    it('gcp_iam selects show the reported value and an env badge when env-pinned', async () => {
+    it('gcp_iam selects show the reported value as read-only with an env lock when env-pinned', async () => {
       const base = makeBaseConfig({
         settings_tier: 'db',
         env_overrides: ['server.hub.gcp_iam_check_mode'],
@@ -1060,8 +1060,11 @@ describe('scion-page-admin-server-config', () => {
         (l) => l.textContent?.trim() === 'IAM Check Mode'
       );
       const field = label!.closest('.form-field')!;
-      expect(field.querySelector('sl-select')?.getAttribute('value')).toBe('enforce');
-      expect(field.querySelector('.env-badge')).not.toBeNull();
+      expect(field.querySelector('sl-select')).toBeNull();
+      expect(field.querySelector('.read-only-value')?.textContent).toContain('enforce');
+      expect(field.querySelector('.read-only-badge')?.textContent).toContain(
+        'environment variable'
+      );
     });
 
     it('gcp_iam selects are read-only on a hosted hub without the gcp_iam section', async () => {
@@ -3273,16 +3276,18 @@ describe('scion-page-admin-server-config', () => {
 
     const gcpIamEnv = ['server.hub.gcp_iam_check_mode', 'server.hub.gcp_iam_deny_unknown_policy'];
 
-    it('badges the GCP IAM check mode and deny policy fields on a hosted DB hub', async () => {
-      // gcp_iam is Layer-1, so the selects stay editable and carry the env badge.
+    it('locks the GCP IAM check mode and deny policy fields read-only on a hosted DB hub when env-overridden', async () => {
+      // Env-overridden Layer-1 keys are read-only in DB tier so they are never
+      // resent on save (ptone/scion#2068).
       element = await createAccessComponent(
         createFetchHandler(makeBaseConfig({ settings_tier: 'db', env_overrides: gcpIamEnv }))
       );
       const panel = query(element, 'sl-tab-panel[name="gcp-identity"]');
-      expect(panel?.querySelectorAll('.env-badge').length).toBe(2);
-      // The selects stay editable: both render, and neither is env-pinned.
-      expect(panel?.querySelectorAll('sl-select').length).toBe(2);
-      expect(panel?.querySelectorAll('.read-only-badge').length).toBe(0);
+      expect(panel?.querySelectorAll('sl-select').length).toBe(0);
+      const pinned = Array.from(panel?.querySelectorAll('.read-only-badge') ?? []).filter((b) =>
+        (b.textContent ?? '').includes('environment variable')
+      );
+      expect(pinned.length).toBe(2);
     });
 
     it('shows the GCP IAM fields as env-pinned on a file-tier hub', async () => {
@@ -5283,13 +5288,16 @@ describe('scion-page-admin-server-config', () => {
       expect(field(element).querySelector('.env-badge')).toBeNull();
     });
 
-    it('shows the env badge when the key is overridden by environment', async () => {
+    it('locks the field read-only with env badge when overridden by environment', async () => {
       element = await createComponent(
         createFetchHandler(
           withUrl('db', URL_A, { env_overrides: ['server.hub.monitoring_dashboard_url'] })
         )
       );
-      expect(field(element).querySelector('.env-badge')).not.toBeNull();
+      expect(field(element).querySelector('sl-input')).toBeNull();
+      expect(field(element).querySelector('.read-only-badge')?.textContent).toContain(
+        'environment variable'
+      );
     });
 
     it.each(['db', 'file'])('an untouched form does not send the key (%s mode)', async (tier) => {
@@ -6775,16 +6783,18 @@ describe('hub observability export switches', () => {
     );
   });
 
-  it('marks an env-set switch with the env badge', async () => {
+  it('renders an env-set switch as read-only with the env lock badge', async () => {
     element = await render(
       obsConfig({ metrics_enabled: true }, { settings_tier: 'db', env_overrides: [METRICS_KEY] })
     );
-    const sw = exportSwitch(element, METRICS_KEY);
-    expect(sw).not.toBeNull();
-    const badge = sw!.previousElementSibling;
-    expect(badge?.classList.contains('env-badge')).toBe(true);
-    const tracingBadge = exportSwitch(element, TRACING_KEY)!.previousElementSibling;
-    expect(tracingBadge?.classList.contains('env-badge') ?? false).toBe(false);
+    expect(exportSwitch(element, METRICS_KEY)).toBeNull();
+    const tracingSwitch = exportSwitch(element, TRACING_KEY);
+    expect(tracingSwitch).not.toBeNull();
+    expect(
+      queryAll(element, '.read-only-badge').some((b) =>
+        (b.textContent ?? '').includes('environment variable')
+      )
+    ).toBe(true);
   });
 
   it('sends only a changed switch, and null to return it to the default', async () => {
@@ -7247,7 +7257,7 @@ describe('env values in effect (env_values)', () => {
     return cfg;
   }
 
-  it('shows the environment value in effect as the primary value, the saved one as not in effect', async () => {
+  it('shows the environment value in effect as read-only primary value, the saved one as not in effect', async () => {
     element = await createAccessComponent(
       createFetchHandler(
         dbConfig({
@@ -7267,16 +7277,17 @@ describe('env values in effect (env_values)', () => {
       )
     );
     const field = fieldByLabel(element, 'Authorized Domains');
-    expect(field.querySelector('.env-value-in-effect')?.textContent).toContain(
+    expect(field.querySelector('sl-input')).toBeNull();
+    expect(field.querySelector('.read-only-badge')?.textContent).toContain('environment variable');
+    expect(field.querySelector('.env-value-primary')?.textContent).toContain(
       'env-a.example, env-b.example'
     );
     expect(field.querySelector('.env-badge')?.textContent).toContain(
       'Overridden by environment on this node'
     );
-    expect(field.querySelector('.env-value-saved-label')?.textContent).toContain(
+    expect(field.querySelector('.env-value-saved')?.textContent).toContain(
       'not in effect on this node'
     );
-    expect(field.querySelector('sl-input')?.getAttribute('value')).toBe('saved.example');
     expect(field.querySelector('.superseded-badge')).toBeNull();
   });
 
@@ -7292,6 +7303,7 @@ describe('env values in effect (env_values)', () => {
       )
     );
     const field = fieldByLabel(element, 'Admin Emails');
+    expect(field.querySelector('sl-input')).toBeNull();
     expect(field.querySelector('.env-value-not-in-effect')?.textContent).toContain(
       'env@example.com'
     );
@@ -7299,10 +7311,10 @@ describe('env values in effect (env_values)', () => {
     const badge = field.querySelector('.env-badge')?.textContent ?? '';
     expect(badge).toContain('superseded by the saved setting');
     expect(badge).not.toContain('Overridden by environment');
-    expect(field.querySelector('sl-input')?.getAttribute('value')).toBe('db@example.com');
+    expect(field.querySelector('.read-only-value')?.textContent?.trim()).toBe('db@example.com');
   });
 
-  it('a masked entry (no in-effect state) keeps the plain badge and shows nothing raw', async () => {
+  it('a masked entry (no in-effect state) keeps the read-only env lock and shows nothing raw', async () => {
     element = await createAccessComponent(
       createFetchHandler(
         dbConfig({
@@ -7316,9 +7328,8 @@ describe('env values in effect (env_values)', () => {
       )
     );
     const field = fieldByLabel(element, 'Authorized Domains');
-    expect(field.querySelector('.env-badge')?.textContent).toContain(
-      'Overridden by environment on this node'
-    );
+    expect(field.querySelector('sl-input')).toBeNull();
+    expect(field.querySelector('.read-only-badge')?.textContent).toContain('environment variable');
     expect(field.querySelector('.env-value-in-effect')).toBeNull();
     expect(field.querySelector('.env-value-not-in-effect')).toBeNull();
     expect(field.querySelector('.env-value-saved-label')).toBeNull();
@@ -7379,7 +7390,7 @@ describe('env values in effect (env_values)', () => {
     element.remove();
     element = await createAccessComponent(createFetchHandler(cfg));
     const domains = fieldByLabel(element, 'Authorized Domains');
-    expect(domains.querySelector('.env-value-in-effect')).not.toBeNull();
+    expect(domains.querySelector('.env-value-primary')?.textContent?.trim()).toBe('saved.example');
     expect(domains.querySelector('.env-value-saved-label')).toBeNull();
   });
 
@@ -7442,16 +7453,49 @@ describe('env values in effect (env_values)', () => {
     expect(badges.some((t) => t.includes('superseded by the saved setting'))).toBe(false);
   });
 
-  it('without env_values the field renders as before', async () => {
+  it('without env_values the field renders read-only with the env lock', async () => {
     element = await createAccessComponent(
       createFetchHandler(dbConfig({ env_overrides: ['server.auth.authorized_domains'] }))
     );
     const field = fieldByLabel(element, 'Authorized Domains');
-    expect(field.querySelector('.env-badge')?.textContent).toContain(
-      'Overridden by environment on this node'
-    );
+    expect(field.querySelector('sl-input')).toBeNull();
+    expect(field.querySelector('.read-only-badge')?.textContent).toContain('environment variable');
     expect(field.querySelector('.env-value-in-effect')).toBeNull();
     expect(field.querySelector('.env-value-not-in-effect')).toBeNull();
+  });
+
+  it('DB-tier readOnlyReason returns env and buildLayer1Payload omits env-overridden Layer-1 keys (ptone/scion#2068)', async () => {
+    element = await createAccessComponent(
+      createFetchHandler(
+        dbConfig({
+          env_overrides: ['server.hub.admin_emails', 'default_template'],
+          env_values: {
+            'server.hub.admin_emails': {
+              value: ['env-admin@example.com'],
+              in_effect: true,
+              saved_differs: false,
+            },
+            default_template: { value: 'env-tmpl', in_effect: true },
+          },
+        })
+      )
+    );
+    const el = element as unknown as {
+      readOnlyReason(key: string): string | null;
+      buildLayer1Payload(): Record<string, unknown>;
+    };
+    expect(el.readOnlyReason('server.hub.admin_emails')).toBe('env');
+    expect(el.readOnlyReason('default_template')).toBe('env');
+    expect(el.readOnlyReason('server.auth.user_access_mode')).toBeNull();
+    expect(el.readOnlyReason('server.hub.port')).toBe('bootstrap');
+
+    const payload = el.buildLayer1Payload();
+    expect(payload).not.toHaveProperty('default_template');
+    const server = (payload.server ?? {}) as Record<string, unknown>;
+    const hub = (server.hub ?? {}) as Record<string, unknown>;
+    expect(hub).not.toHaveProperty('admin_emails');
+    const auth = (server.auth ?? {}) as Record<string, unknown>;
+    expect(auth).toHaveProperty('user_access_mode');
   });
 });
 

@@ -15,6 +15,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -91,13 +92,25 @@ func sameDomainSet(a, b []string) bool {
 // enforced, so after an upgrade it may start to apply. The warning names
 // which value is in effect and the list sizes, never the domains.
 func (s *Server) WarnAuthorizedDomainsDrift(snap Layer1Snapshot) {
-	if !snap.FromOperationalSettings || len(snap.AuthorizedDomains) == 0 {
+	if !snap.FromOperationalSettings {
+		return
+	}
+	saved := snap.AuthorizedDomains
+	if ops := s.GetOperationalSettings(); ops != nil {
+		if raw, ok := ops.rawSection("access"); ok && len(bytes.TrimSpace(raw)) > 0 {
+			var acc opsettings.AccessSettings
+			if json.Unmarshal(raw, &acc) == nil {
+				saved = acc.AuthorizedDomains
+			}
+		}
+	}
+	if len(saved) == 0 {
 		return
 	}
 	s.mu.RLock()
 	startup := s.startupLayer1.AuthorizedDomains
 	s.mu.RUnlock()
-	if sameDomainSet(snap.AuthorizedDomains, startup) {
+	if sameDomainSet(saved, startup) {
 		return
 	}
 	winner := "saved"
@@ -106,7 +119,7 @@ func (s *Server) WarnAuthorizedDomainsDrift(snap Layer1Snapshot) {
 	}
 	slog.Warn("authorized_domains: the saved value differs from the deployment value",
 		"in_effect", winner,
-		"saved_count", len(snap.AuthorizedDomains),
+		"saved_count", len(saved),
 		"deployment_count", len(startup))
 }
 

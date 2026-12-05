@@ -452,3 +452,79 @@ server:
 	assert.Equal(t, "-----BEGIN RSA PRIVATE KEY-----\ntest-key\n-----END RSA PRIVATE KEY-----", ga["private_key"])
 	assert.Equal(t, rtWebhookSec, ga["webhook_secret"])
 }
+
+// TestMergeSectionOnCurrent_IgnoresEnvOverriddenRequestKeys verifies that
+// mergeSectionOnCurrent ignores Layer-1 keys overridden by SCION_SERVER_* on
+// this node (both top-level and deep-merged nested keys) while saving the rest
+// (ptone/scion#2068).
+func TestMergeSectionOnCurrent_IgnoresEnvOverriddenRequestKeys(t *testing.T) {
+	t.Run("managed row keeps stored value and saves sibling", func(t *testing.T) {
+		fakeStore := newFakeHubSettingStore()
+		fakeStore.seedWithOrigin("access", json.RawMessage(`{"admin_emails":["db@example.com"],"user_access_mode":"closed"}`), "managed")
+
+		envK := newEnvKoanf(t, map[string]interface{}{
+			"server.hub.admin_emails": "env@example.com",
+		})
+		ops := NewOperationalSettings(fakeStore, emptyKoanf(), envK)
+		require.NotEmpty(t, ops.EnvOverriddenKeys())
+
+		reqDoc := json.RawMessage(`{"admin_emails":["env@example.com"],"user_access_mode":"open"}`)
+		fp, err := parseFieldPresence(reqDoc)
+		require.NoError(t, err)
+
+		merged, _, err := mergeSectionOnCurrent(context.Background(), ops, "access", reqDoc, fp)
+		require.NoError(t, err)
+
+		var got map[string]interface{}
+		require.NoError(t, json.Unmarshal(merged, &got))
+		assert.Equal(t, []interface{}{"db@example.com"}, got["admin_emails"], "managed admin_emails must not be overwritten by env-overridden key")
+		assert.Equal(t, "open", got["user_access_mode"], "non-env sibling must be saved")
+	})
+
+	t.Run("seeded row drops env-overridden key from both base and request", func(t *testing.T) {
+		fakeStore := newFakeHubSettingStore()
+		fakeStore.seedWithOrigin("access", json.RawMessage(`{"admin_emails":["stale-env@example.com"],"user_access_mode":"closed"}`), "seeded")
+
+		envK := newEnvKoanf(t, map[string]interface{}{
+			"server.hub.admin_emails": "env@example.com",
+		})
+		ops := NewOperationalSettings(fakeStore, emptyKoanf(), envK)
+
+		reqDoc := json.RawMessage(`{"admin_emails":["env@example.com"],"user_access_mode":"open"}`)
+		fp, err := parseFieldPresence(reqDoc)
+		require.NoError(t, err)
+
+		merged, _, err := mergeSectionOnCurrent(context.Background(), ops, "access", reqDoc, fp)
+		require.NoError(t, err)
+
+		var got map[string]interface{}
+		require.NoError(t, json.Unmarshal(merged, &got))
+		_, hasAdmin := got["admin_emails"]
+		assert.False(t, hasAdmin, "env-overridden admin_emails must not be pinned into managed row")
+		assert.Equal(t, "open", got["user_access_mode"])
+	})
+
+	t.Run("deep-merge telemetry ignores nested env-overridden key and saves sibling", func(t *testing.T) {
+		fakeStore := newFakeHubSettingStore()
+		fakeStore.seedWithOrigin("telemetry", json.RawMessage(`{"enabled":false,"cloud":{"enabled":false,"endpoint":"https://old.example.com"}}`), "managed")
+
+		envK := newEnvKoanf(t, map[string]interface{}{
+			"telemetry.cloud.enabled": true,
+		})
+		ops := NewOperationalSettings(fakeStore, emptyKoanf(), envK)
+
+		reqDoc := json.RawMessage(`{"enabled":true,"cloud":{"enabled":true,"endpoint":"https://new.example.com"}}`)
+		fp, err := parseFieldPresence(reqDoc)
+		require.NoError(t, err)
+
+		merged, _, err := mergeSectionOnCurrent(context.Background(), ops, "telemetry", reqDoc, fp)
+		require.NoError(t, err)
+
+		var got map[string]interface{}
+		require.NoError(t, json.Unmarshal(merged, &got))
+		assert.Equal(t, true, got["enabled"])
+		cloud := got["cloud"].(map[string]interface{})
+		assert.Equal(t, false, cloud["enabled"], "nested env-overridden telemetry.cloud.enabled must keep managed DB value")
+		assert.Equal(t, "https://new.example.com", cloud["endpoint"], "nested sibling must be saved")
+	})
+}

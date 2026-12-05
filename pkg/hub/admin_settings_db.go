@@ -659,12 +659,11 @@ func (s *Server) computeSupersededKeys(ops *OperationalSettings) map[string][]Su
 
 		var superseded []SupersededKey
 		for key, bootstrapVal := range bootstrapMap {
-			if koanfPath := opsettings.KoanfPathFromSectionKey(sec.Name, key); opsettings.IsEnvPinnedLayer1Key(koanfPath) &&
-				koanfPath != config.PublicURLKey && ops.envOverrides[koanfPath] {
-				// A SCION_SERVER_* variable pins this key on this node, so
-				// the database value does not supersede it; the field's
-				// environment badge says so (authorized_domains,
-				// ptone/scion#6000; public_url is handled below).
+			if koanfPath := opsettings.KoanfPathFromSectionKey(sec.Name, key); koanfPath != "" && ops.envOverrides[koanfPath] {
+				// A SCION_SERVER_* variable overrides this Layer-1 key on
+				// this node (node-local runtime overlay), so the database
+				// value does not supersede it; the field's environment badge
+				// says so (ptone/scion#2068).
 				continue
 			}
 			if sec.Name == "endpoints" && key == "public_url" && publicURLPinned {
@@ -1346,6 +1345,16 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 		echoedRunning[config.PublicURLKey] = true
 	}
 	koanfKeys = dropKoanfKeys(koanfKeys, echoedRunning)
+	// Node-local SCION_SERVER_* overrides win on this node and are never
+	// saved into shared hub_settings rows: ignore any env-overridden Layer-1
+	// keys sent in the PUT and save the rest (ptone/scion#2068).
+	envIgnored := make(map[string]bool)
+	for _, kp := range ops.EnvOverriddenKeys() {
+		envIgnored[kp] = true
+	}
+	if len(envIgnored) > 0 {
+		koanfKeys = dropKoanfKeys(koanfKeys, envIgnored)
+	}
 
 	// Classify keys.
 	layer1BySec, layer0Keys, unclassifiedKeys := opsettings.ClassifyKeys(koanfKeys)
@@ -1558,9 +1567,9 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	var newDefaultUserRole string
 	if doc, ok := sectionDocs["access"]; ok {
 		fp := sectionBodyPresence("access", rawBody)
-		domainsSent := fp.has("authorized_domains") && !echoedRunning[authorizedDomainsKey]
-		adminsSent := fp.has("admin_emails")
-		defaultRoleSent := fp.has("default_user_role")
+		domainsSent := fp.has("authorized_domains") && !echoedRunning[authorizedDomainsKey] && !envIgnored[authorizedDomainsKey]
+		adminsSent := fp.has("admin_emails") && !envIgnored["server.hub.admin_emails"]
+		defaultRoleSent := fp.has("default_user_role") && !envIgnored["server.auth.default_user_role"]
 		pinned := slices.Contains(ops.EnvOverriddenKeys(), authorizedDomainsKey)
 		if adminsSent || domainsSent || defaultRoleSent {
 			var merged opsettings.AccessSettings

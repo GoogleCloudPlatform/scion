@@ -3902,9 +3902,7 @@ export class ScionPageAdminServerConfig extends LitElement {
     // uses that value and ignores a saved one (ptone/scion#3905).
     if (koanfKey === PUBLIC_URL_KEY && this.publicUrlStatus?.pinned_by) return 'pinned';
     if (koanfKey === CLOUD_LOGGING_KEY && this.settingsTier === 'db') return 'startup';
-    if (this.layer1Only) {
-      return this.layer1Keys.has(koanfKey) ? null : 'bootstrap';
-    }
+    if (this.layer1Only && !this.layer1Keys.has(koanfKey)) return 'bootstrap';
     if (this.envKeys.has(koanfKey)) return 'env';
     // On a workstation hub these are overridden at every start by the
     // workstation defaults and server start flags, so editing them in
@@ -5988,16 +5986,17 @@ export class ScionPageAdminServerConfig extends LitElement {
             <span class="hint"
               >Container image registry for agent images (e.g., ghcr.io/myorg)</span
             >
+            ${this.renderImageRegistryBadge()}
             ${this.renderFieldValue(
               'image_registry',
               this.imageRegistry,
-              html`${this.renderImageRegistryBadge()}<sl-input
-                  value=${this.imageRegistry}
-                  placeholder="ghcr.io/myorg"
-                  @sl-input=${(e: Event) => {
-                    this.imageRegistry = (e.target as HTMLInputElement).value;
-                  }}
-                ></sl-input>`
+              html`<sl-input
+                value=${this.imageRegistry}
+                placeholder="ghcr.io/myorg"
+                @sl-input=${(e: Event) => {
+                  this.imageRegistry = (e.target as HTMLInputElement).value;
+                }}
+              ></sl-input>`
             )}
           </div>
           <div class="form-field">

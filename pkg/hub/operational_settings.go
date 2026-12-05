@@ -441,9 +441,10 @@ func (o *OperationalSettings) checkWriteGuard(ctx context.Context, section strin
 
 // NewOperationalSettings creates a new OperationalSettings service.
 //
-// bootstrapKoanf is the full bootstrap merge (defaults → SEED → yaml → SERVER)
-// used as the fallback for sections absent from the DB. envKoanf is retained
-// only for env-override detection; it is NOT merged into Snapshot.
+// bootstrapKoanf is the bootstrap merge used as the fallback for sections
+// absent from the DB. envKoanf holds node-local SCION_SERVER_* overrides,
+// which are overlaid on top of DB rows in Snapshot() so node-local env wins
+// on this node without mutating shared hub_settings rows (ptone/scion#2068).
 func NewOperationalSettings(
 	st store.HubSettingStore,
 	bootstrapKoanf *koanf.Koanf,
@@ -718,11 +719,12 @@ func experimentsOverridesFor(section string, raw json.RawMessage, malformed bool
 //
 // Precedence (per design §3.1):
 //
-//	DB rows > bootstrap merge (defaults → SEED → yaml → SERVER)
+//	node-local SCION_SERVER_* env > DB rows > bootstrap merge
 //
 // DB sections fully own their keys; absent sections fall back to the bootstrap
-// merge. Env vars are NOT merged on top — they feed the bootstrap layer and
-// are honored as seed input during the deprecation window.
+// merge. Node-local SCION_SERVER_* env overrides are overlaid on top of DB
+// rows in memory so they take effect on this node without ever being seeded
+// or saved into shared hub_settings rows (ptone/scion#2068).
 func (o *OperationalSettings) Snapshot() Layer1Snapshot {
 	o.mu.RLock()
 	revision := o.revision
@@ -769,12 +771,31 @@ func (o *OperationalSettings) Snapshot() Layer1Snapshot {
 		}
 	}
 
-	// Layer: DB sections (highest precedence — DB wins over bootstrap).
+	// Layer: DB sections (DB wins over bootstrap).
 	// A section that cannot be loaded is logged; its keys stay unset
 	// (ptone/scion#4108).
 	for name, doc := range dbSections {
 		if err := loadSectionDocIntoKoanf(merged, name, doc); err != nil {
 			slog.Error("operational settings: cannot load section document", "section", name, "error", err)
+		}
+	}
+
+	// Layer: node-local SCION_SERVER_* env overrides (highest precedence on
+	// this node — overlays DB rows at runtime without mutating shared
+	// hub_settings rows, ptone/scion#2068).
+	if o.envKoanf != nil {
+		envOverlaid := false
+		for _, key := range opsettings.DetectEnvOverrides(o.envKoanf) {
+			if o.envKoanf.Exists(key) {
+				if err := merged.Set(key, o.envKoanf.Get(key)); err != nil {
+					slog.Error("operational settings: cannot apply env override", "key", key, "error", err)
+					continue
+				}
+				envOverlaid = true
+			}
+		}
+		if envOverlaid {
+			config.SplitCommaSeparatedKoanfKeys(merged)
 		}
 	}
 

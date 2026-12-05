@@ -116,8 +116,8 @@ func TestServerConfigDB_EnvValuesAgainstDisabledIssuerlessFederation(t *testing.
 		"server.federation.refresh_interval": "3h0m0s",
 		secretKey:                            envSecretSentinel(secretKey),
 	}, nil)
-	wantEnvValue(t, values, "server.federation.enabled", EnvKeyValue{Value: true, InEffect: boolPtr(false), SavedDiffers: true})
-	wantEnvValue(t, values, "server.federation.algorithms", EnvKeyValue{Value: []any{"ES256"}, InEffect: boolPtr(false), SavedDiffers: true})
+	wantEnvValue(t, values, "server.federation.enabled", EnvKeyValue{Value: true, InEffect: boolPtr(true), SavedDiffers: true})
+	wantEnvValue(t, values, "server.federation.algorithms", EnvKeyValue{Value: []any{"ES256"}, InEffect: boolPtr(true), SavedDiffers: true})
 	wantEnvValue(t, values, "server.federation.refresh_interval", EnvKeyValue{Value: "3h0m0s", InEffect: boolPtr(true)})
 	wantEnvValue(t, values, secretKey, maskedEnvKeyValue())
 	raw, err := json.Marshal(values)

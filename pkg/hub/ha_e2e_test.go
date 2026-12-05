@@ -474,7 +474,9 @@ func TestHA_AC5_EnvOverrideOneHub(t *testing.T) {
 	srvB := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, "")}
 	srvB.SetOperationalSettings(opsB)
 
-	// GET on A: DB value wins, env_overrides listed, superseded_keys reported.
+	// GET on A: node-local SCION_SERVER_* env wins over DB (Option 1,
+	// ptone/scion#2068), env_overrides lists the key, and it is not reported
+	// as superseded by DB because env is in effect on A.
 	rrA := httptest.NewRecorder()
 	srvA.handleGetServerConfigDB(rrA, adminReq(http.MethodGet, "/api/v1/admin/server-config", ""), opsA)
 	require.Equal(t, http.StatusOK, rrA.Code)
@@ -484,22 +486,15 @@ func TestHA_AC5_EnvOverrideOneHub(t *testing.T) {
 
 	require.NotNil(t, respA.Server)
 	require.NotNil(t, respA.Server.Hub)
-	assert.Equal(t, []string{"db@test.com"}, respA.Server.Hub.AdminEmails,
-		"AC5: DB value must win over env on hub A")
+	assert.Equal(t, []string{"env@test.com"}, respA.Server.Hub.AdminEmails,
+		"AC5: node-local SCION_SERVER_* env must win over DB on hub A")
 	assert.Contains(t, respA.EnvOverrides, "server.hub.admin_emails",
-		"AC5: A should still list env key in env_overrides")
+		"AC5: A should list env key in env_overrides")
 
-	require.Contains(t, respA.SupersededKeys, "access",
-		"AC5: managed access section should have superseded keys on A")
-	var foundAdmin bool
 	for _, sk := range respA.SupersededKeys["access"] {
-		if sk.Key == "server.hub.admin_emails" {
-			foundAdmin = true
-			assert.Equal(t, "server_env", sk.Source,
-				"AC5: superseded server.hub.admin_emails source should be server_env")
-		}
+		assert.NotEqual(t, "server.hub.admin_emails", sk.Key,
+			"AC5: env-overridden server.hub.admin_emails must not be reported as superseded on A")
 	}
-	assert.True(t, foundAdmin, "AC5: server.hub.admin_emails must appear in superseded_keys for access")
 
 	// GET on B: same DB value, no env_overrides, no superseded keys.
 	rrB := httptest.NewRecorder()

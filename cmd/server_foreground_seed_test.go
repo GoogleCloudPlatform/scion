@@ -656,3 +656,52 @@ func TestSyncHubSettings_ExistingSeededEmptyCatalogRowUnchanged(t *testing.T) {
 		t.Error("harness_configs seeded, want it absent")
 	}
 }
+
+// TestSyncHubSettings_ExcludesNodeLocalServerEnv verifies that
+// LoadServerSeedBootstrapKoanf + syncHubSettings never writes node-local
+// SCION_SERVER_* values into shared hub_settings rows, and self-heals a
+// previously env-seeded row on re-sync (ptone/scion#2068).
+func TestSyncHubSettings_ExcludesNodeLocalServerEnv(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SCION_SEED_SERVER_HUB_ADMINEMAILS", "seed-admin@example.com")
+	t.Setenv("SCION_SERVER_HUB_ADMINEMAILS", "node-only-admin@example.com")
+	t.Setenv("SCION_SERVER_DEFAULTTEMPLATE", "node-only-template")
+
+	fs := newFakeHubSettingStore()
+	// Pre-populate a stale seeded access row pinned from an older binary.
+	fs.settings["access"] = &store.HubSetting{
+		ID:        "access",
+		Section:   "access",
+		Value:     json.RawMessage(`{"admin_emails":["stale-env-admin@example.com"]}`),
+		Revision:  1,
+		UpdatedBy: "seed",
+		Origin:    "seeded",
+	}
+
+	seedK := config.LoadServerSeedBootstrapKoanf("", nil)
+	if err := syncHubSettings(context.Background(), fs, seedK); err != nil {
+		t.Fatalf("syncHubSettings: %v", err)
+	}
+
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+
+	access, ok := fs.settings["access"]
+	if !ok {
+		t.Fatal("expected access section to be seeded")
+	}
+	if strings.Contains(string(access.Value), "node-only-admin@example.com") {
+		t.Errorf("seeded access row contains node-local SCION_SERVER_HUB_ADMINEMAILS: %s", access.Value)
+	}
+	if strings.Contains(string(access.Value), "stale-env-admin@example.com") {
+		t.Errorf("seeded access row did not self-heal stale env value: %s", access.Value)
+	}
+	if !strings.Contains(string(access.Value), "seed-admin@example.com") {
+		t.Errorf("seeded access row missing SCION_SEED_SERVER_HUB_ADMINEMAILS: %s", access.Value)
+	}
+
+	agentDefaults := fs.settings["agent_defaults"]
+	if agentDefaults != nil && strings.Contains(string(agentDefaults.Value), "node-only-template") {
+		t.Errorf("seeded agent_defaults row contains node-local SCION_SERVER_DEFAULTTEMPLATE: %s", agentDefaults.Value)
+	}
+}

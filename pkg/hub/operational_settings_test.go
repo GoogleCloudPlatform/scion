@@ -39,11 +39,12 @@ func TestSnapshot_Precedence_DBOverBootstrap(t *testing.T) {
 		"server.auth.user_access_mode": "open",
 	})
 
-	// DB says admin_emails = ["db@example.com"]
+	// DB says admin_emails = ["db@example.com"], user_access_mode = "domain_restricted"
 	fakeStore := newFakeHubSettingStore()
 	fakeStore.seed("access", json.RawMessage(`{"admin_emails":["db@example.com"],"user_access_mode":"domain_restricted"}`))
 
-	// Env koanf is provided but NOT merged on top — only used for override detection.
+	// Node-local SCION_SERVER_* env overrides admin_emails on this node only
+	// (Option 1: node-local env > DB > bootstrap, ptone/scion#2068).
 	envK := newEnvKoanf(t, map[string]interface{}{
 		"server.hub.admin_emails": []interface{}{"env@example.com"},
 	})
@@ -56,19 +57,53 @@ func TestSnapshot_Precedence_DBOverBootstrap(t *testing.T) {
 
 	snap := ops.Snapshot()
 
-	// DB wins over bootstrap (env is NOT merged on top).
-	if len(snap.AdminEmails) != 1 || snap.AdminEmails[0] != "db@example.com" {
-		t.Errorf("AdminEmails: want [db@example.com], got %v", snap.AdminEmails)
+	// Node-local env wins over DB for admin_emails.
+	if len(snap.AdminEmails) != 1 || snap.AdminEmails[0] != "env@example.com" {
+		t.Errorf("AdminEmails: want [env@example.com], got %v", snap.AdminEmails)
 	}
 
+	// Non-env-overridden key: DB wins over bootstrap.
 	if snap.UserAccessMode != "domain_restricted" {
 		t.Errorf("UserAccessMode: want domain_restricted, got %s", snap.UserAccessMode)
 	}
 
-	// Env overrides are still detected (for the GET response) even though
-	// they don't affect Snapshot merge.
+	// Env overrides are detected for the GET response.
 	if len(snap.EnvOverrides) != 1 || snap.EnvOverrides[0] != "server.hub.admin_emails" {
 		t.Errorf("EnvOverrides: want [server.hub.admin_emails], got %v", snap.EnvOverrides)
+	}
+
+	// Without envK, DB wins over bootstrap for admin_emails as well.
+	opsNoEnv := NewOperationalSettings(fakeStore, bootstrapK, emptyKoanf())
+	_, err = opsNoEnv.Refresh(context.Background())
+	if err != nil {
+		t.Fatalf("Refresh (no env): %v", err)
+	}
+	snapNoEnv := opsNoEnv.Snapshot()
+	if len(snapNoEnv.AdminEmails) != 1 || snapNoEnv.AdminEmails[0] != "db@example.com" {
+		t.Errorf("AdminEmails (no env): want [db@example.com], got %v", snapNoEnv.AdminEmails)
+	}
+}
+
+func TestSnapshot_EnvOverlaySplitsCommaSeparatedList(t *testing.T) {
+	fakeStore := newFakeHubSettingStore()
+	fakeStore.seedWithOrigin("access", json.RawMessage(`{"admin_emails":["db@example.com"],"user_access_mode":"open"}`), "managed")
+
+	// Simulate LoadEnvKoanf(), which stores comma-separated list vars as bare strings.
+	envK := newEnvKoanf(t, map[string]interface{}{
+		"server.hub.admin_emails": "env1@example.com, env2@example.com",
+	})
+
+	ops := NewOperationalSettings(fakeStore, emptyKoanf(), envK)
+	if _, err := ops.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	snap := ops.Snapshot()
+	if !slices.Equal(snap.AdminEmails, []string{"env1@example.com", "env2@example.com"}) {
+		t.Errorf("AdminEmails = %v, want [env1@example.com env2@example.com]", snap.AdminEmails)
+	}
+	if snap.UserAccessMode != "open" {
+		t.Errorf("UserAccessMode = %q, want open", snap.UserAccessMode)
 	}
 }
 

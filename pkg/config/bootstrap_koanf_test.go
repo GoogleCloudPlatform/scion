@@ -969,3 +969,37 @@ func TestLoadAboveSeedBootstrapKoanf(t *testing.T) {
 		t.Errorf("default_template = %v, want it unset (only a seed value sets it)", k.Get("default_template"))
 	}
 }
+
+// TestLoadSeedBootstrapKoanfWithConfigPath_ExcludesServerEnv verifies that the
+// seed bootstrap loader excludes node-local SCION_SERVER_* env vars while
+// retaining coded defaults, SCION_SEED_*, and settings.yaml (ptone/scion#2068).
+func TestLoadSeedBootstrapKoanfWithConfigPath_ExcludesServerEnv(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("HOME", tmpDir)
+	t.Setenv("SCION_SEED_SERVER_HUB_ADMINEMAILS", "seed-admin@example.com")
+	t.Setenv("SCION_SERVER_HUB_ADMINEMAILS", "node-env-admin@example.com")
+	t.Setenv("SCION_SERVER_DEFAULTTEMPLATE", "node-env-template")
+
+	scionDir := filepath.Join(tmpDir, ".scion")
+	if err := os.MkdirAll(scionDir, 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	content := "schema_version: \"1\"\ndefault_template: file-template\n"
+	if err := os.WriteFile(filepath.Join(scionDir, "settings.yaml"), []byte(content), 0644); err != nil {
+		t.Fatalf("write settings.yaml: %v", err)
+	}
+
+	seedK := LoadSeedBootstrapKoanfWithConfigPath("")
+	if got := seedK.Strings("server.hub.admin_emails"); len(got) != 1 || got[0] != "seed-admin@example.com" {
+		t.Errorf("seed server.hub.admin_emails = %v, want [seed-admin@example.com] (SCION_SERVER_* must be excluded)", got)
+	}
+	if got := seedK.String("default_template"); got != "file-template" {
+		t.Errorf("seed default_template = %q, want %q (SCION_SERVER_* must be excluded)", got, "file-template")
+	}
+
+	// Full bootstrap still includes SCION_SERVER_* for callers that expect it.
+	fullK := LoadBootstrapKoanfWithConfigPath("")
+	if got := fullK.Strings("server.hub.admin_emails"); len(got) != 1 || got[0] != "node-env-admin@example.com" {
+		t.Errorf("full bootstrap server.hub.admin_emails = %v, want [node-env-admin@example.com]", got)
+	}
+}
