@@ -64,6 +64,11 @@ type TokenPermissions struct {
 	Metadata     string `json:"metadata,omitempty"`
 	Checks       string `json:"checks,omitempty"`
 	Actions      string `json:"actions,omitempty"`
+	// Workflows lets the token create or update files under
+	// .github/workflows/. GitHub defines only "write" for it; there is no
+	// "read" level. Never part of DefaultTokenPermissions: a project opts in
+	// through its custom permissions.
+	Workflows string `json:"workflows,omitempty"`
 }
 
 // DefaultTokenPermissions returns the default permissions for installation tokens.
@@ -81,6 +86,8 @@ func DefaultTokenPermissions() TokenPermissions {
 // empty in requested, never widens a level above requested or above "write"
 // (an App grant of "admin" satisfies "write" or "read" without widening), and
 // drops fields absent from or with unrecognized levels in appPermissions.
+// Workflows has no "read" level on GitHub, so it is kept only when both the
+// request and the App grant are "write" (or "admin"), and dropped otherwise.
 // If appPermissions is nil or empty, it returns the zero TokenPermissions.
 func IntersectTokenPermissions(requested TokenPermissions, appPermissions map[string]string) TokenPermissions {
 	if len(appPermissions) == 0 {
@@ -113,7 +120,18 @@ func IntersectTokenPermissions(requested TokenPermissions, appPermissions map[st
 		Metadata:     capLevel(requested.Metadata, appPermissions["metadata"]),
 		Checks:       capLevel(requested.Checks, appPermissions["checks"]),
 		Actions:      capLevel(requested.Actions, appPermissions["actions"]),
+		Workflows:    WriteOnlyLevel(capLevel(requested.Workflows, appPermissions["workflows"])),
 	}
+}
+
+// WriteOnlyLevel maps a level for a write-only GitHub permission such as
+// workflows: "write" stays "write", and anything else (including "read",
+// which GitHub rejects for these permissions) becomes "".
+func WriteOnlyLevel(level string) string {
+	if level == "write" {
+		return "write"
+	}
+	return ""
 }
 
 // InstallationToken represents a minted GitHub App installation access token.
@@ -422,6 +440,9 @@ func (c *Client) MintInstallationToken(ctx context.Context, installationID int64
 	}
 	if perms.Actions != "" {
 		permMap["actions"] = perms.Actions
+	}
+	if perms.Workflows != "" {
+		permMap["workflows"] = perms.Workflows
 	}
 
 	// A request without permissions gets every permission the installation

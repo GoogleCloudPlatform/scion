@@ -474,6 +474,37 @@ func TestProjectGitHubPermissions_ShowAndWarnings(t *testing.T) {
 	assert.NotContains(t, buf.String(), "the App does not grant this")
 }
 
+func TestProjectGitHubPermissions_ShowWorkflowsRow(t *testing.T) {
+	prevFmt := outputFormat
+	outputFormat = ""
+	t.Cleanup(func() { outputFormat = prevFmt })
+
+	projects := &fakeProjectGitHubProjects{
+		info: &hubclient.ProjectGitHub{
+			ProjectID: "proj-1",
+			Permissions: hubclient.ProjectGitHubPermissions{
+				Mode:          "custom",
+				AppGrantKnown: true,
+				Requested:     map[string]string{"contents": "write", "workflows": "write"},
+				AppGranted:    map[string]string{"contents": "write", "metadata": "read"},
+				Effective:     map[string]string{"contents": "write", "workflows": "write"},
+			},
+		},
+	}
+
+	var buf bytes.Buffer
+	require.NoError(t, runProjectGitHubPermissionsShow(context.Background(), projects, "proj-1", &buf))
+	var workflowsLine string
+	for _, line := range strings.Split(buf.String(), "\n") {
+		if strings.HasPrefix(line, "Workflows") {
+			workflowsLine = line
+		}
+	}
+	require.NotEmpty(t, workflowsLine, "output:\n%s", buf.String())
+	assert.Equal(t, []string{"Workflows", "write", "-", "write"}, strings.Fields(workflowsLine)[:4])
+	assert.Contains(t, workflowsLine, "the App does not grant this; tokens will fail until the App is updated")
+}
+
 func TestParseGitHubTokenPermissionsArgs(t *testing.T) {
 	t.Run("parses valid permissions including none", func(t *testing.T) {
 		got, err := parseGitHubTokenPermissionsArgs([]string{
@@ -495,6 +526,29 @@ func TestParseGitHubTokenPermissionsArgs(t *testing.T) {
 		}, got)
 	})
 
+	t.Run("parses workflows=write", func(t *testing.T) {
+		got, err := parseGitHubTokenPermissionsArgs([]string{
+			"contents=write",
+			"metadata=read",
+			"workflows=write",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, hubclient.GitHubTokenPermissions{
+			Contents:  "write",
+			Metadata:  "read",
+			Workflows: "write",
+		}, got)
+	})
+
+	t.Run("parses workflows=none", func(t *testing.T) {
+		got, err := parseGitHubTokenPermissionsArgs([]string{
+			"contents=write",
+			"workflows=none",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, hubclient.GitHubTokenPermissions{Contents: "write"}, got)
+	})
+
 	for _, tc := range []struct {
 		name    string
 		args    []string
@@ -506,6 +560,9 @@ func TestParseGitHubTokenPermissionsArgs(t *testing.T) {
 		{"invalid level", []string{"contents=admin"}, "invalid level"},
 		{"duplicate key", []string{"contents=read", "contents=write"}, "duplicate permission"},
 		{"all none", []string{"contents=none", "issues=none"}, "at least one permission must be set"},
+		{"workflows read", []string{"contents=write", "workflows=read"}, "GitHub has no read level for workflows"},
+		{"workflows invalid level", []string{"workflows=admin"}, `must be "none" or "write"`},
+		{"workflows only none", []string{"workflows=none"}, "at least one permission must be set"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := parseGitHubTokenPermissionsArgs(tc.args)
@@ -830,8 +887,8 @@ func TestProjectGitHub_SanitizesSingleLineAndBidi(t *testing.T) {
 		out := buf.String()
 		assertNoUnsafeChars(t, out)
 		assert.NotContains(t, out, "\nForged")
-		// Header + column header + 6 permission rows = 8 lines.
-		assert.Len(t, strings.Split(strings.TrimRight(out, "\n"), "\n"), 8, "table must keep exact row count: %q", out)
+		// Header + column header + 7 permission rows = 9 lines.
+		assert.Len(t, strings.Split(strings.TrimRight(out, "\n"), "\n"), 9, "table must keep exact row count: %q", out)
 
 		rawProjID := "proj\nForged\r\t\u202e-café"
 		buf.Reset()

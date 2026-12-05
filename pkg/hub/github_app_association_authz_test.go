@@ -869,7 +869,7 @@ func bindProjectForTest(t *testing.T, srv *Server, st store.Store, project *stor
 
 var allowedGitHubTokenPermissionFields = map[string]bool{
 	"contents": true, "pull_requests": true, "issues": true,
-	"metadata": true, "checks": true, "actions": true,
+	"metadata": true, "checks": true, "actions": true, "workflows": true,
 }
 
 // A pull-only proof with an empty stored permission set still sends an
@@ -904,7 +904,7 @@ func TestGitHubAssociation_PullProofEmptyStoredPermissionsExplicitReadOnly(t *te
 }
 
 // A push proof with an empty stored set gets exactly the default set, and
-// nothing outside the six known fields. Revert check: before the fix the
+// nothing outside the seven known fields. Revert check: before the fix the
 // request had no permissions key (every installation permission).
 func TestGitHubAssociation_PushProofEmptyStoredPermissionsDefaultsOnly(t *testing.T) {
 	srv, st := testServer(t)
@@ -1284,6 +1284,7 @@ func TestProjectGitHubPermissions_PutEmptyRejected(t *testing.T) {
 			"metadata":      "",
 			"checks":        "",
 			"actions":       "",
+			"workflows":     "",
 		},
 	}
 
@@ -1394,6 +1395,17 @@ func TestGitHubTokenPermissionsForGrant(t *testing.T) {
 			githubapp.TokenPermissions{Contents: "read"}, false, true},
 		{"only unknown levels -> defaults intersected and scoped", &store.GitHubTokenPermissions{Checks: "admin"}, pull, fullApp,
 			githubapp.TokenPermissions{Contents: "read", PullRequests: "read", Issues: "read", Metadata: "read"}, true, true},
+		{"push nil never adds workflows from the app grant", nil, push, map[string]string{
+			"contents": "write", "pull_requests": "write", "issues": "write", "metadata": "read", "workflows": "write",
+		}, githubapp.DefaultTokenPermissions(), true, true},
+		{"push keeps stored workflows write", &store.GitHubTokenPermissions{Contents: "write", Workflows: "write"}, push, readOnlyApp,
+			githubapp.TokenPermissions{Contents: "write", Workflows: "write"}, false, true},
+		{"pull drops stored workflows instead of lowering to read", &store.GitHubTokenPermissions{Contents: "write", Workflows: "write"}, pull, nil,
+			githubapp.TokenPermissions{Contents: "read"}, false, true},
+		{"pull with only stored workflows fails closed without defaults", &store.GitHubTokenPermissions{Workflows: "write"}, pull, fullApp,
+			githubapp.TokenPermissions{}, false, false},
+		{"stored workflows read dropped", &store.GitHubTokenPermissions{Contents: "read", Workflows: "read"}, push, nil,
+			githubapp.TokenPermissions{Contents: "read"}, false, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

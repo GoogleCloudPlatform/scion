@@ -372,6 +372,7 @@ func canonicalGitHubTokenPermKey(perms githubapp.TokenPermissions) string {
 	add("issues", perms.Issues)
 	add("metadata", perms.Metadata)
 	add("pull_requests", perms.PullRequests)
+	add("workflows", perms.Workflows)
 	return strings.Join(parts, ";")
 }
 
@@ -435,6 +436,13 @@ func scopeRequestedGitHubTokenPermissions(
 	if out.Actions, err = level("actions", requested.Actions); err != nil {
 		return githubapp.TokenPermissions{}, err
 	}
+	if out.Workflows, err = level("workflows", requested.Workflows); err != nil {
+		return githubapp.TokenPermissions{}, err
+	}
+	if out.Workflows == "read" {
+		// GitHub has no read level for workflows.
+		return githubapp.TokenPermissions{}, fmt.Errorf("invalid GitHub token permission %q for workflows", requested.Workflows)
+	}
 	if out == (githubapp.TokenPermissions{}) {
 		return githubapp.TokenPermissions{}, fmt.Errorf("explicit GitHub token permissions are required")
 	}
@@ -463,6 +471,7 @@ func scopeRequestedGitHubTokenPermissions(
 		{"metadata", out.Metadata, limit.Metadata},
 		{"checks", out.Checks, limit.Checks},
 		{"actions", out.Actions, limit.Actions},
+		{"workflows", out.Workflows, limit.Workflows},
 	} {
 		if githubTokenPermRank(f.req) > githubTokenPermRank(f.lim) {
 			return githubapp.TokenPermissions{}, fmt.Errorf("%w: %s", ErrGitHubPermissionNotPermitted, f.name)
