@@ -83,11 +83,23 @@ type entryPointCaptureDispatcher struct {
 	*reincarnateTestDispatcher
 	capMu         sync.Mutex
 	starts        []*store.AgentAppliedConfig
+	restarts      []*store.AgentAppliedConfig
 	creates       []*store.AgentAppliedConfig
 	finalizes     []*store.AgentAppliedConfig
 	onStart       func(ctx context.Context, agent *store.Agent)
 	onStop        func(ctx context.Context, agent *store.Agent)
 	onReprovision func(ctx context.Context, agent *store.Agent)
+}
+
+func (d *entryPointCaptureDispatcher) DispatchAgentRestart(ctx context.Context, agent *store.Agent) error {
+	d.capMu.Lock()
+	var cfg *store.AgentAppliedConfig
+	if agent != nil {
+		cfg = cloneAppliedConfig(agent.AppliedConfig)
+	}
+	d.restarts = append(d.restarts, cfg)
+	d.capMu.Unlock()
+	return nil
 }
 
 func (d *entryPointCaptureDispatcher) DispatchAgentStart(ctx context.Context, agent *store.Agent, task string, resume bool) error {
@@ -624,6 +636,98 @@ func TestWorkspaceMigration_EntryPoint_ReconcileDispatches(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, capDisp.finalizes, 1)
 		assertDispatchedMigratedWorkspace(t, "reconcile-execDispatchFinalizeEnv", capDisp.finalizes[0])
+	})
+
+	t.Run("execDispatchRestart_refresh", func(t *testing.T) {
+		srv, wrap, rawStore, proj, broker, capDisp := newEntryPointMigrationHarness(t)
+		agent := newPreMigrationAgent(t, rawStore, proj, broker, state.PhaseRunning, nil)
+
+		wrap.onGetAgent = func(_ context.Context, id string) {
+			if id == agent.ID {
+				commitTestWorkspaceMigration(t, rawStore, proj.ID)
+			}
+		}
+
+		_, err := srv.execDispatchRestart(context.Background(), store.BrokerDispatch{
+			ID:      tid("disp-restart"),
+			AgentID: agent.ID,
+			Op:      "restart",
+		})
+		require.NoError(t, err)
+		require.Len(t, capDisp.restarts, 1)
+		assertDispatchedMigratedWorkspace(t, "reconcile-execDispatchRestart", capDisp.restarts[0])
+	})
+
+	t.Run("execDispatchRestart_activeClaimRejected", func(t *testing.T) {
+		srv, _, rawStore, proj, broker, capDisp := newEntryPointMigrationHarness(t)
+		agent := newPreMigrationAgent(t, rawStore, proj, broker, state.PhaseRunning, nil)
+
+		mig := &store.ProjectWorkspaceMigration{
+			ProjectID:     proj.ID,
+			FromMode:      string(store.SharingModeSharedPlain),
+			ToMode:        string(store.SharingModeClonePerAgent),
+			GitRemote:     "https://github.com/org/repo",
+			DefaultBranch: "main",
+			PreserveAs:    "orig-workspace",
+			State:         store.WorkspaceMigrationStateMoving,
+			Step:          store.WorkspaceMigrationStateMoving,
+		}
+		require.NoError(t, rawStore.CreateProjectWorkspaceMigration(context.Background(), mig))
+		require.NoError(t, rawStore.AcquireProjectWorkspaceMigrationClaim(context.Background(), proj.ID, mig.ID, time.Now().UTC().Add(5*time.Minute)))
+
+		_, err := srv.execDispatchRestart(context.Background(), store.BrokerDispatch{
+			ID:      tid("disp-restart-claimed"),
+			AgentID: agent.ID,
+			Op:      "restart",
+		})
+		require.ErrorIs(t, err, store.ErrWorkspaceMigrationInProgress)
+		require.Empty(t, capDisp.restarts)
+	})
+
+	t.Run("execDispatchCreate_refresh", func(t *testing.T) {
+		srv, wrap, rawStore, proj, broker, capDisp := newEntryPointMigrationHarness(t)
+		agent := newPreMigrationAgent(t, rawStore, proj, broker, state.PhaseProvisioning, nil)
+
+		wrap.onGetAgent = func(_ context.Context, id string) {
+			if id == agent.ID {
+				commitTestWorkspaceMigration(t, rawStore, proj.ID)
+			}
+		}
+
+		_, err := srv.execDispatchCreate(context.Background(), store.BrokerDispatch{
+			ID:      tid("disp-create"),
+			AgentID: agent.ID,
+			Op:      "create",
+		})
+		require.NoError(t, err)
+		require.Len(t, capDisp.creates, 1)
+		assertDispatchedMigratedWorkspace(t, "reconcile-execDispatchCreate", capDisp.creates[0])
+	})
+
+	t.Run("execDispatchCreate_activeClaimRejected", func(t *testing.T) {
+		srv, _, rawStore, proj, broker, capDisp := newEntryPointMigrationHarness(t)
+		agent := newPreMigrationAgent(t, rawStore, proj, broker, state.PhaseProvisioning, nil)
+
+		mig := &store.ProjectWorkspaceMigration{
+			ProjectID:     proj.ID,
+			FromMode:      string(store.SharingModeSharedPlain),
+			ToMode:        string(store.SharingModeClonePerAgent),
+			GitRemote:     "https://github.com/org/repo",
+			DefaultBranch: "main",
+			PreserveAs:    "orig-workspace",
+			State:         store.WorkspaceMigrationStateMoving,
+			Step:          store.WorkspaceMigrationStateMoving,
+		}
+		require.NoError(t, rawStore.CreateProjectWorkspaceMigration(context.Background(), mig))
+		require.NoError(t, rawStore.AcquireProjectWorkspaceMigrationClaim(context.Background(), proj.ID, mig.ID, time.Now().UTC().Add(5*time.Minute)))
+
+		_, err := srv.execDispatchCreate(context.Background(), store.BrokerDispatch{
+			ID:      tid("disp-create-claimed"),
+			AgentID: agent.ID,
+			Op:      "create",
+		})
+		require.ErrorIs(t, err, store.ErrWorkspaceMigrationInProgress)
+		require.Empty(t, capDisp.creates)
 	})
 }
 
