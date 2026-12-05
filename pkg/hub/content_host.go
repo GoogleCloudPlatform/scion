@@ -17,13 +17,13 @@ package hub
 import (
 	"context"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/hostguard"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
 
@@ -130,16 +130,6 @@ func hostNameOf(raw string) string {
 		return ""
 	}
 	return strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-}
-
-// requestHostName returns the host name of a request Host (host[:port], as
-// the hub receives it), lower-cased with a trailing dot dropped.
-func requestHostName(reqHost string) string {
-	host := reqHost
-	if h, _, err := net.SplitHostPort(reqHost); err == nil {
-		host = h
-	}
-	return strings.TrimSuffix(strings.ToLower(host), ".")
 }
 
 // contentURLLiveState returns server.hub.content_url and
@@ -340,37 +330,71 @@ func (s *Server) contentHostIn(live *contentURLLiveState, public string) artifac
 	return live.host
 }
 
-// ContentHostGuard wraps h in the content host's guard
-// (artifacts.ContentHostGuard): on a request whose Host is the content host
-// in effect (HubEndpoints().Content), only the route families in
-// contentHostRouteFamilies are served, every response carries no-referrer
-// and no-store, every credential header is removed, and a refused request
-// is logged with its capability redacted. applyMiddleware puts it
-// outermost, and the web server puts it outermost too when it mounts the
-// hub API, so it runs before the web app, the session bridge and
-// authentication.
+// hostRoleTableFor builds the hostguard.Table for r from a single snapshot
+// load. In Commit 1 it registers the "content" role; subsequent commits add
+// the "public_ingress" role to the same table.
+func (s *Server) hostRoleTableFor(_ *http.Request) *hostguard.Table {
+	public := hubEndpointsFromConfig(s.config).Public
+	live := s.contentURLView(public)
+	roles := make([]hostguard.Role, 0, 1)
+	if host := s.contentHostIn(live, public); host.IsSet() {
+		roles = append(roles, s.contentHostRole(host))
+	}
+	tbl, err := hostguard.NewTable(live.hubHost, hostNameOf(s.config.AgentEndpoint), roles...)
+	if err != nil {
+		// Defensive fallback: individual role validation already excludes
+		// hub/agent host conflicts, so NewTable should not fail here.
+		slog.Error("Host-role guard table construction failed", "error", err)
+		return nil
+	}
+	return tbl
+}
+
+// contentHostRole returns the hostguard.Role for the hub's content host.
+func (s *Server) contentHostRole(host artifacts.ContentHost) hostguard.Role {
+	return hostguard.Role{
+		Name: "content",
+		Host: hostguard.Host{
+			Host:        host.Host(),
+			Port:        host.Port(),
+			DefaultPort: host.DefaultPort(),
+		},
+		Match: func(r *http.Request) (any, bool) {
+			return nil, servesOnContentHost(r)
+		},
+		StripHeaders: func(h http.Header, _ any) {
+			s.stripContentHostCredentials(h)
+		},
+		WrapWriter: artifacts.WrapContentHostWriter,
+		MarkContext: func(ctx context.Context) context.Context {
+			ctx = artifacts.WithContentHostContext(ctx, host)
+			return context.WithValue(ctx, guardContentHostKey{}, host)
+		},
+		Refuse: func(w http.ResponseWriter, r *http.Request) {
+			logContentHostRefused(r)
+			artifacts.WriteContentHostNotFound(w)
+		},
+	}
+}
+
+// HostRoleGuard wraps h in the shared host-role guard (pkg/hub/hostguard).
+// On a request whose Host matches a configured non-IAP role (such as the
+// content host in effect, HubEndpoints().Content), only that role's closed
+// route table is served, every credential header is removed, fixed response
+// headers are enforced, and a refused request is logged and answered by the
+// role's Refuser. applyMiddleware puts it outermost, and the web server puts
+// it outermost too when it mounts the hub API, so it runs before the web app,
+// the session bridge and authentication.
 //
-// A request on the hub's own host name skips the guard: the fast path
-// compares the request Host's name with the hub's host name, parsed once
-// per settings apply from the public endpoint resolved at startup
-// (contentURLView), and a content URL on that host name is never used
-// (contentURLInEffect), so such a request is never a content-host request.
-// Neither path parses a URL per request, and each guard instance loads the
-// snapshot once per request: its fast path and its guard decide from the
-// same value, so an apply during the request cannot give them different
-// ones. On the combined server a request to /api/v1/ passes two instances
-// (the web server's and the hub's); each decides consistently on its own,
-// and confinement by either one wins.
+// A request on the hub's own host name skips role lookup via hostguard.Table's
+// fast path. Neither path parses a URL per request, and each guard instance
+// loads the snapshot once per request.
+func (s *Server) HostRoleGuard(h http.Handler) http.Handler {
+	return hostguard.Guard(s.hostRoleTableFor)(h)
+}
+
+// ContentHostGuard is an alias for HostRoleGuard retained for callers and
+// existing content-host tests.
 func (s *Server) ContentHostGuard(h http.Handler) http.Handler {
-	guarded := artifacts.ContentHostGuard(s.guardContentHost, servesOnContentHost, s.stripContentHostCredentials, logContentHostRefused)(h)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		public := hubEndpointsFromConfig(s.config).Public
-		live := s.contentURLView(public)
-		if live.hubHost != "" && requestHostName(r.Host) == live.hubHost {
-			h.ServeHTTP(w, r)
-			return
-		}
-		host := s.contentHostIn(live, public)
-		guarded.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), guardContentHostKey{}, host)))
-	})
+	return s.HostRoleGuard(h)
 }

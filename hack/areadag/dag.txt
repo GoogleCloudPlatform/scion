@@ -25,6 +25,7 @@ leaf        capacityplan
 leaf        eventfeed
 leaf        eventstreams
 leaf        githubapp               # imports trigger/github, trigger/source
+leaf        hostguard
 leaf        hubfire                 # imports internal/principal
 leaf        imagecheck
 leaf        internal/agentrole      # A3-p0a; imports internal/principal

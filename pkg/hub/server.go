@@ -9843,12 +9843,12 @@ func (s *Server) applyMiddleware(h http.Handler) http.Handler {
 	// never reaches a span attribute.
 	h = otelhttp.NewHandler(h, "hub", otelhttp.WithFilter(traceableRequest))
 
-	// Outermost of all: the content host's guard (ptone/scion#7107 phase
-	// A). On a request whose Host is server.hub.content_url it serves only
-	// the content route families and removes every credential header,
-	// before any other middleware, authentication included, sees the
-	// request. It must stay the last wrap here.
-	h = s.ContentHostGuard(h)
+	// Outermost of all: the shared host-role guard (ptone/scion#7107 phase A,
+	// ptone/scion#11037). On a request whose Host matches a configured non-IAP
+	// role (content host, public ingress), it serves only that role's closed
+	// route table and removes credential headers before any other middleware,
+	// authentication included, sees the request. It must stay the last wrap here.
+	h = s.HostRoleGuard(h)
 
 	return h
 }
