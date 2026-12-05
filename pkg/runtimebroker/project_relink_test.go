@@ -226,7 +226,7 @@ func TestRelink_GitProjectWithoutWorkspacePathConflicts(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeRelinkSettings(t, filepath.Join(f.oldRoot, config.DotScion), "")
-	w := f.start(t)
+	w := f.startWithoutPreviousIDs(t)
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "verifies the project identity") {
 		t.Fatalf("expected 409 identity mismatch, got %d: %s", w.Code, w.Body.String())
 	}
@@ -254,7 +254,7 @@ func TestRelink_GitProjectRecordingWorkspacePathNotMoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeRelinkSettings(t, filepath.Join(f.oldRoot, config.DotScion), f.root)
-	if err := f.relink(""); err != nil {
+	if err := f.srv.relinkSharedProjectIdentity(context.Background(), f.root, "", relinkNewID, relinkAgent, nil, false); err != nil {
 		t.Fatalf("relink: %v", err)
 	}
 	if id, err := config.ReadProjectID(f.dotScion); err != nil || id != relinkOldID {
@@ -262,7 +262,7 @@ func TestRelink_GitProjectRecordingWorkspacePathNotMoved(t *testing.T) {
 	}
 	assertState(t, f.oldRoot)
 	assertAbsent(t, f.newRoot)
-	w := f.start(t)
+	w := f.startWithoutPreviousIDs(t)
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "verifies the project identity") {
 		t.Fatalf("expected 409 identity mismatch, got %d: %s", w.Code, w.Body.String())
 	}
@@ -429,6 +429,16 @@ func (f *relinkFixture) start(t *testing.T) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+relinkAgent+"/start?projectId="+relinkNewID,
 		strings.NewReader(`{"sharedWorkspace": true, "projectPath": `+strconvQuote(f.root)+`, "previousProjectIds": ["`+relinkOldID+`"]}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	f.srv.Handler().ServeHTTP(w, req)
+	return w
+}
+
+func (f *relinkFixture) startWithoutPreviousIDs(t *testing.T) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+relinkAgent+"/start?projectId="+relinkNewID,
+		strings.NewReader(`{"sharedWorkspace": true, "projectPath": `+strconvQuote(f.root)+`}`))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	f.srv.Handler().ServeHTTP(w, req)

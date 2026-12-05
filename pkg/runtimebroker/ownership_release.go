@@ -126,14 +126,64 @@ func ownershipFilesProof(targetType, projectID, agentName, projectPath, hubProje
 	if projectPath == "" {
 		projectPath = uniqueHubManagedProjectPath(projectID)
 	}
-	if projectPath == "" || !pathIdentifiesAs(projectPath, projectID) {
+	if projectPath == "" {
 		return agent.FilesUnknown
+	}
+	if !pathIdentifiesAs(projectPath, projectID) {
+		return unrecordedHubManagedFilesProof(projectID, agentName, projectPath)
 	}
 	projectDir := resolveDispatchProjectDir(projectPath, "")
 	if projectDir == "" || dispatchUsesNFSWorkspace(projectDir) {
 		return agent.FilesUnknown
 	}
 	return agent.AgentFilesPresence(agentName, projectPath, hubProjectID)
+}
+
+// unrecordedHubManagedFilesProof checks for leftover agent files when a
+// hub-managed workspace (~/.scion/projects/<slug>) has not yet recorded a
+// project identity on disk (for example, when a GCS workspace download fails
+// before recordBrokerWorkspace runs). It fails closed (FilesUnknown) if any
+// identity is recorded, if <workspace>/.scion exists, or if the canonical
+// external config dir cannot be verified free of agent files.
+func unrecordedHubManagedFilesProof(projectID, agentName, projectPath string) agent.FilesPresence {
+	if !isHubManagedProjectPath(projectPath) || agent.ProjectIDAtPath(projectPath) != "" {
+		return agent.FilesUnknown
+	}
+	if agentName != filepath.Base(agentName) || agentName == "." || agentName == ".." {
+		return agent.FilesUnknown
+	}
+	// Check for agent files written directly under <workspace>/agents/<name>
+	// (where GetResolvedProjectDir resolves an uninitialized workspace).
+	if _, err := os.Lstat(filepath.Join(projectPath, "agents", agentName)); err == nil {
+		return agent.FilesPresent
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return agent.FilesUnknown
+	}
+	// If <workspace>/.scion exists without a matching project identity, fail closed
+	// (or report FilesPresent if the agent's directory exists inside it).
+	scionDir := filepath.Join(projectPath, config.DotScion)
+	if _, err := os.Lstat(scionDir); err == nil {
+		if _, aerr := os.Lstat(filepath.Join(scionDir, "agents", agentName)); aerr == nil {
+			return agent.FilesPresent
+		}
+		return agent.FilesUnknown
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return agent.FilesUnknown
+	}
+	// Also check the canonical external project-config dir for this (slug, projectID).
+	slug := filepath.Base(filepath.Clean(projectPath))
+	if extRoot, ok := config.ConfinedProjectConfigRoot(slug, projectID); ok {
+		extScion := filepath.Join(extRoot, config.DotScion)
+		if dispatchUsesNFSWorkspace(extScion) {
+			return agent.FilesUnknown
+		}
+		if _, err := os.Lstat(filepath.Join(extScion, "agents", agentName)); err == nil {
+			return agent.FilesPresent
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return agent.FilesUnknown
+		}
+	}
+	return agent.FilesAbsent
 }
 
 // uniqueHubManagedProjectPath returns the hub-managed project directory
