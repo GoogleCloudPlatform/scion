@@ -411,10 +411,13 @@ func TestProjectJiraTriggerSettings_StaleMentionWarningReadOnly(t *testing.T) {
 
 	// Reassign link to asa2 -> GET returns stale-mention warning with "recompile preset" and trigger name,
 	// and does NOT rewrite the trigger.
+	curLink, err := s.GetJiraProjectLink(ctx, projID)
+	require.NoError(t, err)
 	_, err = s.MutateJiraProjectLink(ctx, projID, store.JiraProjectLinkMutation{
 		Kind:             store.JiraLinkMutationAssign,
 		ServiceAccountID: asa2ID,
 		AccessLevel:      store.JiraAccessLevelReadWrite,
+		ExpectedUpdated:  &curLink.Updated,
 	})
 	require.NoError(t, err)
 
