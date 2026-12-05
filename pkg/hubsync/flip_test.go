@@ -305,4 +305,3 @@ func TestEnsureHubReady_LocalHubNameMatchKeepsPrompt(t *testing.T) {
 		t.Errorf("error = %v, want ErrNoTerminal (no silent pick)", err)
 	}
 }
-

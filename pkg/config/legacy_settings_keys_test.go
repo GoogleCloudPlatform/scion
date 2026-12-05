@@ -151,9 +151,9 @@ var legacyKeyChecks = map[string]legacyKeyCheck{
 	"hub.brokerNickname": convertedTo("broker-nick", "server", "broker", "broker_nickname"),
 	"hub.brokerToken":    convertedTo("broker-token", "server", "broker", "broker_token"),
 	"hub.lastSyncedAt":   absent("hub", "lastSyncedAt"),
-	"hub.transport": keptUnchanged("hub", "transport"),
-	"cli.autohelp":  convertedTo(true, "cli", "autohelp"),
-	"cli.mode":      keptUnchanged("cli", "mode"),
+	"hub.transport":      keptUnchanged("hub", "transport"),
+	"cli.autohelp":       convertedTo(true, "cli", "autohelp"),
+	"cli.mode":           keptUnchanged("cli", "mode"),
 }
 
 // yamlTagNames returns the yaml tag names of the fields of struct type typ.
