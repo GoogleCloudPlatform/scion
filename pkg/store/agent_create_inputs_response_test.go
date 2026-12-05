@@ -144,7 +144,7 @@ func TestAgentAppliedConfigResponseViewRedactsCreateInputs(t *testing.T) {
 				t.Errorf("the original CreateInputs.InlineConfig.Env must be untouched, got: %s", testutil.FormatEnvMap(inline.Env))
 			}
 			if inline.Telemetry.Cloud.Headers["Authorization"] != "Bearer create-input-value" {
-				t.Errorf("the original telemetry header map must be untouched, got: %+v", inline.Telemetry.Cloud.Headers)
+				t.Errorf("the original telemetry header map must be untouched, got: %s", testutil.FormatEnvMap(inline.Telemetry.Cloud.Headers))
 			}
 		})
 	}
