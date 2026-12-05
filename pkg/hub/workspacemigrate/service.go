@@ -209,7 +209,7 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 		s.markFailed(ctx, mig, "agent_recheck_failed", err.Error())
 		return
 	}
-	cls := classifyAgents(agents, s.supportedRunningRuntimes())
+	cls := classifyAgents(agents, s.supportedRunningRuntimes(), s.deps.BrokerOS)
 	if blocked, detail, _ := transitioningBlock(cls); blocked {
 		s.markFailed(ctx, mig, CheckAgentsTransitioning, detail)
 		return
