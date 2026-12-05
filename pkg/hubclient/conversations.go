@@ -136,6 +136,7 @@ type ListConversationsOptions struct {
 	// Archived controls whether archived conversations are excluded ("exclude",
 	// default), included ("include"), or exclusively returned ("only").
 	Archived string
+	Cursor   string
 	Limit    int
 }
 
@@ -298,6 +299,9 @@ func (s *conversationService) List(ctx context.Context, opts *ListConversationsO
 		}
 		if opts.Archived != "" {
 			query.Set("archived", opts.Archived)
+		}
+		if opts.Cursor != "" {
+			query.Set("cursor", opts.Cursor)
 		}
 		if opts.Limit > 0 {
 			query.Set("limit", strconv.Itoa(opts.Limit))

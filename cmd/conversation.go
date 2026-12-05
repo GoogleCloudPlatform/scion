@@ -470,7 +470,7 @@ func runConversationMessages(cmd *cobra.Command, args []string) error {
 		return res.Items, res.NextCursor, res.TotalCount, nil
 	})
 	if err != nil {
-		return fmt.Errorf("failed to list messages: %w", err)
+		return formatConversationAccessError(conversationID, "list messages", err)
 	}
 
 	if isJSONOutput() {
@@ -628,7 +628,7 @@ func runConversationGet(cmd *cobra.Command, args []string) error {
 
 	conv, err := client.Conversations().Get(ctx, conversationID)
 	if err != nil {
-		return fmt.Errorf("failed to get conversation: %w", err)
+		return formatConversationAccessError(conversationID, "get conversation", err)
 	}
 
 	if isJSONOutput() {
@@ -644,6 +644,9 @@ func runConversationGet(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Printf("Created:        %s\n", clitime.Format(conv.CreatedAt, clitime.Full))
 	fmt.Printf("Last Activity:  %s\n", clitime.Format(conv.LastActivityAt, clitime.Full))
+	if conv.ArchivedAt != nil {
+		fmt.Printf("Archived:       %s\n", clitime.Format(*conv.ArchivedAt, clitime.Full))
+	}
 
 	writeConversationGetParticipants(os.Stdout, conv.Participants)
 	return nil
@@ -748,7 +751,11 @@ func runConversationGetMessage(cmd *cobra.Command, args []string) error {
 
 	msg, err := client.Conversations().GetMessage(ctx, conversationID, args[1])
 	if err != nil {
-		return fmt.Errorf("failed to get message: %w", err)
+		var apiErr *apiclient.APIError
+		if errors.As(err, &apiErr) && apiErr.IsNotFound() && looksLikeTruncatedUUID(args[1]) {
+			return fmt.Errorf("failed to get message: message %q not found (a full 36-character message ID is required; use 'scion conversation messages %s --full' to list full message IDs): %w", args[1], conversationID, err)
+		}
+		return formatConversationAccessError(conversationID, "get message", err)
 	}
 
 	if convGetMessageBody {
@@ -907,7 +914,7 @@ func runConversationParticipants(cmd *cobra.Command, args []string) error {
 
 	conv, err := client.Conversations().Get(ctx, conversationID)
 	if err != nil {
-		return fmt.Errorf("failed to get conversation: %w", err)
+		return formatConversationAccessError(conversationID, "get conversation", err)
 	}
 
 	if isJSONOutput() {
@@ -1018,7 +1025,7 @@ func runConversationCatchUp(cmd *cobra.Command, args []string) error {
 		return res.Items, res.NextCursor, res.TotalCount, nil
 	})
 	if err != nil {
-		return fmt.Errorf("failed to list messages: %w", err)
+		return formatConversationAccessError(conversationID, "list messages", err)
 	}
 
 	if isJSONOutput() {
@@ -1290,11 +1297,39 @@ func optionalProjectID(settings *config.Settings) string {
 	return projectID
 }
 
+// minConversationIDPrefixHex is the minimum number of hex characters required
+// to resolve a shortened conversation ID prefix against visible conversations.
+const minConversationIDPrefixHex = 8
+
+// conversationResolveStderr overrides os.Stderr for informational resolution
+// notes (such as explaining when a resolved conversation is archived) in tests.
+var conversationResolveStderr io.Writer
+
+func resolveStderr() io.Writer {
+	if conversationResolveStderr != nil {
+		return conversationResolveStderr
+	}
+	return os.Stderr
+}
+
+// formatConversationAccessError enriches Hub 403 Forbidden responses on
+// conversation reads with an actionable explanation without disclosing
+// anything the Hub itself did not return.
+func formatConversationAccessError(conversationID, action string, err error) error {
+	var apiErr *apiclient.APIError
+	if errors.As(err, &apiErr) && apiErr.IsForbidden() {
+		return fmt.Errorf("failed to %s: access denied for conversation %s — you are not a participant or lack permission to access it (for direct messages with a user, address user:<email> rather than another agent's DM conversation ID): %w", action, conversationID, err)
+	}
+	return fmt.Errorf("failed to %s: %w", action, err)
+}
+
 // resolveConversationRef resolves a conversation reference string to a conversation ID.
-// Supports conv:<uuid> and bare 36-character <uuid> directly. For @agent it
-// uses the hub's canonical conversation resolution endpoint, falling back to
-// direct-conversation listing by DMPeer only when no project context is set
-// (a human caller outside a linked project). For #thread it lists group
+// Supports conv:<uuid> and bare 36-character <uuid> directly, and unique hex ID
+// prefixes of at least 8 hex characters (conv:<prefix> or <prefix>) matched
+// against conversations visible to the caller (including archived ones). For
+// @agent it uses the hub's canonical conversation resolution endpoint, falling
+// back to direct-conversation listing by DMPeer only when no project context is
+// set (a human caller outside a linked project). For #thread it lists group
 // conversations and matches by display name.
 func resolveConversationRef(ctx context.Context, client hubclient.Client, projectID, refStr string) (string, error) {
 	if len(refStr) == 36 {
@@ -1305,8 +1340,12 @@ func resolveConversationRef(ctx context.Context, client hubclient.Client, projec
 
 	ref, err := messaging.ParseReference(refStr)
 	if err != nil {
-		if looksLikeTruncatedUUID(refStr) {
-			return "", newUsageError("invalid conversation reference %q: truncated conversation IDs do not resolve; use a full 36-character UUID (conv:<uuid> or <uuid>): %w", refStr, err)
+		prefix, handled, prefixErr := parseConversationIDPrefix(refStr)
+		if prefixErr != nil {
+			return "", prefixErr
+		}
+		if handled {
+			return resolveConversationIDPrefix(ctx, client, projectID, refStr, prefix)
 		}
 		return "", newUsageError("invalid conversation reference %q: %w", refStr, err)
 	}
@@ -1336,6 +1375,181 @@ func resolveConversationRef(ctx context.Context, client hubclient.Client, projec
 
 	default:
 		return "", newUsageError("unsupported conversation reference type: %s", refStr)
+	}
+}
+
+// isUUIDHyphenPos reports whether idx is a canonical UUID hyphen position
+// (8-4-4-4-12 layout: indices 8, 13, 18, 23).
+func isUUIDHyphenPos(idx int) bool {
+	return idx == 8 || idx == 13 || idx == 18 || idx == 23
+}
+
+// isASCIIHex reports whether c is an ASCII hexadecimal digit.
+func isASCIIHex(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+// parseConversationIDPrefix classifies refStr when messaging.ParseReference
+// rejects it. It returns (normalizedPrefix, true, nil) for a valid UUID prefix
+// with at least 8 hex characters (with or without a "conv:" prefix), a usage
+// error for invalid/too-short conversation ID prefixes, or ("", false, nil)
+// when refStr does not look like a conversation ID prefix at all.
+func parseConversationIDPrefix(refStr string) (string, bool, error) {
+	hasConvPrefix := strings.HasPrefix(refStr, "conv:")
+	raw := strings.TrimPrefix(refStr, "conv:")
+
+	if !hasConvPrefix && !looksLikeTruncatedUUID(raw) {
+		return "", false, nil
+	}
+
+	if raw == "" {
+		return "", false, newUsageError("invalid conversation reference %q: expected a full 36-character UUID (conv:<uuid> or <uuid>) or a hex prefix of at least %d hex characters", refStr, minConversationIDPrefixHex)
+	}
+
+	if len(raw) >= 36 {
+		return "", false, newUsageError("invalid conversation reference %q: expected a full 36-character UUID (conv:<uuid> or <uuid>) or a hex prefix of at least %d hex characters", refStr, minConversationIDPrefixHex)
+	}
+
+	hexCount := 0
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		switch {
+		case isASCIIHex(c):
+			if isUUIDHyphenPos(i) {
+				return "", false, newUsageError("invalid conversation reference %q: expected canonical UUID hyphenation (xxxxxxxx-xxxx-...) or an 8-character hex prefix (conv:<uuid> or <uuid>)", refStr)
+			}
+			hexCount++
+		case c == '-':
+			if !isUUIDHyphenPos(i) {
+				return "", false, newUsageError("invalid conversation reference %q: non-hex or misplaced hyphen in conversation ID prefix; use at least %d hex characters or a full 36-character UUID (conv:<uuid> or <uuid>)", refStr, minConversationIDPrefixHex)
+			}
+		default:
+			return "", false, newUsageError("invalid conversation reference %q: conversation ID prefix must contain only hex characters (and canonical UUID hyphens); use at least %d hex characters or a full 36-character UUID (conv:<uuid> or <uuid>)", refStr, minConversationIDPrefixHex)
+		}
+	}
+
+	if hexCount < minConversationIDPrefixHex {
+		return "", false, newUsageError("invalid conversation reference %q: conversation ID prefix must be at least %d hex characters (or use a full 36-character UUID, conv:<uuid> or <uuid>)", refStr, minConversationIDPrefixHex)
+	}
+
+	return strings.ToLower(raw), true, nil
+}
+
+// listVisibleConversationsForPrefix retrieves all conversations visible to the
+// caller (including archived ones and readable project groups when projectID is
+// set), following cursor pagination and limit-truncation fallbacks so a match
+// beyond the first page is never missed. Visibility is enforced exclusively by
+// the Hub's GET /api/v1/conversations endpoint.
+func listVisibleConversationsForPrefix(ctx context.Context, client hubclient.Client, projectID string) ([]hubclient.ConversationDetail, error) {
+	var (
+		all         []hubclient.ConversationDetail
+		seenIDs     = make(map[string]struct{})
+		seenCursors = make(map[string]struct{})
+		cursor      string
+		limit       int
+	)
+
+	for {
+		res, err := client.Conversations().List(ctx, &hubclient.ListConversationsOptions{
+			Archived:             "include",
+			IncludeProjectGroups: projectID,
+			Cursor:               cursor,
+			Limit:                limit,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to list conversations for prefix resolution: %w", err)
+		}
+		for _, conv := range res.Conversations {
+			if _, exists := seenIDs[conv.ID]; exists {
+				continue
+			}
+			seenIDs[conv.ID] = struct{}{}
+			all = append(all, conv)
+		}
+
+		if res.Cursor != "" {
+			if _, seen := seenCursors[res.Cursor]; seen {
+				break
+			}
+			seenCursors[res.Cursor] = struct{}{}
+			cursor = res.Cursor
+			continue
+		}
+		if res.Truncated && res.Total > len(all) && limit < res.Total {
+			limit = res.Total
+			continue
+		}
+		break
+	}
+
+	return all, nil
+}
+
+// conversationCandidateTitle returns the caller-visible title for a listed
+// conversation, or "" if none is present.
+func conversationCandidateTitle(conv hubclient.ConversationDetail) string {
+	if conv.Kind == "direct" && conv.DMPeer != nil && conv.DMPeer.Name != "" {
+		return "DM:" + conv.DMPeer.Name
+	}
+	if conv.DisplayName != "" {
+		return conv.DisplayName
+	}
+	if conv.ThreadName != "" {
+		return conv.ThreadName
+	}
+	return ""
+}
+
+func formatConversationCandidate(conv hubclient.ConversationDetail) string {
+	title := conversationCandidateTitle(conv)
+	archived := conv.ArchivedAt != nil
+	switch {
+	case title != "" && archived:
+		return fmt.Sprintf("conv:%s (%q, archived)", conv.ID, title)
+	case title != "":
+		return fmt.Sprintf("conv:%s (%q)", conv.ID, title)
+	case archived:
+		return fmt.Sprintf("conv:%s (archived)", conv.ID)
+	default:
+		return "conv:" + conv.ID
+	}
+}
+
+func resolveConversationIDPrefix(ctx context.Context, client hubclient.Client, projectID, refStr, prefix string) (string, error) {
+	if client == nil {
+		return "", fmt.Errorf("cannot resolve conversation prefix %q without a hub client", refStr)
+	}
+
+	convs, err := listVisibleConversationsForPrefix(ctx, client, projectID)
+	if err != nil {
+		return "", err
+	}
+
+	var matches []hubclient.ConversationDetail
+	for _, conv := range convs {
+		if strings.HasPrefix(strings.ToLower(conv.ID), prefix) {
+			matches = append(matches, conv)
+		}
+	}
+
+	switch len(matches) {
+	case 0:
+		return "", fmt.Errorf("no conversation matching prefix %q (conversation may not exist, or you may not have access to it; use 'scion conversation list --include-archived' or pass a full 36-character UUID)", refStr)
+	case 1:
+		match := matches[0]
+		if match.ArchivedAt != nil {
+			_, _ = fmt.Fprintf(resolveStderr(), "Note: conversation %s is archived (hidden from default 'scion conversation list'; use --include-archived to list it).\n", match.ID)
+		}
+		return match.ID, nil
+	default:
+		slices.SortFunc(matches, func(a, b hubclient.ConversationDetail) int {
+			return strings.Compare(a.ID, b.ID)
+		})
+		candidates := make([]string, 0, len(matches))
+		for _, m := range matches {
+			candidates = append(candidates, formatConversationCandidate(m))
+		}
+		return "", fmt.Errorf("ambiguous: %d matches for %q: %s (specify a longer prefix or full 36-character UUID)", len(matches), refStr, strings.Join(candidates, ", "))
 	}
 }
 

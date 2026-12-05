@@ -47,18 +47,20 @@ func TestResolveConversationRef_AcceptsBareUUID(t *testing.T) {
 }
 
 // TestResolveConversationRef_InvalidAndShortRefsHintConvPrefix covers
-// ptone/scion#8469 items 1 & 3 (and shared hint for ptone/scion#8303):
-// unrecognized or truncated references suggest `conv:<uuid>` and state that
-// conversation IDs must be full 36-character UUIDs.
+// ptone/scion#8469 items 1 & 3 (updated for ptone/scion#9590 prefix resolution):
+// unrecognized or too-short (<8 hex chars) references suggest `conv:<uuid>`
+// and state that at least 8 hex characters or a full 36-character UUID is required.
 func TestResolveConversationRef_InvalidAndShortRefsHintConvPrefix(t *testing.T) {
-	_, shortErr := resolveConversationRef(context.Background(), nil, "", "69e36cbf")
+	_, shortErr := resolveConversationRef(context.Background(), nil, "", "69e36cb")
 	require.Error(t, shortErr)
 	assert.Contains(t, shortErr.Error(), "conv:<uuid>")
 	assert.Contains(t, shortErr.Error(), "36-character UUID")
+	assert.Contains(t, shortErr.Error(), "8 hex")
 
-	_, shortPrefixedErr := resolveConversationRef(context.Background(), nil, "", "conv:69e36cbf")
+	_, shortPrefixedErr := resolveConversationRef(context.Background(), nil, "", "conv:69e36cb")
 	require.Error(t, shortPrefixedErr)
 	assert.Contains(t, shortPrefixedErr.Error(), "36-character UUID")
+	assert.Contains(t, shortPrefixedErr.Error(), "8 hex")
 
 	_, otherErr := resolveConversationRef(context.Background(), nil, "", "not_a_valid_ref")
 	require.Error(t, otherErr)
