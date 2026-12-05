@@ -7,6 +7,7 @@ package hooks
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/envpolicy"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/procreap"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/rootexec"
 )
@@ -210,56 +212,86 @@ func (m *LifecycleManager) runHooks(event *Event) error {
 // directory entries (sorted alphabetically).
 func (m *LifecycleManager) runScriptHooks(eventName string) error {
 	for _, dir := range m.HooksDirs {
-		if _, err := os.Stat(dir); os.IsNotExist(err) {
+		if err := m.runScriptHooksInDir(dir, eventName); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *LifecycleManager) runScriptHooksInDir(dir, eventName string) error {
+	hooksRoot, err := scionfs.Open(dir, scionfs.Options{
+		Policy: scionfs.PolicyProjectReadOnly,
+	})
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("hooks dir %s: %w", dir, err)
+	}
+	defer func() { _ = hooksRoot.Close() }()
+
+	// Single-file hooks (legacy form)
+	singleNames := []string{
+		eventName,
+		eventName + ".sh",
+	}
+	for _, name := range singleNames {
+		info, err := hooksRoot.Lstat(name)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return fmt.Errorf("inspecting hook %s: %w", filepath.Join(dir, name), err)
+		}
+		if info.IsDir() {
 			continue
 		}
-
-		// Single-file hooks (legacy form)
-		patterns := []string{
-			filepath.Join(dir, eventName),
-			filepath.Join(dir, eventName+".sh"),
+		pattern := filepath.Join(dir, name)
+		if err := m.executeScript(pattern, eventName); err != nil {
+			err = m.annotateHarnessProvisionError(eventName, pattern, err)
+			if m.skipRefusedEntry(dir, pattern, err) {
+				continue
+			}
+			return fmt.Errorf("script %s: %w", pattern, err)
 		}
-		for _, pattern := range patterns {
-			if info, err := os.Stat(pattern); err == nil && !info.IsDir() {
-				if err := m.executeScript(pattern, eventName); err != nil {
-					err = m.annotateHarnessProvisionError(eventName, pattern, err)
-					if m.skipRefusedEntry(dir, pattern, err) {
-						continue
-					}
-					return fmt.Errorf("script %s: %w", pattern, err)
-				}
-			}
-		}
+	}
 
-		// .d directory with multiple scripts
-		dirPath := filepath.Join(dir, eventName+".d")
-		if info, err := os.Stat(dirPath); err == nil && info.IsDir() {
-			entries, err := os.ReadDir(dirPath)
-			if err != nil {
-				return fmt.Errorf("reading hooks dir %s: %w", dirPath, err)
+	// .d directory with multiple scripts
+	dirName := eventName + ".d"
+	dirPath := filepath.Join(dir, dirName)
+	subDir, err := hooksRoot.OpenDir(dirName)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, scionfs.ErrNotDirectory) {
+			return nil
+		}
+		return fmt.Errorf("opening hooks dir %s: %w", dirPath, err)
+	}
+	entries, err := subDir.ReadDir(".")
+	_ = subDir.Close()
+	if err != nil {
+		return fmt.Errorf("reading hooks dir %s: %w", dirPath, err)
+	}
+	// ReadDir already returns entries sorted by name, but be explicit: stable
+	// lexical order matters because scripts use the numeric prefix convention
+	// (10-foo, 20-harness-provision).
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].Name() < entries[j].Name()
+	})
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		scriptPath := filepath.Join(dirPath, entry.Name())
+		if err := m.executeScript(scriptPath, eventName); err != nil {
+			// A failed harness provisioner's recorded (scrubbed)
+			// error is appended so the pre-start failure message
+			// says why, not just "exit status 1".
+			err = m.annotateHarnessProvisionError(eventName, scriptPath, err)
+			if m.skipRefusedEntry(dir, scriptPath, err) {
+				continue
 			}
-			// os.ReadDir already returns entries sorted by name, but be
-			// explicit: stable lexical order matters because scripts use the
-			// numeric prefix convention (10-foo, 20-harness-provision).
-			sort.Slice(entries, func(i, j int) bool {
-				return entries[i].Name() < entries[j].Name()
-			})
-			for _, entry := range entries {
-				if entry.IsDir() {
-					continue
-				}
-				scriptPath := filepath.Join(dirPath, entry.Name())
-				if err := m.executeScript(scriptPath, eventName); err != nil {
-					// A failed harness provisioner's recorded (scrubbed)
-					// error is appended so the pre-start failure message
-					// says why, not just "exit status 1".
-					err = m.annotateHarnessProvisionError(eventName, scriptPath, err)
-					if m.skipRefusedEntry(dir, scriptPath, err) {
-						continue
-					}
-					return fmt.Errorf("script %s: %w", scriptPath, err)
-				}
-			}
+			return fmt.Errorf("script %s: %w", scriptPath, err)
 		}
 	}
 
@@ -307,11 +339,23 @@ func (m *LifecycleManager) executeScript(path, eventName string) error {
 		return m.executeScriptEnforced(path, eventName)
 	}
 
-	// Check if executable
-	info, err := os.Stat(path)
+	// Validate the script without following symlinks and verify it is a
+	// single-link regular file before executing.
+	parentDir, err := scionfs.Open(filepath.Dir(path), scionfs.Options{
+		Policy: scionfs.PolicyProjectReadOnly,
+	})
 	if err != nil {
 		return err
 	}
+	f, info, err := parentDir.OpenRead(filepath.Base(path))
+	_ = parentDir.Close()
+	if err != nil {
+		if errors.Is(err, scionfs.ErrSymlink) || errors.Is(err, scionfs.ErrNotRegular) || errors.Is(err, scionfs.ErrHardLinked) {
+			return fmt.Errorf("%w: %v", ErrScriptRefused, err)
+		}
+		return err
+	}
+	_ = f.Close()
 	if info.Mode()&0111 == 0 {
 		// Not executable, skip with warning
 		fmt.Fprintf(os.Stderr, "[sciontool] Warning: hook script %s is not executable, skipping\n", path)

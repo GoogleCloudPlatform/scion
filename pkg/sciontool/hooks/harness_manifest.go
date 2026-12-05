@@ -6,9 +6,12 @@ package hooks
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
+	"io/fs"
 	"path/filepath"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 )
 
 // HarnessManifestRequirement summarizes what sciontool init needs to know
@@ -42,10 +45,20 @@ func LoadHarnessManifestRequirement(agentHome string) (HarnessManifestRequiremen
 		return HarnessManifestRequirement{}, nil
 	}
 	bundleDir := filepath.Join(agentHome, ".scion", "harness")
-	manifestPath := filepath.Join(bundleDir, "manifest.json")
 
-	data, err := os.ReadFile(manifestPath)
-	if os.IsNotExist(err) {
+	dir, err := scionfs.OpenBelow(agentHome, ".scion/harness", scionfs.Options{
+		Policy: scionfs.PolicyProjectReadOnly,
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return HarnessManifestRequirement{}, nil
+	}
+	if err != nil {
+		return HarnessManifestRequirement{}, fmt.Errorf("read harness manifest: %w", err)
+	}
+	defer func() { _ = dir.Close() }()
+
+	data, err := dir.ReadFile("manifest.json")
+	if errors.Is(err, fs.ErrNotExist) {
 		return HarnessManifestRequirement{}, nil
 	}
 	if err != nil {

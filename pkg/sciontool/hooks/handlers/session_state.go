@@ -19,7 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -27,9 +27,12 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/telemetry"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/privatefs"
 	"golang.org/x/sys/unix"
 )
 
@@ -279,7 +282,7 @@ func (s *FileSessionState) Update(agg *telemetry.Aggregator, event *hooks.Event,
 		// Without the pending report the summary is reported once, by this
 		// process, as before; the open state must still go, or the init
 		// daemon would report the session a second time at shutdown.
-		if rerr := os.Remove(s.Path); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+		if rerr := s.removeStateFile(); rerr != nil {
 			return fmt.Errorf("saving pending report: %v; removing %s: %w", err, s.Path, rerr)
 		}
 		return fmt.Errorf("saving pending report, reporting without it: %w", err)
@@ -312,14 +315,72 @@ func (s *FileSessionState) lockWait() time.Duration {
 	return sessionStateLockTimeout
 }
 
+func (s *FileSessionState) stateDirOptions() scionfs.Options {
+	return scionfs.Options{
+		Policy:       scionfs.PolicyPrivateState,
+		MaxReadBytes: sessionStateMaxBytes,
+		Protection:   privatefs.Private,
+	}
+}
+
+func (s *FileSessionState) openStateDir(create bool) (*scionfs.Dir, string, error) {
+	dirPath := filepath.Dir(s.Path)
+	leaf := filepath.Base(s.Path)
+	opts := s.stateDirOptions()
+	if create {
+		dir, err := scionfs.OpenCreate(filepath.Dir(dirPath), filepath.Base(dirPath), 0o700, opts)
+		if err != nil {
+			return nil, "", err
+		}
+		return dir, leaf, nil
+	}
+	dir, err := scionfs.Open(dirPath, opts)
+	if err != nil {
+		return nil, "", err
+	}
+	return dir, leaf, nil
+}
+
+func (s *FileSessionState) removeStateFile() error {
+	dir, leaf, err := s.openStateDir(false)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	if err := dir.Remove(leaf); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // lock takes the exclusive lock, waiting up to lockWait.
 func (s *FileSessionState) lock() (func(), error) {
-	if err := os.MkdirAll(filepath.Dir(s.Path), 0o700); err != nil {
+	dir, leaf, err := s.openStateDir(true)
+	if err != nil {
 		return nil, fmt.Errorf("creating state directory: %w", err)
 	}
-	f, err := os.OpenFile(s.Path+".lock", os.O_RDWR|os.O_CREATE, 0o600)
+	_ = dir.Close()
+
+	dirFD, err := unix.Open(filepath.Dir(s.Path), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, fmt.Errorf("opening lock file: %w", err)
+		return nil, fmt.Errorf("opening state directory: %w", refusedIfLoop(err))
+	}
+	f, err := dirfd.OpenAt(dirFD, leaf+".lock", unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0o600)
+	_ = unix.Close(dirFD)
+	if err != nil {
+		return nil, fmt.Errorf("opening lock file: %w", refusedIfLoop(err))
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("stat lock file: %w", err)
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 {
+		_ = f.Close()
+		return nil, fmt.Errorf("%w: %s is not a single-link regular file", ErrSessionStateRefused, leaf+".lock")
 	}
 	return flockWait(f, s.lockWait())
 }
@@ -354,18 +415,20 @@ func flockWait(f *os.File, wait time.Duration) (func(), error) {
 // an unreadable, oversized, corrupt or wrong-version file is logged and also
 // yields ok=false, so the caller starts fresh.
 func (s *FileSessionState) load() (file sessionStateFile, ok bool) {
-	f, err := os.Open(s.Path)
+	dir, leaf, err := s.openStateDir(false)
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			log.Error("Session metrics: cannot read %s, starting fresh: %v", s.Path, err)
+		if !errors.Is(err, fs.ErrNotExist) {
+			log.Error("Session metrics: cannot open state dir for %s, starting fresh: %v", s.Path, err)
 		}
 		return sessionStateFile{}, false
 	}
-	defer func() { _ = f.Close() }()
+	defer func() { _ = dir.Close() }()
 
-	data, err := io.ReadAll(io.LimitReader(f, sessionStateMaxBytes+1))
+	data, err := dir.ReadFile(leaf)
 	if err != nil {
-		log.Error("Session metrics: cannot read %s, starting fresh: %v", s.Path, err)
+		if !errors.Is(err, fs.ErrNotExist) {
+			log.Error("Session metrics: cannot read %s, starting fresh: %v", s.Path, err)
+		}
 		return sessionStateFile{}, false
 	}
 	file, err = decodeSessionState(data)
@@ -445,40 +508,20 @@ func encodeSessionState(file sessionStateFile) ([]byte, error) {
 }
 
 // save writes file to a 0600 temp file in the same directory and renames it
-// over the state file.
+// over the state file via scionfs.WriteFileAtomic.
 func (s *FileSessionState) save(file sessionStateFile) error {
 	data, err := encodeSessionState(file)
 	if err != nil {
 		return fmt.Errorf("encoding state: %w", err)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(s.Path), "."+SessionStateFileName+".*.tmp")
+	dir, leaf, err := s.openStateDir(true)
 	if err != nil {
-		return fmt.Errorf("creating temp state file: %w", err)
+		return fmt.Errorf("opening state dir: %w", err)
 	}
-	tmpName := tmp.Name()
-	defer func() {
-		if tmpName != "" {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("setting state file mode: %w", err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("writing state: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("syncing state: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("closing state: %w", err)
-	}
-	if err := os.Rename(tmpName, s.Path); err != nil {
+	defer func() { _ = dir.Close() }()
+
+	if err := dir.WriteFileAtomic(leaf, data, 0o600); err != nil {
 		return fmt.Errorf("replacing %s: %w", s.Path, err)
 	}
-	tmpName = ""
 	return nil
 }
