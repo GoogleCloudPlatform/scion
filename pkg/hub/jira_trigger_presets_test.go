@@ -162,7 +162,7 @@ func TestTriggerPresets_CompileProjectID_AuthzAndResolveFields(t *testing.T) {
 	projLinkedID := tid("jira-preset-linked")
 	require.NoError(t, s.CreateProject(ctx, &store.Project{
 		ID: projLinkedID, Name: "jira-preset-linked", Slug: "jira-preset-linked",
-		Visibility: store.VisibilityPrivate, CreatedBy: ownerID,
+		CreatedBy: ownerID,
 	}))
 	projAdminRole, err := s.GetRoleDefinitionByName(ctx, store.ProjectRoleAdmin, store.RoleScopeProject)
 	require.NoError(t, err)
@@ -179,7 +179,7 @@ func TestTriggerPresets_CompileProjectID_AuthzAndResolveFields(t *testing.T) {
 	projUnlinkedID := tid("jira-preset-unlinked")
 	require.NoError(t, s.CreateProject(ctx, &store.Project{
 		ID: projUnlinkedID, Name: "jira-preset-unlinked", Slug: "jira-preset-unlinked",
-		Visibility: store.VisibilityPrivate, CreatedBy: ownerID,
+		CreatedBy: ownerID,
 	}))
 	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
 		ID:               tid("jira-preset-owner-unlinked-rb"),
@@ -335,7 +335,7 @@ func TestProjectJiraTriggerSettings_StaleMentionWarningReadOnly(t *testing.T) {
 	projID := tid("jira-stale-proj")
 	require.NoError(t, s.CreateProject(ctx, &store.Project{
 		ID: projID, Name: "jira-stale-proj", Slug: "jira-stale-proj",
-		Visibility: store.VisibilityPrivate, CreatedBy: ownerID,
+		CreatedBy: ownerID,
 	}))
 	projAdminRole, err := s.GetRoleDefinitionByName(ctx, store.ProjectRoleAdmin, store.RoleScopeProject)
 	require.NoError(t, err)
