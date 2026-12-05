@@ -461,8 +461,11 @@ func childEnv(cfg Config, base []string, applySecrets, logSteps bool) ([]string,
 		env = setEnvVar(env, "HOME", home)
 		env = setEnvVar(env, "USER", cfg.Username)
 		env = setEnvVar(env, "LOGNAME", cfg.Username)
+		if shell := resolveUserShell(cfg.Username); shell != "" {
+			env = setEnvVar(env, "SHELL", shell)
+		}
 		if logSteps {
-			log.Debug("Child env: HOME=%s, USER=%s, LOGNAME=%s", home, cfg.Username, cfg.Username)
+			log.Debug("Child env: HOME=%s, USER=%s, LOGNAME=%s, SHELL=%s", home, cfg.Username, cfg.Username, getEnvVar(env, "SHELL"))
 		}
 	}
 
@@ -731,6 +734,37 @@ func SetHomeBaseDirForTest(dir string) func() {
 		homeBaseDirOverridden = origOverridden
 		homeBaseDirMu.Unlock()
 	}
+}
+
+// passwdFilePath is the passwd file read by resolveUserShell. Tests may
+// override it to exercise login-shell resolution deterministically.
+var passwdFilePath = "/etc/passwd"
+
+// resolveUserShell returns the login shell configured for username in
+// passwdFilePath (e.g. "/bin/zsh"), or "" if the user is not found or has a
+// non-interactive shell (/sbin/nologin, /usr/sbin/nologin, /bin/false).
+func resolveUserShell(username string) string {
+	data, err := os.ReadFile(passwdFilePath)
+	if err != nil {
+		return ""
+	}
+	prefix := username + ":"
+	for _, line := range strings.Split(string(data), "\n") {
+		if !strings.HasPrefix(line, prefix) {
+			continue
+		}
+		fields := strings.Split(line, ":")
+		if len(fields) < 7 {
+			return ""
+		}
+		sh := strings.TrimSpace(fields[6])
+		switch sh {
+		case "", "/sbin/nologin", "/usr/sbin/nologin", "/bin/false", "/usr/bin/false":
+			return ""
+		}
+		return sh
+	}
+	return ""
 }
 
 func resolveSupervisorHomeDir(username string) string {

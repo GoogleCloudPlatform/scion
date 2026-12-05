@@ -1961,3 +1961,54 @@ class WrapperSecretsDirTest(unittest.TestCase):
                         }):
                     _invoke(tmp, env_vars=[], explicit_type="none")
                 self.assertEqual(seen["secrets_dir"], want)
+
+
+class WrapperPathAndMissingBinaryTest(unittest.TestCase):
+    """Verify configured wrapper path exists after provisioning and missing agy fails clearly."""
+
+    def test_configured_command_path_exists_after_provisioning(self) -> None:
+        config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.yaml")
+        with open(config_path, encoding="utf-8") as f:
+            config_text = f.read()
+        self.assertIn('base: ["/home/scion/.scion/harness/agy-wrapper.sh"]', config_text)
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.dict(os.environ, {
+                    "GEMINI_API_KEY": "test-key",
+                    "SCION_HARNESS_SECRETS_DIR": "",
+                    "SCION_HARNESS_OUTPUTS_DIR": "",
+                }):
+            _invoke(tmp, env_vars=["GEMINI_API_KEY"], explicit_type="api-key")
+            wrapper = os.path.join(tmp, ".scion", "harness", "agy-wrapper.sh")
+            self.assertTrue(os.path.isfile(wrapper), f"expected wrapper at {wrapper}")
+            self.assertTrue(os.access(wrapper, os.X_OK), f"expected wrapper to be executable: {wrapper}")
+            check = subprocess.run(["bash", "-n", wrapper], capture_output=True, text=True)
+            self.assertEqual(check.returncode, 0, check.stderr)
+
+    def test_missing_agy_binary_fails_with_clear_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            provision._generate_wrapper_script(tmp, has_token=False, is_enterprise=False, is_adc=True)
+            wrapper = os.path.join(tmp, ".scion", "harness", "agy-wrapper.sh")
+            with open(wrapper, encoding="utf-8") as f:
+                script = f.read()
+            # Point the fallback path at a nonexistent location so this test
+            # exercises the missing-binary branch even on images where
+            # /usr/local/bin/agy is installed.
+            missing_fallback = os.path.join(tmp, "no-such-dir", "agy")
+            patched = script.replace("/usr/local/bin/agy", missing_fallback)
+            patched_path = os.path.join(tmp, "agy-wrapper-missing.sh")
+            with open(patched_path, "w", encoding="utf-8") as f:
+                f.write(patched)
+            os.chmod(patched_path, 0o755)
+
+            empty_bin = os.path.join(tmp, "empty-bin")
+            os.makedirs(empty_bin, exist_ok=True)
+            res = subprocess.run(
+                ["/bin/bash", patched_path],
+                env={"HOME": tmp, "PATH": empty_bin},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 1, f"expected exit 1 (not 127), got {res.returncode}: {res.stderr}")
+            self.assertIn("missing harness binary: agy", res.stderr)
+            self.assertIn(missing_fallback, res.stderr)

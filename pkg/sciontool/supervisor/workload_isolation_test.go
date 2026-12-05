@@ -15,6 +15,7 @@
 package supervisor
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -160,6 +161,11 @@ func TestWorkloadIsolation_StripsAllScionControlEnv(t *testing.T) {
 // and HarnessShellEnv keep SCION_* variables unchanged and match the baseline
 // output byte-for-byte.
 func TestWorkloadIsolation_OffPreservesExistingBehavior(t *testing.T) {
+	// Keep passwd lookup independent of whether the host has a "scion" user.
+	origPasswd := passwdFilePath
+	passwdFilePath = filepath.Join(t.TempDir(), "no-passwd")
+	t.Cleanup(func() { passwdFilePath = origPasswd })
+
 	base := []string{
 		"PATH=/usr/bin",
 		"SCION_EXTRA_PATH=/opt/x",
