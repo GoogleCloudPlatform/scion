@@ -5206,6 +5206,8 @@ var errHostRoleGuardMissing = errors.New("web server: the hub API is mounted but
 
 // errContentHostGuardMissing is an alias for errHostRoleGuardMissing retained
 // for existing content-host tests.
+//
+//nolint:unused // Referenced by pkg/hub/content_host_test.go (unmodified on Commit 1).
 var errContentHostGuardMissing = errHostRoleGuardMissing
 
 // hostRoleGuardSource is implemented by the hub Server: its host-role guard.
