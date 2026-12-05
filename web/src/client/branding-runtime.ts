@@ -256,10 +256,8 @@ function syncFontSansLink(fontSans: string | undefined): void {
     // "system" preset: omit Google Fonts sans stylesheet while keeping JetBrains Mono untouched.
     if (existing) {
       existing.remove();
-      hadCustomFontSans = true;
-    } else if (fontSans?.trim() === 'system') {
-      hadCustomFontSans = true;
     }
+    hadCustomFontSans = true;
     return;
   }
 
@@ -284,25 +282,32 @@ function syncFontSansLink(fontSans: string | undefined): void {
     return;
   }
 
-  // Default or unset: restore stock Inter only if a custom font was previously applied or present.
+  // Default or unset: restore stock Inter if a custom font was previously
+  // applied/present, or if SSR omitted Inter (e.g. server-rendered
+  // font_sans="system", leaving JetBrains Mono in <head> with no sans link)
+  // and branding was reset before syncFontSansLink('system') ever ran.
   if (existing && existing.id === BRANDING_FONT_SANS_ID) {
     if (existing.getAttribute('href') !== DEFAULT_FONT_SANS_URL) {
       existing.href = DEFAULT_FONT_SANS_URL;
     }
     hadCustomFontSans = false;
-  } else if (!existing && hadCustomFontSans) {
-    const link = document.createElement('link');
-    link.id = BRANDING_FONT_SANS_ID;
-    link.rel = 'stylesheet';
-    link.href = DEFAULT_FONT_SANS_URL;
+  } else if (!existing) {
     const monoLink = document.head.querySelector<HTMLLinkElement>(
       'link[rel="stylesheet"][href*="JetBrains+Mono"]'
     );
-    if (monoLink) {
-      document.head.insertBefore(link, monoLink);
-    } else {
-      document.head.appendChild(link);
+    if (hadCustomFontSans || monoLink) {
+      const link = document.createElement('link');
+      link.id = BRANDING_FONT_SANS_ID;
+      link.rel = 'stylesheet';
+      link.href = DEFAULT_FONT_SANS_URL;
+      if (monoLink) {
+        document.head.insertBefore(link, monoLink);
+      } else {
+        document.head.appendChild(link);
+      }
+      hadCustomFontSans = false;
     }
+  } else {
     hadCustomFontSans = false;
   }
 }
