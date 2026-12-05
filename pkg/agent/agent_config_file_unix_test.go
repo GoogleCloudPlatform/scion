@@ -25,7 +25,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 )
 
 const outsideAgentConfig = `{"harness":"outside-marker"}`
@@ -270,5 +272,180 @@ func TestAgentConfigFileRefusesLinkedAgentDir(t *testing.T) {
 	}
 	if err := WriteAgentConfigFile(realDir, []byte(`{"harness":"ok"}`)); err != nil {
 		t.Fatalf("control: WriteAgentConfigFile: %v", err)
+	}
+}
+
+func TestReadPersistedAgentConfigHelpersRefuseSymlinkAndHardLink(t *testing.T) {
+	payload := `{"image":"img:v1","max_turns":7,"env":{"FOO":"bar"}}`
+
+	t.Run("regular control", func(t *testing.T) {
+		agentDir := t.TempDir()
+		if err := WriteAgentConfigFile(agentDir, []byte(payload)); err != nil {
+			t.Fatalf("WriteAgentConfigFile: %v", err)
+		}
+		if env, ok := readPersistedAgentEnvironment(agentDir); !ok || env.Image != "img:v1" {
+			t.Fatalf("readPersistedAgentEnvironment = %+v, %v; want img:v1, true", env, ok)
+		}
+		if lim, ok := readPersistedAgentLimits(agentDir); !ok || lim.MaxTurns == nil || *lim.MaxTurns != 7 {
+			t.Fatalf("readPersistedAgentLimits = %+v, %v; want MaxTurns=7, true", lim, ok)
+		}
+		if envMap, ok := readPersistedAgentEnv(agentDir); !ok || envMap["FOO"] != "bar" {
+			t.Fatalf("readPersistedAgentEnv = %+v, %v; want FOO=bar, true", envMap, ok)
+		}
+	})
+
+	for _, kind := range refusedAgentConfigKinds {
+		t.Run(kind, func(t *testing.T) {
+			agentDir := t.TempDir()
+			outside := filepath.Join(t.TempDir(), "outside.json")
+			if kind != "dangling" {
+				if err := os.WriteFile(outside, []byte(payload), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			entry := filepath.Join(agentDir, agentConfigFileName)
+			switch kind {
+			case "link", "dangling":
+				if err := os.Symlink(outside, entry); err != nil {
+					t.Fatal(err)
+				}
+			case "hardlink":
+				if err := os.Link(outside, entry); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, ok := readPersistedAgentEnvironment(agentDir); ok {
+				t.Errorf("readPersistedAgentEnvironment accepted %s", kind)
+			}
+			if _, ok := readPersistedAgentLimits(agentDir); ok {
+				t.Errorf("readPersistedAgentLimits accepted %s", kind)
+			}
+			if _, ok := readPersistedAgentEnv(agentDir); ok {
+				t.Errorf("readPersistedAgentEnv accepted %s", kind)
+			}
+		})
+	}
+}
+
+func TestReadAgentConfigFileSwappedPathRefused(t *testing.T) {
+	agentDir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.json")
+	if err := os.WriteFile(outside, []byte(outsideAgentConfig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteAgentConfigFile(agentDir, []byte(`{"harness":"legit"}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	swapped := false
+	restore := scionfs.SetBeforeStepHookForTest(func(op, rel string) {
+		if !swapped && op == "open_read" && rel == agentConfigFileName {
+			swapped = true
+			target := filepath.Join(agentDir, agentConfigFileName)
+			_ = os.Remove(target)
+			_ = os.Symlink(outside, target)
+		}
+	})
+	defer restore()
+
+	_, err := ReadAgentConfigFile(agentDir)
+	if !swapped {
+		t.Fatal("expected swap hook to fire")
+	}
+	if !errors.Is(err, config.ErrAgentStateConflict) {
+		t.Fatalf("ReadAgentConfigFile after swap err = %v; want ErrAgentStateConflict", err)
+	}
+}
+
+func TestWriteAgentConfigFileSwappedPathRefused(t *testing.T) {
+	agentDir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.json")
+	if err := os.WriteFile(outside, []byte(outsideAgentConfig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteAgentConfigFile(agentDir, []byte(`{"harness":"legit"}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	swapped := false
+	restore := scionfs.SetBeforeStepHookForTest(func(op, rel string) {
+		if !swapped && op == "write_atomic_rename" && rel == agentConfigFileName {
+			swapped = true
+			target := filepath.Join(agentDir, agentConfigFileName)
+			_ = os.Remove(target)
+			_ = os.Symlink(outside, target)
+		}
+	})
+	defer restore()
+
+	err := WriteAgentConfigFile(agentDir, []byte(`{"harness":"updated"}`))
+	if !swapped {
+		t.Fatal("expected swap hook to fire")
+	}
+	if !errors.Is(err, config.ErrAgentStateConflict) {
+		t.Fatalf("WriteAgentConfigFile after swap err = %v; want ErrAgentStateConflict", err)
+	}
+	requireOutsideUntouched(t, agentDir, outside, "link")
+	entries, err := os.ReadDir(agentDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != agentConfigFileName {
+		t.Fatalf("expected no temp file leftovers, got %v", entries)
+	}
+}
+
+func TestRerenderRecordRefusesSymlinkAndHardLink(t *testing.T) {
+	for _, kind := range []string{"link", "hardlink"} {
+		t.Run(kind, func(t *testing.T) {
+			agentDir := t.TempDir()
+			outside := filepath.Join(t.TempDir(), "outside-rerender.json")
+			const outsideContent = `{"fingerprints":{"prompts":"outside-fp"}}`
+			if err := os.WriteFile(outside, []byte(outsideContent), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			entry := rerenderRecordPath(agentDir)
+			if kind == "link" {
+				if err := os.Symlink(outside, entry); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.Link(outside, entry); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			rec := readRerenderRecord(agentDir)
+			if len(rec.Fingerprints) != 0 {
+				t.Fatalf("readRerenderRecord read through %s: %+v", kind, rec)
+			}
+			if err := writeRerenderRecord(agentDir, rerenderRecord{Fingerprints: map[string]string{"prompts": "new"}}); err == nil {
+				t.Fatalf("writeRerenderRecord succeeded over %s", kind)
+			}
+			got, err := os.ReadFile(outside)
+			if err != nil || string(got) != outsideContent {
+				t.Fatalf("outside file modified via %s: %q, %v", kind, got, err)
+			}
+		})
+	}
+}
+
+func TestNativeTelemetryProvisionEnvRefusesSymlink(t *testing.T) {
+	home := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "creds.json")
+	if err := os.WriteFile(outside, []byte(`{"type":"service_account"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scionDir := filepath.Join(home, ".scion")
+	if err := os.MkdirAll(scionDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(scionDir, telemetryGCPCredentialsFileName)); err != nil {
+		t.Fatal(err)
+	}
+	enabled := true
+	_, err := nativeTelemetryProvisionEnv(home, &api.TelemetryConfig{Enabled: &enabled}, nil, nil)
+	if !errors.Is(err, scionfs.ErrSymlink) {
+		t.Fatalf("nativeTelemetryProvisionEnv err = %v; want scionfs.ErrSymlink", err)
 	}
 }

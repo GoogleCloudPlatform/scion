@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -51,6 +52,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/firewallpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
@@ -6986,10 +6988,22 @@ func (s *Server) checkAgentPrompt(w http.ResponseWriter, r *http.Request, id, pr
 	if projectDir == "" {
 		projectDir = agent.ProjectPath
 	}
-	promptPath := filepath.Join(config.ResolveAgentDir(projectDir, agent.Name), "prompt.md")
-	content, err := os.ReadFile(promptPath)
+	agentDir := config.ResolveAgentDir(projectDir, agent.Name)
+	promptPath := filepath.Join(agentDir, "prompt.md")
+	dir, err := scionfs.Open(agentDir, scionfs.Options{Policy: scionfs.PolicyPrivateState})
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
+			writeJSON(w, http.StatusOK, HasPromptResponse{HasPrompt: false})
+			return
+		}
+		s.agentLifecycleLog.Warn("Failed to open agent dir for prompt.md", "agent_id", id, "path", agentDir, "error", err)
+		writeJSON(w, http.StatusOK, HasPromptResponse{HasPrompt: false})
+		return
+	}
+	content, err := dir.ReadFile("prompt.md")
+	_ = dir.Close()
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
 			writeJSON(w, http.StatusOK, HasPromptResponse{HasPrompt: false})
 			return
 		}
@@ -9141,7 +9155,12 @@ func removeMatchingBrokerWorkspaceRecord(slug, requestedID string) {
 	}
 	recorded, readErr := config.ReadWorkspaceRecord(recordPath)
 	if readErr == nil && strings.TrimSpace(recorded) == requestedID {
-		_ = os.Remove(recordPath)
+		if globalDir, gErr := config.GetGlobalDir(); gErr == nil && globalDir != "" {
+			if bwDir, oErr := scionfs.OpenBelow(globalDir, filepath.Base(filepath.Dir(recordPath)), scionfs.Options{Policy: scionfs.PolicyPrivateState}); oErr == nil {
+				_ = bwDir.Remove(filepath.Base(recordPath))
+				_ = bwDir.Close()
+			}
+		}
 	}
 }
 

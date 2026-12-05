@@ -91,7 +91,6 @@ func (m *AgentManager) List(ctx context.Context, filter map[string]string) ([]ap
 			// layouts (see .design/hub-shared-workspace-isolation.md) since
 			// the runtime label set doesn't carry the workspace mode.
 			agentDir := config.ResolveAgentDir(agents[i].ProjectPath, agents[i].Name)
-			scionJSON := filepath.Join(agentDir, "scion-agent.json")
 			agentHome := config.GetAgentHomePath(agents[i].ProjectPath, agents[i].Name)
 			agentInfoJSON := filepath.Join(agentHome, "agent-info.json")
 			terminalPhase := terminalRuntimePhase(agents[i])
@@ -183,7 +182,7 @@ func (m *AgentManager) List(ctx context.Context, filter map[string]string) ([]ap
 			}
 
 			// Then load scion-agent.json for legacy support or missing fields
-			if data, err := os.ReadFile(scionJSON); err == nil {
+			if data, err := ReadAgentConfigFile(agentDir); err == nil {
 				var cfg api.ScionConfig
 				if err := json.Unmarshal(data, &cfg); err == nil && cfg.Info != nil {
 					if agents[i].Phase == "" {
@@ -295,7 +294,6 @@ func (m *AgentManager) List(ctx context.Context, filter map[string]string) ([]ap
 
 				// Check scion-agent.json and home/agent-info.json
 				agentDir := filepath.Join(agentsDir, e.Name())
-				agentScionJSON := filepath.Join(agentDir, "scion-agent.json")
 				agentHome := config.GetAgentHomePath(gp, e.Name())
 				agentInfoJSON := filepath.Join(agentHome, "agent-info.json")
 
@@ -310,8 +308,10 @@ func (m *AgentManager) List(ctx context.Context, filter map[string]string) ([]ap
 				}
 
 				// Fallback to scion-agent.json if info is missing (legacy)
+				hasConfigFile := false
 				if info == nil {
-					if data, err := os.ReadFile(agentScionJSON); err == nil {
+					if data, err := ReadAgentConfigFile(agentDir); err == nil {
+						hasConfigFile = true
 						var cfg api.ScionConfig
 						if err := json.Unmarshal(data, &cfg); err == nil {
 							info = cfg.Info
@@ -319,10 +319,10 @@ func (m *AgentManager) List(ctx context.Context, filter map[string]string) ([]ap
 					}
 				}
 
-				// If we still have no info, check if scion-agent.json exists at all to confirm it's an agent
+				// If we still have no info, check if scion-agent.json was readable to confirm it's an agent
 				// but we can't report much.
 				if info == nil {
-					if _, err := os.Stat(agentScionJSON); err == nil {
+					if hasConfigFile {
 						// It's an agent directory but we can't read info.
 						// Maybe report minimal info?
 						info = &api.AgentInfo{

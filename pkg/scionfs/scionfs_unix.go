@@ -222,7 +222,11 @@ func checkRegularFilePolicy(st *unix.Stat_t, policy TrustPolicy, target string) 
 	if st.Mode&unix.S_IFMT != unix.S_IFREG {
 		return fmt.Errorf("%w: %s", ErrNotRegular, target)
 	}
-	if policy.RequireSingleLink && st.Nlink != 1 {
+	// An open read fd can observe Nlink == 0 if a concurrent atomic rename
+	// replaced the directory entry between openat and fstat; the open fd
+	// still refers to the complete previous snapshot. Strictly refuse Nlink > 1
+	// so hard-linked files are always rejected.
+	if policy.RequireSingleLink && st.Nlink > 1 {
 		return fmt.Errorf("%w: %s has link count %d", ErrHardLinked, target, st.Nlink)
 	}
 	if !checkUIDAllowed(st.Uid, policy) {

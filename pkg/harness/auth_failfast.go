@@ -18,13 +18,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 )
 
 // ErrNoAuthSatisfied is wrapped by the error CheckStagedAuth returns when
@@ -173,7 +172,12 @@ func stagedSatisfiesType(t api.HarnessAuthTypeMetadata, staged stagedAuthCandida
 
 func readStagedAuthCandidates(agentHome string) (stagedAuthCandidates, error) {
 	var staged stagedAuthCandidates
-	data, err := os.ReadFile(filepath.Join(agentHome, ".scion", "harness", "inputs", "auth-candidates.json"))
+	dir, err := scionfs.OpenBelow(agentHome, ".scion/harness/inputs", scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if err != nil {
+		return staged, err
+	}
+	defer func() { _ = dir.Close() }()
+	data, err := dir.ReadFile("auth-candidates.json")
 	if err != nil {
 		return staged, err
 	}

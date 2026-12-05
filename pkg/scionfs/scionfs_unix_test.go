@@ -271,3 +271,39 @@ func TestUnixIntermediateDirAndDeletePolicyEnforcement(t *testing.T) {
 		t.Fatalf("checkEntryDeletePolicy(foreign dir) under PolicyBrokerDelete = %v, want ErrOwnership", err)
 	}
 }
+
+func TestCheckRegularFilePolicyLinkCount(t *testing.T) {
+	uid := uint32(os.Geteuid())
+
+	unlinkedOpenSt := &unix.Stat_t{Mode: unix.S_IFREG | 0o600, Nlink: 0, Uid: uid}
+	if err := checkRegularFilePolicy(unlinkedOpenSt, PolicyPrivateState, "state.json"); err != nil {
+		t.Fatalf("checkRegularFilePolicy(Nlink=0) = %v, want nil (concurrent atomic rename)", err)
+	}
+
+	singleLinkSt := &unix.Stat_t{Mode: unix.S_IFREG | 0o600, Nlink: 1, Uid: uid}
+	if err := checkRegularFilePolicy(singleLinkSt, PolicyPrivateState, "state.json"); err != nil {
+		t.Fatalf("checkRegularFilePolicy(Nlink=1) = %v, want nil", err)
+	}
+
+	hardLinkSt := &unix.Stat_t{Mode: unix.S_IFREG | 0o600, Nlink: 2, Uid: uid}
+	if err := checkRegularFilePolicy(hardLinkSt, PolicyPrivateState, "state.json"); !errors.Is(err, ErrHardLinked) {
+		t.Fatalf("checkRegularFilePolicy(Nlink=2) = %v, want ErrHardLinked", err)
+	}
+
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(outside, filepath.Join(root, "linked.txt")); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Open(root, Options{Policy: PolicyPrivateState})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+	if _, err := d.ReadFile("linked.txt"); !errors.Is(err, ErrHardLinked) {
+		t.Fatalf("ReadFile(hard-linked) = %v, want ErrHardLinked", err)
+	}
+}

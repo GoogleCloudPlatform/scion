@@ -46,6 +46,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/shareddirs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
@@ -357,9 +358,14 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 	// sharedWorkspace flag is folded into context.
 	if opts.Resume {
 		agentDir := config.ResolveAgentDir(projectDir, opts.Name)
-		if _, err := os.Stat(agentDir); os.IsNotExist(err) {
-			return nil, fmt.Errorf("cannot resume agent '%s': agent does not exist. Use 'scion start' to create a new agent", opts.Name)
+		dir, err := scionfs.Open(agentDir, scionfs.Options{Policy: scionfs.PolicyPrivateState})
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil, fmt.Errorf("cannot resume agent '%s': agent does not exist. Use 'scion start' to create a new agent", opts.Name)
+			}
+			return nil, fmt.Errorf("cannot resume agent '%s': %w", opts.Name, err)
 		}
+		_ = dir.Close()
 	}
 
 	if opts.BrokerMode {
@@ -456,9 +462,14 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 
 	promptFile := filepath.Join(agentDir, "prompt.md")
 	promptFileContent := ""
-	if content, err := os.ReadFile(promptFile); err == nil {
+	agentDirHandle, openErr := scionfs.Open(agentDir, scionfs.Options{Policy: scionfs.PolicyPrivateState})
+	if openErr != nil {
+		return nil, fmt.Errorf("failed to open agent dir %s: %w", agentDir, openErr)
+	}
+	if content, err := agentDirHandle.ReadFile("prompt.md"); err == nil {
 		promptFileContent = strings.TrimSpace(string(content))
-	} else if !os.IsNotExist(err) {
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		_ = agentDirHandle.Close()
 		return nil, fmt.Errorf("failed to read prompt file %s: %w", promptFile, err)
 	}
 
@@ -474,10 +485,12 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 		}
 	} else if task != "" {
 		// Explicit prompt always wins — write/overwrite prompt.md
-		if writeErr := os.WriteFile(promptFile, []byte(task), 0644); writeErr != nil {
+		if writeErr := agentDirHandle.WriteFileAtomic("prompt.md", []byte(task), 0644); writeErr != nil {
+			_ = agentDirHandle.Close()
 			return nil, fmt.Errorf("failed to write prompt file %s: %w", promptFile, writeErr)
 		}
 	}
+	_ = agentDirHandle.Close()
 
 	// Load settings for registry resolution
 	settings, settingsWarnings, err := config.LoadEffectiveSettingsFor(ctx, projectDir)

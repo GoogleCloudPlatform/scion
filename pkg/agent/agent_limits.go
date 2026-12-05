@@ -19,8 +19,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -106,7 +104,7 @@ func readPersistedAgentLimits(agentDir string) (l agentLimits, ok bool) {
 	if agentDir == "" {
 		return agentLimits{}, false
 	}
-	data, err := os.ReadFile(filepath.Join(agentDir, "scion-agent.json"))
+	data, err := ReadAgentConfigFile(agentDir)
 	if err != nil {
 		return agentLimits{}, false
 	}
