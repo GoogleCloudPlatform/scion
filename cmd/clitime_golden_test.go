@@ -121,7 +121,7 @@ func runRootGolden(t *testing.T, args ...string) (string, error) {
 	resetTimeZoneFlagsChanged(t)
 	t.Cleanup(func() { resetTimeZoneFlagsChanged(t) })
 	displayTZ, displayUTC, outputFormat = "", false, ""
-	messagesIncludeRead, outputJSONFlag, messagesLimit, messagesAll, outputJSONFlag = false, false, 50, false, false
+	messagesIncludeRead, outputJSONFlag, messagesLimit, messagesAll = false, false, 50, false
 
 	var stderr bytes.Buffer
 	rootCmd.SetErr(&stderr)

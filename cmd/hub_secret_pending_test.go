@@ -124,11 +124,11 @@ func setupPendingSecretTest(t *testing.T) *pendingMockHub {
 	t.Helper()
 	orig := saveSecretTestState()
 	origFormat := outputFormat
-	origJSON, origNoProgeny, origShowJSON, origRaw := outputJSONFlag, pendingSecretApproveNoProgeny, outputJSONFlag, pendingSecretRevealRaw
+	origJSON, origNoProgeny, origRaw := outputJSONFlag, pendingSecretApproveNoProgeny, pendingSecretRevealRaw
 	t.Cleanup(func() {
 		orig.restore()
 		outputFormat = origFormat
-		outputJSONFlag, pendingSecretApproveNoProgeny, outputJSONFlag, pendingSecretRevealRaw = origJSON, origNoProgeny, origShowJSON, origRaw
+		outputJSONFlag, pendingSecretApproveNoProgeny, pendingSecretRevealRaw = origJSON, origNoProgeny, origRaw
 	})
 	hub := &pendingMockHub{}
 	server := hub.server(t)
