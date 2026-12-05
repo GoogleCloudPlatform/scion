@@ -1900,7 +1900,7 @@ func TestWelcome_NoAuthFallbackIsRefusedAndNoAgentSurvives(t *testing.T) {
 		},
 	}))
 	entries := wpTeamEntries()
-	entries[3] = wpEntry{name: "templates/coordinator/scion-agent.yaml", body: "default_harness_config: claude\ndefault_harness_config: wp-dts\n"}
+	entries[3] = wpEntry{name: "templates/coordinator/scion-agent.yaml", body: "default_harness_config: wp-dts\n"}
 	f.setTeam(entries)
 
 	pv := f.preview()
