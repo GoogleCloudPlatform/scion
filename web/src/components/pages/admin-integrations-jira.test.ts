@@ -620,4 +620,98 @@ describe('scion-admin-jira-webhook', () => {
     expect(query(element, '[data-jira-webhook-readonly]')).not.toBeNull();
     expect(query(element, 'sl-button[data-action="rotate-webhook-secret"]')).toBeNull();
   });
+
+  it('shows webhooks_enabled status badge for both enabled and disabled states', async () => {
+    element = await mountWebhook(() =>
+      jsonResponse({
+        ...SAMPLE_JIRA_CONFIG,
+        webhooks_enabled: true,
+      })
+    );
+    const enabledBadge = query(element, '[data-jira-webhooks-enabled-status]');
+    expect(enabledBadge?.textContent?.trim()).toBe('Webhooks enabled');
+    expect(enabledBadge?.getAttribute('variant')).toBe('success');
+
+    element.remove();
+    element = await mountWebhook(() =>
+      jsonResponse({
+        ...SAMPLE_JIRA_CONFIG,
+        webhooks_enabled: false,
+      })
+    );
+    const disabledBadge = query(element, '[data-jira-webhooks-enabled-status]');
+    expect(disabledBadge?.textContent?.trim()).toBe('Webhooks disabled');
+    expect(disabledBadge?.getAttribute('variant')).toBe('neutral');
+  });
+
+  it('renders populated last_delivery_at and semantic last_delivery_result badges (and safe fallback for unknown)', async () => {
+    const cases: Array<{ result: string; expectedTag: string; expectedVariant?: string }> = [
+      { result: 'enqueued', expectedTag: 'SL-BADGE', expectedVariant: 'success' },
+      { result: 'queued', expectedTag: 'SL-BADGE', expectedVariant: 'success' },
+      { result: 'duplicate', expectedTag: 'SL-BADGE', expectedVariant: 'neutral' },
+      { result: 'ignored_self', expectedTag: 'SL-BADGE', expectedVariant: 'neutral' },
+      { result: 'no_project', expectedTag: 'SL-BADGE', expectedVariant: 'warning' },
+      { result: 'rejected', expectedTag: 'SL-BADGE', expectedVariant: 'danger' },
+      { result: 'unexpected_custom_code', expectedTag: 'SPAN' },
+    ];
+
+    for (const tc of cases) {
+      element?.remove();
+      element = await mountWebhook(() =>
+        jsonResponse({
+          ...SAMPLE_JIRA_CONFIG,
+          readiness: {
+            cloud_id_resolved: true,
+            last_delivery_at: '2026-12-05T15:30:00Z',
+            last_delivery_result: tc.result,
+          },
+        })
+      );
+
+      const deliveryEl = query(element, '[data-jira-last-delivery]');
+      expect(deliveryEl?.textContent).not.toContain('No deliveries yet');
+      const resultEl = query(element, '[data-jira-last-delivery-result]');
+      expect(resultEl).not.toBeNull();
+      expect(resultEl?.tagName).toBe(tc.expectedTag);
+      expect(resultEl?.textContent?.trim()).toBe(tc.result);
+      if (tc.expectedVariant) {
+        expect(resultEl?.getAttribute('variant')).toBe(tc.expectedVariant);
+      }
+    }
+  });
+
+  it('refreshes webhook readiness from GET /api/v1/jira when Refresh is clicked', async () => {
+    let fetchCount = 0;
+    element = await mountWebhook(() => {
+      fetchCount += 1;
+      if (fetchCount === 1) {
+        return jsonResponse({
+          ...SAMPLE_JIRA_CONFIG,
+          readiness: { cloud_id_resolved: true },
+        });
+      }
+      return jsonResponse({
+        ...SAMPLE_JIRA_CONFIG,
+        readiness: {
+          cloud_id_resolved: true,
+          last_delivery_at: '2026-12-05T16:10:00Z',
+          last_delivery_result: 'queued',
+        },
+      });
+    });
+
+    expect(query(element, '[data-jira-last-delivery]')?.textContent?.trim()).toBe(
+      'No deliveries yet'
+    );
+    expect(fetchCount).toBe(1);
+
+    (query(element, 'sl-button[data-action="refresh-webhook-status"]') as HTMLElement).click();
+
+    await vi.waitFor(() => {
+      expect(fetchCount).toBe(2);
+      const badge = query(element!, '[data-jira-last-delivery-result]');
+      expect(badge?.textContent?.trim()).toBe('queued');
+      expect(badge?.getAttribute('variant')).toBe('success');
+    });
+  });
 });
