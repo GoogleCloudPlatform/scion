@@ -182,13 +182,23 @@ type PromptEvents struct {
 // regardless of SCION_HARNESS or start env (ptone/scion#8812 §3.4 S5).
 const HarnessDeliveryDisabledEnv = "SCION_HARNESS_DELIVERY_DISABLED"
 
+// StartCmdEnvVar is the environment variable that carries the container path to
+// the agent-private start command script written by the runtime (for Kubernetes
+// and FUSE-mounted container runtimes).
+const StartCmdEnvVar = "SCION_START_CMD"
+
+// StartCmdFileRelPath is the path relative to the agent's home directory where
+// the runtime writes the start command script (mode 0600, owned by the agent
+// user).
+const StartCmdFileRelPath = ".scion/start-cmd"
+
 // FUSEStartCmdExecSuffix is the exact trailing shell command emitted by
 // pkg/runtime/common.go (buildCommonRunArgs) when FUSE mounts wrap the tmux
 // start command, and matched by sciontool init's resolveShellStartCmdArgs to
 // resolve SCION_START_CMD from PID 1's environment before workload isolation
 // strips SCION_* variables. Defined once here so runtime and sciontool stay
 // in lockstep.
-const FUSEStartCmdExecSuffix = `exec sh -c "$SCION_START_CMD"`
+const FUSEStartCmdExecSuffix = `exec sh "$SCION_START_CMD"`
 
 // HarnessDeliveryDisabled reports whether the broker-written
 // HarnessDeliveryDisabledEnv signal disables message delivery for this

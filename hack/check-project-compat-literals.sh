@@ -64,7 +64,6 @@ allowed_paths=(
   "^pkg/brokerclient/agents_test.go$"
   "^pkg/config/koanf_test.go$"
   "^pkg/config/legacy_grove_migration_test.go$"
-  "^pkg/config/project_discovery_test.go$"
   "^pkg/config/project_marker_test.go$"
   "^pkg/config/settings_v1_get_value_test.go$"
   "^pkg/config/settings_v1_migrate_test.go$"

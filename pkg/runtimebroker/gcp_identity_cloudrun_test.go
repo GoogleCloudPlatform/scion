@@ -1047,7 +1047,7 @@ runtimes:
 				}
 				if tc.wantEnvMode == "block" {
 					if sc.Opts.Env["SCION_METADATA_MODE"] != "block" || sc.Opts.Env["GCE_METADATA_HOST"] != "localhost:18380" {
-						t.Errorf("expected emulator block mode env, got %v", metadataEnv(sc.Opts.Env))
+						t.Errorf("expected emulator block mode env (SCION_METADATA_MODE, GCE_METADATA_HOST), got %s", testutil.FormatEnvMap(metadataEnv(sc.Opts.Env)))
 					}
 				} else {
 					if sc.Opts.Env["SCION_METADATA_MODE"] != "passthrough" {
@@ -1164,7 +1164,7 @@ func TestBuildStartContext_CloudRunBlock(t *testing.T) {
 			env := sc.Opts.Env
 			if env["SCION_METADATA_MODE"] != "block" || env["GCE_METADATA_HOST"] != "localhost:18380" ||
 				env["GCE_METADATA_ROOT"] != "localhost:18380" || env["SCION_METADATA_PORT"] != "18380" {
-				t.Errorf("expected the emulator in block mode, got %v", metadataEnv(env))
+				t.Errorf("expected the emulator in block mode (SCION_METADATA_MODE, GCE_METADATA_HOST, GCE_METADATA_ROOT, SCION_METADATA_PORT), got %s", testutil.FormatEnvMap(metadataEnv(env)))
 			}
 			if v := env["SCION_METADATA_SA_EMAIL"]; v != "" && v != crAssignedSA {
 				t.Errorf("SCION_METADATA_SA_EMAIL = %q, want no block account in the env", v)
@@ -1642,7 +1642,7 @@ func TestBuildStartContext_CloudRunStartWithoutHubModeIsBlock(t *testing.T) {
 			}
 			env := sc.Opts.Env
 			if env["SCION_METADATA_MODE"] != "block" || env["GCE_METADATA_HOST"] != "localhost:18380" {
-				t.Errorf("expected the emulator in block mode, got %v", metadataEnv(env))
+				t.Errorf("expected the emulator in block mode (SCION_METADATA_MODE, GCE_METADATA_HOST), got %s", testutil.FormatEnvMap(metadataEnv(env)))
 			}
 			if v := env["SCION_METADATA_SA_EMAIL"]; v == crAssignedSA {
 				t.Errorf("SCION_METADATA_SA_EMAIL = %q, want no assigned account", v)
@@ -2218,7 +2218,7 @@ func TestBuildStartContext_CloudRunBlockInitFirewallKept(t *testing.T) {
 			}
 			env := sc.Opts.Env
 			if env["SCION_METADATA_MODE"] != "block" || env["GCE_METADATA_HOST"] != "localhost:18380" {
-				t.Errorf("expected metadata mode block, got %v", metadataEnv(env))
+				t.Errorf("expected metadata mode block (SCION_METADATA_MODE, GCE_METADATA_HOST), got %s", testutil.FormatEnvMap(metadataEnv(env)))
 			}
 			if got := env[cloudRunInitFirewallEnv]; got != "true" {
 				t.Errorf("%s = %q, want true unchanged", cloudRunInitFirewallEnv, got)

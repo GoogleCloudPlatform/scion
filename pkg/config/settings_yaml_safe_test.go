@@ -154,7 +154,6 @@ func TestNoBareSettingsYAMLUnmarshal(t *testing.T) {
 		"settings_path_edit.go:SettingsFileEffective":                  "re-marshaled server block",
 		"settings_v1.go:spliceVersionedSettingEdit":                    "parses into yaml.Node",
 		"settings_view.go:convertLegacySettingsLayer":                  "re-marshaled adapted legacy settings",
-		"state.go:LoadProjectState":                                    "non-settings state.yaml",
 		"templates.go:unmarshalYAMLNormalized":                         "non-settings template into yaml.Node",
 		"usage_sidecar.go:ParseUsageSidecar":                           "non-settings sidecar file",
 		"yaml_node_edit.go:parseYAMLMappingDocument":                   "parses into yaml.Node",

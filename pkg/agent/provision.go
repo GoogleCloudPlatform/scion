@@ -2592,17 +2592,6 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 				if regErr := registerSharer(root, worktreeBranch, agentWorkspace, agentName); regErr != nil {
 					return fmt.Errorf("register sharer (create): %w", regErr)
 				}
-
-				// Write a .scion project marker into the worktree so in-container CLI
-				// can discover the project context. Worktrees don't contain .scion
-				// (it's gitignored), so without this marker the CLI would report
-				// "not in a scion project" inside the container.
-				if projectID, err := config.ReadProjectID(projectDir); err == nil && projectID != "" {
-					projectSlug := api.Slugify(projectName)
-					if writeErr := config.WriteWorkspaceMarker(agentWorkspace, projectID, projectName, projectSlug); writeErr != nil {
-						util.Debugf("provision: failed to write workspace marker: %v", writeErr)
-					}
-				}
 			}
 			return nil
 		}
@@ -4065,13 +4054,10 @@ func UpdateAgentDeletedAt(agentName string, projectPath string, deletedAt time.T
 // scion-agent.json, or belongs to an agent created before scion-agent.json
 // existed. It is a no-op when agentDir does not exist or has a config file.
 //
-//   - A populated home (non-empty home/, either agentHome or agentDir/home)
-//     with a stored agent record (agent-info.json in agentHome) is kept: a
-//     minimal scion-agent.json is written from the record, and nothing is
-//     removed.
-//   - A populated home with no usable record, or a home that cannot be
-//     read, is never removed: the call returns an error wrapping
-//     config.ErrAgentStateConflict. The error text names no host path.
+//   - A populated home (non-empty home/, either agentHome or agentDir/home),
+//     or a home that cannot be read, is never removed: the call returns an
+//     error wrapping config.ErrAgentStateConflict. The error text names no
+//     host path.
 //   - A dir with no home state whose in-dir workspace may hold work is
 //     never removed: the call returns an error wrapping
 //     config.ErrAgentStateConflict (ptone/scion#4460). See
@@ -4121,27 +4107,9 @@ func handleAgentDirWithoutConfigGuarded(g *agentFilesGuard, agentName, agentDir,
 	}
 
 	if populatedHome != "" {
-		info := readStoredAgentRecord(agentHome)
-		if info == nil {
-			slog.Warn("GetAgent: agent directory has home data but no config file and no agent-info.json record; keeping it",
-				"agent", agentName, "agent_dir", agentDir, "home", populatedHome)
-			return fmt.Errorf("%w: agent %q state directory kept: it has home data but no agent record; delete and re-create the agent to reset it", config.ErrAgentStateConflict, agentName)
-		}
-		cfg := minimalAgentConfigFromRecord(info)
-		data, err := json.MarshalIndent(cfg, "", "  ")
-		if err != nil {
-			return fmt.Errorf("failed to marshal agent config: %w", err)
-		}
-		if err := WriteAgentConfigFile(agentDir, data); err != nil {
-			return fmt.Errorf("failed to write agent config: %w", err)
-		}
-		// The dir is live again: a marker from an earlier keep no longer
-		// applies (ptone/scion#4742).
-		clearKeptAgentDirMarker(agentName, agentDir)
-		slog.Info("GetAgent: agent directory had no config file; wrote a minimal scion-agent.json from agent-info.json and kept the home",
-			"agent", agentName, "agent_dir", agentDir, "home", populatedHome,
-			"template", info.Template, "harness_config", info.HarnessConfig)
-		return nil
+		slog.Warn("GetAgent: agent directory has home data but no config file; keeping it",
+			"agent", agentName, "agent_dir", agentDir, "home", populatedHome)
+		return fmt.Errorf("%w: agent %q state directory kept: it has home data but no config file; delete and re-create the agent to reset it", config.ErrAgentStateConflict, agentName)
 	}
 
 	// A directory kept earlier (see recordKeptAgentDir) whose soft-delete
@@ -4865,14 +4833,6 @@ func readStoredAgentRecord(agentHome string) *api.AgentInfo {
 		return nil
 	}
 	return &info
-}
-
-// minimalAgentConfigFromRecord builds the scion-agent.json written for an
-// agent adopted by handleAgentDirWithoutConfigGuarded. It records only the
-// harness-config; GetAgent layers the template named in agent-info.json
-// beneath it as for any existing agent.
-func minimalAgentConfigFromRecord(info *api.AgentInfo) *api.ScionConfig {
-	return &api.ScionConfig{HarnessConfig: info.HarnessConfig}
 }
 
 // shellFreshProvisionConfig reports whether either the incoming create request

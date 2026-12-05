@@ -55,8 +55,7 @@ import (
 //   - Any other key (for example agent_id, assigned only at start) is unknown
 //     to a created agent and never matches.
 //
-// The scan runs only when filter carries scion.project_path, or when filter
-// is empty or only {scion.agent: true} (the current and global projects).
+// The scan runs only when filter carries scion.project_path.
 func (m *AgentManager) List(ctx context.Context, filter map[string]string) ([]api.AgentInfo, error) {
 	agents, err := m.listRuntime(ctx, filter)
 	if err != nil {
@@ -66,19 +65,8 @@ func (m *AgentManager) List(ctx context.Context, filter map[string]string) ([]ap
 	// Also find "created" agents that don't have a container yet. An explicit
 	// project path identifies which local project directory to scan.
 	var projectsToScan []string
-	projectPath := filter["scion.project_path"]
-	if projectPath != "" {
+	if projectPath := filter["scion.project_path"]; projectPath != "" {
 		projectsToScan = append(projectsToScan, projectPath)
-	} else if len(filter) == 0 || (len(filter) == 1 && filter["scion.agent"] == "true") {
-		// Default: scan current resolved project dir and global dir
-		pd, _ := config.GetResolvedProjectDir("")
-		if pd != "" {
-			projectsToScan = append(projectsToScan, pd)
-		}
-		gd, _ := config.GetGlobalDir()
-		if gd != "" && gd != pd {
-			projectsToScan = append(projectsToScan, gd)
-		}
 	}
 
 	runningNames := make(map[string]bool)

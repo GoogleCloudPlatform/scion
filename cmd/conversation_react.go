@@ -34,7 +34,7 @@ var conversationReactCmd = &cobra.Command{
 	Short: "Add or remove an emoji reaction on a conversation message",
 	Long: `Add or remove a curated emoji reaction on a live message in a native conversation.
 
-<ref> accepts conv:<uuid>, <uuid>, @<agent>, or #<thread>.
+<ref> accepts conv:<uuid>, <uuid> (full 36-character UUID or unique prefix of at least 8 hex characters), @<agent>, or #<thread>.
 <msg-id> is the full 36-character UUID of the target message.
 <emoji> accepts either a canonical emoji glyph (for example 👍) or its bare shortcode
 (for example +1, eyes, white_check_mark, stop_sign).

@@ -35,7 +35,7 @@ var conversationReactionsCmd = &cobra.Command{
 	Long: `Show the full breakdown of emoji reactions on a message, including every reacting
 actor and timestamp (reactedAt).
 
-<ref> accepts conv:<uuid>, <uuid>, @<agent>, or #<thread>.
+<ref> accepts conv:<uuid>, <uuid> (full 36-character UUID or unique prefix of at least 8 hex characters), @<agent>, or #<thread>.
 <msg-id> is the full 36-character UUID of the target message.
 
 Examples:

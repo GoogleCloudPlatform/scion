@@ -287,6 +287,15 @@ func (t DelegatedRouteTarget) namesAgent(agent *store.Agent) bool {
 	return t.ID == agent.ID || (agent.Slug != "" && t.ID == agent.Slug)
 }
 
+// namesProject reports whether the route target names project: by ID or by
+// slug on the project resource route.
+func (t DelegatedRouteTarget) namesProject(project *store.Project) bool {
+	if t.Type != "project" || t.ProjectID != "" || t.ID == "" || project == nil || project.ID == "" {
+		return false
+	}
+	return t.ID == project.ID || (project.Slug != "" && t.ID == project.Slug)
+}
+
 // delegatedRouteTargetKey holds the route target routeGuard resolved for an
 // admitted delegated request. Only routeGuard sets it.
 type delegatedRouteTargetKey struct{}

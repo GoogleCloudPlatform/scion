@@ -82,16 +82,23 @@ func TestKubernetesRuntime_BuildPod_NoWorkspaceCwdFlag(t *testing.T) {
 		t.Fatalf("buildPod() error = %v", err)
 	}
 
-	var startCmd string
+	var startCmdPath string
 	for _, e := range pod.Spec.Containers[0].Env {
 		if e.Name == "SCION_START_CMD" {
-			startCmd = e.Value
+			startCmdPath = e.Value
 		}
 	}
+	if startCmdPath != "/home/scion/.scion/start-cmd" {
+		t.Fatalf("SCION_START_CMD = %q, want %q", startCmdPath, "/home/scion/.scion/start-cmd")
+	}
+	startCmd, err := k8sStartCommand(config)
+	if err != nil {
+		t.Fatalf("k8sStartCommand() error = %v", err)
+	}
 	if !strings.Contains(startCmd, "tmux new-session -d -s scion -n agent") {
-		t.Fatalf("SCION_START_CMD changed shape, want the tmux new-session invocation unchanged; got: %s", startCmd)
+		t.Fatalf("k8sStartCommand changed shape, want the tmux new-session invocation unchanged; got: %s", startCmd)
 	}
 	if strings.Contains(startCmd, "new-session -d -s scion -n agent -c ") {
-		t.Errorf("SCION_START_CMD unexpectedly contains a `-c <dir>` flag on tmux new-session; Kubernetes relies on the image WORKDIR, not a Go-side cwd flag: %s", startCmd)
+		t.Errorf("k8sStartCommand unexpectedly contains a `-c <dir>` flag on tmux new-session; Kubernetes relies on the image WORKDIR, not a Go-side cwd flag: %s", startCmd)
 	}
 }

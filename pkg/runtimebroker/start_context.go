@@ -2452,14 +2452,6 @@ func (s *Server) tryProvisionWorktree(ctx context.Context, in startContextInputs
 		return false, "", fmt.Errorf("worktree-per-agent: the resolved workspace for agent %q failed validation", in.AgentID)
 	}
 
-	// Write .scion workspace marker so the in-container CLI discovers project context.
-	if in.ProjectID != "" && in.ProjectSlug != "" {
-		if err := config.WriteWorkspaceMarker(actualWorkspace, in.ProjectID, in.ProjectSlug, in.ProjectSlug); err != nil {
-			slog.Warn("worktree-per-agent: failed to write workspace marker (non-fatal)",
-				"path", actualWorkspace, "error", err)
-		}
-	}
-
 	opts.Workspace = actualWorkspace
 	if s.config.Debug {
 		s.agentLifecycleLog.Debug("Worktree-per-agent mode enabled",

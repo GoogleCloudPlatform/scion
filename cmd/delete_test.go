@@ -15,7 +15,6 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -24,12 +23,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
-	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -340,75 +337,6 @@ func TestDeleteAgentsViaHub_NoLocalFiles(t *testing.T) {
 
 	require.Len(t, *deletedAgents, 1)
 	assert.Equal(t, "hub-only-agent", (*deletedAgents)[0])
-}
-
-func TestDeleteAgentsViaHub_LocalCleanupFailureCreatesStaleLocalNotToRegister(t *testing.T) {
-	orig := saveDeleteTestState()
-	defer orig.restore()
-
-	tmpHome := t.TempDir()
-	_ = os.Setenv("HOME", tmpHome)
-	preserveBranch = true
-
-	projectID := "project-stale-202"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.URL.Path == "/healthz" && r.Method == http.MethodGet:
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok"})
-		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/projects/"+projectID+"/agents/stale-agent":
-			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/"+projectID+"/agents":
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				"agents":     []interface{}{},
-				"serverTime": time.Now().UTC().Format(time.RFC3339Nano),
-				"totalCount": 0,
-				"nextCursor": "",
-			})
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer server.Close()
-
-	projectDir := filepath.Join(tmpHome, "project", ".scion")
-	require.NoError(t, os.MkdirAll(projectDir, 0755))
-	createAgentDir(t, projectDir, "stale-agent")
-
-	// Force local cleanup to fail while keeping hubCtx.ProjectPath valid for state checkpointing.
-	projectPath = filepath.Join(tmpHome, "nonexistent-project-path")
-
-	client, err := hubclient.New(server.URL)
-	require.NoError(t, err)
-
-	hubCtx := &HubContext{
-		Client:      client,
-		Endpoint:    server.URL,
-		ProjectID:   projectID,
-		ProjectPath: projectDir,
-		IsGlobal:    false,
-	}
-
-	err = deleteAgentsViaHub(hubCtx, []string{"stale-agent"})
-	require.NoError(t, err)
-
-	state, err := config.LoadProjectState(projectDir)
-	require.NoError(t, err)
-	require.NotEmpty(t, state.LastSyncedAt, "expected watermark checkpoint after hub delete")
-
-	syncCtx := &hubsync.HubContext{
-		Client:      client,
-		ProjectID:   projectID,
-		BrokerID:    "",
-		ProjectPath: projectDir,
-		IsGlobal:    false,
-		Settings:    &config.Settings{},
-	}
-	result, err := hubsync.CompareAgents(context.Background(), syncCtx)
-	require.NoError(t, err)
-	assert.Empty(t, result.ToRegister, "stale local artifact should not be forced into ToRegister")
-	assert.Contains(t, result.StaleLocal, "stale-agent")
-	assert.True(t, result.IsInSync(), "stale-local-only result should still be in sync")
 }
 
 func TestDeleteStopped_AcceptsGlobalFlag(t *testing.T) {

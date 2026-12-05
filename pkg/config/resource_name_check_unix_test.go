@@ -24,6 +24,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 )
 
 const outsideMarker = "outside-marker-content"
@@ -215,10 +217,12 @@ func TestLoadConfigRefusesLinkedAgentConfig(t *testing.T) {
 		globalTemplates := filepath.Join(tmp, GlobalDir, "templates")
 		mustSymlink(t, outsideDir, filepath.Join(globalTemplates, "tpl"))
 
-		tpl, err := FindTemplate("tpl")
-		if err != nil {
-			t.Fatalf("FindTemplate: %v", err)
+		if _, err := FindTemplate("tpl"); !errors.Is(err, scionfs.ErrSymlink) {
+			t.Fatalf("FindTemplate(symlinked dir) = %v; want scionfs.ErrSymlink", err)
 		}
+		// Also verify LoadConfig refuses if the directory is swapped for a link
+		// after lookup.
+		tpl := templateBelow("tpl", globalTemplates, "tpl", "global")
 		cfg, err := tpl.LoadConfig()
 		if !errors.Is(err, ErrAgentConfigRefused) {
 			t.Fatalf("LoadConfig = %+v, %v; want ErrAgentConfigRefused", cfg, err)

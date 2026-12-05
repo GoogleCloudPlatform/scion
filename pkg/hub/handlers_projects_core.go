@@ -3925,7 +3925,7 @@ func (s *Server) getProject(w http.ResponseWriter, r *http.Request, id string) {
 	}
 
 	ctx := r.Context()
-	project, err := s.store.GetProject(ctx, id)
+	project, err := s.resolveProjectByIDOrSlug(ctx, id)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
@@ -3934,7 +3934,7 @@ func (s *Server) getProject(w http.ResponseWriter, r *http.Request, id string) {
 	// An agent delegated credential is served only on the route routeGuard
 	// admitted for project.read, for the project in its path
 	// (.design/agent-delegation.md §11.1).
-	if !admitDelegatedHandler(w, r, opProjectRead, projectResource(project)) {
+	if !admitDelegatedProjectHandler(w, r, opProjectRead, project) {
 		return
 	}
 

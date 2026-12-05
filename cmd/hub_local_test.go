@@ -23,8 +23,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/config"
-	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -148,28 +146,4 @@ func TestRunHubLink_LocalHubSkipsLinkPrompt(t *testing.T) {
 			assert.True(t, *registered)
 		})
 	}
-}
-
-// TestRunHubLink_StaleDisableNotice: a project the removed 'scion hub
-// disable' turned off gets the one-time notice from 'scion hub link', and
-// the stale hub.enabled=false is cleared.
-func TestRunHubLink_StaleDisableNotice(t *testing.T) {
-	globalDir := setupNoEndpointLink(t)
-	server, registered := fakeLinkHub(t)
-	hubEndpoint = server.URL
-	require.NoError(t, config.UpdateVersionedSetting(globalDir, "hub.enabled", "false"))
-	t.Setenv("SCION_DEV_TOKEN", "scion_dev_test")
-
-	var err error
-	_, stderr := captureStdIO(t, func() { err = runHubLink(hubLinkCmd, nil) })
-	require.NoError(t, err)
-	assert.True(t, *registered)
-	assert.Contains(t, stderr, hubsync.LegacyModeIgnoredNotice)
-	assert.Empty(t, hubsync.StaleModeKeys(globalDir, true), "the stale switch is cleared")
-
-	s, loadErr := config.LoadSettingsFromDir(globalDir)
-	require.NoError(t, loadErr)
-	require.NotNil(t, s.Hub)
-	require.NotNil(t, s.Hub.Enabled)
-	assert.True(t, *s.Hub.Enabled, "cleared to the value an older binary reads as hub mode")
 }

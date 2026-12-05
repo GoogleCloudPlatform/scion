@@ -118,28 +118,21 @@ func TestResolveAgentID_AgentNotRunning(t *testing.T) {
 	}
 }
 
-func TestResolveLocalWorkspacePath_WorktreeExists(t *testing.T) {
-	// Create a temporary directory structure
-	tmpDir, err := os.MkdirTemp("", "sync-test")
-	if err != nil {
-		t.Fatalf("failed to create temp dir: %v", err)
-	}
-	defer func() { _ = os.RemoveAll(tmpDir) }()
+func TestResolveLocalWorkspacePath_IgnoresLegacyWorktreeDir(t *testing.T) {
+	// Create a temporary directory structure with a legacy sibling .scion_worktrees dir.
+	tmpDir := t.TempDir()
 
-	// Create project directory structure
 	projectName := "my-project"
 	projectDir := filepath.Join(tmpDir, projectName)
 	if err := os.MkdirAll(projectDir, 0755); err != nil {
 		t.Fatalf("failed to create project dir: %v", err)
 	}
 
-	// Create worktree directory
 	worktreeDir := filepath.Join(tmpDir, ".scion_worktrees", projectName, "my-agent")
 	if err := os.MkdirAll(worktreeDir, 0755); err != nil {
 		t.Fatalf("failed to create worktree dir: %v", err)
 	}
 
-	// Set projectPath to the project directory
 	oldProjectPath := projectPath
 	projectPath = projectDir
 	defer func() { projectPath = oldProjectPath }()
@@ -149,8 +142,8 @@ func TestResolveLocalWorkspacePath_WorktreeExists(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if workspacePath != worktreeDir {
-		t.Errorf("workspace path = %q, want %q", workspacePath, worktreeDir)
+	if workspacePath != "." {
+		t.Errorf("workspace path = %q, want %q", workspacePath, ".")
 	}
 }
 

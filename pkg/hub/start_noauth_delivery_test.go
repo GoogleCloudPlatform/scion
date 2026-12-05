@@ -183,7 +183,7 @@ func assertNoCanary(t *testing.T, sent naSent, canaries []naCanary) {
 	extrasJSON, err := json.Marshal(sent.extras)
 	require.NoError(t, err)
 	for _, c := range canaries {
-		assert.NotContains(t, sent.env, c.key, "%s reached the env", c.key)
+		testutil.AssertEnvMapNotContainsKey(t, sent.env, c.key, "%s reached the env", c.key)
 		for k, v := range sent.env {
 			assert.NotEqual(t, c.value, v, "the value of %s reached the env as %s", c.key, k)
 		}
@@ -238,7 +238,7 @@ func TestStartNoAuth_OwnerScopeOnly(t *testing.T) {
 			sent := op.run(t, m)
 			assertNoCanary(t, sent, canaries)
 			assert.Empty(t, sent.secrets)
-			assert.NotContains(t, sent.env, noAuthGitTokenKey, "no git token is stored")
+			testutil.AssertEnvMapNotContainsKey(t, sent.env, noAuthGitTokenKey, "no git token is stored")
 			assert.Empty(t, rec.fetched, "no owner-scope value is read")
 		})
 	}
@@ -476,7 +476,7 @@ func TestNoAuth_CredentialNamedStoredEnvWithheld(t *testing.T) {
 	}
 	check := func(t *testing.T, env map[string]string) {
 		for _, k := range []string{"COPILOT_GITHUB_TOKEN", "GH_TOKEN", "ANTHROPIC_API_KEY"} {
-			assert.NotContains(t, env, k)
+			testutil.AssertEnvMapNotContainsKey(t, env, k)
 		}
 		assert.Equal(t, "na-plain-git-token", env[noAuthGitTokenKey])
 		assert.Equal(t, "na-proxy", env["HTTP_PROXY"])
@@ -530,7 +530,7 @@ func TestNoAuth_CredentialNamesFromMetadata(t *testing.T) {
 		}},
 	}))
 	require.NoError(t, m.d.DispatchAgentStart(ctx, m.agent, "task", false))
-	assert.NotContains(t, m.client.lastResolvedEnv, "ACME_KEY", "a name a stored harness config declares is withheld")
+	testutil.AssertEnvMapNotContainsKey(t, m.client.lastResolvedEnv, "ACME_KEY", "a name a stored harness config declares is withheld")
 	req, err := m.d.buildCreateRequest(ctx, m.agent, "TestNoAuth_CredentialNamesFromMetadata")
 	require.NoError(t, err)
 	testutil.AssertEnvMapNotContainsKey(t, req.ResolvedEnv, "ACME_KEY")
@@ -583,8 +583,8 @@ func TestNoAuth_PersistedCredentialConfigEnvWithheld(t *testing.T) {
 			}
 			require.NoError(t, m.store.UpdateAgent(ctx, m.agent))
 			env := op.run(t, m).env
-			assert.NotContains(t, env, "COPILOT_GITHUB_TOKEN")
-			assert.NotContains(t, env, "ANTHROPIC_API_KEY")
+			testutil.AssertEnvMapNotContainsKey(t, env, "COPILOT_GITHUB_TOKEN")
+			testutil.AssertEnvMapNotContainsKey(t, env, "ANTHROPIC_API_KEY")
 			assert.Equal(t, "na-saved-ordinary", env["NA_SAVED_ORDINARY"])
 		})
 	}
@@ -697,8 +697,8 @@ func TestRestartNoAuth_CrossNode(t *testing.T) {
 			require.True(t, c.ownerClient.startCalled, "precondition: the owner sent the start")
 			assert.True(t, c.ownerClient.lastStartExtras.NoAuth, "the owner's start carries the intent")
 			assert.Empty(t, c.ownerClient.lastStartResolvedSecrets)
-			assert.NotContains(t, c.ownerClient.lastResolvedEnv, swItemA)
-			assert.NotContains(t, c.ownerClient.lastResolvedEnv, swItemB)
+			testutil.AssertEnvMapNotContainsKey(t, c.ownerClient.lastResolvedEnv, swItemA)
+			testutil.AssertEnvMapNotContainsKey(t, c.ownerClient.lastResolvedEnv, swItemB)
 			for _, name := range c.ownerFB.fetchedNames() {
 				assert.Equal(t, noAuthGitTokenKey, name, "the owner reads no other value")
 			}
@@ -855,7 +855,7 @@ func TestNoAuth_GitTokenSettingScopes(t *testing.T) {
 					if want {
 						assert.Equal(t, "na-git-token-setting", env[noAuthGitTokenKey], "%s: kept from %s", where, scope)
 					} else {
-						assert.NotContains(t, env, noAuthGitTokenKey, "%s: withheld from %s", where, scope)
+						testutil.AssertEnvMapNotContainsKey(t, env, noAuthGitTokenKey, "%s: withheld from %s", where, scope)
 					}
 				}
 			})
@@ -877,7 +877,7 @@ func TestStartNoAuth_WithheldSettingNotAuthorized(t *testing.T) {
 	sel := newDeliverySelector(m.authz, m.agent, PurposeRestart)
 	env, _, err := m.d.selectDeliveryEnv(ctx, sel, m.agent, names)
 	require.NoError(t, err)
-	assert.NotContains(t, env, "NA_SECRET_SETTING")
+	testutil.AssertEnvMapNotContainsKey(t, env, "NA_SECRET_SETTING")
 	assert.Nil(t, sel.ident, "no authorization decision was made")
 
 	// The selection refuses to run for such an agent without the names.
@@ -942,7 +942,7 @@ func TestNoAuth_ProgenyGitTokenSettingWithheld(t *testing.T) {
 			require.NoError(t, m.d.DispatchAgentStart(ctx, m.agent, "task", false))
 			for where, env := range map[string]map[string]string{"create": req.ResolvedEnv, "start": m.client.lastResolvedEnv} {
 				if noAuth {
-					assert.NotContains(t, env, noAuthGitTokenKey, "%s: withheld", where)
+					testutil.AssertEnvMapNotContainsKey(t, env, noAuthGitTokenKey, "%s: withheld", where)
 				} else {
 					assert.Equal(t, "na-progeny-git-token", env[noAuthGitTokenKey], "%s: control", where)
 				}
@@ -1036,13 +1036,13 @@ func TestStartNoAuth_ReprovisionGatheredAsNeededWithheld(t *testing.T) {
 	sel := newDeliverySelector(m.authz, m.agent, PurposeRestart)
 	env, _, err := m.d.selectDeliveryEnvWith(ctx, sel, m.agent, names, reprovisionGatheredEnvFrom(ctx))
 	require.NoError(t, err)
-	assert.NotContains(t, env, "NA_GATHERED_PLAIN")
+	testutil.AssertEnvMapNotContainsKey(t, env, "NA_GATHERED_PLAIN")
 	assert.Nil(t, sel.ident, "withheld as_needed setting must not trigger authorization")
 
 	require.NoError(t, m.d.DispatchAgentStart(ctx, m.agent, "task", false))
 	require.True(t, m.client.startCalled)
 	assert.True(t, m.client.lastStartExtras.NoAuth)
-	assert.NotContains(t, m.client.lastResolvedEnv, "NA_GATHERED_PLAIN")
+	testutil.AssertEnvMapNotContainsKey(t, m.client.lastResolvedEnv, "NA_GATHERED_PLAIN")
 
 	// Control: with credentials enabled, the same gathered context admits the row.
 	m.agent.AppliedConfig.NoAuth = false
@@ -1128,7 +1128,7 @@ func TestStartNoAuth_LegacyUATScheduledEdge(t *testing.T) {
 			assert.Equal(t, api.EnvKindSecretFetchable, sent.extras.EnvClassifications[noAuthGitTokenKey])
 			assert.Equal(t, naPlainValue, sent.env[naPlainKey], "plain non-secret project env is delivered")
 			assert.Equal(t, naProjectSettingValue, sent.env["GOOGLE_CLOUD_PROJECT"])
-			assert.NotContains(t, sent.env, "NA_PLAIN_USER_SETTING", "owner-less legacy row never receives user-scope plain env")
+			testutil.AssertEnvMapNotContainsKey(t, sent.env, "NA_PLAIN_USER_SETTING", "owner-less legacy row never receives user-scope plain env")
 		})
 	}
 
@@ -1145,8 +1145,8 @@ func TestStartNoAuth_LegacyUATScheduledEdge(t *testing.T) {
 		assert.True(t, m.client.lastStartExtras.NoAuth)
 		assert.Empty(t, m.client.lastStartResolvedSecrets)
 		assert.Equal(t, naPlainValue, m.client.lastResolvedEnv[naPlainKey])
-		assert.NotContains(t, m.client.lastResolvedEnv, noAuthGitTokenKey, "owner-less legacy row does not fall back to creator user-scope GITHUB_TOKEN")
-		assert.NotContains(t, m.client.lastResolvedEnv, "NA_USER_SHARED_CANARY")
-		assert.NotContains(t, m.client.lastResolvedEnv, "NA_PLAIN_USER_SETTING")
+		testutil.AssertEnvMapNotContainsKey(t, m.client.lastResolvedEnv, noAuthGitTokenKey, "owner-less legacy row does not fall back to creator user-scope GITHUB_TOKEN")
+		testutil.AssertEnvMapNotContainsKey(t, m.client.lastResolvedEnv, "NA_USER_SHARED_CANARY")
+		testutil.AssertEnvMapNotContainsKey(t, m.client.lastResolvedEnv, "NA_PLAIN_USER_SETTING")
 	})
 }

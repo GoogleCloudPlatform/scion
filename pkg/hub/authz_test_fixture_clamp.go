@@ -438,7 +438,7 @@ func (c *testFixtureGrantClamp) isSuperAdminRole(roleDefID string) bool {
 	return v
 }
 
-// clamp drops the system-scoped bindings a test identity may not hold when
+// clampWith drops the system-scoped bindings a test identity may not hold when
 // principals include a test-fixture user. When a list has a system-scoped
 // binding it reads each user principal's kind (cached per user); only for a
 // test identity does it classify the system roles (cached per role), so
@@ -446,10 +446,6 @@ func (c *testFixtureGrantClamp) isSuperAdminRole(roleDefID string) bool {
 // lookup, and its bindings are returned unchanged. If a user's kind cannot
 // be read it returns the error: every caller then fails closed (the request
 // is denied), so an unreadable kind never leaves grants unclamped.
-func (c *testFixtureGrantClamp) clamp(ctx context.Context, principals []store.PrincipalRef, bindings []*store.RoleBinding) ([]*store.RoleBinding, error) {
-	return c.clampWith(ctx, principals, bindings, c.defaultKindResolver)
-}
-
 func (c *testFixtureGrantClamp) clampWith(ctx context.Context, principals []store.PrincipalRef, bindings []*store.RoleBinding, kindOf kindResolver) ([]*store.RoleBinding, error) {
 	var systemRoleIDs []string
 	for _, b := range bindings {

@@ -719,14 +719,6 @@ func runSettingsMigration() error {
 			}
 		}
 
-		if r.StateMigrated {
-			if configMigrateDryRun {
-				fmt.Println("  Would migrate hub.lastSyncedAt to state.yaml")
-			} else {
-				fmt.Println("  Migrated hub.lastSyncedAt to state.yaml")
-			}
-		}
-
 		if len(r.Warnings) > 0 {
 			fmt.Println("  Deprecation warnings:")
 			for _, w := range r.Warnings {

@@ -4081,9 +4081,66 @@ func TestSweepStaleReincarnations_RestoresPreviousEnvIntoAgentRow(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, store.ReincarnationStateFailed, after.ReincarnationState)
 	require.NotNil(t, after.AppliedConfig)
-	assert.Equal(t, previous.AppliedConfig, after.AppliedConfig,
+	assertAppliedConfigEqualRedacted(t, previous.AppliedConfig, after.AppliedConfig,
 		"rollback must restore the previous applied config exactly, env maps included")
 	testutil.AssertEnvMapEqual(t, map[string]string{"EXPLICIT_VAR": "explicit-value"}, after.AppliedConfig.Env)
+}
+
+func assertAppliedConfigEqualRedacted(t *testing.T, want, got *store.AgentAppliedConfig, msgAndArgs ...any) {
+	t.Helper()
+	if want == nil || got == nil {
+		assert.Equal(t, want == nil, got == nil, msgAndArgs...)
+		return
+	}
+	testutil.AssertEnvMapEqual(t, want.Env, got.Env, msgAndArgs...)
+
+	stripInline := func(c *api.ScionConfig) *api.ScionConfig {
+		if c == nil {
+			return nil
+		}
+		cp := *c
+		cp.Env = nil
+		if c.Telemetry != nil {
+			tel := *c.Telemetry
+			if c.Telemetry.Cloud != nil {
+				cloud := *c.Telemetry.Cloud
+				cloud.Headers = nil
+				tel.Cloud = &cloud
+			}
+			cp.Telemetry = &tel
+		}
+		return &cp
+	}
+	compareInline := func(w, g *api.ScionConfig) {
+		if w == nil || g == nil {
+			assert.Equal(t, w == nil, g == nil, msgAndArgs...)
+			return
+		}
+		testutil.AssertEnvMapEqual(t, w.Env, g.Env, msgAndArgs...)
+		if w.Telemetry != nil && w.Telemetry.Cloud != nil && g.Telemetry != nil && g.Telemetry.Cloud != nil {
+			testutil.AssertEnvMapEqual(t, w.Telemetry.Cloud.Headers, g.Telemetry.Cloud.Headers, msgAndArgs...)
+		}
+	}
+
+	compareInline(want.InlineConfig, got.InlineConfig)
+	if want.CreateInputs != nil && got.CreateInputs != nil {
+		compareInline(want.CreateInputs.InlineConfig, got.CreateInputs.InlineConfig)
+	}
+
+	wCopy, gCopy := *want, *got
+	wCopy.Env, gCopy.Env = nil, nil
+	wCopy.InlineConfig, gCopy.InlineConfig = stripInline(want.InlineConfig), stripInline(got.InlineConfig)
+	if want.CreateInputs != nil {
+		ci := *want.CreateInputs
+		ci.InlineConfig = stripInline(want.CreateInputs.InlineConfig)
+		wCopy.CreateInputs = &ci
+	}
+	if got.CreateInputs != nil {
+		ci := *got.CreateInputs
+		ci.InlineConfig = stripInline(got.CreateInputs.InlineConfig)
+		gCopy.CreateInputs = &ci
+	}
+	assert.Equal(t, &wCopy, &gCopy, msgAndArgs...)
 }
 
 // TestSweepStaleReincarnations_IgnoresTerminalRecords is the companion test:

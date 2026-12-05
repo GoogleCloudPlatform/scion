@@ -295,7 +295,10 @@ func TestCloneInlineConfig_DeepClonesEveryReferenceField(t *testing.T) {
 
 	cloned := cloneInlineConfig(src)
 	require.NotNil(t, cloned)
-	assert.Equal(t, src, cloned, "cloned ScionConfig must equal source by value")
+	testutil.AssertEnvMapEqual(t, src.Env, cloned.Env, "cloned ScionConfig.Env must equal source")
+	srcNoEnv, clonedNoEnv := *src, *cloned
+	srcNoEnv.Env, clonedNoEnv.Env = nil, nil
+	assert.Equal(t, &srcNoEnv, &clonedNoEnv, "cloned ScionConfig must equal source by value")
 
 	assertNoSharedReferences(t, "ScionConfig", reflect.ValueOf(src), reflect.ValueOf(cloned))
 }

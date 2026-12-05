@@ -439,11 +439,10 @@ func TestWorkspaceApplyRejectsUnsafeWorkspacePath(t *testing.T) {
 	assertWorkspaceOpLogged(t, logs.String(), opResolveWorkspacePath, "agent_slug", "test-agent", "is not an allowed workspace path")
 }
 
-// TestGetAgentWorkspacePath_WorktreeFallbackAcceptsInBoundsPath is the
-// positive case for the worktree-pattern-guess branch: the guessed path is
-// always constructed as a fixed suffix under the project's parent directory,
-// so it must be accepted when nothing unusual is going on.
-func TestGetAgentWorkspacePath_WorktreeFallbackAcceptsInBoundsPath(t *testing.T) {
+// TestGetAgentWorkspacePath_IgnoresLegacyWorktreeDir verifies that the retired
+// sibling .scion_worktrees fallback is no longer consulted when the runtime
+// does not report a workspace path and WorktreeBase is unset.
+func TestGetAgentWorkspacePath_IgnoresLegacyWorktreeDir(t *testing.T) {
 	tmpDir := t.TempDir()
 	projectParent := tmpDir
 	projectName := filepath.Base(projectParent)
@@ -461,72 +460,17 @@ func TestGetAgentWorkspacePath_WorktreeFallbackAcceptsInBoundsPath(t *testing.T)
 	rt := &runtime.MockRuntime{
 		NameFunc: func() string { return "docker" },
 		GetWorkspacePathFunc: func(ctx context.Context, id string) (string, error) {
-			return "", nil // primary branch has nothing, forces the worktree fallback
-		},
-	}
-	srv := New(cfg, mgr, rt, config.RuntimeBuildRecord{})
-
-	got, err := srv.getAgentWorkspacePath(context.Background(), "test-agent")
-	if err != nil {
-		t.Fatalf("expected the in-bounds worktree fallback path to be accepted, got error: %v", err)
-	}
-	want, evalErr := filepath.EvalSymlinks(worktreePath)
-	if evalErr != nil {
-		t.Fatalf("EvalSymlinks(%q): %v", worktreePath, evalErr)
-	}
-	if got != want {
-		t.Errorf("getAgentWorkspacePath = %q, want %q", got, want)
-	}
-}
-
-// TestGetAgentWorkspacePath_WorktreeFallbackRejectsSymlinkOutsideParent covers
-// the worktree-pattern-guess branch's containment check: the guessed path is
-// nominally under the project's parent directory, but if ".scion_worktrees"
-// itself has been replaced with a symlink leading elsewhere, the resolved
-// path must be judged by where it actually leads, not by its nominal,
-// string-level location.
-func TestGetAgentWorkspacePath_WorktreeFallbackRejectsSymlinkOutsideParent(t *testing.T) {
-	tmpDir := t.TempDir()
-	projectParent := filepath.Join(tmpDir, "parent")
-	if err := os.MkdirAll(projectParent, 0755); err != nil {
-		t.Fatal(err)
-	}
-	projectName := filepath.Base(projectParent)
-	projectPath := filepath.Join(projectParent, "myproject")
-
-	outsideDir := filepath.Join(tmpDir, "outside")
-	outsideTarget := filepath.Join(outsideDir, projectName, "test-agent")
-	if err := os.MkdirAll(outsideTarget, 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	// Replace the ".scion_worktrees" path component with a symlink to
-	// somewhere outside projectParent.
-	if err := os.Symlink(outsideDir, filepath.Join(projectParent, ".scion_worktrees")); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg := DefaultServerConfig()
-	mgr := &mockAgentManager{agents: []api.AgentInfo{
-		{Name: "test-agent", ContainerID: "test-agent", ProjectPath: projectPath},
-	}}
-	rt := &runtime.MockRuntime{
-		NameFunc: func() string { return "docker" },
-		GetWorkspacePathFunc: func(ctx context.Context, id string) (string, error) {
-			return "", nil // primary branch has nothing, forces the worktree fallback
+			return "", nil
 		},
 	}
 	srv := New(cfg, mgr, rt, config.RuntimeBuildRecord{})
 
 	got, err := srv.getAgentWorkspacePath(context.Background(), "test-agent")
 	if err == nil {
-		t.Fatal("expected getAgentWorkspacePath to reject a worktree path that resolves outside the project parent via a symlink")
+		t.Fatalf("expected error when only legacy .scion_worktrees dir exists, got %q", got)
 	}
-	if !strings.Contains(err.Error(), "is outside the permitted workspace root") {
-		t.Errorf("expected the rejection to come from containment, got: %v", err)
-	}
-	if got != "" {
-		t.Errorf("expected no path to be returned on rejection (nothing synced from it), got: %q", got)
+	if !strings.Contains(err.Error(), "could not resolve workspace path") {
+		t.Errorf("unexpected error: %v", err)
 	}
 }
 

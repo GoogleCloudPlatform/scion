@@ -35,95 +35,33 @@ import (
 )
 
 var (
-	projectListLocal   bool
 	projectListRefresh bool
 )
 
 var projectListCmd = &cobra.Command{
 	Use:     "list",
 	Aliases: []string{"ls"},
-	Short:   "List projects across hubs, or the project directories on this machine",
-	Long: `List the projects on all registered hubs, each with its hub, together with
-the project directories on this machine.
+	Short:   "List projects across hubs",
+	Long: `List the projects on all registered hubs, each with its hub.
 
 The hub projects come from the known-project list in ~/.scion/context.yaml:
-projects selected with 'scion use', and the hub listings fetched with
---refresh. A project directory linked to one of them is shown in the same
-row, with its local path; a directory that is not linked to a hub shows
-hub '-'. Without --refresh the command makes no network calls.
+projects selected with 'scion use', linked local directories, and the hub
+listings fetched with --refresh. Without --refresh the command makes no
+network calls.
 
   --hub <hub>  only the projects on <hub> (a nickname or URL)
-  --refresh    fetch the project list of each logged-in hub (or of --hub) first
-  --local      list the project directories on this machine instead, with
-               their type, agent count and status
-
-Scripts that parse the output of 'scion project list' should use
-'scion project list --local', which keeps the format this command had
-before it listed projects across hubs, JSON included.
-
---local flags orphaned project directories (where the workspace no longer
-exists, or the recorded workspace is itself a scion .scion directory). Use
-'scion project prune' to clean them up.`,
+  --refresh    fetch the project list of each logged-in hub (or of --hub) first`,
 	RunE: runProjectList,
 }
 
 func init() {
-	projectListCmd.Flags().BoolVar(&projectListLocal, "local", false, "List the project directories on this machine")
 	projectListCmd.Flags().BoolVar(&projectListRefresh, "refresh", false, "Fetch the project list of each logged-in hub first")
 	projectCmd.AddCommand(projectListCmd)
 }
 
 func runProjectList(cmd *cobra.Command, args []string) error {
-	if projectListLocal {
-		if projectListRefresh {
-			return errors.New("--local cannot be combined with --refresh")
-		}
-		if hubFlagEndpoint() != "" {
-			return errors.New("--local cannot be combined with --hub")
-		}
-		return runProjectListLocal()
-	}
 	return runProjectListHubs(cmd)
 }
-
-// runProjectListLocal lists the project directories on this machine. Its
-// output, text and JSON, is pinned by a golden test: scripts parse it.
-func runProjectListLocal() error {
-	projects, err := config.DiscoverProjects()
-	if err != nil {
-		return fmt.Errorf("failed to discover projects: %w", err)
-	}
-
-	if isJSONOutput() {
-		if projects == nil {
-			projects = []config.ProjectInfo{}
-		}
-		return outputJSON(projects)
-	}
-
-	if len(projects) == 0 {
-		fmt.Println("No projects found. Run 'scion init' to create one.")
-		return nil
-	}
-
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "NAME\tTYPE\tAGENTS\tSTATUS\tWORKSPACE")
-	for _, g := range projects {
-		workspace := g.WorkspacePath
-		if workspace == "" {
-			workspace = "-"
-		}
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\n",
-			g.Name, g.Type, g.AgentCount, g.Status, workspace)
-	}
-	_ = w.Flush()
-
-	return nil
-}
-
-// projectListSourceDirectory is the source of a row that comes only from a
-// project directory on this machine.
-const projectListSourceDirectory = "directory"
 
 // projectListRow is one row of the list across hubs.
 type projectListRow struct {
@@ -170,22 +108,15 @@ type projectListRowJSON struct {
 	Source    string              `json:"source"`
 }
 
-// buildProjectListRows merges the known-project list with the project
-// directories on this machine. The key is the normalised hub endpoint and
-// the hub project ID: a directory linked to a known project adds its local
-// path to that row. A directory whose endpoint matches no row joins the row
-// of a project ID known on exactly one hub. A linked directory whose hub
-// project is not known gets a row of its own, and so does a directory not
-// linked to a hub (with no hub). Known entries on a hub that has no hub
+// buildProjectListRows builds the project list rows from the known-project
+// list in ~/.scion/context.yaml. Known entries on a hub that has no hub
 // entry are left out.
-func buildProjectListRows(c *config.CLIContext, dirs []config.ProjectInfo) []projectListRow {
+func buildProjectListRows(c *config.CLIContext) []projectListRow {
 	var rows []projectListRow
 	index := map[[2]string]int{}
-	byID := map[string][]int{}
 	add := func(r projectListRow) {
 		if r.ID != "" {
 			index[[2]string{config.NormalizeEndpoint(r.Endpoint), r.ID}] = len(rows)
-			byID[r.ID] = append(byID[r.ID], len(rows))
 		}
 		rows = append(rows, r)
 	}
@@ -218,45 +149,7 @@ func buildProjectListRows(c *config.CLIContext, dirs []config.ProjectInfo) []pro
 			Source:    kp.Source,
 		})
 	}
-
-	for _, d := range dirs {
-		local := projectListLocalPath(d)
-		if d.HubProjectID != "" {
-			i := -1
-			if j, ok := index[[2]string{d.HubEndpoint, d.HubProjectID}]; ok && d.HubEndpoint != "" {
-				i = j
-			} else if l := byID[d.HubProjectID]; len(l) == 1 {
-				// No endpoint in its settings, or one that names no known
-				// row (SCION_HUB_ENDPOINT overrides the settings endpoint
-				// in this shell): a project ID known on exactly one hub is
-				// that project.
-				i = l[0]
-			}
-			if i >= 0 {
-				if rows[i].LocalPath == "" {
-					rows[i].LocalPath = local
-				}
-				continue
-			}
-			name, _ := c.HubByEndpoint(d.HubEndpoint)
-			add(projectListRow{
-				HubName: name, Endpoint: d.HubEndpoint, ID: d.HubProjectID,
-				Slug: d.Name, Name: d.Name, LocalPath: local, Source: projectListSourceDirectory,
-			})
-			continue
-		}
-		add(projectListRow{Slug: d.Name, Name: d.Name, LocalPath: local, Source: projectListSourceDirectory})
-	}
 	return rows
-}
-
-// projectListLocalPath is the local path of a project directory: its
-// workspace, or the global directory for the global project.
-func projectListLocalPath(d config.ProjectInfo) string {
-	if d.Type == config.ProjectTypeGlobal {
-		return d.ConfigPath
-	}
-	return d.WorkspacePath
 }
 
 // sortProjectListRows orders rows by last use, most recent first, then
@@ -329,11 +222,7 @@ func runProjectListHubs(cmd *cobra.Command) error {
 		c = refreshed
 	}
 
-	dirs, err := config.DiscoverProjects()
-	if err != nil {
-		return fmt.Errorf("failed to discover projects: %w", err)
-	}
-	rows := buildProjectListRows(c, dirs)
+	rows := buildProjectListRows(c)
 	if filter != "" {
 		key := config.NormalizeEndpoint(filter)
 		kept := rows[:0]

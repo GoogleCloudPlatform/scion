@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -627,6 +628,96 @@ func TestMintGCPServiceAccount_IAMGrantFailure_CleanupFailsToo(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, 0, count)
+}
+
+// TestMintGCPServiceAccount_StoreWriteFailure_CleanupAttempted verifies that
+// when CreateGCPServiceAccount fails after the cloud SA has been created,
+// mintGCPServiceAccount makes a best-effort DeleteServiceAccount call and
+// preserves the original store error (even if the cleanup delete also fails).
+func TestMintGCPServiceAccount_StoreWriteFailure_CleanupAttempted(t *testing.T) {
+	tests := []struct {
+		name           string
+		storeErr       error
+		deleteErr      error
+		wantStatus     int
+		wantCode       string
+		wantMsgContain string
+	}{
+		{
+			name:       "generic store error cleans up SA",
+			storeErr:   errors.New("simulated store write failure"),
+			wantStatus: http.StatusInternalServerError,
+			wantCode:   ErrCodeInternalError,
+		},
+		{
+			name:       "cleanup failure preserves generic store error",
+			storeErr:   errors.New("simulated store write failure"),
+			deleteErr:  errors.New("simulated GCP delete failure"),
+			wantStatus: http.StatusInternalServerError,
+			wantCode:   ErrCodeInternalError,
+		},
+		{
+			name:           "already exists error preserved even when cleanup fails",
+			storeErr:       store.ErrAlreadyExists,
+			deleteErr:      errors.New("simulated GCP delete failure"),
+			wantStatus:     http.StatusConflict,
+			wantCode:       ErrCodeConflict,
+			wantMsgContain: "already exists",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+				return &hubstorefakes.HookStore{
+					Store: inner,
+					Fault: f,
+					OnCreateGCPServiceAccount: func(_ context.Context, _ *store.GCPServiceAccount) error {
+						return tc.storeErr
+					},
+				}
+			})
+			mock := &mockGCPServiceAccountAdmin{deleteErr: tc.deleteErr}
+			srv.SetGCPServiceAccountAdmin(mock)
+			srv.SetGCPProjectID("test-hub-project")
+			srv.SetGCPTokenGenerator(&mockGCPTokenGenerator{email: "hub-sa@test-hub-project.iam.gserviceaccount.com"})
+
+			projectID := createTestProjectForSA(t, srv, nil)
+			fault.Arm()
+
+			rec := doRequest(t, srv, http.MethodPost,
+				fmt.Sprintf("/api/v1/projects/%s/gcp-service-accounts/mint", projectID),
+				map[string]string{})
+
+			require.Equal(t, tc.wantStatus, rec.Code, "body: %s", rec.Body.String())
+
+			var errResp ErrorResponse
+			require.NoError(t, json.NewDecoder(rec.Body).Decode(&errResp))
+			assert.Equal(t, tc.wantCode, errResp.Error.Code)
+			if tc.wantMsgContain != "" {
+				assert.Contains(t, errResp.Error.Message, tc.wantMsgContain)
+			}
+			if tc.deleteErr != nil {
+				assert.NotContains(t, errResp.Error.Message, tc.deleteErr.Error(),
+					"cleanup error must not mask the original store error")
+			}
+
+			// The cloud SA was created and best-effort cleanup was invoked with its email.
+			require.Len(t, mock.createdSAs, 1, "SA should have been created in GCP")
+			require.Len(t, mock.deletedSAs, 1, "best-effort DeleteServiceAccount should have been invoked")
+			assert.Equal(t, mock.lastEmail, mock.deletedSAs[0])
+
+			// No SA record should have been stored in the hub store.
+			managed := true
+			count, err := s.CountGCPServiceAccounts(context.Background(), store.GCPServiceAccountFilter{
+				Scope:   store.ScopeProject,
+				ScopeID: projectID,
+				Managed: &managed,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, 0, count)
+		})
+	}
 }
 
 // TestMintGCPServiceAccount_Success_StillWorks is a regression test ensuring

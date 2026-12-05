@@ -158,8 +158,8 @@ A thread already in another group of the project moves to this one.
 ` + threadGroupRefHelp + `
 
 Conversation references:
-  conv:<uuid>     Direct conversation ID (full 36-character UUID)
-  <uuid>          Bare 36-character conversation ID
+  conv:<uuid>     Direct conversation ID (full 36-character UUID or unique prefix of at least 8 hex characters)
+  <uuid>          Bare conversation ID (full 36-character UUID or unique prefix of at least 8 hex characters)
   #<thread-name>  Named thread conversation
 
 Examples:
@@ -177,8 +177,8 @@ var conversationGroupRemoveCmd = &cobra.Command{
 ` + threadGroupRefHelp + `
 
 Conversation references:
-  conv:<uuid>     Direct conversation ID (full 36-character UUID)
-  <uuid>          Bare 36-character conversation ID
+  conv:<uuid>     Direct conversation ID (full 36-character UUID or unique prefix of at least 8 hex characters)
+  <uuid>          Bare conversation ID (full 36-character UUID or unique prefix of at least 8 hex characters)
   #<thread-name>  Named thread conversation
 
 Examples:

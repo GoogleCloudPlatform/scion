@@ -1576,13 +1576,6 @@ func startAgentViaHubWithSecrets(cmd *cobra.Command, hubCtx *HubContext, agentNa
 		}
 	}
 
-	// Advance watermark to the hub-assigned creation time so this agent
-	// won't trigger a sync warning on the next 'scion ls'.
-	if resp.Agent != nil && !resp.Agent.Created.IsZero() {
-		hubsync.UpdateLastSyncedAt(hubCtx.ProjectPath, resp.Agent.Created)
-		hubsync.AddSyncedAgent(hubCtx.ProjectPath, agentName)
-	}
-
 	// Print info line when broker was auto-resolved (not explicitly specified)
 	if !isJSONOutput() {
 		printAutoResolvedBroker(ctx, hubCtx, runtimeBrokerID, req.RuntimeBrokerID, resp)

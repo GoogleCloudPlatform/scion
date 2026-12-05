@@ -5,9 +5,12 @@ Copyright 2026 The Scion Authors.
 package log
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -16,13 +19,14 @@ import (
 // having tzdata installed.
 var tokyo = time.FixedZone("JST", 9*60*60)
 
-// withLocal sets time.Local for the duration of a test, standing in for an
-// agent container started with TZ=Asia/Tokyo.
-func withLocal(t *testing.T, loc *time.Location) {
+// setNowForTest replaces the logger's clock for the duration of a test,
+// standing in for an agent container started with TZ=Asia/Tokyo without
+// mutating process-global time.Local (which races with concurrent time.Now
+// callers under -race).
+func setNowForTest(t *testing.T, fn func() time.Time) {
 	t.Helper()
-	orig := time.Local
-	time.Local = loc
-	t.Cleanup(func() { time.Local = orig })
+	prev := nowFunc.Swap(&fn)
+	t.Cleanup(func() { nowFunc.Store(prev) })
 }
 
 func TestTimestamp_IsUTCRFC3339Nano(t *testing.T) {
@@ -35,10 +39,10 @@ func TestTimestamp_IsUTCRFC3339Nano(t *testing.T) {
 }
 
 // TestWrite_AgentLogLineIsUTC writes a line through the public logger with
-// the process zone set to Tokyo and checks that agent.log carries a UTC
-// RFC 3339 timestamp for the same instant.
+// the logger clock returning Tokyo local time and checks that agent.log
+// carries a UTC RFC 3339 timestamp for the same instant.
 func TestWrite_AgentLogLineIsUTC(t *testing.T) {
-	withLocal(t, tokyo)
+	setNowForTest(t, func() time.Time { return time.Now().In(tokyo) })
 	path := filepath.Join(t.TempDir(), "agent.log")
 	defer setLogPathForTest(t, path)()
 	origQuiet := quiet.Load()
@@ -71,4 +75,53 @@ func TestWrite_AgentLogLineIsUTC(t *testing.T) {
 	if parsed.Before(before) || parsed.After(after) {
 		t.Errorf("agent.log timestamp %v is outside the write window [%v, %v]", parsed, before.UTC(), after.UTC())
 	}
+}
+
+// TestWrite_AgentLogLineIsUTC_NoRaceWithConcurrentTimeNow guards against
+// mutating process-global time.Local in timestamp tests, which races under
+// -race with any background goroutine calling time.Now().
+func TestWrite_AgentLogLineIsUTC_NoRaceWithConcurrentTimeNow(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(1)
+	started := make(chan struct{})
+	go func() {
+		defer wg.Done()
+		close(started)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			default:
+				_ = time.Now()
+				runtime.Gosched()
+			}
+		}
+	}()
+	<-started
+
+	// Run setup, Info, and t.Cleanup inside a subtest while the background
+	// goroutine is actively calling time.Now().
+	t.Run("inject non-UTC clock and restore", func(t *testing.T) {
+		setNowForTest(t, func() time.Time { return time.Now().In(tokyo) })
+		path := filepath.Join(t.TempDir(), "agent.log")
+		defer setLogPathForTest(t, path)()
+		origQuiet := quiet.Load()
+		SetQuiet(true)
+		defer SetQuiet(origQuiet)
+
+		Info("concurrent %s", "check")
+
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read agent.log: %v", err)
+		}
+		ts, _, ok := strings.Cut(strings.TrimSuffix(string(data), "\n"), " ")
+		if !ok || !strings.HasSuffix(ts, "Z") {
+			t.Fatalf("agent.log timestamp %q is not UTC", ts)
+		}
+	})
+
+	cancel()
+	wg.Wait()
 }

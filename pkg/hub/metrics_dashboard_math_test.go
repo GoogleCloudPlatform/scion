@@ -15,10 +15,15 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
+	"regexp"
 	"testing"
 	"time"
+	_ "time/tzdata"
 
 	"cloud.google.com/go/monitoring/apiv3/v2/monitoringpb"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
@@ -188,10 +193,29 @@ func TestQueryDailyTimeSeriesBucketsByEndDay(t *testing.T) {
 // Sessions), queryGroupedTimeSeries (API calls and tokens by model/harness)
 // and queryDailyUniqueCount (Active Agents per Day). 23:30Z on 10 March is
 // 08:30 on 11 March in Tokyo; it must still land in the 2026-03-10 bucket.
+//
+// It re-execs itself in a child process with TZ=Asia/Tokyo (+09:00, no DST)
+// rather than mutating process-global time.Local, which races with background
+// goroutines in the shared pkg/hub test binary under -race.
 func TestDailyBucketsAreUTCDays(t *testing.T) {
-	origLocal := time.Local
-	time.Local = time.FixedZone("JST", 9*60*60)
-	defer func() { time.Local = origLocal }()
+	if os.Getenv("SCION_TZ_CHILD") == "" {
+		pattern := "^" + regexp.QuoteMeta(t.Name()) + "$"
+		cmd := exec.Command(os.Args[0], "-test.run="+pattern, "-test.v", "-test.count=1")
+		cmd.Env = append(os.Environ(), "SCION_TZ_CHILD=1", "TZ=Asia/Tokyo")
+		out, err := cmd.CombinedOutput()
+		switch {
+		case err != nil:
+			t.Fatalf("child process (TZ=Asia/Tokyo) failed: %v\n%s", err, out)
+		case bytes.Contains(out, []byte("--- SKIP: "+t.Name())):
+			t.Skip("child process skipped:\n" + string(out))
+		case !bytes.Contains(out, []byte("--- PASS: "+t.Name())):
+			t.Fatalf("child process did not report running %s (pattern %q):\n%s", t.Name(), pattern, out)
+		}
+		return
+	}
+	if _, off := time.Now().Zone(); off != 9*60*60 {
+		t.Fatalf("expected TZ=Asia/Tokyo (+09:00) in child process, got time.Local=%q offset=%ds", time.Local, off)
+	}
 
 	end := time.Date(2026, 3, 10, 23, 30, 0, 0, time.UTC)
 	epoch := end.Add(-time.Hour)

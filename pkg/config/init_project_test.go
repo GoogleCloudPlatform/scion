@@ -176,30 +176,6 @@ func TestInitProject_NonGitCreatesMarkerAndExternalDir(t *testing.T) {
 	}
 }
 
-func TestInitProject_NonGitRejectsOldStyleDir(t *testing.T) {
-	tmpHome := t.TempDir()
-	t.Setenv("HOME", tmpHome)
-
-	mockRuntimeDetection(t, "docker")
-
-	// Create a non-git project with old-style .scion directory
-	projectDir := t.TempDir()
-	scionDir := filepath.Join(projectDir, ".scion")
-	_ = os.MkdirAll(scionDir, 0755)
-
-	origWd, _ := os.Getwd()
-	defer func() { _ = os.Chdir(origWd) }()
-	_ = os.Chdir(projectDir)
-
-	err := InitProject(scionDir, GetMockHarnesses())
-	if err == nil {
-		t.Fatal("expected error for old-style non-git project, got nil")
-	}
-	if !containsSubstring(err.Error(), "outdated") {
-		t.Errorf("expected error about outdated format, got: %v", err)
-	}
-}
-
 func TestInitProject_NonGitIdempotent(t *testing.T) {
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)

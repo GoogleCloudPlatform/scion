@@ -566,7 +566,7 @@ func TestHarnessConfigEnv_ReservedLifecycleKeysIgnored(t *testing.T) {
 			t.Errorf("opts.Env retained SCION_HOOKS_DIR: %s", testutil.FormatEnvMap(opts.Env))
 		}
 		if _, ok := overlay["SCION_HOOKS_DIR"]; ok {
-			t.Errorf("auth overlay retained SCION_HOOKS_DIR: %v", overlay)
+			t.Errorf("auth overlay retained SCION_HOOKS_DIR: %s", testutil.FormatEnvMap(overlay))
 		}
 		if opts.Env["KEEP_ME"] != "1" {
 			t.Errorf("KEEP_ME = %q, want 1", opts.Env["KEEP_ME"])

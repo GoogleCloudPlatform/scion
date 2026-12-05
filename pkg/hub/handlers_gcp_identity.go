@@ -1164,6 +1164,12 @@ func (s *Server) mintGCPServiceAccount(w http.ResponseWriter, r *http.Request, p
 	}
 
 	if err := s.store.CreateGCPServiceAccount(r.Context(), sa); err != nil {
+		slog.Error("GCP SA mint: failed to store minted service account, attempting cleanup",
+			"project_id", projectID, "sa_email", saEmail, "error", err)
+		if delErr := s.gcpIAMAdmin.DeleteServiceAccount(r.Context(), saEmail); delErr != nil {
+			slog.Error("GCP SA mint: best-effort cleanup of orphaned SA failed after store write error",
+				"project_id", projectID, "sa_email", saEmail, "error", delErr)
+		}
 		if errors.Is(err, store.ErrAlreadyExists) {
 			writeError(w, http.StatusConflict, ErrCodeConflict,
 				"a service account with this email already exists for this project", nil)

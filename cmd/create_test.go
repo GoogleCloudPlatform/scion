@@ -363,7 +363,7 @@ func TestCreateHub_NonCheckoutProjectSkipsWatermarkAndAgentDir(t *testing.T) {
 		assert.NotContains(t, stderr, "Agent directory:", "non-checkout hub-slug create must not print Agent directory")
 	})
 
-	t.Run("local checkout still writes watermark and prints Agent directory", func(t *testing.T) {
+	t.Run("local checkout prints Agent directory without writing state.yaml", func(t *testing.T) {
 		resetHubStartGlobals(t)
 		srv := newTestHub(t)
 
@@ -393,7 +393,7 @@ func TestCreateHub_NonCheckoutProjectSkipsWatermarkAndAgentDir(t *testing.T) {
 		require.NoError(t, runErr)
 
 		_, stateErr := os.Stat(filepath.Join(localProjectDir, "state.yaml"))
-		assert.NoError(t, stateErr, "local checkout must write state.yaml watermark")
+		assert.True(t, os.IsNotExist(stateErr), "state.yaml must not be written")
 		assert.Contains(t, stderr, "Agent directory: "+filepath.Join(localProjectDir, "agents", agentName))
 	})
 }

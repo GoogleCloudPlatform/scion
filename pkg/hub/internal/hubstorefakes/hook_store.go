@@ -51,6 +51,7 @@ type HookStore struct {
 	OnCreateDecisionPrompt                             func(ctx context.Context, in *store.DecisionPromptInput) (*store.DecisionPromptResult, error)
 	OnCreateEnvVar                                     func(ctx context.Context, envVar *store.EnvVar) error
 	OnCreateFederatedUser                              func(ctx context.Context, user *store.User) error
+	OnCreateGCPServiceAccount                          func(ctx context.Context, sa *store.GCPServiceAccount) error
 	OnCreateHarnessConfig                              func(ctx context.Context, hc *store.HarnessConfig) error
 	OnUpdateHarnessConfigContent                       func(ctx context.Context, hc *store.HarnessConfig, expected store.HarnessConfigContentPrecondition) error
 	OnCreateJiraServiceAccount                         func(ctx context.Context, sa *store.JiraServiceAccount) error
@@ -110,6 +111,7 @@ type HookStore struct {
 	OnGetNotificationSubscriptions                     func(ctx context.Context, agentID string) ([]store.NotificationSubscription, error)
 	OnGetNotificationSubscriptionsByProjectScope       func(ctx context.Context, projectID string) ([]store.NotificationSubscription, error)
 	OnGetProject                                       func(ctx context.Context, id string) (*store.Project, error)
+	OnGetProjectBySlug                                 func(ctx context.Context, slug string) (*store.Project, error)
 	OnGetProjectGitSSHKey                              func(ctx context.Context, projectID string) (*store.ProjectGitSSHKey, error)
 	OnGetRoleDefinition                                func(ctx context.Context, id string) (*store.RoleDefinition, error)
 	OnGetRoleDefinitionByName                          func(ctx context.Context, name, scopeType string) (*store.RoleDefinition, error)
@@ -505,6 +507,13 @@ func (h *HookStore) GetEnvVar(ctx context.Context, key, scope, scopeID string) (
 	return h.Store.GetEnvVar(ctx, key, scope, scopeID)
 }
 
+func (h *HookStore) CreateGCPServiceAccount(ctx context.Context, sa *store.GCPServiceAccount) error {
+	if h.OnCreateGCPServiceAccount != nil && h.Fault.Active() {
+		return h.OnCreateGCPServiceAccount(ctx, sa)
+	}
+	return h.Store.CreateGCPServiceAccount(ctx, sa)
+}
+
 func (h *HookStore) GetGCPServiceAccount(ctx context.Context, id string) (*store.GCPServiceAccount, error) {
 	if h.OnGetGCPServiceAccount != nil && h.Fault.Active() {
 		return h.OnGetGCPServiceAccount(ctx, id)
@@ -573,6 +582,13 @@ func (h *HookStore) GetProject(ctx context.Context, id string) (*store.Project, 
 		return h.OnGetProject(ctx, id)
 	}
 	return h.Store.GetProject(ctx, id)
+}
+
+func (h *HookStore) GetProjectBySlug(ctx context.Context, slug string) (*store.Project, error) {
+	if h.OnGetProjectBySlug != nil && h.Fault.Active() {
+		return h.OnGetProjectBySlug(ctx, slug)
+	}
+	return h.Store.GetProjectBySlug(ctx, slug)
 }
 
 func (h *HookStore) GetProjectGitSSHKey(ctx context.Context, projectID string) (*store.ProjectGitSSHKey, error) {

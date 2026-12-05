@@ -584,29 +584,46 @@ func TestFetchFile(t *testing.T) {
 }
 
 func TestFetchFolder(t *testing.T) {
-	fake := bitbucketfake.New()
-	defer fake.Close()
-
 	const tok = "bb-access-token-fake-123"
-	repo := bitbucketfake.NewRepo("myws", "myrepo")
-	repo.Private = true
-	repo.AcceptedTokens = []string{tok}
-	repo.DefaultBranch = "main"
-	c := repo.AddCommit(testSHA1, map[string][]byte{
-		"templates/foo/scion-agent.yaml": []byte("name: foo\n"),
-		"templates/foo/run.sh":           []byte("#!/bin/sh\necho ok\n"),
-		"README.md":                      []byte("root readme"),
-	})
-	fe := c.Files["templates/foo/run.sh"]
-	fe.Attributes = []string{"executable"}
-	c.Files["templates/foo/run.sh"] = fe
-	repo.Branches["main"] = testSHA1
-	repo.Branches["release/v2"] = testSHA1
-	fake.AddRepo(repo)
-
-	client := newTestClient(fake)
 	ctx := context.Background()
 	cred := scmfetch.Credential{Token: tok, Kind: scmfetch.CredSecret}
+
+	newFixture := func(t *testing.T) (*bitbucketfake.Server, *bitbucketfetch.Client) {
+		t.Helper()
+		fake := bitbucketfake.New()
+		t.Cleanup(fake.Close)
+
+		repo := bitbucketfake.NewRepo("myws", "myrepo")
+		repo.Private = true
+		repo.AcceptedTokens = []string{tok}
+		repo.DefaultBranch = "main"
+		c := repo.AddCommit(testSHA1, map[string][]byte{
+			"templates/foo/scion-agent.yaml": []byte("name: foo\n"),
+			"templates/foo/run.sh":           []byte("#!/bin/sh\necho ok\n"),
+			"README.md":                      []byte("root readme"),
+		})
+		fe := c.Files["templates/foo/run.sh"]
+		fe.Attributes = []string{"executable"}
+		c.Files["templates/foo/run.sh"] = fe
+		repo.Branches["main"] = testSHA1
+		repo.Branches["release/v2"] = testSHA1
+		fake.AddRepo(repo)
+
+		return fake, newTestClient(fake)
+	}
+
+	addPublicRepo := func(fake *bitbucketfake.Server) {
+		pubRepo := bitbucketfake.NewRepo("pubws", "pubrepo")
+		pubRepo.Private = false
+		pubRepo.DefaultBranch = "main"
+		pubRepo.AddCommit(testSHA1, map[string][]byte{
+			"templates/foo/scion-agent.yaml": []byte("name: foo\n"),
+			"templates/foo/run.sh":           []byte("#!/bin/sh\necho ok\n"),
+			"README.md":                      []byte("root readme"),
+		})
+		pubRepo.Branches["main"] = testSHA1
+		fake.AddRepo(pubRepo)
+	}
 
 	tarballLim := func() scmfetch.Limits {
 		l := scmfetch.ImportHostedLimits()
@@ -615,7 +632,7 @@ func TestFetchFolder(t *testing.T) {
 	}
 
 	t.Run("small folder uses raw strategy on api.bitbucket.org with zero /get/ requests", func(t *testing.T) {
-		fake.ResetRequests()
+		fake, client := newFixture(t)
 		// Fail the test if /get/ is ever requested for a small folder (even if
 		// the whole-repo tarball would exceed MaxDownload).
 		fake.SetOverride(func(host string, w http.ResponseWriter, r *http.Request) bool {
@@ -666,6 +683,7 @@ func TestFetchFolder(t *testing.T) {
 	})
 
 	t.Run("raw strategy cleans dst when raw file length mismatches listing", func(t *testing.T) {
+		fake, client := newFixture(t)
 		mismatchRepo := bitbucketfake.NewRepo("myws", "rawmismatch")
 		mc := mismatchRepo.AddCommit(testSHA2, map[string][]byte{
 			"tmpl/ok.txt":  []byte("ok"),
@@ -701,7 +719,7 @@ func TestFetchFolder(t *testing.T) {
 	})
 
 	t.Run("large private folder with token uses raw strategy and never hits /get/", func(t *testing.T) {
-		fake.ResetRequests()
+		fake, client := newFixture(t)
 		fake.SetOverride(func(host string, w http.ResponseWriter, r *http.Request) bool {
 			if host == "bitbucket.org" {
 				t.Errorf("credentialed FetchFolder must never contact bitbucket.org: %s", r.URL.Path)
@@ -754,7 +772,7 @@ func TestFetchFolder(t *testing.T) {
 	})
 
 	t.Run("over-limit private folder with token fails with KindTooLarge without hitting /get/", func(t *testing.T) {
-		fake.ResetRequests()
+		fake, client := newFixture(t)
 		dir := t.TempDir()
 		root, _ := os.OpenRoot(dir)
 		defer func() { _ = root.Close() }()
@@ -775,18 +793,9 @@ func TestFetchFolder(t *testing.T) {
 	})
 
 	t.Run("large public folder anonymously uses tarball strategy", func(t *testing.T) {
-		pubRepo := bitbucketfake.NewRepo("pubws", "pubrepo")
-		pubRepo.Private = false
-		pubRepo.DefaultBranch = "main"
-		pubRepo.AddCommit(testSHA1, map[string][]byte{
-			"templates/foo/scion-agent.yaml": []byte("name: foo\n"),
-			"templates/foo/run.sh":           []byte("#!/bin/sh\necho ok\n"),
-			"README.md":                      []byte("root readme"),
-		})
-		pubRepo.Branches["main"] = testSHA1
-		fake.AddRepo(pubRepo)
+		fake, client := newFixture(t)
+		addPublicRepo(fake)
 
-		fake.ResetRequests()
 		dir := t.TempDir()
 		root, err := os.OpenRoot(dir)
 		if err != nil {
@@ -830,6 +839,7 @@ func TestFetchFolder(t *testing.T) {
 	})
 
 	t.Run("bitbucketfake rejects any Authorization on /get/ with 403", func(t *testing.T) {
+		fake, _ := newFixture(t)
 		resp, err := fake.Doer().Open(ctx, scmfetch.Request{
 			URL:           "https://bitbucket.org/myws/myrepo/get/" + testSHA1 + ".tar.gz",
 			Authorization: "Bearer " + tok,
@@ -846,6 +856,7 @@ func TestFetchFolder(t *testing.T) {
 	})
 
 	t.Run("tarball top-dir missing SHA prefix fails with KindUpstream and cleans dst", func(t *testing.T) {
+		fake, client := newFixture(t)
 		badRepo := bitbucketfake.NewRepo("myws", "badtop")
 		bc := badRepo.AddCommit(testSHA2, map[string][]byte{"a.txt": []byte("data")})
 		bc.OverrideTopDir = "myws-badtop-deadbeef0000"
@@ -872,6 +883,7 @@ func TestFetchFolder(t *testing.T) {
 	})
 
 	t.Run("tarball PAX commit SHA mismatch fails with KindUpstream and cleans written files", func(t *testing.T) {
+		fake, client := newFixture(t)
 		paxRepo := bitbucketfake.NewRepo("myws", "badpax")
 		pc := paxRepo.AddCommit(testSHA2, map[string][]byte{"a.txt": []byte("data")})
 		wrongPAX := testSHA3
@@ -899,6 +911,7 @@ func TestFetchFolder(t *testing.T) {
 	})
 
 	t.Run("tarball file size mismatch against listing fails with KindUpstream and cleans written files", func(t *testing.T) {
+		fake, client := newFixture(t)
 		szRepo := bitbucketfake.NewRepo("myws", "badsz")
 		sc := szRepo.AddCommit(testSHA2, map[string][]byte{"a.txt": []byte("hello")})
 		fe := sc.Files["a.txt"]
@@ -927,6 +940,7 @@ func TestFetchFolder(t *testing.T) {
 	})
 
 	t.Run("device entry inside subpath fails with KindUnsupportedContent", func(t *testing.T) {
+		fake, client := newFixture(t)
 		devRepo := bitbucketfake.NewRepo("myws", "devrepo")
 		dc := devRepo.AddCommit(testSHA2, map[string][]byte{"sub/a.txt": []byte("ok")})
 		dc.ExtraArchiveEntries = []bitbucketfake.ArchiveEntry{
@@ -948,6 +962,8 @@ func TestFetchFolder(t *testing.T) {
 	})
 
 	t.Run("HTML sign-in page on archive with octet-stream Content-Type caught by body peek", func(t *testing.T) {
+		fake, client := newFixture(t)
+		addPublicRepo(fake)
 		fake.SetOverride(func(host string, w http.ResponseWriter, r *http.Request) bool {
 			if host == "bitbucket.org" && strings.Contains(r.URL.Path, "/get/") {
 				w.Header().Set("Content-Type", "application/octet-stream")

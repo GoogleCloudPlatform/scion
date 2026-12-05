@@ -15,7 +15,6 @@
 package hubsync
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,9 +28,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
-	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
 
 // flipHub is a fake hub for the hub-always contract. Projects start
@@ -156,7 +153,7 @@ func TestEnsureHubReady_NoEndpoint(t *testing.T) {
 	}{
 		{name: "fresh project", settings: "project_id: p1\n", want: plain},
 		{name: "stale hub.enabled=true does not need an endpoint any less", settings: "project_id: p1\nhub:\n  enabled: true\n", want: plain},
-		{name: "local-mode project with agents gets the migration text", settings: "project_id: p1\n", agents: []string{"a1"}, want: MigrationNotice},
+		{name: "project with local agent dirs gets the plain text", settings: "project_id: p1\n", agents: []string{"a1"}, want: plain},
 		{name: "a linked project with agents gets the plain text", settings: "project_id: p1\nhub:\n  linked: true\n", agents: []string{"a1"}, want: plain},
 		// The CLI's hub comes from the hub list (passed as EndpointOverride)
 		// or the environment; a hub.endpoint in settings is not read.
@@ -241,8 +238,6 @@ func TestEnsureHubReady_StaleDisableIgnored(t *testing.T) {
 			hub := &flipHub{projectID: "stale-project"}
 			srv := hub.serve(t)
 			globalDir := writeGlobalSettings(t, home, fmt.Sprintf("project_id: stale-project\nhub:\n  %s\n", setting))
-			out := withPromptIO(t, strings.NewReader(""), false)
-
 			hubCtx, err := EnsureHubReady("", EnsureHubReadyOptions{EndpointOverride: srv.URL})
 			if err != nil {
 				t.Fatalf("EnsureHubReady: %v", err)
@@ -250,20 +245,13 @@ func TestEnsureHubReady_StaleDisableIgnored(t *testing.T) {
 			if hubCtx == nil || hubCtx.Endpoint != srv.URL {
 				t.Fatalf("hubCtx = %+v, want the configured hub", hubCtx)
 			}
-			if !strings.Contains(out.String(), LegacyModeIgnoredNotice) {
-				t.Errorf("output missing the one-time notice; got:\n%s", out.String())
-			}
 			if linked := ProjectLinkedSetting(globalDir, true); linked == nil || !*linked {
 				t.Fatalf("hub.linked = %v, want true after the first link", linked)
 			}
 
-			// Second command: linked is recorded, so the notice is not repeated.
-			out.Reset()
+			// Second command succeeds with hub.linked already recorded.
 			if _, err := EnsureHubReady("", EnsureHubReadyOptions{EndpointOverride: srv.URL}); err != nil {
 				t.Fatalf("second EnsureHubReady: %v", err)
-			}
-			if strings.Contains(out.String(), LegacyModeIgnoredNotice) {
-				t.Errorf("notice repeated on the second command:\n%s", out.String())
 			}
 		})
 	}
@@ -315,177 +303,5 @@ func TestEnsureHubReady_LocalHubNameMatchKeepsPrompt(t *testing.T) {
 	withPromptIO(t, strings.NewReader(""), false)
 	if _, err := EnsureHubReady("", EnsureHubReadyOptions{EndpointOverride: srv2.URL}); !errors.Is(err, ErrNoTerminal) {
 		t.Errorf("error = %v, want ErrNoTerminal (no silent pick)", err)
-	}
-}
-
-// TestEnsureHubReady_AutoLinkImportsLocalAgents checks the one-release
-// import on the local workstation hub: the first command links the project,
-// imports its local-mode agents without a prompt (a stopped agent is
-// provisioned, not started), prints the migration lines and records the link.
-func TestEnsureHubReady_AutoLinkImportsLocalAgents(t *testing.T) {
-	home := clearHubCredentialEnv(t)
-	t.Setenv("SCION_DEV_TOKEN", "scion_dev_test")
-	hub := &flipHub{projectID: "import-project", online: true}
-	srv := hub.serve(t)
-	globalDir := writeGlobalSettings(t, home, "project_id: import-project\n")
-	addLocalAgent(t, globalDir, "a1")
-	withImportRuntime(t, &runtime.MockRuntime{
-		ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) { return nil, nil },
-	})
-	out := withPromptIO(t, strings.NewReader(""), false)
-
-	if _, err := EnsureHubReady("", EnsureHubReadyOptions{EndpointOverride: srv.URL}); err != nil {
-		t.Fatalf("EnsureHubReady: %v", err)
-	}
-	if len(hub.creates) != 1 || hub.creates[0].Name != "a1" || !hub.creates[0].ProvisionOnly {
-		t.Fatalf("creates = %+v, want a1 provisioned without starting", hub.creates)
-	}
-	for _, want := range []string{
-		"Linking project 'global' to the local hub",
-		"Local-only mode has been removed: scion now runs agents through a hub.",
-		"Importing 1 existing agent(s)",
-		"+ a1 (imported as created, not started)",
-		LocalModeRemovalDocsURL,
-	} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("output missing %q; got:\n%s", want, out.String())
-		}
-	}
-	if linked := ProjectLinkedSetting(globalDir, true); linked == nil || !*linked {
-		t.Fatalf("hub.linked = %v, want true", linked)
-	}
-
-	// The next command does not import again.
-	out.Reset()
-	if _, err := EnsureHubReady("", EnsureHubReadyOptions{EndpointOverride: srv.URL}); err != nil {
-		t.Fatalf("second EnsureHubReady: %v", err)
-	}
-	if len(hub.creates) != 1 || strings.Contains(out.String(), "Importing") {
-		t.Errorf("second command imported again: creates=%d output:\n%s", len(hub.creates), out.String())
-	}
-}
-
-// TestEnsureHubReady_AutoLinkNoBrokerDefersImport checks that with no broker
-// online the agents are not imported and the link is not recorded, so the
-// next command retries the import.
-func TestEnsureHubReady_AutoLinkNoBrokerDefersImport(t *testing.T) {
-	home := clearHubCredentialEnv(t)
-	t.Setenv("SCION_DEV_TOKEN", "scion_dev_test")
-	hub := &flipHub{projectID: "nobroker-project"}
-	srv := hub.serve(t)
-	globalDir := writeGlobalSettings(t, home, "project_id: nobroker-project\n")
-	addLocalAgent(t, globalDir, "a1")
-	out := withPromptIO(t, strings.NewReader(""), false)
-
-	if _, err := EnsureHubReady("", EnsureHubReadyOptions{EndpointOverride: srv.URL}); err != nil {
-		t.Fatalf("EnsureHubReady: %v", err)
-	}
-	if len(hub.creates) != 0 {
-		t.Errorf("creates = %+v, want none without a broker", hub.creates)
-	}
-	if !strings.Contains(out.String(), "no runtime broker is online") {
-		t.Errorf("output missing the no-broker warning; got:\n%s", out.String())
-	}
-	if linked := ProjectLinkedSetting(globalDir, true); linked != nil {
-		t.Errorf("hub.linked = %v, want unset so the import is retried", *linked)
-	}
-}
-
-// TestEnsureHubReady_StaleDisableOnLinkedProject covers a project that the
-// removed 'scion hub disable' left with hub.linked=true and
-// hub.enabled=false, holding an agent created while it was disabled. The
-// first command prints the notice once, imports the agent once and clears
-// the stale key; the next command does neither.
-func TestEnsureHubReady_StaleDisableOnLinkedProject(t *testing.T) {
-	home := clearHubCredentialEnv(t)
-	t.Setenv("SCION_DEV_TOKEN", "scion_dev_test")
-	hub := &flipHub{projectID: "stale-linked", online: true}
-	srv := hub.serve(t)
-	hub.registered["stale-linked"] = true // linked and registered before the disable
-	globalDir := writeGlobalSettings(t, home, "project_id: stale-linked\nhub:\n  linked: true\n  enabled: false\n")
-	addLocalAgent(t, globalDir, "a1")
-	withImportRuntime(t, &runtime.MockRuntime{
-		ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) { return nil, nil },
-	})
-	out := withPromptIO(t, strings.NewReader(""), false)
-
-	if _, err := EnsureHubReady("", EnsureHubReadyOptions{EndpointOverride: srv.URL}); err != nil {
-		t.Fatalf("EnsureHubReady: %v", err)
-	}
-	if n := strings.Count(out.String(), LegacyModeIgnoredNotice); n != 1 {
-		t.Errorf("notice printed %d times, want 1; output:\n%s", n, out.String())
-	}
-	if len(hub.creates) != 1 || hub.creates[0].Name != "a1" || !hub.creates[0].ProvisionOnly {
-		t.Fatalf("creates = %+v, want a1 imported once, provisioned without starting", hub.creates)
-	}
-	if keys := StaleModeKeys(globalDir, true); len(keys) != 0 {
-		t.Errorf("stale keys after the first command = %v, want none", keys)
-	}
-	if linked := ProjectLinkedSetting(globalDir, true); linked == nil || !*linked {
-		t.Errorf("hub.linked = %v, want true", linked)
-	}
-
-	out.Reset()
-	if _, err := EnsureHubReady("", EnsureHubReadyOptions{EndpointOverride: srv.URL}); err != nil {
-		t.Fatalf("second EnsureHubReady: %v", err)
-	}
-	if strings.Contains(out.String(), LegacyModeIgnoredNotice) || len(hub.creates) != 1 {
-		t.Errorf("second command repeated the notice or the import: creates=%d output:\n%s", len(hub.creates), out.String())
-	}
-}
-
-// TestEnsureHubReady_RemoteImportDeclined covers the remote-hub import plan
-// declined (no terminal, no --yes): nothing is imported, but the link is
-// recorded with the one-time notice and the stale key cleared, so the
-// question and the notice do not repeat on every command.
-func TestEnsureHubReady_RemoteImportDeclined(t *testing.T) {
-	home := clearHubCredentialEnv(t)
-	t.Setenv("SCION_HUB_TOKEN", "bearer-test-token") // a remote-style hub: not the local workstation hub
-	hub := &flipHub{projectID: "remote-declined", online: true}
-	srv := hub.serve(t)
-	hub.registered["remote-declined"] = true
-	globalDir := writeGlobalSettings(t, home, "project_id: remote-declined\nhub:\n  enabled: false\n")
-	addLocalAgent(t, globalDir, "a1")
-	out := withPromptIO(t, strings.NewReader(""), false)
-
-	if _, err := EnsureHubReady("", EnsureHubReadyOptions{EndpointOverride: srv.URL}); err != nil {
-		t.Fatalf("EnsureHubReady: %v", err)
-	}
-	if len(hub.creates) != 0 {
-		t.Errorf("creates = %+v, want none after a declined import", hub.creates)
-	}
-	for _, want := range []string{"Agents not imported. Import them later with 'scion hub link'.", LegacyModeIgnoredNotice} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("output missing %q; got:\n%s", want, out.String())
-		}
-	}
-	if keys := StaleModeKeys(globalDir, true); len(keys) != 0 {
-		t.Errorf("stale keys = %v, want none", keys)
-	}
-	if linked := ProjectLinkedSetting(globalDir, true); linked == nil || !*linked {
-		t.Fatalf("hub.linked = %v, want true after a declined import", linked)
-	}
-
-	out.Reset()
-	if _, err := EnsureHubReady("", EnsureHubReadyOptions{EndpointOverride: srv.URL}); err != nil {
-		t.Fatalf("second EnsureHubReady: %v", err)
-	}
-	if strings.Contains(out.String(), LegacyModeIgnoredNotice) || strings.Contains(out.String(), "Hub Agent Sync Required") {
-		t.Errorf("second command asked again or repeated the notice:\n%s", out.String())
-	}
-}
-
-func TestStaleModeKeys_OwnSettingsOnly(t *testing.T) {
-	home := clearHubCredentialEnv(t)
-	writeGlobalSettings(t, home, "hub:\n  enabled: false\n  local_only: true\n")
-	projectDir := filepath.Join(t.TempDir(), "repo", ".scion")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if got := StaleModeKeys(projectDir, false); len(got) != 0 {
-		t.Errorf("a global stale value leaked into a project: %v", got)
-	}
-	if got := StaleModeKeys(filepath.Join(home, ".scion"), true); len(got) != 2 {
-		t.Errorf("global project stale keys = %v, want hub.enabled and hub.local_only", got)
 	}
 }

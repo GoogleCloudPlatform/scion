@@ -251,13 +251,11 @@ profiles:
 
 	result, err := MigrateSettingsFile(tmpDir, false)
 	require.NoError(t, err)
+	assert.NotEmpty(t, result.Warnings)
 
-	assert.True(t, result.StateMigrated)
-
-	// Verify state.yaml was created with the timestamp
-	state, err := LoadProjectState(tmpDir)
-	require.NoError(t, err)
-	assert.Equal(t, "2024-06-15T10:30:00Z", state.LastSyncedAt)
+	// state.yaml is no longer written on migration.
+	_, err = os.Stat(filepath.Join(tmpDir, "state.yaml"))
+	assert.True(t, os.IsNotExist(err))
 }
 
 func TestMigrateSettingsFile_BackupExists(t *testing.T) {

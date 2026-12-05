@@ -98,62 +98,6 @@ func ConfirmAction(prompt string, defaultYes bool, autoConfirm bool) bool {
 	return input == "y" || input == "yes"
 }
 
-// ShowSyncPlan displays what will be synced and asks for confirmation.
-// Returns true if the user confirms, false otherwise.
-func ShowSyncPlan(result *SyncResult, autoConfirm bool) bool {
-	if result.IsInSync() {
-		return true // Nothing to sync
-	}
-
-	_, _ = fmt.Fprintln(promptOut)
-	_, _ = fmt.Fprintln(promptOut, "Hub Agent Sync Required")
-	_, _ = fmt.Fprintln(promptOut, "=======================")
-
-	if len(result.ToRegister) > 0 {
-		_, _ = fmt.Fprintln(promptOut, "Agents to register on Hub:")
-		for _, name := range result.ToRegister {
-			_, _ = fmt.Fprintf(promptOut, "  + %s\n", name)
-		}
-	}
-
-	if len(result.ToRemove) > 0 {
-		_, _ = fmt.Fprintln(promptOut, "Agents to remove from Hub (not on this broker):")
-		for _, ref := range result.ToRemove {
-			_, _ = fmt.Fprintf(promptOut, "  - %s\n", ref.Name)
-		}
-	}
-
-	// Show pending agents for visibility (they don't require action)
-	if len(result.Pending) > 0 {
-		_, _ = fmt.Fprintln(promptOut)
-		_, _ = fmt.Fprintln(promptOut, "Agents pending on Hub (awaiting start):")
-		for _, ref := range result.Pending {
-			_, _ = fmt.Fprintf(promptOut, "  ~ %s\n", ref.Name)
-		}
-	}
-
-	// Show remote-only agents for visibility (they don't require action)
-	if len(result.RemoteOnly) > 0 {
-		_, _ = fmt.Fprintln(promptOut)
-		_, _ = fmt.Fprintln(promptOut, "Agents on Hub from other brokers (no action needed):")
-		for _, ref := range result.RemoteOnly {
-			_, _ = fmt.Fprintf(promptOut, "  ~ %s\n", ref.Name)
-		}
-	}
-
-	// Show stale-local agents for visibility (they don't require action)
-	if len(result.StaleLocal) > 0 {
-		_, _ = fmt.Fprintln(promptOut)
-		_, _ = fmt.Fprintln(promptOut, "Stale local agent artifacts (no action needed):")
-		for _, name := range result.StaleLocal {
-			_, _ = fmt.Fprintf(promptOut, "  ~ %s\n", name)
-		}
-	}
-
-	_, _ = fmt.Fprintln(promptOut)
-	return ConfirmAction("Proceed with sync?", true, autoConfirm)
-}
-
 // ShowLinkPrompt displays the project link prompt.
 // Returns true if the user confirms, false otherwise.
 func ShowLinkPrompt(projectName string, autoConfirm bool) bool {
@@ -474,12 +418,6 @@ func ShowProjectLinkOrDisablePrompt(projectName string, autoConfirm bool) LinkOr
 			_, _ = fmt.Fprintln(promptOut, "Invalid choice. Please enter 1 or 2.")
 		}
 	}
-}
-
-// ShowSyncAfterLinkPrompt asks if user wants to sync agents after linking.
-// Returns true if the user confirms, false otherwise.
-func ShowSyncAfterLinkPrompt(autoConfirm bool) bool {
-	return ConfirmAction("Project linked. Sync agents now?", true, autoConfirm)
 }
 
 // ShowLinkBeforeRegisterPrompt asks if user wants to link project before registering broker.

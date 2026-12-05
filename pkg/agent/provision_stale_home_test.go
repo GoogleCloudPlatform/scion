@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -52,11 +51,10 @@ func setupNoConfigAgentProjectIn(t *testing.T, tmpDir, agentName string) (scionD
 	return scionDir, agentDir, agentHome
 }
 
-// An agent dir with a populated home and agent-info.json but no
-// scion-agent.json (an agent created before that file existed) is kept:
-// GetAgent writes a minimal scion-agent.json from agent-info.json and leaves
-// the home contents in place (ptone/scion#4438).
-func TestGetAgent_NoConfigPopulatedHomeWithRecordIsKept(t *testing.T) {
+// An agent dir with a populated home (even with agent-info.json) and no
+// scion-agent.json is refused with ErrAgentStateConflict and kept: GetAgent
+// never synthesizes scion-agent.json from container-writable agent-info.json.
+func TestGetAgent_NoConfigPopulatedHomeWithRecordIsRefused(t *testing.T) {
 	agentName := "legacy-agent"
 	scionDir, agentDir, agentHome := setupNoConfigAgentProject(t, agentName)
 
@@ -72,12 +70,9 @@ func TestGetAgent_NoConfigPopulatedHomeWithRecordIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gotDir, gotHome, _, cfg, err := GetAgent(context.Background(), agentName, "", "", "", scionDir, "", "", "", "")
-	if err != nil {
-		t.Fatalf("GetAgent failed: %v", err)
-	}
-	if gotDir != agentDir || gotHome != agentHome {
-		t.Fatalf("GetAgent returned dir=%q home=%q, want %q and %q", gotDir, gotHome, agentDir, agentHome)
+	_, _, _, _, err := GetAgent(context.Background(), agentName, "", "", "", scionDir, "", "", "", "")
+	if !errors.Is(err, config.ErrAgentStateConflict) {
+		t.Fatalf("error = %v, want it to wrap config.ErrAgentStateConflict", err)
 	}
 
 	data, err := os.ReadFile(homeFile)
@@ -88,26 +83,8 @@ func TestGetAgent_NoConfigPopulatedHomeWithRecordIsKept(t *testing.T) {
 		t.Fatalf("home file content = %q, want %q", data, "keep me")
 	}
 
-	cfgData, err := os.ReadFile(filepath.Join(agentDir, "scion-agent.json"))
-	if err != nil {
-		t.Fatalf("expected scion-agent.json to be written: %v", err)
-	}
-	var written api.ScionConfig
-	if err := json.Unmarshal(cfgData, &written); err != nil {
-		t.Fatalf("written scion-agent.json does not parse: %v", err)
-	}
-	if written.HarnessConfig != "generic" {
-		t.Errorf("written harness_config = %q, want %q", written.HarnessConfig, "generic")
-	}
-
-	if cfg == nil {
-		t.Fatal("expected non-nil config")
-	}
-	if cfg.HarnessConfig != "generic" {
-		t.Errorf("config harness_config = %q, want %q", cfg.HarnessConfig, "generic")
-	}
-	if cfg.Info == nil || cfg.Info.Template != "default" {
-		t.Errorf("config Info = %+v, want template %q from agent-info.json", cfg.Info, "default")
+	if _, err := os.Stat(filepath.Join(agentDir, "scion-agent.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected no scion-agent.json to be synthesized, stat err = %v", err)
 	}
 }
 
@@ -278,19 +255,21 @@ func splitLayout(t *testing.T) (agentDir, agentHome string) {
 	return agentDir, agentHome
 }
 
-// Split layout: a populated external home with a record is adopted.
-func TestHandleAgentDirWithoutConfig_SplitLayoutWithRecordIsAdopted(t *testing.T) {
+// Split layout: a populated external home (even with agent-info.json) is
+// refused with ErrAgentStateConflict and kept without synthesizing scion-agent.json.
+func TestHandleAgentDirWithoutConfig_SplitLayoutWithRecordIsRefused(t *testing.T) {
 	agentDir, agentHome := splitLayout(t)
 	if err := os.WriteFile(filepath.Join(agentHome, "agent-info.json"),
 		[]byte(`{"name":"a","template":"default","harnessConfig":"generic"}`), 0644); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := handleAgentDirWithoutConfigGuarded(testAgentDirGuard("a", agentDir), "a", agentDir, agentHome, filepath.Join(agentDir, "workspace")); err != nil {
-		t.Fatalf("handleAgentDirWithoutConfig: %v", err)
+	err := handleAgentDirWithoutConfigGuarded(testAgentDirGuard("a", agentDir), "a", agentDir, agentHome, filepath.Join(agentDir, "workspace"))
+	if !errors.Is(err, config.ErrAgentStateConflict) {
+		t.Fatalf("error = %v, want it to wrap config.ErrAgentStateConflict", err)
 	}
-	if !config.ScionAgentConfigExists(agentDir) {
-		t.Fatal("expected scion-agent.json to be written in the agent dir")
+	if config.ScionAgentConfigExists(agentDir) {
+		t.Fatal("expected no scion-agent.json to be synthesized in the agent dir")
 	}
 	if _, err := os.Stat(filepath.Join(agentHome, ".history")); err != nil {
 		t.Fatalf("expected the home file to be kept: %v", err)

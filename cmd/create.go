@@ -388,15 +388,6 @@ func createAgentViaHubWithSecrets(hubCtx *HubContext, agentName string, task str
 
 	localCheckout := hasLocalProjectCheckout(hubCtx)
 
-	// Advance watermark to the hub-assigned creation time so this agent
-	// won't trigger a sync warning on the next 'scion ls'. Only write
-	// local state when the target is an existing local project checkout
-	// (ptone/scion#7823).
-	if localCheckout && resp.Agent != nil && !resp.Agent.Created.IsZero() {
-		hubsync.UpdateLastSyncedAt(hubCtx.ProjectPath, resp.Agent.Created)
-		hubsync.AddSyncedAgent(hubCtx.ProjectPath, agentName)
-	}
-
 	// Print info line when broker was auto-resolved (not explicitly specified)
 	printAutoResolvedBroker(ctx, hubCtx, runtimeBrokerID, req.RuntimeBrokerID, resp)
 

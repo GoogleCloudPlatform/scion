@@ -771,7 +771,7 @@ func TestTelemetryDispatch_Units(t *testing.T) {
 	assert.Equal(t, "false", env[envTelemetryEnabled], "an explicit env flag is kept")
 	env = map[string]string{}
 	telemetryDispatch{hubDefault: hub, policy: &off}.injectRequesterEnabled(env, &cls)
-	assert.NotContains(t, env, envTelemetryEnabled, "no requester on/off, no flag")
+	testutil.AssertEnvMapNotContainsKey(t, env, envTelemetryEnabled, "no requester on/off, no flag")
 
 	assert.Equal(t, []string{"cloud", "hub", "resource"}, requesterTelemetryDroppedFields(&api.TelemetryConfig{
 		Enabled: &on, Cloud: &api.TelemetryCloudConfig{}, Hub: &api.TelemetryHubConfig{}, Resource: map[string]string{"a": "b"},

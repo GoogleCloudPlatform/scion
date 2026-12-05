@@ -36,6 +36,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1171,13 +1172,13 @@ func TestTestAdminPolicy_DispatchSecretsClamp(t *testing.T) {
 	env, _, err := d.resolveEnvFromStorage(ctx, rootAgent)
 	require.NoError(t, err)
 	assert.Equal(t, "v-TSA_USER_ENV", env["TSA_USER_ENV"])
-	assert.NotContains(t, env, "TSA_HUB_ENV")
-	assert.NotContains(t, env, "TSA_PROJECT_ENV")
+	testutil.AssertEnvMapNotContainsKey(t, env, "TSA_HUB_ENV")
+	testutil.AssertEnvMapNotContainsKey(t, env, "TSA_PROJECT_ENV")
 	// Without a delegation chain recorded to the root, the root's own user
 	// env var is withheld as well.
 	env, _, err = d.resolveEnvFromStorage(ctx, agentFor(root, otherProject))
 	require.NoError(t, err)
-	assert.NotContains(t, env, "TSA_USER_ENV", "no recorded chain: the root's own user env var is withheld")
+	testutil.AssertEnvMapNotContainsKey(t, env, "TSA_USER_ENV", "no recorded chain: the root's own user env var is withheld")
 	env, _, err = d.resolveEnvFromStorage(ctx, agentFor(issuer.ID, otherProject))
 	require.NoError(t, err)
 	assert.Equal(t, "v-TSA_HUB_ENV", env["TSA_HUB_ENV"], "a human root keeps hub env vars")
