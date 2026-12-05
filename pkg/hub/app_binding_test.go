@@ -208,10 +208,16 @@ templates:
 		t.Fatalf("shared-dir collision body %s missing %q", rec.Body.String(), ErrCodeAppMountNameConflict)
 	}
 
-	// Direct call to handleAppSnapshots returns manifest + blobs.
+	// Direct call to handleAppSnapshots requires broker identity and returns manifest + blobs.
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/apps/snapshots/"+snapRes.Digest, nil)
 	snapRec := httptest.NewRecorder()
 	srv.handleAppSnapshots(snapRec, req)
+	if snapRec.Code != http.StatusForbidden {
+		t.Fatalf("unauthenticated GET /apps/snapshots/{digest} = %d, want 403", snapRec.Code)
+	}
+	brokerReq := req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("broker-1")))
+	snapRec = httptest.NewRecorder()
+	srv.handleAppSnapshots(snapRec, brokerReq)
 	if snapRec.Code != http.StatusOK {
 		t.Fatalf("GET /apps/snapshots/{digest} = %d (%s), want 200", snapRec.Code, snapRec.Body.String())
 	}
