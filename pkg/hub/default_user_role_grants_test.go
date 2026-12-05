@@ -900,9 +900,8 @@ func TestCustomDefaultUserRole_StartupConfigPrecedenceMatchesSnapshot(t *testing
 	assert.Equal(t, store.UserRoleViewer, gotRole)
 	assert.True(t, gotEnabled)
 
-	// Case 2: DB "access" row present with custom role AND env var set to "member" ->
-	// DB row wins, matching OperationalSettings.Snapshot().
-	t.Setenv("SCION_SERVER_AUTH_DEFAULTUSERROLE", store.UserRoleMember)
+	// Case 2a: DB "access" row present with custom role AND env var set to "member" ->
+	// node-local env var wins on this node, matching OperationalSettings.Snapshot() (Option 1, ptone/scion#2068).
 	_, err = st.UpsertHubSetting(ctx, "access",
 		json.RawMessage(`{"default_user_role":"restricted"}`), "test", -1, "managed")
 	require.NoError(t, err)
@@ -911,18 +910,34 @@ func TestCustomDefaultUserRole_StartupConfigPrecedenceMatchesSnapshot(t *testing
 	require.NoError(t, bootstrapK.Load(confmap.Provider(map[string]any{
 		"server.auth.default_user_role": store.UserRoleMember,
 	}, "."), nil))
-	envK := koanf.New(".")
-	require.NoError(t, envK.Load(confmap.Provider(map[string]any{
-		"server.auth.default_user_role": store.UserRoleMember,
-	}, "."), nil))
-	ops := NewOperationalSettings(st, bootstrapK, envK)
-	_, err = ops.Refresh(ctx)
+
+	t.Run("node-local env wins over managed DB row", func(t *testing.T) {
+		t.Setenv("SCION_SERVER_AUTH_DEFAULTUSERROLE", store.UserRoleMember)
+		envK := koanf.New(".")
+		require.NoError(t, envK.Load(confmap.Provider(map[string]any{
+			"server.auth.default_user_role": store.UserRoleMember,
+		}, "."), nil))
+		ops := NewOperationalSettings(st, bootstrapK, envK)
+		_, err := ops.Refresh(ctx)
+		require.NoError(t, err)
+		snap := ops.Snapshot()
+
+		gotRole, gotEnabled := startupDefaultUserRoleConfig(ctx, st, srvNoOps, store.UserRoleMember)
+		assert.Equal(t, store.UserRoleMember, snap.DefaultUserRole)
+		assert.Equal(t, snap.DefaultUserRole, gotRole, "startup default_user_role must match runtime snapshot when DB row and env var are both set")
+		assert.True(t, gotEnabled)
+	})
+
+	// Case 2b: DB "access" row present with custom role and no env var ->
+	// DB row wins over bootstrap config, matching OperationalSettings.Snapshot().
+	opsNoEnv := NewOperationalSettings(st, bootstrapK, emptyKoanf())
+	_, err = opsNoEnv.Refresh(ctx)
 	require.NoError(t, err)
-	snap := ops.Snapshot()
+	snapNoEnv := opsNoEnv.Snapshot()
 
 	gotRole, gotEnabled = startupDefaultUserRoleConfig(ctx, st, srvNoOps, store.UserRoleMember)
-	assert.Equal(t, "restricted", snap.DefaultUserRole)
-	assert.Equal(t, snap.DefaultUserRole, gotRole, "startup default_user_role must match runtime snapshot when DB row and env var are both set")
+	assert.Equal(t, "restricted", snapNoEnv.DefaultUserRole)
+	assert.Equal(t, snapNoEnv.DefaultUserRole, gotRole, "startup default_user_role must match runtime snapshot when DB row wins over bootstrap")
 	assert.True(t, gotEnabled)
 
 	// Case 3: DB "access" row present with empty default_user_role AND cfgDefaultRole="viewer" ->

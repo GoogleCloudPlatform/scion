@@ -1040,10 +1040,10 @@ func TestPutServerConfigDB_TelemetryMaskedHeaderStaleSnapshotRowWins(t *testing.
 	assert.Equal(t, map[string]any{"x-api-key": "row-key", "x-extra": "e"}, headers)
 }
 
-// A seeded row with an env-pinned cloud member: the pinned member is not
-// carried from the row on either side, so a masked header alone keeps the
-// stored header, and a body that also sends the pinned member is rejected
-// (fail-closed).
+// A seeded row with an env-pinned cloud member: the pinned member is dropped
+// from the seeded base and ignored in the PUT body (ptone/scion#2068), so a
+// body sending the pinned member alongside a masked header ignores the pinned
+// member, keeps the stored header, and never writes the pinned member to DB.
 func TestPutServerConfigDB_TelemetryMaskedHeaderSeededEnvPinnedRow(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	srv, fake, ops := newTestDBServer(t)
@@ -1053,13 +1053,18 @@ func TestPutServerConfigDB_TelemetryMaskedHeaderSeededEnvPinnedRow(t *testing.T)
 	require.NoError(t, err)
 
 	rr := putServerConfigDB(t, srv, ops, `{"telemetry":{"cloud":{"endpoint":"otel.example.com:4317","headers":{"x-api-key":"********"}}}}`)
-	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	row := decodeJSONValue(t, storedRow(fake, "telemetry").Value)
+	_, hasEndpoint := valueAtPath(row, []string{"cloud", "endpoint"})
+	assert.False(t, hasEndpoint, "env-overridden telemetry.cloud.endpoint must be ignored and not written")
+	headers, _ := valueAtPath(row, []string{"cloud", "headers"})
+	assert.Equal(t, map[string]any{"x-api-key": "real-key"}, headers)
 
 	// headers is a free-form map, so the sent map replaces the stored one
 	// whole; the masked entry keeps its stored value.
 	rr = putServerConfigDB(t, srv, ops, `{"telemetry":{"cloud":{"headers":{"x-api-key":"********"}}}}`)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	headers, _ := valueAtPath(decodeJSONValue(t, storedRow(fake, "telemetry").Value), []string{"cloud", "headers"})
+	headers, _ = valueAtPath(decodeJSONValue(t, storedRow(fake, "telemetry").Value), []string{"cloud", "headers"})
 	assert.Equal(t, map[string]any{"x-api-key": "real-key"}, headers)
 }
 

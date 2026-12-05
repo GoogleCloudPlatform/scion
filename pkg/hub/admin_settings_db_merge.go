@@ -209,6 +209,11 @@ func mergeSectionOnCurrentWith(ctx context.Context, ops *OperationalSettings, se
 		*opts.baseOut = b
 	}
 
+	// Ignore any Layer-1 keys overridden by SCION_SERVER_* on this node so a
+	// PUT never saves or promotes node-local env values into shared DB rows
+	// (ptone/scion#2068).
+	fp = dropEnvOverriddenPresence(fp, section, ops.EnvOverriddenKeys())
+
 	tree := patchSection(section, base, next, fp)
 
 	forbidden, dropped := dropCarriedKeysFailingSchema(section, schema, base, tree, validate)
@@ -697,6 +702,96 @@ func deleteNestedKey(obj map[string]json.RawMessage, path []string) {
 	if b, err := json.Marshal(child); err == nil {
 		obj[path[0]] = b
 	}
+}
+
+// dropEnvOverriddenPresence returns a shallow copy of fp with any keys
+// overridden by SCION_SERVER_* on this node removed (including nested keys in
+// deepMergeSections), so an admin API PUT ignores env-overridden Layer-1 keys
+// and saves the rest (ptone/scion#2068). Matches field names case-insensitively
+// to align with patchSection / typed JSON decode.
+func dropEnvOverriddenPresence(fp *fieldPresence, section string, envKeys []string) *fieldPresence {
+	if fp == nil || len(fp.raw) == 0 || len(envKeys) == 0 {
+		return fp
+	}
+	model := sectionModelType(section)
+	env := make(map[string]bool, len(envKeys))
+	for _, k := range envKeys {
+		env[k] = true
+	}
+	filtered := make(map[string]json.RawMessage, len(fp.raw))
+	for rawKey, val := range fp.raw {
+		canon := rawKey
+		if model != nil {
+			if f, ok := structFieldByJSONName(model, rawKey); ok {
+				canon = jsonFieldName(f)
+			}
+		}
+		kp := sectionKeyKoanfPath(section, canon)
+		if kp != "" && env[kp] {
+			continue
+		}
+		if deepMergeSections[section] && kp != "" && isJSONObject(val) {
+			subPrefix := kp + "."
+			var child map[string]json.RawMessage
+			modified := false
+			for _, ek := range envKeys {
+				rest, ok := strings.CutPrefix(ek, subPrefix)
+				if !ok || rest == "" {
+					continue
+				}
+				if child == nil {
+					if err := json.Unmarshal(val, &child); err != nil || child == nil {
+						break
+					}
+				}
+				if deleteNestedKeyCaseInsensitive(child, strings.Split(rest, ".")) {
+					modified = true
+				}
+			}
+			if modified {
+				if b, err := json.Marshal(child); err == nil {
+					val = b
+				}
+			}
+		}
+		filtered[rawKey] = val
+	}
+	return &fieldPresence{raw: filtered}
+}
+
+// deleteNestedKeyCaseInsensitive removes the key at path from obj matching
+// JSON member names case-insensitively, returning true if any key was removed.
+func deleteNestedKeyCaseInsensitive(obj map[string]json.RawMessage, path []string) bool {
+	if len(path) == 0 || len(obj) == 0 {
+		return false
+	}
+	if len(path) == 1 {
+		removed := false
+		for k := range obj {
+			if strings.EqualFold(k, path[0]) {
+				delete(obj, k)
+				removed = true
+			}
+		}
+		return removed
+	}
+	modified := false
+	for k, v := range obj {
+		if !strings.EqualFold(k, path[0]) || !isJSONObject(v) {
+			continue
+		}
+		var child map[string]json.RawMessage
+		if err := json.Unmarshal(v, &child); err != nil || child == nil {
+			continue
+		}
+		if deleteNestedKeyCaseInsensitive(child, path[1:]) {
+			if b, err := json.Marshal(child); err == nil {
+				obj[k] = b
+				modified = true
+			}
+		}
+	}
+	return modified
 }
 
 // githubAppPresence returns the presence of the server.github_app object in

@@ -309,8 +309,8 @@ export class ScionAdminGitHubAppConfig extends LitElement {
   }
 
   private readOnlyReason(koanfKey: string): ReadOnlyReason | null {
-    if (this.layer1Only) {
-      return GITHUB_APP_LAYER1_KEYS.has(koanfKey) ? null : 'bootstrap';
+    if (this.layer1Only && !GITHUB_APP_LAYER1_KEYS.has(koanfKey)) {
+      return 'bootstrap';
     }
     if (this.envKeys.has(koanfKey)) {
       return 'env';

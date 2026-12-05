@@ -15,8 +15,10 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -4017,7 +4019,8 @@ func TestPutServerConfigDB_SeededRow_EnvOverriddenFieldNotCarried(t *testing.T) 
 	}
 }
 
-// An explicit request value for an env-overridden field is still written.
+// An explicit request value for an env-overridden Layer-1 field is ignored on
+// this node and does not promote the seeded row (ptone/scion#2068).
 func TestPutServerConfigDB_SeededRow_EnvOverriddenFieldExplicitWritten(t *testing.T) {
 	srv, fakeStore, ops := newEnvDBServer(t, map[string]interface{}{
 		"server.hub.admin_emails": []interface{}{"env-only@x.com"},
@@ -4029,9 +4032,15 @@ func TestPutServerConfigDB_SeededRow_EnvOverriddenFieldExplicitWritten(t *testin
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
 	}
+	fakeStore.mu.Lock()
+	origin := fakeStore.settings["access"].Origin
+	fakeStore.mu.Unlock()
+	if origin != "seeded" {
+		t.Errorf("row origin after ignored env-overridden PUT: want seeded, got %q", origin)
+	}
 	access, _ := readAccessRow(t, fakeStore)
-	if len(access.AdminEmails) != 1 || access.AdminEmails[0] != "chosen@x.com" {
-		t.Errorf("explicit admin_emails must be written, got %v", access.AdminEmails)
+	if len(access.AdminEmails) != 1 || access.AdminEmails[0] != "env-only@x.com" {
+		t.Errorf("seeded row should be untouched when only env-overridden key was sent, got %v", access.AdminEmails)
 	}
 }
 
@@ -4286,4 +4295,157 @@ func TestPutAndGetServerConfigDB_UploadsChunkAndQuotaSettings(t *testing.T) {
 	if rrOverAtt.Code < 400 || rrOverAtt.Code >= 500 {
 		t.Fatalf("100 MiB + 1 max_attachment_size: expected 4xx, got %d: %s", rrOverAtt.Code, rrOverAtt.Body.String())
 	}
+}
+
+// TestPutServerConfigDB_IgnoresEnvOverriddenLayer1Keys verifies that an admin
+// API PUT containing an env-overridden Layer-1 key on this node ignores that
+// key and saves the rest, without promoting a seeded row or mutating a managed
+// row for the env-overridden key, reports dropped keys in reload.skipped and
+// logs only key names (ptone/scion#2068).
+func TestPutServerConfigDB_IgnoresEnvOverriddenLayer1Keys(t *testing.T) {
+	ctx := context.Background()
+
+	type putReloadSkippedResp struct {
+		Status string `json:"status"`
+		Reload struct {
+			Skipped []skippedKey `json:"skipped"`
+		} `json:"reload"`
+	}
+
+	assertSkippedEnvKey := func(t *testing.T, body []byte, wantKey string) {
+		t.Helper()
+		var parsed putReloadSkippedResp
+		if err := json.Unmarshal(body, &parsed); err != nil {
+			t.Fatalf("unmarshal PUT response: %v (body=%s)", err, body)
+		}
+		for _, sk := range parsed.Reload.Skipped {
+			if sk.Key == wantKey {
+				if !strings.Contains(sk.Reason, "SCION_SERVER_") {
+					t.Errorf("skipped[%s].Reason = %q, want mention of SCION_SERVER_", wantKey, sk.Reason)
+				}
+				return
+			}
+		}
+		t.Errorf("reload.skipped = %+v, want entry for %q", parsed.Reload.Skipped, wantKey)
+	}
+
+	t.Run("PUT with only env-overridden key does not promote seeded row and reports skipped", func(t *testing.T) {
+		fakeStore := newFakeHubSettingStore()
+		fakeStore.seedWithOrigin("access", json.RawMessage(`{"user_access_mode":"closed"}`), "seeded")
+
+		envK := newEnvKoanf(t, map[string]interface{}{
+			"server.hub.admin_emails": "env-admin@example.com",
+		})
+		ops := NewOperationalSettings(fakeStore, emptyKoanf(), envK)
+		if _, err := ops.Refresh(ctx); err != nil {
+			t.Fatalf("Refresh: %v", err)
+		}
+		srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, "")}
+		srv.SetOperationalSettings(ops)
+
+		var logBuf bytes.Buffer
+		prevLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+		rr := putServerConfigDB(t, srv, ops, `{"server":{"hub":{"admin_emails":["env-admin@example.com"]}}}`)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+		}
+		assertSkippedEnvKey(t, rr.Body.Bytes(), "server.hub.admin_emails")
+
+		logText := logBuf.String()
+		if !strings.Contains(logText, "server.hub.admin_emails") {
+			t.Errorf("expected server warning log to name dropped key server.hub.admin_emails, got: %s", logText)
+		}
+		if strings.Contains(logText, "env-admin@example.com") {
+			t.Errorf("server warning log must not include setting value, got: %s", logText)
+		}
+
+		row, err := fakeStore.GetHubSetting(ctx, "access")
+		if err != nil {
+			t.Fatalf("GetHubSetting: %v", err)
+		}
+		if row.Origin != "seeded" {
+			t.Errorf("access row origin = %q, want seeded (must not be promoted)", row.Origin)
+		}
+		if strings.Contains(string(row.Value), "env-admin@example.com") {
+			t.Errorf("access row must not contain env-admin@example.com: %s", row.Value)
+		}
+	})
+
+	t.Run("PUT with env-overridden key and sibling ignores env key and saves sibling", func(t *testing.T) {
+		fakeStore := newFakeHubSettingStore()
+		fakeStore.seedWithOrigin("access", json.RawMessage(`{"admin_emails":["db-admin@example.com"],"user_access_mode":"closed"}`), "managed")
+
+		envK := newEnvKoanf(t, map[string]interface{}{
+			"server.hub.admin_emails": "env-admin@example.com",
+		})
+		ops := NewOperationalSettings(fakeStore, emptyKoanf(), envK)
+		if _, err := ops.Refresh(ctx); err != nil {
+			t.Fatalf("Refresh: %v", err)
+		}
+		srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, "")}
+		srv.SetOperationalSettings(ops)
+
+		rr := putServerConfigDB(t, srv, ops, `{"server":{"hub":{"admin_emails":["env-admin@example.com"]},"auth":{"user_access_mode":"open"}}}`)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+		}
+		assertSkippedEnvKey(t, rr.Body.Bytes(), "server.hub.admin_emails")
+
+		row, err := fakeStore.GetHubSetting(ctx, "access")
+		if err != nil {
+			t.Fatalf("GetHubSetting: %v", err)
+		}
+		var doc map[string]interface{}
+		if err := json.Unmarshal(row.Value, &doc); err != nil {
+			t.Fatalf("unmarshal access row: %v", err)
+		}
+		if doc["user_access_mode"] != "open" {
+			t.Errorf("user_access_mode = %v, want open", doc["user_access_mode"])
+		}
+		if strings.Contains(string(row.Value), "env-admin@example.com") {
+			t.Errorf("managed access row must not contain env-admin@example.com: %s", row.Value)
+		}
+		if !strings.Contains(string(row.Value), "db-admin@example.com") {
+			t.Errorf("managed access row must preserve db-admin@example.com: %s", row.Value)
+		}
+	})
+
+	t.Run("PUT with malformed duration for env-overridden key ignores it instead of returning 400", func(t *testing.T) {
+		fakeStore := newFakeHubSettingStore()
+		fakeStore.seedWithOrigin("lifecycle", json.RawMessage(`{"soft_delete_retention":"48h","soft_delete_retain_files":false}`), "managed")
+
+		envK := newEnvKoanf(t, map[string]interface{}{
+			"server.hub.soft_delete_retention": "72h",
+		})
+		ops := NewOperationalSettings(fakeStore, emptyKoanf(), envK)
+		if _, err := ops.Refresh(ctx); err != nil {
+			t.Fatalf("Refresh: %v", err)
+		}
+		srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, "")}
+		srv.SetOperationalSettings(ops)
+
+		rr := putServerConfigDB(t, srv, ops, `{"server":{"hub":{"soft_delete_retention":"not-a-duration","soft_delete_retain_files":true}}}`)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200 (malformed env-overridden duration ignored), got %d: %s", rr.Code, rr.Body.String())
+		}
+		assertSkippedEnvKey(t, rr.Body.Bytes(), "server.hub.soft_delete_retention")
+
+		row, err := fakeStore.GetHubSetting(ctx, "lifecycle")
+		if err != nil {
+			t.Fatalf("GetHubSetting: %v", err)
+		}
+		var doc map[string]interface{}
+		if err := json.Unmarshal(row.Value, &doc); err != nil {
+			t.Fatalf("unmarshal lifecycle row: %v", err)
+		}
+		if doc["soft_delete_retain_files"] != true {
+			t.Errorf("soft_delete_retain_files = %v, want true", doc["soft_delete_retain_files"])
+		}
+		if doc["soft_delete_retention"] != "48h" {
+			t.Errorf("soft_delete_retention = %v, want preserved 48h", doc["soft_delete_retention"])
+		}
+	})
 }

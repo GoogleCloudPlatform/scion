@@ -4226,8 +4226,11 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 
 	// Build koanf instances.
 	envKoanf := config.LoadEnvKoanf()
-	// Seed material never carries the removed key, so the every-boot sync
-	// cannot write it back into a seeded profiles row.
+	// Seed material excludes node-local SCION_SERVER_* overrides and the
+	// removed profiles.<name>.timezone key so every-boot sync never writes
+	// per-replica env values or retired keys into shared hub_settings rows
+	// (ptone/scion#2068).
+	seedBootstrapKoanf := config.LoadServerSeedBootstrapKoanf(serverConfigPath, tzScan.ProfileTimezones)
 	bootstrapKoanf := config.LoadServerBootstrapKoanf(serverConfigPath, tzScan.ProfileTimezones)
 
 	// Log deprecation warnings for SCION_SERVER_* env vars that overlap
@@ -4271,7 +4274,7 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 			return fmt.Errorf("acquiring hub_settings_seed advisory lock: %w", err)
 		}
 		if acquired {
-			syncErr := syncHubSettingsBeforeMeta(ctx, settingStore, bootstrapKoanf, beforeMeta)
+			syncErr := syncHubSettingsBeforeMeta(ctx, settingStore, seedBootstrapKoanf, beforeMeta)
 			if rerr := release(); rerr != nil {
 				slog.Error("Failed to release hub_settings_seed advisory lock", "error", rerr)
 			}
@@ -4282,7 +4285,7 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 			log.Println("Hub settings seed lock held by another replica; skipping sync")
 		}
 	} else {
-		if err := syncHubSettingsBeforeMeta(ctx, settingStore, bootstrapKoanf, beforeMeta); err != nil {
+		if err := syncHubSettingsBeforeMeta(ctx, settingStore, seedBootstrapKoanf, beforeMeta); err != nil {
 			return fmt.Errorf("syncing hub settings: %w", err)
 		}
 	}

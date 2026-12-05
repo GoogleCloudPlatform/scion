@@ -530,7 +530,7 @@ describe('scion-admin-github-app-config', () => {
     expect(query(element, '[data-github-app-key-override-warning]')).toBeNull();
   });
 
-  it('R1: hosted DB hub (settings_tier=db, layer0_editable absent/false) keeps Layer-1 App ID editable with env badge and sends app_id on save', async () => {
+  it('R1: hosted DB hub (settings_tier=db, layer0_editable absent/false) locks env-overridden Layer-1 App ID read-only and omits app_id on save', async () => {
     const puts: Array<Record<string, unknown>> = [];
     element = await mount((url, init) => {
       const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
@@ -539,7 +539,7 @@ describe('scion-admin-github-app-config', () => {
           settings_tier: 'db',
           env_overrides: ['server.github_app.app_id'],
           env_values: {
-            'server.github_app.app_id': { value: '999999', in_effect: false, saved_differs: true },
+            'server.github_app.app_id': { value: '999999', in_effect: true, saved_differs: true },
           },
           section_metadata: { github_app: { source: 'db', origin: 'managed', revision: 2 } },
         });
@@ -553,14 +553,16 @@ describe('scion-admin-github-app-config', () => {
     await vi.waitFor(() => {
       expect(query(element!, '.env-badge')).not.toBeNull();
     });
-    expect(query(element, '.read-only-value')).toBeNull();
-    expect(query(element, 'sl-input[inputmode="numeric"]')).not.toBeNull();
+    expect(query(element, '.read-only-value')).not.toBeNull();
+    expect(query(element, '.env-value-primary')?.textContent).toContain('999999');
+    expect(query(element, '.env-value-saved')?.textContent).toContain('123');
+    expect(query(element, 'sl-input[inputmode="numeric"]')).toBeNull();
 
     saveButton(element).click();
     await vi.waitFor(() => {
       expect(puts).toHaveLength(1);
     });
-    expect(puts[0]!.app_id).toBe(123);
+    expect(puts[0]).not.toHaveProperty('app_id');
   });
 
   for (const tierCase of [
@@ -751,6 +753,48 @@ describe('scion-admin-github-app-config', () => {
       'Tracking deployment configuration — will re-sync on restart until edited'
     );
     expect(query(element, 'sl-button[data-action="reset-github-app"]')).toBeNull();
+  });
+
+  it('locks env-overridden Layer-1 GitHub App keys read-only in DB tier, shows saved_differs, and omits them from PUT (ptone/scion#2068)', async () => {
+    const putBodies: Record<string, unknown>[] = [];
+    element = await mount((url, init) => {
+      const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      if (path.includes('/api/v1/admin/server-config')) {
+        return jsonResponse({
+          settings_tier: 'db',
+          layer0_editable: false,
+          env_overrides: ['server.github_app.app_id'],
+          env_values: {
+            'server.github_app.app_id': {
+              value: 123,
+              in_effect: true,
+              saved_differs: true,
+            },
+          },
+        });
+      }
+      if (path.includes('/api/v1/github-app') && init?.method === 'PUT') {
+        putBodies.push(JSON.parse(typeof init.body === 'string' ? init.body : '{}'));
+        return jsonResponse({ ...LOADED_APP, app_id: 999 });
+      }
+      return jsonResponse({ ...LOADED_APP, app_id: 999 });
+    });
+
+    await vi.waitFor(() => {
+      expect(query(element!, '.env-value-primary')).not.toBeNull();
+    });
+
+    expect(query(element, '.read-only-badge')?.textContent).toContain('environment variable');
+    expect(query(element, '.env-value-primary')?.textContent).toContain('123');
+    expect(query(element, '.env-value-saved')?.textContent).toContain('999');
+    expect(query(element, '.env-value-saved')?.textContent).not.toContain('123');
+
+    (query(element, 'sl-button[data-action="save-github-app"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(putBodies).toHaveLength(1);
+    });
+    expect(putBodies[0]).not.toHaveProperty('app_id');
+    expect(putBodies[0]).toHaveProperty('api_base_url', LOADED_APP.api_base_url);
   });
 });
 

@@ -175,10 +175,21 @@ func bootstrapSection(k *koanf.Koanf, section string, out any) bool {
 // LoadServerBootstrapKoanf builds the hub server's bootstrap koanf: the
 // layers of LoadBootstrapKoanfWithConfigPath for serverConfigPath, without
 // the removed profiles.<name>.timezone keys found in the settings file
-// (profileTimezones, from ScanSettingsFileProfileTimezones), so seed material
-// never carries them. The server and the rebuild preflight both use it.
+// (profileTimezones, from ScanSettingsFileProfileTimezones).
 func LoadServerBootstrapKoanf(serverConfigPath string, profileTimezones []LegacyProfileTimezone) *koanf.Koanf {
 	k := LoadBootstrapKoanfWithConfigPath(serverConfigPath)
+	DeleteLegacyProfileTimezones(k, profileTimezones)
+	return k
+}
+
+// LoadServerSeedBootstrapKoanf builds the hub server's seed bootstrap koanf:
+// the layers of LoadSeedBootstrapKoanfWithConfigPath for serverConfigPath
+// (excluding node-local SCION_SERVER_* env overrides), without the removed
+// profiles.<name>.timezone keys found in the settings file. Used by
+// syncHubSettings and the rebuild preflight so node-local SCION_SERVER_*
+// values are never written into shared hub_settings rows (ptone/scion#2068).
+func LoadServerSeedBootstrapKoanf(serverConfigPath string, profileTimezones []LegacyProfileTimezone) *koanf.Koanf {
+	k := LoadSeedBootstrapKoanfWithConfigPath(serverConfigPath)
 	DeleteLegacyProfileTimezones(k, profileTimezones)
 	return k
 }

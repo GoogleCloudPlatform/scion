@@ -2855,7 +2855,19 @@ func LoadBootstrapKoanf() *koanf.Koanf {
 // come from the global settings.yaml, as they do in file mode. An empty
 // configPath, or one that resolves to the global directory, changes nothing.
 func LoadBootstrapKoanfWithConfigPath(configPath string) *koanf.Koanf {
-	return loadBootstrapKoanf(configPath, true, true)
+	return loadBootstrapKoanf(configPath, true, true, true)
+}
+
+// LoadSeedBootstrapKoanfWithConfigPath computes the bootstrap merge used for
+// seeding shared hub_settings rows:
+//
+//	coded defaults → SCION_SEED_* → settings.yaml / --config
+//
+// Unlike LoadBootstrapKoanfWithConfigPath, it excludes node-local
+// SCION_SERVER_* environment variables so per-replica env overrides are never
+// written into shared hub_settings rows (ptone/scion#2068).
+func LoadSeedBootstrapKoanfWithConfigPath(configPath string) *koanf.Koanf {
+	return loadBootstrapKoanf(configPath, true, true, false)
 }
 
 // LoadUnseededBootstrapKoanfWithConfigPath is LoadBootstrapKoanfWithConfigPath
@@ -2865,7 +2877,7 @@ func LoadBootstrapKoanfWithConfigPath(configPath string) *koanf.Koanf {
 // view takes the public URL it shows when none is saved from this merge
 // (ptone/scion#4826).
 func LoadUnseededBootstrapKoanfWithConfigPath(configPath string) *koanf.Koanf {
-	return loadBootstrapKoanf(configPath, false, true)
+	return loadBootstrapKoanf(configPath, false, true, true)
 }
 
 // LoadAboveSeedBootstrapKoanfWithConfigPath is the bootstrap merge with only
@@ -2875,13 +2887,13 @@ func LoadUnseededBootstrapKoanfWithConfigPath(configPath string) *koanf.Koanf {
 // value from them apart from a coded default or a seed value equal to the
 // default (ptone/scion#4983).
 func LoadAboveSeedBootstrapKoanfWithConfigPath(configPath string) *koanf.Koanf {
-	return loadBootstrapKoanf(configPath, false, false)
+	return loadBootstrapKoanf(configPath, false, false, true)
 }
 
 // loadBootstrapKoanf builds the bootstrap merge, with the SCION_SEED_*
-// layer when withSeed is true and the coded defaults when withDefaults is
-// true.
-func loadBootstrapKoanf(configPath string, withSeed, withDefaults bool) *koanf.Koanf {
+// layer when withSeed is true, the coded defaults when withDefaults is
+// true, and node-local SCION_SERVER_* overrides when withServerEnv is true.
+func loadBootstrapKoanf(configPath string, withSeed, withDefaults, withServerEnv bool) *koanf.Koanf {
 	k := koanf.New(".")
 	if withDefaults {
 		loadBootstrapDefaults(k)
@@ -2919,12 +2931,14 @@ func loadBootstrapKoanf(configPath string, withSeed, withDefaults bool) *koanf.K
 	// 4. SCION_SERVER_* environment variables (highest precedence in bootstrap).
 	// Uses serverEnvToOpsettingsKey which re-adds the "server." prefix for keys
 	// that belong under V1ServerConfig (e.g. HUB_ADMINEMAILS → server.hub.admin_emails).
-	_ = k.Load(nonEmptyTypedEnvProvider("SCION_SERVER_", serverEnvToOpsettingsKey), nil)
+	if withServerEnv {
+		_ = k.Load(nonEmptyTypedEnvProvider("SCION_SERVER_", serverEnvToOpsettingsKey), nil)
+	}
 
 	// 5. Split comma-separated list values from env vars. Koanf's env provider
 	// loads everything as strings; list fields need explicit splitting so
 	// ExtractSectionFromKoanf produces JSON arrays, not bare strings.
-	splitCommaSeparatedKoanfKeys(k)
+	SplitCommaSeparatedKoanfKeys(k)
 
 	return k
 }
@@ -3126,7 +3140,9 @@ var envListConfigKeys = []string{
 // splitCommaSeparatedKoanfKeys splits comma-separated string values into slices
 // for known list keys. Koanf's env provider loads all values as strings, but
 // list fields must be slices for correct JSON serialization by ExtractSectionFromKoanf.
-func splitCommaSeparatedKoanfKeys(k *koanf.Koanf) {
+// SplitCommaSeparatedKoanfKeys normalizes comma-separated list keys in k
+// from bare strings (as loaded by koanf's env provider) into []interface{}.
+func SplitCommaSeparatedKoanfKeys(k *koanf.Koanf) {
 	splitKoanfListKeys(k, commaSplitBaseKoanfKeys)
 	splitKoanfListKeysWithMode(k, corsListKoanfKeys, true)
 }

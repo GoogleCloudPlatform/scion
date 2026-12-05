@@ -206,7 +206,7 @@ func TestGetServerConfigDB_EnvValues(t *testing.T) {
 
 	want := map[string]EnvKeyValue{
 		"server.auth.authorized_domains": {Value: envDomains, InEffect: boolPtr(true), SavedDiffers: true},
-		"server.hub.admin_emails":        {Value: []any{"env@example.com"}, InEffect: boolPtr(false), SavedDiffers: true},
+		"server.hub.admin_emails":        {Value: []any{"env@example.com"}, InEffect: boolPtr(true), SavedDiffers: true},
 		"telemetry.enabled":              {Value: true, InEffect: boolPtr(true)},
 		"server.database.driver":         {Value: "postgres", InEffect: boolPtr(true)},
 	}
@@ -221,23 +221,25 @@ func TestGetServerConfigDB_EnvValues(t *testing.T) {
 		}
 	}
 
-	// The saved authorized domains supersede nothing (the env pin wins);
-	// admin_emails does.
+	// Under Option 1 (node-local SCION_SERVER_* overlay > DB, ptone/scion#2068),
+	// neither authorized_domains nor admin_emails is superseded by DB on this node.
 	var supersededAccess []string
 	for _, sk := range resp.SupersededKeys["access"] {
 		supersededAccess = append(supersededAccess, sk.Key)
 	}
 	for _, k := range supersededAccess {
-		if k == "server.auth.authorized_domains" {
-			t.Errorf("authorized_domains reported superseded: %v", supersededAccess)
+		if k == "server.auth.authorized_domains" || k == "server.hub.admin_emails" {
+			t.Errorf("env-overridden key %s reported superseded: %v", k, supersededAccess)
 		}
 	}
-	if !strings.Contains(strings.Join(supersededAccess, ","), "server.hub.admin_emails") {
-		t.Errorf("admin_emails not reported superseded: %v", supersededAccess)
-	}
-	// The GET body still shows the saved value in the form field.
+	// The GET body preserves the saved DB values so the Admin UI renders the
+	// real saved value in "Saved value, not in effect on this node" while
+	// env_values carries the in-effect node-local env overrides (ptone/scion#2068).
 	if resp.Server == nil || resp.Server.Auth == nil || !reflect.DeepEqual(resp.Server.Auth.AuthorizedDomains, []string{"saved.example"}) {
-		t.Errorf("server.auth.authorized_domains in body changed: %+v", resp.Server)
+		t.Errorf("server.auth.authorized_domains in body = %+v, want [saved.example]", resp.Server)
+	}
+	if resp.Server == nil || resp.Server.Hub == nil || !reflect.DeepEqual(resp.Server.Hub.AdminEmails, []string{"db@example.com"}) {
+		t.Errorf("server.hub.admin_emails in body = %+v, want [db@example.com]", resp.Server)
 	}
 }
 
@@ -515,9 +517,9 @@ func TestGetServerConfigDB_EnvValuesSavedDiffers(t *testing.T) {
 	wantEnvValue(t, values, "server.hub.admin_emails", EnvKeyValue{Value: []any{"env@example.com"}, InEffect: boolPtr(true)})
 	// No row: the bootstrap (environment) value is in effect, nothing saved.
 	wantEnvValue(t, values, "telemetry.enabled", EnvKeyValue{Value: true, InEffect: boolPtr(true)})
-	// A seeded row holding another replica's value wins over this node's
-	// environment, but it is not a saved value.
-	wantEnvValue(t, values, "server.hub.monitoring_dashboard_url", EnvKeyValue{Value: "https://env.example", InEffect: boolPtr(false)})
+	// Node-local SCION_SERVER_* overlays a seeded row, and a seeded row is not
+	// a saved value (saved_differs remains false; ptone/scion#2068).
+	wantEnvValue(t, values, "server.hub.monitoring_dashboard_url", EnvKeyValue{Value: "https://env.example", InEffect: boolPtr(true)})
 }
 
 // TestGetServerConfigDB_EnvValuesSeededRowFromThisBootstrap: a seeded row
@@ -531,10 +533,9 @@ func TestGetServerConfigDB_EnvValuesSeededRowFromThisBootstrap(t *testing.T) {
 	wantEnvValue(t, values, "server.hub.monitoring_dashboard_url", EnvKeyValue{Value: "https://env.example", InEffect: boolPtr(true)})
 }
 
-// TestGetServerConfigDB_EnvValuesManagedRowLackingKey: a managed row that
-// does not hold the key replaces the whole section (Snapshot loads the
-// bootstrap only for sections without a row), so the hub applies the key's
-// zero value and the environment value is not in effect.
+// TestGetServerConfigDB_EnvValuesManagedRowLackingKey: a node-local
+// SCION_SERVER_* variable overlays a managed row lacking the key, so the
+// environment value is in effect on this node (ptone/scion#2068).
 func TestGetServerConfigDB_EnvValuesManagedRowLackingKey(t *testing.T) {
 	values := dbEnvValuesGET(t, map[string][2]string{
 		"lifecycle": {"managed", `{"soft_delete_retention":"72h"}`},
@@ -543,7 +544,7 @@ func TestGetServerConfigDB_EnvValuesManagedRowLackingKey(t *testing.T) {
 	}, map[string]any{
 		"server.hub.auto_suspend_stalled": true,
 	}, nil)
-	wantEnvValue(t, values, "server.hub.auto_suspend_stalled", EnvKeyValue{Value: true, InEffect: boolPtr(false)})
+	wantEnvValue(t, values, "server.hub.auto_suspend_stalled", EnvKeyValue{Value: true, InEffect: boolPtr(true)})
 }
 
 // TestGetServerConfigDB_EnvValuesPinnedPublicURL: an operator setting pins
@@ -671,7 +672,7 @@ func TestGetServerConfigDB_MaskedEnvValueIsNoGuessOracle(t *testing.T) {
 		t.Fatalf("raw secret in the body: %s", right)
 	}
 	wantEnvValue(t, rv, "telemetry.cloud.headers.authorization", maskedEnvKeyValue())
-	wantEnvValue(t, rv, "server.hub.admin_emails", EnvKeyValue{Value: []any{"env@example.com"}, InEffect: boolPtr(false), SavedDiffers: true})
+	wantEnvValue(t, rv, "server.hub.admin_emails", EnvKeyValue{Value: []any{"env@example.com"}, InEffect: boolPtr(true), SavedDiffers: true})
 }
 
 // TestGetServerConfigDB_EnvValuesReportedTwoDomainCase: the reported case on
@@ -764,7 +765,8 @@ func TestGetServerConfigDB_EnvValuesDurationNormalization(t *testing.T) {
 	})
 
 	// 3. Managed row holds a genuinely different duration ("4h0m0s" vs "3h"):
-	//    in_effect=false, saved_differs=true.
+	//    node-local env wins on this node (in_effect=true), and managed DB
+	//    value differs (saved_differs=true; ptone/scion#2068).
 	values = dbEnvValuesGET(t, map[string][2]string{
 		"lifecycle": {"managed", `{"soft_delete_retention":"4h0m0s"}`},
 	}, map[string]any{
@@ -774,7 +776,7 @@ func TestGetServerConfigDB_EnvValuesDurationNormalization(t *testing.T) {
 	}, nil)
 	wantEnvValue(t, values, "server.hub.soft_delete_retention", EnvKeyValue{
 		Value:        "3h",
-		InEffect:     boolPtr(false),
+		InEffect:     boolPtr(true),
 		SavedDiffers: true,
 	})
 }

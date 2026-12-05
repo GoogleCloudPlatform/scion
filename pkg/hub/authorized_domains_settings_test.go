@@ -426,34 +426,21 @@ func TestPutServerConfigDB_AuthorizedDomainsLockout(t *testing.T) {
 		rr := putServerConfigDB(t, srv, ops, `{"server":{"auth":{"authorized_domains":[]}}}`)
 		assertLockoutRefusal(t, rr, "startup.example")
 	})
-	// On a pinning node the saved list is still checked: it is stored in
-	// the shared database, applies on unpinned replicas, and applies here
-	// once the pin is removed (scr3 R-1).
-	t.Run("pinned node still checks the saved list", func(t *testing.T) {
+	// On a node where SCION_SERVER_AUTH_AUTHORIZEDDOMAINS overrides
+	// authorized_domains, a PUT sending authorized_domains ignores that key
+	// without writing an access row (ptone/scion#2068).
+	t.Run("pinned node ignores authorized_domains in PUT", func(t *testing.T) {
 		bootK, envK := pinnedDomainsKoanfs(t, "env.example")
 		srv, fakeStore, ops := newDomainsDBServer(t, []string{"env.example"}, bootK, envK)
 		rr := putServerConfigDB(t, srv, ops, `{"server":{"auth":{"authorized_domains":["other.example"]}}}`)
-		assertLockoutRefusal(t, rr, "other.example", "env.example")
-		if !accessRowAbsent(t, fakeStore) {
-			t.Error("access row written on refusal")
-		}
-	})
-	t.Run("pinned node: an allowed saved list is stored and reported skipped", func(t *testing.T) {
-		bootK, envK := pinnedDomainsKoanfs(t, "env.example")
-		srv, fakeStore, ops := newDomainsDBServer(t, []string{"env.example"}, bootK, envK)
-		rr := putServerConfigDB(t, srv, ops, `{"server":{"auth":{"authorized_domains":["example.com"]}}}`)
 		if rr.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
 		}
-		if !strings.Contains(rr.Body.String(), authorizedDomainsPinnedReason) {
-			t.Errorf("response does not report the pinned key skipped: %s", rr.Body.String())
+		if !accessRowAbsent(t, fakeStore) {
+			t.Error("access row written for ignored env-overridden authorized_domains")
 		}
 		if got := srv.AuthorizedDomains(); !slices.Equal(got, []string{"env.example"}) {
 			t.Errorf("running = %v, want the pinned [env.example]", got)
-		}
-		access, _ := readAccessRow(t, fakeStore)
-		if !slices.Equal(access.AuthorizedDomains, []string{"example.com"}) {
-			t.Errorf("stored authorized_domains = %v, want [example.com]", access.AuthorizedDomains)
 		}
 	})
 	t.Run("pinned list still checks admin_emails", func(t *testing.T) {
