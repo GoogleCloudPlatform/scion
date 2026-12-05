@@ -426,7 +426,7 @@ func TestHA_AC3_MaintenanceSurvivesRestart(t *testing.T) {
 	assert.Equal(t, "AC3 maintenance", srvA2.maintenance.Message())
 }
 
-// ----- AC5: DB wins over env, superseded keys reported -----
+// ----- AC5: Node-local env wins on one hub, DB value preserved on GET -----
 
 func TestHA_AC5_EnvOverrideOneHub(t *testing.T) {
 	requirePG(t)
@@ -474,9 +474,17 @@ func TestHA_AC5_EnvOverrideOneHub(t *testing.T) {
 	srvB := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, "")}
 	srvB.SetOperationalSettings(opsB)
 
-	// GET on A: node-local SCION_SERVER_* env wins over DB (Option 1,
-	// ptone/scion#2068), env_overrides lists the key, and it is not reported
-	// as superseded by DB because env is in effect on A.
+	// Runtime snapshots: node-local SCION_SERVER_* env wins over DB on hub A
+	// (Option 1, ptone/scion#2068), while hub B without env reads the DB row.
+	assert.Equal(t, []string{"env@test.com"}, opsA.Snapshot().AdminEmails,
+		"AC5: node-local SCION_SERVER_* env must win over DB in runtime snapshot on hub A")
+	assert.Equal(t, []string{"db@test.com"}, opsB.Snapshot().AdminEmails,
+		"AC5: DB value must apply in runtime snapshot on hub B without env")
+
+	// GET on A: body preserves the saved DB value so the Admin UI can display
+	// "Saved value, not in effect on this node", while env_overrides and
+	// env_values carry the in-effect node-local env value (saved_differs=true)
+	// and superseded_keys omits it because env is in effect on A.
 	rrA := httptest.NewRecorder()
 	srvA.handleGetServerConfigDB(rrA, adminReq(http.MethodGet, "/api/v1/admin/server-config", ""), opsA)
 	require.Equal(t, http.StatusOK, rrA.Code)
@@ -486,10 +494,19 @@ func TestHA_AC5_EnvOverrideOneHub(t *testing.T) {
 
 	require.NotNil(t, respA.Server)
 	require.NotNil(t, respA.Server.Hub)
-	assert.Equal(t, []string{"env@test.com"}, respA.Server.Hub.AdminEmails,
-		"AC5: node-local SCION_SERVER_* env must win over DB on hub A")
+	assert.Equal(t, []string{"db@test.com"}, respA.Server.Hub.AdminEmails,
+		"AC5: GET body preserves saved DB value for admin_emails on hub A")
 	assert.Contains(t, respA.EnvOverrides, "server.hub.admin_emails",
 		"AC5: A should list env key in env_overrides")
+	evA, ok := respA.EnvValues["server.hub.admin_emails"]
+	require.True(t, ok, "AC5: A should report env_values entry for server.hub.admin_emails")
+	assert.Equal(t, []any{"env@test.com"}, evA.Value,
+		"AC5: A env_values should carry node-local env value")
+	require.NotNil(t, evA.InEffect)
+	assert.True(t, *evA.InEffect,
+		"AC5: A env_values should mark server.hub.admin_emails as in_effect")
+	assert.True(t, evA.SavedDiffers,
+		"AC5: A env_values should mark saved_differs when DB differs from env")
 
 	for _, sk := range respA.SupersededKeys["access"] {
 		assert.NotEqual(t, "server.hub.admin_emails", sk.Key,
