@@ -104,11 +104,6 @@ func (s *Server) handleProjectApp(w http.ResponseWriter, r *http.Request, projec
 		MethodNotAllowed(w, http.MethodGet)
 		return
 	}
-	if GetBrokerIdentityFromContext(r.Context()) == nil {
-		writeError(w, http.StatusForbidden, ErrCodeForbidden,
-			"Application snapshot endpoints require a runtime broker identity", nil)
-		return
-	}
 
 	ctx := r.Context()
 	identity := GetIdentityFromContext(ctx)
