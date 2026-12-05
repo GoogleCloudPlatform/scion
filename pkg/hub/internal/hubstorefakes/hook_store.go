@@ -51,6 +51,7 @@ type HookStore struct {
 	OnCreateDecisionPrompt                             func(ctx context.Context, in *store.DecisionPromptInput) (*store.DecisionPromptResult, error)
 	OnCreateEnvVar                                     func(ctx context.Context, envVar *store.EnvVar) error
 	OnCreateFederatedUser                              func(ctx context.Context, user *store.User) error
+	OnCreateGCPServiceAccount                          func(ctx context.Context, sa *store.GCPServiceAccount) error
 	OnCreateHarnessConfig                              func(ctx context.Context, hc *store.HarnessConfig) error
 	OnUpdateHarnessConfigContent                       func(ctx context.Context, hc *store.HarnessConfig, expected store.HarnessConfigContentPrecondition) error
 	OnCreateJiraServiceAccount                         func(ctx context.Context, sa *store.JiraServiceAccount) error
@@ -503,6 +504,13 @@ func (h *HookStore) GetEnvVar(ctx context.Context, key, scope, scopeID string) (
 		return h.OnGetEnvVar(ctx, key, scope, scopeID)
 	}
 	return h.Store.GetEnvVar(ctx, key, scope, scopeID)
+}
+
+func (h *HookStore) CreateGCPServiceAccount(ctx context.Context, sa *store.GCPServiceAccount) error {
+	if h.OnCreateGCPServiceAccount != nil && h.Fault.Active() {
+		return h.OnCreateGCPServiceAccount(ctx, sa)
+	}
+	return h.Store.CreateGCPServiceAccount(ctx, sa)
 }
 
 func (h *HookStore) GetGCPServiceAccount(ctx context.Context, id string) (*store.GCPServiceAccount, error) {
