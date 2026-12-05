@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks"
 	"gopkg.in/yaml.v3"
 )
@@ -377,11 +378,23 @@ func walkPath(data map[string]interface{}, path string) interface{} {
 
 // LoadMappingDialect reads a dialect.yaml file and returns a MappingDialect.
 func LoadMappingDialect(path string) (*MappingDialect, error) {
-	data, err := os.ReadFile(path)
+	dir, err := scionfs.Open(filepath.Dir(path), scionfs.Options{
+		Policy: scionfs.PolicyProjectReadOnly,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reading dialect spec: %w", err)
+	}
+	defer func() { _ = dir.Close() }()
+
+	data, err := dir.ReadFile(filepath.Base(path))
 	if err != nil {
 		return nil, fmt.Errorf("reading dialect spec: %w", err)
 	}
 
+	return parseMappingDialect(data)
+}
+
+func parseMappingDialect(data []byte) (*MappingDialect, error) {
 	var spec MappingDialectSpec
 	if err := yaml.Unmarshal(data, &spec); err != nil {
 		return nil, fmt.Errorf("parsing dialect spec: %w", err)
@@ -413,8 +426,20 @@ func DiscoverMappingDialect(dialectName string) (*MappingDialect, error) {
 		return nil, fmt.Errorf("cannot determine home directory: %w", err)
 	}
 
-	path := filepath.Join(home, ".scion", "harness", "dialect.yaml")
-	md, err := LoadMappingDialect(path)
+	dir, err := scionfs.OpenBelow(home, ".scion/harness", scionfs.Options{
+		Policy: scionfs.PolicyProjectReadOnly,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reading dialect spec: %w", err)
+	}
+	defer func() { _ = dir.Close() }()
+
+	data, err := dir.ReadFile("dialect.yaml")
+	if err != nil {
+		return nil, fmt.Errorf("reading dialect spec: %w", err)
+	}
+
+	md, err := parseMappingDialect(data)
 	if err != nil {
 		return nil, err
 	}

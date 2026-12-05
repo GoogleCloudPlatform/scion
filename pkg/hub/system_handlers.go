@@ -34,6 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
@@ -114,10 +115,27 @@ func gatherDiagnosticsWithGit(ctx context.Context, cfg *config.VersionedSettings
 	globalDir, err := config.GetGlobalDir()
 	if err != nil {
 		results = append(results, DiagnosticResult{Name: "config", Status: "fail", Message: "cannot determine global config directory"})
-	} else if _, err := os.Stat(filepath.Join(globalDir, "settings.yaml")); os.IsNotExist(err) {
-		results = append(results, DiagnosticResult{Name: "config", Status: "warn", Message: "settings.yaml not found — run init"})
 	} else {
-		results = append(results, DiagnosticResult{Name: "config", Status: "pass", Message: "settings.yaml found"})
+		dir, openErr := scionfs.Open(globalDir, scionfs.Options{Policy: scionfs.PolicyPrivateState})
+		switch {
+		case errors.Is(openErr, fs.ErrNotExist):
+			results = append(results, DiagnosticResult{Name: "config", Status: "warn", Message: "settings.yaml not found — run init"})
+		case openErr != nil:
+			results = append(results, DiagnosticResult{Name: "config", Status: "fail", Message: fmt.Sprintf("global config directory refused: %v", openErr)})
+		default:
+			info, statErr := dir.Lstat("settings.yaml")
+			_ = dir.Close()
+			switch {
+			case errors.Is(statErr, fs.ErrNotExist):
+				results = append(results, DiagnosticResult{Name: "config", Status: "warn", Message: "settings.yaml not found — run init"})
+			case statErr != nil:
+				results = append(results, DiagnosticResult{Name: "config", Status: "fail", Message: fmt.Sprintf("cannot inspect settings.yaml: %v", statErr)})
+			case !info.Mode().IsRegular():
+				results = append(results, DiagnosticResult{Name: "config", Status: "fail", Message: "settings.yaml is not a regular file"})
+			default:
+				results = append(results, DiagnosticResult{Name: "config", Status: "pass", Message: "settings.yaml found"})
+			}
+		}
 	}
 
 	return results, gitVersion, gitVersionOK
@@ -796,20 +814,29 @@ func (s *Server) cleanupUnselectedHarnessConfigs(ctx context.Context, selected [
 		selectedSet[name] = true
 	}
 
-	// Remove unselected harness-config directories from disk.
+	// Remove unselected harness-config directories from disk without following
+	// symlinks inside ~/.scion/harness-configs.
 	globalDir, err := config.GetGlobalDir()
 	if err == nil {
-		harnessConfigsDir := filepath.Join(globalDir, "harness-configs")
-		entries, err := os.ReadDir(harnessConfigsDir)
-		if err == nil {
-			for _, e := range entries {
-				if !e.IsDir() {
-					continue
-				}
-				if !selectedSet[e.Name()] {
-					path := filepath.Join(harnessConfigsDir, e.Name())
-					if err := os.RemoveAll(path); err != nil {
-						slog.Warn("cleanupUnselectedHarnessConfigs: failed to remove dir", "path", path, "error", err)
+		hcDir, openErr := scionfs.OpenBelow(globalDir, "harness-configs", scionfs.Options{
+			Policy: scionfs.PolicyPrivateState,
+		})
+		if openErr != nil {
+			if !errors.Is(openErr, fs.ErrNotExist) {
+				slog.Warn("cleanupUnselectedHarnessConfigs: refusing harness-configs dir", "error", openErr)
+			}
+		} else {
+			defer func() { _ = hcDir.Close() }()
+			entries, readErr := hcDir.ReadDir(".")
+			if readErr == nil {
+				for _, e := range entries {
+					if !e.IsDir() || scionfs.IsSymlinkOrReparse(e.Type()) {
+						continue
+					}
+					if !selectedSet[e.Name()] {
+						if err := hcDir.RemoveAll(e.Name()); err != nil {
+							slog.Warn("cleanupUnselectedHarnessConfigs: failed to remove dir", "name", e.Name(), "error", err)
+						}
 					}
 				}
 			}

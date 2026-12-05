@@ -386,7 +386,7 @@ func (s *FileSessionState) modify(fn func(file *sessionStateFile) bool) error {
 		return nil
 	}
 	if file.empty() {
-		if err := os.Remove(s.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := s.removeStateFile(); err != nil {
 			return fmt.Errorf("removing %s: %w", s.Path, err)
 		}
 		return nil

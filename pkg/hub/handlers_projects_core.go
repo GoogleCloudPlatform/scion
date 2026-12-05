@@ -44,6 +44,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs/provisioner"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/scmauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
@@ -1203,9 +1204,14 @@ func (s *Server) initHubManagedProject(ctx context.Context, project *store.Proje
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(workspacePath, 0755); err != nil {
+	globalDir := filepath.Dir(filepath.Dir(workspacePath))
+	wsDir, err := scionfs.OpenCreate(filepath.Dir(globalDir), filepath.Join(filepath.Base(globalDir), "projects", project.Slug), 0o755, scionfs.Options{
+		Policy: scionfs.PolicyPrivateState,
+	})
+	if err != nil {
 		return fmt.Errorf("failed to create project workspace directory: %w", err)
 	}
+	_ = wsDir.Close()
 	recordPath, err := config.BrokerWorkspaceRecordPath(project.Slug)
 	if err != nil {
 		return fmt.Errorf("failed to resolve broker workspace record path: %w", err)
@@ -1220,15 +1226,23 @@ func (s *Server) initHubManagedProject(ctx context.Context, project *store.Proje
 	if err != nil {
 		return fmt.Errorf("failed to compute external project config path: %w", err)
 	}
-	for _, dir := range []string{
-		externalScionDir,
-		filepath.Join(externalScionDir, "agents"),
-		filepath.Join(externalScionDir, "templates"),
-	} {
-		if err := os.MkdirAll(dir, 0755); err != nil {
+	relExternal, err := filepath.Rel(globalDir, externalScionDir)
+	if err != nil {
+		return fmt.Errorf("failed to resolve external project config dir: %w", err)
+	}
+	extDir, err := scionfs.OpenCreate(globalDir, relExternal, 0o755, scionfs.Options{
+		Policy: scionfs.PolicyPrivateState,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to create project config directory: %w", err)
+	}
+	for _, sub := range []string{"agents", "templates"} {
+		if err := extDir.MkdirAll(sub, 0o755); err != nil {
+			_ = extDir.Close()
 			return fmt.Errorf("failed to create project config directory: %w", err)
 		}
 	}
+	_ = extDir.Close()
 	if err := s.seedHubProjectSettings(project, externalScionDir); err != nil {
 		return fmt.Errorf("failed to initialize project settings: %w", err)
 	}
@@ -1346,8 +1360,15 @@ func writeProjectSlugFile(root *os.Root, slug string) error {
 // seedHubProjectSettings seeds the default settings.yaml in scionDir when
 // it has none and writes the hub connection settings into it.
 func (s *Server) seedHubProjectSettings(project *store.Project, scionDir string) error {
+	dir, err := scionfs.Open(scionDir, scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
+	if err != nil {
+		return fmt.Errorf("open project config dir: %w", err)
+	}
+	info, statErr := dir.Lstat("settings.yaml")
+	_ = dir.Close()
 	settingsPath := filepath.Join(scionDir, "settings.yaml")
-	if _, err := os.Stat(settingsPath); os.IsNotExist(err) {
+	switch {
+	case errors.Is(statErr, fs.ErrNotExist):
 		defaultSettings, err := config.GetProjectDefaultSettingsYAML()
 		if err != nil {
 			return fmt.Errorf("failed to read default project settings: %w", err)
@@ -1357,6 +1378,12 @@ func (s *Server) seedHubProjectSettings(project *store.Project, scionDir string)
 		if err := config.CreateSettingsFileIfMissing(settingsPath, defaultSettings); err != nil {
 			return fmt.Errorf("failed to seed settings.yaml: %w", err)
 		}
+	case statErr != nil:
+		return fmt.Errorf("inspect settings.yaml: %w", statErr)
+	case scionfs.IsSymlinkOrReparse(info.Mode()):
+		return fmt.Errorf("inspect settings.yaml: %w", scionfs.ErrSymlink)
+	case !info.Mode().IsRegular():
+		return fmt.Errorf("inspect settings.yaml: %w", scionfs.ErrNotRegular)
 	}
 	s.writeHubConnectionSettings(project, scionDir)
 	return nil
@@ -4610,7 +4637,20 @@ func (s *Server) removeProjectDirUnderProjectsRoot(projectID, projectPath string
 			"project_id", projectID)
 		return
 	}
-	if err := util.RemoveAllSafe(projectPath); err != nil {
+	globalDir := filepath.Dir(filepath.Dir(projectPath))
+	projectsDir, err := scionfs.OpenBelow(globalDir, "projects", scionfs.Options{
+		Policy: scionfs.PolicyBrokerDelete,
+	})
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return
+		}
+		s.projectsLogger().Warn("failed to open hub-managed projects root for removal",
+			"project_id", projectID, "error_class", fsErrorClass(err))
+		return
+	}
+	defer func() { _ = projectsDir.Close() }()
+	if err := projectsDir.RemoveAll(filepath.Base(projectPath)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		s.projectsLogger().Warn("failed to remove hub-managed project directory",
 			"project_id", projectID, "error_class", fsErrorClass(err))
 	}
@@ -4669,7 +4709,18 @@ func (s *Server) removeEmbeddedBrokerProjectDir(slug, removedPath string) {
 	if removedPath != "" && localPath == filepath.Clean(removedPath) {
 		return
 	}
-	if err := util.RemoveAllSafe(localPath); err != nil {
+	projectsDir, err := scionfs.OpenBelow(globalDir, "projects", scionfs.Options{
+		Policy: scionfs.PolicyBrokerDelete,
+	})
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return
+		}
+		s.projectsLogger().Warn("embedded broker project directory removal did not complete")
+		return
+	}
+	defer func() { _ = projectsDir.Close() }()
+	if err := projectsDir.RemoveAll(slug); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		s.projectsLogger().Warn("embedded broker project directory removal did not complete")
 	}
 }
