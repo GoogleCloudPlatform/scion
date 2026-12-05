@@ -24,6 +24,8 @@
 
 import { describe, it, expect, beforeAll, afterEach } from 'vitest';
 
+import { NEVER_SUSPEND_FLAG, setFeatureFlag } from '../../utils/feature-flags.js';
+
 import type { AgentEditability } from '../../shared/types.js';
 import {
   EDIT_PHASES,
@@ -1127,5 +1129,75 @@ describe('GCP identity in edit mode', () => {
     };
     expect(select.value).toBe('');
     expect(el.collectTopLevel()).toEqual({});
+  });
+});
+
+describe('edit layout', () => {
+  it('renders each section as a card whose fields sit in a .fields grid', async () => {
+    const el = await mount('running');
+    const sections = Array.from(el.shadowRoot!.querySelectorAll<HTMLElement>('section.group'));
+    expect(sections.length).toBeGreaterThan(0);
+    for (const section of sections) {
+      expect(section.classList.contains('card')).toBe(true);
+      const grid = section.querySelector(':scope > .fields');
+      expect(grid).not.toBeNull();
+      expect(grid!.querySelectorAll('.field').length).toBeGreaterThan(0);
+    }
+  });
+
+  it('tags each field with its control so long controls can span the grid row', async () => {
+    const el = await mount('running');
+    expect(field(el, 'name').dataset.control).toBe('name');
+    expect(el.shadowRoot!.querySelector('.field[data-control="env"]')).not.toBeNull();
+  });
+
+  it('renders the timezone picker and GCP identity select at the small size, like the other inputs', async () => {
+    const el = await mount('running');
+    const picker = el.shadowRoot!.querySelector(
+      '.field[data-control="timezone"] scion-timezone-picker'
+    );
+    expect(picker).not.toBeNull();
+    expect(picker!.getAttribute('size')).toBe('small');
+    expect(el.shadowRoot!.querySelector('#input-gcp_identity')!.getAttribute('size')).toBe('small');
+  });
+
+  it('renders the never-suspend checkbox at the small size', async () => {
+    const prev = window.__SCION_FEATURES__;
+    setFeatureFlag(NEVER_SUSPEND_FLAG, true);
+    try {
+      const el = await mount('running');
+      const toggle = el.shadowRoot!.querySelector('[data-testid="suspend-policy-toggle"]');
+      expect(toggle).not.toBeNull();
+      expect(toggle!.getAttribute('size')).toBe('small');
+    } finally {
+      window.__SCION_FEATURES__ = prev;
+    }
+  });
+
+  it('renders the service account select at the small size', async () => {
+    const gcpIdentity = new GcpIdentityState();
+    gcpIdentity.gcpServiceAccounts = [
+      {
+        id: 'sa-1',
+        scope: 'project',
+        scopeId: 'proj-1',
+        email: 'sa-1@example.com',
+        projectId: 'gcp-proj',
+        displayName: '',
+        defaultScopes: [],
+        verified: true,
+        verifiedAt: '2026-01-01T00:00:00Z',
+        createdBy: 'user-1',
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+    ];
+    gcpIdentity.gcpMetadataMode = 'assign';
+    gcpIdentity.gcpIdentityUserSet = true;
+    const el = await mount('created', { gcpIdentity });
+    const select = el.shadowRoot!.querySelector(
+      '.field[data-key="gcp_identity.service_account"] sl-select'
+    );
+    expect(select).not.toBeNull();
+    expect(select!.getAttribute('size')).toBe('small');
   });
 });
