@@ -6811,7 +6811,58 @@ func (s *Server) resetAuth(w http.ResponseWriter, r *http.Request, id, projectID
 // maxAgentLogBytes bounds the amount of data read from an agent's agent.log file.
 const maxAgentLogBytes int64 = 10 << 20 // 10 MiB
 
+// maxAgentLogTail caps the maximum number of lines accepted by the tail query
+// parameter on the agent logs endpoint.
+const maxAgentLogTail = 10000
+
+// parseLogsTail parses and validates the optional tail query parameter for
+// getLogs. An absent, empty, or 0 value means no line limit (return all lines),
+// matching the hub relay and hubclient conventions. Negative, non-numeric, or
+// out-of-range values (> maxAgentLogTail) are rejected.
+func parseLogsTail(q url.Values) (int, error) {
+	raw := q.Get("tail")
+	if raw == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 || n > maxAgentLogTail {
+		return 0, fmt.Errorf("invalid tail parameter: must be an integer between 0 and %d", maxAgentLogTail)
+	}
+	return n, nil
+}
+
+// tailLines returns the last n lines of data, preserving original line endings
+// and trailing newline presence. When n <= 0 or data has at most n lines, data
+// is returned unchanged.
+func tailLines(data []byte, n int) []byte {
+	if n <= 0 || len(data) == 0 {
+		return data
+	}
+	end := len(data)
+	// Ignore a single trailing newline when counting lines so "a\nb\n" counts
+	// as 2 lines rather than 3.
+	if data[end-1] == '\n' {
+		end--
+	}
+	lines := 0
+	for i := end - 1; i >= 0; i-- {
+		if data[i] == '\n' {
+			lines++
+			if lines == n {
+				return data[i+1:]
+			}
+		}
+	}
+	return data
+}
+
 func (s *Server) getLogs(w http.ResponseWriter, r *http.Request, id, projectID string) {
+	tail, err := parseLogsTail(r.URL.Query())
+	if err != nil {
+		BadRequest(w, err.Error())
+		return
+	}
+
 	ctx := r.Context()
 
 	// Resolve the correct manager for this agent (may be on an auxiliary runtime like K8s)
@@ -6847,7 +6898,7 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request, id, projectID s
 		if err == nil {
 			w.Header().Set("Content-Type", "text/plain")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(data)
+			_, _ = w.Write(tailLines(data, tail))
 			return
 		}
 		if !errors.Is(err, os.ErrNotExist) {
@@ -6893,7 +6944,7 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request, id, projectID s
 
 	w.Header().Set("Content-Type", "text/plain")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(logs))
+	_, _ = w.Write(tailLines([]byte(logs), tail))
 }
 
 // getStats answers the agent stats action. No runtime reports resource
