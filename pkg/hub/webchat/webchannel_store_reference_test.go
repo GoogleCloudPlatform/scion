@@ -74,6 +74,64 @@ func TestListMessageIDsForAttachment_Postgres(t *testing.T) {
 	assert.True(t, pgIndexExists(db, "idx_webchat_message_attachment_attachment"))
 }
 
+func assertListAttachments(t *testing.T, wcs WebChatStore) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	empty, err := wcs.ListAttachments(ctx, "", 10)
+	require.NoError(t, err)
+	assert.Empty(t, empty)
+
+	ids := []string{"att-01", "att-02", "att-03"}
+	for i, id := range ids {
+		require.NoError(t, wcs.CreateAttachment(ctx, AttachmentMeta{
+			ID:         id,
+			ProjectID:  "proj-1",
+			Filename:   id + ".txt",
+			MimeType:   "text/plain",
+			Size:       int64(10 + i),
+			UploadedBy: "user-1",
+			CreatedAt:  now.Add(time.Duration(i) * time.Second),
+		}))
+	}
+
+	page1, err := wcs.ListAttachments(ctx, "", 2)
+	require.NoError(t, err)
+	require.Len(t, page1, 2)
+	assert.Equal(t, "att-01", page1[0].ID)
+	assert.Equal(t, "att-02", page1[1].ID)
+
+	page2, err := wcs.ListAttachments(ctx, page1[len(page1)-1].ID, 2)
+	require.NoError(t, err)
+	require.Len(t, page2, 1)
+	assert.Equal(t, "att-03", page2[0].ID)
+
+	page3, err := wcs.ListAttachments(ctx, page2[len(page2)-1].ID, 2)
+	require.NoError(t, err)
+	assert.Empty(t, page3)
+}
+
+func TestListAttachments_SQLite(t *testing.T) {
+	db := hubtestutil.OpenTestMemorySQLite(t, "sqlite")
+	wcs := NewWebChatStore(db, "sqlite")
+	require.NoError(t, wcs.Init())
+	assertListAttachments(t, wcs)
+}
+
+func TestListAttachments_Postgres(t *testing.T) {
+	dsn := hubtestutil.RequirePostgresDSN(t)
+	db, err := sql.Open("pgx", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	pgDropWebchatTables(t, db)
+	t.Cleanup(func() { pgDropWebchatTables(t, db) })
+
+	wcs := NewWebChatStore(db, "postgres")
+	require.NoError(t, wcs.Init())
+	assertListAttachments(t, wcs)
+}
+
 func assertTopicLookupInProject(t *testing.T, wcs WebChatStore) {
 	t.Helper()
 	ctx := context.Background()
