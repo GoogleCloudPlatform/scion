@@ -6718,7 +6718,7 @@ func detectDirSettingsFormat(dir string) (hasVersioned bool, missingSchemaVersio
 	if path == "" {
 		return false, false
 	}
-	data, err := os.ReadFile(path)
+	data, err := readSettingsFileSafe(dir, path)
 	if err != nil {
 		return false, false
 	}
@@ -6825,7 +6825,7 @@ func unrecognizedSettingsFormatWarnings(projectPath string) []string {
 		if path == "" {
 			continue
 		}
-		data, err := os.ReadFile(path)
+		data, err := readSettingsFileSafe(dir, path)
 		if err != nil || len(data) == 0 {
 			continue
 		}

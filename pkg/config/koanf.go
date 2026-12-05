@@ -372,8 +372,8 @@ func mapSettingsFileRefusal(err error) error {
 
 // checkSettingsFileNoFollow is the entry gate of loadSettingsFileConverting
 // for a project settings layer (projectTier): the settings file at path must
-// be a plain single-link regular file, not a symbolic link, before any
-// migration or load reads run.
+// be a plain single-link regular file within size limits, not a symbolic link,
+// before any migration or load reads run.
 func checkSettingsFileNoFollow(path string) error {
 	d, err := scionfs.Open(filepath.Dir(path), scionfs.Options{Policy: scionfs.PolicyProjectReadOnly})
 	if err != nil {
@@ -381,16 +381,11 @@ func checkSettingsFileNoFollow(path string) error {
 	}
 	defer func() { _ = d.Close() }()
 
-	info, err := d.Lstat(filepath.Base(path))
+	f, _, err := d.OpenRead(filepath.Base(path))
 	if err != nil {
 		return mapSettingsFileRefusal(err)
 	}
-	if scionfs.IsSymlinkOrReparse(info.Mode()) {
-		return fmt.Errorf("%w: the settings file is a symbolic link; replace it with the file itself", ErrSettingsFileRefused)
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%w: the settings file is not a regular file", ErrSettingsFileRefused)
-	}
+	_ = f.Close()
 	return nil
 }
 

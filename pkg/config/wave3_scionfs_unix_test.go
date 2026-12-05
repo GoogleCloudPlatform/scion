@@ -20,7 +20,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
@@ -330,5 +332,78 @@ func TestUnsetSetting_ProjectTierAliasFallbackAndSymlinkRefusal(t *testing.T) {
 	}
 	if _, err := UnsetSetting(symlinkProject, "hub.project_id", false); !errors.Is(err, scionfs.ErrSymlink) {
 		t.Fatalf("UnsetSetting(symlink project settings) = %v, want ErrSymlink", err)
+	}
+}
+
+func TestUpdateSetting_RefusesSymlinkedProjectSettings(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	const original = "schema_version: \"1\"\ndefault_template: keep-me\n"
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "settings.yaml")
+	if err := os.WriteFile(outsideFile, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	projectDir := filepath.Join(t.TempDir(), DotScion)
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(projectDir, "settings.yaml")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := UpdateSetting(projectDir, "default_template", "overwritten", false); !errors.Is(err, scionfs.ErrSymlink) {
+		t.Fatalf("UpdateSetting(symlink project settings) = %v, want ErrSymlink", err)
+	}
+	got, err := os.ReadFile(outsideFile)
+	if err != nil || string(got) != original {
+		t.Fatalf("symlink target was modified: %q, %v", got, err)
+	}
+}
+
+func TestLoadEffectiveSettings_RefusesSymlinkAndFIFOWithoutBlocking(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	// Symlinked project settings.yaml must fail closed with ErrSettingsFileRefused.
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "settings.yaml")
+	if err := os.WriteFile(outsideFile, []byte("schema_version: \"1\"\ndefault_template: leaked\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	symlinkProject := filepath.Join(t.TempDir(), DotScion)
+	if err := os.MkdirAll(symlinkProject, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(symlinkProject, "settings.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadEffectiveSettings(symlinkProject); !errors.Is(err, ErrSettingsFileRefused) {
+		t.Fatalf("LoadEffectiveSettings(symlink) = %v, want ErrSettingsFileRefused", err)
+	}
+
+	// FIFO at project settings.yaml must fail closed immediately without blocking.
+	fifoProject := filepath.Join(t.TempDir(), DotScion)
+	if err := os.MkdirAll(fifoProject, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(fifoProject, "settings.yaml"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := LoadEffectiveSettings(fifoProject)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrSettingsFileRefused) {
+			t.Fatalf("LoadEffectiveSettings(fifo) = %v, want ErrSettingsFileRefused", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("LoadEffectiveSettings(fifo) blocked on FIFO")
 	}
 }
