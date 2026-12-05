@@ -278,6 +278,46 @@ describe('ScionJiraSourceCard', () => {
     }
   });
 
+  it('renders jira-triggers-toggle disabled immediately when can_bind is false and makes zero PUT requests', async () => {
+    enableAllFlags();
+    const putCalls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation((url, init) => {
+      const p =
+        typeof url === 'string' ? url : url instanceof URL ? url.pathname + url.search : url.url;
+      if (init?.method === 'PUT') {
+        putCalls.push(p);
+      }
+      if (p === '/api/v1/projects/proj-1/jira') {
+        return jsonResponse(makeReadyJiraInfo({ can_bind: false }));
+      }
+      if (p === '/api/v1/projects/proj-1/trigger-sources/jira') {
+        return jsonResponse({ triggers_enabled: false, linked: true, warnings: [] });
+      }
+      if (p === '/api/v1/projects/proj-1/trigger-events?source=jira&limit=1') {
+        return jsonResponse({ events: [], totalCount: 0 });
+      }
+      if (p === '/api/v1/trigger-presets?source=jira') {
+        return jsonResponse([]);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    el = document.createElement('scion-jira-source-card') as ScionJiraSourceCard;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el!.shadowRoot?.querySelector('[data-testid="jira-triggers-toggle"]')).not.toBeNull();
+    });
+    await el.updateComplete;
+
+    const toggle = el.shadowRoot?.querySelector(
+      '[data-testid="jira-triggers-toggle"]'
+    ) as HTMLInputElement;
+    expect(toggle.hasAttribute('disabled')).toBe(true);
+    expect(putCalls).toEqual([]);
+  });
+
   it('clears toggleReadOnly, warnings, and lastSeenAt when switching projectId and ignores stale in-flight PUT', async () => {
     enableAllFlags();
     let resolveSlowPut: ((res: Response) => void) | null = null;

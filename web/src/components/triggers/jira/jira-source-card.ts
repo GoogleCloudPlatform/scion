@@ -418,7 +418,7 @@ export class ScionJiraSourceCard extends LitElement {
       if (switchEl) switchEl.checked = this.triggersEnabled;
       return;
     }
-    if (!this.jiraInfo.linked || !this.jiraInfo.effective_ready) {
+    if (!this.jiraInfo.linked || !this.jiraInfo.effective_ready || !this.jiraInfo.can_bind) {
       if (switchEl) switchEl.checked = this.triggersEnabled;
       return;
     }
@@ -494,7 +494,9 @@ export class ScionJiraSourceCard extends LitElement {
 
     const info = this.jiraInfo;
     const linkDisplay = resolveJiraLinkDisplay(info);
-    const canToggle = Boolean(info.linked && info.effective_ready && !this.toggleReadOnly);
+    const canToggle = Boolean(
+      info.linked && info.effective_ready && info.can_bind && !this.toggleReadOnly
+    );
     const lastSeenDisplay = this.lastSeenAt
       ? formatRelative(this.lastSeenAt) || this.lastSeenAt
       : 'No events yet';
