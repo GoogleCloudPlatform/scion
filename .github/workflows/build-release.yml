@@ -358,7 +358,7 @@ jobs:
     runs-on: ubuntu-latest
     if: github.repository == 'GoogleCloudPlatform/scion'
     permissions:
-      contents: write    # Needs to create releases and push branches
+      contents: write    # Needs to create the draft release
     outputs:
       channel: ${{ steps.channel.outputs.channel }}
       tag: ${{ steps.channel.outputs.tag }}
@@ -371,6 +371,9 @@ jobs:
           # in the same channel. Blobless: only refs and commits are needed.
           fetch-depth: 0
           filter: blob:none
+          # This job only reads git history; publish-release pushes the
+          # channel branch.
+          persist-credentials: false
 
       - name: Determine release channel
         id: channel

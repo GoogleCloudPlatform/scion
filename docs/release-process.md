@@ -363,8 +363,8 @@ and only then does `publish-release` publish it. Consequences:
   releases published before immutability was enabled.
 - If a run fails after `Create Release` succeeded, rerun the failed jobs: `publish-release`
   publishes the existing draft, and does nothing for a release that is already published. If
-  `Create Release` itself failed partway, delete the leftover draft before rerunning, so the rerun
-  does not create a second draft for the same tag.
+  `Create Release` itself failed partway, delete the leftover draft before rerunning: the action
+  updates an existing draft in place, and that update can drop the generated release notes.
 - Enable immutability only once this draft flow is on `main` and one release (for example the
   next nightly) has gone through it. The older flow published first and attached the docs
   snapshot afterwards, which immutability refuses.
@@ -444,7 +444,8 @@ accepts deployments only from `refs/heads/main`:
 
 **Backfilling or rerunning snapshots.** `assemble-pages.mjs` fails closed if a retained release's
 tarball and `.sha256` checksum do not match. To attach snapshots to historical releases (such as
-`v0.3.0` and `v0.4.0-preview.2`) or repair an interrupted asset upload, dispatch
+`v0.3.0` and `v0.4.0-preview.2`) or, for releases published before [release immutability](#immutable-releases) was enabled,
+repair an interrupted asset upload, dispatch
 `docs-snapshot.yml` from `main` with one or more space- or comma-separated tags:
 
 ```bash
