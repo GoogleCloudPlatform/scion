@@ -54,18 +54,35 @@ const (
 
 // x3bAgents serves the project and agent routes of the fake target for
 // one project, x3bProjectName.
+type x3bMessage struct {
+	Agent     string
+	Sender    string
+	Recipient string
+	Msg       string
+	Interrupt bool
+	Wake      bool
+	Identity  string
+}
+
 type x3bAgents struct {
-	mu        sync.Mutex
-	agents    map[string]*hubclient.Agent
-	creates   []map[string]any
-	stops     []string
-	deletes   []string
-	execs     []string
-	logs      []string
-	envSubmit int
+	mu          sync.Mutex
+	agents      map[string]*hubclient.Agent
+	creates     []map[string]any
+	resumes     []map[string]any
+	stops       []string
+	suspends    []string
+	deletes     []string
+	execs       []string
+	logs        []string
+	messages    []x3bMessage
+	outboundHit int
+	envSubmit   int
 	// envGather, when set, makes a create answer 202 with these needed
 	// keys.
 	envGather []string
+	// forbidAction, when set (e.g. "suspend", "resume", "message"), makes
+	// that route answer 403 Forbidden.
+	forbidAction string
 }
 
 func newX3bAgents() *x3bAgents { return &x3bAgents{agents: map[string]*hubclient.Agent{}} }
@@ -121,6 +138,22 @@ func (a *x3bAgents) handle(w http.ResponseWriter, r *http.Request, identityID st
 	case rest == "" && r.Method == http.MethodPost:
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		if isResume, _ := body["resume"].(bool); isResume {
+			if a.forbidAction == "resume" {
+				x3bJSON(w, http.StatusForbidden, map[string]any{"error": map[string]any{"code": "forbidden", "message": "resume denied by hub"}})
+				return true
+			}
+			a.resumes = append(a.resumes, body)
+			name, _ := body["name"].(string)
+			ag := a.agents[name]
+			if ag == nil {
+				x3bJSON(w, http.StatusNotFound, map[string]any{"error": map[string]any{"code": "not_found", "message": "agent not found"}})
+				return true
+			}
+			ag.Phase, ag.Status = "running", "running"
+			x3bJSON(w, http.StatusOK, map[string]any{"agent": ag})
+			return true
+		}
 		a.creates = append(a.creates, body)
 		name, _ := body["name"].(string)
 		phase := "running"
@@ -157,6 +190,45 @@ func (a *x3bAgents) handle(w http.ResponseWriter, r *http.Request, identityID st
 			a.stops = append(a.stops, name)
 			ag.Phase, ag.Status = "stopped", "stopped"
 			x3bJSON(w, http.StatusOK, ag)
+		case action == "suspend" && r.Method == http.MethodPost:
+			if a.forbidAction == "suspend" {
+				x3bJSON(w, http.StatusForbidden, map[string]any{"error": map[string]any{"code": "forbidden", "message": "suspend denied by hub"}})
+				return true
+			}
+			a.suspends = append(a.suspends, name)
+			ag.Phase, ag.Status = "suspended", "suspended"
+			x3bJSON(w, http.StatusOK, map[string]any{"status": "suspended", "agent": ag})
+		case action == "message" && r.Method == http.MethodPost:
+			if a.forbidAction == "message" {
+				x3bJSON(w, http.StatusForbidden, map[string]any{"error": map[string]any{"code": "forbidden", "message": "message denied by hub"}})
+				return true
+			}
+			var body struct {
+				StructuredMessage *struct {
+					Sender    string `json:"sender"`
+					Recipient string `json:"recipient"`
+					Msg       string `json:"msg"`
+				} `json:"structured_message"`
+				Interrupt bool `json:"interrupt"`
+				Wake      bool `json:"wake"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			rec := x3bMessage{
+				Agent:     name,
+				Interrupt: body.Interrupt,
+				Wake:      body.Wake,
+				Identity:  identityID,
+			}
+			if body.StructuredMessage != nil {
+				rec.Sender = body.StructuredMessage.Sender
+				rec.Recipient = body.StructuredMessage.Recipient
+				rec.Msg = body.StructuredMessage.Msg
+			}
+			a.messages = append(a.messages, rec)
+			x3bJSON(w, http.StatusOK, map[string]any{"status": "dispatched", "message_id": "msg-1", "conversation_id": "conv-1"})
+		case action == "outbound-message" && r.Method == http.MethodPost:
+			a.outboundHit++
+			x3bJSON(w, http.StatusForbidden, map[string]any{"error": map[string]any{"code": "forbidden", "message": "outbound-message must not be called under a profile"}})
 		case action == "exec" && r.Method == http.MethodPost:
 			a.execs = append(a.execs, name)
 			x3bJSON(w, http.StatusOK, map[string]any{"output": x3bTerminal + "\n", "exitCode": 0})
@@ -177,6 +249,7 @@ func (a *x3bAgents) handle(w http.ResponseWriter, r *http.Request, identityID st
 // and a profile "own" for the agent's own hub.
 type x3bEnv struct {
 	home, proj string
+	clk        *hubprofiletest.Clock
 	target     *hubprofiletest.Target
 	gcp        *hubprofiletest.GCP
 	agents     *x3bAgents
@@ -188,7 +261,7 @@ func newX3bEnv(t *testing.T) *x3bEnv {
 	t.Helper()
 	profileGateEnv(t, "")
 	clk := hubprofiletest.NewClock()
-	e := &x3bEnv{gcp: hubprofiletest.NewGCP(t, clk), target: hubprofiletest.NewTarget(t, clk, true), agents: newX3bAgents(), ownHits: &atomic.Int32{}}
+	e := &x3bEnv{clk: clk, gcp: hubprofiletest.NewGCP(t, clk), target: hubprofiletest.NewTarget(t, clk, true), agents: newX3bAgents(), ownHits: &atomic.Int32{}}
 	e.target.Handle = e.agents.handle
 
 	own := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -225,7 +298,7 @@ func newX3bEnv(t *testing.T) *x3bEnv {
 	t.Chdir(e.proj)
 
 	origDeps := hubProfileDeps
-	hubProfileDeps = func() hubprofile.Deps { return hubprofile.Deps{IAMCredentialsURL: e.gcp.IAM.URL} }
+	hubProfileDeps = func() hubprofile.Deps { return hubprofile.Deps{IAMCredentialsURL: e.gcp.IAM.URL, Now: e.clk.Now} }
 	t.Cleanup(func() { hubProfileDeps = origDeps })
 
 	require.NoError(t, hubprofile.Save(e.home, &hubprofile.Profile{Name: "t1", Endpoint: e.target.Srv.URL, Transport: hubprofile.TransportIAP,
@@ -401,7 +474,7 @@ func TestHubProfileAgents_EndToEnd(t *testing.T) {
 // (the gate does not ask for a profile).
 func TestHubProfileAgents_OwnHubRefusedNoProfileUnchanged(t *testing.T) {
 	e := newX3bEnv(t)
-	cmds := []string{"create", "start", "list", "stop", "delete", "look", "logs"}
+	cmds := []string{"create", "start", "resume", "list", "stop", "suspend", "delete", "look", "logs", "message"}
 
 	// Without a profile first, before any run sets profile flags: the gate
 	// does not ask for a profile, and the commands stay agent-allowed.
@@ -635,4 +708,279 @@ func TestHubProfileAgents_StopAllAndDeleteStoppedAllowed(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "--all is not available with a hub profile")
 	e.assertClean(t)
+}
+
+// ptone/scion#7223: resume, suspend and message under a target-hub profile
+// reach the target through the profile client as the --as test identity
+// (even when SCION_AGENT_NAME and SCION_PROJECT are set for the runner's
+// own hub), touch no local project state, and refuse local-file/agent-only
+// flags and targets.
+func TestHubProfileAgents_ResumeSuspendMessage(t *testing.T) {
+	e := newX3bEnv(t)
+	// Simulate an agent runner on its own hub: SCION_AGENT_NAME and
+	// SCION_PROJECT belong to the runner's own hub and must never leak to
+	// the target hub.
+	t.Setenv("SCION_AGENT_NAME", "runner-own-agent")
+	t.Setenv("SCION_PROJECT", "local-project")
+
+	ownerID := e.issue(t, "owner")
+	projBefore, homeBefore := e.snapshot(t)
+
+	pa := func(args ...string) []string {
+		return append(append([]string{"--hub-profile", "t1"}, args...), "--project", x3bProjectName, "--as", "owner", "--run", "r1")
+	}
+
+	// Start two agents so we can suspend, resume and message them.
+	r, err := e.run(t, pa("start", "a1", "first task", "--no-wait")...)
+	require.NoError(t, err, r.stdout+r.stderr)
+	r, err = e.run(t, pa("start", "a2", "second task", "--no-wait")...)
+	require.NoError(t, err, r.stdout+r.stderr)
+
+	// Single-agent suspend.
+	r, err = e.run(t, pa("suspend", "a1")...)
+	require.NoError(t, err, r.stdout+r.stderr)
+	assert.Contains(t, r.stdout+r.stderr, "Agent 'a1' suspended via Hub.")
+
+	// Resume the suspended agent with a prompt.
+	r, err = e.run(t, pa("resume", "a1", "continue work", "--no-wait")...)
+	require.NoError(t, err, r.stdout+r.stderr)
+	assert.Contains(t, r.stdout+r.stderr, "Agent 'a1' resumed via Hub.")
+
+	// Suspend --all acts on the named target project.
+	r, err = e.run(t, pa("suspend", "--all")...)
+	require.NoError(t, err, r.stdout+r.stderr)
+
+	// Message via bare agent name, agent:<name>, @<agent>, and group of agents.
+	r, err = e.run(t, pa("message", "a1", "hello bare")...)
+	require.NoError(t, err, r.stdout+r.stderr)
+	assert.Contains(t, r.stdout, "Message accepted for agent 'a1'")
+
+	r, err = e.run(t, pa("message", "agent:a1", "hello explicit", "--interrupt", "--wake")...)
+	require.NoError(t, err, r.stdout+r.stderr)
+
+	r, err = e.run(t, pa("message", "@a2", "hello at-agent")...)
+	require.NoError(t, err, r.stdout+r.stderr)
+	assert.Contains(t, r.stdout, "Message accepted for agent 'a2'")
+
+	r, err = e.run(t, pa("message", "group[agent:a1,agent:a2]", "hello group")...)
+	require.NoError(t, err, r.stdout+r.stderr)
+	assert.Contains(t, r.stdout, "Group send complete: 2/2 accepted.")
+
+	e.agents.mu.Lock()
+	require.Len(t, e.agents.suspends, 3)
+	assert.Equal(t, "a1", e.agents.suspends[0])
+	assert.ElementsMatch(t, []string{"a1", "a2"}, e.agents.suspends[1:])
+	require.Len(t, e.agents.resumes, 1)
+	assert.Equal(t, "a1", e.agents.resumes[0]["name"])
+	assert.Equal(t, x3bProjectID, e.agents.resumes[0]["projectId"])
+	assert.Equal(t, true, e.agents.resumes[0]["resume"])
+	assert.NotEqual(t, true, e.agents.resumes[0]["gatherEnv"])
+	assert.Zero(t, e.agents.outboundHit, "outbound-message must never be called under a profile")
+	require.Len(t, e.agents.messages, 5)
+	for _, m := range e.agents.messages {
+		assert.Equal(t, ownerID, m.Identity)
+		assert.True(t, strings.HasPrefix(m.Sender, "user:"), "sender must be the profile's user identity, got %q", m.Sender)
+		assert.NotContains(t, m.Sender, "runner-own-agent", "runner's SCION_AGENT_NAME must not leak as sender")
+	}
+	assert.Equal(t, "a1", e.agents.messages[0].Agent)
+	assert.Equal(t, "hello bare", e.agents.messages[0].Msg)
+	assert.Equal(t, "a1", e.agents.messages[1].Agent)
+	assert.True(t, e.agents.messages[1].Interrupt)
+	assert.True(t, e.agents.messages[1].Wake)
+	assert.Equal(t, "a2", e.agents.messages[2].Agent)
+	assert.Equal(t, "hello at-agent", e.agents.messages[2].Msg)
+	e.agents.mu.Unlock()
+
+	// Every project/agent request used the --as test identity, never the
+	// issuer delegation or any ambient credential.
+	reqs := e.agentRequests()
+	require.NotEmpty(t, reqs)
+	var sawSuspend, sawResume, sawMessage bool
+	for _, rq := range reqs {
+		assert.Equal(t, ownerID, rq.Identity, "%s %s ran as the --as identity", rq.Method, rq.Path)
+		assert.Empty(t, rq.Header.Get("X-Scion-Issuer-Delegation"), rq.Path)
+		switch {
+		case rq.Method == http.MethodPost && strings.HasSuffix(rq.Path, "/suspend"):
+			sawSuspend = true
+		case rq.Method == http.MethodPost && rq.Path == "/api/v1/projects/"+x3bProjectID+"/agents":
+			sawResume = true
+		case rq.Method == http.MethodPost && strings.HasSuffix(rq.Path, "/message"):
+			sawMessage = true
+		}
+	}
+	assert.True(t, sawSuspend, "expected POST .../suspend route")
+	assert.True(t, sawResume, "expected POST .../agents route for resume")
+	assert.True(t, sawMessage, "expected POST .../message route")
+
+	e.assertClean(t)
+	projAfter, homeAfter := e.snapshot(t)
+	assert.Equal(t, projBefore, projAfter, "local project must not change")
+	assert.Equal(t, homeBefore, homeAfter, "HOME outside hub-profiles must not change")
+}
+
+// ptone/scion#7223: resume, suspend and message work with an empty HOME
+// (holding only the profile and run cache) and a working directory with no
+// .scion project directory at all.
+func TestHubProfileAgents_ResumeSuspendMessage_EmptyHomeNoProject(t *testing.T) {
+	profileGateEnv(t, "")
+	clk := hubprofiletest.NewClock()
+	gcp := hubprofiletest.NewGCP(t, clk)
+	target := hubprofiletest.NewTarget(t, clk, false)
+	agents := newX3bAgents()
+	target.Handle = agents.handle
+
+	emptyHome := t.TempDir()
+	t.Setenv("HOME", emptyHome)
+	for k, v := range gcp.Env() {
+		t.Setenv(k, v)
+	}
+	t.Setenv("SCION_NETWORK_MODE", "host")
+	t.Chdir(t.TempDir()) // no .scion directory anywhere
+
+	origDeps := hubProfileDeps
+	hubProfileDeps = func() hubprofile.Deps { return hubprofile.Deps{IAMCredentialsURL: gcp.IAM.URL} }
+	t.Cleanup(func() { hubProfileDeps = origDeps })
+
+	require.NoError(t, hubprofile.Save(emptyHome, &hubprofile.Profile{
+		Name: "t1", Endpoint: target.Srv.URL, Transport: hubprofile.TransportNone,
+		IssuerServiceAccount: hubprofiletest.IssuerSA,
+		IssuerDelegations:    map[string]string{"member": hubprofiletest.Delegation},
+	}, false))
+
+	r, err := runProfileRoot(t, "--hub-profile", "t1", "hub", "test-identity", "issue", "--as", "owner", "--run", "r1")
+	require.NoError(t, err, r.stdout+r.stderr)
+
+	pa := func(args ...string) []string {
+		return append(append([]string{"--hub-profile", "t1"}, args...), "--project", x3bProjectName, "--as", "owner", "--run", "r1")
+	}
+
+	r, err = runProfileRoot(t, pa("start", "a1", "--no-wait")...)
+	require.NoError(t, err, r.stdout+r.stderr)
+	r, err = runProfileRoot(t, pa("suspend", "a1")...)
+	require.NoError(t, err, r.stdout+r.stderr)
+	r, err = runProfileRoot(t, pa("resume", "a1", "--no-wait")...)
+	require.NoError(t, err, r.stdout+r.stderr)
+	r, err = runProfileRoot(t, pa("message", "a1", "ping")...)
+	require.NoError(t, err, r.stdout+r.stderr)
+
+	agents.mu.Lock()
+	assert.Equal(t, []string{"a1"}, agents.suspends)
+	assert.Len(t, agents.resumes, 1)
+	assert.Len(t, agents.messages, 1)
+	agents.mu.Unlock()
+}
+
+// ptone/scion#7223: security & error paths for resume, suspend and message
+// under a profile: refused local/agent-only flags, refused outbound targets,
+// expired test identity, and hub 403 refusal.
+func TestHubProfileAgents_ResumeSuspendMessage_FailClosedAndErrors(t *testing.T) {
+	e := newX3bEnv(t)
+	t.Setenv("SCION_AGENT_NAME", "runner-own-agent")
+	t.Setenv("SCION_PROJECT", "local-project")
+	e.issue(t, "owner")
+
+	pa := func(args ...string) []string {
+		return append(append([]string{"--hub-profile", "t1"}, args...), "--project", x3bProjectName, "--as", "owner", "--run", "r1")
+	}
+
+	// Seed one agent for hub-refusal tests below.
+	r, err := e.run(t, pa("start", "a1", "--no-wait")...)
+	require.NoError(t, err, r.stdout+r.stderr)
+
+	// Create a local file to verify --attach refuses it before any read/upload/staging.
+	localFile := filepath.Join(e.proj, "secret.txt")
+	require.NoError(t, os.WriteFile(localFile, []byte("LOCAL-SECRET"), 0o600))
+	projBefore, homeBefore := e.snapshot(t)
+
+	beforeReqs := len(e.target.Recorded())
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"resume missing --project", []string{"--hub-profile", "t1", "resume", "a1", "--as", "owner", "--run", "r1"}, "name the project on the target hub with --project"},
+		{"suspend missing --project", []string{"--hub-profile", "t1", "suspend", "a1", "--as", "owner", "--run", "r1"}, "name the project on the target hub with --project"},
+		{"message missing --project", []string{"--hub-profile", "t1", "message", "a1", "hi", "--as", "owner", "--run", "r1"}, "name the project on the target hub with --project"},
+		{"resume --attach", pa("resume", "a1", "--attach"), "--attach is not available with a hub profile"},
+		{"resume --upload-template", pa("resume", "a1", "--upload-template"), "--upload-template is not available with a hub profile"},
+		{"message --attach", pa("message", "a1", "hi", "--attach", localFile), "--attach is not available with a hub profile"},
+		{"message --decisions", pa("message", "a1", "--decisions", `[{"id":"d1","question":"q?","choices":[{"label":"yes"}]}]`), "--decisions is not available with a hub profile"},
+		{"message --secret-request", pa("message", "a1", "--secret-request", "API_KEY"), "--secret-request is not available with a hub profile"},
+		{"message --command-request", pa("message", "a1", "--command-request", "run1", "--command", "echo hi", "--description", "test"), "--command-request is not available with a hub profile"},
+		{"suspend --force in agent mode", pa("suspend", "a1", "--force"), "--force is available only in human mode"},
+	} {
+		_, err := e.run(t, tc.args...)
+		require.Error(t, err, tc.name)
+		assert.Contains(t, err.Error(), tc.want, tc.name)
+	}
+	assert.Len(t, e.target.Recorded(), beforeReqs, "flag/usage refusals must not contact the target hub")
+
+	// Outbound/conversation targets that require an agent identity are
+	// refused under a profile even when SCION_AGENT_NAME is set.
+	for _, tc := range []struct {
+		name   string
+		target string
+	}{
+		{"user:alice", "user:alice"},
+		{"@email", "@alice@example.com"},
+		{"conv:<uuid>", "conv:6b1d6c3e-2f4a-4c8e-9d5b-7a0e1f2c3d4e"},
+		{"#thread", "#general"},
+	} {
+		_, err := e.run(t, pa("message", tc.target, "hi")...)
+		require.Error(t, err, tc.name)
+		assert.Contains(t, err.Error(), "requires an agent identity on the target hub", tc.name)
+	}
+	e.agents.mu.Lock()
+	assert.Zero(t, e.agents.outboundHit)
+	e.agents.mu.Unlock()
+
+	// Mixed group[agent:a1,user:alice]: agent recipient succeeds as the
+	// user test identity, user recipient fails cleanly without hitting
+	// outbound-message.
+	_, err = e.run(t, pa("message", "group[agent:a1,user:alice]", "hi mixed")...)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "group delivery partially failed")
+	e.agents.mu.Lock()
+	assert.Zero(t, e.agents.outboundHit)
+	e.agents.mu.Unlock()
+
+	// Hub 403 refusal surfaces cleanly for all three commands.
+	for _, tc := range []struct {
+		action string
+		args   []string
+	}{
+		{"suspend", pa("suspend", "a1")},
+		{"resume", pa("resume", "a1", "--no-wait")},
+		{"message", pa("message", "a1", "hi")},
+	} {
+		e.agents.mu.Lock()
+		e.agents.forbidAction = tc.action
+		e.agents.mu.Unlock()
+		_, err := e.run(t, tc.args...)
+		require.Error(t, err, tc.action)
+		assert.Contains(t, err.Error(), tc.action+" denied by hub", tc.action)
+	}
+	e.agents.mu.Lock()
+	e.agents.forbidAction = ""
+	e.agents.mu.Unlock()
+
+	// Expired test identity: advance clock past identity expiry and verify
+	// all three commands fail before hitting any agent route.
+	e.clk.Set(e.clk.Now().Add(2 * time.Hour))
+	beforeExpired := len(e.target.Recorded())
+	for _, args := range [][]string{
+		pa("suspend", "a1"),
+		pa("resume", "a1", "--no-wait"),
+		pa("message", "a1", "hi"),
+	} {
+		_, err := e.run(t, args...)
+		require.Error(t, err, "%v", args)
+		assert.Contains(t, err.Error(), "expired", "%v", args)
+	}
+	assert.Len(t, e.target.Recorded(), beforeExpired, "expired identity must fail before contacting target")
+
+	e.assertClean(t)
+	projAfter, homeAfter := e.snapshot(t)
+	assert.Equal(t, projBefore, projAfter)
+	assert.Equal(t, homeBefore, homeAfter)
 }
