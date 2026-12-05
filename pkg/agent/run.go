@@ -1413,6 +1413,15 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 		util.Debugf("Start: harness reconciliation failed: %v", err)
 	}
 
+	// Ensure default tmux/shell rc files exist on start and restart so a
+	// restart after a harness crash still has the pane-exited hook and shell
+	// rc file that sources ~/.scion/scion-env. Existing files are never
+	// overwritten.
+	isShellHarness := harnessConfigName == config.ShellHarnessConfigName || (h != nil && h.Name() == config.ShellHarnessConfigName)
+	if err := writeAgentHome(ctx, func() error { return ensureDefaultShellEnvFiles(agentHome, isShellHarness) }); err != nil {
+		util.Debugf("Start: ensure default shell env files failed: %v", err)
+	}
+
 	// Re-stage the project pre-start hook on restart. The script content is
 	// baked into StartOptions at agent-create time and forwarded by the broker,
 	// so no Hub round-trip is needed. A write failure is fatal: if the file is
@@ -5011,6 +5020,42 @@ func buildAuthEnvOverlay(baseEnv map[string]string, secrets []api.ResolvedSecret
 		}
 	}
 	return overlay
+}
+
+// ensureDefaultShellEnvFiles seeds missing embedded default tmux/shell
+// dotfiles (.tmux.conf, and .zshrc for non-shell harnesses) into agentHome
+// without overwriting existing files. This ensures a restart after a harness
+// crash still has the pane-exited hook and the shell rc file that sources
+// ~/.scion/scion-env.
+func ensureDefaultShellEnvFiles(agentHome string, isShellHarness bool) error {
+	if agentHome == "" {
+		return nil
+	}
+	home, err := agenthome.OpenCreate(agentHome, 0o755)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = home.Close() }()
+
+	files := []string{".tmux.conf"}
+	if !isShellHarness {
+		files = append(files, ".zshrc")
+	}
+	for _, name := range files {
+		if _, err := home.Lstat(name); err == nil {
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		data, err := config.EmbedsFS.ReadFile("embeds/templates/default/home/" + name)
+		if err != nil {
+			return err
+		}
+		if err := home.WriteFile(name, data, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // isNoAuthSelection reports whether the effective auth selection for a

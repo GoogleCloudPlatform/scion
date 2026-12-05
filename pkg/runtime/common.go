@@ -103,18 +103,52 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
+// harnessBinaryCheckCmd wraps runLine with a POSIX-sh pre-flight check for
+// bin so a missing harness binary or wrapper fails immediately with a clear
+// error naming the missing path or command (exit 1) instead of a raw shell
+// exit-127 crash, a bogus resume-fallback retry, or a silent drop into a bare
+// shell.
+func harnessBinaryCheckCmd(bin, runLine string) string {
+	if bin == "" {
+		return runLine
+	}
+	qBin := shellQuote(bin)
+	if strings.Contains(bin, "/") {
+		missingMsg := shellQuote("scion: harness command not found: " + bin)
+		notExecMsg := shellQuote("scion: harness command is not executable: " + bin)
+		return fmt.Sprintf(
+			`if [ ! -e %s ]; then printf '%%s\n' %s >&2; (exit 1); elif [ ! -x %s ]; then printf '%%s\n' %s >&2; (exit 1); else %s; fi`,
+			qBin, missingMsg, qBin, notExecMsg, runLine,
+		)
+	}
+	missingMsg := shellQuote("scion: harness binary not found on PATH: " + bin)
+	return fmt.Sprintf(
+		`if ! command -v %s >/dev/null 2>&1; then printf '%%s\n' %s >&2; (exit 1); else %s; fi`,
+		qBin, missingMsg, runLine,
+	)
+}
+
 // buildNoAuthCmdLine returns a shell command string for no-auth mode.
 // The result is embedded directly into the sh -c command line used by the
 // tmux agent window, avoiding a redundant nested sh -c that previously
 // caused the no-auth command to be fed as terminal input instead of
 // running as a standalone command.
+//
+// When noAuthCmd is set, its executable is checked before running so a missing
+// harness binary fails with a clear error naming the binary instead of
+// silently falling through to a bare shell. After noAuthCmd finishes, it execs
+// the user's normal shell (${SHELL:-bash}) rather than hardcoding bare bash.
 func buildNoAuthCmdLine(noAuthMsg, noAuthCmd string) string {
 	if noAuthCmd != "" {
 		msgPart := ""
 		if noAuthMsg != "" {
 			msgPart = fmt.Sprintf("printf '%%s\\n' %s; ", shellQuote(noAuthMsg))
 		}
-		return fmt.Sprintf("%s%s; exec bash", msgPart, noAuthCmd)
+		runLine := fmt.Sprintf(`%s%s; exec "${SHELL:-bash}"`, msgPart, noAuthCmd)
+		if fields := strings.Fields(noAuthCmd); len(fields) > 0 {
+			return harnessBinaryCheckCmd(fields[0], runLine)
+		}
+		return runLine
 	}
 	if noAuthMsg != "" {
 		return fmt.Sprintf("printf '%%s\\n' %s; exec bash", shellQuote(noAuthMsg))
@@ -183,24 +217,34 @@ func harnessCmdLine(cfg RunConfig, opts harnessCmdLineOptions) (cmdLine string, 
 	}
 	if cfg.Harness != nil {
 		harnessArgs := cfg.Harness.GetCommand(cfg.Task, cfg.Resume, cfg.CommandArgs)
+		if len(harnessArgs) == 0 {
+			return emptyHarnessCmdLine(), true
+		}
 		if cfg.Resume && opts.FreshStartOnFailedResume {
 			freshArgs := cfg.Harness.GetCommand(cfg.Task, false, cfg.CommandArgs)
 			if !slices.Equal(harnessArgs, freshArgs) {
-				return resumeFallbackCmdLine(harnessArgs, freshArgs), true
+				line := resumeFallbackCmdLine(harnessArgs, freshArgs)
+				if len(freshArgs) > 0 {
+					return harnessBinaryCheckCmd(harnessArgs[0], line), true
+				}
+				return line, true
 			}
 		}
 		line := quotedOrEmptyCmdLine(harnessArgs, nil)
-		// When a generic exec-form harness runs the raw task string as argv[0]
-		// and the task contains spaces or shell metacharacters, surface a hint
-		// on exit 127 without altering the command or its exit status.
-		if len(harnessArgs) == 1 && cfg.Task != "" && harnessArgs[0] == cfg.Task && looksLikeShellCommand(cfg.Task) {
-			line = fmt.Sprintf(
-				`%s; scion_rc=$?; if [ "$scion_rc" -eq 127 ]; then printf '%%s\n' %s >&2; fi; (exit "$scion_rc")`,
-				line,
-				shellQuote(genericExecForm127Hint),
-			)
+		// When a generic exec-form harness runs the raw task string as argv[0],
+		// preserve raw exit 127 and surface a hint when the task contains spaces
+		// or shell metacharacters.
+		if len(harnessArgs) == 1 && cfg.Task != "" && harnessArgs[0] == cfg.Task {
+			if looksLikeShellCommand(cfg.Task) {
+				line = fmt.Sprintf(
+					`%s; scion_rc=$?; if [ "$scion_rc" -eq 127 ]; then printf '%%s\n' %s >&2; fi; (exit "$scion_rc")`,
+					line,
+					shellQuote(genericExecForm127Hint),
+				)
+			}
+			return line, true
 		}
-		return line, true
+		return harnessBinaryCheckCmd(harnessArgs[0], line), true
 	}
 	return "", false
 }
