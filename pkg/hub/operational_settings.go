@@ -2360,20 +2360,35 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 	// per apply (newContentURLLiveState), so no request parses either URL.
 	prevContent := s.contentURLLiveState()
 	publicEndpoint := hubEndpointsFromConfig(s.config).Public
-	nextContent := newContentURLLiveState(snap.ContentURL, snap.ContentURLAllowSameSite, publicEndpoint, s.config.AgentEndpoint, s.config.PublicIngress.URL)
+	piURL := s.config.PublicIngress.URL
+	nextContent := newContentURLLiveState(snap.ContentURL, snap.ContentURLAllowSameSite, publicEndpoint, s.config.AgentEndpoint, piURL)
 	if nextContent.class.state == ContentURLStatePublicIngressHost {
 		// Reject a live content_url apply whose host collides with
 		// server.hub.public_ingress.url so the previous host-role table stays
 		// intact.
 		_ = s.contentURLChecked(nextContent, publicEndpoint)
 	} else {
-		if prevContent.URL != nextContent.URL {
-			applied = append(applied, "content_url")
+		piEnabled := piURL != "" && s.experimentEnabled(experiments.HubPublicIngress)
+		if tbl, err := s.buildHostRoleTable(nextContent, publicEndpoint, piEnabled); err != nil {
+			slog.Error("ApplySnapshot: host-role guard table construction failed; retaining previous table", "error", err)
+		} else {
+			if prevContent.URL != nextContent.URL {
+				applied = append(applied, "content_url")
+			}
+			if prevContent.AllowSameSite != nextContent.AllowSameSite {
+				applied = append(applied, "content_url_allow_same_site")
+			}
+			s.contentURLLive.Store(nextContent)
+			s.hostRoleTableCache.Store(&cachedHostRoleTable{
+				live:                 nextContent,
+				public:               publicEndpoint,
+				agentEndpoint:        s.config.AgentEndpoint,
+				publicIngressURL:     piURL,
+				publicIngressEnabled: piEnabled,
+				disabledCategories:   slices.Clone(s.config.PublicIngress.DisabledCategories),
+				table:                tbl,
+			})
 		}
-		if prevContent.AllowSameSite != nextContent.AllowSameSite {
-			applied = append(applied, "content_url_allow_same_site")
-		}
-		s.contentURLLive.Store(nextContent)
 	}
 
 	// image_registry is not applied here: every hub read resolves it from

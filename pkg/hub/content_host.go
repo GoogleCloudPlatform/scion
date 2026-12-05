@@ -19,10 +19,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hostguard"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
@@ -30,7 +32,7 @@ import (
 // The hub's content host (server.hub.content_url, ptone/scion#7107 phase
 // A): a second public origin, apart from server.hub.public_url, on which
 // the hub serves only the route families in contentHostRouteFamilies. The
-// guard itself is artifacts.ContentHostGuard; this file feeds it the value
+// guard itself is pkg/hub/hostguard.Guard; this file feeds it the value
 // in effect, the route table, the hub's credential headers and the refused
 // request log.
 
@@ -350,27 +352,82 @@ func (s *Server) contentHostIn(live *contentURLLiveState, public string) artifac
 	return live.host
 }
 
-// hostRoleTableFor builds the hostguard.Table for r from a single snapshot
-// load, registering the "content" role (when content_url is in effect) and
-// the "public_ingress" role (when hub.public_ingress is enabled and
-// public_ingress.url is configured).
-func (s *Server) hostRoleTableFor(_ *http.Request) *hostguard.Table {
-	public := hubEndpointsFromConfig(s.config).Public
-	live := s.contentURLView(public)
+// cachedHostRoleTable pairs a compiled *hostguard.Table with the inputs it
+// was derived from so hostRoleTableFor can serve steady-state requests with
+// a single atomic load and zero per-request URL parsing or allocation.
+type cachedHostRoleTable struct {
+	live                 *contentURLLiveState
+	public               string
+	agentEndpoint        string
+	publicIngressURL     string
+	publicIngressEnabled bool
+	disabledCategories   []string
+	table                *hostguard.Table
+}
+
+func (c *cachedHostRoleTable) matches(live *contentURLLiveState, public, agentEndpoint, piURL string, piEnabled bool, disabledCats []string) bool {
+	return c != nil &&
+		c.live == live &&
+		c.public == public &&
+		c.agentEndpoint == agentEndpoint &&
+		c.publicIngressURL == piURL &&
+		c.publicIngressEnabled == piEnabled &&
+		slices.Equal(c.disabledCategories, disabledCats)
+}
+
+// buildHostRoleTable constructs a *hostguard.Table for live, public, and the
+// server's public_ingress state.
+func (s *Server) buildHostRoleTable(live *contentURLLiveState, public string, piEnabled bool) (*hostguard.Table, error) {
 	roles := make([]hostguard.Role, 0, 2)
 	if host := s.contentHostIn(live, public); host.IsSet() {
 		roles = append(roles, s.contentHostRole(host))
 	}
-	if role, ok := s.publicIngressRole(public); ok {
-		roles = append(roles, role)
+	if piEnabled {
+		if role, ok := s.publicIngressRole(public); ok {
+			roles = append(roles, role)
+		}
 	}
-	tbl, err := hostguard.NewTable(live.hubHost, hostNameOf(s.config.AgentEndpoint), roles...)
+	return hostguard.NewTable(live.hubHost, hostNameOf(s.config.AgentEndpoint), roles...)
+}
+
+// hostRoleTableFor returns the cached *hostguard.Table for the current live
+// snapshot and experiment state, rebuilding it only when inputs change. If
+// table construction ever fails, the previously cached valid table is
+// retained rather than failing open.
+func (s *Server) hostRoleTableFor(_ *http.Request) *hostguard.Table {
+	public := hubEndpointsFromConfig(s.config).Public
+	live := s.contentURLView(public)
+	piURL := s.config.PublicIngress.URL
+	piEnabled := piURL != "" && s.experimentEnabled(experiments.HubPublicIngress)
+	disabledCats := s.config.PublicIngress.DisabledCategories
+
+	cur := s.hostRoleTableCache.Load()
+	if cur.matches(live, public, s.config.AgentEndpoint, piURL, piEnabled, disabledCats) {
+		return cur.table
+	}
+
+	tbl, err := s.buildHostRoleTable(live, public, piEnabled)
 	if err != nil {
-		// Defensive fallback: individual role validation already excludes
-		// hub/agent/duplicate host conflicts, so NewTable should not fail here.
-		slog.Error("Host-role guard table construction failed", "error", err)
-		return nil
+		slog.Error("Host-role guard table construction failed; retaining previous table", "error", err)
+		if cur != nil && cur.table != nil {
+			return cur.table
+		}
+		// Never fail open: if no prior table existed, fall back to a
+		// hub-only table rather than nil.
+		empty, _ := hostguard.NewTable(live.hubHost, hostNameOf(s.config.AgentEndpoint))
+		return empty
 	}
+
+	next := &cachedHostRoleTable{
+		live:                 live,
+		public:               public,
+		agentEndpoint:        s.config.AgentEndpoint,
+		publicIngressURL:     piURL,
+		publicIngressEnabled: piEnabled,
+		disabledCategories:   slices.Clone(disabledCats),
+		table:                tbl,
+	}
+	s.hostRoleTableCache.Store(next)
 	return tbl
 }
 

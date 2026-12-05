@@ -72,6 +72,7 @@ var requestPathSites = []requestPathSite{
 	{"handlers_projects_core.go", "Server.provisionSharedWorkspace", "URL(bare)", 3, "not a request URL: the project's git clone URL, checked before the clone on the hub host (the clone-URL check, the ssh-without-project-secret check, and sharedWorkspaceCloneError host extraction; none echo the full URL)"},
 	{"content_host.go", "Server.contentURLChecked", "URL(bare)", 1, "not a request URL: the server.hub.content_url setting value; compared, validated or used as a dedup key; never logged"},
 	{"content_host.go", "Server.contentURLView", "URL(bare)", 2, "not a request URL: server.hub.content_url and server.hub.public_ingress.url setting values; compared or validated; never logged"},
+	{"content_host.go", "Server.hostRoleTableFor", "URL(bare)", 1, "not a request URL: server.hub.public_ingress.url cache key for cachedHostRoleTable; never logged"},
 	{"content_host.go", "classifyContentURL", "URL(bare)", 2, "not a request URL: the server.hub.content_url setting value; compared, validated or used as a dedup key; never logged"},
 	{"operational_settings.go", "ApplySnapshot", "URL(bare)", 3, "not a request URL: server.hub.content_url and server.hub.public_ingress.url setting values; compared or validated; never logged"},
 	{"admin_settings.go", "Server.handlePutServerConfig", "URL(bare)", 1, "not a request URL: server.hub.public_ingress.url passed to validateContentURLRequest for host-conflict validation; never logged"},

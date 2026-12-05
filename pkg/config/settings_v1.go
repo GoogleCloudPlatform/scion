@@ -3207,13 +3207,13 @@ type V1SecretsConfig struct {
 	GCPReplicationLocations []string `json:"gcp_replication_locations,omitempty" yaml:"gcp_replication_locations,omitempty" koanf:"gcp_replication_locations"`
 }
 
-// V1ServerHubChatConfig holds web chat server limits (server.hub.chat).
 // V1ServerHubPublicIngressConfig represents server.hub.public_ingress in v1 settings.
 type V1ServerHubPublicIngressConfig struct {
 	URL                string   `json:"url,omitempty" yaml:"url,omitempty" koanf:"url"`
 	DisabledCategories []string `json:"disabled_categories,omitempty" yaml:"disabled_categories,omitempty" koanf:"disabled_categories"`
 }
 
+// V1ServerHubChatConfig holds web chat server limits (server.hub.chat).
 type V1ServerHubChatConfig struct {
 	// Search bounds web chat search (server.hub.chat.search).
 	Search *V1ServerHubChatSearchConfig `json:"search,omitempty" yaml:"search,omitempty" koanf:"search"`

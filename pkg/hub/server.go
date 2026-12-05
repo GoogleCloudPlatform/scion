@@ -3239,6 +3239,11 @@ type Server struct {
 	// contentURLPublicIngressWarned is the content URL value last logged as
 	// ignored for being on the public_ingress.url host name.
 	contentURLPublicIngressWarned atomic.Value
+	// hostRoleTableCache holds the compiled hostguard.Table derived from the
+	// current contentURLLive snapshot and public_ingress configuration so
+	// steady-state requests perform an atomic load with no URL parsing or
+	// table allocation.
+	hostRoleTableCache atomic.Pointer[cachedHostRoleTable]
 
 	// missingAgents and lifecycleOps back the heartbeat missing-container
 	// reconcile (broker_heartbeat_reconcile.go). Zero values are ready to use.

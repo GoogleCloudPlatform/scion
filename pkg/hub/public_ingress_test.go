@@ -386,6 +386,42 @@ func TestPublicIngress_Option4D_DeniedResponses(t *testing.T) {
 		assert.NotContains(t, rec.Body.String(), "<a ")
 	})
 
+	t.Run("non-loopback http public_url omits link", func(t *testing.T) {
+		srvHTTP := &Server{}
+		srvHTTP.config.HubEndpoints = &HubEndpoints{Public: "http://hub.example.com"}
+		srvHTTP.config.PublicIngress = config.PublicIngressConfig{URL: "https://public.example.com"}
+		enablePublicIngressExperimentForTest(t, srvHTTP, true)
+
+		g := srvHTTP.HostRoleGuard(http.NotFoundHandler())
+		req := httptest.NewRequest(http.MethodGet, "https://public.example.com/projects/abc", nil)
+		req.Host = "public.example.com"
+		req.Header.Set("Accept", "text/html")
+		rec := httptest.NewRecorder()
+		g.ServeHTTP(rec, req)
+
+		assert.Equal(t, http.StatusNotFound, rec.Code)
+		assert.NotContains(t, rec.Body.String(), "<a ")
+	})
+
+	t.Run("loopback http public_url renders link", func(t *testing.T) {
+		srvLoopback := &Server{}
+		srvLoopback.config.HubEndpoints = &HubEndpoints{Public: "http://127.0.0.1:8080"}
+		srvLoopback.config.PublicIngress = config.PublicIngressConfig{URL: "https://public.example.com"}
+		enablePublicIngressExperimentForTest(t, srvLoopback, true)
+
+		g := srvLoopback.HostRoleGuard(http.NotFoundHandler())
+		req := httptest.NewRequest(http.MethodGet, "https://public.example.com/projects/abc?token=secret", nil)
+		req.Host = "public.example.com"
+		req.Header.Set("Accept", "text/html")
+		rec := httptest.NewRecorder()
+		g.ServeHTTP(rec, req)
+
+		assert.Equal(t, http.StatusNotFound, rec.Code)
+		matches := hrefRe.FindAllStringSubmatch(rec.Body.String(), -1)
+		require.Len(t, matches, 1)
+		assert.Equal(t, "http://127.0.0.1:8080/projects/abc", matches[0][1])
+	})
+
 	t.Run("non-browser and non-GET requests get 404 JSON", func(t *testing.T) {
 		for _, tc := range []struct {
 			name   string
@@ -499,4 +535,35 @@ func TestPublicIngress_ExperimentDisabledInactiveAndWarns(t *testing.T) {
 	srv.WarnPublicIngressNotInEffect()
 	assert.Contains(t, logBuf.String(), config.HubPublicIngressURLKey)
 	assert.Contains(t, logBuf.String(), experiments.HubPublicIngress)
+}
+
+func TestPublicIngress_HostRoleTableCachedPerSnapshot(t *testing.T) {
+	srv := &Server{maintenance: NewMaintenanceState(false, "")}
+	srv.config.HubEndpoints = &HubEndpoints{Operator: "https://hub.example.com", Public: "https://hub.example.com"}
+	srv.config.PublicIngress = config.PublicIngressConfig{URL: "https://public.example.com"}
+	enablePublicIngressExperimentForTest(t, srv, true)
+
+	ApplySnapshot(srv, Layer1Snapshot{ContentURL: "https://links.example.net"})
+
+	req := httptest.NewRequest(http.MethodGet, "https://public.example.com/healthz", nil)
+	t1 := srv.hostRoleTableFor(req)
+	require.NotNil(t, t1)
+	t2 := srv.hostRoleTableFor(req)
+	assert.Same(t, t1, t2, "consecutive requests with unchanged config and experiment state must reuse cached *hostguard.Table")
+
+	// Updating content_url via ApplySnapshot rebuilds and replaces the cached table.
+	ApplySnapshot(srv, Layer1Snapshot{ContentURL: "https://share.example.org"})
+	t3 := srv.hostRoleTableFor(req)
+	require.NotNil(t, t3)
+	assert.NotSame(t, t1, t3, "ApplySnapshot updating content_url must rebuild *hostguard.Table")
+	assert.Same(t, t3, srv.hostRoleTableFor(req), "subsequent requests reuse the updated *hostguard.Table")
+
+	// Toggling hub.public_ingress rebuilds the cached table.
+	enablePublicIngressExperimentForTest(t, srv, false)
+	t4 := srv.hostRoleTableFor(req)
+	require.NotNil(t, t4)
+	assert.NotSame(t, t3, t4, "toggling hub.public_ingress must rebuild *hostguard.Table")
+	_, ok := t4.Lookup("public.example.com")
+	assert.False(t, ok, "public_ingress host must not match after experiment is disabled")
+	assert.Same(t, t4, srv.hostRoleTableFor(req))
 }

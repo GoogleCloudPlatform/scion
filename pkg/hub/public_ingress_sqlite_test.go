@@ -19,6 +19,9 @@ package hub
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -240,6 +243,59 @@ func TestPublicIngress_AllowlistPositivePaths(t *testing.T) {
 	// Endpoint exists and HMAC verifies (200 or 202 accepted).
 	assert.True(t, recHook.Code == http.StatusOK || recHook.Code == http.StatusAccepted,
 		"expected 200/202 for valid HMAC webhook, got %d: %s", recHook.Code, recHook.Body.String())
+
+	// 4. POST /api/v1/webhooks/github with valid HMAC-SHA256 succeeds and
+	// invalid/missing signature is rejected.
+	t.Run("POST /api/v1/webhooks/github HMAC-SHA256", func(t *testing.T) {
+		const ghSecret = "whsec-public-ingress-test"
+		srv.mu.Lock()
+		srv.config.GitHubAppConfig = GitHubAppServerConfig{
+			WebhooksEnabled: true,
+			WebhookSecret:   ghSecret,
+		}
+		srv.mu.Unlock()
+
+		ghPayload := []byte(`{"zen":"Keep it logically awesome."}`)
+		mac := hmac.New(sha256.New, []byte(ghSecret))
+		mac.Write(ghPayload)
+		validSig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+
+		reqValid := httptest.NewRequest(http.MethodPost, piTestPublicOrigin+"/api/v1/webhooks/github", bytes.NewReader(ghPayload))
+		reqValid.Host = piTestPublicHost
+		reqValid.Header.Set("Content-Type", "application/json")
+		reqValid.Header.Set("X-GitHub-Event", "ping")
+		reqValid.Header.Set("X-GitHub-Delivery", "gh-deliv-1")
+		reqValid.Header.Set("X-Hub-Signature-256", validSig)
+		recValid := httptest.NewRecorder()
+		h.ServeHTTP(recValid, reqValid)
+		assert.True(t, recValid.Code == http.StatusOK || recValid.Code == http.StatusAccepted,
+			"expected 200/202 for valid GitHub webhook, got %d: %s", recValid.Code, recValid.Body.String())
+		assert.Equal(t, "nosniff", recValid.Header().Get("X-Content-Type-Options"))
+		assert.Equal(t, "no-referrer", recValid.Header().Get("Referrer-Policy"))
+
+		for _, tc := range []struct {
+			name string
+			sig  string
+		}{
+			{"missing signature", ""},
+			{"invalid signature", "sha256=deadbeef"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				reqBad := httptest.NewRequest(http.MethodPost, piTestPublicOrigin+"/api/v1/webhooks/github", bytes.NewReader(ghPayload))
+				reqBad.Host = piTestPublicHost
+				reqBad.Header.Set("Content-Type", "application/json")
+				reqBad.Header.Set("X-GitHub-Event", "ping")
+				reqBad.Header.Set("X-GitHub-Delivery", "gh-deliv-bad")
+				if tc.sig != "" {
+					reqBad.Header.Set("X-Hub-Signature-256", tc.sig)
+				}
+				recBad := httptest.NewRecorder()
+				h.ServeHTTP(recBad, reqBad)
+				assert.True(t, recBad.Code == http.StatusUnauthorized || recBad.Code == http.StatusForbidden,
+					"expected 401/403 for %s, got %d: %s", tc.name, recBad.Code, recBad.Body.String())
+			})
+		}
+	})
 }
 
 func createPIWebhookEndpoint(t *testing.T, srv *Server, projectID, name string) WebhookEndpointCreatedResponse {
