@@ -25,14 +25,28 @@ var frontProxyIdentityHeaders = []string{
 // the built-in set above plus the configured provider's header names
 // (AssertionHeaders), matched case-insensitively.
 func (s *Server) stripFrontProxyIdentityHeaders(h http.Header) {
-	for _, name := range frontProxyIdentityHeaders {
-		h.Del(name)
-	}
+	var assertionHeaders []string
 	if s.authConfig.ProxyAuthenticator != nil {
-		for _, name := range s.authConfig.ProxyAuthenticator.AssertionHeaders() {
-			if strings.TrimSpace(name) != "" {
-				h.Del(name)
+		assertionHeaders = s.authConfig.ProxyAuthenticator.AssertionHeaders()
+	}
+	for k := range h {
+		matched := false
+		for _, name := range frontProxyIdentityHeaders {
+			if strings.EqualFold(k, name) {
+				matched = true
+				break
 			}
+		}
+		if !matched {
+			for _, name := range assertionHeaders {
+				if trimmed := strings.TrimSpace(name); trimmed != "" && strings.EqualFold(k, trimmed) {
+					matched = true
+					break
+				}
+			}
+		}
+		if matched {
+			delete(h, k)
 		}
 	}
 }

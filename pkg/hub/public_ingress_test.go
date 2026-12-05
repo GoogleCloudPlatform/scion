@@ -160,6 +160,70 @@ func TestPublicIngress_HeaderStripping(t *testing.T) {
 		assert.Empty(t, gotHeaders.Get("X-Scion-Signature"))
 		assert.Equal(t, "sha256=keep", gotHeaders.Get("X-Hub-Signature-256"))
 	})
+
+	t.Run("non-canonical map keys are stripped while allowed webhook headers survive", func(t *testing.T) {
+		srvWithAuth := &Server{}
+		srvWithAuth.config.HubEndpoints = &HubEndpoints{Public: "https://hub.example.com"}
+		srvWithAuth.config.PublicIngress = config.PublicIngressConfig{URL: "https://public.example.com"}
+		srvWithAuth.authConfig.ProxyAuthenticator = panicProxyAuth{}
+		enablePublicIngressExperimentForTest(t, srvWithAuth, true)
+
+		var gotHeaders http.Header
+		guarded := srvWithAuth.HostRoleGuard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotHeaders = r.Header.Clone()
+			w.WriteHeader(http.StatusOK)
+		}))
+
+		req := httptest.NewRequest(http.MethodPost, "https://public.example.com/api/v1/hooks/11111111-1111-4111-8111-111111111111", nil)
+		req.Host = "public.example.com"
+		// Insert non-canonical keys directly into the header map.
+		req.Header["cookie"] = []string{"scion_session=forged"}
+		req.Header["authorization"] = []string{"Bearer scion_pat_forged"}
+		req.Header["x-scion-agent-token"] = []string{"forged-agent"}
+		req.Header["X-SCION-BROKER-ID"] = []string{"broker-1"}
+		req.Header["x-forwarded-user-email"] = []string{"admin@example.com"}
+		req.Header["x-goog-iap-jwt-assertion"] = []string{"forged-iap"}
+		req.Header["cf-access-jwt-assertion"] = []string{"forged-cf"}
+		req.Header["cf-access-authenticated-user-email"] = []string{"admin@example.com"}
+		req.Header["x-test-proxy-jwt"] = []string{"forged-custom-proxy"}
+		req.Header["x-scion-signature"] = []string{"t=123,v1=abc"}
+		req.Header["x-scion-delivery"] = []string{"deliv-1"}
+
+		rec := httptest.NewRecorder()
+		guarded.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+
+		for _, k := range []string{
+			"cookie",
+			"authorization",
+			"x-scion-agent-token",
+			"X-SCION-BROKER-ID",
+			"x-forwarded-user-email",
+			"x-goog-iap-jwt-assertion",
+			"cf-access-jwt-assertion",
+			"cf-access-authenticated-user-email",
+			"x-test-proxy-jwt",
+		} {
+			assert.Empty(t, gotHeaders[k], "non-canonical header %q must be stripped", k)
+		}
+		assert.Equal(t, []string{"t=123,v1=abc"}, gotHeaders["x-scion-signature"])
+		assert.Equal(t, []string{"deliv-1"}, gotHeaders["x-scion-delivery"])
+
+		// Also verify stripContentHostCredentials deletes non-canonical keys.
+		ch := http.Header{
+			"x-scion-agent-token":      []string{"forged"},
+			"x-forwarded-user-email":   []string{"admin@example.com"},
+			"x-goog-iap-jwt-assertion": []string{"forged-iap"},
+			"cf-access-jwt-assertion":  []string{"forged-cf"},
+			"x-benign":                 []string{"keep"},
+		}
+		srvWithAuth.stripContentHostCredentials(ch)
+		assert.Empty(t, ch["x-scion-agent-token"])
+		assert.Empty(t, ch["x-forwarded-user-email"])
+		assert.Empty(t, ch["x-goog-iap-jwt-assertion"])
+		assert.Empty(t, ch["cf-access-jwt-assertion"])
+		assert.Equal(t, []string{"keep"}, ch["x-benign"])
+	})
 }
 
 type panicProxyAuth struct{}

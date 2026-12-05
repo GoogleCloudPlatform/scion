@@ -300,8 +300,9 @@ func classifyContentURL(live contentURLLiveState, public, agentEndpoint string, 
 // assertions (stripFrontProxyIdentityHeaders).
 func (s *Server) stripContentHostCredentials(h http.Header) {
 	for name := range h {
-		if strings.HasPrefix(name, "X-Scion-") || strings.HasPrefix(name, "X-Forwarded-User-") {
-			h.Del(name)
+		lower := strings.ToLower(name)
+		if strings.HasPrefix(lower, "x-scion-") || strings.HasPrefix(lower, "x-forwarded-user-") {
+			delete(h, name)
 		}
 	}
 	s.stripFrontProxyIdentityHeaders(h)

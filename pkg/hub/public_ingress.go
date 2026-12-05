@@ -134,14 +134,14 @@ func (s *Server) stripPublicIngressHeaders(h http.Header, matched any) {
 	for name := range h {
 		lower := strings.ToLower(name)
 		if strings.HasPrefix(lower, "x-forwarded-user-") {
-			h.Del(name)
+			delete(h, name)
 			continue
 		}
 		if strings.HasPrefix(lower, "x-scion-") {
 			if allowWebhookScion && isAllowedWebhookScionHeader(name) {
 				continue
 			}
-			h.Del(name)
+			delete(h, name)
 		}
 	}
 	s.stripFrontProxyIdentityHeaders(h)

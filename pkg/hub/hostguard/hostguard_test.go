@@ -163,3 +163,43 @@ func TestGuard_ConfinesStripsAndMarks(t *testing.T) {
 	assert.Equal(t, "sid=1", sawCookie)
 	assert.False(t, sawMarked)
 }
+
+func TestGuard_StripsNonCanonicalCookieAndAuthorizationKeys(t *testing.T) {
+	roleHost, ok := ParseOrigin("https://public.example.com")
+	require.True(t, ok)
+
+	tbl, err := NewTable("hub.example.com", "", Role{
+		Name: "public_ingress",
+		Host: roleHost,
+		Match: func(*http.Request) (any, bool) {
+			return nil, true
+		},
+	})
+	require.NoError(t, err)
+
+	var gotHeaders http.Header
+	h := Guard(func(*http.Request) *Table { return tbl })(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeaders = r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "https://public.example.com/healthz", nil)
+	req.Host = "public.example.com"
+	req.Header["cookie"] = []string{"sid=noncanon"}
+	req.Header["COOKIE"] = []string{"sid=upper"}
+	req.Header["authorization"] = []string{"Bearer noncanon"}
+	req.Header["AUTHORIZATION"] = []string{"Bearer upper"}
+	req.Header["x-benign"] = []string{"keep"}
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	assert.Empty(t, gotHeaders["cookie"])
+	assert.Empty(t, gotHeaders["COOKIE"])
+	assert.Empty(t, gotHeaders["authorization"])
+	assert.Empty(t, gotHeaders["AUTHORIZATION"])
+	assert.Empty(t, gotHeaders.Get("Cookie"))
+	assert.Empty(t, gotHeaders.Get("Authorization"))
+	assert.Equal(t, []string{"keep"}, gotHeaders["x-benign"])
+}

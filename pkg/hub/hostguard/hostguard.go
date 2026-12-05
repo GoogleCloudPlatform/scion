@@ -239,8 +239,11 @@ func Guard(tableFor func(*http.Request) *Table) func(http.Handler) http.Handler 
 				ctx = role.MarkContext(ctx)
 			}
 			r2 := r.Clone(ctx)
-			r2.Header.Del("Cookie")
-			r2.Header.Del("Authorization")
+			for k := range r2.Header {
+				if strings.EqualFold(k, "Cookie") || strings.EqualFold(k, "Authorization") {
+					delete(r2.Header, k)
+				}
+			}
 			if role.StripHeaders != nil {
 				role.StripHeaders(r2.Header, matched)
 			}
