@@ -44,10 +44,14 @@ func makeHubNativeMarkerProject(t *testing.T, home, slug, projectID, name string
 	if err := os.MkdirAll(projectRoot, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	marker := &config.ProjectMarker{ProjectID: projectID, ProjectName: slug, ProjectSlug: slug}
-	if err := config.WriteProjectMarker(filepath.Join(projectRoot, config.DotScion), marker); err != nil {
+	recPath, err := config.BrokerWorkspaceRecordPath(slug)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if err := config.WriteWorkspaceRecord(recPath, projectID); err != nil {
+		t.Fatal(err)
+	}
+	marker := &config.ProjectMarker{ProjectID: projectID, ProjectName: slug, ProjectSlug: slug}
 	extDir, err := marker.ExternalProjectPath()
 	if err != nil {
 		t.Fatal(err)
@@ -310,30 +314,7 @@ func TestDeleteAgent_MarkerFileHubNativeProject_StaleDispatch_KeepsProvisionDir(
 // external config dir are one project: the agent resolves to that dir, with
 // no ambiguity error. Agents in two genuinely different dirs are still
 // reported as ambiguous.
-func TestFindAgentInHubManagedProjects_MarkerFileDedupe(t *testing.T) {
-	t.Run("two markers, same dir", func(t *testing.T) {
-		home := t.TempDir()
-		t.Setenv("HOME", home)
-		extDir, _ := makeHubNativeMarkerProject(t, home, "proj-b", scopeProjB, "dev")
-		// A second entry carrying the same marker resolves to extDir.
-		alias := filepath.Join(home, ".scion", "projects", "proj-b-alias")
-		if err := os.MkdirAll(alias, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		marker := &config.ProjectMarker{ProjectID: scopeProjB, ProjectName: "proj-b", ProjectSlug: "proj-b"}
-		if err := config.WriteProjectMarker(filepath.Join(alias, config.DotScion), marker); err != nil {
-			t.Fatal(err)
-		}
-		for _, projectID := range []string{scopeProjB, ""} {
-			got, err := findAgentInHubManagedProjects("dev", projectID)
-			if err != nil {
-				t.Fatalf("projectID %q: unexpected error: %v", projectID, err)
-			}
-			if got != extDir {
-				t.Errorf("projectID %q: got %q, want %q", projectID, got, extDir)
-			}
-		}
-	})
+func TestFindAgentInHubManagedProjects_TwoDifferentDirsAmbiguous(t *testing.T) {
 	t.Run("two different dirs", func(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)

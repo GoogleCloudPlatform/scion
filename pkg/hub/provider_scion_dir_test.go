@@ -249,23 +249,24 @@ func TestLinkedProjectInitDir_SkipsProjectConfigsTree(t *testing.T) {
 
 // Linking a freshly initialized non-git project whose provider path is its
 // external configuration directory under ~/.scion/project-configs produces no
-// InitProject error, while a real outdated non-git .scion directory outside
-// project-configs still produces the outdated-format error (ptone/scion#7523).
+// InitProject error and skips InitProject, while a workspace-root .scion
+// directory outside project-configs still invokes InitProject (ptone/scion#7523).
 func TestProviderLocalPath_EmbeddedRegisterExternalProjectConfigNoInitError(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Cleanup(config.OverrideIsGitRepo(func() bool { return false }))
 
-	// Initialize a real non-git project: creates marker file and external
-	// config directory under ~/.scion/project-configs/<slug>__<id>/.scion.
+	// Initialize a real non-git project: creates .scion/ directory with project-id
+	// and external config directory under ~/.scion/project-configs/<slug>__<id>/.scion.
 	projRoot := filepath.Join(t.TempDir(), "fresh-nongit")
 	require.NoError(t, os.MkdirAll(projRoot, 0o755))
 	require.NoError(t, config.InitProject(filepath.Join(projRoot, ".scion"), nil, config.InitProjectOpts{SkipRuntimeCheck: true}))
 
-	externalScionDir, isGlobal, err := config.ResolveProjectPath(projRoot)
+	resolvedScionDir, isGlobal, err := config.ResolveProjectPath(projRoot)
 	require.NoError(t, err)
 	require.False(t, isGlobal)
+	externalScionDir := config.GetProjectConfigDir(resolvedScionDir)
 	require.Contains(t, externalScionDir, filepath.Join(".scion", "project-configs"))
 
 	f := brokerAssocSetup(t, "localpath-external-config")
@@ -311,6 +312,5 @@ func TestProviderLocalPath_EmbeddedRegisterExternalProjectConfigNoInitError(t *t
 	})
 	require.Equal(t, http.StatusOK, rec2.Code, rec2.Body.String())
 	require.Len(t, initCalls, 1, "a workspace-root .scion directory must still invoke InitProject")
-	require.Len(t, initErrs, 1, "writing a marker over a .scion directory must fail")
-	assert.Contains(t, initErrs[0].Error(), "failed to write project marker")
+	assert.Empty(t, initErrs, "initializing a non-git .scion directory must succeed")
 }

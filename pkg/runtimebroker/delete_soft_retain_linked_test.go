@@ -95,17 +95,16 @@ func TestDeleteAgent_SoftDeleteRetainFiles_LinkedProjectKeepsFiles(t *testing.T)
 		root := makeLinkedGitProject(t, scopeProjB, "dev")
 		return linked{root: root, projectDir: resolvedScionDir(t, root)}
 	}
-	markerLinked := func(t *testing.T) linked {
-		root := t.TempDir()
-		marker := &config.ProjectMarker{ProjectID: scopeProjB, ProjectName: "linked", ProjectSlug: "linked"}
-		if err := config.WriteProjectMarker(filepath.Join(root, ".scion"), marker); err != nil {
+	dirLinked := func(t *testing.T) linked {
+		root := filepath.Join(t.TempDir(), "linked")
+		scionDir := filepath.Join(root, ".scion")
+		if err := os.MkdirAll(scionDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		ext, err := marker.ExternalProjectPath()
-		if err != nil {
+		if err := config.WriteProjectID(scionDir, scopeProjB); err != nil {
 			t.Fatal(err)
 		}
-		return linked{root: root, projectDir: ext}
+		return linked{root: root, projectDir: resolvedScionDir(t, root)}
 	}
 
 	tests := []struct {
@@ -115,8 +114,8 @@ func TestDeleteAgent_SoftDeleteRetainFiles_LinkedProjectKeepsFiles(t *testing.T)
 	}{
 		{name: "git linked project, running container", project: gitLinked, container: true},
 		{name: "git linked project, files only", project: gitLinked},
-		{name: "non-git linked project, running container", project: markerLinked, container: true},
-		{name: "non-git linked project, files only", project: markerLinked},
+		{name: "non-git linked project, running container", project: dirLinked, container: true},
+		{name: "non-git linked project, files only", project: dirLinked},
 	}
 	for _, tc := range tests {
 		for _, deleteFiles := range []bool{false, true} {

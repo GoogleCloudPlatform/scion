@@ -37,7 +37,7 @@ import (
 // recorded in the earlier config's settings.yaml unless it is empty.
 func (f *relinkFixture) toGitProject(t *testing.T, workspacePath string) {
 	t.Helper()
-	if err := os.Remove(f.dotScion); err != nil {
+	if err := os.RemoveAll(f.dotScion); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(f.dotScion, 0755); err != nil {

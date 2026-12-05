@@ -185,7 +185,7 @@ func startMarkerLayoutAgent(t *testing.T, stub *bootstrapHubStub, fromElsewhere 
 	t.Setenv("SCION_HUB_URL", "")
 	t.Setenv(projectkeys.EnvProjectID, "")
 
-	workspace, resolved := setupMarkerLayoutProject(t)
+	workspace, resolved := setupDirectoryLayoutProject(t)
 	if fromElsewhere {
 		t.Chdir(t.TempDir())
 		projectPath = workspace

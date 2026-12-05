@@ -126,53 +126,43 @@ func TestInitProject_NonGitCreatesMarkerAndExternalDir(t *testing.T) {
 		t.Fatalf("InitProject failed: %v", err)
 	}
 
-	// Verify .scion is a marker file (not a directory)
-	markerPath := filepath.Join(projectDir, ".scion")
-	info, err := os.Stat(markerPath)
+	// Verify .scion is a directory (never a regular file)
+	info, err := os.Stat(scionDir)
 	if err != nil {
-		t.Fatalf("marker file does not exist: %v", err)
+		t.Fatalf(".scion directory does not exist: %v", err)
 	}
-	if info.IsDir() {
-		t.Fatal("expected .scion to be a file (marker), but it's a directory")
+	if !info.IsDir() {
+		t.Fatal("expected .scion to be a directory")
 	}
 
-	// Read the marker and verify content
-	marker, err := ReadProjectMarker(markerPath)
+	// Read project-id and verify external config directory was created
+	projectID, err := ReadProjectID(scionDir)
 	if err != nil {
-		t.Fatalf("ReadProjectMarker failed: %v", err)
+		t.Fatalf("ReadProjectID failed: %v", err)
 	}
-	if marker.ProjectSlug == "" {
-		t.Error("marker should have a project-slug")
-	}
-	if marker.ProjectID == "" {
-		t.Error("marker should have a project-id")
+	if projectID == "" {
+		t.Error("expected non-empty project-id")
 	}
 
-	// Verify external project directory was created
-	externalPath, err := marker.ExternalProjectPath()
+	externalPath, err := GetGitProjectExternalConfigDir(scionDir)
 	if err != nil {
-		t.Fatalf("ExternalProjectPath failed: %v", err)
+		t.Fatalf("GetGitProjectExternalConfigDir failed: %v", err)
 	}
 
-	// Check standard dirs
+	// Check in-workspace templates/ and agents/ dirs
 	for _, sub := range []string{"templates", "agents"} {
-		p := filepath.Join(externalPath, sub)
+		p := filepath.Join(scionDir, sub)
 		if _, err := os.Stat(p); os.IsNotExist(err) {
-			t.Errorf("expected %s/ to exist in external project", sub)
+			t.Errorf("expected %s/ to exist in workspace .scion", sub)
 		}
 	}
-
-	// Check settings.yaml with workspace_path
+	// Check external agents/ and settings.yaml
+	if _, err := os.Stat(filepath.Join(externalPath, "agents")); os.IsNotExist(err) {
+		t.Error("expected agents/ to exist in external project config")
+	}
 	settingsPath := filepath.Join(externalPath, "settings.yaml")
 	if _, err := os.Stat(settingsPath); os.IsNotExist(err) {
 		t.Fatal("expected settings.yaml in external project")
-	}
-	data, _ := os.ReadFile(settingsPath)
-	if !containsSubstring(string(data), "workspace_path") {
-		t.Error("settings.yaml should contain workspace_path")
-	}
-	if !containsSubstring(string(data), "project_id") {
-		t.Error("settings.yaml should contain project_id")
 	}
 }
 
@@ -194,18 +184,24 @@ func TestInitProject_NonGitIdempotent(t *testing.T) {
 		t.Fatalf("first InitProject failed: %v", err)
 	}
 
-	// Read marker from first init
-	marker1, _ := ReadProjectMarker(filepath.Join(projectDir, ".scion"))
+	// Read project-id from first init
+	id1, err := ReadProjectID(scionDir)
+	if err != nil {
+		t.Fatalf("ReadProjectID after first init: %v", err)
+	}
 
-	// Second init should succeed and use existing marker
+	// Second init should succeed and preserve project-id
 	if err := InitProject(scionDir, GetMockHarnesses()); err != nil {
 		t.Fatalf("second InitProject failed: %v", err)
 	}
 
-	// Read marker after second init — should be unchanged
-	marker2, _ := ReadProjectMarker(filepath.Join(projectDir, ".scion"))
-	if marker1.ProjectID != marker2.ProjectID {
-		t.Errorf("project-id changed between inits: %q → %q", marker1.ProjectID, marker2.ProjectID)
+	// Read project-id after second init — should be unchanged
+	id2, err := ReadProjectID(scionDir)
+	if err != nil {
+		t.Fatalf("ReadProjectID after second init: %v", err)
+	}
+	if id1 != id2 {
+		t.Errorf("project-id changed between inits: %q → %q", id1, id2)
 	}
 }
 
@@ -572,42 +568,37 @@ func TestGetProjectConfigDir_ResolvesMarkerFile(t *testing.T) {
 		t.Fatalf("mkdir workspace: %v", err)
 	}
 
-	scionMarker := filepath.Join(workspace, DotScion)
+	scionDir := filepath.Join(workspace, DotScion)
 	const projectID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
-	if err := InitProject(scionMarker, nil, InitProjectOpts{
+	if err := InitProject(scionDir, nil, InitProjectOpts{
 		SkipRuntimeCheck: true,
 		ProjectID:        projectID,
 	}); err != nil {
 		t.Fatalf("InitProject failed: %v", err)
 	}
 
-	if !IsProjectMarkerFile(scionMarker) {
-		t.Fatalf("expected %s to be a marker file", scionMarker)
+	info, err := os.Stat(scionDir)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("expected %s to be a directory, stat err = %v", scionDir, err)
 	}
 
-	wantExt, err := ResolveProjectMarker(scionMarker)
+	wantExt, err := GetGitProjectExternalConfigDir(scionDir)
 	if err != nil {
-		t.Fatalf("ResolveProjectMarker failed: %v", err)
+		t.Fatalf("GetGitProjectExternalConfigDir failed: %v", err)
 	}
-	if got := GetProjectConfigDir(scionMarker); got != wantExt {
-		t.Fatalf("GetProjectConfigDir(%q) = %q, want %q", scionMarker, got, wantExt)
+	if got := GetProjectConfigDir(scionDir); got != wantExt {
+		t.Fatalf("GetProjectConfigDir(%q) = %q, want %q", scionDir, got, wantExt)
 	}
 
-	if err := UpdateSetting(scionMarker, "hub.enabled", "true", false); err != nil {
-		t.Fatalf("UpdateSetting on marker path failed: %v", err)
+	if err := UpdateSetting(scionDir, "hub.enabled", "true", false); err != nil {
+		t.Fatalf("UpdateSetting on project path failed: %v", err)
 	}
 
 	vs, err := LoadVersionedSettings(wantExt)
 	if err != nil {
 		t.Fatalf("LoadVersionedSettings failed: %v", err)
 	}
-	if vs.WorkspacePath != workspace {
-		t.Errorf("WorkspacePath = %q, want %q", vs.WorkspacePath, workspace)
-	}
 	if vs.Hub == nil || vs.Hub.Enabled == nil || !*vs.Hub.Enabled {
 		t.Errorf("expected hub.enabled=true in resolved settings, got %+v", vs.Hub)
-	}
-	if vs.Hub.ProjectID != projectID {
-		t.Errorf("hub.project_id = %q, want %q", vs.Hub.ProjectID, projectID)
 	}
 }

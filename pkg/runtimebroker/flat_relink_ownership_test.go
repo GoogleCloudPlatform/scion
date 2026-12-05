@@ -145,13 +145,13 @@ server:
 		if err := config.WriteProjectID(h.dotScion, relinkOldID); err != nil {
 			t.Fatal(err)
 		}
-		h.previousProjectIDs = []string{relinkOldID}
 	} else {
 		if err := os.MkdirAll(h.root, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		writeRelinkMarker(t, h.dotScion, relinkOldID, "proj")
 	}
+	h.previousProjectIDs = []string{relinkOldID}
 
 	oldRoot, ok := config.ConfinedProjectConfigRoot("proj", relinkOldID)
 	newRoot, ok2 := config.ConfinedProjectConfigRoot("proj", relinkNewID)
@@ -363,7 +363,7 @@ func TestFlatRelink_MultiAgentSharedWorkspaceCarriesAllInstanceRecords(t *testin
 	h.a.seedStoppedOwned(t, relinkOldID, flatRelinkAgentID2, secondSlug, "seed-2", "cid-2")
 
 	w1 := serveFlat(h.a.srv, http.MethodPost, "/api/v1/agents/"+relinkAgent+"/start?projectId="+relinkNewID,
-		h.startOrRestartBody(h.a.identity.RuntimeTarget.ID, flatRelinkAgentID, "run-1-new", nil))
+		h.startOrRestartBody(h.a.identity.RuntimeTarget.ID, flatRelinkAgentID, "run-1-new", h.previousProjectIDs))
 	if w1.Code != http.StatusAccepted {
 		t.Fatalf("first agent start status = %d, want 202: %s", w1.Code, w1.Body.String())
 	}
@@ -543,7 +543,7 @@ func TestFlatRelink_CrashAndRollbackIdempotency(t *testing.T) {
 		}
 
 		w := serveFlat(h.a.srv, http.MethodPost, "/api/v1/agents/"+relinkAgent+"/start?projectId="+relinkNewID,
-			h.startOrRestartBody(h.a.identity.RuntimeTarget.ID, flatRelinkAgentID, "run-retry", nil))
+			h.startOrRestartBody(h.a.identity.RuntimeTarget.ID, flatRelinkAgentID, "run-retry", h.previousProjectIDs))
 		if w.Code != http.StatusAccepted {
 			t.Fatalf("status = %d, want 202: %s", w.Code, w.Body.String())
 		}
@@ -566,7 +566,7 @@ func TestFlatRelink_CrashAndRollbackIdempotency(t *testing.T) {
 		}
 
 		w := serveFlat(h.a.srv, http.MethodPost, "/api/v1/agents/"+relinkAgent+"/start?projectId="+relinkNewID,
-			h.startOrRestartBody(h.a.identity.RuntimeTarget.ID, flatRelinkAgentID, "run-retry-2", nil))
+			h.startOrRestartBody(h.a.identity.RuntimeTarget.ID, flatRelinkAgentID, "run-retry-2", h.previousProjectIDs))
 		if w.Code != http.StatusAccepted {
 			t.Fatalf("status = %d, want 202: %s", w.Code, w.Body.String())
 		}
@@ -589,7 +589,7 @@ func TestFlatRelink_CrashAndRollbackIdempotency(t *testing.T) {
 		defer func() { relinkWriteMarker = prevWrite }()
 
 		w := serveFlat(h.a.srv, http.MethodPost, "/api/v1/agents/"+relinkAgent+"/start?projectId="+relinkNewID,
-			h.startOrRestartBody(h.a.identity.RuntimeTarget.ID, flatRelinkAgentID, "run-fail", nil))
+			h.startOrRestartBody(h.a.identity.RuntimeTarget.ID, flatRelinkAgentID, "run-fail", h.previousProjectIDs))
 		if w.Code != http.StatusConflict {
 			t.Fatalf("status = %d, want 409: %s", w.Code, w.Body.String())
 		}
@@ -610,7 +610,7 @@ func TestFlatRelink_CrashAndRollbackIdempotency(t *testing.T) {
 		// Clearing the fault lets the next start complete cleanly.
 		relinkWriteMarker = prevWrite
 		w2 := serveFlat(h.a.srv, http.MethodPost, "/api/v1/agents/"+relinkAgent+"/start?projectId="+relinkNewID,
-			h.startOrRestartBody(h.a.identity.RuntimeTarget.ID, flatRelinkAgentID, "run-recovered", nil))
+			h.startOrRestartBody(h.a.identity.RuntimeTarget.ID, flatRelinkAgentID, "run-recovered", h.previousProjectIDs))
 		if w2.Code != http.StatusAccepted {
 			t.Fatalf("retry status = %d, want 202: %s", w2.Code, w2.Body.String())
 		}

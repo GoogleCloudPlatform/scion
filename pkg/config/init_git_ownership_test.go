@@ -124,24 +124,26 @@ func TestInitProject_GitOwnershipRefusalExplicitTargetUnchanged(t *testing.T) {
 	t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
 
 	// With an explicit target the refusal is treated as "not a repository",
-	// as before: the external layout is used.
+	// using the standard .scion/ directory layout without updating .gitignore.
 	if err := InitProject(filepath.Join(root, DotScion), nil, InitProjectOpts{SkipRuntimeCheck: true}); err != nil {
 		t.Fatalf("InitProject with explicit target: %v", err)
 	}
-	if !IsProjectMarkerFile(filepath.Join(root, DotScion)) {
-		t.Error("expected the external layout (marker file) for an explicit target")
+	info, err := os.Stat(filepath.Join(root, DotScion))
+	if err != nil || !info.IsDir() {
+		t.Fatalf("expected a %s directory for an explicit target, stat err = %v", DotScion, err)
 	}
 }
 
-func TestInitProject_CurrentDirPlainDirUsesExternalLayout(t *testing.T) {
+func TestInitProject_CurrentDirPlainDirUsesDirectoryLayout(t *testing.T) {
 	_, root := ownershipTestEnv(t)
 	t.Chdir(root)
 
 	if err := InitProject("", nil, InitProjectOpts{SkipRuntimeCheck: true}); err != nil {
 		t.Fatalf("InitProject: %v", err)
 	}
-	if !IsProjectMarkerFile(filepath.Join(root, DotScion)) {
-		t.Error("expected a marker file for a plain directory")
+	info, err := os.Stat(filepath.Join(root, DotScion))
+	if err != nil || !info.IsDir() {
+		t.Fatalf("expected a %s directory for a plain directory, stat err = %v", DotScion, err)
 	}
 }
 

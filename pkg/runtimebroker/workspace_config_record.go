@@ -28,7 +28,6 @@ import (
 	"path/filepath"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
-	"gopkg.in/yaml.v3"
 )
 
 // Workspace configuration records.
@@ -249,27 +248,16 @@ func (s *Server) withCheckedWorkspaceConfig(projectPath, projectID, slug string,
 var afterWorkspaceConfigCheckHook func()
 
 // brokerWorkspaceConfigChange reports whether the .scion entry going from
-// before to after is a change the broker makes: none; a marker written
-// where there was none or where a stale one was, whose content (markerData,
-// the bytes after's digest covers) names this Hub project and slug and is
-// not a shadow marker; or this Hub project ID written into a .scion
-// directory that was already there.
-func brokerWorkspaceConfigChange(before, after workspaceConfigState, markerData []byte, hubProjectID, slug string) bool {
+// before to after is a change the broker makes: none, or this Hub project ID
+// written into a .scion directory that was already there.
+func brokerWorkspaceConfigChange(before, after workspaceConfigState, _ []byte, hubProjectID, _ string) bool {
 	if after == before {
 		return true
 	}
-	switch {
-	case after.Kind == workspaceConfigMarker && (before.Kind == workspaceConfigAbsent || before.Kind == workspaceConfigMarker):
-		var m config.ProjectMarker
-		if err := yaml.Unmarshal(markerData, &m); err != nil {
-			return false
-		}
-		return m.ProjectID == hubProjectID && m.ProjectSlug == slug && m.Type == "" && config.ValidateProjectID(m.ProjectID) == nil
-	case after.Kind == workspaceConfigDirectory && before.Kind == workspaceConfigDirectory:
+	if after.Kind == workspaceConfigDirectory && before.Kind == workspaceConfigDirectory {
 		return after.Detail == hubProjectID
-	default:
-		return false
 	}
+	return false
 }
 
 // checkWorkspaceConfigRecord refuses (with *workspaceConfigChangedError) a

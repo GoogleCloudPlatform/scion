@@ -98,41 +98,7 @@ func hostedExplicitWorkspaceRootsFromGlobal(globalSettings *config.VersionedSett
 		}
 	}
 
-	if markerDir := markerHoldingDir(projectPath, projectDir); isUsableHostedProjectRoot(markerDir, globalDir) {
-		roots = append(roots, markerDir)
-	}
-
 	return roots, nil
-}
-
-// markerHoldingDir returns the directory containing the .scion marker file
-// when projectPath resolved to projectDir through a marker file. It returns
-// "" when projectPath is empty, is "global"/"home", does not point at a marker
-// file, or the marker does not resolve to projectDir.
-func markerHoldingDir(projectPath, projectDir string) string {
-	if projectPath == "" || projectPath == "global" || projectPath == "home" || projectDir == "" {
-		return ""
-	}
-	abs, err := filepath.Abs(projectPath)
-	if err != nil {
-		return ""
-	}
-	var markerPath, holderDir string
-	if filepath.Base(abs) == config.DotScion {
-		markerPath = abs
-		holderDir = filepath.Dir(abs)
-	} else {
-		markerPath = filepath.Join(abs, config.DotScion)
-		holderDir = abs
-	}
-	if !config.IsProjectMarkerFile(markerPath) {
-		return ""
-	}
-	resolved, err := config.ResolveProjectMarker(markerPath)
-	if err != nil || !samePath(resolved, projectDir) {
-		return ""
-	}
-	return holderDir
 }
 
 // isUsableHostedProjectRoot reports whether candidate can be added to the

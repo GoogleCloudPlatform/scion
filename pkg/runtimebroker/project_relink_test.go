@@ -106,10 +106,13 @@ runtimes:
 	writeProjectSettings(t, configDir, content)
 }
 
-// writeRelinkMarker writes a .scion marker file.
-func writeRelinkMarker(t *testing.T, path, id, slug string) {
+// writeRelinkMarker writes a .scion/ directory with project-id.
+func writeRelinkMarker(t *testing.T, path, id, _ string) {
 	t.Helper()
-	if err := config.WriteProjectMarker(path, &config.ProjectMarker{ProjectID: id, ProjectName: slug, ProjectSlug: slug}); err != nil {
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteProjectID(path, id); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -125,16 +128,16 @@ func writeRelinkFile(t *testing.T, path, content string) {
 }
 
 func (f *relinkFixture) relink(slug string) error {
-	return f.srv.relinkSharedProjectIdentity(context.Background(), f.root, slug, relinkNewID, relinkAgent, nil, false)
+	return f.srv.relinkSharedProjectIdentity(context.Background(), f.root, slug, relinkNewID, relinkAgent, []string{relinkOldID}, false)
 }
 
 func (f *relinkFixture) markerID(t *testing.T) string {
 	t.Helper()
-	m, err := config.ReadProjectMarker(f.dotScion)
+	id, err := config.ReadProjectID(f.dotScion)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return m.ProjectID
+	return id
 }
 
 // assertState checks that the agent's seeded state is complete under root.
@@ -213,7 +216,7 @@ func TestRelink_SameProjectMovesConfigDirAndRewritesMarker(t *testing.T) {
 // directory records no workspace_path is not moved and still gets the 409.
 func TestRelink_GitProjectWithoutWorkspacePathConflicts(t *testing.T) {
 	f := newRelinkFixture(t)
-	if err := os.Remove(f.dotScion); err != nil {
+	if err := os.RemoveAll(f.dotScion); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(f.dotScion, 0755); err != nil {
@@ -223,7 +226,7 @@ func TestRelink_GitProjectWithoutWorkspacePathConflicts(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeRelinkSettings(t, filepath.Join(f.oldRoot, config.DotScion), "")
-	w := f.start(t)
+	w := f.startWithoutPreviousIDs(t)
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "verifies the project identity") {
 		t.Fatalf("expected 409 identity mismatch, got %d: %s", w.Code, w.Body.String())
 	}
@@ -241,7 +244,7 @@ func TestRelink_GitProjectWithoutWorkspacePathConflicts(t *testing.T) {
 // 409.
 func TestRelink_GitProjectRecordingWorkspacePathNotMoved(t *testing.T) {
 	f := newRelinkFixture(t)
-	if err := os.Remove(f.dotScion); err != nil {
+	if err := os.RemoveAll(f.dotScion); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(f.dotScion, 0755); err != nil {
@@ -251,7 +254,7 @@ func TestRelink_GitProjectRecordingWorkspacePathNotMoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeRelinkSettings(t, filepath.Join(f.oldRoot, config.DotScion), f.root)
-	if err := f.relink(""); err != nil {
+	if err := f.srv.relinkSharedProjectIdentity(context.Background(), f.root, "", relinkNewID, relinkAgent, nil, false); err != nil {
 		t.Fatalf("relink: %v", err)
 	}
 	if id, err := config.ReadProjectID(f.dotScion); err != nil || id != relinkOldID {
@@ -259,7 +262,7 @@ func TestRelink_GitProjectRecordingWorkspacePathNotMoved(t *testing.T) {
 	}
 	assertState(t, f.oldRoot)
 	assertAbsent(t, f.newRoot)
-	w := f.start(t)
+	w := f.startWithoutPreviousIDs(t)
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "verifies the project identity") {
 		t.Fatalf("expected 409 identity mismatch, got %d: %s", w.Code, w.Body.String())
 	}
@@ -276,8 +279,8 @@ func TestRelink_WorkspacePathAnchor(t *testing.T) {
 	t.Run("absent workspace_path does not fall back", func(t *testing.T) {
 		f := newRelinkFixture(t)
 		writeRelinkSettings(t, filepath.Join(f.oldRoot, config.DotScion), "")
-		if err := f.relink(""); err != nil {
-			t.Fatal(err)
+		if err := f.relink(""); err == nil {
+			t.Fatal("expected refusal when workspace_path is absent")
 		}
 		if got := f.markerID(t); got != relinkOldID {
 			t.Fatalf("marker rewritten to %q", got)
@@ -425,6 +428,16 @@ func TestRelink_ForeignMarkerMovesNothing(t *testing.T) {
 func (f *relinkFixture) start(t *testing.T) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+relinkAgent+"/start?projectId="+relinkNewID,
+		strings.NewReader(`{"sharedWorkspace": true, "projectPath": `+strconvQuote(f.root)+`, "previousProjectIds": ["`+relinkOldID+`"]}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	f.srv.Handler().ServeHTTP(w, req)
+	return w
+}
+
+func (f *relinkFixture) startWithoutPreviousIDs(t *testing.T) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+relinkAgent+"/start?projectId="+relinkNewID,
 		strings.NewReader(`{"sharedWorkspace": true, "projectPath": `+strconvQuote(f.root)+`}`))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -438,7 +451,7 @@ func (f *relinkFixture) start(t *testing.T) *httptest.ResponseRecorder {
 func TestRelink_StartResumesWithMovedState(t *testing.T) {
 	f := newRelinkFixture(t)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+relinkAgent+"/start?projectId="+relinkNewID,
-		strings.NewReader(`{"sharedWorkspace": true, "projectPath": `+strconvQuote(f.root)+`}`))
+		strings.NewReader(`{"sharedWorkspace": true, "projectPath": `+strconvQuote(f.root)+`, "previousProjectIds": ["`+relinkOldID+`"]}`))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	f.srv.Handler().ServeHTTP(w, req)
@@ -528,15 +541,16 @@ func TestRelink_InvalidMarkerIDMovesNothing(t *testing.T) {
 	} {
 		t.Run(id, func(t *testing.T) {
 			f := newRelinkFixture(t)
-			raw := "project-id: " + strconvQuote(id) + "\nproject-name: proj\nproject-slug: proj\n"
-			if err := os.WriteFile(f.dotScion, []byte(raw), 0644); err != nil {
+			raw := id + "\n"
+			idPath := filepath.Join(f.dotScion, "project-id")
+			if err := os.WriteFile(idPath, []byte(raw), 0644); err != nil {
 				t.Fatal(err)
 			}
 			if err := f.relink(""); err != nil {
 				t.Fatal(err)
 			}
-			if got, _ := os.ReadFile(f.dotScion); string(got) != raw {
-				t.Fatalf("marker changed to %q", got)
+			if got, _ := os.ReadFile(idPath); string(got) != raw {
+				t.Fatalf("project-id changed to %q", got)
 			}
 			assertState(t, f.oldRoot)
 			assertAbsent(t, f.newRoot)
@@ -630,7 +644,7 @@ func TestRelink_TargetExistsRefuses(t *testing.T) {
 	f := newRelinkFixture(t)
 	writeRelinkFile(t, filepath.Join(f.newRoot, "existing"), "target data\n")
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+relinkAgent+"/start?projectId="+relinkNewID,
-		strings.NewReader(`{"sharedWorkspace": true, "projectPath": `+strconvQuote(f.root)+`}`))
+		strings.NewReader(`{"sharedWorkspace": true, "projectPath": `+strconvQuote(f.root)+`, "previousProjectIds": ["`+relinkOldID+`"]}`))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	f.srv.Handler().ServeHTTP(w, req)
@@ -984,7 +998,7 @@ func TestRelink_CopyPathRemovesReadOnlyOldDir(t *testing.T) {
 // TestWriteWorkspaceIdentityNoFollow.)
 func TestRelink_GitProjectSymlinkedIDNotTouched(t *testing.T) {
 	f := newRelinkFixture(t)
-	if err := os.Remove(f.dotScion); err != nil {
+	if err := os.RemoveAll(f.dotScion); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(f.dotScion, 0755); err != nil {
@@ -1058,28 +1072,6 @@ func TestWriteWorkspaceIdentityNoFollow(t *testing.T) {
 		}
 		if id, err := config.ReadProjectID(dotScion); err != nil || id != relinkNewID {
 			t.Fatalf("project-id = %q, %v", id, err)
-		}
-	})
-	t.Run("symlinked marker file", func(t *testing.T) {
-		ws := t.TempDir()
-		outside := filepath.Join(t.TempDir(), "outside")
-		if err := os.WriteFile(outside, []byte("keep\n"), 0644); err != nil {
-			t.Fatal(err)
-		}
-		marker := filepath.Join(ws, config.DotScion)
-		if err := os.Symlink(outside, marker); err != nil {
-			t.Fatal(err)
-		}
-		ident := &config.WorkspaceIdentity{ScionPath: marker, Marker: &config.ProjectMarker{ProjectID: relinkOldID, ProjectName: "proj", ProjectSlug: "proj"}, ID: relinkOldID, Slug: "proj"}
-		if err := writeWorkspaceIdentityNoFollow(ident, "proj", relinkNewID); err != nil {
-			t.Fatal(err)
-		}
-		if got, _ := os.ReadFile(outside); string(got) != "keep\n" {
-			t.Fatalf("symlink target written: %q", got)
-		}
-		m, err := config.ReadProjectMarker(marker)
-		if err != nil || m.ProjectID != relinkNewID {
-			t.Fatalf("marker = %+v, %v", m, err)
 		}
 	})
 }
@@ -1250,19 +1242,15 @@ func TestWriteWorkspaceIdentityNoFollow_Confined(t *testing.T) {
 			marker := filepath.Join(ws, config.DotScion)
 			var ident *config.WorkspaceIdentity
 			tempDir := ws
-			if dirForm {
-				if err := os.MkdirAll(marker, 0755); err != nil {
-					t.Fatal(err)
-				}
-				if err := config.WriteProjectID(marker, relinkOldID); err != nil {
-					t.Fatal(err)
-				}
-				ident = &config.WorkspaceIdentity{ScionPath: marker, ID: relinkOldID, Slug: "proj"}
-				tempDir = marker
-			} else {
-				writeRelinkMarker(t, marker, relinkOldID, "proj")
-				ident = &config.WorkspaceIdentity{ScionPath: marker, Marker: &config.ProjectMarker{ProjectID: relinkOldID, ProjectName: "proj", ProjectSlug: "proj"}, ID: relinkOldID, Slug: "proj"}
+			if err := os.MkdirAll(marker, 0755); err != nil {
+				t.Fatal(err)
 			}
+			if err := config.WriteProjectID(marker, relinkOldID); err != nil {
+				t.Fatal(err)
+			}
+			ident = &config.WorkspaceIdentity{ScionPath: marker, ID: relinkOldID, Slug: "proj"}
+			tempDir = marker
+			_ = dirForm
 			old := time.Now().Add(-2 * relinkStaleTempAge)
 			stale := filepath.Join(tempDir, relinkTempPrefix+"stale")
 			fresh := filepath.Join(tempDir, relinkTempPrefix+"fresh")

@@ -250,9 +250,7 @@ func displayProjectDir(dir string) string {
 	}
 	shown := filepath.Dir(dir)
 	if strings.Contains(dir, string(filepath.Separator)+config.ProjectConfigsDir+string(filepath.Separator)) {
-		if marker := config.FindProjectMarkerPath(); marker != "" {
-			shown = filepath.Dir(marker)
-		} else if s, err := config.LoadSettings(dir); err == nil && s != nil && s.WorkspacePath != "" {
+		if s, err := config.LoadSettings(dir); err == nil && s != nil && s.WorkspacePath != "" {
 			shown = s.WorkspacePath
 		}
 	}

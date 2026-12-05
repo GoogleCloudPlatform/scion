@@ -1160,15 +1160,16 @@ func writeWorkspaceStorageUnavailable(w http.ResponseWriter, err error) bool {
 // initHubManagedProject seeds the workspace and project configuration of a
 // hub-managed project: settings.yaml with the hub connection settings.
 //
-// On the local workspace backend it creates ~/.scion/projects/<slug> and
-// initializes it through config.InitProject (the same initialization path used
-// by the CLI and shared-workspace clone), then writes the hub connection
-// settings into the initialized project's settings.yaml. On a shared backend
-// it provisions the empty workspace leaf at <ProjectRoot(uuid)>/workspace
-// (provisionHubNativeWorkspace: the leaf at mode 2775 with the default ACL,
-// chowned to the Layout uid:gid, and the provisioning sentinel) and seeds the
-// project configuration at <ProjectRoot(uuid)>/.scion beside workspace/, which
-// no agent mounts.
+// On the local workspace backend it creates ~/.scion/projects/<slug>, writes
+// the broker-private workspace record at ~/.scion/broker-workspaces/<slug>
+// recording project.ID, and initializes the external project configuration at
+// ~/.scion/project-configs/<slug>__<id8>/.scion/ with settings.yaml and hub
+// connection settings — without placing a .scion regular file inside the
+// workspace directory. On a shared backend it provisions the empty workspace
+// leaf at <ProjectRoot(uuid)>/workspace (provisionHubNativeWorkspace: the leaf
+// at mode 2775 with the default ACL, chowned to the Layout uid:gid, and the
+// provisioning sentinel) and seeds the project configuration at
+// <ProjectRoot(uuid)>/.scion beside workspace/, which no agent mounts.
 //
 // A shared workspace storage the hub cannot use, or a failed workspace
 // provisioning, returns an error wrapping errWorkspaceStorageUnavailable;
@@ -1205,14 +1206,32 @@ func (s *Server) initHubManagedProject(ctx context.Context, project *store.Proje
 	if err := os.MkdirAll(workspacePath, 0755); err != nil {
 		return fmt.Errorf("failed to create project workspace directory: %w", err)
 	}
-	scionDir := filepath.Join(workspacePath, config.DotScion)
-	if err := config.InitProject(scionDir, nil, config.InitProjectOpts{
-		SkipRuntimeCheck: true,
-		ProjectID:        project.ID,
-	}); err != nil {
-		return fmt.Errorf("failed to initialize project: %w", err)
+	recordPath, err := config.BrokerWorkspaceRecordPath(project.Slug)
+	if err != nil {
+		return fmt.Errorf("failed to resolve broker workspace record path: %w", err)
 	}
-	s.writeHubConnectionSettings(project, scionDir)
+	if err := config.WriteWorkspaceRecord(recordPath, project.ID); err != nil {
+		return fmt.Errorf("failed to write broker workspace record: %w", err)
+	}
+	externalScionDir, err := (config.ProjectMarker{
+		ProjectID:   project.ID,
+		ProjectSlug: project.Slug,
+	}).ExternalProjectPath()
+	if err != nil {
+		return fmt.Errorf("failed to compute external project config path: %w", err)
+	}
+	for _, dir := range []string{
+		externalScionDir,
+		filepath.Join(externalScionDir, "agents"),
+		filepath.Join(externalScionDir, "templates"),
+	} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return fmt.Errorf("failed to create project config directory: %w", err)
+		}
+	}
+	if err := s.seedHubProjectSettings(project, externalScionDir); err != nil {
+		return fmt.Errorf("failed to initialize project settings: %w", err)
+	}
 	return nil
 }
 
@@ -4231,7 +4250,6 @@ func (s *Server) migrateProjectSlug(ctx context.Context, project *store.Project,
 	// Only the local workspace backend keys it by slug
 	// (~/.scion/projects/<slug>). Derive newPath from oldPath's parent so
 	// the renamed workspace stays alongside the original.
-	var renamedWorkspacePath string
 	if !s.workspaceBackendShared() {
 		if oldPath, err := localProjectPath(oldSlug); err == nil {
 			if _, statErr := os.Stat(oldPath); statErr == nil {
@@ -4240,8 +4258,6 @@ func (s *Server) migrateProjectSlug(ctx context.Context, project *store.Project,
 					if err := os.Rename(oldPath, newPath); err != nil {
 						s.projectsLogger().Warn("failed to rename project workspace directory",
 							"project_id", project.ID, "old_path", oldPath, "new_path", newPath, "error", err)
-					} else {
-						renamedWorkspacePath = newPath
 					}
 				}
 			}
@@ -4260,7 +4276,6 @@ func (s *Server) migrateProjectSlug(ctx context.Context, project *store.Project,
 		ProjectID:   project.ID,
 		ProjectSlug: newSlug,
 	}
-	configDirRenameFailed := false
 	if oldConfigPath, err := oldMarker.ExternalProjectPath(); err == nil {
 		if newConfigPath, err := newMarker.ExternalProjectPath(); err == nil {
 			oldConfigDir := filepath.Dir(oldConfigPath)
@@ -4269,7 +4284,6 @@ func (s *Server) migrateProjectSlug(ctx context.Context, project *store.Project,
 				if _, statErr := os.Stat(newConfigDir); os.IsNotExist(statErr) {
 					if err := os.MkdirAll(filepath.Dir(newConfigDir), 0755); err == nil {
 						if err := os.Rename(oldConfigDir, newConfigDir); err != nil {
-							configDirRenameFailed = true
 							s.projectsLogger().Warn("failed to rename project config directory",
 								"project_id", project.ID, "old_path", oldConfigDir, "new_path", newConfigDir, "error", err)
 						}
@@ -4279,25 +4293,18 @@ func (s *Server) migrateProjectSlug(ctx context.Context, project *store.Project,
 		}
 	}
 
-	// Rewrite the moved workspace's .scion marker file (local backend) so it
-	// resolves to the renamed external project-config directory. Only rewrite
-	// when the marker belongs to this project so a foreign marker is never
-	// modified.
-	if !s.workspaceBackendShared() && !configDirRenameFailed && renamedWorkspacePath != "" {
-		markerPath := filepath.Join(renamedWorkspacePath, config.DotScion)
-		if config.IsProjectMarkerFile(markerPath) {
-			if existing, err := config.ReadProjectMarker(markerPath); err != nil {
-				s.projectsLogger().Warn("failed to read project marker after slug rename",
-					"project_id", project.ID, "marker_path", markerPath, "error", err)
-			} else if existing.ProjectID == project.ID {
-				updated := &config.ProjectMarker{
-					ProjectID:   existing.ProjectID,
-					ProjectName: existing.ProjectName,
-					ProjectSlug: newSlug,
-				}
-				if err := config.WriteProjectMarker(markerPath, updated); err != nil {
-					s.projectsLogger().Warn("failed to update project marker after slug rename",
-						"project_id", project.ID, "marker_path", markerPath, "new_slug", newSlug, "error", err)
+	// Migrate the broker-private workspace record (~/.scion/broker-workspaces/<slug>)
+	// on the local backend when it belongs to this project.
+	if !s.workspaceBackendShared() {
+		if oldRec, err := config.BrokerWorkspaceRecordPath(oldSlug); err == nil {
+			if recorded, readErr := config.ReadWorkspaceRecord(oldRec); readErr == nil && strings.TrimSpace(recorded) == project.ID {
+				if newRec, err := config.BrokerWorkspaceRecordPath(newSlug); err == nil {
+					if _, statErr := os.Stat(newRec); os.IsNotExist(statErr) {
+						if err := os.Rename(oldRec, newRec); err != nil {
+							s.projectsLogger().Warn("failed to rename broker workspace record",
+								"project_id", project.ID, "old_slug", oldSlug, "new_slug", newSlug, "error", err)
+						}
+					}
 				}
 			}
 		}
@@ -4581,6 +4588,11 @@ func (s *Server) removeHubManagedProjectDir(projectID, slug string) string {
 		return ""
 	}
 	s.removeProjectDirUnderProjectsRoot(projectID, projectPath)
+	if recordPath, err := config.BrokerWorkspaceRecordPath(slug); err == nil {
+		if recorded, readErr := config.ReadWorkspaceRecord(recordPath); readErr == nil && strings.TrimSpace(recorded) == projectID {
+			_ = os.Remove(recordPath)
+		}
+	}
 	return projectPath
 }
 

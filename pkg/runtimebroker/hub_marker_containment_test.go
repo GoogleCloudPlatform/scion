@@ -29,14 +29,16 @@ import (
 // these tests use markers that disagree in different ways and check that the
 // project is never resolved to (or acted on at) any other location.
 
-// writeHubMarker writes marker as ~/.scion/projects/<dirName>/.scion.
+// writeHubMarker writes a regular .scion file at ~/.scion/projects/<dirName>/.scion
+// (retired marker format) to verify crafted regular files are never trusted.
 func writeHubMarker(t *testing.T, home, dirName string, marker config.ProjectMarker) {
 	t.Helper()
 	root := filepath.Join(home, ".scion", "projects", dirName)
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := config.WriteProjectMarker(filepath.Join(root, ".scion"), &marker); err != nil {
+	content := "project-id: " + marker.ProjectID + "\nproject-slug: " + marker.ProjectSlug + "\n"
+	if err := os.WriteFile(filepath.Join(root, ".scion"), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -155,9 +157,8 @@ func TestFindAgentInHubManagedProjects_CraftedMarkers(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, p := range projects {
-				markerPath := filepath.Join(globalDir, "projects", p.Name(), config.DotScion)
-				if got := hubMarkerProjectScionDir(globalDir, p.Name(), scopeProjA, markerPath); got != "" {
-					t.Errorf("hubMarkerProjectScionDir(%q) = %q; want empty", p.Name(), got)
+				if got := hubBrokerWorkspaceScionDir(globalDir, p.Name(), scopeProjA); got != "" {
+					t.Errorf("hubBrokerWorkspaceScionDir(%q) = %q; want empty", p.Name(), got)
 				}
 			}
 			if got, err := findAgentInHubManagedProjects("dev", scopeProjA); err != nil || got != "" {

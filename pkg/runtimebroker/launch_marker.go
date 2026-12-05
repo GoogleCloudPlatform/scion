@@ -25,7 +25,10 @@ import (
 
 // errNoLaunchMarkerProject is returned by launchMarkersDir for an empty project
 // path.
-var errNoLaunchMarkerProject = errors.New("launch marker: no project path")
+var (
+	errNoLaunchMarkerProject      = errors.New("launch marker: no project path")
+	errInvalidLaunchMarkerProject = errors.New("launch marker: invalid project config root")
+)
 
 // launchMarkersDir returns "<project .scion dir>/launch-markers" (design
 // t1-async-create-v11.md §3.8.2 step 5.2, F5): a sibling of the agents root
@@ -51,8 +54,29 @@ var errNoLaunchMarkerProject = errors.New("launch marker: no project path")
 // empty path, so this keeps a read or removal from reaching another
 // project's markers (ptone/scion#5186 review).
 func launchMarkersDir(projectPath string, sharedWorkspace bool) (string, error) {
+	return launchMarkersDirForProject(projectPath, "", sharedWorkspace)
+}
+
+// launchMarkersDirForProject is launchMarkersDir with an explicit Hub project
+// ID. When projectPath is a local-backend hub-managed workspace
+// (~/.scion/projects/<slug>) without a .scion directory (for example before an
+// async workspace bootstrap writes ~/.scion/broker-workspaces/<slug>), it
+// resolves directly to ~/.scion/project-configs/<slug>__<id8>/.scion/launch-markers
+// so launch markers never land inside the workspace directory.
+func launchMarkersDirForProject(projectPath, projectID string, sharedWorkspace bool) (string, error) {
 	if projectPath == "" {
 		return "", errNoLaunchMarkerProject
+	}
+	if projectID != "" && isHubManagedProjectPath(projectPath) {
+		scionPath := filepath.Join(projectPath, config.DotScion)
+		if info, err := os.Lstat(scionPath); err != nil || !info.IsDir() {
+			slug := filepath.Base(filepath.Clean(projectPath))
+			extRoot, ok := config.ConfinedProjectConfigRoot(slug, projectID)
+			if !ok {
+				return "", errInvalidLaunchMarkerProject
+			}
+			return filepath.Join(extRoot, config.DotScion, "launch-markers"), nil
+		}
 	}
 	projectDir, err := config.GetResolvedProjectDir(projectPath)
 	if err != nil {
@@ -69,7 +93,11 @@ func launchMarkersDir(projectPath string, sharedWorkspace bool) (string, error) 
 // files, because the check-then-delete window matches the accepted N-7
 // residual (design §3.8.4).
 func writeLaunchMarker(projectPath string, sharedWorkspace bool, slug, launchID string) error {
-	dir, err := launchMarkersDir(projectPath, sharedWorkspace)
+	return writeLaunchMarkerForProject(projectPath, "", sharedWorkspace, slug, launchID)
+}
+
+func writeLaunchMarkerForProject(projectPath, projectID string, sharedWorkspace bool, slug, launchID string) error {
+	dir, err := launchMarkersDirForProject(projectPath, projectID, sharedWorkspace)
 	if err != nil {
 		return err
 	}
@@ -108,7 +136,11 @@ func writeLaunchMarker(projectPath string, sharedWorkspace bool, slug, launchID 
 // if there is no marker (e.g. a synchronous create, one from before T1, or
 // the project path cannot be resolved).
 func readLaunchMarker(projectPath string, sharedWorkspace bool, slug string) string {
-	dir, err := launchMarkersDir(projectPath, sharedWorkspace)
+	return readLaunchMarkerForProject(projectPath, "", sharedWorkspace, slug)
+}
+
+func readLaunchMarkerForProject(projectPath, projectID string, sharedWorkspace bool, slug string) string {
+	dir, err := launchMarkersDirForProject(projectPath, projectID, sharedWorkspace)
 	if err != nil {
 		return ""
 	}
@@ -125,17 +157,25 @@ func readLaunchMarker(projectPath string, sharedWorkspace bool, slug string) str
 // storage, makes this false for the older launch, so it keeps the newer
 // launch's files.
 func launchMarkerMatches(projectPath string, sharedWorkspace bool, slug, launchID string) bool {
-	return launchID != "" && readLaunchMarker(projectPath, sharedWorkspace, slug) == launchID
+	return launchMarkerMatchesForProject(projectPath, "", sharedWorkspace, slug, launchID)
+}
+
+func launchMarkerMatchesForProject(projectPath, projectID string, sharedWorkspace bool, slug, launchID string) bool {
+	return launchID != "" && readLaunchMarkerForProject(projectPath, projectID, sharedWorkspace, slug) == launchID
 }
 
 // removeLaunchMarkerIfMatches deletes slug's marker if it still holds
 // launchID (design §3.8.4: "The launch removes the marker when it ends, if
 // it still holds L"). A newer launch's marker is left untouched.
 func removeLaunchMarkerIfMatches(projectPath string, sharedWorkspace bool, slug, launchID string) {
-	if !launchMarkerMatches(projectPath, sharedWorkspace, slug, launchID) {
+	removeLaunchMarkerIfMatchesForProject(projectPath, "", sharedWorkspace, slug, launchID)
+}
+
+func removeLaunchMarkerIfMatchesForProject(projectPath, projectID string, sharedWorkspace bool, slug, launchID string) {
+	if !launchMarkerMatchesForProject(projectPath, projectID, sharedWorkspace, slug, launchID) {
 		return
 	}
-	dir, err := launchMarkersDir(projectPath, sharedWorkspace)
+	dir, err := launchMarkersDirForProject(projectPath, projectID, sharedWorkspace)
 	if err != nil {
 		return
 	}

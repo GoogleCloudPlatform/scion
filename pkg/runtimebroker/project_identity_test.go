@@ -77,25 +77,16 @@ func TestVerifySharedProjectIdentity(t *testing.T) {
 			t.Errorf("message must name the marker fix, not re-provisioning: %v", err)
 		}
 	})
-	t.Run("marker file", func(t *testing.T) {
-		for _, tc := range []struct {
-			name, id string
-			wantErr  bool
-		}{
-			{"matching", identityHubProjectID, false},
-			{"disagreeing", "99999999-9999-9999-9999-999999999999", true},
-			{"empty", "", true},
-		} {
-			root := filepath.Join(t.TempDir(), "hubproj")
-			if err := os.MkdirAll(root, 0755); err != nil {
-				t.Fatal(err)
-			}
-			if err := config.WriteProjectMarker(filepath.Join(root, ".scion"), &config.ProjectMarker{ProjectID: tc.id, ProjectName: "hubproj", ProjectSlug: "hubproj"}); err != nil {
-				t.Fatal(err)
-			}
-			if err := verifySharedProjectIdentity(root, identityHubProjectID); (err != nil) != tc.wantErr {
-				t.Errorf("%s: err=%v, wantErr=%v", tc.name, err, tc.wantErr)
-			}
+	t.Run("regular .scion file is refused", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "hubproj")
+		if err := os.MkdirAll(root, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, ".scion"), []byte("project-id: "+identityHubProjectID+"\nproject-slug: hubproj\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := verifySharedProjectIdentity(root, identityHubProjectID); err == nil {
+			t.Error("expected error for regular .scion file")
 		}
 	})
 	t.Run("no-op without a hub ID or path", func(t *testing.T) {

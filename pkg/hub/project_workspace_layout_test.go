@@ -138,8 +138,9 @@ func TestProjectWorkspaceFiles_Local_SlugPathUnchanged(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "local", string(got))
 	scionEntry := filepath.Join(workspacePath, ".scion")
-	assert.True(t, config.IsProjectMarkerFile(scionEntry), "the local backend seeds .scion via InitProject")
-	_, err = os.Stat(filepath.Join(config.GetProjectConfigDir(scionEntry), "settings.yaml"))
+	_, err = os.Lstat(scionEntry)
+	assert.True(t, os.IsNotExist(err), "the local backend does not write a .scion file inside the workspace")
+	_, err = os.Stat(filepath.Join(config.GetProjectConfigDir(workspacePath), "settings.yaml"))
 	assert.NoError(t, err, "settings.yaml should exist in the external project config dir")
 }
 

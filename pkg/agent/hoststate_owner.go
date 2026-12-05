@@ -208,14 +208,16 @@ func HostStateRootFor(t RunOwnerTarget) (string, error) {
 	}
 	scionPath := filepath.Join(root, config.DotScion)
 	fi, err := os.Lstat(scionPath)
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		return "", refuseHostStateRoot("%s: %v", scionPath, err)
 	}
-	if fi.Mode()&fs.ModeSymlink != 0 {
-		return "", refuseHostStateRoot("%s is a symlink", scionPath)
-	}
-	if !fi.Mode().IsRegular() && !fi.Mode().IsDir() {
-		return "", refuseHostStateRoot("%s is not a file or directory", scionPath)
+	if err == nil {
+		if fi.Mode()&fs.ModeSymlink != 0 {
+			return "", refuseHostStateRoot("%s is a symlink", scionPath)
+		}
+		if !fi.Mode().IsDir() {
+			return "", refuseHostStateRoot("%s is not a directory", scionPath)
+		}
 	}
 
 	slug := api.Slugify(config.GetProjectName(configDir))
@@ -236,23 +238,17 @@ func HostStateRootFor(t RunOwnerTarget) (string, error) {
 		ext = filepath.Join(globalDir, config.ProjectConfigsDir, m.DirName())
 	}
 
-	if fi.Mode().IsRegular() {
-		if ext == "" {
-			return "", refuseHostStateRoot("%s is a marker and %s", scionPath, extMissing)
-		}
-		marker, err := config.ReadProjectMarker(scionPath)
-		if err != nil {
+	if os.IsNotExist(err) {
+		recordedID, ok := config.BrokerWorkspaceProjectID(root)
+		if !ok {
 			return "", refuseHostStateRoot("%s: %v", scionPath, err)
 		}
-		if marker.ProjectID != t.HubProjectID {
-			return "", refuseHostStateRoot("%s names another project", scionPath)
+		if ext == "" {
+			return "", refuseHostStateRoot("%s is a broker workspace and %s", root, extMissing)
 		}
-		if marker.ProjectSlug != slug {
-			return "", refuseHostStateRoot("%s names slug %q, want %q", scionPath, marker.ProjectSlug, slug)
+		if recordedID != t.HubProjectID {
+			return "", refuseHostStateRoot("%s names another project", root)
 		}
-		// The marker's own resolution is not used: with its ID and slug
-		// equal to the broker-held ones it names ext (both are built from
-		// them by config.ProjectMarker.DirName).
 		if !isRealDir(ext) || !isRealDir(filepath.Join(ext, config.DotScion)) {
 			return "", refuseHostStateRoot("%s or its .scion is not a real directory", ext)
 		}

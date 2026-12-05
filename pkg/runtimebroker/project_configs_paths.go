@@ -79,24 +79,20 @@ func projectConfigPathContained(globalDir, path string) bool {
 	return realPath == filepath.Join(realRoot, rel)
 }
 
-// markerProjectPathTrusted is the structural identity check applied to a
-// marker-resolved project path before it is used (trustedEntryProjectPath:
+// markerProjectPathTrusted is the structural identity check applied to an
+// external project-config path before it is used (trustedEntryProjectPath:
 // the path must be this project's external config dir under
-// project-configs). It is a variable only so a test can prove the marker
-// branch of findAgentInHubManagedProjects consults it.
+// project-configs). It is a variable only so a test can prove the broker
+// workspace branch of findAgentInHubManagedProjects consults it.
 var markerProjectPathTrusted = trustedEntryProjectPath
 
-// hubMarkerProjectScionDir returns the external .scion dir
+// hubBrokerWorkspaceScionDir returns the external .scion dir
 // <globalDir>/project-configs/<slug>__<short projectID>/.scion of the
-// hub-managed project ~/.scion/projects/<slug>, whose .scion entry at
-// markerPath is a marker file, or "" when it cannot be trusted. projectID
-// must be the project the caller was asked about; the path is computed from
-// slug and projectID, and the marker only has to agree with it: its project
-// ID and slug must equal them and the directory it resolves to must be that
-// same path. The resolved dir must also be a real directory inside
-// project-configs (projectConfigPathContained) and pass
+// hub-managed project ~/.scion/projects/<slug> identified by its broker-private
+// workspace record, or "" when it cannot be trusted. The resolved dir must be
+// a real directory inside project-configs (projectConfigPathContained) and pass
 // markerProjectPathTrusted.
-func hubMarkerProjectScionDir(globalDir, slug, projectID, markerPath string) string {
+func hubBrokerWorkspaceScionDir(globalDir, slug, projectID string) string {
 	if projectID == "" {
 		return ""
 	}
@@ -104,17 +100,7 @@ func hubMarkerProjectScionDir(globalDir, slug, projectID, markerPath string) str
 	if dir == "" {
 		return ""
 	}
-	marker, err := config.ReadProjectMarker(markerPath)
-	if err != nil || marker.ProjectID != projectID || marker.ProjectSlug != slug {
-		return ""
-	}
 	want := filepath.Join(dir, config.DotScion)
-	resolved, err := marker.ExternalProjectPath()
-	// Cannot differ today (both paths derive from the same home dir); kept
-	// as a cross-check in case either derivation changes.
-	if err != nil || filepath.Clean(resolved) != want {
-		return ""
-	}
 	if !projectConfigPathContained(globalDir, want) || !markerProjectPathTrusted(want, projectID) {
 		return ""
 	}

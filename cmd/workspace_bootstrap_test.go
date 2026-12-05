@@ -25,33 +25,28 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
 
-// setupMarkerLayoutProject creates a non-git workspace whose .scion is a
-// marker file, under a temporary HOME. It returns the workspace root and the
-// project path the marker resolves to.
-func setupMarkerLayoutProject(t *testing.T) (workspace, projectPath string) {
+// setupDirectoryLayoutProject creates a non-git workspace whose .scion is a
+// directory, under a temporary HOME. It returns the workspace root and the
+// project .scion directory path.
+func setupDirectoryLayoutProject(t *testing.T) (workspace, projectPath string) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	workspace = filepath.Join(t.TempDir(), "demo")
 	writeWorkspaceTree(t, workspace, "main.go", "sub/notes.txt")
-	marker := &config.ProjectMarker{
-		ProjectID:   "0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b",
-		ProjectName: "demo",
-		ProjectSlug: "demo",
-	}
-	if err := config.WriteProjectMarker(filepath.Join(workspace, config.DotScion), marker); err != nil {
+	projectPath = filepath.Join(workspace, config.DotScion)
+	if err := os.MkdirAll(projectPath, 0755); err != nil {
 		t.Fatal(err)
 	}
-	projectPath, err := marker.ExternalProjectPath()
-	if err != nil {
+	if err := config.WriteProjectID(projectPath, "0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b"); err != nil {
 		t.Fatal(err)
 	}
 	writeWorkspaceTree(t, projectPath, "settings.yaml", "templates/default/agent.md")
 	return workspace, projectPath
 }
 
-func TestCollectBootstrapWorkspace_MarkerLayout(t *testing.T) {
-	workspace, projectPath := setupMarkerLayoutProject(t)
+func TestCollectBootstrapWorkspace_DirectoryLayout(t *testing.T) {
+	workspace, projectPath := setupDirectoryLayoutProject(t)
 	t.Chdir(filepath.Join(workspace, "sub"))
 
 	dir, files, _, err := collectBootstrapWorkspace(projectPath, "")
@@ -71,7 +66,7 @@ func TestCollectBootstrapWorkspace_MarkerLayout(t *testing.T) {
 
 func TestWorkspaceBootstrapCollectsOnlyWorkspaceRootFiles(t *testing.T) {
 	t.Run("workspace bootstrap collects only workspace-root files", func(t *testing.T) {
-		workspace, projectPath := setupMarkerLayoutProject(t)
+		workspace, projectPath := setupDirectoryLayoutProject(t)
 		writeWorkspaceTree(t, filepath.Join(filepath.Dir(workspace), "sibling"), "stray.txt")
 		t.Chdir(workspace)
 
@@ -91,15 +86,14 @@ func TestWorkspaceBootstrapCollectsOnlyWorkspaceRootFiles(t *testing.T) {
 	})
 
 	t.Run("workspace root of another project", func(t *testing.T) {
-		_, projectPath := setupMarkerLayoutProject(t)
+		_, projectPath := setupDirectoryLayoutProject(t)
 		other := filepath.Join(t.TempDir(), "other")
 		writeWorkspaceTree(t, other, "other.go")
-		otherMarker := &config.ProjectMarker{
-			ProjectID:   "9f8e7d6c-5b4a-4321-8fed-cba987654321",
-			ProjectName: "other",
-			ProjectSlug: "other",
+		otherScion := filepath.Join(other, config.DotScion)
+		if err := os.MkdirAll(otherScion, 0755); err != nil {
+			t.Fatal(err)
 		}
-		if err := config.WriteProjectMarker(filepath.Join(other, config.DotScion), otherMarker); err != nil {
+		if err := config.WriteProjectID(otherScion, "9f8e7d6c-5b4a-4321-8fed-cba987654321"); err != nil {
 			t.Fatal(err)
 		}
 		t.Chdir(other)
@@ -114,7 +108,7 @@ func TestWorkspaceBootstrapCollectsOnlyWorkspaceRootFiles(t *testing.T) {
 	})
 
 	t.Run("project path spelled through a link", func(t *testing.T) {
-		workspace, projectPath := setupMarkerLayoutProject(t)
+		workspace, projectPath := setupDirectoryLayoutProject(t)
 		link := filepath.Join(t.TempDir(), "home-link")
 		if err := os.Symlink(os.Getenv("HOME"), link); err != nil {
 			t.Skipf("symlinks unavailable: %v", err)
@@ -137,7 +131,7 @@ func TestWorkspaceBootstrapCollectsOnlyWorkspaceRootFiles(t *testing.T) {
 	})
 
 	t.Run("project path given from another directory", func(t *testing.T) {
-		workspace, projectPath := setupMarkerLayoutProject(t)
+		workspace, projectPath := setupDirectoryLayoutProject(t)
 		t.Chdir(t.TempDir())
 
 		dir, files, _, err := collectBootstrapWorkspace(projectPath, workspace)
@@ -156,7 +150,7 @@ func TestWorkspaceBootstrapCollectsOnlyWorkspaceRootFiles(t *testing.T) {
 	})
 
 	t.Run("recorded workspace path from another directory", func(t *testing.T) {
-		workspace, projectPath := setupMarkerLayoutProject(t)
+		workspace, projectPath := setupDirectoryLayoutProject(t)
 		settings := "workspace_path: " + strconv.Quote(workspace) + "\n"
 		if err := os.WriteFile(filepath.Join(projectPath, "settings.yaml"), []byte(settings), 0o644); err != nil {
 			t.Fatal(err)

@@ -193,7 +193,7 @@ func TestInitHubOnly_EmptyPathSetup(t *testing.T) {
 		stdout, _, err := runInitTestCLI(t, "init", "--yes")
 		require.NoError(t, err)
 		assert.Contains(t, stdout, "scion project successfully initialized.")
-		assert.FileExists(t, filepath.Join(workDir, ".scion"))
+		assert.DirExists(t, filepath.Join(workDir, ".scion"))
 		assert.Contains(t, registered(), "my-service")
 	})
 
@@ -213,7 +213,7 @@ func TestInitHubOnly_EmptyPathSetup(t *testing.T) {
 		stdout, _, err := runInitTestCLI(t, "init", "--hub", srvURL, "--yes")
 		require.NoError(t, err)
 		assert.Contains(t, stdout, "scion project successfully initialized.")
-		assert.FileExists(t, filepath.Join(workDir, ".scion"))
+		assert.DirExists(t, filepath.Join(workDir, ".scion"))
 		assert.Contains(t, registered(), "fresh-app")
 	})
 
@@ -246,7 +246,7 @@ func TestInitHubOnly_EmptyPathSetup(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, stdout, "scion project successfully initialized.")
 		assert.Contains(t, stdout, "Note: authentication failed")
-		assert.FileExists(t, filepath.Join(workDir, ".scion"))
+		assert.DirExists(t, filepath.Join(workDir, ".scion"))
 	})
 
 	t.Run("init --machine skips runtime check and local image_registry warning when remote Hub is selected", func(t *testing.T) {

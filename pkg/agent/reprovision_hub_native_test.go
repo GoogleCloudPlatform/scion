@@ -27,22 +27,25 @@ import (
 
 const hubNativeTestProjectID = "44444444-5555-6666-7777-888888888888"
 
-// makeHubNativeProject writes a hub-native project under $HOME: a .scion
-// marker file in ~/.scion/projects/<slug>, which resolves to the external
-// project-config dir. It returns the marker path and the resolved project
-// dir, whose agents root is also the external agents root for the project ID.
-func makeHubNativeProject(t *testing.T, home, slug, projectID string) (markerPath, projectDir string) {
+// makeHubNativeProject writes a hub-native project under $HOME: a workspace
+// dir ~/.scion/projects/<slug>, a broker-private record in
+// ~/.scion/broker-workspaces/<slug>, and its external project-config dir.
+// It returns the workspace path and the resolved project dir, whose agents
+// root is also the external agents root for the project ID.
+func makeHubNativeProject(t *testing.T, home, slug, projectID string) (workspacePath, projectDir string) {
 	t.Helper()
 	root := filepath.Join(home, ".scion", "projects", slug)
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	markerPath = filepath.Join(root, config.DotScion)
-	marker := &config.ProjectMarker{ProjectID: projectID, ProjectName: slug, ProjectSlug: slug}
-	if err := config.WriteProjectMarker(markerPath, marker); err != nil {
+	recPath, err := config.BrokerWorkspaceRecordPath(slug)
+	if err != nil {
 		t.Fatal(err)
 	}
-	projectDir, err := config.GetResolvedProjectDir(markerPath)
+	if err := config.WriteWorkspaceRecord(recPath, projectID); err != nil {
+		t.Fatal(err)
+	}
+	projectDir, err = config.GetResolvedProjectDir(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +59,7 @@ func makeHubNativeProject(t *testing.T, home, slug, projectID string) (markerPat
 	if filepath.Clean(ext) != filepath.Join(projectDir, "agents") {
 		t.Fatalf("fixture: hub-native external agents root %s should equal the project agents root %s", ext, filepath.Join(projectDir, "agents"))
 	}
-	return markerPath, projectDir
+	return root, projectDir
 }
 
 // In a hub-native project the external agents root is the project's own

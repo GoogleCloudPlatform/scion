@@ -197,7 +197,6 @@ allowed_paths=(
   "^pkg/agent/project_identity.go$"
   "^pkg/config/koanf.go$"
   "^pkg/config/legacy_grove_migration.go$"
-  "^pkg/config/project_marker.go$"
   "^pkg/config/settings_v1.go$"
   # Accepts the legacy "grove" template-list scope query value and maps it to
   # "project" before it drives the scope switch or the store filter.
