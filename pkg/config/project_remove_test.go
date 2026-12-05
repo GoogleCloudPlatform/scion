@@ -48,11 +48,11 @@ func TestRemoveProjectConfig_ThroughMigratedSymlink(t *testing.T) {
 
 	// Build the pre-migration layout directly under the legacy root, then
 	// run the real migrator. MigrateLegacyGlobalLayout symlinks each entry
-	// it moves individually; the legacy root itself (grove-configs/) stays a
-	// real directory, so configPath is reached through a per-entry symlink,
-	// not a symlinked root.
+	// it moves individually; the legacy root itself stays a real directory,
+	// so configPath is reached through a per-entry symlink, not a symlinked
+	// root.
 	scionDir := filepath.Join(tmpHome, ".scion")
-	entryDir := filepath.Join(scionDir, "grove-configs", "test__aabbccdd", ".scion")
+	entryDir := filepath.Join(scionDir, legacyProjectConfigsDirName, "test__aabbccdd", ".scion")
 	_ = os.MkdirAll(entryDir, 0755)
 	_ = os.WriteFile(filepath.Join(entryDir, "settings.yaml"), []byte(""), 0644)
 	MigrateLegacyGlobalLayout(scionDir, &fakeReporter{})
@@ -61,7 +61,7 @@ func TestRemoveProjectConfig_ThroughMigratedSymlink(t *testing.T) {
 	if _, err := os.Stat(realDir); err != nil {
 		t.Fatalf("migration did not create the canonical dir: %v", err)
 	}
-	entryLink := filepath.Join(scionDir, "grove-configs", "test__aabbccdd")
+	entryLink := filepath.Join(scionDir, legacyProjectConfigsDirName, "test__aabbccdd")
 	if info, err := os.Lstat(entryLink); err != nil || info.Mode()&os.ModeSymlink == 0 {
 		t.Fatalf("expected %s to be a symlink after migration, got %v, err %v", entryLink, info, err)
 	}

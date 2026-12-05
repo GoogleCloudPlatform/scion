@@ -188,6 +188,7 @@ func newOwnRTFixtureWith(t *testing.T, opts ownRTOptions) *ownRTFixture {
 	if err := os.WriteFile(filepath.Join(projectDir, "settings.yaml"), []byte(settings), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	writeMinimalAgentConfig(t, projectDir, ownRTAgent, "default")
 	agentHome := config.GetAgentHomePath(projectDir, ownRTAgent)
 	if err := os.MkdirAll(agentHome, 0o755); err != nil {
 		t.Fatal(err)
@@ -632,6 +633,7 @@ func TestDeleteAgent_DockerOwnRuntime_ContainerIDUnchanged(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(projectDir, "settings.yaml"), []byte(settings), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	writeMinimalAgentConfig(t, projectDir, ownRTAgent, "default")
 	agentHome := config.GetAgentHomePath(projectDir, ownRTAgent)
 	if err := os.MkdirAll(agentHome, 0o755); err != nil {
 		t.Fatal(err)

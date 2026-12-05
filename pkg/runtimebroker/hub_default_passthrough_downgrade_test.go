@@ -501,6 +501,7 @@ func newTestServerForSavedProfileRemap(t *testing.T, agentName, remapRuntimeName
 
 	// agentName's own (provisioned) profile is "local" — different from
 	// the project's active profile ("other").
+	writeMinimalAgentConfig(t, dotScion, agentName, "default")
 	agentHome := config.GetAgentHomePath(dotScion, agentName)
 	if err := os.MkdirAll(agentHome, 0755); err != nil {
 		t.Fatal(err)
