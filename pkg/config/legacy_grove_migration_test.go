@@ -898,23 +898,19 @@ func TestMigrateLegacyYAMLKeys_GitTrackedHint(t *testing.T) {
 	}
 }
 
-// TestReadProjectMarker_MigratesLegacyKeysOnDisk covers the ReadProjectMarker
-// hook point directly (not just the algorithm underneath it): a writable
-// legacy marker file is migrated on disk and the returned fields are
-// correct. Kills a mutation that drops the migrateLegacyMarkerFile call.
-func TestReadProjectMarker_MigratesLegacyKeysOnDisk(t *testing.T) {
+// TestMigrateLegacyMarkerFile_MigratesLegacyKeysOnDisk covers
+// migrateLegacyMarkerFile directly: a writable legacy marker file is migrated
+// on disk and the returned overrides are correct.
+func TestMigrateLegacyMarkerFile_MigratesLegacyKeysOnDisk(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, ".scion")
 	if err := os.WriteFile(path, []byte("grove-id: abc-123\ngrove-name: My Project\ngrove-slug: my-project\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 
-	marker, err := ReadProjectMarker(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if marker.ProjectID != "abc-123" || marker.ProjectName != "My Project" || marker.ProjectSlug != "my-project" {
-		t.Errorf("marker = %+v, want ProjectID=abc-123 ProjectName=\"My Project\" ProjectSlug=my-project", marker)
+	overrides := migrateLegacyMarkerFile(path)
+	if overrides["project-id"] != "abc-123" || overrides["project-name"] != "My Project" || overrides["project-slug"] != "my-project" {
+		t.Errorf("overrides = %+v, want project-id=abc-123 project-name=\"My Project\" project-slug=my-project", overrides)
 	}
 
 	data, err := os.ReadFile(path)
@@ -929,12 +925,10 @@ func TestReadProjectMarker_MigratesLegacyKeysOnDisk(t *testing.T) {
 	}
 }
 
-// TestReadProjectMarker_UnwritableUsesOverride covers the fallback half of
-// the same hook point: when the file cannot be rewritten, ReadProjectMarker
-// still returns the right fields (from the migrator's override), reports
-// Skipped, and leaves the file untouched. Kills a mutation that drops the
-// override merge in ReadProjectMarker.
-func TestReadProjectMarker_UnwritableUsesOverride(t *testing.T) {
+// TestMigrateLegacyMarkerFile_UnwritableUsesOverride covers the fallback half of
+// migrateLegacyMarkerFile: when the file cannot be rewritten, it still returns
+// the override fields, reports Skipped, and leaves the file untouched.
+func TestMigrateLegacyMarkerFile_UnwritableUsesOverride(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, ".scion")
 	content := "grove-id: abc-123\ngrove-name: My Project\ngrove-slug: my-project\n"
@@ -951,12 +945,9 @@ func TestReadProjectMarker_UnwritableUsesOverride(t *testing.T) {
 	t.Cleanup(func() { SetProjectMigrationReporter(orig) })
 	SetProjectMigrationReporter(fake)
 
-	marker, err := ReadProjectMarker(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if marker.ProjectID != "abc-123" || marker.ProjectName != "My Project" || marker.ProjectSlug != "my-project" {
-		t.Errorf("marker = %+v, want fields recovered from the override", marker)
+	overrides := migrateLegacyMarkerFile(path)
+	if overrides["project-id"] != "abc-123" || overrides["project-name"] != "My Project" || overrides["project-slug"] != "my-project" {
+		t.Errorf("overrides = %+v, want fields recovered from the override", overrides)
 	}
 	if fake.skipped == 0 {
 		t.Error("expected at least one Skipped report")
@@ -3024,35 +3015,31 @@ func TestDiscoverProjects_FindsProjectMigratedFromGroves(t *testing.T) {
 	// scion content is a marker *file* (not a directory) pointing at itself,
 	// as split-storage git projects use once externalized.
 	slug := "myslug"
-	marker := &ProjectMarker{
-		ProjectID:   "11111111-2222-3333-4444-555555555555",
-		ProjectName: slug,
-		ProjectSlug: slug,
-	}
-	markerPath := filepath.Join(home, ".scion", "groves", slug, DotScion)
-	if err := os.MkdirAll(filepath.Dir(markerPath), 0755); err != nil {
+	const projectID = "11111111-2222-3333-4444-555555555555"
+	scionDir := filepath.Join(home, ".scion", "groves", slug, DotScion)
+	if err := os.MkdirAll(scionDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteProjectMarker(markerPath, marker); err != nil {
+	if err := WriteProjectID(scionDir, projectID); err != nil {
 		t.Fatal(err)
 	}
 
 	MigrateLegacyGlobalLayout(filepath.Join(home, ".scion"), NewSlogReporter())
 
-	wantWorkspace := filepath.Join(home, ".scion", "projects", slug)
-	got, err := ReadProjectMarker(filepath.Join(wantWorkspace, DotScion))
+	newScionDir := filepath.Join(home, ".scion", "projects", slug, DotScion)
+	gotID, err := ReadProjectID(newScionDir)
 	if err != nil {
-		t.Fatalf("ReadProjectMarker(%q) after migration: %v", filepath.Join(wantWorkspace, DotScion), err)
+		t.Fatalf("ReadProjectID(%q) after migration: %v", newScionDir, err)
 	}
-	if got.ProjectID != marker.ProjectID {
-		t.Errorf("ProjectID = %q, want %q", got.ProjectID, marker.ProjectID)
+	if gotID != projectID {
+		t.Errorf("ProjectID = %q, want %q", gotID, projectID)
 	}
 
 	// The old path still resolves too, through the symlink left behind:
 	// agents and tools holding the old path keep working.
-	oldMarkerPath := filepath.Join(home, ".scion", "groves", slug, DotScion)
-	if _, err := ReadProjectMarker(oldMarkerPath); err != nil {
-		t.Errorf("marker no longer resolves through the legacy path: %v", err)
+	oldScionDir := filepath.Join(home, ".scion", "groves", slug, DotScion)
+	if _, err := ReadProjectID(oldScionDir); err != nil {
+		t.Errorf("project-id no longer resolves through the legacy path: %v", err)
 	}
 }
 

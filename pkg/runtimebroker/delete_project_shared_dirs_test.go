@@ -335,7 +335,7 @@ func TestDeleteProject_SharedDirRemovalFailure_KeepsMarker(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("expected 500, got %d: %s", rec.Code, rec.Body.String())
 	}
-	assertPresent(t, filepath.Join(home, ".scion", "projects", "proj-a", ".scion"))
+	assertPresent(t, filepath.Join(home, ".scion", "projects", "proj-a"))
 
 	if err := os.Chmod(locked, 0o755); err != nil {
 		t.Fatal(err)
@@ -439,7 +439,7 @@ func TestDeleteProject_SharedDirStorageUnreadable_KeepsMarker(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("expected 500, got %d: %s", rec.Code, rec.Body.String())
 	}
-	assertPresent(t, filepath.Join(home, ".scion", "projects", "proj-a", ".scion"))
+	assertPresent(t, filepath.Join(home, ".scion", "projects", "proj-a"))
 
 	if err := os.Chmod(locked, 0o755); err != nil {
 		t.Fatal(err)

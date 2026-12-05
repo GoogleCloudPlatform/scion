@@ -42,7 +42,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
-	"gopkg.in/yaml.v3"
 
 	"github.com/google/uuid"
 )
@@ -2706,61 +2705,31 @@ func globalDirProjectConflict(projectPath, projectID string, hubGlobal bool) str
 		"or with the project's own directory (--path)", projectPath, projectID)
 }
 
-// canRewriteProjectMarker reports whether the stale-marker branch may rewrite
-// the .scion marker under projectPath for projectID. Any project directory
-// other than the global directory may be rewritten. The global marker may
-// only be rewritten for the global project: the one the hub marks as global,
-// or the id the global settings record.
-func canRewriteProjectMarker(projectPath, projectID string, hubGlobal bool) bool {
-	if !config.IsGlobalProjectDir(projectPath) {
-		return true
-	}
-	if hubGlobal {
-		return true
-	}
-	globalDir, err := config.GetGlobalDir()
-	if err != nil {
-		return false
-	}
-	id := globalSettingsProjectID(globalDir)
-	return id != "" && id == projectID
-}
+// globalProjectIDFile is the broker-private file inside ~/.scion that records
+// the global project's hub ID when global settings do not record one.
+const globalProjectIDFile = "global-project-id"
 
 // isGlobalDirProjectID reports whether projectID is the hub id this broker
 // has recorded for its global project. The global settings decide when they
-// record an id; a global .scion marker that disagrees with them is ignored.
-// Without a settings id, the marker's project-id is used.
+// record an id; a global-project-id record that disagrees with them is ignored.
+// Without a settings id, the global-project-id record is used.
 func isGlobalDirProjectID(globalDir, projectID string) bool {
 	if id := globalSettingsProjectID(globalDir); id != "" {
 		return id == projectID
 	}
-	// The global marker may carry an empty slug (see
-	// writeGlobalDirIDRecord), which ReadProjectMarker rejects, so only its
-	// project-id is read here.
-	markerPath := filepath.Join(globalDir, config.DotScion)
-	if !config.IsProjectMarkerFile(markerPath) {
-		return false
-	}
-	data, err := os.ReadFile(markerPath)
+	recordPath := filepath.Join(globalDir, globalProjectIDFile)
+	data, err := os.ReadFile(recordPath)
 	if err != nil {
 		return false
 	}
-	var marker config.ProjectMarker
-	return yaml.Unmarshal(data, &marker) == nil && marker.ProjectID != "" && marker.ProjectID == projectID
+	id := strings.TrimSpace(string(data))
+	return id != "" && id == projectID
 }
 
 // writeGlobalDirIDRecord records projectID, the global project's hub id, in
-// the global directory's .scion file at markerPath. The record is
-// deliberately written without a project slug: the global project's dispatch
-// carries none, and config.WriteProjectMarker refuses an empty slug. Such a
-// record is not a readable project marker (config.ReadProjectMarker rejects
-// it); only isGlobalDirProjectID reads it, for its project-id.
-func writeGlobalDirIDRecord(markerPath, projectID string) error {
-	data, err := yaml.Marshal(&config.ProjectMarker{ProjectID: projectID})
-	if err != nil {
-		return fmt.Errorf("failed to marshal the global project id record: %w", err)
-	}
-	return os.WriteFile(markerPath, data, 0644)
+// the broker-private global-project-id file at recordPath (inside ~/.scion).
+func writeGlobalDirIDRecord(recordPath, projectID string) error {
+	return os.WriteFile(recordPath, []byte(projectID+"\n"), 0644)
 }
 
 // globalSettingsProjectID returns the hub project id recorded in the global
@@ -2921,45 +2890,8 @@ func (s *Server) recordHubProjectFiles(ctx context.Context, in startContextInput
 
 	scionPath := filepath.Join(in.ProjectPath, config.DotScion)
 
-	if config.IsProjectMarkerFile(scionPath) {
-		// .scion is a marker file — project-id is already recorded.
-		if marker, err := config.ReadProjectMarker(scionPath); err == nil && marker.ProjectID != "" {
-			// Detect stale marker: hub's project ID differs and the old
-			// external config dir was cleaned up (project was deleted and
-			// recreated with the same name — miller79/scion#28).
-			// The global marker is only rewritten for the global project
-			// itself (see globalDirProjectConflict above).
-			if in.ProjectID != "" && marker.ProjectID != in.ProjectID && canRewriteProjectMarker(in.ProjectPath, in.ProjectID, in.HubGlobalProject) {
-				extPath, _ := marker.ExternalProjectPath()
-				if isStaleExternalDir(extPath) {
-					slug := marker.ProjectSlug
-					if in.ProjectSlug != "" {
-						slug = in.ProjectSlug
-					}
-					updated := &config.ProjectMarker{
-						ProjectID:   in.ProjectID,
-						ProjectName: slug,
-						ProjectSlug: slug,
-					}
-					if wErr := config.WriteProjectMarker(scionPath, updated); wErr != nil {
-						s.agentLifecycleLog.Warn("Failed to update stale .scion marker",
-							"agent_id", in.AgentID, "old_id", marker.ProjectID, "new_id", in.ProjectID, "error", wErr)
-					} else {
-						s.agentLifecycleLog.Info("Updated stale .scion marker with current project ID",
-							"agent_id", in.AgentID, "old_id", marker.ProjectID, "new_id", in.ProjectID, "path", scionPath)
-						marker = updated
-					}
-				}
-			}
-			// Ensure external split storage directories exist.
-			ensureMarkerExternalDirs(marker)
-			if s.config.Debug {
-				s.agentLifecycleLog.Debug("Hub-managed project has marker with split storage",
-					"agent_id", in.AgentID, "slug", in.ProjectSlug, "project_id", marker.ProjectID, "path", scionPath)
-			}
-		}
-	} else if info, statErr := os.Stat(scionPath); statErr == nil && info.IsDir() {
-		// .scion is a directory (git project) — use file-based project-id
+	if info, statErr := os.Stat(scionPath); statErr == nil && info.IsDir() {
+		// .scion is a directory — use file-based project-id
 		if in.ProjectID != "" {
 			existingID, readErr := config.ReadProjectID(scionPath)
 			shouldWrite := readErr != nil || existingID == ""
@@ -2995,14 +2927,13 @@ func (s *Server) recordHubProjectFiles(ctx context.Context, in startContextInput
 			}
 		}
 	} else if in.ProjectID != "" {
-		// .scion doesn't exist — create project dir and write a marker file.
-		// A marker needs a slug: ReadProjectMarker rejects one without, and
-		// its external dir would be named "__<id>". Without a slug nothing
-		// is written, except for the global directory, whose marker records
-		// the global project's id with an empty slug (see
-		// isGlobalDirProjectID); it still gets no external dir.
+		// .scion directory does not exist. Never write a .scion regular-file
+		// marker into the workspace. For the global directory, record the hub
+		// project ID in ~/.scion/global-project-id. For a hub-managed project
+		// with a slug, record it in broker-private ~/.scion/broker-workspaces/<slug>
+		// and ensure ~/.scion/project-configs/<slug>__<id8>/.scion[/agents] exist.
 		if in.ProjectSlug == "" && !config.IsGlobalProjectDir(in.ProjectPath) {
-			s.agentLifecycleLog.Info("Hub-managed project dispatch has no project slug; not writing a .scion marker",
+			s.agentLifecycleLog.Info("Hub-managed project dispatch has no project slug; not initializing split storage",
 				"agent_id", in.AgentID, "project_id", in.ProjectID, "path", in.ProjectPath)
 			return
 		}
@@ -3012,45 +2943,59 @@ func (s *Server) recordHubProjectFiles(ctx context.Context, in startContextInput
 		} else if in.ProjectSlug == "" && config.IsGlobalProjectDir(in.ProjectPath) {
 			// The global project's dispatch carries no slug (see
 			// splitHubGlobalSlug); globalDirProjectConflict has already
-			// refused any other project at this path. Only the id is
-			// recorded, for isGlobalDirProjectID.
-			if wErr := writeGlobalDirIDRecord(scionPath, in.ProjectID); wErr != nil {
-				s.agentLifecycleLog.Warn("Failed to record the global project id",
-					"agent_id", in.AgentID, "project_id", in.ProjectID, "error", wErr)
-			}
-		} else if in.ProjectSlug == "" {
-			// A marker needs a slug (config.WriteProjectMarker refuses an
-			// empty one), so none is written for a dispatch that names
-			// only the project ID.
-			s.agentLifecycleLog.Warn("Not writing .scion marker for hub-managed project: the dispatch names no project slug",
-				"agent_id", in.AgentID, "project_id", in.ProjectID, "path", in.ProjectPath)
-		} else {
-			marker := &config.ProjectMarker{
-				ProjectID:   in.ProjectID,
-				ProjectName: in.ProjectSlug,
-				ProjectSlug: in.ProjectSlug,
-			}
-			if wErr := config.WriteProjectMarker(scionPath, marker); wErr != nil {
-				s.agentLifecycleLog.Warn("Failed to write .scion marker for hub-managed project",
-					"agent_id", in.AgentID, "project_id", in.ProjectID, "error", wErr)
-			} else {
-				ensureMarkerExternalDirs(marker)
-				if s.config.Debug {
-					s.agentLifecycleLog.Debug("Initialized hub-managed project with split storage",
-						"agent_id", in.AgentID, "slug", in.ProjectSlug, "project_id", in.ProjectID, "path", scionPath)
+			// refused any other project at this path. Only write the
+			// broker-private global-project-id record when no record exists yet
+			// or the dispatch is explicitly authorized for the global project
+			// (never overwrite with the sentinel "global").
+			recordPath := filepath.Join(in.ProjectPath, globalProjectIDFile)
+			_, statErr := os.Stat(recordPath)
+			shouldWrite := os.IsNotExist(statErr)
+			if !shouldWrite && !config.IsGlobalProjectSlug(in.ProjectID) {
+				if in.HubGlobalProject || globalSettingsProjectID(in.ProjectPath) == in.ProjectID {
+					shouldWrite = true
 				}
+			}
+			if shouldWrite && !config.IsGlobalProjectSlug(in.ProjectID) {
+				if wErr := writeGlobalDirIDRecord(recordPath, in.ProjectID); wErr != nil {
+					s.agentLifecycleLog.Warn("Failed to record the global project id",
+						"agent_id", in.AgentID, "project_id", in.ProjectID, "error", wErr)
+				}
+			}
+		} else if in.ProjectSlug != "" {
+			if isHubManagedProjectPath(in.ProjectPath) && in.WorkspaceStoragePath == "" {
+				if recordPath, rErr := config.BrokerWorkspaceRecordPath(in.ProjectSlug); rErr == nil {
+					existingID, readErr := config.ReadWorkspaceRecord(recordPath)
+					existingID = strings.TrimSpace(existingID)
+					shouldWrite := readErr != nil || existingID == ""
+					if !shouldWrite && existingID != in.ProjectID {
+						oldExt, _ := (config.ProjectMarker{ProjectID: existingID, ProjectSlug: in.ProjectSlug}).ExternalProjectPath()
+						shouldWrite = isStaleExternalDir(oldExt)
+					}
+					if shouldWrite {
+						if wErr := config.WriteWorkspaceRecord(recordPath, in.ProjectID); wErr != nil {
+							s.agentLifecycleLog.Warn("Failed to write broker workspace record for hub-managed project",
+								append([]any{"agent_id", in.AgentID, "project_id", in.ProjectID}, identityErrorAttrs(wErr)...)...)
+						}
+					}
+				}
+			}
+			ensureProjectExternalDirs(in.ProjectSlug, in.ProjectID)
+			if s.config.Debug {
+				s.agentLifecycleLog.Debug("Initialized hub-managed project with broker-private split storage",
+					"agent_id", in.AgentID, "slug", in.ProjectSlug, "project_id", in.ProjectID, "path", in.ProjectPath)
 			}
 		}
 	}
 }
 
-// ensureMarkerExternalDirs creates the external split storage directories
-// (<project-configs>/<slug>__<id>/.scion and its agents dir) of a marker. A
-// marker without a slug gets none: "__<id>" names no project.
-func ensureMarkerExternalDirs(marker *config.ProjectMarker) {
-	if marker.ProjectSlug == "" {
+// ensureProjectExternalDirs creates the external split storage directories
+// (<project-configs>/<slug>__<id>/.scion and its agents dir). A project
+// without a slug gets none: "__<id>" names no project.
+func ensureProjectExternalDirs(slug, projectID string) {
+	if slug == "" || projectID == "" {
 		return
 	}
+	marker := config.ProjectMarker{ProjectID: projectID, ProjectSlug: slug}
 	if extPath, err := marker.ExternalProjectPath(); err == nil && extPath != "" {
 		_ = os.MkdirAll(extPath, 0755)
 		_ = os.MkdirAll(filepath.Join(extPath, "agents"), 0755)

@@ -127,11 +127,10 @@ func TestWritesOnReadDisabled_MarkerMigration(t *testing.T) {
 				writesonread.Set()
 			}
 
-			marker, err := ReadProjectMarker(path)
-			require.NoError(t, err)
+			overrides := migrateLegacyMarkerFile(path)
 
-			assert.Equal(t, "abc-123", marker.ProjectID)
-			assert.Equal(t, "my-project", marker.ProjectSlug)
+			assert.Equal(t, "abc-123", overrides["project-id"])
+			assert.Equal(t, "my-project", overrides["project-slug"])
 			if !disabled {
 				assert.NotEqual(t, before, treeSnapshot(t, dir), "control: without the switch the marker is migrated on disk")
 				return

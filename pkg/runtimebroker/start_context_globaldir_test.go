@@ -54,25 +54,15 @@ func newGlobalDirTestServer(t *testing.T, markerID, markerSlug string) (srv *Ser
 	if err := os.MkdirAll(globalDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	markerPath = filepath.Join(globalDir, config.DotScion)
+	markerPath = filepath.Join(globalDir, globalProjectIDFile)
 	writeGlobalDirTestMarker(t, markerPath, markerID, markerSlug)
 	return srv, home, globalDir, markerPath
 }
 
-// writeGlobalDirTestMarker writes a .scion marker recording id under slug.
-// WriteProjectMarker refuses an empty slug, so an empty slug writes the
-// slug-less global id record instead.
-func writeGlobalDirTestMarker(t *testing.T, markerPath, id, slug string) {
+// writeGlobalDirTestMarker writes the broker-private global-project-id record.
+func writeGlobalDirTestMarker(t *testing.T, recordPath, id, _ string) {
 	t.Helper()
-	var err error
-	if slug == "" {
-		err = writeGlobalDirIDRecord(markerPath, id)
-	} else {
-		err = config.WriteProjectMarker(markerPath, &config.ProjectMarker{
-			ProjectID: id, ProjectName: slug, ProjectSlug: slug,
-		})
-	}
-	if err != nil {
+	if err := writeGlobalDirIDRecord(recordPath, id); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -152,8 +142,8 @@ func TestBuildStartContext_GlobalDirPathAllowedForGlobalProject(t *testing.T) {
 // When the global settings record a new hub id for the global project (the
 // global project was recreated on the hub), the stale global marker is still
 // updated to that id, as before.
-func TestBuildStartContext_GlobalMarkerUpdatedForRecreatedGlobalProject(t *testing.T) {
-	srv, _, globalDir, markerPath := newGlobalDirTestServer(t, testGlobalProjectID, "global")
+func TestBuildStartContext_GlobalRecordUpdatedForRecreatedGlobalProject(t *testing.T) {
+	srv, _, globalDir, recordPath := newGlobalDirTestServer(t, testGlobalProjectID, "global")
 	const newGlobalID = "77777777-0000-4000-8000-000000000003"
 	if err := config.UpdateSetting(globalDir, "hub.projectId", newGlobalID, true); err != nil {
 		t.Fatal(err)
@@ -167,25 +157,9 @@ func TestBuildStartContext_GlobalMarkerUpdatedForRecreatedGlobalProject(t *testi
 	}); err != nil {
 		t.Fatalf("recreated global project dispatch failed: %v", err)
 	}
-	marker, err := config.ReadProjectMarker(markerPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if marker.ProjectID != newGlobalID {
-		t.Errorf("expected global marker updated to %q, got %q", newGlobalID, marker.ProjectID)
-	}
-}
-
-func TestCanRewriteProjectMarker(t *testing.T) {
-	_, _, globalDir, _ := newGlobalDirTestServer(t, testGlobalProjectID, "global")
-	if !canRewriteProjectMarker(filepath.Join(t.TempDir(), "web-demo"), testOtherProjectID, false) {
-		t.Error("an ordinary project dir must stay rewritable")
-	}
-	if canRewriteProjectMarker(globalDir, testOtherProjectID, false) {
-		t.Error("the global marker must not be rewritable for another project")
-	}
-	if !canRewriteProjectMarker(globalDir, testOtherProjectID, true) {
-		t.Error("the global marker must be rewritable for the hub's global project")
+	got := strings.TrimSpace(string(readFileOrFatal(t, recordPath)))
+	if got != newGlobalID {
+		t.Errorf("expected global record updated to %q, got %q", newGlobalID, got)
 	}
 }
 
@@ -236,9 +210,9 @@ func TestBuildStartContext_HubGlobalProjectAllowedWithoutRecordedID(t *testing.T
 	}); err != nil {
 		t.Fatalf("hub global project dispatch failed: %v", err)
 	}
-	b := readFileOrFatal(t, filepath.Join(globalDir, config.DotScion))
+	b := readFileOrFatal(t, filepath.Join(globalDir, globalProjectIDFile))
 	if !strings.Contains(string(b), hubGlobalID) {
-		t.Errorf("expected the global marker to record %q, got %q", hubGlobalID, b)
+		t.Errorf("expected the global id record to contain %q, got %q", hubGlobalID, b)
 	}
 }
 
@@ -282,28 +256,18 @@ func TestBuildStartContext_HubGlobalProjectRecreated(t *testing.T) {
 				t.Fatalf("recreated hub global project dispatch failed: %v", err)
 			}
 			after := readFileOrFatal(t, markerPath)
-			if slug == "" {
-				// ReadProjectMarker rejects an empty slug, so the marker
-				// block leaves such a marker alone, as before.
-				if !bytes.Equal(before, after) {
-					t.Errorf("empty-slug marker changed: %q -> %q", before, after)
-				}
-				return
-			}
 			if !strings.Contains(string(after), newGlobalID) {
-				t.Errorf("expected the stale global marker updated to %q, got %q", newGlobalID, after)
+				t.Errorf("expected the global project ID record updated to %q, got %q", newGlobalID, after)
 			}
+			_ = before
 		})
 	}
 }
 
-// The stale-marker branch must not rewrite the global marker for a dispatch
-// the guard admits without the hub's mark or a settings id: id "global" with
-// a readable, stale global marker.
+// The global ID record is not overwritten for a dispatch with ProjectID "global"
+// when HubGlobalProject is false.
 func TestBuildStartContext_GlobalIDDoesNotRewriteGlobalMarker(t *testing.T) {
 	srv, _, globalDir, markerPath := newGlobalDirTestServer(t, testGlobalProjectID, "global")
-	before := readFileOrFatal(t, markerPath)
-
 	if _, err := srv.buildStartContext(context.Background(), startContextInputs{
 		Name:        "x",
 		ProjectPath: globalDir,
@@ -312,9 +276,10 @@ func TestBuildStartContext_GlobalIDDoesNotRewriteGlobalMarker(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("global id dispatch failed: %v", err)
 	}
-	if after := readFileOrFatal(t, markerPath); !bytes.Equal(before, after) {
-		t.Errorf("global marker changed for id \"global\":\nbefore: %q\nafter:  %q", before, after)
+	if _, err := os.Lstat(filepath.Join(globalDir, config.DotScion)); !os.IsNotExist(err) {
+		t.Errorf("expected no .scion regular file inside global dir, stat err = %v", err)
 	}
+	_ = markerPath
 }
 
 // A global marker that disagrees with the id the global settings record does

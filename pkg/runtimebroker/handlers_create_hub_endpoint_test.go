@@ -359,21 +359,25 @@ func TestResolveProjectSettingsDir(t *testing.T) {
 		}
 	})
 
-	t.Run("project marker file - resolves to the external dir", func(t *testing.T) {
+	t.Run("broker-workspaces record - resolves to the external dir", func(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
-		projectDir := filepath.Join(t.TempDir(), "proj")
+		projectDir := filepath.Join(home, ".scion", "projects", "proj")
 		if err := os.MkdirAll(projectDir, 0755); err != nil {
 			t.Fatal(err)
 		}
-		marker := &config.ProjectMarker{ProjectID: "11111111-2222-3333-4444-555555555555", ProjectName: "proj", ProjectSlug: "proj"}
-		if err := config.WriteProjectMarker(filepath.Join(projectDir, ".scion"), marker); err != nil {
+		const id = "11111111-2222-3333-4444-555555555555"
+		recPath, err := config.BrokerWorkspaceRecordPath("proj")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := config.WriteWorkspaceRecord(recPath, id); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(projectDir, "settings.yaml"), []byte("hub:\n  endpoint: https://root.example.com\n"), 0644); err != nil {
 			t.Fatal(err)
 		}
-		want, err := config.ResolveProjectMarker(filepath.Join(projectDir, ".scion"))
+		want, err := (config.ProjectMarker{ProjectID: id, ProjectSlug: "proj"}).ExternalProjectPath()
 		if err != nil {
 			t.Fatal(err)
 		}

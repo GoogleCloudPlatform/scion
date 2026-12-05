@@ -82,7 +82,7 @@ func TestInitProject_ExplicitTargetInRepoFromOutsideRepoUsesInRepoLayout(t *test
 	assertInRepoProjectID(t, scionDir, id)
 }
 
-func TestInitProject_ExplicitTargetPlainFromInsideRepoUsesExternalLayout(t *testing.T) {
+func TestInitProject_ExplicitTargetPlainFromInsideRepoUsesDirectoryLayout(t *testing.T) {
 	home, repo := ownershipTestEnvNamed(t, "repo")
 	setupGitRepoDir(t, repo)
 	t.Chdir(repo)
@@ -91,8 +91,9 @@ func TestInitProject_ExplicitTargetPlainFromInsideRepoUsesExternalLayout(t *test
 	if err := InitProject(filepath.Join(target, DotScion), nil, InitProjectOpts{SkipRuntimeCheck: true}); err != nil {
 		t.Fatalf("InitProject: %v", err)
 	}
-	if !IsProjectMarkerFile(filepath.Join(target, DotScion)) {
-		t.Error("expected the external layout (marker file) for a target outside any repository")
+	info, err := os.Stat(filepath.Join(target, DotScion))
+	if err != nil || !info.IsDir() {
+		t.Fatalf("expected a %s directory for a target outside any repository, stat err = %v", DotScion, err)
 	}
 	// The repository the process runs in is not touched.
 	if _, err := os.Lstat(filepath.Join(repo, ".gitignore")); !os.IsNotExist(err) {
@@ -149,52 +150,22 @@ func TestInitProject_ExplicitTargetCommittedScionDirTakesGivenProjectID(t *testi
 	assertInRepoProjectID(t, scionDir, id)
 }
 
-func TestInitProject_ExplicitTargetCommittedMarkerFileKept(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		sameID bool
-	}{
-		{"same project ID", true},
-		{"different project ID", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			home, clone := ownershipTestEnvNamed(t, "clone")
-			setupGitRepoDir(t, clone)
-			markerPath := filepath.Join(clone, DotScion)
-			committedID := api.NewUUID()
-			if err := WriteProjectMarker(markerPath, &ProjectMarker{
-				ProjectID: committedID, ProjectName: "clone", ProjectSlug: "clone",
-			}); err != nil {
-				t.Fatal(err)
-			}
-			gitCommitAll(t, clone)
-			t.Chdir(plainDir(t, home, "elsewhere"))
+func TestInitProject_ExplicitTargetRegularFileRefused(t *testing.T) {
+	home, clone := ownershipTestEnvNamed(t, "clone")
+	setupGitRepoDir(t, clone)
+	filePath := filepath.Join(clone, DotScion)
+	if err := os.WriteFile(filePath, []byte("project-id: legacy\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCommitAll(t, clone)
+	t.Chdir(plainDir(t, home, "elsewhere"))
 
-			id := api.NewUUID()
-			if tc.sameID {
-				id = committedID
-			}
-			if err := InitProject(markerPath, nil, InitProjectOpts{SkipRuntimeCheck: true, ProjectID: id}); err != nil {
-				t.Fatalf("InitProject: %v", err)
-			}
-			if !IsProjectMarkerFile(markerPath) {
-				t.Fatal("expected the committed marker file to stay a marker file")
-			}
-			marker, err := ReadProjectMarker(markerPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if marker.ProjectID != id {
-				t.Errorf("marker project ID = %q, want %q", marker.ProjectID, id)
-			}
-			ext, err := marker.ExternalProjectPath()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if info, err := os.Stat(ext); err != nil || !info.IsDir() {
-				t.Errorf("expected the external project directory %s, stat err = %v", ext, err)
-			}
-		})
+	err := InitProject(filePath, nil, InitProjectOpts{SkipRuntimeCheck: true, ProjectID: api.NewUUID()})
+	if err == nil {
+		t.Fatal("InitProject succeeded on a regular .scion file; want refusal")
+	}
+	if !strings.Contains(err.Error(), "not a directory") {
+		t.Errorf("unexpected error: %v", err)
 	}
 }
 
@@ -224,19 +195,18 @@ func TestInitProject_CurrentDirRepoStillUpdatesGitignore(t *testing.T) {
 // the repository's .gitignore.
 func TestInitProject_ExplicitTargetRelativeAndSubdirectory(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		inRepo  bool   // whether the cwd is the repository (else a plain dir)
-		target  string // relative to the cwd unless abs is set
-		abs     bool   // join target onto the cwd to make it absolute
-		wantDir bool   // in-repo layout (directory) rather than a marker file
+		name   string
+		inRepo bool   // whether the cwd is the repository (else a plain dir)
+		target string // relative to the cwd unless abs is set
+		abs    bool   // join target onto the cwd to make it absolute
 	}{
-		{name: "relative target in a plain directory", target: DotScion, wantDir: false},
-		{name: "relative target in a repository", inRepo: true, target: DotScion, wantDir: true},
-		{name: "relative subdirectory target in a repository", inRepo: true, target: filepath.Join("sub", DotScion), wantDir: true},
-		{name: "absolute subdirectory target in a repository", inRepo: true, target: filepath.Join("sub", DotScion), abs: true, wantDir: true},
-		{name: "relative target with a trailing separator in a repository", inRepo: true, target: DotScion + string(filepath.Separator), wantDir: true},
-		{name: "absolute target with a trailing separator in a repository", inRepo: true, target: DotScion + string(filepath.Separator), abs: true, wantDir: true},
-		{name: "relative target with a trailing separator in a plain directory", target: DotScion + string(filepath.Separator), wantDir: false},
+		{name: "relative target in a plain directory", target: DotScion},
+		{name: "relative target in a repository", inRepo: true, target: DotScion},
+		{name: "relative subdirectory target in a repository", inRepo: true, target: filepath.Join("sub", DotScion)},
+		{name: "absolute subdirectory target in a repository", inRepo: true, target: filepath.Join("sub", DotScion), abs: true},
+		{name: "relative target with a trailing separator in a repository", inRepo: true, target: DotScion + string(filepath.Separator)},
+		{name: "absolute target with a trailing separator in a repository", inRepo: true, target: DotScion + string(filepath.Separator), abs: true},
+		{name: "relative target with a trailing separator in a plain directory", target: DotScion + string(filepath.Separator)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home, repo := ownershipTestEnvNamed(t, "repo")
@@ -260,11 +230,7 @@ func TestInitProject_ExplicitTargetRelativeAndSubdirectory(t *testing.T) {
 				t.Fatalf("InitProject(%q): %v", target, err)
 			}
 			full := filepath.Join(cwd, tc.target)
-			if tc.wantDir {
-				assertInRepoProjectID(t, full, id)
-			} else if !IsProjectMarkerFile(full) {
-				t.Fatalf("expected a marker file at %s", full)
-			}
+			assertInRepoProjectID(t, full, id)
 			if _, err := os.Lstat(filepath.Join(cwd, ".gitignore")); !os.IsNotExist(err) {
 				t.Errorf("expected no .gitignore written for an explicit target, stat err = %v", err)
 			}

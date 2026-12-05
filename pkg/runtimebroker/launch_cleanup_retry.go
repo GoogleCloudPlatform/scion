@@ -102,7 +102,7 @@ func (s *Server) finishRecoveredCleanup(ctx context.Context, path string, jr *jo
 		return
 	}
 	if cleanupErr == nil {
-		removeLaunchMarkerIfMatches(jr.ProjectPath, jr.SharedWorkspace, jr.Slug, jr.LaunchID)
+		removeLaunchMarkerIfMatchesForProject(jr.ProjectPath, jr.ProjectID, jr.SharedWorkspace, jr.Slug, jr.LaunchID)
 		_ = os.Remove(path)
 		return
 	}
@@ -117,7 +117,7 @@ func (s *Server) finishRecoveredCleanup(ctx context.Context, path string, jr *jo
 		s.agentLifecycleLog.Error("Launch recovery: launch clean-up given up; leftover resources are removed by `scion delete`",
 			"agent_id", jr.AgentID, "launch_id", jr.LaunchID, "run_id", jr.RunID, "instance_id", jr.InstanceID,
 			"attempts", attempts, "first_failed_at", first.UTC().Format(time.RFC3339), "error_class", string(class))
-		removeLaunchMarkerIfMatches(jr.ProjectPath, jr.SharedWorkspace, jr.Slug, jr.LaunchID)
+		removeLaunchMarkerIfMatchesForProject(jr.ProjectPath, jr.ProjectID, jr.SharedWorkspace, jr.Slug, jr.LaunchID)
 		_ = os.Remove(path)
 		return
 	}

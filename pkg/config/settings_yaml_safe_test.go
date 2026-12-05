@@ -149,7 +149,6 @@ func TestNoBareSettingsYAMLUnmarshal(t *testing.T) {
 		"init.go:getDefaultSettingsDataForRuntime":                     "embedded default settings",
 		"init.go:writeProjectSettings":                                 "embedded default settings",
 		"no_auth_env_sidecar.go:applyNoAuthEnvSidecar":                 "non-settings sidecar file",
-		"project_marker.go:ReadProjectMarker":                          "non-settings project marker file",
 		"settings_overlay_retain.go:defaultBuiltinCatalog":             "embedded default settings",
 		"settings_path_edit.go:SettingsFileEffective":                  "re-marshaled server block",
 		"settings_v1.go:spliceVersionedSettingEdit":                    "parses into yaml.Node",

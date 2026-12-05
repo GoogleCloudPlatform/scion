@@ -92,17 +92,8 @@ func bootstrapWorkspaceDir(resolvedPath, explicitPath string) string {
 // resolvedPath, or "".
 func workspaceRootFrom(start, resolvedPath string) string {
 	entry, isDir := nearestDotScion(start)
-	switch {
-	case entry == "":
-		return ""
-	case isDir:
-		if sameLocalPath(entry, resolvedPath) {
-			return filepath.Dir(entry)
-		}
-	default:
-		if resolved, err := config.ResolveProjectMarker(entry); err == nil && sameLocalPath(resolved, resolvedPath) {
-			return filepath.Dir(entry)
-		}
+	if entry != "" && isDir && sameLocalPath(entry, resolvedPath) {
+		return filepath.Dir(entry)
 	}
 	return ""
 }

@@ -1630,15 +1630,11 @@ func resolveHubProjectSharedDirPath(project *store.Project, dirName string) (str
 	return expected, nil
 }
 
-// workspaceRecordsProjectIdentity reports whether the .scion entry at
-// scionPath records a project identity: either it is a marker file, or it is
-// a directory holding a project-id. Only a project-id that does not exist
-// counts as no identity; an empty project-id or any other error reading it is
-// returned as an error.
+// workspaceRecordsProjectIdentity reports whether the .scion directory at
+// scionPath records a project identity (a project-id file). Only a missing
+// .scion directory or missing project-id file counts as no identity; an empty
+// project-id or any other error reading it is returned as an error.
 func workspaceRecordsProjectIdentity(scionPath string) (bool, error) {
-	if config.IsProjectMarkerFile(scionPath) {
-		return true, nil
-	}
 	id, err := config.ReadProjectID(scionPath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {

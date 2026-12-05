@@ -157,14 +157,16 @@ func TestRecordHubProjectFiles_HubManagedUnchanged(t *testing.T) {
 		Operation:   opCreate,
 	})
 
-	marker, err := config.ReadProjectMarker(filepath.Join(projectPath, config.DotScion))
-	if err != nil {
-		t.Fatalf("hub-managed marker not readable: %v", err)
+	// No .scion regular file is written in the workspace; instead the
+	// broker-private workspace record and external project-configs dir are created.
+	if _, err := os.Lstat(filepath.Join(projectPath, config.DotScion)); !os.IsNotExist(err) {
+		t.Errorf("expected no .scion entry in workspace, stat err = %v", err)
 	}
-	if marker.ProjectID != hubFilesProjectID || marker.ProjectSlug != "proj" {
-		t.Errorf("unexpected marker %+v", marker)
+	gotID, ok := config.BrokerWorkspaceProjectID(projectPath)
+	if !ok || gotID != hubFilesProjectID {
+		t.Errorf("BrokerWorkspaceProjectID(%q) = %q, %v; want %q, true", projectPath, gotID, ok, hubFilesProjectID)
 	}
-	want := "proj__" + marker.ShortUUID()
+	want := "proj__" + (config.ProjectMarker{ProjectID: hubFilesProjectID}).ShortUUID()
 	if info, err := os.Stat(filepath.Join(home, config.GlobalDir, config.ProjectConfigsDir, want, config.DotScion, "agents")); err != nil || !info.IsDir() {
 		t.Errorf("expected %s/.scion/agents (stat err %v)", want, err)
 	}
@@ -211,8 +213,11 @@ func TestRecordHubProjectFiles_GlobalEmptySlugMarkerNoExternalDir(t *testing.T) 
 		Operation:        opCreate,
 	})
 
-	if !config.IsProjectMarkerFile(filepath.Join(globalDir, config.DotScion)) {
-		t.Error("expected the global marker to be written")
+	if _, err := os.Lstat(filepath.Join(globalDir, config.DotScion)); !os.IsNotExist(err) {
+		t.Errorf("expected no .scion regular file inside global dir, stat err = %v", err)
+	}
+	if !isGlobalDirProjectID(globalDir, hubFilesProjectID) {
+		t.Error("expected the global project ID record to be written")
 	}
 	if got := projectConfigEntries(t, home); len(got) != 0 {
 		t.Errorf("empty-slug global marker created project-configs entries %v", got)

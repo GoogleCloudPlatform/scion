@@ -64,7 +64,7 @@ func (s *Server) keepRecoveredReport(path string, jr *journalRecord, t journalTe
 			"agent_id", jr.AgentID, "launch_id", jr.LaunchID, "run_id", jr.RunID, "instance_id", jr.InstanceID,
 			"attempts", attempts, "first_failed_at", first.UTC().Format(time.RFC3339))
 		if jr.ProjectPath != "" {
-			removeLaunchMarkerIfMatches(jr.ProjectPath, jr.SharedWorkspace, jr.Slug, jr.LaunchID)
+			removeLaunchMarkerIfMatchesForProject(jr.ProjectPath, jr.ProjectID, jr.SharedWorkspace, jr.Slug, jr.LaunchID)
 		}
 		_ = os.Remove(path)
 		return

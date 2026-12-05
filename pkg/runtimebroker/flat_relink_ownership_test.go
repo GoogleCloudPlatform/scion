@@ -145,13 +145,13 @@ server:
 		if err := config.WriteProjectID(h.dotScion, relinkOldID); err != nil {
 			t.Fatal(err)
 		}
-		h.previousProjectIDs = []string{relinkOldID}
 	} else {
 		if err := os.MkdirAll(h.root, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		writeRelinkMarker(t, h.dotScion, relinkOldID, "proj")
 	}
+	h.previousProjectIDs = []string{relinkOldID}
 
 	oldRoot, ok := config.ConfinedProjectConfigRoot("proj", relinkOldID)
 	newRoot, ok2 := config.ConfinedProjectConfigRoot("proj", relinkNewID)

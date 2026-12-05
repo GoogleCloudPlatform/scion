@@ -47,21 +47,15 @@ func notBusy() (bool, error) { return false, nil }
 // with the given identity (project-id file or marker) and a populated
 // project config directory for it. It returns the workspace path and that
 // project config directory.
-func seedBrokerWorkspace(t *testing.T, id string, markerForm bool) (string, string) {
+func seedBrokerWorkspace(t *testing.T, id string, _ bool) (string, string) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	workspace := filepath.Join(home, config.GlobalDir, "projects", brokerTestSlug)
 	require.NoError(t, os.MkdirAll(workspace, 0755))
 	scionPath := filepath.Join(workspace, config.DotScion)
-	if markerForm {
-		require.NoError(t, config.WriteProjectMarker(scionPath, &config.ProjectMarker{
-			ProjectID: id, ProjectName: brokerTestSlug, ProjectSlug: brokerTestSlug,
-		}))
-	} else {
-		require.NoError(t, os.MkdirAll(scionPath, 0755))
-		require.NoError(t, config.WriteProjectID(scionPath, id))
-	}
+	require.NoError(t, os.MkdirAll(scionPath, 0755))
+	require.NoError(t, config.WriteProjectID(scionPath, id))
 	root, ok := config.ConfinedProjectConfigRoot(brokerTestSlug, id)
 	require.True(t, ok)
 	require.NoError(t, os.MkdirAll(filepath.Join(root, config.DotScion, "agents", "a1"), 0755))
@@ -81,24 +75,13 @@ func writeBrokerRecord(t *testing.T, content string) {
 func brokerConfigRoot(t *testing.T, workspace string) string {
 	t.Helper()
 	scionPath := filepath.Join(workspace, config.DotScion)
-	var ext string
-	var err error
-	if config.IsProjectMarkerFile(scionPath) {
-		ext, err = config.ResolveProjectMarker(scionPath)
-	} else {
-		ext, err = config.GetGitProjectExternalConfigDir(scionPath)
-	}
+	ext, err := config.GetGitProjectExternalConfigDir(scionPath)
 	require.NoError(t, err)
 	return filepath.Dir(ext)
 }
 
 func identityForms(t *testing.T, fn func(t *testing.T, markerForm bool)) {
-	for _, tc := range []struct {
-		name       string
-		markerForm bool
-	}{{"project-id file", false}, {"marker file", true}} {
-		t.Run(tc.name, func(t *testing.T) { fn(t, tc.markerForm) })
-	}
+	t.Run("project-id file", func(t *testing.T) { fn(t, false) })
 }
 
 func TestRecordHubProjectIdentity_BrokerCopyUsesHubIDDir(t *testing.T) {
@@ -351,7 +334,7 @@ func TestCreateAgent_ExistingWorkspaceIsNotBootstrapped(t *testing.T) {
 	srv := newTestServer(t)
 	workspace, previous := seedBrokerWorkspace(t, brokerTestLocalID, true)
 	scionPath := filepath.Join(workspace, config.DotScion)
-	before, err := os.ReadFile(scionPath)
+	before, err := config.ReadProjectID(scionPath)
 	require.NoError(t, err)
 
 	downloaded := false
@@ -363,7 +346,7 @@ func TestCreateAgent_ExistingWorkspaceIsNotBootstrapped(t *testing.T) {
 
 	assert.False(t, downloaded, "an existing project workspace is not downloaded into")
 	assert.NoFileExists(t, filepath.Join(workspace, "downloaded.txt"))
-	after, err := os.ReadFile(scionPath)
+	after, err := config.ReadProjectID(scionPath)
 	require.NoError(t, err)
 	assert.Equal(t, string(before), string(after), "the workspace marker is not rewritten")
 	assert.Equal(t, previous, brokerConfigRoot(t, workspace))

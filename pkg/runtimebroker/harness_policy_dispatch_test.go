@@ -560,11 +560,19 @@ func TestCreateAgentGate_EvaluatesResolvedProjectDir(t *testing.T) {
 	t.Run("split storage resolves to the external config dir", func(t *testing.T) {
 		srv, mgr, globalScion := dispatchTestEnv(t, false)
 		writeHarnessConfig(t, globalScion, "loc-hc", declarativeHarnessYAML)
-		root := t.TempDir()
-		marker := &config.ProjectMarker{ProjectID: "0f8e2c1a-split-test", ProjectName: "split-proj", ProjectSlug: "split-proj"}
-		if err := config.WriteProjectMarker(filepath.Join(root, ".scion"), marker); err != nil {
+		root := filepath.Join(globalScion, "projects", "split-proj")
+		if err := os.MkdirAll(root, 0o755); err != nil {
 			t.Fatal(err)
 		}
+		const id = "0f8e2c1a-split-test"
+		recPath, err := config.BrokerWorkspaceRecordPath("split-proj")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := config.WriteWorkspaceRecord(recPath, id); err != nil {
+			t.Fatal(err)
+		}
+		marker := &config.ProjectMarker{ProjectID: id, ProjectName: "split-proj", ProjectSlug: "split-proj"}
 		external, err := marker.ExternalProjectPath()
 		if err != nil {
 			t.Fatal(err)

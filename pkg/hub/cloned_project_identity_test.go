@@ -45,38 +45,24 @@ import (
 // .scion directory holding a project-id file, and a .scion marker file.
 func identityForms(t *testing.T, fn func(t *testing.T, markerForm bool)) {
 	t.Helper()
-	for _, tc := range []struct {
-		name       string
-		markerForm bool
-	}{
-		{"project-id file", false},
-		{"marker file", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			restore := config.OverrideIsGitRepo(func() bool { return !tc.markerForm })
-			t.Cleanup(restore)
-			fn(t, tc.markerForm)
-		})
-	}
+	t.Run("project-id file", func(t *testing.T) {
+		restore := config.OverrideIsGitRepo(func() bool { return true })
+		t.Cleanup(restore)
+		fn(t, false)
+	})
 }
 
 // seedWorkspaceIdentity creates the workspace for slug under HOME with the
 // given identity, and a populated project config directory for it. It
 // returns the workspace path and the project config directory.
-func seedWorkspaceIdentity(t *testing.T, slug, id string, markerForm bool) (string, string) {
+func seedWorkspaceIdentity(t *testing.T, slug, id string, _ bool) (string, string) {
 	t.Helper()
 	workspacePath, err := localProjectPath(slug)
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(workspacePath, 0755))
 	scionPath := filepath.Join(workspacePath, config.DotScion)
-	if markerForm {
-		require.NoError(t, config.WriteProjectMarker(scionPath, &config.ProjectMarker{
-			ProjectID: id, ProjectName: slug, ProjectSlug: slug,
-		}))
-	} else {
-		require.NoError(t, os.MkdirAll(scionPath, 0755))
-		require.NoError(t, config.WriteProjectID(scionPath, id))
-	}
+	require.NoError(t, os.MkdirAll(scionPath, 0755))
+	require.NoError(t, config.WriteProjectID(scionPath, id))
 
 	root, err := projectConfigRoot(slug, id)
 	require.NoError(t, err)
@@ -89,17 +75,11 @@ func seedWorkspaceIdentity(t *testing.T, slug, id string, markerForm bool) (stri
 }
 
 // workspaceConfigRoot resolves the project config directory of a workspace
-// the way local project resolution does, from its .scion entry.
+// the way local project resolution does, from its .scion directory.
 func workspaceConfigRoot(t *testing.T, workspacePath string) string {
 	t.Helper()
 	scionPath := filepath.Join(workspacePath, config.DotScion)
-	var ext string
-	var err error
-	if config.IsProjectMarkerFile(scionPath) {
-		ext, err = config.ResolveProjectMarker(scionPath)
-	} else {
-		ext, err = config.GetGitProjectExternalConfigDir(scionPath)
-	}
+	ext, err := config.GetGitProjectExternalConfigDir(scionPath)
 	require.NoError(t, err)
 	require.NotEmpty(t, ext)
 	return filepath.Dir(ext)
@@ -179,7 +159,6 @@ func TestCloneSharedWorkspaceProject_HubProjectIDIsWorkspaceIdentity(t *testing.
 		require.NoError(t, err)
 		require.NotNil(t, ident)
 		assert.Equal(t, project.ID, ident.ID)
-		assert.Equal(t, markerForm, ident.Marker != nil)
 
 		want, err := projectConfigRoot(project.Slug, project.ID)
 		require.NoError(t, err)
@@ -251,7 +230,6 @@ func TestAlignClonedProjectIdentities_ExistingCloneUsesRecordDir(t *testing.T) {
 		ident, err := config.ReadWorkspaceIdentity(workspacePath)
 		require.NoError(t, err)
 		assert.Equal(t, project.ID, ident.ID)
-		assert.Equal(t, markerForm, ident.Marker != nil, "the identity keeps its on-disk form")
 
 		assert.NoDirExists(t, previous)
 		assert.Equal(t, "schema_version: \"1\"\n", readFile(t, filepath.Join(want, config.DotScion, "settings.yaml")))
@@ -428,9 +406,6 @@ func TestAlignClonedProjectIdentities_IdentityOutsideExpectedFormChangesNothing(
 		markerForm bool
 		id, slug   string
 	}{
-		{name: "marker slug with parent segments", markerForm: true, id: "5b0e6f3a-2c4d-4e8f-9a1b-3c5d7e9f1a2b", slug: "../../other"},
-		{name: "marker slug with separator", markerForm: true, id: "5b0e6f3a-2c4d-4e8f-9a1b-3c5d7e9f1a2b", slug: "a/b"},
-		{name: "marker id with parent segments", markerForm: true, id: "../../other", slug: "other"},
 		{name: "project-id file with parent segments", markerForm: false, id: "../../other"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -445,16 +420,9 @@ func TestAlignClonedProjectIdentities_IdentityOutsideExpectedFormChangesNothing(
 			require.NoError(t, err)
 			require.NoError(t, os.MkdirAll(workspacePath, 0755))
 			scionPath := filepath.Join(workspacePath, config.DotScion)
-			slug := tc.slug
-			if tc.markerForm {
-				require.NoError(t, config.WriteProjectMarker(scionPath, &config.ProjectMarker{
-					ProjectID: tc.id, ProjectName: "other", ProjectSlug: tc.slug,
-				}))
-			} else {
-				require.NoError(t, os.MkdirAll(scionPath, 0755))
-				require.NoError(t, config.WriteProjectID(scionPath, tc.id))
-				slug = project.Slug
-			}
+			require.NoError(t, os.MkdirAll(scionPath, 0755))
+			require.NoError(t, config.WriteProjectID(scionPath, tc.id))
+			slug := project.Slug
 
 			// The project-config path accepts only IDs in the project ID format.
 			if config.ValidateProjectID(tc.id) != nil {
@@ -581,7 +549,6 @@ func TestHubWorkspaceOnSameHome_BrokerKeepsHubIdentity(t *testing.T) {
 		withWorkspace bool
 	}{
 		{"project-id file, upload", false, false, true},
-		{"marker file, upload", true, false, true},
 		// No "broker record present, upload" case: without the retired hub
 		// workspace record the broker cannot tell the hub's workspace from
 		// its own on a shared HOME, and the hub no longer sends a workspace
@@ -777,20 +744,8 @@ func TestAlignClonedProjectIdentities_NotFormerIDChangesNothing(t *testing.T) {
 		// recorded returns the slug and ID the workspace records.
 		recorded func(t *testing.T, project, owner *store.Project) (string, string)
 	}{
-		{"marker naming the other project", true, func(_ *testing.T, _, owner *store.Project) (string, string) {
-			return owner.Slug, owner.ID
-		}},
-		{"marker with own slug and the other project's ID", true, func(_ *testing.T, project, owner *store.Project) (string, string) {
-			return project.Slug, owner.ID
-		}},
 		{"project-id file with the other project's ID", false, func(_ *testing.T, project, owner *store.Project) (string, string) {
 			return project.Slug, owner.ID
-		}},
-		{"marker naming the other project's config directory", true, func(t *testing.T, _, owner *store.Project) (string, string) {
-			return owner.Slug, madeUpIDWithSamePrefix(t, owner.ID)
-		}},
-		{"marker with an unowned made-up ID under another slug", true, func(_ *testing.T, _, _ *store.Project) (string, string) {
-			return "elsewhere", api.NewUUID()
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -808,17 +763,8 @@ func TestAlignClonedProjectIdentities_NotFormerIDChangesNothing(t *testing.T) {
 
 			project := sharedWorkspaceProject("mismatched-clone")
 			require.NoError(t, st.CreateProject(ctx, project))
-			recordedSlug, recordedID := tc.recorded(t, project, owner)
+			_, recordedID := tc.recorded(t, project, owner)
 			workspacePath, recordedRoot := seedWorkspaceIdentity(t, project.Slug, recordedID, tc.markerForm)
-			if tc.markerForm {
-				require.NoError(t, config.WriteProjectMarker(filepath.Join(workspacePath, config.DotScion), &config.ProjectMarker{
-					ProjectID: recordedID, ProjectName: recordedSlug, ProjectSlug: recordedSlug,
-				}))
-				recordedRoot = workspaceConfigRoot(t, workspacePath)
-				require.NoError(t, os.MkdirAll(filepath.Join(recordedRoot, config.SharedDirsSubdir, "data"), 0755))
-				recordedFile := filepath.Join(recordedRoot, config.SharedDirsSubdir, "data", "recorded.txt")
-				require.NoError(t, os.WriteFile(recordedFile, []byte("recorded"), 0644))
-			}
 
 			configsDir := filepath.Dir(ownerRoot)
 			configsBefore := snapshotTree(t, configsDir)
@@ -1000,328 +946,4 @@ func TestAlignWorkspaceProjectIdentity_FormerIDLookupFailureChangesNothing(t *te
 
 	assert.Equal(t, before, identitySnapshot(t, workspacePath))
 	assert.Equal(t, configsBefore, snapshotTree(t, filepath.Dir(previous)))
-}
-
-// writeMarker records slug and id in the workspace's .scion marker file.
-func writeMarker(t *testing.T, workspacePath, slug, id string) {
-	t.Helper()
-	require.NoError(t, config.WriteProjectMarker(filepath.Join(workspacePath, config.DotScion), &config.ProjectMarker{
-		ProjectID: id, ProjectName: slug, ProjectSlug: slug,
-	}))
-}
-
-// TestAlignClonedProjectIdentities_OwnIDUnderOldSlugIsRepaired covers a slug
-// rename: the workspace marker records the project's own ID under the
-// earlier slug. The marker is rewritten to the current slug, and the project
-// config directory under the earlier slug is moved when it is still there.
-func TestAlignClonedProjectIdentities_OwnIDUnderOldSlugIsRepaired(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		// oldDirLeft keeps the project config directory under the earlier
-		// slug (the rename did not move it) instead of under the current one.
-		oldDirLeft bool
-	}{
-		{"config directory already renamed", false},
-		{"config directory left under the earlier slug", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			identityTestHome(t)
-			restore := config.OverrideIsGitRepo(func() bool { return false })
-			t.Cleanup(restore)
-			srv, st := testServer(t)
-			ctx := context.Background()
-
-			project := sharedWorkspaceProject("renamed-project")
-			require.NoError(t, st.CreateProject(ctx, project))
-			workspacePath, currentRoot := seedWorkspaceIdentity(t, project.Slug, project.ID, true)
-			oldRoot, err := projectConfigRoot("earlier-slug", project.ID)
-			require.NoError(t, err)
-			if tc.oldDirLeft {
-				require.NoError(t, os.Rename(currentRoot, oldRoot))
-			}
-			writeMarker(t, workspacePath, "earlier-slug", project.ID)
-			moved := snapshotTree(t, map[bool]string{true: oldRoot, false: currentRoot}[tc.oldDirLeft])
-
-			counts := srv.alignClonedProjectIdentities(ctx)
-			assert.Equal(t, 1, counts.aligned)
-			assert.Zero(t, counts.skippedNotFormerID)
-			assert.Zero(t, counts.skippedOtherProjectDir)
-
-			ident, err := config.ReadWorkspaceIdentity(workspacePath)
-			require.NoError(t, err)
-			require.NotNil(t, ident.Marker)
-			assert.Equal(t, project.ID, ident.ID)
-			assert.Equal(t, project.Slug, ident.Slug, "the marker records the current slug")
-			assert.Equal(t, currentRoot, workspaceConfigRoot(t, workspacePath))
-			assert.NoDirExists(t, oldRoot)
-			got := snapshotTree(t, currentRoot)
-			assert.Len(t, got, len(moved), "the project config directory is moved whole")
-			assert.Equal(t, "shared", readFile(t, filepath.Join(currentRoot, config.SharedDirsSubdir, "data", "file.txt")))
-			entries, err := os.ReadDir(filepath.Dir(currentRoot))
-			require.NoError(t, err)
-			assert.Len(t, entries, 1, "no other project config directory is created or left")
-		})
-	}
-}
-
-// TestAlignClonedProjectIdentities_OwnIDUnderOtherProjectsDirChangesNothing
-// covers the project's own ID recorded under a slug that another live
-// project holds, whose ID shares the project's first eight characters: the
-// directory <slug>__<id8> is that project's, and nothing is moved.
-func TestAlignClonedProjectIdentities_OwnIDUnderOtherProjectsDirChangesNothing(t *testing.T) {
-	identityTestHome(t)
-	restore := config.OverrideIsGitRepo(func() bool { return false })
-	t.Cleanup(restore)
-	srv, st := testServer(t)
-	ctx := context.Background()
-	var logs strings.Builder
-	srv.projectsLog = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-
-	project := sharedWorkspaceProject("renamed-project")
-	require.NoError(t, st.CreateProject(ctx, project))
-	workspacePath, _ := seedWorkspaceIdentity(t, project.Slug, project.ID, true)
-
-	holder := sharedWorkspaceProject("earlier-slug")
-	holder.ID = madeUpIDWithSamePrefix(t, project.ID)
-	require.NoError(t, st.CreateProject(ctx, holder))
-	holderWS, holderRoot := seedWorkspaceIdentity(t, holder.Slug, holder.ID, true)
-	collided, err := projectConfigRoot(holder.Slug, project.ID)
-	require.NoError(t, err)
-	require.Equal(t, holderRoot, collided, "the recorded identity names the other project's directory")
-
-	writeMarker(t, workspacePath, holder.Slug, project.ID)
-	configsDir := filepath.Dir(holderRoot)
-	configsBefore := snapshotTree(t, configsDir)
-	projectIdentity := identitySnapshot(t, workspacePath)
-	holderIdentity := identitySnapshot(t, holderWS)
-
-	rel, err := srv.recordedProjectRelation(ctx, project, holder.Slug, project.ID)
-	require.NoError(t, err)
-	assert.Equal(t, recordedOtherProjectDir, rel)
-
-	counts := srv.alignClonedProjectIdentities(ctx)
-	assert.Equal(t, 1, counts.skippedOtherProjectDir)
-	assert.Equal(t, 1, counts.alreadyMatching)
-	assert.Zero(t, counts.aligned)
-
-	assert.Equal(t, configsBefore, snapshotTree(t, configsDir), "no project config directory is touched")
-	assert.Equal(t, projectIdentity, identitySnapshot(t, workspacePath))
-	assert.Equal(t, holderIdentity, identitySnapshot(t, holderWS))
-
-	var lines []string
-	for _, line := range strings.Split(logs.String(), "\n") {
-		if strings.Contains(line, "belongs to another project") {
-			lines = append(lines, line)
-		}
-	}
-	require.Len(t, lines, 1, logs.String())
-	assert.Contains(t, lines[0], "project_id="+project.ID)
-	assert.Contains(t, lines[0], "recorded_project_id="+project.ID)
-	assert.NotContains(t, lines[0], configsDir, "the log line carries IDs only")
-}
-
-// errIdentityLookupFault is the store error the identity lookup wrappers
-// return while armed.
-var errIdentityLookupFault = errors.New("store unavailable")
-
-// getProjectFailingStore fails GetProject for one project ID with a store
-// error other than not found while its switch is armed.
-type getProjectFailingStore struct {
-	store.Store
-	fault  *storeFaultSwitch
-	failID string
-}
-
-func (s *getProjectFailingStore) GetProject(ctx context.Context, id string) (*store.Project, error) {
-	if s.fault.Active() && id == s.failID {
-		return nil, errIdentityLookupFault
-	}
-	return s.Store.GetProject(ctx, id)
-}
-
-// TestAlignClonedProjectIdentities_StoreErrorMovesNothing covers the real
-// lookup failing for a recorded ID that would otherwise move (an unowned ID
-// under the project's slug): the project counts as failed and nothing
-// changes.
-func TestAlignClonedProjectIdentities_StoreErrorMovesNothing(t *testing.T) {
-	identityTestHome(t)
-	restore := config.OverrideIsGitRepo(func() bool { return false })
-	t.Cleanup(restore)
-	recordedID := api.NewUUID()
-	srv, st, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *getProjectFailingStore {
-		return &getProjectFailingStore{Store: inner, fault: f, failID: recordedID}
-	})
-	ctx := context.Background()
-	var logs strings.Builder
-	srv.projectsLog = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-
-	project := sharedWorkspaceProject("lookup-outage")
-	require.NoError(t, st.CreateProject(ctx, project))
-	workspacePath, previous := seedWorkspaceIdentity(t, project.Slug, recordedID, false)
-	configsDir := filepath.Dir(previous)
-	configsBefore := snapshotTree(t, configsDir)
-	identityBefore := identitySnapshot(t, workspacePath)
-
-	fault.Arm()
-
-	counts := srv.alignClonedProjectIdentities(ctx)
-	assert.Equal(t, 1, counts.failed)
-	assert.Zero(t, counts.aligned)
-	assert.Zero(t, counts.skippedNotFormerID)
-
-	assert.Equal(t, configsBefore, snapshotTree(t, configsDir), "no project config directory is touched")
-	assert.Equal(t, identityBefore, identitySnapshot(t, workspacePath))
-	want, err := projectConfigRoot(project.Slug, project.ID)
-	require.NoError(t, err)
-	assert.NoDirExists(t, want)
-
-	var lines []string
-	for _, line := range strings.Split(logs.String(), "\n") {
-		if strings.Contains(line, "failed to align workspace identity") {
-			lines = append(lines, line)
-		}
-	}
-	require.Len(t, lines, 1, logs.String())
-	assert.Contains(t, lines[0], `step="look up recorded project"`)
-	assert.Contains(t, lines[0], "project_id="+project.ID)
-	assert.NotContains(t, lines[0], configsDir, "the log line carries no path")
-	assert.NotContains(t, lines[0], workspacePath, "the log line carries no path")
-}
-
-// getProjectBySlugFailingStore fails GetProjectBySlug for one slug with a
-// store error other than not found while its switch is armed.
-type getProjectBySlugFailingStore struct {
-	store.Store
-	fault    *storeFaultSwitch
-	failSlug string
-}
-
-func (s *getProjectBySlugFailingStore) GetProjectBySlug(ctx context.Context, slug string) (*store.Project, error) {
-	if s.fault.Active() && slug == s.failSlug {
-		return nil, errIdentityLookupFault
-	}
-	return s.Store.GetProjectBySlug(ctx, slug)
-}
-
-// TestAlignClonedProjectIdentities_OwnIDSlugLookupErrorMovesNothing covers
-// the slug lookup of the own-ID case failing: the project's own ID recorded
-// under an earlier slug, whose config directory would otherwise move. The
-// project counts as failed and nothing changes.
-func TestAlignClonedProjectIdentities_OwnIDSlugLookupErrorMovesNothing(t *testing.T) {
-	identityTestHome(t)
-	restore := config.OverrideIsGitRepo(func() bool { return false })
-	t.Cleanup(restore)
-	srv, st, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *getProjectBySlugFailingStore {
-		return &getProjectBySlugFailingStore{Store: inner, fault: f, failSlug: "earlier-slug"}
-	})
-	ctx := context.Background()
-	var logs strings.Builder
-	srv.projectsLog = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-
-	project := sharedWorkspaceProject("renamed-project")
-	require.NoError(t, st.CreateProject(ctx, project))
-	workspacePath, currentRoot := seedWorkspaceIdentity(t, project.Slug, project.ID, true)
-	oldRoot, err := projectConfigRoot("earlier-slug", project.ID)
-	require.NoError(t, err)
-	require.NoError(t, os.Rename(currentRoot, oldRoot))
-	writeMarker(t, workspacePath, "earlier-slug", project.ID)
-
-	configsDir := filepath.Dir(oldRoot)
-	configsBefore := snapshotTree(t, configsDir)
-	identityBefore := identitySnapshot(t, workspacePath)
-
-	fault.Arm()
-
-	counts := srv.alignClonedProjectIdentities(ctx)
-	assert.Equal(t, 1, counts.failed)
-	assert.Zero(t, counts.aligned)
-	assert.Zero(t, counts.skippedOtherProjectDir)
-	assert.Zero(t, counts.skippedNotFormerID)
-
-	assert.Equal(t, configsBefore, snapshotTree(t, configsDir), "no project config directory is touched")
-	assert.Equal(t, identityBefore, identitySnapshot(t, workspacePath))
-	assert.NoDirExists(t, currentRoot)
-
-	var lines []string
-	for _, line := range strings.Split(logs.String(), "\n") {
-		if strings.Contains(line, "failed to align workspace identity") {
-			lines = append(lines, line)
-		}
-	}
-	require.Len(t, lines, 1, logs.String())
-	assert.Contains(t, lines[0], `step="look up recorded project"`)
-	assert.Contains(t, lines[0], "project_id="+project.ID)
-	assert.NotContains(t, lines[0], configsDir, "the log line carries IDs only")
-	assert.NotContains(t, lines[0], workspacePath, "the log line carries IDs only")
-}
-
-// nilProjectBySlugStore answers GetProjectBySlug for one slug with no
-// project and no error while its switch is armed.
-type nilProjectBySlugStore struct {
-	store.Store
-	fault   *storeFaultSwitch
-	nilSlug string
-}
-
-func (s *nilProjectBySlugStore) GetProjectBySlug(ctx context.Context, slug string) (*store.Project, error) {
-	if s.fault.Active() && slug == s.nilSlug {
-		return nil, nil
-	}
-	return s.Store.GetProjectBySlug(ctx, slug)
-}
-
-// TestAlignClonedProjectIdentities_OwnIDSlugLookupWithoutProjectMovesNothing
-// covers the slug lookup of the own-ID case returning no project and no
-// error: it is a lookup failure, not the same project. The project counts as
-// failed and nothing changes.
-func TestAlignClonedProjectIdentities_OwnIDSlugLookupWithoutProjectMovesNothing(t *testing.T) {
-	identityTestHome(t)
-	restore := config.OverrideIsGitRepo(func() bool { return false })
-	t.Cleanup(restore)
-	srv, st, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *nilProjectBySlugStore {
-		return &nilProjectBySlugStore{Store: inner, fault: f, nilSlug: "earlier-slug"}
-	})
-	ctx := context.Background()
-	var logs strings.Builder
-	srv.projectsLog = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-
-	project := sharedWorkspaceProject("renamed-project")
-	require.NoError(t, st.CreateProject(ctx, project))
-	workspacePath, currentRoot := seedWorkspaceIdentity(t, project.Slug, project.ID, true)
-	oldRoot, err := projectConfigRoot("earlier-slug", project.ID)
-	require.NoError(t, err)
-	require.NoError(t, os.Rename(currentRoot, oldRoot))
-	writeMarker(t, workspacePath, "earlier-slug", project.ID)
-
-	configsDir := filepath.Dir(oldRoot)
-	configsBefore := snapshotTree(t, configsDir)
-	identityBefore := identitySnapshot(t, workspacePath)
-
-	fault.Arm()
-
-	rel, err := srv.recordedProjectRelation(ctx, project, "earlier-slug", project.ID)
-	require.ErrorIs(t, err, errNoProjectFromLookup)
-	assert.Equal(t, recordedNotFormer, rel)
-
-	counts := srv.alignClonedProjectIdentities(ctx)
-	assert.Equal(t, 1, counts.failed)
-	assert.Zero(t, counts.aligned)
-	assert.Zero(t, counts.skippedOtherProjectDir)
-	assert.Zero(t, counts.skippedNotFormerID)
-
-	assert.Equal(t, configsBefore, snapshotTree(t, configsDir), "no project config directory is touched")
-	assert.Equal(t, identityBefore, identitySnapshot(t, workspacePath))
-	assert.NoDirExists(t, currentRoot)
-
-	var lines []string
-	for _, line := range strings.Split(logs.String(), "\n") {
-		if strings.Contains(line, "failed to align workspace identity") {
-			lines = append(lines, line)
-		}
-	}
-	require.Len(t, lines, 1, logs.String())
-	assert.Contains(t, lines[0], `step="look up recorded project"`)
-	assert.Contains(t, lines[0], "project_id="+project.ID)
-	assert.NotContains(t, lines[0], configsDir, "the log line carries IDs only")
-	assert.NotContains(t, lines[0], workspacePath, "the log line carries IDs only")
 }

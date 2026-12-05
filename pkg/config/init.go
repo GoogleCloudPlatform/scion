@@ -129,17 +129,11 @@ func GetEnclosingProjectPath() (projectPath string, rootDir string, found bool) 
 	for {
 		p := filepath.Join(dir, DotScion)
 		info, err := os.Stat(p)
-		if err == nil {
-			if info.IsDir() {
-				if abs, err := filepath.EvalSymlinks(p); err == nil {
-					return abs, dir, true
-				}
-				return p, dir, true
+		if err == nil && info.IsDir() {
+			if abs, err := filepath.EvalSymlinks(p); err == nil {
+				return abs, dir, true
 			}
-			// .scion is a marker file — resolve to external path
-			if resolved, err := ResolveProjectMarker(p); err == nil {
-				return resolved, dir, true
-			}
+			return p, dir, true
 		}
 
 		parent := filepath.Dir(dir)
@@ -234,32 +228,12 @@ func (o InitProjectOpts) newProjectID() string {
 	return GenerateProjectID()
 }
 
-// keepsMarker reports whether the existing marker file at markerPath is kept
-// as the identity of the project rooted at projectRoot. It is kept unless
-// ProjectID is set and the marker does not already record ProjectID under
-// the slug derived from projectRoot.
-func (o InitProjectOpts) keepsMarker(markerPath, projectRoot string) bool {
-	if o.ProjectID == "" {
-		return true
-	}
-	marker, err := ReadProjectMarker(markerPath)
-	if err != nil {
-		return false
-	}
-	return marker.ProjectID == o.ProjectID && marker.ProjectSlug == api.Slugify(filepath.Base(projectRoot))
-}
-
 func InitProject(targetDir string, harnesses []api.Harness, opts ...InitProjectOpts) error {
 	var opt InitProjectOpts
 	if len(opts) > 0 {
 		opt = opts[0]
 	}
 
-	// The layout follows the directory being initialized: the current
-	// directory in the CLI form (empty targetDir), otherwise the directory
-	// that will contain targetDir. If that directory does not exist, the
-	// check reports "not a git repository" and the external layout is used,
-	// deliberately.
 	checkDir := ""
 	if targetDir != "" {
 		// Clean first so a trailing separator does not shift the
@@ -280,24 +254,6 @@ func InitProject(targetDir string, harnesses []api.Harness, opts ...InitProjectO
 		}
 	}
 
-	if targetDir != "" {
-		if info, err := os.Lstat(targetDir); err == nil {
-			// A symbolic link at an explicit target (for example one
-			// committed to the repository) is refused rather than
-			// followed, so the project is always written at targetDir.
-			if info.Mode()&os.ModeSymlink != 0 {
-				return fmt.Errorf("cannot initialize project: %s is a symbolic link; replace it with a directory or remove it", targetDir)
-			}
-			// An explicit target that is already a regular file is an
-			// existing project marker (for example one committed to the
-			// repository): keep using it through the external layout
-			// rather than replacing it.
-			if info.Mode().IsRegular() {
-				isGit = false
-			}
-		}
-	}
-
 	var projectDir string
 	var err error
 
@@ -307,6 +263,19 @@ func InitProject(targetDir string, harnesses []api.Harness, opts ...InitProjectO
 		projectDir, err = GetTargetProjectDir()
 		if err != nil {
 			return err
+		}
+	}
+
+	if info, err := os.Lstat(projectDir); err == nil {
+		// A symbolic link at the target (for example one committed to the
+		// repository) is refused rather than followed, so the project is
+		// always written at projectDir.
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("cannot initialize project: %s is a symbolic link; replace it with a directory or remove it", projectDir)
+		}
+		// .scion is strictly a directory whenever present — never a regular file.
+		if !info.IsDir() {
+			return fmt.Errorf("cannot initialize project: %s is not a directory; remove it so .scion can be created as a directory", projectDir)
 		}
 	}
 
@@ -322,89 +291,10 @@ func InitProject(targetDir string, harnesses []api.Harness, opts ...InitProjectO
 		}
 	}
 
-	// For non-git projects, externalize the project data.
-	// The .scion entry in the project directory becomes a marker file pointing
-	// to ~/.scion/project-configs/<slug>__<short-uuid>/.scion/
-	if !isGit {
-		return initExternalProject(projectDir, opt)
-	}
-
-	// Git project: create .scion as a directory (in-repo)
+	// Both git and non-git projects use the standard .scion/ directory layout
+	// (templates/, agents/, project-id) with external settings and agent homes
+	// under ~/.scion/project-configs/<slug>__<short-uuid>/.scion/.
 	return initInRepoProject(projectDir, opt)
-}
-
-// initExternalProject creates a non-git project with externalized data.
-// The project directory gets a .scion marker file, and the actual project
-// data lives under ~/.scion/project-configs/.
-func initExternalProject(projectDir string, opt InitProjectOpts) error {
-	// projectDir is the intended <project>/.scion path. Resolve it first so
-	// a relative target (for example ".scion") names the containing
-	// directory rather than ".", the same as the equivalent absolute target.
-	absProjectDir, err := filepath.Abs(projectDir)
-	if err != nil {
-		return fmt.Errorf("cannot initialize project: failed to resolve %s: %w", projectDir, err)
-	}
-	projectRoot := filepath.Dir(absProjectDir)
-	markerPath := filepath.Join(projectRoot, DotScion)
-
-	// If a marker file already exists, read it and use the existing external path
-	if IsProjectMarkerFile(markerPath) && opt.keepsMarker(markerPath, projectRoot) {
-		resolved, err := ResolveProjectMarker(markerPath)
-		if err != nil {
-			return fmt.Errorf("existing project marker is invalid: %w", err)
-		}
-		// External project already set up — just ensure directories exist
-		if err := mkdirUnderProjectConfigs(resolved, 0755); err != nil {
-			return fmt.Errorf("failed to create external project directory: %w", err)
-		}
-		return ensureProjectDirs(resolved, opt)
-	}
-
-	// New project identity
-	projectID := opt.newProjectID()
-	projectName, projectSlug, err := externalProjectNameAndSlug(projectRoot)
-	if err != nil {
-		return err
-	}
-
-	marker := &ProjectMarker{
-		ProjectID:   projectID,
-		ProjectName: projectName,
-		ProjectSlug: projectSlug,
-	}
-
-	// Create external project directory
-	externalPath, err := marker.ExternalProjectPath()
-	if err != nil {
-		return fmt.Errorf("failed to compute external project path: %w", err)
-	}
-
-	// Write settings with workspace-path and project_id before ensureProjectDirs
-	// (which would create a settings.yaml without workspace_path if one doesn't exist yet).
-	if err := mkdirUnderProjectConfigs(externalPath, 0755); err != nil {
-		return fmt.Errorf("failed to create external project directory: %w", err)
-	}
-	if GetSettingsPath(externalPath) == "" {
-		if err := writeProjectSettings(externalPath, projectRoot, projectID, opt); err != nil {
-			return err
-		}
-	}
-
-	if err := ensureProjectDirs(externalPath, opt); err != nil {
-		return err
-	}
-
-	// Ensure the project root directory exists before writing the marker
-	if err := os.MkdirAll(projectRoot, 0755); err != nil {
-		return fmt.Errorf("failed to create project directory: %w", err)
-	}
-
-	// Write the marker file
-	if err := WriteProjectMarker(markerPath, marker); err != nil {
-		return fmt.Errorf("failed to write project marker: %w", err)
-	}
-
-	return nil
 }
 
 // externalProjectNameAndSlug derives the project name and slug from the
@@ -424,11 +314,19 @@ func externalProjectNameAndSlug(projectRoot string) (name, slug string, err erro
 	return name, slug, nil
 }
 
-// initInRepoProject creates a git project with .scion as a directory in the repo.
+// initInRepoProject creates a project with .scion as a directory in the workspace.
 // Settings are stored externally at ~/.scion/project-configs/<slug>__<uuid>/.scion/
 // and agent homes are stored externally at ~/.scion/project-configs/<slug>__<uuid>/.scion/agents/.
-// Templates live in the in-repo .scion/templates/ so they can be committed to the repository.
+// Templates live in <workspace>/.scion/templates/ so they can be authored alongside the workspace.
 func initInRepoProject(projectDir string, opt InitProjectOpts) error {
+	absProjectDir, err := filepath.Abs(projectDir)
+	if err != nil {
+		return fmt.Errorf("cannot initialize project: failed to resolve %s: %w", projectDir, err)
+	}
+	if _, _, err := externalProjectNameAndSlug(filepath.Dir(absProjectDir)); err != nil {
+		return err
+	}
+
 	if err := os.MkdirAll(projectDir, 0755); err != nil {
 		return fmt.Errorf("failed to create settings directory: %w", err)
 	}

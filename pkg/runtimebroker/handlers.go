@@ -8867,26 +8867,25 @@ func (s *Server) findAuxiliaryRuntimeByType(runtimeType string) (auxiliaryRuntim
 // resolveProjectSettingsDir returns the directory containing settings.yaml for a project.
 // For linked projects, projectPath already points to the .scion directory.
 // For hub-managed projects, projectPath is the workspace root, so settings
-// live in its .scion subdirectory (or the external directory a .scion
-// marker file names). A workspace root's own settings file is workspace
-// content, never project settings, so it is not read when the root has a
-// .scion entry (hubEndpointFromProjectSettings reports one it ignores).
+// live in its .scion subdirectory or, for local-backend hub-managed projects
+// without a workspace .scion directory, in the external project-configs
+// directory identified by ~/.scion/broker-workspaces/<slug>. A workspace
+// root's own settings file is workspace content, never project settings.
 func resolveProjectSettingsDir(projectPath string) string {
 	if filepath.Base(projectPath) == config.DotScion {
 		return projectPath
 	}
 	candidate := filepath.Join(projectPath, config.DotScion)
-	if info, err := os.Lstat(candidate); err == nil {
-		if !info.IsDir() {
-			if resolved, err := config.ResolveProjectMarker(candidate); err == nil {
-				return resolved
-			}
-		}
+	if info, err := os.Lstat(candidate); err == nil && info.IsDir() {
 		return candidate
 	}
+	if extDir, ok := config.ResolveBrokerWorkspaceConfigDir(projectPath); ok {
+		return extDir
+	}
 	if isHubManagedProjectPath(projectPath) {
-		// A hub-managed workspace root without a .scion entry has no
-		// project settings; its own settings file is workspace content.
+		// A hub-managed workspace root without a .scion directory or broker
+		// workspace record has no project settings; its own settings file is
+		// workspace content.
 		return candidate
 	}
 	if config.GetSettingsPath(projectPath) != "" {
@@ -9206,18 +9205,8 @@ func hubManagedProjectSharedDirsBase(globalDir, projectPath, slug, requestedProj
 		return "", fmt.Errorf("project records a different project ID")
 	}
 	var base string
-	if config.IsProjectMarkerFile(scionPath) {
-		marker, err := config.ReadProjectMarker(scionPath)
-		if err != nil {
-			return "", fmt.Errorf("read project marker: %w", err)
-		}
-		if marker.ProjectID != requestedProjectID || marker.ProjectSlug != slug {
-			return "", fmt.Errorf("project marker does not match the request")
-		}
-		ext, err := marker.ExternalProjectPath()
-		if err != nil {
-			return "", fmt.Errorf("resolve project marker: %w", err)
-		}
+	if ext, ok := config.ResolveBrokerWorkspaceConfigDir(projectPath); ok {
+		var err error
 		if base, err = config.GetSharedDirsBasePath(ext); err != nil {
 			return "", err
 		}
@@ -9276,12 +9265,8 @@ func projectConfigDirFor(globalDir, projectPath, slug, projectID string) string 
 	}
 	var ext string
 	var err error
-	if config.IsProjectMarkerFile(scionPath) {
-		marker, mErr := config.ReadProjectMarker(scionPath)
-		if mErr != nil || marker.ProjectID != projectID || marker.ProjectSlug != slug {
-			return ""
-		}
-		ext, err = marker.ExternalProjectPath()
+	if extDir, ok := config.ResolveBrokerWorkspaceConfigDir(projectPath); ok {
+		ext = extDir
 	} else {
 		ext, err = config.GetGitProjectExternalConfigDir(scionPath)
 	}
@@ -10190,23 +10175,23 @@ func findAgentInHubManagedProjects(agentName, projectID string) (string, error) 
 			if !entry.IsDir() {
 				continue
 			}
-			scionDir := filepath.Join(baseDir, entry.Name(), ".scion")
+			wsPath := filepath.Join(baseDir, entry.Name())
+			scionDir := filepath.Join(wsPath, ".scion")
 			if projectID != "" && projectIDAtPath(scionDir) != projectID {
 				continue
 			}
-			// A hub-managed project with no git remote has a .scion marker
-			// file rather than a directory; its agents live under its
-			// external project-configs dir (ptone/scion#2839). That dir is
-			// computed from the directory name and the project ID (the
-			// requested one, or the marker's own for an unscoped lookup)
-			// and used only if the marker agrees with it and it is a real
-			// directory inside project-configs.
-			if config.IsProjectMarkerFile(scionDir) {
-				markerProjectID := projectID
-				if markerProjectID == "" {
-					markerProjectID = projectIDAtPath(scionDir)
+			// A local-backend hub-managed project without a .scion directory
+			// keeps its agents under its external project-configs dir, keyed
+			// by its broker-private record in ~/.scion/broker-workspaces/<slug>.
+			if info, statErr := os.Lstat(scionDir); statErr != nil || !info.IsDir() {
+				recID, ok := config.BrokerWorkspaceProjectID(wsPath)
+				if !ok {
+					continue
 				}
-				resolved := hubMarkerProjectScionDir(globalDir, entry.Name(), markerProjectID, scionDir)
+				if projectID != "" && recID != projectID {
+					continue
+				}
+				resolved := hubBrokerWorkspaceScionDir(globalDir, entry.Name(), recID)
 				if resolved == "" {
 					continue
 				}

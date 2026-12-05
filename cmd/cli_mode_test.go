@@ -191,7 +191,7 @@ func buildTestTree() *cobra.Command {
 	// project with subcommands; canonical name is "project", "group" is a
 	// legacy alias that must resolve to the same command.
 	project := &cobra.Command{Use: "project", Aliases: []string{"group"}}
-	for _, name := range []string{"init", "list", "prune", "reconnect"} {
+	for _, name := range []string{"init", "list", "prune"} {
 		project.AddCommand(&cobra.Command{Use: name})
 	}
 	projectSA := &cobra.Command{Use: "service-accounts"}
@@ -345,7 +345,7 @@ func TestApplyModeRestrictions_Agent(t *testing.T) {
 		"init", "messages", "restore", "server", "sync",
 		// "project" itself remains (see expected list above), and of
 		// project service-accounts only show is agent-allowed.
-		"project.init", "project.list", "project.reconnect",
+		"project.init", "project.list",
 		"project.service-accounts.add", "project.service-accounts.list", "project.service-accounts.mint",
 		"project.service-accounts.verify", "project.service-accounts.remove",
 	}

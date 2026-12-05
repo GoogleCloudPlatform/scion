@@ -205,10 +205,10 @@ func TestDeleteAgent_ForcedMoveRollback_NonCanonicalMarkerHubDirRefused(t *testi
 		t.Fatalf("setup: the marker slug %q is canonical", marker.ProjectSlug)
 	}
 	workspace := filepath.Join(home, "work", "proj-b")
-	if err := os.MkdirAll(workspace, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(workspace, config.DotScion), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := config.WriteProjectMarker(filepath.Join(workspace, config.DotScion), marker); err != nil {
+	if err := config.WriteProjectID(filepath.Join(workspace, config.DotScion), scopeProjB); err != nil {
 		t.Fatal(err)
 	}
 	extScion, err := marker.ExternalProjectPath()

@@ -378,8 +378,8 @@ func TestSignedBootstrap_NoCloudCredentials(t *testing.T) {
 			}) {
 				t.Fatalf("workspace = %v", readTree(t, ws))
 			}
-			if _, err := os.Stat(filepath.Join(ws, ".scion")); err != nil {
-				t.Fatalf("the project identity entry must be kept: %v", err)
+			if id, ok := config.BrokerWorkspaceProjectID(ws); !ok || id == "" {
+				t.Fatalf("the broker workspace identity record must be kept (got %q, %v)", id, ok)
 			}
 			if h.pageCalls == 0 {
 				t.Fatal("the Hub's workspace download must have been used")

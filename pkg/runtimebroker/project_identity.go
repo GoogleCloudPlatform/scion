@@ -72,31 +72,27 @@ func verifySharedProjectIdentity(projectPath, hubProjectID string) error {
 	info, err := os.Stat(scionPath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
+			if id, ok := config.BrokerWorkspaceProjectID(abs); ok && id != hubProjectID {
+				return &projectIdentityError{Path: abs, Reason: fmt.Sprintf("the broker workspace record names project %q, not this agent's Hub project %q", id, hubProjectID)}
+			}
 			return nil
 		}
 		return &projectIdentityError{Path: scionPath, Reason: "the project's .scion cannot be read"}
 	}
-	if info.IsDir() {
-		id, err := config.ReadProjectID(scionPath)
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
-			return &projectIdentityError{Path: scionPath, Reason: "the project-id marker cannot be read"}
-		}
-		if id == "" || id == hubProjectID {
+	if !info.IsDir() {
+		return &projectIdentityError{Path: scionPath, Reason: "the project's .scion entry is not a directory"}
+	}
+	id, err := config.ReadProjectID(scionPath)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
-		return &projectIdentityError{Path: scionPath, Reason: fmt.Sprintf("the project-id marker names project %q, not this agent's Hub project %q", id, hubProjectID)}
+		return &projectIdentityError{Path: scionPath, Reason: "the project-id marker cannot be read"}
 	}
-	marker, err := config.ReadProjectMarker(scionPath)
-	if err != nil {
-		return &projectIdentityError{Path: scionPath, Reason: "the project marker file cannot be read"}
+	if id == "" || id == hubProjectID {
+		return nil
 	}
-	if marker.ProjectID != hubProjectID {
-		return &projectIdentityError{Path: scionPath, Reason: fmt.Sprintf("the project marker file names project %q, not this agent's Hub project %q", marker.ProjectID, hubProjectID)}
-	}
-	return nil
+	return &projectIdentityError{Path: scionPath, Reason: fmt.Sprintf("the project-id marker names project %q, not this agent's Hub project %q", id, hubProjectID)}
 }
 
 // projectIdentityStartContextError wraps a verifySharedProjectIdentity
