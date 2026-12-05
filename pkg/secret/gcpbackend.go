@@ -350,31 +350,19 @@ func (b *GCPBackend) Set(ctx context.Context, input *SetSecretInput) (bool, *Sec
 // different value. Errors wrapping it name the secret key and scope only.
 var ErrSecretVerify = errors.New("secret manager read-back did not confirm the written value")
 
-// SetVerified is Set for a value whose only other copy is the Hub
-// database's local payload (the secret-backend migration). It adds the
-// Secret Manager version, reads the latest version back and compares it
-// with input.Value in constant time. Only on a match does it write the Hub
-// metadata row (the Secret Manager reference, with the local payload
-// cleared exactly as Set does). On a mismatch or a failed read-back it
-// returns an error wrapping ErrSecretVerify and leaves the Hub row as it
-// was, so the local payload stays readable under the local key and a later
-// run can retry. No error it returns carries a value.
-func (b *GCPBackend) SetVerified(ctx context.Context, input *SetSecretInput) (bool, *SecretMeta, error) {
-	fullName, verName, err := b.writeAndVerifySM(ctx, input)
-	if err != nil {
-		return false, nil, err
-	}
-	created, meta, err := b.storeRefMetadata(ctx, input, fullName)
-	if meta != nil {
-		meta.BackendVersion = verName
-	}
-	return created, meta, err
-}
+// errSecretMetadataStore marks a Hub database error during the conditional
+// metadata switch in SetVerifiedIfMatches so MigrateLocalToGCP can report a
+// metadata-update failure distinctly from a Secret Manager write failure.
+var errSecretMetadataStore = errors.New("failed to store secret metadata")
 
-// SetVerifiedIfMatches is SetVerified with a conditional Hub-row switch: after
-// writing input.Value to Secret Manager and confirming it by reading it back
-// in constant time, it switches the Hub metadata row only if the row's current
-// SecretRef equals expectedRef AND its current Version equals expectedVersion.
+// errSecretVersionDisable marks a failure to disable the Secret Manager
+// version added by SetVerifiedIfMatches after a missed conditional switch.
+var errSecretVersionDisable = errors.New("failed to disable added secret manager version")
+
+// SetVerifiedIfMatches writes input.Value to Secret Manager, confirms it by
+// reading /versions/latest back in constant time, and then switches the Hub
+// metadata row only if the row's current SecretRef equals expectedRef AND its
+// current Version equals expectedVersion.
 //
 // For SecretTypeInternal rows the local backup ciphertext is kept
 // (UpdateSecretRefIfMatches); for all other secret types the local payload is
@@ -382,13 +370,27 @@ func (b *GCPBackend) SetVerified(ctx context.Context, input *SetSecretInput) (bo
 // (UpdateSecretRefAndClearValueIfMatches). Every other column on the row is
 // left untouched.
 //
-// Returns (false, ErrSecretVerify) on a read-back failure or mismatch, leaving
-// the Hub row untouched. Returns (false, nil) when the conditional switch does
-// not apply because the row changed or was deleted. No error it returns carries
-// a value.
+// When the conditional switch does not apply (!applied, because a concurrent
+// write or delete moved the row), SetVerifiedIfMatches disables the Secret
+// Manager version it just added so /versions/latest resolves back to the
+// newest enabled version (for example a concurrent GCPBackend.Set rotation, or
+// no enabled version after a concurrent Delete). If disabling that version
+// fails or the client cannot disable versions, it returns an error wrapping
+// errSecretVersionDisable so the caller surfaces the failure instead of
+// treating the rollback as clean.
+//
+// Returns (false, ErrSecretVerify) on a read-back failure or mismatch (after
+// best-effort disabling the added version), leaving the Hub row untouched.
+// Returns (false, err) wrapping errSecretMetadataStore on a store error during
+// the switch (after best-effort disabling the added version). Returns
+// (false, nil) when the conditional switch did not apply and the added version
+// was disabled (or already gone/disabled). No error it returns carries a value.
 func (b *GCPBackend) SetVerifiedIfMatches(ctx context.Context, input *SetSecretInput, expectedRef string, expectedVersion int) (bool, error) {
-	fullName, _, err := b.writeAndVerifySM(ctx, input)
+	fullName, verName, err := b.writeAndVerifySM(ctx, input)
 	if err != nil {
+		if verName != "" {
+			_ = b.disableAddedVersion(ctx, verName)
+		}
 		return false, err
 	}
 	newRef := "gcpsm:" + fullName
@@ -399,13 +401,45 @@ func (b *GCPBackend) SetVerifiedIfMatches(ctx context.Context, input *SetSecretI
 		applied, err = b.store.UpdateSecretRefAndClearValueIfMatches(ctx, input.Name, input.Scope, input.ScopeID, expectedRef, expectedVersion, newRef)
 	}
 	if err != nil {
-		return false, fmt.Errorf("failed to store secret metadata: %w", err)
+		if verName != "" {
+			_ = b.disableAddedVersion(ctx, verName)
+		}
+		return false, fmt.Errorf("%w: %w", errSecretMetadataStore, err)
 	}
-	return applied, nil
+	if !applied {
+		if dErr := b.disableAddedVersion(ctx, verName); dErr != nil {
+			return false, dErr
+		}
+		return false, nil
+	}
+	return true, nil
+}
+
+// disableAddedVersion disables verName in Secret Manager so an uncommitted
+// version added by SetVerifiedIfMatches does not remain /versions/latest.
+// NotFound and FailedPrecondition (already disabled, destroyed, or secret
+// deleted) are treated as clean rollback.
+func (b *GCPBackend) disableAddedVersion(ctx context.Context, verName string) error {
+	if verName == "" {
+		return fmt.Errorf("%w: added version name is empty", errSecretVersionDisable)
+	}
+	vm, ok := b.smClient.(smVersionManager)
+	if !ok {
+		return fmt.Errorf("%w: secret manager client does not support disabling versions", errSecretVersionDisable)
+	}
+	if _, err := vm.DisableSecretVersion(ctx, &smpb.DisableSecretVersionRequest{Name: verName}); err != nil {
+		if status.Code(err) == codes.NotFound || status.Code(err) == codes.FailedPrecondition {
+			return nil
+		}
+		return fmt.Errorf("%w: %w", errSecretVersionDisable, err)
+	}
+	return nil
 }
 
 // writeAndVerifySM adds a Secret Manager version for input, reads the latest
-// version back, and compares it with input.Value in constant time.
+// version back, and compares it with input.Value in constant time. When
+// verification fails after AddSecretVersion succeeded, verName is still
+// returned so the caller can disable the unverified version.
 func (b *GCPBackend) writeAndVerifySM(ctx context.Context, input *SetSecretInput) (fullName, verName string, err error) {
 	smName := b.gcpSecretName(input.Name, input.Scope, input.ScopeID)
 	fullName = fmt.Sprintf("projects/%s/secrets/%s", b.projectID, smName)
@@ -421,11 +455,11 @@ func (b *GCPBackend) writeAndVerifySM(ctx context.Context, input *SetSecretInput
 	}
 	got, err := b.accessLatestVersion(ctx, smName)
 	if err != nil {
-		return "", "", fmt.Errorf("secret %q (scope %s): reading back from Secret Manager failed (%s): %w",
+		return "", verName, fmt.Errorf("secret %q (scope %s): reading back from Secret Manager failed (%s): %w",
 			input.Name, input.Scope, status.Code(err), ErrSecretVerify)
 	}
 	if subtle.ConstantTimeCompare([]byte(got), []byte(input.Value)) != 1 {
-		return "", "", fmt.Errorf("secret %q (scope %s): %w", input.Name, input.Scope, ErrSecretVerify)
+		return "", verName, fmt.Errorf("secret %q (scope %s): %w", input.Name, input.Scope, ErrSecretVerify)
 	}
 	return fullName, verName, nil
 }

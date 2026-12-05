@@ -834,6 +834,14 @@ func transitionInTxConformance(t *testing.T, s store.Store) {
 			_, err = tx.UpdateSecretRefIfMatches(ctx, cur.Key, scope, scopeID, cur.SecretRef, cur.Version, fmt.Sprintf("%s-%02d", ref, n))
 			return err
 		},
+		"UpdateSecretRefAndClearValueIfMatches": func(tx store.Store, n int) error {
+			cur, err := tx.GetSecret(ctx, refKey, scope, scopeID)
+			if err != nil {
+				return err
+			}
+			_, err = tx.UpdateSecretRefAndClearValueIfMatches(ctx, cur.Key, scope, scopeID, cur.SecretRef, cur.Version, fmt.Sprintf("%s-clear-%02d", ref, n))
+			return err
+		},
 		"a refused CreateSecret": func(tx store.Store, n int) error {
 			err := encCreate(ctx, tx, encSecret(fmt.Sprintf("TX_W_REFUSED_%02d", n), scope, scopeID, "fake-plain", ""))
 			if !errors.Is(err, store.ErrEncryptionPolicyMismatch) {

@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/secret/secretenvelope"
@@ -28,8 +29,10 @@ import (
 
 // ErrMigrationIncomplete reports a secret-backend migration run that left
 // at least one secret not verified in Secret Manager: a row whose stored
-// value could not be decoded, read, written or read back. Such a row keeps
-// its local payload, so it stays readable under the local key.
+// value could not be decoded, read, written, read back, or switched because
+// the row changed concurrently (or disabling an uncommitted Secret Manager
+// version failed). Such a row keeps its current database state so a later
+// run can retry (or an operator can re-set it if version rollback failed).
 var ErrMigrationIncomplete = errors.New("secret migration incomplete")
 
 // MigrationReport counts the outcome of MigrateLocalToGCP. It holds counts
@@ -135,7 +138,7 @@ func MigrateLocalToGCP(ctx context.Context, st store.SecretStore, c *ValueCipher
 			return report, err
 		}
 		if s.SecretRef != "" {
-			checkRefRow(ctx, c, gcp, s, dryRun, logger, &report)
+			checkRefRow(ctx, st, c, gcp, s, dryRun, logger, &report)
 			continue
 		}
 		migrateRow(ctx, st, c, gcp, s, dryRun, logger, &report)
@@ -172,7 +175,7 @@ func migrateRow(ctx context.Context, st store.SecretStore, c *ValueCipher, gcp *
 		report.Failed++
 		return
 	}
-	if cur.Version != s.Version || cur.SecretRef != s.SecretRef {
+	if cur.ID != s.ID || cur.Version != s.Version || cur.SecretRef != s.SecretRef || cur.SecretType != s.SecretType {
 		logf(logger, "  UNVERIFIED  %s (scope: %s/%s) - changed since it was listed; the row is left as it was\n", s.Key, s.Scope, s.ScopeID)
 		report.Unverified++
 		return
@@ -201,7 +204,24 @@ func migrateRow(ctx context.Context, st store.SecretStore, c *ValueCipher, gcp *
 
 // checkRefRow checks one row that already references Secret Manager and
 // repairs it when its Secret Manager value is a local at-rest envelope.
-func checkRefRow(ctx context.Context, c *ValueCipher, gcp *GCPBackend, s store.Secret, dryRun bool, logger io.Writer, report *MigrationReport) {
+func checkRefRow(ctx context.Context, st store.SecretStore, c *ValueCipher, gcp *GCPBackend, s store.Secret, dryRun bool, logger io.Writer, report *MigrationReport) {
+	cur, err := st.GetSecret(ctx, s.Key, s.Scope, s.ScopeID)
+	if errors.Is(err, store.ErrNotFound) {
+		logf(logger, "  GONE  %s (scope: %s/%s) - deleted since it was listed\n", s.Key, s.Scope, s.ScopeID)
+		report.Gone++
+		return
+	}
+	if err != nil {
+		logf(logger, "  ERROR  %s (scope: %s/%s) - reading the stored row failed\n", s.Key, s.Scope, s.ScopeID)
+		report.Failed++
+		return
+	}
+	if cur.ID != s.ID || cur.Version != s.Version || cur.SecretRef != s.SecretRef || cur.SecretType != s.SecretType {
+		logf(logger, "  UNVERIFIED  %s (scope: %s/%s) - changed since it was listed; the row is left as it was\n", s.Key, s.Scope, s.ScopeID)
+		report.Unverified++
+		return
+	}
+
 	smPath, ok := extractGCPSMPath(s.SecretRef)
 	if !ok {
 		logf(logger, "  UNVERIFIED  %s (scope: %s/%s) - the reference is not a Secret Manager reference\n", s.Key, s.Scope, s.ScopeID)
@@ -282,16 +302,39 @@ func writeVerified(ctx context.Context, gcp *GCPBackend, s store.Secret, value, 
 			report.Unverified++
 			return false
 		}
-		logf(logger, "  ERROR  %s (scope: %s/%s) - writing to Secret Manager failed (%s); the row is left as it was\n", s.Key, s.Scope, s.ScopeID, status.Code(err))
+		if errors.Is(err, errSecretVersionDisable) {
+			logf(logger, "  ERROR  %s (scope: %s/%s) - the row changed before the switch and disabling the Secret Manager version just added failed (%s); re-set this secret so latest holds the newer value\n", s.Key, s.Scope, s.ScopeID, grpcStatusCode(err))
+			report.Failed++
+			return false
+		}
+		if errors.Is(err, errSecretMetadataStore) {
+			logf(logger, "  ERROR  %s (scope: %s/%s) - updating the secret metadata row failed; the row is left as it was\n", s.Key, s.Scope, s.ScopeID)
+			report.Failed++
+			return false
+		}
+		logf(logger, "  ERROR  %s (scope: %s/%s) - writing to Secret Manager failed (%s); the row is left as it was\n", s.Key, s.Scope, s.ScopeID, grpcStatusCode(err))
 		report.Failed++
 		return false
 	}
 	if !applied {
-		logf(logger, "  UNVERIFIED  %s (scope: %s/%s) - the row changed before the switch; the newer row is kept and the Secret Manager version just added stays one version behind\n", s.Key, s.Scope, s.ScopeID)
+		logf(logger, "  UNVERIFIED  %s (scope: %s/%s) - the row changed before the switch; the newer row is kept and the Secret Manager version just added was disabled\n", s.Key, s.Scope, s.ScopeID)
 		report.Unverified++
 		return false
 	}
 	return true
+}
+
+// grpcStatusCode extracts the gRPC status code from err, unwrapping fmt.Errorf
+// chains (status.Code alone only unwraps single-error chains in some cases).
+func grpcStatusCode(err error) codes.Code {
+	type grpcStatus interface {
+		GRPCStatus() *status.Status
+	}
+	var gs grpcStatus
+	if errors.As(err, &gs) {
+		return gs.GRPCStatus().Code()
+	}
+	return status.Code(err)
 }
 
 func logf(w io.Writer, format string, args ...any) {

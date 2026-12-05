@@ -3427,9 +3427,10 @@ const MaxSecretPayloadScan = 500
 // UpdateSecretValueIfVersion, ReplaceSecretCiphertext) accepts only an
 // enc:v2: value under one of AllowedWriteKIDs, or an empty value with a
 // non-empty SecretRef, and otherwise returns ErrEncryptionPolicyMismatch
-// without writing. Under a policy no write (UpdateSecretRefIfMatches and
-// unchanged-value writes included) may leave a row with neither a value
-// nor a SecretRef. Metadata-only writes and deletes are not fenced.
+// without writing. Under a policy no write (UpdateSecretRefIfMatches,
+// UpdateSecretRefAndClearValueIfMatches, and unchanged-value writes included)
+// may leave a row with neither a value nor a SecretRef. Metadata-only writes
+// and deletes are not fenced.
 //
 // Transitions (UpdateEncryptionPolicy, CreateEncryptionMigration,
 // UpdateEncryptionMigration) inside a WithTx transaction that has already

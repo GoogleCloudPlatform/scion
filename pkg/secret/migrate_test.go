@@ -26,6 +26,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	smpb "cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
 	"google.golang.org/grpc/codes"
@@ -34,15 +35,19 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// faultSMClient is a mockSMClient whose reads and writes can be made to
-// fail, or whose reads can return a substituted value, per secret path.
+// faultSMClient is a versionedMockSMClient whose reads, writes, and disables
+// can be made to fail, or whose reads can return a substituted value, per
+// secret path. Embedding versionedMockSMClient gives migration tests real
+// per-version ENABLED/DISABLED state and /versions/latest resolution.
 type faultSMClient struct {
-	*mockSMClient
+	*versionedMockSMClient
 	fmu        sync.Mutex
 	accessData map[string][]byte // full secret path -> substituted read-back
 	accessErr  map[string]error  // full secret path -> read-back error
 	addErr     map[string]error  // full secret path -> AddSecretVersion error
+	disableErr map[string]error  // full secret path -> DisableSecretVersion error
 	adds       int               // AddSecretVersion calls
+	disables   int               // DisableSecretVersion calls
 }
 
 func trimVersion(name string) string {
@@ -64,7 +69,7 @@ func (f *faultSMClient) AccessSecretVersion(ctx context.Context, req *smpb.Acces
 	if hasData {
 		return &smpb.AccessSecretVersionResponse{Name: req.Name, Payload: &smpb.SecretPayload{Data: data}}, nil
 	}
-	return f.mockSMClient.AccessSecretVersion(ctx, req)
+	return f.versionedMockSMClient.AccessSecretVersion(ctx, req)
 }
 
 func (f *faultSMClient) AddSecretVersion(ctx context.Context, req *smpb.AddSecretVersionRequest) (*smpb.SecretVersion, error) {
@@ -75,7 +80,42 @@ func (f *faultSMClient) AddSecretVersion(ctx context.Context, req *smpb.AddSecre
 	if hasErr {
 		return nil, err
 	}
-	return f.mockSMClient.AddSecretVersion(ctx, req)
+	return f.versionedMockSMClient.AddSecretVersion(ctx, req)
+}
+
+func (f *faultSMClient) DisableSecretVersion(ctx context.Context, req *smpb.DisableSecretVersionRequest) (*smpb.SecretVersion, error) {
+	path := trimVersion(req.Name)
+	f.fmu.Lock()
+	err, hasErr := f.disableErr[path]
+	f.disables++
+	f.fmu.Unlock()
+	if hasErr {
+		return nil, err
+	}
+	return f.versionedMockSMClient.DisableSecretVersion(ctx, req)
+}
+
+func (f *faultSMClient) latestValue(path string) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	list := f.versions[path]
+	for i := len(list) - 1; i >= 0; i-- {
+		if list[i].state == smpb.SecretVersion_ENABLED {
+			return string(list[i].data), true
+		}
+	}
+	return "", false
+}
+
+func (f *faultSMClient) versionStates(path string) []smpb.SecretVersion_State {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	list := f.versions[path]
+	out := make([]smpb.SecretVersion_State, len(list))
+	for i, v := range list {
+		out[i] = v.state
+	}
+	return out
 }
 
 func (f *faultSMClient) clearFaults() {
@@ -84,6 +124,7 @@ func (f *faultSMClient) clearFaults() {
 	f.accessData = map[string][]byte{}
 	f.accessErr = map[string]error{}
 	f.addErr = map[string]error{}
+	f.disableErr = map[string]error{}
 }
 
 // migrationFixture is a Hub database whose secrets are written by a
@@ -111,7 +152,7 @@ func newMigrationFixtureWith(t *testing.T, c *ValueCipher) *migrationFixture {
 	if err != nil {
 		t.Fatalf("failed to create test store: %v", err)
 	}
-	sm := &faultSMClient{mockSMClient: newMockSMClient()}
+	sm := &faultSMClient{versionedMockSMClient: newVersionedMockSMClient()}
 	sm.clearFaults()
 	return &migrationFixture{
 		st:     st,
@@ -152,13 +193,14 @@ func (f *migrationFixture) path(name, scope, scopeID string) string {
 	return "projects/test-project/secrets/" + f.gcp.gcpSecretName(name, scope, scopeID)
 }
 
-// smValue is the latest Secret Manager value written for name in user
+// smValue is the latest enabled Secret Manager value written for name in user
 // scope, and whether one exists.
 func (f *migrationFixture) smValue(name string) (string, bool) {
-	f.sm.mu.Lock()
-	defer f.sm.mu.Unlock()
-	v, ok := f.sm.versions[f.path(name, store.ScopeUser, migScopeID)]
-	return string(v), ok
+	return f.smValueFor(name, store.ScopeUser, migScopeID)
+}
+
+func (f *migrationFixture) smValueFor(name, scope, scopeID string) (string, bool) {
+	return f.sm.latestValue(f.path(name, scope, scopeID))
 }
 
 func (f *migrationFixture) run(t *testing.T, dryRun bool) (MigrationReport, string, error) {
@@ -416,10 +458,8 @@ func TestMigrateLocalToGCP_InternalSecretKeepsLocalBackup(t *testing.T) {
 	if report.Migrated != 1 {
 		t.Fatalf("Migrated = %d, want 1", report.Migrated)
 	}
-	f.sm.mu.Lock()
-	got := string(f.sm.versions[f.path("INTERNAL_KEY", store.ScopeHub, "test-hub-id")])
-	f.sm.mu.Unlock()
-	if got != plain {
+	got, ok := f.smValueFor("INTERNAL_KEY", store.ScopeHub, "test-hub-id")
+	if !ok || got != plain {
 		t.Error("Secret Manager holds a value other than the decoded original")
 	}
 	row, gErr := f.st.GetSecret(context.Background(), "INTERNAL_KEY", store.ScopeHub, "test-hub-id")
@@ -452,17 +492,17 @@ func TestMigrateLocalToGCP_RefusesWithoutCipher(t *testing.T) {
 	}
 }
 
-func TestGCPBackendSetVerified_MismatchLeavesRowUntouched(t *testing.T) {
+func TestGCPBackendSetVerifiedIfMatches_MismatchLeavesRowUntouched(t *testing.T) {
 	f := newMigrationFixture(t)
 	const plain, substituted = "plain-set-verified", "other-value"
 	raw := f.seed(t, "SV_KEY", plain)
 	f.sm.accessData[f.path("SV_KEY", store.ScopeUser, migScopeID)] = []byte(substituted)
 
-	_, _, err := f.gcp.SetVerified(context.Background(), &SetSecretInput{
+	applied, err := f.gcp.SetVerifiedIfMatches(context.Background(), &SetSecretInput{
 		Name: "SV_KEY", Value: plain, SecretType: store.SecretTypeEnvironment, Scope: store.ScopeUser, ScopeID: migScopeID,
-	})
-	if !errors.Is(err, ErrSecretVerify) {
-		t.Fatalf("err = %v, want ErrSecretVerify", err)
+	}, "", 1)
+	if applied || !errors.Is(err, ErrSecretVerify) {
+		t.Fatalf("applied=%v err=%v, want false and ErrSecretVerify", applied, err)
 	}
 	if strings.Contains(err.Error(), plain) || strings.Contains(err.Error(), substituted) {
 		t.Error("the verify error carries a value")
@@ -1054,10 +1094,8 @@ func TestMigrateLocalToGCP_ConcurrentRotationInternalSecretKeepsNewerBackup(t *t
 	if report.Migrated != 1 {
 		t.Fatalf("re-run report = %+v, want 1 migrated", report)
 	}
-	f.sm.mu.Lock()
-	gotSM := string(f.sm.versions[f.path("INT_RACE", store.ScopeHub, "test-hub-id")])
-	f.sm.mu.Unlock()
-	if gotSM != newPlain {
+	gotSM, ok := f.smValueFor("INT_RACE", store.ScopeHub, "test-hub-id")
+	if !ok || gotSM != newPlain {
 		t.Error("Secret Manager does not hold the newer internal secret value")
 	}
 	row, gErr = f.st.GetSecret(context.Background(), "INT_RACE", store.ScopeHub, "test-hub-id")
@@ -1288,33 +1326,198 @@ func TestMigrateLocalToGCP_ConcurrentRotationBetweenListAndRead(t *testing.T) {
 	assertNoLeak(t, report, err, log, oldPlain, newPlain, rawOld, rawNew)
 }
 
+// beforeAddSMClient runs a one-shot hook right BEFORE AddSecretVersion for
+// targetPath, placing a deterministic concurrent live GCPBackend.Set or
+// GCPBackend.Delete right in the read -> AddSecretVersion window.
+type beforeAddSMClient struct {
+	*faultSMClient
+	targetPath string
+	once       sync.Once
+	beforeAdd  func()
+}
+
+func (b *beforeAddSMClient) AddSecretVersion(ctx context.Context, req *smpb.AddSecretVersionRequest) (*smpb.SecretVersion, error) {
+	if req.Parent == b.targetPath && b.beforeAdd != nil {
+		b.once.Do(b.beforeAdd)
+	}
+	return b.faultSMClient.AddSecretVersion(ctx, req)
+}
+
+// beforeGetSMClient runs a one-shot hook right BEFORE GetSecret for
+// targetPath (the start of ensureSecretAndAddVersion), placing a deterministic
+// concurrent GCPBackend.Delete before container creation and AddSecretVersion.
+type beforeGetSMClient struct {
+	*faultSMClient
+	targetPath string
+	once       sync.Once
+	beforeGet  func()
+}
+
+func (b *beforeGetSMClient) GetSecret(ctx context.Context, req *smpb.GetSecretRequest) (*smpb.Secret, error) {
+	if req.Name == b.targetPath && b.beforeGet != nil {
+		b.once.Do(b.beforeGet)
+	}
+	return b.faultSMClient.GetSecret(ctx, req)
+}
+
+// beforeCASSwitchStore wraps store.Store and runs a one-shot hook right BEFORE
+// UpdateSecretRefAndClearValueIfMatches or UpdateSecretRefIfMatches, placing a
+// deterministic concurrent live GCPBackend.Set between read-back verification
+// and the DB CAS.
+type beforeCASSwitchStore struct {
+	store.Store
+	once     sync.Once
+	beforeOK func()
+}
+
+func (b *beforeCASSwitchStore) UpdateSecretRefAndClearValueIfMatches(ctx context.Context, key, scope, scopeID, expectedRef string, expectedVersion int, newRef string) (bool, error) {
+	if b.beforeOK != nil {
+		b.once.Do(b.beforeOK)
+	}
+	return b.Store.UpdateSecretRefAndClearValueIfMatches(ctx, key, scope, scopeID, expectedRef, expectedVersion, newRef)
+}
+
+func (b *beforeCASSwitchStore) UpdateSecretRefIfMatches(ctx context.Context, key, scope, scopeID, expectedRef string, expectedVersion int, newRef string) (bool, error) {
+	if b.beforeOK != nil {
+		b.once.Do(b.beforeOK)
+	}
+	return b.Store.UpdateSecretRefIfMatches(ctx, key, scope, scopeID, expectedRef, expectedVersion, newRef)
+}
+
+// afterCASSwitchStore wraps store.Store and runs a one-shot hook right AFTER
+// UpdateSecretRefAndClearValueIfMatches or UpdateSecretRefIfMatches succeeds,
+// placing a deterministic concurrent live GCPBackend.Set right after the CAS.
+type afterCASSwitchStore struct {
+	store.Store
+	once    sync.Once
+	afterOK func()
+}
+
+func (a *afterCASSwitchStore) UpdateSecretRefAndClearValueIfMatches(ctx context.Context, key, scope, scopeID, expectedRef string, expectedVersion int, newRef string) (bool, error) {
+	applied, err := a.Store.UpdateSecretRefAndClearValueIfMatches(ctx, key, scope, scopeID, expectedRef, expectedVersion, newRef)
+	if err == nil && applied && a.afterOK != nil {
+		a.once.Do(a.afterOK)
+	}
+	return applied, err
+}
+
+func (a *afterCASSwitchStore) UpdateSecretRefIfMatches(ctx context.Context, key, scope, scopeID, expectedRef string, expectedVersion int, newRef string) (bool, error) {
+	applied, err := a.Store.UpdateSecretRefIfMatches(ctx, key, scope, scopeID, expectedRef, expectedVersion, newRef)
+	if err == nil && applied && a.afterOK != nil {
+		a.once.Do(a.afterOK)
+	}
+	return applied, err
+}
+
+// errSwitchStore wraps store.Store and returns a synthetic error from both
+// conditional ref-switch methods for targetKey.
+type errSwitchStore struct {
+	store.Store
+	targetKey string
+	switchErr error
+}
+
+func (e *errSwitchStore) UpdateSecretRefAndClearValueIfMatches(ctx context.Context, key, scope, scopeID, expectedRef string, expectedVersion int, newRef string) (bool, error) {
+	if key == e.targetKey {
+		return false, e.switchErr
+	}
+	return e.Store.UpdateSecretRefAndClearValueIfMatches(ctx, key, scope, scopeID, expectedRef, expectedVersion, newRef)
+}
+
+func (e *errSwitchStore) UpdateSecretRefIfMatches(ctx context.Context, key, scope, scopeID, expectedRef string, expectedVersion int, newRef string) (bool, error) {
+	if key == e.targetKey {
+		return false, e.switchErr
+	}
+	return e.Store.UpdateSecretRefIfMatches(ctx, key, scope, scopeID, expectedRef, expectedVersion, newRef)
+}
+
+// barrierSMClient synchronizes exactly two callers inside AddSecretVersion so
+// both read (SecretRef="", Version=1) before either executes the DB CAS.
+type barrierSMClient struct {
+	*faultSMClient
+	targetPath string
+	mu         sync.Mutex
+	arrived    int
+	release    chan struct{}
+}
+
+func newBarrierSMClient(base *faultSMClient, targetPath string) *barrierSMClient {
+	return &barrierSMClient{
+		faultSMClient: base,
+		targetPath:    targetPath,
+		release:       make(chan struct{}),
+	}
+}
+
+func (b *barrierSMClient) AddSecretVersion(ctx context.Context, req *smpb.AddSecretVersionRequest) (*smpb.SecretVersion, error) {
+	v, err := b.faultSMClient.AddSecretVersion(ctx, req)
+	if err == nil && req.Parent == b.targetPath {
+		b.mu.Lock()
+		b.arrived++
+		if b.arrived == 2 {
+			close(b.release)
+		}
+		b.mu.Unlock()
+		select {
+		case <-b.release:
+		case <-time.After(5 * time.Second):
+		}
+	}
+	return v, err
+}
+
 // TestMigrateLocalToGCP_TwoConcurrentMigrations verifies that two migrations
-// racing on the same row cannot both claim Migrated: the winner switches the
-// row and the loser counts Unverified (or Verified if it listed after).
+// deterministically racing at the CAS on the same row cannot both claim
+// Migrated: the winner switches the row, the loser disables its own SM version
+// and counts Unverified, and neither leaks sensitive material.
 func TestMigrateLocalToGCP_TwoConcurrentMigrations(t *testing.T) {
 	f := newMigrationFixture(t)
 	const plain = "concurrent-migrations-val"
 	raw := f.seed(t, "CONC_KEY", plain)
 
+	target := f.path("CONC_KEY", store.ScopeUser, migScopeID)
+	barrier := newBarrierSMClient(f.sm, target)
+	gcp := NewGCPBackendWithClient(f.st, barrier, "test-project", "test-hub-id")
+
 	var wg sync.WaitGroup
 	reports := make([]MigrationReport, 2)
 	errs := make([]error, 2)
+	logs := make([]string, 2)
 	for i := range 2 {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
 			var buf bytes.Buffer
-			reports[idx], errs[idx] = MigrateLocalToGCP(context.Background(), f.st, f.cipher, f.gcp, false, &buf)
+			reports[idx], errs[idx] = MigrateLocalToGCP(context.Background(), f.st, f.cipher, gcp, false, &buf)
+			logs[idx] = buf.String()
 		}(i)
 	}
 	wg.Wait()
 
-	migratedTotal := reports[0].Migrated + reports[1].Migrated
-	if migratedTotal != 1 {
-		t.Fatalf("total Migrated across two concurrent runs = %d, want 1 (reports: %+v, %+v)", migratedTotal, reports[0], reports[1])
+	if barrier.arrived != 2 {
+		t.Fatalf("barrier arrived = %d, want 2 (deterministic CAS race did not happen)", barrier.arrived)
 	}
-	if got, _ := f.smValue("CONC_KEY"); got != plain {
-		t.Error("Secret Manager does not hold the decoded value")
+
+	var winners, losers int
+	for i := range 2 {
+		if reports[i].Failed != 0 {
+			t.Errorf("run %d: Failed = %d, want 0 (report: %+v, err: %v)", i, reports[i].Failed, reports[i], errs[i])
+		}
+		switch {
+		case reports[i].Migrated == 1 && reports[i].Unverified == 0 && errs[i] == nil:
+			winners++
+		case reports[i].Migrated == 0 && reports[i].Unverified == 1 && errors.Is(errs[i], ErrMigrationIncomplete):
+			losers++
+		default:
+			t.Errorf("run %d: unexpected outcome report=%+v err=%v", i, reports[i], errs[i])
+		}
+		assertNoLeak(t, reports[i], errs[i], logs[i], plain, raw)
+	}
+	if winners != 1 || losers != 1 {
+		t.Fatalf("winners=%d losers=%d, want 1 winner and 1 loser (reports: %+v, %+v)", winners, losers, reports[0], reports[1])
+	}
+	if got, ok := f.smValue("CONC_KEY"); !ok || got != plain {
+		t.Errorf("Secret Manager latest = (%q, %v), want (%q, true)", got, ok, plain)
 	}
 	row, gErr := f.st.GetSecret(context.Background(), "CONC_KEY", store.ScopeUser, migScopeID)
 	if gErr != nil {
@@ -1323,6 +1526,643 @@ func TestMigrateLocalToGCP_TwoConcurrentMigrations(t *testing.T) {
 	if row.SecretRef == "" || row.EncryptedValue != "" {
 		t.Error("migrated row must have SecretRef set and EncryptedValue cleared")
 	}
-	_ = raw
-	_ = errs
+}
+
+// TestMigrateLocalToGCP_LiveGCPSetBeforeAddSecretVersion reproduces the live
+// GCP-backend rotation race on migrateRow: GCPBackend.Set(V_new) lands between
+// GetSecret and AddSecretVersion. The migration's DB CAS misses, so it must
+// disable the stale SM version it just added; /versions/latest must return
+// V_new immediately, and a re-run must verify V_new and complete without
+// rolling back the rotation.
+func TestMigrateLocalToGCP_LiveGCPSetBeforeAddSecretVersion(t *testing.T) {
+	f := newMigrationFixture(t)
+	const oldPlain, newPlain = "old-live-gcp-val", "new-live-gcp-rotated-val"
+	rawOld := f.seed(t, "LIVE_ROT_KEY", oldPlain)
+
+	directGCP := NewGCPBackendWithClient(f.st, f.sm, "test-project", "test-hub-id")
+	var rotateErr error
+	hook := &beforeAddSMClient{
+		faultSMClient: f.sm,
+		targetPath:    f.path("LIVE_ROT_KEY", store.ScopeUser, migScopeID),
+		beforeAdd: func() {
+			_, _, rotateErr = directGCP.Set(context.Background(), &SetSecretInput{
+				Name: "LIVE_ROT_KEY", Value: newPlain, SecretType: store.SecretTypeEnvironment,
+				Scope: store.ScopeUser, ScopeID: migScopeID,
+			})
+		},
+	}
+	f.gcp = NewGCPBackendWithClient(f.st, hook, "test-project", "test-hub-id")
+
+	report, log, err := f.run(t, false)
+	if rotateErr != nil {
+		t.Fatalf("live GCPBackend.Set failed: %v", rotateErr)
+	}
+	if !errors.Is(err, ErrMigrationIncomplete) {
+		t.Fatalf("err = %v, want ErrMigrationIncomplete", err)
+	}
+	if report.Migrated != 0 || report.Unverified != 1 || report.Failed != 0 {
+		t.Fatalf("report = %+v, want 0 migrated, 1 unverified, 0 failed", report)
+	}
+	if strings.Contains(log, "stays one version behind") {
+		t.Error("log still contains misleading 'stays one version behind' text")
+	}
+	// Latest SM value and live GCPBackend.Get must return V_new, not V_old.
+	if got, ok := f.smValue("LIVE_ROT_KEY"); !ok || got != newPlain {
+		t.Fatalf("SM /versions/latest = (%q, %v), want V_new", got, ok)
+	}
+	sv, gErr := directGCP.Get(context.Background(), "LIVE_ROT_KEY", store.ScopeUser, migScopeID)
+	if gErr != nil || sv.Value != newPlain {
+		t.Fatalf("GCPBackend.Get = (%v, %v), want V_new", sv, gErr)
+	}
+	// Version 1 (V_new) must be ENABLED; version 2 (V_old) must be DISABLED.
+	states := f.sm.versionStates(f.path("LIVE_ROT_KEY", store.ScopeUser, migScopeID))
+	if len(states) != 2 || states[0] != smpb.SecretVersion_ENABLED || states[1] != smpb.SecretVersion_DISABLED {
+		t.Fatalf("SM version states = %v, want [ENABLED, DISABLED]", states)
+	}
+	row, rErr := f.st.GetSecret(context.Background(), "LIVE_ROT_KEY", store.ScopeUser, migScopeID)
+	if rErr != nil {
+		t.Fatalf("GetSecret: %v", rErr)
+	}
+	if row.SecretRef == "" || row.EncryptedValue != "" || row.Version != 2 {
+		t.Fatalf("DB row = {ref:%q, encLen:%d, ver:%d}, want ref set, enc empty, ver 2", row.SecretRef, len(row.EncryptedValue), row.Version)
+	}
+	assertNoLeak(t, report, err, log, oldPlain, newPlain, rawOld, row.SecretRef)
+
+	// Re-run without contention: sees V_new as plaintext, verifies it, completes.
+	f.gcp = directGCP
+	report, log, err = f.run(t, false)
+	if err != nil {
+		t.Fatalf("re-run: %v", err)
+	}
+	if report.Verified != 1 || report.Migrated != 0 || report.Unverified != 0 || report.Failed != 0 {
+		t.Fatalf("re-run report = %+v, want 1 verified", report)
+	}
+	if got, ok := f.smValue("LIVE_ROT_KEY"); !ok || got != newPlain {
+		t.Fatalf("after re-run SM /versions/latest = (%q, %v), want V_new", got, ok)
+	}
+	assertNoLeak(t, report, err, log, oldPlain, newPlain, rawOld, row.SecretRef)
+}
+
+// TestMigrateLocalToGCP_LiveGCPSetBetweenAddAndCAS tests a live GCPBackend.Set
+// landing between AddSecretVersion and the DB CAS on migrateRow.
+func TestMigrateLocalToGCP_LiveGCPSetBetweenAddAndCAS(t *testing.T) {
+	f := newMigrationFixture(t)
+	const oldPlain, newPlain = "old-between-add-cas-val", "new-between-add-cas-val"
+	rawOld := f.seed(t, "BETWEEN_KEY", oldPlain)
+
+	directGCP := NewGCPBackendWithClient(f.st, f.sm, "test-project", "test-hub-id")
+	var rotateErr error
+	hook := &onAddSMClient{
+		faultSMClient: f.sm,
+		targetPath:    f.path("BETWEEN_KEY", store.ScopeUser, migScopeID),
+		onAdd: func() {
+			_, _, rotateErr = directGCP.Set(context.Background(), &SetSecretInput{
+				Name: "BETWEEN_KEY", Value: newPlain, SecretType: store.SecretTypeEnvironment,
+				Scope: store.ScopeUser, ScopeID: migScopeID,
+			})
+		},
+	}
+	f.gcp = NewGCPBackendWithClient(f.st, hook, "test-project", "test-hub-id")
+
+	report, log, err := f.run(t, false)
+	if rotateErr != nil {
+		t.Fatalf("live GCPBackend.Set failed: %v", rotateErr)
+	}
+	if !errors.Is(err, ErrMigrationIncomplete) {
+		t.Fatalf("err = %v, want ErrMigrationIncomplete", err)
+	}
+	if report.Migrated != 0 || report.Unverified != 1 || report.Failed != 0 {
+		t.Fatalf("report = %+v, want 0 migrated, 1 unverified, 0 failed", report)
+	}
+	// Note: read-back in writeAndVerifySM sees V_new != V_old (ErrSecretVerify)
+	// and disables V_old (version 1) while leaving V_new (version 2) ENABLED.
+	if got, ok := f.smValue("BETWEEN_KEY"); !ok || got != newPlain {
+		t.Fatalf("SM /versions/latest = (%q, %v), want V_new", got, ok)
+	}
+	row, rErr := f.st.GetSecret(context.Background(), "BETWEEN_KEY", store.ScopeUser, migScopeID)
+	if rErr != nil {
+		t.Fatalf("GetSecret: %v", rErr)
+	}
+	if row.SecretRef == "" || row.EncryptedValue != "" || row.Version != 2 {
+		t.Fatalf("DB row = {ref:%q, encLen:%d, ver:%d}, want ref set, enc empty, ver 2", row.SecretRef, len(row.EncryptedValue), row.Version)
+	}
+	assertNoLeak(t, report, err, log, oldPlain, newPlain, rawOld, row.SecretRef)
+
+	// Re-run verifies V_new and completes.
+	f.gcp = directGCP
+	report, log, err = f.run(t, false)
+	if err != nil {
+		t.Fatalf("re-run: %v", err)
+	}
+	if report.Verified != 1 || report.Unverified != 0 {
+		t.Fatalf("re-run report = %+v, want 1 verified", report)
+	}
+	if got, ok := f.smValue("BETWEEN_KEY"); !ok || got != newPlain {
+		t.Fatalf("after re-run SM /versions/latest = (%q, %v), want V_new", got, ok)
+	}
+	assertNoLeak(t, report, err, log, oldPlain, newPlain, rawOld, row.SecretRef)
+}
+
+// TestMigrateLocalToGCP_LiveGCPSetAfterCAS verifies that a live GCPBackend.Set
+// landing after the migration's DB CAS succeeds cleanly wins /versions/latest
+// and the DB row, and a re-run verifies V_new.
+func TestMigrateLocalToGCP_LiveGCPSetAfterCAS(t *testing.T) {
+	f := newMigrationFixture(t)
+	const oldPlain, newPlain = "old-after-cas-val", "new-after-cas-val"
+	rawOld := f.seed(t, "AFTER_CAS_KEY", oldPlain)
+
+	directGCP := NewGCPBackendWithClient(f.st, f.sm, "test-project", "test-hub-id")
+	var rotateErr error
+	wrapped := &afterCASSwitchStore{
+		Store: f.st,
+		afterOK: func() {
+			_, _, rotateErr = directGCP.Set(context.Background(), &SetSecretInput{
+				Name: "AFTER_CAS_KEY", Value: newPlain, SecretType: store.SecretTypeEnvironment,
+				Scope: store.ScopeUser, ScopeID: migScopeID,
+			})
+		},
+	}
+	f.gcp = NewGCPBackendWithClient(wrapped, f.sm, "test-project", "test-hub-id")
+
+	report, log, err := f.run(t, false)
+	if rotateErr != nil {
+		t.Fatalf("live GCPBackend.Set failed: %v", rotateErr)
+	}
+	if err != nil {
+		t.Fatalf("MigrateLocalToGCP: %v", err)
+	}
+	if report.Migrated != 1 || report.Unverified != 0 || report.Failed != 0 {
+		t.Fatalf("report = %+v, want 1 migrated", report)
+	}
+	if got, ok := f.smValue("AFTER_CAS_KEY"); !ok || got != newPlain {
+		t.Fatalf("SM /versions/latest = (%q, %v), want V_new", got, ok)
+	}
+	row, rErr := f.st.GetSecret(context.Background(), "AFTER_CAS_KEY", store.ScopeUser, migScopeID)
+	if rErr != nil {
+		t.Fatalf("GetSecret: %v", rErr)
+	}
+	if row.SecretRef == "" || row.EncryptedValue != "" || row.Version != 3 {
+		t.Fatalf("DB row = {ref:%q, encLen:%d, ver:%d}, want ref set, enc empty, ver 3", row.SecretRef, len(row.EncryptedValue), row.Version)
+	}
+	assertNoLeak(t, report, err, log, oldPlain, newPlain, rawOld, row.SecretRef)
+
+	// Re-run verifies V_new.
+	f.gcp = directGCP
+	report, log, err = f.run(t, false)
+	if err != nil || report.Verified != 1 {
+		t.Fatalf("re-run: report=%+v err=%v, want 1 verified", report, err)
+	}
+	assertNoLeak(t, report, err, log, oldPlain, newPlain, rawOld, row.SecretRef)
+}
+
+// TestMigrateLocalToGCP_RepairLiveGCPSetBeforeAddSecretVersion reproduces the
+// live GCP-backend rotation race on checkRefRow (repair path): GCPBackend.Set
+// rotates an envelope-in-SM secret to plaintext V_new right before
+// AddSecretVersion. The repair CAS must miss, disable the stale V_old version
+// it just added, preserve V_new as /versions/latest, and allow a re-run to
+// verify V_new and complete.
+func TestMigrateLocalToGCP_RepairLiveGCPSetBeforeAddSecretVersion(t *testing.T) {
+	f := newMigrationFixture(t)
+	const oldPlain, newPlain = "old-repair-live-val", "new-repair-live-rotated-val"
+	rawOld := f.seedOldRawCopy(t, "REPAIR_LIVE_KEY", oldPlain)
+
+	directGCP := NewGCPBackendWithClient(f.st, f.sm, "test-project", "test-hub-id")
+	var rotateErr error
+	var rotatedVer int
+	hook := &beforeAddSMClient{
+		faultSMClient: f.sm,
+		targetPath:    f.path("REPAIR_LIVE_KEY", store.ScopeUser, migScopeID),
+		beforeAdd: func() {
+			_, meta, err := directGCP.Set(context.Background(), &SetSecretInput{
+				Name: "REPAIR_LIVE_KEY", Value: newPlain, SecretType: store.SecretTypeEnvironment,
+				Scope: store.ScopeUser, ScopeID: migScopeID,
+			})
+			rotateErr = err
+			if meta != nil {
+				rotatedVer = meta.Version
+			}
+		},
+	}
+	f.gcp = NewGCPBackendWithClient(f.st, hook, "test-project", "test-hub-id")
+
+	report, log, err := f.run(t, false)
+	if rotateErr != nil {
+		t.Fatalf("live GCPBackend.Set failed: %v", rotateErr)
+	}
+	if !errors.Is(err, ErrMigrationIncomplete) {
+		t.Fatalf("err = %v, want ErrMigrationIncomplete", err)
+	}
+	if report.Repaired != 0 || report.Unverified != 1 || report.Failed != 0 {
+		t.Fatalf("report = %+v, want 0 repaired, 1 unverified, 0 failed", report)
+	}
+	if got, ok := f.smValue("REPAIR_LIVE_KEY"); !ok || got != newPlain {
+		t.Fatalf("SM /versions/latest = (%q, %v), want V_new", got, ok)
+	}
+	// Version 1 (old envelope), version 2 (V_new, ENABLED), version 3 (V_old, DISABLED).
+	states := f.sm.versionStates(f.path("REPAIR_LIVE_KEY", store.ScopeUser, migScopeID))
+	if len(states) != 3 || states[1] != smpb.SecretVersion_ENABLED || states[2] != smpb.SecretVersion_DISABLED {
+		t.Fatalf("SM version states = %v, want [ENABLED, ENABLED, DISABLED]", states)
+	}
+	row, rErr := f.st.GetSecret(context.Background(), "REPAIR_LIVE_KEY", store.ScopeUser, migScopeID)
+	if rErr != nil {
+		t.Fatalf("GetSecret: %v", rErr)
+	}
+	if row.Version != rotatedVer {
+		t.Fatalf("DB row version = %d, want %d", row.Version, rotatedVer)
+	}
+	assertNoLeak(t, report, err, log, oldPlain, newPlain, rawOld, row.SecretRef)
+
+	// Re-run verifies V_new and completes.
+	f.gcp = directGCP
+	report, log, err = f.run(t, false)
+	if err != nil {
+		t.Fatalf("re-run: %v", err)
+	}
+	if report.Verified != 1 || report.Repaired != 0 || report.Unverified != 0 {
+		t.Fatalf("re-run report = %+v, want 1 verified", report)
+	}
+	if got, ok := f.smValue("REPAIR_LIVE_KEY"); !ok || got != newPlain {
+		t.Fatalf("after re-run SM /versions/latest = (%q, %v), want V_new", got, ok)
+	}
+	assertNoLeak(t, report, err, log, oldPlain, newPlain, rawOld, row.SecretRef)
+}
+
+// TestMigrateLocalToGCP_RepairLiveGCPSetBetweenAddAndCAS tests a live
+// GCPBackend.Set landing between AddSecretVersion and the DB CAS on
+// checkRefRow.
+func TestMigrateLocalToGCP_RepairLiveGCPSetBetweenAddAndCAS(t *testing.T) {
+	f := newMigrationFixture(t)
+	const oldPlain, newPlain = "old-repair-between-val", "new-repair-between-val"
+	rawOld := f.seedOldRawCopy(t, "REPAIR_BETWEEN_KEY", oldPlain)
+
+	directGCP := NewGCPBackendWithClient(f.st, f.sm, "test-project", "test-hub-id")
+	var rotateErr error
+	hook := &onAddSMClient{
+		faultSMClient: f.sm,
+		targetPath:    f.path("REPAIR_BETWEEN_KEY", store.ScopeUser, migScopeID),
+		onAdd: func() {
+			_, _, rotateErr = directGCP.Set(context.Background(), &SetSecretInput{
+				Name: "REPAIR_BETWEEN_KEY", Value: newPlain, SecretType: store.SecretTypeEnvironment,
+				Scope: store.ScopeUser, ScopeID: migScopeID,
+			})
+		},
+	}
+	f.gcp = NewGCPBackendWithClient(f.st, hook, "test-project", "test-hub-id")
+
+	report, log, err := f.run(t, false)
+	if rotateErr != nil {
+		t.Fatalf("live GCPBackend.Set failed: %v", rotateErr)
+	}
+	if !errors.Is(err, ErrMigrationIncomplete) {
+		t.Fatalf("err = %v, want ErrMigrationIncomplete", err)
+	}
+	if report.Repaired != 0 || report.Unverified != 1 || report.Failed != 0 {
+		t.Fatalf("report = %+v, want 0 repaired, 1 unverified, 0 failed", report)
+	}
+	if got, ok := f.smValue("REPAIR_BETWEEN_KEY"); !ok || got != newPlain {
+		t.Fatalf("SM /versions/latest = (%q, %v), want V_new", got, ok)
+	}
+	assertNoLeak(t, report, err, log, oldPlain, newPlain, rawOld)
+
+	// Re-run verifies V_new and completes.
+	f.gcp = directGCP
+	report, log, err = f.run(t, false)
+	if err != nil || report.Verified != 1 {
+		t.Fatalf("re-run: report=%+v err=%v, want 1 verified", report, err)
+	}
+	assertNoLeak(t, report, err, log, oldPlain, newPlain, rawOld)
+}
+
+// TestMigrateLocalToGCP_LiveGCPSetBetweenVerifyAndCAS tests a live
+// GCPBackend.Set landing after writeAndVerifySM's read-back succeeds and right
+// before the DB CAS executes. The DB CAS misses, disables the migration's
+// version, leaves V_new as /versions/latest, and re-run verifies V_new.
+func TestMigrateLocalToGCP_LiveGCPSetBetweenVerifyAndCAS(t *testing.T) {
+	f := newMigrationFixture(t)
+	const oldPlain, newPlain = "old-between-verify-cas-val", "new-between-verify-cas-val"
+	rawOld := f.seed(t, "BETWEEN_VC_KEY", oldPlain)
+
+	directGCP := NewGCPBackendWithClient(f.st, f.sm, "test-project", "test-hub-id")
+	var rotateErr error
+	wrapped := &beforeCASSwitchStore{
+		Store: f.st,
+		beforeOK: func() {
+			_, _, rotateErr = directGCP.Set(context.Background(), &SetSecretInput{
+				Name: "BETWEEN_VC_KEY", Value: newPlain, SecretType: store.SecretTypeEnvironment,
+				Scope: store.ScopeUser, ScopeID: migScopeID,
+			})
+		},
+	}
+	f.gcp = NewGCPBackendWithClient(wrapped, f.sm, "test-project", "test-hub-id")
+
+	report, log, err := f.run(t, false)
+	if rotateErr != nil {
+		t.Fatalf("live GCPBackend.Set failed: %v", rotateErr)
+	}
+	if !errors.Is(err, ErrMigrationIncomplete) {
+		t.Fatalf("err = %v, want ErrMigrationIncomplete", err)
+	}
+	if report.Migrated != 0 || report.Unverified != 1 || report.Failed != 0 {
+		t.Fatalf("report = %+v, want 0 migrated, 1 unverified, 0 failed", report)
+	}
+	if got, ok := f.smValue("BETWEEN_VC_KEY"); !ok || got != newPlain {
+		t.Fatalf("SM /versions/latest = (%q, %v), want V_new", got, ok)
+	}
+	// Version 1 (V_old, DISABLED), version 2 (V_new, ENABLED).
+	states := f.sm.versionStates(f.path("BETWEEN_VC_KEY", store.ScopeUser, migScopeID))
+	if len(states) != 2 || states[0] != smpb.SecretVersion_DISABLED || states[1] != smpb.SecretVersion_ENABLED {
+		t.Fatalf("SM version states = %v, want [DISABLED, ENABLED]", states)
+	}
+	assertNoLeak(t, report, err, log, oldPlain, newPlain, rawOld)
+
+	// Re-run verifies V_new and completes.
+	f.gcp = directGCP
+	report, log, err = f.run(t, false)
+	if err != nil || report.Verified != 1 {
+		t.Fatalf("re-run: report=%+v err=%v, want 1 verified", report, err)
+	}
+	assertNoLeak(t, report, err, log, oldPlain, newPlain, rawOld)
+}
+
+// TestMigrateLocalToGCP_LiveGCPDeleteBeforeAddSecretVersion verifies that a
+// live GCPBackend.Delete landing before ensureSecretAndAddVersion does not
+// resurrect the deleted secret in the DB or via GCPBackend.Get's DB-less SM
+// fallback: the version added by migration is disabled on CAS miss.
+func TestMigrateLocalToGCP_LiveGCPDeleteBeforeAddSecretVersion(t *testing.T) {
+	f := newMigrationFixture(t)
+	const plain = "deleted-live-gcp-val"
+	raw := f.seed(t, "LIVE_DEL_KEY", plain)
+
+	directGCP := NewGCPBackendWithClient(f.st, f.sm, "test-project", "test-hub-id")
+	var delErr error
+	hook := &beforeGetSMClient{
+		faultSMClient: f.sm,
+		targetPath:    f.path("LIVE_DEL_KEY", store.ScopeUser, migScopeID),
+		beforeGet: func() {
+			delErr = directGCP.Delete(context.Background(), "LIVE_DEL_KEY", store.ScopeUser, migScopeID)
+		},
+	}
+	f.gcp = NewGCPBackendWithClient(f.st, hook, "test-project", "test-hub-id")
+
+	report, log, err := f.run(t, false)
+	if delErr != nil {
+		t.Fatalf("live GCPBackend.Delete failed: %v", delErr)
+	}
+	if !errors.Is(err, ErrMigrationIncomplete) {
+		t.Fatalf("err = %v, want ErrMigrationIncomplete", err)
+	}
+	if report.Migrated != 0 || report.Unverified != 1 || report.Failed != 0 {
+		t.Fatalf("report = %+v, want 0 migrated, 1 unverified, 0 failed", report)
+	}
+	if _, gErr := f.st.GetSecret(context.Background(), "LIVE_DEL_KEY", store.ScopeUser, migScopeID); !errors.Is(gErr, store.ErrNotFound) {
+		t.Fatalf("DB row resurrected: err = %v, want ErrNotFound", gErr)
+	}
+	// No enabled SM version may remain, so GCPBackend.Get's DB-less fallback
+	// cannot resurrect the deleted secret's value.
+	if _, ok := f.smValue("LIVE_DEL_KEY"); ok {
+		t.Fatal("deleted secret still has an enabled SM version")
+	}
+	if sv, gErr := directGCP.Get(context.Background(), "LIVE_DEL_KEY", store.ScopeUser, migScopeID); gErr == nil {
+		t.Fatalf("GCPBackend.Get resurrected deleted secret: %+v", sv)
+	}
+	assertNoLeak(t, report, err, log, plain, raw)
+
+	// Re-run finds 0 rows and completes cleanly.
+	f.gcp = directGCP
+	report, log, err = f.run(t, false)
+	if err != nil || report.Migrated != 0 || report.Verified != 0 || report.Unverified != 0 {
+		t.Fatalf("re-run: report=%+v err=%v, want clean empty run", report, err)
+	}
+	assertNoLeak(t, report, err, log, plain, raw)
+}
+
+// TestMigrateLocalToGCP_DisableVersionFailureReportsFailed verifies that when
+// the DB CAS misses AND disabling the added SM version fails, the failure is
+// surfaced as Failed + ErrMigrationIncomplete with clear operator guidance and
+// no secret or raw error text leak.
+func TestMigrateLocalToGCP_DisableVersionFailureReportsFailed(t *testing.T) {
+	f := newMigrationFixture(t)
+	const oldPlain, newPlain = "old-disable-fail-val", "new-disable-fail-val"
+	const errCanary = "disable-permission-canary-text"
+	rawOld := f.seed(t, "DIS_FAIL_KEY", oldPlain)
+
+	target := f.path("DIS_FAIL_KEY", store.ScopeUser, migScopeID)
+	f.sm.disableErr[target] = status.Error(codes.PermissionDenied, errCanary)
+
+	directGCP := NewGCPBackendWithClient(f.st, f.sm, "test-project", "test-hub-id")
+	var rotateErr error
+	hook := &beforeAddSMClient{
+		faultSMClient: f.sm,
+		targetPath:    target,
+		beforeAdd: func() {
+			_, _, rotateErr = directGCP.Set(context.Background(), &SetSecretInput{
+				Name: "DIS_FAIL_KEY", Value: newPlain, SecretType: store.SecretTypeEnvironment,
+				Scope: store.ScopeUser, ScopeID: migScopeID,
+			})
+		},
+	}
+	f.gcp = NewGCPBackendWithClient(f.st, hook, "test-project", "test-hub-id")
+
+	report, log, err := f.run(t, false)
+	if rotateErr != nil {
+		t.Fatalf("live GCPBackend.Set failed: %v", rotateErr)
+	}
+	if !errors.Is(err, ErrMigrationIncomplete) {
+		t.Fatalf("err = %v, want ErrMigrationIncomplete", err)
+	}
+	if report.Failed != 1 || report.Unverified != 0 || report.Migrated != 0 {
+		t.Fatalf("report = %+v, want 1 failed, 0 unverified, 0 migrated", report)
+	}
+	if !strings.Contains(log, "ERROR  DIS_FAIL_KEY") || !strings.Contains(log, "disabling") || !strings.Contains(log, "PermissionDenied") {
+		t.Errorf("log does not clearly report disable failure with gRPC code: %s", log)
+	}
+	assertNoLeak(t, report, err, log, oldPlain, newPlain, rawOld, errCanary, target)
+}
+
+// TestMigrateLocalToGCP_StoreErrorOnCASSwitchReportsFailed kills the
+// m6_swallow_err mutant for both UpdateSecretRefAndClearValueIfMatches (user
+// secret) and UpdateSecretRefIfMatches (internal secret): an error returned by
+// the store during the CAS switch must count as Failed, return
+// ErrMigrationIncomplete, leave the row untouched, disable the added SM
+// version, continue migrating other rows, and leak neither the secret nor the
+// raw store error text.
+func TestMigrateLocalToGCP_StoreErrorOnCASSwitchReportsFailed(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		secretType string
+		scope      string
+		scopeID    string
+	}{
+		{name: "user-secret", secretType: store.SecretTypeEnvironment, scope: store.ScopeUser, scopeID: migScopeID},
+		{name: "internal-secret", secretType: store.SecretTypeInternal, scope: store.ScopeHub, scopeID: "test-hub-id"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newMigrationFixture(t)
+			const plain, goodPlain = "store-err-secret-val", "store-err-good-val"
+			const errCanary = "synthetic-db-switch-canary-error"
+			raw := f.seedAs(t, "ERR_SWITCH_KEY", plain, tc.secretType, tc.scope, tc.scopeID)
+			rawGood := f.seed(t, "GOOD_AFTER_ERR", goodPlain)
+
+			wrapped := &errSwitchStore{
+				Store:     f.st,
+				targetKey: "ERR_SWITCH_KEY",
+				switchErr: errors.New(errCanary),
+			}
+			f.gcp = NewGCPBackendWithClient(wrapped, f.sm, "test-project", "test-hub-id")
+
+			report, log, err := f.run(t, false)
+			if !errors.Is(err, ErrMigrationIncomplete) {
+				t.Fatalf("err = %v, want ErrMigrationIncomplete", err)
+			}
+			if report.Failed != 1 || report.Migrated != 1 || report.Unverified != 0 {
+				t.Fatalf("report = %+v, want 1 failed, 1 migrated, 0 unverified", report)
+			}
+			// Row must remain unswitched in the DB.
+			row, gErr := f.st.GetSecret(context.Background(), "ERR_SWITCH_KEY", tc.scope, tc.scopeID)
+			if gErr != nil {
+				t.Fatalf("GetSecret: %v", gErr)
+			}
+			if row.SecretRef != "" || row.EncryptedValue != raw {
+				t.Fatalf("row changed on store switch error: ref=%q encMatches=%v", row.SecretRef, row.EncryptedValue == raw)
+			}
+			// Added SM version must have been disabled so no enabled orphan remains.
+			if _, ok := f.smValueFor("ERR_SWITCH_KEY", tc.scope, tc.scopeID); ok {
+				t.Error("added SM version remained enabled after store switch error")
+			}
+			// Other rows in the same run must still migrate.
+			if got, ok := f.smValue("GOOD_AFTER_ERR"); !ok || got != goodPlain {
+				t.Error("GOOD_AFTER_ERR did not migrate after another row's store error")
+			}
+			// Log must accurately report metadata update failure, not SM write failure.
+			if strings.Contains(log, "writing to Secret Manager failed") {
+				t.Errorf("log misattributed DB switch error to Secret Manager write: %s", log)
+			}
+			if !strings.Contains(log, "ERROR  ERR_SWITCH_KEY") {
+				t.Errorf("log does not report ERR_SWITCH_KEY as ERROR: %s", log)
+			}
+			assertNoLeak(t, report, err, log, plain, goodPlain, raw, rawGood, errCanary)
+		})
+	}
+}
+
+// TestMigrateLocalToGCP_DeleteAndRecreateABABetweenListAndRead checks that a
+// delete-and-recreate between ListSecrets and GetSecret at the SAME
+// (SecretRef, Version=1) but a NEW row ID is caught and counted as Unverified
+// with zero Secret Manager writes on both migrateRow (including SecretType
+// change environment -> internal) and checkRefRow.
+func TestMigrateLocalToGCP_DeleteAndRecreateABABetweenListAndRead(t *testing.T) {
+	t.Run("migrateRow_same_empty_ref_version1_new_id_and_type", func(t *testing.T) {
+		f := newMigrationFixture(t)
+		const oldPlain, newPlain = "old-aba-id-val", "new-aba-id-internal-val"
+		rawOld := f.seed(t, "ABA_ID_KEY", oldPlain)
+
+		var rawNew string
+		var raceErr error
+		wrapped := &onListStore{
+			Store: f.st,
+			onList: func() {
+				ctx := context.Background()
+				if err := f.st.DeleteSecret(ctx, "ABA_ID_KEY", store.ScopeUser, migScopeID); err != nil {
+					raceErr = err
+					return
+				}
+				if _, _, err := f.local.Set(ctx, &SetSecretInput{
+					Name: "ABA_ID_KEY", Value: newPlain, SecretType: store.SecretTypeInternal,
+					Scope: store.ScopeUser, ScopeID: migScopeID,
+				}); err != nil {
+					raceErr = err
+					return
+				}
+				rawNew, raceErr = f.st.GetSecretValue(ctx, "ABA_ID_KEY", store.ScopeUser, migScopeID)
+			},
+		}
+		f.st = wrapped
+		f.gcp = NewGCPBackendWithClient(wrapped, f.sm, "test-project", "test-hub-id")
+
+		report, log, err := f.run(t, false)
+		if raceErr != nil {
+			t.Fatalf("race hook failed: %v", raceErr)
+		}
+		if !errors.Is(err, ErrMigrationIncomplete) {
+			t.Fatalf("err = %v, want ErrMigrationIncomplete", err)
+		}
+		if report.Unverified != 1 || report.Migrated != 0 || report.Failed != 0 {
+			t.Fatalf("report = %+v, want 1 unverified, 0 migrated, 0 failed", report)
+		}
+		if f.addCount() != 0 {
+			t.Errorf("AddSecretVersion called %d time(s), want 0", f.addCount())
+		}
+		// The recreated internal secret must still hold its local backup untouched.
+		row, gErr := f.st.GetSecret(context.Background(), "ABA_ID_KEY", store.ScopeUser, migScopeID)
+		if gErr != nil {
+			t.Fatalf("GetSecret: %v", gErr)
+		}
+		if row.SecretRef != "" || row.EncryptedValue != rawNew || row.SecretType != store.SecretTypeInternal {
+			t.Fatalf("recreated internal row was clobbered: type=%q ref=%q encMatches=%v", row.SecretType, row.SecretRef, row.EncryptedValue == rawNew)
+		}
+		assertNoLeak(t, report, err, log, oldPlain, newPlain, rawOld, rawNew)
+	})
+
+	t.Run("checkRefRow_same_ref_version1_new_id", func(t *testing.T) {
+		f := newMigrationFixture(t)
+		const oldPlain, newPlain = "old-repair-aba-id-val", "new-repair-aba-id-val"
+		rawOld := f.seedOldRawCopy(t, "REPAIR_ABA_ID", oldPlain)
+		beforeAdd := f.addCount()
+
+		origRow, err := f.st.GetSecret(context.Background(), "REPAIR_ABA_ID", store.ScopeUser, migScopeID)
+		if err != nil {
+			t.Fatalf("GetSecret: %v", err)
+		}
+		// Reset version to 1 via delete+create so we can reproduce Version=1 -> Version=1 ABA.
+		if err := f.st.DeleteSecret(context.Background(), "REPAIR_ABA_ID", store.ScopeUser, migScopeID); err != nil {
+			t.Fatalf("DeleteSecret: %v", err)
+		}
+		if err := f.st.CreateSecret(context.Background(), &store.Secret{
+			ID:         tid("repair-aba-v1-a"),
+			Key:        "REPAIR_ABA_ID",
+			SecretRef:  origRow.SecretRef,
+			SecretType: store.SecretTypeEnvironment,
+			Scope:      store.ScopeUser,
+			ScopeID:    migScopeID,
+		}); err != nil {
+			t.Fatalf("CreateSecret: %v", err)
+		}
+
+		var raceErr error
+		wrapped := &onListStore{
+			Store: f.st,
+			onList: func() {
+				ctx := context.Background()
+				if err := f.st.DeleteSecret(ctx, "REPAIR_ABA_ID", store.ScopeUser, migScopeID); err != nil {
+					raceErr = err
+					return
+				}
+				raceErr = f.st.CreateSecret(ctx, &store.Secret{
+					ID:         tid("repair-aba-v1-b"),
+					Key:        "REPAIR_ABA_ID",
+					SecretRef:  origRow.SecretRef,
+					SecretType: store.SecretTypeEnvironment,
+					Scope:      store.ScopeUser,
+					ScopeID:    migScopeID,
+				})
+			},
+		}
+		f.st = wrapped
+		f.gcp = NewGCPBackendWithClient(wrapped, f.sm, "test-project", "test-hub-id")
+
+		report, log, err := f.run(t, false)
+		if raceErr != nil {
+			t.Fatalf("race hook failed: %v", raceErr)
+		}
+		if !errors.Is(err, ErrMigrationIncomplete) {
+			t.Fatalf("err = %v, want ErrMigrationIncomplete", err)
+		}
+		if report.Unverified != 1 || report.Repaired != 0 || report.Verified != 0 {
+			t.Fatalf("report = %+v, want 1 unverified, 0 repaired, 0 verified", report)
+		}
+		if f.addCount() != beforeAdd {
+			t.Errorf("AddSecretVersion called %d time(s) during checkRefRow ABA, want 0", f.addCount()-beforeAdd)
+		}
+		assertNoLeak(t, report, err, log, oldPlain, newPlain, rawOld, origRow.SecretRef)
+	})
 }

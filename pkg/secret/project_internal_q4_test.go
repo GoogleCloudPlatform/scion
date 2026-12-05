@@ -175,10 +175,8 @@ func TestMigrateLocalToGCP_ProjectScopeInternalSecretCopiedVerbatim(t *testing.T
 	if report.Migrated != 1 {
 		t.Fatalf("Migrated = %d, want 1", report.Migrated)
 	}
-	f.sm.mu.Lock()
-	got := string(f.sm.versions[f.path(store.ProjectGitSSHKeySecretName, store.ScopeProject, projID)])
-	f.sm.mu.Unlock()
-	if got != payload {
+	got, ok := f.smValueFor(store.ProjectGitSSHKeySecretName, store.ScopeProject, projID)
+	if !ok || got != payload {
 		t.Error("Secret Manager holds a value other than the decoded project internal secret")
 	}
 	row, gErr := f.st.GetSecret(context.Background(), store.ProjectGitSSHKeySecretName, store.ScopeProject, projID)
