@@ -770,7 +770,7 @@ for _arg in "$@"; do
     esac
 done{fallback_block}{effort_block}
 # Exec AGY with all arguments passed through
-exec agy --dangerously-skip-permissions{effort_flag}{fallback_exec_ref} "${{_exec_args[@]}}"
+exec "$_agy_bin" --dangerously-skip-permissions{effort_flag}{fallback_exec_ref} "${{_exec_args[@]}}"
 """
     elif effective_model:
         model_block = f"""
@@ -796,12 +796,12 @@ if [ "$_has_model_flag" = "false" ]; then
 fi
 
 # Exec AGY with all arguments passed through
-exec agy --dangerously-skip-permissions "${{_model_args[@]}}" "$@"
+exec "$_agy_bin" --dangerously-skip-permissions "${{_model_args[@]}}" "$@"
 """
     else:
         model_block = """
 # Exec AGY with all arguments passed through
-exec agy --dangerously-skip-permissions "$@"
+exec "$_agy_bin" --dangerously-skip-permissions "$@"
 """
 
     script = f"""#!/bin/bash
@@ -846,6 +846,17 @@ d['enterpriseOnboardingComplete'] = True
 with open(p, 'w') as f: json.dump(d, f, indent=2); f.write('\\n')
 print('agy-wrapper: marked enterprise onboarding complete', file=sys.stderr)
 "
+fi
+
+# Resolve the agy binary: prefer PATH, fall back to the image's standard
+# install location (/usr/local/bin/agy), and fail clearly if absent.
+_agy_bin="$(command -v agy 2>/dev/null || true)"
+if [ -z "$_agy_bin" ] && [ -x /usr/local/bin/agy ]; then
+    _agy_bin="/usr/local/bin/agy"
+fi
+if [ -z "$_agy_bin" ]; then
+    echo "agy-wrapper: missing harness binary: agy (not found on PATH or at /usr/local/bin/agy)" >&2
+    exit 1
 fi
 {model_block}"""
 
