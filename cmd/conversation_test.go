@@ -82,8 +82,8 @@ func TestConversationListFlags(t *testing.T) {
 	require.NotNil(t, f, "--project flag should exist")
 	assert.Equal(t, "", f.DefValue)
 
-	f = flags.Lookup("json")
-	require.NotNil(t, f, "--json flag should exist")
+	f = conversationListCmd.InheritedFlags().Lookup("json")
+	require.NotNil(t, f, "--json flag should be inherited from root")
 	assert.Equal(t, "false", f.DefValue)
 
 	f = flags.Lookup("limit")
@@ -104,8 +104,8 @@ func TestConversationMessagesFlags(t *testing.T) {
 	f = flags.Lookup("after")
 	require.NotNil(t, f, "--after flag should exist")
 
-	f = flags.Lookup("json")
-	require.NotNil(t, f, "--json flag should exist")
+	f = conversationMessagesCmd.InheritedFlags().Lookup("json")
+	require.NotNil(t, f, "--json flag should be inherited from root")
 }
 
 func TestConversationCreateFlags(t *testing.T) {
@@ -114,8 +114,8 @@ func TestConversationCreateFlags(t *testing.T) {
 	f := flags.Lookup("project")
 	require.NotNil(t, f, "--project flag should exist")
 
-	f = flags.Lookup("json")
-	require.NotNil(t, f, "--json flag should exist")
+	f = conversationCreateCmd.InheritedFlags().Lookup("json")
+	require.NotNil(t, f, "--json flag should be inherited from root")
 }
 
 // TestConversationCreateHelpStatesAllowedCharacters covers ptone/scion#8455:
@@ -132,17 +132,15 @@ func TestConversationCreateHelpStatesAllowedCharacters(t *testing.T) {
 }
 
 func TestConversationGetFlags(t *testing.T) {
-	flags := conversationGetCmd.Flags()
-
-	f := flags.Lookup("json")
-	require.NotNil(t, f, "--json flag should exist")
+	f := conversationGetCmd.InheritedFlags().Lookup("json")
+	require.NotNil(t, f, "--json flag should be inherited from root")
 }
 
 func TestConversationGetMessageFlags(t *testing.T) {
 	flags := conversationGetMessageCmd.Flags()
 
-	f := flags.Lookup("json")
-	require.NotNil(t, f, "--json flag should exist")
+	f := conversationGetMessageCmd.InheritedFlags().Lookup("json")
+	require.NotNil(t, f, "--json flag should be inherited from root")
 	assert.Equal(t, "false", f.DefValue)
 
 	f = flags.Lookup("body")
@@ -235,7 +233,7 @@ func TestConversationBareAndUnknownSubcommand(t *testing.T) {
 	t.Setenv("HOME", tmpHome)
 	projectPath = setupConversationCreateProject(t, tmpHome, server.URL, "")
 	convProject = ""
-	convJSON = false
+	outputJSONFlag = false
 	outputFormat = ""
 
 	execArgs := func(t *testing.T, args []string) (string, error) {
@@ -323,10 +321,8 @@ func TestConversationParticipantsRequiresArgs(t *testing.T) {
 }
 
 func TestConversationParticipantsFlags(t *testing.T) {
-	flags := conversationParticipantsCmd.Flags()
-
-	f := flags.Lookup("json")
-	require.NotNil(t, f, "--json flag should exist")
+	f := conversationParticipantsCmd.InheritedFlags().Lookup("json")
+	require.NotNil(t, f, "--json flag should be inherited from root")
 	assert.Equal(t, "false", f.DefValue)
 }
 
@@ -418,8 +414,8 @@ func TestConversationCatchUpFlags(t *testing.T) {
 	require.NotNil(t, f, "--since flag should exist")
 	assert.Equal(t, "1h", f.DefValue)
 
-	f = flags.Lookup("json")
-	require.NotNil(t, f, "--json flag should exist")
+	f = conversationCatchUpCmd.InheritedFlags().Lookup("json")
+	require.NotNil(t, f, "--json flag should be inherited from root")
 	assert.Equal(t, "false", f.DefValue)
 }
 
@@ -439,7 +435,7 @@ type conversationCreateTestState struct {
 	home           string
 	projectPath    string
 	convProject    string
-	convCreateJSON bool
+	outputJSONFlag bool
 	outputFormat   string
 }
 
@@ -448,7 +444,7 @@ func saveConversationCreateTestState() conversationCreateTestState {
 		home:           os.Getenv("HOME"),
 		projectPath:    projectPath,
 		convProject:    convProject,
-		convCreateJSON: convCreateJSON,
+		outputJSONFlag: outputJSONFlag,
 		outputFormat:   outputFormat,
 	}
 }
@@ -457,7 +453,7 @@ func (s conversationCreateTestState) restore() {
 	_ = os.Setenv("HOME", s.home)
 	projectPath = s.projectPath
 	convProject = s.convProject
-	convCreateJSON = s.convCreateJSON
+	outputJSONFlag = s.outputJSONFlag
 	outputFormat = s.outputFormat
 }
 
@@ -545,7 +541,7 @@ func TestRunConversationCreate_DefaultsProjectFromHubContext(t *testing.T) {
 	projectDir := setupConversationCreateProject(t, tmpHome, server.URL, "hub-linked-project-id")
 	projectPath = projectDir
 	convProject = ""
-	convCreateJSON = true // routes output through outputJSON instead of Printf
+	outputJSONFlag = true // routes output through outputJSON instead of Printf
 
 	cmd := &cobra.Command{}
 	cmd.SetContext(context.Background())
@@ -596,7 +592,7 @@ func TestRunConversationCreate_NoProjectResolvable_SendsEmpty(t *testing.T) {
 	projectDir := setupConversationCreateProject(t, tmpHome, server.URL, "") // no hub.projectId, no project_id
 	projectPath = projectDir
 	convProject = ""
-	convCreateJSON = true
+	outputJSONFlag = true
 
 	cmd := &cobra.Command{}
 	cmd.SetContext(context.Background())
@@ -645,7 +641,7 @@ func TestRunConversationCreate_ProjectRequiredHint_AppendsResolveHint(t *testing
 	projectDir := setupConversationCreateProject(t, tmpHome, server.URL, "")
 	projectPath = projectDir
 	convProject = ""
-	convCreateJSON = true
+	outputJSONFlag = true
 
 	cmd := &cobra.Command{}
 	cmd.SetContext(context.Background())
@@ -675,7 +671,7 @@ func TestRunConversationCreate_UnrelatedBadRequest_NoResolveHint(t *testing.T) {
 	projectDir := setupConversationCreateProject(t, tmpHome, server.URL, "")
 	projectPath = projectDir
 	convProject = ""
-	convCreateJSON = true
+	outputJSONFlag = true
 
 	cmd := &cobra.Command{}
 	cmd.SetContext(context.Background())
@@ -689,24 +685,24 @@ func TestRunConversationCreate_UnrelatedBadRequest_NoResolveHint(t *testing.T) {
 // conversationListTestState saves/restores the package-level flag variables
 // runConversationList reads, mirroring conversationCreateTestState.
 type conversationListTestState struct {
-	home         string
-	projectPath  string
-	convProject  string
-	convJSON     bool
-	convLimit    int
-	convAll      bool
-	outputFormat string
+	home           string
+	projectPath    string
+	convProject    string
+	outputJSONFlag bool
+	convLimit      int
+	convAll        bool
+	outputFormat   string
 }
 
 func saveConversationListTestState() conversationListTestState {
 	return conversationListTestState{
-		home:         os.Getenv("HOME"),
-		projectPath:  projectPath,
-		convProject:  convProject,
-		convJSON:     convJSON,
-		convLimit:    convLimit,
-		convAll:      convAll,
-		outputFormat: outputFormat,
+		home:           os.Getenv("HOME"),
+		projectPath:    projectPath,
+		convProject:    convProject,
+		outputJSONFlag: outputJSONFlag,
+		convLimit:      convLimit,
+		convAll:        convAll,
+		outputFormat:   outputFormat,
 	}
 }
 
@@ -714,7 +710,7 @@ func (s conversationListTestState) restore() {
 	_ = os.Setenv("HOME", s.home)
 	projectPath = s.projectPath
 	convProject = s.convProject
-	convJSON = s.convJSON
+	outputJSONFlag = s.outputJSONFlag
 	convLimit = s.convLimit
 	convAll = s.convAll
 	outputFormat = s.outputFormat
@@ -766,7 +762,7 @@ func TestRunConversationList_DefaultsProjectFromHubContext(t *testing.T) {
 	projectDir := setupConversationCreateProject(t, tmpHome, server.URL, "hub-linked-project-id")
 	projectPath = projectDir
 	convProject = ""
-	convJSON = true // routes output through outputJSON instead of a tabwriter
+	outputJSONFlag = true // routes output through outputJSON instead of a tabwriter
 
 	cmd := &cobra.Command{}
 	cmd.SetContext(context.Background())
@@ -797,7 +793,7 @@ func TestRunConversationList_NoProjectResolvable_SendsEmpty(t *testing.T) {
 	projectDir := setupConversationCreateProject(t, tmpHome, server.URL, "") // no hub.projectId
 	projectPath = projectDir
 	convProject = ""
-	convJSON = true
+	outputJSONFlag = true
 
 	cmd := &cobra.Command{}
 	cmd.SetContext(context.Background())
@@ -828,7 +824,7 @@ func TestRunConversationList_ExplicitProjectFlag_Wins(t *testing.T) {
 	projectDir := setupConversationCreateProject(t, tmpHome, server.URL, "hub-linked-project-id")
 	projectPath = projectDir
 	convProject = "explicit-flag-project-id"
-	convJSON = true
+	outputJSONFlag = true
 
 	cmd := &cobra.Command{}
 	cmd.SetContext(context.Background())
@@ -883,7 +879,7 @@ func TestRunConversationList_AgentHubContext_HubNotEnabledInSettings(t *testing.
 	t.Setenv("HOME", tmpHome)
 	projectPath = setupProjectWithoutHubEnabled(t, tmpHome)
 	convProject = ""
-	convJSON = true
+	outputJSONFlag = true
 
 	cmd := &cobra.Command{}
 	cmd.SetContext(context.Background())
@@ -899,9 +895,9 @@ func TestRunConversationList_AgentHubContext_HubNotEnabledInSettings(t *testing.
 func TestRunConversationCatchUp_AgentHubContext_HubNotEnabledInSettings(t *testing.T) {
 	orig := saveConversationListTestState()
 	defer orig.restore()
-	origCatchUpJSON, origCatchUpSince := convCatchUpJSON, convCatchUpSince
+	origCatchUpJSON, origCatchUpSince := outputJSONFlag, convCatchUpSince
 	defer func() {
-		convCatchUpJSON, convCatchUpSince = origCatchUpJSON, origCatchUpSince
+		outputJSONFlag, convCatchUpSince = origCatchUpJSON, origCatchUpSince
 	}()
 
 	const convID = "11111111-1111-1111-1111-111111111111"
@@ -923,7 +919,7 @@ func TestRunConversationCatchUp_AgentHubContext_HubNotEnabledInSettings(t *testi
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
 	projectPath = setupProjectWithoutHubEnabled(t, tmpHome)
-	convCatchUpJSON = true
+	outputJSONFlag = true
 	convCatchUpSince = "1h"
 
 	cmd := &cobra.Command{}
@@ -947,9 +943,9 @@ func TestRunConversationCatchUp_AgentHubContext_HubNotEnabledInSettings(t *testi
 func TestRunConversationCatchUp_AgentHubContext_ForbiddenForNonParticipant(t *testing.T) {
 	orig := saveConversationListTestState()
 	defer orig.restore()
-	origCatchUpJSON, origCatchUpSince := convCatchUpJSON, convCatchUpSince
+	origCatchUpJSON, origCatchUpSince := outputJSONFlag, convCatchUpSince
 	defer func() {
-		convCatchUpJSON, convCatchUpSince = origCatchUpJSON, origCatchUpSince
+		outputJSONFlag, convCatchUpSince = origCatchUpJSON, origCatchUpSince
 	}()
 
 	const convID = "22222222-2222-2222-2222-222222222222"
@@ -976,7 +972,7 @@ func TestRunConversationCatchUp_AgentHubContext_ForbiddenForNonParticipant(t *te
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
 	projectPath = setupProjectWithoutHubEnabled(t, tmpHome)
-	convCatchUpJSON = false
+	outputJSONFlag = false
 	convCatchUpSince = "1h"
 
 	cmd := &cobra.Command{}
@@ -1031,7 +1027,7 @@ func TestRunConversationList_NameColumn(t *testing.T) {
 		return captureStdout(t, func() { require.NoError(t, runConversationList(cmd, nil)) })
 	}
 
-	convJSON = false
+	outputJSONFlag = false
 	outputFormat = ""
 	names := map[string]string{}
 	for _, line := range strings.Split(strings.TrimSpace(run()), "\n")[1:] {
@@ -1050,7 +1046,7 @@ func TestRunConversationList_NameColumn(t *testing.T) {
 		"conv-grp-dm": "group-thread",
 	}, names)
 
-	convJSON = true
+	outputJSONFlag = true
 	var got struct {
 		Conversations []map[string]any `json:"conversations"`
 	}
@@ -1086,7 +1082,7 @@ func TestRunConversationList_FullIDsRoundTrip(t *testing.T) {
 	_ = os.Setenv("HOME", tmpHome)
 	projectPath = setupConversationCreateProject(t, tmpHome, server.URL, "")
 	convProject = ""
-	convJSON = false
+	outputJSONFlag = false
 	outputFormat = ""
 
 	cmd := &cobra.Command{}
@@ -1106,7 +1102,7 @@ func TestRunConversationList_FullIDsRoundTrip(t *testing.T) {
 	assert.Equal(t, convID, got)
 
 	// JSON output carries the same full IDs.
-	convJSON = true
+	outputJSONFlag = true
 	jsonOut := captureStdout(t, func() { require.NoError(t, runConversationList(cmd, nil)) })
 	var parsed struct {
 		Conversations []map[string]any `json:"conversations"`
@@ -1270,7 +1266,7 @@ func TestRunConversationList_TruncationNotice_TableAndJSON(t *testing.T) {
 
 	// Truncated table output: table on stdout, notice on stderr.
 	respBody = truncatedBody
-	convJSON = false
+	outputJSONFlag = false
 	outputFormat = ""
 	cmd := &cobra.Command{}
 	cmd.SetContext(context.Background())
@@ -1292,7 +1288,7 @@ func TestRunConversationList_TruncationNotice_TableAndJSON(t *testing.T) {
 	// Truncated JSON output: pure valid JSON with total/truncated on stdout,
 	// and truncation notice on stderr.
 	respBody = truncatedBody
-	convJSON = true
+	outputJSONFlag = true
 	outputFormat = ""
 	stdout, stderr = captureStdoutStderr(t, func() {
 		require.NoError(t, runConversationList(cmd, nil))
@@ -1350,7 +1346,7 @@ func TestRunConversationList_AllFlag_OmitsLimit(t *testing.T) {
 	t.Setenv("HOME", tmpHome)
 	projectPath = setupConversationCreateProject(t, tmpHome, server.URL, "")
 	convProject = ""
-	convJSON = true
+	outputJSONFlag = true
 	outputFormat = ""
 
 	// With --all set (and default --limit untouched), limit query param is omitted.

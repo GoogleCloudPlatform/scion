@@ -40,7 +40,6 @@ var errUsageBudgetsExperimentDisabled = errors.New("token budgets are not enable
 type usageBudgetsFlags struct {
 	user  string
 	group string
-	json  bool
 }
 
 type usageBudgetsOverrideFlags struct {
@@ -48,7 +47,6 @@ type usageBudgetsOverrideFlags struct {
 	clear  bool
 	user   string
 	reason string
-	json   bool
 }
 
 func newUsageBudgetsCmd() *cobra.Command {
@@ -80,7 +78,6 @@ Examples:
 
 	cmd.Flags().StringVar(&f.user, "user", "", `Query budgets for a user ID (or "me" for the current user)`)
 	cmd.Flags().StringVar(&f.group, "group", "", "Query pooled budgets for a group ID or slug")
-	cmd.Flags().BoolVar(&f.json, "json", false, "Output raw JSON response from the Hub")
 
 	markFlagsForMode(cmd, ModeHuman, "user", "group")
 	cmd.AddCommand(newUsageBudgetsOverrideCmd())
@@ -116,7 +113,6 @@ Examples:
 	cmd.Flags().BoolVar(&f.clear, "clear", false, "Clear an active override (sets override_until to null)")
 	cmd.Flags().StringVar(&f.user, "user", "", `Target user ID (or "me") for user-scoped budget override (hub admin only)`)
 	cmd.Flags().StringVar(&f.reason, "reason", "", "Optional audit reason recorded with the override")
-	cmd.Flags().BoolVar(&f.json, "json", false, "Output raw JSON response from the Hub")
 
 	return cmd
 }
@@ -157,7 +153,7 @@ func runUsageBudgets(cmd *cobra.Command, f usageBudgetsFlags) error {
 	ctx, cancel := context.WithTimeout(parentCtx, 30*time.Second)
 	defer cancel()
 
-	wantJSON := f.json || isJSONOutput()
+	wantJSON := isJSONOutput()
 
 	if groupRef != "" {
 		resp, err := client.Usage().GetGroupBudgets(ctx, groupRef, nil)
@@ -368,7 +364,7 @@ func runUsageBudgetsOverride(cmd *cobra.Command, rawBudgetID string, f usageBudg
 		return formatUsageBudgetAPIError(ovErr, true, true)
 	}
 
-	if f.json || isJSONOutput() {
+	if isJSONOutput() {
 		return writeUsageRawJSON(cmd.OutOrStdout(), updated.Raw, updated)
 	}
 	writeUsageBudgetOverrideResult(cmd.OutOrStdout(), updated, f.clear)

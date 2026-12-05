@@ -32,11 +32,11 @@ func runGlobalHubStatusForTest(t *testing.T, globalSettings, format string) stri
 	require.NoError(t, os.MkdirAll(filepath.Join(home, ".scion"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".scion", "settings.yaml"), []byte(globalSettings), 0o644))
 	t.Chdir(home)
-	origProjectPath, origGlobal, origFormat, origJSON, origEP := projectPath, globalMode, outputFormat, hubOutputJSON, hubEndpoint
+	origProjectPath, origGlobal, origFormat, origJSON, origEP := projectPath, globalMode, outputFormat, outputJSONFlag, hubEndpoint
 	t.Cleanup(func() {
-		projectPath, globalMode, outputFormat, hubOutputJSON, hubEndpoint = origProjectPath, origGlobal, origFormat, origJSON, origEP
+		projectPath, globalMode, outputFormat, outputJSONFlag, hubEndpoint = origProjectPath, origGlobal, origFormat, origJSON, origEP
 	})
-	projectPath, globalMode, outputFormat, hubOutputJSON, hubEndpoint = "global", true, format, false, ""
+	projectPath, globalMode, outputFormat, outputJSONFlag, hubEndpoint = "global", true, format, false, ""
 
 	var err error
 	stdout, _ := captureStdIO(t, func() { err = runHubStatus(hubStatusCmd, nil) })

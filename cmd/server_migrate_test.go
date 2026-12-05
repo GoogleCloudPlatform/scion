@@ -132,10 +132,13 @@ func TestParsePostgresDestDSN(t *testing.T) {
 func TestServerMigrateCmdRegistered(t *testing.T) {
 	for _, c := range serverCmd.Commands() {
 		if c.Name() == "migrate" {
-			for _, flagName := range []string{"from", "to", "json", "source-running-ok", "ignore-source-table", "batch-size", "drop-source"} {
+			for _, flagName := range []string{"from", "to", "source-running-ok", "ignore-source-table", "batch-size", "drop-source"} {
 				if c.Flags().Lookup(flagName) == nil {
 					t.Errorf("server migrate missing flag --%s", flagName)
 				}
+			}
+			if c.InheritedFlags().Lookup("json") == nil {
+				t.Errorf("server migrate missing inherited flag --json")
 			}
 			return
 		}
@@ -174,18 +177,18 @@ func TestServerMigrate_FlagWiringAndOutput(t *testing.T) {
 	// Save and restore package-level flag vars so tests stay isolated.
 	origBatch := migrateBatchSize
 	origIgnore := migrateIgnoreSourceTables
-	origJSON := migrateJSON
+	origJSON := outputJSONFlag
 	origRunningOK := migrateSourceRunningOK
 	t.Cleanup(func() {
 		migrateBatchSize = origBatch
 		migrateIgnoreSourceTables = origIgnore
-		migrateJSON = origJSON
+		outputJSONFlag = origJSON
 		migrateSourceRunningOK = origRunningOK
 	})
 
 	// Parse repeatable --ignore-source-table, --source-running-ok, --json, and --batch-size.
 	migrateIgnoreSourceTables = nil
-	migrateJSON = false
+	outputJSONFlag = false
 	migrateSourceRunningOK = false
 	migrateBatchSize = 0
 	if err := serverMigrateCmd.ParseFlags([]string{
@@ -210,8 +213,8 @@ func TestServerMigrate_FlagWiringAndOutput(t *testing.T) {
 	if !reflect.DeepEqual(opts.IgnoreSourceTables, wantIgnored) {
 		t.Errorf("opts.IgnoreSourceTables = %v, want %v", opts.IgnoreSourceTables, wantIgnored)
 	}
-	if !migrateJSON {
-		t.Error("migrateJSON = false, want true")
+	if !outputJSONFlag {
+		t.Error("outputJSONFlag = false, want true")
 	}
 
 	sampleReport := &servermigrate.Report{

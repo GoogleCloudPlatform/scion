@@ -276,8 +276,8 @@ func runProfileRoot(t *testing.T, args ...string) (profileRun, error) {
 		"project.service-accounts", "create", "start", "resume", "list", "stop", "suspend", "delete", "look", "logs", "message"} {
 		walk(realCommand(t, p))
 	}
-	hubOutputJSON, outputFormat, projectPath = false, "", ""
-	t.Cleanup(func() { rootCmd.SetArgs(nil); hubOutputJSON, outputFormat = false, "" })
+	outputJSONFlag, outputFormat, projectPath = false, "", ""
+	t.Cleanup(func() { rootCmd.SetArgs(nil); outputJSONFlag, outputFormat = false, "" })
 	rootCmd.SetArgs(args)
 	var err error
 	var r profileRun

@@ -333,7 +333,6 @@ Examples:
 	cmd.Flags().StringArrayVar(&onFailedReasons, "on-failed-reason", nil, "Inline or override per-reason failure fallback REASON=OUTCOME")
 	cmd.Flags().StringVar(&rejectReason, "reject-reason", "", "Inline or override chain-level rejection reason template")
 	cmd.Flags().StringVar(&rejectRemediation, "reject-remediation", "", "Inline or override chain-level advisory remediation template")
-	cmd.Flags().Bool("json", false, "Output in JSON format")
 
 	return cmd
 }

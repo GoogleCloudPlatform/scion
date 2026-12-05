@@ -77,12 +77,12 @@ func TestProjectSystemOneCLI_ListAddRemoveSetAndGates(t *testing.T) {
 	require.NoError(t, err)
 
 	origLoader := projectSystemOneClientLoader
-	origJSON := hubOutputJSON
+	origJSON := outputJSONFlag
 	origFmt := outputFormat
 	origClear := projectSystemOneClear
 	t.Cleanup(func() {
 		projectSystemOneClientLoader = origLoader
-		hubOutputJSON = origJSON
+		outputJSONFlag = origJSON
 		outputFormat = origFmt
 		projectSystemOneClear = origClear
 		projectSystemOneListCmd.SetOut(nil)
@@ -93,7 +93,7 @@ func TestProjectSystemOneCLI_ListAddRemoveSetAndGates(t *testing.T) {
 	projectSystemOneClientLoader = func() (hubclient.SystemOneService, string, error) {
 		return client.SystemOne(), "proj-123", nil
 	}
-	hubOutputJSON = false
+	outputJSONFlag = false
 	outputFormat = ""
 	projectSystemOneClear = false
 

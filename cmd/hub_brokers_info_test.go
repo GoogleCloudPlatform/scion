@@ -132,17 +132,17 @@ func setupBrokersInfoTest(t *testing.T, hub *fakeBrokersInfoHub) {
 
 	origProjectPath := projectPath
 	origOutputFormat := outputFormat
-	origHubJSON := hubOutputJSON
+	origHubJSON := outputJSONFlag
 	origGlobal := globalMode
 	t.Cleanup(func() {
 		projectPath = origProjectPath
 		outputFormat = origOutputFormat
-		hubOutputJSON = origHubJSON
+		outputJSONFlag = origHubJSON
 		globalMode = origGlobal
 	})
 	projectPath = ""
 	outputFormat = ""
-	hubOutputJSON = false
+	outputJSONFlag = false
 	globalMode = true
 }
 
@@ -224,7 +224,7 @@ func TestRunHubBrokersInfo_Projects(t *testing.T) {
 			projectsByID: projects,
 		}
 		setupBrokersInfoTest(t, hub)
-		hubOutputJSON = true
+		outputJSONFlag = true
 
 		var runErr error
 		out := captureStdout(t, func() {
@@ -261,7 +261,7 @@ func TestRunHubBrokersInfo_Projects(t *testing.T) {
 		require.NoError(t, runErr)
 		assert.Contains(t, textOut, "Projects: none\n")
 
-		hubOutputJSON = true
+		outputJSONFlag = true
 		jsonOut := captureStdout(t, func() {
 			runErr = runHubBrokersInfo(hubBrokersInfoCmd, []string{brokerIDB})
 		})

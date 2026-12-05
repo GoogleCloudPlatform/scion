@@ -37,7 +37,6 @@ var (
 	leaveDeleteAgents bool
 	leaveKeepAgents   bool
 	leaveDryRun       bool
-	leaveJSON         bool
 )
 
 // projectLeaveCmd is 'scion project leave' (ptone/scion#7494). It always
@@ -76,7 +75,7 @@ Hub connectivity and the hub.project_self_leave experiment.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		opts := leaveOptions{
 			dryRun:      leaveDryRun,
-			json:        leaveJSON || isJSONOutput(),
+			json:        isJSONOutput(),
 			agents:      leaveAgentFlagChoice(leaveDeleteAgents, leaveKeepAgents),
 			yes:         autoConfirm,
 			interactive: projectLeaveStdinIsTerminal(),
@@ -566,7 +565,6 @@ func init() {
 	projectLeaveCmd.Flags().BoolVar(&leaveDeleteAgents, "delete-agents", false, "Delete your agents in the project before leaving (waits until the Hub confirms each delete)")
 	projectLeaveCmd.Flags().BoolVar(&leaveKeepAgents, "keep-agents", false, "Leave your agents in the project stopped and on hold")
 	projectLeaveCmd.Flags().BoolVar(&leaveDryRun, "dry-run", false, "Show what leaving would change, and change nothing")
-	projectLeaveCmd.Flags().BoolVar(&leaveJSON, "json", false, "Output the leave result, or the error, as JSON")
 	projectLeaveCmd.MarkFlagsMutuallyExclusive("delete-agents", "keep-agents")
 	projectCmd.AddCommand(projectLeaveCmd)
 }

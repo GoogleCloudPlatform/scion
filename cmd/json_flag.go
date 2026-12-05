@@ -14,8 +14,38 @@
 
 package cmd
 
-// wantJSON reports whether a command should print JSON. It treats a
-// command's own --json flag and the global --format json the same.
-func wantJSON(jsonFlag bool) bool {
-	return jsonFlag || isJSONOutput()
+import (
+	"fmt"
+
+	"github.com/spf13/cobra"
+)
+
+// resolveOutputFormat validates --format and the root --json alias, enforces
+// interactiveOnlyCommands, and clears JSON output for jsonNoOpCommands.
+func resolveOutputFormat(cmd *cobra.Command) error {
+	if outputFormat != "" && outputFormat != "json" && outputFormat != "plain" {
+		return fmt.Errorf("invalid format: %s (allowed: json, plain)", outputFormat)
+	}
+	if outputJSONFlag {
+		if outputFormat != "" && outputFormat != "json" {
+			return fmt.Errorf("cannot use --json with --format %s", outputFormat)
+		}
+		outputFormat = "json"
+	}
+	if outputFormat == "json" {
+		// Reject --format json / --json for interactive/streaming commands
+		if reason, ok := interactiveOnlyCommands[cmd.CommandPath()]; ok {
+			flag := "--format json"
+			if outputJSONFlag && !cmd.Flags().Changed("format") {
+				flag = "--json"
+			}
+			return fmt.Errorf("%s is not supported for '%s' because %s", flag, cmd.CommandPath(), reason)
+		}
+		// Silently ignore --format json / --json for commands that don't support structured output
+		if jsonNoOpCommands[cmd.CommandPath()] {
+			outputFormat = ""
+			outputJSONFlag = false
+		}
+	}
+	return nil
 }

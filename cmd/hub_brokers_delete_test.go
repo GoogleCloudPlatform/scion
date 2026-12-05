@@ -171,21 +171,21 @@ func setupBrokersDeleteTest(t *testing.T, hub *fakeBrokersDeleteHub, confirm boo
 
 	origProjectPath := projectPath
 	origOutputFormat := outputFormat
-	origHubJSON := hubOutputJSON
+	origHubJSON := outputJSONFlag
 	origGlobal := globalMode
 	origConfirm := autoConfirm
 	origNonInteractive := nonInteractive
 	t.Cleanup(func() {
 		projectPath = origProjectPath
 		outputFormat = origOutputFormat
-		hubOutputJSON = origHubJSON
+		outputJSONFlag = origHubJSON
 		globalMode = origGlobal
 		autoConfirm = origConfirm
 		nonInteractive = origNonInteractive
 	})
 	projectPath = ""
 	outputFormat = ""
-	hubOutputJSON = false
+	outputJSONFlag = false
 	globalMode = true
 	autoConfirm = confirm
 	nonInteractive = false

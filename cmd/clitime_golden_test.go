@@ -109,13 +109,13 @@ func runRootGolden(t *testing.T, args ...string) (string, error) {
 	restoreAllSilenceUsage(t)
 	origProject, origFormat := projectPath, outputFormat
 	origTZ, origUTC := displayTZ, displayUTC
-	origShowAll, origMsgJSON, origMsgLimit, origMsgAll := messagesIncludeRead, messagesJSON, messagesLimit, messagesAll
-	origSecretJSON, origSecretProject, origSecretBroker := secretOutputJSON, secretProjectScope, secretBrokerScope
+	origShowAll, origMsgJSON, origMsgLimit, origMsgAll := messagesIncludeRead, outputJSONFlag, messagesLimit, messagesAll
+	origSecretJSON, origSecretProject, origSecretBroker := outputJSONFlag, secretProjectScope, secretBrokerScope
 	t.Cleanup(func() {
 		projectPath, outputFormat = origProject, origFormat
 		displayTZ, displayUTC = origTZ, origUTC
-		messagesIncludeRead, messagesJSON, messagesLimit, messagesAll = origShowAll, origMsgJSON, origMsgLimit, origMsgAll
-		secretOutputJSON, secretProjectScope, secretBrokerScope = origSecretJSON, origSecretProject, origSecretBroker
+		messagesIncludeRead, outputJSONFlag, messagesLimit, messagesAll = origShowAll, origMsgJSON, origMsgLimit, origMsgAll
+		outputJSONFlag, secretProjectScope, secretBrokerScope = origSecretJSON, origSecretProject, origSecretBroker
 		rootCmd.SetArgs(nil)
 		rootCmd.SetErr(nil)
 	})
@@ -125,7 +125,7 @@ func runRootGolden(t *testing.T, args ...string) (string, error) {
 	resetTimeZoneFlagsChanged(t)
 	t.Cleanup(func() { resetTimeZoneFlagsChanged(t) })
 	displayTZ, displayUTC, outputFormat = "", false, ""
-	messagesIncludeRead, messagesJSON, messagesLimit, messagesAll, secretOutputJSON = false, false, 50, false, false
+	messagesIncludeRead, outputJSONFlag, messagesLimit, messagesAll = false, false, 50, false
 
 	var stderr bytes.Buffer
 	rootCmd.SetErr(&stderr)

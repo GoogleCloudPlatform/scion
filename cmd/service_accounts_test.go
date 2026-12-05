@@ -49,7 +49,7 @@ func saveSACLIState() saCLITestState {
 		home:        os.Getenv("HOME"),
 		globalMode:  globalMode,
 		projectPath: projectPath,
-		outputJSON:  saOutputJSON,
+		outputJSON:  outputJSONFlag,
 		assignable:  saGlobalListAssignable,
 		hubEndpoint: os.Getenv("SCION_HUB_ENDPOINT"),
 	}
@@ -59,7 +59,7 @@ func (s saCLITestState) restore() {
 	_ = os.Setenv("HOME", s.home)
 	globalMode = s.globalMode
 	projectPath = s.projectPath
-	saOutputJSON = s.outputJSON
+	outputJSONFlag = s.outputJSON
 	saGlobalListAssignable = s.assignable
 	if s.hubEndpoint == "" {
 		_ = os.Unsetenv("SCION_HUB_ENDPOINT")
@@ -126,7 +126,7 @@ func TestSAScopedList_Global_AsksForHubScope(t *testing.T) {
 
 	seen := saCLIHub(t, saCLIHubScopedBody)
 	globalMode = true
-	saOutputJSON = false
+	outputJSONFlag = false
 	saGlobalListAssignable = false
 
 	require.NoError(t, runSAScopedList(nil, nil))
@@ -149,7 +149,7 @@ func TestProjectSAList_StillWorksAndStaysNarrow(t *testing.T) {
 
 	seen := saCLIHub(t, `{"items":[]}`)
 	globalMode = false
-	saOutputJSON = false
+	outputJSONFlag = false
 
 	require.NoError(t, runSAList(nil, nil))
 
@@ -174,7 +174,7 @@ func TestSAScopedList_ThreeScopesDivergeOnTheWire(t *testing.T) {
 		seen := saCLIHub(t, `{"items":[]}`)
 		globalMode = global
 		saGlobalListAssignable = assignable
-		saOutputJSON = false
+		outputJSONFlag = false
 		require.NoError(t, runSAScopedList(nil, nil))
 		return seen.Encode()
 	}
@@ -295,7 +295,7 @@ func TestSAScopedShow_GlobalUsesTheFlatRoute(t *testing.T) {
 	useHubForTest(t, srv.URL)
 
 	globalMode = true
-	saOutputJSON = false
+	outputJSONFlag = false
 
 	require.NoError(t, runSAScopedShow(nil, []string{"hub-sa-1"}))
 	require.Equal(t, "/api/v1/gcp-service-accounts/hub-sa-1", path)

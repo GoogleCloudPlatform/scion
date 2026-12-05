@@ -32,7 +32,6 @@ import (
 
 var (
 	notificationsShowAll bool
-	notificationsJSON    bool
 	notificationsAckAll  bool
 
 	subscribeAgent    string
@@ -44,8 +43,7 @@ var (
 
 	updateTriggers []string
 
-	subscriptionsAll  bool
-	subscriptionsJSON bool
+	subscriptionsAll bool
 )
 
 // Default trigger activities for subscriptions.
@@ -169,7 +167,6 @@ func init() {
 
 	// List notifications flags (on the parent command)
 	notificationsCmd.Flags().BoolVar(&notificationsShowAll, "all", false, "Include acknowledged notifications")
-	notificationsCmd.Flags().BoolVar(&notificationsJSON, "json", false, "Output in JSON format")
 
 	// Ack flags
 	notificationsAckCmd.Flags().BoolVar(&notificationsAckAll, "all", false, "Acknowledge all notifications")
@@ -189,7 +186,6 @@ func init() {
 
 	// Subscriptions list flags (--project/-g is inherited from rootCmd)
 	notificationsSubscriptionsCmd.Flags().BoolVarP(&subscriptionsAll, "all", "a", false, "List subscriptions across all projects")
-	notificationsSubscriptionsCmd.Flags().BoolVar(&subscriptionsJSON, "json", false, "Output in JSON format")
 }
 
 // requireHubClient resolves settings and returns a hub client, or
@@ -252,9 +248,6 @@ func resolveAgentIDForSubscription(ctx context.Context, client hubclient.Client,
 }
 
 func runNotificationsList(cmd *cobra.Command, args []string) error {
-	if notificationsJSON {
-		outputFormat = "json"
-	}
 
 	_, client, err := requireHubClient()
 	if err != nil {
@@ -614,10 +607,6 @@ func runNotificationsSubscriptions(cmd *cobra.Command, args []string) error {
 	explicitProject := projectPath != "" && projectSource != targetSourceContext
 	if subscriptionsAll && (explicitProject || globalMode) {
 		return newUsageError("cannot combine --all with --project or --global")
-	}
-
-	if subscriptionsJSON {
-		outputFormat = "json"
 	}
 
 	client, uat, err := loadHubClientForProjectResolution()

@@ -273,8 +273,11 @@ func TestCommandRequestCLI_ListAndApprove(t *testing.T) {
 		commandApproveIsTerminal = func() bool { return true }
 		t.Cleanup(func() { commandApproveIsTerminal = prevTTY })
 
+		origJSON := outputJSONFlag
+		outputJSONFlag = true
+		t.Cleanup(func() { outputJSONFlag = origJSON })
+
 		cmd := newCommandRequestApproveCmd()
-		require.NoError(t, cmd.Flags().Set("json", "true"))
 		var out bytes.Buffer
 		cmd.SetOut(&out)
 		err := runCommandRequestApprove(cmd, []string{"req-1"})

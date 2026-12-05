@@ -167,11 +167,11 @@ func TestRunHubBrokers_TableAndJSON(t *testing.T) {
 	t.Setenv("SCION_DEV_TOKEN", "scion_dev_test")
 	t.Chdir(home)
 
-	origProjectPath, origFormat, origHubJSON, origGlobal := projectPath, outputFormat, hubOutputJSON, globalMode
+	origProjectPath, origFormat, origHubJSON, origGlobal := projectPath, outputFormat, outputJSONFlag, globalMode
 	t.Cleanup(func() {
 		projectPath = origProjectPath
 		outputFormat = origFormat
-		hubOutputJSON = origHubJSON
+		outputJSONFlag = origHubJSON
 		globalMode = origGlobal
 	})
 	projectPath = ""
@@ -179,7 +179,7 @@ func TestRunHubBrokers_TableAndJSON(t *testing.T) {
 
 	t.Run("human table includes TARGET column", func(t *testing.T) {
 		outputFormat = ""
-		hubOutputJSON = false
+		outputJSONFlag = false
 		var err error
 		stdout, _ := captureStdIO(t, func() {
 			err = runHubBrokers(hubBrokersCmd, nil)
@@ -195,7 +195,7 @@ func TestRunHubBrokers_TableAndJSON(t *testing.T) {
 
 	t.Run("json format wraps broker records with pagination metadata", func(t *testing.T) {
 		outputFormat = "json"
-		hubOutputJSON = false
+		outputJSONFlag = false
 		var err error
 		stdout, stderr := captureStdIO(t, func() {
 			err = runHubBrokers(hubBrokersCmd, nil)

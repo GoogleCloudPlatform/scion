@@ -94,7 +94,6 @@ func newCommandRequestListCmd() *cobra.Command {
 		RunE:  runCommandRequestList,
 	}
 	cmd.Flags().String("key", "", "Filter by command request key")
-	cmd.Flags().Bool("json", false, "Output in JSON format")
 	return cmd
 }
 
@@ -114,7 +113,6 @@ request's canonical command_sha256.`,
 	cmd.Flags().String("confirm-sha256", "", "Full 64-character hex command_sha256 for non-interactive confirmation")
 	cmd.Flags().Bool("share-output", false, "Share a redacted <= 4 KiB output tail with the requesting agent (defaults to what the agent requested)")
 	cmd.Flags().Bool("no-share-output", false, "Do not share command output with the requesting agent (overrides agent's share_output_requested)")
-	cmd.Flags().Bool("json", false, "Output in JSON format")
 	return cmd
 }
 
@@ -129,7 +127,6 @@ Repeating dismiss on an already-dismissed request is an idempotent no-op.`,
 		RunE: runCommandRequestDismiss,
 	}
 	cmd.Flags().String("reason", "", fmt.Sprintf("Optional plain-text reason for dismissing the request (at most %d characters)", msgaction.MaxReasonRunes))
-	cmd.Flags().Bool("json", false, "Output in JSON format")
 	return cmd
 }
 
@@ -144,7 +141,6 @@ Repeating withdraw on an already-withdrawn key is an idempotent no-op.`,
 		RunE: runCommandRequestWithdraw,
 	}
 	cmd.Flags().String("reason", "", fmt.Sprintf("Optional plain-text reason why the command is no longer needed (at most %d characters)", msgaction.MaxReasonRunes))
-	cmd.Flags().Bool("json", false, "Output in JSON format")
 	return cmd
 }
 

@@ -29,7 +29,6 @@ import (
 )
 
 type systemOneInstancesFlags struct {
-	jsonOut bool
 }
 
 // systemOneInstancesClientLoader resolves the Hub SystemOneService and target
@@ -69,7 +68,6 @@ Examples:
 		},
 	}
 
-	cmd.Flags().BoolVar(&opts.jsonOut, "json", false, "Print the exact v1 JSON response (or refusal error envelope) to stdout")
 	return cmd
 }
 
@@ -77,11 +75,8 @@ func init() {
 	systemOneCmd.AddCommand(systemOneInstancesCmd)
 }
 
-func systemOneInstancesWantJSON(cmd *cobra.Command, opts *systemOneInstancesFlags) bool {
+func systemOneInstancesWantJSON(cmd *cobra.Command, _ *systemOneInstancesFlags) bool {
 	if isJSONOutput() {
-		return true
-	}
-	if opts != nil && opts.jsonOut {
 		return true
 	}
 	if cmd != nil {

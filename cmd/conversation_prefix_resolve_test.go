@@ -584,13 +584,12 @@ func TestResolveConversationRef_TruncatedScanFailsClosed(t *testing.T) {
 		orig := saveConversationListTestState()
 		defer orig.restore()
 		origDeleteYes := convDeleteYes
-		origDeleteJSON := convDeleteJSON
 		defer func() {
 			convDeleteYes = origDeleteYes
-			convDeleteJSON = origDeleteJSON
 		}()
 		convDeleteYes = true
-		convDeleteJSON = false
+		outputJSONFlag = false
+		outputFormat = ""
 
 		deleteCalled := false
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

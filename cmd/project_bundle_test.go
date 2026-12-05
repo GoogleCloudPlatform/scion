@@ -799,9 +799,9 @@ func TestProjectBundleCommands_CobraJSONFlagParsing(t *testing.T) {
 
 	// Restore global cobra/flag state after executing through rootCmd.
 	origFormat := outputFormat
-	origExportJSON := exportProjectJSON
-	origImportJSON := importProjectJSON
-	origValidateJSON := bundleValidateJSON
+	origExportJSON := outputJSONFlag
+	origImportJSON := outputJSONFlag
+	origValidateJSON := outputJSONFlag
 	origExportList := exportProjectList
 	origImportDryRun := importProjectDryRun
 	t.Cleanup(func() {
@@ -809,9 +809,9 @@ func TestProjectBundleCommands_CobraJSONFlagParsing(t *testing.T) {
 		rootCmd.SetOut(nil)
 		rootCmd.SetErr(nil)
 		outputFormat = origFormat
-		exportProjectJSON = origExportJSON
-		importProjectJSON = origImportJSON
-		bundleValidateJSON = origValidateJSON
+		outputJSONFlag = origExportJSON
+		outputJSONFlag = origImportJSON
+		outputJSONFlag = origValidateJSON
 		exportProjectList = origExportList
 		importProjectDryRun = origImportDryRun
 		_ = projectExportCmd.Flags().Set("json", "false")
@@ -824,15 +824,15 @@ func TestProjectBundleCommands_CobraJSONFlagParsing(t *testing.T) {
 	// 1. scion project bundle validate <archive> --json executes end-to-end through Cobra.
 	var validateOut, validateErr bytes.Buffer
 	outputFormat = ""
-	bundleValidateJSON = false
+	outputJSONFlag = false
 	rootCmd.SetOut(&validateOut)
 	rootCmd.SetErr(&validateErr)
 	rootCmd.SetArgs([]string{"project", "bundle", "validate", archivePath, "--json"})
 	if err := rootCmd.Execute(); err != nil {
 		t.Fatalf("cobra Execute 'project bundle validate --json' failed: %v (stderr: %s)", err, validateErr.String())
 	}
-	if !bundleValidateJSON {
-		t.Fatal("expected bundleValidateJSON=true after cobra flag parsing")
+	if !outputJSONFlag {
+		t.Fatal("expected outputJSONFlag=true after cobra flag parsing")
 	}
 	var gotValidate bundleValidateResult
 	if err := json.Unmarshal(validateOut.Bytes(), &gotValidate); err != nil {
@@ -844,7 +844,7 @@ func TestProjectBundleCommands_CobraJSONFlagParsing(t *testing.T) {
 
 	// 2. scion project export <project> --list --json parses --json via Cobra without "unknown flag".
 	var exportOut, exportErr bytes.Buffer
-	exportProjectJSON = false
+	outputJSONFlag = false
 	exportProjectList = false
 	rootCmd.SetOut(&exportOut)
 	rootCmd.SetErr(&exportErr)
@@ -852,13 +852,13 @@ func TestProjectBundleCommands_CobraJSONFlagParsing(t *testing.T) {
 	if err := rootCmd.Execute(); err != nil {
 		t.Fatalf("cobra Execute 'project export --list --json --help' failed: %v", err)
 	}
-	if !exportProjectJSON || !exportProjectList {
-		t.Fatalf("expected exportProjectJSON=true and exportProjectList=true after cobra parse, got json=%v list=%v", exportProjectJSON, exportProjectList)
+	if !outputJSONFlag || !exportProjectList {
+		t.Fatalf("expected outputJSONFlag=true and exportProjectList=true after cobra parse, got json=%v list=%v", outputJSONFlag, exportProjectList)
 	}
 
 	// 3. scion project import <file> --dry-run --json parses --json via Cobra without "unknown flag".
 	var importOut, importErr bytes.Buffer
-	importProjectJSON = false
+	outputJSONFlag = false
 	importProjectDryRun = false
 	rootCmd.SetOut(&importOut)
 	rootCmd.SetErr(&importErr)
@@ -866,8 +866,8 @@ func TestProjectBundleCommands_CobraJSONFlagParsing(t *testing.T) {
 	if err := rootCmd.Execute(); err != nil {
 		t.Fatalf("cobra Execute 'project import --dry-run --json --help' failed: %v", err)
 	}
-	if !importProjectJSON || !importProjectDryRun {
-		t.Fatalf("expected importProjectJSON=true and importProjectDryRun=true after cobra parse, got json=%v dryRun=%v", importProjectJSON, importProjectDryRun)
+	if !outputJSONFlag || !importProjectDryRun {
+		t.Fatalf("expected outputJSONFlag=true and importProjectDryRun=true after cobra parse, got json=%v dryRun=%v", outputJSONFlag, importProjectDryRun)
 	}
 }
 

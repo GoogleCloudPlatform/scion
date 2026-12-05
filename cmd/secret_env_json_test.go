@@ -67,11 +67,11 @@ func setupJSONCmdTest(t *testing.T, routes map[string]interface{}) {
 	t.Helper()
 	secretState := saveSecretTestState()
 	envState := saveEnvTestState()
-	origFormat := outputFormat
+	origFormat, origJSON := outputFormat, outputJSONFlag
 	t.Cleanup(func() {
 		secretState.restore()
 		envState.restore()
-		outputFormat = origFormat
+		outputFormat, outputJSONFlag = origFormat, origJSON
 	})
 
 	server := newJSONRoutesServer(t, routes)
@@ -84,9 +84,9 @@ func setupJSONCmdTest(t *testing.T, routes map[string]interface{}) {
 	t.Cleanup(func() { agentSecretListCmd.SetContext(origCtx) })
 	agentSecretListCmd.SetContext(context.Background())
 
-	outputFormat = ""
-	secretOutputJSON, secretProjectScope, secretBrokerScope, secretScope = false, "", "", ""
-	envOutputJSON, envProjectScope, envBrokerScope, envScope = false, "", "", ""
+	outputFormat, outputJSONFlag = "", false
+	secretProjectScope, secretBrokerScope, secretScope = "", "", ""
+	envProjectScope, envBrokerScope, envScope = "", "", ""
 }
 
 func decodeJSONObject(t *testing.T, out string) map[string]interface{} {
@@ -96,15 +96,16 @@ func decodeJSONObject(t *testing.T, out string) map[string]interface{} {
 	return got
 }
 
-func TestWantJSON(t *testing.T) {
-	orig := outputFormat
-	t.Cleanup(func() { outputFormat = orig })
+func TestIsJSONOutput_FlagAndFormat(t *testing.T) {
+	origFormat, origJSON := outputFormat, outputJSONFlag
+	t.Cleanup(func() { outputFormat, outputJSONFlag = origFormat, origJSON })
 
-	outputFormat = ""
-	assert.False(t, wantJSON(false))
-	assert.True(t, wantJSON(true))
-	outputFormat = "json"
-	assert.True(t, wantJSON(false))
+	outputFormat, outputJSONFlag = "", false
+	assert.False(t, isJSONOutput())
+	outputJSONFlag = true
+	assert.True(t, isJSONOutput())
+	outputFormat, outputJSONFlag = "json", false
+	assert.True(t, isJSONOutput())
 }
 
 func TestRunAgentSecretList_FormatJSON(t *testing.T) {
@@ -149,7 +150,7 @@ func TestRunSecretGet_JSON(t *testing.T) {
 				"/api/v1/secrets/API_KEY": secretListFixture()[0],
 			})
 			outputFormat = mode.format
-			secretOutputJSON = mode.jsonFlag
+			outputJSONFlag = mode.jsonFlag
 
 			out := captureStdout(t, func() {
 				require.NoError(t, runSecretGet(hubSecretGetCmd, []string{"API_KEY"}))
@@ -170,7 +171,7 @@ func TestRunSecretGet_NoKeyEmptyJSON(t *testing.T) {
 				"/api/v1/secrets": map[string]interface{}{"secrets": []interface{}{}, "scope": "user"},
 			})
 			outputFormat = mode.format
-			secretOutputJSON = mode.jsonFlag
+			outputJSONFlag = mode.jsonFlag
 
 			out := captureStdout(t, func() {
 				require.NoError(t, runSecretGet(hubSecretGetCmd, nil))
@@ -196,7 +197,7 @@ func TestRunEnvGet_JSON(t *testing.T) {
 				"/api/v1/env/TOKEN":     envJSONFixture()[1],
 			})
 			outputFormat = mode.format
-			envOutputJSON = mode.jsonFlag
+			outputJSONFlag = mode.jsonFlag
 
 			out := captureStdout(t, func() {
 				require.NoError(t, runEnvGet(hubEnvGetCmd, []string{"LOG_LEVEL"}))
@@ -228,7 +229,7 @@ func TestRunEnvList_JSONModes(t *testing.T) {
 				"/api/v1/env": map[string]interface{}{"envVars": envJSONFixture(), "scope": "user", "scopeId": "u1"},
 			})
 			outputFormat = mode.format
-			envOutputJSON = mode.jsonFlag
+			outputJSONFlag = mode.jsonFlag
 
 			out := captureStdout(t, func() {
 				require.NoError(t, runEnvList(hubEnvListCmd, nil))
@@ -265,7 +266,7 @@ func TestRunEnvList_JSONModesEmpty(t *testing.T) {
 				"/api/v1/env": map[string]interface{}{"envVars": []interface{}{}, "scope": "user"},
 			})
 			outputFormat = mode.format
-			envOutputJSON = mode.jsonFlag
+			outputJSONFlag = mode.jsonFlag
 
 			out := captureStdout(t, func() {
 				require.NoError(t, runEnvList(hubEnvListCmd, nil))
@@ -286,7 +287,7 @@ func TestRunEnvList_JSONScopeFromResponse(t *testing.T) {
 				"/api/v1/env": map[string]interface{}{"envVars": []interface{}{}, "scope": "hub", "scopeId": "h1"},
 			})
 			outputFormat = mode.format
-			envOutputJSON = mode.jsonFlag
+			outputJSONFlag = mode.jsonFlag
 
 			out := captureStdout(t, func() {
 				require.NoError(t, runEnvList(hubEnvListCmd, nil))
@@ -305,7 +306,7 @@ func TestRunEnvList_JSONScopeFallback(t *testing.T) {
 				"/api/v1/env": map[string]interface{}{"envVars": []interface{}{}, "scope": ""},
 			})
 			outputFormat = mode.format
-			envOutputJSON = mode.jsonFlag
+			outputJSONFlag = mode.jsonFlag
 
 			out := captureStdout(t, func() {
 				require.NoError(t, runEnvList(hubEnvListCmd, nil))
@@ -323,7 +324,7 @@ func TestRunEnvGet_NoKeyEmptyJSON(t *testing.T) {
 				"/api/v1/env": map[string]interface{}{"envVars": []interface{}{}, "scope": "user"},
 			})
 			outputFormat = mode.format
-			envOutputJSON = mode.jsonFlag
+			outputJSONFlag = mode.jsonFlag
 
 			out := captureStdout(t, func() {
 				require.NoError(t, runEnvGet(hubEnvGetCmd, nil))
@@ -344,7 +345,7 @@ func TestRunEnvGet_JSONEmptyValue(t *testing.T) {
 				}, "scope": "user"},
 			})
 			outputFormat = mode.format
-			envOutputJSON = mode.jsonFlag
+			outputJSONFlag = mode.jsonFlag
 
 			out := captureStdout(t, func() {
 				require.NoError(t, runEnvGet(hubEnvGetCmd, []string{"EMPTY"}))
@@ -376,7 +377,7 @@ func TestRunEnvGet_NoContent(t *testing.T) {
 				"/api/v1/env/GONE": noContentBody{},
 			})
 			outputFormat = mode.format
-			envOutputJSON = mode.jsonFlag
+			outputJSONFlag = mode.jsonFlag
 
 			var runErr error
 			out := captureStdout(t, func() {
@@ -414,7 +415,7 @@ func TestRunSecretGet_NoContent(t *testing.T) {
 				"/api/v1/secrets/GONE": noContentBody{},
 			})
 			outputFormat = mode.format
-			secretOutputJSON = mode.jsonFlag
+			outputJSONFlag = mode.jsonFlag
 
 			var runErr error
 			out := captureStdout(t, func() {

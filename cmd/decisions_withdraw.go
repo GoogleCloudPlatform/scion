@@ -61,7 +61,6 @@ Examples:
 	}
 	cmd.Flags().Bool("set", false, "Also withdraw every other pending Decision of each key's prompt")
 	cmd.Flags().String("reason", "", "Optional plain-text reason why the Decision is no longer needed (at most 500 characters)")
-	cmd.Flags().Bool("json", false, "Output in JSON format")
 	return cmd
 }
 

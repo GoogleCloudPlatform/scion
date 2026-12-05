@@ -89,7 +89,6 @@ var (
 	brokerTransportAudience string
 
 	// broker hubs flags
-	brokerHubsJSON bool
 
 	// --port for register, deregister, status, stop and hubs. Read through
 	// resolveBrokerPort, never directly: when the flag is not set, the port
@@ -398,8 +397,6 @@ Examples:
 	RunE: runBrokerRestart,
 }
 
-var brokerStatusJSON bool
-
 func init() {
 	rootCmd.AddCommand(brokerCmd)
 	brokerCmd.AddCommand(brokerRegisterCmd)
@@ -418,7 +415,6 @@ func init() {
 	brokerRestartCmd.Flags().BoolVar(&brokerRestartDebug, "debug", false, "Enable debug logging (verbose output); when not set, as the running daemon was started")
 
 	// Status flags
-	brokerStatusCmd.Flags().BoolVar(&brokerStatusJSON, "json", false, "Output in JSON format")
 	brokerStatusCmd.Flags().StringVar(&brokerBrokerID, "broker", "", "Broker ID to query (for remote broker status)")
 
 	// Local broker port for the subcommands that talk to a running broker.
@@ -442,7 +438,6 @@ func init() {
 	brokerDeregisterCmd.Flags().BoolVar(&brokerDeregisterPurgeLocal, "purge-local", false, "After deregistering the last hub connection, also remove broker-local state (broker.log, the state directory <server.broker.state_dir>/<broker-id> (default ~/.scion/runtime-broker-state/<broker-id>), cache/templates); never settings, the hub-id file or other hubs' credentials. server.broker.state_dir is read from the settings and environment of the shell that runs it; if it cannot be resolved, nothing is removed. Skipped while the broker is running")
 
 	// Hubs flags
-	brokerHubsCmd.Flags().BoolVar(&brokerHubsJSON, "json", false, "Output in JSON format")
 
 	// Start flags
 	brokerStartCmd.Flags().BoolVar(&brokerStartForeground, "foreground", false, "Run in foreground instead of as daemon")
@@ -1863,10 +1858,6 @@ func runBrokerWithdraw(cmd *cobra.Command, args []string) error {
 }
 
 func runBrokerStatus(cmd *cobra.Command, args []string) error {
-	// Bridge --json flag to global --format
-	if brokerStatusJSON {
-		outputFormat = "json"
-	}
 
 	// If --broker flag is provided, show remote broker status
 	if brokerBrokerID != "" {
@@ -2170,10 +2161,6 @@ func runBrokerStatus(cmd *cobra.Command, args []string) error {
 }
 
 func runBrokerHubs(cmd *cobra.Command, args []string) error {
-	// Bridge --json flag to global --format
-	if brokerHubsJSON {
-		outputFormat = "json"
-	}
 
 	// Initialize MultiStore with auto-migration from legacy.
 	multiStore, _, migrationErr := initializeBrokerCredentialStore()

@@ -34,7 +34,6 @@ import (
 const hubUsersProvisionNameF = "display-name"
 
 var (
-	hubUsersOutputJSON    bool
 	hubUsersProvisionName string
 	hubUsersProvisionNote string
 	hubUsersInviteFile    string
@@ -133,7 +132,6 @@ func init() {
 	hubUsersInviteCmd.Flags().StringVar(&hubUsersInviteFile, "file", "", "Read addresses from a file (one per line, or CSV email,note); - reads stdin")
 	hubUsersInviteCmd.Flags().StringVar(&hubUsersInviteNote, "note", "", "Admin note for addresses without their own note")
 	hubUsersInviteCmd.Flags().StringArrayVar(&hubUsersInviteProject, "project", nil, "Project roles for every invited address, as PROJECT=ROLE[,ROLE...]; repeatable")
-	hubUsersCmd.PersistentFlags().BoolVar(&hubUsersOutputJSON, "json", false, "Output in JSON format")
 }
 
 func runHubUsersProvision(cmd *cobra.Command, args []string) error {
@@ -154,7 +152,7 @@ func runHubUsersProvision(cmd *cobra.Command, args []string) error {
 		note := hubUsersProvisionNote
 		req.Note = &note
 	}
-	return provisionHubUser(ctx, cmd.OutOrStdout(), client.Users(), req, hubUsersOutputJSON)
+	return provisionHubUser(ctx, cmd.OutOrStdout(), client.Users(), req, isJSONOutput())
 }
 
 // provisionHubUser sends one provisioning request and prints the result.
@@ -252,7 +250,7 @@ func runHubUsersInvite(cmd *cobra.Command, args []string) error {
 		Stdin:    cmd.InOrStdin(),
 		Note:     hubUsersInviteNote,
 		Projects: hubUsersInviteProject,
-		JSON:     hubUsersOutputJSON,
+		JSON:     isJSONOutput(),
 	})
 }
 

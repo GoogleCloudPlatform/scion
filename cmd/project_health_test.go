@@ -124,10 +124,10 @@ func TestPrintProjectHealthReports(t *testing.T) {
 // and HintProxyError must still recognise it.
 func TestRunProjectHealth_EmptyProjectsListKeepsProxyHint(t *testing.T) {
 	origHome := os.Getenv("HOME")
-	origProjectPath, origAll, origJSON, origFormat := projectPath, projectHealthAll, projectHealthJSON, outputFormat
+	origProjectPath, origAll, origJSON, origFormat := projectPath, projectHealthAll, outputJSONFlag, outputFormat
 	defer func() {
 		_ = os.Setenv("HOME", origHome)
-		projectPath, projectHealthAll, projectHealthJSON, outputFormat = origProjectPath, origAll, origJSON, origFormat
+		projectPath, projectHealthAll, outputJSONFlag, outputFormat = origProjectPath, origAll, origJSON, origFormat
 	}()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -144,7 +144,7 @@ func TestRunProjectHealth_EmptyProjectsListKeepsProxyHint(t *testing.T) {
 	_ = os.Setenv("HOME", tmpHome)
 	projectPath = setupConversationCreateProject(t, tmpHome, server.URL, "")
 	projectHealthAll = true
-	projectHealthJSON = false
+	outputJSONFlag = false
 
 	cmd := &cobra.Command{}
 	cmd.SetContext(context.Background())

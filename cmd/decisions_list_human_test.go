@@ -290,8 +290,8 @@ func TestDecisionsList_FlagsOfTheOtherMode(t *testing.T) {
 
 	// Help hides the other mode's flags.
 	for mode, want := range map[CLIMode]struct{ shown, hidden []string }{
-		ModeAgent: {shown: []string{"pending", "decided", "all", "search", "json"}, hidden: []string{"made", "waiting", "all-projects", "sort", "conversation", "agent", "answered-by", "provenance", "since", "until", "limit"}},
-		ModeHuman: {shown: []string{"made", "waiting", "all-projects", "sort", "search", "conversation", "agent", "limit", "json"}, hidden: []string{"pending", "decided", "all"}},
+		ModeAgent: {shown: []string{"pending", "decided", "all", "search"}, hidden: []string{"made", "waiting", "all-projects", "sort", "conversation", "agent", "answered-by", "provenance", "since", "until", "limit"}},
+		ModeHuman: {shown: []string{"made", "waiting", "all-projects", "sort", "search", "conversation", "agent", "limit"}, hidden: []string{"pending", "decided", "all"}},
 	} {
 		root := &cobra.Command{Use: "scion"}
 		dec := newDecisionsCmd()

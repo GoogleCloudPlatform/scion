@@ -40,7 +40,6 @@ Examples:
 		Args: cobra.ExactArgs(1),
 		RunE: runDecisionsShow,
 	}
-	cmd.Flags().Bool("json", false, "Output in JSON format")
 	return cmd
 }
 

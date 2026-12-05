@@ -32,8 +32,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var saOutputJSON bool
-
 var projectServiceAccountsCmd = &cobra.Command{
 	Use:     "service-accounts",
 	Aliases: []string{"sa"},
@@ -188,11 +186,8 @@ func init() {
 
 	saMintCmd.Flags().StringVar(&saMintID, "account-id", "", "Custom account ID (will be prefixed with scion-)")
 	saMintCmd.Flags().StringVar(&saDisplayName, "name", "", "Display name for the service account")
-	saMintCmd.Flags().BoolVar(&saOutputJSON, "json", false, "Output in JSON format")
 
-	saListCmd.Flags().BoolVar(&saOutputJSON, "json", false, "Output in JSON format")
 	addSAAssignStatusFlags(saListCmd)
-	saShowCmd.Flags().BoolVar(&saOutputJSON, "json", false, "Output in JSON format")
 
 	saRemoveCmd.Flags().BoolVar(&saRemoveForce, "force", false, saRemoveForceUsage)
 }
@@ -277,7 +272,7 @@ func runSAList(cmd *cobra.Command, args []string) error {
 	}
 	printSAWarnings(warnings)
 
-	if saOutputJSON || isJSONOutput() {
+	if isJSONOutput() {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(sas)
@@ -349,7 +344,7 @@ func runSAShow(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to read service account status: %w", err)
 	}
 
-	if saOutputJSON || isJSONOutput() {
+	if isJSONOutput() {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(st)
@@ -592,7 +587,7 @@ func runSAMint(cmd *cobra.Command, args []string) error {
 	}
 	printSAWarnings(sa.Warnings)
 
-	if saOutputJSON || isJSONOutput() {
+	if isJSONOutput() {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(sa)

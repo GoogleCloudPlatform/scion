@@ -132,7 +132,7 @@ func TestRunConversationCreate_EmptyParticipantsWarningNamesGet(t *testing.T) {
 	_ = os.Setenv("HOME", tmpHome)
 	projectPath = setupConversationCreateProject(t, tmpHome, server.URL, "proj-8366")
 	convProject = ""
-	convCreateJSON = false
+	outputJSONFlag = false
 	outputFormat = ""
 
 	cmd := &cobra.Command{}

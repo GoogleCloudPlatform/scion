@@ -249,6 +249,7 @@ func executeMessagePolicyE2ECLI(t *testing.T, mode CLIMode, args ...string) (str
 		SilenceUsage:  true,
 	}
 	tree.PersistentFlags().StringVarP(&outputFormat, "format", "", "", "Output format (json, plain)")
+	tree.PersistentFlags().BoolVar(&outputJSONFlag, "json", false, "Output in JSON format")
 	tree.PersistentFlags().StringVarP(&projectPath, "project", "p", "", "Target project")
 	tree.PersistentFlags().StringVar(&hubEndpoint, "hub", "", "Hub endpoint")
 	tree.PersistentFlags().BoolVarP(&globalMode, "global", "g", false, "Global scope")

@@ -51,12 +51,12 @@ func isolateRootHook(t *testing.T) {
 
 	origProjectPath, origGlobalMode := projectPath, globalMode
 	origAutoConfirm, origNonInteractive := autoConfirm, nonInteractive
-	origFormat, origAutoHelp := outputFormat, autoHelp
+	origFormat, origJSONFlag, origAutoHelp := outputFormat, outputJSONFlag, autoHelp
 	origZone := clitime.Zone()
 	t.Cleanup(func() {
 		projectPath, globalMode = origProjectPath, origGlobalMode
 		autoConfirm, nonInteractive = origAutoConfirm, origNonInteractive
-		outputFormat, autoHelp = origFormat, origAutoHelp
+		outputFormat, outputJSONFlag, autoHelp = origFormat, origJSONFlag, origAutoHelp
 		clitime.SetZone(origZone)
 	})
 }

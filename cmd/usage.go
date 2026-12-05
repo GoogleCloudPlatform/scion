@@ -62,7 +62,6 @@ type usageFlags struct {
 	until string
 	by    []string
 	limit int
-	json  bool
 }
 
 func newUsageCmd() *cobra.Command {
@@ -103,7 +102,6 @@ Examples:
 	cmd.Flags().StringVar(&f.until, "until", "", "Window end (RFC 3339 or YYYY-MM-DD)")
 	cmd.Flags().StringSliceVar(&f.by, "by", nil, "Group by dimensions (comma-separated: model,harness,agent,user,project,day,hour)")
 	cmd.Flags().IntVar(&f.limit, "limit", 0, "Maximum number of grouped rows returned (1..500)")
-	cmd.Flags().BoolVar(&f.json, "json", false, "Output raw JSON response from the Hub")
 
 	markFlagsForMode(cmd, ModeHuman, "user", "all")
 	cmd.AddCommand(newUsageBudgetsCmd())
@@ -175,7 +173,7 @@ func runUsage(cmd *cobra.Command, f usageFlags) error {
 		Limit:   f.limit,
 	}
 
-	wantJSON := f.json || isJSONOutput()
+	wantJSON := isJSONOutput()
 
 	// Single-agent scope.
 	if agentRef := strings.TrimSpace(f.agent); agentRef != "" {

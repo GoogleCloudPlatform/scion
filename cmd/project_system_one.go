@@ -169,7 +169,7 @@ func projectSystemOneCmdCtx(cmd *cobra.Command) context.Context {
 
 func printProjectSystemOneInstances(cmd *cobra.Command, resp *hubclient.ProjectSystemOneInstancesResponse) error {
 	out := cmd.OutOrStdout()
-	if hubOutputJSON || outputFormat == "json" {
+	if isJSONOutput() {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		return enc.Encode(resp)

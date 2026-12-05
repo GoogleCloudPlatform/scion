@@ -52,9 +52,9 @@ func installMockMessagePolicyServer(t *testing.T, handler http.HandlerFunc) {
 
 func runMessagePolicyCLI(t *testing.T, args ...string) (string, error) {
 	t.Helper()
-	origFormat := outputFormat
-	outputFormat = ""
-	t.Cleanup(func() { outputFormat = origFormat })
+	origFormat, origJSON := outputFormat, outputJSONFlag
+	outputFormat, outputJSONFlag = "", false
+	t.Cleanup(func() { outputFormat, outputJSONFlag = origFormat, origJSON })
 
 	tree := &cobra.Command{
 		Use:           "scion",
@@ -62,6 +62,7 @@ func runMessagePolicyCLI(t *testing.T, args ...string) (string, error) {
 		SilenceUsage:  true,
 	}
 	tree.PersistentFlags().StringVarP(&outputFormat, "format", "", "", "Output format (json, plain)")
+	tree.PersistentFlags().BoolVar(&outputJSONFlag, "json", false, "Output in JSON format")
 	tree.AddCommand(newMessagePolicyCmd())
 
 	var out bytes.Buffer

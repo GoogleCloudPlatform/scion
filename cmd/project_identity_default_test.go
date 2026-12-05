@@ -191,12 +191,12 @@ func newIdDefFakeHub(t *testing.T) *idDefFakeHub {
 	client, err := hubclient.New(srv.URL)
 	require.NoError(t, err)
 
-	prevResolve, prevFormat, prevJSON, prevProfile, prevBroker := resolveProjectForIdentityDefault, outputFormat, identityDefaultJSON, identityDefaultProfile, identityDefaultBroker
+	prevResolve, prevFormat, prevJSON, prevProfile, prevBroker := resolveProjectForIdentityDefault, outputFormat, outputJSONFlag, identityDefaultProfile, identityDefaultBroker
 	t.Cleanup(func() {
-		resolveProjectForIdentityDefault, outputFormat, identityDefaultJSON, identityDefaultProfile, identityDefaultBroker = prevResolve, prevFormat, prevJSON, prevProfile, prevBroker
+		resolveProjectForIdentityDefault, outputFormat, outputJSONFlag, identityDefaultProfile, identityDefaultBroker = prevResolve, prevFormat, prevJSON, prevProfile, prevBroker
 	})
 	resolveProjectForIdentityDefault = func() (hubclient.Client, string, error) { return client, idDefProject, nil }
-	outputFormat, identityDefaultJSON, identityDefaultProfile, identityDefaultBroker = "", false, "", ""
+	outputFormat, outputJSONFlag, identityDefaultProfile, identityDefaultBroker = "", false, "", ""
 	return f
 }
 
@@ -441,7 +441,7 @@ func TestIdentityDefaultShow_JSON(t *testing.T) {
 	f.resolved = map[string]any{
 		identityDefaultModeKey: map[string]any{"projectSet": false, "projectValue": nil, "hubDefault": "unknown", "hubValue": nil},
 	}
-	identityDefaultJSON = true
+	outputJSONFlag = true
 
 	var runErr error
 	stdout, _ := captureStdoutStderr(t, func() { runErr = runIdentityDefaultShow(idDefCmd(t), nil) })

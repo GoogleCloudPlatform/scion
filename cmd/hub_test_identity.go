@@ -252,7 +252,6 @@ var (
 	testIdentityLifetime       time.Duration
 	testIdentityPurpose        string
 	testIdentityOut            string
-	testIdentityJSON           bool
 	testIdentityListLimit      int
 	testIdentityIncludeExpired bool
 	testIdentityPurge          bool
@@ -272,20 +271,16 @@ func init() {
 	hubTestIdentityIssueCmd.Flags().DurationVar(&testIdentityLifetime, "lifetime", 0, "Identity lifetime, e.g. 2h (default: the hub's, 1h; at most 8h)")
 	hubTestIdentityIssueCmd.Flags().StringVar(&testIdentityPurpose, "purpose", "", "Short label recorded on the identity and in the audit log")
 	hubTestIdentityIssueCmd.Flags().StringVar(&testIdentityOut, "out", "", "File to write the token to (required without a hub profile; must not exist; created 0600)")
-	hubTestIdentityIssueCmd.Flags().BoolVar(&testIdentityJSON, "json", false, "Print the identity as JSON (never the token)")
 
 	hubTestIdentityTokenCmd.Flags().DurationVar(&testIdentityTTL, "ttl", 0, "Token lifetime, e.g. 30m (default: the hub's, 30m)")
 	hubTestIdentityTokenCmd.Flags().StringVar(&testIdentityOut, "out", "", "File to write the token to (required unless --as names a cached identity; must not exist; created 0600)")
-	hubTestIdentityTokenCmd.Flags().BoolVar(&testIdentityJSON, "json", false, "Print the identity as JSON (never the token)")
 
 	hubTestIdentityWebCodeCmd.Flags().StringVar(&testIdentityOut, "out", "", "File to write the code to (required; must not exist; created 0600)")
-	hubTestIdentityWebCodeCmd.Flags().BoolVar(&testIdentityJSON, "json", false, "Print the code ID, expiry and file as JSON (never the code)")
 	hubTestIdentityWebCodeCmd.Flags().StringVar(&testIdentityWebCodeAdminRole, "admin-role", "", `With a hub profile: mint through the admin delegation of this tier, "hub-admin" or "super-admin", for an admin-kind identity it issued`)
 	_ = hubTestIdentityWebCodeCmd.MarkFlagRequired("out")
 
 	hubTestIdentityListCmd.Flags().IntVar(&testIdentityListLimit, "limit", 0, "Maximum number of identities to list (default: the hub's, 100)")
 	hubTestIdentityListCmd.Flags().BoolVar(&testIdentityIncludeExpired, "include-expired", false, "Also list expired identities")
-	hubTestIdentityListCmd.Flags().BoolVar(&testIdentityJSON, "json", false, "Output in JSON format")
 }
 
 // testIdentityIssueOptions are the inputs of issueTestIdentity.
@@ -333,7 +328,7 @@ func runHubTestIdentityIssue(cmd *cobra.Command, _ []string) error {
 	defer cancel()
 	return issueTestIdentity(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), client.TestIdentities(), testIdentityIssueOptions{
 		Role: testIdentityRole, TTL: testIdentityTTL, Lifetime: testIdentityLifetime,
-		Purpose: testIdentityPurpose, Out: testIdentityOut, JSON: testIdentityJSON,
+		Purpose: testIdentityPurpose, Out: testIdentityOut, JSON: isJSONOutput(),
 	})
 }
 
@@ -354,7 +349,7 @@ func runHubTestIdentityToken(cmd *cobra.Command, args []string) error {
 	ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 	defer cancel()
 	return reissueTestIdentityToken(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), client.TestIdentities(), testIdentityTokenOptions{
-		ID: args[0], TTL: testIdentityTTL, Out: testIdentityOut, JSON: testIdentityJSON,
+		ID: args[0], TTL: testIdentityTTL, Out: testIdentityOut, JSON: isJSONOutput(),
 	})
 }
 
@@ -369,7 +364,7 @@ func runHubTestIdentityWebCode(cmd *cobra.Command, args []string) error {
 	ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 	defer cancel()
 	return mintTestIdentityWebCode(ctx, cmd.OutOrStdout(), client.TestIdentities(), testIdentityWebCodeOptions{
-		ID: args[0], Out: testIdentityOut, JSON: testIdentityJSON,
+		ID: args[0], Out: testIdentityOut, JSON: isJSONOutput(),
 	})
 }
 
@@ -425,7 +420,7 @@ func runHubTestIdentityList(cmd *cobra.Command, _ []string) error {
 	defer cancel()
 	return listTestIdentities(ctx, cmd.OutOrStdout(), client.TestIdentities(), &hubclient.ListTestIdentitiesOptions{
 		Limit: testIdentityListLimit, IncludeExpired: testIdentityIncludeExpired,
-	}, testIdentityJSON)
+	}, isJSONOutput())
 }
 
 func runHubTestIdentityDelete(cmd *cobra.Command, args []string) error {

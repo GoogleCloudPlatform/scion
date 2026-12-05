@@ -33,11 +33,11 @@ import (
 func TestRunConversationMessages_PaginationAndTruncation(t *testing.T) {
 	origProject := projectPath
 	origFormat := outputFormat
-	origLimit, origAll, origJSON, origFull := convMsgLimit, convMsgAll, convMsgJSON, convMsgFull
+	origLimit, origAll, origJSON, origFull := convMsgLimit, convMsgAll, outputJSONFlag, convMsgFull
 	origBefore, origAfter := convMsgBefore, convMsgAfter
 	t.Cleanup(func() {
 		projectPath, outputFormat = origProject, origFormat
-		convMsgLimit, convMsgAll, convMsgJSON, convMsgFull = origLimit, origAll, origJSON, origFull
+		convMsgLimit, convMsgAll, outputJSONFlag, convMsgFull = origLimit, origAll, origJSON, origFull
 		convMsgBefore, convMsgAfter = origBefore, origAfter
 	})
 
@@ -87,7 +87,7 @@ func TestRunConversationMessages_PaginationAndTruncation(t *testing.T) {
 	cmd.SetContext(context.Background())
 
 	// Truncated table output.
-	convMsgLimit, convMsgAll, convMsgJSON, outputFormat = 2, false, false, ""
+	convMsgLimit, convMsgAll, outputJSONFlag, outputFormat = 2, false, false, ""
 	seenCursors = nil
 	stdout, stderr := captureStdoutStderr(t, func() {
 		require.NoError(t, runConversationMessages(cmd, []string{"conv:" + convID}))
@@ -97,7 +97,7 @@ func TestRunConversationMessages_PaginationAndTruncation(t *testing.T) {
 	assert.Equal(t, []string{""}, seenCursors)
 
 	// Truncated JSON output preserves items/nextCursor/totalCount and adds truncated.
-	convMsgLimit, convMsgAll, convMsgJSON, outputFormat = 2, false, true, ""
+	convMsgLimit, convMsgAll, outputJSONFlag, outputFormat = 2, false, true, ""
 	stdout, stderr = captureStdoutStderr(t, func() {
 		require.NoError(t, runConversationMessages(cmd, []string{"conv:" + convID}))
 	})
@@ -110,7 +110,7 @@ func TestRunConversationMessages_PaginationAndTruncation(t *testing.T) {
 	assert.Equal(t, "Showing 2 of 3 messages; use --limit or --all to see more.\n", stderr)
 
 	// --all pages across both cursors and clears truncation.
-	convMsgLimit, convMsgAll, convMsgJSON, outputFormat = 25, true, true, ""
+	convMsgLimit, convMsgAll, outputJSONFlag, outputFormat = 25, true, true, ""
 	seenCursors = nil
 	stdout, stderr = captureStdoutStderr(t, func() {
 		require.NoError(t, runConversationMessages(cmd, []string{"conv:" + convID}))
@@ -134,10 +134,10 @@ func TestRunConversationMessages_PaginationAndTruncation(t *testing.T) {
 func TestRunConversationCatchUp_PaginationAndTruncation(t *testing.T) {
 	origProject := projectPath
 	origFormat := outputFormat
-	origSince, origLimit, origAll, origJSON, origFull := convCatchUpSince, convCatchUpLimit, convCatchUpAll, convCatchUpJSON, convCatchUpFull
+	origSince, origLimit, origAll, origJSON, origFull := convCatchUpSince, convCatchUpLimit, convCatchUpAll, outputJSONFlag, convCatchUpFull
 	t.Cleanup(func() {
 		projectPath, outputFormat = origProject, origFormat
-		convCatchUpSince, convCatchUpLimit, convCatchUpAll, convCatchUpJSON, convCatchUpFull = origSince, origLimit, origAll, origJSON, origFull
+		convCatchUpSince, convCatchUpLimit, convCatchUpAll, outputJSONFlag, convCatchUpFull = origSince, origLimit, origAll, origJSON, origFull
 	})
 
 	convID := "22222222-2222-2222-2222-222222222222"
@@ -175,7 +175,7 @@ func TestRunConversationCatchUp_PaginationAndTruncation(t *testing.T) {
 	cmd.SetContext(context.Background())
 
 	// Truncated JSON.
-	convCatchUpLimit, convCatchUpAll, convCatchUpJSON, outputFormat = 1, false, true, ""
+	convCatchUpLimit, convCatchUpAll, outputJSONFlag, outputFormat = 1, false, true, ""
 	stdout, stderr := captureStdoutStderr(t, func() {
 		require.NoError(t, runConversationCatchUp(cmd, []string{"conv:" + convID}))
 	})
@@ -186,7 +186,7 @@ func TestRunConversationCatchUp_PaginationAndTruncation(t *testing.T) {
 	assert.Equal(t, "Showing 1 of 2 messages; use --limit or --all to see more.\n", stderr)
 
 	// --all fetches all pages.
-	convCatchUpLimit, convCatchUpAll, convCatchUpJSON, outputFormat = 50, true, false, ""
+	convCatchUpLimit, convCatchUpAll, outputJSONFlag, outputFormat = 50, true, false, ""
 	stdout, stderr = captureStdoutStderr(t, func() {
 		require.NoError(t, runConversationCatchUp(cmd, []string{"conv:" + convID}))
 	})
@@ -198,10 +198,10 @@ func TestRunConversationCatchUp_PaginationAndTruncation(t *testing.T) {
 func TestRunMessagesList_IncludeReadAndPagination(t *testing.T) {
 	origProject := projectPath
 	origFormat := outputFormat
-	origIncludeRead, origLimit, origAll, origJSON, origAgent := messagesIncludeRead, messagesLimit, messagesAll, messagesJSON, messagesAgent
+	origIncludeRead, origLimit, origAll, origJSON, origAgent := messagesIncludeRead, messagesLimit, messagesAll, outputJSONFlag, messagesAgent
 	t.Cleanup(func() {
 		projectPath, outputFormat = origProject, origFormat
-		messagesIncludeRead, messagesLimit, messagesAll, messagesJSON, messagesAgent = origIncludeRead, origLimit, origAll, origJSON, origAgent
+		messagesIncludeRead, messagesLimit, messagesAll, outputJSONFlag, messagesAgent = origIncludeRead, origLimit, origAll, origJSON, origAgent
 	})
 
 	now := time.Now().UTC()
@@ -245,7 +245,7 @@ func TestRunMessagesList_IncludeReadAndPagination(t *testing.T) {
 	require.NotNil(t, messagesCmd.Flags().Lookup("all"))
 
 	// Default sends onlyUnread=true and emits truncation notice.
-	messagesIncludeRead, messagesLimit, messagesAll, messagesJSON, outputFormat = false, 1, false, true, ""
+	messagesIncludeRead, messagesLimit, messagesAll, outputJSONFlag, outputFormat = false, 1, false, true, ""
 	stdout, stderr := captureStdoutStderr(t, func() {
 		require.NoError(t, runMessagesList(cmd, nil))
 	})
@@ -257,7 +257,7 @@ func TestRunMessagesList_IncludeReadAndPagination(t *testing.T) {
 	assert.Equal(t, "Showing 1 of 2 messages; use --limit or --all to see more.\n", stderr)
 
 	// --include-read + --all omits onlyUnread and fetches both pages.
-	messagesIncludeRead, messagesLimit, messagesAll, messagesJSON, outputFormat = true, 50, true, true, ""
+	messagesIncludeRead, messagesLimit, messagesAll, outputJSONFlag, outputFormat = true, 50, true, true, ""
 	stdout, stderr = captureStdoutStderr(t, func() {
 		require.NoError(t, runMessagesList(cmd, nil))
 	})
@@ -449,10 +449,10 @@ func TestRunTemplateList_PaginationAndMaxPageSize100(t *testing.T) {
 }
 
 func TestRunHubProjects_PaginationAndPositionalArgGuard(t *testing.T) {
-	origProject, origFormat, origHubJSON, origGlobal := projectPath, outputFormat, hubOutputJSON, globalMode
+	origProject, origFormat, origHubJSON, origGlobal := projectPath, outputFormat, outputJSONFlag, globalMode
 	origLimit, origAll := hubProjectsLimit, hubProjectsAll
 	t.Cleanup(func() {
-		projectPath, outputFormat, hubOutputJSON, globalMode = origProject, origFormat, origHubJSON, origGlobal
+		projectPath, outputFormat, outputJSONFlag, globalMode = origProject, origFormat, origHubJSON, origGlobal
 		hubProjectsLimit, hubProjectsAll = origLimit, origAll
 	})
 
@@ -491,7 +491,7 @@ func TestRunHubProjects_PaginationAndPositionalArgGuard(t *testing.T) {
 	hubProjectsAll = false
 
 	// Truncated JSON wraps in object with total and truncated.
-	hubProjectsLimit, hubProjectsAll, hubOutputJSON, outputFormat = 1, false, true, ""
+	hubProjectsLimit, hubProjectsAll, outputJSONFlag, outputFormat = 1, false, true, ""
 	stdout, stderr := captureStdoutStderr(t, func() {
 		require.NoError(t, runHubProjects(&cobra.Command{}, nil))
 	})
@@ -507,7 +507,7 @@ func TestRunHubProjects_PaginationAndPositionalArgGuard(t *testing.T) {
 	assert.Equal(t, "Showing 1 of 2 projects; use --limit or --all to see more.\n", stderr)
 
 	// --all fetches all pages.
-	hubProjectsLimit, hubProjectsAll, hubOutputJSON, outputFormat = 500, true, true, ""
+	hubProjectsLimit, hubProjectsAll, outputJSONFlag, outputFormat = 500, true, true, ""
 	stdout, stderr = captureStdoutStderr(t, func() {
 		require.NoError(t, runHubProjects(&cobra.Command{}, nil))
 	})
@@ -519,10 +519,10 @@ func TestRunHubProjects_PaginationAndPositionalArgGuard(t *testing.T) {
 }
 
 func TestRunHubBrokers_PaginationAndStaleTotalCount(t *testing.T) {
-	origProject, origFormat, origHubJSON, origGlobal := projectPath, outputFormat, hubOutputJSON, globalMode
+	origProject, origFormat, origHubJSON, origGlobal := projectPath, outputFormat, outputJSONFlag, globalMode
 	origLimit, origAll := hubBrokersLimit, hubBrokersAll
 	t.Cleanup(func() {
-		projectPath, outputFormat, hubOutputJSON, globalMode = origProject, origFormat, origHubJSON, origGlobal
+		projectPath, outputFormat, outputJSONFlag, globalMode = origProject, origFormat, origHubJSON, origGlobal
 		hubBrokersLimit, hubBrokersAll = origLimit, origAll
 	})
 
@@ -555,7 +555,7 @@ func TestRunHubBrokers_PaginationAndStaleTotalCount(t *testing.T) {
 	projectPath, globalMode = "", true
 
 	// Truncated JSON with stale totalCount==1 emits "(more available)" notice.
-	hubBrokersLimit, hubBrokersAll, hubOutputJSON, outputFormat = 1, false, true, ""
+	hubBrokersLimit, hubBrokersAll, outputJSONFlag, outputFormat = 1, false, true, ""
 	stdout, stderr := captureStdoutStderr(t, func() {
 		require.NoError(t, runHubBrokers(&cobra.Command{}, nil))
 	})
@@ -570,7 +570,7 @@ func TestRunHubBrokers_PaginationAndStaleTotalCount(t *testing.T) {
 	assert.Equal(t, "Showing 1 runtime brokers (more available); use --limit or --all to see more.\n", stderr)
 
 	// --all fetches all pages and computes total=2.
-	hubBrokersLimit, hubBrokersAll, hubOutputJSON, outputFormat = 50, true, true, ""
+	hubBrokersLimit, hubBrokersAll, outputJSONFlag, outputFormat = 50, true, true, ""
 	stdout, stderr = captureStdoutStderr(t, func() {
 		require.NoError(t, runHubBrokers(&cobra.Command{}, nil))
 	})

@@ -33,7 +33,7 @@ import (
 func resetTriggerDispatchTestFlags(t *testing.T) {
 	t.Helper()
 	origFormat := outputFormat
-	origJSON := triggerOutputJSON
+	origJSON := outputJSONFlag
 	origName := triggerName
 	origDesc := triggerDescription
 	origWebhook := triggerWebhookRef
@@ -54,7 +54,7 @@ func resetTriggerDispatchTestFlags(t *testing.T) {
 
 	t.Cleanup(func() {
 		outputFormat = origFormat
-		triggerOutputJSON = origJSON
+		outputJSONFlag = origJSON
 		triggerName = origName
 		triggerDescription = origDesc
 		triggerWebhookRef = origWebhook
@@ -75,7 +75,7 @@ func resetTriggerDispatchTestFlags(t *testing.T) {
 	})
 
 	outputFormat = ""
-	triggerOutputJSON = false
+	outputJSONFlag = false
 	triggerName = ""
 	triggerDescription = ""
 	triggerWebhookRef = ""
@@ -493,7 +493,7 @@ func TestTriggerRenderCLI_EscapesControlAndBidiAndHighlightsUntrusted(t *testing
 	assert.Contains(t, humanOut, "[branch] template value missing (path: event.attributes.branch)")
 
 	// JSON mode: valid JSON DTO with raw structure preserved (control/bidi JSON-escaped).
-	triggerOutputJSON = true
+	outputJSONFlag = true
 	jsonOut := captureStdout(t, func() {
 		require.NoError(t, runTriggerRender(triggerRenderCmd, []string{trigID}))
 	})
