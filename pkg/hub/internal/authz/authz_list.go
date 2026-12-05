@@ -136,7 +136,7 @@ func (a *AuthzService) ResolveListScopesForPrincipal(ctx context.Context, princi
 // custom project roles and UAT ceilings for readPermissionID.
 func (a *AuthzService) ResolveCatalogReadListScopes(ctx context.Context, identity principal2.Identity, resourceType, readPermissionID string) (ListScopeResult, error) {
 	none := ListScopeResult{Scopes: ScopeSetNone()}
-	if identity == nil {
+	if principal2.IsNilIdentity(identity) {
 		return none, nil
 	}
 	if IsDelegatedAgentIdentity(identity) {

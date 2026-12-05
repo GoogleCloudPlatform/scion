@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -111,8 +112,11 @@ func (s *Server) hasCatalogWideListAccess(ctx context.Context, identity Identity
 // unconstrained hub-wide catalog access); a non-nil empty struct fails closed
 // and matches zero rows.
 func (s *Server) resolveCatalogListScope(ctx context.Context, identity Identity, resourceType, listPerm, readPerm string) (*store.CatalogAccessScope, error) {
-	if isNilIdentity(identity) {
+	if identity == nil {
 		return nil, nil
+	}
+	if isNilIdentity(identity) {
+		return &store.CatalogAccessScope{}, nil
 	}
 	// Delegated agent credentials use listTemplatesDelegated on templates and
 	// are denied every row on harness configs (.design/agent-delegation.md §11.8).
@@ -159,18 +163,33 @@ func (s *Server) resolveCatalogListScope(ctx context.Context, identity Identity,
 	// still enforced in SQL.
 	if s.hasCatalogWideListAccess(ctx, identity, resourceType, listPerm) {
 		scopeResult, err := s.authzService.ResolveCatalogReadListScopes(ctx, identity, resourceType, listPerm)
-		if err == nil && scopeResult.Scopes.IsAll() && len(scopeResult.ExcludedProjectIDs) > 0 {
-			return &store.CatalogAccessScope{
-				AllExceptProjects:  true,
-				ExcludedProjectIDs: scopeResult.ExcludedProjectIDs,
-			}, nil
+		if err != nil {
+			if errors.Is(err, authz.ErrUnresolvablePrincipalScope) {
+				logAuthzCheckFault(ctx, nil, "list_catalog_scope",
+					"resolveCatalogListScope: unresolvable principal; failing closed", err,
+					"principal_type", identity.Type(), "resource_type", resourceType)
+				return &store.CatalogAccessScope{}, nil
+			}
+			return nil, err
 		}
-		return nil, nil
+		if scopeResult.Scopes.IsNone() {
+			return &store.CatalogAccessScope{}, nil
+		}
+		if scopeResult.Scopes.IsAll() {
+			if len(scopeResult.ExcludedProjectIDs) > 0 {
+				return &store.CatalogAccessScope{
+					AllExceptProjects:  true,
+					ExcludedProjectIDs: scopeResult.ExcludedProjectIDs,
+				}, nil
+			}
+			return nil, nil
+		}
+		return &store.CatalogAccessScope{}, nil
 	}
 
 	scopeResult, err := s.authzService.ResolveCatalogReadListScopes(ctx, identity, resourceType, readPerm)
 	if err != nil {
-		if errors.Is(err, errUnresolvablePrincipalScope) {
+		if errors.Is(err, authz.ErrUnresolvablePrincipalScope) {
 			logAuthzCheckFault(ctx, nil, "list_catalog_scope",
 				"resolveCatalogListScope: unresolvable principal; failing closed", err,
 				"principal_type", identity.Type(), "resource_type", resourceType)
