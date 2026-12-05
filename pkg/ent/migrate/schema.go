@@ -2254,6 +2254,11 @@ var (
 				Columns: []*schema.Column{HarnessConfigsColumns[2], HarnessConfigsColumns[8], HarnessConfigsColumns[9]},
 			},
 			{
+				Name:    "harnessconfig_scope_scope_id",
+				Unique:  false,
+				Columns: []*schema.Column{HarnessConfigsColumns[8], HarnessConfigsColumns[9]},
+			},
+			{
 				Name:    "harnessconfig_harness",
 				Unique:  false,
 				Columns: []*schema.Column{HarnessConfigsColumns[5]},
@@ -4558,6 +4563,11 @@ var (
 				Name:    "template_slug_scope_scope_id",
 				Unique:  true,
 				Columns: []*schema.Column{TemplatesColumns[2], TemplatesColumns[9], TemplatesColumns[10]},
+			},
+			{
+				Name:    "template_scope_scope_id",
+				Unique:  false,
+				Columns: []*schema.Column{TemplatesColumns[9], TemplatesColumns[10]},
 			},
 			{
 				Name:    "template_harness",

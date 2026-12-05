@@ -36,14 +36,21 @@ import (
 
 type authorizedListHandlerFailingStore struct {
 	store.Store
-	listCalls      int
-	wrongListOpts  bool
-	failList       func() error
-	failPolicyRead error
+	listCalls        int
+	wrongListOpts    bool
+	expectDirectScan bool
+	failList         func() error
+	failPolicyRead   error
 }
 
 func (s *authorizedListHandlerFailingStore) checkListOptions(opts store.ListOptions) {
 	s.listCalls++
+	if s.expectDirectScan {
+		if opts.SkipTotalCount || opts.Limit != authorizedListBatchSize {
+			s.wrongListOpts = true
+		}
+		return
+	}
 	if !opts.SkipTotalCount || opts.Limit != authorizedListBatchSize {
 		s.wrongListOpts = true
 	}
@@ -61,7 +68,7 @@ func (s *authorizedListHandlerFailingStore) ListRoleBindingsForPrincipals(ctx co
 
 func (s *authorizedListHandlerFailingStore) ListTemplates(ctx context.Context, filter store.TemplateFilter, opts store.ListOptions) (*store.ListResult[store.Template], error) {
 	s.checkListOptions(opts)
-	if s.failList != nil && s.listCalls > 1 {
+	if s.failList != nil && (s.expectDirectScan || s.listCalls > 1) {
 		return nil, s.failList()
 	}
 	return s.Store.ListTemplates(ctx, filter, opts)
@@ -69,7 +76,7 @@ func (s *authorizedListHandlerFailingStore) ListTemplates(ctx context.Context, f
 
 func (s *authorizedListHandlerFailingStore) ListHarnessConfigs(ctx context.Context, filter store.HarnessConfigFilter, opts store.ListOptions) (*store.ListResult[store.HarnessConfig], error) {
 	s.checkListOptions(opts)
-	if s.failList != nil && s.listCalls > 1 {
+	if s.failList != nil && (s.expectDirectScan || s.listCalls > 1) {
 		return nil, s.failList()
 	}
 	return s.Store.ListHarnessConfigs(ctx, filter, opts)
@@ -434,15 +441,17 @@ func TestScopedAdminListEndpointsFilterCrossProjectRowsAndCountAuthorizedMatches
 
 func TestListEndpointsFailClosedOnStoreOrAuthorizationError(t *testing.T) {
 	for _, tc := range []struct {
-		path     string
-		itemsKey string
-		handler  func(*Server) func(http.ResponseWriter, *http.Request)
-		seed     func(testing.TB, store.Store, time.Time)
+		path             string
+		itemsKey         string
+		expectDirectScan bool
+		handler          func(*Server) func(http.ResponseWriter, *http.Request)
+		seed             func(testing.TB, store.Store, time.Time)
 	}{
 		{
-			path:     "/api/v1/templates",
-			itemsKey: "templates",
-			handler:  func(s *Server) func(http.ResponseWriter, *http.Request) { return s.listTemplatesV2 },
+			path:             "/api/v1/templates",
+			itemsKey:         "templates",
+			expectDirectScan: true,
+			handler:          func(s *Server) func(http.ResponseWriter, *http.Request) { return s.listTemplatesV2 },
 			seed: func(t testing.TB, s store.Store, now time.Time) {
 				for i := range authorizedListBatchSize + 1 {
 					require.NoError(t, s.CreateTemplate(context.Background(), &store.Template{ID: tid(fmt.Sprintf("failed-list-template-%d", i)), Name: fmt.Sprintf("Template %d", i), Slug: fmt.Sprintf("failed-list-template-%d", i), Scope: store.TemplateScopeGlobal, Harness: "codex", Status: store.TemplateStatusActive, Created: now, Updated: now}))
@@ -450,9 +459,10 @@ func TestListEndpointsFailClosedOnStoreOrAuthorizationError(t *testing.T) {
 			},
 		},
 		{
-			path:     "/api/v1/harness-configs",
-			itemsKey: "harnessConfigs",
-			handler:  func(s *Server) func(http.ResponseWriter, *http.Request) { return s.listHarnessConfigs },
+			path:             "/api/v1/harness-configs",
+			itemsKey:         "harnessConfigs",
+			expectDirectScan: true,
+			handler:          func(s *Server) func(http.ResponseWriter, *http.Request) { return s.listHarnessConfigs },
 			seed: func(t testing.TB, s store.Store, now time.Time) {
 				for i := range authorizedListBatchSize + 1 {
 					require.NoError(t, s.CreateHarnessConfig(context.Background(), &store.HarnessConfig{ID: tid(fmt.Sprintf("failed-list-config-%d", i)), Name: fmt.Sprintf("Config %d", i), Slug: fmt.Sprintf("failed-list-config-%d", i), Scope: store.HarnessConfigScopeGlobal, Harness: "codex", Status: store.HarnessConfigStatusActive, Created: now, Updated: now}))
@@ -482,7 +492,7 @@ func TestListEndpointsFailClosedOnStoreOrAuthorizationError(t *testing.T) {
 			t.Run(tc.path+"/"+failure.name, func(t *testing.T) {
 				srv, baseStore := testServer(t)
 				tc.seed(t, baseStore, time.Now())
-				failingStore := &authorizedListHandlerFailingStore{Store: baseStore}
+				failingStore := &authorizedListHandlerFailingStore{Store: baseStore, expectDirectScan: tc.expectDirectScan}
 				failure.configure(failingStore)
 				srv.store = failingStore
 				srv.authzService = NewAuthzService(failingStore, srv.authzService.Logger())
@@ -517,9 +527,13 @@ func TestListEndpointsFailClosedOnStoreOrAuthorizationError(t *testing.T) {
 					assert.NotContains(t, response, "totalCount")
 				}
 				if failure.name == "later page store error" {
-					assert.GreaterOrEqual(t, failingStore.listCalls, 2)
+					if tc.expectDirectScan {
+						assert.Equal(t, 1, failingStore.listCalls)
+					} else {
+						assert.GreaterOrEqual(t, failingStore.listCalls, 2)
+					}
 				}
-				assert.False(t, failingStore.wrongListOpts, "restricted list fetch must use bounded skip-count options")
+				assert.False(t, failingStore.wrongListOpts, "list fetch must use expected options")
 			})
 		}
 	}

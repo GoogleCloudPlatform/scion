@@ -394,12 +394,10 @@ func TestDelegatedCatalogLists_HubCatalogNeverListed(t *testing.T) {
 	assert.Equal(t, len(tmpls.ids), tmpls.TotalCount)
 
 	d := adtTestIdentity("agent-x", "project-x")
-	allowed, err := w.srv.catalogListReadBatch(d)(context.Background(), d, []Resource{
-		{Type: "template", ID: "t-1", ScopeKind: store.TemplateScopeGlobal},
-		{Type: "template", ID: "t-2", ScopeKind: store.TemplateScopeProject, ParentType: "project", ParentID: "p-1"},
-	})
+	scope, err := w.srv.resolveCatalogListScope(context.Background(), d, "harness_config", "harness_config.list", "harness_config.read")
 	require.NoError(t, err)
-	assert.Equal(t, []bool{false, false}, allowed, "the catalog batch denies every row for a delegated identity")
+	require.NotNil(t, scope)
+	assert.Equal(t, store.CatalogAccessScope{}, *scope, "resolveCatalogListScope denies every row for a delegated identity")
 }
 
 // TestDelegatedCatalogLists_HubMemberIssuerAndExcludedProject: an issuer scope of None cannot be reached on the skill

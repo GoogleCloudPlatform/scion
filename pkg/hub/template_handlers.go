@@ -27,7 +27,6 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
-	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -324,16 +323,17 @@ func (s *Server) listTemplatesV2(w http.ResponseWriter, r *http.Request) {
 	}
 	identity, cursor := GetIdentityFromContext(ctx), query.Get("cursor")
 	cursorBinding := scopedCursorBinding("templates", filter, identity)
-	wideAccess := s.hasCatalogWideListAccess(ctx, identity, "template", "template.list")
-	authorizeEach := identity != nil && !wideAccess
-	result, err := listAuthorizedOrAll(
-		ctx, identity, cursor, limit, cursorBinding, s.listCursorSealer, authorizeEach,
+	accessScope, err := s.resolveCatalogListScope(ctx, identity, "template", "template.list", "template.read")
+	if err != nil {
+		writeErrorFromErr(w, err, "")
+		return
+	}
+	filter.AccessScope = accessScope
+	result, err := listScopedDirect(
+		ctx, cursor, limit, cursorBinding, s.listCursorSealer,
 		func(ctx context.Context, opts store.ListOptions) (*store.ListResult[store.Template], error) {
 			return s.store.ListTemplates(ctx, filter, opts)
 		},
-		authz.TemplateResource,
-		func(t *store.Template) string { return authorizedListCursor(t.Created, t.ID, cursorBinding) },
-		s.catalogListReadBatch(identity),
 	)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
