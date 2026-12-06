@@ -349,6 +349,309 @@ func TestAcknowledgeMounts_LiveReverifyDigestBindingAndControlPathStop(t *testin
 	assert.Equal(t, []string{"cid-ack"}, rt.stopped, "control-path violation during ack must stop container immediately")
 }
 
+func TestStopAgent_FailedStopPreservesUnverifiedHold(t *testing.T) {
+	_, outside := controlPathTestHome(t)
+	missingDir := filepath.Join(outside, "missing-stop-dir")
+
+	var stopErr error
+	var execCalls atomic.Int32
+	mockRT := &scionrt.MockRuntime{
+		NameFunc: func() string { return "docker" },
+		ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+			return []api.AgentInfo{{
+				ContainerID: "cid-stop",
+				Name:        "agent-stop",
+				Slug:        "agent-stop",
+				ProjectID:   "proj-1",
+				RunID:       "run-1",
+				Phase:       "running",
+				Labels: map[string]string{
+					"scion.name":       "agent-stop",
+					"scion.project_id": "proj-1",
+					"scion.run_id":     "run-1",
+				},
+			}}, nil
+		},
+		StopFunc: func(context.Context, scionrt.RunRef) error {
+			return stopErr
+		},
+		ExecFunc: func(context.Context, string, []string) (string, error) {
+			execCalls.Add(1)
+			return "should-not-run", nil
+		},
+	}
+
+	cfg := DefaultServerConfig()
+	cfg.BrokerAuthEnabled = false
+	srv := New(cfg, agent.NewManager(mockRT), mockRT, config.RuntimeBuildRecord{})
+	binds := []scionrt.BindMount{{Source: missingDir, Destination: "/mnt/data"}}
+	srv.unverifiedMountTracker().Hold("docker", api.AgentInfo{
+		ContainerID: "cid-stop",
+		Name:        "agent-stop",
+		Slug:        "agent-stop",
+		ProjectID:   "proj-1",
+		RunID:       "run-1",
+		Phase:       "running",
+		Labels: map[string]string{
+			"scion.name":       "agent-stop",
+			"scion.project_id": "proj-1",
+		},
+	}, scionrt.BindMountsDigest(binds), []int{0})
+
+	// 1. Daemon error during stop must NOT clear the hold.
+	stopErr = errors.New("docker daemon transient failure")
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/agent-stop/stop?projectId=proj-1", nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	_, held := srv.unverifiedMountTracker().CheckContainer("docker", "cid-stop")
+	require.True(t, held, "failed stop must keep unverified hold active")
+
+	// Exec and sendKeys must still be refused with 409 agent_mounts_unverified.
+	execReq := httptest.NewRequest(http.MethodPost, "/api/v1/agents/agent-stop/exec?projectId=proj-1", strings.NewReader(`{"command":["id"]}`))
+	execRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(execRec, execReq)
+	assert.Equal(t, http.StatusConflict, execRec.Code)
+	assert.Contains(t, execRec.Body.String(), ErrCodeAgentMountsUnverified)
+
+	keysBody, _ := json.Marshal(agentkeys.BrokerRequest{
+		OperationID:   "op-stop-fail",
+		ProjectID:     "proj-1",
+		AgentID:       "agent-stop",
+		Keys:          "echo hi",
+		ExecuteBefore: time.Now().Add(20 * time.Second).UTC(),
+	})
+	keysReq := httptest.NewRequest(http.MethodPost, "/api/v1/agents/agent-stop/keys?projectId=proj-1", bytes.NewReader(keysBody))
+	keysRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(keysRec, keysReq)
+	assert.Equal(t, http.StatusConflict, keysRec.Code)
+	assert.Contains(t, keysRec.Body.String(), ErrCodeAgentMountsUnverified)
+	assert.Zero(t, execCalls.Load())
+
+	// 2. ErrRunMismatch during stop leaves the container untouched and must NOT clear the hold.
+	stopErr = scionrt.ErrRunMismatch
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/agents/agent-stop/stop?projectId=proj-1&runId=run-1", nil)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	_, held = srv.unverifiedMountTracker().CheckContainer("docker", "cid-stop")
+	require.True(t, held, "ErrRunMismatch stop must keep unverified hold active")
+
+	// 3. Successful stop clears the hold cleanly.
+	stopErr = nil
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/agents/agent-stop/stop?projectId=proj-1", nil)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusAccepted, rec.Code)
+	_, held = srv.unverifiedMountTracker().CheckContainer("docker", "cid-stop")
+	assert.False(t, held, "successful stop must clear unverified hold")
+}
+
+func TestControlPathViolation_FailedStopKeepsHoldIntact(t *testing.T) {
+	global, outside := controlPathTestHome(t)
+	missing0 := filepath.Join(outside, "missing-viol")
+	local := func() (bool, error) { return true, nil }
+
+	t.Run("acknowledgeAgentMounts", func(t *testing.T) {
+		var stopErr error
+		var execCalls atomic.Int32
+		rt := newSweepRuntime([]api.AgentInfo{{
+			ContainerID: "cid-viol-ack",
+			Name:        "viol-ack-agent",
+			Slug:        "viol-ack-agent",
+			ProjectID:   "proj-1",
+			Phase:       "running",
+			Labels:      map[string]string{"scion.name": "viol-ack-agent", "scion.project_id": "proj-1"},
+		}}, nil)
+		rt.StopFunc = func(_ context.Context, ref scionrt.RunRef) error {
+			if stopErr != nil {
+				return stopErr
+			}
+			rt.stopped = append(rt.stopped, ref.ID)
+			return nil
+		}
+		rt.ExecFunc = func(context.Context, string, []string) (string, error) {
+			execCalls.Add(1)
+			return "should-not-run", nil
+		}
+
+		currentBinds := []scionrt.BindMount{
+			{Source: missing0, Destination: "/mnt/zero"},
+			{Source: global, Destination: "/mnt/control"},
+		}
+		dynRT := &dynamicInspectRuntime{
+			sweepRuntime: rt,
+			inspectFn: func(context.Context, string) (scionrt.InspectedBinds, error) {
+				return scionrt.InspectedBinds{
+					ReportedKnown: true,
+					Reported:      currentBinds,
+					DaemonLocal:   local,
+				}, nil
+			},
+		}
+
+		cfg := DefaultServerConfig()
+		cfg.BrokerAuthEnabled = false
+		srv := New(cfg, agent.NewManager(dynRT), dynRT, config.RuntimeBuildRecord{})
+		// Simulate a previously acknowledged container that later triggers ErrControlPathMount.
+		srv.unverifiedMountTracker().Acknowledge(dynRT.Name(), api.AgentInfo{
+			ContainerID: "cid-viol-ack",
+			Name:        "viol-ack-agent",
+			Slug:        "viol-ack-agent",
+			ProjectID:   "proj-1",
+		}, "old-digest", []int{0}, "admin-1")
+
+		// Failed rt.Stop must revoke prior ack, keep container held, and NOT claim "container stopped".
+		stopErr = errors.New("stop failed")
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/viol-ack-agent/acknowledge-mounts?projectId=proj-1", strings.NewReader(`{"actorId":"admin-1"}`))
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusConflict, rec.Code)
+		assert.Contains(t, rec.Body.String(), brokercontrol.ErrorCode)
+		assert.NotContains(t, rec.Body.String(), "container stopped")
+		assert.Empty(t, rt.stopped)
+		_, held := srv.unverifiedMountTracker().CheckContainer(dynRT.Name(), "cid-viol-ack")
+		require.True(t, held, "failed rt.Stop on ErrControlPathMount must keep container actively held")
+
+		// Exec remains refused while held.
+		execReq := httptest.NewRequest(http.MethodPost, "/api/v1/agents/viol-ack-agent/exec?projectId=proj-1", strings.NewReader(`{"command":["id"]}`))
+		execRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(execRec, execReq)
+		assert.Equal(t, http.StatusConflict, execRec.Code)
+		assert.Contains(t, execRec.Body.String(), ErrCodeAgentMountsUnverified)
+		assert.Zero(t, execCalls.Load())
+
+		// Once rt.Stop succeeds, hold is cleared and response reports "container stopped".
+		stopErr = nil
+		req = httptest.NewRequest(http.MethodPost, "/api/v1/agents/viol-ack-agent/acknowledge-mounts?projectId=proj-1", strings.NewReader(`{"actorId":"admin-1"}`))
+		rec = httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusConflict, rec.Code)
+		assert.Contains(t, rec.Body.String(), "container stopped")
+		assert.Equal(t, []string{"cid-viol-ack"}, rt.stopped)
+		_, held = srv.unverifiedMountTracker().CheckContainer(dynRT.Name(), "cid-viol-ack")
+		assert.False(t, held, "successful rt.Stop must clear hold")
+	})
+
+	t.Run("controlPathSweeper", func(t *testing.T) {
+		var stopErr error
+		rt := newSweepRuntime([]api.AgentInfo{{
+			ContainerID: "cid-viol-sweep",
+			Name:        "viol-sweep-agent",
+			Slug:        "viol-sweep-agent",
+			ProjectID:   "proj-1",
+			Phase:       "running",
+			Labels:      map[string]string{"scion.name": "viol-sweep-agent", "scion.project_id": "proj-1"},
+		}}, map[string][]sweepInspect{
+			"cid-viol-sweep": {{
+				binds: []scionrt.BindMount{
+					{Source: missing0, Destination: "/mnt/zero"},
+					{Source: global, Destination: "/mnt/control"},
+				},
+				unrecorded:  true,
+				daemonLocal: local,
+			}},
+		})
+		rt.StopFunc = func(_ context.Context, ref scionrt.RunRef) error {
+			if stopErr != nil {
+				return stopErr
+			}
+			rt.stopped = append(rt.stopped, ref.ID)
+			return nil
+		}
+
+		holds := newUnverifiedMountRegistry()
+		// Container was previously acknowledged before a control-path violation appeared.
+		holds.Acknowledge(rt.Name(), api.AgentInfo{
+			ContainerID: "cid-viol-sweep",
+			Name:        "viol-sweep-agent",
+			Slug:        "viol-sweep-agent",
+			ProjectID:   "proj-1",
+		}, "old-digest", []int{0}, "admin-1")
+
+		sw := newControlPathSweeperWithHolds(func() []scionrt.Runtime { return []scionrt.Runtime{rt} }, slog.Default(), holds)
+		sw.markError = func(agentRef) {}
+
+		// Tick 1: rt.Stop fails -> prior ack must be revoked, hold active, failure queued for 10s retry.
+		stopErr = errors.New("stop failed")
+		now := time.Now()
+		sw.tick(context.Background(), now)
+		key := failureKey(rt.Name(), "cid-viol-sweep")
+		assert.GreaterOrEqual(t, sw.failures[key], 2, "failed stop must queue 10s retry")
+		_, held := holds.CheckContainer(rt.Name(), "cid-viol-sweep")
+		require.True(t, held, "failed rt.Stop in sweeper must keep container actively held")
+
+		// Retry tick: rt.Stop succeeds -> hold and failure counter cleared.
+		stopErr = nil
+		sw.tick(context.Background(), now.Add(controlPathSweepTick))
+		assert.Equal(t, []string{"cid-viol-sweep"}, rt.stopped)
+		assert.Zero(t, sw.failures[key])
+		_, held = holds.CheckContainer(rt.Name(), "cid-viol-sweep")
+		assert.False(t, held, "successful rt.Stop in sweeper must clear hold")
+	})
+}
+
+func TestRestartAgent_PostLookupPrimaryKeyHoldRefusesBeforeStopOrStart(t *testing.T) {
+	_, outside := controlPathTestHome(t)
+	missingDir := filepath.Join(outside, "missing-restart-dir")
+
+	var stopCalls atomic.Int32
+	var runCalls atomic.Int32
+	mockRT := &scionrt.MockRuntime{
+		NameFunc: func() string { return "docker" },
+		ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+			return []api.AgentInfo{{
+				ContainerID: "cid-restart-pk",
+				Name:        "agent-restart-alias",
+				Slug:        "agent-restart-alias",
+				ProjectID:   "proj-1",
+				Phase:       "running",
+				Labels: map[string]string{
+					"scion.name":       "agent-restart-alias",
+					"scion.project_id": "proj-1",
+				},
+			}}, nil
+		},
+		StopFunc: func(context.Context, scionrt.RunRef) error {
+			stopCalls.Add(1)
+			return nil
+		},
+		RunFunc: func(context.Context, scionrt.RunConfig) (string, error) {
+			runCalls.Add(1)
+			return "new-cid", nil
+		},
+	}
+
+	cfg := DefaultServerConfig()
+	cfg.BrokerAuthEnabled = false
+	srv := New(cfg, agent.NewManager(mockRT), mockRT, config.RuntimeBuildRecord{})
+	// Hold the container under a different recorded name/slug so pre-lookup
+	// CheckAgent("agent-restart-alias", "proj-1") misses, exercising the
+	// post-lookup primary-key (runtimeName, containerID) check in restartAgent.
+	binds := []scionrt.BindMount{{Source: missingDir, Destination: "/mnt/data"}}
+	srv.unverifiedMountTracker().Hold("docker", api.AgentInfo{
+		ContainerID: "cid-restart-pk",
+		Name:        "legacy-recorded-name",
+		Slug:        "legacy-recorded-name",
+		ProjectID:   "proj-1",
+		Phase:       "running",
+	}, scionrt.BindMountsDigest(binds), []int{0})
+
+	// Confirm pre-lookup secondary check misses.
+	_, preHeld := srv.unverifiedMountTracker().CheckAgent("agent-restart-alias", "proj-1")
+	require.False(t, preHeld, "pre-lookup CheckAgent should miss to prove post-lookup primary-key check")
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/agent-restart-alias/restart?projectId=proj-1", strings.NewReader(`{}`))
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), ErrCodeAgentMountsUnverified)
+	assert.NotContains(t, rec.Body.String(), missingDir)
+	assert.Zero(t, stopCalls.Load(), "restart must not invoke Stop on held container")
+	assert.Zero(t, runCalls.Load(), "restart must not invoke Start/Run on held container")
+}
+
 type dynamicInspectRuntime struct {
 	*sweepRuntime
 	inspectFn func(context.Context, string) (scionrt.InspectedBinds, error)

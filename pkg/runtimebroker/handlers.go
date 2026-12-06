@@ -5199,8 +5199,9 @@ func (s *Server) stopAgent(w http.ResponseWriter, r *http.Request, id, projectID
 		return
 	}
 	stopRef := resolvedStopRef(res.target, res.match, res.runID)
-	s.finishResolvedStop(ctx, w, span, id, projectID, res, stopRef, stopOp)
-	s.unverifiedMountTracker().ClearMatching(id, projectID)
+	if s.finishResolvedStop(ctx, w, span, id, projectID, res, stopRef, stopOp) {
+		s.clearStoppedUnverifiedHold(res, id, projectID)
+	}
 	s.releaseAppSnapshotLease(id)
 	if agentUUID := r.URL.Query().Get(api.AgentIDQueryParam); agentUUID != "" {
 		s.releaseAppSnapshotLease(agentUUID)
@@ -5568,6 +5569,11 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		}
 	}
 	if match.matched {
+		if match.containerID != "" {
+			if s.refuseIfContainerMountsUnverified(w, "restart", runtimeNameForMatch(match, nil), match.containerID, id, projectID) {
+				return
+			}
+		}
 		if match.entry.Name != "" {
 			agentName = match.entry.Name
 		}

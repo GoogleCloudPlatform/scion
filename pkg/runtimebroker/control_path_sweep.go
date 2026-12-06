@@ -218,8 +218,10 @@ func (sw *controlPathSweeper) sweepRuntime(ctx context.Context, rt scionrt.Runti
 			// acknowledgement, even if a path later reappears on the host.
 			continue
 		case errors.Is(err, brokercontrol.ErrControlPathMount):
-			// A confirmed violation or mismatch: clear any hold/ack and stop now.
-			sw.holds.ClearContainer(rt.Name(), a.ContainerID)
+			// A confirmed violation or mismatch: revoke any prior
+			// acknowledgement and keep the container actively held until
+			// sw.stop succeeds (sw.stop clears the hold once rt.Stop returns nil).
+			sw.holds.HoldUnacknowledged(rt.Name(), a, scionrt.BindMountsDigest(ib.Reported))
 		case errors.Is(err, scionrt.ErrMissingBindSource):
 			// Missing host bind source on a pre-label container: hold as
 			// unverified instead of stopping, without triggering 10s retry

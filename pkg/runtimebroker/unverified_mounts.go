@@ -175,6 +175,35 @@ func (r *unverifiedMountRegistry) Acknowledge(runtimeName string, a api.AgentInf
 	return now
 }
 
+// HoldUnacknowledged ensures (runtimeName, a.ContainerID) is actively held
+// unacknowledged, revoking any prior operator acknowledgement. Used on a
+// confirmed ErrControlPathMount violation so the container stays blocked if
+// rt.Stop fails.
+func (r *unverifiedMountRegistry) HoldUnacknowledged(runtimeName string, a api.AgentInfo, bindsDigest string) {
+	if r == nil || runtimeName == "" || a.ContainerID == "" {
+		return
+	}
+	key := failureKey(runtimeName, a.ContainerID)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if existing, ok := r.entries[key]; ok {
+		existing.Acknowledged = false
+		existing.AcknowledgedAt = time.Time{}
+		existing.AckedBy = ""
+		existing.AckBindsDigest = ""
+		existing.AckMissing = nil
+		existing.BindsDigest = bindsDigest
+		return
+	}
+	r.entries[key] = &unverifiedMountEntry{
+		RuntimeName: runtimeName,
+		ContainerID: a.ContainerID,
+		Agent:       a,
+		BindsDigest: bindsDigest,
+		MarkedAt:    time.Now().UTC(),
+	}
+}
+
 // ClearContainer removes any hold/acknowledgement entry for (runtimeName, containerID).
 func (r *unverifiedMountRegistry) ClearContainer(runtimeName, containerID string) {
 	if r == nil || runtimeName == "" || containerID == "" {
@@ -371,6 +400,28 @@ func unverifiedAgentLabel(fallback string, entry *unverifiedMountEntry) string {
 	return fallback
 }
 
+func runtimeNameForMatch(match agentMatch, mgr agent.Manager) string {
+	if match.runtime != nil {
+		return match.runtime.Name()
+	}
+	if rt := managerRuntimeOf(match.manager); rt != nil {
+		return rt.Name()
+	}
+	if rt := managerRuntimeOf(mgr); rt != nil {
+		return rt.Name()
+	}
+	return match.entry.Runtime
+}
+
+func (s *Server) clearStoppedUnverifiedHold(res stopResolution, id, projectID string) {
+	rtName := runtimeNameForMatch(res.match, res.mgr)
+	if rtName != "" && res.match.containerID != "" {
+		s.unverifiedMountTracker().ClearContainer(rtName, res.match.containerID)
+		return
+	}
+	s.unverifiedMountTracker().ClearMatching(id, projectID)
+}
+
 // acknowledgeAgentMounts handles POST /api/v1/agents/{id}/acknowledge-mounts.
 // It performs a live InspectBindMounts + VerifyRunningContainerBinds check:
 //   - ErrControlPathMount: refuses the acknowledgement and stops the container
@@ -384,7 +435,7 @@ func (s *Server) acknowledgeAgentMounts(w http.ResponseWriter, r *http.Request, 
 
 	var req AcknowledgeMountsRequest
 	if r.Body != nil {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 			BadRequest(w, "Invalid request body")
 			return
 		}
@@ -469,7 +520,10 @@ func (s *Server) acknowledgeAgentMounts(w http.ResponseWriter, r *http.Request, 
 		return
 
 	case errors.Is(verifyErr, brokercontrol.ErrControlPathMount):
-		s.unverifiedMountTracker().ClearContainer(rtName, result.ContainerID)
+		// Revoke any prior acknowledgement and keep the container actively held
+		// until rt.Stop succeeds so a failed stop never leaves a violating
+		// container unblocked.
+		s.unverifiedMountTracker().HoldUnacknowledged(rtName, agentInfo, scionrt.BindMountsDigest(ib.Reported))
 		log.Warn("Acknowledge mounts refused: container mounts reach a Runtime Broker control path; stopping container immediately",
 			"agent", unverifiedAgentLabel(id, &unverifiedMountEntry{Agent: agentInfo}),
 			"project_id", projectID,
@@ -484,7 +538,11 @@ func (s *Server) acknowledgeAgentMounts(w http.ResponseWriter, r *http.Request, 
 		if stopErr != nil {
 			log.Error("Acknowledge mounts: failed to stop violating container",
 				"agent", id, "runtime", rtName, "container", result.ContainerID, "error", stopErr)
+			writeError(w, http.StatusConflict, brokercontrol.ErrorCode,
+				"Cannot acknowledge mounts: container mounts reach a Runtime Broker control path; failed to stop violating container", nil)
+			return
 		}
+		s.unverifiedMountTracker().ClearContainer(rtName, result.ContainerID)
 		writeError(w, http.StatusConflict, brokercontrol.ErrorCode,
 			"Cannot acknowledge mounts: container mounts reach a Runtime Broker control path; container stopped", nil)
 		return
