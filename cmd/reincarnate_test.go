@@ -215,6 +215,14 @@ func TestReincarnateHandoffTemplate_Golden(t *testing.T) {
 		}
 		lastIdx = idx
 	}
+
+	assert.Contains(t, out,
+		"Active constraints, gotchas, or user decisions in force that are not obvious\n"+
+			"from the code, design docs, or installed skills. Reference skills by name\n"+
+			"instead of restating them.",
+		"the operating constraints section must steer agents toward uncovered constraints and skill references")
+	assert.NotContains(t, out, "Rules, gotchas, and mistakes to avoid",
+		"the operating constraints section must not invite restating rules from skills")
 }
 
 // TestReincarnateHandoffTemplate_WorksAnywhere is the design Amendment A26.2

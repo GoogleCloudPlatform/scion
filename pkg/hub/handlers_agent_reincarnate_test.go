@@ -2527,8 +2527,9 @@ func TestBuildReincarnationPreamble_A26StepsAndNoHandoff(t *testing.T) {
 				assertA26Steps(t, preamble, tc.agent, 4)
 				assert.Contains(t, preamble,
 					"No handoff was provided. Reconstruct context from your branch, your conversations "+
-						"(`scion conversation list`), and any project scratchpad before acting.",
-					"the no-handoff fallback text (§3.9, come in per A26) must name `scion conversation list`")
+						"(`scion conversation list`), and any project scratchpad before acting. "+
+						"Follow your installed skills for workflow guidance, and check with the owner if older notes conflict with them.",
+					"the no-handoff fallback text (§3.9, come in per A26) must name `scion conversation list` and direct workflow guidance to installed skills")
 			})
 		})
 	}
