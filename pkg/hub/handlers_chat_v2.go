@@ -6768,23 +6768,10 @@ func mentionedHumanIDs(humanMembers []chatMemberEntry, mentionNames []string, se
 	if len(humanMembers) == 0 || len(mentionNames) == 0 {
 		return nil
 	}
-	lookup := make(map[string]string)
+	lookup := make(map[string]string, len(humanMembers)*4)
 	for _, m := range humanMembers {
-		if m.DisplayName != "" {
-			lookup[strings.ToLower(m.DisplayName)] = m.ID
-			// Also match the hyphenated slug that the frontend autocomplete
-			// generates (e.g. "John Smith" → "john-smith"). Without this,
-			// multi-word display names never match the autocomplete output.
-			if slug := strings.ToLower(strings.ReplaceAll(m.DisplayName, " ", "-")); slug != strings.ToLower(m.DisplayName) {
-				lookup[slug] = m.ID
-			}
-		}
-		if m.Email != "" {
-			// Also match by email prefix (before @).
-			lookup[strings.ToLower(m.Email)] = m.ID
-			if at := strings.IndexByte(m.Email, '@'); at > 0 {
-				lookup[strings.ToLower(m.Email[:at])] = m.ID
-			}
+		for _, h := range humanMentionHandles(m) {
+			lookup[h] = m.ID
 		}
 	}
 

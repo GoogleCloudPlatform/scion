@@ -4774,8 +4774,10 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 			"project_id", primaryAgent.ProjectID, "error", err)
 		// With no known agents, ResolveMentions applies its usual
 		// de-duplication and primary-recipient skip and reports every
-		// remaining mention as not_found; relabel those as errors.
+		// remaining mention as not_found; drop human mentions before
+		// relabeling remaining agent mentions as errors.
 		failed := messages.ResolveMentions(mentionSlugs, nil, primaryAgent.Slug)
+		failed = s.dropHumanMentionResults(ctx, primaryAgent.ProjectID, groupConversationID, failed, nil)
 		for i := range failed {
 			failed[i].Status, failed[i].Error = "error", "mention resolution unavailable"
 		}
@@ -4791,8 +4793,11 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 		agentBySlug[strings.ToLower(a.Slug)] = a
 	}
 
-	// Resolve mentions using the shared package.
+	// Resolve mentions using the shared package, then drop "not_found"
+	// entries that actually address a human (project member, active
+	// verified conversation participant, or raw email).
 	results := messages.ResolveMentions(mentionSlugs, agentInfos, primaryAgent.Slug)
+	results = s.dropHumanMentionResults(ctx, primaryAgent.ProjectID, groupConversationID, results, nil)
 
 	// A mention copy carries the text plus the parent's attachments (artifact
 	// deliveries and inline paths, ptone/scion#6151). A message with neither
