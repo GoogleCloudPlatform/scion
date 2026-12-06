@@ -349,44 +349,37 @@ func newPublicProxy(cfg *proxyConfig) *httputil.ReverseProxy {
 	}
 }
 
-// newMux returns an http.ServeMux configured with health check and IAP reverse
-// proxy endpoints.
-func newMux(targetURL *url.URL) *http.ServeMux {
+// newMux returns an http.Handler configured with the health check probe and
+// IAP reverse proxy. It does not use http.ServeMux so non-canonical paths are
+// forwarded to the backend unchanged instead of being answered with redirects.
+func newMux(targetURL *url.URL) http.Handler {
 	return newMuxWithConfig(&proxyConfig{
 		Mode:      proxyModeIAP,
 		TargetURL: targetURL,
 	})
 }
 
-// newMuxWithConfig returns an http.ServeMux configured for cfg.Mode.
-func newMuxWithConfig(cfg *proxyConfig) *http.ServeMux {
+// newMuxWithConfig returns an http.Handler configured for cfg.Mode without
+// http.ServeMux path cleaning.
+func newMuxWithConfig(cfg *proxyConfig) http.Handler {
 	var proxy *httputil.ReverseProxy
 	if cfg.Mode == proxyModePublic {
 		proxy = newPublicProxy(cfg)
 	} else {
 		proxy = newProxy(cfg.TargetURL)
 	}
-	mux := http.NewServeMux()
 
-	// Cloud Run health check probe
-	mux.HandleFunc("/proxy-healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"ok","service":"cloudrun-iap-proxy"}`))
-	})
-
-	// Reverse proxy for all other routes
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/proxy-healthz") {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Cloud Run health check probe (exact canonical path only; non-canonical
+		// variants such as //proxy-healthz or /proxy-healthz/.. pass through).
+		if r.URL.Path == "/proxy-healthz" && r.URL.RawPath == "" {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"status":"ok"}`))
+			_, _ = w.Write([]byte(`{"status":"ok","service":"cloudrun-iap-proxy"}`))
 			return
 		}
 		proxy.ServeHTTP(w, r)
 	})
-
-	return mux
 }
 
 // newHTTPServer builds the http.Server with mode-appropriate timeouts.
