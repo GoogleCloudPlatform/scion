@@ -118,7 +118,7 @@ func (d authorizeDeps) ActiveDirectProjectRoles(ctx context.Context, userID, pro
 }
 
 func (s *Server) authorizeSvc() authorizeService {
-	return authorizeService{deps: authorizeDeps{s: s}}
+	return newAuthorizeServiceValue(authorizeDeps{s: s})
 }
 
 // --- Thin *Server forwarders to (*authorizeService) ---

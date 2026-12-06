@@ -204,6 +204,10 @@ func newAuthorizeService(deps authorizeServiceDeps) *authorizeService {
 	return &authorizeService{deps: deps}
 }
 
+func newAuthorizeServiceValue(deps authorizeServiceDeps) authorizeService {
+	return authorizeService{deps: deps}
+}
+
 func (s *authorizeService) store() store.Store {
 	if s == nil || s.deps == nil {
 		return nil
