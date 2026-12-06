@@ -366,6 +366,12 @@ func (s *Server) execDispatchStart(ctx context.Context, d store.BrokerDispatch) 
 		return "", err
 	}
 	defer s.beginLifecycleOp(agent.ID)()
+	if err := s.checkWorkspaceMigrationClaim(ctx, agent.ProjectID); err != nil {
+		return "", err
+	}
+	if err := s.refreshAgentWorkspaceForDispatch(ctx, agent); err != nil {
+		return "", err
+	}
 	dispatcher := s.GetDispatcher()
 	if dispatcher == nil {
 		return "", fmt.Errorf("no dispatcher available")
@@ -551,6 +557,12 @@ func (s *Server) execDispatchRestart(ctx context.Context, d store.BrokerDispatch
 		return "", err
 	}
 	defer s.beginLifecycleOp(agent.ID)()
+	if err := s.checkWorkspaceMigrationClaim(ctx, agent.ProjectID); err != nil {
+		return "", err
+	}
+	if err := s.refreshAgentWorkspaceForDispatch(ctx, agent); err != nil {
+		return "", err
+	}
 	dispatcher := s.GetDispatcher()
 	if dispatcher == nil {
 		return "", fmt.Errorf("no dispatcher available")
@@ -812,6 +824,12 @@ func (s *Server) execDispatchFinalizeEnv(ctx context.Context, d store.BrokerDisp
 			ctx = WithCreateHomeFiles(ctx, args.HomeFiles)
 		}
 	}
+	if err := s.checkWorkspaceMigrationClaim(ctx, agent.ProjectID); err != nil {
+		return "", err
+	}
+	if err := s.refreshAgentWorkspaceForDispatch(ctx, agent); err != nil {
+		return "", err
+	}
 	ctx, warns := withDispatchWarnings(ctx)
 	// The requesting node keeps the agent when its wait for this
 	// dispatch expires (ErrDispatchFailed, an unknown outcome), so an
@@ -850,6 +868,12 @@ func (s *Server) execDispatchCreate(ctx context.Context, d store.BrokerDispatch)
 		if len(args.HomeFiles) > 0 {
 			ctx = WithCreateHomeFiles(ctx, args.HomeFiles)
 		}
+	}
+	if err := s.checkWorkspaceMigrationClaim(ctx, agent.ProjectID); err != nil {
+		return "", err
+	}
+	if err := s.refreshAgentWorkspaceForDispatch(ctx, agent); err != nil {
+		return "", err
 	}
 	ctx, warns := withDispatchWarnings(ctx)
 	// The requesting node keeps the agent when its wait for this

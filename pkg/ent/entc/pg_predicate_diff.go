@@ -102,6 +102,14 @@ var postgresNormalizedIndexPredicates = map[pgIndexKey]pgPredicatePair{
 		desired: "type <> 'mention'",
 		current: "((type)::text <> 'mention'::text)",
 	},
+	{table: "project_workspace_migration", index: "projectworkspacemigration_lease_expires_at"}: {
+		desired: "state IN ('claimed', 'moving', 'committing', 'rolling_back')",
+		current: "((state)::text = ANY ((ARRAY['claimed'::character varying, 'moving'::character varying, 'committing'::character varying, 'rolling_back'::character varying])::text[]))",
+	},
+	{table: "project_workspace_migration", index: "projectworkspacemigration_project_id"}: {
+		desired: "state IN ('claimed', 'moving', 'committing', 'rolling_back', 'needs_attention')",
+		current: "((state)::text = ANY ((ARRAY['claimed'::character varying, 'moving'::character varying, 'committing'::character varying, 'rolling_back'::character varying, 'needs_attention'::character varying])::text[]))",
+	},
 	{table: "trigger_events", index: "triggerevent_project_id_source_kind_body_sha256"}: {
 		desired: "body_sha256 <> ''",
 		current: "((body_sha256)::text <> ''::text)",

@@ -94,6 +94,7 @@ func TestBuildPod_PlainPodGolden(t *testing.T) {
 			if err != nil {
 				t.Fatalf("buildPod: %v", err)
 			}
+			assertNoDuplicatePodClaims(t, pod)
 			normalizeHostIDs(pod, tc.cfg)
 			got, err := json.MarshalIndent(pod, "", "  ")
 			if err != nil {

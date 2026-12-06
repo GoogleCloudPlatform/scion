@@ -92,6 +92,7 @@ var projectSubRouteTable = map[string]projectSubRouteKind{
 	"import-templates":         projectSubRouteCatalogImport,
 	"import-harness-configs":   projectSubRouteCatalogImport,
 	"workspace":                projectSubRouteWorkspace,
+	"workspace-migrations":     projectSubRouteWorkspace,
 	"github":                   projectSubRouteGitHub,
 	"github-installation":      projectSubRouteGitHub,
 	"github-status":            projectSubRouteGitHub,

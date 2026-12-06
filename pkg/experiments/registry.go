@@ -250,6 +250,12 @@ const Artifacts = "hub.artifacts"
 // endpoints answer 404 (experiment_disabled).
 const ProjectTemplateBundles = "project.template_bundles"
 
+// WorkspaceMigration gates in-place migration of a hub-managed shared-workspace
+// project to clone-per-agent (ptone/scion#10857): while it is off, the
+// workspace-migration routes answer 404 (experiment_disabled) and the web UI
+// hides the migration entry point.
+const WorkspaceMigration = "hub.workspace_migration"
+
 // AttachmentArtifacts gates storing web-chat attachments as message-scoped
 // artifacts (ptone/scion#4595): while it is on, POST /api/v1/chat/attachments
 // stores each file through the artifact service, which must be installed
@@ -1931,6 +1937,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#10465",
 		Owner:       "triggers",
 		ReviewBy:    "2027-05-31",
+	},
+	{
+		Name:        WorkspaceMigration,
+		Title:       "Shared workspace migration",
+		Description: "Enables in-place migration of hub-managed shared-workspace projects to clone-per-agent while preserving the previous workspace as a shared directory (ptone/scion#10857). While off, migration routes answer 404 and the migration UI is hidden.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#10857",
+		Owner:       "workspace",
+		ReviewBy:    "2027-03-04",
 	},
 }
 

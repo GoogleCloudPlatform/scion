@@ -13,19 +13,6 @@
         "persistentVolumeClaim": {
           "claimName": "scion-workspaces"
         }
-      },
-      {
-        "name": "shared-dir-0",
-        "persistentVolumeClaim": {
-          "claimName": "scion-workspaces"
-        }
-      },
-      {
-        "name": "shared-dir-1",
-        "persistentVolumeClaim": {
-          "claimName": "scion-workspaces",
-          "readOnly": true
-        }
       }
     ],
     "initContainers": [
@@ -71,12 +58,12 @@
             "subPath": "projects/proj-123/provision"
           },
           {
-            "name": "shared-dir-0",
+            "name": "workspace",
             "mountPath": "/scion-volumes/notes",
             "subPath": "projects/proj-123/shared-dirs/notes"
           },
           {
-            "name": "shared-dir-1",
+            "name": "workspace",
             "mountPath": "/workspace/.scion-volumes/cache",
             "subPath": "projects/proj-123/shared-dirs/cache"
           }
@@ -160,12 +147,12 @@
             "subPath": "projects/proj-123/workspace/.scion"
           },
           {
-            "name": "shared-dir-0",
+            "name": "workspace",
             "mountPath": "/scion-volumes/notes",
             "subPath": "projects/proj-123/shared-dirs/notes"
           },
           {
-            "name": "shared-dir-1",
+            "name": "workspace",
             "readOnly": true,
             "mountPath": "/workspace/.scion-volumes/cache",
             "subPath": "projects/proj-123/shared-dirs/cache"

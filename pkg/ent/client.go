@@ -107,6 +107,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectsyncstate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorexclusion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorrule"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectworkspacemigration"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/relayinstance"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/rolebinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/roledefinition"
@@ -344,6 +345,8 @@ type Client struct {
 	ProjectVisitorExclusion *ProjectVisitorExclusionClient
 	// ProjectVisitorRule is the client for interacting with the ProjectVisitorRule builders.
 	ProjectVisitorRule *ProjectVisitorRuleClient
+	// ProjectWorkspaceMigration is the client for interacting with the ProjectWorkspaceMigration builders.
+	ProjectWorkspaceMigration *ProjectWorkspaceMigrationClient
 	// RelayInstance is the client for interacting with the RelayInstance builders.
 	RelayInstance *RelayInstanceClient
 	// RoleBinding is the client for interacting with the RoleBinding builders.
@@ -542,6 +545,7 @@ func (c *Client) init() {
 	c.ProjectSyncState = NewProjectSyncStateClient(c.config)
 	c.ProjectVisitorExclusion = NewProjectVisitorExclusionClient(c.config)
 	c.ProjectVisitorRule = NewProjectVisitorRuleClient(c.config)
+	c.ProjectWorkspaceMigration = NewProjectWorkspaceMigrationClient(c.config)
 	c.RelayInstance = NewRelayInstanceClient(c.config)
 	c.RoleBinding = NewRoleBindingClient(c.config)
 	c.RoleDefinition = NewRoleDefinitionClient(c.config)
@@ -773,6 +777,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		ProjectSyncState:              NewProjectSyncStateClient(cfg),
 		ProjectVisitorExclusion:       NewProjectVisitorExclusionClient(cfg),
 		ProjectVisitorRule:            NewProjectVisitorRuleClient(cfg),
+		ProjectWorkspaceMigration:     NewProjectWorkspaceMigrationClient(cfg),
 		RelayInstance:                 NewRelayInstanceClient(cfg),
 		RoleBinding:                   NewRoleBindingClient(cfg),
 		RoleDefinition:                NewRoleDefinitionClient(cfg),
@@ -931,6 +936,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		ProjectSyncState:              NewProjectSyncStateClient(cfg),
 		ProjectVisitorExclusion:       NewProjectVisitorExclusionClient(cfg),
 		ProjectVisitorRule:            NewProjectVisitorRuleClient(cfg),
+		ProjectWorkspaceMigration:     NewProjectWorkspaceMigrationClient(cfg),
 		RelayInstance:                 NewRelayInstanceClient(cfg),
 		RoleBinding:                   NewRoleBindingClient(cfg),
 		RoleDefinition:                NewRoleDefinitionClient(cfg),
@@ -1033,18 +1039,19 @@ func (c *Client) Use(hooks ...Hook) {
 		c.PendingSecret, c.PolicyBinding, c.PricingAlias, c.PricingConfigRevision,
 		c.PricingOverride, c.Project, c.ProjectContributor, c.ProjectGitSSHKey,
 		c.ProjectPreStartHook, c.ProjectSyncState, c.ProjectVisitorExclusion,
-		c.ProjectVisitorRule, c.RelayInstance, c.RoleBinding, c.RoleDefinition,
-		c.RuleProposal, c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan,
-		c.SCIMToken, c.Schedule, c.ScheduledEvent, c.ScheduledExecPollCursor,
-		c.ScheduledExecRun, c.Secret, c.SecretRequest, c.Skill, c.SkillInjection,
-		c.SkillRegistry, c.SkillVersion, c.SubscriptionTemplate, c.SystemOneInstance,
-		c.Template, c.TestIdentityDelegation, c.TestIdentityLoginCode,
-		c.TestInfraMarker, c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest,
-		c.TrajectorySegment, c.Trigger, c.TriggerEvent, c.TriggerFire,
-		c.TriggerSubjectClaim, c.UploadSession, c.UsageBudgetState, c.UsageEvent,
-		c.UsageGroupBudgetSeed, c.UsageGroupRollupDaily, c.UsageReservation,
-		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
-		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
+		c.ProjectVisitorRule, c.ProjectWorkspaceMigration, c.RelayInstance,
+		c.RoleBinding, c.RoleDefinition, c.RuleProposal, c.RunAttribution,
+		c.RuntimeBroker, c.RuntimeOrphan, c.SCIMToken, c.Schedule, c.ScheduledEvent,
+		c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret, c.SecretRequest,
+		c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
+		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
+		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
+		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
+		c.Trigger, c.TriggerEvent, c.TriggerFire, c.TriggerSubjectClaim,
+		c.UploadSession, c.UsageBudgetState, c.UsageEvent, c.UsageGroupBudgetSeed,
+		c.UsageGroupRollupDaily, c.UsageReservation, c.UsageRollupDaily,
+		c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User, c.UserAccessToken,
+		c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
 		c.UserTerminalWorkspace, c.WebhookEndpoint,
 	} {
 		n.Use(hooks...)
@@ -1080,18 +1087,19 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.PendingSecret, c.PolicyBinding, c.PricingAlias, c.PricingConfigRevision,
 		c.PricingOverride, c.Project, c.ProjectContributor, c.ProjectGitSSHKey,
 		c.ProjectPreStartHook, c.ProjectSyncState, c.ProjectVisitorExclusion,
-		c.ProjectVisitorRule, c.RelayInstance, c.RoleBinding, c.RoleDefinition,
-		c.RuleProposal, c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan,
-		c.SCIMToken, c.Schedule, c.ScheduledEvent, c.ScheduledExecPollCursor,
-		c.ScheduledExecRun, c.Secret, c.SecretRequest, c.Skill, c.SkillInjection,
-		c.SkillRegistry, c.SkillVersion, c.SubscriptionTemplate, c.SystemOneInstance,
-		c.Template, c.TestIdentityDelegation, c.TestIdentityLoginCode,
-		c.TestInfraMarker, c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest,
-		c.TrajectorySegment, c.Trigger, c.TriggerEvent, c.TriggerFire,
-		c.TriggerSubjectClaim, c.UploadSession, c.UsageBudgetState, c.UsageEvent,
-		c.UsageGroupBudgetSeed, c.UsageGroupRollupDaily, c.UsageReservation,
-		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
-		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
+		c.ProjectVisitorRule, c.ProjectWorkspaceMigration, c.RelayInstance,
+		c.RoleBinding, c.RoleDefinition, c.RuleProposal, c.RunAttribution,
+		c.RuntimeBroker, c.RuntimeOrphan, c.SCIMToken, c.Schedule, c.ScheduledEvent,
+		c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret, c.SecretRequest,
+		c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
+		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
+		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
+		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
+		c.Trigger, c.TriggerEvent, c.TriggerFire, c.TriggerSubjectClaim,
+		c.UploadSession, c.UsageBudgetState, c.UsageEvent, c.UsageGroupBudgetSeed,
+		c.UsageGroupRollupDaily, c.UsageReservation, c.UsageRollupDaily,
+		c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User, c.UserAccessToken,
+		c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
 		c.UserTerminalWorkspace, c.WebhookEndpoint,
 	} {
 		n.Intercept(interceptors...)
@@ -1283,6 +1291,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.ProjectVisitorExclusion.mutate(ctx, m)
 	case *ProjectVisitorRuleMutation:
 		return c.ProjectVisitorRule.mutate(ctx, m)
+	case *ProjectWorkspaceMigrationMutation:
+		return c.ProjectWorkspaceMigration.mutate(ctx, m)
 	case *RelayInstanceMutation:
 		return c.RelayInstance.mutate(ctx, m)
 	case *RoleBindingMutation:
@@ -14095,6 +14105,139 @@ func (c *ProjectVisitorRuleClient) mutate(ctx context.Context, m *ProjectVisitor
 	}
 }
 
+// ProjectWorkspaceMigrationClient is a client for the ProjectWorkspaceMigration schema.
+type ProjectWorkspaceMigrationClient struct {
+	config
+}
+
+// NewProjectWorkspaceMigrationClient returns a client for the ProjectWorkspaceMigration from the given config.
+func NewProjectWorkspaceMigrationClient(c config) *ProjectWorkspaceMigrationClient {
+	return &ProjectWorkspaceMigrationClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `projectworkspacemigration.Hooks(f(g(h())))`.
+func (c *ProjectWorkspaceMigrationClient) Use(hooks ...Hook) {
+	c.hooks.ProjectWorkspaceMigration = append(c.hooks.ProjectWorkspaceMigration, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `projectworkspacemigration.Intercept(f(g(h())))`.
+func (c *ProjectWorkspaceMigrationClient) Intercept(interceptors ...Interceptor) {
+	c.inters.ProjectWorkspaceMigration = append(c.inters.ProjectWorkspaceMigration, interceptors...)
+}
+
+// Create returns a builder for creating a ProjectWorkspaceMigration entity.
+func (c *ProjectWorkspaceMigrationClient) Create() *ProjectWorkspaceMigrationCreate {
+	mutation := newProjectWorkspaceMigrationMutation(c.config, OpCreate)
+	return &ProjectWorkspaceMigrationCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of ProjectWorkspaceMigration entities.
+func (c *ProjectWorkspaceMigrationClient) CreateBulk(builders ...*ProjectWorkspaceMigrationCreate) *ProjectWorkspaceMigrationCreateBulk {
+	return &ProjectWorkspaceMigrationCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *ProjectWorkspaceMigrationClient) MapCreateBulk(slice any, setFunc func(*ProjectWorkspaceMigrationCreate, int)) *ProjectWorkspaceMigrationCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &ProjectWorkspaceMigrationCreateBulk{err: fmt.Errorf("calling to ProjectWorkspaceMigrationClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*ProjectWorkspaceMigrationCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &ProjectWorkspaceMigrationCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for ProjectWorkspaceMigration.
+func (c *ProjectWorkspaceMigrationClient) Update() *ProjectWorkspaceMigrationUpdate {
+	mutation := newProjectWorkspaceMigrationMutation(c.config, OpUpdate)
+	return &ProjectWorkspaceMigrationUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *ProjectWorkspaceMigrationClient) UpdateOne(_m *ProjectWorkspaceMigration) *ProjectWorkspaceMigrationUpdateOne {
+	mutation := newProjectWorkspaceMigrationMutation(c.config, OpUpdateOne, withProjectWorkspaceMigration(_m))
+	return &ProjectWorkspaceMigrationUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *ProjectWorkspaceMigrationClient) UpdateOneID(id uuid.UUID) *ProjectWorkspaceMigrationUpdateOne {
+	mutation := newProjectWorkspaceMigrationMutation(c.config, OpUpdateOne, withProjectWorkspaceMigrationID(id))
+	return &ProjectWorkspaceMigrationUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for ProjectWorkspaceMigration.
+func (c *ProjectWorkspaceMigrationClient) Delete() *ProjectWorkspaceMigrationDelete {
+	mutation := newProjectWorkspaceMigrationMutation(c.config, OpDelete)
+	return &ProjectWorkspaceMigrationDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *ProjectWorkspaceMigrationClient) DeleteOne(_m *ProjectWorkspaceMigration) *ProjectWorkspaceMigrationDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *ProjectWorkspaceMigrationClient) DeleteOneID(id uuid.UUID) *ProjectWorkspaceMigrationDeleteOne {
+	builder := c.Delete().Where(projectworkspacemigration.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &ProjectWorkspaceMigrationDeleteOne{builder}
+}
+
+// Query returns a query builder for ProjectWorkspaceMigration.
+func (c *ProjectWorkspaceMigrationClient) Query() *ProjectWorkspaceMigrationQuery {
+	return &ProjectWorkspaceMigrationQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeProjectWorkspaceMigration},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a ProjectWorkspaceMigration entity by its id.
+func (c *ProjectWorkspaceMigrationClient) Get(ctx context.Context, id uuid.UUID) (*ProjectWorkspaceMigration, error) {
+	return c.Query().Where(projectworkspacemigration.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *ProjectWorkspaceMigrationClient) GetX(ctx context.Context, id uuid.UUID) *ProjectWorkspaceMigration {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *ProjectWorkspaceMigrationClient) Hooks() []Hook {
+	return c.hooks.ProjectWorkspaceMigration
+}
+
+// Interceptors returns the client interceptors.
+func (c *ProjectWorkspaceMigrationClient) Interceptors() []Interceptor {
+	return c.inters.ProjectWorkspaceMigration
+}
+
+func (c *ProjectWorkspaceMigrationClient) mutate(ctx context.Context, m *ProjectWorkspaceMigrationMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&ProjectWorkspaceMigrationCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&ProjectWorkspaceMigrationUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&ProjectWorkspaceMigrationUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&ProjectWorkspaceMigrationDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown ProjectWorkspaceMigration mutation op: %q", m.Op())
+	}
+}
+
 // RelayInstanceClient is a client for the RelayInstance schema.
 type RelayInstanceClient struct {
 	config
@@ -20856,18 +20999,18 @@ type (
 		Notification, NotificationSubscription, PendingSecret, PolicyBinding,
 		PricingAlias, PricingConfigRevision, PricingOverride, Project,
 		ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
-		ProjectVisitorExclusion, ProjectVisitorRule, RelayInstance, RoleBinding,
-		RoleDefinition, RuleProposal, RunAttribution, RuntimeBroker, RuntimeOrphan,
-		SCIMToken, Schedule, ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun,
-		Secret, SecretRequest, Skill, SkillInjection, SkillRegistry, SkillVersion,
-		SubscriptionTemplate, SystemOneInstance, Template, TestIdentityDelegation,
-		TestIdentityLoginCode, TestInfraMarker, ThreadGroup, ThreadGroupMember,
-		TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent, TriggerFire,
-		TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
-		UsageGroupBudgetSeed, UsageGroupRollupDaily, UsageReservation,
-		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
-		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
-		UserTerminalWorkspace, WebhookEndpoint []ent.Hook
+		ProjectVisitorExclusion, ProjectVisitorRule, ProjectWorkspaceMigration,
+		RelayInstance, RoleBinding, RoleDefinition, RuleProposal, RunAttribution,
+		RuntimeBroker, RuntimeOrphan, SCIMToken, Schedule, ScheduledEvent,
+		ScheduledExecPollCursor, ScheduledExecRun, Secret, SecretRequest, Skill,
+		SkillInjection, SkillRegistry, SkillVersion, SubscriptionTemplate,
+		SystemOneInstance, Template, TestIdentityDelegation, TestIdentityLoginCode,
+		TestInfraMarker, ThreadGroup, ThreadGroupMember, TrajectoryHarvest,
+		TrajectorySegment, Trigger, TriggerEvent, TriggerFire, TriggerSubjectClaim,
+		UploadSession, UsageBudgetState, UsageEvent, UsageGroupBudgetSeed,
+		UsageGroupRollupDaily, UsageReservation, UsageRollupDaily, UsageRollupHourly,
+		UsageScopeCounterDaily, User, UserAccessToken, UserDeletion, UserDeletionAgent,
+		UserExecContainer, UserTerminalWorkspace, WebhookEndpoint []ent.Hook
 	}
 	inters struct {
 		AccessConstraint, AccessConstraintHistory, AccessPolicy, Agent, AgentCredential,
@@ -20892,17 +21035,17 @@ type (
 		Notification, NotificationSubscription, PendingSecret, PolicyBinding,
 		PricingAlias, PricingConfigRevision, PricingOverride, Project,
 		ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
-		ProjectVisitorExclusion, ProjectVisitorRule, RelayInstance, RoleBinding,
-		RoleDefinition, RuleProposal, RunAttribution, RuntimeBroker, RuntimeOrphan,
-		SCIMToken, Schedule, ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun,
-		Secret, SecretRequest, Skill, SkillInjection, SkillRegistry, SkillVersion,
-		SubscriptionTemplate, SystemOneInstance, Template, TestIdentityDelegation,
-		TestIdentityLoginCode, TestInfraMarker, ThreadGroup, ThreadGroupMember,
-		TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent, TriggerFire,
-		TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
-		UsageGroupBudgetSeed, UsageGroupRollupDaily, UsageReservation,
-		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
-		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
-		UserTerminalWorkspace, WebhookEndpoint []ent.Interceptor
+		ProjectVisitorExclusion, ProjectVisitorRule, ProjectWorkspaceMigration,
+		RelayInstance, RoleBinding, RoleDefinition, RuleProposal, RunAttribution,
+		RuntimeBroker, RuntimeOrphan, SCIMToken, Schedule, ScheduledEvent,
+		ScheduledExecPollCursor, ScheduledExecRun, Secret, SecretRequest, Skill,
+		SkillInjection, SkillRegistry, SkillVersion, SubscriptionTemplate,
+		SystemOneInstance, Template, TestIdentityDelegation, TestIdentityLoginCode,
+		TestInfraMarker, ThreadGroup, ThreadGroupMember, TrajectoryHarvest,
+		TrajectorySegment, Trigger, TriggerEvent, TriggerFire, TriggerSubjectClaim,
+		UploadSession, UsageBudgetState, UsageEvent, UsageGroupBudgetSeed,
+		UsageGroupRollupDaily, UsageReservation, UsageRollupDaily, UsageRollupHourly,
+		UsageScopeCounterDaily, User, UserAccessToken, UserDeletion, UserDeletionAgent,
+		UserExecContainer, UserTerminalWorkspace, WebhookEndpoint []ent.Interceptor
 	}
 )

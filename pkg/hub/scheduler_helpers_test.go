@@ -418,6 +418,14 @@ func (m *mockScheduledEventStore) GetProject(_ context.Context, id string) (*sto
 	return nil, store.ErrNotFound
 }
 
+func (m *mockScheduledEventStore) GetProjectForUpdate(ctx context.Context, id string) (*store.Project, error) {
+	return m.GetProject(ctx, id)
+}
+
+func (m *mockScheduledEventStore) GetActiveProjectWorkspaceMigration(_ context.Context, _ string) (*store.ProjectWorkspaceMigration, error) {
+	return nil, store.ErrNotFound
+}
+
 // mockSchedulerBrokerID is the single runtime broker every project in the
 // mock store is served by. A scheduled fire selects its broker the way
 // interactive create does (ptone/scion#7868), so a project needs a usable

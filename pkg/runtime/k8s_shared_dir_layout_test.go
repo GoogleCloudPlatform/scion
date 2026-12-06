@@ -67,21 +67,28 @@ func TestBuildPod_SharedDirLayout_OneSubPathBranch(t *testing.T) {
 			cfg.SharedDirs = []api.SharedDir{{Name: "notes"}, {Name: "cache", ReadOnly: true, InWorkspace: true}}
 			pod, err := rt.buildPod("default", cfg)
 			require.NoError(t, err)
+			assertNoDuplicatePodClaims(t, pod)
+
+			wantVolName := "shared-dir-0"
+			if cfg.NFSPVClaimName == tc.claim {
+				wantVolName = "workspace"
+			}
+			vol := findVolume(pod, wantVolName)
+			require.NotNil(t, vol, wantVolName)
+			require.NotNil(t, vol.PersistentVolumeClaim, wantVolName)
+			assert.Equal(t, tc.claim, vol.PersistentVolumeClaim.ClaimName, wantVolName)
+			assert.False(t, vol.PersistentVolumeClaim.ReadOnly, wantVolName)
 
 			for i, want := range []struct{ target, subPath string }{
 				{"/scion-volumes/notes", "projects/pid-1/shared-dirs/notes"},
 				{"/workspace/.scion-volumes/cache", "projects/pid-1/shared-dirs/cache"},
 			} {
-				volName := []string{"shared-dir-0", "shared-dir-1"}[i]
-				vol := findVolume(pod, volName)
-				require.NotNil(t, vol, volName)
-				require.NotNil(t, vol.PersistentVolumeClaim, volName)
-				assert.Equal(t, tc.claim, vol.PersistentVolumeClaim.ClaimName, volName)
-				m := findVolumeMount(&pod.Spec.Containers[0], volName)
-				require.NotNil(t, m, volName)
-				assert.Equal(t, want.subPath, m.SubPath, volName)
-				assert.Equal(t, want.target, m.MountPath, volName)
-				assert.Equal(t, i == 1, m.ReadOnly, volName)
+				m := findVolumeMountByPath(&pod.Spec.Containers[0], want.target)
+				require.NotNil(t, m, want.target)
+				assert.Equal(t, wantVolName, m.Name, want.target)
+				assert.Equal(t, want.subPath, m.SubPath, want.target)
+				assert.Equal(t, want.target, m.MountPath, want.target)
+				assert.Equal(t, i == 1, m.ReadOnly, want.target)
 			}
 
 			rt2, clientset, _ := newTestK8sRuntime()
@@ -124,7 +131,7 @@ func TestNFSSharedDirInitMounts_OnlyOnWorkspaceClaim(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, mounts, 2)
 	assert.Equal(t, "cache", mounts[1].Name)
-	assert.Equal(t, "shared-dir-1", mounts[1].Mount.Name)
+	assert.Equal(t, "workspace", mounts[1].Mount.Name)
 	assert.Equal(t, "projects/pid-1/shared-dirs/cache", mounts[1].Mount.SubPath)
 
 	cfg.SharedDirStorage = sharedDirsOnClaim("nfs", "scion-shared", "projects/pid-1", "notes", "cache")
@@ -176,14 +183,19 @@ func TestBuildPod_LegacyWorkspaceNFS_SubPathsAndClaimUnchanged(t *testing.T) {
 	}
 	pod, err := rt.buildPod("default", cfg)
 	require.NoError(t, err)
-	for i, d := range dirs {
-		volName := []string{"shared-dir-0", "shared-dir-1"}[i]
-		vol := findVolume(pod, volName)
-		require.NotNil(t, vol, volName)
-		require.NotNil(t, vol.PersistentVolumeClaim, volName)
-		assert.Equal(t, "scion-workspaces", vol.PersistentVolumeClaim.ClaimName, "the workspace claim, as before")
-		m := findVolumeMount(&pod.Spec.Containers[0], volName)
-		require.NotNil(t, m, volName)
+	assertNoDuplicatePodClaims(t, pod)
+	vol := findVolume(pod, "workspace")
+	require.NotNil(t, vol, "workspace")
+	require.NotNil(t, vol.PersistentVolumeClaim, "workspace")
+	assert.Equal(t, "scion-workspaces", vol.PersistentVolumeClaim.ClaimName, "the workspace claim, as before")
+	for _, d := range dirs {
+		target := "/scion-volumes/" + d.Name
+		if d.InWorkspace {
+			target = "/workspace/.scion-volumes/" + d.Name
+		}
+		m := findVolumeMountByPath(&pod.Spec.Containers[0], target)
+		require.NotNil(t, m, d.Name)
+		assert.Equal(t, "workspace", m.Name, d.Name)
 		// The pre-Layout formula: the workspace subPath's parent, then
 		// shared-dirs/<name>.
 		assert.Equal(t, "team/projects/"+pid+"/shared-dirs/"+d.Name, m.SubPath, d.Name)

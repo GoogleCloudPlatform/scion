@@ -3216,9 +3216,14 @@ func (r *KubernetesRuntime) buildPod(namespace string, config RunConfig) (*corev
 	// Shared backend (RunConfig.SharedDirStorage: nfs, gke-shared-volume or
 	// cloudrun-volume): every shared dir is mounted by its resolved subPath
 	// ("<subpath root>/<pid>/shared-dirs/<name>") from the share's claim,
-	// the same tree the hub serves. K8s requires a separate Volume entry
-	// per unique (claimName, subPath) pair, so each dir gets its own volume
-	// name even when the claim is the workspace's.
+	// the same tree the hub serves. SubPath and ReadOnly belong on the
+	// VolumeMount, not on separate pod.Spec.Volumes entries: kubelet keys
+	// in-tree NFS volumes by <podUID>-<PV name>, so two pod.Spec.Volumes
+	// referencing the same PVC hang pod startup. Every mount on the same
+	// claim therefore reuses a single Volume entry (for example "workspace"
+	// when shared dirs share the workspace claim) with PersistentVolumeClaim.ReadOnly
+	// left false. Inline (no-claim) NFS shared dirs keep their per-directory
+	// inline NFS volumes unless two share the same (Server, Path).
 	//
 	// Local backend: each shared dir gets its own PVC (existing behavior, unchanged).
 	k8sContainerWorkspace := config.ContainerWorkspace
@@ -3241,9 +3246,17 @@ func (r *KubernetesRuntime) buildPod(namespace string, config RunConfig) (*corev
 			if err != nil {
 				return nil, err
 			}
-			pod.Spec.Volumes = append(pod.Spec.Volumes, sdVolume)
+			var mountVolName string
+			if sdVolume.PersistentVolumeClaim != nil {
+				mountVolName = ensurePodClaimVolume(&pod.Spec.Volumes, sdVolume.PersistentVolumeClaim.ClaimName, volName)
+			} else if sdVolume.NFS != nil {
+				mountVolName = ensurePodInlineNFSVolume(&pod.Spec.Volumes, sdVolume)
+			} else {
+				pod.Spec.Volumes = append(pod.Spec.Volumes, sdVolume)
+				mountVolName = sdVolume.Name
+			}
 			pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{
-				Name:      volName,
+				Name:      mountVolName,
 				MountPath: target,
 				SubPath:   sdSubPath,
 				ReadOnly:  sd.ReadOnly,
@@ -3254,17 +3267,31 @@ func (r *KubernetesRuntime) buildPod(namespace string, config RunConfig) (*corev
 		// Local backend: each shared dir gets its own PVC (existing behavior).
 		projectName := projectkeys.ProjectNameFromLabels(config.Labels)
 		pvcName := sharedDirPVCName(projectName, sd.Name)
-		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{
-			Name: volName,
-			VolumeSource: corev1.VolumeSource{
-				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-					ClaimName: pvcName,
-					ReadOnly:  sd.ReadOnly,
+		mountVolName := volName
+		reused := false
+		for j := range pod.Spec.Volumes {
+			if pvc := pod.Spec.Volumes[j].PersistentVolumeClaim; pvc != nil && pvc.ClaimName == pvcName {
+				if !sd.ReadOnly {
+					pvc.ReadOnly = false
+				}
+				mountVolName = pod.Spec.Volumes[j].Name
+				reused = true
+				break
+			}
+		}
+		if !reused {
+			pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{
+				Name: volName,
+				VolumeSource: corev1.VolumeSource{
+					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+						ClaimName: pvcName,
+						ReadOnly:  sd.ReadOnly,
+					},
 				},
-			},
-		})
+			})
+		}
 		pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{
-			Name:      volName,
+			Name:      mountVolName,
 			MountPath: target,
 			ReadOnly:  sd.ReadOnly,
 		})
@@ -5131,8 +5158,9 @@ type nfsSharedDirMount struct {
 // additional VolumeMounts for shared dirs served from the workspace NFS
 // claim by subPath (F-111, design §9): the shared-dir storage is on the
 // same claim as the workspace. It mirrors buildPod's shared-dir loop
-// exactly (same volume names, by index, same subPath/target), so the
-// volumes these mounts reference are guaranteed to exist in
+// exactly (reusing the "workspace" volume for claim-backed shares, or
+// "shared-dir-N" for inline NFS shares, with the same subPath/target), so
+// the volumes these mounts reference are guaranteed to exist in
 // pod.Spec.Volumes once that loop runs later in the same buildPod call.
 // Returns nil when the shared dirs are on another claim (the legacy split
 // shared-dir export) or on the local backend: the init container does not
@@ -5148,6 +5176,8 @@ func nfsSharedDirInitMounts(config RunConfig) ([]nfsSharedDirMount, error) {
 		k8sContainerWorkspace = "/workspace"
 	}
 
+	claimBacked := !workspaceNFSShare(config).Inline()
+	seenInline := make(map[string]string)
 	var mounts []nfsSharedDirMount
 	for i, sd := range config.SharedDirs {
 		target := fmt.Sprintf("/scion-volumes/%s", sd.Name)
@@ -5156,14 +5186,25 @@ func nfsSharedDirInitMounts(config RunConfig) ([]nfsSharedDirMount, error) {
 		}
 		// The same volume and subPath as the agent container's mount
 		// (an empty subPath for an inline volume).
-		_, subPath, err := sharedDirPodVolume(config.SharedDirStorage, i, sd.Name, sd.ReadOnly, target)
+		sdVol, subPath, err := sharedDirPodVolume(config.SharedDirStorage, i, sd.Name, sd.ReadOnly, target)
 		if err != nil {
 			return nil, err
+		}
+		volName := fmt.Sprintf("shared-dir-%d", i)
+		if claimBacked {
+			volName = nfsVolWorkspace
+		} else if sdVol.NFS != nil {
+			key := sdVol.NFS.Server + ":" + sdVol.NFS.Path
+			if prev, ok := seenInline[key]; ok {
+				volName = prev
+			} else {
+				seenInline[key] = volName
+			}
 		}
 		mounts = append(mounts, nfsSharedDirMount{
 			Name: sd.Name,
 			Mount: corev1.VolumeMount{
-				Name:      fmt.Sprintf("shared-dir-%d", i),
+				Name:      volName,
 				MountPath: target,
 				SubPath:   subPath,
 			},

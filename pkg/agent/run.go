@@ -2168,6 +2168,16 @@ authDone:
 		warnings = append(warnings, fmt.Sprintf("Warning: %v; with cloud telemetry export configured, the agent starts without telemetry", err))
 	}
 
+	// When the Hub dispatches clone-per-agent with no explicit workspace
+	// (e.g., after a project migrates from shared-plain to clone-per-agent),
+	// honor the hub-provided clone-per-agent mode over a stale persisted
+	// ExplicitWorkspace flag or /workspace volume in scion-agent.json.
+	clonePerAgent := isClonePerAgentStart(opts) && opts.Workspace == "" && !opts.SharedWorkspace
+	if clonePerAgent && finalScionCfg != nil {
+		finalScionCfg.ExplicitWorkspace = false
+		finalScionCfg.Volumes = filterWorkspaceVolume(finalScionCfg.Volumes)
+	}
+
 	// Determine the effective workspace path. If agentWorkspace is empty but we have
 	// a volume mounted to /workspace (e.g., shared worktree case), use that source path.
 	effectiveWorkspace := agentWorkspace
@@ -2268,6 +2278,24 @@ authDone:
 		// never mounted. On a shared Layout it lies outside the project's
 		// root on the share (sharedLayoutAgentWorkspace).
 		roots = []string{effectiveWorkspace}
+	} else if clonePerAgent && effectiveWorkspace != "" {
+		// Clone-per-agent with no explicit workspace mounts the agent's own
+		// per-agent workspace directory (<agentDir>/workspace on local, or
+		// sharedLayoutAgentWorkspace on a shared Layout). When a local project
+		// migrated from shared-plain to clone-per-agent, settings.WorkspacePath
+		// may still point to the pre-migration shared directory, so deriving
+		// roots from settings.WorkspacePath would reject the agent's own
+		// workspace. Constrain roots strictly to the broker-computed per-agent
+		// workspace directory (mirroring emptyPerAgentWorkspace above).
+		expectedCloneWS := filepath.Join(agentDir, "workspace")
+		sharedWS, sharedErr := sharedLayoutAgentWorkspace(ctx, settings, projectDir, opts.Name, agentDir)
+		if sharedErr != nil {
+			return nil, sharedErr
+		}
+		if sharedWS != "" {
+			expectedCloneWS = sharedWS
+		}
+		roots = []string{expectedCloneWS}
 	} else {
 		var rootsErr error
 		roots, rootsErr = workspaceSourceRootsForMode(ctx, explicitWorkspace, opts.HostedMode, effectiveWorkspace, settings, opts.ProjectPath, projectDir)

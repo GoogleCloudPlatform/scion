@@ -62,6 +62,7 @@ var appliedConfigWriters = map[string]appliedConfigWriterKind{
 	"setAgentNativeCloudRunOnce":          writerNativeSetter,
 	"applySucceededAgentInfo":             writerRowDerived,
 	"backfillAgentRole":                   writerRowDerived,
+	"CommitProjectWorkspaceMigration":     writerRowDerived,
 }
 
 // funcCalls returns the names of the functions and methods fn calls.

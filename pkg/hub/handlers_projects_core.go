@@ -2992,6 +2992,16 @@ func (s *Server) handleProjectRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if subPath == "workspace-migrations" || strings.HasPrefix(subPath, "workspace-migrations/") {
+		wmPath := strings.TrimPrefix(subPath, "workspace-migrations")
+		wmPath = strings.TrimPrefix(wmPath, "/")
+		wmPath = strings.TrimSuffix(wmPath, "/")
+		s.requireExperiment(experiments.WorkspaceMigration, func(w http.ResponseWriter, r *http.Request) {
+			s.handleProjectWorkspaceMigrations(w, r, projectID, wmPath)
+		})(w, r)
+		return
+	}
+
 	// Check for nested /injected-skills path
 	if strings.HasPrefix(subPath, "injected-skills") {
 		siPath := strings.TrimPrefix(subPath, "injected-skills")

@@ -89,7 +89,8 @@ func startOutcomeOf(err error) startOutcome {
 		errors.Is(err, ErrLaunchInvalidPhase),
 		errors.Is(err, errStartRunNotBegun), errors.Is(err, errPendingConfigFold),
 		errors.As(err, &tokenErr), isUnsupportedWorkspaceModeError(err),
-		isBrokerRuntimeUnavailable(err), isBrokerDraining(err), errors.Is(err, errStartClaimLost), errors.Is(err, store.ErrDeleteInProgress):
+		isBrokerRuntimeUnavailable(err), isBrokerDraining(err), errors.Is(err, errStartClaimLost),
+		errors.Is(err, store.ErrDeleteInProgress), errors.Is(err, store.ErrWorkspaceMigrationInProgress):
 		return startReleased
 	}
 	return startUnconfirmed
@@ -573,6 +574,20 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 		if err := fence(); err != nil {
 			sd.rollback(ctx)
 			return false, err
+		}
+		// When the caller passed a pre-reserved capacity hold (e.g. a restart's
+		// start leg after its stop leg), re-verify no workspace migration claim
+		// is active and refresh workspace fields from the stored row in case a
+		// migration committed during the stop leg.
+		if opts.Dispatch != nil {
+			if err := s.checkWorkspaceMigrationClaim(ctx, agent.ProjectID); err != nil {
+				sd.rollback(ctx)
+				return false, err
+			}
+			if err := s.refreshAgentWorkspaceForDispatch(ctx, agent); err != nil {
+				sd.rollback(ctx)
+				return false, err
+			}
 		}
 		// Held config edits (ptone/scion#3976) are applied here, under the
 		// claim and after the fence, so the dispatch below sends them; a
@@ -1289,6 +1304,12 @@ func (s *Server) createUnderClaim(ctx context.Context, agent *store.Agent, dispa
 	var created *CreateDispatchResult
 	err := s.withStartClaim(ctx, agent, store.StartClaimCreate, nil, func(ctx context.Context, fence func() error) (bool, error) {
 		if err := fence(); err != nil {
+			return false, err
+		}
+		if err := s.checkWorkspaceMigrationClaim(ctx, agent.ProjectID); err != nil {
+			return false, err
+		}
+		if err := s.refreshAgentWorkspaceForDispatch(ctx, agent); err != nil {
 			return false, err
 		}
 		var err error

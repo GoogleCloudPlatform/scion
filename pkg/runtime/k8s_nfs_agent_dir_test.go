@@ -87,9 +87,11 @@ func TestBuildPod_NFSAgentDir_SharedDirs(t *testing.T) {
 	cfg.SharedDirStorage = sharedDirsOnClaim("nfs", cfg.NFSPVClaimName, "projects/proj-123", "scratchpad")
 	pod, err := newNFSTestK8sRuntime().buildPod("default", cfg)
 	require.NoError(t, err)
+	assertNoDuplicatePodClaims(t, pod)
 	ic := pod.Spec.InitContainers[0]
-	sd := findVolumeMount(&corev1.Container{VolumeMounts: ic.VolumeMounts}, "shared-dir-0")
+	sd := findVolumeMountByPath(&corev1.Container{VolumeMounts: ic.VolumeMounts}, "/scion-volumes/scratchpad")
 	require.NotNil(t, sd)
+	assert.Equal(t, "workspace", sd.Name)
 	assert.Equal(t, "projects/proj-123/shared-dirs/scratchpad", sd.SubPath)
 	assert.Equal(t, "projects/proj-123/agents/agent-1", ic.VolumeMounts[0].SubPath)
 }

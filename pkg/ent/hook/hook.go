@@ -1101,6 +1101,18 @@ func (f ProjectVisitorRuleFunc) Mutate(ctx context.Context, m ent.Mutation) (ent
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ProjectVisitorRuleMutation", m)
 }
 
+// The ProjectWorkspaceMigrationFunc type is an adapter to allow the use of ordinary
+// function as ProjectWorkspaceMigration mutator.
+type ProjectWorkspaceMigrationFunc func(context.Context, *ent.ProjectWorkspaceMigrationMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f ProjectWorkspaceMigrationFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.ProjectWorkspaceMigrationMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ProjectWorkspaceMigrationMutation", m)
+}
+
 // The RelayInstanceFunc type is an adapter to allow the use of ordinary
 // function as RelayInstance mutator.
 type RelayInstanceFunc func(context.Context, *ent.RelayInstanceMutation) (ent.Value, error)

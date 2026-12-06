@@ -140,6 +140,7 @@ var agentWriterClasses = map[string]writerEntry{
 	"agent_store.go:AgentStore.ReassignAgentsToBroker":                                                         {classExempt, "broker_id is an envelope field of later events"},
 	"composite.go:CompositeStore.ReconcileHarnessConfigColumn":                                                 {classExempt, "denormalized column; the snapshot reads applied_config (resync backstop)"},
 	"composite.go:CompositeStore.backfillAgentRole":                                                            {classExempt, "role is not a snapshot input"},
+	"workspace_migration_store.go:ProjectWorkspaceMigrationStore.CommitProjectWorkspaceMigration":              {classExempt, "rewrites applied_config.{workspace,branch,gitClone} and bumps state_version; none is a lifecycle snapshot input"},
 }
 
 var (
