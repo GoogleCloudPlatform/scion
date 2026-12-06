@@ -356,14 +356,14 @@ func (s *Server) executeProjectImport(
 	var createdBinding *store.ProjectAppBinding
 	if appInstall != nil && appInstall.Snapshot != nil {
 		binding, bindErr := s.appBindingService().BindProject(ctx, &store.ProjectAppBinding{
-			ProjectID:  project.ID,
-			SourceKind: store.AppSourceKindSCM,
-			SourceURL:  appInstall.SourceURL,
-			Ref:        appInstall.SourceRef,
-			Commit:     appInstall.SourceCommit,
-			Digest:     appInstall.Snapshot.Digest,
-			Name:       bundle.Manifest.Metadata.Name,
-			Version:    bundle.Manifest.Metadata.Version,
+			ProjectID:      project.ID,
+			SourceKind:     store.AppSourceKindSCM,
+			SourceURL:      appInstall.SourceURL,
+			Ref:            appInstall.SourceRef,
+			Commit:         appInstall.SourceCommit,
+			Digest:         appInstall.Snapshot.Digest,
+			Name:           bundle.Manifest.Metadata.Name,
+			Version:        bundle.Manifest.Metadata.Version,
 			MountName:      appInstall.MountName,
 			PathOnPATH:     appInstall.PathOnPATH,
 			DefaultsDigest: projecttransfer.ComputeDefaultsDigest(bundle.Manifest),
