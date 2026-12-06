@@ -201,10 +201,10 @@ func TestTokenHome_OverrideAndFallback(t *testing.T) {
 		t.Setenv(EnvTokenHome, sandboxDir)
 
 		wantTokenPath := filepath.Join(sandboxDir, ".scion", TokenFile)
-		assert.Equal(t, wantTokenPath, TokenFilePath())
-		assert.Equal(t, filepath.Join(sandboxDir, ".scion", transportauth.TransportTokenFileName), TransportTokenFilePath())
-		assert.Equal(t, wantTokenPath, HandoffTokenFilePath())
-		assert.True(t, TokenHomeIsolated())
+		require.Equal(t, wantTokenPath, TokenFilePath())
+		require.Equal(t, filepath.Join(sandboxDir, ".scion", transportauth.TransportTokenFileName), TransportTokenFilePath())
+		require.Equal(t, wantTokenPath, HandoffTokenFilePath())
+		require.True(t, TokenHomeIsolated())
 
 		require.NoError(t, WriteTokenFile("sandbox-token-value", 0, 0))
 		assert.Equal(t, "sandbox-token-value", ReadTokenFile())

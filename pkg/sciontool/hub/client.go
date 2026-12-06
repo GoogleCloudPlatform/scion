@@ -2441,13 +2441,13 @@ func resolveTokenHome() string {
 
 // isTokenHomeIsolated reports whether token storage has been explicitly
 // redirected away from the default token home (either via SetTokenHome or via
-// SCION_TOKEN_HOME pointing at a different directory).
+// SCION_TOKEN_HOME resolving to a different directory than defaultTokenHome).
 func isTokenHomeIsolated() bool {
 	if tokenHomeOverridden {
 		return true
 	}
-	if dir := tokenHomeEnvOverride(); dir != "" && dir != filepath.Clean(defaultTokenHome()) {
-		return true
+	if dir := tokenHomeEnvOverride(); dir != "" {
+		return filepath.Clean(tokenHomeResolver()) != filepath.Clean(defaultTokenHome())
 	}
 	return false
 }
