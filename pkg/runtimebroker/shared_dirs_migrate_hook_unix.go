@@ -84,26 +84,31 @@ type sharedDirBindSnapshot struct {
 }
 
 // inspectableSharedDirRuntimes returns distinct runtimes from s.sweptRuntimes()
-// that implement scionrt.MountInspector. Runtimes that do not implement it
-// (Kubernetes, Cloud Run) cannot bind broker-host paths.
+// and any sibling flat instances sharing s.locks() that implement
+// scionrt.MountInspector. Runtimes that do not implement it (Kubernetes,
+// Cloud Run) cannot bind broker-host paths.
 func (s *Server) inspectableSharedDirRuntimes() []scionrt.Runtime {
 	var out []scionrt.Runtime
 	seen := map[any]bool{}
-	for _, rt := range s.sweptRuntimes() {
-		if rt == nil {
-			continue
-		}
-		if _, ok := rt.(scionrt.MountInspector); !ok {
-			continue
-		}
-		if reflect.TypeOf(rt).Comparable() {
-			if seen[rt] {
+	add := func(rts []scionrt.Runtime) {
+		for _, rt := range rts {
+			if rt == nil {
 				continue
 			}
-			seen[rt] = true
+			if _, ok := rt.(scionrt.MountInspector); !ok {
+				continue
+			}
+			if reflect.TypeOf(rt).Comparable() {
+				if seen[rt] {
+					continue
+				}
+				seen[rt] = true
+			}
+			out = append(out, rt)
 		}
-		out = append(out, rt)
 	}
+	add(s.sweptRuntimes())
+	add(s.locks().otherInspectableRuntimes(s))
 	return out
 }
 
@@ -181,15 +186,12 @@ func (s *Server) inspectSharedDirBinds(ctx context.Context) *sharedDirBindSnapsh
 	return snap
 }
 
-func (snap *sharedDirBindSnapshot) check(s *Server, projectID, srcPath string) ([]migrate.AffectedAgent, string, bool) {
+func (snap *sharedDirBindSnapshot) check(projectID, srcPath string) (affected []migrate.AffectedAgent, reason string, deferred bool, isErr bool) {
 	if snap == nil {
-		return nil, "", false
+		return nil, "", false, false
 	}
 	if len(snap.listErrs) > 0 {
-		return nil, strings.Join(snap.listErrs, "; "), true
-	}
-	if s.locks().projectInUseByOthers(s, projectID) {
-		return nil, fmt.Sprintf("project %s has live agents on a sibling broker instance", projectID), true
+		return nil, strings.Join(snap.listErrs, "; "), true, true
 	}
 	srcCanon := canonicalBindPath(srcPath)
 	seen := map[migrate.AffectedAgent]bool{}
@@ -216,7 +218,7 @@ func (snap *sharedDirBindSnapshot) check(s *Server, projectID, srcPath string) (
 		}
 	}
 	if len(matched) == 0 && len(failReasons) == 0 {
-		return nil, "", false
+		return nil, "", false, false
 	}
 	sort.Slice(matched, func(i, j int) bool {
 		if matched[i].Name != matched[j].Name {
@@ -231,9 +233,9 @@ func (snap *sharedDirBindSnapshot) check(s *Server, projectID, srcPath string) (
 		return matched[i].Runtime < matched[j].Runtime
 	})
 	if len(failReasons) > 0 {
-		return matched, strings.Join(failReasons, "; "), true
+		return matched, strings.Join(failReasons, "; "), true, true
 	}
-	return matched, fmt.Sprintf("source is bound by %d running container(s); stop these agents to migrate", len(matched)), true
+	return matched, fmt.Sprintf("source is bound by %d running container(s); stop these agents to migrate", len(matched)), true, false
 }
 
 func canonicalBindPath(p string) string {
@@ -273,10 +275,10 @@ func shortContainerID(id string) string {
 // CheckSharedDirInUse reports any running containers on this broker (or
 // sibling flat instances) that currently bind sourcePath for projectID.
 // A non-nil error indicates fail-closed deferral (e.g. runtime list/inspect
-// failure or a sibling flat broker instance with live agents in projectID).
+// failure).
 func (s *Server) CheckSharedDirInUse(ctx context.Context, projectID, name, sourcePath string) ([]SharedDirBoundAgent, error) {
 	snap := s.inspectSharedDirBinds(ctx)
-	affected, reason, deferred := snap.check(s, projectID, sourcePath)
+	affected, reason, deferred, isErr := snap.check(projectID, sourcePath)
 	if !deferred {
 		return nil, nil
 	}
@@ -289,7 +291,7 @@ func (s *Server) CheckSharedDirInUse(ctx context.Context, projectID, name, sourc
 			Runtime:     a.Runtime,
 		}
 	}
-	if len(snap.listErrs) > 0 || len(snap.inspectFailures) > 0 || len(out) == 0 {
+	if isErr {
 		return out, errors.New(reason)
 	}
 	return out, nil
@@ -485,7 +487,7 @@ func (s *Server) moveProjectSharedDirs(ctx context.Context, layout projectfs.Lay
 			out = append(out, migrate.Result{Step: migrate.StepSharedDirs, Source: from.String(), Outcome: migrate.OutcomeFailed, Err: fmt.Errorf("resolve target: %w", err)})
 			continue
 		}
-		if affected, reason, deferred := snap.check(s, projectID, from.String()); deferred {
+		if affected, reason, deferred, _ := snap.check(projectID, from.String()); deferred {
 			out = append(out, migrate.Result{
 				Step:           migrate.StepSharedDirs,
 				Source:         from.String(),
@@ -511,7 +513,7 @@ func (s *Server) moveProjectSharedDirs(ctx context.Context, layout projectfs.Lay
 			target := resolvedTargets[name]
 			targetTree := migrate.Tree{Base: target.HostBase, Rel: target.RelPath}
 			if lockSnap != nil {
-				if affected, reason, deferred := lockSnap.check(s, projectID, from.String()); deferred {
+				if affected, reason, deferred, _ := lockSnap.check(projectID, from.String()); deferred {
 					out = append(out, migrate.Result{
 						Step:           migrate.StepSharedDirs,
 						Source:         from.String(),

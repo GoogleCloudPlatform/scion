@@ -828,9 +828,10 @@ func New(cfg ServerConfig, mgr agent.Manager, rt scionrt.Runtime, rec config.Run
 		srv.ownership = NewOwnershipStore(srv.stateDir, fi.Identity.RuntimeBrokerID)
 		srv.ownership.SetConflicting(fi.ConflictingOwnershipKeys)
 		srv.workspaceLocks.registerWorkspaceUser(srv, &workspaceUser{
-			instance:        fi.Identity.RuntimeBrokerID,
-			projectInUse:    srv.ownership.HasLiveAgents,
-			slugReservation: srv.ownership.SlugReservation,
+			instance:            fi.Identity.RuntimeBrokerID,
+			projectInUse:        srv.ownership.HasLiveAgents,
+			slugReservation:     srv.ownership.SlugReservation,
+			inspectableRuntimes: srv.sweptRuntimes,
 		})
 		if am, ok := mgr.(ownerScopedManager); !ok {
 			// Fail closed: a manager that cannot be restricted to this

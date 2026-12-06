@@ -752,9 +752,187 @@ func TestSharedDirsMigrationHook_StopCancelsPendingRetryLoop(t *testing.T) {
 	}
 }
 
-func TestCheckSharedDirInUse_AndSiblingFlatBrokerInUse(t *testing.T) {
+func TestCheckSharedDirInUse_SiblingFlatBrokers(t *testing.T) {
+	t.Run("stopped sibling agent and non-MountInspector sibling do not block migration", func(t *testing.T) {
+		f := newSharedRootFixture(t, true)
+		projectID := filepath.Base(f.root)
+		globalDir, err := config.GetGlobalDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		scratchDir := filepath.Join(globalDir, config.ProjectConfigsDir, "web__0f9e8d7c", "shared-dirs", "scratchpad")
+		dataDir := filepath.Join(globalDir, config.ProjectConfigsDir, "web__0f9e8d7c", "shared-dirs", "data")
+		for _, dir := range []string{scratchDir, dataDir} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "file.txt"), []byte("payload"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Sibling A has an OwnershipStateActive record for a stopped agent in
+		// projectID (0 running containers) and a MountInspector runtime.
+		ownStore := NewOwnershipStore(t.TempDir(), "sibling-podman")
+		if err := ownStore.BeginRun(projectID, "stopped-agent-1", "stopped-agent", "run-1"); err != nil {
+			t.Fatalf("BeginRun: %v", err)
+		}
+		live, err := ownStore.HasLiveAgents(projectID)
+		if err != nil || !live {
+			t.Fatalf("HasLiveAgents = (%v, %v), want (true, nil)", live, err)
+		}
+
+		locks := NewWorkspaceLocks()
+		f.srv.workspaceLocks = locks
+		siblingA := &Server{
+			runtime: &inspectableMockRuntime{
+				MockRuntime: &scionrt.MockRuntime{
+					NameFunc: func() string { return "podman" },
+					ListFunc: func(ctx context.Context, filter map[string]string) ([]api.AgentInfo, error) {
+						return []api.AgentInfo{{
+							ID:          "stopped-agent-1",
+							Name:        "stopped-agent",
+							ContainerID: "ctr-stopped-1",
+							Phase:       "stopped",
+							ProjectID:   projectID,
+							Labels:      map[string]string{"scion.name": "stopped-agent"},
+						}}, nil
+					},
+				},
+				inspectFunc: func(ctx context.Context, id string) (scionrt.InspectedBinds, error) {
+					t.Fatalf("stopped container %s should not be inspected", id)
+					return scionrt.InspectedBinds{}, nil
+				},
+			},
+		}
+		locks.registerWorkspaceUser(siblingA, &workspaceUser{
+			instance:            "sibling-podman",
+			projectInUse:        ownStore.HasLiveAgents,
+			inspectableRuntimes: siblingA.sweptRuntimes,
+		})
+
+		// Sibling C is a non-MountInspector flat instance (e.g. Kubernetes)
+		// that also reports live agents in projectID.
+		siblingK8s := &Server{
+			runtime: &scionrt.MockRuntime{
+				NameFunc: func() string { return "kubernetes" },
+			},
+		}
+		locks.registerWorkspaceUser(siblingK8s, &workspaceUser{
+			instance:            "sibling-k8s",
+			projectInUse:        func(pid string) (bool, error) { return pid == projectID, nil },
+			inspectableRuntimes: siblingK8s.sweptRuntimes,
+		})
+
+		// Neither CheckSharedDirInUse nor migrateLocalSharedDirs should defer.
+		agents, err := f.srv.CheckSharedDirInUse(context.Background(), projectID, "scratchpad", scratchDir)
+		if err != nil || len(agents) != 0 {
+			t.Fatalf("CheckSharedDirInUse with stopped/k8s siblings = (%+v, %v), want (nil, nil)", agents, err)
+		}
+
+		res, err := f.srv.migrateLocalSharedDirs(context.Background())
+		if err != nil {
+			t.Fatalf("migrateLocalSharedDirs: %v", err)
+		}
+		if len(res) != 2 {
+			t.Fatalf("got %d results, want 2: %+v", len(res), res)
+		}
+		for _, r := range res {
+			if !r.Moved() {
+				t.Fatalf("result %s outcome = %s (err=%v, reason=%q), want moved", r.Source, r.Outcome, r.Err, r.DeferredReason)
+			}
+		}
+	})
+
+	t.Run("running container on sibling flat broker defers only bound shared dir", func(t *testing.T) {
+		f := newSharedRootFixture(t, true)
+		projectID := filepath.Base(f.root)
+		globalDir, err := config.GetGlobalDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		scratchDir := filepath.Join(globalDir, config.ProjectConfigsDir, "web__0f9e8d7c", "shared-dirs", "scratchpad")
+		dataDir := filepath.Join(globalDir, config.ProjectConfigsDir, "web__0f9e8d7c", "shared-dirs", "data")
+		for _, dir := range []string{scratchDir, dataDir} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "file.txt"), []byte("payload"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		locks := NewWorkspaceLocks()
+		f.srv.workspaceLocks = locks
+		siblingA := &Server{
+			runtime: &inspectableMockRuntime{
+				MockRuntime: &scionrt.MockRuntime{
+					NameFunc: func() string { return "podman" },
+					ListFunc: func(ctx context.Context, filter map[string]string) ([]api.AgentInfo, error) {
+						return []api.AgentInfo{{
+							ID:          "sib-agent-1",
+							Name:        "sib-dev",
+							ContainerID: "podman1234567890",
+							Phase:       "running",
+							ProjectID:   projectID,
+							Labels:      map[string]string{"scion.name": "sib-dev"},
+						}}, nil
+					},
+				},
+				inspectFunc: func(ctx context.Context, id string) (scionrt.InspectedBinds, error) {
+					return scionrt.InspectedBinds{
+						ReportedKnown: true,
+						Reported:      []scionrt.BindMount{{Source: scratchDir, Destination: "/scion-volumes/scratchpad"}},
+					}, nil
+				},
+			},
+		}
+		locks.registerWorkspaceUser(siblingA, &workspaceUser{
+			instance:            "sibling-podman",
+			inspectableRuntimes: siblingA.sweptRuntimes,
+		})
+
+		// CheckSharedDirInUse reports sibling's running agent for scratchpad,
+		// and nothing for unbound data.
+		agents, err := f.srv.CheckSharedDirInUse(context.Background(), projectID, "scratchpad", scratchDir)
+		if err != nil {
+			t.Fatalf("CheckSharedDirInUse(scratchpad) unexpected error: %v", err)
+		}
+		if len(agents) != 1 || agents[0].Name != "sib-dev" || agents[0].Runtime != "podman" {
+			t.Fatalf("CheckSharedDirInUse(scratchpad) = %+v, want [sib-dev/podman]", agents)
+		}
+		agents, err = f.srv.CheckSharedDirInUse(context.Background(), projectID, "data", dataDir)
+		if err != nil || len(agents) != 0 {
+			t.Fatalf("CheckSharedDirInUse(data) = (%+v, %v), want (nil, nil)", agents, err)
+		}
+
+		// migrateLocalSharedDirs defers scratchpad with sib-dev and moves data.
+		res, err := f.srv.migrateLocalSharedDirs(context.Background())
+		if err != nil {
+			t.Fatalf("migrateLocalSharedDirs: %v", err)
+		}
+		byName := map[string]migrate.Result{}
+		for _, r := range res {
+			byName[filepath.Base(r.Source)] = r
+		}
+		sr, ok := byName["scratchpad"]
+		if !ok || sr.Outcome != migrate.OutcomeDeferred {
+			t.Fatalf("scratchpad result = %+v, want OutcomeDeferred", sr)
+		}
+		if len(sr.AffectedAgents) != 1 || sr.AffectedAgents[0].Name != "sib-dev" || sr.AffectedAgents[0].Runtime != "podman" {
+			t.Fatalf("scratchpad AffectedAgents = %+v, want [sib-dev/podman]", sr.AffectedAgents)
+		}
+		dr, ok := byName["data"]
+		if !ok || !dr.Moved() {
+			t.Fatalf("data result = %+v, want moved", dr)
+		}
+	})
+}
+
+func TestCheckSharedDirInUse_UnrelatedProjectInspectFailureDoesNotMisclassifyBoundDir(t *testing.T) {
 	f := newSharedRootFixture(t, true)
-	projectID := filepath.Base(f.root)
+	projectA := filepath.Base(f.root)
+	projectB := "other-project-id"
 	globalDir, err := config.GetGlobalDir()
 	if err != nil {
 		t.Fatal(err)
@@ -764,40 +942,34 @@ func TestCheckSharedDirInUse_AndSiblingFlatBrokerInUse(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Register a sibling flat broker server sharing the same WorkspaceLocks
-	// that reports live agents in projectID.
-	locks := NewWorkspaceLocks()
-	f.srv.workspaceLocks = locks
-	sibling := &Server{}
-	locks.registerWorkspaceUser(sibling, &workspaceUser{
-		instance: "sibling-broker",
-		projectInUse: func(pid string) (bool, error) {
-			return pid == projectID, nil
-		},
-	})
-
-	agents, err := f.srv.CheckSharedDirInUse(context.Background(), projectID, "scratchpad", sdDir)
-	if err == nil || !strings.Contains(err.Error(), "sibling broker instance") {
-		t.Fatalf("CheckSharedDirInUse with sibling in use = (%+v, %v), want sibling error", agents, err)
-	}
-
-	// Unregister sibling; attach a running container binding sdDir.
-	locks.registerWorkspaceUser(sibling, nil)
 	f.srv.runtime = &inspectableMockRuntime{
 		MockRuntime: &scionrt.MockRuntime{
 			NameFunc: func() string { return "docker" },
 			ListFunc: func(ctx context.Context, filter map[string]string) ([]api.AgentInfo, error) {
-				return []api.AgentInfo{{
-					ID:          "a-1",
-					Name:        "dev-1",
-					ContainerID: "abcdef123456",
-					Phase:       "running",
-					ProjectID:   projectID,
-					Labels:      map[string]string{"scion.name": "dev-1"},
-				}}, nil
+				return []api.AgentInfo{
+					{
+						ID:          "a-1",
+						Name:        "dev-a",
+						ContainerID: "ctr-a-123456",
+						Phase:       "running",
+						ProjectID:   projectA,
+						Labels:      map[string]string{"scion.name": "dev-a"},
+					},
+					{
+						ID:          "b-1",
+						Name:        "dev-b",
+						ContainerID: "ctr-b-123456",
+						Phase:       "running",
+						ProjectID:   projectB,
+						Labels:      map[string]string{"scion.name": "dev-b"},
+					},
+				}, nil
 			},
 		},
 		inspectFunc: func(ctx context.Context, id string) (scionrt.InspectedBinds, error) {
+			if id == "ctr-b-123456" {
+				return scionrt.InspectedBinds{}, errors.New("inspect failed for project B")
+			}
 			return scionrt.InspectedBinds{
 				ReportedKnown: true,
 				Reported:      []scionrt.BindMount{{Source: sdDir, Destination: "/scion-volumes/scratchpad"}},
@@ -805,11 +977,23 @@ func TestCheckSharedDirInUse_AndSiblingFlatBrokerInUse(t *testing.T) {
 		},
 	}
 
-	agents, err = f.srv.CheckSharedDirInUse(context.Background(), projectID, "scratchpad", sdDir)
+	// Project A's bound dir must return the bound agent with nil error, not
+	// wrap its deferral reason as an inspection error due to Project B.
+	agents, err := f.srv.CheckSharedDirInUse(context.Background(), projectA, "scratchpad", sdDir)
 	if err != nil {
-		t.Fatalf("CheckSharedDirInUse unexpected error: %v", err)
+		t.Fatalf("CheckSharedDirInUse(projectA) unexpected error: %v", err)
 	}
-	if len(agents) != 1 || agents[0].Name != "dev-1" || agents[0].Runtime != "docker" {
-		t.Fatalf("CheckSharedDirInUse = %+v, want [dev-1/docker]", agents)
+	if len(agents) != 1 || agents[0].Name != "dev-a" {
+		t.Fatalf("CheckSharedDirInUse(projectA) = %+v, want [dev-a]", agents)
+	}
+
+	// Project B must still fail closed with an error naming the inspect failure.
+	sdDirB := filepath.Join(globalDir, config.ProjectConfigsDir, "other__11111111", "shared-dirs", "scratchpad")
+	agentsB, errB := f.srv.CheckSharedDirInUse(context.Background(), projectB, "scratchpad", sdDirB)
+	if errB == nil || !strings.Contains(errB.Error(), "inspect failed for project B") {
+		t.Fatalf("CheckSharedDirInUse(projectB) = (%+v, %v), want inspect error", agentsB, errB)
+	}
+	if len(agentsB) != 1 || agentsB[0].Name != "dev-b" {
+		t.Fatalf("CheckSharedDirInUse(projectB) agents = %+v, want [dev-b]", agentsB)
 	}
 }
