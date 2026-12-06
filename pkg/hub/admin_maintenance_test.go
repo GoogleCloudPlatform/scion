@@ -1233,7 +1233,7 @@ func TestListMaintenanceOperations_Applicability(t *testing.T) {
 	// Default server: local secret backend, local workspace backend, non-enforce
 	// IAM check mode, and no registry/runtime configured.
 	srv.SetSecretBackend(nil)
-	srv.config.ProjectStorageConfig = config.ProjectStorageConfig{}
+	srv.config.ProjectStorageConfig = nil
 	srv.mu.Lock()
 	srv.saAssignCheckMode = SAAssignCheckOff
 	srv.config.MaintenanceConfig.ImageRegistryOverride = ""
@@ -1284,7 +1284,9 @@ func TestListMaintenanceOperations_Applicability(t *testing.T) {
 	}
 
 	// 2. Shared project storage enables project-storage-migrate.
-	srv.config.ProjectStorageConfig.Backend = config.WorkspaceStorageBackendNFS
+	srv.config.ProjectStorageConfig = &config.V1ProjectStorageConfig{
+		Backend: config.WorkspaceStorageBackendNFS,
+	}
 	got = fetchApplicable(t)
 	if !got[entadapter.ProjectStorageMigrateKey] {
 		t.Error("expected project-storage-migrate applicable=true with NFS backend")
