@@ -42,6 +42,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/suppgroups"
 )
 
 // DefaultMaxChannels is the default per-connection channel cap. It counts
@@ -68,7 +69,7 @@ type User struct {
 }
 
 // drops reports whether children switch to u's credentials.
-func (u User) drops() bool { return u.UID > 0 && u.GID > 0 }
+func (u User) drops() bool { return suppgroups.ShouldDropPrivileges(u.UID, u.GID) }
 
 // Home is u's home directory, or "" for this process's own HOME.
 func (u User) Home() string {
