@@ -258,9 +258,10 @@ templates:
 		t.Fatalf("CreateRuntimeBroker: %v", err)
 	}
 	if err := st.AddProjectProvider(ctx, &store.ProjectProvider{
-		ProjectID: proj.ID,
-		BrokerID:  brokerID,
-		Status:    store.BrokerStatusOnline,
+		ProjectID:  proj.ID,
+		BrokerID:   brokerID,
+		BrokerName: "broker-1",
+		Status:     store.BrokerStatusOnline,
 	}); err != nil {
 		t.Fatalf("AddProjectProvider: %v", err)
 	}
