@@ -175,12 +175,13 @@ func TestAuthorizeService_NilDepsFailClosed(t *testing.T) {
 	require.True(t, ctrlSvc.hasCatalogWideListAccess(ctx, user, "template", "template.list"), "positive control must pass")
 
 	// Now verify both nil receiver and nil Deps fail closed on every method.
+	nilDepsSvc := newAuthorizeService(nil)
 	for _, tc := range []struct {
 		name string
 		svc  *authorizeService
 	}{
 		{name: "nil_receiver", svc: nil},
-		{name: "nil_deps", svc: newAuthorizeService(nil)},
+		{name: "nil_deps", svc: &nilDepsSvc},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
@@ -268,13 +269,14 @@ func TestAuthorizeService_WithFakeAuthorizer(t *testing.T) {
 	req := env.Request(http.MethodGet, "/api/v1/agents/a-1", nil, user)
 
 	mkSvc := func(dec authz.Decider) *authorizeService {
-		return newAuthorizeService(&stubAuthorizeDeps{
+		svc := newAuthorizeService(&stubAuthorizeDeps{
 			decider:    dec,
 			callers:    env.Callers,
 			attestor:   env.Attestor,
 			classifier: baseDeps{},
 			identities: baseDeps{},
 		})
+		return &svc
 	}
 
 	t.Run("authorize_allow_and_explicit_deny", func(t *testing.T) {

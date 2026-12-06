@@ -118,7 +118,7 @@ func (d authorizeDeps) ActiveDirectProjectRoles(ctx context.Context, userID, pro
 }
 
 func (s *Server) authorizeSvc() authorizeService {
-	return newAuthorizeServiceValue(authorizeDeps{s: s})
+	return newAuthorizeService(authorizeDeps{s: s})
 }
 
 // --- Thin *Server forwarders to (*authorizeService) ---
@@ -133,11 +133,6 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, resource Reso
 func (s *Server) authorizeMsg(w http.ResponseWriter, r *http.Request, resource Resource, action Action, msg string) bool {
 	svc := s.authorizeSvc()
 	return svc.authorizeMsg(w, r, resource, action, msg)
-}
-
-func (s *Server) authorizeWithMessage(w http.ResponseWriter, r *http.Request, resource Resource, action Action, msg string) bool {
-	svc := s.authorizeSvc()
-	return svc.authorizeWithMessage(w, r, resource, action, msg)
 }
 
 func (s *Server) authorizeWithEvidence(w http.ResponseWriter, r *http.Request, resource Resource, action Action, evidence TargetScopeEvidence) bool {
@@ -205,11 +200,6 @@ func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) (UserIdent
 	return svc.requireAdmin(w, r)
 }
 
-func (s *Server) requireAdminFor(w http.ResponseWriter, r *http.Request, reason authzop.SessionOnlyReason) (UserIdentity, bool) {
-	svc := s.authorizeSvc()
-	return svc.requireAdminFor(w, r, reason)
-}
-
 func (s *Server) requireAdminAt(w http.ResponseWriter, r *http.Request, reason authzop.SessionOnlyReason, site string) (UserIdentity, bool) {
 	svc := s.authorizeSvc()
 	return svc.requireAdminAt(w, r, reason, site)
@@ -242,17 +232,7 @@ func (s *Server) authorizeAgentKeysCrossProject(r *http.Request, targetProjectID
 	return svc.authorizeAgentKeysCrossProject(r, targetProjectID)
 }
 
-func (s *Server) denyAgentKeys(r *http.Request, resource Resource, reason string) KeysAuthzDecision {
-	svc := s.authorizeSvc()
-	return svc.denyAgentKeys(r, resource, reason)
-}
-
-func (s *Server) denyAgentKeysCrossProject(r *http.Request, resource Resource, reason string) KeysAuthzDecision {
-	svc := s.authorizeSvc()
-	return svc.denyAgentKeysCrossProject(r, resource, reason)
-}
-
-// authorize_message.go forwarders (16 methods)
+// authorize_message.go forwarders
 
 func (s *Server) CheckEffectiveMembership(ctx context.Context, userID, projectID string) EffectiveMembershipResult {
 	svc := s.authorizeSvc()
@@ -264,24 +244,9 @@ func (s *Server) authorizeAgentMessage(ctx context.Context, senderIdentity Ident
 	return svc.authorizeAgentMessage(ctx, senderIdentity, targetAgent, isSystemPlane)
 }
 
-func (s *Server) authorizeDelegatedAgentMessage(ctx context.Context, sender Identity, target *store.Agent) (bool, string, *MessageDecision) {
-	svc := s.authorizeSvc()
-	return svc.authorizeDelegatedAgentMessage(ctx, sender, target)
-}
-
 func (s *Server) delegatedActorAgent(ctx context.Context, sender Identity) *store.Agent {
 	svc := s.authorizeSvc()
 	return svc.delegatedActorAgent(ctx, sender)
-}
-
-func (s *Server) authorizeUserToAgent(ctx context.Context, senderIdentity Identity, targetAgent *store.Agent) (bool, string) {
-	svc := s.authorizeSvc()
-	return svc.authorizeUserToAgent(ctx, senderIdentity, targetAgent)
-}
-
-func (s *Server) authorizeAgentToAgent(ctx context.Context, senderIdentity Identity, targetAgent *store.Agent) MessageDecision {
-	svc := s.authorizeSvc()
-	return svc.authorizeAgentToAgent(ctx, senderIdentity, targetAgent)
 }
 
 func (s *Server) EvaluateAgentMessage(ctx context.Context, senderIdentity Identity, targetAgent *store.Agent) MessageDecision {
@@ -294,31 +259,6 @@ func (s *Server) evaluateAgentMessageForSender(ctx context.Context, agentIdent A
 	return svc.evaluateAgentMessageForSender(ctx, agentIdent, senderAgent, targetAgent)
 }
 
-func (s *Server) evaluateAgentMessageModes(ctx context.Context, agentIdent AgentIdentity, senderAgent, targetAgent *store.Agent) MessageDecision {
-	svc := s.authorizeSvc()
-	return svc.evaluateAgentMessageModes(ctx, agentIdent, senderAgent, targetAgent)
-}
-
-func (s *Server) evaluateSameProjectModes(sender, target *store.Agent) MessageDecision {
-	svc := s.authorizeSvc()
-	return svc.evaluateSameProjectModes(sender, target)
-}
-
-func (s *Server) evaluateCrossProject(ctx context.Context, agentIdent AgentIdentity, senderAgent, targetAgent *store.Agent) MessageDecision {
-	svc := s.authorizeSvc()
-	return svc.evaluateCrossProject(ctx, agentIdent, senderAgent, targetAgent)
-}
-
-func (s *Server) validateCrossProjectOrigin(ctx context.Context, agentIdent AgentIdentity) (string, *MessageDecision) {
-	svc := s.authorizeSvc()
-	return svc.validateCrossProjectOrigin(ctx, agentIdent)
-}
-
-func (s *Server) isActiveMember(ctx context.Context, userID, projectID string) bool {
-	svc := s.authorizeSvc()
-	return svc.isActiveMember(ctx, userID, projectID)
-}
-
 func (s *Server) EvaluateCrossProjectReadAccess(ctx context.Context, readerAgent, peerAgent *store.Agent) (bool, string) {
 	svc := s.authorizeSvc()
 	return svc.EvaluateCrossProjectReadAccess(ctx, readerAgent, peerAgent)
@@ -329,31 +269,21 @@ func (s *Server) isProjectOwner(ctx context.Context, userID, projectID string) b
 	return svc.isProjectOwner(ctx, userID, projectID)
 }
 
-// authorize_message_mode_grant.go forwarders (2 methods)
+// authorize_message_mode_grant.go forwarders
 
 func (s *Server) AuthorizeMessageModeGrant(ctx context.Context, actor Identity, targetProjectID, resolvedMode string) MessageModeGrantDecision {
 	svc := s.authorizeSvc()
 	return svc.AuthorizeMessageModeGrant(ctx, actor, targetProjectID, resolvedMode)
 }
 
-func (s *Server) authorizeAgentHubGrant(ctx context.Context, actor Identity, targetProjectID string) MessageModeGrantDecision {
-	svc := s.authorizeSvc()
-	return svc.authorizeAgentHubGrant(ctx, actor, targetProjectID)
-}
-
-// authorize_scheduled_agent.go forwarders (1 method)
+// authorize_scheduled_agent.go forwarders
 
 func (s *Server) authorizeScheduledDispatchAgentAuthoring(w http.ResponseWriter, r *http.Request) bool {
 	svc := s.authorizeSvc()
 	return svc.authorizeScheduledDispatchAgentAuthoring(w, r)
 }
 
-// authorized_list.go forwarders (2 methods)
-
-func (s *Server) hasCatalogWideListAccess(ctx context.Context, identity Identity, resourceType, permissionID string) bool {
-	svc := s.authorizeSvc()
-	return svc.hasCatalogWideListAccess(ctx, identity, resourceType, permissionID)
-}
+// authorized_list.go forwarders
 
 func (s *Server) resolveCatalogListScope(ctx context.Context, identity Identity, resourceType, listPerm, readPerm string) (*store.CatalogAccessScope, error) {
 	svc := s.authorizeSvc()
@@ -378,14 +308,6 @@ func checkEffectiveMembership(ctx context.Context, st store.Store, authzSvc *Aut
 	return checkEffectiveMembershipWith(ctx, st, func(ctx context.Context, st store.Store, userID string, bindings []*store.RoleBinding) ([]*store.RoleBinding, error) {
 		return hubClampBindingsForUser(ctx, st, authzSvc, userID, bindings)
 	}, userID, projectID)
-}
-
-func deferredAuthoringCredentialAllowed(r *http.Request) bool {
-	return deferredAuthoringCredentialAllowedWith(r, baseDeps{}, baseDeps{})
-}
-
-func scheduleAuthoringCredentialAllowed(r *http.Request) bool {
-	return scheduleAuthoringCredentialAllowedWith(r, baseDeps{}, baseDeps{})
 }
 
 func authorizeDeferredAuthoringCredential(w http.ResponseWriter, r *http.Request) bool {

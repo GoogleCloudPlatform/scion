@@ -200,11 +200,7 @@ type authorizeService struct {
 	deps authorizeServiceDeps
 }
 
-func newAuthorizeService(deps authorizeServiceDeps) *authorizeService {
-	return &authorizeService{deps: deps}
-}
-
-func newAuthorizeServiceValue(deps authorizeServiceDeps) authorizeService {
+func newAuthorizeService(deps authorizeServiceDeps) authorizeService {
 	return authorizeService{deps: deps}
 }
 

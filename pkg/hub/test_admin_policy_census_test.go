@@ -242,7 +242,7 @@ func TestTestAdminPolicy_LegacyRouteCensus(t *testing.T) {
 				require.NoError(t, err)
 				sites = append(sites, site)
 			case "requireAdminFor":
-				assert.Contains(t, []string{"authorize.go:requireAdmin", "deps_authorize.go:requireAdminFor"}, key, "requireAdminFor is called only by requireAdmin (and its Server forwarder); handlers use requireAdminAt")
+				assert.Equal(t, "authorize.go:requireAdmin", key, "requireAdminFor is called only by requireAdmin; handlers use requireAdminAt")
 			case "requireAdmin":
 				assert.Contains(t, []string{"route_metadata.go:routeGuard", "deps_authorize.go:requireAdmin"}, key, "requireAdmin is the route guard's fallback (and its Server forwarder) only")
 			}
