@@ -154,15 +154,19 @@ func (s *Server) handleAppSnapshots(w http.ResponseWriter, r *http.Request) {
 		MethodNotAllowed(w, http.MethodGet)
 		return
 	}
+	const prefix = "/api/v1/apps/snapshots/"
+	digest := strings.TrimPrefix(r.URL.Path, prefix)
+	if strings.Contains(digest, "/") {
+		// No such route: the digest is the only segment.
+		NotFound(w, "route")
+		return
+	}
 	if GetBrokerIdentityFromContext(r.Context()) == nil {
 		writeError(w, http.StatusForbidden, ErrCodeForbidden,
 			"Application snapshot endpoints require a runtime broker identity", nil)
 		return
 	}
-
-	const prefix = "/api/v1/apps/snapshots/"
-	digest := strings.TrimPrefix(r.URL.Path, prefix)
-	if digest == "" || strings.Contains(digest, "/") {
+	if digest == "" {
 		BadRequest(w, "invalid snapshot digest path")
 		return
 	}

@@ -116,7 +116,7 @@ templates:
   - slug: app-worker
     path: templates/app-worker
 `, 0o644)
-	mustWrite("templates/app-worker/scion-agent.yaml", "harness: claude\n", 0o644)
+	mustWrite("templates/app-worker/scion-agent.yaml", "default_harness_config: claude\n", 0o644)
 	mustWrite("bin/hello", "#!/bin/sh\necho hello\n", 0o755)
 
 	bundle, idx, err := projectbundle.ReadSourceDir(srcDir, projectbundle.DefaultSourceLimits())
@@ -209,7 +209,7 @@ templates:
 		{"POST upload", http.MethodPost, "/api/v1/templates/" + appTmpl.ID + "/upload", map[string]any{"files": []any{}}},
 		{"POST finalize", http.MethodPost, "/api/v1/templates/" + appTmpl.ID + "/finalize", map[string]any{}},
 		{"POST reimport", http.MethodPost, "/api/v1/templates/" + appTmpl.ID + "/reimport", nil},
-		{"PUT file", http.MethodPut, "/api/v1/templates/" + appTmpl.ID + "/files/scion-agent.yaml", map[string]any{"content": "harness: claude\n"}},
+		{"PUT file", http.MethodPut, "/api/v1/templates/" + appTmpl.ID + "/files/scion-agent.yaml", map[string]any{"content": "default_harness_config: claude\n"}},
 		{"DELETE file", http.MethodDelete, "/api/v1/templates/" + appTmpl.ID + "/files/scion-agent.yaml", nil},
 		{"POST set-template", http.MethodPost, "/api/v1/projects/" + proj.ID + "/set-template", map[string]any{"isTemplate": true}},
 	} {
@@ -414,7 +414,7 @@ func TestProjectApp_AuthzBeforeAppManaged(t *testing.T) {
 		{"POST upload", http.MethodPost, "/api/v1/templates/" + appTmpl.ID + "/upload", map[string]any{"files": []any{}}},
 		{"POST finalize", http.MethodPost, "/api/v1/templates/" + appTmpl.ID + "/finalize", map[string]any{}},
 		{"POST reimport", http.MethodPost, "/api/v1/templates/" + appTmpl.ID + "/reimport", nil},
-		{"PUT file", http.MethodPut, "/api/v1/templates/" + appTmpl.ID + "/files/scion-agent.yaml", map[string]any{"content": "harness: claude\n"}},
+		{"PUT file", http.MethodPut, "/api/v1/templates/" + appTmpl.ID + "/files/scion-agent.yaml", map[string]any{"content": "default_harness_config: claude\n"}},
 		{"DELETE file", http.MethodDelete, "/api/v1/templates/" + appTmpl.ID + "/files/scion-agent.yaml", nil},
 		{"POST set-template", http.MethodPost, "/api/v1/projects/" + proj.ID + "/set-template", map[string]any{"isTemplate": true}},
 	}
@@ -491,7 +491,7 @@ templates:
   - slug: worker
     path: templates/worker
 `, 0o644)
-	mustWrite("templates/worker/scion-agent.yaml", "harness: claude\n", 0o644)
+	mustWrite("templates/worker/scion-agent.yaml", "default_harness_config: claude\n", 0o644)
 
 	bundle, idx, err := projectbundle.ReadSourceDir(srcDir, projectbundle.DefaultSourceLimits())
 	if err != nil {
@@ -590,7 +590,7 @@ templates:
   - slug: app-worker
     path: templates/app-worker
 `),
-		"templates/app-worker/scion-agent.yaml": []byte("harness: claude\n"),
+		"templates/app-worker/scion-agent.yaml": []byte("default_harness_config: claude\n"),
 		"bin/hello":                             []byte("#!/bin/sh\necho hello\n"),
 	}
 	collidingFiles := map[string][]byte{
@@ -622,7 +622,7 @@ application:
   mountName: scratchpad
 `)},
 			// The app's template folder, importable as plain templates.
-			"hello-app/templates": {"app-worker/scion-agent.yaml": []byte("harness: claude\n")},
+			"hello-app/templates": {"app-worker/scion-agent.yaml": []byte("default_harness_config: claude\n")},
 		},
 	}
 	srv.templateGitHubClient = fakeGH.client(t)

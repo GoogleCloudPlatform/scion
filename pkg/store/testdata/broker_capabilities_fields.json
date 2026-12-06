@@ -3,6 +3,7 @@
     "agentMove",
     "agentMoveBundle",
     "agentMoveRecreate",
+    "appSnapshots",
     "asyncLaunch",
     "asyncStart",
     "attach",
