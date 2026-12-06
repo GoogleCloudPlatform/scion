@@ -731,6 +731,28 @@ func TestChatTriggerR4_2_MentionCopy_EmitsStandaloneAndNoDoubleEmit(t *testing.T
 	assert.NotContains(t, logBuf.String(), "trigger.chat.facts_unavailable", "ErrAlreadyExists must be a silent return with 0 audits")
 	assert.NotContains(t, logBuf.String(), "trigger.chat.persist_failed", "ErrAlreadyExists must not log persist_failed")
 
+	// Also pin that FanoutCopy=true skips BEFORE any store read (even with a fresh MessageID and empty DedupKey).
+	var fanoutBindingLookups atomic.Int64
+	fanoutHS := &hubstorefakes.HookStore{
+		Store: env.store,
+		OnGetChatTriggerBindingByConversation: func(ctx context.Context, conversationID string) (*store.ChatTriggerBinding, error) {
+			fanoutBindingLookups.Add(1)
+			return env.store.GetChatTriggerBindingByConversation(ctx, conversationID)
+		},
+	}
+	fanoutProbe := &Server{store: fanoutHS, experiments: env.srv.experiments}
+	fanoutProbe.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
+		ProjectID:      projID,
+		ConversationID: groupA.ID,
+		MessageID:      uuid.NewString(),
+		Body:           "fanout copy must not read store",
+		SenderKind:     "agent",
+		SenderID:       env.agent1.ID,
+		FanoutCopy:     true,
+		Copy:           true,
+	})
+	assert.Equal(t, int64(0), fanoutBindingLookups.Load(), "FanoutCopy=true must skip before any store read")
+
 	// 3. Pin (b): primary in group A + standalone copy in group B => 2 events total.
 	_, dmErr = env.srv.ExecuteAgentDM(ctx, &AgentDMInput{
 		SenderAgent:    env.agent1,
