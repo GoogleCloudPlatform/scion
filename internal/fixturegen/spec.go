@@ -389,6 +389,27 @@ func Spec() []TableFixture {
 				"known_hosts": "", "known_hosts_source": "",
 			},
 		}},
+		{Table: "app_snapshots", Rows: []row{
+			{ // immutable Scion Application snapshot catalog entry (ptone/scion#11027)
+				"digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+				"name":   "fixture-app", "version": "1.0.0", "mount_name": "fixture-app",
+				"total_bytes": 2048, "file_count": 3, "has_binaries": true,
+				"source_url": "https://github.com/example/fixture-app", "source_commit": "0123456789abcdef0123456789abcdef01234567",
+				"created_at": baseTime,
+			},
+		}},
+		{Table: "project_app_bindings", Rows: []row{
+			{ // project binding to the snapshot above (ptone/scion#11027)
+				"id": "5e000000-0000-0000-0000-000000000001", "project_id": projectID,
+				"source_kind": "scm", "source_url": "https://github.com/example/fixture-app",
+				"ref": "v1.0.0", "commit": "0123456789abcdef0123456789abcdef01234567",
+				"digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+				"name":   "fixture-app", "version": "1.0.0", "mount_name": "fixture-app",
+				"path_on_path": true, "defaults_digest": "", "apply_state": "ok",
+				"history": "[]", "revision": 1, "created_at": baseTime, "updated_at": baseTime,
+				"updated_by": userID,
+			},
+		}},
 		// ---- Choice prompt decisions ----
 		{Table: "decisions", Rows: []row{
 			{ // decided version of a hub-numbered key, in a conversation, with a default and an intro
