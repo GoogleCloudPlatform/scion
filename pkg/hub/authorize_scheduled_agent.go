@@ -16,6 +16,8 @@ package hub
 
 import (
 	"net/http"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 )
 
 // scheduleAuthoringCredentialRefusedMessage is the message of the refusal
@@ -53,15 +55,18 @@ var allowedMutationCredentials = map[CredentialKind]bool{
 // the resource permission check (authorizeScheduledEventAccess /
 // authorizeTriggerAccess) and by the action type's target checks, and the
 // revision records the token's ceiling and boundary (revisionAuthorityCeiling).
-func deferredAuthoringCredentialAllowed(r *http.Request) bool {
+func deferredAuthoringCredentialAllowedWith(r *http.Request, callers hubdeps.Callers, cls hubdeps.IdentityClassifier) bool {
+	if callers == nil {
+		return false
+	}
 	ctx := r.Context()
-	identity := GetIdentityFromContext(ctx)
+	identity := callers.Identity(ctx)
 	if isNilIdentity(identity) {
 		return false
 	}
 	credential := GetCredentialContextFromContext(ctx)
 	if credential.Kind == "" {
-		credential = credentialContextForIdentity(identity)
+		credential = ClassifyCredential(identity, cls)
 	}
 	if IsScopedUserIdentity(identity) {
 		return credential.Kind == CredentialKindUAT
@@ -84,34 +89,34 @@ func deferredAuthoringCredentialAllowed(r *http.Request) bool {
 	}
 }
 
-func scheduleAuthoringCredentialAllowed(r *http.Request) bool {
-	return deferredAuthoringCredentialAllowed(r)
+func scheduleAuthoringCredentialAllowedWith(r *http.Request, callers hubdeps.Callers, cls hubdeps.IdentityClassifier) bool {
+	return deferredAuthoringCredentialAllowedWith(r, callers, cls)
 }
 
-// authorizeDeferredAuthoringCredential is the credential gate of deferred
-// work authoring (deferredAuthoringCredentialAllowed). It runs before any
+// authorizeDeferredAuthoringCredentialWith is the credential gate of deferred
+// work authoring (deferredAuthoringCredentialAllowedWith). It runs before any
 // target lookup or body read. On a refusal it writes 401 for a request with
 // no identity, otherwise 403, and returns false.
-func authorizeDeferredAuthoringCredential(w http.ResponseWriter, r *http.Request) bool {
-	if GetIdentityFromContext(r.Context()) == nil {
+func authorizeDeferredAuthoringCredentialWith(w http.ResponseWriter, r *http.Request, callers hubdeps.Callers, cls hubdeps.IdentityClassifier) bool {
+	if callers == nil || callers.Identity(r.Context()) == nil {
 		Unauthorized(w)
 		return false
 	}
-	if !deferredAuthoringCredentialAllowed(r) {
+	if !deferredAuthoringCredentialAllowedWith(r, callers, cls) {
 		writeForbidden(w, triggerAuthoringCredentialRefusedMessage)
 		return false
 	}
 	return true
 }
 
-// authorizeScheduleAuthoringCredential enforces the authoring credential
+// authorizeScheduleAuthoringCredentialWith enforces the authoring credential
 // allowlist for scheduled event and schedule routes.
-func authorizeScheduleAuthoringCredential(w http.ResponseWriter, r *http.Request) bool {
-	if GetIdentityFromContext(r.Context()) == nil {
+func authorizeScheduleAuthoringCredentialWith(w http.ResponseWriter, r *http.Request, callers hubdeps.Callers, cls hubdeps.IdentityClassifier) bool {
+	if callers == nil || callers.Identity(r.Context()) == nil {
 		Unauthorized(w)
 		return false
 	}
-	if !scheduleAuthoringCredentialAllowed(r) {
+	if !scheduleAuthoringCredentialAllowedWith(r, callers, cls) {
 		writeForbidden(w, scheduleAuthoringCredentialRefusedMessage)
 		return false
 	}
@@ -129,6 +134,6 @@ func authorizeScheduleAuthoringCredential(w http.ResponseWriter, r *http.Request
 // child's delegation edge by that ceiling (resolveRecordedAuthority,
 // scheduledEffectCeiling). The caller's own authorization is checked
 // separately: create, update and resume also require authorizeAgentCreate.
-func (s *Server) authorizeScheduledDispatchAgentAuthoring(w http.ResponseWriter, r *http.Request) bool {
-	return authorizeScheduleAuthoringCredential(w, r)
+func (s *authorizeService) authorizeScheduledDispatchAgentAuthoring(w http.ResponseWriter, r *http.Request) bool {
+	return authorizeScheduleAuthoringCredentialWith(w, r, s.callers(), s.classifier())
 }

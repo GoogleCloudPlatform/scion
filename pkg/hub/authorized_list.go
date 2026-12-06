@@ -83,14 +83,18 @@ type authorizedListResult[T any] struct {
 // hubCollectionEvidence. A user access token takes the shortcut only on a
 // hub boundary, with permissionID in its ceiling and live hub-wide list
 // authority; any other token gets the per-row read scan.
-func (s *Server) hasCatalogWideListAccess(ctx context.Context, identity Identity, resourceType, permissionID string) bool {
+func (s *authorizeService) hasCatalogWideListAccess(ctx context.Context, identity Identity, resourceType, permissionID string) bool {
 	user, ok := identity.(UserIdentity)
 	if !ok {
 		return false
 	}
-	return s.authzService.Decide(ctx, AuthzRequest{
-		Principal:      principalContextForIdentity(user),
-		Credential:     credentialContextForIdentity(user),
+	dec := s.authz()
+	if dec == nil {
+		return false
+	}
+	return dec.Decide(ctx, AuthzRequest{
+		Principal:      s.principalContext(user),
+		Credential:     s.credentialContext(user),
 		Resource:       Resource{Type: resourceType},
 		Action:         ActionList,
 		Permission:     permissionID,
@@ -104,7 +108,7 @@ func (s *Server) hasCatalogWideListAccess(ctx context.Context, identity Identity
 // LIMIT. A nil return means unrestricted access (no-auth/dev mode or
 // unconstrained hub-wide catalog access); a non-nil empty struct fails closed
 // and matches zero rows.
-func (s *Server) resolveCatalogListScope(ctx context.Context, identity Identity, resourceType, listPerm, readPerm string) (*store.CatalogAccessScope, error) {
+func (s *authorizeService) resolveCatalogListScope(ctx context.Context, identity Identity, resourceType, listPerm, readPerm string) (*store.CatalogAccessScope, error) {
 	if identity == nil {
 		return nil, nil
 	}
@@ -121,10 +125,11 @@ func (s *Server) resolveCatalogListScope(ctx context.Context, identity Identity,
 	// registered provider, never user-scoped entries (ptone/scion#5770 /
 	// GoogleCloudPlatform/scion#6573).
 	if broker, ok := identity.(BrokerIdentity); ok {
-		if s.store == nil || broker.BrokerID() == "" {
+		st := s.store()
+		if st == nil || broker.BrokerID() == "" {
 			return &store.CatalogAccessScope{}, nil
 		}
-		providers, err := s.store.GetBrokerProjects(ctx, broker.BrokerID())
+		providers, err := st.GetBrokerProjects(ctx, broker.BrokerID())
 		if err != nil {
 			return nil, fmt.Errorf("resolve broker catalog scope: %w", err)
 		}
@@ -139,26 +144,30 @@ func (s *Server) resolveCatalogListScope(ctx context.Context, identity Identity,
 			ProjectIDs:      projectIDs,
 		}, nil
 	}
+	dec := s.authz()
 	// Agents see hub-wide (global) entries plus their own project when
 	// authorized, never user-scoped templates or harness configs.
 	if agent, ok := identity.(AgentIdentity); ok {
 		scope := &store.CatalogAccessScope{IncludeHubScope: true}
-		if projectID := agent.ProjectID(); projectID != "" {
-			if s.authzService.CheckAccess(ctx, agent, catalogScopeResource(resourceType, store.TemplateScopeProject, projectID), ActionRead).Allowed {
+		if projectID := agent.ProjectID(); projectID != "" && dec != nil {
+			if dec.CheckAccess(ctx, agent, catalogScopeResource(resourceType, store.TemplateScopeProject, projectID), ActionRead).Allowed {
 				scope.ProjectIDs = []string{projectID}
 			}
 		}
 		return scope, nil
+	}
+	if dec == nil {
+		return &store.CatalogAccessScope{}, nil
 	}
 	// Hub-wide list access (admin/super-admin session or hub-boundary UAT
 	// carrying listPerm with hub-wide authority). Check project-scoped access
 	// constraints via ResolveCatalogReadListScopes so project exclusions are
 	// still enforced in SQL.
 	if s.hasCatalogWideListAccess(ctx, identity, resourceType, listPerm) {
-		scopeResult, err := s.authzService.ResolveCatalogReadListScopes(ctx, identity, resourceType, listPerm)
+		scopeResult, err := dec.ResolveCatalogReadListScopes(ctx, identity, resourceType, listPerm)
 		if err != nil {
 			if errors.Is(err, authz.ErrUnresolvablePrincipalScope) {
-				logAuthzCheckFault(ctx, nil, "list_catalog_scope",
+				s.logCheckFault(ctx, "list_catalog_scope",
 					"resolveCatalogListScope: unresolvable principal; failing closed", err,
 					"principal_type", identity.Type(), "resource_type", resourceType)
 				return &store.CatalogAccessScope{}, nil
@@ -180,10 +189,10 @@ func (s *Server) resolveCatalogListScope(ctx context.Context, identity Identity,
 		return &store.CatalogAccessScope{}, nil
 	}
 
-	scopeResult, err := s.authzService.ResolveCatalogReadListScopes(ctx, identity, resourceType, readPerm)
+	scopeResult, err := dec.ResolveCatalogReadListScopes(ctx, identity, resourceType, readPerm)
 	if err != nil {
 		if errors.Is(err, authz.ErrUnresolvablePrincipalScope) {
-			logAuthzCheckFault(ctx, nil, "list_catalog_scope",
+			s.logCheckFault(ctx, "list_catalog_scope",
 				"resolveCatalogListScope: unresolvable principal; failing closed", err,
 				"principal_type", identity.Type(), "resource_type", resourceType)
 			return &store.CatalogAccessScope{}, nil
@@ -201,15 +210,75 @@ func (s *Server) resolveCatalogListScope(ctx context.Context, identity Identity,
 	}
 
 	scope := &store.CatalogAccessScope{
-		IncludeHubScope: s.authzService.CheckAccess(ctx, identity, catalogScopeResource(resourceType, store.TemplateScopeGlobal, ""), ActionRead).Allowed,
+		IncludeHubScope: dec.CheckAccess(ctx, identity, catalogScopeResource(resourceType, store.TemplateScopeGlobal, ""), ActionRead).Allowed,
 		ProjectIDs:      scopeResult.Scopes.ProjectIDs(),
 	}
 	if user, ok := identity.(UserIdentity); ok && user != nil && user.ID() != "" {
-		if s.authzService.CheckAccess(ctx, identity, catalogUserScopeResource(resourceType, user), ActionRead).Allowed {
+		if dec.CheckAccess(ctx, identity, catalogUserScopeResource(resourceType, user), ActionRead).Allowed {
 			scope.CallerID = user.ID()
 		}
 	}
 	return scope, nil
+}
+
+// ptone/scion#1916: every ad hoc "harness_config" Resource literal must set
+// ScopeKind through this constructor (or harnessConfigResource, for a real
+// record), never by hand — filterHubWideHarnessConfigGrants only narrows the
+// curated hub-member/hub-viewer grant when ScopeKind is populated, so a
+// hand-built literal that forgets it would fall through unfiltered. See
+// TestHarnessConfigResourceLiterals_AllUseCanonicalConstructor.
+func harnessConfigScopeResource(scope, scopeID string) Resource {
+	r := Resource{Type: "harness_config", ScopeKind: scope}
+	if scope == store.HarnessConfigScopeProject && scopeID != "" {
+		r.ParentType = "project"
+		r.ParentID = scopeID
+	}
+	return r
+}
+
+// harnessConfigUserScopeResource builds the "harness_config" Resource for a
+// new harness config in the caller's own user scope (a clone or import
+// destination). Like templateUserScopeResource, it takes the authenticated
+// UserIdentity, so the owner always names the caller and never a request
+// field.
+func harnessConfigUserScopeResource(userIdent UserIdentity) Resource {
+	r := harnessConfigScopeResource(store.HarnessConfigScopeUser, "")
+	r.OwnerID = userIdent.ID()
+	return r
+}
+
+// ptone/scion#1916: every ad hoc "template" Resource literal must set
+// ScopeKind through this constructor (or templateResource, for a real
+// record, or templateUserScopeResource, for user scope), never by hand —
+// filterHubWideTemplateGrants only narrows the curated hub-member/hub-viewer
+// grant when ScopeKind is populated, so a hand-built literal that forgets it
+// would fall through unfiltered. See
+// TestTemplateResourceLiterals_AllUseCanonicalConstructor.
+func templateScopeResource(scope, scopeID string) Resource {
+	r := Resource{Type: "template", ScopeKind: scope}
+	if scope == store.TemplateScopeProject && scopeID != "" {
+		r.ParentType = "project"
+		r.ParentID = scopeID
+	}
+	return r
+}
+
+// templateUserScopeResource builds the ad hoc "template" Resource for the
+// user-scope authorization check in template create (createTemplateV2), the
+// user-scope counterpart to templateScopeResource.
+//
+// It takes the authenticated UserIdentity directly, never a bare scopeID
+// string (ptone/scion#2015): Resource.OwnerID drives the kernel's
+// "relationship grant: resource owner" check (authz.go), so whatever lands
+// there gets ownership access to that scope. Taking UserIdentity makes
+// sourcing OwnerID from an unvalidated request field a type error rather
+// than a doc-comment violation.
+//
+// filterHubWideTemplateGrants (ptone/scion#1916) narrows the hub-member/
+// hub-viewer system-scope grant to global-scope records only, so without
+// OwnerID set here, a user-scope create would have no candidate binding.
+func templateUserScopeResource(userIdent UserIdentity) Resource {
+	return Resource{Type: "template", ScopeKind: store.TemplateScopeUser, OwnerID: userIdent.ID()}
 }
 
 func catalogScopeResource(resourceType, scope, scopeID string) Resource {
@@ -224,123 +293,6 @@ func catalogUserScopeResource(resourceType string, user UserIdentity) Resource {
 		return harnessConfigUserScopeResource(user)
 	}
 	return templateUserScopeResource(user)
-}
-
-// listScopedDirect executes a store list query whose authorization scope has
-// already been pushed into the store filter, while preserving opaque sealed
-// cursors (listCursorSealer) bound to the endpoint, query filter, and caller.
-func listScopedDirect[T any](
-	ctx context.Context,
-	requestCursor string,
-	pageLimit int,
-	cursorBinding string,
-	sealer *listCursorSealer,
-	list func(context.Context, store.ListOptions) (*store.ListResult[T], error),
-) (authorizedListResult[T], error) {
-	cursor, err := openAndValidateListCursor(sealer, requestCursor, cursorBinding)
-	if err != nil {
-		return authorizedListResult[T]{}, err
-	}
-	result, err := list(ctx, store.ListOptions{
-		Limit:         pageLimit,
-		Cursor:        cursor,
-		CursorBinding: cursorBinding,
-	})
-	if err != nil {
-		return authorizedListResult[T]{}, err
-	}
-	nextCursor := result.NextCursor
-	if nextCursor != "" {
-		sealed, err := sealer.Seal(nextCursor, cursorBinding)
-		if err != nil {
-			return authorizedListResult[T]{}, err
-		}
-		nextCursor = sealed
-	}
-	return authorizedListResult[T]{
-		Items:      result.Items,
-		NextCursor: nextCursor,
-		TotalCount: result.TotalCount,
-	}, nil
-}
-
-// listAuthorizedOrAll runs either the bounded per-resource authorization scan
-// or the direct store query selected by the caller's visibility decision.
-//
-// requestCursor is the raw, opaque cursor a client sent (or "" for a first
-// page); the returned NextCursor is opaque the same way. sealer opens
-// requestCursor and seals the result on BOTH paths below, so a list
-// endpoint's cursor format never depends on which path the caller's
-// authority happened to select that request -- an identity that gains or
-// loses wide access between page 1 and page 2 still gets a cursor the other
-// path accepts. See listCursorSealer's doc comment; a resumed cursor is
-// still only a position, never an access grant, on either path.
-func listAuthorizedOrAll[T any](
-	ctx context.Context,
-	identity Identity,
-	requestCursor string,
-	pageLimit int,
-	cursorBinding string,
-	sealer *listCursorSealer,
-	authorizeEach bool,
-	list func(context.Context, store.ListOptions) (*store.ListResult[T], error),
-	resource func(*T) Resource,
-	cursorFor func(*T) string,
-	read func(context.Context, Identity, []Resource) ([]bool, error),
-) (authorizedListResult[T], error) {
-	cursor, err := openAndValidateListCursor(sealer, requestCursor, cursorBinding)
-	if err != nil {
-		return authorizedListResult[T]{}, err
-	}
-
-	if !authorizeEach {
-		result, err := list(ctx, store.ListOptions{
-			Limit:         pageLimit,
-			Cursor:        cursor,
-			CursorBinding: cursorBinding,
-		})
-		if err != nil {
-			return authorizedListResult[T]{}, err
-		}
-		nextCursor := result.NextCursor
-		if nextCursor != "" {
-			sealed, err := sealer.Seal(nextCursor, cursorBinding)
-			if err != nil {
-				return authorizedListResult[T]{}, err
-			}
-			nextCursor = sealed
-		}
-		return authorizedListResult[T]{
-			Items:      result.Items,
-			NextCursor: nextCursor,
-			TotalCount: result.TotalCount,
-		}, nil
-	}
-
-	result, err := authorizedList(ctx, identity, cursor, pageLimit,
-		func(ctx context.Context, cursor string, limit int) (authorizedCandidatePage[T], error) {
-			page, err := list(ctx, store.ListOptions{
-				Limit:          limit,
-				Cursor:         cursor,
-				SkipTotalCount: true,
-				CursorBinding:  cursorBinding,
-			})
-			if err != nil {
-				return authorizedCandidatePage[T]{}, err
-			}
-			return authorizedCandidatePage[T]{Items: page.Items, NextCursor: page.NextCursor}, nil
-		}, resource, cursorFor, read)
-	if err != nil {
-		return authorizedListResult[T]{}, err
-	}
-	if result.NextCursor != "" {
-		sealed, err := sealer.Seal(result.NextCursor, cursorBinding)
-		if err != nil {
-			return authorizedListResult[T]{}, err
-		}
-		result.NextCursor = sealed
-	}
-	return result, nil
 }
 
 func parseAuthorizedListLimit(raw string) (int, error) {

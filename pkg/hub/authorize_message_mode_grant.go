@@ -53,7 +53,7 @@ type MessageModeGrantDecision struct {
 //
 // A no-op (target already has hub and mode is not changing) is not a new grant.
 // Callers must check isNewHubGrant before calling this function.
-func (s *Server) AuthorizeMessageModeGrant(
+func (s *authorizeService) AuthorizeMessageModeGrant(
 	ctx context.Context,
 	actor Identity,
 	targetProjectID string,
@@ -98,7 +98,7 @@ func (s *Server) AuthorizeMessageModeGrant(
 // grant guard. An agent may grant hub only when it is currently full-role
 // and already hub-mode, with the required authenticated action scopes
 // and same-project target.
-func (s *Server) authorizeAgentHubGrant(
+func (s *authorizeService) authorizeAgentHubGrant(
 	ctx context.Context,
 	actor Identity,
 	targetProjectID string,
@@ -111,8 +111,16 @@ func (s *Server) authorizeAgentHubGrant(
 		}
 	}
 
+	st := s.store()
+	if st == nil {
+		return MessageModeGrantDecision{
+			Allowed: false,
+			Reason:  "failed to load caller agent record",
+		}
+	}
+
 	// Load the caller's current stored record. Lookup failure denies the grant.
-	callerAgent, err := s.store.GetAgent(ctx, agentIdent.ID())
+	callerAgent, err := st.GetAgent(ctx, agentIdent.ID())
 	if err != nil {
 		slog.Warn("AuthorizeMessageModeGrant: failed to load caller agent record",
 			"caller_id", agentIdent.ID(), "error", err)

@@ -2092,28 +2092,3 @@ func (s *Server) handleHarnessConfigPullImage(w http.ResponseWriter, r *http.Req
 // of the store.HarnessConfigScope* constants; scopeID is the owning project
 // ID and is ignored outside project scope.
 //
-// ptone/scion#1916: every ad hoc "harness_config" Resource literal must set
-// ScopeKind through this constructor (or harnessConfigResource, for a real
-// record), never by hand — filterHubWideHarnessConfigGrants only narrows the
-// curated hub-member/hub-viewer grant when ScopeKind is populated, so a
-// hand-built literal that forgets it would fall through unfiltered. See
-// TestHarnessConfigResourceLiterals_AllUseCanonicalConstructor.
-func harnessConfigScopeResource(scope, scopeID string) Resource {
-	r := Resource{Type: "harness_config", ScopeKind: scope}
-	if scope == store.HarnessConfigScopeProject && scopeID != "" {
-		r.ParentType = "project"
-		r.ParentID = scopeID
-	}
-	return r
-}
-
-// harnessConfigUserScopeResource builds the "harness_config" Resource for a
-// new harness config in the caller's own user scope (a clone or import
-// destination). Like templateUserScopeResource, it takes the authenticated
-// UserIdentity, so the owner always names the caller and never a request
-// field.
-func harnessConfigUserScopeResource(userIdent UserIdentity) Resource {
-	r := harnessConfigScopeResource(store.HarnessConfigScopeUser, "")
-	r.OwnerID = userIdent.ID()
-	return r
-}

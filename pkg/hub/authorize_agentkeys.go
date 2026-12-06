@@ -100,8 +100,8 @@ type KeysAuthzDecision struct {
 // route's agent-credential cross-project refusal must be decided *before*
 // that resolution happens at all (contract §3.1 invariant 4, AK-21c): see
 // authorizeAgentKeysCrossProject below, which runs ahead of resolution.
-func (s *Server) authorizeAgentKeys(r *http.Request, target *store.Agent) KeysAuthzDecision {
-	identity := GetIdentityFromContext(r.Context())
+func (s *authorizeService) authorizeAgentKeys(r *http.Request, target *store.Agent) KeysAuthzDecision {
+	identity := s.identityFromContext(r.Context())
 	if identity == nil {
 		// Unreachable in production: the shared auth middleware answers an
 		// unauthenticated request with 401 before any handler runs, so a nil
@@ -180,8 +180,8 @@ func keysAgentCrossProject(identity Identity, targetProjectID string) bool {
 // and target (AC4). Every principal kind other than "agent" returns nil
 // here, so the caller falls through to the full authorizeAgentKeys gate,
 // where the shared evaluator is the single place that denies them.
-func (s *Server) authorizeAgentKeysCrossProject(r *http.Request, targetProjectID string) *KeysAuthzDecision {
-	identity := GetIdentityFromContext(r.Context())
+func (s *authorizeService) authorizeAgentKeysCrossProject(r *http.Request, targetProjectID string) *KeysAuthzDecision {
+	identity := s.identityFromContext(r.Context())
 	if identity == nil || identity.Type() != "agent" {
 		return nil
 	}
@@ -203,9 +203,9 @@ func (s *Server) authorizeAgentKeysCrossProject(r *http.Request, targetProjectID
 // — it tags the operation, not the request) lets an operator distinguish a
 // keys denial from a PTY attach denial in shared audit logs, since both
 // currently log under the same ActionAttach action.
-func (s *Server) denyAgentKeys(r *http.Request, resource Resource, reason string) KeysAuthzDecision {
+func (s *authorizeService) denyAgentKeys(r *http.Request, resource Resource, reason string) KeysAuthzDecision {
 	reason = "keys: " + reason
-	logAuthzDenial(r, GetIdentityFromContext(r.Context()), resource, ActionAttach, reason)
+	logAuthzDenial(r, s.identityFromContext(r.Context()), resource, ActionAttach, reason)
 	return KeysAuthzDecision{Allowed: false, Outcome: agentkeys.OutcomeKeysDenied, Reason: reason}
 }
 
@@ -213,8 +213,8 @@ func (s *Server) denyAgentKeys(r *http.Request, resource Resource, reason string
 // reason that maps to a different wire outcome
 // (agentkeys.OutcomeCrossProjectKeysUnsupported, 422) rather than the
 // generic agentkeys.OutcomeKeysDenied (403).
-func (s *Server) denyAgentKeysCrossProject(r *http.Request, resource Resource, reason string) KeysAuthzDecision {
+func (s *authorizeService) denyAgentKeysCrossProject(r *http.Request, resource Resource, reason string) KeysAuthzDecision {
 	reason = "keys: " + reason
-	logAuthzDenial(r, GetIdentityFromContext(r.Context()), resource, ActionAttach, reason)
+	logAuthzDenial(r, s.identityFromContext(r.Context()), resource, ActionAttach, reason)
 	return KeysAuthzDecision{Allowed: false, Outcome: agentkeys.OutcomeCrossProjectKeysUnsupported, Reason: reason}
 }
