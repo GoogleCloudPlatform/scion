@@ -1857,14 +1857,14 @@ server:
 		t.Fatal(err)
 	}
 
-	bootK := config.LoadBootstrapKoanf()
+	bootK := config.LoadServerSeedBootstrapKoanf("", nil)
 	if got := bootK.Strings("server.hub.admin_emails"); len(got) != 1 || got[0] != "file@example.com" {
 		t.Fatalf("bootstrap admin_emails = %v, want the settings.yaml value over the seed value", got)
 	}
 
 	fakeStore := newFakeHubSettingStore()
 	ops := NewOperationalSettings(fakeStore, bootK, emptyKoanf())
-	ops.SetUnseededBootstrap(config.LoadUnseededBootstrapKoanfWithConfigPath(""))
+	ops.SetUnseededBootstrap(config.LoadFileBootstrapKoanf(""))
 	fakeStore.seedWithOrigin("access", json.RawMessage(`{"admin_emails":["db@example.com"],"default_user_role":"member","authorized_domains":["db.example.com"],"user_access_mode":"open"}`), "managed")
 	fakeStore.seedWithOrigin("endpoints", json.RawMessage(`{"monitoring_dashboard_url":"https://db-dash.example.com","public_url":"https://saved.example.com"}`), "managed")
 	if _, err := ops.Refresh(context.Background()); err != nil {
@@ -1918,13 +1918,13 @@ func TestGetServerConfigDB_SupersededSeedOnlyKeyOverDefault(t *testing.T) {
 	t.Setenv("SCION_SEED_SERVER_AUTH_USERACCESSMODE", "invite")
 	t.Setenv("SCION_SERVER_AUTH_USERACCESSMODE", "closed")
 
-	unseededK := config.LoadUnseededBootstrapKoanfWithConfigPath("")
+	unseededK := config.LoadFileBootstrapKoanf("")
 	if !unseededK.Exists("server.hub.admin_emails") {
 		t.Fatal("precondition: the merge without the seed layer should carry the coded admin_emails default")
 	}
 
 	fakeStore := newFakeHubSettingStore()
-	ops := NewOperationalSettings(fakeStore, config.LoadBootstrapKoanf(), emptyKoanf())
+	ops := NewOperationalSettings(fakeStore, config.LoadServerSeedBootstrapKoanf("", nil), emptyKoanf())
 	ops.SetUnseededBootstrap(unseededK)
 	fakeStore.seedWithOrigin("access", json.RawMessage(`{"admin_emails":["db@example.com"],"user_access_mode":"open"}`), "managed")
 	if _, err := ops.Refresh(context.Background()); err != nil {
@@ -1966,7 +1966,7 @@ func TestGetServerConfigDB_SupersededKeyDefaultSource(t *testing.T) {
 	} {
 		t.Setenv(name, "")
 	}
-	defaultsK := config.LoadUnseededBootstrapKoanfWithConfigPath("")
+	defaultsK := config.LoadFileBootstrapKoanf("")
 	defaultTemplate := defaultsK.String("default_template")
 	defaultHarnessConfig := defaultsK.String("default_harness_config")
 	if defaultTemplate == "" || defaultHarnessConfig == "" {
@@ -2022,7 +2022,7 @@ func TestGetServerConfigDB_SupersededServerEnvEqualToDefault(t *testing.T) {
 	} {
 		t.Setenv(name, "")
 	}
-	defaultTemplate := config.LoadUnseededBootstrapKoanfWithConfigPath("").String("default_template")
+	defaultTemplate := config.LoadFileBootstrapKoanf("").String("default_template")
 	if defaultTemplate == "" {
 		t.Fatal("precondition: the coded defaults should set default_template")
 	}
@@ -2068,9 +2068,9 @@ func TestDetectKeySource_UnmappedSectionKey(t *testing.T) {
 func supersededSourcesWithAboveSeed(t *testing.T) map[string]string {
 	t.Helper()
 	fakeStore := newFakeHubSettingStore()
-	ops := NewOperationalSettings(fakeStore, config.LoadBootstrapKoanf(), emptyKoanf())
-	ops.SetUnseededBootstrap(config.LoadUnseededBootstrapKoanfWithConfigPath(""))
-	ops.SetAboveSeedBootstrap(config.LoadAboveSeedBootstrapKoanfWithConfigPath(""))
+	ops := NewOperationalSettings(fakeStore, config.LoadServerSeedBootstrapKoanf("", nil), emptyKoanf())
+	ops.SetUnseededBootstrap(config.LoadFileBootstrapKoanf(""))
+	ops.SetAboveSeedBootstrap(config.LoadFileOnlyKoanf(""))
 	fakeStore.seedWithOrigin("agent_defaults", json.RawMessage(`{"default_template":"db-template","default_harness_config":"db-harness"}`), "managed")
 	fakeStore.seedWithOrigin("access", json.RawMessage(`{"admin_emails":["db@example.com"]}`), "managed")
 	fakeStore.seedWithOrigin("endpoints", json.RawMessage(`{"public_url":"https://saved.example.com"}`), "managed")

@@ -534,7 +534,7 @@ func buildServerConfigFileResponse(startup *config.V1ServerConfig) (*ServerConfi
 				SchemaVersion:  "1",
 			}
 			envK := config.LoadEnvKoanf()
-			if envOverrides := withoutNeverAPIWritableKeys(opsettings.DetectEnvOverrides(envK)); len(envOverrides) > 0 {
+			if envOverrides := withoutNeverAPIWritableKeys(opsettings.DetectLayer0EnvOverrides(envK)); len(envOverrides) > 0 {
 				sort.Strings(envOverrides)
 				resp.EnvOverrides = envOverrides
 			}
@@ -565,7 +565,7 @@ func buildServerConfigFileResponse(startup *config.V1ServerConfig) (*ServerConfi
 	// Env overrides — detect SCION_SERVER_* env vars so the admin UI can
 	// show env-pinned fields in file mode too (H1), with their values.
 	envK := config.LoadEnvKoanf()
-	if envOverrides := withoutNeverAPIWritableKeys(opsettings.DetectEnvOverrides(envK)); len(envOverrides) > 0 {
+	if envOverrides := withoutNeverAPIWritableKeys(opsettings.DetectLayer0EnvOverrides(envK)); len(envOverrides) > 0 {
 		sort.Strings(envOverrides)
 		resp.EnvOverrides = envOverrides
 	}

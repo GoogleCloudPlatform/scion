@@ -17,7 +17,6 @@ package opsettings
 import (
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -25,141 +24,18 @@ import (
 	"github.com/knadh/koanf/v2"
 )
 
-// layer0Prefixes defines the Layer-0 bootstrap key prefixes from design §3.1.
-// These are settings that require a restart and MUST NOT be written to the DB.
-// The classification logic matches any key that equals or is nested under these
-// prefixes (e.g. "server.database" matches "server.database.driver").
-//
-// See design §3.1 "Two tiers" table for the full rationale.
-var layer0Prefixes = []string{
-	// Server keyring file path (ptone/scion#1530): read once at startup.
-	"server.keyring_file",
-	// Operator override for a world-readable keyring file: restart-bound.
-	"server.keyring_file_allow_world_readable",
-	// TLS-terminating proxy allowlist for the hub-broker transport check:
-	// operator-only and read once at startup.
-	"server.trusted_proxies",
-	// Database
-	"server.database",
-	// Listeners
-	"server.hub.port",
-	"server.hub.host",
-	"server.hub.read_timeout",
-	"server.hub.write_timeout",
-	"server.broker",
-	// Auth stack
-	"server.auth.mode",
-	"server.auth.dev_mode",
-	"server.auth.dev_token",
-	// N4: dev_token_file was missing — added per design §3.1 "auth.dev_*".
-	"server.auth.dev_token_file",
-	"server.auth.proxy",
-	"server.auth.transport",
-	"server.oauth",
-	// Secrets/storage
-	"server.secrets",
-	"server.storage",
-	"server.project_storage",
-	"server.workspace_storage",
-	"server.shared_dir_storage",
-	"server.home_storage",
-	// Identity/mode
-	"server.mode",
-	"server.env",
-	"server.hub.hub_id",
-	"server.hub.gcp_project_id",
-	// Plugin hub_url (ptone/scion#555): read once at startup and handed to
-	// broker plugins; the server-config API refuses it in every mode.
-	"server.hub.internal_url",
-	// Public unauthenticated ingress origin (ptone/scion#11037): read once
-	// at startup from file or environment; the server-config API refuses
-	// writes in every mode and blanks it on GET.
-	"server.hub.public_ingress",
-	// Hosted Hub import source allowlist (ptone/scion#8651): read once at
-	// startup from the settings file only (no env); the server-config API
-	// refuses it in every mode.
-	"server.hub.allowed_import_sources",
-	// Hub-wide remote import fetch concurrency cap (ptone/scion#8787): read
-	// once at startup; restart required to change.
-	"server.hub.import_fetch_max_concurrent",
-	// Hub class (test admin tier gate input). Layer-0 so no DB section can
-	// hold it; the server-config API additionally refuses it in every mode,
-	// including workstation hubs where other Layer-0 keys are writable.
-	"server.hub.class",
-	// Test identity workload issuers (ptone/scion#4240, phase X2): the
-	// startup allowlist of workload subjects that may hold an issuer
-	// delegation. Layer-0 so no DB section can hold it; the server-config
-	// API additionally refuses it in every mode.
-	"server.hub.test_identities",
-	// Logging
-	"server.log_level",
-	"server.log_format",
-	// CORS
-	"server.hub.cors",
-	// Messaging/plugins
-	"server.message_broker",
-	"server.plugins",
-	// Native chat — routes are registered at startup, so toggling it needs a restart.
-	"server.native_chat",
-	// Async agent create (design §3.7) — the reaper's dedicated scheduler
-	// ticker and the clamp on LaunchTimeout are both established at startup.
-	"server.hub.launch_timeout",
-	"server.hub.launch_keepalive_seconds",
-	// Audit record retention — read into ServerConfig at startup (ptone/scion#2232).
-	"server.hub.audit_retention_days",
-	// Request performance tracing — the middleware and the authorization
-	// store and audit-emitter decorators are installed at startup.
-	"server.hub.perf_trace",
-	// Browser policy report samples — the report handler is built at
-	// startup.
-	"server.hub.csp_report_raw_samples",
-	// Membership-standing sweep report-only mode — the sweep reads it from
-	// ServerConfig, set at startup.
-	"server.hub.membership_sweep_report_only",
-	// Missing-container reconcile grace — read into ServerConfig at startup.
-	"server.hub.missing_agent_grace",
-	// Ready-hold TTL for messages awaiting harness readiness — read into ServerConfig at startup.
-	"server.hub.message_ready_hold",
-	// Conduit relay and grant settings — the relay, its internal listener and
-	// peer auth are built at startup.
-	"server.hub.conduit",
-	// Agent port proxy settings — the response header bound is read into
-	// ServerConfig at startup.
-	"server.hub.port_proxy",
-	// Events stream bounds and the declared platform request timeout — the
-	// web server and the conduit relay read them at startup.
-	"server.hub.sse",
-	"server.hub.platform_request_timeout",
-	// Web chat search limits (timeout, hub-wide cap) — read into
-	// ServerConfig at startup (ptone/scion#7586).
-	"server.hub.chat",
-	// System One rule evaluation ceiling (max_eval_time) and operator-only
-	// provider named-secret extras (secret_names) — read into ServerConfig at
-	// startup (ptone/scion#8044, ptone/scion#8414).
-	"server.hub.system_one",
-	config.SystemOneSecretNamesKey,
-	// Recurring schedule limits — read into ServerConfig at startup.
-	"server.hub.schedules",
-	// Default message mode of new agents — read into ServerConfig at startup.
-	"server.hub.default_message_mode",
-	// Hub-wide egress firewall policy — read into ServerConfig at startup.
-	"server.hub.init_firewall",
-	// Separate relay process settings (scion server --role relay) — read
-	// at startup.
-	"server.relay",
-	// MCP server listener settings (server.mcp) — read at startup.
-	"server.mcp",
-}
+// Layer0Prefixes re-exports config.Layer0Prefixes so both pkg/config and
+// pkg/config/opsettings share one source of truth for Layer-0 classification.
+var Layer0Prefixes = config.Layer0Prefixes
+
+// layer0Prefixes aliases config.Layer0Prefixes for package-internal callers
+// and tests.
+var layer0Prefixes = config.Layer0Prefixes
 
 // isLayer0Key reports whether the given koanf key belongs to the Layer-0
-// bootstrap set (design §3.1). Matches exact keys and any nested children.
+// bootstrap set. Matches exact keys and any nested children.
 func isLayer0Key(key string) bool {
-	for _, prefix := range layer0Prefixes {
-		if key == prefix || strings.HasPrefix(key, prefix+".") {
-			return true
-		}
-	}
-	return false
+	return config.IsLayer0Key(key)
 }
 
 // koanfPathToJSONField maps a koanf path to the JSON field name used in the
@@ -383,7 +259,7 @@ func ExtractSectionFromKoanf(k *koanf.Koanf, sectionName string) (json.RawMessag
 
 	switch sectionName {
 	case "telemetry":
-		return extractSubtreeExcluding(k, "telemetry", sec.DBOnlyKeys)
+		return extractSubtreeExcluding(k, "telemetry", sec.SeedExcludedKeys)
 	case BrandingSectionName:
 		return extractSubtree(k, config.BrandingSectionKey)
 	case "runtimes":
@@ -571,28 +447,17 @@ func loadMappedSection(k *koanf.Koanf, sectionName string, raw map[string]interf
 	return k.Load(confmap.Provider(flat, "."), nil)
 }
 
-// EnvOverriddenLayer1Keys returns the set of Layer-1 koanf keys that are
-// present in the env provider's keyspace. These keys indicate per-node drift
-// from the shared DB values.
-func EnvOverriddenLayer1Keys(envKeys []string) []string {
-	var overridden []string
-	for _, ek := range envKeys {
-		if IsLayer1Key(ek) && !IsDBOnlyKey(ek) {
-			overridden = append(overridden, ek)
-		}
+// DetectLayer0EnvOverrides returns the Layer-0 koanf keys present in the
+// SCION_SERVER_* env koanf. Layer-1 operational settings are never env-overridden
+// and are excluded even if present in a synthetic koanf.
+func DetectLayer0EnvOverrides(envKoanf *koanf.Koanf) []string {
+	if envKoanf == nil {
+		return nil
 	}
-	return overridden
-}
-
-// DetectEnvOverrides returns all koanf keys present in the SCION_SERVER_*
-// env koanf. This includes Layer-0 and Layer-1 keys alike — the caller
-// uses the list to show which fields are env-pinned in the admin UI
-// (both file-mode and DB-mode).
-func DetectEnvOverrides(envKoanf *koanf.Koanf) []string {
 	keys := envKoanf.Keys()
 	out := make([]string, 0, len(keys))
 	for _, k := range keys {
-		if IsDBOnlyKey(k) {
+		if IsLayer1Key(k) {
 			continue
 		}
 		out = append(out, k)
@@ -786,17 +651,4 @@ func koanfKeyToEnvSuffix(key string) string {
 		parts[i] = strings.ToUpper(strings.ReplaceAll(part, "_", ""))
 	}
 	return strings.Join(parts, "_")
-}
-
-// LogDeprecatedServerEnv logs a warning for each deprecated SCION_SERVER_* var
-// targeting a Layer-1 key. Call once at startup.
-func LogDeprecatedServerEnv(serverEnvKoanf *koanf.Koanf, logger *slog.Logger) {
-	deprecated := DetectDeprecatedServerEnv(serverEnvKoanf)
-	for _, d := range deprecated {
-		logger.Warn("SCION_SERVER_* is deprecated for operational settings; use SCION_SEED_*",
-			"env_var", d.EnvVar,
-			"koanf_key", d.KoanfKey,
-			"seed_equivalent", d.SeedEquivalent,
-		)
-	}
 }

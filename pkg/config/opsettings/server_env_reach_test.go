@@ -340,13 +340,22 @@ func TestSchemaServerEnvVars_ReachHubConfig(t *testing.T) {
 			}
 
 			switch {
-			case IsLayer1Key(e.Path) && !globalConfigReadLayer1Keys[e.Path]:
+			case IsLayer1Key(e.Path):
+				// Layer-1 keys are not read from SCION_SERVER_*; they are
+				// flagged by Layer1ServerEnv and seeded via SCION_SEED_*.
 				v := samples[0]
 				t.Setenv(e.EnvVar, v)
-				k := config.LoadEnvKoanf()
-				if got := k.String(e.Path); got != v {
-					t.Errorf("%s=%q is a Layer-1 key but LoadEnvKoanf()[%q]=%q (keys: %v); the hub never sees it",
-						e.EnvVar, v, e.Path, got, k.Keys())
+				if k := config.LoadEnvKoanf(); k.Exists(e.Path) {
+					t.Errorf("%s=%q is a Layer-1 key and must not appear in LoadEnvKoanf()", e.EnvVar, v)
+				}
+				vs := config.Layer1ServerEnv([]string{e.EnvVar + "=" + v}, IsLayer1Key, IsSeedableKey)
+				if len(vs) != 1 || vs[0].SeedName == "" {
+					t.Fatalf("%s (%s): expected Layer1ServerEnv violation with SeedName, got %+v", e.EnvVar, e.Path, vs)
+				}
+				t.Setenv(vs[0].SeedName, v)
+				sk := config.LoadSeedEnvKoanf()
+				if got := sk.String(e.Path); got != v {
+					t.Errorf("%s=%q (seed for %s): LoadSeedEnvKoanf()[%q]=%q", vs[0].SeedName, v, e.EnvVar, e.Path, got)
 				}
 
 			case config.VersionedSettingsReadServerKeys[e.Path]:

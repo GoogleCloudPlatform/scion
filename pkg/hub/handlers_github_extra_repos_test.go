@@ -2127,7 +2127,7 @@ func TestGitHubExtraRepos_PolicyEmptyStringRejectedNoDivergence(t *testing.T) {
 	f := setupExtraReposFixture(t, nil)
 	ctx := context.Background()
 
-	ops := NewOperationalSettings(f.st, config.LoadBootstrapKoanf(), emptyKoanf())
+	ops := NewOperationalSettings(f.st, config.LoadServerSeedBootstrapKoanf("", nil), emptyKoanf())
 	_, err := ops.Refresh(ctx)
 	require.NoError(t, err)
 	f.srv.SetOperationalSettings(ops)

@@ -519,7 +519,7 @@ func newSeededPublicURLServer(t *testing.T, seedURL, fileURL, operator string, s
 		require.NoError(t, os.WriteFile(filepath.Join(scionDir, "settings.yaml"), []byte(content), 0o644))
 		base = HubEndpoints{Operator: fileURL, OperatorSource: "file"}
 	}
-	bootK := config.LoadBootstrapKoanf()
+	bootK := config.LoadServerSeedBootstrapKoanf("", nil)
 	wantBoot := seedURL
 	if fileURL != "" {
 		wantBoot = fileURL
@@ -535,7 +535,7 @@ func newSeededPublicURLServer(t *testing.T, seedURL, fileURL, operator string, s
 		require.NoError(t, err)
 	}
 	ops := NewOperationalSettings(fake, bootK, emptyKoanf())
-	ops.SetUnseededBootstrap(config.LoadUnseededBootstrapKoanfWithConfigPath(""))
+	ops.SetUnseededBootstrap(config.LoadFileBootstrapKoanf(""))
 	_, err := ops.Refresh(ctx)
 	require.NoError(t, err)
 

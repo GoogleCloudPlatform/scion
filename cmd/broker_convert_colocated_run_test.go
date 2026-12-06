@@ -537,7 +537,7 @@ func TestColocatedPrecheckHost_AgreesWithServerResolver(t *testing.T) {
 			wantSrc:        hubEndpointSourceBaseURLFlag,
 		},
 		{
-			name:          "SCION_SERVER_HUB_ENDPOINT outranks SCION_SERVER_BASE_URL and file",
+			name:          "SCION_SERVER_HUB_ENDPOINT ignored by LoadGlobalConfig (file stays)",
 			settingsYAML:  "server:\n  hub:\n    public_url: " + fileURL + "\n",
 			envHub:        envHubURL,
 			envBase:       envBaseURL,
@@ -545,7 +545,7 @@ func TestColocatedPrecheckHost_AgreesWithServerResolver(t *testing.T) {
 			serverHubOn:   true,
 			serverWebOn:   true,
 			serverWebPort: 8080,
-			wantURL:       envHubURL,
+			wantURL:       fileURL,
 			wantSrc:       hubEndpointSourceConfig,
 		},
 		{

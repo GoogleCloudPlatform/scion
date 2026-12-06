@@ -50,19 +50,24 @@ func TestHubObservability_EnvMapping(t *testing.T) {
 		t.Run(tc.field, func(t *testing.T) {
 			key := "server.hub.observability." + tc.field
 			assert.Equal(t, tc.env, observabilitySchemaEnvVar(t, tc.field))
+			// Layer-1: present in the env table and SCION_SEED_*, dropped from SCION_SERVER_* loaders.
+			gotPath, _, ok := KeyForServerEnv(tc.env)
+			assert.True(t, ok)
+			assert.Equal(t, key, gotPath)
 			suffix := tc.env[len("SCION_SERVER_"):]
-			assert.Equal(t, key, serverEnvToOpsettingsKey(suffix))
-			assert.Equal(t, tc.camel, envKeyToConfigKey(suffix))
-			assert.Equal(t, key, versionedEnvKeyMapper(tc.env))
-			assert.Equal(t, key, versionedEnvKeyMapper(tc.underscored))
+			assert.Equal(t, key, seedEnvToOpsettingsKey("SERVER_"+suffix))
+			assert.Empty(t, serverEnvToOpsettingsKey(suffix))
+			assert.Empty(t, envKeyToConfigKey(suffix))
+			assert.Empty(t, versionedEnvKeyMapper(tc.env))
+			assert.Empty(t, versionedEnvKeyMapper(tc.underscored))
 		})
 	}
 	assert.Equal(t, HubMetricsEnabledKey, "server.hub.observability.metrics_enabled")
 	assert.Equal(t, HubTracingEnabledKey, "server.hub.observability.tracing_enabled")
 }
 
-// The switches load from settings.yaml, an env value overrides the file,
-// and an absent switch stays unset (nil), which keeps the earlier rule.
+// The switches load from settings.yaml; Layer-1 SCION_SERVER_* vars are
+// ignored by LoadGlobalConfig and LoadEnvKoanf, while SCION_SEED_* seeds them.
 func TestLoadGlobalConfig_HubObservability(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
@@ -80,14 +85,17 @@ func TestLoadGlobalConfig_HubObservability(t *testing.T) {
 	cfg, err = LoadGlobalConfig(configPath)
 	require.NoError(t, err)
 	require.NotNil(t, cfg.Hub.Observability.MetricsEnabled)
-	assert.True(t, *cfg.Hub.Observability.MetricsEnabled, "the env var overrides the file")
-	require.NotNil(t, cfg.Hub.Observability.TracingEnabled)
-	assert.False(t, *cfg.Hub.Observability.TracingEnabled)
+	assert.False(t, *cfg.Hub.Observability.MetricsEnabled, "Layer-1 SCION_SERVER_* must not override settings.yaml")
+	assert.Nil(t, cfg.Hub.Observability.TracingEnabled, "Layer-1 SCION_SERVER_* must not populate GlobalConfig")
 
 	k := LoadEnvKoanf()
-	assert.True(t, k.Bool(HubMetricsEnabledKey), "keys: %v", k.Keys())
-	assert.True(t, k.Exists(HubTracingEnabledKey))
-	assert.False(t, k.Bool(HubTracingEnabledKey))
+	assert.False(t, k.Exists(HubMetricsEnabledKey))
+	assert.False(t, k.Exists(HubTracingEnabledKey))
+
+	t.Setenv("SCION_SEED_SERVER_HUB_OBSERVABILITY_TRACINGENABLED", "false")
+	sk := LoadSeedEnvKoanf()
+	assert.True(t, sk.Exists(HubTracingEnabledKey))
+	assert.False(t, sk.Bool(HubTracingEnabledKey))
 }
 
 // The v1 settings struct and GlobalConfig carry the switches both ways

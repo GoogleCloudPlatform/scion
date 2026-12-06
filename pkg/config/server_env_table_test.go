@@ -113,9 +113,9 @@ func TestServerEnvTable_AliasesMapLikeCanonical(t *testing.T) {
 			assert.Equal(t, serverEnvToOpsettingsKey(canonRest), serverEnvToOpsettingsKey(rest), a)
 			assert.Equal(t, envKeyToConfigKey(canonRest), envKeyToConfigKey(rest), a)
 			if strings.HasPrefix(e.Path, "server.") {
-				// The versioned mapper reads only server settings from
+				// The versioned mapper reads only Layer-0 server settings from
 				// SCION_SERVER_* names.
-				assert.Equal(t, e.Path, versionedEnvKeyMapper(a), a)
+				assert.Equal(t, versionedEnvKeyMapper(e.Canonical), versionedEnvKeyMapper(a), a)
 			}
 			seedPrefix := ""
 			if strings.HasPrefix(e.Path, "server.") {
@@ -134,9 +134,10 @@ func TestServerEnvTable_AliasesMapLikeCanonical(t *testing.T) {
 	}
 }
 
-// TestServerEnvTable_AdminEmailsBothSpellings: the canonical
-// SCION_SERVER_HUB_ADMINEMAILS and the legacy SCION_SERVER_HUB_ADMIN_EMAILS
-// reach server.hub.admin_emails in every consumer.
+// TestServerEnvTable_AdminEmailsBothSpellings: server.hub.admin_emails is a
+// Layer-1 key, so SCION_SERVER_* spellings are ignored by every loader while
+// SCION_SEED_* spellings (canonical and alias) reach the seed layer and seed
+// bootstrap merge.
 func TestServerEnvTable_AdminEmailsBothSpellings(t *testing.T) {
 	e := serverEnvEntry(t, "server.hub.admin_emails")
 	require.Equal(t, "SCION_SERVER_HUB_ADMINEMAILS", e.Canonical)
@@ -146,24 +147,25 @@ func TestServerEnvTable_AdminEmailsBothSpellings(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
 			t.Setenv(name, "ops@example.com")
-			assert.Equal(t, "ops@example.com", LoadEnvKoanf().String("server.hub.admin_emails"), "opsettings env layer")
-			assert.Equal(t, []string{"ops@example.com"}, LoadBootstrapKoanf().Strings("server.hub.admin_emails"), "bootstrap merge")
-
-			seed := "SCION_SEED_SERVER_" + strings.TrimPrefix(name, serverEnvPrefix)
-			t.Setenv(seed, "seed@example.com")
-			assert.Equal(t, "seed@example.com", LoadSeedEnvKoanf().String("server.hub.admin_emails"), "seed layer")
+			assert.Empty(t, LoadEnvKoanf().String("server.hub.admin_emails"), "opsettings env layer must ignore Layer-1")
+			assert.Empty(t, LoadServerSeedBootstrapKoanf("", nil).Strings("server.hub.admin_emails"), "seed bootstrap must ignore SCION_SERVER_*")
 
 			configPath := filepath.Join(home, "settings.yaml")
 			require.NoError(t, os.WriteFile(configPath, []byte("schema_version: \"1\"\n"), 0o644))
 			gc, err := LoadGlobalConfig(configPath)
 			require.NoError(t, err)
-			assert.Equal(t, []string{"ops@example.com"}, gc.Hub.AdminEmails, "GlobalConfig")
+			assert.Empty(t, gc.Hub.AdminEmails, "GlobalConfig must ignore Layer-1 SCION_SERVER_*")
 
 			vs, err := LoadVersionedSettings("")
 			require.NoError(t, err)
-			require.NotNil(t, vs.Server)
-			require.NotNil(t, vs.Server.Hub)
-			assert.Equal(t, []string{"ops@example.com"}, vs.Server.Hub.AdminEmails, "VersionedSettings")
+			if vs.Server != nil && vs.Server.Hub != nil {
+				assert.Empty(t, vs.Server.Hub.AdminEmails, "VersionedSettings must ignore Layer-1 SCION_SERVER_*")
+			}
+
+			seed := "SCION_SEED_SERVER_" + strings.TrimPrefix(name, serverEnvPrefix)
+			t.Setenv(seed, "seed@example.com")
+			assert.Equal(t, "seed@example.com", LoadSeedEnvKoanf().String("server.hub.admin_emails"), "seed layer")
+			assert.Equal(t, []string{"seed@example.com"}, LoadServerSeedBootstrapKoanf("", nil).Strings("server.hub.admin_emails"), "seed bootstrap merge")
 		})
 	}
 }
@@ -185,7 +187,9 @@ func TestServerEnvTable_ResidueNeverReachesTableSetting(t *testing.T) {
 		"RUNTIMES_DOCKER_TYPE":                  "runtimes.docker.type",
 		"HARNESSCONFIGS_CLAUDE_IMAGEPULLPOLICY": "harness_configs.claude.image_pull_policy",
 	} {
-		assert.Equal(t, want, serverEnvToOpsettingsKey(envKey), envKey)
+		// Layer-1 map-of-objects keys map via SCION_SEED_* and are dropped from SCION_SERVER_*.
+		assert.Equal(t, want, seedEnvToOpsettingsKey(envKey), envKey)
+		assert.Equal(t, "", serverEnvToOpsettingsKey(envKey), envKey)
 	}
 }
 
@@ -202,9 +206,10 @@ func TestServerEnvTable_ExcludedKeys(t *testing.T) {
 	assert.Equal(t, []string{"default_harness_auth", "roles"}, keys)
 }
 
-// TestServerEnvTable_OutsideKoanfFieldsFromEnv: a SCION_SERVER_* variable of
-// a setting GlobalConfig holds in a koanf:"-" field overrides the file
-// value and leaves the rest of the section in place.
+// TestServerEnvTable_OutsideKoanfFieldsFromEnv: Layer-0 koanf:"-" settings
+// (e.g. server.native_chat.enabled) override the file value from SCION_SERVER_*,
+// while Layer-1 koanf:"-" settings (default_timezone, telemetry.*) are ignored
+// from SCION_SERVER_* and keep their file values.
 func TestServerEnvTable_OutsideKoanfFieldsFromEnv(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -212,27 +217,35 @@ func TestServerEnvTable_OutsideKoanfFieldsFromEnv(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".scion", "settings.yaml"), []byte(`schema_version: "1"
 server:
   mode: workstation
+  native_chat:
+    enabled: false
 default_timezone: Europe/Paris
 telemetry:
   cloud:
     endpoint: file.example.com:4317
     protocol: grpc
 `), 0o644))
+	t.Setenv("SCION_SERVER_NATIVECHAT_ENABLED", "true")
 	t.Setenv("SCION_SERVER_DEFAULTTIMEZONE", "America/New_York")
 	t.Setenv("SCION_SERVER_TELEMETRY_CLOUD_ENDPOINT", "env.example.com:4317")
 	gc, err := LoadGlobalConfig("")
 	require.NoError(t, err)
-	assert.Equal(t, "America/New_York", gc.DefaultTimezone)
+	require.NotNil(t, gc.NativeChat)
+	require.NotNil(t, gc.NativeChat.Enabled)
+	assert.True(t, *gc.NativeChat.Enabled, "Layer-0 koanf:\"-\" setting must load from SCION_SERVER_*")
+	assert.Equal(t, "Europe/Paris", gc.DefaultTimezone, "Layer-1 default_timezone must not load from SCION_SERVER_*")
 	require.NotNil(t, gc.TelemetryConfig)
 	require.NotNil(t, gc.TelemetryConfig.Cloud)
-	assert.Equal(t, "env.example.com:4317", gc.TelemetryConfig.Cloud.Endpoint)
+	assert.Equal(t, "file.example.com:4317", gc.TelemetryConfig.Cloud.Endpoint, "Layer-1 telemetry must not load from SCION_SERVER_*")
 	assert.Equal(t, "grpc", gc.TelemetryConfig.Cloud.Protocol, "the rest of the section stays")
 
 	// An empty value is unset: the file value stays.
-	t.Setenv("SCION_SERVER_DEFAULTTIMEZONE", "")
+	t.Setenv("SCION_SERVER_NATIVECHAT_ENABLED", "")
 	gc, err = LoadGlobalConfig("")
 	require.NoError(t, err)
-	assert.Equal(t, "Europe/Paris", gc.DefaultTimezone)
+	require.NotNil(t, gc.NativeChat)
+	require.NotNil(t, gc.NativeChat.Enabled)
+	assert.False(t, *gc.NativeChat.Enabled)
 }
 
 // writeServerSettings writes a settings.yaml with a server key under home
@@ -292,48 +305,56 @@ func setEnvInOrder(t *testing.T, kv [][2]string) {
 // their order in the process environment; among aliases the first in sort
 // order wins.
 func TestServerEnvTable_CanonicalBeatsAlias(t *testing.T) {
-	const canon, alias = "SCION_SERVER_HUB_ADMINEMAILS", "SCION_SERVER_HUB_ADMIN_EMAILS"
+	const canon, alias = "SCION_SERVER_HUB_CORS_ENABLED", "SCION_SERVER_HUB_CORSENABLED"
 	orders := map[string][][2]string{
-		"canonical first": {{canon, "canon@example.com"}, {alias, "legacy@example.com"}},
-		"alias first":     {{alias, "legacy@example.com"}, {canon, "canon@example.com"}},
+		"canonical first": {{canon, "true"}, {alias, "false"}},
+		"alias first":     {{alias, "false"}, {canon, "true"}},
 	}
 	for name, kv := range orders {
 		t.Run(name, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
 			setEnvInOrder(t, kv)
-			assert.Equal(t, "canon@example.com", LoadEnvKoanf().String("server.hub.admin_emails"), "opsettings env layer")
+			assert.Equal(t, true, LoadEnvKoanf().Bool("server.hub.cors.enabled"), "opsettings env layer")
 			gc, err := LoadGlobalConfig(t.TempDir())
 			require.NoError(t, err)
-			assert.Equal(t, []string{"canon@example.com"}, gc.Hub.AdminEmails, "GlobalConfig (legacy path)")
+			assert.True(t, gc.Hub.CORSEnabled, "GlobalConfig (legacy path)")
 			writeServerSettings(t, home, "")
 			gc, err = LoadGlobalConfig(t.TempDir())
 			require.NoError(t, err)
-			assert.Equal(t, []string{"canon@example.com"}, gc.Hub.AdminEmails, "GlobalConfig (settings path)")
+			assert.True(t, gc.Hub.CORSEnabled, "GlobalConfig (settings path)")
 			vs, err := LoadVersionedSettings("")
 			require.NoError(t, err)
 			require.NotNil(t, vs.Server)
 			require.NotNil(t, vs.Server.Hub)
-			assert.Equal(t, []string{"canon@example.com"}, vs.Server.Hub.AdminEmails, "VersionedSettings")
+			require.NotNil(t, vs.Server.Hub.CORS)
+			assert.True(t, vs.Server.Hub.CORS.Enabled, "VersionedSettings")
+		})
+	}
 
-			var seed [][2]string
-			for _, p := range kv {
-				seed = append(seed, [2]string{"SCION_SEED_SERVER_" + strings.TrimPrefix(p[0], serverEnvPrefix), p[1]})
-			}
-			setEnvInOrder(t, seed)
+	// Seed layer: canonical beats alias for Layer-1 settings.
+	for name, kv := range map[string][][2]string{
+		"seed canonical first": {{"SCION_SEED_SERVER_HUB_ADMINEMAILS", "canon@example.com"}, {"SCION_SEED_SERVER_HUB_ADMIN_EMAILS", "legacy@example.com"}},
+		"seed alias first":     {{"SCION_SEED_SERVER_HUB_ADMIN_EMAILS", "legacy@example.com"}, {"SCION_SEED_SERVER_HUB_ADMINEMAILS", "canon@example.com"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			setEnvInOrder(t, kv)
 			assert.Equal(t, "canon@example.com", LoadSeedEnvKoanf().String("server.hub.admin_emails"), "seed layer")
 		})
 	}
 
-	// koanf:"-" settings: the canonical name wins in the overlay too.
+	// koanf:"-" Layer-0 settings: the canonical name wins in the overlay too.
 	t.Run("outside koanf", func(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
 		writeServerSettings(t, home, "")
-		setEnvInOrder(t, [][2]string{{"SCION_SERVER_DEFAULT_TIMEZONE", "Europe/Paris"}, {"SCION_SERVER_DEFAULTTIMEZONE", "America/New_York"}})
+		setEnvInOrder(t, [][2]string{{"SCION_SERVER_NATIVE_CHAT_ENABLED", "false"}, {"SCION_SERVER_NATIVECHAT_ENABLED", "true"}})
 		gc, err := LoadGlobalConfig(t.TempDir())
 		require.NoError(t, err)
-		assert.Equal(t, "America/New_York", gc.DefaultTimezone)
+		require.NotNil(t, gc.NativeChat)
+		require.NotNil(t, gc.NativeChat.Enabled)
+		assert.True(t, *gc.NativeChat.Enabled)
 	})
 
 	// Two aliases, no canonical name: the alias that sorts first wins.
@@ -360,16 +381,15 @@ func TestServerEnvTable_OutsideKoanfBadValueFails(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	writeServerSettings(t, home, "")
-	t.Setenv("SCION_SERVER_QUOTAS_ENFORCEBROKERQUOTAS", "not-a-bool")
+	t.Setenv("SCION_SERVER_NATIVECHAT_ENABLED", "not-a-bool")
 	_, err := LoadGlobalConfig(t.TempDir())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "SCION_SERVER_* environment")
 }
 
 // TestServerEnvTable_OutsideKoanfLegacyPath: on the legacy load path (no
-// server key in settings.yaml) the env still overrides a koanf:"-" setting
-// read from the top-level settings.yaml sections, and the rest of the
-// section stays.
+// server key in settings.yaml), Layer-1 SCION_SERVER_* does not override
+// top-level settings.yaml sections.
 func TestServerEnvTable_OutsideKoanfLegacyPath(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -385,19 +405,18 @@ telemetry:
 	require.NoError(t, err)
 	require.NotNil(t, gc.TelemetryConfig)
 	require.NotNil(t, gc.TelemetryConfig.Cloud)
-	assert.Equal(t, "env.example.com:4317", gc.TelemetryConfig.Cloud.Endpoint)
+	assert.Equal(t, "file.example.com:4317", gc.TelemetryConfig.Cloud.Endpoint)
 	assert.Equal(t, "grpc", gc.TelemetryConfig.Cloud.Protocol)
 }
 
-// TestServerEnvTable_ImageRegistryNotVersioned: the SCION_SERVER_* and
-// SCION_SEED_* spellings of image_registry are hub file-tier bootstrap
-// values (the opsettings env layer and the seed layer); they never set the
-// VersionedSettings image_registry key.
+// TestServerEnvTable_ImageRegistryNotVersioned: image_registry is a Layer-1
+// key, so SCION_SEED_IMAGEREGISTRY maps in the seed layer while SCION_SERVER_*
+// is dropped and neither sets the VersionedSettings image_registry key.
 func TestServerEnvTable_ImageRegistryNotVersioned(t *testing.T) {
 	for _, name := range []string{"SCION_SERVER_IMAGEREGISTRY", "SCION_SERVER_IMAGE_REGISTRY", "SCION_SEED_IMAGEREGISTRY", "SCION_SEED_IMAGE_REGISTRY"} {
 		assert.NotEqual(t, "image_registry", versionedEnvKeyMapper(name), name)
 	}
-	assert.Equal(t, "image_registry", serverEnvToOpsettingsKey("IMAGEREGISTRY"))
+	assert.Equal(t, "", serverEnvToOpsettingsKey("IMAGEREGISTRY"))
 	assert.Equal(t, "image_registry", seedEnvToOpsettingsKey("IMAGEREGISTRY"))
 }
 

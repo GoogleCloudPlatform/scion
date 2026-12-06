@@ -120,13 +120,13 @@ func TestExperimentsSectionSkippedBySeeding(t *testing.T) {
 	}
 }
 
-// SCION_SERVER_FEDERATION_ALGORITHMS is comma-split in bootstrap material, so
-// the extracted federation section carries a list (ptone/scion#3836).
-func TestExtractFederationSection_AlgorithmsFromServerEnv(t *testing.T) {
+// SCION_SEED_SERVER_FEDERATION_ALGORITHMS is comma-split in bootstrap material,
+// so the extracted federation section carries a list (ptone/scion#3836).
+func TestExtractFederationSection_AlgorithmsFromSeedEnv(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("SCION_SERVER_FEDERATION_ALGORITHMS", "RS256,ES256")
+	t.Setenv("SCION_SEED_SERVER_FEDERATION_ALGORITHMS", "RS256,ES256")
 
-	doc, err := opsettings.ExtractSectionFromKoanf(config.LoadBootstrapKoanf(), "federation")
+	doc, err := opsettings.ExtractSectionFromKoanf(config.LoadServerSeedBootstrapKoanf("", nil), "federation")
 	if err != nil {
 		t.Fatal(err)
 	}

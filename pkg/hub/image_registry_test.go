@@ -98,7 +98,7 @@ func TestHubScopeImageRegistry_ServerEnvIsFileTier(t *testing.T) {
 	tempSettingsHome(t)
 	t.Setenv("SCION_SERVER_IMAGEREGISTRY", "server-env.example")
 	fake := newFakeHubSettingStore()
-	ops := NewOperationalSettings(fake, config.LoadBootstrapKoanf(), emptyKoanf())
+	ops := NewOperationalSettings(fake, config.LoadServerSeedBootstrapKoanf("", nil), emptyKoanf())
 	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, "")}
 	srv.SetOperationalSettings(ops)
 

@@ -15,6 +15,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -50,6 +51,8 @@ func TestStartClaimSettings_RoundTripAndEnv(t *testing.T) {
 	bad := ConvertV1ServerToGlobalConfig(&V1ServerConfig{Hub: &V1ServerHubConfig{StartMaxDuration: "soon"}})
 	assert.Zero(t, bad.Hub.StartMaxDuration, "an invalid duration is ignored")
 
+	// Layer-1 lifecycle keys: SCION_SERVER_* is ignored by LoadGlobalConfig,
+	// while SCION_SEED_* reaches LoadSeedEnvKoanf.
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv(schemaEnvVar(t, "start_claim_lease_ttl"), "45s")
 	t.Setenv(schemaEnvVar(t, "start_max_duration"), "20m")
@@ -57,8 +60,14 @@ func TestStartClaimSettings_RoundTripAndEnv(t *testing.T) {
 	t.Setenv(schemaEnvVar(t, "start_create_unconfirmed_hold"), "4m")
 	cfg, err := LoadGlobalConfig("")
 	require.NoError(t, err)
-	assert.Equal(t, 45*time.Second, cfg.Hub.StartClaimLeaseTTL)
-	assert.Equal(t, 20*time.Minute, cfg.Hub.StartMaxDuration)
-	assert.Equal(t, 15*time.Minute, cfg.Hub.StartUnconfirmedHold)
-	assert.Equal(t, 4*time.Minute, cfg.Hub.StartCreateUnconfirmedHold)
+	assert.Zero(t, cfg.Hub.StartClaimLeaseTTL)
+	assert.Zero(t, cfg.Hub.StartMaxDuration)
+	assert.Zero(t, cfg.Hub.StartUnconfirmedHold)
+	assert.Zero(t, cfg.Hub.StartCreateUnconfirmedHold)
+
+	t.Setenv("SCION_SEED_SERVER_"+strings.TrimPrefix(schemaEnvVar(t, "start_claim_lease_ttl"), "SCION_SERVER_"), "45s")
+	t.Setenv("SCION_SEED_SERVER_"+strings.TrimPrefix(schemaEnvVar(t, "start_max_duration"), "SCION_SERVER_"), "20m")
+	sk := LoadSeedEnvKoanf()
+	assert.Equal(t, "45s", sk.String("server.hub.start_claim_lease_ttl"))
+	assert.Equal(t, "20m", sk.String("server.hub.start_max_duration"))
 }

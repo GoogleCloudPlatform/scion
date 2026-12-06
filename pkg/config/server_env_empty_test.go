@@ -83,13 +83,17 @@ func TestServerAndSeedEnv_EmptyValueIsUnset(t *testing.T) {
 		// rawList marks the env-only loaders, which keep the env value as
 		// one unsplit string; every other path must split it.
 		rawList bool
-		load    func(t *testing.T) serverEnvPathResult
+		// serverOnly marks SCION_SERVER_* paths where Layer-1 authorized_domains
+		// is ignored (only Layer-0 host overrides).
+		serverOnly bool
+		load       func(t *testing.T) serverEnvPathResult
 	}{
 		{
 			// settings.yaml server section, then applyEnvOverrides.
 			name:       "LoadGlobalConfig/settings.yaml",
 			domainsEnv: "SCION_SERVER_AUTH_AUTHORIZEDDOMAINS",
 			hostEnv:    "SCION_SERVER_HUB_HOST",
+			serverOnly: true,
 			load: func(t *testing.T) serverEnvPathResult {
 				writeGlobalFiles(t, map[string]string{"settings.yaml": serverEnvEmptySettingsYAML})
 				gc, err := LoadGlobalConfig("")
@@ -104,6 +108,7 @@ func TestServerAndSeedEnv_EmptyValueIsUnset(t *testing.T) {
 			name:       "LoadGlobalConfig/server.yaml",
 			domainsEnv: "SCION_SERVER_AUTH_AUTHORIZEDDOMAINS",
 			hostEnv:    "SCION_SERVER_HUB_HOST",
+			serverOnly: true,
 			load: func(t *testing.T) serverEnvPathResult {
 				writeGlobalFiles(t, map[string]string{"server.yaml": `
 hub:
@@ -123,6 +128,7 @@ auth:
 		{
 			name:       "LoadEnvKoanf",
 			rawList:    true,
+			serverOnly: true,
 			domainsEnv: "SCION_SERVER_AUTH_AUTHORIZEDDOMAINS",
 			hostEnv:    "SCION_SERVER_HUB_HOST",
 			load: func(t *testing.T) serverEnvPathResult {
@@ -143,26 +149,15 @@ auth:
 			},
 		},
 		{
-			// SCION_SERVER_ layer of the bootstrap merge, over settings.yaml.
-			name:       "LoadBootstrapKoanf/server",
-			domainsEnv: "SCION_SERVER_AUTH_AUTHORIZEDDOMAINS",
-			hostEnv:    "SCION_SERVER_HUB_HOST",
-			load: func(t *testing.T) serverEnvPathResult {
-				writeGlobalFiles(t, map[string]string{"settings.yaml": serverEnvEmptySettingsYAML})
-				k := LoadBootstrapKoanf()
-				return serverEnvPathResult{koanfStringList(k, "server.auth.authorized_domains"), k.String("server.hub.host")}
-			},
-		},
-		{
-			// SCION_SEED_ layer of the bootstrap merge, over the coded
+			// SCION_SEED_ layer of the seed bootstrap merge, over the coded
 			// defaults (no settings.yaml, so the seed layer is visible).
-			name:       "LoadBootstrapKoanf/seed",
+			name:       "LoadServerSeedBootstrapKoanf/seed",
 			domainsEnv: "SCION_SEED_SERVER_AUTH_AUTHORIZEDDOMAINS",
 			hostEnv:    "SCION_SEED_SERVER_HUB_HOST",
 			configured: &serverEnvPathResult{domains: nil, host: DefaultGlobalConfig().Hub.Host},
 			load: func(t *testing.T) serverEnvPathResult {
 				t.Setenv("HOME", t.TempDir())
-				k := LoadBootstrapKoanf()
+				k := LoadServerSeedBootstrapKoanf("", nil)
 				return serverEnvPathResult{koanfStringList(k, "server.auth.authorized_domains"), k.String("server.hub.host")}
 			},
 		},
@@ -210,9 +205,12 @@ auth:
 			t.Setenv(p.domainsEnv, "env-a.example,env-b.example")
 			t.Setenv(p.hostEnv, "10.9.9.9")
 			// Assert the list exactly as the path returns it, so a broken
-			// comma split on a splitting path fails here.
+			// comma split on a splitting path fails here. For SCION_SERVER_*
+			// paths, Layer-1 authorized_domains is ignored (configured stays).
 			wantDomains := []string{"env-a.example", "env-b.example"}
-			if p.rawList {
+			if p.serverOnly {
+				wantDomains = want.domains
+			} else if p.rawList {
 				wantDomains = []string{"env-a.example,env-b.example"}
 			}
 			check(t, p.load(t), serverEnvPathResult{domains: wantDomains, host: "10.9.9.9"})

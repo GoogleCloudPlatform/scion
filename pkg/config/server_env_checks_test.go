@@ -26,37 +26,38 @@ import (
 )
 
 // TestServerEnvValues_FalseIsFalse: =false is the boolean false in the
-// opsettings env layer, the seed layer and the bootstrap merge (not the
-// string "false"), and in GlobalConfig.
+// Layer-0 env layer, the Layer-1 seed layer and the seed bootstrap merge
+// (not the string "false"), and in GlobalConfig.
 func TestServerEnvValues_FalseIsFalse(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("SCION_SERVER_HUB_AUTOSUSPENDSTALLED", "false")
+	t.Setenv("SCION_SEED_SERVER_HUB_AUTOSUSPENDSTALLED", "false")
 	t.Setenv("SCION_SEED_TELEMETRY_ENABLED", "false")
-	t.Setenv("SCION_SERVER_DEFAULTMAXTURNS", "12")
-	assert.Equal(t, false, LoadEnvKoanf().Get("server.hub.auto_suspend_stalled"))
-	assert.Equal(t, int64(12), LoadEnvKoanf().Get("default_max_turns"))
+	t.Setenv("SCION_SEED_DEFAULTMAXTURNS", "12")
+	t.Setenv("SCION_SERVER_HUB_CORS_ENABLED", "false")
+	t.Setenv("SCION_SERVER_HUB_PORT", "8123")
+	assert.Equal(t, false, LoadEnvKoanf().Get("server.hub.cors.enabled"))
+	assert.Equal(t, int64(8123), LoadEnvKoanf().Get("server.hub.port"))
 	assert.Equal(t, false, LoadSeedEnvKoanf().Get("telemetry.enabled"))
-	k := LoadBootstrapKoanf()
+	assert.Equal(t, int64(12), LoadSeedEnvKoanf().Get("default_max_turns"))
+	k := LoadServerSeedBootstrapKoanf("", nil)
 	assert.Equal(t, false, k.Get("server.hub.auto_suspend_stalled"))
 	assert.Equal(t, false, k.Get("telemetry.enabled"))
 
-	t.Setenv("SCION_SERVER_HUB_CORS_ENABLED", "false")
 	gc, err := LoadGlobalConfig(t.TempDir())
 	require.NoError(t, err)
 	assert.False(t, gc.Hub.CORSEnabled)
 
 	// A value that does not parse stays a string in the loaders;
 	// ValidateServerEnv rejects it at startup.
-	t.Setenv("SCION_SERVER_HUB_AUTOSUSPENDSTALLED", "nope")
-	assert.Equal(t, "nope", LoadEnvKoanf().Get("server.hub.auto_suspend_stalled"))
+	t.Setenv("SCION_SERVER_HUB_CORS_ENABLED", "nope")
+	assert.Equal(t, "nope", LoadEnvKoanf().Get("server.hub.cors.enabled"))
 }
 
 // testIsLayer1 stands in for opsettings.IsLayer1Key, which pkg/config cannot
-// import: every setting but the Layer-0 keys server.hub.port and
-// server.hub.read_timeout counts as one seeding seeds. The opsettings tests
-// use the real registry.
+// import: every setting outside Layer0Prefixes counts as Layer-1. The
+// opsettings tests use the real registry.
 func testIsLayer1(path string) bool {
-	return path != "server.hub.port" && path != "server.hub.read_timeout"
+	return !IsLayer0Key(path)
 }
 
 // TestValidateServerEnv: an unparseable value fails, naming the variable and
@@ -64,11 +65,9 @@ func testIsLayer1(path string) bool {
 // takes anything; the directly-read ADMIN_MODE uses its reader's parser.
 func TestValidateServerEnv(t *testing.T) {
 	require.NoError(t, ValidateServerEnv([]string{
-		"SCION_SERVER_HUB_AUTOSUSPENDSTALLED=false",
 		"SCION_SERVER_HUB_CORS_ENABLED=0",
-		"SCION_SERVER_DEFAULTMAXTURNS=12",
+		"SCION_SEED_DEFAULTMAXTURNS=12",
 		"SCION_SEED_SERVER_HUB_AUTOSUSPENDSTALLED=true",
-		"SCION_SERVER_HUB_ADMINEMAILS=a@example.com",
 		"SCION_SERVER_DATABASE_MAXOPENCONNS=",
 		"SCION_SERVER_ADMIN_MODE=yes",
 		"SCION_SERVER_NO_SUCH_SETTING=whatever",
@@ -76,14 +75,14 @@ func TestValidateServerEnv(t *testing.T) {
 	}, testIsLayer1))
 
 	err := ValidateServerEnv([]string{
-		"SCION_SERVER_HUB_AUTOSUSPENDSTALLED=secret-garbage",
+		"SCION_SERVER_HUB_CORS_ENABLED=secret-garbage",
 		"SCION_SEED_DEFAULT_MAX_TURNS=twelve",
 		"SCION_SERVER_ADMIN_MODE=maybe",
 	}, testIsLayer1)
 	require.Error(t, err)
 	msg := err.Error()
 	for _, want := range []string{
-		"SCION_SERVER_HUB_AUTOSUSPENDSTALLED (server.hub.auto_suspend_stalled)",
+		"SCION_SERVER_HUB_CORS_ENABLED (server.hub.cors.enabled)",
 		"boolean",
 		"SCION_SEED_DEFAULT_MAX_TURNS (default_max_turns)",
 		"integer",
@@ -95,8 +94,9 @@ func TestValidateServerEnv(t *testing.T) {
 		assert.NotContains(t, msg, leak)
 	}
 
-	// Every boolean, integer and number setting is checked, by its
-	// canonical name and every alias.
+	// Every boolean, integer and number setting is checked in its valid
+	// namespace (SCION_SERVER_* for Layer-0, SCION_SEED_* for Layer-1), by
+	// its canonical name and every alias.
 	n := 0
 	for _, e := range ServerEnvEntries() {
 		switch e.Type {
@@ -106,7 +106,11 @@ func TestValidateServerEnv(t *testing.T) {
 		}
 		for _, name := range append([]string{e.Canonical}, e.Aliases...) {
 			n++
-			assert.Error(t, ValidateServerEnv([]string{name + "=x-not-a-value"}, testIsLayer1), name)
+			checkName := name
+			if testIsLayer1(e.Path) {
+				checkName = seedEnvNameFor(e, name)
+			}
+			assert.Error(t, ValidateServerEnv([]string{checkName + "=x-not-a-value"}, testIsLayer1), checkName)
 		}
 	}
 	if n < 50 {
@@ -118,7 +122,7 @@ func TestValidateServerEnv(t *testing.T) {
 // canonical name, and one another spelling overrides is reported as ignored.
 func TestFindServerEnvAliases(t *testing.T) {
 	got := FindServerEnvAliases([]string{
-		"SCION_SERVER_HUB_ADMIN_EMAILS=a@example.com",
+		"SCION_SERVER_HUB_ADMIN_EMAILS=a@example.com", // Layer-1 SCION_SERVER_*: skipped (owned by Layer1ServerEnv)
 		"SCION_SERVER_HUB_ADMINEMAILS=b@example.com",
 		"SCION_SERVER_BROKER_PORT=9801",
 		"SCION_SEED_SERVER_HUB_STALLED_THRESHOLD=5m",
@@ -132,7 +136,6 @@ func TestFindServerEnvAliases(t *testing.T) {
 		{Name: "SCION_SERVER_BROKER_HUBENDPOINT", Use: "SCION_SERVER_RUNTIMEBROKER_HUBENDPOINT", Path: "server.broker.hub_endpoint"},
 		{Name: "SCION_SERVER_BROKER_HUB_ENDPOINT", Use: "SCION_SERVER_RUNTIMEBROKER_HUBENDPOINT", Path: "server.broker.hub_endpoint", IgnoredFor: "SCION_SERVER_BROKER_HUBENDPOINT"},
 		{Name: "SCION_SERVER_BROKER_PORT", Use: "SCION_SERVER_RUNTIMEBROKER_PORT", Path: "server.broker.port"},
-		{Name: "SCION_SERVER_HUB_ADMIN_EMAILS", Use: "SCION_SERVER_HUB_ADMINEMAILS", Path: "server.hub.admin_emails", IgnoredFor: "SCION_SERVER_HUB_ADMINEMAILS"},
 	}, got)
 }
 
@@ -141,13 +144,13 @@ func TestFindServerEnvAliases(t *testing.T) {
 func TestWarnDeprecatedServerEnvAliases_NamesNotValues(t *testing.T) {
 	var buf bytes.Buffer
 	WarnDeprecatedServerEnvAliases(slog.New(slog.NewTextHandler(&buf, nil)), []string{
-		"SCION_SERVER_HUB_ADMIN_EMAILS=topsecret@example.com",
+		"SCION_SEED_SERVER_HUB_ADMIN_EMAILS=topsecret@example.com",
 		"SCION_SERVER_HUB_PORT=9810",
 	}, testIsLayer1)
 	out := buf.String()
 	assert.Equal(t, 1, strings.Count(out, "level=WARN"), out)
-	assert.Contains(t, out, "env_var=SCION_SERVER_HUB_ADMIN_EMAILS")
-	assert.Contains(t, out, "use=SCION_SERVER_HUB_ADMINEMAILS")
+	assert.Contains(t, out, "env_var=SCION_SEED_SERVER_HUB_ADMIN_EMAILS")
+	assert.Contains(t, out, "use=SCION_SEED_SERVER_HUB_ADMINEMAILS")
 	assert.Contains(t, out, "next release")
 	assert.NotContains(t, out, "topsecret")
 }
@@ -187,28 +190,29 @@ func TestAgentContainerEnvExcluded(t *testing.T) {
 // unset, as for its reader.
 func TestValidateServerEnv_OnlyValuesARead(t *testing.T) {
 	assert.NoError(t, ValidateServerEnv([]string{"SCION_SEED_SERVER_HUB_PORT=abc"}, testIsLayer1), "a Layer-0 seed name is not read")
+	assert.NoError(t, ValidateServerEnv([]string{"SCION_SERVER_HUB_AUTOSUSPENDSTALLED=garbage"}, testIsLayer1), "a Layer-1 SCION_SERVER_* name is not read (owned by Layer1ServerEnv)")
 	assert.NoError(t, ValidateServerEnv([]string{
-		"SCION_SERVER_HUB_AUTO_SUSPEND_STALLED=garbage",
-		"SCION_SERVER_HUB_AUTOSUSPENDSTALLED=true",
-	}, testIsLayer1), "an overridden alias is not read")
+		"SCION_SERVER_HUB_CORS_ENABLED=true",
+		"SCION_SERVER_HUB_CORSENABLED=garbage",
+	}, testIsLayer1), "an overridden Layer-0 alias is not read")
 	assert.NoError(t, ValidateServerEnv([]string{
 		"SCION_SERVER_BROKER_HUB_ENDPOINT=x",
 		"SCION_SERVER_BROKER_PORT=9801",
 	}, testIsLayer1))
-	assert.Error(t, ValidateServerEnv([]string{"SCION_SERVER_HUB_AUTO_SUSPEND_STALLED=garbage"}, testIsLayer1), "the alias alone is read")
+	assert.Error(t, ValidateServerEnv([]string{"SCION_SERVER_HUB_CORSENABLED=garbage"}, testIsLayer1), "the Layer-0 alias alone is read")
 	assert.Error(t, ValidateServerEnv([]string{
-		"SCION_SERVER_HUB_AUTO_SUSPEND_STALLED=true",
-		"SCION_SERVER_HUB_AUTOSUSPENDSTALLED=garbage",
-	}, testIsLayer1), "the canonical value is read")
+		"SCION_SERVER_HUB_CORSENABLED=true",
+		"SCION_SERVER_HUB_CORS_ENABLED=garbage",
+	}, testIsLayer1), "the Layer-0 canonical value is read")
 	assert.Error(t, ValidateServerEnv([]string{"SCION_SEED_SERVER_HUB_AUTOSUSPENDSTALLED=garbage"}, testIsLayer1), "a Layer-1 seed name is read")
 	assert.NoError(t, ValidateServerEnv([]string{"SCION_SERVER_ADMIN_MODE=   "}, testIsLayer1), "a blank ADMIN_MODE is unset")
 	assert.NoError(t, ValidateServerEnv([]string{"SCION_SERVER_ADMIN_MODE= yes "}, testIsLayer1), "ADMIN_MODE's reader trims")
 	// A table key is checked exactly as the loaders read it: a blank or
 	// space-padded value is rejected, naming the variable.
 	for _, v := range []string{"   ", " true", "12 "} {
-		name := "SCION_SERVER_HUB_AUTOSUSPENDSTALLED"
+		name := "SCION_SERVER_HUB_CORS_ENABLED"
 		if v == "12 " {
-			name = "SCION_SERVER_DEFAULTMAXTURNS"
+			name = "SCION_SEED_DEFAULTMAXTURNS"
 		}
 		err := ValidateServerEnv([]string{name + "=" + v}, testIsLayer1)
 		if assert.Error(t, err, "%s=%q", name, v) {

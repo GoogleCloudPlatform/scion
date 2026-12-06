@@ -395,7 +395,7 @@ func TestServerConfigDirSettingsLinkStillLoads(t *testing.T) {
 	mustSymlink(t, target, filepath.Join(cfgDir, "settings.yaml"))
 
 	assertStalledThresholdAgrees(t, cfgDir, "9m0s")
-	if got := LoadBootstrapKoanfWithConfigPath(cfgDir).String("image_registry"); got != "cfg.example.com" {
+	if got := LoadServerSeedBootstrapKoanf(cfgDir, nil).String("image_registry"); got != "cfg.example.com" {
 		t.Errorf("image_registry = %q, want cfg.example.com from the linked --config file", got)
 	}
 	if s, err := LoadSettingsFromDir(cfgDir); err != nil || s == nil {

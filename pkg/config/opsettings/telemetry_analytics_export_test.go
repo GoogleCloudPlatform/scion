@@ -135,15 +135,18 @@ func TestTelemetryAnalyticsExport_ResolveDefaults(t *testing.T) {
 	}
 }
 
-func TestTelemetryAnalyticsExport_DBOnlyKeys(t *testing.T) {
+func TestTelemetryAnalyticsExport_SeedExcludedKeys(t *testing.T) {
 	for _, key := range []string{
 		"telemetry.analytics_export",
 		"telemetry.analytics_export.tick_interval",
 		"telemetry.analytics_export.batch_size",
 		"telemetry.analytics_export.lag_window",
 	} {
-		if !IsDBOnlyKey(key) {
-			t.Fatalf("IsDBOnlyKey(%q) = false, want true", key)
+		if !IsLayer1Key(key) {
+			t.Fatalf("IsLayer1Key(%q) = false, want true", key)
+		}
+		if IsSeedableKey(key) {
+			t.Fatalf("IsSeedableKey(%q) = true, want false", key)
 		}
 	}
 }

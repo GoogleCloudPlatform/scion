@@ -38,11 +38,8 @@ func unmatchedByName(environ []string) map[string]config.UnmatchedEnvName {
 func TestFindUnmatchedSettingsEnv_FlagsWithHint(t *testing.T) {
 	cases := map[string]string{
 		// Former schema names and misspellings.
-		"SCION_SERVER_HUB_ADMINEMAIL": "SCION_SERVER_HUB_ADMINEMAILS",
+		"SCION_SERVER_HUB_ADMINEMAIL": "SCION_SEED_SERVER_HUB_ADMINEMAILS",
 		"SCION_SERVER_HUB_ID":         "SCION_SERVER_HUB_HUBID",
-		// The derived spellings of server.hub.public_url are inert
-		// (ptone/scion#3905).
-		"SCION_SERVER_HUB_PUBLICURL": "SCION_SERVER_HUB_ENDPOINT",
 	}
 	var environ []string
 	for name := range cases {
@@ -167,7 +164,7 @@ func TestWarnUnmatchedSettingsEnv_LogsNamesNotValues(t *testing.T) {
 	if strings.Count(out, "level=WARN") != 1 {
 		t.Errorf("want exactly one warning, got:\n%s", out)
 	}
-	if !strings.Contains(out, "SCION_SERVER_HUB_ADMINEMAIL ") || !strings.Contains(out, "did_you_mean=SCION_SERVER_HUB_ADMINEMAILS") {
+	if !strings.Contains(out, "SCION_SERVER_HUB_ADMINEMAIL ") || !strings.Contains(out, "did_you_mean=SCION_SEED_SERVER_HUB_ADMINEMAILS") {
 		t.Errorf("warning lacks name or hint:\n%s", out)
 	}
 	if strings.Contains(out, "secret") {
@@ -233,7 +230,7 @@ func TestFindUnmatchedSettingsEnv_CORSHintsBind(t *testing.T) {
 func TestSeedImageRegistry_ReachesBootstrap(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("SCION_SEED_IMAGEREGISTRY", "registry.example.com/scion")
-	if got := config.LoadBootstrapKoanf().String("image_registry"); got != "registry.example.com/scion" {
+	if got := config.LoadServerSeedBootstrapKoanf("", nil).String("image_registry"); got != "registry.example.com/scion" {
 		t.Errorf("bootstrap image_registry = %q, want registry.example.com/scion", got)
 	}
 	if !IsLayer1Key("image_registry") {

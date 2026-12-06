@@ -20,12 +20,12 @@ import (
 	"testing"
 )
 
-// Design §5.E: the documented env var uses the collapsed segment form that
-// the existing mappers already understand.
+// server.auth.default_user_role is Layer-1: SCION_SERVER_* is dropped from
+// LoadEnvKoanf, while SCION_SEED_* reaches LoadSeedEnvKoanf.
 func TestLoadEnvKoanf_DefaultUserRole(t *testing.T) {
 	t.Setenv("SCION_SERVER_AUTH_DEFAULTUSERROLE", "viewer")
-	if got := LoadEnvKoanf().String("server.auth.default_user_role"); got != "viewer" {
-		t.Errorf("LoadEnvKoanf server.auth.default_user_role = %q, want viewer", got)
+	if got := LoadEnvKoanf().String("server.auth.default_user_role"); got != "" {
+		t.Errorf("LoadEnvKoanf server.auth.default_user_role = %q, want empty (Layer-1 dropped)", got)
 	}
 }
 
@@ -95,8 +95,15 @@ func TestSchema_DefaultUserRoleEnvVarMapsToOwnKey(t *testing.T) {
 	if !strings.HasPrefix(envVar, "SCION_SERVER_") {
 		t.Fatalf("x-env-var %q lacks SCION_SERVER_ prefix", envVar)
 	}
-	if got := serverEnvToOpsettingsKey(strings.TrimPrefix(envVar, "SCION_SERVER_")); got != "server.auth.default_user_role" {
-		t.Errorf("serverEnvToOpsettingsKey(%q) = %q, want server.auth.default_user_role", envVar, got)
+	path, _, ok := KeyForServerEnv(envVar)
+	if !ok || path != "server.auth.default_user_role" {
+		t.Errorf("KeyForServerEnv(%q) = %q, %v; want server.auth.default_user_role, true", envVar, path, ok)
+	}
+	if got := seedEnvToOpsettingsKey("SERVER_" + strings.TrimPrefix(envVar, "SCION_SERVER_")); got != "server.auth.default_user_role" {
+		t.Errorf("seedEnvToOpsettingsKey = %q, want server.auth.default_user_role", got)
+	}
+	if got := serverEnvToOpsettingsKey(strings.TrimPrefix(envVar, "SCION_SERVER_")); got != "" {
+		t.Errorf("serverEnvToOpsettingsKey(%q) = %q, want empty (Layer-1 dropped)", envVar, got)
 	}
 }
 

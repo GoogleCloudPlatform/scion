@@ -30,13 +30,12 @@ type Section struct {
 	Name       string
 	Schema     *jsonschema.Schema
 	KoanfPaths []string
-	// DBOnlyKeys are dotted key paths owned by this section in database-backed
-	// operational settings only (no settings.yaml or env-var representation).
-	// They are indexed for OwningSection/IsLayer1Key/ClassifyKeys so PUT
-	// /api/v1/admin/server-config accepts them as Layer-1 keys, without adding
-	// them to KoanfPaths (seeding, settings-v1.schema.json, or env contract).
-	DBOnlyKeys []string
-	New        func() any
+	// SeedExcludedKeys are dotted key paths owned by this section in
+	// database-backed operational settings only (excluded from
+	// ExtractSectionFromKoanf seeding and settings-v1.schema.json, while
+	// PUT /api/v1/admin/server-config still accepts them as Layer-1 keys).
+	SeedExcludedKeys []string
+	New              func() any
 
 	// RestartRequired lists the koanf paths of this section whose saved
 	// value takes effect only after a hub restart. Every other key is
@@ -149,9 +148,9 @@ var sectionIndex map[string]*Section
 // keyIndex maps koanf path → section name for ownership lookup.
 var keyIndex map[string]string
 
-// dbOnlyKeyIndex tracks keys registered in Section.DBOnlyKeys (no settings.yaml
-// or environment variable representation).
-var dbOnlyKeyIndex map[string]bool
+// seedExcludedKeyIndex tracks keys registered in Section.SeedExcludedKeys
+// (excluded from startup seeding and settings-v1.schema.json).
+var seedExcludedKeyIndex map[string]bool
 
 func init() {
 	Registry = []Section{
@@ -204,7 +203,7 @@ func init() {
 				"telemetry.retention.meter_health_days", "telemetry.retention.sweep_interval", "telemetry.retention.batch_size",
 				"telemetry.resource",
 			},
-			DBOnlyKeys: []string{
+			SeedExcludedKeys: []string{
 				"telemetry.enforced",
 				"telemetry.trajectory", "telemetry.trajectory.allow_project_opt_out",
 				"telemetry.analytics_export", "telemetry.analytics_export.tick_interval",
@@ -475,30 +474,59 @@ func init() {
 	}
 
 	ensureIndexes()
+	config.RegisterLayer1Classifier(IsLayer1Key)
+	var seedExcluded []string
+	for k := range seedExcludedKeyIndex {
+		seedExcluded = append(seedExcluded, k)
+	}
+	config.RegisterLayer1SeedExcludedKeys(seedExcluded)
 	compileSchemas()
 }
 
 func ensureIndexes() {
 	sectionIndex = make(map[string]*Section, len(Registry))
 	keyIndex = make(map[string]string)
-	dbOnlyKeyIndex = make(map[string]bool)
+	seedExcludedKeyIndex = make(map[string]bool)
 	for i := range Registry {
 		s := &Registry[i]
 		sectionIndex[s.Name] = s
 		for _, kp := range s.KoanfPaths {
 			keyIndex[kp] = s.Name
 		}
-		for _, kp := range s.DBOnlyKeys {
+		for _, kp := range s.SeedExcludedKeys {
 			keyIndex[kp] = s.Name
-			dbOnlyKeyIndex[kp] = true
+			seedExcludedKeyIndex[kp] = true
 		}
 	}
 }
 
-// IsDBOnlyKey reports whether key is registered as a DB-only key (no
-// settings.yaml or environment variable representation).
-func IsDBOnlyKey(key string) bool {
-	return dbOnlyKeyIndex[key]
+// IsSeedableKey reports whether path is a Layer-1 key that can be seeded via
+// SCION_SEED_* or settings.yaml. Returns false for Layer-0/unclassified keys,
+// sections with KoanfPaths == nil (DB-only sections), and keys matching or
+// nested under Section.SeedExcludedKeys.
+func IsSeedableKey(path string) bool {
+	secName := OwningSection(path)
+	if secName == "" {
+		return false
+	}
+	sec := SectionByName(secName)
+	if sec == nil || len(sec.KoanfPaths) == 0 {
+		return false
+	}
+	if seedExcludedKeyIndex[path] {
+		return false
+	}
+	for prefix := path; prefix != ""; {
+		idx := strings.LastIndex(prefix, ".")
+		if idx < 0 {
+			break
+		}
+		prefix = prefix[:idx]
+		if seedExcludedKeyIndex[prefix] {
+			return false
+		}
+	}
+	return true
 }
 
 // SectionByName returns the Section with the given name, or nil if not found.

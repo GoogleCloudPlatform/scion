@@ -159,7 +159,7 @@ func TestSyncHubSettings_UnseededInstance_SeedsAgentDefaultsFromEmbeds(t *testin
 	// The real bootstrap koanf, exactly as cmd/server_foreground.go builds it
 	// at boot — no settings.yaml exists in the isolated HOME above, so this
 	// is the un-seeded-instance case.
-	k := config.LoadBootstrapKoanf()
+	k := config.LoadServerSeedBootstrapKoanf("", nil)
 
 	if err := syncHubSettings(context.Background(), fs, k); err != nil {
 		t.Fatalf("unexpected error: %v", err)

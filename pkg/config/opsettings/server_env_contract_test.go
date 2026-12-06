@@ -558,18 +558,6 @@ const (
 // holds the key in a koanf:"-" field, list the field in
 // globalConfigOutsideKoanf (the pair is then checked through that field).
 var envContractNoField = map[string]string{
-	"globalconfig auto_expose_ports.enabled":                    noFieldGlobalConfigNotModeled,
-	"globalconfig default_agent_role":                           noFieldGlobalConfigNotModeled,
-	"globalconfig default_installation_agent_role":              noFieldGlobalConfigNotModeled,
-	"globalconfig default_max_agent_role":                       noFieldGlobalConfigNotModeled,
-	"globalconfig default_max_duration":                         noFieldGlobalConfigNotModeled,
-	"globalconfig default_max_model_calls":                      noFieldGlobalConfigNotModeled,
-	"globalconfig default_max_turns":                            noFieldGlobalConfigNotModeled,
-	"globalconfig default_model":                                noFieldGlobalConfigNotModeled,
-	"globalconfig default_runtime_broker":                       noFieldGlobalConfigNotModeled,
-	"globalconfig default_template":                             noFieldGlobalConfigNotModeled,
-	"globalconfig default_thinking_level":                       noFieldGlobalConfigNotModeled,
-	"globalconfig image_registry":                               noFieldGlobalConfigNotModeled,
 	"globalconfig server.broker.auto_provide":                   noFieldGlobalConfigNotModeled,
 	"globalconfig server.broker.broker_nickname":                noFieldGlobalConfigNotModeled,
 	"globalconfig server.broker.broker_token":                   noFieldGlobalConfigNotModeled,
@@ -593,17 +581,17 @@ var envContractNoField = map[string]string{
 	"globalconfig server.shared_dir_storage.nfs.uid":            noFieldGlobalConfigNotModeled,
 }
 
-// consumerInScope reports whether consumer reads key at all. The versioned
-// consumer's SCION_SERVER_* branch maps only under server, and seed values
-// only seed Layer-1 keys.
+// consumerInScope reports whether consumer reads key at all. Under the strict
+// two-layer contract, SCION_SERVER_* consumers (opsettings, globalconfig,
+// versioned) read Layer-0 keys only, and SCION_SEED_* seeds Layer-1 keys only.
 func consumerInScope(consumer string, key envContractKey) bool {
 	switch consumer {
 	case consumerOpsettings, consumerGlobalConfig:
-		return true
+		return !key.Layer1
 	case consumerSeed:
 		return key.Layer1
 	case consumerVersioned:
-		return strings.HasPrefix(key.Path, "server.")
+		return !key.Layer1 && strings.HasPrefix(key.Path, "server.")
 	}
 	return false
 }

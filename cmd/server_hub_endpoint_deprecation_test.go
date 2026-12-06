@@ -189,9 +189,11 @@ func TestWarnDeprecatedServerHubEndpoint_Sources(t *testing.T) {
 			mode:     hubOnlyMode, want: false,
 		},
 		{
+			// SCION_SERVER_HUB_ENDPOINT is Layer-1 and ignored by LoadGlobalConfig on hub processes,
+			// so the legacy SCION_HUB_ENDPOINT fallback is still hit.
 			name: "SCION_SERVER_HUB_ENDPOINT",
 			env:  map[string]string{"SCION_HUB_ENDPOINT": "https://hub.example.com", "SCION_SERVER_HUB_ENDPOINT": "https://hub.example.com"},
-			mode: hubOnlyMode, want: false,
+			mode: hubOnlyMode, want: true,
 		},
 		{
 			name: "server.broker.hub_endpoint and server.hub.public_url in settings, broker-only",

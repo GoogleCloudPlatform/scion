@@ -625,7 +625,7 @@ func sectionKeyKoanfPath(section, key string) string {
 			return p
 		}
 	}
-	for _, p := range sec.DBOnlyKeys {
+	for _, p := range sec.SeedExcludedKeys {
 		if p == key || p == section+"."+key {
 			return p
 		}

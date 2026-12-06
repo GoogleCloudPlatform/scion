@@ -900,7 +900,7 @@ di_main() {
     --sandbox-launcher
     --region "$DI_REGION"
     --project "$DI_PROJECT"
-    --set-env-vars "SCION_SERVER_MODE=hosted,SCION_SERVER_AUTH_MODE=proxy,SCION_SERVER_AUTH_PROXY_PROVIDER=iap,SCION_SERVER_AUTH_PROXY_IAP_AUDIENCE=${iap_audience},SCION_SERVER_HUB_ADMINEMAILS=${admin_email},SCION_IMAGE_REGISTRY=${image_registry}"
+    --set-env-vars "SCION_SERVER_MODE=hosted,SCION_SERVER_AUTH_MODE=proxy,SCION_SERVER_AUTH_PROXY_PROVIDER=iap,SCION_SERVER_AUTH_PROXY_IAP_AUDIENCE=${iap_audience},SCION_SEED_SERVER_HUB_ADMINEMAILS=${admin_email},SCION_IMAGE_REGISTRY=${image_registry}"
   )
 
   if [[ -n "$DI_SERVICE_ACCOUNT" ]]; then

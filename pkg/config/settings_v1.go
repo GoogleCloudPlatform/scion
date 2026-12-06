@@ -5012,16 +5012,21 @@ var conduitV1EnvListKeys = []string{
 	"server.hub.conduit.deny_ports",
 }
 
-// serverEnvToVersionedKey maps a SCION_SERVER_* name to its VersionedSettings
-// key through the env mapping table: a canonical name or an alias of a
-// server setting lands on the setting's path. A name the table does not
-// hold resolves against V1ServerConfig by koanf tag (serverEnvResidue),
-// else to server. plus its lower-case segments joined with ".".
+// serverEnvToVersionedKey maps a Layer-0 SCION_SERVER_* name to its
+// VersionedSettings key through the env mapping table: a canonical name or an
+// alias of a Layer-0 server setting lands on the setting's path. Layer-1
+// operational settings are skipped (SCION_SERVER_* cannot set Layer-1 keys).
+// A name the table does not hold resolves against V1ServerConfig by koanf tag
+// (serverEnvResidue), else to server. plus its lower-case segments joined with
+// ".", and is likewise dropped if it resolves to a Layer-1 path.
 func serverEnvToVersionedKey(name string) string {
 	if isServerEnvInert(name) {
 		return ""
 	}
 	if e, _, ok := lookupServerEnv(name); ok && strings.HasPrefix(e.Path, "server.") {
+		if isLayer1KeyForServerEnv(e.Path) {
+			return ""
+		}
 		if e, ok := resolveServerEnv(name, false); ok {
 			return e.Path
 		}
@@ -5031,7 +5036,11 @@ func serverEnvToVersionedKey(name string) string {
 		return "" // read directly with os.Getenv
 	}
 	rest := strings.ToLower(name[len(serverEnvPrefix):])
-	return settingsEnvResidue(strings.Split(rest, "_"), true, false)
+	path := settingsEnvResidue(strings.Split(rest, "_"), true, false)
+	if isLayer1KeyForServerEnv(path) {
+		return ""
+	}
+	return path
 }
 
 // knownTelemetryCompoundFields lists multi-word snake_case field names used in telemetry config.
