@@ -301,28 +301,36 @@ func PlanUpgrade(
 	// 1e. Pre-start hook
 	diffPreStartHook(plan, oldBundle, oldFilesByPath, newPlan, facts.ExistingPreStartHooks)
 
-	// ── 2. Check removed defaultTemplate / defaultHarnessConfig ──────────
-	if curDefaultTmpl := facts.CurrentSettings["defaultTemplate"]; curDefaultTmpl != "" {
-		if removedTemplateSlugs[curDefaultTmpl] {
+	// ── 2. Three-way portable settings merge ─────────────────────────────
+	plan.Settings = mergePortableSettings(oldBundle, newBundle, newPlan, facts.CurrentSettings, facts.HubMaxRole, &plan.Warnings)
+
+	// ── 3. Check removed defaultTemplate / defaultHarnessConfig post-merge ─
+	effectiveSetting := func(apiKey string) string {
+		for _, sm := range plan.Settings {
+			if sm.Key == apiKey {
+				return sm.Effective
+			}
+		}
+		return facts.CurrentSettings[apiKey]
+	}
+	if effDefaultTmpl := effectiveSetting("defaultTemplate"); effDefaultTmpl != "" {
+		if removedTemplateSlugs[effDefaultTmpl] {
 			plan.Violations = append(plan.Violations, PlanViolation{
 				ItemID:  "setting/defaultTemplate",
 				Code:    "removed_default_template",
-				Message: fmt.Sprintf("project setting defaultTemplate references app template %q which is removed by this upgrade", curDefaultTmpl),
+				Message: fmt.Sprintf("project setting defaultTemplate references app template %q which is removed by this upgrade", effDefaultTmpl),
 			})
 		}
 	}
-	if curDefaultHC := facts.CurrentSettings["defaultHarnessConfig"]; curDefaultHC != "" {
-		if removedHCSlugs[curDefaultHC] {
+	if effDefaultHC := effectiveSetting("defaultHarnessConfig"); effDefaultHC != "" {
+		if removedHCSlugs[effDefaultHC] {
 			plan.Violations = append(plan.Violations, PlanViolation{
 				ItemID:  "setting/defaultHarnessConfig",
 				Code:    "removed_default_harness_config",
-				Message: fmt.Sprintf("project setting defaultHarnessConfig references app harness config %q which is removed by this upgrade", curDefaultHC),
+				Message: fmt.Sprintf("project setting defaultHarnessConfig references app harness config %q which is removed by this upgrade", effDefaultHC),
 			})
 		}
 	}
-
-	// ── 3. Three-way portable settings merge ─────────────────────────────
-	plan.Settings = mergePortableSettings(oldBundle, newBundle, newPlan, facts.CurrentSettings, facts.HubMaxRole, &plan.Warnings)
 
 	// ── 4. Three-way non-sensitive env var merge ─────────────────────────
 	plan.EnvValues = mergeEnvVars(oldBundle, newBundle, facts.CurrentEnvVars)
@@ -942,6 +950,40 @@ func computeExecutableChanges(
 				Op:        ItemOpUpdate,
 				Summary:   fmt.Sprintf("%s changed (%s -> %s)", p, shortSHA(oFE.SHA256), shortSHA(nFE.SHA256)),
 				HasBinary: binarySet[p],
+			})
+		}
+	}
+
+	// 4. New or changed binaries outside bin/ and scripts/ (design §4.4.1).
+	oldAll := fileMapByPath(oldIdx.All)
+	newAll := fileMapByPath(newIdx.All)
+	sortedBinaries := append([]string(nil), newBinaryPaths...)
+	sort.Strings(sortedBinaries)
+	for _, bp := range sortedBinaries {
+		if strings.HasPrefix(bp, "bin/") || strings.HasPrefix(bp, "scripts/") {
+			continue
+		}
+		oFE, inOld := oldAll[bp]
+		nFE, inNew := newAll[bp]
+		if !inNew {
+			continue
+		}
+		switch {
+		case !inOld:
+			changes = append(changes, ExecChange{
+				Kind:      "binary",
+				Target:    bp,
+				Op:        ItemOpAdd,
+				Summary:   fmt.Sprintf("new binary %s added (%s)", bp, shortSHA(nFE.SHA256)),
+				HasBinary: true,
+			})
+		case oFE.SHA256 != nFE.SHA256 || oFE.Mode != nFE.Mode:
+			changes = append(changes, ExecChange{
+				Kind:      "binary",
+				Target:    bp,
+				Op:        ItemOpUpdate,
+				Summary:   fmt.Sprintf("binary %s changed (%s -> %s)", bp, shortSHA(oFE.SHA256), shortSHA(nFE.SHA256)),
+				HasBinary: true,
 			})
 		}
 	}

@@ -265,3 +265,138 @@ preStartHook:
 		t.Errorf("expected Shadowed=[git], got %+v", plan.Shadowed)
 	}
 }
+
+func TestPlanUpgrade_RemovedDefaultTemplateAndHarnessConfigPostMerge_Rev2(t *testing.T) {
+	oldBundle, oldIdx := buildSourceAppFixture(t, map[string]string{
+		"scion-project.yaml": `apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: replace-defaults-app
+  version: 0.1.0
+application:
+  mountName: replace-defaults-app
+templates:
+  - slug: worker-v1
+    path: templates/worker-v1
+harnessConfigs:
+  - slug: hc-v1
+    path: harness-configs/hc-v1
+settings:
+  defaultTemplate: worker-v1
+  defaultHarnessConfig: hc-v1
+`,
+		"templates/worker-v1/scion-agent.yaml": "default_harness_config: hc-v1\n",
+		"harness-configs/hc-v1/config.yaml":    "harness: claude\n",
+	}, nil)
+
+	newBundle, newIdx := buildSourceAppFixture(t, map[string]string{
+		"scion-project.yaml": `apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: replace-defaults-app
+  version: 0.2.0
+application:
+  mountName: replace-defaults-app
+templates:
+  - slug: worker-v2
+    path: templates/worker-v2
+harnessConfigs:
+  - slug: hc-v2
+    path: harness-configs/hc-v2
+settings:
+  defaultTemplate: worker-v2
+  defaultHarnessConfig: hc-v2
+`,
+		"templates/worker-v2/scion-agent.yaml": "default_harness_config: hc-v2\n",
+		"harness-configs/hc-v2/config.yaml":    "harness: claude\n",
+		"files/helper.bin":                     "\x7fELFfake-binary",
+	}, nil)
+
+	// (a) No user override: defaultTemplate and defaultHarnessConfig follow worker-v2 / hc-v2 -> NO violation!
+	t.Run("CleanReplacementNoViolation", func(t *testing.T) {
+		facts := UpgradeFacts{
+			CurrentSettings: map[string]string{
+				"defaultTemplate":      "worker-v1",
+				"defaultHarnessConfig": "hc-v1",
+			},
+			ExistingTemplates:      []ExistingRow{{Slug: "worker-v1", ManagedBy: "app"}},
+			ExistingHarnessConfigs: []ExistingRow{{Slug: "hc-v1", ManagedBy: "app"}},
+			NewBinaryPaths:         []string{"files/helper.bin"},
+		}
+		plan, err := PlanUpgrade(oldBundle, oldIdx, newBundle, newIdx, facts)
+		if err != nil {
+			t.Fatalf("PlanUpgrade: %v", err)
+		}
+		for _, v := range plan.Violations {
+			if v.Code == "removed_default_template" || v.Code == "removed_default_harness_config" {
+				t.Errorf("unexpected removed-default violation on clean replacement: %+v", v)
+			}
+		}
+		byKey := make(map[string]SettingMerge)
+		for _, sm := range plan.Settings {
+			byKey[sm.Key] = sm
+		}
+		if got := byKey["defaultTemplate"]; got.Outcome != MergeOutcomeFollow || got.Effective != "worker-v2" {
+			t.Errorf("defaultTemplate = %+v, want follow / worker-v2", got)
+		}
+		if got := byKey["defaultHarnessConfig"]; got.Outcome != MergeOutcomeFollow || got.Effective != "hc-v2" {
+			t.Errorf("defaultHarnessConfig = %+v, want follow / hc-v2", got)
+		}
+		// Optional #1: binary outside bin/ and scripts/ generates an ExecChange with HasBinary=true.
+		sawExtraBin := false
+		for _, ec := range plan.ExecutableChanges {
+			if ec.Kind == "binary" && ec.Target == "files/helper.bin" && ec.HasBinary {
+				sawExtraBin = true
+			}
+		}
+		if !sawExtraBin {
+			t.Errorf("expected ExecChange for files/helper.bin, got %+v", plan.ExecutableChanges)
+		}
+	})
+
+	// (b) User overrode defaultTemplate to a removed app template -> removed_default_template MUST still fire!
+	t.Run("UserOverrideToRemovedTemplateStillBlocked", func(t *testing.T) {
+		oldBundleWithTwo, oldIdxWithTwo := buildSourceAppFixture(t, map[string]string{
+			"scion-project.yaml": `apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: replace-defaults-app
+  version: 0.1.0
+application:
+  mountName: replace-defaults-app
+templates:
+  - slug: worker-v1
+    path: templates/worker-v1
+  - slug: worker-alt
+    path: templates/worker-alt
+settings:
+  defaultTemplate: worker-alt
+`,
+			"templates/worker-v1/scion-agent.yaml":  "default_harness_config: claude\n",
+			"templates/worker-alt/scion-agent.yaml": "default_harness_config: claude\n",
+		}, nil)
+
+		facts := UpgradeFacts{
+			CurrentSettings: map[string]string{
+				"defaultTemplate": "worker-v1", // user overrode away from worker-alt to worker-v1
+			},
+			ExistingTemplates: []ExistingRow{
+				{Slug: "worker-v1", ManagedBy: "app"},
+				{Slug: "worker-alt", ManagedBy: "app"},
+			},
+		}
+		plan, err := PlanUpgrade(oldBundleWithTwo, oldIdxWithTwo, newBundle, newIdx, facts)
+		if err != nil {
+			t.Fatalf("PlanUpgrade: %v", err)
+		}
+		sawViolation := false
+		for _, v := range plan.Violations {
+			if v.Code == "removed_default_template" {
+				sawViolation = true
+			}
+		}
+		if !sawViolation {
+			t.Errorf("expected removed_default_template violation when user override points at removed template, got %+v", plan.Violations)
+		}
+	})
+}

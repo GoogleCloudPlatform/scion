@@ -498,6 +498,9 @@ templates:
 		if bRepaired.Digest != v1Digest || bRepaired.ApplyState != store.AppApplyStateOK {
 			t.Fatalf("after rollback repair: digest=%s state=%s, want %s / ok", bRepaired.Digest, bRepaired.ApplyState, v1Digest)
 		}
+		if len(bRepaired.History) != 0 {
+			t.Fatalf("after rollback self-repair: expected empty history (no duplicate self-entry), got %+v", bRepaired.History)
+		}
 	})
 }
 
@@ -1288,4 +1291,118 @@ application:
 	if okRec.Code != http.StatusOK {
 		t.Fatalf("detach with matching expectedRevision = %d (%s), want 200", okRec.Code, okRec.Body.String())
 	}
+}
+
+func TestProjectApp_MultiHopSlashBranchSourceURLSync_Rev2(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	srv, st := testServer(t)
+	ctx := context.Background()
+	stor, err := storage.NewLocal(storage.Config{LocalPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	srv.SetStorage(stor)
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.ProjectTemplateBundles: true,
+		experiments.ProjectApplications:    true,
+	})
+
+	makeFiles := func(version string) map[string][]byte {
+		return map[string][]byte{
+			"scion-project.yaml": []byte("apiVersion: scion.dev/v1alpha2\nkind: ProjectTemplateBundle\nmetadata:\n  name: demo-app\n  version: " + version + "\napplication:\n  mountName: demo-app\n"),
+		}
+	}
+
+	const (
+		commitV1 = "1111111111111111111111111111111111111111"
+		commitV2 = "2222222222222222222222222222222222222222"
+		commitV3 = "3333333333333333333333333333333333333333"
+		srcV1    = "https://github.com/acme/apps/tree/release/v1/demo-app"
+	)
+	fakeGH := &fakeRemoteBundleGitHub{
+		refs: map[string]string{
+			"refs/heads/release/v1": commitV1,
+			"refs/tags/v0.2.0":      commitV2,
+			"refs/tags/v0.3.0":      commitV3,
+		},
+		filesByPath: map[string]map[string][]byte{
+			"demo-app": makeFiles("0.1.0"),
+		},
+	}
+	srv.templateGitHubClient = fakeGH.client(t)
+
+	// 1. Install directly from slash-containing branch URL: .../tree/release/v1/demo-app.
+	dryInst := doRequest(t, srv, http.MethodPost, "/api/v1/projects/import", projecttransfer.ImportRequest{
+		DryRun: true, SourceURL: srcV1,
+		Application: &projecttransfer.ApplicationImportOptions{Bind: true},
+	})
+	if dryInst.Code != http.StatusOK {
+		t.Fatalf("dryRun install = %d (%s)", dryInst.Code, dryInst.Body.String())
+	}
+	var dp projecttransfer.ImportPlan
+	_ = json.Unmarshal(dryInst.Body.Bytes(), &dp)
+	instRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/import", projecttransfer.ImportRequest{
+		SourceURL: srcV1, ExpectedDigest: dp.SnapshotDigest, ExpectedSourceCommit: dp.SourceCommit,
+		AcknowledgeExecutableContent: true,
+		Application:                  &projecttransfer.ApplicationImportOptions{Bind: true},
+	})
+	if instRec.Code != http.StatusCreated {
+		t.Fatalf("install = %d (%s)", instRec.Code, instRec.Body.String())
+	}
+	var ir ProjectImportResponse
+	_ = json.Unmarshal(instRec.Body.Bytes(), &ir)
+	projectID := ir.Project.ID
+	v1Digest := ir.SnapshotDigest
+
+	b1, _ := st.GetProjectAppBinding(ctx, projectID)
+	if b1.Ref != "release/v1" || b1.SourceURL != srcV1 {
+		t.Fatalf("installed binding Ref=%q SourceURL=%q, want release/v1 / %s", b1.Ref, b1.SourceURL, srcV1)
+	}
+
+	upgradeTo := func(ref, version, wantURL string) *store.ProjectAppBinding {
+		t.Helper()
+		fakeGH.filesByPath["demo-app"] = makeFiles(version)
+		dry := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/upgrade", ProjectAppUpgradeRequest{
+			Ref: ref, DryRun: true,
+		})
+		if dry.Code != http.StatusOK {
+			t.Fatalf("dryRun upgrade to %s = %d (%s)", ref, dry.Code, dry.Body.String())
+		}
+		var dr ProjectAppUpgradeResponse
+		_ = json.Unmarshal(dry.Body.Bytes(), &dr)
+		cur, _ := st.GetProjectAppBinding(ctx, projectID)
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/upgrade", ProjectAppUpgradeRequest{
+			Ref: ref, ExpectedRevision: cur.Revision, ExpectedDigest: dr.SnapshotDigest,
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("apply upgrade to %s = %d (%s)", ref, rec.Code, rec.Body.String())
+		}
+		b, _ := st.GetProjectAppBinding(ctx, projectID)
+		if b.Ref != ref || b.SourceURL != wantURL {
+			t.Fatalf("after upgrade to %s: Ref=%q SourceURL=%q, want %q / %q", ref, b.Ref, b.SourceURL, ref, wantURL)
+		}
+		return b
+	}
+
+	// 2. Upgrade #1: release/v1 -> v0.2.0.
+	upgradeTo("v0.2.0", "0.2.0", "https://github.com/acme/apps/tree/v0.2.0/demo-app")
+
+	// 3. Upgrade #2: v0.2.0 -> v0.3.0 (would have corrupted subpath to v1/demo-app without SourceURL sync!).
+	b3 := upgradeTo("v0.3.0", "0.3.0", "https://github.com/acme/apps/tree/v0.3.0/demo-app")
+
+	// 4. Roll back to release/v1 (v1Digest) and verify SourceURL is rewritten back to .../tree/release/v1/demo-app.
+	rbRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+projectID+"/app/rollback", ProjectAppRollbackRequest{
+		ToDigest:         v1Digest,
+		ExpectedRevision: b3.Revision,
+	})
+	if rbRec.Code != http.StatusOK {
+		t.Fatalf("rollback to release/v1 = %d (%s)", rbRec.Code, rbRec.Body.String())
+	}
+	bRB, _ := st.GetProjectAppBinding(ctx, projectID)
+	if bRB.Ref != "release/v1" || bRB.SourceURL != srcV1 {
+		t.Fatalf("after rollback to release/v1: Ref=%q SourceURL=%q, want release/v1 / %s", bRB.Ref, bRB.SourceURL, srcV1)
+	}
+
+	// 5. Upgrade again after rollback (release/v1 -> v0.3.0) and verify subpath demo-app still resolves cleanly!
+	upgradeTo("v0.3.0", "0.3.0", "https://github.com/acme/apps/tree/v0.3.0/demo-app")
 }

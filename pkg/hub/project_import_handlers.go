@@ -224,7 +224,10 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		fetchedDir = fetched.Path
 		sourceCommit = fetched.Commit
 		sanitizedURL = util.StripGitURLCredentials(sourceURL)
-		sourceRef = appbinding.ExtractSourceRef(sanitizedURL)
+		sourceRef = fetched.Ref
+		if sourceRef == "" {
+			sourceRef = appbinding.ExtractSourceRef(sanitizedURL)
+		}
 		bundleSource = sanitizeBundleSourceProvenance(sourceURL, sourceCommit)
 
 		if isAppBind {

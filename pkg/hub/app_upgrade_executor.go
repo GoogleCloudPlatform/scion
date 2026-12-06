@@ -319,6 +319,7 @@ func (s *Server) handleProjectAppUpgrade(w http.ResponseWriter, r *http.Request,
 	}
 
 	nextBinding := *binding
+	nextBinding.SourceURL = sanitizedURL
 	nextBinding.Ref = targetRef
 	nextBinding.Commit = fetched.Commit
 	nextBinding.Digest = newSnap.Digest
@@ -447,6 +448,11 @@ func (s *Server) handleProjectAppRollback(w http.ResponseWriter, r *http.Request
 
 	nextBinding := *binding
 	nextBinding.Ref = targetHist.Ref
+	if binding.SourceURL != "" && targetHist.Ref != "" {
+		if rewrittenURL, err := withSourceURLRef(binding.SourceURL, binding.Ref, targetHist.Ref); err == nil {
+			nextBinding.SourceURL = util.StripGitURLCredentials(rewrittenURL)
+		}
+	}
 	nextBinding.Commit = targetHist.Commit
 	nextBinding.Digest = targetHist.Digest
 	nextBinding.Name = targetBundle.Manifest.Metadata.Name
@@ -781,16 +787,22 @@ func (s *Server) executeAppUpgrade(
 	}
 
 	// Build updated history (newest first, capped at maxBindingHistoryEntries).
+	// Skip appending when repairing the same digest (self-repair rollback) to
+	// avoid duplicating the current digest in history.
 	nextBinding.ApplyState = store.AppApplyStateOK
 	nextBinding.UpdatedBy = callerID
-	nextBinding.History = appendBindingHistory(oldBinding.History, store.AppBindingHistoryEntry{
-		Digest:  oldBinding.Digest,
-		Commit:  oldBinding.Commit,
-		Ref:     oldBinding.Ref,
-		Version: oldBinding.Version,
-		At:      time.Now().UTC().Truncate(time.Microsecond),
-		By:      callerID,
-	})
+	if oldBinding.Digest != nextBinding.Digest {
+		nextBinding.History = appendBindingHistory(oldBinding.History, store.AppBindingHistoryEntry{
+			Digest:  oldBinding.Digest,
+			Commit:  oldBinding.Commit,
+			Ref:     oldBinding.Ref,
+			Version: oldBinding.Version,
+			At:      time.Now().UTC().Truncate(time.Microsecond),
+			By:      callerID,
+		})
+	} else {
+		nextBinding.History = oldBinding.History
+	}
 
 	finalBinding, commitErr := s.store.UpdateProjectAppBindingCAS(context.WithoutCancel(ctx), nextBinding, currentRev)
 	if commitErr != nil {
