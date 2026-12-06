@@ -3572,6 +3572,50 @@ describe('tmux copy-mode jump-to-live affordance (ptone/scion#9407)', () => {
     expect(term.focus).toHaveBeenCalledTimes(1);
   });
 
+  it('rapid double-click on Jump to live before re-render sends q only once', async () => {
+    await mountConnected();
+    const term = terminal.instances[0];
+    const socket = FakeSocket.instances[0];
+
+    setCopyModeBadge(term, '[12/40]');
+    await page.updateComplete;
+    const btn = jumpButton();
+    expect(btn).not.toBeNull();
+
+    socket.send.mockClear();
+    btn!.click();
+    btn!.click();
+    await page.updateComplete;
+
+    const sentPayloads = socket.send.mock.calls.map(
+      ([raw]) => JSON.parse(raw as string) as { type: string; data?: string }
+    );
+    expect(sentPayloads).toEqual([{ type: 'data', data: btoa('q') }]);
+    expect(jumpButton()).toBeNull();
+  });
+
+  it('clicking Jump to live after copy-mode has already exited in the buffer sends nothing', async () => {
+    await mountConnected();
+    const term = terminal.instances[0];
+    const socket = FakeSocket.instances[0];
+
+    setCopyModeBadge(term, '[12/40]');
+    await page.updateComplete;
+    const btn = jumpButton();
+    expect(btn).not.toBeNull();
+
+    // Underlying buffer exited copy-mode before Lit unmounted the button.
+    term.setRow0('user@host:~$ ', { bufferType: 'alternate' });
+    socket.send.mockClear();
+    term.focus.mockClear();
+    btn!.click();
+    await page.updateComplete;
+
+    expect(socket.send).not.toHaveBeenCalled();
+    expect(term.focus).not.toHaveBeenCalled();
+    expect(jumpButton()).toBeNull();
+  });
+
   it('hides automatically when tmux exits copy-mode (e.g. q/Esc or message delivery)', async () => {
     await mountConnected();
     const term = terminal.instances[0];
@@ -3601,5 +3645,100 @@ describe('tmux copy-mode jump-to-live affordance (ptone/scion#9407)', () => {
     await page.updateComplete;
 
     expect(jumpButton()).toBeNull();
+  });
+
+  it('clears stale copy-mode state across reconnect/reset and re-detects after redraw', async () => {
+    await mountConnected();
+    const term = terminal.instances[0];
+    const firstSocket = FakeSocket.instances[0];
+
+    setCopyModeBadge(term, '[4/20]');
+    await page.updateComplete;
+    expect(jumpButton()).not.toBeNull();
+
+    firstSocket.readyState = 3;
+    firstSocket.onclose?.({ code: 1006 });
+    await page.updateComplete;
+    expect(jumpButton()).toBeNull();
+
+    const beforeCount = FakeSocket.instances.length;
+    void page.session!.connect();
+    await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(beforeCount + 1));
+    const reconnected = FakeSocket.instances.at(-1)!;
+    reconnected.open();
+    reconnected.data();
+    await page.updateComplete;
+
+    expect(term.reset).toHaveBeenCalled();
+    expect(jumpButton()).toBeNull();
+
+    // Tmux redraws the copy-mode badge on the reconnected session.
+    setCopyModeBadge(term, '[4/20]');
+    await page.updateComplete;
+    expect(jumpButton()).not.toBeNull();
+  });
+
+  it('sends plain q (or nothing if copy-mode exited) while sticky Ctrl/Alt touch modifiers are armed', async () => {
+    window.__SCION_FEATURES__ = { 'web.terminal_key_bar': true };
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k),
+    });
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn(() => ({
+        media: '(hover: none) and (pointer: coarse)',
+        matches: true,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }))
+    );
+
+    try {
+      await mountConnected();
+      const term = terminal.instances[0];
+      const socket = FakeSocket.instances[0];
+
+      const ctrlBtn = page.shadowRoot!.querySelector<HTMLButtonElement>(
+        '.key-bar button[aria-label^="Ctrl"]'
+      )!;
+      const altBtn = page.shadowRoot!.querySelector<HTMLButtonElement>(
+        '.key-bar button[aria-label^="Alt"]'
+      )!;
+      ctrlBtn.click();
+      altBtn.click();
+      await page.updateComplete;
+      expect(ctrlBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(altBtn.getAttribute('aria-pressed')).toBe('true');
+
+      setCopyModeBadge(term, '[8/30]');
+      await page.updateComplete;
+      socket.send.mockClear();
+      jumpButton()!.click();
+      await page.updateComplete;
+
+      const sentPayloads = socket.send.mock.calls.map(
+        ([raw]) => JSON.parse(raw as string) as { type: string; data?: string }
+      );
+      expect(sentPayloads).toEqual([{ type: 'data', data: btoa('q') }]);
+      expect(jumpButton()).toBeNull();
+
+      // With modifiers still armed, clicking after copy-mode already exited sends nothing.
+      setCopyModeBadge(term, '[2/10]');
+      await page.updateComplete;
+      expect(ctrlBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(altBtn.getAttribute('aria-pressed')).toBe('true');
+      term.setRow0('user@host:~$ ', { bufferType: 'alternate' });
+      socket.send.mockClear();
+      jumpButton()!.click();
+      await page.updateComplete;
+
+      expect(socket.send).not.toHaveBeenCalled();
+      expect(jumpButton()).toBeNull();
+    } finally {
+      delete window.__SCION_FEATURES__;
+    }
   });
 });

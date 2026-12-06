@@ -2728,9 +2728,10 @@ export class ScionTerminalPane extends LitElement {
    * Exits tmux copy-mode (`q`) and jumps back to live output.
    */
   private exitCopyMode(): void {
-    if (!this.connected || !this.terminal) return;
-    this.sendData('q');
+    if (!this.connected || !this.terminal || !this.inCopyMode) return;
     this.inCopyMode = false;
+    if (detectTmuxCopyMode(this.terminal) === null) return;
+    this.sendData('q');
     if (!this.touchPrimary.isTouch || this.typingFocusIsElsewhere()) {
       this.terminal.focus();
     }

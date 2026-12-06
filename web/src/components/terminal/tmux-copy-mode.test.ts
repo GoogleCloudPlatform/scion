@@ -174,4 +174,22 @@ describe('detectTmuxCopyMode', () => {
     });
     expect(detectTmuxCopyMode(term)).toBeNull();
   });
+
+  it('returns null when terminal width is below 5 columns', () => {
+    for (const cols of [0, 1, 4]) {
+      const term = makeTerminal({
+        cols,
+        spans: cols > 0 ? [{ col: 0, text: '[0/]'.slice(0, cols), style: TMUX_MODE_STYLE }] : [],
+      });
+      expect(detectTmuxCopyMode(term)).toBeNull();
+    }
+  });
+
+  it('detects [0/0] at the exact 5-column narrow-terminal boundary (startCol === 0)', () => {
+    const term = makeTerminal({
+      cols: 5,
+      spans: [{ col: 0, text: '[0/0]', style: TMUX_MODE_STYLE }],
+    });
+    expect(detectTmuxCopyMode(term)).toEqual({ offset: 0, total: 0 });
+  });
 });
