@@ -1079,6 +1079,7 @@ func TestExecuteMigration_ConcurrentAdmissionRejectsDuplicate(t *testing.T) {
 	ctx := context.Background()
 	const migKey = "applied-config-env-cleanup"
 
+	const barrierTimeout = 10 * time.Second
 	var barrierMu sync.Mutex
 	arrived := 0
 	release := make(chan struct{})
@@ -1101,7 +1102,13 @@ func TestExecuteMigration_ConcurrentAdmissionRejectsDuplicate(t *testing.T) {
 						close(release)
 					}
 					barrierMu.Unlock()
-					<-release
+					timer := time.NewTimer(barrierTimeout)
+					select {
+					case <-release:
+						timer.Stop()
+					case <-timer.C:
+						t.Errorf("timed out after %s waiting for concurrent requests at OnGetMaintenanceOperation barrier", barrierTimeout)
+					}
 				}
 				return op, err
 			},
@@ -1111,7 +1118,13 @@ func TestExecuteMigration_ConcurrentAdmissionRejectsDuplicate(t *testing.T) {
 				// attempts; otherwise a fast dry-run on an empty SQLite DB
 				// can reset status to pending before the second request claims.
 				if op != nil && op.Key == migKey {
-					<-releaseFinish
+					timer := time.NewTimer(barrierTimeout)
+					select {
+					case <-releaseFinish:
+						timer.Stop()
+					case <-timer.C:
+						t.Errorf("timed out after %s waiting for releaseFinish in OnFinishMaintenanceOperation", barrierTimeout)
+					}
 				}
 				return inner.FinishMaintenanceOperation(callCtx, op, ownerInstanceID)
 			},
