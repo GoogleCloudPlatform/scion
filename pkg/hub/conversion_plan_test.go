@@ -469,7 +469,7 @@ func TestConversionPlanGet_ScopedTokens(t *testing.T) {
 	assert.Equal(t, "docker-a", resp.Plan.Instances[0].Key)
 
 	rec = doRequestWithToken(t, f.srv, mint("template:read"), http.MethodGet, path, nil)
-	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+	requireAPIError(t, rec, http.StatusNotFound, ErrCodeNotFound)
 	assert.NotContains(t, rec.Body.String(), ErrCodeConversionPlanNotReported, "refused by the scope check, not for a missing plan")
 	assert.NotContains(t, rec.Body.String(), "docker-a")
 }
