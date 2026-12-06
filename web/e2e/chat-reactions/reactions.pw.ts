@@ -543,10 +543,13 @@ test.describe('Native chat emoji reactions on real hub (web.chat_reactions)', ()
       const otherMsgA = ctxA.page.locator(`scion-chat-message[id="msg-${wideOtherMsg.id}"]`);
       await expect(otherMsgA).toBeVisible({ timeout: 15_000 });
 
-      await otherMsgA.hover();
-      await otherMsgA.locator('.msg-react-btn').click();
-      await expect(otherMsgA.locator('.reaction-picker')).toBeVisible();
-      await otherMsgA.locator('.reaction-picker-btn[data-emoji="🎉"]').click();
+      // Agent/left-aligned bubbles omit the inline react button (ptone/scion#10932)
+      // and offer the 4x3 reaction grid at the bottom of the desktop context menu.
+      await expect(otherMsgA.locator('.msg-react-btn')).toHaveCount(0);
+      await otherMsgA.locator('.msg-actions').click();
+      const ctxMenu = ctxA.page.locator('.context-menu');
+      await expect(ctxMenu).toBeVisible();
+      await ctxMenu.locator('.context-menu-react-btn[data-emoji="🎉"]').click();
       await expect(otherMsgA.locator('.reaction-chip[data-emoji="🎉"]')).toBeVisible({
         timeout: 15_000,
       });
