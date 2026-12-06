@@ -226,6 +226,11 @@ func TestStartDispatch_ReconcileMidDispatchKeepsReservation(t *testing.T) {
 func TestStartDispatch_FailedDispatchRestoresPhaseAndReleases(t *testing.T) {
 	forEachStartSite(t, func(t *testing.T, site startSiteCase, async bool) {
 		disp := &hookedStartDispatcher{failStart: true}
+		if site.name != "restart" {
+			// Non-restart sites assert definite-failure rollback (unknown
+			// outcomes keep the reservation under ptone/scion#2028 F3).
+			disp.startErr = fmt.Errorf("simulated broker start refusal: %w", errStartRequestNotSent)
+		}
 		srv, s, broker, agentID, run := site.setup(t, disp, async)
 		ctx := context.Background()
 		_ = srv
@@ -293,7 +298,10 @@ func TestStartDispatch_FailedDispatchKeepsReusedReservation(t *testing.T) {
 // written by someone else during the dispatch is kept.
 func TestStartDispatch_RollbackKeepsNewerPhase(t *testing.T) {
 	srv, s := testServer(t)
-	disp := &hookedStartDispatcher{failStart: true}
+	disp := &hookedStartDispatcher{
+		failStart: true,
+		startErr:  fmt.Errorf("simulated broker start refusal: %w", errStartRequestNotSent),
+	}
 	srv.SetDispatcher(disp)
 	setBrokerAgentCeiling(t, s, 2)
 	broker, project := newQuotaTestBrokerAndProject(t, s, "sd-newer")
@@ -603,7 +611,7 @@ func TestStartDispatch_StaleSnapshotConflicts(t *testing.T) {
 		got, err := s.GetAgent(context.Background(), a.ID)
 		require.NoError(t, err)
 		assert.Equal(t, string(state.PhaseRunning), got.Phase, "the running row is not overwritten")
-		assert.EqualValues(t, 0, brokerReservationCount(t, s, broker.ID), "the reservation the call created is released")
+		assert.EqualValues(t, 1, brokerReservationCount(t, s, broker.ID), "N1: conditional rollback must not release the reservation on an already-running row")
 		assert.EqualValues(t, 0, disp.startCount.Load(), "nothing dispatched")
 	}
 

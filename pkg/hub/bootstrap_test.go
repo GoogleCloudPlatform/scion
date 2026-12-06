@@ -228,9 +228,9 @@ func TestCreateAgentWithWorkspaceBootstrap_NoTask(t *testing.T) {
 	}
 
 	// Agent is dispatched via DispatchAgentCreate (ProvisionOnly is false).
-	// The mock dispatcher doesn't set a status, so it falls back to provisioning.
-	if resp.Agent.Phase != string(state.PhaseProvisioning) {
-		t.Errorf("expected status 'provisioning', got %q", resp.Agent.Phase)
+	// PersistSync inside createUnderClaim normalizes empty broker phase to running (F1).
+	if resp.Agent.Phase != string(state.PhaseRunning) {
+		t.Errorf("expected status 'running', got %q", resp.Agent.Phase)
 	}
 
 	// No upload URLs since no task was provided
@@ -316,9 +316,9 @@ func TestCreateAgentWithWorkspaceBootstrap_LocalProvider(t *testing.T) {
 		t.Error("expected no expires when broker has local path")
 	}
 
-	// Agent should be in provisioning status (dispatched directly)
-	if resp.Agent.Phase != string(state.PhaseProvisioning) {
-		t.Errorf("expected status 'provisioning', got %q", resp.Agent.Phase)
+	// Agent should be in running status (dispatched directly; PersistSync normalizes empty broker phase to running, F1)
+	if resp.Agent.Phase != string(state.PhaseRunning) {
+		t.Errorf("expected status 'running', got %q", resp.Agent.Phase)
 	}
 
 	// Dispatcher should have been called (direct dispatch, no finalize needed)
@@ -360,9 +360,9 @@ func TestCreateAgentWithoutBootstrap(t *testing.T) {
 		t.Error("expected no expires for non-bootstrap create")
 	}
 
-	// Agent should be provisioning (dispatched normally)
-	if resp.Agent.Phase != string(state.PhaseProvisioning) {
-		t.Errorf("expected status 'provisioning', got %q", resp.Agent.Phase)
+	// Agent should be running (dispatched normally; PersistSync normalizes empty broker phase to running, F1)
+	if resp.Agent.Phase != string(state.PhaseRunning) {
+		t.Errorf("expected status 'running', got %q", resp.Agent.Phase)
 	}
 }
 

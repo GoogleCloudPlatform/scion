@@ -75,7 +75,7 @@ func TestStartClaimWiring_RestartRacingAClaimIsRefusedBeforeStopping(t *testing.
 	code, body := lifecycle(t, f, a.ID, "restart")
 	require.Equal(t, http.StatusConflict, code, body)
 	assert.Equal(t, int32(0), d.stops.Load(), "the agent is not stopped when its restart cannot claim")
-	assert.False(t, hasReservation(t, f.s, store.LimitMaxAgentsPerBroker, a.ID), "the restart's reservation is released")
+	assert.True(t, hasReservation(t, f.s, store.LimitMaxAgentsPerBroker, a.ID), "F4: losing restart's conditional rollback must not release a reservation while another start claim holds the row")
 	assert.Equal(t, string(state.PhaseStopped), getAgent(t, f.s, a.ID).Phase, "the starting phase is restored")
 }
 
@@ -819,7 +819,7 @@ func TestStartClaimWiring_KeepCallerDeadline(t *testing.T) {
 		got := getAgent(t, f.s, a.ID)
 		assert.Equal(t, store.StartClaimUnconfirmed, got.StartClaimState, "the start may have reached the broker")
 		assert.Equal(t, string(state.PhaseStopped), got.Phase, "the starting phase is restored")
-		assert.False(t, hasReservation(t, f.s, store.LimitMaxAgentsPerBroker, a.ID), "the reservation this start made is released")
+		assert.True(t, hasReservation(t, f.s, store.LimitMaxAgentsPerBroker, a.ID), "F3: unconfirmed start keeps its reservation until the start-claim reaper settles it")
 	})
 
 	t.Run("the caller deadline does not reach the post-start writes", func(t *testing.T) {

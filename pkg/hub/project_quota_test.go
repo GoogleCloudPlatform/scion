@@ -395,8 +395,8 @@ func TestProjectQuota_RestartClaimRefusedRollsBack(t *testing.T) {
 	assert.Zero(t, disp.startCount.Load())
 	assert.Zero(t, disp.stopCount.Load())
 	assert.Equal(t, string(state.PhaseStopped), getAgent(t, s, a.ID).Phase, "the starting mark is restored")
-	assert.False(t, hasProjectRow(t, s, a.ID), "the project row the restart created is rolled back")
-	assert.False(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, a.ID), "the broker row the restart created is rolled back")
+	assert.True(t, hasProjectRow(t, s, a.ID), "F4: losing restart's conditional rollback must not release the project slot while another start claim holds the row")
+	assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, a.ID), "F4: losing restart's conditional rollback must not release the broker slot while another start claim holds the row")
 }
 
 // A running agent's restart at a full project is admitted: it already holds

@@ -640,9 +640,12 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 		if wakeForMessage {
 			wakeReadyHoldTTL = s.messageReadyHoldTTL()
 		}
-		// Clear stale pre-dispatch ContainerStatus so only a fresh broker reply
-		// (local or cross-node) can report "created" (ptone/scion#2028 F1/CE-6).
-		agent.ContainerStatus = ""
+		// Clear stale pre-dispatch ContainerStatus=="created" so only a fresh
+		// broker reply (local or cross-node) can report "created", without
+		// wiping ContainerStatusStopQueued needed by the dispatcher (ptone/scion#2028 F1/CE-6).
+		if agent.ContainerStatus == "created" {
+			agent.ContainerStatus = ""
+		}
 		dispatch := func(c context.Context) error {
 			if async {
 				kind := store.LaunchKindStart
@@ -678,9 +681,10 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 		if err != nil {
 			if startOutcomeOf(err) == startUnconfirmed {
 				// Any start whose outcome is unknown keeps its reservations
-				// (and rests at stopped if beginStartDispatch wrote starting)
 				// until the start claim is settled (ptone/scion#5143, #2028 F3).
-				sd.keepForUnknownOutcome()
+				// Only a restart (opts.Dispatch != nil, whose stop leg already
+				// stopped the container) overrides priorPhase to stopped.
+				sd.keepForUnknownOutcome(opts.Dispatch != nil)
 			}
 			sd.rollback(ctx)
 			return false, err

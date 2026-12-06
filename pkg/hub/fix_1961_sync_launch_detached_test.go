@@ -170,7 +170,7 @@ func TestSyncLaunch_LifecycleStart_DispatchHonoursOwnTimeout(t *testing.T) {
 	require.Len(t, disp.ctxErrs, 1)
 	require.ErrorIs(t, disp.ctxErrs[0], context.DeadlineExceeded, "the start dispatch ctx must be done at its deadline")
 	assert.GreaterOrEqual(t, rec.Code, 500, rec.Body.String())
-	assert.False(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, agent.ID), "a timed-out start rolls back its reservation")
+	assert.True(t, hasReservation(t, s, store.LimitMaxAgentsPerBroker, agent.ID), "F3: a timed-out start (startUnconfirmed) keeps its reservation until the start-claim reaper settles it")
 }
 
 // The client gives up during the restart's stop leg: the start leg still
