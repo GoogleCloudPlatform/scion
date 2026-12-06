@@ -227,6 +227,50 @@ func TestPublish_ResolvedSharedDirAttachment_Opened(t *testing.T) {
 	assert.Equal(t, []string{filepath.Join(nfsDir, "out", "report.txt")}, opened)
 }
 
+// TestPublish_DisableOutboundAttachments: with disable_outbound_attachments set, even with the shared dir mounted
+// and the path resolvable, no file is opened and no document is sent; the message text is delivered.
+func TestPublish_DisableOutboundAttachments(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	mountRoot, nfsDir := mountedNFSRoot(t, "scratchpad")
+	stubSharedDirSettings(t, nfsSettings(mountRoot))
+	require.NoError(t, os.MkdirAll(filepath.Join(nfsDir, "out"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(nfsDir, "out", "report.txt"), []byte("secret"), 0o644))
+
+	var opened []string
+	orig := openAttachmentFile
+	t.Cleanup(func() { openAttachmentFile = orig })
+	openAttachmentFile = func(name string) (*os.File, error) {
+		opened = append(opened, name)
+		return orig(name)
+	}
+
+	tgSrv := newFakeTGServerV2(t)
+	b := newTestBrokerV2(t, tgSrv)
+	b.projectSlugMap = map[string]string{sharedDirTestProjectID: "my-project"}
+	b.disableOutboundAttachments = true
+
+	// distinct texts: the broker drops a message equal to the previous one (msgDedupKey)
+	for i, m := range []func(*messages.StructuredMessage){
+		func(msg *messages.StructuredMessage) {
+			msg.Attachments = []string{"/scion-volumes/scratchpad/out/report.txt"}
+		},
+		func(msg *messages.StructuredMessage) {
+			msg.Metadata["telegram_attachment_path"] = "/scion-volumes/scratchpad/out/report.txt"
+		},
+	} {
+		msg := messages.NewInstruction("agent:coder", "user:alice", fmt.Sprintf("report attached %d", i+1))
+		msg.Metadata = map[string]string{"telegram_chat_id": "-300"}
+		m(msg)
+		require.NoError(t, b.Publish(context.Background(), "scion.project."+sharedDirTestProjectID+".agent.coder.messages", msg))
+	}
+	assert.Empty(t, opened, "no attachment file may be opened")
+	sent := tgSrv.getSentMessages()
+	require.Len(t, sent, 2, "the message texts are delivered without the attachment")
+	for _, s := range sent {
+		assert.Contains(t, s.Text, "report attached")
+	}
+}
+
 // TestHandleGroupMessage_AttachmentErrorTextHasNoDetails checks that a
 // failed inbound attachment tells the sender only fixed text: no path and
 // none of the underlying error.

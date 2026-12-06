@@ -57,6 +57,11 @@ type TelegramBrokerV2 struct {
 	closed bool
 	log    *slog.Logger
 
+	// disableOutboundAttachments, set by the disable_outbound_attachments
+	// config key, makes Publish deliver only the text of a message that
+	// carries an attachment.
+	disableOutboundAttachments bool
+
 	api     *TelegramAPIClient
 	botInfo *BotUser
 
@@ -596,6 +601,8 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 		}
 	}
 	b.sendQueue = NewSendQueue(b.api, b.log, sqSize, sqDelay)
+
+	b.disableOutboundAttachments = strings.EqualFold(strings.TrimSpace(config["disable_outbound_attachments"]), "true")
 
 	// downloads_path is retired: inbound attachments go through the hub.
 	if v, ok := config["downloads_path"]; ok && v != "" {
@@ -1306,7 +1313,7 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 
 	// File attachment: check msg.Attachments (scion CLI --attach flag convention)
 	// first, then fall back to telegram_attachment_path metadata key.
-	if msg != nil {
+	if msg != nil && !b.disableOutboundAttachments {
 		attachPath := ""
 		if len(msg.Attachments) > 0 {
 			attachPath = msg.Attachments[0]
@@ -1332,6 +1339,12 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 				return err
 			}
 		}
+	} else if msg != nil && (len(msg.Attachments) > 0 || msg.Metadata["telegram_attachment_path"] != "") {
+		// disable_outbound_attachments: the plugin would otherwise read a file of
+		// the Hub host and send it to Telegram past the Hub's own guards, which
+		// see only the path in the message body. The text is still delivered.
+		b.log.Warn("Outbound attachment dropped (disable_outbound_attachments is set)",
+			"project_id", projectID, "agent", agentSlug)
 	}
 
 	// Resolve recipient's Telegram @username for the message header.
