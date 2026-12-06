@@ -81,10 +81,6 @@ func DirectServerEnvNameList() []string {
 // explicitly.
 var knownInertServerEnvNames = map[string]string{
 	"SCION_SERVER_HUB_ADMINEMAIL": "SCION_SEED_SERVER_HUB_ADMINEMAILS",
-	// server.hub.public_url is set only by SCION_SERVER_HUB_ENDPOINT
-	// (serverEnvInertNames).
-	"SCION_SERVER_HUB_PUBLIC_URL": "SCION_SERVER_HUB_ENDPOINT",
-	"SCION_SERVER_HUB_PUBLICURL":  "SCION_SERVER_HUB_ENDPOINT",
 	// Named by an old storage-migration error message.
 	"SCION_SERVER_HUB_ID": "SCION_SERVER_HUB_HUBID",
 	// server.log_format binds in VersionedSettings, but nothing reads it.

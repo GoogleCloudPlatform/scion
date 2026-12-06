@@ -2658,6 +2658,9 @@ func envKeyToConfigKey(envKey string) string {
 	if directServerEnvNames[strings.ToUpper(name)] {
 		return "" // read directly with os.Getenv, never a GlobalConfig field
 	}
+	if _, ok := lookupLayer1SeedExcludedEnv(strings.ToUpper(name)); ok {
+		return ""
+	}
 	if _, ok := parseSystemOneSecretNamesEnvRest(envKey); ok {
 		return "" // decoded by applySystemOneSecretNamesEnv after file load
 	}
@@ -2695,6 +2698,9 @@ func serverEnvToOpsettingsKey(envKey string) string {
 		return ""
 	}
 	if directServerEnvNames[strings.ToUpper(name)] {
+		return ""
+	}
+	if _, ok := lookupLayer1SeedExcludedEnv(strings.ToUpper(name)); ok {
 		return ""
 	}
 	if adapter, ok := parseSystemOneSecretNamesEnvRest(envKey); ok {
@@ -2954,7 +2960,7 @@ func loadConfigPathFiles(k *koanf.Koanf, src serverSettingsSource, globalDir str
 	dirIsGlobal := globalDir != "" && sameDir(src.configDir, globalDir)
 	loadSettings := func() {
 		if _, err := loadSettingsFile(k, src.configDir); err != nil {
-			slog.Warn("LoadBootstrapKoanf: failed to load settings file", "dir", src.configDir, "error", sanitizeSettingsDirLoadError(src.configDir, err))
+			slog.Warn("loadBootstrapKoanf: failed to load settings file", "dir", src.configDir, "error", sanitizeSettingsDirLoadError(src.configDir, err))
 		}
 	}
 	if !src.legacy {
@@ -2977,7 +2983,7 @@ func loadConfigPathFiles(k *koanf.Koanf, src serverSettingsSource, globalDir str
 		// A settings file is never a legacy server config.
 	default:
 		if err := k.Load(file.Provider(src.configFile), yaml.Parser()); err != nil {
-			slog.Warn("LoadBootstrapKoanf: failed to load config file", "path", src.configFile, "error", sanitizeYAMLFileLoadError(src.configFile, err))
+			slog.Warn("loadBootstrapKoanf: failed to load config file", "path", src.configFile, "error", sanitizeYAMLFileLoadError(src.configFile, err))
 		}
 	}
 }
@@ -3011,7 +3017,7 @@ func sameDir(a, b string) bool {
 // default_harness_config from the embedded default settings YAML
 // (GetDefaultSettingsDataYAML — tier-aware: the Cloud Run sandbox tier gets
 // its own embedded file) for use as the lowest-precedence "coded defaults"
-// layer in LoadBootstrapKoanf.
+// layer in loadBootstrapKoanf.
 //
 // This deliberately reads only those two scalar keys: the embedded file also
 // carries runtime/profile sections that are meaningful for the CLI's local
@@ -3025,13 +3031,13 @@ func sameDir(a, b string) bool {
 func embeddedAgentDefaultsKoanfMap() map[string]interface{} {
 	data, err := GetDefaultSettingsDataYAML()
 	if err != nil {
-		slog.Warn("LoadBootstrapKoanf: failed to read embedded default settings", "error", err)
+		slog.Warn("loadBootstrapKoanf: failed to read embedded default settings", "error", err)
 		return nil
 	}
 
 	var raw map[string]interface{}
 	if err := yamlv3.Unmarshal(data, &raw); err != nil {
-		slog.Warn("LoadBootstrapKoanf: failed to parse embedded default settings", "error", err)
+		slog.Warn("loadBootstrapKoanf: failed to parse embedded default settings", "error", err)
 		return nil
 	}
 

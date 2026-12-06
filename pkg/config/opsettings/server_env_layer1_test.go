@@ -148,8 +148,36 @@ func TestDetectLayer0EnvOverrides_ExcludesLayer1(t *testing.T) {
 		"server.hub.admin_emails": []string{"a@example.com"},
 		"telemetry.enabled":       true,
 		"telemetry.enforced":      true,
+		"server.unknown.foo":      "1",
 	}, "."), nil))
 
 	got := opsettings.DetectLayer0EnvOverrides(k)
 	assert.Equal(t, []string{"server.hub.port"}, got)
+}
+
+func TestSeedExcludedAndTopLevelLayer1DroppedFromEnvLoaders(t *testing.T) {
+	t.Setenv("SCION_SERVER_HUB_PORT", "9123")
+	t.Setenv("SCION_SERVER_TELEMETRY_ANALYTICS_EXPORT", "true")
+	t.Setenv("SCION_SERVER_TELEMETRY_ANALYTICS_EXPORT_BATCH_SIZE", "10")
+	t.Setenv("SCION_SERVER_TELEMETRY_ANALYTICSEXPORT_BATCHSIZE", "20")
+	t.Setenv("SCION_SERVER_TELEMETRY_ENFORCED", "true")
+	t.Setenv("SCION_SERVER_DEFAULTMODEL", "foo")
+	t.Setenv("SCION_SERVER_UNKNOWN_FOO", "1")
+
+	envK := config.LoadEnvKoanf()
+	assert.Equal(t, int64(9123), envK.Get("server.hub.port"))
+	for _, k := range envK.Keys() {
+		assert.NotContains(t, k, "analytics", "seed-excluded telemetry.analytics_export must not leak into LoadEnvKoanf")
+		assert.NotContains(t, k, "enforced", "seed-excluded telemetry.enforced must not leak into LoadEnvKoanf")
+		assert.NotContains(t, k, "default_model", "Layer-1 default_model must not leak into LoadEnvKoanf")
+	}
+
+	// DetectLayer0EnvOverrides uses a positive Layer-0 allowlist, so both
+	// Layer-1 vars and unrecognized vars like SCION_SERVER_UNKNOWN_FOO are excluded.
+	assert.Equal(t, []string{"server.hub.port"}, opsettings.DetectLayer0EnvOverrides(envK))
+
+	gc, err := config.LoadGlobalConfig(t.TempDir())
+	require.NoError(t, err)
+	assert.Equal(t, 9123, gc.Hub.Port)
+	assert.Nil(t, gc.TelemetryConfig)
 }

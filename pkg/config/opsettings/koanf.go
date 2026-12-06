@@ -448,8 +448,8 @@ func loadMappedSection(k *koanf.Koanf, sectionName string, raw map[string]interf
 }
 
 // DetectLayer0EnvOverrides returns the Layer-0 koanf keys present in the
-// SCION_SERVER_* env koanf. Layer-1 operational settings are never env-overridden
-// and are excluded even if present in a synthetic koanf.
+// SCION_SERVER_* env koanf. Only keys matching a known Layer-0 prefix are
+// returned; Layer-1 and unrecognized keys are excluded.
 func DetectLayer0EnvOverrides(envKoanf *koanf.Koanf) []string {
 	if envKoanf == nil {
 		return nil
@@ -457,7 +457,7 @@ func DetectLayer0EnvOverrides(envKoanf *koanf.Koanf) []string {
 	keys := envKoanf.Keys()
 	out := make([]string, 0, len(keys))
 	for _, k := range keys {
-		if IsLayer1Key(k) {
+		if !isLayer0Key(k) {
 			continue
 		}
 		out = append(out, k)

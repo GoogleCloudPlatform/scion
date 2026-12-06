@@ -275,7 +275,7 @@ func fvStartHub(t *testing.T, name string, ts *httptest.Server, url string, conf
 	// switch that the bridge's visitor reply poller relies on. With no stored sections each
 	// switch takes its compiled default. The startup's snapshot apply is
 	// left out so the federation configuration set above stays in force.
-	ops := hub.NewOperationalSettings(st, config.LoadServerBootstrapKoanf("", nil), config.LoadEnvKoanf())
+	ops := hub.NewOperationalSettings(st, config.LoadServerSeedBootstrapKoanf("", nil), config.LoadEnvKoanf())
 	if _, err := ops.Refresh(ctx); err != nil {
 		t.Fatalf("%s: operational settings refresh: %v", name, err)
 	}

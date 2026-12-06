@@ -5023,8 +5023,11 @@ func serverEnvToVersionedKey(name string) string {
 	if isServerEnvInert(name) {
 		return ""
 	}
-	if e, _, ok := lookupServerEnv(name); ok && strings.HasPrefix(e.Path, "server.") {
+	if e, _, ok := lookupServerEnv(name); ok {
 		if isLayer1KeyForServerEnv(e.Path) {
+			return ""
+		}
+		if !strings.HasPrefix(e.Path, "server.") {
 			return ""
 		}
 		if e, ok := resolveServerEnv(name, false); ok {
@@ -5034,6 +5037,9 @@ func serverEnvToVersionedKey(name string) string {
 	}
 	if directServerEnvNames[strings.ToUpper(name)] {
 		return "" // read directly with os.Getenv
+	}
+	if _, ok := lookupLayer1SeedExcludedEnv(strings.ToUpper(name)); ok {
+		return ""
 	}
 	rest := strings.ToLower(name[len(serverEnvPrefix):])
 	path := settingsEnvResidue(strings.Split(rest, "_"), true, false)

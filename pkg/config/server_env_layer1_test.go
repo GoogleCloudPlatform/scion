@@ -160,3 +160,39 @@ func TestLayer1ServerEnv_DirectInertAndFormatting(t *testing.T) {
 		assert.False(t, strings.Contains(msg, secret), "error must not leak value %q", secret)
 	}
 }
+
+func TestServerEnvToVersionedKey_DropsSeedExcludedAndTopLevelLayer1(t *testing.T) {
+	// Register a Layer-1 classifier and seed-excluded keys (mirroring opsettings.init)
+	// to verify serverEnvToVersionedKey drops both top-level Layer-1 table entries
+	// and multi-word seed-excluded keys rather than falling through to residue.
+	RegisterLayer1Classifier(func(path string) bool {
+		return path == "default_model" ||
+			path == "telemetry.enabled" ||
+			path == "telemetry.enforced" ||
+			strings.HasPrefix(path, "telemetry.analytics_export")
+	})
+	RegisterLayer1SeedExcludedKeys([]string{
+		"telemetry.enforced",
+		"telemetry.analytics_export",
+		"telemetry.analytics_export.batch_size",
+	})
+	t.Cleanup(func() {
+		RegisterLayer1Classifier(nil)
+		RegisterLayer1SeedExcludedKeys(nil)
+	})
+
+	assert.Equal(t, "server.hub.port", serverEnvToVersionedKey("SCION_SERVER_HUB_PORT"))
+	for _, name := range []string{
+		"SCION_SERVER_DEFAULTMODEL",
+		"SCION_SERVER_TELEMETRY_ENABLED",
+		"SCION_SERVER_TELEMETRY_ENFORCED",
+		"SCION_SERVER_TELEMETRY_ANALYTICS_EXPORT",
+		"SCION_SERVER_TELEMETRY_ANALYTICS_EXPORT_BATCH_SIZE",
+		"SCION_SERVER_TELEMETRY_ANALYTICSEXPORT_BATCHSIZE",
+	} {
+		assert.Empty(t, serverEnvToVersionedKey(name), "serverEnvToVersionedKey(%s) must be empty", name)
+		rest := strings.TrimPrefix(name, serverEnvPrefix)
+		assert.Empty(t, serverEnvToOpsettingsKey(rest), "serverEnvToOpsettingsKey(%s) must be empty", rest)
+		assert.Empty(t, envKeyToConfigKey(rest), "envKeyToConfigKey(%s) must be empty", rest)
+	}
+}
