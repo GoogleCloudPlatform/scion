@@ -36,12 +36,12 @@ func TestNew_ImportFetchMaxConcurrentDefaultAndOverride(t *testing.T) {
 	srvDefault, err := newTestHubServer(t, ServerConfig{}, s)
 	require.NoError(t, err)
 	assert.Equal(t, DefaultImportFetchMaxConcurrent, srvDefault.config.ImportFetchMaxConcurrent)
-	assert.Equal(t, DefaultImportFetchMaxConcurrent, srvDefault.importFetchGateFor().capacity())
+	assert.Equal(t, DefaultImportFetchMaxConcurrent, cap(srvDefault.importFetchGateFor().slots))
 
 	srvOverride, err := newTestHubServer(t, ServerConfig{ImportFetchMaxConcurrent: 3}, s)
 	require.NoError(t, err)
 	assert.Equal(t, 3, srvOverride.config.ImportFetchMaxConcurrent)
-	assert.Equal(t, 3, srvOverride.importFetchGateFor().capacity())
+	assert.Equal(t, 3, cap(srvOverride.importFetchGateFor().slots))
 }
 
 func TestResourcesDiscoverAndImport_HTTPBusyResponseWhenGateFull(t *testing.T) {

@@ -67,10 +67,6 @@ func newImportFetchGate(capacity int) *importFetchGate {
 	}
 }
 
-func (g *importFetchGate) capacity() int {
-	return cap(g.slots)
-}
-
 // tryAcquire attempts to take a hub-wide remote import fetch slot without
 // blocking. If ctx is already done, no slot is acquired and ctx.Err() is
 // returned. On success, the returned release func must be called (typically via

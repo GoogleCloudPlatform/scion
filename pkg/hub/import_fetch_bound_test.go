@@ -101,7 +101,7 @@ func TestFetchRemoteForImport_ConcurrencyBoundEnforced(t *testing.T) {
 					ImportFetchMaxConcurrent: tc.configured,
 				},
 			}
-			assert.Equal(t, tc.expectedMax, srv.importFetchGateFor().capacity())
+			assert.Equal(t, tc.expectedMax, cap(srv.importFetchGateFor().slots))
 
 			var wg sync.WaitGroup
 			paths := make([]string, total)
