@@ -944,13 +944,15 @@ for (const theme of ['light', 'dark'] as const) {
       await shot(page, testInfo, theme, '11a-read-only', ['prompt-ro']);
     });
 
-    test('asker gone: still answerable, with a not-delivered note', async ({ page }, testInfo) => {
+    test('asker gone: still answerable, with supervisor-routing note', async ({
+      page,
+    }, testInfo) => {
       await openDecisions(page, theme, singleThread(shipDecision('prompt-gone')), 'gone');
       await markdownReady(page, 'prompt-gone');
       const c = card(page, 'prompt-gone');
       const note = c.locator('.note[data-note="asker-gone"]');
       await expect(note).toHaveText(
-        `${ASKER_NAME} is no longer running. Your answer will be recorded but not delivered.`
+        `${ASKER_NAME} was deleted. Your answer will be routed to its supervising agent if one is running.`
       );
       await expect(note).toHaveAttribute('role', 'note');
       await expect(c.locator('.card')).not.toHaveAttribute('aria-disabled', 'true');
