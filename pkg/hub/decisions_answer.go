@@ -780,8 +780,10 @@ func (s *Server) canAutoWakeDecisionAsker(ctx context.Context, asker *store.Agen
 // answer: sender the answering user, recipient the resolved delivery target
 // (the asking agent, or its supervising ancestor if the asker was soft-deleted),
 // in the prompt's conversation. A deleted asker with no deliverable supervisor
-// (target.Agent == nil) or an unreachable target that will not auto-wake gets
-// the row born failed, as a chat send to it would.
+// (target.Agent == nil) gets the row born failed; a comment-free confirmation
+// (!willDeliver) with a live asker gets not_applicable (even if unreachable,
+// ptone/scion#10525); an answer meant for delivery to an unreachable target
+// that will not auto-wake or queue gets failed.
 func (s *Server) decisionResponseStoreMessage(ctx context.Context, user UserIdentity, d *store.Decision, chatKey string, choice messages.Choice, otherText, comment string, target decisionDeliveryTarget, willDeliver bool) *store.Message {
 	body := decisionResponseLine(userDisplay(user), d.Key, choice.Label, d.Question)
 	if choice.ID == messages.ChoiceIDOther {
@@ -811,7 +813,9 @@ func (s *Server) decisionResponseStoreMessage(ctx context.Context, user UserIden
 		m.Recipient = "agent:" + target.Agent.Slug
 		m.RecipientID = target.Agent.ID
 		m.AgentID = target.Agent.ID
-		if unreachable, why := s.isAgentUnreachable(target.Agent); unreachable && (!willDeliver || (!s.canAutoWakeDecisionAsker(ctx, target.Agent) && !s.canQueueForSuspendedAgent(ctx, target.Agent))) {
+		if !willDeliver {
+			m.DispatchState = store.MessageDispatchNotApplicable
+		} else if unreachable, why := s.isAgentUnreachable(target.Agent); unreachable && !s.canAutoWakeDecisionAsker(ctx, target.Agent) && !s.canQueueForSuspendedAgent(ctx, target.Agent) {
 			reason := agentUnreachableReason(why)
 			m.DispatchState = store.MessageDispatchFailed
 			m.DispatchFailureReason = &reason

@@ -88,7 +88,7 @@ func TestBindMessageDelivery_Rules(t *testing.T) {
 		assert.Equal(t, store.MessageDispatchFailed, f.state(t, b))
 	})
 	t.Run("unbindable states", func(t *testing.T) {
-		for _, st := range []string{store.MessageDispatchFailed, store.MessageDispatchDeferred, store.MessageDispatchNoRecipient} {
+		for _, st := range []string{store.MessageDispatchFailed, store.MessageDispatchDeferred, store.MessageDispatchNoRecipient, store.MessageDispatchNotApplicable} {
 			f := newDeliveryFixture(t)
 			a := f.msg(t, st)
 			res, err := f.ds.BindMessageDelivery(ctx, f.agent, "d1", []string{a}, now)
@@ -221,7 +221,7 @@ func TestFailureVersusFinish(t *testing.T) {
 		assert.Equal(t, store.DeliveryReplay, res.Result)
 	})
 	t.Run("states FailUndeliveredMessage leaves alone", func(t *testing.T) {
-		for _, st := range []string{store.MessageDispatchDeferred, store.MessageDispatchNoRecipient, store.MessageDispatchFailed} {
+		for _, st := range []string{store.MessageDispatchDeferred, store.MessageDispatchNoRecipient, store.MessageDispatchNotApplicable, store.MessageDispatchFailed} {
 			f := newDeliveryFixture(t)
 			a := f.msg(t, st)
 			won, err := f.ds.FailUndeliveredMessage(ctx, a, "x")
@@ -229,6 +229,16 @@ func TestFailureVersusFinish(t *testing.T) {
 			assert.False(t, won, st)
 			assert.Equal(t, st, f.state(t, a))
 		}
+	})
+	t.Run("MarkMessageFailed leaves not_applicable alone", func(t *testing.T) {
+		f := newDeliveryFixture(t)
+		a := f.msg(t, store.MessageDispatchNotApplicable)
+		require.NoError(t, f.ds.MarkMessageFailed(ctx, a, "late failure"))
+		got, err := f.ms.GetMessage(ctx, a)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchNotApplicable, got.DispatchState)
+		assert.Equal(t, store.DeliveryStatusNotApplicable, got.DeliveryStatus)
+		assert.Nil(t, got.DispatchFailureReason)
 	})
 }
 
@@ -478,6 +488,7 @@ func TestMarkMessageDelivered_CAS(t *testing.T) {
 			store.MessageDispatchDelivered,
 			store.MessageDispatchDeferred,
 			store.MessageDispatchNoRecipient,
+			store.MessageDispatchNotApplicable,
 			store.MessageDispatchDelivering,
 			store.MessageDispatchPartial,
 			store.MessageDispatchAwaitingSession,
@@ -615,4 +626,50 @@ func TestFinishMessageDelivery_DeliveredAtCAS(t *testing.T) {
 		assert.Equal(t, 2, got.DeliveryOutcome.Attempts)
 		assert.Equal(t, store.DeliveryStatusUnconfirmed, got.DeliveryStatus)
 	})
+}
+
+func TestNotApplicableIsTerminal(t *testing.T) {
+	ctx := context.Background()
+	f := newDeliveryFixture(t)
+	id := f.msg(t, store.MessageDispatchNotApplicable)
+
+	// MarkMessageFailed is a no-op.
+	require.NoError(t, f.ds.MarkMessageFailed(ctx, id, "should not fail"))
+	assert.Equal(t, store.MessageDispatchNotApplicable, f.state(t, id))
+
+	// FailUndeliveredMessage is a no-op.
+	won, err := f.ds.FailUndeliveredMessage(ctx, id, "should not fail")
+	require.NoError(t, err)
+	assert.False(t, won)
+	assert.Equal(t, store.MessageDispatchNotApplicable, f.state(t, id))
+
+	// BindMessageDelivery refuses it.
+	res, err := f.ds.BindMessageDelivery(ctx, f.agent, "d1", []string{id}, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, store.DeliveryConflict, res.Result)
+	assert.Equal(t, store.MessageDispatchNotApplicable, f.state(t, id))
+
+	// MarkMessageDelivered is a no-op.
+	won, err = f.ds.MarkMessageDelivered(ctx, id, `{"outcome":"delivered"}`)
+	require.NoError(t, err)
+	assert.False(t, won)
+	assert.Equal(t, store.MessageDispatchNotApplicable, f.state(t, id))
+
+	// MarkMessageUnconfirmed is a no-op.
+	won, err = f.ds.MarkMessageUnconfirmed(ctx, id, `{"outcome":"unconfirmed"}`)
+	require.NoError(t, err)
+	assert.False(t, won)
+	assert.Equal(t, store.MessageDispatchNotApplicable, f.state(t, id))
+
+	// ResetFailedMessageForRetry is a no-op.
+	won, err = f.ds.ResetFailedMessageForRetry(ctx, id)
+	require.NoError(t, err)
+	assert.False(t, won)
+	assert.Equal(t, store.MessageDispatchNotApplicable, f.state(t, id))
+
+	// SweepStaleDeliveries never touches it.
+	n, err := f.ds.SweepStaleDeliveries(ctx, time.Now().Add(time.Hour), store.DeliveryOutcomeUnknownPartial)
+	require.NoError(t, err)
+	assert.Zero(t, n)
+	assert.Equal(t, store.MessageDispatchNotApplicable, f.state(t, id))
 }

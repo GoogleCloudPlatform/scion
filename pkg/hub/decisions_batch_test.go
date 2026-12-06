@@ -1535,6 +1535,10 @@ func TestDecisionSetAnswer_Comment_AllConfirmDeliveryAndAuth(t *testing.T) {
 	)
 	assert.Equal(t, wantDelivered, delivered[0].structured.Msg)
 	assert.Equal(t, "Confirmed, page me when green.", delivered[0].structured.Metadata[messages.MetadataDecisionComment])
+	storedWithCmt, err := f.srv.store.GetMessage(context.Background(), out.ResponseMessageID)
+	require.NoError(t, err)
+	assert.NotEqual(t, store.MessageDispatchNotApplicable, storedWithCmt.DispatchState, "all-confirm with comment must not be not_applicable")
+	assert.NotEqual(t, store.DeliveryStatusNotApplicable, storedWithCmt.DeliveryStatus)
 
 	// 2. All-confirm WITH comment when asker denies user messages -> 403 message_denied before recording;
 	//    all-confirm WITHOUT comment succeeds with zero delivery.
@@ -1580,7 +1584,7 @@ func TestDecisionSetAnswer_Comment_AllConfirmDeliveryAndAuth(t *testing.T) {
 	assert.Equal(t, ErrCodeMessageDenied, overrideCode)
 	assert.NotContains(t, overrideDetails, "commentOnly")
 
-	// Confirm without comment still succeeds and delivers nothing.
+	// Confirm without comment still succeeds, delivers nothing, and stores not_applicable.
 	beforeNoCmt := len(f.dispatcher.getMessages())
 	okRR := doRequestAsUser(t, f.srv, f.bob, http.MethodPost, "/api/v1/decision-prompts/"+promptMsg2.ID+"/answers", map[string]interface{}{
 		"answers": []map[string]interface{}{
@@ -1590,6 +1594,46 @@ func TestDecisionSetAnswer_Comment_AllConfirmDeliveryAndAuth(t *testing.T) {
 	})
 	require.Equal(t, http.StatusOK, okRR.Code, okRR.Body.String())
 	assert.Len(t, f.dispatcher.getMessages()[beforeNoCmt:], 0)
+	var okOut DecisionSetAnswerResponse
+	require.NoError(t, json.Unmarshal(okRR.Body.Bytes(), &okOut))
+	storedNoCmt, err := f.srv.store.GetMessage(context.Background(), okOut.ResponseMessageID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchNotApplicable, storedNoCmt.DispatchState)
+	assert.Equal(t, store.DeliveryStatusNotApplicable, storedNoCmt.DeliveryStatus)
+	assert.Nil(t, storedNoCmt.DispatchFailureReason)
+
+	// 3. All-confirm without comment when asker is unreachable (stopped) still
+	//    stores not_applicable rather than failed: agent unreachable (ptone/scion#10525 OQ1).
+	promptMsg3, promptRes3 := f.topicPrompt(t, `[
+		{"id":"conf-stop-a","question":"Region?","choices":["us-central1","europe-west1"]},
+		{"id":"conf-stop-b","question":"Notify?","choices":["Yes","No"]}
+	]`, false)
+	reply3 := f.storeUserReply(t, f.bob, "", promptMsg3.ConversationID, "slack", "us-central1 and no")
+	recRR3 := f.agentDecisionReq(t, f.agent, http.MethodPost, "/api/v1/agent/decisions/interpreted", RecordInterpretedRequest{
+		SourceMessageID: reply3.ID,
+		Answers: []InterpretedAnswerInput{
+			{Key: "conf-stop-a", ChoiceID: "1"},
+			{Key: "conf-stop-b", ChoiceID: "2"},
+		},
+	})
+	require.Equal(t, http.StatusOK, recRR3.Code, recRR3.Body.String())
+
+	f.agent.Phase = "stopped"
+	require.NoError(t, f.srv.store.UpdateAgent(context.Background(), f.agent))
+	stopRR := doRequestAsUser(t, f.srv, f.bob, http.MethodPost, "/api/v1/decision-prompts/"+promptMsg3.ID+"/answers", map[string]interface{}{
+		"answers": []map[string]interface{}{
+			{"decision_row_id": promptRes3.Decisions[0].RowID, "choice_id": "1"},
+			{"decision_row_id": promptRes3.Decisions[1].RowID, "choice_id": "2"},
+		},
+	})
+	require.Equal(t, http.StatusOK, stopRR.Code, stopRR.Body.String())
+	var stopOut DecisionSetAnswerResponse
+	require.NoError(t, json.Unmarshal(stopRR.Body.Bytes(), &stopOut))
+	storedStop, err := f.srv.store.GetMessage(context.Background(), stopOut.ResponseMessageID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchNotApplicable, storedStop.DispatchState)
+	assert.Equal(t, store.DeliveryStatusNotApplicable, storedStop.DeliveryStatus)
+	assert.Nil(t, storedStop.DispatchFailureReason)
 }
 
 func TestDecisionSetAnswer_DeletedAskerRoutesToSupervisor(t *testing.T) {

@@ -2185,6 +2185,11 @@ func TestDecisions_Comment_ConfirmWithAndWithoutComment(t *testing.T) {
 	assert.Equal(t, store.DecisionOutcomeConfirm, outNoCmt.Decision.Decision.Outcome)
 	assert.Empty(t, outNoCmt.Decision.Decision.Comment)
 	assert.Empty(t, f.dispatcher.getMessages()[before:], "confirm without comment must not deliver")
+	storedNoCmt, err := f.store.GetMessage(ctx, outNoCmt.ResponseMessageID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchNotApplicable, storedNoCmt.DispatchState)
+	assert.Equal(t, store.DeliveryStatusNotApplicable, storedNoCmt.DeliveryStatus)
+	assert.Nil(t, storedNoCmt.DispatchFailureReason)
 
 	// 2. Confirm WITH comment -> outcome=confirm (not override), DELIVERED with confirmed note + comment.
 	rowWithCmt := makeInterpreted("confirm-with-cmt")
@@ -2206,6 +2211,10 @@ func TestDecisions_Comment_ConfirmWithAndWithoutComment(t *testing.T) {
 		fmt.Sprintf(`[decision-response] confirm-with-cmt v1 ("Where should the release candidate go first?") answer=Staging (choice staging, confirmed) by %s`, f.bob.Email)+"\n"+`comment="Yes, and page me when staging is green."`,
 		dispatched[0].structured.Msg)
 	assert.Equal(t, "Yes, and page me when staging is green.", dispatched[0].structured.Metadata[messages.MetadataDecisionComment])
+	storedWithCmt, err := f.store.GetMessage(ctx, outWithCmt.ResponseMessageID)
+	require.NoError(t, err)
+	assert.NotEqual(t, store.MessageDispatchNotApplicable, storedWithCmt.DispatchState, "confirm with comment must not be not_applicable")
+	assert.NotEqual(t, store.DeliveryStatusNotApplicable, storedWithCmt.DeliveryStatus)
 
 	// 3. Confirm WITH comment when user may not message agent -> 403 message_denied
 	//    with details.commentOnly=true before recording; removing the comment lets confirm succeed.
