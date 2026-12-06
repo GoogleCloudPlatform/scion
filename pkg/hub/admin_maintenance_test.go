@@ -1414,9 +1414,9 @@ func TestListMaintenanceOperations_UpgradedHubShowsCurrentCatalogText(t *testing
 		t.Fatalf("inject stale operation text: %v", err)
 	}
 
-	// Simulate startup seeding on the upgraded Hub.
-	if err := s.SeedMaintenanceOperations(ctx); err != nil {
-		t.Fatalf("SeedMaintenanceOperations on upgrade: %v", err)
+	// Simulate Hub startup migration/seeding on the upgraded Hub.
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate on upgrade: %v", err)
 	}
 
 	admin := NewAuthenticatedUser("u1", "admin@example.com", "Admin", "admin", "web")
