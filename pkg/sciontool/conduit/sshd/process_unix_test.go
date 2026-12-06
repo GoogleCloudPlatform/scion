@@ -70,6 +70,67 @@ func TestSysProcAttr(t *testing.T) {
 	}
 }
 
+func TestUserDropsAndSysProcAttr_PrivilegeDropMatrix(t *testing.T) {
+	tests := []struct {
+		name     string
+		uid, gid int
+		wantDrop bool
+	}{
+		{name: "both positive", uid: 1000, gid: 1001, wantDrop: true},
+		{name: "min positive boundary", uid: 1, gid: 1, wantDrop: true},
+		{name: "both zero", uid: 0, gid: 0, wantDrop: false},
+		{name: "uid zero gid positive", uid: 0, gid: 1000, wantDrop: false},
+		{name: "uid positive gid zero", uid: 1000, gid: 0, wantDrop: false},
+		{name: "uid negative gid positive", uid: -1, gid: 1000, wantDrop: false},
+		{name: "uid positive gid negative", uid: 1000, gid: -1, wantDrop: false},
+		{name: "both negative", uid: -1, gid: -1, wantDrop: false},
+		{name: "uid negative gid zero", uid: -1, gid: 0, wantDrop: false},
+		{name: "uid zero gid negative", uid: 0, gid: -1, wantDrop: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			u := User{UID: tt.uid, GID: tt.gid}
+			if got := u.drops(); got != tt.wantDrop {
+				t.Errorf("User{UID:%d, GID:%d}.drops() = %v, want %v", tt.uid, tt.gid, got, tt.wantDrop)
+			}
+
+			a, err := sysProcAttr(u, false)
+			if err != nil {
+				t.Fatalf("sysProcAttr(RequirePrivilegeDrop=false): unexpected err %v", err)
+			}
+			if tt.wantDrop {
+				if a.Credential == nil {
+					t.Fatalf("expected Credential for uid=%d gid=%d, got nil", tt.uid, tt.gid)
+				}
+				if a.Credential.Uid != uint32(tt.uid) || a.Credential.Gid != uint32(tt.gid) {
+					t.Errorf("Credential = (%d, %d), want (%d, %d)", a.Credential.Uid, a.Credential.Gid, tt.uid, tt.gid)
+				}
+			} else if a.Credential != nil {
+				t.Errorf("expected nil Credential for uid=%d gid=%d, got %+v", tt.uid, tt.gid, a.Credential)
+			}
+
+			uReq := User{UID: tt.uid, GID: tt.gid, RequirePrivilegeDrop: true}
+			aReq, err := sysProcAttr(uReq, false)
+			if tt.wantDrop {
+				if err != nil {
+					t.Fatalf("sysProcAttr(RequirePrivilegeDrop=true): unexpected err %v", err)
+				}
+				if aReq.Credential == nil || aReq.Credential.Uid != uint32(tt.uid) || aReq.Credential.Gid != uint32(tt.gid) {
+					t.Errorf("RequirePrivilegeDrop=true Credential = %+v, want (%d, %d)", aReq.Credential, tt.uid, tt.gid)
+				}
+			} else {
+				if !errors.Is(err, errPrivilegeDrop) {
+					t.Errorf("sysProcAttr(RequirePrivilegeDrop=true): err = %v, want errPrivilegeDrop", err)
+				}
+				if aReq != nil {
+					t.Errorf("sysProcAttr(RequirePrivilegeDrop=true): expected nil SysProcAttr on error, got %+v", aReq)
+				}
+			}
+		})
+	}
+}
+
 // TestPrivilegeDropRequiredRefusesSessions: with a required drop and no
 // container user, shell and exec are refused.
 func TestPrivilegeDropRequiredRefusesSessions(t *testing.T) {
