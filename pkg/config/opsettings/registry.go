@@ -339,7 +339,6 @@ func init() {
 			KoanfPaths: []string{
 				"server.scim",
 				"server.scim.enabled",
-				"server.scim.default_role",
 				"server.scim.max_tokens",
 				"server.scim.token_max_expiry_days",
 				"server.scim.rate_limit_per_minute",

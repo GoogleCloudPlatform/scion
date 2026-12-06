@@ -1,0 +1,47 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package authctx
+
+import "context"
+
+// SCIMTokenMeta carries the authenticated SCIM 2.0 provisioning bearer token
+// metadata attached by UnifiedAuthMiddleware Step 0. It carries no raw
+// bearer secret or key hash.
+type SCIMTokenMeta struct {
+	ID     string
+	Name   string
+	Prefix string
+}
+
+type scimTokenKey struct{}
+
+// WithSCIMToken returns a copy of ctx carrying meta as the authenticated SCIM
+// provisioning bearer token for the request.
+func WithSCIMToken(ctx context.Context, meta SCIMTokenMeta) context.Context {
+	return context.WithValue(ctx, scimTokenKey{}, meta)
+}
+
+// SCIMToken returns the authenticated SCIM bearer token metadata recorded on
+// ctx. ok is false when the request was not authenticated by a SCIM token.
+func SCIMToken(ctx context.Context) (SCIMTokenMeta, bool) {
+	if ctx == nil {
+		return SCIMTokenMeta{}, false
+	}
+	meta, ok := ctx.Value(scimTokenKey{}).(SCIMTokenMeta)
+	if !ok || meta.ID == "" {
+		return SCIMTokenMeta{}, false
+	}
+	return meta, true
+}

@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
@@ -223,6 +224,9 @@ func (s *Server) revokeUserSessions(w http.ResponseWriter, r *http.Request, id s
 		return
 	}
 
+	if u, err := s.store.GetUser(r.Context(), id); err == nil && u != nil && u.Email != "" {
+		s.InvalidateProxyUserCache(u.Email)
+	}
 	s.publishConduitAuthzChanged(conduitAuthzMatch{UserID: id})
 	slog.Info("Admin revoked all sessions for user",
 		"user_id", id,
@@ -727,6 +731,7 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 		needsCrossUserUpdate = true
 	}
 
+	beforeEmail := user.Email
 	// The record the field permissions are checked on: a token's selectors
 	// name the hub-level user record; a session keeps the user record.
 	userTarget := Resource{Type: "user", ID: user.ID}
@@ -825,6 +830,14 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusConflict, ErrCodeConflict, statusErr.Error(), nil)
 		return
 	}
+	if scimErr := s.checkSCIMManagedUserMutation(ctx, s.store, user, updates.DisplayName, updates.Status); scimErr != nil {
+		if errors.Is(scimErr, errSCIMManagedUserDisplayName) || errors.Is(scimErr, errSCIMManagedUserReactivate) {
+			writeError(w, http.StatusConflict, ErrCodeConflict, scimErr.Error(), map[string]interface{}{"reason": "scim_managed"})
+		} else {
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "user update failed: "+scimErr.Error(), nil)
+		}
+		return
+	}
 
 	// ── Execute ALL mutations in a single atomic transaction (R4-C1) ──
 
@@ -853,6 +866,9 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 		}
 		if statusErr := rejectInvitedStatusChange(updates.Status, beforeStatus); statusErr != nil {
 			return statusErr
+		}
+		if scimErr := s.checkSCIMManagedUserMutation(ctx, tx, txUser, updates.DisplayName, updates.Status); scimErr != nil {
+			return scimErr
 		}
 
 		// Suspension must not leave a scope with no active constraint
@@ -975,7 +991,9 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 			writeUserDeletionInProgress(w, userDeletionInProgressFor(ctx, s.store, user.ID))
 			return
 		}
-		if errors.Is(err, errLastSuperAdmin) || errors.Is(err, errSelfDemotion) || errors.Is(err, errRoleOnInvitedUser) || errors.Is(err, errActivateInvitedUser) || errors.Is(err, errSuspendInvitedUser) || errors.Is(err, errRoleOnTestFixture) {
+		if errors.Is(err, errSCIMManagedUserDisplayName) || errors.Is(err, errSCIMManagedUserReactivate) {
+			writeError(w, http.StatusConflict, ErrCodeConflict, err.Error(), map[string]interface{}{"reason": "scim_managed"})
+		} else if errors.Is(err, errLastSuperAdmin) || errors.Is(err, errSelfDemotion) || errors.Is(err, errRoleOnInvitedUser) || errors.Is(err, errActivateInvitedUser) || errors.Is(err, errSuspendInvitedUser) || errors.Is(err, errRoleOnTestFixture) {
 			writeError(w, http.StatusConflict, ErrCodeConflict, err.Error(), nil)
 		} else if errors.Is(err, errBindingStateDrift) {
 			writeBindingStateDrift(w, err)
@@ -988,6 +1006,9 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 
 	if needsPromote || needsSuspend {
 		s.publishConduitAuthzChanged(conduitAuthzMatch{UserID: user.ID})
+	}
+	if needsPromote || needsSuspend || suspended || !strings.EqualFold(beforeEmail, user.Email) {
+		s.InvalidateProxyUserCache(beforeEmail, user.Email)
 	}
 	// A suspended issuer's agent delegation grants end, best effort:
 	// exchange and use already deny them (.design/agent-delegation.md
@@ -1164,6 +1185,63 @@ func rejectInvitedStatusChange(newStatus *string, currentStatus string) error {
 		return errSuspendInvitedUser
 	}
 	return errActivateInvitedUser
+}
+
+var (
+	errSCIMManagedUserDisplayName = errors.New("displayName is managed by SCIM and cannot be edited locally")
+	errSCIMManagedUserReactivate  = errors.New("SCIM-managed users cannot be reactivated locally; reactivate the user in your identity provider")
+)
+
+// isAdminEmail reports whether email matches an entry in server.admin_emails
+// (case-insensitively, ignoring surrounding whitespace).
+func (s *Server) isAdminEmail(email string) bool {
+	norm := strings.ToLower(strings.TrimSpace(email))
+	if norm == "" {
+		return false
+	}
+	for _, ae := range s.AdminEmails() {
+		if strings.EqualFold(strings.TrimSpace(ae), norm) {
+			return true
+		}
+	}
+	return false
+}
+
+// isSCIMPrivilegedUser reports whether u is considered privileged by SCIM
+// (matching scimserver/users.go:isPrivilegedUser): Role=="admin", configured in
+// server.admin_emails, or holding a direct system-scope role binding.
+func (s *Server) isSCIMPrivilegedUser(ctx context.Context, st store.Store, u *store.User) (bool, error) {
+	if u.Role == store.UserRoleAdmin || s.isAdminEmail(u.Email) {
+		return true, nil
+	}
+	return userHoldsSystemRoleBinding(ctx, st, u)
+}
+
+// checkSCIMManagedUserMutation blocks local edits to IdP-owned fields
+// (displayName and reactivation from suspended) on SCIM-managed users while
+// SCIM provisioning is enabled, preserving Scion-local RBAC role updates, user
+// preferences, and break-glass admin suspension. Privileged target users are
+// exempt from the local reactivation block because SCIM unconditionally refuses
+// to reactivate them (403 Forbidden), so interactive super-admins must remain
+// able to reactivate them locally.
+func (s *Server) checkSCIMManagedUserMutation(ctx context.Context, st store.Store, target *store.User, newDisplayName, newStatus *string) error {
+	if !s.isSCIMProvisioningEnabled() || !target.SCIMManaged {
+		return nil
+	}
+	if newDisplayName != nil && *newDisplayName != target.DisplayName {
+		return errSCIMManagedUserDisplayName
+	}
+	// Kept inline: classifies the admin reactivate target status, not an access-control check.
+	if newStatus != nil && *newStatus == store.UserStatusActive && target.Status != store.UserStatusActive {
+		privileged, err := s.isSCIMPrivilegedUser(ctx, st, target)
+		if err != nil {
+			return fmt.Errorf("check target privileged status: %w", err)
+		}
+		if !privileged {
+			return errSCIMManagedUserReactivate
+		}
+	}
+	return nil
 }
 
 // bindingMutationKind describes what happened to super-admin bindings during
@@ -1573,6 +1651,7 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request, id string) {
 	}
 
 	s.afterUserDeleted(ctx, id)
+	s.InvalidateProxyUserCache(user.Email)
 
 	w.WriteHeader(http.StatusNoContent)
 }

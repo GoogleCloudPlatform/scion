@@ -86,6 +86,9 @@ const (
 	// /api/v1/webhooks/github, and /api/v1/webhooks/jira). Uses
 	// PublicIngress when active, falling back to Public.
 	HubEndpointForWebhooks HubEndpointUse = "webhooks"
+	// HubEndpointForSCIM is the public hub URL prefixed onto SCIM 2.0
+	// resource meta.location URLs (/scim/v2/...).
+	HubEndpointForSCIM HubEndpointUse = "scim"
 )
 
 // hubEndpointKind selects one of the resolved endpoints.
@@ -119,6 +122,7 @@ var hubEndpointUses = map[HubEndpointUse]hubEndpointKind{
 	HubEndpointForConduitCheck:      hubEndpointPublic,
 	HubEndpointForAgentLinks:        hubEndpointPublic,
 	HubEndpointForWebhooks:          hubEndpointPublicIngress,
+	HubEndpointForSCIM:              hubEndpointPublic,
 }
 
 // Public endpoint sources reported by HubEndpoints.PublicSource besides the

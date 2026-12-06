@@ -260,6 +260,9 @@ const (
 	// linked to a local federated account (a visitor). It names no
 	// unlinked federated user and no federated agent or service identity.
 	CredentialFederatedUser CredentialKind = "federated_user"
+	// CredentialSCIMToken is a Hub-scoped SCIM 2.0 provisioning bearer token
+	// (scion_scim_*), strictly isolated to /scim/v2/* routes (#6159).
+	CredentialSCIMToken CredentialKind = "scim_token"
 )
 
 // validCredentialKinds is the closed set of recognized credential kinds.
@@ -274,6 +277,7 @@ var validCredentialKinds = map[CredentialKind]bool{
 	CredentialDelegatedAgent:     true,
 	CredentialWorkloadDelegation: true,
 	CredentialFederatedUser:      true,
+	CredentialSCIMToken:          true,
 }
 
 // SecurityEffect classifies the security-meaningful consequence of an

@@ -73,6 +73,7 @@ type HookStore struct {
 	OnDeactivateAgentServiceAccountAssigns             func(ctx context.Context, agentID string, d store.Deactivation) (int, error)
 	OnDeactivateDelegationEdgesForDelegate             func(ctx context.Context, delegateType, delegateID string, d store.Deactivation) (int, error)
 	OnDeleteAgent                                      func(ctx context.Context, id string) error
+	OnDeleteGroup                                      func(ctx context.Context, id string) error
 	OnDeleteHubSetting                                 func(ctx context.Context, section string) error
 	OnDeleteJiraServiceAccount                         func(ctx context.Context, id string) error
 	OnForceDeleteJiraServiceAccount                    func(ctx context.Context, serviceAccountID string) ([]string, error)
@@ -107,9 +108,11 @@ type HookStore struct {
 	OnGetEncryptionPolicy                              func(ctx context.Context) (*store.EncryptionPolicy, error)
 	OnGetEnvVar                                        func(ctx context.Context, key, scope, scopeID string) (*store.EnvVar, error)
 	OnGetGCPServiceAccount                             func(ctx context.Context, id string) (*store.GCPServiceAccount, error)
+	OnGetGroup                                         func(ctx context.Context, id string) (*store.Group, error)
 	OnGetGroupBySlug                                   func(ctx context.Context, slug string) (*store.Group, error)
 	OnGetGroupMembers                                  func(ctx context.Context, groupID string) ([]store.GroupMember, error)
 	OnGetGroupMembership                               func(ctx context.Context, groupID, memberType, memberID string) (*store.GroupMember, error)
+	OnGetGroupsByIDs                                   func(ctx context.Context, ids []string) ([]store.Group, error)
 	OnGetHubSetting                                    func(ctx context.Context, section string) (*store.HubSetting, error)
 	OnGetMaintenanceOperation                          func(ctx context.Context, key string) (*store.MaintenanceOperation, error)
 	OnGetLimitDefinitionByName                         func(ctx context.Context, name string) (*store.LimitDefinition, error)
@@ -117,6 +120,7 @@ type HookStore struct {
 	OnGetNotification                                  func(ctx context.Context, id string) (*store.Notification, error)
 	OnGetNotificationSubscriptions                     func(ctx context.Context, agentID string) ([]store.NotificationSubscription, error)
 	OnGetNotificationSubscriptionsByProjectScope       func(ctx context.Context, projectID string) ([]store.NotificationSubscription, error)
+	OnGetParentGroups                                  func(ctx context.Context, groupID string) ([]string, error)
 	OnGetProject                                       func(ctx context.Context, id string) (*store.Project, error)
 	OnGetProjectBySlug                                 func(ctx context.Context, slug string) (*store.Project, error)
 	OnGetProjectGitSSHKey                              func(ctx context.Context, projectID string) (*store.ProjectGitSSHKey, error)
@@ -130,6 +134,7 @@ type HookStore struct {
 	OnGetUser                                          func(ctx context.Context, id string) (*store.User, error)
 	OnGetUserAccessToken                               func(ctx context.Context, id string) (*store.UserAccessToken, error)
 	OnGetUserByEmail                                   func(ctx context.Context, email string) (*store.User, error)
+	OnGetUserGroups                                    func(ctx context.Context, userID string) ([]store.GroupMember, error)
 	OnGetUsersByIDs                                    func(ctx context.Context, ids []string) (map[string]*store.User, error)
 	OnHasActiveAgentHold                               func(ctx context.Context, agentID string) (bool, error)
 	OnHasAgentDeliveryHold                             func(ctx context.Context, agentID string) (bool, error)
@@ -162,6 +167,7 @@ type HookStore struct {
 	OnListUsers                                        func(ctx context.Context, filter store.UserFilter, opts store.ListOptions) (*store.ListResult[store.User], error)
 	OnListWaitingFiresForTarget                        func(ctx context.Context, targetID string, limit int) ([]string, error)
 	OnLockAgentDelegationGrant                         func(ctx context.Context, id string) (*store.AgentDelegationGrant, error)
+	OnLockGroupRow                                     func(ctx context.Context, id string) error
 	OnLockProjectForMembership                         func(ctx context.Context, projectID string) error
 	OnLockUserRow                                      func(ctx context.Context, id string, exclusive bool) error
 	OnMigrate                                          func(ctx context.Context) error
@@ -178,6 +184,7 @@ type HookStore struct {
 	OnSwapSystemRunIntent                              func(ctx context.Context, agentID string, intent store.RunIntent) (store.RunIntent, time.Time, error)
 	OnUpdateAgentDeletion                              func(ctx context.Context, id string, pred store.DeletionPredicate, set store.DeletionFields) (int, error)
 	OnUpdateAgentStatus                                func(ctx context.Context, id string, status store.AgentStatusUpdate) error
+	OnUpdateGroup                                      func(ctx context.Context, group *store.Group) error
 	OnUpdateMaintenanceRun                             func(ctx context.Context, run *store.MaintenanceOperationRun) error
 	OnUpdateRunningMaintenanceRun                      func(ctx context.Context, run *store.MaintenanceOperationRun, ownerInstanceID string) error
 	OnMarkMaintenanceRunRestarting                     func(ctx context.Context, run *store.MaintenanceOperationRun, ownerInstanceID string) error
@@ -398,6 +405,13 @@ func (h *HookStore) DeleteAgent(ctx context.Context, id string) error {
 	return h.Store.DeleteAgent(ctx, id)
 }
 
+func (h *HookStore) DeleteGroup(ctx context.Context, id string) error {
+	if h.OnDeleteGroup != nil && h.Fault.Active() {
+		return h.OnDeleteGroup(ctx, id)
+	}
+	return h.Store.DeleteGroup(ctx, id)
+}
+
 func (h *HookStore) DeleteUser(ctx context.Context, id string) error {
 	if h.OnDeleteUser != nil && h.Fault.Active() {
 		return h.OnDeleteUser(ctx, id)
@@ -538,6 +552,13 @@ func (h *HookStore) GetGCPServiceAccount(ctx context.Context, id string) (*store
 	return h.Store.GetGCPServiceAccount(ctx, id)
 }
 
+func (h *HookStore) GetGroup(ctx context.Context, id string) (*store.Group, error) {
+	if h.OnGetGroup != nil && h.Fault.Active() {
+		return h.OnGetGroup(ctx, id)
+	}
+	return h.Store.GetGroup(ctx, id)
+}
+
 func (h *HookStore) GetGroupBySlug(ctx context.Context, slug string) (*store.Group, error) {
 	if h.OnGetGroupBySlug != nil && h.Fault.Active() {
 		return h.OnGetGroupBySlug(ctx, slug)
@@ -557,6 +578,20 @@ func (h *HookStore) GetGroupMembership(ctx context.Context, groupID, memberType,
 		return h.OnGetGroupMembership(ctx, groupID, memberType, memberID)
 	}
 	return h.Store.GetGroupMembership(ctx, groupID, memberType, memberID)
+}
+
+func (h *HookStore) GetGroupsByIDs(ctx context.Context, ids []string) ([]store.Group, error) {
+	if h.OnGetGroupsByIDs != nil && h.Fault.Active() {
+		return h.OnGetGroupsByIDs(ctx, ids)
+	}
+	return h.Store.GetGroupsByIDs(ctx, ids)
+}
+
+func (h *HookStore) GetParentGroups(ctx context.Context, groupID string) ([]string, error) {
+	if h.OnGetParentGroups != nil && h.Fault.Active() {
+		return h.OnGetParentGroups(ctx, groupID)
+	}
+	return h.Store.GetParentGroups(ctx, groupID)
 }
 
 func (h *HookStore) GetLimitDefinitionByName(ctx context.Context, name string) (*store.LimitDefinition, error) {
@@ -683,6 +718,13 @@ func (h *HookStore) GetUserByEmail(ctx context.Context, email string) (*store.Us
 		return h.OnGetUserByEmail(ctx, email)
 	}
 	return h.Store.GetUserByEmail(ctx, email)
+}
+
+func (h *HookStore) GetUserGroups(ctx context.Context, userID string) ([]store.GroupMember, error) {
+	if h.OnGetUserGroups != nil && h.Fault.Active() {
+		return h.OnGetUserGroups(ctx, userID)
+	}
+	return h.Store.GetUserGroups(ctx, userID)
 }
 
 func (h *HookStore) GetUsersByIDs(ctx context.Context, ids []string) (map[string]*store.User, error) {
@@ -867,6 +909,13 @@ func (h *HookStore) LockAgentDelegationGrant(ctx context.Context, id string) (*s
 	return h.Store.LockAgentDelegationGrant(ctx, id)
 }
 
+func (h *HookStore) LockGroupRow(ctx context.Context, id string) error {
+	if h.OnLockGroupRow != nil && h.Fault.Active() {
+		return h.OnLockGroupRow(ctx, id)
+	}
+	return h.Store.LockGroupRow(ctx, id)
+}
+
 func (h *HookStore) LockProjectForMembership(ctx context.Context, projectID string) error {
 	if h.OnLockProjectForMembership != nil && h.Fault.Active() {
 		return h.OnLockProjectForMembership(ctx, projectID)
@@ -977,6 +1026,13 @@ func (h *HookStore) UpdateNotificationStateIfAcknowledged(ctx context.Context, i
 		return h.OnUpdateNotificationStateIfAcknowledged(ctx, id, message, resourceID, observedAcknowledged)
 	}
 	return h.Store.UpdateNotificationStateIfAcknowledged(ctx, id, message, resourceID, observedAcknowledged)
+}
+
+func (h *HookStore) UpdateGroup(ctx context.Context, group *store.Group) error {
+	if h.OnUpdateGroup != nil && h.Fault.Active() {
+		return h.OnUpdateGroup(ctx, group)
+	}
+	return h.Store.UpdateGroup(ctx, group)
 }
 
 func (h *HookStore) UpdateProject(ctx context.Context, project *store.Project) error {

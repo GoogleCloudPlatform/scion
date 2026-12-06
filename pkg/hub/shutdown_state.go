@@ -94,6 +94,10 @@ func (st *shutdownState) refuseDuringShutdown(next http.Handler, exempt func(*ht
 			next.ServeHTTP(w, r)
 			return
 		}
+		if isSCIMPath(r.URL.Path) {
+			writeSCIMShuttingDown(w)
+			return
+		}
 		writeShuttingDown(w)
 	})
 }
@@ -111,17 +115,18 @@ func isBrokerRequest(r *http.Request) bool {
 }
 
 // isMountedHubRequest reports whether the web server's mux dispatches r to
-// the mounted hub API (the "/api/v1/" and "/.well-known/" patterns of
-// MountHubAPI). The hub handler applies its own shutdown refusal, which
-// knows the caller's identity, so the web server leaves these requests to
-// it. Web routes under /api/v1/ with their own, more specific pattern (for
-// example /api/v1/auth/test-login) stay with the web server's refusal.
+// the mounted hub API (the "/api/v1/", "/.well-known/", and "/scim/v2/"
+// patterns of MountHubAPI). The hub handler applies its own shutdown refusal,
+// which knows the caller's identity and SCIM content-type contract, so the web
+// server leaves these requests to it. Web routes under /api/v1/ with their own,
+// more specific pattern (for example /api/v1/auth/test-login) stay with the web
+// server's refusal.
 func (ws *WebServer) isMountedHubRequest(r *http.Request) bool {
 	if ws.hubHandler == nil || ws.mux == nil {
 		return false
 	}
 	_, pattern := ws.mux.Handler(r)
-	return pattern == "/api/v1/" || pattern == "/.well-known/"
+	return pattern == "/api/v1/" || pattern == "/.well-known/" || pattern == "/scim/v2/" || pattern == "/scim/v2"
 }
 
 // writeShuttingDown writes the refusal of a request received during

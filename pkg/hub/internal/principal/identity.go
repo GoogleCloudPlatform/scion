@@ -572,4 +572,7 @@ const (
 	// AuthTypeAgentDelegation marks a request authenticated with an agent
 	// delegated credential (.design/agent-delegation.md §12.1).
 	AuthTypeAgentDelegation = "agent-delegation"
+	// AuthTypeSCIM marks a request authenticated with a SCIM 2.0 provisioning
+	// bearer token (GoogleCloudPlatform/scion#6159).
+	AuthTypeSCIM = "scim"
 )

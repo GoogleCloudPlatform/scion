@@ -120,6 +120,13 @@ func (s *Server) handleAdminInvitesList(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleAdminInvitesCreate(w http.ResponseWriter, r *http.Request, user UserIdentity) {
+	if s.isSCIMProvisioningEnabled() {
+		writeError(w, http.StatusConflict, ErrCodeConflict,
+			"invite codes are disabled while SCIM provisioning is enabled; provision users through your identity provider",
+			map[string]interface{}{"reason": "scim_enabled"})
+		return
+	}
+
 	var req InviteCreateRequest
 	if err := readJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "invalid request body", nil)

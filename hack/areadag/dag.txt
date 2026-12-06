@@ -53,6 +53,7 @@ area        maintenance
 area        oidckeys
 area        pricing
 area        projecttransfer
+area        scimserver
 area        trigger                 # imports apierr, hubfire, trigger/source
 area        webchat
 area        workspacemigrate

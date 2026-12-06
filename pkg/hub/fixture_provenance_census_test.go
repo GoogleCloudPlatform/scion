@@ -195,6 +195,8 @@ var fixtureCreateSites = []fixtureCreateSite{
 		"ensure the global project at startup/broker registration; system-created, no principal"},
 	{"pkg/hub/seed.go", "s.CreateGroup(ctx, group)", false,
 		"hub seeding of built-in groups at startup; system-created, no principal"},
+	{"pkg/hub/scimserver/groups.go", "tx.CreateGroup(ctx, g)", false,
+		"SCIM 2.0 IdP group provisioning (AuthTypeSCIM bearer token, never a test identity fixture)"},
 	{"cmd/server_broker.go", "s.CreateProject(ctx, globalProject)", false,
 		"combo-server bootstrap of the global project; system-created, no principal"},
 	{"perf/bench/seed/main.go", "s.CreateProject(ctx, project)", false,
