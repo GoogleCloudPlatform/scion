@@ -21,21 +21,61 @@ import (
 	"testing"
 
 	policytroubleshooterpb "cloud.google.com/go/policytroubleshooter/iam/apiv3/iampb"
+	gax "github.com/googleapis/gax-go/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
+// gcpPTFakeClient is a scriptable PTClient for tests.
+type gcpPTFakeClient struct {
+	resp *policytroubleshooterpb.TroubleshootIamPolicyResponse
+	err  error
+	// captured records the last request for assertions.
+	captured *policytroubleshooterpb.TroubleshootIamPolicyRequest
+}
+
+func (f *gcpPTFakeClient) TroubleshootIamPolicy(
+	_ context.Context,
+	req *policytroubleshooterpb.TroubleshootIamPolicyRequest,
+	_ ...gax.CallOption,
+) (*policytroubleshooterpb.TroubleshootIamPolicyResponse, error) {
+	f.captured = req
+	return f.resp, f.err
+}
+
+var (
+	gcpPTTestCaller = store.Principal{
+		Kind:                store.PrincipalAgent,
+		ID:                  "agent-1",
+		ServiceAccountEmail: "agent@my-project.iam.gserviceaccount.com",
+	}
+
+	gcpPTTestHumanCaller = store.Principal{
+		Kind:  store.PrincipalUser,
+		ID:    "user-1",
+		Email: "alice@example.com",
+	}
+
+	gcpPTTestTargetSA = &store.GCPServiceAccount{
+		ID:        "sa-1",
+		Email:     "target@target-project.iam.gserviceaccount.com",
+		ProjectID: "target-project",
+	}
+
+	gcpPTTestHubSAEmail = "hub-sa@hub-project.iam.gserviceaccount.com"
+)
+
 func TestPolicyTroubleshooterChecker_CallerHasActAsDirectly(t *testing.T) {
-	fake := &fakePTClient{
+	fake := &gcpPTFakeClient{
 		resp: &policytroubleshooterpb.TroubleshootIamPolicyResponse{
 			OverallAccessState: policytroubleshooterpb.TroubleshootIamPolicyResponse_CAN_ACCESS,
 		},
 	}
-	checker := NewPolicyTroubleshooterChecker(fake, testHubSAEmail, true)
+	checker := NewPolicyTroubleshooterChecker(fake, gcpPTTestHubSAEmail, true)
 
-	result, err := checker.CanActAs(context.Background(), testCaller, testTargetSA)
+	result, err := checker.CanActAs(context.Background(), gcpPTTestCaller, gcpPTTestTargetSA)
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -72,14 +112,14 @@ func TestPolicyTroubleshooterChecker_CallerHasActAsViaProjectBinding(t *testing.
 	// From PT's perspective, a project-level binding is the same CAN_ACCESS
 	// result; the difference is only in the explained policies. This test
 	// verifies the checker maps it the same way.
-	fake := &fakePTClient{
+	fake := &gcpPTFakeClient{
 		resp: &policytroubleshooterpb.TroubleshootIamPolicyResponse{
 			OverallAccessState: policytroubleshooterpb.TroubleshootIamPolicyResponse_CAN_ACCESS,
 		},
 	}
-	checker := NewPolicyTroubleshooterChecker(fake, testHubSAEmail, true)
+	checker := NewPolicyTroubleshooterChecker(fake, gcpPTTestHubSAEmail, true)
 
-	result, err := checker.CanActAs(context.Background(), testCaller, testTargetSA)
+	result, err := checker.CanActAs(context.Background(), gcpPTTestCaller, gcpPTTestTargetSA)
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -90,14 +130,14 @@ func TestPolicyTroubleshooterChecker_CallerHasActAsViaProjectBinding(t *testing.
 }
 
 func TestPolicyTroubleshooterChecker_CallerDoesNotHaveActAs(t *testing.T) {
-	fake := &fakePTClient{
+	fake := &gcpPTFakeClient{
 		resp: &policytroubleshooterpb.TroubleshootIamPolicyResponse{
 			OverallAccessState: policytroubleshooterpb.TroubleshootIamPolicyResponse_CANNOT_ACCESS,
 		},
 	}
-	checker := NewPolicyTroubleshooterChecker(fake, testHubSAEmail, true)
+	checker := NewPolicyTroubleshooterChecker(fake, gcpPTTestHubSAEmail, true)
 
-	result, err := checker.CanActAs(context.Background(), testCaller, testTargetSA)
+	result, err := checker.CanActAs(context.Background(), gcpPTTestCaller, gcpPTTestTargetSA)
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -115,7 +155,7 @@ func TestPolicyTroubleshooterChecker_CallerDoesNotHaveActAs(t *testing.T) {
 
 func TestPolicyTroubleshooterChecker_DenyPolicyOverridesAllow(t *testing.T) {
 	// CANNOT_ACCESS with a deny policy explanation that says DENIED.
-	fake := &fakePTClient{
+	fake := &gcpPTFakeClient{
 		resp: &policytroubleshooterpb.TroubleshootIamPolicyResponse{
 			OverallAccessState: policytroubleshooterpb.TroubleshootIamPolicyResponse_CANNOT_ACCESS,
 			DenyPolicyExplanation: &policytroubleshooterpb.DenyPolicyExplanation{
@@ -123,9 +163,9 @@ func TestPolicyTroubleshooterChecker_DenyPolicyOverridesAllow(t *testing.T) {
 			},
 		},
 	}
-	checker := NewPolicyTroubleshooterChecker(fake, testHubSAEmail, true)
+	checker := NewPolicyTroubleshooterChecker(fake, gcpPTTestHubSAEmail, true)
 
-	result, err := checker.CanActAs(context.Background(), testCaller, testTargetSA)
+	result, err := checker.CanActAs(context.Background(), gcpPTTestCaller, gcpPTTestTargetSA)
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -140,7 +180,7 @@ func TestPolicyTroubleshooterChecker_DenyPolicyOverridesAllow(t *testing.T) {
 
 func TestPolicyTroubleshooterChecker_GroupBindingUnresolvable(t *testing.T) {
 	// UNKNOWN_INFO with MEMBERSHIP_UNKNOWN_INFO on a group binding.
-	fake := &fakePTClient{
+	fake := &gcpPTFakeClient{
 		resp: &policytroubleshooterpb.TroubleshootIamPolicyResponse{
 			OverallAccessState: policytroubleshooterpb.TroubleshootIamPolicyResponse_UNKNOWN_INFO,
 			AllowPolicyExplanation: &policytroubleshooterpb.AllowPolicyExplanation{
@@ -161,9 +201,9 @@ func TestPolicyTroubleshooterChecker_GroupBindingUnresolvable(t *testing.T) {
 			},
 		},
 	}
-	checker := NewPolicyTroubleshooterChecker(fake, testHubSAEmail, true)
+	checker := NewPolicyTroubleshooterChecker(fake, gcpPTTestHubSAEmail, true)
 
-	result, err := checker.CanActAs(context.Background(), testCaller, testTargetSA)
+	result, err := checker.CanActAs(context.Background(), gcpPTTestCaller, gcpPTTestTargetSA)
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -180,14 +220,14 @@ func TestPolicyTroubleshooterChecker_GroupBindingUnresolvable(t *testing.T) {
 }
 
 func TestPolicyTroubleshooterChecker_ConditionalBinding(t *testing.T) {
-	fake := &fakePTClient{
+	fake := &gcpPTFakeClient{
 		resp: &policytroubleshooterpb.TroubleshootIamPolicyResponse{
 			OverallAccessState: policytroubleshooterpb.TroubleshootIamPolicyResponse_UNKNOWN_CONDITIONAL,
 		},
 	}
-	checker := NewPolicyTroubleshooterChecker(fake, testHubSAEmail, true)
+	checker := NewPolicyTroubleshooterChecker(fake, gcpPTTestHubSAEmail, true)
 
-	result, err := checker.CanActAs(context.Background(), testCaller, testTargetSA)
+	result, err := checker.CanActAs(context.Background(), gcpPTTestCaller, gcpPTTestTargetSA)
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -201,12 +241,12 @@ func TestPolicyTroubleshooterChecker_ConditionalBinding(t *testing.T) {
 }
 
 func TestPolicyTroubleshooterChecker_GRPCUnavailable(t *testing.T) {
-	fake := &fakePTClient{
+	fake := &gcpPTFakeClient{
 		err: status.Error(codes.Unavailable, "service unavailable"),
 	}
-	checker := NewPolicyTroubleshooterChecker(fake, testHubSAEmail, true)
+	checker := NewPolicyTroubleshooterChecker(fake, gcpPTTestHubSAEmail, true)
 
-	result, err := checker.CanActAs(context.Background(), testCaller, testTargetSA)
+	result, err := checker.CanActAs(context.Background(), gcpPTTestCaller, gcpPTTestTargetSA)
 
 	if err == nil {
 		t.Fatal("expected an error")
@@ -220,12 +260,12 @@ func TestPolicyTroubleshooterChecker_GRPCUnavailable(t *testing.T) {
 }
 
 func TestPolicyTroubleshooterChecker_GRPCPermissionDenied(t *testing.T) {
-	fake := &fakePTClient{
+	fake := &gcpPTFakeClient{
 		err: status.Error(codes.PermissionDenied, "caller does not have permission"),
 	}
-	checker := NewPolicyTroubleshooterChecker(fake, testHubSAEmail, true)
+	checker := NewPolicyTroubleshooterChecker(fake, gcpPTTestHubSAEmail, true)
 
-	result, err := checker.CanActAs(context.Background(), testCaller, testTargetSA)
+	result, err := checker.CanActAs(context.Background(), gcpPTTestCaller, gcpPTTestTargetSA)
 
 	if err == nil {
 		t.Fatal("expected an error")
@@ -236,12 +276,12 @@ func TestPolicyTroubleshooterChecker_GRPCPermissionDenied(t *testing.T) {
 }
 
 func TestPolicyTroubleshooterChecker_EmptyProjectID(t *testing.T) {
-	fake := &fakePTClient{
+	fake := &gcpPTFakeClient{
 		resp: &policytroubleshooterpb.TroubleshootIamPolicyResponse{
 			OverallAccessState: policytroubleshooterpb.TroubleshootIamPolicyResponse_CAN_ACCESS,
 		},
 	}
-	checker := NewPolicyTroubleshooterChecker(fake, testHubSAEmail, true)
+	checker := NewPolicyTroubleshooterChecker(fake, gcpPTTestHubSAEmail, true)
 
 	noProjectSA := &store.GCPServiceAccount{
 		ID:    "sa-no-project",
@@ -249,7 +289,7 @@ func TestPolicyTroubleshooterChecker_EmptyProjectID(t *testing.T) {
 		// ProjectID intentionally empty
 	}
 
-	result, err := checker.CanActAs(context.Background(), testCaller, noProjectSA)
+	result, err := checker.CanActAs(context.Background(), gcpPTTestCaller, noProjectSA)
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -263,14 +303,14 @@ func TestPolicyTroubleshooterChecker_EmptyProjectID(t *testing.T) {
 }
 
 func TestPolicyTroubleshooterChecker_AgentCaller(t *testing.T) {
-	fake := &fakePTClient{
+	fake := &gcpPTFakeClient{
 		resp: &policytroubleshooterpb.TroubleshootIamPolicyResponse{
 			OverallAccessState: policytroubleshooterpb.TroubleshootIamPolicyResponse_CAN_ACCESS,
 		},
 	}
-	checker := NewPolicyTroubleshooterChecker(fake, testHubSAEmail, true)
+	checker := NewPolicyTroubleshooterChecker(fake, gcpPTTestHubSAEmail, true)
 
-	result, err := checker.CanActAs(context.Background(), testCaller, testTargetSA)
+	result, err := checker.CanActAs(context.Background(), gcpPTTestCaller, gcpPTTestTargetSA)
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -286,14 +326,14 @@ func TestPolicyTroubleshooterChecker_AgentCaller(t *testing.T) {
 }
 
 func TestPolicyTroubleshooterChecker_HumanCaller(t *testing.T) {
-	fake := &fakePTClient{
+	fake := &gcpPTFakeClient{
 		resp: &policytroubleshooterpb.TroubleshootIamPolicyResponse{
 			OverallAccessState: policytroubleshooterpb.TroubleshootIamPolicyResponse_CAN_ACCESS,
 		},
 	}
-	checker := NewPolicyTroubleshooterChecker(fake, testHubSAEmail, true)
+	checker := NewPolicyTroubleshooterChecker(fake, gcpPTTestHubSAEmail, true)
 
-	result, err := checker.CanActAs(context.Background(), testHumanCaller, testTargetSA)
+	result, err := checker.CanActAs(context.Background(), gcpPTTestHumanCaller, gcpPTTestTargetSA)
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -310,14 +350,14 @@ func TestPolicyTroubleshooterChecker_HumanCaller(t *testing.T) {
 
 func TestPolicyTroubleshooterChecker_UnrecognisedState(t *testing.T) {
 	// Simulate an unknown/future enum value.
-	fake := &fakePTClient{
+	fake := &gcpPTFakeClient{
 		resp: &policytroubleshooterpb.TroubleshootIamPolicyResponse{
 			OverallAccessState: policytroubleshooterpb.TroubleshootIamPolicyResponse_OverallAccessState(999),
 		},
 	}
-	checker := NewPolicyTroubleshooterChecker(fake, testHubSAEmail, true)
+	checker := NewPolicyTroubleshooterChecker(fake, gcpPTTestHubSAEmail, true)
 
-	result, err := checker.CanActAs(context.Background(), testCaller, testTargetSA)
+	result, err := checker.CanActAs(context.Background(), gcpPTTestCaller, gcpPTTestTargetSA)
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -333,14 +373,14 @@ func TestPolicyTroubleshooterChecker_UnrecognisedState(t *testing.T) {
 func TestPolicyTroubleshooterChecker_UnknownInfoWithoutGroupDetails(t *testing.T) {
 	// UNKNOWN_INFO but no group-specific binding detail — should still produce
 	// a useful reason mentioning securityReviewer.
-	fake := &fakePTClient{
+	fake := &gcpPTFakeClient{
 		resp: &policytroubleshooterpb.TroubleshootIamPolicyResponse{
 			OverallAccessState: policytroubleshooterpb.TroubleshootIamPolicyResponse_UNKNOWN_INFO,
 		},
 	}
-	checker := NewPolicyTroubleshooterChecker(fake, testHubSAEmail, true)
+	checker := NewPolicyTroubleshooterChecker(fake, gcpPTTestHubSAEmail, true)
 
-	result, err := checker.CanActAs(context.Background(), testCaller, testTargetSA)
+	result, err := checker.CanActAs(context.Background(), gcpPTTestCaller, gcpPTTestTargetSA)
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -355,14 +395,14 @@ func TestPolicyTroubleshooterChecker_UnknownInfoWithoutGroupDetails(t *testing.T
 
 func TestPolicyTroubleshooterChecker_NoHubSAEmail(t *testing.T) {
 	// When hubSAEmail is empty, reason should still be useful.
-	fake := &fakePTClient{
+	fake := &gcpPTFakeClient{
 		resp: &policytroubleshooterpb.TroubleshootIamPolicyResponse{
 			OverallAccessState: policytroubleshooterpb.TroubleshootIamPolicyResponse_UNKNOWN_INFO,
 		},
 	}
 	checker := NewPolicyTroubleshooterChecker(fake, "", true) // no hub SA email
 
-	result, err := checker.CanActAs(context.Background(), testCaller, testTargetSA)
+	result, err := checker.CanActAs(context.Background(), gcpPTTestCaller, gcpPTTestTargetSA)
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -388,14 +428,14 @@ func TestPolicyTroubleshooterChecker_AllMappingsAreAttributed(t *testing.T) {
 
 	for _, s := range states {
 		t.Run(fmt.Sprintf("state_%v", s), func(t *testing.T) {
-			fake := &fakePTClient{
+			fake := &gcpPTFakeClient{
 				resp: &policytroubleshooterpb.TroubleshootIamPolicyResponse{
 					OverallAccessState: s,
 				},
 			}
-			checker := NewPolicyTroubleshooterChecker(fake, testHubSAEmail, true)
+			checker := NewPolicyTroubleshooterChecker(fake, gcpPTTestHubSAEmail, true)
 
-			result, err := checker.CanActAs(context.Background(), testCaller, testTargetSA)
+			result, err := checker.CanActAs(context.Background(), gcpPTTestCaller, gcpPTTestTargetSA)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -416,7 +456,7 @@ func TestPolicyTroubleshooterChecker_AllMappingsAreAttributed(t *testing.T) {
 func TestMapResponse_UnknownInfo_FailOpenAllowGrantedDenyUnknown(t *testing.T) {
 	// When denyUnknownFailOpen=true, allow=GRANTED, deny=UNKNOWN (not DENIED),
 	// the result should be ActAsAllowed.
-	fake := &fakePTClient{
+	fake := &gcpPTFakeClient{
 		resp: &policytroubleshooterpb.TroubleshootIamPolicyResponse{
 			OverallAccessState: policytroubleshooterpb.TroubleshootIamPolicyResponse_UNKNOWN_INFO,
 			AllowPolicyExplanation: &policytroubleshooterpb.AllowPolicyExplanation{
@@ -427,9 +467,9 @@ func TestMapResponse_UnknownInfo_FailOpenAllowGrantedDenyUnknown(t *testing.T) {
 			},
 		},
 	}
-	checker := NewPolicyTroubleshooterChecker(fake, testHubSAEmail, true)
+	checker := NewPolicyTroubleshooterChecker(fake, gcpPTTestHubSAEmail, true)
 
-	result, err := checker.CanActAs(context.Background(), testCaller, testTargetSA)
+	result, err := checker.CanActAs(context.Background(), gcpPTTestCaller, gcpPTTestTargetSA)
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -445,7 +485,7 @@ func TestMapResponse_UnknownInfo_FailOpenAllowGrantedDenyUnknown(t *testing.T) {
 func TestMapResponse_UnknownInfo_FailClosedAllowGrantedDenyUnknown(t *testing.T) {
 	// When denyUnknownFailOpen=false, even if allow=GRANTED and deny=UNKNOWN,
 	// the result should be ActAsIndeterminate (fail-closed).
-	fake := &fakePTClient{
+	fake := &gcpPTFakeClient{
 		resp: &policytroubleshooterpb.TroubleshootIamPolicyResponse{
 			OverallAccessState: policytroubleshooterpb.TroubleshootIamPolicyResponse_UNKNOWN_INFO,
 			AllowPolicyExplanation: &policytroubleshooterpb.AllowPolicyExplanation{
@@ -456,9 +496,9 @@ func TestMapResponse_UnknownInfo_FailClosedAllowGrantedDenyUnknown(t *testing.T)
 			},
 		},
 	}
-	checker := NewPolicyTroubleshooterChecker(fake, testHubSAEmail, false)
+	checker := NewPolicyTroubleshooterChecker(fake, gcpPTTestHubSAEmail, false)
 
-	result, err := checker.CanActAs(context.Background(), testCaller, testTargetSA)
+	result, err := checker.CanActAs(context.Background(), gcpPTTestCaller, gcpPTTestTargetSA)
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -472,7 +512,7 @@ func TestMapResponse_UnknownInfo_FailOpenAllowNotGranted(t *testing.T) {
 	// When denyUnknownFailOpen=true but allow is NOT granted, the result
 	// should still be ActAsIndeterminate (fail-open only applies when allow
 	// is explicitly granted).
-	fake := &fakePTClient{
+	fake := &gcpPTFakeClient{
 		resp: &policytroubleshooterpb.TroubleshootIamPolicyResponse{
 			OverallAccessState: policytroubleshooterpb.TroubleshootIamPolicyResponse_UNKNOWN_INFO,
 			AllowPolicyExplanation: &policytroubleshooterpb.AllowPolicyExplanation{
@@ -480,9 +520,9 @@ func TestMapResponse_UnknownInfo_FailOpenAllowNotGranted(t *testing.T) {
 			},
 		},
 	}
-	checker := NewPolicyTroubleshooterChecker(fake, testHubSAEmail, true)
+	checker := NewPolicyTroubleshooterChecker(fake, gcpPTTestHubSAEmail, true)
 
-	result, err := checker.CanActAs(context.Background(), testCaller, testTargetSA)
+	result, err := checker.CanActAs(context.Background(), gcpPTTestCaller, gcpPTTestTargetSA)
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -495,7 +535,7 @@ func TestMapResponse_UnknownInfo_FailOpenAllowNotGranted(t *testing.T) {
 func TestMapResponse_UnknownInfo_FailOpenDenyDenied(t *testing.T) {
 	// When denyUnknownFailOpen=true but deny is explicitly DENIED,
 	// the result should be ActAsIndeterminate (deny takes precedence).
-	fake := &fakePTClient{
+	fake := &gcpPTFakeClient{
 		resp: &policytroubleshooterpb.TroubleshootIamPolicyResponse{
 			OverallAccessState: policytroubleshooterpb.TroubleshootIamPolicyResponse_UNKNOWN_INFO,
 			AllowPolicyExplanation: &policytroubleshooterpb.AllowPolicyExplanation{
@@ -506,9 +546,9 @@ func TestMapResponse_UnknownInfo_FailOpenDenyDenied(t *testing.T) {
 			},
 		},
 	}
-	checker := NewPolicyTroubleshooterChecker(fake, testHubSAEmail, true)
+	checker := NewPolicyTroubleshooterChecker(fake, gcpPTTestHubSAEmail, true)
 
-	result, err := checker.CanActAs(context.Background(), testCaller, testTargetSA)
+	result, err := checker.CanActAs(context.Background(), gcpPTTestCaller, gcpPTTestTargetSA)
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -595,7 +635,7 @@ func TestCheckSubExplanations(t *testing.T) {
 		},
 	}
 
-	checker := NewPolicyTroubleshooterChecker(nil, testHubSAEmail, true)
+	checker := NewPolicyTroubleshooterChecker(nil, gcpPTTestHubSAEmail, true)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			gotAllow, gotDenyNotDen := checker.checkSubExplanations(tt.resp)

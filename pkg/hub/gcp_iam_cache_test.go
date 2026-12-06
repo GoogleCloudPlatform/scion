@@ -24,13 +24,64 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
+type gcpCacheCountingChecker struct {
+	mu    sync.Mutex
+	inner *store.FakeCallerPermissionChecker
+	calls int
+}
+
+func newGCPCacheCountingChecker() *gcpCacheCountingChecker {
+	return &gcpCacheCountingChecker{
+		inner: store.NewFakeCallerPermissionChecker(),
+	}
+}
+
+func (c *gcpCacheCountingChecker) CanActAs(ctx context.Context, caller store.Principal, targetSA *store.GCPServiceAccount) (store.ActAsResult, error) {
+	c.mu.Lock()
+	c.calls++
+	c.mu.Unlock()
+	return c.inner.CanActAs(ctx, caller, targetSA)
+}
+
+func (c *gcpCacheCountingChecker) callCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls
+}
+
+var (
+	gcpCacheCaller = store.Principal{
+		Kind:                store.PrincipalAgent,
+		ID:                  "agent-1",
+		ServiceAccountEmail: "caller@proj.iam.gserviceaccount.com",
+	}
+
+	gcpCacheCaller2 = store.Principal{
+		Kind:                store.PrincipalAgent,
+		ID:                  "agent-2",
+		ServiceAccountEmail: "caller2@proj.iam.gserviceaccount.com",
+	}
+
+	gcpCacheTargetSA = &store.GCPServiceAccount{
+		ID:        "sa-1",
+		Email:     "target@proj.iam.gserviceaccount.com",
+		ProjectID: "proj",
+	}
+
+	gcpCacheTargetSA2 = &store.GCPServiceAccount{
+		ID:        "sa-2",
+		Email:     "target2@proj.iam.gserviceaccount.com",
+		ProjectID: "proj",
+	}
+)
+
 func TestCachedChecker_MissCallsInner(t *testing.T) {
-	inner := newCountingChecker()
-	inner.inner.AllowTarget(cacheTargetSA.Email)
+	inner := newGCPCacheCountingChecker()
+	inner.inner.AllowTarget(gcpCacheTargetSA.Email)
 
 	cached := NewCachedCallerPermissionChecker(inner, 60*time.Second, 10*time.Second)
 
-	result, err := cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA)
+	result, err := cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -43,18 +94,18 @@ func TestCachedChecker_MissCallsInner(t *testing.T) {
 }
 
 func TestCachedChecker_HitAllowWithinTTL(t *testing.T) {
-	inner := newCountingChecker()
-	inner.inner.AllowTarget(cacheTargetSA.Email)
+	inner := newGCPCacheCountingChecker()
+	inner.inner.AllowTarget(gcpCacheTargetSA.Email)
 
 	now := time.Now()
 	cached := NewCachedCallerPermissionChecker(inner, 60*time.Second, 10*time.Second)
 	cached.now = func() time.Time { return now }
 
 	// First call — cache miss.
-	_, _ = cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA)
+	_, _ = cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA)
 
 	// Second call — cache hit, inner should NOT be called again.
-	result, err := cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA)
+	result, err := cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -67,18 +118,18 @@ func TestCachedChecker_HitAllowWithinTTL(t *testing.T) {
 }
 
 func TestCachedChecker_HitDenyWithinTTL(t *testing.T) {
-	inner := newCountingChecker()
-	inner.inner.DenyTarget(cacheTargetSA.Email, "no actAs")
+	inner := newGCPCacheCountingChecker()
+	inner.inner.DenyTarget(gcpCacheTargetSA.Email, "no actAs")
 
 	now := time.Now()
 	cached := NewCachedCallerPermissionChecker(inner, 60*time.Second, 10*time.Second)
 	cached.now = func() time.Time { return now }
 
 	// First call — cache miss.
-	_, _ = cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA)
+	_, _ = cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA)
 
 	// Second call — cache hit.
-	result, _ := cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA)
+	result, _ := cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA)
 	if result.Outcome != store.ActAsDenied {
 		t.Errorf("expected cached ActAsDenied, got %v", result.Outcome)
 	}
@@ -88,22 +139,22 @@ func TestCachedChecker_HitDenyWithinTTL(t *testing.T) {
 }
 
 func TestCachedChecker_AllowExpired(t *testing.T) {
-	inner := newCountingChecker()
-	inner.inner.AllowTarget(cacheTargetSA.Email)
+	inner := newGCPCacheCountingChecker()
+	inner.inner.AllowTarget(gcpCacheTargetSA.Email)
 
 	now := time.Now()
 	cached := NewCachedCallerPermissionChecker(inner, 60*time.Second, 10*time.Second)
 	cached.now = func() time.Time { return now }
 
 	// First call — cache miss.
-	_, _ = cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA)
+	_, _ = cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA)
 
 	// Advance past allowTTL.
 	now = now.Add(61 * time.Second)
 	cached.now = func() time.Time { return now }
 
 	// Should call inner again.
-	result, _ := cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA)
+	result, _ := cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA)
 	if result.Outcome != store.ActAsAllowed {
 		t.Errorf("expected ActAsAllowed, got %v", result.Outcome)
 	}
@@ -113,17 +164,17 @@ func TestCachedChecker_AllowExpired(t *testing.T) {
 }
 
 func TestCachedChecker_AllowTTLGreaterThanDenyTTL(t *testing.T) {
-	inner := newCountingChecker()
-	inner.inner.AllowTarget(cacheTargetSA.Email)
-	inner.inner.DenyTarget(cacheTargetSA2.Email, "denied")
+	inner := newGCPCacheCountingChecker()
+	inner.inner.AllowTarget(gcpCacheTargetSA.Email)
+	inner.inner.DenyTarget(gcpCacheTargetSA2.Email, "denied")
 
 	now := time.Now()
 	cached := NewCachedCallerPermissionChecker(inner, 60*time.Second, 10*time.Second)
 	cached.now = func() time.Time { return now }
 
 	// Populate cache for both.
-	_, _ = cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA)
-	_, _ = cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA2)
+	_, _ = cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA)
+	_, _ = cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA2)
 	if inner.callCount() != 2 {
 		t.Fatalf("expected 2 initial calls, got %d", inner.callCount())
 	}
@@ -133,13 +184,13 @@ func TestCachedChecker_AllowTTLGreaterThanDenyTTL(t *testing.T) {
 	cached.now = func() time.Time { return now }
 
 	// Allow should still be cached.
-	r1, _ := cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA)
+	r1, _ := cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA)
 	if r1.Outcome != store.ActAsAllowed {
 		t.Errorf("allow should still be cached, got %v", r1.Outcome)
 	}
 
 	// Deny should be expired — inner called again.
-	_, _ = cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA2)
+	_, _ = cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA2)
 
 	if inner.callCount() != 3 {
 		t.Errorf("expected 3 calls (deny expired but allow cached), got %d", inner.callCount())
@@ -147,19 +198,19 @@ func TestCachedChecker_AllowTTLGreaterThanDenyTTL(t *testing.T) {
 }
 
 func TestCachedChecker_IndeterminateNotCached(t *testing.T) {
-	inner := newCountingChecker()
-	inner.inner.IndeterminateTarget(cacheTargetSA.Email, "unknown group")
+	inner := newGCPCacheCountingChecker()
+	inner.inner.IndeterminateTarget(gcpCacheTargetSA.Email, "unknown group")
 
 	cached := NewCachedCallerPermissionChecker(inner, 60*time.Second, 10*time.Second)
 
 	// First call.
-	result, _ := cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA)
+	result, _ := cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA)
 	if result.Outcome != store.ActAsIndeterminate {
 		t.Errorf("expected ActAsIndeterminate, got %v", result.Outcome)
 	}
 
 	// Second call — inner should be called AGAIN because indeterminate is not cached.
-	_, _ = cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA)
+	_, _ = cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA)
 
 	if inner.callCount() != 2 {
 		t.Errorf("indeterminate should not be cached; expected 2 calls, got %d", inner.callCount())
@@ -172,13 +223,13 @@ func TestCachedChecker_ErrorNotCached(t *testing.T) {
 	cached := NewCachedCallerPermissionChecker(errChecker, 60*time.Second, 10*time.Second)
 
 	// First call.
-	_, err := cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA)
+	_, err := cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA)
 	if err == nil {
 		t.Fatal("expected error")
 	}
 
 	// Second call — should call inner again because errors are not cached.
-	_, err = cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA)
+	_, err = cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA)
 	if err == nil {
 		t.Fatal("expected error on second call")
 	}
@@ -189,45 +240,45 @@ func TestCachedChecker_ErrorNotCached(t *testing.T) {
 }
 
 func TestCachedChecker_InvalidateForSA(t *testing.T) {
-	inner := newCountingChecker()
-	inner.inner.AllowTarget(cacheTargetSA.Email)
-	inner.inner.AllowTarget(cacheTargetSA2.Email)
+	inner := newGCPCacheCountingChecker()
+	inner.inner.AllowTarget(gcpCacheTargetSA.Email)
+	inner.inner.AllowTarget(gcpCacheTargetSA2.Email)
 
 	cached := NewCachedCallerPermissionChecker(inner, 60*time.Second, 10*time.Second)
 
 	// Populate cache.
-	_, _ = cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA)
-	_, _ = cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA2)
+	_, _ = cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA)
+	_, _ = cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA2)
 	if inner.callCount() != 2 {
 		t.Fatalf("setup: expected 2 calls, got %d", inner.callCount())
 	}
 
-	// Invalidate only cacheTargetSA.
-	cached.InvalidateForSA(cacheTargetSA.Email)
+	// Invalidate only gcpCacheTargetSA.
+	cached.InvalidateForSA(gcpCacheTargetSA.Email)
 
-	// cacheTargetSA should call inner again.
-	_, _ = cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA)
+	// gcpCacheTargetSA should call inner again.
+	_, _ = cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA)
 	if inner.callCount() != 3 {
 		t.Errorf("expected inner called after invalidation, got %d calls", inner.callCount())
 	}
 
-	// cacheTargetSA2 should still be cached.
-	_, _ = cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA2)
+	// gcpCacheTargetSA2 should still be cached.
+	_, _ = cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA2)
 	if inner.callCount() != 3 {
 		t.Errorf("other SA should still be cached, got %d calls", inner.callCount())
 	}
 }
 
 func TestCachedChecker_InvalidateAll(t *testing.T) {
-	inner := newCountingChecker()
-	inner.inner.AllowTarget(cacheTargetSA.Email)
-	inner.inner.AllowTarget(cacheTargetSA2.Email)
+	inner := newGCPCacheCountingChecker()
+	inner.inner.AllowTarget(gcpCacheTargetSA.Email)
+	inner.inner.AllowTarget(gcpCacheTargetSA2.Email)
 
 	cached := NewCachedCallerPermissionChecker(inner, 60*time.Second, 10*time.Second)
 
 	// Populate cache.
-	_, _ = cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA)
-	_, _ = cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA2)
+	_, _ = cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA)
+	_, _ = cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA2)
 	if inner.callCount() != 2 {
 		t.Fatalf("setup: expected 2 calls, got %d", inner.callCount())
 	}
@@ -236,30 +287,30 @@ func TestCachedChecker_InvalidateAll(t *testing.T) {
 	cached.InvalidateAll()
 
 	// Both should call inner again.
-	_, _ = cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA)
-	_, _ = cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA2)
+	_, _ = cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA)
+	_, _ = cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA2)
 	if inner.callCount() != 4 {
 		t.Errorf("expected 4 total calls after InvalidateAll, got %d", inner.callCount())
 	}
 }
 
 func TestCachedChecker_DifferentCallersSameSA(t *testing.T) {
-	inner := newCountingChecker()
-	inner.inner.AllowTarget(cacheTargetSA.Email)
+	inner := newGCPCacheCountingChecker()
+	inner.inner.AllowTarget(gcpCacheTargetSA.Email)
 
 	cached := NewCachedCallerPermissionChecker(inner, 60*time.Second, 10*time.Second)
 
 	// caller1 queries.
-	_, _ = cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA)
+	_, _ = cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA)
 	// caller2 queries the same SA — should be a separate cache entry.
-	_, _ = cached.CanActAs(context.Background(), cacheCaller2, cacheTargetSA)
+	_, _ = cached.CanActAs(context.Background(), gcpCacheCaller2, gcpCacheTargetSA)
 
 	if inner.callCount() != 2 {
 		t.Errorf("different callers should have separate cache entries; expected 2, got %d", inner.callCount())
 	}
 
 	// caller1 again — should be cached.
-	_, _ = cached.CanActAs(context.Background(), cacheCaller, cacheTargetSA)
+	_, _ = cached.CanActAs(context.Background(), gcpCacheCaller, gcpCacheTargetSA)
 	if inner.callCount() != 2 {
 		t.Errorf("caller1 repeat should be cached; expected 2, got %d", inner.callCount())
 	}

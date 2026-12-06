@@ -426,13 +426,6 @@ func workloadIdentityErrorReason(err error) string {
 	return api.WorkloadIdentityReasonIAMError
 }
 
-// isWorkloadIdentityPoolNotFoundError reports whether err is IAM's refusal
-// of a member whose Workload Identity pool does not exist ("Identity Pool
-// does not exist (<pool>)", HTTP 400).
-func isWorkloadIdentityPoolNotFoundError(err error) bool {
-	return err != nil && strings.Contains(strings.ToLower(err.Error()), "identity pool does not exist")
-}
-
 // isIAMPolicyConflict reports whether err is an etag conflict on a policy
 // write (HTTP 409 or 412).
 func isIAMPolicyConflict(err error) bool {

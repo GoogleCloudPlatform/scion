@@ -230,6 +230,13 @@ func isEventualConsistencyError(err error) bool {
 		strings.Contains(errStr, "400")
 }
 
+// isWorkloadIdentityPoolNotFoundError reports whether err is IAM's refusal
+// of a member whose Workload Identity pool does not exist ("Identity Pool
+// does not exist (<pool>)", HTTP 400).
+func isWorkloadIdentityPoolNotFoundError(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "identity pool does not exist")
+}
+
 // onGCE is metadata.OnGCE; a variable so tests can replace it.
 var onGCE = metadata.OnGCE
 
