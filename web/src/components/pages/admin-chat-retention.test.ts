@@ -705,5 +705,137 @@ describe('scion-admin-chat-retention', () => {
       expect(q(el, '.unavailable')?.textContent).toContain('hub.chat_retention is off');
       expect(q(el, '.retention-save')).toBeNull();
     });
+
+    it('disables Run now while chat retention is disabled and enables it when enabled', async () => {
+      current = settings({ enabled: false });
+      const el = await mount();
+      expect(q(el, '.run-manual')?.hasAttribute('disabled')).toBe(true);
+      el.remove();
+
+      current = settings({ enabled: true });
+      const el2 = await mount();
+      expect(q(el2, '.run-manual')?.hasAttribute('disabled')).toBe(false);
+    });
+
+    it('asks for confirmation before running chat-retention-run, and Cancel posts nothing', async () => {
+      current = settings({ enabled: true, messages_retention_days: 90 });
+      const el = await mount();
+
+      q(el, '.run-manual')?.click();
+      await el.updateComplete;
+
+      expect(q(el, '.manual-run-dialog')?.hasAttribute('open')).toBe(true);
+      expect(
+        apiFetch.mock.calls.filter(([path]) => path.endsWith('/chat-retention-run/run'))
+      ).toEqual([]);
+
+      q(el, '.manual-run-cancel')?.click();
+      await el.updateComplete;
+      expect(q(el, '.manual-run-dialog')?.hasAttribute('open')).toBe(false);
+      expect(
+        apiFetch.mock.calls.filter(([path]) => path.endsWith('/chat-retention-run/run'))
+      ).toEqual([]);
+    });
+
+    it('starts chat-retention-run on confirmation and disables buttons while running', async () => {
+      current = settings({ enabled: true, messages_retention_days: 90 });
+      const el = await mount();
+      apiFetch.mockImplementation((path, init) => {
+        if (path.endsWith('/chat-retention-run/run')) {
+          return Promise.resolve(json({ runId: 'run-42', status: 'running' }));
+        }
+        if (path.includes('/runs/')) return Promise.resolve(json({ status: 'running' }));
+        return Promise.resolve(init?.method === 'PUT' ? putResponse() : json(current));
+      });
+
+      q(el, '.run-manual')?.click();
+      await el.updateComplete;
+      q(el, '.manual-run-confirm')?.click();
+      await settle();
+      await el.updateComplete;
+
+      const post = apiFetch.mock.calls.find(([path]) => path.endsWith('/chat-retention-run/run'));
+      expect(post?.[1]?.method).toBe('POST');
+      expect(JSON.parse(post?.[1]?.body as string)).toEqual({ params: {} });
+      expect(q(el, '.manual-run-dialog')?.hasAttribute('open')).toBe(false);
+      expect(q(el, '.run-manual')?.hasAttribute('disabled')).toBe(true);
+      expect(q(el, '.run-preview')?.hasAttribute('disabled')).toBe(true);
+      el.remove();
+    });
+
+    it('shows why a manual chat retention run could not start', async () => {
+      current = settings({ enabled: true });
+      const el = await mount();
+      apiFetch.mockImplementation((path) =>
+        Promise.resolve(
+          path.endsWith('/chat-retention-run/run')
+            ? json(
+                {
+                  error: {
+                    code: 'chat_retention_disabled',
+                    message: 'Chat retention is disabled',
+                  },
+                },
+                409
+              )
+            : json(current)
+        )
+      );
+
+      q(el, '.run-manual')?.click();
+      await el.updateComplete;
+      q(el, '.manual-run-confirm')?.click();
+      await settle();
+      await el.updateComplete;
+
+      expect(q(el, '.manual-run-error')?.textContent).toContain('Chat retention is disabled');
+    });
+
+    it('surfaces the result.error failure reason when a polled manual run fails asynchronously', async () => {
+      vi.useFakeTimers();
+      try {
+        current = settings({ enabled: true, messages_retention_days: 90 });
+        const el = document.createElement('scion-admin-chat-retention') as Panel;
+        document.body.appendChild(el);
+        await vi.advanceTimersByTimeAsync(10);
+        await el.updateComplete;
+
+        apiFetch.mockImplementation((path, init) => {
+          if (path.endsWith('/chat-retention-run/run')) {
+            return Promise.resolve(json({ runId: 'run-fail', status: 'running' }));
+          }
+          if (path.includes('/runs/run-fail')) {
+            return Promise.resolve(
+              json({
+                id: 'run-fail',
+                operationKey: 'chat-retention-run',
+                status: 'failed',
+                startedAt: '2026-12-06T12:00:00Z',
+                completedAt: '2026-12-06T12:00:05Z',
+                result: JSON.stringify({
+                  error: 'chat retention lock timed out',
+                }),
+                log: 'Waiting for the running chat retention sweep to finish\n',
+              })
+            );
+          }
+          return Promise.resolve(init?.method === 'PUT' ? putResponse() : json(current));
+        });
+
+        q(el, '.run-manual')?.click();
+        await el.updateComplete;
+        q(el, '.manual-run-confirm')?.click();
+        await vi.advanceTimersByTimeAsync(2100);
+        await el.updateComplete;
+
+        expect(q(el, '.manual-run-error')?.textContent).toContain('chat retention lock timed out');
+        expect(q(el, '.manual-run-error')?.textContent).not.toContain('Chat retention run failed.');
+        expect(q(el, '.manual-run-error')?.textContent).not.toContain('Waiting for the running');
+        expect(q(el, '.run-manual')?.hasAttribute('disabled')).toBe(false);
+        el.remove();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

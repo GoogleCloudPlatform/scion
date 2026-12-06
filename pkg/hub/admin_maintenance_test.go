@@ -33,7 +33,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 )
@@ -1177,4 +1179,179 @@ func TestExecuteMigration_ConcurrentAdmissionRejectsDuplicate(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("timed out waiting for winning migration goroutine to complete")
+}
+
+func TestListMaintenanceOperations_Applicability(t *testing.T) {
+	// Ensure PATH has no container runtime so pull-images defaults to false
+	// unless RuntimeBin is explicitly set.
+	t.Setenv("PATH", t.TempDir())
+
+	srv, _ := newTestServerWithStore(t)
+	admin := NewAuthenticatedUser("u1", "admin@example.com", "Admin", "admin", "cli")
+
+	fetchApplicable := func(t *testing.T) map[string]bool {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/maintenance/operations", nil)
+		req = req.WithContext(contextWithIdentity(req.Context(), admin))
+		rr := httptest.NewRecorder()
+		srv.handleAdminMaintenanceOps(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+		}
+		var body struct {
+			Migrations []struct {
+				Key        string `json:"key"`
+				Applicable bool   `json:"applicable"`
+			} `json:"migrations"`
+			Operations []struct {
+				Key        string `json:"key"`
+				Applicable bool   `json:"applicable"`
+			} `json:"operations"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+			t.Fatalf("invalid JSON: %v", err)
+		}
+		got := make(map[string]bool, len(body.Migrations)+len(body.Operations))
+		for _, m := range body.Migrations {
+			got[m.Key] = m.Applicable
+		}
+		for _, op := range body.Operations {
+			got[op.Key] = op.Applicable
+		}
+		return got
+	}
+
+	// Default server: local secret backend, local workspace backend, non-enforce
+	// IAM check mode, and no registry/runtime configured.
+	srv.SetSecretBackend(nil)
+	srv.config.ProjectStorageConfig = nil
+	srv.mu.Lock()
+	srv.saAssignCheckMode = SAAssignCheckOff
+	srv.config.MaintenanceConfig.ImageRegistryOverride = ""
+	srv.config.MaintenanceConfig.RuntimeBin = ""
+	srv.mu.Unlock()
+
+	got := fetchApplicable(t)
+	for _, key := range []string{
+		entadapter.SecretHubIDMigrationKey,
+		entadapter.ProjectStorageMigrateKey,
+		entadapter.PassthroughTranslationReviewKey,
+		"pull-images",
+	} {
+		val, ok := got[key]
+		if !ok {
+			t.Fatalf("expected %q in operations response", key)
+		}
+		if val {
+			t.Errorf("expected %q applicable=false on default server, got true", key)
+		}
+	}
+	if !got["applied-config-env-cleanup"] {
+		t.Error("expected applied-config-env-cleanup applicable=true")
+	}
+
+	// 1. GCP secret backend enables secret-hub-id-migration.
+	srv.SetSecretBackend(&secret.GCPBackend{})
+	got = fetchApplicable(t)
+	if !got[entadapter.SecretHubIDMigrationKey] {
+		t.Error("expected secret-hub-id-migration applicable=true with GCPBackend")
+	}
+	// Single-item GET endpoint also reports applicable=true.
+	singleReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/maintenance/operations/"+entadapter.SecretHubIDMigrationKey, nil)
+	singleReq = singleReq.WithContext(contextWithIdentity(singleReq.Context(), admin))
+	singleRR := httptest.NewRecorder()
+	srv.handleAdminMaintenanceOps(singleRR, singleReq)
+	if singleRR.Code != http.StatusOK {
+		t.Fatalf("single GET expected 200, got %d: %s", singleRR.Code, singleRR.Body.String())
+	}
+	var singleBody struct {
+		Applicable bool `json:"applicable"`
+	}
+	if err := json.Unmarshal(singleRR.Body.Bytes(), &singleBody); err != nil {
+		t.Fatalf("invalid single GET JSON: %v", err)
+	}
+	if !singleBody.Applicable {
+		t.Error("expected single GET secret-hub-id-migration applicable=true with GCPBackend")
+	}
+
+	// 2. Shared project storage enables project-storage-migrate.
+	srv.config.ProjectStorageConfig = &config.V1ProjectStorageConfig{
+		Backend: config.WorkspaceStorageBackendNFS,
+	}
+	got = fetchApplicable(t)
+	if !got[entadapter.ProjectStorageMigrateKey] {
+		t.Error("expected project-storage-migrate applicable=true with NFS backend")
+	}
+
+	// 3. gcpIamCheckMode=enforce enables passthrough-translation-review.
+	srv.mu.Lock()
+	srv.saAssignCheckMode = SAAssignCheckEnforce
+	srv.mu.Unlock()
+	got = fetchApplicable(t)
+	if !got[entadapter.PassthroughTranslationReviewKey] {
+		t.Error("expected passthrough-translation-review applicable=true when gcpIamCheckMode=enforce")
+	}
+
+	// 4. pull-images requires BOTH registry and container runtime.
+	srv.mu.Lock()
+	srv.config.MaintenanceConfig.ImageRegistryOverride = "ghcr.io/example"
+	srv.mu.Unlock()
+	got = fetchApplicable(t)
+	if got["pull-images"] {
+		t.Error("expected pull-images applicable=false when registry is set but no container runtime is available")
+	}
+
+	srv.mu.Lock()
+	srv.config.MaintenanceConfig.ImageRegistryOverride = ""
+	srv.config.MaintenanceConfig.RuntimeBin = "docker"
+	srv.mu.Unlock()
+	got = fetchApplicable(t)
+	if got["pull-images"] {
+		t.Error("expected pull-images applicable=false when runtime is set but no image registry is configured")
+	}
+
+	srv.mu.Lock()
+	srv.config.MaintenanceConfig.ImageRegistryOverride = "ghcr.io/example"
+	srv.config.MaintenanceConfig.RuntimeBin = "docker"
+	srv.mu.Unlock()
+	got = fetchApplicable(t)
+	if !got["pull-images"] {
+		t.Error("expected pull-images applicable=true when both registry and container runtime are configured")
+	}
+}
+
+func TestMaintenanceOperationApplicable_PullImagesConcurrentConfigAccess(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	srv, _ := newTestServerWithStore(t)
+
+	srv.mu.Lock()
+	srv.config.MaintenanceConfig.ImageRegistryOverride = "ghcr.io/example"
+	srv.config.MaintenanceConfig.RuntimeBin = "docker"
+	srv.mu.Unlock()
+
+	const iterations = 100
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iterations; i++ {
+			srv.mu.Lock()
+			if i%2 == 0 {
+				srv.config.MaintenanceConfig.RuntimeBin = "docker"
+			} else {
+				srv.config.MaintenanceConfig.RuntimeBin = ""
+			}
+			srv.mu.Unlock()
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iterations; i++ {
+			_ = srv.maintenanceOperationApplicable("pull-images")
+		}
+	}()
+
+	wg.Wait()
 }

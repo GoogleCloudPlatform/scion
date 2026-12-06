@@ -34,6 +34,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/maintenance"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/rebuildpreflight"
 	"github.com/GoogleCloudPlatform/scion/pkg/preflight"
+	scionruntime "github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
@@ -954,10 +956,10 @@ func (s *Server) listMaintenanceOperations(w http.ResponseWriter, r *http.Reques
 			continue
 		}
 		if op.Category == store.MaintenanceCategoryMigration {
-			migrations = append(migrations, toMaintenanceOperationResponse(op))
+			migrations = append(migrations, s.toMaintenanceOperationResponse(op))
 		} else {
 			resp := maintenanceOperationWithLastRunResponse{
-				maintenanceOperationResponse: toMaintenanceOperationResponse(op),
+				maintenanceOperationResponse: s.toMaintenanceOperationResponse(op),
 			}
 
 			// Fetch the most recent run for this operation.
@@ -1017,7 +1019,7 @@ func (s *Server) getMaintenanceOperation(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	writeJSON(w, http.StatusOK, toMaintenanceOperationResponse(*op))
+	writeJSON(w, http.StatusOK, s.toMaintenanceOperationResponse(*op))
 }
 
 // Response types for maintenance operations API.
@@ -1029,11 +1031,42 @@ type maintenanceOperationResponse struct {
 	Description string      `json:"description"`
 	Category    string      `json:"category"`
 	Status      string      `json:"status"`
+	Applicable  bool        `json:"applicable"`
 	CreatedAt   interface{} `json:"createdAt"`
 	StartedAt   interface{} `json:"startedAt"`
 	CompletedAt interface{} `json:"completedAt"`
 	StartedBy   interface{} `json:"startedBy"`
 	Result      interface{} `json:"result"`
+}
+
+// maintenanceOperationApplicable reports whether operation key applies to this
+// hub's configured environment. Operations whose prerequisites are not
+// configured remain registered and callable via API (where their executors
+// report the missing prerequisite), while the /admin/maintenance UI hides
+// cards marked applicable=false.
+func (s *Server) maintenanceOperationApplicable(key string) bool {
+	switch key {
+	case entadapter.SecretHubIDMigrationKey:
+		_, ok := s.GetSecretBackend().(*secret.GCPBackend)
+		return ok
+	case entadapter.ProjectStorageMigrateKey:
+		return s.workspaceBackendShared()
+	case entadapter.PassthroughTranslationReviewKey:
+		return s.saAssignCheckModeValue() == SAAssignCheckEnforce
+	case "pull-images":
+		if s.maintenanceImageRegistry() == "" {
+			return false
+		}
+		s.mu.RLock()
+		runtimeBin := s.config.MaintenanceConfig.RuntimeBin
+		s.mu.RUnlock()
+		if runtimeBin == "" {
+			runtimeBin = scionruntime.DetectContainerRuntime()
+		}
+		return runtimeBin != ""
+	default:
+		return true
+	}
 }
 
 type maintenanceOperationWithLastRunResponse struct {
@@ -1052,7 +1085,7 @@ type maintenanceRunResponse struct {
 	Log          interface{} `json:"log,omitempty"`
 }
 
-func toMaintenanceOperationResponse(op store.MaintenanceOperation) maintenanceOperationResponse {
+func (s *Server) toMaintenanceOperationResponse(op store.MaintenanceOperation) maintenanceOperationResponse {
 	resp := maintenanceOperationResponse{
 		ID:          op.ID,
 		Key:         op.Key,
@@ -1060,6 +1093,7 @@ func toMaintenanceOperationResponse(op store.MaintenanceOperation) maintenanceOp
 		Description: op.Description,
 		Category:    op.Category,
 		Status:      op.Status,
+		Applicable:  s.maintenanceOperationApplicable(op.Key),
 		CreatedAt:   op.CreatedAt,
 	}
 	if op.StartedAt != nil {
