@@ -197,9 +197,17 @@ func (s *Server) executeProjectImport(
 		return
 	}
 
+	// Quota enforcement: check and reserve max_projects_per_user before
+	// writing anything; released automatically on any rollback.
+	releaseQuota, ok := s.reserveProjectCreateQuota(ctx, w, callerID, project.ID)
+	if !ok {
+		return
+	}
+	rollback = append(rollback, releaseQuota)
+
 	// Persist the planned application snapshot (blobs, manifest and
-	// app_snapshots row) only now that every validation and authorization
-	// check has passed. Content-addressed objects are shared between
+	// app_snapshots row) only now that every validation, authorization and
+	// quota check has passed. Content-addressed objects are shared between
 	// imports, so they are not removed on rollback.
 	if appInstall != nil && appInstall.Snapshot != nil {
 		if err := s.appBindingService().PersistSnapshot(ctx, bundle, appInstall.Snapshot,
@@ -210,14 +218,6 @@ func (s *Server) executeProjectImport(
 			return
 		}
 	}
-
-	// Quota enforcement: check and reserve max_projects_per_user before
-	// writing anything; released automatically on any rollback.
-	releaseQuota, ok := s.reserveProjectCreateQuota(ctx, w, callerID, project.ID)
-	if !ok {
-		return
-	}
-	rollback = append(rollback, releaseQuota)
 
 	// ── Step 2: Create project row and owner role binding ────────────────
 	if err := s.createProjectWithOwner(ctx, project, callerID); err != nil {
