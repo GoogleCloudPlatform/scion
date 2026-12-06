@@ -7410,6 +7410,17 @@ func (s *Server) handleAgentTokenRefresh(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if agent != nil && agent.Phase == string(state.PhaseSuspended) {
+		logAgentTokenRefusal(r.Context(), s.authConfig.Logger, agentTokenCauseRefreshSuspended,
+			"agent_id", id,
+			"project_id", agent.ProjectID,
+			"phase", agent.Phase,
+			"suspend_reason", agent.SuspendReason,
+		)
+		recordAgentTokenIssueDenied(r.Context(), s.store, agent, &agentTokenIssueError{
+			Site:      mintSiteRefresh,
+			Suspended: true,
+			Err:       errAgentTokenRefreshSuspended,
+		})
 		writeError(w, http.StatusForbidden, ErrCodeForbidden,
 			"agent is suspended", nil)
 		return

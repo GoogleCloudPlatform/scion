@@ -17,7 +17,9 @@
 package hub
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -302,4 +305,128 @@ func assertOneRefusalLogLine(t *testing.T, out, cause string) {
 	}
 	require.Len(t, lines, 1, out)
 	assert.Contains(t, lines[0], msg+" cause="+cause)
+}
+
+// TestAgentTokenRefresh_SuspendedLogsCauseAndAuditsDenial verifies that when
+// handleAgentTokenRefresh refuses a suspended agent, it records a structured
+// refusal cause, writes exactly one agent_token_issue_denied audit record,
+// preserves the 403 response contract, leaks no presented token or claims, and
+// emits no new denial event on non-suspended paths.
+func TestAgentTokenRefresh_SuspendedLogsCauseAndAuditsDenial(t *testing.T) {
+	assertNoTokenLeak := func(t *testing.T, label, output, token, jti string) {
+		t.Helper()
+		assert.NotContains(t, output, token, "%s must not contain presented token", label)
+		parts := strings.Split(token, ".")
+		require.Len(t, parts, 3, "presented token should be a compact JWT")
+		assert.NotContains(t, output, parts[1], "%s must not contain JWT payload segment", label)
+		assert.NotContains(t, output, parts[2], "%s must not contain JWT signature segment", label)
+		if jti != "" {
+			assert.NotContains(t, output, jti, "%s must not contain token JTI", label)
+		}
+	}
+
+	parseRefusalLogs := func(t *testing.T, raw string) []map[string]any {
+		t.Helper()
+		var matches []map[string]any
+		for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			var entry map[string]any
+			require.NoError(t, json.Unmarshal([]byte(line), &entry), "log line: %s", line)
+			if entry["msg"] == agentTokenRefusedLogMessage {
+				matches = append(matches, entry)
+			}
+		}
+		return matches
+	}
+
+	for _, tc := range []struct {
+		name          string
+		suspendReason string
+	}{
+		{name: "suspended with reason", suspendReason: string(state.SuspendReasonUser)},
+		{name: "suspended without reason", suspendReason: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, s, user, project := setupCredentialTestServer(t)
+			var authLogBuf bytes.Buffer
+			srv.authConfig.Logger = slog.New(slog.NewJSONHandler(&authLogBuf, nil))
+			defaultLogBuf := captureSlogDefault(t)
+
+			agentID := tid("agent-refresh-suspended-" + strings.ReplaceAll(tc.name, " ", "-"))
+			createCredTestAgent(t, s, agentID, project.ID, user.ID)
+			token, err := srv.GenerateAgentToken(agentID, project.ID, nil, AgentRoleFull, nil)
+			require.NoError(t, err)
+			claims, err := srv.agentTokenService.ValidateAgentToken(token)
+			require.NoError(t, err)
+
+			require.NoError(t, s.UpdateAgentStatus(context.Background(), agentID, store.AgentStatusUpdate{
+				Phase:         string(state.PhaseSuspended),
+				SuspendReason: tc.suspendReason,
+			}))
+
+			h := srv.Handler()
+			rec := agentRequest(t, h, http.MethodPost, "/api/v1/agents/"+agentID+"/token/refresh", token, "")
+
+			// Response contract is unchanged: 403 forbidden "agent is suspended".
+			require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+			var errResp ErrorResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+			assert.Equal(t, ErrCodeForbidden, errResp.Error.Code)
+			assert.Equal(t, "agent is suspended", errResp.Error.Message)
+			assert.Nil(t, errResp.Error.Details)
+
+			// Structured refusal cause logged once on the auth logger.
+			refusalLogs := parseRefusalLogs(t, authLogBuf.String())
+			require.Len(t, refusalLogs, 1, authLogBuf.String())
+			assert.Equal(t, agentTokenCauseRefreshSuspended, refusalLogs[0]["cause"])
+			assert.Equal(t, agentID, refusalLogs[0]["agent_id"])
+			assert.Equal(t, project.ID, refusalLogs[0]["project_id"])
+			assert.Equal(t, string(state.PhaseSuspended), refusalLogs[0]["phase"])
+			assert.Equal(t, tc.suspendReason, refusalLogs[0]["suspend_reason"])
+
+			// Default slog captures the denial audit warning with site and cause.
+			defaultLogs := defaultLogBuf.String()
+			assert.Contains(t, defaultLogs, "agent token not issued")
+			assert.Contains(t, defaultLogs, "site=refresh")
+			assert.Contains(t, defaultLogs, "deny_cause="+mintErrorClassSuspended)
+			assert.Contains(t, defaultLogs, "agent_id="+agentID)
+
+			// Exactly one agent_token_issue_denied audit record with expected fields.
+			assertIssueDeniedAudit(t, s, agentID, mintSiteRefresh, mintErrorClassSuspended)
+			audits := issueDeniedAudits(t, s, agentID)
+			require.Len(t, audits, 1)
+			assert.Equal(t, "agent", audits[0].ActorPrincipalKind)
+			assert.Equal(t, agentID, audits[0].ActorPrincipalID)
+			auditJSON, err := json.Marshal(audits[0])
+			require.NoError(t, err)
+
+			// No presented token or JWT segments in logs or audit output; JTI never
+			// appears in logs or audit summary (only in the standard ActorCredentialID
+			// identifier populated by auditActorFromContext).
+			assertNoTokenLeak(t, "auth logger", authLogBuf.String(), token, claims.ID)
+			assertNoTokenLeak(t, "default logger", defaultLogs, token, claims.ID)
+			assertNoTokenLeak(t, "audit summary", audits[0].AfterSummary, token, claims.ID)
+			assertNoTokenLeak(t, "audit record", string(auditJSON), token, "")
+		})
+	}
+
+	t.Run("non-suspended agent emits no refusal log or denial audit", func(t *testing.T) {
+		srv, s, user, project := setupCredentialTestServer(t)
+		var authLogBuf bytes.Buffer
+		srv.authConfig.Logger = slog.New(slog.NewJSONHandler(&authLogBuf, nil))
+
+		agentID := tid("agent-refresh-running")
+		createCredTestAgent(t, s, agentID, project.ID, user.ID)
+		token, err := srv.GenerateAgentToken(agentID, project.ID, nil, AgentRoleFull, nil)
+		require.NoError(t, err)
+
+		h := srv.Handler()
+		rec := agentRequest(t, h, http.MethodPost, "/api/v1/agents/"+agentID+"/token/refresh", token, "")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		assert.Empty(t, parseRefusalLogs(t, authLogBuf.String()))
+		assert.Empty(t, issueDeniedAudits(t, s, agentID))
+	})
 }

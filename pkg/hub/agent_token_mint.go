@@ -58,8 +58,13 @@ const (
 const (
 	mintErrorClassLookup       = "lookup_error"
 	mintErrorClassStanding     = "not_in_standing"
+	mintErrorClassSuspended    = "agent_suspended"
 	mintErrorClassTokenService = "token_service_error"
 )
+
+// errAgentTokenRefreshSuspended is the static error recorded when token
+// refresh refuses a suspended agent.
+var errAgentTokenRefreshSuspended = errors.New("agent is suspended")
 
 // agentTokenIssueError is the error a mint site returns when
 // AuthorizeAgentToken (via authorizeAgentTokenAt) grants no token. It
@@ -73,6 +78,9 @@ type agentTokenIssueError struct {
 	// Standing is set when the agent is held or not in good standing
 	// (ptone/scion#3433): 409 with the suspended message.
 	Standing bool
+	// Suspended is set when token refresh is refused because the agent is
+	// in PhaseSuspended.
+	Suspended bool
 	// OwnEdgeMissing is set with Cause when the chain outcome is the
 	// agent's own missing edge (errOwnEdgeMissing), the one structural cause
 	// a user's reincarnate also repairs.
@@ -92,6 +100,8 @@ func (e *agentTokenIssueError) errorClass() string {
 	switch {
 	case e.Standing:
 		return mintErrorClassStanding
+	case e.Suspended:
+		return mintErrorClassSuspended
 	case e.Cause != "":
 		return string(e.Cause)
 	case e.Lookup:
