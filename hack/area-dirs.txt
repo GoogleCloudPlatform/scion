@@ -25,6 +25,9 @@ area        maintenance
 area        oidckeys
 # Web chat store and channel bus, moved out of package hub.
 area        webchat
+# Test doubles and helpers for authz.Decider consumers; not importable by
+# production code (its no_hub_import_test.go).
+testsupport internal/authz/authztest
 # Reusable store.Store test doubles (HookStore); not importable by
 # production code.
 testsupport internal/hubstorefakes
