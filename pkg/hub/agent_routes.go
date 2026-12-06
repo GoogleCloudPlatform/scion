@@ -80,6 +80,7 @@ const (
 	AgentRouteActionResetAuth           AgentSubRouteID = "agents.action.resetAuth"
 	AgentRouteActionKeys                AgentSubRouteID = "agents.action.keys"
 	AgentRouteHoldLift                  AgentSubRouteID = "agents.hold.lift"
+	AgentRouteAcknowledgeMounts         AgentSubRouteID = "agents.acknowledgeMounts"
 	AgentRoutePendingConfig             AgentSubRouteID = "agents.pendingConfig"
 	AgentRouteLabels                    AgentSubRouteID = "agents.labels"
 	// Agent delegation (.design/agent-delegation.md §18.4).
@@ -209,6 +210,7 @@ const (
 	opAgentEnv                          authzop.OperationID = "agent.lifecycle.env"
 	opAgentResetAuth                    authzop.OperationID = "agent.lifecycle.resetauth"
 	opAgentHoldLift                     authzop.OperationID = "agent.hold.lift"
+	opAgentAcknowledgeMounts            authzop.OperationID = "agent.mounts.acknowledge"
 	opAgentPendingDiscard               authzop.OperationID = "agent.update.pendingconfig.delete"
 	opAgentReincarnate                  authzop.OperationID = "agent.lifecycle.reincarnate"
 	opAgentSetMessageMode               authzop.OperationID = "agent.setmessagemode"
@@ -329,6 +331,8 @@ var agentSubRouteTable = []agentSubRouteRow{
 	{id: AgentRouteActionKeys, form: agentFormByID, segs: []string{"keys"}, ops: postOp(opAgentKeys)},
 	// Hub-admin lift of an agent's holds (ptone/scion#3433).
 	{id: AgentRouteHoldLift, form: agentFormByID, segs: []string{"hold", "lift"}, ops: postOp(opAgentHoldLift)},
+	// Hub-admin acknowledgement of an unverified missing-bind-source hold (ptone/scion#7171).
+	{id: AgentRouteAcknowledgeMounts, form: agentFormByID, segs: []string{"acknowledge-mounts"}, ops: postOp(opAgentAcknowledgeMounts)},
 	// Discard of held config edits (ptone/scion#3976), behind
 	// hub.agent_edit_held.
 	{id: AgentRoutePendingConfig, form: agentFormByID, segs: []string{"pending-config"}, ops: map[string]authzop.OperationID{http.MethodDelete: opAgentPendingDiscard}},

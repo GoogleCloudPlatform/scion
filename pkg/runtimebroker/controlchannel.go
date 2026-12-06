@@ -1468,6 +1468,15 @@ func (c *ControlChannelClient) handlePTYStream(handler *StreamHandler, cols, row
 		return
 	}
 
+	// Refuse attach when the container is held unverified due to a missing
+	// host bind mount source (ptone/scion#7171).
+	if checker, ok := c.agentLookup.(UnverifiedMountChecker); ok &&
+		checker.IsContainerMountsUnverified(result.RuntimeName, result.ContainerID, handler.slug, handler.projectID) {
+		c.log.Warn("PTY stream refused: container mounts unverified", "slug", handler.slug, "containerID", result.ContainerID, "runtime", result.RuntimeName)
+		_ = c.CloseStream(handler.streamID, wsprotocol.CloseReasonMountsUnverified, wsprotocol.ClosePTYForbidden)
+		return
+	}
+
 	// The container is already definitively stopped: no tmux session will
 	// ever come up in it, so there's no reason to start the PTY session and
 	// let it exhaust the full waitForTmuxSession timeout before

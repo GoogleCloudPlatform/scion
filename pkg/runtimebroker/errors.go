@@ -166,6 +166,12 @@ const (
 	ErrCodeRuntimeTargetMismatch     = api.ErrCodeRuntimeTargetMismatch
 	ErrCodeRuntimeProfileUnsupported = api.ErrCodeRuntimeProfileUnsupported
 	ErrCodeRuntimeTargetRequired     = api.ErrCodeRuntimeTargetRequired
+
+	// ErrCodeAgentMountsUnverified marks a lifecycle or interactive request
+	// refused because the agent's running container is held unverified after
+	// a startup/sweep volume check found a missing host bind source
+	// (ptone/scion#7171).
+	ErrCodeAgentMountsUnverified = "agent_mounts_unverified"
 )
 
 // writeError writes a JSON error response.
@@ -324,6 +330,29 @@ func MethodNotAllowed(w http.ResponseWriter, allowedMethod string, otherMethods 
 // Conflict writes a 409 Conflict response.
 func Conflict(w http.ResponseWriter, message string) {
 	writeError(w, http.StatusConflict, ErrCodeConflict, message, nil)
+}
+
+// AgentMountsUnverified writes a 409 Conflict response with the stable
+// ErrCodeAgentMountsUnverified code when a lifecycle or interactive operation
+// is refused because the agent's container is held unverified due to a missing
+// host bind mount source (ptone/scion#7171). The response names only the agent
+// identifier and 0-based volume index(es), never any host filesystem path.
+func AgentMountsUnverified(w http.ResponseWriter, agentLabel string, missingIndices []int) {
+	volumeIndex := 0
+	if len(missingIndices) > 0 {
+		volumeIndex = missingIndices[0]
+	}
+	indicesCopy := make([]int, len(missingIndices))
+	copy(indicesCopy, missingIndices)
+	msg := fmt.Sprintf(
+		"Agent %q is held unverified because bind mount at volume_index %d is missing on the broker host; an administrator must run 'scion agent acknowledge-mounts %s' to clear the hold",
+		agentLabel, volumeIndex, agentLabel,
+	)
+	writeError(w, http.StatusConflict, ErrCodeAgentMountsUnverified, msg, map[string]interface{}{
+		"agent":           agentLabel,
+		"volume_index":    volumeIndex,
+		"missing_indices": indicesCopy,
+	})
 }
 
 // RetainedFilesRefused writes a 409 Conflict response with the stable

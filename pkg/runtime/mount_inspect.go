@@ -16,7 +16,9 @@ package runtime
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,6 +57,45 @@ var errBindMismatch = errors.New("container mounts differ from the mounts reques
 // errNoBindRecord is a container without any LabelBindSources record: one
 // created before the record existed. It wraps ErrMountsUnverifiable.
 var errNoBindRecord = fmt.Errorf("%w: no %s label", ErrMountsUnverifiable, LabelBindSources)
+
+// ErrMissingBindSource is returned (wrapped in *MissingBindSourceError) when a
+// running container without a LabelBindSources record has one or more bind
+// mount sources that no longer exist on the broker host (fs.ErrNotExist),
+// while every bind passes the control-path check and no other unverifiable
+// condition applies.
+var ErrMissingBindSource = errors.New("container bind mount source is missing on this host")
+
+// MissingBindSourceError reports which bind mounts in InspectedBinds.Reported
+// have missing host sources. Its Error() text intentionally names only the
+// 0-based volume index(es), never the raw or resolved host filesystem path.
+type MissingBindSourceError struct {
+	// VolumeIndex is the 0-based index of the first missing bind in
+	// InspectedBinds.Reported.
+	VolumeIndex int
+	// MissingIndices lists all 0-based indices in InspectedBinds.Reported
+	// whose host source returned fs.ErrNotExist, in ascending order.
+	MissingIndices []int
+}
+
+func (e *MissingBindSourceError) Error() string {
+	if len(e.MissingIndices) > 1 {
+		return fmt.Sprintf("%s: volume_index=%d missing_indices=%v", ErrMissingBindSource.Error(), e.VolumeIndex, e.MissingIndices)
+	}
+	return fmt.Sprintf("%s: volume_index=%d", ErrMissingBindSource.Error(), e.VolumeIndex)
+}
+
+func (e *MissingBindSourceError) Unwrap() []error {
+	return []error{ErrMissingBindSource, ErrMountsUnverifiable}
+}
+
+// BindMountsDigest returns a deterministic SHA-256 hex digest of an ordered
+// slice of reported bind mounts, binding both mount sources/destinations and
+// their slice indices.
+func BindMountsDigest(binds []BindMount) string {
+	data, _ := json.Marshal(binds)
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
 
 // InspectedBinds is what can be learned about an existing container's binds.
 type InspectedBinds struct {
@@ -149,10 +190,23 @@ func verifyUnrecordedBinds(ib InspectedBinds) error {
 	if !local {
 		return fmt.Errorf("%w: the container daemon is not reached over a local unix socket", errNoBindRecord)
 	}
-	for _, b := range ib.Reported {
+	// Scan every reported bind with strict 3-tier error precedence:
+	//   1. Any brokercontrol.ErrControlPathMount returns immediately.
+	//   2. Any non-ENOENT unverifiable error (non-absolute source, EACCES,
+	//      ENOTDIR, I/O error, etc.) is recorded and returned after scanning
+	//      all binds, beating missing-source errors so ENOENT can never mask a
+	//      fail-closed stop.
+	//   3. fs.ErrNotExist indices are collected and returned as
+	//      *MissingBindSourceError only when tiers 1 and 2 are both empty.
+	var firstUnverifiable error
+	var missingIndices []int
+	for i, b := range ib.Reported {
 		raw := filepath.Clean(b.Source)
 		if !filepath.IsAbs(raw) {
-			return fmt.Errorf("%w: the bind at %s has a source that is not absolute", errNoBindRecord, b.Destination)
+			if firstUnverifiable == nil {
+				firstUnverifiable = fmt.Errorf("%w: the bind at %s has a source that is not absolute", errNoBindRecord, b.Destination)
+			}
+			continue
 		}
 		src := raw
 		if strings.HasPrefix(raw, dockerDesktopHostPrefix+"/") {
@@ -174,7 +228,24 @@ func verifyUnrecordedBinds(ib InspectedBinds) error {
 			return fmt.Errorf("container mount at %s: %w", b.Destination, err)
 		}
 		if _, err := os.Stat(src); err != nil {
-			return fmt.Errorf("%w: the source of the bind at %s cannot be found on this host: %v", errNoBindRecord, b.Destination, err)
+			if errors.Is(err, fs.ErrNotExist) {
+				missingIndices = append(missingIndices, i)
+				continue
+			}
+			if firstUnverifiable == nil {
+				// Do not format err (%v) directly because *fs.PathError embeds
+				// the raw host filesystem path.
+				firstUnverifiable = fmt.Errorf("%w: the source of the bind at %s cannot be inspected on this host", errNoBindRecord, b.Destination)
+			}
+		}
+	}
+	if firstUnverifiable != nil {
+		return firstUnverifiable
+	}
+	if len(missingIndices) > 0 {
+		return &MissingBindSourceError{
+			VolumeIndex:    missingIndices[0],
+			MissingIndices: missingIndices,
 		}
 	}
 	return nil
