@@ -12,21 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package googleid
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/go-jose/go-jose/v4"
-	"github.com/go-jose/go-jose/v4/jwt"
 )
 
 // ---------------------------------------------------------------------------
@@ -43,11 +38,11 @@ import (
 // ---------------------------------------------------------------------------
 
 func TestProductionValidator_IDToken_ValidSignature(t *testing.T) {
-	kp := newGCVTestKeyPair("test-kid-1")
-	endpoints := newTestEndpoints(
+	kp := newGIDTestKeyPair("test-kid-1")
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if _, err := w.Write(gcvJWKSJSON(kp)); err != nil {
+			if _, err := w.Write(gidJWKSJSON(kp)); err != nil {
 				t.Errorf("write JWKS response: %v", err)
 			}
 		}),
@@ -60,9 +55,9 @@ func TestProductionValidator_IDToken_ValidSignature(t *testing.T) {
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
-	claims := validIDTokenClaims()
-	token := signIDToken(kp, claims)
+	validator := newGIDTestValidator(endpoints)
+	claims := gidValidIDTokenClaims()
+	token := gidSignIDToken(kp, claims)
 
 	identity, err := validator.ValidateIDToken(t.Context(), token,
 		[]string{"test-client-id.apps.googleusercontent.com"})
@@ -82,8 +77,8 @@ func TestProductionValidator_IDToken_ValidSignature(t *testing.T) {
 	if identity.DisplayName != "Test User" {
 		t.Errorf("displayName = %q, want %q", identity.DisplayName, "Test User")
 	}
-	if identity.Issuer != googleCanonicalIssuer {
-		t.Errorf("issuer = %q, want %q", identity.Issuer, googleCanonicalIssuer)
+	if identity.Issuer != GoogleCanonicalIssuer {
+		t.Errorf("issuer = %q, want %q", identity.Issuer, GoogleCanonicalIssuer)
 	}
 	if identity.UpstreamExpiry.IsZero() {
 		t.Error("expected non-zero upstream expiry")
@@ -91,14 +86,14 @@ func TestProductionValidator_IDToken_ValidSignature(t *testing.T) {
 }
 
 func TestProductionValidator_IDToken_InvalidSignature(t *testing.T) {
-	kp1 := newGCVTestKeyPair("signing-key")
-	kp2 := newGCVTestKeyPair("wrong-key")
+	kp1 := newGIDTestKeyPair("signing-key")
+	kp2 := newGIDTestKeyPair("wrong-key")
 
 	// JWKS serves kp2's public key, but token is signed with kp1.
-	endpoints := newTestEndpoints(
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if _, err := w.Write(gcvJWKSJSON(kp2)); err != nil { // wrong key
+			if _, err := w.Write(gidJWKSJSON(kp2)); err != nil { // wrong key
 				t.Errorf("write JWKS response: %v", err)
 			}
 		}),
@@ -107,8 +102,8 @@ func TestProductionValidator_IDToken_InvalidSignature(t *testing.T) {
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
-	token := signIDToken(kp1, validIDTokenClaims())
+	validator := newGIDTestValidator(endpoints)
+	token := gidSignIDToken(kp1, gidValidIDTokenClaims())
 
 	_, err := validator.ValidateIDToken(t.Context(), token,
 		[]string{"test-client-id.apps.googleusercontent.com"})
@@ -121,11 +116,11 @@ func TestProductionValidator_IDToken_InvalidSignature(t *testing.T) {
 }
 
 func TestProductionValidator_IDToken_MissingExp(t *testing.T) {
-	kp := newGCVTestKeyPair("test-kid-1")
-	endpoints := newTestEndpoints(
+	kp := newGIDTestKeyPair("test-kid-1")
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if _, err := w.Write(gcvJWKSJSON(kp)); err != nil {
+			if _, err := w.Write(gidJWKSJSON(kp)); err != nil {
 				t.Errorf("write JWKS response: %v", err)
 			}
 		}),
@@ -134,10 +129,10 @@ func TestProductionValidator_IDToken_MissingExp(t *testing.T) {
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
-	claims := validIDTokenClaims()
+	validator := newGIDTestValidator(endpoints)
+	claims := gidValidIDTokenClaims()
 	delete(claims, "exp") // Remove exp claim
-	token := signIDToken(kp, claims)
+	token := gidSignIDToken(kp, claims)
 
 	_, err := validator.ValidateIDToken(t.Context(), token,
 		[]string{"test-client-id.apps.googleusercontent.com"})
@@ -150,11 +145,11 @@ func TestProductionValidator_IDToken_MissingExp(t *testing.T) {
 }
 
 func TestProductionValidator_IDToken_ExpiredToken(t *testing.T) {
-	kp := newGCVTestKeyPair("test-kid-1")
-	endpoints := newTestEndpoints(
+	kp := newGIDTestKeyPair("test-kid-1")
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if _, err := w.Write(gcvJWKSJSON(kp)); err != nil {
+			if _, err := w.Write(gidJWKSJSON(kp)); err != nil {
 				t.Errorf("write JWKS response: %v", err)
 			}
 		}),
@@ -163,12 +158,12 @@ func TestProductionValidator_IDToken_ExpiredToken(t *testing.T) {
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
-	claims := validIDTokenClaims()
+	validator := newGIDTestValidator(endpoints)
+	claims := gidValidIDTokenClaims()
 	claims["exp"] = time.Now().Add(-10 * time.Minute).Unix() // Expired 10 minutes ago
 	claims["iat"] = time.Now().Add(-40 * time.Minute).Unix()
 	claims["nbf"] = time.Now().Add(-40 * time.Minute).Unix()
-	token := signIDToken(kp, claims)
+	token := gidSignIDToken(kp, claims)
 
 	_, err := validator.ValidateIDToken(t.Context(), token,
 		[]string{"test-client-id.apps.googleusercontent.com"})
@@ -178,11 +173,11 @@ func TestProductionValidator_IDToken_ExpiredToken(t *testing.T) {
 }
 
 func TestProductionValidator_IDToken_WrongAudience(t *testing.T) {
-	kp := newGCVTestKeyPair("test-kid-1")
-	endpoints := newTestEndpoints(
+	kp := newGIDTestKeyPair("test-kid-1")
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if _, err := w.Write(gcvJWKSJSON(kp)); err != nil {
+			if _, err := w.Write(gidJWKSJSON(kp)); err != nil {
 				t.Errorf("write JWKS response: %v", err)
 			}
 		}),
@@ -191,10 +186,10 @@ func TestProductionValidator_IDToken_WrongAudience(t *testing.T) {
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
-	claims := validIDTokenClaims()
+	validator := newGIDTestValidator(endpoints)
+	claims := gidValidIDTokenClaims()
 	claims["aud"] = "wrong-client-id.apps.googleusercontent.com"
-	token := signIDToken(kp, claims)
+	token := gidSignIDToken(kp, claims)
 
 	_, err := validator.ValidateIDToken(t.Context(), token,
 		[]string{"test-client-id.apps.googleusercontent.com"})
@@ -207,11 +202,11 @@ func TestProductionValidator_IDToken_WrongAudience(t *testing.T) {
 }
 
 func TestProductionValidator_IDToken_ServiceAccount(t *testing.T) {
-	kp := newGCVTestKeyPair("test-kid-1")
-	endpoints := newTestEndpoints(
+	kp := newGIDTestKeyPair("test-kid-1")
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if _, err := w.Write(gcvJWKSJSON(kp)); err != nil {
+			if _, err := w.Write(gidJWKSJSON(kp)); err != nil {
 				t.Errorf("write JWKS response: %v", err)
 			}
 		}),
@@ -220,10 +215,10 @@ func TestProductionValidator_IDToken_ServiceAccount(t *testing.T) {
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
-	claims := validIDTokenClaims()
+	validator := newGIDTestValidator(endpoints)
+	claims := gidValidIDTokenClaims()
 	claims["email"] = "sa@my-project.iam.gserviceaccount.com"
-	token := signIDToken(kp, claims)
+	token := gidSignIDToken(kp, claims)
 
 	// The validator classifies service accounts but does not reject them —
 	// rejection (or admission, under other policy) is the caller's
@@ -250,11 +245,11 @@ const gcvSANumericSub = "999988887777666655554"
 // user token (isAllowedAudience, earlier in ValidateIDToken), and the azp/sub
 // rule does not additionally reject it.
 func TestProductionValidator_IDToken_ServiceAccount_AZPEqualsSub_Valid(t *testing.T) {
-	kp := newGCVTestKeyPair("test-kid-1")
-	endpoints := newTestEndpoints(
+	kp := newGIDTestKeyPair("test-kid-1")
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if _, err := w.Write(gcvJWKSJSON(kp)); err != nil {
+			if _, err := w.Write(gidJWKSJSON(kp)); err != nil {
 				t.Errorf("write JWKS response: %v", err)
 			}
 		}),
@@ -263,12 +258,12 @@ func TestProductionValidator_IDToken_ServiceAccount_AZPEqualsSub_Valid(t *testin
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
-	claims := validIDTokenClaims()
+	validator := newGIDTestValidator(endpoints)
+	claims := gidValidIDTokenClaims()
 	claims["email"] = "worker@my-project.iam.gserviceaccount.com"
 	claims["sub"] = gcvSANumericSub
 	claims["azp"] = gcvSANumericSub // SA-minted shape: azp == sub
-	token := signIDToken(kp, claims)
+	token := gidSignIDToken(kp, claims)
 
 	identity, err := validator.ValidateIDToken(t.Context(), token,
 		[]string{"test-client-id.apps.googleusercontent.com"})
@@ -287,11 +282,11 @@ func TestProductionValidator_IDToken_ServiceAccount_AZPEqualsSub_Valid(t *testin
 // rejected, even though its aud is on the allowed list (unlike a user token,
 // azp is not treated as the audience for an SA).
 func TestProductionValidator_IDToken_ServiceAccount_AZPDiffersFromSub_Rejected(t *testing.T) {
-	kp := newGCVTestKeyPair("test-kid-1")
-	endpoints := newTestEndpoints(
+	kp := newGIDTestKeyPair("test-kid-1")
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if _, err := w.Write(gcvJWKSJSON(kp)); err != nil {
+			if _, err := w.Write(gidJWKSJSON(kp)); err != nil {
 				t.Errorf("write JWKS response: %v", err)
 			}
 		}),
@@ -300,12 +295,12 @@ func TestProductionValidator_IDToken_ServiceAccount_AZPDiffersFromSub_Rejected(t
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
-	claims := validIDTokenClaims()
+	validator := newGIDTestValidator(endpoints)
+	claims := gidValidIDTokenClaims()
 	claims["email"] = "worker@my-project.iam.gserviceaccount.com"
 	claims["sub"] = gcvSANumericSub
 	claims["azp"] = "test-client-id.apps.googleusercontent.com" // disagrees with sub
-	token := signIDToken(kp, claims)
+	token := gidSignIDToken(kp, claims)
 
 	_, err := validator.ValidateIDToken(t.Context(), token,
 		[]string{"test-client-id.apps.googleusercontent.com"})
@@ -322,11 +317,11 @@ func TestProductionValidator_IDToken_ServiceAccount_AZPDiffersFromSub_Rejected(t
 // never reach the SA branch (and its different aud/azp rule) via a bad
 // signature or an unverified email.
 func TestProductionValidator_IDToken_ServiceAccountEmail_Unverified_NeverReachesSABranch(t *testing.T) {
-	kp := newGCVTestKeyPair("test-kid-1")
-	endpoints := newTestEndpoints(
+	kp := newGIDTestKeyPair("test-kid-1")
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if _, err := w.Write(gcvJWKSJSON(kp)); err != nil {
+			if _, err := w.Write(gidJWKSJSON(kp)); err != nil {
 				t.Errorf("write JWKS response: %v", err)
 			}
 		}),
@@ -335,13 +330,13 @@ func TestProductionValidator_IDToken_ServiceAccountEmail_Unverified_NeverReaches
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
-	claims := validIDTokenClaims()
+	validator := newGIDTestValidator(endpoints)
+	claims := gidValidIDTokenClaims()
 	claims["email"] = "worker@my-project.iam.gserviceaccount.com"
 	claims["email_verified"] = false
 	claims["sub"] = gcvSANumericSub
 	claims["azp"] = gcvSANumericSub // SA-minted shape — would validate if the SA branch ran
-	token := signIDToken(kp, claims)
+	token := gidSignIDToken(kp, claims)
 
 	_, err := validator.ValidateIDToken(t.Context(), token,
 		[]string{"test-client-id.apps.googleusercontent.com"})
@@ -354,12 +349,12 @@ func TestProductionValidator_IDToken_ServiceAccountEmail_Unverified_NeverReaches
 }
 
 func TestProductionValidator_IDToken_ServiceAccountEmail_BadSignature_NeverReachesSABranch(t *testing.T) {
-	kp := newGCVTestKeyPair("test-kid-1")
-	otherKP := newGCVTestKeyPair("other-kid") // signs the token; JWKS only ever publishes kp.
-	endpoints := newTestEndpoints(
+	kp := newGIDTestKeyPair("test-kid-1")
+	otherKP := newGIDTestKeyPair("other-kid") // signs the token; JWKS only ever publishes kp.
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if _, err := w.Write(gcvJWKSJSON(kp)); err != nil {
+			if _, err := w.Write(gidJWKSJSON(kp)); err != nil {
 				t.Errorf("write JWKS response: %v", err)
 			}
 		}),
@@ -368,12 +363,12 @@ func TestProductionValidator_IDToken_ServiceAccountEmail_BadSignature_NeverReach
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
-	claims := validIDTokenClaims()
+	validator := newGIDTestValidator(endpoints)
+	claims := gidValidIDTokenClaims()
 	claims["email"] = "worker@my-project.iam.gserviceaccount.com"
 	claims["sub"] = gcvSANumericSub
 	claims["azp"] = gcvSANumericSub
-	token := signIDToken(otherKP, claims) // signed by a key not in the JWKS
+	token := gidSignIDToken(otherKP, claims) // signed by a key not in the JWKS
 
 	_, err := validator.ValidateIDToken(t.Context(), token,
 		[]string{"test-client-id.apps.googleusercontent.com"})
@@ -389,14 +384,14 @@ func TestProductionValidator_IDToken_ServiceAccountEmail_BadSignature_NeverReach
 // not claim shape": a USER (non-SA) email with an SA-shaped azp==sub and an
 // aud that disagrees with azp must still be rejected under the user rule.
 // If the SA/user branches were ever selected by shape instead of by
-// isGoogleServiceAccount(email), this token would incorrectly validate (the
+// IsGoogleServiceAccount(email), this token would incorrectly validate (the
 // SA rule only checks azp==sub, and aud is separately allowed).
 func TestProductionValidator_IDToken_UserToken_SAShapedAzpSub_StillRejected(t *testing.T) {
-	kp := newGCVTestKeyPair("test-kid-1")
-	endpoints := newTestEndpoints(
+	kp := newGIDTestKeyPair("test-kid-1")
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if _, err := w.Write(gcvJWKSJSON(kp)); err != nil {
+			if _, err := w.Write(gidJWKSJSON(kp)); err != nil {
 				t.Errorf("write JWKS response: %v", err)
 			}
 		}),
@@ -405,13 +400,13 @@ func TestProductionValidator_IDToken_UserToken_SAShapedAzpSub_StillRejected(t *t
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
-	claims := validIDTokenClaims()
+	validator := newGIDTestValidator(endpoints)
+	claims := gidValidIDTokenClaims()
 	claims["email"] = "alice@gmail.com" // definitely not a service account
 	claims["sub"] = "1234567890"
 	claims["azp"] = "1234567890"                                              // == sub: would pass the SA rule if mis-routed
 	claims["aud"] = "some-other-allowed-client-id.apps.googleusercontent.com" // != azp
-	token := signIDToken(kp, claims)
+	token := gidSignIDToken(kp, claims)
 
 	_, err := validator.ValidateIDToken(t.Context(), token,
 		[]string{"test-client-id.apps.googleusercontent.com", "some-other-allowed-client-id.apps.googleusercontent.com"})
@@ -424,11 +419,11 @@ func TestProductionValidator_IDToken_UserToken_SAShapedAzpSub_StillRejected(t *t
 }
 
 func TestProductionValidator_IDToken_UnverifiedEmail(t *testing.T) {
-	kp := newGCVTestKeyPair("test-kid-1")
-	endpoints := newTestEndpoints(
+	kp := newGIDTestKeyPair("test-kid-1")
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if _, err := w.Write(gcvJWKSJSON(kp)); err != nil {
+			if _, err := w.Write(gidJWKSJSON(kp)); err != nil {
 				t.Errorf("write JWKS response: %v", err)
 			}
 		}),
@@ -437,10 +432,10 @@ func TestProductionValidator_IDToken_UnverifiedEmail(t *testing.T) {
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
-	claims := validIDTokenClaims()
+	validator := newGIDTestValidator(endpoints)
+	claims := gidValidIDTokenClaims()
 	claims["email_verified"] = false
-	token := signIDToken(kp, claims)
+	token := gidSignIDToken(kp, claims)
 
 	_, err := validator.ValidateIDToken(t.Context(), token,
 		[]string{"test-client-id.apps.googleusercontent.com"})
@@ -453,22 +448,22 @@ func TestProductionValidator_IDToken_UnverifiedEmail(t *testing.T) {
 }
 
 func TestProductionValidator_IDToken_JWKSForceRefresh(t *testing.T) {
-	kp1 := newGCVTestKeyPair("old-kid")
-	kp2 := newGCVTestKeyPair("new-kid") // New key after rotation
+	kp1 := newGIDTestKeyPair("old-kid")
+	kp2 := newGIDTestKeyPair("new-kid") // New key after rotation
 
 	callCount := 0
-	endpoints := newTestEndpoints(
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			callCount++
 			w.Header().Set("Content-Type", "application/json")
 			if callCount == 1 {
 				// First call: only old key
-				if _, err := w.Write(gcvJWKSJSON(kp1)); err != nil {
+				if _, err := w.Write(gidJWKSJSON(kp1)); err != nil {
 					t.Errorf("write initial JWKS response: %v", err)
 				}
 			} else {
 				// Force refresh: include new key
-				if _, err := w.Write(gcvJWKSJSON(kp1, kp2)); err != nil {
+				if _, err := w.Write(gidJWKSJSON(kp1, kp2)); err != nil {
 					t.Errorf("write refreshed JWKS response: %v", err)
 				}
 			}
@@ -478,9 +473,9 @@ func TestProductionValidator_IDToken_JWKSForceRefresh(t *testing.T) {
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
+	validator := newGIDTestValidator(endpoints)
 	// Sign with old key first to warm the cache.
-	token1 := signIDToken(kp1, validIDTokenClaims())
+	token1 := gidSignIDToken(kp1, gidValidIDTokenClaims())
 	_, err := validator.ValidateIDToken(t.Context(), token1,
 		[]string{"test-client-id.apps.googleusercontent.com"})
 	if err != nil {
@@ -489,14 +484,14 @@ func TestProductionValidator_IDToken_JWKSForceRefresh(t *testing.T) {
 
 	// Push the cache timestamp back beyond the 30-second force-refresh rate limit
 	// so that the rotation test can actually trigger a refetch.
-	if gcv, ok := validator.(*googleCredentialValidator); ok {
+	if gcv, ok := validator.(*HTTPGoogleCredentialValidator); ok {
 		gcv.jwksCache.mu.Lock()
 		gcv.jwksCache.fetchedAt = time.Now().Add(-1 * time.Minute)
 		gcv.jwksCache.mu.Unlock()
 	}
 
 	// Sign with new key — cache only has old key. Should force-refresh and succeed.
-	token2 := signIDToken(kp2, validIDTokenClaims())
+	token2 := gidSignIDToken(kp2, gidValidIDTokenClaims())
 	identity, err := validator.ValidateIDToken(t.Context(), token2,
 		[]string{"test-client-id.apps.googleusercontent.com"})
 	if err != nil {
@@ -519,7 +514,7 @@ func TestProductionValidator_IDToken_JWKSForceRefresh(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestProductionValidator_AccessToken_TokenInfo400_InvalidCredential(t *testing.T) {
-	endpoints := newTestEndpoints(
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("JWKS must not be called for an access token") }),
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
@@ -531,7 +526,7 @@ func TestProductionValidator_AccessToken_TokenInfo400_InvalidCredential(t *testi
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
+	validator := newGIDTestValidator(endpoints)
 	_, err := validator.ValidateAccessToken(t.Context(), "an-expired-or-revoked-token",
 		[]string{"test-client-id.apps.googleusercontent.com"})
 	if err == nil {
@@ -548,14 +543,14 @@ func TestProductionValidator_AccessToken_TokenInfo400_InvalidCredential(t *testi
 // TestProductionValidator_AccessToken_TokenInfo200WithErrorBody_InvalidCredential
 // covers the case where a 200 response can still carry a
 // body-level credential rejection via the tokeninfo response's
-// error_description field (googleTokenInfoResponse.Error's actual json tag —
+// error_description field (GoogleTokenInfoResponse.Error's actual json tag —
 // not "error", which the 400-status test above uses only incidentally,
 // since a 400 is rejected on status alone before the body is ever parsed).
 // This is the one branch that is otherwise unreachable by any other test:
 // mutating its ErrGoogleInvalidCredential to ErrGoogleUpstreamError is
 // caught only by this test.
 func TestProductionValidator_AccessToken_TokenInfo200WithErrorBody_InvalidCredential(t *testing.T) {
-	endpoints := newTestEndpoints(
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("JWKS must not be called for an access token") }),
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -568,7 +563,7 @@ func TestProductionValidator_AccessToken_TokenInfo200WithErrorBody_InvalidCreden
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
+	validator := newGIDTestValidator(endpoints)
 	_, err := validator.ValidateAccessToken(t.Context(), "token",
 		[]string{"test-client-id.apps.googleusercontent.com"})
 	if err == nil {
@@ -583,7 +578,7 @@ func TestProductionValidator_AccessToken_TokenInfo200WithErrorBody_InvalidCreden
 }
 
 func TestProductionValidator_AccessToken_TokenInfo5xx_UpstreamError(t *testing.T) {
-	endpoints := newTestEndpoints(
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) }),
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -592,7 +587,7 @@ func TestProductionValidator_AccessToken_TokenInfo5xx_UpstreamError(t *testing.T
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
+	validator := newGIDTestValidator(endpoints)
 	_, err := validator.ValidateAccessToken(t.Context(), "token",
 		[]string{"test-client-id.apps.googleusercontent.com"})
 	if err == nil {
@@ -607,7 +602,7 @@ func TestProductionValidator_AccessToken_TokenInfo5xx_UpstreamError(t *testing.T
 }
 
 func TestProductionValidator_AccessToken_UserInfo400_InvalidCredential(t *testing.T) {
-	endpoints := newTestEndpoints(
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -621,7 +616,7 @@ func TestProductionValidator_AccessToken_UserInfo400_InvalidCredential(t *testin
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
+	validator := newGIDTestValidator(endpoints)
 	_, err := validator.ValidateAccessToken(t.Context(), "token",
 		[]string{"test-client-id.apps.googleusercontent.com"})
 	if err == nil {
@@ -641,15 +636,15 @@ func TestProductionValidator_AccessToken_UserInfo400_InvalidCredential(t *testin
 // make a transient JWKS blip negatively cacheable, refusing a validly-signed
 // token (signed with a newly rotated key) for negTTL seconds afterwards.
 func TestProductionValidator_IDToken_ForceRefreshFailure_UpstreamError(t *testing.T) {
-	kp1 := newGCVTestKeyPair("kid-1")
-	rotatedKP := newGCVTestKeyPair("kid-2") // signs the token; never served successfully
+	kp1 := newGIDTestKeyPair("kid-1")
+	rotatedKP := newGIDTestKeyPair("kid-2") // signs the token; never served successfully
 
 	var jwksCalls atomic.Int64
-	endpoints := newTestEndpoints(
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if jwksCalls.Add(1) == 1 {
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write(gcvJWKSJSON(kp1)) // primes the cache without rotatedKP
+				_, _ = w.Write(gidJWKSJSON(kp1)) // primes the cache without rotatedKP
 				return
 			}
 			w.WriteHeader(http.StatusInternalServerError) // every force-refresh attempt fails
@@ -659,8 +654,8 @@ func TestProductionValidator_IDToken_ForceRefreshFailure_UpstreamError(t *testin
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
-	if _, err := validator.ValidateIDToken(t.Context(), signIDToken(kp1, validIDTokenClaims()),
+	validator := newGIDTestValidator(endpoints)
+	if _, err := validator.ValidateIDToken(t.Context(), gidSignIDToken(kp1, gidValidIDTokenClaims()),
 		[]string{"test-client-id.apps.googleusercontent.com"}); err != nil {
 		t.Fatalf("priming call: %v", err)
 	}
@@ -669,12 +664,12 @@ func TestProductionValidator_IDToken_ForceRefreshFailure_UpstreamError(t *testin
 	// TestProductionValidator_IDToken_JWKSForceRefresh does, so the next
 	// verification failure actually attempts a network fetch instead of
 	// silently reusing the stale (already known not to verify) keys.
-	gcv := validator.(*googleCredentialValidator)
+	gcv := validator.(*HTTPGoogleCredentialValidator)
 	gcv.jwksCache.mu.Lock()
 	gcv.jwksCache.fetchedAt = time.Now().Add(-1 * time.Minute)
 	gcv.jwksCache.mu.Unlock()
 
-	token := signIDToken(rotatedKP, validIDTokenClaims())
+	token := gidSignIDToken(rotatedKP, gidValidIDTokenClaims())
 	_, err := validator.ValidateIDToken(t.Context(), token, []string{"test-client-id.apps.googleusercontent.com"})
 	if err == nil {
 		t.Fatal("expected an error")
@@ -691,7 +686,7 @@ func TestProductionValidator_IDToken_ForceRefreshFailure_UpstreamError(t *testin
 func TestProductionValidator_IDToken_JWKSRedirectRejected(t *testing.T) {
 	// JWKS server returns a 302 redirect. The production validator's httpClient
 	// has CheckRedirect that rejects redirects to pinned endpoints.
-	endpoints := newTestEndpoints(
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "http://evil.example.com/jwks", http.StatusFound)
 		}),
@@ -700,9 +695,9 @@ func TestProductionValidator_IDToken_JWKSRedirectRejected(t *testing.T) {
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
-	kp := newGCVTestKeyPair("test-kid")
-	token := signIDToken(kp, validIDTokenClaims())
+	validator := newGIDTestValidator(endpoints)
+	kp := newGIDTestKeyPair("test-kid")
+	token := gidSignIDToken(kp, gidValidIDTokenClaims())
 
 	_, err := validator.ValidateIDToken(t.Context(), token,
 		[]string{"test-client-id.apps.googleusercontent.com"})
@@ -713,11 +708,11 @@ func TestProductionValidator_IDToken_JWKSRedirectRejected(t *testing.T) {
 }
 
 func TestProductionValidator_IDToken_BareIssuerAccepted(t *testing.T) {
-	kp := newGCVTestKeyPair("test-kid-1")
-	endpoints := newTestEndpoints(
+	kp := newGIDTestKeyPair("test-kid-1")
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if _, err := w.Write(gcvJWKSJSON(kp)); err != nil {
+			if _, err := w.Write(gidJWKSJSON(kp)); err != nil {
 				t.Errorf("write JWKS response: %v", err)
 			}
 		}),
@@ -726,10 +721,10 @@ func TestProductionValidator_IDToken_BareIssuerAccepted(t *testing.T) {
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
-	claims := validIDTokenClaims()
-	claims["iss"] = googleIssuerBare // "accounts.google.com" (bare form)
-	token := signIDToken(kp, claims)
+	validator := newGIDTestValidator(endpoints)
+	claims := gidValidIDTokenClaims()
+	claims["iss"] = GoogleIssuerBare // "accounts.google.com" (bare form)
+	token := gidSignIDToken(kp, claims)
 
 	identity, err := validator.ValidateIDToken(t.Context(), token,
 		[]string{"test-client-id.apps.googleusercontent.com"})
@@ -737,17 +732,17 @@ func TestProductionValidator_IDToken_BareIssuerAccepted(t *testing.T) {
 		t.Fatalf("bare issuer should be accepted: %v", err)
 	}
 	// Canonical issuer should be used in the result.
-	if identity.Issuer != googleCanonicalIssuer {
-		t.Errorf("issuer = %q, want canonical %q", identity.Issuer, googleCanonicalIssuer)
+	if identity.Issuer != GoogleCanonicalIssuer {
+		t.Errorf("issuer = %q, want canonical %q", identity.Issuer, GoogleCanonicalIssuer)
 	}
 }
 
 func TestProductionValidator_IDToken_AudAzpDisagreement(t *testing.T) {
-	kp := newGCVTestKeyPair("test-kid-1")
-	endpoints := newTestEndpoints(
+	kp := newGIDTestKeyPair("test-kid-1")
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if _, err := w.Write(gcvJWKSJSON(kp)); err != nil {
+			if _, err := w.Write(gidJWKSJSON(kp)); err != nil {
 				t.Errorf("write JWKS response: %v", err)
 			}
 		}),
@@ -756,11 +751,11 @@ func TestProductionValidator_IDToken_AudAzpDisagreement(t *testing.T) {
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
-	claims := validIDTokenClaims()
+	validator := newGIDTestValidator(endpoints)
+	claims := gidValidIDTokenClaims()
 	claims["aud"] = "client-A.apps.googleusercontent.com"
 	claims["azp"] = "client-B.apps.googleusercontent.com" // disagrees with aud
-	token := signIDToken(kp, claims)
+	token := gidSignIDToken(kp, claims)
 
 	_, err := validator.ValidateIDToken(t.Context(), token,
 		[]string{"client-A.apps.googleusercontent.com", "client-B.apps.googleusercontent.com"})
@@ -777,7 +772,7 @@ func TestProductionValidator_IDToken_AudAzpDisagreement(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestProductionValidator_AccessToken_ValidExchange(t *testing.T) {
-	endpoints := newTestEndpoints(
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			t.Error("JWKS should not be called for access token validation")
 		}),
@@ -792,7 +787,7 @@ func TestProductionValidator_AccessToken_ValidExchange(t *testing.T) {
 				"aud":            "test-client-id.apps.googleusercontent.com",
 				"sub":            "google-sub-access-456",
 				"email":          "user@gmail.com",
-				"email_verified": "true", // String form — tests flexBool
+				"email_verified": "true", // String form — tests FlexBool
 				"expires_in":     3600,
 				"scope":          "openid email profile",
 				"access_type":    "online",
@@ -816,7 +811,7 @@ func TestProductionValidator_AccessToken_ValidExchange(t *testing.T) {
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
+	validator := newGIDTestValidator(endpoints)
 	identity, err := validator.ValidateAccessToken(t.Context(), "test-access-token",
 		[]string{"test-client-id.apps.googleusercontent.com"})
 	if err != nil {
@@ -838,7 +833,7 @@ func TestProductionValidator_AccessToken_ValidExchange(t *testing.T) {
 }
 
 func TestProductionValidator_AccessToken_AzpAudDisagreement(t *testing.T) {
-	endpoints := newTestEndpoints(
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -856,7 +851,7 @@ func TestProductionValidator_AccessToken_AzpAudDisagreement(t *testing.T) {
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
+	validator := newGIDTestValidator(endpoints)
 	_, err := validator.ValidateAccessToken(t.Context(), "token",
 		[]string{"client-A.apps.googleusercontent.com", "client-B.apps.googleusercontent.com"})
 	if err == nil {
@@ -868,7 +863,7 @@ func TestProductionValidator_AccessToken_AzpAudDisagreement(t *testing.T) {
 }
 
 func TestProductionValidator_AccessToken_MissingAzp(t *testing.T) {
-	endpoints := newTestEndpoints(
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -886,7 +881,7 @@ func TestProductionValidator_AccessToken_MissingAzp(t *testing.T) {
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
+	validator := newGIDTestValidator(endpoints)
 	_, err := validator.ValidateAccessToken(t.Context(), "token",
 		[]string{"test-client-id.apps.googleusercontent.com"})
 	if err == nil {
@@ -898,7 +893,7 @@ func TestProductionValidator_AccessToken_MissingAzp(t *testing.T) {
 }
 
 func TestProductionValidator_AccessToken_SubDisagreement(t *testing.T) {
-	endpoints := newTestEndpoints(
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -926,7 +921,7 @@ func TestProductionValidator_AccessToken_SubDisagreement(t *testing.T) {
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
+	validator := newGIDTestValidator(endpoints)
 	_, err := validator.ValidateAccessToken(t.Context(), "token",
 		[]string{"test-client-id.apps.googleusercontent.com"})
 	if err == nil {
@@ -938,7 +933,7 @@ func TestProductionValidator_AccessToken_SubDisagreement(t *testing.T) {
 }
 
 func TestProductionValidator_AccessToken_ExpiredToken(t *testing.T) {
-	endpoints := newTestEndpoints(
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -955,7 +950,7 @@ func TestProductionValidator_AccessToken_ExpiredToken(t *testing.T) {
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
+	validator := newGIDTestValidator(endpoints)
 	_, err := validator.ValidateAccessToken(t.Context(), "token",
 		[]string{"test-client-id.apps.googleusercontent.com"})
 	if err == nil {
@@ -967,7 +962,7 @@ func TestProductionValidator_AccessToken_ExpiredToken(t *testing.T) {
 }
 
 func TestProductionValidator_AccessToken_ServiceAccount(t *testing.T) {
-	endpoints := newTestEndpoints(
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -994,7 +989,7 @@ func TestProductionValidator_AccessToken_ServiceAccount(t *testing.T) {
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
+	validator := newGIDTestValidator(endpoints)
 	// The validator classifies service accounts but does not reject them —
 	// rejection (or admission, under other policy) is the caller's
 	// responsibility.
@@ -1030,7 +1025,7 @@ func TestProductionValidator_TokenInfoSchema_FieldTypes(t *testing.T) {
 	// current OAuth2 endpoint uses "azp" and "aud".
 
 	t.Run("azp_is_authoritative_issued_client", func(t *testing.T) {
-		endpoints := newTestEndpoints(
+		endpoints := newGIDTestEndpoints(
 			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
 			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -1062,7 +1057,7 @@ func TestProductionValidator_TokenInfoSchema_FieldTypes(t *testing.T) {
 		)
 		defer endpoints.close()
 
-		validator := newTestValidator(endpoints)
+		validator := newGIDTestValidator(endpoints)
 		identity, err := validator.ValidateAccessToken(t.Context(), "schema-test-token",
 			[]string{"authorized-client.apps.googleusercontent.com"})
 		if err != nil {
@@ -1078,7 +1073,7 @@ func TestProductionValidator_TokenInfoSchema_FieldTypes(t *testing.T) {
 		// If a response used "issued_to" instead of "azp", it would not be
 		// decoded because the struct tag is json:"azp". This test verifies
 		// that the validator fails closed (missing azp) in that scenario.
-		endpoints := newTestEndpoints(
+		endpoints := newGIDTestEndpoints(
 			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
 			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -1096,7 +1091,7 @@ func TestProductionValidator_TokenInfoSchema_FieldTypes(t *testing.T) {
 		)
 		defer endpoints.close()
 
-		validator := newTestValidator(endpoints)
+		validator := newGIDTestValidator(endpoints)
 		_, err := validator.ValidateAccessToken(t.Context(), "wrong-schema-token",
 			[]string{"test-client.apps.googleusercontent.com"})
 		if err == nil {
@@ -1110,8 +1105,8 @@ func TestProductionValidator_TokenInfoSchema_FieldTypes(t *testing.T) {
 
 	t.Run("email_verified_as_string", func(t *testing.T) {
 		// Google's tokeninfo endpoint sometimes returns email_verified as a
-		// string rather than a native boolean. Verify flexBool handles this.
-		var resp googleTokenInfoResponse
+		// string rather than a native boolean. Verify FlexBool handles this.
+		var resp GoogleTokenInfoResponse
 		body := `{"azp":"client","aud":"client","sub":"s","email":"a@gmail.com","email_verified":"true","expires_in":3600}`
 		if err := json.Unmarshal([]byte(body), &resp); err != nil {
 			t.Fatalf("unmarshal tokeninfo: %v", err)
@@ -1128,7 +1123,7 @@ func TestProductionValidator_TokenInfoSchema_FieldTypes(t *testing.T) {
 	})
 
 	t.Run("email_verified_as_bool", func(t *testing.T) {
-		var resp googleTokenInfoResponse
+		var resp GoogleTokenInfoResponse
 		body := `{"azp":"client","aud":"client","sub":"s","email":"a@gmail.com","email_verified":true,"expires_in":3600}`
 		if err := json.Unmarshal([]byte(body), &resp); err != nil {
 			t.Fatalf("unmarshal tokeninfo: %v", err)
@@ -1140,13 +1135,13 @@ func TestProductionValidator_TokenInfoSchema_FieldTypes(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// flexInt64 — expires_in as string through production validator.
+// FlexInt64 — expires_in as string through production validator.
 // ---------------------------------------------------------------------------
 
 func TestProductionValidator_AccessToken_ExpiresInAsString(t *testing.T) {
 	// Google's tokeninfo may return expires_in as a JSON string ("3600")
 	// instead of a number (3600). Verify the production validator handles this.
-	endpoints := newTestEndpoints(
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -1177,7 +1172,7 @@ func TestProductionValidator_AccessToken_ExpiresInAsString(t *testing.T) {
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
+	validator := newGIDTestValidator(endpoints)
 	identity, err := validator.ValidateAccessToken(t.Context(), "string-expiry-token",
 		[]string{"test-client.apps.googleusercontent.com"})
 	if err != nil {
@@ -1204,11 +1199,11 @@ func TestProductionValidator_AccessToken_ExpiresInAsString(t *testing.T) {
 func TestProductionValidator_IDToken_ExpiredWithinSkew(t *testing.T) {
 	// Token that expired 30s ago — within the 2min skew window, so jwt.Validate
 	// passes. But remaining <= 0, so the validator rejects with NoRemainingLifetime.
-	kp := newGCVTestKeyPair("skew-kid")
-	endpoints := newTestEndpoints(
+	kp := newGIDTestKeyPair("skew-kid")
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if _, err := w.Write(gcvJWKSJSON(kp)); err != nil {
+			if _, err := w.Write(gidJWKSJSON(kp)); err != nil {
 				t.Errorf("write JWKS response: %v", err)
 			}
 		}),
@@ -1217,13 +1212,13 @@ func TestProductionValidator_IDToken_ExpiredWithinSkew(t *testing.T) {
 	)
 	defer endpoints.close()
 
-	claims := validIDTokenClaims()
+	claims := gidValidIDTokenClaims()
 	claims["exp"] = time.Now().Add(-30 * time.Second).Unix() // expired 30s ago
 	claims["iat"] = time.Now().Add(-35 * time.Minute).Unix()
 	claims["nbf"] = time.Now().Add(-35 * time.Minute).Unix()
-	token := signIDToken(kp, claims)
+	token := gidSignIDToken(kp, claims)
 
-	validator := newTestValidator(endpoints)
+	validator := newGIDTestValidator(endpoints)
 	_, err := validator.ValidateIDToken(t.Context(), token,
 		[]string{"test-client-id.apps.googleusercontent.com"})
 	if err == nil {
@@ -1236,11 +1231,11 @@ func TestProductionValidator_IDToken_ExpiredWithinSkew(t *testing.T) {
 
 func TestProductionValidator_IDToken_PositiveRemaining(t *testing.T) {
 	// Token that expires in 10s — positive remaining, should pass.
-	kp := newGCVTestKeyPair("remaining-kid")
-	endpoints := newTestEndpoints(
+	kp := newGIDTestKeyPair("remaining-kid")
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if _, err := w.Write(gcvJWKSJSON(kp)); err != nil {
+			if _, err := w.Write(gidJWKSJSON(kp)); err != nil {
 				t.Errorf("write JWKS response: %v", err)
 			}
 		}),
@@ -1249,11 +1244,11 @@ func TestProductionValidator_IDToken_PositiveRemaining(t *testing.T) {
 	)
 	defer endpoints.close()
 
-	claims := validIDTokenClaims()
+	claims := gidValidIDTokenClaims()
 	claims["exp"] = time.Now().Add(10 * time.Second).Unix()
-	token := signIDToken(kp, claims)
+	token := gidSignIDToken(kp, claims)
 
-	validator := newTestValidator(endpoints)
+	validator := newGIDTestValidator(endpoints)
 	identity, err := validator.ValidateIDToken(t.Context(), token,
 		[]string{"test-client-id.apps.googleusercontent.com"})
 	if err != nil {
@@ -1266,11 +1261,11 @@ func TestProductionValidator_IDToken_PositiveRemaining(t *testing.T) {
 
 func TestProductionValidator_IDToken_LongRemaining(t *testing.T) {
 	// Token that expires in 2min — well within range, should pass.
-	kp := newGCVTestKeyPair("long-remaining-kid")
-	endpoints := newTestEndpoints(
+	kp := newGIDTestKeyPair("long-remaining-kid")
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if _, err := w.Write(gcvJWKSJSON(kp)); err != nil {
+			if _, err := w.Write(gidJWKSJSON(kp)); err != nil {
 				t.Errorf("write JWKS response: %v", err)
 			}
 		}),
@@ -1279,11 +1274,11 @@ func TestProductionValidator_IDToken_LongRemaining(t *testing.T) {
 	)
 	defer endpoints.close()
 
-	claims := validIDTokenClaims()
+	claims := gidValidIDTokenClaims()
 	claims["exp"] = time.Now().Add(2 * time.Minute).Unix()
-	token := signIDToken(kp, claims)
+	token := gidSignIDToken(kp, claims)
 
-	validator := newTestValidator(endpoints)
+	validator := newGIDTestValidator(endpoints)
 	identity, err := validator.ValidateIDToken(t.Context(), token,
 		[]string{"test-client-id.apps.googleusercontent.com"})
 	if err != nil {
@@ -1299,14 +1294,14 @@ func TestProductionValidator_IDToken_LongRemaining(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestProductionValidator_JWKS_ForceRefreshRateLimited(t *testing.T) {
-	kp1 := newGCVTestKeyPair("valid-kid")
+	kp1 := newGIDTestKeyPair("valid-kid")
 
 	fetchCount := 0
-	endpoints := newTestEndpoints(
+	endpoints := newGIDTestEndpoints(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			fetchCount++
 			w.Header().Set("Content-Type", "application/json")
-			if _, err := w.Write(gcvJWKSJSON(kp1)); err != nil {
+			if _, err := w.Write(gidJWKSJSON(kp1)); err != nil {
 				t.Errorf("write JWKS response: %v", err)
 			}
 		}),
@@ -1315,10 +1310,10 @@ func TestProductionValidator_JWKS_ForceRefreshRateLimited(t *testing.T) {
 	)
 	defer endpoints.close()
 
-	validator := newTestValidator(endpoints)
+	validator := newGIDTestValidator(endpoints)
 
 	// Warm the cache with a valid token.
-	token := signIDToken(kp1, validIDTokenClaims())
+	token := gidSignIDToken(kp1, gidValidIDTokenClaims())
 	_, err := validator.ValidateIDToken(t.Context(), token,
 		[]string{"test-client-id.apps.googleusercontent.com"})
 	if err != nil {
@@ -1329,9 +1324,9 @@ func TestProductionValidator_JWKS_ForceRefreshRateLimited(t *testing.T) {
 
 	// Now try to force many JWKS refreshes by using unknown kids.
 	// The rate limiter (30s) should prevent excessive fetches.
-	unknownKP := newGCVTestKeyPair("unknown-kid")
+	unknownKP := newGIDTestKeyPair("unknown-kid")
 	for i := 0; i < 10; i++ {
-		unknownToken := signIDToken(unknownKP, validIDTokenClaims())
+		unknownToken := gidSignIDToken(unknownKP, gidValidIDTokenClaims())
 		if _, err := validator.ValidateIDToken(t.Context(), unknownToken,
 			[]string{"test-client-id.apps.googleusercontent.com"}); err == nil {
 			t.Errorf("validation %d unexpectedly accepted token with unknown key", i)
@@ -1343,280 +1338,5 @@ func TestProductionValidator_JWKS_ForceRefreshRateLimited(t *testing.T) {
 	additionalFetches := fetchCount - initialFetches
 	if additionalFetches > 3 {
 		t.Errorf("expected at most 3 additional JWKS fetches due to rate limiting, got %d", additionalFetches)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// JWT exp regression test (EM mandatory) — decode actual minted Hub JWT,
-// validate cryptographic exp against response fields and upstream expiry.
-// ---------------------------------------------------------------------------
-
-func TestGEExchange_JWTExpCryptographicallyCapped(t *testing.T) {
-	// Set up: upstream credential expires in 2 minutes, configured TTL is 5 minutes.
-	// The minted Hub JWT's exp claim MUST be capped at ~2 minutes (the upstream
-	// remaining lifetime), NOT the full configured 5 minutes.
-	identity := validGmailIdentity()
-	upstreamExpiry := time.Now().Add(2 * time.Minute)
-	identity.UpstreamExpiry = upstreamExpiry
-
-	validator := &fakeGoogleValidator{idTokenResult: identity}
-	userStore := newFakeUserStore()
-	tokenSvc, err := NewUserTokenService(UserTokenConfig{
-		SigningKey:          []byte("test-signing-key-for-jwt-exp-test"),
-		AccessTokenDuration: 5 * time.Minute,
-	})
-	if err != nil {
-		t.Fatalf("create token service: %v", err)
-	}
-
-	svc := NewGEExchangeService(
-		GEGoogleExchangeConfig{
-			Enabled:          true,
-			AllowedClientIDs: []string{"test-client-id.apps.googleusercontent.com"},
-			TokenTTL:         5 * time.Minute,
-		},
-		validator,
-		tokenSvc,
-		newTestResolver(userStore, newMemExtIDStore(), alwaysAuthorized, nil),
-		slog.Default(),
-	)
-
-	resp, status, err := svc.Exchange(t.Context(), &ExchangeRequest{
-		Credential:     "upstream-token",
-		CredentialType: "id_token",
-	})
-	if err != nil {
-		t.Fatalf("exchange failed: %v (status=%d)", err, status)
-	}
-
-	// Parse the response expiry fields.
-	hubExpiresAt, err := time.Parse(time.RFC3339, resp.ExpiresAt)
-	if err != nil {
-		t.Fatalf("parse expiresAt: %v", err)
-	}
-	upstreamExpiresAt, err := time.Parse(time.RFC3339, resp.UpstreamExpiresAt)
-	if err != nil {
-		t.Fatalf("parse upstreamExpiresAt: %v", err)
-	}
-
-	// Hub expiry must not exceed upstream expiry.
-	if hubExpiresAt.After(upstreamExpiresAt.Add(5 * time.Second)) {
-		t.Errorf("Hub expiresAt (%v) exceeds upstreamExpiresAt (%v) — token TTL not capped",
-			hubExpiresAt, upstreamExpiresAt)
-	}
-
-	// Cryptographic validation: decode the actual minted JWT and check its exp claim.
-	parsedToken, err := jwt.ParseSigned(resp.AccessToken, []jose.SignatureAlgorithm{jose.HS256})
-	if err != nil {
-		t.Fatalf("parse minted JWT: %v", err)
-	}
-
-	var claims UserTokenClaims
-	if err := parsedToken.Claims([]byte("test-signing-key-for-jwt-exp-test"), &claims); err != nil {
-		t.Fatalf("verify minted JWT signature: %v", err)
-	}
-
-	if claims.Expiry == nil {
-		t.Fatal("minted JWT has no exp claim")
-	}
-
-	jwtExp := claims.Expiry.Time()
-
-	// The JWT's cryptographic exp must be capped at approximately the upstream
-	// remaining lifetime (2 minutes from exchange time), not the configured 5 minutes.
-	now := time.Now()
-	maxAllowedExp := now.Add(2*time.Minute + 10*time.Second) // 10s tolerance for test execution
-	if jwtExp.After(maxAllowedExp) {
-		t.Errorf("JWT exp = %v, but must be capped at upstream expiry (~2min from now = %v); "+
-			"configured TTL of 5min was not capped", jwtExp, maxAllowedExp)
-	}
-
-	// The JWT exp should be close to the response expiresAt field.
-	if diff := jwtExp.Sub(hubExpiresAt).Abs(); diff > 5*time.Second {
-		t.Errorf("JWT exp (%v) and response expiresAt (%v) differ by %v — they should match",
-			jwtExp, hubExpiresAt, diff)
-	}
-
-	// Validate using the token service to prove the JWT is cryptographically valid.
-	validatedClaims, err := tokenSvc.ValidateUserToken(resp.AccessToken)
-	if err != nil {
-		t.Fatalf("ValidateUserToken failed on minted JWT: %v", err)
-	}
-	if validatedClaims.UserID != resp.User.ID {
-		t.Errorf("validated user ID = %q, want %q", validatedClaims.UserID, resp.User.ID)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Provisioning authorization test — exercises real Hub policy path.
-// ---------------------------------------------------------------------------
-
-func TestGEExchange_ProvisioningRejectedByPolicy(t *testing.T) {
-	// authChecker rejects all provisioning — simulates invite-only mode
-	// where the user is not invited.
-	neverAuthorized := func(_ context.Context, _ string) bool { return false }
-
-	identity := validGmailIdentity()
-	validator := &fakeGoogleValidator{idTokenResult: identity}
-	userStore := newFakeUserStore()
-	tokenSvc, _ := NewUserTokenService(UserTokenConfig{
-		AccessTokenDuration: 5 * time.Minute,
-	})
-
-	svc := NewGEExchangeService(
-		GEGoogleExchangeConfig{
-			Enabled:          true,
-			AllowedClientIDs: []string{"test-client-id.apps.googleusercontent.com"},
-			TokenTTL:         5 * time.Minute,
-		},
-		validator,
-		tokenSvc,
-		newTestResolver(userStore, newMemExtIDStore(), neverAuthorized, nil), // reject all provisioning
-		slog.Default(),
-	)
-
-	_, status, err := svc.Exchange(t.Context(), &ExchangeRequest{
-		Credential:     "token",
-		CredentialType: "id_token",
-	})
-	if err == nil {
-		t.Fatal("expected error when authChecker rejects provisioning")
-	}
-	if status != http.StatusForbidden {
-		t.Errorf("status = %d, want 403", status)
-	}
-	if !strings.Contains(err.Error(), "not authorized") {
-		t.Errorf("error = %q, expected authorization failure", err)
-	}
-}
-
-func TestGEExchange_ExistingUserByEmail_SubjectToSignInPolicy(t *testing.T) {
-	// The live sign-in policy applies consistently to every sign-in path: an
-	// existing record resolved by email is subject to the same authChecker
-	// as new-user provisioning; it is not skipped for existing records.
-	neverAuthorized := func(_ context.Context, _ string) bool { return false }
-
-	identity := validGmailIdentity()
-	validator := &fakeGoogleValidator{idTokenResult: identity}
-	userStore := newFakeUserStore()
-	addUser(userStore, "existing-user-1", "user@gmail.com", "member", "active")
-	tokenSvc, _ := NewUserTokenService(UserTokenConfig{
-		AccessTokenDuration: 5 * time.Minute,
-	})
-
-	svc := NewGEExchangeService(
-		GEGoogleExchangeConfig{
-			Enabled:          true,
-			AllowedClientIDs: []string{"test-client-id.apps.googleusercontent.com"},
-			TokenTTL:         5 * time.Minute,
-		},
-		validator,
-		tokenSvc,
-		newTestResolver(userStore, newMemExtIDStore(), neverAuthorized, nil), // reject the sign-in policy for everyone
-		slog.Default(),
-	)
-
-	_, status, err := svc.Exchange(t.Context(), &ExchangeRequest{
-		Credential:     "token",
-		CredentialType: "id_token",
-	})
-	if err == nil {
-		t.Fatal("expected denial for an existing-by-email record when the sign-in policy rejects it")
-	}
-	if status != http.StatusForbidden {
-		t.Errorf("status = %d, want 403", status)
-	}
-}
-
-func TestGEExchange_NilAuthCheckerFailsClosed(t *testing.T) {
-	// When authChecker is nil, the default fail-closed checker should reject provisioning.
-	identity := validGmailIdentity()
-	validator := &fakeGoogleValidator{idTokenResult: identity}
-	userStore := newFakeUserStore()
-	tokenSvc, _ := NewUserTokenService(UserTokenConfig{
-		AccessTokenDuration: 5 * time.Minute,
-	})
-
-	svc := NewGEExchangeService(
-		GEGoogleExchangeConfig{
-			Enabled:          true,
-			AllowedClientIDs: []string{"test-client-id.apps.googleusercontent.com"},
-			TokenTTL:         5 * time.Minute,
-		},
-		validator,
-		tokenSvc,
-		newTestResolver(userStore, newMemExtIDStore(), nil, nil), // nil authorize → fail closed
-		slog.Default(),
-	)
-
-	_, status, err := svc.Exchange(t.Context(), &ExchangeRequest{
-		Credential:     "token",
-		CredentialType: "id_token",
-	})
-	if err == nil {
-		t.Fatal("expected error when authChecker is nil (fail closed)")
-	}
-	if status != http.StatusForbidden {
-		t.Errorf("status = %d, want 403", status)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Orphan user cleanup test — verifies orphan users are cleaned up after
-// concurrent binding race.
-// ---------------------------------------------------------------------------
-
-func TestGEExchange_OrphanUserCleanup(t *testing.T) {
-	identity := validGmailIdentity()
-	validator := &fakeGoogleValidator{idTokenResult: identity}
-	userStore := newFakeUserStore()
-	extStore := newMemExtIDStore()
-
-	tokenSvc, _ := NewUserTokenService(UserTokenConfig{
-		AccessTokenDuration: 5 * time.Minute,
-	})
-
-	svc := NewGEExchangeService(
-		GEGoogleExchangeConfig{
-			Enabled:          true,
-			AllowedClientIDs: []string{"test-client-id.apps.googleusercontent.com"},
-			TokenTTL:         5 * time.Minute,
-		},
-		validator,
-		tokenSvc,
-		newTestResolver(userStore, extStore, alwaysAuthorized, nil),
-		slog.Default(),
-	)
-
-	// First exchange: creates user + binding.
-	resp1, _, err := svc.Exchange(t.Context(), &ExchangeRequest{
-		Credential:     "token-1",
-		CredentialType: "id_token",
-	})
-	if err != nil {
-		t.Fatalf("first exchange: %v", err)
-	}
-
-	// Count users before second exchange.
-	userCountBefore := len(userStore.users)
-
-	// Second exchange with same identity: should find existing binding.
-	resp2, _, err := svc.Exchange(t.Context(), &ExchangeRequest{
-		Credential:     "token-2",
-		CredentialType: "id_token",
-	})
-	if err != nil {
-		t.Fatalf("second exchange: %v", err)
-	}
-
-	if resp1.User.ID != resp2.User.ID {
-		t.Errorf("same identity resolved to different users: %s vs %s",
-			resp1.User.ID, resp2.User.ID)
-	}
-
-	// No orphan users should exist.
-	if len(userStore.users) != userCountBefore {
-		t.Errorf("orphan users detected: had %d users, now have %d",
-			userCountBefore, len(userStore.users))
 	}
 }

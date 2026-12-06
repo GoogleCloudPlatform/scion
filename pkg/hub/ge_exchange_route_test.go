@@ -29,6 +29,7 @@ import (
 
 	"go.opentelemetry.io/otel/sdk/metric"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/googleid"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -173,7 +174,7 @@ func TestGEExchange_Route_ReachableWithoutHubToken(t *testing.T) {
 
 func TestGEExchange_Route_InvalidCredentialFailsClosed(t *testing.T) {
 	validator := &fakeGoogleValidator{
-		idTokenErr: ErrGoogleUntrustedAudience,
+		idTokenErr: googleid.ErrGoogleUntrustedAudience,
 	}
 	srv := newGERouteTestServer(t, validator)
 
@@ -414,7 +415,7 @@ func TestGEExchange_Route_SharesValidatorAndResolverWithExternalBearer(t *testin
 	if !ok {
 		t.Fatalf("expected authConfig.GoogleValidator to be a *cachingGoogleCredentialValidator, got %T", srv.authConfig.GoogleValidator)
 	}
-	if cachingValidator.base != srv.geExchangeService.validator {
+	if cachingValidator.BaseValidator() != srv.geExchangeService.validator {
 		t.Error("the external-bearer path's caching decorator does not wrap the same base validator instance the GE exchange uses")
 	}
 }
@@ -581,7 +582,7 @@ func TestServer_MetricsSettersReachRunningHandler(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected authConfig.GoogleValidator to be a *cachingGoogleCredentialValidator, got %T", srv.authConfig.GoogleValidator)
 	}
-	cachingValidator.recordCache(GoogleValidatorCacheHit)
+	cachingValidator.RecordCache(GoogleValidatorCacheHit)
 	if got := len(cacheFake.all()); got != 1 {
 		t.Errorf("cache fake saw %d call(s), want 1 (SetGoogleValidatorCacheMetrics must reach the decorator's metrics field)", got)
 	}
@@ -646,7 +647,7 @@ func TestServer_DefaultMetricsWiring_RecordsWithoutSetters(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected authConfig.GoogleValidator to be a *cachingGoogleCredentialValidator, got %T", srv.authConfig.GoogleValidator)
 	}
-	cachingValidator.recordCache(GoogleValidatorCacheHit)
+	cachingValidator.RecordCache(GoogleValidatorCacheHit)
 
 	// GET /metrics through the same handler; no setter was ever called, so
 	// this is entirely New()'s default wiring.

@@ -27,6 +27,7 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/googleid"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -332,7 +333,7 @@ func serveExternalBearer(w http.ResponseWriter, r *http.Request, next http.Handl
 			writeError(w, http.StatusForbidden, ErrCodeForbidden,
 				"access denied", nil)
 			return true
-		case errors.Is(err, ErrGoogleUpstreamError):
+		case errors.Is(err, googleid.ErrGoogleUpstreamError):
 			recordExternalBearer(cfg, attempt, ExternalBearerOutcomeUpstreamError)
 			log.Warn("External bearer: upstream verification unavailable", "error", err)
 			writeError(w, http.StatusServiceUnavailable, "upstream_unavailable",
@@ -448,7 +449,7 @@ func authenticateExternalBearer(ctx context.Context, r *http.Request, token stri
 		// contract violation, not a verification failure — classify it as
 		// an upstream fault (503) rather than reaching the nil pointer
 		// dereference on id.IsServiceAccount below.
-		return nil, attempt, fmt.Errorf("external bearer: validator returned no identity: %w", ErrGoogleUpstreamError)
+		return nil, attempt, fmt.Errorf("external bearer: validator returned no identity: %w", googleid.ErrGoogleUpstreamError)
 	}
 	if id.IsServiceAccount {
 		attempt.principal = ExternalBearerPrincipalServiceAccount

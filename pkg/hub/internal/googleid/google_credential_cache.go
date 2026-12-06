@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package googleid
 
 import (
 	"context"
@@ -66,29 +66,77 @@ const (
 	defaultGoogleCredentialCacheMaxEntries = 10000
 )
 
+// GoogleValidatorCacheResult is the "result" label on the
+// google_validator_cache counter, recorded by the caching decorator
+// (google_credential_cache.go) on every ValidateIDToken/ValidateAccessToken
+// call.
+type GoogleValidatorCacheResult string
+
+const (
+	// GoogleValidatorCacheHit is a live, successful cache entry.
+	GoogleValidatorCacheHit GoogleValidatorCacheResult = "hit"
+	// GoogleValidatorCacheMiss is a request not served from cache (the
+	// decorator found no live entry, cached or not, for this key), including
+	// a singleflight follower collapsed into another caller's in-flight
+	// upstream call. The count of actual upstream calls is therefore
+	// bounded above by, but not equal to, the miss count.
+	GoogleValidatorCacheMiss GoogleValidatorCacheResult = "miss"
+	// GoogleValidatorCacheNegativeHit is a live, negatively cached entry
+	// (one of the four errors allowed to be cached
+	// negatively).
+	GoogleValidatorCacheNegativeHit GoogleValidatorCacheResult = "negative_hit"
+)
+
+// GoogleValidatorCacheResults returns every valid GoogleValidatorCacheResult,
+// in a fixed order.
+func GoogleValidatorCacheResults() []GoogleValidatorCacheResult {
+	return []GoogleValidatorCacheResult{
+		GoogleValidatorCacheHit,
+		GoogleValidatorCacheMiss,
+		GoogleValidatorCacheNegativeHit,
+	}
+}
+
+// Valid reports whether r is one of the named constants above. RecordCache
+// (google_credential_cache.go) checks this before handing r to any recorder.
+func (r GoogleValidatorCacheResult) Valid() bool {
+	switch r {
+	case GoogleValidatorCacheHit, GoogleValidatorCacheMiss, GoogleValidatorCacheNegativeHit:
+		return true
+	default:
+		return false
+	}
+}
+
+// GoogleValidatorCacheMetricsRecorder records a single cache lookup outcome.
+// Implementations must be safe for concurrent use.
+type GoogleValidatorCacheMetricsRecorder interface {
+	RecordGoogleValidatorCache(result GoogleValidatorCacheResult)
+}
+
 // CacheOption configures a NewCachingGoogleCredentialValidator instance.
-type CacheOption func(*cachingGoogleCredentialValidator)
+type CacheOption func(*CachingGoogleCredentialValidator)
 
 // WithCacheMaxTTL overrides the default 5-minute positive-cache ceiling.
 func WithCacheMaxTTL(d time.Duration) CacheOption {
-	return func(c *cachingGoogleCredentialValidator) { c.maxTTL = d }
+	return func(c *CachingGoogleCredentialValidator) { c.maxTTL = d }
 }
 
 // WithCacheNegativeTTL overrides the default 30-second negative-cache TTL.
 func WithCacheNegativeTTL(d time.Duration) CacheOption {
-	return func(c *cachingGoogleCredentialValidator) { c.negTTL = d }
+	return func(c *CachingGoogleCredentialValidator) { c.negTTL = d }
 }
 
 // WithCacheMaxEntries overrides the default 10000-entry cap.
 func WithCacheMaxEntries(n int) CacheOption {
-	return func(c *cachingGoogleCredentialValidator) { c.maxEntries = n }
+	return func(c *CachingGoogleCredentialValidator) { c.maxEntries = n }
 }
 
 // withCacheNowFunc overrides the cache's clock. Test-only (unexported): the
 // TTL-vs-UpstreamExpiry and eviction tests need to advance time
 // deterministically instead of sleeping.
 func withCacheNowFunc(now func() time.Time) CacheOption {
-	return func(c *cachingGoogleCredentialValidator) { c.now = now }
+	return func(c *CachingGoogleCredentialValidator) { c.now = now }
 }
 
 // WithCacheMetrics wires the cache-outcome counter (the google_validator_cache
@@ -99,7 +147,7 @@ func withCacheNowFunc(now func() time.Time) CacheOption {
 // exists (cmd/server_foreground.go builds one only once the server's Hub ID
 // is known).
 func WithCacheMetrics(m GoogleValidatorCacheMetricsRecorder) CacheOption {
-	return func(c *cachingGoogleCredentialValidator) { c.metrics.Store(&m) }
+	return func(c *CachingGoogleCredentialValidator) { c.metrics.Store(&m) }
 }
 
 // googleCredCacheEntry is a completed validation result, positive or negative.
@@ -109,11 +157,11 @@ type googleCredCacheEntry struct {
 	expiresAt time.Time
 }
 
-// cachingGoogleCredentialValidator wraps a base GoogleCredentialValidator
+// CachingGoogleCredentialValidator wraps a base GoogleCredentialValidator
 // with a bounded cache and singleflight collapsing of concurrent first
 // requests for the same credential. It implements GoogleCredentialValidator
 // itself, so it is a drop-in decorator.
-type cachingGoogleCredentialValidator struct {
+type CachingGoogleCredentialValidator struct {
 	base GoogleCredentialValidator
 
 	maxTTL     time.Duration
@@ -136,18 +184,24 @@ type cachingGoogleCredentialValidator struct {
 // SetMetrics wires (or rewires) the cache-outcome counter after
 // construction. Safe for concurrent use with ValidateIDToken/
 // ValidateAccessToken.
-func (c *cachingGoogleCredentialValidator) SetMetrics(m GoogleValidatorCacheMetricsRecorder) {
+func (c *CachingGoogleCredentialValidator) SetMetrics(m GoogleValidatorCacheMetricsRecorder) {
 	c.metrics.Store(&m)
 }
 
-// recordCache is nil-safe against SetMetrics/WithCacheMetrics never having
+// BaseValidator returns the underlying GoogleCredentialValidator wrapped by
+// this caching decorator.
+func (c *CachingGoogleCredentialValidator) BaseValidator() GoogleCredentialValidator {
+	return c.base
+}
+
+// RecordCache is nil-safe against SetMetrics/WithCacheMetrics never having
 // been called (true only for a decorator not wired by server.go's New(),
 // e.g. most hand-built decorators in tests) or having been called with a nil
 // recorder (defensive). It also enforces the closed label set at this
 // boundary: an invalid result is dropped (with a warning naming only the
 // label and its type, never the value) rather than reaching any recorder.
-func (c *cachingGoogleCredentialValidator) recordCache(result GoogleValidatorCacheResult) {
-	if !result.valid() {
+func (c *CachingGoogleCredentialValidator) RecordCache(result GoogleValidatorCacheResult) {
+	if !result.Valid() {
 		slog.Warn("google credential cache: dropping metric record: invalid label", "label", "result", "type", fmt.Sprintf("%T", result))
 		return
 	}
@@ -174,7 +228,7 @@ func cacheResultFor(err error) GoogleValidatorCacheResult {
 // doc comment above for the caching policy; defaults:
 // maxTTL 5m, negTTL 30s, maxEntries 10000.
 func NewCachingGoogleCredentialValidator(v GoogleCredentialValidator, opts ...CacheOption) GoogleCredentialValidator {
-	c := &cachingGoogleCredentialValidator{
+	c := &CachingGoogleCredentialValidator{
 		base:       v,
 		maxTTL:     defaultGoogleCredentialCacheMaxTTL,
 		negTTL:     defaultGoogleCredentialCacheNegTTL,
@@ -219,12 +273,12 @@ func negativelyCacheableGoogleError(err error) bool {
 // currently live in the cache. auth_external_bearer.go's rate limiter uses
 // this (via a type assertion) to skip rate-limiting on cache hits: the
 // limiter is consulted only on cache misses.
-func (c *cachingGoogleCredentialValidator) Cached(token string, allowedClientIDs []string) bool {
+func (c *CachingGoogleCredentialValidator) Cached(token string, allowedClientIDs []string) bool {
 	_, ok := c.lookup(cacheKey(token, allowedClientIDs))
 	return ok
 }
 
-func (c *cachingGoogleCredentialValidator) lookup(key string) (googleCredCacheEntry, bool) {
+func (c *CachingGoogleCredentialValidator) lookup(key string) (googleCredCacheEntry, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.entries[key]
@@ -244,7 +298,7 @@ func (c *cachingGoogleCredentialValidator) lookup(key string) (googleCredCacheEn
 // if the cache is still full afterwards — there is no LRU.
 // A refused insert only means the next request re-validates; it never
 // changes the result returned to the current caller.
-func (c *cachingGoogleCredentialValidator) store(key string, identity *ValidatedGoogleIdentity, err error) {
+func (c *CachingGoogleCredentialValidator) store(key string, identity *ValidatedGoogleIdentity, err error) {
 	var ttl time.Duration
 	switch {
 	case err == nil && identity == nil:
@@ -282,7 +336,7 @@ func (c *cachingGoogleCredentialValidator) store(key string, identity *Validated
 	c.entries[key] = googleCredCacheEntry{identity: identity, err: err, expiresAt: c.now().Add(ttl)}
 }
 
-func (c *cachingGoogleCredentialValidator) evictExpiredLocked() {
+func (c *CachingGoogleCredentialValidator) evictExpiredLocked() {
 	now := c.now()
 	for k, e := range c.entries {
 		if !now.Before(e.expiresAt) {
@@ -316,13 +370,13 @@ type googleCredValidateResult struct {
 // called with a context that is independent of any specific caller's ctx
 // (see the WithoutCancel comment below), even though it was built from the
 // ctx of whichever caller happens to become the singleflight leader.
-func (c *cachingGoogleCredentialValidator) validate(
+func (c *CachingGoogleCredentialValidator) validate(
 	ctx context.Context, token string, allowedClientIDs []string,
 	upstream func(context.Context) (*ValidatedGoogleIdentity, error),
 ) (*ValidatedGoogleIdentity, error) {
 	key := cacheKey(token, allowedClientIDs)
 	if e, ok := c.lookup(key); ok {
-		c.recordCache(cacheResultFor(e.err))
+		c.RecordCache(cacheResultFor(e.err))
 		return e.identity, e.err
 	}
 
@@ -348,16 +402,16 @@ func (c *cachingGoogleCredentialValidator) validate(
 	})
 	result := v.(googleCredValidateResult)
 	if result.viaUpstream {
-		c.recordCache(GoogleValidatorCacheMiss)
+		c.RecordCache(GoogleValidatorCacheMiss)
 	} else {
-		c.recordCache(cacheResultFor(result.entry.err))
+		c.RecordCache(cacheResultFor(result.entry.err))
 	}
 	return result.entry.identity, result.entry.err
 }
 
 // ValidateIDToken implements GoogleCredentialValidator, serving from cache
 // when possible and delegating to the base validator on a miss.
-func (c *cachingGoogleCredentialValidator) ValidateIDToken(ctx context.Context, token string, allowedClientIDs []string) (*ValidatedGoogleIdentity, error) {
+func (c *CachingGoogleCredentialValidator) ValidateIDToken(ctx context.Context, token string, allowedClientIDs []string) (*ValidatedGoogleIdentity, error) {
 	return c.validate(ctx, token, allowedClientIDs, func(upstreamCtx context.Context) (*ValidatedGoogleIdentity, error) {
 		return c.base.ValidateIDToken(upstreamCtx, token, allowedClientIDs)
 	})
@@ -365,7 +419,7 @@ func (c *cachingGoogleCredentialValidator) ValidateIDToken(ctx context.Context, 
 
 // ValidateAccessToken implements GoogleCredentialValidator, serving from
 // cache when possible and delegating to the base validator on a miss.
-func (c *cachingGoogleCredentialValidator) ValidateAccessToken(ctx context.Context, token string, allowedClientIDs []string) (*ValidatedGoogleIdentity, error) {
+func (c *CachingGoogleCredentialValidator) ValidateAccessToken(ctx context.Context, token string, allowedClientIDs []string) (*ValidatedGoogleIdentity, error) {
 	return c.validate(ctx, token, allowedClientIDs, func(upstreamCtx context.Context) (*ValidatedGoogleIdentity, error) {
 		return c.base.ValidateAccessToken(upstreamCtx, token, allowedClientIDs)
 	})

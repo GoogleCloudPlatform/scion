@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package googleid
 
 import "testing"
 
-// TestGoogleSAProject is a googleSAProject table test — every email shape
-// googleSAProject recognizes, plus
+// TestGoogleSAProject is a GoogleSAProject table test — every email shape
+// GoogleSAProject recognizes, plus
 // case-folding. Each case pins both the returned project ID and the ok
 // bool, so a mutation that silently returns ("", true) or drops a rejection
 // branch fails here rather than only at the (later) middleware level.
@@ -137,7 +137,7 @@ func TestGoogleSAProject(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			gotProject, gotOK := googleSAProject(tt.email)
+			gotProject, gotOK := GoogleSAProject(tt.email)
 			if gotOK != tt.wantOK {
 				t.Fatalf("googleSAProject(%q) ok = %v, want %v (project = %q)", tt.email, gotOK, tt.wantOK, gotProject)
 			}
