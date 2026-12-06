@@ -97,6 +97,29 @@ func TestWindowsResolveAttachmentPath(t *testing.T) {
 			name: "UNC path",
 			path: `\\server\share\secret.txt`,
 		},
+		{
+			name: "root-relative forward-slash path outside allowed roots",
+			path: `/pkg/api/types.go`,
+		},
+		{
+			name: "root-relative backslash path outside allowed roots",
+			path: `\pkg\api\types.go`,
+		},
+		{
+			name: "root-relative workspace path outside temp root",
+			path: `\workspace\report.txt`,
+		},
+		{
+			name: "different drive path with matching directory suffix",
+			path: func() string {
+				workVol := filepath.VolumeName(work)
+				otherDrive := "Z:"
+				if strings.EqualFold(workVol, otherDrive) {
+					otherDrive = "Y:"
+				}
+				return otherDrive + strings.TrimPrefix(work, workVol) + `\report.txt`
+			}(),
+		},
 	}
 
 	for _, tc := range rejected {
@@ -104,6 +127,48 @@ func TestWindowsResolveAttachmentPath(t *testing.T) {
 			assert.Equal(t, "", resolveAttachmentPath(tc.path))
 		})
 	}
+
+	t.Run("isRelativeAttachmentPath classifies Windows path forms", func(t *testing.T) {
+		assert.True(t, isRelativeAttachmentPath(`src\main.go`))
+		assert.True(t, isRelativeAttachmentPath(`src/main.go`))
+		assert.True(t, isRelativeAttachmentPath(`file.txt`))
+		assert.False(t, isRelativeAttachmentPath(``))
+		assert.False(t, isRelativeAttachmentPath(`/pkg/api/types.go`))
+		assert.False(t, isRelativeAttachmentPath(`\pkg\api\types.go`))
+		assert.False(t, isRelativeAttachmentPath(`\workspace\report.txt`))
+		assert.False(t, isRelativeAttachmentPath(`C:\workspace\report.txt`))
+		assert.False(t, isRelativeAttachmentPath(`C:/workspace/report.txt`))
+		assert.False(t, isRelativeAttachmentPath(`C:report.txt`))
+	})
+
+	t.Run("attachmentCheckRoot qualifies drive-less rooted roots with DOS drive only", func(t *testing.T) {
+		assert.Equal(t, `C:/workspace`, attachmentCheckRoot(`/workspace`, `C:\workspace\report.txt`))
+		assert.Equal(t, `D:/scion-volumes`, attachmentCheckRoot(`/scion-volumes`, `D:\scion-volumes\notes.md`))
+		assert.Equal(t, `C:\workspace`, attachmentCheckRoot(`\workspace`, `C:\workspace\report.txt`))
+		assert.Equal(t, `C:\workspace`, attachmentCheckRoot(`C:\workspace`, `D:\workspace\report.txt`))
+		assert.Equal(t, `workspace`, attachmentCheckRoot(`workspace`, `C:\workspace\report.txt`))
+		assert.Equal(t, `/workspace`, attachmentCheckRoot(`/workspace`, `\\server\share\workspace\secret.txt`))
+		assert.Equal(t, `/workspace`, attachmentCheckRoot(`/workspace`, `\workspace\report.txt`))
+	})
+
+	t.Run("drive-less attachment roots accept drive-qualified paths under root and reject outside", func(t *testing.T) {
+		workVol := filepath.VolumeName(work)
+		volVol := filepath.VolumeName(volumes)
+		require.True(t, isDOSDriveVolume(workVol), "expected DOS drive volume on %q", work)
+		require.True(t, isDOSDriveVolume(volVol), "expected DOS drive volume on %q", volumes)
+
+		origRoots := attachmentRoots
+		attachmentRoots = []string{
+			filepath.ToSlash(strings.TrimPrefix(work, workVol)),
+			filepath.ToSlash(strings.TrimPrefix(volumes, volVol)),
+		}
+		t.Cleanup(func() { attachmentRoots = origRoots })
+
+		assert.Equal(t, existing, resolveAttachmentPath(existing))
+		assert.Equal(t, "", resolveAttachmentPath(filepath.Join(base, "outside", "secret.txt")))
+		assert.Equal(t, "", resolveAttachmentPath(`/pkg/api/types.go`))
+		assert.Equal(t, "", resolveAttachmentPath(`\pkg\api\types.go`))
+	})
 
 	outDir := filepath.Join(base, "outside")
 	outSubDir := filepath.Join(outDir, "sub")

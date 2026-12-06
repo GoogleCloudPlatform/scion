@@ -2264,6 +2264,41 @@ func init() {
 // directory.
 var attachmentRoots = []string{"/workspace", "/scion-volumes"}
 
+// isRelativeAttachmentPath reports whether p is a bare relative path that
+// should be joined against attachmentRoots[0]. On Windows, root-relative paths
+// starting with '/' or '\' (e.g. "/pkg/api/types.go", `\workspace\report.txt`)
+// and drive-relative paths with a volume prefix (e.g. "C:report.txt") return
+// false from filepath.IsAbs; treating them as non-relative prevents them from
+// being silently re-rooted under attachmentRoots[0].
+func isRelativeAttachmentPath(p string) bool {
+	if p == "" || filepath.IsAbs(p) || os.IsPathSeparator(p[0]) || filepath.VolumeName(p) != "" {
+		return false
+	}
+	return true
+}
+
+// isDOSDriveVolume reports whether vol is a two-byte Windows drive volume
+// prefix such as "C:" (as opposed to a UNC share like `\\server\share` or a
+// device namespace prefix).
+func isDOSDriveVolume(vol string) bool {
+	return len(vol) == 2 && vol[1] == ':' &&
+		((vol[0] >= 'a' && vol[0] <= 'z') || (vol[0] >= 'A' && vol[0] <= 'Z'))
+}
+
+// attachmentCheckRoot qualifies a drive-less rooted attachment root (such as
+// the default "/workspace" or "/scion-volumes" on Windows) with resolved's DOS
+// drive volume when resolved carries one. This avoids resolving a drive-less
+// root against a different process-CWD drive, while leaving drive-qualified
+// roots, relative roots, and non-drive volumes (e.g. UNC shares) unchanged.
+func attachmentCheckRoot(root, resolved string) string {
+	if filepath.VolumeName(root) == "" && len(root) > 0 && os.IsPathSeparator(root[0]) {
+		if vol := filepath.VolumeName(resolved); isDOSDriveVolume(vol) {
+			return vol + root
+		}
+	}
+	return root
+}
+
 // resolveAttachmentPath resolves a relative or absolute attachment path.
 // Relative paths are resolved relative to the first of the attachment roots
 // (attachmentRoots). Absolute paths outside the attachment roots are filtered
@@ -2275,7 +2310,7 @@ func resolveAttachmentPath(p string) string {
 		return ""
 	}
 
-	if !filepath.IsAbs(p) {
+	if isRelativeAttachmentPath(p) {
 		p = filepath.Join(attachmentRoots[0], p)
 	}
 
@@ -2287,7 +2322,8 @@ func resolveAttachmentPath(p string) string {
 	}
 
 	for _, root := range attachmentRoots {
-		if ok, err := pathcanon.Within(root, resolved); err == nil && ok {
+		checkRoot := attachmentCheckRoot(root, resolved)
+		if ok, err := pathcanon.Within(checkRoot, resolved); err == nil && ok {
 			return resolved
 		}
 	}

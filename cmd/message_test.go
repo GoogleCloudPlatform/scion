@@ -980,6 +980,11 @@ func TestResolveAttachmentPath(t *testing.T) {
 			path: work + "foo",
 			want: "",
 		},
+		{
+			name: "root-relative slash path outside allowed roots is filtered",
+			path: "/pkg/api/types.go",
+			want: "",
+		},
 	}
 
 	for _, tc := range tests {
