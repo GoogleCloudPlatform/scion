@@ -63,7 +63,7 @@ func TestKubernetesBuildPod_AC10_M2AndUnsupported(t *testing.T) {
 		for _, v := range pod.Spec.Volumes {
 			if v.Name == "app-snapshot" {
 				foundVol = true
-				if v.PersistentVolumeClaim == nil || v.PersistentVolumeClaim.ClaimName != "scion-nfs-pvc" || !v.PersistentVolumeClaim.ReadOnly {
+				if v.PersistentVolumeClaim == nil || v.PersistentVolumeClaim.ClaimName != "scion-nfs-pvc" {
 					t.Fatalf("unexpected PVC volume: %+v", v)
 				}
 			}
@@ -78,6 +78,52 @@ func TestKubernetesBuildPod_AC10_M2AndUnsupported(t *testing.T) {
 				foundMount = true
 				if vm.MountPath != "/scion-volumes/my-app" || vm.SubPath != wantSubPath || !vm.ReadOnly {
 					t.Fatalf("unexpected volume mount: %+v (want subPath=%s)", vm, wantSubPath)
+				}
+			}
+		}
+		if !foundMount {
+			t.Fatal("app-snapshot volume mount not added to container")
+		}
+	})
+
+	t.Run("k8s NFS PVC reuses shared claim volume with workspace", func(t *testing.T) {
+		cfg := RunConfig{
+			Name:                 "agent-1b",
+			Image:                "scion-agent:latest",
+			ProjectID:            "proj-1",
+			WorkspaceBackendName: string(projectfs.BackendNFS),
+			NFSPVClaimName:       "scion-nfs-pvc",
+			NFSSubPathRoot:       "projects",
+			NFSSubPath:           "projects/proj-1/workspace",
+			AppSnapshot:          appSnap,
+			AppSnapshotStorage: &SharedDirRealization{
+				Backend:     string(projectfs.BackendNFS),
+				PVClaimName: "scion-nfs-pvc",
+				SubPathRoot: "projects",
+			},
+		}
+		pod, err := rt.buildPod("default", cfg)
+		if err != nil {
+			t.Fatalf("buildPod(k8s+shared PVC): %v", err)
+		}
+		var pvcCount int
+		var claimVolName string
+		for _, v := range pod.Spec.Volumes {
+			if v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == "scion-nfs-pvc" {
+				pvcCount++
+				claimVolName = v.Name
+			}
+		}
+		if pvcCount != 1 {
+			t.Fatalf("expected 1 pod volume for claim scion-nfs-pvc, got %d (%+v)", pvcCount, pod.Spec.Volumes)
+		}
+		wantSubPath := "projects/apps/sha256-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		var foundMount bool
+		for _, vm := range pod.Spec.Containers[0].VolumeMounts {
+			if vm.MountPath == "/scion-volumes/my-app" {
+				foundMount = true
+				if vm.Name != claimVolName || vm.SubPath != wantSubPath || !vm.ReadOnly {
+					t.Fatalf("unexpected app volume mount: %+v (want name=%s subPath=%s ro=true)", vm, claimVolName, wantSubPath)
 				}
 			}
 		}

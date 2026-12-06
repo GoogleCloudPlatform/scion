@@ -3309,9 +3309,17 @@ func (r *KubernetesRuntime) buildPod(namespace string, config RunConfig) (*corev
 		if err != nil {
 			return nil, err
 		}
-		pod.Spec.Volumes = append(pod.Spec.Volumes, appVol)
+		var mountVolName string
+		if appVol.PersistentVolumeClaim != nil {
+			mountVolName = ensurePodClaimVolume(&pod.Spec.Volumes, appVol.PersistentVolumeClaim.ClaimName, appVol.Name)
+		} else if appVol.NFS != nil {
+			mountVolName = ensurePodInlineNFSVolume(&pod.Spec.Volumes, appVol)
+		} else {
+			pod.Spec.Volumes = append(pod.Spec.Volumes, appVol)
+			mountVolName = appVol.Name
+		}
 		pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{
-			Name:      appVol.Name,
+			Name:      mountVolName,
 			MountPath: appTarget,
 			SubPath:   appSubPath,
 			ReadOnly:  true,
