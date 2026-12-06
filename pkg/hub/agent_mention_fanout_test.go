@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -1776,5 +1777,76 @@ func TestProcessMentions_DropsHumanHandles(t *testing.T) {
 			"unknown-handle": "mention resolution unavailable",
 			bystander.Slug:   "mention resolution unavailable",
 		}, gotErr)
+	})
+}
+
+// TestResolveConversationHumanParticipants_LogsStoreErrorsAndEmptyProjectMembers
+// verifies that dropHumanMentionResults handles empty project human lists when
+// conversation participants are present, and that resolveConversationHumanParticipants
+// logs Warn entries and fails closed (returns nil) on store lookup failures.
+func TestResolveConversationHumanParticipants_LogsStoreErrorsAndEmptyProjectMembers(t *testing.T) {
+	srv, s, project, _, _, _, _, _ := mentionFanoutSetup(t)
+	_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnGetUsersByIDs: func(_ context.Context, _ []string) (map[string]*store.User, error) {
+				return nil, errors.New("injected get users by ids error")
+			},
+		}
+	})
+	ctx := context.Background()
+
+	var logBuf bytes.Buffer
+	origLog := srv.messageLog
+	srv.messageLog = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	t.Cleanup(func() { srv.messageLog = origLog })
+
+	guest := &store.User{
+		ID: tid("amf-err-guest"), Email: "onlyguest@ext.example", DisplayName: "Only Guest",
+		Role: store.UserRoleMember, Status: "active", Created: time.Now(),
+	}
+	require.NoError(t, s.CreateUser(ctx, guest))
+
+	group := &store.Conversation{
+		ID:          api.NewUUID(),
+		Kind:        "group",
+		Surface:     "native",
+		ProjectID:   &project.ID,
+		DisplayName: "amf-err-group",
+		DriftState:  "active",
+	}
+	require.NoError(t, s.CreateConversation(ctx, group))
+	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ConversationID: group.ID,
+		PrincipalKind:  "user",
+		PrincipalID:    guest.ID,
+		JoinedAt:       time.Now(),
+	}))
+
+	t.Run("empty_project_humans_uses_conversation_participants", func(t *testing.T) {
+		in := []messages.MentionResult{
+			{Slug: "onlyguest", Status: "not_found"},
+			{Slug: "unknown-handle", Status: "not_found"},
+		}
+		got := srv.dropHumanMentionResults(ctx, project.ID, group.ID, in, []chatMemberEntry{})
+		require.Equal(t, []messages.MentionResult{{Slug: "unknown-handle", Status: "not_found"}}, got)
+	})
+
+	t.Run("list_participants_error_warns_and_returns_nil", func(t *testing.T) {
+		logBuf.Reset()
+		got := srv.resolveConversationHumanParticipants(ctx, "not-a-valid-uuid")
+		require.Nil(t, got)
+		require.Contains(t, logBuf.String(), "level=WARN")
+		require.Contains(t, logBuf.String(), "failed to list conversation participants")
+	})
+
+	t.Run("get_users_by_ids_error_warns_and_returns_nil", func(t *testing.T) {
+		logBuf.Reset()
+		fault.Arm()
+		got := srv.resolveConversationHumanParticipants(ctx, group.ID)
+		require.Nil(t, got)
+		require.Contains(t, logBuf.String(), "level=WARN")
+		require.Contains(t, logBuf.String(), "failed to get conversation participant users")
 	})
 }

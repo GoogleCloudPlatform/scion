@@ -761,10 +761,14 @@ func (s *Server) dropHumanMentionResults(ctx context.Context, projectID, convers
 	}
 	if conversationID != "" {
 		if convHumans := s.resolveConversationHumanParticipants(ctx, conversationID); len(convHumans) > 0 {
-			combined := make([]chatMemberEntry, 0, len(humans)+len(convHumans))
-			combined = append(combined, humans...)
-			combined = append(combined, convHumans...)
-			humans = combined
+			if len(humans) == 0 {
+				humans = convHumans
+			} else {
+				combined := make([]chatMemberEntry, 0, len(humans)+len(convHumans))
+				combined = append(combined, humans...)
+				combined = append(combined, convHumans...)
+				humans = combined
+			}
 		}
 	}
 	humanNames := humanMentionNameSet(humans)
@@ -789,7 +793,14 @@ func (s *Server) resolveConversationHumanParticipants(ctx context.Context, conve
 		return nil
 	}
 	parts, err := s.store.ListParticipants(ctx, conversationID)
-	if err != nil || len(parts) == 0 {
+	if err != nil {
+		if s.messageLog != nil {
+			s.messageLog.Warn("mention fan-out: failed to list conversation participants",
+				"conversation_id", conversationID, "error", err)
+		}
+		return nil
+	}
+	if len(parts) == 0 {
 		return nil
 	}
 	userIDs := make([]string, 0, len(parts))
@@ -806,6 +817,10 @@ func (s *Server) resolveConversationHumanParticipants(ctx context.Context, conve
 	}
 	users, err := s.store.GetUsersByIDs(ctx, userIDs)
 	if err != nil {
+		if s.messageLog != nil {
+			s.messageLog.Warn("mention fan-out: failed to get conversation participant users",
+				"conversation_id", conversationID, "error", err)
+		}
 		return nil
 	}
 	humans := make([]chatMemberEntry, 0, len(userIDs))
