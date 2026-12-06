@@ -1377,3 +1377,78 @@ func TestService_Step1Recheck_RejectsGitRemoteAddedBeforeMove(t *testing.T) {
 		t.Fatalf("workspace directory should remain untouched after Step 1 rejection: %v", statErr)
 	}
 }
+
+func TestService_Step1Recheck_GitRemoteEdges(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("empty mig.GitRemote with fresh git_remote added is rejected", func(t *testing.T) {
+		ms := newMemStore()
+		tmp := t.TempDir()
+		svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+		ms.projects[proj.ID].GitRemote = "https://github.com/org/added-later.git"
+
+		paths, err := svc.deps.ResolvePaths(ctx, proj, "orig-workspace")
+		if err != nil {
+			t.Fatalf("ResolvePaths: %v", err)
+		}
+		mig := &store.ProjectWorkspaceMigration{
+			ID:        uuid.New().String(),
+			ProjectID: proj.ID,
+			FromMode:  string(store.SharingModeSharedPlain),
+			ToMode:    string(store.SharingModeClonePerAgent),
+			GitRemote: "",
+			State:     store.WorkspaceMigrationStateClaimed,
+			Step:      store.WorkspaceMigrationStateClaimed,
+		}
+		if err := ms.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+			t.Fatalf("CreateProjectWorkspaceMigration: %v", err)
+		}
+
+		svc.execute(ctx, proj, mig, paths, "")
+
+		got, err := ms.GetProjectWorkspaceMigration(ctx, mig.ID)
+		if err != nil {
+			t.Fatalf("GetProjectWorkspaceMigration: %v", err)
+		}
+		if got.State != store.WorkspaceMigrationStateFailed {
+			t.Fatalf("migration state = %q, want %q", got.State, store.WorkspaceMigrationStateFailed)
+		}
+		if got.ErrorCode != CheckRemoteInvalid {
+			t.Fatalf("error code = %q, want %q", got.ErrorCode, CheckRemoteInvalid)
+		}
+		if _, statErr := os.Stat(paths.Source); statErr != nil {
+			t.Fatalf("workspace directory should remain untouched after Step 1 rejection: %v", statErr)
+		}
+	})
+
+	t.Run("equal git_remote with different normalization is allowed", func(t *testing.T) {
+		ms := newMemStore()
+		tmp := t.TempDir()
+		svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+
+		// Preflight sees canonical HTTPS URL without .git; before Step 1
+		// recheck, stored project holds the equivalent SCP/SSH .git form.
+		projSnap := *proj
+		projSnap.GitRemote = "https://github.com/org/repo"
+		projSnap.Labels = map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+			store.LabelWorkspaceMode: store.WorkspaceModeShared,
+		}
+		ms.projects[proj.ID].GitRemote = "git@github.com:org/repo.git"
+		ms.projects[proj.ID].Labels[store.LabelWorkspaceMode] = store.WorkspaceModeShared
+
+		res, err := svc.Start(ctx, &projSnap, "u1", Request{
+			TargetMode:    "clone-per-agent",
+			GitRemote:     "https://github.com/org/repo",
+			DefaultBranch: "main",
+			PreserveAs:    "orig-workspace",
+		})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if res.Migration.State != store.WorkspaceMigrationStateCompleted {
+			t.Fatalf("migration state = %q (errCode=%q err=%q), want %q",
+				res.Migration.State, res.Migration.ErrorCode, res.Migration.ErrorDetail, store.WorkspaceMigrationStateCompleted)
+		}
+	})
+}
