@@ -203,8 +203,8 @@ var execSiteAllowlist = map[execSite]string{
 
 	// trajectory's newSnapshotProducer re-execs rootexec.SelfExe()
 	// ("/proc/self/exe") with Credential dropped to ownerUID:ownerGID (failing
-	// closed if ownerUID <= 0) so root never parses agent-writable SQLite
-	// databases in-process.
+	// closed if ownerUID <= 0 || ownerGID <= 0) so root never parses
+	// agent-writable SQLite databases in-process.
 	{
 		File: "pkg/sciontool/trajectory/privexec_unix.go",
 		Func: "newSnapshotProducer",
@@ -216,7 +216,8 @@ var execSiteAllowlist = map[execSite]string{
 	// lowers its own RLIMIT_FSIZE before exec'ing the resolved export binary
 	// (exePath is resolved against rootexec.SearchPath or is absolute; when
 	// running as root it drops privileges via Credential to ownerUID:ownerGID
-	// and fails closed with shipper.ErrRootExportRefused if ownerUID <= 0).
+	// and fails closed with shipper.ErrRootExportRefused if
+	// ownerUID <= 0 || ownerGID <= 0).
 	{
 		File: "pkg/sciontool/trajectory/privexec_unix.go",
 		Func: "newExportRunner",
