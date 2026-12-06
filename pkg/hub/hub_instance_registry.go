@@ -203,9 +203,14 @@ func (s *Server) hubInstanceSnapshot(ctx context.Context, label string) hubInsta
 //   - maintenance_claim_owner_v1: this process records claimed_by_instance on
 //     maintenance claims and runs (ptone/scion#10827), so empty-owner rows are
 //     treated as live only while some other live instance lacks it.
+//   - launch_commit_quota_v1: this process reserves broker and project agent
+//     quota inside createUnderClaim (ptone/scion#2028), so pre-dispatch
+//     create-time reservations can be omitted once every live instance
+//     advertises it.
 func hubInstanceFeatures() []string {
 	return []string{
 		api.HubInstanceFeatureAsyncStartV1,
+		api.HubInstanceFeatureLaunchCommitQuotaV1,
 		api.HubInstanceFeatureMaintenanceClaimOwnerV1,
 	}
 }

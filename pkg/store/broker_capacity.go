@@ -70,8 +70,14 @@ type AgentReleaseCond struct {
 	ExpectedRunID string
 	// NoStartKindClaim requires that the agent holds no claim, or only a
 	// stop-kind claim. A stop-kind claim blocks every start, so no start can
-	// own the slot while one is held.
+	// own the slot while one is held. Mutually exclusive with ExpectedClaimID.
 	NoStartKindClaim bool
+	// ExpectedClaimID, when non-empty, requires that the agent's active start
+	// claim ID equals ExpectedClaimID on the locked row. Used for in-claim
+	// quota rollbacks so a holder whose claim expired or was superseded never
+	// releases a successor's reservation (ptone/scion#2028). Mutually
+	// exclusive with NoStartKindClaim.
+	ExpectedClaimID string
 	// QueuedStopIntent requires QueuedStopStillIntended with run intent
 	// written at exactly QueuedStopRunIntentAt (nil matches only an unset
 	// time).
@@ -92,6 +98,9 @@ func (c AgentReleaseCond) Holds(a *Agent) bool {
 		return false
 	}
 	if c.NoStartKindClaim && a.StartClaimID != "" && a.StartClaimKind != StartClaimStop {
+		return false
+	}
+	if c.ExpectedClaimID != "" && a.StartClaimID != c.ExpectedClaimID {
 		return false
 	}
 	if c.QueuedStopIntent && (!QueuedStopStillIntended(a) || !sameOptionalTime(a.RunIntentAt, c.QueuedStopRunIntentAt)) {

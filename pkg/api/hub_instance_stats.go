@@ -102,6 +102,11 @@ const (
 	// runs (ptone/scion#10827). Empty-owner ("") running rows are treated as
 	// live only while some live hub instance other than the sweeper lacks it.
 	HubInstanceFeatureMaintenanceClaimOwnerV1 = "maintenance_claim_owner_v1"
+	// HubInstanceFeatureLaunchCommitQuotaV1 is written by every hub process
+	// that reserves broker and project agent quota inside createUnderClaim
+	// (ptone/scion#2028). Pre-dispatch create-time reservations and counting
+	// stay on until every live hub instance advertises it.
+	HubInstanceFeatureLaunchCommitQuotaV1 = "launch_commit_quota_v1"
 )
 
 // hubInstanceIntegrationHealth is the vocabulary for integration health.

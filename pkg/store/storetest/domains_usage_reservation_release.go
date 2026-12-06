@@ -156,6 +156,43 @@ func ReservationReleaseConformance(t *testing.T, factory Factory) {
 			assert.True(t, released)
 		})
 
+		t.Run("expected claim ID: matches only the named claim", func(t *testing.T) {
+			s := factory(t)
+			f := newReleaseFixture(t, ctx, s, "created", "", "run-1")
+
+			// With no claim on the row, an ExpectedClaimID condition refuses.
+			released, err := s.ReleaseReservationIfAgent(ctx, f.def, f.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:   "run-1",
+				ExpectedClaimID: "claim-missing",
+			})
+			require.NoError(t, err)
+			assert.False(t, released)
+			assert.True(t, f.active(t, ctx))
+
+			// Acquire a create claim.
+			claim, err := s.ClaimAgentStart(ctx, f.agent.ID, "owner", store.StartClaimCreate, "", time.Minute)
+			require.NoError(t, err)
+			require.NotEmpty(t, claim.ID)
+
+			// A mismatched claim ID refuses to release.
+			released, err = s.ReleaseReservationIfAgent(ctx, f.def, f.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:   "run-1",
+				ExpectedClaimID: "claim-other",
+			})
+			require.NoError(t, err)
+			assert.False(t, released)
+			assert.True(t, f.active(t, ctx))
+
+			// The matching claim ID releases even while the claim is held.
+			released, err = s.ReleaseReservationIfAgent(ctx, f.def, f.agent.ID, store.AgentReleaseCond{
+				ExpectedRunID:   "run-1",
+				ExpectedClaimID: claim.ID,
+			})
+			require.NoError(t, err)
+			assert.True(t, released)
+			assert.False(t, f.active(t, ctx))
+		})
+
 		t.Run("queued stop intent", func(t *testing.T) {
 			s := factory(t)
 			f := newReleaseFixture(t, ctx, s, "stopped", store.ContainerStatusStopQueued, "run-1")
