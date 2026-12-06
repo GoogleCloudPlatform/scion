@@ -129,7 +129,8 @@ func verifyAgentTokenCredential(ctx context.Context, cfg AuthConfig, log *slog.L
 }
 
 // Agent-token refusal causes. A cause is logged only: the client gets
-// writeAgentTokenRefused whatever the cause.
+// writeAgentTokenRefused for all causes except agentTokenCauseRefreshSuspended,
+// which returns 403 "agent is suspended".
 const (
 	agentTokenCauseRevoked            = "revoked"              // credential revoked
 	agentTokenCauseUnrecorded         = "unrecorded"           // credential not found in store
@@ -141,19 +142,26 @@ const (
 	agentTokenCauseRefreshRevoked     = "refresh_revoked"      // token refresh found the credential revoked
 	agentTokenCauseRefreshUnrecorded  = "refresh_unrecorded"   // token refresh found no recorded credential
 	agentTokenCauseRefreshMissingJTI  = "refresh_missing_jti"  // token refresh received a token without jti
+	agentTokenCauseRefreshSuspended   = "refresh_suspended"    // token refresh refused because the agent is suspended
 )
 
 // agentTokenRefusedLogMessage is the message of the log line for a
 // refused agent token.
 const agentTokenRefusedLogMessage = "agent token refused"
 
-// refuseAgentToken logs cause and attrs at info level on log (nil:
-// slog.Default) and writes the shared agent-token refusal.
-func refuseAgentToken(ctx context.Context, w http.ResponseWriter, log *slog.Logger, cause string, attrs ...any) {
+// logAgentTokenRefusal logs cause and attrs at info level on log (nil:
+// slog.Default).
+func logAgentTokenRefusal(ctx context.Context, log *slog.Logger, cause string, attrs ...any) {
 	if log == nil {
 		log = slog.Default()
 	}
 	log.InfoContext(ctx, agentTokenRefusedLogMessage, append([]any{"cause", cause}, attrs...)...)
+}
+
+// refuseAgentToken logs cause and attrs at info level on log (nil:
+// slog.Default) and writes the shared agent-token refusal.
+func refuseAgentToken(ctx context.Context, w http.ResponseWriter, log *slog.Logger, cause string, attrs ...any) {
+	logAgentTokenRefusal(ctx, log, cause, attrs...)
 	writeAgentTokenRefused(w)
 }
 
