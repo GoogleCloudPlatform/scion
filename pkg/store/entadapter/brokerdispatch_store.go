@@ -382,10 +382,10 @@ func (s *BrokerDispatchStore) MarkMessageDispatched(ctx context.Context, id stri
 }
 
 // MarkMessageFailed sets a message's dispatch_state to "failed" and records
-// the reason. A failed, delivered, or not_applicable row is left alone: a
-// conduit delivery that completed or a row not meant for delivery is never
-// turned into a failure (review R4, ptone/scion#10525). See failMessage for a
-// delivering row.
+// the reason. Terminal rows (failed, delivered, deferred, no_recipient,
+// not_applicable) are left alone: a conduit delivery that completed or a row
+// that was never meant for live dispatch is never turned into a failure
+// (review R4, ptone/scion#10525). See failMessage for a delivering row.
 func (s *BrokerDispatchStore) MarkMessageFailed(ctx context.Context, id string, reason string) error {
 	_, err := s.failMessage(ctx, id, reason, nil)
 	return err
@@ -422,8 +422,8 @@ func (s *BrokerDispatchStore) ResetFailedMessageForRetry(ctx context.Context, id
 }
 
 // failMessage moves row id to failed with reason, from any state in from
-// (nil: any state but failed, delivered, and not_applicable), and reports
-// whether it did.
+// (nil: any state except terminal states failed, delivered, deferred,
+// no_recipient, and not_applicable), and reports whether it did.
 // It locks, reads, decides, and updates in one transaction (SELECT ... FOR
 // UPDATE on Postgres; single-writer transaction on SQLite) so a racing
 // /deliver bind or finish can never slip between two conditional updates.
@@ -438,9 +438,16 @@ func (s *BrokerDispatchStore) failMessage(ctx context.Context, id, reason string
 	}
 	allowed := func(state string) bool {
 		if from == nil {
-			return state != store.MessageDispatchFailed &&
-				state != store.MessageDispatchDelivered &&
-				state != store.MessageDispatchNotApplicable
+			switch state {
+			case store.MessageDispatchFailed,
+				store.MessageDispatchDelivered,
+				store.MessageDispatchDeferred,
+				store.MessageDispatchNoRecipient,
+				store.MessageDispatchNotApplicable:
+				return false
+			default:
+				return true
+			}
 		}
 		for _, f := range from {
 			if f == state {

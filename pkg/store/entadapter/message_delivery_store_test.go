@@ -230,15 +230,24 @@ func TestFailureVersusFinish(t *testing.T) {
 			assert.Equal(t, st, f.state(t, a))
 		}
 	})
-	t.Run("MarkMessageFailed leaves not_applicable alone", func(t *testing.T) {
-		f := newDeliveryFixture(t)
-		a := f.msg(t, store.MessageDispatchNotApplicable)
-		require.NoError(t, f.ds.MarkMessageFailed(ctx, a, "late failure"))
-		got, err := f.ms.GetMessage(ctx, a)
-		require.NoError(t, err)
-		assert.Equal(t, store.MessageDispatchNotApplicable, got.DispatchState)
-		assert.Equal(t, store.DeliveryStatusNotApplicable, got.DeliveryStatus)
-		assert.Nil(t, got.DispatchFailureReason)
+	t.Run("MarkMessageFailed leaves terminal non-delivery states alone", func(t *testing.T) {
+		for _, tc := range []struct {
+			state      string
+			wantStatus string
+		}{
+			{store.MessageDispatchNotApplicable, store.DeliveryStatusNotApplicable},
+			{store.MessageDispatchDeferred, store.DeliveryStatusDeferred},
+			{store.MessageDispatchNoRecipient, store.DeliveryStatusFailed},
+		} {
+			f := newDeliveryFixture(t)
+			a := f.msg(t, tc.state)
+			require.NoError(t, f.ds.MarkMessageFailed(ctx, a, "late failure"))
+			got, err := f.ms.GetMessage(ctx, a)
+			require.NoError(t, err)
+			assert.Equal(t, tc.state, got.DispatchState, tc.state)
+			assert.Equal(t, tc.wantStatus, got.DeliveryStatus, tc.state)
+			assert.Nil(t, got.DispatchFailureReason, tc.state)
+		}
 	})
 }
 
