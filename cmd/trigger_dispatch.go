@@ -238,10 +238,17 @@ func validateUpdateCrossActionFlags(flags *pflag.FlagSet, targetType string) err
 		disallowed = []string{
 			"template", "task", "task-file", "agent-name", "on-name-conflict",
 			"branch", "label", "ephemeral", "reuse-message", "ack-comment",
-			"github-token", "agent-role",
+			"github-token", "agent-role", "comment", "reply-in-thread",
 		}
 	case "dispatch_agent":
-		disallowed = []string{"agent", "message", "interrupt", "wake", "plain", "offline", "queue-ttl"}
+		disallowed = []string{"agent", "message", "interrupt", "wake", "plain", "offline", "queue-ttl", "comment", "reply-in-thread"}
+	case store.TriggerActionGitHubComment:
+		disallowed = []string{
+			"agent", "message", "interrupt", "wake", "plain", "offline", "queue-ttl",
+			"template", "task", "task-file", "agent-name", "on-name-conflict",
+			"branch", "label", "ephemeral", "reuse-message", "ack-comment",
+			"github-token", "agent-role",
+		}
 	default:
 		return nil
 	}
@@ -462,19 +469,21 @@ var (
 	triggerUpdateMaxConcurrent     int
 	triggerUpdateRevision          int
 
-	triggerUpdateAction      string
-	triggerUpdateAgent       string
-	triggerUpdateMessage     string
-	triggerUpdateInterrupt   bool
-	triggerUpdateWake        bool
-	triggerUpdatePlain       bool
-	triggerUpdateOffline     string
-	triggerUpdateQueueTTL    string
-	triggerUpdateDispatch    dispatchAgentFlagValues
-	updateActionCollector    triggerActionGroupCollector
-	triggerUpdateNotifyUser  bool
-	triggerUpdateNotifyAgent string
-	triggerUpdateNotifyOn    []string
+	triggerUpdateAction        string
+	triggerUpdateAgent         string
+	triggerUpdateMessage       string
+	triggerUpdateInterrupt     bool
+	triggerUpdateWake          bool
+	triggerUpdatePlain         bool
+	triggerUpdateOffline       string
+	triggerUpdateQueueTTL      string
+	triggerUpdateDispatch      dispatchAgentFlagValues
+	triggerUpdateComment       string
+	triggerUpdateReplyInThread bool
+	updateActionCollector      triggerActionGroupCollector
+	triggerUpdateNotifyUser    bool
+	triggerUpdateNotifyAgent   string
+	triggerUpdateNotifyOn      []string
 )
 
 var triggerUpdateCmd = &cobra.Command{
@@ -485,7 +494,7 @@ var triggerUpdateCmd = &cobra.Command{
 Only flags explicitly provided are updated. When updating action fields without
 passing --action, the trigger's existing action type and unchanged fields are
 preserved; when passing --action to switch action kinds, provide the required
-flags for the new action. When updating a dispatch-agent action without --allow,
+flags for the new action. When updating a dispatch-agent or github.comment action without --allow,
 the untrusted variable list is re-derived from the resulting templates
 (narrowing any previously stored wildcard).
 
@@ -634,7 +643,8 @@ func runTriggerUpdate(cmd *cobra.Command, args []string) error {
 		flags.Changed("offline") || flags.Changed("queue-ttl") ||
 		flags.Changed("template") || flags.Changed("task") || flags.Changed("task-file") || flags.Changed("agent-name") ||
 		flags.Changed("on-name-conflict") || flags.Changed("branch") || flags.Changed("label") || flags.Changed("ephemeral") ||
-		flags.Changed("reuse-message") || flags.Changed("ack-comment") || flags.Changed("github-token") || flags.Changed("agent-role") || flags.Changed("allow")
+		flags.Changed("reuse-message") || flags.Changed("ack-comment") || flags.Changed("github-token") || flags.Changed("agent-role") || flags.Changed("allow") ||
+		flags.Changed("comment") || flags.Changed("reply-in-thread")
 
 	if actionFlagsChanged {
 		existing, gErr := hubCtx.Client.Triggers(projectID).Get(ctx, fullID)
@@ -855,6 +865,53 @@ func runTriggerUpdate(cmd *cobra.Command, args []string) error {
 				}
 				req.Action = &spec
 
+			case store.TriggerActionGitHubComment:
+				isGitHub := existing.Source.Kind == "github"
+				if flags.Changed("github") && triggerUpdateGitHub {
+					isGitHub = true
+				} else if flags.Changed("webhook") {
+					isGitHub = false
+				}
+				if !isGitHub {
+					return newUsageError("--comment requires --github")
+				}
+				spec := hubclient.TriggerActionSpec{
+					Type:   store.TriggerActionGitHubComment,
+					Target: "event",
+				}
+				if existingFirst.Type == store.TriggerActionGitHubComment && len(existingActions) <= 1 {
+					spec.Body = existingFirst.Body
+					if existingFirst.Target != "" {
+						spec.Target = existingFirst.Target
+					}
+					spec.ReplyInThread = existingFirst.ReplyInThread
+					if existingFirst.UntrustedVars != nil {
+						spec.UntrustedVars = append([]string(nil), existingFirst.UntrustedVars...)
+					}
+				}
+				if flags.Changed("comment") {
+					if strings.TrimSpace(triggerUpdateComment) == "" {
+						return newUsageError("--comment cannot be empty")
+					}
+					spec.Body = triggerUpdateComment
+				}
+				if strings.TrimSpace(spec.Body) == "" {
+					return newUsageError("--comment is required for --action github.comment")
+				}
+				if flags.Changed("reply-in-thread") {
+					spec.ReplyInThread = triggerUpdateReplyInThread
+				}
+				if flags.Changed("allow") {
+					spec.UntrustedVars = append([]string(nil), triggerUpdateDispatch.allow...)
+				} else if flags.Changed("comment") || flags.Changed("action") {
+					derived, dErr := deriveGitHubCommentUntrustedVars(spec.Body)
+					if dErr != nil {
+						return dErr
+					}
+					spec.UntrustedVars = derived
+				}
+				req.Action = &spec
+
 			default:
 				return newUsageError("unsupported action type %q for update", triggerTerminalText(targetType, false))
 			}
@@ -982,6 +1039,6 @@ func init() {
 		&triggerUpdateInterrupt, &triggerUpdateWake, &triggerUpdatePlain,
 		&triggerUpdateOffline, &triggerUpdateQueueTTL,
 		&triggerUpdateDispatch,
-		nil, nil,
+		&triggerUpdateComment, &triggerUpdateReplyInThread,
 	)
 }
