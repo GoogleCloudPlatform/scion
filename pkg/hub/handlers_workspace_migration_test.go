@@ -1,0 +1,1119 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build !no_sqlite && unix
+
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/workspacemigrate"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+type failMoveMover struct {
+	workspacemigrate.OSMover
+	moveErr error
+}
+
+func (m *failMoveMover) Move(ctx context.Context, paths workspacemigrate.Paths) (bool, error) {
+	if m.moveErr != nil {
+		return false, m.moveErr
+	}
+	return m.OSMover.Move(ctx, paths)
+}
+
+func configureSharedStorageForMigrationTest(t *testing.T, srv *Server) string {
+	t.Helper()
+	mountRoot := t.TempDir()
+	shareRoot := filepath.Join(mountRoot, "primary")
+	if err := os.MkdirAll(shareRoot, 0o755); err != nil {
+		t.Fatalf("mkdir shareRoot: %v", err)
+	}
+	srv.config.ProjectStorageConfig = &config.V1ProjectStorageConfig{
+		Backend: config.WorkspaceStorageBackendNFS,
+		NFS: &config.V1NFSConfig{
+			MountRoot: mountRoot,
+			Shares: []config.V1NFSShare{{
+				ID:     "primary",
+				Server: "127.0.0.1",
+				Export: "/export",
+			}},
+		},
+	}
+	srv.workspaceMigrateSync = true
+	return shareRoot
+}
+
+func TestProjectWorkspaceMigration_FullFlowAndGuards(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	shareRoot := configureSharedStorageForMigrationTest(t, srv)
+
+	proj := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "Hub Native Project",
+		Slug: "hub-native-proj",
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := s.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	// Provision source workspace files on shared backend.
+	wsDir := filepath.Join(shareRoot, "projects", proj.ID, "workspace")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatalf("mkdir ws: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "notes.md"), []byte("important workspace data"), 0o644); err != nil {
+		t.Fatalf("write notes.md: %v", err)
+	}
+
+	// Add a stopped agent and a running agent on docker.
+	agStopped := &store.Agent{
+		ID:        uuid.New().String(),
+		Slug:      "stopped-agent",
+		Name:      "stopped-agent",
+		ProjectID: proj.ID,
+		Phase:     string(state.PhaseStopped),
+		AppliedConfig: &store.AgentAppliedConfig{
+			Workspace: wsDir,
+			Image:     "scion-agent:test",
+		},
+	}
+	agRunning := &store.Agent{
+		ID:        uuid.New().String(),
+		Slug:      "running-agent",
+		Name:      "running-agent",
+		ProjectID: proj.ID,
+		Phase:     string(state.PhaseRunning),
+		Runtime:   "docker",
+		AppliedConfig: &store.AgentAppliedConfig{
+			Workspace: wsDir,
+			Image:     "scion-agent:test",
+		},
+	}
+	for _, a := range []*store.Agent{agStopped, agRunning} {
+		if err := s.CreateAgent(ctx, a); err != nil {
+			t.Fatalf("CreateAgent %s: %v", a.Slug, err)
+		}
+	}
+
+	// 1. With experiment OFF, both routes return 404.
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+		"dryRun":     true,
+	})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("POST while experiment off: status = %d, want 404 (body=%s)", rec.Code, rec.Body.String())
+	}
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/workspace-migrations/latest", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET latest while experiment off: status = %d, want 404", rec.Code)
+	}
+
+	// Enable hub.workspace_migration experiment.
+	setServerExperimentDefault(t, srv, experiments.WorkspaceMigration, true)
+
+	// 2. Reject unsupported reincarnate scope in slice 1 with 400.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode":  "clone-per-agent",
+		"gitRemote":   "https://github.com/org/repo",
+		"reincarnate": "running",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("reincarnate=running: status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	// 3. Dry-run returns 200 with preflight checks and creates no migration row.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+		"dryRun":     true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("dryRun: status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/workspace-migrations/latest", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET latest after dryRun: status = %d, want 404", rec.Code)
+	}
+
+	// 4. Running agent on an unverified runtime (docker) blocks with 409
+	// running_unsupported_runtime under the default empty allowlist.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode":    "clone-per-agent",
+		"gitRemote":     "https://github.com/org/repo",
+		"defaultBranch": "main",
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("POST with running unverified runtime: status = %d, want 409 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var blockResp struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &blockResp); err != nil || blockResp.Code != workspacemigrate.CheckRunningUnsupportedRuntime {
+		t.Fatalf("expected %q block code, got %q (err=%v)", workspacemigrate.CheckRunningUnsupportedRuntime, blockResp.Code, err)
+	}
+
+	// Stop the running agent so the migration proceeds and rewrites both agents.
+	if err := s.UpdateAgentStatus(ctx, agRunning.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}); err != nil {
+		t.Fatalf("stop agRunning: %v", err)
+	}
+
+	// Capture pre-migration agent snapshot to verify stale PATCH conflicts
+	// after the migration commits and leaves applied_config on GitClone.
+	preMigAg, err := s.GetAgent(ctx, agStopped.ID)
+	if err != nil {
+		t.Fatalf("GetAgent agStopped before migration: %v", err)
+	}
+
+	// 5. Full migration flow on shared backend.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode":    "clone-per-agent",
+		"gitRemote":     "https://github.com/org/repo",
+		"defaultBranch": "main",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST migrate: status = %d, want 202 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/workspace-migrations/latest", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET latest: status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var latestResp struct {
+		Migration store.ProjectWorkspaceMigration `json:"migration"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &latestResp); err != nil {
+		t.Fatalf("decode latest: %v", err)
+	}
+	if latestResp.Migration.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("migration state = %q (err=%s: %s), want completed",
+			latestResp.Migration.State, latestResp.Migration.ErrorCode, latestResp.Migration.ErrorDetail)
+	}
+
+	// Verify moved files, project fields (git_remote, labels, sharedDirs), and
+	// rewritten agents (including clone URL and branch).
+	destFile := filepath.Join(shareRoot, "projects", proj.ID, "shared-dirs", "orig-workspace", "notes.md")
+	gotBytes, err := os.ReadFile(destFile)
+	if err != nil || string(gotBytes) != "important workspace data" {
+		t.Fatalf("orig-workspace/notes.md = (%q, %v)", string(gotBytes), err)
+	}
+	migratedProj, err := s.GetProject(ctx, proj.ID)
+	if err != nil {
+		t.Fatalf("GetProject: %v", err)
+	}
+	if migratedProj.SharingMode() != store.SharingModeClonePerAgent {
+		t.Fatalf("SharingMode = %q, want clone-per-agent", migratedProj.SharingMode())
+	}
+	if migratedProj.GitRemote != "github.com/org/repo" {
+		t.Fatalf("GitRemote = %q, want github.com/org/repo", migratedProj.GitRemote)
+	}
+	if migratedProj.Labels[store.LabelWorkspaceMode] != store.WorkspaceModePerAgent ||
+		migratedProj.Labels[store.LabelCloneURL] != "https://github.com/org/repo.git" ||
+		migratedProj.Labels[store.LabelSourceURL] != "github.com/org/repo" ||
+		migratedProj.Labels[store.LabelDefaultBranch] != "main" {
+		t.Fatalf("migrated labels = %v", migratedProj.Labels)
+	}
+	if len(migratedProj.SharedDirs) != 1 || migratedProj.SharedDirs[0].Name != "orig-workspace" || migratedProj.SharedDirs[0].ReadOnly {
+		t.Fatalf("SharedDirs = %+v", migratedProj.SharedDirs)
+	}
+	for _, id := range []string{agStopped.ID, agRunning.ID} {
+		ag, err := s.GetAgent(ctx, id)
+		if err != nil {
+			t.Fatalf("GetAgent %s: %v", id, err)
+		}
+		if ag.AppliedConfig.Workspace != "" || ag.AppliedConfig.Branch != "" || ag.AppliedConfig.GitClone == nil ||
+			ag.AppliedConfig.GitClone.URL != "https://github.com/org/repo.git" || ag.AppliedConfig.GitClone.Branch != "main" {
+			t.Fatalf("agent %s AppliedConfig not rewritten: %+v", ag.Slug, ag.AppliedConfig)
+		}
+		if id == agStopped.ID && ag.StateVersion <= preMigAg.StateVersion {
+			t.Fatalf("agStopped StateVersion = %d, want > pre-migration %d", ag.StateVersion, preMigAg.StateVersion)
+		}
+	}
+
+	// Stale PATCH using the pre-migration stateVersion must conflict, and a
+	// stale store UpdateAgent with the pre-migration snapshot must also fail
+	// with ErrVersionConflict while applied_config stays on GitClone with Workspace == "".
+	stalePatchRec := doRequest(t, srv, http.MethodPatch, "/api/v1/agents/"+agStopped.ID, map[string]any{
+		"stateVersion": preMigAg.StateVersion,
+		"taskSummary":  "stale patch after migration",
+	})
+	if stalePatchRec.Code != http.StatusConflict {
+		t.Fatalf("stale PATCH /agents/{id} after migration: status=%d, want 409 (body=%s)", stalePatchRec.Code, stalePatchRec.Body.String())
+	}
+	staleAgSnap := *preMigAg
+	staleAgSnap.TaskSummary = "stale update after migration"
+	if err := s.UpdateAgent(ctx, &staleAgSnap); !errors.Is(err, store.ErrVersionConflict) {
+		t.Fatalf("stale UpdateAgent after migration: err = %v, want ErrVersionConflict", err)
+	}
+	afterStalePatch, err := s.GetAgent(ctx, agStopped.ID)
+	if err != nil {
+		t.Fatalf("GetAgent agStopped after stale PATCH: %v", err)
+	}
+	if afterStalePatch.AppliedConfig == nil || afterStalePatch.AppliedConfig.Workspace != "" ||
+		afterStalePatch.AppliedConfig.GitClone == nil || afterStalePatch.AppliedConfig.GitClone.URL != "https://github.com/org/repo.git" {
+		t.Fatalf("agStopped AppliedConfig corrupted after stale PATCH: %+v", afterStalePatch.AppliedConfig)
+	}
+
+	// Stale-mode agent create straddling the commit (AppliedConfig resolved
+	// for the pre-migration shared-plain workspace) must be rejected with
+	// ErrVersionConflict and must not persist a shared-plain agent.
+	staleAgentID := uuid.New().String()
+	staleCreateErr := srv.commitAgentCreate(ctx, agentCreateWrite{
+		Agent: &store.Agent{
+			ID:        staleAgentID,
+			Slug:      "stale-shared-ag",
+			Name:      "stale-shared-ag",
+			ProjectID: proj.ID,
+			Phase:     string(state.PhaseCreated),
+			AppliedConfig: &store.AgentAppliedConfig{
+				Workspace: wsDir,
+				Image:     "scion-agent:test",
+			},
+		},
+		Slug:       "stale-shared-ag",
+		Provenance: store.AuthorityProvenance{ProvenanceVersion: 1},
+		Edge: &store.DelegationEdge{
+			ID:            uuid.New().String(),
+			DelegatorType: store.DelegationPrincipalUser,
+			DelegatorID:   "dev-user",
+			DelegateType:  store.DelegationPrincipalAgent,
+			ScopeType:     store.RoleScopeProject,
+			ScopeID:       proj.ID,
+			Role:          "agent-role-baseline",
+		},
+		Audit: &store.MutationAuditRecord{
+			ID:                 uuid.New().String(),
+			MutationType:       "agent.create",
+			TargetType:         "agent",
+			TargetID:           staleAgentID,
+			ActorPrincipalKind: "user",
+			ActorPrincipalID:   "dev-user",
+		},
+	})
+	if !errors.Is(staleCreateErr, store.ErrVersionConflict) {
+		t.Fatalf("stale-mode commitAgentCreate err = %v, want ErrVersionConflict", staleCreateErr)
+	}
+	if _, getErr := s.GetAgent(ctx, staleAgentID); !errors.Is(getErr, store.ErrNotFound) {
+		t.Fatalf("stale agent should not have been persisted, getErr=%v", getErr)
+	}
+
+	// Authorization table with hub.workspace_migration enabled (pinned by
+	// authzop catalog & bearer_disposition_matrix_test.go). Assert permitted
+	// cases FIRST so denials are proven to come from authz, not preflight.
+	ownerID := tid("wm-authz-owner")
+	viewerID := tid("wm-authz-viewer")
+	outsiderID := tid("wm-authz-outsider")
+	otherProjID := tid("wm-authz-other-proj")
+	createRS1Project(t, s, otherProjID, ownerID)
+	createTestUserWithRole(t, s, viewerID, viewerID+"@test.com", store.UserRoleMember, store.SystemRoleHubMember)
+	createTestUserWithRole(t, s, outsiderID, outsiderID+"@test.com", store.UserRoleMember, store.SystemRoleHubMember)
+	ensureHubMembership(ctx, s, ownerID)
+	ensureHubMembership(ctx, s, viewerID)
+	ensureHubMembership(ctx, s, outsiderID)
+	ownerRD, err := s.GetRoleDefinitionByName(ctx, "project-owner", store.RoleScopeProject)
+	if err != nil {
+		t.Fatalf("GetRoleDefinitionByName project-owner: %v", err)
+	}
+	viewerRD, err := s.GetRoleDefinitionByName(ctx, "project-viewer", store.RoleScopeProject)
+	if err != nil {
+		t.Fatalf("GetRoleDefinitionByName project-viewer: %v", err)
+	}
+	if _, err := s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: ownerRD.ID, PrincipalType: store.RoleBindingPrincipalUser,
+		PrincipalID: ownerID, ScopeType: store.RoleScopeProject, ScopeID: proj.ID, CreatedBy: ownerID,
+	}); err != nil {
+		t.Fatalf("bind owner: %v", err)
+	}
+	if _, err := s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: viewerRD.ID, PrincipalType: store.RoleBindingPrincipalUser,
+		PrincipalID: viewerID, ScopeType: store.RoleScopeProject, ScopeID: proj.ID, CreatedBy: ownerID,
+	}); err != nil {
+		t.Fatalf("bind viewer: %v", err)
+	}
+
+	mintUAT := func(uid string, b TokenBoundary, scopes ...string) string {
+		key, _, mErr := srv.uatService.CreateTokenWithParams(rs4MintContext(uid), CreateTokenParams{
+			UserID: uid, Name: "wm-uat-" + tid("k"), Boundary: b, Scopes: scopes,
+		})
+		if mErr != nil {
+			t.Fatalf("CreateTokenWithParams(%s): %v", uid, mErr)
+		}
+		return key
+	}
+	ownerProjUpdateTok := mintUAT(ownerID, projectBoundary(proj.ID), "project:update")
+	ownerHubUpdateTok := mintUAT(ownerID, hubBoundary(), "project:update")
+	ownerProjReadOnlyTok := mintUAT(ownerID, projectBoundary(proj.ID), "project:read")
+	ownerHubReadOnlyTok := mintUAT(ownerID, hubBoundary(), "project:read")
+	ownerWrongProjTok := mintUAT(ownerID, projectBoundary(otherProjID), "project:update")
+	viewerSessionTok, _, _, err := srv.userTokenService.GenerateTokenPair(viewerID, viewerID+"@test.com", "Viewer", store.UserRoleMember, ClientTypeWeb)
+	if err != nil {
+		t.Fatalf("GenerateTokenPair(viewer): %v", err)
+	}
+	outsiderSessionTok, _, _, err := srv.userTokenService.GenerateTokenPair(outsiderID, outsiderID+"@test.com", "Outsider", store.UserRoleMember, ClientTypeWeb)
+	if err != nil {
+		t.Fatalf("GenerateTokenPair(outsider): %v", err)
+	}
+	agentJWT, err := srv.GenerateAgentToken(agStopped.ID, proj.ID, nil, AgentRoleFull, nil)
+	if err != nil {
+		t.Fatalf("GenerateAgentToken: %v", err)
+	}
+
+	dryBody := map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+		"dryRun":     true,
+	}
+	authzCases := []struct {
+		name       string
+		token      string
+		wantPost   int
+		wantLatest int
+	}{
+		// Permitted cases first (proves route is live and reachable).
+		{"owner project-boundary UAT with project:update", ownerProjUpdateTok, http.StatusOK, http.StatusOK},
+		{"owner hub-boundary UAT with project:update", ownerHubUpdateTok, http.StatusOK, http.StatusOK},
+		// Denied cases.
+		{"owner project-boundary UAT without project:update", ownerProjReadOnlyTok, http.StatusForbidden, http.StatusForbidden},
+		{"owner hub-boundary UAT without project:update", ownerHubReadOnlyTok, http.StatusForbidden, http.StatusForbidden},
+		{"owner project-boundary UAT for wrong project", ownerWrongProjTok, http.StatusForbidden, http.StatusForbidden},
+		{"project-viewer session lacking project.update", viewerSessionTok, http.StatusForbidden, http.StatusForbidden},
+		{"non-member user session", outsiderSessionTok, http.StatusForbidden, http.StatusForbidden},
+		{"agent JWT", agentJWT, http.StatusForbidden, http.StatusForbidden},
+	}
+	for _, tc := range authzCases {
+		rPost := doRequestWithToken(t, srv, tc.token, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", dryBody)
+		if rPost.Code != tc.wantPost {
+			t.Fatalf("authz POST %s: status=%d, want %d (body=%s)", tc.name, rPost.Code, tc.wantPost, rPost.Body.String())
+		}
+		rGet := doRequestWithToken(t, srv, tc.token, http.MethodGet, "/api/v1/projects/"+proj.ID+"/workspace-migrations/latest", nil)
+		if rGet.Code != tc.wantLatest {
+			t.Fatalf("authz GET latest %s: status=%d, want %d (body=%s)", tc.name, rGet.Code, tc.wantLatest, rGet.Body.String())
+		}
+	}
+
+	// 5. Writer guards and start double-check while claim is held on another project.
+	proj2 := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "Guarded Project",
+		Slug: "guarded-proj",
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := s.CreateProject(ctx, proj2); err != nil {
+		t.Fatalf("CreateProject proj2: %v", err)
+	}
+	claim := &store.ProjectWorkspaceMigration{
+		ProjectID:     proj2.ID,
+		FromMode:      string(store.SharingModeSharedPlain),
+		ToMode:        string(store.SharingModeClonePerAgent),
+		GitRemote:     "https://github.com/org/repo",
+		DefaultBranch: "main",
+		PreserveAs:    "orig-workspace",
+		State:         store.WorkspaceMigrationStateMoving,
+		Step:          store.WorkspaceMigrationStateMoving,
+	}
+	if err := s.CreateProjectWorkspaceMigration(ctx, claim); err != nil {
+		t.Fatalf("seed claim: %v", err)
+	}
+
+	// PATCH /projects/{id} -> 409 workspace_migration_in_progress.
+	rec = doRequest(t, srv, http.MethodPatch, "/api/v1/projects/"+proj2.ID, map[string]any{"name": "Renamed"})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("PATCH while claimed: status = %d, want 409 (body=%s)", rec.Code, rec.Body.String())
+	}
+	// POST /projects/{id}/shared-dirs -> 409.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj2.ID+"/shared-dirs", map[string]any{"name": "extra"})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("POST shared-dirs while claimed: status = %d, want 409 (body=%s)", rec.Code, rec.Body.String())
+	}
+	// DELETE /projects/{id} -> 409.
+	rec = doRequest(t, srv, http.MethodDelete, "/api/v1/projects/"+proj2.ID, nil)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("DELETE project while claimed: status = %d, want 409 (body=%s)", rec.Code, rec.Body.String())
+	}
+	// Start double-check via beginStartDispatch -> ErrWorkspaceMigrationInProgress.
+	ag2 := &store.Agent{
+		ID:        uuid.New().String(),
+		Slug:      "ag-2",
+		Name:      "ag-2",
+		ProjectID: proj2.ID,
+		Phase:     string(state.PhaseStopped),
+	}
+	if err := s.CreateAgent(ctx, ag2); err != nil {
+		t.Fatalf("CreateAgent ag2: %v", err)
+	}
+	if _, err := srv.beginStartDispatch(ctx, ag2); !errors.Is(err, store.ErrWorkspaceMigrationInProgress) {
+		t.Fatalf("beginStartDispatch while claimed: err = %v, want ErrWorkspaceMigrationInProgress", err)
+	}
+	// Phase must have been rolled back from starting to stopped.
+	gotAg2, err := s.GetAgent(ctx, ag2.ID)
+	if err != nil || gotAg2.Phase != string(state.PhaseStopped) {
+		t.Fatalf("ag2 phase after aborted start = (%q, %v), want stopped", gotAg2.Phase, err)
+	}
+
+	// HTTP-level POST /api/v1/agents/{id}/start and POST /api/v1/agents/{id}/reincarnate
+	// while a workspace migration claim is active must both return 409 with
+	// error.code == "workspace_migration_in_progress", leaving phase stopped.
+	disp := newReincarnateTestDispatcher()
+	rSrv, rStore, rProj, rBroker := setupReincarnateTestServer(t, disp)
+	rAgent := newReincarnateTestAgent(t, rStore, rProj, rBroker, func(a *store.Agent) {
+		a.Phase = string(state.PhaseStopped)
+	})
+	if err := rStore.CreateProjectWorkspaceMigration(ctx, &store.ProjectWorkspaceMigration{
+		ProjectID:     rProj.ID,
+		FromMode:      string(store.SharingModeSharedPlain),
+		ToMode:        string(store.SharingModeClonePerAgent),
+		GitRemote:     "https://github.com/org/repo",
+		DefaultBranch: "main",
+		PreserveAs:    "orig-workspace",
+		State:         store.WorkspaceMigrationStateMoving,
+		Step:          store.WorkspaceMigrationStateMoving,
+	}); err != nil {
+		t.Fatalf("seed claim on rProj: %v", err)
+	}
+
+	var apiErrResp struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	startRec := doRequest(t, rSrv, http.MethodPost, "/api/v1/agents/"+rAgent.ID+"/start", nil)
+	if startRec.Code != http.StatusConflict {
+		t.Fatalf("HTTP POST /agents/{id}/start while claimed: status=%d, want 409 (body=%s)", startRec.Code, startRec.Body.String())
+	}
+	if err := json.Unmarshal(startRec.Body.Bytes(), &apiErrResp); err != nil || apiErrResp.Error.Code != "workspace_migration_in_progress" {
+		t.Fatalf("HTTP POST /agents/{id}/start error code = %q (err=%v, body=%s), want workspace_migration_in_progress", apiErrResp.Error.Code, err, startRec.Body.String())
+	}
+	gotRAg, err := rStore.GetAgent(ctx, rAgent.ID)
+	if err != nil || gotRAg.Phase != string(state.PhaseStopped) {
+		t.Fatalf("rAgent phase after HTTP start 409 = (%q, %v), want stopped", gotRAg.Phase, err)
+	}
+
+	apiErrResp.Error.Code = ""
+	reincRec := doRequest(t, rSrv, http.MethodPost, "/api/v1/agents/"+rAgent.ID+"/reincarnate", ReincarnateAgentRequest{})
+	if reincRec.Code != http.StatusConflict {
+		t.Fatalf("HTTP POST /agents/{id}/reincarnate while claimed: status=%d, want 409 (body=%s)", reincRec.Code, reincRec.Body.String())
+	}
+	if err := json.Unmarshal(reincRec.Body.Bytes(), &apiErrResp); err != nil || apiErrResp.Error.Code != "workspace_migration_in_progress" {
+		t.Fatalf("HTTP POST /agents/{id}/reincarnate error code = %q (err=%v, body=%s), want workspace_migration_in_progress", apiErrResp.Error.Code, err, reincRec.Body.String())
+	}
+
+	apiErrResp.Error.Code = ""
+	patchRec := doRequest(t, rSrv, http.MethodPatch, "/api/v1/agents/"+rAgent.ID, map[string]any{
+		"taskSummary": "blocked during migration",
+	})
+	if patchRec.Code != http.StatusConflict {
+		t.Fatalf("HTTP PATCH /agents/{id} while claimed: status=%d, want 409 (body=%s)", patchRec.Code, patchRec.Body.String())
+	}
+	if err := json.Unmarshal(patchRec.Body.Bytes(), &apiErrResp); err != nil || apiErrResp.Error.Code != "workspace_migration_in_progress" {
+		t.Fatalf("HTTP PATCH /agents/{id} error code = %q (err=%v, body=%s), want workspace_migration_in_progress", apiErrResp.Error.Code, err, patchRec.Body.String())
+	}
+	gotRAgAfterPatch, err := rStore.GetAgent(ctx, rAgent.ID)
+	if err != nil || gotRAgAfterPatch.TaskSummary == "blocked during migration" {
+		t.Fatalf("rAgent after blocked PATCH = (%+v, %v), expected taskSummary unchanged", gotRAgAfterPatch, err)
+	}
+}
+
+func TestProjectWorkspaceMigration_RollbackOnFaults(t *testing.T) {
+	ctx := context.Background()
+	srv, rawStore, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnCommitProjectWorkspaceMigration: func(_ context.Context, _ store.WorkspaceMigrationCommitInput) (*store.Project, *store.ProjectWorkspaceMigration, error) {
+				return nil, nil, errors.New("injected commit DB error")
+			},
+		}
+	})
+	shareRoot := configureSharedStorageForMigrationTest(t, srv)
+	setServerExperimentDefault(t, srv, experiments.WorkspaceMigration, true)
+
+	proj := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "Rollback Project",
+		Slug: "rollback-proj",
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := rawStore.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	wsDir := filepath.Join(shareRoot, "projects", proj.ID, "workspace")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatalf("mkdir ws: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "keep.txt"), []byte("stay intact"), 0o644); err != nil {
+		t.Fatalf("write keep.txt: %v", err)
+	}
+
+	// 1. Fault injected at Move -> rolls back cleanly to failed, workspace untouched.
+	srv.workspaceMigrateTestMover = &failMoveMover{moveErr: errors.New("injected move error")}
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST move-fault: status = %d, want 202 (body=%s)", rec.Code, rec.Body.String())
+	}
+	latest, err := rawStore.GetLatestProjectWorkspaceMigration(ctx, proj.ID)
+	if err != nil || latest.State != store.WorkspaceMigrationStateFailed || latest.ErrorCode != "move_failed" {
+		t.Fatalf("after move fault: latest=(%+v, %v), want failed/move_failed", latest, err)
+	}
+	if _, err := os.Stat(filepath.Join(wsDir, "keep.txt")); err != nil {
+		t.Fatalf("workspace lost after move fault: %v", err)
+	}
+
+	// 2. Fault injected at Commit -> move succeeds, commit fails, rollback restores workspace!
+	srv.workspaceMigrateTestMover = nil
+	fault.Arm()
+
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST commit-fault: status = %d, want 202 (body=%s)", rec.Code, rec.Body.String())
+	}
+	latest, err = rawStore.GetLatestProjectWorkspaceMigration(ctx, proj.ID)
+	if err != nil || latest.State != store.WorkspaceMigrationStateFailed || latest.ErrorCode != "commit_failed" {
+		t.Fatalf("after commit fault: latest=(%+v, %v), want failed/commit_failed", latest, err)
+	}
+	// Workspace must be restored to original path and orig-workspace must be gone.
+	got, err := os.ReadFile(filepath.Join(wsDir, "keep.txt"))
+	if err != nil || string(got) != "stay intact" {
+		t.Fatalf("workspace not restored after commit rollback: (%q, %v)", string(got), err)
+	}
+	destDir := filepath.Join(shareRoot, "projects", proj.ID, "shared-dirs", "orig-workspace")
+	if _, err := os.Stat(destDir); !os.IsNotExist(err) {
+		t.Fatalf("orig-workspace should be gone after rollback, err=%v", err)
+	}
+	// Claim must be released.
+	if _, err := rawStore.GetActiveProjectWorkspaceMigration(ctx, proj.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("claim not released after rollback: err=%v", err)
+	}
+}
+
+// TestProjectWorkspaceMigration_DispatchMergePreservesMigratedConfig verifies
+// that post-dispatch writes (updateAgentAfterDispatch and persistAcceptedLaunch)
+// whose in-memory dispatch snapshot predates a committed workspace migration
+// never overwrite Workspace, GitClone, or Branch on the freshly read row.
+func TestProjectWorkspaceMigration_DispatchMergePreservesMigratedConfig(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	shareRoot := configureSharedStorageForMigrationTest(t, srv)
+
+	proj := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "Dispatch Merge Project",
+		Slug: "dispatch-merge-project",
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := s.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	wsDir := filepath.Join(shareRoot, "projects", proj.ID, "workspace")
+	ag := &store.Agent{
+		ID:        uuid.New().String(),
+		Slug:      "ag-dispatch",
+		Name:      "ag-dispatch",
+		ProjectID: proj.ID,
+		Phase:     string(state.PhaseRunning),
+		AppliedConfig: &store.AgentAppliedConfig{
+			Image:     "img:before",
+			Workspace: wsDir,
+			Branch:    "old-branch",
+		},
+	}
+	if err := s.CreateAgent(ctx, ag); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+
+	// Capture two pre-migration in-memory dispatch snapshots simulating
+	// dispatches that began before CommitProjectWorkspaceMigration ran.
+	snapForUpdate, err := s.GetAgent(ctx, ag.ID)
+	if err != nil {
+		t.Fatalf("GetAgent snap1: %v", err)
+	}
+	snapForUpdate.TaskSummary = "from-update-after-dispatch"
+	snapForUpdate.AppliedConfig.Image = "img:after-update"
+
+	snapForAccepted, err := s.GetAgent(ctx, ag.ID)
+	if err != nil {
+		t.Fatalf("GetAgent snap2: %v", err)
+	}
+	snapForAccepted.TaskSummary = "from-persist-accepted-launch"
+	snapForAccepted.AppliedConfig.Image = "img:after-accepted"
+
+	// Commit a workspace migration on the project (rewriting AppliedConfig to
+	// GitClone with Workspace == "" and Branch == "", and bumping StateVersion).
+	mig := &store.ProjectWorkspaceMigration{
+		ProjectID:     proj.ID,
+		FromMode:      string(store.SharingModeSharedPlain),
+		ToMode:        string(store.SharingModeClonePerAgent),
+		GitRemote:     "https://github.com/org/repo",
+		DefaultBranch: "main",
+		PreserveAs:    "orig-workspace",
+		State:         store.WorkspaceMigrationStateCommitting,
+		Step:          store.WorkspaceMigrationStateCommitting,
+	}
+	if err := s.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+		t.Fatalf("CreateProjectWorkspaceMigration: %v", err)
+	}
+	depth := 1
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if _, _, err := s.CommitProjectWorkspaceMigration(ctx, store.WorkspaceMigrationCommitInput{
+		MigrationID: mig.ID,
+		ProjectID:   proj.ID,
+		GitRemote:   "github.com/org/repo",
+		Labels: map[string]string{
+			store.LabelWorkspaceMode: store.WorkspaceModePerAgent,
+			store.LabelCloneURL:      "https://github.com/org/repo.git",
+			store.LabelSourceURL:     "github.com/org/repo",
+			store.LabelDefaultBranch: "main",
+		},
+		AppendSharedDir: api.SharedDir{Name: "orig-workspace", ReadOnly: false},
+		AgentGitClone: &api.GitCloneConfig{
+			URL:    "https://github.com/org/repo.git",
+			Branch: "main",
+			Depth:  &depth,
+		},
+		FinalState:  store.WorkspaceMigrationStateCompleted,
+		CompletedAt: &now,
+	}); err != nil {
+		t.Fatalf("CommitProjectWorkspaceMigration: %v", err)
+	}
+
+	assertMigratedConfigPreserved := func(label, wantImage, wantSummary string) {
+		t.Helper()
+		got, gErr := s.GetAgent(ctx, ag.ID)
+		if gErr != nil {
+			t.Fatalf("%s: GetAgent: %v", label, gErr)
+		}
+		if got.AppliedConfig == nil {
+			t.Fatalf("%s: AppliedConfig is nil", label)
+		}
+		if got.AppliedConfig.Workspace != "" {
+			t.Fatalf("%s: Workspace = %q, want empty", label, got.AppliedConfig.Workspace)
+		}
+		if got.AppliedConfig.Branch != "" {
+			t.Fatalf("%s: Branch = %q, want empty", label, got.AppliedConfig.Branch)
+		}
+		if got.AppliedConfig.GitClone == nil || got.AppliedConfig.GitClone.URL != "https://github.com/org/repo.git" || got.AppliedConfig.GitClone.Branch != "main" {
+			t.Fatalf("%s: GitClone = %+v, want https://github.com/org/repo.git@main", label, got.AppliedConfig.GitClone)
+		}
+		if got.AppliedConfig.Image != wantImage || got.TaskSummary != wantSummary {
+			t.Fatalf("%s: non-workspace fields not merged: Image=%q (want %q), TaskSummary=%q (want %q)",
+				label, got.AppliedConfig.Image, wantImage, got.TaskSummary, wantSummary)
+		}
+	}
+
+	// Caller 1: updateAgentAfterDispatch (hits ErrVersionConflict, re-reads, merges).
+	if err := srv.updateAgentAfterDispatch(ctx, snapForUpdate); err != nil {
+		t.Fatalf("updateAgentAfterDispatch: %v", err)
+	}
+	assertMigratedConfigPreserved("updateAgentAfterDispatch", "img:after-update", "from-update-after-dispatch")
+
+	// Caller 2: persistAcceptedLaunch (re-reads latest, merges via mergeDispatchedConfig).
+	if _, err := srv.persistAcceptedLaunch(ctx, snapForAccepted); err != nil {
+		t.Fatalf("persistAcceptedLaunch: %v", err)
+	}
+	assertMigratedConfigPreserved("persistAcceptedLaunch", "img:after-accepted", "from-persist-accepted-launch")
+
+	// Direct nil-dst edge case: mergeDispatchedAppliedConfig must never carry
+	// Workspace, Branch, or GitClone from src even when dst.AppliedConfig is nil.
+	nilDst := &store.Agent{}
+	mergeDispatchedAppliedConfig(nilDst, &store.Agent{
+		AppliedConfig: &store.AgentAppliedConfig{
+			Image:     "img:only",
+			Workspace: "/stale/ws",
+			Branch:    "stale-branch",
+			GitClone:  &api.GitCloneConfig{URL: "https://stale.example/repo.git", Branch: "stale"},
+		},
+	})
+	if nilDst.AppliedConfig == nil || nilDst.AppliedConfig.Image != "img:only" ||
+		nilDst.AppliedConfig.Workspace != "" || nilDst.AppliedConfig.Branch != "" || nilDst.AppliedConfig.GitClone != nil {
+		t.Fatalf("mergeDispatchedAppliedConfig with nil dst carried workspace fields: %+v", nilDst.AppliedConfig)
+	}
+}
+
+// TestProjectWorkspaceMigration_AgentPatchInTxClaimGuard injects an active
+// workspace migration claim AFTER applyAgentUpdate's fast-fail check (inside
+// the write transaction hook) so the in-transaction row-locked guard is
+// exercised directly and cannot be masked by the fast-fail path.
+func TestProjectWorkspaceMigration_AgentPatchInTxClaimGuard(t *testing.T) {
+	ctx := context.Background()
+	var projID string
+	var seeded bool
+	srv, rawStore, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnWithTx: func(txCtx context.Context, fn func(tx store.Store) error) error {
+				if !seeded && projID != "" {
+					seeded = true
+					if err := inner.CreateProjectWorkspaceMigration(txCtx, &store.ProjectWorkspaceMigration{
+						ProjectID:     projID,
+						FromMode:      string(store.SharingModeSharedPlain),
+						ToMode:        string(store.SharingModeClonePerAgent),
+						GitRemote:     "https://github.com/org/repo",
+						DefaultBranch: "main",
+						PreserveAs:    "orig-workspace",
+						State:         store.WorkspaceMigrationStateMoving,
+						Step:          store.WorkspaceMigrationStateMoving,
+					}); err != nil {
+						return err
+					}
+				}
+				return inner.WithTx(txCtx, fn)
+			},
+		}
+	})
+
+	proj := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "InTx Patch Guard Project",
+		Slug: "intx-patch-guard-project",
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := rawStore.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	projID = proj.ID
+
+	ag := &store.Agent{
+		ID:          uuid.New().String(),
+		Slug:        "ag-intx-patch",
+		Name:        "ag-intx-patch",
+		ProjectID:   proj.ID,
+		Phase:       string(state.PhaseStopped),
+		TaskSummary: "original-summary",
+	}
+	if err := rawStore.CreateAgent(ctx, ag); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+
+	// Arm the hook so no claim exists during the handler's fast-fail check,
+	// then OnWithTx inserts the active claim right before the write transaction.
+	fault.Arm()
+	rec := doRequest(t, srv, http.MethodPatch, "/api/v1/agents/"+ag.ID, map[string]any{
+		"taskSummary": "mutated-during-claim",
+	})
+
+	if !seeded {
+		t.Fatalf("expected OnWithTx hook to fire after fast-fail check")
+	}
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("PATCH /agents/{id} with claim injected before tx: status=%d, want 409 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var apiErrResp struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &apiErrResp); err != nil || apiErrResp.Error.Code != "workspace_migration_in_progress" {
+		t.Fatalf("PATCH /agents/{id} error code = %q (err=%v, body=%s), want workspace_migration_in_progress", apiErrResp.Error.Code, err, rec.Body.String())
+	}
+	got, err := rawStore.GetAgent(ctx, ag.ID)
+	if err != nil {
+		t.Fatalf("GetAgent after rolled-back PATCH: %v", err)
+	}
+	if got.TaskSummary != "original-summary" {
+		t.Fatalf("agent TaskSummary = %q, want %q (write should have rolled back)", got.TaskSummary, "original-summary")
+	}
+}
+
+// TestProjectWorkspaceMigration_RunningKubernetesNFSv3Allowed verifies that the
+// hub wires SupportedRunningRuntimesForStorage into workspaceMigrationService:
+// a running Kubernetes agent on an NFSv3-configured hub gets a running_agents
+// warning (not a block) and completes migration, while NFSv4.1 blocks it.
+func TestProjectWorkspaceMigration_RunningKubernetesNFSv3Allowed(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	shareRoot := configureSharedStorageForMigrationTest(t, srv)
+	setServerExperimentDefault(t, srv, experiments.WorkspaceMigration, true)
+
+	proj := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "K8s NFSv3 Running Project",
+		Slug: "k8s-nfsv3-running-project",
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := s.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	wsDir := filepath.Join(shareRoot, "projects", proj.ID, "workspace")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatalf("mkdir wsDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "note.txt"), []byte("k8s-live"), 0o644); err != nil {
+		t.Fatalf("write note.txt: %v", err)
+	}
+	agK8s := &store.Agent{
+		ID:        uuid.New().String(),
+		Slug:      "ag-k8s",
+		Name:      "ag-k8s",
+		ProjectID: proj.ID,
+		Phase:     string(state.PhaseRunning),
+		Runtime:   "kubernetes",
+		AppliedConfig: &store.AgentAppliedConfig{
+			Workspace: wsDir,
+			Image:     "scion-agent:test",
+		},
+	}
+	if err := s.CreateAgent(ctx, agK8s); err != nil {
+		t.Fatalf("CreateAgent agK8s: %v", err)
+	}
+
+	// Inline NFS share without PVName must block even for kubernetes.
+	inlineRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+	})
+	if inlineRec.Code != http.StatusConflict {
+		t.Fatalf("POST with k8s on inline NFS (no PVName): status=%d, want 409 (body=%s)", inlineRec.Code, inlineRec.Body.String())
+	}
+
+	// Configure claim-backed PVName for PVC subPath mounts.
+	srv.config.ProjectStorageConfig.NFS.Shares[0].PVName = "scion-nfs-pv"
+
+	// NFSv4.1 mount_options must block even for kubernetes with PVName.
+	srv.config.ProjectStorageConfig.NFS.MountOptions = "vers=4.1,hard"
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("POST with k8s on NFSv4.1: status=%d, want 409 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	// Default NFSv3 mount_options with PVName allows running kubernetes (warn only) and completes.
+	srv.config.ProjectStorageConfig.NFS.MountOptions = ""
+	dryRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+		"dryRun":     true,
+	})
+	if dryRec.Code != http.StatusOK {
+		t.Fatalf("dryRun with k8s on NFSv3: status=%d, want 200 (body=%s)", dryRec.Code, dryRec.Body.String())
+	}
+	var dryResp struct {
+		Preflight []workspacemigrate.PreflightCheck `json:"preflight"`
+	}
+	if err := json.Unmarshal(dryRec.Body.Bytes(), &dryResp); err != nil {
+		t.Fatalf("decode dryRun: %v", err)
+	}
+	sawRunningWarn := false
+	for _, c := range dryResp.Preflight {
+		if c.Check == workspacemigrate.CheckRunningUnsupportedRuntime && c.Status == workspacemigrate.CheckStatusBlock {
+			t.Fatalf("unexpected running_unsupported_runtime block for k8s on NFSv3: %+v", c)
+		}
+		if c.Check == workspacemigrate.CheckRunningAgents && c.Status == workspacemigrate.CheckStatusWarn {
+			sawRunningWarn = true
+		}
+	}
+	if !sawRunningWarn {
+		t.Fatalf("expected running_agents warn in dryRun preflight, got %+v", dryResp.Preflight)
+	}
+
+	startRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/workspace-migrations", map[string]any{
+		"targetMode": "clone-per-agent",
+		"gitRemote":  "https://github.com/org/repo",
+	})
+	if startRec.Code != http.StatusAccepted {
+		t.Fatalf("POST migrate with k8s on NFSv3: status=%d, want 202 (body=%s)", startRec.Code, startRec.Body.String())
+	}
+	latest, err := s.GetLatestProjectWorkspaceMigration(ctx, proj.ID)
+	if err != nil || latest.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("latest after k8s NFSv3 migration = (%+v, %v), want completed", latest, err)
+	}
+}
+
+type workspaceCaptureDispatcher struct {
+	*reincarnateTestDispatcher
+	captured []*store.AgentAppliedConfig
+}
+
+func (d *workspaceCaptureDispatcher) DispatchAgentStart(ctx context.Context, agent *store.Agent, task string, resume bool) error {
+	if agent != nil && agent.AppliedConfig != nil {
+		cp := *agent.AppliedConfig
+		if agent.AppliedConfig.GitClone != nil {
+			gc := *agent.AppliedConfig.GitClone
+			cp.GitClone = &gc
+		}
+		d.captured = append(d.captured, &cp)
+	} else {
+		d.captured = append(d.captured, nil)
+	}
+	return d.reincarnateTestDispatcher.DispatchAgentStart(ctx, agent, task, resume)
+}
+
+// TestProjectWorkspaceMigration_StaleStartSnapshotRefreshesAcrossCommit
+// verifies that when a start, restart, or create-claim dispatch holds a stale
+// pre-migration agent snapshot across a committed (and released) workspace
+// migration, the shared freshness helper refreshes AppliedConfig.{Workspace,
+// Branch, GitClone} from the stored row before broker dispatch.
+func TestProjectWorkspaceMigration_StaleStartSnapshotRefreshesAcrossCommit(t *testing.T) {
+	ctx := context.Background()
+	baseDisp := newReincarnateTestDispatcher()
+	capDisp := &workspaceCaptureDispatcher{reincarnateTestDispatcher: baseDisp}
+	rSrv, rStore, rProj, rBroker := setupReincarnateTestServer(t, baseDisp)
+	rSrv.SetDispatcher(capDisp)
+
+	rAgent := newReincarnateTestAgent(t, rStore, rProj, rBroker, func(a *store.Agent) {
+		a.Phase = string(state.PhaseStopped)
+		a.AppliedConfig = &store.AgentAppliedConfig{
+			Image:     "scion-agent:test",
+			Workspace: "/old/shared/workspace",
+			Branch:    "old-branch",
+		}
+	})
+
+	// Capture three stale pre-migration snapshots BEFORE migration commits.
+	snapStart, err := rStore.GetAgent(ctx, rAgent.ID)
+	if err != nil {
+		t.Fatalf("GetAgent snapStart: %v", err)
+	}
+	snapRestart, err := rStore.GetAgent(ctx, rAgent.ID)
+	if err != nil {
+		t.Fatalf("GetAgent snapRestart: %v", err)
+	}
+	snapCreateClaim, err := rStore.GetAgent(ctx, rAgent.ID)
+	if err != nil {
+		t.Fatalf("GetAgent snapCreateClaim: %v", err)
+	}
+
+	// Commit a workspace migration (rewriting AppliedConfig to GitClone with
+	// Workspace == "" and Branch == "", bumping state_version, and releasing the claim).
+	mig := &store.ProjectWorkspaceMigration{
+		ProjectID:     rProj.ID,
+		FromMode:      string(store.SharingModeSharedPlain),
+		ToMode:        string(store.SharingModeClonePerAgent),
+		GitRemote:     "https://github.com/org/repo",
+		DefaultBranch: "main",
+		PreserveAs:    "orig-workspace",
+		State:         store.WorkspaceMigrationStateCommitting,
+		Step:          store.WorkspaceMigrationStateCommitting,
+	}
+	if err := rStore.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+		t.Fatalf("CreateProjectWorkspaceMigration: %v", err)
+	}
+	depth := 1
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if _, _, err := rStore.CommitProjectWorkspaceMigration(ctx, store.WorkspaceMigrationCommitInput{
+		MigrationID: mig.ID,
+		ProjectID:   rProj.ID,
+		GitRemote:   "github.com/org/repo",
+		Labels: map[string]string{
+			store.LabelWorkspaceMode: store.WorkspaceModePerAgent,
+			store.LabelCloneURL:      "https://github.com/org/repo.git",
+			store.LabelSourceURL:     "github.com/org/repo",
+			store.LabelDefaultBranch: "main",
+		},
+		AppendSharedDir: api.SharedDir{Name: "orig-workspace", ReadOnly: false},
+		AgentGitClone: &api.GitCloneConfig{
+			URL:    "https://github.com/org/repo.git",
+			Branch: "main",
+			Depth:  &depth,
+		},
+		FinalState:  store.WorkspaceMigrationStateCompleted,
+		CompletedAt: &now,
+	}); err != nil {
+		t.Fatalf("CommitProjectWorkspaceMigration: %v", err)
+	}
+
+	assertMigrated := func(label string, cfg *store.AgentAppliedConfig) {
+		t.Helper()
+		if cfg == nil {
+			t.Fatalf("%s: dispatched AppliedConfig is nil", label)
+		}
+		if cfg.Workspace != "" {
+			t.Fatalf("%s: dispatched Workspace = %q, want empty", label, cfg.Workspace)
+		}
+		if cfg.Branch != "" {
+			t.Fatalf("%s: dispatched Branch = %q, want empty", label, cfg.Branch)
+		}
+		if cfg.GitClone == nil || cfg.GitClone.URL != "https://github.com/org/repo.git" || cfg.GitClone.Branch != "main" {
+			t.Fatalf("%s: dispatched GitClone = %+v, want https://github.com/org/repo.git@main", label, cfg.GitClone)
+		}
+	}
+
+	// Funnel 1: startAgentCore -> beginStartDispatch (covers HTTP start, resume,
+	// DM wake, command-run wake, and create-existing-agent start/resume/recovery).
+	if err := rSrv.startAgentCore(ctx, snapStart, StartOpts{Kind: store.StartClaimUser}); err != nil {
+		t.Fatalf("startAgentCore with stale snapshot: %v", err)
+	}
+	if len(capDisp.captured) != 1 {
+		t.Fatalf("expected 1 captured DispatchAgentStart, got %d", len(capDisp.captured))
+	}
+	assertMigrated("startAgentCore(beginStartDispatch)", capDisp.captured[0])
+
+	// Funnel 2: startAgentCore with a pre-reserved capacity hold (restart start leg).
+	if err := rStore.UpdateAgentStatus(ctx, rAgent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseStopped)}); err != nil {
+		t.Fatalf("reset phase to stopped: %v", err)
+	}
+	sd := &startDispatch{s: rSrv, agent: snapRestart}
+	if err := rSrv.startAgentCore(ctx, snapRestart, StartOpts{Kind: store.StartClaimRestart, Dispatch: sd}); err != nil {
+		t.Fatalf("startAgentCore(restart) with stale snapshot: %v", err)
+	}
+	if len(capDisp.captured) != 2 {
+		t.Fatalf("expected 2 captured DispatchAgentStart calls, got %d", len(capDisp.captured))
+	}
+	assertMigrated("startAgentCore(restart Dispatch!=nil)", capDisp.captured[1])
+
+	// Funnel 3: createUnderClaim (covers env-submit finalize, workspace sync-to-finalize, and create).
+	var seenInCreateClaim *store.AgentAppliedConfig
+	if _, err := rSrv.createUnderClaim(ctx, snapCreateClaim, func(_ context.Context) (*CreateDispatchResult, error) {
+		if snapCreateClaim.AppliedConfig != nil {
+			cp := *snapCreateClaim.AppliedConfig
+			if snapCreateClaim.AppliedConfig.GitClone != nil {
+				gc := *snapCreateClaim.AppliedConfig.GitClone
+				cp.GitClone = &gc
+			}
+			seenInCreateClaim = &cp
+		}
+		return &CreateDispatchResult{}, nil
+	}); err != nil {
+		t.Fatalf("createUnderClaim with stale snapshot: %v", err)
+	}
+	assertMigrated("createUnderClaim", seenInCreateClaim)
+}

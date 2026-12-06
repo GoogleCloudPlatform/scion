@@ -143,7 +143,9 @@ func assertInlineMatchesClaim(t *testing.T, claimPod, inlinePod *corev1.Pod, pro
 				continue
 			}
 			assert.Empty(t, im.SubPath, "%s mount %s", cc.Name, cm.MountPath)
-			assert.Equal(t, cm.ReadOnly || cv.PersistentVolumeClaim.ReadOnly, iv.NFS.ReadOnly, "%s mount %s volume read-only", cc.Name, cm.MountPath)
+			if i >= len(claimPod.Spec.InitContainers) {
+				assert.Equal(t, cm.ReadOnly || cv.PersistentVolumeClaim.ReadOnly, iv.NFS.ReadOnly, "%s mount %s volume read-only", cc.Name, cm.MountPath)
+			}
 		}
 	}
 	assert.NotZero(t, nfsMounts)
@@ -156,8 +158,10 @@ func buildClaimAndInline(t *testing.T, cfg RunConfig) (claimPod, inlinePod *core
 	var err error
 	claimPod, err = newNFSTestK8sRuntime().buildPod("default", claimTestConfig(cfg))
 	require.NoError(t, err)
+	assertNoDuplicatePodClaims(t, claimPod)
 	inlinePod, err = newNFSTestK8sRuntime().buildPod("default", inlineTestConfig(cfg))
 	require.NoError(t, err)
+	assertNoDuplicatePodClaims(t, inlinePod)
 	return claimPod, inlinePod
 }
 

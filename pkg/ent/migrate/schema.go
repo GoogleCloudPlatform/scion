@@ -3720,6 +3720,57 @@ var (
 			},
 		},
 	}
+	// ProjectWorkspaceMigrationColumns holds the columns for the "project_workspace_migration" table.
+	ProjectWorkspaceMigrationColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "project_id", Type: field.TypeUUID},
+		{Name: "from_mode", Type: field.TypeString},
+		{Name: "to_mode", Type: field.TypeString},
+		{Name: "git_remote", Type: field.TypeString},
+		{Name: "default_branch", Type: field.TypeString, Default: "main"},
+		{Name: "preserve_as", Type: field.TypeString, Default: "orig-workspace"},
+		{Name: "state", Type: field.TypeString},
+		{Name: "step", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "error_code", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "error_detail", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "lease_owner", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "lease_expires_at", Type: field.TypeTime, Nullable: true},
+		{Name: "reincarnate_scope", Type: field.TypeString, Nullable: true, Default: "none"},
+		{Name: "reincarnations", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "initiator_id", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+		{Name: "completed_at", Type: field.TypeTime, Nullable: true},
+	}
+	// ProjectWorkspaceMigrationTable holds the schema information for the "project_workspace_migration" table.
+	ProjectWorkspaceMigrationTable = &schema.Table{
+		Name:       "project_workspace_migration",
+		Columns:    ProjectWorkspaceMigrationColumns,
+		PrimaryKey: []*schema.Column{ProjectWorkspaceMigrationColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "projectworkspacemigration_project_id",
+				Unique:  true,
+				Columns: []*schema.Column{ProjectWorkspaceMigrationColumns[1]},
+				Annotation: &entsql.IndexAnnotation{
+					Where: "state IN ('claimed', 'moving', 'committing', 'rolling_back', 'needs_attention')",
+				},
+			},
+			{
+				Name:    "projectworkspacemigration_project_id_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{ProjectWorkspaceMigrationColumns[1], ProjectWorkspaceMigrationColumns[16]},
+			},
+			{
+				Name:    "projectworkspacemigration_lease_expires_at",
+				Unique:  false,
+				Columns: []*schema.Column{ProjectWorkspaceMigrationColumns[12]},
+				Annotation: &entsql.IndexAnnotation{
+					Where: "state IN ('claimed', 'moving', 'committing', 'rolling_back')",
+				},
+			},
+		},
+	}
 	// RelayInstancesColumns holds the columns for the "relay_instances" table.
 	RelayInstancesColumns = []*schema.Column{
 		{Name: "instance_id", Type: field.TypeString},
@@ -6086,6 +6137,7 @@ var (
 		ProjectSyncStateTable,
 		ProjectVisitorExclusionsTable,
 		ProjectVisitorRulesTable,
+		ProjectWorkspaceMigrationTable,
 		RelayInstancesTable,
 		RoleBindingsTable,
 		RoleDefinitionsTable,
@@ -6387,6 +6439,9 @@ func init() {
 	}
 	ProjectSyncStateTable.Annotation = &entsql.Annotation{
 		Table: "project_sync_state",
+	}
+	ProjectWorkspaceMigrationTable.Annotation = &entsql.Annotation{
+		Table: "project_workspace_migration",
 	}
 	RelayInstancesTable.Annotation = &entsql.Annotation{
 		Table: "relay_instances",

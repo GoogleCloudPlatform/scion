@@ -183,6 +183,9 @@ func (s *Server) storageMigrateProjects(ctx context.Context) ([]migrate.ProjectR
 		}
 		for i := range page.Items {
 			p := &page.Items[i]
+			if err := s.checkWorkspaceMigrationClaim(ctx, p.ID); err != nil {
+				continue
+			}
 			ref := storageMigrateProjectRef(p)
 			ref.LocalBrokerTree = s.localTreeServedByEmbeddedBroker(ctx, p)
 			agents, err := s.storageMigrateAgents(ctx, p.ID)

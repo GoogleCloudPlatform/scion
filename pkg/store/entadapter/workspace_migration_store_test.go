@@ -1,0 +1,315 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build !no_sqlite
+
+package entadapter_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
+)
+
+func TestProjectWorkspaceMigrationStore_ClaimCommitAndGuards(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+
+	proj := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "Migrate Me",
+		Slug: "migrate-me",
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+			"custom/keep":            "yes",
+		},
+	}
+	if err := cs.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	// Create two agents: one non-deleted (stopped), one soft-deleted.
+	ag1 := &store.Agent{
+		ID:        uuid.New().String(),
+		Slug:      "ag-1",
+		Name:      "ag-1",
+		ProjectID: proj.ID,
+		Phase:     "stopped",
+		AppliedConfig: &store.AgentAppliedConfig{
+			Workspace: "/mnt/shared/projects/" + proj.ID + "/workspace",
+			Branch:    "old-branch",
+			Image:     "img:latest",
+		},
+	}
+	if err := cs.CreateAgent(ctx, ag1); err != nil {
+		t.Fatalf("CreateAgent ag1: %v", err)
+	}
+
+	// Claim migration.
+	mig := &store.ProjectWorkspaceMigration{
+		ProjectID:     proj.ID,
+		FromMode:      string(store.SharingModeSharedPlain),
+		ToMode:        string(store.SharingModeClonePerAgent),
+		GitRemote:     "https://github.com/org/repo",
+		DefaultBranch: "main",
+		PreserveAs:    "orig-workspace",
+		State:         store.WorkspaceMigrationStateClaimed,
+		Step:          store.WorkspaceMigrationStateClaimed,
+		InitiatorID:   "user-1",
+	}
+	if err := cs.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+		t.Fatalf("CreateProjectWorkspaceMigration: %v", err)
+	}
+
+	// Second active claim for the same project must fail via partial unique index.
+	dup := *mig
+	dup.ID = ""
+	if err := cs.CreateProjectWorkspaceMigration(ctx, &dup); !errors.Is(err, store.ErrWorkspaceMigrationInProgress) {
+		t.Fatalf("duplicate claim err = %v, want ErrWorkspaceMigrationInProgress", err)
+	}
+
+	// Guarded writers must fail with ErrWorkspaceMigrationInProgress while claim is held.
+	projCopy := *proj
+	projCopy.Name = "Renamed During Migration"
+	if err := cs.UpdateProject(ctx, &projCopy); !errors.Is(err, store.ErrWorkspaceMigrationInProgress) {
+		t.Fatalf("UpdateProject while claimed err = %v, want ErrWorkspaceMigrationInProgress", err)
+	}
+	if err := cs.DeleteProject(ctx, proj.ID); !errors.Is(err, store.ErrWorkspaceMigrationInProgress) {
+		t.Fatalf("DeleteProject while claimed err = %v, want ErrWorkspaceMigrationInProgress", err)
+	}
+	if _, err := cs.CreateProjectGitSSHKey(ctx, &store.ProjectGitSSHKey{
+		ProjectID:   proj.ID,
+		PublicKey:   "ssh-ed25519 AAAA",
+		Fingerprint: "SHA256:test",
+		KeyType:     "ssh-ed25519",
+	}); !errors.Is(err, store.ErrWorkspaceMigrationInProgress) {
+		t.Fatalf("CreateProjectGitSSHKey while claimed err = %v, want ErrWorkspaceMigrationInProgress", err)
+	}
+
+	// Capture a pre-migration agent snapshot to verify state_version bumps
+	// on commit and rejects stale writes afterward.
+	ag1Before, err := cs.GetAgent(ctx, ag1.ID)
+	if err != nil {
+		t.Fatalf("GetAgent before commit: %v", err)
+	}
+
+	// Move to committing state and commit atomically.
+	mig.State = store.WorkspaceMigrationStateCommitting
+	mig.Step = store.WorkspaceMigrationStateCommitting
+	if err := cs.UpdateProjectWorkspaceMigration(ctx, mig); err != nil {
+		t.Fatalf("UpdateProjectWorkspaceMigration: %v", err)
+	}
+
+	depth := 1
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	updatedProj, updatedMig, err := cs.CommitProjectWorkspaceMigration(ctx, store.WorkspaceMigrationCommitInput{
+		MigrationID: mig.ID,
+		ProjectID:   proj.ID,
+		GitRemote:   "https://github.com/org/repo",
+		Labels: map[string]string{
+			store.LabelWorkspaceMode: store.WorkspaceModePerAgent,
+			store.LabelCloneURL:      "https://github.com/org/repo.git",
+			store.LabelSourceURL:     "https://github.com/org/repo",
+			store.LabelDefaultBranch: "main",
+		},
+		AppendSharedDir: api.SharedDir{Name: "orig-workspace", ReadOnly: false},
+		AgentGitClone: &api.GitCloneConfig{
+			URL:    "https://github.com/org/repo.git",
+			Branch: "main",
+			Depth:  &depth,
+		},
+		FinalState:  store.WorkspaceMigrationStateCompleted,
+		CompletedAt: &now,
+	})
+	if err != nil {
+		t.Fatalf("CommitProjectWorkspaceMigration: %v", err)
+	}
+	if updatedMig.State != store.WorkspaceMigrationStateCompleted {
+		t.Fatalf("migration state = %q, want completed", updatedMig.State)
+	}
+	if updatedProj.GitRemote != "https://github.com/org/repo" {
+		t.Fatalf("project GitRemote = %q", updatedProj.GitRemote)
+	}
+	if updatedProj.Labels["custom/keep"] != "yes" {
+		t.Fatalf("custom label lost: %v", updatedProj.Labels)
+	}
+	if updatedProj.Labels[store.LabelWorkspaceMode] != store.WorkspaceModePerAgent {
+		t.Fatalf("workspace-mode label = %q", updatedProj.Labels[store.LabelWorkspaceMode])
+	}
+	if len(updatedProj.SharedDirs) != 1 || updatedProj.SharedDirs[0].Name != "orig-workspace" || updatedProj.SharedDirs[0].ReadOnly {
+		t.Fatalf("SharedDirs = %+v", updatedProj.SharedDirs)
+	}
+
+	// Verify agent applied_config was rewritten while preserving Image.
+	gotAg1, err := cs.GetAgent(ctx, ag1.ID)
+	if err != nil {
+		t.Fatalf("GetAgent: %v", err)
+	}
+	if gotAg1.AppliedConfig.Workspace != "" || gotAg1.AppliedConfig.Branch != "" {
+		t.Fatalf("agent Workspace/Branch not cleared: %+v", gotAg1.AppliedConfig)
+	}
+	if gotAg1.AppliedConfig.GitClone == nil || gotAg1.AppliedConfig.GitClone.URL != "https://github.com/org/repo.git" {
+		t.Fatalf("agent GitClone = %+v", gotAg1.AppliedConfig.GitClone)
+	}
+	if gotAg1.AppliedConfig.Image != "img:latest" {
+		t.Fatalf("agent Image lost: %q", gotAg1.AppliedConfig.Image)
+	}
+	if gotAg1.StateVersion <= ag1Before.StateVersion {
+		t.Fatalf("agent StateVersion = %d, want > %d", gotAg1.StateVersion, ag1Before.StateVersion)
+	}
+
+	// A stale agent snapshot loaded BEFORE the migration committed must be
+	// rejected with ErrVersionConflict and leave applied_config on GitClone.
+	staleAg := *ag1Before
+	staleAg.TaskSummary = "stale overwrite"
+	if err := cs.UpdateAgent(ctx, &staleAg); !errors.Is(err, store.ErrVersionConflict) {
+		t.Fatalf("UpdateAgent with stale pre-migration snapshot err = %v, want ErrVersionConflict", err)
+	}
+	afterStaleAg, err := cs.GetAgent(ctx, ag1.ID)
+	if err != nil {
+		t.Fatalf("GetAgent after stale attempt: %v", err)
+	}
+	if afterStaleAg.AppliedConfig == nil || afterStaleAg.AppliedConfig.Workspace != "" ||
+		afterStaleAg.AppliedConfig.GitClone == nil || afterStaleAg.AppliedConfig.GitClone.URL != "https://github.com/org/repo.git" {
+		t.Fatalf("stale UpdateAgent corrupted migrated applied_config: %+v", afterStaleAg.AppliedConfig)
+	}
+
+	// A stale project snapshot loaded BEFORE the migration committed must be
+	// rejected with ErrVersionConflict and leave git_remote, labels, and
+	// SharedDirs untouched.
+	staleProj := *proj
+	staleProj.Name = "Stale Overwrite Attempt"
+	if err := cs.UpdateProject(ctx, &staleProj); !errors.Is(err, store.ErrVersionConflict) {
+		t.Fatalf("UpdateProject with stale pre-migration snapshot err = %v, want ErrVersionConflict", err)
+	}
+	afterStale, err := cs.GetProject(ctx, proj.ID)
+	if err != nil {
+		t.Fatalf("GetProject after stale attempt: %v", err)
+	}
+	if afterStale.GitRemote != "https://github.com/org/repo" ||
+		afterStale.Labels[store.LabelWorkspaceMode] != store.WorkspaceModePerAgent ||
+		len(afterStale.SharedDirs) != 1 || afterStale.SharedDirs[0].Name != "orig-workspace" {
+		t.Fatalf("stale UpdateProject corrupted migrated project: %+v", afterStale)
+	}
+
+	// Claim is released: GetActiveProjectWorkspaceMigration returns ErrNotFound and
+	// UpdateProject with the fresh post-migration snapshot succeeds.
+	if _, err := cs.GetActiveProjectWorkspaceMigration(ctx, proj.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("GetActive after commit err = %v, want ErrNotFound", err)
+	}
+	latest, err := cs.GetLatestProjectWorkspaceMigration(ctx, proj.ID)
+	if err != nil || latest.ID != mig.ID {
+		t.Fatalf("GetLatest = (%+v, %v), want %s", latest, err, mig.ID)
+	}
+	updatedProj.Name = "Renamed After Migration"
+	if err := cs.UpdateProject(ctx, updatedProj); err != nil {
+		t.Fatalf("UpdateProject after commit: %v", err)
+	}
+}
+
+func TestCommitProjectWorkspaceMigration_CorruptAppliedConfigFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+
+	proj := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "Corrupt Agent Project",
+		Slug: "corrupt-agent-project",
+		Labels: map[string]string{
+			store.LabelProjectOrigin: store.ProjectOriginHub,
+		},
+	}
+	if err := cs.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	ag := &store.Agent{
+		ID:        uuid.New().String(),
+		Slug:      "ag-corrupt",
+		Name:      "ag-corrupt",
+		ProjectID: proj.ID,
+		Phase:     "stopped",
+		AppliedConfig: &store.AgentAppliedConfig{
+			Image:     "scion-agent:test",
+			Workspace: "/mnt/shared/workspace",
+		},
+	}
+	if err := cs.CreateAgent(ctx, ag); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+
+	// Corrupt the stored applied_config JSON directly in the database.
+	if err := client.Agent.UpdateOneID(uuid.MustParse(ag.ID)).
+		SetAppliedConfig("{corrupt-json").
+		Exec(ctx); err != nil {
+		t.Fatalf("corrupt applied_config: %v", err)
+	}
+
+	mig := &store.ProjectWorkspaceMigration{
+		ProjectID:     proj.ID,
+		FromMode:      string(store.SharingModeSharedPlain),
+		ToMode:        string(store.SharingModeClonePerAgent),
+		GitRemote:     "https://github.com/org/repo",
+		DefaultBranch: "main",
+		PreserveAs:    "orig-workspace",
+		State:         store.WorkspaceMigrationStateCommitting,
+		Step:          store.WorkspaceMigrationStateCommitting,
+	}
+	if err := cs.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+		t.Fatalf("CreateProjectWorkspaceMigration: %v", err)
+	}
+
+	depth := 1
+	now := time.Now().UTC()
+	_, _, err := cs.CommitProjectWorkspaceMigration(ctx, store.WorkspaceMigrationCommitInput{
+		MigrationID: mig.ID,
+		ProjectID:   proj.ID,
+		GitRemote:   "https://github.com/org/repo",
+		Labels: map[string]string{
+			store.LabelWorkspaceMode: store.WorkspaceModePerAgent,
+			store.LabelCloneURL:      "https://github.com/org/repo.git",
+			store.LabelDefaultBranch: "main",
+		},
+		AppendSharedDir: api.SharedDir{Name: "orig-workspace"},
+		AgentGitClone:   &api.GitCloneConfig{URL: "https://github.com/org/repo.git", Branch: "main", Depth: &depth},
+		FinalState:      store.WorkspaceMigrationStateCompleted,
+		CompletedAt:     &now,
+	})
+	if err == nil {
+		t.Fatal("CommitProjectWorkspaceMigration succeeded with corrupt applied_config, want error")
+	}
+
+	// Transaction must have rolled back: project is still non-git shared-plain
+	// and the migration claim is still held for the rollback path.
+	afterProj, err := cs.GetProject(ctx, proj.ID)
+	if err != nil {
+		t.Fatalf("GetProject after failed commit: %v", err)
+	}
+	if afterProj.GitRemote != "" || afterProj.SharingMode() != store.SharingModeSharedPlain {
+		t.Fatalf("project was modified despite failed commit: git_remote=%q mode=%q", afterProj.GitRemote, afterProj.SharingMode())
+	}
+	if _, err := cs.GetActiveProjectWorkspaceMigration(ctx, proj.ID); err != nil {
+		t.Fatalf("migration claim should remain active for rollback after failed commit, got err=%v", err)
+	}
+}
