@@ -44,9 +44,9 @@ func TestTemplateResourceLiterals_AllUseCanonicalConstructor(t *testing.T) {
 	dir := findHubDir(t)
 
 	allowedFuncs := map[string]bool{
-		"templateResource":          true,
-		"templateScopeResource":     true,
-		"templateUserScopeResource": true,
+		"TemplateResource":          true,
+		"TemplateScopeResource":     true,
+		"TemplateUserScopeResource": true,
 	}
 
 	fset := token.NewFileSet()
@@ -83,8 +83,16 @@ func TestTemplateResourceLiterals_AllUseCanonicalConstructor(t *testing.T) {
 			if !ok {
 				return true
 			}
-			ident, ok := lit.Type.(*ast.Ident)
-			if !ok || ident.Name != "Resource" {
+			switch t := lit.Type.(type) {
+			case *ast.Ident:
+				if t.Name != "Resource" {
+					return true
+				}
+			case *ast.SelectorExpr:
+				if t.Sel.Name != "Resource" {
+					return true
+				}
+			default:
 				return true
 			}
 			if !literalHasResourceType(lit, "template") {

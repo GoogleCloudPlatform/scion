@@ -784,7 +784,7 @@ func TestRS2_NoTransitionalFallbackInListHandlers(t *testing.T) {
 						return true
 					}
 					callStr := exprToString(call.Fun)
-					if strings.Contains(callStr, "authorizedList") {
+					if callStr == "authorizedList" || strings.HasSuffix(callStr, ".authorizedList") || callStr == "AuthorizedList" || strings.HasSuffix(callStr, ".AuthorizedList") {
 						t.Errorf("RS2: %s must not call authorizedList (transitional fallback removed)", f.fn)
 					}
 					if strings.Contains(callStr, "AuthorizeReadBatch") {
@@ -807,6 +807,10 @@ func exprToString(expr ast.Expr) string {
 		return e.Name
 	case *ast.SelectorExpr:
 		return exprToString(e.X) + "." + e.Sel.Name
+	case *ast.IndexExpr:
+		return exprToString(e.X)
+	case *ast.IndexListExpr:
+		return exprToString(e.X)
 	default:
 		return ""
 	}

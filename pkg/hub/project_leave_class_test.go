@@ -217,6 +217,8 @@ func TestRemoveProjectBindingsTx_CallersPinned(t *testing.T) {
 	const target = "removeProjectBindingsTx"
 	var refs []string
 	fset := token.NewFileSet()
+	// pkgmove:scan-covers guardScanSubdirs
+	// scanned through guardScanSubdirs; pins removeProjectBindingsTx callers across pkg/hub and subpackages.
 	entries, err := readGuardScanDirs(".")
 	require.NoError(t, err)
 	for _, e := range entries {

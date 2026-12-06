@@ -302,7 +302,7 @@ func TestRegisteredPermissionsConsumed(t *testing.T) {
 		"project.import":               "Checked as a token selector in authorizeProjectBundleImport alongside hub project.create",
 		"project.register":             "Reserved in the permission registry: project register checks project.create",
 		"project.set_messaging_policy": "Inline admin/owner check in project_messaging_policy.go, not route-enforced",
-		"agent.grant_hub_mode":         "Inline authorization in authorize_message_mode_grant.go, not route-enforced",
+		"agent.grant_hub_mode":         "Inline authorization in internal/authorize/authorize_message_mode_grant.go, not route-enforced",
 		"agent.lifecycle":              "Inline authorization in authorizeAgentLifecycle/handleAgentAction (start, stop, suspend, restart, restore) and authorizeAgentReincarnate (reincarnate), not route-enforced",
 		// project.chat_post is checked by the chat resolvers
 		// (chatThreadAccess, chatSpaceAccess) inside the chat send, promote

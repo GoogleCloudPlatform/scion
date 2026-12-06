@@ -198,7 +198,7 @@ func (s *Server) agentFullHistoryDecision(ctx context.Context, identity Identity
 
 func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) (UserIdentity, bool) {
 	svc := s.authorizeSvc()
-	return svc.RequireAdmin(w, r)
+	return svc.RequireAdmin(w, r) //nolint:staticcheck // SA1019: thin Server forwarder for deprecated RequireAdmin fallback
 }
 
 func (s *Server) requireAdminAt(w http.ResponseWriter, r *http.Request, reason authzop.SessionOnlyReason, site string) (UserIdentity, bool) {

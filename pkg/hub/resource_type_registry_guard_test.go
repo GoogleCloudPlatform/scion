@@ -120,7 +120,7 @@ func parseGoDir(t *testing.T, fset *token.FileSet, dir string, withGuardSubdirs 
 // logOnlyResourceFuncs are functions that take a Resource only to label a
 // log record and never evaluate it. Literals, or pointers to literals,
 // passed directly to them are not scanned.
-var logOnlyResourceFuncs = map[string]bool{"logAuthzDenial": true}
+var logOnlyResourceFuncs = map[string]bool{"logAuthzDenial": true, "LogAuthzDenial": true}
 
 // isResourceType reports whether e is the type Resource or *Resource.
 func isResourceType(e ast.Expr) bool {
@@ -639,7 +639,14 @@ func collectResourceTypeLiteralsWithExternalCtors(fset *token.FileSet, files map
 			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
 				callFuns[sel] = true
 			}
-			if fn, ok := call.Fun.(*ast.Ident); ok && logOnlyResourceFuncs[fn.Name] {
+			var isLogOnlyCall bool
+			switch fn := call.Fun.(type) {
+			case *ast.Ident:
+				isLogOnlyCall = logOnlyResourceFuncs[fn.Name]
+			case *ast.SelectorExpr:
+				isLogOnlyCall = logOnlyResourceFuncs[fn.Sel.Name]
+			}
+			if isLogOnlyCall {
 				for _, arg := range call.Args {
 					if u, ok := arg.(*ast.UnaryExpr); ok && u.Op == token.AND {
 						arg = u.X
