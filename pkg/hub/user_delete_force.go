@@ -233,8 +233,9 @@ func (s *Server) forceDeleteUser(w http.ResponseWriter, r *http.Request, actor U
 
 	if !joined {
 		// The user's authority changed: sessions and live connections
-		// re-check it.
+		// re-check it, and HA ProxyUserCache replicas drop the user.
 		s.publishConduitAuthzChanged(conduitAuthzMatch{UserID: user.ID})
+		s.InvalidateProxyUserCache(user.Email)
 		// The user is deleting, so every fire under the user's recorded
 		// authority would be refused: pause those schedules and triggers with
 		// creator_deleted (they do not block the delete).

@@ -166,6 +166,7 @@ func TestHubEndpointUses(t *testing.T) {
 		HubEndpointForConduitCheck,
 		HubEndpointForAgentLinks,
 		HubEndpointForWebhooks,
+		HubEndpointForSCIM,
 	}
 	if len(uses) != len(hubEndpointUses) {
 		t.Errorf("hubEndpointUses has %d entries, this test lists %d uses", len(hubEndpointUses), len(uses))

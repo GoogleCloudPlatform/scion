@@ -32,6 +32,7 @@ package hub
 //	webhook        — Authenticated via webhook signature (e.g. GitHub X-Hub-Signature-256).
 //	agent-token    — Authenticated via agent JWT token.
 //	oidc-public    — Public OIDC metadata endpoints (no auth, conditionally registered).
+//	scim-token     — Authenticated via SCIM 2.0 bearer token (UnifiedAuthMiddleware Step 0).
 //
 // When adding a new route:
 //  1. Add its handler to registerRoutes() in server.go.
@@ -398,6 +399,25 @@ var routeAuthzManifest = map[string]string{
 	"POST /api/v1/admin/scim/tokens":             "authenticated", // Create a SCIM 2.0 bearer token (session only)
 	"POST /api/v1/admin/scim/tokens/{id}/revoke": "authenticated", // Revoke a SCIM 2.0 bearer token (session only)
 	"DELETE /api/v1/admin/scim/tokens/{id}":      "authenticated", // Delete a SCIM 2.0 bearer token (session only)
+
+	// ── SCIM 2.0 provisioning protocol surface (gated by hub.scim_provisioning + SCIMConfig.Enabled, SCIM bearer token only) ──
+	"GET /scim/v2/ServiceProviderConfig": "scim-token", // SCIM 2.0 ServiceProviderConfig discovery
+	"GET /scim/v2/ResourceTypes":         "scim-token", // SCIM 2.0 ResourceTypes discovery list
+	"GET /scim/v2/ResourceTypes/{id}":    "scim-token", // SCIM 2.0 ResourceType discovery by ID
+	"GET /scim/v2/Schemas":               "scim-token", // SCIM 2.0 Schemas discovery list
+	"GET /scim/v2/Schemas/{id}":          "scim-token", // SCIM 2.0 Schema discovery by URN
+	"GET /scim/v2/Users":                 "scim-token", // SCIM 2.0 list/filter human users
+	"POST /scim/v2/Users":                "scim-token", // SCIM 2.0 provision human user
+	"GET /scim/v2/Users/{id}":            "scim-token", // SCIM 2.0 get human user by ID
+	"PUT /scim/v2/Users/{id}":            "scim-token", // SCIM 2.0 replace human user
+	"PATCH /scim/v2/Users/{id}":          "scim-token", // SCIM 2.0 patch human user / offboard
+	"DELETE /scim/v2/Users/{id}":         "scim-token", // SCIM 2.0 delete or deactivate human user
+	"GET /scim/v2/Groups":                "scim-token", // SCIM 2.0 list/filter eligible groups
+	"POST /scim/v2/Groups":               "scim-token", // SCIM 2.0 create group
+	"GET /scim/v2/Groups/{id}":           "scim-token", // SCIM 2.0 get eligible group by ID
+	"PUT /scim/v2/Groups/{id}":           "scim-token", // SCIM 2.0 replace eligible group & user members
+	"PATCH /scim/v2/Groups/{id}":         "scim-token", // SCIM 2.0 patch eligible group & user members
+	"DELETE /scim/v2/Groups/{id}":        "scim-token", // SCIM 2.0 delete eligible group
 
 	// ── Hub test identities (test_identity.issue; 404 unless enabled) ──
 	"POST /api/v1/test-identities":                     "authenticated", // Issue a test identity

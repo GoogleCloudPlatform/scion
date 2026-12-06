@@ -173,6 +173,7 @@ func TestValidateVisitorRoutes(t *testing.T) {
 		{RouteBrokerHMAC, false},
 		{RouteAgentToken, false},
 		{RouteWebhook, false},
+		{RouteSCIM, false},
 	} {
 		t.Run(string(tc.c), func(t *testing.T) {
 			m := base

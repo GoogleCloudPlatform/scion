@@ -1071,6 +1071,12 @@ func TestProjectMembersGroupRead_RouteCompleteness(t *testing.T) {
 		"/api/v1/admin/role-bindings/":        "role-bindings-by-id",
 		"/api/v1/thread-groups":               "non-group:chat-thread-groups",
 		"/api/v1/thread-groups/":              "non-group:chat-thread-groups",
+		"GET /scim/v2/Groups":                 "scim-managed:explicit-groups-only",
+		"POST /scim/v2/Groups":                "scim-managed:explicit-groups-only",
+		"GET /scim/v2/Groups/{id}":            "scim-managed:explicit-groups-only",
+		"PUT /scim/v2/Groups/{id}":            "scim-managed:explicit-groups-only",
+		"PATCH /scim/v2/Groups/{id}":          "scim-managed:explicit-groups-only",
+		"DELETE /scim/v2/Groups/{id}":         "scim-managed:explicit-groups-only",
 	}
 
 	var unclassifiedMetadata []string
@@ -1116,6 +1122,12 @@ func TestProjectMembersGroupRead_RouteCompleteness(t *testing.T) {
 		"POST /api/v1/admin/role-bindings/replace":                             "role-binding-replace",
 		"DELETE /api/v1/admin/role-bindings/{id}":                              "role-binding-delete",
 		"GET /api/v1/chat/spaces/{id}/members":                                 "non-group:chat-space-members",
+		"GET /scim/v2/Groups":                                                  "scim-managed:explicit-groups-only",
+		"POST /scim/v2/Groups":                                                 "scim-managed:explicit-groups-only",
+		"GET /scim/v2/Groups/{id}":                                             "scim-managed:explicit-groups-only",
+		"PUT /scim/v2/Groups/{id}":                                             "scim-managed:explicit-groups-only",
+		"PATCH /scim/v2/Groups/{id}":                                           "scim-managed:explicit-groups-only",
+		"DELETE /scim/v2/Groups/{id}":                                          "scim-managed:explicit-groups-only",
 	}
 
 	var unclassifiedCatalog []string

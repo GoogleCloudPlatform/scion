@@ -142,6 +142,8 @@ var testAdminAuthorityReadCensus = map[string]string{
 	"internal/hubstorefakes/hook_store.go:GetEffectiveGroupsForAgent:GetEffectiveGroupsForAgent":       "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
 	"internal/hubstorefakes/hook_store.go:GetGroupMembers:GetGroupMembers":                             "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
 	"internal/hubstorefakes/hook_store.go:GetGroupMembership:GetGroupMembership":                       "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
+	"internal/hubstorefakes/hook_store.go:GetParentGroups:GetParentGroups":                             "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
+	"internal/hubstorefakes/hook_store.go:GetUserGroups:GetUserGroups":                                 "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
 	"internal/hubstorefakes/hook_store.go:ListProjectMembers:ListProjectMembers":                       "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
 	"internal/hubstorefakes/hook_store.go:ListRoleBindingsForPrincipal:ListRoleBindingsForPrincipal":   "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
 	"internal/hubstorefakes/hook_store.go:ListRoleBindingsForPrincipals:ListRoleBindingsForPrincipals": "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
@@ -279,7 +281,7 @@ var testAdminAuthorityReadCensus = map[string]string{
 	"handlers_users_core.go:guardAndCascadeUserRoleBindingsCheckTx:ListRoleBindingsForPrincipal":     "mutation: user-delete binding cascade",
 	"user_delete_data.go:cleanupOrphanedProvisionedUser:ListRoleBindingsForPrincipal":                "guard: keeps a provisioned user row that gained any binding (any binding only keeps the row; never admits)",
 	"handlers_users_core.go:superAdminBindingStateForUser:ListRoleBindingsForPrincipal":              "mutation: role-change target's own binding state; test identity targets are refused first",
-	"handlers_users_core.go:userHoldsSystemRoleBinding:ListRoleBindingsForPrincipal":                 "guard: a token delete is refused when the target holds a direct system-scope binding (a binding found only refuses; never admits)",
+	"handlers_users_core.go:userHoldsSystemRoleBinding:ListRoleBindingsForPrincipal":                 "guard: checks whether target holds a direct system-scope binding (refuses token delete and SCIM mutations, and identifies privileged targets exempt from scim_managed local-reactivation lock after user.suspend authorization)",
 	"project_leave.go:leaveBindingsFromStore:ListRoleBindingsForPrincipal":                           "mutation: the caller's own bindings removed by a project leave; unclamped so removal sees every binding",
 	"project_membership_service.go:RemoveMember:GetRoleBinding":                                      "mutation: the binding being removed",
 	"project_membership_service.go:UpdateMemberRole:GetRoleBinding":                                  "mutation: the binding being changed",
@@ -324,6 +326,15 @@ var testAdminAuthorityReadCensus = map[string]string{
 	"handlers_group_usage_budgets.go:handleGroupUsageBudgets:QueryGroupMemberUsageBreakdown": "display: per-member token usage breakdown for group budgets response; never decides authority",
 	"handlers_group_usage_budgets.go:authorizeGroupUsageBudgets:GetGroupMembership":          "decision: group owner/admin membership for pooled-group budget breakdown; enforces scoped-UAT quota.read ceiling/boundary and testAdminPrincipalLive clamp",
 	"handlers_group_usage_budgets.go:authorizeGroupUsageBudgets:GetEffectiveGroups":          "decision: effective group membership for pooled-group budget pool totals; enforces scoped-UAT quota.read ceiling/boundary and testAdminPrincipalLive clamp",
+
+	// SCIM 2.0 provisioning (AuthTypeSCIM bearer token, never decides caller authorization).
+	"scimserver/groups.go:HandleDeleteGroup:GetGroupMembers":                      "mutation: SCIM group delete removes human members before deleting group; never decides authority",
+	"scimserver/groups.go:applyGroupUpdate:CountGroupMembersByRole":               "guard: checks remaining group owners during SCIM group membership diff; never decides authority",
+	"scimserver/groups.go:applyGroupUpdate:GetGroupMembers":                       "mutation: diffs human group members for SCIM PUT/PATCH; never decides authority",
+	"scimserver/groups.go:buildSCIMGroup:GetGroupMembers":                         "display: renders SCIM group members response; never decides authority",
+	"scimserver/groups.go:checkSCIMGroupGovernance:GetParentGroups":               "guard: refuse-only check blocking SCIM mutations on groups bound to system roles; never grants authority",
+	"scimserver/groups.go:checkSCIMGroupGovernance:ListRoleBindingsForPrincipals": "guard: refuse-only check blocking SCIM mutations on groups bound to system roles; never grants authority",
+	"scimserver/users.go:loadSCIMUserGroupsMap:GetUserGroups":                     "display: renders SCIM user direct groups response; never decides authority",
 }
 
 // testAdminAdminEmailsCensus classifies every function that reads the
@@ -333,6 +344,7 @@ var testAdminAdminEmailsCensus = map[string]string{
 	"admin_settings_db.go:applySnapshotToResponse":        "config: settings plumbing",
 	"admin_settings_db.go:extractKoanfKeysFromRequest":    "config: settings plumbing",
 	"admin_settings_db.go:overlayAccessRequest":           "config: settings plumbing",
+	"handlers_users_core.go:isAdminEmail":                 "guard: target-email check against server.admin_emails for SCIM privilege classification (never grants caller authority)",
 	"handlers_auth.go:getUserRole":                        "sign-in: role at sign-in; test identities never sign in",
 	"handlers_auth.go:signInDenial":                       "sign-in: test identities never sign in",
 	"handlers_auth.go:signInPolicyDeps":                   "sign-in: test identities never sign in",
@@ -385,10 +397,12 @@ var testAdminRoleAdminCensus = map[string]string{
 	"handlers_test_login.go:handleTestLogin":                              "sign-in: test identities are refused before any write (testLoginRefusesUser / isReservedTestIdentityEmail)",
 	"handlers_users_core.go:checkUserPromotePermission":                   "mutation: requested new role; test identity targets are refused first",
 	"handlers_users_core.go:executeRoleTransition":                        "mutation: requested new role; test identity targets are refused",
+	"handlers_users_core.go:isSCIMPrivilegedUser":                         "guard: target-user privilege classification matching scimserver/users.go:isPrivilegedUser; exempts privileged targets from scim_managed local-reactivation lock after user.suspend authorization; never grants caller authority",
 	"handlers_users_core.go:updateUser":                                   "mutation: requested new role; test identity targets are refused",
 	"seed.go:applyDefaultUserRoleGrants":                                  "mutation: hub grant sync; test identities never sign in or receive custom default roles",
 	"seed.go:reconcileSuperAdminBindings":                                 censusExcludesTestIdentities,
 	"seed.go:backfillUserRoleBindings":                                    "startup: a super-admin backfill on an admin-kind row is refused by the store (system bindings on admin kinds are issuance-only)",
+	"scimserver/users.go:isPrivilegedUser":                                "guard: refuse-only SCIM target-user check preventing IdP mutations or offboarding of admin accounts; never grants authority",
 	"internal/principal/identity.go:IsUnscopedLocalPlatformAdmin":         "role gate: admin only (the legacy unscoped admin fast path); a test_super_admin passes it, so each caller is classified as its own gate in testAdminRoleGatePolicy",
 }
 

@@ -509,7 +509,7 @@ func TestRouteGuard_VisitorRefusedUnlessMethodListed(t *testing.T) {
 	srv, _ := testServer(t)
 	visitor := NewVisitorIdentity(tid("default-visitor"), visitorTestUserIssuer, "sub", "v@corp.com", "V")
 	for _, c := range []RouteClassification{RoutePublic, RouteAuthenticated, RoutePolicy, RouteHubAdmin,
-		RouteWorkstation, RouteBrokerHMAC, RouteAgentToken, RouteWebhook} {
+		RouteWorkstation, RouteBrokerHMAC, RouteAgentToken, RouteWebhook, RouteSCIM} {
 		meta := RouteMetadata{Pattern: "/api/v1/test/visitor", RouteID: "test.visitor", Classification: c}
 		rec, called := serveGuardedAs(srv, meta, http.MethodGet, visitor)
 		assert.False(t, called, "%s: the handler must not run for a visitor", c)

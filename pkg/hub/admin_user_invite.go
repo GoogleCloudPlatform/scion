@@ -74,6 +74,13 @@ func (s *Server) handleAdminUserInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.isSCIMProvisioningEnabled() {
+		writeError(w, http.StatusConflict, ErrCodeConflict,
+			"manual user invites are disabled while SCIM provisioning is enabled; provision users through your identity provider",
+			map[string]interface{}{"reason": "scim_enabled"})
+		return
+	}
+
 	var req UserInviteRequest
 	if err := readJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "invalid request body", nil)
@@ -159,6 +166,13 @@ func (s *Server) handleAdminUserInviteBulk(w http.ResponseWriter, r *http.Reques
 	actor := GetUserIdentityFromContext(r.Context())
 	if actor == nil {
 		Unauthorized(w)
+		return
+	}
+
+	if s.isSCIMProvisioningEnabled() {
+		writeError(w, http.StatusConflict, ErrCodeConflict,
+			"manual user invites are disabled while SCIM provisioning is enabled; provision users through your identity provider",
+			map[string]interface{}{"reason": "scim_enabled"})
 		return
 	}
 

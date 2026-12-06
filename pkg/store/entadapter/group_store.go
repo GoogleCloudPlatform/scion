@@ -402,6 +402,30 @@ func (s *GroupStore) UpdateGroup(ctx context.Context, g *store.Group) error {
 	return nil
 }
 
+// LockGroupRow acquires an exclusive row lock (SELECT ... FOR UPDATE on
+// Postgres) on the group row until the surrounding transaction ends. On SQLite
+// all writes are already database-serialized, so it checks existence.
+func (s *GroupStore) LockGroupRow(ctx context.Context, id string) error {
+	uid, err := parseGetID(id)
+	if err != nil {
+		return err
+	}
+
+	q := s.client.Group.Query().Where(group.IDEQ(uid))
+	if s.client.Driver().Dialect() == dialect.Postgres {
+		q = q.ForUpdate()
+	}
+
+	exists, err := q.Exist(ctx)
+	if err != nil {
+		return fmt.Errorf("lock group row: %w", mapError(err))
+	}
+	if !exists {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
 // DeleteGroup removes a group by ID.
 // It cascades to delete group memberships and any role bindings bound to the group
 // principal, preventing orphan role bindings.

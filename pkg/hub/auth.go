@@ -200,6 +200,10 @@ type AuthConfig struct {
 	// ResolvedBranding returns the current Hub branding snapshot for
 	// unauthenticated plain-text port proxy errors. Nil falls back to defaults.
 	ResolvedBranding func() *config.ResolvedBranding
+	// SCIMAuth configures UnifiedAuthMiddleware Step 0 for /scim/v2/*
+	// routes (GoogleCloudPlatform/scion#6159). Nil causes /scim/v2/* requests
+	// to fail closed with RFC 7644 404 without falling through to other arms.
+	SCIMAuth *SCIMAuthConfig
 }
 
 // tokenType represents the type of authentication token.
@@ -365,7 +369,17 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 				return
 			}
 
-			// Step 0: Workload-bound issuer delegation (test identities,
+			// Step 0: SCIM 2.0 provisioning surface (/scim/v2 and /scim/v2/*).
+			// Runs BEFORE workload delegation and every other authentication arm
+			// so no non-SCIM credential or delegation header (including
+			// X-Scion-Issuer-Delegation) can bypass SCIM feature gating, auth,
+			// or RFC 7644 error formatting, and never falls through.
+			if isSCIMPath(r.URL.Path) {
+				serveSCIMAuth(w, r, next, cfg, log)
+				return
+			}
+
+			// Step 0.5: Workload-bound issuer delegation (test identities,
 			// ptone/scion#4240). A request that names a delegation, or whose
 			// bearer carries the hub's issuer audience, is handled only by
 			// this arm and never falls through: it runs before every other
@@ -1345,6 +1359,7 @@ type proxyUserCacheEntry struct {
 // request; only the store round-trip is cached.
 type ProxyUserCache struct {
 	mu    sync.RWMutex
+	epoch uint64
 	cache map[string]*proxyUserCacheEntry
 }
 
@@ -1355,46 +1370,124 @@ func NewProxyUserCache() *ProxyUserCache {
 	}
 }
 
+func normalizeProxyUserCacheKey(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}
+
+// Epoch returns the current monotonic invalidation epoch.
+func (c *ProxyUserCache) Epoch() uint64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.epoch
+}
+
 // Get returns a cached user identity if present and not expired.
 func (c *ProxyUserCache) Get(email string) (UserIdentity, bool) {
+	identity, _, ok := c.GetWithEpoch(email)
+	return identity, ok
+}
+
+// GetWithEpoch returns a cached user identity if present and not expired,
+// along with the cache's current invalidation epoch observed under the lock.
+// Callers that fall back to loading from the store on a miss should pass the
+// returned epoch to SetIfEpoch so a concurrent InvalidateEmail or Clear
+// prevents a stale read from repopulating the cache.
+func (c *ProxyUserCache) GetWithEpoch(email string) (UserIdentity, uint64, bool) {
+	key := normalizeProxyUserCacheKey(email)
+	if key == "" {
+		return nil, c.Epoch(), false
+	}
 	c.mu.RLock()
-	entry, ok := c.cache[email]
+	epoch := c.epoch
+	entry, ok := c.cache[key]
 	if !ok {
 		c.mu.RUnlock()
-		return nil, false
+		return nil, epoch, false
 	}
 	if time.Now().After(entry.expiresAt) {
 		c.mu.RUnlock()
 		c.mu.Lock()
-		if entry, ok = c.cache[email]; ok && time.Now().After(entry.expiresAt) {
-			delete(c.cache, email)
+		epoch = c.epoch
+		if entry, ok = c.cache[key]; ok && time.Now().After(entry.expiresAt) {
+			delete(c.cache, key)
 		}
 		c.mu.Unlock()
-		return nil, false
+		return nil, epoch, false
 	}
-	defer c.mu.RUnlock()
-	return entry.identity, true
+	identity := entry.identity
+	c.mu.RUnlock()
+	return identity, epoch, true
 }
 
-// Set stores a user identity in the cache.
+// Set stores a user identity in the cache under its normalized email key.
 func (c *ProxyUserCache) Set(email string, identity UserIdentity) {
+	key := normalizeProxyUserCacheKey(email)
+	if key == "" {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.cache[email] = &proxyUserCacheEntry{
+	c.cache[key] = &proxyUserCacheEntry{
 		identity:  identity,
 		expiresAt: time.Now().Add(proxyUserCacheTTL),
 	}
 }
 
+// SetIfEpoch stores a user identity in the cache only if no invalidation
+// (InvalidateEmail or Clear) has occurred since expectedEpoch was read.
+// Returns true if the entry was stored.
+func (c *ProxyUserCache) SetIfEpoch(email string, identity UserIdentity, expectedEpoch uint64) bool {
+	key := normalizeProxyUserCacheKey(email)
+	if key == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.epoch != expectedEpoch {
+		return false
+	}
+	c.cache[key] = &proxyUserCacheEntry{
+		identity:  identity,
+		expiresAt: time.Now().Add(proxyUserCacheTTL),
+	}
+	return true
+}
+
+// InvalidateEmail evicts the cached entry for email (case-insensitively) and
+// advances the invalidation epoch so concurrent in-flight lookups do not
+// repopulate a stale identity.
+func (c *ProxyUserCache) InvalidateEmail(email string) {
+	key := normalizeProxyUserCacheKey(email)
+	if key == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.epoch++
+	delete(c.cache, key)
+}
+
+// Clear drops all cached proxy user resolutions and advances the invalidation
+// epoch so concurrent in-flight lookups do not repopulate stale identities.
+func (c *ProxyUserCache) Clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.epoch++
+	clear(c.cache)
+}
+
 // MakeProxyUserProvisioner creates the ProxyUserProvisioner function that
-// wraps provisionUser with a short-TTL cache. It converts the stored user
-// to the canonical UserIdentity (real UUID/role from the store).
+// wraps provisionUser with the server's short-TTL ProxyUserCache. It converts
+// the stored user to the canonical UserIdentity (real UUID/role from the store).
 func MakeProxyUserProvisioner(server *Server) func(ctx context.Context, info *ProxyUserInfo) (UserIdentity, error) {
-	cache := NewProxyUserCache()
+	cache := server.ensureProxyUserCache()
 
 	return func(ctx context.Context, info *ProxyUserInfo) (UserIdentity, error) {
-		// Check cache first (keyed by verified email)
-		if identity, ok := cache.Get(info.Email); ok {
+		// Check cache first (keyed by normalized verified email) and capture
+		// the invalidation epoch before querying the store so a concurrent
+		// InvalidateEmail or Clear prevents caching a stale identity.
+		identity, epoch, ok := cache.GetWithEpoch(info.Email)
+		if ok {
 			return identity, nil
 		}
 
@@ -1408,7 +1501,7 @@ func MakeProxyUserProvisioner(server *Server) func(ctx context.Context, info *Pr
 		}
 
 		// Build canonical identity from stored user
-		identity := NewAuthenticatedUser(
+		identity = NewAuthenticatedUser(
 			user.ID,
 			user.Email,
 			user.DisplayName,
@@ -1416,7 +1509,7 @@ func MakeProxyUserProvisioner(server *Server) func(ctx context.Context, info *Pr
 			string(ClientTypeWeb),
 		)
 
-		cache.Set(info.Email, identity)
+		cache.SetIfEpoch(info.Email, identity, epoch)
 		return identity, nil
 	}
 }

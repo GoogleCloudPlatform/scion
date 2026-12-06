@@ -23,6 +23,8 @@ area        internal/authzkernel
 area        maintenance
 # OIDC signing keys and discovery, moved out of package hub.
 area        oidckeys
+# SCIM 2.0 provisioning server endpoints (Discovery, Users, Groups).
+area        scimserver
 # Web chat store and channel bus, moved out of package hub.
 area        webchat
 # Test doubles and helpers for authz.Decider consumers; not importable by

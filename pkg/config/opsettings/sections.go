@@ -212,7 +212,6 @@ const SCIMSectionName = "scim"
 // Compiled defaults and bounds for SCIMSettings.
 const (
 	SCIMDefaultEnabled = false
-	SCIMDefaultRole    = "member"
 
 	SCIMDefaultMaxTokens = 10
 	SCIMMinMaxTokens     = 1
@@ -226,17 +225,16 @@ const (
 	SCIMMinRateLimitPerMinute     = 1
 	SCIMMaxRateLimitPerMinute     = 10000
 
-	SCIMDefaultDeleteMode    = "safe_delete"
+	SCIMDefaultDeleteMode    = "deactivate"
 	SCIMDeleteModeSafeDelete = "safe_delete"
 	SCIMDeleteModeDeactivate = "deactivate"
 )
 
 // SCIMSettings holds the Layer-1 SCIM 2.0 provisioning configuration.
 // Bearer tokens are never stored here — they live in the scim_tokens table as
-// SHA-256 hashes.
+// SHA-256 hashes. Provisioned users inherit the hub's default_user_role policy.
 type SCIMSettings struct {
 	Enabled            *bool  `json:"enabled,omitempty"`
-	DefaultRole        string `json:"default_role,omitempty"`
 	MaxTokens          *int   `json:"max_tokens,omitempty"`
 	TokenMaxExpiryDays *int   `json:"token_max_expiry_days,omitempty"`
 	RateLimitPerMinute *int   `json:"rate_limit_per_minute,omitempty"`
@@ -247,7 +245,6 @@ type SCIMSettings struct {
 // with all compiled defaults populated.
 type SCIMConfig struct {
 	Enabled            bool   `json:"enabled"`
-	DefaultRole        string `json:"default_role"`
 	MaxTokens          int    `json:"max_tokens"`
 	TokenMaxExpiryDays int    `json:"token_max_expiry_days"`
 	RateLimitPerMinute int    `json:"rate_limit_per_minute"`
@@ -258,7 +255,6 @@ type SCIMConfig struct {
 func DefaultSCIMConfig() SCIMConfig {
 	return SCIMConfig{
 		Enabled:            SCIMDefaultEnabled,
-		DefaultRole:        SCIMDefaultRole,
 		MaxTokens:          SCIMDefaultMaxTokens,
 		TokenMaxExpiryDays: SCIMDefaultTokenMaxExpiryDays,
 		RateLimitPerMinute: SCIMDefaultRateLimitPerMinute,
@@ -268,17 +264,13 @@ func DefaultSCIMConfig() SCIMConfig {
 
 // Effective returns s resolved against the compiled defaults. It fails safe:
 // whatever s holds (a settings.yaml bootstrap value is never validated), the
-// result is a configuration a validated document could hold. A default_role
-// or delete_mode that does not normalize to an allowed value (admin
-// included) resolves to the default, and each number is clamped to its
-// bounds.
+// result is a configuration a validated document could hold. A delete_mode
+// that does not normalize to an allowed value resolves to the default, and
+// each number is clamped to its bounds.
 func (s SCIMSettings) Effective() SCIMConfig {
 	c := DefaultSCIMConfig()
 	if s.Enabled != nil {
 		c.Enabled = *s.Enabled
-	}
-	if role, err := NormalizeSCIMDefaultRole(s.DefaultRole); err == nil && role != "" {
-		c.DefaultRole = role
 	}
 	if s.MaxTokens != nil {
 		c.MaxTokens = min(max(*s.MaxTokens, SCIMMinMaxTokens), SCIMMaxMaxTokens)
@@ -305,7 +297,6 @@ func (s SCIMSettings) WithDefaults() SCIMSettings {
 	rateLimit := eff.RateLimitPerMinute
 	return SCIMSettings{
 		Enabled:            &enabled,
-		DefaultRole:        eff.DefaultRole,
 		MaxTokens:          &maxTokens,
 		TokenMaxExpiryDays: &tokenMaxExpiryDays,
 		RateLimitPerMinute: &rateLimit,

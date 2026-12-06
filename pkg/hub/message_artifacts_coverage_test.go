@@ -421,7 +421,7 @@ func TestArtifactRefResolverReachableOnlyFromRequestContexts(t *testing.T) {
 		}
 	}
 
-	authFiles := map[string]bool{"auth.go": true, "auth_external_bearer.go": true, "brokerauth.go": true}
+	authFiles := map[string]bool{"auth.go": true, "auth_external_bearer.go": true, "brokerauth.go": true, "scim_auth.go": true}
 	if len(got["contextWithCredentialContext"]) == 0 {
 		t.Fatal("found no contextWithCredentialContext call sites: scanner broken")
 	}
@@ -462,7 +462,7 @@ func forEachHubAndPrincipalFile(t *testing.T, fn func(name string, fset *token.F
 func TestCredentialSubjectKeyOnlyInIdentityAndAuthFiles(t *testing.T) {
 	allowed := map[string]bool{
 		"internal/principal/identity.go": true, "zz_alias_principal.go": true,
-		"auth.go": true, "auth_external_bearer.go": true, "brokerauth.go": true,
+		"auth.go": true, "auth_external_bearer.go": true, "brokerauth.go": true, "scim_auth.go": true,
 	}
 	names := map[string]string{
 		"credentialSubjectContextKey":  "credentialSubjectContextKey",
