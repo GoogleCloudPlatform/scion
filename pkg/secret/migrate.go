@@ -72,21 +72,20 @@ type MigrationReport struct {
 func (r MigrationReport) incomplete() int { return r.DecodeFailed + r.Unverified + r.Failed }
 
 // MigrateLocalToGCP moves secrets whose value is stored in the Hub database
-// into Secret Manager. Each row's ID, version, reference, and secret type are
-// recorded when listed. Each row without a Secret Manager reference is read in
-// its stored at-rest form, decoded through the local backend's decode path
-// (DecodeStoredValue) with cipher c, and written with
-// GCPBackend.SetVerifiedIfMatches, which replaces the row's local payload
-// with the reference (keeping the local backup for internal secrets) only
-// after reading the value back from Secret Manager, matching it, and
-// verifying via compare-and-set that the row's ID, version, reference, and
-// secret type have not changed since it was listed.
+// into Secret Manager. Listing runs unlocked to discover candidate rows; for
+// each row (when dryRun is false), MigrateLocalToGCP acquires the per-secret
+// mutation lock shared with GCPBackend.Set and GCPBackend.Delete (an in-process
+// striped semaphore plus a PostgreSQL per-object advisory lock on
+// store.LockSecretMutation), re-reads the row inside the lock, and performs
+// the decode or envelope check, Secret Manager write, read-back verification,
+// and 4-field database compare-and-set (ID, reference, version, and secret
+// type) before releasing the lock.
 //
-// Run MigrateLocalToGCP while the Hub is quiet: because GCP Secret Manager has
-// no conditional add-version and /versions/latest always resolves to the most
-// recently created version, a live rotation between the read and the external
-// write can leave a stale value as the latest Secret Manager version even
-// though the database row is never overwritten. When the conditional switch
+// Because live GCPBackend.Set and GCPBackend.Delete calls serialize on the
+// same per-secret lock, migration can run safely while the Hub is serving
+// traffic once all Hub replicas are running this release. The 4-field database
+// compare-and-set is retained as defense-in-depth (for example during a rolling
+// upgrade or a database connection drop mid-RPC): when the conditional switch
 // misses, the row is counted as unverified, the run returns
 // ErrMigrationIncomplete, and the log instructs the operator to re-set the
 // secret.
@@ -145,11 +144,9 @@ func MigrateLocalToGCP(ctx context.Context, st store.SecretStore, c *ValueCipher
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
-		if s.SecretRef != "" {
-			checkRefRow(ctx, st, c, gcp, s, dryRun, logger, &report)
-			continue
+		if err := processMigrationRow(ctx, st, c, gcp, s, dryRun, logger, &report); err != nil {
+			return report, err
 		}
-		migrateRow(ctx, st, c, gcp, s, dryRun, logger, &report)
 	}
 
 	outcome := "complete"
@@ -169,76 +166,87 @@ func MigrateLocalToGCP(ctx context.Context, st store.SecretStore, c *ValueCipher
 	return report, nil
 }
 
-// migrateRow migrates one row that has no Secret Manager reference and
-// records the outcome in report.
-func migrateRow(ctx context.Context, st store.SecretStore, c *ValueCipher, gcp *GCPBackend, s store.Secret, dryRun bool, logger io.Writer, report *MigrationReport) {
+// processMigrationRow handles one listed secret row. When dryRun is false, it
+// acquires the per-secret mutation lock before re-reading the DB row so live
+// GCPBackend.Set and GCPBackend.Delete calls cannot interleave with the read,
+// Secret Manager write/verify, or DB CAS. Returns a non-nil error only when
+// ctx itself is cancelled/expired while waiting for the lock.
+func processMigrationRow(ctx context.Context, st store.SecretStore, c *ValueCipher, gcp *GCPBackend, s store.Secret, dryRun bool, logger io.Writer, report *MigrationReport) error {
+	if !dryRun {
+		release, err := gcp.acquireSecretLock(ctx, s.Key, s.Scope, s.ScopeID)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if errors.Is(err, ErrSecretLockBusy) {
+				logf(logger, "  ERROR  %s (scope: %s/%s) - secret is busy with another write; retry\n", s.Key, s.Scope, s.ScopeID)
+			} else {
+				logf(logger, "  ERROR  %s (scope: %s/%s) - acquiring the per-secret lock failed\n", s.Key, s.Scope, s.ScopeID)
+			}
+			report.Failed++
+			return nil
+		}
+		defer release()
+	}
+
 	cur, err := st.GetSecret(ctx, s.Key, s.Scope, s.ScopeID)
 	if errors.Is(err, store.ErrNotFound) {
 		logf(logger, "  GONE  %s (scope: %s/%s) - deleted since it was listed\n", s.Key, s.Scope, s.ScopeID)
 		report.Gone++
-		return
+		return nil
 	}
 	if err != nil {
 		logf(logger, "  ERROR  %s (scope: %s/%s) - reading the stored value failed\n", s.Key, s.Scope, s.ScopeID)
 		report.Failed++
-		return
-	}
-	if cur.ID != s.ID || cur.Version != s.Version || cur.SecretRef != s.SecretRef || cur.SecretType != s.SecretType {
-		logf(logger, "  UNVERIFIED  %s (scope: %s/%s) - changed since it was listed; the row is left as it was\n", s.Key, s.Scope, s.ScopeID)
-		report.Unverified++
-		return
+		return nil
 	}
 
-	value, err := DecodeStoredValue(c, cur.EncryptedValue, s.SecretRef)
+	if cur.SecretRef != "" {
+		checkRefRowLocked(ctx, c, gcp, *cur, dryRun, logger, report)
+		return nil
+	}
+	migrateRowLocked(ctx, c, gcp, *cur, dryRun, logger, report)
+	return nil
+}
+
+// migrateRowLocked migrates one freshly re-read row that has no Secret Manager
+// reference and records the outcome in report. Callers hold the per-secret
+// lock whenever dryRun is false.
+func migrateRowLocked(ctx context.Context, c *ValueCipher, gcp *GCPBackend, cur store.Secret, dryRun bool, logger io.Writer, report *MigrationReport) {
+	value, err := DecodeStoredValue(c, cur.EncryptedValue, cur.SecretRef)
 	if err != nil {
 		// Row ID only: the decode error, key and scope stay out of the log.
-		logf(logger, "  SKIP-DECODE  row %s - the stored value did not decode\n", s.ID)
+		logf(logger, "  SKIP-DECODE  row %s - the stored value did not decode\n", cur.ID)
 		report.DecodeFailed++
-		report.DecodeFailedIDs = append(report.DecodeFailedIDs, s.ID)
+		report.DecodeFailedIDs = append(report.DecodeFailedIDs, cur.ID)
 		return
 	}
 
 	if dryRun {
-		logf(logger, "  WOULD MIGRATE  %s (scope: %s/%s, type: %s)\n", s.Key, s.Scope, s.ScopeID, s.SecretType)
+		logf(logger, "  WOULD MIGRATE  %s (scope: %s/%s, type: %s)\n", cur.Key, cur.Scope, cur.ScopeID, cur.SecretType)
 		report.Migrated++
 		return
 	}
 
-	if writeVerified(ctx, gcp, s, value, "the row is left as it was", logger, report) {
-		logf(logger, "  MIGRATED  %s (scope: %s/%s, type: %s) - verified\n", s.Key, s.Scope, s.ScopeID, s.SecretType)
+	if writeVerifiedLocked(ctx, gcp, cur, value, "the row is left as it was", logger, report) {
+		logf(logger, "  MIGRATED  %s (scope: %s/%s, type: %s) - verified\n", cur.Key, cur.Scope, cur.ScopeID, cur.SecretType)
 		report.Migrated++
 	}
 }
 
-// checkRefRow checks one row that already references Secret Manager and
-// repairs it when its Secret Manager value is a local at-rest envelope.
-func checkRefRow(ctx context.Context, st store.SecretStore, c *ValueCipher, gcp *GCPBackend, s store.Secret, dryRun bool, logger io.Writer, report *MigrationReport) {
-	cur, err := st.GetSecret(ctx, s.Key, s.Scope, s.ScopeID)
-	if errors.Is(err, store.ErrNotFound) {
-		logf(logger, "  GONE  %s (scope: %s/%s) - deleted since it was listed\n", s.Key, s.Scope, s.ScopeID)
-		report.Gone++
-		return
-	}
-	if err != nil {
-		logf(logger, "  ERROR  %s (scope: %s/%s) - reading the stored row failed\n", s.Key, s.Scope, s.ScopeID)
-		report.Failed++
-		return
-	}
-	if cur.ID != s.ID || cur.Version != s.Version || cur.SecretRef != s.SecretRef || cur.SecretType != s.SecretType {
-		logf(logger, "  UNVERIFIED  %s (scope: %s/%s) - changed since it was listed; the row is left as it was\n", s.Key, s.Scope, s.ScopeID)
-		report.Unverified++
-		return
-	}
-
-	smPath, ok := extractGCPSMPath(s.SecretRef)
+// checkRefRowLocked checks one freshly re-read row that already references
+// Secret Manager and repairs it when its Secret Manager value is a local
+// at-rest envelope. Callers hold the per-secret lock whenever dryRun is false.
+func checkRefRowLocked(ctx context.Context, c *ValueCipher, gcp *GCPBackend, cur store.Secret, dryRun bool, logger io.Writer, report *MigrationReport) {
+	smPath, ok := extractGCPSMPath(cur.SecretRef)
 	if !ok {
-		logf(logger, "  UNVERIFIED  %s (scope: %s/%s) - the reference is not a Secret Manager reference\n", s.Key, s.Scope, s.ScopeID)
+		logf(logger, "  UNVERIFIED  %s (scope: %s/%s) - the reference is not a Secret Manager reference\n", cur.Key, cur.Scope, cur.ScopeID)
 		report.Unverified++
 		return
 	}
 	current, err := gcp.accessLatestVersionByPath(ctx, smPath)
 	if err != nil {
-		logf(logger, "  UNVERIFIED  %s (scope: %s/%s) - reading the Secret Manager value failed (%s)\n", s.Key, s.Scope, s.ScopeID, status.Code(err))
+		logf(logger, "  UNVERIFIED  %s (scope: %s/%s) - reading the Secret Manager value failed (%s)\n", cur.Key, cur.Scope, cur.ScopeID, status.Code(err))
 		report.Unverified++
 		return
 	}
@@ -253,23 +261,23 @@ func checkRefRow(ctx context.Context, st store.SecretStore, c *ValueCipher, gcp 
 	// local key be dropped.
 	decoded, auth, err := c.DecryptAuthenticated(current)
 	if err != nil && parsesAsEnvelope(current) {
-		logf(logger, "  UNVERIFIED  %s (scope: %s/%s) - the Secret Manager value looks like a local envelope but does not open under the local key\n", s.Key, s.Scope, s.ScopeID)
+		logf(logger, "  UNVERIFIED  %s (scope: %s/%s) - the Secret Manager value looks like a local envelope but does not open under the local key\n", cur.Key, cur.Scope, cur.ScopeID)
 		report.Unverified++
 		return
 	}
 	if err != nil || auth.Format == secretenvelope.FormatPlaintext {
-		logf(logger, "  VERIFIED  %s (scope: %s/%s) - the Secret Manager value is readable\n", s.Key, s.Scope, s.ScopeID)
+		logf(logger, "  VERIFIED  %s (scope: %s/%s) - the Secret Manager value is readable\n", cur.Key, cur.Scope, cur.ScopeID)
 		report.Verified++
 		return
 	}
 
 	if dryRun {
-		logf(logger, "  WOULD REPAIR  %s (scope: %s/%s) - the Secret Manager value is a local at-rest envelope\n", s.Key, s.Scope, s.ScopeID)
+		logf(logger, "  WOULD REPAIR  %s (scope: %s/%s) - the Secret Manager value is a local at-rest envelope\n", cur.Key, cur.Scope, cur.ScopeID)
 		report.Repaired++
 		return
 	}
-	if writeVerified(ctx, gcp, s, decoded, "the database row is left as it was", logger, report) {
-		logf(logger, "  REPAIRED  %s (scope: %s/%s, type: %s) - the decoded value replaced a local at-rest envelope; verified\n", s.Key, s.Scope, s.ScopeID, s.SecretType)
+	if writeVerifiedLocked(ctx, gcp, cur, decoded, "the database row is left as it was", logger, report) {
+		logf(logger, "  REPAIRED  %s (scope: %s/%s, type: %s) - the decoded value replaced a local at-rest envelope; verified\n", cur.Key, cur.Scope, cur.ScopeID, cur.SecretType)
 		report.Repaired++
 	}
 }
@@ -281,13 +289,14 @@ func parsesAsEnvelope(stored string) bool {
 	return err == nil && env.Format != secretenvelope.FormatPlaintext
 }
 
-// writeVerified writes value for row s with GCPBackend.SetVerifiedIfMatches,
+// writeVerifiedLocked writes value for row s with
+// GCPBackend.setVerifiedIfMatchesLocked (caller holds the per-secret lock),
 // switching the row only if its ID, SecretRef, Version, and SecretType still
-// match the values captured when the row was listed. On failure or a missed
-// CAS it logs the row (never the value, reference, version name, or raw error
-// text), counts it as unverified or failed, and returns false; the database
-// row is left as it was.
-func writeVerified(ctx context.Context, gcp *GCPBackend, s store.Secret, value, unverifiedKept string, logger io.Writer, report *MigrationReport) bool {
+// match the values captured when the row was re-read under the lock. On failure
+// or a missed CAS it logs the row (never the value, reference, version name, or
+// raw error text), counts it as unverified or failed, and returns false; the
+// database row is left as it was.
+func writeVerifiedLocked(ctx context.Context, gcp *GCPBackend, s store.Secret, value, unverifiedKept string, logger io.Writer, report *MigrationReport) bool {
 	input := &SetSecretInput{
 		Name:          s.Key,
 		Value:         value,
@@ -301,7 +310,7 @@ func writeVerified(ctx context.Context, gcp *GCPBackend, s store.Secret, value, 
 		CreatedBy:     s.CreatedBy,
 		UpdatedBy:     s.UpdatedBy,
 	}
-	applied, err := gcp.SetVerifiedIfMatches(ctx, input, store.SecretRefCondition{
+	applied, err := gcp.setVerifiedIfMatchesLocked(ctx, input, store.SecretRefCondition{
 		ID:         s.ID,
 		Ref:        s.SecretRef,
 		Version:    s.Version,

@@ -157,6 +157,7 @@ func TestAdvisoryLockKeys_NonOverlapping(t *testing.T) {
 		LockUsageGroupEpisode,
 		LockJiraASAMutation,
 		LockTrajectoryGeneration,
+		LockSecretMutation,
 		testLockClassID,
 	}
 	for _, k := range classIDs {
@@ -280,6 +281,7 @@ func TestAdvisoryLockKeys_AllUnique(t *testing.T) {
 		{"LockUsageGroupEpisode", LockUsageGroupEpisode},
 		{"LockJiraASAMutation", LockJiraASAMutation},
 		{"LockTrajectoryGeneration", LockTrajectoryGeneration},
+		{"LockSecretMutation", LockSecretMutation},
 		{"LockJiraHealthCheck", LockJiraHealthCheck},
 	}
 
