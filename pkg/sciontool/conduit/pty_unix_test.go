@@ -238,6 +238,76 @@ func TestLocalPTYRequiresPrivilegeDrop(t *testing.T) {
 	}
 }
 
+// TestStartLocalPTY_PrivilegeDropMatrix pins startLocalPTY's privilege-drop
+// decision across the full uid/gid matrix for both enforced and unenforced
+// modes.
+func TestStartLocalPTY_PrivilegeDropMatrix(t *testing.T) {
+	const w = 65534
+	if os.Getuid() == w {
+		t.Skip("test process uid collides with workload uid used here")
+	}
+	runningAsRoot := os.Geteuid() == 0
+
+	tests := []struct {
+		name     string
+		uid, gid int
+		wantDrop bool
+	}{
+		{name: "both positive", uid: w, gid: w, wantDrop: true},
+		{name: "min positive boundary", uid: 1, gid: 1, wantDrop: true},
+		{name: "both zero", uid: 0, gid: 0, wantDrop: false},
+		{name: "uid positive gid zero", uid: w, gid: 0, wantDrop: false},
+		{name: "uid zero gid positive", uid: 0, gid: w, wantDrop: false},
+		{name: "uid negative gid positive", uid: -1, gid: w, wantDrop: false},
+		{name: "uid positive gid negative", uid: w, gid: -1, wantDrop: false},
+		{name: "both negative", uid: -1, gid: -1, wantDrop: false},
+		{name: "uid negative gid zero", uid: -1, gid: 0, wantDrop: false},
+		{name: "uid zero gid negative", uid: 0, gid: -1, wantDrop: false},
+	}
+
+	req := PTYRequest{Cols: 80, Rows: 24, Session: "scion"}
+	for _, tt := range tests {
+		t.Run(tt.name+"/enforced", func(t *testing.T) {
+			p, err := startLocalPTY(PTYUser{UID: tt.uid, GID: tt.gid, RequirePrivilegeDrop: true}, req, "/bin/true")
+			if p != nil {
+				_ = p.Close()
+			}
+			if !tt.wantDrop {
+				if err == nil || !strings.Contains(err.Error(), "privilege drop required") {
+					t.Fatalf("startLocalPTY(%d, %d, enforced) err = %v, want privilege drop required", tt.uid, tt.gid, err)
+				}
+				return
+			}
+			if err != nil && strings.Contains(err.Error(), "privilege drop required") {
+				t.Fatalf("startLocalPTY(%d, %d, enforced) unexpectedly refused privilege drop: %v", tt.uid, tt.gid, err)
+			}
+			if !runningAsRoot && (err == nil || !strings.Contains(err.Error(), "chown")) {
+				t.Fatalf("startLocalPTY(%d, %d, enforced) as non-root err = %v, want chown error", tt.uid, tt.gid, err)
+			}
+		})
+
+		t.Run(tt.name+"/unenforced", func(t *testing.T) {
+			p, err := startLocalPTY(PTYUser{UID: tt.uid, GID: tt.gid, RequirePrivilegeDrop: false}, req, "/bin/true")
+			if p != nil {
+				defer func() { _ = p.Close() }()
+			}
+			if !tt.wantDrop {
+				if err != nil {
+					t.Fatalf("startLocalPTY(%d, %d, unenforced) unexpected err = %v", tt.uid, tt.gid, err)
+				}
+				return
+			}
+			if !runningAsRoot {
+				if err == nil || !strings.Contains(err.Error(), "chown") {
+					t.Fatalf("startLocalPTY(%d, %d, unenforced) as non-root err = %v, want chown error", tt.uid, tt.gid, err)
+				}
+			} else if err != nil {
+				t.Fatalf("startLocalPTY(%d, %d, unenforced) as root unexpected err = %v", tt.uid, tt.gid, err)
+			}
+		})
+	}
+}
+
 // TestAgentPTYLocalClientSessionEnd: a real client is reaped and its pty
 // closed when the session ends under its stream.
 func TestAgentPTYLocalClientSessionEnd(t *testing.T) {

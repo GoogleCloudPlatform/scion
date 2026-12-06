@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/initenv"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/procreap"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/suppgroups"
 	"github.com/GoogleCloudPlatform/scion/pkg/stagedsecrets"
 )
 
@@ -159,7 +160,7 @@ func configureGitSSHWithPolicy(agentHome string, uid, gid int, requirePrivilegeD
 
 	var configureCmd func(cmd *exec.Cmd)
 	switch {
-	case uid > 0 && gid > 0:
+	case suppgroups.ShouldDropPrivileges(uid, gid):
 		configureCmd = func(cmd *exec.Cmd) { configureGitCommandWithPolicy(cmd, uid, gid, agentHome, policy) }
 	case requirePrivilegeDrop:
 		return errGitSSHPrivilegeDropRequired

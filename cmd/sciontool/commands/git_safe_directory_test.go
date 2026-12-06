@@ -276,6 +276,75 @@ func TestConfigureGitSafeDirectories_PrivilegeDropRequired(t *testing.T) {
 	}
 }
 
+func TestConfigureGitSafeDirectories_PrivilegeDropMatrix(t *testing.T) {
+	const w = 4242
+	if os.Getuid() == w {
+		t.Skip("test process uid collides with workload uid used here")
+	}
+	origGetuid := configureGitCommandGetuid
+	configureGitCommandGetuid = func() int { return 0 }
+	t.Cleanup(func() { configureGitCommandGetuid = origGetuid })
+
+	t.Setenv("SCION_WORKSPACE_PATH", "/workspace")
+
+	tests := []struct {
+		name     string
+		uid, gid int
+		wantDrop bool
+	}{
+		{name: "both positive", uid: w, gid: w, wantDrop: true},
+		{name: "min positive boundary", uid: 1, gid: 1, wantDrop: true},
+		{name: "both zero", uid: 0, gid: 0, wantDrop: false},
+		{name: "uid positive gid zero", uid: w, gid: 0, wantDrop: false},
+		{name: "uid zero gid positive", uid: 0, gid: w, wantDrop: false},
+		{name: "uid negative gid positive", uid: -1, gid: w, wantDrop: false},
+		{name: "uid positive gid negative", uid: w, gid: -1, wantDrop: false},
+		{name: "both negative", uid: -1, gid: -1, wantDrop: false},
+		{name: "uid negative gid zero", uid: -1, gid: 0, wantDrop: false},
+		{name: "uid zero gid negative", uid: 0, gid: -1, wantDrop: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name+"/enforced", func(t *testing.T) {
+			home := t.TempDir()
+			err := configureGitSafeDirectoriesWithPolicy(home, tt.uid, tt.gid, true, initenv.Policy{})
+			if !tt.wantDrop {
+				if err != errSafeDirectoryPrivilegeDropRequired {
+					t.Fatalf("err = %v, want errSafeDirectoryPrivilegeDropRequired", err)
+				}
+				if _, statErr := os.Stat(filepath.Join(home, ".gitconfig")); !os.IsNotExist(statErr) {
+					t.Errorf(".gitconfig should not exist when refused, statErr = %v", statErr)
+				}
+				return
+			}
+			if err == errSafeDirectoryPrivilegeDropRequired {
+				t.Fatalf("unexpected errSafeDirectoryPrivilegeDropRequired for usable pair (%d, %d)", tt.uid, tt.gid)
+			}
+			// Dropped child cannot start (non-root) or cannot write into 0700 TempDir (root).
+			if err == nil {
+				t.Fatalf("expected dropped git command to fail on 0700 TempDir for (%d, %d)", tt.uid, tt.gid)
+			}
+		})
+
+		t.Run(tt.name+"/unenforced", func(t *testing.T) {
+			home := t.TempDir()
+			err := configureGitSafeDirectoriesWithPolicy(home, tt.uid, tt.gid, false, initenv.Policy{})
+			if !tt.wantDrop {
+				if err != nil {
+					t.Fatalf("unexpected err = %v for unenforced non-drop (%d, %d)", err, tt.uid, tt.gid)
+				}
+				if _, statErr := os.Stat(filepath.Join(home, ".gitconfig")); statErr != nil {
+					t.Errorf("expected .gitconfig to be created for unenforced non-drop (%d, %d), statErr = %v", tt.uid, tt.gid, statErr)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected dropped git command to fail on 0700 TempDir for (%d, %d)", tt.uid, tt.gid)
+			}
+		})
+	}
+}
+
 func TestConfigureGitSafeDirectories_RefusesNonRegularFile(t *testing.T) {
 	home := t.TempDir()
 	if err := os.Mkdir(filepath.Join(home, ".gitconfig"), 0o755); err != nil {
