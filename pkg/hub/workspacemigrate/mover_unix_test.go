@@ -739,9 +739,11 @@ func TestOSMover_LocalHardKillOrphanCopyTempFiles_RecoveryAndRollback(t *testing
 		t.Helper()
 		paths := makeLocalPaths(t)
 		files := map[string]string{
-			"app.go":                       "package app\n",
-			".scion/settings.yaml":         "schema_version: '1'\n",
-			".scion/agents/ag-1/token.txt": "tok-1",
+			"app.go":                          "package app\n",
+			"user-note.scion-copy.tmp":        "keep-top-level-user-file\n",
+			"docs/nested-note.scion-copy.tmp": "keep-nested-user-file\n",
+			".scion/settings.yaml":            "schema_version: '1'\n",
+			".scion/agents/ag-1/token.txt":    "tok-1",
 		}
 		for rel, content := range files {
 			full := filepath.Join(paths.Source, rel)
@@ -798,6 +800,16 @@ func TestOSMover_LocalHardKillOrphanCopyTempFiles_RecoveryAndRollback(t *testing
 		if data, err := os.ReadFile(filepath.Join(paths.Source, ".scion", "agents", "ag-1", "token.txt")); err != nil || string(data) != "tok-1" {
 			t.Fatalf("ag-1/token.txt = (%q, %v)", string(data), err)
 		}
+		// User files in paths.Dest whose names end in .scion-copy.tmp must survive byte-identical.
+		for rel, want := range map[string]string{
+			"user-note.scion-copy.tmp":        "keep-top-level-user-file\n",
+			"docs/nested-note.scion-copy.tmp": "keep-nested-user-file\n",
+		} {
+			data, err := os.ReadFile(filepath.Join(paths.Dest, rel))
+			if err != nil || string(data) != want {
+				t.Fatalf("dest/%s = (%q, %v), want %q", rel, string(data), err, want)
+			}
+		}
 	})
 
 	t.Run("rollback succeeds with exact pre-migration tree and zero stray files", func(t *testing.T) {
@@ -837,6 +849,9 @@ func TestOSMover_LocalRollback_FailsClosedOnLstatAgentsError(t *testing.T) {
 	err := (OSMover{}).Rollback(ctx, paths)
 	if err == nil {
 		t.Fatalf("expected Rollback to fail closed when Lstat(source/.scion/agents) returns EACCES")
+	}
+	if !strings.Contains(err.Error(), "lstat") || !strings.Contains(err.Error(), "agents") {
+		t.Fatalf("Rollback error = %q, want explicit lstat of source/.scion/agents guard error", err.Error())
 	}
 
 	// Restore permissions and confirm source/.scion/agents/ag-1/tok was NOT deleted.
