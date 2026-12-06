@@ -217,25 +217,25 @@ var defaultSeedOperations = []store.MaintenanceOperation{
 	{
 		Key:         ChatRetentionPreviewKey,
 		Title:       "Chat Retention Preview",
-		Description: `When to run: run from Admin > Server Config (Chat retention) or via API before enabling chat retention or tightening the retention window (works whether or not retention is enabled; requires hub.chat_retention). What it changes: deletes nothing; records a dry-run preview summary row in chat_retention_runs with per-project message counts only (never message IDs or content). Optional API parameter messages_retention_days ("7" to "36500") previews an alternate window. Dry run: this operation is itself a dry run. Re-run safety: safe to re-run.`,
+		Description: `When to run: run from Admin > Operations Settings > Lifecycle & Retention (Chat retention) or via API before enabling chat retention or tightening the retention window (works whether or not retention is enabled; requires hub.chat_retention). What it changes: deletes nothing; records a dry-run preview summary row in chat_retention_runs with per-project message counts only (never message IDs or content). Optional API parameter messages_retention_days ("7" to "36500") previews an alternate window. Dry run: this operation is itself a dry run. Re-run safety: safe to re-run.`,
 		Category:    store.MaintenanceCategoryOperation,
 	},
 	{
 		Key:         ChatRetentionRunKey,
 		Title:       "Chat Retention Run",
-		Description: `When to run: run from Admin > Server Config (Chat retention) or via API after previewing with chat-retention-preview and taking a database backup, to drain a large retention backlog faster than the background sweep ticks (refused while disabled; requires hub.chat_retention). What it changes: permanently deletes messages from conversations/topics deleted past deleted_conversation_grace_days and messages older than the saved retention window, along with dependent rows and unreferenced attachment bytes, and records a chat_retention_runs row. Runs without per-tick time budgets (chunk pauses stay; 24h cap) after waiting for any active tick. Dry run: no dry-run flag; use chat-retention-preview first. Re-run safety: safe to re-run (idempotent).`,
+		Description: `When to run: run from Admin > Operations Settings > Lifecycle & Retention (Chat retention) or via API after previewing with chat-retention-preview and taking a database backup, to drain a large retention backlog faster than the background sweep ticks (refused while disabled; requires hub.chat_retention). What it changes: permanently deletes messages from conversations/topics deleted past deleted_conversation_grace_days and messages older than the saved retention window, along with dependent rows and unreferenced attachment bytes, and records a chat_retention_runs row. Runs without per-tick time budgets (chunk pauses stay; 24h cap) after waiting for any active tick. Dry run: no dry-run flag; use chat-retention-preview first. Re-run safety: safe to re-run (idempotent).`,
 		Category:    store.MaintenanceCategoryOperation,
 	},
 	{
 		Key:         DecisionRetentionPreviewKey,
 		Title:       "Decision Retention Preview",
-		Description: `When to run: run from Admin > Server Config (Decision retention) or via API before enabling settled-decision retention or changing windows/overrides (works whether or not retention is enabled; requires hub.decision_retention). What it changes: deletes nothing; records a dry-run preview summary row in decision_retention_runs with per-project decision and answer counts only (never IDs or content). Dry run: this operation is itself a dry run. Re-run safety: safe to re-run.`,
+		Description: `When to run: run from Admin > Operations Settings > Lifecycle & Retention (Decision retention) or via API before enabling settled-decision retention or changing windows/overrides (works whether or not retention is enabled; requires hub.decision_retention). What it changes: deletes nothing; records a dry-run preview summary row in decision_retention_runs with per-project decision and answer counts only (never IDs or content). Dry run: this operation is itself a dry run. Re-run safety: safe to re-run.`,
 		Category:    store.MaintenanceCategoryOperation,
 	},
 	{
 		Key:         DecisionRetentionRunKey,
 		Title:       "Decision Retention Run",
-		Description: `When to run: run from Admin > Server Config (Decision retention) or via API after previewing with decision-retention-preview and taking a database backup, to drain a large settled-decision backlog (refused while disabled or with no active window; requires hub.decision_retention). What it changes: permanently deletes whole prompt messages whose decisions are all settled and inactive past their project's effective window, along with their answers, updates the decision facet summary, and records a decision_retention_runs row. Runs without per-tick time budgets (24h cap) after waiting for any active tick. Dry run: no dry-run flag; use decision-retention-preview first. Re-run safety: safe to re-run (idempotent).`,
+		Description: `When to run: run from Admin > Operations Settings > Lifecycle & Retention (Decision retention) or via API after previewing with decision-retention-preview and taking a database backup, to drain a large settled-decision backlog (refused while disabled or with no active window; requires hub.decision_retention). What it changes: permanently deletes whole prompt messages whose decisions are all settled and inactive past their project's effective window, along with their answers, updates the decision facet summary, and records a decision_retention_runs row. Runs without per-tick time budgets (24h cap) after waiting for any active tick. Dry run: no dry-run flag; use decision-retention-preview first. Re-run safety: safe to re-run (idempotent).`,
 		Category:    store.MaintenanceCategoryOperation,
 	},
 	{
