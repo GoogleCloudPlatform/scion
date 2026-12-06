@@ -1246,8 +1246,8 @@ func TestListMaintenanceOperations_Applicability(t *testing.T) {
 			t.Errorf("expected %q applicable=false on default server, got true", key)
 		}
 	}
-	if !got["applied-config-env-cleanup"] {
-		t.Error("expected applied-config-env-cleanup applicable=true")
+	if !got[entadapter.TemplateBlobGCKey] {
+		t.Errorf("expected %s applicable=true", entadapter.TemplateBlobGCKey)
 	}
 
 	// 1. GCP secret backend enables secret-hub-id-migration.
