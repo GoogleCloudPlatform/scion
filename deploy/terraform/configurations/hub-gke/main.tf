@@ -169,6 +169,7 @@ module "hub_lb" {
   project_number               = module.shared_lookup.shared.project_number
   name                         = var.hub_name
   hostname                     = var.hostname
+  public_ingress_hostname      = var.public_ingress_hostname
   port                         = local.hub_port
   create_health_check_firewall = var.create_health_check_firewall
 
@@ -238,9 +239,10 @@ module "hub_gke" {
   region     = var.region
   hub_name   = local.hub_id
 
-  # Front-door contract: these two and nothing else from hub_lb.
-  public_url   = module.hub_lb.public_url
-  iap_audience = module.hub_lb.iap_audience
+  # Front-door contract: public_url, iap_audience, and optional public_ingress_url.
+  public_url         = module.hub_lb.public_url
+  iap_audience       = module.hub_lb.iap_audience
+  public_ingress_url = module.hub_lb.public_ingress_url
 
   image_repository = "${module.shared_lookup.shared.artifact_registry.repo_url}/scion-hub-gke"
   image_digest     = var.hub_image_digest

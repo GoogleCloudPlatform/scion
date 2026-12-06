@@ -2613,7 +2613,7 @@ as R4. Order is the order the guard appends them in, so the refusal message and
 this list read the same way.
 */}}
 {{- define "scion-hub.existingSecretRefusals" -}}
-config.extra, storage.bucket, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.hubClass, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.enabled, conduit.internalTls.port, conduit.internalTls.existingSecret, conduit.internalTls.caSecret, conduit.internalTls.caKey, conduit.internalTls.serverName, conduit.internalTls.allowUnverifiedImage, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
+config.extra, storage.bucket, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.publicIngress.url, hub.publicIngress.disabledCategories, hub.hubClass, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.enabled, conduit.internalTls.port, conduit.internalTls.existingSecret, conduit.internalTls.caSecret, conduit.internalTls.caKey, conduit.internalTls.serverName, conduit.internalTls.allowUnverifiedImage, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
 {{- end }}
 
 {{/*
@@ -2665,6 +2665,9 @@ it; keep that call.
 {{- if .Values.agents.imageRegistry }}{{- $inline = append $inline "agents.imageRegistry" }}{{- end }}
 {{- if .Values.hub.adminEmails }}{{- $inline = append $inline "hub.adminEmails" }}{{- end }}
 {{- if .Values.hub.trustedProxies }}{{- $inline = append $inline "hub.trustedProxies" }}{{- end }}
+{{- $piInline := .Values.hub.publicIngress | default (dict) }}
+{{- if $piInline.url }}{{- $inline = append $inline "hub.publicIngress.url" }}{{- end }}
+{{- if $piInline.disabledCategories }}{{- $inline = append $inline "hub.publicIngress.disabledCategories" }}{{- end }}
 {{- if (dig "hubClass" "" .Values.hub) }}{{- $inline = append $inline "hub.hubClass" }}{{- end }}
 {{- /*
 secrets.backend has a non-empty default, but local is also what renders nothing,
@@ -3369,6 +3372,42 @@ one the same, and an absent key keeps the rendered file free of a no-op line.
 */}}
 {{- with .Values.hub.adminEmails }}
 {{- $hub = set $hub "admin_emails" (toStrings .) }}
+{{- end }}
+{{- /*
+server.hub.public_ingress from hub.publicIngress: non-IAP public ingress origin
+and optional category narrowing. Traffic arrives on the existing single :8080
+listener (no second container or Service port). Omitted when both url and
+disabledCategories are empty so default renders stay byte-identical.
+*/}}
+{{- $piValues := .Values.hub.publicIngress | default (dict) }}
+{{- $piUrl := trim (toString ($piValues.url | default "")) }}
+{{- $piDisabled := $piValues.disabledCategories | default (list) }}
+{{- $piOut := dict }}
+{{- if $piUrl }}
+{{- include "scion-hub.assertNoCredential" (dict "value" $piUrl "source" "hub.publicIngress.url") }}
+{{- if not (regexMatch "^https://[^\\s/?#@]+$" $piUrl) }}
+{{- fail (printf "hub.publicIngress.url is %s; it must be an https:// origin with no path, query, fragment, or userinfo (for example https://public.example.com)." (include "scion-hub.diagValue" $piUrl)) }}
+{{- end }}
+{{- $baseUrlHost := lower (regexReplaceAll "/.*$" (regexReplaceAll "(?i)^https?://" (include "scion-hub.baseUrl" .) "") "") }}
+{{- $piHost := lower (trimPrefix "https://" $piUrl) }}
+{{- if eq $piHost $baseUrlHost }}
+{{- fail (printf "hub.publicIngress.url (%s) must use a distinct host from hub.baseUrl (%s)." (include "scion-hub.diagValue" $piUrl) (include "scion-hub.diagValue" (include "scion-hub.baseUrl" .))) }}
+{{- end }}
+{{- $piOut = set $piOut "url" $piUrl }}
+{{- end }}
+{{- if $piDisabled }}
+{{- $piCats := list }}
+{{- range $cat := $piDisabled }}
+{{- $cs := trim (toString $cat) }}
+{{- if not (has $cs (list "health" "oidc" "webhooks")) }}
+{{- fail (printf "hub.publicIngress.disabledCategories contains unsupported category %s; allowed values are health, oidc, webhooks." (include "scion-hub.diagValue" $cat)) }}
+{{- end }}
+{{- $piCats = append $piCats $cs }}
+{{- end }}
+{{- $piOut = set $piOut "disabled_categories" $piCats }}
+{{- end }}
+{{- if gt (len $piOut) 0 }}
+{{- $hub = set $hub "public_ingress" $piOut }}
 {{- end }}
 
 {{- /*

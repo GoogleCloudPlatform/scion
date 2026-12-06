@@ -671,3 +671,26 @@ run "relay_pdb_with_single_relay_replica_is_rejected" {
 
   expect_failures = [var.enable_relay_pdb]
 }
+
+run "public_ingress_url_reaches_the_chart" {
+  command = plan
+
+  variables {
+    public_ingress_url = "https://public.example.com"
+  }
+
+  assert {
+    condition     = output.chart_values.hub.publicIngress.url == "https://public.example.com"
+    error_message = "public_ingress_url must reach chart_values.hub.publicIngress.url when set."
+  }
+}
+
+run "public_ingress_url_with_path_rejected" {
+  command = plan
+
+  variables {
+    public_ingress_url = "https://public.example.com/hooks"
+  }
+
+  expect_failures = [var.public_ingress_url]
+}

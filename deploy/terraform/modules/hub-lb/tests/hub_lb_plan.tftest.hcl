@@ -113,6 +113,18 @@ run "front_door_plan" {
     condition     = output.dns_record.name == "tfha-gke-h3.example.com" && output.dns_record.type == "A"
     error_message = "dns_record must be an A record for the hostname."
   }
+
+  assert {
+    condition = (
+      length(google_compute_backend_service.public_ingress) == 0 &&
+      length(google_compute_url_map.https.host_rule) == 0 &&
+      length(google_compute_url_map.https.path_matcher) == 0 &&
+      output.public_ingress_url == null &&
+      output.public_ingress_backend_service_name == null &&
+      output.public_ingress_dns_record == null
+    )
+    error_message = "when public_ingress_hostname is unset, no public ingress backend, URL map host rule, or public ingress outputs may be created."
+  }
 }
 
 # iap_audience needs the backend service's generated_id, which is unknown in
@@ -208,4 +220,81 @@ run "empty_network_rejected" {
   }
 
   expect_failures = [var.network]
+}
+
+run "public_ingress_enabled" {
+  command = plan
+
+  variables {
+    public_ingress_hostname = "public.example.com"
+  }
+
+  assert {
+    condition     = length(google_compute_backend_service.public_ingress) == 1
+    error_message = "public_ingress_hostname must create one non-IAP backend service."
+  }
+
+  assert {
+    condition     = google_compute_backend_service.public_ingress[0].iap[0].enabled == false
+    error_message = "public ingress backend service must have IAP explicitly disabled."
+  }
+
+  assert {
+    condition     = google_compute_backend_service.public_ingress[0].load_balancing_scheme == "EXTERNAL_MANAGED"
+    error_message = "public ingress backend service must be EXTERNAL_MANAGED."
+  }
+
+  assert {
+    condition     = google_compute_backend_service.public_ingress[0].timeout_sec == 86400
+    error_message = "public ingress backend service must inherit backend_timeout_sec."
+  }
+
+  assert {
+    condition     = length(google_compute_url_map.https.host_rule) == 1 && tolist(google_compute_url_map.https.host_rule)[0].hosts == toset(["public.example.com"])
+    error_message = "URL map must add a host_rule matching public_ingress_hostname."
+  }
+
+  assert {
+    condition = (
+      length(google_compute_url_map.https.path_matcher) == 1 &&
+      google_compute_url_map.https.path_matcher[0].name == "public-ingress" &&
+      google_compute_url_map.https.path_matcher[0].default_route_action[0].url_rewrite[0].host_rewrite == "public.example.com"
+    )
+    error_message = "URL map path_matcher must pin Host via host_rewrite = var.public_ingress_hostname."
+  }
+
+  assert {
+    condition     = google_compute_managed_ssl_certificate.this.managed[0].domains == tolist(["tfha-gke-h3.example.com", "public.example.com"])
+    error_message = "managed SSL certificate must include both hostname and public_ingress_hostname."
+  }
+
+  assert {
+    condition = (
+      output.public_ingress_url == "https://public.example.com" &&
+      output.public_ingress_backend_service_name == "tfha-gke-h3-hub-public-ingress-backend" &&
+      output.public_ingress_dns_record.name == "public.example.com" &&
+      output.public_ingress_dns_record.type == "A"
+    )
+    error_message = "public ingress outputs must expose URL, backend service name, and A record."
+  }
+}
+
+run "public_ingress_same_hostname_rejected" {
+  command = plan
+
+  variables {
+    public_ingress_hostname = "tfha-gke-h3.example.com"
+  }
+
+  expect_failures = [var.public_ingress_hostname]
+}
+
+run "public_ingress_bad_hostname_rejected" {
+  command = plan
+
+  variables {
+    public_ingress_hostname = "https://public.example.com/"
+  }
+
+  expect_failures = [var.public_ingress_hostname]
 }

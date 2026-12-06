@@ -40,6 +40,17 @@ variable "iap_audience" {
   type        = string
 }
 
+variable "public_ingress_url" {
+  description = "Optional front-door contract. The non-IAP public ingress URL (https://<host>), rendered as the chart's hub.publicIngress.url when non-empty. Null or empty omits hub.publicIngress so existing chart_values stay unchanged."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.public_ingress_url == null || var.public_ingress_url == "" || can(regex("^https://[^\\s/?#@]+$", var.public_ingress_url))
+    error_message = "public_ingress_url must be null, empty, or https://<host> with no path, query, fragment, or userinfo."
+  }
+}
+
 # --- Image ---
 
 variable "image_repository" {

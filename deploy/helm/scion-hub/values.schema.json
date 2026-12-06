@@ -185,6 +185,27 @@
           },
           "description": "Trusted proxy IP addresses or CIDR ranges rendered as server.trusted_proxies in the Hub settings Secret. Omitted when empty."
         },
+        "publicIngress": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional non-IAP public ingress origin rendered as server.hub.public_ingress in the Hub settings Secret (requires the hub.public_ingress experiment). Traffic arrives on hub.webPort (:8080) with Host pinned by the front door; no second container or Service port is created.",
+          "properties": {
+            "url": {
+              "type": "string",
+              "pattern": "^(|https://[^\\s/?#@]+)$",
+              "description": "External origin URL for the non-IAP public ingress hostname (e.g. https://public.example.com). Origin-only (https://<host[:port]>, no path, query, fragment, or userinfo). Omitted when empty."
+            },
+            "disabledCategories": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": ["health", "oidc", "webhooks"]
+              },
+              "uniqueItems": true,
+              "description": "Optional allowlist categories to disable on the public ingress origin, rendered as server.hub.public_ingress.disabled_categories. Only narrows the Hub's compiled allowlist; omitted when empty."
+            }
+          }
+        },
         "testIdentities": {
           "type": "object",
           "additionalProperties": false,
