@@ -2426,7 +2426,7 @@ func (s *Server) getTriggerHistory(w http.ResponseWriter, r *http.Request, proje
 	}
 
 	writeJSON(w, http.StatusOK, ListTriggerFiresResponse{
-		Fires:      s.buildTriggerFireResponses(ctx, result.Items),
+		Fires:      s.buildTriggerFireResponsesWithFacts(ctx, result.Items, tr.SourceKind == store.TriggerSourceKindChat),
 		NextCursor: result.NextCursor,
 		TotalCount: result.TotalCount,
 		ServerTime: time.Now().UTC(),

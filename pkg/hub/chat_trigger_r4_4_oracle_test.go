@@ -23,12 +23,15 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -740,24 +743,15 @@ func TestR44Oracle_ChatEventMetricClosedCardinality(t *testing.T) {
 	rec, err := NewOTelTriggerMetrics(mp, snap)
 	require.NoError(t, err)
 
-	// Record via the TriggerMetricsRecorder interface using reflection-free
-	// optional interface assertion so this oracle compiles before implementation
-	// and fails cleanly until RecordChatEvent is implemented.
-	type chatEventRecorder interface {
-		RecordChatEvent(origin, kind string)
-	}
-	cer, ok := any(rec).(chatEventRecorder)
-	require.True(t, ok, "OTelTriggerMetrics must implement RecordChatEvent(origin, kind string)")
-
 	// Known bounded combinations (including bridge for R4-2).
-	cer.RecordChatEvent("user", "text")
-	cer.RecordChatEvent("agent", "event")
-	cer.RecordChatEvent("bridge", "reaction")
+	rec.RecordChatEvent("user", "text")
+	rec.RecordChatEvent("agent", "event")
+	rec.RecordChatEvent("bridge", "reaction")
 
 	// Unknown / raw ID values must collapse to "other".
-	cer.RecordChatEvent("user:550e8400-e29b-41d4-a716-446655440000", "text")
-	cer.RecordChatEvent("forged-origin", "custom-kind-999")
-	cer.RecordChatEvent("", "")
+	rec.RecordChatEvent("user:550e8400-e29b-41d4-a716-446655440000", "text")
+	rec.RecordChatEvent("forged-origin", "custom-kind-999")
+	rec.RecordChatEvent("", "")
 
 	counts := collectChatEventMetricCounts(t, reader)
 	assert.Equal(t, int64(1), counts["user|text"])
@@ -1038,4 +1032,376 @@ func TestR44Oracle_C2_ScheduleAndNonTriggerFiredEnvelopesHaveNoFacts(t *testing.
 			assert.NotContains(t, string(raw), `"facts"`, "event type %s (!= trigger.fired) must carry no facts key", evType)
 		}
 	})
+}
+
+// TestR44Oracle_FireHistoryEventAccessDecisionGatesFacts proves Item 1 (kills M3
+// at trigger_response.go:817): when a caller passes trigger-row authz (or reads
+// fire history) but is DENIED by triggerEventAccessDecision (an agent without
+// event visibility), the fire row is returned with facts omitted; when allowed,
+// facts are present.
+func TestR44Oracle_FireHistoryEventAccessDecisionGatesFacts(t *testing.T) {
+	srv, s, projA, _, owner, _, _ := newChatTriggerOracleServer(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	convID := uuid.NewString()
+	msgID := uuid.NewString()
+	snap := buildSampleTriggerChatSnapshot(t, convID, projA.ID, msgID, "alice", "secret chat body")
+	evID := uuid.NewString()
+	require.NoError(t, s.CreateTriggerEvent(ctx, &store.TriggerEvent{
+		ID:         evID,
+		ProjectID:  projA.ID,
+		SourceKind: store.TriggerSourceKindChat,
+		SourceID:   convID,
+		Type:       "chat.message.text",
+		Subject:    "chat:" + convID,
+		DedupKey:   msgID,
+		OccurredAt: now,
+		ReceivedAt: now,
+		Payload:    `{"body":"secret chat body"}`,
+		Facts:      string(snap),
+		Origin:     "user",
+		Status:     store.TriggerEventStatusProcessed,
+		CreatedAt:  now,
+	}))
+
+	// Agent A owns a trigger with InitiatorPrincipal = agentA (allowed to see evID).
+	agentA := &store.Agent{
+		ID: uuid.NewString(), Slug: "agent-a", Name: "Agent A",
+		ProjectID: projA.ID, Phase: "running", Created: now, Updated: now,
+	}
+	// Agent B is in the same project but has NO fired trigger / result_ref for evID.
+	agentB := &store.Agent{
+		ID: uuid.NewString(), Slug: "agent-b", Name: "Agent B",
+		ProjectID: projA.ID, Phase: "running", Created: now, Updated: now,
+	}
+	require.NoError(t, s.CreateAgent(ctx, agentA))
+	require.NoError(t, s.CreateAgent(ctx, agentB))
+
+	trA := &store.Trigger{
+		ID:            uuid.NewString(),
+		ProjectID:     projA.ID,
+		Name:          "agent-a-chat-tr",
+		SourceKind:    store.TriggerSourceKindChat,
+		SourceID:      convID,
+		MatchTypes:    []string{"chat.message.text"},
+		MatchDialect:  "cel",
+		MatchRule:     `event.message.kind == "text"`,
+		ActionType:    store.TriggerActionMessage,
+		ActionPayload: `{"agentId":"` + agentA.ID + `","message":"hi"}`,
+		Status:        store.TriggerStatusActive,
+		CreatedBy:     agentA.ID,
+		InitiatorAttribution: store.InitiatorAttribution{
+			AttributionVersion:      1,
+			AuthorizationRevision:   1,
+			InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+			InitiatorPrincipalID:    agentA.ID,
+			InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+		},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	require.NoError(t, s.CreateTrigger(ctx, trA))
+
+	fire := &store.TriggerFire{
+		ID:          uuid.NewString(),
+		TriggerID:   trA.ID,
+		EventID:     evID,
+		ProjectID:   projA.ID,
+		ActionIndex: 0,
+		ActionType:  store.TriggerActionMessage,
+		Subject:     "chat:" + convID,
+		Status:      store.TriggerFireStatusFired,
+		LeaseUntil:  now.Add(time.Minute),
+		StartedAt:   now,
+		CreatedAt:   now,
+	}
+	_, _, err := s.ClaimTriggerFire(ctx, fire)
+	require.NoError(t, err)
+
+	agentIdentCtx := func(agentID string) context.Context {
+		agIdent := &agentIdentityWrapper{
+			AgentTokenClaims: &AgentTokenClaims{
+				ProjectID: projA.ID,
+				Scopes:    []AgentTokenScope{ScopeProjectRead},
+			},
+		}
+		agIdent.Subject = agentID
+		c := contextWithIdentity(ctx, agIdent)
+		return contextWithCredentialContext(c, credentialContextForIdentity(agIdent))
+	}
+
+	// 1. Agent B lacks event visibility -> triggerEventAccessDecision denies ->
+	//    fire row is returned, but facts MUST be omitted (kills M3).
+	deniedResps := srv.buildTriggerFireResponses(agentIdentCtx(agentB.ID), []store.TriggerFire{*fire})
+	require.Len(t, deniedResps, 1)
+	assert.Equal(t, fire.ID, deniedResps[0].ID)
+	assert.Empty(t, deniedResps[0].Facts, "agent without event visibility must receive fire row with facts omitted")
+
+	// 2. Agent A holds event visibility (fired own trigger for evID) -> facts present.
+	allowedAgentResps := srv.buildTriggerFireResponses(agentIdentCtx(agentA.ID), []store.TriggerFire{*fire})
+	require.Len(t, allowedAgentResps, 1)
+	require.NotEmpty(t, allowedAgentResps[0].Facts, "agent with event visibility must receive facts")
+	assert.JSONEq(t, string(snap), string(allowedAgentResps[0].Facts))
+
+	// 3. Project owner -> facts present.
+	ownerIdent := NewAuthenticatedUser(owner.ID, owner.Email, owner.DisplayName, owner.Role, "session")
+	ownerCtx := contextWithIdentity(ctx, ownerIdent)
+	ownerCtx = contextWithCredentialContext(ownerCtx, credentialContextForIdentity(ownerIdent))
+	ownerResps := srv.buildTriggerFireResponses(ownerCtx, []store.TriggerFire{*fire})
+	require.Len(t, ownerResps, 1)
+	require.NotEmpty(t, ownerResps[0].Facts)
+	assert.JSONEq(t, string(snap), string(ownerResps[0].Facts))
+}
+
+// TestR44Oracle_EnrichHeldTriggerMessageCarriesChatFacts proves Item 2b:
+// enrichHeldTriggerMessage forwards trigger_events.facts into the rebuilt
+// trigger.fired envelope on message-hold redrive.
+func TestR44Oracle_EnrichHeldTriggerMessageCarriesChatFacts(t *testing.T) {
+	srv, s, projA, _, owner, _, _ := newChatTriggerOracleServer(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	convID := uuid.NewString()
+	msgID := uuid.NewString()
+	snap := buildSampleTriggerChatSnapshot(t, convID, projA.ID, msgID, "alice-held", "held body")
+	evID := uuid.NewString()
+	require.NoError(t, s.CreateTriggerEvent(ctx, &store.TriggerEvent{
+		ID:         evID,
+		ProjectID:  projA.ID,
+		SourceKind: store.TriggerSourceKindChat,
+		SourceID:   convID,
+		Type:       "chat.message.text",
+		Subject:    "chat:" + convID,
+		DedupKey:   msgID,
+		OccurredAt: now,
+		ReceivedAt: now,
+		Payload:    `{"body":"held body","attachments":0}`,
+		Facts:      string(snap),
+		Origin:     "user",
+		Status:     store.TriggerEventStatusProcessed,
+		CreatedAt:  now,
+	}))
+
+	tr := &store.Trigger{
+		ID:            uuid.NewString(),
+		ProjectID:     projA.ID,
+		Name:          "held-chat-tr",
+		SourceKind:    store.TriggerSourceKindChat,
+		SourceID:      convID,
+		MatchTypes:    []string{"chat.message.text"},
+		MatchDialect:  "cel",
+		MatchRule:     `event.message.kind == "text"`,
+		ActionType:    store.TriggerActionMessage,
+		ActionPayload: `{"agentId":"agent-1","message":"held fire"}`,
+		Status:        store.TriggerStatusActive,
+		CreatedBy:     owner.ID,
+		InitiatorAttribution: store.InitiatorAttribution{
+			AuthorizationRevision: 1,
+		},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	require.NoError(t, s.CreateTrigger(ctx, tr))
+
+	fire := &store.TriggerFire{
+		ID:          uuid.NewString(),
+		TriggerID:   tr.ID,
+		EventID:     evID,
+		ProjectID:   projA.ID,
+		ActionIndex: 0,
+		ActionType:  store.TriggerActionMessage,
+		Subject:     "chat:" + convID,
+		Status:      store.TriggerFireStatusFired,
+		LeaseUntil:  now.Add(time.Minute),
+		StartedAt:   now,
+		CreatedAt:   now,
+		InitiatorAttribution: store.InitiatorAttribution{
+			AuthorizationRevision: 1,
+		},
+	}
+	_, _, err := s.ClaimTriggerFire(ctx, fire)
+	require.NoError(t, err)
+
+	row := &store.Message{
+		ID:            uuid.NewString(),
+		ProjectID:     projA.ID,
+		TriggerFireID: fire.ID,
+	}
+	sm := &messages.StructuredMessage{
+		Version:     1,
+		Timestamp:   now.Format(time.RFC3339),
+		Sender:      "trigger",
+		SenderID:    "TRIGGER",
+		Recipient:   "agent:builder",
+		RecipientID: "agent-1",
+		Msg:         "held fire",
+		Type:        messages.TypeSystem,
+	}
+
+	failReason, err := srv.enrichHeldTriggerMessage(ctx, row, sm)
+	require.NoError(t, err)
+	assert.Empty(t, failReason)
+	require.NotEmpty(t, sm.Event, "enrichHeldTriggerMessage must populate sm.Event")
+	var evBody map[string]any
+	require.NoError(t, json.Unmarshal(sm.Event, &evBody))
+	require.Contains(t, evBody, "facts", "rebuilt held chat trigger envelope must carry facts")
+	factsBytes, err := json.Marshal(evBody["facts"])
+	require.NoError(t, err)
+	assert.JSONEq(t, string(snap), string(factsBytes))
+}
+
+// TestR44Oracle_ChatEventMetricQueueNilPath proves Item 4: when the durable
+// queue is nil (direct CreateTriggerEvent fallback in chat_trigger_emit.go),
+// trigger_chat_events_total increments +1 on persist and +0 on ErrAlreadyExists
+// (kills M2 on the queue==nil branch).
+func TestR44Oracle_ChatEventMetricQueueNilPath(t *testing.T) {
+	srv, s, projA, _, owner, _, _ := newChatTriggerOracleServer(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// Build a lightweight Server whose store does not implement DurableQueueStore
+	// so TriggerEventQueue() returns nil and exercises the direct persist branch.
+	noQueueSrv := &Server{
+		store:                  &hubstorefakes.HookStore{Store: s},
+		experiments:            srv.experiments,
+		triggerMetricsSnapshot: NewTriggerSnapshotMetrics(),
+	}
+	require.Nil(t, noQueueSrv.TriggerEventQueue())
+
+	reader := metric.NewManualReader()
+	mp := metric.NewMeterProvider(metric.WithReader(reader))
+	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+	rec, err := NewOTelTriggerMetrics(mp, noQueueSrv.TriggerSnapshotMetrics())
+	require.NoError(t, err)
+	noQueueSrv.SetTriggerMetrics(rec)
+
+	conv := &store.Conversation{
+		ID: uuid.NewString(), Kind: "group", Surface: "native",
+		ExternalRef: "thread:" + projA.ID + ":queue-nil",
+		ProjectID:   &projA.ID, DriftState: "active", CreatedAt: now,
+	}
+	require.NoError(t, s.CreateConversation(ctx, conv))
+	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID: uuid.NewString(), ConversationID: conv.ID, PrincipalKind: "user", PrincipalID: owner.ID, JoinedAt: now,
+	}))
+	require.NoError(t, s.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
+		ID: uuid.NewString(), ProjectID: projA.ID, ConversationID: conv.ID,
+		BoundBy: owner.ID, CreatedAt: now,
+	}))
+
+	in := chatTriggerEmitInput{
+		ProjectID:      projA.ID,
+		ConversationID: conv.ID,
+		MessageID:      uuid.NewString(),
+		CreatedAt:      now,
+		MessageType:    "chat",
+		Body:           "queue-nil hello",
+		SenderKind:     "user",
+		SenderID:       owner.ID,
+		SenderSlug:     "owner",
+		SenderName:     "Owner",
+	}
+
+	// First persist -> +1.
+	noQueueSrv.emitChatTriggerEvent(ctx, in)
+	counts := collectChatEventMetricCounts(t, reader)
+	assert.Equal(t, int64(1), counts["user|text"], "queue==nil persist must increment trigger_chat_events_total to 1")
+
+	// Duplicate MessageID -> ErrAlreadyExists -> +0.
+	noQueueSrv.emitChatTriggerEvent(ctx, in)
+	counts = collectChatEventMetricCounts(t, reader)
+	assert.Equal(t, int64(1), counts["user|text"], "queue==nil ErrAlreadyExists must NOT increment trigger_chat_events_total")
+}
+
+// TestR44Oracle_NonChatHistorySkipsGetTriggerEventLookups proves Item 5 (N+1):
+// GET /triggers/{id}/history for a non-chat trigger performs zero
+// GetTriggerEvent lookups while returning fire history unchanged.
+func TestR44Oracle_NonChatHistorySkipsGetTriggerEventLookups(t *testing.T) {
+	srv, baseStore, projA, _, owner, _, _ := newChatTriggerOracleServer(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	whEv := &store.TriggerEvent{
+		ID:         uuid.NewString(),
+		ProjectID:  projA.ID,
+		SourceKind: store.TriggerSourceKindWebhook,
+		SourceID:   "ep-nplus1",
+		Type:       "webhook.received",
+		Subject:    "webhook:ep-nplus1",
+		DedupKey:   uuid.NewString(),
+		OccurredAt: now,
+		ReceivedAt: now,
+		Payload:    `{"ok":true}`,
+		Status:     store.TriggerEventStatusProcessed,
+		CreatedAt:  now,
+	}
+	require.NoError(t, baseStore.CreateTriggerEvent(ctx, whEv))
+
+	tr := &store.Trigger{
+		ID:            uuid.NewString(),
+		ProjectID:     projA.ID,
+		Name:          "webhook-nplus1",
+		SourceKind:    store.TriggerSourceKindWebhook,
+		SourceID:      "ep-nplus1",
+		MatchTypes:    []string{"webhook.received"},
+		MatchDialect:  "cel",
+		MatchRule:     `true`,
+		ActionType:    store.TriggerActionMessage,
+		ActionPayload: `{"agentId":"agent-1","message":"hi"}`,
+		Status:        store.TriggerStatusActive,
+		CreatedBy:     owner.ID,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	require.NoError(t, baseStore.CreateTrigger(ctx, tr))
+
+	fire := &store.TriggerFire{
+		ID:          uuid.NewString(),
+		TriggerID:   tr.ID,
+		EventID:     whEv.ID,
+		ProjectID:   projA.ID,
+		ActionIndex: 0,
+		ActionType:  store.TriggerActionMessage,
+		Subject:     whEv.Subject,
+		Status:      store.TriggerFireStatusFired,
+		LeaseUntil:  now.Add(time.Minute),
+		StartedAt:   now,
+		CreatedAt:   now,
+	}
+	_, _, err := baseStore.ClaimTriggerFire(ctx, fire)
+	require.NoError(t, err)
+
+	var getEventCalls atomic.Int32
+	wrapped := &hubstorefakes.HookStore{
+		Store: baseStore,
+		OnGetTriggerEvent: func(ctx context.Context, id string) (*store.TriggerEvent, error) {
+			getEventCalls.Add(1)
+			return baseStore.GetTriggerEvent(ctx, id)
+		},
+	}
+	// Route getTriggerHistory through a Server backed by the counting store wrapper.
+	histSrv := &Server{
+		store:        wrapped,
+		experiments:  srv.experiments,
+		authzService: srv.authzService,
+	}
+	histSrv.mux = srv.mux
+
+	// Invoke getTriggerHistory directly with owner auth context.
+	ident := NewAuthenticatedUser(owner.ID, owner.Email, owner.DisplayName, owner.Role, "session")
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+projA.ID+"/triggers/"+tr.ID+"/history", nil)
+	reqCtx := contextWithIdentity(req.Context(), ident)
+	reqCtx = contextWithCredentialContext(reqCtx, credentialContextForIdentity(ident))
+	req = req.WithContext(reqCtx)
+	rr := httptest.NewRecorder()
+	histSrv.getTriggerHistory(rr, req, projA.ID, tr.ID)
+
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	assert.Equal(t, int32(0), getEventCalls.Load(), "non-chat trigger history must perform zero GetTriggerEvent lookups")
+	var histResp ListTriggerFiresResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &histResp))
+	require.Len(t, histResp.Fires, 1)
+	assert.Equal(t, fire.ID, histResp.Fires[0].ID)
+	assert.Empty(t, histResp.Fires[0].Facts)
 }

@@ -781,6 +781,10 @@ func buildTriggerFireResponseWithRun(tf store.TriggerFire, run *store.ScheduledE
 }
 
 func (s *Server) buildTriggerFireResponses(ctx context.Context, fires []store.TriggerFire) []TriggerFireResponse {
+	return s.buildTriggerFireResponsesWithFacts(ctx, fires, true)
+}
+
+func (s *Server) buildTriggerFireResponsesWithFacts(ctx context.Context, fires []store.TriggerFire, hydrateChatFacts bool) []TriggerFireResponse {
 	var execFireIDs []string
 	for i := range fires {
 		if fires[i].ActionType == store.TriggerActionExec {
@@ -795,7 +799,10 @@ func (s *Server) buildTriggerFireResponses(ctx context.Context, fires []store.Tr
 		}
 	}
 	out := make([]TriggerFireResponse, len(fires))
-	eventsByID := make(map[string]*store.TriggerEvent)
+	var eventsByID map[string]*store.TriggerEvent
+	if hydrateChatFacts {
+		eventsByID = make(map[string]*store.TriggerEvent)
+	}
 	warnedInvalidFacts := false
 	for i := range fires {
 		var runPtr *store.ScheduledExecRun
@@ -804,7 +811,7 @@ func (s *Server) buildTriggerFireResponses(ctx context.Context, fires []store.Tr
 			runPtr = &runCopy
 		}
 		resp := buildTriggerFireResponseWithRun(fires[i], runPtr)
-		if fires[i].EventID != "" && s != nil && s.store != nil {
+		if hydrateChatFacts && fires[i].EventID != "" && s != nil && s.store != nil {
 			ev, cached := eventsByID[fires[i].EventID]
 			if !cached {
 				if loaded, err := s.store.GetTriggerEvent(ctx, fires[i].EventID); err == nil {
