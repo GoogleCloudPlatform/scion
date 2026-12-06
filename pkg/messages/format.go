@@ -88,6 +88,11 @@ const (
 	MetadataDecisionBatch         = "decision_batch"
 	MetadataDecisionAnswers       = "decision_answers"
 	MetadataDecisionDismissReason = "decision_dismiss_reason"
+	// MetadataDecisionOriginalAskerID and MetadataDecisionOriginalAskerName
+	// are set when a decision-response for a deleted child agent is routed to
+	// a supervising ancestor (ptone/scion#10983).
+	MetadataDecisionOriginalAskerID   = "decision_original_asker_id"
+	MetadataDecisionOriginalAskerName = "decision_original_asker_name"
 )
 
 // Reaction notice metadata (ptone/scion#1039, design §3.7): the hub sets these
@@ -133,15 +138,17 @@ var deliveryMetadataAllowlist = map[string]bool{
 	MetadataSenderTimezone:       true,
 	MetadataSenderTimezoneSource: true,
 	// Hub-set only (see MetadataDecisionKey).
-	MetadataDecisionKey:           true,
-	MetadataDecisionVersion:       true,
-	MetadataChoiceID:              true,
-	MetadataDecisionProvenance:    true,
-	MetadataDecisionOtherText:     true,
-	MetadataDecisionComment:       true,
-	MetadataDecisionBatch:         true,
-	MetadataDecisionAnswers:       true,
-	MetadataDecisionDismissReason: true,
+	MetadataDecisionKey:               true,
+	MetadataDecisionVersion:           true,
+	MetadataChoiceID:                  true,
+	MetadataDecisionProvenance:        true,
+	MetadataDecisionOtherText:         true,
+	MetadataDecisionComment:           true,
+	MetadataDecisionBatch:             true,
+	MetadataDecisionAnswers:           true,
+	MetadataDecisionDismissReason:     true,
+	MetadataDecisionOriginalAskerID:   true,
+	MetadataDecisionOriginalAskerName: true,
 	// Hub-set only (see MetadataReactionOp).
 	MetadataReactionOp:       true,
 	MetadataReactionEmoji:    true,

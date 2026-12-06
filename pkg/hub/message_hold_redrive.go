@@ -1397,6 +1397,21 @@ func (s *Server) isProjectChatV2Topic(
 	return true, nil
 }
 
+func (s *Server) decisionRouteContextForHeldRow(ctx context.Context, row *store.Message, d *store.Decision) *decisionRouteContext {
+	if row == nil || d == nil || d.AskerAgentID == "" || row.AgentID == "" || row.AgentID == d.AskerAgentID {
+		return nil
+	}
+	chatKey := d.ChatKey
+	if chatKey == "" && row.ConversationID != "" {
+		chatKey, _ = s.chatKeyForConversationID(ctx, row.ConversationID)
+	}
+	return &decisionRouteContext{
+		OriginalAskerID:   d.AskerAgentID,
+		OriginalAskerName: d.AskerAgentName,
+		IsDM:              strings.HasPrefix(chatKey, "dm:"),
+	}
+}
+
 func (s *Server) enrichHeldDecisionResponse(
 	ctx context.Context,
 	row *store.Message,
@@ -1413,13 +1428,17 @@ func (s *Server) enrichHeldDecisionResponse(
 
 	if len(answers) == 1 && answers[0].BatchID == "" {
 		a := answers[0]
-		var overridden *store.DecisionAnswer
-		if a.Outcome == store.DecisionOutcomeOverride && a.DecisionRowID != "" {
-			d, derr := s.store.GetDecision(ctx, a.DecisionRowID)
+		var (
+			d          *store.Decision
+			overridden *store.DecisionAnswer
+		)
+		if a.DecisionRowID != "" {
+			var derr error
+			d, derr = s.store.GetDecision(ctx, a.DecisionRowID)
 			if derr != nil && !errors.Is(derr, store.ErrNotFound) {
 				return "", fmt.Errorf("decision lookup: %w", derr)
 			}
-			if d != nil {
+			if d != nil && a.Outcome == store.DecisionOutcomeOverride {
 				for _, cand := range d.Answers {
 					if cand.Provenance == store.DecisionProvenanceAgentInterpreted {
 						overridden = cand
@@ -1428,10 +1447,11 @@ func (s *Server) enrichHeldDecisionResponse(
 				}
 			}
 		}
-		sm.Msg = decisionResponseAgentLine(a, overridden)
+		routeCtx := s.decisionRouteContextForHeldRow(ctx, row, d)
+		sm.Msg = decisionResponseAgentLine(a, overridden, routeCtx)
 		sm.Metadata = messaging.StripReservedMetadata(sm.Metadata)
 		if sm.Metadata == nil {
-			sm.Metadata = make(map[string]string, 4)
+			sm.Metadata = make(map[string]string, 6)
 		}
 		sm.Metadata[messages.MetadataDecisionKey] = a.Key
 		sm.Metadata[messages.MetadataDecisionVersion] = strconv.Itoa(a.Version)
@@ -1442,6 +1462,14 @@ func (s *Server) enrichHeldDecisionResponse(
 		}
 		if a.Comment != "" {
 			sm.Metadata[messages.MetadataDecisionComment] = a.Comment
+		}
+		if routeCtx != nil {
+			if routeCtx.OriginalAskerID != "" {
+				sm.Metadata[messages.MetadataDecisionOriginalAskerID] = routeCtx.OriginalAskerID
+			}
+			if routeCtx.OriginalAskerName != "" {
+				sm.Metadata[messages.MetadataDecisionOriginalAskerName] = routeCtx.OriginalAskerName
+			}
 		}
 		return "", nil
 	}
@@ -1517,15 +1545,31 @@ func (s *Server) enrichHeldDecisionResponse(
 			}
 		}
 	}
-	sm.Msg = decisionSetAgentLines(promptID, ordered, overridden)
+	var firstDecision *store.Decision
+	for _, a := range ordered {
+		if d := rowsByID[a.DecisionRowID]; d != nil {
+			firstDecision = d
+			break
+		}
+	}
+	routeCtx := s.decisionRouteContextForHeldRow(ctx, row, firstDecision)
+	sm.Msg = decisionSetAgentLines(promptID, ordered, overridden, routeCtx)
 	sm.Metadata = messaging.StripReservedMetadata(sm.Metadata)
 	if sm.Metadata == nil {
-		sm.Metadata = make(map[string]string, 2)
+		sm.Metadata = make(map[string]string, 4)
 	}
 	sm.Metadata[messages.MetadataDecisionBatch] = batchID
 	sm.Metadata[messages.MetadataDecisionAnswers] = decisionAnswersMetadata(ordered)
 	if setComment := firstSetComment(ordered); setComment != "" {
 		sm.Metadata[messages.MetadataDecisionComment] = setComment
+	}
+	if routeCtx != nil {
+		if routeCtx.OriginalAskerID != "" {
+			sm.Metadata[messages.MetadataDecisionOriginalAskerID] = routeCtx.OriginalAskerID
+		}
+		if routeCtx.OriginalAskerName != "" {
+			sm.Metadata[messages.MetadataDecisionOriginalAskerName] = routeCtx.OriginalAskerName
+		}
 	}
 	return "", nil
 }

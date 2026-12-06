@@ -33,12 +33,13 @@ that does not need recorded sign-off.
 - Send it to a user or a conversation: `@<email>`, `user:<email>`, `conv:<id>` or
   `#<thread>`. Decision prompts cannot go to an agent or a `group[...]`.
 - Only an agent can send one (agent mode, inside an agent container).
-- **Send from an agent that will still be around to receive the answer.** The
-  Hub delivers `decision-response` only to the agent that sent the prompt; if a
-  short-lived worker completes and is deleted before the user answers, the
-  response fails delivery (`Agent unreachable`). Have the ongoing owner or
-  coordinator send the decision prompt instead (or keep the asking agent
-  suspended, not deleted, until answered).
+- **Prefer sending from an agent that will still be around to receive the answer.**
+  If a short-lived worker is deleted before the user answers, the Hub walks its
+  ancestry upward and routes the `decision-response` (prefixed with
+  `(for deleted child agent "<name>")` and `decision_original_asker_id` /
+  `decision_original_asker_name` metadata) to the nearest running or
+  auto-wakeable supervising agent. When no supervising agent is available, the
+  answer is recorded without delivery (`Agent unreachable (deleted; no running supervisor)`).
 - The message body is optional: it becomes the intro shown above the decisions.
   Put context and your recommendation there.
 

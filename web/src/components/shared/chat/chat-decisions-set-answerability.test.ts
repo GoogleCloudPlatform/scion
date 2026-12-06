@@ -260,7 +260,7 @@ describe('gone asker on a set card', () => {
     const el = await mount(set(), { state: 'gone' });
 
     const note = root(el).querySelector('[data-note="asker-gone"]');
-    expect(note?.textContent).toContain('is no longer running');
+    expect(note?.textContent).toContain('was deleted');
     expect(submit(el).hasAttribute('disabled')).toBe(false);
     submit(el).click();
     await settle(el);

@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
@@ -1589,4 +1590,180 @@ func TestDecisionSetAnswer_Comment_AllConfirmDeliveryAndAuth(t *testing.T) {
 	})
 	require.Equal(t, http.StatusOK, okRR.Code, okRR.Body.String())
 	assert.Len(t, f.dispatcher.getMessages()[beforeNoCmt:], 0)
+}
+
+func TestDecisionSetAnswer_DeletedAskerRoutesToSupervisor(t *testing.T) {
+	f := newDecisionsFixture(t)
+	ctx := context.Background()
+	setDecisionsExperiment(t, f.srv, true)
+
+	conv, err := f.store.GetConversationByExternalRef(ctx, "native", "thread:"+f.project.ID+":"+f.topicID)
+	require.NoError(t, err)
+
+	makeAgent := func(slug, name, phase, createdBy string, ancestry []string) *store.Agent {
+		ag := &store.Agent{
+			ID:              api.NewUUID(),
+			Slug:            slug,
+			Name:            name,
+			ProjectID:       f.project.ID,
+			RuntimeBrokerID: f.agent.RuntimeBrokerID,
+			OwnerID:         f.bob.ID,
+			CreatedBy:       createdBy,
+			Ancestry:        ancestry,
+			Phase:           phase,
+			Activity:        "idle",
+			MessageMode:     store.MessageModeProject,
+		}
+		require.NoError(t, f.store.CreateAgent(ctx, ag))
+		return ag
+	}
+
+	softDelete := func(agentID string) {
+		now := time.Now().UTC()
+		n, err := f.store.UpdateAgentDeletion(ctx, agentID, store.DeletionPredicate{}, store.DeletionFields{DeletedAt: &now})
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+	}
+
+	// 1. Soft-deleted child with running supervisor routes set response with prefix & metadata.
+	supervisor := makeAgent("set-sup", "Set Supervisor", string(state.PhaseRunning), f.bob.ID, []string{f.bob.ID})
+	child := makeAgent("set-child", "Set Child", string(state.PhaseRunning), supervisor.ID, []string{f.bob.ID, supervisor.ID})
+	decs, err := messages.NormalizeDecisions("decisions", decisionInputs(t, `[
+		{"id":"set-del-1","question":"Pick region?","choices":["us-central1","europe-west1"]},
+		{"id":"set-del-2","question":"Notify team?","choices":["Yes","No"]}
+	]`))
+	require.NoError(t, err)
+	promptMsgID := api.NewUUID()
+	promptRes, err := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
+		Message: &store.Message{
+			ID: promptMsgID, ProjectID: f.project.ID,
+			Sender: "agent:" + child.Slug, SenderID: child.ID,
+			Recipient: "chat", ConversationID: conv.ID,
+			Channel: "web", CreatedAt: time.Now().UTC(),
+		},
+		Intro: "set prompt", AskerAgentID: child.ID, AskerAgentName: child.Name,
+		ChatKey: f.topicID, Decisions: decs,
+	})
+	require.NoError(t, err)
+	softDelete(child.ID)
+
+	before := len(f.dispatcher.getMessages())
+	rr := doRequestAsUser(t, f.srv, f.bob, http.MethodPost, "/api/v1/decision-prompts/"+promptMsgID+"/answers", map[string]interface{}{
+		"answers": []map[string]interface{}{
+			{"decision_row_id": promptRes.Decisions[0].RowID, "choice_id": "1"},
+			{"decision_row_id": promptRes.Decisions[1].RowID, "choice_id": "2"},
+		},
+	})
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+	var out DecisionSetAnswerResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &out))
+	require.Len(t, out.Decisions, 2)
+	assert.Equal(t, child.ID, out.Decisions[0].AskerAgentID)
+	assert.Equal(t, child.Name, out.Decisions[0].AskerAgentName)
+
+	respMsg, err := f.store.GetMessage(ctx, out.ResponseMessageID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchDispatched, respMsg.DispatchState)
+	assert.Equal(t, supervisor.ID, respMsg.AgentID)
+
+	dispatched := f.dispatcher.getMessages()[before:]
+	require.Len(t, dispatched, 1)
+	assert.Equal(t, supervisor.Slug, dispatched[0].agentSlug)
+	wantMsg := fmt.Sprintf(
+		"[decision-response] (for deleted child agent %q) 2 decisions answered by %s (prompt %s)\nset-del-1 v1 (\"Pick region?\") answer=us-central1 (choice 1)\nset-del-2 v1 (\"Notify team?\") answer=No (choice 2)",
+		child.Name, f.bob.Email, promptMsgID,
+	)
+	assert.Equal(t, wantMsg, dispatched[0].structured.Msg)
+	assert.Equal(t, child.ID, dispatched[0].structured.Metadata[messages.MetadataDecisionOriginalAskerID])
+	assert.Equal(t, child.Name, dispatched[0].structured.Metadata[messages.MetadataDecisionOriginalAskerName])
+
+	// Held-message redrive enrichment preserves set deleted-child prefix & metadata.
+	sm := &messages.StructuredMessage{}
+	failReason, enrichErr := f.srv.enrichHeldDecisionResponse(ctx, respMsg, sm)
+	require.NoError(t, enrichErr)
+	assert.Empty(t, failReason)
+	assert.Equal(t, wantMsg, sm.Msg)
+	assert.Equal(t, child.ID, sm.Metadata[messages.MetadataDecisionOriginalAskerID])
+	assert.Equal(t, child.Name, sm.Metadata[messages.MetadataDecisionOriginalAskerName])
+
+	// 2. DM set prompt from deleted child includes DM follow-up note.
+	childDM := makeAgent("set-child-dm", "Set Child DM", string(state.PhaseRunning), supervisor.ID, []string{f.bob.ID, supervisor.ID})
+	dmKey, err := messages.DMConversationKey("agent", childDM.ID, "user", f.bob.ID)
+	require.NoError(t, err)
+	dmConv := &store.Conversation{
+		ID: api.NewUUID(), ProjectID: &f.project.ID, Kind: "direct",
+		Surface: "native", ExternalRef: dmKey, CreatedAt: time.Now().UTC(),
+	}
+	require.NoError(t, f.store.CreateConversation(ctx, dmConv))
+	decsDM, err := messages.NormalizeDecisions("decisions", decisionInputs(t, `[
+		{"id":"set-dm-1","question":"Q1?","choices":["yes","no"]},
+		{"id":"set-dm-2","question":"Q2?","choices":["yes","no"]}
+	]`))
+	require.NoError(t, err)
+	dmPromptID := api.NewUUID()
+	dmPromptRes, err := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
+		Message: &store.Message{
+			ID: dmPromptID, ProjectID: f.project.ID,
+			Sender: "agent:" + childDM.Slug, SenderID: childDM.ID,
+			Recipient: "user:" + f.bob.Email, RecipientID: f.bob.ID,
+			ConversationID: dmConv.ID, Channel: "web", CreatedAt: time.Now().UTC(),
+		},
+		Intro: "dm set", AskerAgentID: childDM.ID, AskerAgentName: childDM.Name,
+		ChatKey: dmKey, Decisions: decsDM,
+	})
+	require.NoError(t, err)
+	softDelete(childDM.ID)
+
+	beforeDM := len(f.dispatcher.getMessages())
+	rrDM := doRequestAsUser(t, f.srv, f.bob, http.MethodPost, "/api/v1/decision-prompts/"+dmPromptID+"/answers", map[string]interface{}{
+		"answers": []map[string]interface{}{
+			{"decision_row_id": dmPromptRes.Decisions[0].RowID, "choice_id": "1"},
+			{"decision_row_id": dmPromptRes.Decisions[1].RowID, "choice_id": "2"},
+		},
+	})
+	require.Equal(t, http.StatusOK, rrDM.Code, rrDM.Body.String())
+	dispatchedDM := f.dispatcher.getMessages()[beforeDM:]
+	require.Len(t, dispatchedDM, 1)
+	assert.Equal(t, supervisor.Slug, dispatchedDM[0].agentSlug)
+	assert.Contains(t, dispatchedDM[0].structured.Msg, fmt.Sprintf(`(for deleted child agent %q)`, childDM.Name))
+	assert.Contains(t, dispatchedDM[0].structured.Msg, fmt.Sprintf("(originally asked in a DM with %s; reply to %s directly if follow-up is needed)", f.bob.Email, f.bob.Email))
+
+	// 3. Soft-deleted child with no deliverable ancestor records failed set response without delivery.
+	rootChild := makeAgent("set-root-child", "Set Root Child", string(state.PhaseRunning), f.bob.ID, []string{f.bob.ID})
+	decsNone, err := messages.NormalizeDecisions("decisions", decisionInputs(t, `[
+		{"id":"set-none-1","question":"A?","choices":["yes","no"]},
+		{"id":"set-none-2","question":"B?","choices":["yes","no"]}
+	]`))
+	require.NoError(t, err)
+	nonePromptID := api.NewUUID()
+	nonePromptRes, err := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
+		Message: &store.Message{
+			ID: nonePromptID, ProjectID: f.project.ID,
+			Sender: "agent:" + rootChild.Slug, SenderID: rootChild.ID,
+			Recipient: "chat", ConversationID: conv.ID,
+			Channel: "web", CreatedAt: time.Now().UTC(),
+		},
+		Intro: "none set", AskerAgentID: rootChild.ID, AskerAgentName: rootChild.Name,
+		ChatKey: f.topicID, Decisions: decsNone,
+	})
+	require.NoError(t, err)
+	softDelete(rootChild.ID)
+
+	beforeNone := len(f.dispatcher.getMessages())
+	rrNone := doRequestAsUser(t, f.srv, f.bob, http.MethodPost, "/api/v1/decision-prompts/"+nonePromptID+"/answers", map[string]interface{}{
+		"answers": []map[string]interface{}{
+			{"decision_row_id": nonePromptRes.Decisions[0].RowID, "choice_id": "1"},
+			{"decision_row_id": nonePromptRes.Decisions[1].RowID, "choice_id": "2"},
+		},
+	})
+	require.Equal(t, http.StatusOK, rrNone.Code, rrNone.Body.String())
+	var outNone DecisionSetAnswerResponse
+	require.NoError(t, json.Unmarshal(rrNone.Body.Bytes(), &outNone))
+	respNone, err := f.store.GetMessage(ctx, outNone.ResponseMessageID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchFailed, respNone.DispatchState)
+	require.NotNil(t, respNone.DispatchFailureReason)
+	assert.Equal(t, agentDeletedNoSupervisorReason, *respNone.DispatchFailureReason)
+	assert.Empty(t, f.dispatcher.getMessages()[beforeNone:])
 }
