@@ -30,7 +30,6 @@ func TestLogPath_OverrideHonoured(t *testing.T) {
 	t.Cleanup(func() { SetLogPath(filepath.Join(t.TempDir(), "cleanup.log")) })
 
 	Init()
-	Info("sandboxed log entry")
 
 	mu.Lock()
 	gotPath := logPath
@@ -38,6 +37,8 @@ func TestLogPath_OverrideHonoured(t *testing.T) {
 	if gotPath != wantPath {
 		t.Fatalf("logPath = %q, want %q", gotPath, wantPath)
 	}
+
+	Info("sandboxed log entry")
 
 	data, err := os.ReadFile(wantPath)
 	if err != nil {

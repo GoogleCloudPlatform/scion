@@ -119,8 +119,8 @@ func readTokenAtStat(dirFd int, leaf, path string) (string, dirfd.Stat, error) {
 // guarded reader could not read (TokenFileUnreadable), so a fresh value
 // can replace it.
 func RemoveUnreadableRegularTokenFile() error {
-	if testing.Testing() && !tokenHomeOverridden {
-		panic("scion/hub: RemoveUnreadableRegularTokenFile called during a test without SetTokenHome()")
+	if testing.Testing() && !isTokenHomeIsolated() {
+		panic("scion/hub: RemoveUnreadableRegularTokenFile called during a test without SetTokenHome() or SCION_TOKEN_HOME")
 	}
 	dirFd, leaf, err := dirfd.OpenParentNoFollow(TokenFilePath())
 	if err != nil {

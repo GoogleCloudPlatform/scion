@@ -2447,7 +2447,12 @@ func isTokenHomeIsolated() bool {
 		return true
 	}
 	if dir := tokenHomeEnvOverride(); dir != "" {
-		return filepath.Clean(tokenHomeResolver()) != filepath.Clean(defaultTokenHome())
+		resolved, err1 := filepath.Abs(tokenHomeResolver())
+		def, err2 := filepath.Abs(defaultTokenHome())
+		if err1 != nil || err2 != nil {
+			return false
+		}
+		return filepath.Clean(resolved) != filepath.Clean(def)
 	}
 	return false
 }
@@ -2569,8 +2574,8 @@ func WriteTokenFile(token string, uid, gid int) error {
 	// (seen in the wild: a refresh test persisted the literal "refreshed-token",
 	// 401-ing the agent). Fail loudly instead of corrupting live state.
 	if testing.Testing() && !isTokenHomeIsolated() {
-		panic("scion/hub: WriteTokenFile called during a test without SetTokenHome(); " +
-			"call SetTokenHome(t.TempDir()) so tests never overwrite the real ~/.scion/scion-token")
+		panic("scion/hub: WriteTokenFile called during a test without SetTokenHome() or SCION_TOKEN_HOME; " +
+			"call SetTokenHome(t.TempDir()) or set SCION_TOKEN_HOME so tests never overwrite the real ~/.scion/scion-token")
 	}
 
 	path := TokenFilePath()
@@ -2652,8 +2657,8 @@ func WriteTransportTokenFile(token string, uid, gid int) error {
 	}
 
 	if testing.Testing() && !isTokenHomeIsolated() {
-		panic("scion/hub: WriteTransportTokenFile called during a test without SetTokenHome(); " +
-			"call SetTokenHome(t.TempDir()) so tests never overwrite the real ~/.scion/transport-token")
+		panic("scion/hub: WriteTransportTokenFile called during a test without SetTokenHome() or SCION_TOKEN_HOME; " +
+			"call SetTokenHome(t.TempDir()) or set SCION_TOKEN_HOME so tests never overwrite the real ~/.scion/transport-token")
 	}
 
 	path := TransportTokenFilePath()
@@ -2807,8 +2812,8 @@ func RemoveTransportTokenFile() (bool, error) {
 	case TokenStoreRuntimeFile:
 		checkRuntimeStoreTestGuard(TransportTokenFilePath(), "RemoveTransportTokenFile")
 	default:
-		if testing.Testing() && !tokenHomeOverridden {
-			panic("scion/hub: RemoveTransportTokenFile called during a test without SetTokenHome()")
+		if testing.Testing() && !isTokenHomeIsolated() {
+			panic("scion/hub: RemoveTransportTokenFile called during a test without SetTokenHome() or SCION_TOKEN_HOME")
 		}
 	}
 	removed, err := removeFileNoFollow(TransportTokenFilePath())
@@ -2897,7 +2902,7 @@ func WriteTransportRefreshStatus(st TransportRefreshStatus, uid, gid int) error 
 		checkRuntimeStoreTestGuard(path, "WriteTransportRefreshStatus")
 		uid, gid = 0, 0
 	} else if testing.Testing() && !isTokenHomeIsolated() {
-		panic("scion/hub: WriteTransportRefreshStatus called during a test without SetTokenHome()")
+		panic("scion/hub: WriteTransportRefreshStatus called during a test without SetTokenHome() or SCION_TOKEN_HOME")
 	}
 	data, err := json.Marshal(st)
 	if err != nil {
@@ -2950,7 +2955,7 @@ func ReadTransportTokenFileGuarded(path string) (string, error) {
 		return tok, nil
 	}
 	if testing.Testing() && !isTokenHomeIsolated() && path == HandoffTransportTokenFilePath() {
-		return "", fmt.Errorf("scion/hub: refusing to read %s during a test without SetTokenHome()", path)
+		return "", fmt.Errorf("scion/hub: refusing to read %s during a test without SetTokenHome() or SCION_TOKEN_HOME", path)
 	}
 	return readTokenFileGuarded(path)
 }

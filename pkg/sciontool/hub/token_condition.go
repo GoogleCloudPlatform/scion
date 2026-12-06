@@ -137,7 +137,11 @@ func HubClientUnconfiguredReason() string {
 	if os.Getenv(EnvAgentID) == "" {
 		missing = append(missing, "agent ID ("+EnvAgentID+") is unset")
 	}
-	if cond := CheckTokenFile(); cond != TokenFilePresent && os.Getenv(EnvHubToken) == "" {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv(EnvTokenPrecedence)), TokenPrecedenceEnvOnly) {
+		if os.Getenv(EnvHubToken) == "" {
+			missing = append(missing, "agent credential: "+EnvHubToken+" is unset ("+EnvTokenPrecedence+"="+TokenPrecedenceEnvOnly+")")
+		}
+	} else if cond := CheckTokenFile(); cond != TokenFilePresent && os.Getenv(EnvHubToken) == "" {
 		missing = append(missing, "agent credential: token file "+string(cond)+" and no bootstrap credential")
 	}
 	return strings.Join(missing, "; ")
@@ -157,8 +161,8 @@ func RemoveTokenFile() error {
 	case TokenStoreRuntimeFile:
 		checkRuntimeStoreTestGuard(rPath, "RemoveTokenFile")
 	default:
-		if testing.Testing() && !tokenHomeOverridden {
-			panic("scion/hub: RemoveTokenFile called during a test without SetTokenHome()")
+		if testing.Testing() && !isTokenHomeIsolated() {
+			panic("scion/hub: RemoveTokenFile called during a test without SetTokenHome() or SCION_TOKEN_HOME")
 		}
 	}
 	dirFd, leaf, err := dirfd.OpenParentNoFollow(TokenFilePath())

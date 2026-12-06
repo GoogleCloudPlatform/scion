@@ -232,11 +232,73 @@ func TestTokenHome_OverrideAndFallback(t *testing.T) {
 		assert.Equal(t, "sandbox-token-value", c.token)
 	})
 
+	t.Run("override allows removal helpers without SetTokenHome", func(t *testing.T) {
+		sandboxDir := t.TempDir()
+		t.Setenv(EnvTokenHome, sandboxDir)
+
+		require.Equal(t, filepath.Join(sandboxDir, ".scion", TokenFile), TokenFilePath())
+		require.Equal(t, filepath.Join(sandboxDir, ".scion", transportauth.TransportTokenFileName), TransportTokenFilePath())
+		require.True(t, TokenHomeIsolated())
+
+		require.NoError(t, WriteTokenFile("sandbox-token-value", 0, 0))
+		require.NoError(t, RemoveTokenFile())
+		_, err := os.Stat(TokenFilePath())
+		assert.ErrorIs(t, err, os.ErrNotExist)
+
+		require.NoError(t, WriteTransportTokenFile("sandbox-transport-token", 0, 0))
+		removed, err := RemoveTransportTokenFile()
+		require.NoError(t, err)
+		assert.True(t, removed)
+		_, err = os.Stat(TransportTokenFilePath())
+		assert.ErrorIs(t, err, os.ErrNotExist)
+	})
+
 	t.Run("override pointing at default home is still guarded under go test", func(t *testing.T) {
 		t.Setenv(EnvTokenHome, defaultHome)
-		assert.False(t, TokenHomeIsolated())
+		require.False(t, TokenHomeIsolated())
+		assert.Panics(t, func() {
+			_ = WriteTokenFile("must-not-write", 0, 0)
+		})
+		assert.Panics(t, func() {
+			_ = RemoveTokenFile()
+		})
+		assert.Panics(t, func() {
+			_, _ = RemoveTransportTokenFile()
+		})
+	})
+
+	t.Run("relative alias of default home is still guarded under go test", func(t *testing.T) {
+		cwd, err := os.Getwd()
+		require.NoError(t, err)
+		rel, err := filepath.Rel(cwd, defaultHome)
+		require.NoError(t, err)
+		require.False(t, filepath.IsAbs(rel), "expected relative path to default home, got %q", rel)
+
+		t.Setenv(EnvTokenHome, rel)
+		require.False(t, TokenHomeIsolated())
 		assert.Panics(t, func() {
 			_ = WriteTokenFile("must-not-write", 0, 0)
 		})
 	})
+}
+
+func TestHubClientUnconfiguredReason_EnvOnlyPrecedence(t *testing.T) {
+	scrubHubEnv(t)
+	t.Cleanup(SetTokenHome(t.TempDir()))
+
+	t.Setenv(EnvAgentID, "agent-sandbox-test")
+	t.Setenv(EnvTokenPrecedence, TokenPrecedenceEnvOnly)
+	require.NoError(t, WriteTokenFile("file-token", 0, 0))
+
+	// With env-only precedence, a present token file does not satisfy NewClient
+	// when SCION_AUTH_TOKEN is unset.
+	t.Setenv(EnvHubToken, "")
+	reason := HubClientUnconfiguredReason()
+	assert.Contains(t, reason, EnvHubToken)
+	assert.Contains(t, reason, TokenPrecedenceEnvOnly)
+	assert.NotContains(t, reason, "file-token")
+
+	// When SCION_AUTH_TOKEN is set, nothing required is missing.
+	t.Setenv(EnvHubToken, "env-token")
+	assert.Empty(t, HubClientUnconfiguredReason())
 }

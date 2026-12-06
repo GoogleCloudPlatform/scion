@@ -165,6 +165,7 @@ func TestDelegatedCredential_FormattingOmitsToken(t *testing.T) {
 }
 
 func TestTokenHomeIsolated_OnlyAfterSetTokenHomeUnderTest(t *testing.T) {
+	scrubHubEnv(t)
 	before := TokenHomeIsolated()
 	assert.Equal(t, tokenHomeOverridden, before, "under go test, isolated means SetTokenHome is in effect")
 	restore := SetTokenHome(t.TempDir())
