@@ -1880,6 +1880,7 @@ export class ScionChatThread extends LitElement {
         font-size: var(--chat-fs-sm);
       }
 
+      .mention-results .mention-held,
       .mention-results .mention-deferred,
       .mention-results .mention-status-queued {
         color: var(--scion-warning-600);
@@ -8524,9 +8525,10 @@ export class ScionChatThread extends LitElement {
         const downgraded = secondaryResults.filter(
           (r) => r.status === 'delivered' && r.interrupted === false
         );
+        const held = secondaryResults.filter((r) => r.status === 'held');
         const deferred = secondaryResults.filter((r) => r.status === 'deferred');
         const failed = secondaryResults.filter((r) => FAILED_MENTION_STATUSES.has(r.status));
-        if (downgraded.length > 0 || deferred.length > 0 || failed.length > 0) {
+        if (downgraded.length > 0 || held.length > 0 || deferred.length > 0 || failed.length > 0) {
           rows.push({
             key: `mention:${msg.id}`,
             tpl: html`
@@ -8540,6 +8542,24 @@ export class ScionChatThread extends LitElement {
                       <span class="mention-badge mention-status mention-status-queued">
                         <sl-icon name="clock" aria-hidden="true"></sl-icon>
                         <span class="mention-slug">@${r.slug}</span> queued (not interrupted)
+                      </span>
+                    </sl-tooltip>
+                  `
+                )}
+                ${held.map(
+                  (r) => html`
+                    <sl-tooltip
+                      content=${r.error ||
+                      (r.interrupted === false
+                        ? 'Agent is suspended; interrupt was downgraded and message is queued until it resumes'
+                        : 'Agent is suspended; message is queued until it resumes')}
+                      hoist
+                    >
+                      <span class="mention-badge mention-held">
+                        <sl-icon name="clock" aria-hidden="true"></sl-icon>
+                        <span class="mention-slug">@${r.slug}</span> ${r.interrupted === false
+                          ? 'queued until it resumes (not interrupted)'
+                          : 'queued until it resumes'}
                       </span>
                     </sl-tooltip>
                   `

@@ -322,6 +322,133 @@ describe('scion-chat-thread per-mention delivery results and downgraded interrup
     expect(footer?.querySelector('.mention-badge.mention-failed')).toBeNull();
   });
 
+  it('renders held mention footer with queued-until-resume badge and no "Also notified" list', async () => {
+    apiFetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && url.includes('/messages')) {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              id: 'msg-mentions-held-only',
+              content: 'check @suspended-agent',
+              sender: 'user:me',
+              senderId: 'u1',
+              type: 'chat',
+              createdAt: '2026-12-03T09:00:00Z',
+              dispatchState: 'dispatched',
+              mentions: [{ slug: 'suspended-agent', status: 'held' }],
+            },
+            201
+          )
+        );
+      }
+      return Promise.resolve(jsonResponse({ messages: [], nextCursor: null }));
+    });
+
+    const el = await mountThread('primary-agent');
+    await triggerV2Send(el, {
+      text: 'check @suspended-agent',
+      mentions: ['suspended-agent'],
+    });
+
+    const footer = el.shadowRoot?.querySelector('.mention-results');
+    expect(footer).toBeTruthy();
+    expect(footer?.querySelector('.mention-delivered-group')).toBeNull();
+    expect(footer?.textContent).not.toContain('Also notified');
+    const heldBadge = footer?.querySelector('.mention-badge.mention-held');
+    expect(heldBadge).toBeTruthy();
+    const heldText = heldBadge?.textContent?.replace(/\s+/g, ' ').trim();
+    expect(heldText).toContain('@suspended-agent');
+    expect(heldText).toContain('queued until it resumes');
+    expect(heldText).not.toContain('not interrupted');
+    expect(footer?.querySelector('.mention-status-queued')).toBeNull();
+    expect(footer?.querySelector('.mention-badge.mention-deferred')).toBeNull();
+    expect(footer?.querySelector('.mention-badge.mention-failed')).toBeNull();
+  });
+
+  it('renders held mention with interrupted: false as a single badge noting it was not interrupted', async () => {
+    apiFetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && url.includes('/messages')) {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              id: 'msg-mentions-held-not-interrupted',
+              content: 'urgent @suspended-agent',
+              sender: 'user:me',
+              senderId: 'u1',
+              type: 'chat',
+              createdAt: '2026-12-03T09:00:00Z',
+              dispatchState: 'dispatched',
+              mentions: [{ slug: 'suspended-agent', status: 'held', interrupted: false }],
+            },
+            201
+          )
+        );
+      }
+      return Promise.resolve(jsonResponse({ messages: [], nextCursor: null }));
+    });
+
+    const el = await mountThread('primary-agent');
+    await triggerV2Send(el, {
+      text: 'urgent @suspended-agent',
+      interrupt: true,
+      mentions: ['suspended-agent'],
+    });
+
+    const footer = el.shadowRoot?.querySelector('.mention-results');
+    expect(footer).toBeTruthy();
+    expect(footer?.querySelectorAll('.mention-badge')).toHaveLength(1);
+    const heldBadge = footer?.querySelector('.mention-badge.mention-held');
+    expect(heldBadge).toBeTruthy();
+    const heldText = heldBadge?.textContent?.replace(/\s+/g, ' ').trim();
+    expect(heldText).toContain('@suspended-agent');
+    expect(heldText).toContain('queued until it resumes (not interrupted)');
+    expect(footer?.querySelector('.mention-status-queued')).toBeNull();
+  });
+
+  it('renders only held mention for a mix of delivered and held mentions', async () => {
+    apiFetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && url.includes('/messages')) {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              id: 'msg-mentions-mixed-held',
+              content: 'ping @primary-agent @ok-agent @suspended-agent',
+              sender: 'user:me',
+              senderId: 'u1',
+              type: 'chat',
+              createdAt: '2026-12-03T09:00:00Z',
+              dispatchState: 'dispatched',
+              mentions: [
+                { slug: 'primary-agent', status: 'delivered' },
+                { slug: 'ok-agent', status: 'delivered' },
+                { slug: 'suspended-agent', status: 'held' },
+              ],
+            },
+            201
+          )
+        );
+      }
+      return Promise.resolve(jsonResponse({ messages: [], nextCursor: null }));
+    });
+
+    const el = await mountThread('primary-agent');
+    await triggerV2Send(el, {
+      text: 'ping @primary-agent @ok-agent @suspended-agent',
+      mentions: ['primary-agent', 'ok-agent', 'suspended-agent'],
+    });
+
+    const footer = el.shadowRoot?.querySelector('.mention-results');
+    expect(footer).toBeTruthy();
+    expect(footer?.querySelector('.mention-delivered-group')).toBeNull();
+    expect(footer?.textContent).not.toContain('Also notified');
+    expect(footer?.textContent).not.toContain('@primary-agent');
+    expect(footer?.textContent).not.toContain('@ok-agent');
+    const heldBadge = footer?.querySelector('.mention-badge.mention-held');
+    expect(heldBadge).toBeTruthy();
+    expect(heldBadge?.textContent?.replace(/\s+/g, ' ').trim()).toContain('@suspended-agent');
+    expect(heldBadge?.textContent?.replace(/\s+/g, ' ').trim()).toContain('queued until it resumes');
+  });
+
   it('renders failed mention footer with its badge and no "Also notified" list', async () => {
     apiFetch.mockImplementation((url: string, init?: RequestInit) => {
       if (init?.method === 'POST' && url.includes('/messages')) {
