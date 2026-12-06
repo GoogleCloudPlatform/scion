@@ -188,11 +188,11 @@ func (w *suspendPathHardeningStore) ReleaseSupersededStart(ctx context.Context, 
 	if w.panicOnReleaseClaim.Load() {
 		w.firePanic("injected release superseded start panic")
 	}
-	// Disarm post-credential GetAgent panic once the superseded claim is
-	// being released (after syncAgentAfterStopRecord/getAgentBestEffort have
-	// already exercised the panic) so post-claim idle quota cleanup can read
-	// the agent row.
-	if w.armGetAgentPanicPostCred.Load() {
+	// Disarm post-credential / post-status-update GetAgent panic once the
+	// superseded claim is being released (after syncAgentAfterStopRecord,
+	// getAgentBestEffort, or settleLifecycleWrite have already exercised the
+	// panic) so post-claim idle quota cleanup can read the agent row.
+	if w.armGetAgentPanicPostCred.Load() || w.armGetAgentPanicPostStatusUpdate.Load() {
 		w.panicOnGetAgent.Store(false)
 	}
 	return w.Store.ReleaseSupersededStart(ctx, agentID, claimID, stopIntentAt)
