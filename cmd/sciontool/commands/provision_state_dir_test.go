@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
@@ -28,15 +27,6 @@ func newStateDirLayout(t *testing.T) (workspace, stateDir string) {
 		}
 	}
 	return workspace, stateDir
-}
-
-func dirMode(t *testing.T, dir string) uint32 {
-	t.Helper()
-	var st syscall.Stat_t
-	if err := syscall.Stat(dir, &st); err != nil {
-		t.Fatal(err)
-	}
-	return st.Mode & 0o7777
 }
 
 func TestProvisionStateDir(t *testing.T) {

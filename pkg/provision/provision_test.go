@@ -26,7 +26,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -377,8 +376,8 @@ func TestProvisionShared_ChownsSharedDirsIndependently(t *testing.T) {
 // root/CAP_DAC_OVERRIDE scenario is safe, only that Lchown itself does what
 // it's documented to do here.
 func TestChownProjectTree_SymlinkOutsideTree_TargetOwnershipUnchanged(t *testing.T) {
-	if goruntime.GOOS != "linux" {
-		t.Skip("ctime/uid check uses syscall.Stat_t (Linux only)")
+	if goruntime.GOOS != "linux" && goruntime.GOOS != "darwin" {
+		t.Skip("ctime/uid check uses syscall.Stat_t (Linux/Darwin only)")
 	}
 
 	// A tree we're about to run chownProjectTree over...
@@ -396,44 +395,30 @@ func TestChownProjectTree_SymlinkOutsideTree_TargetOwnershipUnchanged(t *testing
 		t.Fatalf("symlink: %v", err)
 	}
 
-	before, err := os.Lstat(outsideTarget)
-	if err != nil {
-		t.Fatalf("lstat outside target before: %v", err)
-	}
-	beforeStat := before.Sys().(*syscall.Stat_t)
+	beforeStat := lstatDetails(t, outsideTarget)
 
 	if err := chownProjectTree(context.Background(), treeRoot, treeRoot, os.Getuid(), os.Getgid()); err != nil {
 		t.Fatalf("chownProjectTree: %v", err)
 	}
 
-	after, err := os.Lstat(outsideTarget)
-	if err != nil {
-		t.Fatalf("lstat outside target after: %v", err)
-	}
-	afterStat := after.Sys().(*syscall.Stat_t)
+	afterStat := lstatDetails(t, outsideTarget)
 
-	if afterStat.Uid != beforeStat.Uid || afterStat.Gid != beforeStat.Gid {
+	if afterStat.uid != beforeStat.uid || afterStat.gid != beforeStat.gid {
 		t.Errorf("outside target ownership changed: before uid=%d gid=%d, after uid=%d gid=%d",
-			beforeStat.Uid, beforeStat.Gid, afterStat.Uid, afterStat.Gid)
+			beforeStat.uid, beforeStat.gid, afterStat.uid, afterStat.gid)
 	}
-	beforeCtime := beforeStat.Ctim
-	afterCtime := afterStat.Ctim
-	if beforeCtime != afterCtime {
+	if beforeStat.ctime != afterStat.ctime {
 		t.Errorf("outside target ctime changed (target was touched, meaning the symlink was dereferenced): before %+v, after %+v",
-			beforeCtime, afterCtime)
+			beforeStat.ctime, afterStat.ctime)
 	}
 
 	// Positive control: the symlink itself (not the target) must actually
 	// have been (l)chowned — proves chownProjectTree's walk actually visited
 	// it, not that it silently no-op'd on everything including the link.
-	linkInfo, err := os.Lstat(linkPath)
-	if err != nil {
-		t.Fatalf("lstat link: %v", err)
-	}
-	linkStat := linkInfo.Sys().(*syscall.Stat_t)
-	if int(linkStat.Uid) != os.Getuid() || int(linkStat.Gid) != os.Getgid() {
+	linkStat := lstatDetails(t, linkPath)
+	if int(linkStat.uid) != os.Getuid() || int(linkStat.gid) != os.Getgid() {
 		t.Errorf("link itself not chowned: uid=%d gid=%d, want %d:%d",
-			linkStat.Uid, linkStat.Gid, os.Getuid(), os.Getgid())
+			linkStat.uid, linkStat.gid, os.Getuid(), os.Getgid())
 	}
 }
 
@@ -446,8 +431,8 @@ func TestChownProjectTree_SymlinkOutsideTree_TargetOwnershipUnchanged(t *testing
 // must be completely untouched — not merely "not re-owned" the way the
 // file-symlink case proves, but never visited at all.
 func TestChownProjectTree_SymlinkToOutsideDirectory_NeverDescends(t *testing.T) {
-	if goruntime.GOOS != "linux" {
-		t.Skip("ctime/uid check uses syscall.Stat_t (Linux only)")
+	if goruntime.GOOS != "linux" && goruntime.GOOS != "darwin" {
+		t.Skip("ctime/uid check uses syscall.Stat_t (Linux/Darwin only)")
 	}
 
 	treeRoot := t.TempDir()
@@ -458,24 +443,18 @@ func TestChownProjectTree_SymlinkToOutsideDirectory_NeverDescends(t *testing.T) 
 	linkPath := filepath.Join(treeRoot, "link-to-outside-dir")
 	require.NoError(t, os.Symlink(outsideDir, linkPath))
 
-	before, err := os.Lstat(outsideFile)
-	require.NoError(t, err)
-	beforeStat := before.Sys().(*syscall.Stat_t)
+	beforeStat := lstatDetails(t, outsideFile)
 
 	require.NoError(t, chownProjectTree(context.Background(), treeRoot, treeRoot, os.Getuid(), os.Getgid()))
 
-	after, err := os.Lstat(outsideFile)
-	require.NoError(t, err)
-	afterStat := after.Sys().(*syscall.Stat_t)
+	afterStat := lstatDetails(t, outsideFile)
 
-	assert.Equal(t, beforeStat.Ctim, afterStat.Ctim,
+	assert.Equal(t, beforeStat.ctime, afterStat.ctime,
 		"a file inside a symlinked-to directory must never be visited at all, not even lchowned to the same uid:gid")
 
-	linkInfo, err := os.Lstat(linkPath)
-	require.NoError(t, err)
-	linkStat := linkInfo.Sys().(*syscall.Stat_t)
-	assert.Equal(t, os.Getuid(), int(linkStat.Uid), "the symlink itself must still be lchowned")
-	assert.Equal(t, os.Getgid(), int(linkStat.Gid), "the symlink itself must still be lchowned")
+	linkStat := lstatDetails(t, linkPath)
+	assert.Equal(t, os.Getuid(), int(linkStat.uid), "the symlink itself must still be lchowned")
+	assert.Equal(t, os.Getgid(), int(linkStat.gid), "the symlink itself must still be lchowned")
 }
 
 // TestChownProjectTree_DanglingSymlink_DoesNotFail proves a symlink whose
@@ -769,25 +748,17 @@ func TestChownProjectTree_RefusesFilesystemRootLookalike(t *testing.T) {
 	mustMkdirAll(t, filepath.Join(dir, "usr", "bin"))
 	mustMkdirAll(t, filepath.Join(dir, "proc"))
 
-	before, err := os.Lstat(filepath.Join(dir, "etc", "passwd"))
-	if err != nil {
-		t.Fatalf("lstat before: %v", err)
-	}
-	beforeStat := before.Sys().(*syscall.Stat_t)
+	beforeStat := lstatDetails(t, filepath.Join(dir, "etc", "passwd"))
 
-	err = chownProjectTree(context.Background(), dir, dir, os.Getuid()+1, os.Getgid()+1)
+	err := chownProjectTree(context.Background(), dir, dir, os.Getuid()+1, os.Getgid()+1)
 	if !errors.Is(err, fsutil.ErrFilesystemRootLookalike) {
 		t.Fatalf("chownProjectTree(%q) = %v, want it to wrap ErrFilesystemRootLookalike", dir, err)
 	}
 
-	after, err := os.Lstat(filepath.Join(dir, "etc", "passwd"))
-	if err != nil {
-		t.Fatalf("lstat after: %v", err)
-	}
-	afterStat := after.Sys().(*syscall.Stat_t)
-	if afterStat.Uid != beforeStat.Uid || afterStat.Gid != beforeStat.Gid {
+	afterStat := lstatDetails(t, filepath.Join(dir, "etc", "passwd"))
+	if afterStat.uid != beforeStat.uid || afterStat.gid != beforeStat.gid {
 		t.Errorf("ownership changed despite refusal: before uid=%d gid=%d, after uid=%d gid=%d",
-			beforeStat.Uid, beforeStat.Gid, afterStat.Uid, afterStat.Gid)
+			beforeStat.uid, beforeStat.gid, afterStat.uid, afterStat.gid)
 	}
 }
 
