@@ -3425,8 +3425,7 @@ export class ScionPageAdminMaintenance extends LitElement {
     const operation = this.operations.find((op) => op.key === this.runDialogKey);
     if (!operation) return nothing;
 
-    const isDestructive =
-      this.runDialogKey === 'rebuild-server' || this.runDialogKey === 'update-binary';
+    const isDestructive = this.runDialogKey === 'rebuild-server';
 
     return html`
       <sl-dialog label="Run Operation" open @sl-request-close=${() => this.closeRunDialog()}>

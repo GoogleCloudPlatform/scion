@@ -790,5 +790,52 @@ describe('scion-admin-chat-retention', () => {
 
       expect(q(el, '.manual-run-error')?.textContent).toContain('Chat retention is disabled');
     });
+
+    it('surfaces the result.error failure reason when a polled manual run fails asynchronously', async () => {
+      vi.useFakeTimers();
+      try {
+        current = settings({ enabled: true, messages_retention_days: 90 });
+        const el = document.createElement('scion-admin-chat-retention') as Panel;
+        document.body.appendChild(el);
+        await vi.advanceTimersByTimeAsync(10);
+        await el.updateComplete;
+
+        apiFetch.mockImplementation((path, init) => {
+          if (path.endsWith('/chat-retention-run/run')) {
+            return Promise.resolve(json({ runId: 'run-fail', status: 'running' }));
+          }
+          if (path.includes('/runs/run-fail')) {
+            return Promise.resolve(
+              json({
+                id: 'run-fail',
+                operationKey: 'chat-retention-run',
+                status: 'failed',
+                startedAt: '2026-12-06T12:00:00Z',
+                completedAt: '2026-12-06T12:00:05Z',
+                result: JSON.stringify({
+                  error: 'chat retention lock timed out',
+                }),
+                log: 'Waiting for the running chat retention sweep to finish\n',
+              })
+            );
+          }
+          return Promise.resolve(init?.method === 'PUT' ? putResponse() : json(current));
+        });
+
+        q(el, '.run-manual')?.click();
+        await el.updateComplete;
+        q(el, '.manual-run-confirm')?.click();
+        await vi.advanceTimersByTimeAsync(2100);
+        await el.updateComplete;
+
+        expect(q(el, '.manual-run-error')?.textContent).toContain('chat retention lock timed out');
+        expect(q(el, '.manual-run-error')?.textContent).not.toContain('Chat retention run failed.');
+        expect(q(el, '.manual-run-error')?.textContent).not.toContain('Waiting for the running');
+        expect(q(el, '.run-manual')?.hasAttribute('disabled')).toBe(false);
+        el.remove();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

@@ -1062,7 +1062,9 @@ func (s *Server) maintenanceOperationApplicable(key string) bool {
 		if s.maintenanceImageRegistry() == "" {
 			return false
 		}
+		s.mu.RLock()
 		runtimeBin := s.config.MaintenanceConfig.RuntimeBin
+		s.mu.RUnlock()
 		if runtimeBin == "" {
 			runtimeBin = scionruntime.DetectContainerRuntime()
 		}

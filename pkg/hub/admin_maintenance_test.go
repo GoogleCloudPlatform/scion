@@ -1328,3 +1328,39 @@ func TestListMaintenanceOperations_Applicability(t *testing.T) {
 		t.Error("expected pull-images applicable=true when both registry and container runtime are configured")
 	}
 }
+
+func TestMaintenanceOperationApplicable_PullImagesConcurrentConfigAccess(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	srv, _ := newTestServerWithStore(t)
+
+	srv.mu.Lock()
+	srv.config.MaintenanceConfig.ImageRegistryOverride = "ghcr.io/example"
+	srv.config.MaintenanceConfig.RuntimeBin = "docker"
+	srv.mu.Unlock()
+
+	const iterations = 100
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iterations; i++ {
+			srv.mu.Lock()
+			if i%2 == 0 {
+				srv.config.MaintenanceConfig.RuntimeBin = "docker"
+			} else {
+				srv.config.MaintenanceConfig.RuntimeBin = ""
+			}
+			srv.mu.Unlock()
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iterations; i++ {
+			_ = srv.maintenanceOperationApplicable("pull-images")
+		}
+	}()
+
+	wg.Wait()
+}

@@ -42,6 +42,7 @@ import {
 import { formatInstantWithZone } from '../../utils/time.js';
 import { formatNumber } from '../../utils/format-number.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
+import { maintenanceRunFailureMessage } from './admin-decision-retention.js';
 
 const API_PATH = '/api/v1/admin/chat-retention';
 const PREVIEW_OP = 'chat-retention-preview';
@@ -793,12 +794,17 @@ export class ScionAdminChatRetention extends LitElement {
             `/api/v1/admin/maintenance/operations/${MANUAL_RUN_OP}/runs/${encodeURIComponent(runId)}`
           );
           if (res.ok) {
-            const run = (await res.json()) as { status?: string; error?: string };
-            if (run.status === 'failed') {
-              this.manualRunError = run.error || 'Chat retention run failed.';
+            const run = (await res.json().catch(() => null)) as {
+              status?: string;
+              result?: unknown;
+              error?: string;
+              log?: string;
+            } | null;
+            if (run?.status === 'failed') {
+              this.manualRunError = maintenanceRunFailureMessage(run, 'Chat retention run failed.');
               running = false;
             } else {
-              running = running && run.status === 'running';
+              running = running && run?.status === 'running';
             }
           }
         } catch {
