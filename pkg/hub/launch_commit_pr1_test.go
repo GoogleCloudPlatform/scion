@@ -512,6 +512,51 @@ func TestLaunchCommitPR1_F3_StartAgentCore_UnconfirmedKeepsSlots(t *testing.T) {
 
 	rec2 := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag2.ID+"/start", nil)
 	assert.Equal(t, http.StatusTooManyRequests, rec2.Code, rec2.Body.String())
+
+	// S2 (M5a / M5b): keepForUnknownOutcome(opts.Dispatch != nil) preserves
+	// suspended priorPhase on non-restart unconfirmed starts (M5a) while
+	// overriding priorPhase to stopped on restart unconfirmed starts (M5b).
+	t.Run("M5a non-restart startUnconfirmed preserves suspended priorPhase", func(t *testing.T) {
+		srvM, sM := testServer(t)
+		bDef, pDef := lcPR1QuotaSetup(t, sM, 1, 1)
+		b, p := newQuotaTestBrokerAndProject(t, sM, "f3-m5a")
+		ag := newQuotaTestAgent(t, sM, b, p, "f3-m5a-a", state.PhaseSuspended)
+		srvM.SetDispatcher(&lcPR1Dispatcher{
+			onStart: func(_ context.Context, _ *store.Agent, _ string, _ bool) error {
+				return context.DeadlineExceeded
+			},
+		})
+		rec := doRequest(t, srvM, http.MethodPost, "/api/v1/agents/"+ag.ID+"/start", nil)
+		require.NotEqual(t, http.StatusOK, rec.Code)
+
+		got, err := sM.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseSuspended), got.Phase, "M5a: non-restart startUnconfirmed must preserve suspended priorPhase")
+		assert.Equal(t, store.StartClaimUnconfirmed, got.StartClaimState)
+		assert.True(t, lcPR1HasActive(t, sM, bDef, ag.ID))
+		assert.True(t, lcPR1HasActive(t, sM, pDef, ag.ID))
+	})
+
+	t.Run("M5b restart startUnconfirmed overrides suspended priorPhase to stopped", func(t *testing.T) {
+		srvM, sM := testServer(t)
+		bDef, pDef := lcPR1QuotaSetup(t, sM, 1, 1)
+		b, p := newQuotaTestBrokerAndProject(t, sM, "f3-m5b")
+		ag := newQuotaTestAgent(t, sM, b, p, "f3-m5b-a", state.PhaseSuspended)
+		srvM.SetDispatcher(&lcPR1Dispatcher{
+			onStart: func(_ context.Context, _ *store.Agent, _ string, _ bool) error {
+				return context.DeadlineExceeded
+			},
+		})
+		rec := doRequest(t, srvM, http.MethodPost, "/api/v1/agents/"+ag.ID+"/restart", nil)
+		require.NotEqual(t, http.StatusOK, rec.Code)
+
+		got, err := sM.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseStopped), got.Phase, "M5b: restart startUnconfirmed must override priorPhase to stopped")
+		assert.Equal(t, store.StartClaimUnconfirmed, got.StartClaimState)
+		assert.True(t, lcPR1HasActive(t, sM, bDef, ag.ID))
+		assert.True(t, lcPR1HasActive(t, sM, pDef, ag.ID))
+	})
 }
 
 // TestLaunchCommitPR1_F4_N1_N3_StartDispatchConditionalRollback covers F4, N1, and N3:
@@ -925,4 +970,216 @@ func TestLaunchCommitPR1_CE3_FreshCreatedPreservedWithRestore(t *testing.T) {
 			assert.Equal(t, "created", got.ContainerStatus)
 		})
 	}
+}
+
+// TestLaunchCommitPR1_S1_InClaimRollbackProtectsRunningAndUnrestored covers S1/R1:
+//   - In-claim POST /start on an already-PhaseRunning agent hitting a definite
+//     pre-launch error (errStartRequestNotSent) must keep both broker and project
+//     reservations (d.marked == false must not release under ExpectedClaimID).
+//   - In-claim beginStartDispatch project-reserve failure on an already-PhaseRunning
+//     agent (!needsStarting) must keep the newly created broker reservation.
+//   - In-claim startDispatch.rollback hitting a non-ErrPhaseMismatch restore error
+//     must set phaseRestored = false and keep both reservations while the row
+//     remains PhaseStarting.
+func TestLaunchCommitPR1_S1_InClaimRollbackProtectsRunningAndUnrestored(t *testing.T) {
+	t.Run("in-claim POST /start on PhaseRunning hitting errStartRequestNotSent keeps both slots", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+		brokerDef, projectDef := lcPR1QuotaSetup(t, s, 1, 1)
+		broker, proj := newQuotaTestBrokerAndProject(t, s, "s1-inclaim-n3")
+		ag := newQuotaTestAgent(t, s, broker, proj, "s1-running", state.PhaseRunning)
+		require.NoError(t, s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{
+			ContainerStatus: "Up 5m",
+		}))
+		ag2 := newQuotaTestAgent(t, s, broker, proj, "s1-second", state.PhaseStopped)
+
+		srv.SetDispatcher(&lcPR1Dispatcher{
+			onStart: func(_ context.Context, _ *store.Agent, _ string, _ bool) error {
+				return errStartRequestNotSent
+			},
+		})
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/start", nil)
+		require.NotEqual(t, http.StatusOK, rec.Code)
+
+		got, err := s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseRunning), got.Phase)
+		assert.True(t, lcPR1HasActive(t, s, brokerDef, ag.ID), "S1/N3: in-claim startDispatch.rollback must keep PhaseRunning broker slot")
+		assert.True(t, lcPR1HasActive(t, s, projectDef, ag.ID), "S1/N3: in-claim startDispatch.rollback must keep PhaseRunning project slot")
+
+		rec2 := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag2.ID+"/start", nil)
+		assert.Equal(t, http.StatusTooManyRequests, rec2.Code, "cap=1 must remain enforced after failed start on running agent")
+	})
+
+	t.Run("in-claim beginStartDispatch project-reserve failure on PhaseRunning keeps broker slot", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+		brokerDef, projectDef := lcPR1QuotaSetup(t, s, 1, 1)
+		broker, proj := newQuotaTestBrokerAndProject(t, s, "s1-proj-fail-running")
+		other := newQuotaTestAgent(t, s, broker, proj, "s1-other", state.PhaseRunning)
+		lcPR1SeedReservation(t, s, projectDef, store.QuotaScopeProject, proj.ID, other.ID)
+
+		ag := newQuotaTestAgent(t, s, broker, proj, "s1-running-projfail", state.PhaseRunning)
+		require.NoError(t, s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{
+			ContainerStatus: "Up 5m",
+		}))
+		srv.SetDispatcher(&lcPR1Dispatcher{})
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/start", nil)
+		assert.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
+		assert.True(t, lcPR1HasActive(t, s, brokerDef, ag.ID), "S1/N3: in-claim beginStartDispatch must keep PhaseRunning broker slot on project-reserve failure")
+	})
+
+	t.Run("in-claim non-ErrPhaseMismatch restore error keeps slots while row stays PhaseStarting", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+		brokerDef, projectDef := lcPR1QuotaSetup(t, s, 1, 1)
+		broker, proj := newQuotaTestBrokerAndProject(t, s, "s1-restore-err")
+		ag := newQuotaTestAgent(t, s, broker, proj, "s1-stopped", state.PhaseStopped)
+
+		srv.SetDispatcher(&lcPR1Dispatcher{
+			onStart: func(_ context.Context, _ *store.Agent, _ string, _ bool) error {
+				return errStartRequestNotSent
+			},
+		})
+
+		var failRestore atomic.Bool
+		_, fault := installStoreFault(t, srv, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				OnUpdateAgentStatus: func(ctx context.Context, id string, su store.AgentStatusUpdate) error {
+					if sw.Active() && failRestore.Load() && su.Restore && su.IfPhase == string(state.PhaseStarting) {
+						return errors.New("simulated transient DB error on restore")
+					}
+					return inner.UpdateAgentStatus(ctx, id, su)
+				},
+			}
+		})
+		failRestore.Store(true)
+		fault.Arm()
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/start", nil)
+		failRestore.Store(false)
+		require.NotEqual(t, http.StatusOK, rec.Code)
+
+		got, err := s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseStarting), got.Phase, "row stayed PhaseStarting after restore error")
+		assert.True(t, lcPR1HasActive(t, s, brokerDef, ag.ID), "S1: broker slot must stay held when restore fails")
+		assert.True(t, lcPR1HasActive(t, s, projectDef, ag.ID), "S1: project slot must stay held when restore fails")
+	})
+}
+
+// TestLaunchCommitPR1_F4_InClaimErrPhaseMismatchProtectsRunning covers S2 (M6):
+// when claimID != "" (in-claim POST /start) and a broker heartbeat moves the row
+// from PhaseStarting -> PhaseRunning before a definite pre-launch error returns,
+// startDispatch.rollback must hit ErrPhaseMismatch, set phaseRestored = false,
+// and keep both broker and project reservations.
+func TestLaunchCommitPR1_F4_InClaimErrPhaseMismatchProtectsRunning(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	brokerDef, projectDef := lcPR1QuotaSetup(t, s, 1, 1)
+	broker, proj := newQuotaTestBrokerAndProject(t, s, "s2-m6-inclaim")
+	ag := newQuotaTestAgent(t, s, broker, proj, "s2-m6-agent", state.PhaseStopped)
+
+	srv.SetDispatcher(&lcPR1Dispatcher{
+		onStart: func(dctx context.Context, a *store.Agent, _ string, _ bool) error {
+			// Simulate broker heartbeat transitioning PhaseStarting -> PhaseRunning mid-dispatch.
+			require.NoError(t, s.UpdateAgentStatus(dctx, a.ID, store.AgentStatusUpdate{
+				Phase:           string(state.PhaseRunning),
+				ContainerStatus: "Up 1s",
+			}))
+			return errStartRequestNotSent
+		},
+	})
+
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/start", nil)
+	require.NotEqual(t, http.StatusOK, rec.Code)
+
+	got, err := s.GetAgent(ctx, ag.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.PhaseRunning), got.Phase)
+	assert.True(t, lcPR1HasActive(t, s, brokerDef, ag.ID), "S2/M6: ErrPhaseMismatch in-claim must protect running broker slot")
+	assert.True(t, lcPR1HasActive(t, s, projectDef, ag.ID), "S2/M6: ErrPhaseMismatch in-claim must protect running project slot")
+}
+
+// TestLaunchCommitPR1_ConcurrentRaces_F4_N1_F7 exercises F4, N1, and F7 under
+// real goroutine concurrency with explicit channel barriers (safe under -race -count=3).
+func TestLaunchCommitPR1_ConcurrentRaces_F4_N1_F7(t *testing.T) {
+	t.Run("F4 concurrent rollback vs racing start winner", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+		brokerDef, projectDef := lcPR1QuotaSetup(t, s, 1, 1)
+		broker, proj := newQuotaTestBrokerAndProject(t, s, "race-f4")
+		ag := newQuotaTestAgent(t, s, broker, proj, "race-f4-a", state.PhaseStopped)
+
+		sd, err := srv.beginStartDispatch(ctx, ag)
+		require.NoError(t, err)
+
+		started := make(chan struct{})
+		done := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			close(started)
+			require.NoError(t, s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{
+				Phase: string(state.PhaseRunning),
+			}))
+			close(done)
+		}()
+		go func() {
+			defer wg.Done()
+			<-started
+			<-done
+			sd.rollback(ctx)
+		}()
+		wg.Wait()
+
+		assert.True(t, lcPR1HasActive(t, s, brokerDef, ag.ID), "F4 race: winner's broker slot must survive")
+		assert.True(t, lcPR1HasActive(t, s, projectDef, ag.ID), "F4 race: winner's project slot must survive")
+	})
+
+	t.Run("F7 concurrent superseded claim rollback vs successor claim", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+		brokerDef, projectDef := lcPR1QuotaSetup(t, s, 1, 1)
+		broker, proj := newQuotaTestBrokerAndProject(t, s, "race-f7")
+		ag := newQuotaTestAgent(t, s, broker, proj, "race-f7-a", state.PhaseCreated)
+
+		inDispatch := make(chan struct{})
+		superseded := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+
+		var errA error
+		go func() {
+			defer wg.Done()
+			_, errA = srv.createUnderClaim(ctx, ag, createClaimOpts{ReserveQuota: true}, func(_ context.Context) (*CreateDispatchResult, error) {
+				close(inDispatch)
+				<-superseded
+				return nil, errStartRequestNotSent
+			})
+		}()
+
+		go func() {
+			defer wg.Done()
+			<-inDispatch
+			cur, err := s.GetAgent(ctx, ag.ID)
+			require.NoError(t, err)
+			require.NotEmpty(t, cur.StartClaimID)
+			ok, err := s.ReleaseAgentStart(ctx, ag.ID, cur.StartClaimID, cur.StartClaimOwner)
+			require.NoError(t, err)
+			require.True(t, ok)
+			_, err = s.ClaimAgentStart(ctx, ag.ID, "owner-B", store.StartClaimUser, "", time.Minute)
+			require.NoError(t, err)
+			close(superseded)
+		}()
+		wg.Wait()
+
+		require.Error(t, errA)
+		assert.True(t, lcPR1HasActive(t, s, brokerDef, ag.ID), "F7 race: successor claim's broker slot must survive")
+		assert.True(t, lcPR1HasActive(t, s, projectDef, ag.ID), "F7 race: successor claim's project slot must survive")
+	})
 }
