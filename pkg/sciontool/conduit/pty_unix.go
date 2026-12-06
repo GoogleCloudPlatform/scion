@@ -89,7 +89,7 @@ type localPTY struct {
 // startLocalPTY starts name with args on a new pty of req's size, as
 // user, in a new session with the pty as its controlling terminal.
 func startLocalPTY(user PTYUser, req PTYRequest, name string, args ...string) (*localPTY, error) {
-	drop := user.UID > 0 && user.GID > 0
+	drop := suppgroups.ShouldDropPrivileges(user.UID, user.GID)
 	if user.RequirePrivilegeDrop && !drop {
 		return nil, errors.New("pty: privilege drop required but no agent user is set")
 	}

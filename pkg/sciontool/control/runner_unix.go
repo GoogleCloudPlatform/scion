@@ -47,7 +47,7 @@ var errNoPrivilegeDrop = errors.New("control: privilege drop required but no age
 // set and no agent user is known. Standard error is discarded, so no
 // command output reaches an error or a log.
 func NewLocalRunner(uid, gid int, username string, requirePrivilegeDrop bool) tmuxdeliver.Runner {
-	drop := uid > 0 && gid > 0
+	drop := suppgroups.ShouldDropPrivileges(uid, gid)
 	return tmuxdeliver.RunnerFunc(func(ctx context.Context, argv []string, stdin io.Reader) (string, error) {
 		if requirePrivilegeDrop && !drop {
 			return "", errNoPrivilegeDrop

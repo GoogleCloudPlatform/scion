@@ -325,13 +325,17 @@ func TestNewSnapshotProducerAndExportRunner_RootCredentialDrop(t *testing.T) {
 
 	t.Setenv("SUPER_SECRET_TOKEN", "must-not-leak")
 
-	// 1. Fail closed when ownerUID <= 0.
-	prodZero := newSnapshotProducer(home, 0, 0)
-	require.NotNil(t, prodZero)
-	assert.ErrorIs(t, prodZero(context.Background(), "/tmp/a.db", "/tmp/b.db"), shipper.ErrRootSQLiteRefused)
+	// 1. Fail closed when ownerUID or ownerGID is not positive.
+	for _, pair := range [][2]int{{0, 0}, {nobodyUID, 0}, {nobodyUID, -1}, {0, nobodyGID}, {-1, nobodyGID}, {-1, -1}} {
+		prod := newSnapshotProducer(home, pair[0], pair[1])
+		require.NotNil(t, prod)
+		assert.ErrorIs(t, prod(context.Background(), "/tmp/a.db", "/tmp/b.db"), shipper.ErrRootSQLiteRefused,
+			"newSnapshotProducer(%d, %d) must fail closed", pair[0], pair[1])
 
-	expZero := newExportRunner(home, 0, 0)
-	assert.ErrorIs(t, expZero(context.Background(), []string{"/bin/true", "{out}"}, "/tmp/b.out", 1024), shipper.ErrRootExportRefused)
+		exp := newExportRunner(home, pair[0], pair[1])
+		assert.ErrorIs(t, exp(context.Background(), []string{"/bin/true", "{out}"}, "/tmp/b.out", 1024), shipper.ErrRootExportRefused,
+			"newExportRunner(%d, %d) must fail closed", pair[0], pair[1])
+	}
 
 	// 2. Export runner drops to nobodyUID:nobodyGID with no secret env vars.
 	binDir := filepath.Join(rootTmp, "bin")
@@ -620,4 +624,37 @@ func TestCappedBuffer_BoundsMemory(t *testing.T) {
 		assert.Equal(t, len(chunk), n)
 	}
 	assert.Equal(t, maxChildStderrBytes, len(cb.String()))
+}
+
+func TestPrivexec_OwnerChecksFailClosedOnNonPositiveUIDOrGID(t *testing.T) {
+	origGeteuid := privexecGeteuid
+	privexecGeteuid = func() int { return 0 }
+	t.Cleanup(func() { privexecGeteuid = origGeteuid })
+
+	home := t.TempDir()
+
+	tests := []struct {
+		name     string
+		uid, gid int
+	}{
+		{name: "both zero", uid: 0, gid: 0},
+		{name: "uid positive gid zero", uid: 1000, gid: 0},
+		{name: "uid positive gid negative", uid: 1000, gid: -1},
+		{name: "uid zero gid positive", uid: 0, gid: 1000},
+		{name: "uid negative gid positive", uid: -1, gid: 1000},
+		{name: "both negative", uid: -1, gid: -1},
+		{name: "uid negative gid zero", uid: -1, gid: 0},
+		{name: "uid zero gid negative", uid: 0, gid: -1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prod := newSnapshotProducer(home, tt.uid, tt.gid)
+			require.NotNil(t, prod)
+			assert.ErrorIs(t, prod(context.Background(), "/nonexistent/src.db", "/nonexistent/dst.db"), shipper.ErrRootSQLiteRefused)
+
+			exp := newExportRunner(home, tt.uid, tt.gid)
+			assert.ErrorIs(t, exp(context.Background(), []string{"/bin/true", "{out}"}, "/nonexistent/out", 1024), shipper.ErrRootExportRefused)
+		})
+	}
 }

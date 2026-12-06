@@ -3692,12 +3692,24 @@ func TestConfigureSharedWorkspaceGit_FollowsSupervisorDropDecision(t *testing.T)
 	}{
 		{"usable pair", w, w, false, drop},
 		{"usable pair, enforced", w, w, true, drop},
+		{"min positive boundary", 1, 1, false, drop},
+		{"min positive boundary, enforced", 1, 1, true, drop},
 		{"uid only (gid 0)", w, 0, false, self},
 		{"uid only (gid 0), enforced", w, 0, true, refuse},
 		{"gid only (uid 0)", 0, w, false, self},
 		{"gid only (uid 0), enforced", 0, w, true, refuse},
 		{"no workload user", 0, 0, false, self},
 		{"no workload user, enforced", 0, 0, true, refuse},
+		{"negative uid, usable gid", -1, w, false, self},
+		{"negative uid, usable gid, enforced", -1, w, true, refuse},
+		{"usable uid, negative gid", w, -1, false, self},
+		{"usable uid, negative gid, enforced", w, -1, true, refuse},
+		{"both negative", -1, -1, false, self},
+		{"both negative, enforced", -1, -1, true, refuse},
+		{"negative uid, zero gid", -1, 0, false, self},
+		{"negative uid, zero gid, enforced", -1, 0, true, refuse},
+		{"zero uid, negative gid", 0, -1, false, self},
+		{"zero uid, negative gid, enforced", 0, -1, true, refuse},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Supervisor side: what identity would the harness run as?

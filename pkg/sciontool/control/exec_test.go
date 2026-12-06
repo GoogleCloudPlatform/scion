@@ -23,6 +23,7 @@ package control
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net/http"
@@ -1053,5 +1054,72 @@ func TestExecTriggerContextEnvAndBinding(t *testing.T) {
 	}
 	if got := envValue(schedProc.specs.env, agentcontrol.ExecTriggerContextEnvName); got != "" {
 		t.Fatalf("schedule run inherited SCION_TRIGGER_CONTEXT = %q, want unset", got)
+	}
+}
+
+func TestExecPrepare_PrivilegeDropMatrix(t *testing.T) {
+	const w = 4242
+
+	tests := []struct {
+		name     string
+		uid, gid int
+		wantDrop bool
+	}{
+		{name: "both positive", uid: w, gid: w, wantDrop: true},
+		{name: "min positive boundary", uid: 1, gid: 1, wantDrop: true},
+		{name: "both zero", uid: 0, gid: 0, wantDrop: false},
+		{name: "uid positive gid zero", uid: w, gid: 0, wantDrop: false},
+		{name: "uid zero gid positive", uid: 0, gid: w, wantDrop: false},
+		{name: "uid negative gid positive", uid: -1, gid: w, wantDrop: false},
+		{name: "uid positive gid negative", uid: w, gid: -1, wantDrop: false},
+		{name: "both negative", uid: -1, gid: -1, wantDrop: false},
+		{name: "uid negative gid zero", uid: -1, gid: 0, wantDrop: false},
+		{name: "uid zero gid negative", uid: 0, gid: -1, wantDrop: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name+"/enforced", func(t *testing.T) {
+			f := newExecFixture(t, func(o *ExecOptions) {
+				o.UID = tt.uid
+				o.GID = tt.gid
+				o.RequirePrivilegeDrop = true
+			})
+			req := f.startReq(1, "enforced")
+			spec, err := f.route.prepare(&req)
+			if tt.wantDrop {
+				if err != nil {
+					t.Fatalf("prepare(%d, %d, enforced) unexpected err = %v", tt.uid, tt.gid, err)
+				}
+				if !spec.drop {
+					t.Fatalf("prepare(%d, %d, enforced) spec.drop = false, want true", tt.uid, tt.gid)
+				}
+				if spec.uid != tt.uid || spec.gid != tt.gid {
+					t.Fatalf("prepare(%d, %d, enforced) spec id = %d:%d, want %d:%d", tt.uid, tt.gid, spec.uid, spec.gid, tt.uid, tt.gid)
+				}
+			} else {
+				if !errors.Is(err, errExecNoPrivilegeDrop) {
+					t.Fatalf("prepare(%d, %d, enforced) err = %v, want errExecNoPrivilegeDrop", tt.uid, tt.gid, err)
+				}
+			}
+		})
+
+		t.Run(tt.name+"/unenforced", func(t *testing.T) {
+			f := newExecFixture(t, func(o *ExecOptions) {
+				o.UID = tt.uid
+				o.GID = tt.gid
+				o.RequirePrivilegeDrop = false
+			})
+			req := f.startReq(2, "unenforced")
+			spec, err := f.route.prepare(&req)
+			if err != nil {
+				t.Fatalf("prepare(%d, %d, unenforced) unexpected err = %v", tt.uid, tt.gid, err)
+			}
+			if spec.drop != tt.wantDrop {
+				t.Fatalf("prepare(%d, %d, unenforced) spec.drop = %t, want %t", tt.uid, tt.gid, spec.drop, tt.wantDrop)
+			}
+			if spec.uid != tt.uid || spec.gid != tt.gid {
+				t.Fatalf("prepare(%d, %d, unenforced) spec id = %d:%d, want %d:%d", tt.uid, tt.gid, spec.uid, spec.gid, tt.uid, tt.gid)
+			}
+		})
 	}
 }

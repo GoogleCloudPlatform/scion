@@ -37,6 +37,7 @@ import (
 	core "github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/liveness"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/suppgroups"
 )
 
 // The exec routes (exec-schedules design "sciontool exec control routes",
@@ -419,7 +420,7 @@ func (e *execRoute) LiveWork() *liveness.LiveWork {
 // error means start_failed; its text is never shown.
 func (e *execRoute) prepare(req *agentcontrol.ExecStartRequest) (execSpec, error) {
 	o := e.opts
-	drop := o.UID > 0 && o.GID > 0
+	drop := suppgroups.ShouldDropPrivileges(o.UID, o.GID)
 	if o.RequirePrivilegeDrop && !drop {
 		return execSpec{}, errExecNoPrivilegeDrop
 	}

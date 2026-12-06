@@ -4658,7 +4658,7 @@ func configureSharedWorkspaceGitWithPolicy(agentHome string, uid, gid int, requi
 	// TestConfigureSharedWorkspaceGit_FollowsSupervisorDropDecision.
 	var configureCmd func(cmd *exec.Cmd)
 	switch {
-	case uid > 0 && gid > 0:
+	case suppgroups.ShouldDropPrivileges(uid, gid):
 		configureCmd = func(cmd *exec.Cmd) { configureGitCommandWithPolicy(cmd, uid, gid, agentHome, policy) }
 	case requirePrivilegeDrop:
 		return errSharedWorkspaceGitPrivilegeDropRequired

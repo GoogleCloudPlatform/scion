@@ -123,6 +123,71 @@ func TestConfigureGitSSH_GlobalGitconfigAndReconciliation(t *testing.T) {
 	})
 }
 
+func TestConfigureGitSSH_PrivilegeDropMatrix(t *testing.T) {
+	const w = 4242
+	if os.Getuid() == w {
+		t.Skip("test process uid collides with workload uid used here")
+	}
+	defer stagedsecrets.SetCheckRootTmpfsForTest(func(string) error { return nil })()
+	origGetuid := configureGitCommandGetuid
+	configureGitCommandGetuid = func() int { return 0 }
+	t.Cleanup(func() { configureGitCommandGetuid = origGetuid })
+
+	root := t.TempDir()
+	sshDir := filepath.Join(root, "harness-secrets", "git-ssh")
+	require.NoError(t, stagedsecrets.WriteGitSSH(root, sshDir, &stagedsecrets.GitSSH{
+		Key:        base64.StdEncoding.EncodeToString([]byte("-----BEGIN OPENSSH PRIVATE KEY-----\ntest\n-----END OPENSSH PRIVATE KEY-----\n")),
+		KnownHosts: base64.StdEncoding.EncodeToString([]byte("github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest\n")),
+		Remote:     "git@github.com:org/repo.git",
+	}))
+	t.Setenv(stagedsecrets.GitSSHDirEnv, sshDir)
+
+	tests := []struct {
+		name     string
+		uid, gid int
+		wantDrop bool
+	}{
+		{name: "both positive", uid: w, gid: w, wantDrop: true},
+		{name: "min positive boundary", uid: 1, gid: 1, wantDrop: true},
+		{name: "both zero", uid: 0, gid: 0, wantDrop: false},
+		{name: "uid positive gid zero", uid: w, gid: 0, wantDrop: false},
+		{name: "uid zero gid positive", uid: 0, gid: w, wantDrop: false},
+		{name: "uid negative gid positive", uid: -1, gid: w, wantDrop: false},
+		{name: "uid positive gid negative", uid: w, gid: -1, wantDrop: false},
+		{name: "both negative", uid: -1, gid: -1, wantDrop: false},
+		{name: "uid negative gid zero", uid: -1, gid: 0, wantDrop: false},
+		{name: "uid zero gid negative", uid: 0, gid: -1, wantDrop: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name+"/enforced", func(t *testing.T) {
+			home := t.TempDir()
+			err := configureGitSSHWithPolicy(home, tt.uid, tt.gid, true, initenv.Policy{})
+			if !tt.wantDrop {
+				assert.ErrorIs(t, err, errGitSSHPrivilegeDropRequired)
+				_, statErr := os.Stat(filepath.Join(home, ".gitconfig"))
+				assert.True(t, os.IsNotExist(statErr), ".gitconfig must not be created when refused")
+				return
+			}
+			assert.NotErrorIs(t, err, errGitSSHPrivilegeDropRequired)
+			// Dropped child cannot start (non-root) or cannot write into 0700 TempDir (root).
+			assert.Error(t, err, "expected dropped git command to fail on 0700 TempDir")
+		})
+
+		t.Run(tt.name+"/unenforced", func(t *testing.T) {
+			home := t.TempDir()
+			err := configureGitSSHWithPolicy(home, tt.uid, tt.gid, false, initenv.Policy{})
+			if !tt.wantDrop {
+				require.NoError(t, err)
+				_, statErr := os.Stat(filepath.Join(home, ".gitconfig"))
+				assert.NoError(t, statErr, "expected .gitconfig to be created for unenforced non-drop")
+				return
+			}
+			assert.Error(t, err, "expected dropped git command to fail on 0700 TempDir")
+		})
+	}
+}
+
 func TestStageGitSSHFromSourceMount(t *testing.T) {
 	defer stagedsecrets.SetCheckRootTmpfsForTest(func(string) error { return nil })()
 

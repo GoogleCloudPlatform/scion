@@ -52,6 +52,10 @@ var vacuumTimeout = 60 * time.Second
 // open cannot hang root's Wait while state.lock is held.
 var vacuumWaitDelay = 5 * time.Second
 
+// privexecGeteuid is os.Geteuid, replaceable in tests to exercise root
+// fail-closed owner checks without requiring euid 0.
+var privexecGeteuid = os.Geteuid
+
 // childStderrBuffer implements io.Writer, retaining at most limit bytes while
 // discarding excess input without returning an error so child stderr writes
 // never block or fail with EPIPE.
@@ -80,16 +84,16 @@ func (c *childStderrBuffer) String() string {
 // it re-execs "/proc/self/exe internal vacuum-sqlite" dropped to ownerUID:ownerGID
 // with a clean rootexec environment (no secrets), a per-step timeout bounded by
 // the round deadline, capped stderr capture, and --max-bytes so the child
-// enforces RLIMIT_FSIZE at the OS level. If euid == 0 and no non-root ownerUID
-// is configured, it fails closed with shipper.ErrRootSQLiteRefused. When already
-// running as a non-root user, it returns nil so the shipper uses
-// VacuumSQLiteSnapshot in-process.
+// enforces RLIMIT_FSIZE at the OS level. If euid == 0 and ownerUID/ownerGID do
+// not both pass suppgroups.ShouldDropPrivileges, it fails closed with
+// shipper.ErrRootSQLiteRefused. When already running as a non-root user, it
+// returns nil so the shipper uses VacuumSQLiteSnapshot in-process.
 func newSnapshotProducer(homeDir string, ownerUID, ownerGID int) shipper.SnapshotProducer {
-	if os.Geteuid() != 0 {
+	if privexecGeteuid() != 0 {
 		return nil
 	}
 	return func(ctx context.Context, srcPath, dstPath string) error {
-		if ownerUID <= 0 {
+		if !suppgroups.ShouldDropPrivileges(ownerUID, ownerGID) {
 			return shipper.ErrRootSQLiteRefused
 		}
 		selfExe := rootexec.SelfExe()
@@ -175,10 +179,10 @@ func isSIGXFSZ(err error) bool {
 // (no secrets), a 60s timeout, RLIMIT_FSIZE + live output-cap monitoring, and
 // process-group teardown (both on cancel and after normal exit). When running
 // as root (euid == 0), it drops privileges to ownerUID:ownerGID (failing closed
-// with shipper.ErrRootExportRefused if ownerUID <= 0).
+// with shipper.ErrRootExportRefused if !suppgroups.ShouldDropPrivileges(ownerUID, ownerGID)).
 func newExportRunner(homeDir string, ownerUID, ownerGID int) shipper.ExportRunner {
 	return func(ctx context.Context, argv []string, dstPath string, maxBytes int64) error {
-		if os.Geteuid() == 0 && ownerUID <= 0 {
+		if privexecGeteuid() == 0 && !suppgroups.ShouldDropPrivileges(ownerUID, ownerGID) {
 			return shipper.ErrRootExportRefused
 		}
 		expanded, err := shipper.ExpandExportCommand(argv, dstPath)
@@ -209,7 +213,7 @@ func newExportRunner(homeDir string, ownerUID, ownerGID int) shipper.ExportRunne
 		cmd.Dir = homeDir
 		cmd.Env = rootexec.Env("HOME=" + homeDir)
 		sysProcAttr := &syscall.SysProcAttr{Setpgid: true}
-		if os.Geteuid() == 0 {
+		if privexecGeteuid() == 0 {
 			sysProcAttr.Credential = suppgroups.Credential(uint32(ownerUID), uint32(ownerGID))
 		}
 		cmd.SysProcAttr = sysProcAttr
