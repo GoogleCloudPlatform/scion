@@ -150,13 +150,13 @@ func (s *authorizeService) CheckEffectiveMembership(ctx context.Context, userID,
 func checkEffectiveMembershipWith(
 	ctx context.Context,
 	st store.Store,
-	clamp func(context.Context, store.Store, string, []*store.RoleBinding) ([]*store.RoleBinding, error),
+	clampBindingsForUser func(context.Context, store.Store, string, []*store.RoleBinding) ([]*store.RoleBinding, error),
 	userID, projectID string,
 ) EffectiveMembershipResult {
 	if st == nil {
 		return EffectiveMembershipResult{Err: errors.New("store unavailable")}
 	}
-	if clamp == nil {
+	if clampBindingsForUser == nil {
 		return EffectiveMembershipResult{Err: errors.New("test identity clamp unavailable")}
 	}
 	now := time.Now()
@@ -167,7 +167,7 @@ func checkEffectiveMembershipWith(
 		return EffectiveMembershipResult{Err: fmt.Errorf("list direct bindings for user %s: %w", userID, err)}
 	}
 	// Unclamped read: apply the test identity clamps (fail closed).
-	if directBindings, err = clamp(ctx, st, userID, directBindings); err != nil {
+	if directBindings, err = clampBindingsForUser(ctx, st, userID, directBindings); err != nil {
 		return EffectiveMembershipResult{Err: fmt.Errorf("test identity clamp for user %s: %w", userID, err)}
 	}
 
@@ -214,7 +214,7 @@ func checkEffectiveMembershipWith(
 		if err != nil {
 			return EffectiveMembershipResult{Err: fmt.Errorf("list group bindings: %w", err)}
 		}
-		if groupBindings, err = clamp(ctx, st, userID, groupBindings); err != nil {
+		if groupBindings, err = clampBindingsForUser(ctx, st, userID, groupBindings); err != nil {
 			return EffectiveMembershipResult{Err: fmt.Errorf("test identity clamp for user %s: %w", userID, err)}
 		}
 		for _, rb := range groupBindings {
