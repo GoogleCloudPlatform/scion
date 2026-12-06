@@ -85,22 +85,37 @@ func TestExecuteMigration_NotFound(t *testing.T) {
 }
 
 func TestExecuteMigration_AlreadyCompleted(t *testing.T) {
-	srv, s := newTestServerWithStore(t)
+	srv, _ := newTestServerWithStore(t)
 
-	// Mark a migration that is not re-runnable as completed.
-	op, err := s.GetMaintenanceOperation(context.Background(), "applied-config-env-cleanup")
-	if err != nil {
-		t.Fatalf("failed to get operation: %v", err)
+	// Insert a synthetic non-rerunnable completed migration row so the
+	// !rerunnableMigrations[key] 409 path remains covered now that all seeded
+	// built-in migrations are rerunnable.
+	const key = "synthetic-non-rerunnable-migration"
+	db, _ := srv.storeDB()
+	if db == nil {
+		t.Fatal("expected non-nil sql.DB from test store")
 	}
-	now := time.Now()
-	op.Status = store.MaintenanceStatusCompleted
-	op.CompletedAt = &now
-	if err := s.UpdateMaintenanceOperation(context.Background(), op); err != nil {
-		t.Fatalf("failed to update operation: %v", err)
+	now := time.Now().UTC()
+	if _, err := db.Exec(
+		`INSERT INTO maintenance_operations (id, key, title, description, category, status, started_by, claimed_by_instance, result, metadata, created, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		"00000000-0000-0000-0000-000000000101",
+		key,
+		"Synthetic Non-Rerunnable Migration",
+		"Synthetic fixture for 409 already-completed test",
+		store.MaintenanceCategoryMigration,
+		store.MaintenanceStatusCompleted,
+		"admin@example.com",
+		"",
+		"",
+		"{}",
+		now,
+		now,
+	); err != nil {
+		t.Fatalf("failed to insert synthetic migration: %v", err)
 	}
 
 	admin := NewAuthenticatedUser("u1", "admin@example.com", "Admin", "admin", "cli")
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/maintenance/migrations/applied-config-env-cleanup/run", nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/maintenance/migrations/"+key+"/run", nil)
 	req = req.WithContext(contextWithIdentity(req.Context(), admin))
 	rr := httptest.NewRecorder()
 	srv.handleAdminMaintenanceMigrations(rr, req)
@@ -610,30 +625,13 @@ func TestParseMigrationRunRequest(t *testing.T) {
 
 // TestExecuteMigration_TopLevelDryRunIsHonored is the end-to-end form of the
 // ptone/scion#1976 bug: POSTing {"dryRun": true} to the migration run
-// endpoint used to start a REAL applied-config-env-cleanup run and strip the
-// key. It must now be a dry run (record left pending, row untouched), and an
-// unreadable dryRun must be rejected with 400 without starting anything.
+// endpoint used to start a REAL migration run. It must now be a dry run
+// (record left pending with dryRun recorded), and an unreadable dryRun must
+// be rejected with 400 without starting anything.
 func TestExecuteMigration_TopLevelDryRunIsHonored(t *testing.T) {
 	srv, s := newTestServerWithStore(t)
 	ctx := context.Background()
-	const key = "applied-config-env-cleanup"
-
-	project := &store.Project{ID: tid("project-mig-dryrun"), Name: "Mig DryRun Project", Slug: "mig-dryrun-project"}
-	if err := s.CreateProject(ctx, project); err != nil {
-		t.Fatalf("failed to create project: %v", err)
-	}
-	agent := &store.Agent{
-		ID:        tid("agent-mig-dryrun"),
-		Slug:      "agent-mig-dryrun",
-		Name:      "Mig DryRun Agent",
-		ProjectID: project.ID,
-		AppliedConfig: &store.AgentAppliedConfig{
-			Env: map[string]string{"GITHUB_TOKEN": "gh-token-value"},
-		},
-	}
-	if err := s.CreateAgent(ctx, agent); err != nil {
-		t.Fatalf("failed to create agent: %v", err)
-	}
+	const key = entadapter.ProjectStorageMigrateKey
 
 	admin := NewAuthenticatedUser("u1", "admin@example.com", "Admin", "admin", "cli")
 	post := func(body string) *httptest.ResponseRecorder {
@@ -677,13 +675,6 @@ func TestExecuteMigration_TopLevelDryRunIsHonored(t *testing.T) {
 	}
 	if !strings.Contains(op.Result, `"dryRun":true`) {
 		t.Errorf("result must record the dry run, got %s", op.Result)
-	}
-	reloaded, err := s.GetAgent(ctx, agent.ID)
-	if err != nil {
-		t.Fatalf("failed to reload agent: %v", err)
-	}
-	if _, ok := reloaded.AppliedConfig.Env["GITHUB_TOKEN"]; !ok {
-		t.Error("a dry run must not modify the stored row, but GITHUB_TOKEN was removed")
 	}
 }
 
@@ -1077,7 +1068,7 @@ func TestExecuteOperation_InvalidBranchRejected(t *testing.T) {
 
 func TestExecuteMigration_ConcurrentAdmissionRejectsDuplicate(t *testing.T) {
 	ctx := context.Background()
-	const migKey = "applied-config-env-cleanup"
+	const migKey = entadapter.ProjectStorageMigrateKey
 
 	const barrierTimeout = 10 * time.Second
 	var barrierMu sync.Mutex

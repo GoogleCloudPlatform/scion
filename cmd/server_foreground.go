@@ -4122,6 +4122,11 @@ func initHubServer(ctx context.Context, cfg *config.GlobalConfig, s store.Store,
 	// dispatch_agent triggers with empty agentRole and legacy explicit roles
 	// with empty agentRoleSource (ptone/scion#9837 §4.1, R1, N1).
 	runTriggerInstallationRoleBackfill(ctx, s, hubSrv)
+	// One-time marker-tracked boot migration adopting legacy TZ env values and
+	// stripping leaked/secret/non-allowlisted env keys from agent AppliedConfig
+	// and terminal reincarnation snapshots (ptone/scion#11174). Runs here
+	// because secret-name matching requires an initialized SecretBackend.
+	runAppliedConfigEnvCleanup(ctx, s, hubSrv)
 	// Non-fatal startup check for stored operator pricing aliases that conflict
 	// with newly bundled pricing snapshots (ptone/scion#10975).
 	hubSrv.CheckPricingConfigStartup(ctx)
