@@ -21,9 +21,24 @@ import (
 	"io"
 	"slices"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
+
+// autoExposeAllowlistExemptKeys are the AppliedConfig.Env keys the env
+// cleanup's plain-source allowlist never strips (see keysToStrip). The hub
+// writes SCION_AUTO_EXPOSE_PORTS into AppliedConfig.Env from the project
+// annotation (resolveAutoExposeEnv), and the configure PATCH keeps the
+// previous value of each of these keys when the request omits it, so a value
+// can legitimately sit in AppliedConfig.Env with no template, InlineConfig or
+// env-var source to match. None of them is ever a secret; a live secret of
+// the same name is still stripped.
+var autoExposeAllowlistExemptKeys = map[string]bool{
+	api.EnvAutoExposePorts:         true,
+	"SCION_AUTO_EXPOSE_PORTS_LIST": true,
+	"SCION_AUTO_EXPOSE_INTERVAL":   true,
+}
 
 // AppliedConfigEnvCleanupExecutor strips agent.AppliedConfig.Env and
 // agent.AppliedConfig.InlineConfig.Env entries that should never have been
@@ -71,9 +86,7 @@ import (
 // The auto-expose keys in autoExposeAllowlistExemptKeys are exempt from this
 // allowlist (the secret checks still apply): the hub derives
 // SCION_AUTO_EXPOSE_PORTS into AppliedConfig.Env from the project annotation,
-// and no plain source this job can see produces that value. Stamped
-// auto-expose values are normalized by a separate migration,
-// auto-expose-env-normalize (AutoExposeEnvNormalizeExecutor).
+// and no plain source this job can see produces that value.
 //
 // InlineConfig.Env keys are decided by a narrower rule: only the GITHUB_TOKEN
 // and live-secret-name checks above apply. InlineConfig is itself one of the

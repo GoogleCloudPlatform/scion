@@ -94,16 +94,7 @@ func TestMessageMode_ParityAndExhaustiveness(t *testing.T) {
 					assert.NoError(t, policyErr)
 				}
 
-				// 5. groupParticipantCleanupReason must not return unknown_mode
-				cleanupReason := groupParticipantCleanupReason(ag)
-				assert.NotEqual(t, groupCleanupReasonUnknown, cleanupReason)
-				if store.IsNarrowMessageMode(mode) || mode == store.MessageModeNone {
-					assert.Equal(t, mode, cleanupReason)
-				} else {
-					assert.Empty(t, cleanupReason)
-				}
-
-				// 6. computeCanReachViewer & countReachableUsers
+				// 5. computeCanReachViewer & countReachableUsers
 				canReachOwner := computeCanReachViewer(ownerIdent, ag)
 				userCount := countReachableUsers(ag)
 				if mode == store.MessageModeNone {

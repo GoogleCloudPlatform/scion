@@ -1476,3 +1476,80 @@ func TestListMaintenanceOperations_UpgradedHubShowsCurrentCatalogText(t *testing
 		t.Errorf("operation lastRun = %+v, want preserved run ID %q", gotOp.LastRun, run.ID)
 	}
 }
+
+func TestListMaintenanceOperations_UpgradedHubPrunesRetiredMigrations(t *testing.T) {
+	srv, s := newTestServerWithStore(t)
+	ctx := context.Background()
+
+	// Simulate an upgraded Hub whose database still contains rows seeded by an
+	// older release for the three retired maintenance migrations.
+	db, _ := srv.storeDB()
+	if db == nil {
+		t.Fatal("expected SQL handle from test store")
+	}
+	retiredKeys := []struct {
+		id     string
+		key    string
+		status string
+	}{
+		{"11111111-1111-1111-1111-111111111111", "applied-config-tz-cleanup", store.MaintenanceStatusPending},
+		{"22222222-2222-2222-2222-222222222222", "auto-expose-env-normalize", store.MaintenanceStatusCompleted},
+		{"33333333-3333-3333-3333-333333333333", "group-participant-mode-cleanup", store.MaintenanceStatusFailed},
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, rk := range retiredKeys {
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO maintenance_operations (id, key, title, description, category, status, claimed_by_instance, metadata, created) VALUES (?, ?, ?, ?, ?, ?, '', '{}', ?)`,
+			rk.id, rk.key, "Legacy "+rk.key, "Pre-upgrade description", store.MaintenanceCategoryMigration, rk.status, now,
+		); err != nil {
+			t.Fatalf("insert retired row %q: %v", rk.key, err)
+		}
+	}
+
+	// Simulate Hub startup migration / seeding on the upgraded binary.
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate failed: %v", err)
+	}
+
+	admin := NewAuthenticatedUser("u1", "admin@example.com", "Admin", "admin", "cli")
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/maintenance/operations", nil)
+	req = req.WithContext(contextWithIdentity(req.Context(), admin))
+	rr := httptest.NewRecorder()
+	srv.handleAdminMaintenanceOps(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	var body struct {
+		Migrations []struct {
+			Key string `json:"key"`
+		} `json:"migrations"`
+		Operations []struct {
+			Key string `json:"key"`
+		} `json:"operations"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+
+	seen := make(map[string]bool)
+	for _, m := range body.Migrations {
+		seen[m.Key] = true
+	}
+	for _, op := range body.Operations {
+		seen[op.Key] = true
+	}
+	for _, rk := range retiredKeys {
+		if seen[rk.key] {
+			t.Errorf("retired migration %q should not be listed after upgrade", rk.key)
+		}
+		runReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/maintenance/migrations/"+rk.key+"/run", nil)
+		runReq = runReq.WithContext(contextWithIdentity(runReq.Context(), admin))
+		runRR := httptest.NewRecorder()
+		srv.handleAdminMaintenanceMigrations(runRR, runReq)
+		if runRR.Code != http.StatusNotFound {
+			t.Errorf("expected 404 for retired migration %q, got %d: %s", rk.key, runRR.Code, runRR.Body.String())
+		}
+	}
+}

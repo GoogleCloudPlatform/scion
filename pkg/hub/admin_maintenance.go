@@ -386,16 +386,10 @@ func (s *Server) resolveMaintenanceExecutor(key string) (MaintenanceExecutor, er
 			return nil, fmt.Errorf("no secret backend configured; cannot run secret migration")
 		}
 		return NewSecretMigrationExecutor(s.store, backend, s.cipher), nil
-	case entadapter.AppliedConfigTZCleanupKey:
-		return &AppliedConfigTZCleanupExecutor{Store: s.store}, nil
-	case entadapter.AutoExposeEnvNormalizeKey:
-		return &AutoExposeEnvNormalizeExecutor{Store: s.store}, nil
 	case entadapter.TemplateBlobGCKey:
 		return &TemplateBlobGCExecutor{srv: s}, nil
 	case entadapter.PassthroughTranslationReviewKey:
 		return &PassthroughTranslationReviewExecutor{srv: s}, nil
-	case entadapter.GroupParticipantModeCleanupKey:
-		return &GroupParticipantModeCleanupExecutor{Store: s.store}, nil
 	case entadapter.ProjectStorageMigrateKey:
 		return &ProjectStorageMigrateExecutor{srv: s}, nil
 	case entadapter.ChatStarReconcileKey:

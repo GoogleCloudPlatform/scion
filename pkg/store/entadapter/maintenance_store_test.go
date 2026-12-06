@@ -771,6 +771,69 @@ func TestSeedMaintenanceOperations_CurrentSecretMigrationNotReopened(t *testing.
 	assert.Equal(t, store.MaintenanceStatusCompleted, op.Status)
 }
 
+// TestSeedMaintenanceOperations_PrunesRetiredOperationsOnUpgrade verifies that
+// pre-existing rows seeded by older releases for retired maintenance
+// operations are deleted when SeedMaintenanceOperations runs on startup,
+// regardless of their prior status, while active operations remain intact.
+func TestSeedMaintenanceOperations_PrunesRetiredOperationsOnUpgrade(t *testing.T) {
+	s := newTestMaintenanceStore(t)
+	ctx := context.Background()
+
+	// Seed current catalog first, then insert pre-existing rows for the retired
+	// migrations across different statuses to simulate an upgraded database.
+	require.NoError(t, s.SeedMaintenanceOperations(ctx))
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	retiredFixtures := []struct {
+		key    string
+		status string
+	}{
+		{"applied-config-tz-cleanup", store.MaintenanceStatusPending},
+		{"auto-expose-env-normalize", store.MaintenanceStatusCompleted},
+		{"group-participant-mode-cleanup", store.MaintenanceStatusFailed},
+	}
+	for _, fx := range retiredFixtures {
+		create := s.client.MaintenanceOperation.Create().
+			SetKey(fx.key).
+			SetTitle("Legacy " + fx.key).
+			SetDescription("Pre-upgrade seeded description").
+			SetCategory(store.MaintenanceCategoryMigration).
+			SetStatus(fx.status)
+		if fx.status != store.MaintenanceStatusPending {
+			create = create.SetStartedAt(now).SetCompletedAt(now).SetStartedBy("admin@example.com")
+		}
+		_, err := create.Save(ctx)
+		require.NoError(t, err)
+	}
+
+	// Simulate startup on the upgraded binary.
+	require.NoError(t, s.SeedMaintenanceOperations(ctx))
+
+	ops, err := s.ListMaintenanceOperations(ctx)
+	require.NoError(t, err)
+	assert.Len(t, ops, len(defaultSeedOperations))
+
+	byKey := make(map[string]store.MaintenanceOperation, len(ops))
+	for _, op := range ops {
+		byKey[op.Key] = op
+	}
+	for _, fx := range retiredFixtures {
+		_, present := byKey[fx.key]
+		assert.False(t, present, "retired operation %q should not be listed", fx.key)
+		_, gerr := s.GetMaintenanceOperation(ctx, fx.key)
+		assert.ErrorIs(t, gerr, store.ErrNotFound, "retired operation %q should be deleted", fx.key)
+	}
+	for _, seed := range defaultSeedOperations {
+		_, present := byKey[seed.Key]
+		assert.True(t, present, "active operation %q should remain seeded", seed.Key)
+	}
+
+	// Re-running SeedMaintenanceOperations is idempotent.
+	require.NoError(t, s.SeedMaintenanceOperations(ctx))
+	ops, err = s.ListMaintenanceOperations(ctx)
+	require.NoError(t, err)
+	assert.Len(t, ops, len(defaultSeedOperations))
+}
+
 func TestClaimMaintenanceOperationRunning(t *testing.T) {
 	s := newTestMaintenanceStore(t)
 	ctx := context.Background()
@@ -990,15 +1053,30 @@ func TestAbortRunningMaintenanceOps_Liveness(t *testing.T) {
 		SetLastSeen(storeNow.Add(-staleAfter-5*time.Second)).
 		Exec(ctx))
 
+	// Seed extra synthetic migration rows so we have 5 distinct migration
+	// rows for all ownership cases.
+	const missingMigrationKey = "test-migration-missing-owner"
+	const staleMigrationKey = "test-migration-stale-owner"
+	for _, key := range []string{missingMigrationKey, staleMigrationKey} {
+		_, err = s.client.MaintenanceOperation.Create().
+			SetKey(key).
+			SetTitle("Test " + key).
+			SetDescription("Synthetic migration for ownership test").
+			SetCategory(store.MaintenanceCategoryMigration).
+			SetStatus(store.MaintenanceStatusPending).
+			Save(ctx)
+		require.NoError(t, err)
+	}
+
 	// Seed running migrations for each owner state:
 	// (a) live owner -> untouched
 	require.NoError(t, s.ClaimMaintenanceOperationRunning(ctx, SecretHubIDMigrationKey, "admin", "hub-live", now, false))
 	// (b1) missing owner row -> aborted
-	require.NoError(t, s.ClaimMaintenanceOperationRunning(ctx, AppliedConfigTZCleanupKey, "admin", "hub-missing", now, false))
+	require.NoError(t, s.ClaimMaintenanceOperationRunning(ctx, missingMigrationKey, "admin", "hub-missing", now, false))
 	// (b2) stopped owner -> aborted
-	require.NoError(t, s.ClaimMaintenanceOperationRunning(ctx, AutoExposeEnvNormalizeKey, "admin", "hub-stopped", now, false))
+	require.NoError(t, s.ClaimMaintenanceOperationRunning(ctx, UTCTimestampNormalizeKey, "admin", "hub-stopped", now, false))
 	// (b3) stale owner -> aborted
-	require.NoError(t, s.ClaimMaintenanceOperationRunning(ctx, GroupParticipantModeCleanupKey, "admin", "hub-stale", now, false))
+	require.NoError(t, s.ClaimMaintenanceOperationRunning(ctx, staleMigrationKey, "admin", "hub-stale", now, false))
 	// (c) legacy "" owner while another instance (hub-live) is live -> untouched
 	require.NoError(t, s.ClaimMaintenanceOperationRunning(ctx, ProjectStorageMigrateKey, "admin", "", now, false))
 
@@ -1038,7 +1116,7 @@ func TestAbortRunningMaintenanceOps_Liveness(t *testing.T) {
 	assert.Equal(t, "hub-live", gotLiveRun.ClaimedByInstance)
 
 	// (b) missing, stopped, stale owners aborted and owner cleared.
-	for _, key := range []string{AppliedConfigTZCleanupKey, AutoExposeEnvNormalizeKey, GroupParticipantModeCleanupKey} {
+	for _, key := range []string{missingMigrationKey, UTCTimestampNormalizeKey, staleMigrationKey} {
 		op, gerr := s.GetMaintenanceOperation(ctx, key)
 		require.NoError(t, gerr)
 		assert.Equal(t, store.MaintenanceStatusPending, op.Status, "key %s should be reset to pending", key)
@@ -1374,7 +1452,7 @@ func TestAbortRunningMaintenanceOps_EmptyOwnerCapabilityToken(t *testing.T) {
 		require.NoError(t, his.UpsertHubInstance(ctx, store.HubInstance{
 			ID: "hub-old", Label: "old", Version: "v1", Status: "healthy", Stats: oldStats,
 		}))
-		require.NoError(t, s.ClaimMaintenanceOperationRunning(ctx, AppliedConfigTZCleanupKey, "admin", "", now, false))
+		require.NoError(t, s.ClaimMaintenanceOperationRunning(ctx, UTCTimestampNormalizeKey, "admin", "", now, false))
 		run := &store.MaintenanceOperationRun{
 			OperationKey: "pull-images",
 			Status:       store.MaintenanceStatusRunning,

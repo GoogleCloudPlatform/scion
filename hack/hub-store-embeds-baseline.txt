@@ -51,7 +51,6 @@ pkg/hub/agent_token_mint_ceiling_test.go | 1
 pkg/hub/agent_token_record_failure_test.go | 1
 pkg/hub/agent_tz_storage_test.go | 1
 pkg/hub/agent_tz_store_error_test.go | 1
-pkg/hub/applied_config_auto_expose_normalize_test.go | 4
 pkg/hub/applied_config_env_cleanup_reincarnation_test.go | 1
 pkg/hub/applied_config_env_cleanup_test.go | 1
 pkg/hub/artifacts_grant_notify_test.go | 1
@@ -179,7 +178,6 @@ pkg/hub/github_trigger_e2e_test.go | 1
 pkg/hub/github_webhook_ingress_test.go | 2
 pkg/hub/grant_audit_tx_test.go | 1
 pkg/hub/group_membership_cleanup_test.go | 1
-pkg/hub/group_participant_mode_cleanup_test.go | 1
 pkg/hub/group_role_binding_token_test.go | 1
 pkg/hub/group_token_test.go | 3
 pkg/hub/handlers_access_constraint_audit_history_test.go | 1

@@ -42,25 +42,12 @@ import (
 //     completed run must not block the run that checks and repairs them. A
 //     second run verifies the secrets already moved and rewrites none of
 //     them.
-//   - applied-config-tz-cleanup: its description promises a safe re-run that
-//     converts 0. A run strips TZ from both env copies, so a second run
-//     skips every agent it already handled and writes no agent row.
-//   - auto-expose-env-normalize: a run removes every stamp it re-derives, so
-//     a second run finds nothing to do; an agent skipped because a lookup
-//     failed is retried by the next run.
-//   - group-participant-mode-cleanup: a run without apply only reports but
-//     still completes the migration, so the applied run must be allowed
-//     afterwards; an applied run marks the rows it removes as left, so a
-//     second run removes 0.
 //   - project-storage-migrate: a run moves every legacy tree away (renamed
 //     or kept as <name>.migrated-<ts>), so a second run reports moves=0; a
 //     run that failed for one project is completed by the next.
 var rerunnableMigrations = map[string]bool{
-	entadapter.SecretHubIDMigrationKey:        true,
-	entadapter.AppliedConfigTZCleanupKey:      true,
-	entadapter.AutoExposeEnvNormalizeKey:      true,
-	entadapter.GroupParticipantModeCleanupKey: true,
-	entadapter.ProjectStorageMigrateKey:       true,
+	entadapter.SecretHubIDMigrationKey:  true,
+	entadapter.ProjectStorageMigrateKey: true,
 }
 
 // storeDB returns the store's *sql.DB and ent dialect, or nil and "" when

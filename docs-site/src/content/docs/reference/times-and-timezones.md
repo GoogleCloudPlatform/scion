@@ -113,7 +113,7 @@ A pin is the agent's explicit timezone. It is set in three ways:
   The field is accepted in any phase except on a deleted agent (`409`). A running container keeps its `TZ` until the next start, and the response warns `explicitTimezone applies at the agent's next start`. When the caller can view the agent's env, the response also carries `resolvedTimezone` (the `TZ` the next start sends, `""` when none) and `timezoneSource` (the step in the table above), as `GET /api/v1/agents/:id` does, since the zone can come from a `TZ` environment variable. See the [Agents API](/scion/reference/api/).
 - **Later, in the web dashboard.** The agent's **Edit** page has a **Timezone** field (in the **General** section of the by-function view). Pick a zone to pin it, or press **Clear** to unpin it; either is saved with the page's **Save**, like any other field, and applies at the agent's next start.
 
-An agent created by an older Hub may have a `TZ` saved in its applied config env. The Hub converts that value to a pin (source `legacy`) the first time it reads the agent's timezone. The `applied-config-tz-cleanup` operation does the same for every agent in one pass (see [Operator steps](#operator-steps)).
+An agent created by an older Hub may have a `TZ` saved in its applied config env. The Hub converts that value to a pin (source `legacy`) the first time it reads the agent's timezone.
 
 ### Reincarnate
 
@@ -139,14 +139,6 @@ Timestamp normalization (`utc-timestamp-normalize`) runs automatically at Hub st
 
 - **SQLite:** Rows that the database driver cannot read (written in a zone with a four-digit numeric offset abbreviation, such as `Asia/Kathmandu` `+0545 +0545`) are repaired automatically before the Hub uses the database, after a one-time database snapshot (`<db>.pre-utc-timestamp-normalize-<time>.bak`). On startup, the Hub also checks scalar ent time columns and JSON-embedded times in the background and, if any non-canonical values remain, runs the normalizer once after taking or reusing the same snapshot. If that run fails or is interrupted, the Hub logs an error naming the tables and retries on the next start.
 - **Postgres:** Scalar time columns are `timestamptz`. On startup, the Hub checks JSON-embedded timestamps (`agents.exposed_ports`, `access_policies.conditions`) in the background and rewrites any non-canonical values to UTC automatically.
-
-One timezone-related maintenance migration remains available from **Admin → Maintenance** (or `POST /api/v1/admin/maintenance/migrations/<key>/run`):
-
-| Key | What it does | When to run it |
-| :--- | :--- | :--- |
-| `applied-config-tz-cleanup` | Converts `TZ` values that older Hubs saved in agents' applied config env into `legacy` pins, in one pass, and reports how many agents it converted. | Optional, because the Hub already converts each agent lazily and the automatic boot env-cleanup migration (`applied_config_env_cleanup`) adopts legacy `TZ` values into `legacy` pins before stripping leaked env keys. Safe to re-run, and it can run again after it completes; a second run converts 0. |
-
-The Maintenance page offers **Run** for a pending migration and **Retry** for a failed one, and no button once a migration has completed. To re-run one of these after it has completed, use `POST /api/v1/admin/maintenance/migrations/<key>/run`.
 
 ## Related
 
