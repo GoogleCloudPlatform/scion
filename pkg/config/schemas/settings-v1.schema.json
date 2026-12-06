@@ -1679,7 +1679,8 @@
         "import_fetch_max_concurrent": {
           "type": "integer",
           "minimum": 0,
-          "description": "Maximum concurrent remote import fetches running hub-wide at once (default 4; 0 means the default). Requests beyond the limit receive 429 import_fetch_busy with Retry-After. Read at startup; restart required to change.",
+          "maximum": 64,
+          "description": "Maximum concurrent remote import fetches running hub-wide at once (default 4; 0 means the default; maximum 64, higher values are clamped). Requests beyond the limit receive 429 import_fetch_busy with Retry-After. Read at startup; restart required to change.",
           "x-env-var": "SCION_SERVER_HUB_IMPORTFETCHMAXCONCURRENT",
           "x-since": "1"
         },

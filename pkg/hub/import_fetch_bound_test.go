@@ -69,7 +69,8 @@ func TestFetchRemoteForImport_ConcurrencyBoundEnforced(t *testing.T) {
 		{name: "configured override", configured: 2, expectedMax: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			total := tc.expectedMax + 3
+			const overLimit = 3
+			total := tc.expectedMax + overLimit
 			var inFlight atomic.Int32
 			var maxSeen atomic.Int32
 			entered := make(chan struct{}, total)
@@ -103,18 +104,18 @@ func TestFetchRemoteForImport_ConcurrencyBoundEnforced(t *testing.T) {
 			}
 			assert.Equal(t, tc.expectedMax, cap(srv.importFetchGateFor().slots))
 
-			var wg sync.WaitGroup
-			paths := make([]string, total)
-			errs := make([]error, total)
-			for i := range total {
-				wg.Add(1)
+			var holderWg sync.WaitGroup
+			holderPaths := make([]string, tc.expectedMax)
+			holderErrs := make([]error, tc.expectedMax)
+			for i := range tc.expectedMax {
+				holderWg.Add(1)
 				go func(idx int) {
-					defer wg.Done()
-					paths[idx], errs[idx] = srv.fetchRemoteForImport(
+					defer holderWg.Done()
+					holderPaths[idx], holderErrs[idx] = srv.fetchRemoteForImport(
 						context.Background(),
 						store.TemplateScopeGlobal,
 						"",
-						"https://artifacts.example.com/secret-path/a.tar.gz",
+						"https://artifacts.example.com/secret-path/holder.tar.gz",
 					)
 				}(i)
 			}
@@ -123,33 +124,65 @@ func TestFetchRemoteForImport_ConcurrencyBoundEnforced(t *testing.T) {
 				select {
 				case <-entered:
 				case <-time.After(5 * time.Second):
+					close(release)
 					t.Fatal("timed out waiting for fetches to enter downloader")
 				}
 			}
-			// Give over-limit goroutines time to hit the gate and fail fast.
-			time.Sleep(50 * time.Millisecond)
+
+			// With all slots deterministically held, spawn over-limit callers
+			// and wait for them to fail fast before releasing the holders.
+			var overWg sync.WaitGroup
+			overPaths := make([]string, overLimit)
+			overErrs := make([]error, overLimit)
+			for i := range overLimit {
+				overWg.Add(1)
+				go func(idx int) {
+					defer overWg.Done()
+					overPaths[idx], overErrs[idx] = srv.fetchRemoteForImport(
+						context.Background(),
+						store.TemplateScopeGlobal,
+						"",
+						"https://artifacts.example.com/secret-path/over.tar.gz",
+					)
+				}(i)
+			}
+
+			overDone := make(chan struct{})
+			go func() {
+				overWg.Wait()
+				close(overDone)
+			}()
+			select {
+			case <-overDone:
+			case <-entered:
+				close(release)
+				holderWg.Wait()
+				t.Fatalf("over-limit caller entered downloader while %d slots were held (maxSeen=%d)", tc.expectedMax, maxSeen.Load())
+			case <-time.After(5 * time.Second):
+				close(release)
+				holderWg.Wait()
+				t.Fatal("timed out waiting for over-limit callers to fail fast")
+			}
 			assert.Equal(t, tc.expectedMax, int(maxSeen.Load()), "must not exceed configured concurrency bound")
 
 			close(release)
-			wg.Wait()
+			holderWg.Wait()
 
-			var succeeded, busy int
-			for i := range total {
-				if paths[i] != "" {
-					_ = os.RemoveAll(paths[i])
+			for i := range tc.expectedMax {
+				if holderPaths[i] != "" {
+					_ = os.RemoveAll(holderPaths[i])
 				}
-				if errs[i] == nil {
-					succeeded++
-					continue
+				require.NoError(t, holderErrs[i], "holder %d must succeed", i)
+			}
+			for i := range overLimit {
+				if overPaths[i] != "" {
+					_ = os.RemoveAll(overPaths[i])
 				}
 				var ibe *importFetchBusyError
-				require.ErrorAs(t, errs[i], &ibe, "over-limit caller must receive importFetchBusyError")
+				require.ErrorAs(t, overErrs[i], &ibe, "over-limit caller %d must receive importFetchBusyError", i)
 				assert.NotContains(t, ibe.Error(), "secret-path", "busy error must not leak source URL")
 				assert.NotContains(t, ibe.Error(), fmt.Sprintf("%d", tc.expectedMax), "busy error must not leak internal cap")
-				busy++
 			}
-			assert.Equal(t, tc.expectedMax, succeeded)
-			assert.Equal(t, total-tc.expectedMax, busy)
 
 			// Verify all slots were released after completion.
 			p, err := srv.fetchRemoteForImport(context.Background(), store.TemplateScopeGlobal, "", "https://artifacts.example.com/after.tar.gz")
@@ -208,9 +241,22 @@ func TestFetchRemoteForImport_SlotReleasedOnSuccessErrorCancelAndPanic(t *testin
 		_, ferr := srv.fetchRemoteForImport(midCtx, store.TemplateScopeGlobal, "", "https://artifacts.example.com/midcancel.tar.gz")
 		midDone <- ferr
 	}()
-	<-midEntered
+	select {
+	case <-midEntered:
+	case ferr := <-midDone:
+		midCancel()
+		t.Fatalf("mid-fetch call returned early before entering downloader (slot leaked?): %v", ferr)
+	case <-time.After(5 * time.Second):
+		midCancel()
+		t.Fatal("timed out waiting for mid-fetch call to enter downloader")
+	}
 	midCancel()
-	require.ErrorIs(t, <-midDone, context.Canceled)
+	select {
+	case ferr := <-midDone:
+		require.ErrorIs(t, ferr, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for mid-fetch call to return after cancel")
+	}
 
 	// 5. Panic inside fetch releases slot via defer.
 	importDownloadOverride = func(ctx context.Context, rawURL, authorization string) ([]byte, error) {
@@ -303,5 +349,14 @@ func TestImportFetchBusyResponseShape(t *testing.T) {
 
 	t.Run("DefaultServerConfig sets default cap", func(t *testing.T) {
 		assert.Equal(t, DefaultImportFetchMaxConcurrent, DefaultServerConfig().ImportFetchMaxConcurrent)
+	})
+
+	t.Run("newImportFetchGate clamps invalid and excessive capacities", func(t *testing.T) {
+		assert.Equal(t, DefaultImportFetchMaxConcurrent, cap(newImportFetchGate(0).slots))
+		assert.Equal(t, DefaultImportFetchMaxConcurrent, cap(newImportFetchGate(-5).slots))
+		assert.Equal(t, 1, cap(newImportFetchGate(1).slots))
+		assert.Equal(t, MaxImportFetchMaxConcurrent, cap(newImportFetchGate(MaxImportFetchMaxConcurrent).slots))
+		assert.Equal(t, MaxImportFetchMaxConcurrent, cap(newImportFetchGate(MaxImportFetchMaxConcurrent+1).slots))
+		assert.Equal(t, MaxImportFetchMaxConcurrent, cap(newImportFetchGate(1_000_000_000).slots))
 	})
 }

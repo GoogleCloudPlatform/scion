@@ -266,6 +266,9 @@ func (s *Server) handleTemplateReimport(w http.ResponseWriter, r *http.Request, 
 	var failures []ImportFailure
 	imported, err := run(failureCollector(&failures))
 	if err != nil {
+		if writeImportBusyError(w, err) {
+			return
+		}
 		if kept, ok := templateReimportKeptOnRateLimit(tmpl, sourceURL, err); ok {
 			writeJSON(w, http.StatusOK, ImportTemplatesResponse{
 				Templates:         []string{},

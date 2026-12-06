@@ -31,6 +31,11 @@ const (
 	// cap keeps parallel imports from exhausting Hub resources.
 	DefaultImportFetchMaxConcurrent = 4
 
+	// MaxImportFetchMaxConcurrent is the upper bound on
+	// server.hub.import_fetch_max_concurrent. Values above this ceiling are
+	// clamped so a misconfiguration cannot effectively disable the bound.
+	MaxImportFetchMaxConcurrent = 64
+
 	// importFetchBusyRetryAfterSeconds is the default Retry-After value (in
 	// seconds) returned when all hub-wide remote import fetch slots are busy.
 	importFetchBusyRetryAfterSeconds = 5
@@ -61,6 +66,8 @@ type importFetchGate struct {
 func newImportFetchGate(capacity int) *importFetchGate {
 	if capacity < 1 {
 		capacity = DefaultImportFetchMaxConcurrent
+	} else if capacity > MaxImportFetchMaxConcurrent {
+		capacity = MaxImportFetchMaxConcurrent
 	}
 	return &importFetchGate{
 		slots: make(chan struct{}, capacity),

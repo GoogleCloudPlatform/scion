@@ -643,6 +643,12 @@ func (s *Server) reimportTemplateSourceWithLimits(ctx context.Context, fetcher s
 		}
 	}
 
+	release, err := s.importFetchGateFor().tryAcquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	dir, err := os.MkdirTemp("", "scion-template-reimport-*")
 	if err != nil {
 		return nil, fmt.Errorf("failed to create working directory: %w", err)

@@ -217,6 +217,9 @@ func TestTemplateBatchMemo_ConcurrentReimportSharesRefAndRootTree(t *testing.T) 
 		numTemplates = 8
 		commitA      = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	)
+	// Allow all 8 concurrent reimports through the hub-wide fetch gate so this
+	// test exercises ref/root-tree batch memoization at full concurrency.
+	srv.config.ImportFetchMaxConcurrent = numTemplates
 
 	tmpls := make([]*store.Template, numTemplates)
 	for i := 0; i < numTemplates; i++ {

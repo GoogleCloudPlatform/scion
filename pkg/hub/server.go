@@ -344,7 +344,8 @@ type ServerConfig struct {
 	AllowedImportSources []string
 	// ImportFetchMaxConcurrent caps concurrent remote import fetches hub-wide
 	// (server.hub.import_fetch_max_concurrent). Zero or negative uses
-	// DefaultImportFetchMaxConcurrent.
+	// DefaultImportFetchMaxConcurrent; values above MaxImportFetchMaxConcurrent
+	// are clamped to MaxImportFetchMaxConcurrent.
 	ImportFetchMaxConcurrent int
 	// SlowRequestThreshold is the duration after which an HTTP request is
 	// logged as slow. Zero uses logging.DefaultSlowRequestThreshold.
@@ -3969,7 +3970,15 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 		cfg.LaunchKeepaliveSeconds = defaults.LaunchKeepaliveSeconds
 	}
 	if cfg.ImportFetchMaxConcurrent <= 0 {
+		if cfg.ImportFetchMaxConcurrent < 0 {
+			slog.Warn("import_fetch_max_concurrent below minimum 1, using default",
+				"configured", cfg.ImportFetchMaxConcurrent, "default", defaults.ImportFetchMaxConcurrent)
+		}
 		cfg.ImportFetchMaxConcurrent = defaults.ImportFetchMaxConcurrent
+	} else if cfg.ImportFetchMaxConcurrent > MaxImportFetchMaxConcurrent {
+		slog.Warn("import_fetch_max_concurrent above maximum, clamping",
+			"configured", cfg.ImportFetchMaxConcurrent, "max", MaxImportFetchMaxConcurrent)
+		cfg.ImportFetchMaxConcurrent = MaxImportFetchMaxConcurrent
 	}
 	if cfg.MissingAgentGrace < MinMissingAgentGrace {
 		if cfg.MissingAgentGrace != 0 {

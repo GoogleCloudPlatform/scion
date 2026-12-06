@@ -58,4 +58,19 @@ func TestImportFetchMaxConcurrent_RoundTripAndEnv(t *testing.T) {
 	cfg, err := LoadGlobalConfig("")
 	require.NoError(t, err)
 	assert.Equal(t, 7, cfg.Hub.ImportFetchMaxConcurrent)
+
+	t.Run("schema enforces 0..64 bounds", func(t *testing.T) {
+		for _, valid := range []string{"0", "1", "4", "64"} {
+			yamlDoc := "schema_version: \"1\"\nserver:\n  hub:\n    import_fetch_max_concurrent: " + valid + "\n"
+			errs, err := ValidateSettings([]byte(yamlDoc), "1")
+			require.NoError(t, err)
+			assert.Empty(t, errs, "value %s should be valid", valid)
+		}
+		for _, invalid := range []string{"-1", "65", "1000000000"} {
+			yamlDoc := "schema_version: \"1\"\nserver:\n  hub:\n    import_fetch_max_concurrent: " + invalid + "\n"
+			errs, err := ValidateSettings([]byte(yamlDoc), "1")
+			require.NoError(t, err)
+			assert.NotEmpty(t, errs, "value %s should fail schema validation", invalid)
+		}
+	})
 }
