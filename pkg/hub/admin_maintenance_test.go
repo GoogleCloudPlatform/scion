@@ -1079,9 +1079,15 @@ func TestExecuteMigration_ConcurrentAdmissionRejectsDuplicate(t *testing.T) {
 	ctx := context.Background()
 	const migKey = "applied-config-env-cleanup"
 
+	const barrierTimeout = 10 * time.Second
 	var barrierMu sync.Mutex
 	arrived := 0
 	release := make(chan struct{})
+	releaseFinish := make(chan struct{})
+	var releaseFinishOnce sync.Once
+	unblockFinish := func() {
+		releaseFinishOnce.Do(func() { close(releaseFinish) })
+	}
 
 	srv, baseStore, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
 		return &hubstorefakes.HookStore{
@@ -1096,12 +1102,35 @@ func TestExecuteMigration_ConcurrentAdmissionRejectsDuplicate(t *testing.T) {
 						close(release)
 					}
 					barrierMu.Unlock()
-					<-release
+					timer := time.NewTimer(barrierTimeout)
+					select {
+					case <-release:
+						timer.Stop()
+					case <-timer.C:
+						t.Errorf("timed out after %s waiting for concurrent requests at OnGetMaintenanceOperation barrier", barrierTimeout)
+					}
 				}
 				return op, err
 			},
+			OnFinishMaintenanceOperation: func(callCtx context.Context, op *store.MaintenanceOperation, ownerInstanceID string) error {
+				// Hold the winning dry-run goroutine in flight until both
+				// concurrent HTTP requests have completed their admission
+				// attempts; otherwise a fast dry-run on an empty SQLite DB
+				// can reset status to pending before the second request claims.
+				if op != nil && op.Key == migKey {
+					timer := time.NewTimer(barrierTimeout)
+					select {
+					case <-releaseFinish:
+						timer.Stop()
+					case <-timer.C:
+						t.Errorf("timed out after %s waiting for releaseFinish in OnFinishMaintenanceOperation", barrierTimeout)
+					}
+				}
+				return inner.FinishMaintenanceOperation(callCtx, op, ownerInstanceID)
+			},
 		}
 	})
+	t.Cleanup(unblockFinish)
 
 	seededOp, err := baseStore.GetMaintenanceOperation(ctx, migKey)
 	if err != nil {
@@ -1130,6 +1159,7 @@ func TestExecuteMigration_ConcurrentAdmissionRejectsDuplicate(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+	unblockFinish()
 
 	var okCount, conflictCount int
 	for i, code := range codes {
