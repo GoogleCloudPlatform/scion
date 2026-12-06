@@ -50,8 +50,9 @@ var projectBackfillPageSize = brokerScopedListLimit
 // with the cap check, the subject being the agent's creator. It returns nil
 // if the reservation succeeded, was already held, or no limit is defined;
 // store.ErrQuotaExceeded (a *QuotaExceededError) or ErrQuotaLockContention
-// otherwise. created reports whether this call made a new reservation; pass
-// it to rollbackProjectQuota if the admission then fails.
+// otherwise. created reports whether this call made a new reservation; on a
+// subsequent pre-launch failure release it conditionally via
+// releaseProjectQuotaIf.
 func (s *Server) checkAndReserveProjectQuota(ctx context.Context, agent *store.Agent) (created bool, err error) {
 	if s.quotaService == nil || agent == nil || agent.ProjectID == "" {
 		return false, nil
@@ -67,15 +68,6 @@ func projectQuotaSubject(agent *store.Agent) string {
 		return agent.CreatedBy
 	}
 	return agent.ProjectID
-}
-
-// releaseProjectQuota releases agent's max_agents_per_project reservation,
-// if any. Best-effort; a no-op when the agent holds none.
-func (s *Server) releaseProjectQuota(ctx context.Context, agent *store.Agent) {
-	if s.quotaService == nil || agent == nil {
-		return
-	}
-	s.quotaService.Release(ctx, store.LimitMaxAgentsPerProject, agent.ID)
 }
 
 // releaseProjectQuotaIf releases agent's max_agents_per_project reservation

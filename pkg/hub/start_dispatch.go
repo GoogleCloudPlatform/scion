@@ -143,9 +143,10 @@ var errStartingWrite = errors.New("record starting phase before dispatch")
 //     restore is dropped by the store's delete guard; the claim moved the
 //     row to stopping, and the delete engine's rollback restores stopped for
 //     a prior of starting with no start in flight.
-//   - rollback releases the reservation by agent ID when this call created
-//     it, which also drops it for a concurrent start of the same agent that
-//     reused it (pre-existing behaviour of rollbackBrokerQuota).
+//   - rollback releases the reservation conditionally when this call created
+//     it (guarded on ExpectedRunID + NoStartKindClaim + NotCounted for
+//     pre-claim callers, or ExpectedRunID + ExpectedClaimID when d.marked and
+//     phase restoration succeeded for in-claim callers).
 //
 // The caller must hold a lifecycle op (beginLifecycleOp) for agent from
 // before this call until its final status write, or until rollback.
@@ -155,6 +156,10 @@ var errStartingWrite = errors.New("record starting phase before dispatch")
 // best-effort hint on this replica only: the age gate in the reconcile
 // (reconcileMinReservationAge) is the backstop.
 func (s *Server) beginStartDispatch(ctx context.Context, agent *store.Agent) (*startDispatch, error) {
+	needsStarting := !isBrokerQuotaCountedPhase(agent.Phase) ||
+		agent.Phase == string(state.PhaseCreated) ||
+		agent.Phase == string(state.PhaseProvisioning) ||
+		(agent.Phase == string(state.PhaseRunning) && agent.ContainerStatus == "created" && agent.LastSeen.IsZero())
 	reserved, err := s.checkAndReserveBrokerQuota(ctx, agent)
 	if err != nil {
 		return nil, err
@@ -162,20 +167,28 @@ func (s *Server) beginStartDispatch(ctx context.Context, agent *store.Agent) (*s
 	projectReserved, err := s.checkAndReserveProjectQuota(ctx, agent)
 	if err != nil {
 		if reserved {
-			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
-			cond := store.AgentReleaseCond{
-				ExpectedRunID:    agent.RunID,
-				NoStartKindClaim: true,
-				NotCounted:       true,
-			}
-			if claimID := startClaimIDFromContext(ctx); claimID != "" {
-				cond = store.AgentReleaseCond{
-					ExpectedRunID:   agent.RunID,
-					ExpectedClaimID: claimID,
+			claimID := startClaimIDFromContext(ctx)
+			// When running in-claim (claimID != ""), only release via
+			// ExpectedClaimID if needsStarting is true: an already-running
+			// agent (!needsStarting) must keep the broker slot we just created
+			// (N3), and ExpectedClaimID must not be combined with NotCounted: true
+			// because PR 2 counts non-stop start claims in AgentHoldsBrokerCapacity.
+			if claimID == "" || needsStarting {
+				rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
+				cond := store.AgentReleaseCond{
+					ExpectedRunID:    agent.RunID,
+					NoStartKindClaim: true,
+					NotCounted:       true,
 				}
+				if claimID != "" {
+					cond = store.AgentReleaseCond{
+						ExpectedRunID:   agent.RunID,
+						ExpectedClaimID: claimID,
+					}
+				}
+				_, _ = s.releaseBrokerQuotaIf(rctx, agent, cond)
+				cancel()
 			}
-			_, _ = s.releaseBrokerQuotaIf(rctx, agent, cond)
-			cancel()
 		}
 		return nil, err
 	}
@@ -188,10 +201,6 @@ func (s *Server) beginStartDispatch(ctx context.Context, agent *store.Agent) (*s
 		reserved:          reserved,
 		projectReserved:   projectReserved,
 	}
-	needsStarting := !isBrokerQuotaCountedPhase(agent.Phase) ||
-		agent.Phase == string(state.PhaseCreated) ||
-		agent.Phase == string(state.PhaseProvisioning) ||
-		(agent.Phase == string(state.PhaseRunning) && agent.ContainerStatus == "created" && agent.LastSeen.IsZero())
 	if needsStarting {
 		if err := s.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
 			Phase:   string(state.PhaseStarting),
@@ -200,32 +209,46 @@ func (s *Server) beginStartDispatch(ctx context.Context, agent *store.Agent) (*s
 			// ctx may be done (the caller's start abandoned, a client gone):
 			// release conditionally on a detached, bounded context, as rollback
 			// does, so a racing start that reused the slot keeps it (N1).
-			// When running under an active start claim we hold, guard on
-			// ExpectedClaimID (and NotCounted unless a delete now holds the row,
-			// since a delete moves phase to stopping).
+			// When running under an active start claim we hold (claimID != ""),
+			// never combine ExpectedClaimID with NotCounted: true (PR 2 counts
+			// non-stop start claims in AgentHoldsBrokerCapacity). On
+			// ErrPhaseMismatch without a delete hold (e.g. a heartbeat moved
+			// the row to running), skip in-claim release and let run.finish()
+			// -> releaseSlotIfIdle() decide once the claim clears.
 			deleteHeld := errors.Is(err, store.ErrPhaseMismatch) && s.deleteHoldsRow(ctx, agent.ID)
-			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
+			claimID := startClaimIDFromContext(ctx)
+			canRelease := true
 			cond := store.AgentReleaseCond{
 				ExpectedRunID:    agent.RunID,
 				NoStartKindClaim: true,
 				NotCounted:       true,
 			}
-			if claimID := startClaimIDFromContext(ctx); claimID != "" {
-				cond = store.AgentReleaseCond{
-					ExpectedRunID:   agent.RunID,
-					ExpectedClaimID: claimID,
-					NotCounted:      !deleteHeld && !errors.Is(err, store.ErrDeleteInProgress),
+			if claimID != "" {
+				if errors.Is(err, store.ErrPhaseMismatch) && !deleteHeld && !errors.Is(err, store.ErrDeleteInProgress) {
+					canRelease = false
+				} else {
+					cond = store.AgentReleaseCond{
+						ExpectedRunID:   agent.RunID,
+						ExpectedClaimID: claimID,
+					}
 				}
 			} else if deleteHeld {
+				// Pre-claim caller (e.g. beginStartDispatch / POST /restart)
+				// hitting a delete-claimed PhaseStopping row: clear NotCounted
+				// so the newly created slot is released immediately while
+				// ExpectedRunID + NoStartKindClaim still guard against racing starts.
 				cond.NotCounted = false
 			}
-			if reserved {
-				_, _ = s.releaseBrokerQuotaIf(rctx, agent, cond)
+			if canRelease && (reserved || projectReserved) {
+				rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startDispatchRollbackTimeout)
+				if reserved {
+					_, _ = s.releaseBrokerQuotaIf(rctx, agent, cond)
+				}
+				if projectReserved {
+					_, _ = s.releaseProjectQuotaIf(rctx, agent, cond)
+				}
+				cancel()
 			}
-			if projectReserved {
-				_, _ = s.releaseProjectQuotaIf(rctx, agent, cond)
-			}
-			cancel()
 			if deleteHeld {
 				// A delete claimed the row after it moved on from the
 				// caller's copy (a claim on an active row moves it to
@@ -376,14 +399,16 @@ func (d *startDispatch) rollback(ctx context.Context) {
 			phaseRestored = false
 			phaseMismatched = true
 		} else if err != nil {
+			phaseRestored = false
 			d.s.agentLifecycleLog.Warn("start dispatch: failed to restore prior phase after failed dispatch",
 				"agent_id", d.agent.ID, "prior_phase", d.priorPhase, "error", err)
 		} else if !heldMessageTargetPhaseEligible(d.priorPhase) {
 			d.s.expireHeldMessagesForAgent(rctx, d.agent.ID, holdFailReasonAgentStopped)
 		}
 	}
-	allowInClaimDeleteRelease := claimID != "" && phaseMismatched && d.s.deleteHoldsRow(ctx, d.agent.ID)
-	if (phaseRestored || allowInClaimDeleteRelease) && (d.reserved || d.projectReserved) {
+	allowInClaimDeleteRelease := claimID != "" && d.marked && phaseMismatched && d.s.deleteHoldsRow(ctx, d.agent.ID)
+	canRelease := (phaseRestored && (claimID == "" || d.marked)) || allowInClaimDeleteRelease
+	if canRelease && (d.reserved || d.projectReserved) {
 		cond := store.AgentReleaseCond{
 			ExpectedRunID:    d.agent.RunID,
 			NoStartKindClaim: true,
@@ -472,12 +497,15 @@ func (d *startDispatch) settle() {
 // keepForUnknownOutcome prepares d's rollback for a start whose outcome is
 // unknown (ptone/scion#5143): the rollback then releases nothing, so the
 // broker and project reservations this hold created or re-asserted stay
-// held, and it restores stopped, not the prior phase, when this hold wrote
-// starting (any uncounted prior phase: a restored suspended, halted or error
-// phase would keep the agent from reading running if the start did land, and
-// a suspended one would resume the old session on the next start). The
-// start claim's settlement frees the slots: the reaper's release, then the
-// idle releases. Nil-safe; a no-op once d is settled.
+// held. When overridePriorToStopped is true (restarts whose stop leg already
+// stopped the previous container) and this hold wrote starting, rollback
+// restores stopped instead of the prior phase (a restored suspended, halted or
+// error phase would keep the agent from reading running if the start did land,
+// and a suspended one would resume the old session on the next start). When
+// overridePriorToStopped is false (non-restart starts), rollback preserves
+// priorPhase and any retained suspend/stop activity. The start claim's
+// settlement frees the slots: the reaper's release, then the idle releases.
+// Nil-safe; a no-op once d is settled.
 func (d *startDispatch) keepForUnknownOutcome(overridePriorToStopped bool) {
 	if d == nil || d.settled {
 		return
