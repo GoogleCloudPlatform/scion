@@ -106,8 +106,8 @@ func TestConversationCatchUpAndMessages_PendingDeliveryAnnotation(t *testing.T) 
 			RecipientID:    callerID,
 			Msg:            "CALLER_DEFERRED_BODY",
 			DispatchState:  store.MessageDispatchDeferred,
-			DeliveryStatus: store.DeliveryStatusAccepted,
-			CreatedAt:      base.Add(90 * time.Second),
+			// DeliveryStatus intentionally empty to verify derivation produces "deferred".
+			CreatedAt: base.Add(90 * time.Second),
 		},
 		{
 			ID:             "msg-caller-decision-confirm",
@@ -119,8 +119,20 @@ func TestConversationCatchUpAndMessages_PendingDeliveryAnnotation(t *testing.T) 
 			Type:           messages.TypeDecisionResponse,
 			DispatchState:  store.MessageDispatchDispatched,
 			DeliveryStatus: store.DeliveryStatusAccepted,
-			// DispatchedAt intentionally nil: comment-free confirmations are never dispatched.
+			// DispatchedAt intentionally nil: legacy pre-10525 comment-free confirmation.
 			CreatedAt: base.Add(75 * time.Second),
+		},
+		{
+			ID:             "msg-caller-decision-confirm-na",
+			ConversationID: convID,
+			Sender:         "user:alice@example.com",
+			Recipient:      "agent:" + callerSlug,
+			RecipientID:    callerID,
+			Msg:            "CALLER_DECISION_CONFIRM_NA_BODY",
+			Type:           messages.TypeDecisionResponse,
+			DispatchState:  store.MessageDispatchNotApplicable,
+			// DeliveryStatus intentionally empty to verify derivation produces "not_applicable".
+			CreatedAt: base.Add(70 * time.Second),
 		},
 		{
 			ID:             "msg-caller-delivered",
@@ -182,7 +194,11 @@ func TestConversationCatchUpAndMessages_PendingDeliveryAnnotation(t *testing.T) 
 			}
 			if strings.Contains(line, "CALLER_DECISION_CONFIRM_BODY") && i+1 < len(lines) {
 				assert.NotContains(t, lines[i+1], "pending delivery",
-					"comment-free decision confirmation must not be followed by pending delivery notice")
+					"legacy comment-free decision confirmation must not be followed by pending delivery notice")
+			}
+			if strings.Contains(line, "CALLER_DECISION_CONFIRM_NA_BODY") && i+1 < len(lines) {
+				assert.NotContains(t, lines[i+1], "pending delivery",
+					"not_applicable decision confirmation must not be followed by pending delivery notice")
 			}
 			if strings.Contains(line, "CALLER_DELIVERED_BODY") && i+1 < len(lines) {
 				assert.NotContains(t, lines[i+1], "pending delivery",
@@ -205,7 +221,7 @@ func TestConversationCatchUpAndMessages_PendingDeliveryAnnotation(t *testing.T) 
 			if strings.Contains(line, "msg-caller-pending") || strings.Contains(line, "msg-caller-accepted") || strings.Contains(line, "msg-caller-held-derived") {
 				assert.Contains(t, line, wantNote)
 			}
-			if strings.Contains(line, "msg-caller-deferred") || strings.Contains(line, "msg-caller-decision-confirm") || strings.Contains(line, "msg-caller-delivered") || strings.Contains(line, "msg-other-accepted") {
+			if strings.Contains(line, "msg-caller-deferred") || strings.Contains(line, "msg-caller-decision-confirm") || strings.Contains(line, "msg-caller-decision-confirm-na") || strings.Contains(line, "msg-caller-delivered") || strings.Contains(line, "msg-other-accepted") {
 				assert.NotContains(t, line, "pending delivery")
 			}
 		}
@@ -215,7 +231,7 @@ func TestConversationCatchUpAndMessages_PendingDeliveryAnnotation(t *testing.T) 
 		t.Helper()
 		var parsed messageListJSONOutput
 		require.NoError(t, json.Unmarshal([]byte(out), &parsed))
-		require.Len(t, parsed.Items, 7)
+		require.Len(t, parsed.Items, 8)
 		byID := map[string]store.Message{}
 		for _, item := range parsed.Items {
 			byID[item.ID] = item
@@ -223,9 +239,11 @@ func TestConversationCatchUpAndMessages_PendingDeliveryAnnotation(t *testing.T) 
 		assert.Equal(t, store.DeliveryStatusAccepted, byID["msg-caller-pending"].DeliveryStatus)
 		assert.Equal(t, store.DeliveryStatusAccepted, byID["msg-caller-accepted"].DeliveryStatus)
 		assert.Equal(t, store.DeliveryStatusAccepted, byID["msg-caller-held-derived"].DeliveryStatus)
-		assert.Equal(t, store.DeliveryStatusAccepted, byID["msg-caller-deferred"].DeliveryStatus)
+		assert.Equal(t, store.DeliveryStatusDeferred, byID["msg-caller-deferred"].DeliveryStatus)
 		assert.Equal(t, store.MessageDispatchDeferred, byID["msg-caller-deferred"].DispatchState)
 		assert.Equal(t, store.DeliveryStatusAccepted, byID["msg-caller-decision-confirm"].DeliveryStatus)
+		assert.Equal(t, store.DeliveryStatusNotApplicable, byID["msg-caller-decision-confirm-na"].DeliveryStatus)
+		assert.Equal(t, store.MessageDispatchNotApplicable, byID["msg-caller-decision-confirm-na"].DispatchState)
 		assert.Equal(t, store.DeliveryStatusDelivered, byID["msg-caller-delivered"].DeliveryStatus)
 		assert.Equal(t, store.DeliveryStatusAccepted, byID["msg-other-accepted"].DeliveryStatus)
 	}

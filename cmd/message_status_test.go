@@ -79,6 +79,8 @@ func TestFormatVerifiedStatus(t *testing.T) {
 	assert.Equal(t, "-", formatVerifiedStatus(nil, store.DeliveryStatusAccepted))
 	assert.Equal(t, "-", formatVerifiedStatus(nil, store.DeliveryStatusUnconfirmed))
 	assert.Equal(t, "-", formatVerifiedStatus(nil, store.DeliveryStatusFailed))
+	assert.Equal(t, "-", formatVerifiedStatus(nil, store.DeliveryStatusDeferred))
+	assert.Equal(t, "-", formatVerifiedStatus(nil, store.DeliveryStatusNotApplicable))
 	assert.Equal(t, "-", formatVerifiedStatus(nil, ""))
 	tr := true
 	assert.Equal(t, "true", formatVerifiedStatus(&tr, store.DeliveryStatusDelivered))
@@ -284,6 +286,30 @@ func TestMessageDeliveryWaitMatrix(t *testing.T) {
 			},
 		}
 	}
+	deferred := func(id, kind string) pollResponse {
+		return pollResponse{
+			httpStatus: http.StatusOK,
+			status: &hubclient.MessageDeliveryStatus{
+				ID:             id,
+				ConversationID: "conv-matrix",
+				RecipientKind:  kind,
+				DeliveryStatus: store.DeliveryStatusDeferred,
+				DispatchState:  store.MessageDispatchDeferred,
+			},
+		}
+	}
+	notApplicable := func(id, kind string) pollResponse {
+		return pollResponse{
+			httpStatus: http.StatusOK,
+			status: &hubclient.MessageDeliveryStatus{
+				ID:             id,
+				ConversationID: "conv-matrix",
+				RecipientKind:  kind,
+				DeliveryStatus: store.DeliveryStatusNotApplicable,
+				DispatchState:  store.MessageDispatchNotApplicable,
+			},
+		}
+	}
 	errResp := func(code int, body string) pollResponse {
 		return pollResponse{httpStatus: code, rawBody: body}
 	}
@@ -420,6 +446,28 @@ func TestMessageDeliveryWaitMatrix(t *testing.T) {
 			wantPolls:    2,
 			wantSleeps:   []time.Duration{1 * time.Second},
 			wantDelivery: store.DeliveryStatusUnconfirmed,
+		},
+		{
+			name:           "outcome/deferred_exits_5_immediately",
+			sendPath:       "agent",
+			msgID:          "msg-deferred",
+			timeout:        120 * time.Second,
+			pollFn:         func(int32) pollResponse { return deferred("msg-deferred", "agent") },
+			wantExitCode:   5,
+			wantPolls:      1,
+			wantErrContain: "catch-up",
+			wantDelivery:   store.DeliveryStatusDeferred,
+		},
+		{
+			name:           "outcome/not_applicable_exits_5_immediately",
+			sendPath:       "agent",
+			msgID:          "msg-not-applicable",
+			timeout:        120 * time.Second,
+			pollFn:         func(int32) pollResponse { return notApplicable("msg-not-applicable", "agent") },
+			wantExitCode:   5,
+			wantPolls:      1,
+			wantErrContain: "not_applicable",
+			wantDelivery:   store.DeliveryStatusNotApplicable,
 		},
 		// --- Error classes ---
 		{

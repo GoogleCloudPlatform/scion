@@ -73,6 +73,7 @@ const AGENT_DELIVERY_STATES = new Set([
   'dispatched',
   'delivered',
   'deferred',
+  'not_applicable',
   'failed',
   'partial',
   'waking',

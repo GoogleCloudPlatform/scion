@@ -146,6 +146,7 @@ describe('no-recipient-notice', () => {
       'dispatched',
       'delivered',
       'deferred',
+      'not_applicable',
       'failed',
       'partial',
       'waking',

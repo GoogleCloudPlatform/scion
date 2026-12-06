@@ -920,7 +920,7 @@ func (s *Server) execDispatchMessage(ctx context.Context, d store.BrokerDispatch
 			switch msgRow.DispatchState {
 			case store.MessageDispatchDelivered, store.MessageDispatchDelivering, store.MessageDispatchPartial:
 				return "", nil
-			case store.MessageDispatchFailed, store.MessageDispatchDeferred, store.MessageDispatchAwaitingSession:
+			case store.MessageDispatchFailed, store.MessageDispatchDeferred, store.MessageDispatchAwaitingSession, store.MessageDispatchNotApplicable:
 				return "", fmt.Errorf("message %s is %s; skipping stale cross-node dispatch", args.MessageID, msgRow.DispatchState)
 			}
 		}

@@ -5127,7 +5127,8 @@ export class ScionChatMessage extends LitElement {
     if (
       this.dispatchState === 'failed' ||
       this.dispatchState === 'deferred' ||
-      this.dispatchState === 'no_recipient'
+      this.dispatchState === 'no_recipient' ||
+      this.dispatchState === 'not_applicable'
     ) {
       return nothing;
     }
@@ -5217,6 +5218,10 @@ export class ScionChatMessage extends LitElement {
                 Delivered
               </div>
             `;
+      case 'not_applicable':
+        // ptone/scion#10525: recorded without live delivery (e.g. comment-free
+        // decision confirmation); render no delivery badge.
+        return nothing;
       case 'deferred':
         // F5 (p2a-r2 review): design agent-reincarnate §3.7 — the
         // recipient is mid-`scion reincarnate`. The message was saved to
