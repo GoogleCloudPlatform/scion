@@ -139,6 +139,15 @@ type ProjectService interface {
 	// settings (PUT /api/v1/projects/{id}/trigger-sources/github).
 	UpdateGitHubTriggerSettings(ctx context.Context, projectID string, req *UpdateProjectGitHubTriggerSettingsRequest) (*ProjectGitHubTriggerSettings, error)
 
+	// GetJiraTriggerSettings retrieves the project's Jira trigger source
+	// settings and readiness warnings
+	// (GET /api/v1/projects/{id}/trigger-sources/jira).
+	GetJiraTriggerSettings(ctx context.Context, projectID string) (*ProjectJiraTriggerSettings, error)
+
+	// UpdateJiraTriggerSettings updates the project's Jira trigger source
+	// settings (PUT /api/v1/projects/{id}/trigger-sources/jira).
+	UpdateJiraTriggerSettings(ctx context.Context, projectID string, req *UpdateProjectJiraTriggerSettingsRequest) (*ProjectJiraTriggerSettings, error)
+
 	// GetGitHub retrieves the project's GitHub App integration read model
 	// (GET /api/v1/projects/{id}/github).
 	GetGitHub(ctx context.Context, projectID string) (*ProjectGitHub, error)
@@ -851,4 +860,50 @@ func (s *projectService) UpdateGitHubTriggerSettings(ctx context.Context, projec
 		return nil, err
 	}
 	return apiclient.DecodeRequired[ProjectGitHubTriggerSettings](resp)
+}
+
+// ProjectJiraTriggerSettings is the response payload for
+// GET/PUT /api/v1/projects/{id}/trigger-sources/jira.
+type ProjectJiraTriggerSettings struct {
+	TriggersEnabled bool     `json:"triggers_enabled"`
+	Linked          bool     `json:"linked"`
+	Warnings        []string `json:"warnings,omitempty"`
+}
+
+// UpdateProjectJiraTriggerSettingsRequest is the request body for
+// PUT /api/v1/projects/{id}/trigger-sources/jira.
+type UpdateProjectJiraTriggerSettingsRequest struct {
+	TriggersEnabled *bool `json:"triggers_enabled"`
+}
+
+func projectJiraTriggerSettingsPath(projectID string) string {
+	return "/api/v1/projects/" + url.PathEscape(projectID) + "/trigger-sources/jira"
+}
+
+// GetJiraTriggerSettings retrieves the project's Jira trigger source settings
+// and readiness warnings.
+func (s *projectService) GetJiraTriggerSettings(ctx context.Context, projectID string) (*ProjectJiraTriggerSettings, error) {
+	if projectID == "" {
+		return nil, errors.New("project ID is required")
+	}
+	resp, err := s.c.get(ctx, projectJiraTriggerSettingsPath(projectID), nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ProjectJiraTriggerSettings](resp)
+}
+
+// UpdateJiraTriggerSettings updates the project's Jira trigger source settings.
+func (s *projectService) UpdateJiraTriggerSettings(ctx context.Context, projectID string, req *UpdateProjectJiraTriggerSettingsRequest) (*ProjectJiraTriggerSettings, error) {
+	if projectID == "" {
+		return nil, errors.New("project ID is required")
+	}
+	if req == nil {
+		return nil, errors.New("jira trigger settings update request is required")
+	}
+	resp, err := s.c.put(ctx, projectJiraTriggerSettingsPath(projectID), req, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ProjectJiraTriggerSettings](resp)
 }

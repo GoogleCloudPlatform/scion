@@ -42,8 +42,9 @@ const (
 // ProjectJiraTriggerSettingsResponse is the response payload for
 // GET/PUT /api/v1/projects/{id}/trigger-sources/jira.
 type ProjectJiraTriggerSettingsResponse struct {
-	TriggersEnabled bool `json:"triggers_enabled"`
-	Linked          bool `json:"linked"`
+	TriggersEnabled bool     `json:"triggers_enabled"`
+	Linked          bool     `json:"linked"`
+	Warnings        []string `json:"warnings,omitempty"`
 }
 
 // ProjectJiraTriggerSettingsUpdateRequest is the request body for
@@ -85,6 +86,7 @@ func registerJiraTriggerSource() {
 			AuthorizeResume:            authorizeJiraTriggerResume,
 			SourceLimitMessage:         jiraTriggerSourceLimitMessage,
 		},
+		Presets:         newJiraPresetProvider(),
 		SettingsHandler: handleJiraTriggerSourceSettings,
 	})
 }
@@ -422,7 +424,8 @@ func (s *Server) handleGetProjectJiraTriggerSettings(w http.ResponseWriter, r *h
 	if !s.authorize(w, r, projectResource(project), ActionRead) {
 		return
 	}
-	link, err := s.store.GetJiraProjectLink(r.Context(), project.ID)
+	ctx := r.Context()
+	link, err := s.store.GetJiraProjectLink(ctx, project.ID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeJSON(w, http.StatusOK, ProjectJiraTriggerSettingsResponse{
@@ -434,9 +437,11 @@ func (s *Server) handleGetProjectJiraTriggerSettings(w http.ResponseWriter, r *h
 		InternalError(w)
 		return
 	}
+	warnings := s.collectJiraStaleMentionWarnings(ctx, project.ID, link)
 	writeJSON(w, http.StatusOK, ProjectJiraTriggerSettingsResponse{
 		TriggersEnabled: link.TriggersEnabled,
 		Linked:          true,
+		Warnings:        warnings,
 	})
 }
 
@@ -493,5 +498,6 @@ func (s *Server) handlePutProjectJiraTriggerSettings(w http.ResponseWriter, r *h
 	writeJSON(w, http.StatusOK, ProjectJiraTriggerSettingsResponse{
 		TriggersEnabled: res.Link.TriggersEnabled,
 		Linked:          true,
+		Warnings:        s.collectJiraStaleMentionWarnings(ctx, project.ID, res.Link),
 	})
 }

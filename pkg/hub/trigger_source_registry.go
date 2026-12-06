@@ -128,6 +128,15 @@ type TriggerSourcePresetProvider struct {
 	// Compile compiles a preset ID and form fields into the JSON-serializable
 	// compiled preset response body.
 	Compile func(presetID string, fields map[string]any) (any, *TriggerPresetCompileError)
+	// ResolveFields optionally resolves provider-specific server-side field
+	// defaults before Compile runs when POST /api/v1/trigger-presets/compile is
+	// called with a project_id. A non-nil *TriggerPresetCompileError is a
+	// caller-correctable validation failure (400). A non-nil error is an
+	// infrastructure failure (store, context, secret backend) and is mapped by
+	// writeErrorFromErr (5xx); it must never wrap a business state in
+	// store.ErrNotFound, which would surface as 404. Compile is not called
+	// when either is returned.
+	ResolveFields func(ctx context.Context, srv *Server, projectID, presetID string, fields map[string]any) (map[string]any, *TriggerPresetCompileError, error)
 }
 
 // TriggerSourceHubRegistration groups all hub-layer hooks and sibling
@@ -192,7 +201,8 @@ func presetProviderEqual(a, b *TriggerSourcePresetProvider) bool {
 		return a == b
 	}
 	return reflect.TypeOf(a.Catalog) == reflect.TypeOf(b.Catalog) &&
-		hubFuncPtrEqual(a.Compile, b.Compile)
+		hubFuncPtrEqual(a.Compile, b.Compile) &&
+		hubFuncPtrEqual(a.ResolveFields, b.ResolveFields)
 }
 
 func triggerSourceHubRegEqual(a, b TriggerSourceHubRegistration) bool {
@@ -296,6 +306,38 @@ func (s *Server) sourceKindPolicyEnabled(ctx context.Context, policy trigger.Sou
 		return policy.CheckExperiments(nil)
 	}
 	return policy.CheckExperiments(s.experimentEnabled)
+}
+
+// anyTriggerSourcePresetsEnabled reports whether at least one registered
+// trigger-source preset provider has its source-kind policy enabled.
+func (s *Server) anyTriggerSourcePresetsEnabled(ctx context.Context) bool {
+	triggerSourceHubMu.RLock()
+	kinds := make([]string, 0, len(triggerSourceHubOrder))
+	for _, k := range triggerSourceHubOrder {
+		if triggerSourceHubRegs[k].Presets != nil {
+			kinds = append(kinds, k)
+		}
+	}
+	triggerSourceHubMu.RUnlock()
+	for _, k := range kinds {
+		if policy, ok := trigger.LookupSourceKind(k); ok && s.sourceKindPolicyEnabled(ctx, policy) {
+			return true
+		}
+	}
+	return false
+}
+
+// requireAnyTriggerPresets gates the shared trigger-presets endpoints so they
+// return 404 route not found when no registered preset provider's source-kind
+// policy is enabled.
+func (s *Server) requireAnyTriggerPresets(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.anyTriggerSourcePresetsEnabled(r.Context()) {
+			NotFound(w, "route")
+			return
+		}
+		next(w, r)
+	}
 }
 
 // anyTriggerSourceSettingsEnabled reports whether at least one registered
