@@ -1876,26 +1876,18 @@ export class ScionChatThread extends LitElement {
         font-size: var(--chat-fs-xs);
       }
 
-      .mention-results .mention-badge sl-icon,
-      .mention-results .mention-status sl-icon {
+      .mention-results .mention-badge sl-icon {
         font-size: var(--chat-fs-sm);
       }
 
-      .mention-results .mention-deferred {
+      .mention-results .mention-held,
+      .mention-results .mention-deferred,
+      .mention-results .mention-status-queued {
         color: var(--scion-warning-600);
       }
 
       .mention-results .mention-failed {
         color: var(--scion-danger-600);
-      }
-
-      .mention-results .mention-status {
-        display: inline-flex;
-        align-items: center;
-        gap: 0.2rem;
-        margin-left: 0.2rem;
-        font-size: var(--chat-fs-xs);
-        color: var(--scion-warning-600);
       }
 
       /* Inter-agent toggle bar */
@@ -8520,7 +8512,8 @@ export class ScionChatThread extends LitElement {
       });
 
       // Render per-mention delivery results footer under the message bubble
-      // (O3, ptone/scion#2830, ptone/scion#2832).
+      // only when at least one secondary mention did not fully succeed
+      // (O3, ptone/scion#2830, ptone/scion#2832, ptone/scion#11169).
       const msgMentionResults = this.mentionResultsByMessageId.get(msg.id);
       if (msgMentionResults && !ext?.deletedAt) {
         const primarySlug = msg.recipient?.startsWith('agent:')
@@ -8529,38 +8522,48 @@ export class ScionChatThread extends LitElement {
         const secondaryResults = primarySlug
           ? msgMentionResults.filter((r) => r.slug.toLowerCase() !== primarySlug)
           : msgMentionResults;
-        const delivered = secondaryResults.filter((r) => r.status === 'delivered');
+        const downgraded = secondaryResults.filter(
+          (r) => r.status === 'delivered' && r.interrupted === false
+        );
+        const held = secondaryResults.filter((r) => r.status === 'held');
         const deferred = secondaryResults.filter((r) => r.status === 'deferred');
         const failed = secondaryResults.filter((r) => FAILED_MENTION_STATUSES.has(r.status));
-        if (delivered.length > 0 || deferred.length > 0 || failed.length > 0) {
-          const deliveredItems = delivered.map((r) =>
-            r.interrupted === false
-              ? html`<sl-tooltip
-                  content="Agent was not running yet; interrupt was downgraded to a queued message"
-                  hoist
-                  ><span class="mention-delivered-item"
-                    ><span class="mention-slug">@${r.slug}</span
-                    ><span class="mention-status mention-status-queued"
-                      ><sl-icon name="clock" aria-hidden="true"></sl-icon>queued (not
-                      interrupted)</span
-                    ></span
-                  ></sl-tooltip
-                >`
-              : html`<span class="mention-slug">@${r.slug}</span>`
-          );
+        if (downgraded.length > 0 || held.length > 0 || deferred.length > 0 || failed.length > 0) {
           rows.push({
             key: `mention:${msg.id}`,
             tpl: html`
               <div class="mention-results">
-                ${delivered.length > 0
-                  ? html`<span class="mention-delivered-group">
-                      Also notified:
-                      ${deliveredItems.reduce(
-                        (acc, s, i) => (i === 0 ? [s] : [...acc, ', ', s]),
-                        [] as unknown[]
-                      )}
-                    </span>`
-                  : nothing}
+                ${downgraded.map(
+                  (r) => html`
+                    <sl-tooltip
+                      content="Agent was not running yet; interrupt was downgraded to a queued message"
+                      hoist
+                    >
+                      <span class="mention-badge mention-status mention-status-queued">
+                        <sl-icon name="clock" aria-hidden="true"></sl-icon>
+                        <span class="mention-slug">@${r.slug}</span> queued (not interrupted)
+                      </span>
+                    </sl-tooltip>
+                  `
+                )}
+                ${held.map(
+                  (r) => html`
+                    <sl-tooltip
+                      content=${r.error ||
+                      (r.interrupted === false
+                        ? 'Agent is suspended; interrupt was downgraded and message is queued until it resumes'
+                        : 'Agent is suspended; message is queued until it resumes')}
+                      hoist
+                    >
+                      <span class="mention-badge mention-held">
+                        <sl-icon name="clock" aria-hidden="true"></sl-icon>
+                        <span class="mention-slug">@${r.slug}</span> ${r.interrupted === false
+                          ? 'queued until it resumes (not interrupted)'
+                          : 'queued until it resumes'}
+                      </span>
+                    </sl-tooltip>
+                  `
+                )}
                 ${deferred.map(
                   (r) => html`
                     <sl-tooltip

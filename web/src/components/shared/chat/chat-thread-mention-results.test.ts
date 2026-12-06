@@ -184,7 +184,43 @@ describe('scion-chat-thread per-mention delivery results and downgraded interrup
     document.body.innerHTML = '';
   });
 
-  it('renders delivered, deferred, and failed mention results from v2 send response and ignores not_found/primary', async () => {
+  it('renders no mention footer when all mentions were delivered', async () => {
+    apiFetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && url.includes('/messages')) {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              id: 'msg-mentions-all-ok',
+              content: 'hello @primary-agent @ok-agent @helper-agent @alice',
+              sender: 'user:me',
+              senderId: 'u1',
+              type: 'chat',
+              createdAt: '2026-12-03T09:00:00Z',
+              dispatchState: 'dispatched',
+              mentions: [
+                { slug: 'primary-agent', status: 'delivered' },
+                { slug: 'ok-agent', status: 'delivered' },
+                { slug: 'helper-agent', status: 'delivered', interrupted: true },
+                { slug: 'alice', status: 'not_found' },
+              ],
+            },
+            201
+          )
+        );
+      }
+      return Promise.resolve(jsonResponse({ messages: [], nextCursor: null }));
+    });
+
+    const el = await mountThread('primary-agent');
+    await triggerV2Send(el, {
+      text: 'hello @primary-agent @ok-agent @helper-agent @alice',
+      mentions: ['primary-agent', 'ok-agent', 'helper-agent', 'alice'],
+    });
+
+    expect(el.shadowRoot?.querySelector('.mention-results')).toBeNull();
+  });
+
+  it('renders only non-success mention results for a mix of delivered, deferred, failed, and not_found', async () => {
     apiFetch.mockImplementation((url: string, init?: RequestInit) => {
       if (init?.method === 'POST' && url.includes('/messages')) {
         return Promise.resolve(
@@ -225,10 +261,11 @@ describe('scion-chat-thread per-mention delivery results and downgraded interrup
     const footer = el.shadowRoot?.querySelector('.mention-results');
     expect(footer).toBeTruthy();
 
-    // Delivered secondary mention shown; primary excluded.
-    const deliveredText = footer?.querySelector('.mention-delivered-group')?.textContent ?? '';
-    expect(deliveredText).toContain('@ok-agent');
-    expect(deliveredText).not.toContain('@primary-agent');
+    // Delivered mentions and "Also notified:" list are omitted.
+    expect(footer?.querySelector('.mention-delivered-group')).toBeNull();
+    expect(footer?.textContent).not.toContain('Also notified');
+    expect(footer?.textContent).not.toContain('@ok-agent');
+    expect(footer?.textContent).not.toContain('@primary-agent');
 
     // Deferred mention shown with distinct badge and text.
     const deferredBadge = footer?.querySelector('.mention-badge.mention-deferred');
@@ -247,22 +284,144 @@ describe('scion-chat-thread per-mention delivery results and downgraded interrup
     expect(footer?.textContent).not.toContain('@alice');
   });
 
-  it('renders mention footer even when all secondary mentions failed or were deferred (none delivered)', async () => {
+  it('renders deferred mention footer with its badge and no "Also notified" list', async () => {
     apiFetch.mockImplementation((url: string, init?: RequestInit) => {
       if (init?.method === 'POST' && url.includes('/messages')) {
         return Promise.resolve(
           jsonResponse(
             {
-              id: 'msg-mentions-2',
-              content: 'check @unauth-agent @reinc-agent',
+              id: 'msg-mentions-deferred-only',
+              content: 'check @reinc-agent',
+              sender: 'user:me',
+              senderId: 'u1',
+              type: 'chat',
+              createdAt: '2026-12-03T09:00:00Z',
+              dispatchState: 'dispatched',
+              mentions: [{ slug: 'reinc-agent', status: 'deferred' }],
+            },
+            201
+          )
+        );
+      }
+      return Promise.resolve(jsonResponse({ messages: [], nextCursor: null }));
+    });
+
+    const el = await mountThread('primary-agent');
+    await triggerV2Send(el, {
+      text: 'check @reinc-agent',
+      mentions: ['reinc-agent'],
+    });
+
+    const footer = el.shadowRoot?.querySelector('.mention-results');
+    expect(footer).toBeTruthy();
+    expect(footer?.querySelector('.mention-delivered-group')).toBeNull();
+    expect(footer?.textContent).not.toContain('Also notified');
+    expect(footer?.querySelector('.mention-badge.mention-deferred')?.textContent).toContain(
+      '@reinc-agent'
+    );
+    expect(footer?.querySelector('.mention-badge.mention-failed')).toBeNull();
+  });
+
+  it('renders held mention footer with queued-until-resume badge and no "Also notified" list', async () => {
+    apiFetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && url.includes('/messages')) {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              id: 'msg-mentions-held-only',
+              content: 'check @suspended-agent',
+              sender: 'user:me',
+              senderId: 'u1',
+              type: 'chat',
+              createdAt: '2026-12-03T09:00:00Z',
+              dispatchState: 'dispatched',
+              mentions: [{ slug: 'suspended-agent', status: 'held' }],
+            },
+            201
+          )
+        );
+      }
+      return Promise.resolve(jsonResponse({ messages: [], nextCursor: null }));
+    });
+
+    const el = await mountThread('primary-agent');
+    await triggerV2Send(el, {
+      text: 'check @suspended-agent',
+      mentions: ['suspended-agent'],
+    });
+
+    const footer = el.shadowRoot?.querySelector('.mention-results');
+    expect(footer).toBeTruthy();
+    expect(footer?.querySelector('.mention-delivered-group')).toBeNull();
+    expect(footer?.textContent).not.toContain('Also notified');
+    const heldBadge = footer?.querySelector('.mention-badge.mention-held');
+    expect(heldBadge).toBeTruthy();
+    const heldText = heldBadge?.textContent?.replace(/\s+/g, ' ').trim();
+    expect(heldText).toContain('@suspended-agent');
+    expect(heldText).toContain('queued until it resumes');
+    expect(heldText).not.toContain('not interrupted');
+    expect(footer?.querySelector('.mention-status-queued')).toBeNull();
+    expect(footer?.querySelector('.mention-badge.mention-deferred')).toBeNull();
+    expect(footer?.querySelector('.mention-badge.mention-failed')).toBeNull();
+  });
+
+  it('renders held mention with interrupted: false as a single badge noting it was not interrupted', async () => {
+    apiFetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && url.includes('/messages')) {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              id: 'msg-mentions-held-not-interrupted',
+              content: 'urgent @suspended-agent',
+              sender: 'user:me',
+              senderId: 'u1',
+              type: 'chat',
+              createdAt: '2026-12-03T09:00:00Z',
+              dispatchState: 'dispatched',
+              mentions: [{ slug: 'suspended-agent', status: 'held', interrupted: false }],
+            },
+            201
+          )
+        );
+      }
+      return Promise.resolve(jsonResponse({ messages: [], nextCursor: null }));
+    });
+
+    const el = await mountThread('primary-agent');
+    await triggerV2Send(el, {
+      text: 'urgent @suspended-agent',
+      interrupt: true,
+      mentions: ['suspended-agent'],
+    });
+
+    const footer = el.shadowRoot?.querySelector('.mention-results');
+    expect(footer).toBeTruthy();
+    expect(footer?.querySelectorAll('.mention-badge')).toHaveLength(1);
+    const heldBadge = footer?.querySelector('.mention-badge.mention-held');
+    expect(heldBadge).toBeTruthy();
+    const heldText = heldBadge?.textContent?.replace(/\s+/g, ' ').trim();
+    expect(heldText).toContain('@suspended-agent');
+    expect(heldText).toContain('queued until it resumes (not interrupted)');
+    expect(footer?.querySelector('.mention-status-queued')).toBeNull();
+  });
+
+  it('renders only held mention for a mix of delivered and held mentions', async () => {
+    apiFetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && url.includes('/messages')) {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              id: 'msg-mentions-mixed-held',
+              content: 'ping @primary-agent @ok-agent @suspended-agent',
               sender: 'user:me',
               senderId: 'u1',
               type: 'chat',
               createdAt: '2026-12-03T09:00:00Z',
               dispatchState: 'dispatched',
               mentions: [
-                { slug: 'unauth-agent', status: 'unauthorized', error: 'insufficient permissions' },
-                { slug: 'reinc-agent', status: 'deferred' },
+                { slug: 'primary-agent', status: 'delivered' },
+                { slug: 'ok-agent', status: 'delivered' },
+                { slug: 'suspended-agent', status: 'held' },
               ],
             },
             201
@@ -274,19 +433,62 @@ describe('scion-chat-thread per-mention delivery results and downgraded interrup
 
     const el = await mountThread('primary-agent');
     await triggerV2Send(el, {
-      text: 'check @unauth-agent @reinc-agent',
-      mentions: ['unauth-agent', 'reinc-agent'],
+      text: 'ping @primary-agent @ok-agent @suspended-agent',
+      mentions: ['primary-agent', 'ok-agent', 'suspended-agent'],
     });
 
     const footer = el.shadowRoot?.querySelector('.mention-results');
     expect(footer).toBeTruthy();
     expect(footer?.querySelector('.mention-delivered-group')).toBeNull();
-    expect(footer?.querySelector('.mention-badge.mention-failed')?.textContent).toContain(
-      '@unauth-agent'
+    expect(footer?.textContent).not.toContain('Also notified');
+    expect(footer?.textContent).not.toContain('@primary-agent');
+    expect(footer?.textContent).not.toContain('@ok-agent');
+    const heldBadge = footer?.querySelector('.mention-badge.mention-held');
+    expect(heldBadge).toBeTruthy();
+    expect(heldBadge?.textContent?.replace(/\s+/g, ' ').trim()).toContain('@suspended-agent');
+    expect(heldBadge?.textContent?.replace(/\s+/g, ' ').trim()).toContain(
+      'queued until it resumes'
     );
-    expect(footer?.querySelector('.mention-badge.mention-deferred')?.textContent).toContain(
-      '@reinc-agent'
-    );
+  });
+
+  it('renders failed mention footer with its badge and no "Also notified" list', async () => {
+    apiFetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && url.includes('/messages')) {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              id: 'msg-mentions-failed-only',
+              content: 'check @unauth-agent',
+              sender: 'user:me',
+              senderId: 'u1',
+              type: 'chat',
+              createdAt: '2026-12-03T09:00:00Z',
+              dispatchState: 'dispatched',
+              mentions: [
+                { slug: 'unauth-agent', status: 'unauthorized', error: 'insufficient permissions' },
+              ],
+            },
+            201
+          )
+        );
+      }
+      return Promise.resolve(jsonResponse({ messages: [], nextCursor: null }));
+    });
+
+    const el = await mountThread('primary-agent');
+    await triggerV2Send(el, {
+      text: 'check @unauth-agent',
+      mentions: ['unauth-agent'],
+    });
+
+    const footer = el.shadowRoot?.querySelector('.mention-results');
+    expect(footer).toBeTruthy();
+    expect(footer?.querySelector('.mention-delivered-group')).toBeNull();
+    expect(footer?.textContent).not.toContain('Also notified');
+    const failedBadge = footer?.querySelector('.mention-badge.mention-failed');
+    expect(failedBadge?.textContent).toContain('@unauth-agent');
+    expect(failedBadge?.textContent).toContain('insufficient permissions');
+    expect(footer?.querySelector('.mention-badge.mention-deferred')).toBeNull();
   });
 
   it('surfaces downgraded interrupt on primary message and secondary mentions when interrupted is false', async () => {
@@ -333,8 +535,13 @@ describe('scion-chat-thread per-mention delivery results and downgraded interrup
     ).toContain('Queued (not interrupted)');
 
     const footer = el.shadowRoot?.querySelector('.mention-results');
+    expect(footer).toBeTruthy();
+    expect(footer?.querySelector('.mention-delivered-group')).toBeNull();
+    expect(footer?.textContent).not.toContain('Also notified');
+    expect(footer?.textContent).not.toContain('@running-mention');
     const queuedMention = footer?.querySelector('.mention-status-queued');
     expect(queuedMention).toBeTruthy();
+    expect(queuedMention?.textContent?.replace(/\s+/g, ' ').trim()).toContain('@queued-mention');
     expect(queuedMention?.textContent?.replace(/\s+/g, ' ').trim()).toContain(
       'queued (not interrupted)'
     );
