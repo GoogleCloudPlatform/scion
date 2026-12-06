@@ -801,15 +801,28 @@ func TestWorkspaceMigration_EntryPoint_ReincarnateWorkerStartLeg(t *testing.T) {
 	// writes PhaseStarting (inside a transaction) with the pre-migration
 	// AppliedConfig, commit the workspace migration immediately before
 	// refreshAgentWorkspaceForDispatch reads the agent ahead of
-	// DispatchAgentStart.
-	capDisp.onReprovision = func(_ context.Context, _ *store.Agent) {
+	// DispatchAgentStart. Re-arm until PhaseStarting is persisted so any
+	// intermediate GetAgent (such as delete fencing) does not commit early.
+	var committed bool
+	var armBeforeGet func()
+	armBeforeGet = func() {
 		wrap.mu.Lock()
-		wrap.onBeforeGetAgent = func(_ context.Context, id string) {
-			if id == agent.ID {
-				commitTestWorkspaceMigration(t, rawStore, proj.ID)
+		wrap.onBeforeGetAgent = func(ctx context.Context, id string) {
+			if !committed && id == agent.ID {
+				if cur, err := rawStore.GetAgent(ctx, id); err == nil && cur.Phase == string(state.PhaseStarting) {
+					committed = true
+					commitTestWorkspaceMigration(t, rawStore, proj.ID)
+					return
+				}
+			}
+			if !committed {
+				armBeforeGet()
 			}
 		}
 		wrap.mu.Unlock()
+	}
+	capDisp.onReprovision = func(_ context.Context, _ *store.Agent) {
+		armBeforeGet()
 	}
 
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/reincarnate", map[string]any{
