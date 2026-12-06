@@ -77,6 +77,11 @@ type AgentStore struct {
 	// inject a failure and verify the run_id swap and credential roll back.
 	beforeRunAttributionInsert func(ctx context.Context, runID string) error
 
+	// storeNow, when set (tests only), overrides the store clock read by
+	// run-ID writes (setAgentRunIDOnce, swapAgentRunID) so tests can simulate
+	// skew between the Hub process clock and the store clock.
+	storeNow func(ctx context.Context) (time.Time, error)
+
 	// lifecycle is the agent-write observer slot, shared with the
 	// transactional copies of this store; entTx is the ambient transaction
 	// when there is one (lifecycle_outbox_store.go).
@@ -4403,8 +4408,28 @@ func (s *AgentStore) SetAgentRunID(ctx context.Context, agentID, runID string, c
 	return "", fmt.Errorf("agent store: run_id for agent %s kept changing; giving up after %d attempts", agentID, setAgentRunIDAttempts)
 }
 
+// runIDStoreNow returns the store clock for stamping run_id_updated_at,
+// matching the clock source used by start_claim_at (Postgres SELECT now(),
+// SQLite wall clock) at claimTimeResolution so timestamps compare identically
+// across both backends (ptone/scion#7271).
+func (s *AgentStore) runIDStoreNow(ctx context.Context) (time.Time, error) {
+	var (
+		now time.Time
+		err error
+	)
+	if s.storeNow != nil {
+		now, err = s.storeNow(ctx)
+	} else {
+		now, err = s.driverStoreNow(ctx)
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	return claimTime(now), nil
+}
+
 // runIDStamp is store.RunIDStamp for row (which must have the start claim
-// fields selected) at hub time now. A restart claim time beyond the cap is
+// fields selected) at store time now. A restart claim time beyond the cap is
 // logged with the skew only.
 func runIDStamp(row *ent.Agent, now time.Time) time.Time {
 	held := startClaimHeld(row)
@@ -4439,10 +4464,17 @@ func (s *AgentStore) setAgentRunIDOnce(ctx context.Context, uid uuid.UUID, agent
 	}
 	prevList, dropped := store.AppendPreviousRunID(row.PreviousRunIds, row.RunID, runID)
 	// The stamp, computed once per attempt and outside the swap, so a
-	// beyond-the-cap warning is logged at most once per attempt.
+	// beyond-the-cap warning is logged at most once per attempt. Uses the
+	// store clock (same source as start_claim_at) so a Hub clock ahead of
+	// the database clock cannot push run_id_updated_at past a subsequent
+	// restart claim (ptone/scion#7271).
 	var stamp time.Time
 	if runID != row.RunID {
-		stamp = runIDStamp(row, now)
+		storeTime, err := s.runIDStoreNow(ctx)
+		if err != nil {
+			return "", false, err
+		}
+		stamp = runIDStamp(row, storeTime)
 	}
 	swap := func(c *ent.AgentClient) (int, error) {
 		upd := c.Update().
@@ -4717,19 +4749,24 @@ func (s *AgentStore) swapAgentRunID(ctx context.Context, agentID, expectedRunID,
 	if err != nil {
 		return false, err
 	}
-	stamp := time.Now()
+	var stamp time.Time
 	if newRunID != expectedRunID {
+		storeTime, err := s.runIDStoreNow(ctx)
+		if err != nil {
+			return false, err
+		}
 		// The restart claim, for the stamp (store.RunIDStamp). Read outside
-		// the swap: a claim taken after this read is normally later than the
-		// stamp (unless the hub clock is ahead of the store clock), which
-		// leaves that new restart's window open, as it should be.
+		// the swap: a claim taken after this read uses the same store clock
+		// as storeTime, so it is at or after the stamp and leaves that new
+		// restart's window open, as it should be (ptone/scion#7271).
 		claim, err := s.client.Agent.Query().Where(agent.IDEQ(uid)).
 			Select(agent.FieldStartClaimID, agent.FieldStartClaimKind, agent.FieldStartClaimAt).Only(ctx)
 		if err != nil && !ent.IsNotFound(err) {
 			return false, mapError(err)
 		}
+		stamp = storeTime
 		if claim != nil {
-			stamp = runIDStamp(claim, stamp)
+			stamp = runIDStamp(claim, storeTime)
 		}
 	}
 	write := func(ac *ent.AgentClient) (int, error) {

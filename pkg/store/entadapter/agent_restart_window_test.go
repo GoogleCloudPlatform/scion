@@ -25,11 +25,14 @@ package entadapter
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
+	"entgo.io/ent/dialect"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -403,4 +406,234 @@ func TestAgentRestartWindow_RevertClaimClockBeyondCapUsesHubClock(t *testing.T) 
 	assert.WithinDuration(t, before, *got.RunIDUpdatedAt, time.Minute, "the hub clock is used")
 	assert.True(t, got.RunIDUpdatedAt.Before(*got.StartClaimAt), "the claim time beyond the cap is not honoured")
 	assert.Equal(t, 2, strings.Count(logs.String(), "start claim time is ahead of the hub clock beyond the cap"), "one warning per run change")
+}
+
+// skewedNowDriver wraps a Postgres dialect.Driver and shifts "SELECT now()"
+// backward by skew, simulating a Hub process clock running ahead of the
+// database server's clock without installing a Go-level hook on AgentStore.
+type skewedNowDriver struct {
+	dialect.Driver
+	skewSQL string
+}
+
+func (d *skewedNowDriver) Query(ctx context.Context, query string, args, v any) error {
+	if query == "SELECT now()" {
+		query = "SELECT now() - interval '" + d.skewSQL + "'"
+	}
+	return d.Driver.Query(ctx, query, args, v)
+}
+
+// TestAgentRestartWindow_MintUsesStoreClockWhenHubClockAhead verifies that
+// SetAgentRunID stamps run_id_updated_at from the store clock rather than the
+// Hub process clock. When the Hub clock runs ahead of the store clock, a
+// restart claim taken shortly after the mint must still be newer than
+// run_id_updated_at so the restart window opens (ptone/scion#7271).
+func TestAgentRestartWindow_MintUsesStoreClockWhenHubClockAhead(t *testing.T) {
+	ctx := context.Background()
+	s, projectID := newTestAgentStore(t)
+	id := newHaltAgent(t, ctx, s, projectID, "rw-hub-ahead-mint", defaultHaltRow())
+
+	// Simulate Hub clock 5 minutes ahead of the store clock.
+	storeClock := time.Now().Add(-5 * time.Minute).UTC().Truncate(claimTimeResolution)
+	s.storeNow = func(context.Context) (time.Time, error) { return storeClock, nil }
+
+	_, err := s.SetAgentRunID(ctx, id, "run-2", nil)
+	require.NoError(t, err)
+
+	got, err := s.GetAgent(ctx, id)
+	require.NoError(t, err)
+	require.NotNil(t, got.RunIDUpdatedAt)
+	assert.True(t, got.RunIDUpdatedAt.Equal(storeClock),
+		"run_id_updated_at (%v) must use the store clock (%v), not the Hub clock", *got.RunIDUpdatedAt, storeClock)
+
+	// A restart claim taken 1s later on the store clock (still ~5m behind the
+	// Hub process clock) must open the restart window.
+	setStartClaim(t, ctx, s, id, store.StartClaimRestart, storeClock.Add(time.Second))
+	before, err := s.GetAgent(ctx, id)
+	require.NoError(t, err)
+	require.True(t, before.RunIDUpdatedAt.Before(*before.StartClaimAt))
+
+	res := apply(t, ctx, s, id, stoppedFlicker("run-2"))
+	assert.False(t, res.Halted)
+	after, err := s.GetAgent(ctx, id)
+	require.NoError(t, err)
+	assertStatusKept(t, before, after, "exited (143)")
+}
+
+// TestAgentRestartWindow_SwapUsesStoreClockWhenHubClockAhead verifies that
+// swapAgentRunID callers (CompareAndSwapAgentRunID, RevertAgentRunID,
+// AdoptAgentRunID) stamp run_id_updated_at from the store clock so a Hub clock
+// ahead of the store clock cannot prevent a subsequent restart window from
+// opening (ptone/scion#7271).
+func TestAgentRestartWindow_SwapUsesStoreClockWhenHubClockAhead(t *testing.T) {
+	ctx := context.Background()
+	storeClock := time.Now().Add(-5 * time.Minute).UTC().Truncate(claimTimeResolution)
+
+	cases := []struct {
+		name string
+		slug string
+		swap func(t *testing.T, s *AgentStore, id string) string
+	}{
+		{
+			name: "CompareAndSwapAgentRunID",
+			slug: "rw-hub-ahead-cas",
+			swap: func(t *testing.T, s *AgentStore, id string) string {
+				ok, err := s.CompareAndSwapAgentRunID(ctx, id, "run-1", "run-2")
+				require.NoError(t, err)
+				require.True(t, ok)
+				return "run-2"
+			},
+		},
+		{
+			name: "RevertAgentRunID",
+			slug: "rw-hub-ahead-revert",
+			swap: func(t *testing.T, s *AgentStore, id string) string {
+				ok, err := s.RevertAgentRunID(ctx, id, "run-1", "run-0")
+				require.NoError(t, err)
+				require.True(t, ok)
+				return "run-0"
+			},
+		},
+		{
+			name: "AdoptAgentRunID",
+			slug: "rw-hub-ahead-adopt",
+			swap: func(t *testing.T, s *AgentStore, id string) string {
+				// newHaltAgent backdates run_id_updated_at by 1 hour.
+				ok, err := s.AdoptAgentRunID(ctx, id, "run-1", "run-adopted", time.Now().Add(-10*time.Minute))
+				require.NoError(t, err)
+				require.True(t, ok)
+				return "run-adopted"
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, projectID := newTestAgentStore(t)
+			id := newHaltAgent(t, ctx, s, projectID, tc.slug, defaultHaltRow())
+			s.storeNow = func(context.Context) (time.Time, error) { return storeClock, nil }
+
+			newRun := tc.swap(t, s, id)
+
+			got, err := s.GetAgent(ctx, id)
+			require.NoError(t, err)
+			require.NotNil(t, got.RunIDUpdatedAt)
+			assert.True(t, got.RunIDUpdatedAt.Equal(storeClock),
+				"run_id_updated_at (%v) must use the store clock (%v), not the Hub clock", *got.RunIDUpdatedAt, storeClock)
+
+			setStartClaim(t, ctx, s, id, store.StartClaimRestart, storeClock.Add(time.Second))
+			before, err := s.GetAgent(ctx, id)
+			require.NoError(t, err)
+			require.True(t, before.RunIDUpdatedAt.Before(*before.StartClaimAt))
+
+			res := apply(t, ctx, s, id, stoppedFlicker(newRun))
+			assert.False(t, res.Halted)
+			after, err := s.GetAgent(ctx, id)
+			require.NoError(t, err)
+			assertStatusKept(t, before, after, "exited (143)")
+		})
+	}
+}
+
+// TestAgentRestartWindow_SameValueRunWriteSkipsStoreClock verifies that
+// same-value run writes (which leave run_id_updated_at unchanged) do not read
+// the store clock or move run_id_updated_at.
+func TestAgentRestartWindow_SameValueRunWriteSkipsStoreClock(t *testing.T) {
+	ctx := context.Background()
+	s, projectID := newTestAgentStore(t)
+	id := newHaltAgent(t, ctx, s, projectID, "rw-same-val", defaultHaltRow())
+	before, err := s.GetAgent(ctx, id)
+	require.NoError(t, err)
+	require.NotNil(t, before.RunIDUpdatedAt)
+
+	s.storeNow = func(context.Context) (time.Time, error) {
+		return time.Time{}, errors.New("store clock must not be queried for same-value run write")
+	}
+
+	_, err = s.SetAgentRunID(ctx, id, "run-1", nil)
+	require.NoError(t, err)
+	ok, err := s.CompareAndSwapAgentRunID(ctx, id, "run-1", "run-1")
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	after, err := s.GetAgent(ctx, id)
+	require.NoError(t, err)
+	require.NotNil(t, after.RunIDUpdatedAt)
+	assert.True(t, after.RunIDUpdatedAt.Equal(*before.RunIDUpdatedAt))
+}
+
+// TestAgentRestartWindow_StoreClockErrorPropagates verifies that a store clock
+// failure aborts run-changing writes in both SetAgentRunID and
+// CompareAndSwapAgentRunID without mutating run_id.
+func TestAgentRestartWindow_StoreClockErrorPropagates(t *testing.T) {
+	ctx := context.Background()
+	s, projectID := newTestAgentStore(t)
+	id := newHaltAgent(t, ctx, s, projectID, "rw-clock-err", defaultHaltRow())
+
+	wantErr := errors.New("simulated store clock error")
+	s.storeNow = func(context.Context) (time.Time, error) { return time.Time{}, wantErr }
+
+	_, err := s.SetAgentRunID(ctx, id, "run-2", nil)
+	require.ErrorIs(t, err, wantErr)
+
+	ok, err := s.CompareAndSwapAgentRunID(ctx, id, "run-1", "run-2")
+	require.ErrorIs(t, err, wantErr)
+	assert.False(t, ok)
+
+	got, err := s.GetAgent(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, "run-1", got.RunID)
+}
+
+// TestAgentRestartWindow_DriverSelectNowWhenHubClockAhead exercises the real
+// Postgres "SELECT now()" path (without setting s.storeNow) by wrapping the
+// Postgres dialect.Driver to shift SELECT now() 5 minutes behind the Hub
+// process clock. On SQLite (which has no separate database clock), it verifies
+// the same invariant using s.storeNow so the test runs without skipping on
+// either backend.
+func TestAgentRestartWindow_DriverSelectNowWhenHubClockAhead(t *testing.T) {
+	ctx := context.Background()
+	s, projectID := newTestAgentStore(t)
+	id := newHaltAgent(t, ctx, s, projectID, "rw-driver-now", defaultHaltRow())
+
+	if s.dialect() == dialect.Postgres {
+		wrappedClient := ent.NewClient(ent.Driver(&skewedNowDriver{
+			Driver:  s.client.Driver(),
+			skewSQL: "5 minutes",
+		}))
+		s = NewAgentStore(wrappedClient)
+		s.SetIdleSuspendInProgressGate(func() bool { return true })
+	} else {
+		storeClock := time.Now().Add(-5 * time.Minute).UTC().Truncate(claimTimeResolution)
+		s.storeNow = func(context.Context) (time.Time, error) { return storeClock, nil }
+	}
+
+	hubNow := time.Now()
+	_, err := s.SetAgentRunID(ctx, id, "run-2", nil)
+	require.NoError(t, err)
+	got, err := s.GetAgent(ctx, id)
+	require.NoError(t, err)
+	require.NotNil(t, got.RunIDUpdatedAt)
+	assert.True(t, got.RunIDUpdatedAt.Before(hubNow.Add(-4*time.Minute)),
+		"SetAgentRunID run_id_updated_at (%v) must come from store clock (~5m behind Hub %v)", *got.RunIDUpdatedAt, hubNow)
+
+	ok, err := s.CompareAndSwapAgentRunID(ctx, id, "run-2", "run-3")
+	require.NoError(t, err)
+	require.True(t, ok)
+	got, err = s.GetAgent(ctx, id)
+	require.NoError(t, err)
+	require.NotNil(t, got.RunIDUpdatedAt)
+	assert.True(t, got.RunIDUpdatedAt.Before(hubNow.Add(-4*time.Minute)),
+		"CompareAndSwapAgentRunID run_id_updated_at (%v) must come from store clock (~5m behind Hub %v)", *got.RunIDUpdatedAt, hubNow)
+
+	// A restart claim taken 1s after the store-clock stamp (still ~5m behind
+	// the Hub clock) must open the restart window.
+	setStartClaim(t, ctx, s, id, store.StartClaimRestart, got.RunIDUpdatedAt.Add(time.Second))
+	before, err := s.GetAgent(ctx, id)
+	require.NoError(t, err)
+	res := apply(t, ctx, s, id, stoppedFlicker("run-3"))
+	assert.False(t, res.Halted)
+	after, err := s.GetAgent(ctx, id)
+	require.NoError(t, err)
+	assertStatusKept(t, before, after, "exited (143)")
 }
