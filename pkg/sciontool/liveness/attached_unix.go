@@ -40,7 +40,8 @@ const tmuxAttachedTimeout = 2 * time.Second
 // mirrors captureHarnessPane (cmd/sciontool/commands/harness_pane_tail_unix.go):
 // resolve tmux from trusted image directories via rootexec.Resolve, construct a
 // fresh environment via rootexec.Env (forwarding TMUX_TMPDIR when set), drop to
-// the agent user's credential when uid > 0 && gid > 0, and run via procreap.
+// the agent user's credential when suppgroups.ShouldDropPrivileges(uid, gid)
+// (uid > 0 && gid > 0), and run via procreap.
 func TmuxAttachedChecker(session string, uid, gid int) func() bool {
 	return tmuxAttachedCheckerOnSocket(session, "", uid, gid)
 }
@@ -80,7 +81,7 @@ func buildTmuxListClientsCmd(ctx context.Context, session, socket string, uid, g
 		extra = append(extra, "TMUX_TMPDIR="+dir)
 	}
 	cmd.Env = rootexec.Env(extra...)
-	if uid > 0 && gid > 0 {
+	if suppgroups.ShouldDropPrivileges(uid, gid) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{
 			Credential: suppgroups.Credential(uint32(uid), uint32(gid)),
 		}

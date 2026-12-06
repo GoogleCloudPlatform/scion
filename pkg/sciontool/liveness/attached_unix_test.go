@@ -81,6 +81,51 @@ func TestBuildTmuxListClientsCmd_AgentCredentialAndTrustedPath(t *testing.T) {
 	}
 }
 
+func TestBuildTmuxListClientsCmd_PrivilegeDropMatrix(t *testing.T) {
+	if _, err := rootexec.Resolve("tmux"); err != nil {
+		t.Skipf("tmux not in trusted rootexec dirs: %v", err)
+	}
+
+	tests := []struct {
+		name     string
+		uid, gid int
+		wantDrop bool
+	}{
+		{name: "both positive", uid: 1000, gid: 1001, wantDrop: true},
+		{name: "min positive boundary", uid: 1, gid: 1, wantDrop: true},
+		{name: "both zero", uid: 0, gid: 0, wantDrop: false},
+		{name: "uid zero gid positive", uid: 0, gid: 1000, wantDrop: false},
+		{name: "uid positive gid zero", uid: 1000, gid: 0, wantDrop: false},
+		{name: "uid negative gid positive", uid: -1, gid: 1000, wantDrop: false},
+		{name: "uid positive gid negative", uid: 1000, gid: -1, wantDrop: false},
+		{name: "both negative", uid: -1, gid: -1, wantDrop: false},
+		{name: "uid negative gid zero", uid: -1, gid: 0, wantDrop: false},
+		{name: "uid zero gid negative", uid: 0, gid: -1, wantDrop: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd, err := buildTmuxListClientsCmd(context.Background(), "scion", "", tt.uid, tt.gid)
+			if err != nil {
+				t.Fatalf("buildTmuxListClientsCmd(%d, %d): %v", tt.uid, tt.gid, err)
+			}
+			if tt.wantDrop {
+				if cmd.SysProcAttr == nil || cmd.SysProcAttr.Credential == nil {
+					t.Fatalf("expected SysProcAttr.Credential for uid=%d gid=%d, got %+v", tt.uid, tt.gid, cmd.SysProcAttr)
+				}
+				if cmd.SysProcAttr.Credential.Uid != uint32(tt.uid) {
+					t.Errorf("Credential.Uid = %d, want %d", cmd.SysProcAttr.Credential.Uid, tt.uid)
+				}
+				if cmd.SysProcAttr.Credential.Gid != uint32(tt.gid) {
+					t.Errorf("Credential.Gid = %d, want %d", cmd.SysProcAttr.Credential.Gid, tt.gid)
+				}
+			} else if cmd.SysProcAttr != nil {
+				t.Errorf("expected nil SysProcAttr for uid=%d gid=%d, got %+v", tt.uid, tt.gid, cmd.SysProcAttr)
+			}
+		})
+	}
+}
+
 func TestTmuxAttachedChecker_PrivateSocket(t *testing.T) {
 	if _, err := rootexec.Resolve("tmux"); err != nil {
 		t.Skipf("tmux not in trusted rootexec dirs: %v", err)
