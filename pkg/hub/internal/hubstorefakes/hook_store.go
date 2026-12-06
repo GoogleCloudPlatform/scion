@@ -42,6 +42,7 @@ type HookStore struct {
 	OnAddGroupMember                                   func(ctx context.Context, member *store.GroupMember) error
 	OnAddParticipant                                   func(ctx context.Context, p *store.ConversationParticipant) error
 	OnClaimAgentStart                                  func(ctx context.Context, agentID, opID string, kind store.StartClaimKind, owner string, lease time.Duration) (store.StartClaim, error)
+	OnClaimAgentStop                                   func(ctx context.Context, agentID, owner string, intentAt time.Time, ttl time.Duration) (store.StartClaim, error)
 	OnClose                                            func() error
 	OnCountAgents                                      func(ctx context.Context, filter store.AgentFilter) (int, error)
 	OnCountAgentsByPhaseIDs                            func(ctx context.Context, filter store.AgentFilter) ([]store.IDPhase, error)
@@ -164,6 +165,7 @@ type HookStore struct {
 	OnMigrate                                          func(ctx context.Context) error
 	OnPing                                             func(ctx context.Context) error
 	OnRefreshRuntimeBrokerState                        func(ctx context.Context, id string, refresh func(*store.RuntimeBroker) bool) error
+	OnReleaseSupersededStart                           func(ctx context.Context, agentID, claimID string, stopIntentAt time.Time) (bool, error)
 	OnResolveSkillVersion                              func(ctx context.Context, skillID, constraint string) (*store.SkillVersion, error)
 	OnRevokeAgentCredentialsByAgent                    func(ctx context.Context, agentID, revokedBy, reason string) (int, error)
 	OnRevokeAgentDelegationGrant                       func(ctx context.Context, id, revokedBy, reason, auditID string, at time.Time) (bool, error)
@@ -1176,6 +1178,20 @@ func (h *HookStore) ListTrajectorySegmentsForManifestRepair(ctx context.Context,
 		return h.OnListTrajectorySegmentsForManifestRepair(ctx, afterID, limit)
 	}
 	return h.Store.ListTrajectorySegmentsForManifestRepair(ctx, afterID, limit)
+}
+
+func (h *HookStore) ReleaseSupersededStart(ctx context.Context, agentID, claimID string, stopIntentAt time.Time) (bool, error) {
+	if h.OnReleaseSupersededStart != nil && h.Fault.Active() {
+		return h.OnReleaseSupersededStart(ctx, agentID, claimID, stopIntentAt)
+	}
+	return h.Store.ReleaseSupersededStart(ctx, agentID, claimID, stopIntentAt)
+}
+
+func (h *HookStore) ClaimAgentStop(ctx context.Context, agentID, owner string, intentAt time.Time, ttl time.Duration) (store.StartClaim, error) {
+	if h.OnClaimAgentStop != nil && h.Fault.Active() {
+		return h.OnClaimAgentStop(ctx, agentID, owner, intentAt, ttl)
+	}
+	return h.Store.ClaimAgentStop(ctx, agentID, owner, intentAt, ttl)
 }
 
 func (h *HookStore) TryAdvisoryLock(ctx context.Context, key store.AdvisoryLockKey) (bool, func() error, error) {

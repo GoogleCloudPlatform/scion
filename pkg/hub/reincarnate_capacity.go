@@ -64,9 +64,16 @@ func (s *Server) reserveReincarnationCapacity(ctx context.Context, agent *store.
 	}
 	created, err := s.checkAndReserveProjectQuota(ctx, agent)
 	if err != nil {
-		rctx, cancel := detachedCleanupContext(ctx, quotaReleaseTimeout)
-		s.rollbackBrokerQuota(rctx, agent, brokerCreated)
-		cancel()
+		if brokerCreated {
+			rctx, cancel := detachedCleanupContext(ctx, quotaReleaseTimeout)
+			_, _ = s.releaseBrokerQuotaIf(rctx, agent, store.AgentReleaseCond{
+				ExpectedRunID:    agent.RunID,
+				NoStartKindClaim: true,
+				NotCounted:       true,
+				ReservationID:    c.brokerReservationID,
+			})
+			cancel()
+		}
 		return nil, err
 	}
 	if created {

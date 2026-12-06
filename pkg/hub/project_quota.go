@@ -96,25 +96,33 @@ func (s *Server) releaseProjectQuotaIf(ctx context.Context, agent *store.Agent, 
 	if s.quotaService == nil || agent == nil {
 		return false, nil
 	}
-	def, err := s.store.GetLimitDefinitionByName(ctx, store.LimitMaxAgentsPerProject)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return false, nil
-		}
-		s.agentLifecycleLog.Warn("quota: conditional project release: limit lookup failed",
-			"agent_id", agent.ID, "error", err)
-		return false, err
-	}
-	released, err = s.store.ReleaseReservationIfAgent(ctx, def.ID, agent.ID, cond)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return false, nil
-		}
-		s.agentLifecycleLog.Warn("quota: conditional project release failed",
-			"agent_id", agent.ID, "error", err)
-		return false, err
-	}
-	return released, nil
+	logger := s.lifecycleLogger()
+	stepErr := runBestEffortCleanupStep(ctx, quotaReleaseTimeout, logger,
+		"quota_release", "recovered panic releasing quota reservation",
+		[]any{"limit", store.LimitMaxAgentsPerProject, "resource_id", agent.ID},
+		func(releaseCtx context.Context) error {
+			def, lerr := s.store.GetLimitDefinitionByName(releaseCtx, store.LimitMaxAgentsPerProject)
+			if lerr != nil {
+				if errors.Is(lerr, store.ErrNotFound) {
+					return nil
+				}
+				logger.Warn("quota: conditional project release: limit lookup failed",
+					"agent_id", agent.ID, "error", lerr)
+				return lerr
+			}
+			rel, rerr := s.store.ReleaseReservationIfAgent(releaseCtx, def.ID, agent.ID, cond)
+			if rerr != nil {
+				if errors.Is(rerr, store.ErrNotFound) {
+					return nil
+				}
+				logger.Warn("quota: conditional project release failed",
+					"agent_id", agent.ID, "error", rerr)
+				return rerr
+			}
+			released = rel
+			return nil
+		})
+	return released, stepErr
 }
 
 // releaseProjectSlotIfIdle releases agentID's active max_agents_per_project
@@ -132,7 +140,7 @@ func (s *Server) releaseProjectSlotIfIdle(ctx context.Context, agentID string) {
 	def, err := s.store.GetLimitDefinitionByName(ctx, store.LimitMaxAgentsPerProject)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
-			s.agentLifecycleLog.Warn("quota: idle project release: limit lookup failed",
+			s.lifecycleLogger().Warn("quota: idle project release: limit lookup failed",
 				"agent_id", row.ID, "error", err)
 		}
 		return
@@ -140,7 +148,7 @@ func (s *Server) releaseProjectSlotIfIdle(ctx context.Context, agentID string) {
 	res, err := s.store.GetActiveReservation(ctx, def.ID, row.ID)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
-			s.agentLifecycleLog.Warn("quota: idle project release: reading the reservation failed",
+			s.lifecycleLogger().Warn("quota: idle project release: reading the reservation failed",
 				"agent_id", row.ID, "error", err)
 		}
 		return
@@ -156,13 +164,13 @@ func (s *Server) releaseProjectSlotIfIdle(ctx context.Context, agentID string) {
 	})
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
-			s.agentLifecycleLog.Warn("quota: idle project release failed",
+			s.lifecycleLogger().Warn("quota: idle project release failed",
 				"agent_id", row.ID, "reservation_id", res.ID, "error", err)
 		}
 		return
 	}
 	if released {
-		s.agentLifecycleLog.Info("quota: released the project slot of an idle agent",
+		s.lifecycleLogger().Info("quota: released the project slot of an idle agent",
 			"agent_id", row.ID, "project_id", row.ProjectID)
 	}
 }

@@ -1307,17 +1307,40 @@ func (s *Server) releaseSupersededClaim(ctx context.Context, agentID, claimID st
 	if claimID == "" || stopIntentAt.IsZero() || s == nil || s.store == nil {
 		return
 	}
+	var released bool
 	_ = runBestEffortCleanupStep(ctx, 10*time.Second, nil,
 		"release_superseded_claim", "Recovered panic releasing superseded start claim",
 		[]any{"agent_id", agentID, "claim_id", claimID},
 		func(rctx context.Context) error {
-			if released, err := s.store.ReleaseSupersededStart(rctx, agentID, claimID, stopIntentAt); err != nil {
+			var err error
+			released, err = s.store.ReleaseSupersededStart(rctx, agentID, claimID, stopIntentAt)
+			if err != nil {
 				slog.Warn("Releasing a start claim superseded by a stop failed; the reaper will settle it", "agent_id", agentID, "error", err)
 			} else if released {
 				slog.Info("Released a start claim superseded by a stop", "agent_id", agentID, "claim_id", claimID)
 			}
 			return nil
 		})
+	if released {
+		// Once the superseded start claim is gone, free any idle broker and
+		// project slots whose earlier conditional stop/suspend release was
+		// blocked by the still-held claim. Run each in its own best-effort
+		// step so a panic or timeout in one does not skip the other.
+		_ = runBestEffortCleanupStep(ctx, quotaReleaseTimeout, s.lifecycleLogger(),
+			"release_superseded_broker_slot", "recovered panic releasing quota reservation",
+			[]any{"limit", store.LimitMaxAgentsPerBroker, "agent_id", agentID, "claim_id", claimID},
+			func(rctx context.Context) error {
+				s.releaseSlotIfIdle(rctx, agentID)
+				return nil
+			})
+		_ = runBestEffortCleanupStep(ctx, quotaReleaseTimeout, s.lifecycleLogger(),
+			"release_superseded_project_slot", "recovered panic releasing quota reservation",
+			[]any{"limit", store.LimitMaxAgentsPerProject, "agent_id", agentID, "claim_id", claimID},
+			func(rctx context.Context) error {
+				s.releaseProjectSlotIfIdle(rctx, agentID)
+				return nil
+			})
+	}
 }
 
 // setAgentProvisionFailed updates AppliedConfig.ProvisionFailed on the
