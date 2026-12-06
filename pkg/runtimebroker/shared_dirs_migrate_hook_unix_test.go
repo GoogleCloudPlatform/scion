@@ -19,15 +19,22 @@ package runtimebroker
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs/migrate"
+	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
 
 func newTestLogBuffer() (*slog.Logger, *bytes.Buffer) {
@@ -308,5 +315,501 @@ func TestMigrateLocalSharedDirs_Preconditions(t *testing.T) {
 	}
 	if _, err := f.srv.migrateLocalSharedDirs(context.Background()); err == nil {
 		t.Fatal("an unmounted share must refuse")
+	}
+}
+
+// inspectableMockRuntime extends scionrt.MockRuntime with scionrt.MountInspector
+// for testing shared-dir bind-mount inspection and deferral.
+type inspectableMockRuntime struct {
+	*scionrt.MockRuntime
+	mu          sync.Mutex
+	inspectFunc func(ctx context.Context, id string) (scionrt.InspectedBinds, error)
+}
+
+func (r *inspectableMockRuntime) InspectBindMounts(ctx context.Context, id string) (scionrt.InspectedBinds, error) {
+	r.mu.Lock()
+	fn := r.inspectFunc
+	r.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, id)
+	}
+	return scionrt.InspectedBinds{ReportedKnown: true}, nil
+}
+
+func encodeBindLabel(t *testing.T, binds []scionrt.BindMount) string {
+	t.Helper()
+	b, err := json.Marshal(binds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(b)
+}
+
+func TestMigrateLocalSharedDirs_DeferBoundDirAndMigrateUnbound(t *testing.T) {
+	f := newSharedRootFixture(t, true)
+	globalDir, err := config.GetGlobalDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(globalDir, config.ProjectConfigsDir, "web__0f9e8d7c", "shared-dirs")
+	for path, content := range map[string]string{
+		filepath.Join(legacy, "scratchpad", "notes.txt"): "bound-notes",
+		filepath.Join(legacy, "scratch", "ok.txt"):       "sibling-prefix-not-bound",
+		filepath.Join(legacy, "data", "d.txt"):           "unbound-data",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	scratchpadSrc := filepath.Join(legacy, "scratchpad")
+	rt := &inspectableMockRuntime{
+		MockRuntime: &scionrt.MockRuntime{
+			NameFunc: func() string { return "docker" },
+			ListFunc: func(ctx context.Context, filter map[string]string) ([]api.AgentInfo, error) {
+				return []api.AgentInfo{
+					{
+						ID:          "agent-1",
+						Name:        "dev-1",
+						ContainerID: "abcdef1234567890",
+						Phase:       "running",
+						ProjectID:   filepath.Base(f.root),
+						Labels:      map[string]string{"scion.name": "dev-1"},
+					},
+					{
+						// Stopped container binding data must NOT defer data.
+						ID:          "agent-stopped",
+						Name:        "stopped-1",
+						ContainerID: "1111222233334444",
+						Phase:       "stopped",
+						ProjectID:   filepath.Base(f.root),
+						Labels:      map[string]string{"scion.name": "stopped-1"},
+					},
+					{
+						// Non-scion container must be ignored.
+						ContainerID: "9999888877776666",
+						Phase:       "running",
+						Labels:      map[string]string{},
+					},
+				}, nil
+			},
+		},
+		inspectFunc: func(ctx context.Context, id string) (scionrt.InspectedBinds, error) {
+			if id == "abcdef1234567890" {
+				return scionrt.InspectedBinds{
+					ReportedKnown: true,
+					Reported: []scionrt.BindMount{
+						// Docker Desktop /host_mnt prefix should still match.
+						{Source: "/host_mnt" + scratchpadSrc, Destination: "/scion-volumes/scratchpad"},
+					},
+				}, nil
+			}
+			return scionrt.InspectedBinds{
+				ReportedKnown: true,
+				Reported: []scionrt.BindMount{
+					{Source: filepath.Join(legacy, "data"), Destination: "/scion-volumes/data"},
+				},
+			}, nil
+		},
+	}
+	f.srv.runtime = rt
+
+	res, err := f.srv.migrateLocalSharedDirs(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var deferredRes *migrate.Result
+	for i := range res {
+		if res[i].Outcome == migrate.OutcomeDeferred {
+			deferredRes = &res[i]
+		}
+	}
+	if deferredRes == nil {
+		t.Fatalf("expected OutcomeDeferred for bound scratchpad, got %+v", res)
+	}
+	if !strings.HasSuffix(deferredRes.Source, "scratchpad") {
+		t.Fatalf("deferred source = %q, want scratchpad", deferredRes.Source)
+	}
+	if len(deferredRes.AffectedAgents) != 1 || deferredRes.AffectedAgents[0].Name != "dev-1" || deferredRes.AffectedAgents[0].Runtime != "docker" {
+		t.Fatalf("AffectedAgents = %+v, want [dev-1/docker]", deferredRes.AffectedAgents)
+	}
+
+	// Bound source must remain untouched on disk (no .migrated backup, no target created).
+	if got, err := os.ReadFile(filepath.Join(scratchpadSrc, "notes.txt")); err != nil || string(got) != "bound-notes" {
+		t.Fatalf("bound scratchpad source modified: (%q, %v)", got, err)
+	}
+	if backups, _ := filepath.Glob(filepath.Join(legacy, "scratchpad.migrated-*")); len(backups) != 0 {
+		t.Fatalf("bound scratchpad must not be renamed to .migrated-*, got %v", backups)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, "shared-dirs", "scratchpad")); !os.IsNotExist(err) {
+		t.Fatalf("bound scratchpad target must not be created, err=%v", err)
+	}
+
+	// Unbound "scratch" (path-boundary check vs "scratchpad") and "data" must migrate.
+	for path, want := range map[string]string{
+		filepath.Join(f.root, "shared-dirs", "scratch", "ok.txt"): "sibling-prefix-not-bound",
+		filepath.Join(f.root, "shared-dirs", "data", "d.txt"):     "unbound-data",
+	} {
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != want {
+			t.Fatalf("%s = (%q, %v), want %q", path, got, err, want)
+		}
+	}
+
+	// Broker logger must log OutcomeDeferred at WARN level (not INFO migrated).
+	logger, buf := newTestLogBuffer()
+	logSharedDirsMigrationResults(logger, []migrate.Result{*deferredRes})
+	out := buf.String()
+	for _, want := range []string{
+		"level=WARN",
+		"outcome=deferred",
+		"affected_agents=",
+		"dev-1",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("deferred broker log missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "migrated to the shared tree") {
+		t.Fatalf("deferred result must not log as migrated:\n%s", out)
+	}
+}
+
+func TestMigrateLocalSharedDirs_FailClosedOnInspectAndListErrors(t *testing.T) {
+	t.Run("rt.List error defers all", func(t *testing.T) {
+		f := newSharedRootFixture(t, true)
+		globalDir, err := config.GetGlobalDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sdDir := filepath.Join(globalDir, config.ProjectConfigsDir, "web__0f9e8d7c", "shared-dirs", "scratchpad")
+		if err := os.MkdirAll(sdDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sdDir, "a.txt"), []byte("keep"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f.srv.runtime = &inspectableMockRuntime{
+			MockRuntime: &scionrt.MockRuntime{
+				NameFunc: func() string { return "docker" },
+				ListFunc: func(ctx context.Context, filter map[string]string) ([]api.AgentInfo, error) {
+					return nil, errors.New("daemon unreachable")
+				},
+			},
+		}
+
+		res, err := f.srv.migrateLocalSharedDirs(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res) != 1 || res[0].Outcome != migrate.OutcomeDeferred || !strings.Contains(res[0].DeferredReason, "daemon unreachable") {
+			t.Fatalf("got %+v, want OutcomeDeferred with list error", res)
+		}
+		if _, err := os.Stat(filepath.Join(sdDir, "a.txt")); err != nil {
+			t.Fatalf("source must remain untouched: %v", err)
+		}
+	})
+
+	t.Run("InspectBindMounts error defers matching project", func(t *testing.T) {
+		f := newSharedRootFixture(t, true)
+		globalDir, err := config.GetGlobalDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sdDir := filepath.Join(globalDir, config.ProjectConfigsDir, "web__0f9e8d7c", "shared-dirs", "scratchpad")
+		if err := os.MkdirAll(sdDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sdDir, "a.txt"), []byte("keep"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f.srv.runtime = &inspectableMockRuntime{
+			MockRuntime: &scionrt.MockRuntime{
+				NameFunc: func() string { return "podman" },
+				ListFunc: func(ctx context.Context, filter map[string]string) ([]api.AgentInfo, error) {
+					return []api.AgentInfo{{
+						ID:          "agent-err",
+						Name:        "err-agent",
+						ContainerID: "deadbeef1234",
+						Phase:       "running",
+						ProjectID:   filepath.Base(f.root),
+						Labels:      map[string]string{"scion.name": "err-agent"},
+					}}, nil
+				},
+			},
+			inspectFunc: func(ctx context.Context, id string) (scionrt.InspectedBinds, error) {
+				return scionrt.InspectedBinds{}, errors.New("inspect timeout")
+			},
+		}
+
+		res, err := f.srv.migrateLocalSharedDirs(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res) != 1 || res[0].Outcome != migrate.OutcomeDeferred || !strings.Contains(res[0].DeferredReason, "inspect timeout") {
+			t.Fatalf("got %+v, want OutcomeDeferred with inspect error", res)
+		}
+		if len(res[0].AffectedAgents) != 1 || res[0].AffectedAgents[0].Name != "err-agent" {
+			t.Fatalf("AffectedAgents = %+v, want [err-agent]", res[0].AffectedAgents)
+		}
+	})
+
+	t.Run("Apple container missing LabelBindSources fails closed, present label matches", func(t *testing.T) {
+		f := newSharedRootFixture(t, true)
+		globalDir, err := config.GetGlobalDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sdDir := filepath.Join(globalDir, config.ProjectConfigsDir, "web__0f9e8d7c", "shared-dirs", "scratchpad")
+		if err := os.MkdirAll(sdDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sdDir, "a.txt"), []byte("keep"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var labels map[string]string
+		f.srv.runtime = &inspectableMockRuntime{
+			MockRuntime: &scionrt.MockRuntime{
+				NameFunc: func() string { return "container" },
+				ListFunc: func(ctx context.Context, filter map[string]string) ([]api.AgentInfo, error) {
+					return []api.AgentInfo{{
+						ID:          "apple-1",
+						Name:        "mac-dev",
+						ContainerID: "apple-ctr-1",
+						Phase:       "running",
+						ProjectID:   filepath.Base(f.root),
+						Labels:      map[string]string{"scion.name": "mac-dev"},
+					}}, nil
+				},
+			},
+			inspectFunc: func(ctx context.Context, id string) (scionrt.InspectedBinds, error) {
+				return scionrt.InspectedBinds{ReportedKnown: false, Labels: labels}, nil
+			},
+		}
+
+		// Missing LabelBindSources -> fail closed.
+		res, err := f.srv.migrateLocalSharedDirs(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res) != 1 || res[0].Outcome != migrate.OutcomeDeferred {
+			t.Fatalf("missing LabelBindSources: got %+v, want OutcomeDeferred", res)
+		}
+
+		// Present LabelBindSources naming sdDir -> deferred with mac-dev.
+		labels = map[string]string{
+			scionrt.LabelBindSources: encodeBindLabel(t, []scionrt.BindMount{{Source: sdDir, Destination: "/scion-volumes/scratchpad"}}),
+		}
+		res, err = f.srv.migrateLocalSharedDirs(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res) != 1 || res[0].Outcome != migrate.OutcomeDeferred || len(res[0].AffectedAgents) != 1 || res[0].AffectedAgents[0].Name != "mac-dev" {
+			t.Fatalf("present LabelBindSources: got %+v, want OutcomeDeferred with mac-dev", res)
+		}
+	})
+}
+
+func TestSharedDirsMigrationHook_RetryOnStopAndCleanExit(t *testing.T) {
+	f := newSharedRootFixture(t, true)
+	globalDir, err := config.GetGlobalDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sdDir := filepath.Join(globalDir, config.ProjectConfigsDir, "web__0f9e8d7c", "shared-dirs", "scratchpad")
+	if err := os.MkdirAll(sdDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sdDir, "notes.txt"), []byte("retry-me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	running := true
+	firstListed := make(chan struct{})
+	var listOnce sync.Once
+	f.srv.runtime = &inspectableMockRuntime{
+		MockRuntime: &scionrt.MockRuntime{
+			NameFunc: func() string { return "docker" },
+			ListFunc: func(ctx context.Context, filter map[string]string) ([]api.AgentInfo, error) {
+				listOnce.Do(func() { close(firstListed) })
+				mu.Lock()
+				isRunning := running
+				mu.Unlock()
+				if !isRunning {
+					return nil, nil
+				}
+				return []api.AgentInfo{{
+					ID:          "agent-1",
+					Name:        "dev-1",
+					ContainerID: "ctr-1234567890",
+					Phase:       "running",
+					ProjectID:   filepath.Base(f.root),
+					Labels:      map[string]string{"scion.name": "dev-1"},
+				}}, nil
+			},
+		},
+		inspectFunc: func(ctx context.Context, id string) (scionrt.InspectedBinds, error) {
+			return scionrt.InspectedBinds{
+				ReportedKnown: true,
+				Reported:      []scionrt.BindMount{{Source: sdDir, Destination: "/scion-volumes/scratchpad"}},
+			}, nil
+		},
+	}
+	// Long ticker so we prove the event-driven trigger wakes the loop.
+	f.srv.sharedDirsMigrateInterval = time.Hour
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.srv.startSharedDirsMigrationHook(ctx)
+
+	select {
+	case <-firstListed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for initial migration pass")
+	}
+
+	// Give the initial pass a moment to complete and confirm the loop stays alive
+	// while the dir is deferred.
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-f.srv.sharedDirsMigrateDone:
+		t.Fatal("migration loop exited while shared dir was still deferred")
+	default:
+	}
+	if _, err := os.Stat(filepath.Join(f.root, "shared-dirs", "scratchpad")); !os.IsNotExist(err) {
+		t.Fatalf("deferred shared dir must not be migrated yet, err=%v", err)
+	}
+
+	// Simulate container stop + retry trigger.
+	mu.Lock()
+	running = false
+	mu.Unlock()
+	f.srv.triggerSharedDirsMigrationRetry()
+
+	select {
+	case <-f.srv.sharedDirsMigrateDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for migration loop to converge and exit")
+	}
+
+	got, err := os.ReadFile(filepath.Join(f.root, "shared-dirs", "scratchpad", "notes.txt"))
+	if err != nil || string(got) != "retry-me" {
+		t.Fatalf("migrated notes.txt = (%q, %v), want %q", got, err, "retry-me")
+	}
+}
+
+func TestSharedDirsMigrationHook_ExitsImmediatelyWhenNothingDeferred(t *testing.T) {
+	f := newSharedRootFixture(t, true)
+	f.srv.sharedDirsMigrateInterval = time.Hour
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.srv.startSharedDirsMigrationHook(ctx)
+
+	select {
+	case <-f.srv.sharedDirsMigrateDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("migration loop should exit cleanly when nothing is deferred")
+	}
+}
+
+func TestSharedDirsMigrationHook_StopCancelsPendingRetryLoop(t *testing.T) {
+	f := newSharedRootFixture(t, true)
+	globalDir, err := config.GetGlobalDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sdDir := filepath.Join(globalDir, config.ProjectConfigsDir, "web__0f9e8d7c", "shared-dirs", "scratchpad")
+	if err := os.MkdirAll(sdDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sdDir, "a.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.runtime = &inspectableMockRuntime{
+		MockRuntime: &scionrt.MockRuntime{
+			NameFunc: func() string { return "docker" },
+			ListFunc: func(ctx context.Context, filter map[string]string) ([]api.AgentInfo, error) {
+				return nil, errors.New("still down")
+			},
+		},
+	}
+	f.srv.sharedDirsMigrateInterval = time.Hour
+
+	f.srv.startSharedDirsMigrationHook(context.Background())
+	time.Sleep(100 * time.Millisecond)
+	f.srv.stopSharedDirsMigrationHook()
+
+	select {
+	case <-f.srv.sharedDirsMigrateDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stopSharedDirsMigrationHook did not cancel retry loop")
+	}
+}
+
+func TestCheckSharedDirInUse_AndSiblingFlatBrokerInUse(t *testing.T) {
+	f := newSharedRootFixture(t, true)
+	projectID := filepath.Base(f.root)
+	globalDir, err := config.GetGlobalDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sdDir := filepath.Join(globalDir, config.ProjectConfigsDir, "web__0f9e8d7c", "shared-dirs", "scratchpad")
+	if err := os.MkdirAll(sdDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Register a sibling flat broker server sharing the same WorkspaceLocks
+	// that reports live agents in projectID.
+	locks := NewWorkspaceLocks()
+	f.srv.workspaceLocks = locks
+	sibling := &Server{}
+	locks.registerWorkspaceUser(sibling, &workspaceUser{
+		instance: "sibling-broker",
+		projectInUse: func(pid string) (bool, error) {
+			return pid == projectID, nil
+		},
+	})
+
+	agents, err := f.srv.CheckSharedDirInUse(context.Background(), projectID, "scratchpad", sdDir)
+	if err == nil || !strings.Contains(err.Error(), "sibling broker instance") {
+		t.Fatalf("CheckSharedDirInUse with sibling in use = (%+v, %v), want sibling error", agents, err)
+	}
+
+	// Unregister sibling; attach a running container binding sdDir.
+	locks.registerWorkspaceUser(sibling, nil)
+	f.srv.runtime = &inspectableMockRuntime{
+		MockRuntime: &scionrt.MockRuntime{
+			NameFunc: func() string { return "docker" },
+			ListFunc: func(ctx context.Context, filter map[string]string) ([]api.AgentInfo, error) {
+				return []api.AgentInfo{{
+					ID:          "a-1",
+					Name:        "dev-1",
+					ContainerID: "abcdef123456",
+					Phase:       "running",
+					ProjectID:   projectID,
+					Labels:      map[string]string{"scion.name": "dev-1"},
+				}}, nil
+			},
+		},
+		inspectFunc: func(ctx context.Context, id string) (scionrt.InspectedBinds, error) {
+			return scionrt.InspectedBinds{
+				ReportedKnown: true,
+				Reported:      []scionrt.BindMount{{Source: sdDir, Destination: "/scion-volumes/scratchpad"}},
+			}, nil
+		},
+	}
+
+	agents, err = f.srv.CheckSharedDirInUse(context.Background(), projectID, "scratchpad", sdDir)
+	if err != nil {
+		t.Fatalf("CheckSharedDirInUse unexpected error: %v", err)
+	}
+	if len(agents) != 1 || agents[0].Name != "dev-1" || agents[0].Runtime != "docker" {
+		t.Fatalf("CheckSharedDirInUse = %+v, want [dev-1/docker]", agents)
 	}
 }

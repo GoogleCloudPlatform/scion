@@ -41,6 +41,11 @@ const workspaceMigrationNoticeMessage = "Some files of this project are still in
 const workspaceMigrationIdentityMessage = " The previous location could not be verified as belonging to this project; " +
 	"an administrator must review the migration log and may adopt it by running the operation with the adoptUnverified parameter set to this project's slug."
 
+// workspaceMigrationDeferredMessage is added when a shared dir or agent home
+// was deferred because running containers still bind it.
+const workspaceMigrationDeferredMessage = " Some shared directories or agent homes were deferred because running containers still bind them; " +
+	"stop those agents and re-run the migration."
+
 // Bounds of the background plan behind the notice: the plan walks the
 // share, so it never runs on a request path, at most one runs at a time,
 // and a failed or timed-out plan is retried only after a pause.
@@ -55,10 +60,11 @@ var (
 type storageMigrationNoticeCache struct {
 	mu       sync.Mutex
 	key      string            // Layout identity of the plan; "" = none
-	pending  map[string]string // project ID -> pending reason ("" or noticeReasonIdentity)
+	pending  map[string]string // project ID -> pending reason ("", noticeReasonDeferred, or noticeReasonIdentity)
 	running  bool
 	failedAt time.Time
 	gen      uint64 // bumped by invalidate; a plan started earlier is dropped
+	deferred bool   // true when the last real migration run left deferred items
 }
 
 // invalidate drops the cached plan (after a real run of the operation).
@@ -67,6 +73,20 @@ func (c *storageMigrationNoticeCache) invalidate() {
 	defer c.mu.Unlock()
 	c.key, c.pending, c.failedAt = "", nil, time.Time{}
 	c.gen++
+}
+
+// recordDeferred records whether the latest real migration run left deferred
+// items so the Files tab notice remains visible until they converge.
+func (c *storageMigrationNoticeCache) recordDeferred(hasDeferred bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.deferred = hasDeferred
+}
+
+func (c *storageMigrationNoticeCache) hasDeferred() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.deferred
 }
 
 // workspaceMigrationNotice returns the banner for project's Files tab, or
@@ -82,7 +102,7 @@ func (s *Server) workspaceMigrationNotice(ctx context.Context, project *store.Pr
 	}
 	op, err := s.store.GetMaintenanceOperation(ctx, projectStorageMigrateKey)
 	switch {
-	case err == nil && op.Status == store.MaintenanceStatusCompleted:
+	case err == nil && op.Status == store.MaintenanceStatusCompleted && !s.storageMigrationNotice.hasDeferred():
 		return nil
 	case err != nil && !errors.Is(err, store.ErrNotFound):
 		return nil
@@ -96,8 +116,11 @@ func (s *Server) workspaceMigrationNotice(ctx context.Context, project *store.Pr
 		return nil
 	}
 	msg := workspaceMigrationNoticeMessage
-	if reason == noticeReasonIdentity {
+	switch reason {
+	case noticeReasonIdentity:
 		msg += workspaceMigrationIdentityMessage
+	case noticeReasonDeferred:
+		msg += workspaceMigrationDeferredMessage
 	}
 	return &WorkspaceMigrationNotice{Message: msg, OperationKey: projectStorageMigrateKey}
 }
@@ -120,6 +143,10 @@ func (s *Server) storageMigrationLayoutKey() (string, error) {
 // noticeReasonIdentity marks a project whose legacy tree failed the
 // identity check (mismatch or unverified).
 const noticeReasonIdentity = "identity"
+
+// noticeReasonDeferred marks a project with deferred shared dirs or agent
+// homes waiting on running containers to stop.
+const noticeReasonDeferred = "deferred"
 
 // storageMigrationPending reports whether the cached plan for key lists
 // projectID (and why), starting a background plan when there is none for
@@ -179,4 +206,7 @@ func (s *Server) computeStorageMigrationPlan(key string, gen uint64) {
 		return
 	}
 	c.key, c.pending, c.failedAt = key, pending, time.Time{}
+	if len(pending) == 0 {
+		c.deferred = false
+	}
 }

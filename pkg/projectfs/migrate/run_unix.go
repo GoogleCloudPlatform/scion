@@ -82,6 +82,10 @@ type HubInput struct {
 	// immediately before step 5 moves its home (the ProjectRef snapshot can
 	// be stale by then). An agent that is no longer stopped is deferred.
 	AgentStopped func(ctx context.Context, projectID, agentID string) (bool, error)
+	// SharedDirInUse, when set, checks whether sourcePath (a legacy
+	// shared-dir source for projectID/name) is currently bound by running
+	// containers. Non-empty agents or an error defers the shared dir.
+	SharedDirInUse func(ctx context.Context, projectID, name, sourcePath string) ([]AffectedAgent, error)
 }
 
 // HubReport is one hub's the migration/the object-storage cleanup report.
@@ -102,6 +106,34 @@ func (h HubReport) Moves() int {
 		n += p.Moves()
 	}
 	return n
+}
+
+// Deferred counts the deferred results over all projects.
+func (h HubReport) Deferred() int {
+	n := 0
+	for _, p := range h.Projects {
+		for _, r := range flatten(p.Results) {
+			if r.Outcome == OutcomeDeferred {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// DeferredProjects returns the IDs of projects that have at least one
+// OutcomeDeferred result.
+func (h HubReport) DeferredProjects() []string {
+	var ids []string
+	for _, p := range h.Projects {
+		for _, r := range flatten(p.Results) {
+			if r.Outcome == OutcomeDeferred {
+				ids = append(ids, p.ID)
+				break
+			}
+		}
+	}
+	return ids
 }
 
 // Failed reports whether any project step or object cleanup failed.
@@ -194,13 +226,14 @@ func Run(ctx context.Context, in HubInput, opts Options) (HubReport, error) {
 // projectInput derives one project's targets from the layout authority.
 func projectInput(in HubInput, legacy Tree, ref ProjectRef) (ProjectInput, error) {
 	pi := ProjectInput{
-		ID:            ref.ID,
-		Slug:          ref.Slug,
-		HubProjects:   legacy,
-		GlobalDir:     in.GlobalDir,
-		Tracked:       in.Tracked,
-		LocalCopyOnly: ref.LocalBrokerTree,
-		Git:           ref.Git,
+		ID:             ref.ID,
+		Slug:           ref.Slug,
+		HubProjects:    legacy,
+		GlobalDir:      in.GlobalDir,
+		SharedDirInUse: in.SharedDirInUse,
+		Tracked:        in.Tracked,
+		LocalCopyOnly:  ref.LocalBrokerTree,
+		Git:            ref.Git,
 	}
 	pi.WorkspaceOwner = layoutOwner(in.Workspace)
 	pi.SharedDirOwner = layoutOwner(in.SharedDirs)
@@ -296,7 +329,7 @@ func (h HubReport) WriteLog(w io.Writer) {
 	if h.Skipped != "" {
 		pf("skipped: %s", h.Skipped)
 	}
-	var conflicts, refused, failed int
+	var deferred, conflicts, refused, failed int
 	for i, p := range h.Projects {
 		for _, r := range flatten(p.Results) {
 			conflicts += len(r.Conflicts)
@@ -305,6 +338,12 @@ func (h HubReport) WriteLog(w io.Writer) {
 				continue
 			}
 			line := fmt.Sprintf("project %s (%s): step %s %s %s -> %s", p.ID, p.Slug, r.Step, r.Outcome, r.Source, r.Target)
+			if r.Outcome == OutcomeDeferred {
+				deferred++
+				if r.DeferredReason != "" {
+					line += fmt.Sprintf(" (%s)", r.DeferredReason)
+				}
+			}
 			if r.Copied > 0 || r.Identical > 0 {
 				line += fmt.Sprintf(" copied=%d identical=%d", r.Copied, r.Identical)
 			}
@@ -319,6 +358,9 @@ func (h HubReport) WriteLog(w io.Writer) {
 				line += " error: " + r.Err.Error()
 			}
 			pf("%s", line)
+			for _, a := range r.AffectedAgents {
+				pf("  AFFECTED AGENT %s", formatAffectedAgent(a))
+			}
 			for _, c := range r.Conflicts {
 				pf("  CONFLICT %s (target kept; the source's version stays in the .migrated copy)", c)
 			}
@@ -353,8 +395,42 @@ func (h HubReport) WriteLog(w io.Writer) {
 			objDeleted++
 		}
 	}
-	pf("summary: projects=%d moves=%d conflicts=%d refused=%d failed=%d object-prefixes-deleted=%d dry-run=%t",
-		len(h.Projects), h.Moves(), conflicts, refused, failed, objDeleted, h.DryRun)
+	pf("summary: projects=%d moves=%d deferred=%d conflicts=%d refused=%d failed=%d object-prefixes-deleted=%d dry-run=%t",
+		len(h.Projects), h.Moves(), deferred, conflicts, refused, failed, objDeleted, h.DryRun)
+}
+
+func formatAffectedAgent(a AffectedAgent) string {
+	label := a.Name
+	if label == "" {
+		label = a.ID
+	}
+	if label == "" {
+		label = shortID(a.ContainerID)
+	}
+	if label == "" {
+		label = "unknown"
+	}
+	var details []string
+	if a.ID != "" {
+		details = append(details, "id="+a.ID)
+	}
+	if a.ContainerID != "" {
+		details = append(details, "container="+shortID(a.ContainerID))
+	}
+	if a.Runtime != "" {
+		details = append(details, "runtime="+a.Runtime)
+	}
+	if len(details) == 0 {
+		return label
+	}
+	return fmt.Sprintf("%s (%s)", label, strings.Join(details, ", "))
+}
+
+func shortID(id string) string {
+	if len(id) > 12 {
+		return id[:12]
+	}
+	return id
 }
 
 // flatten expands Entries moves into their per-entry results.

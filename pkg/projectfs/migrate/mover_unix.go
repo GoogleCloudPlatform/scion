@@ -162,6 +162,15 @@ const migratedTimeFormat = "20060102T150405Z"
 // maxDepth bounds the copy recursion (one open fd per level per tree).
 const maxDepth = 256
 
+// AffectedAgent identifies an agent preventing a migration step from
+// running (for example, a running container binding a legacy shared dir).
+type AffectedAgent struct {
+	ID          string `json:"id,omitempty"`
+	Name        string `json:"name,omitempty"`
+	ContainerID string `json:"containerId,omitempty"`
+	Runtime     string `json:"runtime,omitempty"`
+}
+
 // Result is the report of one Spec.
 type Result struct {
 	Step    Step
@@ -182,6 +191,10 @@ type Result struct {
 	Refused []string
 	// Backup is where a copied source was renamed to.
 	Backup string
+	// DeferredReason explains why OutcomeDeferred was returned.
+	DeferredReason string `json:"deferredReason,omitempty"`
+	// AffectedAgents lists the agents blocking this step (for OutcomeDeferred).
+	AffectedAgents []AffectedAgent `json:"affectedAgents,omitempty"`
 	// Entries holds the per-entry results of an Entries move.
 	Entries []Result
 	// OwnershipErr is the first failure normalising migrated entries

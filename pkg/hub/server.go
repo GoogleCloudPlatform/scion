@@ -3598,6 +3598,11 @@ type Server struct {
 	// migration behind the Files tab notice (workspace_migration_notice.go).
 	storageMigrationNotice storageMigrationNoticeCache
 
+	// sharedDirInUseChecks are registered by co-located runtime broker(s) so
+	// project-storage-migrate (dry run and real run) defers legacy shared dirs
+	// still bound by running containers. Protected by s.mu.
+	sharedDirInUseChecks []SharedDirInUseChecker
+
 	// GE Google credential exchange service (nil = exchange disabled).
 	geExchangeService *GEExchangeService
 	// GE exchange endpoint rate limiter (per-client-IP token bucket).
@@ -6401,6 +6406,40 @@ func (s *Server) SetGEExchangeMetrics(m GEExchangeMetricsRecorder) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.geExchangeMetrics = m
+}
+
+// AddSharedDirInUseChecker registers a co-located broker's check for running
+// containers binding legacy shared-dir paths. Safe to call concurrently.
+func (s *Server) AddSharedDirInUseChecker(fn SharedDirInUseChecker) {
+	if fn == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sharedDirInUseChecks = append(s.sharedDirInUseChecks, fn)
+}
+
+// SetSharedDirInUseChecker replaces the registered co-located shared-dir
+// in-use checkers (nil clears them). Primarily used in tests.
+func (s *Server) SetSharedDirInUseChecker(fn SharedDirInUseChecker) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if fn == nil {
+		s.sharedDirInUseChecks = nil
+		return
+	}
+	s.sharedDirInUseChecks = []SharedDirInUseChecker{fn}
+}
+
+func (s *Server) sharedDirInUseCheckers() []SharedDirInUseChecker {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.sharedDirInUseChecks) == 0 {
+		return nil
+	}
+	out := make([]SharedDirInUseChecker, len(s.sharedDirInUseChecks))
+	copy(out, s.sharedDirInUseChecks)
+	return out
 }
 
 // SetLocalImageChecker wires a local container runtime into the image

@@ -58,6 +58,8 @@ type controlPathSweeper struct {
 	log      *slog.Logger
 	// markError records a stopped agent's error phase; a seam for tests.
 	markError func(a agentRef)
+	// onStopped, when set, is called after a container is stopped.
+	onStopped func()
 
 	lastFingerprint string
 	lastSweep       time.Time
@@ -235,6 +237,9 @@ func (sw *controlPathSweeper) stop(ctx context.Context, rt scionrt.Runtime, key,
 	}
 	delete(sw.failures, key)
 	sw.markError(ref)
+	if sw.onStopped != nil {
+		sw.onStopped()
+	}
 }
 
 // sweptRuntimes is the primary runtime plus every auxiliary runtime
@@ -258,6 +263,8 @@ func (s *Server) startControlPathSweep(ctx context.Context) {
 		s.mu.Lock()
 		s.controlPathSweepCancel = cancel
 		s.mu.Unlock()
-		go newControlPathSweeper(s.sweptRuntimes, s.agentLifecycleLog).run(loopCtx)
+		sw := newControlPathSweeper(s.sweptRuntimes, s.agentLifecycleLog)
+		sw.onStopped = s.triggerSharedDirsMigrationRetry
+		go sw.run(loopCtx)
 	})
 }
