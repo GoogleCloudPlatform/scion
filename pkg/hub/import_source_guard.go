@@ -403,15 +403,6 @@ func (s *Server) fetchSCMForImport(ctx context.Context, scope, scopeID, fetchURI
 		ScopeID: scopeID,
 	})
 
-	// Disambiguate slash-containing refs (e.g. /tree/release/v1/demo-app) once
-	// so callers record the true resolved ref on RemoteFetchResult.Ref.
-	if len(src.RefAmbiguous) > 0 {
-		if _, resolvedSrc, rerr := fetcher.ResolveRef(ctx, src, cred); rerr == nil {
-			src = resolvedSrc
-			src.RefAmbiguous = nil
-		}
-	}
-
 	stagingDir, err := createSCMImportStagingDir(fetchURI)
 	if err != nil {
 		if s.resourceLog != nil {
@@ -454,10 +445,21 @@ func (s *Server) fetchSCMForImport(ctx context.Context, scope, scopeID, fetchURI
 		return nil, mapSCMImportError(closeErr, src.Repo.Provider)
 	}
 
+	resolvedRef := src.Ref
+	// Disambiguate slash-containing refs (e.g. /tree/release/v1/demo-app) without
+	// mutating the Source passed to FetchFolder, so callers record the true
+	// resolved ref on RemoteFetchResult.Ref while FetchFolder keeps its normal
+	// ambiguous-ref resolution path.
+	if len(src.RefAmbiguous) > 0 {
+		if _, resolvedSrc, rerr := fetcher.ResolveRef(ctx, src, cred); rerr == nil && resolvedSrc.Ref != "" {
+			resolvedRef = resolvedSrc.Ref
+		}
+	}
+
 	return &config.RemoteFetchResult{
 		Path:   stagingDir,
 		Commit: res.CommitSHA,
-		Ref:    src.Ref,
+		Ref:    resolvedRef,
 	}, nil
 }
 
