@@ -24,6 +24,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -39,6 +40,11 @@ const (
 	// Move so a pre-rename destination conflict on an empty/fresh local project
 	// (containing only .scion) is never misread as crash recovery.
 	localFinalizeMarker = ".scion-migration-in-progress"
+	// copyTempSuffix is appended to a destination file path during atomic file
+	// copies in copyFileNoFollow. Using a deterministic suffix lets crash
+	// recovery and Rollback identify and remove orphaned temp files left behind
+	// by a hard kill between temp creation and rename.
+	copyTempSuffix = ".scion-copy.tmp"
 )
 
 // OSMover implements Mover using Unix filesystem syscalls.
@@ -220,7 +226,9 @@ func hasLocalFinalizeMarker(dir string) bool {
 }
 
 // dirContainsAtMostScionOrMarker reports whether dir is a real directory
-// containing zero entries other than ".scion" and localFinalizeMarker.
+// containing zero entries other than ".scion", localFinalizeMarker, and an
+// orphaned regular ".scion" + copyTempSuffix temp file from an interrupted
+// marker-file copy.
 func dirContainsAtMostScionOrMarker(dir string) (bool, error) {
 	info, err := os.Lstat(dir)
 	if err != nil {
@@ -233,10 +241,19 @@ func dirContainsAtMostScionOrMarker(dir string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	staleMarkerTmp := ".scion" + copyTempSuffix
 	for _, entry := range entries {
-		if entry.Name() != ".scion" && entry.Name() != localFinalizeMarker {
-			return false, nil
+		name := entry.Name()
+		if name == ".scion" || name == localFinalizeMarker {
+			continue
 		}
+		if name == staleMarkerTmp {
+			tInfo, tErr := os.Lstat(filepath.Join(dir, name))
+			if tErr == nil && tInfo.Mode().IsRegular() {
+				continue
+			}
+		}
+		return false, nil
 	}
 	return true, nil
 }
@@ -329,12 +346,72 @@ func finalizeMovedDest(paths Paths) error {
 		if err := copyScionDirAndMoveAgents(movedScion, targetScion); err != nil {
 			return fmt.Errorf("copy .scion directory: %w", err)
 		}
+		if err := removeStaleCopyTempsRecursive(targetScion); err != nil {
+			return fmt.Errorf("clean stale copy temps: %w", err)
+		}
 	default:
 		return fmt.Errorf("unsupported file type for %s: %s", movedScion, info.Mode())
 	}
 
+	if err := removeStaleRegularFile(filepath.Join(paths.Source, ".scion"+copyTempSuffix)); err != nil {
+		return fmt.Errorf("remove stale marker temp: %w", err)
+	}
 	if err := os.Remove(filepath.Join(paths.Source, localFinalizeMarker)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("remove finalize marker: %w", err)
+	}
+	return nil
+}
+
+// removeStaleRegularFile removes path if it exists as a regular (non-symlink)
+// file. Missing paths are ignored; symlinks and directories fail closed.
+func removeStaleRegularFile(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to remove symlink %s", path)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("refusing to remove non-regular %s", path)
+	}
+	return os.Remove(path)
+}
+
+// removeStaleCopyTempsRecursive removes orphaned *copyTempSuffix regular files
+// left inside targetScion (excluding agents/) by an interrupted copyFileNoFollow.
+func removeStaleCopyTempsRecursive(root string) error {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == "agents" {
+			continue
+		}
+		p := filepath.Join(root, name)
+		info, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			continue
+		}
+		if info.IsDir() {
+			if err := removeStaleCopyTempsRecursive(p); err != nil {
+				return err
+			}
+			continue
+		}
+		if info.Mode().IsRegular() && strings.HasSuffix(name, copyTempSuffix) {
+			if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -499,11 +576,15 @@ func copyFileNoFollow(src, dst string, mode os.FileMode) error {
 		return err
 	}
 
-	tmpFile, err := os.CreateTemp(filepath.Dir(dst), ".scion-copy-*")
-	if err != nil {
-		return fmt.Errorf("create temp file for %s: %w", dst, err)
+	tmpPath := dst + copyTempSuffix
+	if err := removeStaleRegularFile(tmpPath); err != nil {
+		return fmt.Errorf("prepare temp file %s: %w", tmpPath, err)
 	}
-	tmpPath := tmpFile.Name()
+	tmpFD, err := unix.Open(tmpPath, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return fmt.Errorf("create temp file %s: %w", tmpPath, err)
+	}
+	tmpFile := os.NewFile(uintptr(tmpFD), tmpPath)
 	cleanupTmp := true
 	defer func() {
 		if cleanupTmp {
@@ -515,7 +596,7 @@ func copyFileNoFollow(src, dst string, mode os.FileMode) error {
 		_ = tmpFile.Close()
 		return fmt.Errorf("copy %s to %s: %w", src, dst, err)
 	}
-	if err := unix.Fchmod(int(tmpFile.Fd()), uint32(mode.Perm())); err != nil {
+	if err := unix.Fchmod(tmpFD, uint32(mode.Perm())); err != nil {
 		_ = tmpFile.Close()
 		return fmt.Errorf("fchmod %s: %w", tmpPath, err)
 	}
@@ -621,6 +702,8 @@ func (OSMover) Rollback(_ context.Context, paths Paths) error {
 								return fmt.Errorf("move .scion/agents children back for rollback: %w", err)
 							}
 						}
+					} else if !errors.Is(agErr, fs.ErrNotExist) {
+						return fmt.Errorf("lstat %s for rollback: %w", sourceAgents, agErr)
 					}
 				}
 				// Safe to remove: sourceScion is a copy and agents/* children have
@@ -632,6 +715,9 @@ func (OSMover) Rollback(_ context.Context, paths Paths) error {
 				return fmt.Errorf("lstat %s for rollback: %w", sourceScion, statErr)
 			}
 
+			if err := removeStaleRegularFile(filepath.Join(paths.Source, ".scion"+copyTempSuffix)); err != nil {
+				return fmt.Errorf("remove stale marker temp for rollback: %w", err)
+			}
 			_ = os.Remove(filepath.Join(paths.Source, localFinalizeMarker))
 
 			if err := os.Remove(paths.Source); err != nil && !errors.Is(err, fs.ErrNotExist) {

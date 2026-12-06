@@ -732,6 +732,129 @@ func TestOSMover_LocalRollback_RefusesSymlinkSourceScion(t *testing.T) {
 	}
 }
 
+func TestOSMover_LocalHardKillOrphanCopyTempFiles_RecoveryAndRollback(t *testing.T) {
+	ctx := context.Background()
+
+	setupInterrupted := func(t *testing.T) (Paths, map[string]string) {
+		t.Helper()
+		paths := makeLocalPaths(t)
+		files := map[string]string{
+			"app.go":                       "package app\n",
+			".scion/settings.yaml":         "schema_version: '1'\n",
+			".scion/agents/ag-1/token.txt": "tok-1",
+		}
+		for rel, content := range files {
+			full := filepath.Join(paths.Source, rel)
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatalf("mkdir %s: %v", rel, err)
+			}
+			if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+				t.Fatalf("write %s: %v", rel, err)
+			}
+		}
+		beforeSnap := snapshotTree(t, paths.Source)
+		if err := os.MkdirAll(paths.SharedDirsParent, 0o755); err != nil {
+			t.Fatalf("mkdir shared-dirs parent: %v", err)
+		}
+		if err := os.Rename(paths.Source, paths.Dest); err != nil {
+			t.Fatalf("rename: %v", err)
+		}
+		// Simulate hard kill leaving finalize marker + orphan temp files in both
+		// paths.Source and paths.Source/.scion/.
+		if err := ensureLocalSourceWithMarker(paths.Source); err != nil {
+			t.Fatalf("ensureLocalSourceWithMarker: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(paths.Source, ".scion"+copyTempSuffix), []byte("orphan-marker"), 0o400); err != nil {
+			t.Fatalf("write orphan marker temp: %v", err)
+		}
+		if err := os.MkdirAll(filepath.Join(paths.Source, ".scion"), 0o755); err != nil {
+			t.Fatalf("mkdir source/.scion: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(paths.Source, ".scion", "settings.yaml"+copyTempSuffix), []byte("orphan-settings"), 0o400); err != nil {
+			t.Fatalf("write orphan settings temp: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(paths.Source, ".scion", "stale"+copyTempSuffix), []byte("orphan-stale"), 0o400); err != nil {
+			t.Fatalf("write orphan stale temp: %v", err)
+		}
+		return paths, beforeSnap
+	}
+
+	t.Run("move re-run succeeds with zero stray files", func(t *testing.T) {
+		paths, _ := setupInterrupted(t)
+		moved, err := (OSMover{}).Move(ctx, paths)
+		if err != nil || !moved {
+			t.Fatalf("Move re-run = (%v, %v), want (true, nil)", moved, err)
+		}
+		// Verify zero stray temp or marker files in paths.Source or paths.Source/.scion.
+		srcSnap := snapshotTree(t, paths.Source)
+		for rel := range srcSnap {
+			if strings.HasSuffix(rel, copyTempSuffix) || rel == localFinalizeMarker {
+				t.Fatalf("stray file %q remained in source after Move re-run", rel)
+			}
+		}
+		if data, err := os.ReadFile(filepath.Join(paths.Source, ".scion", "settings.yaml")); err != nil || string(data) != "schema_version: '1'\n" {
+			t.Fatalf("settings.yaml = (%q, %v)", string(data), err)
+		}
+		if data, err := os.ReadFile(filepath.Join(paths.Source, ".scion", "agents", "ag-1", "token.txt")); err != nil || string(data) != "tok-1" {
+			t.Fatalf("ag-1/token.txt = (%q, %v)", string(data), err)
+		}
+	})
+
+	t.Run("rollback succeeds with exact pre-migration tree and zero stray files", func(t *testing.T) {
+		paths, beforeSnap := setupInterrupted(t)
+		if err := (OSMover{}).Rollback(ctx, paths); err != nil {
+			t.Fatalf("Rollback with orphan temp files: %v", err)
+		}
+		assertTreeEqual(t, snapshotTree(t, paths.Source), beforeSnap)
+	})
+}
+
+func TestOSMover_LocalRollback_FailsClosedOnLstatAgentsError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("cannot test EACCES on 0000 directory as root")
+	}
+	ctx := context.Background()
+	paths := makeLocalPaths(t)
+	if err := os.MkdirAll(filepath.Join(paths.Source, ".scion", "agents", "ag-1"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(paths.Source, ".scion", "settings.yaml"), []byte("ok: true\n"), 0o644); err != nil {
+		t.Fatalf("write settings: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(paths.Source, ".scion", "agents", "ag-1", "tok"), []byte("secret-tok"), 0o644); err != nil {
+		t.Fatalf("write tok: %v", err)
+	}
+	if _, err := (OSMover{}).Move(ctx, paths); err != nil {
+		t.Fatalf("Move: %v", err)
+	}
+
+	sourceScion := filepath.Join(paths.Source, ".scion")
+	if err := os.Chmod(sourceScion, 0o000); err != nil {
+		t.Fatalf("chmod 0000 source/.scion: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sourceScion, 0o755) })
+
+	err := (OSMover{}).Rollback(ctx, paths)
+	if err == nil {
+		t.Fatalf("expected Rollback to fail closed when Lstat(source/.scion/agents) returns EACCES")
+	}
+
+	// Restore permissions and confirm source/.scion/agents/ag-1/tok was NOT deleted.
+	if chErr := os.Chmod(sourceScion, 0o755); chErr != nil {
+		t.Fatalf("restore chmod: %v", chErr)
+	}
+	if data, rErr := os.ReadFile(filepath.Join(sourceScion, "agents", "ag-1", "tok")); rErr != nil || string(data) != "secret-tok" {
+		t.Fatalf("agents/ag-1/tok lost after failed Rollback: (%q, %v)", string(data), rErr)
+	}
+	// Once permissions are restored, Rollback completes cleanly.
+	if rbErr := (OSMover{}).Rollback(ctx, paths); rbErr != nil {
+		t.Fatalf("Rollback after restoring perms: %v", rbErr)
+	}
+	if data, rErr := os.ReadFile(filepath.Join(paths.Source, ".scion", "agents", "ag-1", "tok")); rErr != nil || string(data) != "secret-tok" {
+		t.Fatalf("agents/ag-1/tok after clean Rollback: (%q, %v)", string(data), rErr)
+	}
+}
+
 func TestOSMover_SharedBackend_DoesNotCopyDotScion(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
