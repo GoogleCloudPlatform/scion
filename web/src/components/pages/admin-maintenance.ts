@@ -70,6 +70,8 @@ interface MaintenanceOperation {
   description: string;
   category: string;
   status: string;
+  /** Whether the operation applies to this hub's configured environment. */
+  applicable?: boolean;
   createdAt: string;
   startedAt?: string;
   completedAt?: string;
@@ -1531,40 +1533,6 @@ export class ScionPageAdminMaintenance extends LitElement {
     }
   }
 
-  /**
-   * Opens the update dialog from the update-binary operation card. The
-   * target is the notified or checked release tag when one is known;
-   * otherwise check-updates resolves the latest tag in the hub's channel,
-   * so the page knows which version the hub must come back on. Only when
-   * that fails is latest:<channel> posted, for the hub to resolve.
-   */
-  private async openUpdateFromCard(): Promise<void> {
-    const notified = this.updateAvailable?.update_available
-      ? this.updateAvailable.update?.version
-      : undefined;
-    if (notified) {
-      this.openUpdateConfirm(notified);
-      return;
-    }
-    let checked = this.updateCheckResult;
-    if (checked?.tier !== 'binary') {
-      await this.checkForUpdates();
-      checked = this.updateCheckResult;
-    }
-    if (checked?.tier === 'binary') {
-      if (!checked.update_available) {
-        showToast(`Already up to date (${checked.current_version}).`, 'success');
-        return;
-      }
-      if (checked.latest_version) {
-        this.openUpdateConfirm(checked.latest_version);
-        return;
-      }
-    }
-    const channel = this.updateStatus?.channel.effective;
-    this.openUpdateConfirm(channel ? `latest:${channel}` : null);
-  }
-
   private openUpdateConfirm(
     target: string | null,
     options: UpdateConfirmOptions | null = null
@@ -2479,6 +2447,7 @@ export class ScionPageAdminMaintenance extends LitElement {
             releaseClass: e.detail.releaseClass,
           })}
       ></scion-admin-maintenance-update-card>
+      ${this.updateCheckResult?.tier === 'binary' ? this.renderUpdateCheckBanner() : nothing}
     `;
   }
 
@@ -3123,9 +3092,14 @@ export class ScionPageAdminMaintenance extends LitElement {
     `;
   }
 
+  private get visibleMigrations(): MaintenanceOperation[] {
+    return this.migrations.filter((m) => m.applicable !== false);
+  }
+
   private renderMigrations() {
-    const completed = this.migrations.filter((m) => m.status === 'completed');
-    const active = this.migrations.filter((m) => m.status !== 'completed');
+    const visible = this.visibleMigrations;
+    const completed = visible.filter((m) => m.status === 'completed');
+    const active = visible.filter((m) => m.status !== 'completed');
     return html`
       <div class="section">
         <h2 class="section-title">Migrations</h2>
@@ -3133,7 +3107,7 @@ export class ScionPageAdminMaintenance extends LitElement {
           One-time data migrations that transition the system between states. Completed migrations
           cannot be re-run from the UI.
         </p>
-        ${this.migrations.length === 0
+        ${visible.length === 0
           ? html`<div class="empty-inline">No migrations registered.</div>`
           : html`
               ${active.length > 0
@@ -3232,28 +3206,44 @@ export class ScionPageAdminMaintenance extends LitElement {
     'rebuild-container-binaries',
   ]);
 
-  /** Operations hidden in git mode. */
-  private static readonly BINARY_ONLY_OPS = new Set(['update-binary']);
+  /**
+   * Operations hidden from the generic Routine Operations card list because
+   * they are owned by a dedicated UI (or require parameters that the generic
+   * card never sends):
+   * - build-harness-config-image: Harness Config Detail page (requires harness_config_id)
+   * - chat-retention-preview / chat-retention-run: Admin > Server Config (Chat retention)
+   * - decision-retention-preview / decision-retention-run: Admin > Server Config (Decision retention)
+   * - update-binary: Hub Update Card on this page
+   */
+  private static readonly DEDICATED_UI_OPS = new Set([
+    'build-harness-config-image',
+    'chat-retention-preview',
+    'chat-retention-run',
+    'decision-retention-preview',
+    'decision-retention-run',
+    'update-binary',
+  ]);
 
   /**
-   * Operations shown for the hub's effective mode from update-status. Until
-   * it loads (or when it fails), both mode-specific sets stay hidden.
+   * Operations shown on this page: excludes operations marked inapplicable by
+   * the hub, operations owned by a dedicated UI, and source-only operations
+   * outside git mode (or before update-status loads).
    */
   private get visibleOperations(): MaintenanceOperationWithRun[] {
     const mode = this.updateStatus?.mode.effective;
-    const hidden = (key: string): boolean => {
-      if (mode === 'git') return ScionPageAdminMaintenance.BINARY_ONLY_OPS.has(key);
-      if (mode === 'release') return ScionPageAdminMaintenance.SOURCE_ONLY_OPS.has(key);
-      return (
-        ScionPageAdminMaintenance.SOURCE_ONLY_OPS.has(key) ||
-        ScionPageAdminMaintenance.BINARY_ONLY_OPS.has(key)
-      );
-    };
+    const hiddenByMode = (key: string): boolean =>
+      mode !== 'git' && ScionPageAdminMaintenance.SOURCE_ONLY_OPS.has(key);
     // With a repository configured, Rebuild lives in the update card's
     // Git panel.
     const inCard = (key: string): boolean =>
       key === 'rebuild-server' && !!this.updateStatus?.mode.repoConfigured;
-    return this.operations.filter((op) => !hidden(op.key) && !inCard(op.key));
+    return this.operations.filter(
+      (op) =>
+        op.applicable !== false &&
+        !ScionPageAdminMaintenance.DEDICATED_UI_OPS.has(op.key) &&
+        !hiddenByMode(op.key) &&
+        !inCard(op.key)
+    );
   }
 
   private renderOperations() {
@@ -3275,8 +3265,8 @@ export class ScionPageAdminMaintenance extends LitElement {
     const isRunning = isRunInProgress(op.lastRun?.status);
     const historyExpanded = this.expandedHistory.has(op.key);
     const runs = this.runHistory.get(op.key) ?? [];
-    const showCheckButton = op.key === 'rebuild-server' || op.key === 'update-binary';
-    const isDestructiveOp = op.key === 'rebuild-server' || op.key === 'update-binary';
+    const showCheckButton = op.key === 'rebuild-server';
+    const isDestructiveOp = op.key === 'rebuild-server';
 
     return html`
       <div class="card">
@@ -3307,10 +3297,7 @@ export class ScionPageAdminMaintenance extends LitElement {
                 <sl-button
                   variant="${isDestructiveOp ? 'warning' : 'primary'}"
                   size="small"
-                  @click=${() =>
-                    op.key === 'update-binary'
-                      ? void this.openUpdateFromCard()
-                      : this.openRunDialog(op.key, 'operation')}
+                  @click=${() => this.openRunDialog(op.key, 'operation')}
                 >
                   <sl-icon slot="prefix" name="play-circle"></sl-icon>
                   Run
