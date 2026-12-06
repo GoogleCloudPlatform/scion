@@ -242,14 +242,15 @@ templates:
 	if snapRec.Code != http.StatusForbidden {
 		t.Fatalf("unauthenticated GET /apps/snapshots/{digest} = %d, want 403", snapRec.Code)
 	}
-	unscopedReq := req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("broker-unrelated")))
+	unscopedReq := req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity(api.NewUUID())))
 	snapRec = httptest.NewRecorder()
 	srv.handleAppSnapshots(snapRec, unscopedReq)
 	if snapRec.Code != http.StatusNotFound {
 		t.Fatalf("unscoped broker GET /apps/snapshots/{digest} = %d (%s), want 404", snapRec.Code, snapRec.Body.String())
 	}
+	brokerID := api.NewUUID()
 	if err := st.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
-		ID:     "broker-1",
+		ID:     brokerID,
 		Name:   "broker-1",
 		Status: store.BrokerStatusOnline,
 	}); err != nil {
@@ -257,12 +258,12 @@ templates:
 	}
 	if err := st.AddProjectProvider(ctx, &store.ProjectProvider{
 		ProjectID: proj.ID,
-		BrokerID:  "broker-1",
+		BrokerID:  brokerID,
 		Status:    store.BrokerStatusOnline,
 	}); err != nil {
 		t.Fatalf("AddProjectProvider: %v", err)
 	}
-	brokerReq := req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("broker-1")))
+	brokerReq := req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity(brokerID)))
 	snapRec = httptest.NewRecorder()
 	srv.handleAppSnapshots(snapRec, brokerReq)
 	if snapRec.Code != http.StatusOK {

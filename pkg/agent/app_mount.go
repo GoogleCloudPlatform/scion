@@ -166,6 +166,14 @@ func ResolveAppSnapshotForRuntime(
 		return nil, realization, env, nil
 
 	default:
+		if snapshotHostDir != "" && runtimeName != "cloudrun-sandbox" {
+			vol := &api.VolumeMount{
+				Source:   snapshotHostDir,
+				Target:   target,
+				ReadOnly: true,
+			}
+			return vol, nil, env, nil
+		}
 		return nil, nil, nil, &runtime.LaunchFailure{
 			Code: api.LaunchCodeAppMountUnsupported,
 			Step: api.LaunchStepLaunching,

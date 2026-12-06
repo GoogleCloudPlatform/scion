@@ -92,29 +92,6 @@ func (s *Server) appSnapshotSharedRoot() (hostBase, subPathRoot string, ok bool)
 	return layout.HostBase, layout.SubPathRoot, true
 }
 
-// ensureAppSnapshotMaterializedM2 realizes snapshot digest into the Hub's
-// shared-backend tree (<shared-root>/[<subPathRoot>/]apps/sha256-<hex>/) when
-// the Hub is configured with an M2 shared backend. No-op on the local backend.
-func (s *Server) ensureAppSnapshotMaterializedM2(ctx context.Context, manifest *appsnapshot.Manifest, digest string) error {
-	hostBase, subPathRoot, ok := s.appSnapshotSharedRoot()
-	if !ok {
-		return nil
-	}
-	stor := s.GetStorage()
-	if stor == nil {
-		return nil
-	}
-	if manifest == nil {
-		var err error
-		manifest, err = appsnapshot.LoadManifest(ctx, stor, s.HubID(), digest)
-		if err != nil {
-			return err
-		}
-	}
-	_, err := appbinding.MaterializeToSharedRoot(ctx, hostBase, subPathRoot, manifest, stor, s.HubID())
-	return err
-}
-
 // refuseAppManaged writes a 409 app_managed error and returns true when
 // managedBy indicates the target row is owned by a bound Scion Application.
 func refuseAppManaged(w http.ResponseWriter, managedBy string) bool {
