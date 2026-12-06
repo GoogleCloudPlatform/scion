@@ -276,7 +276,7 @@ func TestMonitoringDashboardURL_EnvOverrideNotWrittenToRow(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("SCION_SERVER_HUB_MONITORING_DASHBOARD_URL", "https://env.example.com/d")
 	fakeStore := newFakeHubSettingStore()
-	ops := NewOperationalSettings(fakeStore, config.LoadServerSeedBootstrapKoanf(), config.LoadEnvKoanf())
+	ops := NewOperationalSettings(fakeStore, config.LoadServerSeedBootstrapKoanf("", nil), config.LoadEnvKoanf())
 	_, err := ops.Refresh(context.Background())
 	require.NoError(t, err)
 	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, ""), store: newSettingsAuditStore().asStore()}
