@@ -26,12 +26,12 @@ import (
 
 func TestTokenPrecedence_DefaultsUnchanged(t *testing.T) {
 	tests := []struct {
-		name           string
-		precedenceEnv  string
-		fileToken      string
-		envToken       string
-		wantToken      string
-		wantNilClient  bool
+		name          string
+		precedenceEnv string
+		fileToken     string
+		envToken      string
+		wantToken     string
+		wantNilClient bool
 	}{
 		{
 			name:          "unset: file wins over env",
