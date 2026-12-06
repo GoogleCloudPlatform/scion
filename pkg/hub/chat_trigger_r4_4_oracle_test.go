@@ -730,6 +730,43 @@ func TestR44Oracle_ChatEventMetricOncePerPersistNotDedupOrSkip(t *testing.T) {
 	counts = collectChatEventMetricCounts(t, reader)
 	assert.Equal(t, int64(1), counts["agent|text"], "persisted agent text event must increment {origin=agent,kind=text}")
 	assert.Equal(t, int64(1), counts["user|text"])
+
+	// 6. Broker-inbound bridge emission on non-native bound group -> increments
+	//    {origin=bridge, kind=text} to 1 (and duplicate stays 1).
+	bridgeConv := &store.Conversation{
+		ID: uuid.NewString(), Kind: "group", Surface: "slack",
+		ExternalRef: "slack:C-bridge-metrics",
+		ProjectID:   &projA.ID, DriftState: "active", CreatedAt: now,
+	}
+	require.NoError(t, s.CreateConversation(ctx, bridgeConv))
+	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID: uuid.NewString(), ConversationID: bridgeConv.ID, PrincipalKind: "user", PrincipalID: owner.ID, JoinedAt: now,
+	}))
+	require.NoError(t, s.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
+		ID: uuid.NewString(), ProjectID: projA.ID, ConversationID: bridgeConv.ID,
+		BoundBy: owner.ID, CreatedAt: now,
+	}))
+	bridgeIn := chatTriggerEmitInput{
+		ProjectID:       projA.ID,
+		ConversationID:  bridgeConv.ID,
+		MessageID:       uuid.NewString(),
+		CreatedAt:       now,
+		MessageType:     "chat",
+		Body:            "bridge hello",
+		SenderKind:      "user",
+		SenderID:        owner.ID,
+		SenderSlug:      "owner",
+		SenderName:      "Owner",
+		IsBridgeSender:  true,
+		DeliverySurface: "group_post",
+	}
+	srv.emitChatTriggerEvent(ctx, bridgeIn)
+	counts = collectChatEventMetricCounts(t, reader)
+	assert.Equal(t, int64(1), counts["bridge|text"], "persisted broker-inbound bridge event must increment {origin=bridge,kind=text}")
+	// Duplicate bridge emission -> stays 1.
+	srv.emitChatTriggerEvent(ctx, bridgeIn)
+	counts = collectChatEventMetricCounts(t, reader)
+	assert.Equal(t, int64(1), counts["bridge|text"], "duplicate bridge emission must NOT increment trigger_chat_events_total")
 }
 
 // TestR44Oracle_ChatEventMetricClosedCardinality proves Scope 3 cardinality
