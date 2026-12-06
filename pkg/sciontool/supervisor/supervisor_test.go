@@ -948,3 +948,104 @@ func TestSetHomeBaseDirForTest_RedirectsAndRestores(t *testing.T) {
 	}()
 	_ = resolveSupervisorHomeDir("scion")
 }
+
+// TestSupervisor_Run_PrivilegeDropSwitchCondition pins the exact (UID, GID,
+// RequirePrivilegeDrop, Rootless) privilege-drop matrix for Supervisor.Run.
+// A credential drop occurs if and only if UID > 0 && GID > 0; otherwise
+// RequirePrivilegeDrop=true fails closed with ErrPrivilegeDropRequired and
+// RequirePrivilegeDrop=false runs without setting SysProcAttr.Credential.
+func TestSupervisor_Run_PrivilegeDropSwitchCondition(t *testing.T) {
+	type outcome int
+	const (
+		outcomeDrop outcome = iota
+		outcomeRefuse
+		outcomeNoDrop
+	)
+
+	cases := []struct {
+		name                 string
+		uid, gid             int
+		requirePrivilegeDrop bool
+		rootless             bool
+		want                 outcome
+	}{
+		{name: "positive_unenforced", uid: 1000, gid: 1000, requirePrivilegeDrop: false, want: outcomeDrop},
+		{name: "positive_enforced", uid: 1000, gid: 1000, requirePrivilegeDrop: true, want: outcomeDrop},
+		{name: "min_positive_unenforced", uid: 1, gid: 1, requirePrivilegeDrop: false, want: outcomeDrop},
+		{name: "min_positive_enforced", uid: 1, gid: 1, requirePrivilegeDrop: true, want: outcomeDrop},
+		{name: "positive_rootless_enforced", uid: 1000, gid: 1000, requirePrivilegeDrop: true, rootless: true, want: outcomeDrop},
+		{name: "both_zero_unenforced", uid: 0, gid: 0, requirePrivilegeDrop: false, want: outcomeNoDrop},
+		{name: "both_zero_enforced", uid: 0, gid: 0, requirePrivilegeDrop: true, want: outcomeRefuse},
+		{name: "both_zero_rootless_unenforced", uid: 0, gid: 0, requirePrivilegeDrop: false, rootless: true, want: outcomeNoDrop},
+		{name: "both_zero_rootless_enforced", uid: 0, gid: 0, requirePrivilegeDrop: true, rootless: true, want: outcomeRefuse},
+		{name: "uid_zero_unenforced", uid: 0, gid: 1000, requirePrivilegeDrop: false, want: outcomeNoDrop},
+		{name: "uid_zero_enforced", uid: 0, gid: 1000, requirePrivilegeDrop: true, want: outcomeRefuse},
+		{name: "gid_zero_unenforced", uid: 1000, gid: 0, requirePrivilegeDrop: false, want: outcomeNoDrop},
+		{name: "gid_zero_enforced", uid: 1000, gid: 0, requirePrivilegeDrop: true, want: outcomeRefuse},
+		{name: "uid_negative_unenforced", uid: -1, gid: 1000, requirePrivilegeDrop: false, want: outcomeNoDrop},
+		{name: "uid_negative_enforced", uid: -1, gid: 1000, requirePrivilegeDrop: true, want: outcomeRefuse},
+		{name: "gid_negative_unenforced", uid: 1000, gid: -1, requirePrivilegeDrop: false, want: outcomeNoDrop},
+		{name: "gid_negative_enforced", uid: 1000, gid: -1, requirePrivilegeDrop: true, want: outcomeRefuse},
+		{name: "both_negative_unenforced", uid: -1, gid: -1, requirePrivilegeDrop: false, want: outcomeNoDrop},
+		{name: "both_negative_enforced", uid: -1, gid: -1, requirePrivilegeDrop: true, want: outcomeRefuse},
+		{name: "uid_negative_gid_zero_unenforced", uid: -1, gid: 0, requirePrivilegeDrop: false, want: outcomeNoDrop},
+		{name: "uid_negative_gid_zero_enforced", uid: -1, gid: 0, requirePrivilegeDrop: true, want: outcomeRefuse},
+		{name: "uid_zero_gid_negative_unenforced", uid: 0, gid: -1, requirePrivilegeDrop: false, want: outcomeNoDrop},
+		{name: "uid_zero_gid_negative_enforced", uid: 0, gid: -1, requirePrivilegeDrop: true, want: outcomeRefuse},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			marker := filepath.Join(t.TempDir(), "ran")
+			cfg := DefaultConfig()
+			cfg.UID = tc.uid
+			cfg.GID = tc.gid
+			cfg.RequirePrivilegeDrop = tc.requirePrivilegeDrop
+			cfg.Rootless = tc.rootless
+			sup := New(cfg)
+
+			exitCode, err := sup.Run(context.Background(), []string{"sh", "-c", "touch " + marker})
+
+			switch tc.want {
+			case outcomeDrop:
+				if errors.Is(err, ErrPrivilegeDropRequired) {
+					t.Fatalf("Run(UID=%d, GID=%d, req=%v) returned ErrPrivilegeDropRequired; want credential drop", tc.uid, tc.gid, tc.requirePrivilegeDrop)
+				}
+				if sup.cmd == nil || sup.cmd.SysProcAttr == nil || sup.cmd.SysProcAttr.Credential == nil {
+					t.Fatalf("SysProcAttr.Credential = nil; want Uid=%d Gid=%d", tc.uid, tc.gid)
+				}
+				cred := sup.cmd.SysProcAttr.Credential
+				if cred.Uid != uint32(tc.uid) || cred.Gid != uint32(tc.gid) {
+					t.Errorf("Credential = {Uid:%d, Gid:%d}, want {Uid:%d, Gid:%d}", cred.Uid, cred.Gid, tc.uid, tc.gid)
+				}
+				if os.Geteuid() != 0 {
+					if !errors.Is(err, syscall.EPERM) {
+						t.Errorf("non-root Run err = %v, want EPERM from Credential drop attempt", err)
+					}
+				} else if err != nil || exitCode != 0 {
+					t.Errorf("root Run = (%d, %v), want (0, nil)", exitCode, err)
+				}
+			case outcomeRefuse:
+				if !errors.Is(err, ErrPrivilegeDropRequired) || exitCode != 1 {
+					t.Fatalf("Run(UID=%d, GID=%d, req=%v) = (%d, %v), want (1, ErrPrivilegeDropRequired)", tc.uid, tc.gid, tc.requirePrivilegeDrop, exitCode, err)
+				}
+				if sup.cmd != nil && sup.cmd.SysProcAttr != nil && sup.cmd.SysProcAttr.Credential != nil {
+					t.Errorf("SysProcAttr.Credential = %+v, want nil on refusal", sup.cmd.SysProcAttr.Credential)
+				}
+				if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+					t.Errorf("child ran despite refusal (stat err=%v)", statErr)
+				}
+			case outcomeNoDrop:
+				if err != nil || exitCode != 0 {
+					t.Fatalf("Run(UID=%d, GID=%d, req=%v) = (%d, %v), want (0, nil)", tc.uid, tc.gid, tc.requirePrivilegeDrop, exitCode, err)
+				}
+				if sup.cmd == nil || sup.cmd.SysProcAttr == nil || sup.cmd.SysProcAttr.Credential != nil {
+					t.Errorf("SysProcAttr.Credential should be nil when not dropping privileges")
+				}
+				if _, statErr := os.Stat(marker); statErr != nil {
+					t.Errorf("child did not run: %v", statErr)
+				}
+			}
+		})
+	}
+}

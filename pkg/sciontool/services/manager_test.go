@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/procreap"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/supervisor"
 )
 
 func setupTestEnv(t *testing.T) (cleanup func()) {
@@ -1185,4 +1186,152 @@ func TestWriteLifecycle_TimestampIsUTC(t *testing.T) {
 			t.Errorf("lifecycle timestamp %v is outside the write window [%v, %v]", parsed, before.UTC(), after.UTC())
 		}
 	})
+}
+
+// TestManager_Start_PrivilegeDropSwitchCondition pins the exact (uid, gid,
+// requirePrivilegeDrop) privilege-drop matrix for services.Manager.Start and
+// asserts that services.Manager.Start and supervisor.Supervisor.Run agree on
+// the drop/refuse/no-drop outcome for every input combination.
+func TestManager_Start_PrivilegeDropSwitchCondition(t *testing.T) {
+	cleanup := setupTestEnv(t)
+	defer cleanup()
+
+	type outcome int
+	const (
+		outcomeDrop outcome = iota
+		outcomeRefuse
+		outcomeNoDrop
+	)
+
+	cases := []struct {
+		name                 string
+		uid, gid             int
+		requirePrivilegeDrop bool
+		want                 outcome
+	}{
+		{name: "positive_unenforced", uid: 1000, gid: 1000, requirePrivilegeDrop: false, want: outcomeDrop},
+		{name: "positive_enforced", uid: 1000, gid: 1000, requirePrivilegeDrop: true, want: outcomeDrop},
+		{name: "min_positive_unenforced", uid: 1, gid: 1, requirePrivilegeDrop: false, want: outcomeDrop},
+		{name: "min_positive_enforced", uid: 1, gid: 1, requirePrivilegeDrop: true, want: outcomeDrop},
+		{name: "both_zero_unenforced", uid: 0, gid: 0, requirePrivilegeDrop: false, want: outcomeNoDrop},
+		{name: "both_zero_enforced", uid: 0, gid: 0, requirePrivilegeDrop: true, want: outcomeRefuse},
+		{name: "uid_zero_unenforced", uid: 0, gid: 1000, requirePrivilegeDrop: false, want: outcomeNoDrop},
+		{name: "uid_zero_enforced", uid: 0, gid: 1000, requirePrivilegeDrop: true, want: outcomeRefuse},
+		{name: "gid_zero_unenforced", uid: 1000, gid: 0, requirePrivilegeDrop: false, want: outcomeNoDrop},
+		{name: "gid_zero_enforced", uid: 1000, gid: 0, requirePrivilegeDrop: true, want: outcomeRefuse},
+		{name: "uid_negative_unenforced", uid: -1, gid: 1000, requirePrivilegeDrop: false, want: outcomeNoDrop},
+		{name: "uid_negative_enforced", uid: -1, gid: 1000, requirePrivilegeDrop: true, want: outcomeRefuse},
+		{name: "gid_negative_unenforced", uid: 1000, gid: -1, requirePrivilegeDrop: false, want: outcomeNoDrop},
+		{name: "gid_negative_enforced", uid: 1000, gid: -1, requirePrivilegeDrop: true, want: outcomeRefuse},
+		{name: "both_negative_unenforced", uid: -1, gid: -1, requirePrivilegeDrop: false, want: outcomeNoDrop},
+		{name: "both_negative_enforced", uid: -1, gid: -1, requirePrivilegeDrop: true, want: outcomeRefuse},
+		{name: "uid_negative_gid_zero_unenforced", uid: -1, gid: 0, requirePrivilegeDrop: false, want: outcomeNoDrop},
+		{name: "uid_negative_gid_zero_enforced", uid: -1, gid: 0, requirePrivilegeDrop: true, want: outcomeRefuse},
+		{name: "uid_zero_gid_negative_unenforced", uid: 0, gid: -1, requirePrivilegeDrop: false, want: outcomeNoDrop},
+		{name: "uid_zero_gid_negative_enforced", uid: 0, gid: -1, requirePrivilegeDrop: true, want: outcomeRefuse},
+	}
+
+	classifyErr := func(err, refusedSentinel error) outcome {
+		switch {
+		case errors.Is(err, refusedSentinel):
+			return outcomeRefuse
+		case err == nil:
+			return outcomeNoDrop
+		case errors.Is(err, syscall.EPERM):
+			return outcomeDrop
+		default:
+			return -1
+		}
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svcMarker := filepath.Join(t.TempDir(), "svc-ran")
+			mgr := New(5 * time.Second)
+			specs := []api.ServiceSpec{
+				{Name: "svc", Command: []string{"sh", "-c", "touch " + svcMarker}},
+			}
+			svcErr := mgr.Start(context.Background(), specs, tc.uid, tc.gid, "", tc.requirePrivilegeDrop)
+			defer func() {
+				shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = mgr.Shutdown(shutdownCtx)
+			}()
+
+			switch tc.want {
+			case outcomeDrop:
+				if errors.Is(svcErr, ErrPrivilegeDropRequired) {
+					t.Fatalf("Manager.Start(uid=%d, gid=%d, req=%v) returned ErrPrivilegeDropRequired; want credential drop", tc.uid, tc.gid, tc.requirePrivilegeDrop)
+				}
+				if os.Geteuid() != 0 {
+					if !errors.Is(svcErr, syscall.EPERM) {
+						t.Errorf("non-root Manager.Start err = %v, want EPERM from Credential drop attempt", svcErr)
+					}
+					if _, statErr := os.Stat(svcMarker); !os.IsNotExist(statErr) {
+						t.Errorf("service ran unexpectedly on EPERM (stat err=%v)", statErr)
+					}
+				} else {
+					if svcErr != nil {
+						t.Fatalf("root Manager.Start err = %v, want nil", svcErr)
+					}
+					mgr.mu.Lock()
+					svc := mgr.services[0]
+					mgr.mu.Unlock()
+					cmd, _ := svc.snapshotProcess()
+					if cmd == nil || cmd.SysProcAttr == nil || cmd.SysProcAttr.Credential == nil {
+						t.Fatalf("service Credential = nil, want Uid=%d Gid=%d", tc.uid, tc.gid)
+					}
+					if cmd.SysProcAttr.Credential.Uid != uint32(tc.uid) || cmd.SysProcAttr.Credential.Gid != uint32(tc.gid) {
+						t.Errorf("service Credential = {Uid:%d, Gid:%d}, want {Uid:%d, Gid:%d}", cmd.SysProcAttr.Credential.Uid, cmd.SysProcAttr.Credential.Gid, tc.uid, tc.gid)
+					}
+				}
+			case outcomeRefuse:
+				if !errors.Is(svcErr, ErrPrivilegeDropRequired) {
+					t.Fatalf("Manager.Start(uid=%d, gid=%d, req=%v) err = %v, want ErrPrivilegeDropRequired", tc.uid, tc.gid, tc.requirePrivilegeDrop, svcErr)
+				}
+				if _, statErr := os.Stat(svcMarker); !os.IsNotExist(statErr) {
+					t.Errorf("service ran despite refusal (stat err=%v)", statErr)
+				}
+			case outcomeNoDrop:
+				if svcErr != nil {
+					t.Fatalf("Manager.Start(uid=%d, gid=%d, req=%v) err = %v, want nil", tc.uid, tc.gid, tc.requirePrivilegeDrop, svcErr)
+				}
+				mgr.mu.Lock()
+				svc := mgr.services[0]
+				mgr.mu.Unlock()
+				select {
+				case <-svc.snapshotDone():
+				case <-time.After(5 * time.Second):
+					t.Fatal("timed out waiting for service to exit")
+				}
+				cmd, _ := svc.snapshotProcess()
+				if cmd == nil || cmd.SysProcAttr == nil || cmd.SysProcAttr.Credential != nil {
+					t.Errorf("service SysProcAttr.Credential should be nil when not dropping privileges")
+				}
+				if _, statErr := os.Stat(svcMarker); statErr != nil {
+					t.Errorf("service did not run: %v", statErr)
+				}
+			}
+
+			// Parity check against supervisor.Supervisor.Run on identical inputs.
+			supMarker := filepath.Join(t.TempDir(), "sup-ran")
+			supCfg := supervisor.DefaultConfig()
+			supCfg.UID = tc.uid
+			supCfg.GID = tc.gid
+			supCfg.RequirePrivilegeDrop = tc.requirePrivilegeDrop
+			_, supErr := supervisor.New(supCfg).Run(context.Background(), []string{"sh", "-c", "touch " + supMarker})
+
+			if os.Geteuid() != 0 {
+				gotSvc := classifyErr(svcErr, ErrPrivilegeDropRequired)
+				gotSup := classifyErr(supErr, supervisor.ErrPrivilegeDropRequired)
+				if gotSvc != gotSup || gotSvc != tc.want {
+					t.Errorf("parity mismatch for (uid=%d, gid=%d, req=%v): services=%d (err=%v), supervisor=%d (err=%v), want=%d",
+						tc.uid, tc.gid, tc.requirePrivilegeDrop, gotSvc, svcErr, gotSup, supErr, tc.want)
+				}
+			} else if (errors.Is(svcErr, ErrPrivilegeDropRequired)) != (errors.Is(supErr, supervisor.ErrPrivilegeDropRequired)) {
+				t.Errorf("root refusal parity mismatch for (uid=%d, gid=%d, req=%v): services=%v, supervisor=%v",
+					tc.uid, tc.gid, tc.requirePrivilegeDrop, svcErr, supErr)
+			}
+		})
+	}
 }

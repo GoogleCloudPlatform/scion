@@ -82,3 +82,27 @@ func TestCredential(t *testing.T) {
 		assert.Empty(t, Credential(1000, 1001).Groups)
 	})
 }
+
+func TestShouldDropPrivileges(t *testing.T) {
+	tests := []struct {
+		name     string
+		uid, gid int
+		want     bool
+	}{
+		{name: "both positive", uid: 1000, gid: 1000, want: true},
+		{name: "min positive boundary", uid: 1, gid: 1, want: true},
+		{name: "both zero", uid: 0, gid: 0, want: false},
+		{name: "uid zero", uid: 0, gid: 1000, want: false},
+		{name: "gid zero", uid: 1000, gid: 0, want: false},
+		{name: "uid negative", uid: -1, gid: 1000, want: false},
+		{name: "gid negative", uid: 1000, gid: -1, want: false},
+		{name: "both negative", uid: -1, gid: -1, want: false},
+		{name: "uid negative gid zero", uid: -1, gid: 0, want: false},
+		{name: "uid zero gid negative", uid: 0, gid: -1, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, ShouldDropPrivileges(tt.uid, tt.gid))
+		})
+	}
+}

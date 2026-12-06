@@ -93,3 +93,10 @@ func SetGetgroupsForTest(f func() ([]int, error)) (restore func()) {
 	getgroups = f
 	return func() { getgroups = prev }
 }
+
+// ShouldDropPrivileges reports whether a child process (and its owned files)
+// should switch to the target uid/gid. Both uid and gid must be strictly
+// positive; zero or negative values mean no credential switch.
+func ShouldDropPrivileges(uid, gid int) bool {
+	return uid > 0 && gid > 0
+}

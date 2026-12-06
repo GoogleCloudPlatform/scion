@@ -39,14 +39,14 @@ const maxConsecutiveFailures = 3
 
 // ErrPrivilegeDropRequired is returned by managedService.start when the
 // service's own requirePrivilegeDrop is set but uid/gid do not both pass
-// the same UID>0 && GID>0 predicate the Credential-setting block below
-// uses, instead of silently starting the service with no Credential (i.e.
-// as whatever this process is, root in production) — the same fail-closed
-// principle supervisor.Supervisor.Run's own ErrPrivilegeDropRequired
-// applies to the harness child process. In practice, RunInit's own
-// requirePrivilegeDropOrFail already refuses to reach Manager.Start at all
-// under those conditions, so this is belt-and-suspenders against a future
-// caller that calls Start directly, bypassing that check.
+// suppgroups.ShouldDropPrivileges (UID>0 && GID>0), instead of silently
+// starting the service with no Credential (i.e. as whatever this process is,
+// root in production) — the same fail-closed principle
+// supervisor.Supervisor.Run's own ErrPrivilegeDropRequired applies to the
+// harness child process. In practice, RunInit's own requirePrivilegeDropOrFail
+// already refuses to reach Manager.Start at all under those conditions, so
+// this is belt-and-suspenders against a future caller that calls Start
+// directly, bypassing that check.
 var ErrPrivilegeDropRequired = errors.New("privilege drop required but UID/GID were not both set; refusing to start the service as root")
 
 // Manager manages sidecar service lifecycles.
@@ -226,7 +226,7 @@ func (m *Manager) Start(ctx context.Context, specs []api.ServiceSpec, uid, gid i
 		return fmt.Errorf("failed to create service directory: %w", err)
 	}
 	defer func() { _ = svcDirFile.Close() }()
-	if uid > 0 && gid > 0 {
+	if suppgroups.ShouldDropPrivileges(uid, gid) {
 		_ = svcDirFile.Chown(uid, gid)
 	}
 
@@ -235,7 +235,7 @@ func (m *Manager) Start(ctx context.Context, specs []api.ServiceSpec, uid, gid i
 		return fmt.Errorf("failed to create service log directory: %w", err)
 	}
 	defer func() { _ = logDirFile.Close() }()
-	if uid > 0 && gid > 0 {
+	if suppgroups.ShouldDropPrivileges(uid, gid) {
 		_ = logDirFile.Chown(uid, gid)
 	}
 
@@ -292,7 +292,7 @@ func (m *Manager) Start(ctx context.Context, specs []api.ServiceSpec, uid, gid i
 		// Chown log files (fd-based fchown; never a path-based chown that
 		// could be redirected by a symlink swapped in after the open) if
 		// running as non-root target.
-		if uid > 0 && gid > 0 {
+		if suppgroups.ShouldDropPrivileges(uid, gid) {
 			for _, f := range []*os.File{svc.stdoutFile, svc.stderrFile, svc.lifecycleFile} {
 				if f != nil {
 					_ = f.Chown(uid, gid)
@@ -422,7 +422,7 @@ func (svc *managedService) start() error {
 		Setpgid: true,
 	}
 
-	if svc.uid > 0 && svc.gid > 0 {
+	if suppgroups.ShouldDropPrivileges(svc.uid, svc.gid) {
 		// Keeps the runtime-granted nfs shared-dir groups (ptone/scion#3155).
 		cmd.SysProcAttr.Credential = suppgroups.Credential(uint32(svc.uid), uint32(svc.gid))
 	} else if svc.requirePrivilegeDrop {
