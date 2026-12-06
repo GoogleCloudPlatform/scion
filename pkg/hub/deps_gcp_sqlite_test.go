@@ -36,14 +36,14 @@ func TestHandleAdminGCPQuota_ConfiguredWithRealStore(t *testing.T) {
 
 	ctx := context.Background()
 	proj := &store.Project{
-		ID:   "proj-quota-1",
+		ID:   tid("proj-quota-1"),
 		Name: "Quota Project",
 		Slug: "quota-project",
 	}
 	require.NoError(t, st.CreateProject(ctx, proj))
 
 	require.NoError(t, st.CreateGCPServiceAccount(ctx, &store.GCPServiceAccount{
-		ID:        "sa-quota-1",
+		ID:        tid("sa-quota-1"),
 		Scope:     store.ScopeProject,
 		ScopeID:   proj.ID,
 		Email:     "sa-quota-1@hub-gcp-proj.iam.gserviceaccount.com",
@@ -52,7 +52,7 @@ func TestHandleAdminGCPQuota_ConfiguredWithRealStore(t *testing.T) {
 	}))
 	// Unmanaged SA must not be counted toward minted quota.
 	require.NoError(t, st.CreateGCPServiceAccount(ctx, &store.GCPServiceAccount{
-		ID:        "sa-quota-unmanaged",
+		ID:        tid("sa-quota-unmanaged"),
 		Scope:     store.ScopeProject,
 		ScopeID:   proj.ID,
 		Email:     "sa-unmanaged@hub-gcp-proj.iam.gserviceaccount.com",

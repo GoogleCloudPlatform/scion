@@ -189,6 +189,9 @@ func TestGCPService_NilFailClosed(t *testing.T) {
 			w := httptest.NewRecorder()
 			tc.call(w, req)
 			assert.Equal(t, http.StatusServiceUnavailable, w.Code, "expected fail-closed 503")
+			var errResp ErrorResponse
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &errResp))
+			assert.Equal(t, ErrCodeUnavailable, errResp.Error.Code)
 		})
 	}
 }

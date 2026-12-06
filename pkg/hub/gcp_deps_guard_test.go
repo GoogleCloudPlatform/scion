@@ -36,8 +36,11 @@ import (
 //     struct/interface embedding).
 //   - (b) newGCPService is declared only in pkg/hub/gcp_service_deps.go and
 //     referenced in non-test code exclusively by (*Server).gcpSvc in
-//     pkg/hub/deps_gcp.go; direct gcpService{...} composite literals are
-//     permitted only inside newGCPService in pkg/hub/gcp_service_deps.go.
+//     pkg/hub/deps_gcp.go; direct gcpService{...} composite literals (including
+//     qualified selectors and elided literals inside slice/array/map/struct
+//     containers), type aliases/definitions wrapping gcpService, struct
+//     embeddings of gcpService, and direct writes to the unexported .d field on
+//     gcpService values are forbidden outside pkg/hub/gcp_service_deps.go:newGCPService.
 func TestGCPDepsGuard(t *testing.T) {
 	root := gcpGuardFindRepoRoot(t)
 
@@ -103,6 +106,19 @@ func (s *Server) gcpSvc() gcpService { return newGCPService(gcpDeps{s: s}) }
 			{
 				name:    "valid_tree_passes",
 				files:   validBase,
+				wantErr: false,
+			},
+			{
+				name: "valid_unrelated_struct_with_d_field_assignment_passes",
+				files: withOverlay(map[string]string{
+					"pkg/hub/other_d.go": `package hub
+type otherStruct struct { d int }
+func setOther() {
+	var o otherStruct
+	o.d = 1
+}
+`,
+				}),
 				wantErr: false,
 			},
 			{
@@ -172,6 +188,93 @@ func rogue() gcpService { return gcpService{d: nil} }
 				}),
 				wantErr: true,
 			},
+			{
+				name: "b_planted_qualified_struct_literal_outside_constructor",
+				files: withOverlay(map[string]string{
+					"pkg/other/rogue_qual_lit.go": `package other
+func rogue() any { return hub.gcpService{d: nil} }
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "b_planted_field_write_on_zero_value",
+				files: withOverlay(map[string]string{
+					"pkg/hub/rogue_write_zero.go": `package hub
+func rogue(other *Server) gcpService {
+	var svc gcpService
+	svc.d = gcpDeps{s: other}
+	return svc
+}
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "b_planted_field_write_on_new",
+				files: withOverlay(map[string]string{
+					"pkg/hub/rogue_write_new.go": `package hub
+func rogue(other *Server) *gcpService {
+	svc := new(gcpService)
+	svc.d = gcpDeps{s: other}
+	return svc
+}
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "b_planted_field_write_on_receiver",
+				files: withOverlay(map[string]string{
+					"pkg/hub/rogue_write_recv.go": `package hub
+func (svc *gcpService) rogue(other *Server) {
+	svc.d = gcpDeps{s: other}
+}
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "b_planted_type_alias_to_gcp_service",
+				files: withOverlay(map[string]string{
+					"pkg/hub/rogue_alias.go": `package hub
+type aliasSvc = gcpService
+func rogue(other *Server) gcpService { return aliasSvc{d: gcpDeps{s: other}} }
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "b_planted_defined_type_wrapping_gcp_service",
+				files: withOverlay(map[string]string{
+					"pkg/hub/rogue_def.go": `package hub
+type defSvc gcpService
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "b_planted_elided_slice_composite_literal",
+				files: withOverlay(map[string]string{
+					"pkg/hub/rogue_slice_lit.go": `package hub
+func rogue(other *Server) gcpService {
+	return []gcpService{{d: gcpDeps{s: other}}}[0]
+}
+`,
+				}),
+				wantErr: true,
+			},
+			{
+				name: "b_planted_elided_map_composite_literal",
+				files: withOverlay(map[string]string{
+					"pkg/hub/rogue_map_lit.go": `package hub
+func rogue(other *Server) gcpService {
+	return map[string]gcpService{"k": {d: gcpDeps{s: other}}}["k"]
+}
+`,
+				}),
+				wantErr: true,
+			},
 		}
 
 		for _, tc := range cases {
@@ -226,6 +329,9 @@ func (inv *gcpGuardPkgInventory) hasMethod(typeName, method string, visited map[
 	visited[typeName] = true
 	for _, emb := range inv.embeds[typeName] {
 		if sel, ok := strings.CutPrefix(emb, "sel:"); ok {
+			// When M1 moves gcp_service_deps.go into pkg/hub/gcp, update this
+			// selector to "Deps" (and update newGCPService/gcpService to
+			// gcp.New/Service).
 			if sel == "gcpServiceDeps" {
 				for _, m := range crossPkgMethods {
 					if m == method {
@@ -349,6 +455,13 @@ func scanTreeForGCPDepsGuard(root string) ([]string, map[string]int, int, error)
 							continue
 						}
 						declIdents[ts.Name] = true
+						if gcpGuardExprTypeName(ts.Type) == "gcpService" && displayPath != "pkg/hub/gcp_service_deps.go" {
+							pos := fset.Position(ts.Pos())
+							violations = append(violations, fmt.Sprintf(
+								"%s:%d: type %s wraps or aliases gcpService outside pkg/hub/gcp_service_deps.go",
+								displayPath, pos.Line, ts.Name.Name,
+							))
+						}
 						if it, isIface := ts.Type.(*ast.InterfaceType); isIface {
 							if it.Methods != nil {
 								for _, m := range it.Methods.List {
@@ -374,6 +487,13 @@ func scanTreeForGCPDepsGuard(root string) ([]string, map[string]int, int, error)
 								if len(field.Names) != 0 {
 									continue
 								}
+								if gcpGuardExprTypeName(field.Type) == "gcpService" && displayPath != "pkg/hub/gcp_service_deps.go" {
+									pos := fset.Position(field.Pos())
+									violations = append(violations, fmt.Sprintf(
+										"%s:%d: struct %s embeds gcpService outside pkg/hub/gcp_service_deps.go",
+										displayPath, pos.Line, ts.Name.Name,
+									))
+								}
 								if emb := gcpGuardEmbeddedName(field.Type); emb != "" {
 									inv.embeds[ts.Name.Name] = append(inv.embeds[ts.Name.Name], emb)
 								}
@@ -383,6 +503,7 @@ func scanTreeForGCPDepsGuard(root string) ([]string, map[string]int, int, error)
 				}
 			}
 
+			gcpSvcVars := gcpGuardLocalServiceVars(decl)
 			seenSelIdents := make(map[*ast.Ident]bool)
 			ast.Inspect(decl, func(n ast.Node) bool {
 				switch node := n.(type) {
@@ -398,6 +519,37 @@ func scanTreeForGCPDepsGuard(root string) ([]string, map[string]int, int, error)
 							}
 							violations = append(violations, fmt.Sprintf(
 								"%s:%d: gcpService composite literal in %s (only pkg/hub/gcp_service_deps.go:newGCPService may construct gcpService)",
+								displayPath, pos.Line, where,
+							))
+						}
+					} else if gcpGuardHasElidedGCPServiceLit(node) {
+						pos := fset.Position(node.Pos())
+						where := enclosing
+						if where == "" {
+							where = "package-level declaration"
+						}
+						violations = append(violations, fmt.Sprintf(
+							"%s:%d: elided gcpService composite literal in %s (only pkg/hub/gcp_service_deps.go:newGCPService may construct gcpService)",
+							displayPath, pos.Line, where,
+						))
+					}
+				case *ast.AssignStmt:
+					for _, lhs := range node.Lhs {
+						sel, ok := lhs.(*ast.SelectorExpr)
+						if !ok || sel.Sel == nil || sel.Sel.Name != "d" {
+							continue
+						}
+						if gcpGuardLooksLikeGCPService(sel.X, gcpSvcVars) {
+							if displayPath == "pkg/hub/gcp_service_deps.go" && enclosing == "newGCPService" {
+								continue
+							}
+							pos := fset.Position(sel.Pos())
+							where := enclosing
+							if where == "" {
+								where = "package-level declaration"
+							}
+							violations = append(violations, fmt.Sprintf(
+								"%s:%d: direct write to gcpService.d in %s (gcpService deps may be set only by pkg/hub/gcp_service_deps.go:newGCPService)",
 								displayPath, pos.Line, where,
 							))
 						}
@@ -473,6 +625,145 @@ func scanTreeForGCPDepsGuard(root string) ([]string, map[string]int, int, error)
 	return violations, observed, filesScanned, nil
 }
 
+// gcpGuardHasElidedGCPServiceLit reports whether cl is a slice, array, map, or
+// anonymous-struct composite literal whose element/value/field type is
+// gcpService (or *gcpService) and contains an elided (untyped) nested composite
+// literal element.
+func gcpGuardHasElidedGCPServiceLit(cl *ast.CompositeLit) bool {
+	if cl == nil || cl.Type == nil {
+		return false
+	}
+	containsElided := func(elts []ast.Expr) bool {
+		for _, elt := range elts {
+			val := elt
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				val = kv.Value
+			}
+			if u, ok := val.(*ast.UnaryExpr); ok && u.Op == token.AND {
+				val = u.X
+			}
+			if inner, ok := val.(*ast.CompositeLit); ok && inner.Type == nil {
+				return true
+			}
+		}
+		return false
+	}
+	switch t := cl.Type.(type) {
+	case *ast.ArrayType:
+		if gcpGuardExprTypeName(t.Elt) == "gcpService" {
+			return containsElided(cl.Elts)
+		}
+	case *ast.MapType:
+		if gcpGuardExprTypeName(t.Value) == "gcpService" {
+			return containsElided(cl.Elts)
+		}
+	case *ast.StructType:
+		if t.Fields == nil {
+			return false
+		}
+		for _, f := range t.Fields.List {
+			if gcpGuardExprTypeName(f.Type) == "gcpService" {
+				return containsElided(cl.Elts)
+			}
+		}
+	}
+	return false
+}
+
+// gcpGuardLocalServiceVars collects, per top-level declaration, the local names
+// (receivers, parameters, and local variables) known to hold a gcpService or
+// *gcpService value so direct writes to their .d field are caught.
+func gcpGuardLocalServiceVars(decl ast.Decl) map[string]bool {
+	vars := map[string]bool{}
+	addFields := func(fl *ast.FieldList) {
+		if fl == nil {
+			return
+		}
+		for _, f := range fl.List {
+			if gcpGuardExprTypeName(f.Type) == "gcpService" {
+				for _, n := range f.Names {
+					vars[n.Name] = true
+				}
+			}
+		}
+	}
+	for pass := 0; pass < 2; pass++ {
+		ast.Inspect(decl, func(n ast.Node) bool {
+			switch t := n.(type) {
+			case *ast.FuncDecl:
+				addFields(t.Recv)
+				addFields(t.Type.Params)
+			case *ast.FuncLit:
+				addFields(t.Type.Params)
+			case *ast.AssignStmt:
+				if len(t.Lhs) != len(t.Rhs) {
+					return true
+				}
+				for i, lhs := range t.Lhs {
+					id, ok := lhs.(*ast.Ident)
+					if !ok {
+						continue
+					}
+					if gcpGuardIsGCPServiceSource(t.Rhs[i], vars) {
+						vars[id.Name] = true
+					}
+				}
+			case *ast.ValueSpec:
+				for i, id := range t.Names {
+					if gcpGuardExprTypeName(t.Type) == "gcpService" {
+						vars[id.Name] = true
+					}
+					if i < len(t.Values) && gcpGuardIsGCPServiceSource(t.Values[i], vars) {
+						vars[id.Name] = true
+					}
+				}
+			}
+			return true
+		})
+	}
+	return vars
+}
+
+func gcpGuardIsGCPServiceSource(e ast.Expr, vars map[string]bool) bool {
+	switch t := e.(type) {
+	case *ast.UnaryExpr:
+		return gcpGuardIsGCPServiceSource(t.X, vars)
+	case *ast.ParenExpr:
+		return gcpGuardIsGCPServiceSource(t.X, vars)
+	case *ast.CompositeLit:
+		return gcpGuardExprTypeName(t.Type) == "gcpService"
+	case *ast.Ident:
+		return vars[t.Name]
+	case *ast.CallExpr:
+		switch f := t.Fun.(type) {
+		case *ast.Ident:
+			if f.Name == "new" && len(t.Args) == 1 && gcpGuardExprTypeName(t.Args[0]) == "gcpService" {
+				return true
+			}
+			return f.Name == "newGCPService" || f.Name == "gcpSvc"
+		case *ast.SelectorExpr:
+			if f.Sel != nil {
+				return f.Sel.Name == "newGCPService" || f.Sel.Name == "gcpSvc"
+			}
+		}
+	}
+	return false
+}
+
+func gcpGuardLooksLikeGCPService(x ast.Expr, vars map[string]bool) bool {
+	switch t := x.(type) {
+	case *ast.Ident:
+		return vars[t.Name]
+	case *ast.ParenExpr:
+		return gcpGuardLooksLikeGCPService(t.X, vars)
+	case *ast.StarExpr:
+		return gcpGuardLooksLikeGCPService(t.X, vars)
+	case *ast.CallExpr:
+		return gcpGuardIsGCPServiceSource(t, vars)
+	}
+	return false
+}
+
 func checkGCPNewRef(
 	fset *token.FileSet,
 	displayPath, enclosing string,
@@ -515,6 +806,11 @@ func gcpGuardExprTypeName(expr ast.Expr) string {
 		return gcpGuardExprTypeName(t.X)
 	case *ast.Ident:
 		return t.Name
+	case *ast.SelectorExpr:
+		if t.Sel != nil {
+			return t.Sel.Name
+		}
+		return ""
 	case *ast.IndexExpr:
 		return gcpGuardExprTypeName(t.X)
 	case *ast.IndexListExpr:
