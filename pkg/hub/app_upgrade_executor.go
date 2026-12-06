@@ -120,7 +120,8 @@ func (s *Server) authorizeProjectAppWrite(w http.ResponseWriter, r *http.Request
 	binding, err := s.appBindingService().GetBinding(ctx, project.ID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			NotFound(w, "project app binding")
+			writeError(w, http.StatusConflict, "app_not_bound",
+				"Project is not bound to a Scion Application", nil)
 			return nil, nil, nil, false
 		}
 		writeErrorFromErr(w, err, "")
