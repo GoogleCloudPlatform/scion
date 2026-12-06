@@ -1218,7 +1218,7 @@ func (s *Server) publishSkillVersion(w http.ResponseWriter, r *http.Request, ski
 			uploadURLs, _, err := generateUploadURLs(ctx, stor, versionPath, req.Files)
 			if err == nil && len(uploadURLs) > 0 {
 				if stor.Provider() == storage.ProviderLocal {
-					hubURL := s.requestBaseURL(r)
+					hubURL := s.proxyBaseURL(r)
 					uploadURLs = rewriteLocalUploadURLs(uploadURLs, hubURL, "skills", skillID)
 					uploadURLs = withSkillVersionUploadQuery(uploadURLs, req.Version)
 				}
@@ -1505,7 +1505,7 @@ func (s *Server) handleSkillUpload(w http.ResponseWriter, r *http.Request, skill
 	}
 
 	if stor.Provider() == storage.ProviderLocal {
-		hubURL := s.requestBaseURL(r)
+		hubURL := s.proxyBaseURL(r)
 		uploadURLs = rewriteLocalUploadURLs(uploadURLs, hubURL, "skills", skillID)
 		uploadURLs = withSkillVersionUploadQuery(uploadURLs, req.Version)
 	}
@@ -1709,7 +1709,7 @@ func (s *Server) handleSkillDownload(w http.ResponseWriter, r *http.Request, ski
 	}
 
 	if stor.Provider() == storage.ProviderLocal {
-		hubURL := s.requestBaseURL(r)
+		hubURL := s.proxyBaseURL(r)
 		downloadURLs = rewriteLocalDownloadURLs(downloadURLs, hubURL, "skills", skillID)
 		downloadURLs = withSkillVersionDownloadQuery(downloadURLs, sv.Version)
 	}
@@ -1880,7 +1880,7 @@ func (s *Server) handleSkillsResolve(w http.ResponseWriter, r *http.Request) {
 
 		baseURL := ""
 		if stor != nil && stor.Provider() == storage.ProviderLocal {
-			baseURL = s.requestBaseURL(r)
+			baseURL = s.proxyBaseURL(r)
 		}
 		entry, resolveErr := s.resolveRegistrySkillRef(ctx, GetIdentityFromContext(ctx), skillRef.URI, uri,
 			req.ProjectID, req.UserID, baseURL)

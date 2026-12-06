@@ -76,3 +76,92 @@ func TestRequestBaseURLWith_ForwardedHeadersOnlyFromTrustedProxies(t *testing.T)
 		})
 	}
 }
+
+func TestProxyBaseURL_PublicURLSchemeAndFallbacks(t *testing.T) {
+	_, proxyNet, err := net.ParseCIDR("10.20.0.0/16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted := []*net.IPNet{proxyNet}
+
+	cases := []struct {
+		name      string
+		publicURL string
+		trusted   []*net.IPNet
+		remote    string
+		host      string
+		headers   map[string][]string
+		want      string
+	}{
+		{
+			name:      "trusted proxy sends X-Forwarded-Proto http with public_url https",
+			publicURL: "https://hub.example.com",
+			trusted:   trusted,
+			remote:    "10.20.3.4:1",
+			host:      "hub-internal:8080",
+			headers:   map[string][]string{"X-Forwarded-Host": {"hub.example.com"}, "X-Forwarded-Proto": {"http"}},
+			want:      "https://hub.example.com",
+		},
+		{
+			name:      "plain http request matching public_url host without trusted_proxies",
+			publicURL: "https://hub.example.com",
+			remote:    "192.0.2.1:1",
+			host:      "hub.example.com",
+			headers:   map[string][]string{"X-Forwarded-Proto": {"http"}},
+			want:      "https://hub.example.com",
+		},
+		{
+			name:      "default port 443 normalized against public_url",
+			publicURL: "https://hub.example.com:443",
+			trusted:   trusted,
+			remote:    "10.20.3.4:1",
+			host:      "hub-internal:8080",
+			headers:   map[string][]string{"X-Forwarded-Host": {"hub.example.com"}, "X-Forwarded-Proto": {"http"}},
+			want:      "https://hub.example.com",
+		},
+		{
+			name:      "public_url unset keeps request-derived http scheme",
+			publicURL: "",
+			trusted:   trusted,
+			remote:    "10.20.3.4:1",
+			host:      "hub-internal:8080",
+			headers:   map[string][]string{"X-Forwarded-Host": {"hub.example.com"}, "X-Forwarded-Proto": {"http"}},
+			want:      "http://hub.example.com",
+		},
+		{
+			name:      "untrusted forged X-Forwarded-Host ignored even with public_url",
+			publicURL: "https://hub.example.com",
+			trusted:   trusted,
+			remote:    "192.0.2.1:1",
+			host:      "hub-internal:8080",
+			headers:   map[string][]string{"X-Forwarded-Host": {"hub.example.com"}, "X-Forwarded-Proto": {"https"}},
+			want:      "http://hub-internal:8080",
+		},
+		{
+			name:      "non-matching internal host preserves request host",
+			publicURL: "https://hub.example.com",
+			remote:    "192.0.2.1:1",
+			host:      "host.docker.internal:8080",
+			want:      "http://host.docker.internal:8080",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := &Server{
+				config:               ServerConfig{HubEndpoint: tc.publicURL},
+				transportTrustedNets: tc.trusted,
+			}
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/templates/t1/upload", nil)
+			r.Host = tc.host
+			r.RemoteAddr = tc.remote
+			r.TLS = nil
+			for k, v := range tc.headers {
+				r.Header[http.CanonicalHeaderKey(k)] = v
+			}
+			if got := srv.proxyBaseURL(r); got != tc.want {
+				t.Errorf("proxyBaseURL = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

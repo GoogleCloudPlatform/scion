@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -463,10 +464,73 @@ func generateDownloadURLs(ctx context.Context, stor storage.Storage, basePath, l
 //	<hubEndpoint>/api/v1/<resourceType>/<resourceID>/files/<filePath>
 //
 // with method PUT. The client's authenticated HTTP transport handles auth.
-// requestBaseURL derives the external base URL from the incoming HTTP
-// request (requestBaseURLWith with the hub's server.trusted_proxies).
-func (s *Server) requestBaseURL(r *http.Request) string {
-	return requestBaseURLWith(r, s.transportTrustedNets)
+// proxyBaseURL returns the base URL for Hub-proxied upload and download URLs
+// so the returned scheme and host match the Hub URL the caller actually used.
+// Starting from requestBaseURLWith (which honours X-Forwarded-Host and
+// X-Forwarded-Proto only when the immediate peer is in server.trusted_proxies),
+// it checks the Hub's configured candidate endpoints (AgentEndpoint,
+// HubEndpointForAgents, Public, Operator, InternalURL): if the effective
+// request host matches a candidate's host:port (normalising default ports
+// :443/:80), it returns that candidate's scheme with the exact request host
+// string (fixing TLS-terminating proxies that forward X-Forwarded-Proto: http
+// or omit server.trusted_proxies, while matching the client's exact-Host origin
+// check). Otherwise it returns the request-derived base URL, preserving
+// broker-rewritten internal and container-bridge endpoints.
+func (s *Server) proxyBaseURL(r *http.Request) string {
+	base := requestBaseURLWith(r, s.transportTrustedNets)
+	baseU, err := url.Parse(base)
+	reqHost := ""
+	if err == nil {
+		reqHost = strings.TrimSpace(baseU.Host)
+	}
+	if reqHost != "" {
+		endpoints := s.HubEndpoints()
+		candidates := []string{
+			s.config.AgentEndpoint,
+			s.HubEndpointFor(HubEndpointForAgents),
+			endpoints.Public,
+			endpoints.Operator,
+			s.config.InternalURL,
+		}
+		for _, raw := range candidates {
+			ep := strings.TrimRight(strings.TrimSpace(raw), "/")
+			if ep == "" {
+				continue
+			}
+			u, parseErr := url.Parse(ep)
+			if parseErr != nil || u.Scheme == "" || u.Host == "" {
+				continue
+			}
+			if endpointHostPortMatches(reqHost, u.Host, u.Scheme) {
+				return u.Scheme + "://" + reqHost + strings.TrimRight(u.Path, "/")
+			}
+		}
+	}
+	return base
+}
+
+func endpointHostPortMatches(reqHost, candHost, candScheme string) bool {
+	if strings.EqualFold(reqHost, candHost) {
+		return true
+	}
+	cHost, cPort := endpointSplitHostPort(candHost, candScheme)
+	reqH, reqP := endpointSplitHostPort(reqHost, candScheme)
+	return cHost != "" && strings.EqualFold(reqH, cHost) && reqP == cPort
+}
+
+func endpointSplitHostPort(hostport, defaultScheme string) (host, port string) {
+	if h, p, err := net.SplitHostPort(hostport); err == nil {
+		return h, p
+	}
+	host = strings.Trim(hostport, "[]")
+	switch strings.ToLower(defaultScheme) {
+	case "https":
+		return host, "443"
+	case "http":
+		return host, "80"
+	default:
+		return host, ""
+	}
 }
 
 // requestBaseURLWith derives the external base URL from r. X-Forwarded-Host
