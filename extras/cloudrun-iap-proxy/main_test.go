@@ -15,11 +15,14 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -81,27 +84,46 @@ func TestParseTargetURL(t *testing.T) {
 }
 
 func TestHealthCheck(t *testing.T) {
-	target, _ := url.Parse("http://127.0.0.1:9999")
-	handler := newMux(target)
+	for _, mode := range []string{proxyModeIAP, proxyModePublic} {
+		t.Run("mode="+mode, func(t *testing.T) {
+			backendHits := 0
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				backendHits++
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			defer backend.Close()
+			target, _ := url.Parse(backend.URL)
 
-	req := httptest.NewRequest(http.MethodGet, "/proxy-healthz", nil)
-	rr := httptest.NewRecorder()
+			handler := newMuxWithConfig(&proxyConfig{
+				Mode:        mode,
+				TargetURL:   target,
+				PublicHost:  "public.example.com",
+				TrustGFEXFF: true,
+			})
 
-	handler.ServeHTTP(rr, req)
+			req := httptest.NewRequest(http.MethodGet, "/proxy-healthz", nil)
+			rr := httptest.NewRecorder()
 
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d", rr.Code, http.StatusOK)
-	}
+			handler.ServeHTTP(rr, req)
 
-	var body map[string]string
-	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
-		t.Fatalf("failed to decode json body: %v", err)
-	}
-	if body["status"] != "ok" {
-		t.Errorf("body status = %q, want 'ok'", body["status"])
-	}
-	if body["service"] != "cloudrun-iap-proxy" {
-		t.Errorf("body service = %q, want 'cloudrun-iap-proxy'", body["service"])
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d", rr.Code, http.StatusOK)
+			}
+			if backendHits != 0 {
+				t.Errorf("backendHits = %d, want 0", backendHits)
+			}
+
+			var body map[string]string
+			if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+				t.Fatalf("failed to decode json body: %v", err)
+			}
+			if body["status"] != "ok" {
+				t.Errorf("body status = %q, want 'ok'", body["status"])
+			}
+			if body["service"] != "cloudrun-iap-proxy" {
+				t.Errorf("body service = %q, want 'cloudrun-iap-proxy'", body["service"])
+			}
+		})
 	}
 }
 
@@ -805,5 +827,383 @@ func TestPublicProxy_DoesNotLogQueryOrSecrets(t *testing.T) {
 		if strings.Contains(logged, secret) {
 			t.Errorf("log output leaked sensitive value %q: %s", secret, logged)
 		}
+	}
+}
+
+func TestProxy_NonCanonicalPathsForwardedUnchanged(t *testing.T) {
+	type backendHit struct {
+		Method     string
+		RequestURI string
+		Path       string
+		RawPath    string
+		RawQuery   string
+		Host       string
+		Headers    http.Header
+	}
+
+	pathCases := []struct {
+		name           string
+		method         string
+		target         string
+		wantRequestURI string
+		wantPath       string
+		wantRawPath    string
+		wantQuery      string
+		backendStatus  int
+		backendBody    string
+	}{
+		{
+			name:           "leading double slash GET",
+			method:         http.MethodGet,
+			target:         "//healthz?check=1",
+			wantRequestURI: "//healthz?check=1",
+			wantPath:       "//healthz",
+			wantQuery:      "check=1",
+			backendStatus:  http.StatusNotFound,
+			backendBody:    "hub-404-double-slash",
+		},
+		{
+			name:           "leading double slash POST",
+			method:         http.MethodPost,
+			target:         "//healthz?check=2",
+			wantRequestURI: "//healthz?check=2",
+			wantPath:       "//healthz",
+			wantQuery:      "check=2",
+			backendStatus:  http.StatusNotFound,
+			backendBody:    "hub-404-post-double-slash",
+		},
+		{
+			name:           "internal double slash",
+			method:         http.MethodGet,
+			target:         "/a//b?x=1&y=2",
+			wantRequestURI: "/a//b?x=1&y=2",
+			wantPath:       "/a//b",
+			wantQuery:      "x=1&y=2",
+			backendStatus:  http.StatusNotFound,
+			backendBody:    "hub-404-internal-double-slash",
+		},
+		{
+			name:           "dot segment current dir",
+			method:         http.MethodGet,
+			target:         "/./healthz?dot=1",
+			wantRequestURI: "/./healthz?dot=1",
+			wantPath:       "/./healthz",
+			wantQuery:      "dot=1",
+			backendStatus:  http.StatusNotFound,
+			backendBody:    "hub-404-dot",
+		},
+		{
+			name:           "dot-dot segment traversal",
+			method:         http.MethodGet,
+			target:         "/a/../healthz?up=1",
+			wantRequestURI: "/a/../healthz?up=1",
+			wantPath:       "/a/../healthz",
+			wantQuery:      "up=1",
+			backendStatus:  http.StatusNotFound,
+			backendBody:    "hub-404-dotdot",
+		},
+		{
+			name:           "encoded slash",
+			method:         http.MethodPost,
+			target:         "/api/v1/hooks/a%2Fb?sig=ok",
+			wantRequestURI: "/api/v1/hooks/a%2Fb?sig=ok",
+			wantPath:       "/api/v1/hooks/a/b",
+			wantRawPath:    "/api/v1/hooks/a%2Fb",
+			wantQuery:      "sig=ok",
+			backendStatus:  http.StatusNotFound,
+			backendBody:    "hub-404-encoded-slash",
+		},
+		{
+			name:           "double slash proxy-healthz forwarded to hub",
+			method:         http.MethodGet,
+			target:         "//proxy-healthz",
+			wantRequestURI: "//proxy-healthz",
+			wantPath:       "//proxy-healthz",
+			backendStatus:  http.StatusNotFound,
+			backendBody:    "hub-404-double-proxy-healthz",
+		},
+		{
+			name:           "dot-dot from proxy-healthz forwarded to hub",
+			method:         http.MethodGet,
+			target:         "/proxy-healthz/../api/v1/agents",
+			wantRequestURI: "/proxy-healthz/../api/v1/agents",
+			wantPath:       "/proxy-healthz/../api/v1/agents",
+			backendStatus:  http.StatusNotFound,
+			backendBody:    "hub-404-proxy-healthz-dotdot",
+		},
+		{
+			name:           "proxy-healthz subpath forwarded to hub",
+			method:         http.MethodGet,
+			target:         "/proxy-healthz/extra",
+			wantRequestURI: "/proxy-healthz/extra",
+			wantPath:       "/proxy-healthz/extra",
+			backendStatus:  http.StatusNotFound,
+			backendBody:    "hub-404-proxy-healthz-sub",
+		},
+		{
+			name:           "canonical path unchanged",
+			method:         http.MethodGet,
+			target:         "/healthz?ok=1",
+			wantRequestURI: "/healthz?ok=1",
+			wantPath:       "/healthz",
+			wantQuery:      "ok=1",
+			backendStatus:  http.StatusOK,
+			backendBody:    "hub-ok",
+		},
+	}
+
+	modes := []string{proxyModeIAP, proxyModePublic}
+	for _, mode := range modes {
+		t.Run("mode="+mode, func(t *testing.T) {
+			for _, tc := range pathCases {
+				t.Run(tc.name, func(t *testing.T) {
+					var hits []backendHit
+					backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						hits = append(hits, backendHit{
+							Method:     r.Method,
+							RequestURI: r.RequestURI,
+							Path:       r.URL.Path,
+							RawPath:    r.URL.RawPath,
+							RawQuery:   r.URL.RawQuery,
+							Host:       r.Host,
+							Headers:    r.Header.Clone(),
+						})
+						w.Header().Set("X-Hub-Handled", "yes")
+						w.WriteHeader(tc.backendStatus)
+						_, _ = w.Write([]byte(tc.backendBody))
+					}))
+					defer backend.Close()
+					backendURL, err := url.Parse(backend.URL)
+					if err != nil {
+						t.Fatal(err)
+					}
+
+					cfg := &proxyConfig{
+						Mode:        mode,
+						TargetURL:   backendURL,
+						PublicHost:  "public.example.com",
+						ContentHost: "content.example-usercontent.com",
+						TrustGFEXFF: true,
+					}
+					handler := newMuxWithConfig(cfg)
+
+					req := httptest.NewRequest(tc.method, "http://hub.example.com"+tc.target, nil)
+					req.Host = "hub.example.com"
+					req.RemoteAddr = "10.128.0.9:50000"
+					req.Header.Set("X-Goog-IAP-JWT-Assertion", "forged-iap-jwt")
+					req.Header.Set("X-Goog-Authenticated-User-Email", "accounts.google.com:user@example.com")
+					req.Header.Set("Authorization", "Bearer forged-token")
+					req.Header.Set("Cookie", "scion_session=forged")
+					req.Header.Set("X-Scion-Agent-Token", "forged-agent-token")
+					req.Header.Set("X-Scion-Signature", "t=1700000000,v1=valid")
+					req.Header.Set("X-Forwarded-Proto", "https")
+					req.Header.Set("X-Forwarded-Host", "evil.example.com")
+					req.Header.Set("X-Forwarded-For", "1.2.3.4, 198.51.100.42")
+					req.Header.Set("Forwarded", "for=1.2.3.4;proto=https")
+
+					rr := httptest.NewRecorder()
+					handler.ServeHTTP(rr, req)
+
+					if rr.Code != tc.backendStatus {
+						t.Fatalf("status = %d (Location=%q), want %d", rr.Code, rr.Header().Get("Location"), tc.backendStatus)
+					}
+					if rr.Body.String() != tc.backendBody {
+						t.Errorf("body = %q, want %q", rr.Body.String(), tc.backendBody)
+					}
+					if rr.Header().Get("X-Hub-Handled") != "yes" {
+						t.Errorf("expected X-Hub-Handled=yes from backend, got %q", rr.Header().Get("X-Hub-Handled"))
+					}
+					if len(hits) != 1 {
+						t.Fatalf("backend hit count = %d, want 1", len(hits))
+					}
+
+					hit := hits[0]
+					if hit.Method != tc.method {
+						t.Errorf("backend method = %q, want %q", hit.Method, tc.method)
+					}
+					if hit.RequestURI != tc.wantRequestURI {
+						t.Errorf("backend RequestURI = %q, want %q", hit.RequestURI, tc.wantRequestURI)
+					}
+					if hit.Path != tc.wantPath {
+						t.Errorf("backend URL.Path = %q, want %q", hit.Path, tc.wantPath)
+					}
+					if hit.RawPath != tc.wantRawPath {
+						t.Errorf("backend URL.RawPath = %q, want %q", hit.RawPath, tc.wantRawPath)
+					}
+					if hit.RawQuery != tc.wantQuery {
+						t.Errorf("backend URL.RawQuery = %q, want %q", hit.RawQuery, tc.wantQuery)
+					}
+
+					// Verify forwarding and auth/allowlist invariants still hold for every non-canonical path.
+					if got := hit.Headers.Values("Forwarded"); len(got) != 0 {
+						t.Errorf("Forwarded leaked: %q", got)
+					}
+					if got := hit.Headers.Values("X-Forwarded-Proto"); len(got) != 1 || got[0] != "http" {
+						t.Errorf("X-Forwarded-Proto = %q, want [http]", got)
+					}
+
+					if mode == proxyModePublic {
+						if hit.Host != "public.example.com" {
+							t.Errorf("public mode backend Host = %q, want %q", hit.Host, "public.example.com")
+						}
+						if got := hit.Headers.Get("X-Forwarded-Host"); got != "public.example.com" {
+							t.Errorf("public mode X-Forwarded-Host = %q, want %q", got, "public.example.com")
+						}
+						if got := hit.Headers.Values("X-Forwarded-For"); len(got) != 1 || got[0] != "198.51.100.42" {
+							t.Errorf("public mode X-Forwarded-For = %q, want [198.51.100.42]", got)
+						}
+						for _, forbidden := range []string{
+							"X-Goog-IAP-JWT-Assertion",
+							"X-Goog-Authenticated-User-Email",
+							"Authorization",
+							"Cookie",
+							"X-Scion-Agent-Token",
+						} {
+							if vals := hit.Headers.Values(forbidden); len(vals) != 0 {
+								t.Errorf("public mode leaked forbidden header %q: %q", forbidden, vals)
+							}
+						}
+						if got := hit.Headers.Get("X-Scion-Signature"); got != "t=1700000000,v1=valid" {
+							t.Errorf("public mode dropped allowed header X-Scion-Signature: got %q", got)
+						}
+					} else {
+						if hit.Host != backendURL.Host {
+							t.Errorf("iap mode backend Host = %q, want %q", hit.Host, backendURL.Host)
+						}
+						if got := hit.Headers.Get("X-Forwarded-Host"); got != "hub.example.com" {
+							t.Errorf("iap mode X-Forwarded-Host = %q, want %q", got, "hub.example.com")
+						}
+						if got := hit.Headers.Values("X-Forwarded-For"); len(got) != 1 || got[0] != "10.128.0.9" {
+							t.Errorf("iap mode X-Forwarded-For = %q, want [10.128.0.9]", got)
+						}
+						if got := hit.Headers.Get("X-Goog-IAP-JWT-Assertion"); got != "forged-iap-jwt" {
+							t.Errorf("iap mode X-Goog-IAP-JWT-Assertion = %q, want %q", got, "forged-iap-jwt")
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestProxy_PublicContentHostPinningOnNonCanonicalPath(t *testing.T) {
+	var gotRequestURI, gotHost, gotXFH string
+	var gotAuth []string
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRequestURI = r.RequestURI
+		gotHost = r.Host
+		gotXFH = r.Header.Get("X-Forwarded-Host")
+		gotAuth = r.Header.Values("Authorization")
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer backend.Close()
+	backendURL, err := url.Parse(backend.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	handler := newMuxWithConfig(&proxyConfig{
+		Mode:        proxyModePublic,
+		TargetURL:   backendURL,
+		PublicHost:  "public.example.com",
+		ContentHost: "content.example-usercontent.com",
+		TrustGFEXFF: true,
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "http://CONTENT.EXAMPLE-USERCONTENT.COM//artifacts/../secret?v=1", nil)
+	req.Host = "CONTENT.EXAMPLE-USERCONTENT.COM"
+	req.Header.Set("Authorization", "Bearer forged")
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("status = %d (Location=%q), want 404", rr.Code, rr.Header().Get("Location"))
+	}
+	if gotRequestURI != "//artifacts/../secret?v=1" {
+		t.Errorf("backend RequestURI = %q, want %q", gotRequestURI, "//artifacts/../secret?v=1")
+	}
+	if gotHost != "content.example-usercontent.com" {
+		t.Errorf("backend Host = %q, want %q", gotHost, "content.example-usercontent.com")
+	}
+	if gotXFH != "content.example-usercontent.com" {
+		t.Errorf("backend X-Forwarded-Host = %q, want %q", gotXFH, "content.example-usercontent.com")
+	}
+	if len(gotAuth) != 0 {
+		t.Errorf("Authorization leaked: %q", gotAuth)
+	}
+}
+
+func TestProxy_WireNonCanonicalPaths(t *testing.T) {
+	var gotURI, gotHost string
+	var gotAuth []string
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotURI = r.RequestURI
+		gotHost = r.Host
+		gotAuth = r.Header.Values("Authorization")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte("hub-wire-404"))
+	}))
+	defer backend.Close()
+	backendURL, err := url.Parse(backend.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	proxySrv := httptest.NewServer(newMuxWithConfig(&proxyConfig{
+		Mode:        proxyModePublic,
+		TargetURL:   backendURL,
+		PublicHost:  "public.example.com",
+		TrustGFEXFF: true,
+	}))
+	defer proxySrv.Close()
+
+	targets := []string{
+		"//healthz?k=v",
+		"/a//b?x=1",
+		"/a/../healthz",
+		"/api/v1/hooks/a%2Fb",
+	}
+
+	for _, target := range targets {
+		t.Run(target, func(t *testing.T) {
+			gotURI, gotHost, gotAuth = "", "", nil
+
+			conn, err := net.Dial("tcp", proxySrv.Listener.Addr().String())
+			if err != nil {
+				t.Fatalf("dial proxy: %v", err)
+			}
+			defer func() { _ = conn.Close() }()
+
+			rawReq := fmt.Sprintf(
+				"GET %s HTTP/1.1\r\nHost: hub.example.com\r\nAuthorization: Bearer secret\r\nConnection: close\r\n\r\n",
+				target,
+			)
+			if _, err := io.WriteString(conn, rawReq); err != nil {
+				t.Fatalf("write raw request: %v", err)
+			}
+
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatalf("read response: %v", err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			body, _ := io.ReadAll(resp.Body)
+
+			if resp.StatusCode != http.StatusNotFound {
+				t.Fatalf("status = %d (Location=%q), want 404", resp.StatusCode, resp.Header.Get("Location"))
+			}
+			if string(body) != "hub-wire-404" {
+				t.Errorf("body = %q, want %q", string(body), "hub-wire-404")
+			}
+			if gotURI != target {
+				t.Errorf("backend RequestURI = %q, want %q", gotURI, target)
+			}
+			if gotHost != "public.example.com" {
+				t.Errorf("backend Host = %q, want %q", gotHost, "public.example.com")
+			}
+			if len(gotAuth) != 0 {
+				t.Errorf("Authorization leaked on wire: %q", gotAuth)
+			}
+		})
 	}
 }
