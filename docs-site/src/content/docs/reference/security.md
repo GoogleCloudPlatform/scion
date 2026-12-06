@@ -435,7 +435,13 @@ The Hub's three origin roles share the single `:8080` listener, with `content_ur
 
 - **Exact canonical allowlist:** Only compiled `(method, path)` entries match (`r.URL.Path` and `r.URL.EscapedPath()` must both match verbatim). Unmatched routes return `404 Not Found` (static HTML click-through page with hardened CSP and a single sanitized link to `public_url` + path with query dropped for browser `GET`/`HEAD` requests preferring `text/html`; JSON `{"error":"not_found"}` for all other requests).
 - **Zero identity establishment:** Before authentication runs, the guard strips `Cookie`, `Authorization`, front-proxy identity headers (IAP, generic JWT, and `Cf-Access-*`), `X-Forwarded-User-*`, and `X-Scion-*` headers (except `X-Scion-{Signature,Delivery,Event,Subject}` on `POST /api/v1/hooks/{id}`). `UnifiedAuthMiddleware`, `proxyAuthMiddleware`, and `BrokerAuthMiddleware` also check the `public_ingress` context marker and refuse to authenticate any request carrying it.
-- **Operator-only configuration:** `server.hub.public_ingress.*` is read once at startup from the settings file or environment; `PUT /api/v1/admin/server-config` refuses it in every mode, and `GET` omits it.
+- **Operator-only configuration:** `server.hub.public_ingress.*` is read once at startup from the settings file or environment (`SCION_SERVER_HUB_PUBLICINGRESS_URL` for `url`; `disabled_categories` is set in `settings.yaml`); `PUT /api/v1/admin/server-config` refuses it in every mode, and `GET` omits it.
+
+**Enabling, changing, and disabling public ingress.** Because `hub.public_ingress` defaults to off and is evaluated live on every request, configure `server.hub.public_ingress.url` and enable `hub.public_ingress` on the Hub **before** deploying or routing a non-IAP front door, and remove the front door's route and DNS record **before** disabling `hub.public_ingress` or changing/clearing `server.hub.public_ingress.url`. When the experiment is off or the host no longer matches, the Hub stops confining that hostname and serves it like any other host reaching `:8080`. After enabling, verify confinement before sending production traffic:
+
+```bash
+curl -sI https://<public-ingress-host>/api/v1/agents | head -1   # must return 404
+```
 
 See [Proxy Auth (Google IAP) — Public unauthenticated ingress](/scion/hosted/ha/auth-proxy-iap/#public-unauthenticated-ingress-webhooks-oidc-health-probes) for setup and deployment details.
 

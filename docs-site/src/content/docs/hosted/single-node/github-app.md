@@ -174,7 +174,7 @@ Deleting a project automatically clears any primary-routing entries that pointed
 
 If your GitHub App was originally registered for Git authentication alone, upgrade it before using GitHub triggers (`hub.triggers` and `hub.github_triggers`):
 
-1. **Enable webhooks** on the GitHub App (`https://<hub-public-url>/api/v1/webhooks/github`) and ensure **Webhooks** is enabled and a matching **Webhook Secret** is saved in **Admin → Integrations → GitHub**.
+1. **Enable webhooks** on the GitHub App (`<webhook-origin>/api/v1/webhooks/github`, where `<webhook-origin>` is `server.hub.public_ingress.url` when public ingress is active or `server.hub.public_url` otherwise) and ensure **Webhooks** is enabled and a matching **Webhook Secret** is saved in **Admin → Integrations → GitHub**.
 2. **Update Permissions & events on GitHub**:
    - Raise **Issues** repository permission to **Read and write** (keeping **Contents: Read and write**, **Pull requests: Read and write**, and **Metadata: Read-only**). `Issues` read access is required for GitHub to deliver `issue_comment` events on both issues and pull request conversations, and write access is required for comment replies.
    - Under **Subscribe to events**, check **Pull requests**, **Issues**, **Issue comments**, **Pull request reviews**, and **Pull request review comments** (plus **Push** if you want push triggers), keeping **Installation** and **Installation repositories** enabled, then save changes.
@@ -239,7 +239,7 @@ Check **Advanced → Recent Deliveries** in the App's settings on GitHub for the
 - **`413`** (`payload_too_large`): the webhook request body exceeded the Hub's 10 MiB limit (`request body too large`). Oversized bodies are rejected before signature checking, so GitHub receives `413` without authenticating the delivery.
 - **`503`** (`GitHub webhook is not configured`): the Hub has no webhook secret. It rejects every delivery rather than accept unsigned events. Set the webhook secret.
 - **`401`** (`invalid webhook signature`): the secret on GitHub and on the Hub differ, or a proxy altered the body or dropped the `X-Hub-Signature-256` header.
-- **No delivery reached the Hub**: check that `https://<hub-public-url>/api/v1/webhooks/github` is reachable from GitHub through your firewall and reverse proxy.
+- **No delivery reached the Hub**: check that `<webhook-origin>/api/v1/webhooks/github` (`server.hub.public_ingress.url` when public ingress is active, otherwise `server.hub.public_url`) is reachable from GitHub through your firewall and reverse proxy.
 
 A `ping` delivery answers `{"status":"pong"}`. Content events answer `{"status":"ignored"}` unless both trigger experiments are on.
 

@@ -525,7 +525,7 @@ Operators can narrow this list with `server.hub.public_ingress.disabled_categori
 ### Defense-in-depth boundary
 
 1. **Non-public Hub `:8080`:** Same VPC/loopback perimeter already required for `auth.mode: proxy`—clients reach `:8080` only through a trusted front door.
-2. **Host-pinned non-IAP front door:** The non-IAP proxy or load balancer unconditionally pins the outbound `Host` header to the public-ingress hostname (and strips identity/credential headers), so a client cannot substitute the authenticated Hub hostname.
+2. **Host-pinned non-IAP front door:** The non-IAP proxy or load balancer unconditionally pins the outbound `Host` header to the public-ingress hostname (`PUBLIC_HOST` in `extras/cloudrun-iap-proxy` or `host_rewrite` in `modules/hub-lb`), so a client cannot substitute the authenticated Hub hostname. `extras/cloudrun-iap-proxy` (`PROXY_MODE=public`) also strips identity and credential headers at the proxy layer; GKE External ALB (`modules/hub-lb`) relies on Layer 3 for header stripping.
 3. **Outermost host-role guard (`public_ingress` role):** Matches strictly on `r.Host` (ignores `X-Forwarded-Host`), enforces the compiled allowlist, strips `Cookie`, `Authorization`, front-proxy identity headers (IAP, generic JWT, and `Cf-Access-*`), `X-Forwarded-User-*`, and `X-Scion-*` headers (preserving only `X-Scion-{Signature,Delivery,Event,Subject}` on `POST /api/v1/hooks/{id}`), and sets `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
 4. **Auth-middleware hard-stops:** `UnifiedAuthMiddleware`, `proxyAuthMiddleware`, and `BrokerAuthMiddleware` refuse to establish any user, session, bearer, agent, federation, or broker identity for requests marked by the `public_ingress` role.
 
@@ -549,12 +549,12 @@ server:
       disabled_categories: [] # optional narrowing: health, oidc, webhooks
 ```
 
-`server.hub.public_ingress.*` and `server.trusted_proxies` are operator-only settings (file or environment only; refused by the admin API and omitted from `GET /api/v1/admin/server-config`). Enable the `hub.public_ingress` experiment (`scion hub experiments enable hub.public_ingress`, or `SCION_SEED_SERVER_HUB_EXPERIMENTS=hub.public_ingress=true` on a fresh database) and restart the Hub.
+`server.hub.public_ingress.*` and `server.trusted_proxies` are operator-only settings (read once at startup; refused by the admin API and omitted from `GET /api/v1/admin/server-config`). `server.hub.public_ingress.url` can be set in `settings.yaml` or via `SCION_SERVER_HUB_PUBLICINGRESS_URL`; `disabled_categories` is set in `settings.yaml`. Enable the `hub.public_ingress` experiment (`scion hub experiments enable hub.public_ingress`, or `SCION_SEED_SERVER_HUB_EXPERIMENTS=hub.public_ingress=true` on a fresh database) and restart the Hub **before** deploying or routing a non-IAP front door (`deploy-public.sh` or Terraform `public_ingress_hostname`), and verify confinement (`curl -sI https://<public-ingress-host>/api/v1/agents | head -1` must return `404`) before sending production traffic. Remove the non-IAP route and DNS record **before** disabling `hub.public_ingress` or clearing `server.hub.public_ingress.url`, because turning the experiment off takes effect immediately and leaves the hostname unconfined on `:8080`.
 
 When `public_ingress.url` is active:
 
 - Advertised webhook URLs for HMAC trigger endpoints, GitHub App webhooks, and Jira webhooks use `public_ingress.url` (unless the `webhooks` category is disabled). `hub_token` trigger endpoints and `/github-app/setup` stay on `public_url`.
-- `/.well-known/openid-configuration` advertises `jwks_uri` at `<public_ingress.url>/.well-known/jwks.json` (unless `oidc` is disabled), while keeping `issuer` on `public_url` by default to preserve existing token `iss` claims. **Strict OIDC relying parties** (RFC 8414 / OIDC Discovery 1.0 §4.3, including GCP Workload Identity Federation, AWS IAM OIDC, Kubernetes, and `go-oidc`) reject discovery documents where `issuer` differs from the discovery origin; set `oidc.issuer_url` to `server.hub.public_ingress.url` when integrating strict relying parties.
+- `/.well-known/openid-configuration` advertises `jwks_uri` at `<public_ingress.url>/.well-known/jwks.json` (unless `oidc` is disabled), while keeping `issuer` on `public_url` by default to preserve existing token `iss` claims. **Strict OIDC relying parties** (RFC 8414 / OIDC Discovery 1.0 §4.3, including GCP Workload Identity Federation, AWS IAM OIDC, Kubernetes, and `go-oidc`) reject discovery documents where `issuer` differs from the discovery origin; set `server.oidc.issuer_url` to `server.hub.public_ingress.url` when integrating strict relying parties.
 
 ### Cloud Run public proxy (`PROXY_MODE=public`)
 
