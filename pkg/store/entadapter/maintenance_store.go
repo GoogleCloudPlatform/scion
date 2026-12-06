@@ -132,8 +132,8 @@ const NFSOrphanScanKey = "nfs-orphan-scan"
 var defaultSeedOperations = []store.MaintenanceOperation{
 	{
 		Key:         SecretHubIDMigrationKey,
-		Title:       "Secret Hub ID Namespace Migration",
-		Description: `Moves secrets whose value is stored in the Hub database into GCP Secret Manager, under the per-instance hub ID namespace. Each value is decoded with the Hub's local key, written, and read back before the secret is switched to Secret Manager; a secret that is not verified keeps its local copy. Secrets already in Secret Manager are checked, and a value that an earlier run copied in its encoded form is decoded and rewritten; this repair needs the local key that encoded it, so keep that key until the migration completes. A run that leaves any secret undecoded or unverified fails and can be run again. Values are never logged. Supports a dry run. Only needed for GCP Secret Manager backend.`,
+		Title:       "Migrate Local Secrets to GCP Secret Manager",
+		Description: `When to run: run once while the Hub is quiet when moving database-stored secrets to GCP Secret Manager (GCP Secret Manager backend only), or to repair encoded values left by an earlier release (keep the Hub's local encryption key until this completes). What it changes: decodes each locally stored secret with the Hub's local key, writes it to GCP Secret Manager under the per-instance hub ID namespace, reads it back to verify, and switches the database row to Secret Manager; any secret that fails verification or changes concurrently keeps its database state and fails the run. Also decodes and rewrites Secret Manager values copied in encoded form by an earlier release. Values are never logged. Dry run: supported (decodes and checks every secret without writing; rejected after completion). Re-run safety: safe to re-run; already-verified secrets are skipped.`,
 		Category:    store.MaintenanceCategoryMigration,
 	},
 	{
@@ -163,37 +163,37 @@ var defaultSeedOperations = []store.MaintenanceOperation{
 	{
 		Key:         ProjectStorageMigrateKey,
 		Title:       "Project Storage Migration",
-		Description: `Run once on a hub whose workspace storage is shared (nfs, cloudrun-volume or gke-shared-volume); on local storage it does nothing. For each project it moves the files the hub kept in its legacy trees into the project storage layout the agents mount: the hub-managed project tree on the share and the hub's local ~/.scion/projects/<slug> go to projects/<project id>/workspace, the project configuration in the old .scion (settings.yaml, project-id, project-slug, templates/ and harness-configs/; for a git checkout only untracked entries; never broker records) is copied to projects/<project id>/.scion first, and the hub's local project-configs/<slug>__<id>/shared-dirs/<name> go to projects/<project id>/shared-dirs/<name>. A tree is renamed when its target does not exist; otherwise only files missing from the target are copied, no file in the target is ever overwritten, each conflict is listed, and the source is kept beside itself as <name>.migrated-<time>. Symlinks and special files in a source are never followed or copied; they are listed. Migrated entries are given the agents' uid:gid from the storage config (shared-dir content also gets group write); where the export refuses the change (root squash) the project is reported as migrated with ownership not normalised. While it moves a project's files it holds the project's provisioning locks, so agent starts for that project wait and may fail cleanly; run it before starting agents. A git checkout's .git is copied last under a temporary name and renamed into place only when complete; an interrupted run resumes when run again. Old trees are migrated only when the project ID they record matches (a tree recording another project is never migrated; one recording none only with {"params":{"adoptUnverified":"<slug>,..."}} or "true"). After every step of a project succeeded and its workspace on the shared storage holds content, the project's legacy copy in object storage (the project-level copy under hubs/<hub>/workspaces/<project id>/) is deleted; per-agent sync objects are kept. Supports a dry run that changes nothing and lists the plan. Safe to re-run: a second run reports moves=0. The project Files tab shows a notice until this has run.`,
+		Description: `When to run: run once before starting agents on a Hub using shared workspace storage (nfs, cloudrun-volume, or gke-shared-volume) when the project Files tab shows a migration notice (no-op on local storage). What it changes: moves legacy project workspaces (shared tree and ~/.scion/projects/<slug>), .scion config (settings.yaml, project-id, project-slug, templates/, harness-configs/; never broker records), local shared-dirs, and stopped Cloud Run agent home/secrets directories into projects/<project id>/ on shared storage, normalizes uid:gid ownership where supported, holds per-project provisioning locks while moving, and deletes the project's legacy object-storage workspace copy once migrated (keeping per-agent sync objects). Existing target files are never overwritten (conflicts are listed and sources kept as <name>.migrated-<time>), symlinks/special files are listed and skipped, and trees with no recorded project ID require API param {"params":{"adoptUnverified":"<slug>,..."}} or "true". Dry run: supported (lists the plan without changing anything; rejected after completion). Re-run safety: safe to re-run; interrupted runs resume cleanly and a second run reports moves=0.`,
 		Category:    store.MaintenanceCategoryMigration,
 	},
 	{
 		Key:         "pull-images",
 		Title:       "Pull Container Images",
-		Description: "Pulls the latest container images for all configured harnesses from the image registry.",
+		Description: `When to run: run on single-node or co-located Hub hosts with a local container runtime and configured runtime.image_registry after new harness images are published. What it changes: pulls {registry}/scion-{harness}:{tag} into the Hub host's local container image cache (does not pull images on remote Runtime Brokers; running containers are unaffected until recreated). Optional API parameters: registry and tag (default latest). Dry run: not supported. Re-run safety: safe to re-run; unchanged layers are reused.`,
 		Category:    store.MaintenanceCategoryOperation,
 	},
 	{
 		Key:         "rebuild-server",
 		Title:       "Rebuild Server from Git",
-		Description: "Pulls latest code from the repository, rebuilds the server binary and web assets, then restarts the hub service. Equivalent to the fast-deploy mode of gce-start-hub.sh.",
+		Description: `When to run: run on source-tier Hubs configured with a git checkout to deploy the latest commit from the configured or selected branch. What it changes: fetches and hard-resets the configured git checkout (git reset --hard, discarding uncommitted local changes in repo_path), rebuilds web assets and the scion binary, snapshots the SQLite database and settings.yaml (skipped on Postgres), installs the binary as git-<sha12>, and restarts the Hub service (briefly interrupting connectivity). Dry run: not supported (use Check for Updates first; preflight checks block before building on errors unless explicitly forced). Re-run safety: safe to re-run; serialized with update-binary and Restart Hub (409 Conflict while another is active).`,
 		Category:    store.MaintenanceCategoryOperation,
 	},
 	{
 		Key:         "rebuild-web",
 		Title:       "Rebuild Web Frontend",
-		Description: "Rebuilds only the web frontend assets from source without restarting the server binary. Changes take effect on the next page load.",
+		Description: `When to run: run on source-tier Hubs when only web frontend assets changed and you do not need to rebuild or restart the Go server binary. What it changes: fetches and hard-resets the configured git checkout (git reset --hard, discarding uncommitted local changes in repo_path) and runs make web to rebuild frontend assets on disk without restarting the Hub; changes take effect on the next page load. Dry run: not supported. Re-run safety: safe to re-run.`,
 		Category:    store.MaintenanceCategoryOperation,
 	},
 	{
 		Key:         "rebuild-container-binaries",
 		Title:       "Rebuild Container Binaries",
-		Description: "Rebuilds scion and sciontool binaries for Linux containers (make container-binaries). Only available when SCION_DEV_BINARIES is set. Binaries are written to .build/container/ in the source checkout.",
+		Description: `When to run: run on source-tier developer Hubs with SCION_DEV_BINARIES set after updating Go source in repo_path so newly started agent containers mount updated binaries. What it changes: runs make container-binaries in repo_path and overwrites Linux scion and sciontool binaries in .build/container/ (does not pull from git and does not restart the Hub; running containers keep their existing binaries until recreated). Dry run: not supported. Re-run safety: safe to re-run.`,
 		Category:    store.MaintenanceCategoryOperation,
 	},
 	{
 		Key:         "build-harness-config-image",
 		Title:       "Build Harness Config Image",
-		Description: "Builds a container image from a harness-config's bundled Dockerfile. The base image is resolved from the configured image registry.",
+		Description: `When to run: run from a harness config's detail page (or via API with required parameter harness_config_id) after creating or editing a harness config's bundled Dockerfile. What it changes: materializes the harness config's files and builds a container image via the local container runtime (or GCP Cloud Build when builder=cloud-build) against the configured image registry. Dry run: not supported. Re-run safety: safe to re-run; rebuilds and overwrites the target image tag.`,
 		Category:    store.MaintenanceCategoryOperation,
 	},
 	{
@@ -205,7 +205,7 @@ var defaultSeedOperations = []store.MaintenanceOperation{
 	{
 		Key:         PassthroughTranslationReviewKey,
 		Title:       "Sandbox Passthrough Translation Review",
-		Description: `Reviews agents whose GCP identity passthrough was translated to the broker's host service account on a cloudrun-sandbox profile: agents annotated scion.dev/gcp-identity-translated-from=passthrough whose GCP identity is in assign mode with a translation service account record (others are reported as skipped). For each agent it checks whether the principal recorded as the source of the agent's service account assignment (the agent's creator when none is recorded) currently passes the passthrough requirements on the agent's broker: broker owner or admin, and iam.serviceAccounts.actAs on the broker's host service account. It also reports whether the agent holds the broker's current host service account, whether its service account record is the one bound to that broker, and when that record was created. Report only by default. With the block parameter set to the string "true", each agent whose review is fail has its GCP identity set to block, its service account assignment deactivated and the annotation scion.dev/gcp-identity-review=blocked added; a blocked agent is restored by recreating it. Agents whose review is error (the check could not be made, or the principal's account is not active) or skipped are never changed. Requires gcpIamCheckMode=enforce. Safe to re-run.`,
+		Description: `When to run: run on Hubs with gcpIamCheckMode=enforce after broker IAM or role changes to audit cloudrun-sandbox agents whose GCP identity passthrough was translated to the broker's host service account (annotated scion.dev/gcp-identity-translated-from=passthrough with a translation service account record). What it changes: nothing in default report-only mode (including runs from the UI); via API with {"params":{"block":"true"}}, sets each failing agent's GCP identity to block, deactivates its service account assignment, and adds scion.dev/gcp-identity-review=blocked (recreate the agent to restore). Agents with error or skipped outcomes are never changed. Dry run: default mode is report-only. Re-run safety: safe to re-run.`,
 		Category:    store.MaintenanceCategoryOperation,
 	},
 	{
@@ -217,25 +217,25 @@ var defaultSeedOperations = []store.MaintenanceOperation{
 	{
 		Key:         ChatRetentionPreviewKey,
 		Title:       "Chat Retention Preview",
-		Description: `Shows what the chat retention sweep would delete, without deleting anything. It walks the same selections as the sweep, with the same chunk size and pause: first the messages of conversations and topics deleted more than deleted_conversation_grace_days ago, then, when a retention window is set, the messages older than the window. Pending and deferred messages are skipped, as the sweep skips them. The result is recorded as a dry-run preview in the chat retention run history (Admin > Server Config), with the number of messages per project and phase, the policy and who ran it; it never holds a message ID or content. Optional parameter: messages_retention_days, as a string of whole days from 7 to 36500, previews that window instead of the saved one, for example {"params":{"messages_retention_days":"365"}}. Works whether or not the sweep is enabled. Available only while the hub.chat_retention experiment is on. Safe to re-run.`,
+		Description: `When to run: run from Admin > Server Config (Chat retention) or via API before enabling chat retention or tightening the retention window (works whether or not retention is enabled; requires hub.chat_retention). What it changes: deletes nothing; records a dry-run preview summary row in chat_retention_runs with per-project message counts only (never message IDs or content). Optional API parameter messages_retention_days ("7" to "36500") previews an alternate window. Dry run: this operation is itself a dry run. Re-run safety: safe to re-run.`,
 		Category:    store.MaintenanceCategoryOperation,
 	},
 	{
 		Key:         ChatRetentionRunKey,
 		Title:       "Chat Retention Run",
-		Description: `Runs the chat retention sweep once, now, with the saved settings: it permanently deletes the messages of conversations and topics deleted more than deleted_conversation_grace_days ago and, when a retention window is set, the messages older than the window, with their dependent rows and the bytes of attachments left with no message. It is the same sweep as the background ticks, without their per-tick time budget; the pause between chunks stays, so a large backlog takes hours. It waits for a running sweep tick to finish first. The run is recorded in the chat retention run history (Admin > Server Config) with the counts per project, the policy and who ran it. Refused while the retention sweep is not enabled. Takes no parameters. Take a database backup first. Available only while the hub.chat_retention experiment is on.`,
+		Description: `When to run: run from Admin > Server Config (Chat retention) or via API after previewing with chat-retention-preview and taking a database backup, to drain a large retention backlog faster than the background sweep ticks (refused while disabled; requires hub.chat_retention). What it changes: permanently deletes messages from conversations/topics deleted past deleted_conversation_grace_days and messages older than the saved retention window, along with dependent rows and unreferenced attachment bytes, and records a chat_retention_runs row. Runs without per-tick time budgets (chunk pauses stay; 24h cap) after waiting for any active tick. Dry run: no dry-run flag; use chat-retention-preview first. Re-run safety: safe to re-run (idempotent).`,
 		Category:    store.MaintenanceCategoryOperation,
 	},
 	{
 		Key:         DecisionRetentionPreviewKey,
 		Title:       "Decision Retention Preview",
-		Description: `Shows what the settled-decision retention sweep would delete under the saved hub default and per-project overrides, without deleting anything. It walks the same settled candidates and applies the exact whole-message eligibility rule and per-project cutoffs as the sweep. The result is recorded as a dry-run preview in the decision retention run history (Admin > Server Config), with per-project decision and answer counts, the policy and who ran it; it never holds a decision ID, answer ID or content. Works whether or not the sweep is enabled. Takes no parameters. Available only while the hub.decision_retention experiment is on. Safe to re-run.`,
+		Description: `When to run: run from Admin > Server Config (Decision retention) or via API before enabling settled-decision retention or changing windows/overrides (works whether or not retention is enabled; requires hub.decision_retention). What it changes: deletes nothing; records a dry-run preview summary row in decision_retention_runs with per-project decision and answer counts only (never IDs or content). Dry run: this operation is itself a dry run. Re-run safety: safe to re-run.`,
 		Category:    store.MaintenanceCategoryOperation,
 	},
 	{
 		Key:         DecisionRetentionRunKey,
 		Title:       "Decision Retention Run",
-		Description: `Runs the settled-decision retention sweep once, now, with the saved hub default and per-project overrides: it permanently deletes whole prompt messages whose every decision is settled and inactive past its project's effective window, along with their answers, and updates the decision facet summary. It walks from the beginning without the per-tick time budget and waits for any running sweep tick to finish first. The run is recorded in the decision retention run history (Admin > Server Config) with per-project counts, the policy and who ran it. Refused while decision retention is not enabled or has no active retention window. Takes no parameters. Take a database backup first. Available only while the hub.decision_retention experiment is on.`,
+		Description: `When to run: run from Admin > Server Config (Decision retention) or via API after previewing with decision-retention-preview and taking a database backup, to drain a large settled-decision backlog (refused while disabled or with no active window; requires hub.decision_retention). What it changes: permanently deletes whole prompt messages whose decisions are all settled and inactive past their project's effective window, along with their answers, updates the decision facet summary, and records a decision_retention_runs row. Runs without per-tick time budgets (24h cap) after waiting for any active tick. Dry run: no dry-run flag; use decision-retention-preview first. Re-run safety: safe to re-run (idempotent).`,
 		Category:    store.MaintenanceCategoryOperation,
 	},
 	{
@@ -247,7 +247,7 @@ var defaultSeedOperations = []store.MaintenanceOperation{
 	{
 		Key:         "update-binary",
 		Title:       "Update Binary from Release",
-		Description: "Downloads the latest release binary from GitHub, verifies it, swaps the current binary, and restarts the hub service. Only available for binary-tier deployments.",
+		Description: `When to run: run from the Server Version & Updates card (or via API) on binary-tier Hubs to upgrade or downgrade to a GitHub release (daily auto-update handles routine upgrades when enabled). What it changes: downloads and verifies the target scion binary and installed Runtime Broker plugins against SHA256SUMS, snapshots the SQLite database and settings.yaml (skipped on Postgres; downgrades require SQLite and confirm_downgrade), swaps the binaries atomically, and restarts the Hub service (briefly interrupting connectivity). Dry run: not supported (use Check for Updates first; preflight and downgrade-floor checks refuse invalid targets before installing). Re-run safety: safe to re-run; refuses the already-running version and serializes with rebuild-server and Restart Hub (409 Conflict while another is active).`,
 		Category:    store.MaintenanceCategoryOperation,
 	},
 }
@@ -303,7 +303,10 @@ var retiredMaintenanceOperationKeys = []string{
 }
 
 // SeedMaintenanceOperations inserts the built-in operations and migrations that
-// are missing from the store, and prunes any explicitly retired operation keys. It is idempotent and replaces the SQLite
+// are missing from the store, prunes any explicitly retired operation keys, and
+// syncs the title and description of existing built-in rows to the current Go
+// catalog without touching other row state (status, timestamps, actor, claim,
+// result, metadata, or run history). It is idempotent and replaces the SQLite
 // randomblob() UUID seeds with Go-side ids generated by the Ent default.
 //
 // Existing keys are skipped with INSERT ... ON CONFLICT (key) DO NOTHING
@@ -347,7 +350,54 @@ func (s *MaintenanceStore) SeedMaintenanceOperations(ctx context.Context) error 
 			return err
 		}
 	}
-	return s.reopenPreDecodeSecretMigration(ctx)
+	if err := s.reopenPreDecodeSecretMigration(ctx); err != nil {
+		return err
+	}
+	return s.syncMaintenanceOperationCatalog(ctx)
+}
+
+// syncMaintenanceOperationCatalog updates the stored title and description of
+// every built-in operation whose persisted text differs from
+// defaultSeedOperations, leaving all other row fields (status, timestamps,
+// actor, claim, result, metadata, created) and run history untouched.
+//
+// It runs after reopenPreDecodeSecretMigration so the one-time pre-decode
+// description marker is checked and reopened before its text is overwritten.
+func (s *MaintenanceStore) syncMaintenanceOperationCatalog(ctx context.Context) error {
+	existing, err := s.client.MaintenanceOperation.Query().
+		Select(
+			maintenanceoperation.FieldKey,
+			maintenanceoperation.FieldTitle,
+			maintenanceoperation.FieldDescription,
+		).
+		All(ctx)
+	if err != nil {
+		return fmt.Errorf("reading maintenance operations for catalog sync: %w", mapError(err))
+	}
+	byKey := make(map[string]*ent.MaintenanceOperation, len(existing))
+	for _, row := range existing {
+		byKey[row.Key] = row
+	}
+	for _, op := range defaultSeedOperations {
+		row, ok := byKey[op.Key]
+		if !ok || (row.Title == op.Title && row.Description == op.Description) {
+			continue
+		}
+		if _, err := s.client.MaintenanceOperation.Update().
+			Where(
+				maintenanceoperation.KeyEQ(op.Key),
+				maintenanceoperation.Or(
+					maintenanceoperation.TitleNEQ(op.Title),
+					maintenanceoperation.DescriptionNEQ(op.Description),
+				),
+			).
+			SetTitle(op.Title).
+			SetDescription(op.Description).
+			Save(ctx); err != nil {
+			return fmt.Errorf("syncing maintenance operation %q catalog text: %w", op.Key, mapError(err))
+		}
+	}
+	return nil
 }
 
 // reopenPreDecodeSecretMigration runs once per database, the first time a

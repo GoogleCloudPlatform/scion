@@ -1355,3 +1355,124 @@ func TestMaintenanceOperationApplicable_PullImagesConcurrentConfigAccess(t *test
 
 	wg.Wait()
 }
+
+// TestListMaintenanceOperations_UpgradedHubShowsCurrentCatalogText verifies
+// that after an upgraded Hub runs SeedMaintenanceOperations on startup, the
+// Maintenance API returns the current catalog title and description rather
+// than stale persisted text, while preserving status and run history
+// (ptone/scion#11157).
+func TestListMaintenanceOperations_UpgradedHubShowsCurrentCatalogText(t *testing.T) {
+	srv, s := newTestServerWithStore(t)
+	ctx := context.Background()
+
+	// Capture the current catalog text for a kept migration and a kept operation.
+	freshMig, err := s.GetMaintenanceOperation(ctx, entadapter.SecretHubIDMigrationKey)
+	if err != nil {
+		t.Fatalf("get fresh migration: %v", err)
+	}
+	freshOp, err := s.GetMaintenanceOperation(ctx, "pull-images")
+	if err != nil {
+		t.Fatalf("get fresh operation: %v", err)
+	}
+
+	// Simulate an upgraded Hub whose DB rows still carry older title/description
+	// text along with existing status and run history.
+	now := time.Now().UTC().Truncate(time.Second)
+	freshMig.Status = store.MaintenanceStatusCompleted
+	freshMig.StartedAt = &now
+	freshMig.CompletedAt = &now
+	freshMig.StartedBy = "admin@example.com"
+	if err := s.UpdateMaintenanceOperation(ctx, freshMig); err != nil {
+		t.Fatalf("mark migration completed: %v", err)
+	}
+	run := &store.MaintenanceOperationRun{
+		OperationKey: "pull-images",
+		Status:       store.MaintenanceStatusCompleted,
+		StartedAt:    now,
+		CompletedAt:  &now,
+		StartedBy:    "admin@example.com",
+		Log:          "Pull complete: 2/2 succeeded\n",
+	}
+	if err := s.CreateMaintenanceRun(ctx, run); err != nil {
+		t.Fatalf("create run: %v", err)
+	}
+
+	db, _ := srv.storeDB()
+	if db == nil {
+		t.Fatal("expected SQLite *sql.DB from test store")
+	}
+	if _, err := db.ExecContext(ctx,
+		`UPDATE maintenance_operations SET title = ?, description = ? WHERE key = ?`,
+		"Old Secret Title", "Old secret description", entadapter.SecretHubIDMigrationKey,
+	); err != nil {
+		t.Fatalf("inject stale migration text: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`UPDATE maintenance_operations SET title = ?, description = ? WHERE key = ?`,
+		"Old Pull Title", "Old pull description", "pull-images",
+	); err != nil {
+		t.Fatalf("inject stale operation text: %v", err)
+	}
+
+	// Simulate startup seeding on the upgraded Hub.
+	if err := s.SeedMaintenanceOperations(ctx); err != nil {
+		t.Fatalf("SeedMaintenanceOperations on upgrade: %v", err)
+	}
+
+	admin := NewAuthenticatedUser("u1", "admin@example.com", "Admin", "admin", "web")
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/maintenance/operations", nil)
+	req = req.WithContext(contextWithIdentity(req.Context(), admin))
+	rr := httptest.NewRecorder()
+	srv.handleAdminMaintenanceOps(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	var listResp struct {
+		Migrations []maintenanceOperationResponse            `json:"migrations"`
+		Operations []maintenanceOperationWithLastRunResponse `json:"operations"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal list response: %v", err)
+	}
+
+	var gotMig *maintenanceOperationResponse
+	for i := range listResp.Migrations {
+		if listResp.Migrations[i].Key == entadapter.SecretHubIDMigrationKey {
+			gotMig = &listResp.Migrations[i]
+			break
+		}
+	}
+	if gotMig == nil {
+		t.Fatalf("migration %q missing from list response", entadapter.SecretHubIDMigrationKey)
+	}
+	if gotMig.Title != freshMig.Title {
+		t.Errorf("migration title = %q, want %q", gotMig.Title, freshMig.Title)
+	}
+	if gotMig.Description != freshMig.Description {
+		t.Errorf("migration description = %q, want %q", gotMig.Description, freshMig.Description)
+	}
+	if gotMig.Status != store.MaintenanceStatusCompleted {
+		t.Errorf("migration status = %q, want %q (must preserve completed state)", gotMig.Status, store.MaintenanceStatusCompleted)
+	}
+
+	var gotOp *maintenanceOperationWithLastRunResponse
+	for i := range listResp.Operations {
+		if listResp.Operations[i].Key == "pull-images" {
+			gotOp = &listResp.Operations[i]
+			break
+		}
+	}
+	if gotOp == nil {
+		t.Fatal("operation pull-images missing from list response")
+	}
+	if gotOp.Title != freshOp.Title {
+		t.Errorf("operation title = %q, want %q", gotOp.Title, freshOp.Title)
+	}
+	if gotOp.Description != freshOp.Description {
+		t.Errorf("operation description = %q, want %q", gotOp.Description, freshOp.Description)
+	}
+	if gotOp.LastRun == nil || gotOp.LastRun.ID != run.ID {
+		t.Errorf("operation lastRun = %+v, want preserved run ID %q", gotOp.LastRun, run.ID)
+	}
+}
