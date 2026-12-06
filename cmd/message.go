@@ -38,6 +38,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/pathcanon"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 )
@@ -2280,7 +2281,7 @@ func resolveAttachmentPath(p string) string {
 	}
 
 	for _, root := range attachmentRoots {
-		if strings.HasPrefix(resolved, root+"/") || resolved == root {
+		if ok, err := pathcanon.Within(root, p); err == nil && ok {
 			return resolved
 		}
 	}
