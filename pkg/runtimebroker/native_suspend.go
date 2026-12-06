@@ -73,7 +73,9 @@ func (s *Server) suspendAgent(w http.ResponseWriter, r *http.Request, id, projec
 	if !ok {
 		// The entry lives on a runtime without native suspend (another
 		// runtime of a mixed broker): stop it, as stopAgent would.
-		s.finishResolvedStop(ctx, w, span, id, projectID, res, ref, suspendOp)
+		if s.finishResolvedStop(ctx, w, span, id, projectID, res, ref, suspendOp) {
+			s.clearStoppedUnverifiedHold(res, id, projectID)
+		}
 		return
 	}
 	if err := sus.Suspend(ctx, ref); err != nil {
@@ -243,21 +245,25 @@ func (s *Server) resolveStopLikeTarget(ctx context.Context, w http.ResponseWrite
 }
 
 // finishResolvedStop stops a resolved entry via StopTarget (without
-// re-resolving by name) and writes the stop response.
-func (s *Server) finishResolvedStop(ctx context.Context, w http.ResponseWriter, span trace.Span, id, projectID string, res stopResolution, ref scionrt.RunRef, op stopLikeOp) {
+// re-resolving by name) and writes the stop response. It reports true only
+// when the target container is confirmed stopped (StopTarget succeeded or
+// returned a tolerable already-stopped/not-found error), and false on
+// ErrRunMismatch or any other stop error.
+func (s *Server) finishResolvedStop(ctx context.Context, w http.ResponseWriter, span trace.Span, id, projectID string, res stopResolution, ref scionrt.RunRef, op stopLikeOp) bool {
 	if err := res.mgr.StopTarget(ctx, ref); err != nil {
 		if errors.Is(err, scionrt.ErrRunMismatch) || isContainerStopTolerable(err) {
 			s.finishStopError(w, span, id, projectID, res, ref, err, op)
-			return
+			return !errors.Is(err, scionrt.ErrRunMismatch) && isContainerStopTolerable(err)
 		}
 		s.writeRuntimeOpError(w, ctx, "stop agent", err, "agent_id", id)
-		return
+		return false
 	}
 	s.agentLifecycleLog.Info("Agent stopped",
 		"agent_id", id,
 		"phase", string(state.PhaseStopped))
 	s.triggerSharedDirsMigrationRetry()
 	s.writeStopAccepted(w, id)
+	return true
 }
 
 // finishStopError answers a stop (or a native suspend) of the resolved

@@ -1059,6 +1059,17 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Refuse creating/re-provisioning over a running agent currently held
+	// unverified due to a missing host bind mount source (ptone/scion#7171).
+	if s.refuseIfMountsUnverified(w, "create", req.Name, req.ProjectID) {
+		return
+	}
+	if slug := api.Slugify(req.Name); slug != "" && slug != req.Name {
+		if s.refuseIfMountsUnverified(w, "create", slug, req.ProjectID) {
+			return
+		}
+	}
+
 	// A request's template is a template slug or ID, never a host directory
 	// or a remote source: the broker resolves an absolute template directory
 	// only for the templates it hydrated itself (requestTemplateAllowed).
@@ -4034,6 +4045,7 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 			"delete_files", deleteFiles, "remove_branch", removeBranch)
 	}
 
+	s.unverifiedMountTracker().ClearMatching(id, agentProjectID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -4065,6 +4077,8 @@ func (s *Server) handleAgentAction(w http.ResponseWriter, r *http.Request, id, p
 		s.execCommand(w, r, id, projectID)
 	case api.AgentActionResetAuth:
 		s.resetAuth(w, r, id, projectID)
+	case api.AgentActionAcknowledgeMounts:
+		s.acknowledgeAgentMounts(w, r, id, projectID)
 	case api.AgentActionLogs:
 		s.getLogs(w, r, id, projectID)
 	case api.AgentActionStats:
@@ -4089,6 +4103,11 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 	// agent, before tracking or launching a container concurrently with
 	// tar/upload or extraction (ptone/scion#10733).
 	if s.refuseIfMoveBundleJobRunning(w, "start", id, projectID) {
+		return
+	}
+	// Refused while the agent's running container is held unverified due to a
+	// missing host bind mount source (ptone/scion#7171).
+	if s.refuseIfMountsUnverified(w, "start", id, projectID) {
 		return
 	}
 	// An async start's launch deadline is measured from here (design
@@ -5180,7 +5199,9 @@ func (s *Server) stopAgent(w http.ResponseWriter, r *http.Request, id, projectID
 		return
 	}
 	stopRef := resolvedStopRef(res.target, res.match, res.runID)
-	s.finishResolvedStop(ctx, w, span, id, projectID, res, stopRef, stopOp)
+	if s.finishResolvedStop(ctx, w, span, id, projectID, res, stopRef, stopOp) {
+		s.clearStoppedUnverifiedHold(res, id, projectID)
+	}
 	s.releaseAppSnapshotLease(id)
 	if agentUUID := r.URL.Query().Get(api.AgentIDQueryParam); agentUUID != "" {
 		s.releaseAppSnapshotLease(agentUUID)
@@ -5374,6 +5395,11 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 	if s.refuseIfMoveBundleJobRunning(w, "restart", id, projectID) {
 		return
 	}
+	// Refused while the agent's running container is held unverified due to a
+	// missing host bind mount source (ptone/scion#7171).
+	if s.refuseIfMountsUnverified(w, "restart", id, projectID) {
+		return
+	}
 	// Tracked until the start leg, including Run's deferred cleanup, has
 	// returned, with its run from the runId query parameter as on start.
 	queryRunID := r.URL.Query().Get("runId")
@@ -5543,6 +5569,11 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		}
 	}
 	if match.matched {
+		if match.containerID != "" {
+			if s.refuseIfContainerMountsUnverified(w, "restart", runtimeNameForMatch(match, nil), match.containerID, id, projectID) {
+				return
+			}
+		}
 		if match.entry.Name != "" {
 			agentName = match.entry.Name
 		}
@@ -6072,6 +6103,23 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id, project
 		deliveryText = req.Message
 	}
 
+	// Refuse message injection/inbox exec while the agent's container is held
+	// unverified due to a missing host bind mount source (ptone/scion#7171).
+	if s.unverifiedMountTracker().HasAny() {
+		msgProjectID := projectID
+		if msgProjectID == "" {
+			msgProjectID = req.ProjectID
+		}
+		if s.refuseIfMountsUnverified(w, "message", id, msgProjectID) {
+			return
+		}
+		if target, _, rt, lookupErr := s.lookupAgentTarget(ctx, id, msgProjectID); lookupErr == nil && rt != nil && target != "" {
+			if s.refuseIfContainerMountsUnverified(w, "message", rt.Name(), target, id, msgProjectID) {
+				return
+			}
+		}
+	}
+
 	// Resolve the correct manager for this agent (may be on an auxiliary runtime like K8s)
 	mgr := s.resolveManagerForAgent(ctx, id, projectID)
 	s.enableConduitDelivery(mgr)
@@ -6336,6 +6384,24 @@ func (s *Server) sendKeys(w http.ResponseWriter, r *http.Request, id, projectID 
 		ctx = withRecordedRuntime(ctx, want)
 	}
 
+	// Refuse terminal keystroke injection while the agent's container is held
+	// unverified due to a missing host bind mount source (ptone/scion#7171).
+	if s.unverifiedMountTracker().HasAny() {
+		if s.refuseIfMountsUnverified(w, "keys", id, projectID) {
+			return
+		}
+		if req.AgentID != "" && req.AgentID != id {
+			if s.refuseIfMountsUnverified(w, "keys", req.AgentID, projectID) {
+				return
+			}
+		}
+		if target, _, rt, lookupErr := s.lookupAgentTarget(ctx, id, projectID); lookupErr == nil && rt != nil && target != "" {
+			if s.refuseIfContainerMountsUnverified(w, "keys", rt.Name(), target, id, projectID) {
+				return
+			}
+		}
+	}
+
 	// Bind ctx to the capped deadline so SendKeys's own internal checks
 	// (after its target-lock wait, and immediately before Exec — contract
 	// §4.2's remaining two enforcement points) observe it.
@@ -6591,6 +6657,10 @@ func (s *Server) execCommand(w http.ResponseWriter, r *http.Request, id, project
 		return
 	}
 
+	if s.refuseIfContainerMountsUnverified(w, "exec", rt.Name(), target, id, projectID) {
+		return
+	}
+
 	output, err := rt.Exec(ctx, target, req.Command)
 	if err != nil {
 		// A command that ran and exited non-zero is a command result, not a
@@ -6762,6 +6832,10 @@ func (s *Server) resetAuth(w http.ResponseWriter, r *http.Request, id, projectID
 	if rt == nil {
 		// Defensive only: see execCommand's matching guard.
 		RuntimeUnavailable(w, "Agent runtime unavailable")
+		return
+	}
+
+	if s.refuseIfContainerMountsUnverified(w, "reset-auth", rt.Name(), target, id, projectID) {
 		return
 	}
 

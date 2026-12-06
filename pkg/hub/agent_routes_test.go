@@ -82,6 +82,7 @@ func agentRouteCases() []agentRouteCase {
 		byID(http.MethodPut, "/secrets/MY_KEY", AgentRouteSecrets, "", AgentSubRouteSuffix{Opaque: "/MY_KEY"}),
 		byID(get, "/metrics/summary", AgentRouteMetricsSummary, opAgentMetricsRead, none),
 		byID(post, "/hold/lift", AgentRouteHoldLift, opAgentHoldLift, none),
+		byID(post, "/acknowledge-mounts", AgentRouteAcknowledgeMounts, opAgentAcknowledgeMounts, none),
 		byID(http.MethodDelete, "/pending-config", AgentRoutePendingConfig, opAgentPendingDiscard, none),
 		byID(get, "/pending-config", AgentRoutePendingConfig, "", none),
 		byID(http.MethodPatch, "/labels", AgentRouteLabels, opAgentLabelsUpdate, none),

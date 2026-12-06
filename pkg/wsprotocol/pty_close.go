@@ -168,6 +168,10 @@ const (
 	// CloseReasonAttachUnsupported (4501): the matched runtime has no
 	// exec/attach/TTY primitive at all.
 	CloseReasonAttachUnsupported = "attach_unsupported"
+	// CloseReasonMountsUnverified (4403): the container is held unverified
+	// because a host bind mount source is missing and has not been
+	// acknowledged by an operator (ptone/scion#7171).
+	CloseReasonMountsUnverified = "mounts_unverified"
 )
 
 // CloseReasonInputOverflow (1009): the broker closed a stream whose input

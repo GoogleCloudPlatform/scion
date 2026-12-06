@@ -380,6 +380,12 @@ type Server struct {
 	moveBundleJobs atomic.Pointer[moveBundleJobRegistry]
 	moveBundleOnce sync.Once
 
+	// unverifiedMounts tracks running legacy containers held unverified after
+	// a startup/sweep volume check found a missing host bind source
+	// (ptone/scion#7171).
+	unverifiedMounts     atomic.Pointer[unverifiedMountRegistry]
+	unverifiedMountsOnce sync.Once
+
 	version string
 
 	// Workspace transfer and project delete steps, like workspaceDownload:

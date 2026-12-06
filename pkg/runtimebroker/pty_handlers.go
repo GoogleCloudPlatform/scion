@@ -641,6 +641,12 @@ func (s *Server) handleAgentAttach(w http.ResponseWriter, r *http.Request) {
 
 	containerID := result.ContainerID
 
+	// Refuse attach before the WebSocket upgrade when the container is held
+	// unverified due to a missing host bind mount source (ptone/scion#7171).
+	if s.refuseIfContainerMountsUnverified(w, "attach", result.RuntimeName, containerID, agentID, projectID) {
+		return
+	}
+
 	// Reject before the WebSocket upgrade when the resolved runtime doesn't
 	// support interactive attach at all (runtime.HasAttachSupport, asked of
 	// the live instance LookupAgent actually matched) — otherwise the
