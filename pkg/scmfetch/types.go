@@ -85,9 +85,11 @@ type ResolvedRef struct {
 // FolderResult describes a materialized folder returned by Fetcher.FetchFolder.
 type FolderResult struct {
 	CommitSHA string
-	TreeSHA   string
-	Files     int
-	Bytes     int64
+	// Ref is the resolved git ref name (e.g. "release/v1", "main") when known.
+	Ref     string
+	TreeSHA string
+	Files   int
+	Bytes   int64
 	// Skipped records non-fatal skipped entries. Counts are populated by the
 	// archive strategy (the raw strategy leaves Skipped zero).
 	Skipped  SkipCounts

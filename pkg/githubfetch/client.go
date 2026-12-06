@@ -660,7 +660,15 @@ func (c *Client) FetchFolder(ctx context.Context, s Source, cred Credential, dst
 		return FolderResult{}, err
 	}
 
-	return c.fetchFolderMaterialize(ctx, resolvedSrc, resolved.CommitSHA, &tree, cred, dst, l)
+	res, err := c.fetchFolderMaterialize(ctx, resolvedSrc, resolved.CommitSHA, &tree, cred, dst, l)
+	if err != nil {
+		return FolderResult{}, err
+	}
+	res.Ref = resolvedSrc.Ref
+	if res.Ref == "" {
+		res.Ref = resolved.Ref
+	}
+	return res, nil
 }
 
 // FetchFolderResolved materializes a folder whose commitSHA and tree have

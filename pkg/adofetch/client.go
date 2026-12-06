@@ -742,6 +742,7 @@ func (c *Client) FetchFolder(ctx context.Context, s scmfetch.Source, cred scmfet
 
 	return scmfetch.FolderResult{
 		CommitSHA: resolved.CommitSHA,
+		Ref:       resolvedSrc.Ref,
 		TreeSHA:   tree.TreeSHA,
 		Files:     res.Files,
 		Bytes:     res.Bytes,
