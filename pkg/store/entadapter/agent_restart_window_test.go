@@ -383,6 +383,39 @@ func TestAgentRestartWindow_MintClaimClockBeyondCapUsesHubClock(t *testing.T) {
 	assert.NotContains(t, logs.String(), id, "the warning names no ids")
 }
 
+// TestAgentRestartWindow_MintClaimClockBeyondCapWarnsOnceOnRetry verifies that
+// when SetAgentRunID retries its compare-and-swap after a concurrent run_id
+// change, the beyond-the-cap skew warning is logged only once (when the swap
+// applies), not once per attempt.
+func TestAgentRestartWindow_MintClaimClockBeyondCapWarnsOnceOnRetry(t *testing.T) {
+	var logs bytes.Buffer
+	prevLog := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prevLog) })
+
+	ctx := context.Background()
+	s, id := clockAheadRestart(t, ctx, "rw-skew-cap-retry", 10*time.Minute)
+	uid, err := parseUUID(id)
+	require.NoError(t, err)
+
+	attempts := 0
+	s.afterRunIDRead = func(string) {
+		attempts++
+		if attempts == 1 {
+			// Mutate run_id directly between read and swap so the first CAS
+			// misses (n == 0) and SetAgentRunID retries.
+			require.NoError(t, s.client.Agent.UpdateOneID(uid).SetRunID("run-interleaved").Exec(ctx))
+		}
+	}
+
+	prior, err := s.SetAgentRunID(ctx, id, "run-2", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "run-interleaved", prior)
+	assert.Equal(t, 2, attempts, "SetAgentRunID must have retried once")
+	assert.Equal(t, 1, strings.Count(logs.String(), "start claim time is ahead of the hub clock beyond the cap"),
+		"warning must be logged only once when the swap applies")
+}
+
 // TestAgentRestartWindow_RevertClaimClockBeyondCapUsesHubClock: the swap
 // path (RevertAgentRunID) applies the same cap as SetAgentRunID.
 func TestAgentRestartWindow_RevertClaimClockBeyondCapUsesHubClock(t *testing.T) {
