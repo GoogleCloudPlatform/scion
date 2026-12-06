@@ -115,7 +115,7 @@ func TestServerConfigDB_EnvValuesAgainstDisabledIssuerlessFederation(t *testing.
 	assert.NotContains(t, values, "server.federation.enabled")
 	assert.NotContains(t, values, "server.federation.algorithms")
 	assert.NotContains(t, values, "server.federation.refresh_interval")
-	wantEnvValue(t, values, secretKey, maskedEnvKeyValue())
+	assert.NotContains(t, values, secretKey)
 	raw, err := json.Marshal(values)
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), envSecretSentinel(secretKey), "a secret-looking federation value is never shown")

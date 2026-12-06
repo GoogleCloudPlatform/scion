@@ -27,7 +27,6 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
-	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 )
 
 // envSecretSentinel builds a unique secret-looking value per key so a test
@@ -268,15 +267,15 @@ func assertEnvValuesMatchOverrides(t *testing.T, overrides []string, values map[
 	}
 	for k := range keys {
 		neverWritable := len(withoutNeverAPIWritableKeys([]string{k})) == 0
-		layer1 := opsettings.IsLayer1Key(k)
+		nonLayer0 := !config.IsLayer0Key(k)
 		_, inValues := values[k]
 		inOverrides := false
 		for _, o := range overrides {
 			inOverrides = inOverrides || o == k
 		}
-		if neverWritable || layer1 {
+		if neverWritable || nonLayer0 {
 			if inValues || inOverrides {
-				t.Errorf("excluded key %s listed (neverWritable=%v layer1=%v env_values=%v env_overrides=%v)", k, neverWritable, layer1, inValues, inOverrides)
+				t.Errorf("excluded key %s listed (neverWritable=%v nonLayer0=%v env_values=%v env_overrides=%v)", k, neverWritable, nonLayer0, inValues, inOverrides)
 			}
 			continue
 		}
