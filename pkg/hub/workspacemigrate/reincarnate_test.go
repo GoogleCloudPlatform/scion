@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -793,5 +795,256 @@ func TestService_ReincarnateBatch_ShutdownTracksAndCancelsWorker(t *testing.T) {
 	case <-cancelled:
 	case <-time.After(time.Second):
 		t.Fatal("batch reincarnation worker did not observe Shutdown cancellation")
+	}
+}
+
+func TestService_BatchReincarnate_RenewsLeaseAcrossTicks(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("Start(reincarnate=running) renews lease across multiple ticks", func(t *testing.T) {
+		ms := newMemStore()
+		tmp := t.TempDir()
+		svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+		svc.deps.SyncExecution = true
+		svc.deps.SupportedRunningRuntimes = map[string]bool{"docker": true}
+		svc.deps.LeaseRenewInterval = 10 * time.Millisecond
+		svc.deps.LeaseTTL = 50 * time.Millisecond
+
+		ms.agents["a1"] = &store.Agent{
+			ID:        "a1",
+			Slug:      "alpha",
+			ProjectID: proj.ID,
+			Phase:     string(state.PhaseRunning),
+			Runtime:   "docker",
+			StartedAt: time.Now().UTC().Add(-time.Hour),
+		}
+		svc.deps.Reincarnator = &fakeReincarnator{
+			fn: func(rctx context.Context, ag store.Agent, _ string) ReincarnateResult {
+				select {
+				case <-time.After(75 * time.Millisecond):
+					return ReincarnateResult{ReincarnationID: "r-" + ag.ID, Outcome: store.WorkspaceMigrationReincarnationOutcomeCompleted}
+				case <-rctx.Done():
+					return ReincarnateResult{Outcome: store.WorkspaceMigrationReincarnationOutcomeFailed, Detail: "context cancelled: " + rctx.Err().Error()}
+				}
+			},
+		}
+
+		res, err := svc.Start(ctx, proj, "user-1", Request{
+			TargetMode:  "clone-per-agent",
+			GitRemote:   "https://github.com/org/repo",
+			Reincarnate: ReincarnateScopeRunning,
+		})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if res.Migration.State != store.WorkspaceMigrationStateCompleted {
+			t.Fatalf("final state = %q, want completed (error=%s: %s)", res.Migration.State, res.Migration.ErrorCode, res.Migration.ErrorDetail)
+		}
+		ms.mu.Lock()
+		renews := ms.renewCalls
+		ms.mu.Unlock()
+		if renews < 2 {
+			t.Fatalf("renewCalls = %d, want >= 2", renews)
+		}
+	})
+
+	t.Run("ReincarnateBatch renews lease across multiple ticks", func(t *testing.T) {
+		ms := newMemStore()
+		tmp := t.TempDir()
+		svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+		svc.deps.SyncExecution = true
+		svc.deps.SupportedRunningRuntimes = map[string]bool{"docker": true}
+		svc.deps.LeaseRenewInterval = 10 * time.Millisecond
+		svc.deps.LeaseTTL = 50 * time.Millisecond
+
+		now := time.Now().UTC()
+		ms.agents["a1"] = &store.Agent{
+			ID:        "a1",
+			Slug:      "alpha",
+			ProjectID: proj.ID,
+			Phase:     string(state.PhaseRunning),
+			Runtime:   "docker",
+			StartedAt: now.Add(-time.Hour),
+		}
+		ms.migrations["m-renew"] = &store.ProjectWorkspaceMigration{
+			ID:          "m-renew",
+			ProjectID:   proj.ID,
+			State:       store.WorkspaceMigrationStateCompleted,
+			Step:        store.WorkspaceMigrationStateCompleted,
+			CompletedAt: &now,
+			UpdatedAt:   now,
+		}
+		svc.deps.Reincarnator = &fakeReincarnator{
+			fn: func(rctx context.Context, ag store.Agent, _ string) ReincarnateResult {
+				select {
+				case <-time.After(75 * time.Millisecond):
+					return ReincarnateResult{ReincarnationID: "r-" + ag.ID, Outcome: store.WorkspaceMigrationReincarnationOutcomeCompleted}
+				case <-rctx.Done():
+					return ReincarnateResult{Outcome: store.WorkspaceMigrationReincarnationOutcomeFailed, Detail: "context cancelled: " + rctx.Err().Error()}
+				}
+			},
+		}
+
+		after, err := svc.ReincarnateBatch(ctx, proj, "m-renew", ReincarnateRequest{Scope: ReincarnateScopeRunning})
+		if err != nil {
+			t.Fatalf("ReincarnateBatch: %v", err)
+		}
+		if after.State != store.WorkspaceMigrationStateCompleted {
+			t.Fatalf("final state = %q, want completed (error=%s: %s)", after.State, after.ErrorCode, after.ErrorDetail)
+		}
+		ms.mu.Lock()
+		renews := ms.renewCalls
+		ms.mu.Unlock()
+		if renews < 2 {
+			t.Fatalf("renewCalls = %d, want >= 2", renews)
+		}
+	})
+}
+
+func TestService_ReincarnateBatch_MidBatchLeaseStealCancelsWorker(t *testing.T) {
+	ctx := context.Background()
+	ms := newMemStore()
+	tmp := t.TempDir()
+	svc, proj, _ := makeTestService(t, ms, tmp, false, nil)
+	svc.deps.SyncExecution = true
+	svc.deps.ReincarnateConcurrency = 1
+	svc.deps.LeaseRenewInterval = 10 * time.Millisecond
+	svc.deps.LeaseTTL = 50 * time.Millisecond
+
+	now := time.Now().UTC()
+	ms.agents["a1"] = &store.Agent{ID: "a1", Slug: "alpha", ProjectID: proj.ID, Phase: string(state.PhaseStopped)}
+	ms.agents["a2"] = &store.Agent{ID: "a2", Slug: "beta", ProjectID: proj.ID, Phase: string(state.PhaseStopped)}
+	ms.migrations["m-steal"] = &store.ProjectWorkspaceMigration{
+		ID:          "m-steal",
+		ProjectID:   proj.ID,
+		State:       store.WorkspaceMigrationStateCompleted,
+		Step:        store.WorkspaceMigrationStateCompleted,
+		CompletedAt: &now,
+		UpdatedAt:   now,
+	}
+
+	var calls atomic.Int32
+	var sawCancel atomic.Bool
+	svc.deps.Reincarnator = &fakeReincarnator{
+		fn: func(rctx context.Context, ag store.Agent, _ string) ReincarnateResult {
+			calls.Add(1)
+			// Let at least one renewal succeed while we still own the lease.
+			time.Sleep(25 * time.Millisecond)
+			if rctx.Err() != nil {
+				return ReincarnateResult{Outcome: store.WorkspaceMigrationReincarnationOutcomeFailed, Detail: "cancelled before steal"}
+			}
+			// Simulate another replica stealing the lease mid-batch.
+			ms.mu.Lock()
+			ms.migrations["m-steal"].LeaseOwner = "replica-successor:999"
+			ms.migrations["m-steal"].Reincarnations = []store.WorkspaceMigrationReincarnation{
+				{AgentID: "successor-marker", Outcome: store.WorkspaceMigrationReincarnationOutcomeCompleted},
+			}
+			ms.mu.Unlock()
+			select {
+			case <-rctx.Done():
+				sawCancel.Store(true)
+			case <-time.After(time.Second):
+			}
+			return ReincarnateResult{ReincarnationID: "stale-" + ag.ID, Outcome: store.WorkspaceMigrationReincarnationOutcomeCompleted}
+		},
+	}
+
+	if _, err := svc.ReincarnateBatch(ctx, proj, "m-steal", ReincarnateRequest{Scope: ReincarnateScopeAll}); err != nil {
+		t.Fatalf("ReincarnateBatch: %v", err)
+	}
+	if !sawCancel.Load() {
+		t.Fatal("expected withLeaseRenewal to cancel workCtx after mid-batch lease steal")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("stale worker launched %d agents after lease steal, want 1", calls.Load())
+	}
+	ms.mu.Lock()
+	renews := ms.renewCalls
+	ms.mu.Unlock()
+	if renews < 1 {
+		t.Fatalf("renewCalls = %d, want >= 1 before lease steal", renews)
+	}
+	after, _ := ms.GetProjectWorkspaceMigration(ctx, "m-steal")
+	if after.LeaseOwner != "replica-successor:999" {
+		t.Fatalf("LeaseOwner = %q, want replica-successor:999", after.LeaseOwner)
+	}
+	if len(after.Reincarnations) != 1 || after.Reincarnations[0].AgentID != "successor-marker" {
+		t.Fatalf("successor reincarnations were clobbered: %+v", after.Reincarnations)
+	}
+}
+
+func TestReconcile_RollForwardWithReincarnateScopeSkipsUnauthenticatedBatch(t *testing.T) {
+	ctx := context.Background()
+	ms, proj, paths := setupFixture(t, false)
+	svc := newTestService(ms, paths, nil)
+
+	// Simulate move already completed on disk (workspace moved to PreserveAs).
+	if err := os.MkdirAll(filepath.Dir(paths.Dest), 0o755); err != nil {
+		t.Fatalf("mkdir dest parent: %v", err)
+	}
+	if err := os.Rename(paths.Source, paths.Dest); err != nil {
+		t.Fatalf("rename source->dest: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	expiredAt := now.Add(-time.Minute)
+	mig := &store.ProjectWorkspaceMigration{
+		ID:               "m-resume-reincarnate",
+		ProjectID:        proj.ID,
+		FromMode:         string(store.SharingModeSharedPlain),
+		ToMode:           string(store.SharingModeClonePerAgent),
+		GitRemote:        "https://github.com/org/repo",
+		DefaultBranch:    "main",
+		PreserveAs:       DefaultPreserveAs,
+		State:            store.WorkspaceMigrationStateCommitting,
+		Step:             store.WorkspaceMigrationStateCommitting,
+		ReincarnateScope: ReincarnateScopeRunning,
+		LeaseOwner:       "crashed-hub",
+		LeaseExpiresAt:   &expiredAt,
+	}
+	if err := ms.CreateProjectWorkspaceMigration(ctx, mig); err != nil {
+		t.Fatalf("seed migration: %v", err)
+	}
+
+	ms.agents["a1"] = &store.Agent{
+		ID:        "a1",
+		Slug:      "alpha",
+		ProjectID: proj.ID,
+		Phase:     string(state.PhaseRunning),
+		Runtime:   "docker",
+		StartedAt: now.Add(-time.Hour),
+	}
+
+	var reincarnatorCalls atomic.Int32
+	svc.deps.Reincarnator = &fakeReincarnator{
+		fn: func(_ context.Context, _ store.Agent, _ string) ReincarnateResult {
+			reincarnatorCalls.Add(1)
+			return ReincarnateResult{Outcome: store.WorkspaceMigrationReincarnationOutcomeFailed, Detail: "Unauthorized"}
+		},
+	}
+
+	n, err := svc.Reconcile(ctx)
+	if err != nil || n != 1 {
+		t.Fatalf("Reconcile = (%d, %v), want (1, nil)", n, err)
+	}
+	if reincarnatorCalls.Load() != 0 {
+		t.Fatalf("Reincarnator called %d times during background resume, want 0", reincarnatorCalls.Load())
+	}
+
+	got, err := ms.GetProjectWorkspaceMigration(ctx, mig.ID)
+	if err != nil {
+		t.Fatalf("GetProjectWorkspaceMigration: %v", err)
+	}
+	if got.State != store.WorkspaceMigrationStateCompletedWithWarnings {
+		t.Fatalf("state = %q, want completed_with_warnings", got.State)
+	}
+	if got.LeaseOwner != "" || got.LeaseExpiresAt != nil {
+		t.Fatalf("lease not cleared: owner=%q expires=%v", got.LeaseOwner, got.LeaseExpiresAt)
+	}
+	if got.ErrorCode != "reincarnate_requires_user" {
+		t.Fatalf("ErrorCode = %q, want reincarnate_requires_user", got.ErrorCode)
+	}
+	if !strings.Contains(got.ErrorDetail, "POST") || !strings.Contains(got.ErrorDetail, "/reincarnate") {
+		t.Fatalf("ErrorDetail = %q, want guidance referencing POST .../{mid}/reincarnate", got.ErrorDetail)
 	}
 }

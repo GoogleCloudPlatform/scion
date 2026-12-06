@@ -240,6 +240,10 @@ func (m *memMigrationStore) AcquireProjectWorkspaceMigrationLease(_ context.Cont
 	return &cp, true, nil
 }
 
+func isLeaseHeldState(st string) bool {
+	return isResumableState(st) || st == store.WorkspaceMigrationStateReincarnating
+}
+
 func (m *memMigrationStore) RenewProjectWorkspaceMigrationLease(_ context.Context, id, leaseOwner string, expiresAt time.Time) (bool, error) {
 	if leaseOwner == "" {
 		return false, store.ErrInvalidInput
@@ -247,7 +251,7 @@ func (m *memMigrationStore) RenewProjectWorkspaceMigrationLease(_ context.Contex
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	mig, ok := m.migrations[id]
-	if !ok || !isResumableState(mig.State) || mig.LeaseOwner != leaseOwner {
+	if !ok || !isLeaseHeldState(mig.State) || mig.LeaseOwner != leaseOwner {
 		return false, nil
 	}
 	exp := expiresAt.UTC()
@@ -285,6 +289,9 @@ func (m *memMigrationStore) TransitionNeedsAttentionWorkspaceMigration(_ context
 }
 
 func (m *memMigrationStore) StartProjectWorkspaceMigrationReincarnation(_ context.Context, projectID, migrationID, scope string, now, staleBefore time.Time, leaseOwner string, leaseExpiresAt time.Time) (*store.ProjectWorkspaceMigration, error) {
+	if leaseOwner == "" {
+		return nil, store.ErrInvalidInput
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	mig, ok := m.migrations[migrationID]
@@ -363,6 +370,12 @@ func (m *memMigrationStore) CommitProjectWorkspaceMigration(_ context.Context, i
 	if in.FinalState != store.WorkspaceMigrationStateReincarnating {
 		mig.LeaseOwner = ""
 		mig.LeaseExpiresAt = nil
+	}
+	if in.ErrorCode != "" {
+		mig.ErrorCode = in.ErrorCode
+	}
+	if in.ErrorDetail != "" {
+		mig.ErrorDetail = in.ErrorDetail
 	}
 	mig.CompletedAt = in.CompletedAt
 	if m.commitThenErr != nil {

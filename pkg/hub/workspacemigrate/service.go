@@ -447,6 +447,10 @@ func (s *Service) execute(ctx context.Context, project *store.Project, mig *stor
 }
 
 func (s *Service) commitAndPublish(ctx context.Context, project *store.Project, mig *store.ProjectWorkspaceMigration, paths Paths, rawRemote string) {
+	s.commitAndPublishWithMode(ctx, project, mig, paths, rawRemote, false)
+}
+
+func (s *Service) commitAndPublishWithMode(ctx context.Context, project *store.Project, mig *store.ProjectWorkspaceMigration, paths Paths, rawRemote string, backgroundResume bool) {
 	if ctx.Err() != nil {
 		return
 	}
@@ -463,8 +467,22 @@ func (s *Service) commitAndPublish(ctx context.Context, project *store.Project, 
 	}
 
 	finalState := store.WorkspaceMigrationStateCompleted
+	var commitErrCode, commitErrDetail string
 	if mig.ReincarnateScope != "" && mig.ReincarnateScope != ReincarnateScopeNone {
-		finalState = store.WorkspaceMigrationStateReincarnating
+		if backgroundResume {
+			// Background reconciler roll-forward has no caller identity for
+			// per-agent lifecycle authorization; settle directly to
+			// completed_with_warnings so an authorized user can trigger batch
+			// reincarnation explicitly.
+			finalState = store.WorkspaceMigrationStateCompletedWithWarnings
+			commitErrCode = "reincarnate_requires_user"
+			commitErrDetail = fmt.Sprintf(
+				"migration committed during background recovery without a user context; trigger batch reincarnation via POST /api/v1/projects/%s/workspace-migrations/%s/reincarnate",
+				project.ID, mig.ID,
+			)
+		} else {
+			finalState = store.WorkspaceMigrationStateReincarnating
+		}
 	}
 
 	completedAt := s.now()
@@ -476,6 +494,8 @@ func (s *Service) commitAndPublish(ctx context.Context, project *store.Project, 
 		AppendSharedDir: api.SharedDir{Name: mig.PreserveAs, ReadOnly: false},
 		AgentGitClone:   cloneCfg,
 		FinalState:      finalState,
+		ErrorCode:       commitErrCode,
+		ErrorDetail:     commitErrDetail,
 		CompletedAt:     &completedAt,
 		LeaseOwner:      mig.LeaseOwner,
 	})
@@ -497,7 +517,7 @@ func (s *Service) commitAndPublish(ctx context.Context, project *store.Project, 
 						s.deps.PublishProjectUpdated(ctx, freshProj)
 					}
 				}
-				if mig.State == store.WorkspaceMigrationStateReincarnating && mig.LeaseOwner == prevOwner {
+				if !backgroundResume && mig.State == store.WorkspaceMigrationStateReincarnating && mig.LeaseOwner == prevOwner {
 					s.runReincarnating(ctx, mig, mig.ReincarnateScope)
 				}
 				return

@@ -467,7 +467,8 @@ func (s *ProjectWorkspaceMigrationStore) AcquireProjectWorkspaceMigrationLease(c
 }
 
 // RenewProjectWorkspaceMigrationLease extends lease_expires_at if and only if
-// id is in a resumable state and lease_owner matches.
+// id is in a lease-held state (resumable states plus reincarnating) and
+// lease_owner matches.
 func (s *ProjectWorkspaceMigrationStore) RenewProjectWorkspaceMigrationLease(ctx context.Context, id, leaseOwner string, expiresAt time.Time) (bool, error) {
 	uid, err := parseUUID(id)
 	if err != nil {
@@ -483,7 +484,7 @@ func (s *ProjectWorkspaceMigrationStore) RenewProjectWorkspaceMigrationLease(ctx
 		Where(
 			projectworkspacemigration.IDEQ(uid),
 			projectworkspacemigration.LeaseOwnerEQ(leaseOwner),
-			projectworkspacemigration.StateIn(store.WorkspaceMigrationResumableStates()...),
+			projectworkspacemigration.StateIn(store.WorkspaceMigrationLeaseHeldStates()...),
 		).
 		SetLeaseExpiresAt(exp).
 		SetUpdatedAt(now).
@@ -699,6 +700,12 @@ func (s *ProjectWorkspaceMigrationStore) CommitProjectWorkspaceMigration(ctx con
 		if finalState != store.WorkspaceMigrationStateReincarnating {
 			migUpd.SetLeaseOwner("").ClearLeaseExpiresAt()
 		}
+		if in.ErrorCode != "" {
+			migUpd.SetErrorCode(in.ErrorCode)
+		}
+		if in.ErrorDetail != "" {
+			migUpd.SetErrorDetail(in.ErrorDetail)
+		}
 		if in.CompletedAt != nil || finalState == store.WorkspaceMigrationStateCompleted || finalState == store.WorkspaceMigrationStateCompletedWithWarnings || finalState == store.WorkspaceMigrationStateReincarnating {
 			migUpd.SetCompletedAt(now)
 		}
@@ -742,6 +749,9 @@ func (s *ProjectWorkspaceMigrationStore) StartProjectWorkspaceMigrationReincarna
 	migUID, err := parseUUID(migrationID)
 	if err != nil {
 		return nil, store.ErrNotFound
+	}
+	if leaseOwner == "" {
+		return nil, fmt.Errorf("%w: leaseOwner is required", store.ErrInvalidInput)
 	}
 
 	if now.IsZero() {

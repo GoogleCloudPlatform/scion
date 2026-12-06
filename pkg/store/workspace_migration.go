@@ -113,7 +113,8 @@ type ProjectWorkspaceMigration struct {
 // WorkspaceMigrationResumableStates returns the active states whose worker
 // holds a lease and that the reconciler may resume after lease expiry.
 // "needs_attention" holds the project claim but waits for admin resolution and
-// is intentionally excluded.
+// is intentionally excluded; "reincarnating" runs post-commit without a claim
+// and is also excluded from reconciler pickup.
 func WorkspaceMigrationResumableStates() []string {
 	return []string{
 		WorkspaceMigrationStateClaimed,
@@ -121,6 +122,14 @@ func WorkspaceMigrationResumableStates() []string {
 		WorkspaceMigrationStateCommitting,
 		WorkspaceMigrationStateRollingBack,
 	}
+}
+
+// WorkspaceMigrationLeaseHeldStates returns all states in which a worker holds
+// an active lease that should be renewed by RenewProjectWorkspaceMigrationLease:
+// the resumable pre-commit states plus post-commit "reincarnating".
+func WorkspaceMigrationLeaseHeldStates() []string {
+	states := WorkspaceMigrationResumableStates()
+	return append(states, WorkspaceMigrationStateReincarnating)
 }
 
 // WorkspaceMigrationCommitInput carries the targeted updates applied in a
@@ -133,6 +142,8 @@ type WorkspaceMigrationCommitInput struct {
 	AppendSharedDir api.SharedDir
 	AgentGitClone   *api.GitCloneConfig
 	FinalState      string
+	ErrorCode       string
+	ErrorDetail     string
 	CompletedAt     *time.Time
 	// LeaseOwner, when non-empty, requires the migration row's current
 	// lease_owner to match before committing (fencing against stale workers).
@@ -197,8 +208,9 @@ type ProjectWorkspaceMigrationStore interface {
 	AcquireProjectWorkspaceMigrationLease(ctx context.Context, id, leaseOwner string, now, expiresAt time.Time) (*ProjectWorkspaceMigration, bool, error)
 
 	// RenewProjectWorkspaceMigrationLease extends lease_expires_at if and only
-	// if id is in a resumable state and lease_owner matches. Returns false if
-	// the lease was lost or the migration left resumable states.
+	// if id is in a lease-held state (WorkspaceMigrationLeaseHeldStates) and
+	// lease_owner matches. Returns false if the lease was lost or the migration
+	// left lease-held states.
 	RenewProjectWorkspaceMigrationLease(ctx context.Context, id, leaseOwner string, expiresAt time.Time) (bool, error)
 
 	// TransitionNeedsAttentionWorkspaceMigration atomically transitions a
