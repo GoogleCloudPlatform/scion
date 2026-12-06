@@ -359,6 +359,11 @@ func runTriggerEventGet(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	if len(bytes.TrimSpace(detail.Facts)) > 0 {
+		fmt.Println("Facts:")
+		fmt.Println(formatTriggerEventPayload(detail.Facts, "  "))
+	}
+
 	fmt.Println("Payload:")
 	if detail.PayloadRef != "" && len(bytes.TrimSpace(detail.Payload)) == 0 {
 		fmt.Printf("  (stored out of line, %d bytes; run 'scion trigger event get %s --payload' to stream)\n",

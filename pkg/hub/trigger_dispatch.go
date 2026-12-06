@@ -35,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
+	"github.com/GoogleCloudPlatform/scion/pkg/rulefacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggertemplate"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
@@ -1227,6 +1228,15 @@ func buildDispatchedEventBody(ev *hubfire.FireEvent) messaging.EventBody {
 		body.External = messaging.NewTruncatedExternalPayload(verified, preview, totalBytes)
 	} else if len(ev.Payload) > 0 {
 		body.External = messaging.NewExternalPayload(verified, ev.Payload)
+	}
+	if ev.SourceKind == store.TriggerSourceKindChat && len(ev.FactsJSON) > 0 {
+		maxBytes := ev.MaxFactsBytes
+		if maxBytes <= 0 {
+			maxBytes = store.MaxTriggerEventFactsBytes
+		}
+		if validated, err := rulefacts.ValidateTriggerChatSnapshot(ev.FactsJSON, maxBytes); err == nil {
+			body.Facts = json.RawMessage(validated)
+		}
 	}
 	return body
 }

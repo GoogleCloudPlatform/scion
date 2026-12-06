@@ -364,6 +364,7 @@ type EventBody struct {
 	Lists         map[string][]string `json:"lists,omitempty"`
 	TemplatedVars []string            `json:"templated_vars,omitempty"`
 	External      *ExternalPayload    `json:"external_payload,omitempty"`
+	Facts         json.RawMessage     `json:"facts,omitempty"`
 }
 
 // Validate checks that the EventBody has a valid Type.

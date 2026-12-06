@@ -105,6 +105,34 @@ func MarshalTriggerChatSnapshot(f Facts, maxBytes int) ([]byte, error) {
 	return raw, nil
 }
 
+// ValidateTriggerChatSnapshot validates data against the ScopeTriggerChat
+// schema and maxBytes cap (failing closed on any undeclared or invisible field
+// at any nesting depth [D1]) and returns canonical JSON bytes for the validated
+// projected snapshot.
+func ValidateTriggerChatSnapshot(data []byte, maxBytes int) ([]byte, error) {
+	objs, err := UnmarshalTriggerChatSnapshot(data, maxBytes)
+	if err != nil {
+		return nil, err
+	}
+	wire := make(map[string]any, len(objs))
+	for k, obj := range objs {
+		if obj != nil {
+			wire[k] = obj.ObjectFields()
+		}
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(wire); err != nil {
+		return nil, fmt.Errorf("rulefacts: marshal validated trigger_chat snapshot: %w", err)
+	}
+	raw := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	if maxBytes > 0 && len(raw) > maxBytes {
+		return nil, &SnapshotTooLargeError{Size: len(raw), MaxBytes: maxBytes}
+	}
+	return raw, nil
+}
+
 // UnmarshalTriggerChatSnapshot decodes a persisted trigger_events.facts JSON
 // snapshot into typed *Object values ("message", and optional "actor"/"target")
 // matching TypeSet(ScopeTriggerChat). When maxBytes > 0, snapshots exceeding

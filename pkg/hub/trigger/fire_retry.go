@@ -419,6 +419,9 @@ func (d *Dispatcher) HandleFireRetryItem(ctx context.Context, item durablequeue.
 			PayloadPreview: overflowPreview,
 			PayloadBytes:   ev.PayloadBytes,
 			PayloadRef:     ev.PayloadRef,
+			FactsJSON:      []byte(ev.Facts),
+			MaxFactsBytes:  store.MaxTriggerEventFactsBytes,
+			Origin:         ev.Origin,
 			Trigger: &hubfire.FireTriggerRef{
 				ID:                    tr.ID,
 				Name:                  tr.Name,

@@ -472,14 +472,19 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 	if queue == nil {
 		// If trigger queue is not started (e.g. lightweight unit test), persist the
 		// trigger_events row directly so emission invariants remain observable.
-		if cErr := s.store.CreateTriggerEvent(ctx, &storeEv); cErr != nil && !errors.Is(cErr, store.ErrAlreadyExists) {
+		if cErr := s.store.CreateTriggerEvent(ctx, &storeEv); cErr != nil {
+			if errors.Is(cErr, store.ErrAlreadyExists) {
+				return
+			}
 			if errors.Is(cErr, store.ErrInvalidInput) && len(factsBytes) > store.MaxTriggerEventFactsBytes {
 				s.auditChatFactsUnavailableWithSize(ctx, in.ProjectID, conv.ID, in.MessageID, "snapshot_too_large", len(factsBytes), store.MaxTriggerEventFactsBytes)
 				return
 			}
 			slog.WarnContext(ctx, "trigger.chat.persist_failed",
 				"project_id", in.ProjectID, "conversation_id", conv.ID, "message_id", in.MessageID, "error", cErr)
+			return
 		}
+		serverTriggerMetrics{srv: s}.RecordChatEvent(storeEv.Origin, string(facts.Message.Kind))
 		return
 	}
 
@@ -511,6 +516,7 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 			"project_id", in.ProjectID, "conversation_id", conv.ID, "message_id", in.MessageID, "error", txErr)
 		return
 	}
+	serverTriggerMetrics{srv: s}.RecordChatEvent(storeEv.Origin, string(facts.Message.Kind))
 	queue.Wake(trigger.EventQueueKind)
 }
 

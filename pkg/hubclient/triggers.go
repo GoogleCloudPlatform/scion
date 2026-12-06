@@ -535,6 +535,7 @@ type TriggerFire struct {
 	RuleTrace      *TriggerRuleTrace `json:"ruleTrace,omitempty"`
 	NotBefore      *time.Time        `json:"notBefore,omitempty"`
 	ExecSummary    *ExecSummary      `json:"execSummary,omitempty"`
+	Facts          json.RawMessage   `json:"facts,omitempty"`
 	StartedAt      time.Time         `json:"startedAt"`
 	FinishedAt     *time.Time        `json:"finishedAt,omitempty"`
 }
@@ -579,6 +580,7 @@ type TriggerEventDetail struct {
 	TriggerEventSummary
 	Headers map[string]string `json:"headers,omitempty"`
 	Payload json.RawMessage   `json:"payload,omitempty"`
+	Facts   json.RawMessage   `json:"facts,omitempty"`
 }
 
 // ListTriggerEventsOptions configures trigger event listing.

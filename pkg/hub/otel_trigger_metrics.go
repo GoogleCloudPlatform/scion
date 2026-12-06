@@ -38,6 +38,7 @@ const (
 	MetricTriggerFires               = "scion.hub.trigger.fires"
 	MetricTriggerSourceDeliveries    = "scion.hub.trigger.source.deliveries"
 	MetricTriggerProviderActionPosts = "scion.hub.trigger.provider_action.posts"
+	MetricTriggerChatEventsTotal     = "trigger_chat_events_total"
 	MetricTriggerSubjectClaims       = "scion.hub.trigger.subject_claims"
 	MetricTriggerReaperReaped        = "scion.hub.trigger.reaper.reaped"
 	MetricTriggerReaperRuns          = "scion.hub.trigger.reaper.runs"
@@ -58,6 +59,7 @@ type OTelTriggerMetrics struct {
 	triggerFires        metric.Int64Counter
 	sourceDeliveries    metric.Int64Counter
 	providerActionPosts metric.Int64Counter
+	chatEvents          metric.Int64Counter
 	subjectClaims       metric.Int64UpDownCounter
 
 	reaperReaped  metric.Int64Counter
@@ -134,6 +136,12 @@ func NewOTelTriggerMetrics(mp metric.MeterProvider, snap *TriggerSnapshotMetrics
 		metric.WithDescription("Provider action outbound posts by kind and status"),
 	); err != nil {
 		return nil, fmt.Errorf("creating %s counter: %w", MetricTriggerProviderActionPosts, err)
+	}
+	if r.chatEvents, err = m.Int64Counter(MetricTriggerChatEventsTotal,
+		metric.WithUnit("{event}"),
+		metric.WithDescription("Persisted chat trigger events by origin and kind"),
+	); err != nil {
+		return nil, fmt.Errorf("creating %s counter: %w", MetricTriggerChatEventsTotal, err)
 	}
 	if r.subjectClaims, err = m.Int64UpDownCounter(MetricTriggerSubjectClaims,
 		metric.WithUnit("{claim}"),
@@ -295,6 +303,17 @@ func (r *OTelTriggerMetrics) RecordProviderActionPost(kind, status string) {
 	))
 	if r.snap != nil {
 		r.snap.RecordProviderActionPost(kind, status)
+	}
+}
+
+// RecordChatEvent implements TriggerMetricsRecorder.
+func (r *OTelTriggerMetrics) RecordChatEvent(origin, kind string) {
+	r.chatEvents.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("origin", normalizeChatEventOriginLabel(origin)),
+		attribute.String("kind", normalizeChatEventKindLabel(kind)),
+	))
+	if r.snap != nil {
+		r.snap.RecordChatEvent(origin, kind)
 	}
 }
 

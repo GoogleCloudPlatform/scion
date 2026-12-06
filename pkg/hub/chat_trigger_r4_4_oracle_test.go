@@ -161,16 +161,15 @@ func TestR44Oracle_EnvelopeFactsFromStoredSnapshotAndMutatedDB(t *testing.T) {
 			"id":   conv.ID,
 		},
 		"match": map[string]any{
+			"types":   []string{"chat.message.text"},
 			"dialect": "cel",
 			"expr":    `event.message.kind == "text" && event.actor.kind == "user"`,
 		},
 		"action": map[string]any{
-			"type": "message",
-			"payload": map[string]any{
-				"agentId": targetAgent.ID,
-				"message": "Chat trigger fired",
-				"offline": "queue",
-			},
+			"type":    store.TriggerActionMessage,
+			"agentId": targetAgent.ID,
+			"message": "Chat trigger fired",
+			"offline": "queue",
 		},
 	})
 	require.Equal(t, http.StatusCreated, createTrResp.Code, createTrResp.Body.String())
@@ -184,6 +183,8 @@ func TestR44Oracle_EnvelopeFactsFromStoredSnapshotAndMutatedDB(t *testing.T) {
 		ConversationID: conv.ID,
 		Sender:         "user:" + owner.ID,
 		SenderID:       owner.ID,
+		Recipient:      "conversation:" + conv.ID,
+		RecipientID:    conv.ID,
 		Msg:            "original-message-row-body",
 		Type:           "chat",
 		CreatedAt:      now,
@@ -505,6 +506,7 @@ func TestR44Oracle_EventGetAndHistoryFactsAndAuthz(t *testing.T) {
 		Name:          "chat-hist-r44",
 		SourceKind:    store.TriggerSourceKindChat,
 		SourceID:      convID,
+		MatchTypes:    []string{"chat.message.text"},
 		MatchDialect:  "cel",
 		MatchRule:     `event.message.kind == "text"`,
 		ActionType:    store.TriggerActionMessage,
@@ -522,7 +524,9 @@ func TestR44Oracle_EventGetAndHistoryFactsAndAuthz(t *testing.T) {
 		ProjectID:   projA.ID,
 		ActionIndex: 0,
 		ActionType:  store.TriggerActionMessage,
+		Subject:     "chat:" + convID,
 		Status:      store.TriggerFireStatusFired,
+		LeaseUntil:  now.Add(time.Minute),
 		StartedAt:   now,
 		CreatedAt:   now,
 	}
