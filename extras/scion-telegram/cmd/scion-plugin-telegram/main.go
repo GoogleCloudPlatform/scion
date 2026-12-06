@@ -107,7 +107,8 @@ func main() {
 }
 
 func servePlugin() {
-	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	// hclog JSON, so the Hub logs the plugin's warnings and errors at their level (not DEBUG).
+	log := telegram.NewPluginLogger(os.Stderr, slog.LevelDebug)
 
 	var impl plugin.MessageBrokerPluginInterface
 	if os.Getenv("SCION_TELEGRAM_V1") == "1" {
